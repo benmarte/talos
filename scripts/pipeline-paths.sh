@@ -99,6 +99,43 @@ _talos_state_dir() {
   printf '%s' "$state"
 }
 
+# _talos_write_baseline <issue> (#1116) -- the stage-start baseline: the
+# untracked, non-ignored paths of the current checkout, which
+# `pipeline-worktree.sh checkpoint <issue>` then leaves unstaged in that
+# checkout. <state>/handoff/<issue>.baseline, mode 0600, NUL-terminated records:
+# the checkout's top-level path, then one path (relative to it) each. Replaces
+# the issue's earlier baseline. Rc 0 and nothing written outside a git work
+# tree; rc 1 when it could not be written (an earlier one is kept).
+_talos_write_baseline() {
+  local top state
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
+  [ -n "$top" ] || return 0
+  state="$(_talos_state_dir)" || return 1
+  python3 -I -c '
+import os, subprocess, sys
+hdir, issue, top = sys.argv[1:4]
+target = os.path.join(hdir, issue + ".baseline")
+tmp = os.path.join(hdir, ".%s.baseline.%d.tmp" % (issue, os.getpid()))
+try:
+    paths = subprocess.run(["git", "-C", top, "ls-files", "--others", "--exclude-standard", "-z"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True).stdout
+    if any(os.path.islink(p) for p in (os.path.dirname(hdir), hdir, target)):
+        sys.exit(1)
+    os.umask(0o077)
+    os.makedirs(hdir, mode=0o700, exist_ok=True)
+    os.chmod(hdir, 0o700)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(os.fsencode(top) + b"\0" + paths)
+    os.replace(tmp, target)
+except (OSError, subprocess.SubprocessError):
+    sys.exit(1)
+finally:
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+' "$state/handoff" "$1" "$top"
+}
+
 # _events_log_path -> prints the absolute path to the events.jsonl log, or
 # nothing (rc 1) if it can't be resolved (not a git repo, etc). The one
 # resolver of events.path for every bash caller (pipeline-hooks.sh,

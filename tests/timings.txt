@@ -55,6 +55,7 @@
 44 test-canary.sh
 8 test-check-table-fd3-isolation.sh
 8 test-checks-newer-run-pending.sh
+25 test-checkpoint-baseline-1116.sh
 1 test-ci-concurrency-draft-race.sh
 2 test-ci-count-merge-base.sh
 2 test-ci-excerpt-marker-safe.sh

@@ -117,7 +117,14 @@
 #                           checkout, and can never commit on main. Stages with
 #                           `git add -A` (never .talos/ or .claude/worktrees/)
 #                           and unstages paths matching the check-pr-files
-#                           default patterns plus merge.forbidden_files. Commit
+#                           default patterns plus merge.forbidden_files. With a
+#                           stage-start baseline for this checkout (#1116:
+#                           <handoff dir>/<N>.baseline, written by
+#                           pipeline-agent.sh), it stages tracked changes and
+#                           the untracked files not listed there; the listed ones
+#                           predate the stage, stay unstaged and are named in one
+#                           stderr line. Another checkout's baseline is ignored;
+#                           an unreadable one stages nothing (exit 1). Commit
 #                           `wip(#<N>): checkpoint` (no [skip ci]); nothing to
 #                           commit is fine. Pushes `HEAD:refs/heads/<branch>`
 #                           (never forced, outside the repo-wide lock) unless
@@ -612,7 +619,7 @@ _wt_remove_body() {
   # worktree keeps it).
   if [ "$removed" -gt 0 ]; then
     hf_dir="$(_wt_handoff_dir)" && [ -n "$hf_dir" ] \
-      && rm -f "$hf_dir/$n.json" \
+      && rm -f "$hf_dir/$n.json" "$hf_dir/$n.baseline" \
       || echo "pipeline-worktree: could not resolve the handoff directory; handoff for #$n left in place"
   fi
   exit 0
@@ -1211,6 +1218,55 @@ _wt_hf_write() {
   printf '%s' "$_WT_CP_INPUT" | python3 -I -c "$_WT_HF_PY" write "$1" "$2" "$3" "$4" "$5" "$6"
 }
 
+# Stage the checkpoint's changes, from the top level: `git add -A`, except that
+# the untracked files in this checkout's stage-start baseline (#1116,
+# _talos_write_baseline) are left alone and named in one stderr line. No
+# baseline, or one recorded for another checkout: plain `git add -A`. A baseline
+# that cannot be read is not "no baseline": rc 1, nothing staged. Args:
+# <baseline file> <top-level path>.
+_wt_stage_changes() {
+  python3 -I -c '
+import os, subprocess, sys
+baseline, top = sys.argv[1:3]
+
+
+def git(*args, **kw):
+    return subprocess.run(("git",) + args, check=True, **kw)
+
+
+try:
+    records = None
+    if os.path.lexists(baseline):
+        fd = os.open(baseline, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as fh:
+            records = fh.read().split(b"\0")
+        if len(records) < 2 or not records[0] or records[-1]:
+            raise OSError("not a baseline")
+except OSError:
+    sys.exit("pipeline-worktree: checkpoint: cannot read the stage-start baseline -- nothing staged")
+try:
+    if records is None or records[0] != os.fsencode(top):
+        git("add", "-A")
+        sys.exit(0)
+    old = set(records[1:-1])
+    out = git("ls-files", "--others", "--exclude-standard", "-z", stdout=subprocess.PIPE).stdout
+    untracked = [p for p in out.split(b"\0") if p]
+    new = [p for p in untracked if p not in old]
+    left = [p for p in untracked if p in old]
+    git("add", "-u")
+    if new:
+        git("--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",
+            input=b"".join(p + b"\0" for p in new))
+except (OSError, subprocess.SubprocessError):
+    sys.exit("pipeline-worktree: checkpoint: git add failed")
+if left:
+    # File names are data: no control character reaches the terminal.
+    names = ["".join(c if c.isprintable() else "?" for c in p.decode("utf-8", "replace")) for p in left[:3]]
+    line = "pipeline-worktree: checkpoint: left %d untracked file(s) that predate the stage: %s\n" % (len(left), ", ".join(names))
+    sys.stderr.buffer.write(line.encode("utf-8"))
+' "$1" "$2"
+}
+
 _wt_checkpoint_body() {
   local n="${1:-}" local_only=0 runner="" model="" branch top hdir head rc rc_push=0 rc_hf=0 state
   shift || true
@@ -1237,7 +1293,7 @@ _wt_checkpoint_body() {
   hdir="$(_wt_handoff_dir)" || { echo "pipeline-worktree: checkpoint: cannot resolve the run-state directory" >&2; exit 1; }
   _WT_CP_INPUT="$(_wt_read_stdin)"
   cd "$top" || exit 1
-  git add -A || { echo "pipeline-worktree: checkpoint: git add failed" >&2; exit 1; }
+  _wt_stage_changes "$hdir/$n.baseline" "$top" || exit 1
   _wt_unstage_forbidden
   git diff --cached --quiet; rc=$?
   if [ "$rc" -eq 1 ]; then

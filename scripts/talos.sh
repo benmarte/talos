@@ -4275,7 +4275,7 @@ _talos_prompt_role() {
       # #1111: `run` makes the developer no worktree, whatever the isolation key
       # says: its prompt names the driver's checkout and offers no --worktree.
       if [ "$_drv" -eq 1 ]; then
-        _v="You are NOT worktree-isolated. Your working directory IS the driver's checkout (\`talos.sh run\`): no worktree was created for you."$'\n'"Commit only the files this issue needs, and never an untracked file you did not create. \`pipeline-worktree.sh checkpoint\` runs \`git add -A\`: when \`git status\` shows an untracked file you did not create, skip the checkpoint and commit your own files by path."
+        _v="You are NOT worktree-isolated. Your working directory IS the driver's checkout (\`talos.sh run\`): no worktree was created for you."$'\n'"Commit only the files this issue needs, and never an untracked file you did not create. \`pipeline-worktree.sh checkpoint\` stages every tracked change and new untracked file; it leaves the untracked files that predate this stage and names them on stderr. Add by path any of those that this issue needs (an earlier attempt's own work)."
         _talos_pv VERIFY_WORKTREE_FLAG ""
         _talos_pv VERIFY_WORKTREE_NOTE ""
       else
@@ -6325,10 +6325,11 @@ _talos_run_continue() {
   exec bash "$SCRIPT_DIR/talos.sh" run --max-iterations "$1"
 }
 
-# _talos_run_dirty (#1111): stages commit in this checkout, and the developer's
-# checkpoint is `git add -A`, so files already dirty here are named once, on
-# stderr. A warning only: a resumed run may find its own work. File names are
-# data, so the line goes through the sanitiser.
+# _talos_run_dirty (#1111): stages commit in this checkout, and a checkpoint
+# stages every tracked change (untracked files that predate the stage are left,
+# #1116), so files already dirty here are named once, on stderr. A warning only:
+# a resumed run may find its own work. File names are data, so the line goes
+# through the sanitiser.
 _talos_run_dirty() {
   local _s="$_CFG_CACHE_DIR/checkout-status"
   git --no-optional-locks status --porcelain -z --untracked-files=all > "$_s" 2> /dev/null || return 0

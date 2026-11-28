@@ -52,7 +52,8 @@ assert_contains "$SENT" "pipeline-verify.sh --issue 9 -- <cmd...>" "AC2 the veri
 assert_not_contains "$SENT" "clean and level with" "AC2 the driver note does not claim a checkout nothing verified is clean"
 assert_contains "$SENT" "Commit only the files this issue needs, and never an untracked file you did not create." \
   "AC5 the prompt limits commits to the issue's own files"
-assert_contains "$SENT" "git add -A" "AC5 the prompt says what checkpoint would stage"
+assert_contains "$SENT" "it leaves the untracked files that predate this stage" "AC5 the prompt says what checkpoint stages (#1116)"
+assert_not_contains "$SENT" "skip the checkpoint" "AC5 the prompt no longer tells the developer to skip the checkpoint (#1116)"
 
 # The note is the same under execution.isolation branch.
 dev_run ', "execution": {"isolation": "branch"}'
