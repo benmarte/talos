@@ -92,6 +92,7 @@
 0 test-config-known-keys-guard.sh
 47 test-config-mutation-754.sh
 2 test-config-parse-warn.sh
+2 test-config-repo-root-1110.sh
 12 test-config-secret-shapes.sh
 5 test-config-show.sh
 7 test-config-spend-keys.sh
