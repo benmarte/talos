@@ -1236,6 +1236,8 @@ A failed `redraw`, `refresh`, `forget`, `open` or `open-url` prints `talos-buzz 
 | `branch` | Stages run in the orchestrator's own checkout on a per-issue branch; `issues.max_parallel` above 1 is refused at startup |
 | `checkout` | Recognised, refused as not implemented; any other value is refused too |
 
+Under `talos.sh run` the developer's prompt says it is not worktree-isolated, works in the driver's checkout and commits only the files its issue needs, never an untracked file it did not create; it has no `--worktree` hint (`talos.sh prompt developer --driver-checkout`, which only the driver passes). A run that starts in a checkout with modified or untracked files git does not ignore prints `warn reason=checkout-dirty files=<n> first=<up to 3 paths>` once on stderr and goes on, because a resumed run can find its own work in progress. Commit, ignore or move those files: `pipeline-worktree.sh checkpoint` runs `git add -A`.
+
 Only the LLM loop runs `pipeline-vcs.sh assert-sync` (in `branch` mode, before each developer dispatch, and before reviewer and security); `talos.sh run` never calls it. A dirty tree (untracked files count) or a checkout that diverged from `origin/<base_branch>` stops the issue, so commit files such as `AGENTS.md` first. Use `branch` when worktrees break the build: submodules, ignored-but-required artifacts (`node_modules/`), absolute paths into the main checkout, or a monorepo too big to copy per issue.
 
 ### Worktree lifecycle and cleanup
