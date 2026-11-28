@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: a second, different QA FAIL on an unchanged PR head is no longer silently dropped: `pipeline-vcs.sh post-verdict` now ends the comment with `<!-- talos:qa-verdict sha=<head> digest=<sha256> -->` and skips a repeat only when both the head and the verdict text match, so the newest finding reaches the PR thread and the fix round
 - test: the `talos.sh run` held-lease tests (AC10 and its siblings) no longer flake under load: their foreign lease and lock holders were `sleep 30` processes that could die before the code under test read the lease, so a dead holder answered `retry_after_s=10`; they now live until their section stops them (`start_live_holder` / `stop_live_holder` in `tests/helpers.sh`). `scripts/` is unchanged (#1106)
 - fix: clearing a stale lock-reclaim gate can no longer leave behind a gate that no process owns (which delayed the next reclaim by up to a minute) or let a second reclaimer in beside a live one: `pipeline-lock.sh` no longer moves the gate aside and links it back, it removes only the exact gate it read, under a claim only one waiter can take (#1105)
 - fix: a spec with CRLF line endings now counts as threat-modelled, so `next` no longer dispatches the threat stage again on it, and `pipeline-vcs.sh post-threat-model` accepts a section with CRLF or lone CR line endings and posts the whole comment with LF line endings (#1099)

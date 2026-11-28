@@ -269,6 +269,7 @@
 46 test-qa-spec-fault-678.sh
 5 test-qa-targeted-budget.sh
 10 test-qa-unverifiable.sh
+10 test-qa-verdict-digest-1109.sh
 40 test-queue-sync-then-batch.sh
 5 test-rate-limit-raw-sites.sh
 3 test-ready-gate.sh

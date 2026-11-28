@@ -146,11 +146,11 @@ Outcome:
 - Pass → `post-approval` (below) takes your verdict on stdin, adds `qa:pass` and the marker. (On a draft PR docs,
   reviewer and security run before it.)
 - Fail: one command, `bash scripts/pipeline-vcs.sh post-verdict <pr> qa --fail --issue <issue-n> --body-file - <<'TALOS_<rand>'`.
-  The body is the DETAILS (the failing criterion first, then the repro and fix; its first
-  line is the summary). It renders qa-verdict, appends the `talos:qa-verdict` marker at the
-  PR head, posts it, adds `pipeline:blocked` to the PR and the issue and removes
+  The body is the DETAILS (failing criterion first, then repro, fix; line 1 is
+  the summary). It renders qa-verdict, appends the `talos:qa-verdict` marker (head, verdict
+  digest), posts it (one per head and verdict content), adds `pipeline:blocked` (PR, issue), removes
   `pipeline:review`. A `FAIL: ci-pending` first line only waits (no block); a later
-  PASS clears a block your FAIL set. Write no verdict comment by hand. Report a failed call in the final message.
+  PASS clears a block your FAIL set. Write no verdict by hand. Report a failed call in the final message.
 
 **Approval (on pass):** `bash scripts/pipeline-vcs.sh post-approval <PR> qa [--body-file -] --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
