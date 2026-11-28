@@ -398,7 +398,7 @@ Code orchestrates by default (`execution.orchestrator: code`), so a weak model n
 
 ### Layers
 
-Config is JSON only, in two files: the repo's `./talos.pipeline.json` (working directory; `PIPELINE_CONFIG` names another `.json` file instead) and the user-level `${TALOS_HOME:-~/.talos}/talos.pipeline.json`. Layers, lowest to highest:
+Config is JSON only, in two files: the repo's `talos.pipeline.json` and the user-level `${TALOS_HOME:-~/.talos}/talos.pipeline.json`. The repo file is the first of: the `.json` file `PIPELINE_CONFIG` names, `./talos.pipeline.json` in the working directory, then `talos.pipeline.json` at the git repository (or worktree) root, so a verb run from a subfolder keeps the config; parent directories in between are not searched. Layers, lowest to highest:
 
 1. the table default in `scripts/pipeline-defaults.sh`, the only place a default is written ([Config key reference](#config-key-reference));
 2. the user-level file;

@@ -390,14 +390,17 @@ chmod +x "$SANDBOX/norepostubs/gh"
 # With our norepo_gh, gh repo view also fails. git remote get-url would still
 # work unless we override it. Provide a fake git in the stubs dir that returns
 # nothing for remote get-url, to ensure REPO stays empty.
-cat > "$SANDBOX/norepostubs/git" <<'GITSCRIPT'
+# The real git is resolved here, before the stub is on PATH: a lookup inside the
+# stub (`command git` included) finds the stub itself and recurses forever (#1110).
+REAL_GIT="$(command -v git)"
+cat > "$SANDBOX/norepostubs/git" <<GITSCRIPT
 #!/usr/bin/env bash
-args="$*"
-case "$args" in
+args="\$*"
+case "\$args" in
   "remote get-url origin")
     exit 1 ;;
   *)
-    command git "$@" ;;
+    exec "$REAL_GIT" "\$@" ;;
 esac
 GITSCRIPT
 chmod +x "$SANDBOX/norepostubs/git"
