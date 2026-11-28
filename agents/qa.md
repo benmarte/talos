@@ -147,8 +147,9 @@ Outcome:
   reviewer and security run before it.)
 - Fail: one command, `bash scripts/pipeline-vcs.sh post-verdict <pr> qa --fail --issue <issue-n> --body-file - <<'TALOS_<rand>'`.
   The body is the DETAILS (the failing criterion first, then the repro and fix; its first
-  line is the summary). It renders qa-verdict, appends the `talos:qa-verdict` marker at the
-  PR head, posts it, adds `pipeline:blocked` to the PR and the issue and removes
+  line is the summary). It renders qa-verdict, appends the `talos:qa-verdict` marker (PR head
+  and a digest of the verdict text), posts it (one comment per head and verdict content: an
+  identical repeat posts nothing, a different FAIL on the same head posts), adds `pipeline:blocked` to the PR and the issue and removes
   `pipeline:review`. A `FAIL: ci-pending` first line only waits (no block); a later
   PASS clears a block your FAIL set. Write no verdict comment by hand. Report a failed call in the final message.
 

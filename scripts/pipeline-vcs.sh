@@ -828,7 +828,8 @@
 #                                             QA's FAIL in one call: renders qa-verdict
 #                                             (comments.templates_dir, else the install's
 #                                             copy), appends the talos:qa-verdict marker
-#                                             at the PR head, posts it, then adds
+#                                             (sha=<PR head> digest=<SHA-256 of the
+#                                             text above it>), posts it, then adds
 #                                             pipeline:blocked and removes pipeline:review
 #                                             on the PR (and adds pipeline:blocked on
 #                                             --issue), with a talos:blocked-by=qa line
@@ -845,8 +846,10 @@
 #                                             counts as a failure.
 #                                             The body is the DETAILS; SUMMARY is
 #                                             --summary or its first non-blank line. One
-#                                             comment per head: a repeat posts nothing and
-#                                             still ensures the labels. Any other role, no
+#                                             comment per head and verdict content
+#                                             (#1109): an identical repeat posts nothing
+#                                             and still ensures the labels; a different
+#                                             FAIL on the same head is posted. Any other role, no
 #                                             --fail, a non-numeric --issue or an empty
 #                                             body: exit 1, nothing posted.
 #
@@ -12866,11 +12869,13 @@ fi
 # github, github-api, azure and gitlab, as post-approval. The FAIL counterpart of
 # post-approval for role qa only: renders the qa-verdict template (comments.
 # templates_dir, else the install's own copy, so it never depends on the cwd),
-# appends `<!-- talos:qa-verdict sha=<PR head> -->` (a fixed template with only
-# the validated SHA interpolated), posts it via comment-pr, then blocks the PR
+# appends `<!-- talos:qa-verdict sha=<PR head> digest=<sha256> -->` (a fixed
+# template with only the validated SHA and the hex digest of the rendered text
+# before it interpolated), posts it via comment-pr, then blocks the PR
 # (pipeline:blocked added, pipeline:review removed) and with --issue the issue.
-# One verdict comment per head: a second call finds the marker, posts nothing
-# and still ensures the labels. The body is the DETAILS text; SUMMARY is
+# One verdict comment per head and verdict content (#1109): a call whose marker
+# (SHA and digest) is already a comment's last line posts nothing and still
+# ensures the labels; a different FAIL on the same head is posted. The body is the DETAILS text; SUMMARY is
 # --summary or the body's first non-blank line (200 characters at most).
 _pv_labels() {  # block the PR (and the issue): label-pr/label-issue are idempotent
   # A ci-pending FAIL (#1028, #1063) is a wait, not a defect: nothing is blocked.
@@ -12970,37 +12975,8 @@ if [ "$VERB" = "post-verdict" ]; then
     *[!0-9a-f]* | "") echo "pipeline-vcs: post-verdict: invalid SHA from pr-head: '$_pv_sha'" >&2; exit 1 ;;
   esac
   [ "${#_pv_sha}" -eq 40 ] || { echo "pipeline-vcs: post-verdict: SHA must be 40 hex chars, got ${#_pv_sha}: '$_pv_sha'" >&2; exit 1; }
-  _pv_marker="<!-- talos:qa-verdict sha=${_pv_sha} -->"
 
-  # One verdict comment per head: the marker as the last line of any comment.
-  _pv_comments="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$_pv_n" ${REPO:+--repo "$REPO"} 2>/dev/null)" || _pv_comments=""
-  [ -n "$_pv_comments" ] || { echo "pipeline-vcs: post-verdict: could not fetch PR #$_pv_n comments for duplicate check" >&2; exit 1; }
-  _pv_dup="$(printf '%s' "$_pv_comments" | PA_MARKER="$_pv_marker" python3 -I -c "$(_vcs_shared_trust_py)
-import json, os, sys
-marker = os.environ.get('PA_MARKER', '')
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    print('error')
-    sys.exit(0)
-for c in data.get('comments', []):
-    if body_last_line(c.get('body', '') or '') == marker:
-        print('found')
-        sys.exit(0)
-print('none')
-")"
-  case "$_pv_dup" in
-    found)
-      echo "pipeline-vcs: post-verdict: qa verdict already exists at $_pv_sha; not posting again" >&2
-      _pv_labels || exit 1
-      printf 'post-verdict: PR #%s qa FAIL verdict already present at %s; %s\n' "$_pv_n" "$_pv_sha" \
-        "$([ "$_pv_cip" -eq 1 ] && echo 'nothing blocked (ci-pending)' || echo 'blocked labels ensured')"
-      exit 0
-      ;;
-    none) ;;
-    *) echo "pipeline-vcs: post-verdict: could not parse PR #$_pv_n comments for duplicate check" >&2; exit 1 ;;
-  esac
-
+  # Render first (#1109): the marker's digest is taken over the rendered comment.
   _pv_tpl="$(cfg comments.templates_dir 2>/dev/null)/qa-verdict.md"
   [ -f "$_pv_tpl" ] || _pv_tpl="$SCRIPT_DIR/../templates/comments/qa-verdict.md"
   [ -f "$_pv_tpl" ] || { echo "pipeline-vcs: post-verdict: no qa-verdict template (comments.templates_dir or $SCRIPT_DIR/../templates/comments)" >&2; exit 1; }
@@ -13021,6 +12997,43 @@ with open(sys.argv[1]) as f:
   # A blocking FAIL records that the block is QA's (#1063), so QA's later PASS
   # may clear it; the verdict marker stays the comment's last line.
   [ "$_pv_cip" -eq 1 ] || printf '\n<!-- talos:blocked-by=qa -->\n' >> "$_pv_tmpfile"
+  # The digest: lowercase SHA-256 of the text before the marker line, trailing
+  # whitespace dropped (#1109), so the marker names the verdict's content.
+  _pv_digest="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read().rstrip()).hexdigest())' "$_pv_tmpfile")" || _pv_digest=""
+  [[ "$_pv_digest" =~ ^[0-9a-f]{64}$ ]] || { echo "pipeline-vcs: post-verdict: cannot compute the verdict digest" >&2; exit 1; }
+  _pv_marker="<!-- talos:qa-verdict sha=${_pv_sha} digest=${_pv_digest} -->"
+
+  # One verdict comment per head and verdict content (#1109): a duplicate is a
+  # comment whose last line is this exact marker (same SHA and same digest). A
+  # legacy sha-only marker never matches, so a different FAIL is posted.
+  _pv_comments="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$_pv_n" ${REPO:+--repo "$REPO"} 2>/dev/null)" || _pv_comments=""
+  [ -n "$_pv_comments" ] || { echo "pipeline-vcs: post-verdict: could not fetch PR #$_pv_n comments for duplicate check" >&2; exit 1; }
+  _pv_dup="$(printf '%s' "$_pv_comments" | PA_MARKER="$_pv_marker" python3 -I -c "$(_vcs_shared_trust_py)
+import json, os, sys
+marker = os.environ.get('PA_MARKER', '')
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    print('error')
+    sys.exit(0)
+for c in data.get('comments', []):
+    if body_last_line(c.get('body', '') or '') == marker:
+        print('found')
+        sys.exit(0)
+print('none')
+")"
+  case "$_pv_dup" in
+    found)
+      echo "pipeline-vcs: post-verdict: this qa verdict already exists at $_pv_sha; not posting again" >&2
+      _pv_labels || exit 1
+      printf 'post-verdict: PR #%s qa FAIL verdict already present at %s; %s\n' "$_pv_n" "$_pv_sha" \
+        "$([ "$_pv_cip" -eq 1 ] && echo 'nothing blocked (ci-pending)' || echo 'blocked labels ensured')"
+      exit 0
+      ;;
+    none) ;;
+    *) echo "pipeline-vcs: post-verdict: could not parse PR #$_pv_n comments for duplicate check" >&2; exit 1 ;;
+  esac
+
   printf '\n%s\n' "$_pv_marker" >> "$_pv_tmpfile"
 
   _pv_out="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" comment-pr "$_pv_n" --body-file "$_pv_tmpfile" 2>&1)" || {
