@@ -135,6 +135,7 @@
 32 test-events-spend-report.sh
 125 test-evidence-branch-810.sh
 30 test-evidence-prune-817.sh
+13 test-fd3-isolation-bound.sh
 6 test-find-pr-pagination.sh
 80 test-finding-outcome-event.sh
 46 test-fix-on-first-findings.sh
