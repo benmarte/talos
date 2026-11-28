@@ -254,6 +254,10 @@
 #         <dir>` (#610; an absolute path of an existing directory, else stop
 #         reason=usage) renders `Worktree path: <dir>`; without it the line names
 #         the working directory in words. `run` passes its own checkout.
+#         `--driver-checkout` (#1111; developer only, else stop reason=usage;
+#         `run` passes it) says the stage is not worktree-isolated, works in the
+#         driver's checkout and commits only its own files, with no `--worktree`
+#         hint. Without it execution.isolation picks the note.
 #         `--embed-change` (#596; reviewer, security and docs, first shape, with
 #         --pr; anywhere else stop reason=usage) puts the change in the prompt:
 #         the spec (`view-issue --spec`: the latest `**PM spec:**` comment, else
@@ -542,6 +546,9 @@
 #         run; at the run's end: one stderr line, the end line already out)
 #         model-invalid label-failed comment-failed budget-check-failed
 #         inflight-unreadable pre-dispatch-unread
+#         checkout-dirty (#1111: on stderr, once at the start of a run whose
+#         checkout has untracked or modified files git does not ignore:
+#         `warn reason=checkout-dirty files=<n> first=<up to 3 paths>`; not a stop)
 #
 # docs-gate  Does the docs stage need an LLM? One line: `docs=dispatch
 #         reason=docs-paths paths-file=<f>` | `docs=dispatch reason=always|fetch-failed`
@@ -3768,7 +3775,8 @@ _TALOS_PROMPT_NAMES="ISSUE PR ROLE ROLE_TITLE BASE_BRANCH VCS_PROVIDER COMMENTS_
   VERIFY_TARGETED VERIFY_TIMEOUT_MS VERIFY_CI_WAIT_S VERIFY_QA_MODE VERIFY_COMMANDS REQUIRED_CHECKS_LINE
   VERIFY_TIMEOUT_LINE SPEC_SOURCE ISOLATION_NOTE PRIOR_STAGE_SUMMARY HANDOFF_LINE DRAFT_PR_LINE FIX_ROUND_LINES
   PASSED_LEAD DOCS_DIFF_INSTRUCTION TITLE BODY RESTAMP_INPUTS STOP_RULE QA_CI_WAIT_LINE QA_RULE QA_GATE_STEP
-  QA_TARGETED_LINE QA_WALK_LINE QA_CI_STEP CI_FAILURE_BLOCK DEV_TESTS_LINE FINAL_VERIFY_LINE WORKTREE_PATH CHANGE_BLOCK GUIDE_BLOCK SCRIPTS_DIR TEMPLATES_DIR INSTALL_LINES"
+  QA_TARGETED_LINE QA_WALK_LINE QA_CI_STEP CI_FAILURE_BLOCK DEV_TESTS_LINE FINAL_VERIFY_LINE WORKTREE_PATH CHANGE_BLOCK GUIDE_BLOCK SCRIPTS_DIR TEMPLATES_DIR INSTALL_LINES
+  VERIFY_WORKTREE_FLAG VERIFY_WORKTREE_NOTE"
 
 # The renderer: argv = template, values file, output file, allowed names. The
 # values file is NUL-delimited NAME, VALUE pairs; a NAME written `<NAME` carries
@@ -4168,20 +4176,21 @@ _talos_ci_excerpt() {
 # prompt <role> --issue <N> [--pr <M>] [--shape first|fix-round|restamp] [--draft]
 #        [--spec-source pm|issue-body] [--prior-file F] [--title-file F]
 #        [--body-file F] [--ci-failure-file F] [--docs-paths-file F] [--restamp-file F]
-#        [--preamble-file F] [--worktree DIR] [--embed-change]
+#        [--preamble-file F] [--worktree DIR] [--embed-change] [--driver-checkout]
 _talos_prompt() {
-  local _role="${1:-}" _issue="" _pr="" _shape=first _draft=0 _spec=pm _prior="" _title="" _body="" _ci="" _docs="" _rs="" _pre="" _wt="" _embed=0
+  local _role="${1:-}" _issue="" _pr="" _shape=first _draft=0 _spec=pm _prior="" _title="" _body="" _ci="" _docs="" _rs="" _pre="" _wt="" _embed=0 _drv=0
   local _f _h _tpl _base _td
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) : ;; *) _talos_stop unknown-role 2 ;; esac
   while [ "$#" -gt 0 ]; do
-    [ "$1" = "--draft" ] || [ "$1" = "--embed-change" ] || [ "$#" -ge 2 ] || _talos_stop usage 2
+    [ "$1" = "--draft" ] || [ "$1" = "--embed-change" ] || [ "$1" = "--driver-checkout" ] || [ "$#" -ge 2 ] || _talos_stop usage 2
     case "$1" in
       --issue) _issue="$2"; shift 2 ;;
       --pr) _pr="$2"; shift 2 ;;
       --shape) _shape="$2"; shift 2 ;;
       --draft) _draft=1; shift ;;
       --embed-change) _embed=1; shift ;;
+      --driver-checkout) _drv=1; shift ;;
       --spec-source) _spec="$2"; shift 2 ;;
       --prior-file) _prior="$2"; shift 2 ;;
       --title-file) _title="$2"; shift 2 ;;
@@ -4202,6 +4211,7 @@ _talos_prompt() {
   _talos_isnum "$_issue" || _talos_stop usage 2
   [ -z "$_pr" ] || _talos_isnum "$_pr" || _talos_stop usage 2
   case "$_spec" in pm | issue-body) : ;; *) _talos_stop usage 2 ;; esac
+  [ "$_drv" -eq 0 ] || [ "$_role" = developer ] || _talos_stop usage 2
   # #596: only the three first-shape prompts that read a PR's change take it.
   if [ "$_embed" -eq 1 ]; then
     case "$_role" in reviewer | security | docs) : ;; *) _talos_stop usage 2 ;; esac
@@ -4262,6 +4272,16 @@ _talos_prompt_role() {
         branch) _v="You are NOT worktree-isolated. Your working directory IS the orchestrator's checkout, which is clean and level with origin/$_base." ;;
         *) _talos_stop isolation-invalid ;;
       esac
+      # #1111: `run` makes the developer no worktree, whatever the isolation key
+      # says: its prompt names the driver's checkout and offers no --worktree.
+      if [ "$_drv" -eq 1 ]; then
+        _v="You are NOT worktree-isolated. Your working directory IS the driver's checkout (\`talos.sh run\`): no worktree was created for you."$'\n'"Commit only the files this issue needs, and never an untracked file you did not create. \`pipeline-worktree.sh checkpoint\` runs \`git add -A\`: when \`git status\` shows an untracked file you did not create, skip the checkpoint and commit your own files by path."
+        _talos_pv VERIFY_WORKTREE_FLAG ""
+        _talos_pv VERIFY_WORKTREE_NOTE ""
+      else
+        _talos_pv VERIFY_WORKTREE_FLAG " [--worktree <ABSOLUTE_PATH_OF_THIS_WORKTREE>]"
+        _talos_pv VERIFY_WORKTREE_NOTE "(worktree isolation: pass --worktree; branch isolation: omit it.)"
+      fi
       _talos_pv ISOLATION_NOTE "$_v"
       [ "$_spec" = pm ] && _v="the PM spec" || _v="the issue body (PM was skipped)"
       _talos_pv SPEC_SOURCE "$_v"
@@ -6305,6 +6325,25 @@ _talos_run_continue() {
   exec bash "$SCRIPT_DIR/talos.sh" run --max-iterations "$1"
 }
 
+# _talos_run_dirty (#1111): stages commit in this checkout, and the developer's
+# checkpoint is `git add -A`, so files already dirty here are named once, on
+# stderr. A warning only: a resumed run may find its own work. File names are
+# data, so the line goes through the sanitiser.
+_talos_run_dirty() {
+  local _s="$_CFG_CACHE_DIR/checkout-status"
+  git --no-optional-locks status --porcelain -z --untracked-files=all > "$_s" 2> /dev/null || return 0
+  [ -s "$_s" ] || return 0
+  python3 -I -c 'import sys
+entries = iter(open(sys.argv[1], "rb").read().split(b"\0")[:-1])
+paths = []
+for e in entries:
+    paths.append(e[3:])
+    if b"R" in e[:2] or b"C" in e[:2]:
+        next(entries, None)  # a rename or copy carries its old path too
+sys.stdout.buffer.write(b"warn\0reason=checkout-dirty files=%d first=%s\0" % (len(paths), b",".join(paths[:3])))' "$_s" \
+    | python3 -I -c "$_TALOS_SANITISER" >&2
+}
+
 # ── run: the loop (#472) ─────────────────────────────────────────────────────
 # One pass = `next` (the one call the playbook's Step 2 was), the act branch,
 # `done` (the one bookkeeping write). The loop ends on wait/ask-owner, a gate
@@ -6356,6 +6395,8 @@ _talos_run_loop() {
   # the first stage dispatch -- never via a tracked .gitignore commit.
   # Idempotent and never fails outside a repository.
   _talos_ignore_in_tree
+  # Once per run: the pass after a merge's exec is the same run.
+  [ "$_fresh" -eq 0 ] || _talos_run_dirty
   TALOS_RUN_PID="$$"; export TALOS_RUN_PID
   # The claim identity (#560), resolved once for the whole run: every `next`,
   # collect and claim below inherits it through TALOS_CLAIM_STATE.
@@ -6733,6 +6774,8 @@ _talos_run_dispatch() {
   case "$_role:$_shape" in reviewer: | security: | docs:) _pargs+=(--embed-change) ;; esac
   # #610: QA runs in the driver's own checkout, so its prompt names it.
   [ "$_role" != qa ] || _pargs+=(--worktree "$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")")
+  # #1111: the developer runs there too, and its prompt says so.
+  [ "$_role" != developer ] || _pargs+=(--driver-checkout)
   # #640: docs edits and commits on the PR's head branch, so it runs in a
   # worktree of that branch, never in the driver's checkout (in a fresh clone
   # that checkout is on the base branch, and commit-docs refuses there).
