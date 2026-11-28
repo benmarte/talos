@@ -1959,6 +1959,9 @@ _fo_unavailable() {  # <runner>: 0 when a FALLBACK runner cannot be started
 }
 _fo_checkpoint() {
   [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
+  # #1116: only the roles that edit files have work to save; any other role's
+  # checkpoint could only commit what it left behind (QA screenshots).
+  case "$ROLE" in developer | docs) : ;; *) return 0 ;; esac
   local _crc=0
   if [ -f "$SCRIPT_DIR/pipeline-worktree.sh" ]; then
     bash "$SCRIPT_DIR/pipeline-worktree.sh" checkpoint "$TALOS_ISSUE_NUMBER" >/dev/null 2>&1 || _crc=$?
@@ -2157,6 +2160,10 @@ EOF
 # The stage's wall time (#532): from the first attempt to the runner's exit,
 # recorded on stage_complete unless the caller supplies TALOS_STAGE_DURATION_S.
 _STAGE_T0=$SECONDS
+# #1116: what is untracked now predates the stage; a checkpoint leaves it alone.
+if [ -n "$TALOS_ISSUE_NUMBER" ] && ! _talos_write_baseline "$TALOS_ISSUE_NUMBER"; then
+  echo "pipeline-agent: [warn] could not record the stage-start baseline -- a checkpoint may commit untracked files that predate the stage (role=$ROLE)" >&2
+fi
 _guard_collect
 _guard_record
 if [ "${#CHAIN[@]}" -eq 0 ]; then
