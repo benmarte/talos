@@ -15,9 +15,11 @@
 #          pipeline-config.sh merge.method squash
 #
 # Config files (#526, JSON only): exactly two, both canonical-named:
-#   PROJECT  ./talos.pipeline.json  ($PIPELINE_CONFIG env var overrides with an
-#            explicit pointer to a .json file; a pointer at a .yml/.yaml file
-#            is refused like any other legacy file, see the gate below)
+#   PROJECT  lookup order (#1110): $PIPELINE_CONFIG (an explicit pointer to a
+#            .json file; a pointer at a .yml/.yaml file is refused like any
+#            other legacy file, see the gate below), then ./talos.pipeline.json,
+#            then $(git rev-parse --show-toplevel)/talos.pipeline.json (the repo
+#            or worktree root, so a verb run from a subfolder keeps the config)
 #   GLOBAL   ${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json
 #   No config found — returns the default (or empty string).
 #
@@ -148,7 +150,8 @@ fi
 #                  run inside the loader's python3 process: no extra spawn.
 #   2. project     $PIPELINE_CONFIG (an explicit pointer; must be a .json file,
 #                  a .yml/.yaml pointer is refused like any other legacy file),
-#                  else ./talos.pipeline.json. The user-level layer sits
+#                  else ./talos.pipeline.json, else the git toplevel's
+#                  talos.pipeline.json (#1110). The user-level layer sits
 #                  under whichever one is found.
 #   3. env         the variable in the table's env column, when set and not
 #                  empty. No generic TALOS_CFG_* scheme.
@@ -176,15 +179,46 @@ _cfg_user_dir() {
   fi
 }
 
+# The project layer directory (#1110), for canonical-path loads (no pointer):
+# empty when it is the current directory (callers keep the bare relative names),
+# else "<git toplevel>/" (worktree root in a linked worktree) when the cwd holds
+# no talos.pipeline.* file and the toplevel does. Returns 1 when there is no
+# project layer directory at all. Not in a repo, or no git: silent, status 1.
+# Resolved once per process (_CFG_PROJECT_DIR_SET), the cwd never changes here.
+_cfg_project_dir() {
+  if [ -z "${_CFG_PROJECT_DIR_SET:-}" ]; then
+    _CFG_PROJECT_DIR_SET=1 _CFG_PROJECT_DIR_RC=1 _CFG_PROJECT_DIR=""
+    local _n _top
+    for _n in json yml yaml; do
+      [ -f "$_CFG_PROJECT_NAME.$_n" ] && { _CFG_PROJECT_DIR_RC=0; break; }
+    done
+    if [ "$_CFG_PROJECT_DIR_RC" = "1" ]; then
+      _top="$(git rev-parse --show-toplevel 2>/dev/null)" || _top=""
+      if [ -n "$_top" ]; then
+        for _n in json yml yaml; do
+          [ -f "$_top/$_CFG_PROJECT_NAME.$_n" ] && { _CFG_PROJECT_DIR="$_top/"; _CFG_PROJECT_DIR_RC=0; break; }
+        done
+      fi
+    fi
+  fi
+  printf '%s' "$_CFG_PROJECT_DIR"
+  return "$_CFG_PROJECT_DIR_RC"
+}
+
 # Prints the project config path, or nothing when there is none.
 _locate_project_cfg() {
   if [ -n "${PIPELINE_CONFIG:-}" ]; then
     if [ -f "$PIPELINE_CONFIG" ]; then printf '%s' "$PIPELINE_CONFIG"; fi
   else
-    local _p="$_CFG_PROJECT_NAME.json"
+    local _d _p
+    _d="$(_cfg_project_dir)" || return 0
+    _p="$_d$_CFG_PROJECT_NAME.json"
     if [ -f "$_p" ]; then printf '%s' "$_p"; fi
   fi
 }
+# Resolve once in this shell so every $(...) caller below inherits the answer
+# (one git spawn at most per invocation). A pointer never consults it.
+[ -n "${PIPELINE_CONFIG:-}" ] || _cfg_project_dir >/dev/null || :
 
 # Prints the user-level config path, or nothing when there is none.
 _locate_user_cfg() {
@@ -248,11 +282,18 @@ _cfg_project_problem() {
         return 0 ;;
     esac
   fi
+  # The project layer directory (#1110): the cwd (bare names, as before) or the
+  # git toplevel (absolute names).
+  _cv_dir="$(_cfg_project_dir)" || return 0
+  _winner="$_cv_dir$_winner"
   for _n in "$_CFG_PROJECT_NAME.yml" "$_CFG_PROJECT_NAME.yaml"; do
-    if [ -f "$_n" ]; then _strays="$_strays$_sep$_n"; _sep=" "; fi
+    if [ -f "$_cv_dir$_n" ]; then _strays="$_strays$_sep$_cv_dir$_n"; _sep=" "; fi
   done
   [ -n "$_strays" ] || return 0
-  if [ -f "$_winner" ]; then
+  _cv_path="$_winner"
+  _winner="$(_cfg_safe_path "$_winner")"
+  _strays="$(_cfg_safe_path "$_strays")"
+  if [ -f "$_cv_path" ]; then
     printf 'pipeline-config: reason=config-shadowed winner=%s also-present=%s rm %s  # or merge them into the winner first\n' \
       "$_winner" "$(printf '%s' "$_strays" | tr ' ' ',')" "$_strays"
   else
@@ -262,12 +303,18 @@ _cfg_project_problem() {
 }
 
 _cfg_user_problem() {
-  local _dir _shown_dir _strays="" _n _winner _sep="" _has_winner
+  local _dir _shown_dir _strays="" _n _winner _sep="" _has_winner _proj
   _dir="$(_cfg_user_dir)"
   [ -n "$_dir" ] || return 0
   # The user directory can be the project directory (TALOS_HOME=.): the project
-  # gate already covered it, so never report the same files twice.
+  # gate already covered it, so never report the same files twice. The project
+  # directory is the cwd or, run from a subfolder, the git toplevel (#1110).
   [ "$_dir" = "$PWD" ] && return 0
+  if [ -z "${PIPELINE_CONFIG:-}" ] && _proj="$(_cfg_project_dir)" && [ -n "$_proj" ]; then
+    _proj="${_proj%/}"
+    [ "$_dir" = "$_proj" ] && return 0
+    [ "$(cd "$_dir" 2>/dev/null && pwd -P)" = "$(cd "$_proj" 2>/dev/null && pwd -P)" ] && return 0
+  fi
   _winner="$_dir/$_CFG_PROJECT_NAME.json"
   for _n in "$_CFG_PROJECT_NAME.yml" "$_CFG_PROJECT_NAME.yaml"; do
     if [ -f "$_dir/$_n" ]; then _strays="$_strays$_sep$_dir/$_n"; _sep=" "; fi

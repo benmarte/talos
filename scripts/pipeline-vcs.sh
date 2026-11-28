@@ -953,7 +953,14 @@ fi
 _TALOS_CFG="${PIPELINE_CONFIG:-}"
 if [ -z "$_TALOS_CFG" ]; then
   # The canonical project config only (#526): no name list, no precedence.
-  if [ -f "talos.pipeline.json" ]; then _TALOS_CFG="talos.pipeline.json"; fi
+  if [ -f "talos.pipeline.json" ]; then _TALOS_CFG="talos.pipeline.json"
+  else
+    # Run from a subfolder (#1110): the repo (or worktree) root's config.
+    _TALOS_CFG_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || _TALOS_CFG_TOP=""
+    if [ -n "$_TALOS_CFG_TOP" ] && [ -f "$_TALOS_CFG_TOP/talos.pipeline.json" ]; then
+      _TALOS_CFG="$_TALOS_CFG_TOP/talos.pipeline.json"
+    fi
+  fi
 fi
 
 # ── Config-parse warning (#116) ───────────────────────────────────────────────
