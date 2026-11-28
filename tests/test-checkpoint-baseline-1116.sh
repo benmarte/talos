@@ -122,6 +122,20 @@ assert_eq "1" "$rc" "AC1 an unreadable baseline: the checkpoint exits 1"
 assert_eq "$HEAD7" "$(git -C "$CO" rev-parse HEAD)" "AC1 an unreadable baseline: nothing is committed"
 rmdir "$BASELINE"
 
+# ── AC3 (same): no baseline keeps today's behaviour ──────────────────────────
+CO3="$SANDBOX/nobase"
+new_checkout "$CO3" 9
+printf 'notes\n' > "$CO3/NOTES-local.md"
+mkdir -p "$CO3/qa shots"
+printf 'png\n' > "$CO3/qa shots/home 375.png"
+printf 'S=1\n' > "$CO3/.env"
+(cd "$CO3" && bash "$WT" checkpoint 9 </dev/null >/dev/null 2>"$ERR"); rc=$?
+COMMITTED="$(git -C "$CO3" show --name-only --format= HEAD)"
+assert_eq "0" "$rc" "AC3 no baseline: the checkpoint exits 0"
+assert_contains "$COMMITTED" "NOTES-local.md" "AC3 no baseline: an untracked file is committed"
+assert_contains "$COMMITTED" "qa shots/home 375.png" "AC3 no baseline: every untracked file is committed"
+assert_not_contains "$COMMITTED" ".env" "AC3 no baseline: a forbidden file is not committed"
+
 # ── AC4: a baseline of another checkout is ignored ───────────────────────────
 CO2="$SANDBOX/linked"
 rm -f "${CO:?}/b.log" "${CO:?}/c.log"
