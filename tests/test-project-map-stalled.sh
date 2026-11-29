@@ -133,7 +133,7 @@ ev_at "$OLD_TS" merged orchestrator 75 80 "" ""
 ev merged orchestrator 76 81 "" "" 20
 snap none none
 PAGE="$(render)"
-OLD="${OLD_TS:0:10} ${OLD_TS:11:5}"
+OLD="${OLD_TS:0:10} ${OLD_TS:11:5} UTC"
 assert_contains "$PAGE" "<time>$OLD</time>" "AC3 a row from before today shows the date and the time" "$PAGE"
 NEW_ROW="$(grep -o '<time>[^<]*</time><span><a[^>]*>#76' <<< "$PAGE" | head -1)"
 assert_contains "$NEW_ROW" "<time>" "AC3 the row from today is on the page" "$PAGE"

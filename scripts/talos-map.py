@@ -861,7 +861,7 @@ class MapPage:
                 continue
             old = bool(ts and ts.date() < now.date())
             feed.append('<li><time>%s</time><span>%s %s</span></li>' % (
-                ts.strftime("%Y-%m-%d %H:%M" if old else "%H:%M") if ts else "—",
+                (fmt_ts(ts) if old else ts.strftime("%H:%M")) if ts else "—",
                 link(self.links.issue(e["issue"]), "#%d" % e["issue"]), what))
         return feed
 
