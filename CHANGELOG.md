@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: the project map's activity feed shows an event from an earlier UTC day as `YYYY-MM-DD HH:MM UTC`, the format of every other stamp on the page, instead of dropping ` UTC` (which also failed CI when the map tests ran just after midnight UTC); a same-day event still reads `HH:MM` (#1120)
 - test: `test-check-table-fd3-isolation.sh` no longer flakes under load: each `pr-checks-required` / `ref-checks-required` call is bounded by `FD3_CALL_BOUND` seconds (default 60, was a fixed 10), and a verb that blocks on fd 3 is still reported as a hang; `scripts/` is unchanged (#1118)
 - fix: `pipeline-worktree.sh checkpoint` no longer commits and pushes untracked files that were in the checkout before the stage started (QA screenshots, local notes): `pipeline-agent.sh` records them as the issue's stage-start baseline and the checkpoint leaves them unstaged, naming them on stderr; with no baseline it behaves as before, and a provider failover now checkpoints only the `developer` and `docs` roles
 - fix: a pipeline verb run from a subfolder (e.g. `web/` in a monorepo) no longer loses the project config: when `./talos.pipeline.json` is absent, `pipeline-config.sh` and `pipeline-vcs.sh` read the git toplevel's `talos.pipeline.json`, so `create-pr` keeps targeting `base_branch` instead of the default branch; `$PIPELINE_CONFIG` and a config in the current directory still win

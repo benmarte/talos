@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-map-dashboard-midnight.sh -- the map's Activity times do not depend on
 # the time of day the test runs at (#1023). The map shows today's entries as
-# `HH:MM` and an older one as `YYYY-MM-DD HH:MM`, both read against one clock;
+# `HH:MM` and an older one as `YYYY-MM-DD HH:MM UTC`, both read against one clock;
 # `TALOS_NOW` (unix seconds) pins that clock, as it does for the lease code.
 #   AC1 the clock pinned to just after UTC midnight (2026-06-15T00:05:00Z)
 #   AC2 the clock pinned to midday (2026-06-15T12:00:00Z): the same entries
@@ -55,7 +55,7 @@ print(int(datetime.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ").replace(
 
 # One entry the day before the pinned day and three on it.
 fixture 2026-06-14T23:00:00Z 2026-06-14T23:50:00Z 2026-06-15T00:02:00Z 2026-06-15T00:03:00Z 2026-06-15T00:04:00Z
-WANT="00:04 00:03 00:02 2026-06-14 23:50"
+WANT="00:04 00:03 00:02 2026-06-14 23:50 UTC"
 
 PAGE="$(TALOS_NOW="$(epoch 2026-06-15T00:05:00Z)" render)"
 assert_eq "$WANT" "$(times "$PAGE")" "AC1 five minutes after UTC midnight the Activity reads HH:MM for today and a date for yesterday" "$(cat "$SANDBOX/err")"
@@ -70,6 +70,6 @@ TODAY="$(python3 -I -c 'import datetime; print(datetime.datetime.now(datetime.ti
 fixture "${YDAY}T12:00:00Z" "${YDAY}T23:59:00Z" "${TODAY}T00:00:00Z" "${TODAY}T00:00:01Z" "${TODAY}T00:00:02Z"
 unset TALOS_NOW
 PAGE="$(render)"
-assert_eq "00:00 00:00 00:00 $YDAY 23:59" "$(times "$PAGE")" "AC3 with no override a same-day fixture reads HH:MM, a day-old one a date" "$(cat "$SANDBOX/err")"
+assert_eq "00:00 00:00 00:00 $YDAY 23:59 UTC" "$(times "$PAGE")" "AC3 with no override a same-day fixture reads HH:MM, a day-old one a date" "$(cat "$SANDBOX/err")"
 
 finish
