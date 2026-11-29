@@ -10,6 +10,7 @@ make_sandbox
 use_stubs
 
 VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
+FD3_CALL_BOUND="${FD3_CALL_BOUND:-60}"
 SHA="1111111111111111111111111111111111111111"
 ERR="$SANDBOX/err.txt"
 NAME="test (ubuntu-latest)"
@@ -31,15 +32,18 @@ _runs() {
 _check() { printf '%s\t%s\t1m\thttps://ci/run\t%s' "$NAME" "$1" "$2"; }
 
 # _verb <pr|ref> <fd3 source>: run the verb with fd 3 open to <fd3 source> (a
-# path, or "none" for a closed fd 3). Sets RC and ERRS; bounded by timeout.
+# path, or "none" for a closed fd 3). Sets RC and ERRS; each call is bounded by
+# FD3_CALL_BOUND seconds. The bound is large on purpose: a blocked verb never
+# returns, so 60 s catches it as surely as 10 s, while load alone made a call
+# outlast 10 s (#1118).
 _verb() {
   local leg="$1" src="$2"
   if [ "$leg" = pr ]; then
-    if [ "$src" = none ]; then timeout 10 bash "$VCS" pr-checks-required 42 >/dev/null 2>"$ERR"
-    else timeout 10 bash "$VCS" pr-checks-required 42 >/dev/null 2>"$ERR" 3<>"$src"; fi
+    if [ "$src" = none ]; then timeout "$FD3_CALL_BOUND" bash "$VCS" pr-checks-required 42 >/dev/null 2>"$ERR"
+    else timeout "$FD3_CALL_BOUND" bash "$VCS" pr-checks-required 42 >/dev/null 2>"$ERR" 3<>"$src"; fi
   else
-    if [ "$src" = none ]; then timeout 10 bash "$VCS" ref-checks-required "$SHA" >/dev/null 2>"$ERR"
-    else timeout 10 bash "$VCS" ref-checks-required "$SHA" >/dev/null 2>"$ERR" 3<>"$src"; fi
+    if [ "$src" = none ]; then timeout "$FD3_CALL_BOUND" bash "$VCS" ref-checks-required "$SHA" >/dev/null 2>"$ERR"
+    else timeout "$FD3_CALL_BOUND" bash "$VCS" ref-checks-required "$SHA" >/dev/null 2>"$ERR" 3<>"$src"; fi
   fi
   RC=$?
   ERRS="$(cat "$ERR")"
