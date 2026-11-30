@@ -46,8 +46,30 @@ jobs:
     # A hung test must cost half an hour, not GitHub's 6-hour default.
     timeout-minutes: 30
     runs-on: macos-latest
+    env:
+      # Keep in step with the workflow-lint job in tests.yml: tests/test-workflow-lint.sh
+      # runs in a shard and, under CI, fails when actionlint is not on PATH (#1006).
+      ACTIONLINT_VERSION: '1.7.12'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The darwin asset for the runner's architecture, checked against the release's
+      # own checksums file. shell: bash adds pipefail, so a tarball the checksums
+      # file does not list fails the step.
+      - name: Install actionlint (pinned version, checksum verified)
+        shell: bash
+        run: |
+          case "$(uname -m)" in
+            arm64) arch=arm64 ;;
+            x86_64) arch=amd64 ;;
+            *) echo "no actionlint asset for $(uname -m)" >&2; exit 1 ;;
+          esac
+          base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
+          tarball="actionlint_${ACTIONLINT_VERSION}_darwin_${arch}.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${tarball}" "${base}/${tarball}"
+          curl -fsSL -o "${RUNNER_TEMP}/checksums.txt" "${base}/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+          (cd "${RUNNER_TEMP}" && grep " ${tarball}\$" checksums.txt | shasum -a 256 -c -)
+          tar -xzf "${RUNNER_TEMP}/${tarball}" -C "${RUNNER_TEMP}" actionlint
+          echo "${RUNNER_TEMP}" >> "${GITHUB_PATH}"
       - name: Run test shard
         run: bash tests/run-tests.sh --no-cache --quiet --shard ${{ matrix.shard }}
 

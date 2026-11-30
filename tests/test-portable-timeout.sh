@@ -141,10 +141,11 @@ assert_eq "" "$(bare_calls "$TALOS_ROOT/tests")" "AC4 no file under tests/ other
 inner_fails() { grep -A1 '^FAIL' "$1" | head -20 | sed 's/^FAIL  /inner failure: /'; }
 env PATH="$MINBIN" "$BASH" "$TALOS_ROOT/tests/test-check-table-fd3-isolation.sh" > "$SANDBOX/ac5.out" 2>&1; rc=$?
 assert_eq_ctx "0" "$rc" "AC5 test-check-table-fd3-isolation.sh passes without timeout/gtimeout" "$(inner_fails "$SANDBOX/ac5.out")"
-# Positive control: the fallback hands fd 3 to the command, so a verb that
-# blocks on it is still caught (a timer that closed fd 3 would pass AC5 blindly).
-env PATH="$MINBIN" "$BASH" "$TALOS_ROOT/tests/test-fd3-isolation-bound.sh" > "$SANDBOX/ac5b.out" 2>&1; rc=$?
-assert_eq_ctx "0" "$rc" "AC5 without timeout/gtimeout a verb that blocks on fd 3 is still reported as a hang" "$(inner_fails "$SANDBOX/ac5b.out")"
+# Positive control: the fallback hands fd 3 to the command. A timer that closed
+# it would let that file pass without testing fd 3 at all.
+printf 'on fd three\n' > "$SANDBOX/fd3.txt"
+out="$(min_bounded 5 sh -c 'cat <&3' 3< "$SANDBOX/fd3.txt" 2>&1)"
+assert_eq "on fd three" "$out" "AC5 without timeout/gtimeout the command still reads the caller's fd 3"
 
 # ── AC6: the canary's macOS job installs the pinned actionlint ──────────────
 CANARY="$TALOS_ROOT/.github/workflows/canary.yml"

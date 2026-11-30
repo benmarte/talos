@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: the nightly canary's macOS shards pass again: tests bound a command with `run_bounded` in `tests/helpers.sh` (`timeout`, then `gtimeout`, then a `python3` timer) instead of a bare `timeout`, which GitHub's macOS runner lacks, and the canary's macOS job installs the same pinned, checksum-verified actionlint as `tests.yml`; `scripts/` is unchanged (#1122)
 - fix: the project map's activity feed shows an event from an earlier UTC day as `YYYY-MM-DD HH:MM UTC`, the format of every other stamp on the page, instead of dropping ` UTC` (which also failed CI when the map tests ran just after midnight UTC); a same-day event still reads `HH:MM` (#1120)
 - test: `test-check-table-fd3-isolation.sh` no longer flakes under load: each `pr-checks-required` / `ref-checks-required` call is bounded by `FD3_CALL_BOUND` seconds (default 60, was a fixed 10), and a verb that blocks on fd 3 is still reported as a hang; `scripts/` is unchanged (#1118)
 - fix: `pipeline-worktree.sh checkpoint` no longer commits and pushes untracked files that were in the checkout before the stage started (QA screenshots, local notes): `pipeline-agent.sh` records them as the issue's stage-start baseline and the checkpoint leaves them unstaged, naming them on stderr; with no baseline it behaves as before, and a provider failover now checkpoints only the `developer` and `docs` roles

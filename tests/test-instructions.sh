@@ -210,14 +210,14 @@ out="$(cd "$R" && bash "$INSTR" write "$R" 2>&1)"
 assert_contains "$out" "2.1.277" "an @A* import line is not glob-expanded into AGENTS.md"
 
 # A CLAUDE.md that is not a regular file is never opened: a FIFO would hang the
-# read. Needs timeout(1); skipped (with a note) where it is absent.
+# read. Skipped (with a note) where mkfifo is unavailable.
 R="$(new_repo claude-fifo)"
-if command -v timeout >/dev/null 2>&1 && mkfifo "$R/CLAUDE.md" 2>/dev/null; then
-  out="$(timeout 10 bash "$INSTR" write "$R" 2>&1)"; rc=$?
+if mkfifo "$R/CLAUDE.md" 2>/dev/null; then
+  out="$(run_bounded 10 bash "$INSTR" write "$R" 2>&1)"; rc=$?
   assert_eq "0" "$rc" "a FIFO named CLAUDE.md does not hang or fail write"
   assert_contains "$out" "$R/CLAUDE.md" "a FIFO CLAUDE.md is still reported by the notice"
 else
-  echo "  skip  FIFO CLAUDE.md check: timeout(1) or mkfifo not available"
+  echo "  skip  FIFO CLAUDE.md check: mkfifo not available"
 fi
 
 # An ancestor up to the git top-level counts; the line is the path from that file.
