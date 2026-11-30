@@ -17,13 +17,13 @@ if [ "$(printf '%s\n' "$DEFAULT" | grep -c .)" -eq 1 ] && [ "$DEFAULT" -ge 60 ];
 else
   fail "AC1 FD3_CALL_BOUND is set once, overridable, with a default of at least 60" "default read: '$DEFAULT'"
 fi
-USES="$(grep -o 'timeout "\$FD3_CALL_BOUND"' "$TARGET" | grep -c . || true)"
+USES="$(grep -o 'run_bounded "\$FD3_CALL_BOUND"' "$TARGET" | grep -c . || true)"
 if [ "$USES" -ge 4 ]; then
-  pass "AC1 the timeout calls use \"\$FD3_CALL_BOUND\""
+  pass "AC1 the bounded calls use \"\$FD3_CALL_BOUND\""
 else
-  fail "AC1 the timeout calls use \"\$FD3_CALL_BOUND\"" "expected at least 4 uses, found $USES"
+  fail "AC1 the bounded calls use \"\$FD3_CALL_BOUND\"" "expected at least 4 uses, found $USES"
 fi
-assert_eq "" "$(grep -nE 'timeout[[:space:]]+[0-9]' "$TARGET" || true)" "AC1 no timeout call has a literal number of seconds"
+assert_eq "" "$(grep -nE 'run_bounded[[:space:]]+[0-9]' "$TARGET" || true)" "AC1 no bounded call has a literal number of seconds"
 
 # ── AC2: a verb that blocks on fd 3 is still reported as a hang ──────────────
 # A copy of the repo layout made of links, except pipeline-vcs.sh: a stub that
@@ -38,7 +38,7 @@ done
 printf 'cat <&3 >/dev/null 2>&1\nexit 0\n' > "$FAKE/scripts/pipeline-vcs.sh"
 
 OUT="$SANDBOX/fd3-run.txt"
-TALOS_ROOT="$FAKE" FD3_CALL_BOUND=2 timeout 30 bash "$FAKE/tests/$NAME" >"$OUT" 2>&1
+TALOS_ROOT="$FAKE" FD3_CALL_BOUND=2 run_bounded 30 bash "$FAKE/tests/$NAME" >"$OUT" 2>&1
 RC=$?
 if [ "$RC" -ne 0 ] && [ "$RC" -ne 124 ]; then
   pass "AC2 with FD3_CALL_BOUND=2 a blocking verb fails the file within 30 s"

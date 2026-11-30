@@ -39,11 +39,11 @@ _check() { printf '%s\t%s\t1m\thttps://ci/run\t%s' "$NAME" "$1" "$2"; }
 _verb() {
   local leg="$1" src="$2"
   if [ "$leg" = pr ]; then
-    if [ "$src" = none ]; then timeout "$FD3_CALL_BOUND" bash "$VCS" pr-checks-required 42 >/dev/null 2>"$ERR"
-    else timeout "$FD3_CALL_BOUND" bash "$VCS" pr-checks-required 42 >/dev/null 2>"$ERR" 3<>"$src"; fi
+    if [ "$src" = none ]; then run_bounded "$FD3_CALL_BOUND" bash "$VCS" pr-checks-required 42 >/dev/null 2>"$ERR"
+    else run_bounded "$FD3_CALL_BOUND" bash "$VCS" pr-checks-required 42 >/dev/null 2>"$ERR" 3<>"$src"; fi
   else
-    if [ "$src" = none ]; then timeout "$FD3_CALL_BOUND" bash "$VCS" ref-checks-required "$SHA" >/dev/null 2>"$ERR"
-    else timeout "$FD3_CALL_BOUND" bash "$VCS" ref-checks-required "$SHA" >/dev/null 2>"$ERR" 3<>"$src"; fi
+    if [ "$src" = none ]; then run_bounded "$FD3_CALL_BOUND" bash "$VCS" ref-checks-required "$SHA" >/dev/null 2>"$ERR"
+    else run_bounded "$FD3_CALL_BOUND" bash "$VCS" ref-checks-required "$SHA" >/dev/null 2>"$ERR" 3<>"$src"; fi
   fi
   RC=$?
   ERRS="$(cat "$ERR")"

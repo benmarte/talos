@@ -17,8 +17,9 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 
 # Summed table seconds (per-file times, not shard wall time). About 10% over the
-# heaviest shard (2258) of the table refit from CI run 45036167034 (#971).
-SHARD_WEIGHT_BOUND=2490
+# heaviest shard (2491) of the table refit from CI run 45036167034 (#971) plus
+# the files added since, which had used up the first 10% (#1122).
+SHARD_WEIGHT_BOUND=2740
 
 TIMINGS="$TALOS_ROOT/tests/timings.txt"
 REAL_RUN_TESTS="$TALOS_ROOT/tests/run-tests.sh"

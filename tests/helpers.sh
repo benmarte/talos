@@ -367,6 +367,40 @@ talos_prompt_text() {
 # (core or one ref) reads that file directly.
 playbook_text() { cat "$TALOS_ROOT/skills/pipeline/SKILL.md" "$TALOS_ROOT"/skills/pipeline/refs/*.md; }
 
+# ── bounded runs (#1122) ─────────────────────────────────────────────────────
+# run_bounded <seconds> <command...>: run a command (not a shell function) with
+# a time limit. GitHub's macOS runner has no `timeout`, so no test calls it
+# directly: timeout, then gtimeout, then a python3 timer that kills the
+# command's process group (the order of talos-statusline.sh's _run). Exits 124
+# when the bound is hit, else with the command's own status. close_fds=False:
+# the command keeps the caller's fds (Popen would otherwise close fd 3).
+run_bounded() {
+  local _rb_s="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$_rb_s" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$_rb_s" "$@"
+  else
+    python3 -I -c 'import os, signal, subprocess, sys
+try:
+    p = subprocess.Popen(sys.argv[2:], start_new_session=True, close_fds=False)
+except OSError as e:
+    print("run_bounded: %s: %s" % (sys.argv[2], e.strerror), file=sys.stderr)
+    sys.exit(127 if isinstance(e, FileNotFoundError) else 126)
+try:
+    rc = p.wait(float(sys.argv[1]))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    p.wait()
+    sys.exit(124)
+sys.exit(rc if rc >= 0 else 128 - rc)' "$_rb_s" "$@"
+  fi
+}
+
 # finish — print summary for this file and exit non-zero on any failure.
 # ── wall-clock checks (#593) ─────────────────────────────────────────────────
 # A test that times work shares the CPU with the rest of the suite, so a fixed
