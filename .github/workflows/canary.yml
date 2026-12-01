@@ -42,7 +42,9 @@ jobs:
       # Let every shard finish: a red shard should still report its own failures.
       fail-fast: false
       matrix:
-        shard: ['1/4', '2/4', '3/4', '4/4']
+        # 6, not the 4 of tests.yml: the macOS runner is slow enough that a
+        # quarter of the suite can pass the 30 minutes below (#1125).
+        shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
     # A hung test must cost half an hour, not GitHub's 6-hour default.
     timeout-minutes: 30
     runs-on: macos-latest
