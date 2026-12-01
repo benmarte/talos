@@ -223,7 +223,7 @@ claude plugin install talos@talos
 
 ### Upgrading from v0.23.1
 
-v0.24.0 makes visual checks optional and fixes three threat-stage and PM-spec faults (#1095, #1088, #1089, #1090). Re-run `bash install.sh --global` and restart the Claude Code sessions that drive Talos. The Buzz plugin is unchanged.
+v0.24.0 makes visual checks optional, fixes three threat-stage and PM-spec faults (#1095, #1088, #1089, #1090), and adds the reliability fixes below. Re-run `bash install.sh --global` and restart the Claude Code sessions that drive Talos. The Buzz plugin is unchanged.
 
 - **A prose criterion QA cannot check no longer fails the PR.** `qa.unverifiable` (repo-only) defaults to `note`: a `(prose: ...)` criterion QA has no harness, tool or permission for is reported as `AC<n> prose unverified (<why>)` under **Needs a human**, and a PR whose test criteria pass gets `qa:pass`. A failing test criterion or a code defect is still a FAIL. Set `qa.unverifiable: fail` to keep the old verdict.
 - **Optional browser for QA and the developer.** `qa.browser: playwright` (default `off`) gives the claude runner's `qa` and `developer` stages a pinned headless Playwright MCP server (`templates/mcp/playwright.json`, screenshots in `.talos/qa-shots`). A repo whose own `.mcp.json` defines `playwright` keeps its server. `install.sh --with-browser` pre-installs Chromium (about 150 MB, off by default). The browser refuses `file:` URLs, so QA checks a page served by the repo's dev server.
@@ -231,6 +231,9 @@ v0.24.0 makes visual checks optional and fixes three threat-stage and PM-spec fa
 - **The threat stage sends only its findings.** It pipes its `## Threat model` section to the new `pipeline-vcs.sh post-threat-model <n> --body-file -`, and Talos posts the latest PM spec, unchanged, above it. It runs once per spec: when its run leaves no `## Threat model`, `next` stops `reason=threat-unresolved issue=<n>` instead of dispatching it again (before, it could loop without end). See [the stop table](#a-run-stops) for what to do.
 - **Long specs post in parts.** A headless `claude -p` session refuses a Bash command over about 9 KB (`Parser aborted`), so the PM builds a spec over about 6 KB with the new `pipeline-vcs.sh draft-append <name> --body-file -` (files in the git-ignored `.talos/drafts/`) and posts it with `--body-file <path>`.
 - `agents/pm.md` adds one rule: a criterion's test never runs other test files or the whole suite.
+- **Checkpoints keep files that were there before the stage.** QA screenshots, local notes and other untracked files present when a stage starts are left unstaged and named on stderr instead of being committed and pushed (#1116). A provider failover now checkpoints only the `developer` and `docs` roles.
+- **Monorepo subfolders keep the project config.** A pipeline verb run from a subfolder reads the git toplevel's `talos.pipeline.json` when the current folder has none, so `create-pr` still targets `base_branch` (#1110).
+- **Other fixes.** Under `talos.sh run` the developer brief names the driver's checkout and a dirty checkout is warned (`warn reason=checkout-dirty`, #1111); a second, different QA FAIL on an unchanged head reaches the PR (#1109); a stale lock-reclaim gate is cleared safely (#1105); CRLF specs count as threat-modelled (#1099); Azure DevOps comment headings survive the round trip (#1101); the map's activity feed keeps ` UTC` on stamps from an earlier day (#1120).
 
 ### Upgrading from v0.23.0
 
