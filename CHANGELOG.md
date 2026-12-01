@@ -2,6 +2,9 @@
 
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
+## [Unreleased]
+- fix: the nightly canary runs the macOS suite as 6 shards instead of 4, so a slow runner no longer cancels a shard at the 30-minute limit (the limit is unchanged, and Linux CI keeps 4 shards), and `tests/timings.txt` is refreshed from a `main` CI run so the weekly shard drift check passes.
+
 ## [0.24.0] - 2026-12-01
 - fix: the nightly canary's macOS shards pass again: tests bound a command with `run_bounded` in `tests/helpers.sh` (`timeout`, then `gtimeout`, then a `python3` timer) instead of a bare `timeout`, which GitHub's macOS runner lacks, and the canary's macOS job installs the same pinned, checksum-verified actionlint as `tests.yml`; `scripts/` is unchanged (#1122)
 - fix: the project map's activity feed shows an event from an earlier UTC day as `YYYY-MM-DD HH:MM UTC`, the format of every other stamp on the page, instead of dropping ` UTC` (which also failed CI when the map tests ran just after midnight UTC); a same-day event still reads `HH:MM` (#1120)

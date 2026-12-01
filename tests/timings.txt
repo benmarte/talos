@@ -52,6 +52,7 @@
 15 test-buzz-plugin.sh
 0 test-callsite-guard.sh
 1 test-callsite-literal-defaults.sh
+0 test-canary-macos-shards-1125.sh
 44 test-canary.sh
 8 test-check-table-fd3-isolation.sh
 8 test-checks-newer-run-pending.sh
