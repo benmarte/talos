@@ -63,7 +63,7 @@ echo 'qa-run: STUB-ON-STDERR' >&2
 if [ -f "$d/prerun.$cnt" ] && [ -n "${TALOS_QA_RESULTS:-}" ]; then cat "$d/prerun.$cnt" > "$TALOS_QA_RESULTS"; fi
 # What the PR's checkout or its tests do to the checkout while qa-run runs.
 if [ -f "$d/hook.prerun" ]; then . "$d/hook.prerun"; fi
-exit"$(cat "$d/prerun.rc" 2>/dev/null || echo 0)"
+exit "$(cat "$d/prerun.rc" 2>/dev/null || echo 0)"
 TALOS_stubcrit1131Wm3Kd
 # The QA stub keeps its prompt and what the results file held when it started;
 # results.qa.<n> is what an agent's own qa-run would leave there.
