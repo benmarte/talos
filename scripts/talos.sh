@@ -7654,9 +7654,13 @@ _talos_run_queue_ejected() {
 # The line that makes a stage comment a review finding (#711), a Python regex
 # matched per line: `**<Stage>:** CHANGES|FINDINGS` (review-signoff.md,
 # security-signoff.md) or `**Blocked** — ` (blocked.md, what the reviewer posts
-# on the PR). The one definition the readers take; a template that renders a
-# finding differently needs its shape added here.
-_TALOS_FINDING_RE='^\*\*(?:[^*]+:\*\*\s+(?:CHANGES|FINDINGS)\b|Blocked\*\*\s+—)'
+# on the PR). The adversarial agent has no template, and agents also post the
+# verdict inside the bold (`**Adversarial review: FINDINGS (1 blocking)**`) or as
+# a heading (`## Security review: FINDINGS (1)`); both count. A verdict that is
+# not at the start of a line (a note that mentions FINDINGS) never does. The one
+# definition the readers take; a template that renders a finding differently
+# needs its shape added here.
+_TALOS_FINDING_RE='^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|FINDINGS)\b|[^*\n]+:\s+(?:CHANGES|FINDINGS)\b|Blocked\*\*\s+—)|#{1,6}\s+[^*\n]+:\s+(?:CHANGES|FINDINGS)\b)'
 
 # The PR's review finding and its owner reply (#639), for a run that starts on
 # a PR the last run left blocked. argv: the stage header (with {role}), 1 or 0
