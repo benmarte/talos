@@ -112,6 +112,14 @@
 #   agent-skills is vendored into <target>/.claude/skills/ and refreshed from
 #   upstream on every re-install (--no-agent-skills opts out); a skill Talos did
 #   not vendor is kept unless --force (see vendor_agent_skills).
+#   TanStack Oracles (both modes, #1144): the latest @tanstack/oracles is fetched
+#   with `npm pack` (TALOS_ORACLES_SOURCE=<dir>, a directory shaped like the
+#   extracted package, replaces the fetch), its skills/ and docs/ are copied to
+#   <target>/.claude/oracles/ (--global: $TALOS_HOME/oracles/), and one pointer
+#   skill per upstream skill is written to <target>/.claude/skills/ (--global:
+#   the Claude config's skills/, with the Claude adapter only); see
+#   install_oracles. The repo's package.json is never touched. --no-oracles
+#   opts out; a failed fetch prints one SKIPPED: line and the install goes on.
 #   --no-agents-md      write no AGENTS.md.
 #   --import-agents-md  also append an `@AGENTS.md` import to <target>/CLAUDE.md
 #                       and <target>/GEMINI.md when they exist (never creates
@@ -157,6 +165,7 @@ HARNESS_GIVEN=false
 HARNESSES=""
 KNOWN_HARNESSES="claude codex gemini antigravity pi cursor opencode generic"
 WITH_SKILLS=true
+WITH_ORACLES=true
 GLOBAL=false
 WRITE_AGENTS_MD=true
 IMPORT_AGENTS_MD=false
@@ -180,6 +189,7 @@ for arg in "$@"; do
     --force)           FORCE_MODE="overwrite" ;;
     --no-overwrite)    FORCE_MODE="no-overwrite" ;;
     --no-agent-skills) WITH_SKILLS=false ;;
+    --no-oracles)      WITH_ORACLES=false ;;
     --no-agents-md)    WRITE_AGENTS_MD=false ;;
     --import-agents-md) IMPORT_AGENTS_MD=true ;;
     --no-legacy-aliases) ;;  # gone in #553 (no alias is installed any more); accepted so an old command line still runs
@@ -201,6 +211,11 @@ fi
 if [ "$LOCAL_PLUGIN" = "true" ] && [ "$GLOBAL" != "true" ]; then
   echo "notice: --local-plugin only applies with --global (it registers the Claude Code plugin); ignored."
 fi
+
+# --force as typed: --global overwrites by default, but a user's own skill where
+# an Oracles pointer would go still needs the flag (#1144).
+FORCE_GIVEN=false
+[ "$FORCE_MODE" = "overwrite" ] && FORCE_GIVEN=true
 
 # Default overwrite semantics:
 #   --global:   overwrite by default (re-run = update); --no-overwrite opts out.
@@ -413,6 +428,185 @@ vendor_agent_skills() {
     echo "  notice: could not write $(printable "$manifest")"
   fi
   echo "  installed: $new new, updated: $updated skill(s) into $(printable "$skills")/"
+}
+
+# ── TanStack Oracles (#1144) ─────────────────────────────────────────────────
+# Talos ships @tanstack/oracles' agent skills at upstream's latest. The package's
+# skills/ and docs/ are vendored together (the skills link ../../docs/...), and
+# each skill gets a pointer that prefers the copy in the repo's own node_modules,
+# which matches the release the repo pins. The repo's dependencies are never
+# added or upgraded. Never fatal. These functions run inside `if`/`||`, where
+# set -e is off, so every step is checked.
+ORACLES_PKG="@tanstack/oracles"
+ORACLES_SRC=""       # the extracted package (oracles_fetch)
+ORACLES_VERSION=""   # its package.json version (oracles_vendor)
+ORACLES_WHY=""       # why a step failed, for the SKIPPED: line
+
+# oracles_fetch <scratch-dir> -- set ORACLES_SRC to TALOS_ORACLES_SOURCE, or to
+# the latest package, fetched with `npm pack` and extracted in the scratch dir.
+oracles_fetch() {
+  local tmp="$1" out
+  if [ -n "${TALOS_ORACLES_SOURCE:-}" ]; then
+    ORACLES_SRC="$TALOS_ORACLES_SOURCE"
+    [ -d "$ORACLES_SRC" ] && return 0
+    ORACLES_WHY="TALOS_ORACLES_SOURCE is not a directory: $ORACLES_SRC"
+    return 1
+  fi
+  command -v npm >/dev/null 2>&1 || { ORACLES_WHY="npm not found"; return 1; }
+  if ! out="$(cd "$tmp" && npm pack "$ORACLES_PKG@latest" </dev/null 2>&1)"; then
+    ORACLES_WHY="'npm pack $ORACLES_PKG@latest' failed: $(printf '%s\n' "$out" | sed -n 1p | LC_ALL=C cut -c1-200)"
+    return 1
+  fi
+  set -- "$tmp"/*.tgz
+  if [ ! -f "$1" ] || ! tar -xzf "$1" -C "$tmp" >/dev/null 2>&1; then
+    ORACLES_WHY="the $ORACLES_PKG tarball could not be extracted"
+    return 1
+  fi
+  ORACLES_SRC="$tmp/package"
+}
+
+# oracles_vendor <tree-dir> -- replace <tree-dir>'s skills/, docs/, VERSION and
+# LICENSE with ORACLES_SRC's: Talos's copy of upstream content, rewritten on
+# every install (any other file there is left alone). The copy is staged first,
+# so a package that cannot be copied leaves the previous tree. Symlinks inside
+# the package are dropped, and a symlinked <tree-dir> is not written through.
+oracles_vendor() {
+  local tree="$1" stage part rc=0
+  command -v python3 >/dev/null 2>&1 || { ORACLES_WHY="python3 not found"; return 1; }
+  ORACLES_VERSION="$(python3 -I -c '
+import json, re, sys
+v = json.load(open(sys.argv[1], encoding="utf-8"))["version"]
+if not isinstance(v, str) or not re.fullmatch(r"[0-9A-Za-z.+-]+", v):
+    sys.exit(1)
+print(v)' "$ORACLES_SRC/package.json" 2>/dev/null)" \
+    || { ORACLES_WHY="no usable version in $ORACLES_SRC/package.json"; return 1; }
+  if [ ! -d "$ORACLES_SRC/skills" ] || [ ! -d "$ORACLES_SRC/docs" ]; then
+    ORACLES_WHY="$ORACLES_SRC has no skills/ and docs/"
+    return 1
+  fi
+  [ -L "$tree" ] && { ORACLES_WHY="$tree is a symlink; nothing was written through it"; return 1; }
+  ORACLES_WHY="could not copy the package into $tree"
+  mkdir -p "$tree" 2>/dev/null || return 1
+  stage="$(mktemp -d "$tree/.install-oracles.XXXXXX" 2>/dev/null)" || return 1
+  [ -n "$stage" ] || return 1
+  if mkdir "$stage/skills" "$stage/docs" \
+     && cp -R "$ORACLES_SRC/skills/." "$stage/skills/" \
+     && cp -R "$ORACLES_SRC/docs/." "$stage/docs/" \
+     && find "${stage:?}" -type l -exec rm -f {} + \
+     && printf '%s\n' "$ORACLES_VERSION" > "$stage/VERSION" \
+     && { [ ! -f "$ORACLES_SRC/LICENSE" ] || cp "$ORACLES_SRC/LICENSE" "$stage/LICENSE"; }; then
+    for part in skills docs VERSION LICENSE; do
+      # rm first: mv onto a symlinked directory would move into its target.
+      rm -rf "${tree:?}/${part:?}" || rc=1
+      [ ! -e "$stage/$part" ] || mv "$stage/$part" "$tree/$part" || rc=1
+    done
+  else
+    rc=1
+  fi
+  rm -rf "${stage:?}"
+  return "$rc"
+}
+
+# oracles_frontmatter <SKILL.md> -- its name: and description: lines, byte for
+# byte, with the indented lines of a value that continues.
+oracles_frontmatter() {
+  awk 'NR == 1 { if ($0 !~ /^---\r?$/) exit; next }
+       /^---\r?$/ { exit }
+       /^(name|description):/ { keep = 1; print; next }
+       keep && /^[ \t]/ { print; next }
+       { keep = 0 }' "$1"
+}
+
+# oracles_pointer <name> <fallback-dir> <frontmatter> -- the pointer skill's text.
+oracles_pointer() {
+  printf -- '---\n%s\n---\n' "$3"
+  printf 'This is a Talos pointer to a TanStack Oracles skill; the skill is not copied here.\n'
+  printf 'When `node_modules/@tanstack/oracles/skills/%s/SKILL.md` exists, read it in full and follow it: it matches the release this repo pins.\n' "$1"
+  printf 'Otherwise read `%s/skills/%s/SKILL.md` in full and follow it.\n' "$2" "$1"
+  printf 'Resolve its relative links from the file you read.\n'
+}
+
+# oracles_pointers <scratch-dir> <tree-dir> <skills-dir> <fallback-dir> -- one
+# pointer per vendored skill; <fallback-dir> is <tree-dir> as the pointer names
+# it. The pointers written are recorded in <skills-dir>/.oracles-manifest (one
+# name per line, sorted) and a listed one is rewritten on every re-install; any
+# other existing SKILL.md is the user's own, kept unless --force was passed. A
+# symlink is never written through, with or without --force.
+oracles_pointers() {
+  local tmp="$1" tree="$2" skills="$3" fallback="$4"
+  local manifest="$3/.oracles-manifest" prev="" kept="" count=0 skill_dir name dest fm listed
+  [ -f "$manifest" ] && prev="$(tr -d '\r' < "$manifest")"
+  for skill_dir in "$tree/skills"/*/; do
+    [ -f "${skill_dir}SKILL.md" ] || continue
+    name="$(basename "$skill_dir")"
+    case "$name" in
+      .*|*[!A-Za-z0-9._-]*) echo "  oracles: notice: unusable skill name, no pointer: $(printable "$name")"; continue ;;
+    esac
+    dest="$skills/$name/SKILL.md"
+    listed=false
+    grep -Fxq -- "$name" <<<"$prev" && listed=true
+    fm="$(oracles_frontmatter "${skill_dir}SKILL.md")"
+    if [ -L "$skills/$name" ] || [ -L "$dest" ]; then
+      echo "  skip (symlink): $(printable "$dest")"
+    elif [ -e "$dest" ] && [ "$listed" = "false" ] && [ "$FORCE_GIVEN" = "false" ]; then
+      echo "  skip (exists): $(printable "$dest")  (pass --force to overwrite)"
+    elif ! grep -q '^name:' <<<"$fm" || ! grep -q '^description:' <<<"$fm"; then
+      echo "  oracles: notice: no name: and description: in skill $(printable "$name"), no pointer written"
+    elif [ ! -d "$dest" ] \
+         && oracles_pointer "$name" "$fallback" "$fm" > "$tmp/pointer" \
+         && copy_atomic "$tmp/pointer" "$dest"; then
+      kept="$kept$name"$'\n'
+      count=$((count + 1))
+      continue
+    else
+      echo "  oracles: notice: could not write $(printable "$dest")"
+    fi
+    [ "$listed" = "true" ] && kept="$kept$name"$'\n'
+  done
+  # A listed pointer upstream no longer ships stays on disk, and stays listed.
+  while IFS= read -r name || [ -n "$name" ]; do
+    case "$name" in ""|.*|*/*) continue ;; esac
+    [ -f "$tree/skills/$name/SKILL.md" ] && continue
+    [ -f "$skills/$name/SKILL.md" ] || continue
+    echo "  oracles: no longer upstream: $(printable "$name")"
+    kept="$kept$name"$'\n'
+  done <<<"$prev"
+  if ! { printf '%s' "$kept" | LC_ALL=C sort -u > "$tmp/manifest" && copy_atomic "$tmp/manifest" "$manifest"; }; then
+    echo "  oracles: notice: could not write $(printable "$manifest")"
+  fi
+  echo "oracles: $ORACLES_VERSION ($ORACLES_PKG), $count skill(s) into $(printable "$skills")/"
+}
+
+# install_oracles <tree-dir> <skills-dir> <fallback-dir> -- the whole step. An
+# empty <skills-dir> vendors the tree and writes no pointers.
+install_oracles() {
+  local tree="$1" skills="$2" fallback="$3" tmp
+  echo ""
+  if [ "$WITH_ORACLES" != "true" ]; then
+    echo "oracles: skipped (--no-oracles)"
+    return 0
+  fi
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-oracles.XXXXXX" 2>/dev/null)" || tmp=""
+  if [ -z "$tmp" ]; then
+    echo "oracles: SKIPPED: no temporary directory"
+    return 0
+  fi
+  if ! { oracles_fetch "$tmp" && oracles_vendor "$tree"; }; then
+    echo "oracles: SKIPPED: $(printable "$ORACLES_WHY")"
+  elif [ -n "$skills" ]; then
+    oracles_pointers "$tmp" "$tree" "$skills" "$fallback"
+  else
+    echo "oracles: $ORACLES_VERSION ($ORACLES_PKG) into $(printable "$tree")/; no pointer skills (Claude Code adapter skipped)"
+  fi
+  rm -rf "${tmp:?}"
+}
+
+# install_global_oracles <skills-dir> -- --global: the tree goes to
+# $TALOS_HOME/oracles/ and the pointers name it by absolute path.
+install_global_oracles() {
+  local tree="$TALOS_HOME_DIR/oracles"
+  case "$tree" in /*) ;; *) tree="$PWD/$tree" ;; esac
+  install_oracles "$tree" "$1" "$tree"
 }
 
 # ── Claude adapter ────────────────────────────────────────────────────────────
@@ -675,8 +869,8 @@ install_statuslines() {
 # install_claude_adapter -- the ONLY place --global writes under
 # ${CLAUDE_CONFIG_DIR:-$HOME/.claude}: role profiles to <dir>/agents/ (Claude
 # Code's native subagent discovery), the talos plugin registration (so
-# /talos:<command> exists), and the removal of the retired bare skills in
-# <dir>/skills/.
+# /talos:<command> exists), the removal of the retired bare skills in
+# <dir>/skills/, and the Oracles pointer skills there (install_oracles).
 # Needs scripts/pipeline-contract.sh sourced.
 install_claude_adapter() {
   local agent src_agent
@@ -693,6 +887,7 @@ install_claude_adapter() {
   remove_retired_bare_skill pipeline-setup pipeline-setup
   # The retired bare copy of resume (#348); /talos:resume itself is gone (#550).
   remove_retired_bare_skill talos-resume resume
+  install_global_oracles "$CLAUDE_DIR/skills"
 }
 
 # install_agents_pointers -- the ONLY place --global writes under
@@ -949,9 +1144,12 @@ sys.stdout.buffer.write(open(sys.argv[1], "rb").read().replace(b"__TALOS_HOME__"
 
   if [ "$CLAUDE_ADAPTER" = "true" ]; then
     install_claude_adapter
-  elif [ -f "$CLAUDE_DIR/agents/developer.md" ]; then
-    echo ""
-    echo "Claude Code adapter skipped: $(printable "$CLAUDE_DIR") was not refreshed (nothing was changed or deleted). To refresh it, run: bash $(printable "$SRC")/install.sh --global --harness claude (or --harness claude,<others>)."
+  else
+    if [ -f "$CLAUDE_DIR/agents/developer.md" ]; then
+      echo ""
+      echo "Claude Code adapter skipped: $(printable "$CLAUDE_DIR") was not refreshed (nothing was changed or deleted). To refresh it, run: bash $(printable "$SRC")/install.sh --global --harness claude (or --harness claude,<others>)."
+    fi
+    install_global_oracles ""
   fi
 
   install_statuslines
@@ -1060,6 +1258,9 @@ else
   echo "  The role profiles delegate their methodology to these skills; without"
   echo "  them each stage falls back to its embedded instructions."
 fi
+
+# TanStack Oracles: the vendored tree and one pointer per skill (#1144).
+install_oracles "$TARGET/.claude/oracles" "$TARGET/.claude/skills" ".claude/oracles"
 
 # AGENTS.md: one marker-fenced Talos block for every harness, written by
 # scripts/pipeline-instructions.sh from this source tree (so it works before a
