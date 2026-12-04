@@ -108,6 +108,15 @@ elif verb == "effective":     # <key>: "<layer> <value>" of every outlined value
             for n in c.walk():
                 if "effective" in classes(n):
                     print(c.attrs.get("data-layer", ""), n.text())
+elif verb == "row":           # <key>: "<value>|<source>" of a key table row
+    for row in root.find("tr", data_key=args[0]):
+        cells = row.find("td")
+        val = [n.text() for n in cells[1].walk() if "value" in classes(n)]
+        print("%s|%s" % (val[0] if val else "", cells[2].text()))
+elif verb == "banners":       # the text of every banner
+    for n in root.walk():
+        if "banner" in classes(n):
+            print(n.text())
 elif verb == "text":          # <id>: the text of the element with that id
     for n in root.walk():
         if n.attrs.get("id") == args[0]:
@@ -219,6 +228,39 @@ printf '%s' '{"agents": {"profile": "p2", "roles": {"security": {"model": "proj-
 page /agent/security "$A"
 assert_eq "proj-sec project" "$(resolved security)" "AC5 fixture: resolve-all reports the project's model"
 assert_eq "$(resolved security)" "$(marked)" "AC5 the value in effect is marked on the layer resolve-all reports (project)"
+
+# ── Review regressions: the value in effect is the loader's ──────────────────
+R="$SANDBOX/regress.html"
+# loaded <key>: what pipeline-config.sh resolves in the fixture repo.
+loaded() { ( cd "$REPO" && bash "$TALOS_ROOT/scripts/pipeline-config.sh" "$1" 2>/dev/null ); }
+
+# No profile anywhere: nothing is requested.
+printf '%s' '{"agents": {"model": "sonnet", "effort": "low"}}' > "$GHOME/talos.pipeline.json"
+printf '%s' '{"merge": {"required_checks": ["ci"]}, "issues": {"skip_labels": []}}' > "$REPO/talos.pipeline.json"
+page /project/acme/widget "$R"
+assert_eq "unset|default" "$(q "$R" row agents.profile)" "AC4 a config with no profile shows agents.profile unset"
+assert_eq "" "$(q "$R" banners)" "AC4 a config with no profile shows no banner"
+
+# An explicit empty value is a setting; only a fallback chain moves past it.
+assert_eq "" "$(loaded issues.skip_labels)" "AC4 fixture: the loader keeps the empty skip_labels"
+assert_eq "(empty)|project" "$(q "$R" row issues.skip_labels)" "AC4 an explicit empty list is shown with its layer"
+
+# Derived keys.
+assert_eq "ci" "$(loaded verify.qa_mode)" "AC4 fixture: required checks make the loader use qa_mode ci"
+assert_eq "ci|derived from merge.required_checks" "$(q "$R" row verify.qa_mode)" "AC4 an unset verify.qa_mode shows the derived ci"
+assert_eq "sonnet|global agents.* via agents.model" "$(q "$R" row agents.restamp_model)" "AC4 an unset agents.restamp_model shows agents.model"
+assert_eq "low|global agents.* via agents.effort" "$(q "$R" row agents.restamp_effort)" "AC4 an unset agents.restamp_effort shows agents.effort"
+
+printf '%s' '{"agents": {"roles": {"pm": {"model": ""}}}, "verify": {"qa_mode": "ci"}}' > "$REPO/talos.pipeline.json"
+page /project/acme/widget "$R"
+assert_eq "sonnet|global agents.*" "$(q "$R" cell pm model)" "AC4 an empty role model still falls through to agents.model"
+assert_eq "local" "$(loaded verify.qa_mode)" "AC4 fixture: qa_mode ci with no required checks resolves local"
+assert_eq "local|derived from merge.required_checks" "$(q "$R" row verify.qa_mode)" "AC4 qa_mode ci with no required checks shows local"
+
+printf '%s' '{"agents": {"profiles": {"unset": {"runner": "claude", "model": "from-unset"}}}}' > "$GHOME/talos.pipeline.json"
+printf '%s' '{}' > "$REPO/talos.pipeline.json"
+page /project/acme/widget "$R"
+assert_eq "session default|default" "$(q "$R" cell pm model)" "AC4 a profile named unset is not activated by an unset agents.profile"
 kill "$SRV_PID" 2>/dev/null
 wait "$SRV_PID" 2>/dev/null
 
