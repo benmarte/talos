@@ -8,7 +8,7 @@
 #   AC2  llm in any letter case; any other value is code plus one stderr line
 #   AC3  the file provider and the planner force llm, with one stderr line
 #   AC4  code prints no ref= line; llm prints ref=llm-loop first, then main's
-#   AC5  SKILL.md is the default flow only, at most 12,000 bytes
+#   AC5  SKILL.md is the default flow only, at most 12,400 bytes (hard rule 9, #1139)
 #   AC6  one fenced start command; a stage's final message never reaches the
 #        stdout of `talos.sh run`
 #   AC7  one end-state table, every end state of the talos.sh header in one row
@@ -34,7 +34,7 @@ for verb in next done prompt gate docs-gate post-merge; do
   assert_not_contains "$skill" "talos.sh $verb" "AC5 SKILL.md has no per-stage call (talos.sh $verb)"
 done
 size="$(wc -c < "$SKILL_MD" | tr -d ' ')"
-[ "$size" -le 12000 ]; assert_eq "0" "$?" "AC5 SKILL.md is at most 12,000 bytes ($size)"
+[ "$size" -le 12400 ]; assert_eq "0" "$?" "AC5 SKILL.md is at most 12,400 bytes ($size)"
 # The heal of `sweep` (merged-but-open issues, the blocked-backlog notice) stays
 # in the default flow: one call, in the driver section, before the start command.
 assert_eq "1" "$(grep -c 'talos\.sh sweep' "$SKILL_MD")" "AC5 SKILL.md calls talos.sh sweep on one line"

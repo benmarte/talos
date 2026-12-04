@@ -873,8 +873,15 @@ _talos_help_text() {
                                      passes a larger number). With --issue it ends
                                      after that issue's merge
   run --stop                         ask a running `run` to stop after the stage
-                                     it is on: stop=requested; that run ends with
-                                     stop reason=stop-requested
+                                     it is on, or within one poll of a CI or merge-
+                                     queue wait (#1134): stop=requested; that run
+                                     ends with stop reason=stop-requested
+  run --stop --now                   end this checkout's run at once (#1134): TERM,
+                                     then KILL after TALOS_STOP_GRACE_S (10), to the
+                                     run's process group only; leases released,
+                                     run_end reason=aborted logged, files left as
+                                     they are: stop=aborted, stop=none (no live run)
+                                     or stop reason=not-this-repo (nothing signalled)
   lease prune                        the maintenance verb for the lease ledger:
                                      removes every line no reader counts as a
                                      lease (expired, a dead holder past the
@@ -2041,6 +2048,13 @@ _talos_queue_verb() {
 # isolating candidate in _QR_SHA, _QR_RED, _QR_BAD and _QR_ISO.
 _QR_CAND=""
 _QR_PUSHED=0
+# #1138: the sha of the pushed candidate, so its runs are cancelled when it is dropped.
+_QR_PUSHED_SHA=""
+# #1140 (merge.queue_lock remote): the lock ref on origin, the lock commit this pass
+# holds (empty: none), its TTL in seconds, and a busy holder's description.
+_QR_RLOCK=""
+_QR_RLOCK_SHA=""
+_QR_RLOCK_TTL=600
 _QR_WT=""
 _QR_LOCK=""
 _QR_BASE=""
@@ -2087,9 +2101,115 @@ _talos_queue_drop() {
     _QR_PUSHED=0
     _talos_warn cleanup-failed "branch=$_QR_CAND"
   fi
+  # #1138: the dropped candidate's runs can never count; on a small runner pool they
+  # would hold the runners the next candidate needs. Cancelled by sha (any event). A
+  # provider without the verb (exit 2) cancels nothing, silently; a failed cancel is
+  # a warn with an argument, never a stop. A green candidate's runs are done already.
+  if [ "$_QR_PUSHED" -eq 0 ] && [ -n "$_QR_PUSHED_SHA" ]; then
+    _talos_cap _vcs cancel-ref-runs "$_QR_PUSHED_SHA"
+    [ "$_RC" -eq 0 ] || [ "$_RC" -eq 2 ] || [ -z "${1:-}" ] \
+      || _talos_warn candidate-run-cancel-failed "sha=$_QR_PUSHED_SHA"
+    _QR_PUSHED_SHA=""
+  fi
 }
 
-_talos_queue_exit_hook() { _talos_queue_wt_drop; _talos_queue_drop; }
+# ── #1140: the remote queue lock (merge.queue_lock: remote) ────────────────
+# One queue pass per base branch across machines: the lock is a ref on origin,
+# refs/talos/queue-lock/<base>, pointing at a parentless commit (empty tree) whose
+# message names the holder and an expiry. Every write is a compare-and-swap push
+# (`--force-with-lease`): create only when the ref does not exist, renew and
+# release only while it still names this pass's commit, reclaim an expired lock only
+# from the commit that was read, so two machines can never both hold it. The local
+# lock (step 0) still serialises the lanes of one machine first.
+_talos_qlock_now() { printf '%s\n' "${TALOS_QLOCK_NOW:-$(date +%s)}"; }
+# _talos_qlock_commit: a new lock commit expiring in _QR_RLOCK_TTL s; its sha on stdout.
+_talos_qlock_commit() {
+  local _t _who
+  _t="$(git mktree < /dev/null 2>/dev/null)" || return 1
+  _who="$(id -un 2>/dev/null || echo unknown)@$(hostname 2>/dev/null | cut -d. -f1)"
+  printf 'talos queue lock\n\nholder=%s\npid=%s\nexpires=%s\n' \
+    "${_who//[!A-Za-z0-9@._-]/_}" "${TALOS_RUN_PID:-$$}" "$(( $(_talos_qlock_now) + _QR_RLOCK_TTL ))" \
+    | GIT_AUTHOR_NAME=talos GIT_AUTHOR_EMAIL=talos@invalid GIT_COMMITTER_NAME=talos GIT_COMMITTER_EMAIL=talos@invalid \
+      git commit-tree "$_t" 2>/dev/null
+}
+# _talos_qlock_push <commit|--delete> <expected sha, empty: must not exist>: one CAS write.
+_talos_qlock_push() {
+  if [ "$1" = --delete ]; then
+    git push -q "--force-with-lease=$_QR_RLOCK:$2" origin --delete "$_QR_RLOCK" >/dev/null 2>&1
+  else
+    git push -q "--force-with-lease=$_QR_RLOCK:$2" origin "$1:$_QR_RLOCK" >/dev/null 2>&1
+  fi
+}
+# _talos_qlock_read: origin's lock sha in _QL_SHA (empty: free), its holder line in
+# _QL_WHO and its expiry (epoch s, 0 when unreadable: treated as expired) in _QL_EXP.
+_talos_qlock_read() {
+  local _msg
+  _QL_SHA="" _QL_WHO="" _QL_EXP=0
+  _QL_SHA="$(git ls-remote origin "$_QR_RLOCK" 2>/dev/null | awk -v r="$_QR_RLOCK" '$2 == r { print $1 }')"
+  [ -n "$_QL_SHA" ] || return 0
+  git fetch -q --no-tags origin "+$_QR_RLOCK:refs/talos/seen/queue-lock" >/dev/null 2>&1 || return 0
+  _msg="$(git cat-file commit "$_QL_SHA" 2>/dev/null)" || return 0
+  _QL_WHO="$(sed -n 's/^holder=\([A-Za-z0-9@._-]*\)$/\1/p' <<< "$_msg" | head -n 1)"
+  _QL_EXP="$(sed -n 's/^expires=\([0-9]\{1,12\}\)$/\1/p' <<< "$_msg" | head -n 1)"
+  _talos_isnum "$_QL_EXP" || _QL_EXP=0
+}
+# _talos_qlock_acquire: 0 held (this pass's commit in _QR_RLOCK_SHA); 1 busy, with
+# `holder=` and `retry_after_s=` lines emitted. An expired lock is reclaimed by CAS
+# from the commit that was read: of two reclaimers exactly one wins.
+_talos_qlock_acquire() {
+  local _c _i _now
+  for _i in 1 2 3; do
+    _c="$(_talos_qlock_commit)" || return 1
+    if _talos_qlock_push "$_c" ""; then _QR_RLOCK_SHA="$_c"; return 0; fi
+    _talos_qlock_read
+    [ -n "$_QL_SHA" ] || continue   # released between the push and the read
+    _now="$(_talos_qlock_now)"
+    if [ "$_QL_EXP" -le "$_now" ]; then
+      if _talos_qlock_push "$_c" "$_QL_SHA"; then
+        _QR_RLOCK_SHA="$_c"
+        _talos_emit note "reason=queue-lock-reclaimed from=${_QL_WHO:-unknown}"
+        return 0
+      fi
+      continue
+    fi
+    _talos_emit holder "${_QL_WHO:-unknown}"
+    _talos_emit retry_after_s "$((_QL_EXP - _now))"
+    return 1
+  done
+  _talos_emit holder "${_QL_WHO:-unknown}"
+  return 1
+}
+# _talos_qlock_renew: the heartbeat, at every poll nap and before the merges. A
+# renewal that loses the lease (another machine reclaimed an expired lock, or the
+# write failed) ends the pass with nothing merged: wait reason=queue-lock-lost.
+_talos_qlock_renew() {
+  local _c
+  [ -n "$_QR_RLOCK_SHA" ] || return 0
+  _c="$(_talos_qlock_commit)" || _c=""
+  if [ -n "$_c" ] && _talos_qlock_push "$_c" "$_QR_RLOCK_SHA"; then
+    _QR_RLOCK_SHA="$_c"
+    return 0
+  fi
+  _QR_RLOCK_SHA=""
+  _talos_queue_end wait queue-lock-lost
+}
+# _talos_qlock_release: delete the lock if it is still this pass's (every exit).
+_talos_qlock_release() {
+  [ -n "$_QR_RLOCK_SHA" ] || return 0
+  _talos_qlock_push --delete "$_QR_RLOCK_SHA" || echo "warn reason=queue-lock-release-failed ref=$_QR_RLOCK" >&2
+  _QR_RLOCK_SHA=""
+}
+
+# #1134: a stop request (`run --stop`) is honoured inside the candidate waits too:
+# the pass ends with nothing merged and the request is left for the run, which
+# then ends `stop reason=stop-requested`.
+_talos_queue_stop_check() {
+  local _f
+  _f="$(_talos_run_stop_file 2>/dev/null)" || return 0
+  [ ! -e "$_f" ] || _talos_queue_end wait stop-requested
+}
+
+_talos_queue_exit_hook() { _talos_queue_wt_drop; _talos_queue_drop; _talos_qlock_release; }
 
 # The drain (#981): the PRs of the batches this invocation handled (" 11 12 ") and
 # how many that is, so a later pass never takes one again and the loop is bounded.
@@ -2121,6 +2241,9 @@ _talos_queue_finish() {
   _talos_queue_wt_drop
   _talos_queue_drop warn
   [ "$_QR_HANDLED" -lt $((_QR_BATCH * 4)) ] || _talos_verdict "$1"
+  # #1140: under the remote lock one pass per acquisition, so another machine's
+  # queue gets its turn; its own next `queue run` drains what is left.
+  [ -z "$_QR_RLOCK" ] || _talos_verdict "$1"
   _talos_trust
   _talos_queue_load "$_QR_BASE" || _talos_verdict "$1"
   _talos_queue_fresh
@@ -2340,7 +2463,7 @@ _talos_queue_push() {
   git -C "$_QR_WT" push -q origin "HEAD:refs/heads/$_QR_CAND" >/dev/null 2>&1
   _prc=$?
   _osha="$(_talos_queue_origin_sha "$_QR_CAND")"
-  { [ "$_prc" -eq 0 ] || [ -n "$_osha" ]; } && _QR_PUSHED=1
+  { [ "$_prc" -eq 0 ] || [ -n "$_osha" ]; } && { _QR_PUSHED=1; _QR_PUSHED_SHA="$_QR_SHA"; }
   _talos_queue_wt_drop
   { [ "$_prc" -eq 0 ] && [ "$_osha" = "$_QR_SHA" ]; } || _talos_queue_end wait candidate-unverified
   _talos_emit candidate "$_QR_CAND sha=$_QR_SHA prs=$2"
@@ -2375,7 +2498,10 @@ _talos_queue_stale() {
 _talos_queue_nap() {  # [<seconds>, default 30]
   local _scale="${TALOS_RETRY_SLEEP_SCALE:-1}"
   case "$_scale" in '' | *[!0-9.]*) _scale=1 ;; esac
+  _talos_queue_stop_check
   sleep "$(awk -v k="$_scale" -v s="${1:-30}" 'BEGIN { print s * k }')"
+  _talos_queue_stop_check
+  _talos_qlock_renew
 }
 _talos_queue_poll() {
   local _calls=0 _failed=0 _m _w
@@ -2595,6 +2721,22 @@ _talos_queue_run() {
       printf 'talos: merge.queue_retry must be an integer from 0 to 3 -- got: %s\n' "$_retry" >&2
       _talos_stop config-unreadable ;;
   esac
+  # merge.queue_lock (#1140): local (the default, this machine's lanes only) or
+  # remote (one pass per base across machines); merge.queue_lock_ttl_s 60-3600.
+  case "$(cfg merge.queue_lock)" in
+    local) ;;
+    remote)
+      _QR_RLOCK_TTL="$(cfg merge.queue_lock_ttl_s)"
+      if ! { _talos_isnum "$_QR_RLOCK_TTL" && [ "${#_QR_RLOCK_TTL}" -le 4 ] && [ $((10#$_QR_RLOCK_TTL)) -ge 60 ] && [ $((10#$_QR_RLOCK_TTL)) -le 3600 ]; }; then
+        printf 'talos: merge.queue_lock_ttl_s must be an integer from 60 to 3600 (seconds) -- got: %s\n' "$_QR_RLOCK_TTL" >&2
+        _talos_stop config-unreadable
+      fi
+      _QR_RLOCK_TTL=$((10#$_QR_RLOCK_TTL))
+      _QR_RLOCK="refs/talos/queue-lock/${_base//[!A-Za-z0-9._-]/_}" ;;
+    *)
+      printf 'talos: merge.queue_lock must be local or remote -- got: %s\n' "$(cfg merge.queue_lock)" >&2
+      _talos_stop config-unreadable ;;
+  esac
   . "$SCRIPT_DIR/pipeline-lock.sh"
   _QR_LOCK="$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/talos-worktree"
   _talos_on_exit _talos_queue_exit_hook
@@ -2606,6 +2748,8 @@ _talos_queue_run() {
   _QR_BASE="$_base"
   _lock_acquire "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/talos-queue-${_base//[!A-Za-z0-9._-]/_}" 0 2>/dev/null \
     || _talos_queue_end wait queue-busy
+  # #1140: then the remote lock, across machines; busy names the holder.
+  [ -z "$_QR_RLOCK" ] || _talos_qlock_acquire || _talos_queue_end wait queue-busy
 
   # The drain (#981): steps 1-9 are one pass. A pass that merged or ejected goes
   # on to the next (_talos_queue_finish) while PRs that no batch of this
@@ -2669,8 +2813,10 @@ _talos_queue_run() {
   # goes back to step 2 for a fresh cut from the current queue.
   _QR_B="$_b"; _QR_PICKED="$_picked"; _stale=0; _rt=0
   while :; do
-    _talos_queue_poll restart && break
+    # A green candidate's runs are done: dropping it later cancels nothing (#1138).
+    _talos_queue_poll restart
     _prc=$?
+    if [ "$_prc" -eq 0 ]; then _QR_PUSHED_SHA=""; break; fi
     if [ "$_prc" -eq 3 ]; then _stale=1; break; fi
     # Red (#950): up to merge.queue_retry re-runs of this candidate's failed jobs
     # at the same sha before the bisection and the eject. No new cut, no push,
@@ -2716,7 +2862,9 @@ _talos_queue_run() {
   _talos_post_stage queue_batch_pass orchestrator "$_n1" --sha "$_QR_SHA" --duration-s "$((SECONDS - _t0))" \
     --batch-size "$_size" < /dev/null
 
-  # 8. Nothing moved since the cut.
+  # 8. Nothing moved since the cut. Under the remote lock (#1140) the lease is
+  # renewed first: a pass that lost it merges nothing (wait reason=queue-lock-lost).
+  _talos_qlock_renew
   [ "$(_talos_queue_origin_sha "$_base")" = "$_b" ] || _talos_queue_end wait base-moved
   while read -r _p _qh _n <&3; do
     [ -n "$_p" ] || continue
@@ -6183,6 +6331,7 @@ print(last)' "$_TALOS_OUT" 2>/dev/null)"
   _talos_lease_release_run_all
   # This run's lane record goes before the render, unless the run goes on by exec (#878).
   [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_lane clear
+  [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_run_pidfile clear
   # The run_end event, before the render so the map reads it. Best effort, silent.
   [ -z "$_end" ] || [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "$_end" ${_TALOS_RUN_ISSUE:+--issue "$_TALOS_RUN_ISSUE"} >/dev/null 2>&1 || :
@@ -6305,6 +6454,83 @@ _talos_run_stop_file() {
   printf '%s/run.stop' "$_d"
 }
 
+# _talos_run_pidfile <write|clear|path> (#1134, from #1139): this checkout's run,
+# <state dir>/runs/<key>.pid holding "<pid> <pgid>", <key> the first 12 hex of the
+# sha1 of the worktree's top-level path (as the lane record). Written once the run
+# starts, removed by its exit hook. Best effort for write and clear.
+_talos_run_pidfile() {
+  local _sd _wt _f
+  _sd="$(_talos_state_dir 2>/dev/null)" || return 1
+  _wt="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
+  _f="$_sd/runs/$(printf '%s' "$_wt" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])').pid"
+  case "$1" in
+    path) printf '%s\n' "$_f" ;;
+    clear) rm -f "$_f" 2>/dev/null; return 0 ;;
+    write)
+      mkdir -p "${_f%/*}" 2>/dev/null || return 0
+      printf '%s %s\n' "$$" "$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')" > "$_f.$$" 2>/dev/null \
+        && mv "$_f.$$" "$_f" 2>/dev/null
+      return 0 ;;
+  esac
+}
+
+# _talos_proc_cwd <pid>: the process's working directory, or nothing.
+_talos_proc_cwd() {
+  if [ -d "/proc/$1" ]; then
+    readlink "/proc/$1/cwd" 2>/dev/null
+  else
+    lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
+  fi
+}
+
+# _talos_run_stop_now (#1134, from #1139): `run --stop --now`, a scoped hard stop of
+# this checkout's run. It signals only a live `talos.sh run` whose checkout has this
+# repo's git common dir (else `stop reason=not-this-repo`, nothing signalled): TERM
+# to the run's process group, KILL after TALOS_STOP_GRACE_S (default 10) seconds,
+# the run alone when it does not lead its group. The checkout's files are left as
+# they are; the run's leases are released, `run_end reason=aborted` is logged, and
+# `stop=aborted` printed. No live run: `stop=none`. Never `pkill`.
+_talos_run_stop_now() {
+  local _f _pid _pgid _cmd _cwd _ours _theirs _grace _t _issue="" _lane
+  _f="$(_talos_run_pidfile path)" || _talos_stop scratch-unavailable
+  read -r _pid _pgid < "$_f" 2>/dev/null || { printf 'stop=none\n'; return 0; }
+  _talos_isnum "${_pid:-}" && kill -0 "$_pid" 2>/dev/null || { rm -f "$_f"; printf 'stop=none\n'; return 0; }
+  _cmd="$(ps -o command= -p "$_pid" 2>/dev/null)"
+  _cwd="$(_talos_proc_cwd "$_pid")"
+  _ours="$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)" 2>/dev/null && pwd -P)"
+  _theirs="$( { [ -n "$_cwd" ] && cd "$_cwd" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P; } || true)"
+  case "$_cmd" in *talos.sh*" run"*) ;; *) _theirs="" ;; esac
+  if [ -z "$_ours" ] || [ "$_theirs" != "$_ours" ]; then
+    printf 'stop reason=not-this-repo pid=%s\n' "$_pid"
+    return 0
+  fi
+  _grace="${TALOS_STOP_GRACE_S:-10}"
+  _talos_isnum "$_grace" || _grace=10
+  # The lane record names the run's issue for the run_end event (best effort).
+  _lane="$(dirname "$(dirname "$_f")")/lanes/$(basename "$_f" .pid).json"
+  _issue="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("issue") or "")' "$_lane" 2>/dev/null)" || _issue=""
+  if [ "${_pgid:-}" = "$_pid" ]; then
+    kill -TERM -- "-$_pgid" 2>/dev/null
+  else
+    kill -TERM "$_pid" 2>/dev/null
+  fi
+  _t=0
+  while [ "$_t" -lt $((_grace * 10)) ]; do
+    if [ "${_pgid:-}" = "$_pid" ]; then kill -0 -- "-$_pgid" 2>/dev/null || break
+    else kill -0 "$_pid" 2>/dev/null || break; fi
+    sleep 0.1; _t=$((_t + 1))
+  done
+  if [ "${_pgid:-}" = "$_pid" ]; then kill -KILL -- "-$_pgid" 2>/dev/null
+  else kill -KILL "$_pid" 2>/dev/null; fi
+  # What the killed run's exit hook may not have done: its leases, its records, the event.
+  _talos_prepare run pipeline-config.sh pipeline-cfg-cache.sh pipeline-lock.sh pipeline-hooks.sh >/dev/null 2>&1 || :
+  ( TALOS_RUN_PID="$_pid"; _talos_lease_release_run_all ) >/dev/null 2>&1 || :
+  rm -f "$_f" "$_lane" 2>/dev/null
+  [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
+    || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "stop reason=aborted" ${_issue:+--issue "$_issue"} >/dev/null 2>&1 || :
+  printf 'stop=aborted pid=%s\n' "$_pid"
+}
+
 # _talos_run_continue <max> <passes> (#601): the pass after a merge runs in a new
 # image of this script. When Talos works on itself the merge just changed the
 # scripts on disk, and the functions loaded here are the old ones; the exec
@@ -6354,13 +6580,19 @@ sys.stdout.buffer.write(b"warn\0reason=checkout-dirty files=%d first=%s\0" % (le
 _talos_run_loop() {
   local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue
   local _fresh=1 _stopf _pm _pm_out _co _w _head
-  # run --stop (#601): only the request, no pass.
+  # run --stop (#601): only the request, no pass. run --stop --now (#1134, from
+  # #1139): this checkout's run, ended at once (_talos_run_stop_now).
   if [ "${1:-}" = "--stop" ]; then
-    [ "$#" -eq 1 ] || _talos_stop usage 2
+    case "$#:${2:-}" in
+      1:) ;;
+      2:--now) _talos_run_stop_now; return 0 ;;
+      *) _talos_stop usage 2 ;;
+    esac
     _stopf="$(_talos_run_stop_file)" && : > "$_stopf" || _talos_stop scratch-unavailable
     printf 'stop=requested\n'
     return 0
   fi
+  local _argv=("$@")
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --issue) _issue="${2:-}"; shift 2 ;;
@@ -6382,6 +6614,23 @@ _talos_run_loop() {
       if _talos_isnum "$_r" && [ "${#_r}" -le 9 ]; then _iter="$_r"; _fresh=0; fi ;;
   esac
   unset TALOS_RUN_PASSES
+  # #1134 (from #1139): each run is the leader of its own process group, so
+  # `run --stop --now` signals this run's driver and its stage children (claude,
+  # pi and theirs) and nothing else on the host. setpgid, not setsid: the run
+  # stays in its terminal's session. A run that already leads its group (a shell
+  # job) keeps it; a failed setpgid leaves the group as it was.
+  if [ "$_fresh" -eq 1 ] && [ -z "${TALOS_RUN_PGROUP_DONE:-}" ] \
+     && [ "$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')" != "$$" ]; then
+    export TALOS_RUN_PGROUP_DONE=1
+    exec python3 -I -c '
+import os, sys
+try:
+    os.setpgid(0, 0)
+except OSError:
+    pass
+os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]+"${_argv[@]}"}
+  fi
+  unset TALOS_RUN_PGROUP_DONE
   # A stop request left over from before this run is not for it; the pass after
   # a merge's exec is the same run and keeps it.
   _stopf="$(_talos_run_stop_file 2>/dev/null)" || _stopf=""
@@ -6399,6 +6648,8 @@ _talos_run_loop() {
   # Once per run: the pass after a merge's exec is the same run.
   [ "$_fresh" -eq 0 ] || _talos_run_dirty
   TALOS_RUN_PID="$$"; export TALOS_RUN_PID
+  # #1134: this checkout's run, for `run --stop --now`: "<pid> <pgid>".
+  _talos_run_pidfile write
   # The claim identity (#560), resolved once for the whole run: every `next`,
   # collect and claim below inherits it through TALOS_CLAIM_STATE.
   talos_claim_resolve
@@ -6628,6 +6879,13 @@ _talos_run_loop() {
             # one batch-runner pass first, and its answer is the stop line.
             if [ "${_r%%$'\n'*}" = "verdict=wait" ] && grep -qx 'reason=queued' <<<"$_r"; then
               _r="$(bash "$SCRIPT_DIR"/talos.sh queue run < /dev/null)"
+              # #1134: the pass stopped at a `run --stop` request inside its candidate
+              # wait; the run takes the request and ends as at the top of a pass.
+              if grep -qx 'reason=stop-requested' <<<"$_r"; then
+                [ -z "$_stopf" ] || rm -f "$_stopf"
+                _talos_emit stop "reason=stop-requested"
+                _talos_end
+              fi
               _talos_emit stop "queue $(grep -v '^warn ' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')"
               _talos_end
             fi
@@ -7571,7 +7829,19 @@ _talos_run_ci_wait_now() {
     [ "$_w" -le 0 ] || _args=(--wait "$_w") ;;
   esac
   _talos_emit wait "reason=ci pr=$_pr issue=$_n"
+  # #1134: the wait polls the stop file between reads and answers 2 at once when it
+  # appears; the run then ends `stop reason=stop-requested`, the lease released.
+  local _sf
+  _sf="$(_talos_run_stop_file 2>/dev/null)" || _sf=""
+  export TALOS_STOP_FILE="$_sf"
   _talos_cap _vcs pr-checks-required "$_pr" ${_args[@]+"${_args[@]}"}
+  unset TALOS_STOP_FILE
+  if [ "$_RC" -eq 2 ] && [ -n "$_sf" ] && [ -e "$_sf" ]; then
+    rm -f "$_sf"
+    _talos_lease_release "$_n"
+    _talos_emit stop "reason=stop-requested"
+    _talos_end
+  fi
   case "$_RC" in
     0 | 1) export TALOS_QA_CI_RC="$_RC" ;;
     2)

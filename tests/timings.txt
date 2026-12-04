@@ -206,6 +206,7 @@
 91 test-merge-queue-ci-candidate.sh
 50 test-merge-queue-drain.sh
 48 test-merge-queue-generated.sh
+41 test-merge-queue-remote-lock-1140.sh
 37 test-merge-queue-retry-950.sh
 27 test-merge-queue-runner-lock.sh
 32 test-merge-queue-solo.sh
@@ -305,6 +306,8 @@
 8 test-run-end-event.sh
 42 test-run-id-740.sh
 52 test-run-repeat-stamped-671.sh
+25 test-run-stop-now-1139.sh
+20 test-run-stop-waits-1134.sh
 3 test-run-tests-count.sh
 0 test-run-tests-failed-summary.sh
 2 test-run-tests-for.sh
@@ -387,6 +390,7 @@
 17 test-vcs-shared-markers.sh
 2 test-vcs-shared-pr-files.sh
 1 test-vcs-shared-sweep.sh
+10 test-vcs-wait-stop-1134.sh
 68 test-vcs.sh
 0 test-verb-parity.sh
 33 test-verify-timeout-cap.sh

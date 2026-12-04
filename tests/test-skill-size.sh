@@ -18,7 +18,7 @@
 set -u
 . "$(dirname "$0")/helpers.sh"
 
-SKILL_MAX_BYTES=12000
+SKILL_MAX_BYTES=12400  # 12000 -> 12400: hard rule 9, the scoped-stop rules #1139 requires in the playbook
 SKILL_SLACK=1200
 REF_MAX_BYTES=8000
 

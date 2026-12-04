@@ -489,6 +489,14 @@
 #                                             none left (or none found); 1: a read or a
 #                                             cancel failed; 2: a provider other than
 #                                             github/github-api (nothing cancelled).
+#   cancel-ref-runs <sha>                     Cancel the queued and in-progress workflow
+#                                             runs at commit <sha>, whatever event
+#                                             started them (#1138: the runs of a merge-
+#                                             queue candidate the pass dropped). Exit 0:
+#                                             none left (or none found); 1: a read or a
+#                                             cancel failed; 2: a provider other than
+#                                             github/github-api, or a sha that is not
+#                                             40 hex (nothing cancelled).
 #   conflict-files <n>                     Print the paths that conflict between
 #                                             PR <n>'s head and origin/<base_branch>,
 #                                             one per line (#256). Resolved with a
@@ -6776,6 +6784,29 @@ for r in json.load(sys.stdin)['workflow_runs']:
       done <<< "$_cp_ids"
       echo "cancel-pr-runs: cancelled $_cp_cnt run(s) of PR #$_cp_n ($_cp_sha)"
       ;;
+    cancel-ref-runs)
+      # cancel-ref-runs <sha> (#1138): cancel the queued and in-progress workflow runs
+      # at <sha>, of any event. The merge queue calls it for a candidate it drops (a
+      # stale re-cut, a bisection step, an eject, any exit that deletes the
+      # candidate): those runs can never count, and on a small runner pool they hold
+      # the runners the live candidate needs. Exit 0: every such run was cancelled,
+      # or none was found; 1: a read or a cancel failed; 2: not a 40-hex sha.
+      local _cr_sha="${1:-}" _cr_runs _cr_ids _cr_id _cr_cnt=0
+      [[ "$_cr_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "pipeline-vcs: cancel-ref-runs: <sha> must be 40 lowercase hex" >&2; exit 2; }
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/actions/runs?head_sha=$_cr_sha; POST $_GH_API/actions/runs/<id>/cancel for each queued or in-progress run"; return 0; }
+      _cr_runs="$(_gh_pages "$_GH_API/actions/runs?head_sha=$_cr_sha&per_page=100" "" "workflow runs" workflow_runs)" || exit 1
+      _cr_ids="$(printf '%s' "$_cr_runs" | python3 -I -c "
+import json, sys
+for r in json.load(sys.stdin)['workflow_runs']:
+    if isinstance(r, dict) and r.get('head_sha') == sys.argv[1] and r.get('status') in ('queued', 'in_progress', 'waiting', 'pending', 'requested') and isinstance(r.get('id'), int):
+        print(r['id'])" "$_cr_sha")" || exit 1
+      while IFS= read -r _cr_id; do
+        [ -n "$_cr_id" ] || continue
+        _gh_req POST "$_GH_API/actions/runs/$_cr_id/cancel" '{}' >/dev/null || exit 1
+        _cr_cnt=$((_cr_cnt + 1))
+      done <<< "$_cr_ids"
+      echo "cancel-ref-runs: cancelled $_cr_cnt run(s) at $_cr_sha"
+      ;;
     update-branch)
       # update-branch <n> (#289): merge the base into the PR's head SERVER-SIDE
       # (PUT pulls/{n}/update-branch with expected_head_sha). Exit 0 on success,
@@ -11482,10 +11513,11 @@ case "$VERB" in
       exit 2
     fi
     ;;
-  enqueue-pr|rate-limit|cancel-pr-runs)
+  enqueue-pr|rate-limit|cancel-pr-runs|cancel-ref-runs)
     # (#932) GitHub's merge queue only: no GitLab merge train or Azure equivalent.
     # (#1004) rate-limit reads GitHub's quota; no other provider has one.
     # (#1081) cancel-pr-runs cancels GitHub Actions runs; nothing is cancelled elsewhere.
+    # (#1138) cancel-ref-runs likewise: GitHub Actions runs at a commit.
     if [ "$PROVIDER" != "github" ] && [ "$PROVIDER" != "github-api" ]; then
       echo "pipeline-vcs: $VERB: not implemented for provider '$PROVIDER'" >&2
       exit 2
@@ -13402,8 +13434,12 @@ _vcs_pr_checks_required_dispatch() {
     fi
     _polls=$((_polls + 1))
     [ "$_left" -lt "$_step" ] && _step=$_left
+    # #1134: a `talos.sh run --stop` request (TALOS_STOP_FILE, set by the run's CI
+    # wait) ends the wait at once as still pending (2); the run then stops.
+    if [ -n "${TALOS_STOP_FILE:-}" ] && [ -e "$TALOS_STOP_FILE" ]; then _rc=2; break; fi
     sleep "$(awk -v s="$_step" -v k="$_scale" 'BEGIN { print s * k }')"
     _slept=$((_slept + _step))
+    if [ -n "${TALOS_STOP_FILE:-}" ] && [ -e "$TALOS_STOP_FILE" ]; then _rc=2; break; fi
   done
   return "$_rc"
 }
