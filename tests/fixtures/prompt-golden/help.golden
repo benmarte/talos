@@ -95,8 +95,15 @@ verbs:
                                      passes a larger number). With --issue it ends
                                      after that issue's merge
   run --stop                         ask a running `run` to stop after the stage
-                                     it is on: stop=requested; that run ends with
-                                     stop reason=stop-requested
+                                     it is on, or within one poll of a CI or merge-
+                                     queue wait (#1134): stop=requested; that run
+                                     ends with stop reason=stop-requested
+  run --stop --now                   end this checkout's run at once (#1134): TERM,
+                                     then KILL after TALOS_STOP_GRACE_S (10), to the
+                                     run's process group only; leases released,
+                                     run_end reason=aborted logged, files left as
+                                     they are: stop=aborted, stop=none (no live run)
+                                     or stop reason=not-this-repo (nothing signalled)
   lease prune                        the maintenance verb for the lease ledger:
                                      removes every line no reader counts as a
                                      lease (expired, a dead holder past the

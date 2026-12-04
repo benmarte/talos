@@ -138,6 +138,8 @@
     "queue_branch_prefix": "talos/queue/",
     "queue_timeout_s": 3600,
     "queue_retry": 1,
+    "queue_lock": "local",
+    "queue_lock_ttl_s": 600,
     "queue_solo_labels": [],
     "queue_solo_paths": []
   },

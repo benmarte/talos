@@ -42,14 +42,14 @@ cp "$(pidfile)" "$SANDBOX/pidfile.A"
 printf '%s %s\n' "$B_PID" "$B_PID" > "$(pidfile)"
 OUT="$(bash "$RUN" run --stop --now 2>"$ERR")"
 assert_eq "stop reason=not-this-repo pid=$B_PID" "$OUT" "AC2 another repo's run: stop reason=not-this-repo"
-assert_eq "yes|yes" "$(alive "$B_PID")|$(alive "$R_PID")" "AC2 nothing is signalled"
+assert_eq "B=yes A=yes" "B=$(alive "$B_PID") A=$(alive "$R_PID")" "AC2 nothing is signalled"
 cp "$SANDBOX/pidfile.A" "$(pidfile)"
 
 # ── AC1/AC3/AC4: --now ends A's run, stage and grandchild; B keeps running ───
 OUT="$(bash "$RUN" run --stop --now 2>"$ERR")"
 assert_eq "stop=aborted pid=$R_PID" "$OUT" "AC1 run --stop --now: stop=aborted"
 waitfor '[ "$(alive "$R_PID")" = no ] && [ "$(alive "$GC")" = no ] && [ "$(alive "$AG")" = no ]'
-assert_eq "no|no|no" "$(alive "$R_PID")|$(alive "$AG")|$(alive "$GC")" "AC1/AC4 the driver, the stage and its grandchild are gone"
+assert_eq "run=no stage=no grandchild=no" "run=$(alive "$R_PID") stage=$(alive "$AG") grandchild=$(alive "$GC")" "AC1/AC4 the driver, the stage and its grandchild are gone"
 assert_eq "yes" "$(alive "$B_PID")" "AC1 repo B's run keeps running"
 assert_contains "$(journal)" "hooks run_end stop reason=aborted --issue 9" "AC3 run_end is logged with reason=aborted and the issue"
 assert_not_contains "$(cat "$LEASE" 2>/dev/null)" "issue=9 " "AC3 the run's lease is released"
