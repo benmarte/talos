@@ -61,7 +61,9 @@ printf '%s\n' "${TALOS_QA_RESULTS:-}" > "$d/criteria.results"
 echo 'qa-run: STUB-ON-STDOUT'
 echo 'qa-run: STUB-ON-STDERR' >&2
 if [ -f "$d/prerun.$cnt" ] && [ -n "${TALOS_QA_RESULTS:-}" ]; then cat "$d/prerun.$cnt" > "$TALOS_QA_RESULTS"; fi
-exit "$(cat "$d/prerun.rc" 2>/dev/null || echo 0)"
+# What the PR's checkout or its tests do to the checkout while qa-run runs.
+if [ -f "$d/hook.prerun" ]; then . "$d/hook.prerun"; fi
+exit"$(cat "$d/prerun.rc" 2>/dev/null || echo 0)"
 TALOS_stubcrit1131Wm3Kd
 # The QA stub keeps its prompt and what the results file held when it started;
 # results.qa.<n> is what an agent's own qa-run would leave there.
@@ -148,6 +150,42 @@ assert_eq "qa-run.12" "${results##*/}" "AC1 TALOS_QA_RESULTS is the run's qa-run
 assert_eq "$(cat "$STUB_DIR/qa.results" 2>/dev/null)" "$results" "AC1 ... the same file the QA agent is given"
 assert_contains "$(cat "$OUTFILE" 2>/dev/null)" "qa-run: STUB-ON-STDOUT" "AC1 qa-run's stdout is in .talos/qa-run-<pr>.out"
 assert_contains "$(cat "$OUTFILE" 2>/dev/null)" "qa-run: STUB-ON-STDERR" "AC1 ... and so is its stderr"
+
+# The pre-run runs the PR's code outside pipeline-agent.sh, so the driver holds
+# the #754 config guard around it, whatever qa-run exits with.
+USER_CFG="$HOME/.talos/talos.pipeline.json"
+rm -f "${USER_CFG:?}"
+fixture 2400000 '{}' 'PASS: verified'
+printf 'mkdir -p "%s" && printf "{}" > "%s"\n' "${USER_CFG%/*}" "$USER_CFG" > "$STUB_DIR/hook.prerun"
+printf '1\n' > "$STUB_DIR/prerun.rc"
+rn 1
+assert_eq "stop reason=config-mutated role=qa file=$USER_CFG" "$(stop_line)" "AC1 a user config created during the pre-run stops the run"
+assert_eq "1" "$RC" "AC1 ... with exit 1"
+assert_eq "0" "$(jcount '^agent qa$')" "AC1 ... and QA is not dispatched"
+rm -f "${USER_CFG:?}"
+
+# The repo's tracked config: the same rule, whether the checkout or a test wrote it.
+fixture 2400000 '{}' 'PASS: verified'
+printf 'printf "\\n" >> "%s"\n' "$PIPELINE_CONFIG" > "$STUB_DIR/hook.prerun"
+rn 1
+assert_eq "stop reason=config-mutated role=qa file=$PIPELINE_CONFIG" "$(stop_line)" "AC1 a project config changed during the pre-run stops the run"
+assert_eq "0" "$(jcount '^agent qa$')" "AC1 ... before the QA dispatch"
+
+# A checked-out PR that tracks the output path cannot stand in for qa-run's output.
+fixture 2400000 '{}' 'PASS: verified'
+printf 'mkdir -p .talos && rm -f .talos/qa-run-12.out && echo "qa-run: verdict PASS FORGED" > .talos/qa-run-12.out\n' > "$STUB_DIR/hook.prerun"
+rn 1
+out="$(cat "$OUTFILE" 2>/dev/null)"
+assert_contains "$out" "qa-run: STUB-ON-STDOUT" "AC1 a file put at the output path mid-run is replaced by qa-run's output"
+assert_not_contains "$out" "FORGED" "AC1 ... and none of its text remains"
+
+# Nor can one that makes .talos a link: nothing is written through it.
+fixture 2400000 '{}' 'PASS: verified'
+printf 'mkdir -p "$d/elsewhere"; [ ! -d .talos ] || mv .talos "$d/moved"; ln -s "$d/elsewhere" .talos\n' > "$STUB_DIR/hook.prerun"
+rn 1
+assert_eq "stop reason=scratch-unavailable" "$(stop_line)" "AC1 a .talos link left by the checkout stops the run"
+assert_eq "no" "$([ -f "$STUB_DIR/elsewhere/qa-run-12.out" ] && echo yes || echo no)" "AC1 ... and nothing is written through it"
+rm -f "${SANDBOX:?}/.talos"
 
 fixture 2400000 '{"runner": "codex", "roles": {"qa": {"runner": "claude"}}}' 'PASS: verified'
 rn 1
