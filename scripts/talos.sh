@@ -513,7 +513,8 @@
 #         `BLOCKED:`, exit 0), `stop reason=provider-failed rc=<75|69>
 #         role=<role>` (failover exhausted, exit 1), `stop reason=config-mutated
 #         role=<role> file=<path>` (the stage changed a resolved config file,
-#         pipeline-agent.sh exit 78, exit 1, #754), `stop reason=merge-failed`
+#         pipeline-agent.sh exit 78, or it changed during the driver's own qa-run
+#         before QA, #1131; exit 1, #754), `stop reason=merge-failed`
 #         (`merge-pr` failed, exit 1; it is bound with `--sha` to the PR head
 #         read before `gate merge`, so a push since then fails it, #941),
 #         `stop reason=head-unresolved` (that head read failed or is not a
@@ -7269,18 +7270,31 @@ print(min(new) if new else "")' "$_o0" "$_o1")" || _w=""
 # _talos_run_qa_prerun <pr> <issue> <checkout> (#1131): `qa-run` in the driver's
 # own call path, where no harness caps it, with the environment QA's own call has:
 # the per-criterion lines in `qa-run.<pr>` (an earlier dispatch's file goes
-# first), stdout and stderr in <checkout>/.talos/qa-run-<pr>.out (replaced, never
-# written through a link). Sets the caller's _qrc to the exit status, which the QA
-# prompt states; no status is judged here.
+# first). It runs the PR's code before pipeline-agent.sh records its baseline, so
+# the #754 config guard is held here too: a resolved config file changed, created
+# or removed meanwhile (by the PR's checkout or its tests, as inside a QA stage)
+# stops the run. stdout and stderr are captured in the run's scratch and copied to
+# <checkout>/.talos/qa-run-<pr>.out only after qa-run returns, so nothing the
+# checked-out PR holds there (a tracked file, a `.talos` link) stands in for them.
+# Sets the caller's _qrc to the exit status, which the QA prompt states; no status
+# is judged here.
 _talos_run_qa_prerun() {
-  local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _out
+  local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _cap="$_CFG_CACHE_DIR/qa-run-out.$1" _out _mutated
   _out="$(_talos_qa_run_out "$_wt" "$_pr")"
-  { rm -f "$_res" "$_out" && mkdir -p "$_wt/.talos"; } || _talos_stop scratch-unavailable
+  rm -f "$_res" "$_cap" || _talos_stop scratch-unavailable
+  _guard_collect
+  _guard_record
   _qrc=0
   ( cd "$_wt" || exit 70
     TALOS_QA_RESULTS="$_res" TALOS_ROLE=qa TALOS_ISSUE="$_n" TALOS_PR="$_pr" \
       exec bash "$SCRIPT_DIR/pipeline-criteria.sh" qa-run "$_n" "$_pr"
-  ) < /dev/null > "$_out" 2>&1 || _qrc=$?
+  ) < /dev/null > "$_cap" 2>&1 || _qrc=$?
+  if _mutated="$(_guard_changed)"; then
+    _talos_emit stop "reason=config-mutated role=qa file=$_mutated"
+    _talos_end 1
+  fi
+  { [ ! -L "$_wt/.talos" ] && mkdir -p "$_wt/.talos" && rm -f "$_out" && cp "$_cap" "$_out"; } \
+    || _talos_stop scratch-unavailable
 }
 
 # _talos_run_finding_outcome <role> <pr> <issue> <verdict> (#798): the data for
