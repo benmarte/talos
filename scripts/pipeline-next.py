@@ -25,6 +25,9 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 `isDraft`) when it has them, else from pr-head and pr-is-draft.
     pr-side     talos.sh next: the PR-side answer from a state file: an
                 `action=...` line, or the sentinel `issue-side` when no PR answers.
+                Option `leased` (#1133): PRs of those issues are passed over; with
+                none left, the lowest one's action follows `issue-side` on a
+                second line.
     issue-side  talos.sh next: the issue-side answer (queue walk, routing,
                 adoption of a queued issue's PR) from a state file plus options.
     where       talos.sh state --summary: the three `where` lines.
@@ -696,19 +699,24 @@ def duplicate_stop(prs, issue=None):
             raise Stop('duplicate-pr issue=%d prs=%s' % (n, ','.join(str(x) for x in sorted(by_issue[n]))))
 
 
-def pr_side(data):
-    """The lowest non-owner PR's action, else the sentinel `issue-side`. The
-    PRs are already ordered by the collect; the state is trusted, no PR text is."""
+def pr_side(data, leased=''):
+    """The lowest non-owner (or answered-owner) PR's action, else the sentinel
+    `issue-side`. A PR whose issue is in `leased` (comma-separated: another run
+    holds its lease) is passed over (#1133); when that leaves none, a second
+    line under the sentinel is the lowest passed-over PR's action. The PRs are
+    already ordered by the collect; the state is trusted, no PR text is."""
     duplicate_stop(data['prs'])
     answered = answered_owner_prs(data)
     prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
-    if prs:
-        if prs[0]['n'] in answered:
-            return answered_action(prs[0])
-        return stage_action(prs[0]['stage'], prs[0]['n'], prs[0]['issue'])
+    busy = set(leased.split(','))
+    free = [p for p in prs if str(p['issue']) not in busy]
     # No PR answered: the issue side decides (#471) -- owner waits, the queue
     # walk, the routing.
-    return 'issue-side'
+    if not prs:
+        return 'issue-side'
+    p = (free or prs)[0]
+    act = answered_action(p) if p['n'] in answered else stage_action(p['stage'], p['n'], p['issue'])
+    return act if free else 'issue-side\n' + act
 
 
 # ── expected files and overlap (#830) ────────────────────────────────────────
@@ -1332,7 +1340,7 @@ def main(argv):
             data = json.load(f)
         try:
             if mode == 'pr-side':
-                print(pr_side(data))
+                print(pr_side(data, opts_from(argv[2:]).get('leased', '')))
             elif mode == 'issue-side':
                 issue_side(data, opts_from(argv[2:]))
             else:
