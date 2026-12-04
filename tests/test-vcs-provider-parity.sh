@@ -226,6 +226,7 @@ assert_contains "$out" "STALE gitlab never-called" "an exception for a verb nobo
 read -r -d '' PARITY_EXCEPTIONS <<'TABLE' || true
 # provider verb PARITY-EXCEPTION: reason
 azure cancel-pr-runs PARITY-EXCEPTION: GitHub only (#1081), exits 2 before any call; nothing is cancelled
+azure cancel-ref-runs PARITY-EXCEPTION: GitHub only (#1138), exits 2 before any call; nothing is cancelled
 azure base-protection PARITY-EXCEPTION: GitHub only (#1042), the merge queue reads it on github and github-api only
 azure enqueue-pr PARITY-EXCEPTION: GitHub merge queue only (#932), exits 2 before any call
 azure pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only
@@ -235,6 +236,7 @@ file assign-issue PARITY-EXCEPTION: local-only by design
 file assign-pr PARITY-EXCEPTION: local-only by design (no PRs)
 file attach-files PARITY-EXCEPTION: local-only by design (no PRs)
 file cancel-pr-runs PARITY-EXCEPTION: local-only by design (no PRs, no queue)
+file cancel-ref-runs PARITY-EXCEPTION: local-only by design (no PRs, no queue)
 file base-protection PARITY-EXCEPTION: local-only by design (no PRs, no queue)
 file check-approval-sha PARITY-EXCEPTION: local-only by design (no PRs, no approvals)
 file comment-pr PARITY-EXCEPTION: local-only by design (no PRs)
@@ -255,6 +257,7 @@ file read-comments PARITY-EXCEPTION: local-only by design (no comments)
 file record-attempt PARITY-EXCEPTION: local-only by design (no comments)
 file upsert-pr-comment PARITY-EXCEPTION: local-only by design (no PRs)
 gitlab cancel-pr-runs PARITY-EXCEPTION: GitHub only (#1081), exits 2 before any call; nothing is cancelled
+gitlab cancel-ref-runs PARITY-EXCEPTION: GitHub only (#1138), exits 2 before any call; nothing is cancelled
 gitlab base-protection PARITY-EXCEPTION: GitHub only (#1042), the merge queue reads it on github and github-api only
 gitlab enqueue-pr PARITY-EXCEPTION: GitHub merge queue only (#932), exits 2 before any call
 gitlab pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only

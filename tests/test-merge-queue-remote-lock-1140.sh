@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# test-merge-queue-remote-lock-1140.sh -- the remote queue lock (#1140), with the
+# dropped-candidate run cancel (#1138) and the stop request inside a candidate wait
+# (#1134). Under merge.queue_lock: remote, `queue run` also holds a lock ref on
+# origin, refs/talos/queue-lock/<base>, so two machines (two git common dirs) never
+# run a pass on one base at once. The ref points at a parentless lock commit naming
+# the holder and an expiry; every write is a compare-and-swap push. Tests are named
+# by the issue's criteria.
+#
+# The fixture is tests/test-merge-queue-runner-lock.sh's: a local bare `origin`,
+# journaling stubs and TALOS_RETRY_SLEEP_SCALE=0. A second clone of origin plays the
+# other machine. No network, no LLM call.
+set -u
+. "$(dirname "$0")/helpers.sh"
+TALOS_RUN_PART=930 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
+
+export TALOS_RETRY_SLEEP_SCALE=0
+MARK='<!-- talos:queue -->'
+
+# ── fixtures (as tests/test-merge-queue-timeout-946.sh) ──────────────────────
+ORIGIN="$SANDBOX/origin.git"
+SEED="$SANDBOX/seed"
+UPD="$SANDBOX/origin-updates.log"
+export Q_ORIGIN="$ORIGIN" Q_SEED="$SEED"
+git remote set-url origin "$ORIGIN"
+
+GQ="$SANDBOX/gq"
+mkdir -p "$GQ"
+cp "$GS"/* "$GQ/"
+for s in pipeline-mergebase.sh pipeline-worktree.sh pipeline-status.sh; do
+  printf '%s' "$STUB_BODY" > "$GQ/$s"
+done
+
+sg() { git -C "$SEED" "$@"; }
+origin_reset() {
+  rm -rf "${ORIGIN:?}" "${SEED:?}"
+  : > "$UPD"
+  git init -q --bare "$ORIGIN"
+  git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
+  cat > "$ORIGIN/hooks/update" <<TALOS_updhook965Lk3Rw8Tz
+#!/bin/sh
+printf '%s %s %s\n' "\$1" "\$2" "\$3" >> "$UPD"
+TALOS_updhook965Lk3Rw8Tz
+  chmod +x "$ORIGIN/hooks/update"
+  git init -q "$SEED"
+  sg symbolic-ref HEAD refs/heads/main
+  sg config user.name talos-test
+  sg config user.email test@talos.invalid
+  sg config commit.gpgsign false
+  printf 'base\n' > "$SEED/base.txt"
+  printf '# Changelog\n\n## [Unreleased]\n\n' > "$SEED/CHANGELOG.md"
+  sg add -A
+  sg commit -q -m base
+  sg remote add origin "$ORIGIN"
+  sg push -q origin main
+}
+comments_json() {
+  python3 -I -c '
+import json, sys
+out = []
+for a in sys.argv[1:]:
+    login, body = a.split("|", 1)
+    out.append({"author": {"login": login}, "body": body.replace("\\n", "\n")})
+print(json.dumps({"comments": out}))' "$@"
+}
+qbody() { printf '**Merge queue:**\\n\\nqueue: base=%s head=%s eligible=%s\\n\\n%s' "$1" "$2" "$3" "$MARK"; }
+Q_LIST=""
+Q_SEQ=0
+q_pr() {  # <pr> <issue> <file> <line>: one queued PR on feat/issue-<issue>-q
+  local _pr="$1" _n="$2" _br="feat/issue-$2-q" _h
+  sg checkout -q -B "$_br" main
+  printf '%s\n' "$4" >> "$SEED/$3"
+  sg add -A
+  sg commit -q -m "pr$_pr: $3"
+  sg push -q -f origin "$_br"
+  _h="$(sg rev-parse HEAD)"
+  sg checkout -q main
+  Q_SEQ=$((Q_SEQ + 1))
+  printf '%s' "$_h" > "$STUB_DIR/pr-head.$_pr"
+  comments_json "owner|$(qbody main "$_h" "$(printf '2026-11-01T00:00:%02dZ' "$Q_SEQ")")" > "$STUB_DIR/read-comments.$_pr"
+  printf '{"number": %s, "headRefName": "%s", "baseRefName": "main", "labels": [], "state": "open"}' "$_pr" "$_br" > "$STUB_DIR/view-pr.$_pr"
+  Q_LIST="$Q_LIST${Q_LIST:+,}{\"number\":$_pr,\"baseRefName\":\"main\",\"headRefName\":\"$_br\",\"isCrossRepository\":false}"
+  export LIST_PRS="[$Q_LIST]"
+}
+q_cfg() {  # <merge.queue or -> [extra merge members]
+  local _q=""
+  [ "$1" = "-" ] || _q="\"queue\": \"$1\", "
+  printf '{"vcs": {"provider": "github"}, "base_branch": "main", "merge": {%s"method": "squash"%s}}' \
+    "$_q" "${2:-}" > "$SANDBOX/talos.pipeline.json"
+}
+q_reset() {
+  reset_stubs
+  LEASE_RESET
+  Q_LIST=""; Q_SEQ=0
+  export LIST_PRS="[]" LIST_ISSUES="[]"
+  printf 'owner' > "$STUB_DIR/current-user"
+  printf 'talos:checkout state=kept' > "$STUB_DIR/worktree.out"
+  q_cfg talos
+  origin_reset
+}
+q_three() { q_pr 11 41 a11.txt x11; q_pr 12 42 a12.txt x12; q_pr 13 43 a13.txt x13; }
+qr() { OUT="$(bash "$GQ/talos.sh" queue run </dev/null 2>"$ERR")"; RC=$?; }
+jc() { journal | grep -c -E "$1"; }
+queue_left() { git -C "$ORIGIN" for-each-ref --format='%(refname:short)' refs/heads/talos/queue/ | grep -c .; }
+line1() { printf '%s\n' "$OUT" | sed -n 1p; }
+has_line() { grep -qx -- "$1" <<< "$OUT"; }
+assert_line() { if has_line "$2"; then pass "$1"; else fail "$1" "no line '$2' in: $(printf '%s' "$OUT" | tr '\n' '|')"; fi; }
+
+
+QREF="refs/talos/queue-lock/main"
+lock_sha() { git -C "$ORIGIN" rev-parse -q --verify "$QREF" 2>/dev/null || true; }
+lock_msg() { git -C "$ORIGIN" cat-file commit "$QREF" 2>/dev/null; }
+plant_lock() {  # <holder> <expires epoch>: another machine's lock on origin
+  local _t _c
+  _t="$(sg mktree < /dev/null)"
+  _c="$(printf 'talos queue lock\n\nholder=%s\npid=1\nexpires=%s\n' "$1" "$2" | sg commit-tree "$_t")"
+  sg push -q -f origin "$_c:$QREF"
+}
+cands() { grep -c '^candidate=' <<< "$OUT"; }
+merged_prs() { journal | sed -n 's/^vcs merge-pr \([0-9]*\) .*/\1/p' | tr '\n' ' ' | sed 's/ $//'; }
+rl_cfg() { q_cfg talos ", \"queue_lock\": \"remote\"${1:+, $1}"; }
+NOW="$(date +%s)"
+
+# ── AC1: another machine holds a live lock -> queue-busy, nothing cut ────────
+q_reset; q_three; rl_cfg
+plant_lock other@host "$((NOW + 500))"
+: > "$UPD"
+qr
+assert_eq "verdict=wait" "$(line1)" "AC1 a live remote lock: verdict=wait"
+assert_line "AC1 reason=queue-busy" "reason=queue-busy"
+assert_line "AC1 the holder is named" "holder=other@host"
+assert_eq "1" "$(grep -c '^retry_after_s=' <<< "$OUT")" "AC1 retry_after_s is given"
+assert_eq "0|0|0" "$(cands)|$(jc '^vcs ref-checks-required')|$(jc '^vcs merge-pr')" "AC1 no candidate, no check call, no merge"
+assert_eq "0" "$(grep -c . "$UPD")" "AC1 nothing pushed or deleted on origin (the lock untouched)"
+assert_contains "$(lock_msg)" "holder=other@host" "AC1 the lock is still the other machine's"
+
+# ── AC2: an expired lock is reclaimed, the pass merges and releases it ───────
+q_reset; q_three; rl_cfg
+plant_lock other@host "$((NOW - 5))"
+qr
+assert_eq "verdict=merged" "$(line1)" "AC2 an expired remote lock is reclaimed: verdict=merged"
+assert_line "AC2 the reclaim is reported" "note reason=queue-lock-reclaimed from=other@host"
+assert_eq "3" "$(jc '^vcs merge-pr ')" "AC2 the pass merges the 3 PRs"
+assert_eq "" "$(lock_sha)" "AC2 the lock ref is released at the end"
+
+# ── AC3: released on every exit: merged, empty, wait (timeout), red/ejected ──
+q_reset; q_three; rl_cfg
+qr
+assert_eq "verdict=merged|" "$(line1)|$(lock_sha)" "AC3 merged: lock released"
+q_reset; rl_cfg
+qr
+assert_eq "verdict=empty|" "$(line1)|$(lock_sha)" "AC3 empty queue: lock released"
+q_reset; q_three; rl_cfg; printf 2 > "$STUB_DIR/ref-checks-required.rc"
+qr
+assert_eq "verdict=wait|" "$(line1)|$(lock_sha)" "AC3 a timed-out candidate: lock released"
+
+# ── AC4: a pass that loses its lease mid-poll merges nothing ─────────────────
+q_reset; q_three; rl_cfg
+printf '%s\n' 'if [ "$(grep -c "^vcs ref-checks-required " "$d/journal")" -le 1 ]; then t="$(git -C "$Q_SEED" mktree </dev/null)"; c="$(printf "talos queue lock\n\nholder=thief\nexpires=9999999999\n" | git -C "$Q_SEED" commit-tree "$t")"; git -C "$Q_SEED" push -q -f origin "$c:refs/talos/queue-lock/main"; exit 2; fi' \
+  > "$STUB_DIR/hook.ref-checks-required"
+qr
+assert_eq "verdict=wait" "$(line1)" "AC4 a lost lease: verdict=wait"
+assert_line "AC4 reason=queue-lock-lost" "reason=queue-lock-lost"
+assert_eq "0" "$(jc '^vcs merge-pr ')" "AC4 nothing merged after the lease was lost"
+assert_contains "$(lock_msg)" "holder=thief" "AC4 the other machine's lock is left alone (not deleted)"
+assert_eq "0" "$(queue_left)" "AC4 the candidate is deleted"
+
+# ── AC5: one pass per acquisition under the remote lock (no drain) ───────────
+q_reset; q_three; rl_cfg; q_cfg talos ', "queue_lock": "remote", "queue_batch": 1'
+qr
+assert_eq "verdict=merged" "$(line1)" "AC5 remote lock, batch 1: the first pass merges"
+assert_eq "11" "$(merged_prs)" "AC5 one pass only: PR 11 merges, 12 and 13 wait for the next acquisition"
+assert_eq "" "$(lock_sha)" "AC5 the lock is released for the other machine"
+q_reset; q_three; q_cfg talos ', "queue_batch": 1'
+qr
+assert_eq "11 12 13" "$(merged_prs)" "AC5 control: the local lock drains all three"
+
+# ── AC6: a real second machine (another clone) holds the lock meanwhile ──────
+q_reset; q_three; rl_cfg
+M2="$SANDBOX/machine2"
+rm -rf "$M2"; git clone -q "$ORIGIN" "$M2"
+cp "$SANDBOX/talos.pipeline.json" "$M2/"
+printf '%s\n' 'while [ ! -f "$d/go" ]; do sleep 0.1; done' > "$STUB_DIR/hook.ref-checks-required"
+( cd "$M2" && bash "$GQ/talos.sh" queue run </dev/null > "$SANDBOX/m2.out" 2> "$SANDBOX/m2.err" ) & M2PID=$!
+for _ in $(seq 1 100); do [ -n "$(lock_sha)" ] && [ "$(jc '^vcs ref-checks-required')" -ge 1 ] && break; sleep 0.1; done
+assert_eq "yes" "$([ -n "$(lock_sha)" ] && echo yes)" "AC6 machine 2 holds the remote lock while its candidate waits"
+rm -f "$STUB_DIR/hook.ref-checks-required"
+qr
+assert_eq "verdict=wait" "$(line1)" "AC6 machine 1: verdict=wait while machine 2 holds the lock"
+assert_line "AC6 machine 1: reason=queue-busy" "reason=queue-busy"
+: > "$STUB_DIR/go"
+wait "$M2PID"
+assert_eq "verdict=merged" "$(sed -n 1p "$SANDBOX/m2.out")" "AC6 machine 2 merges"
+[ "$(sed -n 1p "$SANDBOX/m2.out")" = "verdict=merged" ] || sed 's/^/    m2: /' "$SANDBOX/m2.out" | head -12
+assert_eq "" "$(lock_sha)" "AC6 machine 2 releases the lock"
+rm -f "$STUB_DIR/go"
+
+# ── AC7: merge.queue_lock local (the default) never touches the lock ref ─────
+q_reset; q_three
+qr
+assert_eq "verdict=merged|" "$(line1)|$(git -C "$ORIGIN" for-each-ref refs/talos/ | grep -c . | sed 's/^0$//')" "AC7 local: merged, no ref under refs/talos/ on origin"
+q_reset; q_three; q_cfg talos ', "queue_lock": "elsewhere"'
+qr
+assert_eq "stop reason=config-unreadable" "$(line1)" "AC7 an unknown merge.queue_lock is refused"
+q_reset; q_three; q_cfg talos ', "queue_lock": "remote", "queue_lock_ttl_s": 5'
+qr
+assert_eq "stop reason=config-unreadable" "$(line1)" "AC7 merge.queue_lock_ttl_s under 60 is refused"
+
+# ── #1138: a dropped candidate's runs are cancelled by sha ───────────────────
+q_reset; q_three
+printf '%s\n' 'if [ "$(grep -c "^vcs ref-checks-required " "$d/journal")" -le 1 ]; then git -C "$Q_SEED" commit -q --allow-empty -m moved && git -C "$Q_SEED" push -q origin main; exit 2; fi' \
+  > "$STUB_DIR/hook.ref-checks-required"
+qr
+first="$(sed -n 's/^candidate=[^ ]* sha=\([0-9a-f]*\).*/\1/p' <<< "$OUT" | sed -n 1p)"
+assert_eq "verdict=merged" "$(line1)" "1138 the base moved: re-cut and merged"
+assert_eq "1" "$(jc "^vcs cancel-ref-runs $first\$")" "1138 the stale candidate's runs are cancelled by its sha"
+q_reset; q_three; printf 1 > "$STUB_DIR/cancel-ref-runs.rc"
+printf '%s\n' 'if [ "$(grep -c "^vcs ref-checks-required " "$d/journal")" -le 1 ]; then git -C "$Q_SEED" commit -q --allow-empty -m moved && git -C "$Q_SEED" push -q origin main; exit 2; fi' \
+  > "$STUB_DIR/hook.ref-checks-required"
+qr
+assert_eq "verdict=merged" "$(line1)" "1138 a failed cancel never stops the pass"
+assert_eq "1" "$(grep -c '^warn reason=candidate-run-cancel-failed sha=[0-9a-f]\{40\}$' <<< "$OUT")" "1138 a failed cancel is one warn naming the sha"
+grep -q '^warn reason=candidate-run-cancel-failed' <<< "$OUT" || printf '%s\n' "$OUT" | grep -i 'warn\|cancel' | sed 's/^/    out: /' | head
+
+# ── #1134: a stop request inside the candidate wait ends the pass, no merge ──
+q_reset; q_three
+printf '%s\n' ': > "$(git rev-parse --git-common-dir)/talos/run.stop"; exit 2' > "$STUB_DIR/hook.ref-checks-required"
+mkdir -p "$(git rev-parse --git-common-dir)/talos"
+qr
+assert_eq "verdict=wait" "$(line1)" "1134 a stop request during the wait: verdict=wait"
+assert_line "1134 reason=stop-requested" "reason=stop-requested"
+assert_eq "0|0" "$(jc '^vcs merge-pr ')|$(queue_left)" "1134 nothing merged, the candidate deleted"
+assert_eq "yes" "$([ -e "$(git rev-parse --git-common-dir)/talos/run.stop" ] && echo yes)" "1134 the request is left for the run to end on"
+rm -f "$(git rev-parse --git-common-dir)/talos/run.stop"
+
+finish

@@ -159,6 +159,8 @@ merge.queue_batch	int	3	-	-	any
 merge.queue_branch_prefix	str	talos/queue/	-	-	any
 merge.queue_timeout_s	int	3600	-	-	any
 merge.queue_retry	int	1	-	-	any
+merge.queue_lock	enum	local	-	-	any
+merge.queue_lock_ttl_s	int	600	-	-	any
 merge.queue_solo_labels	list		-	-	any
 merge.queue_solo_paths	list		-	-	any
 issues.label_filter	str	pipeline:ready	-	-	repo
