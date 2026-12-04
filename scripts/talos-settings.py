@@ -325,13 +325,13 @@ class Config:
                           for n in [""] + self.profiles)
         cards = []
         for name in self.profiles:
-            body = {}
-            for data in (self.global_data, self.project_data):
-                found = dig(data, ["agents", "profiles", name])
-                body.update(found if isinstance(found, dict) else {})
-            roles = body.get("roles")
-            facts = [(k, fmt(body[k]) if body.get(k) is not None else "-") for k in ("mode", "runner", "model")]
-            facts.append(("roles", ", ".join(roles) if isinstance(roles, dict) and roles else "-"))
+            bodies = [dig(d, ["agents", "profiles", name]) for d in (self.global_data, self.project_data)]
+            bodies = [b for b in bodies if isinstance(b, dict)]
+            body = {k: v for b in bodies for k, v in b.items() if v is not None}
+            # The two files' profiles merge, so the roles set is the union.
+            roles = dict.fromkeys(r for b in bodies if isinstance(b.get("roles"), dict) for r in b["roles"])
+            facts = [(k, fmt(body[k]) if k in body else "-") for k in ("mode", "runner", "model")]
+            facts.append(("roles", ", ".join(roles) or "-"))
             cards.append('<div class="card%s" data-profile="%s"><b>%s</b>%s</div>' % (
                 " active" if name == self.active else "", esc(name), esc(name),
                 "".join("<small>%s: %s</small>" % (k, esc(v)) for k, v in facts)))
