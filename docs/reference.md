@@ -142,7 +142,7 @@ There is no switch that removes the CI gate: `gate merge` stops with `reason=ci-
 
 ### Prerequisites
 
-Required: `bash`, `git`, `python3`. Optional: `curl` (notifications, token transport), `nak` (Buzz), `gh` with the `project` scope for a Projects v2 board.
+Required: `bash`, `git`, `python3`. Optional: `curl` (notifications, token transport), `npm` (fetching the [TanStack Oracles skills](#install) at install), `nak` (Buzz), `gh` with the `project` scope for a Projects v2 board.
 
 | `vcs.provider` | Tool and auth |
 |----------------|---------------|
