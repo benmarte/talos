@@ -123,6 +123,27 @@ assert_eq "1" "$(printf '%s\n' "$OUT" | grep 'oracles' | grep -c 'SKIPPED:')" "A
 assert_file_absent "$M/.claude/oracles" "AC6 a missing source: nothing is vendored"
 assert_contains "$OUT" "Done. Next steps:" "AC6 a missing source: the install runs to Done."
 
+# ── a package holding a symlink is refused before anything is copied ─────────
+# cp follows a symlink at the top of the package, so one could pull any local
+# file into the repo tree.
+mkdir -p "$SANDBOX/secret-dir"
+printf 'local secret\n' > "$SANDBOX/secret-dir/key"
+for part in LICENSE docs skills nested; do
+  P="$SANDBOX/package-link-$part"
+  make_package "$P"
+  case "$part" in
+    LICENSE) rm "${P:?}/LICENSE"; ln -s "$SANDBOX/secret-dir/key" "$P/LICENSE" ;;
+    nested)  ln -s "$SANDBOX/secret-dir/key" "$P/docs/key.md" ;;
+    *)       rm -rf "${P:?}/${part:?}"; ln -s "$SANDBOX/secret-dir" "$P/$part" ;;
+  esac
+  R="$SANDBOX/repo-link-$part"
+  repo_inst "$P" "$R"
+  assert_eq "0" "$RC" "symlink $part: the install exits 0"
+  assert_eq "1" "$(printf '%s\n' "$OUT" | grep 'oracles: SKIPPED:' | grep -c 'symlink')" "symlink $part: one SKIPPED: line names the symlink"
+  assert_file_absent "$R/.claude/oracles" "symlink $part: nothing is vendored"
+  assert_file_absent "$R/.claude/skills/.oracles-manifest" "symlink $part: no pointer is written"
+done
+
 # ── AC7: the fetch ───────────────────────────────────────────────────────────
 NPM_BIN="$SANDBOX/npm-bin"
 mkdir -p "$NPM_BIN" "$SANDBOX/tarball"
@@ -143,6 +164,15 @@ assert_eq "0" "$RC" "AC7 an install that fetches exits 0"
 assert_eq "pack @tanstack/oracles@latest" "$(cat "$NPM_LOG")" "AC7 the installer calls npm pack @tanstack/oracles@latest"
 same_tree "$PKG/skills" "$F/.claude/oracles/skills" "AC7 the fetched tarball's skills are vendored"
 assert_eq "9.8.7" "$(cat "$F/.claude/oracles/VERSION" 2>/dev/null)" "AC7 the fetched version is recorded"
+# A tarball whose package/ is itself a symlink is refused too.
+mkdir -p "$SANDBOX/tarball-link"
+ln -s "$PKG" "$SANDBOX/tarball-link/package"
+L="$SANDBOX/repo-fetch-link"
+mkdir -p "$L"
+OUT="$(env -u TALOS_ORACLES_SOURCE PATH="$NPM_BIN:$PATH" NPM_FIXTURE="$SANDBOX/tarball-link" "$BASH_BIN" "$INSTALL" "$L" --no-agents-md --no-agent-skills --harness claude 2>&1)"; RC=$?
+assert_eq "0" "$RC" "symlink package/: the install exits 0"
+assert_eq "1" "$(printf '%s\n' "$OUT" | grep 'oracles: SKIPPED:' | grep -c 'symlink')" "symlink package/: one SKIPPED: line names the symlink"
+assert_file_absent "$L/.claude/oracles" "symlink package/: nothing is vendored"
 
 # ── AC8: --global with the Claude adapter ────────────────────────────────────
 G="$SANDBOX/global"
