@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: a long `qa-run` (tests plus `verify.e2e`) no longer ends QA with no verdict under the claude runner: when `verify.timeout_ms` is over the 600000 ms foreground cap, `talos.sh run` runs `qa-run` itself before dispatching QA and the QA prompt names its output file (`.talos/qa-run-<pr>.out`) and exit status
 - fix: a blocked PR resumes after the owner answers even when the review agent posted its verdict inside the bold (`**Adversarial review: FINDINGS (1 blocking)**`) or as a heading (`## Security review: FINDINGS (1)`); before, the run stopped with `state-unavailable` (#1149)
 
 ## [0.25.0] - 2026-12-04

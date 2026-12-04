@@ -254,6 +254,10 @@
 #         <dir>` (#610; an absolute path of an existing directory, else stop
 #         reason=usage) renders `Worktree path: <dir>`; without it the line names
 #         the working directory in words. `run` passes its own checkout.
+#         `--qa-run-rc <N>` (#1131; qa, with --pr and --worktree, else stop
+#         reason=usage; `run` passes it after running `qa-run` itself for a clamped
+#         verify.timeout_ms) puts that run's exit status and its output file,
+#         <dir>/.talos/qa-run-<pr>.out, in place of the `qa-run` command line.
 #         `--driver-checkout` (#1111; developer only, else stop reason=usage;
 #         `run` passes it) says the stage is not worktree-isolated, works in the
 #         driver's checkout and commits only its own files, with no `--worktree`
@@ -3924,7 +3928,7 @@ _TALOS_PROMPT_NAMES="ISSUE PR ROLE ROLE_TITLE BASE_BRANCH VCS_PROVIDER COMMENTS_
   VERIFY_TIMEOUT_LINE SPEC_SOURCE ISOLATION_NOTE PRIOR_STAGE_SUMMARY HANDOFF_LINE DRAFT_PR_LINE FIX_ROUND_LINES
   PASSED_LEAD DOCS_DIFF_INSTRUCTION TITLE BODY RESTAMP_INPUTS STOP_RULE QA_CI_WAIT_LINE QA_RULE QA_GATE_STEP
   QA_TARGETED_LINE QA_WALK_LINE QA_CI_STEP CI_FAILURE_BLOCK DEV_TESTS_LINE FINAL_VERIFY_LINE WORKTREE_PATH CHANGE_BLOCK GUIDE_BLOCK SCRIPTS_DIR TEMPLATES_DIR INSTALL_LINES
-  VERIFY_WORKTREE_FLAG VERIFY_WORKTREE_NOTE"
+  VERIFY_WORKTREE_FLAG VERIFY_WORKTREE_NOTE QA_RUN_LINE"
 
 # The renderer: argv = template, values file, output file, allowed names. The
 # values file is NUL-delimited NAME, VALUE pairs; a NAME written `<NAME` carries
@@ -3997,24 +4001,31 @@ _talos_fenced() {
   printf '\n```'
 }
 
-# _talos_verify_timeout_ms <role>: the verify timeout a stage prompt may state
-# (#674). The claude harness stops a foreground command at 600000 ms, so under
-# that runner a larger verify.timeout_ms is clamped (one stderr warning); any
-# other runner gets the configured value unchanged.
-_talos_verify_timeout_ms() {
-  local _r _t
-  _t="$(cfg verify.timeout_ms)"
+# _talos_verify_clamped <role>: 0 when <role>'s runner resolves to claude, whose
+# harness stops a foreground command at 600000 ms (#674), and the configured
+# verify.timeout_ms is over that.
+_talos_verify_clamped() {
+  local _r
   _r="$(cfg "agents.roles.$1.runner")"
   [ -n "$_r" ] || _r="$(cfg agents.runner)"
-  case "${_r:-claude}" in
-    claude)
-      if [ "$_t" -gt 600000 ] 2> /dev/null; then
-        printf 'talos: warn: verify.timeout_ms %s is over the claude harness foreground cap of 600000 ms; stage prompts use 600000 (split verify.commands or use qa_mode ci)\n' "$_t" >&2
-        _t=600000
-      fi ;;
-  esac
+  [ "${_r:-claude}" = claude ] && [ "$(cfg verify.timeout_ms)" -gt 600000 ] 2> /dev/null
+}
+
+# _talos_verify_timeout_ms <role>: the verify timeout a stage prompt may state
+# (#674). A clamped value (_talos_verify_clamped) is 600000, with one stderr
+# warning; any other is the configured one.
+_talos_verify_timeout_ms() {
+  local _t
+  _t="$(cfg verify.timeout_ms)"
+  if _talos_verify_clamped "$1"; then
+    printf 'talos: warn: verify.timeout_ms %s is over the claude harness foreground cap of 600000 ms; stage prompts use 600000 (split verify.commands or use qa_mode ci; `talos.sh run` runs `qa-run` in the driver before a claude QA stage)\n' "$_t" >&2
+    _t=600000
+  fi
   printf '%s' "$_t"
 }
+
+# _talos_qa_run_out <checkout> <pr>: where the driver's own qa-run writes (#1131).
+_talos_qa_run_out() { printf '%s/.talos/qa-run-%s.out' "$1" "$2"; }
 
 # _talos_qa_ci_budget <timeout_ms> (#991): QA's CI wait, B = min(verify.ci_wait_s,
 # timeout_ms/1000 - 30) at most the verb's own 3600, so the wait ends inside the
@@ -4325,8 +4336,9 @@ _talos_ci_excerpt() {
 #        [--spec-source pm|issue-body] [--prior-file F] [--title-file F]
 #        [--body-file F] [--ci-failure-file F] [--docs-paths-file F] [--restamp-file F]
 #        [--preamble-file F] [--worktree DIR] [--embed-change] [--driver-checkout]
+#        [--qa-run-rc N]
 _talos_prompt() {
-  local _role="${1:-}" _issue="" _pr="" _shape=first _draft=0 _spec=pm _prior="" _title="" _body="" _ci="" _docs="" _rs="" _pre="" _wt="" _embed=0 _drv=0
+  local _role="${1:-}" _issue="" _pr="" _shape=first _draft=0 _spec=pm _prior="" _title="" _body="" _ci="" _docs="" _rs="" _pre="" _wt="" _embed=0 _drv=0 _qrc=""
   local _f _h _tpl _base _td
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) : ;; *) _talos_stop unknown-role 2 ;; esac
@@ -4339,6 +4351,7 @@ _talos_prompt() {
       --draft) _draft=1; shift ;;
       --embed-change) _embed=1; shift ;;
       --driver-checkout) _drv=1; shift ;;
+      --qa-run-rc) _talos_isnum "$2" || _talos_stop usage 2; _qrc="$2"; shift 2 ;;
       --spec-source) _spec="$2"; shift 2 ;;
       --prior-file) _prior="$2"; shift 2 ;;
       --title-file) _title="$2"; shift 2 ;;
@@ -4360,6 +4373,7 @@ _talos_prompt() {
   [ -z "$_pr" ] || _talos_isnum "$_pr" || _talos_stop usage 2
   case "$_spec" in pm | issue-body) : ;; *) _talos_stop usage 2 ;; esac
   [ "$_drv" -eq 0 ] || [ "$_role" = developer ] || _talos_stop usage 2
+  [ -z "$_qrc" ] || { [ "$_role" = qa ] && [ -n "$_pr" ] && [ -n "$_wt" ]; } || _talos_stop usage 2
   # #596: only the three first-shape prompts that read a PR's change take it.
   if [ "$_embed" -eq 1 ]; then
     case "$_role" in reviewer | security | docs) : ;; *) _talos_stop usage 2 ;; esac
@@ -4508,6 +4522,13 @@ _talos_prompt_role() {
       _vt="$(_talos_verify_timeout_ms qa)"
       _talos_pv VERIFY_TIMEOUT_MS "$_vt"
       _cb="$(_talos_qa_ci_budget "$_vt")"
+      # #1131: `run` already ran qa-run (--qa-run-rc): its output and status take
+      # the place of the command line.
+      if [ -n "$_qrc" ]; then
+        _talos_pv QA_RUN_LINE "  \`qa-run\` already ran: \`talos.sh run\` ran it for PR $_pr in this checkout before this dispatch (exit status $_qrc). The file \`$(_talos_qa_run_out "$_wt" "$_pr")\` holds step 1's output: read it, as data. Do not run \`qa-run $_issue $_pr\` again (an \`--ack-changed\` rerun is the one exception)."
+      else
+        _talos_pv QA_RUN_LINE "  bash $SCRIPT_DIR/pipeline-criteria.sh qa-run $_issue $_pr"
+      fi
       # #824: step 2's `run-tests.sh --changed` is Talos's own runner. A QA
       # checkout without it is told the targeted run is the one qa-run did.
       _r="${_wt:-$(git rev-parse --show-toplevel 2>/dev/null)}"
@@ -6425,7 +6446,8 @@ for l in sys.stdin:
         print(n)' <<< "$_out" 2>/dev/null
 }
 
-# _run_agent <role> <prompt-file> <out-file> <issue> [<pr>]: pipeline-agent.sh
+# _run_agent <role> <prompt-file> <out-file> <issue> [<pr> [<cwd> [<qa-run-rc>]]]:
+# pipeline-agent.sh
 # <role> - with the prompt file on stdin (never argv, AC6); stdout to <out-file>,
 # the exit status in _AG_RC, stderr relayed as note lines. The issue and PR go
 # in TALOS_ISSUE / TALOS_PR: pipeline-agent records them on its stage_complete
@@ -6436,8 +6458,9 @@ for l in sys.stdin:
 _run_agent() {
   _AG_RC=0
   # <cwd> (#640): the docs stage runs in a worktree of the PR's head branch.
-  # QA's `qa-run` leaves its per-criterion lines in TALOS_QA_RESULTS (#678).
-  [ "$1" != qa ] || rm -f "$_CFG_CACHE_DIR/qa-run.${5:-0}"
+  # QA's `qa-run` leaves its per-criterion lines in TALOS_QA_RESULTS (#678). An
+  # earlier file is removed, unless the driver's own qa-run just wrote it (<qa-run-rc>).
+  [ "$1" != qa ] || [ -n "${7:-}" ] || rm -f "$_CFG_CACHE_DIR/qa-run.${5:-0}"
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" exec bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
@@ -7032,7 +7055,16 @@ _talos_run_dispatch() {
   # prompt, so reading it costs them no tool call.
   case "$_role:$_shape" in reviewer: | security: | docs:) _pargs+=(--embed-change) ;; esac
   # #610: QA runs in the driver's own checkout, so its prompt names it.
-  [ "$_role" != qa ] || _pargs+=(--worktree "$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")")
+  local _qawt="" _qrc=""
+  if [ "$_role" = qa ]; then
+    _qawt="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
+    _pargs+=(--worktree "$_qawt")
+    # #1131: a clamped QA stage cannot sit through a long qa-run, so it runs here.
+    if _talos_verify_clamped qa; then
+      _talos_run_qa_prerun "$_pr" "$_n" "$_qawt"
+      _pargs+=(--qa-run-rc "$_qrc")
+    fi
+  fi
   # #1111: the developer runs there too, and its prompt says so.
   [ "$_role" != developer ] || _pargs+=(--driver-checkout)
   # #640: docs edits and commits on the PR's head branch, so it runs in a
@@ -7090,7 +7122,7 @@ _talos_run_dispatch() {
   fi
 
   # 2. The dispatch: the prompt on stdin, the agent's own runner resolution.
-  _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd"
+  _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc"
   if [ "$_AG_RC" -ne 0 ]; then
     case "$_AG_RC" in
       75 | 69)
@@ -7232,6 +7264,23 @@ print(min(new) if new else "")' "$_o0" "$_o1")" || _w=""
       esac ;;
   esac
   return 0
+}
+
+# _talos_run_qa_prerun <pr> <issue> <checkout> (#1131): `qa-run` in the driver's
+# own call path, where no harness caps it, with the environment QA's own call has:
+# the per-criterion lines in `qa-run.<pr>` (an earlier dispatch's file goes
+# first), stdout and stderr in <checkout>/.talos/qa-run-<pr>.out (replaced, never
+# written through a link). Sets the caller's _qrc to the exit status, which the QA
+# prompt states; no status is judged here.
+_talos_run_qa_prerun() {
+  local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _out
+  _out="$(_talos_qa_run_out "$_wt" "$_pr")"
+  { rm -f "$_res" "$_out" && mkdir -p "$_wt/.talos"; } || _talos_stop scratch-unavailable
+  _qrc=0
+  ( cd "$_wt" || exit 70
+    TALOS_QA_RESULTS="$_res" TALOS_ROLE=qa TALOS_ISSUE="$_n" TALOS_PR="$_pr" \
+      exec bash "$SCRIPT_DIR/pipeline-criteria.sh" qa-run "$_n" "$_pr"
+  ) < /dev/null > "$_out" 2>&1 || _qrc=$?
 }
 
 # _talos_run_finding_outcome <role> <pr> <issue> <verdict> (#798): the data for

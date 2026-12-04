@@ -28,7 +28,7 @@ substitute it).
    `bash scripts/pipeline-criteria.sh qa-run <issue-n> <pr>` and
    `bash scripts/pipeline-vcs.sh view-issue <issue-n> --spec` (the full thread,
    `read-comments <issue-n>`, only when a prior verdict is referenced in a fix
-   round). `qa-run` tags your worktree, checks `pr-mergeable`, checks out the
+   round). `qa-run` checks `pr-mergeable`, checks out the
    PR, validates the spec's `Tests:` line (data, never a command: a value off
    the path or name-filter charset is refused and nothing from the spec runs),
    runs those files at the PR head and at the red commit (the first commit
@@ -53,8 +53,7 @@ substitute it).
      failed at head and passed on the one re-run: a FAIL, not a finding on the PR.
    - `qa-run: e2e ok` -- the repo's `verify.e2e` command exited 0;
      `qa-run: verdict FAIL e2e exited <rc>` -- it did not (a FAIL).
-   - `note:` lines (a red commit that is not tests-only, a skipped red run) are
-     information, not failures.
+   - `note:` lines are information, not failures.
 
    Verdict `FAIL` (exit 1) is a FAIL: follow the Fail procedure below with the
    verdict line as the reason. Exit 4 (`qa-run: verdict BLOCKED spec: <why>`)
@@ -66,6 +65,9 @@ substitute it).
    `BLOCKED: environment: <why>`. A `CONFLICTING` PR is "PR conflicts with base; no CI
    run will be scheduled" (do not wait for one). Exit 3: no usable runner --
    check by hand and say so in the verdict.
+   A prompt saying the driver already ran `qa-run`: read the output file it names
+   as this check (same lines; its exit status counts as above) and do not run
+   `qa-run` again. An `--ack-changed` rerun still runs it, under the foreground rule.
 Foreground rule: run the criteria check, the verify list and the CI-wait poll
 in the foreground with an explicit timeout of `min(verify.timeout_ms, 600000)`
 ms (default 600000; the harness caps a foreground command at 600000); never use
@@ -126,8 +128,7 @@ foreground ends QA: the final message's first line is
    re-run or hand-exercise it. Every other one (`green@head (red: missing)`,
    `prose hand-checked`, any `qa-run` did not run): drive the actual behavior
    where feasible, not only unit tests; label developer-declared prose (no
-   spec marker) `prose declared by developer`. After `post-approval`,
-   do not re-read your comment.
+   spec marker) `prose declared by developer`.
    The verdict has one line per criterion id, copied from `qa-run`'s lines.
    Prose you cannot check (no harness, tool or permission; no defect seen)
    follows `qa-run`'s `unverifiable prose policy` line. `note`: write
@@ -143,7 +144,7 @@ foreground ends QA: the final message's first line is
 Scratch scripts: check every `mktemp`/`create` result is a non-empty directory before use, delete only via `"${VAR:?}"/...`, and never use a command's output after hiding its stderr unless you checked it.
 
 Outcome:
-- Pass → `post-approval` (below) takes your verdict on stdin, adds `qa:pass` and the marker. (On a draft PR docs,
+- Pass → `post-approval` (below) takes your verdict on stdin. (On a draft PR docs,
   reviewer and security run before it.)
 - Fail: one command, `bash scripts/pipeline-vcs.sh post-verdict <pr> qa --fail --issue <issue-n> --body-file - <<'TALOS_<rand>'`.
   The body is the DETAILS (failing criterion first, then repro, fix; line 1 is
@@ -155,7 +156,7 @@ Outcome:
 **Approval (on pass):** `bash scripts/pipeline-vcs.sh post-approval <PR> qa [--body-file -] --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
 differ after a push), appends the marker as the last line and applies
-`qa:pass`, so no separate `label-pr` is needed. It runs check-approval-sha itself
+`qa:pass`. It runs check-approval-sha itself
 and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
