@@ -567,9 +567,9 @@
 #   warn: done-failed (plus the warns of `done`, relayed on stderr)
 #
 # Lease   `next` takes the issue's lease before answering dispatch or merge; a
-#         second run gets `action=wait reason=lease`, never a takeover (a leased
-#         PR is passed over while there is other work, #1133), and a lock
-#         that times out is a wait too. `done` and a merge's `post-merge` release
+#         second run gets `action=wait reason=lease`, never a takeover (below
+#         issues.max_parallel a leased PR is passed over for other work, #1133),
+#         and a lock that times out is a wait too. `done` and a merge's `post-merge` release
 #         it. TTL = verify.timeout_ms/1000 + verify.ci_wait_s, floor 30 minutes; a
 #         line whose holder process is gone is reclaimed once older than
 #         TALOS_LEASE_RECLAIM_S (default 10 s). `lease prune` removes every ledger
@@ -5888,8 +5888,8 @@ print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev
 # holder's remaining TTL as retry_after_s -- never a takeover. A dead
 # holder's line past the reclaim guard is not a lease: the acquire reclaims
 # it (#522) and the wait it still causes reports the seconds until
-# reclaimable, never the TTL. A PR whose issue is leased is passed over for the
-# next PR or the issue side (#1133).
+# reclaimable, never the TTL. Below issues.max_parallel a PR whose issue is
+# leased is passed over for the next PR or the issue side (#1133).
 _talos_next() {
   local _issue="" _target _a _r _leased _passed="" _roles="" _retry _skip
   while [ "$#" -gt 0 ]; do
@@ -5919,14 +5919,14 @@ _talos_next() {
   # --issue <N> is the issue-side half alone (#471): the PR-side loop answers
   # the lowest PR of the whole state, which is not the named issue's answer.
   # Adoption of the named issue's own open PR (#582) lives in that program.
-  # Both halves get the issues other runs hold a lease of: the PR side passes
-  # their PRs over (#1133).
+  # Both halves get the issues other runs hold a lease of and the cap they count
+  # against: below it the PR side passes their PRs over (#1133).
   _leased="$(_talos_lease_live_issues)"
   if [ -n "$_issue" ]; then
     _a="issue-side"
   else
     _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" pr-side "$_CFG_CACHE_DIR/state.json" \
-            --leased "$_leased" 2>/dev/null)"
+            --leased "$_leased" --max-parallel "$(cfg issues.max_parallel)" 2>/dev/null)"
     _r=$?
     if [ "$_r" -ne 0 ]; then
       # The one non-guessing exit: an unknown stage.

@@ -25,9 +25,9 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 `isDraft`) when it has them, else from pr-head and pr-is-draft.
     pr-side     talos.sh next: the PR-side answer from a state file: an
                 `action=...` line, or the sentinel `issue-side` when no PR answers.
-                Option `leased` (#1133): PRs of those issues are passed over; with
-                none left, the lowest one's action follows `issue-side` on a
-                second line.
+                Options `leased` and `max-parallel` (#1133): below the cap, PRs of
+                the leased issues are passed over; with none left, the lowest
+                one's action follows `issue-side` on a second line.
     issue-side  talos.sh next: the issue-side answer (queue walk, routing,
                 adoption of a queued issue's PR) from a state file plus options.
     where       talos.sh state --summary: the three `where` lines.
@@ -699,16 +699,20 @@ def duplicate_stop(prs, issue=None):
             raise Stop('duplicate-pr issue=%d prs=%s' % (n, ','.join(str(x) for x in sorted(by_issue[n]))))
 
 
-def pr_side(data, leased=''):
+def pr_side(data, leased='', max_parallel=1):
     """The lowest non-owner (or answered-owner) PR's action, else the sentinel
     `issue-side`. A PR whose issue is in `leased` (comma-separated: another run
     holds its lease) is passed over (#1133); when that leaves none, a second
-    line under the sentinel is the lowest passed-over PR's action. The PRs are
-    already ordered by the collect; the state is trusted, no PR text is."""
+    line under the sentinel is the lowest passed-over PR's action. Nothing is
+    passed over once the leased issues fill `max_parallel`: whatever came next
+    would be one issue more than the cap. The PRs are already ordered by the
+    collect; the state is trusted, no PR text is."""
     duplicate_stop(data['prs'])
     answered = answered_owner_prs(data)
     prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
-    busy = set(leased.split(','))
+    busy = set(x for x in leased.split(',') if x)
+    if len(busy) >= int(max_parallel):
+        busy = set()
     free = [p for p in prs if str(p['issue']) not in busy]
     # No PR answered: the issue side decides (#471) -- owner waits, the queue
     # walk, the routing.
@@ -1340,7 +1344,8 @@ def main(argv):
             data = json.load(f)
         try:
             if mode == 'pr-side':
-                print(pr_side(data, opts_from(argv[2:]).get('leased', '')))
+                o = opts_from(argv[2:])
+                print(pr_side(data, o.get('leased', ''), o.get('max-parallel') or 1))
             elif mode == 'issue-side':
                 issue_side(data, opts_from(argv[2:]))
             else:
