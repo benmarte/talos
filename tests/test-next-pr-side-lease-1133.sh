@@ -46,16 +46,16 @@ cfg() {  # $1 = issues.max_parallel
   printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": %s}, "roles": {"validator": true, "pm": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
     "$1" > "$PIPELINE_CONFIG"
 }
-issue() {  # $1 = number: a ready issue with an empty body
-  printf '{"number": %s, "title": "issue %s", "labels": [{"name": "pipeline:ready"}], "body": ""}' "$1" "$1" \
+issue() {  # $1 = number, $2 = label (default pipeline:ready): an issue with an empty body
+  printf '{"number": %s, "title": "issue %s", "labels": [{"name": "%s"}], "body": ""}' "$1" "$1" "${2:-pipeline:ready}" \
     > "$STUB_DIR/view-issue.$1.json"
 }
 pr() {  # $1 = PR, $2 = issue, $3 = stage, $4 = owner (default false)
   printf '{"n": %s, "issue": %s, "head": "a4f9", "owner": %s, "stage": "%s"}' "$1" "$2" "${4:-false}" "$3"
 }
-open_state() {  # $1 = prs (comma-joined), $2 = queued (comma-joined), $3 = owners
-  printf '{"prs": [%s], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [%s], "held": [], "owners": [%s], "capped": []}' \
-    "$1" "${2:-}" "${3:-}" > "$STUB_DIR/collect.json"
+open_state() {  # $1 = prs (comma-joined), $2 = queued (comma-joined), $3 = owners, $4 = inflight
+  printf '{"prs": [%s], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [%s], "held": [], "owners": [%s], "inflight": [%s], "capped": []}' \
+    "$1" "${2:-}" "${3:-}" "${4:-}" > "$STUB_DIR/collect.json"
 }
 LEASE="$SANDBOX/.git/talos-lease.ledger"
 NOW=1000000
@@ -90,8 +90,9 @@ lease 71 900
 nx
 check "action=dispatch stage=qa pr=18 issue=72" "AC3 a leased answered owner PR is passed over"
 
-# AC4: every PR leased, nothing queued -> the lowest leased PR's lease wait.
-reset; cfg 2
+# AC4: every PR leased, room under the cap, nothing queued -> the issue side has
+# nothing, so the lowest leased PR's lease wait.
+reset; cfg 3
 open_state "$(pr 17 71 docs), $(pr 18 72 qa)"
 lease 71 900
 lease 72 600
@@ -105,6 +106,19 @@ open_state "$(pr 17 71 docs)" 81
 lease 71 900
 nx
 check "action=wait reason=lease retry_after_s=900" "AC5 a leased PR holds the last max_parallel slot"
+
+reset; cfg 1
+open_state "$(pr 17 71 docs), $(pr 18 72 qa)"
+lease 71 900
+nx
+check "action=wait reason=lease retry_after_s=900" "AC5 a full cap never moves on from a leased PR to the next PR"
+
+reset; cfg 1
+issue 82 pipeline:dev
+open_state "$(pr 17 71 docs)" "" "" 82
+lease 71 900
+nx
+check "action=wait reason=lease retry_after_s=900" "AC5 a full cap never moves on from a leased PR to an issue in flight"
 
 # AC6: no lease line -> the lowest open PR's action.
 reset; cfg 2
