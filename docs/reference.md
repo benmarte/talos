@@ -222,6 +222,14 @@ claude plugin marketplace add benmarte/talos
 claude plugin install talos@talos
 ```
 
+### Upgrading from v0.24.0
+
+v0.25.0 lets two operators share one merge queue, cancels a dropped queue candidate's CI runs, and makes `run --stop` reach a run that is waiting on CI (#1140, #1138, #1134, #1139). Re-run `bash install.sh --global` on every machine that runs Talos and restart the Claude Code sessions.
+
+- **One queue pass across machines (`merge.queue_lock: remote`, #1140).** When two operators run Talos against the same base branch, each machine's queue used to stale the other's candidate on every merge, restarting its CI. With `merge.queue_lock: remote` (default `local`, unchanged behaviour) `queue run` also holds a compare-and-swap lock ref on origin, `refs/talos/queue-lock/<base>`: one pass at a time across machines, a busy answer naming the holder and `retry_after_s`, a 600 s lease (`merge.queue_lock_ttl_s`) renewed at every poll and reclaimed by exactly one machine when it expires, nothing merged by a pass that lost it (`wait reason=queue-lock-lost`), and no drain, so the other machine gets its turn. Every machine needs v0.25.0: an older install ignores the key and keeps its local lock. Set `markers.trusted_authors` to both operators to let one pass batch both operators' PRs.
+- **A dropped candidate's runs are cancelled (#1138).** A stale, bisected, ejected or timed-out candidate's workflow runs are cancelled by sha (`pipeline-vcs.sh cancel-ref-runs`, GitHub), so they stop holding the runners the next candidate needs.
+- **`run --stop` reaches a waiting run (#1134), and `run --stop --now` ends one at once (#1139).** The request is now honoured within one poll of the CI wait before QA and of a merge-queue candidate wait. `run --stop --now` ends this checkout's run immediately: each run leads its own process group, and the stop signals that group only after checking the pid is this repo's run, then releases its leases and logs `run_end reason=aborted`. The pipeline skill's new hard rule 9 forbids `kill`, `pkill` and `killall` of Talos, claude or pi processes.
+
 ### Upgrading from v0.23.1
 
 v0.24.0 makes visual checks optional, fixes three threat-stage and PM-spec faults (#1095, #1088, #1089, #1090), and adds the reliability fixes below. Re-run `bash install.sh --global` and restart the Claude Code sessions that drive Talos. The Buzz plugin is unchanged.
