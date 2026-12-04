@@ -463,15 +463,20 @@ oracles_fetch() {
     return 1
   fi
   ORACLES_SRC="$tmp/package"
+  [ ! -L "$ORACLES_SRC" ] || { ORACLES_WHY="the $ORACLES_PKG tarball's package/ is a symlink; nothing was copied"; return 1; }
 }
 
 # oracles_vendor <tree-dir> -- replace <tree-dir>'s skills/, docs/, VERSION and
 # LICENSE with ORACLES_SRC's: Talos's copy of upstream content, rewritten on
 # every install (any other file there is left alone). The copy is staged first,
-# so a package that cannot be copied leaves the previous tree. Symlinks inside
-# the package are dropped, and a symlinked <tree-dir> is not written through.
+# so a package that cannot be copied leaves the previous tree. A package holding
+# any symlink is refused before anything is read from it (cp would follow one to
+# a local file), and a symlinked <tree-dir> is not written through.
 oracles_vendor() {
-  local tree="$1" stage part rc=0
+  local tree="$1" stage part links rc=0
+  links="$(find "$ORACLES_SRC/." -type l 2>/dev/null)" \
+    || { ORACLES_WHY="could not scan $ORACLES_SRC for symlinks"; return 1; }
+  [ -z "$links" ] || { ORACLES_WHY="$ORACLES_SRC holds a symlink; nothing was copied"; return 1; }
   command -v python3 >/dev/null 2>&1 || { ORACLES_WHY="python3 not found"; return 1; }
   ORACLES_VERSION="$(python3 -I -c '
 import json, re, sys
@@ -492,7 +497,6 @@ print(v)' "$ORACLES_SRC/package.json" 2>/dev/null)" \
   if mkdir "$stage/skills" "$stage/docs" \
      && cp -R "$ORACLES_SRC/skills/." "$stage/skills/" \
      && cp -R "$ORACLES_SRC/docs/." "$stage/docs/" \
-     && find "${stage:?}" -type l -exec rm -f {} + \
      && printf '%s\n' "$ORACLES_VERSION" > "$stage/VERSION" \
      && { [ ! -f "$ORACLES_SRC/LICENSE" ] || cp "$ORACLES_SRC/LICENSE" "$stage/LICENSE"; }; then
     for part in skills docs VERSION LICENSE; do
