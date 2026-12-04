@@ -150,6 +150,7 @@ assert_eq "qa-run.12" "${results##*/}" "AC1 TALOS_QA_RESULTS is the run's qa-run
 assert_eq "$(cat "$STUB_DIR/qa.results" 2>/dev/null)" "$results" "AC1 ... the same file the QA agent is given"
 assert_contains "$(cat "$OUTFILE" 2>/dev/null)" "qa-run: STUB-ON-STDOUT" "AC1 qa-run's stdout is in .talos/qa-run-<pr>.out"
 assert_contains "$(cat "$OUTFILE" 2>/dev/null)" "qa-run: STUB-ON-STDERR" "AC1 ... and so is its stderr"
+assert_contains "$(cat "$STUB_DIR/prompt.qa.1" 2>/dev/null)" 'exit status 0). The file' "AC3 a pre-run that passed is named as exit status 0"
 
 # The pre-run runs the PR's code outside pipeline-agent.sh, so the driver holds
 # the #754 config guard around it, whatever qa-run exits with.
@@ -229,7 +230,7 @@ printf '1\n' > "$STUB_DIR/prerun.rc"
 rn 1
 prompt="$(cat "$STUB_DIR/prompt.qa.1" 2>/dev/null)"
 assert_contains "$prompt" "$OUTFILE" "AC3 the prompt names the output file's absolute path"
-assert_contains "$prompt" "exit status 1" "AC3 the prompt names qa-run's exit status"
+assert_contains "$prompt" 'exit status 1). The file' "AC3 the prompt names qa-run's exit status"
 assert_contains "$prompt" '`qa-run` already ran' "AC3 the prompt says qa-run already ran"
 assert_contains "$prompt" "step 1's output" "AC3 ... and that the file is step 1's output"
 assert_contains "$prompt" 'Do not run `qa-run 9 12` again' "AC3 the prompt says not to run it again"
