@@ -179,4 +179,34 @@ go
 assert_eq "vcs record-attempt 9 reviewer --pr 12>label-pr 12 --remove pipeline:blocked>agent developer" "$(rev_order)" \
   "AC4 a review-signoff CHANGES comment resumes to the fix round for reviewer"
 
+# ── AC5: the free-form shapes the agents really post (dycotomic #2132) ────────
+# The adversarial agent has no template and wrote the verdict inside the bold; a
+# security agent wrote a Markdown heading. Both are findings; a resume that cannot
+# see them stops with state-unavailable once the owner has answered.
+blocked_fixture none
+comments_json "**Agent:** adversarial (talos)
+
+**Adversarial review: FINDINGS (1 blocking)** on draft head a4f9.
+$FINDING"
+go
+assert_eq "vcs record-attempt 9 adversarial --pr 12>label-pr 12 --remove pipeline:blocked>agent developer" "$(rev_order)" \
+  "AC5 an adversarial '**X review: FINDINGS (n)**' comment resumes to the fix round"
+blocked_fixture none
+comments_json "**Agent:** security (talos)
+
+## Security review: FINDINGS (1)
+$FINDING"
+go
+assert_eq "vcs record-attempt 9 security --pr 12>label-pr 12 --remove pipeline:blocked>agent developer" "$(rev_order)" \
+  "AC5 a '## Security review: FINDINGS (n)' heading resumes to the fix round"
+blocked_fixture none
+comments_json "**Agent:** reviewer (talos)
+
+**Review:** APPROVED, 0 blocking findings.
+
+**Non-blocking notes:**
+- [Nit] a note that mentions FINDINGS in passing"
+go
+assert_eq "0" "$(rev_count '^agent developer$')" "AC5 an APPROVED comment whose notes mention FINDINGS is not a finding"
+
 finish
