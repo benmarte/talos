@@ -844,7 +844,7 @@ _talos_help_text() {
                                      serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
                                      (600) idle seconds; --no-open (or
                                      TALOS_SETTINGS_NO_OPEN=1) opens no browser
-  state [--summary]                the normalised run state as one state=<JSON>
+  state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
                                      --summary: three where= lines instead

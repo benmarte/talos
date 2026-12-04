@@ -170,8 +170,9 @@ class Config:
                     self.profiles.append(name)
         requested = (os.environ.get("TALOS_PROFILE") or "").strip()
         if not requested:
-            configured = self.find(["agents.profile"], "")
-            requested = configured.value.strip() if isinstance(configured.value, str) else ""
+            # lookup, not find: find's display default ("unset") is not a name.
+            configured = self.lookup("agents.profile", "")
+            requested = configured[0].strip() if configured and isinstance(configured[0], str) else ""
         self.active = requested if requested in self.profiles else ""
         if requested and not self.active:
             self.problems.append("profile %s is not defined under agents.profiles" % requested)
@@ -232,13 +233,32 @@ class Config:
         return "derived" if row.derived == "derived" else "unset"
 
     def find(self, keys, profile):
-        """The value in effect along a fallback chain of keys (role key first)."""
+        """The value in effect along a fallback chain of keys (role key first).
+        A chain moves past an empty value, as the resolvers do; a key on its own
+        keeps it as a setting."""
         for key in keys:
             hit = self.lookup(key, profile)
-            if hit and hit[0] not in ("", []):
+            if hit and (len(keys) == 1 or hit[0] not in ("", [])):
                 return Found(hit[0], hit[1], key)
-        key = keys[1] if len(keys) > 1 else keys[0]
-        return Found(self.default_text(key), "default", key)
+        return Found(self.default_text(keys[-1]), "default", keys[-1])
+
+    def effective(self, key, profile):
+        """One key's value in effect, with the values the loader derives."""
+        if key == "verify.qa_mode":
+            return self.qa_mode(key)
+        link = EXTRA_LINK.get(key[len("agents."):]) if key.startswith("agents.") else None
+        return self.find([key, link] if link else [key], profile)
+
+    def qa_mode(self, key):
+        """pipeline-config.sh's _qa_mode: ci needs merge.required_checks."""
+        checks = self.lookup("merge.required_checks", "")
+        has_checks = bool(checks and isinstance(checks[0], list) and checks[0])
+        hit = self.lookup(key, "")
+        if hit is None:
+            return Found("ci" if has_checks else "local", "derived" if has_checks else "default", key)
+        if hit[0] == "ci" and not has_checks:
+            return Found("local", "derived", key)
+        return Found(hit[0], hit[1], key)
 
     def chain(self, role, name):
         keys = ["agents.roles.%s.%s" % (role, name), "agents.%s" % name]
@@ -257,6 +277,8 @@ class Config:
             return "profile %s" % profile
         if kind == "project-profile":
             return "project profile %s" % profile
+        if kind == "derived":  # only qa_mode derives across keys without a chain
+            return "derived from merge.required_checks"
         return kind
 
     def value_span(self, found, text=None):
@@ -291,8 +313,9 @@ class Config:
             head += ["Global", "Project"]
         out = ["<table><tr>%s</tr>" % "".join("<th>%s</th>" % h for h in head)]
         for key in keys:
-            found = self.find([key], profile)
-            cells = [esc(self.row(key).type), self.value_span(found), esc(self.source(found))]
+            found = self.effective(key, profile)
+            via = "" if found.key == key else " via %s" % found.key
+            cells = [esc(self.row(key).type), self.value_span(found), esc(self.source(found) + via)]
             if self.project:
                 cells += [esc(v) for v in self.side_by_side(key)]
             out.append('<tr data-key="%s"><th><code>%s</code></th>%s</tr>'
@@ -428,8 +451,7 @@ class Config:
             cells = []
             for layer in layers:
                 if layer == "default":
-                    key = keys[1] if len(keys) > 1 else keys[0]
-                    values = [(key, self.default_text(key))]
+                    values = [(keys[-1], self.default_text(keys[-1]))]
                 else:
                     values = [(k, self.layer_value(layer, k)) for k in keys]
                 spans = []

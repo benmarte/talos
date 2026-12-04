@@ -127,6 +127,9 @@ q() { python3 -I "$SANDBOX/q.py" "$@"; }
 PIDS=""
 trap '_is_trap_owner && { [ -z "$PIDS" ] || kill $PIDS 2>/dev/null; }; _sandbox_cleanup' EXIT
 
+exited() { ! kill -0 "$SRV_PID" 2>/dev/null; }
+# started: the server printed its line, or it is gone.
+started() { grep -q '^settings=' "$SRV_OUT" || exited; }
 # start <name>: run the server in the fixture repo, wait for its first line.
 # Sets SRV_PID, SRV_OUT, URL, BASE, PORT, TOKEN.
 start() {
@@ -135,11 +138,7 @@ start() {
   ( cd "$REPO" && exec bash "$TALOS" settings --no-open --port 0 ) > "$SRV_OUT" 2> "$SANDBOX/$1.err" &
   SRV_PID=$!
   PIDS="$PIDS $SRV_PID"
-  local _i=0
-  while [ "$_i" -lt 100 ] && ! grep -q '^settings=' "$SRV_OUT"; do
-    kill -0 "$SRV_PID" 2>/dev/null || break
-    sleep 0.1; _i=$((_i + 1))
-  done
+  wait_until 10 started
   URL="$(sed -n 's/^settings=//p' "$SRV_OUT")"
   BASE="${URL%%/\?t=*}"
   PORT="${BASE##*:}"
@@ -267,15 +266,13 @@ wait "$SRV_PID" 2>/dev/null
 # ── AC6: idle exit ───────────────────────────────────────────────────────────
 export TALOS_SETTINGS_IDLE_S=2
 start idle
-_i=0
-while [ "$_i" -lt 50 ] && kill -0 "$SRV_PID" 2>/dev/null; do sleep 0.1; _i=$((_i + 1)); done
-if kill -0 "$SRV_PID" 2>/dev/null; then
+if wait_until 5 exited; then
+  rc=0; wait "$SRV_PID" || rc=$?
+  assert_eq "0" "$rc" "AC6 the idle server exits 0 within 5 s"
+else
   fail "AC6 the idle server exits within 5 s" "still running"
   kill "$SRV_PID" 2>/dev/null
   wait "$SRV_PID" 2>/dev/null
-else
-  rc=0; wait "$SRV_PID" || rc=$?
-  assert_eq "0" "$rc" "AC6 the idle server exits 0 within 5 s"
 fi
 assert_contains "$(cat "$SRV_OUT")" "settings: closed reason=idle" "AC6 it prints settings: closed reason=idle"
 unset TALOS_SETTINGS_IDLE_S
