@@ -126,7 +126,7 @@ open_state "$(pr 70 7 qa)"
 lease 8 900
 lease 9 900
 nx
-check "action=wait reason=cap" "AC7 an unleased PR waits on a cap other runs fill"
+check "action=wait reason=cap held=8,9" "AC7 an unleased PR waits on a cap other runs fill"
 assert_eq_ctx "0" "$(lines_for 7)" "AC7 the cap wait leaves no ledger line for the PR's issue" "$(cat "$ERR")"
 
 reset; cfg 2
@@ -134,7 +134,7 @@ open_state "$(pr 70 7 merge)"
 lease 8 900
 lease 9 900
 nx
-check "action=wait reason=cap" "AC7 an unleased PR ready to merge waits on a full cap too"
+check "action=wait reason=cap held=8,9" "AC7 an unleased PR ready to merge waits on a full cap too"
 
 # The draft order takes a lease of its own, so its wait is no exception.
 reset; cfg 2
@@ -142,7 +142,7 @@ open_state "$(pr 70 7 ready)"
 lease 8 900
 lease 9 900
 nx
-check "action=wait reason=cap" "AC7 an unleased draft PR waits on a full cap, no draft order"
+check "action=wait reason=cap held=8,9" "AC7 an unleased draft PR waits on a full cap, no draft order"
 assert_eq_ctx "0" "$(lines_for 7)" "AC7 the draft PR's cap wait leaves no ledger line for its issue" "$(cat "$ERR")"
 
 # The draft wait's lease check only reads: it takes no lock, so it rewrites nothing.

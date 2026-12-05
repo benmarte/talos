@@ -6092,8 +6092,8 @@ _talos_next() {
     fi
   fi
   # The issue side has nothing to dispatch: back to the passed-over PR: a leased
-  # one's lease acquire below answers `wait reason=lease`, a blocked one is
-  # `wait reason=blocked`.
+  # one's lease acquire below answers `wait reason=lease`, a parked one (#1166)
+  # its own wait (`blocked`, `ci` or `human-merge`).
   case "$_a" in "action=wait "*) _a="${_passed:-$_a}" ;; esac
   # The draft wait takes no lease, but the draft order starts from it: on an
   # issue another run holds, that order is the holder's (#1158).
