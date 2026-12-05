@@ -99,6 +99,7 @@
 16 test-config-secret-shapes.sh
 5 test-config-show.sh
 8 test-settings-read.sh
+14 test-settings-save.sh
 12 test-config-spend-keys.sh
 3 test-config-unknown-keys.sh
 9 test-config-user-layer.sh
