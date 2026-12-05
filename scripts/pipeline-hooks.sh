@@ -15,7 +15,7 @@
 #        pipeline-hooks.sh post_stage <event> <role> <issue> [--pr N] [--sha S]
 #          [--verdict V] [--summary "..." | --summary - | --summary-file F]
 #          [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N]
-#          [--ci-runs N] [--model M] [--runner R]
+#          [--ci-runs N] [--model M] [--runner R] [--effort E]
 #          [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N]
 #          [--pool api|plan] [--batch-size N]
 #        pipeline-hooks.sh stage_start <role> <issue> [--pr N]
@@ -142,6 +142,10 @@
 # supplied and valid. `tokens` stays input + output + cache write: cache reads
 # are never in it. An event with no valid cache_read_tokens is "cache-unrecorded"
 # to every reader (pipeline-events.sh cost, talos-status.sh), never a zero.
+# --effort E (#1132) names the reasoning effort the stage ran with; the claude
+# runner on the adapter path passes it. Only when the flag is given does the
+# payload get an "effort" key (the last one before ts): low, medium, high or max,
+# else null (an empty value silently, any other value with one stderr line).
 # --pool api|plan (#616) names what paid for a claude stage: the plan's monthly
 # API credits or the plan login (agents.claude_api_credits). It adds a "pool"
 # key after the #604 keys and before ts; any other value prints one stderr line
@@ -397,7 +401,7 @@ _hooks_usage() {
   echo "       pipeline-hooks.sh hand_note <kind> [--issue N] [--pr M] [--role R] < body" >&2
   echo "       pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]" >&2
   echo "       pipeline-hooks.sh finding_outcome <role> <issue> --pr N --prev-file F --now-file F [--reply-file F]" >&2
-  echo "       pipeline-hooks.sh post_stage <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--summary \"...\" | --summary - | --summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R] [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N] [--pool api|plan] [--batch-size N]" >&2
+  echo "       pipeline-hooks.sh post_stage <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--summary \"...\" | --summary - | --summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R] [--effort E] [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N] [--pool api|plan] [--batch-size N]" >&2
 }
 
 # _hooks_need_value OPTION ARGC -- exit 2 with usage when a value-taking
@@ -414,7 +418,7 @@ _hooks_need_value() {
 #            [--summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N]
 #            [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R]
 #            [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N]
-#            [--pool api|plan] [--batch-size N]
+#            [--pool api|plan] [--batch-size N] [--effort E]
 # --runner R (#418): the runner the stage actually ran on. pipeline-agent.sh
 # passes it only for a stage that ran on a failover-chain runner; the event's
 # runner is then R and its model is null (a fallback runner uses its own
@@ -429,9 +433,10 @@ post_stage() {
   local pr="" sha="" verdict="" summary="" details_file="" attempt="" duration_s="" tokens="" tool_uses="" ci_runs="" model_arg="" runner_arg=""
   local summary_file="" summary_stdin=0
   local input_tokens="" output_tokens="" cache_write_tokens="" cache_read_tokens="" pool="" batch_size="" ci_gate=""
+  local effort="" effort_set=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --pr|--sha|--verdict|--summary|--summary-file|--details-file|--attempt|--duration-s|--tokens|--tool-uses|--ci-runs|--model|--runner|--input-tokens|--output-tokens|--cache-write-tokens|--cache-read-tokens|--pool|--batch-size|--ci)
+      --pr|--sha|--verdict|--summary|--summary-file|--details-file|--attempt|--duration-s|--tokens|--tool-uses|--ci-runs|--model|--runner|--input-tokens|--output-tokens|--cache-write-tokens|--cache-read-tokens|--pool|--batch-size|--ci|--effort)
         # A value flag as the last argument used to loop forever (`shift 2`
         # with one argument left shifts nothing): exit 2 with usage instead.
         _hooks_need_value "$1" $#
@@ -463,6 +468,7 @@ post_stage() {
       --pool) pool="$2"; shift 2 ;;
       --batch-size) batch_size="$2"; shift 2 ;;
       --ci) ci_gate="$2"; shift 2 ;;
+      --effort) effort="$2"; effort_set=1; shift 2 ;;
       *) shift ;;
     esac
   done
@@ -499,6 +505,12 @@ post_stage() {
   case "$ci_gate" in
     ''|pr|candidate) ;;
     *) echo "pipeline-hooks: --ci value is not pr or candidate -- leaving it out" >&2; ci_gate="" ;;
+  esac
+  # #1132: the effort the stage ran with; anything outside the config enum reads
+  # as unknown (null).
+  case "$effort" in
+    ''|low|medium|high|max) ;;
+    *) echo "pipeline-hooks: --effort value is not low, medium, high or max -- the event records null" >&2; effort="" ;;
   esac
   # #616: the pool that paid; anything but api or plan drops the key.
   case "$pool" in
@@ -571,6 +583,7 @@ post_stage() {
     TALOS_HOOK_INPUT_TOKENS="$input_tokens" TALOS_HOOK_OUTPUT_TOKENS="$output_tokens" \
     TALOS_HOOK_CACHE_WRITE_TOKENS="$cache_write_tokens" TALOS_HOOK_CACHE_READ_TOKENS="$cache_read_tokens" \
     TALOS_HOOK_POOL="$pool" TALOS_HOOK_BATCH_SIZE="$batch_size" TALOS_HOOK_CI="$ci_gate" \
+    TALOS_HOOK_EFFORT="$effort" TALOS_HOOK_EFFORT_SET="$effort_set" \
     python3 -I -c '
 import json
 import os
@@ -632,6 +645,9 @@ if _batch is not None:
 # #1081: which CI gate a queued PR waits on, only when supplied.
 if os.environ.get("TALOS_HOOK_CI"):
     payload["ci"] = os.environ["TALOS_HOOK_CI"]
+# #1132: the effort, only when --effort was given (null when it named none).
+if os.environ.get("TALOS_HOOK_EFFORT_SET"):
+    payload["effort"] = os.environ.get("TALOS_HOOK_EFFORT") or None
 payload["ts"] = os.environ.get("TALOS_HOOK_TS", "")
 json.dump(payload, sys.stdout)
 ')"
