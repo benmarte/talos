@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""talos-settings.py -- the local settings page (#1146, editing #1147).
+"""talos-settings.py -- the local settings page (#1146, editing #1147, projects
+#1148).
 
 Run through `talos.sh settings [--repo DIR] [--port N] [--no-open]`, which
 starts it as `python3 -I`. A foreground server on 127.0.0.1 only: no daemon, no
-pid file, and the one request that writes a file is POST /save
-(talos_settings_save.py). It exits 0 after TALOS_SETTINGS_IDLE_S (600) seconds
-without a request, or on SIGINT/SIGTERM.
+pid file. The one request that writes a config file is POST /save
+(talos_settings_save.py); the project list is the map's registry, changed only
+through `talos.sh map` (talos_settings_projects.py). It exits 0 after
+TALOS_SETTINGS_IDLE_S (600) seconds without a request, or on SIGINT/SIGTERM.
 
 The form is generated from the schema table in pipeline-defaults.sh. The two
 JSON files are re-read on every page, with the loader's layering
@@ -16,7 +18,6 @@ import argparse
 import collections
 import copy
 import hmac
-import html
 import json
 import os
 import re
@@ -34,8 +35,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.dont_write_bytecode = True  # no __pycache__ in the install
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import talos_settings_projects
 import talos_settings_save
 from talos_settings_js import APP_JS
+from talos_settings_projects import Project, esc, git
+from talos_settings_save import read_layer
 
 MAX_BODY = 1 << 20
 GATE_KEYS = ("merge.forbidden_files", "merge.required_checks", "merge.auto")
@@ -63,7 +67,18 @@ header { padding: 10px 16px; border-bottom: 1px solid #d0d7de; display: flex; ga
 .targets button.on { font-weight: 700; outline: 2px solid #0969da; }
 .picker summary { cursor: pointer; display: inline-block; border: 1px solid #d0d7de;
   border-radius: 6px; padding: 4px 10px; }
-.picker a { display: block; padding: 4px 10px; }
+.drop { position: absolute; background: #fff; border: 1px solid #d0d7de; border-radius: 6px;
+  padding: 8px 12px; width: 460px; max-height: 75vh; overflow-y: auto; }
+.drop input { width: 100%; box-sizing: border-box; }
+.drop ul { list-style: none; padding: 0; margin: 4px 0; }
+.drop li { padding: 4px 0; border-top: 1px solid #d0d7de; }
+.foot { display: flex; justify-content: space-between; }
+.missing { opacity: .55; }
+.badge { border: 1px solid #bf8700; border-radius: 999px; padding: 0 6px; font-size: 12px; }
+.menu { display: inline-block; margin-left: 8px; vertical-align: top; }
+.menu summary { cursor: pointer; }
+#filters { display: flex; gap: 12px; flex-wrap: wrap; }
+aside { padding: 12px 16px; max-width: 360px; }
 .layout { display: flex; align-items: flex-start; }
 nav { padding: 12px 16px; min-width: 170px; }
 nav a { display: flex; justify-content: space-between; gap: 12px; }
@@ -85,12 +100,7 @@ code { overflow-wrap: anywhere; }
 """
 
 Row = collections.namedtuple("Row", "key type default derived env scope")
-Project = collections.namedtuple("Project", "slug path pointed root")
 Found = collections.namedtuple("Found", "value layer key")
-
-
-def esc(text):
-    return html.escape(str(text), quote=True)
 
 
 def load_table():
@@ -109,30 +119,6 @@ def dig(obj, parts):
     return obj
 
 
-def read_layer(path, required=False):
-    """(mapping, problem, base). An unreadable file is empty, with the problem
-    named. base is the sha256 a save checks ("" for no file yet), or None when
-    the file cannot be rewritten."""
-    if not path:
-        return {}, None, None
-    if not os.path.exists(path):
-        return {}, "%s: file not found" % path if required else None, ""
-    if not os.path.isfile(path):
-        return {}, "%s: not a regular file" % path, None
-    try:
-        with open(path, "rb") as handle:
-            payload = handle.read()
-        data = json.loads(payload.decode("utf-8"))
-    except Exception as error:  # the type only: a message may echo file content
-        return {}, "%s: unreadable (%s)" % (path, type(error).__name__), None
-    base = talos_settings_save.digest(payload)
-    if data is None:
-        return {}, None, base
-    if not isinstance(data, dict):
-        return {}, "%s: not a JSON object" % path, None
-    return data, None, base
-
-
 def fmt(value):
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -141,15 +127,6 @@ def fmt(value):
     elif isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False)
     return str(value) if str(value) else "(empty)"
-
-
-def git(directory, *args):
-    try:
-        done = subprocess.run(["git", "-C", directory] + list(args), stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-    except OSError:
-        return ""
-    return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 
 
 def global_config_path():
@@ -413,25 +390,22 @@ class Config:
         return out
 
     # ── pages ────────────────────────────────────────────────────────────────
-    def document(self, title, scope, body):
-        links = '<a href="/global">Global</a>'
-        if scope.server_project:
-            slug = scope.server_project.slug
-            links += '<a href="/project/%s">%s</a>' % (urllib.parse.quote(slug), esc(slug))
+    def document(self, title, scope, body, editable=True):
         banners = "".join('<p class="banner">%s</p>' % esc(p) for p in self.problems if p)
         files = {name: {"path": path, "sha256": base} for name, (path, base) in self.files.items()
                  if base is not None}
+        tools = ('<button type="button" id="save" disabled>Save &middot; 0 changes</button>'
+                 '<button type="button" id="discard" disabled>Discard</button>') if editable else ""
         return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>%s</title>'
                 '<link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>'
-                '<body data-files="%s" data-gates="%s"><header>'
-                '<details class="picker"><summary>Settings for: <b>%s</b></summary>%s</details>'
-                '<button type="button" id="save" disabled>Save &middot; 0 changes</button>'
-                '<button type="button" id="discard" disabled>Discard</button>'
+                '<body data-files="%s" data-gates="%s" data-project="%s"><header>%s%s'
                 '<span id="status" role="status"></span></header>%s<ul id="messages"></ul>'
                 '<section id="pending" hidden><h2>Pending changes</h2><ul></ul></section>'
                 '%s</body></html>'
                 % (esc(title), esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
-                   esc(self.project.slug if self.project else "Global"), links, banners, body))
+                   esc(self.project.slug if self.project else ""),
+                   talos_settings_projects.picker_html(scope, self.global_path, self.project), tools,
+                   banners, body))
 
     def key_table(self, keys, profile, view=""):
         head = ["Key", "Type", "In effect", "Source"] if self.project else ["Key", "Type", "Value", "Source"]
@@ -542,7 +516,8 @@ class Config:
                'the view chosen.</small>%s<table><tr><th>Role</th><th>on/off</th>%s</tr>'
                % (switch, esc(self.project.path if self.project else self.global_path), note,
                   "".join("<th>%s</th>" % label for _, label in COLUMNS))]
-        query = "" if self.project else "?scope=global"
+        query = "?project=" + urllib.parse.quote(self.project.slug, safe="") if self.project \
+            else "?scope=global"
         for role in ROLES:
             cells = []
             switch_key = "roles.%s" % role
@@ -660,22 +635,42 @@ class Config:
         return self.document("Talos settings: " + role, scope, "".join(out) + "</table></main>")
 
 
-Scope = collections.namedtuple("Scope", "table server_project")
+# links: {slug: file} of this session's "Link to..." choices.
+Scope = collections.namedtuple("Scope", "table server_project links")
+
+
+def projects_page(scope, query):
+    config = Config(scope.table, None)
+    body, problem = talos_settings_projects.projects_body(scope, config.global_path, config.active, query)
+    config.problems.append(problem)
+    return config.document("Talos projects", scope, body, editable=False)
 
 
 def render(scope, path, query):
     """The page for a path, or None for an unknown one."""
-    project = scope.server_project
-    if path == "/" and project:
-        return Config(scope.table, project).scope_page(scope, path, query.get("view", [""])[0])
+    entries = talos_settings_projects.registry(global_config_path())[0]
+    own = scope.server_project
+    if own:
+        own = talos_settings_projects.resolve(scope, entries, own.slug)
+    view = query.get("view", [""])[0]
+    if path == "/projects":
+        return projects_page(scope, query)
+    if path == "/" and own:
+        return Config(scope.table, own).scope_page(scope, path, view)
     if path in ("/", "/global"):
-        return Config(scope.table, None).scope_page(scope, "/global", query.get("view", [""])[0])
-    if path.startswith("/project/") and project and urllib.parse.unquote(path[len("/project/"):]) == project.slug:
-        return Config(scope.table, project).scope_page(
-            scope, "/project/" + urllib.parse.quote(project.slug), query.get("view", [""])[0])
+        return Config(scope.table, None).scope_page(scope, "/global", view)
+    if path.startswith("/project/"):
+        project = talos_settings_projects.resolve(scope, entries, urllib.parse.unquote(path[len("/project/"):]))
+        if project:
+            return Config(scope.table, project).scope_page(scope, "/project/" + urllib.parse.quote(project.slug), view)
     if path.startswith("/agent/") and path[len("/agent/"):] in ROLES:
+        project = own
         if query.get("scope") == ["global"]:
             project = None
+        elif "project" in query:
+            project = talos_settings_projects.resolve(scope, entries, query["project"][0])
+            if not project:
+                return None
         return Config(scope.table, project).agent_page(scope, path[len("/agent/"):])
     return None
 
@@ -727,18 +722,24 @@ class Handler(BaseHTTPRequestHandler):
         self.body()  # read first: closing on unread bytes can reset the client
         return self.reply(status, text, headers=headers)
 
-    def save(self):
+    def change(self, path):
+        """POST /save or one of the Projects page's changes."""
         raw = self.body()
         if raw is None:
             return self.reply(413, "body too large\n")
         with self.server.save_lock:
             try:
                 status = 200
-                result = talos_settings_save.save(raw, global_config_path(), self.server.scope.server_project)
+                scope, global_path = self.server.scope, global_config_path()
+                if path == "/save":
+                    project = talos_settings_projects.save_target(scope, global_path, raw)
+                    result = talos_settings_save.save(raw, global_path, project)
+                else:
+                    result = talos_settings_projects.POSTS[path](scope, global_path, raw)
             except talos_settings_save.Refused as refused:
                 status, result = refused.status, refused.body
             except Exception as error:  # the type only: a message may echo a value
-                message = "the save failed (%s)" % type(error).__name__
+                message = "the request failed (%s)" % type(error).__name__
                 status, result = 500, {"ok": False, "reason": "failed", "warnings": [],
                                        "errors": [{"key": None, "message": message}]}
             for entry in result.get("saved", ()):
@@ -769,8 +770,8 @@ class Handler(BaseHTTPRequestHandler):
             # A write needs the cookie itself and this server's own Origin.
             if not self.has_cookie() or self.headers.get_all("Origin") != ["http://" + hosts[0]]:
                 return self.turn_away(403, "forbidden\n")
-            if path == "/save" and not raw:
-                return self.save()
+            if (path == "/save" or path in talos_settings_projects.POSTS) and not raw:
+                return self.change(path)
         if "t" in query:
             allowed = all(self.matches(v) for v in query["t"])
         else:
@@ -787,6 +788,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, CSS, "text/css")
         if path == "/app.js":
             return self.reply(200, APP_JS, "text/javascript")
+        if path == "/picker":
+            listed = talos_settings_projects.picker(self.server.scope, global_config_path(),
+                                                    query.get("q", [""])[0])
+            return self.reply(200, json.dumps(listed), "application/json")
         page = render(self.server.scope, path, query)
         if page is None:
             return self.reply(404, "not found\n")
@@ -813,7 +818,10 @@ def main():
     idle = os.environ.get("TALOS_SETTINGS_IDLE_S", "")
     idle = int(idle) if re.match(r"[1-9][0-9]{0,8}\Z", idle) else 600
 
-    scope = Scope(load_table(), find_project(args.repo))
+    project = find_project(args.repo)
+    if project:  # before the URL is printed: the first page lists it
+        project = talos_settings_projects.adopt(global_config_path(), project)
+    scope = Scope(load_table(), project, {})
     try:
         server = Server(("127.0.0.1", args.port), Handler)
     except OSError as error:

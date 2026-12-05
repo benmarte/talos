@@ -52,7 +52,8 @@ def sha(path):
 
 if verb == "body":        # <target> <path> <changes json> [sha]
     base = args[3] if len(args) > 3 else sha(args[1])
-    print(json.dumps({"files": [{"file": args[0], "sha256": base, "changes": json.loads(args[2])}]}))
+    print(json.dumps({"files": [{"file": args[0], "path": args[1], "sha256": base,
+                                 "changes": json.loads(args[2])}]}))
 elif verb == "get":       # <file> <dotted key>: the JSON value, or MISSING
     node = load(args[0])
     for part in args[1].split("."):
