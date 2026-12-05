@@ -11,9 +11,10 @@ sha256 the page was built from and a list of changes:
 
 Nothing is written unless every changed file passes: the file is still the one
 the page read, no live run holds the repository (any registered one for the
-global file), and the loader itself (pipeline-config.sh --dump over temp copies
-of both files) reports nothing but unknown keys. No message built here holds a
-submitted value. Stdlib only.
+global file), and the loader itself (pipeline-config.sh --dump --strict over
+temp copies of both files) finishes and reports nothing but unknown keys. What
+cannot be read (a config file, the map's index, a lane record) refuses the save.
+No message built here holds a submitted value. Stdlib only.
 """
 
 import copy
@@ -184,7 +185,8 @@ def named_key(message):
     found = re.search(r"ignoring profile name '([^']*)'", message)
     if found:
         return "agents.profiles." + found.group(1)
-    found = re.search(r"\bkey '([^']*)'", message) or re.search(r": (agents(?:\.[\w-]+)*) must be", message)
+    found = (re.search(r"\bkey '([^']*)'", message) or re.search(r": (agents(?:\.[\w-]+)*) must be", message)
+             or re.match(r"pipeline-config: (\w+(?:\.[\w-]+)+)(?: must be|=)", message))
     return re.sub(r"\[\d+\].*", "", found.group(1)) if found else None
 
 
@@ -205,7 +207,7 @@ def check(global_path, global_bytes, project_path, project_bytes):
             write_file(temp_global, global_bytes, mode)
         write_file(temp_project, b"{}\n" if project_bytes is None else project_bytes, 0o600)
         try:
-            done = subprocess.run(["bash", os.path.join(HERE, "pipeline-config.sh"), "--dump"], cwd=work,
+            done = subprocess.run(["bash", os.path.join(HERE, "pipeline-config.sh"), "--dump", "--strict"], cwd=work,
                                   env=dict(os.environ, TALOS_HOME=home, PIPELINE_CONFIG=temp_project),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE, timeout=LOADER_TIMEOUT_S)
@@ -214,13 +216,15 @@ def check(global_path, global_bytes, project_path, project_bytes):
         text = done.stderr.decode("utf-8", "replace")
     text = text.replace(temp_global, global_path).replace(temp_project, project_path or "(no project file)")
     warnings, errors = [], []
-    for line in text.splitlines():
+    # Many of the loader's rejections carry no [warn] tag (an integer out of
+    # range, an unknown effort, ...): every line it prints refuses, bar one.
+    for line in dict.fromkeys(text.splitlines()):
         entry = {"key": named_key(line), "message": line}
-        if line.startswith(WARN) and "unknown config key" in line:
+        if line.startswith(WARN + "unknown config key "):
             warnings.append(entry)
-        elif line.startswith(WARN) or (done.returncode and line.startswith("pipeline-config:")):
+        elif line.startswith("pipeline-config:"):
             errors.append(entry)
-    if done.returncode and not errors:
+    if done.returncode and not errors:  # it crashed or was killed: nothing was checked
         errors.append({"key": None, "message": "pipeline-config.sh --dump exited %d" % done.returncode})
     if errors:
         raise Refused(422, "invalid", errors, warnings)
@@ -236,19 +240,90 @@ def load_map():
     return module
 
 
-def live_run(talos_map, root):
-    """The issue number of a live lane of the repository at root, or None."""
+# "No file", "no directory" and "root gone" mean no run. Anything that is there
+# and cannot be read holds the save: a run may be behind it.
+def run_unknown(what, error=None):
+    why = " (%s)" % type(error).__name__ if error else ""
+    refuse(409, "run-unknown", "cannot tell whether a run is going: %s%s, fix it and save again" % (what, why))
+
+
+def read_object(path, valid):
+    """The JSON object in path, None when there is no file; run-unknown when it
+    cannot be read or `valid` rejects it."""
+    try:
+        with open(path, "rb") as handle:
+            data = json.loads(handle.read().decode("utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError) as error:
+        run_unknown("%s is unreadable" % path, error)
+    if not isinstance(data, dict) or not valid(data):
+        run_unknown("%s is not a record Talos writes" % path)
+    return data
+
+
+def in_repository(root):
+    """Whether root or a directory above it holds a .git entry."""
+    path = os.path.realpath(root)
+    while True:
+        try:
+            os.lstat(os.path.join(path, ".git"))
+            return True
+        except FileNotFoundError:
+            pass
+        if path == os.path.dirname(path):
+            return False
+        path = os.path.dirname(path)
+
+
+def lanes_of(slug, root):
+    """The lanes directory of the repository at root, or None when root is gone
+    or is in no repository."""
+    try:
+        if not stat.S_ISDIR(os.stat(root).st_mode) or not in_repository(root):
+            return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as error:
+        run_unknown("%s: %s cannot be read" % (slug, root), error)
     try:
         done = subprocess.run(["git", "-C", root, "rev-parse", "--git-common-dir"], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
-        return None
+    except OSError as error:
+        run_unknown("%s: git did not run in %s" % (slug, root), error)
     common = done.stdout.decode("utf-8", "surrogateescape").rstrip("\n")
     if done.returncode or not common:
+        run_unknown("%s: git cannot read the repository at %s" % (slug, root))
+    return os.path.join(root, common, "talos", "lanes")
+
+
+def live_run(talos_map, slug, root):
+    """The issue number of a live lane of the repository at root, or None."""
+    lanes_dir = lanes_of(slug, root)
+    if lanes_dir is None:
         return None
-    lanes_dir = os.path.join(root, common, "talos", "lanes")
+    try:
+        names = os.listdir(lanes_dir)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        run_unknown("%s: %s cannot be listed" % (slug, lanes_dir), error)
+    for name in names:  # read_lanes skips what it cannot read: look first
+        if name.endswith(".json"):
+            read_object(os.path.join(lanes_dir, name), lambda rec: (
+                talos_map.num(rec.get("issue")) is not None and isinstance(rec.get("worktree"), str)
+                and talos_map.parse_ts(rec.get("ts")) is not None))
     lanes = talos_map.read_lanes(lanes_dir, datetime.datetime.now(datetime.timezone.utc))[0]
     return lanes[0]["issue"] if lanes else None
+
+
+def registered(global_path):
+    """(slug, root) of every repository the map's index records a root for."""
+    index = os.path.join(os.path.dirname(global_path), "maps", "index.json")
+    registry = read_object(index, lambda reg: all(
+        isinstance(entry, dict) and ("root" not in entry or (isinstance(entry["root"], str) and entry["root"]))
+        for entry in reg.values())) or {}
+    return [(slug, entry["root"]) for slug, entry in sorted(registry.items()) if "root" in entry]
 
 
 def check_no_run(targets, global_path, project):
@@ -256,11 +331,9 @@ def check_no_run(targets, global_path, project):
     repos = [(project.slug, project.root)] if project else []
     talos_map = load_map()
     if "global" in targets:
-        registry = talos_map.read_state(os.path.join(os.path.dirname(global_path), "maps", "index.json")) or {}
-        repos += [(slug, entry["root"]) for slug, entry in sorted(registry.items())
-                  if isinstance(entry, dict) and isinstance(entry.get("root"), str)]
+        repos += registered(global_path)
     for slug, root in repos:
-        issue = live_run(talos_map, root)
+        issue = live_run(talos_map, slug, root)
         if issue is not None:
             refuse(409, "run-going", "run going: %s issue #%s" % (slug, issue))
 
@@ -329,9 +402,10 @@ def save(raw, global_path, project):
         check_no_run(wanted, global_path, project)
 
     after, deleted, changed = dict(current), [], []
-    parsed = {}
+    # Both files, changed or not: the loader reads an unparseable project file
+    # as absent without a word, and would then check without it.
+    parsed = {name: parse(path, current[name]) for name, path in paths.items()} if wanted else {}
     for name, (_, changes) in wanted.items():
-        parsed[name] = parse(paths[name], current[name])
         before = json.dumps(parsed[name])
         gone = []
         for change in changes:
@@ -343,9 +417,8 @@ def save(raw, global_path, project):
 
     if deleted:
         active = {(os.environ.get("TALOS_PROFILE") or "").strip()}
-        for name, path in paths.items():
-            data = parsed[name] if name in parsed else parse(path, current[name])
-            agents = data.get("agents")
+        for name in paths:
+            agents = parsed[name].get("agents")
             if isinstance(agents, dict) and isinstance(agents.get("profile"), str):
                 active.add(agents["profile"].strip())
         for name in deleted:

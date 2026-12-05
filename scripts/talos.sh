@@ -435,10 +435,11 @@
 #         --no-open or TALOS_SETTINGS_NO_OPEN=1. It reads the global config file
 #         and the project file (--repo DIR, else this checkout; $PIPELINE_CONFIG
 #         when set) and writes them only on a Save from the page: the loader
-#         checks the candidates first (anything but an unknown key refuses the
-#         save), a file changed on disk is not overwritten, and no save lands
-#         while a live run holds the repository (for the global file: any
-#         repository of the map's index). Each file written prints
+#         checks the candidates first (anything but an unknown key, or a loader
+#         that did not finish, refuses the save), a file changed on disk is not
+#         overwritten, and no save lands while a live run holds the repository
+#         (for the global file: any repository of the map's index) or while that
+#         cannot be read (`run-unknown`). Each file written prints
 #         `settings: saved file=<path> keys=<n>`.
 # settings-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)

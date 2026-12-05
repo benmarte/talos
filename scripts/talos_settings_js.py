@@ -203,7 +203,7 @@ async function save() {
     return;
   }
   report(result);
-  $("#status").textContent = result.reason === "run-going" ? result.errors[0].message
+  $("#status").textContent = result.reason.startsWith("run-") ? result.errors[0].message
     : result.reason === "changed-on-disk" ? "changed on disk, reload" : "not saved: " + result.reason;
   render();
 }
