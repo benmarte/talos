@@ -235,7 +235,7 @@ agents.capture_usage	bool	true	-	-	any
 agents.claude_api_credits	bool	false	-	-	any
 agents.profile	str		-	TALOS_PROFILE	any
 agents.mode	enum		-	-	any
-limits.max_fix_attempts	int	3	-	-	any
+limits.max_fix_attempts	int	3	-	MAX_FIX_ATTEMPTS	any
 limits.max_total_dispatches	int	8	-	-	any
 limits.same_area_rounds	int	2	-	-	any
 limits.max_retries	int	5	-	-	any
@@ -366,6 +366,21 @@ _talos_scope_env_json() {
     fi
   done
   printf '%s\n]' "$_out"
+}
+
+# _talos_env_guard -- unset a MAX_FIX_ATTEMPTS that is not an integer from 1 to
+# 100, with one stderr line, before any layer reads it (#1151): it gates the
+# attempt cap, so a bad value must leave the file or table cap in force. The line
+# never spells the key in lower case: `talos.sh gate fix-round` reads that as the
+# cap being reached.
+_talos_env_guard() {
+  case "${MAX_FIX_ATTEMPTS:-}" in
+    "") return 0 ;;
+    *[!0123456789]*|????*) ;;
+    *) [ "$MAX_FIX_ATTEMPTS" -ge 1 ] && [ "$MAX_FIX_ATTEMPTS" -le 100 ] && return 0 ;;
+  esac
+  echo "pipeline-config: MAX_FIX_ATTEMPTS must be an integer from 1 to 100 -- ignoring it" >&2
+  unset MAX_FIX_ATTEMPTS
 }
 
 # _talos_env_value KEY -- print the value of KEY's env override (no trailing
