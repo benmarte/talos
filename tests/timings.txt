@@ -104,6 +104,7 @@
 15 test-settings-projects.sh
 8 test-settings-read.sh
 14 test-settings-save.sh
+12 test-settings-secret-mask-1169.sh
 12 test-config-spend-keys.sh
 3 test-config-unknown-keys.sh
 9 test-config-user-layer.sh
@@ -275,6 +276,7 @@
 29 test-qa-gate-no-ci-wait.sh
 42 test-qa-guard-693.sh
 15 test-qa-no-runner-824.sh
+30 test-qa-profile-pin-1169.sh
 3 test-qa-restore-stub-mode-821.sh
 107 test-qa-run-driver-1131.sh
 3 test-qa-run-merged-base-658.sh

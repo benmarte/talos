@@ -73,6 +73,12 @@
 #      <scripts>/../.claude/agents
 # <role> must match [a-z][a-z0-9-]* (lowercase, starts with a letter); anything
 # else exits 2 before any path is built.
+# A stage run with TALOS_ROLE_PROFILE set skips the order and uses that file (it
+# must be a regular file, no symlink: anything else exits 1, never the order).
+# `talos.sh run` sets it for a clamped QA stage to the profile found before its
+# own `qa-run` (#1169): that leaves the checkout on the PR head, whose
+# .claude/agents/qa.md would otherwise define the QA that judges the PR.
+# --resolve-profile and --check-effort ignore it, and no child inherits it.
 #
 # --check-effort <role> (#445): native claude path only. Prints ONE notice line
 #   when the resolved effort (agents.roles.<role>.effort, else agents.effort) is
@@ -1055,7 +1061,17 @@ fi
 # relative, $PWD being the worktree root at invocation time; .claude/agents
 # also covers vendored-install back-compat (install.sh has always written
 # agents there).
-ROLE_FILE="$(_resolve_role_profile "$ROLE")" || exit $?
+# TALOS_ROLE_PROFILE (#1169, see the header) is a profile pinned by the caller.
+if [ -n "${TALOS_ROLE_PROFILE:-}" ]; then
+  if [ -L "$TALOS_ROLE_PROFILE" ] || [ ! -f "$TALOS_ROLE_PROFILE" ]; then
+    echo "pipeline-agent: the pinned role profile is not a regular file: $TALOS_ROLE_PROFILE" >&2
+    exit 1
+  fi
+  ROLE_FILE="$TALOS_ROLE_PROFILE"
+else
+  ROLE_FILE="$(_resolve_role_profile "$ROLE")" || exit $?
+fi
+unset TALOS_ROLE_PROFILE
 
 # Strip YAML frontmatter (--- ... --- at the top) — Claude Code metadata only.
 ROLE_BODY="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$ROLE_FILE")"

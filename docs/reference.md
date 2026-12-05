@@ -500,7 +500,7 @@ A local web page that reads and edits the two config files ([Layers](#layers)) a
 
 ### Pages and layers
 
-The form is generated from the schema table behind the [Config key reference](#config-key-reference). A Global page, a page per project and a page per role show each key's value in effect and the layer it came from: table default, global file (`agents.*`), profile in the global file, project file, profile in the project file, or environment variable. A value set at the scope you view is bold, an inherited one grey. Secrets and `env:` references show as written and are never resolved. A file that cannot be read shows as empty, with a banner naming it.
+The form is generated from the schema table behind the [Config key reference](#config-key-reference). A Global page, a page per project and a page per role show each key's value in effect and the layer it came from: table default, global file (`agents.*`), profile in the global file, project file, profile in the project file, or environment variable. A value set at the scope you view is bold, an inherited one grey. A literal in a secret-typed key shows as `<masked>`; an `env:NAME` reference shows as written and is never resolved. The form refuses to save a literal there, while [Raw JSON](#raw-json) shows the file as written. A file that cannot be read shows as empty, with a banner naming it.
 
 ### Saving
 
@@ -1021,7 +1021,7 @@ For an independent review on another backend, set `roles.adversarial: true` (off
 
 ### Role profile files
 
-`pipeline-agent.sh` resolves `agents/<role>.md` in this order: `<repo>/.claude/agents/<role>.md`, `<repo>/.agents/talos/agents/<role>.md` (committed; symlinks skipped), the install (`$TALOS_HOME/agents`, `~/.talos/agents`), the plugin copy. Native subagents load `.claude/agents/` only. `--resolve-profile <role>` prints the winner. Frontmatter is Claude Code metadata; other runners get the body only.
+`pipeline-agent.sh` resolves `agents/<role>.md` in this order: `<repo>/.claude/agents/<role>.md`, `<repo>/.agents/talos/agents/<role>.md` (committed; symlinks skipped), the install (`$TALOS_HOME/agents`, `~/.talos/agents`), the plugin copy. Native subagents load `.claude/agents/` only. `--resolve-profile <role>` prints the winner. Under `talos.sh run`, a clamped QA stage (whose `qa-run` the driver runs first) gets the profile that won before that run moved the checkout to the PR head. Frontmatter is Claude Code metadata; other runners get the body only.
 
 ## Providers and the board
 
