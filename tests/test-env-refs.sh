@@ -64,8 +64,8 @@ R="$(TALOS_HARNESS=pi refs_for "$(nd '"agents": {"runner": "claude"}')")"
 assert_eq "llm-loop harness" "$R" "AGENTS_MODE adapter (a pi harness running claude) names harness"
 R="$(TALOS_HARNESS=claude-code refs_for "$(nd '"agents": {"runner": "claude"}')")"
 assert_eq "llm-loop" "$R" "AGENTS_MODE native (Claude Code) names no harness ref"
-R="$(refs_for '{"vcs": {"provider": "github"}, "roles": {"planner": true}, "agents": {"runner": "codex"}}')"
-assert_eq "llm-loop draft-order planner harness" "$R" "several triggers print one line each, in a fixed order (the planner runs on the loop)"
+R="$(refs_for "{\"vcs\": {\"provider\": \"github\"}, \"roles\": {\"planner\": true}, \"agents\": {\"runner\": \"codex\"}, $LLM}")"
+assert_eq "llm-loop draft-order planner harness" "$R" "several triggers print one line each, in a fixed order"
 
 # (c) the topics env can print are files.
 for t in llm-loop draft-order planner adversarial human-merge ci-gate file-mode hooks harness; do

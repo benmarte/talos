@@ -44,6 +44,11 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
     threat-key  talos.sh done threat (#1088): a `view-issue --spec` document on
                 stdin; prints the attempt key of its latest spec while that spec
                 has no `## Threat model` line, else an empty line.
+    plan-parse  talos.sh run, the planner stage (#1127): the planner's final
+                message on stdin; prints `{"tasks": [{"i", "title", "context",
+                "depends_on", "batch_into"}]}` in plan order. A plan that cannot
+                be created in full prints nothing on stdout, one stderr line
+                `plan-invalid reason=<word>`, exit 1.
     sweep-scope talos.sh sweep (#1075): list-issues JSON on stdin, options `vcs`
                 and `me`; prints the issues the operator acts on, as `,<n>,<m>,`
                 (`,` for none), or `-` when the provider has no assignees
@@ -68,6 +73,7 @@ import signal
 import subprocess
 import sys
 import time
+import unicodedata
 
 BLOCKED_LABEL = 'pipeline:blocked'
 READY_LABEL = 'pipeline:ready'
@@ -1000,6 +1006,105 @@ def threat_key(d):
     return 'spec-' + hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:16]
 
 
+# ── plan-parse: the planner's PLAN block (#1127) ─────────────────────────────
+
+PLAN_MAX_TASKS = 10
+PLAN_MAX_MEMBERS = 4   # `Batch into:` members of one lead
+PLAN_TASK_RE = re.compile(r'([0-9]{1,3})\.(?:\s+(.*))?')
+PLAN_FIELD_RE = re.compile(r'(Context|Depends on|Batch into):(.*)')
+
+
+class PlanInvalid(Exception):
+    """The reason word of a plan that cannot be created in full."""
+
+
+def plan_text(text):
+    """One line of printable text: a title or a context becomes issue text."""
+    return ' '.join(''.join(c if unicodedata.category(c)[0] != 'C' else ' ' for c in text).split())
+
+
+def plan_index(value, below):
+    """A task index lower than `below`, or None."""
+    v = value.strip()
+    return int(v) if re.fullmatch(r'[0-9]{1,3}', v) and 1 <= int(v) < below else None
+
+
+def plan_parse(message):
+    """The tasks of a planner message (agents/planner.md), after its `PLAN:` line.
+    All or nothing: a line that is not part of the format is refused, never
+    skipped, so a task written another way cannot drop out of the plan."""
+    lines = message.splitlines()
+    start = next((k for k, ln in enumerate(lines) if ln.strip() == 'PLAN:'), None)
+    if start is None:
+        raise PlanInvalid('no-plan')
+    tasks = []
+    in_context = False
+    for raw in lines[start + 1:]:
+        word = raw.strip()
+        if not word or word.startswith('```'):
+            continue
+        task = PLAN_TASK_RE.fullmatch(raw.rstrip())
+        if task:
+            i = int(task.group(1))
+            if i != len(tasks) + 1:
+                raise PlanInvalid('numbering')
+            if i > PLAN_MAX_TASKS:
+                raise PlanInvalid('too-many-tasks')
+            title = plan_text(task.group(2) or '')
+            if not title:
+                raise PlanInvalid('empty-title')
+            # The title is create-issue's first argument: never a flag.
+            if title.startswith('--'):
+                raise PlanInvalid('title-flag')
+            # `az` reads a file for an argument `@<file>` or `<key>=@<file>`, and
+            # the title is such an argument (`create-issue` on azure).
+            if title.startswith('@') or '=@' in title:
+                raise PlanInvalid('title-at-file')
+            tasks.append({'i': i, 'title': title, 'context': '', 'depends_on': [], 'batch_into': None})
+            in_context = False
+            continue
+        field = PLAN_FIELD_RE.fullmatch(word)
+        if field and tasks:
+            name, value = field.groups()
+            t = tasks[-1]
+            in_context = name == 'Context'
+            if in_context:
+                t['context'] = plan_text(t['context'] + ' ' + value)
+            elif name == 'Depends on':
+                for part in value.split(','):
+                    d = plan_index(part, t['i'])
+                    if d is None:
+                        raise PlanInvalid('depends-on')
+                    if d not in t['depends_on']:
+                        t['depends_on'].append(d)
+            else:
+                lead = plan_index(value, t['i'])
+                if lead is None or t['batch_into'] is not None:
+                    raise PlanInvalid('batch-into')
+                t['batch_into'] = lead
+            continue
+        # What is left may only be the wrapped line of a Context: indented, and
+        # not the next task written off the margin.
+        if not (in_context and raw[:1].isspace()) or word.startswith('%d.' % (len(tasks) + 1)):
+            raise PlanInvalid('stray-line')
+        tasks[-1]['context'] = plan_text(tasks[-1]['context'] + ' ' + word)
+    if not tasks:
+        raise PlanInvalid('no-tasks')
+    members = {}
+    for t in tasks:
+        lead = t['batch_into']
+        if lead is None:
+            continue
+        if tasks[lead - 1]['batch_into'] is not None:
+            raise PlanInvalid('batch-lead')
+        if t['depends_on']:
+            raise PlanInvalid('batch-depends')
+        members[lead] = members.get(lead, 0) + 1
+        if members[lead] > PLAN_MAX_MEMBERS:
+            raise PlanInvalid('batch-size')
+    return tasks
+
+
 class Passed(Exception):
     """While the untargeted walk tries a candidate, a wait is not the answer yet:
     it raises Passed with the line, and the walk goes on (#601)."""
@@ -1553,6 +1658,14 @@ def main(argv):
             return 1
         print(json.dumps({'issues': found}))
         return 0
+    if mode == 'plan-parse':
+        try:
+            tasks = plan_parse(sys.stdin.buffer.read().decode('utf-8', 'replace'))
+        except PlanInvalid as e:
+            sys.stderr.write('plan-invalid reason=%s\n' % e)
+            return 1
+        print(json.dumps({'tasks': tasks}))
+        return 0
     if mode == 'threat-key':
         d = json.load(sys.stdin)
         print(threat_key(d))
@@ -1577,7 +1690,7 @@ def main(argv):
             print('stop reason=' + str(e))
             return 1
         return 0
-    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items ...\n')
+    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse ...\n')
     return 2
 
 

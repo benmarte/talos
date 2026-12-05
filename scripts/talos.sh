@@ -34,8 +34,8 @@
 #         qa-local or off, #535), QUEUE_CI (its queue-ci: the effective
 #         merge.queue_ci, pr or candidate, #1081), ORCHESTRATOR (the effective
 #         execution.orchestrator, #602: code, or llm when the key says so or the
-#         run has vcs.provider file or roles.planner true, which the driver
-#         cannot run; one stderr line says why), SCRIPTS_DIR and AGENT_SOURCE,
+#         run has vcs.provider file, which the driver cannot run; one stderr
+#         line says why), SCRIPTS_DIR and AGENT_SOURCE,
 #         and per role agent.<role>.<field> (runner, runner_cmd, model, effort,
 #         fallback, effort_notice; only runner is always printed) from
 #         `pipeline-agent.sh --resolve-roles`. Then the `ref=` lines, last: none
@@ -548,6 +548,17 @@
 #         spec-unusable detail=id-collision issue=<N> pr=<M>` (exit 0), no reviewer
 #         (a `BLOCKED spec:` verdict stops without `detail=`); any other exit is
 #         relayed and the run continues.
+#         The planner stage (an epic, roles.planner; #1127): before the agent, an
+#         open issue labelled `epic:<N>`, or a `list-issues` that cannot be read,
+#         blocks the epic with no dispatch. Its answer goes through
+#         `pipeline-next.py plan-parse`; each task becomes a `create-issue`
+#         (Context, `Part of #<N>`, `Depends on:` or `Batched into:` lines,
+#         `epic:<N>`; `pipeline:ready` on a task with neither), then the epic gets
+#         `pipeline:epic-decomposed` for `pipeline:confirmed`, one `**Planner:**`
+#         comment and `done planner`. All or nothing: an unusable plan or a failed
+#         create (the issues this pass made are closed) blocks the epic with
+#         `done planner --verdict BLOCKED` and a `mark-needs-owner` question, and
+#         ends `stop reason=stage-blocked role=planner`.
 #         A reviewer, security or adversarial
 #         finding gets its developer fix round in the same run: under PR_DRAFT the
 #         other enabled review roles with no fresh approval run on that head first,
@@ -1188,9 +1199,8 @@ EOF
   # ORCHESTRATOR (#602): the effective execution.orchestrator. `code` is the
   # default: the playbook starts `talos.sh run` once and acts on its end line.
   # `llm` is the per-stage loop, asked for by the key or forced by what the
-  # driver cannot run: the file provider (it has no PRs) and the planner (`done`
-  # takes no planner). Each case that is not the plain key says so in one stderr
-  # line; an unknown value reads as code.
+  # driver cannot run: the file provider (it has no PRs). Each case that is not
+  # the plain key says so in one stderr line; an unknown value reads as code.
   _talos_orchestrator_resolve say
   _talos_emit ORCHESTRATOR "$_TALOS_ORCHESTRATOR"
 
@@ -5600,7 +5610,7 @@ _talos_done() {
   local _cip=0 _role="${1:-}" _n="" _pr="" _v="" _sf="" _draft=0 _tok="" _tu="" _dur="" _model="" _sha=""
   local _ok=1 _x _sum _col="" _msg="" _ev="" _fail=0 _label _next=continue _convert _SPEC_SLUG="" _SPEC_NEXT=""
   [ "$#" -eq 0 ] || shift
-  case " $_TALOS_ROLES " in *" $_role "*) [ "$_role" != planner ] && _ok=0 ;; esac
+  case " $_TALOS_ROLES " in *" $_role "*) _ok=0 ;; esac
   [ "$_ok" -eq 0 ] || _talos_stop unknown-role 2
   while [ "$#" -gt 0 ]; do
     [ "$1" = "--draft" ] || [ "$1" = "--ci-pending" ] || [ "$#" -ge 2 ] || _talos_stop usage 2
@@ -6161,17 +6171,9 @@ _talos_orchestrator_resolve() {
     '' | code) : ;;
     *) [ -z "$_say" ] || echo "pipeline: execution.orchestrator: unknown value, reading it as code (use code or llm)" >&2 ;;
   esac
-  if [ "$_TALOS_ORCHESTRATOR" = code ]; then
-    _val=""
-    if _talos_cfg_is vcs.provider file; then
-      _val="vcs.provider file"
-    elif _talos_cfg_is roles.planner true; then
-      _val="roles.planner"
-    fi
-    if [ -n "$_val" ]; then
-      _TALOS_ORCHESTRATOR=llm
-      [ -z "$_say" ] || echo "pipeline: execution.orchestrator is llm for this run: the code driver cannot run $_val" >&2
-    fi
+  if [ "$_TALOS_ORCHESTRATOR" = code ] && _talos_cfg_is vcs.provider file; then
+    _TALOS_ORCHESTRATOR=llm
+    [ -z "$_say" ] || echo "pipeline: execution.orchestrator is llm for this run: the code driver cannot run vcs.provider file" >&2
   fi
 }
 
@@ -7352,6 +7354,162 @@ print(s.lower() if isinstance(s, str) else "")' <<<"$_OUT" 2>/dev/null)"
   _talos_end
 }
 
+# ── run: the planner stage (#1127) ───────────────────────────────────────────
+# The Act path of skills/pipeline/refs/planner.md, run by the driver. A plan is
+# created in full or not at all, and every way out but success blocks the epic
+# with an owner question. Titles and contexts are reporter-controlled text: they
+# reach `create-issue` as one argument and a file, never through a shell string.
+
+# `#<a>, #<b>`: the open issues (a list-issues array on stdin) labelled epic:<argv 1>.
+_TALOS_PLAN_OPEN_PY='
+import json, sys
+label = "epic:" + sys.argv[1]
+found = sorted(int(i["number"]) for i in json.load(sys.stdin)
+               if label in [l.get("name") if isinstance(l, dict) else l for l in i.get("labels") or []])
+print(", ".join("#%d" % n for n in found))
+'
+
+# The epic title and body (a view-issue object on stdin), to the files argv 1 and 2.
+_TALOS_PLAN_EPIC_PY='
+import json, sys
+d = json.load(sys.stdin)
+for path, key in zip(sys.argv[1:3], ("title", "body")):
+    with open(path, "wb") as f:
+        f.write((d.get(key) or "").encode("utf-8", "replace"))
+'
+
+# One sub-task of a plan-parse object (argv: the file, the 0-based task, the epic,
+# the body file to write, then the issue numbers of the tasks before it). Prints
+# `ready` or `held` (a task with a dependency or a lead waits), then the title.
+_TALOS_PLAN_TASK_PY='
+import json, sys
+plan, k, epic, out = sys.argv[1:5]
+made = sys.argv[5:]
+t = json.load(open(plan))["tasks"][int(k)]
+tail = []
+if t["batch_into"]:
+    tail.append("Batched into: #%s" % made[t["batch_into"] - 1])
+tail.append("Part of #%s" % epic)
+tail += ["Depends on: #%s" % made[d - 1] for d in t["depends_on"]]
+with open(out, "wb") as f:
+    f.write((t["context"] + "\n\n" + "\n".join(tail) + "\n").encode("utf-8", "replace"))
+sys.stdout.buffer.write(("%s\n%s\n" % ("held" if t["batch_into"] or t["depends_on"] else "ready", t["title"])).encode("utf-8", "replace"))
+'
+
+# The new issue number in a create-issue answer: the issue URL (github, gitlab),
+# or the work item JSON (azure). Exit 1 with none.
+_TALOS_PLAN_NUMBER_PY='
+import json, re, sys
+out = sys.stdin.read()
+try:
+    n = json.loads(out)["id"]
+except (ValueError, KeyError, TypeError):
+    found = re.findall(r"/(?:issues|work_items)/([0-9]+)", out)
+    n = int(found[-1]) if found else None
+if type(n) is not int or n < 1:
+    sys.exit(1)
+print(n)
+'
+
+# _talos_run_plan_block <issue> <why> <question>: the epic is blocked through
+# `done planner --verdict BLOCKED`, the question parked with mark-needs-owner, and
+# the run ends. No rate-limit wait here: what led here has already happened.
+_talos_run_plan_block() {
+  local _n="$1" _d="$_CFG_CACHE_DIR" _out
+  printf 'BLOCKED: %s\n' "$2" > "$_d/plan-summary"
+  printf '%s\n' "$3" > "$_d/plan-question"
+  _out="$(bash "$SCRIPT_DIR"/talos.sh done planner --issue "$_n" --verdict BLOCKED --summary-file "$_d/plan-summary" 2>"$_d/err")" \
+    || _talos_relay planner "$(cat "$_d/err")"
+  _talos_run_warns "$_out"
+  _vcs mark-needs-owner "$_n" --body-file "$_d/plan-question" > /dev/null 2>"$_d/err" \
+    || { _talos_relay planner "$(cat "$_d/err")"; _talos_warn comment-failed "issue=$_n"; }
+  _talos_relay blocked "BLOCKED: $2"
+  _talos_run_map stage
+  _talos_emit stop "reason=stage-blocked role=planner"
+  _talos_end
+}
+
+# _talos_run_plan_precheck <issue>: before the planner agent. An open sub-issue of
+# this epic means an earlier pass created some, so nothing is planned twice; a list
+# that cannot be read cannot rule that out. Writes the epic's title and body to
+# `plan-epic.title` and `plan-epic.body` for the prompt.
+_talos_run_plan_precheck() {
+  local _n="$1" _open _d="$_CFG_CACHE_DIR"
+  _talos_cap _vcs list-issues
+  if [ "$_RC" -ne 0 ] || ! _open="$(python3 -I -c "$_TALOS_PLAN_OPEN_PY" "$_n" <<< "$_OUT" 2>/dev/null)"; then
+    _talos_run_plan_block "$_n" "the open issue list could not be read" \
+      "The planner did not run on epic #$_n: the open issue list could not be read, so existing sub-issues cannot be ruled out. Remove pipeline:blocked and pipeline:needs-owner to try again?"
+  fi
+  [ -z "$_open" ] || _talos_run_plan_block "$_n" "the epic already has open sub-issues" \
+    "Epic #$_n already has open sub-issues labelled epic:$_n: $_open. Close them and remove pipeline:blocked and pipeline:needs-owner to plan it again, or keep them: add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner?"
+  _talos_cap _vcs view-issue "$_n"
+  { [ "$_RC" -eq 0 ] && python3 -I -c "$_TALOS_PLAN_EPIC_PY" "$_d/plan-epic.title" "$_d/plan-epic.body" <<< "$_OUT" 2>/dev/null; } \
+    || _run_fail prompt-render
+}
+
+# _talos_run_plan_act <issue> <agent-out>: the sub-issues of the planner's answer,
+# then the epic's label and comment. Returns only on success; the caller records
+# the stage with `done planner`.
+_talos_run_plan_act() {
+  local _n="$1" _d="$_CFG_CACHE_DIR" _why _count _k=0 _task _title _new _num _rc _m _args
+  local _made=() _list="" _left=""
+  if ! python3 -I "$SCRIPT_DIR/pipeline-next.py" plan-parse < "$2" > "$_d/plan.json" 2>"$_d/err"; then
+    _why="$(grep -m 1 '^plan-invalid reason=[a-z-]*$' "$_d/err")" || _why="plan-invalid reason=unknown"
+    _talos_run_plan_block "$_n" "$_why" \
+      "The planner's answer for epic #$_n is not a usable plan ($_why), so no sub-issue was created. Remove pipeline:blocked and pipeline:needs-owner to run the planner again, or split the epic by hand, add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner?"
+  fi
+  _count="$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["tasks"]))' "$_d/plan.json")" \
+    || _run_fail plan-unreadable
+  while [ "$_k" -lt "$_count" ]; do
+    _task="$(python3 -I -c "$_TALOS_PLAN_TASK_PY" "$_d/plan.json" "$_k" "$_n" "$_d/plan-sub.body" ${_made[@]+"${_made[@]}"})" \
+      || _task=""
+    _title="${_task#*$'\n'}"
+    _k=$((_k + 1))
+    _args=()
+    [ "${_task%%$'\n'*}" != ready ] || _args=(--label pipeline:ready)
+    _rc=1; _new=""
+    if [ -n "$_task" ]; then
+      _rc=0
+      _new="$(_vcs create-issue "$_title" "$_d/plan-sub.body" ${_args[@]+"${_args[@]}"} --label "epic:$_n" 2>"$_d/err")" || _rc=$?
+      _talos_relay create-issue "$(cat "$_d/err")"
+    fi
+    # A rate limit before the first issue exists is a wait like any other.
+    if [ "$_rc" -eq 7 ] && [ "$_k" -eq 1 ]; then _talos_rate_wait "$(cat "$_d/err")"; fi
+    _num=""
+    [ "$_rc" -ne 0 ] || _num="$(python3 -I -c "$_TALOS_PLAN_NUMBER_PY" <<< "$_new" 2>/dev/null)" || _num=""
+    if [ -z "$_num" ]; then
+      printf 'Closed by the planner: creating the sub-issues of epic #%s failed on sub-task %s, and a plan is created in full or not at all.\n' \
+        "$_n" "$_k" > "$_d/plan-close"
+      for _m in ${_made[@]+"${_made[@]}"}; do
+        if _vcs close-issue "$_m" --body-file "$_d/plan-close" > /dev/null 2>"$_d/err"; then
+          _list="${_list:+$_list, }#$_m"
+        else
+          _talos_relay close-issue "$(cat "$_d/err")"
+          _left="${_left:+$_left, }#$_m"
+        fi
+      done
+      _why="create-issue failed on sub-task $_k of $_count"
+      [ "$_rc" -ne 0 ] || _why="create-issue answered no issue number for sub-task $_k of $_count (look for a stray issue)"
+      _title="${_title//<!--/<!- -}"   # no talos marker in a comment of ours
+      _talos_run_plan_block "$_n" "$_why" \
+        "Planner, epic #$_n: $_why${_left:+; could not be closed: $_left (close them first)}. Remove pipeline:blocked and pipeline:needs-owner to plan it again?
+Failed sub-task: $_title
+Closed again: ${_list:-none}"
+    fi
+    _made+=("$_num")
+  done
+  for _m in "${_made[@]}"; do _list="${_list:+$_list, }#$_m"; done
+  if ! _vcs label-issue "$_n" --add pipeline:epic-decomposed --remove pipeline:confirmed > /dev/null 2>"$_d/err"; then
+    _talos_relay label-issue "$(cat "$_d/err")"
+    _talos_run_plan_block "$_n" "the epic could not be labelled pipeline:epic-decomposed" \
+      "The sub-issues of epic #$_n were created ($_list) but the epic could not be labelled. Add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner by hand?"
+  fi
+  printf '**Planner:** decomposed into sub-issues: %s\n' "$_list" > "$_d/plan-comment"
+  _vcs comment-issue "$_n" --body-file "$_d/plan-comment" > /dev/null 2>"$_d/err" \
+    || { _talos_relay comment-issue "$(cat "$_d/err")"; _talos_warn comment-failed "issue=$_n"; }
+  _talos_notify info "#$_n" "epic decomposed into $_count sub-issues" "$_n"
+}
+
 # _talos_run_dispatch <action-line> [<shape> [<prior-file>]]: one dispatched
 # stage, the four calls the playbook's act path used to spell out. The action
 # line's stage comes off a sanitised single line (`action=dispatch stage=<role>
@@ -7398,8 +7556,12 @@ _talos_run_dispatch() {
     esac
   fi
 
+  # #1127: what the planner's act path needs to know before the agent runs.
+  [ "$_role" != planner ] || _talos_run_plan_precheck "$_n"
+
   # 1. The prompt: the one renderer is `talos.sh prompt`.
   local _pargs=(prompt "$_role" --issue "$_n")
+  [ "$_role" != planner ] || _pargs+=(--title-file "$_CFG_CACHE_DIR/plan-epic.title" --body-file "$_CFG_CACHE_DIR/plan-epic.body")
   [ -z "$_pr" ] || _pargs+=(--pr "$_pr")
   [ -z "$_shape" ] || _pargs+=(--shape "$_shape")
   [ -z "$_prior" ] || _pargs+=(--prior-file "$_prior")
@@ -7534,6 +7696,13 @@ print(min(new) if new else "")' "$_o0" "$_o1")" || _w=""
           [ -z "$_w" ] || _v="PR_OPENED $_w"
         fi ;;
     esac
+  fi
+
+  # #1127: the planner has no verdict word; its answer is the plan to act on. One
+  # that cannot be acted on in full blocks the epic and ends the run in there.
+  if [ "$_role:$_v" = planner:none ]; then
+    rm -f "${_f:?}"
+    _talos_run_plan_act "$_n" "$_CFG_CACHE_DIR/agent.out"
   fi
 
   # 4. The bookkeeping is always `done`'s, the final message as the summary
