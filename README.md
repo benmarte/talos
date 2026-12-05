@@ -124,6 +124,12 @@ A project appears after Talos draws its map once: run `talos.sh map` in the repo
 
 The plugin holds no token and makes no network call of its own. **After you upgrade Talos**, run `install.sh --global` again and load the folder in Buzz again, so Buzz picks up the new `plugin.js`. The refresh rules and the security model are in [docs/reference.md](docs/reference.md#buzz-plugin).
 
+## Configuration
+
+Talos reads two JSON files: the repo's `talos.pipeline.json` and your user-level `~/.talos/talos.pipeline.json`. Edit them by hand, or run `bash ~/.talos/scripts/talos.sh settings` for a local page (127.0.0.1 only, closes when idle) that shows every key at every layer, edits it per role, profile and project, and offers the raw JSON with the same checks. See [Settings page](docs/reference.md#settings-page).
+
+_Screenshot placeholder: the settings page._
+
 ## Switching LLMs: profiles
 
 A profile bundles a mode, a runner, a model and per-role overrides under one name. Select one with `agents.profile` or per run with `TALOS_PROFILE`; `agents.fallback` lists what to switch to when a provider is down.

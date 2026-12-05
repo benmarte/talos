@@ -6240,11 +6240,12 @@ _talos_map() {
 }
 
 # settings [--repo DIR] [--port N] [--no-open]: the local settings page (#1146,
-# #1147, #1148). No _talos_prepare: a broken config file is something the page
-# shows, not a reason to refuse. exec, so signals reach the server itself.
+# #1147, #1148, #1150). No _talos_prepare: a broken config file is something the
+# page shows, not a reason to refuse. exec, so signals reach the server itself.
 _talos_settings() {
   [ -f "$SCRIPT_DIR/talos-settings.py" ] && [ -f "$SCRIPT_DIR/talos_settings_save.py" ] \
     && [ -f "$SCRIPT_DIR/talos_settings_js.py" ] && [ -f "$SCRIPT_DIR/talos_settings_projects.py" ] \
+    && [ -f "$SCRIPT_DIR/talos_settings_raw.py" ] \
     && [ -f "$SCRIPT_DIR/talos-map.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] || _talos_stop scripts-missing
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
   exec python3 -I "$SCRIPT_DIR/talos-settings.py" "$@"

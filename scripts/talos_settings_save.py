@@ -5,6 +5,8 @@ One request holds the page's whole draft: per file ("global" or "project"), the
 
     {"op": "set", "key": "<dot path>", "value": <JSON>}   "" or null clears
     {"op": "clear", "key": "<dot path>"}
+    {"op": "rename", "key": "<dot path>", "to": "<dot path>"}
+    {"op": "replace", "text": "<the whole file>"}    the raw JSON editor (#1150)
     {"op": "new_profile", "name": "<n>"}
     {"op": "duplicate_profile", "from": "<n>", "name": "<m>"}
     {"op": "delete_profile", "name": "<n>"}
@@ -106,6 +108,34 @@ def parse(path, payload):
     return data
 
 
+def not_json(path, why, line=None):
+    raise Refused(422, "invalid", [{"key": None, "kind": "json", "line": line,
+                                    "message": "%s: not valid JSON: %s" % (path, why)}])
+
+
+def parse_text(path, text):
+    """The mapping of the raw editor's text, refused at the parser's line."""
+    if not isinstance(text, str):
+        refuse(400, "bad-request", "a replace needs the file's text")
+    try:
+        data = json.loads(text, parse_constant=no_constant)
+    except json.JSONDecodeError as error:  # error.msg is the parser's own words, never content
+        not_json(path, "%s at line %d column %d" % (error.msg, error.lineno, error.colno), error.lineno)
+    except (ValueError, RecursionError) as error:
+        not_json(path, type(error).__name__)
+    if not isinstance(data, dict):
+        not_json(path, "the file must be one JSON object", 1)
+    return data
+
+
+def typed(text):
+    """What a save of the raw editor writes: the text, ending in a newline."""
+    try:
+        return (text if text.endswith("\n") else text + "\n").encode("utf-8")
+    except UnicodeError:
+        bad("the text cannot be written as UTF-8")
+
+
 def encode(data):
     try:
         return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
@@ -157,6 +187,35 @@ def clear_key(data, parts):
         del chain[i - 1][parts[i - 1]]
 
 
+def holds(data, parts):
+    for part in parts:
+        if not isinstance(data, dict) or part not in data:
+            return False
+        data = data[part]
+    return True
+
+
+def rename_key(data, parts, to):
+    key = ".".join(parts)
+    if not holds(data, parts):
+        bad("this file does not set it", key)
+    if "*" in to or holds(data, to):
+        bad("cannot rename it to %s" % ".".join(to), key)
+    if parts[:-1] != to[:-1]:
+        node = data
+        for part in parts:
+            node = node[part]
+        clear_key(data, parts)
+        set_key(data, to, node)
+        return
+    node = data
+    for part in parts[:-1]:
+        node = node[part]
+    items = list(node.items())  # in place: the key keeps its position
+    node.clear()
+    node.update((to[-1] if name == parts[-1] else name, value) for name, value in items)
+
+
 def profiles_of(data):
     agents = data.get("agents")
     found = agents.get("profiles") if isinstance(agents, dict) else None
@@ -180,6 +239,9 @@ def apply_change(data, change, deleted):
         else:
             set_key(data, parts, value)
         return
+    if op == "rename":
+        rename_key(data, split_key(change.get("key")), split_key(change.get("to")))
+        return
     if op not in ("new_profile", "duplicate_profile", "delete_profile"):
         refuse(400, "bad-request", "unknown change")
     name = profile_name(change)
@@ -199,6 +261,31 @@ def apply_change(data, change, deleted):
             bad("this file has no profile to copy", key)
         body = copy.deepcopy(source)
     set_key(data, ["agents", "profiles", name], body)
+
+
+def draft_of(path, current, changes, deleted):
+    """(mapping, payload) of one file under its draft's changes. payload is what
+    a save writes: `current` itself when they change nothing, the typed text when
+    the last change is a "replace", else the mapping encoded. A draft that starts
+    with a "replace" never reads the old content, so the raw editor can repair a
+    file that does not parse. `deleted` collects the profiles the changes drop."""
+    raw = [isinstance(c, dict) and c.get("op") == "replace" for c in changes]
+    data = {} if raw[:1] == [True] else parse(path, current)
+    before = json.dumps(data)
+    gone = []
+    for change, replace in zip(changes, raw):
+        if replace:
+            data = parse_text(path, change.get("text"))
+        else:
+            apply_change(data, change, gone)
+    deleted += [n for n in gone if n not in profiles_of(data)]
+    if raw[-1:] == [True]:
+        payload = typed(changes[-1]["text"])
+    elif any(raw) or json.dumps(data) != before:
+        payload = encode(data)
+    else:
+        payload = current
+    return data, payload
 
 
 # ── the loader's checks ──────────────────────────────────────────────────────
@@ -411,37 +498,42 @@ def read_request(raw, paths):
     return wanted
 
 
-def save(raw, global_path, project):
-    """The response body of a successful save; Refused otherwise. `project` has
-    slug, path and root, or is None."""
+def paths_of(global_path, project):
     paths = {"global": global_path}
     if project:
         paths["project"] = project.path
-    wanted = {name: value for name, value in read_request(raw, paths).items() if value[2]}
-    current = {name: read_bytes(path) for name, path in paths.items()}
-    for name, (shown, base, _) in wanted.items():
-        # A map render or a "Link to" may have repointed the project since the
-        # page: an equal sha256 (or two absent files) would not tell.
+    return paths
+
+
+def same_files(wanted, paths):
+    """A map render or a "Link to" may have repointed the project since the page:
+    an equal sha256 (or two absent files) would not tell."""
+    for name, (shown, _, _) in wanted.items():
         if shown != paths[name]:
             refuse(409, "other-file", "%s: not the file this page showed, reload" % paths[name])
+
+
+def save(raw, global_path, project):
+    """The response body of a successful save; Refused otherwise. `project` has
+    slug, path and root, or is None."""
+    paths = paths_of(global_path, project)
+    wanted = {name: value for name, value in read_request(raw, paths).items() if value[2]}
+    current = {name: read_bytes(path) for name, path in paths.items()}
+    same_files(wanted, paths)
+    for name, (_, base, _) in wanted.items():
         if digest(current[name]) != base:
             refuse(409, "changed-on-disk", "%s: changed on disk, reload" % paths[name])
     if wanted:
         check_no_run(wanted, global_path, project)
 
-    after, deleted, changed = dict(current), [], []
+    parsed, after, deleted, changed = {}, dict(current), [], []
     # Both files, changed or not: the loader reads an unparseable project file
     # as absent without a word, and would then check without it.
-    parsed = {name: parse(path, current[name]) for name, path in paths.items()} if wanted else {}
-    for name, (_, _, changes) in wanted.items():
-        before = json.dumps(parsed[name])
-        gone = []
-        for change in changes:
-            apply_change(parsed[name], change, gone)
-        deleted += [n for n in gone if n not in profiles_of(parsed[name])]
-        if json.dumps(parsed[name]) != before:
-            after[name] = encode(parsed[name])
-            changed.append((name, paths[name], after[name]))
+    for name, path in paths.items() if wanted else ():
+        changes = wanted[name][2] if name in wanted else []
+        parsed[name], after[name] = draft_of(path, current[name], changes, deleted)
+        if after[name] != current[name]:
+            changed.append((name, path, after[name]))
 
     if deleted:
         active = {(os.environ.get("TALOS_PROFILE") or "").strip()}

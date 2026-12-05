@@ -208,6 +208,9 @@ assert_eq "yes" "$(unchanged "$GFILE")" "AC3 the file is unchanged"
 
 # ── AC4: one draft for the form and the editor ───────────────────────────────
 printf '%s\n' '{"agents": {"model": "sonnet"}}' > "$GFILE"
+EDITOR="$(req -b "talos_settings=$TOKEN" "$BASE/json?file=global")"
+assert_contains "$EDITOR" '&quot;agents&quot;: {&quot;model&quot;: &quot;sonnet&quot;}' "AC4 the editor page shows the file's text"
+assert_contains "$EDITOR" 'data-project="acme/other"' "AC4 and lists the other project's file"
 FORM='[{"op": "set", "key": "agents.effort", "value": "low"}]'
 assert_eq "200" "$(post /json/check "$(j form global "$GFILE" "$FORM")")" "AC4 the editor asks for the form's draft"
 assert_eq '"low"' "$(j draft_key "$RESP" global agents.effort 2>&1)" "AC4 the form change shows in the editor's text"
