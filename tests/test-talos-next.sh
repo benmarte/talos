@@ -495,7 +495,7 @@ done
 open_state '[{"n": 17, "issue": 71, "head": "a4f9", "owner": false, "stage": "docs"}]'
 LEASE_RESET
 nxi 72
-assert_eq "action=wait reason=none" "$OUT" "#582: a pinned issue without a PR never takes another issue's PR"
+assert_eq "action=wait reason=none hint=add-label:pipeline:ready" "$OUT" "#582: a pinned issue without a PR never takes another issue's PR"
 # Two issues, two PRs: each pin gets its own PR (the unpinned next takes the lowest).
 open_state '[{"n": 17, "issue": 71, "head": "a4f9", "owner": false, "stage": "docs"}, {"n": 18, "issue": 72, "head": "b5a0", "owner": false, "stage": "qa"}]'
 LEASE_RESET

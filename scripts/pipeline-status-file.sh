@@ -66,6 +66,13 @@
 #             cost no per-PR read. One bulk
 #             `list-assignees` read; exit 2 (file mode) keeps the unfiltered
 #             state, any other failure fails the run.
+#   sprint    (#1136) only with a board (board.enabled not false,
+#             board.project_number set) on an unscoped collect, for
+#             `state --summary` or under issues.prefer_current_sprint:
+#             {current: [n], prefer: bool, unroutable: [{n, why, owner}]};
+#             `current` the open issues of the iteration covering today
+#             (`list-sprint`), `why` of theirs | unassigned, no-label. A failed
+#             or unsupported list-sprint leaves the key out and fails nothing.
 #
 # Fail closed: list-prs, list-issues, pr-head, check-approval-sha or
 # list-needs-owner exiting non-zero (list-needs-owner exit 2, an unsupported
@@ -205,8 +212,19 @@ me=""
 talos_claim_resolve
 case "${TALOS_CLAIM_STATE:-}" in on:?*) me="${TALOS_CLAIM_STATE#on:}" ;; esac
 
+# The sprint (#1136): the board is read only when someone will use the answer,
+# `talos.sh state --summary` (TALOS_SPRINT_CALLER=summary) or
+# issues.prefer_current_sprint, and never on an --issue scoped collect.
+sprint="" prefer="false"
+[ "$(cfg issues.prefer_current_sprint | tr '[:upper:]' '[:lower:]')" = "true" ] && prefer="true"
+if [ -z "$_sf_scope" ] && { [ "$prefer" = "true" ] || [ "${TALOS_SPRINT_CALLER:-}" = "summary" ]; } \
+   && [ "$(cfg board.enabled | tr '[:upper:]' '[:lower:]')" != "false" ] && [ -n "$(cfg board.project_number)" ]; then
+  sprint="yes"
+fi
+
 python3 -I "$SCRIPT_DIR/pipeline-next.py" collect \
   ${_sf_scope:+--issue "$_sf_scope"} \
+  ${sprint:+--sprint "$sprint" --prefer-sprint "$prefer"} \
   --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --roles "$roles" --me "$me" \
   --merge-auto "$auto" --required-checks "$checks" --pr-draft "$draft" --ready-gate "$ready_gate" --queue-ci "$queue_ci" --fix-on-first-findings "$fix_first" --required-when "$required_when" \
   --talos-labels "$talos_labels" --branch-prefixes "${TALOS_BRANCH_PREFIX_CSV:-}" --base-branch "$BASE_BRANCH" \

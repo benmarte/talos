@@ -366,6 +366,8 @@
 #         input fails closed with a lone `stop`, no partial JSON. `state --summary`
 #         prints three lines instead: `where=in flight: ...`, `where=waiting: ...`,
 #         `where=next: ...` (read-only, no lease, only numbers and fixed words).
+#         With a board, `where=sprint: ...` lists the current sprint's open
+#         issues Talos cannot route, and why (#1136; github only).
 # state-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable state-unavailable
 #   stop: all of them (exit 2 for usage; else 1)
 #
@@ -383,9 +385,13 @@
 #                       to its reset; gate, queue run, sweep, state and run end on the
 #                       same wait with exit 0)
 #           The draft wait is key-carrying: action=wait reason=draft pr=<M> issue=<N>
+#           `next --issue <N>` names the fix (#1136): reason=unassigned
+#           hint=claim:<N>; reason=none on an issue with no pipeline: label
+#           hint=add-label:pipeline:ready
 #         A planner or adversarial dispatch and the draft wait end in ` ref=<topic>`.
 #         The issue queue is the in-flight issues (confirmed, in development) and
-#         the ready ones in one order: priority (p0, p1, p2, unlabelled), then
+#         the ready ones in one order (under issues.prefer_current_sprint, #1136,
+#         the current sprint's come first): priority (p0, p1, p2, unlabelled), then
 #         in-flight before ready, then the issue number. An in-flight issue is
 #         routed as `next --issue <N>` routes it (no ready-queue filter applies)
 #         and is passed over when that answers a wait or another run holds
@@ -5790,9 +5796,11 @@ _talos_state() {
   [ "$#" -eq 0 ] || _talos_stop usage 2
   _talos_prepare state pipeline-config.sh pipeline-cfg-cache.sh pipeline-status-file.sh \
                      pipeline-contract.sh pipeline-next.py pipeline-draft-check.sh pipeline-vcs.sh
-  local _json
+  local _json _caller=""
   _TALOS_RL_MODE=wait
-  _talos_collect_live state
+  # The summary read asks the collect for the sprint too (#1136).
+  [ "$_sum" -eq 0 ] || _caller=summary
+  TALOS_SPRINT_CALLER="$_caller" _talos_collect_live state
   [ "$_RC" -eq 0 ] || _talos_state_stop
   _json="$_OUT"
   case "$_json" in

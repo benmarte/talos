@@ -107,6 +107,7 @@ board.url	str		-	-	repo
 board.project_number	int		-	PIPELINE_PROJECT_NUMBER	repo
 board.owner	str		derived	PIPELINE_BOARD_OWNER	repo
 board.status_field	str	Status	-	PIPELINE_STATUS_FIELD	repo
+board.iteration_field	str		-	-	repo
 board.statuses.*	str		derived	-	repo
 board.status_map.*	str		derived	-	repo
 board.azure_team	str		-	-	repo
@@ -168,6 +169,7 @@ issues.skip_labels	list	pipeline:blocked\nwontfix	-	-	repo
 issues.max_parallel	int	1	-	-	any
 issues.assignee	str	self	-	-	any
 issues.claim	bool	true	-	-	any
+issues.prefer_current_sprint	bool	false	-	-	any
 pipeline.risk_areas	list		-	-	repo
 identity.name	str		-	-	any
 execution.isolation	enum	worktree	-	-	any

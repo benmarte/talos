@@ -80,7 +80,7 @@ rc=0
 out: action=wait reason=theirs
 ## named-unassigned
 rc=0
-out: action=wait reason=unassigned
+out: action=wait reason=unassigned hint=claim:3
 ## named-usage
 rc=1
 out: stop reason=usage
@@ -90,7 +90,7 @@ out: action=wait reason=blocked
 call: view-issue 3
 ## named-no-labels
 rc=0
-out: action=wait reason=none
+out: action=wait reason=none hint=add-label:pipeline:ready
 call: view-issue 3
 ## named-ready-not-queued
 rc=0

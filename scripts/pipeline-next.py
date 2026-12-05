@@ -23,6 +23,9 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 per-PR reads to that issue's PRs and adds `"scope": <N>`. A PR's
                 head and draft state come from its list-prs item (`headRefOid`,
                 `isDraft`) when it has them, else from pr-head and pr-is-draft.
+                `sprint yes` (#1136, with `prefer-sprint` true or false) adds
+                the `sprint` object: the current iteration's issues
+                (`list-sprint`) and those of them Talos cannot route, with why.
     pr-side     talos.sh next: the PR-side answer from a state file: an
                 `action=...` line, or the sentinel `issue-side` when no PR answers.
                 Options `leased` and `max-parallel` (#1133): below the cap, PRs of
@@ -32,6 +35,12 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
     issue-side  talos.sh next: the issue-side answer (queue walk, routing,
                 adoption of a queued issue's PR) from a state file plus options.
     where       talos.sh state --summary: the three `where` lines.
+    sprint-items  pipeline-vcs.sh list-sprint (#1136): the board's ProjectV2
+                items pages (one GraphQL response after another) on stdin,
+                options `repo` and `field` (empty: the first iteration field on
+                the items); prints `{"issues": [...]}`, that repo's open issues
+                in the iteration covering today (UTC; TALOS_NOW, an epoch,
+                overrides the clock). Exit 1 on an unreadable payload.
     threat-key  talos.sh done threat (#1088): a `view-issue --spec` document on
                 stdin; prints the attempt key of its latest spec while that spec
                 has no `## Threat model` line, else an empty line.
@@ -50,6 +59,7 @@ Exit status: 0 an answer; 1 a `stop reason=<enum>` line on stdout (issue-side,
 pr-side) or a `pipeline-status-file: <why>` line on stderr (collect).
 """
 
+import datetime
 import hashlib
 import json
 import os
@@ -193,18 +203,25 @@ def _stop_on_signal(signum, _frame):
     sys.exit(128 + signum)
 
 
-def vcs(*args):
+def vcs(*args, optional=False):
     """Run one read verb in its own session. The overall deadline and the
     per-call timeout both END the run: a verb that timed out has no answer, and
-    must never read as `ready` (pr-is-draft exit 1) or `ci` (exit 1)."""
+    must never read as `ready` (pr-is-draft exit 1) or `ci` (exit 1). An
+    `optional` read (#1136, the sprint) ends nothing: with no answer, a rate
+    limit included, it returns a failure for its caller to drop."""
+    def no_answer(msg, cause):
+        if not optional:
+            die(msg, '%s:%s' % (args[0], cause))
+        return 1, '', ''
+
     left = _deadline - time.monotonic()
     if left <= 0:
-        die('the GitHub read phase passed its %ds deadline' % _read_deadline(), '%s:deadline' % args[0])
+        return no_answer('the GitHub read phase passed its %ds deadline' % _read_deadline(), 'deadline')
     try:
         p = subprocess.Popen(['bash', opts['vcs']] + list(args), stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     except OSError:
-        die('could not run the read verb %s' % args[0], '%s:failed' % args[0])
+        return no_answer('could not run the read verb %s' % args[0], 'failed')
     global _running
     _running = p
     try:
@@ -215,10 +232,10 @@ def vcs(*args):
         except OSError:
             pass
         p.communicate()
-        die('the read verb %s timed out (read deadline %ds)' % (args[0], _read_deadline()), '%s:deadline' % args[0])
+        return no_answer('the read verb %s timed out (read deadline %ds)' % (args[0], _read_deadline()), 'deadline')
     finally:
         _running = None
-    if p.returncode == RATE_LIMITED:
+    if p.returncode == RATE_LIMITED and not optional:
         rate_limited(err.decode('utf-8', 'replace'))
     return p.returncode, out.decode('utf-8', 'replace'), err.decode('utf-8', 'replace')
 
@@ -328,7 +345,7 @@ def next_stage(n, labels, issue_labels, enabled):
 
 def action(name, **kw):
     out = 'action=' + name
-    for k in ('stage', 'reason', 'pr', 'issue', 'retry_after_s', 'question'):
+    for k in ('stage', 'reason', 'pr', 'issue', 'retry_after_s', 'hint', 'question'):
         if k in kw:
             out += ' %s=%s' % (k, kw[k])
     return out
@@ -376,7 +393,11 @@ def pick_order(data, inflight, ready, overlapping=()):
     is unlabelled and comes last. Ready issues of one priority keep the order
     of `ready` (the collect's `queued`, already sorted by priority and number),
     so a state without the object still walks the queue as collected. The ready
-    issues in `overlapping` (#830) follow the others of their priority."""
+    issues in `overlapping` (#830) follow the others of their priority. With the
+    collect's `sprint.prefer` (#1136) the current sprint's issues come before
+    all others, in this same order among themselves."""
+    sprint = data.get('sprint')
+    current = set(sprint.get('current') or []) if isinstance(sprint, dict) and sprint.get('prefer') is True else set()
     prio = data.get('priority')
     prio = prio if isinstance(prio, dict) else {}
     flight = set(inflight)
@@ -386,8 +407,11 @@ def pick_order(data, inflight, ready, overlapping=()):
         p = prio.get(str(n))
         return p if isinstance(p, int) and not isinstance(p, bool) and 0 <= p <= 2 else 3
 
-    return sorted(flight | set(ready),
-                  key=lambda n: (rank(n), 0, 0, n) if n in flight else (rank(n), 1, n in overlapping, pos[n]))
+    def key(n):
+        order = (rank(n), 0, 0, n) if n in flight else (rank(n), 1, n in overlapping, pos[n])
+        return (n not in current,) + order
+
+    return sorted(flight | set(ready), key=key)
 
 
 # ── collect ──────────────────────────────────────────────────────────────────
@@ -510,6 +534,16 @@ def branch_re(prefixes):
     return re.compile('^(?:' + '|'.join(re.escape(p) for p in prefixes) + ')' + BRANCH_TAIL)
 
 
+def pipeline_issue(it, talos_labels, base, branch_rx):
+    """The issue of list-prs item `it` when it is a pipeline PR (the rule of
+    classify_prs), else None."""
+    branch = it.get('headRefName')
+    m = branch_rx.match(branch) if isinstance(branch, str) else None
+    ours = m and it.get('baseRefName') == base \
+        and (_label_set(it) & talos_labels or it.get('isCrossRepository') is False)
+    return int(m.group(1)) if ours else None
+
+
 def classify_prs(raw_prs, talos_labels, claims, base, branch_rx):
     """(eligible (n, labels, issue) in PR order, the count of ignored PRs, the blocked
     PRs). Which PRs are the pipeline's: a pipeline-style head branch alone is not
@@ -521,8 +555,7 @@ def classify_prs(raw_prs, talos_labels, claims, base, branch_rx):
         n, labels = it['number'], _label_set(it)
         branch = it.get('headRefName')
         m = branch_rx.match(branch) if isinstance(branch, str) else None
-        pipeline_pr = bool(m) and it.get('baseRefName') == base \
-            and bool(labels & talos_labels or it.get('isCrossRepository') is False)
+        pipeline_pr = pipeline_issue(it, talos_labels, base, branch_rx) is not None
         # A pipeline PR whose issue is another operator's is theirs: not routed,
         # not blocked-listed, not looked up (#560).
         if pipeline_pr and int(m.group(1)) in claims.theirs_issues:
@@ -636,6 +669,92 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
     return prs
 
 
+# ── the sprint (#1136) ───────────────────────────────────────────────────────
+
+def read_sprint():
+    """The current sprint's issue numbers from `list-sprint`, sorted, or None.
+    A read phase of its own, run last: a failed, slow or unreadable board costs
+    the state its `sprint` key and nothing else."""
+    _start_read_phase()
+    rc, out, _ = vcs('list-sprint', optional=True)
+    if rc != 0:
+        return None
+    try:
+        numbers = json.loads(out)['issues']
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(numbers, list):
+        return None
+    return sorted(set(n for n in numbers if isinstance(n, int) and not isinstance(n, bool) and n > 0))
+
+
+def unroutable(current, labels, claims, with_pr, talos_labels):
+    """The open issues of `current` Talos cannot route, each {n, why[, owner]}:
+    `theirs` (another operator's), else `unassigned` and/or `no-label` (no Talos
+    label and no open pipeline PR). `labels` is every open issue's label set from
+    before the claim filter; with claiming off only `no-label` applies."""
+    out = []
+    for n in (n for n in current if n in labels):
+        if n in claims.theirs_issues:
+            out.append({'n': n, 'why': ['theirs'], 'owner': claims.theirs_issues[n]})
+            continue
+        why = ['unassigned'] if n in claims.unassigned else []
+        if not labels[n] & talos_labels and n not in with_pr:
+            why.append('no-label')
+        if why:
+            out.append({'n': n, 'why': why})
+    return out
+
+
+def parse_iterations(text):
+    """[(item content, [iteration values])] of the `list-sprint` pages: GraphQL
+    responses one after another. ValueError, KeyError, TypeError or
+    AttributeError for anything else, a GraphQL error included."""
+    decoder = json.JSONDecoder()
+    text, items = text.strip(), []
+    if not text:
+        raise ValueError('no page')
+    while text:
+        page, end = decoder.raw_decode(text)
+        text = text[end:].lstrip()
+        if page.get('errors'):
+            raise ValueError('GraphQL error')
+        for node in page['data']['repositoryOwner']['projectV2']['items']['nodes']:
+            values = [v for v in node['fieldValues']['nodes']
+                      if v.get('__typename') == 'ProjectV2ItemFieldIterationValue']
+            items.append((node.get('content') or {}, values))
+    return items
+
+
+def today():
+    """Today in UTC; TALOS_NOW (an epoch) overrides the clock."""
+    v = os.environ.get('TALOS_NOW', '')
+    now = int(v) if re.fullmatch(r'[0-9]{1,11}', v) else time.time()
+    return datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date()
+
+
+def covers(value, day):
+    """Is `day` in this iteration value: startDate <= day < startDate + duration?"""
+    start = datetime.datetime.strptime(value['startDate'], '%Y-%m-%d').date()
+    return 0 <= (day - start).days < value['duration']
+
+
+def sprint_items(text, repo, field):
+    """The numbers of `repo`'s open issues whose iteration of `field` (empty: the
+    first iteration field on the items) covers today, sorted."""
+    items = parse_iterations(text)
+    field = field or next((v['field']['name'] for _, values in items for v in values), '')
+    day, out = today(), set()
+    for content, values in items:
+        if content.get('__typename') != 'Issue' or content.get('state') != 'OPEN' or not _num(content):
+            continue
+        if content['repository']['nameWithOwner'].lower() != repo.lower():
+            continue
+        if any(v['field']['name'] == field and covers(v, day) for v in values):
+            out.add(content['number'])
+    return sorted(out)
+
+
 def collect():
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, _stop_on_signal)
@@ -648,13 +767,15 @@ def collect():
         die('no branch prefix list (pipeline-contract.sh missing or empty)')
     raw_prs, raw_issues, capped = read_lists(talos_labels)
     issues = dict((_num(i), _label_set(i)) for i in raw_issues if _num(i))
+    every_issue = issues  # before the claim filter
     claims = Claims(opts.get('me', ''))
     if claims.me:
         amap = claims.read_assignees()
         if claims.me:
             issues = claims.split(issues, amap, talos_labels)
     owners = read_owners()
-    eligible, ignored, blocked = classify_prs(raw_prs, talos_labels, claims, opts['base-branch'], branch_re(prefixes))
+    branch_rx = branch_re(prefixes)
+    eligible, ignored, blocked = classify_prs(raw_prs, talos_labels, claims, opts['base-branch'], branch_rx)
     if claims.me:
         owners = claims.keep_owners(owners)
     blocked += [('issue', n) for n in issues if BLOCKED_LABEL in issues[n]]
@@ -681,6 +802,12 @@ def collect():
         state['me'] = claims.me
         state['theirs'] = sorted(claims.theirs, key=lambda t: (t['n'], t['kind']))
         state['unassigned'] = sorted(claims.shown)
+    current = read_sprint() if opts.get('sprint') == 'yes' else None
+    if current is not None:
+        # Every pipeline PR of the listing, whoever its issue belongs to.
+        with_pr = set(pipeline_issue(i, talos_labels, opts['base-branch'], branch_rx) for i in raw_prs if _num(i))
+        state['sprint'] = {'current': current, 'prefer': opts.get('prefer-sprint') == 'true',
+                           'unroutable': unroutable(current, every_issue, claims, with_pr, talos_labels)}
     cache_titles(raw_issues)
     sys.stdout.write(json.dumps(state))
 
@@ -818,7 +945,9 @@ def issues_overlap(a, b):
 #                                                   blocking stage
 #   action=merge pr=<M> issue=<N>                   an adopted PR at merge
 #   action=ask-owner issue=<N> question=<text>      a needs-owner queued issue
-#   action=wait reason=<enum> [retry_after_s=<s>]   nothing to dispatch
+#   action=wait reason=<enum> [retry_after_s=<s>] [hint=<fix>]
+#                                                   nothing to dispatch; hint:
+#                                                   the named issue's fix (#1136)
 #   stop reason=<enum>                              a ceiling or a missing
 #                                                   provider verb (exit 1)
 # The lease itself is bash's (acquired for the dispatch answer); the walk gets
@@ -967,7 +1096,7 @@ class Router:
             self.say('wait', reason='theirs')
         # An issue nobody is assigned to (#949) is never routed, nor claimed here.
         if n in self.unassigned:
-            self.say('wait', reason='unassigned')
+            self.say('wait', reason='unassigned', hint='claim:%d' % n)
         if n in self.held or n in self.by_owner:
             self.ask_owner(n)
         # The issue's open pipeline PR is the PR side's, as in the unpinned
@@ -1082,6 +1211,9 @@ class Router:
             self.route_confirmed(n, labels, body)
         if READY_LABEL in labels and self.validator_on:
             self.say('dispatch', stage='validator', issue=n)
+        # A named issue with no pipeline label at all: say which one starts it (#1136).
+        if not self.walking and not any(l.startswith('pipeline:') for l in labels):
+            self.say('wait', reason='none', hint='add-label:' + READY_LABEL)
         self.say('wait', reason='none')
 
     def route_confirmed(self, n, labels, body):
@@ -1276,8 +1408,9 @@ def issue_side(data, o):
 
 def where(data):
     """Exactly three lines (in flight, waiting, next), plus `theirs` while
-    claiming shows other operators' items. Only integers and fixed words are
-    printed (a stage name is checked against [a-z-])."""
+    claiming shows other operators' items, `unassigned`, and `sprint` for the
+    current sprint's unroutable issues. Only integers, fixed words and checked
+    logins are printed (a stage name is checked against [a-z-])."""
     try:
         # `first` is the PR the action is of: with every PR passed over, the lowest.
         first, act, _ = pr_pick(data)
@@ -1312,6 +1445,7 @@ def where(data):
     # The issue untargeted `next` works first (#601): one order over both lists.
     order = pick_order(data, inflight, [num(n) for n in data.get('queued') or [] if n not in held])
     word = lambda s: s if re.fullmatch(r'[a-z-]{1,20}', s) else '?'
+    login = lambda s: s if isinstance(s, str) and re.fullmatch(r'[A-Za-z0-9._@+\[\]-]{1,64}', s) else '?'
     if act.startswith('action=dispatch') and first:
         nxt = 'dispatch %s on PR #%d (#%d)' % (word(a.get('stage', '')), num(first.get('n')), num(first.get('issue')))
     elif act.startswith('action=merge') and first:
@@ -1330,14 +1464,22 @@ def where(data):
     mine = {}
     for t in data.get('theirs') or []:
         if isinstance(t, dict) and num(t.get('issue')):
-            o = t.get('owner')
-            mine.setdefault(num(t.get('issue')), o if isinstance(o, str) and re.fullmatch(r'[A-Za-z0-9._@+\[\]-]{1,64}', o) else '?')
+            mine.setdefault(num(t.get('issue')), login(t.get('owner')))
     if mine:
         print('theirs: ' + ', '.join(some(sorted(mine.items()), '#%d (@%s)', 5)))
     # Issues nobody is assigned to (#949): not routed, kept visible on their own line.
     free = sorted(set(num(n) for n in data.get('unassigned') or [] if num(n)))
     if free:
         print('unassigned: ' + ', '.join(some(free, '#%d', 5)))
+    # The current sprint's issues Talos cannot route (#1136), and why.
+    stuck = []
+    for e in (data.get('sprint') or {}).get('unroutable') or []:
+        why = e.get('why') or []
+        words = ['@' + login(e.get('owner'))] if 'theirs' in why else \
+            [text for key, text in (('unassigned', 'unassigned'), ('no-label', 'no label')) if key in why]
+        stuck.append('#%d (%s)' % (num(e.get('n')), ', '.join(words)))
+    if stuck:
+        print('sprint: ' + ', '.join(some(stuck, '%s', 5)))
 
 
 def sweep_scope(raw_issues):
@@ -1359,6 +1501,15 @@ def main(argv):
     if mode == 'collect':
         opts = opts_from(argv[1:])
         collect()
+        return 0
+    if mode == 'sprint-items':
+        o = opts_from(argv[1:])
+        try:
+            found = sprint_items(sys.stdin.read(), o['repo'], o.get('field', ''))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            sys.stderr.write('pipeline-next: sprint-items: the board answer is not readable\n')
+            return 1
+        print(json.dumps({'issues': found}))
         return 0
     if mode == 'threat-key':
         d = json.load(sys.stdin)
@@ -1384,7 +1535,7 @@ def main(argv):
             print('stop reason=' + str(e))
             return 1
         return 0
-    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope ...\n')
+    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items ...\n')
     return 2
 
 
