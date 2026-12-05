@@ -29,8 +29,8 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
     pr-side     talos.sh next: the PR-side answer from a state file: an
                 `action=...` line, or the sentinel `issue-side` when no PR answers.
                 Options `leased` and `max-parallel` (#1133): below the cap, PRs of
-                the leased issues and blocked PRs (#1129) are passed over; with
-                none left, the lowest one's action follows `issue-side` on a
+                the leased issues and parked PRs (#1129, #1166) are passed over;
+                with none left, the lowest one's action follows `issue-side` on a
                 second line.
     issue-side  talos.sh next: the issue-side answer (queue walk, routing,
                 adoption of a queued issue's PR) from a state file plus options.
@@ -102,6 +102,10 @@ APPROVALS = (('qa', 'qa:pass'), ('docs', 'docs:done'), ('reviewer', 'review:appr
 REVIEW_ROLES = frozenset(('reviewer', 'security', 'adversarial'))
 REQUIRED_ROLES_RE = re.compile(r'^required-roles head=(\S+) roles=(\S+) skipped=(\S+) reason=[a-z-]+ matched=.* matched_count=[0-9]+\Z')
 ROLE_STAGES = tuple(role for role, _ in APPROVALS)
+# A PR at one of these stages waits on someone else and holds no lane (#1129, #1166).
+# A `human-merge` PR only once handed off: see `handoff_due` in read_prs.
+PARKED_STAGES = frozenset(('blocked', 'unverified', 'ci', 'human-merge'))
+APPROVED_LABEL = 'pipeline:approved'  # `gate merge` sets it as it answers `handoff`
 PRIORITY = {'p0': 0, 'p1': 1, 'p2': 2}
 MAX_PR_LINES = 40    # bounds the per-PR reads: only the lowest-numbered PRs are looked up
 MIN_BLOCK_LINES = 3  # ... and never fewer than this
@@ -351,10 +355,17 @@ def next_stage(n, labels, issue_labels, enabled):
 
 def action(name, **kw):
     out = 'action=' + name
-    for k in ('stage', 'reason', 'pr', 'issue', 'retry_after_s', 'hint', 'question'):
+    for k in ('stage', 'reason', 'held', 'pr', 'issue', 'retry_after_s', 'hint', 'question'):
         if k in kw:
             out += ' %s=%s' % (k, kw[k])
     return out
+
+
+def cap_wait(leased):
+    """The wait of a full issues.max_parallel: `held` names the leased issues
+    that fill it, ascending (#1166)."""
+    held = ','.join(str(n) for n in sorted(set(int(x) for x in leased if x.isdigit())))
+    return action('wait', reason='cap', **({'held': held} if held else {}))
 
 
 def stage_action(st, pr, issue):
@@ -669,9 +680,14 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         pr_enabled = enabled
         if by_diff and enabled & REVIEW_ROLES and not ({BLOCKED_LABEL} & (labels | issue_labels)):
             pr_enabled = required_enabled(n, head, enabled)
+        stage = next_stage(n, labels, issue_labels, pr_enabled)
         prs.append({'n': n, 'issue': issue, 'head': head,
                     'owner': NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels,
-                    'stage': next_stage(n, labels, issue_labels, pr_enabled)})
+                    'stage': stage})
+        # With merge.auto off the `human-merge` wait is what runs the hand-off:
+        # until then the PR waits on Talos, not on the human (#1166).
+        if stage == 'human-merge' and APPROVED_LABEL not in labels:
+            prs[-1]['handoff_due'] = True
     return prs
 
 
@@ -837,21 +853,25 @@ def pr_pick(data, leased='', max_parallel=1):
     """(pr, action, passed): the lowest non-owner (or answered-owner) PR and its
     action, (None, 'issue-side', False) when there is none. A PR whose issue is
     in `leased` (comma-separated: another run holds its lease) is passed over
-    (#1133), and so is a PR at stage `blocked` that has no owner reply (#1129);
-    when that leaves none, `passed` is true and the answer is the lowest
-    passed-over PR's. Nothing is passed over once the leased issues fill
-    `max_parallel`: whatever came next would be one issue more than the cap, so
-    a dispatch, merge or draft wait of the lowest PR is then `wait reason=cap`
-    too, unless its issue is one of the leased (#1158). The PRs are already
-    ordered by the collect; the state is trusted, no PR text is."""
+    (#1133), and so is a parked one, at a PARKED_STAGES stage with no owner
+    reply and no hand-off due (#1129, #1166); when that leaves none, `passed` is true and the answer
+    is the lowest passed-over PR's. Nothing is passed over once the leased
+    issues fill `max_parallel`: whatever came next would be one issue more than
+    the cap, so a dispatch, merge or draft wait of the lowest PR is then
+    `wait reason=cap` too, unless its issue is one of the leased (#1158). The
+    PRs are already ordered by the collect; the state is trusted, no PR text
+    is."""
     duplicate_stop(data['prs'])
     answered = answered_owner_prs(data)
     prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
     busy = set(x for x in leased.split(',') if x)
     room = len(busy) < int(max_parallel)
 
+    def parked(p):
+        return p['stage'] in PARKED_STAGES and not p.get('handoff_due') and p['n'] not in answered
+
     def passed(p):
-        return room and (str(p['issue']) in busy or (p['stage'] == 'blocked' and p['n'] not in answered))
+        return room and (str(p['issue']) in busy or parked(p))
 
     free = [p for p in prs if not passed(p)]
     # No PR answered: the issue side decides (#471) -- owner waits, the queue
@@ -864,7 +884,7 @@ def pr_pick(data, leased='', max_parallel=1):
     # leases the issue and goes on to QA.
     starts = not act.startswith('action=wait') or act.startswith('action=wait reason=draft ')
     if not room and str(p['issue']) not in busy and starts:
-        act = action('wait', reason='cap')
+        act = cap_wait(busy)
     return p, act, not free
 
 
@@ -1129,9 +1149,16 @@ class Router:
         self.busy = set()
         self.ready = []
         self.overlapping = set()
-        # A PR at stage blocked, which the PR side passes over (#1129), holds the
-        # ready queue as a blocked label does.
-        self.owner_wait = bool(self.blocked or owners or any(p.get('owner') or p.get('stage') == 'blocked' for p in self.prs))
+        # Anything waiting on a person names the answer when there is nothing to
+        # start (`needs_person`). It holds the ready queue (`owner_wait`) only
+        # when it is on no PR of the state and on no such PR's issue (#1166).
+        self.needs_person = bool(self.blocked or owners or any(p.get('owner') or p.get('stage') == 'blocked' for p in self.prs))
+        numbers = set(p.get('n') for p in self.prs)
+        issues = set(p.get('issue') for p in self.prs)
+        self.owner_wait = any(n not in (numbers if kind == 'PR' else issues) for kind, n in (data.get('blocked') or [])) \
+            or any(n not in numbers | issues for n in self.by_owner)
+        # The issues of parked PRs: the walk starts nothing on them.
+        self.parked_issues = set(p.get('issue') for p in self.prs if p.get('owner') or p.get('stage') in PARKED_STAGES)
         self.cap = None
         self.dep_blocked = False
         self.batched_wait = False
@@ -1406,13 +1433,18 @@ class Router:
 
     def pick(self):
         """The candidates: the in-flight issues, and the ready ones that are
-        neither held, blocked nor in flight. Held issues answer first."""
+        neither held, blocked nor in flight; neither list holds the issue of a
+        parked PR, unless another run leases it (see `walk`). Held issues
+        answer first."""
         if self.held:
             self.ask_owner(min(self.held))
-        self.inflight = [n for n in self.data.get('inflight') or [] if isinstance(n, int) and not isinstance(n, bool)]
-        self.flight = set(self.inflight)
         self.busy = set(int(x) for x in self.leased if x.isdigit())
-        self.ready = [n for n in self.queued if n not in self.held and n not in self.blocked and n not in self.flight]
+        parked = self.parked_issues - self.busy
+        self.inflight = [n for n in self.data.get('inflight') or []
+                         if isinstance(n, int) and not isinstance(n, bool) and n not in parked]
+        self.flight = set(self.inflight)
+        taken = self.held | self.blocked | self.flight | parked
+        self.ready = [n for n in self.queued if n not in taken]
 
     def demote_overlapping(self):
         """The ready issues whose expected files overlap an issue in flight (held or
@@ -1485,19 +1517,20 @@ class Router:
         self.walking = False
 
     def finish(self):
+        idle = 'owner' if self.needs_person else 'none'
         if self.owner_wait:
             self.say('wait', reason='owner')
         if not self.ready:
-            self.say('wait', reason='none')
+            self.say('wait', reason=idle)
         if self.cap is not None and self.cap <= 0:
-            self.say('wait', reason='cap')
+            self.say_line(cap_wait(self.leased))
         if self.ready_wait:
             self.say_line(self.ready_wait)
         if self.batched_wait:
             self.say('wait', reason='batched')
         if self.dep_blocked:
             self.say('wait', reason='dependency')
-        self.say('wait', reason='none')
+        self.say('wait', reason=idle)
 
     def run(self):
         target = self.o.get('issue', '')
