@@ -35,6 +35,8 @@ bash talos/install.sh --global     # installs to ~/.talos (re-run after git pull
 
 Re-running `install.sh` also brings agent-skills to upstream's latest: the Claude plugin with `--global`, the repo's `.claude/skills` copies with a per-repo run (`--no-agent-skills` opts out; [what is overwritten](docs/reference.md#install)).
 
+`install.sh` also ships the latest [TanStack Oracles](https://github.com/TanStack/oracles) skills: the package's `skills/` and `docs/` go to `<repo>/.claude/oracles/` (`--global`: `~/.talos/oracles/`), with pointer skills in `.claude/skills/` (`--global`: the Claude config's `skills/`) that read the repo's `node_modules` copy first and the vendored one otherwise. Your repo's `@tanstack/oracles` dependency is never added or upgraded. The developer and reviewer use the skills only in repos that depend on Oracles; `oracles-explore` and `oracles-setup` are operator-run. `--no-oracles` opts out; `TALOS_ORACLES_SOURCE=<dir>` replaces the npm fetch ([details](docs/reference.md#install)).
+
 Needs `bash`, `git`, `python3`, and the CLI of your tracker (`gh` for GitHub). Details: [Install and setup](docs/reference.md#install-and-setup). Upgrading: [from v0.24.0](docs/reference.md#upgrading-from-v0240), [from v0.23.0](docs/reference.md#upgrading-from-v0230), [from v0.22.2](docs/reference.md#upgrading-from-v0222), [from v0.22.1](docs/reference.md#upgrading-from-v0221), [from v0.22.0](docs/reference.md#upgrading-from-v0220), [from v0.21](docs/reference.md#upgrading-from-v021), [from v0.20](docs/reference.md#upgrading-from-v020), [from v0.19](docs/reference.md#upgrading-from-v019), [from v0.18](docs/reference.md#upgrading-from-v018).
 
 ## Quickstart

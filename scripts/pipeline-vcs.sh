@@ -3838,7 +3838,7 @@ sys.exit(0)
 # (default: *.md docs/** CHANGELOG.md *.example) AND none of the hard-coded
 # non-waivable paths (scripts/**, tests/**, agents/**, skills/**,
 # templates/prompts/**; at any depth: .claude/{agents,skills,commands,talos,
-# rules}/**, .agents/**, .agent/**, .gemini/**, .pi/**, .codex/**, and any
+# rules,oracles}/**, .agents/**, .agent/**, .gemini/**, .pi/**, .codex/**, and any
 # AGENTS.md, CLAUDE.md, GEMINI.md, AGENTS.override.md or CLAUDE.local.md;
 # plus pipeline config filenames; all casefolded) --
 # checked FIRST, before the config waiver, so config can never widen a waiver
@@ -3852,7 +3852,7 @@ import fnmatch, json, os, subprocess, sys
 # The config can NEVER widen a waiver to cover these paths.
 # Code (scripts/, tests/) and agent instructions (agents/, skills/,
 # templates/prompts/ -- Talos's own layout, root-anchored), the runners'
-# dot-directories (.claude/{agents,skills,commands,talos,rules}/, .agents/,
+# dot-directories (.claude/{agents,skills,commands,talos,rules,oracles}/, .agents/,
 # .agent/, .gemini/, .pi/, .codex/ -- matched at ANY path-component boundary,
 # so sub/.claude/rules/x.md counts, #431), and instruction files matched by
 # basename at any depth (AGENTS.md, CLAUDE.md, GEMINI.md, AGENTS.override.md,
@@ -3867,7 +3867,7 @@ HARDCODED_NONWAIVABLE_PREFIXES = (
 )
 HARDCODED_NONWAIVABLE_DOTDIRS = (
     '.claude/agents/', '.claude/skills/', '.claude/commands/',
-    '.claude/talos/', '.claude/rules/', '.agents/',
+    '.claude/talos/', '.claude/rules/', '.claude/oracles/', '.agents/',
     '.agent/', '.gemini/', '.pi/', '.codex/',
 )
 HARDCODED_NONWAIVABLE_EXACT    = (
