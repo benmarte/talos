@@ -147,7 +147,8 @@ There is no switch that removes the CI gate: `gate merge` stops with `reason=ci-
 - A finding is a line that starts one of these ways: `**<Stage>:** CHANGES` or `FINDINGS` (the sign-off templates and the adversarial comment); `**Blocked** —` (`blocked.md`, what the reviewer posts); the verdict inside the bold or as a heading (`**Review: changes needed**`, `## Security review: FINDINGS (1)`), where `changes needed` counts in any case; or the bare verdict line `CHANGES: <n>` / `FINDINGS: <n>` with `<n>` above 0. A verdict later in a line never counts.
 - For each of reviewer, security and adversarial that role's newest stage comment is read. The first role in that order (reviewer, security, adversarial) whose comment holds a finding names the fix round, as in a draft review batch, so its attempt counts against that role's cap. The developer gets every such role's findings, in the same order. So a later note from another review role does not hide a finding, and a role's newer approval replaces its own.
 - Only review comments posted after the newest stage comment of any other role (developer, QA, docs and so on) count: a finding a later stage already followed is not taken again.
-- After an owner reply, the role the owner question names is taken instead.
+- After an owner reply, the role the owner question names is taken instead, with its newest findings comment wherever it sits. The developer also gets every other review role's findings as selected above, then the owner's replies.
+- Each comment body handed over sits between `BEGIN_DATA_<token>` and `END_DATA_<token>` lines with a random token the text cannot contain, and so does every prompt's whole prior stage summary, so a comment cannot imitate a `<role> findings:` label or prompt text.
 
 An untargeted `next` does not resume a blocked PR: it passes it over ([Which issues enter the queue](#which-issues-enter-the-queue)). Run `--issue <N>` to resume it.
 
