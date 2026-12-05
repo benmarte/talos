@@ -294,7 +294,9 @@ reset_stubs
 LEASE_RESET
 printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [], "held": [], "inflight": [7], "owners": [], "capped": []}' \
   > "$STUB_DIR/collect.json"
-printf '{"number": 7, "title": "t", "labels": [{"name": "pipeline:confirmed"}], "body": "body", "state": "open"}' \
+# A body spec the developer can use: the stub's has-spec exits 0, and the PM is
+# skipped only when spec-usable passes on it too (#1130).
+printf '{"number": 7, "title": "t", "labels": [{"name": "pipeline:confirmed"}], "body": "## Acceptance criteria\\n- [ ] AC1 the greeting reads well (prose: wording)", "state": "open"}' \
   > "$STUB_DIR/view-issue.7"
 printf 'blocked: the fixture has no test route\n' > "$STUB_DIR/message"
 cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "developer": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'

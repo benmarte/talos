@@ -256,7 +256,9 @@ issue 22 "pipeline:confirmed" "$STUB_DIR/s.body"
 nxi 22
 assert_eq "action=dispatch stage=pm issue=22" "$OUT" "AC3: with the planner off, pipeline:confirmed routes to PM"
 cfg '{"max_parallel": 1}' '{"validator": true, "planner": true, "pm": true, "developer": true}'
-issue 23 "pipeline:confirmed" /dev/null
+# A usable spec: the PM skip needs spec-usable too (#1130).
+printf '## Acceptance criteria\n- [ ] AC1 the greeting reads well (prose: wording)\n' > "$STUB_DIR/spec.body"
+issue 23 "pipeline:confirmed" "$STUB_DIR/spec.body"
 open_state '[]' 23
 nxi 23
 assert_eq "action=dispatch stage=developer issue=23" "$OUT" "AC3: pipeline:confirmed with a spec present routes to developer (one stage only)"
@@ -312,7 +314,8 @@ assert_eq "0" "$?" "AC4: next never creates sub-issues or advances labels itself
 reset_stubs
 cfg '{"max_parallel": 1}' '{"validator": true, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": true}'
 open_state '[]'
-printf 'short body\n' > "$STUB_DIR/s.body"
+# A usable spec (spec-usable exits 0 on it, #1130).
+printf '## Acceptance criteria\n- [ ] AC1 the greeting reads well (prose: wording)\n' > "$STUB_DIR/s.body"
 # has-spec exits 0: PM never fires; the developer is next (the skip comment and
 # the pipeline:dev advance happen in the done path, not here).
 printf '' > "$STUB_DIR/has-spec.22.json"; printf 0 > "$STUB_DIR/has-spec.22.rc"
@@ -334,7 +337,7 @@ assert_eq "action=dispatch stage=pm issue=22" "$OUT" "AC5: the toggle off dispat
 # has-spec exits 0 via the spec:ready label: still no PM (same scan, no re-impl).
 cfg '{"max_parallel": 1}' '{"validator": true, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": true}'
 printf 0 > "$STUB_DIR/has-spec.22.rc"
-issue 26 "pipeline:confirmed,spec:ready" /dev/null
+issue 26 "pipeline:confirmed,spec:ready" "$STUB_DIR/s.body"
 LEASE_RESET
 nxi 26
 assert_eq "action=dispatch stage=developer issue=26" "$OUT" "AC5: spec:ready short-circuits PM the same way"
