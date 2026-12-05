@@ -53,3 +53,8 @@ test-notify-pm.sh
 test-notify-templates.sh
 test-notify-threads-concurrent.sh
 test-human-paths-786.sh
+
+# CI speed: prose-only greps of docs wording; behaviour is covered elsewhere
+test-docs-662-release-gaps.sh
+test-docs-667-prose-audit.sh
+test-docs-729-azure-verbs.sh

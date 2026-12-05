@@ -115,9 +115,6 @@
 6 test-dev-tests-832.sh
 3 test-diff-pr-stat-gitlab-azure-766.sh
 2 test-docs-149-config-examples.sh
-0 test-docs-662-release-gaps.sh
-0 test-docs-667-prose-audit.sh
-0 test-docs-729-azure-verbs.sh
 0 test-docs-config-table.sh
 1 test-docs-links.sh
 9 test-docs-paths-754.sh

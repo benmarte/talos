@@ -185,8 +185,8 @@ if any('macos' in str(j.get('runs-on', '')).lower() or 'macos' in str(j.get('str
 if shard.get('strategy', {}).get('fail-fast') is not False:
     problems.append('shards must not fail-fast')
 shards = shard.get('strategy', {}).get('matrix', {}).get('shard', [])
-if sorted(s.split('/')[1] for s in shards) != ['4'] * 4 or sorted(s.split('/')[0] for s in shards) != ['1', '2', '3', '4']:
-    problems.append('shards must be exactly 1/4..4/4, got %r' % (shards,))
+if sorted(s.split('/')[1] for s in shards) != ['8'] * 8 or sorted(s.split('/')[0] for s in shards) != ['1', '2', '3', '4', '5', '6', '7', '8']:
+    problems.append('shards must be exactly 1/8..8/8, got %r' % (shards,))
 steps = ' '.join(str(s.get('run', '')) for s in shard.get('steps', []))
 if '--shard' not in steps or '--timings' not in steps:
     problems.append('AC3 shard step must run run-tests.sh with both --shard and --timings')

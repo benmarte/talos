@@ -68,7 +68,7 @@ printf '#!/usr/bin/env bash\n' > "$SANDBOX/fakebin/git"
 cat >> "$SANDBOX/fakebin/git" <<'TALOS_k3vQ8xZ2mPaR'
 case "${TEST_GIT_FAIL:-}" in
   merge-base) [ "${1:-}" = "merge-base" ] && exit 1 ;;
-  merge-tree) [ "${1:-}" = "merge-tree" ] && exit 1 ;;
+  merge-tree) [ "${1:-}" = "merge-tree" ] && exit 128 ;;
 esac
 TALOS_k3vQ8xZ2mPaR
 printf 'exec "%s" "$@"\n' "$REAL_GIT" >> "$SANDBOX/fakebin/git"
@@ -137,5 +137,41 @@ git commit -q -am "pr5 swaps binary"
 out="$(check "$(git rev-parse HEAD)" "$M5")"; rc=$?
 assert_exit_code 1 "$rc" "AC6 swapping a binary file the PR already touches is stale"
 assert_contains "$out" "bin.dat" "AC6 stale names the binary file"
+
+# AC7: the base merge conflicts in CHANGELOG.md (both sides add a top line; the
+# merge resolves it) while a shared code file merges cleanly. The clean file stays
+# fresh: a conflict elsewhere must not stale every shared file. The CHANGELOG is
+# waived by merge.approval_waiver_paths.
+git checkout -q -b base7 "$BASE1"
+printf '# Changelog\n\n## [Unreleased]\n\n- old\n' > CHANGELOG.md
+printf 'one\ntwo\nthree\nfour\nfive\nsix\n' > shared.sh
+git add CHANGELOG.md shared.sh
+git commit -q -m "base7 files"
+B7="$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main "$B7"
+git checkout -q -b pr7 "$B7"
+printf '# Changelog\n\n## [Unreleased]\n\n- pr7 line\n- old\n' > CHANGELOG.md
+printf 'one-pr7\ntwo\nthree\nfour\nfive\nsix\n' > shared.sh
+git commit -q -am "pr7 own changes"
+M7="$(git rev-parse HEAD)"
+git checkout -q -b base7b "$B7"
+printf '# Changelog\n\n## [Unreleased]\n\n- sibling line\n- old\n' > CHANGELOG.md
+printf 'one\ntwo\nthree\nfour\nfive\nsix-sibling\n' > shared.sh
+git commit -q -am "base7b sibling"
+git update-ref refs/remotes/origin/main "$(git rev-parse HEAD)"
+git checkout -q pr7
+git merge -q --no-edit base7b >/dev/null 2>&1
+printf '# Changelog\n\n## [Unreleased]\n\n- pr7 line\n- sibling line\n- old\n' > CHANGELOG.md
+git add CHANGELOG.md
+git commit -q --no-edit >/dev/null 2>&1
+printf '{"merge":{"approval_waiver_paths":["CHANGELOG.md"]}}' > "$SANDBOX/cfg7.json"
+out="$(PIPELINE_CONFIG="$SANDBOX/cfg7.json" check "$(git rev-parse HEAD)" "$M7")"; rc=$?
+assert_exit_code 0 "$rc" "AC7 a CHANGELOG conflict in the base merge keeps a cleanly merged shared file fresh"
+assert_not_contains "$out" "shared.sh" "AC7 the cleanly merged file is not named stale"
+printf 'one-pr7\ntwo-again\nthree\nfour\nfive\nsix-sibling\n' > shared.sh
+git commit -q -am "pr7 edits shared after the marker"
+out="$(PIPELINE_CONFIG="$SANDBOX/cfg7.json" check "$(git rev-parse HEAD)" "$M7")"; rc=$?
+assert_exit_code 1 "$rc" "AC7 a PR edit of the shared file after the marker is still stale"
+assert_contains "$out" "shared.sh" "AC7 stale names the edited shared file"
 
 finish
