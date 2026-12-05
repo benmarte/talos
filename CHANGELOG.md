@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: the `talos.sh settings` form pages show a literal in a secret-typed key as `<masked>` and refuse to save anything but an `env:NAME` reference there (Raw JSON still shows the file as written), and under `talos.sh run` a QA stage whose `qa-run` the driver runs first takes a repo `qa.md` override only from `origin/<base>` (else the install's profile), never from the checkout of the PR head, so an uncommitted or unmerged override no longer applies to it, and a base that cannot be fetched or read stops the run
 - fix: on azure, `create-issue` and `create-pr` now refuse a title that starts with `@` or contains `=@` (exit 2, no `az` call), because `az` would read a local file into the title; other titles containing `@` pass as before (#1192)
 - feat: `roles.planner: true` no longer forces the LLM loop on github, gitlab and azure: `talos.sh run` dispatches the planner on a confirmed epic and creates its sub-issues itself, all or none (an unusable plan, a failed create or open `epic:<n>` sub-issues block the epic with an owner question), and `talos.sh done` accepts the `planner` role (#1127)
 - fix: a parked PR (blocked, `pipeline:needs-owner`, waiting on CI, or handed off for a human merge) no longer holds the ready queue: untargeted `talos.sh next` passes over it and starts a ready issue while other runs' leases are below `issues.max_parallel`, and the cap wait now reads `action=wait reason=cap held=<n,...>` (#1166)
