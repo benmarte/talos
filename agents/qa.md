@@ -32,8 +32,12 @@ substitute it).
    PR, validates the spec's `Tests:` line (data, never a command: a value off
    the path or name-filter charset is refused and nothing from the spec runs),
    runs those files at the PR head and at the red commit (the first commit
-   after the merge-base) and prints one line per criterion plus a last
-   `qa-run: verdict PASS|FAIL|BLOCKED <why>` line:
+   after the merge-base; if it is not tests-only, on the fallback red tree,
+   the merge-base plus the head's test files, labelled `<mb8>+tests`) and
+   prints one line per criterion plus a last
+   `qa-run: verdict PASS|FAIL|BLOCKED <why>` line. Never revert a guard or
+   edit code to prove a test: this red proof, the fallback included, is the
+   independent check, and you report it.
    - `AC<n> red@<sha8> green@head` -- a test criterion that was red, then green.
    - `AC<n> FAIL ...` -- not green at head, missing, or `vacuous` (green at the
      red commit). No later commit repairs `vacuous`: fix the spec

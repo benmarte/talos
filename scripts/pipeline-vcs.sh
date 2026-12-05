@@ -12467,6 +12467,7 @@ ONLY = re.compile(r"(?:[-*+]\s+)?(?:\[[ xX]?\]\s+)?[`*_]*(AC\d+)[`*_]*(?::[`*_]*
                   r"\(((?:[^()]|\([^()]*\))+)\)[`*_]*\.?", re.I)
 HEAD = re.compile(r"(?:#{1,6}\s*|\*\*)Needs a human:?(?:\*\*)?:?", re.I)
 SHA = r"[0-9a-f]{7,64}"
+RED = SHA + r"(?:\+tests)?"  # a red commit, or the fallback red tree (#1153)
 GREEN = r"green@head(?: frozen@head)?"
 # One path token with a "." or "/"; the first of them splits it one way only.
 PATHS = r"[\w()\[\]-]*[./][\w./()\[\]-]*"
@@ -12475,14 +12476,14 @@ VIDEO = (r"no e2e spec touched by the PR|no recording found for the touched spec
 QUIET = re.compile("|".join([
     r"",
     r"```[A-Za-z]*",
-    r"AC\d+ red@" + SHA + " " + GREEN,
+    r"AC\d+ red@" + RED + " " + GREEN,
     r"AC\d+ " + GREEN + r" \(red: missing\)",
-    r"AC\d+ guard green@head \(green at red@" + SHA + r"\)",
+    r"AC\d+ guard green@head \(green at red@" + RED + r"\)",
     r"AC\d+ prose hand-checked",
-    r"AC\d+ PASS same red@" + SHA + " " + GREEN,
+    r"AC\d+ PASS same red@" + RED + " " + GREEN,
     r"AC\d+ PASS same " + GREEN + r" \(red: missing\)",
     r"AC\d+ weakened-ack \(red-commit test fails at head; changed on purpose: [^()]*\)",
-    r"qa-run: issue #\d+ PR #\d+ head " + SHA + r" red (?:none|" + SHA + r") runner [\w-]+ tests (?:none|"
+    r"qa-run: issue #\d+ PR #\d+ head " + SHA + r" red (?:none|" + RED + r") runner [\w-]+ tests (?:none|"
     + PATHS + r"(?: " + PATHS + r")*)",
     r"qa-run: verdict PASS \((?:prose only: \d+ criteria to hand-check; no tests to run"
     r"|\d+ test criteria green,(?: \d+ same,)? \d+ prose to hand-check)\)(?: e2e ok)?",
@@ -12495,10 +12496,11 @@ QUIET = re.compile("|".join([
     r"|not attached \((?:" + VIDEO + r")\))",
     r"qa-run: targeted_commands from \S+",
     r"qa-run: PR #\d+.s branch is held by another worktree; running detached at " + SHA,
-    r"note: (?:no test file to run|the head run left tracked files modified"
-    r"|no red commit found after the merge-base with \S+"
-    r"|red commit " + SHA + r" is not tests-only \((?:[^()]|\([^()]*\))*\)"
-    r"|(?:no test file exists at|could not check out) the red commit " + SHA + r"); red proof skipped",
+    r"note: (?:(?:no test file to run|the head run left tracked files modified"
+    r"|(?:no test file exists at|could not check out) the red commit " + RED + r"); red proof skipped"
+    r"|(?:no red commit found after the merge-base with \S+"
+    r"|red commit " + SHA + r" is not tests-only \((?:[^()]|\([^()]*\))*\))"
+    r"; red proof (?:skipped|from " + SHA + r"\+tests))",
     r"note: frozen run: \S+ differs from red commit " + SHA,
     r"[Tt]argeted run skipped: (?:CI is the full run \(merge\.required_checks\)"
     r"|CI ran the tests this change selects \(merge\.required_checks\)"
