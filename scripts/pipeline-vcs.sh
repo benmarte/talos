@@ -4020,8 +4020,16 @@ def changed_only_by_base(path, marker_sha, head):
         base_in_head = git_out('merge-base', 'origin/' + base_ref_name, head).strip()
         if not base_in_head:
             return False
-        merged_tree = git_out('merge-tree', '--write-tree', '--no-messages',
-                              marker_sha, base_in_head).splitlines()[0].strip()
+        # merge-tree exits 1 when ANY path conflicts (CHANGELOG.md, which every PR
+        # edits, nearly always does) and still writes the tree. Only a conflicted
+        # path holds conflict markers there, so it can never match the head; every
+        # other path is judged on its own. Other exit codes are real failures.
+        r = subprocess.run(['git', 'merge-tree', '--write-tree', '--no-messages',
+                            marker_sha, base_in_head],
+                           capture_output=True, text=True, cwd=_own_root, timeout=30)
+        if r.returncode not in (0, 1) or not r.stdout.strip():
+            return False
+        merged_tree = r.stdout.splitlines()[0].strip()
         want = git_out('ls-tree', '-z', merged_tree, '--', path)
         got = git_out('ls-tree', '-z', head, '--', path)
         return bool(want) and want == got
