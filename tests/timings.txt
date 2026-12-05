@@ -242,6 +242,7 @@
 14 test-pipeline-status.sh
 1 test-pipeline-verify-qa-bare.sh
 2 test-pipeline-verify.sh
+90 test-planner-driver-1127.sh
 7 test-planner.sh
 6 test-plugin-install.sh
 2 test-pm-no-suite-rerun-1090.sh

@@ -66,8 +66,8 @@
 # pr.ready_gate off) is `pipeline-draft-check.sh ci-parallel` (#836).
 #
 # execution.orchestrator is not derived either: code is its table default. The
-# EFFECTIVE mode (llm also under vcs.provider file and roles.planner true, which
-# the code driver cannot run) is `talos.sh env`'s ORCHESTRATOR line (#602).
+# EFFECTIVE mode (llm also under vcs.provider file, which the code driver cannot
+# run) is `talos.sh env`'s ORCHESTRATOR line (#602).
 #
 # verify.qa_mode is NOT derived here: pipeline-config.sh derives "ci" from
 # merge.required_checks whenever a config file exists, so the table value

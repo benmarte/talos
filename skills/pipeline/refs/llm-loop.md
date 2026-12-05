@@ -1,6 +1,6 @@
 # The LLM loop (`ORCHESTRATOR=llm`)
 
-Read when `talos.sh env` prints `ref=llm-loop`: `execution.orchestrator: llm`, or a run the code driver cannot do (`vcs.provider: file`, `roles.planner: true`). You drive every stage yourself, in place of SKILL.md's driver start and end-state table. Step 0, Step 5 and the hard rules of SKILL.md apply as written; every other "Step" a ref names is a step of this loop.
+Read when `talos.sh env` prints `ref=llm-loop`: `execution.orchestrator: llm`, or a run the code driver cannot do (`vcs.provider: file`). You drive every stage yourself, in place of SKILL.md's driver start and end-state table. Step 0, Step 5 and the hard rules of SKILL.md apply as written; every other "Step" a ref names is a step of this loop.
 
 Where the loop is: Spawning, the stage protocol, Step 1 and Step 2 below. Step 3 up to 3d (the fix-round gate, stage prompts, validator, PM, developer, QA): `refs/llm-loop-stages.md`. Step 3e (review stages) and Step 4 (merge): `refs/llm-loop-merge.md`. Read each once, when the loop first reaches it.
 
