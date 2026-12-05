@@ -1030,6 +1030,10 @@ def plan_parse(message):
             # The title is create-issue's first argument: never a flag.
             if title.startswith('--'):
                 raise PlanInvalid('title-flag')
+            # `az` reads a file for an argument `@<file>` or `<key>=@<file>`, and
+            # the title is such an argument (`create-issue` on azure).
+            if title.startswith('@') or '=@' in title:
+                raise PlanInvalid('title-at-file')
             tasks.append({'i': i, 'title': title, 'context': '', 'depends_on': [], 'batch_into': None})
             in_context = False
             continue
