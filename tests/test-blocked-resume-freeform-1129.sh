@@ -165,7 +165,7 @@ comments_json "$(said reviewer "**Review:** CHANGES — 1 finding")" \
 
 $FINDING")" "$(said adversarial "A free-form note.")"
 go
-takes "AC3 the newest findings comment of the review roles wins" security
+takes "AC3 the first review role with a finding, in reviewer, security, adversarial order, wins" reviewer
 
 # ── AC4: a role's newer APPROVED comment supersedes its finding ───────────────
 blocked_fixture

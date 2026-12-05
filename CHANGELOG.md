@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: resuming a review-blocked PR now picks the fix-round role as a draft review batch does, the first of reviewer, security and adversarial that holds a finding (not the newest comment), so the attempt counts against that role's cap, and the developer gets every such role's findings (#1163)
 - fix: an adapter re-stamp (`TALOS_SHAPE=restamp`) now runs on `restamp_model` (the `claude` runner's `--model`, `TALOS_MODEL` and the stage event) instead of the role's normal model, and a failed attempt flushed during failover names the model it ran with, not the next entry's
 - fix: a review-blocked PR no longer needs sign-off-template comments to be resumed, and no longer stops every untargeted run: `run --issue <N>` takes a finding from the newest reviewer, security or adversarial comment that holds one, including `changes needed` headings and a bare `FINDINGS: <n>` / `CHANGES: <n>` line, and untargeted `talos.sh next` passes over a blocked PR to the next PR or an in-flight issue (new ready issues stay held)
 - fix: a stage or the driver's pre-QA `qa-run` that only checks out a commit with a different tracked `talos.pipeline.json` no longer stops with `reason=config-mutated`: when HEAD moved to a commit that existed before the stage and the repo config matches that commit's copy (or neither has one) it is not a mutation; a config change the stage commits still stops it (#1128)

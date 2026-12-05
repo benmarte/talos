@@ -7783,10 +7783,12 @@ _TALOS_FINDING_RE='^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|FINDINGS|(?i:changes nee
 # pattern (_TALOS_FINDING_RE). Prints the role whose finding is taken, else
 # nothing. In `blocked` mode (#1129) only reviewer, security and adversarial
 # comments posted after the newest stage comment of any other role count; of
-# those, each role's newest is read, and the newest of them that carries a
-# findings line wins. In `answered` mode it is the role the owner question
-# names, else the newest stage comment's.
-# The file holds that comment, then the replies after the newest owner question.
+# those, each role's newest is read. The first role in the order reviewer,
+# security, adversarial whose comment carries a findings line names the fix
+# round, as a draft batch does (#1163), and the file holds every such role's
+# comment in that order. In `answered` mode it is the role the owner question
+# names, else the newest stage comment's; the file holds that comment, then the
+# replies after the newest owner question.
 _TALOS_BLOCKED_PY="$_TALOS_COMMENT_PY"'
 import json, re, sys
 header, enforce, trusted, mode, out = sys.argv[1].strip(), sys.argv[2] == "1", set(sys.argv[3].splitlines()), sys.argv[4], sys.argv[5]
@@ -7803,13 +7805,14 @@ if not stage:
 REVIEW = ("reviewer", "security", "adversarial")
 i, role = stage[-1]
 found = role in REVIEW and VERDICT.search(cs[i])
+hits = []
 if mode == "blocked":
     taken = max([k for k, r in stage if r not in REVIEW] or [-1])
     newest = dict((r, k) for k, r in stage if k > taken and r in REVIEW)
-    hits = sorted((k, r) for r, k in newest.items() if VERDICT.search(cs[k]))
+    hits = [(newest[r], r) for r in REVIEW if r in newest and VERDICT.search(cs[newest[r]])]
     found = bool(hits)
     if hits:
-        i, role = hits[-1]
+        role = hits[0][1]
 asked = max([k for k, b in enumerate(cs) if ASKED.search(b)] or [-1])
 if mode == "answered" and asked >= 0:
     q = QUESTION.match(cs[asked])
@@ -7820,7 +7823,7 @@ if mode == "answered" and asked >= 0:
         found = bool(found)
 if not found:
     sys.exit(0)
-text = role + " findings:\n" + cs[i]
+text = "\n\n".join(r + " findings:\n" + cs[k] for k, r in hits or [(i, role)])
 replies = [b for b in cs[asked + 1:] if asked >= 0 and b.strip() and "<!-- talos:" not in b and not HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())]
 if mode == "answered" and replies:
     text += "\n\nThe owner answered the design question:\n" + "\n\n".join(replies)
