@@ -188,10 +188,12 @@ make_sandbox() {
   #
   # TALOS_TRANSCRIPT_PATH (#604): the session transcript `cost --summary` reads
   # for its last line; a test's report must not end with the caller's session.
+  # MAX_FIX_ATTEMPTS (#1151): an owner's one-off cap for a run reaches its
+  # stages, whose test runs pin the configured cap.
   unset TALOS_HOME CLAUDE_PLUGIN_ROOT CLAUDE_CONFIG_DIR TALOS_AGENTS_HOME XDG_RUNTIME_DIR \
         TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_WORKTREE_PATH \
         TALOS_CLAIM_STATE TALOS_COLLECT_CACHE TALOS_RUN_PID TALOS_MODEL TALOS_RUNNER \
-        TALOS_TRANSCRIPT_PATH
+        TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS
 
   # Fail closed (#448): a failed mktemp must not leave SANDBOX empty with the
   # EXIT trap armed and the caller still in its own directory (every later

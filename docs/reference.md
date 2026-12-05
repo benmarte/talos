@@ -109,12 +109,14 @@ Every developer fix round goes through `talos.sh gate fix-round <N> <blocking-st
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `limits.max_fix_attempts` | 3 | Consecutive attempts at one blocking stage. |
+| `limits.max_fix_attempts` | 3 | Consecutive attempts at one blocking stage. Env override: `MAX_FIX_ATTEMPTS`. |
 | `limits.max_total_dispatches` | 8 | Developer dispatches per issue; never resets. |
 | `limits.max_retries` | 5 | Retries of a rate-limited network call (backoff up to 60 s). |
 | `limits.same_area_rounds` | 2 | Rounds running in which one review role's findings cite the same file before the owner is asked (1 to 100). |
 
-The attempt that reaches a ceiling blocks (`verdict=block reason=max-fix-attempts|max-total-dispatches`) instead of re-dispatching. A required CI check that fails is re-run twice per head SHA before `gate merge` answers `ci-failed`.
+The attempt that reaches a ceiling blocks (`verdict=block reason=max-fix-attempts|max-total-dispatches`) instead of re-dispatching. A repeat of the newest recorded attempt (same stage, same PR head or idempotency key) posts nothing and is judged against the ceilings in force now: the round runs under them and blocks the same way at them. A required CI check that fails is re-run twice per head SHA before `gate merge` answers `ci-failed`.
+
+**One more round for a PR at the cap.** Run `MAX_FIX_ATTEMPTS=<recorded count + 1> talos.sh run --issue N` (the recorded count is the `count=` that `pipeline-vcs.sh read-attempt N` prints). No config edit is needed. The attempt already recorded for the PR head is not counted again, so the developer fix round runs, and the run still stops at the new cap. A PR blocked by a reviewer, security or adversarial finding resumes by itself; for any other block, first remove `pipeline:blocked` from the PR and the issue. The variable takes an integer from 1 to 100; any other value is ignored with one stderr line. `limits.max_total_dispatches` still applies and has no environment variable.
 
 **The same-area check.** For a reviewer, security or adversarial round on a PR, the gate reads the PR's comments once before it records the attempt. When the newest `limits.same_area_rounds` findings comments of that stage each cite one file as `path:line`, it answers `verdict=ask-owner reason=design-decision` with `stage=`, `rounds=` and `area=` (the shared files), records no attempt, clears no label and parks the question on the PR: a `Design decision needed` comment and `pipeline:needs-owner`, so `list-needs-owner` and the state summary show it as an open owner question. A findings comment ends with `<!-- talos:reviewed sha=<head> -->` (the PR head it reviewed); adjacent findings comments of one head are one round, so a re-review of an unchanged head never asks. A comment with no marker has an unknown head and counts as its own round.
 
@@ -432,7 +434,7 @@ Config is JSON only, in two files: the repo's `talos.pipeline.json` and the user
 1. the table default in `scripts/pipeline-defaults.sh`, the only place a default is written ([Config key reference](#config-key-reference));
 2. the user-level file;
 3. the repo file;
-4. the key's environment variable, when set and non-empty: `PIPELINE_REPO` (`vcs.repo`), `PIPELINE_PROJECT_NUMBER`, `PIPELINE_BOARD_OWNER`, `PIPELINE_STATUS_FIELD` (`board.*`), `PIPELINE_SLACK_CHANNEL`, `PIPELINE_DISCORD_CHANNEL`, `PIPELINE_BUZZ_CHANNEL`, `PIPELINE_BUZZ_RELAY` (`notifications.*`) and `TALOS_PROFILE` (`agents.profile`). No other variable maps to a key.
+4. the key's environment variable, when set and non-empty: `PIPELINE_REPO` (`vcs.repo`), `PIPELINE_PROJECT_NUMBER`, `PIPELINE_BOARD_OWNER`, `PIPELINE_STATUS_FIELD` (`board.*`), `PIPELINE_SLACK_CHANNEL`, `PIPELINE_DISCORD_CHANNEL`, `PIPELINE_BUZZ_CHANNEL`, `PIPELINE_BUZZ_RELAY` (`notifications.*`), `MAX_FIX_ATTEMPTS` (`limits.max_fix_attempts`) and `TALOS_PROFILE` (`agents.profile`). No other variable maps to a key.
 
 A higher layer overrides a lower one key by key: mappings merge, scalars replace, a list replaces the lower list whole. Every key is optional.
 
@@ -729,7 +731,7 @@ Derived defaults: `base_branch`, `repo`, `vcs.repo` and `board.owner` come from 
 
 | Key | Type | Default | Env override | Scope |
 |---|---|---|---|---|
-| `limits.max_fix_attempts` | int | `3` | - | any |
+| `limits.max_fix_attempts` | int | `3` | `MAX_FIX_ATTEMPTS` | any |
 | `limits.max_total_dispatches` | int | `8` | - | any |
 | `limits.same_area_rounds` | int | `2` | - | any |
 | `limits.max_retries` | int | `5` | - | any |
@@ -2152,7 +2154,7 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `spec-unusable detail=id-collision issue=<N> pr=<M>` | `red-check` (run once after the first-round developer opened the PR, before reviewer) found an id that an earlier issue's `Tests:` file already labels, or that two `Tests:` files label, and neither is the droppable case (one file pre-existing and one the branch adds, which `red-check` drops from the `Tests:` line itself). PR and issue are `pipeline:blocked` and no reviewer ran. The PM must name one new file for the criteria tests on the `Tests:` line; fix the `**PM spec:**` comment, remove the label and run again. |
 | `spec-unusable issue=<N> pr=<M>` | QA failed or ended `BLOCKED: spec: <why>` on a spec it cannot use (unreadable, no criteria checklist, a refused or missing `Tests:` line, a `(test)`/`(same)` criterion about the test suite or the diff), which is no finding on the PR: no fix round ran; PR and issue are `pipeline:blocked`. It is also the stop for a QA `FAIL` whose `AC<n> FAIL` lines are all `vacuous` (the red commit is the branch's first, so no later commit can turn it red; a vacuous criterion beside a red-then-green one and no other FAIL is a `guard` line, not a stop), and for a repeated `vacuous` / `head=missing` `FAIL` at an unchanged spec (the first one gets one fix round, to move a test file onto the `Tests:` line). `bash scripts/pipeline-criteria.sh spec-usable <N>` prints the fault. Fix the `**PM spec:**` comment, remove the label and run again. |
 | `fix-round-unchanged-head pr=<M> issue=<N>` | The fix round after a reviewer, security or adversarial finding, a merge conflict or a merge-queue eject (`queue-ejected`) pushed nothing; PR and issue are `pipeline:blocked`. Read the findings on the PR, fix or answer them, remove the label and run again. |
-| `verdict=block reason=<why>` | `gate fix-round` refused the round (`max-fix-attempts`, `max-total-dispatches`, `budget-exceeded`); PR and issue are `pipeline:blocked`. |
+| `verdict=block reason=<why>` | `gate fix-round` refused the round (`max-fix-attempts`, `max-total-dispatches`, `budget-exceeded`); PR and issue are `pipeline:blocked`. For one more round after `max-fix-attempts`, see [Retries and attempt counting](#retries-and-attempt-counting). |
 | `verdict=ask-owner reason=design-decision stage=<role>` | The role blocked the same file in `limits.same_area_rounds` rounds running; the question is on the PR. Reply there, then run again. |
 | `iterations-exhausted` | The `--max-iterations` cap (default 20) was reached; it counts the passes of the whole command, the ones after a merge included. Run again, with a larger number for a long drain. |
 | `same-verdict-same-head role=<role> pr=<M>` | Docs, reviewer, security or adversarial ended with the same verdict at the same PR head as its previous dispatch in this run, and no approval of that role is stamped at that head (its label on the PR, not named by `check-approval-sha --stale-list`), so another pass would only repeat it. Read that stage's last comment on the PR (a missing stamp, a refused `commit-docs`), fix the cause, run again. |
