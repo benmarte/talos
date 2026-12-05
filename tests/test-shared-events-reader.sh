@@ -134,7 +134,7 @@ capture() {
   rm -f "$MAP"
   # The header switcher reads the registry: every capture renders from the same
   # empty-registry state, so repo and installed copies compare fairly.
-  rm -rf "$HOME/.talos/maps"
+  rm -rf "${HOME:?}/.talos/maps"
   TALOS_NOW="$NOW_EPOCH" PATH="$SANDBOX/bin:$PATH" bash "$sd/talos.sh" map > "$SANDBOX/map.stdout" 2>&1
   { cat "$MAP" 2>/dev/null || true; } | norm > "$OUTD/$label-map.out"
   {
