@@ -378,6 +378,7 @@
 7 test-sweep-operator-scope.sh
 10 test-sweep-squash-head.sh
 11 test-sweep-unblock-code-driver.sh
+28 test-talos-data-fences-1184.sh
 17 test-talos-docs-gate.sh
 122 test-talos-done.sh
 78 test-talos-env.sh
