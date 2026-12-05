@@ -166,4 +166,38 @@ assert_contains "$OUT" "AC8 red@$RED8 green@head" "AC8 a tests-only red commit i
 assert_not_contains "$OUT" "+tests" "AC8 no fallback tree is named"
 assert_eq "0" "$RC" "AC8 qa-run exits 0"
 
+# ── a fallback tree that cannot be built is never a pass and never a skip ──────
+# A git on PATH that refuses the one call holding $SHIM_FAIL; the rest pass on.
+mkdir -p "$SANDBOX/shim"
+cat > "$SANDBOX/shim/git" <<'TALOS_b9Tn4Wq6Ze2J'
+#!/usr/bin/env bash
+case " $* " in *"${SHIM_FAIL:?}"*) echo "shim: git refused" >&2; exit 128 ;; esac
+exec "${SHIM_REAL_GIT:?}" "$@"
+TALOS_b9Tn4Wq6Ze2J
+chmod +x "$SANDBOX/shim/git"
+REAL_GIT="$(command -v git)"
+broken() {  # $1 = the git call to refuse; the rest = the pipeline-criteria call
+  local refuse="$1"; shift
+  OUT="$(SHIM_FAIL="$refuse" SHIM_REAL_GIT="$REAL_GIT" PATH="$SANDBOX/shim:$PATH" \
+    TALOS_QA_RESULTS="$SANDBOX/qa-results" bash scripts/pipeline-criteria.sh "$@" 2>&1)"; RC=$?
+}
+mixed AC1 "$HELLO"
+before="$(state)"
+for refuse in '--diff-filter=d' '--literal-pathspecs checkout' "checkout -q --detach $(git rev-parse main)"; do
+  rm -f "$SANDBOX/qa-results"
+  broken "$refuse" qa-run 7 9
+  assert_contains "$OUT" "qa-run: verdict BLOCKED environment: build the fallback red tree $MB8+tests exited " "AC1 qa-run is BLOCKED when git refuses: ${refuse%% [0-9a-f]*}"
+  assert_not_contains "$OUT" "verdict PASS" "AC1 no PASS without a red proof: ${refuse%% [0-9a-f]*}"
+  assert_eq "5" "$RC" "AC1 qa-run exits 5: ${refuse%% [0-9a-f]*}"
+  assert_contains "$(cat "$SANDBOX/qa-results" 2>/dev/null)" "BLOCKED environment: build the fallback red tree" "AC1 the driver's results file says BLOCKED: ${refuse%% [0-9a-f]*}"
+  assert_eq "$before" "$(state)" "AC7 the checkout is back after the blocked run: ${refuse%% [0-9a-f]*}"
+done
+for refuse in '--diff-filter=d' '--literal-pathspecs checkout' 'worktree add'; do
+  broken "$refuse" red-check 7
+  assert_contains "$OUT" "red-check: FAIL could not build the fallback red tree $MB8+tests" "AC4 red-check names the fault when git refuses: $refuse"
+  assert_not_contains "$OUT" "skipped" "AC4 red-check does not report a skip: $refuse"
+  assert_eq "1" "$RC" "AC4 red-check exits 1: $refuse"
+  assert_eq "$before" "$(state)" "AC7 red-check leaves no worktree behind: $refuse"
+done
+
 finish
