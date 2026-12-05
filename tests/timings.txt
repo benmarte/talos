@@ -39,6 +39,7 @@
 74 test-bash3-lint.sh
 18 test-batching-834.sh
 0 test-blocked-label-ownership.sh
+25 test-blocked-resume-freeform-1129.sh
 41 test-blocked-template-resume.sh
 15 test-board-cache.sh
 12 test-board-sync.sh
@@ -301,6 +302,7 @@
 4 test-rerun-ci-newest-run.sh
 101 test-resolve-all.sh
 0 test-restamp-dispatch.sh
+20 test-restamp-flush-model-1161.sh
 18 test-revise-body-spec.sh
 41 test-role-profile-override.sh
 7 test-role-profile-quoting.sh
