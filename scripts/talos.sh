@@ -426,6 +426,18 @@
 # map-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable map-failed
 #   stop: all of them (exit 2 for usage; else 1)
 #
+# settings  The local settings page (#1146), read-only: `settings [--repo DIR]
+#         [--port N] [--no-open]` runs talos-settings.py in the foreground, bound
+#         to 127.0.0.1 only (the OS picks the port unless --port is given), and
+#         prints `settings=http://127.0.0.1:<port>/?t=<token>`, then serves until
+#         SIGINT/SIGTERM or TALOS_SETTINGS_IDLE_S (600) seconds without a request:
+#         `settings: closed reason=<idle|signal>`, exit 0. It opens the URL unless
+#         --no-open or TALOS_SETTINGS_NO_OPEN=1. It reads the global config file
+#         and the project file (--repo DIR, else this checkout; $PIPELINE_CONFIG
+#         when set) and writes nothing.
+# settings-reasons: usage scripts-missing python-missing
+#   stop: all of them (exit 2 for usage; else 1)
+#
 # claim   Multi-user claiming: assign issue N to this operator unless another
 #         holds it, read the assignees back, and give it up if a lower login also
 #         claimed it: `claim=taken|owned owner=<me>` | `claim=lost owner=<login>` |
@@ -825,6 +837,13 @@ _talos_help_text() {
                                      records only; --refresh first reads the provider:
                                      one collect, the merged PRs of the last 7 days;
                                      --forget drops <slug> from the index, forgot=<slug>)
+  settings [--repo DIR] [--port N] [--no-open]
+                                     serve a read-only page of every config key at
+                                     every layer on 127.0.0.1, in the foreground:
+                                     one settings=<url with token> line, then it
+                                     serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
+                                     (600) idle seconds; --no-open (or
+                                     TALOS_SETTINGS_NO_OPEN=1) opens no browser
   state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
@@ -6173,6 +6192,15 @@ _talos_map() {
   _talos_flush
 }
 
+# settings [--repo DIR] [--port N] [--no-open]: the local, read-only settings
+# page (#1146). No _talos_prepare: a broken config file is something the page
+# shows, not a reason to refuse. exec, so signals reach the server itself.
+_talos_settings() {
+  [ -f "$SCRIPT_DIR/talos-settings.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] || _talos_stop scripts-missing
+  command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
+  exec python3 -I "$SCRIPT_DIR/talos-settings.py" "$@"
+}
+
 # _talos_run_snapshot <active|end> [<end line>]: the run's state snapshot
 # (<state dir>/state.json), which the map reads for its queue view (#614). A
 # collect on stdin replaces the stored one and stamps its time (`collect_ts`);
@@ -8033,6 +8061,7 @@ case "$verb" in
   prompt) _talos_prompt "$@" ;;
   done) _talos_done "$@" ;;
   map) _talos_map "$@" ;;
+  settings) _talos_settings "$@" ;;
   state) _talos_state "$@" ;;
   next) _talos_next "$@" ;;
   claim) _talos_claim "$@" ;;
