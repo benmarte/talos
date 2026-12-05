@@ -1008,14 +1008,19 @@ assert_eq "agent reviewer>agent security>agent adversarial>vcs record-attempt 9 
   "AC1 (#609) the draft batch: reviewer, the remaining reviewers, gate fix-round for the first failing role, the unblock, the developer"
 assert_eq "1" "$(rev_count '^agent developer$')" "AC1 (#609) the draft batch: one developer fix round for every finding"
 assert_not_contains "$OUT" "action=wait reason=blocked" "AC1 (#609) the draft batch: the run does not end on the blocked wait"
-REV_PROMPT="$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)"
+# The random delimiter tokens (#1184) are made symbolic, as the prompt goldens do.
+REV_PROMPT="$(sed -E 's/(BEGIN|END)_DATA_[A-Za-z0-9]{16,}/\1_DATA_<TOKEN>/g' "$STUB_DIR/developer.prompt" 2>/dev/null)"
 assert_contains "$REV_PROMPT" "Fix round: PR #12 is already open" "AC2 (#609) the batch's developer got the fix-round shape of the prompt"
 assert_contains "$REV_PROMPT" "reviewer findings:
+BEGIN_DATA_<TOKEN>
 CHANGES: 1 findings
-1. scripts/x.sh:12 asserts nothing (the-reviewer-finding)" "AC2 (#609) the prompt carries the reviewer's final message under its role's name"
+1. scripts/x.sh:12 asserts nothing (the-reviewer-finding)
+END_DATA_<TOKEN>" "AC2 (#609) the prompt carries the reviewer's final message, delimited, under its role's name"
 assert_contains "$REV_PROMPT" "adversarial findings:
+BEGIN_DATA_<TOKEN>
 FINDINGS: 1 findings
-1. scripts/x.sh:12 asserts nothing (the-adversarial-finding)" "AC2 (#609) the prompt carries the adversarial final message under its role's name"
+1. scripts/x.sh:12 asserts nothing (the-adversarial-finding)
+END_DATA_<TOKEN>" "AC2 (#609) the prompt carries the adversarial final message, delimited, under its role's name"
 assert_not_contains "$REV_PROMPT" "the-security-clear" "AC2 (#609) the prompt does not carry the security CLEAR message"
 assert_not_contains "$REV_PROMPT" "security findings:" "AC2 (#609) a role with no finding is not named in the prompt"
 assert_eq "agent reviewer>agent security>agent adversarial>vcs record-attempt 9 reviewer --pr 12>$UNBLOCK>agent developer>agent reviewer" "$(rev_order)" \
