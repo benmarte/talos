@@ -4,7 +4,7 @@ How to install, configure and operate Talos. The [README](../README.md) is the s
 
 Paths such as `scripts/talos.sh` are relative to the Talos install (`~/.talos` after `install.sh --global`) or to a checkout of this repository.
 
-**Contents:** [How a run works](#how-a-run-works) | [Install and setup](#install-and-setup) | [Configuration](#configuration) | [Config key reference](#config-key-reference) | [Profiles, runners and fallback](#profiles-runners-and-fallback) | [Providers and the board](#providers-and-the-board) | [Isolation, locking and multi-user claims](#isolation-locking-and-multi-user-claims) | [Gates: verify, QA, CI and merge](#gates-verify-qa-ci-and-merge) | [Notifications](#notifications) | [Hooks, events, spend and the status line](#hooks-events-spend-and-the-status-line) | [Troubleshooting](#troubleshooting)
+**Contents:** [How a run works](#how-a-run-works) | [Install and setup](#install-and-setup) | [Configuration](#configuration) | [Settings page](#settings-page) | [Config key reference](#config-key-reference) | [Profiles, runners and fallback](#profiles-runners-and-fallback) | [Providers and the board](#providers-and-the-board) | [Isolation, locking and multi-user claims](#isolation-locking-and-multi-user-claims) | [Gates: verify, QA, CI and merge](#gates-verify-qa-ci-and-merge) | [Notifications](#notifications) | [Hooks, events, spend and the status line](#hooks-events-spend-and-the-status-line) | [Troubleshooting](#troubleshooting)
 
 ## How a run works
 
@@ -483,6 +483,49 @@ Ambiguity stops the load. Every read verb exits 3 with one stderr line, and a `t
 - If `pipeline-defaults.sh` is missing or truncated, a security-relevant key with no caller default (`merge.auto`, `limits.*`, `hooks.*`, `roles.qa|reviewer|security`, the forbidden-file and waiver lists, `markers.*`) stops the script rather than guess.
 
 An invalid value of a validated key (positive integers such as `verify.timeout_ms`, `hooks.timeout_s`) warns once and reads as absent, so the default applies. `verify.qa_mode: ci` with empty `merge.required_checks` resolves to `local` with a warning.
+
+## Settings page
+
+```bash
+bash ~/.talos/scripts/talos.sh settings [--repo DIR] [--port N] [--no-open]
+```
+
+A local web page that reads and edits the two config files ([Layers](#layers)) and nothing else. `--repo DIR` names the project (default: the checkout the command runs in; outside one the page opens on Global), whose file is the one `PIPELINE_CONFIG` names, else its `talos.pipeline.json`. `--port N` fixes the port (default: one the OS picks). `--no-open`, or `TALOS_SETTINGS_NO_OPEN=1`, prints the URL without opening a browser. A bad flag prints `stop reason=usage` and exits 2.
+
+### Access and lifetime
+
+- The server runs in the foreground and binds 127.0.0.1 only: no daemon, no pid file.
+- It prints one line, `settings=http://127.0.0.1:<port>/?t=<token>`, with a new 64-hex token on every start. Opening that URL sets the `talos_settings` cookie (`HttpOnly`, `SameSite=Strict`) and redirects to the page without the token. A request with neither is answered 403, as is a `Host` other than `127.0.0.1:<port>` or `localhost:<port>`; a write also needs the cookie itself and the server's own `Origin`.
+- It exits 0 after `TALOS_SETTINGS_IDLE_S` (600) seconds without a request, or on SIGINT or SIGTERM, and prints `settings: closed reason=idle|signal`.
+
+### Pages and layers
+
+The form is generated from the schema table behind the [Config key reference](#config-key-reference). A Global page, a page per project and a page per role show each key's value in effect and the layer it came from: table default, global file (`agents.*`), profile in the global file, project file, profile in the project file, or environment variable. A value set at the scope you view is bold, an inherited one grey. Secrets and `env:` references show as written and are never resolved. A file that cannot be read shows as empty, with a banner naming it.
+
+### Saving
+
+Changes from every page collect into one draft, listed under **Pending changes** with the merge gate keys flagged. The draft is kept in the browser tab until you press Save or Discard. A draft over several projects is one save: nothing is written unless every changed file passes:
+
+- the file is still the one the page showed and has not changed on disk since the draft was started;
+- no run is going: a save of a project file is refused while that repository has a live run lane (a live process, a record under 6 hours old), and a save of the global file while any registered repository has one. When that cannot be told (an unreadable index or lane record) the save is refused too;
+- the config loader's own checks (`pipeline-config.sh --dump`, over temporary copies) report nothing but unknown keys, which are warnings. A repo-only key in the global file, a secret-shaped value, an invalid value or an unusable profile refuses;
+- the active profile is not being deleted.
+
+Each file is written through a temporary file beside it and renamed into place. An existing file keeps its mode, and a symlinked one keeps its link.
+
+### Raw JSON
+
+**Raw JSON** in the header opens the whole file in a text editor with line numbers, for `_note` keys, nested lists and keys the form has no row for, and to repair a file that does not parse, which the form shows read-only. The file select offers the global file, the current project's file and the file of every project the Projects page can open. **Format** re-indents valid JSON to 2 spaces. The editor and the form share the draft: a change made in one shows in the other before saving, and a text that has only been typed is saved as typed.
+
+Each edit is checked the way a save is. Problems are listed as errors or warnings, with the line of the key's name where it can be found, and a checks list covers valid JSON, secret-shaped values, profile names and the active profile, repo-only keys in the global file and unknown keys; one that did not run (an unparseable file, a loader that stopped early) shows as "not checked". **Fix it** renames an unknown key to the loader's suggestion. **Move it to a project…** takes a repo-only key out of the global draft and puts it in the draft of the project you pick (refused when that project already sets it); Save then writes both files. Errors disable Save; warnings do not.
+
+### Projects
+
+The project list is the [project map](#project-map)'s registry, `<TALOS_HOME>/maps/index.json`; starting the page in a checkout that is not listed adds it. The header's **Settings for** picker searches it, and the Projects page filters and sorts it and marks a project whose folder is missing.
+
+- **Add a project** takes the absolute path of a checkout and runs `talos.sh map` there, offline.
+- **Remove from list** runs `talos.sh map --forget`: it drops the project from Talos's list and deletes no file and no config.
+- **Link to…** opens a `<TALOS_HOME>/*.pipeline.json` that no entry uses as a project's file, for this session only.
 
 ## Config key reference
 

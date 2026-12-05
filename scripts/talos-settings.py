@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """talos-settings.py -- the local settings page (#1146, editing #1147, projects
-#1148).
+#1148, raw JSON #1150).
 
 Run through `talos.sh settings [--repo DIR] [--port N] [--no-open]`, which
 starts it as `python3 -I`. A foreground server on 127.0.0.1 only: no daemon, no
 pid file. The one request that writes a config file is POST /save
-(talos_settings_save.py); the project list is the map's registry, changed only
-through `talos.sh map` (talos_settings_projects.py). It exits 0 after
+(talos_settings_save.py; the checks and moves of talos_settings_raw.py write
+nothing); the project list is the map's registry, changed only through
+`talos.sh map` (talos_settings_projects.py). It exits 0 after
 TALOS_SETTINGS_IDLE_S (600) seconds without a request, or on SIGINT/SIGTERM.
 
 The form is generated from the schema table in pipeline-defaults.sh. The two
@@ -36,12 +37,15 @@ sys.dont_write_bytecode = True  # no __pycache__ in the install
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import talos_settings_projects
+import talos_settings_raw
 import talos_settings_save
 from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
 from talos_settings_save import read_layer
 
 MAX_BODY = 1 << 20
+POSTS = dict(talos_settings_projects.POSTS)  # every POST but /save
+POSTS.update(talos_settings_raw.POSTS)
 GATE_KEYS = ("merge.forbidden_files", "merge.required_checks", "merge.auto")
 ROLES = ("validator", "pm", "developer", "qa", "reviewer", "security",
          "adversarial", "docs", "planner")
@@ -97,6 +101,13 @@ code { overflow-wrap: anywhere; }
 .banner { background: #fff8c5; border: 1px solid #d4a72c; padding: 6px 10px; }
 .switch a { margin-right: 10px; }
 .switch a.on { font-weight: 700; }
+.editor { display: flex; border: 1px solid #d0d7de; border-radius: 6px; height: 60vh; }
+.editor pre, .editor textarea { font: 13px/18px ui-monospace, Menlo, monospace; margin: 0; padding: 8px; }
+.editor pre { overflow: hidden; text-align: right; min-width: 3em; color: #6e7781; background: #f6f8fa; }
+.editor textarea { flex: 1; border: 0; resize: none; white-space: pre; }
+.warning { color: #9a6700; }
+.failed { color: #cf222e; font-weight: 700; }
+#problems button, #problems select { margin-left: 6px; }
 """
 
 Row = collections.namedtuple("Row", "key type default derived env scope")
@@ -390,11 +401,21 @@ class Config:
         return out
 
     # ── pages ────────────────────────────────────────────────────────────────
-    def document(self, title, scope, body, editable=True):
+    def other_view(self, raw):
+        """The header's link between a scope's form and its raw JSON."""
+        slug = self.project.slug if self.project else ""
+        if raw:
+            href, label = talos_settings_projects.url_of(slug) if slug else "/global", "Form"
+        else:
+            href = "/json?project=" + urllib.parse.quote(slug, safe="") if slug else "/json?file=global"
+            label = "Raw JSON"
+        return '<a href="%s">%s</a>' % (esc(href), label)
+
+    def document(self, title, scope, body, editable=True, raw=False):
         banners = "".join('<p class="banner">%s</p>' % esc(p) for p in self.problems if p)
         files = {name: {"path": path, "sha256": base} for name, (path, base) in self.files.items()
                  if base is not None}
-        tools = ('<button type="button" id="save" disabled>Save &middot; 0 changes</button>'
+        tools = (self.other_view(raw) + '<button type="button" id="save" disabled>Save &middot; 0 changes</button>'
                  '<button type="button" id="discard" disabled>Discard</button>') if editable else ""
         return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>%s</title>'
                 '<link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>'
@@ -568,6 +589,15 @@ class Config:
         body = '<div class="layout"><nav>%s</nav><main>%s</main></div>' % (nav, "".join(main))
         return self.document("Talos settings", scope, body)
 
+    def raw_page(self, scope):
+        name = "project" if self.project else "global"
+        path = self.files[name][0]
+        text, base, problem = talos_settings_raw.read_text(path)
+        self.files[name] = (path, base)  # the editor repairs a file the form cannot
+        self.problems.append(problem)
+        body = talos_settings_raw.body(scope, self.global_path, self.project, text, base is not None)
+        return self.document("Talos settings: raw JSON", scope, body, raw=True)
+
     def targets(self):
         """(id, label, file, profile) of every place an agent page writes."""
         out = [("global", "Global agents.*", "global", "")]
@@ -655,6 +685,13 @@ def render(scope, path, query):
     view = query.get("view", [""])[0]
     if path == "/projects":
         return projects_page(scope, query)
+    if path == "/json":
+        project = None if query.get("file") == ["global"] else own
+        if "project" in query:
+            project = talos_settings_projects.resolve(scope, entries, query["project"][0])
+            if not project:
+                return None
+        return Config(scope.table, project).raw_page(scope)
     if path == "/" and own:
         return Config(scope.table, own).scope_page(scope, path, view)
     if path in ("/", "/global"):
@@ -723,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(status, text, headers=headers)
 
     def change(self, path):
-        """POST /save or one of the Projects page's changes."""
+        """POST /save, a change of the Projects page or a raw-JSON request."""
         raw = self.body()
         if raw is None:
             return self.reply(413, "body too large\n")
@@ -732,10 +769,11 @@ class Handler(BaseHTTPRequestHandler):
                 status = 200
                 scope, global_path = self.server.scope, global_config_path()
                 if path == "/save":
-                    project = talos_settings_projects.save_target(scope, global_path, raw)
-                    result = talos_settings_save.save(raw, global_path, project)
+                    requests = [(one, talos_settings_projects.save_target(scope, global_path, one))
+                                for one in talos_settings_save.requests_of(raw)]
+                    result = talos_settings_save.save(requests, global_path)
                 else:
-                    result = talos_settings_projects.POSTS[path](scope, global_path, raw)
+                    result = POSTS[path](scope, global_path, raw)
             except talos_settings_save.Refused as refused:
                 status, result = refused.status, refused.body
             except Exception as error:  # the type only: a message may echo a value
@@ -770,7 +808,7 @@ class Handler(BaseHTTPRequestHandler):
             # A write needs the cookie itself and this server's own Origin.
             if not self.has_cookie() or self.headers.get_all("Origin") != ["http://" + hosts[0]]:
                 return self.turn_away(403, "forbidden\n")
-            if (path == "/save" or path in talos_settings_projects.POSTS) and not raw:
+            if (path == "/save" or path in POSTS) and not raw:
                 return self.change(path)
         if "t" in query:
             allowed = all(self.matches(v) for v in query["t"])
