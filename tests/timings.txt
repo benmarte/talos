@@ -282,6 +282,7 @@
 36 test-queue-sync-then-batch.sh
 28 test-rate-limit-raw-sites.sh
 5 test-ready-gate.sh
+5 test-record-attempt-cap-override-1151.sh
 2 test-record-attempt-stage-check.sh
 68 test-red-check-747.sh
 17 test-red-check-drop-773.sh
