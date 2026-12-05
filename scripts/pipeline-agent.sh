@@ -1504,7 +1504,7 @@ $(cfg docs.paths)
 EOF
 }
 
-# ── Browser (#1095)───────────────────────────────────────────────────────────
+# ── Browser (#1095) ───────────────────────────────────────────────────────────
 # `--setting-sources project` loads no user-level MCP server, so a stage has no
 # browser of its own. With qa.browser: playwright the qa and developer stages get
 # Talos's pinned config (templates/mcp/playwright.json) and the mcp__playwright

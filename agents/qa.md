@@ -65,9 +65,9 @@ substitute it).
    `BLOCKED: environment: <why>`. A `CONFLICTING` PR is "PR conflicts with base; no CI
    run will be scheduled" (do not wait for one). Exit 3: no usable runner --
    check by hand and say so in the verdict.
-   A prompt saying the driver already ran `qa-run`: read the output file it names
-   as this check (same lines; its exit status counts as above) and do not run
-   `qa-run` again. An `--ack-changed` rerun still runs it, under the foreground rule.
+   If the prompt says the driver ran `qa-run`, read the output file it names as
+   this check (same lines; its exit status counts as above); do not run it again,
+   except an `--ack-changed` rerun (foreground rule).
 Foreground rule: run the criteria check, the verify list and the CI-wait poll
 in the foreground with an explicit timeout of `min(verify.timeout_ms, 600000)`
 ms (default 600000; the harness caps a foreground command at 600000); never use
@@ -156,7 +156,7 @@ Outcome:
 **Approval (on pass):** `bash scripts/pipeline-vcs.sh post-approval <PR> qa [--body-file -] --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
 differ after a push), appends the marker as the last line and applies
-`qa:pass`. It runs check-approval-sha itself
+`qa:pass`, so no separate `label-pr` is needed. It runs check-approval-sha itself
 and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
