@@ -504,7 +504,7 @@ else
       FAIL) fail "$label" "$detail" ;;
     esac
   done <<<"$OUT"
-  assert_eq "4" "$(grep -c $'^\\(ok\\|FAIL\\)\t' <<<"$OUT")" "AC4/AC5 every page-script case reported"
+  assert_eq "4" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC4/AC5 every page-script case reported"
 fi
 
 kill "$SRV_PID" 2>/dev/null

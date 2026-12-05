@@ -100,7 +100,7 @@ def problem(entry, severity, paths, drafts):
                 file, key, line = name, actual, line_of(drafts[name][1], actual)
                 break
     suggestion = suggestion_of(message, named, key) if kind == "unknown" and file in drafts else None
-    if suggestion and saving.holds(drafts[file][0], suggestion.split(".")):
+    if suggestion and saving.taken(drafts[file][0], suggestion.split(".")):
         suggestion = None  # the file sets that key already: nothing to rename onto
     return {"severity": severity, "kind": kind, "file": file, "path": paths.get(file),
             "key": key, "line": line, "message": message, "suggestion": suggestion}

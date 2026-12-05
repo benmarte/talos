@@ -206,11 +206,16 @@ def holds(data, parts):
     return True
 
 
+def taken(data, parts):
+    """Whether this file sets the key, under either spelling of verify.commands."""
+    return holds(data, parts) or holds(data, spelled(data, parts))
+
+
 def rename_key(data, parts, to):
     key = ".".join(parts)
     if not holds(data, parts):
         bad("this file does not set it", key)
-    if "*" in to or holds(data, to):
+    if "*" in to or taken(data, to):
         bad("cannot rename it to %s" % ".".join(to), key)
     if parts[:-1] != to[:-1]:
         node = data
