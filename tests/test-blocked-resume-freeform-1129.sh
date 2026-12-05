@@ -223,6 +223,15 @@ next_reset
 open_state "$(pr 12 9 blocked), $(pr 14 11 qa)"
 nx
 check "action=dispatch stage=qa pr=14 issue=11" "AC6 a blocked lower PR is passed over for the higher PR"
+# summary <stage of PR 14>: the `next:` line of `state --summary` on that state.
+summary() {
+  next_reset
+  open_state "$(pr 12 9 blocked), $(pr 14 11 "$1")"
+  OUT="$(TALOS_NOW=1000000 bash "$NGS/talos.sh" state --summary 2>"$ERR")"
+  grep '^where=next:' <<<"$OUT"
+}
+assert_eq_ctx "where=next: dispatch qa on PR #14 (#11)" "$(summary qa)" "AC6 the summary names the PR its dispatch is of" "$(cat "$ERR")"
+assert_eq_ctx "where=next: merge PR #14 (#11)" "$(summary merge)" "AC6 the summary names the PR its merge is of" "$(cat "$ERR")"
 
 # ── AC7: ... and for an in-flight issue ───────────────────────────────────────
 next_reset
