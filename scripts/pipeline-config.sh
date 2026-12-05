@@ -1648,6 +1648,9 @@ if [ "${1:-}" = "--dump" ]; then
       "$(_cfg_loader_src)" "$_CFG_FALLBACK_PY" "$_CFG_INT_PY" "$_DENV_KEYS" "$_DSECRETS"
   _DRC=$?
   if [ "$_DRC" -eq 4 ]; then exit 4; fi
+  # --dump --strict (#1147): a loader that crashed or was killed shows in the
+  # exit status, for a caller that must know the whole config was checked.
+  if [ "${2:-}" = "--strict" ]; then exit "$_DRC"; fi
   exit 0
 fi
 
