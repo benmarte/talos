@@ -239,37 +239,71 @@ _talos_ignore_in_tree() {
 # it runs itself before a clamped QA (#1131).
 # _GUARD_FILES: the resolved config files, existing or not, deduplicated; the
 # checksum of each at _guard_record is in _GUARD_BEFORE (same index).
-_GUARD_FILES=() _GUARD_BEFORE=()
+# _GUARD_REPO: the entry that is the repo's own config, <_GUARD_TOP>/talos.pipeline.json
+# (empty outside a git checkout, or when it is the user-level file); _GUARD_HEAD:
+# that repo's HEAD at _guard_record (#1128).
+_GUARD_FILES=() _GUARD_BEFORE=() _GUARD_AT="" _GUARD_TOP="" _GUARD_REPO="" _GUARD_HEAD=""
+# _guard_add <path>: sets _GUARD_AT to the entry that stands for <path>.
 _guard_add() {
   local _f
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
-    if [ "$_f" = "$1" ] || [ "$_f" -ef "$1" ]; then return 0; fi
+    if [ "$_f" = "$1" ] || [ "$_f" -ef "$1" ]; then _GUARD_AT="$_f"; return 0; fi
   done
   _GUARD_FILES+=("$1")
+  _GUARD_AT="$1"
 }
 _guard_collect() {
-  local _p _top
-  _GUARD_FILES=()
-  [ -z "${TALOS_HOME:-${HOME:+$HOME/.talos}}" ] || _guard_add "${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"
+  local _p _top _user=""
+  _GUARD_FILES=() _GUARD_TOP="" _GUARD_REPO=""
+  [ -z "${TALOS_HOME:-${HOME:+$HOME/.talos}}" ] || _user="${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"
+  [ -z "$_user" ] || _guard_add "$_user"
   _p="${PIPELINE_CONFIG:-talos.pipeline.json}"
   case "$_p" in /*) ;; *) _p="$PWD/$_p" ;; esac
   _guard_add "$_p"
   if _top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$_top" ]; then
     [ "$(pwd -P)" != "$_top" ] || _top="$PWD"
+    _GUARD_TOP="$_top"
     _guard_add "$_top/talos.pipeline.json"
+    [ "$_GUARD_AT" = "$_user" ] || _GUARD_REPO="$_GUARD_AT"
   fi
 }
 _guard_sum() { if [ -f "$1" ]; then cksum < "$1"; else echo -; fi; }
+# _guard_head: the repo's HEAD commit; nothing outside a git checkout.
+_guard_head() { [ -z "$_GUARD_TOP" ] || git -C "$_GUARD_TOP" rev-parse -q --verify HEAD 2>/dev/null || :; }
 _guard_record() {
   local _f
   _GUARD_BEFORE=()
+  _GUARD_HEAD="$(_guard_head)"
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do _GUARD_BEFORE+=("$(_guard_sum "$_f")"); done
 }
-# _guard_changed: prints the first file that differs from _guard_record; 1 when none.
+# _guard_at_head <file> (#1128): rc 0 when <file> is the repo's own config, HEAD
+# moved since _guard_record, and the file is what the new HEAD holds: a regular
+# file matching its tracked copy, or nothing when HEAD tracks none. A checkout,
+# not an edit. Any doubt is rc 1.
+_guard_at_head() {
+  local _repo="$_GUARD_TOP/talos.pipeline.json" _head _tracked
+  [ "$1" = "$_GUARD_REPO" ] && [ -n "$_GUARD_HEAD" ] || return 1
+  _head="$(_guard_head)"
+  [ -n "$_head" ] && [ "$_head" != "$_GUARD_HEAD" ] || return 1
+  if [ ! -e "$_repo" ] && [ ! -L "$_repo" ]; then
+    [ ! -e "$1" ] && [ ! -L "$1" ] || return 1
+    _tracked="$(git -C "$_GUARD_TOP" ls-tree "$_head" -- talos.pipeline.json 2>/dev/null)" || return 1
+    [ -z "$_tracked" ]
+  else
+    # <file> may be another path to the repo's config: it must still lead there.
+    [ -f "$_repo" ] && [ ! -L "$_repo" ] && [ "$1" -ef "$_repo" ] || return 1
+    _tracked="$(git -C "$_GUARD_TOP" rev-parse -q --verify "$_head:talos.pipeline.json" 2>/dev/null)" || return 1
+    [ "$(git -C "$_GUARD_TOP" hash-object talos.pipeline.json 2>/dev/null)" = "$_tracked" ]
+  fi
+}
+# _guard_changed: prints the first file that differs from _guard_record and is
+# not a checkout's (_guard_at_head); 1 when none.
 _guard_changed() {
   local _f _i=0
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
-    if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then printf '%s' "$_f"; return 0; fi
+    if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ] && ! _guard_at_head "$_f"; then
+      printf '%s' "$_f"; return 0
+    fi
     _i=$((_i + 1))
   done
   return 1
