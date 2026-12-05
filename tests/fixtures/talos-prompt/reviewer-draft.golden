@@ -11,6 +11,7 @@ Prior stage summary: none
 Do not run tests; QA and CI already own that. Review the diff only.
 Context cap: read the whole diff once (page through a long one), re-read nothing; open other files only to confirm a suspected finding. No repo tour.
 post-approval verifies its own stamp: do not re-read your comment or re-check labels.
+A Talos verb that exits 7 (rate-limited) ends the stage: stop at once, add no label, and end with `BLOCKED: environment: rate-limited reset=<epoch>` as the first line, the epoch copied from the verb's stderr `rate-limited reset=<epoch>` line.
 
 Human-attention report (#294): at most 3 bullets in the verdict comment's
 `ATTENTION_REPORT` (contract in your role profile).

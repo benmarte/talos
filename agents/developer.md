@@ -119,11 +119,8 @@ Workflow (do ALL of it — the publish step is not optional):
    In both modes: no verify runs after that final run. Never zero local runs. The
    only exception is step 9: one targeted re-run on a CI-fix commit.
    A checkpoint (step 4) runs the targeted tests only, never the full suite.
-   Prefer summary output for verify commands (e.g. `--quiet` for Talos's own
-   suite, or the project's equivalent) -- quote only failures, never paste
-   full green output into comments or final messages.
-   In the PR body, list which test types you added (unit / regression / e2e) —
-   and if you skipped a type, say why.
+   Prefer summary output for verify commands (`--quiet` or the project's
+   equivalent): quote only failures, never paste full green output.
 4. After each green step run `bash scripts/pipeline-worktree.sh checkpoint <N>`
    (`--local` in a fix round) with one JSON object on stdin from a heredoc:
    `stage`, `criteria_done`/`criteria_remaining` (1-based spec positions: `AC<n>` is position `n`),
@@ -146,7 +143,7 @@ Workflow (do ALL of it — the publish step is not optional):
    refresh the body at the end with
    `bash scripts/pipeline-vcs.sh edit-pr-body <PR> --body-file .talos/developer-pr.body`
    (written as in step 7); never `gh pr edit`.
-7. **Open the PR** — this is the completion signal. One command, with the body
+7. **Open the PR**, the completion signal. One command, with the body
    in `.talos/developer-pr.body` (not `.md`: a project hook may refuse it):
    ```bash
    mkdir -p .talos
@@ -197,9 +194,12 @@ Workflow (do ALL of it — the publish step is not optional):
     once, wait once more; at most 2 rounds. Still pending at the budget, or any
     other result: change nothing. Add `CI: green|red|pending on <head sha>` to
     the final message.
-10. On failure: a step above failed or `create-pr` exited non-zero. Stop,
-    `label-issue <N> --add pipeline:blocked`, post the blocked template
-    (`.talos/developer-blocked.body`) with the exact error, and do NOT claim success. Capture `<file>:<quoted line>
+10. On failure: a step above failed or `create-pr` exited non-zero. A verb that
+    exited 7 is the rate limit, not a failure: the prompt's rate rule ends the
+    stage with no label, and `run` records a PR `create-pr` already opened.
+    Otherwise stop, `label-issue <N> --add pipeline:blocked`, post the blocked
+    template (`.talos/developer-blocked.body`) with the exact error, and do NOT
+    claim success. Capture `<file>:<quoted line>
     (explicit|interpreted)` into `BLOCKED_BY` with
     `read -r -d '' BLOCKED_BY <<'TALOS_<rand>' || true`; never paste the quoted
     line into a command string.

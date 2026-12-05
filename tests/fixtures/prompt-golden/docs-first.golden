@@ -14,6 +14,7 @@ Comments enabled: true
 Read diff: `bash <TALOS_ROOT>/scripts/pipeline-vcs.sh diff-pr 77` (the full diff)
 
 post-approval verifies its own stamp: do not re-read your comment or re-check labels.
+A Talos verb that exits 7 (rate-limited) ends the stage: stop at once, add no label, and end with `BLOCKED: environment: rate-limited reset=<epoch>` as the first line, the epoch copied from the verb's stderr `rate-limited reset=<epoch>` line.
 
 If you stop, block, or ask instead of completing: name the file and quote
 the line that made you stop, and say whether it is an explicit requirement or

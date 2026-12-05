@@ -23,6 +23,7 @@ Review only that delta: does every changed doc line match the code at the head? 
 - Anything else: post no stamp and start your final message with `RESTAMP_FAIL: `, followed by what is wrong or missing. The full docs stage then runs and makes the edits.
 
 post-approval verifies its own stamp: do not re-read your comment or re-check labels.
+A Talos verb that exits 7 (rate-limited) ends the stage: stop at once, add no label, and end with `BLOCKED: environment: rate-limited reset=<epoch>` as the first line, the epoch copied from the verb's stderr `rate-limited reset=<epoch>` line.
 
 Done when: the delta is re-stamped on the current head, or your final message says why it is not.
 
