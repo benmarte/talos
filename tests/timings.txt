@@ -272,6 +272,7 @@
 42 test-qa-guard-693.sh
 15 test-qa-no-runner-824.sh
 3 test-qa-restore-stub-mode-821.sh
+107 test-qa-run-driver-1131.sh
 3 test-qa-run-merged-base-658.sh
 21 test-qa-run.sh
 3 test-qa-skip-rule-866.sh

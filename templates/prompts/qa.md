@@ -15,7 +15,7 @@ Verify timeout: {{VERIFY_TIMEOUT_MS}} ms
 Prior stage summary: {{PRIOR_STAGE_SUMMARY}}
 
 {{QA_RULE}}
-  bash {{SCRIPTS_DIR}}/pipeline-criteria.sh qa-run {{ISSUE}} {{PR}}
+{{QA_RUN_LINE}}
 {{QA_GATE_STEP}}
 {{QA_TARGETED_LINE}}
 {{QA_WALK_LINE}}
