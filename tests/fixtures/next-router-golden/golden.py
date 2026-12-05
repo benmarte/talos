@@ -505,15 +505,20 @@ def map_transcript():
             '--provider', 'github', '--repo', 'acme/widget', '--scripts', os.path.join(ROOT, 'scripts'), '--titles', titles,
             '--stage-timeouts', 'developer=3600,default=7200', '--root', work, '--config', cfg]
 
+    # the page embeds no machine paths: the temp dir and the checkout root are
+    # both normalised (the settings-command popover shows the scripts dir)
+    def norm(s):
+        return s.replace(work, '<WORK>').replace(ROOT, '<ROOT>')
+
     def dump(label, p):
-        o = p.stdout.decode().replace(work, '<WORK>')
-        out.append('## %s rc=%d\n%s%s' % (label, p.returncode, o, p.stderr.decode().replace(work, '<WORK>')))
+        o = norm(p.stdout.decode())
+        out.append('## %s rc=%d\n%s%s' % (label, p.returncode, o, norm(p.stderr.decode())))
 
     def files():
         for name in sorted(os.listdir(os.path.join(home, 'maps'))):
             if name.endswith('.lock'):
                 continue
-            out.append('### maps/%s\n%s' % (name, open(os.path.join(home, 'maps', name)).read().replace(work, '<WORK>')))
+            out.append('### maps/%s\n%s' % (name, norm(open(os.path.join(home, 'maps', name)).read())))
 
     def swap(args, key, val):
         a = args[:]

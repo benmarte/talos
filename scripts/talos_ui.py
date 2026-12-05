@@ -192,6 +192,10 @@ MAP_CSS = (BASE +
     ".tier{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:4px 0}"
     ".tier .here{font-size:11px;color:var(--accent-ink);font-weight:700;margin-left:6px}"
     ".index{padding-left:1.2em}.index li{margin:.15em 0;overflow-wrap:anywhere}"
+    # settings command popover
+    ".gear-dd .dd-btn{padding:7px 9px}"
+    ".gear-dd .ddp{min-width:300px;right:0;left:auto}"
+    ".gear-cmd{font-size:12px;margin:4px 0;user-select:all;overflow-wrap:anywhere;color:var(--ink)}"
     # Fleet index cards
     ".fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}"
     ".fleet .card{border:1px solid var(--line)}"

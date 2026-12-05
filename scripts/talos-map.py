@@ -626,8 +626,24 @@ class MapPage:
             else:
                 why = "no run recorded"
             pill = '<span class="pill idle"><span class="dot"></span>Idle · %s</span>' % why
-        return '<header>%s<h1>%s</h1>%s<span class="meta">updated %s · reloads every %d s</span>%s</header>' % (
-            self.switcher_html(), esc(self.slug), pill, esc(when(now, now)), RELOAD_S, talos_ui.theme_links())
+        return '<header>%s<h1>%s</h1>%s<span class="meta">updated %s · reloads every %d s</span>%s%s</header>' % (
+            self.switcher_html(), esc(self.slug), pill, esc(when(now, now)), RELOAD_S,
+            self.gear_html(), talos_ui.theme_links())
+
+    def gear_html(self):
+        """Project settings popover (console redesign): the script-free page
+        cannot launch the settings server, so it shows the exact command as
+        selectable text in a details dropdown."""
+        if not self.a.scripts:
+            return ""
+        cmd = "bash %s/talos.sh settings --repo %s" % (self.a.scripts, self.a.root or ".")
+        return ('<details class="dd gear-dd"><summary class="dd-btn" title="Project settings" aria-label="Project settings">'
+                '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">'
+                '<circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>'
+                '</summary><div class="ddp"><div class="hint">Project settings</div>'
+                '<p class="gear-cmd mono">%s</p>'
+                '<div class="foot">Run this in a terminal to open the settings page for this repo.</div></div></details>'
+                % esc(cmd))
 
     def registry(self):
         """The map registry, for the header switcher. Best effort: no registry,
