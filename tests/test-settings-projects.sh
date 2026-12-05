@@ -56,7 +56,7 @@ INDEX="$GHOME/maps/index.json"
 
 # q.py <html-file> <query> ...: read the page's markup, never its layout.
 cat > "$BOX/q.py" <<'PY'
-import sys
+import json, sys
 from html.parser import HTMLParser
 
 VOID = ("meta", "link", "br", "input", "hr", "img")
@@ -136,6 +136,14 @@ elif verb == "unlinked":      # the files of the unlinked panel
 elif verb == "text":          # <id>
     for n in by_id(args[0]):
         print(n.text())
+elif verb == "shown":         # <file> <field>: what the page says it showed
+    for b in root.find("body"):
+        print(json.loads(b.attrs["data-files"])[args[0]][args[1]])
+elif verb == "save":          # the body that saves one key to the page's project file
+    for b in root.find("body"):
+        one = json.loads(b.attrs["data-files"])["project"]
+        change = {"op": "set", "key": "base_branch", "value": args[0]}
+        print(json.dumps({"project": b.attrs["data-project"], "files": [dict(one, file="project", changes=[change])]}))
 PY
 q() { python3 -I "$BOX/q.py" "$@"; }
 # slugs: the slugs of a picker response, one per line.
@@ -229,15 +237,42 @@ assert_eq "200" "$(post /projects/link "$BODY")" "AC7 Link to opens the file as 
 S="$BOX/beta.html"
 page /project/fixture/beta "$S"
 assert_eq "$GHOME/b-lane.pipeline.json" "$(q "$S" text project-file)" "AC7 the project page names the linked file"
-BASE_SHA="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$GHOME/b-lane.pipeline.json")"
-printf -v BODY '{"project": "fixture/beta", "files": [{"file": "project", "sha256": "%s", "changes": [%s]}]}' \
-  "$BASE_SHA" '{"op": "set", "key": "base_branch", "value": "linked"}'
+BODY="$(q "$S" save linked)"
 assert_eq "200" "$(post /save "$BODY")" "AC7 a save on that page is accepted"
 assert_contains "$(cat "$GHOME/b-lane.pipeline.json")" '"linked"' "AC7 it writes the linked file"
 assert_file_absent "$BOX/beta/talos.pipeline.json" "AC7 and no file in the repository"
 BODY="$(link "$BOX/alpha/talos.pipeline.json")"
 assert_eq "422" "$(post /projects/link "$BODY")" "AC7 a file outside the panel cannot be linked"
 assert_eq "yes" "$(cmp -s "$BOX/index.before" "$INDEX" && echo yes)" "AC7 linking leaves the registry unchanged"
+
+# ── AC7: a save writes only the file its page showed ─────────────────────────
+# repoint <slug> <field> <value>: what another lane's or clone's map render does.
+repoint() {
+  python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); r[sys.argv[2]][sys.argv[3]] = sys.argv[4]; json.dump(r, open(sys.argv[1], "w"))' "$INDEX" "$@"
+}
+G="$BOX/gamma.html"
+page /project/fixture/gamma "$G"
+assert_eq "$GHOME/a-lane.pipeline.json" "$(q "$G" shown project path)" "AC7 fixture: the page shows gamma's config"
+cp "$GHOME/a-lane.pipeline.json" "$BOX/twin.json"      # byte-identical: the sha256 matches
+cp "$GHOME/a-lane.pipeline.json" "$BOX/a-lane.before"
+repoint fixture/gamma config "$BOX/twin.json"
+BODY="$(q "$G" save moved)"
+assert_eq "409" "$(post /save "$BODY")" "AC7 a save is refused when the project's file was repointed since the page"
+assert_contains "$(cat "$RESP")" '"other-file"' "AC7 the refusal is other-file"
+assert_eq "yes" "$(cmp -s "$BOX/a-lane.before" "$BOX/twin.json" && echo yes)" "AC7 the file never shown is not written"
+assert_eq "yes" "$(cmp -s "$BOX/a-lane.before" "$GHOME/a-lane.pipeline.json" && echo yes)" "AC7 nor is the shown one"
+# Neither file exists: both sha256 are "".
+repoint fixture/gamma config "$BOX/absent-one.json"
+page /project/fixture/gamma "$G"
+repoint fixture/gamma config "$BOX/absent-two.json"
+BODY="$(q "$G" save moved)"
+assert_eq "409" "$(post /save "$BODY")" "AC7 a save is refused between two absent files too"
+assert_file_absent "$BOX/absent-two.json" "AC7 and creates no file"
+BODY='{"project": "fixture/gamma", "files": [{"file": "project", "sha256": "", "changes": [{"op": "set", "key": "base_branch", "value": "x"}]}]}'
+assert_eq "400" "$(post /save "$BODY")" "AC7 a save that names no shown path is refused"
+assert_file_absent "$BOX/absent-two.json" "AC7 and creates no file either"
+assert_contains "$(req -b "talos_settings=$TOKEN" "$BASE/app.js")" "path: files[file].path" "AC7 the page script posts the path it showed"
+cp "$BOX/index.before" "$INDEX"
 
 # ── AC5: add a project ───────────────────────────────────────────────────────
 # add <path>: the body of an Add a project request.
@@ -280,6 +315,33 @@ assert_eq "True" "$(registry '"fixture/fresh" in r')" "AC8 starting settings add
 F="$BOX/fresh.html"
 page / "$F"
 assert_eq "fixture/fresh" "$(q "$F" scope)" "AC8 the first page names that repo as the scope"
+stop
+
+# Two checkouts whose git dirs sit side by side, as two submodules' do: the
+# directory above them is no checkout of either.
+git -C "$BOX" init -q sup && mkdir -p "$BOX/sup/.git/modules" || exit 1
+for name in suba subb; do
+  git init -q --separate-git-dir="$BOX/sup/.git/modules/$name" "$BOX/sup/$name" || exit 1
+  git -C "$BOX/sup/$name" remote add origin "https://github.com/fixture/$name.git" || exit 1
+done
+start suba "$BOX/sup/suba"
+stop
+assert_eq "True" "$(registry '"fixture/suba" in r')" "AC8 fixture: the first submodule is registered"
+start subb "$BOX/sup/subb"
+page / "$F"
+assert_eq "fixture/subb" "$(q "$F" scope)" "AC8 a sibling submodule opens under its own name"
+assert_eq "$BOX/sup/subb/talos.pipeline.json" "$(q "$F" shown project path)" "AC8 on its own file"
+assert_eq "True" "$(registry '"fixture/subb" in r')" "AC8 and is added"
+stop
+
+# Control: a linked worktree is its main checkout, which is already listed.
+git -C "$BOX/alpha" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x || exit 1
+git -C "$BOX/alpha" worktree add -q --detach "$BOX/alpha-wt" || exit 1
+cp "$INDEX" "$BOX/index.before"
+start wt "$BOX/alpha-wt"
+page / "$F"
+assert_eq "fixture/alpha" "$(q "$F" scope)" "AC8 control: a worktree opens as its listed main checkout"
+assert_eq "yes" "$(cmp -s "$BOX/index.before" "$INDEX" && echo yes)" "AC8 control: and adds nothing"
 stop
 
 finish
