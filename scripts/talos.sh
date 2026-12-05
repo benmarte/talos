@@ -430,7 +430,7 @@
 # map-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable map-failed
 #   stop: all of them (exit 2 for usage; else 1)
 #
-# settings  The local settings page (#1146), read-only: `settings [--repo DIR]
+# settings  The local settings page (#1146, editing #1147): `settings [--repo DIR]
 #         [--port N] [--no-open]` runs talos-settings.py in the foreground, bound
 #         to 127.0.0.1 only (the OS picks the port unless --port is given), and
 #         prints `settings=http://127.0.0.1:<port>/?t=<token>`, then serves until
@@ -438,7 +438,13 @@
 #         `settings: closed reason=<idle|signal>`, exit 0. It opens the URL unless
 #         --no-open or TALOS_SETTINGS_NO_OPEN=1. It reads the global config file
 #         and the project file (--repo DIR, else this checkout; $PIPELINE_CONFIG
-#         when set) and writes nothing.
+#         when set) and writes them only on a Save from the page: the loader
+#         checks the candidates first (anything but an unknown key, or a loader
+#         that did not finish, refuses the save), a file changed on disk is not
+#         overwritten, and no save lands while a live run holds the repository
+#         (for the global file: any repository of the map's index) or while that
+#         cannot be read (`run-unknown`). Each file written prints
+#         `settings: saved file=<path> keys=<n>`.
 # settings-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)
 #
@@ -844,8 +850,8 @@ _talos_help_text() {
                                      one collect, the merged PRs of the last 7 days;
                                      --forget drops <slug> from the index, forgot=<slug>)
   settings [--repo DIR] [--port N] [--no-open]
-                                     serve a read-only page of every config key at
-                                     every layer on 127.0.0.1, in the foreground:
+                                     serve a page that shows and edits every config
+                                     key at every layer on 127.0.0.1, in the foreground:
                                      one settings=<url with token> line, then it
                                      serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
                                      (600) idle seconds; --no-open (or
@@ -6227,11 +6233,12 @@ _talos_map() {
   _talos_flush
 }
 
-# settings [--repo DIR] [--port N] [--no-open]: the local, read-only settings
-# page (#1146). No _talos_prepare: a broken config file is something the page
-# shows, not a reason to refuse. exec, so signals reach the server itself.
+# settings [--repo DIR] [--port N] [--no-open]: the local settings page (#1146,
+# #1147). No _talos_prepare: a broken config file is something the page shows,
+# not a reason to refuse. exec, so signals reach the server itself.
 _talos_settings() {
-  [ -f "$SCRIPT_DIR/talos-settings.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] || _talos_stop scripts-missing
+  [ -f "$SCRIPT_DIR/talos-settings.py" ] && [ -f "$SCRIPT_DIR/talos_settings_save.py" ] \
+    && [ -f "$SCRIPT_DIR/talos_settings_js.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] || _talos_stop scripts-missing
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
   exec python3 -I "$SCRIPT_DIR/talos-settings.py" "$@"
 }
