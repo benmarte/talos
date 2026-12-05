@@ -45,6 +45,9 @@ for s in pipeline-vcs.sh pipeline-notify.sh pipeline-hooks.sh pipeline-budget.sh
 done
 cat > "$GS/pipeline-agent.sh" <<'TALOS_stubagent1189Hn4Vx'
 #!/usr/bin/env bash
+# #1169/#1183: the driver pins a judging role's profile before dispatch; the
+# read is not a stage dispatch and must not appear in the agent journal.
+[ "$1" != --base-profile ] || { printf 'stub profile\n'; exit 0; }
 d="${STUB_DIR:?}"
 cat > "$d/agent.stdin"
 printf "agent %s\n" "$1" >> "$d/journal"
