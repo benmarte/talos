@@ -240,8 +240,9 @@
 #
 # runner_cmd environment: TALOS_ROLE, TALOS_ISSUE_NUMBER, TALOS_WORKTREE_PATH,
 # and TALOS_EFFORT are exported and visible to runner_cmd. So is TALOS_MODEL (#539):
-# this attempt's model (the role-first agents.model, or the fallback profile's),
-# unset when none is configured, so one runner_cmd can pass it to its CLI. TALOS_ROLE lets you
+# this attempt's model (the role-first agents.model, the restamp_model chain on a
+# re-stamp, or the fallback profile's), unset when none is configured, so one
+# runner_cmd can pass it to its CLI. TALOS_ROLE lets you
 # route by role:
 #   e.g. case "$TALOS_ROLE" in
 #          developer|qa) exec pi -p --provider ds4 --model deepseek-v4-flash "$(cat)" ;;
@@ -265,8 +266,9 @@
 # flag, e.g. case "$TALOS_EFFORT" in low) set -- --reasoning-effort low ;; esac.
 # TALOS_SHAPE (#1132) is read from the caller (talos.sh run passes the prompt's
 # shape; the LLM loop sets it on a re-stamp, refs/restamp.md) and not passed on.
-# `restamp` makes the claude runner use the restamp_effort chain; a failover
-# profile entry keeps its own effort.
+# `restamp` makes the stage's model follow the restamp_model chain (#1161) and the
+# claude runner use the restamp_effort chain; a failover profile entry keeps its
+# own model and effort.
 # Verify scripts can assert they are running in the correct worktree:
 #   if [ "${TALOS_ISSUE_NUMBER:-}" != "$EXPECTED" ]; then exit 1; fi
 #
@@ -1027,7 +1029,18 @@ _export_model() {
     *) TALOS_MODEL="$1"; export TALOS_MODEL ;;
   esac
 }
-_export_model "$(_resolve_model "$ROLE")"
+# _stage_model (#1161): the stage's own role model; a re-stamp dispatch takes the
+# restamp_model chain (role, global) first, as pipeline-hooks.sh does.
+_stage_model() {
+  local _m=""
+  if [ "$_STAGE_SHAPE" = restamp ]; then
+    _m="$(cfg "agents.roles.$ROLE.restamp_model")"
+    [ -n "$_m" ] || _m="$(cfg agents.restamp_model)"
+  fi
+  [ -n "$_m" ] || _m="$(_resolve_model "$ROLE")"
+  printf '%s' "$_m"
+}
+_export_model "$(_stage_model)"
 
 if [ -z "$ROLE" ] || [ -z "$TASK" ]; then
   echo "Usage: pipeline-agent.sh <role> <task-prompt|->" >&2
@@ -1123,7 +1136,7 @@ EOF
 #            antigravity and pi have no committed, verified capture).
 # Each attempt gets a fresh mktemp -d (_UDIR), removed when the attempt ends and
 # again on exit, so one attempt's sidecar is never read as the next one's.
-_AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_RUNNER="" _UDIR="" _UDIR_TRAP=""
+_AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_CFG_MODEL="" _AT_RUNNER="" _UDIR="" _UDIR_TRAP=""
 _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 _usage_end() {
   [ -z "$_UDIR" ] || rm -rf "${_UDIR:?}"
@@ -1343,11 +1356,9 @@ _claude_effort() {
   fi
   printf '%s' "${_e:-$TALOS_EFFORT}"
 }
-# _attempt_model <runner>: the model for this attempt's event. The primary runner
-# names its config-resolved model (when it passes the event's charset); a
-# fallback runner names only what its own output reported. An explicit --model
-# in the claude runner's runner_args is what ran, so it wins. Empty = null.
-_attempt_model() {
+# _config_model <runner>: the model the config gives an attempt on <runner>. An
+# explicit --model in the claude runner's runner_args is what runs, so it wins.
+_config_model() {
   local _m=""
   [ "$1" != claude ] || _m="$(_ra_model)"
   if [ -n "$_m" ]; then
@@ -1357,8 +1368,17 @@ _attempt_model() {
     # for the primary, the profile's for a profile entry, none for a bare runner).
     _m="$_FO_MODEL_NOW"
   elif [ "$1" = "$_FO_PRIMARY" ]; then
-    _m="$(_resolve_model "$ROLE")"
+    _m="$(_stage_model)"
   fi
+  printf '%s' "$_m"
+}
+# _attempt_model <runner>: the model for this attempt's event: the config model
+# the attempt recorded when it started (when it passes the event's charset; with
+# no attempt, what the config gives <runner>), else what its own output
+# reported. Empty = null.
+_attempt_model() {
+  local _m="$_AT_CFG_MODEL"
+  [ -n "$_AT_RUNNER" ] || _m="$(_config_model "$1")"
   case "$_m" in "" | *[!A-Za-z0-9._:-]*) _m="" ;; esac
   [ "${#_m}" -le 100 ] || _m=""
   [ -n "$_m" ] || _m="$_AT_MODEL"
@@ -1378,8 +1398,9 @@ _usage_args() {
   [ -z "$_AT_CR" ] || printf '%s\n%s\n' --cache-read-tokens "$_AT_CR"
   _m="$(_attempt_model "$1")"
   [ -z "$_m" ] || printf '%s\n%s\n' --model "$_m"
-  # #1132: recorded by the attempt itself, since a failover has already applied
-  # the next entry's values when a failed attempt is flushed.
+  # #1132 (and #1161 for the model above): recorded by the attempt itself, since a
+  # failover has already applied the next entry's values when a failed attempt is
+  # flushed.
   [ -z "$_AT_EFFORT" ] || printf '%s\n%s\n' --effort "$_AT_EFFORT"
 }
 # _attempt_flush: a failed attempt that reported usage, once another attempt is
@@ -1750,6 +1771,7 @@ _run_runner() {
 local RUNNER="$1"
 _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_RUNNER="$RUNNER"
 _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
+_AT_CFG_MODEL="$(_config_model "$RUNNER")"
 case "$RUNNER" in
   claude)
     # #603: developer and QA wait on a test suite for longer than the 5-minute
@@ -1768,7 +1790,7 @@ case "$RUNNER" in
     # already names one or the value would not pass _export_model's check.
     _CM_ARGS=()
     _cm="$_FO_MODEL_NOW"
-    [ -n "$_FO_MODEL_SET" ] || _cm="$(_resolve_model "$ROLE")"
+    [ -n "$_FO_MODEL_SET" ] || _cm="$(_stage_model)"
     if [ -z "$(_ra_model)" ] && [ -n "$_cm" ]; then
       case "$_cm" in
         *[[:cntrl:][:space:]]*) ;;
@@ -1960,7 +1982,7 @@ EOF
       _STAGE_TMO=""
     fi
   elif [ "$_E_RUNNER" = "$_FO_PRIMARY" ]; then
-    _FO_MODEL_NOW="$(_resolve_model "$ROLE")"
+    _FO_MODEL_NOW="$(_stage_model)"
   fi
   export TALOS_EFFORT
   _export_model "$_FO_MODEL_NOW"

@@ -298,6 +298,7 @@
 4 test-rerun-ci-newest-run.sh
 101 test-resolve-all.sh
 0 test-restamp-dispatch.sh
+20 test-restamp-flush-model-1161.sh
 18 test-revise-body-spec.sh
 41 test-role-profile-override.sh
 7 test-role-profile-quoting.sh
