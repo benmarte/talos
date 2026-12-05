@@ -192,4 +192,31 @@ _val="$(PATH="$PYSHIM:$PATH" bash "$SANDBOX/probe-table.sh" "$TALOS_ROOT/scripts
 assert_eq "true|0.8|0.5|rebase" "$_val" "with a config: table fallback for absent keys, config value for present ones"
 assert_eq "1" "$(wc -l < "$PY_LOG" | tr -d ' ')" "with a config: four cfg calls, table fallbacks included, spawn exactly 1 python3 (#439)"
 
+# ── Indexed lookup: cfg() answers from a one-read index of the dump and a
+# "*" template from the pre-collected wildcard rows. Every answer must equal
+# pipeline-config.sh's own: a list (newline-joined), an empty string, a value
+# holding a tab, a set wildcard key, an unset wildcard key (table default), an
+# unset exact key, a key that is a prefix of another, and an unknown key. A
+# value holding \037 leaves no index and is still answered (dump walk). ─────
+cat > talos.pipeline.json <<'EOF'
+{"merge": {"method": "rebase", "required_checks": ["a check", "b"]},
+ "notifications": {"slack_channel": ""},
+ "issues": {"label_filter": "x\ty"},
+ "agents": {"roles": {"qa": {"stage_timeout_s": 77}}}}
+EOF
+KEYS="merge.method merge.required_checks notifications.slack_channel issues.label_filter agents.roles.qa.stage_timeout_s agents.roles.pm.stage_timeout_s merge.queue merge.queue_ci no.such.key"
+cat > "$SANDBOX/probe-index.sh" <<'PROBE'
+SCRIPT_DIR="$1"; shift
+. "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+for k in "$@"; do printf '%s=[%s]\n' "$k" "$(cfg "$k")"; done
+PROBE
+want=""; for k in $KEYS; do want="$want$k=[$(bash "$TALOS_ROOT/scripts/pipeline-config.sh" "$k" 2>/dev/null)]"$'\n'; done
+got="$(bash "$SANDBOX/probe-index.sh" "$TALOS_ROOT/scripts" $KEYS 2>/dev/null)"$'\n'
+assert_eq "$want" "$got" "indexed cfg answers every key exactly as pipeline-config.sh does"
+assert_contains "$got" "merge.required_checks=[a check"$'\n'"b]" "a list keeps its newline through the index"
+assert_contains "$got" "agents.roles.qa.stage_timeout_s=[77]" "a set wildcard key reads the config value"
+printf '{"notifications": {"slack_channel": "a\\u001fb"}}\n' > talos.pipeline.json
+got="$(bash "$SANDBOX/probe-index.sh" "$TALOS_ROOT/scripts" notifications.slack_channel 2>/dev/null)"
+assert_eq "notifications.slack_channel=[a"$'\037'"b]" "$got" "a value holding \\037 skips the index and is still answered"
+
 finish
