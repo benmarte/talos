@@ -222,14 +222,13 @@ lease_call _talos_lease check 43
 assert_exit_code "1" "$RC" "AC7: a dead line above a live one still answers held (the live line is the lease)"
 assert_eq "issue=43 held=999985 expires=1001800 pid=$LPID2" "$OUT" "AC7: the live line's holder is the answer, not the dead one"
 assert_contains "$(cat "$LEASE")" "expires=1001800" "AC7: the reader never shortened the held lease (the live line survives)"
-# An expired line above a live one: same -- and the live line survives the
-# best-effort prune.
+# An expired line above a live one: same -- and the read leaves the live line.
 printf 'issue=44 held=999985 expires=999000 pid=1\n' > "$LEASE"
 printf 'issue=44 held=999985 expires=1001800 pid=%s\n' "$LPID2" >> "$LEASE"
 lease_call _talos_lease check 44
 assert_exit_code "1" "$RC" "AC7: an expired line above a live one still answers held"
 assert_eq "issue=44 held=999985 expires=1001800 pid=$LPID2" "$OUT" "AC7: the expired line's answer names the live holder"
-assert_contains "$(cat "$LEASE")" "expires=1001800" "AC7: the best-effort prune never removed a reader-counted line"
+assert_contains "$(cat "$LEASE")" "expires=1001800" "AC7: the read never removed a reader-counted line"
 kill "$LPID1" "$LPID2" 2>/dev/null
 
 # ── AC8: one line per issue; malformed expires stays rc 2 ─────────────────────
