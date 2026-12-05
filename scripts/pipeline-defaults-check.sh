@@ -71,5 +71,8 @@ _talos_load_defaults() {
     case "$_need" in *" $_k "*) _need="${_need/ $_k / }" ;; esac
   done
   [ -z "${_need// /}" ] || return 1
+  # Collect the "*" template rows here, in the loading shell, so every
+  # `$(cfg ...)` subshell inherits them instead of rebuilding them per lookup.
+  if [ "$(type -t _talos_defaults_wild)" = "function" ]; then _talos_defaults_wild; fi
   return 0
 }
