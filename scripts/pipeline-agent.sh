@@ -2126,7 +2126,10 @@ if [ -n "$TALOS_ISSUE_NUMBER" ] && ! _talos_write_baseline "$TALOS_ISSUE_NUMBER"
   echo "pipeline-agent: [warn] could not record the stage-start baseline -- a checkpoint may commit untracked files that predate the stage (role=$ROLE)" >&2
 fi
 _guard_collect
-_guard_record
+# #1128: QA checks its PR out, so that PR's head is read before the stage.
+_guard_pr=""
+[ "$ROLE" != qa ] || _guard_pr="$_stage_pr"
+_guard_record "$_guard_pr"
 if [ "${#CHAIN[@]}" -eq 0 ]; then
   _run_stage "$RUNNER"
   _usage_marker "$RUNNER"

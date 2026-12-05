@@ -241,8 +241,9 @@ _talos_ignore_in_tree() {
 # checksum of each at _guard_record is in _GUARD_BEFORE (same index).
 # _GUARD_REPO: the entry that is the repo's own config, <_GUARD_TOP>/talos.pipeline.json
 # (empty outside a git checkout, or when it is the user-level file); _GUARD_HEAD:
-# that repo's HEAD at _guard_record (#1128).
-_GUARD_FILES=() _GUARD_BEFORE=() _GUARD_AT="" _GUARD_TOP="" _GUARD_REPO="" _GUARD_HEAD=""
+# that repo's HEAD at _guard_record; _GUARD_OLD: the commit ids known then, one a
+# line (#1128).
+_GUARD_FILES=() _GUARD_BEFORE=() _GUARD_AT="" _GUARD_TOP="" _GUARD_REPO="" _GUARD_HEAD="" _GUARD_OLD=""
 # _guard_add <path>: sets _GUARD_AT to the entry that stands for <path>.
 _guard_add() {
   local _f
@@ -268,32 +269,56 @@ _guard_collect() {
   fi
 }
 _guard_sum() { if [ -f "$1" ]; then cksum < "$1"; else echo -; fi; }
+# _guard_git: git on the guarded repo, reading commits and blobs as stored: no
+# replace ref, graft file or commit-graph a stage can write.
+_guard_git() { GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git -C "$_GUARD_TOP" -c core.commitGraph=false "$@"; }
 # _guard_head: the repo's HEAD commit; nothing outside a git checkout.
-_guard_head() { [ -z "$_GUARD_TOP" ] || git -C "$_GUARD_TOP" rev-parse -q --verify HEAD 2>/dev/null || :; }
+_guard_head() { [ -z "$_GUARD_TOP" ] || _guard_git rev-parse -q --verify HEAD 2>/dev/null || :; }
+# _guard_record [<pr>]: <pr> is a PR the stage may check out; its head as the
+# provider answers now, before the stage, counts as an existing commit even when
+# it is not fetched yet.
 _guard_record() {
-  local _f
-  _GUARD_BEFORE=()
+  local _f _pr="${1:-}" _sha=""
+  _GUARD_BEFORE=() _GUARD_OLD=""
   _GUARD_HEAD="$(_guard_head)"
+  if [ -n "$_GUARD_HEAD" ]; then
+    _GUARD_OLD="$_GUARD_HEAD"$'\n'"$(_guard_git for-each-ref --format='%(objectname)' 2>/dev/null)"
+    if [ -n "$_pr" ]; then
+      _sha="$(bash "$(dirname "${BASH_SOURCE[0]}")/pipeline-vcs.sh" pr-head "$_pr" 2>/dev/null </dev/null | head -n 1)" || _sha=""
+    fi
+    # A full commit id only: a name such as HEAD would be read after the stage.
+    [[ ! "$_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || _GUARD_OLD+=$'\n'"$_sha"
+  fi
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do _GUARD_BEFORE+=("$(_guard_sum "$_f")"); done
 }
+# _guard_existed <commit>: rc 0 when <commit> is reachable from a _GUARD_OLD one,
+# so the stage did not make it. A commit the stage adds never is.
+_guard_existed() {
+  local _new
+  _new="$(printf '%s\n' "$_GUARD_OLD" \
+    | _guard_git cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null \
+    | awk '$2 == "commit" || $2 == "tag" { print "^" $1 }' \
+    | _guard_git rev-list -n 1 "$1" --stdin 2>/dev/null)" || return 1
+  [ -z "$_new" ]
+}
 # _guard_at_head <file> (#1128): rc 0 when <file> is the repo's own config, HEAD
-# moved since _guard_record, and the file is what the new HEAD holds: a regular
-# file matching its tracked copy, or nothing when HEAD tracks none. A checkout,
-# not an edit. Any doubt is rc 1.
+# moved since _guard_record to a commit that existed before it, and the file is
+# what that commit holds: a regular file matching its tracked copy, or nothing
+# when it tracks none. A checkout, not an edit or a commit. Any doubt is rc 1.
 _guard_at_head() {
   local _repo="$_GUARD_TOP/talos.pipeline.json" _head _tracked
   [ "$1" = "$_GUARD_REPO" ] && [ -n "$_GUARD_HEAD" ] || return 1
   _head="$(_guard_head)"
-  [ -n "$_head" ] && [ "$_head" != "$_GUARD_HEAD" ] || return 1
+  [ -n "$_head" ] && [ "$_head" != "$_GUARD_HEAD" ] && _guard_existed "$_head" || return 1
   if [ ! -e "$_repo" ] && [ ! -L "$_repo" ]; then
     [ ! -e "$1" ] && [ ! -L "$1" ] || return 1
-    _tracked="$(git -C "$_GUARD_TOP" ls-tree "$_head" -- talos.pipeline.json 2>/dev/null)" || return 1
+    _tracked="$(_guard_git ls-tree "$_head" -- talos.pipeline.json 2>/dev/null)" || return 1
     [ -z "$_tracked" ]
   else
     # <file> may be another path to the repo's config: it must still lead there.
     [ -f "$_repo" ] && [ ! -L "$_repo" ] && [ "$1" -ef "$_repo" ] || return 1
-    _tracked="$(git -C "$_GUARD_TOP" rev-parse -q --verify "$_head:talos.pipeline.json" 2>/dev/null)" || return 1
-    [ "$(git -C "$_GUARD_TOP" hash-object talos.pipeline.json 2>/dev/null)" = "$_tracked" ]
+    _tracked="$(_guard_git rev-parse -q --verify "$_head:talos.pipeline.json" 2>/dev/null)" || return 1
+    [ "$(_guard_git hash-object --no-filters talos.pipeline.json 2>/dev/null)" = "$_tracked" ]
   fi
 }
 # _guard_changed: prints the first file that differs from _guard_record and is
