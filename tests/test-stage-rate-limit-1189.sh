@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# A stage blocked only by the provider's rate limit is a wait (#1189).
+#   AC1  QA `BLOCKED: environment: rate-limited reset=<epoch>`: the run's
+#        rate-limited wait, no pipeline:blocked label, the lease released
+#   AC2  ... also with the marker on a line of its own below the BLOCKED: line
+#   AC3  ... and for developer, reviewer, security, docs and adversarial
+#   AC4  their prompts and QA's name exit 7 and that ending
+#   AC5  a QA environment block without the marker is the #751 stop (same)
+#   AC6  a reviewer block without the marker is the #580 stop (same)
+# AC7 is prose. `talos.sh run` is driven on stubs, as
+# tests/test-qa-environment-751.sh does. No GitHub call, no LLM call.
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+use_stubs
+
+export CLAUDE_CONFIG_DIR="$SANDBOX/cc" TALOS_RETRY_SLEEP_SCALE=0
+GS="$SANDBOX/gs"
+STUB_DIR="$SANDBOX/stub"
+export STUB_DIR
+mkdir -p "$GS" "$STUB_DIR" "$SANDBOX/templates"
+cp "$TALOS_ROOT"/scripts/* "$GS/"
+cp -R "$TALOS_ROOT/templates/prompts" "$SANDBOX/templates/"
+cp -R "$TALOS_ROOT/templates/comments" "$SANDBOX/templates/"
+cat > "$SANDBOX/stub-body" <<'TALOS_stubbody1189Qw7Rm'
+#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+n="$(basename "$0" .sh)"; n="${n#pipeline-}"
+if [ "$n" = "vcs" ]; then key="$1"; else key="$n"; fi
+printf "%s %s\n" "$n" "$*" >> "$d/journal"
+if [ "$key" = "list-prs" ] || [ "$key" = "list-needs-owner" ] || [ "$key" = "list-issues" ]; then printf "[]"; exit 0; fi
+if [ "$n" = "hooks" ]; then cat > "$d/hooks.stdin"; fi
+if [ "$n" = "notify" ] && [ "${3:-}" = "-" ]; then cat > "$d/notify.stdin"; fi
+a1="${2:-}"
+if [ -f "$d/$key.$a1" ]; then cat "$d/$key.$a1"; elif [ -f "$d/$key.out" ]; then cat "$d/$key.out"; fi
+rc=0
+if [ -f "$d/$key.$a1.rc" ]; then rc="$(cat "$d/$key.$a1.rc")"; elif [ -f "$d/$key.rc" ]; then rc="$(cat "$d/$key.rc")"; fi
+exit "$rc"
+TALOS_stubbody1189Qw7Rm
+for s in pipeline-vcs.sh pipeline-notify.sh pipeline-hooks.sh pipeline-budget.sh pipeline-events.sh pipeline-status.sh; do
+  cp "$SANDBOX/stub-body" "$GS/$s"
+done
+cat > "$GS/pipeline-agent.sh" <<'TALOS_stubagent1189Hn4Vx'
+#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+cat > "$d/agent.stdin"
+printf "agent %s\n" "$1" >> "$d/journal"
+cat "$d/message.$1" 2>/dev/null
+exit 0
+TALOS_stubagent1189Hn4Vx
+cat > "$GS/pipeline-status-file.sh" <<'TALOS_stubstatus1189Bk2Zp'
+#!/usr/bin/env bash
+cat "${STUB_DIR:?}/collect.json"
+TALOS_stubstatus1189Bk2Zp
+# The docs stage's two collaborators with a checkout: the worktree of the PR's
+# branch is the sandbox itself.
+cat > "$GS/pipeline-worktree.sh" <<'TALOS_stubwt1189Lc8Ty'
+#!/usr/bin/env bash
+[ "$1" = pr-worktree ] && printf '%s\n' "${SANDBOX:?}"
+[ "$1" != handoff ] || exit 1
+exit 0
+TALOS_stubwt1189Lc8Ty
+export SANDBOX
+
+export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
+LEASE="$SANDBOX/.git/talos-lease.ledger"
+ERR="$SANDBOX/stderr"
+NOW=12000
+RESET=$((NOW + 120))
+journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
+
+# fixture ROLE MESSAGE -- issue 9 (and, past the developer, PR 12) at ROLE's
+# stage; ROLE's agent answers MESSAGE.
+fixture() {
+  local role="$1" label=pipeline:review
+  rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
+  rm -f "$LEASE" "${LEASE:?}.lock.d"
+  printf '%s' '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": false, "pm": false, "qa": true, "docs": true, "reviewer": true, "security": true, "adversarial": true}, "pr": {"draft": false}, "comments": {"enabled": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
+    > "$PIPELINE_CONFIG"
+  if [ "$role" = developer ]; then
+    label=pipeline:dev
+    printf '{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[],"inflight":[9],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.json"
+  else
+    printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' \
+      "$role" > "$STUB_DIR/collect.json"
+  fi
+  printf '{"number": 9, "title": "t", "body": "- [ ] an item", "state": "open", "labels": [{"name": "%s"}], "comments": []}' \
+    "$label" > "$STUB_DIR/view-issue.9"
+  printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
+  printf 'README.md\n' > "$STUB_DIR/pr-files.12"
+  printf '%s\n' "$2" > "$STUB_DIR/message.$role"
+}
+rn() { OUT="$(TALOS_LEASE_TTL_S=1800 TALOS_NOW=$NOW bash "$GS/talos.sh" run --issue 9 --max-iterations 1 2>"$ERR")"; RC=$?; }
+stop_line() { printf '%s\n' "$OUT" | grep '^stop '; }
+
+# assert_wait ID ROLE -- the run ended on the rate-limit wait and wrote no block.
+assert_wait() {
+  assert_contains "$(journal)" "agent $2" "$1 $2: the stage was dispatched" "$OUT $(cat "$ERR")"
+  assert_eq "0" "$RC" "$1 $2: exit 0"
+  assert_eq "stop action=wait reason=rate-limited retry_after_s=120" "$(stop_line)" "$1 $2: the rate-limited wait, to the reset" "$(cat "$ERR")"
+  assert_not_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "$1 $2: the PR is not blocked"
+  assert_not_contains "$(journal)" "vcs label-issue 9 --add pipeline:blocked" "$1 $2: the issue is not blocked"
+  assert_not_contains "$(journal)" "hooks post_stage" "$1 $2: done did not run, so no attempt is recorded"
+  assert_eq "0" "$(grep -c '^issue=9 ' "$LEASE" 2>/dev/null || true)" "$1 $2: the issue's lease is released"
+}
+
+# ── AC1: the marker ends the BLOCKED: line ───────────────────────────────────
+fixture qa "BLOCKED: environment: rate-limited reset=$RESET"
+rn
+assert_wait AC1 qa
+assert_not_contains "$OUT" "reason=environment" "AC1 qa: no environment stop"
+assert_contains "$(cat "$ERR")" "BLOCKED: environment: rate-limited reset=$RESET" "AC1 qa: the stage's line is relayed"
+
+# ── AC2: the marker on its own line ──────────────────────────────────────────
+fixture qa "BLOCKED: environment: GitHub rate limit blocked the spec read
+
+  rate-limited reset=$RESET  "
+rn
+assert_wait AC2 qa
+assert_not_contains "$OUT" "reason=environment" "AC2 qa: no environment stop"
+
+# ── AC3: every other role ────────────────────────────────────────────────────
+for role in developer reviewer security docs adversarial; do
+  fixture "$role" "BLOCKED: environment: rate-limited reset=$RESET"
+  rn
+  assert_wait AC3 "$role"
+  assert_not_contains "$OUT" "reason=stage-blocked" "AC3 $role: no stage-blocked stop"
+done
+
+# ── AC4: the prompts ─────────────────────────────────────────────────────────
+for role in qa developer reviewer security docs adversarial; do
+  text="$(cd "$SANDBOX" && talos_prompt_text "$role" --issue 5 --pr 7)"
+  rule="$(printf '%s\n' "$text" | grep 'exits 7')"
+  assert_contains "$rule" "rate-limited" "AC4 $role prompt: the rule names exit 7 as the rate limit"
+  assert_contains "$rule" 'BLOCKED: environment: rate-limited reset=<epoch>' "AC4 $role prompt: it gives the ending"
+done
+
+# ── AC5 / AC6: without the marker nothing changes ────────────────────────────
+fixture qa 'BLOCKED: environment: verify.ready failed'
+rn
+assert_eq "stop reason=environment issue=9 pr=12" "$(stop_line)" "AC5 qa: the environment stop" "$(cat "$ERR")"
+assert_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "AC5 qa: the PR is blocked"
+assert_contains "$(journal)" "vcs label-issue 9 --add pipeline:blocked" "AC5 qa: the issue is blocked"
+
+fixture reviewer 'BLOCKED: spec unreadable'
+rn
+assert_eq "stop reason=stage-blocked role=reviewer" "$(stop_line)" "AC6 reviewer: the stage-blocked stop" "$(cat "$ERR")"
+assert_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "AC6 reviewer: the PR is blocked"
+
+# Only a BLOCKED: ending is read for the marker, and only a whole line or the
+# BLOCKED: line's end counts: a quoted mention is not it.
+fixture reviewer "BLOCKED: spec unreadable
+the verb printed rate-limited reset=$RESET earlier"
+rn
+assert_eq "stop reason=stage-blocked role=reviewer" "$(stop_line)" "AC6 reviewer: a mention inside a later line is not the marker" "$(cat "$ERR")"
+
+finish
