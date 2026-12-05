@@ -134,7 +134,8 @@ backend.
 Also ask (2 more questions, defaults shown, only if the user wants to change them):
 > "Two more role toggles, both fine to leave at their defaults:
 > - Skip PM when an issue's body is already a usable spec (an acceptance-criteria
->   heading with checklist items, or the `spec:ready` label)? [on — `roles.pm_skip_when_spec_present`]
+>   heading with checklist items, or the `spec:ready` label, and
+>   `pipeline-criteria.sh spec-usable` passes)? [on — `roles.pm_skip_when_spec_present`]
 > - How should docs decide whether to dispatch: `auto` (`docs-gate` skips the
 >   docs subagent, and stamps docs:done, when the PR touches none of README.md,
 >   docs/* or scripts/pipeline-defaults.sh; it dispatches when the PR touches any of them) or `always` (docs subagent always
