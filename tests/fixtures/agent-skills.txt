@@ -24,3 +24,7 @@ source-driven-development
 spec-driven-development
 test-driven-development
 using-agent-skills
+# Not agent-skills: shipped by @tanstack/oracles (install.sh writes pointers, #1144).
+oracles-design
+oracles-evaluate-review
+oracles-review
