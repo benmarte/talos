@@ -510,7 +510,7 @@ post_stage() {
   # as unknown (null).
   case "$effort" in
     ''|low|medium|high|max) ;;
-    *) echo "pipeline-hooks: --effort value is not low, medium, high or max -- ignoring it" >&2; effort="" ;;
+    *) echo "pipeline-hooks: --effort value is not low, medium, high or max -- the event records null" >&2; effort="" ;;
   esac
   # #616: the pool that paid; anything but api or plan drops the key.
   case "$pool" in

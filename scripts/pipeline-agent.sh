@@ -264,8 +264,9 @@
 # agents.effort is set. A runner_cmd maps it to its own CLI's effort/reasoning
 # flag, e.g. case "$TALOS_EFFORT" in low) set -- --reasoning-effort low ;; esac.
 # TALOS_SHAPE (#1132) is read from the caller (talos.sh run passes the prompt's
-# shape) and not passed on. `restamp` makes the claude runner use the
-# restamp_effort chain; a failover profile entry keeps its own effort.
+# shape; the LLM loop sets it on a re-stamp, refs/restamp.md) and not passed on.
+# `restamp` makes the claude runner use the restamp_effort chain; a failover
+# profile entry keeps its own effort.
 # Verify scripts can assert they are running in the correct worktree:
 #   if [ "${TALOS_ISSUE_NUMBER:-}" != "$EXPECTED" ]; then exit 1; fi
 #

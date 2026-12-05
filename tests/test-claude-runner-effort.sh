@@ -201,14 +201,16 @@ cp "$SANDBOX/cfg-cache.orig" "$INST/scripts/pipeline-cfg-cache.sh"
 assert_eq "0" "$RC" "AC7 the stage still runs"
 assert_eq "1" "$(grep -c '^CLAUDE ARGS' "$RUNNER_LOG")" "AC7 claude was started"
 assert_eq "0" "$(count_effort)" "AC7 an effort outside the enum is never passed"
-assert_eq "1" "$(grep -c "^pipeline-agent: .*effort.*turbo.*must be one of low, medium, high, max\|^pipeline-agent: .*effort.*must be one of low, medium, high, max.*turbo" "$ERR")" \
+assert_eq "1" "$(grep -Ec "^pipeline-agent: .*effort.*turbo.*must be one of low, medium, high, max|^pipeline-agent: .*effort.*must be one of low, medium, high, max.*turbo" "$ERR")" \
   "AC7 one stderr line names the refused effort"
 assert_eq "None" "$(event_effort)" "AC7 the event records no effort"
 
 # ── AC8: the config reader already refuses a bad value (guard) ──────────────
 run '{"agents": {"effort": "turbo"}}'
+assert_contains "$ARGV" "CLAUDE ARGS" "AC8 claude was started with an invalid agents.effort"
 assert_eq "0" "$(count_effort)" "AC8 an invalid agents.effort is not passed"
 run '{"agents": {"roles": {"developer": {"effort": "xhigh"}}}}'
+assert_contains "$ARGV" "CLAUDE ARGS" "AC8 claude was started with an invalid role effort"
 assert_eq "0" "$(count_effort)" "AC8 an invalid role effort is not passed"
 
 # ── AC9: the stage event and post_stage --effort ────────────────────────────
@@ -256,6 +258,7 @@ assert_eq '`sonnet`' "$(cell pm)" "AC11 a value outside the enum is not shown"
 # ── AC12 / AC13: other runners and --resolve are unchanged (guards) ─────────
 for _r in codex gemini pi antigravity; do
   run '{"agents": {"runner": "'"$_r"'", "effort": "high"}}'
+  assert_contains "$(cat "$RUNNER_LOG")" " ARGS:" "AC12 $_r was started"
   assert_not_contains "$(cat "$RUNNER_LOG")" "--effort" "AC12 $_r gets no --effort from the config"
 done
 run '{"agents": {"runner": "custom", "effort": "high", "runner_cmd": "printf \"EFFORT=%s\" \"$TALOS_EFFORT\""}}'
