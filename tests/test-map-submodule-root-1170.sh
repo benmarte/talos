@@ -22,8 +22,8 @@ new_repo() {  # <dir>: a repository with one commit, independent of ambient git 
 render() {  # <checkout> <home>: `talos.sh map` as run in that checkout
   (cd "${1:?}" && TALOS_HOME="$2" bash "$TALOS" map > "$SANDBOX/out" 2>&1)
 }
-entry() {  # <home> <python expression over e, the acme/widget entry, with scripts/ importable>
-  python3 -I -c '
+entry() {  # <home> <python expression over e, the acme/widget entry>; -B: no __pycache__ in scripts/
+  python3 -I -B -c '
 import json, os, sys, types
 sys.path.insert(0, sys.argv[3])
 import talos_settings_projects as projects
