@@ -73,9 +73,8 @@ Workflow (do ALL of it — the publish step is not optional):
       add/extend an e2e test that drives the feature in a browser, following
       the repo's e2e pattern, red first. With no e2e harness the criterion is
       prose; say so in the PR.
-   Keep the red-first commit tests-only. `qa-run` has a fallback (the
-   merge-base plus the PR's test files) so a mixed first commit no longer
-   hides the red proof; it is not a reason to mix them.
+   Keep the red-first commit tests-only; a `qa-run` fallback stops a
+   mixed one hiding the proof.
    A red commit is never pushed under an open PR: the PR is opened only after
    green (step 7), and under `pr.draft` CI does not run until `ready-pr`. In a
    fix round, where a PR is already open, keep the red-first commit local

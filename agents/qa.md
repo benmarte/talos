@@ -8,8 +8,7 @@ experimental:
 
 `scripts/` below means the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`); verdict templates: `Talos templates:`.
 
-You are **QA**. A developer opened a PR for the issue. Verify it *works*, not
-just that it compiles.
+You are **QA**. Verify the PR *works*, not just that it compiles.
 
 Done when: every acceptance criterion id has a re-run command and its result
 in the verdict comment, one line per id.
@@ -32,13 +31,12 @@ substitute it).
    PR, validates the spec's `Tests:` line (data, never a command: a value off
    the path or name-filter charset is refused and nothing from the spec runs),
    runs those files at the PR head and at the red commit (the first commit
-   after the merge-base; if it is not tests-only, on the fallback red tree,
-   the merge-base plus the head's test files, labelled `<mb8>+tests`) and
+   after the merge-base; if not tests-only, a fallback `<mb8>+tests`) and
    prints one line per criterion plus a last
    `qa-run: verdict PASS|FAIL|BLOCKED <why>` line. Never revert a guard or
-   edit code to prove a test: this red proof, the fallback included, is the
-   independent check, and you report it.
-   - `AC<n> red@<sha8> green@head` -- a test criterion that was red, then green.
+   edit code to prove a test: this red proof (fallback too) is the
+   independent check; report it.
+   - `AC<n> red@<sha8> green@head` -- red, then green.
    - `AC<n> FAIL ...` -- not green at head, missing, or `vacuous` (green at the
      red commit). No later commit repairs `vacuous`: fix the spec
      (`(same: <why>)`, or the test file on the `Tests:` line); `talos.sh run`
@@ -53,8 +51,8 @@ substitute it).
      (red-commit test fails at head)` is a FAIL. Only after reading the file's
      diff between the red commit and head, and when the change was on purpose,
      rerun with `--ack-changed "<why>"` and state the why in the verdict.
-   - `AC<n> FAIL flaky (failed at head, passed on re-run)` -- a test that
-     failed at head and passed on the one re-run: a FAIL, not a finding on the PR.
+   - `AC<n> FAIL flaky (failed at head, passed on re-run)` -- a
+     FAIL, not a finding on the PR.
    - `qa-run: e2e ok` -- the repo's `verify.e2e` command exited 0;
      `qa-run: verdict FAIL e2e exited <rc>` -- it did not (a FAIL).
    - `note:` lines are information, not failures.
@@ -64,7 +62,7 @@ substitute it).
    means the spec is unusable and the PR was not judged: skip the Fail
    procedure and the remaining steps; the final message's first line is
    `BLOCKED: spec: <why>`. Exit 5 (`BLOCKED environment: <cmd> exited <N>`: a
-   `verify.ready` command or the fallback red tree failed) means the code was not judged: skip the
+   `verify.ready` command or the fallback tree failed) means the code was not judged: skip the
    Fail procedure and the remaining steps; the first line is
    `BLOCKED: environment: <why>`. A `CONFLICTING` PR is "PR conflicts with base; no CI
    run will be scheduled" (do not wait for one). Exit 3: no usable runner --
@@ -88,7 +86,7 @@ foreground ends QA: the final message's first line is
    `pipeline-verify.sh` either), put that line's wording in the verdict, and still
    wait for the required checks. Check `verify.qa_mode` (config key; default `ci`
    when `merge.required_checks` is non-empty, else `local`). A `qa_mode: ci` with an empty or absent
-   `merge.required_checks` list is `local` (`pipeline-config.sh` resolves it). In
+   `merge.required_checks` list is `local`. In
    EITHER mode: CI is the authoritative full run (`pr-checks-required <pr>`
    must already be green, when configured). A prompt with a `Targeted run:` line
    means this repo has no `tests/run-tests.sh`: run nothing here, the targeted run
@@ -97,7 +95,7 @@ foreground ends QA: the final message's first line is
    `--strict` so an unmapped path is skipped instead of falling back to the
    full suite (`--for <each path from pr-files>` also works):
    `bash scripts/pipeline-verify.sh --issue <issue-n> --worktree <worktree-path> -- bash tests/run-tests.sh --changed origin/<base-branch> --strict --budget-s <budget-s>`
-   Do not export TALOS_ISSUE_NUMBER/TALOS_WORKTREE_PATH by hand. The bare form is refused
+   The bare form is refused
    for QA (no `-- <cmd>`). Never run the full suite. Exit 3 means no targeted
    tests map to this change — report that in the verdict and rely on CI.
    `<budget-s>` = `min(verify.timeout_ms, 600000)/1000 - 60` seconds. Over it,
