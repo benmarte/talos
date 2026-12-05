@@ -7742,7 +7742,8 @@ _talos_run_dispatch() {
     # A PR list that cannot be read proves nothing new (#656): the wait alone.
     _np=""
     if [ "$_role" = developer ] && [ -z "$_pr" ] && [ "$_o0ok" -eq 1 ]; then
-      _np="$(_run_new_pr "$_n" "$_o0")" || _np=""
+      _np="$(_run_new_pr "$_n" "$_o0")" \
+        || { _np=""; _talos_warn rate-wait-pr-unproven "issue=$_n"; }
     fi
     if [ -n "$_np" ]; then
       _talos_run_record_pr_opened "$_np" "$_n" "$_CFG_CACHE_DIR/agent.out"

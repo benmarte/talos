@@ -173,6 +173,8 @@ printf 'printf 1 > "$d/find-pr.9.rc"\n' >> "$STUB_DIR/hook.developer"
 rn
 assert_eq "stop action=wait reason=rate-limited retry_after_s=120" "$(stop_line)" "AC3 unreadable list: the rate-limited wait" "$(cat "$ERR")"
 assert_not_contains "$(journal)" "hooks post_stage" "AC3 unreadable list: nothing is recorded for an unproven PR"
+# An unreadable list is said, never taken for a list with no new PR in it.
+assert_contains "$OUT" "warn reason=rate-wait-pr-unproven issue=9" "AC3 unreadable list: the unproven PR is warned about" "$(cat "$ERR")"
 
 # ── AC3: a developer fix round that ends rate-limited is dispatched again ────
 # The round's gate has unblocked the PR by then, so routing alone would send the
