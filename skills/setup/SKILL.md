@@ -46,7 +46,7 @@ Run these detections (silently, just to have the answers ready):
 # Repo info
 git remote get-url origin 2>/dev/null
 git branch --show-current 2>/dev/null
-git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||'  # default branch
+git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||'  # default branch
 ```
 
 Detect likely VCS provider from the origin URL:
