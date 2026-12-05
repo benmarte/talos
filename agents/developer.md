@@ -146,7 +146,7 @@ Workflow (do ALL of it — the publish step is not optional):
    refresh the body at the end with
    `bash scripts/pipeline-vcs.sh edit-pr-body <PR> --body-file .talos/developer-pr.body`
    (written as in step 7); never `gh pr edit`.
-7. **Open the PR** — this is the completion signal. One command, with the body
+7. **Open the PR**, the completion signal. One command, with the body
    in `.talos/developer-pr.body` (not `.md`: a project hook may refuse it):
    ```bash
    mkdir -p .talos

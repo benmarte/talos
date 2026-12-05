@@ -4210,7 +4210,7 @@ _TALOS_PROMPT_NAMES="ISSUE PR ROLE ROLE_TITLE BASE_BRANCH VCS_PROVIDER COMMENTS_
   VERIFY_TIMEOUT_LINE SPEC_SOURCE ISOLATION_NOTE PRIOR_STAGE_SUMMARY HANDOFF_LINE DRAFT_PR_LINE FIX_ROUND_LINES
   PASSED_LEAD DOCS_DIFF_INSTRUCTION TITLE BODY RESTAMP_INPUTS STOP_RULE QA_CI_WAIT_LINE QA_RULE QA_GATE_STEP
   QA_TARGETED_LINE QA_WALK_LINE QA_CI_STEP CI_FAILURE_BLOCK DEV_TESTS_LINE FINAL_VERIFY_LINE WORKTREE_PATH CHANGE_BLOCK GUIDE_BLOCK SCRIPTS_DIR TEMPLATES_DIR INSTALL_LINES
-  VERIFY_WORKTREE_FLAG VERIFY_WORKTREE_NOTE QA_RUN_LINE"
+  VERIFY_WORKTREE_FLAG VERIFY_WORKTREE_NOTE QA_RUN_LINE RATE_RULE"
 
 # The renderer: argv = template, values file, output file, allowed names. The
 # values file is NUL-delimited NAME, VALUE pairs; a NAME written `<NAME` carries
@@ -4739,6 +4739,7 @@ _talos_prompt() {
   [ "$_shape" != restamp ] || _h="$_h — re-stamp"
   _talos_pv HEADER "$_h"
   _talos_pf STOP_RULE "$_tpl/_stop-rule.md"
+  _talos_pf RATE_RULE "$_tpl/_rate-rule.md"
   # An empty --prior-file is no prior summary: `none`, never a blank line. Any
   # other goes in as data between delimiter lines it cannot forge (#1178).
   if [ -n "$_prior" ] && [ -n "$(cat "$_prior")" ]; then
@@ -6785,6 +6786,18 @@ print(word)
   printf '%s' "$_w"
 }
 
+# _run_rate_marker <file> (#1189): a final message whose first non-blank line is
+# `BLOCKED:` and that names the provider's rate limit -- `rate-limited
+# reset=<epoch>` ends that line, or is a line of its own: print that marker, 0.
+_run_rate_marker() {
+  local _l
+  _l="$(grep -m 1 -v '^[[:space:]]*$' "$1" 2>/dev/null)"
+  case "${_l#"${_l%%[![:space:]]*}"}" in "BLOCKED:"*) : ;; *) return 1 ;; esac
+  { printf '%s\n' "$_l" | LC_ALL=C sed -n 's/^.*[[:space:]]\(rate-limited reset=[0-9]\{1,12\}\)[[:space:]]*$/\1/p'
+    LC_ALL=C sed -n 's/^[[:space:]]*\(rate-limited reset=[0-9]\{1,12\}\)[[:space:]]*$/\1/p' "$1"
+  } | grep -m 1 .
+}
+
 # _run_open_prs <issue> (#656): the numbers of the issue's open PRs, one per line,
 # from `find-pr <issue> open` (one JSON object per line). Non-zero when the list
 # is unreadable: a non-zero exit (2, not implemented, included) or a line
@@ -7160,6 +7173,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                 _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_act")"
                 case "$_pr" in ''|*[!0-9]*) _talos_stop state-unavailable ;; esac
                 case "$_n" in ''|*[!0-9]*) _talos_stop state-unavailable ;; esac
+                # A kept fix round goes before anything is marked ready (#1189).
+                ! _talos_run_fix_resume "$_act" 1 || continue
                 _talos_run_draft_complete "$_pr" "$_n"
                 continue ;;
               "action=wait reason=blocked"*)
@@ -7179,6 +7194,12 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
       *) _talos_stop state-unavailable ;;
     esac
     _RUN_ACT="${_act#action=}"
+    # A fix round the rate limit ended goes before the stage `next` names for
+    # its unchanged head (#1189). A developer answer is the owner's newer reply.
+    case "$_RUN_ACT" in
+      "dispatch stage=developer "*) : ;;
+      "dispatch stage="*) ! _talos_run_fix_resume "$_RUN_ACT" 0 || continue ;;
+    esac
 
     case "$_RUN_ACT" in
       "merge pr="*)
@@ -7698,6 +7719,18 @@ print(min(new) if new else "")' "$_o0" "$_o1")" || _w=""
     esac
   fi
 
+  # #1189: a stage blocked only by the provider's rate limit is the #1004 wait:
+  # `done` does not run, so no label is written and no attempt is counted, and
+  # the next run dispatches the stage again. A developer fix round is kept for
+  # that run; any other developer ending on the PR spends a kept one.
+  if [ "$_v" = BLOCKED ] && _w="$(_run_rate_marker "$_CFG_CACHE_DIR/agent.out")"; then
+    _talos_relay blocked "$(grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | head -c 300)"
+    rm -f "${_f:?}"
+    [ "$_role" != developer ] || [ "$_shape" != fix-round ] || _talos_run_fix_keep "$_pr" "$_prior"
+    _talos_rate_wait "$_w"
+  fi
+  [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_fix_drop "$_pr"
+
   # #1127: the planner has no verdict word; its answer is the plan to act on. One
   # that cannot be acted on in full blocks the epic and ends the run in there.
   if [ "$_role:$_v" = planner:none ]; then
@@ -7884,15 +7917,20 @@ _talos_run_approval_fresh() {
   grep -q '^stale role=' <<<"$_OUT" && ! grep -q "^stale role=$1 " <<<"$_OUT"
 }
 
-# _talos_run_fix_gate <issue> <stage> <pr>: `gate fix-round` before a developer
-# fix round (the budget guard, the same-area check, the attempt ceilings, the
-# unblock right before the round). It returns on verdict=redispatch only. A
-# block or an ask-owner is the gate's answer, its writes done inside it: the run
-# ends clean with that line, `stop verdict=block reason=<why>` or `stop
+# _talos_run_fix_gate <issue> <stage> <pr> <head>: `gate fix-round` before a
+# developer fix round (the budget guard, the same-area check, the attempt
+# ceilings, the unblock right before the round). It returns on verdict=redispatch
+# only. A block or an ask-owner is the gate's answer, its writes done inside it:
+# the run ends clean with that line, `stop verdict=block reason=<why>` or `stop
 # verdict=ask-owner reason=design-decision stage=<stage> [rounds=<k>
-# area=<files>]`. Any other answer is `stop reason=state-unavailable`.
+# area=<files>]`. Any other answer is `stop reason=state-unavailable`. The
+# round's stage and <head> are noted for a round the rate limit ends (#1189).
+_RUN_FIX_STAGE=""
+_RUN_FIX_HEAD=""
 _talos_run_fix_gate() {
   local _r _why
+  _RUN_FIX_STAGE="$2"
+  _RUN_FIX_HEAD="$4"
   _r="$(bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"
   _talos_relay gate-fix-round "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   case "$_r" in
@@ -8112,7 +8150,7 @@ _talos_run_qa_fail() {
     _talos_end
   fi
   printf '%s\n' "$_head" | _talos_scratch "$_f" || _talos_stop scratch-unavailable
-  _talos_run_fix_gate "$_n" qa "$_pr"
+  _talos_run_fix_gate "$_n" qa "$_pr" "$_head"
   # `done` freed the lease with the QA stage; the developer's write is leased
   # again, as next's dispatch path leases it.
   _talos_run_lease "$_n"
@@ -8215,7 +8253,7 @@ _talos_run_review_round() {
   local _pr="$1" _n="$2" _role="$3" _sum="$4" _head
   _talos_pr_head "$_pr"
   _head="$_OUT"
-  _talos_run_fix_gate "$_n" "$_role" "$_pr"
+  _talos_run_fix_gate "$_n" "$_role" "$_pr" "$_head"
   [ "$5" -eq 0 ] || _talos_run_lease "$_n"
   _talos_run_dispatch "dispatch stage=developer pr=$_pr issue=$_n" fix-round "$_sum"
   _talos_pr_head "$_pr"
@@ -8225,6 +8263,53 @@ _talos_run_review_round() {
     _talos_emit stop "reason=fix-round-unchanged-head pr=$_pr issue=$_n"
     _talos_end
   fi
+}
+
+# A developer fix round the rate limit ends (#1189) has had its gate: the attempt
+# is recorded and the PR unblocked, so `next` alone would send the unchanged head
+# back to a review stage or QA. The round is kept in the clone, one file per PR in
+# the git common dir: line 1 the head, line 2 the gate's stage, then the
+# developer's prior stage summary. The next developer ending on the PR that is not
+# the rate limit drops it.
+_talos_run_fix_file() {
+  local _l
+  _l="$(_talos_lease_file)" || return 1
+  printf '%s/talos-fix-resume.%s' "${_l%/*}" "$1"
+}
+
+# _talos_run_fix_keep <pr> <summary-file>: keep the round `_talos_run_fix_gate`
+# last cleared. A write that fails is a warning: the wait stands.
+_talos_run_fix_keep() {
+  local _f
+  _f="$(_talos_run_fix_file "$1")" \
+    && { printf '%s\n%s\n' "$_RUN_FIX_HEAD" "$_RUN_FIX_STAGE" && cat "$2"; } > "$_f.tmp" \
+    && mv -f "$_f.tmp" "$_f" || _talos_warn fix-resume-unwritten "pr=$1"
+}
+
+_talos_run_fix_drop() {
+  local _f
+  ! _f="$(_talos_run_fix_file "$1")" || rm -f "${_f:?}"
+}
+
+# _talos_run_fix_resume <action> <lease 1|0>: <action> names a PR and its issue.
+# A kept round of that PR whose head is unchanged goes back through
+# `_talos_run_review_round` -- `gate fix-round`, whose attempt record is keyed by
+# stage and head and so counts nothing new, then the developer -- and returns 0.
+# Otherwise 1; a head that moved is routed as usual and drops the round.
+_talos_run_fix_resume() {
+  local _pr _n _f _kept="" _stage="" _sum="$_CFG_CACHE_DIR/fix-resume.summary"
+  _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$1")"
+  _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$1")"
+  [ -n "$_pr" ] && [ -n "$_n" ] || return 1
+  _f="$(_talos_run_fix_file "$_pr")" && [ -f "$_f" ] || return 1
+  { IFS= read -r _kept && IFS= read -r _stage; } < "$_f"
+  _talos_pr_head "$_pr"
+  if [ "$_OUT" != "$_kept" ] || [ -z "$_stage" ]; then
+    _talos_run_fix_drop "$_pr"
+    return 1
+  fi
+  tail -n +3 "$_f" | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
+  _talos_run_review_round "$_pr" "$_n" "$_stage" "$_sum" "$2"
 }
 
 # _talos_run_merge_conflict <pr> <issue> (#850): the merge gate answered

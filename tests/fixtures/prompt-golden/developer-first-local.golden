@@ -28,6 +28,7 @@ itself (never export TALOS_ISSUE_NUMBER / TALOS_WORKTREE_PATH by hand):
 
 Verify commands (run once, immediately before your final commit):
 bash lint.sh
+A Talos verb that exits 7 (rate-limited) ends the stage: stop at once, add no label, and end with `BLOCKED: environment: rate-limited reset=<epoch>` as the first line, the epoch copied from the verb's stderr `rate-limited reset=<epoch>` line.
 
 If you stop, block, or ask instead of completing: name the file and quote
 the line that made you stop, and say whether it is an explicit requirement or
