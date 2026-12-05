@@ -488,7 +488,7 @@ check_stop() {  # label reason rc args...
 }
 check_stop "no role" unknown-role 2
 check_stop "unknown role" unknown-role 2 hacker --issue 1 --summary-file "$SUM"
-check_stop "the planner has no done" unknown-role 2 planner --issue 1 --summary-file "$SUM"
+check_stop "the planner takes no verdict but BLOCKED" verdict-invalid 2 planner --issue 1 --verdict PASS --summary-file "$SUM"
 check_stop "no issue" usage 2 qa --pr 5 --verdict PASS --summary-file "$SUM"
 check_stop "non-numeric issue" usage 2 qa --issue x --pr 5 --verdict PASS --summary-file "$SUM"
 check_stop "non-numeric pr" usage 2 qa --issue 1 --pr ../x --verdict PASS --summary-file "$SUM"
@@ -516,7 +516,7 @@ check_stop "a directory is not a summary" file-unreadable 1 qa --issue 1 --pr 5 
 check_stop "an empty summary" summary-empty 1 qa --issue 1 --pr 5 --verdict PASS --summary-file "$SANDBOX/empty.txt"
 # Every verdict of the header list is accepted by its role, and nothing else is.
 for pair in validator:CONFIRMED validator:ALREADY_FIXED validator:DUPLICATE validator:NEEDS_MORE_INFO validator:SECURITY_THREAT \
-            developer:BLOCKED qa:PASS qa:FAIL qa:RESTAMP_PASS qa:RESTAMP_FAIL reviewer:APPROVED reviewer:CHANGES \
+            planner:BLOCKED developer:BLOCKED qa:PASS qa:FAIL qa:RESTAMP_PASS qa:RESTAMP_FAIL reviewer:APPROVED reviewer:CHANGES \
             reviewer:RESTAMP_PASS reviewer:RESTAMP_FAIL security:CLEAR security:FINDINGS adversarial:CLEAR adversarial:FINDINGS; do
   reset_stubs
   dn "${pair%%:*}" --issue 1 --pr 5 --verdict "${pair#*:}" --summary-file "$SUM"
