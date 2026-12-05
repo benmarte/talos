@@ -4274,13 +4274,15 @@ _talos_pf() { printf '<%s\0%s\0' "$1" "$2" >> "$_PROMPT_VALS"; }
 # _talos_pb <NAME>: stdin, built from several pieces, is the value of the
 # file-valued marker NAME (the producer is a pipe: it only prints).
 _talos_pb() { _talos_scratch "$_CFG_CACHE_DIR/pb.$1" && _talos_pf "$1" "$_CFG_CACHE_DIR/pb.$1"; }
-# _talos_fenced <lead> <file>: a line break, the lead line and the file's text in a
-# fence; nothing when no file is named. Trailing newlines of the file are dropped.
+# _talos_fenced <lead> <file>: a line break, the lead line and the file's text
+# between BEGIN_DATA_<token>/END_DATA_<token> lines of a random token absent
+# from it (#1184, replacing the fixed triple-backtick fence the data itself
+# could close); nothing when no file is named. Trailing newlines of the file
+# are dropped.
 _talos_fenced() {
   [ -n "$2" ] || return 0
-  printf '\n%s\n```\n' "$1"
-  printf '%s' "$(cat "$2")"
-  printf '\n```'
+  printf '\n%s\n' "$1"
+  python3 -I -c "$_TALOS_DELIM_FILE_PY" "$2"
 }
 
 # The delimiter around comment or stage text a prompt carries (#1178).
@@ -4298,6 +4300,15 @@ def data_token(texts):
 def delimited(data, token):
     end = "" if data.endswith("\n") else "\n"
     return "BEGIN_DATA_%s\n%s%sEND_DATA_%s" % (token, data, end, token)
+'
+
+# A file's text between delimiter lines of a random token absent from it
+# (#1184): argv = the file, stdout = delimited(data, data_token([data])) with
+# the file's trailing newlines dropped. The shape _TALOS_BLOCKED_PY emits.
+_TALOS_DELIM_FILE_PY="$_TALOS_DATA_PY"'
+import sys
+data = open(sys.argv[1], "rb").read().decode("utf-8", "surrogateescape").rstrip("\n")
+sys.stdout.write(delimited(data, data_token([data])))
 '
 
 # The PRIOR_STAGE_SUMMARY value of a non-empty --prior-file (#1178): argv = the
@@ -8255,6 +8266,16 @@ _talos_run_ci_still_red() {
   _talos_end
 }
 
+# _talos_role_findings <role> <file>: one fix-round summary block (#1184) — the
+# `<role> findings:` label and the file's bytes between delimiter lines of a
+# random token absent from them, the shape _TALOS_BLOCKED_PY emits, so no role's
+# output can imitate another's block. Prints; feed it to _talos_scratch.
+_talos_role_findings() {
+  printf '%s findings:\n' "$1"
+  python3 -I -c "$_TALOS_DELIM_FILE_PY" "$2"
+  printf '\n'
+}
+
 # _talos_run_review_fail <pr> <issue> <role> <next> (#609): a reviewer, security
 # or adversarial finding is a developer fix round too, run here as the QA round
 # is. <next> is `done`'s answer for <role>.
@@ -8269,8 +8290,11 @@ _talos_run_ci_still_red() {
 # Then, for both answers: `gate fix-round <N> <role> --pr <M>` once (<role> is
 # the first role that raised findings) and the developer in the fix-round shape.
 # Its prior stage summary is the final message of every role that raised
-# findings, in that order, each under a `<role> findings:` line. Every dispatch
-# made here is leased first: `done` freed the lease with the stage before it.
+# findings, in that order, each under a `<role> findings:` line and between
+# delimiter lines of a random token absent from it (#1184, the shape
+# _TALOS_BLOCKED_PY emits), so no role's output can imitate another's block.
+# Every dispatch made here is leased first: `done` freed the lease with the
+# stage before it.
 # The backstop: the PR head is read before the round and again after it. A
 # round that pushed nothing puts pipeline:blocked back on the PR and the issue
 # and ends the run -- `stop reason=fix-round-unchanged-head pr=<M> issue=<N>`,
@@ -8279,8 +8303,9 @@ _talos_run_ci_still_red() {
 _talos_run_review_fail() {
   local _pr="$1" _n="$2" _role="$3" _mode="$4" _sum _r _after=0 _labels="" _stale=""
   _sum="$_CFG_CACHE_DIR/review-fail.summary"
-  # agent.out holds the failing role's final message until the next dispatch.
-  { printf '%s findings:\n' "$_role" && cat "$_CFG_CACHE_DIR/agent.out"; } | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
+  # agent.out holds the failing role's final message until the next dispatch;
+  # each block is delimited (#1184), and blocks are separated by a blank line.
+  { _talos_role_findings "$_role" "$_CFG_CACHE_DIR/agent.out"; } | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
   if [ "$_mode" = batch ]; then
     # #835: a review role the decision skips is not part of the batch.
     _RR_OK=0
@@ -8308,7 +8333,7 @@ _talos_run_review_fail() {
       _RUN_BATCH=0
       case "$_RUN_NEXT" in
         batch | "fix-round stage="*)
-          { printf '\n%s findings:\n' "$_r" && cat "$_CFG_CACHE_DIR/agent.out"; } | _talos_scratch "$_sum" -a || _talos_stop scratch-unavailable ;;
+          { printf '\n'; _talos_role_findings "$_r" "$_CFG_CACHE_DIR/agent.out"; } | _talos_scratch "$_sum" -a || _talos_stop scratch-unavailable ;;
       esac
     done
   fi
@@ -8452,8 +8477,11 @@ _TALOS_FINDING_RE='^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|FINDINGS|(?i:changes nee
 # newest comment with a findings line, wherever it sits. In both modes the file
 # holds that finding and every other role's current one, in that order, each
 # under a `<role> findings:` line; `answered` adds the replies after the newest
-# owner question (#1178). Every comment body sits between delimiter lines of one
-# token per file (_TALOS_DATA_PY), so no body can imitate a label or lead.
+# owner question (#1178) — the comment whose LAST line is the needs-owner
+# marker, the same rule _TALOS_AREA_PY uses, so a comment that only quotes the
+# marker mid-body is not the question (#1184). Every comment body sits between
+# delimiter lines of one token per file (_TALOS_DATA_PY), so no body can imitate
+# a label or lead.
 _TALOS_BLOCKED_PY="$_TALOS_COMMENT_PY$_TALOS_DATA_PY"'
 import json, re, sys
 header, enforce, trusted, mode, out = sys.argv[1].strip(), sys.argv[2] == "1", set(sys.argv[3].splitlines()), sys.argv[4], sys.argv[5]
@@ -8477,7 +8505,7 @@ if mode == "blocked":
     found = bool(current)
     if current:
         role = next(r for r in REVIEW if r in current)
-asked = max([k for k, b in enumerate(cs) if ASKED.search(b)] or [-1])
+asked = max([k for k, b in enumerate(cs) if ASKED.fullmatch(last_line(b))] or [-1])
 if mode == "answered" and asked >= 0:
     q = QUESTION.match(cs[asked])
     if q and q.group(1) in REVIEW:
