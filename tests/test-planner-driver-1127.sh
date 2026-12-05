@@ -116,6 +116,13 @@ parse "$(plan "$(task 1)" "$(for i in 2 3 4 5; do task "$i" 'Batch into: 1'; don
 assert_eq "0" "$RC" "AC4 control: 4 members on one lead are accepted"
 refused "a task in another shape after the plan" "$(plan "$(task 1)" "**2. Add part 2**")"
 refused "a title that is a provider flag" "$(plan "1. --dry-run")"
+# The Azure CLI reads a file for an argument `@<file>` or `<key>=@<file>`.
+refused "a title that is an Azure CLI file reference" "$(plan "1. @/etc/hosts")"
+assert_eq "plan-invalid reason=title-at-file" "$(cat "$ERR")" "AC4 a title that is @<file>: the reason is title-at-file"
+refused "a title with a key=@file reference" "$(plan "1. note=@/etc/hosts")"
+assert_eq "plan-invalid reason=title-at-file" "$(cat "$ERR")" "AC4 a title that is <key>=@<file>: the reason is title-at-file"
+parse "$(plan "1. Bump @types/node, notes @ docs")"
+assert_eq "0" "$RC" "AC4 control: a title with an @ elsewhere is accepted"
 
 # ── the run fixture ──────────────────────────────────────────────────────────
 printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "roles": {"planner": true}, "issues": {"max_parallel": 1, "claim": false}}' > "$PIPELINE_CONFIG"
@@ -211,6 +218,7 @@ assert_blocked() {  # <ac>: the AC7 end state of epic #5
   assert_not_contains "$(gh_writes added 5)" "pipeline:epic-decomposed" "$1 the epic gets no pipeline:epic-decomposed"
   assert_not_contains "$(gh_writes removed 5)" "pipeline:confirmed" "$1 the epic keeps pipeline:confirmed"
   assert_contains "$(gh_writes added 5)" "pipeline:needs-owner" "$1 the question is parked with mark-needs-owner"
+  assert_contains "$(question)" "pipeline:blocked and pipeline:needs-owner" "$1 the question names both labels to remove"
   assert_contains "$OUT" "stop reason=stage-blocked role=planner" "$1 the run ends on the blocked planner"
 }
 
@@ -247,6 +255,7 @@ assert_eq "1" "$(agents)" "AC7 the run dispatches nothing more on the epic"
 assert_eq "0" "$(create_count)" "AC7 zero create-issue calls"
 assert_blocked AC7
 assert_contains "$(question)" "plan-invalid reason=no-plan" "AC7 the owner question names the parse reason"
+assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner" "AC7 splitting by hand names every label to change"
 assert_eq "1" "$(events planner)" "AC7 the block is recorded with done planner"
 
 # ── AC8: create-issue fails on sub-task 2 ────────────────────────────────────
@@ -275,6 +284,7 @@ assert_eq "0" "$(create_count)" "AC9 open epic:5 issues: nothing is created"
 assert_blocked AC9
 assert_contains "$(question)" "#101" "AC9 the owner question lists the open sub-issue"
 assert_not_contains "$(question)" "#88" "AC9 another epic's sub-issue is not listed"
+assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner" "AC9 keeping the sub-issues names every label to change"
 export STUB_ISSUE_LIST="[$EPIC_ITEM]"
 
 # An unreadable list at the pre-dispatch read: a scripts copy whose
@@ -288,7 +298,9 @@ cat > "$GS/scripts/pipeline-vcs.sh" <<'TALOS_Vn7qLd2HkR9sWf4c'
 #!/usr/bin/env bash
 d="${STUB_DIR:?}"
 case "$1:${2:-}" in view-issue:5) echo x >> "$d/views" ;; esac
-if [ "$1" = list-issues ] && [ "$(grep -c x "$d/views" 2>/dev/null)" -ge 2 ]; then
+if [ -n "${STUB_EPIC_LABEL_FAIL:-}" ]; then
+  case "$*" in "label-issue 5 --add pipeline:epic-decomposed"*) exit 1 ;; esac
+elif [ "$1" = list-issues ] && [ "$(grep -c x "$d/views" 2>/dev/null)" -ge 2 ]; then
   echo failed >> "$d/list-failed"
   exit 1
 fi
@@ -302,5 +314,12 @@ assert_eq "0" "$(agents)" "AC9 an unreadable issue list: no agent is dispatched"
 assert_eq "0" "$(create_count)" "AC9 an unreadable issue list: nothing is created"
 assert_blocked AC9
 assert_contains "$(question)" "could not be read" "AC9 the owner question says the list could not be read"
+
+# The sub-issues exist but the epic cannot be labelled.
+fresh "$PLAN_MSG"
+OUT="$(STUB_EPIC_LABEL_FAIL=1 bash "$GS/scripts/talos.sh" run --issue 5 2>"$ERR")"
+assert_eq "3" "$(create_count)" "AC7 control: an unlabelled epic: the sub-issues were created"
+assert_blocked "AC7 an unlabelled epic:"
+assert_contains "$(question)" "dd pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner" "AC7 an unlabelled epic: the question names every label to change"
 
 finish
