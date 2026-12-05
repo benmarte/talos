@@ -171,4 +171,42 @@ open_state "$(pr 20 18 ready), $(pr 22 19 qa)" 81
 nx
 check "action=wait reason=draft pr=20 issue=18 ref=draft-order" "AC9 a draft-ready PR still answers the draft wait"
 
+# AC2, AC5 (review of #1191): with merge.auto off, `wait reason=human-merge` is
+# what runs the hand-off (refs/human-merge.md), so a PR whose hand-off is still
+# due (`handoff_due`: no pipeline:approved yet) is not parked. The human-merge
+# PRs above are handed off.
+due() {  # $1 = PR, $2 = issue: a human-merge PR not yet handed off
+  printf '{"n": %s, "issue": %s, "head": "a4f9", "owner": false, "stage": "human-merge", "handoff_due": true}' "$1" "$2"
+}
+where() { WHERE="$(TALOS_NOW=$NOW bash "$GS/talos.sh" state --summary 2>"$ERR" | grep '^where=next:')"; }
+reset; cfg 4
+open_state "$(pr 12 9 blocked), $(due 20 18)" "" "$BLOCKED_12"
+nx
+check "action=wait reason=human-merge" "AC5 a lower blocked PR does not hide a due hand-off"
+where
+assert_eq_ctx "where=next: wait (human-merge) on PR #20 (#18)" "$WHERE" "AC5 state --summary names the PR whose hand-off is due" "$(cat "$ERR")"
+reset; cfg 4
+open_state "$(pr 20 18 human-merge), $(due 24 21)" ""
+where
+assert_eq_ctx "where=next: wait (human-merge) on PR #24 (#21)" "$WHERE" "AC5 a handed-off PR does not hide a higher due hand-off" "$(cat "$ERR")"
+reset; cfg 4; issue 81
+open_state "$(due 20 18)" 81
+nx
+check "action=wait reason=human-merge" "AC2 ready work does not postpone a due hand-off"
+
+# AC2: the real collect marks the hand-off due until pipeline:approved is set.
+item() {  # $1 = PR, $2 = issue, $3 = a further label (default none)
+  printf '{"number": %s, "headRefName": "fix/issue-%s-x", "baseRefName": "main", "isCrossRepository": false, "headRefOid": "%040d", "labels": [{"name": "pipeline:review"}, {"name": "%s"}]}' \
+    "$1" "$2" "$1" "${3:-p2}"
+}
+reset
+printf '[%s, %s]' "$(item 20 18 pipeline:approved)" "$(item 24 21)" > "$STUB_DIR/list-prs..json"
+echo '[]' > "$STUB_DIR/list-issues..json"
+echo '[]' > "$STUB_DIR/list-needs-owner.--json.json"
+OUT="$(python3 -I "$GS/pipeline-next.py" collect --vcs "$GS/pipeline-vcs.sh" \
+  --talos-labels pipeline:review,pipeline:approved --branch-prefixes fix \
+  --base-branch main --roles "" --merge-auto false 2>"$ERR")"
+GOT="$(python3 -I -c 'import json,sys; print(" ".join("%d:%s:%s" % (p["n"], p["stage"], p.get("handoff_due", False)) for p in json.load(sys.stdin)["prs"]))' <<<"$OUT")"
+assert_eq_ctx "20:human-merge:False 24:human-merge:True" "$GOT" "AC2 collect marks only the PR without pipeline:approved as due" "$(cat "$ERR")"
+
 finish
