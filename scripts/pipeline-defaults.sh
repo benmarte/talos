@@ -163,6 +163,8 @@ merge.queue_lock	enum	local	-	-	any
 merge.queue_lock_ttl_s	int	600	-	-	any
 merge.queue_solo_labels	list		-	-	any
 merge.queue_solo_paths	list		-	-	any
+merge.queue_precheck	str		-	-	repo
+merge.queue_precheck_timeout_s	int	300	-	-	any
 issues.label_filter	str	pipeline:ready	-	-	repo
 issues.skip_labels	list	pipeline:blocked\nwontfix	-	-	repo
 issues.max_parallel	int	1	-	-	any
