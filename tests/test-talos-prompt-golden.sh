@@ -136,7 +136,8 @@ case_output() {
     # The sandbox path is spelled with `//` (TMPDIR ends in /) and, on macOS, with
     # or without /private: Talos prints the pwd form, so normalise that one.
     sed -E -e "s|$TALOS_ROOT|<TALOS_ROOT>|g" -e "s|$(cd "$SANDBOX" && pwd)|<SANDBOX>|g" \
-      -e 's/^----- (BEGIN|END) (SPEC|DIFF) [A-Za-z0-9]{20,} -----$/----- \1 \2 <TOKEN> -----/' "$pf"
+      -e 's/^----- (BEGIN|END) (SPEC|DIFF) [A-Za-z0-9]{20,} -----$/----- \1 \2 <TOKEN> -----/' \
+      -e 's/(BEGIN|END)_DATA_[A-Za-z0-9]{16,}/\1_DATA_<TOKEN>/g' "$pf"
     rm -f "${pf:?}"
   else
     printf 'exit=%s\n' "$rc"
