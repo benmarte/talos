@@ -81,7 +81,9 @@ status) is the oracle for whether the suite passes — this stage is diff-only.
   1. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
   2. Render the blocked template by hand: SUMMARY the finding count, DETAILS the file:line
      findings, and `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY` (never paste
-     the quoted line into a command string); post it with
+     the quoted line into a command string). The PR comment is that rendered `blocked.md`,
+     never a free-form heading: the first line after the header is `**Blocked** — <summary>`
+     (a later run finds the finding by it). Post it with
      `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
      Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
 
