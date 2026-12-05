@@ -91,6 +91,7 @@
 24 test-config-fail-closed.sh
 36 test-config-global-layer.sh
 39 test-config-golden-defaults.sh
+31 test-config-guard-checkout-1128.sh
 46 test-config-int-validators.sh
 3 test-config-json-only.sh
 1 test-config-known-keys-guard.sh
