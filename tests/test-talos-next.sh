@@ -184,9 +184,9 @@ assert_eq "action=dispatch stage=validator issue=11" "$OUT" "AC1: max_parallel 1
 # #11 in flight: the dispatch above holds its lease, capacity 0: cap.
 printf 'issue=11 held=%s expires=%s pid=1\n' "$_now" "$((_now + 1800))" >> "$LEASE"
 nx
-assert_eq "action=wait reason=cap" "$OUT" "AC1: with max_parallel 1 and one issue in flight the answer is wait reason=cap"
+assert_eq "action=wait reason=cap held=11" "$OUT" "AC1: with max_parallel 1 and one issue in flight the answer is wait reason=cap"
 nx
-assert_eq "action=wait reason=cap" "$OUT" "AC1: the in-flight lease holds the last capacity slot (max_parallel 1)"
+assert_eq "action=wait reason=cap held=11" "$OUT" "AC1: the in-flight lease holds the last capacity slot (max_parallel 1)"
 # The lease frees (the done path): 11 is no longer queued, and the capacity
 # slot passes to the next queued issue.
 LEASE_RESET
@@ -760,7 +760,7 @@ printf 'issue=71 held=999985 expires=1001800 pid=%s\n' "$_l71" > "$LEASE"
 printf 'issue=72 held=999985 expires=1001800 pid=%s\n' "$_l72" >> "$LEASE"
 TALOS_NOW=1000000 nx
 case "$OUT" in
-  "action=wait reason=cap") pass "AC10: two live foreign pids cap the queue" ;;
+  "action=wait reason=cap held=71,72") pass "AC10: two live foreign pids cap the queue" ;;
   *) fail "AC10: two live foreign pids cap the queue" "got: $OUT" ;;
 esac
 rm "$STUB_DIR/view-issue.71.json" "$STUB_DIR/view-issue.72.json"
@@ -769,7 +769,7 @@ printf 'issue=73 held=999985 expires=1001800 pid=%s\n' "$_l71" > "$LEASE"
 printf 'issue=73 held=999985 expires=1000900 pid=%s\n' "$_l72" >> "$LEASE"
 TALOS_NOW=1000000 nx
 case "$OUT" in
-  "action=wait reason=cap") fail "AC10: two live lines for one issue are one in-flight, never a cap" "got: $OUT" ;;
+  "action=wait reason=cap"*) fail "AC10: two live lines for one issue are one in-flight, never a cap" "got: $OUT" ;;
   "action=dispatch stage="*" issue=73"*|"action=wait reason=lease"*) pass "AC10: two live lines for one issue are one in-flight, never a cap" ;;
   *) fail "AC10: two live lines for one issue are one in-flight, never a cap" "got: $OUT" ;;
 esac
@@ -896,7 +896,7 @@ mix "" 20
 LEASE_RESET
 cap_lease
 nx
-assert_eq "action=wait reason=cap" "$OUT" "AC10 (#601): the max_parallel cap still holds a ready issue"
+assert_eq "action=wait reason=cap held=77" "$OUT" "AC10 (#601): the max_parallel cap still holds a ready issue"
 # A held issue still answers ask-owner first.
 mix 30 "20, 21" '{}' '[]' 20
 LEASE_RESET
@@ -930,7 +930,7 @@ mix 34 20
 LEASE_RESET
 cap_lease
 nx
-assert_eq "action=wait reason=cap" "$OUT" "AC10 (#601): a waiting in-flight issue and a capped ready issue is wait reason=cap"
+assert_eq "action=wait reason=cap held=77" "$OUT" "AC10 (#601): a waiting in-flight issue and a capped ready issue is wait reason=cap"
 # An in-flight candidate another run holds the lease of is a wait too: it is
 # passed over, never answered as `wait reason=lease` in front of the others.
 run_lease() { printf 'issue=%s held=%s expires=%s pid=%s\n' "$1" "$_now" "$((_now + 1800))" "$_cap_pid" >> "$LEASE"; }
@@ -950,7 +950,7 @@ mix 52 21
 LEASE_RESET
 run_lease 52
 nx
-assert_eq "action=wait reason=cap" "$OUT" "AC10 (#601): an in-flight issue leased by another run and a capped ready issue is wait reason=cap"
+assert_eq "action=wait reason=cap held=52" "$OUT" "AC10 (#601): an in-flight issue leased by another run and a capped ready issue is wait reason=cap"
 kill "$_cap_pid" 2>/dev/null
 cfg '{"max_parallel": 1}' '{"validator": true, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
 mix 34 22

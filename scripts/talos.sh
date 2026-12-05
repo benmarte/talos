@@ -6222,8 +6222,8 @@ print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev
 # holder's line past the reclaim guard is not a lease: the acquire reclaims
 # it (#522) and the wait it still causes reports the seconds until
 # reclaimable, never the TTL. Below issues.max_parallel a PR whose issue is
-# leased (#1133), or that is blocked (#1129), is passed over for the next PR or
-# the issue side. At the cap an unleased PR waits on it (#1158).
+# leased (#1133), or that is parked (#1129, #1166), is passed over for the next PR
+# or the issue side. At the cap an unleased PR waits on it (#1158).
 _talos_next() {
   local _issue="" _target _a _r _leased _passed="" _roles="" _skip
   while [ "$#" -gt 0 ]; do
@@ -6254,8 +6254,8 @@ _talos_next() {
   # the lowest PR of the whole state, which is not the named issue's answer.
   # Adoption of the named issue's own open PR (#582) lives in that program.
   # Both halves get the issues other runs hold a lease of and the cap they count
-  # against: below it the PR side passes their PRs (#1133) and blocked ones
-  # (#1129) over.
+  # against: below it the PR side passes their PRs (#1133) and parked ones
+  # (#1129, #1166) over.
   _leased="$(_talos_lease_live_issues)"
   if [ -n "$_issue" ]; then
     _a="issue-side"
@@ -6300,8 +6300,8 @@ _talos_next() {
     fi
   fi
   # The issue side has nothing to dispatch: back to the passed-over PR: a leased
-  # one's lease acquire below answers `wait reason=lease`, a blocked one is
-  # `wait reason=blocked`.
+  # one's lease acquire below answers `wait reason=lease`, a parked one (#1166)
+  # its own wait (`blocked`, `ci` or `human-merge`).
   case "$_a" in "action=wait "*) _a="${_passed:-$_a}" ;; esac
   # The draft wait takes no lease, but the draft order starts from it: on an
   # issue another run holds, that order is the holder's (#1158).
