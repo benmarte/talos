@@ -20,13 +20,4 @@ check_no_pyyaml_step "$TALOS_ROOT/.github/workflows/tests.yml" \
 check_no_pyyaml_step "$TALOS_ROOT/templates/ci/github-tests.yml" \
   "AC2 templates/ci/github-tests.yml" "Run test suite"
 
-# AC3 (same, green on base): both files still parse as the documented structure.
-for t in test-ci-tests-workflow.sh test-draft-check.sh; do
-  if bash "$TALOS_ROOT/tests/$t" >/dev/null 2>&1; then
-    pass "AC3 tests/$t still passes"
-  else
-    fail "AC3 tests/$t still passes"
-  fi
-done
-
 finish

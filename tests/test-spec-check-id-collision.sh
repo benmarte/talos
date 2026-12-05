@@ -73,10 +73,4 @@ OUT="$(cd "$FIX" && bash "$CRIT" spec-check - < "$SPEC" 2>/dev/null)"; RC=$?
 assert_eq "1" "$RC" "AC5 spec-check - refuses the collision with exit 1"
 assert_contains "$OUT" "spec-check: refused id-collision: AC2 is already labelled in tests/test-old.sh" "AC5 spec-check - prints the id-collision line"
 
-# AC6: red-check's own collision tests are unchanged and pass
-bash "$TALOS_ROOT/tests/test-red-check-747.sh" >/dev/null 2>&1; rc=$?
-assert_eq "0" "$rc" "AC6 test-red-check-747.sh passes"
-bash "$TALOS_ROOT/tests/test-red-check-drop-773.sh" >/dev/null 2>&1; rc=$?
-assert_eq "0" "$rc" "AC6 test-red-check-drop-773.sh passes"
-
 finish
