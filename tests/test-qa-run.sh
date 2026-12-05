@@ -249,13 +249,14 @@ assert_contains "$OUT" "qa-run: verdict FAIL" "conflicting PR: a FAIL verdict li
 assert_file_absent "$RAN_MARKER" "conflicting PR: no test ran"
 unset QA_MERGEABLE
 
-# ── 9. the red commit is not tests-only: noted, red proof skipped ────────────
+# ── 9. the red commit is not tests-only: noted, the fallback red tree (#1153) ─
 new_repo impl src/feature.js
 spec '**Tests:** `tests/test-greet.sh`'
+MB8="$(git rev-parse origin/main | cut -c1-8)"
 qa_run
 assert_eq "0" "$RC" "red commit with source: exit 0 (a note, not a failure)"
 assert_contains "$OUT" "not tests-only" "red commit with source: noted"
-assert_contains "$OUT" "AC1 green@head (red: missing)" "red commit with source: the red proof is skipped, green at head still reported"
+assert_contains "$OUT" "AC1 red@$MB8+tests green@head" "red commit with source: the red proof comes from the merge-base plus the tests"
 assert_eq "$BR" "$(git symbolic-ref --short HEAD)" "red commit with source: HEAD untouched"
 
 # ── 10. a dirty tree after the head run: the red checkout is skipped ─────────

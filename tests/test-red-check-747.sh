@@ -132,9 +132,10 @@ new_repo
 tf tests/test-greet.sh AC1:ok; printf 'x\n' > impl.txt; red_commit; feature_commit
 spec "$T1" '' "$TL"
 rc_run 7
-assert_contains "$OUT" "red-check: skipped" "AC6 a red commit that is not tests-only is skipped"
-assert_eq "0" "$RC" "AC6 a skipped run exits 0"
-assert_file_absent "$RAN" "AC6 a skipped run (red commit not tests-only) runs no test"
+assert_eq "kind-mismatch AC1 want=same
+red-check: MISMATCH 1" "$OUT" "AC6 a red commit that is not tests-only is checked on the fallback red tree (#1153)"
+assert_eq "1" "$RC" "AC6 the fallback finding exits 1"
+assert_file_exists "$RAN" "AC6 the fallback run runs the test"
 
 new_repo
 tf tests/test-greet.sh AC1:ok; red_commit; feature_commit
