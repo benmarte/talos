@@ -242,6 +242,77 @@ assert_contains "$(resp)" "ignoring profile name" "AC9 the refusal is the loader
 assert_eq "422" "$(save global '[{"op": "new_profile", "name": "p3"}]')" "AC9 a new profile never overwrites one"
 assert_eq "yes" "$(unchanged "$GFILE")" "AC9 the file is unchanged"
 
+# ── AC3: every loader rejection refuses, with or without a [warn] tag ────────
+# refused <global|project> <key> <JSON value> <label>
+refused() {
+  local _f="$GFILE"
+  [ "$1" = project ] && _f="$PFILE"
+  snap "$_f"
+  assert_eq "422" "$(save "$1" "$(printf '[{"op": "set", "key": "%s", "value": %s}]' "$2" "$3")")" "AC3 $4 is refused"
+  assert_contains "$(resp)" "\"key\": \"$2\"" "AC3 $4: the error names the key"
+  assert_eq "yes" "$(unchanged "$_f")" "AC3 $4: the file is unchanged"
+}
+refused global limits.max_fix_attempts 0 "an integer out of range"
+refused global limits.tokens_per_issue -5 "a negative spend limit"
+refused global agents.effort '"banana"' "an unknown effort"
+refused global agents.fallback '["nope"]' "an unknown fallback runner"
+refused project verify.dev_tests '[" ", "x"]' "a blank dev test command"
+refused project verify.qa_mode '"ci"' "qa_mode ci with no required checks"
+snap "$GFILE"
+CHANGE="$(printf '[{"op": "set", "key": "agents.x unknown config key", "value": "%s"}]' "$SECRET")"
+assert_eq "422" "$(save global "$CHANGE")" "AC4 a key that spells the unknown-key warning does not hide a secret"
+assert_eq "yes" "$(unchanged "$GFILE")" "AC4 the global file is unchanged"
+
+# ── AC3: a loader that did not finish checked nothing ────────────────────────
+CHANGE='[{"op": "set", "key": "agents.model", "value": "haiku"}]'
+cp "$PFILE" "$SANDBOX/project.keep"
+# A lone surrogate crashes the loader's dump partway through its output.
+printf '%s\n' '{"base_branch": "trunk", "_note": "\ud800"}' > "$PFILE"
+snap "$GFILE"
+assert_eq "422" "$(save global "$CHANGE")" "AC3 a crashed loader refuses the save"
+assert_contains "$(resp)" "pipeline-config.sh --dump exited" "AC3 the refusal says the loader failed"
+assert_eq "yes" "$(unchanged "$GFILE")" "AC3 the global file is unchanged after the crash"
+printf '%s\n' '{not json' > "$PFILE"
+assert_eq "422" "$(save global "$CHANGE")" "AC3 an unparseable project file refuses a global save"
+assert_eq "yes" "$(unchanged "$GFILE")" "AC3 the global file is unchanged with it"
+cp "$SANDBOX/project.keep" "$PFILE"
+
+# ── AC7: a run state that cannot be read holds the save ──────────────────────
+INDEX="$GHOME/maps/index.json"
+cp "$INDEX" "$SANDBOX/index.keep"
+# held <global|project> <label>
+held() {
+  local _f="$GFILE"
+  [ "$1" = project ] && _f="$PFILE"
+  snap "$_f"
+  assert_eq "409" "$(save "$1" "$CHANGE")" "AC7 $2 refuses the save"
+  assert_contains "$(resp)" '"run-unknown"' "AC7 $2: the reason is run-unknown"
+  assert_eq "yes" "$(unchanged "$_f")" "AC7 $2: the file is unchanged"
+}
+printf '%s\n' '{not json' > "$INDEX"
+held global "a corrupt map index"
+assert_eq "200" "$(save project '[{"op": "set", "key": "agents.model", "value": "sonnet"}]')" "AC7 a project save does not read the index"
+printf '%s\n' '{"acme/odd": {"root": 7}}' > "$INDEX"
+held global "an index entry with a root that is no path"
+mkdir -p "$SANDBOX/broken" || exit 1
+printf '%s\n' 'gitdir: /nonexistent/talos' > "$SANDBOX/broken/.git"
+printf '{"acme/broken": {"root": "%s"}}\n' "$SANDBOX/broken" > "$INDEX"
+held global "a repository git cannot read"
+assert_contains "$(resp)" "acme/broken" "AC7 it names that repository"
+cp "$SANDBOX/index.keep" "$INDEX"
+rm -rf "${OTHER:?}/.git/talos/lanes"
+: > "$OTHER/.git/talos/lanes"
+held global "a lanes directory that cannot be listed"
+rm -f "${OTHER:?}/.git/talos/lanes"
+printf '%s\n' '{' > "$REPO/.git/talos/lanes/cccccccccccc.json"
+held project "a corrupt lane record"
+rm -f "${REPO:?}/.git/talos/lanes/cccccccccccc.json"
+mkdir -p "$SANDBOX/plain" || exit 1
+printf '{"acme/gone": {"root": "%s"}, "acme/plain": {"root": "%s"}, "acme/old": {}}\n' \
+  "$SANDBOX/gone" "$SANDBOX/plain" > "$INDEX"
+assert_eq "200" "$(save global "$CHANGE")" "AC7 control: a gone root, a plain directory and an entry with no root hold nothing"
+cp "$SANDBOX/index.keep" "$INDEX"
+
 # ── AC10: access control on POST ─────────────────────────────────────────────
 snap "$GFILE"
 BODY="$(j body global "$GFILE" '[{"op": "set", "key": "agents.model", "value": "haiku"}]')"
