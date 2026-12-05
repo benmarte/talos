@@ -55,7 +55,7 @@ COLUMNS = (("model", "model"), ("restamp_model", "restamp model"), ("effort", "e
 EXTRA_LINK = {"restamp_model": "agents.model", "restamp_effort": "agents.effort"}
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
 COOKIE = "talos_settings"
-MASKED = "<masked>"  # what pipeline-config.sh --show prints for a literal secret
+MASKED = talos_settings_save.MASKED
 CSP = "default-src 'self'; frame-ancestors 'none'"
 CSS = """
 body { font: 14px/1.4 system-ui, sans-serif; margin: 0; color: #1b1f24; }

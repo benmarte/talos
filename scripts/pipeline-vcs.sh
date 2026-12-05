@@ -7008,7 +7008,7 @@ json.dump([dict(p, headRefName=(p.get('head') or {}).get('ref', '')) for p in pr
       local n="${1:-}" _pb_base _pb_base_sha _pb_head _pb_rc _pb_by
       _gh_num "$verb" PR "$n"
       _pb_base="$BASE_BRANCH"
-      [ -z "$_pb_base" ] && _pb_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+      [ -z "$_pb_base" ] && _pb_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
       [ -z "$_pb_base" ] && _pb_base="main"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] git fetch origin $_pb_base refs/pull/$n/head; git merge-base --is-ancestor <base> <head> (fallback GET $_GH_API/compare/$_pb_base...<head>)"; return 0; }
       if git fetch -q origin "$_pb_base" 2>/dev/null \
@@ -12055,7 +12055,7 @@ Dirty files:
   # configured value first, then symbolic-ref, then fall back to 'main').
   _as_base="$BASE_BRANCH"
   if [ -z "$_as_base" ]; then
-    _as_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+    _as_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   fi
   [ -z "$_as_base" ] && _as_base="main"
 
@@ -13352,7 +13352,7 @@ if [ "$VERB" = "conflict-files" ]; then
   # origin/HEAD's symbolic ref, else 'main'.
   _cf_base="$BASE_BRANCH"
   if [ -z "$_cf_base" ]; then
-    _cf_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+    _cf_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   fi
   [ -z "$_cf_base" ] && _cf_base="main"
 

@@ -5,7 +5,8 @@
 # repo's override is read from origin/<base>, else the install's profile (#1169).
 #   AC6  a clamped QA's prompt carries the base profile, none of the PR head's;
 #        a base that cannot be fetched or read stops the run
-#   AC7an unclamped QA and every other role resolve theirs as before (same)
+#   AC7  an unclamped QA has no pre-run and gets the base's profile too (#1183);
+#        the developer resolves its own
 # AC8 is prose. Every test runs on stubs under make_sandbox: no GitHub write, no
 # LLM call. pipeline-agent.sh is the real one; the claude CLI is the stub.
 set -u
@@ -269,12 +270,13 @@ unread "a failed ls-tree of the base"
 fixture 600000
 profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
 profile "$SANDBOX/.agents/talos/agents/qa.md" BASE-NEUTRAL-QA-PROFILE-1169
+base_ref .claude/agents/qa.md .agents/talos/agents/qa.md
 printf '%s\n' AMBIENT-PROFILE-1169 > "$SANDBOX/ambient.md"
 TALOS_ROLE_PROFILE="$SANDBOX/ambient.md"; export TALOS_ROLE_PROFILE
 rn
 unset TALOS_ROLE_PROFILE
 assert_eq "0" "$(jcount '^criteria qa-run')" "AC7 an unclamped QA has no pre-run"
-assert_contains "$(prompt qa.1)" "BASE-QA-PROFILE-1169" "AC7 its profile is resolved in the dispatch's cwd, .claude/agents first" "$(stop_text)"
+assert_contains "$(prompt qa.1)" "BASE-QA-PROFILE-1169" "AC7 it gets the base's profile, .claude/agents first" "$(stop_text)"
 assert_not_contains "$(prompt qa.1)" "AMBIENT-PROFILE-1169" "AC7 ... and an ambient TALOS_ROLE_PROFILE does not stand in under run"
 
 # A clamped QA that fails: the developer of the fix round resolves its own.
