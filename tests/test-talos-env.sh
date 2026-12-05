@@ -67,7 +67,7 @@ RICH_PROJECT='{
   "roles": {"docs_mode": "always", "adversarial": true, "planner": true, "pm_skip_when_spec_present": false},
   "spend": {"comment": false},
   "comments": {"templates_dir": "tpl/comments"},
-  "execution": {"worktree_warn_threshold": 4},
+  "execution": {"orchestrator": "llm", "worktree_warn_threshold": 4},
   "agents": {"runner": "claude", "model": "sonnet", "effort": "medium", "fallback": ["codex"],
     "roles": {"qa": {"effort": "high"},
               "developer": {"runner": "custom", "runner_cmd": "my-runner --flag \"a b\" model=x effort=max"},

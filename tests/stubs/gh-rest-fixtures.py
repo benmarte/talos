@@ -340,7 +340,19 @@ if method == "PUT" and mm and EVID:
     reply(201, {"content": {"path": mm.group(1), "sha": "f" * 40}})
 if method == "POST" and rest == "/issues":
     n = E("STUB_NEW_ISSUE_NUMBER", "42")
+    # STUB_ISSUE_COUNTER_FILE (#1127): a per-call counter; the file holds the next
+    # number. STUB_CREATE_ISSUE_FAIL_AT=<n> refuses the create that would be <n>.
+    counter = E("STUB_ISSUE_COUNTER_FILE")
+    if counter:
+        n = open(counter).read().strip()
+        if n == E("STUB_CREATE_ISSUE_FAIL_AT"):
+            reply(422, {"message": "Validation Failed"})
+        open(counter, "w").write("%d\n" % (int(n) + 1))
     reply(201, {"number": int(n), "html_url": "https://github.com/%s/issues/%s" % (repo, n)})
+# STUB_CLOSE_ISSUE_FAIL=<n> (#1127): the state write of issue <n> is refused.
+mm = re.fullmatch(r"/issues/(\d+)", rest)
+if method == "PATCH" and mm and E("STUB_CLOSE_ISSUE_FAIL") == mm.group(1):
+    reply(403, {"message": "Forbidden"})
 if method == "POST" and rest == "/pulls":
     n = E("STUB_NEW_PR_NUMBER", "9")
     reply(201, {"number": int(n), "html_url": "https://github.com/%s/pull/%s" % (repo, n)})
