@@ -1,7 +1,7 @@
 name: timings
 
-# Weekly drift check for tests/timings.txt (#971). The weights balance the 4 CI
-# shards (run-tests.sh --shard i/4); this refits them from the latest successful
+# Weekly drift check for tests/timings.txt (#971). The weights balance the 8 CI
+# shards (run-tests.sh --shard i/8); this refits them from the latest successful
 # `tests` push run on main and fails when the shards would run unevenly
 # ((max - min) / mean over 0.15). It opens no PR: a PR opened with the Actions
 # token does not trigger CI, and the job would need write permissions. The owner

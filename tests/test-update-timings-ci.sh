@@ -7,7 +7,7 @@
 # eight fake test files) with a stub `gh` on PATH, so nothing touches the network
 # and the repo's own tests/timings.txt is never written.
 #
-# Current table of the fixture, so `run-tests.sh --shard i/4` (greedy, heaviest
+# Current table of the fixture, so `run-tests.sh --shard i/4` (--shards 4) (greedy, heaviest
 # first, ties by name) puts a+e in shard 1, b+f in 2, c+g in 3, d+h in 4.
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -140,12 +140,13 @@ assert_eq "yes" "$([ "$RC" -ne 0 ] && echo yes || echo no)" "AC3 a failed gh run
 assert_eq "same" "$(cmp -s "$SANDBOX/before.txt" "$FX/tests/timings.txt" && echo same || echo changed)" "AC3 a failed gh run list leaves tests/timings.txt byte-identical"
 
 # ── AC4: --check exits 1 over a 0.15 spread, 0 at or under it ────────────────
-# Shard sums are the new weights over the current partition: a+e, b+f, c+g, d+h.
+# Shard sums are the new weights over the current partition (--shards 4, the fixture's
+# partition): a+e, b+f, c+g, d+h.
 check_case() {  # <label> <expected rc> <a> <b> <c> <d>
   write_table 10 1
   cp "$FX/tests/timings.txt" "$SANDBOX/before.txt"
   make_log "$3" "$4" "$5" "$6"
-  run_ut --from-ci 123 --check
+  run_ut --from-ci 123 --check --shards 4
   assert_exit_code "$2" "$RC" "AC4 $1 exits $2 ($OUT)"
   assert_eq "same" "$(cmp -s "$SANDBOX/before.txt" "$FX/tests/timings.txt" && echo same || echo changed)" "AC4 $1 does not modify tests/timings.txt"
 }
@@ -162,6 +163,12 @@ check_case "a spread of 4/20.25 = 0.198 (23,20,19,19)" 1 21 18 17 17
 assert_contains "$OUT" "23" "AC4 --check prints the heaviest shard's sum on drift too"
 assert_file_exists "$FX/tests/timings.txt.new" "AC4 --check writes the refit to tests/timings.txt.new"
 assert_contains "$(cat "$FX/tests/timings.txt.new")" "21 test-a.sh" "AC4 tests/timings.txt.new holds the newly measured weights"
+# Without --shards the count is tests.yml's 8 (the weekly workflow passes no --shards).
+write_table 10 1
+make_log 10 10 10 10
+run_ut --from-ci 123 --check
+assert_contains "$OUT" "shard 8/8:" "AC4 --check without --shards partitions into tests.yml's 8 shards"
+assert_eq "0" "$(printf '%s\n' "$OUT" | grep -c 'shard 1/4:')" "AC4 --check without --shards no longer uses 4 shards"
 
 # ── AC5: the weekly workflow ─────────────────────────────────────────────────
 # workflow_perms_ok <file>: 0 when its permissions are exactly contents: read and actions: read.
