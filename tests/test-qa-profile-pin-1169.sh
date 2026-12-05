@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# test-qa-profile-pin-1169.sh -- under `talos.sh run` the driver's qa-run leaves
-# the checkout on the PR head before a clamped QA is dispatched, so QA's role
-# profile is the one found before the pre-run (#1169).
-#   AC6  a clamped QA's prompt carries the pre-run profile, none of the PR head's
+# test-qa-profile-pin-1169.sh -- under `talos.sh run` a clamped QA's checkout can
+# already be on the PR head (the developer branched there; the driver's qa-run
+# leaves it there), so QA's role profile never comes from the working tree: the
+# repo's override is read from origin/<base>, else the install's profile (#1169).
+#   AC6  a clamped QA's prompt carries the base profile, none of the PR head's
 #   AC7  an unclamped QA and every other role resolve theirs as before (same)
 # AC8 is prose. Every test runs on stubs under make_sandbox: no GitHub write, no
 # LLM call. pipeline-agent.sh is the real one; the claude CLI is the stub.
@@ -77,6 +78,19 @@ TALOS_claudehook1169Vp6Js
 export STUB_CLAUDE_HOOK='. "$SANDBOX/claude-hook"'
 export SANDBOX
 
+# ssh is refused, so the driver's best-effort fetch of the fake remote leaves
+# origin/main as base_ref set it.
+export GIT_SSH_COMMAND=false
+# base_ref [path]...: origin/main holds exactly these sandbox files.
+base_ref() {
+  local tree commit
+  rm -f "$SANDBOX/.base-index"
+  [ "$#" -eq 0 ] || GIT_INDEX_FILE="$SANDBOX/.base-index" git -C "$SANDBOX" add -f -- "$@"
+  tree="$(GIT_INDEX_FILE="$SANDBOX/.base-index" git -C "$SANDBOX" write-tree)"
+  commit="$(git -C "$SANDBOX" commit-tree "$tree" -m base)"
+  git -C "$SANDBOX" update-ref refs/remotes/origin/main "$commit"
+}
+
 RUN="$GS/talos.sh"
 export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
 LEASE="$SANDBOX/.git/talos-lease.ledger"
@@ -118,6 +132,7 @@ fixture() {
   printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
   spec
   printf 'PASS: verified\n' > "$STUB_DIR/message.qa.1"
+  base_ref
 }
 # pr_head <path> <marker>: the pre-run's checkout leaves this profile in its cwd.
 pr_head() {
@@ -128,31 +143,64 @@ rn() { OUT="$(TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$RUN" run --max-itera
 # ── AC6: a clamped QA ────────────────────────────────────────────────────────
 fixture 2400000
 profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
+base_ref .claude/agents/qa.md
 pr_head .claude/agents/qa.md PR-HEAD-QA-PROFILE-1169
 rn
 assert_eq "1" "$(jcount '^criteria qa-run 9 12$')" "AC6 the pre-run ran"
-assert_contains "$(prompt qa.1)" "BASE-QA-PROFILE-1169" "AC6 the QA prompt carries the pre-run .claude/agents/qa.md" "$(stop_text)"
+assert_contains "$(prompt qa.1)" "BASE-QA-PROFILE-1169" "AC6 the QA prompt carries the base .claude/agents/qa.md" "$(stop_text)"
 assert_not_contains "$(prompt qa.1)" "PR-HEAD-QA-PROFILE-1169" "AC6 ... and nothing of the PR head's"
 assert_eq "" "$(cat "$STUB_DIR/env.qa.1" 2>/dev/null)" "AC6 the QA agent's own environment does not carry the pin on"
 
 fixture 2400000
 profile "$SANDBOX/.agents/talos/agents/qa.md" BASE-NEUTRAL-QA-PROFILE-1169
+base_ref .agents/talos/agents/qa.md
 pr_head .agents/talos/agents/qa.md PR-HEAD-NEUTRAL-QA-PROFILE-1169
 pr_head .claude/agents/qa.md PR-HEAD-QA-PROFILE-1169
 rn
-assert_contains "$(prompt qa.1)" "BASE-NEUTRAL-QA-PROFILE-1169" "AC6 the pre-run .agents/talos/agents/qa.md holds against both PR head files" "$(stop_text)"
+assert_contains "$(prompt qa.1)" "BASE-NEUTRAL-QA-PROFILE-1169" "AC6 the base .agents/talos/agents/qa.md holds against both PR head files" "$(stop_text)"
 assert_not_contains "$(prompt qa.1)" "PR-HEAD" "AC6 ... and nothing of the PR head's reaches the prompt"
 
 fixture 2400000
 pr_head .agents/talos/agents/qa.md PR-HEAD-NEUTRAL-QA-PROFILE-1169
 pr_head .claude/agents/qa.md PR-HEAD-QA-PROFILE-1169
 rn
-assert_contains "$(prompt qa.1)" "INSTALL-QA-PROFILE-1169" "AC6 with no repo override before the pre-run the install's profile is used" "$(stop_text)"
+assert_contains "$(prompt qa.1)" "INSTALL-QA-PROFILE-1169" "AC6 with no repo override on the base the install's profile is used" "$(stop_text)"
 assert_not_contains "$(prompt qa.1)" "PR-HEAD" "AC6 ... though the PR head adds both overrides"
+
+# The checkout is already on the PR branch before the pre-run: the developer
+# committed there, or an earlier qa-run left it there.
+fixture 2400000
+profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
+base_ref .claude/agents/qa.md
+profile "$SANDBOX/.claude/agents/qa.md" PR-HEAD-QA-PROFILE-1169
+rn
+assert_contains "$(prompt qa.1)" "BASE-QA-PROFILE-1169" "AC6 with the checkout already on the PR branch the base profile is used" "$(stop_text)"
+assert_not_contains "$(prompt qa.1)" "PR-HEAD" "AC6 ... and nothing of the PR branch's edit reaches the prompt"
+
+fixture 2400000
+profile "$SANDBOX/.claude/agents/qa.md" PR-HEAD-QA-PROFILE-1169
+profile "$SANDBOX/.agents/talos/agents/qa.md" PR-HEAD-NEUTRAL-QA-PROFILE-1169
+profile "$SANDBOX/.claude/talos/agents/qa.md" PR-HEAD-VENDORED-QA-PROFILE-1169
+mkdir -p "$SANDBOX/.claude/talos/scripts"
+: > "$SANDBOX/.claude/talos/scripts/pipeline-vcs.sh"
+rn
+assert_contains "$(prompt qa.1)" "INSTALL-QA-PROFILE-1169" "AC6 overrides only the PR branch adds give the install's profile" "$(stop_text)"
+assert_not_contains "$(prompt qa.1)" "PR-HEAD" "AC6 ... not them, nor an install the branch vendors"
+
+# A symlink on the base ref is no profile.
+fixture 2400000
+mkdir -p "$SANDBOX/.claude/agents"
+ln -s ../../elsewhere.md "$SANDBOX/.claude/agents/qa.md"
+base_ref .claude/agents/qa.md
+profile "$SANDBOX/elsewhere.md" PR-HEAD-LINKED-QA-PROFILE-1169
+rn
+assert_contains "$(prompt qa.1)" "INSTALL-QA-PROFILE-1169" "AC6 a symlinked override on the base is skipped" "$(stop_text)"
+assert_not_contains "$(prompt qa.1)" "PR-HEAD" "AC6 ... and its target is not read"
 
 # The pre-run runs the PR's code, which is told a path in the run's scratch.
 fixture 2400000
 profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
+base_ref .claude/agents/qa.md
 printf '%s\n' 'printf "PR-HEAD-QA-PROFILE-1169\n" > "${TALOS_QA_RESULTS%/*}/qa-profile.md"' > "$STUB_DIR/hook.prerun"
 rn
 assert_contains "$(prompt qa.1)" "BASE-QA-PROFILE-1169" "AC6 a file the pre-run leaves in the scratch does not replace the pin" "$(stop_text)"
@@ -161,9 +209,10 @@ assert_not_contains "$(prompt qa.1)" "PR-HEAD" "AC6 ... and none of its text rea
 # No profile to pin: the run stops, it never falls back to the PR's tree.
 fixture 2400000
 rm -f "${SANDBOX:?}/agents/qa.md"
+profile "$SANDBOX/.claude/agents/qa.md" PR-HEAD-QA-PROFILE-1169
 pr_head .claude/agents/qa.md PR-HEAD-QA-PROFILE-1169
 rn
-assert_eq "1" "$RC" "AC6 no profile before the pre-run stops the run" "$(stop_text)"
+assert_eq "1" "$RC" "AC6 no base or install profile stops the run" "$(stop_text)"
 assert_eq "0" "$(jcount '^agent qa$')" "AC6 ... and QA is not dispatched on the PR head's file"
 assert_eq "0" "$(jcount '^criteria qa-run')" "AC6 ... nor is the pre-run started"
 assert_contains "$(stop_text)" "reason=role-profile" "AC6 ... naming the role profile"
