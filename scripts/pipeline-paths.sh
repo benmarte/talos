@@ -233,3 +233,44 @@ _talos_ignore_in_tree() {
   printf '.talos/\n' >> "$excl" 2>/dev/null || return 0
   return 0
 }
+
+# ── Config guard (#754) ───────────────────────────────────────────────────────
+# pipeline-agent.sh holds it around every stage; `talos.sh run` around the qa-run
+# it runs itself before a clamped QA (#1131).
+# _GUARD_FILES: the resolved config files, existing or not, deduplicated; the
+# checksum of each at _guard_record is in _GUARD_BEFORE (same index).
+_GUARD_FILES=() _GUARD_BEFORE=()
+_guard_add() {
+  local _f
+  for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
+    if [ "$_f" = "$1" ] || [ "$_f" -ef "$1" ]; then return 0; fi
+  done
+  _GUARD_FILES+=("$1")
+}
+_guard_collect() {
+  local _p _top
+  _GUARD_FILES=()
+  [ -z "${TALOS_HOME:-${HOME:+$HOME/.talos}}" ] || _guard_add "${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"
+  _p="${PIPELINE_CONFIG:-talos.pipeline.json}"
+  case "$_p" in /*) ;; *) _p="$PWD/$_p" ;; esac
+  _guard_add "$_p"
+  if _top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$_top" ]; then
+    [ "$(pwd -P)" != "$_top" ] || _top="$PWD"
+    _guard_add "$_top/talos.pipeline.json"
+  fi
+}
+_guard_sum() { if [ -f "$1" ]; then cksum < "$1"; else echo -; fi; }
+_guard_record() {
+  local _f
+  _GUARD_BEFORE=()
+  for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do _GUARD_BEFORE+=("$(_guard_sum "$_f")"); done
+}
+# _guard_changed: prints the first file that differs from _guard_record; 1 when none.
+_guard_changed() {
+  local _f _i=0
+  for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
+    if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then printf '%s' "$_f"; return 0; fi
+    _i=$((_i + 1))
+  done
+  return 1
+}
