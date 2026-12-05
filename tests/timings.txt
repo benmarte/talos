@@ -224,6 +224,7 @@
 85 test-multi-user.sh
 70 test-needs-owner.sh
 97 test-next-collect-call-budget.sh
+6 test-next-lease-gaps-1158.sh
 6 test-next-pr-side-lease-1133.sh
 13 test-next-router-golden.sh
 19 test-next.sh
@@ -280,6 +281,7 @@
 29 test-qa-gate-no-ci-wait.sh
 42 test-qa-guard-693.sh
 15 test-qa-no-runner-824.sh
+20 test-qa-red-fallback.sh
 3 test-qa-restore-stub-mode-821.sh
 107 test-qa-run-driver-1131.sh
 3 test-qa-run-merged-base-658.sh
