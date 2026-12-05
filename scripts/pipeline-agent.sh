@@ -47,13 +47,15 @@
 #                                             # invalid <role>. pi inline mode
 #                                             # (skills/pipeline/SKILL.md) uses
 #                                             # it: same order as a stage run.
-#        pipeline-agent.sh --base-profile <role> <ref>
+#        pipeline-agent.sh --base-profile <role> <branch>
 #                                             # (#1169) print the TEXT of the
 #                                             # profile a clamped QA runs on:
-#                                             # the repo override as <ref> holds
-#                                             # it, else the install's. Nothing
-#                                             # is read from the working tree's
-#                                             # overrides. Exit as above.
+#                                             # the repo override as origin's
+#                                             # <branch> holds it (fetched
+#                                             # first), else the install's.
+#                                             # Nothing is read from the working
+#                                             # tree's overrides. Exit as above;
+#                                             # an unread base is 1.
 #        pipeline-agent.sh --resolve-roles <role>...
 #                                             # --resolve and --check-effort for
 #                                             # every role in one process, five
@@ -87,7 +89,8 @@
 # (the developer branches there, qa-run leaves it there), whose
 # .claude/agents/qa.md would otherwise define the QA that judges the PR. So 1 and
 # 2 come from origin/<base> (a regular file there; a symlink is skipped), and
-# the install is 3 (an absolute path only) and <scripts>/../agents.
+# the install is 3 (an absolute path only) and <scripts>/../agents. A base that
+# cannot be fetched or read is no profile at all: the run stops.
 # --resolve-profile and --check-effort ignore it, and no child inherits it.
 #
 # --check-effort <role> (#445): native claude path only. Prints ONE notice line
@@ -700,17 +703,23 @@ if [ "${1:-}" = "--resolve-profile" ]; then
   exit $?
 fi
 
-# --base-profile <role> <ref> (#1169): the text of the profile a clamped QA runs
-# on (see the header). `ls-tree` names the entry's mode, so only a regular file
-# on <ref> is read: a symlink, a directory or a submodule there is skipped.
+# --base-profile <role> <branch> (#1169): the text of the profile a clamped QA
+# runs on (see the header). <branch> is fetched from origin first, and a base that
+# cannot be fetched or listed exits 1: unread is not "no override there".
+# `ls-tree` names the entry's mode, so only a regular file on the base is read: a
+# symlink, a directory or a submodule there is skipped.
 if [ "${1:-}" = "--base-profile" ]; then
   if [ -z "${2:-}" ] || [ -z "${3:-}" ]; then
-    echo "Usage: pipeline-agent.sh --base-profile <role> <ref>" >&2
+    echo "Usage: pipeline-agent.sh --base-profile <role> <branch>" >&2
     exit 2
   fi
   if _valid_role_name "$2"; then
+    _ref="refs/remotes/origin/$3"
+    GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "+refs/heads/$3:$_ref" < /dev/null > /dev/null 2>&1 \
+      || { echo "pipeline-agent: cannot fetch $3 from origin: the base's role profile is unread" >&2; exit 1; }
     for _p in ".claude/agents/$2.md" ".agents/talos/agents/$2.md"; do
-      _entry="$(git ls-tree "$3" -- "$_p" 2>/dev/null)" || _entry=""
+      _entry="$(git ls-tree "$_ref" -- "$_p")" \
+        || { echo "pipeline-agent: cannot read $_p on origin/$3" >&2; exit 1; }
       case "$_entry" in
         "100644 blob "* | "100755 blob "*)
           _entry="${_entry#* blob }"
