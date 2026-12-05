@@ -229,6 +229,7 @@ azure cancel-pr-runs PARITY-EXCEPTION: GitHub only (#1081), exits 2 before any c
 azure cancel-ref-runs PARITY-EXCEPTION: GitHub only (#1138), exits 2 before any call; nothing is cancelled
 azure base-protection PARITY-EXCEPTION: GitHub only (#1042), the merge queue reads it on github and github-api only
 azure enqueue-pr PARITY-EXCEPTION: GitHub merge queue only (#932), exits 2 before any call
+azure list-sprint PARITY-EXCEPTION: GitHub Projects only (#1136), exits 2 before any call; no sprint line, no reordering
 azure pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only
 azure pr-state PARITY-EXCEPTION: GitHub only (#1057), talos.sh run skips the PR read on an unsupported verb
 azure rate-limit PARITY-EXCEPTION: GitHub's quota only (#1004), exits 2 before any call
@@ -245,6 +246,7 @@ file edit-pr-body PARITY-EXCEPTION: local-only by design (no PRs)
 file enqueue-pr PARITY-EXCEPTION: GitHub merge queue only (#932), exits 2 before any call
 file evidence-prune PARITY-EXCEPTION: local-only by design (no PRs)
 file list-merged-prs PARITY-EXCEPTION: local-only by design (no PRs)
+file list-sprint PARITY-EXCEPTION: GitHub Projects only (#1136), exits 2 before any call
 file list-needs-owner PARITY-EXCEPTION: local-only by design
 file mark-needs-owner PARITY-EXCEPTION: local-only by design
 file pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only
@@ -260,6 +262,7 @@ gitlab cancel-pr-runs PARITY-EXCEPTION: GitHub only (#1081), exits 2 before any 
 gitlab cancel-ref-runs PARITY-EXCEPTION: GitHub only (#1138), exits 2 before any call; nothing is cancelled
 gitlab base-protection PARITY-EXCEPTION: GitHub only (#1042), the merge queue reads it on github and github-api only
 gitlab enqueue-pr PARITY-EXCEPTION: GitHub merge queue only (#932), exits 2 before any call
+gitlab list-sprint PARITY-EXCEPTION: GitHub Projects only (#1136), exits 2 before any call; no sprint line, no reordering
 gitlab pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only
 gitlab pr-state PARITY-EXCEPTION: GitHub only (#1057), talos.sh run skips the PR read on an unsupported verb
 gitlab rate-limit PARITY-EXCEPTION: GitHub's quota only (#1004), exits 2 before any call

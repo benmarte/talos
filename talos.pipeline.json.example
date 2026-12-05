@@ -94,6 +94,7 @@
     "project_number": 1,
     "owner": "myorg",
     "status_field": "Status",
+    "iteration_field": "",
     "statuses": {
       "ready": "Ready",
       "in_progress": "In progress",
@@ -153,7 +154,8 @@
       "pipeline:blocked",
       "wontfix"
     ],
-    "max_parallel": 1
+    "max_parallel": 1,
+    "prefer_current_sprint": false
   },
 
   "pipeline": {

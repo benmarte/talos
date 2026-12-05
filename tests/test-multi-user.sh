@@ -224,7 +224,7 @@ assert_contains "$OUT" "where=next: nothing queued" "AC1 state --summary: the un
 
 # AC2: a pin on an unassigned issue answers wait reason=unassigned and writes nothing
 me alice next --issue 3
-assert_eq "0|action=wait reason=unassigned" "$RC|$OUT" "AC2 next --issue 3 (unassigned) answers wait reason=unassigned"
+assert_eq "0|action=wait reason=unassigned hint=claim:3" "$RC|$OUT" "AC2 next --issue 3 (unassigned) answers wait reason=unassigned"
 assert_eq "" "$(as_state 3)" "AC2 the pinned issue stays unassigned"
 assert_eq "0" "$(count_calls assign-issue)" "AC2 a pin writes no assignee"
 
@@ -232,7 +232,7 @@ assert_eq "0" "$(count_calls assign-issue)" "AC2 a pin writes no assignee"
 cfg_p; reset_repo
 : > "$FX/as/4"; printf 'bob\n' > "$FX/as/2"; printf 'bob\n' > "$FX/as/3"
 me alice next --issue 4
-assert_eq "0|action=wait reason=unassigned" "$RC|$OUT" "AC2 an unassigned in-flight issue is not continued"
+assert_eq "0|action=wait reason=unassigned hint=claim:4" "$RC|$OUT" "AC2 an unassigned in-flight issue is not continued"
 me alice next
 assert_eq "0|action=wait reason=none" "$RC|$OUT" "AC2 the untargeted walk passes the unassigned in-flight issue over"
 
@@ -269,7 +269,7 @@ for P in github github-api gitlab azure; do
   me alice next
   assert_eq "0|action=wait reason=none" "$RC|$OUT" "AC6 $P: the unassigned #3 is not dispatched"
   me alice next --issue 3
-  assert_eq "0|action=wait reason=unassigned" "$RC|$OUT" "AC6 $P: next --issue 3 answers wait reason=unassigned"
+  assert_eq "0|action=wait reason=unassigned hint=claim:3" "$RC|$OUT" "AC6 $P: next --issue 3 answers wait reason=unassigned"
   assert_eq "0" "$(count_calls assign-issue)" "AC6 $P: nothing assigned by next"
   me alice claim 3
   assert_eq "0|claim=taken owner=alice" "$RC|$OUT" "AC6 $P: claim 3 takes it"
@@ -285,9 +285,9 @@ printf '%s' '[{"number":19,"title":"PR 19","headRefName":"fix/issue-9-x","baseRe
 printf '%040d\n' 19 > "$FX/head.19"
 rm -f "$FX"/as/[0-9]*; : > "$FX/as/9"; : > "$FX/as/10"
 me alice next --issue 10
-assert_eq "0|action=wait reason=none" "$RC|$OUT" "#582: A's pin on an issue without a PR never routes another issue's PR"
+assert_eq "0|action=wait reason=none hint=add-label:pipeline:ready" "$RC|$OUT" "#582: A's pin on an issue without a PR never routes another issue's PR"
 me alice next --issue 9
-assert_eq "0|action=wait reason=unassigned" "$RC|$OUT" "AC2 #582: the PR of an unassigned issue is not routed by A's pin"
+assert_eq "0|action=wait reason=unassigned hint=claim:9" "$RC|$OUT" "AC2 #582: the PR of an unassigned issue is not routed by A's pin"
 me alice next
 assert_eq "0|action=wait reason=none" "$RC|$OUT" "AC2 #582: the unpinned next does not route the PR of an unassigned issue"
 assert_eq "0" "$(count_calls assign-issue)" "AC2 #582: nothing was claimed"
