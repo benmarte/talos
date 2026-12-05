@@ -32,6 +32,7 @@
 3 test-azure-record-attempt-url-765.sh
 4 test-azure-repo-name.sh
 4 test-azure-stuck-policy-764.sh
+3 test-azure-title-at-file-1192.sh
 14 test-azure-view-issue-comments.sh
 6 test-azure-wi-line-breaks.sh
 3 test-azure-write-verbs-quiet-783.sh
