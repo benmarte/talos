@@ -29,8 +29,8 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
     pr-side     talos.sh next: the PR-side answer from a state file: an
                 `action=...` line, or the sentinel `issue-side` when no PR answers.
                 Options `leased` and `max-parallel` (#1133): below the cap, PRs of
-                the leased issues and blocked PRs (#1129) are passed over; with
-                none left, the lowest one's action follows `issue-side` on a
+                the leased issues and parked PRs (#1129, #1166) are passed over;
+                with none left, the lowest one's action follows `issue-side` on a
                 second line.
     issue-side  talos.sh next: the issue-side answer (queue walk, routing,
                 adoption of a queued issue's PR) from a state file plus options.
@@ -97,7 +97,9 @@ REVIEW_ROLES = frozenset(('reviewer', 'security', 'adversarial'))
 REQUIRED_ROLES_RE = re.compile(r'^required-roles head=(\S+) roles=(\S+) skipped=(\S+) reason=[a-z-]+ matched=.* matched_count=[0-9]+\Z')
 ROLE_STAGES = tuple(role for role, _ in APPROVALS)
 # A PR at one of these stages waits on someone else and holds no lane (#1129, #1166).
+# A `human-merge` PR only once handed off: see `handoff_due` in read_prs.
 PARKED_STAGES = frozenset(('blocked', 'unverified', 'ci', 'human-merge'))
+APPROVED_LABEL = 'pipeline:approved'  # `gate merge` sets it as it answers `handoff`
 PRIORITY = {'p0': 0, 'p1': 1, 'p2': 2}
 MAX_PR_LINES = 40    # bounds the per-PR reads: only the lowest-numbered PRs are looked up
 MIN_BLOCK_LINES = 3  # ... and never fewer than this
@@ -672,9 +674,14 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         pr_enabled = enabled
         if by_diff and enabled & REVIEW_ROLES and not ({BLOCKED_LABEL} & (labels | issue_labels)):
             pr_enabled = required_enabled(n, head, enabled)
+        stage = next_stage(n, labels, issue_labels, pr_enabled)
         prs.append({'n': n, 'issue': issue, 'head': head,
                     'owner': NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels,
-                    'stage': next_stage(n, labels, issue_labels, pr_enabled)})
+                    'stage': stage})
+        # With merge.auto off the `human-merge` wait is what runs the hand-off:
+        # until then the PR waits on Talos, not on the human (#1166).
+        if stage == 'human-merge' and APPROVED_LABEL not in labels:
+            prs[-1]['handoff_due'] = True
     return prs
 
 
@@ -841,7 +848,7 @@ def pr_pick(data, leased='', max_parallel=1):
     action, (None, 'issue-side', False) when there is none. A PR whose issue is
     in `leased` (comma-separated: another run holds its lease) is passed over
     (#1133), and so is a parked one, at a PARKED_STAGES stage with no owner
-    reply (#1129, #1166); when that leaves none, `passed` is true and the answer
+    reply and no hand-off due (#1129, #1166); when that leaves none, `passed` is true and the answer
     is the lowest passed-over PR's. Nothing is passed over once the leased
     issues fill `max_parallel`: whatever came next would be one issue more than
     the cap, so a dispatch, merge or draft wait of the lowest PR is then
@@ -854,8 +861,11 @@ def pr_pick(data, leased='', max_parallel=1):
     busy = set(x for x in leased.split(',') if x)
     room = len(busy) < int(max_parallel)
 
+    def parked(p):
+        return p['stage'] in PARKED_STAGES and not p.get('handoff_due') and p['n'] not in answered
+
     def passed(p):
-        return room and (str(p['issue']) in busy or (p['stage'] in PARKED_STAGES and p['n'] not in answered))
+        return room and (str(p['issue']) in busy or parked(p))
 
     free = [p for p in prs if not passed(p)]
     # No PR answered: the issue side decides (#471) -- owner waits, the queue
