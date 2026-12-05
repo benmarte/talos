@@ -63,8 +63,8 @@ substitute it).
    verdict line as the reason. Exit 4 (`qa-run: verdict BLOCKED spec: <why>`)
    means the spec is unusable and the PR was not judged: skip the Fail
    procedure and the remaining steps; the final message's first line is
-   `BLOCKED: spec: <why>`. Exit 5 (`BLOCKED environment: <cmd> exited <N>`,
-   a `verify.ready` command failed) means the code was not judged: skip the
+   `BLOCKED: spec: <why>`. Exit 5 (`BLOCKED environment: <cmd> exited <N>`: a
+   `verify.ready` command or the fallback red tree failed) means the code was not judged: skip the
    Fail procedure and the remaining steps; the first line is
    `BLOCKED: environment: <why>`. A `CONFLICTING` PR is "PR conflicts with base; no CI
    run will be scheduled" (do not wait for one). Exit 3: no usable runner --

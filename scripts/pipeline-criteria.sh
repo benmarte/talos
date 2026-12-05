@@ -71,7 +71,10 @@
 #       test-path file the branch changed, labelled `<mb8>+tests` in every line,
 #       with `note: <why>; red proof from <mb8>+tests` (<why> is `red commit
 #       <sha8> is not tests-only (...)`, or `no red commit found ...` when it is
-#       the only commit). There is no frozen run then.
+#       the only commit). There is no frozen run then. A fallback tree git cannot
+#       build (checkout, list of changed files or copy) is never a skipped proof:
+#       `verdict BLOCKED environment: build the fallback red tree <mb8>+tests
+#       exited <N>`, exit 5, as for verify.ready below.
 #       The verdict lines:
 #         qa-run: verdict PASS ...      the mechanical half passed (prose is yours);
 #             `, <k> same` is named before the prose count when k > 0
@@ -256,6 +259,8 @@
 #                                                 merge-base, or no test file in the red
 #                                                 commit or tree
 #         red-check: BLOCKED spec: <why>          exit 4 (the spec-usable reasons)
+#         red-check: FAIL could not build the fallback red tree <mb8>+tests
+#             (git exited <N>)                    exit 1 (#1153): a fault, no finding
 #       A `missing` state at the red commit (no per-id output) is no finding. A
 #       non-numeric issue is usage (exit 2); no usable runner is exit 3. `talos.sh
 #       run` calls it once per PR after the first-round developer opens it.
@@ -1464,15 +1469,16 @@ _merge_base_of() {
   mb="$(git merge-base "$1" "origin/$bref" 2>/dev/null || git merge-base "$1" "$bref" 2>/dev/null)"
 }
 
-# _red_commit REF BASE (#747): the red proof qa-run and red-check share. Sets the
-# caller's bref (BASE, else base_branch, else origin/HEAD, else main), mb (the
-# merge-base of REF with it), red (the commit to check out for the red run, empty
-# when there is none), red8 (the red run's label), red_why (empty for a usable red
-# commit, else why the first commit after mb is none) and red_tests. When that
-# first commit is not tests-only the run takes the fallback red tree (#1153): red
-# is mb, red8 is <mb8>+tests and red_tests is REF's SHA, whose test files
-# _red_overlay copies in; else red_tests is empty. With no commit after mb there
-# is no change to remove, so no red run.
+# _red_commit REF BASE (#747): the red proof qa-run and red-check share. REF is a
+# commit SHA (the red checkout moves HEAD). Sets the caller's bref (BASE, else
+# base_branch, else origin/HEAD, else main), mb (the merge-base of REF with it),
+# red (the commit to check out for the red run, empty when there is none), red8
+# (the red run's label), red_why (empty for a usable red commit, else why the
+# first commit after mb is none) and red_tests. When that first commit is not
+# tests-only the run takes the fallback red tree (#1153): red is mb, red8 is
+# <mb8>+tests and red_tests is REF, whose test files _red_overlay copies in; else
+# red_tests is empty. With no commit after mb there is no change to remove, so no
+# red run.
 _red_commit() {
   local ref="$1" f bad_path=""
   _merge_base_of "$ref" "${2:-}"
@@ -1495,8 +1501,7 @@ EOF
   else
     red_why="red commit $red8 is not tests-only ($(printf '%s' "$bad_path" | tr -cd '[:print:]' | head -c 80))"
   fi
-  red="$mb"; red8="${mb:0:8}+tests"
-  red_tests="$(git rev-parse --verify -q "$ref^{commit}" 2>/dev/null)"
+  red="$mb"; red8="${mb:0:8}+tests"; red_tests="$ref"
 }
 
 # _red_rev PATH: the commit whose version of PATH the red tree holds. Reads red
@@ -1509,17 +1514,29 @@ _red_rev() {
   fi
 }
 
-# _red_overlay DIR (#1153): DIR is a checkout of the merge-base mb; copy into it
-# red_tests' version of every test-path file changed since (the Tests files, their
-# helpers and fixtures). A real red commit (red_tests empty) copies nothing. Paths
-# are literal: a route-group `[id]` is not a glob.
+# _red_overlay DIR LIST (#1153): DIR is a checkout of the merge-base mb; copy into
+# it red_tests' version of every test-path file changed since (the Tests files,
+# their helpers and fixtures). LIST is a scratch file for the changed paths. A real
+# red commit (red_tests empty) copies nothing. Paths are literal: a route-group
+# `[id]` is not a glob. Non-zero, with git's status and stderr: DIR is not the red
+# tree, so no result may be read from it.
 _red_overlay() {
   local f
   [ -n "$red_tests" ] || return 0
+  # Into a file first: a process substitution loses the diff's exit status.
+  git diff --name-only --no-renames --diff-filter=d -z "$mb" "$red_tests" > "$2" || return
   while IFS= read -r -d '' f; do
     _qa_is_test_path "$f" || continue
-    git -C "$1" --literal-pathspecs checkout -q "$red_tests" -- "$f" >/dev/null 2>&1 || return 1
-  done < <(git diff --name-only --no-renames --diff-filter=d -z "$mb" "$red_tests" 2>/dev/null)
+    git -C "$1" --literal-pathspecs checkout -q "$red_tests" -- "$f" >/dev/null || return
+  done < "$2"
+}
+
+# _qa_no_red_tree RC (#1153): git (its stderr in $tmp/ready.out) could not build
+# the fallback red tree. There is no red proof, the PR was not judged and a round
+# on the code cannot help: BLOCKED environment, as for verify.ready.
+_qa_no_red_tree() {
+  _QA_ENV_FAIL="build the fallback red tree $red8 exited $1"
+  _qa_env_blocked
 }
 
 # _runner_pick DIR FILE... (#747): the runner for the Tests files FILE... (the
@@ -1787,7 +1804,7 @@ EOF
   if [ "${#present[@]}" -eq 0 ]; then
     note="no test file to run; red proof skipped"
   else
-    _red_commit HEAD "$base"
+    _red_commit "$head" "$base"
     if [ -z "$red" ]; then
       note="$red_why; red proof skipped"
     elif [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
@@ -1806,14 +1823,11 @@ EOF
       note="no test file exists at the red commit $red8; red proof skipped"
     else
       _QA_ORIG="$(git symbolic-ref -q --short HEAD 2>/dev/null || git rev-parse HEAD)"
-      if git checkout -q --detach "$red" >/dev/null 2>&1; then
+      if git checkout -q --detach "$red" >/dev/null 2>"$tmp/ready.out"; then
         _QA_MOVED=1
-        if _red_overlay .; then
-          _qa_exec "$tmp/red.out" "${at_red[@]}"
-          [ -z "$_QA_ENV_FAIL" ] || { _qa_env_blocked; return $?; }
-        else
-          note="could not check out the red commit $red8; red proof skipped"
-        fi
+        _red_overlay . "$tmp/overlay.list" 2>"$tmp/ready.out" || { _qa_no_red_tree $?; return $?; }
+        _qa_exec "$tmp/red.out" "${at_red[@]}"
+        [ -z "$_QA_ENV_FAIL" ] || { _qa_env_blocked; return $?; }
         _qa_restore || { _qa_fail "could not return to $_QA_ORIG after the red run$(_qa_left_modified)"; return $?; }
         # The frozen run (#714): the red commit's version of each Tests file the
         # PR changed since, against the head code. The head versions go back on
@@ -1839,6 +1853,8 @@ EOF
           [ "$frozen_rc" -ge 0 ] || { _qa_fail "could not check out the red commit's test files for the frozen run"; return $?; }
         fi
       else
+        local tree_rc=$?
+        [ -z "$red_tests" ] || { _qa_no_red_tree "$tree_rc"; return $?; }
         note="could not check out the red commit $red8; red proof skipped"
       fi
     fi
@@ -1978,6 +1994,18 @@ _rc_collisions() {
   done
 }
 
+# _rc_no_tree RC: red-check has no tree for its red run. For a real red commit that
+# is `skipped`, exit 0. A fallback tree that cannot be built (#1153) is a fault,
+# never a skip: exit 1 with no MISMATCH line, which the driver relays; qa-run, the
+# gate, blocks on the same fault.
+_rc_no_tree() {
+  if [ -n "$red_tests" ]; then
+    echo "red-check: FAIL could not build the fallback red tree $red8 (git exited $1)"
+    return 1
+  fi
+  echo "red-check: skipped could not check out the red commit $red8"
+}
+
 # red-check ISSUE [REF] (#747): each criterion's kind against its state at the
 # red commit (or the fallback red tree, #1153), in a throwaway worktree (the
 # caller's checkout is never touched).
@@ -2068,10 +2096,9 @@ EOF
     done
   fi
   local runner vline runner_why runner_rc=0 top="$tmp/wt"
-  git worktree add -q --detach "$top" "$red" >/dev/null 2>&1 \
-    || { echo "red-check: skipped could not check out the red commit $red8"; return 0; }
+  git worktree add -q --detach "$top" "$red" >/dev/null 2>&1 || { _rc_no_tree $?; return $?; }
   _RC_HOME="$home"; _RC_WT="$top"
-  _red_overlay "$top" || { echo "red-check: skipped could not check out the red commit $red8"; return 0; }
+  _red_overlay "$top" "$tmp/overlay.list" 2>/dev/null || { _rc_no_tree $?; return $?; }
   _tc_load
   _runner_pick "$top" "${at_red[@]}" || runner_rc=$?
   case "$runner_rc" in

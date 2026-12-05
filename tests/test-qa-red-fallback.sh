@@ -182,15 +182,18 @@ broken() {  # $1 = the git call to refuse; the rest = the pipeline-criteria call
     TALOS_QA_RESULTS="$SANDBOX/qa-results" bash scripts/pipeline-criteria.sh "$@" 2>&1)"; RC=$?
 }
 mixed AC1 "$HELLO"
+printf '.talos/\n' >> .git/info/exclude  # a blocked run keeps its raw output there
 before="$(state)"
-for refuse in '--diff-filter=d' '--literal-pathspecs checkout' "checkout -q --detach $(git rev-parse main)"; do
+BASE_SHA="$(git rev-parse main)"
+for refuse in '--diff-filter=d' '--literal-pathspecs checkout' "checkout -q --detach $BASE_SHA"; do
+  what="${refuse% "$BASE_SHA"}"
   rm -f "$SANDBOX/qa-results"
   broken "$refuse" qa-run 7 9
-  assert_contains "$OUT" "qa-run: verdict BLOCKED environment: build the fallback red tree $MB8+tests exited " "AC1 qa-run is BLOCKED when git refuses: ${refuse%% [0-9a-f]*}"
-  assert_not_contains "$OUT" "verdict PASS" "AC1 no PASS without a red proof: ${refuse%% [0-9a-f]*}"
-  assert_eq "5" "$RC" "AC1 qa-run exits 5: ${refuse%% [0-9a-f]*}"
-  assert_contains "$(cat "$SANDBOX/qa-results" 2>/dev/null)" "BLOCKED environment: build the fallback red tree" "AC1 the driver's results file says BLOCKED: ${refuse%% [0-9a-f]*}"
-  assert_eq "$before" "$(state)" "AC7 the checkout is back after the blocked run: ${refuse%% [0-9a-f]*}"
+  assert_contains "$OUT" "qa-run: verdict BLOCKED environment: build the fallback red tree $MB8+tests exited " "AC1 qa-run is BLOCKED when git refuses: $what"
+  assert_not_contains "$OUT" "verdict PASS" "AC1 no PASS without a red proof: $what"
+  assert_eq "5" "$RC" "AC1 qa-run exits 5: $what"
+  assert_contains "$(cat "$SANDBOX/qa-results" 2>/dev/null)" "BLOCKED environment: build the fallback red tree" "AC1 the driver's results file says BLOCKED: $what"
+  assert_eq "$before" "$(state)" "AC7 the checkout is back after the blocked run: $what"
 done
 for refuse in '--diff-filter=d' '--literal-pathspecs checkout' 'worktree add'; do
   broken "$refuse" red-check 7
