@@ -4,8 +4,11 @@
 # reach `az` verbatim: a create-issue `--label` becomes `System.Tags=<value>` (the
 # <key>=@<file> form) and a create-pr body becomes `--description` (the @<file>
 # form when the body starts with `@`). Both are refused before any `az` call.
+# The FIX section (#1199's review) pins the neighbouring rule: the body file
+# argument itself must exist and be readable, or the verb refuses instead of
+# publishing an empty description.
 # Uses the tests/stubs/az stub; no credentials needed. Tests are named by the
-# spec's criterion id (AC1 ...).
+# spec's criterion id (AC1 ...) or by FIX for the review-round criteria.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox
@@ -101,6 +104,47 @@ refused "AC6 create-pr --draft @<path> title" "$AT" \
   create-pr fix/issue-42-x "$AT" "$SANDBOX/body.md" --draft
 refused "AC6 create-pr --draft x=@<path> title" "x=$AT" \
   create-pr fix/issue-42-x "x=$AT" "$SANDBOX/body.md" --draft
+
+# ── FIX (PR #1199 review): an absent or unreadable body file is refused ──────
+# The prologue read made `create-pr <branch> <title>` (no body-file argument) and
+# an unreadable body path publish an empty description and exit 0; on main the
+# arm's `local body_file="$3"` aborted under `set -u` instead. Both verbs now
+# refuse with _github's message, exit 1, before any `az` call.
+missing_body() {  # missing_body <label> <args...>
+  local label="$1" out rc
+  shift
+  : > "$GH_LOG"
+  out="$(bash "$VCS" "$@" 2>"$SANDBOX/err")"; rc=$?
+  OUTPUT="$out$(cat "$SANDBOX/err")"
+  assert_eq "1" "$rc" "$label exits 1"
+  assert_eq "" "$out" "$label prints nothing on stdout"
+  assert_contains "$OUTPUT" "cannot read" "$label stderr says cannot read"
+  assert_not_contains "$(cat "$GH_LOG")" "AZ ARGS:" "$label runs no az command"
+}
+
+mkdir -p "$SANDBOX/body.dir"
+missing_body "FIX create-pr with no body-file argument" create-pr fix/issue-42-x "a title"
+missing_body "FIX create-pr with a missing body file" create-pr fix/issue-42-x "a title" "$SANDBOX/no-such-body.md"
+missing_body "FIX create-pr with a directory as body file" create-pr fix/issue-42-x "a title" "$SANDBOX/body.dir"
+missing_body "FIX create-pr --dry-run with a missing body file" \
+  --dry-run create-pr fix/issue-42-x "a title" "$SANDBOX/no-such-body.md"
+assert_not_contains "$OUTPUT" "[dry-run] az" "FIX create-pr --dry-run prints no [dry-run] az line"
+missing_body "FIX create-issue with a missing body file" create-issue "a title" "$SANDBOX/no-such-body.md"
+missing_body "FIX create-issue --dry-run with a missing body file" \
+  --dry-run create-issue "a title" "$SANDBOX/no-such-body.md"
+assert_not_contains "$OUTPUT" "[dry-run] az" "FIX create-issue --dry-run prints no [dry-run] az line"
+
+# Positive control: refusing an unreadable body must not refuse an empty one --
+# an empty file is a deliberate empty description, not a malformed invocation.
+: > "$GH_LOG"
+printf '' > "$SANDBOX/empty-body.md"
+bash "$VCS" create-pr fix/issue-42-x "a title" "$SANDBOX/empty-body.md" >/dev/null 2>&1
+assert_eq "0" "$?" "FIX create-pr with an empty body file still creates"
+assert_contains "$(cat "$GH_LOG")" "$PR_CREATE" "FIX an empty body still reaches az"
+: > "$GH_LOG"
+bash "$VCS" create-issue "a title" "$SANDBOX/empty-body.md" >/dev/null 2>&1
+assert_eq "0" "$?" "FIX create-issue with an empty body file still creates"
+assert_contains "$(cat "$GH_LOG")" "$CI_CREATE" "FIX an empty issue body still reaches az"
 
 # ── AC7: a create-issue body starting with `@` is still handed over safely ───
 : > "$GH_LOG"
