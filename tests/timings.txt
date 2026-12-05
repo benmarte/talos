@@ -39,6 +39,7 @@
 74 test-bash3-lint.sh
 18 test-batching-834.sh
 0 test-blocked-label-ownership.sh
+25 test-blocked-resume-freeform-1129.sh
 41 test-blocked-template-resume.sh
 15 test-board-cache.sh
 12 test-board-sync.sh

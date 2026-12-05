@@ -5908,7 +5908,8 @@ print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev
 # holder's line past the reclaim guard is not a lease: the acquire reclaims
 # it (#522) and the wait it still causes reports the seconds until
 # reclaimable, never the TTL. Below issues.max_parallel a PR whose issue is
-# leased is passed over for the next PR or the issue side (#1133).
+# leased (#1133), or that is blocked (#1129), is passed over for the next PR or
+# the issue side.
 _talos_next() {
   local _issue="" _target _a _r _leased _passed="" _roles="" _retry _skip
   while [ "$#" -gt 0 ]; do
@@ -5939,7 +5940,8 @@ _talos_next() {
   # the lowest PR of the whole state, which is not the named issue's answer.
   # Adoption of the named issue's own open PR (#582) lives in that program.
   # Both halves get the issues other runs hold a lease of and the cap they count
-  # against: below it the PR side passes their PRs over (#1133).
+  # against: below it the PR side passes their PRs (#1133) and blocked ones
+  # (#1129) over.
   _leased="$(_talos_lease_live_issues)"
   if [ -n "$_issue" ]; then
     _a="issue-side"
@@ -5956,7 +5958,7 @@ _talos_next() {
       esac
     fi
   fi
-  # Every PR was passed over for a lease (#1133): keep the lowest one's action.
+  # Every PR was passed over (#1133, #1129): keep the lowest one's action.
   case "$_a" in "issue-side"$'\n'*) _passed="${_a#*$'\n'}"; _a="issue-side" ;; esac
   if [ "$_a" = "issue-side" ]; then
     # The issue-side half (#471): the routing options from the config, the
@@ -5983,8 +5985,9 @@ _talos_next() {
       esac
     fi
   fi
-  # The issue side has nothing to dispatch: back to the passed-over PR, whose
-  # lease acquire below answers `wait reason=lease`.
+  # The issue side has nothing to dispatch: back to the passed-over PR: a leased
+  # one's lease acquire below answers `wait reason=lease`, a blocked one is
+  # `wait reason=blocked`.
   case "$_a" in "action=wait "*) _a="${_passed:-$_a}" ;; esac
   _talos_context_check "$_a"
   case "$_a" in
@@ -7681,23 +7684,27 @@ _talos_run_queue_ejected() {
 
 # The line that makes a stage comment a review finding (#711), a Python regex
 # matched per line: `**<Stage>:** CHANGES|FINDINGS` (review-signoff.md,
-# security-signoff.md) or `**Blocked** — ` (blocked.md, what the reviewer posts
-# on the PR). The adversarial agent has no template, and agents also post the
-# verdict inside the bold (`**Adversarial review: FINDINGS (1 blocking)**`) or as
-# a heading (`## Security review: FINDINGS (1)`); both count. A verdict that is
-# not at the start of a line (a note that mentions FINDINGS) never does. The one
-# definition the readers take; a template that renders a finding differently
-# needs its shape added here.
-_TALOS_FINDING_RE='^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|FINDINGS)\b|[^*\n]+:\s+(?:CHANGES|FINDINGS)\b|Blocked\*\*\s+—)|#{1,6}\s+[^*\n]+:\s+(?:CHANGES|FINDINGS)\b)'
+# security-signoff.md, adversarial.md) or `**Blocked** — ` (blocked.md, what the
+# reviewer posts on the PR). Agents also post the verdict inside the bold
+# (`**Adversarial review: FINDINGS (1 blocking)**`) or as a heading
+# (`## Security review: FINDINGS (1)`); both count, and in either form `changes
+# needed` (any case) counts as CHANGES does (#1129). So does the final message's
+# verdict line with no markup, `CHANGES: <n>` or `FINDINGS: <n>` with n above 0
+# (#1129). A verdict that is not at the start of a line (a note that mentions
+# FINDINGS) never does. The one definition the readers take; a template that
+# renders a finding differently needs its shape added here.
+_TALOS_FINDING_RE='^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|FINDINGS|(?i:changes needed))\b|[^*\n]+:\s+(?:CHANGES|FINDINGS|(?i:changes needed))\b|Blocked\*\*\s+—)|#{1,6}\s+[^*\n]+:\s+(?:CHANGES|FINDINGS|(?i:changes needed))\b|(?:CHANGES|FINDINGS):[ \t]*0*[1-9])'
 
 # The PR's review finding and its owner reply (#639), for a run that starts on
 # a PR the last run left blocked. argv: the stage header (with {role}), 1 or 0
 # for "only trusted authors count", the trusted logins one per line, the mode
-# (`answered`: the role comes from the newest owner question), the summary
-# file to write and the findings-line pattern (_TALOS_FINDING_RE). Prints the
-# role of the newest stage comment when it carries a findings line from
-# reviewer, security or adversarial (in `answered` mode the role the owner
-# question names wins), else nothing.
+# (`blocked` or `answered`), the summary file to write and the findings-line
+# pattern (_TALOS_FINDING_RE). Prints the role whose finding is taken, else
+# nothing. In `blocked` mode (#1129) only reviewer, security and adversarial
+# comments posted after the newest stage comment of any other role count; of
+# those, each role's newest is read, and the newest of them that carries a
+# findings line wins. In `answered` mode it is the role the owner question
+# names, else the newest stage comment's.
 # The file holds that comment, then the replies after the newest owner question.
 _TALOS_BLOCKED_PY="$_TALOS_COMMENT_PY"'
 import json, re, sys
@@ -7712,12 +7719,20 @@ cs = [c["body"] for c in json.load(sys.stdin)["comments"]
 stage = [(i, m.group(1)) for i, b in enumerate(cs) for m in [HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())] if m]
 if not stage:
     sys.exit(0)
+REVIEW = ("reviewer", "security", "adversarial")
 i, role = stage[-1]
-found = role in ("reviewer", "security", "adversarial") and VERDICT.search(cs[i])
+found = role in REVIEW and VERDICT.search(cs[i])
+if mode == "blocked":
+    taken = max([k for k, r in stage if r not in REVIEW] or [-1])
+    newest = dict((r, k) for k, r in stage if k > taken and r in REVIEW)
+    hits = sorted((k, r) for r, k in newest.items() if VERDICT.search(cs[k]))
+    found = bool(hits)
+    if hits:
+        i, role = hits[-1]
 asked = max([k for k, b in enumerate(cs) if ASKED.search(b)] or [-1])
 if mode == "answered" and asked >= 0:
     q = QUESTION.match(cs[asked])
-    if q and q.group(1) in ("reviewer", "security", "adversarial"):
+    if q and q.group(1) in REVIEW:
         role = q.group(1)
         found = [j for j, r in stage if r == role and VERDICT.search(cs[j])]
         i = found[-1] if found else i

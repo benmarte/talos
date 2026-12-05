@@ -26,8 +26,9 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
     pr-side     talos.sh next: the PR-side answer from a state file: an
                 `action=...` line, or the sentinel `issue-side` when no PR answers.
                 Options `leased` and `max-parallel` (#1133): below the cap, PRs of
-                the leased issues are passed over; with none left, the lowest
-                one's action follows `issue-side` on a second line.
+                the leased issues and blocked PRs (#1129) are passed over; with
+                none left, the lowest one's action follows `issue-side` on a
+                second line.
     issue-side  talos.sh next: the issue-side answer (queue walk, routing,
                 adoption of a queued issue's PR) from a state file plus options.
     where       talos.sh state --summary: the three `where` lines.
@@ -702,18 +703,22 @@ def duplicate_stop(prs, issue=None):
 def pr_side(data, leased='', max_parallel=1):
     """The lowest non-owner (or answered-owner) PR's action, else the sentinel
     `issue-side`. A PR whose issue is in `leased` (comma-separated: another run
-    holds its lease) is passed over (#1133); when that leaves none, a second
-    line under the sentinel is the lowest passed-over PR's action. Nothing is
-    passed over once the leased issues fill `max_parallel`: whatever came next
-    would be one issue more than the cap. The PRs are already ordered by the
-    collect; the state is trusted, no PR text is."""
+    holds its lease) is passed over (#1133), and so is a PR at stage `blocked`
+    that has no owner reply (#1129); when that leaves none, a second line under
+    the sentinel is the lowest passed-over PR's action. Nothing is passed over
+    once the leased issues fill `max_parallel`: whatever came next would be one
+    issue more than the cap. The PRs are already ordered by the collect; the
+    state is trusted, no PR text is."""
     duplicate_stop(data['prs'])
     answered = answered_owner_prs(data)
     prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
     busy = set(x for x in leased.split(',') if x)
-    if len(busy) >= int(max_parallel):
-        busy = set()
-    free = [p for p in prs if str(p['issue']) not in busy]
+    room = len(busy) < int(max_parallel)
+
+    def passed(p):
+        return room and (str(p['issue']) in busy or (p['stage'] == 'blocked' and p['n'] not in answered))
+
+    free = [p for p in prs if not passed(p)]
     # No PR answered: the issue side decides (#471) -- owner waits, the queue
     # walk, the routing.
     if not prs:
@@ -876,7 +881,9 @@ class Router:
         self.busy = set()
         self.ready = []
         self.overlapping = set()
-        self.owner_wait = bool(self.blocked or owners or any(p.get('owner') for p in self.prs))
+        # A PR at stage blocked, which the PR side passes over (#1129), holds the
+        # ready queue as a blocked label does.
+        self.owner_wait = bool(self.blocked or owners or any(p.get('owner') or p.get('stage') == 'blocked' for p in self.prs))
         self.cap = None
         self.dep_blocked = False
         self.batched_wait = False
@@ -1251,7 +1258,8 @@ def where(data):
     claiming shows other operators' items. Only integers and fixed words are
     printed (a stage name is checked against [a-z-])."""
     try:
-        act = pr_side(data).split('\n')[0]
+        # The last line: with every PR passed over, the lowest one's action.
+        act = pr_side(data).split('\n')[-1]
     except Exception:
         act = 'unknown'
 
