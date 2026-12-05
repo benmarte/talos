@@ -835,9 +835,9 @@ def pr_pick(data, leased='', max_parallel=1):
     when that leaves none, `passed` is true and the answer is the lowest
     passed-over PR's. Nothing is passed over once the leased issues fill
     `max_parallel`: whatever came next would be one issue more than the cap, so
-    a dispatch or merge of the lowest PR is then `wait reason=cap` too, unless
-    its issue is one of the leased (#1158). The PRs are already ordered by the
-    collect; the state is trusted, no PR text is."""
+    a dispatch, merge or draft wait of the lowest PR is then `wait reason=cap`
+    too, unless its issue is one of the leased (#1158). The PRs are already
+    ordered by the collect; the state is trusted, no PR text is."""
     duplicate_stop(data['prs'])
     answered = answered_owner_prs(data)
     prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
@@ -854,8 +854,10 @@ def pr_pick(data, leased='', max_parallel=1):
         return None, 'issue-side', False
     p = (free or prs)[0]
     act = answered_action(p) if p['n'] in answered else stage_action(p['stage'], p['n'], p['issue'])
-    # A wait takes no lease, so it never exceeds the cap and is kept.
-    if not room and str(p['issue']) not in busy and not act.startswith('action=wait'):
+    # A wait is kept, it starts nothing; the draft wait is not: the draft order
+    # leases the issue and goes on to QA.
+    starts = not act.startswith('action=wait') or act.startswith('action=wait reason=draft ')
+    if not room and str(p['issue']) not in busy and starts:
         act = action('wait', reason='cap')
     return p, act, not free
 

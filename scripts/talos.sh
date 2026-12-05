@@ -5019,23 +5019,19 @@ _talos_lease_retry_s() {
 
 # _talos_lease_scan <file> <issue> <now>: read every line of the issue. Sets
 #   _LS_BEST       the effective lease line ("" when the issue is free)
-#   _LS_EXPIRED    1 when an expired line exists
 #   _LS_RECLAIMED  1 when a dead-holder line past the age guard exists
 # rc 2 when the ledger cannot be read or a line has a malformed expires. A
 # missing ledger is free. The one reader every other function builds on.
 _talos_lease_scan() {
   local _f="$1" _issue="$2" _now="$3" _ln _exp _held _best_exp=""
-  _LS_BEST="" _LS_EXPIRED=0 _LS_RECLAIMED=0
+  _LS_BEST="" _LS_RECLAIMED=0
   [ -f "$_f" ] || return 0
   while IFS= read -r _ln || [ -n "$_ln" ]; do
     case "$_ln" in
       "issue=$_issue "*)
         _exp="${_ln##* expires=}"; _exp="${_exp%% *}"
         case "$_exp" in ''|*[!0-9]*) return 2 ;; esac
-        if [ "$_exp" -le "$_now" ]; then
-          _LS_EXPIRED=1
-          continue
-        fi
+        [ "$_exp" -gt "$_now" ] || continue
         _held="${_ln##* held=}"; _held="${_held%% *}"
         if _talos_lease_reclaimable "$(_talos_lease_line_pid "$_ln")" "$_held" "$_now"; then
           _LS_RECLAIMED=1
@@ -5050,16 +5046,13 @@ _talos_lease_scan() {
 
 # _talos_lease_read <issue>: 0 free (no lease, or nothing the reader counts as
 # one), 1 held by another run (prints the effective holder line), 2 the ledger
-# is unavailable. The best-effort prune of an expired line runs only when the
-# answer is free, so no line any reader counted is ever removed.
+# is unavailable. It takes no lock, so it never writes: an expired line is left
+# for `acquire`, `release` or `lease prune` (#1158).
 _talos_lease_read() {
   local _issue="$1" _f _pid
   _f="$(_talos_lease_file)" || return 2
   _talos_lease_scan "$_f" "$_issue" "$(_talos_now)" || return 2
-  if [ -z "$_LS_BEST" ]; then
-    [ "$_LS_EXPIRED" -eq 1 ] && _talos_lease_prune "$_f" "$_issue"
-    return 0
-  fi
+  [ -n "$_LS_BEST" ] || return 0
   # Own lease (this run's earlier iteration, same pid): re-entrant. The
   # TALOS_RUN_PID comparison only runs when it is set (set -u safe).
   _pid="$(_talos_lease_line_pid "$_LS_BEST")"
@@ -5070,8 +5063,7 @@ _talos_lease_read() {
   return 1
 }
 
-# _talos_lease_prune <file> <issue>: remove issue=<N>'s line (lock held by caller
-# or by _lock_acquire inside).
+# _talos_lease_prune <file> <issue>: remove issue=<N>'s line (lock held by caller).
 _talos_lease_prune() {
   local _f="$1" _issue="$2" _tmp _rc=0
   [ -f "$_f" ] || return 0
