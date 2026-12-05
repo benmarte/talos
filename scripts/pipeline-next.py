@@ -834,9 +834,10 @@ def pr_pick(data, leased='', max_parallel=1):
     (#1133), and so is a PR at stage `blocked` that has no owner reply (#1129);
     when that leaves none, `passed` is true and the answer is the lowest
     passed-over PR's. Nothing is passed over once the leased issues fill
-    `max_parallel`: whatever came next would be one issue more than the cap. The
-    PRs are already ordered by the collect; the state is trusted, no PR text
-    is."""
+    `max_parallel`: whatever came next would be one issue more than the cap, so
+    a dispatch or merge of the lowest PR is then `wait reason=cap` too, unless
+    its issue is one of the leased (#1158). The PRs are already ordered by the
+    collect; the state is trusted, no PR text is."""
     duplicate_stop(data['prs'])
     answered = answered_owner_prs(data)
     prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
@@ -853,6 +854,9 @@ def pr_pick(data, leased='', max_parallel=1):
         return None, 'issue-side', False
     p = (free or prs)[0]
     act = answered_action(p) if p['n'] in answered else stage_action(p['stage'], p['n'], p['issue'])
+    # A wait takes no lease, so it never exceeds the cap and is kept.
+    if not room and str(p['issue']) not in busy and not act.startswith('action=wait'):
+        act = action('wait', reason='cap')
     return p, act, not free
 
 
@@ -1362,11 +1366,14 @@ class Router:
 
     def walk(self):
         """The pick (#471, AC1; #601): the in-flight and the ready issues in one order
-        (pick_order). With no candidate left the wait is the one the ready queue
-        alone gives (`finish`)."""
+        (pick_order), the ready ones another run leases after all others (#1158):
+        one is routed only when no free candidate answers, and its lease acquire
+        then waits on the holder. With no candidate left the wait is the one the
+        ready queue alone gives (`finish`)."""
         self.demote_overlapping()
         self.walking = True
-        for n in pick_order(self.data, self.inflight, self.ready, self.overlapping):
+        order = pick_order(self.data, self.inflight, self.ready, self.overlapping)
+        for n in sorted(order, key=lambda n: n in self.busy and n not in self.flight):
             self.visit(n)
         self.walking = False
 

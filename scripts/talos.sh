@@ -616,7 +616,8 @@
 #
 # Lease   `next` takes the issue's lease before answering dispatch or merge; a
 #         second run gets `action=wait reason=lease`, never a takeover (below
-#         issues.max_parallel a leased PR is passed over for other work, #1133),
+#         issues.max_parallel a leased PR is passed over for other work, #1133,
+#         and so is a leased ready issue for a free one, #1158),
 #         and a lock that times out is a wait too. `done` and a merge's `post-merge` release
 #         it. TTL = verify.timeout_ms/1000 + verify.ci_wait_s, floor 30 minutes; a
 #         line whose holder process is gone is reclaimed once older than
@@ -5992,9 +5993,9 @@ print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev
 # it (#522) and the wait it still causes reports the seconds until
 # reclaimable, never the TTL. Below issues.max_parallel a PR whose issue is
 # leased (#1133), or that is blocked (#1129), is passed over for the next PR or
-# the issue side.
+# the issue side. At the cap an unleased PR waits on it (#1158).
 _talos_next() {
-  local _issue="" _target _a _r _leased _passed="" _roles="" _retry _skip
+  local _issue="" _target _a _r _leased _passed="" _roles="" _skip
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --issue) _issue="${2:-}"; shift 2 ;;
@@ -6072,6 +6073,16 @@ _talos_next() {
   # one's lease acquire below answers `wait reason=lease`, a blocked one is
   # `wait reason=blocked`.
   case "$_a" in "action=wait "*) _a="${_passed:-$_a}" ;; esac
+  # The draft wait takes no lease, but the draft order starts from it: on an
+  # issue another run holds, that order is the holder's (#1158).
+  if [ -z "$_target" ]; then
+    case "$_a" in
+      "action=wait reason=draft pr="*" issue="*)
+        _talos_lease check "${_a##*issue=}" > "$_CFG_CACHE_DIR/lease.line"
+        _r=$?
+        [ "$_r" -eq 0 ] || _a="$(_talos_lease_wait "$_r")" ;;
+    esac
+  fi
   _talos_context_check "$_a"
   case "$_a" in
     "action=dispatch stage="*" pr="*" issue="*) : ;;
@@ -6096,18 +6107,15 @@ _talos_next() {
   # `wait reason=unassigned`), so what reaches this point is the operator's own.
   # `talos.sh claim <N>` is the explicit way to take an unassigned issue.
   _talos_lease acquire "$_issue" > "$_CFG_CACHE_DIR/lease.line"
-  case "$?" in
+  _r=$?
+  case "$_r" in
     0)
       if [ "${_TALOS_LEASE_RECLAIMED:-0}" -eq 1 ]; then
         echo "talos.sh next: lease reclaimed from dead holder issue=$_issue" >&2
       fi
       : ;;
-    1)
-      _retry="$(_talos_lease_retry_s "$(cat "$_CFG_CACHE_DIR/lease.line")" "$(_talos_now)")"
-      _talos_emit_next_wait "action=wait reason=lease retry_after_s=$_retry"
-      _talos_end ;;
     *)
-      _talos_emit_next_wait "action=wait reason=lease retry_after_s=${TALOS_LEASE_LOCK_S:-10}"
+      _talos_emit_next_wait "$(_talos_lease_wait "$_r")"
       _talos_end ;;
   esac
   # The lease just taken is stamped with $$ (dead on return) unless a session-long
@@ -6118,6 +6126,15 @@ _talos_next() {
   fi
   _talos_emit_next "$_a$(_talos_next_ref "$_a")"
   _talos_flush
+}
+
+# _talos_lease_wait <rc>: `next`'s wait line for a lease _talos_lease did not
+# give: rc 1 another run holds it (its line is in lease.line), any other rc the
+# ledger or the lock is unavailable.
+_talos_lease_wait() {
+  local _s="${TALOS_LEASE_LOCK_S:-10}"
+  [ "$1" -ne 1 ] || _s="$(_talos_lease_retry_s "$(cat "$_CFG_CACHE_DIR/lease.line")" "$(_talos_now)")"
+  printf 'action=wait reason=lease retry_after_s=%s' "$_s"
 }
 
 # _talos_next_ref <action-line> (#547): ` ref=<topic>` (leading space) when the
