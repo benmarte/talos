@@ -178,8 +178,9 @@ assert_eq "low" "$(event_effort stage_complete)" "AC9 the stage_complete after i
 clean
 printf '%s\n' '{"agents": {"runner": "codex", "fallback": ["alt"],
   "profiles": {"alt": {"runner": "claude"}}}}' > talos.pipeline.json
-# pipeline-config.sh may itself drop a bad profile effort, so the value is put
-# where the runner reads it: a pipeline-cfg-cache stand-in answering for `alt`.
+# pipeline-config.sh drops a bad profile effort itself, so to reach the runner's
+# own check the value is put where the runner reads it: a pipeline-cfg-cache
+# stand-in answering for `alt`.
 cp "$INST/scripts/pipeline-cfg-cache.sh" "$SANDBOX/cfg-cache.orig"
 cat >> "$INST/scripts/pipeline-cfg-cache.sh" <<'TALOS_cachestubB6yTm1Xq4Jf'
 
