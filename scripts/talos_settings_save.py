@@ -1,7 +1,7 @@
 """talos_settings_save.py -- POST /save of the settings page (#1147).
 
 One request holds the page's whole draft: per file ("global" or "project"), the
-sha256 the page was built from and a list of changes:
+"path" and "sha256" the page was built from and a list of "changes":
 
     {"op": "set", "key": "<dot path>", "value": <JSON>}   "" or null clears
     {"op": "clear", "key": "<dot path>"}
@@ -9,8 +9,8 @@ sha256 the page was built from and a list of changes:
     {"op": "duplicate_profile", "from": "<n>", "name": "<m>"}
     {"op": "delete_profile", "name": "<n>"}
 
-Nothing is written unless every changed file passes: the file is still the one
-the page read, no live run holds the repository (any registered one for the
+Nothing is written unless every changed file passes: it has the path the page
+showed and still holds what the page read, no live run holds the repository (any registered one for the
 global file), and the loader itself (pipeline-config.sh --dump --strict over
 temp copies of both files) finishes and reports nothing but unknown keys. What
 cannot be read (a config file, the map's index, a lane record) refuses the save.
@@ -398,13 +398,13 @@ def no_constant(name):
 
 
 def read_request(raw, paths):
-    """{file: (base sha256, changes)} of a request body."""
+    """{file: (shown path, base sha256, changes)} of a request body."""
     try:
         files = json.loads(raw.decode("utf-8"), parse_constant=no_constant)["files"]
-        wanted = {f["file"]: (f["sha256"], f["changes"]) for f in files}
+        wanted = {f["file"]: (f["path"], f["sha256"], f["changes"]) for f in files}
         if len(wanted) != len(files) or not all(
-                name in paths and isinstance(sha, str) and isinstance(changes, list)
-                for name, (sha, changes) in wanted.items()):
+                name in paths and isinstance(path, str) and isinstance(sha, str) and isinstance(changes, list)
+                for name, (path, sha, changes) in wanted.items()):
             raise ValueError
     except (ValueError, KeyError, TypeError, RecursionError):
         refuse(400, "bad-request", "not a save request")
@@ -417,9 +417,13 @@ def save(raw, global_path, project):
     paths = {"global": global_path}
     if project:
         paths["project"] = project.path
-    wanted = {name: value for name, value in read_request(raw, paths).items() if value[1]}
+    wanted = {name: value for name, value in read_request(raw, paths).items() if value[2]}
     current = {name: read_bytes(path) for name, path in paths.items()}
-    for name, (base, _) in wanted.items():
+    for name, (shown, base, _) in wanted.items():
+        # A map render or a "Link to" may have repointed the project since the
+        # page: an equal sha256 (or two absent files) would not tell.
+        if shown != paths[name]:
+            refuse(409, "other-file", "%s: not the file this page showed, reload" % paths[name])
         if digest(current[name]) != base:
             refuse(409, "changed-on-disk", "%s: changed on disk, reload" % paths[name])
     if wanted:
@@ -429,7 +433,7 @@ def save(raw, global_path, project):
     # Both files, changed or not: the loader reads an unparseable project file
     # as absent without a word, and would then check without it.
     parsed = {name: parse(path, current[name]) for name, path in paths.items()} if wanted else {}
-    for name, (_, changes) in wanted.items():
+    for name, (_, _, changes) in wanted.items():
         before = json.dumps(parsed[name])
         gone = []
         for change in changes:
@@ -456,5 +460,5 @@ def save(raw, global_path, project):
             refuse(409, "changed-on-disk", "%s: changed on disk, reload" % path)
     write_all(changed, {"global": 0o600, "project": 0o644})
     return {"ok": True, "warnings": warnings,
-            "saved": [{"file": path, "keys": len(wanted[name][1]), "sha256": digest(payload)}
+            "saved": [{"file": path, "keys": len(wanted[name][2]), "sha256": digest(payload)}
                       for name, path, payload in changed]}

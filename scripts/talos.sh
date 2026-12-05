@@ -441,10 +441,11 @@
 #         and the project file (--repo DIR, else this checkout; $PIPELINE_CONFIG
 #         when set) and writes them only on a Save from the page: the loader
 #         checks the candidates first (anything but an unknown key, or a loader
-#         that did not finish, refuses the save), a file changed on disk is not
-#         overwritten, and no save lands while a live run holds the repository
-#         (for the global file: any repository of the map's index) or while that
-#         cannot be read (`run-unknown`). Each file written prints
+#         that did not finish, refuses the save), only the file the page showed is
+#         written (`other-file` when its path changed since), a file changed on
+#         disk is not overwritten, and no save lands while a live run holds the
+#         repository (for the global file: any repository of the map's index) or
+#         while that cannot be read (`run-unknown`). Each file written prints
 #         `settings: saved file=<path> keys=<n>`. The projects it lists and picks
 #         from are the map's registry (<TALOS_HOME>/maps/index.json): a checkout
 #         it starts in that no entry names is added by running `map` there (that

@@ -261,7 +261,8 @@ async function save() {
     if (!byFile.has(entry.file)) byFile.set(entry.file, []);
     byFile.get(entry.file).push(entry.change);
   }
-  const body = { files: Array.from(byFile, ([file, changes]) => ({ file, sha256: files[file].sha256, changes })) };
+  const body = { files: Array.from(byFile,
+    ([file, changes]) => ({ file, path: files[file].path, sha256: files[file].sha256, changes })) };
   if (document.body.dataset.project) body.project = document.body.dataset.project;
   $("#save").disabled = true;
   let result;
@@ -280,7 +281,7 @@ async function save() {
     return;
   }
   report(result);
-  $("#status").textContent = result.reason.startsWith("run-") ? result.errors[0].message
+  $("#status").textContent = /^(run-|other-file)/.test(result.reason) ? result.errors[0].message
     : result.reason === "changed-on-disk" ? "changed on disk, reload" : "not saved: " + result.reason;
   render();
 }

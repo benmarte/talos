@@ -352,7 +352,9 @@ def adopt(global_path, project):
     if not top or os.path.realpath(top) != root:
         return project
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    main = os.path.realpath(os.path.dirname(common)) if common else root
+    # Only <checkout>/.git lies in its checkout: a submodule's git dir and a bare
+    # repository sit in a directory their siblings share.
+    main = os.path.realpath(os.path.dirname(common)) if os.path.basename(common) == ".git" else root
     env = dict(os.environ)
     if project.pointed:
         env["PIPELINE_CONFIG"] = os.path.abspath(project.path)
