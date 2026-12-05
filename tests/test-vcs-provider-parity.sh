@@ -301,8 +301,4 @@ for want in "gitlab upsert-pr-comment" \
   esac
 done
 
-parity_out="$(bash "$TALOS_ROOT/tests/test-verb-parity.sh" 2>&1)"; rc=$?
-assert_eq "0" "$rc" "AC6 tests/test-verb-parity.sh still passes unchanged"
-[ "$rc" -eq 0 ] || printf '%s\n' "$parity_out" >&2
-
 finish
