@@ -12348,7 +12348,10 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
 # state is `ejected` at <sha>: its newest trusted comment ending in
 # <!-- talos:queue --> carries the one data line `queue: ejected base=<b>
 # head=<sha>` (the quoted CI log below it is never read as data), as
-# talos.sh's _TALOS_QUEUE_PY reads it. The login is looked up only when a
+# talos.sh's _TALOS_QUEUE_PY reads it. 10 when it is not. 11 when such a comment
+# exists and no author can be trusted (the login lookup was refused and
+# markers.trusted_authors is not set). Any other status is a failed read: the
+# caller refuses on everything but 10. The login is looked up only when a
 # comment names the marker.
 _vcs_pa_login() {
   local _o _rc=0
@@ -12358,23 +12361,25 @@ _vcs_pa_login() {
   return "$_rc"
 }
 _vcs_queue_ejected_at() {
-  case "$1" in *talos:queue*) ;; *) return 1 ;; esac
+  case "$1" in *talos:queue*) ;; *) return 10 ;; esac
   (
     _vi_trust_load _vcs_pa_login
     printf '%s' "$1" | python3 -I -c "$(_vcs_shared_trust_py)"'
 import re
 verify, trusted = load_trust()
 enforced = author_check_enforced(verify, trusted)
+queue = [c for c in json.load(sys.stdin).get("comments", [])
+         if body_last_line(c.get("body") or "") == "<!-- talos:queue -->"]
+if queue and enforced and not trusted:
+    sys.exit(11)
 found = ""
-for c in json.load(sys.stdin).get("comments", []):
-    body = c.get("body") or ""
+for c in queue:
     if enforced and (c.get("author") or {}).get("login") not in trusted:
         continue
-    if body_last_line(body) == "<!-- talos:queue -->":
-        found = strip_footer(body).replace("\r\n", "\n")
+    found = strip_footer(c["body"]).replace("\r\n", "\n")
 data = [l.strip() for l in found.split("\n```")[0].split("\n") if l.strip().startswith("queue:")]
 ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"\Z", data[0])
-sys.exit(0 if ok else 1)
+sys.exit(0 if ok else 10)
 ' "$2"
   )
 }
@@ -12890,9 +12895,20 @@ print('none')
   fi
   # (#1137) A head the merge queue ejected failed its candidate's CI: no qa or
   # docs stamp for it, whatever the PR's own checks say.
-  if [ "$_pa_gated" -eq 1 ] && _vcs_queue_ejected_at "$_pa_comments_json" "$_pa_sha"; then
-    echo "post-approval: $_pa_role refused: the merge queue ejected this head (talos:queue); push a fix first" >&2
-    exit 1
+  # Only "not ejected" (10) lets the stamp through: an unjudged state refuses.
+  if [ "$_pa_gated" -eq 1 ]; then
+    _pa_ej_rc=0
+    _vcs_queue_ejected_at "$_pa_comments_json" "$_pa_sha" || _pa_ej_rc=$?
+    case "$_pa_ej_rc" in
+      10) ;;
+      0) _pa_ej_why="the merge queue ejected this head (talos:queue); push a fix first" ;;
+      11) _pa_ej_why="cannot tell whether the merge queue ejected this head: the login lookup was refused and markers.trusted_authors is not set; set it or fix the token, then run again" ;;
+      *) _pa_ej_why="cannot tell whether the merge queue ejected this head: reading talos:queue failed (rc=$_pa_ej_rc); run again" ;;
+    esac
+    if [ "$_pa_ej_rc" -ne 10 ]; then
+      echo "post-approval: $_pa_role refused: $_pa_ej_why" >&2
+      exit 1
+    fi
   fi
   if [ "$_pa_dup" = "found" ]; then
     echo "pipeline-vcs: post-approval: $_pa_role marker already exists at $_pa_sha; not posting again" >&2
