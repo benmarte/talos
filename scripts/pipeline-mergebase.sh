@@ -376,7 +376,7 @@ fi
 # ── Resolve base branch (same fallback chain as assert-sync) ────────────────
 BASE_BRANCH="$(cfg base_branch 2>/dev/null)"
 if [ -z "$BASE_BRANCH" ]; then
-  BASE_BRANCH="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+  BASE_BRANCH="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
 fi
 [ -z "$BASE_BRANCH" ] && BASE_BRANCH="main"
 

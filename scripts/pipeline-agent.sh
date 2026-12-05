@@ -49,7 +49,8 @@
 #                                             # it: same order as a stage run.
 #        pipeline-agent.sh --base-profile <role> <branch>
 #                                             # (#1169) print the TEXT of the
-#                                             # profile a clamped QA runs on:
+#                                             # profile a stage that judges a
+#                                             # PR runs on under `talos.sh run`:
 #                                             # the repo override as origin's
 #                                             # <branch> holds it (fetched
 #                                             # first), else the install's.
@@ -84,13 +85,15 @@
 # else exits 2 before any path is built.
 # A stage run with TALOS_ROLE_PROFILE set skips the order and uses that file (it
 # must be a regular file, no symlink: anything else exits 1, never the order).
-# `talos.sh run` sets it for a clamped QA stage to the profile it pinned with
-# --base-profile before its own `qa-run` (#1169): the checkout is on the PR head
+# `talos.sh run` sets it for every stage that judges a PR (reviewer, security,
+# adversarial and QA) to the profile it pinned with --base-profile (#1169, #1183;
+# for a clamped QA before its own `qa-run`): the checkout can be on the PR head
 # (the developer branches there, qa-run leaves it there), whose
-# .claude/agents/qa.md would otherwise define the QA that judges the PR. So 1 and
-# 2 come from origin/<base> (a regular file there; a symlink is skipped), and
-# the install is 3 (an absolute path only) and <scripts>/../agents. A base that
-# cannot be fetched or read is no profile at all: the run stops.
+# .claude/agents/<role>.md would otherwise define the stage that judges the PR.
+# So under `talos.sh run` those four profiles come from origin/<base> (1 and 2, a
+# regular file there; a symlink is skipped) or the install (3, an absolute path
+# only, and <scripts>/../agents), never the checkout. A base that cannot be
+# fetched or read is no profile at all: the run stops.
 # --resolve-profile and --check-effort ignore it, and no child inherits it.
 #
 # --check-effort <role> (#445): native claude path only. Prints ONE notice line
@@ -703,8 +706,8 @@ if [ "${1:-}" = "--resolve-profile" ]; then
   exit $?
 fi
 
-# --base-profile <role> <branch> (#1169): the text of the profile a clamped QA
-# runs on (see the header). <branch> is fetched from origin first, and a base that
+# --base-profile <role> <branch> (#1169): the text of the profile a stage that
+# judges a PR runs on (see the header). <branch> is fetched from origin first, and a base that
 # cannot be fetched or listed exits 1: unread is not "no override there".
 # `ls-tree` names the entry's mode, so only a regular file on the base is read: a
 # symlink, a directory or a submodule there is skipped.

@@ -441,7 +441,7 @@ _dc_queue_ci() {
     echo pr; return
   fi
   base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
-  [ -n "$base" ] || base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+  [ -n "$base" ] || base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   [ -n "$base" ] || base=main
   out="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" base-protection "$base" 2>/dev/null </dev/null)" || rc=$?
   if { [ "$rc" -eq 0 ] && [ "$out" = open ]; } || [ "$out" = checks-bypass ]; then
