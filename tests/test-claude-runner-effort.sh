@@ -132,7 +132,7 @@ shape_seen() {  # <shape>
   ( SCRIPT_DIR="$RA/scripts" _CFG_CACHE_DIR="$RA/cache"
     . "$RA/fn.sh"
     : > "$RA/prompt"
-    _run_agent docs "$RA/prompt" "$RA/out" 9 12 "" "$1"
+    _run_agent docs "$RA/prompt" "$RA/out" 9 12 "" "" "$1"
     cat "$RA/out" )
 }
 assert_eq "docs:restamp" "$(shape_seen restamp)" "AC5 _run_agent hands the restamp shape to pipeline-agent.sh"
