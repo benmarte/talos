@@ -152,8 +152,11 @@ assert_eq "vcs record-attempt 9 reviewer --pr 12>label-pr 12 --remove pipeline:b
   "AC2 the answered question goes to the fix round for the reviewer"
 AC2_PROMPT="$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)"
 assert_contains "$AC2_PROMPT" "(the-blocked-finding)" "AC2 the fix round holds the blocked.md findings text"
-assert_contains "$AC2_PROMPT" "The owner answered the design question:
-Use the second design." "AC2 the fix round holds the owner's reply"
+# The reply sits between delimiter lines of a random token (#1178).
+assert_contains "$(sed -E 's/(BEGIN|END)_DATA_[A-Za-z0-9]{16,}/\1_DATA_<TOKEN>/g' <<<"$AC2_PROMPT")" "The owner answered the design question:
+BEGIN_DATA_<TOKEN>
+Use the second design.
+END_DATA_<TOKEN>" "AC2 the fix round holds the owner's reply"
 
 # ── AC3: a non-finding reviewer verdict and a foreign role's Blocked do not resume
 blocked_fixture none

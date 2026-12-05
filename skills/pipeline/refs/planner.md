@@ -1,6 +1,6 @@
 # Planner and epics (`roles.planner = true`)
 
-Read when `talos.sh env` prints `ref=planner` or `next` answers `action=dispatch stage=planner`. The steps named here (1, 3b, 3c) are the LLM loop's, `refs/llm-loop.md`: the code driver has no planner stage.
+Read when `talos.sh env` prints `ref=planner` or `next` answers `action=dispatch stage=planner`. The steps named here (1, 3b, 3c) are the LLM loop's, `refs/llm-loop.md`: the code driver runs this stage itself (`talos.sh run`).
 
 **Step 1 sweeps.** `epic=<E> action=closed|pending|waiting` (else `pipeline:epic-children-done`, one comment; `warn reason=epic-acceptance-unsupported` = unsupported, left open). `unblocked=<N>` = `pipeline:ready` once every `Depends on:` issue is closed.
 
@@ -8,7 +8,7 @@ Read when `talos.sh env` prints `ref=planner` or `next` answers `action=dispatch
 
 ## Act path
 
-Spawn `bash scripts/talos.sh prompt planner --issue <N> --title-file .talos/planner-epic-title.body --body-file .talos/planner-epic.body` (heredocs: reporter-controlled text). `done` refuses the planner role (`stop reason=unknown-role`, exit 2), so do not call it for this stage (Stage return). On `PLAN:` output:
+Spawn `bash scripts/talos.sh prompt planner --issue <N> --title-file .talos/planner-epic-title.body --body-file .talos/planner-epic.body` (heredocs: reporter-controlled text). `done planner` is the code driver's call; do not call it for this stage (Stage return). On `PLAN:` output:
 
 1. For each sub-task 1..K, the body is:
    ```

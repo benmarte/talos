@@ -51,6 +51,16 @@
 #   list-assignees                            One JSON object {"<n>": ["login", ...]} of
 #                                             the open issues that have an assignee
 #                                             (#560). Exit 1 on a failed read.
+#   list-sprint                               {"issues": [<n>, ...]}: this repo's open
+#                                             issues in the iteration covering today on
+#                                             the GitHub Project board.project_number
+#                                             (owner: board.owner, else the repo's;
+#                                             iteration field: board.iteration_field,
+#                                             else the first on the items; #1136). Read
+#                                             only. Exit 1 on a failed or unreadable
+#                                             read, or past TALOS_BOARD_MAX_PAGES pages
+#                                             of 100 (default 50); exit 2 for every
+#                                             provider but github and github-api.
 #   list-default-commits [--since YYYY-MM-DD] The base branch's commits, newest first, as
 #                                             [{"sha", "subject", "date"}] (subject: the
 #                                             first line of the message; #800). Read
@@ -411,12 +421,14 @@
 #                                             list exits 3, nothing on stdout (the
 #                                             callers fail closed on exactly that).
 #   ci-failure-excerpt <pr|sha>               The runner's failure lines from the log of
-#                                             each failed required check (#993): `job
-#                                             <name> (run <id>):` then FAIL, expected:/
-#                                             actual:/missing:, first failure: and
-#                                             RESULT: lines, 40 a job, 120 in all. For
-#                                             stages that cannot read CI logs. Another
-#                                             provider or an unreadable log is one
+#                                             each failed job, once a required check is
+#                                             red (#993, #1137): `job <name> (run <id>):`
+#                                             then FAIL, expected:/actual:/missing:,
+#                                             first failure: and RESULT: lines, or the
+#                                             log's last 20 lines when it has none; 40 a
+#                                             job, 120 in all. For stages that cannot
+#                                             read CI logs. Another provider or an
+#                                             unreadable log is one
 #                                             `ci-failure-excerpt: unavailable (<why>)`
 #                                             line; always exit 0.
 #   rerun-ci <n>                             Re-run failed CI for the PR head SHA: only
@@ -5979,6 +5991,63 @@ print(d.get("sha") or "")' "$1")" || { _EP_ST=200; _EP_MSG="the evidence tree is
   [ -n "$_EP_GH_TREE" ] || { _EP_ST=200; _EP_MSG="the evidence tree has no sha"; return 1; }
 }
 
+# _gh_list_sprint (#1136) -- the `list-sprint` verb: every page of the items of
+# the board project (GraphQL, 100 a page, bounded as pipeline-status.sh bounds
+# its item walk), then the one parser, `pipeline-next.py sprint-items`. A partial
+# board is never an answer.
+_TALOS_SPRINT_QUERY='query($owner: String!, $num: Int!, $after: String) {
+  repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $num) {
+    items(first: 100, after: $after) {
+      nodes {
+        content { __typename ... on Issue { number state repository { nameWithOwner } } }
+        fieldValues(first: 50) { nodes { __typename ... on ProjectV2ItemFieldIterationValue {
+          startDate duration field { ... on ProjectV2IterationField { name } } } } }
+      }
+      pageInfo { hasNextPage endCursor }
+    } } } } }'
+
+_gh_list_sprint() {
+  local _num _owner _max="${TALOS_BOARD_MAX_PAGES:-50}" _page=0 _after="" _payload _resp _pages=""
+  _num="$(cfg board.project_number)"
+  _owner="$(cfg board.owner)"
+  [ -n "$_owner" ] || _owner="${REPO%%/*}"
+  case "$_max" in ''|*[!0-9]*|0) _max=50 ;; esac
+  case "$_num" in
+    ''|*[!0-9]*) echo "pipeline-vcs: list-sprint: board.project_number is not set" >&2; return 1 ;;
+  esac
+  case "$REPO" in
+    ?*/?*) ;;
+    *) echo "pipeline-vcs: list-sprint: cannot determine the repository (set vcs.repo)" >&2; return 1 ;;
+  esac
+  [ "$DRY_RUN" = "true" ] && { echo "[dry-run] POST graphql repositoryOwner($_owner).projectV2($_num).items (100 a page, up to $_max pages) | the open issues of $REPO in the current iteration"; return 0; }
+  while :; do
+    _page=$((_page + 1))
+    if [ "$_page" -gt "$_max" ]; then
+      echo "pipeline-vcs: list-sprint: read stopped at the $_max-page cap; a partial sprint is not printed" >&2
+      return 1
+    fi
+    _payload="$(python3 -I -c '
+import json, sys
+print(json.dumps({"query": sys.argv[1], "variables": {"owner": sys.argv[2], "num": int(sys.argv[3]), "after": sys.argv[4] or None}}))' \
+      "$_TALOS_SPRINT_QUERY" "$_owner" "$_num" "$_after")" || return 1
+    _resp="$(_gh_try POST graphql "$_payload")" || return 1
+    _pages="$_pages$_resp"$'\n'
+    # The next page's cursor, empty on the last page.
+    _after="$(printf '%s' "$_resp" | python3 -I -c '
+import json, sys
+info = json.load(sys.stdin)["data"]["repositoryOwner"]["projectV2"]["items"]["pageInfo"]
+cursor = info.get("endCursor") or ""
+if info.get("hasNextPage") and not cursor:
+    sys.exit(1)
+print(cursor if info.get("hasNextPage") else "")' 2>/dev/null)" || {
+      echo "pipeline-vcs: list-sprint: project #$_num of '$_owner' could not be read" >&2
+      return 1
+    }
+    [ -n "$_after" ] || break
+  done
+  printf '%s' "$_pages" | python3 -I "$SCRIPT_DIR/pipeline-next.py" sprint-items --repo "$REPO" --field "$(cfg board.iteration_field)"
+}
+
 _gh_ev_state() {
   _gh_ev_call GET "$_GH_API/pulls/$1" || return 1
   printf '%s' "$_EP_BODY" | python3 -I -c '
@@ -6071,6 +6140,9 @@ _github() {
         return 0
       fi
       _vcs_shared_list_needs_owner _gh_no_items _gh_no_label_remove _gh_user_login "$@"
+      ;;
+    list-sprint)
+      _gh_list_sprint || exit 1
       ;;
     list-default-commits)
       # The scoreboard's revert read (#800): the base branch's commits, newest first.
@@ -11520,7 +11592,8 @@ case "$VERB" in
       exit 2
     fi
     ;;
-  enqueue-pr|rate-limit|cancel-pr-runs|cancel-ref-runs)
+  enqueue-pr|rate-limit|cancel-pr-runs|cancel-ref-runs|list-sprint)
+    # (#1136) list-sprint reads a GitHub Projects v2 board; no GitLab or Azure iterations.
     # (#932) GitHub's merge queue only: no GitLab merge train or Azure equivalent.
     # (#1004) rate-limit reads GitHub's quota; no other provider has one.
     # (#1081) cancel-pr-runs cancels GitHub Actions runs; nothing is cancelled elsewhere.
@@ -12342,6 +12415,46 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
   return 1
 }
 
+# _vcs_queue_ejected_at <comments-json> <sha> (#1137): 0 when the PR's queue
+# state is `ejected` at <sha>: its newest trusted comment ending in
+# <!-- talos:queue --> carries the one data line `queue: ejected base=<b>
+# head=<sha>` (the quoted CI log below it is never read as data), as
+# talos.sh's _TALOS_QUEUE_PY reads it. 10 when it is not. 11 when such a comment
+# exists and no author can be trusted (the login lookup was refused and
+# markers.trusted_authors is not set). Any other status is a failed read: the
+# caller refuses on everything but 10. The login is looked up only when a
+# comment names the marker.
+_vcs_pa_login() {
+  local _o _rc=0
+  _o="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user ${REPO:+--repo "$REPO"} 2>/dev/null)" || _rc=$?
+  [ "$_rc" -eq 1 ] && return 0   # no identity to resolve, not a refused one
+  printf '%s\n' "$_o"
+  return "$_rc"
+}
+_vcs_queue_ejected_at() {
+  case "$1" in *talos:queue*) ;; *) return 10 ;; esac
+  (
+    _vi_trust_load _vcs_pa_login
+    printf '%s' "$1" | python3 -I -c "$(_vcs_shared_trust_py)"'
+import re
+verify, trusted = load_trust()
+enforced = author_check_enforced(verify, trusted)
+queue = [c for c in json.load(sys.stdin).get("comments", [])
+         if body_last_line(c.get("body") or "") == "<!-- talos:queue -->"]
+if queue and enforced and not trusted:
+    sys.exit(11)
+found = ""
+for c in queue:
+    if enforced and (c.get("author") or {}).get("login") not in trusted:
+        continue
+    found = strip_footer(c["body"]).replace("\r\n", "\n")
+data = [l.strip() for l in found.split("\n```")[0].split("\n") if l.strip().startswith("queue:")]
+ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"\Z", data[0])
+sys.exit(0 if ok else 10)
+' "$2"
+  )
+}
+
 # _pa_clear_qa_block <comments-json> <sha> <pr> [<issue>] (#1063): a QA PASS
 # removes the pipeline:blocked its own FAIL applied. post-verdict records that
 # with a `<!-- talos:blocked-by=qa -->` line in a blocking FAIL's comment (a
@@ -12425,6 +12538,7 @@ ONLY = re.compile(r"(?:[-*+]\s+)?(?:\[[ xX]?\]\s+)?[`*_]*(AC\d+)[`*_]*(?::[`*_]*
                   r"\(((?:[^()]|\([^()]*\))+)\)[`*_]*\.?", re.I)
 HEAD = re.compile(r"(?:#{1,6}\s*|\*\*)Needs a human:?(?:\*\*)?:?", re.I)
 SHA = r"[0-9a-f]{7,64}"
+RED = SHA + r"(?:\+tests)?"  # a red commit, or the fallback red tree (#1153)
 GREEN = r"green@head(?: frozen@head)?"
 # One path token with a "." or "/"; the first of them splits it one way only.
 PATHS = r"[\w()\[\]-]*[./][\w./()\[\]-]*"
@@ -12433,14 +12547,14 @@ VIDEO = (r"no e2e spec touched by the PR|no recording found for the touched spec
 QUIET = re.compile("|".join([
     r"",
     r"```[A-Za-z]*",
-    r"AC\d+ red@" + SHA + " " + GREEN,
+    r"AC\d+ red@" + RED + " " + GREEN,
     r"AC\d+ " + GREEN + r" \(red: missing\)",
-    r"AC\d+ guard green@head \(green at red@" + SHA + r"\)",
+    r"AC\d+ guard green@head \(green at red@" + RED + r"\)",
     r"AC\d+ prose hand-checked",
-    r"AC\d+ PASS same red@" + SHA + " " + GREEN,
+    r"AC\d+ PASS same red@" + RED + " " + GREEN,
     r"AC\d+ PASS same " + GREEN + r" \(red: missing\)",
     r"AC\d+ weakened-ack \(red-commit test fails at head; changed on purpose: [^()]*\)",
-    r"qa-run: issue #\d+ PR #\d+ head " + SHA + r" red (?:none|" + SHA + r") runner [\w-]+ tests (?:none|"
+    r"qa-run: issue #\d+ PR #\d+ head " + SHA + r" red (?:none|" + RED + r") runner [\w-]+ tests (?:none|"
     + PATHS + r"(?: " + PATHS + r")*)",
     r"qa-run: verdict PASS \((?:prose only: \d+ criteria to hand-check; no tests to run"
     r"|\d+ test criteria green,(?: \d+ same,)? \d+ prose to hand-check)\)(?: e2e ok)?",
@@ -12453,10 +12567,11 @@ QUIET = re.compile("|".join([
     r"|not attached \((?:" + VIDEO + r")\))",
     r"qa-run: targeted_commands from \S+",
     r"qa-run: PR #\d+.s branch is held by another worktree; running detached at " + SHA,
-    r"note: (?:no test file to run|the head run left tracked files modified"
-    r"|no red commit found after the merge-base with \S+"
-    r"|red commit " + SHA + r" is not tests-only \((?:[^()]|\([^()]*\))*\)"
-    r"|(?:no test file exists at|could not check out) the red commit " + SHA + r"); red proof skipped",
+    r"note: (?:(?:no test file to run|the head run left tracked files modified"
+    r"|(?:no test file exists at|could not check out) the red commit " + RED + r"); red proof skipped"
+    r"|(?:no red commit found after the merge-base with \S+"
+    r"|red commit " + SHA + r" is not tests-only \((?:[^()]|\([^()]*\))*\))"
+    r"; red proof (?:skipped|from " + SHA + r"\+tests))",
     r"note: frozen run: \S+ differs from red commit " + SHA,
     r"[Tt]argeted run skipped: (?:CI is the full run \(merge\.required_checks\)"
     r"|CI ran the tests this change selects \(merge\.required_checks\)"
@@ -12770,13 +12885,20 @@ if [ "$VERB" = "post-approval" ]; then
   fi
 
   # (#836) CI in parallel with QA: the qa approval needs a green required CI at
-  # this head. Checked before anything is posted, so a refusal leaves no marker
-  # and no label. --recover-only re-applies a stamp earned earlier and posts
-  # nothing, so it is not gated here (gate merge reads CI itself).
-  # The self-check after the writes passes --require-ci in the same mode.
-  if [ "$_pa_role" = qa ] && [ "$_pa_recover" -eq 0 ]; then
-    _pa_par_rc=0
-    _vcs_ci_parallel || _pa_par_rc=$?
+  # this head. In every other mode, and for docs, a required check that is red at
+  # the head still refuses the stamp (#1137); green, pending or missing do not.
+  # Checked before anything is posted, so a refusal leaves no marker and no
+  # label. --recover-only re-applies a stamp earned earlier and posts nothing, so
+  # it is not gated here (gate merge reads CI itself).
+  # The self-check after the writes passes --require-ci in the parallel mode.
+  _pa_gated=0
+  case "$_pa_role:$_pa_recover" in qa:0 | docs:0) _pa_gated=1 ;; esac
+  if [ "$_pa_gated" -eq 1 ]; then
+    _pa_par_rc=1
+    if [ "$_pa_role" = qa ]; then
+      _pa_par_rc=0
+      _vcs_ci_parallel || _pa_par_rc=$?
+    fi
     case "$_pa_par_rc" in
       0)
         _pa_ci_flag="--require-ci"
@@ -12787,11 +12909,12 @@ if [ "$VERB" = "post-approval" ]; then
         # draft the merge queue merges after its candidate's CI), so a missing or
         # pending required CI is no reason to refuse; a required check that ran on
         # this head and is red still is.
-        if [ -f "$SCRIPT_DIR/pipeline-draft-check.sh" ] \
-          && [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>/dev/null)" = candidate ]; then
+        if [ -n "$(cfg merge.required_checks)" ] \
+          || { [ -f "$SCRIPT_DIR/pipeline-draft-check.sh" ] \
+            && [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>/dev/null)" = candidate ]; }; then
           _vcs_ci_read "$_pa_n"
           if [ "$_CI_KIND" = failed ]; then
-            echo "pipeline-vcs: post-approval: qa refused: required CI failed${_CI_NAMES:+: $_CI_NAMES}" >&2
+            echo "post-approval: $_pa_role refused: required CI failed${_CI_NAMES:+: $_CI_NAMES}" >&2
             exit 1
           fi
         fi
@@ -12842,6 +12965,23 @@ print('none')
   if [ "$_pa_dup" = "error" ]; then
     echo "pipeline-vcs: post-approval: could not parse PR #$_pa_n comments for duplicate check" >&2
     exit 1
+  fi
+  # (#1137) A head the merge queue ejected failed its candidate's CI: no qa or
+  # docs stamp for it, whatever the PR's own checks say.
+  # Only "not ejected" (10) lets the stamp through: an unjudged state refuses.
+  if [ "$_pa_gated" -eq 1 ]; then
+    _pa_ej_rc=0
+    _vcs_queue_ejected_at "$_pa_comments_json" "$_pa_sha" || _pa_ej_rc=$?
+    case "$_pa_ej_rc" in
+      10) ;;
+      0) _pa_ej_why="the merge queue ejected this head (talos:queue); push a fix first" ;;
+      11) _pa_ej_why="cannot tell whether the merge queue ejected this head: the login lookup was refused and markers.trusted_authors is not set; set it or fix the token, then run again" ;;
+      *) _pa_ej_why="cannot tell whether the merge queue ejected this head: reading talos:queue failed (rc=$_pa_ej_rc); run again" ;;
+    esac
+    if [ "$_pa_ej_rc" -ne 10 ]; then
+      echo "post-approval: $_pa_role refused: $_pa_ej_why" >&2
+      exit 1
+    fi
   fi
   if [ "$_pa_dup" = "found" ]; then
     echo "pipeline-vcs: post-approval: $_pa_role marker already exists at $_pa_sha; not posting again" >&2
@@ -13477,18 +13617,22 @@ _vcs_ref_checks_required_dispatch() {
 }
 
 # ci-failure-excerpt <pr|sha> (#993): the runner's own failure lines from the
-# log of each failed required job, for a stage whose session cannot read CI logs.
+# log of each failed job, for a stage whose session cannot read CI logs.
 # A PR number reads its head; 40 lowercase hex characters are a sha. github only
 # (it runs `gh run view <run> --job <job> --log-failed`); every other provider, a
-# log it cannot read or no failed required job is ONE
+# log it cannot read or no failed required check is ONE
 # `ci-failure-excerpt: unavailable (<reason>)` line, exit 0: the verb never fails
-# a run. Per job: `job <name> (run <id>):`, then at most 40 lines of FAIL<2 spaces>,
-# the expected:/actual:/missing: line after one, `first failure:` and `RESULT:`
-# (control characters stripped, 300 characters a line, `<!--` shown as `<!- -` and
-# `-->` as `- ->` so no line can carry a Talos marker, #1008); 120 lines in all.
+# a run. A red required check opens the excerpt to every failed GitHub Actions
+# job at the sha, the required ones first (#1137). Per job: `job <name> (run
+# <id>):`, then at most 40 lines of FAIL<2 spaces>, the expected:/actual:/missing:
+# line after one, `first failure:` and `RESULT:`; a log with none of those
+# contributes its last 20 non-blank lines instead (#1137). Every line has control
+# characters stripped, is cut to 300 characters, and shows `<!--` as `<!- -`,
+# `-->` as `- ->` (no line can carry a Talos marker, #1008) and three backticks as
+# spaced ones (no line can close the fence it is quoted in); 120 lines in all.
 _vcs_ci_failure_excerpt_filter() {
   python3 -I -c '
-import re, sys
+import collections, re, sys
 cap = int(sys.argv[1])
 ansi = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]")
 ctrl = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
@@ -13496,13 +13640,15 @@ ctrl = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
 pre = re.compile(r"^[^\t]*\t[^\t]*\t(?:\d{4}-\d\d-\d\dT[0-9:.]+Z ?)?")
 keep = re.compile(r"^(?:FAIL  |RESULT:|\s*first failure:)")
 follow = re.compile(r"^\s*(?:expected|actual|missing):")
-out, prev = [], False
+out, prev, tail = [], False, collections.deque(maxlen=20)
 for raw in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
     line = pre.sub("", raw, count=1)
     line = ctrl.sub("", ansi.sub("", line.replace("\t", " "))).rstrip()[:300]
     # #1008: no HTML comment opener or closer survives, so a log line cannot
     # carry a parseable Talos marker into a prompt or a trusted comment.
-    line = line.replace("<!--", "<!- -").replace("-->", "- ->")
+    line = line.replace("<!--", "<!- -").replace("-->", "- ->").replace("```", "` ` `")
+    if line:
+        tail.append(line)
     if keep.match(line):
         out.append(line)
         prev = line.startswith("FAIL  ")
@@ -13513,10 +13659,12 @@ for raw in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
         prev = False
     if len(out) >= cap:
         break
-sys.stdout.write("".join(l + "\n" for l in out))
+sys.stdout.write("".join(l + "\n" for l in out or list(tail)[-cap:]))
 ' "$1"
 }
-# The failed required check runs of <sha>: "name TAB run id TAB job id" per line.
+# The failed check runs of <sha> (the newest of each name), "name TAB run id TAB
+# job id" per line, the required ones first so the line cap falls on the others.
+# Nothing unless a required check is among them.
 _vcs_ci_failure_excerpt_jobs() {
   python3 -I -c '
 import json, re, sys
@@ -13524,13 +13672,15 @@ required = {l.strip() for l in sys.argv[1].splitlines() if l.strip()}
 newest = {}
 for c in json.load(sys.stdin).get("check_runs") or []:
     n = c.get("name")
-    if n in required:
+    if n:
         key = (c.get("started_at") or "", c.get("id") or 0)
         if n not in newest or key > newest[n][0]:
             newest[n] = (key, c)
-for n, (_, c) in sorted(newest.items()):
-    if c.get("status") != "completed" or c.get("conclusion") in ("success", "skipped", "neutral"):
-        continue
+failed = [(n not in required, n, c) for n, (_, c) in newest.items()
+          if c.get("status") == "completed" and c.get("conclusion") not in ("success", "skipped", "neutral")]
+if all(other for other, _, _ in failed):
+    sys.exit(0)
+for _, n, c in sorted(failed, key=lambda f: f[:2]):
     url = c.get("html_url") or c.get("details_url") or ""
     run = re.search(r"/actions/runs/([0-9]+)", url)
     job = re.search(r"/job/([0-9]+)", url)
@@ -13571,7 +13721,7 @@ _vcs_ci_failure_excerpt_body() {
     _x_log="$(gh run view "$_x_run" ${REPO:+--repo "$REPO"} ${_x_job:+--job "$_x_job"} --log-failed 2>/dev/null)" \
       || { _x_why="could not read the log of run $_x_run"; continue; }
     _x_lines="$(printf '%s\n' "$_x_log" | _vcs_ci_failure_excerpt_filter "$_x_room")" || _x_lines=""
-    [ -n "$_x_lines" ] || { _x_why="the log of run $_x_run has no runner result line"; continue; }
+    [ -n "$_x_lines" ] || { _x_why="the log of run $_x_run is empty"; continue; }
     _x_out="${_x_out}job $_x_name (run $_x_run):"$'\n'"$_x_lines"$'\n'
     _x_total=$((_x_total + 1 + $(printf '%s\n' "$_x_lines" | wc -l)))
   done <<<"$_x_jobs"
@@ -13581,7 +13731,7 @@ _vcs_ci_failure_excerpt_body() {
 _vcs_ci_failure_excerpt() {
   local _x_out _x_rc=0
   if [ "$DRY_RUN" = "true" ]; then
-    echo "[dry-run] GET $_GH_API/pulls/<n> (head SHA); GET $_GH_API/commits/<sha>/check-runs; gh run view <run> --job <job> --log-failed for each failed required job"
+    echo "[dry-run] GET $_GH_API/pulls/<n> (head SHA); GET $_GH_API/commits/<sha>/check-runs; gh run view <run> --job <job> --log-failed for each failed job when a required check failed"
     return 0
   fi
   _x_out="$(_vcs_ci_failure_excerpt_body 2>/dev/null)" || _x_rc=$?

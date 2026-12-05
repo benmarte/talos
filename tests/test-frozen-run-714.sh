@@ -200,14 +200,16 @@ assert_eq "2" "$RC" "AC8 qa-run --ack-changed over 200 characters exits 2"
 qa_run --ack-changed
 assert_eq "2" "$RC" "AC8 qa-run --ack-changed with no value exits 2"
 
-# AC10: the red commit is not tests-only, so the red proof is skipped and nothing is frozen
+# AC10: the red commit is not tests-only: the fallback red tree (#1153) already
+# holds the head's tests, so nothing is frozen; the weakened head test is vacuous
 new_repo check weak done nontest
 spec '- [ ] AC1 greet prints hello (test)' '' "$TL"
+MB8="$(git rev-parse origin/main | cut -c1-8)"
 qa_run
-assert_contains "$OUT" "red proof skipped" "AC10 qa-run: a skipped red proof is still noted"
+assert_contains "$OUT" "red proof from $MB8+tests" "AC10 qa-run: the fallback red proof is noted"
 assert_not_contains "$OUT" "frozen" "AC10 qa-run: no frozen run, no frozen column, no frozen note"
-assert_contains "$OUT" "AC1 green@head (red: missing)" "AC10 qa-run: the report line is as today"
-assert_contains "$OUT" "qa-run: verdict PASS" "AC10 qa-run: the verdict is as today"
-assert_eq "0" "$RC" "AC10 qa-run: exit 0"
+assert_contains "$OUT" "AC1 FAIL vacuous (green at red@$MB8+tests)" "AC10 qa-run: the head test is vacuous on the fallback tree"
+assert_contains "$OUT" "qa-run: verdict FAIL" "AC10 qa-run: the verdict is FAIL"
+assert_eq "1" "$RC" "AC10 qa-run: exit 1"
 
 finish

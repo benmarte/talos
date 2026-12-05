@@ -39,6 +39,7 @@
 74 test-bash3-lint.sh
 18 test-batching-834.sh
 0 test-blocked-label-ownership.sh
+20 test-blocked-resume-first-role-1163.sh
 25 test-blocked-resume-freeform-1129.sh
 41 test-blocked-template-resume.sh
 15 test-board-cache.sh
@@ -100,11 +101,6 @@
 2 test-config-repo-root-1110.sh
 16 test-config-secret-shapes.sh
 5 test-config-show.sh
-15 test-settings-json.sh
-15 test-settings-projects.sh
-8 test-settings-read.sh
-14 test-settings-save.sh
-12 test-settings-secret-mask-1169.sh
 12 test-config-spend-keys.sh
 3 test-config-unknown-keys.sh
 9 test-config-user-layer.sh
@@ -147,6 +143,7 @@
 68 test-fix-on-first-findings.sh
 32 test-free-text-as-data.sh
 8 test-frozen-run-714.sh
+122 test-gate-fix-round.sh
 4 test-gate-same-head.sh
 0 test-github-api-large-page.sh
 3 test-github-api-link-pinning.sh
@@ -223,8 +220,11 @@
 85 test-multi-user.sh
 70 test-needs-owner.sh
 97 test-next-collect-call-budget.sh
+6 test-next-lease-gaps-1158.sh
+10 test-next-parked-prs-1166.sh
 6 test-next-pr-side-lease-1133.sh
 13 test-next-router-golden.sh
+19 test-next.sh
 13 test-no-pyyaml-install-step.sh
 21 test-notify-buzz.sh
 10 test-notify-cmd.sh
@@ -240,6 +240,7 @@
 14 test-pipeline-status.sh
 1 test-pipeline-verify-qa-bare.sh
 2 test-pipeline-verify.sh
+90 test-planner-driver-1127.sh
 7 test-planner.sh
 6 test-plugin-install.sh
 2 test-pm-no-suite-rerun-1090.sh
@@ -253,6 +254,7 @@
 6 test-pr-mergeable.sh
 19 test-preexisting-findings-dedupe.sh
 41 test-preqa-union-sync.sh
+44 test-prior-summary-delimit-1178.sh
 6 test-project-map-dashboard.sh
 22 test-project-map-live.sh
 9 test-project-map-readable.sh
@@ -277,6 +279,7 @@
 42 test-qa-guard-693.sh
 15 test-qa-no-runner-824.sh
 30 test-qa-profile-pin-1169.sh
+20 test-qa-red-fallback.sh
 3 test-qa-restore-stub-mode-821.sh
 107 test-qa-run-driver-1131.sh
 3 test-qa-run-merged-base-658.sh
@@ -287,6 +290,7 @@
 9 test-qa-targeted-budget.sh
 109 test-qa-unverifiable.sh
 22 test-qa-verdict-digest-1109.sh
+80 test-queue-run.sh
 36 test-queue-sync-then-batch.sh
 28 test-rate-limit-raw-sites.sh
 5 test-ready-gate.sh
@@ -335,6 +339,11 @@
 0 test-sandbox-cwd.sh
 1 test-sandbox-signal-race.sh
 27 test-secret-refs.sh
+15 test-settings-json.sh
+15 test-settings-projects.sh
+8 test-settings-read.sh
+14 test-settings-save.sh
+12 test-settings-secret-mask-1169.sh
 1 test-setup-draft-ci-check.sh
 2 test-setup-harness.sh
 25 test-shard-weights.sh

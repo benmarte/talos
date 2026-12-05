@@ -64,6 +64,7 @@ board.azure_states.in_review
 board.azure_states.ready
 board.azure_team
 board.enabled
+board.iteration_field
 board.owner
 board.project_number
 board.stage_label
@@ -83,6 +84,7 @@ merge.forbidden_files_allow
 merge.forbidden_files_replace
 merge.generate_command
 merge.generated_paths
+merge.queue_precheck
 merge.required_checks
 merge.union_paths
 pipeline.risk_areas

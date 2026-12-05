@@ -165,7 +165,7 @@ comments_json "$(said reviewer "**Review:** CHANGES — 1 finding")" \
 
 $FINDING")" "$(said adversarial "A free-form note.")"
 go
-takes "AC3 the newest findings comment of the review roles wins" security
+takes "AC3 the first review role with a finding, in reviewer, security, adversarial order, wins" reviewer
 
 # ── AC4: a role's newer APPROVED comment supersedes its finding ───────────────
 blocked_fixture
@@ -240,11 +240,11 @@ open_state "$(pr 12 9 blocked)" "" 21
 nx
 check "action=dispatch stage=developer issue=21" "AC7 with only a blocked PR the in-flight issue is dispatched"
 
-# ── AC8: the ready queue stays held ───────────────────────────────────────────
+# ── AC8: the blocked PR holds no ready issue (#1166) ──────────────────────────
 next_reset
 issue 81 pipeline:ready
 open_state "$(pr 12 9 blocked)" 81
 nx
-check "action=wait reason=blocked" "AC8 with only a blocked PR a ready issue is not started"
+check "action=dispatch stage=validator issue=81" "AC8 with only a blocked PR the ready issue is dispatched"
 
 finish

@@ -1,6 +1,6 @@
 # The LLM loop (`ORCHESTRATOR=llm`)
 
-Read when `talos.sh env` prints `ref=llm-loop`: `execution.orchestrator: llm`, or a run the code driver cannot do (`vcs.provider: file`, `roles.planner: true`). You drive every stage yourself, in place of SKILL.md's driver start and end-state table. Step 0, Step 5 and the hard rules of SKILL.md apply as written; every other "Step" a ref names is a step of this loop.
+Read when `talos.sh env` prints `ref=llm-loop`: `execution.orchestrator: llm`, or a run the code driver cannot do (`vcs.provider: file`). You drive every stage yourself, in place of SKILL.md's driver start and end-state table. Step 0, Step 5 and the hard rules of SKILL.md apply as written; every other "Step" a ref names is a step of this loop.
 
 Where the loop is: Spawning, the stage protocol, Step 1 and Step 2 below. Step 3 up to 3d (the fix-round gate, stage prompts, validator, PM, developer, QA): `refs/llm-loop-stages.md`. Step 3e (review stages) and Step 4 (merge): `refs/llm-loop-merge.md`. Read each once, when the loop first reaches it.
 
@@ -21,7 +21,7 @@ A prior session may have died mid-issue. Heal once: `bash scripts/talos.sh sweep
 
 1. **Adopt orphaned PRs.** A `pipeline:dev`/`pipeline:review` issue with no obvious PR: `bash scripts/pipeline-vcs.sh find-pr <N>`. PR found: adopt it, do NOT re-dispatch the developer, resume at the first missing approval label (QA if `qa:pass` is absent, etc.); a PR that carries `pipeline:blocked` (on the PR or its issue) is not resumed: item 4 reports it, Step 5 lists it `blocked`. None: re-dispatch the developer (counts toward `max_fix_attempts`).
 2. **Heal merged-but-open issues.** `find-pr <N> merged` closes with an `issue-<N>` branch or closing keyword (never a bare `Depends on #N`/`Part of #N`): `heal=<N> pr=<M>` → the post-merge items (`--heal`: no sibling sync, no CI-run count). Exit 2, `warn reason=find-pr-unverified` or `find-pr-failed` means NOT verified, never "no PR": the heal was skipped; put "find-pr not verified for #N — heal skipped, verify manually" in the run summary.
-3. **Resume in-flight PRs** is Step 2's `next` (PR-side stages first; a blocked PR is passed over and answers `wait reason=blocked` only when nothing else can be dispatched).
+3. **Resume in-flight PRs** is Step 2's `next` (PR-side stages first; a parked PR (blocked, `ci`, handed-off `human-merge`) is passed over and answers its wait only when nothing else can be dispatched).
 4. **Sweeps.** `worktree_sweep=`; `blocked_issues=K` / `blocked_prs=J`: stale blocked work, one `info backlog` notice when K + J > 0 (a human clears `pipeline:blocked`); planner on: see `refs/planner.md`.
 
 Log: "N queued, M PRs in-flight (A adopted), K ready to merge, B blocked."

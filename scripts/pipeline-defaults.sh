@@ -66,8 +66,8 @@
 # pr.ready_gate off) is `pipeline-draft-check.sh ci-parallel` (#836).
 #
 # execution.orchestrator is not derived either: code is its table default. The
-# EFFECTIVE mode (llm also under vcs.provider file and roles.planner true, which
-# the code driver cannot run) is `talos.sh env`'s ORCHESTRATOR line (#602).
+# EFFECTIVE mode (llm also under vcs.provider file, which the code driver cannot
+# run) is `talos.sh env`'s ORCHESTRATOR line (#602).
 #
 # verify.qa_mode is NOT derived here: pipeline-config.sh derives "ci" from
 # merge.required_checks whenever a config file exists, so the table value
@@ -107,6 +107,7 @@ board.url	str		-	-	repo
 board.project_number	int		-	PIPELINE_PROJECT_NUMBER	repo
 board.owner	str		derived	PIPELINE_BOARD_OWNER	repo
 board.status_field	str	Status	-	PIPELINE_STATUS_FIELD	repo
+board.iteration_field	str		-	-	repo
 board.statuses.*	str		derived	-	repo
 board.status_map.*	str		derived	-	repo
 board.azure_team	str		-	-	repo
@@ -163,11 +164,14 @@ merge.queue_lock	enum	local	-	-	any
 merge.queue_lock_ttl_s	int	600	-	-	any
 merge.queue_solo_labels	list		-	-	any
 merge.queue_solo_paths	list		-	-	any
+merge.queue_precheck	str		-	-	repo
+merge.queue_precheck_timeout_s	int	300	-	-	any
 issues.label_filter	str	pipeline:ready	-	-	repo
 issues.skip_labels	list	pipeline:blocked\nwontfix	-	-	repo
 issues.max_parallel	int	1	-	-	any
 issues.assignee	str	self	-	-	any
 issues.claim	bool	true	-	-	any
+issues.prefer_current_sprint	bool	false	-	-	any
 pipeline.risk_areas	list		-	-	repo
 identity.name	str		-	-	any
 execution.isolation	enum	worktree	-	-	any

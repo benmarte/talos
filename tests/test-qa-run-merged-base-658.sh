@@ -28,7 +28,7 @@ write_test() {  # PATH KIND (impl = red until feature.txt exists, green = vacuou
 new_repo() {
   local kind="$1" extra="$2" merge="$3"
   cd "$BASE_DIR" || exit 1
-  rm -rf "${BASE_DIR:?}"/* "${BASE_DIR:?}"/.git
+  rm -rf "${BASE_DIR:?}"/* "${BASE_DIR:?}"/.git "${BASE_DIR:?}"/.talos
   git init -q -b main
   git remote add origin git@github.com:acme/widget.git
   git config user.email t@t.invalid
@@ -102,7 +102,8 @@ for m in yes no; do
   new_repo impl src/greet.sh "$m"
   qa_run
   assert_contains "$OUT" "red commit $RED8 is not tests-only (src/greet.sh)" "AC4 source in red (merge=$m): noted not tests-only"
-  assert_contains "$OUT" "red: missing" "AC4 source in red (merge=$m): red proof skipped"
+  MB8="$(git merge-base HEAD origin/main | cut -c1-8)"
+  assert_contains "$OUT" "AC1 red@$MB8+tests green@head" "AC4 source in red (merge=$m): the fallback red tree (#1153) is the proof"
 done
 
 finish

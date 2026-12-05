@@ -34,10 +34,10 @@ call: view-issue 3
 call: view-issue 4
 ## cap-reached
 rc=0
-out: action=wait reason=cap
+out: action=wait reason=cap held=9
 ## cap-reached-default-one
 rc=0
-out: action=wait reason=cap
+out: action=wait reason=cap held=9
 ## cap-room
 rc=0
 out: action=dispatch stage=validator issue=3
@@ -53,7 +53,8 @@ rc=0
 out: action=wait reason=owner
 ## owner-wait-owner-pr
 rc=0
-out: action=wait reason=owner
+out: action=dispatch stage=validator issue=3
+call: view-issue 3
 ## held-ask-owner
 rc=0
 out: action=ask-owner issue=3 question=which db?
@@ -80,7 +81,7 @@ rc=0
 out: action=wait reason=theirs
 ## named-unassigned
 rc=0
-out: action=wait reason=unassigned
+out: action=wait reason=unassigned hint=claim:3
 ## named-usage
 rc=1
 out: stop reason=usage
@@ -90,7 +91,7 @@ out: action=wait reason=blocked
 call: view-issue 3
 ## named-no-labels
 rc=0
-out: action=wait reason=none
+out: action=wait reason=none hint=add-label:pipeline:ready
 call: view-issue 3
 ## named-ready-not-queued
 rc=0

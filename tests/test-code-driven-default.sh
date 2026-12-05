@@ -6,7 +6,7 @@
 # `talos.sh env` prints ORCHESTRATOR=llm. One test per criterion of the spec:
 #   AC1  the execution.orchestrator table row and the default ORCHESTRATOR=code
 #   AC2  llm in any letter case; any other value is code plus one stderr line
-#   AC3  the file provider and the planner force llm, with one stderr line
+#   AC3  the file provider forces llm, with one stderr line; the planner does not (#1127)
 #   AC4  code prints no ref= line; llm prints ref=llm-loop first, then main's
 #   AC5  SKILL.md is the default flow only, at most 12,400 bytes (hard rule 9, #1139)
 #   AC6  one fenced start command; a stage's final message never reaches the
@@ -379,9 +379,8 @@ for extra in '' ', "execution": {"orchestrator": "code"}'; do
   assert_eq "1" "$(key_lines)" "AC3 vcs.provider file gets one stderr line ($what)"
   assert_contains "$(grep 'execution\.orchestrator' "$ERR")" "vcs.provider" "AC3 the stderr line names vcs.provider ($what)"
   env_for "$(printf '{"vcs": {"provider": "github"}, "roles": {"planner": true}%s}' "$extra")"
-  assert_eq "llm" "$(orch)" "AC3 roles.planner true prints ORCHESTRATOR=llm ($what)"
-  assert_eq "1" "$(key_lines)" "AC3 roles.planner true gets one stderr line ($what)"
-  assert_contains "$(grep 'execution\.orchestrator' "$ERR")" "roles.planner" "AC3 the stderr line names roles.planner ($what)"
+  assert_eq "code" "$(orch)" "AC3 roles.planner true prints ORCHESTRATOR=code (#1127) ($what)"
+  assert_eq "0" "$(key_lines)" "AC3 roles.planner true gets no stderr line (#1127) ($what)"
 done
 
 BUSY='"vcs": {"provider": "github"}, "merge": {"auto": false}, "roles": {"adversarial": true}, "hooks": {"pre_dispatch": "echo hi"}, "agents": {"runner": "codex"}'

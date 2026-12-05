@@ -5,7 +5,8 @@
 # prompt while a required check is red.
 #
 #   AC1  a stubbed failed run: the job header and the FAIL, expected/actual,
-#        first failure and RESULT lines of each failed required job, no other line
+#        first failure and RESULT lines of each failed job once a required one is
+#        red (#1137), no other line
 #   AC2  at most 40 lines per job, 120 in all, control characters stripped
 #   AC3  an unreadable log or another provider: one `unavailable (...)` line, exit 0
 #   AC4  a developer fix round after a red required check carries the block
@@ -86,9 +87,11 @@ FAIL  AC2 rejects an expired token
 FAIL  AC3 names the missing file
       missing: file.txt | in: the listing
   first failure: FAIL  AC2 rejects an expired token
-RESULT: 1 of 3 test file(s) FAILED" "$OUT" \
-  "AC1 each failed required job: its header, then the FAIL, expected/actual/missing, first failure and RESULT lines and no other line"
-assert_not_contains "$(cat "$GH_LOG")" "run view 4545" "AC1 the log of a failed check that is not required is never read"
+RESULT: 1 of 3 test file(s) FAILED
+job docs (run 4545):
+FAIL  docs: an optional check, never required" "$OUT" \
+  "AC1 each failed job, the required ones first: its header, then the FAIL, expected/actual/missing, first failure and RESULT lines and no other line"
+assert_contains "$(cat "$GH_LOG")" "run view 4545" "AC1 with a required check red, the log of a failed check that is not required is read too (#1137)"
 assert_not_contains "$(cat "$GH_LOG")" "run view 4646" "AC1 the log of a passing required-or-not check is never read"
 excerpt "$HEAD_SHA"
 assert_contains "$OUT" "job test (run 4242):" "AC1 a 40-hex sha is read as the head to look at"
