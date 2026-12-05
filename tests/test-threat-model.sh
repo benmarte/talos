@@ -146,11 +146,14 @@ open_state '[]'
 
 # ── AC4: the pipeline:confirmed path with the PM skipped ─────────────────────
 cfg "$AREAS" '{"validator": true, "planner": false, "pm": true, "developer": true, "pm_skip_when_spec_present": true}'
-issue 22 "pipeline:confirmed" "Rotate credentials" "A spec in the body." ""
+# A body spec the developer can use, so the PM is skipped (#1130).
+SPEC_BODY='## Acceptance criteria
+- [ ] AC1 the greeting reads well (prose: wording)'
+issue 22 "pipeline:confirmed" "Rotate credentials" "$SPEC_BODY" ""
 printf 0 > "$STUB_DIR/has-spec.22.rc"
 nxi 22
 assert_eq "action=dispatch stage=threat issue=22" "$OUT" "AC4 a confirmed issue whose PM is skipped for a spec is routed to threat, not the developer"
-issue 22 "pipeline:confirmed" "Greeting" "A spec in the body." ""
+issue 22 "pipeline:confirmed" "Greeting" "$SPEC_BODY" ""
 nxi 22
 assert_eq "action=dispatch stage=developer issue=22" "$OUT" "AC4 the same issue with no area keeps the developer route"
 

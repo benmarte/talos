@@ -37,6 +37,8 @@ echo "pipeline-vcs: $verb: unknown verb" >&2
 exit 1
 '''
 STUB_BUDGET = '#!/usr/bin/env bash\nexit "$(cat "${STUB_DIR:?}/budget.rc" 2>/dev/null || echo 0)"\n'
+# spec-usable (#1130): the router runs the pipeline-criteria.sh next to the vcs stub.
+STUB_CRITERIA = '#!/usr/bin/env bash\necho "$*" >> "${STUB_DIR:?}/calls.log"\n'
 STUB_META = '#!/usr/bin/env bash\necho "$*" >> "${STUB_DIR:?}/meta.args"\ncat >> "${STUB_DIR:?}/meta.in"\n'
 
 
@@ -60,6 +62,7 @@ def stub_dir():
     d = tempfile.mkdtemp(prefix='golden-next.')
     assert os.path.isdir(d) and d
     write(os.path.join(d, 'vcs.sh'), STUB_VCS)
+    write(os.path.join(d, 'pipeline-criteria.sh'), STUB_CRITERIA)
     write(os.path.join(d, 'budget.sh'), STUB_BUDGET)
     write(os.path.join(d, 'meta.sh'), STUB_META)
     return d

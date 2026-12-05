@@ -1,31 +1,71 @@
 """talos_settings_js.py -- the settings page's script (#1147), served as /app.js
 (the page's Content-Security-Policy allows no inline script).
 
-It holds the page's one draft, lists it under "Pending changes" and POSTs it to
-/save. It also drives the project picker's search and the Projects page's add,
-remove and link (#1148). Config text only ever reaches the page through
-textContent.
+It holds the one draft of the form and the raw JSON editor (#1150), kept in the
+tab's sessionStorage so it follows from page to page, lists it under "Pending
+changes" and POSTs it to /save. It also drives the project picker's search and
+the Projects page's add, remove and link (#1148). Config text only ever reaches
+the page through textContent and field values.
 """
 
 APP_JS = r"""
 "use strict";
 const files = JSON.parse(document.body.dataset.files);
 const gates = document.body.dataset.gates.split(" ");
-const draft = new Map();
+const own = document.body.dataset.project;
+const STORE = "talos-draft";
+// id -> {file, path, sha256, project, key, change, before, after}, in order.
+const draft = new Map(JSON.parse(sessionStorage.getItem(STORE) || "[]"));
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+const raw = $("#raw");  // the raw JSON page
 const field = (span) => $("input, textarea, select", span);
 const peers = (span) => $$(".edit").filter(
   (s) => s.dataset.file === span.dataset.file && s.dataset.path === span.dataset.path);
 const old = (span) => "old" in span.dataset ? JSON.parse(span.dataset.old) : undefined;
 const shown = (value) => value === undefined ? "(unset)" : JSON.stringify(value);
+const entriesOf = (path) => Array.from(draft.values()).filter((entry) => entry.path === path);
+const isRaw = (entry) => entry.change.op === "replace";
+const meta = (file) => ({
+  file, path: files[file].path, sha256: files[file].sha256, project: file === "project" ? own : "" });
+// The file the raw JSON page edits; null on a form page or a read-only file.
+const editorFile = () => raw && files[raw.dataset.file] ? meta(raw.dataset.file) : null;
+// A file's whole draft as typed (or rewritten) text.
+const rawEntry = (where, text) => ({
+  ...where, key: "(raw JSON)", change: { op: "replace", text }, before: "(file)", after: "(edited)" });
+let behind = false;  // the raw editor's text lacks pending changes of its file
+let errors = 0;  // of the last check of the draft
+let asked = 0;
+let timer;
+let known = new Map();  // path -> {file, path, sha256, project}, as the last check named them
 
 function element(tag, text, kind) {
   const node = document.createElement(tag);
   node.textContent = text;
   if (kind) node.className = kind;
   return node;
+}
+
+const keep = () => sessionStorage.setItem(STORE, JSON.stringify(Array.from(draft)));
+
+function drop(path) {
+  for (const [id, entry] of draft) if (entry.path === path) draft.delete(id);
+}
+
+// The base a save compares stays the one the file's first change was made on.
+function put(id, entry) {
+  const first = entry && entriesOf(entry.path)[0];
+  if (first) entry.sha256 = first.sha256;
+  draft.delete(id);
+  if (entry) draft.set(id, entry);
+}
+
+function record(id, entry) {
+  put(id, entry);
+  keep();
+  recheck();
+  render();
 }
 
 // A reload may restore typed values: every field starts from what was served.
@@ -41,6 +81,74 @@ function reset(input) {
 }
 
 const state = (input) => input.type === "checkbox" ? String(input.checked) + input.indeterminate : input.value;
+
+function offer(select, name) {
+  if (!Array.from(select.options).some((o) => o.value === name)) select.add(new Option(name, name));
+}
+
+// Puts a value of the draft into a field; undefined is "not set in this file".
+function show(span, value) {
+  const input = field(span);
+  if (input.type === "checkbox") {
+    input.checked = String(value).toLowerCase() === "true";
+    input.indeterminate = value === undefined;
+    return;
+  }
+  const text = value === undefined ? ""
+    : span.dataset.type === "json" ? JSON.stringify(value, null, 1)
+    : Array.isArray(value) ? value.join("\n") : String(value);
+  if (input.tagName === "SELECT") offer(input, text);
+  input.value = text;
+}
+
+// What a raw draft's mapping holds at a field's path.
+function at(doc, path) {
+  if (path === "verify" && doc.verify && !Array.isArray(doc.verify)) path = "verify.commands";
+  else if (path === "verify.commands" && Array.isArray(doc.verify)) path = "verify";
+  const value = path.split(".").reduce(
+    (node, part) => node && typeof node === "object" && Object.hasOwn(node, part) ? node[part] : undefined, doc);
+  return value === null ? undefined : value;
+}
+
+// The fields of a file with a raw edit start from its text, not from the disk.
+function rebase(spans, text) {
+  let doc = null;
+  try { doc = JSON.parse(text); } catch (error) { /* the check names the line */ }
+  for (const span of spans) {
+    if (!doc || typeof doc !== "object") {
+      for (const node of $$("input, textarea, select, button", span)) node.disabled = true;
+      continue;
+    }
+    const value = at(doc, span.dataset.path);
+    if (JSON.stringify(value) === JSON.stringify(old(span))) continue;
+    if (value === undefined) delete span.dataset.old;
+    else span.dataset.old = JSON.stringify(value);
+    show(span, value);
+    span.initial = state(field(span));
+    span.classList.add("dirty");
+  }
+}
+
+// The form's fields as the draft has them.
+function restore() {
+  for (const file in files) {
+    const entries = entriesOf(files[file].path);
+    const spans = $$(".edit").filter((s) => s.dataset.file === file);
+    const base = entries.find(isRaw);
+    if (base) rebase(spans, base.change.text);
+    for (const { change } of entries.slice(entries.indexOf(base) + 1)) {
+      if (change.op === "set" || change.op === "clear") {
+        for (const span of spans.filter((s) => s.dataset.path === change.key)) {
+          show(span, change.op === "set" ? change.value : undefined);
+          span.classList.add("dirty");
+        }
+      } else if (change.op === "new_profile" || change.op === "duplicate_profile") {
+        const select = $('.edit[data-path="agents.profile"] select');
+        if (select) offer(select, change.name);
+      }
+    }
+  }
+}
 
 // The value a field holds: null clears; undefined is not a value yet.
 function read(span) {
@@ -61,15 +169,9 @@ function read(span) {
   return text === "" ? null : text;
 }
 
-function record(id, entry) {
-  draft.delete(id);
-  if (entry) draft.set(id, entry);
-  render();
-}
-
 function change(file, key, value, before) {
   const edit = value === null ? { op: "clear", key } : { op: "set", key, value };
-  return { file, key, change: edit, before: shown(before), after: value === null ? "(removed)" : shown(value) };
+  return { ...meta(file), key, change: edit, before: shown(before), after: value === null ? "(removed)" : shown(value) };
 }
 
 function edited(span, cleared) {
@@ -89,7 +191,7 @@ function edited(span, cleared) {
     other.classList.toggle("invalid", value === undefined);
     other.classList.toggle("dirty", !same && !nothing && value !== undefined);
   }
-  const id = span.dataset.file + "\n" + span.dataset.path;
+  const id = files[span.dataset.file].path + "\n" + span.dataset.path;
   record(id, same || nothing || value === undefined
     ? null : change(span.dataset.file, span.dataset.path, value, old(span)));
   if (span.dataset.path === "agents.profile") deletable(input.value);
@@ -102,19 +204,40 @@ function deletable(active) {
   }
 }
 
+// A move whose value was since cleared in the project only removes the key.
+const dropped = (entry) => entry.moved && !entriesOf(entry.moved.path).some(
+  (e) => isRaw(e) || (e.change.op === "set" && e.change.key === entry.moved.key));
+
+// A raw edit lists the keys it changes, as the last check of the draft told them.
+function pending() {
+  const out = [];
+  const listed = new Set();
+  for (const entry of draft.values()) {
+    const base = entriesOf(entry.path).find(isRaw);
+    if (!base || !base.diff || !base.diff.length) {
+      out.push(dropped(entry) ? { ...entry, after: "(removed)" } : entry);
+    } else if (!listed.has(entry.path)) {
+      listed.add(entry.path);
+      out.push(...base.diff.map((one) => ({ ...one, path: entry.path })));
+    }
+  }
+  return out;
+}
+
 function render() {
   if (!$("#save")) return;  // the Projects page edits no key
   const count = draft.size;
-  $("#save").textContent = "Save · " + count + (count === 1 ? " change" : " changes");
-  $("#save").disabled = !count || !!$(".invalid");
+  $("#save").textContent = errors ? "Save · fix " + errors + " error(s) first"
+    : "Save · " + count + (count === 1 ? " change" : " changes");
+  $("#save").disabled = !count || !!errors || !!$(".invalid");
   $("#discard").disabled = !count && !$(".invalid");
   $("#pending").hidden = !count;
   const gated = (entry) => gates.includes(entry.key) ? 0 : 1;
-  const items = Array.from(draft.values()).sort((a, b) => gated(a) - gated(b)).map((entry) => {
+  const items = pending().sort((a, b) => gated(a) - gated(b)).map((entry) => {
     const item = document.createElement("li");
     if (!gated(entry)) item.append(element("span", "gate", "gate"));
     item.append(element("code", entry.key + ": " + entry.before + " → " + entry.after));
-    item.append(element("small", files[entry.file].path));
+    item.append(element("small", entry.path));
     return item;
   });
   $("#pending ul").replaceChildren(...items);
@@ -144,12 +267,12 @@ function profileOp(button) {
       entry.from = holder.dataset.name;
       after = "(copy of " + entry.from + ")";
     }
-    if (!Array.from(select.options).some((o) => o.value === name)) select.add(new Option(name, name));
+    offer(select, name);
     input.value = "";
   }
   $("#status").textContent = "";
-  record("global\nprofile " + op + " " + entry.name,
-    { file: "global", key: "agents.profiles." + entry.name, change: entry,
+  record(files.global.path + "\nprofile " + op + " " + entry.name,
+    { ...meta("global"), key: "agents.profiles." + entry.name, change: entry,
       before: op === "delete_profile" ? "(profile)" : "(unset)", after });
 }
 
@@ -164,7 +287,7 @@ function addKey(holder) {
   }
   $("#status").textContent = "";
   const key = holder.dataset.prefix + name;
-  record(holder.dataset.file + "\n" + key, change(holder.dataset.file, key, value, undefined));
+  record(files[holder.dataset.file].path + "\n" + key, change(holder.dataset.file, key, value, undefined));
 }
 
 function pickRow(row) {
@@ -199,19 +322,24 @@ async function search(input) {
   $("#pick-list").replaceChildren(...listed.projects.map(pickRow));
 }
 
-// POSTs a change of the Projects page; shows why in `where` when it is refused.
-async function send(path, body, where) {
-  let result;
+// The server's answer to a POST; a failed one carries `errors`.
+async function post(path, body) {
   try {
     const response = await fetch(path, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    result = await response.json();
+    return await response.json();
   } catch (error) {
-    where.textContent = "no answer from the settings server";
-    return null;
+    return { ok: false, reason: "no answer", errors: [{ message: "no answer from the settings server" }] };
   }
+}
+
+const said = (result) => result.errors.map((e) => e.message).join("; ");
+
+// POSTs a change of the Projects page; shows why in `where` when it is refused.
+async function send(path, body, where) {
+  const result = await post(path, body);
   if (result.ok) return result;
-  where.textContent = result.errors.map((e) => e.message).join("; ");
+  where.textContent = said(result);
   return null;
 }
 
@@ -240,6 +368,272 @@ function projectActions() {
   });
 }
 
+const asSent = ({ file, path, sha256, changes }) => ({ file, path, sha256, changes });
+
+// The draft as save requests: one per project it touches, the global file's
+// changes in each.
+function requests(shownFile) {
+  const byPath = new Map();
+  if (shownFile) byPath.set(shownFile.path, { ...shownFile, changes: [] });
+  for (const entry of draft.values()) {
+    if (!byPath.has(entry.path)) byPath.set(entry.path, { ...entry, changes: [] });
+    const one = byPath.get(entry.path);
+    if (!one.changes.length) one.sha256 = entry.sha256;
+    one.changes.push(entry.change);
+  }
+  const all = Array.from(byPath.values());
+  const shared = all.filter((f) => f.file === "global");
+  const projects = all.filter((f) => f.file === "project");
+  const sets = projects.length
+    ? projects.map((p) => [p.project, shared.concat(p)])
+    : shared.length ? [[own, shared]] : [];
+  return sets.map(([project, list]) => ({ ...(project ? { project } : {}), files: list.map(asSent) }));
+}
+
+// A raw draft is checked on every page, and the raw page checks what it shows.
+function recheck(delay = 400) {
+  if (!$("#save")) return;
+  asked += 1;  // an answer about an older draft is dropped
+  clearTimeout(timer);
+  if (!raw && !Array.from(draft.values()).some(isRaw)) {
+    errors = 0;
+    return;
+  }
+  timer = setTimeout(check, delay);
+}
+
+async function check() {
+  const mine = asked;
+  const problems = new Map();
+  const states = new Map();
+  const answers = [];
+  for (const body of requests(editorFile())) {
+    const result = await post("/json/check", body);
+    if (mine !== asked) return;
+    if (!result.ok) {
+      $("#status").textContent = said(result);
+      if (raw) {  // nothing was checked: nothing stays listed as "ok"
+        $("#problems").replaceChildren();
+        $("#checks").replaceChildren(element("li", "not checked: " + said(result), "warning"));
+        release(said(result));
+      }
+      return;
+    }
+    answers.push(result);
+  }
+  known = new Map();
+  const rank = ["ok", "not checked", "warning", "failed"];  // the worst of the answers shows
+  for (const answer of answers) {
+    for (const one of answer.files) {
+      known.set(one.path, { file: one.file, path: one.path, sha256: one.sha256,
+        project: one.file === "project" ? answer.project : "" });
+      const rewritten = fold(one);
+      const base = entriesOf(one.path).find(isRaw);
+      if (base) base.diff = one.diff;
+      follow(one, rewritten);
+    }
+    for (const one of answer.problems) problems.set([one.path, one.key, one.message].join("\n"), one);
+    for (const one of answer.checks) {
+      const worst = states.get(one.name);
+      if (!worst || rank.indexOf(one.state) > rank.indexOf(worst.state)) states.set(one.name, one);
+    }
+  }
+  keep();
+  const list = Array.from(problems.values());
+  errors = list.filter((one) => one.severity === "error").length;
+  if (raw) {
+    $("#problems").replaceChildren(...(list.length ? list.map(problemRow) : [element("li", "None.")]));
+    $("#checks").replaceChildren(...Array.from(states.values(),
+      (one) => element("li", one.label + ": " + one.state, one.state === "ok" ? "" : one.state)));
+  } else {
+    report({ errors: list.filter((one) => one.severity === "error"),
+      warnings: list.filter((one) => one.severity === "warning") });
+  }
+  render();
+}
+
+// A renamed key has no field to replay it into: once the server has renamed
+// it, the file's draft is the text that came back.
+function fold(one) {
+  const entries = entriesOf(one.path);
+  if (one.text === null || !entries.some((e) => e.change.op === "rename")) return false;
+  const { file, path, sha256, project } = entries[0];
+  drop(path);
+  draft.set(path + "\nraw", rawEntry({ file, path, sha256, project }, one.text));
+  return true;
+}
+
+// The editor shows the draft: take the server's text unless it is being typed.
+function follow(one, rewritten) {
+  const mine = editorFile();
+  if (!mine || one.path !== mine.path) return;
+  if (one.text === null) {
+    release("the draft of this file cannot be applied");
+    return;
+  }
+  const entries = entriesOf(one.path);
+  const last = entries[entries.length - 1];
+  const area = $("#raw-text");
+  if (rewritten || (last && !isRaw(last))) {
+    area.value = one.text;
+    numbers();
+  }
+  behind = false;
+  area.readOnly = false;
+}
+
+// Holds the editor until the check answers with the text of a changed draft.
+function hold(path) {
+  const mine = editorFile();
+  if (mine && mine.path === path) {
+    behind = true;
+    $("#raw-text").readOnly = true;
+  }
+}
+
+// No such text is coming: the editor opens again, and says what typing costs.
+function release(why) {
+  const area = $("#raw-text");
+  if (!editorFile() || !area.readOnly) return;
+  area.readOnly = false;
+  $("#status").textContent = why + "; the editor does not show this file's pending changes, and typing replaces them";
+}
+
+function fix(problem) {
+  hold(problem.path);
+  record(problem.path + "\nrename " + problem.key,
+    { ...known.get(problem.path), key: problem.key, before: problem.key, after: problem.suggestion,
+      change: { op: "rename", key: problem.key, to: problem.suggestion } });
+}
+
+async function move(key, slug) {
+  const sending = Array.from(known.values()).filter(
+    (f) => f.file === "global" || f.project === slug).map((f) => f.path);
+  for (const entry of draft.values()) {
+    if (entry.file === "global" || entry.project === slug) sending.push(entry.path);
+  }
+  const body = { project: slug, key, files: Array.from(new Set(sending), (path) => {
+    const entries = entriesOf(path);
+    const where = entries[0] || known.get(path);
+    return asSent({ ...where, changes: entries.map((e) => e.change) });
+  }) };
+  const result = await post("/json/move", body);
+  if (!result.ok) {
+    $("#status").textContent = said(result);
+    return;
+  }
+  $("#status").textContent = key + " moved to " + result.project + " in the draft";
+  const to = result.files.find((one) => one.file === "project");
+  for (const one of result.files) {
+    const project = one.file === "project";
+    hold(one.path);
+    // Under a form edit's id, so a later edit or clear of the field replaces it.
+    put(one.path + "\n" + one.added.key, { file: one.file, path: one.path, sha256: one.sha256,
+      project: project ? result.project : "", key: one.added.key, change: one.added,
+      before: project ? "(unset)" : "(global)",
+      after: project ? shown(one.added.value) : "(moved to " + result.project + ")",
+      ...(project ? {} : { moved: { path: to.path, key: to.added.key } }) });
+  }
+  keep();
+  recheck(0);
+  render();
+}
+
+function problemRow(one) {
+  const item = element("li", (one.line ? "line " + one.line + ": " : "") + one.message,
+    one.severity === "error" ? "error" : "warning");
+  if (one.path) item.append(element("small", one.severity + " · " + one.path));
+  if (one.suggestion && known.has(one.path)) {
+    const button = element("button", "Fix it");
+    button.type = "button";
+    button.addEventListener("click", () => fix(one));
+    item.append(button);
+  }
+  if (one.kind === "repo-only" && one.file === "global" && one.key) {
+    const select = document.createElement("select");
+    for (const option of $$("#raw-file option[data-project]")) {
+      select.add(new Option(option.dataset.project, option.dataset.project));
+    }
+    const button = element("button", "Move it to a project…");
+    button.type = "button";
+    button.disabled = !select.options.length;
+    button.addEventListener("click", () => move(one.key, select.value));
+    item.append(select, button);
+  }
+  return item;
+}
+
+function numbers() {
+  const count = $("#raw-text").value.split("\n").length;
+  $("#gutter").textContent = Array.from({ length: count }, (_, i) => i + 1).join("\n");
+}
+
+// The typed text is the file's whole draft: it folds in the changes before it.
+function typed() {
+  const mine = editorFile();
+  const area = $("#raw-text");
+  behind = false;  // the text is the draft now
+  const first = entriesOf(mine.path)[0];
+  if (first) mine.sha256 = first.sha256;
+  drop(mine.path);
+  if (area.value !== area.defaultValue) draft.set(mine.path + "\nraw", rawEntry(mine, area.value));
+  keep();
+  numbers();
+  recheck();
+  render();
+}
+
+// Re-indents valid JSON to 2 spaces, moving only white space: no number or
+// string is rewritten.
+function indented(text) {
+  JSON.parse(text);
+  const tokens = text.match(/"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+/g);
+  let out = "";
+  let depth = 0;
+  const line = () => "\n" + "  ".repeat(depth);
+  tokens.forEach((token, i) => {
+    if (token === "{" || token === "[") {
+      depth += 1;
+      out += token + (tokens[i + 1] === "}" || tokens[i + 1] === "]" ? "" : line());
+    } else if (token === "}" || token === "]") {
+      depth -= 1;
+      out += (tokens[i - 1] === "{" || tokens[i - 1] === "[" ? "" : line()) + token;
+    } else {
+      out += token === "," ? token + line() : token === ":" ? ": " : token;
+    }
+  });
+  return out + "\n";
+}
+
+function editor() {
+  const area = $("#raw-text");
+  const mine = editorFile();
+  area.value = area.defaultValue;
+  if (mine) {
+    const entries = entriesOf(mine.path);
+    const last = entries[entries.length - 1];
+    if (last && isRaw(last)) area.value = last.change.text;
+    else if (last) hold(mine.path);
+    area.addEventListener("input", typed);
+    $("#format").addEventListener("click", () => {
+      if (behind) {  // formatting the old text would replace the pending changes
+        $("#status").textContent = "not formatted: the editor does not show this file's pending changes";
+        return;
+      }
+      try {
+        area.value = indented(area.value);
+      } catch (error) {
+        $("#status").textContent = "cannot format: not valid JSON";
+        return;
+      }
+      typed();
+    });
+  }
+  area.addEventListener("scroll", () => { $("#gutter").scrollTop = area.scrollTop; });
+  $("#raw-file").addEventListener("change", (event) => location.assign(event.target.value));
+  numbers();
+}
+
 function note(entry, kind) {
   $("#messages").append(element("li", entry.message, kind));
   if (!entry.key) return;
@@ -248,42 +642,44 @@ function note(entry, kind) {
   }
 }
 
-function report(result) {
-  $("#messages").replaceChildren();
-  for (const stale of $$(".note")) stale.remove();
-  for (const entry of result.errors || []) note(entry, "error");
-  for (const entry of result.warnings || []) note(entry, "warning");
+// A draft made on an older file is kept: a save of it is refused until Discard.
+function stale() {
+  for (const file in files) {
+    const first = entriesOf(files[file].path)[0];
+    if (first && first.sha256 !== files[file].sha256) {
+      note({ message: files[file].path + ": changed on disk since this draft was started; "
+        + "Discard drops the draft" }, "error");
+    }
+  }
 }
 
+function report(result) {
+  $("#messages").replaceChildren();
+  for (const previous of $$(".note")) previous.remove();
+  for (const entry of result.errors || []) note(entry, "error");
+  for (const entry of result.warnings || []) note(entry, "warning");
+  stale();
+}
+
+const why = (result) => /^(run-|other-file)/.test(result.reason) ? result.errors[0].message
+  : result.reason === "changed-on-disk" ? "changed on disk, Discard and redo the change"
+  : "not saved: " + result.reason;
+
+// One POST for the whole draft: the server writes all of it or none of it.
 async function save() {
-  const byFile = new Map();
-  for (const entry of draft.values()) {
-    if (!byFile.has(entry.file)) byFile.set(entry.file, []);
-    byFile.get(entry.file).push(entry.change);
-  }
-  const body = { files: Array.from(byFile,
-    ([file, changes]) => ({ file, path: files[file].path, sha256: files[file].sha256, changes })) };
-  if (document.body.dataset.project) body.project = document.body.dataset.project;
+  const saves = requests(null);
   $("#save").disabled = true;
-  let result;
-  try {
-    const response = await fetch("/save", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    result = await response.json();
-  } catch (error) {
-    $("#status").textContent = "not saved: no answer from the settings server";
+  const result = await post("/save", saves.length === 1 ? saves[0] : { saves });
+  if (!result.ok) {
+    report(result);
+    $("#status").textContent = why(result);
     render();
     return;
   }
-  if (result.ok) {
-    sessionStorage.setItem("talos-saved", JSON.stringify(result));
-    location.reload();
-    return;
-  }
-  report(result);
-  $("#status").textContent = /^(run-|other-file)/.test(result.reason) ? result.errors[0].message
-    : result.reason === "changed-on-disk" ? "changed on disk, reload" : "not saved: " + result.reason;
-  render();
+  for (const body of saves) for (const one of body.files) drop(one.path);
+  keep();
+  sessionStorage.setItem("talos-saved", JSON.stringify(result));
+  location.reload();
 }
 
 for (const span of $$(".edit")) {
@@ -293,18 +689,22 @@ for (const span of $$(".edit")) {
   input.addEventListener(input.type === "checkbox" || input.tagName === "SELECT" ? "change" : "input",
     () => edited(span));
 }
+restore();
+if (Array.from(draft.values()).some((e) => e.key === "agents.profile")) {
+  const select = $('.edit[data-path="agents.profile"] select');
+  if (select) deletable(select.value);
+}
 
 document.addEventListener("click", (event) => {
   const target = event.target;
   if (target.matches(".edit .clear")) {
     const span = target.parentElement;
-    const input = field(span);
     if (old(span) === undefined) {
-      reset(input);
-    } else if (input.type === "checkbox") {
-      input.indeterminate = true;
+      show(span, undefined);
+    } else if (field(span).type === "checkbox") {
+      field(span).indeterminate = true;
     } else {
-      input.value = "";
+      field(span).value = "";
     }
     edited(span, old(span) !== undefined);
   } else if (target.matches("button[data-op]")) {
@@ -315,23 +715,30 @@ document.addEventListener("click", (event) => {
     for (const node of $$("[data-target]")) node.hidden = node.dataset.target !== target.dataset.pick;
     for (const button of $$("button[data-pick]")) button.classList.toggle("on", button === target);
   } else if (target.matches("a[data-switch]") && draft.size) {
-    event.preventDefault();  // a reload would drop the draft: switch the fields only
+    event.preventDefault();  // a reload would drop an unfinished field: switch the fields only
     for (const node of $$("[data-view]")) node.hidden = node.dataset.view !== target.dataset.switch;
     for (const link of $$("a[data-switch]")) link.classList.toggle("on", link === target);
   }
 });
 if ($("#save")) {
   $("#save").addEventListener("click", save);
-  $("#discard").addEventListener("click", () => location.reload());
+  $("#discard").addEventListener("click", () => {
+    sessionStorage.removeItem(STORE);
+    location.reload();
+  });
 }
 projectActions();
+if (raw) editor();
 
-render();
 const saved = sessionStorage.getItem("talos-saved");
 if (saved) {
   sessionStorage.removeItem("talos-saved");
   const result = JSON.parse(saved);
   report(result);
   $("#status").textContent = "saved: " + result.saved.map((s) => s.file).join(", ");
+} else if ($("#save")) {
+  stale();
 }
+recheck(0);
+render();
 """

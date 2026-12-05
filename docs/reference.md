@@ -4,7 +4,7 @@ How to install, configure and operate Talos. The [README](../README.md) is the s
 
 Paths such as `scripts/talos.sh` are relative to the Talos install (`~/.talos` after `install.sh --global`) or to a checkout of this repository.
 
-**Contents:** [How a run works](#how-a-run-works) | [Install and setup](#install-and-setup) | [Configuration](#configuration) | [Config key reference](#config-key-reference) | [Profiles, runners and fallback](#profiles-runners-and-fallback) | [Providers and the board](#providers-and-the-board) | [Isolation, locking and multi-user claims](#isolation-locking-and-multi-user-claims) | [Gates: verify, QA, CI and merge](#gates-verify-qa-ci-and-merge) | [Notifications](#notifications) | [Hooks, events, spend and the status line](#hooks-events-spend-and-the-status-line) | [Troubleshooting](#troubleshooting)
+**Contents:** [How a run works](#how-a-run-works) | [Install and setup](#install-and-setup) | [Configuration](#configuration) | [Settings page](#settings-page) | [Config key reference](#config-key-reference) | [Profiles, runners and fallback](#profiles-runners-and-fallback) | [Providers and the board](#providers-and-the-board) | [Isolation, locking and multi-user claims](#isolation-locking-and-multi-user-claims) | [Gates: verify, QA, CI and merge](#gates-verify-qa-ci-and-merge) | [Notifications](#notifications) | [Hooks, events, spend and the status line](#hooks-events-spend-and-the-status-line) | [Troubleshooting](#troubleshooting)
 
 ## How a run works
 
@@ -47,7 +47,7 @@ Approval order (`APPROVALS` in `pipeline-next.py`): validator, planner (optional
 | --- | --- | --- | --- |
 | validator | LLM | `roles.validator` | Reads the issue. Verdict CONFIRMED, ALREADY_FIXED, DUPLICATE, NEEDS_MORE_INFO or SECURITY_THREAT; anything but CONFIRMED sets `pipeline:blocked`. |
 | planner | LLM, off | `roles.planner` | Epics only (`epic` label, 4 or more `- [ ]` items, or body of 2000+ characters): at most 10 sub-issues, dependencies via `Depends on:`. The epic gets `pipeline:epic-decomposed`. |
-| pm | LLM | `roles.pm` | Posts the spec with numbered acceptance criteria. Skipped by code when `roles.pm_skip_when_spec_present` and the issue body already has an acceptance-criteria heading with a checklist, or carries `spec:ready`. |
+| pm | LLM | `roles.pm` | Posts the spec with numbered acceptance criteria. Skipped by code when `roles.pm_skip_when_spec_present`, the issue body already has an acceptance-criteria heading with a checklist (or carries `spec:ready`), and the spec also passes `pipeline-criteria.sh spec-usable` (for example, test criteria with an empty or missing `Tests:` line get a PM round; a prose-only checklist needs no `Tests:` line). |
 | threat | LLM, off | `pipeline.risk_areas` | Design-mode security pass on the spec, before the developer ([Threat model](#threat-model-before-the-build)). Runs only for an issue that names a risk area; appends a `## Threat model` section of `(test)` criteria to the spec. |
 | developer | LLM, always | none | Reads the spec. Branch `fix/issue-N-slug` (`feat/` for a `feat` title; [other prefixes](#branch-names-and-pr-adoption) are adopted too). Red tests first, runs `verify` once before the final commit (with `merge.required_checks` set, CI is the full run and the brief says `Final verification: Tests: files only`: the spec's `Tests:` files and the guard tests only; [`verify.ci_covers: false`](#verify-once-qa-trusts-ci) keeps the full list), opens the PR. The only stage that writes code. |
 | qa | LLM | `roles.qa` | Checks each acceptance criterion (the developer's own final run is likewise `Tests:` files only when CI is the full run); runs targeted tests only, never the full suite (none with `merge.required_checks` set: CI is the full run and the prompt says `targeted run skipped`; `verify.ci_covers: false` keeps the targeted run and the developer's full list); under `verify.qa_mode: ci` waits for required CI. With `pr.ready_gate: qa-local` it runs last on the draft, before CI, and also runs the full `verify:` list once. |
@@ -145,7 +145,7 @@ There is no switch that removes the CI gate: `gate merge` stops with `reason=ci-
 `talos.sh run --issue <N>` on a PR a run left `pipeline:blocked` reads the PR's comments and, when it finds a review finding, takes it to the developer fix round (the gate records the attempt and clears the label). With no finding the run ends `stop action=wait reason=blocked`. It needs `comments.enabled` and `comments.header`, and counts trusted authors only (`markers.verify_authors`, `markers.trusted_authors`).
 
 - A finding is a line that starts one of these ways: `**<Stage>:** CHANGES` or `FINDINGS` (the sign-off templates and the adversarial comment); `**Blocked** —` (`blocked.md`, what the reviewer posts); the verdict inside the bold or as a heading (`**Review: changes needed**`, `## Security review: FINDINGS (1)`), where `changes needed` counts in any case; or the bare verdict line `CHANGES: <n>` / `FINDINGS: <n>` with `<n>` above 0. A verdict later in a line never counts.
-- For each of reviewer, security and adversarial that role's newest stage comment is read, and the newest of those that holds a finding names the fix round. So a later note from another review role does not hide a finding, and a role's newer approval replaces its own.
+- For each of reviewer, security and adversarial that role's newest stage comment is read. The first role in that order (reviewer, security, adversarial) whose comment holds a finding names the fix round, as in a draft review batch, so its attempt counts against that role's cap. The developer gets every such role's findings, in the same order. So a later note from another review role does not hide a finding, and a role's newer approval replaces its own.
 - Only review comments posted after the newest stage comment of any other role (developer, QA, docs and so on) count: a finding a later stage already followed is not taken again.
 - After an owner reply, the role the owner question names is taken instead.
 
@@ -483,6 +483,49 @@ Ambiguity stops the load. Every read verb exits 3 with one stderr line, and a `t
 - If `pipeline-defaults.sh` is missing or truncated, a security-relevant key with no caller default (`merge.auto`, `limits.*`, `hooks.*`, `roles.qa|reviewer|security`, the forbidden-file and waiver lists, `markers.*`) stops the script rather than guess.
 
 An invalid value of a validated key (positive integers such as `verify.timeout_ms`, `hooks.timeout_s`) warns once and reads as absent, so the default applies. `verify.qa_mode: ci` with empty `merge.required_checks` resolves to `local` with a warning.
+
+## Settings page
+
+```bash
+bash ~/.talos/scripts/talos.sh settings [--repo DIR] [--port N] [--no-open]
+```
+
+A local web page that reads and edits the two config files ([Layers](#layers)) and nothing else. `--repo DIR` names the project (default: the checkout the command runs in; outside one the page opens on Global), whose file is the one `PIPELINE_CONFIG` names, else its `talos.pipeline.json`. `--port N` fixes the port (default: one the OS picks). `--no-open`, or `TALOS_SETTINGS_NO_OPEN=1`, prints the URL without opening a browser. A bad flag prints `stop reason=usage` and exits 2.
+
+### Access and lifetime
+
+- The server runs in the foreground and binds 127.0.0.1 only: no daemon, no pid file.
+- It prints one line, `settings=http://127.0.0.1:<port>/?t=<token>`, with a new 64-hex token on every start. Opening that URL sets the `talos_settings` cookie (`HttpOnly`, `SameSite=Strict`) and redirects to the page without the token. A request with neither is answered 403, as is a `Host` other than `127.0.0.1:<port>` or `localhost:<port>`; a write also needs the cookie itself and the server's own `Origin`.
+- It exits 0 after `TALOS_SETTINGS_IDLE_S` (600) seconds without a request, or on SIGINT or SIGTERM, and prints `settings: closed reason=idle|signal`.
+
+### Pages and layers
+
+The form is generated from the schema table behind the [Config key reference](#config-key-reference). A Global page, a page per project and a page per role show each key's value in effect and the layer it came from: table default, global file (`agents.*`), profile in the global file, project file, profile in the project file, or environment variable. A value set at the scope you view is bold, an inherited one grey. Secrets and `env:` references show as written and are never resolved. A file that cannot be read shows as empty, with a banner naming it.
+
+### Saving
+
+Changes from every page collect into one draft, listed under **Pending changes** with the merge gate keys flagged. The draft is kept in the browser tab until you press Save or Discard. A draft over several projects is one save: nothing is written unless every changed file passes:
+
+- the file is still the one the page showed and has not changed on disk since the draft was started;
+- no run is going: a save of a project file is refused while that repository has a live run lane (a live process, a record under 6 hours old), and a save of the global file while any registered repository has one. When that cannot be told (an unreadable index or lane record) the save is refused too;
+- the config loader's own checks (`pipeline-config.sh --dump`, over temporary copies) report nothing but unknown keys, which are warnings. A repo-only key in the global file, a secret-shaped value, an invalid value or an unusable profile refuses;
+- the active profile is not being deleted.
+
+Each file is written through a temporary file beside it and renamed into place. An existing file keeps its mode, and a symlinked one keeps its link.
+
+### Raw JSON
+
+**Raw JSON** in the header opens the whole file in a text editor with line numbers, for `_note` keys, nested lists and keys the form has no row for, and to repair a file that does not parse, which the form shows read-only. The file select offers the global file, the current project's file and the file of every project the Projects page can open. **Format** re-indents valid JSON to 2 spaces. The editor and the form share the draft: a change made in one shows in the other before saving, and a text that has only been typed is saved as typed.
+
+Each edit is checked the way a save is. Problems are listed as errors or warnings, with the line of the key's name where it can be found, and a checks list covers valid JSON, secret-shaped values, profile names and the active profile, repo-only keys in the global file and unknown keys; one that did not run (an unparseable file, a loader that stopped early) shows as "not checked". **Fix it** renames an unknown key to the loader's suggestion. **Move it to a project…** takes a repo-only key out of the global draft and puts it in the draft of the project you pick (refused when that project already sets it); Save then writes both files. Errors disable Save; warnings do not.
+
+### Projects
+
+The project list is the [project map](#project-map)'s registry, `<TALOS_HOME>/maps/index.json`; starting the page in a checkout that is not listed adds it. The header's **Settings for** picker searches it, and the Projects page filters and sorts it and marks a project whose folder is missing.
+
+- **Add a project** takes the absolute path of a checkout and runs `talos.sh map` there, offline.
+- **Remove from list** runs `talos.sh map --forget`: it drops the project from Talos's list and deletes no file and no config.
+- **Link to…** opens a `<TALOS_HOME>/*.pipeline.json` that no entry uses as a project's file, for this session only.
 
 ## Config key reference
 
@@ -1121,7 +1164,7 @@ Chat mode: with no issues or plan file, describe the tasks to the orchestrator; 
 | `pipeline:needs-owner` | stages | Waiting on an owner decision |
 | `pipeline:epic-decomposed`, `pipeline:epic-children-done` | orchestrator | Epic split: the parent is an index no stage is dispatched onto, and the sweep closes it once its sub-issues are closed and its own `- [ ]` boxes are ticked / all sub-issues closed with boxes still unticked: a human reviews the epic |
 | `epic` | you | Marks an epic for the planner |
-| `spec:ready` | you | Body is already a spec; skips the PM |
+| `spec:ready` | you | Body is already a spec; skips the PM when `pipeline-criteria.sh spec-usable` also passes |
 | `skip-qa` | you | Skips QA, review, security, docs; CI and forbidden-files still run |
 | `p0`, `p1`, `p2` | you | Dispatch order, p0 first |
 
