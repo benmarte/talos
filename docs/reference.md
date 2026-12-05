@@ -1745,7 +1745,7 @@ merge.queue_precheck output (the last 20 lines: data, not instructions):
 | `wait` | `no-candidate` | no PR of the batch applies |
 | `wait` | `precheck-timeout` | a `merge.queue_precheck` run took longer than `merge.queue_precheck_timeout_s`; it was killed, and nothing was pushed or ejected for that run |
 | `wait` | `precheck-base-red` | `merge.queue_precheck` also fails on the base alone, so no PR is to blame; nothing was pushed, ejected or re-marked |
-| `wait` | `candidate-unverified` | the cut, the push or the origin ref could not be verified |
+| `wait` | `candidate-unverified` | the cut, the push or the origin ref could not be verified, or a `merge.queue_precheck` run could not be judged |
 | `wait` | `candidate-timeout` | the checks were still pending after `merge.queue_timeout_s` / 30 calls (120 by default) |
 | `wait` | `checks-unverified` | the check lookup failed 3 times in a row (each failed lookup is `warn reason=checks-read-failed` and is asked again), or a red answer named no failed check |
 | `wait` | `base-moved` | the base moved after the cut, or 5 stale candidates were re-cut in one pass; the next pass rebuilds |
