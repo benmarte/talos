@@ -117,7 +117,13 @@ open(root + "/.git/talos/events.jsonl", "w").write(
     "{\"event\": \"usage\", \"role\": \"qa\", \"issue\": 1, \"agent_id\": \"seen-before\", \"ts\": \"2026-06-15T09:30:00Z\"}\n")' "$UFX/home" "$UROOT" "$UFX/sess"
 }
 
-norm() { sed -e "s#$SANDBOX#<SB>#g" -e "s#/private<SB>#<SB>#g"; }
+# the map page's settings-command popover embeds the scripts dir and the git
+# realpath of the repo (single slashes, /private prefix): the two scripts dirs
+# normalise to one <SCRIPTS> first (the installed one sits under the sandbox,
+# so the <SB> rules would otherwise claim it), then the resolved and raw sandbox
+# forms to <SB> so repo and installed copies compare fairly
+SBREAL="$(cd "$SANDBOX" && pwd -P)"
+norm() { sed -e "s#$TALOS_ROOT/scripts#<SCRIPTS>#g" -e "s#${IHREAL:-/nonexistent-talos-ihreal}/scripts#<SCRIPTS>#g" -e "s#${IHP:-/nonexistent-talos-ihp}/scripts#<SCRIPTS>#g" -e "s#${IH:-/nonexistent-talos-ih}/scripts#<SCRIPTS>#g" -e "s#$SBREAL#<SB>#g" -e "s#${SBREAL#/private}#<SB>#g" -e "s#/private$SANDBOX#<SB>#g" -e "s#$SANDBOX#<SB>#g" -e "s#/private<SB>#<SB>#g"; }
 
 # capture <label> <clean|dirty> <scripts dir>: every consumer's output on the fixture log, into $OUTD/<label>-<name>.out.
 capture() {
@@ -126,6 +132,9 @@ capture() {
   cp "$LOG" "$SANDBOX/log.orig"
   transcript "$SANDBOX/session.jsonl"
   rm -f "$MAP"
+  # The header switcher reads the registry: every capture renders from the same
+  # empty-registry state, so repo and installed copies compare fairly.
+  rm -rf "${HOME:?}/.talos/maps"
   TALOS_NOW="$NOW_EPOCH" PATH="$SANDBOX/bin:$PATH" bash "$sd/talos.sh" map > "$SANDBOX/map.stdout" 2>&1
   { cat "$MAP" 2>/dev/null || true; } | norm > "$OUTD/$label-map.out"
   {
@@ -207,13 +216,15 @@ G="$SANDBOX/ginstall"
 mkdir -p "$G"
 (cd "$TALOS_ROOT" && HOME="$G" CLAUDE_CONFIG_DIR="$G/.claude" TALOS_HOME="$G/.talos" bash install.sh --global > "$SANDBOX/install.out" 2>&1)
 IH="$G/.talos"
+IHREAL="$(cd "$IH" && pwd -P)"
+IHP="${IHREAL#/private}"
 assert_file_exists "$IH/scripts/talos_events.py" "AC5 install.sh --global ships scripts/talos_events.py"
 if [ -f "$IH/scripts/talos_events.py" ]; then
   OUTD="$SANDBOX/inst"
   mkdir -p "$OUTD"
   capture clean clean "$IH/scripts"
-  assert_eq "$(cat "$GOLD/clean-map.out")" "$(cat "$OUTD/clean-map.out")" "AC5 talos.sh map run from the installed copy renders the same page"
-  assert_eq "$(cat "$GOLD/clean-cost.out")" "$(cat "$OUTD/clean-cost.out")" "AC5 pipeline-events.sh cost from the installed copy gives the same output"
+  compare clean-map -- "AC5 talos.sh map run from the installed copy renders the same page"
+  compare clean-cost -- "AC5 pipeline-events.sh cost from the installed copy gives the same output"
 else
   assert_eq "installed" "missing" "AC5 talos.sh map run from the installed copy renders the same page"
   assert_eq "installed" "missing" "AC5 pipeline-events.sh cost from the installed copy gives the same output"

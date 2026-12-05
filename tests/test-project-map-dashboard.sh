@@ -147,7 +147,7 @@ print(" ".join("%s:%s" % (m.group(2), (m.group(1) or "").strip() or "-")
 
 # ── AC1: the order, the omitted sections ─────────────────────────────────────
 assert_eq "ok" "$(piece order '<header>|<span class="pill live">|class="kpis"|<b>4</b><span>needs you</span>|<span>in flight</span>|<span>queued</span>|<span>merged · 7 days</span>|<span>tokens · 7 days</span>|<div class="next"><b>Next step</b> · |<main>|<section class="needs" id="needs">|<section id="flight">|<section id="queue">|<h2>Merged|</main>|<aside>|<h2>Activity · this run|<h2>Priority track|<h2>Top spend · 7 days|</aside>')" "AC1 header, run pill, five tiles, Next step bar, then main (Needs you, In flight, Queued, Merged) and aside (Activity, Priority track, Top spend)"
-assert_contains "$PAGE" '<header><h1>acme/widget</h1><span class="pill live">' "AC1 the header holds the repository name and the run pill"
+assert_contains "$PAGE" '<h1>acme/widget</h1><span class="pill live">' "AC1 the header holds the repository name and the run pill"
 assert_contains "$PAGE" 'Run going · started 5 h 30 min ago</span>' "AC1 a run going reads Run going · started <duration> ago"
 assert_contains "$PAGE" '<span class="meta">updated ' "AC1 the header says when the page was updated"
 assert_contains "$PAGE" ' · reloads every 30 s</span>' "AC1 and that it reloads every 30 s"

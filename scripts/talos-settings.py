@@ -42,6 +42,7 @@ import talos_settings_save
 from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
 from talos_settings_save import read_layer
+import talos_ui
 
 MAX_BODY = 1 << 20
 POSTS = dict(talos_settings_projects.POSTS)  # every POST but /save
@@ -57,59 +58,9 @@ PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
 COOKIE = "talos_settings"
 MASKED = talos_settings_save.MASKED
 CSP = "default-src 'self'; frame-ancestors 'none'"
-CSS = """
-body { font: 14px/1.4 system-ui, sans-serif; margin: 0; color: #1b1f24; }
-header { padding: 10px 16px; border-bottom: 1px solid #d0d7de; display: flex; gap: 16px;
-  align-items: flex-start; position: sticky; top: 0; background: #fff; }
-[hidden] { display: none !important; }
-.edit, .add { display: inline-flex; gap: 4px; align-items: flex-start; margin-top: 4px; }
-.edit input[type=number] { width: 8em; }
-.dirty > input, .dirty > textarea, .dirty > select { outline: 2px solid #bf8700; }
-.invalid > input, .invalid > textarea { outline: 2px solid #cf222e; }
-#pending { margin: 0 16px; }
-.gate { background: #cf222e; color: #fff; border-radius: 4px; padding: 0 4px; margin-right: 4px; }
-.error { color: #cf222e; }
-.targets button.on { font-weight: 700; outline: 2px solid #0969da; }
-.picker summary { cursor: pointer; display: inline-block; border: 1px solid #d0d7de;
-  border-radius: 6px; padding: 4px 10px; }
-.drop { position: absolute; background: #fff; border: 1px solid #d0d7de; border-radius: 6px;
-  padding: 8px 12px; width: 460px; max-height: 75vh; overflow-y: auto; }
-.drop input { width: 100%; box-sizing: border-box; }
-.drop ul { list-style: none; padding: 0; margin: 4px 0; }
-.drop li { padding: 4px 0; border-top: 1px solid #d0d7de; }
-.foot { display: flex; justify-content: space-between; }
-.missing { opacity: .55; }
-.badge { border: 1px solid #bf8700; border-radius: 999px; padding: 0 6px; font-size: 12px; }
-.menu { display: inline-block; margin-left: 8px; vertical-align: top; }
-.menu summary { cursor: pointer; }
-#filters { display: flex; gap: 12px; flex-wrap: wrap; }
-aside { padding: 12px 16px; max-width: 360px; }
-.layout { display: flex; align-items: flex-start; }
-nav { padding: 12px 16px; min-width: 170px; }
-nav a { display: flex; justify-content: space-between; gap: 12px; }
-main { padding: 0 16px 40px; flex: 1; overflow-x: auto; }
-table { border-collapse: collapse; margin: 8px 0 16px; }
-th, td { border: 1px solid #d0d7de; padding: 4px 8px; text-align: left; vertical-align: top; }
-small { display: block; color: #6e7781; }
-code { overflow-wrap: anywhere; }
-.set { font-weight: 700; }
-.inherited { font-style: italic; color: #6e7781; }
-.value { display: inline-block; overflow-wrap: anywhere; }
-.effective { outline: 2px solid #0969da; padding: 0 3px; font-weight: 700; }
-.cards { display: flex; flex-wrap: wrap; gap: 10px; }
-.card { border: 1px solid #d0d7de; border-radius: 6px; padding: 8px 12px; min-width: 180px; }
-.card.active { border-color: #0969da; }
-.banner { background: #fff8c5; border: 1px solid #d4a72c; padding: 6px 10px; }
-.switch a { margin-right: 10px; }
-.switch a.on { font-weight: 700; }
-.editor { display: flex; border: 1px solid #d0d7de; border-radius: 6px; height: 60vh; }
-.editor pre, .editor textarea { font: 13px/18px ui-monospace, Menlo, monospace; margin: 0; padding: 8px; }
-.editor pre { overflow: hidden; text-align: right; min-width: 3em; color: #6e7781; background: #f6f8fa; }
-.editor textarea { flex: 1; border: 0; resize: none; white-space: pre; }
-.warning { color: #9a6700; }
-.failed { color: #cf222e; font-weight: 700; }
-#problems button, #problems select { margin-left: 6px; }
-"""
+# The design system lives in talos_ui.SETTINGS_CSS (shared with the map page:
+# one token block, no drift; system fonts, fully offline).
+CSS = talos_ui.SETTINGS_CSS
 
 Row = collections.namedtuple("Row", "key type default derived env scope")
 Found = collections.namedtuple("Found", "value layer key")
@@ -432,15 +383,33 @@ class Config:
         tools = (self.other_view(raw) + '<button type="button" id="save" disabled>Save &middot; 0 changes</button>'
                  '<button type="button" id="discard" disabled>Discard</button>') if editable else ""
         return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>%s</title>'
-                '<link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>'
+                '<link rel="stylesheet" href="/style.css"><script src="/ui.js" defer></script>'
+                '<script src="/app.js" defer></script></head>'
                 '<body data-files="%s" data-gates="%s" data-project="%s"><header>%s%s'
-                '<span id="status" role="status"></span></header>%s<ul id="messages"></ul>'
+                '<span id="status" role="status"></span>%s%s</header>%s<ul id="messages"></ul>'
                 '<section id="pending" hidden><h2>Pending changes</h2><ul></ul></section>'
-                '%s</body></html>'
+                '%s<div id="toast" role="status"></div></body></html>'
                 % (esc(title), esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
                    esc(self.project.slug if self.project else ""),
                    talos_settings_projects.picker_html(scope, self.global_path, self.project), tools,
-                   banners, body))
+                   self.profile_chip(), talos_ui.theme_toggle(), banners, body))
+
+    def profile_chip(self):
+        "Header quick-switch of agents.profile (console redesign): it drives"
+        " the Profiles section's own edit span, so the draft, the checks and"
+        " the save path are exactly the ones that page already has."
+        data = self.project_data if self.project else self.global_data
+        current = dig(data, ["agents", "profile"])
+        current = current if isinstance(current, str) else ""
+        names = ([""] + list(self.profiles)) if self.project else list(self.profiles)
+        if current and current not in names:
+            names.append(current)
+        opts = "".join('<option value="%s"%s>%s</option>' % (
+            esc(n), " selected" if n == current else "",
+            esc(n or ("Use global" if self.project else "(none)"))) for n in names)
+        return ('<label class="profile-chip">profile <b id="profile-chip-now">%s</b>'
+                '<select id="profile-chip-sel" aria-label="Profile for this scope">%s</select></label>'
+                % (esc(current or ("use global" if self.project else "none")), opts))
 
     def key_table(self, keys, profile, view=""):
         head = ["Key", "Type", "In effect", "Source"] if self.project else ["Key", "Type", "Value", "Source"]
@@ -838,6 +807,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(303, "", headers=[("Location", "/" + path.lstrip("/\\")), ("Set-Cookie", cookie)])
         if path == "/style.css":
             return self.reply(200, CSS, "text/css")
+        if path == "/ui.js":
+            return self.reply(200, talos_ui.SHARED_JS, "text/javascript")
         if path == "/app.js":
             return self.reply(200, APP_JS, "text/javascript")
         if path == "/picker":
