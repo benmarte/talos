@@ -54,6 +54,7 @@ board.stage_label	false	table	talos.sh:_talos_stage_label (#873, new)
 board.url		empty	talos-status.sh (#883, new)
 board.project_number		empty	bootstrap-board.sh,pipeline-status.sh
 board.status_field	Status	table	bootstrap-board.sh,pipeline-status.sh
+board.iteration_field		empty	pipeline-vcs.sh (#1136, new)
 comments.enabled	true	table	docs
 comments.header		explicit	pipeline-events.sh
 comments.templates_dir	templates/comments	table	pipeline-vcs.sh
@@ -72,6 +73,7 @@ issues.assignee	self	table	pipeline-status.sh,pipeline-vcs.sh
 issues.claim	true	table	pipeline-status-file.sh,talos.sh
 issues.label_filter	pipeline:ready	table	docs
 issues.max_parallel	1	table	pipeline-isolation.sh
+issues.prefer_current_sprint	false	table	pipeline-status-file.sh (#1136, new)
 issues.skip_labels	pipeline:blocked\nwontfix	table	docs
 limits.max_fix_attempts	3	table	pipeline-vcs.sh
 limits.max_retries	5	table	pipeline-vcs.sh
