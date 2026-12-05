@@ -175,6 +175,28 @@ gates() {  # gates <id> <role>
 }
 gates "AC9" qa
 gates "AC10" docs
+# A queue state that cannot be judged refuses too: never read as "not ejected".
+unjudged() {  # unjudged <id> <role>
+  local _id="$1" _role="$2"
+  config '["unit"]'; checks "unit:800:8:pass"; ejected "$SHA"
+  export STUB_CURRENT_USER_STATUS=403
+  pa "$_role"; refused "$_id" "$_role" "current-user fails, trusted_authors unset"
+  assert_contains "$(cat "$ERR")" "markers.trusted_authors is not set" "$_id $_role: the refusal says how to establish trust"
+  assert_contains "$(cat "$ERR")" "run again" "$_id $_role: the refusal is retryable"
+  config '["unit"]' ', "markers": {"trusted_authors": ["bot"]}'
+  pa "$_role"; refused "$_id" "$_role" "current-user fails, ejected by a listed author"
+  assert_contains "$(cat "$ERR")" "the merge queue ejected this head" "$_id $_role: a listed author's ejection still counts"
+  unset STUB_CURRENT_USER_STATUS
+  config '["unit"]'; ejected "$SHA"
+  python3 -I -c '
+import json, sys
+c = json.load(open(sys.argv[1]))
+c.append({"id": 3, "created_at": "2026-12-01T00:00:01Z", "body": 5, "user": {"login": "bot"}})
+json.dump(c, open(sys.argv[1], "w"))' "$STUB_COMMENT_STORE"
+  pa "$_role"; refused "$_id" "$_role" "the queue state read errors"
+}
+unjudged "AC9" qa
+unjudged "AC10" docs
 for role in qa docs; do
   config '["unit"]'; checks "unit:800:8:pass"; no_comments
   pa "$role"; stamped "$role" "green CI"
