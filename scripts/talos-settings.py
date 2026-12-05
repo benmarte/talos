@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""talos-settings.py -- the local, read-only settings page (#1146).
+"""talos-settings.py -- the local settings page (#1146, editing #1147).
 
 Run through `talos.sh settings [--repo DIR] [--port N] [--no-open]`, which
 starts it as `python3 -I`. A foreground server on 127.0.0.1 only: no daemon, no
-pid file, and no request writes a file. It exits 0 after
-TALOS_SETTINGS_IDLE_S (600) seconds without a request, or on SIGINT/SIGTERM.
+pid file, and the one request that writes a file is POST /save
+(talos_settings_save.py). It exits 0 after TALOS_SETTINGS_IDLE_S (600) seconds
+without a request, or on SIGINT/SIGTERM.
 
 The form is generated from the schema table in pipeline-defaults.sh. The two
 JSON files are re-read on every page, with the loader's layering
@@ -13,6 +14,7 @@ JSON files are re-read on every page, with the loader's layering
 
 import argparse
 import collections
+import copy
 import hmac
 import html
 import json
@@ -24,11 +26,19 @@ import signal
 import socketserver
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.dont_write_bytecode = True  # no __pycache__ in the install
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import talos_settings_save
+from talos_settings_js import APP_JS
+
+MAX_BODY = 1 << 20
+GATE_KEYS = ("merge.forbidden_files", "merge.required_checks", "merge.auto")
 ROLES = ("validator", "pm", "developer", "qa", "reviewer", "security",
          "adversarial", "docs", "planner")
 COLUMNS = (("model", "model"), ("restamp_model", "restamp model"), ("effort", "effort"),
@@ -40,7 +50,17 @@ COOKIE = "talos_settings"
 CSP = "default-src 'self'; frame-ancestors 'none'"
 CSS = """
 body { font: 14px/1.4 system-ui, sans-serif; margin: 0; color: #1b1f24; }
-header { padding: 10px 16px; border-bottom: 1px solid #d0d7de; }
+header { padding: 10px 16px; border-bottom: 1px solid #d0d7de; display: flex; gap: 16px;
+  align-items: flex-start; position: sticky; top: 0; background: #fff; }
+[hidden] { display: none !important; }
+.edit, .add { display: inline-flex; gap: 4px; align-items: flex-start; margin-top: 4px; }
+.edit input[type=number] { width: 8em; }
+.dirty > input, .dirty > textarea, .dirty > select { outline: 2px solid #bf8700; }
+.invalid > input, .invalid > textarea { outline: 2px solid #cf222e; }
+#pending { margin: 0 16px; }
+.gate { background: #cf222e; color: #fff; border-radius: 4px; padding: 0 4px; margin-right: 4px; }
+.error { color: #cf222e; }
+.targets button.on { font-weight: 700; outline: 2px solid #0969da; }
 .picker summary { cursor: pointer; display: inline-block; border: 1px solid #d0d7de;
   border-radius: 6px; padding: 4px 10px; }
 .picker a { display: block; padding: 4px 10px; }
@@ -65,7 +85,7 @@ code { overflow-wrap: anywhere; }
 """
 
 Row = collections.namedtuple("Row", "key type default derived env scope")
-Project = collections.namedtuple("Project", "slug path pointed")
+Project = collections.namedtuple("Project", "slug path pointed root")
 Found = collections.namedtuple("Found", "value layer key")
 
 
@@ -90,23 +110,27 @@ def dig(obj, parts):
 
 
 def read_layer(path, required=False):
-    """(mapping, problem). An unreadable file is empty, with the problem named."""
+    """(mapping, problem, base). An unreadable file is empty, with the problem
+    named. base is the sha256 a save checks ("" for no file yet), or None when
+    the file cannot be rewritten."""
     if not path:
-        return {}, None
+        return {}, None, None
     if not os.path.exists(path):
-        return {}, "%s: file not found" % path if required else None
+        return {}, "%s: file not found" % path if required else None, ""
     if not os.path.isfile(path):
-        return {}, "%s: not a regular file" % path
+        return {}, "%s: not a regular file" % path, None
     try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
+        with open(path, "rb") as handle:
+            payload = handle.read()
+        data = json.loads(payload.decode("utf-8"))
     except Exception as error:  # the type only: a message may echo file content
-        return {}, "%s: unreadable (%s)" % (path, type(error).__name__)
+        return {}, "%s: unreadable (%s)" % (path, type(error).__name__), None
+    base = talos_settings_save.digest(payload)
     if data is None:
-        return {}, None
+        return {}, None, base
     if not isinstance(data, dict):
-        return {}, "%s: not a JSON object" % path
-    return data, None
+        return {}, "%s: not a JSON object" % path, None
+    return data, None, base
 
 
 def fmt(value):
@@ -128,6 +152,11 @@ def git(directory, *args):
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 
 
+def global_config_path():
+    home = os.environ.get("TALOS_HOME") or os.path.join(os.environ.get("HOME", ""), ".talos")
+    return os.path.join(home, "talos.pipeline.json")
+
+
 def find_project(repo):
     """--repo DIR, else the checkout the command runs in; None outside one."""
     start = os.path.abspath(repo) if repo else os.getcwd()
@@ -144,7 +173,34 @@ def find_project(repo):
     parts = [p for p in re.split(r"[/:]", re.sub(r"(\.git)?/*$", "", remote)) if p]
     names = parts[-2:] or [os.path.basename(root)]
     slug = "/".join(re.sub(r"[^A-Za-z0-9._-]", "-", n) for n in names)
-    return Project(slug, path, bool(pointer))
+    return Project(slug, path, bool(pointer), root)
+
+
+def field_html(kind, row_type, value, below):
+    """The input of one key: value is what the file holds (None when unset),
+    below what applies without it."""
+    items = below if isinstance(below, list) else None
+    hint = "\n".join(fmt(v) for v in items) if items else fmt(below)
+    if kind == "bool":
+        return '<input type="checkbox"%s><small>inherited: %s</small>' % (
+            " checked" if value is not None and fmt(value).lower() == "true" else "", esc(hint))
+    if value is None or value == "":
+        text = ""
+    elif kind == "json":
+        text = json.dumps(value, indent=1)
+    elif kind == "list" and isinstance(value, list):
+        text = "\n".join(fmt(v) for v in value)
+    else:
+        text = fmt(value)
+    if kind in ("int", "float"):
+        return '<input type="number" step="%s" value="%s" placeholder="%s">' % (
+            "1" if row_type == "int" else "any", esc(text), esc(hint))
+    if kind in ("list", "json"):
+        if kind == "list" and not items:
+            hint = hint.replace(", ", "\n")  # the table's default is one joined string
+        # The parser drops the newline after the tag, never one of the value's.
+        return '<textarea rows="3" placeholder="%s">\n%s</textarea>' % (esc(hint), esc(text))
+    return '<input type="text" value="%s" placeholder="%s">' % (esc(text), esc(hint))
 
 
 class Config:
@@ -154,14 +210,15 @@ class Config:
         self.table = table
         self.rows = {row.key: row for row in table}
         self.project = project
-        home = os.environ.get("TALOS_HOME") or os.path.join(os.environ.get("HOME", ""), ".talos")
-        self.global_path = os.path.join(home, "talos.pipeline.json")
-        self.global_data, problem = read_layer(self.global_path)
+        self.global_path = global_config_path()
+        self.global_data, problem, base = read_layer(self.global_path)
         self.problems = [problem]
+        self.files = {"global": (self.global_path, base)}
         self.project_data = {}
         if project:
-            self.project_data, problem = read_layer(project.path, required=project.pointed)
+            self.project_data, problem, base = read_layer(project.path, required=project.pointed)
             self.problems.append(problem)
+            self.files["project"] = (project.path, base)
         self.profiles = []
         for data in (self.global_data, self.project_data):
             found = dig(data, ["agents", "profiles"])
@@ -287,6 +344,67 @@ class Config:
         style = "set" if found.layer.partition(":")[0] in mine else "inherited"
         return '<span class="value %s">%s</span>' % (style, esc(fmt(found.value) if text is None else text))
 
+    # ── edit controls (#1147) ────────────────────────────────────────────────
+    def inherited(self, file, keys, profile, parts):
+        """The value in effect once parts is removed from the file."""
+        saved = self.global_data, self.project_data
+        if file == "global":  # as the global file sees it: no project above it
+            self.global_data, self.project_data = copy.deepcopy(self.global_data), {}
+            talos_settings_save.clear_key(self.global_data, parts)
+        else:
+            self.project_data = copy.deepcopy(self.project_data)
+            talos_settings_save.clear_key(self.project_data, parts)
+        try:
+            return self.find(keys, profile) if len(keys) > 1 else self.effective(keys[0], profile)
+        finally:
+            self.global_data, self.project_data = saved
+
+    def control(self, file, keys, profile=""):
+        """The field that writes keys[0] (under the profile, when one is named)
+        to a file. Its placeholder is the inherited value."""
+        key = keys[0]
+        row = self.row(key)
+        parts = key.split(".")
+        if file == "global" and row.scope == "repo":
+            return "<small>read-only: set per project</small>"
+        if profile:
+            if parts[0] != "agents" or parts[1] in ("profile", "profiles"):
+                return "<small>not a profile key</small>"
+            parts = ["agents", "profiles", profile] + parts[1:]
+        if self.files[file][1] is None:
+            return "<small>read-only: the file cannot be read</small>"
+        if "*" in parts:
+            entry = '<textarea class="new" rows="2" placeholder="one item per line"></textarea>' \
+                if row.type == "list" else '<input class="new" placeholder="value">'
+            return ('<span class="add" data-file="%s" data-prefix="%s" data-type="%s">'
+                    '<input class="name" placeholder="name">%s<button type="button">Add</button></span>'
+                    % (file, esc(".".join(parts[:parts.index("*")]) + "."), esc(row.type), entry))
+        data = self.global_data if file == "global" else self.project_data
+        value = dig(data, parts)
+        if key == "verify" and isinstance(value, dict):
+            value = value.get("commands")
+        elif key == "verify.commands" and isinstance(data.get("verify"), list):
+            value = data["verify"]
+        kind = row.type if row.type in ("bool", "int", "float", "list") else "str"
+        if key == "verify.targeted_commands" or isinstance(value, dict) \
+                or (isinstance(value, list) and any(isinstance(v, (dict, list)) for v in value)):
+            kind = "json"
+        old = "" if value is None else ' data-old="%s"' % esc(json.dumps(value))
+        field = field_html(kind, row.type, value, self.inherited(file, keys, profile, parts).value)
+        return ('<span class="edit" data-file="%s" data-path="%s" data-type="%s"%s>%s'
+                '<button type="button" class="clear" title="remove from this file">&times;</button></span>'
+                % (file, esc(".".join(parts)), kind, old, field))
+
+    def view_controls(self, keys, view):
+        """On a scope page: the control writing the base agents.* key and, with
+        an active profile, the one writing under it; the view shows one."""
+        file = "project" if self.project else "global"
+        if not self.active or not keys[0].startswith("agents."):
+            return self.control(file, keys)
+        return "".join('<div data-view="%s"%s>%s</div>'
+                       % (name, "" if name == view else " hidden", self.control(file, keys, profile))
+                       for name, profile in (("base", ""), ("profile", self.active)))
+
     def side_by_side(self, key):
         out = []
         for layer in ("global", "project"):
@@ -301,16 +419,25 @@ class Config:
             slug = scope.server_project.slug
             links += '<a href="/project/%s">%s</a>' % (urllib.parse.quote(slug), esc(slug))
         banners = "".join('<p class="banner">%s</p>' % esc(p) for p in self.problems if p)
+        files = {name: {"path": path, "sha256": base} for name, (path, base) in self.files.items()
+                 if base is not None}
         return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>%s</title>'
-                '<link rel="stylesheet" href="/style.css"></head><body><header>'
+                '<link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>'
+                '<body data-files="%s" data-gates="%s"><header>'
                 '<details class="picker"><summary>Settings for: <b>%s</b></summary>%s</details>'
-                '</header>%s%s</body></html>'
-                % (esc(title), esc(self.project.slug if self.project else "Global"), links, banners, body))
+                '<button type="button" id="save" disabled>Save &middot; 0 changes</button>'
+                '<button type="button" id="discard" disabled>Discard</button>'
+                '<span id="status" role="status"></span></header>%s<ul id="messages"></ul>'
+                '<section id="pending" hidden><h2>Pending changes</h2><ul></ul></section>'
+                '%s</body></html>'
+                % (esc(title), esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
+                   esc(self.project.slug if self.project else "Global"), links, banners, body))
 
-    def key_table(self, keys, profile):
+    def key_table(self, keys, profile, view=""):
         head = ["Key", "Type", "In effect", "Source"] if self.project else ["Key", "Type", "Value", "Source"]
         if self.project:
             head += ["Global", "Project"]
+        head.append("Edit")
         out = ["<table><tr>%s</tr>" % "".join("<th>%s</th>" % h for h in head)]
         for key in keys:
             found = self.effective(key, profile)
@@ -318,13 +445,19 @@ class Config:
             cells = [esc(self.row(key).type), self.value_span(found), esc(self.source(found) + via)]
             if self.project:
                 cells += [esc(v) for v in self.side_by_side(key)]
+            if key == "agents.profile":
+                cells.append("<small>chosen above</small>")
+            elif view and key != "agents.provider_down_s":
+                cells.append(self.view_controls([key], view))
+            else:
+                cells.append(self.control("project" if self.project else "global", [key]))
             out.append('<tr data-key="%s"><th><code>%s</code></th>%s</tr>'
                        % (esc(key), esc(key), "".join("<td>%s</td>" % c for c in cells)))
         return "".join(out) + "</table>"
 
     def section_keys(self, section):
         """The keys this scope shows for a section; a "*" row expands to the keys
-        the files hold, and stays as written when they hold none."""
+        the files hold, followed by the row as written (it adds one)."""
         keys = []
         for row in self.table:
             if row.key.split(".")[0] != section or row.key.startswith("agents.roles.*."):
@@ -340,12 +473,35 @@ class Config:
                 found = dig(data, parent.split("."))
                 if isinstance(found, dict) and (row.scope != "repo" or data is self.project_data):
                     names += [n for n in found if "%s.%s" % (parent, n) not in self.rows]
-            keys += ["%s.%s" % (parent, n) for n in dict.fromkeys(names)] or [row.key]
+            keys += ["%s.%s" % (parent, n) for n in dict.fromkeys(names)] + [row.key]
         return keys
 
+    def profile_choice(self):
+        """The control of agents.profile: the global file's active profile, or
+        the project's own choice."""
+        file = "project" if self.project else "global"
+        value = dig(self.project_data if self.project else self.global_data, ["agents", "profile"])
+        current = value if isinstance(value, str) else ""
+        names = [""] + self.profiles + ([current] if current and current not in self.profiles else [])
+        options = "".join('<option value="%s"%s>%s</option>' % (
+            esc(n), " selected" if n == current else "",
+            esc(n or ("Use global" if self.project else "(none)"))) for n in names)
+        old = "" if value is None else ' data-old="%s"' % esc(json.dumps(value))
+        off = " disabled" if self.files[file][1] is None else ""
+        return ('<label>%s <span class="edit" data-file="%s" data-path="agents.profile" data-type="str"%s>'
+                '<select%s>%s</select></span></label>'
+                % ("Profile for this project" if self.project else "Active profile", file, old, off, options))
+
+    def profile_actions(self, name):
+        """The global page's buttons of one profile card."""
+        busy = name in (self.active, dig(self.global_data, ["agents", "profile"]))
+        return ('<p data-name="%s"><button type="button" data-op="activate">Make active</button> '
+                '<button type="button" data-op="delete_profile"%s>Delete</button></p>'
+                '<p data-name="%s"><input placeholder="copy name" maxlength="32"> '
+                '<button type="button" data-op="duplicate_profile">Duplicate</button></p>'
+                % (esc(name), " disabled" if busy else "", esc(name)))
+
     def profiles_part(self):
-        options = "".join("<option%s>%s</option>" % (" selected" if n == self.active else "", esc(n or "(none)"))
-                          for n in [""] + self.profiles)
         cards = []
         for name in self.profiles:
             bodies = [dig(d, ["agents", "profiles", name]) for d in (self.global_data, self.project_data)]
@@ -355,20 +511,25 @@ class Config:
             roles = dict.fromkeys(r for b in bodies if isinstance(b.get("roles"), dict) for r in b["roles"])
             facts = [(k, fmt(body[k]) if k in body else "-") for k in ("mode", "runner", "model")]
             facts.append(("roles", ", ".join(roles) or "-"))
-            cards.append('<div class="card%s" data-profile="%s"><b>%s</b>%s</div>' % (
+            cards.append('<div class="card%s" data-profile="%s"><b>%s</b>%s%s</div>' % (
                 " active" if name == self.active else "", esc(name), esc(name),
-                "".join("<small>%s: %s</small>" % (k, esc(v)) for k, v in facts)))
-        return ('<h2>Profiles</h2><p><label>Active profile <select disabled>%s</select></label>'
-                '<small>The profile requested: a run passes over one it cannot use.</small></p>'
-                '<div class="cards">%s</div>%s'
-                % (options, "".join(cards) or "<p>No profiles.</p>",
+                "".join("<small>%s: %s</small>" % (k, esc(v)) for k, v in facts),
+                "" if self.project else self.profile_actions(name)))
+        new = "" if self.project else (
+            '<p data-name=""><input placeholder="profile name" maxlength="32"> '
+            '<button type="button" data-op="new_profile">New profile</button></p>')
+        return ('<h2>Profiles</h2><p>%s<small>The profile requested: a run passes over one it cannot use.'
+                '</small></p><div class="cards">%s</div>%s%s'
+                % (self.profile_choice(), "".join(cards) or "<p>No profiles.</p>", new,
                    self.key_table(["agents.profile", "agents.provider_down_s"], self.active)))
 
     def agents_part(self, path, view):
         profile = "" if view == "base" else self.active
-        switch = '<a href="%s?view=base"%s>base agents.*</a>' % (path, "" if profile else ' class="on"')
+        view = "profile" if profile else "base"
+        switch = '<a data-switch="base" href="%s?view=base"%s>base agents.*</a>' % (
+            path, "" if profile else ' class="on"')
         if self.active:
-            switch += '<a href="%s?view=profile"%s>active profile %s</a>' % (
+            switch += '<a data-switch="profile" href="%s?view=profile"%s>active profile %s</a>' % (
                 path, ' class="on"' if profile else "", esc(self.active))
         else:
             switch += "<span>no active profile</span>"
@@ -377,24 +538,26 @@ class Config:
                                for d in (self.global_data, self.project_data)):
             note = ('<p class="banner">Profile %s has its own roles mapping: it replaces the base '
                     'agents.roles whole.</p>' % esc(self.active))
-        out = ['<h2>Agents</h2><p class="switch">%s</p>%s<table><tr><th>Role</th><th>on/off</th>%s</tr>'
-               % (switch, note, "".join("<th>%s</th>" % label for _, label in COLUMNS))]
+        out = ['<h2>Agents</h2><p class="switch">%s</p><small>The table writes to <code>%s</code>, under '
+               'the view chosen.</small>%s<table><tr><th>Role</th><th>on/off</th>%s</tr>'
+               % (switch, esc(self.project.path if self.project else self.global_path), note,
+                  "".join("<th>%s</th>" % label for _, label in COLUMNS))]
         query = "" if self.project else "?scope=global"
         for role in ROLES:
             cells = []
             switch_key = "roles.%s" % role
             if switch_key in self.rows:
-                cells.append(self.agent_cell("on", [switch_key], profile))
+                cells.append(self.agent_cell("on", [switch_key], profile, view))
             else:
                 cells.append('<td data-col="on" data-source="">-</td>')
-            cells += [self.agent_cell(name, self.chain(role, name), profile) for name, _ in COLUMNS]
+            cells += [self.agent_cell(name, self.chain(role, name), profile, view) for name, _ in COLUMNS]
             out.append('<tr data-role="%s"><th><a href="/agent/%s%s">%s</a></th>%s</tr>'
                        % (role, role, query, role, "".join(cells)))
         general = [k for k in self.section_keys("agents")
                    if k not in ("agents.profile", "agents.provider_down_s")]
-        return "".join(out) + "</table><h3>General agents.* keys</h3>" + self.key_table(general, profile)
+        return "".join(out) + "</table><h3>General agents.* keys</h3>" + self.key_table(general, profile, view)
 
-    def agent_cell(self, column, keys, profile):
+    def agent_cell(self, column, keys, profile, view):
         found = self.find(keys, profile)
         text = None
         if column == "on":
@@ -404,8 +567,9 @@ class Config:
         if self.project:
             extra = "".join("<small>%s: %s</small>" % (layer, esc(v))
                             for layer, v in zip(("global", "project"), self.side_by_side(keys[0])))
-        return '<td data-col="%s" data-source="%s">%s<small>%s</small>%s</td>' % (
-            column, esc(source), self.value_span(found, text), esc(source), extra)
+        return '<td data-col="%s" data-source="%s">%s<small>%s</small>%s%s</td>' % (
+            column, esc(source), self.value_span(found, text), esc(source), extra,
+            self.view_controls(keys, view))
 
     def scope_page(self, scope, path, view):
         sections = collections.OrderedDict()
@@ -429,6 +593,28 @@ class Config:
         body = '<div class="layout"><nav>%s</nav><main>%s</main></div>' % (nav, "".join(main))
         return self.document("Talos settings", scope, body)
 
+    def targets(self):
+        """(id, label, file, profile) of every place an agent page writes."""
+        out = [("global", "Global agents.*", "global", "")]
+        for name in self.profiles:
+            here = isinstance(dig(self.global_data, ["agents", "profiles", name]), dict)
+            out.append(("profile:" + name, "Profile " + name, "global" if here else "project", name))
+        if self.project:
+            out.append(("project", "Project", "project", ""))
+        return out
+
+    def target_picker(self, targets, chosen):
+        buttons = "".join('<button type="button" data-pick="%s"%s>%s</button> '
+                          % (esc(t), ' class="on"' if t == chosen else "", esc(label))
+                          for t, label, _, _ in targets)
+        writes = "".join(
+            '<small data-target="%s"%s>Writes to <code>%s</code>%s</small>' % (
+                esc(t), "" if t == chosen else " hidden", esc(self.files[file][0]),
+                esc(", under agents.profiles.%s (its roles mapping replaces the base agents.roles whole)"
+                    % profile) if profile else "")
+            for t, _, file, profile in targets)
+        return '<p class="targets">%s</p>%s' % (buttons, writes)
+
     def agent_page(self, scope, role):
         layers = ["default", "global"] + ["profile:" + n for n in self.profiles
                                          if isinstance(dig(self.global_data, ["agents", "profiles", n]), dict)]
@@ -444,8 +630,11 @@ class Config:
             chains.append(["roles.%s" % role])
         if self.project:
             chains.append(["roles.required_when.%s" % role])
-        out = ["<main><h1>Agent %s</h1><p>The value in effect is outlined.</p>"
-               "<table><tr><th>Key</th>%s</tr>" % (esc(role), head)]
+        targets = self.targets()
+        chosen = "project" if self.project else "global"
+        out = ["<main><h1>Agent %s</h1><p>The value in effect is outlined.</p>%s"
+               "<table><tr><th>Key</th>%s<th>Edit</th></tr>"
+               % (esc(role), self.target_picker(targets, chosen), head)]
         for keys in chains:
             found = self.find(keys, self.active)
             cells = []
@@ -462,6 +651,10 @@ class Config:
                     via = "<small>%s</small>" % esc(key) if key != keys[0] else ""
                     spans.append('<div><span class="value%s">%s</span>%s</div>' % (outlined, esc(fmt(value)), via))
                 cells.append('<td data-layer="%s">%s</td>' % (esc(layer), "".join(spans) or "-"))
+            cells.append("<td>%s</td>" % "".join(
+                '<div data-target="%s"%s>%s</div>'
+                % (esc(t), "" if t == chosen else " hidden", self.control(file, keys, profile))
+                for t, _, file, profile in targets))
             out.append('<tr data-key="%s"><th><code>%s</code></th>%s</tr>'
                        % (esc(keys[0]), esc(keys[0]), "".join(cells)))
         return self.document("Talos settings: " + role, scope, "".join(out) + "</table></main>")
@@ -518,6 +711,41 @@ class Handler(BaseHTTPRequestHandler):
     def matches(self, value):
         return hmac.compare_digest(value.encode("utf-8", "replace"), self.server.token.encode("ascii"))
 
+    def has_cookie(self):
+        pairs = [p.strip().partition("=") for h in self.headers.get_all("Cookie") or []
+                 for p in h.split(";")]
+        return any(name == COOKIE and self.matches(value) for name, _, value in pairs)
+
+    def body(self):
+        """The request body, or None when its length is absent or too large."""
+        length = self.headers.get("Content-Length", "")
+        if not re.match(r"[0-9]{1,9}\Z", length) or int(length) > MAX_BODY:
+            return None
+        return self.rfile.read(int(length))
+
+    def turn_away(self, status, text, headers=()):
+        self.body()  # read first: closing on unread bytes can reset the client
+        return self.reply(status, text, headers=headers)
+
+    def save(self):
+        raw = self.body()
+        if raw is None:
+            return self.reply(413, "body too large\n")
+        with self.server.save_lock:
+            try:
+                status = 200
+                result = talos_settings_save.save(raw, global_config_path(), self.server.scope.server_project)
+            except talos_settings_save.Refused as refused:
+                status, result = refused.status, refused.body
+            except Exception as error:  # the type only: a message may echo a value
+                message = "the save failed (%s)" % type(error).__name__
+                status, result = 500, {"ok": False, "reason": "failed", "warnings": [],
+                                       "errors": [{"key": None, "message": message}]}
+            for entry in result.get("saved", ()):
+                print("settings: saved file=%s keys=%d" % (entry["file"], entry["keys"]), flush=True)
+        self.server.last_request = time.monotonic()
+        return self.reply(status, json.dumps(result), "application/json")
+
     def reply(self, status, text, kind="text/plain", headers=()):
         body = text.encode("utf-8", "replace")
         self.send_response(status)
@@ -537,22 +765,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, "forbidden\n")
         path, _, raw = self.path.partition("?")
         query = urllib.parse.parse_qs(raw, keep_blank_values=True)
+        if self.command == "POST":
+            # A write needs the cookie itself and this server's own Origin.
+            if not self.has_cookie() or self.headers.get_all("Origin") != ["http://" + hosts[0]]:
+                return self.turn_away(403, "forbidden\n")
+            if path == "/save" and not raw:
+                return self.save()
         if "t" in query:
             allowed = all(self.matches(v) for v in query["t"])
         else:
-            pairs = [p.strip().partition("=") for h in self.headers.get_all("Cookie") or []
-                     for p in h.split(";")]
-            allowed = any(name == COOKIE and self.matches(value) for name, _, value in pairs)
+            allowed = self.has_cookie()
         if not allowed:
             return self.reply(403, "forbidden\n")
         if self.command not in ("GET", "HEAD"):
-            return self.reply(405, "read-only\n", headers=[("Allow", "GET, HEAD")])
+            return self.turn_away(405, "method not allowed\n", headers=[("Allow", "GET, HEAD")])
         if "t" in query:
             # One leading slash: "//host" would redirect off this server.
             cookie = "%s=%s; HttpOnly; SameSite=Strict; Path=/" % (COOKIE, self.server.token)
             return self.reply(303, "", headers=[("Location", "/" + path.lstrip("/\\")), ("Set-Cookie", cookie)])
         if path == "/style.css":
             return self.reply(200, CSS, "text/css")
+        if path == "/app.js":
+            return self.reply(200, APP_JS, "text/javascript")
         page = render(self.server.scope, path, query)
         if page is None:
             return self.reply(404, "not found\n")
@@ -586,6 +820,7 @@ def main():
         sys.exit("settings: cannot listen on 127.0.0.1:%d: %s" % (args.port, error.strerror))
     server.scope = scope
     server.token = secrets.token_hex(32)
+    server.save_lock = threading.Lock()
     server.timeout = 0.2
 
     closing = []
@@ -604,7 +839,8 @@ def main():
         if time.monotonic() - server.last_request >= idle:
             closing.append("idle")
     server.server_close()
-    print("settings: closed reason=%s" % closing[0], flush=True)
+    with server.save_lock:  # a save in flight finishes first
+        print("settings: closed reason=%s" % closing[0], flush=True)
 
 
 if __name__ == "__main__":
