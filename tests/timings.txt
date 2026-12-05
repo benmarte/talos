@@ -256,6 +256,7 @@
 6 test-pr-mergeable.sh
 19 test-preexisting-findings-dedupe.sh
 41 test-preqa-union-sync.sh
+44 test-prior-summary-delimit-1178.sh
 6 test-project-map-dashboard.sh
 22 test-project-map-live.sh
 9 test-project-map-readable.sh
