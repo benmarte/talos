@@ -7,6 +7,8 @@
 #   AC4  their prompts and QA's name exit 7 and that ending
 #   AC5  a QA environment block without the marker is the #751 stop (same)
 #   AC6  a reviewer block without the marker is the #580 stop (same)
+# AC3 also holds a developer fix round: the next run goes back to the developer
+# while the head is unchanged.
 # AC7 is prose. `talos.sh run` is driven on stubs, as
 # tests/test-qa-environment-751.sh does. No GitHub call, no LLM call.
 set -u
@@ -46,6 +48,8 @@ d="${STUB_DIR:?}"
 cat > "$d/agent.stdin"
 printf "agent %s\n" "$1" >> "$d/journal"
 cat "$d/message.$1" 2>/dev/null
+# A stage that pushes moves PR 12's head.
+[ ! -f "$d/push.$1" ] || cp "$d/push.$1" "$d/pr-head.12"
 exit 0
 TALOS_stubagent1189Hn4Vx
 cat > "$GS/pipeline-status-file.sh" <<'TALOS_stubstatus1189Bk2Zp'
@@ -74,7 +78,7 @@ journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
 fixture() {
   local role="$1" label=pipeline:review
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
-  rm -f "$LEASE" "${LEASE:?}.lock.d"
+  rm -f "$LEASE" "${LEASE:?}.lock.d" "${SANDBOX:?}/.git/talos-fix-resume.12"
   printf '%s' '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": false, "pm": false, "qa": true, "docs": true, "reviewer": true, "security": true, "adversarial": true}, "pr": {"draft": false}, "comments": {"enabled": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
     > "$PIPELINE_CONFIG"
   if [ "$role" = developer ]; then
@@ -126,6 +130,59 @@ for role in developer reviewer security docs adversarial; do
   assert_wait AC3 "$role"
   assert_not_contains "$OUT" "reason=stage-blocked" "AC3 $role: no stage-blocked stop"
 done
+
+# ── AC3: a developer fix round that ends rate-limited is dispatched again ────
+# The round's gate has unblocked the PR by then, so routing alone would send the
+# unchanged head back to a review stage.
+REC="$SANDBOX/.git/talos-fix-resume.12"
+agents() { journal | grep '^agent ' | tr '\n' ' ' | sed 's/ $//'; }
+pushed() { printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' > "$1"; }
+# rate_limited_round -- the reviewer finds something and the fix round it starts
+# ends on the rate limit; the journal is then cleared for the next run.
+rate_limited_round() {
+  fixture reviewer 'CHANGES: 1 findings
+- [Important] README.md:1 -- the finding-marker-1189 is wrong'
+  printf 'BLOCKED: environment: rate-limited reset=%s\n' "$RESET" > "$STUB_DIR/message.developer"
+  rn
+  assert_eq "agent reviewer agent developer" "$(agents)" "AC3 fix round: the finding started a fix round" "$OUT $(cat "$ERR")"
+  assert_eq "stop action=wait reason=rate-limited retry_after_s=120" "$(stop_line)" "AC3 fix round: the rate-limited wait" "$(cat "$ERR")"
+  assert_contains "$(journal)" "vcs record-attempt 9 reviewer --pr 12" "AC3 fix round: the gate recorded the round, keyed by stage and head"
+  : > "$STUB_DIR/journal"
+}
+
+rate_limited_round
+rn
+assert_eq "agent developer" "$(agents)" "AC3 fix round: the next run dispatches the developer, no review stage" "$OUT $(cat "$ERR")"
+assert_contains "$(cat "$STUB_DIR/agent.stdin")" "finding-marker-1189" "AC3 fix round: with the round's findings"
+assert_contains "$(journal)" "vcs record-attempt 9 reviewer --pr 12" "AC3 fix round: through the same gate record, so the replay counts nothing"
+assert_eq "stop action=wait reason=rate-limited retry_after_s=120" "$(stop_line)" "AC3 fix round: limited again, it waits again"
+: > "$STUB_DIR/journal"
+printf 'pushed the fix\n' > "$STUB_DIR/message.developer"
+pushed "$STUB_DIR/push.developer"
+rn
+assert_eq "agent developer" "$(agents)" "AC3 fix round: a second wait still resumes the developer" "$OUT $(cat "$ERR")"
+assert_not_contains "$(journal)" "--add pipeline:blocked" "AC3 fix round: a pushed fix blocks nothing"
+: > "$STUB_DIR/journal"
+printf 'APPROVED\n' > "$STUB_DIR/message.reviewer"
+rn
+assert_eq "agent reviewer" "$(agents)" "AC3 fix round: once the fix is pushed, routing is normal again" "$OUT $(cat "$ERR")"
+
+# In the draft window the same unchanged head can answer the draft wait instead:
+# the developer goes first, and the PR is not marked ready.
+rate_limited_round
+printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"ready"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' \
+  > "$STUB_DIR/collect.json"
+rn
+assert_eq "agent developer" "$(agents)" "AC3 fix round: a draft wait on the unchanged head resumes the developer" "$OUT $(cat "$ERR")"
+assert_not_contains "$(journal)" "vcs ready-pr" "AC3 fix round: nothing is marked ready first"
+
+# A head someone else moved is a new head: it is routed as usual.
+rate_limited_round
+pushed "$STUB_DIR/pr-head.12"
+printf 'APPROVED\n' > "$STUB_DIR/message.reviewer"
+rn
+assert_eq "agent reviewer" "$(agents)" "AC3 fix round: a moved head is reviewed" "$OUT $(cat "$ERR")"
+assert_eq "no" "$([ -e "$REC" ] && echo yes || echo no)" "AC3 fix round: and the round's record is dropped"
 
 # ── AC4: the prompts ─────────────────────────────────────────────────────────
 for role in qa developer reviewer security docs adversarial; do
