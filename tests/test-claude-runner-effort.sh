@@ -139,6 +139,10 @@ assert_eq "docs:restamp" "$(shape_seen restamp)" "AC5 _run_agent hands the resta
 assert_eq "docs:" "$(TALOS_SHAPE=restamp shape_seen "")" "AC5 a first-shape dispatch never inherits a stale TALOS_SHAPE"
 assert_eq "1" "$(grep -c '_run_agent "\$_role" .*"\$_shape"$' "$TALOS_ROOT/scripts/talos.sh")" \
   "AC5 the run dispatch passes its shape to _run_agent"
+# The LLM loop's adapter re-stamp is a command in the ref, not talos.sh's.
+assert_eq "1" "$(grep -c 'TALOS_SHAPE=restamp bash scripts/pipeline-agent\.sh <role> -' \
+  "$TALOS_ROOT/skills/pipeline/refs/restamp.md")" \
+  "AC5 the LLM loop's adapter re-stamp command sets TALOS_SHAPE=restamp"
 
 # ── AC6: failover entries bring their own effort ────────────────────────────
 clean
