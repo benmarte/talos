@@ -6426,9 +6426,15 @@ _talos_map_render() {  # extra arguments go to talos-map.py (--missing-titles)
   local _sd _ep _st _r _v _rt _pc=""
   _sd="$(_talos_state_dir)" || return 1
   # The registry entry records where to redraw from (#903): the main checkout
-  # (the parent of the git common dir, the same from every lane worktree) and
-  # the config this render used, when it is a regular file.
-  _rt="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && _rt="$(dirname "$_rt")" || _rt=""
+  # (the parent of a git common dir named .git, the same from every lane
+  # worktree) and the config this render used, when it is a regular file. A
+  # submodule's common dir is <super>/.git/modules/<name>, in no checkout
+  # (#1170): there, the checkout's own top level.
+  _rt="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || _rt=""
+  case "$_rt" in
+    */.git) _rt="$(dirname "$_rt")" ;;
+    *) _rt="$(git rev-parse --show-toplevel 2>/dev/null)" || _rt="" ;;
+  esac
   if [ -f "${PIPELINE_CONFIG:-}" ]; then _pc="$PIPELINE_CONFIG"; fi
   # The stage timeouts (#888), role keys first: `<role>=<s>,...,default=<s>`.
   # A stage open longer than its timeout is stalled, not running.
