@@ -67,6 +67,30 @@ def digest(payload):
     return "" if payload is None else hashlib.sha256(payload).hexdigest()
 
 
+def read_layer(path, required=False):
+    """(mapping, problem, base), for a page. An unreadable file is empty, with
+    the problem named. base is the sha256 a save checks ("" for no file yet), or
+    None when the file cannot be rewritten."""
+    if not path:
+        return {}, None, None
+    if not os.path.exists(path):
+        return {}, "%s: file not found" % path if required else None, ""
+    if not os.path.isfile(path):
+        return {}, "%s: not a regular file" % path, None
+    try:
+        with open(path, "rb") as handle:
+            payload = handle.read()
+        data = json.loads(payload.decode("utf-8"))
+    except Exception as error:  # the type only: a message may echo file content
+        return {}, "%s: unreadable (%s)" % (path, type(error).__name__), None
+    base = digest(payload)
+    if data is None:
+        return {}, None, base
+    if not isinstance(data, dict):
+        return {}, "%s: not a JSON object" % path, None
+    return data, None, base
+
+
 def parse(path, payload):
     """A file about to be rewritten, as a mapping; one that cannot be is refused."""
     if payload is None:

@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat: the `talos.sh settings` page works across projects, from the project map's index: a "Settings for" picker with search and the 5 most recent, a Projects page (search, provider filter, sort, "folder missing" rows, Add a project, Remove from list, linking an unused `<TALOS_HOME>/*.pipeline.json` for the session), and a checkout not yet in the index is added when the page starts in it (#1148)
 - feat: the `talos.sh settings` page now edits and saves: a field on every key, per role, per profile (new, duplicate, make active, delete) and per project, one draft with a pending-changes list, and a Save that runs the config loader's own checks first and refuses a file changed on disk or a repository with a live run (#1147)
 - fix: a long `qa-run` (tests plus `verify.e2e`) no longer ends QA with no verdict under the claude runner: when `verify.timeout_ms` is over the 600000 ms foreground cap, `talos.sh run` runs `qa-run` itself before dispatching QA and the QA prompt names its output file (`.talos/qa-run-<pr>.out`) and exit status
 - fix: parallel lanes no longer all wait on the first lane's PR: untargeted `talos.sh next` passes over open PRs whose issue another run holds a lease on and takes the next PR or a ready issue while the leases are below `issues.max_parallel`, answering `wait reason=lease` only when the cap is full or every PR is leased and there is nothing else to dispatch (#1133)

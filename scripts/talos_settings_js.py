@@ -2,7 +2,9 @@
 (the page's Content-Security-Policy allows no inline script).
 
 It holds the page's one draft, lists it under "Pending changes" and POSTs it to
-/save. Config text only ever reaches the page through textContent.
+/save. It also drives the project picker's search and the Projects page's add,
+remove and link (#1148). Config text only ever reaches the page through
+textContent.
 """
 
 APP_JS = r"""
@@ -101,6 +103,7 @@ function deletable(active) {
 }
 
 function render() {
+  if (!$("#save")) return;  // the Projects page edits no key
   const count = draft.size;
   $("#save").textContent = "Save · " + count + (count === 1 ? " change" : " changes");
   $("#save").disabled = !count || !!$(".invalid");
@@ -164,6 +167,79 @@ function addKey(holder) {
   record(holder.dataset.file + "\n" + key, change(holder.dataset.file, key, value, undefined));
 }
 
+function pickRow(row) {
+  const item = document.createElement("li");
+  item.dataset.slug = row.slug;
+  const name = element("b", row.slug);
+  if (row.missing) {
+    item.className = "missing";
+    item.append(name);
+  } else {
+    const link = document.createElement("a");
+    link.href = row.url;
+    link.append(name);
+    item.append(link);
+  }
+  if (row.badge) item.append(" ", element("span", row.badge, "badge"));
+  item.append(element("small", row.detail));
+  return item;
+}
+
+async function search(input) {
+  const query = input.value;
+  let listed;
+  try {
+    listed = await (await fetch("/picker?q=" + encodeURIComponent(query))).json();
+  } catch (error) {
+    $("#pick-title").textContent = "no answer from the settings server";
+    return;
+  }
+  if (input.value !== query) return;  // a later keystroke answers
+  $("#pick-title").textContent = listed.title;
+  $("#pick-list").replaceChildren(...listed.projects.map(pickRow));
+}
+
+// POSTs a change of the Projects page; shows why in `where` when it is refused.
+async function send(path, body, where) {
+  let result;
+  try {
+    const response = await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    result = await response.json();
+  } catch (error) {
+    where.textContent = "no answer from the settings server";
+    return null;
+  }
+  if (result.ok) return result;
+  where.textContent = result.errors.map((e) => e.message).join("; ");
+  return null;
+}
+
+function projectActions() {
+  const input = $("#pick-search");
+  input.value = "";
+  input.addEventListener("input", () => search(input));
+  const filters = $("#filters");
+  if (!filters) return;
+  for (const select of $$("select", filters)) select.addEventListener("change", () => filters.submit());
+  $("#add").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const path = $("input", form).value.trim();
+    if (await send("/projects/add", { path }, $(".error", form))) location.assign("/projects");
+  });
+  document.addEventListener("click", async (event) => {
+    const { forget, link } = event.target.dataset;
+    if (forget !== undefined) {
+      if (await send("/projects/forget", { slug: forget }, $("#status"))) location.reload();
+    } else if (link !== undefined) {
+      const slug = $("select", event.target.parentElement).value;
+      const result = await send("/projects/link", { slug, file: link }, $("#status"));
+      if (result) location.assign(result.url);
+    }
+  });
+}
+
 function note(entry, kind) {
   $("#messages").append(element("li", entry.message, kind));
   if (!entry.key) return;
@@ -186,6 +262,7 @@ async function save() {
     byFile.get(entry.file).push(entry.change);
   }
   const body = { files: Array.from(byFile, ([file, changes]) => ({ file, sha256: files[file].sha256, changes })) };
+  if (document.body.dataset.project) body.project = document.body.dataset.project;
   $("#save").disabled = true;
   let result;
   try {
@@ -242,8 +319,11 @@ document.addEventListener("click", (event) => {
     for (const link of $$("a[data-switch]")) link.classList.toggle("on", link === target);
   }
 });
-$("#save").addEventListener("click", save);
-$("#discard").addEventListener("click", () => location.reload());
+if ($("#save")) {
+  $("#save").addEventListener("click", save);
+  $("#discard").addEventListener("click", () => location.reload());
+}
+projectActions();
 
 render();
 const saved = sessionStorage.getItem("talos-saved");
