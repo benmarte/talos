@@ -9049,21 +9049,37 @@ _az_refuse_issue_labels() {
   done
 }
 
+# _az_read_body <var> <verb> <path> (#1194) -- both verbs hand a body file's
+# content to `az` as a single argument, so an absent, missing or unreadable path
+# must never become an empty description published in silence: same rule, message
+# and exit as _github's `[ -r "$body_file" ]` pre-flight. The read's own status is
+# the test, which catches a directory and a vanished file too, not only a
+# permission bit. Reads the content into <var>; never prints it.
+_az_read_body() {
+  local _az_rb=""
+  if ! _az_rb="$(cat -- "$3" 2>/dev/null)"; then
+    echo "pipeline-vcs: $2: cannot read '$3'" >&2
+    exit 1
+  fi
+  printf -v "$1" '%s' "$_az_rb"
+}
+
 _azure() {
   # Before the extension check below, which is itself an `az` call (#1192, #1194):
   # every value these verbs hand to `az` is checked for the file-reading forms
-  # first, so a bad one never reaches the CLI. The create-pr body is read once
-  # here and passed to `--description` below, which is what lets it be refused
-  # before that same pre-flight.
-  local _az_pr_body=""
+  # first, so a bad one never reaches the CLI. Both bodies are read once here --
+  # which is what lets a `@<file>` body and an unreadable body file be refused
+  # before that same pre-flight -- and the arms below use these locals.
+  local _az_pr_body="" _az_ci_body=""
   case "$1" in
     create-issue)
       _az_refuse_title_at_file "$1" "${2-}"
       _az_refuse_issue_labels "$1" "${@:4}"
+      _az_read_body _az_ci_body "$1" "${3-}"
       ;;
     create-pr)
       _az_refuse_title_at_file "$1" "${3-}"
-      [ -n "${4-}" ] && _az_pr_body="$(cat "$4")"
+      _az_read_body _az_pr_body "$1" "${4-}"
       _az_refuse_at_file "$1" "body file '${4//[[:cntrl:]]/ }'" at "$_az_pr_body"
       ;;
   esac
@@ -10072,9 +10088,10 @@ PYEOF
       # Signature mirrors github: create-issue <title> <body-file> [--label L]...
       # Labels map to ADO Tags. Work-item type + area path come from config so new
       # items land on the right board (vcs.azure.work_item_type / vcs.azure.area_path).
-      local title="$1" body_file="$2"; shift 2
+      local title="$1"; shift 2
       # Every value below is refused in the prologue before this loop runs: the
-      # title, and each --label, which becomes `System.Tags=<label>` (#1194).
+      # title, each --label, which becomes `System.Tags=<label>`, and the body
+      # file, read there once into `_az_ci_body` (#1194).
       local ci_tags=""
       while [ $# -gt 0 ]; do
         case "$1" in
@@ -10085,7 +10102,7 @@ PYEOF
       local wtype ci_area ci_desc
       wtype="$(cfg vcs.azure.work_item_type)"
       ci_area="$(cfg vcs.azure.area_path)"
-      ci_desc=""; [ -f "$body_file" ] && ci_desc="$(cat "$body_file")"
+      ci_desc="$_az_ci_body"
       # ADO's Description is an HTML field — convert the markdown body so it
       # renders instead of showing raw '#'/'**'/'- [ ]' text.
       [ -n "$ci_desc" ] && ci_desc="$(_md_to_html "$ci_desc")"
@@ -10109,8 +10126,8 @@ PYEOF
         _az_assignee_get _az_assignee_set az account show --query user.name --output tsv >&2
       ;;
     create-pr)
-      # $3 is the body file: already read into _az_pr_body, and refused there if
-      # its content is an `@<file>` argument, by the prologue above (#1194).
+      # The body file argument is read into _az_pr_body by the prologue above,
+      # which refuses an absent or unreadable path and an `@<file>` body (#1194).
       local branch="$1" title="$2"
       [ -z "$BASE_BRANCH" ] && BASE_BRANCH="main"
       # `az repos pr create` requires --repository. AZURE_REPO comes from vcs.repo
