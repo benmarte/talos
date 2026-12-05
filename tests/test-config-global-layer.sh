@@ -84,6 +84,7 @@ merge.forbidden_files_allow
 merge.forbidden_files_replace
 merge.generate_command
 merge.generated_paths
+merge.queue_precheck
 merge.required_checks
 merge.union_paths
 pipeline.risk_areas

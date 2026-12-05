@@ -76,9 +76,9 @@ state "5" "-"
 walk 4 "1,2,3"
 assert_eq "action=dispatch stage=validator issue=5" "$OUT" "AC1 max-parallel 4 dispatches a ready issue while 3 leases are held"
 walk 4 "1,2,3,4"
-assert_eq "action=wait reason=cap" "$OUT" "AC1 max-parallel 4 answers wait reason=cap at 4 leases"
+assert_eq "action=wait reason=cap held=1,2,3,4" "$OUT" "AC1 max-parallel 4 answers wait reason=cap at 4 leases"
 walk - "1"
-assert_eq "action=wait reason=cap" "$OUT" "AC1 max-parallel unset answers wait reason=cap at one lease"
+assert_eq "action=wait reason=cap held=1" "$OUT" "AC1 max-parallel unset answers wait reason=cap at one lease"
 
 # ── AC2: a files list that overlaps an in-flight issue is demoted ─────────────
 reset

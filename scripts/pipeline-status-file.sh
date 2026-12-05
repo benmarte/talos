@@ -22,7 +22,9 @@
 # Output: {"prs": [...], "pr_total": n, "ignored": n, "blocked": [...],
 # "queued": [...], "held": [...], "inflight": [...], "owners": [...],
 # "capped": [...]}
-#   prs       the open pipeline PRs, ascending, each {n, issue, head, owner, stage}.
+#   prs       the open pipeline PRs, ascending, each {n, issue, head, owner, stage},
+#             plus `handoff_due`: true on a `human-merge` PR without
+#             pipeline:approved (not yet handed off, so not parked, #1166).
 #             A pipeline PR has a head branch matching ^<prefix>/issue-<digits>
 #             (-|$) (prefix: TALOS_BRANCH_PREFIXES of pipeline-contract.sh), baseRefName equal to the base branch, and either a Talos label
 #             (exactly a name in the stage or approval lists of pipeline-contract.sh)
