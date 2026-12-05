@@ -47,7 +47,7 @@ Approval order (`APPROVALS` in `pipeline-next.py`): validator, planner (optional
 | --- | --- | --- | --- |
 | validator | LLM | `roles.validator` | Reads the issue. Verdict CONFIRMED, ALREADY_FIXED, DUPLICATE, NEEDS_MORE_INFO or SECURITY_THREAT; anything but CONFIRMED sets `pipeline:blocked`. |
 | planner | LLM, off | `roles.planner` | Epics only (`epic` label, 4 or more `- [ ]` items, or body of 2000+ characters): at most 10 sub-issues, dependencies via `Depends on:`. The epic gets `pipeline:epic-decomposed`. |
-| pm | LLM | `roles.pm` | Posts the spec with numbered acceptance criteria. Skipped by code when `roles.pm_skip_when_spec_present` and the issue body already has an acceptance-criteria heading with a checklist, or carries `spec:ready`. |
+| pm | LLM | `roles.pm` | Posts the spec with numbered acceptance criteria. Skipped by code when `roles.pm_skip_when_spec_present`, the issue body already has an acceptance-criteria heading with a checklist (or carries `spec:ready`), and the spec also passes `pipeline-criteria.sh spec-usable` (for example, test criteria with an empty or missing `Tests:` line get a PM round; a prose-only checklist needs no `Tests:` line). |
 | threat | LLM, off | `pipeline.risk_areas` | Design-mode security pass on the spec, before the developer ([Threat model](#threat-model-before-the-build)). Runs only for an issue that names a risk area; appends a `## Threat model` section of `(test)` criteria to the spec. |
 | developer | LLM, always | none | Reads the spec. Branch `fix/issue-N-slug` (`feat/` for a `feat` title; [other prefixes](#branch-names-and-pr-adoption) are adopted too). Red tests first, runs `verify` once before the final commit (with `merge.required_checks` set, CI is the full run and the brief says `Final verification: Tests: files only`: the spec's `Tests:` files and the guard tests only; [`verify.ci_covers: false`](#verify-once-qa-trusts-ci) keeps the full list), opens the PR. The only stage that writes code. |
 | qa | LLM | `roles.qa` | Checks each acceptance criterion (the developer's own final run is likewise `Tests:` files only when CI is the full run); runs targeted tests only, never the full suite (none with `merge.required_checks` set: CI is the full run and the prompt says `targeted run skipped`; `verify.ci_covers: false` keeps the targeted run and the developer's full list); under `verify.qa_mode: ci` waits for required CI. With `pr.ready_gate: qa-local` it runs last on the draft, before CI, and also runs the full `verify:` list once. |
@@ -1121,7 +1121,7 @@ Chat mode: with no issues or plan file, describe the tasks to the orchestrator; 
 | `pipeline:needs-owner` | stages | Waiting on an owner decision |
 | `pipeline:epic-decomposed`, `pipeline:epic-children-done` | orchestrator | Epic split: the parent is an index no stage is dispatched onto, and the sweep closes it once its sub-issues are closed and its own `- [ ]` boxes are ticked / all sub-issues closed with boxes still unticked: a human reviews the epic |
 | `epic` | you | Marks an epic for the planner |
-| `spec:ready` | you | Body is already a spec; skips the PM |
+| `spec:ready` | you | Body is already a spec; skips the PM when `pipeline-criteria.sh spec-usable` also passes |
 | `skip-qa` | you | Skips QA, review, security, docs; CI and forbidden-files still run |
 | `p0`, `p1`, `p2` | you | Dispatch order, p0 first |
 
