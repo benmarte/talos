@@ -9002,7 +9002,26 @@ print("\n".join(lines))
 ' "$_VCS_AZURE_SCAN_CAP"
 }
 
+# _az_refuse_title_at_file <verb> <title> (#1192) -- `az` reads a local file for
+# an argument `@<file>` or `<key>=@<file>`, and a title is such an argument. Same
+# rule as the planner parser's title-at-file (pipeline-next.py). Exit 2.
+_az_refuse_title_at_file() {
+  case "$2" in
+    @*|*=@*) ;;
+    *) return 0 ;;
+  esac
+  printf "pipeline-vcs: %s: refusing title '%s': az would read a local file for the @<file> or <key>=@<file> form\n" \
+    "$1" "${2//[[:cntrl:]]/ }" >&2
+  exit 2
+}
+
 _azure() {
+  # Before the extension check below, which is itself an `az` call (#1192).
+  case "$1" in
+    create-issue) _az_refuse_title_at_file "$1" "${2-}" ;;
+    create-pr)    _az_refuse_title_at_file "$1" "${3-}" ;;
+  esac
+
   if ! command -v az >/dev/null 2>&1; then
     echo "pipeline-vcs: 'az' (Azure CLI) not found. Install from https://aka.ms/installazurecli" >&2
     exit 1
