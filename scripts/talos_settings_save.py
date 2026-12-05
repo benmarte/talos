@@ -18,11 +18,15 @@ showed and still holds what the page read, no live run holds the repository (any
 global file), and the loader itself (pipeline-config.sh --dump --strict over
 temp copies of both files) finishes and reports nothing but unknown keys. What
 cannot be read (a config file, the map's index, a lane record) refuses the save.
+A form change gives a secret-typed key an env:NAME reference or nothing; the
+raw editor's "replace" writes the text as typed.
+
 No message built here holds a submitted value. Stdlib only.
 """
 
 import copy
 import datetime
+import functools
 import hashlib
 import importlib.util
 import json
@@ -36,6 +40,23 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOADER_TIMEOUT_S = 60
 WARN = "pipeline-config: [warn] "
+REF = re.compile(r"env:[A-Za-z_][A-Za-z0-9_]*\Z")  # pipeline-config.sh's _REF
+MASKED = "<masked>"  # what pipeline-config.sh --show prints for a literal secret
+
+
+@functools.lru_cache(maxsize=None)
+def table_rows():
+    """The schema table of pipeline-defaults.sh, one tuple of fields per key."""
+    out = subprocess.run(
+        ["bash", "-c", '. "$1" && printf %s "$_TALOS_DEFAULTS_TSV"', "talos-settings",
+         os.path.join(HERE, "pipeline-defaults.sh")],
+        stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, check=True).stdout.decode("utf-8")
+    return tuple(tuple(line.split("\t")) for line in out.split("\n") if line)
+
+
+def is_reference(value):
+    """Whether a secret-typed key may show, and a form save may write, value."""
+    return isinstance(value, str) and bool(REF.match(value))
 
 
 class Refused(Exception):
@@ -245,6 +266,20 @@ def profile_name(change, field="name"):
     return name
 
 
+def check_secrets(data, parts):
+    """Refuse a set of parts that leaves a secret-typed key it touches (the key,
+    a mapping above it, a path below it) holding anything but a reference."""
+    for key, kind in (row[:2] for row in table_rows()):
+        secret = key.split(".")
+        if kind != "secret" or any(a != b for a, b in zip(secret, parts)):
+            continue
+        value = data
+        for part in secret:
+            value = value.get(part) if isinstance(value, dict) else None
+        if value not in (None, "") and not is_reference(value):
+            bad("%s is a secret: the form saves only an env:NAME reference there" % key, key)
+
+
 def apply_change(data, change, deleted):
     op = change.get("op") if isinstance(change, dict) else None
     if op in ("set", "clear"):
@@ -254,6 +289,7 @@ def apply_change(data, change, deleted):
             clear_key(data, parts)
         else:
             set_key(data, parts, value)
+            check_secrets(data, parts)
         return
     if op == "rename":
         rename_key(data, split_key(change.get("key")), split_key(change.get("to")))

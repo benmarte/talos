@@ -72,6 +72,8 @@ done
 # ($STUB_DIR/prompt.<role>) and answers that role's scripted final message.
 cat > "$GS/pipeline-agent.sh" <<'TALOS_stubagentH4vNq8Zc'
 #!/usr/bin/env bash
+# #1183: before a judging stage the driver asks for the role profile to pin.
+[ "$1" != --base-profile ] || { printf 'stub profile\n'; exit 0; }
 d="${STUB_DIR:?}"
 role="$1"
 cat > "$d/prompt.$role"

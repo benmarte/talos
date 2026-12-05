@@ -1464,7 +1464,7 @@ _tc_pick() {
 # origin/HEAD, else main) and mb (the merge-base of REF with it, empty when none).
 _merge_base_of() {
   bref="${2:-$(cfg base_branch 2>/dev/null)}"
-  [ -n "$bref" ] || bref="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+  [ -n "$bref" ] || bref="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   [ -n "$bref" ] || bref=main
   mb="$(git merge-base "$1" "origin/$bref" 2>/dev/null || git merge-base "$1" "$bref" 2>/dev/null)"
 }

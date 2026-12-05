@@ -32,6 +32,7 @@
 3 test-azure-record-attempt-url-765.sh
 4 test-azure-repo-name.sh
 4 test-azure-stuck-policy-764.sh
+3 test-azure-title-at-file-1192.sh
 14 test-azure-view-issue-comments.sh
 6 test-azure-wi-line-breaks.sh
 3 test-azure-write-verbs-quiet-783.sh
@@ -101,10 +102,6 @@
 2 test-config-repo-root-1110.sh
 16 test-config-secret-shapes.sh
 5 test-config-show.sh
-15 test-settings-json.sh
-15 test-settings-projects.sh
-8 test-settings-read.sh
-14 test-settings-save.sh
 12 test-config-spend-keys.sh
 3 test-config-unknown-keys.sh
 9 test-config-user-layer.sh
@@ -199,6 +196,7 @@
 7 test-map-no-runner-907.sh
 19 test-map-refresh-889.sh
 10 test-map-registry-903.sh
+2 test-map-submodule-root-1170.sh
 3 test-map-usage-elsewhere-914.sh
 21 test-marker-author-trust.sh
 0 test-marker-contract.sh
@@ -282,6 +280,7 @@
 29 test-qa-gate-no-ci-wait.sh
 42 test-qa-guard-693.sh
 15 test-qa-no-runner-824.sh
+30 test-qa-profile-pin-1169.sh
 20 test-qa-red-fallback.sh
 3 test-qa-restore-stub-mode-821.sh
 107 test-qa-run-driver-1131.sh
@@ -311,6 +310,7 @@
 146 test-rereview-785.sh
 4 test-rerun-ci-newest-run.sh
 101 test-resolve-all.sh
+45 test-review-findings-1183.sh
 0 test-restamp-dispatch.sh
 20 test-restamp-flush-model-1161.sh
 18 test-revise-body-spec.sh
@@ -342,6 +342,11 @@
 0 test-sandbox-cwd.sh
 1 test-sandbox-signal-race.sh
 27 test-secret-refs.sh
+15 test-settings-json.sh
+15 test-settings-projects.sh
+8 test-settings-read.sh
+14 test-settings-save.sh
+12 test-settings-secret-mask-1169.sh
 1 test-setup-draft-ci-check.sh
 2 test-setup-harness.sh
 25 test-shard-weights.sh

@@ -55,6 +55,7 @@ COLUMNS = (("model", "model"), ("restamp_model", "restamp model"), ("effort", "e
 EXTRA_LINK = {"restamp_model": "agents.model", "restamp_effort": "agents.effort"}
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
 COOKIE = "talos_settings"
+MASKED = talos_settings_save.MASKED
 CSP = "default-src 'self'; frame-ancestors 'none'"
 CSS = """
 body { font: 14px/1.4 system-ui, sans-serif; margin: 0; color: #1b1f24; }
@@ -115,11 +116,7 @@ Found = collections.namedtuple("Found", "value layer key")
 
 
 def load_table():
-    out = subprocess.run(
-        ["bash", "-c", '. "$1" && printf %s "$_TALOS_DEFAULTS_TSV"', "talos-settings",
-         os.path.join(HERE, "pipeline-defaults.sh")],
-        stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, check=True).stdout.decode("utf-8")
-    return [Row(*line.split("\t")) for line in out.split("\n") if line]
+    return [Row(*fields) for fields in talos_settings_save.table_rows()]
 
 
 def dig(obj, parts):
@@ -326,11 +323,23 @@ class Config:
             return "derived from merge.required_checks"
         return kind
 
+    def shown(self, key, value):
+        """A file's value as the form pages may show it: of a secret-typed key,
+        only an env:NAME reference."""
+        if self.row(key).type != "secret" or talos_settings_save.is_reference(value):
+            return value
+        return MASKED
+
+    def shown_found(self, found):
+        """The same for a value in effect; the table's own default is no secret."""
+        return found.value if found.layer == "default" else self.shown(found.key, found.value)
+
     def value_span(self, found, text=None):
         # Bold when set at the scope being viewed, grey italic when inherited.
         mine = ("project", "project-profile") if self.project else ("global", "profile")
         style = "set" if found.layer.partition(":")[0] in mine else "inherited"
-        return '<span class="value %s">%s</span>' % (style, esc(fmt(found.value) if text is None else text))
+        return '<span class="value %s">%s</span>' % (
+            style, esc(fmt(self.shown_found(found)) if text is None else text))
 
     # ── edit controls (#1147) ────────────────────────────────────────────────
     def inherited(self, file, keys, profile, parts):
@@ -377,8 +386,13 @@ class Config:
         if key == "verify.targeted_commands" or isinstance(value, dict) \
                 or (isinstance(value, list) and any(isinstance(v, (dict, list)) for v in value)):
             kind = "json"
-        old = "" if value is None else ' data-old="%s"' % esc(json.dumps(value))
-        field = field_html(kind, row.type, value, self.inherited(file, keys, profile, parts).value)
+        held = value  # what data-old says the file holds
+        if row.type == "secret" and value is not None and not talos_settings_save.is_reference(value):
+            # The mask stands for it and the field stays empty: untouched, no change.
+            kind, held, value = "str", MASKED, None
+        old = "" if held is None else ' data-old="%s"' % esc(json.dumps(held))
+        below = self.shown_found(self.inherited(file, keys, profile, parts))
+        field = field_html(kind, row.type, value, below)
         return ('<span class="edit" data-file="%s" data-path="%s" data-type="%s"%s>%s'
                 '<button type="button" class="clear" title="remove from this file">&times;</button></span>'
                 % (file, esc(".".join(parts)), kind, old, field))
@@ -397,7 +411,7 @@ class Config:
         out = []
         for layer in ("global", "project"):
             value = self.layer_value(layer, key)
-            out.append("-" if value is None else fmt(value))
+            out.append("-" if value is None else fmt(self.shown(key, value)))
         return out
 
     # ── pages ────────────────────────────────────────────────────────────────

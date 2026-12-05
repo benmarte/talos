@@ -69,6 +69,8 @@ TALOS_stubcrit1131Wm3Kd
 # results.qa.<n> is what an agent's own qa-run would leave there.
 cat > "$GS/pipeline-agent.sh" <<'TALOS_stubagent1131Pf8Nt'
 #!/usr/bin/env bash
+# #1169: before a clamped QA the driver asks for the role profile to pin.
+[ "$1" != --base-profile ] || { printf 'stub profile\n'; exit 0; }
 d="${STUB_DIR:?}"
 role="$1"
 cat > "$d/agent.stdin"

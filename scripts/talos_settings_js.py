@@ -121,6 +121,9 @@ function rebase(spans, text) {
     }
     const value = at(doc, span.dataset.path);
     if (JSON.stringify(value) === JSON.stringify(old(span))) continue;
+    // A literal secret the page masked stays out of its field.
+    const literal = typeof value !== "string" || !/^env:[A-Za-z_]\w*$/.test(value);
+    if (old(span) === "<masked>" && value !== undefined && literal) continue;
     if (value === undefined) delete span.dataset.old;
     else span.dataset.old = JSON.stringify(value);
     show(span, value);

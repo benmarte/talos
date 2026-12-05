@@ -1077,7 +1077,7 @@ _talos_env_enum() {
 _talos_base_branch() {
   local _b
   _b="$(cfg base_branch)"
-  [ -n "$_b" ] || _b="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+  [ -n "$_b" ] || _b="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   printf '%s' "${_b:-main}"
 }
 
@@ -6427,9 +6427,15 @@ _talos_map_render() {  # extra arguments go to talos-map.py (--missing-titles)
   local _sd _ep _st _r _v _rt _pc=""
   _sd="$(_talos_state_dir)" || return 1
   # The registry entry records where to redraw from (#903): the main checkout
-  # (the parent of the git common dir, the same from every lane worktree) and
-  # the config this render used, when it is a regular file.
-  _rt="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && _rt="$(dirname "$_rt")" || _rt=""
+  # (the parent of a git common dir named .git, the same from every lane
+  # worktree) and the config this render used, when it is a regular file. A
+  # submodule's common dir is <super>/.git/modules/<name>, in no checkout
+  # (#1170): there, the checkout's own top level.
+  _rt="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || _rt=""
+  case "$_rt" in
+    */.git) _rt="$(dirname "$_rt")" ;;
+    *) _rt="$(git rev-parse --show-toplevel 2>/dev/null)" || _rt="" ;;
+  esac
   if [ -f "${PIPELINE_CONFIG:-}" ]; then _pc="$PIPELINE_CONFIG"; fi
   # The stage timeouts (#888), role keys first: `<role>=<s>,...,default=<s>`.
   # A stage open longer than its timeout is stalled, not running.
@@ -6827,13 +6833,15 @@ new = [int(x) for x in sys.argv[2].split() if x not in old]
 print(min(new) if new else "")' "$2" "$_o1"
 }
 
-# _run_agent <role> <prompt-file> <out-file> <issue> [<pr> [<cwd> [<qa-run-rc> [<shape>]]]]:
+# _run_agent <role> <prompt-file> <out-file> <issue> [<pr> [<cwd> [<qa-run-rc> [<shape> [<profile>]]]]]:
 # pipeline-agent.sh <role> - with the prompt file on stdin (never argv, AC6);
 # stdout to <out-file>, the exit status in _AG_RC, stderr relayed as note lines.
 # The issue and PR go in TALOS_ISSUE / TALOS_PR: pipeline-agent records them on
 # its stage_complete event, which is what `cost --issue` and the status line
 # count. The prompt's shape goes in TALOS_SHAPE (#1132: `restamp` selects the
-# re-stamp effort). A non-zero _AG_RC:
+# re-stamp effort). <profile> is a pinned role definition (#1169), handed over in
+# TALOS_ROLE_PROFILE; empty, whatever the caller's environment holds, resolves it
+# in the stage's cwd. A non-zero _AG_RC:
 #   75/69 are the provider contract (#418: failover exhausted) -- the caller's
 #   queued provider check reads them and stops the run; any other code is a
 #   dispatch failure.
@@ -6845,7 +6853,8 @@ _run_agent() {
   [ "$1" != qa ] || [ -n "${7:-}" ] || rm -f "$_CFG_CACHE_DIR/qa-run.${5:-0}"
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
-    TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" exec bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
+    TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
+      exec bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
   ) < "$2" > "$3" 2>"$_CFG_CACHE_DIR/agent.err" || _AG_RC=$?
   _talos_relay "agent.$1" "$(cat "$_CFG_CACHE_DIR/agent.err")"
 }
@@ -7605,16 +7614,17 @@ _talos_run_dispatch() {
   # prompt, so reading it costs them no tool call.
   case "$_role:$_shape" in reviewer: | security: | docs:) _pargs+=(--embed-change) ;; esac
   # #610: QA runs in the driver's own checkout, so its prompt names it.
-  local _qawt="" _qrc=""
+  local _qawt="" _qrc="" _qprof=""
   if [ "$_role" = qa ]; then
     _qawt="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
     _pargs+=(--worktree "$_qawt")
-    # #1131: a clamped QA stage cannot sit through a long qa-run, so it runs here.
-    if _talos_verify_clamped qa; then
-      _talos_run_qa_prerun "$_pr" "$_n" "$_qawt"
-      _pargs+=(--qa-run-rc "$_qrc")
-    fi
   fi
+  # #1183: a stage that judges the PR takes its profile from the base, never from
+  # the checkout. A clamped QA's `qa-run` runs in there too.
+  case "$_role" in
+    reviewer | security | adversarial | qa) _talos_run_pin_profile "$_role" "$_pr" "$_n" "$_qawt" ;;
+  esac
+  [ -z "$_qrc" ] || _pargs+=(--qa-run-rc "$_qrc")
   # #1111: the developer runs there too, and its prompt says so.
   [ "$_role" != developer ] || _pargs+=(--driver-checkout)
   # #1137: a queue-ejected round names the candidate whose log the prompt quotes.
@@ -7674,7 +7684,7 @@ _talos_run_dispatch() {
   fi
 
   # 2. The dispatch: the prompt on stdin, the agent's own runner resolution.
-  _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc" "$_shape"
+  _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc" "$_shape" "$_qprof"
   if [ "$_AG_RC" -ne 0 ]; then
     case "$_AG_RC" in
       75 | 69)
@@ -7858,8 +7868,8 @@ _talos_run_dispatch() {
 # stops the run. stdout and stderr are captured in the run's scratch and copied to
 # <checkout>/.talos/qa-run-<pr>.out only after qa-run returns, so nothing the
 # checked-out PR holds there (a tracked file, a `.talos` link) stands in for them.
-# Sets the caller's _qrc to the exit status, which the QA prompt states; no status
-# is judged here.
+# Sets the caller's _qrc to the exit status, which the QA prompt states (no status
+# is judged here).
 _talos_run_qa_prerun() {
   local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _cap="$_CFG_CACHE_DIR/qa-run-out.$1" _out _mutated
   _out="$(_talos_qa_run_out "$_wt" "$_pr")"
@@ -7877,6 +7887,30 @@ _talos_run_qa_prerun() {
   fi
   { [ ! -L "$_wt/.talos" ] && mkdir -p "$_wt/.talos" && rm -f "$_out" && cp "$_cap" "$_out"; } \
     || _talos_stop scratch-unavailable
+}
+
+# _talos_run_pin_profile <role> <pr> <issue> <checkout> (#1169, #1183): the role
+# profile of a stage that judges the PR (reviewer, security, adversarial, qa).
+# The driver's checkout can already be on the PR head (the developer branches
+# there, qa-run leaves it there), whose `.claude/agents/<role>.md` would otherwise
+# define the stage that judges it. So the repo override is read from
+# origin/<base>, fetched first, never from the working tree, else the install's
+# copy is used (`--base-profile`). A base that cannot be fetched or read, or no
+# profile to pin, is a dispatch failure before the agent: the next run retries.
+# A clamped QA's pre-run (#1131) happens here, after the read: the text is held in
+# this shell while the PR's code runs (which is told a path in the scratch), and
+# written to the scratch only afterwards. <checkout> is QA's, empty for the rest.
+# Sets the caller's _qprof to the pinned profile (the pre-run sets its _qrc).
+_talos_run_pin_profile() {
+  local _role="$1" _pin="$_CFG_CACHE_DIR/$1-profile.md" _held
+  _held="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --base-profile "$_role" "$(_talos_base_branch)" < /dev/null 2>"$_CFG_CACHE_DIR/err")" \
+    || { _talos_relay base-profile "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"; _run_fail role-profile; }
+  # #1131: a clamped QA stage cannot sit through a long qa-run, so it runs here.
+  if [ "$_role" = qa ] && _talos_verify_clamped qa; then
+    _talos_run_qa_prerun "$2" "$3" "$4"
+  fi
+  { rm -f "$_pin" && printf '%s\n' "$_held" > "$_pin"; } || _talos_stop scratch-unavailable
+  _qprof="$_pin"
 }
 
 # _talos_run_finding_outcome <role> <pr> <issue> <verdict> (#798): the data for

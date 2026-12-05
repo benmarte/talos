@@ -7008,7 +7008,7 @@ json.dump([dict(p, headRefName=(p.get('head') or {}).get('ref', '')) for p in pr
       local n="${1:-}" _pb_base _pb_base_sha _pb_head _pb_rc _pb_by
       _gh_num "$verb" PR "$n"
       _pb_base="$BASE_BRANCH"
-      [ -z "$_pb_base" ] && _pb_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+      [ -z "$_pb_base" ] && _pb_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
       [ -z "$_pb_base" ] && _pb_base="main"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] git fetch origin $_pb_base refs/pull/$n/head; git merge-base --is-ancestor <base> <head> (fallback GET $_GH_API/compare/$_pb_base...<head>)"; return 0; }
       if git fetch -q origin "$_pb_base" 2>/dev/null \
@@ -9002,7 +9002,26 @@ print("\n".join(lines))
 ' "$_VCS_AZURE_SCAN_CAP"
 }
 
+# _az_refuse_title_at_file <verb> <title> (#1192) -- `az` reads a local file for
+# an argument `@<file>` or `<key>=@<file>`, and a title is such an argument. Same
+# rule as the planner parser's title-at-file (pipeline-next.py). Exit 2.
+_az_refuse_title_at_file() {
+  case "$2" in
+    @*|*=@*) ;;
+    *) return 0 ;;
+  esac
+  printf "pipeline-vcs: %s: refusing title '%s': az would read a local file for the @<file> or <key>=@<file> form\n" \
+    "$1" "${2//[[:cntrl:]]/ }" >&2
+  exit 2
+}
+
 _azure() {
+  # Before the extension check below, which is itself an `az` call (#1192).
+  case "$1" in
+    create-issue) _az_refuse_title_at_file "$1" "${2-}" ;;
+    create-pr)    _az_refuse_title_at_file "$1" "${3-}" ;;
+  esac
+
   if ! command -v az >/dev/null 2>&1; then
     echo "pipeline-vcs: 'az' (Azure CLI) not found. Install from https://aka.ms/installazurecli" >&2
     exit 1
@@ -11969,7 +11988,7 @@ Dirty files:
   # configured value first, then symbolic-ref, then fall back to 'main').
   _as_base="$BASE_BRANCH"
   if [ -z "$_as_base" ]; then
-    _as_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+    _as_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   fi
   [ -z "$_as_base" ] && _as_base="main"
 
@@ -13266,7 +13285,7 @@ if [ "$VERB" = "conflict-files" ]; then
   # origin/HEAD's symbolic ref, else 'main'.
   _cf_base="$BASE_BRANCH"
   if [ -z "$_cf_base" ]; then
-    _cf_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+    _cf_base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   fi
   [ -z "$_cf_base" ] && _cf_base="main"
 
