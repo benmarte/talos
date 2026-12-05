@@ -349,6 +349,7 @@
 12 test-settings-secret-mask-1169.sh
 1 test-setup-draft-ci-check.sh
 2 test-setup-harness.sh
+0 test-setup-skill-default-branch-1201.sh
 25 test-shard-weights.sh
 34 test-shared-events-reader.sh
 0 test-shared-helpers-dedupe.sh
