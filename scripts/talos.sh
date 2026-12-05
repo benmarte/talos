@@ -585,8 +585,9 @@
 #   warn: done-failed (plus the warns of `done`, relayed on stderr)
 #
 # Lease   `next` takes the issue's lease before answering dispatch or merge; a
-#         second run gets `action=wait reason=lease`, never a takeover, and a lock
-#         that times out is a wait too. `done` and a merge's `post-merge` release
+#         second run gets `action=wait reason=lease`, never a takeover (below
+#         issues.max_parallel a leased PR is passed over for other work, #1133),
+#         and a lock that times out is a wait too. `done` and a merge's `post-merge` release
 #         it. TTL = verify.timeout_ms/1000 + verify.ci_wait_s, floor 30 minutes; a
 #         line whose holder process is gone is reclaimed once older than
 #         TALOS_LEASE_RECLAIM_S (default 10 s). `lease prune` removes every ledger
@@ -5912,9 +5913,10 @@ print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev
 # holder's remaining TTL as retry_after_s -- never a takeover. A dead
 # holder's line past the reclaim guard is not a lease: the acquire reclaims
 # it (#522) and the wait it still causes reports the seconds until
-# reclaimable, never the TTL.
+# reclaimable, never the TTL. Below issues.max_parallel a PR whose issue is
+# leased is passed over for the next PR or the issue side (#1133).
 _talos_next() {
-  local _issue="" _target _a _r _leased _roles="" _retry _skip
+  local _issue="" _target _a _r _leased _passed="" _roles="" _retry _skip
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --issue) _issue="${2:-}"; shift 2 ;;
@@ -5942,10 +5944,14 @@ _talos_next() {
   # --issue <N> is the issue-side half alone (#471): the PR-side loop answers
   # the lowest PR of the whole state, which is not the named issue's answer.
   # Adoption of the named issue's own open PR (#582) lives in that program.
+  # Both halves get the issues other runs hold a lease of and the cap they count
+  # against: below it the PR side passes their PRs over (#1133).
+  _leased="$(_talos_lease_live_issues)"
   if [ -n "$_issue" ]; then
     _a="issue-side"
   else
-    _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" pr-side "$_CFG_CACHE_DIR/state.json" 2>/dev/null)"
+    _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" pr-side "$_CFG_CACHE_DIR/state.json" \
+            --leased "$_leased" --max-parallel "$(cfg issues.max_parallel)" 2>/dev/null)"
     _r=$?
     if [ "$_r" -ne 0 ]; then
       # The one non-guessing exit: an unknown stage.
@@ -5956,15 +5962,16 @@ _talos_next() {
       esac
     fi
   fi
+  # Every PR was passed over for a lease (#1133): keep the lowest one's action.
+  case "$_a" in "issue-side"$'\n'*) _passed="${_a#*$'\n'}"; _a="issue-side" ;; esac
   if [ "$_a" = "issue-side" ]; then
     # The issue-side half (#471): the routing options from the config, the
-    # issues other runs hold a lease of (the max_parallel cap counts them and
-    # the walk passes them over, #601), then one program.
+    # leased issues (the max_parallel cap counts them and the walk passes them
+    # over, #601), then one program.
     case "$(cfg roles.validator | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="validator," ;; esac
     case "$(cfg roles.planner | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}planner," ;; esac
     case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="${_roles}pm," ;; esac
     _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" | paste -sd, -)"
-    _leased="$(_talos_lease_live_issues)"
     _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" issue-side "$_CFG_CACHE_DIR/state.json" \
             --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
             --issue "$_issue" --roles "$_roles" --label-filter "$(cfg issues.label_filter)" \
@@ -5982,6 +5989,9 @@ _talos_next() {
       esac
     fi
   fi
+  # The issue side has nothing to dispatch: back to the passed-over PR, whose
+  # lease acquire below answers `wait reason=lease`.
+  case "$_a" in "action=wait "*) _a="${_passed:-$_a}" ;; esac
   _talos_context_check "$_a"
   case "$_a" in
     "action=dispatch stage="*" pr="*" issue="*) : ;;
