@@ -6814,6 +6814,19 @@ for l in sys.stdin:
         print(n)' <<< "$_out" 2>/dev/null
 }
 
+# _run_new_pr <issue> <before>: the lowest of the issue's open PRs that is not in
+# <before> (the numbers read before the stage ran, space-separated); empty when
+# the list holds no new PR. Non-zero when the list is unreadable, which is not
+# the same answer: nothing can then be proven new (#656, #1189).
+_run_new_pr() {
+  local _o1
+  _o1="$(_run_open_prs "$1")" || return 1
+  python3 -I -c 'import sys
+old = set(sys.argv[1].split())
+new = [int(x) for x in sys.argv[2].split() if x not in old]
+print(min(new) if new else "")' "$2" "$_o1"
+}
+
 # _run_agent <role> <prompt-file> <out-file> <issue> [<pr> [<cwd> [<qa-run-rc> [<shape>]]]]:
 # pipeline-agent.sh <role> - with the prompt file on stdin (never argv, AC6);
 # stdout to <out-file>, the exit status in _AG_RC, stderr relayed as note lines.
@@ -7538,7 +7551,7 @@ Closed again: ${_list:-none}"
 # and <prior-file> are the prompt's `--shape` and `--prior-file` (the QA-FAIL
 # fix round passes fix-round and QA's report, #537).
 _talos_run_dispatch() {
-  local _a="$1" _shape="${2:-}" _prior="${3:-}" _f _role _pr _n _v _w _dargs _next _rc _line _dout _cip=0
+  local _a="$1" _shape="${2:-}" _prior="${3:-}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0
   _role="$(sed -n 's/.*stage=\([a-z-]*\).*/\1/p' <<<"$_a")"
   _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_a")"
   _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_a")"
@@ -7648,7 +7661,7 @@ _talos_run_dispatch() {
   # PRs are listed before and after the agent; a PR that was not there before
   # is the opened one. An unreadable list applies no override: nothing can then
   # be proven new.
-  local _o0="" _o1="" _o0ok=0
+  local _o0="" _o0ok=0
   if [ "$_role" = developer ] && [ -z "$_pr" ]; then
     _o0="$(_run_open_prs "$_n")" && _o0ok=1
   fi
@@ -7709,13 +7722,8 @@ _talos_run_dispatch() {
     case "$_line" in
       "BLOCKED:"*) : ;;
       *)
-        if _o1="$(_run_open_prs "$_n")"; then
-          _w="$(python3 -I -c 'import sys
-old = set(sys.argv[1].split())
-new = [int(x) for x in sys.argv[2].split() if x not in old]
-print(min(new) if new else "")' "$_o0" "$_o1")" || _w=""
-          [ -z "$_w" ] || _v="PR_OPENED $_w"
-        fi ;;
+        _w="$(_run_new_pr "$_n" "$_o0")" || _w=""
+        [ -z "$_w" ] || _v="PR_OPENED $_w" ;;
     esac
   fi
 
@@ -7727,6 +7735,19 @@ print(min(new) if new else "")' "$_o0" "$_o1")" || _w=""
     _talos_relay blocked "$(grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | head -c 300)"
     rm -f "${_f:?}"
     [ "$_role" != developer ] || [ "$_shape" != fix-round ] || _talos_run_fix_keep "$_pr" "$_prior"
+    # A first-round developer whose PR is already open did the work: the limit
+    # cost it only the report. Its bookkeeping and the #747 red check run before
+    # the wait, or the issue keeps pipeline:dev and the next run dispatches a
+    # second developer on finished work, with the criteria kinds never checked.
+    # A PR list that cannot be read proves nothing new (#656): the wait alone.
+    _np=""
+    if [ "$_role" = developer ] && [ -z "$_pr" ] && [ "$_o0ok" -eq 1 ]; then
+      _np="$(_run_new_pr "$_n" "$_o0")" || _np=""
+    fi
+    if [ -n "$_np" ]; then
+      _talos_run_record_pr_opened "$_np" "$_n" "$_CFG_CACHE_DIR/agent.out"
+      _talos_run_red_check "$_np" "$_n"
+    fi
     _talos_rate_wait "$_w"
   fi
   [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_fix_drop "$_pr"
@@ -8051,6 +8072,19 @@ _talos_run_spec_usable() {
       _talos_end ;;
     *) _talos_stop state-unavailable ;;
   esac
+}
+
+# _talos_run_record_pr_opened <pr> <issue> <summary-file>: the `done` bookkeeping
+# of a first-round developer whose PR exists, for the one path that never reaches
+# step 4 (#1189: the rate-limit wait). It moves the labels, records the attempt
+# and frees the lease, so the next run routes the PR to review instead of
+# dispatching a second developer on work that is already done.
+_talos_run_record_pr_opened() {
+  local _dout
+  local _dargs=(done developer --issue "$2" --verdict PR_OPENED --pr "$1" --summary-file -)
+  [ "$_RUN_DRAFT" -eq 1 ] && _dargs+=(--draft)
+  _dout="$(bash "$SCRIPT_DIR"/talos.sh "${_dargs[@]}" < "$3" 2>"$_CFG_CACHE_DIR/err")"
+  _talos_run_warns "$_dout"
 }
 
 # _talos_run_red_check <pr> <issue> (#747): once per PR per run, right after a
