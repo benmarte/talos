@@ -12,6 +12,7 @@ Comments enabled: {{COMMENTS_ENABLED}}
 Read diff: {{DOCS_DIFF_INSTRUCTION}}
 
 post-approval verifies its own stamp: do not re-read your comment or re-check labels.
+{{RATE_RULE}}
 
 {{STOP_RULE}}
 

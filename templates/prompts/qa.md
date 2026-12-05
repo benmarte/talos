@@ -23,6 +23,7 @@ Prior stage summary: {{PRIOR_STAGE_SUMMARY}}
 {{CI_FAILURE_BLOCK}}
 A criterion `qa-run` reports `red@<sha8> green@head` has its proof, as does a `guard green@head` line: do not re-run or hand-exercise it. Exercise real behaviour for every other criterion (`green@head (red: missing)`, `prose hand-checked`, any `qa-run` did not run).
 post-approval verifies its own stamp: do not re-read your comment or re-check labels.
+{{RATE_RULE}}
 {{GUIDE_BLOCK}}
 
 {{STOP_RULE}}

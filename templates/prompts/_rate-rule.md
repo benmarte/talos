@@ -1,0 +1,1 @@
+A Talos verb that exits 7 (rate-limited) ends the stage: stop at once, add no label, and end with `BLOCKED: environment: rate-limited reset=<epoch>` as the first line, the epoch copied from the verb's stderr `rate-limited reset=<epoch>` line.

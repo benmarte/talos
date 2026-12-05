@@ -15,6 +15,7 @@ Review only that delta: does every changed doc line match the code at the head? 
 - Anything else: post no stamp and start your final message with `RESTAMP_FAIL: `, followed by what is wrong or missing. The full docs stage then runs and makes the edits.
 
 post-approval verifies its own stamp: do not re-read your comment or re-check labels.
+{{RATE_RULE}}
 
 Done when: the delta is re-stamped on the current head, or your final message says why it is not.
 

@@ -3992,7 +3992,7 @@ _TALOS_PROMPT_NAMES="ISSUE PR ROLE ROLE_TITLE BASE_BRANCH VCS_PROVIDER COMMENTS_
   VERIFY_TIMEOUT_LINE SPEC_SOURCE ISOLATION_NOTE PRIOR_STAGE_SUMMARY HANDOFF_LINE DRAFT_PR_LINE FIX_ROUND_LINES
   PASSED_LEAD DOCS_DIFF_INSTRUCTION TITLE BODY RESTAMP_INPUTS STOP_RULE QA_CI_WAIT_LINE QA_RULE QA_GATE_STEP
   QA_TARGETED_LINE QA_WALK_LINE QA_CI_STEP CI_FAILURE_BLOCK DEV_TESTS_LINE FINAL_VERIFY_LINE WORKTREE_PATH CHANGE_BLOCK GUIDE_BLOCK SCRIPTS_DIR TEMPLATES_DIR INSTALL_LINES
-  VERIFY_WORKTREE_FLAG VERIFY_WORKTREE_NOTE QA_RUN_LINE"
+  VERIFY_WORKTREE_FLAG VERIFY_WORKTREE_NOTE QA_RUN_LINE RATE_RULE"
 
 # The renderer: argv = template, values file, output file, allowed names. The
 # values file is NUL-delimited NAME, VALUE pairs; a NAME written `<NAME` carries
@@ -4521,6 +4521,7 @@ _talos_prompt() {
   [ "$_shape" != restamp ] || _h="$_h — re-stamp"
   _talos_pv HEADER "$_h"
   _talos_pf STOP_RULE "$_tpl/_stop-rule.md"
+  _talos_pf RATE_RULE "$_tpl/_rate-rule.md"
   # An empty --prior-file is no prior summary: `none`, never a blank line. Any
   # other goes in as data between delimiter lines it cannot forge (#1178).
   if [ -n "$_prior" ] && [ -n "$(cat "$_prior")" ]; then
@@ -6575,6 +6576,18 @@ print(word)
   printf '%s' "$_w"
 }
 
+# _run_rate_marker <file> (#1189): a final message whose first non-blank line is
+# `BLOCKED:` and that names the provider's rate limit -- `rate-limited
+# reset=<epoch>` ends that line, or is a line of its own: print that marker, 0.
+_run_rate_marker() {
+  local _l
+  _l="$(grep -m 1 -v '^[[:space:]]*$' "$1" 2>/dev/null)"
+  case "${_l#"${_l%%[![:space:]]*}"}" in "BLOCKED:"*) : ;; *) return 1 ;; esac
+  { printf '%s\n' "$_l" | LC_ALL=C sed -n 's/^.*[[:space:]]\(rate-limited reset=[0-9]\{1,12\}\)[[:space:]]*$/\1/p'
+    LC_ALL=C sed -n 's/^[[:space:]]*\(rate-limited reset=[0-9]\{1,12\}\)[[:space:]]*$/\1/p' "$1"
+  } | grep -m 1 .
+}
+
 # _run_open_prs <issue> (#656): the numbers of the issue's open PRs, one per line,
 # from `find-pr <issue> open` (one JSON object per line). Non-zero when the list
 # is unreadable: a non-zero exit (2, not implemented, included) or a line
@@ -7326,6 +7339,15 @@ print(min(new) if new else "")' "$_o0" "$_o1")" || _w=""
           [ -z "$_w" ] || _v="PR_OPENED $_w"
         fi ;;
     esac
+  fi
+
+  # #1189: a stage blocked only by the provider's rate limit is the #1004 wait:
+  # `done` does not run, so no label is written and no attempt is counted, and
+  # the next run dispatches the stage again.
+  if [ "$_v" = BLOCKED ] && _w="$(_run_rate_marker "$_CFG_CACHE_DIR/agent.out")"; then
+    _talos_relay blocked "$(grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | head -c 300)"
+    rm -f "${_f:?}"
+    _talos_rate_wait "$_w"
   fi
 
   # 4. The bookkeeping is always `done`'s, the final message as the summary
