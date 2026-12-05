@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: on azure, `create-issue` and `create-pr` now refuse a title that starts with `@` or contains `=@` (exit 2, no `az` call), because `az` would read a local file into the title; other titles containing `@` pass as before (#1192)
 - feat: `roles.planner: true` no longer forces the LLM loop on github, gitlab and azure: `talos.sh run` dispatches the planner on a confirmed epic and creates its sub-issues itself, all or none (an unusable plan, a failed create or open `epic:<n>` sub-issues block the epic with an owner question), and `talos.sh done` accepts the `planner` role (#1127)
 - fix: a parked PR (blocked, `pipeline:needs-owner`, waiting on CI, or handed off for a human merge) no longer holds the ready queue: untargeted `talos.sh next` passes over it and starts a ready issue while other runs' leases are below `issues.max_parallel`, and the cap wait now reads `action=wait reason=cap held=<n,...>` (#1166)
 - feat: a new `merge.queue_precheck` (a repo-only shell command, unset by default) runs on each cut of `talos.sh queue run` before it is pushed; a failure ejects the PR that turned the cut red, found by a local bisection, and a run over `merge.queue_precheck_timeout_s` (default 300) or a red base is a wait, never a pass (#1135)
