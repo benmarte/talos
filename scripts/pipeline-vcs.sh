@@ -5998,7 +5998,7 @@ _TALOS_SPRINT_QUERY='query($owner: String!, $num: Int!, $after: String) {
     items(first: 100, after: $after) {
       nodes {
         content { __typename ... on Issue { number state repository { nameWithOwner } } }
-        fieldValues(first: 30) { nodes { __typename ... on ProjectV2ItemFieldIterationValue {
+        fieldValues(first: 50) { nodes { __typename ... on ProjectV2ItemFieldIterationValue {
           startDate duration field { ... on ProjectV2IterationField { name } } } } }
       }
       pageInfo { hasNextPage endCursor }

@@ -529,6 +529,7 @@ Derived defaults: `base_branch`, `repo`, `vcs.repo` and `board.owner` come from 
 | `board.project_number` | int | - | `PIPELINE_PROJECT_NUMBER` | repo |
 | `board.owner` | str | derived | `PIPELINE_BOARD_OWNER` | repo |
 | `board.status_field` | str | `Status` | `PIPELINE_STATUS_FIELD` | repo |
+| `board.iteration_field` | str | - | - | repo |
 | `board.statuses.*` | str | derived | - | repo |
 | `board.status_map.*` | str | derived | - | repo |
 | `board.azure_team` | str | - | - | repo |
@@ -614,6 +615,7 @@ Derived defaults: `base_branch`, `repo`, `vcs.repo` and `board.owner` come from 
 | `issues.max_parallel` | int | `1` | - | any |
 | `issues.assignee` | str | `self` | - | any |
 | `issues.claim` | bool | `true` | - | any |
+| `issues.prefer_current_sprint` | bool | `false` | - | any |
 
 #### pipeline.*
 
@@ -1094,6 +1096,7 @@ Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azu
 | `ci-failure-excerpt` | yes (the failing lines of each failed required job, read with `gh run view --log-failed`) | answers `ci-failure-excerpt: unavailable (...)`, exit 0 | answers `ci-failure-excerpt: unavailable (...)`, exit 0 | answers `ci-failure-excerpt: unavailable (...)`, exit 0 |
 | `enqueue-pr` | yes (GitHub's merge queue) | exception: exits 2 | exception: exits 2 | exception: exits 2 |
 | `rate-limit` | yes (core and graphql quota) | exception: exits 2 | exception: exits 2 | exception: exits 2 |
+| `list-sprint` | yes (the current iteration's open issues, from the GitHub Project) | exception: exits 2 (no sprint line, no reordering) | exception: exits 2 | exception: exits 2 |
 
 The file provider supports `list-issues`, `view-issue`, `comment-issue` and `close-issue`.
 
@@ -1136,6 +1139,7 @@ A Projects v2 board with a single-select `Status` field mirrors progress. Keys (
 | `board.project_number` | Required; unset skips updates (`PIPELINE_PROJECT_NUMBER`) |
 | `board.owner` | Project owner, default the repo owner (`PIPELINE_BOARD_OWNER`) |
 | `board.status_field` | Field name (`PIPELINE_STATUS_FIELD`) |
+| `board.iteration_field` | The sprint field's name; empty (default) takes the first iteration field on the items (see [The current sprint](#the-current-sprint)) |
 | `board.status_map.<status>` | Map a pipeline status to your column |
 | `board.stage_label` | `true` shows the issue's current Talos stage on its card as a `talos:stage:<role>` label; default `false` (see below) |
 | `board.url` | The board's web URL (`http://` or `https://`), shown as the `board ↗` link of [the status line](#the-status-line); it replaces the URL derived for Azure DevOps and GitLab, and GitHub needs it (the owner's type, org or user, is not in the config). Nothing else reads it |
@@ -1152,6 +1156,16 @@ A missing option never stops the run: the issue is still added in the default co
 ```
 
 `bash scripts/bootstrap-board.sh [owner/project_number]` adds the missing options. GitHub's update replaces the whole option list, so it resends every existing option and fails loudly if one changed id. `gh` needs the `project` scope (`gh auth refresh -s project`). With `board.enabled: false` or `file` it prints `board disabled`; on GitLab it only checks that `pipeline:blocked` exists.
+
+#### The current sprint
+
+A board with an iteration (sprint) field can hold work Talos never offers: no `pipeline:ready`, no assignee. On `github` and `github-api`, with `board.enabled` not `false` and `board.project_number` set:
+
+- `talos.sh state --summary` (the run's start check, Step 0) adds `where=sprint: #12 (unassigned, no label), #13 (no label), #14 (@bob)`: the open issues of this repo in the current iteration that Talos cannot route, with why. `no label` is no Talos stage or approval label and no open pipeline PR; `unassigned` is no assignee; `@login` is another operator's. At most five are named, then `+N more`. Routable issues are not listed, and there is no line when all of them are. With claiming off ([Multi-user claims](#multi-user-claims)) only `no label` applies.
+- `talos.sh next --issue <N>` names the fix as one token: `action=wait reason=unassigned hint=claim:<N>` (run `talos.sh claim <N>`), and on an issue with no `pipeline:` label at all `action=wait reason=none hint=add-label:pipeline:ready`. Every other wait is unchanged. These hints need no board.
+- `issues.prefer_current_sprint: true` (default `false`) makes the current iteration the first sort key of the issue queue: its routable issues come before all others, whatever their priority, and keep the usual order among themselves. The queue filters still apply. Untargeted `next` then reads the board on every collect.
+
+The current iteration is the one with `startDate <= today < startDate + duration` (UTC), in the field `board.iteration_field` (empty: the first iteration field found on the board's items). The read is `pipeline-vcs.sh list-sprint`, GraphQL, 100 items a page up to `TALOS_BOARD_MAX_PAGES` (50); it needs the `project` or `read:project` scope. A failed, unreadable or capped read drops the sprint line and the preference for that pass and fails nothing. Other providers get no line and no reordering.
 
 ### Commands to run by hand
 
@@ -1287,7 +1301,7 @@ Under `talos.sh run` the developer, QA, reviewer and security run in the driver'
 
 `issues.max_parallel` caps the issues in flight: `talos.sh next` counts the leases other runs hold and answers `action=wait reason=cap` at the cap. The value is honoured as given (default 1; `4` holds up to four issues at once, the third leased issue still leaves room for a fourth and the fourth lease answers `wait reason=cap`). Without `--issue`, and while the leases are below the cap, `next` passes over open PRs whose issue another run holds a lease on (they still count toward the cap) and takes the next PR, else the issue side; it then answers `wait reason=lease` only when every PR candidate is leased and the issue side has nothing to dispatch, with the lowest leased PR's `retry_after_s` (a leased PR whose own stage is a wait answers that wait). A blocked PR is passed over the same way (#1129); when the lowest passed-over PR is a blocked one the fallback answer is `wait reason=blocked`. Once the leases fill the cap nothing is passed over: the lowest PR is answered, and a lease on it is `wait reason=lease`. Under `execution.isolation: branch` a value above 1 is refused.
 
-**Overlap preference.** With something in flight (an issue in the state or one with a lease) and more than one ready issue, `next` orders the ready issues of one priority so that those whose expected files do not overlap an in-flight issue come first. An overlapping issue is demoted, never blocked: it is still dispatched when nothing else fits and the cap allows it. Priority stays the first sort key, and `state --summary` keeps its order. Nothing extra is read when nothing is in flight; an issue that cannot be read counts as not overlapping.
+**Overlap preference.** With something in flight (an issue in the state or one with a lease) and more than one ready issue, `next` orders the ready issues of one priority so that those whose expected files do not overlap an in-flight issue come first. An overlapping issue is demoted, never blocked: it is still dispatched when nothing else fits and the cap allows it. Priority stays the first sort key (after the current sprint under [`issues.prefer_current_sprint`](#the-current-sprint)), and `state --summary` keeps its order. Nothing extra is read when nothing is in flight; an issue that cannot be read counts as not overlapping.
 
 - *Files list.* The expected files of an issue are the bullets under a `Files touched` or `Files likely to change` heading or bold label in the issue body (a trailing parenthesised note is dropped, a backticked path is read as written); when the body has none, the same list in the PM spec (`view-issue --spec`).
 - *Area labels.* With no list on either side, the expected "files" are the issue's `area:*` labels (only labels starting `area:`): two issues sharing one overlap.
@@ -1321,7 +1335,7 @@ Identity, resolved once per run: `issues.assignee` when it names a login, else `
 
 **Claim.** `talos.sh claim <N>` is the one way Talos takes an unassigned issue: it assigns it to you and reads the assignees back. If another login landed at once, the lowest login (case-insensitive) keeps it and the others run `unassign-issue`. GitHub and GitLab hold several assignees, so both writes land and the read-back settles it; Azure DevOps holds one, so the later write wins. Talos releases a claim only when it loses that tie; a blocked issue stays yours until a human unassigns it. `next` and `run` never claim: an issue that nobody is assigned to is not picked up by whichever operator's Talos runs first (an issue made with `gh issue create`, `az boards work-item create` or by another tool has no assignee). Assign it to yourself, or run `claim <N>`; the next `next` routes it.
 
-**What others see.** `collect`, `state`, `next` and `run` act only on issues assigned to you, and on pipeline PRs of such issues; an issue you hold stays yours if someone is added. Another operator's issues and PRs are never routed: `talos.sh state --summary` lists them as `theirs: #N (@login)` and `next --issue N` answers `wait reason=theirs`. Issues with no assignee (carrying a Talos label or an open pipeline PR) are listed as `unassigned: #N` and `next --issue N` answers `wait reason=unassigned`. Issues Talos creates itself (`create-issue`, planner sub-issues, follow-ups) are assigned at creation (`issues.assignee`); if that assignment does not land, `create-issue` warns on stderr and says the issue will not route until it is assigned or claimed. With `issues.claim: false`, `issues.assignee: none` or an identity that does not resolve there is no filter and unassigned issues route as before.
+**What others see.** `collect`, `state`, `next` and `run` act only on issues assigned to you, and on pipeline PRs of such issues; an issue you hold stays yours if someone is added. Another operator's issues and PRs are never routed: `talos.sh state --summary` lists them as `theirs: #N (@login)` and `next --issue N` answers `wait reason=theirs`. Issues with no assignee (carrying a Talos label or an open pipeline PR) are listed as `unassigned: #N` and `next --issue N` answers `wait reason=unassigned hint=claim:N`. Issues Talos creates itself (`create-issue`, planner sub-issues, follow-ups) are assigned at creation (`issues.assignee`); if that assignment does not land, `create-issue` warns on stderr and says the issue will not route until it is assigned or claimed. With `issues.claim: false`, `issues.assignee: none` or an identity that does not resolve there is no filter and unassigned issues route as before.
 
 `talos.sh sweep` keeps to the same rule: with claiming on it heals, unblocks (`Depends on:`), counts as blocked and epic-closes only your own issues, never another operator's or an unassigned one. It reads the same one bulk `list-assignees`; another operator's open issue still counts as open for your dependents and epics. On a provider with no assignees (`list-assignees` exit 2) or with claiming off it acts on every issue; a failed `list-assignees` read makes it do nothing for the run (`warn reason=assignees-unlisted`).
 
@@ -2112,7 +2126,7 @@ Per-harness support. `install.sh --global --harness <list>` prints one `not supp
 
 There is no status file. A cleared session, a token limit or a switch to another LLM resumes the same way: start the pipeline again (`/talos:pipeline`, `Read ~/.talos/skills/pipeline/SKILL.md and follow it`, or `bash scripts/talos.sh run`). State lives on the remote (labels, PRs, comments, attempt markers; approvals are bound to the PR head SHA) and in the local events log, so the run continues at the first missing stage. To change the LLM, set `TALOS_PROFILE` or `agents.profile` ([Profiles, runners and fallback](#profiles-runners-and-fallback)).
 
-- `talos.sh state --summary` (read-only, run by Step 0) prints three lines: `where=in flight: ...`, `where=waiting: ...`, `where=next: ...`. With multi-user claiming on and other operators' work present it adds a fourth, `where=theirs: #N (@login)`; that work is never routed. Issues nobody is assigned to get their own line, `where=unassigned: #N, ...`; they are not routed either until assigned or `claim`ed.
+- `talos.sh state --summary` (read-only, run by Step 0) prints three lines: `where=in flight: ...`, `where=waiting: ...`, `where=next: ...`. With multi-user claiming on and other operators' work present it adds a fourth, `where=theirs: #N (@login)`; that work is never routed. Issues nobody is assigned to get their own line, `where=unassigned: #N, ...`; they are not routed either until assigned or `claim`ed. With a GitHub Project board, `where=sprint: ...` lists the current sprint's issues Talos cannot route ([The current sprint](#the-current-sprint)).
 - A developer re-dispatched on an issue with a checkpoint is told so and continues. `pipeline-worktree.sh checkpoint <N>` WIP-commits and pushes the issue branch and writes `<git common dir>/talos/handoff/<N>.json` (mode 0600, this machine only, outside every git tree); `handoff <N>` prints it. A provider failover of a `developer` or `docs` stage writes it automatically. Exit 1 from `handoff` means absent, invalid or stale.
 - Stage-start baseline: when `pipeline-agent.sh` starts a stage with `TALOS_ISSUE` set inside a git work tree, it records that checkout's top-level path and its untracked, non-ignored paths in `<git common dir>/talos/handoff/<N>.baseline` (mode 0600), replacing the issue's earlier one. `checkpoint <N>` in that checkout then stages tracked changes plus the untracked files not listed there. The listed ones stay unstaged, and one stderr line names them: `pipeline-worktree: checkpoint: left <k> untracked file(s) that predate the stage: <up to 3 paths>`. A file an earlier attempt left uncommitted therefore predates the next stage: add it by path. With no baseline for the checkout (an interactive `/pipeline` worktree with no `pipeline-agent.sh` start, or a baseline recorded for another checkout) the checkpoint runs `git add -A`. A baseline it cannot read stages nothing (exit 1). Forbidden-file paths are never staged, with or without one. `remove <N>` deletes the baseline with the handoff.
 - Under the LLM loop (`execution.orchestrator: llm`), `next` ends a session that has grown to `execution.context_budget_tokens` with `stop reason=context-budget size=<n> budget=<b>` and `resume=/talos:pipeline`: the issue in flight is finished, no queued one was started. Start a fresh session and run the resume line. The budget needs `TALOS_TRANSCRIPT_PATH` (the same path rules as the session line in [Spend](#spend)); without it `next` prints `warn reason=context-unknown` and the budget is off. It measures the orchestrating session's context, not an issue's spend: that is the [Budget guard](#budget-guard). See [Entry points](#entry-points).
