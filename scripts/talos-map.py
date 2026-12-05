@@ -43,6 +43,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the install
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import talos_events
 from talos_events import num
+import talos_ui
 
 STEPS = ("validator", "pm", "dev", "review", "qa", "docs", "merge")
 STEP_OF = {"validator": "validator", "pm": "pm", "developer": "dev", "reviewer": "review", "security": "review",
@@ -625,8 +626,46 @@ class MapPage:
             else:
                 why = "no run recorded"
             pill = '<span class="pill idle"><span class="dot"></span>Idle · %s</span>' % why
-        return '<header><h1>%s</h1>%s<span class="meta">updated %s · reloads every %d s</span></header>' % (
-            esc(self.slug), pill, esc(when(now, now)), RELOAD_S)
+        return '<header>%s<h1>%s</h1>%s<span class="meta">updated %s · reloads every %d s</span>%s</header>' % (
+            self.switcher_html(), esc(self.slug), pill, esc(when(now, now)), RELOAD_S, talos_ui.theme_links())
+
+    def registry(self):
+        """The map registry, for the header switcher. Best effort: no registry,
+        or an unreadable one, just means a switcher with only this project."""
+        try:
+            with open(os.path.join(self.a.home, "maps", "index.json"), encoding="utf-8") as f:
+                reg = json.load(f)
+            return reg if isinstance(reg, dict) else {}
+        except Exception:
+            return {}
+
+    def switcher_html(self):
+        """Project switcher (console redesign): a script-free details dropdown
+        linking the sibling map pages; the Fleet index is its footer item. The
+        fragment-based theme and the meta refresh keep the open/closed state
+        simple: navigation reloads the page, which starts closed."""
+        reg = self.registry()
+        items = []
+        for k, v in sorted(reg.items()):
+            if not isinstance(v, dict):
+                continue
+            f = v.get("file", "")
+            if not re.fullmatch(r"[A-Za-z0-9._-]+\.html", f):
+                continue
+            needs = v.get("needs") or []
+            state = ("%d need you" % len(needs)) if needs else ""
+            items.append('<a class="item%s" href="%s"><span class="nm">%s</span><span class="meta">%s %s</span></a>'
+                         % (" cur" if k == self.slug else "", esc(f), esc(k),
+                            esc(state), esc(v.get("line", ""))))
+        if not any('class="item cur"' in s for s in items):
+            items.insert(0, '<a class="item cur" href="#"><span class="nm">%s</span><span class="meta">this page</span></a>'
+                         % esc(self.slug))
+        return ('<details class="dd"><summary class="dd-btn"><span class="nm">%s</span><span class="caret"></span></summary>'
+                '<div class="ddp"><div class="hint">Switch project</div>%s'
+                '<div class="sep"></div><a class="item" href="index.html">'
+                '<span class="nm" style="font-family:var(--sans)">All projects</span>'
+                '<span class="meta">Fleet view →</span></a></div></details>'
+                % (esc(self.slug), "".join(items)))
 
     def note_html(self):
         return "" if self.col else ('<p class="note">No run state yet: the queue, the next step and the owner questions '
@@ -998,10 +1037,35 @@ def main(argv):
 
 
 def index_page(reg):
-    items = "".join('<li><a href="%s">%s</a> <span class="sub">%s · updated %s</span></li>'
-                    % (esc(v.get("file", "")), esc(k), esc(v.get("line", "")), esc(v.get("updated", "")))
-                    for k, v in sorted(reg.items()) if isinstance(v, dict))
-    return doc("Talos projects", "<header><h1>Talos projects</h1></header><ul class=\"index\">%s</ul>" % items)
+    """The Fleet view (console redesign): one card per registered project,
+    needs-you first then most recently updated. The title link keeps its exact
+    `<a href="FILE">SLUG</a>` shape (the registry test pins it)."""
+    entries = [(k, v) for k, v in reg.items() if isinstance(v, dict)
+               and re.fullmatch(r"[A-Za-z0-9._-]+\.html", str(v.get("file", "")))]
+    entries.sort(key=lambda kv: str(kv[1].get("updated", "")), reverse=True)
+    entries.sort(key=lambda kv: 0 if kv[1].get("needs") else 1)
+    cards = []
+    for k, v in entries:
+        needs = [x for x in (v.get("needs") or []) if isinstance(x, dict)]
+        need_html = ""
+        if needs:
+            n = needs[0]
+            more = " · and %d more" % (len(needs) - 1) if len(needs) > 1 else ""
+            need_html = ('<p class="need"><b>%s #%s</b> — %s%s</p>'
+                         % (esc(str(n.get("kind", "needs"))), esc(str(n.get("issue", ""))),
+                            esc(str(n.get("next", ""))[:160]), esc(more)))
+        badge = ('<span class="tag stuck">%d need you</span>' % len(needs)) if needs else ""
+        cards.append('<div class="panel card%s"><h3><a href="%s">%s</a>%s</h3>'
+                     '<p class="mono">%s</p>%s'
+                     '<div class="foot"><span class="meta">updated %s</span>'
+                     '<a class="do" href="%s" style="margin-left:auto">Open board →</a></div></div>'
+                     % (" needy" if needs else "", esc(v.get("file", "")), esc(k), badge,
+                        esc(v.get("line", "")), need_html, esc(v.get("updated", "")), esc(v.get("file", ""))))
+    body = ("<header><h1>Talos projects</h1><span class=\"meta\">Fleet · %d project%s</span>%s</header>"
+            % (len(entries), "" if len(entries) == 1 else "s", talos_ui.theme_links()))
+    body += ('<div class="fleet">%s</div>' % "".join(cards)) if cards else \
+            '<p class="note">No projects registered yet: run <code>talos.sh map</code> in a repo, or start a Talos run there.</p>'
+    return doc("Talos projects", body)
 
 
 def forget(home, slug):
@@ -1064,87 +1128,12 @@ def registry_lock(path, wait=LOCK_WAIT_S):
         os.close(fd)   # closing the descriptor releases the lock
 
 
-# The dark palette, applied under `prefers-color-scheme: dark` unless the page's
-# embedder says `data-theme="light"` on :root, and always under `data-theme="dark"`.
-# The page itself never sets the attribute.
-DARK = """--bg:#151513;--panel:#1e1e1b;--ink:#ecebe6;--muted:#9c9a92;--line:#2f2e2a;
---done:#6cc28f;--done-bg:#1d3326;--run:#7aa7ef;--run-bg:#1b2840;--fail:#f08a80;--fail-bg:#3a1d1a;
---redo:#e2b252;--redo-bg:#3a2e14;--todo:#4a4842;--todo-bg:#262521;--bar:#33415a"""
-
-CSS = """
-:root{--bg:#f7f6f2;--panel:#fff;--ink:#1d1d1b;--muted:#6b6a65;--line:#e4e2db;
---done:#2f7d4f;--done-bg:#e3f1e8;--run:#1f5fbf;--run-bg:#e2ecfb;--fail:#b3261e;--fail-bg:#fbe4e2;
---redo:#9a6200;--redo-bg:#fbf0d9;--todo:#c9c6bd;--todo-bg:#f0eee8;--bar:#cfd8e6}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){""" + DARK + """}}
-:root[data-theme="dark"]{""" + DARK + """}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-a{color:var(--run)}code{font-size:.9em;overflow-wrap:anywhere}
-.wrap{max-width:1360px;margin:0 auto;padding:20px 16px 48px}
-header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:16px}
-h1{font-size:20px;margin:0;overflow-wrap:anywhere}
-.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12.5px;font-weight:600;max-width:100%;overflow-wrap:anywhere}
-.pill.live{background:var(--run-bg);color:var(--run)}.pill.idle{background:var(--todo-bg);color:var(--muted)}
-.dot{flex:none;width:8px;height:8px;border-radius:50%;background:currentColor}
-.meta{color:var(--muted);font-size:12.5px;margin-left:auto}.note{color:var(--muted)}
-.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:16px}
-.kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px;text-decoration:none;color:inherit}
-.kpi b{display:block;font-size:24px;line-height:1.2}.kpi span{color:var(--muted);font-size:12px}
-.kpi.alert{border-color:var(--fail);background:var(--fail-bg)}.kpi.alert b,.kpi.alert span{color:var(--fail)}
-.next{background:var(--run-bg);border:1px solid var(--line);border-left:4px solid var(--run);border-radius:10px;padding:10px 14px;margin-bottom:16px;overflow-wrap:anywhere}
-.next b{color:var(--run)}
-.grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
-main,aside{min-width:0}
-section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:16px}
-section.needs{border-color:var(--fail);border-left:4px solid var(--fail)}
-h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px;display:flex;align-items:center;gap:8px}
-section.needs h2{color:var(--fail)}
-h2 .n{background:var(--todo-bg);color:var(--ink);border-radius:999px;padding:0 8px;font-size:12px;letter-spacing:0}
-section.needs h2 .n{background:var(--fail-bg);color:var(--fail)}
-.key{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px;color:var(--muted);margin:-4px 0 10px}
-.key i{display:inline-block;width:14px;height:6px;border-radius:3px;margin-right:4px;vertical-align:middle}
-.row{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:6px 18px;padding:10px 0;border-top:1px solid var(--line)}
-h2+.row,.key+.row{border-top:0}
-.t,.sub,.why,.ask,.do{overflow-wrap:anywhere}
-.t{font-weight:600}.t a{font-weight:700;text-decoration:none}
-.sub{color:var(--muted);font-size:12.5px;margin-top:2px}
-.why{font-size:12.5px;margin-top:4px;opacity:.85}
-.ask{margin-top:6px;padding:8px 10px;background:var(--fail-bg);border-radius:6px;font-size:13px;white-space:pre-wrap}
-.ask b{color:var(--fail)}
-.do{margin-top:6px;font-size:12.5px}.do a{font-weight:600}
-.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:4px;margin-right:6px;vertical-align:1px}
-.tag.run{background:var(--run-bg);color:var(--run)}.tag.stalled,.tag.stuck{background:var(--fail-bg);color:var(--fail)}
-.steps{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;align-self:center;list-style:none;margin:0;padding:0}
-.s{margin:0;font-size:9.5px;text-align:center;color:var(--muted);overflow-wrap:anywhere}
-.s::before{content:"";display:block;height:7px;border-radius:4px;margin-bottom:3px;background:var(--todo)}
-.s.d::before{background:var(--done)}.s.r::before{background:var(--run)}.s.f::before{background:var(--fail)}.s.x::before{background:var(--redo)}
-.s.r{color:var(--run);font-weight:700}.s.f{color:var(--fail);font-weight:700}
-table{width:100%;border-collapse:collapse}
-td,th{text-align:left;padding:6px 8px;border-top:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
-th{font-size:11.5px;color:var(--muted);font-weight:600;border-top:0}
-td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-.tok{display:flex;align-items:center;gap:8px;justify-content:flex-end}
-.tok i{display:block;height:6px;border-radius:3px;background:var(--bar)}
-.muted{color:var(--muted)}.nw{white-space:nowrap}
-.lanes{list-style:none;margin:0;padding:0}
-.lanes li{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid var(--line);font-size:12.5px}
-.lanes li:first-child{border-top:0}
-.pri{display:inline-block;font-size:11px;font-weight:700;padding:0 6px;border-radius:4px;background:var(--todo-bg)}
-.pri.p0{background:var(--fail-bg);color:var(--fail)}.pri.p1{background:var(--redo-bg);color:var(--redo)}
-tr.total td{font-weight:600}
-details summary{cursor:pointer;color:var(--muted);font-size:12.5px;margin-top:8px}
-.feed{list-style:none;margin:0;padding:0}
-.feed li{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px;padding:5px 0;border-top:1px solid var(--line);font-size:12.5px;overflow-wrap:anywhere}
-.feed li:first-child{border-top:0}.feed time{color:var(--muted)}
-.v-ok{color:var(--done);font-weight:600}.v-bad{color:var(--fail);font-weight:600}
-.tier{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:4px 0}
-.tier .here{font-size:11px;color:var(--run);font-weight:700;margin-left:6px}
-.meter{height:6px;border-radius:3px;background:var(--todo-bg);overflow:hidden;margin-bottom:6px}
-.meter i{display:block;height:100%;background:var(--done)}
-.index{padding-left:1.2em}.index li{margin:.15em 0;overflow-wrap:anywhere}
-@media (max-width:980px){.grid{grid-template-columns:1fr}.row{grid-template-columns:1fr}}
-@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.meta{margin-left:0;width:100%}.hide-sm{display:none}.wrap{padding:12px 10px 32px}.s{font-size:8.5px}}
-"""
+# The design system lives in talos_ui.MAP_CSS (shared with the settings page,
+# one token block, no drift). The dark theme applies under prefers-color-scheme
+# unless the embedder pins data-theme="light", under data-theme="dark", and via
+# the #ui-dark fragment (the map page has no scripts; the fragment survives the
+# meta refresh).
+CSS = talos_ui.MAP_CSS
 
 
 def doc(title, body, refresh=False):
