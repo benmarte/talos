@@ -8,7 +8,8 @@
 #   AC5  a QA environment block without the marker is the #751 stop (same)
 #   AC6  a reviewer block without the marker is the #580 stop (same)
 # AC3 also holds a developer fix round: the next run goes back to the developer
-# while the head is unchanged.
+# while the head is unchanged, and a first-round developer that had already
+# opened its PR keeps that PR's bookkeeping and red check before the wait.
 # AC7 is prose. `talos.sh run` is driven on stubs, as
 # tests/test-qa-environment-751.sh does. No GitHub call, no LLM call.
 set -u
@@ -48,10 +49,18 @@ d="${STUB_DIR:?}"
 cat > "$d/agent.stdin"
 printf "agent %s\n" "$1" >> "$d/journal"
 cat "$d/message.$1" 2>/dev/null
-# A stage that pushes moves PR 12's head.
+# A stage that pushes moves PR 12's head; hook.<role> is a snippet sourced here
+# (a stage that opened a PR adds it to the issue's open list).
 [ ! -f "$d/push.$1" ] || cp "$d/push.$1" "$d/pr-head.12"
+if [ -f "$d/hook.$1" ]; then . "$d/hook.$1"; fi
 exit 0
 TALOS_stubagent1189Hn4Vx
+# The red check is the only criteria call on these paths: journal it, pass it.
+cat > "$GS/pipeline-criteria.sh" <<'TALOS_stubcrit1189Yp6Qs'
+#!/usr/bin/env bash
+printf "criteria %s\n" "$*" >> "${STUB_DIR:?}/journal"
+exit 0
+TALOS_stubcrit1189Yp6Qs
 cat > "$GS/pipeline-status-file.sh" <<'TALOS_stubstatus1189Bk2Zp'
 #!/usr/bin/env bash
 cat "${STUB_DIR:?}/collect.json"
@@ -130,6 +139,40 @@ for role in developer reviewer security docs adversarial; do
   assert_wait AC3 "$role"
   assert_not_contains "$OUT" "reason=stage-blocked" "AC3 $role: no stage-blocked stop"
 done
+
+# ── AC3: a first-round developer whose PR already exists ─────────────────────
+# The limit costs the report, not the work. Without the PR's bookkeeping the issue
+# keeps pipeline:dev and the next run dispatches a second developer on finished
+# work; without the red check the #747 criteria kinds are never looked at.
+dev_opens_pr() {
+  printf '%s\n' '{"number": 12, "state": "open", "title": "t", "headRefName": "x"}' > "$STUB_DIR/new-pr.9"
+  printf 'cp "$d/new-pr.9" "$d/find-pr.9"\n' > "$STUB_DIR/hook.developer"
+}
+fixture developer "BLOCKED: environment: rate-limited reset=$RESET"
+dev_opens_pr
+rn
+assert_eq "0" "$RC" "AC3 opened PR: exit 0"
+assert_eq "stop action=wait reason=rate-limited retry_after_s=120" "$(stop_line)" "AC3 opened PR: the rate-limited wait" "$(cat "$ERR")"
+assert_not_contains "$OUT" "reason=stage-blocked" "AC3 opened PR: no stage-blocked stop"
+assert_not_contains "$(journal)" "--add pipeline:blocked" "AC3 opened PR: neither the issue nor the PR is blocked"
+assert_contains "$(journal)" "hooks post_stage developer developer 9 --pr 12 --verdict PR_OPENED" "AC3 opened PR: done recorded the PR the stage opened" "$(journal)"
+assert_contains "$(journal)" "criteria red-check 9 " "AC3 opened PR: the #747 red check ran on that PR" "$(journal)"
+assert_eq "0" "$(grep -c '^issue=9 ' "$LEASE" 2>/dev/null || true)" "AC3 opened PR: the issue's lease is released"
+
+# No PR to show for it: the wait alone, nothing recorded.
+fixture developer "BLOCKED: environment: rate-limited reset=$RESET"
+rn
+assert_eq "stop action=wait reason=rate-limited retry_after_s=120" "$(stop_line)" "AC3 no PR opened: the rate-limited wait" "$(cat "$ERR")"
+assert_not_contains "$(journal)" "hooks post_stage" "AC3 no PR opened: nothing is recorded"
+assert_not_contains "$(journal)" "criteria red-check" "AC3 no PR opened: no red check runs"
+
+# An unreadable open-PR list proves nothing new (#656), so no PR is recorded.
+fixture developer "BLOCKED: environment: rate-limited reset=$RESET"
+dev_opens_pr
+printf 'printf 1 > "$d/find-pr.9.rc"\n' >> "$STUB_DIR/hook.developer"
+rn
+assert_eq "stop action=wait reason=rate-limited retry_after_s=120" "$(stop_line)" "AC3 unreadable list: the rate-limited wait" "$(cat "$ERR")"
+assert_not_contains "$(journal)" "hooks post_stage" "AC3 unreadable list: nothing is recorded for an unproven PR"
 
 # ── AC3: a developer fix round that ends rate-limited is dispatched again ────
 # The round's gate has unblocked the PR by then, so routing alone would send the
