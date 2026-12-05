@@ -112,9 +112,23 @@ def model_summary(models):
     'sonnet \u00d73, opus \u00d71' when mixed (count descending, ties in the
     order first seen), '' for no runs. Past 3 distinct models the rest fold
     into '+K more'."""
+    return _tally(model_family(model) for model in models)
+
+
+_EFFORTS = ("low", "medium", "high", "max")
+
+
+def effort_summary(efforts):
+    """model_summary's label for the efforts a run list recorded ('high', or
+    'high ×2, low ×1'). A run with none, or with a value outside the
+    config enum, is not counted; no recorded effort gives ''."""
+    return _tally(e for e in efforts if isinstance(e, str) and e in _EFFORTS)
+
+
+def _tally(keys):
+    """The one label for a list of keys: see model_summary."""
     counts = {}
-    for model in models:
-        key = model_family(model)
+    for key in keys:
         counts[key] = counts.get(key, 0) + 1
     if len(counts) <= 1:
         return next(iter(counts), "")
