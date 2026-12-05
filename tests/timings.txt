@@ -239,6 +239,7 @@
 7 test-planner.sh
 6 test-plugin-install.sh
 2 test-pm-no-suite-rerun-1090.sh
+3 test-pm-skip-spec-usable-1130.sh
 22 test-portable-timeout.sh
 27 test-post-approval-body.sh
 14 test-post-approval-stdin.sh

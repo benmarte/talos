@@ -194,6 +194,7 @@ rc=0
 out: action=dispatch stage=developer issue=3
 call: view-issue 3
 call: has-spec 3
+call: spec-usable 3
 ## confirmed-pm-skip-nospec
 rc=0
 out: action=dispatch stage=pm issue=3

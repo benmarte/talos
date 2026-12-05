@@ -1043,6 +1043,18 @@ class Router:
             self.say('dispatch', stage='threat', issue=n)
         self.say('dispatch', stage='developer', issue=n)
 
+    def spec_usable(self, n):
+        """Can the developer use issue n's spec (#1130)? `spec-usable` of the
+        pipeline-criteria.sh next to the vcs script; any exit but 0 is no, so the
+        PM skip fails closed to the PM."""
+        criteria = os.path.join(os.path.dirname(self.o['vcs']), 'pipeline-criteria.sh')
+        try:
+            p = subprocess.run(['bash', criteria, 'spec-usable', str(n)], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        except OSError:
+            return False
+        return p.returncode == 0
+
     # ── the stage of one issue ───────────────────────────────────────────────
 
     def route(self, n, labels, body):
@@ -1066,12 +1078,13 @@ class Router:
         if self.pm_on:
             if self.pm_skip:
                 rc, _, err = self.run_vcs('has-spec', str(n))
-                if rc == 0:
+                if rc != 0:
+                    if UNSUPPORTED_RE.search(err):
+                        raise Stop('unsupported-verb:has-spec')
+                    if rc != 1:
+                        raise Stop('state-unavailable')
+                elif self.spec_usable(n):
                     self.developer_route(n)
-                if UNSUPPORTED_RE.search(err):
-                    raise Stop('unsupported-verb:has-spec')
-                if rc != 1:
-                    raise Stop('state-unavailable')
             self.say('dispatch', stage='pm', issue=n)
         self.developer_route(n)
 
