@@ -51,6 +51,16 @@
 #   list-assignees                            One JSON object {"<n>": ["login", ...]} of
 #                                             the open issues that have an assignee
 #                                             (#560). Exit 1 on a failed read.
+#   list-sprint                               {"issues": [<n>, ...]}: this repo's open
+#                                             issues in the iteration covering today on
+#                                             the GitHub Project board.project_number
+#                                             (owner: board.owner, else the repo's;
+#                                             iteration field: board.iteration_field,
+#                                             else the first on the items; #1136). Read
+#                                             only. Exit 1 on a failed or unreadable
+#                                             read, or past TALOS_BOARD_MAX_PAGES pages
+#                                             of 100 (default 50); exit 2 for every
+#                                             provider but github and github-api.
 #   list-default-commits [--since YYYY-MM-DD] The base branch's commits, newest first, as
 #                                             [{"sha", "subject", "date"}] (subject: the
 #                                             first line of the message; #800). Read
@@ -5979,6 +5989,63 @@ print(d.get("sha") or "")' "$1")" || { _EP_ST=200; _EP_MSG="the evidence tree is
   [ -n "$_EP_GH_TREE" ] || { _EP_ST=200; _EP_MSG="the evidence tree has no sha"; return 1; }
 }
 
+# _gh_list_sprint (#1136) -- the `list-sprint` verb: every page of the items of
+# the board project (GraphQL, 100 a page, bounded as pipeline-status.sh bounds
+# its item walk), then the one parser, `pipeline-next.py sprint-items`. A partial
+# board is never an answer.
+_TALOS_SPRINT_QUERY='query($owner: String!, $num: Int!, $after: String) {
+  repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $num) {
+    items(first: 100, after: $after) {
+      nodes {
+        content { __typename ... on Issue { number state repository { nameWithOwner } } }
+        fieldValues(first: 30) { nodes { __typename ... on ProjectV2ItemFieldIterationValue {
+          startDate duration field { ... on ProjectV2IterationField { name } } } } }
+      }
+      pageInfo { hasNextPage endCursor }
+    } } } } }'
+
+_gh_list_sprint() {
+  local _num _owner _max="${TALOS_BOARD_MAX_PAGES:-50}" _page=0 _after="" _payload _resp _pages=""
+  _num="$(cfg board.project_number)"
+  _owner="$(cfg board.owner)"
+  [ -n "$_owner" ] || _owner="${REPO%%/*}"
+  case "$_max" in ''|*[!0-9]*|0) _max=50 ;; esac
+  case "$_num" in
+    ''|*[!0-9]*) echo "pipeline-vcs: list-sprint: board.project_number is not set" >&2; return 1 ;;
+  esac
+  case "$REPO" in
+    ?*/?*) ;;
+    *) echo "pipeline-vcs: list-sprint: cannot determine the repository (set vcs.repo)" >&2; return 1 ;;
+  esac
+  [ "$DRY_RUN" = "true" ] && { echo "[dry-run] POST graphql repositoryOwner($_owner).projectV2($_num).items (100 a page, up to $_max pages) | the open issues of $REPO in the current iteration"; return 0; }
+  while :; do
+    _page=$((_page + 1))
+    if [ "$_page" -gt "$_max" ]; then
+      echo "pipeline-vcs: list-sprint: read stopped at the $_max-page cap; a partial sprint is not printed" >&2
+      return 1
+    fi
+    _payload="$(python3 -I -c '
+import json, sys
+print(json.dumps({"query": sys.argv[1], "variables": {"owner": sys.argv[2], "num": int(sys.argv[3]), "after": sys.argv[4] or None}}))' \
+      "$_TALOS_SPRINT_QUERY" "$_owner" "$_num" "$_after")" || return 1
+    _resp="$(_gh_try POST graphql "$_payload")" || return 1
+    _pages="$_pages$_resp"$'\n'
+    # The next page's cursor, empty on the last page.
+    _after="$(printf '%s' "$_resp" | python3 -I -c '
+import json, sys
+info = json.load(sys.stdin)["data"]["repositoryOwner"]["projectV2"]["items"]["pageInfo"]
+cursor = info.get("endCursor") or ""
+if info.get("hasNextPage") and not cursor:
+    sys.exit(1)
+print(cursor if info.get("hasNextPage") else "")' 2>/dev/null)" || {
+      echo "pipeline-vcs: list-sprint: project #$_num of '$_owner' could not be read" >&2
+      return 1
+    }
+    [ -n "$_after" ] || break
+  done
+  printf '%s' "$_pages" | python3 -I "$SCRIPT_DIR/pipeline-next.py" sprint-items --repo "$REPO" --field "$(cfg board.iteration_field)"
+}
+
 _gh_ev_state() {
   _gh_ev_call GET "$_GH_API/pulls/$1" || return 1
   printf '%s' "$_EP_BODY" | python3 -I -c '
@@ -6071,6 +6138,9 @@ _github() {
         return 0
       fi
       _vcs_shared_list_needs_owner _gh_no_items _gh_no_label_remove _gh_user_login "$@"
+      ;;
+    list-sprint)
+      _gh_list_sprint || exit 1
       ;;
     list-default-commits)
       # The scoreboard's revert read (#800): the base branch's commits, newest first.
@@ -11520,7 +11590,8 @@ case "$VERB" in
       exit 2
     fi
     ;;
-  enqueue-pr|rate-limit|cancel-pr-runs|cancel-ref-runs)
+  enqueue-pr|rate-limit|cancel-pr-runs|cancel-ref-runs|list-sprint)
+    # (#1136) list-sprint reads a GitHub Projects v2 board; no GitLab or Azure iterations.
     # (#932) GitHub's merge queue only: no GitLab merge train or Azure equivalent.
     # (#1004) rate-limit reads GitHub's quota; no other provider has one.
     # (#1081) cancel-pr-runs cancels GitHub Actions runs; nothing is cancelled elsewhere.
