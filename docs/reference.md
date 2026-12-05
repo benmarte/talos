@@ -493,7 +493,7 @@ The form is generated from the schema table behind the [Config key reference](#c
 
 ### Saving
 
-Changes from every page collect into one draft, listed under **Pending changes** with the merge gate keys flagged. The draft is kept in the browser tab until you press Save or Discard. Save writes only if every changed file passes:
+Changes from every page collect into one draft, listed under **Pending changes** with the merge gate keys flagged. The draft is kept in the browser tab until you press Save or Discard. A draft over several projects is one save: nothing is written unless every changed file passes:
 
 - the file is still the one the page showed and has not changed on disk since the draft was started;
 - no run is going: a save of a project file is refused while that repository has a live run lane (a live process, a record under 6 hours old), and a save of the global file while any registered repository has one. When that cannot be told (an unreadable index or lane record) the save is refused too;
@@ -506,7 +506,7 @@ Each file is written through a temporary file beside it and renamed into place. 
 
 **Raw JSON** in the header opens the whole file in a text editor with line numbers, for `_note` keys, nested lists and keys the form has no row for, and to repair a file that does not parse, which the form shows read-only. The file select offers the global file, the current project's file and the file of every project the Projects page can open. **Format** re-indents valid JSON to 2 spaces. The editor and the form share the draft: a change made in one shows in the other before saving, and a text that has only been typed is saved as typed.
 
-Each edit is checked the way a save is. Problems are listed as errors or warnings, with the line of the key's name where it can be found, and a checks list covers valid JSON, secret-shaped values, profile names and the active profile, repo-only keys in the global file and unknown keys. **Fix it** renames an unknown key to the loader's suggestion. **Move it to a project…** takes a repo-only key out of the global draft and puts it in the draft of the project you pick (refused when that project already sets it); Save then writes both files. Errors disable Save; warnings do not.
+Each edit is checked the way a save is. Problems are listed as errors or warnings, with the line of the key's name where it can be found, and a checks list covers valid JSON, secret-shaped values, profile names and the active profile, repo-only keys in the global file and unknown keys; one that did not run (an unparseable file, a loader that stopped early) shows as "not checked". **Fix it** renames an unknown key to the loader's suggestion. **Move it to a project…** takes a repo-only key out of the global draft and puts it in the draft of the project you pick (refused when that project already sets it); Save then writes both files. Errors disable Save; warnings do not.
 
 ### Projects
 

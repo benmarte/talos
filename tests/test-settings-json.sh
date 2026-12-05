@@ -291,7 +291,7 @@ assert_eq "yes" "$(unchanged "$GFILE")" "AC5 and the global file keeps the key"
 assert_eq '"main"' "$(j get "$PFILE" base_branch)" "AC5 and the other project is not written"
 rm -f "${OFILE:?}"
 assert_eq "200" "$(post /save "$(both)")" "AC5 a draft over two projects saves in one request"
-assert_eq "$OFILE $PFILE $GFILE" "$(j saved "$RESP" 2>&1)" "AC5 each file is written once"
+assert_eq "$PFILE $OFILE $GFILE" "$(j saved "$RESP" 2>&1)" "AC5 each file is written once"
 assert_eq 'MISSING "trunk" "local"' \
   "$(j get "$GFILE" verify.qa_mode) $(j get "$PFILE" base_branch) $(j get "$OFILE" verify.qa_mode 2>&1)" \
   "AC5 the three files hold the draft"

@@ -116,8 +116,9 @@ def distinct(problems):
     return list(found.values())
 
 
-def checks_of(problems):
-    broken = any(p["kind"] == "json" for p in problems)
+def checks_of(problems, parsed, checked):
+    """The checks list. parsed: every file's draft parsed. checked: the loader
+    checked them to its end. A check that did not run is never "ok"."""
     out = []
     for kind, name in CHECKS:
         found = [p["severity"] for p in problems if p["kind"] == kind]
@@ -126,7 +127,7 @@ def checks_of(problems):
         elif found:
             state = "warning"
         else:
-            state = "not checked" if broken else "ok"
+            state = "ok" if (parsed if kind == "json" else checked) else "not checked"
         out.append({"name": kind, "label": name, "state": state})
     return out
 
@@ -152,6 +153,18 @@ def text_of(payload):
     return "" if payload is None else payload.decode("utf-8", "replace")
 
 
+def draft_to_check(path, current, changes):
+    """saving.draft_of, but a file on disk that does not parse is refused at the
+    parser's line, as typed text is: this is the page that repairs it."""
+    try:
+        return saving.draft_of(path, current, changes, [])
+    except Refused:
+        first = changes[0] if changes else None
+        if current is not None and not (isinstance(first, dict) and first.get("op") == "replace"):
+            saving.parse_text(path, text_of(current))
+        raise
+
+
 def request(scope, global_path, raw):
     """(project, paths, {file: (path, base, changes)}) of a request in the
     save's shape."""
@@ -169,7 +182,7 @@ def post_check(scope, global_path, raw):
         _, base, changes = wanted.get(name, (None, None, []))
         current = saving.read_bytes(paths[name])
         try:
-            data, payload = saving.draft_of(paths[name], current, changes, [])
+            data, payload = draft_to_check(paths[name], current, changes)
         except Refused as refused:
             found += [(dict(entry, file=name), "error") for entry in refused.body["errors"]]
             last = changes[-1] if changes else None
@@ -181,16 +194,17 @@ def post_check(scope, global_path, raw):
             changed = diff(saving.read_layer(paths[name])[0], data)
         files.append({"file": name, "path": paths[name], "text": text, "diff": changed,
                       "sha256": saving.digest(current) if base is None else base})
-    if len(payloads) == len(paths):  # #1147's check, over the drafts
+    parsed, checked = len(payloads) == len(paths), False
+    if parsed:  # #1147's check, over the drafts
         try:
             warnings = saving.check(global_path, payloads["global"], paths.get("project"), payloads.get("project"))
-            errors = []
+            errors, checked = [], True
         except Refused as refused:
-            warnings, errors = refused.body["warnings"], refused.body["errors"]
+            warnings, errors, checked = refused.body["warnings"], refused.body["errors"], refused.checked
         found += [(entry, "error") for entry in errors] + [(entry, "warning") for entry in warnings]
     problems = distinct([problem(entry, severity, paths, drafts) for entry, severity in found])
     return {"ok": True, "project": project.slug if project else "", "problems": problems,
-            "checks": checks_of(problems), "files": files}
+            "checks": checks_of(problems, parsed, checked), "files": files}
 
 
 def value_at(data, parts):
@@ -210,12 +224,15 @@ def post_move(scope, global_path, raw):
         current = saving.read_bytes(paths[name])
         data = saving.draft_of(paths[name], current, changes, [])[0]
         drafts[name] = (current, saving.digest(current) if base is None else base, changes, data)
-    value = value_at(drafts["global"][3], parts)
+    # Each file may spell `verify.commands` either way: look it up as it does.
+    spelled = {name: saving.spelled(draft[3], parts) for name, draft in drafts.items()}
+    value = value_at(drafts["global"][3], spelled["global"])
     if value is None:
         bad("the global draft does not set it", key)
-    if value_at(drafts["project"][3], parts) is not None:
+    if value_at(drafts["project"][3], spelled["project"]) is not None:
         bad("%s already sets %s: remove one of the two" % (project.slug, key), key)
-    added = {"global": {"op": "clear", "key": key}, "project": {"op": "set", "key": key, "value": value}}
+    added = {"global": {"op": "clear", "key": key},
+             "project": {"op": "set", "key": ".".join(spelled["project"]), "value": value}}
     files = []
     for name, (current, base, changes, _) in drafts.items():
         changes = changes + [added[name]]

@@ -1,7 +1,9 @@
 """talos_settings_save.py -- POST /save of the settings page (#1147).
 
-One request holds the page's whole draft: per file ("global" or "project"), the
-"path" and "sha256" the page was built from and a list of "changes":
+One request holds the page's whole draft: a save request, or {"saves": [...]}
+with one per project the draft touches. A save request holds, per file
+("global" or "project"), the "path" and "sha256" the page was built from and a
+list of "changes":
 
     {"op": "set", "key": "<dot path>", "value": <JSON>}   "" or null clears
     {"op": "clear", "key": "<dot path>"}
@@ -37,6 +39,8 @@ WARN = "pipeline-config: [warn] "
 
 
 class Refused(Exception):
+    checked = False  # True: refused by a loader run that checked to its end
+
     def __init__(self, status, reason, errors, warnings=()):
         super().__init__(reason)
         self.status = status
@@ -151,9 +155,19 @@ def split_key(key):
     return parts
 
 
-def set_key(data, parts, value):
+def spelled(data, parts):
+    """parts as this mapping writes them: the bare `verify` list is the alias of
+    verify.commands."""
     if parts == ["verify"] and isinstance(data.get("verify"), dict):
-        parts = ["verify", "commands"]  # the bare list is the alias of verify.commands
+        return ["verify", "commands"]
+    if parts == ["verify", "commands"] and isinstance(data.get("verify"), list):
+        return ["verify"]
+    return parts
+
+
+def set_key(data, parts, value):
+    if parts == ["verify"]:
+        parts = spelled(data, parts)
     elif parts[0] == "verify" and len(parts) > 1 and isinstance(data.get("verify"), list):
         data["verify"] = {"commands": data["verify"]}
     node = data
@@ -169,10 +183,7 @@ def set_key(data, parts, value):
 def clear_key(data, parts):
     """Drop the key, and the mappings that dropping it emptied. A profile's own
     body stays: an empty profile is still a profile."""
-    if parts == ["verify"] and isinstance(data.get("verify"), dict):
-        parts = ["verify", "commands"]
-    elif parts == ["verify", "commands"] and isinstance(data.get("verify"), list):
-        parts = ["verify"]
+    parts = spelled(data, parts)
     chain = [data]
     for part in parts[:-1]:
         chain.append(chain[-1].get(part))
@@ -338,7 +349,9 @@ def check(global_path, global_bytes, project_path, project_bytes):
     if done.returncode and not errors:  # it crashed or was killed: nothing was checked
         errors.append({"key": None, "message": "pipeline-config.sh --dump exited %d" % done.returncode})
     if errors:
-        raise Refused(422, "invalid", errors, warnings)
+        refused = Refused(422, "invalid", errors, warnings)
+        refused.checked = not done.returncode  # else it stopped early or crashed
+        raise refused
     return warnings
 
 
@@ -513,9 +526,23 @@ def same_files(wanted, paths):
             refuse(409, "other-file", "%s: not the file this page showed, reload" % paths[name])
 
 
-def save(raw, global_path, project):
-    """The response body of a successful save; Refused otherwise. `project` has
-    slug, path and root, or is None."""
+def requests_of(raw):
+    """The save requests of a /save body: its "saves", else the body itself."""
+    try:
+        saves = json.loads(raw.decode("utf-8")).get("saves")
+    except (ValueError, AttributeError, RecursionError):
+        return [raw]  # read_request refuses it
+    if saves is None:
+        return [raw]
+    if not isinstance(saves, list) or not saves:
+        refuse(400, "bad-request", "not a save request")
+    return [json.dumps(one).encode("utf-8") for one in saves]
+
+
+def checked_changes(raw, global_path, project):
+    """Every check of one save request, writing nothing: its warnings, and per
+    file it changes (name, path, new bytes, bytes on disk, number of changes).
+    `project` has slug, path and root, or is None."""
     paths = paths_of(global_path, project)
     wanted = {name: value for name, value in read_request(raw, paths).items() if value[2]}
     current = {name: read_bytes(path) for name, path in paths.items()}
@@ -533,7 +560,7 @@ def save(raw, global_path, project):
         changes = wanted[name][2] if name in wanted else []
         parsed[name], after[name] = draft_of(path, current[name], changes, deleted)
         if after[name] != current[name]:
-            changed.append((name, path, after[name]))
+            changed.append((name, path, after[name], current[name], len(wanted[name][2])))
 
     if deleted:
         active = {(os.environ.get("TALOS_PROFILE") or "").strip()}
@@ -547,10 +574,24 @@ def save(raw, global_path, project):
                        "agents.profiles." + name)
 
     warnings = check(global_path, after["global"], paths.get("project"), after.get("project")) if changed else []
-    for name, path, _ in changed:  # again: the loader's run took a moment
-        if read_bytes(path) != current[name]:
+    return warnings, changed
+
+
+def save(requests, global_path):
+    """The response body of a successful save of [(request body, project)];
+    Refused otherwise. Nothing is written unless every request passes, so a key
+    moved out of the global file cannot be lost to a project that is refused."""
+    files, warnings = {}, []
+    for raw, project in requests:
+        found, changed = checked_changes(raw, global_path, project)
+        warnings += [w for w in found if w not in warnings]
+        for entry in changed:  # the global file comes with every request: once
+            if files.setdefault(os.path.realpath(entry[1]), entry)[2] != entry[2]:
+                bad("%s: the draft changes it in two ways, Discard and redo" % entry[1])
+    for _, path, _, current, _ in files.values():  # again: the loader's runs took a moment
+        if read_bytes(path) != current:
             refuse(409, "changed-on-disk", "%s: changed on disk, reload" % path)
-    write_all(changed, {"global": 0o600, "project": 0o644})
+    write_all([entry[:3] for entry in files.values()], {"global": 0o600, "project": 0o644})
     return {"ok": True, "warnings": warnings,
-            "saved": [{"file": path, "keys": len(wanted[name][2]), "sha256": digest(payload)}
-                      for name, path, payload in changed]}
+            "saved": [{"file": path, "keys": keys, "sha256": digest(payload)}
+                      for _, path, payload, _, keys in files.values()]}

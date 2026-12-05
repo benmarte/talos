@@ -34,6 +34,7 @@ const editorFile = () => raw && files[raw.dataset.file] ? meta(raw.dataset.file)
 // A file's whole draft as typed (or rewritten) text.
 const rawEntry = (where, text) => ({
   ...where, key: "(raw JSON)", change: { op: "replace", text }, before: "(file)", after: "(edited)" });
+let behind = false;  // the raw editor's text lacks pending changes of its file
 let errors = 0;  // of the last check of the draft
 let asked = 0;
 let timer;
@@ -203,6 +204,10 @@ function deletable(active) {
   }
 }
 
+// A move whose value was since cleared in the project only removes the key.
+const dropped = (entry) => entry.moved && !entriesOf(entry.moved.path).some(
+  (e) => isRaw(e) || (e.change.op === "set" && e.change.key === entry.moved.key));
+
 // A raw edit lists the keys it changes, as the last check of the draft told them.
 function pending() {
   const out = [];
@@ -210,7 +215,7 @@ function pending() {
   for (const entry of draft.values()) {
     const base = entriesOf(entry.path).find(isRaw);
     if (!base || !base.diff || !base.diff.length) {
-      out.push(entry);
+      out.push(dropped(entry) ? { ...entry, after: "(removed)" } : entry);
     } else if (!listed.has(entry.path)) {
       listed.add(entry.path);
       out.push(...base.diff.map((one) => ({ ...one, path: entry.path })));
@@ -365,9 +370,9 @@ function projectActions() {
 
 const asSent = ({ file, path, sha256, changes }) => ({ file, path, sha256, changes });
 
-// The draft as save requests: one per project it touches. The global file goes
-// with the first, or with every one for a check, which writes nothing.
-function requests(shownFile, everywhere) {
+// The draft as save requests: one per project it touches, the global file's
+// changes in each.
+function requests(shownFile) {
   const byPath = new Map();
   if (shownFile) byPath.set(shownFile.path, { ...shownFile, changes: [] });
   for (const entry of draft.values()) {
@@ -380,7 +385,7 @@ function requests(shownFile, everywhere) {
   const shared = all.filter((f) => f.file === "global");
   const projects = all.filter((f) => f.file === "project");
   const sets = projects.length
-    ? projects.map((p, i) => [p.project, (i && !everywhere ? [] : shared).concat(p)])
+    ? projects.map((p) => [p.project, shared.concat(p)])
     : shared.length ? [[own, shared]] : [];
   return sets.map(([project, list]) => ({ ...(project ? { project } : {}), files: list.map(asSent) }));
 }
@@ -402,17 +407,22 @@ async function check() {
   const problems = new Map();
   const states = new Map();
   const answers = [];
-  for (const body of requests(editorFile(), true)) {
+  for (const body of requests(editorFile())) {
     const result = await post("/json/check", body);
     if (mine !== asked) return;
     if (!result.ok) {
       $("#status").textContent = said(result);
+      if (raw) {  // nothing was checked: nothing stays listed as "ok"
+        $("#problems").replaceChildren();
+        $("#checks").replaceChildren(element("li", "not checked: " + said(result), "warning"));
+        release(said(result));
+      }
       return;
     }
     answers.push(result);
   }
   known = new Map();
-  const rank = ["not checked", "ok", "warning", "failed"];
+  const rank = ["ok", "not checked", "warning", "failed"];  // the worst of the answers shows
   for (const answer of answers) {
     for (const one of answer.files) {
       known.set(one.path, { file: one.file, path: one.path, sha256: one.sha256,
@@ -456,7 +466,11 @@ function fold(one) {
 // The editor shows the draft: take the server's text unless it is being typed.
 function follow(one, rewritten) {
   const mine = editorFile();
-  if (!mine || one.path !== mine.path || one.text === null) return;
+  if (!mine || one.path !== mine.path) return;
+  if (one.text === null) {
+    release("the draft of this file cannot be applied");
+    return;
+  }
   const entries = entriesOf(one.path);
   const last = entries[entries.length - 1];
   const area = $("#raw-text");
@@ -464,13 +478,25 @@ function follow(one, rewritten) {
     area.value = one.text;
     numbers();
   }
+  behind = false;
   area.readOnly = false;
 }
 
 // Holds the editor until the check answers with the text of a changed draft.
 function hold(path) {
   const mine = editorFile();
-  if (mine && mine.path === path) $("#raw-text").readOnly = true;
+  if (mine && mine.path === path) {
+    behind = true;
+    $("#raw-text").readOnly = true;
+  }
+}
+
+// No such text is coming: the editor opens again, and says what typing costs.
+function release(why) {
+  const area = $("#raw-text");
+  if (!editorFile() || !area.readOnly) return;
+  area.readOnly = false;
+  $("#status").textContent = why + "; the editor does not show this file's pending changes, and typing replaces them";
 }
 
 function fix(problem) {
@@ -497,13 +523,16 @@ async function move(key, slug) {
     return;
   }
   $("#status").textContent = key + " moved to " + result.project + " in the draft";
+  const to = result.files.find((one) => one.file === "project");
   for (const one of result.files) {
     const project = one.file === "project";
     hold(one.path);
-    put(one.path + "\nmove " + key, { file: one.file, path: one.path, sha256: one.sha256,
-      project: project ? result.project : "", key, change: one.added,
+    // Under a form edit's id, so a later edit or clear of the field replaces it.
+    put(one.path + "\n" + one.added.key, { file: one.file, path: one.path, sha256: one.sha256,
+      project: project ? result.project : "", key: one.added.key, change: one.added,
       before: project ? "(unset)" : "(global)",
-      after: project ? shown(one.added.value) : "(moved to " + result.project + ")" });
+      after: project ? shown(one.added.value) : "(moved to " + result.project + ")",
+      ...(project ? {} : { moved: { path: to.path, key: to.added.key } }) });
   }
   keep();
   recheck(0);
@@ -543,6 +572,7 @@ function numbers() {
 function typed() {
   const mine = editorFile();
   const area = $("#raw-text");
+  behind = false;  // the text is the draft now
   const first = entriesOf(mine.path)[0];
   if (first) mine.sha256 = first.sha256;
   drop(mine.path);
@@ -583,9 +613,13 @@ function editor() {
     const entries = entriesOf(mine.path);
     const last = entries[entries.length - 1];
     if (last && isRaw(last)) area.value = last.change.text;
-    else if (last) area.readOnly = true;
+    else if (last) hold(mine.path);
     area.addEventListener("input", typed);
     $("#format").addEventListener("click", () => {
+      if (behind) {  // formatting the old text would replace the pending changes
+        $("#status").textContent = "not formatted: the editor does not show this file's pending changes";
+        return;
+      }
       try {
         area.value = indented(area.value);
       } catch (error) {
@@ -631,28 +665,20 @@ const why = (result) => /^(run-|other-file)/.test(result.reason) ? result.errors
   : result.reason === "changed-on-disk" ? "changed on disk, Discard and redo the change"
   : "not saved: " + result.reason;
 
+// One POST for the whole draft: the server writes all of it or none of it.
 async function save() {
-  const done = { saved: [], warnings: [], errors: [], status: "" };
+  const saves = requests(null);
   $("#save").disabled = true;
-  for (const body of requests(null, false)) {
-    const result = await post("/save", body);
-    if (!result.ok) {
-      if (!done.saved.length) {
-        report(result);
-        $("#status").textContent = why(result);
-        render();
-        return;
-      }
-      done.errors = result.errors;
-      done.status = why(result);
-      break;
-    }
-    for (const one of body.files) drop(one.path);
-    keep();
-    done.saved.push(...result.saved);
-    done.warnings.push(...result.warnings);
+  const result = await post("/save", saves.length === 1 ? saves[0] : { saves });
+  if (!result.ok) {
+    report(result);
+    $("#status").textContent = why(result);
+    render();
+    return;
   }
-  sessionStorage.setItem("talos-saved", JSON.stringify(done));
+  for (const body of saves) for (const one of body.files) drop(one.path);
+  keep();
+  sessionStorage.setItem("talos-saved", JSON.stringify(result));
   location.reload();
 }
 
@@ -709,8 +735,7 @@ if (saved) {
   sessionStorage.removeItem("talos-saved");
   const result = JSON.parse(saved);
   report(result);
-  const names = "saved: " + result.saved.map((s) => s.file).join(", ");
-  $("#status").textContent = result.status ? names + "; " + result.status : names;
+  $("#status").textContent = "saved: " + result.saved.map((s) => s.file).join(", ");
 } else if ($("#save")) {
   stale();
 }

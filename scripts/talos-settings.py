@@ -769,8 +769,9 @@ class Handler(BaseHTTPRequestHandler):
                 status = 200
                 scope, global_path = self.server.scope, global_config_path()
                 if path == "/save":
-                    project = talos_settings_projects.save_target(scope, global_path, raw)
-                    result = talos_settings_save.save(raw, global_path, project)
+                    requests = [(one, talos_settings_projects.save_target(scope, global_path, one))
+                                for one in talos_settings_save.requests_of(raw)]
+                    result = talos_settings_save.save(requests, global_path)
                 else:
                     result = POSTS[path](scope, global_path, raw)
             except talos_settings_save.Refused as refused:
