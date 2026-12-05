@@ -142,10 +142,18 @@ def leaves(node, prefix=""):
     return {prefix: json.dumps(node, ensure_ascii=False)} if prefix else {}
 
 
+def shown(key, text):
+    """A leaf's JSON text as the pending list may show it: at or below a
+    secret-typed key, only an env:NAME reference."""
+    secret = any((key + ".").startswith(row[0] + ".") for row in saving.table_rows() if row[1] == "secret")
+    return saving.MASKED if secret and not saving.is_reference(json.loads(text)) else text
+
+
 def diff(old, new):
     """The keys a draft changes, for the pending list of a raw edit."""
     before, after = leaves(old), leaves(new)
-    return [{"key": k, "before": before.get(k, "(unset)"), "after": after.get(k, "(removed)")}
+    return [{"key": k, "before": shown(k, before[k]) if k in before else "(unset)",
+             "after": shown(k, after[k]) if k in after else "(removed)"}
             for k in dict.fromkeys(list(before) + list(after)) if before.get(k) != after.get(k)]
 
 

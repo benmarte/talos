@@ -41,6 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LOADER_TIMEOUT_S = 60
 WARN = "pipeline-config: [warn] "
 REF = re.compile(r"env:[A-Za-z_][A-Za-z0-9_]*\Z")  # pipeline-config.sh's _REF
+MASKED = "<masked>"  # what pipeline-config.sh --show prints for a literal secret
 
 
 @functools.lru_cache(maxsize=None)

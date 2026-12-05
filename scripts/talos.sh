@@ -1077,7 +1077,7 @@ _talos_env_enum() {
 _talos_base_branch() {
   local _b
   _b="$(cfg base_branch)"
-  [ -n "$_b" ] || _b="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+  [ -n "$_b" ] || _b="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   printf '%s' "${_b:-main}"
 }
 
@@ -7584,12 +7584,13 @@ _talos_run_dispatch() {
   if [ "$_role" = qa ]; then
     _qawt="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
     _pargs+=(--worktree "$_qawt")
-    # #1131: a clamped QA stage cannot sit through a long qa-run, so it runs here.
-    if _talos_verify_clamped qa; then
-      _talos_run_qa_prerun "$_pr" "$_n" "$_qawt"
-      _pargs+=(--qa-run-rc "$_qrc")
-    fi
   fi
+  # #1183: a stage that judges the PR takes its profile from the base, never from
+  # the checkout. A clamped QA's `qa-run` runs in there too.
+  case "$_role" in
+    reviewer | security | adversarial | qa) _talos_run_pin_profile "$_role" "$_pr" "$_n" "$_qawt" ;;
+  esac
+  [ -z "$_qrc" ] || _pargs+=(--qa-run-rc "$_qrc")
   # #1111: the developer runs there too, and its prompt says so.
   [ "$_role" != developer ] || _pargs+=(--driver-checkout)
   # #1137: a queue-ejected round names the candidate whose log the prompt quotes.
@@ -7812,21 +7813,10 @@ print(min(new) if new else "")' "$_o0" "$_o1")" || _w=""
 # stops the run. stdout and stderr are captured in the run's scratch and copied to
 # <checkout>/.talos/qa-run-<pr>.out only after qa-run returns, so nothing the
 # checked-out PR holds there (a tracked file, a `.talos` link) stands in for them.
-# QA's role profile is pinned before the pre-run (#1169): the checkout is on the PR
-# head (the developer branches here, qa-run leaves it there), whose
-# `.claude/agents/qa.md` would otherwise define the QA that judges it. So the repo
-# override is read from origin/<base>, fetched first, never from the working tree,
-# else the install's copy is used (`--base-profile`). It is held in this shell
-# while the PR's code runs (which is told a path in the scratch), and written to
-# the scratch only afterwards. A base that cannot be fetched or read, or no
-# profile to pin, is a dispatch failure before qa-run: the next run retries.
 # Sets the caller's _qrc to the exit status, which the QA prompt states (no status
-# is judged here), and _qprof to the pinned profile.
+# is judged here).
 _talos_run_qa_prerun() {
   local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _cap="$_CFG_CACHE_DIR/qa-run-out.$1" _out _mutated
-  local _pin="$_CFG_CACHE_DIR/qa-profile.md" _body
-  _body="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --base-profile qa "$(_talos_base_branch)" < /dev/null 2>"$_CFG_CACHE_DIR/err")" \
-    || { _talos_relay base-profile "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"; _run_fail role-profile; }
   _out="$(_talos_qa_run_out "$_wt" "$_pr")"
   rm -f "$_res" "$_cap" || _talos_stop scratch-unavailable
   _guard_collect
@@ -7842,7 +7832,29 @@ _talos_run_qa_prerun() {
   fi
   { [ ! -L "$_wt/.talos" ] && mkdir -p "$_wt/.talos" && rm -f "$_out" && cp "$_cap" "$_out"; } \
     || _talos_stop scratch-unavailable
-  { rm -f "$_pin" && printf '%s\n' "$_body" > "$_pin"; } || _talos_stop scratch-unavailable
+}
+
+# _talos_run_pin_profile <role> <pr> <issue> <checkout> (#1169, #1183): the role
+# profile of a stage that judges the PR (reviewer, security, adversarial, qa).
+# The driver's checkout can already be on the PR head (the developer branches
+# there, qa-run leaves it there), whose `.claude/agents/<role>.md` would otherwise
+# define the stage that judges it. So the repo override is read from
+# origin/<base>, fetched first, never from the working tree, else the install's
+# copy is used (`--base-profile`). A base that cannot be fetched or read, or no
+# profile to pin, is a dispatch failure before the agent: the next run retries.
+# A clamped QA's pre-run (#1131) happens here, after the read: the text is held in
+# this shell while the PR's code runs (which is told a path in the scratch), and
+# written to the scratch only afterwards. <checkout> is QA's, empty for the rest.
+# Sets the caller's _qprof to the pinned profile (the pre-run sets its _qrc).
+_talos_run_pin_profile() {
+  local _role="$1" _pin="$_CFG_CACHE_DIR/$1-profile.md" _held
+  _held="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --base-profile "$_role" "$(_talos_base_branch)" < /dev/null 2>"$_CFG_CACHE_DIR/err")" \
+    || { _talos_relay base-profile "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"; _run_fail role-profile; }
+  # #1131: a clamped QA stage cannot sit through a long qa-run, so it runs here.
+  if [ "$_role" = qa ] && _talos_verify_clamped qa; then
+    _talos_run_qa_prerun "$2" "$3" "$4"
+  fi
+  { rm -f "$_pin" && printf '%s\n' "$_held" > "$_pin"; } || _talos_stop scratch-unavailable
   _qprof="$_pin"
 }
 
