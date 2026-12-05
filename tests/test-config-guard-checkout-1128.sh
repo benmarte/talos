@@ -4,7 +4,8 @@
 #   AC1  the stage detaches HEAD at a commit with a different tracked repo config
 #   AC2  ... at a commit that tracks no repo config
 #   AC3  `talos.sh run`'s pre-run qa-run does the same: QA is dispatched
-#   AC4  HEAD moved, then the config edited away from that commit's copy: 78 (same)
+#   AC4  HEAD moved, then the config edited away from that commit's copy, also
+#        when the stage commits the edit: 78 (same)
 #   AC5  the config edited without moving HEAD: 78 (same)
 #   AC6  HEAD moved and the user-level config changed: 78 (same)
 # AC7 is prose. Every test runs on stubs under make_sandbox: no GitHub write, no
@@ -69,6 +70,25 @@ assert_eq "78" "$RC" "AC4 a config created where the new commit tracks none stil
 assert_contains "$STDERR" "$LINE" "AC4 ... and names the repo config"
 rm -f "${REPO_CFG:?}"
 
+# ── AC4: a commit the stage adds is not a checkout ───────────────────────────
+run_stage "printf '{\"x\": 1}\\n' > '$REPO_CFG' && git commit -qam x"
+assert_eq "78" "$RC" "AC4 a config edited and committed by the stage still exits 78"
+assert_contains "$STDERR" "$LINE" "AC4 ... and names the repo config"
+run_stage "git rm -q talos.pipeline.json && git commit -qm x"
+assert_eq "78" "$RC" "AC4 a config removal committed by the stage still exits 78"
+run_stage "git checkout -q --detach $NONE && printf '{\"x\": 1}\\n' > '$REPO_CFG' && git add talos.pipeline.json && git commit -qm x"
+assert_eq "78" "$RC" "AC4 a config created and committed by the stage still exits 78"
+rm -f "${REPO_CFG:?}"
+# A replace ref the stage writes does not make its commit an older one.
+run_stage "printf '{\"x\": 1}\\n' > '$REPO_CFG' && git commit -qam x && n=\$(git rev-parse HEAD) && git replace -f --graft $NONE \"\$n\""
+assert_eq "78" "$RC" "AC4 a replace ref does not hide the stage's own commit"
+git replace -d "$NONE" >/dev/null 2>&1
+# A clean filter the stage sets up does not make an edit match the tracked copy.
+run_stage "git checkout -q --detach $OTHER && git config filter.t.clean 'git cat-file blob $OTHER:talos.pipeline.json' && printf 'talos.pipeline.json filter=t\\n' > .git/info/attributes && printf '{\"x\": 1}\\n' > '$REPO_CFG'"
+assert_eq "78" "$RC" "AC4 a clean filter does not hide an edit"
+rm -f .git/info/attributes
+git config --unset filter.t.clean
+
 # ── AC5: an edit without moving HEAD ─────────────────────────────────────────
 run_stage "printf '{\"x\": 1}\\n' > '$REPO_CFG'"
 assert_eq "78" "$RC" "AC5 a config edited without moving HEAD still exits 78"
@@ -80,6 +100,29 @@ assert_eq "78" "$RC" "AC6 HEAD moved and the user config changed: exit 78"
 assert_contains "$STDERR" "pipeline-agent: reason=config-mutated role=developer file=$USER_CFG" \
   "AC6 ... and the line names the user-level file"
 printf '{"roles": {"pm": true}}\n' > "$USER_CFG"
+
+# ── AC1: the PR head the stage fetches (no local ref held it before) ─────────
+# FETCHED is made in a second clone; only the provider's pr-head names it.
+git clone -q . "$SANDBOX/elsewhere" 2>/dev/null
+git -C "$SANDBOX/elsewhere" checkout -q --detach "$START"
+printf '{"issues": {"max_parallel": 2}}\n' > "$SANDBOX/elsewhere/talos.pipeline.json"
+git -C "$SANDBOX/elsewhere" -c user.name=t -c user.email=t@example.invalid commit -qam fetched
+FETCHED="$(git -C "$SANDBOX/elsewhere" rev-parse HEAD)"
+VCS="$HOME/.talos/scripts/pipeline-vcs.sh"
+cp "$VCS" "$SANDBOX/vcs.real"
+printf '#!/usr/bin/env bash\n[ "$1" = pr-head ] && [ "$2" = 12 ] && echo %s\n' "$FETCHED" > "$VCS"
+FETCH="git fetch -q '$SANDBOX/elsewhere' HEAD && git checkout -q --detach FETCH_HEAD"
+git checkout -q -f --detach "$START"
+TALOS_PR=12 STUB_CLAUDE_HOOK="$FETCH" bash "$AGENT" qa "the task text" >/dev/null 2>"$ERR" </dev/null
+RC=$?
+assert_eq "$FETCHED" "$(git rev-parse HEAD)" "AC1 the QA stage left HEAD at the fetched PR head"
+assert_eq "0" "$RC" "AC1 the PR head fetched during the stage is a checkout"
+git checkout -q -f --detach "$START"
+TALOS_PR=12 STUB_CLAUDE_HOOK="$FETCH && printf '{\"x\": 1}\\n' > '$REPO_CFG' && git commit -qam x" \
+  bash "$AGENT" qa "the task text" >/dev/null 2>"$ERR" </dev/null
+RC=$?
+assert_eq "78" "$RC" "AC4 a config committed on top of the fetched PR head still exits 78"
+cp "$SANDBOX/vcs.real" "$VCS"
 
 # ── AC3: talos.sh run's pre-run qa-run checks out the other commit ───────────
 GS="$SANDBOX/gs"
@@ -146,7 +189,7 @@ export PIPELINE_CONFIG="$REPO_CFG"
 
 printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"ready"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.json"
 printf ready > "$STUB_DIR/pr-is-draft.12"; printf 1 > "$STUB_DIR/pr-is-draft.12.rc"
-printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
+printf '%s' "$RUN_OTHER" > "$STUB_DIR/pr-head.12"   # no local ref holds it
 printf '0\n' > "$STUB_DIR/events.cost.line.rc"
 python3 -I -c 'import json
 spec = "**PM spec:** greeting\n\n**Acceptance criteria:**\n- [ ] AC1 `greet` prints hello (test)\n\n**Tests:** `tests/test-a.sh`\n"
