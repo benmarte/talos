@@ -145,6 +145,7 @@
 68 test-fix-on-first-findings.sh
 32 test-free-text-as-data.sh
 8 test-frozen-run-714.sh
+122 test-gate-fix-round.sh
 4 test-gate-same-head.sh
 0 test-github-api-large-page.sh
 3 test-github-api-link-pinning.sh

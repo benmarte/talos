@@ -103,10 +103,10 @@ assert_eq "20" "$(printf '%s\n' "$OUT" | awk '/^job /{j=$2; next} {n[j]++} END{p
 # ── AC3 ──────────────────────────────────────────────────────────────────────
 config '["test"]'
 checks "test:700:7:fail"
-glog 700 "setup" "FAIL  AC9 rejects" "      expected: a | actual: b" "RESULT: 1 of 1 test file(s) FAILED" "teardown noise"
+glog 700 "setup" "FAIL  suite rejects" "      expected: a | actual: b" "RESULT: 1 of 1 test file(s) FAILED" "teardown noise"
 excerpt 12
 assert_eq "job test (run 700):
-FAIL  AC9 rejects
+FAIL  suite rejects
       expected: a | actual: b
 RESULT: 1 of 1 test file(s) FAILED" "$OUT" "AC3 a log with runner result lines keeps only those, no tail added"
 
@@ -173,8 +173,8 @@ gates() {  # gates <id> <role>
   config '["unit"]'; checks "unit:800:8:fail"; no_comments
   pa "$_role"; refused "$_id" "$_role" "required check red, parallel off, queue_ci pr"
 }
-gates AC9 qa
-gates AC10 docs
+gates "AC9" qa
+gates "AC10" docs
 for role in qa docs; do
   config '["unit"]'; checks "unit:800:8:pass"; no_comments
   pa "$role"; stamped "$role" "green CI"
