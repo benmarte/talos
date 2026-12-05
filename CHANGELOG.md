@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: on azure, `create-issue` now refuses a `--label` that starts with `@` or contains `=@`, and `create-pr` a body file whose content starts with `@` (exit 2, no `az` call), because `az` would read a local file into the work item's tags or the PR description; a label or body that merely contains `@` passes as before, and both verbs refuse a body file they cannot read (exit 1) instead of publishing an empty description (#1194)
 - fix: `talos.sh map` run in a git submodule now records the submodule's checkout as the project's root, not `<super>/.git/modules`, so the Projects page no longer shows it as "folder missing" and a global save's live-run check reads the submodule's own lanes (#1170)
 - fix: the `talos.sh settings` form pages show a literal in a secret-typed key as `<masked>` and refuse to save anything but an `env:NAME` reference there (Raw JSON still shows the file as written), and under `talos.sh run` a QA stage whose `qa-run` the driver runs first takes a repo `qa.md` override only from `origin/<base>` (else the install's profile), never from the checkout of the PR head, so an uncommitted or unmerged override no longer applies to it, and a base that cannot be fetched or read stops the run
 - fix: on azure, `create-issue` and `create-pr` now refuse a title that starts with `@` or contains `=@` (exit 2, no `az` call), because `az` would read a local file into the title; other titles containing `@` pass as before (#1192)
