@@ -3,8 +3,9 @@
 # already be on the PR head (the developer branched there; the driver's qa-run
 # leaves it there), so QA's role profile never comes from the working tree: the
 # repo's override is read from origin/<base>, else the install's profile (#1169).
-#   AC6  a clamped QA's prompt carries the base profile, none of the PR head's
-#   AC7  an unclamped QA and every other role resolve theirs as before (same)
+#   AC6  a clamped QA's prompt carries the base profile, none of the PR head's;
+#        a base that cannot be fetched or read stops the run
+#   AC7an unclamped QA and every other role resolve theirs as before (same)
 # AC8 is prose. Every test runs on stubs under make_sandbox: no GitHub write, no
 # LLM call. pipeline-agent.sh is the real one; the claude CLI is the stub.
 set -u
@@ -78,17 +79,20 @@ TALOS_claudehook1169Vp6Js
 export STUB_CLAUDE_HOOK='. "$SANDBOX/claude-hook"'
 export SANDBOX
 
-# ssh is refused, so the driver's best-effort fetch of the fake remote leaves
-# origin/main as base_ref set it.
-export GIT_SSH_COMMAND=false
-# base_ref [path]...: origin/main holds exactly these sandbox files.
+# origin is a local bare repo, so the driver's fetch of the base really runs.
+ORIGIN="$SANDBOX/origin.git"
+git init -q --bare "$ORIGIN"
+git -C "$SANDBOX" remote set-url origin "$ORIGIN"
+# base_ref [path]...: origin's main holds exactly these sandbox files; there is
+# no local tracking ref, so only a fetch can show them.
 base_ref() {
   local tree commit
   rm -f "$SANDBOX/.base-index"
   [ "$#" -eq 0 ] || GIT_INDEX_FILE="$SANDBOX/.base-index" git -C "$SANDBOX" add -f -- "$@"
   tree="$(GIT_INDEX_FILE="$SANDBOX/.base-index" git -C "$SANDBOX" write-tree)"
   commit="$(git -C "$SANDBOX" commit-tree "$tree" -m base)"
-  git -C "$SANDBOX" update-ref refs/remotes/origin/main "$commit"
+  git -C "$SANDBOX" push -q -f "$ORIGIN" "$commit:refs/heads/main"
+  git -C "$SANDBOX" update-ref -d refs/remotes/origin/main
 }
 
 RUN="$GS/talos.sh"
@@ -216,6 +220,50 @@ assert_eq "1" "$RC" "AC6 no base or install profile stops the run" "$(stop_text)
 assert_eq "0" "$(jcount '^agent qa$')" "AC6 ... and QA is not dispatched on the PR head's file"
 assert_eq "0" "$(jcount '^criteria qa-run')" "AC6 ... nor is the pre-run started"
 assert_contains "$(stop_text)" "reason=role-profile" "AC6 ... naming the role profile"
+
+# A base that cannot be read is not "no override on the base": the run stops.
+unread() {
+  assert_eq "1" "$RC" "AC6 $1 stops the run" "$(stop_text)"
+  assert_eq "0" "$(jcount '^agent qa$')" "AC6 ... $1: QA is not dispatched on the install's profile"
+  assert_eq "0" "$(jcount '^criteria qa-run')" "AC6 ... $1: nor is the pre-run started"
+  assert_contains "$(stop_text)" "reason=role-profile" "AC6 ... $1: naming the role profile"
+}
+
+# The fetch fails although an earlier one left a tracking ref, which may be stale.
+fixture 2400000
+profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
+base_ref .claude/agents/qa.md
+git -C "$SANDBOX" update-ref refs/remotes/origin/main "$(git -C "$ORIGIN" rev-parse refs/heads/main)"
+git -C "$SANDBOX" remote set-url origin "$SANDBOX/gone.git"
+rn
+git -C "$SANDBOX" remote set-url origin "$ORIGIN"
+unread "a failed fetch of the base"
+
+fixture 2400000
+git -C "$ORIGIN" update-ref -d refs/heads/main
+rn
+unread "a base branch origin does not have"
+
+# The base resolves but its tree cannot be listed.
+REAL_GIT="$(command -v git)"
+export REAL_GIT
+mkdir -p "$SANDBOX/badgit"
+cat > "$SANDBOX/badgit/git" <<'TALOS_badgit1169Rw5Xc'
+#!/usr/bin/env bash
+if [ "${1:-}" = ls-tree ]; then
+  case "$*" in *agents/qa.md*) echo 'fatal: stub: unable to read tree' >&2; exit 128 ;; esac
+fi
+exec "${REAL_GIT:?}" "$@"
+TALOS_badgit1169Rw5Xc
+chmod +x "$SANDBOX/badgit/git"
+fixture 2400000
+profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
+base_ref .claude/agents/qa.md
+OLD_PATH="$PATH"
+PATH="$SANDBOX/badgit:$PATH"
+rn
+PATH="$OLD_PATH"
+unread "a failed ls-tree of the base"
 
 # ── AC7: no pre-run, and the other roles ─────────────────────────────────────
 fixture 600000
