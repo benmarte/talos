@@ -481,6 +481,12 @@
 #         pushes nothing blocks, `stop reason=fix-round-unchanged-head`) (#850).
 #         A gate `redispatch reason=queue-ejected` (#931) is the same developer
 #         fix round, its summary `PR #<pr> was ejected from the merge queue: ...`.
+#         A round red CI started, that one or the QA round after the driver's CI
+#         wait answered red, whose developer ends `BLOCKED` or pushes nothing
+#         while CI is still red at the unchanged head (the PR still `ejected`
+#         there; `pr-checks-required` still `failed:`) blocks PR and issue and ends
+#         `stop verdict=ask-owner reason=ci-still-red pr=<M> issue=<N>`, exit 0,
+#         instead of `stage-blocked` or an unchanged-head stop (#1137).
 #         A gate `wait reason=queued` (merge.queue: talos) runs `queue run` once
 #         (the runner that holds the lock drains the queue, #981) and ends `stop queue <its lines, warns dropped>` (exit 0, #930).
 #         An untargeted run drains the queue: once `post-merge` reports the
@@ -566,7 +572,7 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable (exit 1; 2 for usage),
@@ -574,8 +580,9 @@
 #         qa-fail-unchanged-head spec-unusable fix-round-unchanged-head
 #         checkout-return-failed same-verdict-same-head qa-flaky issue-closed (#1057: the
 #         issue reads closed, or its PR merged, right before a dispatch) duplicate-pr
-#         (#1073: `next` found two open PRs for one issue); plus the stop reasons
-#         of `next`, passed through (exit 1)
+#         (#1073: `next` found two open PRs for one issue) ci-still-red (#1137, on
+#         a `verdict=ask-owner` line); plus the stop reasons of `next`, passed
+#         through (exit 1)
 #   warn: notify-failed board-failed spend-upsert-failed lease-release-failed
 #         map-failed (the run's first map failure only, then the map is off for the
 #         run; at the run's end: one stderr line, the end line already out)
