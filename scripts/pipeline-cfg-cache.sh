@@ -68,6 +68,22 @@ if [ -n "$_CFG_CACHE_DIR" ]; then
 fi
 _CFG_CACHE_FILE="$_CFG_CACHE_DIR/dump"
 _CFG_CACHE_DONE="$_CFG_CACHE_DIR/done"
+_CFG_CACHE_IDX="$_CFG_CACHE_DIR/index"
+
+# _cfg_build_index -- write the dump's pairs once as "\n<key>\t<value>" lines, a
+# newline in a value stored as \037 (unit separator), so cfg() finds a key with a
+# single read and a pattern match. A key holding a tab or newline, or a value
+# already holding \037, leaves no index: cfg() then walks the dump as before.
+_cfg_build_index() {
+  [ -n "$_CFG_CACHE_DIR" ] && [ -f "$_CFG_CACHE_FILE" ] || return 0
+  local _k _v _out=$'\n'
+  while IFS= read -r -d '' _k && IFS= read -r -d '' _v; do
+    case "$_k" in *$'\t'* | *$'\n'*) return 0 ;; esac
+    case "$_v" in *$'\037'*) return 0 ;; esac
+    _out="$_out$_k"$'\t'"${_v//$'\n'/$'\037'}"$'\n'
+  done < "$_CFG_CACHE_FILE"
+  printf '%s' "$_out" > "$_CFG_CACHE_IDX.tmp" && mv -f "$_CFG_CACHE_IDX.tmp" "$_CFG_CACHE_IDX"
+}
 
 # cfg KEY [DEFAULT] -- same contract as `pipeline-config.sh KEY [DEFAULT]`:
 # prints the resolved value when KEY is set in a config layer; else DEFAULT
@@ -105,10 +121,23 @@ cfg() {
         kill -s TERM "$$"
         return 1
       fi
+      _cfg_build_index
       : > "$_CFG_CACHE_DONE"
     fi
-    if [ -f "$_CFG_CACHE_FILE" ]; then
-      local _k _v
+    local _k _v
+    if [ -f "$_CFG_CACHE_IDX" ]; then
+      # One read of the whole index and a pattern match: a lookup used to walk
+      # the dump pair by pair, ~20 ms for a key that is not set.
+      _v=""
+      IFS= read -r -d '' _v < "$_CFG_CACHE_IDX" || :
+      case "$_v" in
+        *$'\n'"$_key"$'\t'*)
+          _v="${_v#*$'\n'"$_key"$'\t'}"
+          _v="${_v%%$'\n'*}"
+          printf '%s' "${_v//$'\037'/$'\n'}"
+          return 0 ;;
+      esac
+    elif [ -f "$_CFG_CACHE_FILE" ]; then
       while IFS= read -r -d '' _k && IFS= read -r -d '' _v; do
         if [ "$_k" = "$_key" ]; then
           printf '%s' "$_v"
