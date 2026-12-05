@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix: parallel lanes no longer all wait on the first lane's PR: untargeted `talos.sh next` passes over open PRs whose issue another run holds a lease on and takes the next PR or a ready issue while the leases are below `issues.max_parallel`, answering `wait reason=lease` only when the cap is full or every PR is leased and there is nothing else to dispatch (#1133)
+- feat: `talos.sh settings [--repo DIR] [--port N] [--no-open]` serves a read-only page of every config key at every layer (default, global file, profiles, project file, env) with the value in effect and where it came from; it runs in the foreground on 127.0.0.1 only, behind a per-run token URL, and exits after 600 idle seconds (`TALOS_SETTINGS_IDLE_S`) or on Ctrl-C (#1146)
 - fix: a blocked PR resumes after the owner answers even when the review agent posted its verdict inside the bold (`**Adversarial review: FINDINGS (1 blocking)**`) or as a heading (`## Security review: FINDINGS (1)`); before, the run stopped with `state-unavailable` (#1149)
 
 ## [0.25.0] - 2026-12-04
