@@ -195,6 +195,16 @@ assert_eq "900" "$(j draft_key "$RESP" global agents.roles.qa.stage_timeout_s 2>
 assert_eq "" "$(j problems "$RESP" 2>&1)" "AC2 the renamed draft has no problem"
 assert_eq "200" "$(post /save "$(j raw global "$GFILE" "$TEXT")")" "AC2 a save with only that warning succeeds"
 assert_eq "yes" "$(cmp -s "$TEXT" "$GFILE" && echo yes)" "AC2 the file holds the text as typed"
+printf '%s\n' '{"agents": {"model": "sonnet"}}' > "$GFILE"
+printf '%s\n' '{"verify": ["npm test"], "verify_commands": ["old"]}' > "$PFILE"
+snap "$PFILE"
+assert_eq "200" "$(post /json/check "$(j form project "$PFILE" '[]')")" "AC2 a misspelling beside a bare verify list is checked"
+assert_eq "warning project 1 verify_commands None" "$(j problems "$RESP" 2>&1)" "AC2 no Fix it onto the bare list's own commands"
+FIX='[{"op": "rename", "key": "verify_commands", "to": "verify.commands"}]'
+assert_eq "422" "$(post /save "$(j form project "$PFILE" "$FIX")")" "AC2 a rename onto the bare verify list is refused"
+assert_contains "$(resp)" "cannot rename it to verify.commands" "AC2 the refusal names the target"
+assert_eq "yes" "$(unchanged "$PFILE")" "AC2 and the verify commands are kept"
+printf '%s\n' '{"base_branch": "main"}' > "$PFILE"
 
 # ── AC3: text that does not parse ────────────────────────────────────────────
 printf '{\n  "agents": {\n    "model": "opus"\n    "effort": "low"\n  }\n}\n' > "$TEXT"
