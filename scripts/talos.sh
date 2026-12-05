@@ -1914,18 +1914,17 @@ for c in json.load(sys.stdin)["comments"]:
     ls = lines(c["body"])
     if ls[-1].strip() == MARK:
         found = ls
-found_none = found is None
-found = found or []
+want_sha = sys.argv[3:] == ["candidate"]
+if found is None:
+    print("" if want_sha else "none")
+    sys.exit(0)
 found = found[:next((i for i, l in enumerate(found) if l.startswith("```")), len(found))]
 data = [l.strip() for l in found if l.strip().startswith("queue:")]
 e = EJECTED.match(data[0]) if len(data) == 1 else None
-if sys.argv[3:] == ["candidate"]:
+if want_sha:
     cand = re.compile(r"Failing check: .* on candidate \S+ at ([0-9a-f]{40}):(?: \S*)?\Z")
     shas = [m.group(1) for m in (cand.match(l.strip()) for l in found) if m]
     print(shas[0] if e and len(shas) == 1 else "")
-    sys.exit(0)
-if found_none:
-    print("none")
     sys.exit(0)
 if e:
     print("ejected %s %s" % e.groups())
@@ -4377,7 +4376,7 @@ _talos_ci_excerpt_of() {
 }
 
 # _talos_pr_red <pr>: 0 when `pr-checks-required` answers `failed:` at the PR
-# head; a green, pending or failed read is 1.
+# head; green, pending or a read that fails is 1.
 _talos_pr_red() {
   local _o _rc=0
   _o="$(_vcs pr-checks-required "$1" 2>&1 > /dev/null)" || _rc=$?
