@@ -164,6 +164,9 @@ assert_eq "200" "$(save global '[{"op": "set", "key": "notifications.slack.webho
 assert_eq '"env:SLACK_HOOK"' "$(j get "$GFILE" notifications.slack.webhook)" "AC4 the env:NAME value is written"
 
 # ── AC5: an unknown key saves with the loader's warning ──────────────────────
+# AC2's profile roles replace the base agents.roles whole, so the loader would
+# never read the key below: drop them first.
+save global '[{"op": "clear", "key": "agents.profiles.p1.roles.security.model"}]' > /dev/null
 assert_eq "200" "$(save global '[{"op": "set", "key": "agents.roles.qa.stage_timout_s", "value": 90}]')" "AC5 the unknown key saves"
 assert_contains "$(resp)" "did you mean 'agents.roles.qa.stage_timeout_s'" "AC5 the response lists the loader's suggestion"
 assert_eq "90" "$(j get "$GFILE" agents.roles.qa.stage_timout_s)" "AC5 the key is in the file"

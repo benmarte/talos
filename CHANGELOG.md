@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat: the `talos.sh settings` page now edits and saves: a field on every key, per role, per profile (new, duplicate, make active, delete) and per project, one draft with a pending-changes list, and a Save that runs the config loader's own checks first and refuses a file changed on disk or a repository with a live run (#1147)
 - feat: `talos.sh settings [--repo DIR] [--port N] [--no-open]` serves a read-only page of every config key at every layer (default, global file, profiles, project file, env) with the value in effect and where it came from; it runs in the foreground on 127.0.0.1 only, behind a per-run token URL, and exits after 600 idle seconds (`TALOS_SETTINGS_IDLE_S`) or on Ctrl-C (#1146)
 - fix: a blocked PR resumes after the owner answers even when the review agent posted its verdict inside the bold (`**Adversarial review: FINDINGS (1 blocking)**`) or as a heading (`## Security review: FINDINGS (1)`); before, the run stopped with `state-unavailable` (#1149)
 
