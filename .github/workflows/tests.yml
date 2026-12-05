@@ -10,7 +10,7 @@
 # runs on macOS: the nightly canary (canary.yml, job `macos`) runs the full
 # suite there instead, so macOS drift is caught the next night (#970).
 #
-# Layout: the suite runs as 4 time-balanced shards (`run-tests.sh --shard i/n`,
+# Layout: the suite runs as 8 time-balanced shards (`run-tests.sh --shard i/n`,
 # weights in tests/timings.txt) in parallel, plus a tiny `count` job for the
 # base-ref test-file count check (once, not per shard), plus `workflow-lint`
 # (actionlint on every workflow file and CI template, #1006). The final job `test`
@@ -110,7 +110,7 @@ jobs:
       matrix:
         # ubuntu-latest only, on every event (PR, push to main, merge-queue candidate).
         os: ['ubuntu-latest']
-        shard: ['1/4', '2/4', '3/4', '4/4']
+        shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']
     # A hung test must cost half an hour, not GitHub's 6-hour default (#479). A shard takes a few minutes.
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
