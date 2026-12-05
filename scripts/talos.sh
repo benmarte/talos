@@ -7339,19 +7339,24 @@ print(min(new) if new else "")' "$_o0" "$_o1")" || _w=""
 # stops the run. stdout and stderr are captured in the run's scratch and copied to
 # <checkout>/.talos/qa-run-<pr>.out only after qa-run returns, so nothing the
 # checked-out PR holds there (a tracked file, a `.talos` link) stands in for them.
-# QA's role profile is pinned before the pre-run (#1169): qa-run leaves the
-# checkout on the PR head, whose `.claude/agents/qa.md` would otherwise define the
-# QA that judges it. It is resolved as the dispatch would, held in this shell
-# while the PR's code runs (which is told a path in the scratch), and written to
-# the scratch only afterwards. No profile to pin is a dispatch failure.
+# QA's role profile is pinned before the pre-run (#1169): the checkout is on the PR
+# head (the developer branches here, qa-run leaves it there), whose
+# `.claude/agents/qa.md` would otherwise define the QA that judges it. So the repo
+# override is read from origin/<base> after one best-effort fetch, never from the
+# working tree, else the install's copy is used (`--base-profile`). It is held in
+# this shell while the PR's code runs (which is told a path in the scratch), and
+# written to the scratch only afterwards. No profile to pin is a dispatch failure.
 # Sets the caller's _qrc to the exit status, which the QA prompt states (no status
 # is judged here), and _qprof to the pinned profile.
 _talos_run_qa_prerun() {
   local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _cap="$_CFG_CACHE_DIR/qa-run-out.$1" _out _mutated
-  local _pin="$_CFG_CACHE_DIR/qa-profile.md" _src _body
-  _src="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --resolve-profile qa < /dev/null 2>"$_CFG_CACHE_DIR/err")" \
-    && _body="$(cat "$_src" 2>>"$_CFG_CACHE_DIR/err")" \
-    || { _talos_relay resolve-profile "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"; _run_fail role-profile; }
+  local _pin="$_CFG_CACHE_DIR/qa-profile.md" _b _body
+  _b="$(_talos_base_branch)"
+  GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "+refs/heads/$_b:refs/remotes/origin/$_b" < /dev/null > /dev/null 2>&1 || :
+  git rev-parse -q --verify "refs/remotes/origin/$_b^{commit}" > /dev/null 2>&1 \
+    || printf "talos: warn: origin/%s is not readable: QA runs on the install's role profile\n" "$_b" >&2
+  _body="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --base-profile qa "refs/remotes/origin/$_b" < /dev/null 2>"$_CFG_CACHE_DIR/err")" \
+    || { _talos_relay base-profile "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"; _run_fail role-profile; }
   _out="$(_talos_qa_run_out "$_wt" "$_pr")"
   rm -f "$_res" "$_cap" || _talos_stop scratch-unavailable
   _guard_collect

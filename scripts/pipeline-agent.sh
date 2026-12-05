@@ -47,6 +47,13 @@
 #                                             # invalid <role>. pi inline mode
 #                                             # (skills/pipeline/SKILL.md) uses
 #                                             # it: same order as a stage run.
+#        pipeline-agent.sh --base-profile <role> <ref>
+#                                             # (#1169) print the TEXT of the
+#                                             # profile a clamped QA runs on:
+#                                             # the repo override as <ref> holds
+#                                             # it, else the install's. Nothing
+#                                             # is read from the working tree's
+#                                             # overrides. Exit as above.
 #        pipeline-agent.sh --resolve-roles <role>...
 #                                             # --resolve and --check-effort for
 #                                             # every role in one process, five
@@ -75,9 +82,12 @@
 # else exits 2 before any path is built.
 # A stage run with TALOS_ROLE_PROFILE set skips the order and uses that file (it
 # must be a regular file, no symlink: anything else exits 1, never the order).
-# `talos.sh run` sets it for a clamped QA stage to the profile found before its
-# own `qa-run` (#1169): that leaves the checkout on the PR head, whose
-# .claude/agents/qa.md would otherwise define the QA that judges the PR.
+# `talos.sh run` sets it for a clamped QA stage to the profile it pinned with
+# --base-profile before its own `qa-run` (#1169): the checkout is on the PR head
+# (the developer branches there, qa-run leaves it there), whose
+# .claude/agents/qa.md would otherwise define the QA that judges the PR. So 1 and
+# 2 come from origin/<base> (a regular file there; a symlink is skipped), and
+# the install is 3 (an absolute path only) and <scripts>/../agents.
 # --resolve-profile and --check-effort ignore it, and no child inherits it.
 #
 # --check-effort <role> (#445): native claude path only. Prints ONE notice line
@@ -459,30 +469,39 @@ _neutral_profile() {
   printf '%s\n' "$_p"
 }
 
-# _resolve_role_profile <role>: print the profile path (0), or explain on
-# stderr and return 1 (not found) / 2 (invalid role name).
+# _resolve_role_profile <role> [install]: print the profile path (0), or explain
+# on stderr and return 1 (not found) / 2 (invalid role name). With `install`
+# (--base-profile), only the install's copy: no repo override, and no candidate
+# that can be one (a $PWD-relative install, <scripts>/../../agents and
+# <scripts>/../.claude/agents).
 _resolve_role_profile() {
-  local _role="$1" _scripts _agents _neutral _c _alias
+  local _role="$1" _only="${2:-}" _scripts _agents _neutral _c _alias
   if ! _valid_role_name "$_role"; then
     echo "pipeline-agent: invalid role name '$(printf '%s' "$_role" | tr -d '[:cntrl:]')' (lowercase letters, digits and '-' only, starting with a letter)" >&2
     return 2
   fi
   _scripts="$(_resolve_talos_dir pipeline-vcs.sh 2>/dev/null || true)"
+  [ -z "$_only" ] || case "$_scripts" in /*) ;; *) _scripts="" ;; esac
   _agents="${_scripts:+$(cd "$_scripts/.." && pwd)/agents}"
   _neutral="$(_neutral_profile "$_role" || true)"
   # The threat role (#837) has no profile of its own: it is the security profile
   # in its Design mode, so the install's agents/security.md is its last resort.
   _alias="$_role"; [ "$_role" != threat ] || _alias=security
-  for _c in \
-    "$PWD/.claude/agents/$_role.md" \
-    "$_neutral" \
-    "${_agents:+$_agents/$_role.md}" \
-    "$SCRIPT_DIR/../agents/$_role.md" \
-    "$SCRIPT_DIR/../../agents/$_role.md" \
-    "$SCRIPT_DIR/../.claude/agents/$_role.md" \
-    "${_agents:+$_agents/$_alias.md}" \
-    "$SCRIPT_DIR/../agents/$_alias.md" \
-    "$SCRIPT_DIR/../../agents/$_alias.md"; do
+  if [ -n "$_only" ]; then
+    set -- "${_agents:+$_agents/$_role.md}" "$SCRIPT_DIR/../agents/$_role.md" \
+      "${_agents:+$_agents/$_alias.md}" "$SCRIPT_DIR/../agents/$_alias.md"
+  else
+    set -- "$PWD/.claude/agents/$_role.md" \
+      "$_neutral" \
+      "${_agents:+$_agents/$_role.md}" \
+      "$SCRIPT_DIR/../agents/$_role.md" \
+      "$SCRIPT_DIR/../../agents/$_role.md" \
+      "$SCRIPT_DIR/../.claude/agents/$_role.md" \
+      "${_agents:+$_agents/$_alias.md}" \
+      "$SCRIPT_DIR/../agents/$_alias.md" \
+      "$SCRIPT_DIR/../../agents/$_alias.md"
+  fi
+  for _c in "$@"; do
     [ -n "$_c" ] || continue
     if [ -f "$_c" ]; then printf '%s\n' "$_c"; return 0; fi
   done
@@ -678,6 +697,30 @@ if [ "${1:-}" = "--resolve-profile" ]; then
     exit 2
   fi
   _resolve_role_profile "$2"
+  exit $?
+fi
+
+# --base-profile <role> <ref> (#1169): the text of the profile a clamped QA runs
+# on (see the header). `ls-tree` names the entry's mode, so only a regular file
+# on <ref> is read: a symlink, a directory or a submodule there is skipped.
+if [ "${1:-}" = "--base-profile" ]; then
+  if [ -z "${2:-}" ] || [ -z "${3:-}" ]; then
+    echo "Usage: pipeline-agent.sh --base-profile <role> <ref>" >&2
+    exit 2
+  fi
+  if _valid_role_name "$2"; then
+    for _p in ".claude/agents/$2.md" ".agents/talos/agents/$2.md"; do
+      _entry="$(git ls-tree "$3" -- "$_p" 2>/dev/null)" || _entry=""
+      case "$_entry" in
+        "100644 blob "* | "100755 blob "*)
+          _entry="${_entry#* blob }"
+          git cat-file blob "${_entry%%$'\t'*}"
+          exit $? ;;
+      esac
+    done
+  fi
+  _file="$(_resolve_role_profile "$2" install)" || exit $?
+  cat "$_file"
   exit $?
 fi
 

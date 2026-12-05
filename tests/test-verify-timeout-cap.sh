@@ -56,8 +56,8 @@ for s in pipeline-vcs.sh pipeline-notify.sh pipeline-hooks.sh pipeline-budget.sh
 done
 cat > "$GS/pipeline-agent.sh" <<'TALOS_stubagent674Hn3Rt'
 #!/usr/bin/env bash
-# #1169: before a clamped QA the driver asks which role profile to pin.
-[ "$1" != --resolve-profile ] || { printf '%s\n' "$0"; exit 0; }
+# #1169: before a clamped QA the driver asks for the role profile to pin.
+[ "$1" != --base-profile ] || { printf 'stub profile\n'; exit 0; }
 d="${STUB_DIR:?}"
 role="$1"
 cat > "$d/agent.stdin"
