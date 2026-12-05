@@ -98,8 +98,10 @@
 #   cost --issue N [--pr M] --markdown (#383) prints the body of the PR spend
 #          comment: the comments.header value if set ({role} -> orchestrator),
 #          `### Token spend — #N`, one table row per stage role (stage, model
-#          family, runs, tokens, cache write, cache read, tool uses, duration,
-#          re-stamps, unrecorded) over every event of the issue, a TOTAL row,
+#          family, then ` · <effort>` when the row's runs recorded one (#1132,
+#          mixed ones summarised like mixed models), runs, tokens, cache write,
+#          cache read, tool uses, duration, re-stamps, unrecorded) over every
+#          event of the issue, a TOTAL row,
 #          `This PR (#M): <T> (<n> tokens, cache reads not included) · cache
 #          read <R>, cache write <W>` (events whose pr is M; `· cache reads
 #          unrecorded` when none carries one). A cache cell is the compact sum,
@@ -431,7 +433,7 @@ pending = {}
 
 def _usage_less(rec):
     return all(_number(rec.get(k)) is None for k in ("tokens", "tool_uses", "duration_s"))
-events = []   # (issue, pr, role, tokens or None, model, cache write, cache read, pool or None) -- report modes only
+events = []   # (issue, pr, role, tokens or None, model, cache write, cache read, pool or None, effort) -- report modes only
 have_ci_runs = False
 have_pool = False
 stats = {}
@@ -486,7 +488,8 @@ for rec in talos_events.read_events(log_path, stats=stats):
         have_ci_runs = True
         g["ci_runs"] += ci_runs
     if report:
-        events.append((rec.get("issue"), rec.get("pr"), rec.get("role"), tokens, rec.get("model"), split[2], split[3], pool))
+        events.append((rec.get("issue"), rec.get("pr"), rec.get("role"), tokens, rec.get("model"), split[2], split[3], pool,
+                       rec.get("effort")))
 skipped = stats["skipped"]
 
 order.sort(key=lambda k: (str(k[0]), str(k[1])))
@@ -554,9 +557,10 @@ def render_markdown(fmt):
     if not stage_events:
         return
     stage_rows = [r for r in rows if r["role"] != "orchestrator"]
-    models = {}
+    models, efforts = {}, {}
     for e in stage_events:
         models.setdefault(e[2], []).append(e[4])
+        efforts.setdefault(e[2], []).append(e[8])
     tot = {"events": 0, "tokens": 0, "tool_uses": 0, "duration_s": 0, "unrecorded": 0, "restamp": 0,
            "cache_write_tokens": None, "cache_read_tokens": None, "cache_unrecorded": 0}
     for r in stage_rows:
@@ -588,9 +592,14 @@ def render_markdown(fmt):
     def duration(v):
         return fmt.fmt_dur(fmt.as_count(v))
 
+    def model_cell(role):
+        """The models of a row's runs, then the efforts they recorded (#1132)."""
+        parts = [fmt.model_summary(models[role]), fmt.effort_summary(efforts[role])]
+        return " · ".join(p for p in parts if p)
+
     # role and model come from the log: shown as code, never rendered.
     for r in stage_rows:
-        out.append(cells(fmt.md_code(r["role"]), fmt.md_code(fmt.model_summary(models[r["role"]])), r["events"],
+        out.append(cells(fmt.md_code(r["role"]), fmt.md_code(model_cell(r["role"])), r["events"],
                          row_tokens(r), *cache(r), r["tool_uses"], duration(r["duration_s"]), r["restamp"],
                          r["unrecorded"]))
     out.append(cells("TOTAL", "", tot["events"], tokens(tot["tokens"]), *cache(tot), tot["tool_uses"],
