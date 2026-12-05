@@ -296,10 +296,14 @@ def write_all(changed, default_modes):
 
 
 # ── the request ──────────────────────────────────────────────────────────────
+def no_constant(name):
+    raise ValueError(name)  # NaN and Infinity are not JSON
+
+
 def read_request(raw, paths):
     """{file: (base sha256, changes)} of a request body."""
     try:
-        files = json.loads(raw.decode("utf-8"), parse_constant=lambda _: int(""))["files"]
+        files = json.loads(raw.decode("utf-8"), parse_constant=no_constant)["files"]
         wanted = {f["file"]: (f["sha256"], f["changes"]) for f in files}
         if len(wanted) != len(files) or not all(
                 name in paths and isinstance(sha, str) and isinstance(changes, list)
