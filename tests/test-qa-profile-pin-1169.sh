@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# test-qa-profile-pin-1169.sh -- under `talos.sh run` the driver's qa-run leaves
+# the checkout on the PR head before a clamped QA is dispatched, so QA's role
+# profile is the one found before the pre-run (#1169).
+#   AC6  a clamped QA's prompt carries the pre-run profile, none of the PR head's
+#   AC7  an unclamped QA and every other role resolve theirs as before (same)
+# AC8 is prose. Every test runs on stubs under make_sandbox: no GitHub write, no
+# LLM call. pipeline-agent.sh is the real one; the claude CLI is the stub.
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+use_stubs
+
+export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
+export TALOS_RETRY_SLEEP_SCALE=0
+unset TALOS_ROLE_PROFILE
+ERR="$SANDBOX/stderr"
+
+GS="$SANDBOX/gs"
+STUB_DIR="$SANDBOX/stub"
+export STUB_DIR
+mkdir -p "$GS" "$STUB_DIR" "$SANDBOX/templates" "$SANDBOX/agents"
+cp "$TALOS_ROOT"/scripts/* "$GS/"
+cp -R "$TALOS_ROOT/templates/prompts" "$SANDBOX/templates/"
+cp -R "$TALOS_ROOT/templates/comments" "$SANDBOX/templates/" 2>/dev/null
+cat > "$SANDBOX/stub-body" <<'TALOS_stubbody1169Tz4Lm'
+#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+n="$(basename "$0" .sh)"; n="${n#pipeline-}"
+if [ "$n" = "vcs" ]; then key="$1"; else key="$n"; fi
+printf "%s %s\n" "$n" "$*" >> "$d/journal"
+if [ "$key" = "list-prs" ] || [ "$key" = "list-needs-owner" ] || [ "$key" = "list-issues" ]; then printf "[]"; exit 0; fi
+if [ "$n" = "hooks" ]; then cat > "$d/hooks.stdin"; fi
+if [ "$n" = "notify" ] && [ "${3:-}" = "-" ]; then cat > "$d/notify.stdin"; fi
+a1="${2:-}"
+if [ -f "$d/$key.$a1.out" ]; then cat "$d/$key.$a1.out"
+elif [ -f "$d/$key.$a1" ]; then cat "$d/$key.$a1"
+elif [ -f "$d/$key.out" ]; then cat "$d/$key.out"
+elif [ -f "$d/$key" ]; then cat "$d/$key"; fi
+rc=0
+if [ -f "$d/$key.$a1.rc" ]; then rc="$(cat "$d/$key.$a1.rc")"; elif [ -f "$d/$key.rc" ]; then rc="$(cat "$d/$key.rc")"; fi
+exit "$rc"
+TALOS_stubbody1169Tz4Lm
+for s in pipeline-vcs.sh pipeline-notify.sh pipeline-hooks.sh pipeline-budget.sh pipeline-events.sh pipeline-status.sh; do
+  cp "$SANDBOX/stub-body" "$GS/$s"
+done
+# qa-run is answered by the stub: it does to the checkout what the PR head's
+# checkout would (hook.prerun). Every other verb is the real script's.
+mv "$GS/pipeline-criteria.sh" "$GS/pipeline-criteria-real.sh"
+cat > "$GS/pipeline-criteria.sh" <<'TALOS_stubcrit1169Qb8Wn'
+#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+[ "${1:-}" = qa-run ] || exec bash "$(dirname "$0")/pipeline-criteria-real.sh" "$@"
+printf 'criteria %s\n' "$*" >> "$d/journal"
+if [ -f "$d/hook.prerun" ]; then . "$d/hook.prerun"; fi
+exit 0
+TALOS_stubcrit1169Qb8Wn
+cat > "$GS/pipeline-status-file.sh" <<'TALOS_stubstatus1169Hd2Rk'
+#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+printf 'status-file collect\n' >> "$d/journal"
+printf '%s' "$(cat "$d/collect.json" 2>/dev/null || echo '{}')"
+TALOS_stubstatus1169Hd2Rk
+
+# The claude stub keeps each stage's prompt as prompt.<role>.<n> and answers
+# with message.<role>.<n>.
+cat > "$SANDBOX/claude-hook" <<'TALOS_claudehook1169Vp6Js'
+d="${STUB_DIR:?}"
+cnt=1
+while [ -f "$d/prompt.${TALOS_ROLE:?}.$cnt" ]; do cnt=$((cnt + 1)); done
+printf '%s' "${@: -1}" > "$d/prompt.$TALOS_ROLE.$cnt"
+printf 'agent %s\n' "$TALOS_ROLE" >> "$d/journal"
+printf '%s' "${TALOS_ROLE_PROFILE:-}" > "$d/env.$TALOS_ROLE.$cnt"
+if [ -f "$d/message.$TALOS_ROLE.$cnt" ]; then STUB_CLAUDE_STDOUT="$(cat "$d/message.$TALOS_ROLE.$cnt")"; fi
+if [ -f "$d/hook.$TALOS_ROLE.$cnt" ]; then . "$d/hook.$TALOS_ROLE.$cnt"; fi
+TALOS_claudehook1169Vp6Js
+export STUB_CLAUDE_HOOK='. "$SANDBOX/claude-hook"'
+export SANDBOX
+
+RUN="$GS/talos.sh"
+export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
+LEASE="$SANDBOX/.git/talos-lease.ledger"
+journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
+jcount() { journal | grep -c "$1"; }
+stop_text() { printf '%s\n' "$OUT"; cat "$ERR"; }
+prompt() { cat "$STUB_DIR/prompt.$1" 2>/dev/null; }
+
+spec() {
+  {
+    printf '**PM spec:** greeting\n\n**Acceptance criteria:**\n'
+    printf -- '- [ ] AC1 `greet` prints hello (test)\n- [ ] AC2 `greet` prints bye (test)\n\n'
+    printf '%s\n' '**Tests:** `tests/test-a.sh`'
+  } > "$SANDBOX/spec.md"
+  python3 -I -c 'import json, sys
+print(json.dumps({"number": 9, "title": "t", "body": "- [ ] an item", "labels": [{"name": "pipeline:ready"}], "state": "open",
+                  "comments": [{"body": open(sys.argv[1]).read()}]}))' "$SANDBOX/spec.md" > "$STUB_DIR/view-issue.9"
+}
+
+# profile <path> <marker>: a role file whose body is the marker.
+profile() {
+  mkdir -p "$(dirname "$1")"
+  printf -- '---\nname: x\n---\n%s\n' "$2" > "$1"
+}
+
+# fixture TIMEOUT_MS: PR 12 of issue 9, ready for QA; no repo role profile yet,
+# the install's agents/ holds one per role.
+fixture() {
+  rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
+  rm -f "$LEASE" "${LEASE:?}.lock.d"
+  rm -rf "${SANDBOX:?}/.talos" "${SANDBOX:?}/.claude" "${SANDBOX:?}/.agents"
+  profile "$SANDBOX/agents/qa.md" INSTALL-QA-PROFILE-1169
+  profile "$SANDBOX/agents/developer.md" INSTALL-DEV-PROFILE-1169
+  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "comments": {"enabled": false}, "verify": {"timeout_ms": %s, "ci_wait_s": 900}}' \
+    "$1" > "$SANDBOX/talos.pipeline.json"
+  printf '0\n' > "$STUB_DIR/events.cost.line.rc"; printf 'spend: 12 tokens' > "$STUB_DIR/events.cost.line.out"
+  printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"ready"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.json"
+  printf ready > "$STUB_DIR/pr-is-draft.12"; printf 1 > "$STUB_DIR/pr-is-draft.12.rc"
+  printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
+  spec
+  printf 'PASS: verified\n' > "$STUB_DIR/message.qa.1"
+}
+# pr_head <path> <marker>: the pre-run's checkout leaves this profile in its cwd.
+pr_head() {
+  printf 'mkdir -p "$(dirname "%s")" && printf "%%s\\n" "%s" > "%s"\n' "$1" "$2" "$1" >> "$STUB_DIR/hook.prerun"
+}
+rn() { OUT="$(TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$RUN" run --max-iterations "${1:-1}" 2>"$ERR")"; RC=$?; }
+
+# ── AC6: a clamped QA ────────────────────────────────────────────────────────
+fixture 2400000
+profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
+pr_head .claude/agents/qa.md PR-HEAD-QA-PROFILE-1169
+rn
+assert_eq "1" "$(jcount '^criteria qa-run 9 12$')" "AC6 the pre-run ran"
+assert_contains "$(prompt qa.1)" "BASE-QA-PROFILE-1169" "AC6 the QA prompt carries the pre-run .claude/agents/qa.md" "$(stop_text)"
+assert_not_contains "$(prompt qa.1)" "PR-HEAD-QA-PROFILE-1169" "AC6 ... and nothing of the PR head's"
+assert_eq "" "$(cat "$STUB_DIR/env.qa.1" 2>/dev/null)" "AC6 the QA agent's own environment does not carry the pin on"
+
+fixture 2400000
+profile "$SANDBOX/.agents/talos/agents/qa.md" BASE-NEUTRAL-QA-PROFILE-1169
+pr_head .agents/talos/agents/qa.md PR-HEAD-NEUTRAL-QA-PROFILE-1169
+pr_head .claude/agents/qa.md PR-HEAD-QA-PROFILE-1169
+rn
+assert_contains "$(prompt qa.1)" "BASE-NEUTRAL-QA-PROFILE-1169" "AC6 the pre-run .agents/talos/agents/qa.md holds against both PR head files" "$(stop_text)"
+assert_not_contains "$(prompt qa.1)" "PR-HEAD" "AC6 ... and nothing of the PR head's reaches the prompt"
+
+fixture 2400000
+pr_head .agents/talos/agents/qa.md PR-HEAD-NEUTRAL-QA-PROFILE-1169
+pr_head .claude/agents/qa.md PR-HEAD-QA-PROFILE-1169
+rn
+assert_contains "$(prompt qa.1)" "INSTALL-QA-PROFILE-1169" "AC6 with no repo override before the pre-run the install's profile is used" "$(stop_text)"
+assert_not_contains "$(prompt qa.1)" "PR-HEAD" "AC6 ... though the PR head adds both overrides"
+
+# The pre-run runs the PR's code, which is told a path in the run's scratch.
+fixture 2400000
+profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
+printf '%s\n' 'printf "PR-HEAD-QA-PROFILE-1169\n" > "${TALOS_QA_RESULTS%/*}/qa-profile.md"' > "$STUB_DIR/hook.prerun"
+rn
+assert_contains "$(prompt qa.1)" "BASE-QA-PROFILE-1169" "AC6 a file the pre-run leaves in the scratch does not replace the pin" "$(stop_text)"
+assert_not_contains "$(prompt qa.1)" "PR-HEAD" "AC6 ... and none of its text reaches the prompt"
+
+# No profile to pin: the run stops, it never falls back to the PR's tree.
+fixture 2400000
+rm -f "${SANDBOX:?}/agents/qa.md"
+pr_head .claude/agents/qa.md PR-HEAD-QA-PROFILE-1169
+rn
+assert_eq "1" "$RC" "AC6 no profile before the pre-run stops the run" "$(stop_text)"
+assert_eq "0" "$(jcount '^agent qa$')" "AC6 ... and QA is not dispatched on the PR head's file"
+assert_eq "0" "$(jcount '^criteria qa-run')" "AC6 ... nor is the pre-run started"
+assert_contains "$(stop_text)" "reason=role-profile" "AC6 ... naming the role profile"
+
+# ── AC7: no pre-run, and the other roles ─────────────────────────────────────
+fixture 600000
+profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
+profile "$SANDBOX/.agents/talos/agents/qa.md" BASE-NEUTRAL-QA-PROFILE-1169
+printf '%s\n' AMBIENT-PROFILE-1169 > "$SANDBOX/ambient.md"
+TALOS_ROLE_PROFILE="$SANDBOX/ambient.md"; export TALOS_ROLE_PROFILE
+rn
+unset TALOS_ROLE_PROFILE
+assert_eq "0" "$(jcount '^criteria qa-run')" "AC7 an unclamped QA has no pre-run"
+assert_contains "$(prompt qa.1)" "BASE-QA-PROFILE-1169" "AC7 its profile is resolved in the dispatch's cwd, .claude/agents first" "$(stop_text)"
+assert_not_contains "$(prompt qa.1)" "AMBIENT-PROFILE-1169" "AC7 ... and an ambient TALOS_ROLE_PROFILE does not stand in under run"
+
+# A clamped QA that fails: the developer of the fix round resolves its own.
+fixture 2400000
+profile "$SANDBOX/.claude/agents/qa.md" BASE-QA-PROFILE-1169
+profile "$SANDBOX/.claude/agents/developer.md" BASE-DEV-PROFILE-1169
+printf 'FAIL: it broke\n' > "$STUB_DIR/message.qa.1"
+printf 'https://github.com/acme/widget/pull/12\nfixed\n' > "$STUB_DIR/message.developer.1"
+printf 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"\n' > "$STUB_DIR/hook.developer.1"
+rn 2
+assert_contains "$(prompt developer.1)" "BASE-DEV-PROFILE-1169" "AC7 the developer after a clamped QA resolves its own profile" "$(stop_text)"
+assert_not_contains "$(prompt developer.1)" "BASE-QA-PROFILE-1169" "AC7 ... never the one pinned for QA"
+
+finish
