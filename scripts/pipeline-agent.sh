@@ -164,10 +164,13 @@
 #                                advisory only there — commit `effort:` in
 #                                the role's own frontmatter to apply it; a
 #                                mismatch just gets a logged notice (see
-#                                skills/pipeline/SKILL.md). Every other
-#                                runner gets this key applied for real, as
-#                                TALOS_EFFORT in the environment (see below),
-#                                so a runner_cmd can map it to its own flag.
+#                                skills/pipeline/SKILL.md). On this adapter
+#                                path the built-in claude runner passes it as
+#                                `--effort <level>` (#1132); every runner gets
+#                                it as TALOS_EFFORT in the environment (see
+#                                below), so a runner_cmd can map it to its own
+#                                flag. codex, gemini, pi and antigravity take
+#                                no effort flag from the config.
 #   agents.restamp_effort,
 #   agents.roles.<role>.restamp_effort  Same chain as agents.restamp_model /
 #                                agents.roles.<role>.restamp_model (#258):
@@ -260,12 +263,19 @@
 # block above) — empty string when neither agents.roles.<role>.effort nor
 # agents.effort is set. A runner_cmd maps it to its own CLI's effort/reasoning
 # flag, e.g. case "$TALOS_EFFORT" in low) set -- --reasoning-effort low ;; esac.
+# TALOS_SHAPE (#1132) is read from the caller (talos.sh run passes the prompt's
+# shape; the LLM loop sets it on a re-stamp, refs/restamp.md) and not passed on.
+# `restamp` makes the claude runner use the restamp_effort chain; a failover
+# profile entry keeps its own effort.
 # Verify scripts can assert they are running in the correct worktree:
 #   if [ "${TALOS_ISSUE_NUMBER:-}" != "$EXPECTED" ]; then exit 1; fi
 #
 # Runner invocations:
-#   claude       claude -p --setting-sources project [args] [--output-format json]
-#                  [permission flags] -- <prompt>
+#   claude       claude -p --setting-sources project [args] [--model <m>]
+#                  [--effort <level>] [--output-format json] [permission flags]
+#                  -- <prompt>
+#                (#668, #1132: --model / --effort only when one resolves and
+#                 [args] does not already carry that flag.)
 #                (the --output-format json capture flag is agents.capture_usage, #420)
 #                (#580: a headless stage cannot answer an approval prompt, so it gets
 #                 --allowedTools (a scoped default per role + agents.claude_allowed_tools),
@@ -998,13 +1008,14 @@ case "$_stage_pr" in
 esac
 TALOS_WORKTREE_PATH="$PWD"
 # TALOS_EFFORT (#271): role-first resolved agents.effort, same precedence as
-# _resolve_model. Empty when neither the role nor the global key is set —
-# runner_cmd (or a runner-specific branch below) maps it to that CLI's own
-# effort/reasoning flag; it is not applied to the claude case below because
-# claude's mechanism is the dispatched agent definition's frontmatter
-# `effort:` field, which only exists on the native Claude Code subagent
-# path (skills/pipeline/SKILL.md), not this script's single-shot `claude -p`.
+# _resolve_model. Empty when neither the role nor the global key is set. The
+# claude case below passes it as `--effort <level>` (#1132, see
+# _claude_effort); a runner_cmd maps it to its own CLI's effort/reasoning flag.
 TALOS_EFFORT="$(_resolve_effort "$ROLE")"
+# TALOS_SHAPE (#1132): the dispatch's prompt shape, for this script only: unset
+# so a nested pipeline-agent.sh inside the stage never inherits it.
+_STAGE_SHAPE="${TALOS_SHAPE:-}"
+unset TALOS_SHAPE
 export TALOS_ISSUE_NUMBER TALOS_WORKTREE_PATH TALOS_EFFORT
 # TALOS_MODEL (#539): the attempt's model, for a runner_cmd to hand to its CLI.
 # _export_model sets it for the attempt about to run and unsets it when empty (or
@@ -1112,7 +1123,7 @@ EOF
 #            antigravity and pi have no committed, verified capture).
 # Each attempt gets a fresh mktemp -d (_UDIR), removed when the attempt ends and
 # again on exit, so one attempt's sidecar is never read as the next one's.
-_AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_RUNNER="" _UDIR="" _UDIR_TRAP=""
+_AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_RUNNER="" _UDIR="" _UDIR_TRAP=""
 _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 _usage_end() {
   [ -z "$_UDIR" ] || rm -rf "${_UDIR:?}"
@@ -1308,6 +1319,30 @@ _ra_model() {
   done
   printf '%s' "$_m"
 }
+# _ra_effort: the same for `--effort <x>` / `--effort=<x>` (#1132).
+_ra_effort() {
+  local _a _prev="" _e=""
+  for _a in ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"}; do
+    case "$_a" in
+      --effort=*) _e="${_a#--effort=}" ;;
+      *) [ "$_prev" != "--effort" ] || _e="$_a" ;;
+    esac
+    _prev="$_a"
+  done
+  printf '%s' "$_e"
+}
+# _claude_effort (#1132): the effort the config gives this claude attempt. A
+# failover profile entry brings its own (TALOS_EFFORT, set by _fo_apply_entry);
+# any other attempt of a re-stamp dispatch takes the restamp_effort chain (role,
+# global, agents.effort), else the role's normal effort. Empty = pass nothing.
+_claude_effort() {
+  local _e=""
+  if [ -z "$_E_PROFILE" ] && [ "$_STAGE_SHAPE" = restamp ]; then
+    _e="$(cfg "agents.roles.$ROLE.restamp_effort")"
+    [ -n "$_e" ] || _e="$(cfg agents.restamp_effort)"
+  fi
+  printf '%s' "${_e:-$TALOS_EFFORT}"
+}
 # _attempt_model <runner>: the model for this attempt's event. The primary runner
 # names its config-resolved model (when it passes the event's charset); a
 # fallback runner names only what its own output reported. An explicit --model
@@ -1329,8 +1364,8 @@ _attempt_model() {
   [ -n "$_m" ] || _m="$_AT_MODEL"
   printf '%s' "$_m"
 }
-# _usage_args <runner>: the --tokens/--tool-uses/--model flags for this attempt
-# and the #604 split flags, one per line (empty when nothing is known), appended
+# _usage_args <runner>: the --tokens/--tool-uses/--model/--effort flags for this
+# attempt and the #604 split flags, one per line (empty when nothing is known), appended
 # to an event's argv. With API credits on (#616), --pool names what paid for it.
 _usage_args() {
   local _m
@@ -1343,6 +1378,9 @@ _usage_args() {
   [ -z "$_AT_CR" ] || printf '%s\n%s\n' --cache-read-tokens "$_AT_CR"
   _m="$(_attempt_model "$1")"
   [ -z "$_m" ] || printf '%s\n%s\n' --model "$_m"
+  # #1132: recorded by the attempt itself, since a failover has already applied
+  # the next entry's values when a failed attempt is flushed.
+  [ -z "$_AT_EFFORT" ] || printf '%s\n%s\n' --effort "$_AT_EFFORT"
 }
 # _attempt_flush: a failed attempt that reported usage, once another attempt is
 # about to start, gets its own stage_attempt event under its own runner so cost
@@ -1357,8 +1395,8 @@ _attempt_flush() {
 $(_usage_args "$_AT_RUNNER")
 EOF
   bash "$SCRIPT_DIR/pipeline-hooks.sh" post_stage stage_attempt "$ROLE" "$TALOS_ISSUE_NUMBER" \
-    ${_stage_pr:+--pr "$_stage_pr"} --verdict FAIL --runner "$_AT_RUNNER" ${_args[@]+"${_args[@]}"} || true
-  _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
+    ${_stage_pr:+--pr "$_stage_pr"} --verdict FAIL --runner "$_AT_RUNNER" --effort "" ${_args[@]+"${_args[@]}"} || true
+  _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 }
 # _usage_marker <runner>: one stderr line per attempt, so a caller that writes
 # its own event (talos run, #422) can see what was recorded. The four #604
@@ -1710,7 +1748,7 @@ RC=0
 _run_runner() {
 # (body not indented, to keep the #420 diff small; tests/test-runner-conformance.sh finds the dispatch arms by pattern)
 local RUNNER="$1"
-_AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_RUNNER="$RUNNER"
+_AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_RUNNER="$RUNNER"
 _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 case "$RUNNER" in
   claude)
@@ -1735,6 +1773,22 @@ case "$RUNNER" in
       case "$_cm" in
         *[[:cntrl:][:space:]]*) ;;
         *) _CM_ARGS=(--model "$_cm") ;;
+      esac
+    fi
+    # #1132: the attempt's effort goes as --effort, unless runner_args already
+    # names one. The config reader drops a value outside its enum; one that gets
+    # here anyway is refused too, never handed to the CLI. _AT_EFFORT is what the
+    # stage events record.
+    _AT_EFFORT="$(_ra_effort)"
+    if [ -z "$_AT_EFFORT" ]; then
+      _ce="$(_claude_effort)"
+      case "$_ce" in
+        "") ;;
+        low | medium | high | max)
+          _CM_ARGS+=(--effort "$_ce")
+          _AT_EFFORT="$_ce" ;;
+        *)
+          echo "pipeline-agent: [warn] effort '$(printf '%s' "$_ce" | LC_ALL=C tr -d '\000-\037\177' | head -c 64)' must be one of low, medium, high, max -- not passed (role=$ROLE)" >&2 ;;
       esac
     fi
     _usage_end
@@ -2165,7 +2219,9 @@ if [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ]; then
   # fallback, so --model is passed here; --tokens / --tool-uses only when known
   # (a flag with no value is an error, and unknown must stay null, never 0).
   _PS_RUNNER="${_FO_FINAL:-$_FO_PRIMARY}"
-  _POST_STAGE_ARGS+=(--runner "$_PS_RUNNER")
+  # --effort "" (#1132) so the event says `effort: null` when none was passed; a
+  # level from _usage_args below comes later and wins.
+  _POST_STAGE_ARGS+=(--runner "$_PS_RUNNER" --effort "")
   while IFS= read -r _ps_arg; do
     [ -z "$_ps_arg" ] || _POST_STAGE_ARGS+=("$_ps_arg")
   done <<EOF

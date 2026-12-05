@@ -71,6 +71,7 @@
 19 test-claude-hook-neutralise.sh
 81 test-claude-permissions.sh
 122 test-claude-plugin-registration.sh
+70 test-claude-runner-effort.sh
 26 test-claude-runner-model.sh
 3 test-cleanup-dead-code.sh
 103 test-closing-keyword-siblings-cap.sh
