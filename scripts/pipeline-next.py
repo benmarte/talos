@@ -700,15 +700,16 @@ def duplicate_stop(prs, issue=None):
             raise Stop('duplicate-pr issue=%d prs=%s' % (n, ','.join(str(x) for x in sorted(by_issue[n]))))
 
 
-def pr_side(data, leased='', max_parallel=1):
-    """The lowest non-owner (or answered-owner) PR's action, else the sentinel
-    `issue-side`. A PR whose issue is in `leased` (comma-separated: another run
-    holds its lease) is passed over (#1133), and so is a PR at stage `blocked`
-    that has no owner reply (#1129); when that leaves none, a second line under
-    the sentinel is the lowest passed-over PR's action. Nothing is passed over
-    once the leased issues fill `max_parallel`: whatever came next would be one
-    issue more than the cap. The PRs are already ordered by the collect; the
-    state is trusted, no PR text is."""
+def pr_pick(data, leased='', max_parallel=1):
+    """(pr, action, passed): the lowest non-owner (or answered-owner) PR and its
+    action, (None, 'issue-side', False) when there is none. A PR whose issue is
+    in `leased` (comma-separated: another run holds its lease) is passed over
+    (#1133), and so is a PR at stage `blocked` that has no owner reply (#1129);
+    when that leaves none, `passed` is true and the answer is the lowest
+    passed-over PR's. Nothing is passed over once the leased issues fill
+    `max_parallel`: whatever came next would be one issue more than the cap. The
+    PRs are already ordered by the collect; the state is trusted, no PR text
+    is."""
     duplicate_stop(data['prs'])
     answered = answered_owner_prs(data)
     prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
@@ -722,10 +723,17 @@ def pr_side(data, leased='', max_parallel=1):
     # No PR answered: the issue side decides (#471) -- owner waits, the queue
     # walk, the routing.
     if not prs:
-        return 'issue-side'
+        return None, 'issue-side', False
     p = (free or prs)[0]
     act = answered_action(p) if p['n'] in answered else stage_action(p['stage'], p['n'], p['issue'])
-    return act if free else 'issue-side\n' + act
+    return p, act, not free
+
+
+def pr_side(data, leased='', max_parallel=1):
+    """pr_pick as `next` prints it: the action, else the sentinel `issue-side`;
+    with every PR passed over, their lowest action on a second line under it."""
+    _, act, passed = pr_pick(data, leased, max_parallel)
+    return 'issue-side\n' + act if passed else act
 
 
 # ── expected files and overlap (#830) ────────────────────────────────────────
@@ -1258,10 +1266,12 @@ def where(data):
     claiming shows other operators' items. Only integers and fixed words are
     printed (a stage name is checked against [a-z-])."""
     try:
-        # The last line: with every PR passed over, the lowest one's action.
-        act = pr_side(data).split('\n')[-1]
+        # `first` is the PR the action is of: with every PR passed over, the lowest.
+        first, act, _ = pr_pick(data)
     except Exception:
-        act = 'unknown'
+        first, act = None, 'unknown'
+    if first and first.get('owner'):
+        first = None  # an answered owner PR is not named in the summary
 
     def num(x):
         return x if isinstance(x, int) and not isinstance(x, bool) else 0
@@ -1288,7 +1298,6 @@ def where(data):
     a = dict(w.split('=', 1) for w in act.split()[1:] if '=' in w)
     # The issue untargeted `next` works first (#601): one order over both lists.
     order = pick_order(data, inflight, [num(n) for n in data.get('queued') or [] if n not in held])
-    first = next((p for p in prs if not p.get('owner')), None)
     word = lambda s: s if re.fullmatch(r'[a-z-]{1,20}', s) else '?'
     if act.startswith('action=dispatch') and first:
         nxt = 'dispatch %s on PR #%d (#%d)' % (word(a.get('stage', '')), num(first.get('n')), num(first.get('issue')))
