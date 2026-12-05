@@ -19,6 +19,7 @@
 51 test-attach-nonfatal-811.sh
 62 test-attempt-counting.sh
 15 test-azure-approval-verbs.sh
+5 test-azure-at-file-tags-body-1194.sh
 17 test-azure-attempt-verbs.sh
 18 test-azure-board-columns.sh
 10 test-azure-board-team-default.sh

@@ -9002,24 +9002,70 @@ print("\n".join(lines))
 ' "$_VCS_AZURE_SCAN_CAP"
 }
 
-# _az_refuse_title_at_file <verb> <title> (#1192) -- `az` reads a local file for
-# an argument `@<file>` or `<key>=@<file>`, and a title is such an argument. Same
-# rule as the planner parser's title-at-file (pipeline-next.py). Exit 2.
-_az_refuse_title_at_file() {
-  case "$2" in
-    @*|*=@*) ;;
+# _az_refuse_at_file <verb> <what> <forms> <value> (#1194) -- the one emitter
+# behind #1192's title rule: `az` reads a local file for an argument `@<file>`,
+# and for `<key>=@<file>` too when <forms> is `kv` (a `--fields System.Tags=<v>`
+# style argument). <what> is the phrase the caller wants named -- "title 'x'",
+# "label 'x'", "body file '<path>'" -- so a message can name a *file* without
+# ever echoing the content read from it. The `kv` pattern is deliberately not
+# offered for free-form text: applied to a description it would refuse ordinary
+# prose containing `=@`. Control characters in <what> are already scrubbed by
+# the caller. Exit 2.
+_az_refuse_at_file() {
+  local forms="$3" form_text="@<file>"
+  [ "$forms" = "kv" ] && form_text="@<file> or <key>=@<file>"
+  case "$4" in
+    @*) ;;
+    *=@*) [ "$forms" = "kv" ] || return 0 ;;
     *) return 0 ;;
   esac
-  printf "pipeline-vcs: %s: refusing title '%s': az would read a local file for the @<file> or <key>=@<file> form\n" \
-    "$1" "${2//[[:cntrl:]]/ }" >&2
+  printf "pipeline-vcs: %s: refusing %s: az would read a local file for the %s form\n" \
+    "$1" "$2" "$form_text" >&2
   exit 2
 }
 
+# _az_refuse_title_at_file <verb> <title> (#1192) -- a title is such an argument.
+# Same rule as the planner parser's title-at-file (pipeline-next.py).
+_az_refuse_title_at_file() {
+  _az_refuse_at_file "$1" "title '${2//[[:cntrl:]]/ }'" kv "$2"
+}
+
+# _az_refuse_issue_labels <verb> <create-issue flag args...> (#1194) -- create-issue
+# turns every `--label` value into `System.Tags=<value>`, so a value in either
+# form is a file read into the work item's tags. Scanned here rather than in the
+# verb's own loop because the guard has to run before the extension check, which
+# is itself an `az` call; a `--label` with no value is left to the verb's own
+# usage error.
+_az_refuse_issue_labels() {
+  local verb="$1"; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --label)
+        [ $# -ge 2 ] || return 0
+        _az_refuse_at_file "$verb" "label '${2//[[:cntrl:]]/ }'" kv "$2"
+        shift 2 ;;
+      *) shift ;;
+    esac
+  done
+}
+
 _azure() {
-  # Before the extension check below, which is itself an `az` call (#1192).
+  # Before the extension check below, which is itself an `az` call (#1192, #1194):
+  # every value these verbs hand to `az` is checked for the file-reading forms
+  # first, so a bad one never reaches the CLI. The create-pr body is read once
+  # here and passed to `--description` below, which is what lets it be refused
+  # before that same pre-flight.
+  local _az_pr_body=""
   case "$1" in
-    create-issue) _az_refuse_title_at_file "$1" "${2-}" ;;
-    create-pr)    _az_refuse_title_at_file "$1" "${3-}" ;;
+    create-issue)
+      _az_refuse_title_at_file "$1" "${2-}"
+      _az_refuse_issue_labels "$1" "${@:4}"
+      ;;
+    create-pr)
+      _az_refuse_title_at_file "$1" "${3-}"
+      [ -n "${4-}" ] && _az_pr_body="$(cat "$4")"
+      _az_refuse_at_file "$1" "body file '${4//[[:cntrl:]]/ }'" at "$_az_pr_body"
+      ;;
   esac
 
   if ! command -v az >/dev/null 2>&1; then
@@ -10027,6 +10073,8 @@ PYEOF
       # Labels map to ADO Tags. Work-item type + area path come from config so new
       # items land on the right board (vcs.azure.work_item_type / vcs.azure.area_path).
       local title="$1" body_file="$2"; shift 2
+      # Every value below is refused in the prologue before this loop runs: the
+      # title, and each --label, which becomes `System.Tags=<label>` (#1194).
       local ci_tags=""
       while [ $# -gt 0 ]; do
         case "$1" in
@@ -10061,7 +10109,9 @@ PYEOF
         _az_assignee_get _az_assignee_set az account show --query user.name --output tsv >&2
       ;;
     create-pr)
-      local branch="$1" title="$2" body_file="$3"
+      # $3 is the body file: already read into _az_pr_body, and refused there if
+      # its content is an `@<file>` argument, by the prologue above (#1194).
+      local branch="$1" title="$2"
       [ -z "$BASE_BRANCH" ] && BASE_BRANCH="main"
       # `az repos pr create` requires --repository. AZURE_REPO comes from vcs.repo
       # (or git-remote auto-detect); pass it only when set so az emits its own
@@ -10079,7 +10129,7 @@ PYEOF
       case "$MERGE_METHOD" in merge) squash_args="--squash false" ;; rebase) squash_args="" ;; esac
       _run az repos pr create \
         --source-branch "$branch" --target-branch "$BASE_BRANCH" \
-        --title "$title" --description "$(cat "$body_file")" \
+        --title "$title" --description "$_az_pr_body" \
         $wi_args $squash_args $ORG_ARG $PROJ_ARG $repo_arg --output json $draft_args
       ;;
     ready-pr|draft-pr)
