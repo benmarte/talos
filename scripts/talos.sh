@@ -7340,7 +7340,7 @@ _talos_run_qa_prerun() {
   _out="$(_talos_qa_run_out "$_wt" "$_pr")"
   rm -f "$_res" "$_cap" || _talos_stop scratch-unavailable
   _guard_collect
-  _guard_record
+  _guard_record "$_pr"
   _qrc=0
   ( cd "$_wt" || exit 70
     TALOS_QA_RESULTS="$_res" TALOS_ROLE=qa TALOS_ISSUE="$_n" TALOS_PR="$_pr" \
