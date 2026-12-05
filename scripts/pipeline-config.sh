@@ -106,7 +106,7 @@ case "$_CFG_SELF" in */*) _CFG_SELF_DIR="${_CFG_SELF%/*}" ;; *) _CFG_SELF_DIR=".
 if [ -f "$_CFG_SELF_DIR/pipeline-defaults-check.sh" ] \
    && . "$_CFG_SELF_DIR/pipeline-defaults-check.sh" \
    && _talos_load_defaults "$_CFG_SELF_DIR/pipeline-defaults.sh"; then
-  :
+  _talos_env_guard
 else
   echo "pipeline-config: pipeline-defaults.sh missing or unusable next to $0 -- no table defaults, unknown-key check off" >&2
   # Fail closed (#440): with no usable table, a key that has no caller default

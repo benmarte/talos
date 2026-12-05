@@ -3463,8 +3463,9 @@ _vcs_shared_attempt_blocked() {
 #   write and must print the created comment's URL (or the empty string on
 #   failure) to stdout.
 #   stdout: "stage=<s> count=<k> total=<t>" on success or idempotent replay.
-#   exit:   0 if under both ceilings after recording; 1 on a bad/missing
-#           argument, a failed write, or when either ceiling is now met.
+#   exit:   0 if under both ceilings after recording (a replay: under them as
+#           configured now); 1 on a bad/missing argument, a failed write, or
+#           when either ceiling is met.
 _vcs_shared_record_attempt() {
   local n="$1" stage="$2" post_fn="$3"
   shift 3
@@ -3535,19 +3536,17 @@ _vcs_shared_record_attempt() {
   prev_count="$(printf '%s' "$state" | sed 's/.*count=\([0-9]*\).*/\1/')"
   prev_total="$(printf '%s' "$state" | sed 's/.*total=\([0-9]*\).*/\1/')"
   prev_key="$(printf '%s' "$state" | sed -n 's/.*key=\([^ ]*\).*/\1/p')"
-  # Idempotency dedup (#172): an immediate retry with the same stage and
-  # key as the most-recent marker does not post again -- reprints the
-  # existing (unincremented) counts and exits with the status those
-  # counts already imply. Only covers a same-turn retry that reuses the
-  # same token; it cannot detect a retry across a process restart, which
-  # by definition cannot know the prior token.
+  # Idempotency dedup (#172): a retry with the same stage and key as the
+  # most-recent marker is already counted, so it does not post again. It
+  # reprints the existing (unincremented) counts and judges them against the
+  # limits in force NOW (#1151): under them it exits 0, so a PR whose cap was
+  # raised gets its round; at a ceiling it prints the same BLOCKED line(s) as
+  # a fresh record. Only the newest marker's key is compared.
   if [ "$idem_key_seen" = "true" ] && [ "$prev_stage" = "$stage" ] && [ -n "$prev_key" ] && [ "$prev_key" = "$idem_key" ]; then
     echo "pipeline-vcs: record-attempt: duplicate --idempotency-key '$idem_key' for stage=$stage; not posting again" >&2
     printf 'stage=%s count=%d total=%d\n' "$stage" "$prev_count" "$prev_total"
-    if [ "$prev_total" -ge "$max_total" ] || [ "$prev_count" -ge "$max_stage" ]; then
-      return 1
-    fi
-    return 0
+    _vcs_shared_attempt_blocked "record-attempt" "$prev_count" "$prev_total" "$max_stage" "$max_total" "$stage"
+    return $?
   fi
   # Compute new counts
   local new_count new_total
