@@ -265,7 +265,8 @@ _batch_428 _cb_stale_428 stale agents/qa.md skills/pipeline/SKILL.md templates/p
           .codex/config.toml .codex/notes.md .claude/rules/x.md CLAUDE.local.md sub/CLAUDE.local.md \
           GEMINI.MD Gemini.md .Gemini/x.md .PI/x.md AGENTS.OVERRIDE.MD claude.LOCAL.md .Claude/Rules/x.md \
           sub/.claude/rules/x.md sub/.agents/rules/x.md sub/.agent/rules/x.md sub/.gemini/system.md sub/.pi/SYSTEM.md sub/.codex/notes.md \
-          a/b/.claude/skills/x/SKILL.md a/.claude/agents/x.md a/.Claude/Commands/x.md a/.AGENTS/x.md
+          a/b/.claude/skills/x/SKILL.md a/.claude/agents/x.md a/.Claude/Commands/x.md a/.AGENTS/x.md \
+          .claude/oracles/skills/x/SKILL.md .claude/oracles/docs/x.md sub/.Claude/Oracles/docs/x.md
 _batch_428 _cb_waived_428 waived README.md docs/reference.md templates/comments/qa-verdict.md \
           docs/agents/x.md docs/skills/x.md .pip/x.md .agentx/x.md .gemini-notes/x.md .codexx/x.md \
           GEMINI.md.example sub/.pip/x.md sub/.claude/notes.md "docs/$_UE.md"

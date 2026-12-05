@@ -32,6 +32,11 @@ export TALOS_HOME="/dev/null/talos-test-no-user-config"
 # fallback writes its file (an ambient TALOS_HERMES_ENV is overwritten here).
 export TALOS_HERMES_ENV=""
 
+# Hermetic Oracles fetch (#1144). install.sh fetches @tanstack/oracles with npm;
+# point it at a source that cannot exist, so no test reaches the real npm or the
+# network. A test of the Oracles step sets or unsets this itself.
+export TALOS_ORACLES_SOURCE="/dev/null/talos-test-no-oracles"
+
 # Hermetic file modes (#443). The global config is refused when it is group- or
 # world-writable (pipeline-secrets.sh, the config-file trust check), and a test
 # writes one with a plain redirect, so the mode it gets is the caller's umask: a

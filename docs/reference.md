@@ -142,7 +142,7 @@ There is no switch that removes the CI gate: `gate merge` stops with `reason=ci-
 
 ### Prerequisites
 
-Required: `bash`, `git`, `python3`. Optional: `curl` (notifications, token transport), `nak` (Buzz), `gh` with the `project` scope for a Projects v2 board.
+Required: `bash`, `git`, `python3`. Optional: `curl` (notifications, token transport), `npm` (fetching the [TanStack Oracles skills](#install) at install), `nak` (Buzz), `gh` with the `project` scope for a Projects v2 board.
 
 | `vcs.provider` | Tool and auth |
 |----------------|---------------|
@@ -165,8 +165,8 @@ Required: `bash`, `git`, `python3`. Optional: `curl` (notifications, token trans
 
 ```bash
 git clone https://github.com/benmarte/talos
-bash talos/install.sh --global [--harness <list>] [--no-overwrite] [--keep-marketplace | --local-plugin]
-bash talos/install.sh [repo-path] [--harness <list>] [--no-agents-md] [--import-agents-md] [--no-agent-skills] [--force]
+bash talos/install.sh --global [--harness <list>] [--no-overwrite] [--keep-marketplace | --local-plugin] [--no-oracles]
+bash talos/install.sh [repo-path] [--harness <list>] [--no-agents-md] [--import-agents-md] [--no-agent-skills] [--no-oracles] [--force]
 ```
 
 | Flag | Effect |
@@ -176,6 +176,7 @@ bash talos/install.sh [repo-path] [--harness <list>] [--no-agents-md] [--import-
 | `--local-plugin` | `--global` only: register the checkout itself as the `talos` marketplace, replacing a GitHub-registered one ([Developing Talos](#developing-talos)). Without `--global` it is ignored, with one notice line |
 | `--no-overwrite`, `--force` | skip existing files (global default is overwrite) / overwrite them (per-repo; never `talos.pipeline.json`) |
 | `--no-agent-skills` | install or update no agent-skills: per-repo, nothing is copied into `<repo>/.claude/skills`; global, `claude plugin update agent-skills@talos` is not run (the talos plugin still brings its agent-skills dependency) |
+| `--no-oracles` | either mode: fetch, copy and point at no [TanStack Oracles](https://github.com/TanStack/oracles) skills; prints `oracles: skipped (--no-oracles)` |
 | `--no-agents-md`, `--import-agents-md` | per-repo: write no `AGENTS.md` block / append `@AGENTS.md` to an existing `CLAUDE.md` and `GEMINI.md` (never creates them) |
 | `--no-statusline`, `--statusline-undo` | global: skip the status-line step for every harness / restore the original Claude `statusLine` exactly and remove the chain wrapper (implies `--global`; [The status line](#the-status-line)) |
 | `--no-legacy-aliases` | accepted and ignored: no alias is installed since #553, so an old command line still runs |
@@ -185,11 +186,16 @@ bash talos/install.sh [repo-path] [--harness <list>] [--no-agents-md] [--import-
 
 **agent-skills stays current.** Every `install.sh` install and re-install asks for the latest [agent-skills](https://github.com/addyosmani/agent-skills): a per-repo run fetches it into the repo, and a `--global` run updates the Claude plugin (without the Claude adapter, `--global` installs no agent-skills); `--no-agent-skills` opts out. With the Claude adapter, once `claude plugin install talos@talos` succeeds, `--global` runs `claude plugin update agent-skills@talos` (user scope); a failure prints a notice with that command and the install carries on. A per-repo install records the skills it vendored in `<repo>/.claude/skills/.agent-skills-manifest` and overwrites those on each re-install, without `--force`; in a repo vendored before the manifest existed (`AGENT-SKILLS-LICENSE` present), every skill with an upstream name counts as vendored, so one you wrote or edited under such a name is overwritten by the next re-install (commit or copy it first). Otherwise your own skill is kept: a `SKILL.md` the installer did not vendor is skipped (`skip (exists)`) unless `--force`, and so is a listed skill you replaced with a symlink. To keep your edits to a vendored skill, remove its line from the manifest. A skill upstream no longer ships stays on disk and is named in `agent-skills: no longer upstream: <name>`.
 
+**TanStack Oracles skills.** Every `install.sh` install and re-install also fetches the latest [`@tanstack/oracles`](https://github.com/TanStack/oracles) (MIT; `npm pack @tanstack/oracles@latest`) and copies its `skills/` and `docs/` trees, with `VERSION` and the package `LICENSE`, to `<repo>/.claude/oracles/` (per repo) or `$TALOS_HOME/oracles/` (`--global`). That tree is Talos's copy of upstream content and is overwritten each time. For each upstream skill it writes a pointer `<skills-dir>/<name>/SKILL.md` with the upstream `name:` and `description:`; the skills dir is `<repo>/.claude/skills/`, or with `--global` the Claude config's `skills/` (without the Claude adapter, `--global` copies the tree and writes no pointers). The pointer's read order: `node_modules/@tanstack/oracles/skills/<name>/SKILL.md` when that file exists, since it matches the release the repo pins, otherwise the vendored copy. The pointers are recorded in `<skills-dir>/.oracles-manifest` and a listed one is rewritten on every re-install. A `SKILL.md` that is not listed is yours and is skipped (`skip (exists)`) unless you pass `--force` (also under `--global`); a symlink is never written through. A package that holds any symlink is refused (one `oracles: SKIPPED:` line) and nothing from it is copied. The installer never adds or upgrades `@tanstack/oracles` in a repo's `package.json`. `TALOS_ORACLES_SOURCE=<dir>` (a directory shaped like the extracted package: `package.json`, `skills/`, `docs/`, optional `LICENSE`) replaces the fetch, for offline mirrors. Without npm, or when the fetch fails, one `oracles: SKIPPED:` line names the cause and the install carries on. `--no-oracles` opts out.
+
+The developer and reviewer use these skills only in a repo that depends on `@tanstack/oracles` (listed in a tracked `package.json`): the developer loads `oracles-design`, and `oracles-evaluate-review` in a fix round; the reviewer loads `oracles-review`. `oracles-explore` and `oracles-setup` are operator-run, not pipeline stages: proposed laws need a person's approval, so the pipeline never adopts Oracles in a repo or invents laws. Oracles needs `vitest`, `fast-check` and Node 20 or later.
+
 **Pointer skills.** With `codex`, `pi`, `cursor` or `opencode` in `--harness`, `--global` writes thin pointers `~/.agents/skills/talos-<command>/SKILL.md` (`$TALOS_AGENTS_HOME` moves the root) to the `~/.talos` playbooks; a non-Talos file there is never overwritten.
 
 | Path | Content |
 |------|---------|
 | `~/.talos/{scripts,agents,templates,skills}` | scripts, nine role profiles (plus `~/.claude/agents/` with the adapter), templates, playbooks `skills/{pipeline,setup}/SKILL.md` with `refs/*.md` |
+| `~/.talos/oracles/`, `<repo>/.claude/oracles/` | the vendored `@tanstack/oracles` skills and docs |
 | `~/.talos/talos.pipeline.json`, `.env` | optional user-level config and secrets, never written by the installer ([Configuration](#configuration)) |
 | `<repo>/talos.pipeline.json` | repo config; the installer never writes it (copy `talos.pipeline.json.example` or run the wizard) |
 | `<repo>/AGENTS.md` | marker-fenced Talos block, the same for all harnesses. Commit it: untracked, it makes `assert-sync` abort on a dirty tree |
@@ -1515,7 +1521,7 @@ Every stage prompt from `talos.sh prompt` carries `Talos scripts: <abs dir>` (th
 
 ### Stale approvals and the delta re-stamp
 
-A new commit stales an approval unless every file changed since the marker SHA matches `merge.approval_waiver_paths` (default `*.md`, `docs/**`, `CHANGELOG.md`, `*.example`). Never waivable: `scripts/`, `tests/`, `agents/`, `skills/`, `templates/prompts/`, runner dot-directories (`.claude/{agents,skills,commands,talos,rules}`, `.agents`, `.gemini`, `.pi`, `.codex`), `.agent/`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `REVIEW.md` and `VERIFY.md` at any depth, the paths named by `review.guide` and `verify.guide`, and the pipeline config files (`talos.pipeline.{yml,yaml,json}`, `.claude-pipeline.{yaml,json}`, `pipeline.{yaml,json}`); an entry that would waive them fails the gate.
+A new commit stales an approval unless every file changed since the marker SHA matches `merge.approval_waiver_paths` (default `*.md`, `docs/**`, `CHANGELOG.md`, `*.example`). Never waivable: `scripts/`, `tests/`, `agents/`, `skills/`, `templates/prompts/`, runner dot-directories (`.claude/{agents,skills,commands,talos,rules,oracles}`, `.agents`, `.gemini`, `.pi`, `.codex`), `.agent/`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `REVIEW.md` and `VERIFY.md` at any depth, the paths named by `review.guide` and `verify.guide`, and the pipeline config files (`talos.pipeline.{yml,yaml,json}`, `.claude-pipeline.{yaml,json}`, `pipeline.{yaml,json}`); an entry that would waive them fails the gate.
 
 A file changed only by merging the base never counts: `check-approval-sha` considers the files the PR itself changes against `origin/<base>` (three-dot), and a file in that set (a shared append point such as `tests/timings.txt` or `CHANGELOG.md`) is skipped only when the file at the head (mode and blob) is identical to the file in a clean `git merge-tree` of the marker with the base commit the head already contains. A merge that only appended a sibling PR's line to the file keeps the approval fresh; any other change to it (an edit, a moved line, a swapped binary) does not. A conflicting merge or a failing git call leaves the file changed.
 

@@ -15,6 +15,10 @@ Done when: the verdict comment is posted, human-attention report included.
 `code-simplification` or `performance-optimization` only if the diff calls for
 it. Without a skill mechanism, follow the steps below.
 
+**Oracles skills:** only when the target repo depends on `@tanstack/oracles` (in a
+tracked `package.json`): load `oracles-review` when the diff touches an
+`*.oracle.ts` file or code an oracle owns. Otherwise load no oracle skill.
+
 **Human-attention report (required in every verdict comment, #294):** at most 3 bullets,
 highest-risk first, each ending with a `file:line` pointer, rendered into the
 `ATTENTION_REPORT` placeholder in `templates/comments/review-signoff.md`.
