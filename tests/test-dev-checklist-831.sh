@@ -291,12 +291,4 @@ assert_contains "$PROSE" "AC to test map" "AC8 the PR body list names AC to test
 assert_contains "$EXAMPLE" "Positive controls:" "AC8 the PR body example names Positive controls:"
 assert_contains "$EXAMPLE" "AC to test map:" "AC8 the PR body example names AC to test map:"
 
-# ── AC9: the prompt and key-table suites stay green ───────────────────────────
-# tests/test-repo-guides-789.sh takes minutes (it renders every role twice), so
-# it is not nested here: it runs as its own file in the full suite.
-for s in talos-prompt config-defaults-table; do
-  env -u PIPELINE_CONFIG bash "$TALOS_ROOT/tests/test-$s.sh" > "$SANDBOX/ac9-$s.out" 2>&1; rc=$?
-  assert_eq "0" "$rc" "AC9 tests/test-$s.sh stays green"
-done
-
 finish

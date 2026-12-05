@@ -361,14 +361,6 @@ for role in reviewer security; do
   assert_contains "$(tr '\n' ' ' < "$TALOS_ROOT/agents/$role.md" | tr -s ' ')" 'Re-review' "AC11 $role: the profile knows the Re-review block"
 done
 
-# ── AC16: `talos.sh run` still passes --embed-change on the three first-shape dispatches ──
-# The run-driver cases are pinned by the sibling file; its green run is this criterion.
-if bash "$TALOS_ROOT/tests/test-prompt-embed-change.sh" > "$SANDBOX/embed.out" 2>&1; then
-  pass "AC16 test-prompt-embed-change.sh passes: a run embeds on a first-shape reviewer, security and docs dispatch and on no other"
-else
-  fail "AC16 test-prompt-embed-change.sh passes" "$(grep '^FAIL' "$SANDBOX/embed.out" | head -n 3)"
-fi
-
 # ── AC17: the same-area check ignores everything under **Non-blocking notes:** ──
 eval "$(sed -n "/^_TALOS_COMMENT_PY='/,/^'\$/p; /^_TALOS_AREA_PY=/,/^'\$/p" "$TALOS_ROOT/scripts/talos.sh")"
 notes_body() {  # FILE IMPORTANT-PATH NOTE-PATH: one Important finding, a Nit and a Pre-existing note

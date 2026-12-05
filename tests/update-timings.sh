@@ -20,7 +20,7 @@
 #                       the newly measured times) and exit 1 when
 #                       (max - min) / mean is over 0.15. The weekly
 #                       .github/workflows/timings.yml runs `--from-ci --check`.
-#   --shards N          shard count for --check (default 4, as in tests.yml).
+#   --shards N          shard count for --check (default 8, as in tests.yml).
 #   A run without a TIMINGS block or a failed gh call exits 2 and leaves
 #   tests/timings.txt as it was.
 #
@@ -40,7 +40,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 JOBS=4
-SHARDS=4
+SHARDS=8
 CHECK=0
 FROM_CI=0
 RUN_ID=""

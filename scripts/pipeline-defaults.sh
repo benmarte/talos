@@ -273,23 +273,22 @@ _talos_defaults_row() {
       _line="${_rest%%$'\n'*}"
       ;;
     *)
+      # Only the "*" template rows can match. Walking them as a pre-split array
+      # (in table order, so the first match wins as before) replaces peeling the
+      # whole ~16 KB table one row at a time, which copied the rest of the string
+      # on every step and cost ~40 ms per lookup.
       _dots="${_k//[!.]/}"
-      _rest="${_TALOS_DEFAULTS_TSV#$'\n'}"
       _line=""
-      while [ -n "$_rest" ]; do
-        _t="${_rest%%$'\t'*}"
-        case "$_t" in
-          *'*'*)
-            # shellcheck disable=SC2053  # $_t is deliberately a glob
-            if [ "${_t//[!.]/}" = "$_dots" ] && [[ $_k == $_t ]]; then
-              _TD_KEY="$_t"
-              _line="${_rest%%$'\n'*}"
-              _line="${_line#*$'\t'}"
-              break
-            fi
-            ;;
-        esac
-        case "$_rest" in *$'\n'*) _rest="${_rest#*$'\n'}" ;; *) _rest="" ;; esac
+      _talos_defaults_wild
+      for _t in ${_TD_WILD[@]+"${_TD_WILD[@]}"}; do
+        _rest="${_t#*$'\t'}"
+        _t="${_t%%$'\t'*}"
+        # shellcheck disable=SC2053  # $_t is deliberately a glob
+        if [ "${_t//[!.]/}" = "$_dots" ] && [[ $_k == $_t ]]; then
+          _TD_KEY="$_t"
+          _line="$_rest"
+          break
+        fi
       done
       [ -n "$_TD_KEY" ] || return 1
       ;;
@@ -325,6 +324,19 @@ _talos_defaults_split() {
   _TD_ROWS=($_TALOS_DEFAULTS_TSV)
   [ "$_noglob" -eq 0 ] || set +f
   _TD_ROWS_SRC="$_TALOS_DEFAULTS_TSV"
+}
+
+# _talos_defaults_wild -- the rows whose key is a "*" template (_TD_WILD), in
+# table order, once per process.
+_talos_defaults_wild() {
+  [ "${_TD_WILD_SRC-x}" = "$_TALOS_DEFAULTS_TSV" ] && return 0
+  _talos_defaults_split
+  _TD_WILD=()
+  local _r
+  for _r in ${_TD_ROWS[@]+"${_TD_ROWS[@]}"}; do
+    case "${_r%%$'\t'*}" in *'*'*) _TD_WILD+=("$_r") ;; esac
+  done
+  _TD_WILD_SRC="$_TALOS_DEFAULTS_TSV"
 }
 
 # _talos_defaults_keys -- print every table key, one per line, in table order.

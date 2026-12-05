@@ -110,7 +110,5 @@ assert_contains "$out" "not implemented for provider 'file'" "AC12 the refusal s
 out="$(bash "$VCS" post-approval 9 qa 2>&1)"; rc=$?
 assert_eq "1" "$rc" "AC12 post-approval still refuses the file provider"
 assert_contains "$out" "not implemented for provider 'file'" "AC12 post-approval's refusal still names the provider"
-bash "$TALOS_ROOT/tests/test-docs-729-azure-verbs.sh" >/dev/null 2>&1; rc=$?
-assert_eq "0" "$rc" "AC12 the azure docs guard still passes unedited"
 
 finish

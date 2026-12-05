@@ -178,10 +178,6 @@ assert_contains "$(sed -n '/^_file() {/,/^}/p' "$VCS" | grep -E '^    assign-pr\
   "AC13 _file has an assign-pr arm marked PARITY-EXCEPTION"
 assert_contains "$(cat "$TALOS_ROOT/tests/test-verb-parity.sh")" "assign-issue assign-pr check-approval-sha" "AC13 EXPECTED_VERBS lists assign-pr"
 assert_contains "$(cat "$TALOS_ROOT/tests/test-vcs-provider-parity.sh")" "file assign-pr PARITY-EXCEPTION: local-only by design" "AC13 the parity table records the file exception"
-bash "$TALOS_ROOT/tests/test-verb-parity.sh" > "$SANDBOX/verb-parity.out" 2>&1; rc=$?
-assert_eq "0" "$rc" "AC13 tests/test-verb-parity.sh passes"
-bash "$TALOS_ROOT/tests/test-vcs-provider-parity.sh" > "$SANDBOX/provider-parity.out" 2>&1; rc=$?
-assert_eq "0" "$rc" "AC13 tests/test-vcs-provider-parity.sh passes with no stale line"
 
 # ── AC14: create-issue still assigns the new issue ───────────────────────────
 for L in gh curl; do
