@@ -1,0 +1,436 @@
+"""talos_settings_save.py -- POST /save of the settings page (#1147).
+
+One request holds the page's whole draft: per file ("global" or "project"), the
+sha256 the page was built from and a list of changes:
+
+    {"op": "set", "key": "<dot path>", "value": <JSON>}   "" or null clears
+    {"op": "clear", "key": "<dot path>"}
+    {"op": "new_profile", "name": "<n>"}
+    {"op": "duplicate_profile", "from": "<n>", "name": "<m>"}
+    {"op": "delete_profile", "name": "<n>"}
+
+Nothing is written unless every changed file passes: the file is still the one
+the page read, no live run holds the repository (any registered one for the
+global file), and the loader itself (pipeline-config.sh --dump --strict over
+temp copies of both files) finishes and reports nothing but unknown keys. What
+cannot be read (a config file, the map's index, a lane record) refuses the save.
+No message built here holds a submitted value. Stdlib only.
+"""
+
+import copy
+import datetime
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOADER_TIMEOUT_S = 60
+WARN = "pipeline-config: [warn] "
+
+
+class Refused(Exception):
+    def __init__(self, status, reason, errors, warnings=()):
+        super().__init__(reason)
+        self.status = status
+        self.body = {"ok": False, "reason": reason, "errors": errors, "warnings": list(warnings)}
+
+
+def refuse(status, reason, message, key=None):
+    raise Refused(status, reason, [{"key": key, "message": message}])
+
+
+def bad(message, key=None):
+    refuse(422, "invalid", message, key)
+
+
+def read_bytes(path):
+    """The file's bytes, or None when there is no file."""
+    if not os.path.exists(path):
+        return None
+    if not os.path.isfile(path):
+        bad("%s: not a regular file" % path)
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError as error:
+        bad("%s: unreadable (%s)" % (path, error.strerror))
+
+
+def digest(payload):
+    """The base a page and a save compare: "" for no file."""
+    return "" if payload is None else hashlib.sha256(payload).hexdigest()
+
+
+def parse(path, payload):
+    """A file about to be rewritten, as a mapping; one that cannot be is refused."""
+    if payload is None:
+        return {}
+    try:
+        data = json.loads(payload.decode("utf-8"))
+    except (ValueError, RecursionError) as error:  # the type only: a message may echo content
+        bad("%s: unreadable (%s), fix it by hand first" % (path, type(error).__name__))
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        bad("%s: not a JSON object, fix it by hand first" % path)
+    return data
+
+
+def encode(data):
+    try:
+        return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    except (ValueError, RecursionError):
+        bad("a value cannot be written as UTF-8 JSON")
+
+
+# ── changes ──────────────────────────────────────────────────────────────────
+def split_key(key):
+    parts = key.split(".") if isinstance(key, str) else [""]
+    if not all(parts):
+        refuse(400, "bad-request", "a change needs a dot-path key")
+    return parts
+
+
+def set_key(data, parts, value):
+    if parts == ["verify"] and isinstance(data.get("verify"), dict):
+        parts = ["verify", "commands"]  # the bare list is the alias of verify.commands
+    elif parts[0] == "verify" and len(parts) > 1 and isinstance(data.get("verify"), list):
+        data["verify"] = {"commands": data["verify"]}
+    node = data
+    for i, part in enumerate(parts[:-1]):
+        if node.get(part) is None:
+            node[part] = {}
+        node = node[part]
+        if not isinstance(node, dict):
+            bad("%s is not a mapping in this file" % ".".join(parts[:i + 1]), ".".join(parts))
+    node[parts[-1]] = value
+
+
+def clear_key(data, parts):
+    """Drop the key, and the mappings that dropping it emptied. A profile's own
+    body stays: an empty profile is still a profile."""
+    if parts == ["verify"] and isinstance(data.get("verify"), dict):
+        parts = ["verify", "commands"]
+    elif parts == ["verify", "commands"] and isinstance(data.get("verify"), list):
+        parts = ["verify"]
+    chain = [data]
+    for part in parts[:-1]:
+        chain.append(chain[-1].get(part))
+        if not isinstance(chain[-1], dict):
+            return
+    if parts[-1] not in chain[-1]:
+        return
+    del chain[-1][parts[-1]]
+    for i in range(len(parts) - 1, 0, -1):
+        if chain[i] or (i == 3 and parts[:2] == ["agents", "profiles"]):
+            return
+        del chain[i - 1][parts[i - 1]]
+
+
+def profiles_of(data):
+    agents = data.get("agents")
+    found = agents.get("profiles") if isinstance(agents, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def profile_name(change, field="name"):
+    name = change.get(field)
+    if not isinstance(name, str) or not name:
+        bad("a profile needs a name", "agents.profiles")
+    return name
+
+
+def apply_change(data, change, deleted):
+    op = change.get("op") if isinstance(change, dict) else None
+    if op in ("set", "clear"):
+        parts = split_key(change.get("key"))
+        value = change.get("value")
+        if op == "clear" or value is None or value == "":
+            clear_key(data, parts)
+        else:
+            set_key(data, parts, value)
+        return
+    if op not in ("new_profile", "duplicate_profile", "delete_profile"):
+        refuse(400, "bad-request", "unknown change")
+    name = profile_name(change)
+    key = "agents.profiles.%s" % name
+    if op == "delete_profile":
+        if name not in profiles_of(data):
+            bad("this file has no profile of that name", key)
+        clear_key(data, ["agents", "profiles", name])
+        deleted.append(name)
+        return
+    if name in profiles_of(data):
+        bad("a profile of that name already exists", key)
+    body = {}
+    if op == "duplicate_profile":
+        source = profiles_of(data).get(profile_name(change, "from"))
+        if not isinstance(source, dict):
+            bad("this file has no profile to copy", key)
+        body = copy.deepcopy(source)
+    set_key(data, ["agents", "profiles", name], body)
+
+
+# ── the loader's checks ──────────────────────────────────────────────────────
+def named_key(message):
+    """The config key a loader line is about, or None."""
+    if "reason=profile-" in message:
+        return "agents.profile"
+    found = re.search(r"ignoring profile name '([^']*)'", message)
+    if found:
+        return "agents.profiles." + found.group(1)
+    found = (re.search(r"\bkey '([^']*)'", message) or re.search(r": (agents(?:\.[\w-]+)*) must be", message)
+             or re.match(r"pipeline-config: (\w+(?:\.[\w-]+)+)(?: must be|=)", message))
+    return re.sub(r"\[\d+\].*", "", found.group(1)) if found else None
+
+
+def check(global_path, global_bytes, project_path, project_bytes):
+    """Run the loader over temp copies of the two files: its warnings, or
+    Refused with every other complaint it has."""
+    with tempfile.TemporaryDirectory(prefix="talos-settings.") as tmp:
+        home, work = os.path.join(tmp, "home"), os.path.join(tmp, "work")
+        os.mkdir(home)
+        os.mkdir(work)
+        temp_global = os.path.join(home, "talos.pipeline.json")
+        # The pointer keeps a legacy extension, so the loader refuses it as it would.
+        extension = os.path.splitext(project_path or "")[1]
+        temp_project = os.path.join(work, "project" + (extension if extension in (".yml", ".yaml") else ".json"))
+        if global_bytes is not None:
+            # With the real file's mode, so the loader's trust check judges it.
+            mode = stat.S_IMODE(os.stat(global_path).st_mode) if os.path.isfile(global_path) else 0o600
+            write_file(temp_global, global_bytes, mode)
+        write_file(temp_project, b"{}\n" if project_bytes is None else project_bytes, 0o600)
+        try:
+            done = subprocess.run(["bash", os.path.join(HERE, "pipeline-config.sh"), "--dump", "--strict"], cwd=work,
+                                  env=dict(os.environ, TALOS_HOME=home, PIPELINE_CONFIG=temp_project),
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, timeout=LOADER_TIMEOUT_S)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            bad("the loader could not check the files (%s)" % type(error).__name__)
+        text = done.stderr.decode("utf-8", "replace")
+    text = text.replace(temp_global, global_path).replace(temp_project, project_path or "(no project file)")
+    warnings, errors = [], []
+    # Many of the loader's rejections carry no [warn] tag (an integer out of
+    # range, an unknown effort, ...): every line it prints refuses, bar one.
+    for line in dict.fromkeys(text.splitlines()):
+        entry = {"key": named_key(line), "message": line}
+        if line.startswith(WARN + "unknown config key "):
+            warnings.append(entry)
+        elif line.startswith("pipeline-config:"):
+            errors.append(entry)
+    if done.returncode and not errors:  # it crashed or was killed: nothing was checked
+        errors.append({"key": None, "message": "pipeline-config.sh --dump exited %d" % done.returncode})
+    if errors:
+        raise Refused(422, "invalid", errors, warnings)
+    return warnings
+
+
+# ── live runs ────────────────────────────────────────────────────────────────
+def load_map():
+    """talos-map.py, for its registry reader and its lane liveness rule."""
+    spec = importlib.util.spec_from_file_location("talos_map", os.path.join(HERE, "talos-map.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# "No file", "no directory" and "root gone" mean no run. Anything that is there
+# and cannot be read holds the save: a run may be behind it.
+def run_unknown(what, error=None):
+    why = " (%s)" % type(error).__name__ if error else ""
+    refuse(409, "run-unknown", "cannot tell whether a run is going: %s%s, fix it and save again" % (what, why))
+
+
+def read_object(path, valid):
+    """The JSON object in path, None when there is no file; run-unknown when it
+    cannot be read or `valid` rejects it."""
+    try:
+        with open(path, "rb") as handle:
+            data = json.loads(handle.read().decode("utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError) as error:
+        run_unknown("%s is unreadable" % path, error)
+    if not isinstance(data, dict) or not valid(data):
+        run_unknown("%s is not a record Talos writes" % path)
+    return data
+
+
+def in_repository(root):
+    """Whether root or a directory above it holds a .git entry."""
+    path = os.path.realpath(root)
+    while True:
+        try:
+            os.lstat(os.path.join(path, ".git"))
+            return True
+        except FileNotFoundError:
+            pass
+        if path == os.path.dirname(path):
+            return False
+        path = os.path.dirname(path)
+
+
+def lanes_of(slug, root):
+    """The lanes directory of the repository at root, or None when root is gone
+    or is in no repository."""
+    try:
+        if not stat.S_ISDIR(os.stat(root).st_mode) or not in_repository(root):
+            return None
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as error:
+        run_unknown("%s: %s cannot be read" % (slug, root), error)
+    try:
+        done = subprocess.run(["git", "-C", root, "rev-parse", "--git-common-dir"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        run_unknown("%s: git did not run in %s" % (slug, root), error)
+    common = done.stdout.decode("utf-8", "surrogateescape").rstrip("\n")
+    if done.returncode or not common:
+        run_unknown("%s: git cannot read the repository at %s" % (slug, root))
+    return os.path.join(root, common, "talos", "lanes")
+
+
+def live_run(talos_map, slug, root):
+    """The issue number of a live lane of the repository at root, or None."""
+    lanes_dir = lanes_of(slug, root)
+    if lanes_dir is None:
+        return None
+    try:
+        names = os.listdir(lanes_dir)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        run_unknown("%s: %s cannot be listed" % (slug, lanes_dir), error)
+    for name in names:  # read_lanes skips what it cannot read: look first
+        if name.endswith(".json"):
+            read_object(os.path.join(lanes_dir, name), lambda rec: (
+                talos_map.num(rec.get("issue")) is not None and isinstance(rec.get("worktree"), str)
+                and talos_map.parse_ts(rec.get("ts")) is not None))
+    lanes = talos_map.read_lanes(lanes_dir, datetime.datetime.now(datetime.timezone.utc))[0]
+    return lanes[0]["issue"] if lanes else None
+
+
+def registered(global_path):
+    """(slug, root) of every repository the map's index records a root for."""
+    index = os.path.join(os.path.dirname(global_path), "maps", "index.json")
+    registry = read_object(index, lambda reg: all(
+        isinstance(entry, dict) and ("root" not in entry or (isinstance(entry["root"], str) and entry["root"]))
+        for entry in reg.values())) or {}
+    return [(slug, entry["root"]) for slug, entry in sorted(registry.items()) if "root" in entry]
+
+
+def check_no_run(targets, global_path, project):
+    """A save under a running stage would trip the config guard (#754)."""
+    repos = [(project.slug, project.root)] if project else []
+    talos_map = load_map()
+    if "global" in targets:
+        repos += registered(global_path)
+    for slug, root in repos:
+        issue = live_run(talos_map, slug, root)
+        if issue is not None:
+            refuse(409, "run-going", "run going: %s issue #%s" % (slug, issue))
+
+
+# ── writing ──────────────────────────────────────────────────────────────────
+def write_file(path, payload, mode):
+    with open(path, "wb") as handle:
+        os.fchmod(handle.fileno(), mode)
+        handle.write(payload)
+
+
+def write_all(changed, default_modes):
+    """Each file through a temp file beside it and os.replace. Every temp file
+    is written before the first replace; a symlinked config keeps its link."""
+    staged = []
+    try:
+        for name, path, payload in changed:
+            real = os.path.realpath(path)
+            os.makedirs(os.path.dirname(real), exist_ok=True)
+            mode = stat.S_IMODE(os.stat(real).st_mode) if os.path.exists(real) else default_modes[name]
+            handle, temp = tempfile.mkstemp(prefix=".talos-settings.", suffix=".tmp", dir=os.path.dirname(real))
+            os.close(handle)
+            staged.append((temp, real))
+            write_file(temp, payload, mode)
+        for temp, real in staged:
+            os.replace(temp, real)
+    except OSError as error:
+        bad("could not write: %s" % error.strerror)
+    finally:
+        for temp, _ in staged:
+            if os.path.exists(temp):
+                os.unlink(temp)
+
+
+# ── the request ──────────────────────────────────────────────────────────────
+def no_constant(name):
+    raise ValueError(name)  # NaN and Infinity are not JSON
+
+
+def read_request(raw, paths):
+    """{file: (base sha256, changes)} of a request body."""
+    try:
+        files = json.loads(raw.decode("utf-8"), parse_constant=no_constant)["files"]
+        wanted = {f["file"]: (f["sha256"], f["changes"]) for f in files}
+        if len(wanted) != len(files) or not all(
+                name in paths and isinstance(sha, str) and isinstance(changes, list)
+                for name, (sha, changes) in wanted.items()):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        refuse(400, "bad-request", "not a save request")
+    return wanted
+
+
+def save(raw, global_path, project):
+    """The response body of a successful save; Refused otherwise. `project` has
+    slug, path and root, or is None."""
+    paths = {"global": global_path}
+    if project:
+        paths["project"] = project.path
+    wanted = {name: value for name, value in read_request(raw, paths).items() if value[1]}
+    current = {name: read_bytes(path) for name, path in paths.items()}
+    for name, (base, _) in wanted.items():
+        if digest(current[name]) != base:
+            refuse(409, "changed-on-disk", "%s: changed on disk, reload" % paths[name])
+    if wanted:
+        check_no_run(wanted, global_path, project)
+
+    after, deleted, changed = dict(current), [], []
+    # Both files, changed or not: the loader reads an unparseable project file
+    # as absent without a word, and would then check without it.
+    parsed = {name: parse(path, current[name]) for name, path in paths.items()} if wanted else {}
+    for name, (_, changes) in wanted.items():
+        before = json.dumps(parsed[name])
+        gone = []
+        for change in changes:
+            apply_change(parsed[name], change, gone)
+        deleted += [n for n in gone if n not in profiles_of(parsed[name])]
+        if json.dumps(parsed[name]) != before:
+            after[name] = encode(parsed[name])
+            changed.append((name, paths[name], after[name]))
+
+    if deleted:
+        active = {(os.environ.get("TALOS_PROFILE") or "").strip()}
+        for name in paths:
+            agents = parsed[name].get("agents")
+            if isinstance(agents, dict) and isinstance(agents.get("profile"), str):
+                active.add(agents["profile"].strip())
+        for name in deleted:
+            if name in active:
+                refuse(409, "active-profile", "cannot delete the active profile %s" % name,
+                       "agents.profiles." + name)
+
+    warnings = check(global_path, after["global"], paths.get("project"), after.get("project")) if changed else []
+    for name, path, _ in changed:  # again: the loader's run took a moment
+        if read_bytes(path) != current[name]:
+            refuse(409, "changed-on-disk", "%s: changed on disk, reload" % path)
+    write_all(changed, {"global": 0o600, "project": 0o644})
+    return {"ok": True, "warnings": warnings,
+            "saved": [{"file": path, "keys": len(wanted[name][1]), "sha256": digest(payload)}
+                      for name, path, payload in changed]}

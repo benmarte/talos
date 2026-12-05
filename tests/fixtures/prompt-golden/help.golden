@@ -48,8 +48,8 @@ verbs:
                                      one collect, the merged PRs of the last 7 days;
                                      --forget drops <slug> from the index, forgot=<slug>)
   settings [--repo DIR] [--port N] [--no-open]
-                                     serve a read-only page of every config key at
-                                     every layer on 127.0.0.1, in the foreground:
+                                     serve a page that shows and edits every config
+                                     key at every layer on 127.0.0.1, in the foreground:
                                      one settings=<url with token> line, then it
                                      serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
                                      (600) idle seconds; --no-open (or
