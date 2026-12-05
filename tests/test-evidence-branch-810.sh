@@ -257,19 +257,4 @@ assert_eq "0" "$RC" "AC9 gitlab: a refused commit exits 0"
 assert_eq "1" "$(count_log "$GH_LOG" "^GLAB api --method POST $GL_NOTES")" "AC9 gitlab: a refused commit still posts the note"
 assert_eq "yes" "$(listed_missing "$(gl_bodies)" "ERROR: 403 Forbidden" a.png b.webm)" "AC9 gitlab: each file is listed as not attached with the glab error"
 
-# ── AC10 to AC12 (same): the suites that pin the other behaviour stay green ──
-# AC10 github is untouched, AC11 the azure and gitlab legs re-pointed at the branch
-# model keep their idempotence, naming and exit-0 rules, AC12 the gate is untouched.
-same_green() {  # <test file> <id>:<what>...: one run of the suite, one assertion per id
-  local _t="$1" _w _rc; shift
-  bash "$TALOS_ROOT/tests/$_t" > "$SANDBOX/same.out" 2>&1; _rc=$?
-  for _w in "$@"; do
-    assert_eq "0" "$_rc" "${_w%%:*} tests/$_t stays green (${_w#*:})"
-  done
-  [ "$_rc" -eq 0 ] || tail -n 8 "$SANDBOX/same.out" >&2
-}
-same_green test-attach-files-776.sh "AC10:the github legs" "AC11:the azure and gitlab legs on the branch model"
-same_green test-attach-nonfatal-811.sh "AC10:the github legs" "AC11:the azure and gitlab legs on the branch model"
-same_green test-e2e-artifacts-776.sh "AC12:no attach-files without verify.e2e_artifacts"
-
 finish

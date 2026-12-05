@@ -330,12 +330,8 @@ assert_eq "_note_limits_max_retries=True" "$(printf '%s\n' "$res" | grep '^_note
 assert_eq "_note_merge_union_paths=True" "$(printf '%s\n' "$res" | grep '^_note_merge_union_paths=')" "AC9 merge.union_paths has its own entry"
 assert_eq "HAS_NOTE=True" "$(printf '%s\n' "$res" | grep '^HAS_NOTE=')" "AC9 the example keeps its _note intro"
 
-# ── AC2, AC7, AC10: the existing suites stay green, the sync order is unchanged ──
+# ── AC10: the sync order is unchanged ──
 cd "$SANDBOX" || exit 1
-bash "$TALOS_ROOT/tests/test-config-defaults-table.sh" >/dev/null 2>&1; rc=$?
-assert_eq "0" "$rc" "AC2 tests/test-config-defaults-table.sh passes"
-bash "$TALOS_ROOT/tests/test-mergebase.sh" >/dev/null 2>&1; rc=$?
-assert_eq "0" "$rc" "AC7 tests/test-mergebase.sh passes unchanged"
 sib="$(awk '/^_talos_sibling\(\) \{/,/^\}/' "$TALOS_ROOT/scripts/talos.sh")"
 order="$(grep -oE 'pipeline-mergebase\.sh|update-branch|action=developer' <<<"$sib" | awk '!seen[$0]++' | tr '\n' ' ')"
 assert_eq "pipeline-mergebase.sh update-branch action=developer " "$order" "AC10 _talos_sibling tries pipeline-mergebase.sh, then update-branch, then the developer"

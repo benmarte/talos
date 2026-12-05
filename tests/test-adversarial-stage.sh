@@ -4,9 +4,9 @@
 # (a) Contract/known-keys/bootstrap parity: adversarial rides the same
 #     generic machinery every other role/label already uses (TALOS_ROLES,
 #     TALOS_APPROVAL_ROLES/LABELS, _KNOWN_CONFIG_KEYS_JSON,
-#     bootstrap-labels.sh's generic array iteration) -- these three existing
-#     test files already exercise that machinery end-to-end. Re-running them
-#     here proves the role is wired in without duplicating their assertions.
+#     bootstrap-labels.sh's generic array iteration). test-contract.sh,
+#     test-config-known-keys-guard.sh and test-status-labels.sh exercise that
+#     machinery end-to-end as their own files; they are not nested here.
 # (b) e2e stub, tests/test-e2e-pipeline.sh style: disabled (absent) -> zero
 #     adversarial dispatches, merge gate never looks at the label; enabled +
 #     agents.roles.adversarial.runner: custom with a stub runner_cmd ->
@@ -17,18 +17,6 @@
 #     roles, including staleness on a scripts/ change.
 set -u
 . "$(dirname "$0")/helpers.sh"
-
-# ═══════════════════════════════════════════════════════════════════════════
-# (a) contract / known-keys / bootstrap parity
-# ═══════════════════════════════════════════════════════════════════════════
-for _t in test-contract.sh test-config-known-keys-guard.sh test-status-labels.sh; do
-  if bash "$TALOS_ROOT/tests/$_t" >/dev/null 2>&1; then
-    pass "$_t passes with adversarial wired into the contract"
-  else
-    fail "$_t passes with adversarial wired into the contract" \
-      "run 'bash tests/$_t' directly for the failing assertion"
-  fi
-done
 
 make_sandbox
 use_stubs

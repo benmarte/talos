@@ -135,10 +135,5 @@ lc_all="$(cat "${LINT_FILES[@]}" | tr '[:upper:]' '[:lower:]')"
 assert_not_contains "$lc_all" "pyyaml" "AC5 no workflow or CI template mentions PyYAML"
 assert_not_contains "$lc_all" "pip install" "AC5 no workflow or CI template runs pip install"
 assert_not_contains "$lc_all" "pip3 install" "AC5 no workflow or CI template runs pip3 install"
-if bash "$TALOS_ROOT/tests/test-no-pyyaml-install-step.sh" >/dev/null 2>&1; then
-  pass "AC5 tests/test-no-pyyaml-install-step.sh passes"
-else
-  fail "AC5 tests/test-no-pyyaml-install-step.sh passes"
-fi
 
 finish

@@ -32,7 +32,7 @@ assert_contains "$mac" 'run: bash tests/run-tests.sh --no-cache --quiet --shard 
 assert_eq "timeout-minutes: 30" "$(trimmed "$mac" timeout-minutes)" \
   "AC2 the canary's macos job keeps timeout-minutes: 30"
 
-assert_eq "shard: ['1/4', '2/4', '3/4', '4/4']" "$(trimmed "$(job_block "$TESTS_YML" shard)" shard)" \
-  "AC3 tests.yml keeps its 4 shards"
+assert_eq "shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']" "$(trimmed "$(job_block "$TESTS_YML" shard)" shard)" \
+  "AC3 tests.yml runs its 8 shards"
 
 finish
