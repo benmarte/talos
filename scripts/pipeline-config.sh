@@ -1075,16 +1075,21 @@ _INT_KEYS = {
     "execution.context_budget_tokens": ("tokens", 0, 100000000),
     "board.project_number": ("project number", 1, 2147483647),
     "agents.stage_timeout_s": ("seconds", 60, 86400),
+    "agents.context_window": ("tokens", 1024, 100000000),
     "verify.e2e_artifacts.max_files": ("files", 1, 1000),
     "verify.e2e_artifacts.max_mb": ("megabytes", 1, 10240),
     "verify.walk.max_mb": ("megabytes", 1, 10240),
 }
 
 def _int_spec(key):
-    # agents.roles.<role>.stage_timeout_s (#540) is bounded like its global key.
+    # agents.roles.<role>.stage_timeout_s (#540) and
+    # agents.roles.<role>.context_window (#1225) are bounded like their global keys.
     parts = key.split(".")
-    if len(parts) == 4 and parts[:2] == ["agents", "roles"] and parts[3] == "stage_timeout_s":
-        return _INT_KEYS["agents.stage_timeout_s"]
+    if len(parts) == 4 and parts[:2] == ["agents", "roles"]:
+        if parts[3] == "stage_timeout_s":
+            return _INT_KEYS["agents.stage_timeout_s"]
+        if parts[3] == "context_window":
+            return _INT_KEYS["agents.context_window"]
     return _INT_KEYS.get(key)
 
 def _validate_int_key(key, value):

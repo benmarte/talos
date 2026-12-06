@@ -796,6 +796,8 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `agents.provider_down_s` | int | `900` | - | any |
 | `agents.stage_timeout_s` | int | - | - | any |
 | `agents.roles.*.stage_timeout_s` | int | derived | - | any |
+| `agents.context_window` | int | - | - | any |
+| `agents.roles.*.context_window` | int | derived | - | any |
 | `agents.capture_usage` | bool | `true` | - | any |
 | `agents.claude_api_credits` | bool | `false` | - | any |
 | `agents.profile` | str | - | `TALOS_PROFILE` | any |
@@ -894,6 +896,7 @@ Each key resolves `agents.roles.<role>.<key>`, then `agents.<key>`.
 |---|---|
 | `model` | Native spawn: full ID or `opus`/`sonnet`/`haiku` (an alias-only harness gets the family alias); unset means the session model. Adapter: the built-in `claude` runner gets `--model <m>`; `pi`, `codex`, `gemini` and `antigravity` ignore it; `custom` gets `$TALOS_MODEL`. |
 | `effort` (`low\|medium\|high\|max`) | Adapter: the built-in `claude` runner gets `--effort <level>` when one resolves (an explicit `--effort` in `agents.runner_args` wins; unset passes nothing, so the CLI default applies); `pi`, `codex`, `gemini` and `antigravity` ignore it; `custom` gets `$TALOS_EFFORT`. Native: advisory; commit `effort:` in the role file, `pipeline-agent.sh --check-effort <role>` flags a mismatch. |
+| `context_window` (int tokens, 1024-100000000) | Adapter: the built-in `claude` runner's child gets `CLAUDE_CODE_AUTO_COMPACT_WINDOW=<n>` when one resolves, unless the caller already exported that variable; `custom` gets `$TALOS_CONTEXT_WINDOW` (unset when none); `pi`, `codex`, `gemini` and `antigravity` ignore it. A claude stage on a non-Anthropic endpoint with no window resolved and no exported `CLAUDE_CODE_AUTO_COMPACT_WINDOW` prints one `talos: notice:` line naming `agents.context_window`. |
 | `runner`, `runner_cmd` | Both paths; `runner_cmd` is read only for `custom`. No per-role `runner_args`. |
 | `restamp_model`, `restamp_effort` | Delta re-review of a stale approval: role restamp, global restamp, then `model` / `effort`. Adapter: when the dispatch is a re-stamp (`TALOS_SHAPE=restamp`, which `talos.sh run` sets for the docs re-stamp and the LLM loop sets on every adapter re-stamp), `restamp_model` is the attempt's model (the `claude` runner's `--model`, `TALOS_MODEL`, the stage event) and the `claude` runner applies `restamp_effort` as `--effort`; a failover profile entry keeps its own `model` and `effort`. |
 
@@ -924,11 +927,13 @@ Shipped `agents/*.md` carry no `model:` line: the Talos config is the only place
 
 `runner_cmd` runs as `sh -c` in the worktree with the prompt on stdin.
 
-- Environment: `TALOS_ROLE`, `TALOS_ISSUE_NUMBER` (the caller's integer `TALOS_ISSUE`, else empty), `TALOS_WORKTREE_PATH`, `TALOS_EFFORT`, `TALOS_MODEL` (unset when none), `TALOS_USAGE_FILE`.
+- Environment: `TALOS_ROLE`, `TALOS_ISSUE_NUMBER` (the caller's integer `TALOS_ISSUE`, else empty), `TALOS_WORKTREE_PATH`, `TALOS_EFFORT`, `TALOS_MODEL` (unset when none), `TALOS_CONTEXT_WINDOW` (unset when none), `TALOS_USAGE_FILE`.
 - stdout is the final message. Under `talos.sh run` it needs a line starting with the role's verdict word and a colon (`CONFIRMED:`, `PASS:`, `APPROVED:`, `CLEAR:`); the developer's carries the PR URL, and the planner's carries its `PLAN:` block instead of a verdict word.
 - Exit `0` ok, `75` provider error (fail over), `124` stage timeout, other non-zero a task failure.
 
 `agents.stage_timeout_s` (60-86400, per-role override, unset = none) bounds each attempt: the runner and its children are killed, exit 124, stderr `pipeline-agent: reason=stage-timeout role=<r> after_s=<n>`. A timeout is a task failure, never a failover. Needs `perl`.
+
+`agents.context_window` (1024-100000000 tokens, per-role override, unset = no cap) caps the auto-compaction window (#1225): the `claude` runner's child gets `CLAUDE_CODE_AUTO_COMPACT_WINDOW=<n>`, a `custom` runner gets `$TALOS_CONTEXT_WINDOW`, the other built-in runners get neither. An unset key adds nothing: a `CLAUDE_CODE_AUTO_COMPACT_WINDOW` you exported yourself always wins, and with no window resolved an exported `TALOS_CONTEXT_WINDOW` passes through to the custom runner untouched (a resolved key overwrites it — that variable is Talos's own export). Behind a non-Anthropic endpoint (`ANTHROPIC_BASE_URL` in the environment, or `env.ANTHROPIC_BASE_URL` in the last `--settings` JSON of `agents.runner_args`) Claude Code cannot size the model's real window, so a long stage never compacts and overflows the context; such a claude stage with no window resolved and no `CLAUDE_CODE_AUTO_COMPACT_WINDOW` exported prints one `talos: notice:` line naming `agents.context_window` and runs anyway. A non-integer or out-of-range value is refused at config load with a `pipeline-config:` warning and reads as unset.
 
 ### Runner fallback
 
