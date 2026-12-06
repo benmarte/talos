@@ -20,9 +20,11 @@
 #       the TTL) makes fewer than 15 REST calls
 #   AC5 (same) `next --issue N` answers the same action and stage for issues in
 #       each stage and in each wait as before -- green on base by construction
-#   AC6 (same) the unscoped state and answer are unchanged (a cold pass still
+#   AC6 (test) the unscoped state and answer are unchanged (a cold pass still
 #       reads the full open-issue list) and a cache replay is byte-for-byte the
-#       live verb body -- green on base by construction
+#       live verb body -- re-marked from (same) in the fix round: the replay
+#       clause asserts the new cache, which no test can show green at the red
+#       commit (the QA verdict on #1212 asked for exactly this re-mark)
 #
 # The real scripts run in a copy of the scripts dir whose pipeline-vcs.sh is a
 # recording wrapper around the real one; `gh` is a fake GitHub REST API that
@@ -123,7 +125,14 @@ elif method != 'GET':
 else:
     m = re.match(r'^issues/(\d+)/comments$', clean)
     if head == 'issues' and 'labels' in qs:
-        body = listing([x for x in fx['issues'] if qs['labels'][0] in names(x)], 'issues')
+        # The REST issues endpoint serves pull requests too (they carry a
+        # `pull_request` key), and the label-wide needs-owner read keeps them:
+        # an owner question parked on a PR is answered from this listing.
+        _lab = [x for x in fx['issues'] if qs['labels'][0] in names(x)]
+        _lab += [dict(p, state='open',
+                      pull_request={'url': 'https://github.com/acme/widget/pull/%d' % p['number']})
+                 for p in fx['prs'] if qs['labels'][0] in names(p)]
+        body = listing(sorted(_lab, key=lambda x: x['number']), 'issues')
     elif head == 'issues':
         body = listing(fx['issues'], 'issues')
     elif head == 'pulls':
@@ -191,6 +200,10 @@ STAGES = {
     6: ([], True, [], []),
     7: ([], False, ['pipeline:blocked'], []),
     8: ([], False, [], ['pipeline:needs-owner']),
+    # 9: the owner question parked on the PR, not the issue (#582, #639): the
+    # label-wide read answers PR entries too, so `next --issue 9` resumes the
+    # PR (#1212 adversarial note: the scoped shortcut must not drop them).
+    9: ([], False, ['pipeline:needs-owner'], []),
 }
 prs, comments, issues = [], {}, []
 for k in range(1, 301):
@@ -218,6 +231,13 @@ for n in range(1001, 1031):
                          'created_at': '2026-11-01T00:00:00Z',
                          'body': 'ok\n<!-- talos:approval sha=%s role=%s -->' % (sha, APPROVALS[i][0])}
                         for i in range(len(held))]
+# PR 1009 (issue 9's): a needs-owner marker with an owner reply after it, so
+# the label-wide read says answered and the scoped pass must resume the PR.
+comments['1009'] = [
+    {'id': 91009, 'user': {'login': 'tester'}, 'created_at': '2026-11-02T00:00:00Z',
+     'body': '**Agent:** pm (talos)\n\nWhich approach: A or B?\n\n<!-- talos:needs-owner -->'},
+    {'id': 91010, 'user': {'login': 'tester'}, 'created_at': '2026-11-03T00:00:00Z',
+     'body': 'A -- go with approach A.'}]
 json.dump({'prs': prs, 'issues': issues, 'comments': comments}, open(sys.argv[1], 'w'))
 TALOS_fxbuildYc3Hs8Lp
 
@@ -327,7 +347,8 @@ for CASE in "1 action=dispatch stage=qa pr=1001 issue=1" \
             "5 action=merge pr=1005 issue=5" \
             "6 action=dispatch stage=docs pr=1006 issue=6" \
             "7 action=wait reason=blocked" \
-            "8 action=ask-owner issue=8 question=Which option?"; do
+            "8 action=ask-owner issue=8 question=Which option?" \
+            "9 action=dispatch stage=developer pr=1009 issue=9"; do
   set -- $CASE
   N="$1"; shift
   reset_calls
