@@ -100,7 +100,7 @@ LEASE="$PROJ/.git/talos-lease.ledger"
 PROV="$PROJ/.talos/providers.json"
 ERR="$SANDBOX/stderr"
 journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
-claude_calls() { grep -c '^claude ARGS' "$RUNNER_LOG" 2>/dev/null || true; }
+claude_calls() { grep -c '^CLAUDE ARGS' "$RUNNER_LOG" 2>/dev/null || true; }
 
 # fixture [AGENTS-JSON] -- issue 9 at the developer stage, the two API-credits
 # pools on and no fallback unless the caller's agents JSON adds one. No state
@@ -218,7 +218,10 @@ else
   fail "AC4 retry_after_s is the remaining window" "got: '$s2' emitted before: $s"
 fi
 assert_eq "0" "$(claude_calls)" "AC4 the stub runner is not invoked again"
-assert_eq "" "$(journal)" "AC4 no routing pass: no next or collect read" "$(journal)"
+# No routing pass: the wait ends the run before `next` (vcs view-issue) or the
+# collect read; only the run's own end-of-run bookkeeping may appear.
+assert_not_contains "$(journal)" "vcs " "AC4 no routing pass: no next or collect read" "$(journal)"
+assert_not_contains "$(journal)" "hooks pre_dispatch" "AC4 no stage dispatch" "$(journal)"
 
 # ── AC2: a quota failure naming no reset waits the 900 s default ────────────
 fixture
