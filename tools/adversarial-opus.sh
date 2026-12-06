@@ -13,9 +13,12 @@
 # role's configured model ($TALOS_MODEL, e.g. fable from the user config), so
 # the stage behaves like the built-in claude runner.
 #
-# Wired by this repo's talos.pipeline.json (base agents.roles.adversarial AND
-# agents.profiles.claude.roles.adversarial, since a profile's roles replace the
-# base roles whole): runner=custom, runner_cmd="sh tools/adversarial-opus.sh".
+# An opt-in example, NOT wired by this repo's talos.pipeline.json (#1227): the
+# committed repo config names no runner, so you enable this yourself from your
+# user file — the `projects.<slug>` section for this repo, or a profile's
+# `roles` (a profile's roles replace the base roles whole, so under a profile
+# put it in agents.profiles.<name>.roles.adversarial) — with
+# runner=custom, runner_cmd="sh tools/adversarial-opus.sh".
 #
 # Custom runner contract (docs/reference.md): prompt on stdin, final message on
 # stdout (first line `CLEAR: ...` / `FINDINGS: <n>` for this role), exit 0 ok,

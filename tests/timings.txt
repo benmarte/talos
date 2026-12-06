@@ -306,6 +306,7 @@
 29 test-red-ci-routes-to-gate.sh
 36 test-ref-checks-required-928.sh
 1 test-reference-reasons-documented.sh
+1 test-repo-config-provider-neutral.sh
 18 test-repo-derive-no-api.sh
 150 test-repo-guides-789.sh
 20 test-require-roles-848.sh
