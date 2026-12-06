@@ -66,6 +66,11 @@ PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
 COOKIE = "talos_settings"
 MASKED = talos_settings_save.MASKED
 CSP = "default-src 'self'; frame-ancestors 'none'"
+# The map pages are written as self-contained files: all their styling is
+# inline, and a header CSP ands with the page's own meta CSP -- a stricter
+# header cannot be relaxed from inside the page. Only /map/ responses carry
+# this one; the settings pages load nothing but /style.css.
+MAP_CSP = "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 # The design system lives in talos_ui.SETTINGS_CSS (shared with the map page:
 # one token block, no drift; system fonts, fully offline).
 CSS = talos_ui.SETTINGS_CSS
@@ -791,6 +796,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "talos-settings"
     sys_version = ""
     timeout = 30
+    csp = CSP  # respond() resets it per request; serve_map() relaxes it for /map/
 
     def __getattr__(self, name):
         if name.startswith("do_"):  # every method passes the same access checks
@@ -801,7 +807,7 @@ class Handler(BaseHTTPRequestHandler):
         pass  # a request line holds the token
 
     def end_headers(self):
-        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Content-Security-Policy", self.csp)
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
@@ -873,6 +879,7 @@ class Handler(BaseHTTPRequestHandler):
                          if isinstance(v, dict) and v.get("file") == name), "")
             if slug:
                 text = talos_ui.GEAR_RE.sub(lambda _m: gear_links(slug), text, count=1)
+        self.csp = MAP_CSP
         return self.reply(200, text, "text/html")
 
     def reply(self, status, text, kind="text/plain", headers=()):
@@ -887,6 +894,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def respond(self):
+        self.csp = CSP  # keep-alive reuses this instance: no leakage between routes
         self.server.last_request = time.monotonic()
         port = self.server.server_port
         hosts = self.headers.get_all("Host") or []
