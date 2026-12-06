@@ -286,6 +286,27 @@ assert_eq "1" "$(n_calls '^GET repos/acme/widget/issues\?state=open&labels=')" \
 assert_eq "6" "$(n_calls '^GET repos/acme/widget/issues\?state=open&per_page=100')" \
   "AC3 the pass after a write verb re-reads the assignee map as well as the issue list"
 
+# The drop hook is the client's, not the asking pass's: `talos.sh claim`, `done`,
+# `gate` and every verb run on its own never export TALOS_REPO_CACHE (only
+# `next` and `run` ask for the reuse), yet their writes change exactly the three
+# answers the cache holds. A write from such a process must still empty the
+# directory, or the next pass replays the pre-write world for the rest of the TTL.
+drop_repo_cache; reset_calls
+bash "$TALOS" next >/dev/null 2>&1                     # the cold pass fills the cache
+reset_calls
+env -u TALOS_REPO_CACHE bash "$SCR/pipeline-vcs.sh" label-issue 3 --add pipeline:dev >/dev/null 2>"$SANDBOX/err"
+assert_contains "$(calls)" "repos/acme/widget/issues/3/labels" \
+  "AC3 control: the write from a process that never asked for the cache went through the client" \
+  "$(cat "$SANDBOX/err")"
+reset_calls
+bash "$TALOS" next >/dev/null 2>&1
+assert_eq "1" "$(n_calls '^GET repos/acme/widget/rules/branches/main')" \
+  "AC3 a write that did not ask for the cache drops it: the base rules are re-read" "$(cat "$SANDBOX/err")"
+assert_eq "1" "$(n_calls '^GET repos/acme/widget/issues\?state=open&labels=')" \
+  "AC3 a write that did not ask for the cache drops it: the needs-owner list is re-read"
+assert_eq "6" "$(n_calls '^GET repos/acme/widget/issues\?state=open&per_page=100')" \
+  "AC3 a write that did not ask for the cache drops it: the assignee map is re-read"
+
 # ── AC4: a warm scoped pass is cheap ─────────────────────────────────────────
 drop_repo_cache; reset_calls
 bash "$TALOS" next --issue 3 >/dev/null 2>&1          # the cold scoped pass warms the cache
