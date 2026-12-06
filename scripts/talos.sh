@@ -6610,7 +6610,13 @@ _talos_ui() {
     && [ -f "$SCRIPT_DIR/talos-map.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] || _talos_stop scripts-missing
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
   export TALOS_PROFILE_RUNNER_OPTIONAL=1
-  _talos_map_render >/dev/null 2>&1 || true
+  # The render needs the config (events.path, vcs.*, the stage timeouts): an
+  # unprepared cfg is undefined and the render would rewrite the page and the
+  # registry entry from no config at all. The subshell keeps the best-effort
+  # promise: _talos_prepare stops on a broken config, and a stop there must
+  # not stop the server, which serves any page already on disk.
+  ( _talos_prepare ui pipeline-config.sh pipeline-cfg-cache.sh talos-map.py talos_events.py \
+      && _talos_map_render ) >/dev/null 2>&1 || true
   exec python3 -I "$SCRIPT_DIR/talos-settings.py" --ui "$@"
 }
 
