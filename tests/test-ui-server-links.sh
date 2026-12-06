@@ -17,6 +17,12 @@
 #   AC7 TALOS_SETTINGS_IDLE_S=3 with one request a second stays up past 6 s,
 #       then exits 0 printing `settings: closed reason=idle`
 #   AC8 `settings --no-open --port 0` still prints its one settings= line
+#   F1  (fix round, reviewer) the served /map/ response carries style-src
+#       'unsafe-inline' and keeps default-src 'self' + frame-ancestors 'none';
+#       the settings pages keep the strict header (they load only /style.css)
+#   F2  (fix round, adversarial) the render `ui` makes before the server
+#       starts runs with the project's config: a rendered events row survives
+#       it, and a GitLab subgroup checkout gains no GitHub-shaped entry
 #
 # Sandboxed: TALOS_HOME and the fixture repos live inside $SANDBOX, so the real
 # ~/.talos is never read. Every request goes to 127.0.0.1 only.
@@ -267,5 +273,45 @@ else
   fail "AC8 the line is still settings=http://127.0.0.1:<port>/?t=<64 hex>" "got: $(head -c 300 "$SRV_OUT")"
 fi
 stop_ui
+
+# ── F1: the served map page keeps its styling ────────────────────────────────
+# The page is all inline <style> and style= attributes; a header CSP of
+# default-src 'self' blocks them and the page's own meta CSP cannot relax a
+# stricter header. The settings pages load only /style.css and keep the strict
+# header -- that is the scope pin on the last line.
+start_ui csp
+MCSP="$(req -D - -o /dev/null -b "talos_settings=$TOKEN" "$BASE/map/$NAME" | tr -d '\r' | grep -im1 '^content-security-policy:')"
+assert_contains "$MCSP" "style-src 'unsafe-inline'" "F1 the served map response allows the page's inline styles"
+assert_contains "$MCSP" "default-src 'self'" "F1 the map CSP keeps default-src 'self'"
+assert_contains "$MCSP" "frame-ancestors 'none'" "F1 the map CSP keeps frame-ancestors 'none'"
+SCSP="$(req -D - -o /dev/null -b "talos_settings=$TOKEN" "$BASE/" | tr -d '\r' | grep -im1 '^content-security-policy:')"
+assert_not_contains "$SCSP" "style-src" "F1 the settings pages keep the strict CSP"
+stop_ui
+
+# ── F2: the render `ui` makes runs with the project's config ─────────────────
+# a) A merged event `talos.sh map` rendered stays in the page. The no-config
+#    render passes --events "" and rewrites the file with an empty feed.
+mkdir -p "$REPO/.git/talos" || exit 1
+printf '{"event": "merged", "role": "merge", "issue": 77, "pr": 88, "ts": "2026-12-01T09:00:00Z"}\n' >> "$REPO/.git/talos/events.jsonl" || exit 1
+( cd "$REPO" && bash "$TALOS" map ) > "$SANDBOX/map3.out" 2> "$SANDBOX/map3.err" || exit 1
+assert_contains "$(cat "$MAP_FILE")" "merged PR #88" "F2 fixture: talos.sh map renders the merged event row"
+start_ui events
+stop_ui
+assert_contains "$(cat "$MAP_FILE")" "merged PR #88" "F2 talos.sh ui re-renders with the events path from the config"
+
+# b) A GitLab subgroup checkout: the registry keeps only its full-path entry.
+#    The no-config render falls back to GitHub, whose slug is the last two
+#    segments, and registers a bogus `sub/proj` beside `grp/sub/proj`.
+REPO3="$SANDBOX/fixture3"
+mkdir -p "$REPO3" || exit 1
+git -C "$REPO3" init -q || exit 1
+git -C "$REPO3" remote add origin https://gitlab.example.com/grp/sub/proj.git || exit 1
+printf '{"vcs": {"provider": "gitlab"}}\n' > "$REPO3/talos.pipeline.json" || exit 1
+( cd "$REPO3" && bash "$TALOS" map ) > "$SANDBOX/map4.out" 2> "$SANDBOX/map4.err" || exit 1
+REG="$GHOME/maps/index.json"
+assert_contains "$(cat "$REG")" '"grp/sub/proj"' "F2 fixture: the GitLab render registers the full subgroup slug"
+start_ui gitlab "$REPO3"
+stop_ui
+assert_not_contains "$(cat "$REG")" '"sub/proj"' "F2 talos.sh ui does not add a GitHub-shaped registry entry"
 
 finish
