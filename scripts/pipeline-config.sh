@@ -774,9 +774,16 @@ def _checkout_slug(user_path):
         # `.git` is a file: a linked worktree or a submodule. Only a common dir
         # that is `<checkout>/.git` names a parent checkout -- a submodule's git
         # dir sits under the superproject's, so a submodule stays itself.
-        common = _git_out("rev-parse", "--path-format=absolute", "--git-common-dir")
-        if common and os.path.basename(common.rstrip("/")) == ".git":
-            main = os.path.realpath(os.path.dirname(common))
+        # `--path-format=absolute` needs git >= 2.39 and fails silently on an
+        # older one, which would lose the parent here; `--git-common-dir` may
+        # print a path relative to the cwd, so it is absolutized in python
+        # (realpath against the cwd, the same rule as _talos_state_dir in
+        # pipeline-paths.sh).
+        common = _git_out("rev-parse", "--git-common-dir")
+        if common:
+            common = os.path.realpath(common)
+            if os.path.basename(common) == ".git":
+                main = os.path.dirname(common)
     import json
     try:
         with open(os.path.join(os.path.dirname(user_path), "maps", "index.json")) as f:

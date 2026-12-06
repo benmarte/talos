@@ -292,7 +292,7 @@ try:
 except Exception as error:  # a missing helper is a failed assertion, not a crash
     print("raised %s: %s" % (type(error).__name__, error))
 PY
-_chip="$(python3 -I "$SANDBOX/chip_roundtrip.py" "$TALOS_ROOT/scripts/talos-settings.py" 2>&1)"
+_chip="$(python3 -I -B "$SANDBOX/chip_roundtrip.py" "$TALOS_ROOT/scripts/talos-settings.py" 2>&1)"
 assert_eq "ok" "$_chip" \
   "AC10 dotted slug: the chip key round-trips through the save path to projects.<slug>.agents.profile"
 

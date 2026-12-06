@@ -83,6 +83,24 @@ def dig(obj, parts):
     return obj
 
 
+def project_profile_parts(slug):
+    """The user-file path of the per-project profile choice (#1209): the slug
+    is ONE registry key even when it holds dots (a repo named widget.io), so
+    the read digs with these parts, never with a split of the dot-path."""
+    return ["projects", slug, "agents", "profile"]
+
+
+def project_profile_key(slug):
+    """The same path as a settings-page dot-path (the chip's data-key). A dot
+    inside the slug is written %2E, and a % itself %25, so the save path's
+    split_key recovers the slug as one segment: the dot-path is otherwise
+    ambiguous for a dotted slug, and no other segment can hold a percent sign
+    (table keys and profile names are narrower, a generated slug is
+    [A-Za-z0-9._/-]), so the escape cannot collide with any other key."""
+    return ".".join(p.replace("%", "%25").replace(".", "%2E")
+                    for p in project_profile_parts(slug))
+
+
 def fmt(value):
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -408,8 +426,8 @@ class Config:
         through this page's one draft, its checks and its save path."""
         data = self.project_data if self.project else self.global_data
         # The per-project section of the user file, and what it selects here.
-        key = "projects.%s.agents.profile" % self.project.slug if self.project else ""
-        mine = dig(self.global_data, key.split(".")) if key else None
+        key = project_profile_key(self.project.slug) if self.project else ""
+        mine = dig(self.global_data, project_profile_parts(self.project.slug)) if self.project else None
         mine = mine if isinstance(mine, str) else ""
         current = mine or dig(data, ["agents", "profile"])
         current = current if isinstance(current, str) else ""
