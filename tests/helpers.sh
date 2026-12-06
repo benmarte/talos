@@ -182,6 +182,15 @@ make_sandbox() {
   # list-assignees under the run's login; its `next` reads, overwrites and
   # drops the live run's cached state; its leases carry the run's pid.
   #
+  # TALOS_REPO_CACHE (#1208): also exported by `talos.sh next`/`run`, and the
+  # same inheritance. Left set, a test's standalone cacheable verbs
+  # (list-assignees, list-needs-owner, base-protection) replay a previous
+  # call's body from the sandbox HOME instead of reading the fixture live --
+  # e.g. `TALOS_REPO_CACHE=1 bash tests/test-needs-owner.sh` answers its
+  # unlabelled second fixture with the first fixture's listing. A test that
+  # wants the reuse exports it itself, as test-scoped-collect-perf-1208.sh
+  # does.
+  #
   # TALOS_MODEL, TALOS_RUNNER (#419, #539): the stage's own attempt.
   # `pipeline-worktree.sh checkpoint` falls back to both, so a test's handoff
   # would record a runner and model the test never passed.
@@ -192,7 +201,7 @@ make_sandbox() {
   # stages, whose test runs pin the configured cap.
   unset TALOS_HOME CLAUDE_PLUGIN_ROOT CLAUDE_CONFIG_DIR TALOS_AGENTS_HOME XDG_RUNTIME_DIR \
         TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_WORKTREE_PATH \
-        TALOS_CLAIM_STATE TALOS_COLLECT_CACHE TALOS_RUN_PID TALOS_MODEL TALOS_RUNNER \
+        TALOS_CLAIM_STATE TALOS_COLLECT_CACHE TALOS_REPO_CACHE TALOS_RUN_PID TALOS_MODEL TALOS_RUNNER \
         TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS
 
   # Fail closed (#448): a failed mktemp must not leave SANDBOX empty with the

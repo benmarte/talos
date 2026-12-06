@@ -5296,8 +5296,10 @@ _gh_issue_cached() {
 #   - Only an answer the verb's callers treat as one: a failed read
 #     (exit 1 for the two listings, exit 2 for base-protection) is stored by
 #     nobody and read live by the next process.
-#   - Any non-GET through the client empties the directory, exactly as it empties
-#     the pass cache, so every write verb drops it. That hook is the GitHub
+#   - Any REST write through the client empties the directory, exactly as it
+#     empties the pass cache, so every write verb drops it. GraphQL is exempt:
+#     through this client it is the sprint-board read and the draft/enqueue
+#     mutations, none of which changes these three answers. That hook is the GitHub
 #     client's, which is why the cache is GitHub-only: no other provider's writes
 #     would clear it. Dropping needs no ask: the writing process (`talos.sh
 #     claim`, `done`, `gate`, a standalone verb) is precisely one that never
@@ -5317,18 +5319,30 @@ _VCS_REPO_CACHE=""   # unset = not resolved yet; "-" = off; else the directory
 # this process asked for the reuse: the name depends on the repo alone, and the
 # write that drops the cache comes from a process that never asked. The name is
 # the host and the repo slug with every character outside [A-Za-z0-9_-] folded to
-# '_', so it can never escape its root; nothing is created. Non-zero when there is
+# '_', plus a hash of the raw pair so the fold cannot collide two repos into one
+# directory, so it can never escape its root; nothing is created. Non-zero when there is
 # no such name: a dry run, not GitHub, no repo the key can name, or a remote that
 # did not parse. Whether this process uses the cache is _vcs_repo_cache_dir's
 # question, not this one's.
 _vcs_repo_cache_path() {
-  local _key
+  local _key _sig
   [ "${DRY_RUN:-true}" != "true" ] || return 1
   _vcs_is_github || return 1
   [ -n "${REPO:-}" ] && [ -z "${_REPO_UNPARSED:-}" ] || return 1
   _key="$(printf '%s %s' "${GH_HOST:-github.com}" "$REPO" | tr -c 'A-Za-z0-9_-' '_')"
   [ -n "$_key" ] || return 1
-  printf '%s/talos/repo/%s' "${XDG_RUNTIME_DIR:-${HOME:-/nonexistent}/.cache}" "$_key"
+  # The fold is not injective: `a-b/c`, `a/b-c` and `a/b.c` all fold to one
+  # name, and two different repos sharing a directory means one repo replays
+  # the other's assignee map. The hash of the raw host+repo makes the name
+  # injective (a #1212 review note). When python3 cannot answer the name falls
+  # back to the folded form alone -- reads and clears resolve the name through
+  # this one function, so a machine is consistent with itself: the worst case
+  # is the fold's collision, never a cache that is filled under one name and
+  # dropped under another.
+  _sig="$(printf '%s %s' "${GH_HOST:-github.com}" "$REPO" | python3 -I -c '
+import hashlib, sys
+sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])' 2>/dev/null)" || _sig=""
+  printf '%s/talos/repo/%s%s' "${XDG_RUNTIME_DIR:-${HOME:-/nonexistent}/.cache}" "$_key" "${_sig:+-$_sig}"
 }
 
 # _vcs_repo_cache_dir -- the directory this process may read from or write to,
@@ -5337,7 +5351,15 @@ _vcs_repo_cache_path() {
 # export, and a verb run on its own asks for nothing and reads live. Memoised for
 # the process, like the pass cache.
 _vcs_repo_cache_dir() {
-  local _d
+  # Initialised, not merely declared: bash >= 4.4 leaves a bare `local _d`
+  # UNSET, and the `[ -n "$_d" ]` below is reached with no assignment whenever
+  # TALOS_REPO_CACHE is not exported -- which is every standalone verb. On
+  # bash 5 under `set -u` that aborted the whole script with
+  # `_d: unbound variable` (CI run 47652238103, pipeline-vcs.sh:5346: seven
+  # shards of standalone list-assignees / list-needs-owner / base-protection
+  # calls exiting 1 with empty stdout); macOS bash 3.2 expands it to empty and
+  # never showed it.
+  local _d=""
   if [ -z "$_VCS_REPO_CACHE" ]; then
     _VCS_REPO_CACHE="-"
     if [ -n "${TALOS_REPO_CACHE:-}" ]; then
@@ -5479,7 +5501,16 @@ _vcs_repo_cached_dispatch() {
 _gh_once() {
   local _m="$1" _p="$2" _acc="$3" _data="${4:-}" _next_file="${5:-}"
   local _hdr _full _status _body _rc=0 _reset _rem _ra _rl=0 _sign=0 _now
-  [ "$_m" = GET ] || { _gh_cache_clear; _vcs_repo_cache_clear; }
+  [ "$_m" = GET ] || _gh_cache_clear
+  # A write drops the repo cache (#1208) -- but only REST writes. The GraphQL
+  # calls through this client are the sprint-board read (a POST that reads,
+  # `list-sprint`) and the draft/enqueue mutations, and none of them changes
+  # the assignee map, the needs-owner list or the base protection. Clearing on
+  # every non-GET let one board read empty the cache on every collect, which
+  # nullified the reuse in exactly the sprint-driven lanes this issue is about
+  # (a #1212 review note). The pass cache still clears on every non-GET: it
+  # holds PR bodies and comments, which those mutations do change.
+  [ "$_m" = GET ] || [ "$_p" = graphql ] || _vcs_repo_cache_clear
   _hdr="$(mktemp)"
   _full="$(_gh_http "$_m" "$_p" "$_acc" "$_hdr" "$_data")" || {
     _rc=$?
@@ -6466,12 +6497,25 @@ _github() {
       # kept so the claim filter needs no bulk list-assignees read either. A
       # closed issue, a pull request and an unknown number all answer the empty
       # list, which is exactly what the open-issue list did not hold.
-      if [ "${1:-}" = "--issue" ]; then
-        local _ls_n="${2:-}" _ls_f="" _ls_rc=0 _ls_out=""
+      # The flag is found in any argument position (#1212 review): a leading
+      # `--no-body` must not silently fall through to the full open-issue list.
+      local _ls_has_scope=0 _ls_a
+      for _ls_a in "$@"; do
+        [ "$_ls_a" = "--issue" ] && { _ls_has_scope=1; break; }
+      done
+      if [ "$_ls_has_scope" -eq 1 ]; then
+        local _ls_n="" _ls_nobody=0 _ls_f="" _ls_rc=0 _ls_out=""
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --issue) _ls_n="${2:-}"; shift ;;
+            --no-body) _ls_nobody=1 ;;
+            *) echo "pipeline-vcs: list-issues: --issue takes one number and --no-body, got '$1'" >&2; exit 1 ;;
+          esac
+          shift
+        done
         case "$_ls_n" in
           ''|*[!0-9]*) echo "pipeline-vcs: list-issues: --issue expects an issue number, got '$_ls_n'" >&2; exit 1 ;;
         esac
-        [ "$#" -eq 2 ] || { echo "pipeline-vcs: list-issues: --issue takes one number and nothing else" >&2; exit 1; }
         [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/issues/$_ls_n (one issue, with its assignees)"; return 0; }
         _ls_f="$(mktemp)" || exit 1
         _gh_issue_cached "$_ls_n" "$_ls_f" || _ls_rc=$?
@@ -6479,8 +6523,8 @@ _github() {
           if [ "$_GH_STATUS" != "404" ]; then rm -f "$_ls_f"; exit 1; fi
           rm -f "$_ls_f"; printf '[]'; return 0
         fi
-        _ls_out="$(python3 -I -c '
-import json, sys
+        _ls_out="$(NO_BODY="$_ls_nobody" python3 -I -c '
+import json, os, sys
 try:
     d = json.load(sys.stdin)
 except ValueError:
@@ -6489,11 +6533,14 @@ if not isinstance(d, dict) or isinstance(d.get("number"), bool) or not isinstanc
     sys.exit(1)
 out = []
 if "pull_request" not in d and str(d.get("state", "open")).lower() != "closed":
-    out = [{"number": d["number"], "title": d.get("title") or "",
+    item = {"number": d["number"], "title": d.get("title") or "",
             "labels": [{"name": l.get("name")} for l in (d.get("labels") or []) if isinstance(l, dict)],
             "body": d.get("body") or "",
             "author": {"login": (d.get("user") or {}).get("login", "")},
-            "assignees": [{"login": a.get("login")} for a in (d.get("assignees") or []) if isinstance(a, dict)]}]
+            "assignees": [{"login": a.get("login")} for a in (d.get("assignees") or []) if isinstance(a, dict)]}
+    if os.environ.get("NO_BODY") == "1":
+        del item["body"]
+    out = [item]
 print(json.dumps(out))' < "$_ls_f")" || { rm -f "$_ls_f"; exit 1; }
         rm -f "$_ls_f"
         printf '%s' "$_ls_out"

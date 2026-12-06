@@ -24,7 +24,9 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 list reads to it as well (#1208): one `list-issues --issue <N>`
                 stands for the open-issue list and carries the assignees the claim
                 filter would otherwise read in bulk, and `list-needs-owner --issue
-                <N>` answers that issue's owner state instead of the whole label.
+                <N>` answers that issue's owner state instead of the whole label --
+                unless one of N's PRs carries that label, where the label-wide
+                read answers the PR's entry too.
                 A provider without those two scoped forms is answered by the bulk
                 reads, so the state is the same and only its cost differs. A PR's
                 head and draft state come from its list-prs item (`headRefOid`,
@@ -570,15 +572,19 @@ class Claims:
         return owners if owners is None else [o for o in owners if o['n'] not in gone]
 
 
-def read_owners(scope=None, scope_labels=None):
+def read_owners(scope=None, scope_labels=None, scope_pr_owner=False):
     """The needs-owner entries, or None for an unsupported provider (exit 2: no Owner
     lines). Any other failure is a failed read and fails the run like list-prs does.
     With `collect --issue <N>` (#1208) only that issue's own owner state is asked:
     an issue without the label has none and is answered without a read at all, and
     one with it is answered by `list-needs-owner --issue <N>`, which reads that
-    issue's thread and no other's. A provider without that scoped form, or a read
+    issue's thread and no other's. The shortcut is taken only when no PR of N
+    carries the label (scope_pr_owner): the label-wide list answers PR entries
+    too, and the scoped read answers the issue alone -- with an owner-flagged PR
+    of N the pass takes the label-wide read, so the PR's entry is never lost.
+    A provider without that scoped form, or a read
     that failed, falls back to the label-wide list, which is the read before."""
-    if scope is not None:
+    if scope is not None and not scope_pr_owner:
         if scope_labels is not None and NEEDS_OWNER_LABEL not in scope_labels:
             return []
         rc, out, err = vcs('list-needs-owner', '--issue', str(scope), '--json', optional=True)
@@ -857,9 +863,17 @@ def collect():
         amap = claims.read_assignees()
         if claims.me:
             issues = claims.split(issues, amap, talos_labels)
-    owners = read_owners(scope, issues.get(scope) if scope is not None else None)
     branch_rx = branch_re(prefixes)
     eligible, ignored, blocked = classify_prs(raw_prs, talos_labels, claims, opts['base-branch'], branch_rx)
+    # The scoped owner shortcut (#1208) may only answer from issue N's own
+    # labels when no PR of N carries the label either: the label-wide list
+    # answers PR entries too, and dropping them would stall an owner-answered
+    # PR at `wait reason=owner` where an unscoped pass resumes it (#1212
+    # review; AC5: routing must not change). With such a PR the pass makes the
+    # label-wide read it always made -- the same answer, the old cost.
+    scope_pr_owner = scope is not None and any(
+        NEEDS_OWNER_LABEL in labels for (_n, labels, issue) in eligible if issue == scope)
+    owners = read_owners(scope, issues.get(scope) if scope is not None else None, scope_pr_owner)
     if claims.me:
         owners = claims.keep_owners(owners)
     blocked += [('issue', n) for n in issues if BLOCKED_LABEL in issues[n]]
