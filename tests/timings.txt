@@ -342,6 +342,7 @@
 99 test-runner-usage.sh
 5 test-runstate-not-committable.sh
 0 test-sandbox-cwd.sh
+9 test-sandbox-operator-env.sh
 1 test-sandbox-signal-race.sh
 139 test-scoped-collect-perf-1208.sh
 27 test-secret-refs.sh
