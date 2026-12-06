@@ -229,6 +229,12 @@
 #   (EX_TEMPFAIL, the contract for a custom runner_cmd); 69 (EX_UNAVAILABLE)
 #   is ours: chain exhausted, every runner down, or failover refused because
 #   the failed attempt had already written (see the write guard below).
+#   A stage that ends failed with the final classification `provider` /
+#   `quota` (#1207: every Claude pool out of quota) additionally marks the
+#   runner that ran down as `provider-quota` until the reset the quota
+#   message names (`resets <H|H:MM><am|pm>`, else 900 s) and ends with one
+#   stderr line `pipeline-agent: provider-quota-exhausted retry_after_s=<s>`;
+#   `talos.sh run` turns that into a wait, not a stop.
 #   agents.stage_timeout_s        (#540) wall-clock bound in seconds (integer
 #                       60-86400) on each runner attempt; unset (the default) =
 #                       no timeout and no behaviour change.
@@ -867,6 +873,37 @@ _classify_exit() {
   return 0
 }
 
+# _quota_reset_s <file>... (#1207): the seconds a provider-quota failure is
+# worth waiting. A claude quota message may name its reset: `resets <H|H:MM><am|pm>`
+# (case-insensitive), read over the last 20 lines (at most 64 KB) of each file
+# -- the same window _classify_exit reads. The answer is the seconds to the
+# next local occurrence of that clock time (tomorrow when it has passed today),
+# clamped 1..86400; no match, or no parse: 900. Callers set _QUOTA_RESET_S from
+# it while the attempt's output files still exist (the credits path removes
+# them inside _run_stage); the end-of-script quota block reads the global.
+_QUOTA_RESET_S=""
+_quota_reset_s() {
+  local _f _txt=""
+  for _f in "$@"; do
+    [ -r "$_f" ] || continue
+    _txt="$_txt$(tail -n 20 "$_f" 2>/dev/null | tail -c 65536 | tr -d '\000')
+"
+  done
+  printf '%s\n' "$_txt" | python3 -I -c '
+import datetime, re, sys
+m = re.search(r"(?i)\bresets\s+(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap])m\b", sys.stdin.read())
+if not m:
+    print(900); sys.exit(0)
+h = int(m.group(1)); mi = int(m.group(2) or 0); ap = m.group(3).lower()
+if ap == "p" and h != 12: h += 12
+if ap == "a" and h == 12: h = 0
+now = datetime.datetime.now().astimezone()
+t = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+if t <= now: t += datetime.timedelta(days=1)
+print(min(86400, max(1, int((t - now).total_seconds()))))
+' 2>/dev/null || printf '900'
+}
+
 # ── Provider down-tracking (#418) ─────────────────────────────────────────────
 # .talos/providers.json: {"<runner>": {"down_until", "reason", "since"}}, in the
 # repository's common git directory's parent (like pipeline-events.sh path), so a
@@ -964,11 +1001,13 @@ os.replace(tmp, path)
 PYEOF
 }
 
-# _prov_mark_down <runner> <class:detail>
+# _prov_mark_down <runner> <class:detail> [secs]: record the runner as down.
+# [secs] overrides agents.provider_down_s (#1207: a provider-quota mark lives
+# until the parsed reset time, not the generic TTL); unchanged when absent.
 _prov_mark_down() {
   local _file _secs
   _file="$(_prov_path)" || { echo "pipeline-agent: [warn] not in a git repository -- cannot record $1 as down" >&2; return 0; }
-  _secs="$(cfg agents.provider_down_s)"
+  if [ -n "${3:-}" ]; then _secs="$3"; else _secs="$(cfg agents.provider_down_s)"; fi
   # #517: providers.json deliberately stays in-tree (<root>/.talos/) --
   # self-ignore .talos/ via info/exclude before mkdir, never via a tracked
   # .gitignore commit. The helper is idempotent and never fails.
@@ -2150,6 +2189,9 @@ _run_stage() {
   _CR_POOL=api _CR_CLASSIFIED=1
   _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR"
   _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
+  if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ]; then
+    _QUOTA_RESET_S="$(_quota_reset_s "$_CR_ERR" "$_CR_OUT")"
+  fi
   cat "$_CR_ERR" >&2
   if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ]; then
     if _fo_wrote claude "$_wl_ok" "$_snap"; then
@@ -2162,6 +2204,10 @@ _run_stage() {
       _CR_POOL=plan
       _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR"
       _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
+      # The rerun's own message wins: it is the pool that ends exhausted.
+      if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ]; then
+        _QUOTA_RESET_S="$(_quota_reset_s "$_CR_ERR" "$_CR_OUT")"
+      fi
       cat "$_CR_ERR" >&2
     fi
   fi
@@ -2239,6 +2285,13 @@ _run_chain() {
     # is the extracted message text, so its line-anchored patterns still match.
     # (#616: an attempt with API credits on was already classified by _run_stage.)
     [ -n "$_CR_CLASSIFIED" ] || _classify_exit "$_E_RUNNER" "$RC" "$_FO_ERR" "$_FO_OUT"
+    # #1207: remember what this quota attempt's message named, while its
+    # buffered output still exists (a credits attempt was classified inside
+    # _run_stage, whose own files are gone; _FO_ERR/_FO_OUT carry the same
+    # text, so the last quota attempt in the chain wins).
+    if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ]; then
+      _QUOTA_RESET_S="$(_quota_reset_s "$_FO_ERR" "$_FO_OUT")"
+    fi
     cat "$_FO_ERR" >&2
     _usage_marker "$_E_RUNNER"
     if [ "$CLASS" != "provider" ]; then
@@ -2324,5 +2377,21 @@ if [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ]; then
 $(_usage_args "$_PS_RUNNER")
 EOF
   bash "$SCRIPT_DIR/pipeline-hooks.sh" "${_POST_STAGE_ARGS[@]}"
+fi
+
+# #1207: the stage ended on the provider-quota classification -- every Claude
+# pool out of quota. This covers both exhausted shapes: the chain ending on a
+# quota attempt (RC 69, today's provider-failed stop) and the no-chain API
+# credits path where the plan-pool rerun also exhausted (RC = that attempt's
+# own code, today's dispatch-failed). `talos.sh run` turns this into a wait,
+# not a stop: name the retry on the last stderr line, and align the runner's
+# providers.json entry with the emitted seconds (the per-attempt provider:quota
+# marks above stay; this last write is the one that carries the parsed reset
+# time). The runner that ran, the same one the stage_complete event names. The
+# 78 config-mutated stop is not a quota ending, whatever was classified.
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 78 ] && [ "$CLASS" = "provider" ] && [ "$CLASS_DETAIL" = "quota" ]; then
+  _PQ_S="${_QUOTA_RESET_S:-900}"
+  _prov_mark_down "${_FO_FINAL:-$_FO_PRIMARY}" "provider-quota" "$_PQ_S"
+  echo "pipeline-agent: provider-quota-exhausted retry_after_s=$_PQ_S" >&2
 fi
 exit "$RC"

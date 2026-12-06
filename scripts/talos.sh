@@ -393,11 +393,14 @@
 #                       open PR that names a pipeline.risk_areas entry in its title,
 #                       body or latest PM spec while the spec has no `## Threat model`)
 #           action=ask-owner issue=<N> question=<sanitised>
-#           action=wait reason=<draft|ci|human-merge|blocked|owner|lease|dependency|batched|cap|unassigned|rate-limited|none>
+#           action=wait reason=<draft|ci|human-merge|blocked|owner|lease|dependency|batched|cap|unassigned|rate-limited|provider-quota|none>
 #                       [retry_after_s=<s>]  (rate-limited, #1004: the provider's rate
 #                       limit is on, pipeline-vcs.sh exit 7; retry_after_s is the seconds
 #                       to its reset; gate, queue run, sweep, state and run end on the
-#                       same wait with exit 0)
+#                       same wait with exit 0. provider-quota, #1207: every Claude pool
+#                       is out of quota; retry_after_s is the seconds to its reset; run
+#                       ends on it with exit 0, before it dispatches when the mark is
+#                       still down)
 #           The draft wait is key-carrying: action=wait reason=draft pr=<M> issue=<N>
 #           `next --issue <N>` names the fix (#1136): reason=unassigned
 #           hint=claim:<N>; reason=none on an issue with no pipeline: label
@@ -7004,7 +7007,7 @@ sys.stdout.buffer.write(b"warn\0reason=checkout-dirty files=%d first=%s\0" % (le
 # (#519), and an untargeted merge is followed by the next pass (#601).
 _talos_run_loop() {
   local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue
-  local _fresh=1 _stopf _pm _pm_out _co _w _head
+  local _fresh=1 _stopf _pm _pm_out _co _w _head _pq_cd _pq_file _pq_s
   # run --stop (#601): only the request, no pass. run --stop --now (#1134, from
   # #1139): this checkout's run, ended at once (_talos_run_stop_now).
   if [ "${1:-}" = "--stop" ]; then
@@ -7107,6 +7110,52 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>/dev/null)"
   [ "$_r" = "candidate" ] && _RUN_QCI=1 || _RUN_QCI=0
   [ "$_RUN_QCI" -eq 0 ] || _RUN_GATE=1
+
+  # #1207: every Claude pool is out of quota: a run started inside the retry
+  # window ends on the provider-quota wait before it dispatches -- no `next`,
+  # no collect, no routing pass, and no pipeline-agent.sh invocation (a normal
+  # run must make none before it routes). providers.json is the file
+  # pipeline-agent.sh wrote when the pools exhausted; the entry's `down_until`
+  # is on the same wall clock _prov_down compares against, so the remaining
+  # seconds come straight from it (at least 1). A missing, unreadable or
+  # corrupt file reads as "nothing is down". The path mirrors pipeline-agent.sh
+  # _prov_path exactly (common dir -> repo root -> .talos/providers.json) so
+  # the two scripts agree on where the mark lives. The wait ends the run
+  # exactly like _talos_rate_wait in mode run.
+  _pq_cd="$(git rev-parse --git-common-dir 2>/dev/null)" || _pq_cd=""
+  if [ -n "$_pq_cd" ]; then
+    case "$_pq_cd" in
+      /*) : ;;
+      *) _pq_cd="$(cd "$(dirname "$_pq_cd")" 2>/dev/null && pwd)/$(basename "$_pq_cd")" ;;
+    esac
+    _pq_file="$(dirname "$_pq_cd")/.talos/providers.json"
+    _pq_s="$(python3 -I -c 'import datetime, json, sys
+try:
+    with open(sys.argv[1]) as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        sys.exit(0)
+except Exception:
+    sys.exit(0)
+now = datetime.datetime.now(datetime.timezone.utc)
+for ent in data.values():
+    try:
+        if ent.get("reason") != "provider-quota":
+            continue
+        until = datetime.datetime.strptime(ent["down_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except Exception:
+        continue
+    if until > now:
+        s = int((until - now).total_seconds())
+        print(s if s >= 1 else 1)
+        break
+' "$_pq_file" 2>/dev/null)"
+    if [ -n "$_pq_s" ]; then
+      _talos_emit stop "action=wait reason=provider-quota retry_after_s=$_pq_s"
+      _talos_flush
+      exit 0
+    fi
+  fi
 
   # The in-flight issues (mid-flight label states), from the collect's
   # `inflight`: read once, straight from `collect`'s stdout the way `next`
@@ -7571,7 +7620,7 @@ Closed again: ${_list:-none}"
 # and <prior-file> are the prompt's `--shape` and `--prior-file` (the QA-FAIL
 # fix round passes fix-round and QA's report, #537).
 _talos_run_dispatch() {
-  local _a="$1" _shape="${2:-}" _prior="${3:-}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0
+  local _a="$1" _shape="${2:-}" _prior="${3:-}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0 _pq
   _role="$(sed -n 's/.*stage=\([a-z-]*\).*/\1/p' <<<"$_a")"
   _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_a")"
   _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_a")"
@@ -7697,6 +7746,17 @@ _talos_run_dispatch() {
   # 2. The dispatch: the prompt on stdin, the agent's own runner resolution.
   _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc" "$_shape" "$_qprof"
   if [ "$_AG_RC" -ne 0 ]; then
+    # #1207: every Claude pool is out of quota: a wait, not a stop. The agent
+    # names the retry on its last stderr line; like the #1004 rate-limited
+    # wait in run mode this ends `_talos_flush; exit 0` -- `done` does not
+    # run, so no label is written and no attempt is counted. A non-quota
+    # 75/69 keeps the provider-failed stop below.
+    _pq="$(sed -n '$s/^pipeline-agent: provider-quota-exhausted retry_after_s=\([0-9]\{1,\}\)$/\1/p' "$_CFG_CACHE_DIR/agent.err" 2>/dev/null)"
+    if [ -n "$_pq" ]; then
+      _talos_emit stop "action=wait reason=provider-quota retry_after_s=$_pq"
+      _talos_flush
+      exit 0
+    fi
     case "$_AG_RC" in
       75 | 69)
         # The provider contract (#418): failover exhausted. A stop, never a
