@@ -7007,7 +7007,7 @@ sys.stdout.buffer.write(b"warn\0reason=checkout-dirty files=%d first=%s\0" % (le
 # (#519), and an untargeted merge is followed by the next pass (#601).
 _talos_run_loop() {
   local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue
-  local _fresh=1 _stopf _pm _pm_out _co _w _head _pq_until _pq_s
+  local _fresh=1 _stopf _pm _pm_out _co _w _head _pq_cd _pq_file _pq_s
   # run --stop (#601): only the request, no pass. run --stop --now (#1134, from
   # #1139): this checkout's run, ended at once (_talos_run_stop_now).
   if [ "${1:-}" = "--stop" ]; then
@@ -7113,19 +7113,43 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
 
   # #1207: every Claude pool is out of quota: a run started inside the retry
   # window ends on the provider-quota wait before it dispatches -- no `next`,
-  # no collect, no routing pass. The mark is the one pipeline-agent.sh wrote
-  # when the pools exhausted; `down_until` is on the same wall clock
-  # _prov_down compares against, so the remaining seconds come from it (at
-  # least 1). The wait ends the run exactly like _talos_rate_wait in mode run.
-  _pq_until="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --down-rows 2>/dev/null | awk -F'\t' '$3 == "provider-quota" { print $2; exit }')"
-  if [ -n "$_pq_until" ]; then
-    _pq_s="$(python3 -I -c 'import datetime, sys
+  # no collect, no routing pass, and no pipeline-agent.sh invocation (a normal
+  # run must make none before it routes). providers.json is the file
+  # pipeline-agent.sh wrote when the pools exhausted; the entry's `down_until`
+  # is on the same wall clock _prov_down compares against, so the remaining
+  # seconds come straight from it (at least 1). A missing, unreadable or
+  # corrupt file reads as "nothing is down". The path mirrors pipeline-agent.sh
+  # _prov_path exactly (common dir -> repo root -> .talos/providers.json) so
+  # the two scripts agree on where the mark lives. The wait ends the run
+  # exactly like _talos_rate_wait in mode run.
+  _pq_cd="$(git rev-parse --git-common-dir 2>/dev/null)" || _pq_cd=""
+  if [ -n "$_pq_cd" ]; then
+    case "$_pq_cd" in
+      /*) : ;;
+      *) _pq_cd="$(cd "$(dirname "$_pq_cd")" 2>/dev/null && pwd)/$(basename "$_pq_cd")" ;;
+    esac
+    _pq_file="$(dirname "$_pq_cd")/.talos/providers.json"
+    _pq_s="$(python3 -I -c 'import datetime, json, sys
 try:
-    until = datetime.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    with open(sys.argv[1]) as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        sys.exit(0)
 except Exception:
     sys.exit(0)
-s = int((until - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
-print(s if s >= 1 else 1)' "$_pq_until" 2>/dev/null)"
+now = datetime.datetime.now(datetime.timezone.utc)
+for ent in data.values():
+    try:
+        if ent.get("reason") != "provider-quota":
+            continue
+        until = datetime.datetime.strptime(ent["down_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except Exception:
+        continue
+    if until > now:
+        s = int((until - now).total_seconds())
+        print(s if s >= 1 else 1)
+        break
+' "$_pq_file" 2>/dev/null)"
     if [ -n "$_pq_s" ]; then
       _talos_emit stop "action=wait reason=provider-quota retry_after_s=$_pq_s"
       _talos_flush
