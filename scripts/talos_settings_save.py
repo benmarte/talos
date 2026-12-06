@@ -173,7 +173,14 @@ def split_key(key):
     parts = key.split(".") if isinstance(key, str) else [""]
     if not all(parts):
         refuse(400, "bad-request", "a change needs a dot-path key")
-    return parts
+    # The chip's projects.<slug> path (#1209) carries the registry slug, and a
+    # repo name may hold dots (acme/widget.io): the page escapes them as %2E
+    # (a literal % as %25) so the slug survives this split as ONE segment.
+    # No other path segment can hold a percent sign -- table keys and profile
+    # names are narrower, a generated slug is [A-Za-z0-9._/-] -- so this
+    # unescape cannot touch any other key. Decode %2E before %25, the reverse
+    # of the page's encode order.
+    return [p.replace("%2E", ".").replace("%25", "%") for p in parts]
 
 
 def spelled(data, parts):

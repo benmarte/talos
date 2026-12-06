@@ -40,9 +40,12 @@
 # schema table (pipeline-defaults.sh; empty for a derived key). With no config
 # file at all, none of this spawns python3.
 #
-# Layers (#336, #441), lowest to highest: the table default, the global file
-# ${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json, the repo's own config, then
-# the key's environment variable (the table's env column, e.g.
+# Layers (#336, #441, #1209), lowest to highest: the table default, the global
+# file ${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json, the repo's own config,
+# the global file's projects[<slug>] section for this checkout (one person's
+# choice for one repository, never committed: <slug> is the map registry's
+# owner/repo key for the current checkout), then the key's environment variable
+# (the table's env column, e.g.
 # PIPELINE_SLACK_CHANNEL; set and non-empty). Each layer overrides the one below
 # it key by key; dicts merge, scalars replace, and a list in a higher layer
 # replaces the lower layer's list whole (no union). The global file may set any
@@ -55,8 +58,10 @@
 #                   variable NAMES) and sources.secrets_path — one command
 #                   fully answers "where is talos configured".
 #   --show          one line per key: key<TAB>value<TAB>layer, layer being
-#                   default|global|repo|env (the table default, the global file,
-#                   the repo file, the key's environment variable). Lists every
+#                   default|global|repo|user-project|env (the table default, the
+#                   global file, the repo file, the global file's
+#                   projects[<slug>] section for this checkout, the key's
+#                   environment variable). Lists every
 #                   table key (a "*" row only for the keys present) plus any
 #                   unknown key present. A list prints its items joined by the
 #                   two characters \n; a control character in a key or value
@@ -129,7 +134,7 @@ fi
 # One place that finds the config files and one that parses + merges them,
 # used by --dump, the single-key lookup and --has.
 #
-# Three file/env layers, the higher one wins per leaf key (#441):
+# Four file/env layers, the higher one wins per leaf key (#441, #1209):
 #   1. user-level  ${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json
 #                  Every key is read except the repo-only ones (the table's
 #                  scope column: keys that describe one repository -- board,
@@ -153,7 +158,17 @@ fi
 #                  else ./talos.pipeline.json, else the git toplevel's
 #                  talos.pipeline.json (#1110). The user-level layer sits
 #                  under whichever one is found.
-#   3. env         the variable in the table's env column, when set and not
+#   3. user-project the user file's projects.<slug> section, <slug> being the
+#                  map registry's owner/repo key for the current checkout
+#                  (#1209): one person's choice for one repository, kept on the
+#                  machine that runs it and never committed. It merges above the
+#                  repo file and is read one level deep only. No registry, an
+#                  unreadable one, no matching root and no such key all mean no
+#                  layer, with no error and nothing written; the top-level
+#                  `projects` key is consumed either way, so it never reaches
+#                  the resolved config. Every read of it costs one git call, and
+#                  one registry read, only when the user file has the key.
+#   4. env         the variable in the table's env column, when set and not
 #                  empty. No generic TALOS_CFG_* scheme.
 # The validators below (positive integers, spend, fallback, effort)
 # run on the merged value, so they hold whichever layer supplied it.
@@ -349,7 +364,9 @@ _cfg_gate() {
 # Python half of the loader. Handed to each python3 process as an argv string
 # and exec()'d at the top of the resolver (they cannot import a shared module
 # without a new installed file). Defines load_layers(project_path, user_path,
-# env=True) -> (project, user, merged).
+# env=True) -> (project, user, merged), and leaves the per-project section it
+# merged in _USER_PROJECT (with _USER_PROJECT_KEY, the path it was read from)
+# so --show can attribute a key to that layer (#1209).
 # The scope/env data comes from the table in pipeline-defaults.sh: use
 # _cfg_loader_src, which prepends it as _CFG_TABLE, never this variable raw.
 read -r -d '' _CFG_LOADER_PY <<'PYLOADER' || true
@@ -720,6 +737,108 @@ def _apply_profile(merged):
                     skipped=skipped, mode=states[active][0])
     return out
 
+# ── The per-project user layer (#1209) ───────────────────────────────────────
+# The user file's top-level `projects` dict is keyed by the map registry's
+# `owner/repo` slug: one person's choice for one repository, held on the machine
+# that runs it and never committed. The section for the current checkout merges
+# above the repo file and below env; every other checkout is untouched.
+# Module state, because load_layers keeps returning the three layers it always
+# has: _USER_PROJECT is the section as merged (--show attributes a key to it),
+# _USER_PROJECT_KEY the dotted path it was read from, so a warning about a key
+# inside it names the path the user wrote.
+_USER_PROJECT = {}
+_USER_PROJECT_KEY = ""
+
+def _git_out(*args):
+    # One git call, best effort: "" on any failure (no git, not a checkout, a
+    # timeout). stderr is discarded: git's own message can echo a path.
+    import subprocess
+    try:
+        done = subprocess.run(["git"] + list(args), stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=10)
+    except Exception:
+        return ""
+    return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
+
+def _checkout_slug(user_path):
+    # The registry's `owner/repo` key for the current checkout, or "". The same
+    # root-to-slug mapping the settings page uses (talos_settings_projects): the
+    # entry whose `root` is this checkout, a linked worktree counted as the
+    # checkout it was cut from. Best effort: no registry, an unreadable one, no
+    # git and no matching entry all mean "no such layer", never an error.
+    top = _git_out("rev-parse", "--show-toplevel")
+    if not top:
+        return ""
+    main = os.path.realpath(top)
+    if not os.path.isdir(os.path.join(top, ".git")):
+        # `.git` is a file: a linked worktree or a submodule. Only a common dir
+        # that is `<checkout>/.git` names a parent checkout -- a submodule's git
+        # dir sits under the superproject's, so a submodule stays itself.
+        # `--path-format=absolute` needs git >= 2.39 and fails silently on an
+        # older one, which would lose the parent here; `--git-common-dir` may
+        # print a path relative to the cwd, so it is absolutized in python
+        # (realpath against the cwd, the same rule as _talos_state_dir in
+        # pipeline-paths.sh).
+        common = _git_out("rev-parse", "--git-common-dir")
+        if common:
+            common = os.path.realpath(common)
+            if os.path.basename(common) == ".git":
+                main = os.path.dirname(common)
+    import json
+    try:
+        with open(os.path.join(os.path.dirname(user_path), "maps", "index.json")) as f:
+            reg = json.load(f)
+    except Exception:
+        return ""
+    if not isinstance(reg, dict):
+        return ""
+    for slug in sorted(reg):  # sorted: two entries naming one root pick the same one
+        entry = reg[slug]
+        root = entry.get("root") if isinstance(entry, dict) else None
+        if isinstance(root, str) and root and os.path.realpath(root) == main:
+            return slug
+    return ""
+
+def _take_projects_section(user, user_path, shown):
+    # Consume the user file's top-level `projects` key and keep, in
+    # _USER_PROJECT, the section for this checkout's slug. The key goes either
+    # way: it names a layer, not a value, so it never reaches the resolved
+    # config or --dump. The section is guarded exactly like the user layer it
+    # sits in (secret shapes, repo-only keys, a non-mapping agents block), and
+    # every message names the path the user wrote. Read one level deep only: a
+    # `projects` inside the section is not a third level.
+    global _USER_PROJECT, _USER_PROJECT_KEY
+    if "projects" not in user:
+        return
+    section = user.pop("projects")
+    if section is None:
+        return
+    if not isinstance(section, dict):
+        _warn("user-level config %s: projects must be a mapping of \"owner/repo\" "
+              "slugs -- ignoring it" % shown)
+        return
+    slug = _checkout_slug(user_path)
+    if not slug or slug not in section:
+        return
+    body = section[slug]
+    if not isinstance(body, dict):
+        _warn("user-level config %s: projects.%s must be a mapping -- ignoring it"
+              % (shown, repr(slug)[:60]))
+        return
+    # repr(slug): a key from the file can never carry a newline or a control
+    # sequence into a message. `label` is the section's own path, in the two
+    # shapes the guards print it in.
+    label = "%s: projects.%s" % (shown, repr(slug)[:60])
+    body = _drop_secret_shaped(body, "user-level config %s" % label)
+    body = _drop_repo_only(_check_agents(body, "user-level config %s" % label), [], label)
+    if "projects" in body:
+        _warn("user-level config %s: projects is read one level deep only -- "
+              "ignoring it" % label)
+        body = {k: v for k, v in body.items() if k != "projects"}
+    if body:
+        _USER_PROJECT = body
+        _USER_PROJECT_KEY = "projects.%s" % slug
+
 def _load_user_layer(user_path, project_path):
     if not user_path:
         return {}
@@ -762,7 +881,9 @@ def _load_user_layer(user_path, project_path):
     # Scanned first: it bounds the walk of a deeply nested file, which the
     # recursive drops below would otherwise follow (#444).
     raw = _drop_secret_shaped(raw, "user-level config %s" % shown)
-    return _drop_repo_only(_check_agents(raw, "user-level config %s" % shown), [], shown)
+    raw = _drop_repo_only(_check_agents(raw, "user-level config %s" % shown), [], shown)
+    _take_projects_section(raw, user_path, shown)
+    return raw
 
 def _deep_merge(base, over):
     out = dict(base)
@@ -777,6 +898,8 @@ def _deep_merge(base, over):
 
 def load_layers(project_path, user_path, env=True):
     # env=False: the file layers only (--has asks whether a config FILE sets a key).
+    global _USER_PROJECT, _USER_PROJECT_KEY
+    _USER_PROJECT, _USER_PROJECT_KEY = {}, ""
     project = {}
     if project_path:
         try:
@@ -791,8 +914,15 @@ def load_layers(project_path, user_path, env=True):
         project = {}
     project = _drop_secret_shaped(project, "config %s" % repr(project_path))
     project = _check_agents(project, "config %s" % repr(project_path))
+    # The per-project layer lives in the user file only (#1209); a `projects`
+    # key here names nothing and is dropped with it, so it cannot leak into the
+    # resolved config or the dump.
+    project.pop("projects", None)
     user = _load_user_layer(user_path, project_path)
-    merged = _deep_merge(user, project)
+    # default < global < repo < projects[slug] < env (#1209): the user file's
+    # section for this checkout sits above the repo file, and _apply_env below
+    # still sits above everything.
+    merged = _deep_merge(_deep_merge(user, project), _USER_PROJECT)
     if not env:
         return project, user, merged
     merged = _apply_env(_apply_profile(merged))
@@ -1068,13 +1198,20 @@ def _layer(dotted, path):
     if dotted in _env_keys:
         return "env"
     # A key decided by the active profile (#539) is in the layer that defines
-    # the profile (project over user-level), ahead of the base key it replaced.
+    # the profile (the per-project section over project over user-level), ahead
+    # of the base key it replaced.
     if _PROFILE.get("active") and path[:1] == ("agents",) and dotted != "agents.profile":
         _ppath = ("agents", "profiles", _PROFILE["active"]) + tuple(path[1:])
+        if _walk(_USER_PROJECT, _ppath) is not None:
+            return "user-project"
         if _walk(_project, _ppath) is not None:
             return "repo"
         if _walk(_user, _ppath) is not None:
             return "global"
+    # The user file's section for this checkout (#1209) sits above the repo
+    # file, so it is asked before it.
+    if _walk(_USER_PROJECT, path) is not None:
+        return "user-project"
     if _walk(_project, path) is not None:
         return "repo"
     if _walk(_user, path) is not None:
@@ -1212,6 +1349,37 @@ def _key_matches(parts, template_parts):
         t == "*" or t == p for t, p in zip(template_parts, parts)
     )
 
+def _key_is_known(parts, templates):
+    """Whether these segments name a key the table knows, including the one
+    structural exception: agents.profiles.<name>.<rest> holds any agents.<rest>
+    key (#539), but a profile cannot select or define profiles."""
+    if any(_key_matches(parts, t) for t in templates):
+        return True
+    return (len(parts) >= 4 and parts[:2] == ["agents", "profiles"]
+            and parts[3] not in ("profile", "profiles")
+            and any(_key_matches(["agents"] + parts[3:], t) for t in templates))
+
+def _warn_unknown(display, parts, templates):
+    # `display` is the path as the user wrote it, `parts` the key to suggest a
+    # correction for: a key inside projects.<slug> is named by its whole path
+    # but is a plain config key, so it is matched against the plain names.
+    candidates = []
+    for t in templates:
+        if len(t) == len(parts):
+            candidates.append(".".join(tp if tp != "*" else p for tp, p in zip(t, parts)))
+        else:
+            candidates.append(".".join(t))
+    match = difflib.get_close_matches(".".join(parts), candidates, n=1, cutoff=0.6)
+    if match:
+        sys.stderr.write(
+            "pipeline-config: [warn] unknown config key %r "
+            "(did you mean %r?)\n" % (display, match[0])
+        )
+    else:
+        sys.stderr.write(
+            "pipeline-config: [warn] unknown config key %r\n" % display
+        )
+
 def _warn_unknown_keys(cfg_obj):
     if os.environ.get("TALOS_CONFIG_STRICT_KEYS", "1") == "0":
         return
@@ -1224,32 +1392,29 @@ def _warn_unknown_keys(cfg_obj):
         if _is_note(key.split(".")[-1]):
             continue
         parts = key.split(".")
-        if any(_key_matches(parts, t) for t in templates):
+        # `projects` is structural (#1209): load_layers consumes the key out of
+        # the user file, and the section it selected is checked below under the
+        # path it was written at.
+        if parts[0] == "projects":
             continue
-        # agents.profiles.<name>.<rest> holds any agents.<rest> key (#539), but
-        # a profile cannot select or define profiles.
-        if (len(parts) >= 4 and parts[:2] == ["agents", "profiles"]
-                and parts[3] not in ("profile", "profiles")
-                and any(_key_matches(["agents"] + parts[3:], t) for t in templates)):
+        # A leaf the per-project section set is warned about below, under the
+        # path the user wrote: once, not twice (#1209).
+        if _USER_PROJECT and walk(_USER_PROJECT, parts) is not None:
             continue
-        candidates = []
-        for t in templates:
-            if len(t) == len(parts):
-                candidates.append(
-                    ".".join(tp if tp != "*" else p for tp, p in zip(t, parts))
-                )
-            else:
-                candidates.append(".".join(t))
-        match = difflib.get_close_matches(key, candidates, n=1, cutoff=0.6)
-        if match:
-            sys.stderr.write(
-                "pipeline-config: [warn] unknown config key %r "
-                "(did you mean %r?)\n" % (key, match[0])
-            )
-        else:
-            sys.stderr.write(
-                "pipeline-config: [warn] unknown config key %r\n" % key
-            )
+        if _key_is_known(parts, templates):
+            continue
+        _warn_unknown(key, parts, templates)
+    # The section this checkout's slug selected: its keys are ordinary config
+    # keys, so they are checked against the same templates and named by the path
+    # the user wrote, not by the merged key they decided (#1209).
+    section = []
+    if _USER_PROJECT:
+        _present_leaf_keys(_USER_PROJECT, "", section)
+    for key in section:
+        parts = key.split(".")
+        if _is_note(parts[-1]) or _key_is_known(parts, templates):
+            continue
+        _warn_unknown("%s.%s" % (_USER_PROJECT_KEY, key), parts, templates)
 
 try:
     _warn_unknown_keys(cfg)
