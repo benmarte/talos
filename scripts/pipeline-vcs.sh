@@ -5299,7 +5299,9 @@ _gh_issue_cached() {
 #   - Any non-GET through the client empties the directory, exactly as it empties
 #     the pass cache, so every write verb drops it. That hook is the GitHub
 #     client's, which is why the cache is GitHub-only: no other provider's writes
-#     would clear it.
+#     would clear it. Dropping needs no ask: the writing process (`talos.sh
+#     claim`, `done`, `gate`, a standalone verb) is precisely one that never
+#     exports TALOS_REPO_CACHE, and its writes change these very answers.
 #   - A replay is byte-for-byte the live verb, so the state a warm pass builds is
 #     the state a cold one builds.
 #   - The TTL is the staleness bound: an owner reply posted outside Talos shows up
@@ -5311,14 +5313,16 @@ _gh_issue_cached() {
 #     base's checks.
 _VCS_REPO_CACHE=""   # unset = not resolved yet; "-" = off; else the directory
 
-# _vcs_repo_cache_path -- this repo's cache directory. The name is the host and
-# the repo slug with every character outside [A-Za-z0-9_-] folded to '_', so it
-# can never escape its root; nothing is created. Non-zero when the cache does not
-# apply: the pass did not ask for it, it is a dry run, not GitHub, no repo the
-# key can name, or a remote that did not parse.
+# _vcs_repo_cache_path -- where this repo's cached answers live, whether or not
+# this process asked for the reuse: the name depends on the repo alone, and the
+# write that drops the cache comes from a process that never asked. The name is
+# the host and the repo slug with every character outside [A-Za-z0-9_-] folded to
+# '_', so it can never escape its root; nothing is created. Non-zero when there is
+# no such name: a dry run, not GitHub, no repo the key can name, or a remote that
+# did not parse. Whether this process uses the cache is _vcs_repo_cache_dir's
+# question, not this one's.
 _vcs_repo_cache_path() {
   local _key
-  [ -n "${TALOS_REPO_CACHE:-}" ] || return 1
   [ "${DRY_RUN:-true}" != "true" ] || return 1
   _vcs_is_github || return 1
   [ -n "${REPO:-}" ] && [ -z "${_REPO_UNPARSED:-}" ] || return 1
@@ -5327,13 +5331,18 @@ _vcs_repo_cache_path() {
   printf '%s/talos/repo/%s' "${XDG_RUNTIME_DIR:-${HOME:-/nonexistent}/.cache}" "$_key"
 }
 
-# _vcs_repo_cache_dir -- the directory, made on demand; non-zero (and silent)
-# when there is none. Memoised for the process, like the pass cache.
+# _vcs_repo_cache_dir -- the directory this process may read from or write to,
+# made on demand; non-zero (and silent) when there is none. Only a pass that
+# asked for the reuse has one: TALOS_REPO_CACHE is what talos.sh `next` and `run`
+# export, and a verb run on its own asks for nothing and reads live. Memoised for
+# the process, like the pass cache.
 _vcs_repo_cache_dir() {
   local _d
   if [ -z "$_VCS_REPO_CACHE" ]; then
     _VCS_REPO_CACHE="-"
-    _d="$(_vcs_repo_cache_path)" || _d=""
+    if [ -n "${TALOS_REPO_CACHE:-}" ]; then
+      _d="$(_vcs_repo_cache_path)" || _d=""
+    fi
     if [ -n "$_d" ]; then
       install -d -m 700 "$_d" 2>/dev/null || { mkdir -p "$_d" 2>/dev/null && chmod 700 "$_d" 2>/dev/null; }
       { [ -d "$_d" ] && [ ! -L "$_d" ] && [ -O "$_d" ]; } && _VCS_REPO_CACHE="$_d"
@@ -5419,8 +5428,10 @@ _vcs_repo_cache_put() {
 }
 
 # _vcs_repo_cache_clear -- a write went through the client: forget this repo's
-# stored answers. The path is resolved without creating anything, so a write in a
-# repo that never cached costs one subshell and no directory.
+# stored answers. The directory's *name* is resolved here, not this process's
+# leave to use it: the writer is normally a process that never asked for the
+# reuse, and it is the one that invalidated the answers. Nothing is created, so a
+# write in a repo that never cached costs one subshell and no directory.
 _vcs_repo_cache_clear() {
   local _d _f
   _d="$(_vcs_repo_cache_path)" || return 0
