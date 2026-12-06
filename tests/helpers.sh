@@ -207,11 +207,18 @@ make_sandbox() {
   # that loads config stops reason=profile-unknown on a sandbox config that
   # defines no `local` profile. A test that wants a profile or harness sets it
   # after make_sandbox, as tests already do today.
+  #
+  # CLAUDE_CODE_AUTO_COMPACT_WINDOW, TALOS_CONTEXT_WINDOW (#1225): an operator
+  # who caps their own Claude Code's auto-compaction exports the first; both
+  # travel to runner children. Left set, they answer precedence checks for the
+  # operator instead of for the test. A test that wants one sets it after
+  # make_sandbox, as tests/test-context-window.sh does.
   unset TALOS_HOME CLAUDE_PLUGIN_ROOT CLAUDE_CONFIG_DIR TALOS_AGENTS_HOME XDG_RUNTIME_DIR \
         TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_WORKTREE_PATH \
         TALOS_CLAIM_STATE TALOS_COLLECT_CACHE TALOS_REPO_CACHE TALOS_RUN_PID TALOS_MODEL TALOS_RUNNER \
         TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS \
-        TALOS_PROFILE TALOS_HARNESS TALOS_PROFILE_RUNNER_OPTIONAL
+        TALOS_PROFILE TALOS_HARNESS TALOS_PROFILE_RUNNER_OPTIONAL \
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW TALOS_CONTEXT_WINDOW
 
   # Fail closed (#448): a failed mktemp must not leave SANDBOX empty with the
   # EXIT trap armed and the caller still in its own directory (every later

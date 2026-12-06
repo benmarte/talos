@@ -267,7 +267,8 @@
 # the stage's own wall time in seconds, at least 1 (#532).
 #
 # runner_cmd environment: TALOS_ROLE, TALOS_ISSUE_NUMBER, TALOS_WORKTREE_PATH,
-# and TALOS_EFFORT are exported and visible to runner_cmd. So is TALOS_MODEL (#539):
+# TALOS_EFFORT, and TALOS_CONTEXT_WINDOW (#1225) are exported and visible to
+# runner_cmd. So is TALOS_MODEL (#539):
 # this attempt's model (the role-first agents.model, the restamp_model chain on a
 # re-stamp, or the fallback profile's), unset when none is configured, so one
 # runner_cmd can pass it to its CLI. TALOS_ROLE lets you
@@ -292,6 +293,12 @@
 # block above) — empty string when neither agents.roles.<role>.effort nor
 # agents.effort is set. A runner_cmd maps it to its own CLI's effort/reasoning
 # flag, e.g. case "$TALOS_EFFORT" in low) set -- --reasoning-effort low ;; esac.
+# TALOS_CONTEXT_WINDOW is the role's resolved agents.context_window (#1225), in
+# tokens — UNSET (not empty) when neither agents.roles.<role>.context_window
+# nor agents.context_window is set. A runner_cmd maps it to its own CLI's
+# context/auto-compaction flag, e.g. [ -n "${TALOS_CONTEXT_WINDOW:-}" ] &&
+# set -- --context "$TALOS_CONTEXT_WINDOW". Only custom runners see it; the
+# claude runner gets the same value as CLAUDE_CODE_AUTO_COMPACT_WINDOW.
 # TALOS_SHAPE (#1132) is read from the caller (talos.sh run passes the prompt's
 # shape; the LLM loop sets it on a re-stamp, refs/restamp.md) and not passed on.
 # `restamp` makes the stage's model follow the restamp_model chain (#1161) and the
@@ -321,6 +328,14 @@
 #                (#750: the claude child of every role also gets
 #                 CMUX_CLAUDE_HOOKS_DISABLED=1, unless the caller already set it, so a
 #                 cmux PermissionRequest hook cannot stall a refused tool call ~115 s.)
+#                (#1225: when agents.context_window resolves (role-first, see
+#                 _resolve_context_window) the claude child gets
+#                 CLAUDE_CODE_AUTO_COMPACT_WINDOW=<tokens>, unless the caller
+#                 already exported that variable. Unset key = nothing added.
+#                 A claude stage on a non-Anthropic endpoint (ANTHROPIC_BASE_URL
+#                 in the environment, or env.ANTHROPIC_BASE_URL in the last
+#                 --settings JSON of runner_args) with no window resolved prints
+#                 one `talos: notice:` line naming agents.context_window.)
 #   pi           pi -p [args] <prompt>     # pi print mode, one-shot headless stage
 #   codex        codex exec [args] <prompt>
 #   gemini       gemini [args] -p <prompt>
@@ -402,6 +417,64 @@ _resolve_effort() {
   _e="$(cfg "agents.roles.$_role.effort")"
   [ -n "$_e" ] || _e="$(cfg agents.effort)"
   printf '%s' "$_e"
+}
+
+# _resolve_context_window (#1225): same role-first precedence as _resolve_effort
+# — agents.roles.<role>.context_window wins, else the global
+# agents.context_window, else empty (no cap; unchanged behaviour). The profile
+# layer is already folded into both keys by cfg, so an active profile's
+# context_window applies with no extra work. The config reader dropped a
+# non-integer or out-of-range value (with its own warning), so anything that
+# gets here is a token count.
+_resolve_context_window() {
+  local _role="$1" _w
+  _w="$(cfg "agents.roles.$_role.context_window")"
+  [ -n "$_w" ] || _w="$(cfg agents.context_window)"
+  printf '%s' "$_w"
+}
+
+# _claude_gateway (#1225): does a claude stage point at a non-Anthropic
+# endpoint? The endpoint is ANTHROPIC_BASE_URL in this process's environment,
+# else env.ANTHROPIC_BASE_URL in the last --settings JSON of RUNNER_ARGS
+# (inline `{...}` or a readable file; the last occurrence wins, like
+# _ra_effort's scan). An absent, unreadable or malformed settings value reads
+# as "not a gateway" — detection never fails a stage. The host is compared
+# after stripping scheme, userinfo, port and path; api.anthropic.com is
+# Anthropic's own endpoint, so it is not a gateway.
+_claude_gateway() {
+  local _u="" _a _s="" _prev="" _host
+  _u="${ANTHROPIC_BASE_URL:-}"
+  if [ -z "$_u" ]; then
+    for _a in ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"}; do
+      case "$_a" in
+        --settings=*) _s="${_a#--settings=}" ;;
+        *) [ "$_prev" != "--settings" ] || _s="$_a" ;;
+      esac
+      _prev="$_a"
+    done
+    [ -n "$_s" ] || return 1
+    case "$_s" in
+      '{'*) ;;
+      *) [ -r "$_s" ] || return 1
+         _s="$(head -c 65536 "$_s" 2>/dev/null)" || return 1 ;;
+    esac
+    _u="$(printf '%s' "$_s" | python3 -I -c 'import json,sys
+try:
+    d = json.load(sys.stdin)
+    v = d["env"]["ANTHROPIC_BASE_URL"]
+except Exception:
+    sys.exit(0)
+if isinstance(v, str):
+    sys.stdout.write(v)' 2>/dev/null)"
+    [ -n "$_u" ] || return 1
+  fi
+  _host="${_u#*://}"
+  _host="${_host%%[/?]*}"
+  _host="${_host##*@}"
+  _host="${_host%%:*}"
+  _host="$(printf '%s' "$_host" | tr '[:upper:]' '[:lower:]')"
+  [ -n "$_host" ] || return 1
+  [ "$_host" != "api.anthropic.com" ]
 }
 
 # _resolve_stage_timeout <role> (#540): role-first agents.stage_timeout_s, in
@@ -1114,6 +1187,12 @@ TALOS_WORKTREE_PATH="$PWD"
 # claude case below passes it as `--effort <level>` (#1132, see
 # _claude_effort); a runner_cmd maps it to its own CLI's effort/reasoning flag.
 TALOS_EFFORT="$(_resolve_effort "$ROLE")"
+# _CTX_WINDOW (#1225): the role-first resolved agents.context_window, in tokens;
+# empty when neither key is set. Used for the claude child's
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW and the custom runner's TALOS_CONTEXT_WINDOW,
+# and to gate the gateway notice below. Deliberately not exported here: it is
+# per-role state, and _run_runner scopes each export to one attempt.
+_CTX_WINDOW="$(_resolve_context_window "$ROLE")"
 # TALOS_SHAPE (#1132): the dispatch's prompt shape, for this script only: unset
 # so a nested pipeline-agent.sh inside the stage never inherits it.
 _STAGE_SHAPE="${TALOS_SHAPE:-}"
@@ -1223,6 +1302,19 @@ while IFS= read -r line; do
 done <<EOF
 $(cfg agents.runner_args)
 EOF
+
+# ── Context-window gateway notice (#1225) ───────────────────────────────────
+# A claude stage behind a non-Anthropic endpoint (a local gateway) inherits a
+# window Claude Code cannot size, so it never auto-compacts and a long stage
+# overflows the context. One stderr notice per invocation — before the attempt
+# loop, so a failover rerun does not repeat it — names the fix. Silent when a
+# window resolves (agents.context_window, or the operator's own exported
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW: the cap is already in place), on a
+# non-claude runner, or without a gateway. The stage runs either way.
+if [ "$RUNNER" = claude ] && [ -z "$_CTX_WINDOW" ] \
+   && [ -z "${CLAUDE_CODE_AUTO_COMPACT_WINDOW+x}" ] && _claude_gateway; then
+  printf 'talos: notice: claude stage routes to a non-Anthropic endpoint with no agents.context_window set -- long stages will not auto-compact; set agents.context_window (tokens) to cap the window\n' >&2
+fi
 
 # ── Usage capture (#420) ──────────────────────────────────────────────────────
 # One attempt = one _run_runner call. Its usage lands in _AT_TOKENS / _AT_TOOLS /
@@ -1896,6 +1988,14 @@ case "$RUNNER" in
     # refused tool call. The variable switches that hook off, for every role;
     # kept and scoped the same way as the one above.
     [ -n "${CMUX_CLAUDE_HOOKS_DISABLED+x}" ] || local -x CMUX_CLAUDE_HOOKS_DISABLED=1
+    # #1225: with agents.context_window resolved, the claude child caps its
+    # auto-compaction at that many tokens (Claude Code reads
+    # CLAUDE_CODE_AUTO_COMPACT_WINDOW; a gateway advertises a window it cannot
+    # size, so without a cap a long stage never compacts). A value the caller
+    # exported is kept — the operator's own setting wins. Scoped to this
+    # attempt by `local`, like the two above; unset when no window resolves.
+    [ -z "$_CTX_WINDOW" ] || [ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW+x}" ] \
+      || local -x CLAUDE_CODE_AUTO_COMPACT_WINDOW="$_CTX_WINDOW"
     # #668: the attempt's model goes to the CLI as --model, unless runner_args
     # already names one or the value would not pass _export_model's check.
     _CM_ARGS=()
@@ -2002,6 +2102,11 @@ case "$RUNNER" in
       TALOS_USAGE_FILE="$_UDIR/usage.json"
       export TALOS_USAGE_FILE
     fi
+    # #1225: a custom runner has no Claude-Code variable to read, so the
+    # resolved agents.context_window travels as TALOS_CONTEXT_WINDOW (tokens,
+    # empty = unset: only a resolved window is exported). A runner_cmd maps it
+    # to its own CLI's context/compaction flag. Scoped to this attempt.
+    [ -z "$_CTX_WINDOW" ] || local -x TALOS_CONTEXT_WINDOW="$_CTX_WINDOW"
     _tmo sh -c "$RUNNER_CMD" <"$_PROMPT_FILE"
     RC=$?
     if [ -n "$_UDIR" ]; then

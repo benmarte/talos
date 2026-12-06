@@ -238,6 +238,8 @@ agents.roles.*.fallback	list		derived	-	any
 agents.provider_down_s	int	900	-	-	any
 agents.stage_timeout_s	int		-	-	any
 agents.roles.*.stage_timeout_s	int		derived	-	any
+agents.context_window	int		-	-	any
+agents.roles.*.context_window	int		derived	-	any
 agents.capture_usage	bool	true	-	-	any
 agents.claude_api_credits	bool	false	-	-	any
 agents.profile	str		-	TALOS_PROFILE	any
