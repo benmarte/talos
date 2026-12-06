@@ -14,7 +14,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_FILE = os.path.join(ROOT, "scripts", "pipeline-defaults.sh")
-TYPES = ("str", "path", "int", "float", "bool", "enum", "list", "secret")
+# "map" is a structural row: its value is a mapping of ordinary config keys, so
+# it has no default and no env override (#1209, the projects.* layer row).
+TYPES = ("str", "path", "int", "float", "bool", "enum", "list", "map", "secret")
 
 
 def problems(src):

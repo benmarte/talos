@@ -12,10 +12,13 @@
 #
 #   key           dot path; "*" stands for a dynamic segment
 #                 (board.status_map.*, agents.roles.*.model, ...)
-#   type          str | path | int | float | bool | enum | list | secret
+#   type          str | path | int | float | bool | enum | list | map | secret
 #                 "secret" marks a key that holds a REFERENCE, `env:NAME`,
 #                 never a value (#443, scripts/pipeline-secrets.sh): its
 #                 default is always empty and a literal in the file is refused.
+#                 "map" marks a structural row: its value is a mapping of
+#                 ordinary config keys, never a value of its own, so it has no
+#                 default and no env override (#1209).
 #   default       the value used when the key is absent from every config
 #                 layer, as `cfg KEY` / `pipeline-config.sh KEY` print it:
 #                 bools are true/false, a list is its items joined by the
@@ -239,6 +242,7 @@ agents.capture_usage	bool	true	-	-	any
 agents.claude_api_credits	bool	false	-	-	any
 agents.profile	str		-	TALOS_PROFILE	any
 agents.mode	enum		-	-	any
+projects.*	map		-	-	any
 limits.max_fix_attempts	int	3	-	MAX_FIX_ATTEMPTS	any
 limits.max_total_dispatches	int	8	-	-	any
 limits.same_area_rounds	int	2	-	-	any

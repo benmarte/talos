@@ -279,10 +279,12 @@ def theme_toggle():
             '<button data-t="dark">Dark</button></span>')
 
 
-# Served on the settings page only (its CSP allows same-origin scripts). It
-# persists the theme, mirrors #status into a toast, and makes the header
-# profile chip drive the page's existing per-profile "Make active" buttons --
-# no new endpoints, the same draft, checks and save path as the Profiles card.
+# Served on the map page and the settings page (whose CSP allows same-origin
+# scripts). It persists the theme and mirrors #status into a toast. The header
+# profile chip lives here too, but its two targets (#1147, #1209) stage a draft
+# entry, which is the settings page's own script (talos_settings_js.py) to do:
+# the change handler is there, so the chip runs the same checks and the same
+# /save as the Profiles card, with no endpoint of its own.
 SHARED_JS = """
 (function(){
   var KEY="talos-ui-theme",root=document.documentElement;
@@ -302,19 +304,5 @@ SHARED_JS = """
     t.innerHTML=html;t.classList.add("show");clearTimeout(toastT);
     toastT=setTimeout(function(){t.classList.remove("show");},3200);
   };
-  /* header chip -> the Profiles section's own agents.profile edit span:
-     same draft, same checks, same Save. No new endpoint. */
-  document.addEventListener("change",function(e){
-    var s=e.target.closest(".profile-chip select");if(!s)return;
-    var target=document.querySelector('.edit[data-path="agents.profile"] select');
-    if(!target||target.disabled){uiToast("no agents.profile control on this page");return;}
-    if(!Array.from(target.options).some(function(o){return o.value===s.value;})){
-      target.add(new Option(s.value,s.value));}
-    target.value=s.value;
-    target.dispatchEvent(new Event("change",{bubbles:true}));
-    var now=document.getElementById("profile-chip-now");
-    if(now)now.textContent=s.value||"use global";
-    uiToast('profile <b>'+(s.value||"use global")+'</b> staged \\u2014 review it in Pending changes, then Save');
-  });
 })();
 """
