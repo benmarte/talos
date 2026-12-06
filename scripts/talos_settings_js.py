@@ -207,6 +207,66 @@ function deletable(active) {
   }
 }
 
+// The header profile chip (#1147) and its two targets (#1209). "this project
+// (committed)" drives the Profiles section's own agents.profile edit span; "for
+// me, in this project" stages the user file's projects[<slug>] section, which
+// outranks the repo file and is never committed. Both land in this page's one
+// draft, so both run the same checks and the same /save: the chip adds no
+// endpoint and no second save path.
+const chipProfile = () => $("#profile-chip-sel");
+const chipScope = () => $("#profile-chip-scope");
+// What a target holds now: undefined for "the key is not set there".
+const chipHeld = (select) => "old" in select.dataset ? JSON.parse(select.dataset.old) : undefined;
+
+function chipShow(profile, value) {
+  const text = value === undefined ? "" : value;
+  offer(profile, text);
+  profile.value = text;
+  const now = $("#profile-chip-now");
+  if (now) now.textContent = text || "use global";
+}
+
+function chipStage(profile, scope) {
+  const value = profile.value;
+  if (scope && scope.value === "me") {
+    const key = scope.dataset.key;
+    if (!key || !files.global || !$("#save")) {
+      uiToast("the user file is not editable from this page");
+      return;
+    }
+    record(files.global.path + "\n" + key,
+      change("global", key, value === "" ? null : value, chipHeld(scope)));
+  } else {
+    const target = $('.edit[data-path="agents.profile"] select');
+    if (!target || target.disabled) {
+      uiToast("no agents.profile control on this page");
+      return;
+    }
+    offer(target, value);
+    target.value = value;
+    target.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  const now = $("#profile-chip-now");
+  if (now) now.textContent = value || "use global";
+  uiToast('profile <b>' + (value || "use global") + '</b> staged — review it in Pending changes, then Save');
+}
+
+// Choosing a target shows what that target already holds; it stages nothing.
+function chipTarget(profile, scope) {
+  const committed = $('.edit[data-path="agents.profile"] select');
+  chipShow(profile, scope.value === "me" ? chipHeld(scope)
+    : (committed && !committed.disabled ? committed.value : ""));
+}
+
+document.addEventListener("change", (event) => {
+  if (!event.target.closest(".profile-chip")) return;
+  const profile = chipProfile();
+  if (!profile) return;
+  const scope = chipScope();
+  if (event.target === scope) chipTarget(profile, scope);
+  else if (event.target === profile) chipStage(profile, scope);
+});
+
 // A move whose value was since cleared in the project only removes the key.
 const dropped = (entry) => entry.moved && !entriesOf(entry.moved.path).some(
   (e) => isRaw(e) || (e.change.op === "set" && e.change.key === entry.moved.key));

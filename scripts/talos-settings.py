@@ -48,6 +48,11 @@ MAX_BODY = 1 << 20
 POSTS = dict(talos_settings_projects.POSTS)  # every POST but /save
 POSTS.update(talos_settings_raw.POSTS)
 GATE_KEYS = ("merge.forbidden_files", "merge.required_checks", "merge.auto")
+# Table rows that name a layer's shape, not a field: `projects.*` is the
+# per-project user layer (#1209), written by the header profile chip's "for me,
+# in this project" target or by Raw JSON. A form control of its own would write
+# a string over the mapping, so it gets no row and no section.
+STRUCTURAL_ROWS = ("projects.*",)
 ROLES = ("validator", "pm", "developer", "qa", "reviewer", "security",
          "adversarial", "docs", "planner")
 COLUMNS = (("model", "model"), ("restamp_model", "restamp model"), ("effort", "effort"),
@@ -395,11 +400,18 @@ class Config:
                    self.profile_chip(), talos_ui.theme_toggle(), banners, body))
 
     def profile_chip(self):
-        "Header quick-switch of agents.profile (console redesign): it drives"
-        " the Profiles section's own edit span, so the draft, the checks and"
-        " the save path are exactly the ones that page already has."
+        """Header quick-switch of agents.profile (console redesign). Two targets
+        on a project page: the repo's own file (the team's committed choice,
+        which is the Profiles section's own edit span) and the user file's
+        projects[<slug>] section for this checkout (#1209), "for me, in this
+        project", which outranks the repo file and is never committed. Both go
+        through this page's one draft, its checks and its save path."""
         data = self.project_data if self.project else self.global_data
-        current = dig(data, ["agents", "profile"])
+        # The per-project section of the user file, and what it selects here.
+        key = "projects.%s.agents.profile" % self.project.slug if self.project else ""
+        mine = dig(self.global_data, key.split(".")) if key else None
+        mine = mine if isinstance(mine, str) else ""
+        current = mine or dig(data, ["agents", "profile"])
         current = current if isinstance(current, str) else ""
         names = ([""] + list(self.profiles)) if self.project else list(self.profiles)
         if current and current not in names:
@@ -407,9 +419,18 @@ class Config:
         opts = "".join('<option value="%s"%s>%s</option>' % (
             esc(n), " selected" if n == current else "",
             esc(n or ("Use global" if self.project else "(none)"))) for n in names)
+        scope = ""
+        if key:
+            # data-old: what the section holds now, as the draft's "before".
+            scope = ('<select id="profile-chip-scope" data-key="%s"%s '
+                     'aria-label="Which file the profile is saved to">'
+                     '<option value="repo"%s>this project (committed)</option>'
+                     '<option value="me"%s>for me, in this project</option></select>'
+                     % (esc(key), ' data-old="%s"' % esc(json.dumps(mine)) if mine else "",
+                        "" if mine else " selected", " selected" if mine else ""))
         return ('<label class="profile-chip">profile <b id="profile-chip-now">%s</b>'
-                '<select id="profile-chip-sel" aria-label="Profile for this scope">%s</select></label>'
-                % (esc(current or ("use global" if self.project else "none")), opts))
+                '<select id="profile-chip-sel" aria-label="Profile for this scope">%s</select>%s</label>'
+                % (esc(current or ("use global" if self.project else "none")), opts, scope))
 
     def key_table(self, keys, profile, view=""):
         head = ["Key", "Type", "In effect", "Source"] if self.project else ["Key", "Type", "Value", "Source"]
@@ -439,6 +460,8 @@ class Config:
         keys = []
         for row in self.table:
             if row.key.split(".")[0] != section or row.key.startswith("agents.roles.*."):
+                continue
+            if row.key in STRUCTURAL_ROWS:
                 continue
             if row.scope == "repo" and not self.project:
                 continue
@@ -553,6 +576,8 @@ class Config:
     def scope_page(self, scope, path, view):
         sections = collections.OrderedDict()
         for row in self.table:
+            if row.key in STRUCTURAL_ROWS:
+                continue  # a layer's shape is not a section of the form (#1209)
             name = row.key.split(".")[0]
             sections[name] = sections.get(name, 0) + 1
         nav = "".join('<a href="#sec-%s" data-section="%s" data-count="%d"><span>%s</span><span>%d</span></a>'

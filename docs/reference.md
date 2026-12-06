@@ -435,9 +435,24 @@ Config is JSON only, in two files: the repo's `talos.pipeline.json` and the user
 1. the table default in `scripts/pipeline-defaults.sh`, the only place a default is written ([Config key reference](#config-key-reference));
 2. the user-level file;
 3. the repo file;
-4. the key's environment variable, when set and non-empty: `PIPELINE_REPO` (`vcs.repo`), `PIPELINE_PROJECT_NUMBER`, `PIPELINE_BOARD_OWNER`, `PIPELINE_STATUS_FIELD` (`board.*`), `PIPELINE_SLACK_CHANNEL`, `PIPELINE_DISCORD_CHANNEL`, `PIPELINE_BUZZ_CHANNEL`, `PIPELINE_BUZZ_RELAY` (`notifications.*`), `MAX_FIX_ATTEMPTS` (`limits.max_fix_attempts`) and `TALOS_PROFILE` (`agents.profile`). No other variable maps to a key.
+4. the user-level file's `projects.<slug>` section for this checkout ([Per-project user overrides](#per-project-user-overrides));
+5. the key's environment variable, when set and non-empty: `PIPELINE_REPO` (`vcs.repo`), `PIPELINE_PROJECT_NUMBER`, `PIPELINE_BOARD_OWNER`, `PIPELINE_STATUS_FIELD` (`board.*`), `PIPELINE_SLACK_CHANNEL`, `PIPELINE_DISCORD_CHANNEL`, `PIPELINE_BUZZ_CHANNEL`, `PIPELINE_BUZZ_RELAY` (`notifications.*`), `MAX_FIX_ATTEMPTS` (`limits.max_fix_attempts`) and `TALOS_PROFILE` (`agents.profile`). No other variable maps to a key.
 
 A higher layer overrides a lower one key by key: mappings merge, scalars replace, a list replaces the lower list whole. Every key is optional.
+
+### Per-project user overrides
+
+`projects` is a section of the user-level file, keyed by the project map's `owner/repo` slug:
+
+```json
+{ "projects": { "acme/widget": { "agents": { "profile": "local" } } } }
+```
+
+The section for the current checkout is the layer between the repo file and the environment, so your own choice for one repository beats that repository's committed default, while `TALOS_PROFILE` and the other env overrides still win for a one-off run. It merges by the same rules as every other layer (mappings merge, scalars replace, a list replaces whole) and is read exactly one level deep: `projects.<slug>` holds ordinary config (`agents`, `roles`, `merge`, …), and a `projects` inside it is ignored. `--show` labels a value that came from here `user-project`.
+
+This is where a machine-specific value belongs — a proxy endpoint, a path that exists only on your box, the profile you route this project's stages to. It lives in your user file and never in the repo, so it is not committed and cannot reach a teammate. A `projects` key in the repo file names nothing and is dropped.
+
+The slug comes from the map registry, `${TALOS_HOME:-~/.talos}/maps/index.json` — the same list `talos.sh map` writes and the [settings page](#settings-page) reads: the entry whose `root` is this checkout, a linked worktree counted as the checkout it was cut from. The read is best effort: no registry, an unreadable registry, or a checkout no entry names simply means no such layer, with no warning and nothing written. A project Talos has never mapped therefore has no per-project user overrides until `talos.sh map` has run in it once.
 
 ### User-level file and repo-only keys
 
@@ -466,7 +481,7 @@ bash ~/.talos/scripts/pipeline-config.sh KEY [default]
 bash ~/.talos/scripts/pipeline-config.sh --has KEY
 ```
 
-- `--show` prints `key<TAB>value<TAB>layer` for every table key plus any unknown key present; layer is `default`, `global`, `repo` or `env`. `--origin-only` drops the value; a prefix filters (`--show agents.`). A secret-typed key or `env:` value prints `env:NAME (set|unset|denied)`; a literal there prints `<masked>`. Validators are not applied, and a derived default shows empty.
+- `--show` prints `key<TAB>value<TAB>layer` for every table key plus any unknown key present; layer is `default`, `global`, `repo`, `user-project` (the user file's `projects.<slug>` section, [above](#per-project-user-overrides)) or `env`. `--origin-only` drops the value; a prefix filters (`--show agents.`). A secret-typed key or `env:` value prints `env:NAME (set|unset|denied)`; a literal there prints `<masked>`. Validators are not applied, and a derived default shows empty.
 - A leaf named `_note` or starting `_note_` is prose: the loader never warns about it and `--show` never lists it. `talos.pipeline.json.example` keeps its per-key prose as one `_note_<key>` entry per line (dots in the key become underscores), so two PRs that document different keys edit different lines. A leaf `_notes` or `note_x` is not prose and warns.
 - `KEY` prints the config value, else the `default` argument, else the table default. `--has KEY` exits 0 if a config file sets it, 1 if not, 3 if one cannot be parsed; it ignores the env layer.
 - `pipeline-agent.sh --resolve-all` shows each role's model and deciding layer.
@@ -501,7 +516,7 @@ A local web page that reads and edits the two config files ([Layers](#layers)) a
 
 ### Pages and layers
 
-The form is generated from the schema table behind the [Config key reference](#config-key-reference). A Global page, a page per project and a page per role show each key's value in effect and the layer it came from: table default, global file (`agents.*`), profile in the global file, project file, profile in the project file, or environment variable. A value set at the scope you view is bold, an inherited one grey. A literal in a secret-typed key shows as `<masked>`; an `env:NAME` reference shows as written and is never resolved. The form refuses to save a literal there, while [Raw JSON](#raw-json) shows the file as written. A file that cannot be read shows as empty, with a banner naming it.
+The form is generated from the schema table behind the [Config key reference](#config-key-reference). A Global page, a page per project and a page per role show each key's value in effect and the layer it came from: table default, global file (`agents.*`), profile in the global file, project file, profile in the project file, or environment variable. A value set at the scope you view is bold, an inherited one grey. A literal in a secret-typed key shows as `<masked>`; an `env:NAME` reference shows as written and is never resolved. The form refuses to save a literal there, while [Raw JSON](#raw-json) shows the file as written. A file that cannot be read shows as empty, with a banner naming it. The header's profile chip selects `agents.profile` for the project you view and offers two targets: **this project (committed)**, the project's own file, and **for me, in this project**, the user file's `projects.<slug>` section ([Per-project user overrides](#per-project-user-overrides)) — it outranks the project file and is never committed. Both go through the same draft, checks and save path. The form pages' layer display above does not read that section; it is set with the chip or edited in [Raw JSON](#raw-json) as part of the global file.
 
 ### Saving
 
@@ -532,7 +547,7 @@ The project list is the [project map](#project-map)'s registry, `<TALOS_HOME>/ma
 
 Every config key, generated from `scripts/pipeline-defaults.sh`, the only place a default is written. Regenerate after changing that table with `python3 tests/gen-config-table.py --write docs/reference.md`; `tests/test-docs-config-table.sh` fails while the two disagree. What a key does is described in the section named by its prefix; an unknown key warns and is ignored ([Configuration](#configuration)).
 
-- **Type:** `str`, `path`, `int`, `float`, `bool`, `enum`, `list`, or `secret` (holds an `env:NAME` reference, never a value).
+- **Type:** `str`, `path`, `int`, `float`, `bool`, `enum`, `list`, `map` (a mapping of ordinary config keys: a layer's shape, never a value of its own), or `secret` (holds an `env:NAME` reference, never a value).
 - **Default:** what `pipeline-config.sh KEY` prints when no layer sets the key. `-` is empty. `derived` means the value is computed (below).
 - **Env override:** a non-empty variable of this name beats both files.
 - **Scope:** `any` can be set in the user-level file; `repo` only in the repo's `talos.pipeline.json`.
@@ -775,6 +790,12 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `agents.profile` | str | - | `TALOS_PROFILE` | any |
 | `agents.mode` | enum | - | - | any |
 
+#### projects.*
+
+| Key | Type | Default | Env override | Scope |
+|---|---|---|---|---|
+| `projects.*` | map | - | - | any |
+
 #### limits.*
 
 | Key | Type | Default | Env override | Scope |
@@ -873,7 +894,7 @@ Shipped `agents/*.md` carry no `model:` line: the Talos config is the only place
 
 ### Profiles
 
-`agents.profiles.<name>` holds any subset of `agents.*` plus `mode`; `agents.profile` or env `TALOS_PROFILE` selects one (names: 1-32 characters of `A-Za-z0-9_-`, starting with a letter or digit).
+`agents.profiles.<name>` holds any subset of `agents.*` plus `mode`; `agents.profile` or env `TALOS_PROFILE` selects one (names: 1-32 characters of `A-Za-z0-9_-`, starting with a letter or digit). Both the selection and the profile itself resolve in the merged config, so a project's entry in the user file's `projects` section can select (or define) a profile for you alone in one repository ([Per-project user overrides](#per-project-user-overrides)).
 
 ```json
 { "agents": { "profile": "claude", "fallback": ["local"],
