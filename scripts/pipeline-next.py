@@ -20,7 +20,15 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 is `yes` when roles.required_when is set (#835): each PR's review
                 roles are then narrowed by `pipeline-vcs.sh required-roles`, the
                 one resolver; no key (`no`), no call. `issue` (#1038) scopes the
-                per-PR reads to that issue's PRs and adds `"scope": <N>`. A PR's
+                per-PR reads to that issue's PRs and adds `"scope": <N>`, and the
+                list reads to it as well (#1208): one `list-issues --issue <N>`
+                stands for the open-issue list and carries the assignees the claim
+                filter would otherwise read in bulk, and `list-needs-owner --issue
+                <N>` answers that issue's owner state instead of the whole label --
+                unless one of N's PRs carries that label, where the label-wide
+                read answers the PR's entry too.
+                A provider without those two scoped forms is answered by the bulk
+                reads, so the state is the same and only its cost differs. A PR's
                 head and draft state come from its list-prs item (`headRefOid`,
                 `isDraft`) when it has them, else from pr-head and pr-is-draft.
                 `sprint yes` (#1136, with `prefer-sprint` true or false) adds
@@ -452,20 +460,55 @@ def cache_titles(raw_issues):
         pass
 
 
+def read_issue(n):
+    """The scoped collect's one-issue read (#1208): (items, {issue: [logins]}, ok).
+    `list-issues --issue <N>` is one read of one issue instead of every page of
+    the open-issue list, and it carries the issue's assignees, so the claim
+    filter needs no bulk `list-assignees` read either. ok is False when the
+    provider has no scoped form (exit 2) or the read failed: the caller then
+    makes the bulk reads it always made, so the answer is unchanged. The map is
+    None when an item carries no `assignees` at all: an answer that does not
+    speak of assignees is no answer to the claim filter, which then reads them
+    in bulk as before -- never a silent "nobody is assigned"."""
+    rc, out, _ = vcs('list-issues', '--issue', str(n), optional=True)
+    if rc != 0:
+        return [], None, False
+    items = parse_array(out, 'list-issues')
+    amap = {}
+    for it in items:
+        num = _num(it)
+        if num is None:
+            continue
+        if not isinstance(it.get('assignees'), list):
+            return items, None, True
+        amap[num] = [a.get('login') for a in it['assignees']
+                     if isinstance(a, dict) and isinstance(a.get('login'), str) and a.get('login')]
+    return items, amap, True
+
+
 def read_lists(talos_labels):
-    """(raw PRs, raw issues, the verbs whose result was capped): the two list reads."""
+    """(raw PRs, raw issues, the verbs whose result was capped, the assignee map
+    of the scoped issue read or None): the two list reads.
+
+    With `collect --issue <N>` the open-issue list is not paged at all (#1208):
+    the pass is scoped to one issue, so one read of that issue answers it."""
     rc, out, err = vcs('list-prs')
     if rc != 0:
         read_failed('list-prs', err, 'list-prs failed (rc=%d)' % rc)
     raw_prs = parse_array(out, 'list-prs')
     capped = ['list-prs'] if CAP_RE.search(err) else []
+    scope = scope_issue()
+    if scope is not None:
+        raw_issues, amap, ok = read_issue(scope)
+        if ok:
+            return raw_prs, raw_issues, capped, amap
     rc, out, err = vcs('list-issues')
     if rc != 0:
         read_failed('list-issues', err, 'list-issues failed (rc=%d)' % rc)
     raw_issues = parse_array(out, 'list-issues')
     if CAP_RE.search(err):
         capped.append('list-issues')
-    return raw_prs, raw_issues, capped
+    return raw_prs, raw_issues, capped, None
 
 
 class Claims:
@@ -475,8 +518,9 @@ class Claims:
     assignee is nobody's: never routed and never claimed here (`talos.sh claim`
     is the explicit way), only listed in `shown` so it stays visible."""
 
-    def __init__(self, me):
+    def __init__(self, me, scoped=None):
         self.me = me
+        self.scoped = scoped     # the {issue: [logins]} map of the scoped issue read (#1208)
         self.theirs = []         # the items of other operators: issues, then their PRs
         self.theirs_issues = {}  # issue -> the owner's login
         self.unassigned = set()
@@ -486,7 +530,10 @@ class Claims:
         """The {issue: [logins]} map of one bulk read. Exit 2 is a provider with no
         assignees (file mode): there `me` is dropped, which keeps today's unfiltered
         state; any other failure fails the run, as a guess here would route another
-        operator's work."""
+        operator's work. A scoped collect already read the one issue that matters
+        with its assignees on it (#1208), so no read is made here at all."""
+        if self.scoped is not None:
+            return self.scoped
         rc, out, err = vcs('list-assignees')
         if rc == 2:
             self.me = ''
@@ -525,17 +572,37 @@ class Claims:
         return owners if owners is None else [o for o in owners if o['n'] not in gone]
 
 
-def read_owners():
+def read_owners(scope=None, scope_labels=None, scope_pr_owner=False):
     """The needs-owner entries, or None for an unsupported provider (exit 2: no Owner
-    lines). Any other failure is a failed read and fails the run like list-prs does."""
+    lines). Any other failure is a failed read and fails the run like list-prs does.
+    With `collect --issue <N>` (#1208) only that issue's own owner state is asked:
+    an issue without the label has none and is answered without a read at all, and
+    one with it is answered by `list-needs-owner --issue <N>`, which reads that
+    issue's thread and no other's. The shortcut is taken only when no PR of N
+    carries the label (scope_pr_owner): the label-wide list answers PR entries
+    too, and the scoped read answers the issue alone -- with an owner-flagged PR
+    of N the pass takes the label-wide read, so the PR's entry is never lost.
+    A provider without that scoped form, or a read
+    that failed, falls back to the label-wide list, which is the read before."""
+    if scope is not None and not scope_pr_owner:
+        if scope_labels is not None and NEEDS_OWNER_LABEL not in scope_labels:
+            return []
+        rc, out, err = vcs('list-needs-owner', '--issue', str(scope), '--json', optional=True)
+        if rc == 0:
+            return owner_records(out, err)
     rc, out, err = vcs('list-needs-owner', '--json')
     if rc == 2:
         return None
     if rc != 0:
         read_failed('list-needs-owner', err, 'list-needs-owner failed (rc=%d)' % rc)
-    owners = []
-    # The trust set was not resolved: every `answered` value is unverified.
+    return owner_records(out, err)
+
+
+def owner_records(out, err):
+    """The `owners` entries of a `list-needs-owner --json` answer, sorted by issue
+    number. The trust set was not resolved: every `answered` value is unverified."""
     unverified = 'talos:marker-authors-unverified' in err
+    owners = []
     for r in parse_array(out, 'list-needs-owner --json'):
         if not _num(r, 'n') or not isinstance(r.get('question', ''), str):
             die('list-needs-owner --json returned an item that is not {n, question, ...}', 'list-needs-owner:invalid')
@@ -787,17 +854,26 @@ def collect():
     prefixes = [x for x in opts.get('branch-prefixes', '').split(',') if re.fullmatch(r'[a-z]{1,20}', x)]
     if not prefixes:
         die('no branch prefix list (pipeline-contract.sh missing or empty)')
-    raw_prs, raw_issues, capped = read_lists(talos_labels)
+    raw_prs, raw_issues, capped, scoped_amap = read_lists(talos_labels)
     issues = dict((_num(i), _label_set(i)) for i in raw_issues if _num(i))
     every_issue = issues  # before the claim filter
-    claims = Claims(opts.get('me', ''))
+    scope = scope_issue()
+    claims = Claims(opts.get('me', ''), scoped_amap)
     if claims.me:
         amap = claims.read_assignees()
         if claims.me:
             issues = claims.split(issues, amap, talos_labels)
-    owners = read_owners()
     branch_rx = branch_re(prefixes)
     eligible, ignored, blocked = classify_prs(raw_prs, talos_labels, claims, opts['base-branch'], branch_rx)
+    # The scoped owner shortcut (#1208) may only answer from issue N's own
+    # labels when no PR of N carries the label either: the label-wide list
+    # answers PR entries too, and dropping them would stall an owner-answered
+    # PR at `wait reason=owner` where an unscoped pass resumes it (#1212
+    # review; AC5: routing must not change). With such a PR the pass makes the
+    # label-wide read it always made -- the same answer, the old cost.
+    scope_pr_owner = scope is not None and any(
+        NEEDS_OWNER_LABEL in labels for (_n, labels, issue) in eligible if issue == scope)
+    owners = read_owners(scope, issues.get(scope) if scope is not None else None, scope_pr_owner)
     if claims.me:
         owners = claims.keep_owners(owners)
     blocked += [('issue', n) for n in issues if BLOCKED_LABEL in issues[n]]
@@ -813,10 +889,10 @@ def collect():
              'blocked': blocked, 'queued': queued, 'held': held,
              'inflight': inflight, 'owners': owners, 'capped': capped,
              'priority': priority}
-    if scope_issue() is not None:
+    if scope is not None:
         # Only the named issue's own PR was looked up: a reader that wants every
         # PR's stage must not take this state for the whole (#1038).
-        state['scope'] = scope_issue()
+        state['scope'] = scope
     if claims.me:
         # Added only while claiming is on, so the unfiltered state is
         # byte-for-byte today's. `unassigned` (#949): open issues Talos would act
