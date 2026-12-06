@@ -28,7 +28,10 @@ TALOS="$TALOS_ROOT/scripts/talos.sh"
 GHOME="$SANDBOX/talos-home"
 REPO="$SANDBOX/fixture"
 REPO2="$SANDBOX/fixture2"
-PLAIN="$SANDBOX/plain"
+# Outside the sandbox on purpose: make_sandbox git-inits $SANDBOX itself with an
+# acme/widget origin, so a directory inside it is not "no checkout" -- the
+# fallback path needs a directory with no git repo above it at all.
+PLAIN="${SANDBOX}-plain"
 mkdir -p "$GHOME" "$REPO" "$REPO2" "$PLAIN" || exit 1
 git -C "$REPO" init -q || exit 1
 git -C "$REPO" remote add origin git@github.com:acme/widget.git || exit 1
@@ -113,7 +116,7 @@ PY
 q() { python3 -I "$SANDBOX/q.py" "$@"; }
 
 PIDS=""
-trap '_is_trap_owner && { [ -z "$PIDS" ] || kill $PIDS 2>/dev/null; }; _sandbox_cleanup' EXIT
+trap '_is_trap_owner && { [ -z "$PIDS" ] || kill $PIDS 2>/dev/null; rm -rf "${PLAIN:?}"; }; _sandbox_cleanup' EXIT
 
 exited() { ! kill -0 "$SRV_PID" 2>/dev/null; }
 # start_ui <name> [<dir>]: run `talos.sh ui` (in <dir>, default the fixture),
@@ -127,7 +130,9 @@ start_ui() {
   PIDS="$PIDS $SRV_PID"
   wait_until 10 started_ui_line
   URL="$(sed -n 's/^ui=//p' "$SRV_OUT")"
-  BASE="${URL%%/\?t=*}"
+  # Origin only: in ui mode the URL carries a path before the token query.
+  _hostpart="${URL#*://}"
+  BASE="http://${_hostpart%%/*}"
   PORT="${BASE##*:}"
   TOKEN="${URL##*\?t=}"
 }
@@ -141,7 +146,8 @@ start_settings() {
   PIDS="$PIDS $SRV_PID"
   wait_until 10 started_settings_line
   URL="$(sed -n 's/^settings=//p' "$SRV_OUT")"
-  BASE="${URL%%/\?t=*}"
+  _hostpart="${URL#*://}"
+  BASE="http://${_hostpart%%/*}"
   PORT="${BASE##*:}"
   TOKEN="${URL##*\?t=}"
 }
@@ -186,7 +192,9 @@ HEAD="$(sed -n '/<header>/,/<\/header>/p' "$SERVED")"
 assert_contains "$HEAD" '<a class="dd-btn" href="/project/acme/widget"' "AC3 the served header links the project's settings page"
 assert_contains "$HEAD" '<a class="dd-btn" href="/global"' "AC3 the served header links the global settings page"
 assert_contains "$HEAD" '<svg' "AC3 the project settings link keeps the gear icon"
-assert_not_contains "$(cat "$SERVED")" 'gear-dd' "AC3 the served copy has no gear dropdown block"
+# The block, not the string: the shared stylesheet keeps its .gear-dd rules
+# (dead on a served page, live when the file is opened directly).
+assert_not_contains "$(cat "$SERVED")" '<details class="dd gear-dd">' "AC3 the served copy has no gear dropdown block"
 assert_not_contains "$(cat "$SERVED")" 'talos:gear' "AC3 the served copy has no gear markers"
 assert_not_contains "$(cat "$SERVED")" 'talos.sh ui --repo' "AC3 the served copy shows no command text"
 # The Fleet index names no registry entry: served unmodified, and it has no

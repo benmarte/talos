@@ -16,6 +16,22 @@ Palette: the status pair fail/redo is colorblind-validated (deutan and normal
 separation), never color-alone -- every state also carries a word.
 """
 
+import re
+
+# The gear icon in one place: talos-map.py puts it in the map page's gear
+# dropdown, and talos-settings.py reuses it for the settings link it serves in
+# that dropdown's place (#1213).
+GEAR_SVG = ('<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+            'stroke-width="1.5" aria-hidden="true">'
+            '<circle cx="8" cy="8" r="2.4"/>'
+            '<path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4'
+            'M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>')
+# The map page wraps its gear dropdown in these markers so the settings server
+# can find and replace exactly that block when it serves the page (#1213).
+GEAR_OPEN = "<!--talos:gear-->"
+GEAR_CLOSE = "<!--/talos:gear-->"
+GEAR_RE = re.compile(r"<!--talos:gear-->.*?<!--/talos:gear-->", re.DOTALL)
+
 FONT = ('--sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;'
         '--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace')
 
@@ -120,7 +136,7 @@ COMPONENTS = (
     ".ddp a.item,.ddp button.item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;background:none;color:var(--ink);font:550 13px var(--sans);padding:8px 10px;border-radius:var(--r-md);cursor:pointer;text-decoration:none}"
     ".ddp a.item:hover,.ddp button.item:hover{background:var(--panel-2);text-decoration:none}"
     ".ddp .item.cur{background:var(--accent-bg)}"
-    ".ddp .nm{font-family:var(--mono);font-size:12.5px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+    ".ddp .nm{font-family:var(--mono);font-size:12.5px;font-weight:600;min-width:0;white-space:normal;overflow-wrap:anywhere}"
     ".ddp .meta{margin-left:auto;display:flex;gap:7px;align-items:center;font-size:11px;color:var(--faint)}"
     ".ddp .sep{height:1px;background:var(--line);margin:6px 4px}"
     ".ddp .foot{padding:8px 10px 4px;font-size:11.5px;color:var(--faint)}"

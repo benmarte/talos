@@ -3,7 +3,10 @@
 #1148, raw JSON #1150).
 
 Run through `talos.sh settings [--repo DIR] [--port N] [--no-open]`, which
-starts it as `python3 -I`. A foreground server on 127.0.0.1 only: no daemon, no
+starts it as `python3 -I`, or through `talos.sh ui`, which adds `--ui`: the
+printed link then names the project's dashboard page and /map/ serves the map
+pages with their gear command replaced by settings links (#1213).
+A foreground server on 127.0.0.1 only: no daemon, no
 pid file. The one request that writes a config file is POST /save
 (talos_settings_save.py; the checks and moves of talos_settings_raw.py write
 nothing); the project list is the map's registry, changed only through
@@ -114,6 +117,42 @@ def fmt(value):
 def global_config_path():
     home = os.environ.get("TALOS_HOME") or os.path.join(os.environ.get("HOME", ""), ".talos")
     return os.path.join(home, "talos.pipeline.json")
+
+
+# A map page's file name, as the registry records it and as /map/ serves it:
+# a plain html name, nothing that could climb out of the maps directory.
+MAP_PAGE = re.compile(r"[A-Za-z0-9._-]+\.html")
+
+
+def maps_dir():
+    """The directory `talos.sh map` writes its pages to, beside the global file."""
+    return os.path.join(os.path.dirname(global_config_path()), "maps")
+
+
+def ui_path(scope):
+    """The path of the `ui=` start line (#1213): the dashboard page of the
+    server's own project -- the registry entry's file, used only when it is a
+    plain page name that exists under the maps directory -- else the settings
+    root."""
+    project = scope.server_project
+    if not project:
+        return "/"
+    entries, _ = talos_settings_projects.registry(global_config_path())
+    entry = entries.get(project.slug)
+    name = entry.get("file") if isinstance(entry, dict) else None
+    if isinstance(name, str) and MAP_PAGE.fullmatch(name) \
+            and os.path.isfile(os.path.join(maps_dir(), name)):
+        return "/map/" + name
+    return "/"
+
+
+def gear_links(slug):
+    """The served form of the map page's gear dropdown (#1213): the same gear
+    icon, now a link to this server's settings pages, plus a link to the
+    global page. Both land where the dropdown sat, inside <header>."""
+    return ('<a class="dd-btn" href="%s" title="Project settings" aria-label="Project settings">%s</a>'
+            '<a class="dd-btn" href="/global" title="Global settings">Global settings</a>'
+            % (esc(talos_settings_projects.url_of(slug)), talos_ui.GEAR_SVG))
 
 
 def find_project(repo):
@@ -811,6 +850,31 @@ class Handler(BaseHTTPRequestHandler):
         self.server.last_request = time.monotonic()
         return self.reply(status, json.dumps(result), "application/json")
 
+    def serve_map(self, path):
+        """GET /map/<file> (#1213): one of the map pages under the maps
+        directory, served as written except that a page whose file a registry
+        entry names gets its gear command block replaced by links into this
+        server. A name that is not a plain html page name, or a file that is
+        not inside the maps directory, is 404 like any unknown path."""
+        name = urllib.parse.unquote(path[len("/map/"):])
+        if not MAP_PAGE.fullmatch(name):
+            return self.reply(404, "not found\n")
+        full = os.path.realpath(os.path.join(maps_dir(), name))
+        if not full.startswith(os.path.realpath(maps_dir()) + os.sep) or not os.path.isfile(full):
+            return self.reply(404, "not found\n")
+        try:
+            with open(full, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            return self.reply(404, "not found\n")
+        if talos_ui.GEAR_OPEN in text:
+            entries, _ = talos_settings_projects.registry(global_config_path())
+            slug = next((k for k, v in entries.items()
+                         if isinstance(v, dict) and v.get("file") == name), "")
+            if slug:
+                text = talos_ui.GEAR_RE.sub(lambda _m: gear_links(slug), text, count=1)
+        return self.reply(200, text, "text/html")
+
     def reply(self, status, text, kind="text/plain", headers=()):
         body = text.encode("utf-8", "replace")
         self.send_response(status)
@@ -858,6 +922,8 @@ class Handler(BaseHTTPRequestHandler):
             listed = talos_settings_projects.picker(self.server.scope, global_config_path(),
                                                     query.get("q", [""])[0])
             return self.reply(200, json.dumps(listed), "application/json")
+        if path.startswith("/map/"):
+            return self.serve_map(path)
         page = render(self.server.scope, path, query)
         if page is None:
             return self.reply(404, "not found\n")
@@ -876,6 +942,9 @@ def main():
     parser.add_argument("--repo")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--no-open", action="store_true")
+    # `talos.sh ui` (#1213): the same server, printing a link to the project's
+    # dashboard page and serving /map/ pages; nothing else about it differs.
+    parser.add_argument("--ui", action="store_true")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be 0-65535")
@@ -900,8 +969,13 @@ def main():
     closing = []
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: closing.append("signal"))
-    url = "http://127.0.0.1:%d/?t=%s" % (server.server_port, server.token)
-    print("settings=" + url, flush=True)
+    # In ui mode the printed link is the project's own dashboard page, when the
+    # registry has one for this checkout; every other message keeps the
+    # settings: prefix (#1213).
+    url = "http://127.0.0.1:%d%s?t=%s" % (server.server_port,
+                                          ui_path(scope) if args.ui else "/",
+                                          server.token)
+    print(("ui=" if args.ui else "settings=") + url, flush=True)
     opener = shutil.which("open" if sys.platform == "darwin" else "xdg-open")
     if opener and not args.no_open and os.environ.get("TALOS_SETTINGS_NO_OPEN") != "1":
         subprocess.Popen([opener, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
