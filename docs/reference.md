@@ -1069,7 +1069,7 @@ llama-server -m qwen2.5-coder-32b-instruct-q4_k_m.gguf --port 8080 -c 32768 --ji
   "runner_cmd": "OPENAI_API_BASE=http://localhost:8080/v1 OPENAI_API_KEY=local aider --model openai/local --yes-always --no-auto-commits --message \"$(cat)\"" } }
 ```
 
-For an independent review on another backend, set `roles.adversarial: true` (off by default; runs after security and gates the merge on `adversarial:approved`) and give only that role a runner: `"agents": {"roles": {"adversarial": {"runner": "custom", "runner_cmd": "/path/to/wrapper.sh"}}}`.
+For an independent review on another backend, set `roles.adversarial: true` (off by default; runs after security and gates the merge on `adversarial:approved`) and give only that role a runner: `"agents": {"roles": {"adversarial": {"runner": "custom", "runner_cmd": "/path/to/wrapper.sh"}}}`. Put that in your user file — a profile's `roles` or the per-project `projects.<slug>` section — not in a committed repo `talos.pipeline.json`: a repo pin applies to every contributor, and a committed runner also masks the owner's profile selection. The Talos repo keeps [`tools/adversarial-opus.sh`](../tools/adversarial-opus.sh) as an opt-in example wrapper for exactly this (under the Claude Code local profile it scrubs the proxy env and runs the stage on real opus via the main profile's login; otherwise it passes through); wire it from your own config with `"runner_cmd": "sh tools/adversarial-opus.sh"`.
 
 ### Role profile files
 

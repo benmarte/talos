@@ -9,10 +9,10 @@
 #      pipeline-agent.sh --resolve adversarial answers the built-in default:
 #      runner=claude with an empty runner_cmd.
 # AC3  a user-level file whose selected profile sets roles.adversarial to a
-#      custom runner still routes the adversarial stage over this repo's
-#      committed config (the user layer's profile-roles replacement is
-#      unchanged by removing the repo pin; green on base by design, it pins
-#      the routing the owner keeps in their own user file).
+#      custom runner routes the adversarial stage over this repo's committed
+#      config. Red on base: the repo's agents.profile "" masked the user
+#      file's profile selection, so removing the whole agents block is what
+#      lets the user layer reach the stage.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1

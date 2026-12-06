@@ -37,15 +37,6 @@
       ]
     }
   },
-  "agents": {
-    "profile": "",
-    "roles": {
-      "adversarial": {
-        "runner": "custom",
-        "runner_cmd": "sh tools/adversarial-opus.sh"
-      }
-    }
-  },
   "verify": {
     "commands": [
       "bash tests/run-tests.sh --quiet --shard 1/4",
