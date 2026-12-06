@@ -24,7 +24,7 @@
 #   by area (before -> after):
 #     1st next, evidence       0 -> 0      0 -> 3   (#521: a PR that misses an approval label; the PR, its comments, the login)
 #     board, 3 moves          16 -> 6      0 -> 0
-#     notifications           33 -> 0      0 -> 2   (titles read once, then kept)
+#     notifications           33 -> 0      0 -> 1   (#1208: the collect's own issue read carries the issue title to cache-titles; the PR title is read once, then kept)
 #     post-approval x4         0 -> 0     40 -> 28  (10 -> 7 each)
 #     run start: 2nd next      0 -> 0     10 -> 2   (the collect is cached)
 # Run it with TALOS_API_CALLS_STEPS=1 for the per-step counts, TALOS_API_CALLS_DUMP=<file>
@@ -147,6 +147,8 @@ assert_eq "0" "$(grep -cE '^(repo view|issue view|pr view|project item-list)' "$
 assert_eq "1" "$(grep -c '^project list' "$GH_LOG")" "board: the project is resolved once for three moves"
 assert_eq "1" "$(grep -c '^project field-list' "$GH_LOG")" "board: the fields are read once for three moves"
 assert_eq "1" "$(grep -c 'projectItems' "$GH_LOG")" "board: the item is found by issue, once"
-assert_eq "2" "$(grep -c '^api repos/' "$GH_LOG")" "notifications: the issue and PR titles are each read once, then kept"
+# #1208: the scoped collect reads issue N itself and hands its title to
+# `cache-titles` (#886) on the way, so only the PR title still costs a REST read.
+assert_eq "1" "$(grep -c '^api repos/' "$GH_LOG")" "notifications: the issue title comes from the collect's own read, the PR title is read once and kept"
 
 finish

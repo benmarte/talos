@@ -6,7 +6,9 @@
 #   AC1 (test) 10 open PRs: one `next` reads each pulls/<n> at most once and /user
 #       at most once (a recording `gh` stub counts the REST calls)
 #   AC2 (test) `next --issue N` reads only issue N's own PR, plus the list reads:
-#       no other PR's pulls/<n>, comments or files endpoint is called
+#       no other PR's pulls/<n>, comments or files endpoint is called. #1208
+#       changed which of those reads a scoped pass makes: the open-issue list is
+#       replaced by one read of issue N itself.
 #   AC3 (test) head sha and draft state come from the list-prs payload: no pr-head
 #       or pr-is-draft provider call is made during collect
 #   AC4 (test) a read that times out or fails ends the pass with a `detail` naming
@@ -155,7 +157,9 @@ OTHERS="$(grep -E 'pulls/[0-9]+|issues/[0-9]+/comments' "$GH_CALLS" | grep -vE '
 assert_eq "" "$OTHERS" "AC2 next --issue 3 touches no other PR's pulls, comments or files endpoint"
 assert_contains "$(cat "$GH_CALLS")" "pulls/103" "AC2 next --issue 3 reads its own PR 103"
 assert_contains "$(cat "$GH_CALLS")" "/pulls?" "AC2 the list-prs read is made"
-assert_contains "$(cat "$GH_CALLS")" "/issues?" "AC2 the list-issues read is made"
+# #1208: a scoped pass reads the issue it answers, not every open issue.
+assert_contains "$(cat "$GH_CALLS")" "/issues/3" "AC2 the scoped issue read is made (issue 3 itself, not the open-issue list)"
+assert_eq "0" "$(grep -c '/issues?' "$GH_CALLS" || true)" "AC2 the scoped pass pages no open-issue list"
 
 # ── AC3 ─────────────────────────────────────────────────────────────────────
 reset_calls
@@ -170,7 +174,8 @@ python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["sleep"]={"pul
 OUT="$(TALOS_STATUS_READ_DEADLINE=1 bash "$TALOS" next --issue 3 2>/dev/null)"
 assert_eq "stop reason=state-unavailable detail=list-prs:deadline" "$OUT" "AC4 a list-prs read past the deadline names itself on the stop line"
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["sleep"]={}; d["fail"]={"issues?": 500}; json.dump(d, open(sys.argv[1], "w"))' "$GH_FX"
-OUT="$(bash "$TALOS" next --issue 3 2>/dev/null)"
+# An unscoped pass: a scoped one reads no open-issue list to fail on (#1208).
+OUT="$(bash "$TALOS" next 2>/dev/null)"
 assert_eq "stop reason=state-unavailable detail=list-issues:failed" "$OUT" "AC4 a failed list-issues read names itself on the stop line"
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["fail"]={"pulls?": 401}; json.dump(d, open(sys.argv[1], "w"))' "$GH_FX"
 OUT="$(bash "$TALOS" next --issue 3 2>/dev/null)"

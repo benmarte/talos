@@ -4,8 +4,13 @@
 # Usage: pipeline-status-file.sh collect [--issue <N>]
 #
 # --issue <N> (#1038) scopes the per-PR reads to the PR(s) of issue N and adds
-# "scope": N to the JSON: `talos.sh next --issue N` needs nothing else. The list
-# reads are the same. A collect is one pass: it exports TALOS_PASS_CACHE
+# "scope": N to the JSON: `talos.sh next --issue N` needs nothing else. #1208
+# scoped the list reads to it too: the open-issue list is not paged at all, one
+# `list-issues --issue <N>` carries the issue's labels and its assignees, and
+# `list-needs-owner --issue <N>` answers its owner state, so a scoped pass costs
+# the same whether the repo has 10 open issues or 3000. A provider without those
+# two scoped reads falls back to the bulk lists, same answer and all.
+# A collect is one pass: it exports TALOS_PASS_CACHE
 # (pipeline-vcs.sh, "Per-pass read cache") so each pulls/<n>, /user and comments
 # read is made once, and takes each PR's head and draft state from the list-prs
 # item when it carries them (headRefOid, isDraft) instead of one pr-head and one
@@ -52,7 +57,10 @@
 #             (the PR side owns that work; a stale pipeline:dev beside an open PR
 #             must never re-dispatch a developer)
 #   owners    list-needs-owner --json items {n, status, question}, or null when the
-#             provider has no such verb; status is answered|unanswered|unverified
+#             provider has no such verb; status is answered|unanswered|unverified.
+#             On a scoped collect it holds issue N's own entry, or is empty when N
+#             carries no pipeline:needs-owner (#1208) -- the label was read with N,
+#             so there is nothing left for the provider to answer.
 #   capped    the list verbs whose result was capped
 #   me, theirs, unassigned   (#560, #949) only while multi-user claiming is on
 #             (issues.claim, an issues.assignee other than none, and a

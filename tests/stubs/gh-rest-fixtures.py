@@ -270,10 +270,22 @@ if method == "GET":
         paged([listed])
     mm = re.fullmatch(r"/issues/(\d+)", rest)
     if mm:
-        reply(200, {"number": int(mm.group(1)), "state": E("STUB_ISSUE_STATE", "OPEN").lower(),
+        # The single issue's assignees are the ones the same stub serves on the
+        # open-issue listing (#1208: a scoped collect reads the issue itself, and
+        # the claim filter reads its assignees off that read, so the listing and
+        # the single read must agree). STUB_ISSUE_ASSIGNEES_JSON overrides.
+        _n, _as = int(mm.group(1)), jenv("STUB_ISSUE_ASSIGNEES_JSON", None)
+        if _as is None:
+            _as = []
+            _listed = jenv("STUB_ISSUE_LIST", None)
+            for _it in (_listed if isinstance(_listed, list) else [_listed] if isinstance(_listed, dict) else []):
+                if isinstance(_it, dict) and _it.get("number") == _n:
+                    _as = _it.get("assignees") or []
+                    break
+        reply(200, {"number": _n, "state": E("STUB_ISSUE_STATE", "OPEN").lower(),
                     "title": E("STUB_ISSUE_TITLE", "Fix login crash"),
                     "body": E("STUB_EPIC_BODY") or E("STUB_ISSUE_BODY", "stub body"),
-                    "labels": jenv("STUB_ISSUE_LABELS_JSON", []), "assignees": [],
+                    "labels": jenv("STUB_ISSUE_LABELS_JSON", []), "assignees": _as,
                     "html_url": "https://github.com/%s/issues/%s" % (repo, mm.group(1))})
     mm = re.fullmatch(r"/issues/(\d+)/comments", rest)
     if mm and FIX:

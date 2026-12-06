@@ -6255,6 +6255,11 @@ _talos_next() {
                      pipeline-contract.sh pipeline-next.py pipeline-draft-check.sh \
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh
   _TALOS_RL_MODE=next
+  # The repo-wide, slow-changing reads (#1208): this pass asks pipeline-vcs.sh to
+  # reuse the assignee map, the needs-owner listing and the base branch's
+  # protection across the processes it starts, for the collect cache's window. A
+  # verb run on its own exports nothing, and reads live as it always did.
+  TALOS_REPO_CACHE=1; export TALOS_REPO_CACHE
 
   # --issue <N> reads only issue N and its own PR (#1038): the issue-side answer
   # below depends on nothing else. Without it the walk needs every PR's stage.
@@ -7083,6 +7088,11 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   talos_claim_resolve
   # The collected state is read once per state inside this run (#554).
   TALOS_COLLECT_CACHE="$_CFG_CACHE_DIR/collect.cache"; export TALOS_COLLECT_CACHE
+  # The repo-wide, slow-changing reads (#1208): every `next`, collect and
+  # draft-check this run starts shares one cached assignee map, needs-owner
+  # listing and base-protection answer, for the collect cache's window. A verb
+  # run outside a run exports nothing and reads live, as before.
+  TALOS_REPO_CACHE=1; export TALOS_REPO_CACHE
   # The project map (#614): refreshed at each stage end and once at the end.
   [ -n "${TALOS_RUN_STARTED:-}" ] || TALOS_RUN_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   export TALOS_RUN_STARTED

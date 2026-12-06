@@ -12,6 +12,16 @@
 #               [--no-body]                   github, github-api: leave `body` out of
 #                                             every item (number, title, labels
 #                                             only; #449). Default output unchanged.
+#               [--issue <n>]                 github, github-api: one issue instead
+#                                             of every page of the open-issue list
+#                                             (#1208) — a one-item array in the same
+#                                             shape, with the issue's `assignees` on
+#                                             it, empty for a closed issue, a pull
+#                                             request or an unknown number. The
+#                                             scoped collect's read. Any other
+#                                             provider exits 2 (`not implemented for
+#                                             provider`), and the collect reads the
+#                                             full list as before.
 #   create-issue <title> <body-file> [--label l]  Create a new issue; --label
 #                                             may be repeated (used by planner
 #                                             to create sub-issues). Exits
@@ -745,7 +755,7 @@
 #                                             label; file exits 2 with
 #                                             "not implemented for provider '<p>'".
 #   list-needs-owner [--json] [--clear-answered]
-#                                             One line per OPEN issue or PR carrying
+#               [--issue <n>]                 One line per OPEN issue or PR carrying
 #                                             pipeline:needs-owner, sorted by number:
 #                                               needs-owner n=<n> kind=<issue|pr> answered=<yes|no> question=<text>
 #                                             `question=` is ALWAYS THE LAST field and
@@ -792,6 +802,18 @@
 #                                             its id); gitlab (#763: open merge requests
 #                                             only, kind=pr, the label removed with glab mr
 #                                             update --unlabel); file exits 2 as above.
+#               --issue <n>                   github, github-api: the same records for
+#                                             one issue instead of the whole label
+#                                             (#1208), the scoped collect's read. Its
+#                                             comments are fetched only when it carries
+#                                             the label, and its labels come from the
+#                                             issue the collect already read (the pass
+#                                             cache), so a scoped pass reads no other
+#                                             issue's thread. Refused together with
+#                                             --clear-answered, which writes. Any other
+#                                             provider exits 2 (`not implemented for
+#                                             provider`) and the collect lists the whole
+#                                             label as before.
 #   check-attempt <issue-n>                   Exit 1 (and print reason) when EITHER
 #                                             ceiling is already reached for the issue;
 #                                             exit 0 otherwise. Does NOT record a new
@@ -5241,6 +5263,202 @@ _gh_pull_cached() {
   [ -n "$_pc" ] && printf '%s' "$_pc" | _gh_cache_put "pr-$1"
   printf '%s' "$_pc"
 }
+# _gh_issue_cached <n> <file> -- the issue as REST prints it, from the pass cache
+# when it holds one. The body goes to <file>; nothing is printed, so the caller's
+# own exit status is its own (#1208: a scoped collect reads issue N for its labels
+# and its assignees, and the scoped needs-owner read wants the same object, so the
+# pass asks for it once). Non-zero, nothing usable, when the read failed; the HTTP
+# status of that failure is left in $_GH_STATUS (404: no such issue).
+_gh_issue_cached() {
+  local _ic
+  if _ic="$(_gh_cache_get "issue-$1")"; then printf '%s' "$_ic" > "$2"; return 0; fi
+  _gh_try GET "$_GH_API/issues/$1" > "$2" || return 1
+  [ -s "$2" ] || return 1
+  _gh_cache_put "issue-$1" < "$2"
+}
+
+# ── Cross-process repo cache (#1208) ─────────────────────────────────────────
+# Three reads are repo-wide, slow-changing and asked by every pass: the assignee
+# map (`list-assignees`), the needs-owner listing (`list-needs-owner`) and the
+# base branch's protection (`base-protection`). The pass cache (#554) dies with
+# its process, so a driver that ran `next` twice paid for all three twice, and a
+# repo with 300 open issues paid three pages of the open-issue endpoint for the
+# assignee map alone. These three verbs keep their own answer -- stdout, stderr
+# and exit status -- in a user-private directory named for the repo, under the
+# cache root pipeline-meta.sh uses, for two minutes: the collect cache's window
+# (talos.sh `_talos_collect_get`), so the reuse never outlives the run that read
+# it.
+#   - A pass asks for it by exporting TALOS_REPO_CACHE (talos.sh `next` and
+#     `run` do). A standalone verb asks for nothing and reads live, exactly as
+#     the pass cache's rule goes: "a standalone verb has no pass, so no cache".
+#   - Only these three read verbs, and never `list-needs-owner --clear-answered`,
+#     which writes.
+#   - Only an answer the verb's callers treat as one: a failed read
+#     (exit 1 for the two listings, exit 2 for base-protection) is stored by
+#     nobody and read live by the next process.
+#   - Any non-GET through the client empties the directory, exactly as it empties
+#     the pass cache, so every write verb drops it. That hook is the GitHub
+#     client's, which is why the cache is GitHub-only: no other provider's writes
+#     would clear it.
+#   - A replay is byte-for-byte the live verb, so the state a warm pass builds is
+#     the state a cold one builds.
+#   - The TTL is the staleness bound: an owner reply posted outside Talos shows up
+#     to two minutes late, which is what one run already does with its collect
+#     cache today.
+#   - The directory is user-private (0700, under the caller's own cache root), so
+#     the answers in it are the ones that user's token gave -- including
+#     base-protection's, which depends on whether that user may merge past the
+#     base's checks.
+_VCS_REPO_CACHE=""   # unset = not resolved yet; "-" = off; else the directory
+
+# _vcs_repo_cache_path -- this repo's cache directory. The name is the host and
+# the repo slug with every character outside [A-Za-z0-9_-] folded to '_', so it
+# can never escape its root; nothing is created. Non-zero when the cache does not
+# apply: the pass did not ask for it, it is a dry run, not GitHub, no repo the
+# key can name, or a remote that did not parse.
+_vcs_repo_cache_path() {
+  local _key
+  [ -n "${TALOS_REPO_CACHE:-}" ] || return 1
+  [ "${DRY_RUN:-true}" != "true" ] || return 1
+  _vcs_is_github || return 1
+  [ -n "${REPO:-}" ] && [ -z "${_REPO_UNPARSED:-}" ] || return 1
+  _key="$(printf '%s %s' "${GH_HOST:-github.com}" "$REPO" | tr -c 'A-Za-z0-9_-' '_')"
+  [ -n "$_key" ] || return 1
+  printf '%s/talos/repo/%s' "${XDG_RUNTIME_DIR:-${HOME:-/nonexistent}/.cache}" "$_key"
+}
+
+# _vcs_repo_cache_dir -- the directory, made on demand; non-zero (and silent)
+# when there is none. Memoised for the process, like the pass cache.
+_vcs_repo_cache_dir() {
+  local _d
+  if [ -z "$_VCS_REPO_CACHE" ]; then
+    _VCS_REPO_CACHE="-"
+    _d="$(_vcs_repo_cache_path)" || _d=""
+    if [ -n "$_d" ]; then
+      install -d -m 700 "$_d" 2>/dev/null || { mkdir -p "$_d" 2>/dev/null && chmod 700 "$_d" 2>/dev/null; }
+      { [ -d "$_d" ] && [ ! -L "$_d" ] && [ -O "$_d" ]; } && _VCS_REPO_CACHE="$_d"
+    fi
+  fi
+  [ "$_VCS_REPO_CACHE" != "-" ] || return 1
+  printf '%s' "$_VCS_REPO_CACHE"
+}
+
+# _vcs_repo_cacheable -- 0 when this call's answer may be kept: one of the three
+# reads, asked without a write flag, and with a directory to keep it in.
+_vcs_repo_cacheable() {
+  local _a
+  case "$VERB" in
+    list-assignees) [ "$#" -eq 0 ] || return 1 ;;
+    list-needs-owner)
+      for _a in "$@"; do
+        [ "$_a" = "--clear-answered" ] && return 1
+      done ;;
+    base-protection) [ "$#" -eq 1 ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  _vcs_repo_cache_dir >/dev/null
+}
+
+# _vcs_repo_cache_storable <rc> -- 0 when this verb's exit status is an answer
+# rather than a failed read, and so worth keeping.
+_vcs_repo_cache_storable() {
+  case "$VERB:$1" in
+    list-assignees:0 | list-needs-owner:0 | base-protection:0 | base-protection:1) return 0 ;;
+  esac
+  return 1
+}
+
+# _vcs_repo_cache_key -- the entry name of this call: the verb and its arguments,
+# hashed so no argument shape can reach the filesystem. Prints nothing when
+# python3 cannot answer, which turns the call into an uncached one.
+_vcs_repo_cache_key() {
+  printf '%s\n' "$VERB" "$@" | python3 -I -c '
+import hashlib, sys
+sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:32])' 2>/dev/null
+}
+
+# _vcs_repo_cache_get <key> <out-file> <err-file> -- 0 and the two files filled
+# when a live entry answers this call; 1 on any miss. `_VCS_REPO_CACHE_RC` is the
+# exit status the verb gave. An entry that is not ours, not a regular file, or a
+# link on the path is no entry, and neither is one past the window.
+_VCS_REPO_CACHE_RC=0
+_vcs_repo_cache_get() {
+  local _d _e _rc
+  _VCS_REPO_CACHE_RC=0
+  _d="$(_vcs_repo_cache_dir)" || return 1
+  _e="$_d/$1"
+  { [ -d "$_e" ] && [ ! -L "$_e" ] && [ -O "$_e" ]; } || return 1
+  _rc="$(cat "$_e/rc" 2>/dev/null)" || return 1
+  case "$_rc" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$(find "$_e/rc" -mmin -2 2>/dev/null)" ] || return 1
+  { [ -f "$_e/out" ] && [ ! -L "$_e/out" ] && [ -O "$_e/out" ]; } || return 1
+  { [ -f "$_e/err" ] && [ ! -L "$_e/err" ] && [ -O "$_e/err" ]; } || return 1
+  cat "$_e/out" > "$2" || return 1
+  cat "$_e/err" > "$3" || return 1
+  _VCS_REPO_CACHE_RC="$_rc"
+}
+
+# _vcs_repo_cache_put <key> <rc> <out-file> <err-file> -- store one answer. The
+# entry is filled in a private directory and moved into place with its status
+# line last, so a reader never sees half an answer. A failure is silence: the
+# next process reads live, as it would with no cache at all.
+_vcs_repo_cache_put() {
+  local _d _e _t
+  _vcs_repo_cache_storable "$2" || return 0
+  _d="$(_vcs_repo_cache_dir)" || return 0
+  _t="$(mktemp -d "$_d/.put.XXXXXX" 2>/dev/null)" || return 0
+  { [ -n "$_t" ] && [ -d "$_t" ]; } || return 0
+  if cp "$3" "$_t/out" 2>/dev/null && cp "$4" "$_t/err" 2>/dev/null && printf '%s' "$2" > "$_t/rc" 2>/dev/null; then
+    _e="$_d/$1"
+    rm -rf -- "$_e" 2>/dev/null
+    mv "$_t" "$_e" 2>/dev/null || rm -rf -- "${_t:?}"
+  else
+    rm -rf -- "${_t:?}"
+  fi
+  return 0
+}
+
+# _vcs_repo_cache_clear -- a write went through the client: forget this repo's
+# stored answers. The path is resolved without creating anything, so a write in a
+# repo that never cached costs one subshell and no directory.
+_vcs_repo_cache_clear() {
+  local _d _f
+  _d="$(_vcs_repo_cache_path)" || return 0
+  { [ -d "$_d" ] && [ ! -L "$_d" ] && [ -O "$_d" ]; } || return 0
+  for _f in "$_d"/* "$_d"/.put.*; do
+    [ -e "$_f" ] || continue
+    rm -rf -- "$_f"
+  done
+  return 0
+}
+
+# _vcs_repo_cached_dispatch -- this verb, with its answer kept for the next
+# process. The provider runs in a subshell so an adapter's own `exit` is this
+# function's return, and the answer reaches the caller exactly as the live verb
+# gave it. Anything not cacheable is dispatched as before.
+_vcs_repo_cached_dispatch() {
+  local _rc_key="" _rc_out="" _rc_err="" _rc_rc=0
+  if _vcs_repo_cacheable ${ARGS[@]+"${ARGS[@]}"}; then
+    _rc_key="$(_vcs_repo_cache_key ${ARGS[@]+"${ARGS[@]}"})"
+    _rc_out="$(mktemp)"
+    _rc_err="$(mktemp)"
+  fi
+  if [ -n "$_rc_key" ] && [ -n "$_rc_out" ] && [ -n "$_rc_err" ]; then
+    if _vcs_repo_cache_get "$_rc_key" "$_rc_out" "$_rc_err"; then
+      _rc_rc="$_VCS_REPO_CACHE_RC"
+    else
+      ( _vcs_dispatch_provider ) >"$_rc_out" 2>"$_rc_err"
+      _rc_rc=$?
+      _vcs_repo_cache_put "$_rc_key" "$_rc_rc" "$_rc_out" "$_rc_err"
+    fi
+    cat "$_rc_out"
+    cat "$_rc_err" >&2
+    rm -f "$_rc_out" "$_rc_err"
+    return "$_rc_rc"
+  fi
+  rm -f "$_rc_out" "$_rc_err"
+  _vcs_dispatch_provider
+}
 
 # _gh_once <METHOD> <path> <accept> <payload-file|""> [<next-file>] -- one
 # attempt, shaped for _with_retry: the body on success; on a rate limit it sets
@@ -5250,7 +5468,7 @@ _gh_pull_cached() {
 _gh_once() {
   local _m="$1" _p="$2" _acc="$3" _data="${4:-}" _next_file="${5:-}"
   local _hdr _full _status _body _rc=0 _reset _rem _ra _rl=0 _sign=0 _now
-  [ "$_m" = GET ] || _gh_cache_clear
+  [ "$_m" = GET ] || { _gh_cache_clear; _vcs_repo_cache_clear; }
   _hdr="$(mktemp)"
   _full="$(_gh_http "$_m" "$_p" "$_acc" "$_hdr" "$_data")" || {
     _rc=$?
@@ -5762,6 +5980,35 @@ _gh_assignee_remove() {
 # failure returns to the shared helper, which owns the exit code. The issues
 # endpoints serve issues and PRs alike.
 _gh_no_items() { _gh_pages "$_GH_API/issues?state=open&labels=$_TALOS_NEEDS_OWNER_LABEL_URL&per_page=100"; }
+_LN_SCOPE_N=""
+# _gh_no_items_one -- the REST issues array of the one issue $_LN_SCOPE_N names
+# (#1208), for `list-needs-owner --issue <n>`: the shared collector reads that
+# issue's comments only when it carries the label, so a scoped pass never lists
+# the whole label nor reads another issue's thread. The issue object is the one
+# the collect already read (the pass cache), so this asks for nothing again. An
+# unknown number answers the empty array: there is no owner state to report.
+_gh_no_items_one() {
+  local _ni_f="" _ni_rc=0 _ni_out=""
+  _ni_f="$(mktemp)" || return 1
+  _gh_issue_cached "$_LN_SCOPE_N" "$_ni_f" || _ni_rc=$?
+  if [ "$_ni_rc" -ne 0 ]; then
+    rm -f "$_ni_f"
+    [ "$_GH_STATUS" = "404" ] || return 1
+    printf '[]'
+    return 0
+  fi
+  _ni_out="$(python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+if not isinstance(d, dict) or isinstance(d.get("number"), bool) or not isinstance(d.get("number"), int):
+    sys.exit(1)
+print(json.dumps([d]))' < "$_ni_f")" || { rm -f "$_ni_f"; return 1; }
+  rm -f "$_ni_f"
+  printf '%s' "$_ni_out"
+}
 _gh_no_post_comment() {
   local _np_payload
   _np_payload="$(printf '%s' "$2" | _gh_body_json)" || return 1
@@ -6132,14 +6379,35 @@ _github() {
       _vcs_shared_mark_needs_owner "${1:-}" "${2-}" _gh_no_post_comment _gh_no_label_add _gh_user_login
       ;;
     list-needs-owner)
+      # --issue <N> (#1208) is the scoped collect's read: the owner state of one
+      # issue, never the label-wide list and never another issue's thread.
+      # `--issue <n>` and `--clear-answered` do not go together, and the number is
+      # numeric: both are refused for every provider by the argument check above.
+      local _ln_scope="" _ln_rest=()
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --issue) _ln_scope="${2:-}"; shift ;;
+          *) _ln_rest+=("$1") ;;
+        esac
+        shift
+      done
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] GET $_GH_API/issues?state=open&labels=$_TALOS_NEEDS_OWNER_LABEL_URL&per_page=100 (paginated); read-comments per item"
-        case " $* " in
+        if [ -n "$_ln_scope" ]; then
+          echo "[dry-run] GET $_GH_API/issues/$_ln_scope; read-comments $_ln_scope when it carries $_TALOS_NEEDS_OWNER_LABEL"
+        else
+          echo "[dry-run] GET $_GH_API/issues?state=open&labels=$_TALOS_NEEDS_OWNER_LABEL_URL&per_page=100 (paginated); read-comments per item"
+        fi
+        case " ${_ln_rest[*]-} " in
           *" --clear-answered "*) echo "[dry-run] for each answered item: DELETE $_GH_API/issues/<n>/labels/$_TALOS_NEEDS_OWNER_LABEL_URL" ;;
         esac
         return 0
       fi
-      _vcs_shared_list_needs_owner _gh_no_items _gh_no_label_remove _gh_user_login "$@"
+      _LN_SCOPE_N="$_ln_scope"
+      if [ -n "$_ln_scope" ]; then
+        _vcs_shared_list_needs_owner _gh_no_items_one _gh_no_label_remove _gh_user_login ${_ln_rest[@]+"${_ln_rest[@]}"}
+      else
+        _vcs_shared_list_needs_owner _gh_no_items _gh_no_label_remove _gh_user_login ${_ln_rest[@]+"${_ln_rest[@]}"}
+      fi
       ;;
     list-sprint)
       _gh_list_sprint || exit 1
@@ -6182,6 +6450,44 @@ _github() {
       # The REST issues endpoint returns pull requests too (they carry a
       # `pull_request` key): drop them. --no-body (#449) leaves `body` out of
       # every item, for callers that only need number/title/labels.
+      # --issue <N> (#1208) is the scoped collect's read: one GET issues/<N>
+      # instead of every page of the open-issue list, with the item's `assignees`
+      # kept so the claim filter needs no bulk list-assignees read either. A
+      # closed issue, a pull request and an unknown number all answer the empty
+      # list, which is exactly what the open-issue list did not hold.
+      if [ "${1:-}" = "--issue" ]; then
+        local _ls_n="${2:-}" _ls_f="" _ls_rc=0 _ls_out=""
+        case "$_ls_n" in
+          ''|*[!0-9]*) echo "pipeline-vcs: list-issues: --issue expects an issue number, got '$_ls_n'" >&2; exit 1 ;;
+        esac
+        [ "$#" -eq 2 ] || { echo "pipeline-vcs: list-issues: --issue takes one number and nothing else" >&2; exit 1; }
+        [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/issues/$_ls_n (one issue, with its assignees)"; return 0; }
+        _ls_f="$(mktemp)" || exit 1
+        _gh_issue_cached "$_ls_n" "$_ls_f" || _ls_rc=$?
+        if [ "$_ls_rc" -ne 0 ]; then
+          if [ "$_GH_STATUS" != "404" ]; then rm -f "$_ls_f"; exit 1; fi
+          rm -f "$_ls_f"; printf '[]'; return 0
+        fi
+        _ls_out="$(python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+if not isinstance(d, dict) or isinstance(d.get("number"), bool) or not isinstance(d.get("number"), int):
+    sys.exit(1)
+out = []
+if "pull_request" not in d and str(d.get("state", "open")).lower() != "closed":
+    out = [{"number": d["number"], "title": d.get("title") or "",
+            "labels": [{"name": l.get("name")} for l in (d.get("labels") or []) if isinstance(l, dict)],
+            "body": d.get("body") or "",
+            "author": {"login": (d.get("user") or {}).get("login", "")},
+            "assignees": [{"login": a.get("login")} for a in (d.get("assignees") or []) if isinstance(a, dict)]}]
+print(json.dumps(out))' < "$_ls_f")" || { rm -f "$_ls_f"; exit 1; }
+        rm -f "$_ls_f"
+        printf '%s' "$_ls_out"
+        return
+      fi
       local _li_nobody=0 _li_raw
       [ "${1:-}" = "--no-body" ] && _li_nobody=1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/issues?state=open&per_page=100 (paginated via Link headers until exhausted)"; return 0; }
@@ -11850,14 +12156,33 @@ case "$VERB" in
     _check_body_caps "${ARGS[1]}"
     ;;
   list-needs-owner)
-    for _ln_flag in ${ARGS[@]+"${ARGS[@]}"}; do
-      case "$_ln_flag" in
+    # `--issue <n>` (#1208) asks the owner state of one issue instead of the
+    # whole label; GitHub answers it, every other provider says it has no such
+    # form and the collect reads the label-wide list as before.
+    _vln_i=0
+    while [ "$_vln_i" -lt "${#ARGS[@]}" ]; do
+      case "${ARGS[$_vln_i]}" in
         --json|--clear-answered) ;;
+        --issue)
+          _vln_n="${ARGS[$((_vln_i + 1))]-}"
+          case "$_vln_n" in
+            ''|*[!0-9]*)
+              echo "pipeline-vcs: list-needs-owner: --issue expects an issue number (got '$_vln_n')" >&2
+              exit 1 ;;
+          esac
+          case " ${ARGS[*]-} " in
+            *" --clear-answered "*)
+              echo "pipeline-vcs: list-needs-owner: --issue and --clear-answered do not go together" >&2
+              exit 1 ;;
+          esac
+          _vln_i=$((_vln_i + 1))
+          ;;
         *)
-          echo "pipeline-vcs: list-needs-owner: unknown argument '$_ln_flag'; Usage: list-needs-owner [--json] [--clear-answered]" >&2
+          echo "pipeline-vcs: list-needs-owner: unknown argument '${ARGS[$_vln_i]}'; Usage: list-needs-owner [--json] [--clear-answered] [--issue <n>]" >&2
           exit 1
           ;;
       esac
+      _vln_i=$((_vln_i + 1))
     done
     ;;
 esac
@@ -13952,6 +14277,19 @@ if [ "$VERB" = "ready-pr" ] || [ "$VERB" = "draft-pr" ]; then
   ARGS=(${_hi_keep[@]+"${_hi_keep[@]}"})
 fi
 
+# The scoped reads of `collect --issue <N>` (#1208) are GitHub's: one
+# `GET issues/<N>` stands in for the open-issue pagination and for the
+# label-wide needs-owner list. Every other provider answers exit 2 with the line
+# pipeline-next.py reads as "no such verb", and the collect makes the bulk reads
+# it always made -- a slower pass, never a different one.
+if [ "$VERB" = "list-issues" ] || [ "$VERB" = "list-needs-owner" ]; then
+  for _scoped_a in ${ARGS[@]+"${ARGS[@]}"}; do
+    [ "$_scoped_a" = "--issue" ] || continue
+    _vcs_is_github || { echo "pipeline-vcs: $VERB: --issue is not implemented for provider $PROVIDER" >&2; exit 2; }
+    break
+  done
+fi
+
 _DISPATCH_RC=0
 case "$VERB" in
   batch-members) _vcs_batch_members ;;
@@ -13961,6 +14299,7 @@ case "$VERB" in
   required-roles) _vcs_required_roles ;;
   pr-is-draft|pr-ci-runs|pr-closes-issue|ready-pr|draft-pr) _vcs_draft_gate_dispatch ;;
   create-pr) if [ "$_PR_DRAFT" = "true" ]; then _vcs_draft_gate_dispatch; else _vcs_dispatch_provider; fi ;;
+  list-assignees|list-needs-owner|base-protection) _vcs_repo_cached_dispatch ;;
   *) _vcs_dispatch_provider ;;
 esac
 _DISPATCH_RC=$?

@@ -41,6 +41,10 @@ unset PIPELINE_REPO PIPELINE_BASE_BRANCH
 export TMPDIR="$SANDBOX/tmp"; mkdir -p "$TMPDIR"
 export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
 export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
+# What `talos.sh next` and `talos.sh run` export: the pass asks pipeline-vcs.sh to
+# reuse the repo-wide reads across its processes. The last section checks that a
+# verb run on its own asks for nothing and reads live.
+export TALOS_REPO_CACHE=1
 # issues.claim on (the default, with issues.assignee self), the draft window and
 # the QA stage, and the queue's candidate CI mode: that combination is what makes
 # every collect read the base branch's protection.
@@ -88,6 +92,10 @@ head, _, query = rest.partition('?')
 qs = parse_qs(query)
 clean = rest.split('?')[0]
 status, body, extra = 200, None, []
+_failing = False
+for _fk, _fc in (fx.get('fail') or {}).items():
+    if rest.startswith(_fk):
+        status, body, _failing = _fc, {'message': 'stub failure'}, True
 
 
 def names(item):
@@ -108,7 +116,9 @@ def listing(items, path_base):
     return items[start:start + per]
 
 
-if method != 'GET':
+if _failing:
+    pass
+elif method != 'GET':
     body = {'ok': True}
 else:
     m = re.match(r'^issues/(\d+)/comments$', clean)
@@ -214,7 +224,7 @@ TALOS_fxbuildYc3Hs8Lp
 TALOS="$SCR/talos.sh"
 SF="$SCR/pipeline-status-file.sh"
 reset_calls() { : > "$GH_CALLS"; : > "$VERB_LOG"; reset_leases; }
-drop_repo_cache() { rm -rf "$HOME/.cache/talos/repo"; }
+drop_repo_cache() { rm -rf "${HOME:?}/.cache/talos/repo"; }
 calls() { cat "$GH_CALLS"; }
 # n_calls REGEX: how many logged REST calls matched (0 when none).
 n_calls() { grep -Ec "$1" "$GH_CALLS" || true; }
@@ -316,6 +326,17 @@ assert_eq "$COLD" "$WARM" "AC6 the warm unscoped state is the cold one"
 assert_eq "0" "$(n_calls '^GET repos/acme/widget/issues\?state=open&labels=')" \
   "AC6 control: the warm unscoped pass served needs-owner from the cache"
 
+# The reuse is asked for, never assumed: a verb outside such a pass reads live,
+# and reads live again (#554's rule for the pass cache, one level up).
+drop_repo_cache; reset_calls
+env -u TALOS_REPO_CACHE bash "$SCR/pipeline-vcs.sh" list-assignees >/dev/null 2>&1
+assert_eq "3" "$(n_calls '^GET repos/acme/widget/issues\?state=open&per_page=100')" \
+  "AC6 control: a verb outside a pass reads the assignee map live"
+reset_calls
+env -u TALOS_REPO_CACHE bash "$SCR/pipeline-vcs.sh" list-assignees >/dev/null 2>&1
+assert_eq "3" "$(n_calls '^GET repos/acme/widget/issues\?state=open&per_page=100')" \
+  "AC6 control: and reads it live again, with nothing asked for"
+
 # byte for byte: the verb's stdout, stderr and exit status, replayed
 drop_repo_cache
 bash "$SCR/pipeline-vcs.sh" list-assignees >"$SANDBOX/live.out" 2>"$SANDBOX/live.err"; LIVE_RC=$?
@@ -328,5 +349,17 @@ if cmp -s "$SANDBOX/live.out" "$SANDBOX/replay.out" && cmp -s "$SANDBOX/live.err
 else
   fail "AC6 the replay is byte-for-byte the live body" "stdout or stderr differs"
 fi
+
+# positive control for what is stored: a failed read is no answer, so the next
+# pass reads live rather than replaying the failure.
+drop_repo_cache
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["fail"]={"issues?state=open&per_page=100": 500}; json.dump(d, open(sys.argv[1], "w"))' "$GH_FX"
+bash "$SCR/pipeline-vcs.sh" list-assignees >/dev/null 2>&1
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["fail"]={}; json.dump(d, open(sys.argv[1], "w"))' "$GH_FX"
+reset_calls
+bash "$SCR/pipeline-vcs.sh" list-assignees >"$SANDBOX/after.out" 2>/dev/null; AFTER_RC=$?
+assert_eq "0" "$AFTER_RC" "AC6 control: the pass after a failed read succeeds"
+assert_eq "3" "$(n_calls '^GET repos/acme/widget/issues\?state=open&per_page=100')" \
+  "AC6 control: a failed read is not stored, so the next pass reads live"
 
 finish
