@@ -516,7 +516,7 @@ A local web page that reads and edits the two config files ([Layers](#layers)) a
 
 ### Pages and layers
 
-The form is generated from the schema table behind the [Config key reference](#config-key-reference). A Global page, a page per project and a page per role show each key's value in effect and the layer it came from: table default, global file (`agents.*`), profile in the global file, project file, profile in the project file, or environment variable. A value set at the scope you view is bold, an inherited one grey. A literal in a secret-typed key shows as `<masked>`; an `env:NAME` reference shows as written and is never resolved. The form refuses to save a literal there, while [Raw JSON](#raw-json) shows the file as written. A file that cannot be read shows as empty, with a banner naming it.
+The form is generated from the schema table behind the [Config key reference](#config-key-reference). A Global page, a page per project and a page per role show each key's value in effect and the layer it came from: table default, global file (`agents.*`), profile in the global file, project file, profile in the project file, or environment variable. A value set at the scope you view is bold, an inherited one grey. A literal in a secret-typed key shows as `<masked>`; an `env:NAME` reference shows as written and is never resolved. The form refuses to save a literal there, while [Raw JSON](#raw-json) shows the file as written. A file that cannot be read shows as empty, with a banner naming it. The header's profile chip selects `agents.profile` for the project you view and offers two targets: **this project (committed)**, the project's own file, and **for me, in this project**, the user file's `projects.<slug>` section ([Per-project user overrides](#per-project-user-overrides)) — it outranks the project file and is never committed. Both go through the same draft, checks and save path. The form pages' layer display above does not read that section; it is set with the chip or edited in [Raw JSON](#raw-json) as part of the global file.
 
 ### Saving
 
@@ -894,7 +894,7 @@ Shipped `agents/*.md` carry no `model:` line: the Talos config is the only place
 
 ### Profiles
 
-`agents.profiles.<name>` holds any subset of `agents.*` plus `mode`; `agents.profile` or env `TALOS_PROFILE` selects one (names: 1-32 characters of `A-Za-z0-9_-`, starting with a letter or digit).
+`agents.profiles.<name>` holds any subset of `agents.*` plus `mode`; `agents.profile` or env `TALOS_PROFILE` selects one (names: 1-32 characters of `A-Za-z0-9_-`, starting with a letter or digit). Both the selection and the profile itself resolve in the merged config, so a project's entry in the user file's `projects` section can select (or define) a profile for you alone in one repository ([Per-project user overrides](#per-project-user-overrides)).
 
 ```json
 { "agents": { "profile": "claude", "fallback": ["local"],

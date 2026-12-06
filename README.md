@@ -126,13 +126,13 @@ The plugin holds no token and makes no network call of its own. **After you upgr
 
 ## Configuration
 
-Talos reads two JSON files: the repo's `talos.pipeline.json` and your user-level `~/.talos/talos.pipeline.json`. Edit them by hand, or run `bash ~/.talos/scripts/talos.sh settings` for a local page (127.0.0.1 only, closes when idle) that shows every key at every layer, edits it per role, profile and project, and offers the raw JSON with the same checks. See [Settings page](docs/reference.md#settings-page).
+Talos reads two JSON files: the repo's `talos.pipeline.json` and your user-level `~/.talos/talos.pipeline.json`. The user file can also hold a `projects` section keyed by `owner/repo`: the entry for the checkout you are in is a config layer of its own, above the repo file and below the environment — your own choice for one repository (a local LLM profile, a path that exists only on your machine) that is never committed. See [Per-project user overrides](docs/reference.md#per-project-user-overrides). Edit them by hand, or run `bash ~/.talos/scripts/talos.sh settings` for a local page (127.0.0.1 only, closes when idle) that shows every key at every layer, edits it per role, profile and project, and offers the raw JSON with the same checks. See [Settings page](docs/reference.md#settings-page).
 
 _Screenshot placeholder: the settings page._
 
 ## Switching LLMs: profiles
 
-A profile bundles a mode, a runner, a model and per-role overrides under one name. Select one with `agents.profile` or per run with `TALOS_PROFILE`; `agents.fallback` lists what to switch to when a provider is down.
+A profile bundles a mode, a runner, a model and per-role overrides under one name. Select one with `agents.profile` or per run with `TALOS_PROFILE`; `agents.fallback` lists what to switch to when a provider is down. For one project on your machine only, set `agents.profile` in that project's entry of the user file's `projects` section — the settings page's profile chip writes it with its "for me, in this project" target ([Per-project user overrides](docs/reference.md#per-project-user-overrides)).
 
 ```json
 { "agents": { "profile": "claude", "fallback": ["local"],
