@@ -250,6 +250,81 @@ assert_not_contains "$(dump)" "nested-model" \
 assert_not_contains "$(dump)" "projects" \
   "AC9 no projects key of any depth leaks into the dump"
 
+# ── a dotted slug: one registry key, dots and all (fix round) ────────────────
+# A GitHub repo name may hold dots (acme/widget.io), so a slug can. The loader
+# reads the section by dict lookup, and the settings page must address it as
+# one segment: the chip's dot-path escapes the slug's dots, and the save path
+# recovers them (the adversarial finding: an unescaped slug saved the choice
+# under projects["acme/widget"]["io"], where no loader ever reads it).
+reset_all
+registry "{\"o/r.io\": {\"root\": \"$ROOT\"}}"
+user_json '{"projects": {"o/r.io": {"agents": {"model": "local-model"}}}}'
+proj_json '{"agents": {"model": "repo-model"}}'
+assert_eq "local-model" "$(get agents.model "")" \
+  "AC10 dotted slug: the loader merges projects.<slug> for a slug holding dots"
+cat > "$SANDBOX/chip_roundtrip.py" <<'PY'
+# The chip's save round-trip for a dotted slug: build the key the page builds,
+# apply it through the page's save path, read it back the way the page reads.
+import importlib.util, json, sys
+
+def main():
+    spec = importlib.util.spec_from_file_location("talos_settings_page", sys.argv[1])
+    page = importlib.util.module_from_spec(spec)
+    sys.modules["talos_settings_page"] = page
+    spec.loader.exec_module(page)
+    save = page.talos_settings_save
+    slug = "o/r.io"
+    key = page.project_profile_key(slug)
+    parts = page.project_profile_parts(slug)
+    data = {}
+    save.apply_change(data, {"op": "set", "key": key, "value": "local"}, [])
+    if data != {"projects": {slug: {"agents": {"profile": "local"}}}}:
+        return "the save wrote %s" % json.dumps(data)
+    if page.dig(data, parts) != "local":
+        return "the page reads back %r" % page.dig(data, parts)
+    save.apply_change(data, {"op": "set", "key": key, "value": ""}, [])
+    if data != {}:
+        return "clearing left %s" % json.dumps(data)
+    return "ok"
+
+try:
+    print(main())
+except Exception as error:  # a missing helper is a failed assertion, not a crash
+    print("raised %s: %s" % (type(error).__name__, error))
+PY
+_chip="$(python3 -I "$SANDBOX/chip_roundtrip.py" "$TALOS_ROOT/scripts/talos-settings.py" 2>&1)"
+assert_eq "ok" "$_chip" \
+  "AC10 dotted slug: the chip key round-trips through the save path to projects.<slug>.agents.profile"
+
+# ── a linked worktree maps to the checkout it was cut from, on any git ───────
+# The reviewer finding: the parent-checkout lookup used `git rev-parse
+# --path-format=absolute`, which needs git >= 2.39; on an older git it fails
+# and the worktree silently resolved to no user-project layer. The shim below
+# is an old git: it rejects that one flag and passes everything else through.
+reset_all
+reg_o_r
+user_json '{"projects": {"o/r": {"agents": {"model": "local-model"}}}}'
+proj_json '{"agents": {"model": "repo-model"}}'
+git -C "$REPO" commit -q --allow-empty -m seed
+wt="$SANDBOX/wt"
+git -C "$REPO" worktree add --detach -q "$wt" HEAD || exit 1
+printf '%s' '{"agents": {"model": "repo-model"}}' > "$wt/talos.pipeline.json"
+assert_eq "local-model" "$( cd "$wt" && bash "$CFG_SH" agents.model "" 2>/dev/null )" \
+  "AC1 linked worktree: the parent checkout's slug selects the layer"
+_real_git="$(command -v git)"
+mkdir -p "$SANDBOX/oldgit"
+cat > "$SANDBOX/oldgit/git" <<SHIM
+#!/bin/sh
+for arg in "\$@"; do
+  [ "\$arg" = "--path-format=absolute" ] && exit 129
+done
+exec "$_real_git" "\$@"
+SHIM
+chmod +x "$SANDBOX/oldgit/git"
+assert_eq "local-model" "$( cd "$wt" && PATH="$SANDBOX/oldgit:$PATH" bash "$CFG_SH" agents.model "" 2>/dev/null )" \
+  "AC1 linked worktree on a pre-2.39 git: the layer still applies"
+git -C "$REPO" worktree remove --force "$wt" 2>/dev/null
+
 # ── a read never writes the user file back ───────────────────────────────────
 reset_all
 reg_o_r
