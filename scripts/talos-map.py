@@ -632,18 +632,21 @@ class MapPage:
 
     def gear_html(self):
         """Project settings popover (console redesign): the script-free page
-        cannot launch the settings server, so it shows the exact command as
-        selectable text in a details dropdown."""
+        cannot launch a server, so it shows the exact command as selectable
+        text in a details dropdown. `talos.sh ui` serves this very page with
+        the block replaced by real settings links (#1213); the markers around
+        it are what that server looks for."""
         if not self.a.scripts:
             return ""
-        cmd = "bash %s/talos.sh settings --repo %s" % (self.a.scripts, self.a.root or ".")
-        return ('<details class="dd gear-dd"><summary class="dd-btn" title="Project settings" aria-label="Project settings">'
-                '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">'
-                '<circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>'
-                '</summary><div class="ddp"><div class="hint">Project settings</div>'
-                '<p class="gear-cmd mono">%s</p>'
-                '<div class="foot">Run this in a terminal to open the settings page for this repo.</div></div></details>'
-                % esc(cmd))
+        cmd = "bash %s/talos.sh ui --repo %s" % (self.a.scripts, self.a.root or ".")
+        return (talos_ui.GEAR_OPEN
+                + '<details class="dd gear-dd"><summary class="dd-btn" title="Project settings" aria-label="Project settings">'
+                + talos_ui.GEAR_SVG
+                + ('</summary><div class="ddp"><div class="hint">Project settings</div>'
+                   '<p class="gear-cmd mono">%s</p>'
+                   '<div class="foot">Run this in a terminal to open this dashboard with the settings pages beside it.</div>'
+                   '</div></details>') % esc(cmd)
+                + talos_ui.GEAR_CLOSE)
 
     def registry(self):
         """The map registry, for the header switcher. Best effort: no registry,
@@ -670,15 +673,17 @@ class MapPage:
                 continue
             needs = v.get("needs") or []
             state = ("%d need you" % len(needs)) if needs else ""
-            items.append('<a class="item%s" href="%s"><span class="nm">%s</span><span class="meta">%s %s</span></a>'
-                         % (" cur" if k == self.slug else "", esc(f), esc(k),
+            # title carries the whole slug: a long one wraps in the panel
+            # (#1213), and the tooltip names the project even when it does.
+            items.append('<a class="item%s" href="%s" title="%s"><span class="nm">%s</span><span class="meta">%s %s</span></a>'
+                         % (" cur" if k == self.slug else "", esc(f), esc(k), esc(k),
                             esc(state), esc(v.get("line", ""))))
         if not any('class="item cur"' in s for s in items):
-            items.insert(0, '<a class="item cur" href="#"><span class="nm">%s</span><span class="meta">this page</span></a>'
-                         % esc(self.slug))
+            items.insert(0, '<a class="item cur" href="#" title="%s"><span class="nm">%s</span><span class="meta">this page</span></a>'
+                         % (esc(self.slug), esc(self.slug)))
         return ('<details class="dd"><summary class="dd-btn"><span class="nm">%s</span><span class="caret"></span></summary>'
                 '<div class="ddp"><div class="hint">Switch project</div>%s'
-                '<div class="sep"></div><a class="item" href="index.html">'
+                '<div class="sep"></div><a class="item" href="index.html" title="All projects">'
                 '<span class="nm" style="font-family:var(--sans)">All projects</span>'
                 '<span class="meta">Fleet view →</span></a></div></details>'
                 % (esc(self.slug), "".join(items)))

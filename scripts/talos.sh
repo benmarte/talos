@@ -4,7 +4,7 @@
 #
 # Usage: talos.sh <verb> [args]; `talos.sh help` prints every flag.
 # Verbs: env gate docs-gate post-merge sweep summary prompt done state next claim
-#        run lease map queue help
+#        run lease map ui queue help
 #
 # Output (stdout): one line each, nothing else.
 #   KEY=value              a result. Keys are [A-Za-z][A-Za-z0-9_.]*.
@@ -483,6 +483,19 @@
 # settings-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)
 #
+# ui      The dashboard and the settings page together (#1213):
+#         `ui [--repo DIR] [--port N] [--no-open]` renders this repository's map
+#         best-effort (a failed render changes nothing: an existing page is
+#         served as it is, none means the fallback URL) and then runs the same
+#         settings server with --ui. It prints one `ui=http://127.0.0.1:<port>/
+#         map/<file>?t=<token>` line naming this checkout's dashboard page, or
+#         the settings root `/?t=<token>` when the registry has no page for it,
+#         and serves /map/<file> (the map pages, their gear command replaced by
+#         links to the settings pages) beside them. Same token, cookie, idle
+#         exit and `settings: closed` line as `settings`.
+# ui-reasons: usage scripts-missing python-missing
+#   stop: all of them (exit 2 for usage; else 1)
+#
 # claim   Multi-user claiming: assign issue N to this operator unless another
 #         holds it, read the assignees back, and give it up if a lower login also
 #         claimed it: `claim=taken|owned owner=<me>` | `claim=lost owner=<login>` |
@@ -911,6 +924,15 @@ _talos_help_text() {
                                      serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
                                      (600) idle seconds; --no-open (or
                                      TALOS_SETTINGS_NO_OPEN=1) opens no browser
+  ui [--repo DIR] [--port N] [--no-open]
+                                     the settings server and this repository's
+                                     dashboard together: renders the map
+                                     best-effort, then serves it under /map/
+                                     with its gear command replaced by settings
+                                     links; one ui=<url with token> line naming
+                                     the dashboard page (the settings root when
+                                     no page names this checkout), same idle
+                                     exit and messages as `settings`
   state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
@@ -6575,6 +6597,29 @@ _talos_settings() {
   exec python3 -I "$SCRIPT_DIR/talos-settings.py" "$@"
 }
 
+# ui [--repo DIR] [--port N] [--no-open]: the settings server and this
+# repository's dashboard together (#1213). The same file and python checks as
+# `settings`; the map render before the server starts is best effort (an
+# existing page is served as it is, and `ui` falls back to the settings root
+# when there is none), so a render failure never stops the server. Like `map`
+# it needs no runner CLI: it dispatches no stage (#907).
+_talos_ui() {
+  [ -f "$SCRIPT_DIR/talos-settings.py" ] && [ -f "$SCRIPT_DIR/talos_settings_save.py" ] \
+    && [ -f "$SCRIPT_DIR/talos_settings_js.py" ] && [ -f "$SCRIPT_DIR/talos_settings_projects.py" ] \
+    && [ -f "$SCRIPT_DIR/talos_settings_raw.py" ] \
+    && [ -f "$SCRIPT_DIR/talos-map.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] || _talos_stop scripts-missing
+  command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
+  export TALOS_PROFILE_RUNNER_OPTIONAL=1
+  # The render needs the config (events.path, vcs.*, the stage timeouts): an
+  # unprepared cfg is undefined and the render would rewrite the page and the
+  # registry entry from no config at all. The subshell keeps the best-effort
+  # promise: _talos_prepare stops on a broken config, and a stop there must
+  # not stop the server, which serves any page already on disk.
+  ( _talos_prepare ui pipeline-config.sh pipeline-cfg-cache.sh talos-map.py talos_events.py \
+      && _talos_map_render ) >/dev/null 2>&1 || true
+  exec python3 -I "$SCRIPT_DIR/talos-settings.py" --ui "$@"
+}
+
 # _talos_run_snapshot <active|end> [<end line>]: the run's state snapshot
 # (<state dir>/state.json), which the map reads for its queue view (#614). A
 # collect on stdin replaces the stored one and stamps its time (`collect_ts`);
@@ -8919,8 +8964,8 @@ _talos_run_draft_complete() {
 verb="${1:-}"
 [ "$#" -eq 0 ] || shift
 
-# Only `map` may relax the runner check (#907); an inherited value never reaches
-# run, prompt, next or any stage.
+# Only `map` and `ui` may relax the runner check (#907); an inherited value
+# never reaches run, prompt, next or any stage.
 unset TALOS_PROFILE_RUNNER_OPTIONAL
 
 # A verb that writes makes the collected state stale (#554): empty the run's copy first.
@@ -8937,6 +8982,7 @@ case "$verb" in
   done) _talos_done "$@" ;;
   map) _talos_map "$@" ;;
   settings) _talos_settings "$@" ;;
+  ui) _talos_ui "$@" ;;
   state) _talos_state "$@" ;;
   next) _talos_next "$@" ;;
   claim) _talos_claim "$@" ;;

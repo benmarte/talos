@@ -55,6 +55,15 @@ verbs:
                                      serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
                                      (600) idle seconds; --no-open (or
                                      TALOS_SETTINGS_NO_OPEN=1) opens no browser
+  ui [--repo DIR] [--port N] [--no-open]
+                                     the settings server and this repository's
+                                     dashboard together: renders the map
+                                     best-effort, then serves it under /map/
+                                     with its gear command replaced by settings
+                                     links; one ui=<url with token> line naming
+                                     the dashboard page (the settings root when
+                                     no page names this checkout), same idle
+                                     exit and messages as `settings`
   state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
