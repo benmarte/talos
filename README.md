@@ -146,7 +146,7 @@ A profile bundles a mode, a runner, a model and per-role overrides under one nam
 TALOS_PROFILE=local bash ~/.talos/scripts/talos.sh run
 ```
 
-An unknown profile name stops the run instead of silently using another one. See [Profiles, runners and fallback](docs/reference.md#profiles-runners-and-fallback).
+An unknown profile name stops the run instead of silently using another one. When every Claude pool is out of quota the run waits instead of failing: it ends on `stop action=wait reason=provider-quota retry_after_s=<s>` with no `pipeline:blocked` label and no attempt counted, and the runner stays marked down until the reset the quota message names, so a run started inside that window waits before it dispatches. See [Profiles, runners and fallback](docs/reference.md#profiles-runners-and-fallback) and [Every Claude pool out of quota](docs/reference.md#every-claude-pool-out-of-quota).
 
 ## Documentation
 
