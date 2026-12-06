@@ -88,6 +88,7 @@ Every repository Talos works on gets a one-page map in your browser: what needs 
   - `~/.talos/maps/index.html` links every repo's map.
 
   Open either one with `open <path>` on macOS or `xdg-open <path>` on Linux.
+- **With settings beside it:** run `talos.sh ui` in the repo. It renders the map, then serves it on a local server (127.0.0.1 only, closes when idle) and prints a `ui=http://127.0.0.1:<port>/…` link to it. Served that way, the gear in the page header links to this project's and the global [settings page](docs/reference.md#settings-page) instead of showing the command that starts the server. The file on disk is unchanged, so opening the page as a plain file still works and still shows that command.
 - **cmux users:** cmux opens Cmd-clicked files in its own preview. Set `"app": { "openSupportedFilesInCmux": false }` in `~/.config/cmux/cmux.json` to open the map in your browser instead.
 
 **Keeping it current:**
@@ -126,7 +127,7 @@ The plugin holds no token and makes no network call of its own. **After you upgr
 
 ## Configuration
 
-Talos reads two JSON files: the repo's `talos.pipeline.json` and your user-level `~/.talos/talos.pipeline.json`. The user file can also hold a `projects` section keyed by `owner/repo`: the entry for the checkout you are in is a config layer of its own, above the repo file and below the environment — your own choice for one repository (a local LLM profile, a path that exists only on your machine) that is never committed. See [Per-project user overrides](docs/reference.md#per-project-user-overrides). Edit them by hand, or run `bash ~/.talos/scripts/talos.sh settings` for a local page (127.0.0.1 only, closes when idle) that shows every key at every layer, edits it per role, profile and project, and offers the raw JSON with the same checks. See [Settings page](docs/reference.md#settings-page).
+Talos reads two JSON files: the repo's `talos.pipeline.json` and your user-level `~/.talos/talos.pipeline.json`. The user file can also hold a `projects` section keyed by `owner/repo`: the entry for the checkout you are in is a config layer of its own, above the repo file and below the environment — your own choice for one repository (a local LLM profile, a path that exists only on your machine) that is never committed. See [Per-project user overrides](docs/reference.md#per-project-user-overrides). Edit them by hand, or run `bash ~/.talos/scripts/talos.sh settings` for a local page (127.0.0.1 only, closes when idle) that shows every key at every layer, edits it per role, profile and project, and offers the raw JSON with the same checks. See [Settings page](docs/reference.md#settings-page). `talos.sh ui` serves that page together with the project's [map](#project-map): the link it prints opens the dashboard, and the dashboard's gear links into the settings form.
 
 _Screenshot placeholder: the settings page._
 
