@@ -199,10 +199,19 @@ make_sandbox() {
   # for its last line; a test's report must not end with the caller's session.
   # MAX_FIX_ATTEMPTS (#1151): an owner's one-off cap for a run reaches its
   # stages, whose test runs pin the configured cap.
+  #
+  # TALOS_PROFILE, TALOS_HARNESS, TALOS_PROFILE_RUNNER_OPTIONAL (#1211): the
+  # profile/harness an operator selects in their own environment, and the
+  # map-only runner opt-out `talos.sh map` exports. Left set, they change the
+  # suite's results: with TALOS_PROFILE=local exported, every sandboxed test
+  # that loads config stops reason=profile-unknown on a sandbox config that
+  # defines no `local` profile. A test that wants a profile or harness sets it
+  # after make_sandbox, as tests already do today.
   unset TALOS_HOME CLAUDE_PLUGIN_ROOT CLAUDE_CONFIG_DIR TALOS_AGENTS_HOME XDG_RUNTIME_DIR \
         TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_WORKTREE_PATH \
         TALOS_CLAIM_STATE TALOS_COLLECT_CACHE TALOS_REPO_CACHE TALOS_RUN_PID TALOS_MODEL TALOS_RUNNER \
-        TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS
+        TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS \
+        TALOS_PROFILE TALOS_HARNESS TALOS_PROFILE_RUNNER_OPTIONAL
 
   # Fail closed (#448): a failed mktemp must not leave SANDBOX empty with the
   # EXIT trap armed and the caller still in its own directory (every later
