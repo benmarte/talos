@@ -19,7 +19,7 @@ Without a skill mechanism, follow the steps below.
 
 Read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage`:
 the issue body, the latest stage comment (the validator's verdict) and every
-comment posted after it, so an owner clarification is never missed. If
+comment posted after it. If
 `earlier_comments` (older human comments) is non-zero and you need them, `bash
 scripts/pipeline-vcs.sh read-comments <N>` returns the thread. Then read the relevant code and write a spec as an
 issue comment starting
@@ -29,13 +29,13 @@ issue comment starting
   `AC1`, `AC2`, ...) and end it with a marker: `(test)` when a test can prove it, or
   `(same: <why>)` when it pins behaviour that must not change, or
   `(prose: <reason>)` when it cannot (a doc wording, a process rule, a visual
-  judgement with no harness) and say why. The developer writes one failing
+  judgement with no harness). The developer writes one failing
   test per `(test)` criterion, named by its id, before any implementation:
   ```
   - [ ] AC1 an expired token is rejected with 401 (test)
   - [ ] AC2 the README names the new flag (prose: doc wording, no harness)
   ```
-  A criterion is `(test)` only if its behaviour is red on the base branch, and you checked that in the code, not on an unverified claim in the issue; otherwise it is `(prose: ...)`. Behaviour the change must keep (a refactor, "X still works", a criterion true on main by construction) is `(same: <why>)`: green on the base, so `(test)` is vacuous. It still needs a `Tests:` file. A guard whose assertion has to change for the fix is a `(test)` criterion, not `(same)`: red at the red commit, green at head. Its file goes on the `Tests:` line (one that labels another issue's `AC<n>` ids cannot: test the criterion in the new file) and the red commit carries its updated assertions. A criterion about test names or count, skipped or removed tests, weakened assertions, files touched, `git diff`, or lint/format/type-check clean is `(prose: ...)`, never `(test)` or `(same)`: no test id carries it and `spec-usable` refuses it. E.g. `the e2e tests keep the same test names and count`.
+  A criterion is `(test)` only if its behaviour is red on the base branch, checked in the code, not taken from the issue; otherwise it is `(prose: ...)`. Behaviour the change must keep (a refactor, "X still works", a criterion true on main by construction) is `(same: <why>)`: green on the base, so `(test)` is vacuous; it still needs a `Tests:` file. A guard whose assertion has to change for the fix is a `(test)` criterion, not `(same)`: the red commit carries its updated assertions. A criterion about test names or count, skipped or removed tests, weakened assertions, files touched, `git diff`, or lint/format/type-check clean is `(prose: ...)`, never `(test)` or `(same)`: no test id carries it and `spec-usable` refuses it. E.g. `the e2e tests keep the same test names and count`.
   A lead with batch members (`pipeline-vcs.sh batch-members <N>`): one list for the lead and every member, each criterion naming its issue as `#<n>`; a member with none is refused by `spec-usable`.
 - **Tests:** the test file path(s) the criteria tests live in and, optionally,
   a name filter (the criterion id or test name). Plain data only: never a
@@ -59,7 +59,7 @@ bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'
 **PM spec:** ...
 TALOS_<rand>
 ```
-A spec over about 6 KB (headless Bash refuses about 9 KB): add parts under 6 KB
+A spec over about 6 KB: add parts under 6 KB
 with `bash scripts/pipeline-vcs.sh draft-append spec-<N>-<new random a-z>
 --body-file -` (same heredoc), `spec-check` the path, post `--body-file <path>`.
 If the post fails, report it in your final message and do not advance the label.
