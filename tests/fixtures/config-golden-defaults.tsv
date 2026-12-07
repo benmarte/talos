@@ -165,3 +165,5 @@ verify.timeout_ms	600000	table	docs
 verify.ci_covers	true	table	talos.sh (#1095, new)
 qa.unverifiable	note	table	pipeline-criteria.sh,pipeline-vcs.sh (#1095, new)
 qa.browser	off	table	pipeline-agent.sh (#1095, new)
+run.lanes_dir		empty	talos.sh (#1217, new)
+run.on_wait	exit	table	talos.sh (#1217, new)
