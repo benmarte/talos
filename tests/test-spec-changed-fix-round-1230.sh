@@ -1,0 +1,437 @@
+#!/usr/bin/env bash
+# test-spec-changed-fix-round-1230.sh -- a new PM spec on an issue whose open PR
+# was built from an older one routes the PR back to the developer (#1230).
+# Each assertion label starts with the spec's AC id.
+#   AC1, AC15  pipeline-next.py spec-key (and threat-key unchanged)
+#   AC2, AC3   `done developer --verdict PR_OPENED` writes the PR's spec stamp
+#   AC4-AC10   `next` rewrites a review, QA, merge or draft answer of a stale PR
+#   AC11-AC14  `run`: the developer's spec-changed fix round, its backstop, the
+#              stamp it leaves, and the red-check re-post's re-stamp
+# Stubs only (the fixture shape of test-red-check-747.sh: a journaling verb-level
+# vcs stub, a collect stub, an agent stub): no GitHub write, no LLM call.
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+use_stubs
+
+cd "$SANDBOX" || exit 1
+export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
+export TALOS_RETRY_SLEEP_SCALE=0
+unset TALOS_RUN_PID TALOS_LEASE_PID
+ERR="$SANDBOX/stderr"
+GS="$SANDBOX/gs"
+STUB_DIR="$SANDBOX/stub"
+export STUB_DIR
+mkdir -p "$GS" "$STUB_DIR" "$SANDBOX/templates"
+cp "$TALOS_ROOT"/scripts/* "$GS/"
+cp -R "$TALOS_ROOT/templates/prompts" "$SANDBOX/templates/"
+cp -R "$TALOS_ROOT/templates/comments" "$SANDBOX/templates/" 2>/dev/null
+NEXT_PY="$GS/pipeline-next.py"
+
+# The verb-level stub: $STUB_DIR/<verb>.<arg> (or .out/.err/.rc) answers, every
+# call is journalled, hook.<verb> is sourced first (it moves the fixture state the
+# way the call would), and a --body-file is kept as body.<verb> (the last one) and
+# appended to bodies.<verb>.
+STUB_BODY='#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+n="$(basename "$0" .sh)"; n="${n#pipeline-}"
+if [ "$n" = "vcs" ]; then key="$1"; else key="$n"; fi
+printf "%s %s\n" "$n" "$*" >> "$d/journal"
+if [ -f "$d/hook.$key" ]; then . "$d/hook.$key"; fi
+if [ "$key" = "list-prs" ] || [ "$key" = "list-needs-owner" ] || [ "$key" = "list-issues" ]; then printf "[]"; exit 0; fi
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--body-file" ] && [ -f "$a" ]; then cat "$a" > "$d/body.$key"; { cat "$a"; printf "\n@@\n"; } >> "$d/bodies.$key"; fi
+  prev="$a"
+done
+if [ "$n" = "hooks" ]; then cat > "$d/hooks.stdin"; fi
+if [ "$n" = "notify" ] && [ "${3:-}" = "-" ]; then cat > "$d/notify.stdin"; fi
+a1="${2:-}"
+if [ -f "$d/$key.$a1.err" ]; then cat "$d/$key.$a1.err" >&2; elif [ -f "$d/$key.err" ]; then cat "$d/$key.err" >&2; fi
+if [ -f "$d/$key.$a1.out" ]; then cat "$d/$key.$a1.out"
+elif [ -f "$d/$key.$a1" ]; then cat "$d/$key.$a1"
+elif [ -f "$d/$key.out" ]; then cat "$d/$key.out"
+elif [ -f "$d/$key" ]; then cat "$d/$key"; fi
+rc=0
+if [ -f "$d/$key.$a1.rc" ]; then rc="$(cat "$d/$key.$a1.rc")"; elif [ -f "$d/$key.rc" ]; then rc="$(cat "$d/$key.rc")"; fi
+exit "$rc"
+'
+for s in pipeline-vcs.sh pipeline-notify.sh pipeline-hooks.sh pipeline-budget.sh pipeline-events.sh pipeline-status.sh; do
+  printf '%s' "$STUB_BODY" > "$GS/$s"
+done
+cat > "$GS/pipeline-agent.sh" <<'TALOS_agentstubWq7Ld3Ks9Fy'
+#!/usr/bin/env bash
+[ "$1" != --base-profile ] || { printf 'stub profile\n'; exit 0; }
+d="${STUB_DIR:?}"
+role="$1"
+cat > "$d/agent.stdin"
+printf "agent %s\n" "$role" >> "$d/journal"
+cnt="$(grep -c "^agent $role\$" "$d/journal")"
+cp "$d/agent.stdin" "$d/prompt.$role.$cnt"
+if [ -f "$d/message.$role.$cnt" ]; then cat "$d/message.$role.$cnt"; fi
+if [ -f "$d/hook.$role.$cnt" ]; then . "$d/hook.$role.$cnt"; fi
+exit 0
+TALOS_agentstubWq7Ld3Ks9Fy
+cat > "$GS/pipeline-status-file.sh" <<'TALOS_collectstubHv5Tn2Rq8Mz'
+#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+printf 'status-file collect\n' >> "$d/journal"
+printf '%s' "$(cat "$d/collect.json" 2>/dev/null || echo '{}')"
+TALOS_collectstubHv5Tn2Rq8Mz
+# red-check is the stub's to answer; every other verb is the real script.
+cp "$TALOS_ROOT/scripts/pipeline-criteria.sh" "$GS/pipeline-criteria-real.sh"
+cat > "$GS/pipeline-criteria.sh" <<'TALOS_critstubBp4Xc9Ue2Nw'
+#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+printf "criteria %s\n" "$*" >> "$d/journal"
+if [ "$1" = red-check ]; then
+  [ ! -f "$d/red-check.out" ] || cat "$d/red-check.out"
+  exit "$(cat "$d/red-check.rc" 2>/dev/null || echo 0)"
+fi
+exec bash "$(dirname "$0")/pipeline-criteria-real.sh" "$@"
+TALOS_critstubBp4Xc9Ue2Nw
+
+RUN="$GS/talos.sh"
+export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
+LEASE="$SANDBOX/.git/talos-lease.ledger"
+NOW=12000
+journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
+
+SPEC_OLD='**PM spec:** greeting
+
+**Acceptance criteria:**
+- [ ] AC1 `greet` prints hello (test)
+- [ ] AC2 the README names it (prose: doc wording)
+
+**Tests:** `tests/test-greet.sh`
+'
+SPEC_NEW='**PM spec:** greeting, the owner moved the lane
+
+**Acceptance criteria:**
+- [ ] AC1 `greet` prints hello in the QA lane (test)
+- [ ] AC2 the README names it (prose: doc wording)
+
+**Tests:** `tests/test-greet.sh`
+'
+
+# key_of <text>: the AC1 recipe, computed here on its own.
+key_of() {
+  printf '%s' "$1" | python3 -I -c 'import hashlib, sys
+print("spec-" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])'
+}
+# spec_doc <labels JSON> [<spec text>]: a view-issue (and view-issue --spec) answer.
+spec_doc() {
+  python3 -I -c 'import json, sys
+c = [{"body": sys.argv[2]}] if len(sys.argv) > 2 else []
+print(json.dumps({"number": 9, "title": "t", "body": "the issue body", "labels": json.loads(sys.argv[1]),
+                  "state": "open", "comments": c}))' "$@"
+}
+# stamp <key> [<login>]: PR 12's comments with one spec stamp.
+stamp() {
+  python3 -I -c 'import json, sys
+body = "**Spec stamp:** PR #12 was built from this spec of issue #9.\n\nspec: key=%s\n\n<!-- talos:spec -->" % sys.argv[1]
+print(json.dumps({"comments": [{"author": {"login": sys.argv[2]}, "body": body}]}))' "$1" "${2:-tester}"
+}
+# The upsert as the provider keeps it: the written body is PR 12's one stamp.
+UPSERT_HOOK='python3 -I -c '"'"'import json, sys
+body = open(sys.argv[1]).read().rstrip("\n") + "\n\n<!-- talos:spec -->"
+json.dump({"comments": [{"author": {"login": "tester"}, "body": body}]}, open(sys.argv[2], "w"))'"'"' "$6" "$d/read-comments.12"
+'
+# cfg [<extra top-level members>]
+cfg() {
+  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": %s}, "roles": {"validator": true, "qa": true, "reviewer": true}, "pr": {"draft": false}, "comments": {"enabled": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}%s}' \
+    "${MAXP:-1}" "${1:-}" > "$PIPELINE_CONFIG"
+}
+# pr <n> <issue> <stage> [<owner>]
+pr() { printf '{"n": %s, "issue": %s, "head": "a4f9", "owner": %s, "stage": "%s"}' "$1" "$2" "${4:-false}" "$3"; }
+# state <prs> [<queued>] [<blocked>] [<owners>] [<held>]
+state() {
+  printf '{"prs": [%s], "pr_total": 0, "ignored": 0, "blocked": [%s], "queued": [%s], "held": [%s], "owners": [%s], "inflight": [], "capped": []}' \
+    "$1" "${3:-}" "${2:-}" "${5:-}" "${4:-}" > "$STUB_DIR/collect.json"
+}
+# fresh [<labels>]: issue 9 with SPEC_NEW as its latest spec; PR 12 stamped
+# with SPEC_OLD's key, by the account Talos runs as.
+fresh() {
+  rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
+  rm -rf "${LEASE:?}"*
+  MAXP=1 cfg
+  printf 'tester\n' > "$STUB_DIR/current-user.out"
+  spec_doc "${1:-[]}" "$SPEC_NEW" > "$STUB_DIR/view-issue.9"
+  stamp "$(key_of "$SPEC_OLD")" > "$STUB_DIR/read-comments.12"
+  printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
+  # A spec read that fails, only for `view-issue <n> --spec`, when spec.fail exists.
+  printf 'if [ "${3:-}" = --spec ] && [ -f "$d/spec.fail" ]; then exit 1; fi\n' > "$STUB_DIR/hook.view-issue"
+}
+nx() { rm -rf "${LEASE:?}"*; OUT="$(TALOS_NOW=$NOW bash "$RUN" next "$@" 2>"$ERR")"; RC=$?; }
+action() { grep -E '^(action|stop)' <<<"$OUT"; }
+check() { assert_eq_ctx "$1" "$(action)" "$2" "$(cat "$ERR")"; }
+CHANGED="action=dispatch stage=developer reason=spec-changed pr=12 issue=9"
+
+# ── AC1: spec-key ────────────────────────────────────────────────────────────
+D1="$(spec_doc '[]' "$SPEC_OLD")"
+K1="$(python3 -I "$NEXT_PY" spec-key <<<"$D1" 2>"$ERR")"
+assert_eq_ctx "$(key_of "$SPEC_OLD")" "$K1" "AC1 spec-key is spec- and 16 hex of the sha256 of the latest spec comment" "$(cat "$ERR")"
+assert_eq "$K1" "$(python3 -I "$NEXT_PY" spec-key <<<"$D1" 2>/dev/null)" "AC1 the same document gives the same key"
+K2="$(python3 -I "$NEXT_PY" spec-key <<<"$(spec_doc '[]' "$SPEC_NEW")" 2>/dev/null)"
+assert_eq "$(key_of "$SPEC_NEW")" "$K2" "AC1 a changed spec gets its own key"
+assert_eq "yes" "$([ -n "$K2" ] && [ "$K1" != "$K2" ] && echo yes || echo no)" "AC1 a changed spec gives a different key"
+assert_eq "$(key_of "the issue body")" "$(python3 -I "$NEXT_PY" spec-key <<<"$(spec_doc '[]')" 2>/dev/null)" \
+  "AC1 with no spec comment the key is the issue body's"
+TM="$SPEC_OLD
+## Threat model
+- [ ] AC3 a replay is refused (test)"
+assert_eq "$(key_of "$TM")" "$(python3 -I "$NEXT_PY" spec-key <<<"$(spec_doc '[]' "$TM")" 2>/dev/null)" \
+  "AC1 a spec that has a ## Threat model line still gets a key"
+
+# ── AC15: threat-key answers as before ───────────────────────────────────────
+assert_eq "$(key_of "$SPEC_OLD")" "$(python3 -I "$NEXT_PY" threat-key <<<"$D1" 2>/dev/null)" \
+  "AC15 threat-key of a spec without ## Threat model is its spec key, as before"
+assert_eq "" "$(python3 -I "$NEXT_PY" threat-key <<<"$(spec_doc '[]' "$TM")" 2>/dev/null)" \
+  "AC15 threat-key of a spec with ## Threat model is empty, as before"
+assert_eq "$(key_of "the issue body")" "$(python3 -I "$NEXT_PY" threat-key <<<"$(spec_doc '[]')" 2>/dev/null)" \
+  "AC15 threat-key with no spec comment is the issue body's key, as before"
+
+# ── AC2, AC3: done developer writes the stamp ────────────────────────────────
+SUM="$SANDBOX/summary.txt"
+printf 'https://github.com/acme/widget/pull/12\nopened\n' > "$SUM"
+dn() { rm -rf "${LEASE:?}"*; OUT="$(bash "$RUN" done developer --issue 9 --pr 12 --verdict PR_OPENED --summary-file "$SUM" 2>"$ERR" </dev/null)"; RC=$?; }
+
+fresh
+dn
+assert_contains "$(journal)" "vcs upsert-pr-comment 12 --marker spec --body-file" "AC2 done developer PR_OPENED upserts PR 12's spec stamp"
+assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: key=$(key_of "$SPEC_NEW")" \
+  "AC2 the stamp carries the AC1 key of issue 9's latest spec"
+assert_contains "$(journal)" "vcs view-issue 9 --spec" "AC2 the key comes from view-issue --spec"
+assert_contains "$OUT" "next=continue" "AC2 done still ends next=continue"
+assert_eq "1" "$(. "$GS/pipeline-contract.sh"; for m in "${TALOS_MARKERS[@]}"; do [ "$m" = talos:spec ] && echo 1; done)" \
+  "AC2 talos:spec is a TALOS_MARKERS member"
+bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" --dry-run upsert-pr-comment 12 --marker spec --body-file "$SUM" >/dev/null 2>"$ERR.dry" </dev/null
+assert_eq_ctx "0" "$?" "AC2 upsert-pr-comment takes --marker spec" "$(cat "$ERR.dry")"
+# comments.enabled false is the fresh config: the stamp was written under it.
+assert_contains "$(cat "$PIPELINE_CONFIG")" '"enabled": false' "AC2 control: the stamp above was written with comments.enabled false"
+
+fresh
+: > "$STUB_DIR/spec.fail"
+dn
+assert_contains "$OUT" "warn reason=spec-stamp-failed issue=9 pr=12" "AC3 a spec read that fails is warn reason=spec-stamp-failed"
+assert_contains "$OUT" "next=continue" "AC3 done still ends next=continue when the spec read fails"
+assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "AC3 no stamp is written without the spec"
+fresh
+printf 1 > "$STUB_DIR/upsert-pr-comment.rc"
+dn
+assert_contains "$OUT" "warn reason=spec-stamp-failed issue=9 pr=12" "AC3 an upsert that fails is warn reason=spec-stamp-failed"
+assert_contains "$OUT" "next=continue" "AC3 done still ends next=continue when the upsert fails"
+
+# ── AC4: next --issue rewrites a review or QA dispatch of a stale PR ─────────
+for ST in qa reviewer security adversarial docs; do
+  fresh
+  MAXP=1 cfg ', "roles": {"validator": true, "qa": true, "reviewer": true, "security": true, "adversarial": true, "docs": true}'
+  state "$(pr 12 9 "$ST")"
+  nx --issue 9
+  check "$CHANGED" "AC4 next --issue 9 on a $ST dispatch of a stale PR answers the spec-changed round"
+done
+fresh
+state "$(pr 12 9 qa)"
+nx --issue 9
+assert_contains "$(journal)" "vcs read-comments 12" "AC4 the stamp is read from PR 12's comments"
+assert_eq "1" "$(journal | grep -c '^vcs view-issue 9 --spec$')" "AC4 one view-issue --spec read"
+
+# ── AC5: merge, the draft wait and the untargeted PR side ────────────────────
+fresh
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$CHANGED" "AC5 an action=merge of a stale PR is rewritten"
+fresh
+state "$(pr 12 9 ready)"
+nx --issue 9
+check "$CHANGED" "AC5 the draft wait of a stale PR is rewritten"
+fresh
+state "$(pr 12 9 qa)"
+nx
+check "$CHANGED" "AC5 the untargeted next rewrites the PR side's dispatch"
+fresh
+state "$(pr 12 9 merge)"
+nx
+check "$CHANGED" "AC5 the untargeted next rewrites the PR side's merge"
+fresh
+state "$(pr 12 9 ready)"
+nx
+check "$CHANGED" "AC5 the untargeted next rewrites the PR side's draft wait"
+
+# ── AC6: pipeline:dev with one open PR ───────────────────────────────────────
+fresh '[{"name": "pipeline:dev"}]'
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "$CHANGED" "AC6 a pipeline:dev issue with a stale open PR answers the spec-changed round, not the open-a-PR dispatch"
+
+# ── AC7: a current stamp routes as today ─────────────────────────────────────
+for CASE in "qa:action=dispatch stage=qa pr=12 issue=9" "merge:action=merge pr=12 issue=9" \
+            "ready:action=wait reason=draft pr=12 issue=9 ref=draft-order"; do
+  fresh
+  stamp "$(key_of "$SPEC_NEW")" > "$STUB_DIR/read-comments.12"
+  state "$(pr 12 9 "${CASE%%:*}")"
+  nx --issue 9
+  check "${CASE#*:}" "AC7 a current stamp leaves the ${CASE%%:*} answer as it is"
+done
+fresh '[{"name": "pipeline:dev"}]'
+stamp "$(key_of "$SPEC_NEW")" > "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "action=dispatch stage=developer issue=9" "AC7 a current stamp leaves the pipeline:dev answer as it is"
+
+# ── AC8: no stamp, or an untrusted one ───────────────────────────────────────
+fresh
+printf '{"comments": []}' > "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "AC8 a PR with no spec stamp routes as today"
+fresh
+stamp "$(key_of "$SPEC_OLD")" mallory > "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "AC8 a stamp by an author outside the trust set routes as today"
+fresh
+stamp "$(key_of "$SPEC_OLD")" mallory > "$STUB_DIR/read-comments.12"
+MAXP=1 cfg ', "markers": {"trusted_authors": ["mallory"]}'
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "$CHANGED" "AC8 control: the same stamp by a trusted_authors login counts"
+
+# ── AC9: waits, ask-owner and the owner-answered round are not rewritten ─────
+fresh
+state "$(pr 12 9 blocked)" "" '["PR", 12], ["issue", 9]'
+nx
+check "action=wait reason=blocked" "AC9 the blocked wait is not rewritten"
+fresh
+state "$(pr 12 9 qa true)" "" "" '{"n": 9, "status": "unanswered", "question": "which db?"}'
+nx
+check "action=wait reason=owner" "AC9 the owner wait is not rewritten"
+fresh
+state "$(pr 12 9 ci)"
+nx
+check "action=wait reason=ci" "AC9 the ci wait is not rewritten"
+fresh
+state "$(pr 12 9 human-merge)"
+nx
+check "action=wait reason=human-merge" "AC9 the human-merge wait is not rewritten"
+fresh
+state "$(pr 12 9 qa)" "" "" '{"n": 9, "status": "unanswered", "question": "which db?"}' 9
+nx --issue 9
+check "action=ask-owner issue=9 question=which db?" "AC9 action=ask-owner is not rewritten"
+fresh
+state "$(pr 12 9 qa true)" "" "" '{"n": 12, "status": "answered"}'
+nx
+check "action=dispatch stage=developer pr=12 issue=9" "AC9 the owner-answered developer round is not rewritten"
+fresh
+state "$(pr 12 9 qa)"
+printf 'issue=9 held=%s expires=%s pid=%s\n' "$NOW" "$((NOW + 900))" "$$" > "$LEASE"
+OUT="$(TALOS_NOW=$NOW bash "$RUN" next --issue 9 2>"$ERR")"
+assert_contains "$(action)" "action=wait reason=lease" "AC9 the lease wait is not rewritten"
+rm -rf "${LEASE:?}"*
+fresh
+MAXP=2 cfg
+state "$(pr 12 9 qa)"
+printf 'issue=5 held=%s expires=%s pid=%s\nissue=3 held=%s expires=%s pid=%s\n' "$NOW" "$((NOW + 900))" "$$" "$NOW" "$((NOW + 900))" "$$" > "$LEASE"
+OUT="$(TALOS_NOW=$NOW bash "$RUN" next 2>"$ERR")"
+check "action=wait reason=cap held=3,5" "AC9 the cap wait is not rewritten"
+rm -rf "${LEASE:?}"*
+
+# ── AC10: a failed read leaves the answer, and no other PR is read ───────────
+fresh
+printf 1 > "$STUB_DIR/read-comments.12.rc"
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "AC10 a stamp read that fails leaves the answer unchanged"
+assert_contains "$(cat "$ERR")" "spec-stamp-unread pr=12" "AC10 a stamp read that fails warns spec-stamp-unread on stderr"
+fresh
+: > "$STUB_DIR/spec.fail"
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "AC10 a spec read that fails leaves the answer unchanged"
+assert_contains "$(cat "$ERR")" "spec-stamp-unread pr=12" "AC10 a spec read that fails warns spec-stamp-unread on stderr"
+fresh
+stamp "$(key_of "$SPEC_OLD")" > "$STUB_DIR/read-comments.14"
+state "$(pr 12 9 qa), $(pr 14 11 qa)"
+nx
+check "$CHANGED" "AC10 control: the untargeted next answers PR 12's round"
+assert_eq "0" "$(journal | grep -c '^vcs read-comments 14')" "AC10 the comparison reads no other PR's comments"
+
+# ── AC11-AC13: run's spec-changed round ──────────────────────────────────────
+# run_fixture: PR 12 at qa, stale; the developer's round pushes a new head and
+# ends PR_OPENED, and the upsert keeps the stamp it writes as PR 12's comment.
+run_fixture() {
+  fresh
+  state "$(pr 12 9 qa)"
+  printf '%s' "$UPSERT_HOOK" > "$STUB_DIR/hook.upsert-pr-comment"
+  printf 'https://github.com/acme/widget/pull/12\nimplemented the delta\n' > "$STUB_DIR/message.developer.1"
+  printf 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"\n' > "$STUB_DIR/hook.developer.1"
+}
+drv() { rm -rf "${LEASE:?}"*; OUT="$(TALOS_LEASE_TTL_S=1800 TALOS_NOW=$NOW bash "$RUN" run --issue 9 --max-iterations "${1:-1}" 2>"$ERR")"; RC=$?; }
+
+run_fixture
+drv 1
+P="$(cat "$STUB_DIR/prompt.developer.1" 2>/dev/null)"
+assert_eq_ctx "1" "$(journal | grep -c '^agent developer$')" "AC11 run dispatches the developer once on the spec-changed answer" "$OUT $(cat "$ERR")"
+assert_eq "1" "$(journal | grep -c '^vcs record-attempt 9 developer --pr 12$')" "AC11 gate fix-round 9 developer --pr 12 runs once"
+assert_eq "yes" "$(L1="$(journal | grep -n -m1 '^vcs record-attempt 9 developer --pr 12$' | cut -d: -f1)"; L2="$(journal | grep -n -m1 '^agent developer$' | cut -d: -f1)"; [ -n "$L1" ] && [ -n "$L2" ] && [ "$L1" -lt "$L2" ] && echo yes || echo no)" \
+  "AC11 the gate runs before the developer"
+assert_contains "$P" "Fix round: PR #12 is already open" "AC11 the developer gets the fix-round shape"
+assert_contains "$P" "The spec of issue #9 changed after PR #12 was built" "AC11 the prior stage summary starts with the spec change"
+assert_contains "$P" "read the latest spec" "AC11 the summary tells it to read the latest spec"
+assert_contains "$P" "implement the delta on the PR's existing branch and push" "AC11 the summary tells it to implement the delta on the existing branch and push"
+assert_contains "$P" "open no new PR" "AC11 the summary tells it to open no new PR"
+assert_eq "0" "$(journal | grep -c '^agent qa$')" "AC11 QA is not dispatched on the stale PR"
+assert_not_contains "$OUT" "reason=lease" "AC11 the run takes no second lease (no lease wait)"
+
+# AC13: the round's PR_OPENED leaves the new spec's key, so next answers the PR's stage.
+assert_contains "$(cat "$STUB_DIR/read-comments.12")" "spec: key=$(key_of "$SPEC_NEW")" "AC13 after the round the stamp carries the new spec's key"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "AC13 the next next --issue 9 answers the PR's own stage, not spec-changed"
+
+# AC12: a round that pushes nothing blocks and stops.
+run_fixture
+rm -f "$STUB_DIR/hook.developer.1"
+drv 3
+assert_eq "0" "$RC" "AC12 the unchanged-head stop exits 0"
+assert_eq "stop reason=fix-round-unchanged-head pr=12 issue=9" "$(printf '%s\n' "$OUT" | grep '^stop ')" "AC12 the run stops fix-round-unchanged-head"
+assert_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "AC12 pipeline:blocked on the PR"
+assert_contains "$(journal)" "vcs label-issue 9 --add pipeline:blocked" "AC12 pipeline:blocked on the issue"
+assert_eq "1" "$(journal | grep -c '^agent developer$')" "AC12 exactly one developer dispatch"
+
+# ── AC14: the red-check re-post re-stamps the PR ────────────────────────────
+# A first-round developer opens PR 12; red-check finds a kind mismatch, the run
+# re-posts the spec with the kind flipped. The comment-issue hook makes that post
+# the latest spec, as the provider would.
+fresh '[{"name": "pipeline:dev"}]'
+spec_doc '[{"name": "pipeline:dev"}]' "$SPEC_OLD" > "$STUB_DIR/view-issue.9"
+printf '{"comments": []}' > "$STUB_DIR/read-comments.12"
+state ""
+printf '%s' "$UPSERT_HOOK" > "$STUB_DIR/hook.upsert-pr-comment"
+spec_doc '[]' "$SPEC_OLD" > "$STUB_DIR/view-issue.9.after"
+printf '%s' "$(pr 12 9 reviewer)" > "$STUB_DIR/pr.after"
+cat > "$STUB_DIR/hook.developer.1" <<'TALOS_devhookKr8Vt3Yp6Qa'
+cp "$d/view-issue.9.after" "$d/view-issue.9"
+printf '{"prs": [%s], "pr_total": 1, "ignored": 0, "blocked": [], "queued": [], "held": [], "owners": [], "inflight": [], "capped": []}' "$(cat "$d/pr.after")" > "$d/collect.json"
+TALOS_devhookKr8Vt3Yp6Qa
+printf 'https://github.com/acme/widget/pull/12\nopened\n' > "$STUB_DIR/message.developer.1"
+printf 'APPROVED: fine\n' > "$STUB_DIR/message.reviewer.1"
+cat > "$STUB_DIR/hook.comment-issue" <<'TALOS_cihookMf2Ws7Ld4Xb'
+python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[2]))
+d["comments"] = [{"body": open(sys.argv[1]).read()}]
+json.dump(d, open(sys.argv[2], "w"))
+open(sys.argv[3], "w").write(d["comments"][0]["body"])' "$4" "$d/view-issue.9" "$d/reposted.spec"
+TALOS_cihookMf2Ws7Ld4Xb
+printf 'kind-mismatch AC1 want=same\nred-check: MISMATCH 1\n' > "$STUB_DIR/red-check.out"
+printf 1 > "$STUB_DIR/red-check.rc"
+drv 2
+REPOSTED="$(cat "$STUB_DIR/reposted.spec" 2>/dev/null)"
+assert_contains "$REPOSTED" "revised by the driver after red-check" "AC14 control: the run re-posted the spec"
+assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: key=$(key_of "$REPOSTED")" \
+  "AC14 the red-check re-post re-stamps PR 12 with the re-posted spec's key"
+assert_eq "2" "$(cat "$STUB_DIR/bodies.upsert-pr-comment" 2>/dev/null | grep -c '^spec: key=')" \
+  "AC14 the PR is stamped at PR_OPENED and again after the re-post"
+assert_eq_ctx "1" "$(journal | grep -c '^agent reviewer$')" "AC14 the kind flip is not read as a spec change: the reviewer runs" "$OUT $(cat "$ERR")"
+assert_eq "1" "$(journal | grep -c '^agent developer$')" "AC14 no spec-changed developer round follows the re-post"
+
+finish
