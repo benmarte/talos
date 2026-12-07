@@ -140,8 +140,11 @@ start() {
   PIDS="$PIDS $SRV_PID"
   wait_until 10 started
   URL="$(sed -n 's/^settings=//p' "$SRV_OUT")"
-  BASE="${URL%%/\?t=*}"
-  PORT="${BASE##*:}"
+  # The launch line names a page (#1237), so the origin is what is left after
+  # the query and the path are dropped -- not everything before "?t=".
+  HOSTPORT="${URL#*://}"; HOSTPORT="${HOSTPORT%%/*}"
+  BASE="http://$HOSTPORT"
+  PORT="${HOSTPORT##*:}"
   TOKEN="${URL##*\?t=}"
 }
 req() { curl -s --max-time 10 --noproxy '*' "$@"; }
@@ -152,10 +155,12 @@ page() { req -o "$2" -b "talos_settings=$TOKEN" "$BASE$1"; [ -f "$2" ] || : > "$
 # ── AC1: the printed line and the token redirect ─────────────────────────────
 start main
 assert_eq "1" "$(grep -c . "$SRV_OUT")" "AC1 stdout is one line"
-if grep -qE '^settings=http://127\.0\.0\.1:[0-9]+/\?t=[0-9a-f]{64}$' "$SRV_OUT"; then
-  pass "AC1 the line is settings=http://127.0.0.1:<port>/?t=<64 hex>"
+# The fixture repo is registered and its folder is there, so the line names its
+# settings page (#1237); an unregistered checkout would print /global instead.
+if grep -qE '^settings=http://127\.0\.0\.1:[0-9]+/project/acme/widget\?t=[0-9a-f]{64}$' "$SRV_OUT"; then
+  pass "AC1 the line is settings=http://127.0.0.1:<port>/project/acme/widget?t=<64 hex>"
 else
-  fail "AC1 the line is settings=http://127.0.0.1:<port>/?t=<64 hex>" "got: $(head -c 300 "$SRV_OUT")"
+  fail "AC1 the line is settings=http://127.0.0.1:<port>/project/acme/widget?t=<64 hex>" "got: $(head -c 300 "$SRV_OUT")"
 fi
 H="$(req -D - -o /dev/null "${URL:-http://127.0.0.1:1/}" | tr -d '\r')"
 assert_contains "$H" " 303 " "AC1 a GET of the printed URL returns 303"

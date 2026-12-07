@@ -17,10 +17,10 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 
 # Summed table seconds (per-file times, not shard wall time). About 10% over the
-# heaviest shard (3372) of the table once tests/test-role-profile.sh joined it
-# (#1214); that shard was already at 3370 with the file unlisted and counted at
-# the fallback weight, so the bound, not the partition, is what moved. The
-# previous figure came from the refit of CI run 46533454052 (#1125).
+# heaviest shard (3376) of the table with both tests/test-role-profile.sh
+# (#1214) and tests/test-one-dashboard-ui-link.sh (#1237) listed; the refit of
+# CI run 46533454052 (#1125) weighed 3059 and the files added since had used up
+# that headroom, so any new test file trips W2.
 SHARD_WEIGHT_BOUND=3720
 
 TIMINGS="$TALOS_ROOT/tests/timings.txt"

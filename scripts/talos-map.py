@@ -1,5 +1,6 @@
 """talos-map.py -- the project map (#614): one self-contained HTML page per
-repository, rendered by code from Talos's local records, plus an index.
+repository, rendered by code from Talos's local records, plus the registry that
+the served fleet view reads.
 
     git remote get-url origin | python3 -I talos-map.py --events <events.jsonl>
         --state <state.json> --home <TALOS_HOME> --provider <vcs.provider>
@@ -11,14 +12,14 @@ The origin URL is read from stdin, never argv: it may carry a credential.
 
     python3 -I talos-map.py --home <TALOS_HOME> --forget <slug>
 
-removes one entry from the registry (same lock), redraws index.html and prints
-`forgot=<slug>` and `index=<path>`; exit 2 for an unknown slug. It reads nothing else.
+removes one entry from the registry (same lock) and prints `forgot=<slug>`;
+exit 2 for an unknown slug. It reads nothing else.
 
 Reads only local files: the events log, the state snapshot `talos.sh run`
 writes from the collect it already fetched, and the title cache
 pipeline-meta.sh keeps. No network, no provider call, no LLM. Writes
-<home>/maps/<owner>-<name>.html, <home>/maps/index.json (the registry) and
-<home>/maps/index.html, and prints `map=<path>` and `index=<path>`. The registry's
+<home>/maps/<owner>-<name>.html and <home>/maps/index.json (the registry the
+served fleet view reads), and prints `map=<path>`. The registry's
 read-modify-write runs under an exclusive flock on <home>/maps/index.json.lock.
 
 Every value from a record is HTML-escaped; the page has no script and no
@@ -631,22 +632,15 @@ class MapPage:
             self.gear_html(), talos_ui.theme_links())
 
     def gear_html(self):
-        """Project settings popover (console redesign): the script-free page
-        cannot launch a server, so it shows the exact command as selectable
-        text in a details dropdown. `talos.sh ui` serves this very page with
-        the block replaced by real settings links (#1213); the markers around
-        it are what that server looks for."""
-        if not self.a.scripts:
-            return ""
-        cmd = "bash %s/talos.sh ui --repo %s" % (self.a.scripts, self.a.root or ".")
-        return (talos_ui.GEAR_OPEN
-                + '<details class="dd gear-dd"><summary class="dd-btn" title="Project settings" aria-label="Project settings">'
-                + talos_ui.GEAR_SVG
-                + ('</summary><div class="ddp"><div class="hint">Project settings</div>'
-                   '<p class="gear-cmd mono">%s</p>'
-                   '<div class="foot">Run this in a terminal to open this dashboard with the settings pages beside it.</div>'
-                   '</div></details>') % esc(cmd)
-                + talos_ui.GEAR_CLOSE)
+        """Project settings links (#1237): the map page runs no script and starts
+        no server, but the one server `talos.sh ui` runs serves this very page
+        under /map/ and this project's settings under /project/, so the gear is
+        a plain link into it. A page opened straight from disk has no server to
+        answer those paths: `talos.sh ui` is how a map is meant to be read."""
+        return ('<a class="dd-btn gear" href="/project/%s" title="Project settings" '
+                'aria-label="Project settings">%s</a>'
+                '<a class="dd-btn" href="/global" title="Global settings">Global settings</a>'
+                % (urllib.parse.quote(self.slug), talos_ui.GEAR_SVG))
 
     def registry(self):
         """The map registry, for the header switcher. Best effort: no registry,
@@ -660,7 +654,7 @@ class MapPage:
 
     def switcher_html(self):
         """Project switcher (console redesign): a script-free details dropdown
-        linking the sibling map pages; the Fleet index is its footer item. The
+        linking the sibling map pages; the fleet view `/` is its footer item. The
         fragment-based theme and the meta refresh keep the open/closed state
         simple: navigation reloads the page, which starts closed."""
         reg = self.registry()
@@ -683,7 +677,7 @@ class MapPage:
                          % (esc(self.slug), esc(self.slug)))
         return ('<details class="dd"><summary class="dd-btn"><span class="nm">%s</span><span class="caret"></span></summary>'
                 '<div class="ddp"><div class="hint">Switch project</div>%s'
-                '<div class="sep"></div><a class="item" href="index.html" title="All projects">'
+                '<div class="sep"></div><a class="item" href="/" title="All projects">'
                 '<span class="nm" style="font-family:var(--sans)">All projects</span>'
                 '<span class="meta">Fleet view →</span></a></div></details>'
                 % (esc(self.slug), "".join(items)))
@@ -993,10 +987,12 @@ class MapPage:
 
 
 def publish(page, body, facts):
-    """Write the page and update the registry and the index under <home>/maps. The
-    index is a registry of every repository rendered under this home. Two
-    renders, or a render and `map --forget`, each read it, change it and write
-    it back: the lock makes that one step, so neither loses the other's entry."""
+    """Write the page and update the registry under <home>/maps. The registry is
+    the list of every repository rendered under this home, and the served fleet
+    view (`/` of `talos.sh ui`) renders it (#1237): no index page is written.
+    Two renders, or a render and `map --forget`, each read it, change it and
+    write it back: the lock makes that one step, so neither loses the other's
+    entry."""
     a, slug, now, counts = page.a, page.slug, page.now, page.counts
     maps = os.path.join(a.home, "maps")
     os.makedirs(maps, exist_ok=True)
@@ -1013,17 +1009,15 @@ def publish(page, body, facts):
                 fname = "%s-%s.html" % (fname[:-5], hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8])
         path = os.path.join(maps, fname)
         write(path, doc("Talos map: " + slug, scrub(body), refresh=True))
-        index = os.path.join(maps, "index.html")
         if locked:
             reg[slug] = dict(facts, file=fname, updated=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                              line="%d merged · %d in flight · %d stuck · %d not started"
                                   % (counts["Done"], counts["In progress"], counts["Stuck"], counts["Not started"]))
             write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
-            write(index, index_page(reg))
+        drop_legacy_index(maps)
     if not locked:
         sys.stderr.write("talos-map: registry busy, not updated (no lock within %d s)\n" % LOCK_WAIT_S)
     print("map=" + path)
-    print("index=" + index)
 
 
 def main(argv):
@@ -1057,41 +1051,21 @@ def main(argv):
     return 0
 
 
-def index_page(reg):
-    """The Fleet view (console redesign): one card per registered project,
-    needs-you first then most recently updated. The title link keeps its exact
-    `<a href="FILE">SLUG</a>` shape (the registry test pins it)."""
-    entries = [(k, v) for k, v in reg.items() if isinstance(v, dict)
-               and re.fullmatch(r"[A-Za-z0-9._-]+\.html", str(v.get("file", "")))]
-    entries.sort(key=lambda kv: str(kv[1].get("updated", "")), reverse=True)
-    entries.sort(key=lambda kv: 0 if kv[1].get("needs") else 1)
-    cards = []
-    for k, v in entries:
-        needs = [x for x in (v.get("needs") or []) if isinstance(x, dict)]
-        need_html = ""
-        if needs:
-            n = needs[0]
-            more = " · and %d more" % (len(needs) - 1) if len(needs) > 1 else ""
-            need_html = ('<p class="need"><b>%s #%s</b> — %s%s</p>'
-                         % (esc(str(n.get("kind", "needs"))), esc(str(n.get("issue", ""))),
-                            esc(str(n.get("next", ""))[:160]), esc(more)))
-        badge = ('<span class="tag stuck">%d need you</span>' % len(needs)) if needs else ""
-        cards.append('<div class="panel card%s"><h3><a href="%s">%s</a>%s</h3>'
-                     '<p class="mono">%s</p>%s'
-                     '<div class="foot"><span class="meta">updated %s</span>'
-                     '<a class="do" href="%s" style="margin-left:auto">Open board →</a></div></div>'
-                     % (" needy" if needs else "", esc(v.get("file", "")), esc(k), badge,
-                        esc(v.get("line", "")), need_html, esc(v.get("updated", "")), esc(v.get("file", ""))))
-    body = ("<header><h1>Talos projects</h1><span class=\"meta\">Fleet · %d project%s</span>%s</header>"
-            % (len(entries), "" if len(entries) == 1 else "s", talos_ui.theme_links()))
-    body += ('<div class="fleet">%s</div>' % "".join(cards)) if cards else \
-            '<p class="note">No projects registered yet: run <code>talos.sh map</code> in a repo, or start a Talos run there.</p>'
-    return doc("Talos projects", body)
+def drop_legacy_index(maps):
+    """Remove <maps>/index.html, the fleet page Talos wrote until #1237. The
+    fleet view is served from the registry instead, so a copy left by an older
+    version would only go stale; nothing else writes or reads that name."""
+    try:
+        os.unlink(os.path.join(maps, "index.html"))
+    except FileNotFoundError:
+        pass
+    except OSError as error:  # a home we may not clean: the page is still not used
+        sys.stderr.write("talos-map: could not remove index.html (%s)\n" % type(error).__name__)
 
 
 def forget(home, slug):
     """`map --forget <slug>` (#904): drop one entry from the registry, under the
-    registry's lock, and redraw the index. It deletes no page, no events and
+    registry's lock. It deletes no page, no events and
     nothing in a repository, and needs only the home. An unknown slug is 2."""
     maps = os.path.join(home, "maps")
     if not os.path.isdir(maps):
@@ -1107,11 +1081,9 @@ def forget(home, slug):
             sys.stderr.write("talos-map: unknown project\n")
             return 2
         del reg[slug]
-        index = os.path.join(maps, "index.html")
         write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
-        write(index, index_page(reg))
+        drop_legacy_index(maps)
     print("forgot=" + slug)
-    print("index=" + index)
     return 0
 
 

@@ -13,6 +13,7 @@
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
+unset TALOS_STATUSLINE_LINKS   # links on: the plain dashboard tail is pinned literally (#1237)
 
 INSTALL="$TALOS_ROOT/install.sh"
 CHAIN="$TALOS_ROOT/scripts/talos-statusline.sh"
@@ -71,7 +72,7 @@ env PATH="$STUBBIN:$PATH" CLAUDE_CONFIG_DIR="$CC" TALOS_HOME="$TH" TALOS_AGENTS_
   "$BASH_BIN" "$INSTALL" --global --harness claude >/dev/null 2>&1
 CMD="$(settings_cmd)"
 GOT="$(cd "$REPO" && printf '{"session_id":"x"}' | sh -c "$CMD" 2>/dev/null)"
-assert_eq "ORIG${NL}talos #4 reviewer ●○○○ 2k" "$GOT" "AC2 after install.sh the chained command prints the original then the real Talos line"
+assert_eq "ORIG${NL}talos #4 reviewer ●○○○ 2k · dashboard: talos.sh ui" "$GOT" "AC2 after install.sh the chained command prints the original then the real Talos line"
 
 # an original that prints several rows keeps them, the Talos line comes last
 stub_orig orig-multi.sh 'cat >/dev/null; printf "one\ntwo\n\n"'

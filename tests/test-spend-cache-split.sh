@@ -18,7 +18,7 @@ use_stubs
 mkdir -p "$SANDBOX/tmp"
 export TMPDIR="$SANDBOX/tmp"
 export TALOS_HOME="$SANDBOX/talos-home"   # an owner's user-level config cannot leak in
-unset TALOS_TRANSCRIPT_PATH
+unset TALOS_TRANSCRIPT_PATH TALOS_STATUSLINE_LINKS   # links on: the plain dashboard tail is pinned literally (#1237)
 
 INST="$SANDBOX/inst"
 mkdir -p "$INST"
@@ -369,20 +369,20 @@ reset
 sev validator CONFIRMED 1000 600 20000
 sev pm "" 0 500
 start_dev
-assert_eq "talos #7 developer ●●◐○○○ 1k · cache read 20k" "$(status)" "AC11 recorded cache reads follow the running total"
+assert_eq "talos #7 developer ●●◐○○○ 1k · cache read 20k · dashboard: talos.sh ui" "$(status)" "AC11 recorded cache reads follow the running total"
 # live tokens 10514 (as before #604) + 1000 recorded; cache reads 20000 + 99999 + 40000 + 1 + 0
-assert_eq "talos #7 developer ●●◐○○○ 12k · cache read 160k" "$(status "$STDIN_TR")" "AC11 a running stage adds the transcript's cache reads since it started (deduped, subagents included); the total is unchanged"
+assert_eq "talos #7 developer ●●◐○○○ 12k · cache read 160k · dashboard: talos.sh ui" "$(status "$STDIN_TR")" "AC11 a running stage adds the transcript's cache reads since it started (deduped, subagents included); the total is unchanged"
 reset
 sev validator CONFIRMED 1000 600
 sev pm "" 0 500
 start_dev
-assert_eq "talos #7 developer ●●◐○○○ 12k · cache read 140k" "$(status "$STDIN_TR")" "AC11 no event carries the field: the transcript figure alone"
-assert_eq "talos #7 developer ●●◐○○○ 1k" "$(status)" "AC11 no event carries the field and no transcript: no cache segment, never cache read 0"
+assert_eq "talos #7 developer ●●◐○○○ 12k · cache read 140k · dashboard: talos.sh ui" "$(status "$STDIN_TR")" "AC11 no event carries the field: the transcript figure alone"
+assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$(status)" "AC11 no event carries the field and no transcript: no cache segment, never cache read 0"
 reset
 sev validator CONFIRMED 1000 600 20000
 printf '{"event":"failover","role":"orchestrator","issue":7,"pr":null,"verdict":null,"tokens":null,"cache_read_tokens":777777,"ts":"%s"}\n' "$(ts_ago 550)" >> "$LOG"
 sev pm "" 0 500
-assert_eq "talos #7 developer ●●○○○○ 1k · cache read 20k" "$(status)" "AC11 orchestrator events are left out of the cache reads, like the total"
+assert_eq "talos #7 developer ●●○○○○ 1k · cache read 20k · dashboard: talos.sh ui" "$(status)" "AC11 orchestrator events are left out of the cache reads, like the total"
 
 # ═══ AC12: the orchestrator session line ════════════════════════════════════
 # The transcript above: m1 (last figures) + m2 + before = 3 message ids.

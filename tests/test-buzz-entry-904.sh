@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # test-buzz-entry-904.sh -- scripts/talos-buzz.sh, the narrow redraw/refresh/forget/open
-# entry point, and `talos.sh map --forget <slug>` (#904). Tests are named by the spec's id.
+# entry point, and `talos.sh map --forget <slug>` (#904), on the one served
+# dashboard's contract (#1237): `talos.sh map` prints only `map=<path>` and
+# `talos.sh map --forget <slug>` only `forgot=<slug>` -- there is no `index=` line
+# and <TALOS_HOME>/maps/index.html is never written (a map run removes a legacy
+# one). The registry <TALOS_HOME>/maps/index.json is the only list of projects.
+# Tests are named by the spec's id.
 #   AC1 a slug, an entry or a verb the script refuses: error, exit 2, talos.sh never called
 #   AC2 redraw: cwd = root, the one argument `map`, PIPELINE_CONFIG as the entry says
 #   AC3 refresh failures: auth, state-unavailable, network, failed; the record; the detail
 #   AC4 a successful refresh: done, warn=merged-unavailable, the record
 #   AC5 one refresh per project: busy, the lock, a dead or old lock taken over
-#   AC6 map --forget removes one key and no file; buzz forget runs it
+#   AC6 map --forget removes one registry key and no page; buzz forget runs it
 #   AC7 a render of another repository during map --forget keeps its entry (20 rounds)
 #   AC8 open: the stub opener gets the rebuilt path; a bad file name exits 2
 #   AC9 every stdout line starts `talos-buzz `, and the stub's stdout is never echoed
@@ -34,7 +39,7 @@ cat > "$S/talos.sh" <<'TALOS_STUBb7Qx2LmPz4Wd'
 #!/usr/bin/env bash
 printf '%s|%s|%s|%s\n' "$PWD" "$*" "${PIPELINE_CONFIG-<unset>}" "${TALOS_HOME-<unset>}" >> "$(dirname "$0")/../calls"
 case "$(cat "$(dirname "$0")/mode")" in
-  ok)     echo "secret stub stdout"; echo "map=/maps/stub.html"; echo "index=/maps/index.html" ;;
+  ok)     echo "secret stub stdout"; echo "map=/maps/stub.html" ;;
   auth)   echo "gh: To authenticate, please run: gh auth login" >&2; exit 1 ;;
   az)     echo "ERROR: Please run 'az login' to setup account." >&2; exit 1 ;;
   h401)   echo "gh: Bad credentials (HTTP 401)" >&2; exit 1 ;;
@@ -45,7 +50,7 @@ case "$(cat "$(dirname "$0")/mode")" in
   other)  printf 'first line\nboom \001\033[31mred\033[0m %0300d\n\n' 0 >&2; exit 1 ;;
   warn)   echo "map=/maps/stub.html"; echo "warn reason=merged-unavailable" ;;
   slow)   sleep 3; echo "map=/maps/stub.html" ;;
-  nomap)  echo "index=/maps/index.html" ;;
+  nomap)  echo "note=stdout with no map path" ;;
 esac
 TALOS_STUBb7Qx2LmPz4Wd
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\necho "opener stdout"\n' "$OPENED" > "$BIN/open"
@@ -209,23 +214,26 @@ rm -f "$LOCK"
 # ── AC6: map --forget ────────────────────────────────────────────────────────
 put_reg "$GOOD"
 printf 'page' > "$TALOS_HOME/maps/acme-widget.html"; printf 'page' > "$TALOS_HOME/maps/acme-bare.html"
+printf 'legacy fleet page' > "$TALOS_HOME/maps/index.html"   # left by a pre-#1237 version
 mkdir -p "$TALOS_HOME/maps/.refresh"; printf '{}' > "$TALOS_HOME/maps/.refresh/acme-widget.html.json"
-maps_files() {  # every file in maps/ but the registry, its page and its lock (a forget rewrites those)
+maps_files() {  # every file in maps/ but the registry and its lock (a forget rewrites those);
+                # a legacy index.html is excluded here -- its removal by the forget is asserted below
   (cd "$TALOS_HOME/maps" && find . -type f ! -name 'index.json' ! -name 'index.html' ! -name 'index.json.lock' | sort | tr '\n' ' ')
 }
 BEFORE="$(maps_files)"
 REPO_BEFORE="$(find "$FX/r1" | sort | tr '\n' ' ')"
 OUT="$(cd "$NOGIT" && env -i PATH="$PATH" HOME="$NOGIT" TALOS_HOME="$TALOS_HOME" bash "$TALOS" map --forget acme/widget 2> "$FX/forget.err")"; RC=$?
 assert_eq "0" "$RC" "AC6 map --forget exits 0 from a directory with no git repo and no config"
-assert_contains "$OUT" "forgot=acme/widget" "AC6 map --forget prints forgot=<slug>"
-assert_contains "$OUT" "index=$TALOS_HOME/maps/index.html" "AC6 map --forget prints index=<path>"
+assert_eq "forgot=acme/widget" "$OUT" "AC6 map --forget prints only forgot=<slug> (#1237)"
+assert_not_contains "$OUT" "index=" "AC6 map --forget prints no index= line"
 assert_eq '["acme/bare"]' "$(python3 -I -c 'import json, sys; print(json.dumps(sorted(json.load(open(sys.argv[1])))))' "$TALOS_HOME/maps/index.json")" "AC6 only that key is removed"
 assert_eq "$BEFORE" "$(maps_files)" "AC6 no other file in maps/ is deleted"
 assert_eq "$REPO_BEFORE" "$(find "$FX/r1" | sort | tr '\n' ' ')" "AC6 nothing in the repository changes"
 assert_file_exists "$TALOS_HOME/maps/acme-widget.html" "AC6 the forgotten project's page stays"
 assert_file_exists "$TALOS_HOME/maps/index.json.lock" "AC6 the registry lock is maps/index.json.lock"
-assert_contains "$(cat "$TALOS_HOME/maps/index.html")" "acme/bare" "AC6 index.html is regenerated with the remaining entry"
-assert_not_contains "$(cat "$TALOS_HOME/maps/index.html")" "acme/widget" "AC6 index.html no longer lists the forgotten entry"
+assert_file_absent "$TALOS_HOME/maps/index.html" "AC6 map --forget removes a legacy index.html and writes no new one"
+assert_eq "[\"acme-bare.html\", \"$FX/r2\"]" "$(python3 -I -c 'import json, sys; e = json.load(open(sys.argv[1]))["acme/bare"]; print(json.dumps([e["file"], e["root"]]))' "$TALOS_HOME/maps/index.json")" "AC6 the registry still lists the remaining entry with its fields"
+assert_eq "false" "$(python3 -I -c 'import json, sys; print(json.dumps("acme/widget" in json.load(open(sys.argv[1]))))' "$TALOS_HOME/maps/index.json")" "AC6 the registry no longer lists the forgotten entry"
 OUT="$(cd "$NOGIT" && env -i PATH="$PATH" HOME="$NOGIT" TALOS_HOME="$TALOS_HOME" bash "$TALOS" map --forget acme/widget 2>&1)"; RC=$?
 assert_eq "2" "$RC" "AC6 an unknown slug exits 2"
 assert_eq "stop reason=usage" "$OUT" "AC6 an unknown slug is usage"
@@ -299,10 +307,13 @@ export PIPELINE_CONFIG="$FX/talos.pipeline.json"
 printf '{"vcs": {"provider": "github", "repo": "acme/widget"}}\n' > "$PIPELINE_CONFIG"
 git -C "$SANDBOX" -c user.name=t -c user.email=t@talos.invalid commit -q --allow-empty -m init
 export TALOS_HOME="$FX/home11"
+mkdir -p "$TALOS_HOME/maps"; printf 'legacy fleet page' > "$TALOS_HOME/maps/index.html"
 OUT="$(cd "$SANDBOX" && bash "$TALOS" map 2> /dev/null)"; RC=$?
 assert_eq "0" "$RC" "AC11 a plain map still exits 0"
 assert_contains "$OUT" "map=$TALOS_HOME/maps/acme-widget.html" "AC11 a plain map still prints map="
-assert_contains "$OUT" "index=$TALOS_HOME/maps/index.html" "AC11 a plain map still prints index="
+assert_eq "map=$TALOS_HOME/maps/acme-widget.html" "$OUT" "AC11 a plain map prints only map=<path> (#1237)"
+assert_not_contains "$OUT" "index=" "AC11 a plain map prints no index= line"
+assert_file_absent "$TALOS_HOME/maps/index.html" "AC11 a map run removes a legacy index.html and writes no new one"
 OUT="$(cd "$SANDBOX" && bash "$TALOS" map --bogus 2>&1)"; RC=$?
 assert_eq "2:stop reason=usage" "$RC:$OUT" "AC11 any other map argument is still usage"
 OUT="$(cd "$SANDBOX" && bash "$TALOS" map --refresh extra 2>&1)"; RC=$?

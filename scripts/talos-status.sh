@@ -52,10 +52,15 @@
 # Links (#883): the line ends with ` · dashboard ↗` and ` · board ↗`, OSC 8
 # hyperlinks (ESC ] 8 ; ; URL ESC \ text ESC ] 8 ; ; ESC \), on the issue line
 # and the idle line. The arrow tells the reader the word is a link.
-#   dashboard (the project map)
-#          file://<TALOS_HOME>/maps/<file>, the page talos-map.py renders for this
-#          repo: <file> is the entry talos-map.py's locate() names in
-#          <TALOS_HOME>/maps/index.json, shown only when that file exists.
+#   dashboard (the served one, #1237)
+#          http://127.0.0.1:<port>/map/<file>?t=<token>: <port> and <token> come
+#          from <TALOS_HOME>/ui.json, the record `talos.sh ui` writes while it
+#          listens (talos_ui_record.py reads it and decides what counts as a
+#          live server), and <file> is the entry talos-map.py's locate() names
+#          in <TALOS_HOME>/maps/index.json. The registry naming no page of this
+#          repo's links the fleet view `/` instead. With no record that passes
+#          the gate the segment is the plain text `dashboard: talos.sh ui`: the
+#          status line never links a page on disk and never starts a server.
 #   board  board.url when it is an http(s) URL; else Azure DevOps
 #          <vcs.azure.org_url>/<project>/_boards/board/t/<team>/<board> (the
 #          board.azure_team and board.azure_board keys, each part percent-encoded)
@@ -231,14 +236,29 @@ def text(v):
     return v if isinstance(v, str) else ""
 
 
-def map_url(provider, repo, az):
+def map_page(provider, repo, az):
+    """The registry's map page name for this repository, "" when it names none
+    that exists on disk."""
     slug = importlib.import_module("talos-map").locate(provider, repo, remote, text(az.get("org_url")), text(az.get("project")))[0]
     entry = read_json(os.path.join(home, "maps", "index.json")).get(slug)
     name = entry.get("file") if isinstance(entry, dict) else None
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+\.html", name):
         return ""
-    page = os.path.join(home, "maps", name)
-    return "file://" + urllib.parse.quote(page, safe="/") if os.path.isfile(page) else ""
+    return name if os.path.isfile(os.path.join(home, "maps", name)) else ""
+
+
+def dashboard_url(provider, repo, az):
+    """This project's page on the one running dashboard server (#1237): its map
+    page when the registry names one, else the fleet view. "" when no server
+    recorded itself in <TALOS_HOME>/ui.json -- nothing is ever linked at a
+    path on disk, and no server is started to make the link true. Imported the
+    way talos-map is: a home without the module gets the plain hint."""
+    ui = importlib.import_module("talos_ui_record")
+    record = ui.read(ui.path(home))
+    if not record:
+        return ""
+    name = map_page(provider, repo, az)
+    return ui.url(record["port"], record["token"], "/map/" + name if name else "/")
 
 
 def board_url(provider, repo, az):
@@ -261,21 +281,27 @@ def board_url(provider, repo, az):
 
 
 def link_parts():
-    """The link suffix, "" when links are off or none applies. Never raises."""
+    """The link suffix, "" when links are off. Never raises. The dashboard
+    always has a segment: the link when a server recorded itself, the command
+    that starts one when none did (#1237)."""
     if os.environ.get("TALOS_STATUSLINE_LINKS") == "0":
         return ""
     vcs = section("vcs")
     provider, repo = text(vcs.get("provider")), text(vcs.get("repo")) or text(cfg.get("repo"))
     az = vcs.get("azure") if isinstance(vcs.get("azure"), dict) else {}
-    out = ""
-    for word, build in (("dashboard ↗", map_url), ("board ↗", board_url)):
-        try:
-            url = build(provider, repo, az)
-        except Exception as e:
-            dbg("%s link: %s" % (word, type(e).__name__))
-            url = ""
-        if url:
-            out += " · " + osc(url, word)
+    try:
+        url = dashboard_url(provider, repo, az)
+    except Exception as e:
+        dbg("dashboard link: %s" % type(e).__name__)
+        url = ""
+    out = " · " + (osc(url, "dashboard ↗") if url else "dashboard: talos.sh ui")
+    try:
+        url = board_url(provider, repo, az)
+    except Exception as e:
+        dbg("board link: %s" % type(e).__name__)
+        url = ""
+    if url:
+        out += " · " + osc(url, "board ↗")
     return out
 
 

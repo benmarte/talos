@@ -448,21 +448,27 @@
 #   wait: draft ci human-merge blocked owner lease none dependency batched cap unassigned
 #
 # map     The project map (#614): one self-contained HTML page for this repository
-#         and an index of every repository rendered under TALOS_HOME, from local
-#         records only (the events log, the state snapshot `run` writes, the title
-#         cache): map=<TALOS_HOME>/maps/<owner>-<name>.html and
-#         index=<TALOS_HOME>/maps/index.html. No network or provider call.
+#         and the registry of every repository rendered under TALOS_HOME, from
+#         local records only (the events log, the state snapshot `run` writes, the
+#         title cache): map=<TALOS_HOME>/maps/<owner>-<name>.html and
+#         <TALOS_HOME>/maps/index.json. No network or provider call. The registry
+#         is what the served fleet view (`/` of `talos.sh ui`) shows; no index
+#         page is written (#1237).
 #         `map.enabled: false` turns off `run`'s snapshot and renders, not this
-#         command. `map --forget <slug>` removes one repository from the index
-#         (forgot=<slug> index=<html>); it needs only TALOS_HOME and deletes no page.
+#         command. `map --forget <slug>` removes one repository from the registry
+#         (forgot=<slug>); it needs only TALOS_HOME and deletes no page.
 # map-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable map-failed
 #   stop: all of them (exit 2 for usage; else 1)
 #
-# settings  The local settings page (#1146, editing #1147, projects #1148):
-#         `settings [--repo DIR] [--port N] [--no-open]` runs talos-settings.py in
-#         the foreground, bound
+# settings  The settings pages of the one served dashboard (#1146, editing #1147,
+#         projects #1148, one dashboard #1237):
+#         `settings [--repo DIR] [--port N] [--no-open]` runs the same server as
+#         `ui` (see it for the record, the one-server rule and the routes) in the
+#         foreground, bound
 #         to 127.0.0.1 only (the OS picks the port unless --port is given), and
-#         prints `settings=http://127.0.0.1:<port>/?t=<token>`, then serves until
+#         prints `settings=http://127.0.0.1:<port>/project/<slug>?t=<token>`, the
+#         settings page of this checkout's project, or `/global?t=<token>` when the
+#         registry names no entry for it; then serves until
 #         SIGINT/SIGTERM or TALOS_SETTINGS_IDLE_S (600) seconds without a request:
 #         `settings: closed reason=<idle|signal>`, exit 0. It opens the URL unless
 #         --no-open or TALOS_SETTINGS_NO_OPEN=1. It reads the global config file
@@ -472,27 +478,33 @@
 #         that did not finish, refuses the save), only the file the page showed is
 #         written (`other-file` when its path changed since), a file changed on
 #         disk is not overwritten, and no save lands while a live run holds the
-#         repository (for the global file: any repository of the map's index) or
+#         repository (for the global file: any repository of the map's registry) or
 #         while that cannot be read (`run-unknown`). Each file written prints
 #         `settings: saved file=<path> keys=<n>`. The projects it lists and picks
 #         from are the map's registry (<TALOS_HOME>/maps/index.json): a checkout
 #         it starts in that no entry names is added by running `map` there (that
-#         writes its map page), "Add a project" does the same for a folder holding
-#         .git, and "Remove from list" runs `map --forget`; "Link to" opens an
-#         unlinked <TALOS_HOME>/*.pipeline.json as a project's file for that
-#         session only.
+#         writes its map page), "Add a project" on the fleet view does the same for
+#         a folder holding .git, and "Remove from list" runs `map --forget`;
+#         "Link to" opens an unlinked <TALOS_HOME>/*.pipeline.json as a project's
+#         file for that session only.
 # settings-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)
 #
-# ui      The dashboard and the settings page together (#1213):
+# ui      The one served dashboard (#1213, one dashboard #1237):
 #         `ui [--repo DIR] [--port N] [--no-open]` renders this repository's map
 #         best-effort (a failed render changes nothing: an existing page is
 #         served as it is, none means the fallback URL) and then runs the same
 #         settings server with --ui. It prints one `ui=http://127.0.0.1:<port>/
-#         map/<file>?t=<token>` line naming this checkout's dashboard page, or
-#         the settings root `/?t=<token>` when the registry has no page for it,
-#         and serves /map/<file> (the map pages, their gear command replaced by
-#         links to the settings pages) beside them. Same token, cookie, idle
+#         map/<file>?t=<token>` line naming this checkout's dashboard page, or the
+#         fleet view `/?t=<token>` when the registry has no page for it, and serves
+#         `/` (the fleet view: one card per registry entry, its add/forget/link
+#         controls), `/map/<file>` (the map pages, their gear linking straight
+#         into the settings pages) and the settings pages beside them.
+#         While it runs it records itself in <TALOS_HOME>/ui.json (pid, port,
+#         token, mode 0600) and removes the record when it exits; the status line
+#         links `dashboard ↗` at it. A second `ui` or `settings` while one runs
+#         prints that server's URL and exits 0 without binding a port: one
+#         dashboard at a time, still no daemon. Same token, cookie, idle
 #         exit and `settings: closed` line as `settings`.
 # ui-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)
@@ -913,25 +925,29 @@ _talos_help_text() {
   done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft] [--ci-pending]
                                      end-of-stage bookkeeping: board, role relay,
                                      post_stage, spend block, lifecycle event
-  map [--refresh|--forget <slug>]    the project map: map=<html> index=<html> (local
+  map [--refresh|--forget <slug>]    the project map: map=<html> (local
                                      records only; --refresh first reads the provider:
                                      one collect, the merged PRs of the last 7 days;
-                                     --forget drops <slug> from the index, forgot=<slug>)
+                                     --forget drops <slug> from the registry, forgot=<slug>)
   settings [--repo DIR] [--port N] [--no-open]
-                                     serve a page that shows and edits every config
+                                     the settings pages of the one served dashboard:
+                                     shows and edits every config
                                      key at every layer, for every project of the
-                                     map's index, on 127.0.0.1, in the foreground:
-                                     one settings=<url with token> line, then it
+                                     map's registry, on 127.0.0.1, in the foreground:
+                                     one settings=<url with token> line naming this
+                                     checkout's project page (or /global), then it
                                      serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
                                      (600) idle seconds; --no-open (or
-                                     TALOS_SETTINGS_NO_OPEN=1) opens no browser
+                                     TALOS_SETTINGS_NO_OPEN=1) opens no browser;
+                                     while a server runs, this prints its URL and
+                                     exits 0
   ui [--repo DIR] [--port N] [--no-open]
-                                     the settings server and this repository's
-                                     dashboard together: renders the map
-                                     best-effort, then serves it under /map/
-                                     with its gear command replaced by settings
-                                     links; one ui=<url with token> line naming
-                                     the dashboard page (the settings root when
+                                     the one served dashboard: renders this
+                                     repository's map best-effort, then serves
+                                     `/` (the fleet view), `/map/<file>` (the map
+                                     pages) and the settings pages; one
+                                     ui=<url with token> line naming
+                                     the dashboard page (the fleet view when
                                      no page names this checkout), same idle
                                      exit and messages as `settings`
   state [--summary]                  the normalised run state as one state=<JSON>
@@ -6468,8 +6484,8 @@ _talos_emit_next_wait() { printf '%s\0%s\0' action "${1#action=}" >> "$_TALOS_OU
 # ── map (#614) ───────────────────────────────────────────────────────────────
 # _talos_map_render: the project map from local records only (talos-map.py):
 # the events log, the run's state snapshot (<state dir>/state.json) and the
-# title cache pipeline-meta.sh keeps. Prints map=<path> and index=<path> on
-# success; non-zero on failure. No network, no provider call.
+# title cache pipeline-meta.sh keeps. Prints map=<path> on success; non-zero on
+# failure. No network, no provider call.
 _talos_map_render() {  # extra arguments go to talos-map.py (--missing-titles)
   local _sd _ep _st _r _v _rt _pc=""
   _sd="$(_talos_state_dir)" || return 1
@@ -6550,7 +6566,7 @@ for i in items if isinstance(items, list) else []:
 }
 
 # _talos_map_forget <slug>: `map --forget` (#904): drop one repository from the
-# registry under its lock and redraw the index. It needs only TALOS_HOME: no
+# registry under its lock. It needs only TALOS_HOME: no
 # config, no git repository, no scratch dir. An unknown slug (or one that is no
 # <owner>/<name> key) is usage; the registry changes nothing else.
 _talos_map_forget() {
@@ -6560,13 +6576,13 @@ _talos_map_forget() {
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
   _l="$(python3 -I "$SCRIPT_DIR/talos-map.py" --home "${TALOS_HOME:-$HOME/.talos}" --forget "$1" 2>/dev/null < /dev/null)" || _rc=$?
   case "$_rc" in
-    0) sed -n -e '/^forgot=/p' -e '/^index=/p' <<< "$_l" ;;
+    0) sed -n '/^forgot=/p' <<< "$_l" ;;
     2) _talos_stop usage 2 ;;
     *) _talos_stop map-failed ;;
   esac
 }
 
-# map [--refresh|--forget <slug>]: render the project map and the index (#614).
+# map [--refresh|--forget <slug>]: render the project map (#614).
 # --refresh first reads the provider (_talos_map_refresh); a plain map stays
 # offline; --forget drops a repository from the registry (_talos_map_forget).
 _talos_map() {
@@ -6587,44 +6603,43 @@ _talos_map() {
   local _l
   _l="$(_talos_map_render 2>/dev/null)" || _talos_stop map-failed
   _talos_emit map "$(sed -n 's/^map=//p' <<< "$_l")"
-  _talos_emit index "$(sed -n 's/^index=//p' <<< "$_l")"
   _talos_flush
 }
 
-# settings [--repo DIR] [--port N] [--no-open]: the local settings page (#1146,
-# #1147, #1148, #1150). No _talos_prepare: a broken config file is something the
-# page shows, not a reason to refuse. exec, so signals reach the server itself.
-_talos_settings() {
+# _talos_dashboard <ui|settings> [args...]: the one launcher of the served
+# dashboard (#1237). `ui` names this checkout's dashboard page, `settings` its
+# settings page; both exec the same server, and the server prints the URL of the
+# one it is serving -- or of a server already running, and exits (#1213). The
+# prepare and the map render run in a subshell and are best effort: a broken
+# config file is something the page shows, not a reason to refuse, and an
+# existing page is served as it is when the render fails. Like `map` it needs no
+# runner CLI: it dispatches no stage (#907). exec, so signals reach the server.
+_talos_dashboard() {
+  local _verb="$1"
+  shift
   [ -f "$SCRIPT_DIR/talos-settings.py" ] && [ -f "$SCRIPT_DIR/talos_settings_save.py" ] \
     && [ -f "$SCRIPT_DIR/talos_settings_js.py" ] && [ -f "$SCRIPT_DIR/talos_settings_projects.py" ] \
-    && [ -f "$SCRIPT_DIR/talos_settings_raw.py" ] \
-    && [ -f "$SCRIPT_DIR/talos-map.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] || _talos_stop scripts-missing
-  command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
-  exec python3 -I "$SCRIPT_DIR/talos-settings.py" "$@"
-}
-
-# ui [--repo DIR] [--port N] [--no-open]: the settings server and this
-# repository's dashboard together (#1213). The same file and python checks as
-# `settings`; the map render before the server starts is best effort (an
-# existing page is served as it is, and `ui` falls back to the settings root
-# when there is none), so a render failure never stops the server. Like `map`
-# it needs no runner CLI: it dispatches no stage (#907).
-_talos_ui() {
-  [ -f "$SCRIPT_DIR/talos-settings.py" ] && [ -f "$SCRIPT_DIR/talos_settings_save.py" ] \
-    && [ -f "$SCRIPT_DIR/talos_settings_js.py" ] && [ -f "$SCRIPT_DIR/talos_settings_projects.py" ] \
-    && [ -f "$SCRIPT_DIR/talos_settings_raw.py" ] \
-    && [ -f "$SCRIPT_DIR/talos-map.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] || _talos_stop scripts-missing
+    && [ -f "$SCRIPT_DIR/talos_settings_raw.py" ] && [ -f "$SCRIPT_DIR/talos_ui_record.py" ] \
+    && [ -f "$SCRIPT_DIR/talos-map.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] \
+    || _talos_stop scripts-missing
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
   export TALOS_PROFILE_RUNNER_OPTIONAL=1
   # The render needs the config (events.path, vcs.*, the stage timeouts): an
   # unprepared cfg is undefined and the render would rewrite the page and the
-  # registry entry from no config at all. The subshell keeps the best-effort
-  # promise: _talos_prepare stops on a broken config, and a stop there must
-  # not stop the server, which serves any page already on disk.
-  ( _talos_prepare ui pipeline-config.sh pipeline-cfg-cache.sh talos-map.py talos_events.py \
+  # registry entry from no config at all.
+  ( _talos_prepare "$_verb" pipeline-config.sh pipeline-cfg-cache.sh talos-map.py talos_events.py \
       && _talos_map_render ) >/dev/null 2>&1 || true
-  exec python3 -I "$SCRIPT_DIR/talos-settings.py" --ui "$@"
+  if [ "$_verb" = ui ]; then set -- --ui "$@"; fi
+  exec python3 -I "$SCRIPT_DIR/talos-settings.py" "$@"
 }
+
+# settings [--repo DIR] [--port N] [--no-open]: the settings page of the one
+# served dashboard (#1146, #1147, #1148, #1150, one dashboard #1237).
+_talos_settings() { _talos_dashboard settings "$@"; }
+
+# ui [--repo DIR] [--port N] [--no-open]: the one served dashboard, this
+# repository's page of it (#1213, one dashboard #1237).
+_talos_ui() { _talos_dashboard ui "$@"; }
 
 # _talos_run_snapshot <active|end> [<end line>]: the run's state snapshot
 # (<state dir>/state.json), which the map reads for its queue view (#614). A

@@ -7,7 +7,8 @@
 #   AC2 a failed or capped read: exit 1, no partial output; file: exit 2; a
 #       missing or malformed --since: exit 1
 #   AC3 --refresh: exactly one collect, one list-merged-prs, at most one
-#       list-issues; prints map= and index=
+#       list-issues; prints map= and no index= (#1237: the fleet view is served
+#       from the registry, so no index page exists to print)
 #   AC4 the page counts the provider's merges of the last 7 days and lists as
 #       In flight only the collect's live issues
 #   AC5 "merged elsewhere" rows: no stage bar; a PR with no issue is one; a merge
@@ -250,7 +251,7 @@ json.dump([{"number": 101, "issue": 60, "title": "feat: sixty by provider", "mer
 refresh
 assert_eq "0" "$RC" "AC3 map --refresh exits 0 ($ERR)"
 assert_contains "$OUT" "map=" "AC3 prints map="
-assert_contains "$OUT" "index=" "AC3 prints index="
+assert_not_contains "$OUT" "index=" "AC3 prints no index= line (#1237)"
 assert_eq "1" "$(count_calls '^collect$')" "AC3 exactly one collect"
 assert_eq "1" "$(count_calls '^vcs list-merged-prs')" "AC3 exactly one list-merged-prs"
 assert_eq "0" "$(count_calls '^vcs list-issues')" "AC3 no list-issues when every listed issue has a cached title"

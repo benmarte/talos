@@ -114,8 +114,11 @@ SRV_PID=$!
 PIDS="$SRV_PID"
 wait_until 20 started
 URL="$(sed -n 's/^settings=//p' "$SRV_OUT")"
-BASE="${URL%%/\?t=*}"
-PORT="${BASE##*:}"
+# The launch line names a page (#1237), so the origin is what is left after the
+# query and the path are dropped -- not everything before "?t=".
+HOSTPORT="${URL#*://}"; HOSTPORT="${HOSTPORT%%/*}"
+BASE="http://$HOSTPORT"
+PORT="${HOSTPORT##*:}"
 TOKEN="${URL##*\?t=}"
 req() { curl -s --max-time 30 --noproxy '*' "$@"; }
 RESP="$BOX/resp.json"
