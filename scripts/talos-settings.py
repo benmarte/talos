@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""talos-settings.py -- the local settings page (#1146, editing #1147, projects
-#1148, raw JSON #1150).
+"""talos-settings.py -- the one served dashboard: the fleet view, the map pages
+and the settings pages (#1146, editing #1147, projects #1148, raw JSON #1150,
+one dashboard #1237).
 
-Run through `talos.sh settings [--repo DIR] [--port N] [--no-open]`, which
-starts it as `python3 -I`, or through `talos.sh ui`, which adds `--ui`: the
-printed link then names the project's dashboard page and /map/ serves the map
-pages with their gear command replaced by settings links (#1213).
-A foreground server on 127.0.0.1 only: no daemon, no
-pid file. The one request that writes a config file is POST /save
+Run through `talos.sh ui` or `talos.sh settings [--repo DIR] [--port N]
+[--no-open]` -- the same server either way, launched by the same code. `--ui`
+only changes the link it prints: the project's dashboard page instead of its
+settings page. Its routes are `/` the fleet view of every registered project,
+`/map/<file>` a map page as talos-map.py wrote it, `/project/<slug>` and
+`/global` the settings pages.
+A foreground server on 127.0.0.1 only: no daemon. While it runs it records
+itself in <TALOS_HOME>/ui.json (talos_ui_record.py) so that a second `talos.sh
+ui` prints this server's URL instead of starting another listener, and the
+status line can link the dashboard; it removes the record when it exits. The
+one request that writes a config file is POST /save
 (talos_settings_save.py; the checks and moves of talos_settings_raw.py write
 nothing); the project list is the map's registry, changed only through
 `talos.sh map` (talos_settings_projects.py). It exits 0 after
@@ -46,6 +52,7 @@ from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
 from talos_settings_save import read_layer
 import talos_ui
+import talos_ui_record
 
 MAX_BODY = 1 << 20
 POSTS = dict(talos_settings_projects.POSTS)  # every POST but /save
@@ -134,16 +141,14 @@ def maps_dir():
     return os.path.join(os.path.dirname(global_config_path()), "maps")
 
 
-def ui_path(scope):
+def ui_path(project):
     """The path of the `ui=` start line (#1213): the dashboard page of the
-    server's own project -- the registry entry's file, used only when it is a
-    plain page name that exists under the maps directory -- else the settings
-    root."""
-    project = scope.server_project
+    checkout the command ran in -- the registry entry's file, used only when it
+    is a plain page name that exists under the maps directory -- else the fleet
+    view, which is the dashboard's root."""
     if not project:
         return "/"
-    entries, _ = talos_settings_projects.registry(global_config_path())
-    entry = entries.get(project.slug)
+    entry = talos_settings_projects.registry(global_config_path())[0].get(project.slug)
     name = entry.get("file") if isinstance(entry, dict) else None
     if isinstance(name, str) and MAP_PAGE.fullmatch(name) \
             and os.path.isfile(os.path.join(maps_dir(), name)):
@@ -151,13 +156,33 @@ def ui_path(scope):
     return "/"
 
 
-def gear_links(slug):
-    """The served form of the map page's gear dropdown (#1213): the same gear
-    icon, now a link to this server's settings pages, plus a link to the
-    global page. Both land where the dropdown sat, inside <header>."""
-    return ('<a class="dd-btn" href="%s" title="Project settings" aria-label="Project settings">%s</a>'
-            '<a class="dd-btn" href="/global" title="Global settings">Global settings</a>'
-            % (esc(talos_settings_projects.url_of(slug)), talos_ui.GEAR_SVG))
+def settings_path(project):
+    """The path of the `settings=` start line (#1237): the settings page of the
+    checkout the command ran in, when the registry names it and its folder is
+    still there -- the page the fleet view links -- else the global page."""
+    if not project:
+        return "/global"
+    entry = talos_settings_projects.registry(global_config_path())[0].get(project.slug)
+    if isinstance(entry, dict) and talos_settings_projects.present(entry):
+        return talos_settings_projects.url_of(project.slug)
+    return "/global"
+
+
+def start_page(project, ui_mode):
+    """The page the start line names: this checkout's dashboard in `ui` mode,
+    its settings page in `settings` mode (#1237)."""
+    return ui_path(project) if ui_mode else settings_path(project)
+
+
+def open_url(url, no_open):
+    """Hand the URL to the desktop's opener, unless told not to. Best effort: a
+    machine with no opener still gets the line it can paste."""
+    if no_open or os.environ.get("TALOS_SETTINGS_NO_OPEN") == "1":
+        return
+    opener = shutil.which("open" if sys.platform == "darwin" else "xdg-open")
+    if opener:
+        subprocess.Popen([opener, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
 
 
 def find_project(repo):
@@ -741,9 +766,10 @@ class Config:
 Scope = collections.namedtuple("Scope", "table server_project links")
 
 
-def projects_page(scope, query):
+def fleet_page(scope):
+    """The dashboard's root: one card per registered project (#1237)."""
     config = Config(scope.table, None)
-    body, problem = talos_settings_projects.projects_body(scope, config.global_path, config.active, query)
+    body, problem = talos_settings_projects.fleet_body(scope, config.global_path)
     config.problems.append(problem)
     return config.document("Talos projects", scope, body, editable=False)
 
@@ -755,8 +781,8 @@ def render(scope, path, query):
     if own:
         own = talos_settings_projects.resolve(scope, entries, own.slug)
     view = query.get("view", [""])[0]
-    if path == "/projects":
-        return projects_page(scope, query)
+    if path == "/":
+        return fleet_page(scope)
     if path == "/json":
         project = None if query.get("file") == ["global"] else own
         if "project" in query:
@@ -764,9 +790,7 @@ def render(scope, path, query):
             if not project:
                 return None
         return Config(scope.table, project).raw_page(scope)
-    if path == "/" and own:
-        return Config(scope.table, own).scope_page(scope, path, view)
-    if path in ("/", "/global"):
+    if path == "/global":
         return Config(scope.table, None).scope_page(scope, "/global", view)
     if path.startswith("/project/"):
         project = talos_settings_projects.resolve(scope, entries, urllib.parse.unquote(path[len("/project/"):]))
@@ -860,10 +884,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def serve_map(self, path):
         """GET /map/<file> (#1213): one of the map pages under the maps
-        directory, served as written except that a page whose file a registry
-        entry names gets its gear command block replaced by links into this
-        server. A name that is not a plain html page name, or a file that is
-        not inside the maps directory, is 404 like any unknown path."""
+        directory, served exactly as talos-map.py wrote it -- the page already
+        links this server's settings pages (#1237). A name that is not a plain
+        html page name, or a file that is not inside the maps directory, is 404
+        like any unknown path."""
         name = urllib.parse.unquote(path[len("/map/"):])
         if not MAP_PAGE.fullmatch(name):
             return self.reply(404, "not found\n")
@@ -875,12 +899,6 @@ class Handler(BaseHTTPRequestHandler):
                 text = f.read()
         except OSError:
             return self.reply(404, "not found\n")
-        if talos_ui.GEAR_OPEN in text:
-            entries, _ = talos_settings_projects.registry(global_config_path())
-            slug = next((k for k, v in entries.items()
-                         if isinstance(v, dict) and v.get("file") == name), "")
-            if slug:
-                text = talos_ui.GEAR_RE.sub(lambda _m: gear_links(slug), text, count=1)
         self.csp = MAP_CSP
         return self.reply(200, text, "text/html")
 
@@ -964,6 +982,17 @@ def main():
     idle = int(idle) if re.match(r"[1-9][0-9]{0,8}\Z", idle) else 600
 
     project = find_project(args.repo)
+    # One dashboard at a time (#1237): a record that passes the gate names a
+    # server already listening, so this command points at it and binds nothing
+    # -- no adopt, no render, no port. The record's own token rides along, so
+    # the page opens without a typed one.
+    record_path = talos_ui_record.path(os.path.dirname(global_config_path()))
+    live = talos_ui_record.read(record_path)
+    if live:
+        url = talos_ui_record.url(live["port"], live["token"], start_page(project, args.ui))
+        print(("ui=" if args.ui else "settings=") + url, flush=True)
+        open_url(url, args.no_open)
+        return
     if project:  # before the URL is printed: the first page lists it
         project = talos_settings_projects.adopt(global_config_path(), project)
     scope = Scope(load_table(), project, {})
@@ -975,6 +1004,14 @@ def main():
     server.token = secrets.token_hex(32)
     server.save_lock = threading.Lock()
     server.timeout = 0.2
+    # Bound and tokened: now the record can name this server. A home we cannot
+    # write costs the reuse check and the status line link, not the dashboard.
+    try:
+        talos_ui_record.write(record_path, os.getpid(), server.server_port, server.token)
+    except OSError as error:
+        sys.stderr.write("settings: no ui.json record (%s): a second `talos.sh ui` would start "
+                         "another server, and the status line cannot link this one\n"
+                         % type(error).__name__)
 
     closing = []
     for number in (signal.SIGINT, signal.SIGTERM):
@@ -982,14 +1019,9 @@ def main():
     # In ui mode the printed link is the project's own dashboard page, when the
     # registry has one for this checkout; every other message keeps the
     # settings: prefix (#1213).
-    url = "http://127.0.0.1:%d%s?t=%s" % (server.server_port,
-                                          ui_path(scope) if args.ui else "/",
-                                          server.token)
+    url = talos_ui_record.url(server.server_port, server.token, start_page(project, args.ui))
     print(("ui=" if args.ui else "settings=") + url, flush=True)
-    opener = shutil.which("open" if sys.platform == "darwin" else "xdg-open")
-    if opener and not args.no_open and os.environ.get("TALOS_SETTINGS_NO_OPEN") != "1":
-        subprocess.Popen([opener, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
+    open_url(url, args.no_open)
 
     server.last_request = time.monotonic()
     while not closing:
@@ -997,6 +1029,9 @@ def main():
         if time.monotonic() - server.last_request >= idle:
             closing.append("idle")
     server.server_close()
+    # Stop naming this server only if the record is still ours: one a newer
+    # server wrote is theirs to remove.
+    talos_ui_record.clear(record_path, os.getpid())
     with server.save_lock:  # a save in flight finishes first
         print("settings: closed reason=%s" % closing[0], flush=True)
 

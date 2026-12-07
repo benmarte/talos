@@ -1,10 +1,12 @@
-"""talos_settings_projects.py -- the project picker and the Projects page of the
-settings page (#1148).
+"""talos_settings_projects.py -- the project picker and the fleet view of the
+served dashboard (#1148, one dashboard #1237).
 
 The list of projects is the project map's registry, <TALOS_HOME>/maps/index.json:
 there is no second list, and only `talos.sh map` (offline) and `map --forget`
 write it. "Link to..." is a choice of this server's session and writes nothing.
-Stdlib only.
+The fleet view is the dashboard's `/`: one card per registered project, linking
+that project's map page and its settings page, and holding the add, forget and
+link controls. Stdlib only.
 """
 
 import collections
@@ -22,8 +24,6 @@ from talos_settings_save import Refused, bad
 HERE = os.path.dirname(os.path.abspath(__file__))
 RECENT = 5
 MAP_TIMEOUT_S = 60
-PROVIDERS = (("github", "GitHub"), ("azure", "Azure"), ("gitlab", "GitLab"))
-SORTS = (("active", "last active"), ("name", "name"), ("keys", "keys set"))
 
 # root is the checkout; path its config file; pointed: that file was named, so
 # its absence is a problem to show.
@@ -133,6 +133,7 @@ def facts(scope, entries, talos_map, slug):
     return {"slug": slug, "root": text(entry, "root"), "provider": text(entry, "provider"),
             "missing": gone, "path": path, "linked": slug in scope.links,
             "config": text(entry, "config"), "keys": keys, "profile": profile,
+            "file": text(entry, "file"),
             "line": text(entry, "line"), "active": text(entry, "updated")[:10],
             "badge": "folder missing" if gone else badge(talos_map, slug, entry),
             "url": "" if gone else url_of(slug)}
@@ -193,43 +194,36 @@ def picker_html(scope, global_path, current):
             'placeholder="Search %d projects by name or path…">'
             '<p><a href="/global">Global</a><small><code>%s</code></small></p>%s'
             '<small id="pick-title">%s</small><ul id="pick-list">%s</ul>'
-            '<p class="foot"><a href="/projects">All projects (%d) →</a> '
-            '<a href="/projects#add">+ Add a project…</a></p></div></details>'
+            '<p class="foot"><a href="/">All projects (%d) →</a> '
+            '<a href="/#add">+ Add a project…</a></p></div></details>'
             % (esc(name), esc(path), " · " + esc(keys) if keys else "", total, esc(global_path),
                unlisted, esc(listed["title"]), "".join(rows), total))
 
 
-# ── the Projects page ────────────────────────────────────────────────────────
+# ── the fleet view ───────────────────────────────────────────────────────────
 def options(choices, chosen):
     return "".join('<option value="%s"%s>%s</option>' % (
         esc(value), " selected" if value == chosen else "", esc(label)) for value, label in choices)
 
 
-def row_html(one, global_active):
-    if one["linked"]:
-        config = "<code>%s</code><small>linked for this session</small>" % esc(one["path"])
-    elif one["config"]:
-        config = "<code>%s</code><small>PIPELINE_CONFIG of its last run</small>" % esc(one["config"])
-    elif one["missing"]:
-        config = "-"
-    else:
-        config = "none yet" if one["keys"] is None else "<code>%s</code>" % esc(one["path"])
-    action = "" if one["missing"] else '<a href="%s">%s</a>' % (
-        esc(one["url"]), "Set up" if one["keys"] is None else "Open")
+def card_html(one):
+    """One fleet card (#1237): the project's name links the map page the
+    registry names for it, its settings page and the forget menu sit in the
+    foot. A project whose folder is gone links neither: there is nothing to
+    open, only the registry entry left to remove."""
+    name = esc(one["slug"])
+    if one["file"] and not one["missing"]:
+        name = '<a href="/map/%s">%s</a>' % (urllib.parse.quote(one["file"], safe=""), name)
+    settings = '<a href="%s">Settings</a>' % esc(one["url"]) if one["url"] else ""
     menu = ('<details class="menu"><summary title="more">⋯</summary><small>Removes this project from '
             "Talos's list only: no file and no config is deleted.</small>"
             '<button type="button" data-forget="%s">Remove from list</button></details>' % esc(one["slug"]))
-    cells = (("project", "<b>%s</b><small><code>%s</code></small>" % (esc(one["slug"]), esc(one["root"] or "-"))),
-             ("provider", esc(one["provider"] or "-")),
-             ("config", config),
-             ("keys", "-" if one["keys"] is None else str(one["keys"])),
-             ("profile", esc(one["profile"] or "global (%s)" % (global_active or "none"))),
-             ("activity", esc(one["line"] or "-") + badge_html(one["badge"])),
-             ("active", esc(one["active"] or "-")),
-             ("actions", action + menu))
-    return '<tr data-slug="%s"%s>%s</tr>' % (
-        esc(one["slug"]), ' class="missing"' if one["missing"] else "",
-        "".join('<td data-col="%s">%s</td>' % cell for cell in cells))
+    return ('<div class="card%s"><h3>%s%s</h3><p class="mono">%s</p><p><code>%s</code></p>'
+            '<div class="foot"><small>%s</small><span>%s%s</span></div></div>'
+            % (" missing" if one["missing"] else "", name, badge_html(one["badge"]),
+               esc(one["line"] or "-"), esc(one["root"] or "-"),
+               esc("active " + one["active"] if one["active"] else "never mapped"),
+               settings, menu))
 
 
 def unlinked(global_path, entries):
@@ -260,34 +254,24 @@ def unlinked_html(scope, global_path, entries):
             % ("".join(items) or "<li>None.</li>"))
 
 
-def projects_body(scope, global_path, global_active, query):
-    """(body, problem) of /projects, filtered and sorted by its query."""
+def fleet_body(scope, global_path):
+    """(body, problem) of the fleet view `/` (#1237): every registered project,
+    newest first, and the three controls that change the list. The page this
+    replaces filtered a table of the same rows; a card grid of the recent
+    projects needs no filter of its own — the header's picker searches the
+    same registry."""
     entries, problem = registry(global_path)
-    needle, provider, order = (query.get(k, [""])[0] for k in ("q", "provider", "sort"))
     talos_map = talos_settings_save.load_map()
-    rows = [facts(scope, entries, talos_map, slug) for slug in newest(entries)]
-    low = needle.strip().lower()
-    rows = [r for r in rows if low in r["slug"].lower() or low in r["root"].lower()]
-    if provider in dict(PROVIDERS):
-        rows = [r for r in rows if r["provider"] == provider]
-    if order == "name":
-        rows.sort(key=lambda r: r["slug"].lower())
-    elif order == "keys":
-        rows.sort(key=lambda r: -(r["keys"] or 0))  # stable: newest first among equals
-    head = ("Project", "Provider", "Config file", "Keys set", "Profile", "Activity", "Last active", "")
-    table = ("<table><tr>%s</tr>%s</table>" % ("".join("<th>%s</th>" % h for h in head),
-                                               "".join(row_html(r, global_active) for r in rows)))
-    body = ('<div class="layout"><main><h1>Projects</h1><form id="filters" method="get" action="/projects">'
-            '<input type="search" name="q" value="%s" placeholder="Search by name or path"> '
-            '<label>Provider <select name="provider">%s</select></label> '
-            '<label>Sort by <select name="sort">%s</select></label> <button>Apply</button></form>%s%s'
+    cards = [card_html(facts(scope, entries, talos_map, slug)) for slug in newest(entries)]
+    note = "" if cards else ("<p>No project is registered yet. Run <code>talos.sh map</code> in a "
+                             "checkout, or add one below.</p>")
+    body = ('<div class="layout"><main><h1>Projects</h1><p class="meta">%s</p><div class="fleet">%s</div>%s'
             '<form id="add"><h2>Add a project…</h2><input name="path" size="60" '
             'placeholder="/absolute/path/to/a/checkout"> <button>Add</button>'
             "<small>A folder holding .git; <code>talos.sh map</code> runs there, offline.</small>"
             '<p class="error" role="alert"></p></form></main>%s</div>'
-            % (esc(needle), options((("", "All"),) + PROVIDERS, provider), options(SORTS, order or "active"),
-               table, "" if rows else "<p>No project matches.</p>",
-               unlinked_html(scope, global_path, entries)))
+            % (esc("%d project%s registered, newest first." % (len(cards), "" if len(cards) == 1 else "s")),
+               "".join(cards), note, unlinked_html(scope, global_path, entries)))
     return body, problem
 
 
@@ -421,4 +405,5 @@ def post_link(scope, global_path, raw):
     return {"ok": True, "url": url_of(slug)}
 
 
-POSTS = {"/projects/add": post_add, "/projects/forget": post_forget, "/projects/link": post_link}
+# The three requests the fleet view makes, at the dashboard's own root (#1237).
+POSTS = {"/add": post_add, "/forget": post_forget, "/link": post_link}

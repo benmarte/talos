@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """talos-ui.py -- the shared design system for Talos's two HTML surfaces.
 
-talos-map.py (the project map + the Fleet index) and talos-settings.py (the
-settings server) import CSS and small markup/JS helpers from here, so the two
-pages cannot drift: one token block, one component set, one palette.
+talos-map.py (a project's map page) and talos-settings.py (the served
+dashboard: the fleet view, the map pages and the settings pages) import CSS and
+small markup/JS helpers from here, so the two cannot drift: one token block,
+one component set, one palette.
 
 Fully offline: system font stacks only, no external URLs, no webfonts. The map
 page keeps its script-free CSP (default-src 'none'), so its theme switch is
@@ -16,21 +17,13 @@ Palette: the status pair fail/redo is colorblind-validated (deutan and normal
 separation), never color-alone -- every state also carries a word.
 """
 
-import re
-
-# The gear icon in one place: talos-map.py puts it in the map page's gear
-# dropdown, and talos-settings.py reuses it for the settings link it serves in
-# that dropdown's place (#1213).
+# The gear icon in one place: talos-map.py puts it in the map header's settings
+# link, whose target is the settings page of that project (#1237).
 GEAR_SVG = ('<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
             'stroke-width="1.5" aria-hidden="true">'
             '<circle cx="8" cy="8" r="2.4"/>'
             '<path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4'
             'M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>')
-# The map page wraps its gear dropdown in these markers so the settings server
-# can find and replace exactly that block when it serves the page (#1213).
-GEAR_OPEN = "<!--talos:gear-->"
-GEAR_CLOSE = "<!--/talos:gear-->"
-GEAR_RE = re.compile(r"<!--talos:gear-->.*?<!--/talos:gear-->", re.DOTALL)
 
 FONT = ('--sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;'
         '--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace')
@@ -208,18 +201,8 @@ MAP_CSS = (BASE +
     ".tier{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:4px 0}"
     ".tier .here{font-size:11px;color:var(--accent-ink);font-weight:700;margin-left:6px}"
     ".index{padding-left:1.2em}.index li{margin:.15em 0;overflow-wrap:anywhere}"
-    # settings command popover
-    ".gear-dd .dd-btn{padding:7px 9px}"
-    ".gear-dd .ddp{min-width:300px;right:0;left:auto}"
-    ".gear-cmd{font-size:12px;margin:4px 0;user-select:all;overflow-wrap:anywhere;color:var(--ink)}"
-    # Fleet index cards
-    ".fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}"
-    ".fleet .card{border:1px solid var(--line)}"
-    ".fleet .card.needy{border-color:var(--fail);box-shadow:inset 3px 0 0 var(--fail)}"
-    ".fleet .need{border-left:3px solid var(--fail);padding:2px 0 2px 10px;margin-top:4px;font-size:12.5px;color:var(--muted)}"
-    ".fleet .need b{font-family:var(--mono);font-size:12px;color:var(--fail)}"
-    ".fleet .card a.name{font:700 14px var(--mono);color:var(--ink)}"
-    ".fleet .card a.name:hover{color:var(--accent)}"
+    # the header's settings link: a plain link, since the page runs no script
+    ".dd-btn.gear{padding:7px 9px}"
     "@media (max-width:980px){.grid{grid-template-columns:1fr}.row{grid-template-columns:1fr}}"
     "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.meta{margin-left:0;width:100%}.hide-sm{display:none}.wrap{padding:12px 10px 32px}.s{font-size:8.5px}}")
 
@@ -265,6 +248,8 @@ SETTINGS_CSS = (BASE +
     ".value{display:inline-block;overflow-wrap:anywhere;font-family:var(--mono);font-size:12.5px}"
     ".effective{background:var(--accent-bg);color:var(--accent-ink);border-radius:var(--r-sm);padding:1px 7px;font-weight:650}"
     ".card{border:1px solid var(--line)}"
+    # Fleet cards: the served `/` view, one card per registered project
+    ".fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}"
     ".banner{background:var(--redo-bg);border:1px solid var(--rail);border-radius:var(--r-md);padding:6px 10px;color:var(--redo)}"
     ".switch a{margin-right:10px}"
     ".switch a.on{font-weight:700;color:var(--accent-ink)}"

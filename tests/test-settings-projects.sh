@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Tests for the project picker and the Projects page of `talos.sh settings`
-# (#1148). Tests are named by the spec's id.
+# Tests for the project picker and the fleet view of the one served dashboard
+# (#1148, one dashboard #1237). The fleet view is the dashboard's `/`: one card
+# per registered project, newest first, each linking its map page and its
+# settings page and holding the forget menu; below it the #add form and the
+# unlinked panel. The add/forget/link POSTs live at the same root (/add,
+# /forget, /link); the old /projects page is gone (404) and with it its
+# provider/sort/q filters — narrowing the list is the header picker's job, via
+# the picker's own data endpoint (/picker?q=). Tests are named by the spec's id.
 #
 # Sandboxed: TALOS_HOME and the fixture repos live inside $SANDBOX, so the real
 # ~/.talos is never read or written. Every request goes to 127.0.0.1 only, and
@@ -102,6 +108,16 @@ root, verb, args = t.root, sys.argv[2], sys.argv[3:]
 def by_id(name):
     return root.find(id=name)
 
+def card_of(slug):
+    # A fleet card is the div.card holding the forget button of this slug.
+    for n in root.walk():
+        if n.tag == "button" and n.attrs.get("data-forget") == slug:
+            d = n
+            while d.parent and not (d.tag == "div" and "card" in d.attrs.get("class", "").split()):
+                d = d.parent
+            if d.parent:
+                yield d
+
 if verb == "picked":          # the slugs of the picker's list, in order
     for ul in by_id("pick-list"):
         for li in ul.find("li"):
@@ -111,22 +127,24 @@ elif verb == "scope":         # the scope the picker's button names
         if "picker" in d.attrs.get("class", "").split():
             for s in d.find("summary"):
                 print(" ".join(b.text() for b in s.find("b")))
+elif verb == "head":          # the picker summary's full text (scope, path, keys)
+    for d in root.find("details"):
+        if "picker" in d.attrs.get("class", "").split():
+            for s in d.find("summary"):
+                print(s.text())
 elif verb == "links":         # "<href> <text>" of every link
     for a in root.find("a"):
         print(a.attrs.get("href", ""), a.text())
-elif verb == "rows":          # the slugs of the Projects table
-    for tr in root.find("tr"):
-        if "data-slug" in tr.attrs:
-            print(tr.attrs["data-slug"])
-elif verb in ("row", "cell", "offers"):
-    for tr in root.find("tr", data_slug=args[0]):
-        if verb == "row":     # the row's text
-            print(tr.text())
-        elif verb == "cell":  # <slug> <column>
-            for td in tr.find("td", data_col=args[1]):
-                print(td.text())
-        else:                 # what the row offers: its links and buttons
-            for n in tr.walk():
+elif verb == "cards":         # the slugs of the fleet cards, in order
+    for n in root.walk():
+        if n.tag == "button" and "data-forget" in n.attrs:
+            print(n.attrs["data-forget"])
+elif verb in ("card", "offers"):
+    for d in card_of(args[0]):
+        if verb == "card":    # the card's text
+            print(d.text())
+        else:                 # what the card offers: its links and buttons
+            for n in d.walk():
                 if n.tag in ("a", "button"):
                     print(n.text())
 elif verb == "unlinked":      # the files of the unlinked panel
@@ -167,7 +185,13 @@ start() {
   PIDS="$PIDS $SRV_PID"
   wait_until 30 started
   URL="$(sed -n 's/^settings=//p' "$SRV_OUT")"
-  BASE="${URL%%/\?t=*}"
+  # #1237: the start line names this checkout's settings page, so the path is
+  # between the port and the token: BASE is host:port only, SELF_PATH the page
+  # the command opens — "the first page", not the fleet view `/`.
+  _hostpart="${URL#*://}"
+  BASE="http://${_hostpart%%/*}"
+  SELF_PATH="/${_hostpart#*/}"
+  SELF_PATH="${SELF_PATH%%\?*}"
   PORT="${BASE##*:}"
   TOKEN="${URL##*\?t=}"
 }
@@ -192,7 +216,8 @@ NEWEST="$(lines fixture/alpha fixture/beta fixture/gamma fixture/lidar-one fixtu
 H="$BOX/global.html"
 page /global "$H"
 assert_eq "$NEWEST" "$(q "$H" picked)" "AC1 the picker's empty-search list is the 5 newest slugs, newest first"
-assert_contains "$(q "$H" links)" "/projects All projects (7)" "AC1 the footer says All projects (7)"
+assert_contains "$(q "$H" links)" "/ All projects (7) →" "AC1 the footer says All projects (7) → and links /"
+assert_contains "$(q "$H" links)" "/#add + Add a project…" "AC1 the footer's add link goes to the fleet form /#add"
 P="$BOX/picker.json"
 page "/picker?q=" "$P"
 assert_eq "$NEWEST" "$(slugs "$P")" "AC1 the search endpoint with no query answers the same 5"
@@ -205,24 +230,29 @@ assert_eq "$(lines fixture/lidar-one fixture/delta)" "$(slugs "$P")" "AC2 the qu
 page "/picker?q=nothing-matches-this" "$P"
 assert_eq "0" "$(count "$P")" "AC2 a query with no match returns an empty list"
 
-# ── AC3: the Projects page ───────────────────────────────────────────────────
-L="$BOX/projects.html"
-page /projects "$L"
+# ── AC3: the fleet view at / ─────────────────────────────────────────────────
+L="$BOX/fleet.html"
+page / "$L"
 ALL="$(lines fixture/alpha fixture/beta fixture/gamma fixture/lidar-one fixture/delta fixture/epsilon fixture/zeta)"
-assert_eq "$ALL" "$(q "$L" rows)" "AC3 /projects lists all 7 entries, last active first"
-page "/projects?provider=azure" "$L"
-assert_eq "$(lines fixture/beta fixture/lidar-one)" "$(q "$L" rows)" "AC3 the azure filter shows only azure entries"
-page /projects "$L"
-assert_contains "$(q "$L" cell fixture/gamma config)" "$GHOME/a-lane.pipeline.json" "AC3 an entry with config shows that path"
-assert_contains "$(q "$L" cell fixture/gamma config)" "PIPELINE_CONFIG of its last run" "AC3 the config path is labelled"
-assert_eq "none yet" "$(q "$L" cell fixture/beta config)" "AC3 a repo with no talos.pipeline.json shows none yet"
-assert_contains "$(q "$L" offers fixture/beta)" "Set up" "AC3 and offers Set up"
-assert_contains "$(q "$L" offers fixture/alpha)" "Open" "AC3 control: a project with a file offers Open"
+assert_eq "$ALL" "$(q "$L" cards)" "AC3 / lists all 7 entries as cards, last active first"
+assert_eq "404" "$(code /projects)" "AC3 the old /projects page is gone"
+page "/picker?q=epsilon" "$P"
+assert_eq "fixture/epsilon" "$(slugs "$P")" "AC3 the picker's q narrows the list (the old provider filter is gone)"
+# A card links its settings page; the config file itself shows on that page.
+G3="$BOX/gamma3.html"
+page /project/fixture/gamma "$G3"
+assert_eq "$GHOME/a-lane.pipeline.json" "$(q "$G3" text project-file)" "AC3 an entry with config shows that path"
+assert_contains "$(cat "$G3")" "Project file:" "AC3 the config path is labelled"
+B3="$BOX/beta3.html"
+page /project/fixture/beta "$B3"
+assert_contains "$(q "$B3" head)" "no file yet" "AC3 a repo with no talos.pipeline.json shows no file yet"
+assert_contains "$(q "$L" offers fixture/beta)" "Settings" "AC3 and offers Settings to set it up"
+assert_contains "$(q "$L" offers fixture/alpha)" "Settings" "AC3 control: a project with a file offers Settings"
 
 # ── AC4: a root that is gone ─────────────────────────────────────────────────
-assert_contains "$(q "$L" row fixture/lidar-one)" "folder missing" "AC4 a missing root is shown with folder missing"
+assert_contains "$(q "$L" card fixture/lidar-one)" "folder missing" "AC4 a missing root is shown with folder missing"
 assert_eq "Remove from list" "$(q "$L" offers fixture/lidar-one)" "AC4 it offers only Remove from list"
-assert_contains "$(q "$L" row fixture/epsilon)" "folder missing" "AC4 a directory with no .git is missing too"
+assert_contains "$(q "$L" card fixture/epsilon)" "folder missing" "AC4 a directory with no .git is missing too"
 assert_eq "Remove from list" "$(q "$L" offers fixture/epsilon)" "AC4 and offers only Remove from list"
 assert_eq "404" "$(code /project/fixture/lidar-one)" "AC4 a missing project has no settings page"
 
@@ -233,7 +263,7 @@ cp "$INDEX" "$BOX/index.before"
 # link <file>: the body that links a file to fixture/beta.
 link() { printf '{"slug": "fixture/beta", "file": "%s"}' "$1"; }
 BODY="$(link "$GHOME/b-lane.pipeline.json")"
-assert_eq "200" "$(post /projects/link "$BODY")" "AC7 Link to opens the file as a project's"
+assert_eq "200" "$(post /link "$BODY")" "AC7 Link to opens the file as a project's"
 S="$BOX/beta.html"
 page /project/fixture/beta "$S"
 assert_eq "$GHOME/b-lane.pipeline.json" "$(q "$S" text project-file)" "AC7 the project page names the linked file"
@@ -242,7 +272,7 @@ assert_eq "200" "$(post /save "$BODY")" "AC7 a save on that page is accepted"
 assert_contains "$(cat "$GHOME/b-lane.pipeline.json")" '"linked"' "AC7 it writes the linked file"
 assert_file_absent "$BOX/beta/talos.pipeline.json" "AC7 and no file in the repository"
 BODY="$(link "$BOX/alpha/talos.pipeline.json")"
-assert_eq "422" "$(post /projects/link "$BODY")" "AC7 a file outside the panel cannot be linked"
+assert_eq "422" "$(post /link "$BODY")" "AC7 a file outside the panel cannot be linked"
 assert_eq "yes" "$(cmp -s "$BOX/index.before" "$INDEX" && echo yes)" "AC7 linking leaves the registry unchanged"
 
 # ── AC7: a save writes only the file its page showed ─────────────────────────
@@ -278,16 +308,16 @@ cp "$BOX/index.before" "$INDEX"
 # add <path>: the body of an Add a project request.
 add() { printf '{"path": "%s"}' "$1"; }
 BODY="$(add "$BOX/newrepo")"
-assert_eq "200" "$(post /projects/add "$BODY")" "AC5 adding a repo path succeeds"
+assert_eq "200" "$(post /add "$BODY")" "AC5 adding a repo path succeeds"
 assert_eq "True" "$(registry '"fixture/newrepo" in r')" "AC5 its slug is in maps/index.json"
 assert_eq "$BOX/newrepo" "$(registry 'r.get("fixture/newrepo", {}).get("root")')" "AC5 with its root"
-page /projects "$L"
-assert_contains "$(q "$L" rows)" "fixture/newrepo" "AC5 it appears on /projects"
+page / "$L"
+assert_contains "$(q "$L" cards)" "fixture/newrepo" "AC5 it appears on the fleet view /"
 cp "$INDEX" "$BOX/index.before"
 # refused <path> <reason> <label>
 refused() {
   BODY="$(add "$1")"
-  assert_eq "422" "$(post /projects/add "$BODY")" "AC5 $3 is refused"
+  assert_eq "422" "$(post /add "$BODY")" "AC5 $3 is refused"
   assert_contains "$(cat "$RESP")" "$2" "AC5 $3: the reason is shown"
   assert_eq "yes" "$(cmp -s "$BOX/index.before" "$INDEX" && echo yes)" "AC5 $3 leaves the registry unchanged"
 }
@@ -299,7 +329,7 @@ refused "$BOX/nowhere" "no such folder" "a missing path"
 printf '%s\n' '{"base_branch": "kept"}' > "$BOX/newrepo/talos.pipeline.json"
 MAPFILE_PAGE="$GHOME/maps/$(registry 'r.get("fixture/newrepo", {}).get("file")')"
 assert_file_exists "$MAPFILE_PAGE" "AC6 fixture: the entry has a map page"
-assert_eq "200" "$(post /projects/forget '{"slug": "fixture/newrepo"}')" "AC6 remove from list succeeds"
+assert_eq "200" "$(post /forget '{"slug": "fixture/newrepo"}')" "AC6 remove from list succeeds"
 assert_eq "False" "$(registry '"fixture/newrepo" in r')" "AC6 the key is gone from maps/index.json"
 assert_eq "True" "$(registry '"fixture/alpha" in r')" "AC6 control: the other entries stay"
 assert_file_exists "$MAPFILE_PAGE" "AC6 the map page file still exists"
@@ -313,7 +343,10 @@ start fresh "$BOX/fresh"
 assert_eq "1" "$(grep -c . "$SRV_OUT")" "AC8 stdout is still one line"
 assert_eq "True" "$(registry '"fixture/fresh" in r')" "AC8 starting settings adds the repo"
 F="$BOX/fresh.html"
-page / "$F"
+# The start line names the checkout's own settings page (#1237): that is the
+# first page the command opens; `/` is the fleet view and names no scope.
+assert_eq "/project/fixture/fresh" "$SELF_PATH" "AC8 the start line names the added repo's settings page"
+page "$SELF_PATH" "$F"
 assert_eq "fixture/fresh" "$(q "$F" scope)" "AC8 the first page names that repo as the scope"
 stop
 
@@ -328,7 +361,7 @@ start suba "$BOX/sup/suba"
 stop
 assert_eq "True" "$(registry '"fixture/suba" in r')" "AC8 fixture: the first submodule is registered"
 start subb "$BOX/sup/subb"
-page / "$F"
+page "$SELF_PATH" "$F"
 assert_eq "fixture/subb" "$(q "$F" scope)" "AC8 a sibling submodule opens under its own name"
 assert_eq "$BOX/sup/subb/talos.pipeline.json" "$(q "$F" shown project path)" "AC8 on its own file"
 assert_eq "True" "$(registry '"fixture/subb" in r')" "AC8 and is added"
@@ -337,11 +370,16 @@ stop
 # Control: a linked worktree is its main checkout, which is already listed.
 git -C "$BOX/alpha" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x || exit 1
 git -C "$BOX/alpha" worktree add -q --detach "$BOX/alpha-wt" || exit 1
-cp "$INDEX" "$BOX/index.before"
+# #1237: starting the dashboard renders this checkout's map page, which
+# refreshes its own registry entry (line, updated, tiles). What must not
+# happen is a second entry for the worktree: the key set has to be identical
+# and no entry may point at the worktree folder.
+KEYS_BEFORE="$(registry 'sorted(r)')"
 start wt "$BOX/alpha-wt"
-page / "$F"
+page "$SELF_PATH" "$F"
 assert_eq "fixture/alpha" "$(q "$F" scope)" "AC8 control: a worktree opens as its listed main checkout"
-assert_eq "yes" "$(cmp -s "$BOX/index.before" "$INDEX" && echo yes)" "AC8 control: and adds nothing"
+assert_eq "$KEYS_BEFORE" "$(registry 'sorted(r)')" "AC8 control: and adds no entry"
+assert_eq "" "$(registry '",".join(s for s,e in r.items() if (e.get("root") or "").endswith("alpha-wt"))')" "AC8 control: no entry points at the worktree"
 stop
 
 finish

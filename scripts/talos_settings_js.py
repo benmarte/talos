@@ -398,7 +398,7 @@ async function post(path, body) {
 
 const said = (result) => result.errors.map((e) => e.message).join("; ");
 
-// POSTs a change of the Projects page; shows why in `where` when it is refused.
+// POSTs a change of the fleet view; shows why in `where` when it is refused.
 async function send(path, body, where) {
   const result = await post(path, body);
   if (result.ok) return result;
@@ -410,22 +410,20 @@ function projectActions() {
   const input = $("#pick-search");
   input.value = "";
   input.addEventListener("input", () => search(input));
-  const filters = $("#filters");
-  if (!filters) return;
-  for (const select of $$("select", filters)) select.addEventListener("change", () => filters.submit());
+  if (!$("#add")) return;  // the fleet view `/` is the only page with these controls
   $("#add").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.target;
     const path = $("input", form).value.trim();
-    if (await send("/projects/add", { path }, $(".error", form))) location.assign("/projects");
+    if (await send("/add", { path }, $(".error", form))) location.assign("/");
   });
   document.addEventListener("click", async (event) => {
     const { forget, link } = event.target.dataset;
     if (forget !== undefined) {
-      if (await send("/projects/forget", { slug: forget }, $("#status"))) location.reload();
+      if (await send("/forget", { slug: forget }, $("#status"))) location.reload();
     } else if (link !== undefined) {
       const slug = $("select", event.target.parentElement).value;
-      const result = await send("/projects/link", { slug, file: link }, $("#status"));
+      const result = await send("/link", { slug, file: link }, $("#status"));
       if (result) location.assign(result.url);
     }
   });

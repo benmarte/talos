@@ -1,28 +1,39 @@
 #!/usr/bin/env bash
-# Tests for `talos.sh ui` (#1213): the settings server serving the project's
-# dashboard page next to the settings pages, so the map's gear and the project
-# links become real links when the page is served.
+# Tests for the one served dashboard (#1237, building on #1213): `talos.sh ui`
+# serves the fleet view at `/`, each project's dashboard page under /map/
+# exactly as talos-map.py wrote it, and the settings pages under /project/ and
+# /global. The old GEAR marker rewrite in serve_map() is gone: the map page is
+# written with real links and served byte-for-byte.
 #   AC1 `ui --no-open --port 0` prints one `ui=http://127.0.0.1:<port>/map/<file>?t=<64 hex>`
 #       line; GETting it is a 303 that sets the session cookie, and the followed
 #       redirect answers 200 with that project's dashboard (its <h1> names the slug)
-#   AC2 with the cookie, GET /map/<file> and GET /map/index.html answer 200;
-#       the same GETs with neither token nor cookie answer 403
-#   AC3 the served dashboard's header links /project/<slug> and /global; the
-#       gear dropdown block and the markers are gone from the served copy
-#   AC4 the dashboard file on disk names `talos.sh ui` and no longer names
-#       `talos.sh settings --repo`
+#   AC2 with the cookie, GET /map/<file> answers 200 for each registered project's
+#       page; the same GETs with neither token nor cookie answer 403;
+#       /map/index.html answers 404 -- no index page is written any more
+#   AC3 the served map page is byte-identical to the file on disk (no rewrite);
+#       its header links /project/<slug> and /global for real, and it carries no
+#       command text and no file:// link; the second project's page is served
+#       exactly as written too
+#   AC4 the dashboard file on disk carries the real settings links: no command
+#       text, no gear markers and no gear dropdown block
 #   AC5 every switcher item carries a title with its full slug; the page's
 #       `.ddp .nm` CSS rule has no text-overflow
 #   AC6 /map/ traversal paths answer 404 `not found`; the real page answers 200
 #   AC7 TALOS_SETTINGS_IDLE_S=3 with one request a second stays up past 6 s,
 #       then exits 0 printing `settings: closed reason=idle`
-#   AC8 `settings --no-open --port 0` still prints its one settings= line
-#   F1  (fix round, reviewer) the served /map/ response carries style-src
-#       'unsafe-inline' and keeps default-src 'self' + frame-ancestors 'none';
-#       the settings pages keep the strict header (they load only /style.css)
-#   F2  (fix round, adversarial) the render `ui` makes before the server
-#       starts runs with the project's config: a rendered events row survives
-#       it, and a GitLab subgroup checkout gains no GitHub-shaped entry
+#   AC8 `settings --no-open --port 0` still prints its one settings= line, now
+#       naming this checkout's settings page
+#   F1  the served /map/ response carries style-src 'unsafe-inline' and keeps
+#       default-src 'self' + frame-ancestors 'none'; the settings pages (the
+#       fleet view at / among them) keep the strict header (they load only
+#       /style.css)
+#   F2  the render `ui` makes before the server starts runs with the project's
+#       config: a rendered events row survives it, and a GitLab subgroup
+#       checkout gains no GitHub-shaped entry
+#
+# One server at a time (#1237): while a live ui.json record names a server, a
+# second `talos.sh ui` points at it and binds nothing, so every section stops
+# its server before starting the next.
 #
 # Sandboxed: TALOS_HOME and the fixture repos live inside $SANDBOX, so the real
 # ~/.talos is never read. Every request goes to 127.0.0.1 only.
@@ -56,8 +67,11 @@ unset PIPELINE_SLACK_CHANNEL PIPELINE_DISCORD_CHANNEL PIPELINE_BUZZ_CHANNEL PIPE
 ( cd "$REPO2" && bash "$TALOS" map ) > "$SANDBOX/map2.out" 2> "$SANDBOX/map2.err" || exit 1
 ( cd "$REPO" && bash "$TALOS" map ) > "$SANDBOX/map1.out" 2> "$SANDBOX/map1.err" || exit 1
 MAP_FILE="$(sed -n 's/^map=//p' "$SANDBOX/map1.out")"
+MAP2_FILE="$(sed -n 's/^map=//p' "$SANDBOX/map2.out")"
 NAME="$(basename "$MAP_FILE")"
+NAME2="$(basename "$MAP2_FILE")"
 [ -f "$MAP_FILE" ] || exit 1
+[ -f "$MAP2_FILE" ] || exit 1
 
 # q.py <html-file> switcher: "<title>\t<href>\t<nm>" per switcher item link.
 cat > "$SANDBOX/q.py" <<'PY'
@@ -134,8 +148,8 @@ start_ui() {
   ( cd "$dir" && exec bash "$TALOS" ui --no-open --port 0 ) > "$SRV_OUT" 2> "$SANDBOX/$1.err" &
   SRV_PID=$!
   PIDS="$PIDS $SRV_PID"
-  wait_until 10 started_ui_line
-  URL="$(sed -n 's/^ui=//p' "$SRV_OUT")"
+  wait_until 15 started_ui_line
+  URL="$(sed -n 's/^ui=//p' "$SRV_OUT" | head -1)"
   # Origin only: in ui mode the URL carries a path before the token query.
   _hostpart="${URL#*://}"
   BASE="http://${_hostpart%%/*}"
@@ -150,7 +164,7 @@ start_settings() {
   ( cd "$REPO" && exec bash "$TALOS" settings --no-open --port 0 ) > "$SRV_OUT" 2> "$SANDBOX/$1.err" &
   SRV_PID=$!
   PIDS="$PIDS $SRV_PID"
-  wait_until 10 started_settings_line
+  wait_until 15 started_settings_line
   URL="$(sed -n 's/^settings=//p' "$SRV_OUT")"
   _hostpart="${URL#*://}"
   BASE="http://${_hostpart%%/*}"
@@ -163,6 +177,11 @@ req() { curl -s --max-time 10 --noproxy '*' "$@"; }
 code() { req -o /dev/null -w '%{http_code}' "$@"; }
 # page <path> <file>: fetch a served page with the session cookie.
 page() { req -o "$2" -b "talos_settings=$TOKEN" "$BASE$1"; [ -f "$2" ] || : > "$2"; }
+# assert_served_as_written <served-file> <disk-file> <label>: the /map/ route
+# answers the file byte for byte -- serve_map() rewrites nothing (#1237).
+assert_served_as_written() {
+  if cmp -s "$1" "$2"; then pass "$3"; else fail "$3" "$(cmp "$1" "$2" 2>&1 | head -1)"; fi
+}
 
 # ── AC1: the printed line and the token redirect to the dashboard ────────────
 start_ui main
@@ -188,32 +207,45 @@ assert_eq "200" "$(req -o "$SERVED" -w '%{http_code}' -b "talos_settings=$TOKEN"
 assert_contains "$(cat "$SERVED")" "<h1>acme/widget</h1>" "AC1 the served body is the project dashboard"
 
 # ── AC2: the /map/ route answers to the session, 403 to strangers ────────────
+# The second served page is the other registered project's dashboard: there is
+# no /map/index.html any more (#1237 -- `talos.sh map` writes no index page and
+# removes a legacy one), so the old second-page checks run against a real page.
 assert_eq "200" "$(code -b "talos_settings=$TOKEN" "$BASE/map/$NAME")" "AC2 GET /map/<file> with the cookie is 200"
-assert_eq "200" "$(code -b "talos_settings=$TOKEN" "$BASE/map/index.html")" "AC2 GET /map/index.html with the cookie is 200"
+assert_eq "200" "$(code -b "talos_settings=$TOKEN" "$BASE/map/$NAME2")" "AC2 GET the second project's /map/<file> with the cookie is 200"
 assert_eq "403" "$(code "$BASE/map/$NAME")" "AC2 GET /map/<file> with neither token nor cookie is 403"
-assert_eq "403" "$(code "$BASE/map/index.html")" "AC2 GET /map/index.html with neither token nor cookie is 403"
+assert_eq "403" "$(code "$BASE/map/$NAME2")" "AC2 GET the second project's /map/<file> with neither token nor cookie is 403"
+assert_eq "404" "$(code -b "talos_settings=$TOKEN" "$BASE/map/index.html")" "AC2 /map/index.html is 404: no index page is written any more"
 
-# ── AC3: the served gear is a link, not a command ────────────────────────────
+# ── AC3: the served gear is a link and the copy is the file ──────────────────
 HEAD="$(sed -n '/<header>/,/<\/header>/p' "$SERVED")"
-assert_contains "$HEAD" '<a class="dd-btn" href="/project/acme/widget"' "AC3 the served header links the project's settings page"
+assert_contains "$HEAD" '<a class="dd-btn gear" href="/project/acme/widget"' "AC3 the served header links the project's settings page"
 assert_contains "$HEAD" '<a class="dd-btn" href="/global"' "AC3 the served header links the global settings page"
 assert_contains "$HEAD" '<svg' "AC3 the project settings link keeps the gear icon"
-# The block, not the string: the shared stylesheet keeps its .gear-dd rules
-# (dead on a served page, live when the file is opened directly).
+# The block, not the string: the shared stylesheet keeps its .gear-dd rules for
+# any page still built with one; the map page is not.
 assert_not_contains "$(cat "$SERVED")" '<details class="dd gear-dd">' "AC3 the served copy has no gear dropdown block"
 assert_not_contains "$(cat "$SERVED")" 'talos:gear' "AC3 the served copy has no gear markers"
+# serve_map() answers the file exactly as talos-map.py wrote it: the GEAR
+# marker rewrite is gone (#1237), so served and disk are one.
+assert_served_as_written "$SERVED" "$MAP_FILE" "AC3 the served copy is byte-identical to the file on disk (no rewrite)"
 assert_not_contains "$(cat "$SERVED")" 'talos.sh ui --repo' "AC3 the served copy shows no command text"
-# The Fleet index names no registry entry: served unmodified, and it has no
-# gear block to replace in the first place.
-IDX="$SANDBOX/served-index.html"
-page /map/index.html "$IDX"
-assert_contains "$(cat "$IDX")" "<h1>Talos projects</h1>" "AC3 the served index is the Fleet page"
+assert_not_contains "$(cat "$SERVED")" 'file://' "AC3 the served copy carries no file:// link"
+# The second served page: the other project's page, served unmodified too.
+SEC="$SANDBOX/served-2.html"
+page "/map/$NAME2" "$SEC"
+assert_served_as_written "$SEC" "$MAP2_FILE" "AC3 the second project's page is served exactly as written too"
+assert_not_contains "$(cat "$SEC")" '<details class="dd gear-dd">' "AC3 the second served page has no gear dropdown block"
 
-# ── AC4: the dashboard on disk names the ui command ──────────────────────────
-assert_contains "$(cat "$MAP_FILE")" 'talos.sh ui --repo' "AC4 the dashboard file names talos.sh ui"
+# ── AC4: the dashboard on disk carries the real settings links ───────────────
+# The opposite of the old pin: the page is written with the links, not with a
+# marker the server would rewrite into them, and it names no command.
+assert_contains "$(cat "$MAP_FILE")" '<a class="dd-btn gear" href="/project/acme/widget"' "AC4 the dashboard file links the project's settings page"
+assert_contains "$(cat "$MAP_FILE")" '<a class="dd-btn" href="/global"' "AC4 the dashboard file links the global settings page"
+assert_not_contains "$(cat "$MAP_FILE")" 'talos.sh ui --repo' "AC4 the dashboard file shows no command text"
 assert_not_contains "$(cat "$MAP_FILE")" 'talos.sh settings --repo' "AC4 the dashboard file no longer names talos.sh settings"
-assert_contains "$(cat "$MAP_FILE")" '<!--talos:gear-->' "AC4 the dashboard file carries the gear markers"
-assert_contains "$(cat "$MAP_FILE")" '<details class="dd gear-dd">' "AC4 opened as a file the gear still shows its dropdown"
+assert_not_contains "$(cat "$MAP_FILE")" '<!--talos:gear-->' "AC4 the dashboard file carries no gear markers"
+assert_not_contains "$(cat "$MAP_FILE")" '<details class="dd gear-dd">' "AC4 the dashboard file has no gear dropdown block"
+assert_not_contains "$(cat "$MAP_FILE")" 'file://' "AC4 the dashboard file carries no file:// link"
 
 # ── AC5: switcher titles and the wrapping .nm rule ───────────────────────────
 SW="$(q "$MAP_FILE" switcher)"
@@ -232,8 +264,11 @@ for p in "/map/../talos.pipeline.json" "/map/%2e%2e/talos.pipeline.json" "/map/.
   assert_eq "not found" "$(cat "$SANDBOX/trav.out")" "AC6 $p answers the not found body"
 done
 assert_eq "200" "$(code -b "talos_settings=$TOKEN" "$BASE/map/$NAME")" "AC6 positive control: the real page answers 200"
+# One dashboard at a time (#1237): the next server binds only once this one is
+# gone -- a live ui.json record would make the next `ui` point at this port.
+stop_ui
 
-# ── the fallback: no registry page for this checkout -> the settings root ────
+# ── the fallback: no registry page for this checkout -> the fleet view ────────
 start_ui fallback "$PLAIN"
 if grep -qE '^ui=http://127\.0\.0\.1:[0-9]+/\?t=[0-9a-f]{64}$' "$SRV_OUT"; then
   pass "fallback ui prints ui=http://127.0.0.1:<port>/?t=<64 hex> when no page names the checkout"
@@ -264,21 +299,22 @@ fi
 assert_contains "$(cat "$SRV_OUT")" "settings: closed reason=idle" "AC7 it prints settings: closed reason=idle"
 unset TALOS_SETTINGS_IDLE_S
 
-# ── AC8: the settings verb is unchanged ──────────────────────────────────────
+# ── AC8: the settings verb still prints one line, naming the settings page ───
 start_settings plain
 assert_eq "1" "$(grep -c . "$SRV_OUT")" "AC8 settings stdout is one line"
-if grep -qE '^settings=http://127\.0\.0\.1:[0-9]+/\?t=[0-9a-f]{64}$' "$SRV_OUT"; then
-  pass "AC8 the line is still settings=http://127.0.0.1:<port>/?t=<64 hex>"
+if grep -qE '^settings=http://127\.0\.0\.1:[0-9]+/project/acme/widget\?t=[0-9a-f]{64}$' "$SRV_OUT"; then
+  pass "AC8 the line is settings=http://127.0.0.1:<port>/project/<slug>?t=<64 hex>"
 else
-  fail "AC8 the line is still settings=http://127.0.0.1:<port>/?t=<64 hex>" "got: $(head -c 300 "$SRV_OUT")"
+  fail "AC8 the line is settings=http://127.0.0.1:<port>/project/<slug>?t=<64 hex>" "got: $(head -c 300 "$SRV_OUT")"
 fi
 stop_ui
 
 # ── F1: the served map page keeps its styling ────────────────────────────────
 # The page is all inline <style> and style= attributes; a header CSP of
 # default-src 'self' blocks them and the page's own meta CSP cannot relax a
-# stricter header. The settings pages load only /style.css and keep the strict
-# header -- that is the scope pin on the last line.
+# stricter header. The settings pages -- the fleet view at / is one -- load
+# only /style.css and keep the strict header: that is the scope pin on the
+# last line.
 start_ui csp
 MCSP="$(req -D - -o /dev/null -b "talos_settings=$TOKEN" "$BASE/map/$NAME" | tr -d '\r' | grep -im1 '^content-security-policy:')"
 assert_contains "$MCSP" "style-src 'unsafe-inline'" "F1 the served map response allows the page's inline styles"

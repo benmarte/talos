@@ -68,7 +68,7 @@ Two optional files on your base branch tell the stages what you know about the r
 talos #7 qa ●●●●◐○ 3.41M · cache read 48.20M · dashboard ↗ · board ↗
 ```
 
-One dot per stage (validator, pm, developer, review, qa, merge): done, running, pending, then the tokens spent on the issue so far, then its cache reads, which are not part of that total (the part is absent when no run recorded them). The line ends with clickable [OSC 8](https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda) `dashboard ↗` (the project map page) and `board ↗` links, built offline; `board` needs the optional `board.url` on GitHub (Azure DevOps and GitLab derive it), and `TALOS_STATUSLINE_LINKS=0` turns the links off. In a repo with a Talos config and no active issue it prints `talos idle` plus the links. Other harnesses can call `talos-status.sh --line` from their footer hook. After a cleared session or an LLM switch, run `/talos:pipeline` (or `talos.sh run`) again: the work is resumed from GitHub labels, the PR and the events log, with no extra file to maintain. See [Hooks, events, spend and the status line](docs/reference.md#hooks-events-spend-and-the-status-line).
+One dot per stage (validator, pm, developer, review, qa, merge): done, running, pending, then the tokens spent on the issue so far, then its cache reads, which are not part of that total (the part is absent when no run recorded them). The line ends with clickable [OSC 8](https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda) `dashboard ↗` (this project's page on the [served dashboard](#project-map), while one is running) and `board ↗` links, built offline; `board` needs the optional `board.url` on GitHub (Azure DevOps and GitLab derive it), and `TALOS_STATUSLINE_LINKS=0` turns the links off. In a repo with a Talos config and no active issue it prints `talos idle` plus the links. Other harnesses can call `talos-status.sh --line` from their footer hook. After a cleared session or an LLM switch, run `/talos:pipeline` (or `talos.sh run`) again: the work is resumed from GitHub labels, the PR and the events log, with no extra file to maintain. See [Hooks, events, spend and the status line](docs/reference.md#hooks-events-spend-and-the-status-line).
 
 A repository driven by hand from a Claude Code session (stage agents dispatched as subagents, no `talos.sh run`) gets its tokens into the status line, the map and `cost` through the plugin's `SubagentStop` hook, or by running `pipeline-events.sh import-usage` over the session's transcripts; the map shows `not recorded`, never 0, when nothing was recorded (see [the events log](docs/reference.md#the-events-log)).
 
@@ -76,19 +76,15 @@ A repository driven by hand from a Claude Code session (stage agents dispatched 
 
 ## Project map
 
-Every repository Talos works on gets a one-page map in your browser: what needs you, what's in flight and at which stage, what merged in the last 7 days and what it cost in tokens. It's a plain HTML file. It needs no server, no login and no Buzz, and it reloads itself every 30 seconds.
+Every repository Talos works on gets a one-page map in your browser: what needs you, what's in flight and at which stage, what merged in the last 7 days and what it cost in tokens. It's a plain HTML file with no script, no login and no Buzz, and it reloads itself every 30 seconds. `talos.sh ui` serves it, together with every other project's map and the settings pages, as one dashboard on your own machine.
 
 ![The project map in a browser](docs/images/project-map-browser.png)
 
 **Opening it:**
 
-- **From the status line:** the Talos status line ends with a clickable `dashboard ↗` link (see [Status line](#status-line)). Cmd-click it (Ctrl-click on Linux) in any terminal that supports links, such as iTerm2, Ghostty, WezTerm, kitty or VS Code.
-- **By hand:** run `talos.sh map` in the repo. It prints the page's path:
-  - `~/.talos/maps/<owner>-<name>.html` is this repo's map;
-  - `~/.talos/maps/index.html` links every repo's map.
-
-  Open either one with `open <path>` on macOS or `xdg-open <path>` on Linux.
-- **With settings beside it:** run `talos.sh ui` in the repo. It renders the map, then serves it on a local server (127.0.0.1 only, closes when idle) and prints a `ui=http://127.0.0.1:<port>/…` link to it. Served that way, the gear in the page header links to this project's and the global [settings page](docs/reference.md#settings-page) instead of showing the command that starts the server. The file on disk is unchanged, so opening the page as a plain file still works and still shows that command.
+- **From the status line:** the Talos status line ends with a clickable `dashboard ↗` link (see [Status line](#status-line)). Cmd-click it (Ctrl-click on Linux) in any terminal that supports links, such as iTerm2, Ghostty, WezTerm, kitty or VS Code. It is this repo's page on the served dashboard, so it appears once a `talos.sh ui` is running; until then the line says `dashboard: talos.sh ui`.
+- **The one dashboard:** run `talos.sh ui` in the repo. It renders the map, serves it on a local server (127.0.0.1 only, closes when idle) and prints a `ui=http://127.0.0.1:<port>/map/<file>?t=<token>` link that opens this repo's page. `/` on that server is the **fleet view**: one card per project Talos has drawn a map for, needs-you first, each linking its map and its settings. The gear in a page's header links to this project's and the global [settings page](docs/reference.md#settings-page), and the header's **All projects** goes back to the fleet view — every link stays on that one server. While it runs, a second `talos.sh ui` or `talos.sh settings` prints the first server's URL and exits instead of starting another one.
+- **By hand:** run `talos.sh map` in the repo. It prints the page's path, `~/.talos/maps/<owner>-<name>.html`, which you can open with `open <path>` on macOS or `xdg-open <path>` on Linux. The page itself renders from local records with nothing running; its header links go to the served dashboard, so serve it with `talos.sh ui` to follow them. There is no fleet page on disk — `~/.talos/maps/index.json` is the registry the fleet view reads, and Talos writes nothing else into `maps/`.
 - **cmux users:** cmux opens Cmd-clicked files in its own preview. Set `"app": { "openSupportedFilesInCmux": false }` in `~/.config/cmux/cmux.json` to open the map in your browser instead.
 
 **Keeping it current:**

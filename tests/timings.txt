@@ -235,6 +235,7 @@
 52 test-notify-goldens.sh
 15 test-notify-threading.sh
 23 test-notify.sh
+16 test-one-dashboard-ui-link.sh
 4 test-parallel-overlap-830.sh
 13 test-pass-cache.sh
 20 test-per-agent-env.sh

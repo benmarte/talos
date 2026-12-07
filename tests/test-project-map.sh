@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # test-project-map.sh -- the project map (#614): `talos.sh map` renders one
-# self-contained HTML page per repository and an index from local records only
-# (the events log, the run's state snapshot, the title cache), and `talos.sh
-# run` refreshes it.
-#   AC1 the files and the map=/index= lines
+# self-contained HTML page per repository from local records only (the events
+# log, the run's state snapshot, the title cache) and updates the registry
+# <TALOS_HOME>/maps/index.json that the served fleet view reads (#1237: no
+# index page is written, and a stale maps/index.html an older Talos left is
+# removed), and `talos.sh run` refreshes it.
+#   AC1 the page file and the map= line alone; no index page is written
 #   AC2 one card per issue, in the right state
 #   AC3 owner question, next step, changes since the run started, spend
 #   AC4 every record value escaped, no script, no foreign link
 #   AC5 no network or provider call
 #   AC6 no snapshot: the events log alone, and one note saying so
-#   AC7 the index lists every repository rendered under TALOS_HOME
+#   AC7 the registry lists every repository rendered under TALOS_HOME
 #   AC8 GitLab and Azure DevOps link shapes
 #   AC9 `talos.sh run` writes the snapshot each pass and the map at each stage end
 #       and at its end; a map failure warns
@@ -68,12 +70,16 @@ for c in curl glab az; do cp "$SANDBOX/bin/gh" "$SANDBOX/bin/$c"; done
 cp "$TALOS_ROOT"/scripts/* "$SANDBOX/ns/" 2>/dev/null
 rm -f "$SANDBOX/ns/pipeline-vcs.sh"
 
+# #1237: a map run writes no index page, and removes a maps/index.html an
+# older Talos left behind. Seed a stale one so the run proves the removal:
+# its absence afterwards shows the run wrote none and dropped the old one.
+mkdir -p "$TH/maps"
+printf '<!doctype html>stale fleet page from an older Talos\n' > "$TH/maps/index.html"
 OUT="$(PATH="$SANDBOX/bin:$PATH" bash "$SANDBOX/ns/talos.sh" map 2>"$SANDBOX/err")"; RC=$?
 assert_eq "0" "$RC" "AC1 talos.sh map exits 0" "$(cat "$SANDBOX/err")"
-assert_eq "map=$MAP
-index=$TH/maps/index.html" "$OUT" "AC1 map= and index= name the files under TALOS_HOME"
+assert_eq "map=$MAP" "$OUT" "AC1 map= names the page under TALOS_HOME and is the only line printed"
 assert_file_exists "$MAP" "AC1 the repository's page is written"
-assert_file_exists "$TH/maps/index.html" "AC1 the index is written"
+assert_file_absent "$TH/maps/index.html" "AC1 no index page is written and the stale one is removed (#1237)"
 PAGE="$(cat "$MAP" 2>/dev/null)"
 assert_file_absent "$SANDBOX/provider.calls" "AC5 rendering made no gh, curl, glab or az call"
 assert_file_exists "$MAP" "AC5 the page is written with no pipeline-vcs.sh and every provider command failing"
@@ -159,16 +165,27 @@ assert_not_contains "$P" 'Nothing waits on you' "AC6 an empty collect is never s
 assert_contains "$P" 'stop reason=state-unavailable' "AC6 the run's end line still shows without a collect"
 mv "$STATE/state.json.saved" "$STATE/state.json"
 
-# AC7: a second repository under the same TALOS_HOME.
+# AC7: a second repository under the same TALOS_HOME. The registry
+# <TALOS_HOME>/maps/index.json is the list (#1237: no index page): one entry
+# per rendered repository, keyed by slug, naming its page file.
+reg_get() {  # <slug> <key>: a registry entry's field, "" when slug or key is absent
+  python3 -I -c '
+import json, sys
+try:
+    reg = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(0)
+v = reg.get(sys.argv[2])
+print(v.get(sys.argv[3], "") if isinstance(v, dict) else "")' "$TH/maps/index.json" "$1" "$2"
+}
 R2="$SANDBOX/other"
 mkdir -p "$R2"
 ( cd "$R2" && git init -q && git remote add origin git@github.com:acme/gadget.git \
   && PIPELINE_CONFIG="$R2/cfg.json" && printf '{"vcs": {"provider": "github"}}\n' > "$R2/cfg.json" \
   && PIPELINE_CONFIG="$R2/cfg.json" bash "$TALOS" map >/dev/null 2>&1 )
-IDX="$(cat "$TH/maps/index.html" 2>/dev/null)"
-assert_contains "$IDX" '<a href="acme-widget.html">acme/widget</a>' "AC7 the index links the first repository's map"
-assert_contains "$IDX" '<a href="acme-gadget.html">acme/gadget</a>' "AC7 the index links the second repository's map"
-assert_contains "$IDX" 'stuck' "AC7 each entry carries its one-line state"
+assert_eq "acme-widget.html" "$(reg_get acme/widget file)" "AC7 the registry lists the first repository's map"
+assert_eq "acme-gadget.html" "$(reg_get acme/gadget file)" "AC7 the registry lists the second repository's map"
+assert_contains "$(reg_get acme/widget line)" "stuck" "AC7 each entry carries its one-line state"
 
 # AC8: provider link shapes.
 git remote set-url origin git@gitlab.example.com:grp/widget.git
@@ -406,12 +423,11 @@ bash "$TALOS" map >/dev/null 2>&1
 printf '{"vcs": {"provider": "github", "repo": "a/b-c"}}\n' > "$PIPELINE_CONFIG"
 git remote set-url origin git@github.com:a/b-c.git
 bash "$TALOS" map >/dev/null 2>&1
-IDX="$(cat "$TH/maps/index.html" 2>/dev/null)"
-F1="$(sed -n 's|.*<a href="\([^"]*\)">a-b/c</a>.*|\1|p' <<< "$IDX")"
-F2="$(sed -n 's|.*<a href="\([^"]*\)">a/b-c</a>.*|\1|p' <<< "$IDX")"
+F1="$(reg_get a-b/c file)"
+F2="$(reg_get a/b-c file)"
 assert_eq "1" "$([ -n "$F1" ] && [ -n "$F2" ] && [ "$F1" != "$F2" ] && echo 1 || echo 0)" "AC9 a-b/c and a/b-c get different pages" "$F1 $F2"
-assert_file_exists "$TH/maps/$F1" "AC9 the index links a-b/c to its own page"
-assert_file_exists "$TH/maps/$F2" "AC9 the index links a/b-c to its own page"
+assert_file_exists "$TH/maps/$F1" "AC9 the registry gives a-b/c its own page"
+assert_file_exists "$TH/maps/$F2" "AC9 the registry gives a/b-c its own page"
 git remote set-url origin git@github.com:acme/widget.git
 
 finish

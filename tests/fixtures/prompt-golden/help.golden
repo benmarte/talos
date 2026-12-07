@@ -43,25 +43,29 @@ verbs:
   done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft] [--ci-pending]
                                      end-of-stage bookkeeping: board, role relay,
                                      post_stage, spend block, lifecycle event
-  map [--refresh|--forget <slug>]    the project map: map=<html> index=<html> (local
+  map [--refresh|--forget <slug>]    the project map: map=<html> (local
                                      records only; --refresh first reads the provider:
                                      one collect, the merged PRs of the last 7 days;
-                                     --forget drops <slug> from the index, forgot=<slug>)
+                                     --forget drops <slug> from the registry, forgot=<slug>)
   settings [--repo DIR] [--port N] [--no-open]
-                                     serve a page that shows and edits every config
+                                     the settings pages of the one served dashboard:
+                                     shows and edits every config
                                      key at every layer, for every project of the
-                                     map's index, on 127.0.0.1, in the foreground:
-                                     one settings=<url with token> line, then it
+                                     map's registry, on 127.0.0.1, in the foreground:
+                                     one settings=<url with token> line naming this
+                                     checkout's project page (or /global), then it
                                      serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
                                      (600) idle seconds; --no-open (or
-                                     TALOS_SETTINGS_NO_OPEN=1) opens no browser
+                                     TALOS_SETTINGS_NO_OPEN=1) opens no browser;
+                                     while a server runs, this prints its URL and
+                                     exits 0
   ui [--repo DIR] [--port N] [--no-open]
-                                     the settings server and this repository's
-                                     dashboard together: renders the map
-                                     best-effort, then serves it under /map/
-                                     with its gear command replaced by settings
-                                     links; one ui=<url with token> line naming
-                                     the dashboard page (the settings root when
+                                     the one served dashboard: renders this
+                                     repository's map best-effort, then serves
+                                     `/` (the fleet view), `/map/<file>` (the map
+                                     pages) and the settings pages; one
+                                     ui=<url with token> line naming
+                                     the dashboard page (the fleet view when
                                      no page names this checkout), same idle
                                      exit and messages as `settings`
   state [--summary]                  the normalised run state as one state=<JSON>
