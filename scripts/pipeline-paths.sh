@@ -243,7 +243,8 @@ _talos_ignore_in_tree() {
 # _GUARD_FILES: the resolved config files, existing or not, deduplicated; the
 # checksum of each at _guard_record is in _GUARD_BEFORE (same index).
 # _GUARD_REPO: the entry that is the repo's own config, <_GUARD_TOP>/talos.pipeline.json
-# (empty outside a git checkout, or when it is the user-level file); _GUARD_HEAD:
+# (empty outside a git checkout, when it is the user-level file, or under a run's
+# base copy, #1219, where that file is not guarded); _GUARD_HEAD:
 # that repo's HEAD at _guard_record; _GUARD_OLD: the commit ids known then, one a
 # line (#1128).
 _GUARD_FILES=() _GUARD_BEFORE=() _GUARD_AT="" _GUARD_TOP="" _GUARD_REPO="" _GUARD_HEAD="" _GUARD_OLD=""
@@ -256,6 +257,11 @@ _guard_add() {
   _GUARD_FILES+=("$1")
   _GUARD_AT="$1"
 }
+# _guard_base_copy (#1219): rc 0 when the repo layer is the base branch's copy
+# that `talos.sh run` wrote (PIPELINE_CONFIG = TALOS_RUN_BASE_CONFIG). The
+# checkout's own talos.pipeline.json is then not a resolved config file: a PR's
+# change to it applies after merge (merge.forbidden_files holds it there).
+_guard_base_copy() { [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; }
 _guard_collect() {
   local _p _top _user=""
   _GUARD_FILES=() _GUARD_TOP="" _GUARD_REPO=""
@@ -267,6 +273,8 @@ _guard_collect() {
   if _top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$_top" ]; then
     [ "$(pwd -P)" != "$_top" ] || _top="$PWD"
     _GUARD_TOP="$_top"
+    # Under the run's base copy the personal layer and that copy are the set.
+    _guard_base_copy && return 0
     _guard_add "$_top/talos.pipeline.json"
     [ "$_GUARD_AT" = "$_user" ] || _GUARD_REPO="$_GUARD_AT"
   fi

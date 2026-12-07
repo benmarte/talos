@@ -663,10 +663,11 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
-#         merge-failed provider-failed config-mutated worktree-unavailable (exit 1; 2 for usage),
+#         merge-failed provider-failed config-mutated worktree-unavailable
+#         config-base-unfetchable config-base-mismatch (#1219: before any stage) (exit 1; 2 for usage),
 #         and with exit 0 stop-requested iterations-exhausted stage-blocked
 #         qa-fail-unchanged-head spec-unusable fix-round-unchanged-head
 #         checkout-return-failed same-verdict-same-head qa-flaky issue-closed (#1057: the
@@ -685,6 +686,9 @@
 #         checkout-dirty (#1111: on stderr, once at the start of a run whose
 #         checkout has untracked or modified files git does not ignore:
 #         `warn reason=checkout-dirty files=<n> first=<up to 3 paths>`; not a stop)
+#   note: config-base-absent (#1219: on stderr, `note reason=config-base-absent
+#         base=<B>` when origin has no base branch or it tracks no config; the
+#         run reads the checkout's layer)
 #
 # docs-gate  Does the docs stage need an LLM? One line: `docs=dispatch
 #         reason=docs-paths paths-file=<f>` | `docs=dispatch reason=always|fetch-failed`
@@ -6561,7 +6565,8 @@ _talos_map_render() {  # extra arguments go to talos-map.py (--missing-titles)
     */.git) _rt="$(dirname "$_rt")" ;;
     *) _rt="$(git rev-parse --show-toplevel 2>/dev/null)" || _rt="" ;;
   esac
-  if [ -f "${PIPELINE_CONFIG:-}" ]; then _pc="$PIPELINE_CONFIG"; fi
+  # The run's base copy (#1219) lives in its scratch, gone after the run.
+  if [ -f "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" != "${TALOS_RUN_BASE_CONFIG:-}" ]; then _pc="$PIPELINE_CONFIG"; fi
   # The stage timeouts (#888), role keys first: `<role>=<s>,...,default=<s>`.
   # A stage open longer than its timeout is stalled, not running.
   _st="default=$(cfg agents.stage_timeout_s)"
@@ -7368,6 +7373,66 @@ sys.stdout.buffer.write(b"warn\0reason=checkout-dirty files=%d first=%s\0" % (le
     | python3 -I -c "$_TALOS_SANITISER" >&2
 }
 
+# _talos_run_base_config (#1219): the run's repo config layer is the base
+# branch's committed talos.pipeline.json, not the checkout's, so a stage that
+# moves the checkout onto the base (or a lane checkout still on an older commit)
+# never changes what the run reads. Unless the operator set PIPELINE_CONFIG:
+# with an `origin` remote, base B (_talos_base_branch, from the checkout's
+# layer) is checked with ls-remote, fetched to origin/B, and origin/B's copy is
+# written to the run's scratch; PIPELINE_CONFIG and TALOS_RUN_BASE_CONFIG both
+# name it (every stage inherits them; the #754 guard then holds that copy and
+# the personal layer, _guard_collect) and the run's cfg cache is primed again.
+# An origin that cannot be read stops (config-base-unfetchable); no such branch,
+# or no regular talos.pipeline.json on it, is one stderr note
+# (config-base-absent) and the checkout's layer as before; a copy whose
+# base_branch resolves to another branch stops (config-base-mismatch). No
+# origin remote: the checkout's layer, no note.
+_talos_run_base_config() {
+  local _b _rc _d _ent _b2
+  [ -z "${PIPELINE_CONFIG:-}" ] || return 0
+  git remote get-url origin >/dev/null 2>&1 || return 0
+  _b="$(_talos_base_branch)"
+  git check-ref-format "refs/heads/$_b" 2>/dev/null || _talos_stop "config-base-unfetchable base=$_b"
+  _rc=0
+  GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin "refs/heads/$_b" >/dev/null 2>&1 || _rc=$?
+  case "$_rc" in
+    0) ;;
+    2) _talos_run_base_absent "$_b"; return 0 ;;
+    *) _talos_stop "config-base-unfetchable base=$_b" ;;
+  esac
+  GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags origin "+refs/heads/$_b:refs/remotes/origin/$_b" >/dev/null 2>&1 \
+    || _talos_stop "config-base-unfetchable base=$_b"
+  # A regular file only: a link or a directory there is no config. --full-tree:
+  # the path is from the tree's root even when the run starts in a subfolder
+  # (#1110); an ls-tree failure is no answer, so it stops, unlike an empty one.
+  _ent="$(git ls-tree --full-tree "refs/remotes/origin/$_b" -- talos.pipeline.json 2>/dev/null)" \
+    || _talos_stop "config-base-unfetchable base=$_b"
+  case "$_ent" in
+    "100644 blob "* | "100755 blob "*) ;;
+    *) _talos_run_base_absent "$_b"; return 0 ;;
+  esac
+  _d="$_CFG_CACHE_DIR/base-config"
+  { mkdir -p "$_d" && git cat-file blob "refs/remotes/origin/$_b:talos.pipeline.json" > "$_d/talos.pipeline.json"; } 2>/dev/null \
+    || _talos_stop scratch-unavailable
+  PIPELINE_CONFIG="$_d/talos.pipeline.json"; TALOS_RUN_BASE_CONFIG="$PIPELINE_CONFIG"
+  export PIPELINE_CONFIG TALOS_RUN_BASE_CONFIG
+  rm -f "$_CFG_CACHE_DONE" "$_CFG_CACHE_IDX"
+  if "$SCRIPT_DIR/pipeline-config.sh" --dump > "$_CFG_CACHE_FILE"; then
+    : > "$_CFG_CACHE_DONE"
+  else
+    _talos_stop config-unreadable
+  fi
+  _b2="$(_talos_base_branch)"
+  [ "$_b2" = "$_b" ] || _talos_stop "config-base-mismatch base=$_b copy_base=$_b2"
+}
+
+# _talos_run_base_absent <B>: the one stderr note of a reachable origin whose
+# base branch is missing or tracks no config (#1219); names are data, so the
+# line goes through the sanitiser.
+_talos_run_base_absent() {
+  printf 'note\0reason=config-base-absent base=%s\0' "$1" | python3 -I -c "$_TALOS_SANITISER" >&2
+}
+
 # ── run: the loop (#472) ─────────────────────────────────────────────────────
 # One pass = `next` (the one call the playbook's Step 2 was), the act branch,
 # `done` (the one bookkeeping write). The loop ends on wait/ask-owner, a gate
@@ -7460,11 +7525,19 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # a merge's exec is the same run and keeps it.
   _stopf="$(_talos_run_stop_file 2>/dev/null)" || _stopf=""
   [ "$_fresh" -eq 0 ] || [ -z "$_stopf" ] || rm -f "$_stopf"
+  # #1219: an inherited PIPELINE_CONFIG equal to an inherited TALOS_RUN_BASE_CONFIG
+  # is this run's own base copy from before the exec after a merge (its scratch
+  # is gone), not an operator pointer: the base is read again below.
+  if [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; then
+    unset PIPELINE_CONFIG
+  fi
+  unset TALOS_RUN_BASE_CONFIG
   _talos_prepare run pipeline-config.sh pipeline-cfg-cache.sh pipeline-status-file.sh \
                      pipeline-contract.sh pipeline-next.py pipeline-draft-check.sh \
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh pipeline-agent.sh \
                      pipeline-notify.sh pipeline-hooks.sh pipeline-events.sh
   _TALOS_RL_MODE=run
+  _talos_run_base_config
   # #517: self-ignore the deliberately in-tree .talos/ files (per-worktree
   # .talos/env, providers.json) via info/exclude before
   # the first stage dispatch -- never via a tracked .gitignore commit.
