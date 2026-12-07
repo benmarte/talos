@@ -627,20 +627,21 @@ class MapPage:
             else:
                 why = "no run recorded"
             pill = '<span class="pill idle"><span class="dot"></span>Idle · %s</span>' % why
-        return '<header>%s<h1>%s</h1>%s<span class="meta">updated %s · reloads every %d s</span>%s%s</header>' % (
-            self.switcher_html(), esc(self.slug), pill, esc(when(now, now)), RELOAD_S,
-            self.gear_html(), talos_ui.theme_links())
+        return '<header>%s%s<h1>%s</h1>%s<span class="meta">updated %s · reloads every %d s</span>%s%s</header>' % (
+            talos_ui.brand_html(), self.switcher_html(), esc(self.slug), pill, esc(when(now, now)), RELOAD_S,
+            self.tabs_html(), talos_ui.theme_links())
 
-    def gear_html(self):
-        """Project settings links (#1237): the map page runs no script and starts
-        no server, but the one server `talos.sh ui` runs serves this very page
-        under /map/ and this project's settings under /project/, so the gear is
-        a plain link into it. A page opened straight from disk has no server to
+    def tabs_html(self):
+        """The header's two tabs (#1239), as on every page of the served
+        dashboard: Dashboard (this page, under /map/) and Settings (this
+        project's settings page). The map page runs no script and starts no
+        server, but the one server `talos.sh ui` runs serves this very page
+        under /map/ and the settings under /project/, so both are plain links
+        into it (#1237). A page opened straight from disk has no server to
         answer those paths: `talos.sh ui` is how a map is meant to be read."""
-        return ('<a class="dd-btn gear" href="/project/%s" title="Project settings" '
-                'aria-label="Project settings">%s</a>'
-                '<a class="dd-btn" href="/global" title="Global settings">Global settings</a>'
-                % (urllib.parse.quote(self.slug), talos_ui.GEAR_SVG))
+        return talos_ui.tabs_html([
+            ("dashboard", "Dashboard", "/map/" + page_name(self.registry(), self.slug), True, ""),
+            ("settings", "Settings", "/project/" + urllib.parse.quote(self.slug), False, talos_ui.GEAR_SVG)])
 
     def registry(self):
         """The map registry, for the header switcher. Best effort: no registry,
@@ -675,11 +676,13 @@ class MapPage:
         if not any('class="item cur"' in s for s in items):
             items.insert(0, '<a class="item cur" href="#" title="%s"><span class="nm">%s</span><span class="meta">this page</span></a>'
                          % (esc(self.slug), esc(self.slug)))
+        # "All projects" is the first entry, as in the served pages' switcher
+        # (#1239); the global settings page is the panel's foot link.
         return ('<details class="dd"><summary class="dd-btn"><span class="nm">%s</span><span class="caret"></span></summary>'
-                '<div class="ddp"><div class="hint">Switch project</div>%s'
-                '<div class="sep"></div><a class="item" href="/" title="All projects">'
+                '<div class="ddp"><div class="hint">Switch project</div><a class="item" href="/" title="All projects">'
                 '<span class="nm" style="font-family:var(--sans)">All projects</span>'
-                '<span class="meta">Fleet view →</span></a></div></details>'
+                '<span class="meta">Fleet view →</span></a><div class="sep"></div>%s'
+                '<div class="sep"></div><div class="foot"><a href="/global">Global</a></div></div></details>'
                 % (esc(self.slug), "".join(items)))
 
     def note_html(self):
@@ -986,6 +989,19 @@ class MapPage:
         return facts
 
 
+def page_name(reg, slug):
+    """The file name of slug's map page under <home>/maps. A page keeps the name
+    the registry gives it. A new one is named by the slug with "/" as "-", plus
+    a hash of the slug when another repository already has that name (a-b/c and
+    a/b-c). The header's Dashboard tab links the same name (#1239)."""
+    fname = (reg.get(slug) or {}).get("file") if isinstance(reg.get(slug), dict) else None
+    if not isinstance(fname, str) or not re.fullmatch(r"[A-Za-z0-9._-]+\.html", fname):
+        fname = slug.replace("/", "-") + ".html"
+        if any(isinstance(v, dict) and v.get("file") == fname for k, v in reg.items() if k != slug):
+            fname = "%s-%s.html" % (fname[:-5], hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8])
+    return fname
+
+
 def publish(page, body, facts):
     """Write the page and update the registry under <home>/maps. The registry is
     the list of every repository rendered under this home, and the served fleet
@@ -999,14 +1015,7 @@ def publish(page, body, facts):
     reg_path = os.path.join(maps, "index.json")
     with registry_lock(os.path.join(maps, "index.json.lock")) as locked:
         reg = read_state(reg_path) or {}
-        # A page keeps the name it has. A new one is named by the slug with "/" as
-        # "-", plus a hash of the slug when another repository already has that
-        # name (a-b/c and a/b-c).
-        fname = (reg.get(slug) or {}).get("file") if isinstance(reg.get(slug), dict) else None
-        if not isinstance(fname, str) or not re.fullmatch(r"[A-Za-z0-9._-]+\.html", fname):
-            fname = slug.replace("/", "-") + ".html"
-            if any(isinstance(v, dict) and v.get("file") == fname for k, v in reg.items() if k != slug):
-                fname = "%s-%s.html" % (fname[:-5], hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8])
+        fname = page_name(reg, slug)
         path = os.path.join(maps, fname)
         write(path, doc("Talos map: " + slug, scrub(body), refresh=True))
         if locked:
