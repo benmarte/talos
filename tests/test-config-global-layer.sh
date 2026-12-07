@@ -114,6 +114,7 @@ verify.guide
 verify.qa_mode
 verify.ready
 verify.targeted_commands
+verify.teardown
 verify.walk.max_mb
 verify.walk.require_video
 verify.walk.specs
