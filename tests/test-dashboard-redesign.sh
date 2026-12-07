@@ -69,34 +69,6 @@ cat > "$PFILE" <<'JSON'
 JSON
 printf '%s\n' '{"agents": {"profile": "claude"}}' > "$BOX/idle/talos.pipeline.json"
 
-# The registry the fleet reads: four projects. widget is running and has two
-# blocked issues; old's state is 10 days old (Stale); idle last ran on 6 Dec
-# and has a blocked issue with no date; both is running AND stale (Running wins).
-python3 -I - "$GHOME/maps/index.json" "$BOX" <<'PY' || exit 1
-import json, sys
-path, box = sys.argv[1], sys.argv[2]
-def entry(name, going, lanes, tiles, needs, state_read, updated, provider="github", **run):
-    return {"root": "%s/%s" % (box, name), "file": "acme-%s.html" % name, "provider": provider,
-            "tiles": dict(tiles, queued=0), "needs": needs, "state_read": state_read,
-            "updated": updated, "line": "x", "run": dict({"going": going, "lanes": lanes}, **run)}
-def need(issue, since, title):
-    return {"issue": issue, "title": title, "since": since, "kind": "blocked", "why": "w", "next": "n",
-            "url": "https://github.com/acme/x/issues/%d" % issue}
-reg = {
-    "acme/widget": entry("widget", True, 3, {"needs": 2, "in_flight": 3, "merged_7d": 4, "tokens_7d": 1500000},
-                         [need(12, "2026-12-01T09:00:00Z", "Widget twelve"), need(14, "2026-12-05T09:00:00Z", "Widget fourteen")],
-                         "2026-12-07T10:00:00Z", "2026-12-07T10:00:00Z", role="developer", issue=12),
-    "acme/old": entry("old", False, 0, {"needs": 0, "in_flight": 0, "merged_7d": 1, "tokens_7d": None}, [],
-                      "2026-11-27T08:00:00Z", "2026-11-27T08:00:00Z", provider="gitlab"),
-    "acme/idle": entry("idle", False, 0, {"needs": 1, "in_flight": 0, "merged_7d": 2, "tokens_7d": 330000000},
-                       [need(3, "", "Idle three")], "2026-12-06T18:00:00Z", "2026-12-06T18:00:00Z"),
-    "acme/both": entry("both", True, 2, {"needs": 1, "in_flight": 1, "merged_7d": 0, "tokens_7d": 12000},
-                       [need(7, "2026-11-20T09:00:00Z", "Both seven")], "2026-11-20T09:00:00Z",
-                       "2026-12-07T11:00:00Z", role="qa", issue=9),
-}
-json.dump(reg, open(path, "w"), indent=1)
-PY
-
 # q.py <html-file> <verb> ...: read the page's markup, never its layout.
 cat > "$BOX/q.py" <<'PY'
 import sys
@@ -341,7 +313,41 @@ cat > "$COPY/pipeline-agent.sh" <<WRAP || exit 1
 exec bash "$AGENT_SH" "\$@"
 WRAP
 
+# The registry the fleet reads: four projects. Written once the server is up:
+# the launcher re-renders this checkout's map (and its registry entry) before
+# it starts the server, and the fleet re-reads index.json on every request:
+# widget is running and has two
+# blocked issues; old's state is 10 days old (Stale); idle last ran on 6 Dec
+# and has a blocked issue with no date; both is running AND stale (Running wins).
+write_registry() {
+python3 -I - "$GHOME/maps/index.json" "$BOX" <<'PY' || exit 1
+import json, sys
+path, box = sys.argv[1], sys.argv[2]
+def entry(name, going, lanes, tiles, needs, state_read, updated, provider="github", **run):
+    return {"root": "%s/%s" % (box, name), "file": "acme-%s.html" % name, "provider": provider,
+            "tiles": dict(tiles, queued=0), "needs": needs, "state_read": state_read,
+            "updated": updated, "line": "x", "run": dict({"going": going, "lanes": lanes}, **run)}
+def need(issue, since, title):
+    return {"issue": issue, "title": title, "since": since, "kind": "blocked", "why": "w", "next": "n",
+            "url": "https://github.com/acme/x/issues/%d" % issue}
+reg = {
+    "acme/widget": entry("widget", True, 3, {"needs": 2, "in_flight": 3, "merged_7d": 4, "tokens_7d": 1500000},
+                         [need(12, "2026-12-01T09:00:00Z", "Widget twelve"), need(14, "2026-12-05T09:00:00Z", "Widget fourteen")],
+                         "2026-12-07T10:00:00Z", "2026-12-07T10:00:00Z", role="developer", issue=12),
+    "acme/old": entry("old", False, 0, {"needs": 0, "in_flight": 0, "merged_7d": 1, "tokens_7d": None}, [],
+                      "2026-11-27T08:00:00Z", "2026-11-27T08:00:00Z", provider="gitlab"),
+    "acme/idle": entry("idle", False, 0, {"needs": 1, "in_flight": 0, "merged_7d": 2, "tokens_7d": 330000000},
+                       [need(3, "", "Idle three")], "2026-12-06T18:00:00Z", "2026-12-06T18:00:00Z"),
+    "acme/both": entry("both", True, 2, {"needs": 1, "in_flight": 1, "merged_7d": 0, "tokens_7d": 12000},
+                       [need(7, "2026-11-20T09:00:00Z", "Both seven")], "2026-11-20T09:00:00Z",
+                       "2026-12-07T11:00:00Z", role="qa", issue=9),
+}
+json.dump(reg, open(path, "w"), indent=1)
+PY
+}
+
 start main "$COPY/talos.sh"
+write_registry
 FLEET="$BOX/fleet.html"
 PROJ="$BOX/project.html"
 GLOB="$BOX/global.html"
@@ -360,13 +366,13 @@ assert_contains "$(q "$FLEET" tile needs | cut -d'|' -f3)" "amber" "AC1 the Need
 assert_eq "7" "$(q "$FLEET" tile merged | cut -d'|' -f1)" "AC1 Merged, last 7 days is the sum of tiles.merged_7d"
 assert_eq "332M" "$(q "$FLEET" tile tokens | cut -d'|' -f1)" \
   "AC1 Tokens, last 7 days sums tiles.tokens_7d (null counts 0) in short form"
-SHORT="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import talos_settings_projects as p
+SHORT="$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import talos_settings_projects as p
 print(" ".join(p.short_count(n) for n in (999, 1000, 1500000, 12000, 330000000, 2000000, 9990, 2500000000)))' \
   "$TALOS_ROOT/scripts" 2>&1)"
 assert_eq "999 1K 1.5M 12K 330M 2M 10K 2.5B" "$SHORT" \
   "AC1 the short form: as is below 1000, else K/M/B with one decimal only below 10 and not whole"
-assert_eq "acme/widget acme/both acme/idle acme/old" "$(q "$FLEET" cards | tr '\n' ' ' | sed 's/ $//')" \
-  "AC1 one card per index.json project"
+assert_eq "acme/both acme/widget acme/idle acme/old" "$(q "$FLEET" cards | tr '\n' ' ' | sed 's/ $//')" \
+  "AC1 one card per index.json project, newest first"
 assert_eq "acme" "$(q "$FLEET" card acme/widget owner)" "AC1 the card shows the owner"
 assert_eq "widget" "$(q "$FLEET" card acme/widget name)" "AC1 the card shows the repo name"
 assert_eq "merged=4 flight=3 needs=2! tokens=1.5M" "$(q "$FLEET" card acme/widget nums)" \

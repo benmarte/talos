@@ -4,12 +4,17 @@ served dashboard (#1148, one dashboard #1237).
 The list of projects is the project map's registry, <TALOS_HOME>/maps/index.json:
 there is no second list, and only `talos.sh map` (offline) and `map --forget`
 write it. "Link to..." is a choice of this server's session and writes nothing.
-The fleet view is the dashboard's `/`: one card per registered project, linking
-that project's map page and its settings page, and holding the add, forget and
-link controls. Stdlib only.
+The fleet view is the dashboard's `/` (#1237, redesigned in #1239): four stat
+tiles summed over the registry, one card per registered project -- its state,
+what it is doing now, four numbers, its provider and profile, links to its map
+page and its settings page -- and a Needs-you column of every project's blocked
+issues, oldest first; it also holds the add, forget and link controls. It reads
+only what `talos.sh map` wrote into maps/index.json, plus each project file's
+agents.profile. Stdlib only.
 """
 
 import collections
+import datetime
 import html
 import json
 import os
@@ -24,6 +29,11 @@ from talos_settings_save import Refused, bad
 HERE = os.path.dirname(os.path.abspath(__file__))
 RECENT = 5
 MAP_TIMEOUT_S = 60
+# A card whose state was last read longer ago than this is Stale (#1239).
+STALE_DAYS = 7
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+# A needs row's link: only a web address, never a script or a local path.
+WEB_URL = re.compile(r"https?://[^\s\x00-\x1f]+\Z")
 
 # root is the checkout; path its config file; pointed: that file was named, so
 # its absence is a problem to show.
@@ -167,12 +177,17 @@ def badge_html(label):
     return ' <span class="badge">%s</span>' % esc(label) if label else ""
 
 
-def picker_html(scope, global_path, current):
-    """The header's "Settings for" button and its dropdown. current is the
-    project of the page, None for the global scope."""
+def picker_html(scope, global_path, current, fleet=False):
+    """The header's project switcher (#1239): a button naming the page's scope
+    and its dropdown, whose first entry is "All projects" (the fleet view `/`),
+    then a search of the registry, the global page and the newest projects.
+    current is the project of the page, None for the global scope and the
+    fleet view."""
     listed = picker(scope, global_path, "")
     if current:
         name, path, keys = current.slug, current.path, keys_text(file_facts(current.path)[0])
+    elif fleet:
+        name, path, keys = "All projects", global_path, ""
     else:
         name, path, keys = "Global", global_path, ""
     rows = []
@@ -189,8 +204,10 @@ def picker_html(scope, global_path, current):
         unlisted = '<p><a href="%s">%s</a><small>this checkout, not in the list</small></p>' % (
             esc(url_of(own.slug)), esc(own.slug))
     total = listed["total"]
-    return ('<details class="picker"><summary>Settings for: <b>%s</b><small><code>%s</code>%s</small></summary>'
-            '<div class="drop"><input type="search" id="pick-search" autocomplete="off" '
+    return ('<details class="picker"><summary aria-label="Switch project"><b>%s</b>'
+            '<small><code>%s</code>%s</small><span class="caret"></span></summary>'
+            '<div class="drop"><a class="all" href="/">All projects</a>'
+            '<input type="search" id="pick-search" autocomplete="off" aria-label="Search projects" '
             'placeholder="Search %d projects by name or path…">'
             '<p><a href="/global">Global</a><small><code>%s</code></small></p>%s'
             '<small id="pick-title">%s</small><ul id="pick-list">%s</ul>'
@@ -206,24 +223,158 @@ def options(choices, chosen):
         esc(value), " selected" if value == chosen else "", esc(label)) for value, label in choices)
 
 
-def card_html(one):
-    """One fleet card (#1237): the project's name links the map page the
-    registry names for it, its settings page and the forget menu sit in the
-    foot. A project whose folder is gone links neither: there is nothing to
-    open, only the registry entry left to remove."""
-    name = esc(one["slug"])
+# ── the fleet's numbers (#1239) ──────────────────────────────────────────────
+def now_utc():
+    """"Now" as talos-map.py reads it: TALOS_NOW (unix seconds) pins the clock,
+    for tests only."""
+    pinned = os.environ.get("TALOS_NOW", "")
+    if pinned.isdigit():
+        return datetime.datetime.fromtimestamp(int(pinned), datetime.timezone.utc)
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def parse_ts(value):
+    """A registry time stamp (2026-12-07T10:00:00Z) as an aware datetime, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        found = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return found if found.tzinfo else found.replace(tzinfo=datetime.timezone.utc)
+
+
+def day_month(when):
+    """6 Dec: a date the way the fleet writes one, independent of the locale."""
+    return "%d %s" % (when.day, MONTHS[when.month - 1])
+
+
+def count(value):
+    """A registry count: a non-negative int, else 0 (a null tokens_7d counts 0)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def short_count(n):
+    """A count in short form: below 1000 as is, else K/M/B with one decimal only
+    when the number is below 10 and not whole (330M, 1.5M, 12K)."""
+    n = count(n)
+    if n < 1000:
+        return str(n)
+    unit, mark = next((u, m) for u, m in ((10 ** 9, "B"), (10 ** 6, "M"), (10 ** 3, "K")) if n >= u)
+    value = n / unit
+    if value < 10:
+        text = "%.1f" % value
+        return (text[:-2] if text.endswith(".0") else text) + mark
+    return "%d%s" % (round(value), mark)
+
+
+def lanes_text(n):
+    return "%d lane%s" % (n, "" if n == 1 else "s")
+
+
+def mapping(entry, field):
+    value = entry.get(field)
+    return value if isinstance(value, dict) else {}
+
+
+def card_state(entry, now):
+    """(state, word, tone, now line) of one registry entry (#1239): Running when
+    its run is going -- the role, issue and lanes of its newest lane --, else
+    Stale when its state was read more than STALE_DAYS before now, else Idle
+    with the day of its last map run. Running wins over Stale."""
+    run = mapping(entry, "run")
+    if run.get("going") is True:
+        lanes, role, issue = count(run.get("lanes")), text(run, "role"), run.get("issue")
+        doing = ("%s on #%d" % (role, issue)) if role and count(issue) else "Run going"
+        return "running", "Running", "green", doing + (" · " + lanes_text(lanes) if lanes else "")
+    read = parse_ts(entry.get("state_read"))
+    if read and now - read > datetime.timedelta(days=STALE_DAYS):
+        return "stale", "Stale", "amber", "No state read since " + day_month(read)
+    last = parse_ts(entry.get("updated"))
+    return "idle", "Idle", "grey", ("Last run " + day_month(last)) if last else "Never mapped"
+
+
+def numbers_html(tiles):
+    cells = [("merged", "Merged 7d", str(count(tiles.get("merged_7d"))), False),
+             ("flight", "In flight", str(count(tiles.get("in_flight"))), False),
+             ("needs", "Needs you", str(count(tiles.get("needs"))), count(tiles.get("needs")) > 0),
+             ("tokens", "Tokens 7d", short_count(tiles["tokens_7d"]) if count(tiles.get("tokens_7d"))
+              or tiles.get("tokens_7d") == 0 else "–", False)]
+    return '<div class="nums">%s</div>' % "".join(
+        '<div data-num="%s"%s><span>%s</span><b class="v">%s</b></div>'
+        % (key, ' class="amber"' if amber else "", label, esc(value)) for key, label, value, amber in cells)
+
+
+def card_html(one, entry, now):
+    """One fleet card (#1239): the owner above the repo name, its state pill,
+    what it is doing now, four numbers, its provider and profile pills, and its
+    Dashboard and Settings links; the forget menu sits in the foot. A project
+    whose folder is gone links neither: there is nothing to open, only the
+    registry entry left to remove."""
+    owner, _, repo = one["slug"].rpartition("/")
+    state, word, tone, doing = card_state(entry, now)
+    links = []
+    name = esc(repo or one["slug"])
     if one["file"] and not one["missing"]:
-        name = '<a href="/map/%s">%s</a>' % (urllib.parse.quote(one["file"], safe=""), name)
-    settings = '<a href="%s">Settings</a>' % esc(one["url"]) if one["url"] else ""
+        dashboard = "/map/" + urllib.parse.quote(one["file"], safe="")
+        name = '<a href="%s">%s</a>' % (dashboard, name)
+        links.append('<a class="btn mini" href="%s">Dashboard</a>' % dashboard)
+    if one["url"]:
+        links.append('<a class="btn mini" href="%s">Settings</a>' % esc(one["url"]))
+    pills = ['<span class="pill soft provider">%s</span>' % esc(one["provider"])] if one["provider"] else []
+    if one["profile"]:
+        pills.append('<span class="pill soft profile" title="agents.profile in the project file">%s</span>'
+                     % esc(one["profile"]))
+    if one["missing"]:
+        pills.append(badge_html("folder missing").strip())
     menu = ('<details class="menu"><summary title="more">⋯</summary><small>Removes this project from '
             "Talos's list only: no file and no config is deleted.</small>"
             '<button type="button" data-forget="%s">Remove from list</button></details>' % esc(one["slug"]))
-    return ('<div class="card%s"><h3>%s%s</h3><p class="mono">%s</p><p><code>%s</code></p>'
-            '<div class="foot"><small>%s</small><span>%s%s</span></div></div>'
-            % (" missing" if one["missing"] else "", name, badge_html(one["badge"]),
-               esc(one["line"] or "-"), esc(one["root"] or "-"),
-               esc("active " + one["active"] if one["active"] else "never mapped"),
-               settings, menu))
+    return ('<div class="card fcard%s" data-project="%s" data-state="%s"><div class="fhead"><div>'
+            '<small class="owner">%s</small><h3 class="name">%s</h3></div>'
+            '<span class="pill state %s"><i></i>%s</span></div><p class="now">%s</p>%s'
+            '<p class="pills">%s</p><div class="foot"><span class="links">%s</span>%s</div></div>'
+            % (" missing" if one["missing"] else "", esc(one["slug"]), state, esc(owner), name, tone, word,
+               esc(doing), numbers_html(mapping(entry, "tiles")), "".join(pills), " ".join(links), menu))
+
+
+def tiles_html(entries):
+    """The fleet's four stat tiles, each a sum over the registry (#1239)."""
+    going = [mapping(e, "run") for e in entries.values() if mapping(e, "run").get("going") is True]
+    tiles = [mapping(e, "tiles") for e in entries.values()]
+    needs = sum(count(t.get("needs")) for t in tiles)
+    lanes = sum(count(r.get("lanes")) for r in going)
+    cells = [("running", "", "Running now", str(len(going)), lanes_text(lanes)),
+             ("needs", " amber" if needs else "", "Needs you", str(needs), "blocked issues"),
+             ("merged", "", "Merged, last 7 days", str(sum(count(t.get("merged_7d")) for t in tiles)), ""),
+             ("tokens", "", "Tokens, last 7 days", short_count(sum(count(t.get("tokens_7d")) for t in tiles)), "")]
+    return '<div class="tiles">%s</div>' % "".join(
+        '<div class="tile%s" data-tile="%s"><span>%s</span><b>%s</b>%s</div>'
+        % (tone, key, label, esc(value), "<small>%s</small>" % esc(note) if note else "")
+        for key, tone, label, value, note in cells), needs
+
+
+def needs_html(entries, total):
+    """The Needs-you column (#1239): every project's blocked issues as the
+    registry lists them, oldest first (an undated one last), each linking its
+    issue; then the count of every blocked issue, which the registry may list
+    only in part."""
+    rows = []
+    for slug in sorted(entries):
+        for need in entries[slug].get("needs") or []:
+            if isinstance(need, dict) and count(need.get("issue")):
+                rows.append((slug, need))
+    rows.sort(key=lambda row: (text(row[1], "since") == "", text(row[1], "since")))
+    items = []
+    for slug, need in rows:
+        since = parse_ts(need.get("since"))
+        inner = ('<span class="head">%s · #%d</span><span class="date">%s</span><span class="title">%s</span>'
+                 % (esc(slug), need["issue"], esc(day_month(since)) if since else "", esc(text(need, "title"))))
+        url = text(need, "url")
+        items.append("<li>%s</li>" % ('<a href="%s">%s</a>' % (esc(url), inner) if WEB_URL.match(url) else inner))
+    return ('<aside class="needs-col"><h2>Needs you</h2><ul id="needs-list">%s</ul>'
+            '<p id="needs-all">All %d blocked issue%s</p></aside>'
+            % ("".join(items) or "<li>Nothing is blocked.</li>", total, "" if total == 1 else "s"))
 
 
 def unlinked(global_path, entries):
@@ -255,23 +406,26 @@ def unlinked_html(scope, global_path, entries):
 
 
 def fleet_body(scope, global_path):
-    """(body, problem) of the fleet view `/` (#1237): every registered project,
-    newest first, and the three controls that change the list. The page this
-    replaces filtered a table of the same rows; a card grid of the recent
-    projects needs no filter of its own — the header's picker searches the
-    same registry."""
+    """(body, problem) of the fleet view `/` (#1237, #1239): the four stat
+    tiles, one card per registered project, newest first, the Needs-you
+    column beside them, and the three controls that change the list. The
+    header's switcher searches the same registry."""
     entries, problem = registry(global_path)
     talos_map = talos_settings_save.load_map()
-    cards = [card_html(facts(scope, entries, talos_map, slug)) for slug in newest(entries)]
+    now = now_utc()
+    cards = [card_html(facts(scope, entries, talos_map, slug), entries[slug], now) for slug in newest(entries)]
+    tiles, total = tiles_html(entries)
     note = "" if cards else ("<p>No project is registered yet. Run <code>talos.sh map</code> in a "
                              "checkout, or add one below.</p>")
-    body = ('<div class="layout"><main><h1>Projects</h1><p class="meta">%s</p><div class="fleet">%s</div>%s'
+    body = ('<div class="layout"><main><h1>Fleet</h1><p class="meta">%s</p>%s'
+            '<div class="fleet-wrap"><div><div class="fleet">%s</div>%s</div>%s</div>'
             '<form id="add"><h2>Add a project…</h2><input name="path" size="60" '
-            'placeholder="/absolute/path/to/a/checkout"> <button>Add</button>'
+            'placeholder="/absolute/path/to/a/checkout" aria-label="Checkout path"> <button>Add</button>'
             "<small>A folder holding .git; <code>talos.sh map</code> runs there, offline.</small>"
-            '<p class="error" role="alert"></p></form></main>%s</div>'
+            '<p class="error" role="alert"></p></form>%s</main></div>'
             % (esc("%d project%s registered, newest first." % (len(cards), "" if len(cards) == 1 else "s")),
-               "".join(cards), note, unlinked_html(scope, global_path, entries)))
+               tiles, "".join(cards), note, needs_html(entries, total),
+               unlinked_html(scope, global_path, entries)))
     return body, problem
 
 

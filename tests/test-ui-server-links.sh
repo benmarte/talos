@@ -218,8 +218,9 @@ assert_eq "404" "$(code -b "talos_settings=$TOKEN" "$BASE/map/index.html")" "AC2
 
 # ── AC3: the served gear is a link and the copy is the file ──────────────────
 HEAD="$(sed -n '/<header>/,/<\/header>/p' "$SERVED")"
-assert_contains "$HEAD" '<a class="dd-btn gear" href="/project/acme/widget"' "AC3 the served header links the project's settings page"
-assert_contains "$HEAD" '<a class="dd-btn" href="/global"' "AC3 the served header links the global settings page"
+# The header's Settings tab (#1239) and the switcher's Global entry.
+assert_contains "$HEAD" '<a class="tab" data-tab="settings" href="/project/acme/widget"' "AC3 the served header links the project's settings page"
+assert_contains "$HEAD" '<a href="/global"' "AC3 the served header links the global settings page"
 assert_contains "$HEAD" '<svg' "AC3 the project settings link keeps the gear icon"
 # The block, not the string: the shared stylesheet keeps its .gear-dd rules for
 # any page still built with one; the map page is not.
@@ -239,8 +240,8 @@ assert_not_contains "$(cat "$SEC")" '<details class="dd gear-dd">' "AC3 the seco
 # ── AC4: the dashboard on disk carries the real settings links ───────────────
 # The opposite of the old pin: the page is written with the links, not with a
 # marker the server would rewrite into them, and it names no command.
-assert_contains "$(cat "$MAP_FILE")" '<a class="dd-btn gear" href="/project/acme/widget"' "AC4 the dashboard file links the project's settings page"
-assert_contains "$(cat "$MAP_FILE")" '<a class="dd-btn" href="/global"' "AC4 the dashboard file links the global settings page"
+assert_contains "$(cat "$MAP_FILE")" '<a class="tab" data-tab="settings" href="/project/acme/widget"' "AC4 the dashboard file links the project's settings page"
+assert_contains "$(cat "$MAP_FILE")" '<a href="/global"' "AC4 the dashboard file links the global settings page"
 assert_not_contains "$(cat "$MAP_FILE")" 'talos.sh ui --repo' "AC4 the dashboard file shows no command text"
 assert_not_contains "$(cat "$MAP_FILE")" 'talos.sh settings --repo' "AC4 the dashboard file no longer names talos.sh settings"
 assert_not_contains "$(cat "$MAP_FILE")" '<!--talos:gear-->' "AC4 the dashboard file carries no gear markers"

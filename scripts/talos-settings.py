@@ -19,6 +19,16 @@ nothing); the project list is the map's registry, changed only through
 `talos.sh map` (talos_settings_projects.py). It exits 0 after
 TALOS_SETTINGS_IDLE_S (600) seconds without a request, or on SIGINT/SIGTERM.
 
+The pages share one header (#1239): the Talos mark, the project switcher (its
+first entry "All projects"), two tabs -- Fleet and Global settings on `/` and
+`/global`, Dashboard and Settings on a project's pages -- and, on a settings
+page, the "Saves to" picker beside the theme switch. A project's settings page
+opens with "What runs in this project", then its profiles, a Stages table (one
+row per role), the agent-wide keys, and Advanced: every key of the schema table,
+grouped as the side menu groups them. Edits go to the "Saves to" target through
+the one draft and POST /save; a floating save bar shows while the draft holds a
+change.
+
 The form is generated from the schema table in pipeline-defaults.sh. What a page
 shows as in effect is what a run uses, so the page asks the loaders instead of
 working it out a second time: every render makes exactly two calls, in the page's
@@ -63,14 +73,49 @@ POSTS = dict(talos_settings_projects.POSTS)  # every POST but /save
 POSTS.update(talos_settings_raw.POSTS)
 GATE_KEYS = ("merge.forbidden_files", "merge.required_checks", "merge.auto")
 # Table rows that name a layer's shape, not a field: `projects.*` is the
-# per-project user layer (#1209), written by the header profile chip's "for me,
-# in this project" target or by Raw JSON. A form control of its own would write
+# per-project user layer (#1209), written through the header's "Saves to" picker
+# ("me, in this project", #1239) or by Raw JSON. A form control of its own would write
 # a string over the mapping, so it gets no row and no section.
 STRUCTURAL_ROWS = ("projects.*",)
 ROLES = ("validator", "pm", "developer", "qa", "reviewer", "security",
          "adversarial", "docs", "planner")
-COLUMNS = (("model", "model"), ("restamp_model", "restamp model"), ("effort", "effort"),
-           ("runner", "runner"), ("stage_timeout_s", "stage timeout"), ("fallback", "fallback"))
+# The Stages table's one-line description of each role (#1239).
+ROLE_TEXT = {"validator": "Checks the issue is clear enough to build",
+             "pm": "Writes the spec and its acceptance criteria",
+             "developer": "Implements the spec and opens the PR",
+             "qa": "Runs the acceptance tests on the PR",
+             "reviewer": "Reviews the diff for correctness",
+             "security": "Reviews the diff for security problems",
+             "adversarial": "Tries to break the change",
+             "docs": "Updates the docs the change touches",
+             "planner": "Splits an epic into issues"}
+# The Stages columns after On: (column, heading, the role key's name). Model,
+# runner and effort are what --resolve-roles answers; timeout follows the chain.
+STAGE_COLUMNS = (("model", "Model", "model"), ("runner", "Runner", "runner"),
+                 ("effort", "Effort", "effort"), ("timeout", "Timeout", "stage_timeout_s"))
+# The side menu (#1239): every top-level section of the schema table in exactly
+# one group, in this order; Advanced and Raw JSON follow them. A section the
+# table gains later and no group names joins Pipeline, so no key is unreachable.
+GROUPS = (("agents-models", "Agents & models", ("agents", "roles", "execution")),
+          ("pipeline", "Pipeline", ("base_branch", "repo", "vcs", "pipeline", "identity", "comments",
+                                    "markers", "hooks", "events", "map")),
+          ("review-gates", "Review gates", ("review", "developer", "docs", "pr")),
+          ("verify-tests", "Verify & tests", ("verify", "qa")),
+          ("merge-ci", "Merge & CI", ("merge", "ci")),
+          ("board-issues", "Board & issues", ("board", "issues")),
+          ("notifications", "Notifications", ("notifications",)),
+          ("limits-spend", "Limits & spend", ("limits", "spend")))
+# The agent-wide keys shown as small cards, each with one line of explanation.
+AGENT_WIDE = (("agents.context_window", "Context window",
+               "Caps a stage's auto-compaction window, in tokens."),
+              ("agents.provider_down_s", "Provider cooldown",
+               "Seconds a provider that failed is passed over before it is tried again."))
+# Where `--show` says the profile was chosen, in the summary's words.
+CHOSEN_IN = {"user-project": "your user file for this project", "repo": "the repo file",
+             "global": "the global file", "env": "the environment (TALOS_PROFILE)"}
+# The Saves to targets of a project page (#1239), as the header lists them.
+SAVES_TO = (("repo", "this project, committed"), ("me", "me, in this project"), ("all", "me, everywhere"))
+ENDPOINT = re.compile(r"https?://([^/\s\"'\\}]+)")
 # The last link of a re-stamp chain, after agents.roles.<r>.<k> and agents.<k>.
 EXTRA_LINK = {"restamp_model": "agents.model", "restamp_effort": "agents.effort"}
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
@@ -155,6 +200,18 @@ def parse_show(text):
     return out
 
 
+def parse_show_all(text):
+    """Every `--show` line as {key: (value, layer)}, the default layer kept and
+    the layer named as the loader names it: the summary card reports the
+    profile and model exactly as the loader does, a default included (#1239)."""
+    out = {}
+    for line in (text or "").splitlines():
+        fields = line.split("\t")
+        if len(fields) == 3:
+            out[fields[0]] = (ENV_REF_NOTE.sub("", fields[1]), fields[2])
+    return out
+
+
 def role_field(line, name):
     """One `name=value` field of a `--resolve-roles` line; "" when absent or empty."""
     hit = re.search(r"(?:^| )%s=(\S*)" % name, line or "")
@@ -196,7 +253,8 @@ def project_profile_parts(slug):
 
 
 def project_profile_key(slug):
-    """The same path as a settings-page dot-path (the chip's data-key). A dot
+    """The same path as a settings-page dot-path (what the Saves to picker's
+    "me, in this project" target writes). A dot
     inside the slug is written %2E, and a % itself %25, so the save path's
     split_key recovers the slug as one segment: the dot-path is otherwise
     ambiguous for a dotted slug, and no other segment can hold a percent sign
@@ -204,6 +262,13 @@ def project_profile_key(slug):
     [A-Za-z0-9._/-]), so the escape cannot collide with any other key."""
     return ".".join(p.replace("%", "%25").replace(".", "%2E")
                     for p in project_profile_parts(slug))
+
+
+def project_prefix(slug):
+    """The dot-path of the user file's projects.<slug> section, escaped as
+    project_profile_key escapes it: the "me, in this project" target of the
+    Saves to picker (#1239) writes under it."""
+    return ".".join(p.replace("%", "%25").replace(".", "%2E") for p in ["projects", slug])
 
 
 def fmt(value):
@@ -343,7 +408,7 @@ class Config:
             for name, body in (found.items() if isinstance(found, dict) else ()):
                 if PROFILE_NAME.match(name) and isinstance(body, dict) and name not in self.profiles:
                     self.profiles.append(name)
-        self.map, self.resolved = None, {}
+        self.map, self.resolved, self.show_all = None, {}, {}
         self.snapshot()
         requested = (os.environ.get("TALOS_PROFILE") or "").strip()
         if not requested and self.map is not None:
@@ -385,6 +450,7 @@ class Config:
                     first_line(shown[2] if shown else "")))
                 return
             self.map = parse_show(shown[1])
+            self.show_all = parse_show_all(shown[1])
             roles = run_resolver(["bash", AGENT_SH, "--resolve-roles"] + list(ROLES), cwd, env)
             if roles is None or roles[0] != 0:
                 # The role cells keep the config chain, which is the same loader's
@@ -611,6 +677,24 @@ class Config:
             if saved and self.map is not None:
                 self.map.update(saved)
 
+    def target_attrs(self, file, parts, row):
+        """What the user file holds for a project page's field, for the other
+        two Saves to targets (#1239): data-old-me under projects.<slug>,
+        data-old-all at its top level. data-repo marks a key the loader reads
+        from the repo file only, which neither of them may take."""
+        if file != "project" or not self.project:
+            return ""
+        out = ""
+        if row.scope == "repo":
+            out += " data-repo"
+        for name, path in (("me", ["projects", self.project.slug] + list(parts)), ("all", list(parts))):
+            value = dig(self.global_data, path)
+            if path == ["verify"] and isinstance(value, dict):
+                value = value.get("commands")
+            if value is not None:
+                out += ' data-old-%s="%s"' % (name, esc(json.dumps(self.shown(row.key, value))))
+        return out
+
     def control(self, file, keys, profile=""):
         """The field that writes keys[0] (under the profile, when one is named)
         to a file. Its placeholder is the inherited value."""
@@ -648,19 +732,10 @@ class Config:
         old = "" if held is None else ' data-old="%s"' % esc(json.dumps(held))
         below = self.shown_found(self.inherited(file, keys, profile))
         field = field_html(kind, row.type, value, below)
-        return ('<span class="edit" data-file="%s" data-path="%s" data-type="%s"%s>%s'
+        extra = "" if profile else self.target_attrs(file, parts, row)
+        return ('<span class="edit" data-file="%s" data-path="%s" data-type="%s"%s%s>%s'
                 '<button type="button" class="clear" title="remove from this file">&times;</button></span>'
-                % (file, esc(".".join(parts)), kind, old, field))
-
-    def view_controls(self, keys, view):
-        """On a scope page: the control writing the base agents.* key and, with
-        an active profile, the one writing under it; the view shows one."""
-        file = "project" if self.project else "global"
-        if not self.active or not keys[0].startswith("agents."):
-            return self.control(file, keys)
-        return "".join('<div data-view="%s"%s>%s</div>'
-                       % (name, "" if name == view else " hidden", self.control(file, keys, profile))
-                       for name, profile in (("base", ""), ("profile", self.active)))
+                % (file, esc(".".join(parts)), kind, old, extra, field))
 
     def side_by_side(self, key):
         out = []
@@ -671,69 +746,75 @@ class Config:
 
     # ── pages ────────────────────────────────────────────────────────────────
     def other_view(self, raw):
-        """The header's link between a scope's form and its raw JSON."""
+        """The raw JSON page's link back to its scope's form."""
         slug = self.project.slug if self.project else ""
         if raw:
             href, label = talos_settings_projects.url_of(slug) if slug else "/global", "Form"
         else:
             href = "/json?project=" + urllib.parse.quote(slug, safe="") if slug else "/json?file=global"
             label = "Raw JSON"
-        return '<a href="%s">%s</a>' % (esc(href), label)
+        return '<a class="btn mini" href="%s">%s</a>' % (esc(href), label)
 
-    def document(self, title, scope, body, editable=True, raw=False):
+    def tabs(self, page):
+        """The header's two tabs (#1239): Dashboard and Settings on a project's
+        pages, Fleet and Global settings everywhere else."""
+        if self.project:
+            entry = talos_settings_projects.registry(self.global_path)[0].get(self.project.slug)
+            name = entry.get("file") if isinstance(entry, dict) else None
+            href = "/map/" + name if isinstance(name, str) and MAP_PAGE.fullmatch(name) else ""
+            return talos_ui.tabs_html((
+                ("dashboard", "Dashboard", href, False, ""),
+                ("settings", "Settings", talos_settings_projects.url_of(self.project.slug), True,
+                 talos_ui.GEAR_SVG)))
+        return talos_ui.tabs_html((("fleet", "Fleet", "/", page == "fleet", ""),
+                                   ("global", "Global settings", "/global", page != "fleet",
+                                    talos_ui.GEAR_SVG)))
+
+    def saves_to(self):
+        """The header's "Saves to" picker (#1239): where an edit of a project
+        page lands -- the repo file (committed), the user file's
+        projects.<slug> section (#1209, never committed) or the user file's top
+        level. The global page has one place to save to, so it says so."""
+        unreadable = self.files["global"][1] is None
+        if not self.project:
+            return ('<label class="saves-to">Saves to <select id="saves-to" disabled '
+                    'aria-label="Where an edit is saved"><option value="all">me, everywhere</option>'
+                    '</select></label>')
+        mine = dig(self.global_data, ["projects", self.project.slug])
+        chosen = "me" if isinstance(mine, dict) and not unreadable else "repo"
+        options = "".join('<option value="%s"%s%s>%s</option>' % (
+            value, " selected" if value == chosen else "",
+            " disabled" if unreadable and value != "repo" else "", esc(label)) for value, label in SAVES_TO)
+        return ('<label class="saves-to">Saves to <select id="saves-to" data-prefix="%s" '
+                'aria-label="Where an edit is saved">%s</select></label>'
+                % (esc(project_prefix(self.project.slug)), options))
+
+    def document(self, title, scope, body, editable=True, raw=False, page="settings"):
         banners = "".join('<p class="banner">%s</p>' % esc(p) for p in self.problems if p)
         files = {name: {"path": path, "sha256": base} for name, (path, base) in self.files.items()
                  if base is not None}
-        tools = (self.other_view(raw) + '<button type="button" id="save" disabled>Save &middot; 0 changes</button>'
-                 '<button type="button" id="discard" disabled>Discard</button>') if editable else ""
-        return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>%s</title>'
+        header = (talos_ui.brand_html()
+                  + talos_settings_projects.picker_html(scope, self.global_path, self.project,
+                                                        fleet=page == "fleet")
+                  + self.tabs(page) + '<span id="status" role="status"></span>'
+                  + (self.other_view(raw) if raw else "") + (self.saves_to() if editable else "")
+                  + talos_ui.theme_toggle())
+        bar = ('<div id="savebar" hidden><span id="savebar-text"></span>'
+               '<button type="button" id="discard" class="btn" disabled>Discard</button>'
+               '<button type="button" id="save" class="btn primary" disabled>Save</button></div>'
+               if editable else "")
+        return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>'
                 '<link rel="stylesheet" href="/style.css"><script src="/ui.js" defer></script>'
                 '<script src="/app.js" defer></script></head>'
-                '<body data-files="%s" data-gates="%s" data-project="%s"><header>%s%s'
-                '<span id="status" role="status"></span>%s%s</header>%s<ul id="messages"></ul>'
+                '<body data-files="%s" data-gates="%s" data-project="%s"><header class="top">%s</header>'
+                '%s<ul id="messages"></ul>'
                 '<section id="pending" hidden><h2>Pending changes</h2><ul></ul></section>'
-                '%s<div id="toast" role="status"></div></body></html>'
+                '%s%s<div id="toast" role="status"></div></body></html>'
                 % (esc(title), esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
-                   esc(self.project.slug if self.project else ""),
-                   talos_settings_projects.picker_html(scope, self.global_path, self.project), tools,
-                   self.profile_chip(), talos_ui.theme_toggle(), banners, body))
+                   esc(self.project.slug if self.project else ""), header, banners, body, bar))
 
-    def profile_chip(self):
-        """Header quick-switch of agents.profile (console redesign). Two targets
-        on a project page: the repo's own file (the team's committed choice,
-        which is the Profiles section's own edit span) and the user file's
-        projects[<slug>] section for this checkout (#1209), "for me, in this
-        project", which outranks the repo file and is never committed. Both go
-        through this page's one draft, its checks and its save path."""
-        data = self.project_data if self.project else self.global_data
-        # The per-project section of the user file, and what it selects here.
-        key = project_profile_key(self.project.slug) if self.project else ""
-        mine = dig(self.global_data, project_profile_parts(self.project.slug)) if self.project else None
-        mine = mine if isinstance(mine, str) else ""
-        # The profile a run here uses is the loader's answer (#1238); with no
-        # answer to show, the chip falls back to what the files say.
-        current = self.active or mine or dig(data, ["agents", "profile"])
-        current = current if isinstance(current, str) else ""
-        names = ([""] + list(self.profiles)) if self.project else list(self.profiles)
-        if current and current not in names:
-            names.append(current)
-        opts = "".join('<option value="%s"%s>%s</option>' % (
-            esc(n), " selected" if n == current else "",
-            esc(n or ("Use global" if self.project else "(none)"))) for n in names)
-        scope = ""
-        if key:
-            # data-old: what the section holds now, as the draft's "before".
-            scope = ('<select id="profile-chip-scope" data-key="%s"%s '
-                     'aria-label="Which file the profile is saved to">'
-                     '<option value="repo"%s>this project (committed)</option>'
-                     '<option value="me"%s>for me, in this project</option></select>'
-                     % (esc(key), ' data-old="%s"' % esc(json.dumps(mine)) if mine else "",
-                        "" if mine else " selected", " selected" if mine else ""))
-        return ('<label class="profile-chip">profile <b id="profile-chip-now">%s</b>'
-                '<select id="profile-chip-sel" aria-label="Profile for this scope">%s</select>%s</label>'
-                % (esc(current or ("use global" if self.project else "none")), opts, scope))
-
-    def key_table(self, keys, view=""):
+    def key_table(self, keys):
         head = ["Key", "Type", "In effect", "Source"] if self.project else ["Key", "Type", "Value", "Source"]
         if self.project:
             head += ["Global", "Project"]
@@ -746,9 +827,7 @@ class Config:
             if self.project:
                 cells += [esc(v) for v in self.side_by_side(key)]
             if key == "agents.profile":
-                cells.append("<small>chosen above</small>")
-            elif view and key != "agents.provider_down_s":
-                cells.append(self.view_controls([key], view))
+                cells.append("<small>chosen under Profiles</small>")
             else:
                 cells.append(self.control("project" if self.project else "global", [key]))
             out.append('<tr data-key="%s"><th><code>%s</code></th>%s</tr>'
@@ -780,7 +859,8 @@ class Config:
 
     def profile_choice(self):
         """The control of agents.profile: the global file's active profile, or
-        the project's own choice."""
+        the project's own choice. On a project page it writes where "Saves to"
+        points, as every field does."""
         file = "project" if self.project else "global"
         value = dig(self.project_data if self.project else self.global_data, ["agents", "profile"])
         current = value if isinstance(value, str) else ""
@@ -790,20 +870,23 @@ class Config:
             esc(n or ("Use global" if self.project else "(none)"))) for n in names)
         old = "" if value is None else ' data-old="%s"' % esc(json.dumps(value))
         off = " disabled" if self.files[file][1] is None else ""
-        return ('<label>%s <span class="edit" data-file="%s" data-path="agents.profile" data-type="str"%s>'
+        return ('<label>%s <span class="edit" data-file="%s" data-path="agents.profile" data-type="str"%s%s>'
                 '<select%s>%s</select></span></label>'
-                % ("Profile for this project" if self.project else "Active profile", file, old, off, options))
+                % ("Profile for this project" if self.project else "Active profile", file, old,
+                   self.target_attrs(file, ["agents", "profile"], self.row("agents.profile")), off, options))
 
     def profile_actions(self, name):
         """The global page's buttons of one profile card."""
         busy = name in (self.active, dig(self.global_data, ["agents", "profile"]))
-        return ('<p data-name="%s"><button type="button" data-op="activate">Make active</button> '
-                '<button type="button" data-op="delete_profile"%s>Delete</button></p>'
+        return ('<p data-name="%s"><button type="button" class="btn mini" data-op="activate">Make active</button> '
+                '<button type="button" class="btn mini" data-op="delete_profile"%s>Delete</button></p>'
                 '<p data-name="%s"><input placeholder="copy name" maxlength="32"> '
-                '<button type="button" data-op="duplicate_profile">Duplicate</button></p>'
+                '<button type="button" class="btn mini" data-op="duplicate_profile">Duplicate</button></p>'
                 % (esc(name), " disabled" if busy else "", esc(name)))
 
     def profiles_part(self):
+        """One card per profile (#1239): what it runs on, and where it is used."""
+        default = dig(self.global_data, ["agents", "profile"])
         cards = []
         for name in self.profiles:
             bodies = [dig(d, ["agents", "profiles", name]) for d in (self.global_data, self.project_data)]
@@ -811,102 +894,229 @@ class Config:
             body = {k: v for b in bodies for k, v in b.items() if v is not None}
             # The two files' profiles merge, so the roles set is the union.
             roles = dict.fromkeys(r for b in bodies if isinstance(b.get("roles"), dict) for r in b["roles"])
-            facts = [(k, fmt(body[k]) if k in body else "-") for k in ("mode", "runner", "model")]
-            facts.append(("roles", ", ".join(roles) or "-"))
-            cards.append('<div class="card%s" data-profile="%s"><b>%s</b>%s%s</div>' % (
-                " active" if name == self.active else "", esc(name), esc(name),
-                "".join("<small>%s: %s</small>" % (k, esc(v)) for k, v in facts),
-                "" if self.project else self.profile_actions(name)))
+            host = ENDPOINT.search(json.dumps(body, ensure_ascii=False))
+            facts = [("Runner", fmt(body["runner"]) if "runner" in body else "-"),
+                     ("Mode", fmt(body["mode"]) if "mode" in body else "-"),
+                     ("Model", fmt(body["model"]) if "model" in body else "-"),
+                     ("Endpoint", host.group(1) if host else "-"),
+                     ("Roles", ", ".join(roles) or "-")]
+            pills = ""
+            if name == self.active:
+                pills += '<span class="pill green">%s</span>' % ("active here" if self.project else "active")
+            if name == default:
+                pills += '<span class="pill soft">global default</span>'
+            if self.project:
+                action = ('<button type="button" class="btn mini" data-choose-profile="%s"%s>Use here</button>'
+                          % (esc(name), " disabled" if name == self.active else ""))
+            else:
+                action = self.profile_actions(name)
+            cards.append('<div class="pcard%s" data-profile="%s"><div class="phead"><h3>%s</h3>%s</div>'
+                         '<dl>%s</dl>%s</div>' % (
+                             " active" if name == self.active else "", esc(name), esc(name), pills,
+                             "".join("<dt>%s</dt><dd>%s</dd>" % (k, esc(v)) for k, v in facts), action))
         new = "" if self.project else (
             '<p data-name=""><input placeholder="profile name" maxlength="32"> '
-            '<button type="button" data-op="new_profile">New profile</button></p>')
-        return ('<h2>Profiles</h2><p>%s<small>The profile requested: a run passes over one it cannot use.'
-                '</small></p><div class="cards">%s</div>%s%s'
-                % (self.profile_choice(), "".join(cards) or "<p>No profiles.</p>", new,
-                   self.key_table(["agents.profile", "agents.provider_down_s"])))
+            '<button type="button" class="btn mini" data-op="new_profile">New profile</button></p>')
+        return ('<h3>Profiles</h3><p class="choice">%s<small>The profile requested: a run passes over one '
+                'it cannot use.</small></p><div class="pcards">%s</div>%s'
+                % (self.profile_choice(), "".join(cards) or "<p>No profiles.</p>", new))
 
-    def agents_part(self, path, view):
-        # The view picks which file a control writes to; the values shown are the
-        # same in both, because both views show what a run uses (#1238).
-        view = "profile" if (view != "base" and self.active) else "base"
-        profile = self.active if view == "profile" else ""
-        switch = '<a data-switch="base" href="%s?view=base"%s>base agents.*</a>' % (
-            path, "" if profile else ' class="on"')
-        if self.active:
-            switch += '<a data-switch="profile" href="%s?view=profile"%s>active profile %s</a>' % (
-                path, ' class="on"' if profile else "", esc(self.active))
+    # ── What runs in this project, and the Stages table (#1239) ─────────────
+    def brief(self, found):
+        """A source in a few words, for the one line under a Stages value."""
+        kind, _, profile = found.layer.partition(":")
+        if profile:
+            return "profile " + profile
+        if kind == "env":
+            return "env %s" % self.row(found.key).env
+        return {"user-project": "your user file", "project": "this project",
+                "global": "global"}.get(kind, LAYER_LABEL.get(kind, kind))
+
+    def role_on(self, role):
+        """Whether a stage runs: developer always does; the rest follow roles.<r>."""
+        key = "roles.%s" % role
+        if key not in self.rows:
+            return True
+        return fmt(self.find([key]).value).lower() == "true"
+
+    def summary_part(self):
+        """"What runs in this project": the profile and model `--show` reports,
+        the roles `--resolve-roles` puts elsewhere, and where the profile was
+        chosen -- the loaders' answers, never worked out again here (#1238)."""
+        if self.map is None:
+            return ('<section class="card summary" id="summary"><small class="title">What runs in this '
+                    'project</small><h2>Not known: the config loader did not answer</h2></section>')
+        profile, layer = self.show_all.get("agents.profile", ("", "default"))
+        model = self.show_all.get("agents.model", ("", ""))[0]
+        runner = self.show_all.get("agents.runner", ("", ""))[0]
+        profile = profile.strip()
+        model_text = model or self.default_text("agents.model")
+        heading = ("%s profile, on %s" % (profile, model_text)) if profile else "No profile, on %s" % model_text
+        differs = []
+        for role in ROLES:
+            got = self.resolved.get(role)
+            if got and (got.get("model") != model or got.get("runner") != runner):
+                differs.append('<span data-differs="%s">%s on %s with %s</span>'
+                               % (esc(role), esc(role), esc(got.get("runner") or "-"),
+                                  esc(got.get("model") or "the session default")))
+        sentence = "Every stage runs on %s with %s" % (esc(runner or "-"), esc(model_text))
+        if differs:
+            sentence += ", except " + ", ".join(differs)
+        sentence += "."
+        if profile and layer in CHOSEN_IN:
+            sentence += ' The profile is chosen in <span class="where">%s</span>.' % esc(CHOSEN_IN[layer])
+        on = sum(1 for role in ROLES if self.role_on(role))
+        window = self.effective("agents.context_window")
+        base = self.effective("base_branch")
+        tiles = (("stages", "Stages on", "%d / %d" % (on, len(ROLES))),
+                 ("context", "Context window", fmt(window.value) if window.layer != "default" else "default"),
+                 ("base", "Base branch", fmt(base.value)))
+        return ('<section class="card summary" id="summary"><small class="title">What runs in this project'
+                '</small><h2>%s</h2><p>%s</p><div class="minitiles">%s</div></section>'
+                % (esc(heading), sentence, "".join(
+                    '<div class="minitile" data-summary="%s"><small>%s</small><b>%s</b></div>'
+                    % (name, label, esc(value)) for name, label, value in tiles)))
+
+    def stage_layers(self, keys):
+        """Every file's value along a cell's chain: hidden until Show sources."""
+        lines = []
+        layers = [("global", "global")] + ([("project", "this project")] if self.project else [])
+        for layer, label in layers:
+            for key in keys:
+                value = self.layer_value(layer, key)
+                if value is not None:
+                    lines.append("<small>%s: %s%s</small>" % (
+                        label, esc(fmt(self.shown(key, value))), "" if key == keys[0] else " (%s)" % esc(key)))
+        if self.project:
+            mine = dig(self.global_data, ["projects", self.project.slug] + keys[0].split("."))
+            if mine is not None:
+                lines.append("<small>your user file: %s</small>" % esc(fmt(mine)))
+        return '<span class="layers" hidden>%s</span>' % ("".join(lines) or "<small>no file sets it</small>")
+
+    def switch_cell(self, role):
+        """The On cell: one switch. developer has no roles.<r> key: it always runs."""
+        key = "roles.%s" % role
+        if key not in self.rows:
+            return ('<td data-col="on" data-source="default"><span class="switch">'
+                    '<input type="checkbox" role="switch" checked disabled aria-label="%s always runs">'
+                    '</span>%s</td>' % (role, self.stage_layers([key])))
+        found = self.find([key])
+        source = self.source(found)
+        file = "project" if self.project else "global"
+        held = dig(self.project_data if self.project else self.global_data, ["roles", role])
+        old = "" if held is None else ' data-old="%s"' % esc(json.dumps(held))
+        off = " disabled" if self.files[file][1] is None or self.map is None else ""
+        src = "" if found.layer == "default" else '<small class="src">%s</small>' % esc(self.brief(found))
+        return ('<td data-col="on" data-source="%s"><span class="edit switch" data-file="%s" data-path="%s" '
+                'data-type="switch"%s%s><input type="checkbox" role="switch"%s%s aria-label="Run the %s stage">'
+                '</span>%s%s</td>'
+                % (esc(source), file, esc(key), old, self.target_attrs(file, ["roles", role], self.row(key)),
+                   " checked" if self.role_on(role) else "", off, role, src, self.stage_layers([key])))
+
+    def stage_cell(self, role, column, name):
+        """One value cell. Model, runner and effort are what --resolve-roles
+        answered; the rest follow the config chain. At rest it shows the value
+        and, when a file set it, one short source line; a click opens the
+        editor, which the page script builds from the cell's data (#1239)."""
+        keys = self.chain(role, name)
+        found = self.find(keys)
+        text = self.resolved.get(role, {}).get(column) or None if column in RESOLVED_COLUMNS else None
+        source = self.source(found)
+        if text is None and found.layer == "default":
+            shown = '<span class="value dim" title="%s">%s</span>' % (
+                esc(self.default_text(keys[-1])), "session default" if column == "model" else "default")
         else:
-            switch += "<span>no active profile</span>"
-        note = ""
-        if self.active and any(isinstance(dig(d, ["agents", "profiles", self.active, "roles"]), dict)
-                               for d in (self.global_data, self.project_data)):
-            note = ('<p class="banner">Profile %s has its own roles mapping: it merges role by role '
-                    'over the base agents.roles (#1215): a role it names with a dict merges key by '
-                    'key, the profile winning per key; null drops that role; roles it does not name '
-                    'keep their base entry.</p>' % esc(self.active))
-        out = ['<h2>Agents</h2><p class="switch">%s</p><small>The table writes to <code>%s</code>, under '
-               'the view chosen.</small>%s<table><tr><th>Role</th><th>on/off</th>%s</tr>'
-               % (switch, esc(self.project.path if self.project else self.global_path), note,
-                  "".join("<th>%s</th>" % label for _, label in COLUMNS))]
+            shown = '<span class="value pill">%s</span>' % esc(text or fmt(self.shown_found(found)))
+        src = "" if found.layer == "default" else '<small class="src">%s</small>' % esc(self.brief(found))
+        file = "project" if self.project else "global"
+        row = self.row(keys[0])
+        attrs = ""
+        if self.files[file][1] is not None and self.map is not None:
+            parts = keys[0].split(".")
+            held = dig(self.project_data if self.project else self.global_data, parts)
+            hint = fmt(self.shown_found(self.inherited(file, keys)))
+            attrs = (' data-edit data-file="%s" data-path="%s" data-type="%s"%s%s data-hint="%s" data-label="%s %s"'
+                     % (file, esc(keys[0]), "int" if row.type in ("int", "float") else "str",
+                        "" if held is None else ' data-old="%s"' % esc(json.dumps(held)),
+                        self.target_attrs(file, parts, row), esc(hint), role, column))
+            shown = '<button type="button" class="cellv" aria-label="Edit %s %s">%s</button>' % (
+                role, column, shown)
+        return '<td data-col="%s" data-source="%s"%s>%s%s%s</td>' % (
+            column, esc(source), attrs, shown, src, self.stage_layers(keys))
+
+    def stages_part(self):
         query = "?project=" + urllib.parse.quote(self.project.slug, safe="") if self.project \
             else "?scope=global"
+        out = ['<div class="bhead"><h3>Stages</h3><button type="button" class="btn mini" id="show-sources" '
+               'aria-pressed="false">Show sources</button></div><div class="tablebox">'
+               '<table class="stages" id="stages"><tr><th>Stage</th><th>On</th>%s</tr>'
+               % "".join("<th>%s</th>" % label for _, label, _ in STAGE_COLUMNS)]
         for role in ROLES:
-            cells = []
-            switch_key = "roles.%s" % role
-            if switch_key in self.rows:
-                cells.append(self.agent_cell(role, "on", [switch_key], view))
-            else:
-                cells.append('<td data-col="on" data-source="">-</td>')
-            cells += [self.agent_cell(role, name, self.chain(role, name), view) for name, _ in COLUMNS]
-            out.append('<tr data-role="%s"><th><a href="/agent/%s%s">%s</a></th>%s</tr>'
-                       % (role, role, query, role, "".join(cells)))
-        general = [k for k in self.section_keys("agents")
-                   if k not in ("agents.profile", "agents.provider_down_s")]
-        return "".join(out) + "</table><h3>General agents.* keys</h3>" + self.key_table(general, view)
+            cells = [self.switch_cell(role)]
+            cells += [self.stage_cell(role, column, name) for column, _, name in STAGE_COLUMNS]
+            out.append('<tr data-role="%s"><th scope="row"><a href="/agent/%s%s">%s</a><small class="desc">%s</small></th>%s</tr>'
+                       % (role, role, query, role, esc(ROLE_TEXT.get(role, "")), "".join(cells)))
+        return "".join(out) + "</table></div>"
 
-    def agent_cell(self, role, column, keys, view):
-        """One cell of the Agents table. model, runner and effort are what a run
-        of this role resolves to -- the profile's own value, a role profile
-        (#1214) and a profile's roles merge (#1215) included, because the
-        resolver applied them -- and every other column follows the key chain the
-        config loader reported (#1238)."""
-        found = self.find(keys)
-        text = None
-        if column == "on":
-            text = {"true": "on", "false": "off"}.get(fmt(found.value).lower())
-        elif column in RESOLVED_COLUMNS:
-            text = self.resolved.get(role, {}).get(column) or None
-        source = self.source(found)
-        extra = ""
-        if self.project:
-            extra = "".join("<small>%s: %s</small>" % (layer, esc(v))
-                            for layer, v in zip(("global", "project"), self.side_by_side(keys[0])))
-        return '<td data-col="%s" data-source="%s">%s<small>%s</small>%s%s</td>' % (
-            column, esc(source), self.value_span(found, text), esc(source), extra,
-            self.view_controls(keys, view))
+    def agent_wide_part(self):
+        """The agent-wide keys as small cards, each with one line of what it does."""
+        file = "project" if self.project else "global"
+        cards = []
+        for key, label, text in AGENT_WIDE:
+            if key not in self.rows:
+                continue
+            found = self.effective(key)
+            src = "" if found.layer == "default" else '<small class="src">%s</small>' % esc(self.brief(found))
+            cards.append('<div class="kv" data-kv="%s"><b>%s</b>%s%s<small>%s</small>%s</div>'
+                         % (esc(key), esc(label), self.value_span(found), src, esc(text),
+                            self.control(file, [key])))
+        return '<div class="kvcards">%s</div>' % "".join(cards)
 
-    def scope_page(self, scope, path, view):
+    def group_of(self, section):
+        for gid, _, names in GROUPS:
+            if section in names:
+                return gid
+        return "pipeline"
+
+    def scope_page(self, scope, path):
         sections = collections.OrderedDict()
         for row in self.table:
             if row.key in STRUCTURAL_ROWS:
                 continue  # a layer's shape is not a section of the form (#1209)
             name = row.key.split(".")[0]
             sections[name] = sections.get(name, 0) + 1
-        nav = "".join('<a href="#sec-%s" data-section="%s" data-count="%d"><span>%s</span><span>%d</span></a>'
-                      % (s, s, n, s, n) for s, n in sections.items())
-        main = ["<p>Global file: <code>%s</code></p>" % esc(self.global_path)]
+        grouped = collections.OrderedDict((gid, []) for gid, _, _ in GROUPS)
+        for name in sections:
+            grouped[self.group_of(name)].append(name)
+        nav = []
+        for gid, label, _ in GROUPS:
+            names = grouped[gid]
+            nav.append('<a href="#grp-%s" data-group="%s"><span>%s</span><span class="count">%d</span></a>'
+                       % (gid, gid, esc(label), sum(sections[n] for n in names)))
+            nav += ['<a class="sub" href="#sec-%s" data-section="%s" data-count="%d"><span>%s</span>'
+                    '<span>%d</span></a>' % (n, n, sections[n], n, sections[n]) for n in names]
+        raw = "/json?project=" + urllib.parse.quote(self.project.slug, safe="") if self.project \
+            else "/json?file=global"
+        nav.append('<span class="rule"></span><a href="#advanced" data-group="advanced"><span>Advanced</span></a>'
+                   '<a href="%s" data-group="raw"><span>Raw JSON</span></a>' % esc(raw))
+        main = [self.summary_part()] if self.project else []
+        main.append('<section class="card group" id="grp-agents-models"><h2>Agents &amp; models</h2>%s%s'
+                    '<h3>Agent-wide</h3>%s</section>'
+                    % (self.profiles_part(), self.stages_part(), self.agent_wide_part()))
+        adv = ['<h2>Advanced</h2><p>Every key, as the side menu groups them.</p>'
+               '<p>Global file: <code>%s</code></p>' % esc(self.global_path)]
         if self.project:
-            main.append('<p>Project file: <code id="project-file">%s</code></p>' % esc(self.project.path))
-        main.append('<section id="sec-agents">%s%s</section>'
-                    % (self.profiles_part(), self.agents_part(path, view)))
-        for name, count in sections.items():
-            if name == "agents":
-                continue
-            keys = self.section_keys(name)
-            table = self.key_table(keys) if keys else \
-                "<p>Every key here (%d) is set per project.</p>" % count
-            main.append('<section id="sec-%s"><h2>%s</h2>%s</section>' % (name, name, table))
-        body = '<div class="layout"><nav>%s</nav><main>%s</main></div>' % (nav, "".join(main))
+            adv.append('<p>Project file: <code id="project-file">%s</code></p>' % esc(self.project.path))
+        for gid, label, _ in GROUPS:
+            adv.append('<h3%s>%s</h3>' % ("" if gid == "agents-models" else ' id="grp-%s"' % gid, esc(label)))
+            for name in grouped[gid]:
+                keys = self.section_keys(name)
+                table = '<div class="tablebox">%s</div>' % self.key_table(keys) if keys else \
+                    "<p>Every key here (%d) is set per project.</p>" % sections[name]
+                adv.append('<section id="sec-%s"><h4>%s</h4>%s</section>' % (name, name, table))
+        main.append('<section class="card group" id="advanced">%s</section>' % "".join(adv))
+        body = '<div class="layout"><nav class="side" aria-label="Settings">%s</nav><main>%s</main></div>' % (
+            "".join(nav), "".join(main))
         return self.document("Talos settings", scope, body)
 
     def raw_page(self, scope):
@@ -993,7 +1203,7 @@ def fleet_page(scope):
     config = Config(scope.table, None)
     body, problem = talos_settings_projects.fleet_body(scope, config.global_path)
     config.problems.append(problem)
-    return config.document("Talos projects", scope, body, editable=False)
+    return config.document("Talos projects", scope, body, editable=False, page="fleet")
 
 
 def render(scope, path, query):
@@ -1002,7 +1212,6 @@ def render(scope, path, query):
     own = scope.server_project
     if own:
         own = talos_settings_projects.resolve(scope, entries, own.slug)
-    view = query.get("view", [""])[0]
     if path == "/":
         return fleet_page(scope)
     if path == "/json":
@@ -1013,11 +1222,11 @@ def render(scope, path, query):
                 return None
         return Config(scope.table, project).raw_page(scope)
     if path == "/global":
-        return Config(scope.table, None).scope_page(scope, "/global", view)
+        return Config(scope.table, None).scope_page(scope, "/global")
     if path.startswith("/project/"):
         project = talos_settings_projects.resolve(scope, entries, urllib.parse.unquote(path[len("/project/"):]))
         if project:
-            return Config(scope.table, project).scope_page(scope, "/project/" + urllib.parse.quote(project.slug), view)
+            return Config(scope.table, project).scope_page(scope, "/project/" + urllib.parse.quote(project.slug))
     if path.startswith("/agent/") and path[len("/agent/"):] in ROLES:
         project = own
         if query.get("scope") == ["global"]:
