@@ -285,6 +285,20 @@ def required_enabled(n, head, enabled):
     return enabled - ((skipped - needed) & REVIEW_ROLES)
 
 
+def conflicting(n):
+    """#1235: a PR the provider reads CONFLICTING (pr-mergeable exit 1) gets no CI
+    run of its own, so the ci wait would never end, and the ready-pr wait would
+    only lead there: it is routed to the merge gate, which confirms the conflict
+    locally (conflict-files, #1056) ahead of its draft and CI gates and answers
+    the developer's merge-base round. Read only on the ci and ready returns and
+    only under merge.auto (the human-merge route is unchanged); any other exit
+    keeps the stage it was."""
+    if opts.get('merge-auto') != 'true':
+        return False
+    rc, _, _ = vcs('pr-mergeable', str(n))
+    return rc == 1
+
+
 def next_stage(n, labels, issue_labels, enabled):
     """First match wins: blocked, then the draft or default order, counting only
     enabled roles; an approval label that is stale, or missing and not just
@@ -346,6 +360,8 @@ def next_stage(n, labels, issue_labels, enabled):
             # Every approval is current and the PR stays a draft until the merge
             # queue merges it: the merge gate enqueues it, no ready-pr, no CI wait.
             return 'merge' if opts.get('merge-auto') == 'true' else 'human-merge'
+        if conflicting(n):
+            return 'merge'
         return 'ready'
     if qa_last and 'qa' in enabled and (('qa:pass' not in labels and 'qa' not in lost) or 'qa' in stale):
         return 'qa'
@@ -357,7 +373,7 @@ def next_stage(n, labels, issue_labels, enabled):
         # answer stays fail-closed on the ci wait.
         red = rc == 1 and 'pr-checks-required: failed:' in err
         if rc != 0 and not red:
-            return 'ci'
+            return 'merge' if conflicting(n) else 'ci'
     return 'merge' if opts.get('merge-auto') == 'true' else 'human-merge'
 
 

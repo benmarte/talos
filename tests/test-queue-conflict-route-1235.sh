@@ -26,8 +26,11 @@ TALOS_RUN_PART=1235 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
 
 printf '%s' "$STUB_BODY" > "$GS/pipeline-mergebase.sh"
 # The run and collect cases need the real collect (the routing under test).
-GC="$SANDBOX/gc"
+# A tree of its own (scripts/ beside templates/): talos.sh env's isolation check reads
+# the config resolver next to the scripts dir, and prompts render from ../templates.
+GC="$SANDBOX/gct/scripts"
 mkdir -p "$GC"
+ln -s "$SANDBOX/templates" "$SANDBOX/gct/templates"
 cp "$GS"/* "$GC/"
 cp "$TALOS_ROOT/scripts/pipeline-status-file.sh" "$GC/"
 
@@ -194,7 +197,9 @@ printf '{"comments": []}' > "$STUB_DIR/read-comments.12"
 printf '{"number": 12, "headRefName": "fix/issue-9-x", "baseRefName": "main", "labels": [%s], "state": "open"}' "$APPROVED" > "$STUB_DIR/view-pr.12"
 OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; RC=$?
 assert_eq "1" "$(jc '^vcs base-protection ')" "AC8 the run reads base-protection once"
-assert_contains "$OUT" "reason=queued" "AC8 the draft with every approval is enqueued (reason=queued)"
+# The gate's reason=queued writes the talos:queue marker; the run then hands the queue to
+# its runner, whose stub comment read finds no marker, so the run's own end line is the runner's.
+assert_eq "1" "$(jc '^vcs upsert-pr-comment 12 --marker queue ')" "AC8 the draft with every approval is enqueued (the gate's reason=queued writes the queue marker)"
 assert_not_contains "$OUT" "draft-pr" "AC8 never redispatch reason=draft-pr"
 assert_not_contains "$OUT" "reason=draft" "AC8 collect did not route the draft to the ready wait"
 assert_eq "0" "$(jc '^vcs ready-pr ')" "AC8 the draft is not marked ready"
@@ -210,7 +215,7 @@ printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' > "$STUB_DIR/pr-head.12.after"
 printf 'cp "$d/pr-head.12.after" "$d/pr-head.12"\n' > "$STUB_DIR/hook.developer.1"
 OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; RC=$?
 assert_eq "1" "$(jc '^agent developer$')" "AC9 the run dispatches the developer once"
-assert_contains "$(journal)" "gate fix-round" "AC9 the round goes through gate fix-round"
+assert_eq "1" "$(jc 'record-attempt 9 developer --pr 12')" "AC9 the round goes through gate fix-round (the developer attempt is recorded)"
 assert_contains "$(cat "$STUB_DIR/agent.stdin" 2>/dev/null)" "PR #12 conflicts with the base branch" "AC9 the developer prompt carries the merge-conflict summary"
 assert_not_contains "$OUT" "stop action=wait reason=ci" "AC9 never stop action=wait reason=ci"
 assert_not_contains "$OUT" "reason=draft-pr" "AC9 never redispatch reason=draft-pr"

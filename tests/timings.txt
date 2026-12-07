@@ -298,6 +298,7 @@
 9 test-qa-targeted-budget.sh
 109 test-qa-unverifiable.sh
 22 test-qa-verdict-digest-1109.sh
+30 test-queue-conflict-route-1235.sh
 80 test-queue-run.sh
 36 test-queue-sync-then-batch.sh
 28 test-rate-limit-raw-sites.sh

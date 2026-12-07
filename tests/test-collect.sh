@@ -83,6 +83,11 @@ case "$verb" in
     exit "$(rc_of "stale.$1.rc" 0)" ;;
   pr-checks-required)
     exit "$(rc_of "ci.$1.rc" 0)" ;;
+  pr-mergeable)
+    # #1235: read on the ci and ready routes under merge.auto; MERGEABLE by default.
+    rc="$(rc_of "mergeable.$1.rc" 0)"
+    [ "$rc" = 1 ] && echo CONFLICTING || echo MERGEABLE
+    exit "$rc" ;;
   pr-is-draft)
     rc="$(rc_of "draft.$1.rc" 1)"
     [ "$rc" = 0 ] && echo draft

@@ -3272,13 +3272,43 @@ _talos_queue_run() {
   done
 }
 
+# _talos_gate_conflict <pr> <paths|mergeable> (#1235): gate merge's answer to a
+# confirmed conflict with the base, the one step 4c gives ahead of the draft and
+# CI gates. `paths` (github, github-api: conflict-files listed a path):
+# pipeline-mergebase.sh syncs it when every path is in merge.union_paths, else
+# merge.auto_sync's update-branch may leave it clean; either is `wait
+# reason=base-synced`. Otherwise, and always for `mergeable` (another provider:
+# no path list, no union-path sync), `redispatch reason=merge-conflict`, the
+# developer's merge-base round. It always ends the gate.
+_talos_gate_conflict() {
+  local _pr="$1"
+  if [ "$2" = paths ]; then
+    if bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_pr" > /dev/null; then
+      # The sync pushed a merged head: the provider's field catches up later.
+      _talos_emit reason base-synced
+      _talos_verdict wait
+    elif [ "$(cfg merge.auto_sync)" = "true" ]; then
+      _talos_cap _vcs update-branch "$_pr"
+      if [ "$_RC" -eq 0 ]; then
+        _talos_cap _vcs pr-mergeable "$_pr"
+        if [ "$_RC" -ne 1 ] || _talos_local_clean "$_pr"; then
+          _talos_emit reason base-synced
+          _talos_verdict wait
+        fi
+      fi
+    fi
+  fi
+  _talos_emit reason merge-conflict
+  _talos_verdict redispatch
+}
+
 # gate merge <pr> <issue>: Step 4 in its order, one verdict. It writes only what
 # the prose wrote (labels, comments, the notice, the update push) and never
 # merges: on `merge` the orchestrator runs `merge-pr`.
 _talos_gate_merge() {
   [ "$#" -eq 2 ] || _talos_stop usage 2
   local _pr="$1" _n="$2" _prl _isl _all _missing="" _line _r _stale="" _stalelist=""
-  local _draft _cierr _sha _cnt _m _MEMBERS
+  local _draft _cierr _sha _cnt _m _MEMBERS _prov _cfrc="" _cfout="" _pmrc=""
   _talos_isnum "$_pr" && _talos_isnum "$_n" || _talos_stop usage 2
   _talos_prepare gate-merge pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-contract.sh \
                             pipeline-draft-check.sh pipeline-notify.sh pipeline-mergebase.sh
@@ -3380,6 +3410,26 @@ _talos_gate_merge() {
     esac
   fi
 
+  # 4c. A confirmed conflict with the base (#1235), ahead of the draft (5) and CI
+  # (6) gates: a PR that conflicts with its base gets no CI run of its own, so a
+  # CI wait on it never ends, and a draft-pr redispatch would hide it. Confirmed is
+  # step 7's test (#1056): on github/github-api conflict-files lists a path; on
+  # other providers pr-mergeable says CONFLICTING and the local trial merge is not
+  # clean. Its answer is step 7's (_talos_gate_conflict). Anything else (no path,
+  # a check that cannot run, a lagging CONFLICTING read) goes on to steps 5 and 6
+  # as before, and step 7 reuses these reads rather than running them again.
+  _prov="$(cfg vcs.provider)"
+  case "$_prov" in
+    github | github-api)
+      _talos_cap _vcs conflict-files "$_pr"
+      _cfrc="$_RC"; _cfout="$_OUT"
+      [ "$_cfrc" -ne 0 ] || [ -z "$_cfout" ] || _talos_gate_conflict "$_pr" paths ;;
+    *)
+      _talos_cap _vcs pr-mergeable "$_pr"
+      _pmrc="$_RC"
+      [ "$_pmrc" -ne 1 ] || _talos_local_clean "$_pr" || _talos_gate_conflict "$_pr" mergeable ;;
+  esac
+
   # 5. Draft state, only with PR_DRAFT = true: a draft was never CI-verified.
   _draft="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" resolve)" || _talos_stop draft-resolve-failed
   case "$_draft" in true | false) : ;; *) _talos_stop draft-resolve-failed ;; esac
@@ -3460,75 +3510,53 @@ _talos_gate_merge() {
   # only dispatched on a conflict the local trial merge (conflict-files) confirms.
   # A clean trial merge, or a sync that exited 0, is `wait reason=base-synced`
   # (the provider's state catches up by the next run), no attempt counted.
-  case "$(cfg vcs.provider)" in
+  # #1235: the reads are step 4c's (nothing has pushed since), and a confirmed
+  # conflict was already answered there; what is left is the unverified check and
+  # the clean-head branch, which still run only after step 6.
+  case "$_prov" in
     github | github-api)
-      _talos_cap _vcs conflict-files "$_pr"
-      if [ "$_RC" -ne 0 ]; then
+      if [ "$_cfrc" -ne 0 ]; then
         # Fail closed: a conflict check that cannot run never ends in a merge.
         _talos_emit reason conflict-check-unverified
         _talos_verdict wait
-      elif [ -z "$_OUT" ]; then
-        # No conflict locally: a PR the provider still reads CONFLICTING is its
-        # field lagging a push, not a conflict. Anything else goes on to the merge.
-        _talos_cap _vcs pr-mergeable "$_pr"
-        if [ "$_RC" -eq 1 ]; then
-          _talos_emit reason base-synced
-          _talos_verdict wait
-        fi
-        # #1060: a PR that is merely BEHIND its base passed gate 6 on CI that ran
-        # against an older base. Under merge.queue off (the queues test the
-        # combination themselves) it is brought up to date first, whatever
-        # merge.auto_sync says: this is the PR being merged, not a sibling sync. The
-        # pushed head is CI-verified by the next run, which merges only on green.
-        # An unreadable check, or a sync that cannot run, never ends in a merge.
-        if [ "$(cfg merge.require_current_base)" = "true" ] && [ "$(cfg merge.queue)" = "off" ]; then
-          _talos_cap _vcs pr-behind "$_pr"
-          case "$_RC" in
-            0) : ;;
-            1)
-              if bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_pr" > /dev/null; then
-                _talos_emit reason base-synced
-                _talos_verdict wait
-              fi
-              _talos_cap _vcs update-branch "$_pr"
-              if [ "$_RC" -eq 0 ]; then
-                _talos_emit reason base-synced
-                _talos_verdict wait
-              fi
-              _talos_emit reason base-check-unverified
-              _talos_verdict wait ;;
-            *) _talos_emit reason base-check-unverified; _talos_verdict wait ;;
-          esac
-        fi
-      else
-        if bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_pr" > /dev/null; then
-          # The sync pushed a merged head: the provider's field catches up later.
-          _talos_emit reason base-synced
-          _talos_verdict wait
-        elif [ "$(cfg merge.auto_sync)" = "true" ]; then
-          _talos_cap _vcs update-branch "$_pr"
-          if [ "$_RC" -eq 0 ]; then
-            _talos_cap _vcs pr-mergeable "$_pr"
-            if [ "$_RC" -ne 1 ] || _talos_local_clean "$_pr"; then
+      fi
+      # No conflict locally: a PR the provider still reads CONFLICTING is its
+      # field lagging a push, not a conflict. Anything else goes on to the merge.
+      _talos_cap _vcs pr-mergeable "$_pr"
+      if [ "$_RC" -eq 1 ]; then
+        _talos_emit reason base-synced
+        _talos_verdict wait
+      fi
+      # #1060: a PR that is merely BEHIND its base passed gate 6 on CI that ran
+      # against an older base. Under merge.queue off (the queues test the
+      # combination themselves) it is brought up to date first, whatever
+      # merge.auto_sync says: this is the PR being merged, not a sibling sync. The
+      # pushed head is CI-verified by the next run, which merges only on green.
+      # An unreadable check, or a sync that cannot run, never ends in a merge.
+      if [ "$(cfg merge.require_current_base)" = "true" ] && [ "$(cfg merge.queue)" = "off" ]; then
+        _talos_cap _vcs pr-behind "$_pr"
+        case "$_RC" in
+          0) : ;;
+          1)
+            if bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_pr" > /dev/null; then
               _talos_emit reason base-synced
               _talos_verdict wait
             fi
-          fi
-        fi
-        _talos_emit reason merge-conflict
-        _talos_verdict redispatch
+            _talos_cap _vcs update-branch "$_pr"
+            if [ "$_RC" -eq 0 ]; then
+              _talos_emit reason base-synced
+              _talos_verdict wait
+            fi
+            _talos_emit reason base-check-unverified
+            _talos_verdict wait ;;
+          *) _talos_emit reason base-check-unverified; _talos_verdict wait ;;
+        esac
       fi ;;
     *)
-      _talos_cap _vcs pr-mergeable "$_pr"
-      case "$_RC" in
+      case "$_pmrc" in
         0) : ;;
-        1)
-          if _talos_local_clean "$_pr"; then
-            _talos_emit reason base-synced
-            _talos_verdict wait
-          fi
-          _talos_emit reason merge-conflict
-          _talos_verdict redispatch ;;
+        # CONFLICTING but clean locally (a confirmed conflict ended at step 4c).
+        1) _talos_emit reason base-synced; _talos_verdict wait ;;
         *) _talos_emit reason conflict-check-unverified; _talos_verdict wait ;;
       esac ;;
   esac
@@ -7472,8 +7500,19 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   [ "$_r" = "qa-local" ] && _RUN_GATE=1 || _RUN_GATE=0
   # merge.queue_ci candidate (#1081), once: QA runs on the draft like the pre-CI
   # gate, and the PR stays a draft until the queue merges it (_RUN_QCI).
-  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>/dev/null)"
+  # #1235: the effective value is resolved once per run and handed to every
+  # child (next, collect, gate, pipeline-vcs.sh) as TALOS_RUN_QUEUE_CI, so a
+  # later base-protection read that fails cannot route the same PR as `pr`. An
+  # inherited value is dropped first: the resolver reads the base afresh here,
+  # and a value never outlives the run's process tree. The protected note keeps
+  # its base for the gate (TALOS_RUN_QUEUE_CI_NOTE).
+  unset TALOS_RUN_QUEUE_CI TALOS_RUN_QUEUE_CI_NOTE
+  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>"$_CFG_CACHE_DIR/run-queue-ci.err")"
   [ "$_r" = "candidate" ] && _RUN_QCI=1 || _RUN_QCI=0
+  [ "$_RUN_QCI" -eq 1 ] && TALOS_RUN_QUEUE_CI=candidate || TALOS_RUN_QUEUE_CI=pr
+  _r="$(sed -n 's/^note reason=queue-ci-protected base=\([A-Za-z0-9._\/-]*\)$/\1/p' "$_CFG_CACHE_DIR/run-queue-ci.err" 2>/dev/null | head -n 1)"
+  [ -z "$_r" ] || { TALOS_RUN_QUEUE_CI_NOTE="$_r"; export TALOS_RUN_QUEUE_CI_NOTE; }
+  export TALOS_RUN_QUEUE_CI
   [ "$_RUN_QCI" -eq 0 ] || _RUN_GATE=1
 
   # #1207: every Claude pool is out of quota: a run started inside the retry
