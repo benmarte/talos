@@ -37,7 +37,8 @@
 #         run has vcs.provider file, which the driver cannot run; one stderr
 #         line says why), SCRIPTS_DIR and AGENT_SOURCE,
 #         and per role agent.<role>.<field> (runner, runner_cmd, model, effort,
-#         fallback, effort_notice; only runner is always printed) from
+#         fallback, effort_notice and, for a role borrowing another profile's
+#         connection (#1214), profile; only runner is always printed) from
 #         `pipeline-agent.sh --resolve-roles`. Then the `ref=` lines, last: none
 #         under ORCHESTRATOR=code, `ref=llm-loop` first under llm. QA_BROWSER
 #         and QA_UNVERIFIABLE (#1095) are the effective qa.browser and
