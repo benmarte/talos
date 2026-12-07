@@ -208,8 +208,10 @@
 #                                       leased (--leased given, or the holder
 #                                       is the checkout of a live `talos.sh
 #                                       run`: its runs/<key>.pid names a live
-#                                       pid), remove-failed (git could not
-#                                       remove the holder or prune its record)
+#                                       pid), nested (another worktree record
+#                                       lies under the holder's directory),
+#                                       remove-failed (git could not remove
+#                                       the holder or prune its record)
 #                           Exit 1 with one stderr line when the head branch is
 #                           unreadable or not a valid branch name, or outside a
 #                           repository; 2 usage.
@@ -1019,7 +1021,7 @@ EOF_WT
 _wt_free_pr_branch_no() { echo "pipeline-worktree: free-pr-branch: $*" >&2; exit 1; }
 _wt_free_pr_branch_held() { printf 'talos:pr-branch state=held why=%s path=%s\n' "$1" "$2"; exit 3; }
 _wt_free_pr_branch_body() {
-  local pr="$2" leased="$3" ref top line cur="" first="" main="" holder="" status_out sd key pid _rest ahead
+  local pr="$2" leased="$3" ref top line cur="" first="" main="" holder="" status_out sd key pid _rest ahead all="" wtp
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || _wt_free_pr_branch_no "not inside a git repository"
   ref="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head-ref "$pr" 2>/dev/null)" || ref=""
   ref="$(printf '%s' "$ref" | head -n 1)"
@@ -1030,7 +1032,9 @@ _wt_free_pr_branch_body() {
   # first record is the main worktree). The current checkout holding it is free.
   while IFS= read -r line; do
     case "$line" in
-      "worktree "*) cur="${line#worktree }"; [ -n "$first" ] || first="$cur" ;;
+      "worktree "*) cur="${line#worktree }"; [ -n "$first" ] || first="$cur"
+        all="$all$cur
+" ;;
       "branch refs/heads/$ref")
         [ "$cur" != "$top" ] || { echo "talos:pr-branch state=free"; exit 0; }
         [ -n "$holder" ] || { holder="$cur"; [ "$cur" != "$first" ] || main=1; } ;;
@@ -1059,6 +1063,14 @@ EOF_WT
     [ -z "$key" ] || read -r pid _rest 2>/dev/null < "$sd/runs/$key.pid" || :
     case "$pid" in ''|*[!0-9]*) : ;; *) ! kill -0 "$pid" 2>/dev/null || _wt_free_pr_branch_held leased "$holder" ;; esac
   fi
+  # Nested: another worktree record under the holder. `git status` cannot see
+  # it (Talos's own /.claude/worktrees/ exclude hides it), and removing the
+  # holder would delete it with whatever uncommitted work it holds.
+  while IFS= read -r wtp; do
+    case "$wtp" in "$holder"/*) _wt_free_pr_branch_held nested "$holder" ;; esac
+  done <<EOF_ALL
+$all
+EOF_ALL
   status_out="$(git -C "$holder" status --porcelain 2>/dev/null)" || _wt_free_pr_branch_held status-failed "$holder"
   [ -z "$status_out" ] || _wt_free_pr_branch_held dirty "$holder"
   # Unpushed: a commit origin's branch lacks, after a fetch. A failed fetch or
