@@ -266,8 +266,14 @@ for reply in 'Re-run' '`rerun` please'; do
   assert_eq "stop reason=iterations-exhausted max=1" "$(grep '^stop ' <<<"$OUT")" "AC7 reply [$reply]: the run goes on to its next pass"
 done
 
-# AC8 / AC9: gate fix-round qa and pipeline:needs-owner.
-gate() { OUT="$(TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 bash "$GS/talos.sh" gate fix-round 9 qa --pr 12 2>"$ERR")"; RC=$?; }
+# AC8 / AC9: gate fix-round qa and pipeline:needs-owner. The run's answered
+# route names the PR in TALOS_GATE_OWNER_PR (AC5 shows the run path removes the
+# label); without it a qa gate reads no comments, as test-talos-gate.sh pins.
+gate() { OUT="$(TALOS_GATE_OWNER_PR="${1-12}" TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 bash "$GS/talos.sh" gate fix-round 9 qa --pr 12 2>"$ERR")"; RC=$?; }
+owner_fixture answered
+comments_json "$QA_C" "$Q_QA" "$FIX"
+go
+assert_contains "$(journal)" "vcs label-pr 12 --remove pipeline:needs-owner" "AC8 the run's fix round: its gate fix-round 9 qa --pr 12 removes pipeline:needs-owner"
 owner_fixture answered
 comments_json "$QA_C" "$Q_QA" "$FIX"
 gate
@@ -275,12 +281,19 @@ assert_eq_ctx "verdict=redispatch" "$(head -n 1 <<<"$OUT")" "AC8 the qa gate red
 assert_contains "$(journal)" "vcs label-pr 12 --remove pipeline:needs-owner" "AC8 an answered owner question: the qa gate removes pipeline:needs-owner"
 assert_contains "$(journal)" "vcs label-pr 12 --remove pipeline:blocked" "AC8 ... beside the pipeline:blocked removal"
 
-owner_fixture none
-comments_json "$QA_C"
-gate
-assert_eq "verdict=redispatch" "$(head -n 1 <<<"$OUT")" "AC9 the qa gate redispatches"
-assert_not_contains "$(journal)" "pipeline:needs-owner" "AC9 no owner question: no pipeline:needs-owner removal"
-assert_contains "$(journal)" "vcs label-pr 12 --remove pipeline:blocked" "AC9 ... the pipeline:blocked removal is today's"
+for hint in 12 ''; do
+  owner_fixture none
+  comments_json "$QA_C"
+  gate "$hint"
+  assert_eq "verdict=redispatch" "$(head -n 1 <<<"$OUT")" "AC9 the qa gate redispatches (hint [$hint])"
+  assert_not_contains "$(journal)" "pipeline:needs-owner" "AC9 no owner question: no pipeline:needs-owner removal (hint [$hint])"
+  assert_contains "$(journal)" "vcs label-pr 12 --remove pipeline:blocked" "AC9 ... the pipeline:blocked removal is today's (hint [$hint])"
+done
+owner_fixture answered
+comments_json "$QA_C" "$Q_QA" "$FIX"
+gate ''
+assert_eq "record-attempt label-pr label-issue" "$(journal | sed -n 's/^vcs \([a-z-]*\).*/\1/p' | tr '\n' ' ' | sed 's/ $//')" \
+  "AC9 without the run's hint the qa gate's calls are today's (no comment read, no needs-owner removal)"
 
 # AC10: an answered reviewer question is the reviewer's round, as before.
 REV="**Review:** CHANGES — 1 finding

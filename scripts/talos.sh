@@ -65,6 +65,10 @@
 #                                one file (the question is parked with mark-needs-owner),
 #                                or that question has no reply yet. An unreadable thread
 #                                is `warn reason=area-check-failed` and the round runs
+#            qa with --pr never asks; with TALOS_GATE_OWNER_PR=<M> (set by the
+#            run's answered-owner route) it reads the comments, and when the
+#            PR's newest owner question (a qa-flaky stop's) has its reply the
+#            unblock clears pipeline:needs-owner too (#1242)
 #   gate merge <pr> <issue>
 #            Approval labels are SHA-pinned facts (#521): a missing one is read
 #            through `check-approval-sha --evidence-list` at the current head.
@@ -559,7 +563,15 @@
 #         are relayed. So is a QA FAIL whose FAIL lines are all `AC<n> FAIL
 #         flaky` (failed at the head, passed on qa-run's one re-run): PR and
 #         issue blocked, `stop reason=qa-flaky issue=<N> pr=<M>`, exit 0, no
-#         attempt (#717). So is a QA FAIL whose `qa-run.<pr>` starts `BLOCKED
+#         attempt (#717); with comments on and a header it parks a `qa` owner
+#         question on the PR (`Design decision needed: qa blocked PR #<M> on
+#         flaky <ids>. Re-run QA, or fix the test?`, the flaky lines; a failed
+#         post is `warn reason=comment-failed`), and the answered-owner
+#         developer dispatch takes the reply: one starting `re-run`/`rerun`
+#         clears pipeline:blocked and pipeline:needs-owner, frees the lease and
+#         goes on to the next pass (QA on the unchanged head; no gate, no
+#         attempt); any other reply is one `gate fix-round <N> qa --pr <M>`
+#         round with the flaky lines and the reply as its summary (#1242). So is a QA FAIL whose `qa-run.<pr>` starts `BLOCKED
 #         environment:` (a verify.ready command failed; the code was not judged):
 #         PR and issue blocked, `stop reason=environment issue=<N> pr=<M>`, exit 0,
 #         no attempt, no gate (#751). Other FAIL shapes, or an edited spec, run the fix round. A QA stage that ends
@@ -594,7 +606,10 @@
 #         then `gate fix-round` once and one round for every finding; block and
 #         ask-owner end the run with the gate's line (`stop verdict=<v> ...`). A
 #         round that pushed nothing blocks the PR and the issue and stops
-#         (`fix-round-unchanged-head`). An untargeted run whose `next` waits
+#         (`fix-round-unchanged-head`). A PR whose owner question has its reply
+#         (`next` answers `dispatch stage=developer pr=<M> issue=<N>`) gets the fix
+#         round of the role the question names, the replies in its summary (#639);
+#         a `qa` question is the qa-flaky route above (#1242). An untargeted run whose `next` waits
 #         works the `inflight` issues. --max-iterations caps the passes of the
 #         whole command, the passes after a merge included (default 20; a long
 #         drain passes a larger number). The count crosses the exec in
@@ -1814,7 +1829,10 @@ _talos_same_area() {
 # _talos_owner_answered <stage> <pr> (#1242): the answered half of the check
 # above, for a stage that never asks (qa, whose owner question a qa-flaky stop
 # parks): _AREA_ANSWERED=1 when the PR's newest owner question has its reply.
-# Comments off, no header or an unreadable thread changes nothing.
+# Comments off, no header or an unreadable thread changes nothing. A qa gate
+# reads no comments unless TALOS_GATE_OWNER_PR names its PR (the run's
+# answered-owner route sets it), so every other qa round reads what it read
+# before (#599).
 _talos_owner_answered() {
   local _h _a
   _h="$(cfg comments.header)"
@@ -1830,8 +1848,8 @@ _talos_owner_answered() {
 # budget guard (exit 1 = exceeded), the same-area check (a review role's round
 # on a PR), then record-attempt (with --pr when a PR exists), then the unblock
 # after a fix round is cleared to run.
-# A qa round on a PR clears pipeline:needs-owner when its owner question (a
-# qa-flaky stop's, #1242) has its reply.
+# A qa round on a PR named by TALOS_GATE_OWNER_PR clears pipeline:needs-owner
+# when its owner question (a qa-flaky stop's, #1242) has its reply.
 _talos_gate_fix_round() {
   [ "$#" -ge 2 ] || _talos_stop usage 2
   local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _r _by _line _board _AREA_ANSWERED=0
@@ -1870,7 +1888,7 @@ _talos_gate_fix_round() {
   if [ -n "$_pr" ]; then
     case "$_stage" in
       reviewer | security | adversarial) _talos_same_area "$_stage" "$_pr" ;;
-      qa) _talos_owner_answered "$_stage" "$_pr" ;;
+      qa) [ "${TALOS_GATE_OWNER_PR:-}" != "$_pr" ] || _talos_owner_answered "$_stage" "$_pr" ;;
     esac
   fi
 
@@ -8636,6 +8654,9 @@ _talos_run_pr_branch() {
 # verdict=ask-owner reason=design-decision stage=<stage> [rounds=<k>
 # area=<files>]`. Any other answer is `stop reason=state-unavailable`. The
 # round's stage and <head> are noted for a round the rate limit ends (#1189).
+# _RUN_OWNER_PR, the PR of an answered qa-flaky question's round (#1242), is
+# the gate's TALOS_GATE_OWNER_PR.
+_RUN_OWNER_PR=""
 _RUN_FIX_STAGE=""
 _RUN_FIX_HEAD=""
 _talos_run_fix_gate() {
@@ -8643,7 +8664,7 @@ _talos_run_fix_gate() {
   _talos_run_pr_branch "$3" "$1"
   _RUN_FIX_STAGE="$2"
   _RUN_FIX_HEAD="$4"
-  _r="$(bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"
+  _r="$(TALOS_GATE_OWNER_PR="$_RUN_OWNER_PR" bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"
   _talos_relay gate-fix-round "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   case "$_r" in
     verdict=redispatch*) _talos_run_warns "$_r"; return 0 ;;
@@ -9234,7 +9255,9 @@ _talos_run_blocked_fix() {
     _talos_run_qa_rerun "$_pr" "$_n"
     return 0
   fi
+  [ "$_role" != qa ] || _RUN_OWNER_PR="$_pr"
   _talos_run_review_round "$_pr" "$_n" "$_role" "$_sum" "$4"
+  _RUN_OWNER_PR=""
 }
 
 # _talos_run_qa_rerun <pr> <issue> (#1242): the owner answered a qa-flaky
