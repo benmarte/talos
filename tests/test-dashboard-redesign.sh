@@ -21,6 +21,8 @@
 #       every key; the menu is never sticky and stacks on narrow screens
 #   AC7 the shared header: mark and name, the project switcher ("All projects"
 #       first), the two tabs, the "Saves to" picker; the map page's tabs
+#   AC8 (the contrast half) every text colour token is 4.5:1 or better on its
+#       surfaces in both themes; the 390 px layout and screenshots stay prose
 #
 # Sandboxed: TALOS_HOME and every fixture repo live inside $SANDBOX, so the
 # real ~/.talos is never read. Every request goes to 127.0.0.1 only. Markup is
@@ -569,6 +571,70 @@ assert_eq "dashboard|/map/acme-widget.html|page
 settings|/project/acme/widget|" "$(q "$MAP" tabs)" "AC7 the map page carries the Dashboard (current) and Settings tabs"
 assert_not_contains "$(cat "$MAP")" 'class="dd-btn gear"' "AC7 the map page's gear button is gone"
 assert_not_contains "$(cat "$MAP")" '>Global settings</a>' "AC7 the map page's Global settings button is gone"
+
+# ── AC8: every text colour keeps 4.5:1 in both themes ────────────────────────
+# Computed from the token blocks the pages ship, not from screenshots: every
+# token a stylesheet uses as a text colour (color:var(--x)) against every
+# surface it can sit on (the page and panel tokens, its own --x-bg pill
+# background where one exists, composited when translucent), in the light
+# block and the dark block. The screenshots at 1440 and 390 px stay prose.
+cat > "$BOX/contrast.py" <<'TALOS_PY_c7RnW2xQ9dJe'
+import re, sys
+
+def tokens(block):
+    return dict(re.findall(r"--([\w-]+):([^;{}]+)", block))
+
+def rgba(v):
+    v = v.strip()
+    m = re.fullmatch(r"#([0-9a-fA-F]{6})", v)
+    if m:
+        h = m.group(1)
+        return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)) + (1.0,)
+    m = re.fullmatch(r"rgba\(([\d.]+),([\d.]+),([\d.]+),([\d.]+)\)", v.replace(" ", ""))
+    if m:
+        r, g, b, a = (float(x) for x in m.groups())
+        return (r / 255, g / 255, b / 255, a)
+    return None
+
+def over(top, base):
+    a = top[3]
+    return tuple(top[i] * a + base[i] * (1 - a) for i in range(3)) + (1.0,)
+
+def lum(c):
+    f = lambda x: x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4
+    return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+
+def ratio(a, b):
+    la, lb = lum(a), lum(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+SURFACES = ("bg", "bg-2", "panel", "panel-2", "raised", "todo-bg")
+css = "".join(open(p, encoding="utf-8").read() for p in sys.argv[1:])
+light = tokens(re.search(r":root\{([^{}]*)\}", css).group(1))
+dark = tokens(re.search(r':root\[data-theme="dark"\]\{([^{}]*)\}', css).group(1))
+text = sorted(set(re.findall(r"(?<![-\w])color:var\(--([\w-]+)\)", css)))
+if not text:
+    print("no text tokens found")
+for theme, t in (("light", light), ("dark", dark)):
+    for fg in text:
+        if fg == "bg":  # the toast: --bg text on an --ink pill
+            pairs = [("ink", rgba(t["ink"]))]
+        else:
+            pairs = [(s, rgba(t[s])) for s in SURFACES]
+            own = fg[:-4] if fg.endswith("-ink") else fg
+            if own + "-bg" in t:
+                pairs += [(own + "-bg/" + s, over(rgba(t[own + "-bg"]), rgba(t[s]))) for s in ("panel", "bg")]
+        col = rgba(t[fg])
+        for name, bg in pairs:
+            r = ratio(col, bg)
+            if r < 4.5:
+                print("%s --%s %s on --%s: %.2f:1" % (theme, fg, t[fg], name, r))
+TALOS_PY_c7RnW2xQ9dJe
+python3 -I "$BOX/contrast.py" "$BOX/style.css" "$MAP" > "$BOX/contrast.txt" 2>&1
+assert_eq "" "$(cat "$BOX/contrast.txt")" "AC8 every text colour token is at least 4.5:1 on its surfaces, light and dark"
+# Positive control: the check fails on the --faint the PR shipped at first.
+sed 's/--faint:#[0-9a-fA-F]\{6\}/--faint:#9aa0b0/' "$BOX/style.css" > "$BOX/style.mutated.css"
+assert_contains "$(python3 -I "$BOX/contrast.py" "$BOX/style.mutated.css" 2>&1)" "light --faint #9aa0b0 on --panel: 2.62:1" "AC8 the contrast check catches a --faint under 4.5:1"
 stop
 
 # ── AC5: the save bar, under node through the served /app.js ────────────────
