@@ -80,8 +80,8 @@ root, verb, args = t.root, sys.argv[2], sys.argv[3:]
 def classes(n):
     return n.attrs.get("class", "").split()
 
-if verb == "sections":        # "<section> <count>" per left-nav entry
-    for n in root.find("a"):
+if verb == "sections":        # "<section> <count>" per Advanced section (#1239)
+    for n in root.find("section"):
         if "data-section" in n.attrs:
             print(n.attrs["data-section"], n.attrs.get("data-count", ""))
 elif verb == "keys":          # every data-key on the page
@@ -190,7 +190,7 @@ printf '%s' "$_TALOS_DEFAULTS_TSV" | grep . > "$SANDBOX/table.tsv"
 # no section and no control, exactly as talos-settings.py's STRUCTURAL_ROWS says.
 WANT_SECTIONS="$(cut -f1 "$SANDBOX/table.tsv" | grep -v '^projects\.\*$' \
   | cut -d. -f1 | sort | uniq -c | awk '{print $2, $1}' | sort)"
-assert_eq "$WANT_SECTIONS" "$(q "$G" sections | sort)" "AC3 the left nav lists every section with its key count"
+assert_eq "$WANT_SECTIONS" "$(q "$G" sections | sort)" "AC3 Advanced lists every section with its key count"
 q "$G" keys > "$SANDBOX/global.keys"
 awk -F'\t' '$6 == "any" && $1 !~ /\*/ { print $1 }' "$SANDBOX/table.tsv" | sort > "$SANDBOX/want.any"
 assert_eq "" "$(grep -Fxv -f "$SANDBOX/global.keys" "$SANDBOX/want.any")" "AC3 every non-wildcard any-scope key is on the global page"
