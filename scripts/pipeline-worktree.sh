@@ -1043,7 +1043,7 @@ EOF_WT
   if [ ! -d "$holder" ]; then
     # Its directory is gone: nothing to preserve, the record is pruned.
     git worktree prune 2>/dev/null
-    git worktree list --porcelain 2>/dev/null | grep -qx "worktree $holder" \
+    git worktree list --porcelain 2>/dev/null | grep -qxF "worktree $holder" \
       && _wt_free_pr_branch_held remove-failed "$holder"
     printf 'talos:pr-branch state=freed path=%s\n' "$holder"
     exit 0

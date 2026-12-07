@@ -618,7 +618,14 @@
 #         answer of `next` or of a gate that is not one of its shapes, exit 1),
 #         `stop reason=worktree-unavailable role=docs` (no worktree of the PR's
 #         head branch for docs to run in, `pipeline-worktree.sh pr-worktree`,
-#         exit 1: docs never runs in the driver's checkout, #640) and `stop
+#         exit 1: docs never runs in the driver's checkout, #640), `stop
+#         reason=worktree-unavailable role=developer pr=<M> why=<why> path=<p>`
+#         (#1220: before a fix round's gate and before every developer dispatch
+#         that names a PR, `pipeline-worktree.sh free-pr-branch` frees the PR's
+#         head branch from another worktree that is clean, pushed and unleased;
+#         one that is not -- dirty, unpushed, a lane home, the main worktree, a
+#         live run's checkout, or issue N's lease held by another run -- ends the
+#         run, exit 1, with no gate, attempt, label or dispatch) and `stop
 #         reason=same-verdict-same-head role=<role> pr=<M>` (docs, reviewer,
 #         security or adversarial ended with the same verdict at the same PR
 #         head as its previous dispatch in this run, and no approval of that
@@ -648,6 +655,9 @@
 #         run; at the run's end: one stderr line, the end line already out)
 #         model-invalid label-failed comment-failed budget-check-failed
 #         inflight-unreadable pre-dispatch-unread
+#         pr-branch-unread (#1220: on stderr, `warn reason=pr-branch-unread
+#         pr=<M>` when `free-pr-branch` could not read the head branch; the
+#         developer round goes on)
 #         checkout-dirty (#1111: on stderr, once at the start of a run whose
 #         checkout has untracked or modified files git does not ignore:
 #         `warn reason=checkout-dirty files=<n> first=<up to 3 paths>`; not a stop)

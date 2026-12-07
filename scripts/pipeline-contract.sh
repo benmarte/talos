@@ -141,6 +141,7 @@ TALOS_MARKERS=(
   talos:canary-skipped
   talos:worktree-sweep
   talos:checkout
+  talos:pr-branch
   talos:spend
   talos:budget
   talos:qa-evidence

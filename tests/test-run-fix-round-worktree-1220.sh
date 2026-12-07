@@ -177,7 +177,7 @@ assert_eq "0" "$?" "AC6 the branch is free: git checkout succeeds" "$(cat "$ERR"
 cd "$DRV" || exit 1
 qa_red() {
   reset_stubs
-  rm -rf "$DRV/.git/talos-lease.ledger" "$DRV/.git/talos-lease.ledger.lock.d"
+  rm -rf "${DRV:?}/.git/talos-lease.ledger" "${DRV:?}/.git/talos-lease.ledger.lock.d"
   draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["ci-complete"]}'
   draft_collect ready
   draft_ready
