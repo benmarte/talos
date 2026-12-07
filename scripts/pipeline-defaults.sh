@@ -142,6 +142,7 @@ verify.walk.max_mb	int	50	-	-	repo
 verify.walk.require_video	bool	false	-	-	repo
 verify.walk.ui_paths	list		-	-	repo
 verify.ready	list		-	-	repo
+verify.teardown	list		-	-	repo
 verify.ci_wait_s	int	900	-	-	any
 verify.ci_requeue_stuck	bool	true	-	-	any
 verify.timeout_ms	int	600000	-	-	any
