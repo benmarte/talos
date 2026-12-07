@@ -52,6 +52,10 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
     threat-key  talos.sh done threat (#1088): a `view-issue --spec` document on
                 stdin; prints the attempt key of its latest spec while that spec
                 has no `## Threat model` line, else an empty line.
+    spec-key    talos.sh done developer and next (#1230): a `view-issue --spec`
+                document on stdin; prints `spec-` and the first 16 hex of the
+                sha256 of its latest spec comment (with none, of the issue body),
+                whatever the spec holds. Exit 1 on an unreadable document.
     plan-parse  talos.sh run, the planner stage (#1127): the planner's final
                 message on stdin; prints `{"tasks": [{"i", "title", "context",
                 "depends_on", "batch_into"}]}` in plan order. A plan that cannot
@@ -1086,16 +1090,23 @@ def latest_spec(d):
     return b if isinstance(b, str) else ''
 
 
-def threat_key(d):
-    """'' when the latest spec of a `view-issue --spec` document has its
-    `## Threat model` line. Else the attempt key of the spec that lacks it (the
-    comment, with none the issue body): a new spec is a new key (#1088)."""
+def spec_key(d):
+    """The key of the latest spec of a `view-issue --spec` document (the comment,
+    with none the issue body): `spec-` and the first 16 hex of its sha256, never
+    empty. A new spec is a new key (#1088, #1230)."""
     spec = latest_spec(d)
-    if THREAT_MODEL_RE.search(spec):
-        return ''
     body = d.get('body')
     text = spec or (body if isinstance(body, str) else '')
     return 'spec-' + hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:16]
+
+
+def threat_key(d):
+    """'' when the latest spec of a `view-issue --spec` document has its
+    `## Threat model` line. Else the attempt key of the spec that lacks it,
+    spec_key's (#1088)."""
+    if THREAT_MODEL_RE.search(latest_spec(d)):
+        return ''
+    return spec_key(d)
 
 
 # ── plan-parse: the planner's PLAN block (#1127) ─────────────────────────────
@@ -1762,6 +1773,16 @@ def main(argv):
         d = json.load(sys.stdin)
         print(threat_key(d))
         return 0
+    if mode == 'spec-key':
+        try:
+            d = json.load(sys.stdin)
+        except ValueError:
+            d = None
+        if not isinstance(d, dict):
+            sys.stderr.write('pipeline-next: spec-key: the view-issue --spec document is not readable\n')
+            return 1
+        print(spec_key(d))
+        return 0
     if mode == 'sweep-scope':
         opts = opts_from(argv[1:])
         _start_read_phase()
@@ -1782,7 +1803,7 @@ def main(argv):
             print('stop reason=' + str(e))
             return 1
         return 0
-    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse ...\n')
+    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|spec-key ...\n')
     return 2
 
 

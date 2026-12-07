@@ -365,13 +365,16 @@
 #         `FAIL: ci-pending ...`): a required check was still pending at QA's capped
 #         wait, which is no defect. No draft conversion, no qa:pass drop, no Blocked card,
 #         and `next=ci-pending` (not `fix-round`): the driver waits for CI itself.
+#         `developer --verdict PR_OPENED` keeps PR <M>'s `talos:spec` stamp, the key of
+#         issue <N>'s latest spec (#1230), whatever comments.enabled says; a stamp
+#         that cannot be written is `warn reason=spec-stamp-failed issue=<N> pr=<M>`.
 #         `done` never calls `gate fix-round` and never merges.
-# done-reasons: usage unknown-role verdict-invalid file-unreadable summary-empty draft-pr-failed label-failed scripts-missing python-missing scratch-unavailable config-unreadable board-failed notify-failed model-invalid spend-upsert-failed lease-release-failed spec-check-unread comment-failed followup-failed
+# done-reasons: usage unknown-role verdict-invalid file-unreadable summary-empty draft-pr-failed label-failed scripts-missing python-missing scratch-unavailable config-unreadable board-failed notify-failed model-invalid spend-upsert-failed lease-release-failed spec-check-unread comment-failed followup-failed spec-stamp-failed
 #   stop: usage unknown-role verdict-invalid file-unreadable summary-empty draft-pr-failed label-failed
 #         scripts-missing python-missing scratch-unavailable config-unreadable
 #         (exit 2 for usage, unknown-role, verdict-invalid; else 1)
 #   warn: board-failed notify-failed model-invalid spend-upsert-failed lease-release-failed
-#         spec-check-unread comment-failed followup-failed
+#         spec-check-unread comment-failed followup-failed spec-stamp-failed
 #
 # state   `state=<JSON>`: the normalised run state of pipeline-status-file.sh
 #         `collect` (read verbs only). {"prs", "pr_total", "ignored", "blocked",
@@ -403,6 +406,18 @@
 #                       ends on it with exit 0, before it dispatches when the mark is
 #                       still down)
 #           The draft wait is key-carrying: action=wait reason=draft pr=<M> issue=<N>
+#           action=dispatch stage=developer reason=spec-changed pr=<M> issue=<N>
+#                       (#1230) in place of a qa, docs, reviewer, security or
+#                       adversarial dispatch, a merge or the draft wait of PR <M>, or
+#                       of a pipeline:dev developer dispatch of an issue whose one open
+#                       pipeline PR is <M>, when PR <M>'s trusted `talos:spec` stamp
+#                       (written by `done developer --verdict PR_OPENED`: the key of
+#                       the spec it was built from, `pipeline-next.py spec-key`)
+#                       differs from the key of issue <N>'s latest spec. A PR with no
+#                       stamp, or a stamp outside the trust set, routes as before; a
+#                       read that fails leaves the answer and says `warn
+#                       reason=spec-stamp-unread pr=<M>` on stderr. Only PR <M>'s
+#                       comments are read. The developer's fix round follows (`run`).
 #           `next --issue <N>` names the fix (#1136): reason=unassigned
 #           hint=claim:<N>; reason=none on an issue with no pipeline: label
 #           hint=add-label:pipeline:ready
@@ -528,6 +543,15 @@
 #         A gate `redispatch reason=merge-conflict` is the developer's merge-base
 #         round in the same run (`gate fix-round`, fix-round dispatch; a round that
 #         pushes nothing blocks, `stop reason=fix-round-unchanged-head`) (#850).
+#         `next`'s `dispatch stage=developer reason=spec-changed pr=<M> issue=<N>`
+#         (#1230) is the same round: `gate fix-round <N> developer --pr <M>`, then
+#         the developer in the fix-round shape, its summary `The spec of issue #<N>
+#         changed after PR #<M> was built: read the latest spec, implement the
+#         delta on the PR's existing branch and push; open no new PR`; no second
+#         lease; a round that pushes nothing ends `stop
+#         reason=fix-round-unchanged-head`. Its PR_OPENED stamps the new spec, and
+#         the pushed head makes the earlier approvals stale. The red-check spec
+#         re-post (#747) re-stamps the PR, so a kind flip is no spec change.
 #         A gate `redispatch reason=queue-ejected` (#931) is the same developer
 #         fix round, its summary `PR #<pr> was ejected from the merge queue: ...`.
 #         A round red CI started, that one or the QA round after the driver's CI
@@ -5729,6 +5753,122 @@ _talos_threat_record() {
   _next=stop
 }
 
+# ── The spec stamp (#1230) ───────────────────────────────────────────────────
+# A PR carries one `talos:spec` comment naming the key (`pipeline-next.py
+# spec-key`) of the spec it was built from. `done developer --verdict PR_OPENED`
+# and the red-check re-post write it; `next` compares it with the issue's latest
+# spec. It is routing state: comments.enabled does not gate it.
+
+# _talos_spec_stamp <issue> <pr>: write PR <pr>'s stamp with the key of issue
+# <issue>'s latest spec, read now. Non-zero when the spec read, the key or the
+# upsert fails (nothing is written then, or the upsert said why).
+_talos_spec_stamp() {
+  local _key _f="$_CFG_CACHE_DIR/spec-stamp"
+  _talos_cap _vcs view-issue "$1" --spec
+  [ "$_RC" -eq 0 ] || return 1
+  _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" || return 1
+  [[ "$_key" =~ ^spec-[0-9a-f]{16}$ ]] || return 1
+  printf '**Spec stamp:** PR #%s was built from the spec of issue #%s that has this key.\n\nspec: key=%s\n' "$2" "$1" "$_key" \
+    | _talos_scratch "$_f" || return 1
+  _talos_cap _vcs upsert-pr-comment "$2" --marker spec --body-file "$_f"
+  [ "$_RC" -eq 0 ]
+}
+
+# The key of a read-comments object's spec stamp (argv: 1 or 0 for "only trusted
+# authors count", the trusted logins one per line): the newest counted comment
+# whose last line is the marker; an empty line with none or a stamp with no key.
+_TALOS_SPEC_STAMP_PY="$_TALOS_COMMENT_PY"'
+import json, re, sys
+enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
+KEY = re.compile(r"spec: key=(spec-[0-9a-f]{16})\Z")
+found = None
+for c in json.load(sys.stdin)["comments"]:
+    if not isinstance(c, dict) or not isinstance(c.get("body"), str):
+        continue
+    if enforce and login(c) not in trusted:
+        continue
+    ls = lines(c["body"])
+    if ls[-1].strip() == "<!-- talos:spec -->":
+        found = ls
+keys = [m.group(1) for m in (KEY.match(l.strip()) for l in found or []) if m]
+print(keys[0] if len(keys) == 1 else "")
+'
+
+# _talos_spec_trust: _TRUST_ON and _TRUST_SET as _talos_trust sets them, for a
+# routing read that must never stop or print: an identity that cannot be
+# resolved counts markers.trusted_authors alone (none with that unset), so an
+# unverified stamp routes as no stamp.
+_talos_spec_trust() {
+  local _u _rc=0
+  _TRUST_ON=0; _TRUST_SET=""
+  [ "$(cfg markers.verify_authors)" != "false" ] || return 0
+  _TRUST_ON=1
+  _TRUST_SET="$(cfg markers.trusted_authors)"
+  # The login the collect already resolved (claiming on) costs no second read.
+  _u="$(python3 -I -c 'import json, sys
+m = json.load(open(sys.argv[1])).get("me")
+print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null)" || _u=""
+  [ -n "$_u" ] || _u="$(_vcs current-user 2>/dev/null)" || _rc=$?
+  _u="${_u%%$'\n'*}"
+  [ "$_rc" -eq 0 ] && [[ "$_u" =~ ^[^[:space:]]+$ ]] || return 0
+  _TRUST_SET="${_TRUST_SET:+$_TRUST_SET$'\n'}$_u"
+}
+
+# _talos_spec_route (#1230): `next`'s answer in _a, rewritten to
+#   action=dispatch stage=developer reason=spec-changed pr=<M> issue=<N>
+# when it would start review, QA or merge work on PR <M> (a qa, docs, reviewer,
+# security or adversarial dispatch, a merge, the draft wait), or a pipeline:dev
+# developer dispatch of an issue with one open pipeline PR <M>, and PR <M>
+# carries a trusted spec stamp whose key is not the key of issue <N>'s latest
+# spec. One read of PR <M>'s comments and, with a stamp, one `view-issue <N>
+# --spec`; no other PR is read. A read that fails leaves the answer and says
+# `warn reason=spec-stamp-unread pr=<M>` on stderr (stdout is the answer).
+_talos_spec_route() {
+  local _pr="" _n _stamp _key _e="$_CFG_CACHE_DIR/spec-route.err"
+  case "$_a" in
+    "action=dispatch stage=qa pr="*" issue="* | "action=dispatch stage=docs pr="*" issue="* \
+    | "action=dispatch stage=reviewer pr="*" issue="* | "action=dispatch stage=security pr="*" issue="* \
+    | "action=dispatch stage=adversarial pr="*" issue="* | "action=merge pr="*" issue="* \
+    | "action=wait reason=draft pr="*" issue="*)
+      _pr="$(sed -n 's/.* pr=\([0-9]*\) issue=.*/\1/p' <<< "$_a")"
+      _n="${_a##* issue=}" ;;
+    "action=dispatch stage=developer issue="*)
+      _n="${_a##* issue=}"
+      _talos_isnum "$_n" || return 0
+      _pr="$(python3 -I -c 'import json, sys
+prs = [p.get("n") for p in json.load(open(sys.argv[1])).get("prs") or [] if isinstance(p, dict) and p.get("issue") == int(sys.argv[2])]
+print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE_DIR/state.json" "$_n" 2>/dev/null)" || return 0 ;;
+    *) return 0 ;;
+  esac
+  _talos_isnum "$_pr" && _talos_isnum "$_n" || return 0
+  _OUT="$(_vcs read-comments "$_pr" 2>"$_e")"
+  _RC=$?
+  [ "$_RC" -ne 7 ] || _talos_rate_wait "$(cat "$_e")"
+  if [ "$_RC" -ne 0 ]; then
+    printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2
+    return 0
+  fi
+  # A PR with no marker at all (opened before #1230) needs no identity read.
+  case "$_OUT" in *"<!-- talos:spec -->"*) ;; *) return 0 ;; esac
+  _talos_spec_trust
+  if ! _stamp="$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)"; then
+    printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2
+    return 0
+  fi
+  # No stamp (a PR opened before #1230) or an untrusted one: routed as before.
+  [ -n "$_stamp" ] || return 0
+  _OUT="$(_vcs view-issue "$_n" --spec 2>"$_e")"
+  _RC=$?
+  [ "$_RC" -ne 7 ] || _talos_rate_wait "$(cat "$_e")"
+  if [ "$_RC" -ne 0 ] \
+     || ! _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" \
+     || [ -z "$_key" ]; then
+    printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2
+    return 0
+  fi
+  [ "$_stamp" = "$_key" ] || _a="action=dispatch stage=developer reason=spec-changed pr=$_pr issue=$_n"
+}
+
 # done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft]
 #      [--tokens <n>] [--tool-uses <n>] [--duration-s <n>] [--model <m>] [--sha <sha>]
 _talos_done() {
@@ -5890,6 +6030,11 @@ _talos_done() {
     # #580: a blocked stage (any role) is for a human: no fix round follows.
     [ "$_v" != BLOCKED ] || _next=stop
     [ "$_cip" -eq 0 ] || _next=ci-pending
+  fi
+  # #1230: the PR's spec stamp names the spec it was built from, read now. A stamp
+  # that cannot be written is a warning: the PR then routes as an unstamped one.
+  if [ "$_role:$_v" = developer:PR_OPENED ]; then
+    _talos_spec_stamp "$_n" "$_pr" || _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"
   fi
   # The stage's work is complete: free the issue's lease (#470, AC4) so the
   # next `next` run answers immediately, not after the TTL.
@@ -6445,6 +6590,9 @@ _talos_next() {
         [ "$_r" -eq 0 ] || _a="$(_talos_lease_wait "$_r")" ;;
     esac
   fi
+  # A PR built from an older spec goes back to the developer before any review,
+  # QA or merge work on it (#1230); the rewritten dispatch is leased below.
+  _talos_spec_route
   _talos_context_check "$_a"
   case "$_a" in
     "action=dispatch stage="*" pr="*" issue="*) : ;;
@@ -7873,6 +8021,13 @@ for ent in data.values():
           *)
             _talos_stop state-unavailable ;;
         esac ;;
+      "dispatch stage=developer reason=spec-changed pr="*" issue="*)
+        # The issue's spec changed after the PR was built (#1230): the developer's
+        # delta round; `next` leased the issue already.
+        _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_RUN_ACT")"
+        _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_RUN_ACT")"
+        case "$_pr$_n" in ''|*[!0-9]*) _talos_stop state-unavailable ;; esac
+        _talos_run_spec_changed "$_pr" "$_n" ;;
       "dispatch stage=developer pr="*" issue="*)
         # An owner question that has its reply (#639): the fix round continues
         # from it through `gate fix-round`; `next` leased the issue already.
@@ -8818,6 +8973,8 @@ _talos_run_red_check() {
       { [ "$_RC" -eq 0 ] && [ -n "$_OUT" ]; } || _talos_stop state-unavailable
       _BODY="$_OUT"
       _talos_say comment-issue "$_n" || _talos_stop state-unavailable
+      # #1230: the re-post is the spec the PR is now built from, not a change.
+      _talos_spec_stamp "$_n" "$_pr" || _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"
       _talos_run_spec_usable "$_pr" "$_n" ;;
     4)
       _talos_block_labels "$_n" "$_pr"
@@ -9062,6 +9219,20 @@ _talos_run_merge_conflict() {
       while IFS= read -r _l; do [ -z "$_l" ] || printf -- '- %s\n' "$_l"; done <<<"$_paths"
     fi
   } | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
+  _talos_run_review_round "$_pr" "$_n" developer "$_sum" 0
+}
+
+# _talos_run_spec_changed <pr> <issue> (#1230): `next` answered `dispatch
+# stage=developer reason=spec-changed`: the PR's spec stamp names an older spec
+# than the issue's latest. The developer's delta round goes through
+# `_talos_run_review_round` as the merge-conflict round does (gate fix-round,
+# the fix-round dispatch, the unchanged-head backstop); `next` leased the issue,
+# so the round takes no second lease. Its `done ... PR_OPENED` stamps the new
+# spec, and the pushed head makes the earlier approvals stale.
+_talos_run_spec_changed() {
+  local _pr="$1" _n="$2" _sum="$_CFG_CACHE_DIR/spec-changed.summary"
+  printf 'The spec of issue #%s changed after PR #%s was built: read the latest spec (`bash scripts/pipeline-vcs.sh view-issue %s --spec`), implement the delta on the PR'"'"'s existing branch and push; open no new PR.\n' \
+    "$_n" "$_pr" "$_n" | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
   _talos_run_review_round "$_pr" "$_n" developer "$_sum" 0
 }
 

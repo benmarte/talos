@@ -33,7 +33,7 @@ bash scripts/talos.sh env
 ```
 
 Run once; keep the answer for the whole run. It replaces every config read (project config over the user-level file, defaults applied, `ISOLATION` validated). Values are escaped (lists join `\n`; control and bidi characters become `\xNN`/`\uXXXX`; a cut ends `[truncated]`).
-- `ORCHESTRATOR` (`execution.orchestrator`, default `code`) is `code` or `llm`. `code`: start the driver, below. `ORCHESTRATOR=llm` (the key, or a run the driver cannot do: `vcs.provider: file`; show its one stderr line once): read `refs/llm-loop.md` now and run its loop in place of the driver start and the end-state table.
+- `ORCHESTRATOR` (`execution.orchestrator`, default `code`) is `code` or `llm`. `code`: start the driver, below. `ORCHESTRATOR=llm` (the key, or a run the driver cannot do: `vcs.provider: file`; show its one stderr line once): read `refs/llm-loop.md` now and run its loop in place of the driver start and the end-state table. `reason=spec-changed` (#1230): a developer fix round on PR M, summary: the spec changed, implement the delta, push.
 - `PR_DRAFT` (`pr.draft`, default `true`) is `true` or `false`, from `pipeline-draft-check.sh resolve`, the one resolver: show its one stderr warning line, if any, once. Talos never edits CI config.
 - `READY_GATE` (`pr.ready_gate`, default `off`) is `qa-local` or `off`, from `pipeline-draft-check.sh ready-gate`, the one resolver. `qa-local` makes QA the LAST draft-window stage, before `ready-pr` (`ref=draft-order`).
 - `agent.<role>.runner|runner_cmd|model|effort|fallback|effort_notice` (absent = empty).

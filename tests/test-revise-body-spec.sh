@@ -100,7 +100,8 @@ if [ -f "$d/hook.$key" ]; then . "$d/hook.$key"; fi
 if [ "$key" = "list-prs" ] || [ "$key" = "list-needs-owner" ] || [ "$key" = "list-issues" ]; then printf "[]"; exit 0; fi
 prev=""
 for a in "$@"; do
-  if [ "$prev" = "--body-file" ] && [ -f "$a" ]; then cat "$a" > "$d/body"; fi
+  # The upsert of the spec stamp (#1230) is not the spec comment this file reads.
+  if [ "$prev" = "--body-file" ] && [ -f "$a" ] && [ "$key" != upsert-pr-comment ]; then cat "$a" > "$d/body"; fi
   prev="$a"
 done
 if [ "$n" = "hooks" ]; then cat > "$d/hooks.stdin"; fi
