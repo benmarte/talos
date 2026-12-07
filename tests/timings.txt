@@ -323,6 +323,7 @@
 0 test-restamp-dispatch.sh
 20 test-restamp-flush-model-1161.sh
 18 test-revise-body-spec.sh
+10 test-role-profile-context-window.sh
 41 test-role-profile-override.sh
 7 test-role-profile-quoting.sh
 15 test-role-profile.sh
