@@ -1,0 +1,639 @@
+#!/usr/bin/env bash
+# Tests for #1239: the served dashboard's redesign -- the fleet view at `/`, a
+# project's settings page at `/project/<slug>` and the header every served page
+# shares. Each test is named by the spec's AC id.
+#
+#   AC1 the fleet's four stat tiles are sums over a fixture maps/index.json; one
+#       card per project (owner, name, state, now line, four numbers, provider
+#       and profile pills, Dashboard and Settings links); the Needs-you list,
+#       oldest first, and its "All N blocked issues" line
+#   AC2 a card's state: Running (wins), else Stale (state_read > 7 days old,
+#       TALOS_NOW pins the clock), else Idle
+#   AC3 the project page opens with "What runs in this project": its heading is
+#       the profile and model `pipeline-config.sh --show` reports, its sentence
+#       names exactly the roles whose model or runner differ, and where the
+#       profile was chosen
+#   AC4 the Stages table: one row per role the render passes to
+#       `--resolve-roles`, its columns, no resting editor, at most one source
+#       line, the full layer list hidden behind "Show sources"
+#   AC5 the floating save bar, driven under node through the served /app.js
+#   AC6 the side menu's eight groups, Advanced and Raw JSON; Advanced keeps
+#       every key; the menu is never sticky and stacks on narrow screens
+#   AC7 the shared header: mark and name, the project switcher ("All projects"
+#       first), the two tabs, the "Saves to" picker; the map page's tabs
+#
+# Sandboxed: TALOS_HOME and every fixture repo live inside $SANDBOX, so the
+# real ~/.talos is never read. Every request goes to 127.0.0.1 only. Markup is
+# read with an HTML parser, never its layout.
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+
+TALOS="$TALOS_ROOT/scripts/talos.sh"
+CFG_SH="$TALOS_ROOT/scripts/pipeline-config.sh"
+AGENT_SH="$TALOS_ROOT/scripts/pipeline-agent.sh"
+MAPPY="$TALOS_ROOT/scripts/talos-map.py"
+BOX="$(cd "$SANDBOX" && pwd -P)" || exit 1
+GHOME="$BOX/talos-home"
+REPO="$BOX/widget"
+mkdir -p "$GHOME/maps" "$REPO" || exit 1
+git -C "$REPO" init -q || exit 1
+git -C "$REPO" remote add origin git@github.com:acme/widget.git || exit 1
+# The other registered projects: real checkouts, so their cards link Settings.
+for name in old idle both; do
+  mkdir -p "$BOX/$name" && git -C "$BOX/$name" init -q || exit 1
+done
+
+export TALOS_HOME="$GHOME"
+# 2026-12-07T12:00:00Z: the fleet reads "now" the way talos-map.py does.
+export TALOS_NOW=1796644800
+unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE PIPELINE_CONFIG TALOS_SETTINGS_IDLE_S TALOS_SETTINGS_NO_OPEN
+unset PIPELINE_REPO PIPELINE_PROJECT_NUMBER PIPELINE_BOARD_OWNER PIPELINE_STATUS_FIELD MAX_FIX_ATTEMPTS
+unset PIPELINE_SLACK_CHANNEL PIPELINE_DISCORD_CHANNEL PIPELINE_BUZZ_CHANNEL PIPELINE_BUZZ_RELAY TALOS_CONFIG_STRICT_KEYS
+
+GFILE="$GHOME/talos.pipeline.json"
+PFILE="$REPO/talos.pipeline.json"
+# The user file: profile "claude" is the global default, the user file's
+# projects.acme/widget section picks "local" for this checkout (#1209), and
+# local's roles mapping gives ONE role (adversarial) another runner and model.
+cat > "$GFILE" <<'JSON'
+{"agents": {"profile": "claude",
+            "profiles": {"local": {"runner": "custom", "runner_cmd": "/bin/true", "model": "qwen3.8",
+                                   "runner_args": "--settings {\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8080\"}}",
+                                   "roles": {"adversarial": {"runner": "claude", "model": "opus"}}},
+                         "claude": {"runner": "claude", "model": "sonnet"}}},
+ "projects": {"acme/widget": {"agents": {"profile": "local"}}}}
+JSON
+cat > "$PFILE" <<'JSON'
+{"base_branch": "trunk", "roles": {"adversarial": true}, "agents": {"context_window": 200000}}
+JSON
+printf '%s\n' '{"agents": {"profile": "claude"}}' > "$BOX/idle/talos.pipeline.json"
+
+# The registry the fleet reads: four projects. widget is running and has two
+# blocked issues; old's state is 10 days old (Stale); idle last ran on 6 Dec
+# and has a blocked issue with no date; both is running AND stale (Running wins).
+python3 -I - "$GHOME/maps/index.json" "$BOX" <<'PY' || exit 1
+import json, sys
+path, box = sys.argv[1], sys.argv[2]
+def entry(name, going, lanes, tiles, needs, state_read, updated, provider="github", **run):
+    return {"root": "%s/%s" % (box, name), "file": "acme-%s.html" % name, "provider": provider,
+            "tiles": dict(tiles, queued=0), "needs": needs, "state_read": state_read,
+            "updated": updated, "line": "x", "run": dict({"going": going, "lanes": lanes}, **run)}
+def need(issue, since, title):
+    return {"issue": issue, "title": title, "since": since, "kind": "blocked", "why": "w", "next": "n",
+            "url": "https://github.com/acme/x/issues/%d" % issue}
+reg = {
+    "acme/widget": entry("widget", True, 3, {"needs": 2, "in_flight": 3, "merged_7d": 4, "tokens_7d": 1500000},
+                         [need(12, "2026-12-01T09:00:00Z", "Widget twelve"), need(14, "2026-12-05T09:00:00Z", "Widget fourteen")],
+                         "2026-12-07T10:00:00Z", "2026-12-07T10:00:00Z", role="developer", issue=12),
+    "acme/old": entry("old", False, 0, {"needs": 0, "in_flight": 0, "merged_7d": 1, "tokens_7d": None}, [],
+                      "2026-11-27T08:00:00Z", "2026-11-27T08:00:00Z", provider="gitlab"),
+    "acme/idle": entry("idle", False, 0, {"needs": 1, "in_flight": 0, "merged_7d": 2, "tokens_7d": 330000000},
+                       [need(3, "", "Idle three")], "2026-12-06T18:00:00Z", "2026-12-06T18:00:00Z"),
+    "acme/both": entry("both", True, 2, {"needs": 1, "in_flight": 1, "merged_7d": 0, "tokens_7d": 12000},
+                       [need(7, "2026-11-20T09:00:00Z", "Both seven")], "2026-11-20T09:00:00Z",
+                       "2026-12-07T11:00:00Z", role="qa", issue=9),
+}
+json.dump(reg, open(path, "w"), indent=1)
+PY
+
+# q.py <html-file> <verb> ...: read the page's markup, never its layout.
+cat > "$BOX/q.py" <<'PY'
+import sys
+from html.parser import HTMLParser
+
+VOID = ("meta", "link", "br", "input", "hr", "img")
+
+class Node:
+    def __init__(self, tag, attrs, parent):
+        self.tag, self.attrs, self.parent, self.kids = tag, attrs, parent, []
+    def walk(self):
+        yield self
+        for k in self.kids:
+            if isinstance(k, Node):
+                yield from k.walk()
+    def text(self):
+        return " ".join("".join(k if isinstance(k, str) else " " + k.text() + " "
+                                for k in self.kids).split())
+    def find(self, tag=None, **attrs):
+        want = {k.replace("_", "-"): v for k, v in attrs.items()}
+        return [n for n in self.walk() if n is not self and (tag is None or n.tag == tag)
+                and all(n.attrs.get(k) == v for k, v in want.items())]
+    def classes(self):
+        return self.attrs.get("class", "").split()
+    def has(self, name):
+        return [n for n in self.walk() if n is not self and name in n.classes()]
+
+class Tree(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.root = self.cur = Node("root", {}, None)
+    def handle_starttag(self, tag, attrs):
+        n = Node(tag, {k: v or "" for k, v in attrs}, self.cur)
+        self.cur.kids.append(n)
+        if tag not in VOID:
+            self.cur = n
+    def handle_endtag(self, tag):
+        n = self.cur
+        while n.parent and n.tag != tag:
+            n = n.parent
+        if n.parent:
+            self.cur = n.parent
+    def handle_data(self, data):
+        self.cur.kids.append(data)
+
+t = Tree()
+with open(sys.argv[1], encoding="utf-8") as f:
+    t.feed(f.read())
+root, verb, args = t.root, sys.argv[2], sys.argv[3:]
+
+def by_id(name):
+    found = [n for n in root.walk() if n.attrs.get("id") == name]
+    return found[0] if found else None
+
+def first(node, cls):
+    found = node.has(cls) if node else []
+    return found[0].text() if found else ""
+
+if verb == "tile":            # <name>: "<value>|<small>|<classes>" of one stat tile
+    for n in root.find(data_tile=args[0]):
+        small = [s.text() for s in n.find("small")]
+        print("%s|%s|%s" % (" ".join(b.text() for b in n.find("b")), " ".join(small), " ".join(n.classes())))
+elif verb == "cards":         # the fleet cards' slugs, in order
+    for n in root.walk():
+        if "data-project" in n.attrs and "card" in n.classes():
+            print(n.attrs["data-project"])
+elif verb == "card":          # <slug> <field>: one fact of a fleet card
+    for n in root.walk():
+        if n.attrs.get("data-project") != args[0] or "card" not in n.classes():
+            continue
+        what = args[1]
+        if what == "state":
+            print(n.attrs.get("data-state", ""))
+        elif what in ("owner", "name", "now"):
+            print(first(n, what))
+        elif what == "pill":   # the state pill's word and classes
+            pills = [p for p in n.has("state")]
+            print("%s|%s" % (pills[0].text(), " ".join(pills[0].classes())) if pills else "")
+        elif what == "nums":   # "<name>=<value>[!]" per number, ! when amber
+            print(" ".join("%s=%s%s" % (x.attrs["data-num"], first(x, "v") or x.text(),
+                                        "!" if "amber" in x.classes() else "")
+                           for x in n.walk() if "data-num" in x.attrs))
+        elif what == "provider":
+            print(first(n, "provider"))
+        elif what == "profile":
+            print(first(n, "profile"))
+        elif what == "links":  # "<text> <href>" of every link
+            for a in n.find("a"):
+                print("%s %s" % (a.text(), a.attrs.get("href", "")))
+elif verb == "needs":         # every Needs-you row: "<head>|<date>|<title>|<href>"
+    box = by_id("needs-list")
+    for li in (box.find("li") if box else []):
+        links = li.find("a")
+        print("%s|%s|%s|%s" % (first(li, "head"), first(li, "date"), first(li, "title"),
+                               links[0].attrs.get("href", "") if links else ""))
+elif verb == "needs-all":     # the "All N blocked issues" line
+    box = by_id("needs-all")
+    print(box.text() if box else "")
+elif verb == "summary":       # <field>: title, heading, where, differs, tile <name>, first
+    box = by_id("summary")
+    what = args[0]
+    if what == "first":       # the id of the first card of the main column
+        mains = root.find("main")
+        cards = [n for n in mains[0].walk() if n.tag in ("section", "div", "article")
+                 and ("card" in n.classes() or n.attrs.get("id"))] if mains else []
+        print(cards[0].attrs.get("id", "") if cards else "")
+    elif box is None:
+        print("")
+    elif what == "title":
+        print(first(box, "title"))
+    elif what == "heading":
+        print(" ".join(h.text() for h in box.find("h2")))
+    elif what == "where":
+        print(first(box, "where"))
+    elif what == "differs":
+        print(" ".join(n.attrs["data-differs"] for n in box.walk() if "data-differs" in n.attrs))
+    elif what == "tile":
+        for n in box.find(data_summary=args[1]):
+            print(" ".join(b.text() for b in n.find("b")))
+elif verb == "stages":        # <field>: the Stages table
+    table = by_id("stages")
+    rows = [n for n in table.walk() if n.tag == "tr" and "data-role" in n.attrs] if table else []
+    what = args[0]
+    if what == "roles":
+        print(" ".join(r.attrs["data-role"] for r in rows))
+    elif what == "head":
+        print("|".join(th.text() for th in table.find("th") if th.parent.tag == "tr"
+                       and not th.parent.attrs.get("data-role")) if table else "")
+    elif what == "switches":  # role=switch checkboxes per row
+        for r in rows:
+            sw = [i for i in r.find("input") if i.attrs.get("type") == "checkbox"
+                  and i.attrs.get("role") == "switch"]
+            print("%s %d" % (r.attrs["data-role"], len(sw)))
+    elif what == "resting":   # every editor control a resting cell holds
+        for r in rows:
+            for c in r.find("td"):
+                for n in c.walk():
+                    if n is c:
+                        continue
+                    if "clear" in n.classes() or n.tag == "select" or n.tag == "textarea" \
+                            or (n.tag == "button" and n.text() in ("×", "✕")) \
+                            or (n.tag == "input" and n.attrs.get("role") != "switch"):
+                        print("%s %s %s" % (r.attrs["data-role"], c.attrs.get("data-col", ""), n.tag))
+    elif what == "cells":     # "<role>\t<col>\t<source>\t<visible src count>\t<text>"
+        for r in rows:
+            for c in r.find("td"):
+                if "data-col" not in c.attrs:
+                    continue
+                srcs = [n for n in c.walk() if "src" in n.classes()]
+                dim = [n.text() for n in c.walk() if "dim" in n.classes()]
+                print("%s\t%s\t%s\t%d\t%s\t%s" % (r.attrs["data-role"], c.attrs["data-col"],
+                                                  c.attrs.get("data-source", ""), len(srcs),
+                                                  srcs[0].text() if srcs else "", "|".join(dim)))
+    elif what == "layers":    # "<count of layer lists> <count hidden>"
+        lists = [n for n in table.walk() if "layers" in n.classes()] if table else []
+        print("%d %d" % (len(lists), sum(1 for n in lists if "hidden" in n.attrs)))
+    elif what == "toggle":
+        n = by_id("show-sources")
+        print(n.text() if n else "")
+elif verb == "groups":        # the side menu's groups, in order: "<data-group>|<text>|<href>"
+    for n in root.walk():
+        if "data-group" in n.attrs:
+            print("%s|%s|%s" % (n.attrs["data-group"], n.text(), n.attrs.get("href", "")))
+elif verb == "advanced":      # every key-table row inside #advanced
+    box = by_id("advanced")
+    for n in (box.walk() if box else []):
+        if n.tag == "tr" and "data-key" in n.attrs:
+            print(n.attrs["data-key"])
+elif verb == "brand":         # the header's mark and name
+    for n in root.walk():
+        if "brand" in n.classes():
+            print("%s|%d" % (n.text(), len(n.find("svg"))))
+elif verb == "switcher":      # the project switcher's first entry: "<text>|<href>"
+    for d in root.find("details"):
+        if "picker" in d.classes():
+            links = [a for a in d.find("a")]
+            print("%s|%s" % (links[0].text(), links[0].attrs.get("href", "")) if links else "")
+            print("button=%d" % len(d.find("summary")))
+elif verb == "tabs":          # "<data-tab>|<href>|<aria-current>" per header tab
+    for header in root.find("header"):
+        for a in header.find("a"):
+            if "data-tab" in a.attrs:
+                print("%s|%s|%s" % (a.attrs["data-tab"], a.attrs.get("href", ""), a.attrs.get("aria-current", "")))
+elif verb == "savesto":       # "<option text>" per option of #saves-to, then its neighbour
+    box = by_id("saves-to")
+    if box is not None:
+        for o in box.find("option"):
+            print("%s|%s" % (o.attrs.get("value", ""), o.text()))
+        header = box
+        while header.parent and header.tag != "header":
+            header = header.parent
+        print("in-header=%s themes=%d" % (header.tag == "header", len(header.find(id="ui-themes"))))
+elif verb == "savebar":       # "<hidden?>|<save classes>|<discard?>"
+    bar = by_id("savebar")
+    if bar is None:
+        print("absent")
+    else:
+        save = [n for n in bar.walk() if n.attrs.get("id") == "save"]
+        discard = [n for n in bar.walk() if n.attrs.get("id") == "discard"]
+        print("%s|%s|%d" % ("hidden" if "hidden" in bar.attrs else "shown",
+                            " ".join(save[0].classes()) if save else "-", len(discard)))
+elif verb == "attr":          # <id> <attr>
+    n = by_id(args[0])
+    print(n.attrs.get(args[1], "") if n else "")
+PY
+q() { python3 -I "$BOX/q.py" "$@"; }
+
+PIDS=""
+trap '_is_trap_owner && { [ -z "$PIDS" ] || kill $PIDS 2>/dev/null; }; _sandbox_cleanup' EXIT
+
+exited() { ! kill -0 "$SRV_PID" 2>/dev/null; }
+started() { grep -q '^settings=' "$SRV_OUT" || exited; }
+# start <name> [talos-script]: run the server in the widget checkout, wait for
+# its first line. Sets SRV_PID, SRV_OUT, BASE, PORT, TOKEN.
+start() {
+  local script="${2:-$TALOS}"
+  SRV_OUT="$BOX/$1.out"
+  : > "$SRV_OUT"
+  ( cd "$REPO" && exec bash "$script" settings --no-open --port 0 ) > "$SRV_OUT" 2> "$BOX/$1.err" &
+  SRV_PID=$!
+  PIDS="$PIDS $SRV_PID"
+  wait_until 20 started
+  local url hostport
+  url="$(sed -n 's/^settings=//p' "$SRV_OUT")"
+  hostport="${url#*://}"; hostport="${hostport%%/*}"
+  BASE="http://$hostport"
+  PORT="${hostport##*:}"
+  TOKEN="${url##*\?t=}"
+}
+stop() { kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; }
+req() { curl -s --max-time 30 --noproxy '*' "$@"; }
+page() { : > "$2"; req -o "$2" -b "talos_settings=$TOKEN" "$BASE$1"; }
+
+# A copied scripts tree whose pipeline-agent.sh records the roles each call
+# asks about, then execs the ORIGINAL script: the Stages rows must be exactly
+# the roles the render passed (AC4).
+COPY="$BOX/scripts-copy"
+cp -R "$TALOS_ROOT/scripts" "$COPY" || exit 1
+cat > "$COPY/pipeline-agent.sh" <<WRAP || exit 1
+#!/usr/bin/env bash
+[ "\${1:-}" = "--resolve-roles" ] && { shift; printf '%s\n' "\$*" > "$BOX/resolve-roles.args"; set -- --resolve-roles "\$@"; }
+exec bash "$AGENT_SH" "\$@"
+WRAP
+
+start main "$COPY/talos.sh"
+FLEET="$BOX/fleet.html"
+PROJ="$BOX/project.html"
+GLOB="$BOX/global.html"
+page / "$FLEET"
+page /global "$GLOB"
+: > "$BOX/resolve-roles.args"
+page /project/acme/widget "$PROJ"
+PASSED_ROLES="$(cat "$BOX/resolve-roles.args")"
+page /style.css "$BOX/style.css"
+
+# ── AC1: the fleet's tiles, cards and Needs-you list ─────────────────────────
+assert_eq "2" "$(q "$FLEET" tile running | cut -d'|' -f1)" "AC1 Running now counts the entries with run.going"
+assert_eq "5 lanes" "$(q "$FLEET" tile running | cut -d'|' -f2)" "AC1 Running now shows their lane total (3 + 2)"
+assert_eq "4" "$(q "$FLEET" tile needs | cut -d'|' -f1)" "AC1 Needs you is the sum of tiles.needs"
+assert_contains "$(q "$FLEET" tile needs | cut -d'|' -f3)" "amber" "AC1 the Needs-you tile is amber above 0"
+assert_eq "7" "$(q "$FLEET" tile merged | cut -d'|' -f1)" "AC1 Merged, last 7 days is the sum of tiles.merged_7d"
+assert_eq "332M" "$(q "$FLEET" tile tokens | cut -d'|' -f1)" \
+  "AC1 Tokens, last 7 days sums tiles.tokens_7d (null counts 0) in short form"
+SHORT="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import talos_settings_projects as p
+print(" ".join(p.short_count(n) for n in (999, 1000, 1500000, 12000, 330000000, 2000000, 9990, 2500000000)))' \
+  "$TALOS_ROOT/scripts" 2>&1)"
+assert_eq "999 1K 1.5M 12K 330M 2M 10K 2.5B" "$SHORT" \
+  "AC1 the short form: as is below 1000, else K/M/B with one decimal only below 10 and not whole"
+assert_eq "acme/widget acme/both acme/idle acme/old" "$(q "$FLEET" cards | tr '\n' ' ' | sed 's/ $//')" \
+  "AC1 one card per index.json project"
+assert_eq "acme" "$(q "$FLEET" card acme/widget owner)" "AC1 the card shows the owner"
+assert_eq "widget" "$(q "$FLEET" card acme/widget name)" "AC1 the card shows the repo name"
+assert_eq "merged=4 flight=3 needs=2! tokens=1.5M" "$(q "$FLEET" card acme/widget nums)" \
+  "AC1 the card's four numbers, Needs you amber above 0"
+assert_eq "merged=1 flight=0 needs=0 tokens=–" "$(q "$FLEET" card acme/old nums)" \
+  "AC1 no amber at 0, and no tokens recorded reads a dash"
+assert_eq "github" "$(q "$FLEET" card acme/widget provider)" "AC1 the provider pill"
+assert_eq "gitlab" "$(q "$FLEET" card acme/old provider)" "AC1 the provider pill follows the entry"
+assert_eq "claude" "$(q "$FLEET" card acme/idle profile)" "AC1 the profile pill is the project file's agents.profile"
+assert_eq "" "$(q "$FLEET" card acme/widget profile)" "AC1 no profile pill when the project file names none"
+LINKS="$(q "$FLEET" card acme/widget links)"
+assert_contains "$LINKS" "Dashboard /map/acme-widget.html" "AC1 the card links the project's dashboard"
+assert_contains "$LINKS" "Settings /project/acme/widget" "AC1 the card links the project's settings"
+assert_eq "acme/both · #7|20 Nov|Both seven|https://github.com/acme/x/issues/7
+acme/widget · #12|1 Dec|Widget twelve|https://github.com/acme/x/issues/12
+acme/widget · #14|5 Dec|Widget fourteen|https://github.com/acme/x/issues/14
+acme/idle · #3||Idle three|https://github.com/acme/x/issues/3" "$(q "$FLEET" needs)" \
+  "AC1 the Needs-you list holds every needs row, oldest first, an empty since last"
+assert_eq "All 4 blocked issues" "$(q "$FLEET" needs-all)" "AC1 the list ends with All N blocked issues, N the tile total"
+
+# ── AC2: Running wins, else Stale, else Idle ─────────────────────────────────
+assert_eq "running" "$(q "$FLEET" card acme/widget state)" "AC2 a live run is Running"
+assert_eq "developer on #12 · 3 lanes" "$(q "$FLEET" card acme/widget now)" \
+  "AC2 a running card's now line is its role, issue and lane count"
+assert_contains "$(q "$FLEET" card acme/widget pill)" "Running|" "AC2 the Running pill"
+assert_contains "$(q "$FLEET" card acme/widget pill)" "green" "AC2 the Running pill is green"
+assert_eq "stale" "$(q "$FLEET" card acme/old state)" "AC2 a state read more than 7 days before now is Stale"
+assert_eq "No state read since 27 Nov" "$(q "$FLEET" card acme/old now)" "AC2 the Stale now line names the date"
+assert_contains "$(q "$FLEET" card acme/old pill)" "amber" "AC2 the Stale pill is amber"
+assert_eq "idle" "$(q "$FLEET" card acme/idle state)" "AC2 otherwise the card is Idle"
+assert_eq "Last run 6 Dec" "$(q "$FLEET" card acme/idle now)" "AC2 the Idle now line is the entry's updated date"
+assert_contains "$(q "$FLEET" card acme/idle pill)" "grey" "AC2 the Idle pill is grey"
+assert_eq "running" "$(q "$FLEET" card acme/both state)" "AC2 Running wins over Stale"
+assert_eq "qa on #9 · 2 lanes" "$(q "$FLEET" card acme/both now)" "AC2 the winner's now line is the run's"
+
+# ── AC3: What runs in this project ───────────────────────────────────────────
+show_exact() { ( cd "$REPO" && bash "$CFG_SH" --show "$1" 2>/dev/null ) | awk -F'\t' -v k="$1" -v n="$2" '$1==k{print $n}'; }
+PROFILE="$(show_exact agents.profile 2)"
+MODEL="$(show_exact agents.model 2)"
+RUNNER="$(show_exact agents.runner 2)"
+assert_eq "local|qwen3.8|user-project" "$PROFILE|$MODEL|$(show_exact agents.profile 3)" \
+  "AC3 fixture: --show reports profile local, model qwen3.8, chosen in the user file's projects layer"
+assert_eq "summary" "$(q "$PROJ" summary first)" "AC3 the summary is the first card of the main column"
+assert_eq "What runs in this project" "$(q "$PROJ" summary title)" "AC3 the summary's title"
+assert_eq "$PROFILE profile, on $MODEL" "$(q "$PROJ" summary heading)" \
+  "AC3 the heading names the profile and model --show reports"
+# The roles whose resolved model or runner differ from agents.model / agents.runner.
+( cd "$REPO" && bash "$AGENT_SH" --resolve-roles validator pm developer qa reviewer security adversarial docs planner ) \
+  > "$BOX/roles.bin" 2>/dev/null
+WANT_DIFF="$(python3 -I - "$BOX/roles.bin" "$MODEL" "$RUNNER" <<'PY'
+import re, sys
+recs = open(sys.argv[1], "rb").read().decode("utf-8", "replace").split("\0")
+field = lambda line, n: (re.search(r"(?:^| )%s=(\S*)" % n, line) or [None, ""])[1]
+out = []
+for i in range(0, len(recs) - 4, 5):
+    role, rc, line = recs[i:i + 3]
+    if role and rc == "0" and (field(line, "model") != sys.argv[2] or field(line, "runner") != sys.argv[3]):
+        out.append(role)
+print(" ".join(out))
+PY
+)"
+assert_eq "adversarial" "$WANT_DIFF" "AC3 fixture: --resolve-roles has exactly one role off the profile"
+assert_eq "$WANT_DIFF" "$(q "$PROJ" summary differs)" "AC3 the sentence names every role that differs and no other"
+assert_contains "$(q "$PROJ" summary where)" "your user file for this project" \
+  "AC3 the sentence says where the profile was chosen"
+assert_eq "8 / 9" "$(q "$PROJ" summary tile stages)" "AC3 the stages-on tile"
+assert_eq "200000" "$(q "$PROJ" summary tile context)" "AC3 the context window tile"
+assert_eq "trunk" "$(q "$PROJ" summary tile base)" "AC3 the base branch tile"
+cp "$PFILE" "$BOX/pfile.keep"
+cp "$GFILE" "$BOX/gfile.keep"
+printf '%s\n' '{"agents": {"model": "haiku"}}' > "$GFILE"
+page /project/acme/widget "$BOX/noprofile.html"
+assert_eq "No profile, on haiku" "$(q "$BOX/noprofile.html" summary heading)" "AC3 with no profile in effect: No profile, on <model>"
+cp "$BOX/gfile.keep" "$GFILE"
+
+# ── AC4: the Stages table ────────────────────────────────────────────────────
+assert_eq "validator pm developer qa reviewer security adversarial docs planner" "$PASSED_ROLES" \
+  "AC4 fixture: the render passed the nine roles to --resolve-roles"
+assert_eq "$PASSED_ROLES" "$(q "$PROJ" stages roles)" "AC4 one Stages row per role the render passes to --resolve-roles"
+assert_eq "Stage|On|Model|Runner|Effort|Timeout" "$(q "$PROJ" stages head)" "AC4 the Stages columns"
+assert_eq "" "$(q "$PROJ" stages switches | awk '$2 != 1')" "AC4 every row's On cell is one role=switch checkbox"
+assert_eq "" "$(q "$PROJ" stages resting)" "AC4 no resting cell holds a clear button, a select or another input"
+q "$PROJ" stages cells > "$BOX/cells.tsv"
+assert_eq "yes" "$([ "$(grep -c . "$BOX/cells.tsv")" -ge 45 ] && echo yes)" "AC4 fixture: the table has its cells"
+assert_eq "" "$(awk -F'\t' '$3 == "default" && $4 != 0' "$BOX/cells.tsv")" "AC4 a value at its default shows no source line"
+assert_eq "" "$(awk -F'\t' '$3 != "default" && $4 != 1' "$BOX/cells.tsv")" "AC4 a value set elsewhere shows exactly one"
+assert_eq "profile local" "$(awk -F'\t' '$1 == "adversarial" && $2 == "model" {print $5}' "$BOX/cells.tsv")" \
+  "AC4 the one source line names the layer briefly (profile local)"
+assert_eq "default" "$(awk -F'\t' '$1 == "qa" && $2 == "effort" {print $6}' "$BOX/cells.tsv")" "AC4 an unset Effort reads a dimmed default"
+assert_eq "default" "$(awk -F'\t' '$1 == "qa" && $2 == "timeout" {print $6}' "$BOX/cells.tsv")" "AC4 an unset Timeout reads a dimmed default"
+LAYERS="$(q "$PROJ" stages layers)"
+assert_eq "yes" "$([ "${LAYERS% *}" -gt 0 ] && [ "${LAYERS% *}" = "${LAYERS#* }" ] && echo yes)" \
+  "AC4 every full layer list is hidden at rest ($LAYERS)"
+assert_eq "Show sources" "$(q "$PROJ" stages toggle)" "AC4 a Show sources toggle reveals them"
+
+# ── AC6: the side menu ───────────────────────────────────────────────────────
+WANT_GROUPS="Agents & models
+Pipeline
+Review gates
+Verify & tests
+Merge & CI
+Board & issues
+Notifications
+Limits & spend
+Advanced
+Raw JSON"
+for P in "$PROJ" "$GLOB"; do
+  assert_eq "$WANT_GROUPS" "$(q "$P" groups | cut -d'|' -f2 | sed 's/ [0-9]*$//')" \
+    "AC6 the side menu's groups, Advanced and Raw JSON last ($(basename "$P"))"
+done
+. "$TALOS_ROOT/scripts/pipeline-defaults.sh"
+printf '%s' "$_TALOS_DEFAULTS_TSV" | grep . > "$BOX/table.tsv"
+awk -F'\t' '$1 != "projects.*" && $1 !~ /^agents\.roles\.\*\./ {print $1}' "$BOX/table.tsv" | sort -u > "$BOX/want.keys"
+q "$PROJ" advanced | sort -u > "$BOX/adv.keys"
+assert_eq "" "$(comm -23 "$BOX/want.keys" "$BOX/adv.keys")" "AC6 Advanced lists every key the old tables listed (project page)"
+assert_eq "" "$(grep -E '^(projects\.|agents\.roles\.)' "$BOX/adv.keys")" "AC6 Advanced leaves out projects.* and the per-role rows"
+awk -F'\t' '$1 != "projects.*" && $1 !~ /^agents\.roles\.\*\./ && $6 != "repo" {print $1}' "$BOX/table.tsv" | sort -u > "$BOX/want.gkeys"
+assert_eq "" "$(comm -23 "$BOX/want.gkeys" <(q "$GLOB" advanced | sort -u))" "AC6 Advanced lists every key on the global page too"
+python3 -I - "$BOX/style.css" > "$BOX/sticky.txt" <<'PY'
+import re, sys
+css = open(sys.argv[1], encoding="utf-8").read()
+for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+    if re.search(r"(^|[\s,>])(nav|\.side)\b", sel) and "sticky" in body:
+        print(sel.strip())
+PY
+assert_eq "" "$(cat "$BOX/sticky.txt")" "AC6 the stylesheet gives the side menu no position: sticky"
+assert_contains "$(cat "$BOX/style.css")" ".layout{flex-direction:column" "AC6 the side menu stacks on narrow screens"
+
+# ── AC7: the shared header ───────────────────────────────────────────────────
+for P in "$FLEET" "$GLOB" "$PROJ"; do
+  assert_eq "Talos|1" "$(q "$P" brand)" "AC7 the header has the Talos mark and name ($(basename "$P"))"
+  assert_eq "All projects|/
+button=1" "$(q "$P" switcher)" "AC7 the project switcher's first entry is All projects, linking / ($(basename "$P"))"
+done
+assert_eq "fleet|/|page
+global|/global|" "$(q "$FLEET" tabs)" "AC7 the fleet page's tabs: Fleet (current) and Global settings"
+assert_eq "fleet|/|
+global|/global|page" "$(q "$GLOB" tabs)" "AC7 the global page's tabs: Global settings current"
+assert_eq "dashboard|/map/acme-widget.html|
+settings|/project/acme/widget|page" "$(q "$PROJ" tabs)" "AC7 a project page's tabs: Dashboard and Settings (current)"
+assert_eq "repo|this project, committed
+me|me, in this project
+all|me, everywhere
+in-header=True themes=1" "$(q "$PROJ" savesto)" "AC7 the project page's Saves to picker, beside the theme switch"
+assert_eq "" "$(q "$FLEET" savesto)" "AC7 the fleet page has no Saves to picker"
+# A map page written by talos-map.py: the same tabs, no gear, no Global settings link.
+MH="$BOX/map-home"; SD="$BOX/state"
+mkdir -p "$MH" "$SD" || exit 1
+printf '%s\n' '{"event":"merged","role":"orchestrator","issue":5,"pr":50,"ts":"2026-01-01T00:00:00Z"}' > "$SD/events.jsonl"
+printf '%s\n' '{"ts":"2026-01-01T00:00:00Z","run":{},"collect":{}}' > "$SD/state.json"
+echo "git@github.com:acme/widget.git" | python3 -I "$MAPPY" --events "$SD/events.jsonl" --state "$SD/state.json" \
+  --home "$MH" --provider github --repo acme/widget > "$BOX/map.out" 2> "$BOX/map.err"
+MAP="$MH/maps/acme-widget.html"
+assert_eq "dashboard|/map/acme-widget.html|page
+settings|/project/acme/widget|" "$(q "$MAP" tabs)" "AC7 the map page carries the Dashboard (current) and Settings tabs"
+assert_not_contains "$(cat "$MAP")" 'class="dd-btn gear"' "AC7 the map page's gear button is gone"
+assert_not_contains "$(cat "$MAP")" '>Global settings</a>' "AC7 the map page's Global settings button is gone"
+stop
+
+# ── AC5: the save bar, under node through the served /app.js ────────────────
+cp "$BOX/pfile.keep" "$PFILE"
+start savebar
+page /project/acme/widget "$PROJ"
+assert_eq "hidden|btn primary|1" "$(q "$PROJ" savebar)" \
+  "AC5 the save bar is served hidden, with Discard and a primary Save"
+PREFIX="$(q "$PROJ" attr saves-to data-prefix)"
+cat > "$BOX/savebar.mjs" <<'TALOS_SAVEBAR_HARNESS_Q4ZRW8'
+import vm from "node:vm";
+const [BASE, TOKEN, GFILE, PFILE, PREFIX] = process.argv.slice(2);
+const cookie = { Cookie: "talos_settings=" + TOKEN };
+const get = async (path) => (await fetch(BASE + path, { headers: cookie })).text();
+const APP = await get("/app.js");
+const plain = (s) => s.replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&lt;/g, "<")
+  .replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+// Only what the page script touches, as tests/test-settings-json.sh stands it in.
+function element(props = {}) {
+  const classes = new Set();
+  const node = { dataset: {}, children: [], options: [], listeners: {}, textContent: "", value: "",
+    defaultValue: "", readOnly: false, disabled: false, hidden: false, classes,
+    classList: { add: (c) => classes.add(c), toggle: (c, on) => on ? classes.add(c) : classes.delete(c) },
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
+    add(option) { this.options.push(option); },
+    addEventListener(type, run) { this.listeners[type] = run; },
+    after() {}, remove() {}, querySelector() { return null; }, querySelectorAll() { return []; } };
+  return Object.assign(node, props);
+}
+function field(file, path) {
+  const span = element({ dataset: { file, path, type: "str" } });
+  const input = element({ type: "text", tagName: "INPUT", parentElement: span });
+  span.querySelector = () => input;
+  span.querySelectorAll = () => [input];
+  return { span, input };
+}
+async function page(path, to) {
+  const html = await get(path);
+  const attr = (name) => plain(html.match(new RegExp(' data-' + name + '="([^"]*)"'))[1]);
+  const ids = {};
+  for (const id of ["#status", "#save", "#discard", "#pending", "#pending ul", "#messages", "#pick-search",
+    "#savebar-text"]) ids[id] = element();
+  ids["#savebar"] = element({ hidden: true });
+  ids["#saves-to"] = element({ value: to, dataset: { prefix: PREFIX } });
+  const { span, input } = field("project", "agents.effort");
+  const store = new Map();
+  const context = vm.createContext({
+    document: {
+      body: { dataset: { files: attr("files"), gates: attr("gates"), project: attr("project") } },
+      querySelector: (s) => ids[s] || null,
+      querySelectorAll: (s) => s === ".edit" ? [span] : [],
+      createElement: () => element(),
+      addEventListener() {},
+    },
+    sessionStorage: { getItem: (k) => store.has(k) ? store.get(k) : null,
+      setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+    location: { assign() {}, reload() {} },
+    Option: function (label, value) { return { textContent: label, value }; },
+    fetch: async () => ({ json: async () => ({ ok: false, errors: [] }) }),
+    setTimeout, clearTimeout, console,
+  });
+  vm.runInContext(APP, context);
+  return { ids, span, input, store };
+}
+const same = (want, got) => {
+  if (JSON.stringify(want) !== JSON.stringify(got)) throw new Error("want " + JSON.stringify(want) + " got " + JSON.stringify(got));
+};
+async function check(label, fn) {
+  try {
+    await fn();
+    console.log("ok\t" + label);
+  } catch (error) {
+    console.log("FAIL\t" + label + "\t" + String(error && error.message || error).replace(/\s+/g, " ").slice(0, 400));
+  }
+}
+const keys = (store) => JSON.parse(store.get("talos-draft") || "[]").map(([, e]) => e.path + " " + e.change.key);
+for (const [to, file, key] of [["repo", PFILE, "agents.effort"], ["me", GFILE, PREFIX + ".agents.effort"],
+  ["all", GFILE, "agents.effort"]]) {
+  await check("AC5 no pending change: the save bar stays hidden (" + to + ")", async () => {
+    const shown = await page("/project/acme/widget", to);
+    same(true, shown.ids["#savebar"].hidden);
+  });
+  await check("AC5 one edit shows the bar: 1 change · saving to the Saves to target (" + to + ")", async () => {
+    const shown = await page("/project/acme/widget", to);
+    shown.input.value = "high";
+    shown.input.listeners.input();
+    same(false, shown.ids["#savebar"].hidden);
+    same("1 change · saving to " + file, shown.ids["#savebar-text"].textContent);
+    same("Save", shown.ids["#save"].textContent);
+    same(false, shown.ids["#save"].disabled);
+    same([file + " " + key], keys(shown.store));
+  });
+}
+process.exit(0);
+TALOS_SAVEBAR_HARNESS_Q4ZRW8
+if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 18 ]; then
+  echo "  skip  AC5 page script: node >= 18 is not on PATH"
+else
+  OUT="$(node "$BOX/savebar.mjs" "$BASE" "$TOKEN" "$GFILE" "$PFILE" "$PREFIX" 2>&1)"; RC=$?
+  [ "$RC" -eq 0 ] || fail "AC5 the page harness did not run (exit $RC)" "$(printf '%s' "$OUT" | head -5)"
+  while IFS=$'\t' read -r verdict label detail; do
+    case "$verdict" in
+      ok) pass "$label" ;;
+      FAIL) fail "$label" "$detail" ;;
+    esac
+  done <<<"$OUT"
+  assert_eq "6" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every page-script case reported"
+fi
+stop
+
+finish
