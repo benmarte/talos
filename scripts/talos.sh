@@ -1032,10 +1032,13 @@ HELP
 # record from `pipeline-agent.sh --resolve-roles`: the runner, command, model,
 # effort and fallback of `--resolve`, then the `--check-effort` notice. The line
 # is parsed from the right (model, effort and fallback have fixed shapes at its
-# end), so a runner_cmd that holds the words "model=" cannot move a field.
+# end), so a runner_cmd that holds the words "model=" cannot move a field. The
+# last pair is optional (#1214): a role that borrows another profile's
+# connection ends with ` profile=<name> origin=role-profile` and emits
+# agent.<role>.profile; every other role's line is unchanged.
 _talos_resolve_role() {
   local _role="$1" _rc="$2" _line="$3" _crc="$4" _notice="$5" _re _runner _rest
-  _re='^(.*) model=(.*) effort=(low|medium|high|max)?( fallback=([A-Za-z0-9_,-]+))?$'
+  _re='^(.*) model=(.*) effort=(low|medium|high|max)?( fallback=([A-Za-z0-9_,-]+))?( profile=([A-Za-z0-9_-]+) origin=role-profile)?$'
   case "$_line" in
     "runner="*" runner_cmd="*) : ;;
     *) _rc=1 ;;
@@ -1054,6 +1057,8 @@ _talos_resolve_role() {
     [ -z "${BASH_REMATCH[2]}" ] || _talos_emit "agent.$_role.model" "${BASH_REMATCH[2]}"
     [ -z "${BASH_REMATCH[3]}" ] || _talos_emit "agent.$_role.effort" "${BASH_REMATCH[3]}"
     [ -z "${BASH_REMATCH[5]}" ] || _talos_emit "agent.$_role.fallback" "${BASH_REMATCH[5]}"
+    # A role borrowing another profile's connection (#1214); no other role has it.
+    [ -z "${BASH_REMATCH[7]}" ] || _talos_emit "agent.$_role.profile" "${BASH_REMATCH[7]}"
     # A role that is not a native claude spawn, or has a fallback chain, needs
     # the harness ref (#547).
     if [ "$_runner" != claude ] || [ -n "${BASH_REMATCH[5]}" ]; then _TALOS_HARNESS_REF=1; fi

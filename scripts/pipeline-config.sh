@@ -668,6 +668,52 @@ def _profile_fail(line):
     sys.stderr.write("pipeline-config: %s\n" % line)
     sys.exit(4)
 
+def _safe_role(rn):
+    """A role name made safe to print in a reason line, like the runner names
+    _profile_state sanitizes."""
+    return re.sub(r"[^A-Za-z0-9._-]", "?", str(rn))[:40]
+
+def _role_profile_refs(entries):
+    """{role: referenced profile name} for the role entries of an agents.roles
+    dict that name another profile (#1214). Non-dict entries and empty or
+    non-string values are not references."""
+    refs = {}
+    if isinstance(entries, dict):
+        for rn, rv in entries.items():
+            if isinstance(rv, dict):
+                p = rv.get("profile")
+                if isinstance(p, str) and p.strip():
+                    refs[str(rn)] = p.strip()
+    return refs
+
+def _role_profile_validate(agents, profs, names, active):
+    """#1214: every agents.roles.<role>.profile -- the base one and every
+    profile's own -- must name a profile that exists, must not name the profile
+    that owns the entry, and must not name a profile that names it back or names
+    itself: a role borrows a connection for ONE hop, and a chain of two profiles
+    pointing at each other would be an infinite one.
+
+    This runs at config load whatever the active profile is, including none: a
+    redirect that can never dispatch is a config error, not a runtime condition,
+    and it is reported the same way an unknown profile name is (_profile_fail,
+    exit 4)."""
+    valid = set(names)
+    sites = [(active, rn, ref) for rn, ref in _role_profile_refs(agents.get("roles")).items()]
+    for pn in names:
+        for rn, ref in _role_profile_refs(profs[pn].get("roles")).items():
+            sites.append((pn, rn, ref))
+    for owner, rn, ref in sites:
+        if ref not in valid:
+            _profile_fail("reason=role-profile-unknown role=%s name=%s valid=%s"
+                          % (_safe_role(rn), repr(ref)[:40], ",".join(sorted(names)) or "none"))
+        if ref == owner:
+            _profile_fail("reason=role-profile-cycle role=%s name=%s owner=%s"
+                          % (_safe_role(rn), ref, owner or "base"))
+        own = _role_profile_refs(profs[ref].get("roles")).get(rn, "")
+        if own and (own == ref or own == owner):
+            _profile_fail("reason=role-profile-cycle role=%s name=%s via=%s"
+                          % (_safe_role(rn), ref, own))
+
 def _apply_profile(merged):
     import copy
     _PROFILE.clear()
@@ -675,6 +721,10 @@ def _apply_profile(merged):
     profs = agents.get("profiles") if isinstance(agents.get("profiles"), dict) else {}
     names = [n for n in profs if isinstance(n, str) and _PROFILE_NAME_RE.match(n) and isinstance(profs[n], dict)]
     _PROFILE_NAMES[:] = names
+    # #1214: the base role entries and every profile's own role entries are
+    # checked for a bad `profile` reference before anything else, so the error
+    # appears even when no profile is selected at all.
+    _role_profile_validate(agents, profs, names, "")
     env_name = (os.environ.get("TALOS_PROFILE") or "").strip()
     cfg_name = agents.get("profile")
     cfg_name = cfg_name.strip() if isinstance(cfg_name, str) else ""
@@ -750,6 +800,10 @@ def _apply_profile(merged):
                       % (repr(requested)[:40], _HARNESS[0], ",".join("%s:%s" % s for s in skipped)))
     new_agents = dict(agents)
     new_agents.update(resolved[active])
+    # The active view is checked a second time with the active profile as owner:
+    # a role entry that resolves to the profile already running would borrow its
+    # own connection back through itself.
+    _role_profile_validate(new_agents, profs, names, active)
     out = dict(merged)
     out["agents"] = new_agents
     _PROFILE.update(active=active, origin=origin if active == requested else "fallback",
