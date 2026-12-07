@@ -599,8 +599,10 @@ class Config:
         note = ""
         if self.active and any(isinstance(dig(d, ["agents", "profiles", self.active, "roles"]), dict)
                                for d in (self.global_data, self.project_data)):
-            note = ('<p class="banner">Profile %s has its own roles mapping: it replaces the base '
-                    'agents.roles whole.</p>' % esc(self.active))
+            note = ('<p class="banner">Profile %s has its own roles mapping: it merges role by role '
+                    'over the base agents.roles (#1215): a role it names with a dict merges key by '
+                    'key, the profile winning per key; null drops that role; roles it does not name '
+                    'keep their base entry.</p>' % esc(self.active))
         out = ['<h2>Agents</h2><p class="switch">%s</p><small>The table writes to <code>%s</code>, under '
                'the view chosen.</small>%s<table><tr><th>Role</th><th>on/off</th>%s</tr>'
                % (switch, esc(self.project.path if self.project else self.global_path), note,
@@ -685,7 +687,7 @@ class Config:
         writes = "".join(
             '<small data-target="%s"%s>Writes to <code>%s</code>%s</small>' % (
                 esc(t), "" if t == chosen else " hidden", esc(self.files[file][0]),
-                esc(", under agents.profiles.%s (its roles mapping replaces the base agents.roles whole)"
+                esc(", under agents.profiles.%s (its roles mapping merges role by role over the base agents.roles)"
                     % profile) if profile else "")
             for t, _, file, profile in targets)
         return '<p class="targets">%s</p>%s' % (buttons, writes)
