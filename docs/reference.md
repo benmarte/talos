@@ -127,7 +127,7 @@ The attempt that reaches a ceiling blocks (`verdict=block reason=max-fix-attempt
 
 ### Blocked work and human-only gates
 
-A stage that cannot proceed sets `pipeline:blocked` and comments `Blocked by: <file>:<quoted line> (explicit|interpreted)`: `explicit` is a hard rule to fix, `interpreted` is the agent's judgment a human may overrule. Talos clears `pipeline:blocked` only right before a fix round; otherwise a human clears it on both the PR and the issue. After a `limits.tokens_per_issue` block, removing the label grants one more limit.
+A stage that cannot proceed sets `pipeline:blocked` and comments `Blocked by: <file>:<quoted line> (explicit|interpreted)`: `explicit` is a hard rule to fix, `interpreted` is the agent's judgment a human may overrule. Talos clears `pipeline:blocked` only right before a fix round, or when the owner answers a `qa-flaky` question `re-run` ([Criteria first](#criteria-first)); otherwise a human clears it on both the PR and the issue. After a `limits.tokens_per_issue` block, removing the label grants one more limit.
 
 Only a person does these:
 
