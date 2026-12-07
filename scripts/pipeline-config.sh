@@ -536,7 +536,9 @@ def _drop_secret_shaped(obj, what):
 # ── LLM profiles (#539) ───────────────────────────────────────────────────────
 # agents.profiles.<name> holds any subset of the agents.* keys plus `mode`;
 # agents.profile (env TALOS_PROFILE) selects one. The selected profile overlays
-# agents.* key by key (its `roles` block REPLACES the base roles whole), so the
+# agents.* key by key; its `roles` block merges role by role over the base
+# roles (#1215: a dict role merges key by key with the profile winning per key,
+# null drops that role, unnamed roles keep their base entry), so the
 # order is env -> profile -> base agents.* -> table default. A run is
 # "profile-aware" only when profiles are configured, a profile is requested or
 # TALOS_HARNESS is set; anything else is untouched (byte-identical output).
@@ -684,7 +686,24 @@ def _apply_profile(merged):
     for n in names:
         eff = dict(base)
         for k, v in profs[n].items():
-            if k not in ("profile", "profiles"):
+            if k in ("profile", "profiles"):
+                continue
+            if k == "roles" and isinstance(v, dict) and isinstance(eff.get("roles"), dict):
+                # #1215: the profile's roles merge role by role over the base
+                # roles (a dict role merges key by key, profile wins per key;
+                # null drops that role; any other value replaces it; a role the
+                # profile does not name keeps its base entry). Deep-copy first:
+                # every profile resolves against the same base dict.
+                roles = copy.deepcopy(eff["roles"])
+                for rn, rv in v.items():
+                    if rv is None:
+                        roles.pop(rn, None)
+                    elif isinstance(rv, dict) and isinstance(roles.get(rn), dict):
+                        roles[rn] = _deep_merge(roles[rn], copy.deepcopy(rv))
+                    else:
+                        roles[rn] = copy.deepcopy(rv)
+                eff[k] = roles
+            else:
                 eff[k] = copy.deepcopy(v)
         resolved[n] = eff
         states[n] = _profile_state(eff)
