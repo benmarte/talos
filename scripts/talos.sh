@@ -7710,6 +7710,10 @@ _talos_run_dispatch() {
   # can merge this PR and close the issue mid-run), so it is read again here.
   _talos_run_issue_gone "$_n" "$_pr"
 
+  # #1220: a fix round's developer checks the PR branch out in this checkout, so
+  # another worktree must not hold it.
+  [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_pr_branch "$_pr" "$_n"
+
   # #835: the review-roles decision is on the PR before a review role runs.
   case "$_role" in
     reviewer | security | adversarial) ! _talos_rw_set || _talos_roles_record "$_pr" ;;
@@ -8120,6 +8124,32 @@ _talos_run_approval_fresh() {
   grep -q '^stale role=' <<<"$_OUT" && ! grep -q "^stale role=$1 " <<<"$_OUT"
 }
 
+# _talos_run_pr_branch <pr> <issue> (#1220): the developer works in the driver's
+# checkout (#1111), so the PR's head branch must be free to check out there.
+# `pipeline-worktree.sh free-pr-branch` frees it from a clean, pushed, unleased
+# worktree that holds it; `--leased` when issue <issue>'s lease is held by
+# another live run or cannot be read. A held branch (exit 3) ends the run
+# `stop reason=worktree-unavailable role=developer pr=<M> why=<why> path=<p>`,
+# exit 1, before any gate, attempt, label or dispatch. Any other failure is
+# `warn reason=pr-branch-unread pr=<M>` on stderr and the round goes on.
+_talos_run_pr_branch() {
+  local _pr="$1" _n="$2" _l="" _o _rc=0
+  _talos_lease check "$_n" > /dev/null 2>&1 || _l=--leased
+  _o="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" free-pr-branch "$_n" "$_pr" ${_l:+"$_l"} 2>"$_CFG_CACHE_DIR/err")" || _rc=$?
+  _o="$(grep -m 1 '^talos:pr-branch ' <<<"$_o")" || _o=""
+  case "$_rc:$_o" in
+    0:*"state=freed "*) _talos_relay pr-branch "${_o#talos:pr-branch }" ;;
+    0:*) : ;;
+    3:*"state=held why="*)
+      _talos_relay pr-branch "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
+      _talos_emit stop "reason=worktree-unavailable role=developer pr=$_pr ${_o#talos:pr-branch state=held }"
+      _talos_end 1 ;;
+    *)
+      _talos_relay pr-branch "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
+      printf 'warn\0reason=pr-branch-unread pr=%s\0' "$_pr" | python3 -I -c "$_TALOS_SANITISER" >&2 ;;
+  esac
+}
+
 # _talos_run_fix_gate <issue> <stage> <pr> <head>: `gate fix-round` before a
 # developer fix round (the budget guard, the same-area check, the attempt
 # ceilings, the unblock right before the round). It returns on verdict=redispatch
@@ -8132,6 +8162,7 @@ _RUN_FIX_STAGE=""
 _RUN_FIX_HEAD=""
 _talos_run_fix_gate() {
   local _r _why
+  _talos_run_pr_branch "$3" "$1"
   _RUN_FIX_STAGE="$2"
   _RUN_FIX_HEAD="$4"
   _r="$(bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"

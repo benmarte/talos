@@ -183,6 +183,36 @@
 #                           name, origin has no such branch, the path exists
 #                           without that branch, or the local branch has
 #                           diverged from origin's; 2 usage.
+#   free-pr-branch <issue> <pr> [--leased]
+#                           Before a developer fix round of `talos.sh run`
+#                           (#1220): frees PR <pr>'s head branch (`pipeline-vcs.sh
+#                           pr-head-ref`) for the current checkout when another
+#                           worktree holds it. Under the repo-wide lock. One
+#                           stdout line:
+#                             talos:pr-branch state=free  (exit 0) no worktree
+#                                       holds the branch, or the current
+#                                       checkout does; no git write
+#                             talos:pr-branch state=freed path=<p>  (exit 0)
+#                                       the holder was removed and its local
+#                                       branch deleted (it had no commit
+#                                       origin/<branch> lacks), or its record
+#                                       named a missing directory and was pruned
+#                             talos:pr-branch state=held why=<why> path=<p>
+#                                       (exit 3) nothing touched. <why>:
+#                                       dirty (a `git status --porcelain`
+#                                       line), status-failed, unpushed (a
+#                                       commit origin/<branch> lacks, after a
+#                                       fetch; a failed fetch or no such origin
+#                                       branch counts), lane-home
+#                                       (.talos-lane-home), main-worktree,
+#                                       leased (--leased given, or the holder
+#                                       is the checkout of a live `talos.sh
+#                                       run`: its runs/<key>.pid names a live
+#                                       pid), remove-failed (git could not
+#                                       remove the holder or prune its record)
+#                           Exit 1 with one stderr line when the head branch is
+#                           unreadable or not a valid branch name, or outside a
+#                           repository; 2 usage.
 #   commit-docs <pr> -- <file>...
 #                           The docs stage's one git write (#607): stage the
 #                           named files, commit them and push. The headless docs
@@ -983,6 +1013,67 @@ EOF_WT
   exit 0
 }
 
+# _wt_free_pr_branch_body <issue> <pr> [--leased] -- the work of `free-pr-branch`
+# (#1220): a PR branch checked out in another worktree is freed for a developer
+# fix round in the current checkout, or named as held. One stdout line.
+_wt_free_pr_branch_no() { echo "pipeline-worktree: free-pr-branch: $*" >&2; exit 1; }
+_wt_free_pr_branch_held() { printf 'talos:pr-branch state=held why=%s path=%s\n' "$1" "$2"; exit 3; }
+_wt_free_pr_branch_body() {
+  local pr="$2" leased="$3" ref top line cur="" first="" main="" holder="" status_out sd key pid _rest ahead
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || _wt_free_pr_branch_no "not inside a git repository"
+  ref="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head-ref "$pr" 2>/dev/null)" || ref=""
+  ref="$(printf '%s' "$ref" | head -n 1)"
+  [ -n "$ref" ] || _wt_free_pr_branch_no "could not read the head branch of PR #$pr"
+  git check-ref-format --branch "$ref" >/dev/null 2>&1 \
+    || _wt_free_pr_branch_no "the head branch of PR #$pr is not a valid branch name"
+  # The holder: the worktree record whose `branch` line names the branch (the
+  # first record is the main worktree). The current checkout holding it is free.
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) cur="${line#worktree }"; [ -n "$first" ] || first="$cur" ;;
+      "branch refs/heads/$ref")
+        [ "$cur" != "$top" ] || { echo "talos:pr-branch state=free"; exit 0; }
+        [ -n "$holder" ] || { holder="$cur"; [ "$cur" != "$first" ] || main=1; } ;;
+    esac
+  done <<EOF_WT
+$(git worktree list --porcelain 2>/dev/null)
+EOF_WT
+  [ -n "$holder" ] || { echo "talos:pr-branch state=free"; exit 0; }
+  [ -z "$main" ] || _wt_free_pr_branch_held main-worktree "$holder"
+  if [ ! -d "$holder" ]; then
+    # Its directory is gone: nothing to preserve, the record is pruned.
+    git worktree prune 2>/dev/null
+    git worktree list --porcelain 2>/dev/null | grep -qx "worktree $holder" \
+      && _wt_free_pr_branch_held remove-failed "$holder"
+    printf 'talos:pr-branch state=freed path=%s\n' "$holder"
+    exit 0
+  fi
+  _is_lane_home "$holder" && _wt_free_pr_branch_held lane-home "$holder"
+  [ "$leased" != 1 ] || _wt_free_pr_branch_held leased "$holder"
+  # The checkout of a live `talos.sh run` (talos.sh _talos_run_pidfile, #1134):
+  # runs/<first 12 hex of sha1(top-level path)>.pid naming a live pid.
+  if sd="$(_talos_state_dir 2>/dev/null)"; then
+    key="$(git -C "$holder" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$holder")"
+    key="$(printf '%s' "$key" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])')"
+    pid=""
+    [ -z "$key" ] || read -r pid _rest 2>/dev/null < "$sd/runs/$key.pid" || :
+    case "$pid" in ''|*[!0-9]*) : ;; *) ! kill -0 "$pid" 2>/dev/null || _wt_free_pr_branch_held leased "$holder" ;; esac
+  fi
+  status_out="$(git -C "$holder" status --porcelain 2>/dev/null)" || _wt_free_pr_branch_held status-failed "$holder"
+  [ -z "$status_out" ] || _wt_free_pr_branch_held dirty "$holder"
+  # Unpushed: a commit origin's branch lacks, after a fetch. A failed fetch or
+  # no such origin branch proves nothing pushed, so it counts as unpushed.
+  GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$ref:refs/remotes/origin/$ref" 2>/dev/null \
+    || _wt_free_pr_branch_held unpushed "$holder"
+  ahead="$(git rev-list --count "refs/remotes/origin/$ref..refs/heads/$ref" 2>/dev/null)" || ahead=""
+  [ "$ahead" = 0 ] || _wt_free_pr_branch_held unpushed "$holder"
+  git worktree remove --force "$holder" 2>/dev/null || _wt_free_pr_branch_held remove-failed "$holder"
+  git branch -q -D "$ref" 2>/dev/null || :
+  git worktree prune 2>/dev/null
+  printf 'talos:pr-branch state=freed path=%s\n' "$holder"
+  exit 0
+}
+
 # ── #419: checkpoint / handoff ───────────────────────────────────────────────
 # The handoff directory: <git common dir>/talos/handoff, from any directory
 # of the repo (#517: it used to be <repo-root>/.talos/handoff, which IS
@@ -1541,8 +1632,18 @@ case "$verb" in
     with_lock "$_WT_LOCK_RESOURCE" 10 -- _wt_pr_worktree_body "$1" "$2"
     ;;
 
+  free-pr-branch)
+    _fpb_leased=0
+    if [ "$#" -eq 3 ] && [ "$3" = --leased ]; then _fpb_leased=1; set -- "$1" "$2"; fi
+    case "${1:-}:${2:-}" in
+      *[!0-9:]* | :* | *:) echo "usage: pipeline-worktree.sh free-pr-branch <issue-number> <pr-number> [--leased]" >&2; exit 2 ;;
+    esac
+    [ "$#" -eq 2 ] || { echo "usage: pipeline-worktree.sh free-pr-branch <issue-number> <pr-number> [--leased]" >&2; exit 2; }
+    with_lock "$_WT_LOCK_RESOURCE" 10 -- _wt_free_pr_branch_body "$1" "$2" "$_fpb_leased"
+    ;;
+
   *)
-    echo "usage: pipeline-worktree.sh <remove <n> | sweep [<open-id>...] | list | create <n> <branch> | tag <n> | checkpoint <n> [--local] [--runner R] [--model M] | handoff <n> | to-base <n> | commit-docs <pr> -- <file>... | pr-worktree <n> <pr> | status>" >&2
+    echo "usage: pipeline-worktree.sh <remove <n> | sweep [<open-id>...] | list | create <n> <branch> | tag <n> | checkpoint <n> [--local] [--runner R] [--model M] | handoff <n> | to-base <n> | commit-docs <pr> -- <file>... | pr-worktree <n> <pr> | free-pr-branch <n> <pr> [--leased] | status>" >&2
     exit 2
     ;;
 esac
