@@ -201,8 +201,10 @@ assert_eq "yes" "$([ -s "$SANDBOX/want.any" ] && [ -s "$SANDBOX/want.repo" ] && 
 # ── AC4: the Agents table ────────────────────────────────────────────────────
 assert_eq "validator pm developer qa reviewer security adversarial docs planner" \
   "$(q "$G" roles | tr '\n' ' ' | sed 's/ $//')" "AC4 the Agents table has the 9 roles as rows"
-assert_eq "opus|profile p1" "$(q "$G" cell pm model)" "AC4 the pm model cell shows opus from profile p1"
-assert_eq "sonnet|global agents.*" "$(q "$G" cell qa model)" "AC4 another role's model cell shows the base value and its source"
+# The source label names the layer that holds the value (#1238): a profile layer
+# reads "global (profile p1)", a plain layer reads the file it lives in.
+assert_eq "opus|global (profile p1)" "$(q "$G" cell pm model)" "AC4 the pm model cell shows opus from profile p1"
+assert_eq "sonnet|global" "$(q "$G" cell qa model)" "AC4 another role's model cell shows the base value and its source"
 
 # ── AC5: the agent page, one value per layer ─────────────────────────────────
 A="$SANDBOX/agent.html"
@@ -255,12 +257,12 @@ assert_eq "(empty)|project" "$(q "$R" row issues.skip_labels)" "AC4 an explicit 
 # Derived keys.
 assert_eq "ci" "$(loaded verify.qa_mode)" "AC4 fixture: required checks make the loader use qa_mode ci"
 assert_eq "ci|derived from merge.required_checks" "$(q "$R" row verify.qa_mode)" "AC4 an unset verify.qa_mode shows the derived ci"
-assert_eq "sonnet|global agents.* via agents.model" "$(q "$R" row agents.restamp_model)" "AC4 an unset agents.restamp_model shows agents.model"
-assert_eq "low|global agents.* via agents.effort" "$(q "$R" row agents.restamp_effort)" "AC4 an unset agents.restamp_effort shows agents.effort"
+assert_eq "sonnet|global via agents.model" "$(q "$R" row agents.restamp_model)" "AC4 an unset agents.restamp_model shows agents.model"
+assert_eq "low|global via agents.effort" "$(q "$R" row agents.restamp_effort)" "AC4 an unset agents.restamp_effort shows agents.effort"
 
 printf '%s' '{"agents": {"roles": {"pm": {"model": ""}}}, "verify": {"qa_mode": "ci"}}' > "$REPO/talos.pipeline.json"
 page /project/acme/widget "$R"
-assert_eq "sonnet|global agents.*" "$(q "$R" cell pm model)" "AC4 an empty role model still falls through to agents.model"
+assert_eq "sonnet|global" "$(q "$R" cell pm model)" "AC4 an empty role model still falls through to agents.model"
 assert_eq "local" "$(loaded verify.qa_mode)" "AC4 fixture: qa_mode ci with no required checks resolves local"
 assert_eq "local|derived from merge.required_checks" "$(q "$R" row verify.qa_mode)" "AC4 qa_mode ci with no required checks shows local"
 

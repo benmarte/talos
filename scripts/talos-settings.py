@@ -19,14 +19,17 @@ nothing); the project list is the map's registry, changed only through
 `talos.sh map` (talos_settings_projects.py). It exits 0 after
 TALOS_SETTINGS_IDLE_S (600) seconds without a request, or on SIGINT/SIGTERM.
 
-The form is generated from the schema table in pipeline-defaults.sh. The two
-JSON files are re-read on every page, with the loader's layering
-(pipeline-config.sh): env -> active profile -> project -> global -> default.
+The form is generated from the schema table in pipeline-defaults.sh. What a page
+shows as in effect is what a run uses, so the page asks the loaders instead of
+working it out a second time: every render makes exactly two calls, in the page's
+scope -- `pipeline-config.sh --show` (each key's value in effect and the layer
+that set it) and `pipeline-agent.sh --resolve-roles` (what each role resolves to).
+The two JSON files are still re-read on every page, for the per-layer columns and
+the edit controls: they say which file holds a value, never which one wins.
 """
 
 import argparse
 import collections
-import copy
 import hmac
 import json
 import os
@@ -37,6 +40,7 @@ import signal
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -82,8 +86,94 @@ MAP_CSP = "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'
 # one token block, no drift; system fonts, fully offline).
 CSS = talos_ui.SETTINGS_CSS
 
+# ── the resolvers, asked once per page render (#1238) ────────────────────────
+# The two helpers that decide what a run uses. A page shows their answer and
+# never re-derives a precedence of its own, so a page and a run in the same
+# checkout cannot disagree about the projects.<slug> layer (#1209), a profile's
+# roles (#1215) or a role's own profile (#1214).
+CONFIG_SH = os.path.join(HERE, "pipeline-config.sh")
+AGENT_SH = os.path.join(HERE, "pipeline-agent.sh")
+RESOLVER_TIMEOUT_S = 30
+UNAVAILABLE = "-"  # an in-effect cell with no resolver answer to show
+# `--show`'s layer names, renamed for the page: the repo file is the "project".
+# An unknown layer name passes through as the loader wrote it.
+LAYERS = {"env": "env", "user-project": "user-project", "repo": "project", "global": "global"}
+# The label of a layer. `env` names the variable it read, so it is not here;
+# "user file" is completed with the slug the layer belongs to.
+LAYER_LABEL = {"user-project": "user file", "project": "project", "global": "global",
+               "profile": "global", "project-profile": "project", "user-project-profile": "user file",
+               "derived": "derived from merge.required_checks", "default": "default",
+               "unavailable": "unavailable"}
+# A table row that names a parent the loader does not list: `verify` is the
+# file's `verify.commands`, so its in-effect value is read under that key.
+KEY_ALIAS = {"verify": "verify.commands"}
+# `--show` writes an env reference as `env:NAME (set)`; the page shows it as the
+# file holds it (#1169), so the note is dropped when the map is built.
+ENV_REF_NOTE = re.compile(r" \((?:set|unset|denied)\)\Z")
+# The role cells only `--resolve-roles` can answer; the rest follow the keys.
+RESOLVED_COLUMNS = ("model", "runner", "effort")
+
 Row = collections.namedtuple("Row", "key type default derived env scope")
 Found = collections.namedtuple("Found", "value layer key")
+
+
+def first_line(text):
+    """The first non-empty line of a resolver's message, for one banner."""
+    for line in (text or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return "no message"
+
+
+def run_resolver(argv, cwd, env):
+    """One resolver call: (rc, stdout, stderr), or None when it could not run.
+    stdin is the null device and the clock is bounded: a page must never hang on
+    a helper waiting for a terminal, or on a runner that never answers."""
+    try:
+        done = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=RESOLVER_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.returncode, done.stdout, done.stderr
+
+
+def parse_show(text):
+    """`pipeline-config.sh --show`'s `key<TAB>value<TAB>layer` lines into
+    {key: (value, layer)}. The loader escapes the control characters of a value,
+    so three fields per line is exact. A key left at its table default is not
+    kept: the page shows the schema table's own default text for it, which says
+    more than the loader's raw default line does."""
+    out = {}
+    for line in (text or "").splitlines():
+        fields = line.split("\t")
+        if len(fields) != 3:
+            continue
+        key, value, layer = fields
+        if layer == "default":
+            continue
+        out[key] = (ENV_REF_NOTE.sub("", value), LAYERS.get(layer, layer))
+    return out
+
+
+def role_field(line, name):
+    """One `name=value` field of a `--resolve-roles` line; "" when absent or empty."""
+    hit = re.search(r"(?:^| )%s=(\S*)" % name, line or "")
+    return hit.group(1) if hit else ""
+
+
+def parse_roles(text):
+    """`pipeline-agent.sh --resolve-roles`' records into {role: {column: value}}.
+    Each role is five NUL-separated fields: the role, its `--resolve` exit code,
+    the `runner=… model=… effort=…` line, its `--check-effort` exit code and a
+    notice. A role the resolver could not resolve gets no entry, so its cells
+    keep the config chain rather than going blank."""
+    out = {}
+    fields = (text or "").split("\0")
+    for i in range(0, len(fields) - 4, 5):
+        role, rc, line = fields[i], fields[i + 1], fields[i + 2]
+        if role and rc == "0":
+            out[role] = {name: role_field(line, name) for name in RESOLVED_COLUMNS}
+    return out
 
 
 def load_table():
@@ -253,14 +343,59 @@ class Config:
             for name, body in (found.items() if isinstance(found, dict) else ()):
                 if PROFILE_NAME.match(name) and isinstance(body, dict) and name not in self.profiles:
                     self.profiles.append(name)
+        self.map, self.resolved = None, {}
+        self.snapshot()
         requested = (os.environ.get("TALOS_PROFILE") or "").strip()
-        if not requested:
-            # lookup, not find: find's display default ("unset") is not a name.
-            configured = self.lookup("agents.profile", "")
+        if not requested and self.map is not None:
+            # The profile a run here uses, as the loader reports it.
+            configured = self.map.get("agents.profile")
             requested = configured[0].strip() if configured and isinstance(configured[0], str) else ""
         self.active = requested if requested in self.profiles else ""
         if requested and not self.active:
             self.problems.append("profile %s is not defined under agents.profiles" % requested)
+
+    def snapshot(self):
+        """The two resolver calls this page is built on, one each per render.
+
+        `pipeline-config.sh --show` answers every key's value in effect and the
+        layer that set it; `pipeline-agent.sh --resolve-roles` answers what each
+        role actually runs with. Both run in the page's scope: a project page in
+        the checkout itself, so the projects.<slug> layer (#1209), the active
+        profile and the environment a run would see all apply; a global or fleet
+        page in an empty directory outside any repo, with the PIPELINE_CONFIG
+        pointer (which names one checkout's file) removed.
+
+        When the loader refuses the config the page still renders: one banner,
+        `-` in every in-effect cell, and no role call to hang on (#1238)."""
+        root = self.project.root if self.project and os.path.isdir(self.project.root) else ""
+        env, cwd, tmp = dict(os.environ), root, ""
+        if not cwd:
+            try:
+                cwd = tmp = tempfile.mkdtemp(prefix="talos-settings-scope-")
+            except OSError as error:
+                self.problems.append("no directory to ask the config resolver in: %s" % error)
+                return
+            env.pop("PIPELINE_CONFIG", None)  # that pointer names one checkout
+            env["GIT_CEILING_DIRECTORIES"] = cwd  # and no parent repo stands in
+        try:
+            shown = run_resolver(["bash", CONFIG_SH, "--show"], cwd, env)
+            if shown is None or shown[0] != 0:
+                self.problems.append("pipeline-config.sh --show failed (%s): %s" % (
+                    "could not run" if shown is None else "exit %d" % shown[0],
+                    first_line(shown[2] if shown else "")))
+                return
+            self.map = parse_show(shown[1])
+            roles = run_resolver(["bash", AGENT_SH, "--resolve-roles"] + list(ROLES), cwd, env)
+            if roles is None or roles[0] != 0:
+                # The role cells keep the config chain, which is the same loader's
+                # answer for every key the resolver did not have to reach.
+                self.problems.append("pipeline-agent.sh --resolve-roles failed (%s)" % (
+                    "could not run" if roles is None else "exit %d" % roles[0]))
+            else:
+                self.resolved = parse_roles(roles[1])
+        finally:
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
 
     def row(self, key):
         if key in self.rows:
@@ -293,21 +428,74 @@ class Config:
             value = value.get("commands")
         return value
 
-    def lookup(self, key, profile):
-        """(value, layer) of the highest layer that sets key, else None."""
+    def profile_decided(self, key):
+        """Whether the active profile's own body holds this key. `--show` credits
+        such a key to the file that defines the profile; knowing it lets the page
+        name the profile that decided the value and outline the right column of
+        an agent page. It changes no value: those are the loader's (#1238)."""
         parts = key.split(".")
-        order = ["env", "project", "global"]
-        if profile and parts[0] == "agents" and parts[1] not in ("profile", "profiles"):
-            bodies = [dig(d, ["agents", "profiles", profile])
-                      for d in (self.project_data, self.global_data)]
-            # A key the profile holds replaces the base one whole (`roles` too).
-            if any(isinstance(b, dict) and parts[1] in b for b in bodies):
-                order = ["env", "project-profile:" + profile, "profile:" + profile]
-        for layer in order:
-            value = self.layer_value(layer, key)
-            if value is not None:
-                return value, layer
-        return None
+        if not self.active or len(parts) < 2 or parts[0] != "agents" \
+                or parts[1] in ("profile", "profiles"):
+            return False
+        for data in (self.project_data, self.global_data):
+            body = dig(data, ["agents", "profiles", self.active])
+            if isinstance(body, dict) and dig(body, parts[1:]) is not None:
+                return True
+        return False
+
+    def profile_layer(self, key, layer):
+        """The loader's layer for key, marked with the active profile when that
+        profile's own body holds the key."""
+        if not self.profile_decided(key):
+            return layer
+        prefix = {"global": "profile:", "project": "project-profile:",
+                  "user-project": "user-project-profile:"}.get(layer)
+        return prefix + self.active if prefix else layer
+
+    def descendants(self, key):
+        """The map keys --show reports under `key.`: a file holds a mapping at
+        `key`, and the loader flattens it to its leaves."""
+        if self.map is None:
+            return []
+        prefix = key + "."
+        return sorted(name for name in self.map if name.startswith(prefix))
+
+    def subtree(self, key):
+        """(value, layer) rebuilt from the resolver's own leaves when a file holds
+        a mapping at `key`, so `--show` has no row for the parent. The leaves are
+        already the loader's answer -- this only reassembles their shape, and
+        names the layer of the first of them (#1238)."""
+        out = {}
+        layer = None
+        for name in self.descendants(key):
+            value, hit_layer = self.map[name]
+            if layer is None:
+                layer = hit_layer
+            node, parts = out, name[len(key) + 1:].split(".")
+            for part in parts[:-1]:
+                if not isinstance(node.get(part), dict):
+                    node[part] = {}
+                node = node[part]
+            node[parts[-1]] = value
+        return (out, layer) if layer is not None else (None, None)
+
+    def lookup(self, key):
+        """(value, layer) the loader reports for key, else None when nothing sets
+        it. This one map read is the whole precedence rule of the page: the
+        ordering, the profile overlay and the per-project layer are the loader's
+        to work out and already worked out when --show answered (#1238)."""
+        if self.map is None:
+            return None
+        hit = self.map.get(key) or (self.map.get(KEY_ALIAS[key]) if key in KEY_ALIAS else None)
+        if hit is None:
+            value, layer = self.subtree(key)
+            return (value, self.profile_layer(key, layer)) if value is not None else None
+        value, layer = hit
+        if self.row(key).type == "list" and not value.startswith("{"):
+            # --show joins a list with the two characters `\n`; a mapping of its
+            # own (a list row the file holds as an object) is shown as written.
+            value = value.split("\\n") if value else []
+        return value, self.profile_layer(key, layer)
 
     def default_text(self, key):
         row = self.row(key)
@@ -317,28 +505,34 @@ class Config:
             return "session default"
         return "derived" if row.derived == "derived" else "unset"
 
-    def find(self, keys, profile):
+    def find(self, keys):
         """The value in effect along a fallback chain of keys (role key first).
         A chain moves past an empty value, as the resolvers do; a key on its own
-        keeps it as a setting."""
+        keeps it as a setting. The chain is the page's own shape (a role key
+        falling back to agents.<k>); every answer on it is the loader's."""
+        if self.map is None:
+            return Found(UNAVAILABLE, "unavailable", keys[-1])
         for key in keys:
-            hit = self.lookup(key, profile)
+            hit = self.lookup(key)
             if hit and (len(keys) == 1 or hit[0] not in ("", [])):
                 return Found(hit[0], hit[1], key)
         return Found(self.default_text(keys[-1]), "default", keys[-1])
 
-    def effective(self, key, profile):
+    def effective(self, key):
         """One key's value in effect, with the values the loader derives."""
         if key == "verify.qa_mode":
             return self.qa_mode(key)
         link = EXTRA_LINK.get(key[len("agents."):]) if key.startswith("agents.") else None
-        return self.find([key, link] if link else [key], profile)
+        return self.find([key, link] if link else [key])
 
     def qa_mode(self, key):
-        """pipeline-config.sh's _qa_mode: ci needs merge.required_checks."""
-        checks = self.lookup("merge.required_checks", "")
+        """pipeline-config.sh's _qa_mode: ci needs merge.required_checks. The one
+        key whose value --show does not carry, so the page carries the rule."""
+        if self.map is None:
+            return Found(UNAVAILABLE, "unavailable", key)
+        checks = self.lookup("merge.required_checks")
         has_checks = bool(checks and isinstance(checks[0], list) and checks[0])
-        hit = self.lookup(key, "")
+        hit = self.lookup(key)
         if hit is None:
             return Found("ci" if has_checks else "local", "derived" if has_checks else "default", key)
         if hit[0] == "ci" and not has_checks:
@@ -353,18 +547,26 @@ class Config:
         return [r.key[len("agents.roles.*."):] for r in self.table if r.key.startswith("agents.roles.*.")]
 
     def source(self, found):
+        """The label of the layer the loader credited, from one fixed mapping
+        (#1238): the page renames what --show says, it never works out for itself
+        where a value came from."""
         kind, _, profile = found.layer.partition(":")
         if kind == "env":
             return "env %s" % self.row(found.key).env
-        if kind == "global":
-            return "global agents.*" if found.key.startswith("agents.") else "global"
-        if kind == "profile":
-            return "profile %s" % profile
-        if kind == "project-profile":
-            return "project profile %s" % profile
-        if kind == "derived":  # only qa_mode derives across keys without a chain
-            return "derived from merge.required_checks"
-        return kind
+        label = LAYER_LABEL.get(kind, kind)
+        if label == "user file":
+            label = "user file projects.%s" % (self.project.slug if self.project else "-")
+        return label + (" (profile %s)" % profile if profile else "")
+
+    def layer_name(self, layer):
+        """An agent page's layer column heading: which file holds the value, one
+        of the layers the page lists, never which one wins."""
+        kind, _, profile = layer.partition(":")
+        if kind == "env":
+            return "env"
+        return {"default": "default", "global": "global", "project": "project",
+                "profile": "profile", "project-profile": "project profile"}.get(kind, kind) \
+            + (" " + profile if profile else "")
 
     def shown(self, key, value):
         """A file's value as the form pages may show it: of a secret-typed key,
@@ -374,8 +576,9 @@ class Config:
         return MASKED
 
     def shown_found(self, found):
-        """The same for a value in effect; the table's own default is no secret."""
-        return found.value if found.layer == "default" else self.shown(found.key, found.value)
+        """The same for a value in effect; the table's own default and the
+        resolver-unavailable dash are not values a file holds."""
+        return found.value if found.layer in ("default", "unavailable") else self.shown(found.key, found.value)
 
     def value_span(self, found, text=None):
         # Bold when set at the scope being viewed, grey italic when inherited.
@@ -385,19 +588,28 @@ class Config:
             style, esc(fmt(self.shown_found(found)) if text is None else text))
 
     # ── edit controls (#1147) ────────────────────────────────────────────────
-    def inherited(self, file, keys, profile, parts):
-        """The value in effect once parts is removed from the file."""
-        saved = self.global_data, self.project_data
-        if file == "global":  # as the global file sees it: no project above it
-            self.global_data, self.project_data = copy.deepcopy(self.global_data), {}
-            talos_settings_save.clear_key(self.global_data, parts)
-        else:
-            self.project_data = copy.deepcopy(self.project_data)
-            talos_settings_save.clear_key(self.project_data, parts)
+    def target_layer(self, file, profile):
+        """The layer a control writing to `file`, under `profile`, fills."""
+        if profile:
+            return ("project-profile:" if file == "project" else "profile:") + profile
+        return "project" if file == "project" else "global"
+
+    def inherited(self, file, keys, profile=""):
+        """What a field's placeholder shows: the value in effect once this
+        control's own entry is gone. The in-effect value is the loader's map, so
+        what is dropped is that map's entry for the layer this control writes --
+        the entry above it stays exactly as the loader reported it (#1238)."""
+        key, target = keys[0], self.target_layer(file, profile)
+        saved = {}
+        for name in [key] + self.descendants(key):
+            hit = self.map.get(name) if self.map is not None else None
+            if hit is not None and self.profile_layer(name, hit[1]) == target:
+                saved[name] = self.map.pop(name)
         try:
-            return self.find(keys, profile) if len(keys) > 1 else self.effective(keys[0], profile)
+            return self.find(keys) if len(keys) > 1 else self.effective(keys[0])
         finally:
-            self.global_data, self.project_data = saved
+            if saved and self.map is not None:
+                self.map.update(saved)
 
     def control(self, file, keys, profile=""):
         """The field that writes keys[0] (under the profile, when one is named)
@@ -434,7 +646,7 @@ class Config:
             # The mask stands for it and the field stays empty: untouched, no change.
             kind, held, value = "str", MASKED, None
         old = "" if held is None else ' data-old="%s"' % esc(json.dumps(held))
-        below = self.shown_found(self.inherited(file, keys, profile, parts))
+        below = self.shown_found(self.inherited(file, keys, profile))
         field = field_html(kind, row.type, value, below)
         return ('<span class="edit" data-file="%s" data-path="%s" data-type="%s"%s>%s'
                 '<button type="button" class="clear" title="remove from this file">&times;</button></span>'
@@ -498,7 +710,9 @@ class Config:
         key = project_profile_key(self.project.slug) if self.project else ""
         mine = dig(self.global_data, project_profile_parts(self.project.slug)) if self.project else None
         mine = mine if isinstance(mine, str) else ""
-        current = mine or dig(data, ["agents", "profile"])
+        # The profile a run here uses is the loader's answer (#1238); with no
+        # answer to show, the chip falls back to what the files say.
+        current = self.active or mine or dig(data, ["agents", "profile"])
         current = current if isinstance(current, str) else ""
         names = ([""] + list(self.profiles)) if self.project else list(self.profiles)
         if current and current not in names:
@@ -519,14 +733,14 @@ class Config:
                 '<select id="profile-chip-sel" aria-label="Profile for this scope">%s</select>%s</label>'
                 % (esc(current or ("use global" if self.project else "none")), opts, scope))
 
-    def key_table(self, keys, profile, view=""):
+    def key_table(self, keys, view=""):
         head = ["Key", "Type", "In effect", "Source"] if self.project else ["Key", "Type", "Value", "Source"]
         if self.project:
             head += ["Global", "Project"]
         head.append("Edit")
         out = ["<table><tr>%s</tr>" % "".join("<th>%s</th>" % h for h in head)]
         for key in keys:
-            found = self.effective(key, profile)
+            found = self.effective(key)
             via = "" if found.key == key else " via %s" % found.key
             cells = [esc(self.row(key).type), self.value_span(found), esc(self.source(found) + via)]
             if self.project:
@@ -609,11 +823,13 @@ class Config:
         return ('<h2>Profiles</h2><p>%s<small>The profile requested: a run passes over one it cannot use.'
                 '</small></p><div class="cards">%s</div>%s%s'
                 % (self.profile_choice(), "".join(cards) or "<p>No profiles.</p>", new,
-                   self.key_table(["agents.profile", "agents.provider_down_s"], self.active)))
+                   self.key_table(["agents.profile", "agents.provider_down_s"])))
 
     def agents_part(self, path, view):
-        profile = "" if view == "base" else self.active
-        view = "profile" if profile else "base"
+        # The view picks which file a control writes to; the values shown are the
+        # same in both, because both views show what a run uses (#1238).
+        view = "profile" if (view != "base" and self.active) else "base"
+        profile = self.active if view == "profile" else ""
         switch = '<a data-switch="base" href="%s?view=base"%s>base agents.*</a>' % (
             path, "" if profile else ' class="on"')
         if self.active:
@@ -638,21 +854,28 @@ class Config:
             cells = []
             switch_key = "roles.%s" % role
             if switch_key in self.rows:
-                cells.append(self.agent_cell("on", [switch_key], profile, view))
+                cells.append(self.agent_cell(role, "on", [switch_key], view))
             else:
                 cells.append('<td data-col="on" data-source="">-</td>')
-            cells += [self.agent_cell(name, self.chain(role, name), profile, view) for name, _ in COLUMNS]
+            cells += [self.agent_cell(role, name, self.chain(role, name), view) for name, _ in COLUMNS]
             out.append('<tr data-role="%s"><th><a href="/agent/%s%s">%s</a></th>%s</tr>'
                        % (role, role, query, role, "".join(cells)))
         general = [k for k in self.section_keys("agents")
                    if k not in ("agents.profile", "agents.provider_down_s")]
-        return "".join(out) + "</table><h3>General agents.* keys</h3>" + self.key_table(general, profile, view)
+        return "".join(out) + "</table><h3>General agents.* keys</h3>" + self.key_table(general, view)
 
-    def agent_cell(self, column, keys, profile, view):
-        found = self.find(keys, profile)
+    def agent_cell(self, role, column, keys, view):
+        """One cell of the Agents table. model, runner and effort are what a run
+        of this role resolves to -- the profile's own value, a role profile
+        (#1214) and a profile's roles merge (#1215) included, because the
+        resolver applied them -- and every other column follows the key chain the
+        config loader reported (#1238)."""
+        found = self.find(keys)
         text = None
         if column == "on":
             text = {"true": "on", "false": "off"}.get(fmt(found.value).lower())
+        elif column in RESOLVED_COLUMNS:
+            text = self.resolved.get(role, {}).get(column) or None
         source = self.source(found)
         extra = ""
         if self.project:
@@ -680,7 +903,7 @@ class Config:
             if name == "agents":
                 continue
             keys = self.section_keys(name)
-            table = self.key_table(keys, "") if keys else \
+            table = self.key_table(keys) if keys else \
                 "<p>Every key here (%d) is set per project.</p>" % count
             main.append('<section id="sec-%s"><h2>%s</h2>%s</section>' % (name, name, table))
         body = '<div class="layout"><nav>%s</nav><main>%s</main></div>' % (nav, "".join(main))
@@ -725,8 +948,7 @@ class Config:
             layers += ["project-profile:" + n for n in self.profiles
                        if isinstance(dig(self.project_data, ["agents", "profiles", n]), dict)]
         layers.append("env")
-        head = "".join("<th>%s</th>" % esc("env" if l == "env" else self.source(Found(None, l, "agents.")))
-                       for l in layers)
+        head = "".join("<th>%s</th>" % esc(self.layer_name(l)) for l in layers)
         chains = [self.chain(role, name) for name in self.role_names()]
         if "roles.%s" % role in self.rows:
             chains.append(["roles.%s" % role])
@@ -738,7 +960,7 @@ class Config:
                "<table><tr><th>Key</th>%s<th>Edit</th></tr>"
                % (esc(role), self.target_picker(targets, chosen), head)]
         for keys in chains:
-            found = self.find(keys, self.active)
+            found = self.find(keys)
             cells = []
             for layer in layers:
                 if layer == "default":
@@ -903,6 +1125,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, text, "text/html")
 
     def reply(self, status, text, kind="text/plain", headers=()):
+        # Answering a request is activity, and it is marked when the page is
+        # ready, not only when the request arrived: a render now costs the two
+        # resolver calls it makes (#1238), and a server that is busy answering
+        # requests must not close as though nobody were talking to it.
+        self.server.last_request = time.monotonic()
         body = text.encode("utf-8", "replace")
         self.send_response(status)
         for name, value in headers:

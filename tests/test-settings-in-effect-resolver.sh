@@ -372,11 +372,12 @@ WRAP
   chmod +x "$COPY/$s" || exit 1
 done
 start counter "$COPY/talos.sh"
+# One GET, counted: the status line and the page come from the same request, so
+# the counters say what one render costs.
 : > "$COUNT/pipeline-config.sh"
 : > "$COUNT/pipeline-agent.sh"
-page /project/acme/widget "$P"
-assert_eq "200" "$(code -b "talos_settings=$TOKEN" "$BASE/project/acme/widget")" \
-  "AC4 the counted GET returns 200"
+CODE="$(req -o "$P" -w '%{http_code}' -b "talos_settings=$TOKEN" "$BASE/project/acme/widget")"
+assert_eq "200" "$CODE" "AC4 the counted GET returns 200"
 assert_eq "1" "$(cat "$COUNT/pipeline-config.sh")" \
   "AC4 one GET of the project page calls pipeline-config.sh exactly once"
 assert_eq "1" "$(cat "$COUNT/pipeline-agent.sh")" \
@@ -405,5 +406,21 @@ assert_eq "-" "$(q "$P" row agents.model | cut -d'|' -f1)" \
 assert_eq "200" "$(code -b "talos_settings=$TOKEN" "$BASE/global")" \
   "AC5 the server still answers the global page after the failed render"
 stop
+
+# ── AC7: the two suites that read these pages keep passing ───────────────────
+# AC7 names them as the regression check for this change: the source labels they
+# assert are exactly the ones #1238 updates in place. Run each with this suite's
+# sandbox env removed so it makes its own, as CI would.
+for SUITE in test-settings-read.sh test-config-user-project-layer.sh; do
+  OUT="$( ( cd "$TALOS_ROOT" && env -u TALOS_HOME -u MAX_FIX_ATTEMPTS \
+              bash "$TALOS_ROOT/tests/$SUITE" 2>&1 ) )"
+  RC=$?
+  if [ "$RC" -eq 0 ]; then
+    pass "AC7 tests/$SUITE still passes against the resolver-backed page"
+  else
+    fail "AC7 tests/$SUITE still passes against the resolver-backed page" \
+      "$(printf '%s\n' "$OUT" | grep -E '^FAIL' -A2 | head -n 12)"
+  fi
+done
 
 finish
