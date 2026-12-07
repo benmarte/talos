@@ -341,9 +341,17 @@ function addKey(holder) {
     $("#status").textContent = "give a name without dots and a value";
     return;
   }
+  // A new entry follows "Saves to" like any other edit: the same target(),
+  // which refuses a repo-only key (data-repo) for the two user-file targets.
+  const probe = { dataset: { file: holder.dataset.file, path: holder.dataset.prefix + name } };
+  if ("repo" in holder.dataset) probe.dataset.repo = "";
+  const to = target(probe);
+  if (to.refused) {
+    $("#status").textContent = to.refused;
+    return;
+  }
   $("#status").textContent = "";
-  const key = holder.dataset.prefix + name;
-  record(files[holder.dataset.file].path + "\n" + key, change(holder.dataset.file, key, value, undefined));
+  record(files[to.file].path + "\n" + to.path, change(to.file, to.path, value, to.own ? undefined : to.old));
 }
 
 function pickRow(row) {

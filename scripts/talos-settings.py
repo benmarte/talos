@@ -712,9 +712,13 @@ class Config:
         if "*" in parts:
             entry = '<textarea class="new" rows="2" placeholder="one item per line"></textarea>' \
                 if row.type == "list" else '<input class="new" placeholder="value">'
-            return ('<span class="add" data-file="%s" data-prefix="%s" data-type="%s">'
+            # data-repo: a key the loader reads from the repo file only, which
+            # the two user-file "Saves to" targets refuse, as for any field.
+            repo = " data-repo" if file == "project" and self.project and not profile \
+                and row.scope == "repo" else ""
+            return ('<span class="add" data-file="%s" data-prefix="%s" data-type="%s"%s>'
                     '<input class="name" placeholder="name">%s<button type="button">Add</button></span>'
-                    % (file, esc(".".join(parts[:parts.index("*")]) + "."), esc(row.type), entry))
+                    % (file, esc(".".join(parts[:parts.index("*")]) + "."), esc(row.type), repo, entry))
         data = self.global_data if file == "global" else self.project_data
         value = dig(data, parts)
         if key == "verify" and isinstance(value, dict):
@@ -952,17 +956,30 @@ class Config:
         profile = profile.strip()
         model_text = model or self.default_text("agents.model")
         heading = ("%s profile, on %s" % (profile, model_text)) if profile else "No profile, on %s" % model_text
-        differs = []
+        differs, unresolved = [], []
         for role in ROLES:
             got = self.resolved.get(role)
-            if got and (got.get("model") != model or got.get("runner") != runner):
+            if not got:
+                # No answer for this role: it is named as not known, never
+                # counted among the stages that run on the profile (#1238).
+                unresolved.append('<span data-unresolved="%s">%s</span>' % (esc(role), esc(role)))
+            elif got.get("model") != model or got.get("runner") != runner:
                 differs.append('<span data-differs="%s">%s on %s with %s</span>'
                                % (esc(role), esc(role), esc(got.get("runner") or "-"),
                                   esc(got.get("model") or "the session default")))
-        sentence = "Every stage runs on %s with %s" % (esc(runner or "-"), esc(model_text))
-        if differs:
-            sentence += ", except " + ", ".join(differs)
-        sentence += "."
+        if len(unresolved) == len(ROLES):
+            sentence = ("Which runner and model each stage uses is not known: the role resolver "
+                        "did not answer.")
+        else:
+            sentence = "%s on %s with %s" % (
+                "Every stage the role resolver answered for runs" if unresolved else "Every stage runs",
+                esc(runner or "-"), esc(model_text))
+            if differs:
+                sentence += ", except " + ", ".join(differs)
+            sentence += "."
+            if unresolved:
+                sentence += " Not known for %s: the role resolver could not resolve %s." % (
+                    ", ".join(unresolved), "it" if len(unresolved) == 1 else "them")
         if profile and layer in CHOSEN_IN:
             sentence += ' The profile is chosen in <span class="where">%s</span>.' % esc(CHOSEN_IN[layer])
         on = sum(1 for role in ROLES if self.role_on(role))
