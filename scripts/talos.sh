@@ -7131,7 +7131,7 @@ _talos_lane_claim() {
   local _dir="" _root="" _top _out
   _top="$(git rev-parse --show-toplevel 2>/dev/null)" || _top=""
   if [ "$1" = auto ]; then
-    _root="$(bash "$SCRIPT_DIR/pipeline-config.sh" run.lanes_dir "")" || _talos_stop config-unreadable
+    _root="$(bash "$SCRIPT_DIR/pipeline-config.sh" run.lanes_dir)" || _talos_stop config-unreadable
     if [ -z "$_root" ]; then
       [ -z "$_top" ] || _root="$(dirname "$_top")"
     else

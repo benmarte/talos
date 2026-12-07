@@ -100,6 +100,9 @@ assert_eq "2" "$(printf '%s' "$_pids" | wc -w | tr -d ' ')" "AC1 the two claims 
 bash "$RUN" run --lane auto > "$SANDBOX/out.c" 2> "$SANDBOX/err.c" & PC=$!
 wait_for 15 claims_are 3
 assert_eq "3" "$(claims)" "AC1 a third start takes the remaining home"
+# The three runs are all inside their (blocked) next before the fourth starts.
+next_count_is() { [ "$(next_count)" = "$1" ]; }
+wait_for 15 next_count_is 3
 _nc="$(next_count)"
 rn --lane auto
 assert_eq "0" "$RC" "AC1 a fourth start exits 0"
