@@ -577,7 +577,11 @@ assert_not_contains "$(cat "$MAP")" '>Global settings</a>' "AC7 the map page's G
 # token a stylesheet uses as a text colour (color:var(--x)) against every
 # surface it can sit on (the page and panel tokens, its own --x-bg pill
 # background where one exists, composited when translucent), in the light
-# block and the dark block. The screenshots at 1440 and 390 px stay prose.
+# block and the dark block. Every rule that sets a text colour together with
+# its own background is checked as that pair too, literal colours included
+# (`color:#fff` on `background:var(--fail)`, `.btn.primary`), and a literal
+# text colour with no background of its own against every surface. The
+# screenshots at 1440 and 390 px stay prose.
 cat > "$BOX/contrast.py" <<'TALOS_PY_c7RnW2xQ9dJe'
 import re, sys
 
@@ -586,6 +590,8 @@ def tokens(block):
 
 def rgba(v):
     v = v.strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{3}", v):
+        v = "#" + "".join(c * 2 for c in v[1:])
     m = re.fullmatch(r"#([0-9a-fA-F]{6})", v)
     if m:
         h = m.group(1)
@@ -629,12 +635,59 @@ for theme, t in (("light", light), ("dark", dark)):
             r = ratio(col, bg)
             if r < 4.5:
                 print("%s --%s %s on --%s: %.2f:1" % (theme, fg, t[fg], name, r))
+
+# Rule pairs: a rule's own text colour on its own background, literal or token.
+def value(v, t):
+    v = v.strip()
+    m = re.fullmatch(r"var\(--([\w-]+)\)", v)
+    if m:
+        return rgba(t.get(m.group(1), "")) if m.group(1) in t else None
+    return rgba(v)
+
+def decl(body, prop):
+    m = re.search(r"(?<![-\w])%s:([^;]+)" % prop, body)
+    return m.group(1).strip() if m else None
+
+for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+    sel = sel.strip()
+    if sel.startswith(":root"):
+        continue
+    fg_v = decl(body, "color")
+    if not fg_v:
+        continue
+    bg_v = decl(body, "background-color") or decl(body, "background")
+    if fg_v.startswith("var(") and not bg_v:
+        continue  # a token on the page's surfaces: the token check above
+    for theme, t in (("light", light), ("dark", dark)):
+        col = value(fg_v, t)
+        if col is None:
+            continue
+        if bg_v and value(bg_v, t) is not None:
+            bg = value(bg_v, t)
+            pairs = [(bg_v, bg)] if bg[3] == 1.0 else \
+                [("%s/--%s" % (bg_v, s), over(bg, rgba(t[s]))) for s in ("panel", "bg")]
+        elif bg_v:
+            continue  # a gradient or image: no single colour to judge
+        else:
+            pairs = [("--" + s, rgba(t[s])) for s in SURFACES]
+        for name, bg in pairs:
+            r = ratio(col, bg)
+            if r < 4.5:
+                print("%s %s %s on %s: %.2f:1" % (theme, sel, fg_v, name, r))
 TALOS_PY_c7RnW2xQ9dJe
 python3 -I "$BOX/contrast.py" "$BOX/style.css" "$MAP" > "$BOX/contrast.txt" 2>&1
 assert_eq "" "$(cat "$BOX/contrast.txt")" "AC8 every text colour token is at least 4.5:1 on its surfaces, light and dark"
 # Positive control: the check fails on the --faint the PR shipped at first.
 sed 's/--faint:#[0-9a-fA-F]\{6\}/--faint:#9aa0b0/' "$BOX/style.css" > "$BOX/style.mutated.css"
 assert_contains "$(python3 -I "$BOX/contrast.py" "$BOX/style.mutated.css" 2>&1)" "light --faint #9aa0b0 on --panel: 2.62:1" "AC8 the contrast check catches a --faint under 4.5:1"
+# Positive control: the check fails on the white-on---fail .gate badge this PR
+# shipped at first (a literal text colour on a token background).
+sed 's/\.gate{background:var(--fail-bg);color:var(--fail)/.gate{background:var(--fail);color:#fff/' "$BOX/style.css" > "$BOX/style.gate.css"
+assert_contains "$(python3 -I "$BOX/contrast.py" "$BOX/style.gate.css" 2>&1)" "dark .gate #fff on var(--fail): 2.72:1" "AC8 the contrast check catches a literal #fff on a --fail background"
+# The unlinked header tab is shown in a text token, not dimmed by opacity
+# (opacity would bring --muted under 4.5:1, where the token check cannot see it).
+assert_not_contains "$(grep -o '\.tabs span\.tab{[^}]*}' "$BOX/style.css")" "opacity" "AC8 the unlinked header tab keeps a 4.5:1 text colour, no opacity"
+assert_contains "$(cat "$BOX/style.css")" ".tabs span.tab{color:var(--faint)" "AC8 the unlinked header tab uses the --faint text token"
 stop
 
 # ── AC5: the save bar, under node through the served /app.js ────────────────
