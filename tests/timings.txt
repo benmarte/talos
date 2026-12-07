@@ -88,6 +88,7 @@
 12 test-comment-guard.sh
 6 test-comment-placeholder-guard.sh
 13 test-comment-post-failure.sh
+32 test-config-base-layer-1219.sh
 3 test-config-cache.sh
 7 test-config-defaults-table.sh
 24 test-config-fail-closed.sh
