@@ -273,4 +273,14 @@ assert_not_contains "$OUT" "pr-branch-unread" "AC10 the warning is not on stdout
 assert_eq "1" "$(devs)" "AC10 the developer is still dispatched"
 assert_not_contains "$OUT" "worktree-unavailable" "AC10 no worktree-unavailable stop"
 
+# ── AC11: no other worktree holds the branch ─────────────────────────────────
+unhold
+qa_red
+run1
+assert_eq "1" "$(devs)" "AC11 the developer is dispatched as on main" "$OUT $(cat "$ERR")"
+assert_eq "$DRV" "$(cat "$STUB_DIR/developer.cwd" 2>/dev/null)" "AC11 ...in the driver's checkout"
+assert_eq "$DRV" "$(git -C "$DRV" worktree list --porcelain | sed -n 's/^worktree //p')" \
+  "AC11 no worktree is added or removed: the driver's checkout is the only one"
+assert_not_contains "$OUT$(cat "$ERR")" "pr-branch" "AC11 no pr-branch line, stop or warning"
+
 finish
