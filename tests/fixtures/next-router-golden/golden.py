@@ -357,7 +357,9 @@ def collect_cases():
     add(collect_case('collect-draft-unverified', prs, issues, argv=['--pr-draft', 'true'], files={'pr-is-draft.rc': '3'}))
     add(collect_case('collect-ci-red', prs, issues, argv=['--required-checks', 'yes'],
                      files={'pr-checks-required.rc': '1', 'pr-checks-required.err': 'pr-checks-required: failed: x'}))
-    add(collect_case('collect-ci-pending', prs, issues, argv=['--required-checks', 'yes'], files={'pr-checks-required.rc': '2'}))
+    # #1235: a pending ci wait under merge.auto reads pr-mergeable; MERGEABLE (rc 0) keeps PR 16 on ci.
+    add(collect_case('collect-ci-pending', prs, issues, argv=['--required-checks', 'yes'],
+                     files={'pr-checks-required.rc': '2', 'pr-mergeable.rc': '0'}))
     add(collect_case('collect-stale-approval', prs, issues,
                      files={'check-approval-sha.10.stale-list.rc': '1',
                             'check-approval-sha.10.stale-list.json': 'stale role=qa label=qa:pass\n',

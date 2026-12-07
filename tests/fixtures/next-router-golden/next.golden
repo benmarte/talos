@@ -626,6 +626,7 @@ call: check-approval-sha 13 --evidence-list
 call: pr-head 16
 call: check-approval-sha 16 --stale-list
 call: pr-checks-required 16
+call: pr-mergeable 16
 ## collect-stale-approval
 rc=0
 out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
