@@ -121,6 +121,24 @@ verb
 held AC3 dirty "a modified file"
 assert_eq "edited" "$(cat "$HOLDER/feature.txt" 2>/dev/null)" "AC3 a modified file: the edit is untouched"
 
+# A clean holder with a dirty worktree nested under it (the issue's layout:
+# .claude/worktrees/lane-4/.claude/worktrees/fix-1563). Talos's own exclude
+# hides the nested worktree from the holder's `git status`; removing the holder
+# would delete its uncommitted work, so the holder is held, why=nested.
+hold
+grep -qxF '/.claude/worktrees/' "$DRV/.git/info/exclude" 2>/dev/null \
+  || printf '/.claude/worktrees/\n' >> "$DRV/.git/info/exclude"
+NESTED="$HOLDER/.claude/worktrees/fix-7"
+mkdir -p "${NESTED%/*}"
+git -C "$DRV" worktree add -q -b fix/issue-7-nested "$NESTED" origin/main 2>/dev/null
+printf 'unsaved\n' > "$NESTED/work.txt"
+verb
+held AC3 nested "a clean holder with a dirty nested worktree"
+assert_eq "unsaved" "$(cat "$NESTED/work.txt" 2>/dev/null)" "AC3 a nested worktree: its uncommitted file is untouched"
+assert_eq "1" "$(listed "$NESTED")" "AC3 a nested worktree: its record is kept"
+git -C "$DRV" worktree remove --force "$NESTED" 2>/dev/null
+git -C "$DRV" branch -q -D fix/issue-7-nested 2>/dev/null
+
 # ── AC4: an unpushed holder ──────────────────────────────────────────────────
 hold
 ( cd "$HOLDER" && printf 'local\n' > local.txt && git add local.txt && git commit -q -m local )
