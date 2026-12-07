@@ -436,7 +436,15 @@
 #                                             then FAIL, expected:/actual:/missing:,
 #                                             first failure: and RESULT: lines, or the
 #                                             log's last 20 lines when it has none; 40 a
-#                                             job, 120 in all. For stages that cannot
+#                                             job, 120 in all. An aggregator job (one
+#                                             that started after another failed job
+#                                             of its workflow run completed, e.g.
+#                                             ci-complete) gives way to the failed
+#                                             jobs it waited on (#1223). A PR whose
+#                                             head has no failed required job reads
+#                                             the candidate its trusted talos:queue
+#                                             eject marker names at that head; a sha
+#                                             never falls back. For stages that cannot
 #                                             read CI logs. Another provider or an
 #                                             unreadable log is one
 #                                             `ci-failure-excerpt: unavailable (<why>)`
@@ -12892,7 +12900,10 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
 # exists and no author can be trusted (the login lookup was refused and
 # markers.trusted_authors is not set). Any other status is a failed read: the
 # caller refuses on everything but 10. The login is looked up only when a
-# comment names the marker.
+# comment names the marker. (#1223) With a third argument `candidate`, an
+# ejected state also prints the 40-hex sha of the one `Failing check: ... on
+# candidate <branch> at <sha>: <url>` line above the first fence (none, or more
+# than one, is 10), as _TALOS_QUEUE_PY's `candidate` reads it.
 _vcs_pa_login() {
   local _o _rc=0
   _o="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user ${REPO:+--repo "$REPO"} 2>/dev/null)" || _rc=$?
@@ -12917,10 +12928,17 @@ for c in queue:
     if enforced and (c.get("author") or {}).get("login") not in trusted:
         continue
     found = strip_footer(c["body"]).replace("\r\n", "\n")
-data = [l.strip() for l in found.split("\n```")[0].split("\n") if l.strip().startswith("queue:")]
+above = found.split("\n```")[0].split("\n")
+data = [l.strip() for l in above if l.strip().startswith("queue:")]
 ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"\Z", data[0])
+if ok and sys.argv[2:] == ["candidate"]:
+    cand = re.compile(r"Failing check: .* on candidate \S+ at ([0-9a-f]{40}):(?: \S*)?\Z")
+    shas = [m.group(1) for m in (cand.match(l.strip()) for l in above) if m]
+    if len(shas) != 1:
+        sys.exit(10)
+    print(shas[0])
 sys.exit(0 if ok else 10)
-' "$2"
+' "$2" ${3:+"$3"}
   )
 }
 
@@ -14092,7 +14110,12 @@ _vcs_ref_checks_required_dispatch() {
 # log it cannot read or no failed required check is ONE
 # `ci-failure-excerpt: unavailable (<reason>)` line, exit 0: the verb never fails
 # a run. A red required check opens the excerpt to every failed GitHub Actions
-# job at the sha, the required ones first (#1137). Per job: `job <name> (run
+# job at the sha, the required ones first (#1137), an aggregator job dropped in
+# favour of the failed jobs it waited on (#1223, see _vcs_ci_failure_excerpt_jobs).
+# A PR number whose head has no failed required job (a PR the merge queue
+# ejected has no CI runs of its own) reads instead the candidate sha that its
+# newest trusted talos:queue comment names, when that comment is `queue: ejected`
+# at the PR's current head (#1223); a sha argument never falls back. Per job: `job <name> (run
 # <id>):`, then at most 40 lines of FAIL<2 spaces>, the expected:/actual:/missing:
 # line after one, `first failure:` and `RESULT:`; a log with none of those
 # contributes its last 20 non-blank lines instead (#1137). Every line has control
@@ -14133,10 +14156,17 @@ sys.stdout.write("".join(l + "\n" for l in out or list(tail)[-cap:]))
 }
 # The failed check runs of <sha> (the newest of each name), "name TAB run id TAB
 # job id" per line, the required ones first so the line cap falls on the others.
-# Nothing unless a required check is among them.
+# Nothing unless a required check is among them. (#1223) A failed run is an
+# aggregator (a `needs:` job such as ci-complete, which only checks the others'
+# results) when another failed run of the same workflow run (the same
+# /actions/runs/<id> in its URL) completed at or before it started: GitHub starts
+# a `needs:` job only once its needs have ended. An aggregator still counts for
+# the "a required check is red" gate, then leaves the list while a failed job
+# that is no aggregator remains.
 _vcs_ci_failure_excerpt_jobs() {
   python3 -I -c '
 import json, re, sys
+from datetime import datetime
 required = {l.strip() for l in sys.argv[1].splitlines() if l.strip()}
 newest = {}
 for c in json.load(sys.stdin).get("check_runs") or []:
@@ -14149,6 +14179,29 @@ failed = [(n not in required, n, c) for n, (_, c) in newest.items()
           if c.get("status") == "completed" and c.get("conclusion") not in ("success", "skipped", "neutral")]
 if all(other for other, _, _ in failed):
     sys.exit(0)
+def run_of(c):
+    m = re.search(r"/actions/runs/([0-9]+)", c.get("html_url") or c.get("details_url") or "")
+    return m.group(1) if m else None
+def when(v):
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+def aggregator(c):
+    run, start = run_of(c), when(c.get("started_at"))
+    if run is None or start is None:
+        return False
+    for _, _, o in failed:
+        end = when(o.get("completed_at")) if o is not c and run_of(o) == run else None
+        try:
+            if end is not None and end <= start:
+                return True
+        except TypeError:   # a naive and an aware time: no judgement
+            pass
+    return False
+rest = [f for f in failed if not aggregator(f[2])]
+if rest:
+    failed = rest
 for _, n, c in sorted(failed, key=lambda f: f[:2]):
     url = c.get("html_url") or c.get("details_url") or ""
     run = re.search(r"/actions/runs/([0-9]+)", url)
@@ -14157,8 +14210,19 @@ for _, n, c in sorted(failed, key=lambda f: f[:2]):
         print(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", n) + "\t" + run.group(1) + "\t" + (job.group(1) if job else str(c.get("id") or "")))
 ' "$1"
 }
+# _vcs_ci_failure_excerpt_candidate <pr> <head> (#1223): the 40-hex sha of the
+# merge-queue candidate the PR's newest trusted talos:queue comment names, when
+# that comment is `queue: ejected` at <head> and exactly one `Failing check: ...
+# on candidate <branch> at <sha>: <url>` line above its first fence names one
+# (_vcs_queue_ejected_at's rules). Nothing, and non-zero, otherwise.
+_vcs_ci_failure_excerpt_candidate() {
+  local _xc_json
+  _xc_json="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$1" ${REPO:+--repo "$REPO"} 2>/dev/null)" || return 1
+  [ -n "$_xc_json" ] || return 1
+  _vcs_queue_ejected_at "$_xc_json" "$2" candidate
+}
 _vcs_ci_failure_excerpt_body() {
-  local _x_ref="${ARGS[0]:-}" _x_sha _x_required _x_runs _x_jobs _x_name _x_run _x_job _x_log _x_lines _x_room
+  local _x_ref="${ARGS[0]:-}" _x_sha _x_required _x_runs _x_jobs _x_name _x_run _x_job _x_log _x_lines _x_room _x_cand _x_pr=""
   local _x_total=0 _x_why="no failed required job found" _x_out=""
   _x_unavailable() { printf 'ci-failure-excerpt: unavailable (%s)\n' "$1"; exit 0; }
   case "$PROVIDER" in
@@ -14173,6 +14237,7 @@ _vcs_ci_failure_excerpt_body() {
   if [[ "$_x_ref" =~ ^[0-9a-f]{40}$ ]]; then
     _x_sha="$_x_ref"
   elif [[ "$_x_ref" =~ ^[0-9]+$ ]]; then
+    _x_pr="$_x_ref"
     _x_sha="$(_gh_try GET "$_GH_API/pulls/$_x_ref" | _gh_field head.sha)" || _x_sha=""
     [[ "$_x_sha" =~ ^[0-9a-f]{40}$ ]] || _x_unavailable "could not read the head of PR #$_x_ref"
   else
@@ -14182,6 +14247,18 @@ _vcs_ci_failure_excerpt_body() {
     || _x_unavailable "could not read the check runs of $_x_sha"
   _x_jobs="$(printf '%s' "$_x_runs" | _vcs_ci_failure_excerpt_jobs "$_x_required")" \
     || _x_unavailable "could not parse the check runs of $_x_sha"
+  # (#1223) A PR the merge queue ejected has no failed run of its own: its CI ran
+  # on the queue's candidate. The candidate its talos:queue eject marker names at
+  # this very head stands in; a sha argument never falls back.
+  if [ -z "$_x_jobs" ] && [ -n "$_x_pr" ]; then
+    _x_cand="$(_vcs_ci_failure_excerpt_candidate "$_x_pr" "$_x_sha")" || _x_cand=""
+    if [[ "$_x_cand" =~ ^[0-9a-f]{40}$ ]]; then
+      _x_runs="$(_gh_pages "$_GH_API/commits/$_x_cand/check-runs?per_page=100" "" "check runs" check_runs)" \
+        || _x_unavailable "could not read the check runs of $_x_cand"
+      _x_jobs="$(printf '%s' "$_x_runs" | _vcs_ci_failure_excerpt_jobs "$_x_required")" \
+        || _x_unavailable "could not parse the check runs of $_x_cand"
+    fi
+  fi
   while IFS=$'\t' read -r _x_name _x_run _x_job; do
     [ -n "$_x_run" ] || continue
     _x_room=$((120 - _x_total - 1))   # the header takes a line of the 120
@@ -14200,7 +14277,7 @@ _vcs_ci_failure_excerpt_body() {
 _vcs_ci_failure_excerpt() {
   local _x_out _x_rc=0
   if [ "$DRY_RUN" = "true" ]; then
-    echo "[dry-run] GET $_GH_API/pulls/<n> (head SHA); GET $_GH_API/commits/<sha>/check-runs; gh run view <run> --job <job> --log-failed for each failed job when a required check failed"
+    echo "[dry-run] GET $_GH_API/pulls/<n> (head SHA); GET $_GH_API/commits/<sha>/check-runs; for a PR with no failed required job: GET $_GH_API/issues/<n>/comments (read-comments) and, when its talos:queue marker is ejected at the head, GET $_GH_API/commits/<candidate sha>/check-runs; gh run view <run> --job <job> --log-failed for each failed job when a required check failed, aggregator jobs (started after another failed job of their run completed) skipped while another failed job remains"
     return 0
   fi
   _x_out="$(_vcs_ci_failure_excerpt_body 2>/dev/null)" || _x_rc=$?
