@@ -128,8 +128,11 @@ SRV_PID=$!
 PIDS="$SRV_PID"
 wait_until 10 started
 URL="$(sed -n 's/^settings=//p' "$SRV_OUT")"
-BASE="${URL%%/\?t=*}"
-PORT="${BASE##*:}"
+# The launch line names a page (#1237), so the origin is what is left after the
+# query and the path are dropped -- not everything before "?t=".
+HOSTPORT="${URL#*://}"; HOSTPORT="${HOSTPORT%%/*}"
+BASE="http://$HOSTPORT"
+PORT="${HOSTPORT##*:}"
 TOKEN="${URL##*\?t=}"
 req() { curl -s --max-time 30 --noproxy '*' "$@"; }
 # page <name> <path>: the page, as the cookie's holder gets it.
@@ -148,7 +151,7 @@ snap() { cp "$1" "$SANDBOX/snap.json"; }
 unchanged() { if cmp -s "$SANDBOX/snap.json" "$1"; then echo yes; else echo no; fi; }
 
 page global /global
-page project /
+page project /project/acme/widget
 G="$SANDBOX/global.html"
 P="$SANDBOX/project.html"
 SLACK=notifications.slack.webhook
@@ -213,7 +216,7 @@ cat > "$PFILE" <<'JSON'
 {"notifications": {"slack": {"bot_token": "env:bad ref-1169"}, "discord": {"bot_token": ["list-literal-1169"]},
                    "buzz": {"bot_key": {"k": "map-literal-1169"}}, "teams": {"webhook": 116911691169}}}
 JSON
-page odd /
+page odd /project/acme/widget
 O="$SANDBOX/odd.html"
 for key in notifications.slack.bot_token notifications.discord.bot_token notifications.buzz.bot_key $TEAMS; do
   assert_eq "<masked>" "$(q "$O" value "$key")" "AC1 $key: a value that is not env:NAME shows <masked>"

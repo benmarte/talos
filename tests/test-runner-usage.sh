@@ -369,7 +369,9 @@ STATUS_LINE="$(cd "$SANDBOX" && bash "$STATUS_SH" --line 2>/dev/null)"
 assert_contains "$COST_LINE" "issue total 3k (+1 unrecorded)" "cost --line shows the recorded tokens"
 assert_contains "$STATUS_LINE" "talos #7 " "talos-status --line names the issue"
 assert_contains "$COST_LINE" "· cache read 14k (not in total, +1 unrecorded), cache write 3k (in total)" "cost --line shows the recorded run's cache reads and writes apart from the total"
-case "$STATUS_LINE" in *" 3k · cache read 14k") pass "talos-status --line agrees with cost --line on the total and the cache reads" ;; *) fail "talos-status --line agrees with cost --line on the total and the cache reads" "$STATUS_LINE" ;; esac
+# The cache segment is followed by the dashboard segment (#1237) and whatever
+# link it turns into, so the agreement is pinned up to the cache reads.
+case "$STATUS_LINE" in *" 3k · cache read 14k"*) pass "talos-status --line agrees with cost --line on the total and the cache reads" ;; *) fail "talos-status --line agrees with cost --line on the total and the cache reads" "$STATUS_LINE" ;; esac
 # a stage_attempt event counts in cost
 reset
 set_cfg '{"agents": {"fallback": ["codex"]}}'

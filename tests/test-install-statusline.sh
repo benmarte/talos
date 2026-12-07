@@ -64,7 +64,7 @@ git -C "$REPO" init -q -b main
 mkdir -p "$REPO/.git/talos"
 printf '{"event":"developer","role":"developer","issue":4,"pr":null,"verdict":"PR_OPENED","tokens":2000,"ts":"2026-10-09T00:00:00Z"}\n' > "$REPO/.git/talos/events.jsonl"
 GOT="$(cd "$REPO" && printf '{"session_id":"x"}' | sh -c "$CMD")"
-assert_eq "talos #4 reviewer ●○○○ 2k" "$GOT" "the installed statusLine command prints the line"
+assert_eq "talos #4 reviewer ●○○○ 2k · dashboard: talos.sh ui" "$GOT" "the installed statusLine command prints the line"
 
 # ── (b) idempotent ──────────────────────────────────────────────────────────
 BEFORE="$(cat "$CC/settings.json")"
@@ -93,7 +93,7 @@ TH="$SANDBOX/th q's dir"
 rm -rf "$TH"
 inst --harness claude
 GOT="$(cd "$REPO" && printf '{}' | sh -c "$(jget statusLine command)")"
-assert_eq "talos #4 reviewer ●○○○ 2k" "$GOT" "a TALOS_HOME with a space and a quote still runs"
+assert_eq "talos #4 reviewer ●○○○ 2k · dashboard: talos.sh ui" "$GOT" "a TALOS_HOME with a space and a quote still runs"
 
 # ── (d) someone else's statusLine is chained, not replaced (#585) ───────────
 fresh d
