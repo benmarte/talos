@@ -219,6 +219,14 @@ make_sandbox() {
         TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS \
         TALOS_PROFILE TALOS_HARNESS TALOS_PROFILE_RUNNER_OPTIONAL \
         CLAUDE_CODE_AUTO_COMPACT_WINDOW TALOS_CONTEXT_WINDOW
+  # PIPELINE_CONFIG, TALOS_RUN_BASE_CONFIG (#1219): `talos.sh run` points both at
+  # its base-branch copy of the repo config, and every stage inherits them. Left
+  # set, a sandbox's own talos.pipeline.json would never be read. An operator's
+  # own PIPELINE_CONFIG (not the run's copy) is left as it was.
+  if [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; then
+    unset PIPELINE_CONFIG
+  fi
+  unset TALOS_RUN_BASE_CONFIG
 
   # Fail closed (#448): a failed mktemp must not leave SANDBOX empty with the
   # EXIT trap armed and the caller still in its own directory (every later
@@ -269,6 +277,32 @@ make_sandbox() {
   unset CLAUDE_STUB_NO_PLUGIN CLAUDE_STUB_LIST_RAW CLAUDE_STUB_ADD_FAIL CLAUDE_STUB_INSTALL_FAIL CLAUDE_STUB_UPDATE_RC
   mkdir -p "$HOME/.claude-stub"
   export PATH="$STUBS_DIR/plugin-claude:$PATH"
+  # Hermetic `origin` (#1219). `talos.sh run` reads the base branch's config from
+  # origin, and the sandbox origin above (git@github.com:...) can never be
+  # fetched. `git remote get-url origin` must stay that URL (slug derivation
+  # reads it, and url.*.insteadOf would rewrite it), so ssh itself is stubbed:
+  # every ssh URL serves SANDBOX_ORIGIN_REPO, an empty bare repository by
+  # default, where no base branch exists (the run reads the checkout's layer
+  # and notes config-base-absent). A push is refused, as the network did. A test
+  # that wants a base branch pushes to that repository or points the variable
+  # at its own.
+  # An ambient GIT_CONFIG_COUNT (a CI or agent host's url.*.insteadOf, say) would
+  # send that URL elsewhere than ssh: the sandbox's git reads no such list.
+  unset GIT_CONFIG_COUNT
+  git init -q --bare "$HOME/.origin-empty.git"
+  export SANDBOX_ORIGIN_REPO="$HOME/.origin-empty.git"
+  cat > "$HOME/.git-ssh-origin" <<'TALOS_sshstub1219Fp6Rk2Yw'
+#!/bin/sh
+# git's "simple" ssh variant: <host> <command>.
+for _a in "$@"; do _cmd="$_a"; done
+case "$_cmd" in
+  git-upload-pack\ *) exec git upload-pack "${SANDBOX_ORIGIN_REPO:?}" ;;
+esac
+echo "sandbox ssh: no network" >&2
+exit 128
+TALOS_sshstub1219Fp6Rk2Yw
+  chmod +x "$HOME/.git-ssh-origin"
+  export GIT_SSH_COMMAND="$HOME/.git-ssh-origin" GIT_SSH_VARIANT=simple
 }
 
 # use_stubs — put the gh/curl/nak stubs first on PATH and reset their logs.
