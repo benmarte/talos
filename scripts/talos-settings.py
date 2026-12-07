@@ -1110,8 +1110,6 @@ class Config:
             names = grouped[gid]
             nav.append('<a href="#grp-%s" data-group="%s"><span>%s</span><span class="count">%d</span></a>'
                        % (gid, gid, esc(label), sum(sections[n] for n in names)))
-            nav += ['<a class="sub" href="#sec-%s" data-section="%s" data-count="%d"><span>%s</span>'
-                    '<span>%d</span></a>' % (n, n, sections[n], n, sections[n]) for n in names]
         raw = "/json?project=" + urllib.parse.quote(self.project.slug, safe="") if self.project \
             else "/json?file=global"
         nav.append('<span class="rule"></span><a href="#advanced" data-group="advanced"><span>Advanced</span></a>'
@@ -1130,7 +1128,8 @@ class Config:
                 keys = self.section_keys(name)
                 table = '<div class="tablebox">%s</div>' % self.key_table(keys) if keys else \
                     "<p>Every key here (%d) is set per project.</p>" % sections[name]
-                adv.append('<section id="sec-%s"><h4>%s</h4>%s</section>' % (name, name, table))
+                adv.append('<section id="sec-%s" data-section="%s" data-count="%d"><h4>%s</h4>%s</section>'
+                           % (name, name, sections[name], name, table))
         main.append('<section class="card group" id="advanced">%s</section>' % "".join(adv))
         body = '<div class="layout"><nav class="side" aria-label="Settings">%s</nav><main>%s</main></div>' % (
             "".join(nav), "".join(main))

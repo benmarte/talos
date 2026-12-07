@@ -397,11 +397,11 @@ def unlinked_html(scope, global_path, entries):
         linked = ", ".join(slug for slug, file in sorted(scope.links.items()) if file == path)
         items.append(
             '<li data-file="%s"><code>%s</code>%s<details class="menu"><summary>Link to…</summary>'
-            '<select>%s</select> <button type="button" data-link="%s">Link</button></details></li>'
+            '<select>%s</select><button type="button" class="btn mini" data-link="%s">Link</button></details></li>'
             % (esc(path), esc(path), "<small>linked to %s for this session</small>" % esc(linked) if linked else "",
                options(targets, ""), esc(path)))
-    return ('<aside id="unlinked"><h2>Config files not linked to a project</h2><small>Linking opens the file '
-            "as that project's for this session; the list is not changed.</small><ul>%s</ul></aside>"
+    return ('<section class="card" id="unlinked"><h2>Config files not linked to a project</h2><small>Linking opens '
+            "the file as that project's for this session; the list is not changed.</small><ul>%s</ul></section>"
             % ("".join(items) or "<li>None.</li>"))
 
 
@@ -419,8 +419,8 @@ def fleet_body(scope, global_path):
                              "checkout, or add one below.</p>")
     body = ('<div class="layout"><main><h1>Fleet</h1><p class="meta">%s</p>%s'
             '<div class="fleet-wrap"><div><div class="fleet">%s</div>%s</div>%s</div>'
-            '<form id="add"><h2>Add a project…</h2><input name="path" size="60" '
-            'placeholder="/absolute/path/to/a/checkout" aria-label="Checkout path"> <button>Add</button>'
+            '<form id="add" class="card"><h2>Add a project…</h2><div class="addrow"><input name="path" '
+            'placeholder="/absolute/path/to/a/checkout" aria-label="Checkout path"><button class="btn">Add</button></div>'
             "<small>A folder holding .git; <code>talos.sh map</code> runs there, offline.</small>"
             '<p class="error" role="alert"></p></form>%s</main></div>'
             % (esc("%d project%s registered, newest first." % (len(cards), "" if len(cards) == 1 else "s")),
