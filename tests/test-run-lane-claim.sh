@@ -5,7 +5,9 @@
 # lane is `stop action=wait reason=no-free-lane` (exit 0) before any `next`.
 #   AC1 concurrent starts take different homes; the fourth start finds none free
 #   AC2 a dead pid on this host is reclaimed; another host's claim never is
-#   AC3 a lane home with uncommitted tracked changes is skipped, named on stderr
+#   AC3 a lane home with uncommitted tracked changes, or a checkout of another
+#       repo (neither the same git common dir nor the same origin URL), is
+#       skipped, named on stderr
 #   AC4 the claim goes on a normal exit, on SIGTERM and on `run --stop`, and the
 #       image the run execs after a merge still holds it
 # The fixture is talos-run-sections.sh's part 0 (stubbed providers). `next` is
@@ -56,6 +58,8 @@ lanes_fixture() {
     git -C "$LANES/lane$_i" init -q
     git -C "$LANES/lane$_i" config user.name talos-test
     git -C "$LANES/lane$_i" config user.email test@talos.invalid
+    # A clone of the sandbox repo: the same origin (helpers.sh make_sandbox).
+    git -C "$LANES/lane$_i" remote add origin git@github.com:acme/widget.git
     printf 'x\n' > "$LANES/lane$_i/tracked.txt"
     git -C "$LANES/lane$_i" add tracked.txt
     git -C "$LANES/lane$_i" commit -q -m init
@@ -150,6 +154,25 @@ lanes_fixture 1
 printf 'u\n' > "$LANES/lane1/untracked.txt"
 rn --lane auto
 assert_contains "$(journal)" "next cwd=$(lane 1) " "AC3 an untracked file alone does not skip a home"
+
+# A home that is a checkout of another repo (another origin, or none, and its own
+# git dir) is skipped with one stderr line, under auto and under --lane <dir>.
+lanes_fixture 3
+git -C "$LANES/lane1" remote set-url origin git@github.com:other/repo.git
+git -C "$LANES/lane2" remote remove origin
+rn --lane auto
+assert_eq "1" "$(grep -c "lane skip $(lane 1) reason=other-repo" "$ERR")" "AC3 a home of another repo (other origin) is skipped, named on stderr"
+assert_eq "1" "$(grep -c "lane skip $(lane 2) reason=other-repo" "$ERR")" "AC3 a home of another repo (no origin, own git dir) is skipped, named on stderr"
+assert_contains "$(journal)" "next cwd=$(lane 3) " "AC3 the home of this repo after them is claimed"
+assert_file_absent "$LANES/lane1/.talos-lane-claim" "AC3 the other-origin home gets no claim"
+assert_file_absent "$LANES/lane2/.talos-lane-claim" "AC3 the no-origin home gets no claim"
+lanes_fixture 1
+git -C "$LANES/lane1" remote set-url origin git@github.com:other/repo.git
+rn --lane "$LANES/lane1"
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC3 --lane <dir> of another repo answers no-free-lane"
+assert_eq "1" "$(grep -c "lane skip $(lane 1) reason=other-repo" "$ERR")" "AC3 --lane <dir> of another repo is named on stderr"
+assert_file_absent "$LANES/lane1/.talos-lane-claim" "AC3 --lane <dir> of another repo gets no claim"
+assert_eq "0" "$(journal | grep -c '^next ')" "AC3 --lane <dir> of another repo runs no next"
 
 # ── AC4: the claim's life ───────────────────────────────────────────────────
 # A normal exit.
