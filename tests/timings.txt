@@ -332,6 +332,7 @@
 30 test-run-docs-worktree.sh
 8 test-run-end-event.sh
 42 test-run-id-740.sh
+40 test-run-lane-claim.sh
 52 test-run-repeat-stamped-671.sh
 25 test-run-stop-now-1139.sh
 20 test-run-stop-waits-1134.sh
@@ -343,6 +344,7 @@
 1 test-run-tests-timings-select.sh
 6 test-run-tests-timings.sh
 38 test-run-verdict-stamp-708.sh
+25 test-run-wait-retry.sh
 11 test-runner-conformance.sh
 159 test-runner-failover.sh
 99 test-runner-usage.sh
