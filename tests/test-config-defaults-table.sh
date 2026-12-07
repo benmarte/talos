@@ -48,7 +48,8 @@ agents.claude_allowed_tools agents.claude_permission_mode agents.roles.*.claude_
 agents.fallback agents.roles.*.fallback agents.provider_down_s agents.stage_timeout_s agents.roles.*.stage_timeout_s agents.context_window agents.roles.*.context_window agents.capture_usage agents.claude_api_credits agents.profile agents.mode projects.* limits.max_fix_attempts
 limits.max_total_dispatches limits.same_area_rounds limits.max_retries limits.tokens_per_issue limits.warn_at
 spend.comment pr.draft pr.ready_gate ci.parallel_with_qa ci.known_flakes markers.trusted_authors markers.verify_authors
-hooks.pre_dispatch hooks.post_stage hooks.timeout_s events.enabled events.path map.enabled"
+hooks.pre_dispatch hooks.post_stage hooks.timeout_s events.enabled events.path map.enabled
+run.lanes_dir run.on_wait"
 
 _table_keys="$( . "$DEFAULTS_SH"; _talos_defaults_keys | LC_ALL=C sort )"
 _old_sorted="$(printf '%s\n' $OLD_KEYS | LC_ALL=C sort)"

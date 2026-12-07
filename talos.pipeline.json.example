@@ -223,5 +223,10 @@
 
   "map": {
     "enabled": true
+  },
+
+  "run": {
+    "lanes_dir": "",
+    "on_wait": "exit"
   }
 }

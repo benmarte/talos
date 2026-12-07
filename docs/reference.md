@@ -14,7 +14,7 @@ Paths such as `scripts/talos.sh` are relative to the Talos install (`~/.talos` a
 | --- | --- |
 | `/talos:pipeline` (Claude Code) | Code-driven by default: the session follows [SKILL.md](../skills/pipeline/SKILL.md), starts `talos.sh run` once and acts only on the driver's end line. No stage relay reaches the session's context. |
 | `Read ~/.talos/skills/pipeline/SKILL.md and follow it` (any other agent) | The same playbook. |
-| `bash scripts/talos.sh run [--issue N] [--max-iterations n]` | The driver itself, with no session around it: code drives, an LLM still does every stage. Without `--issue` it drains the queue; `run --stop` ends it at the top of the next pass. |
+| `bash scripts/talos.sh run [--issue N] [--max-iterations n] [--lane auto\|<dir>] [--wait-retry]` | The driver itself, with no session around it: code drives, an LLM still does every stage. Without `--issue` it drains the queue; `run --stop` ends it at the top of the next pass. `--lane` claims a free lane home first and `--wait-retry` sleeps through a `wait` instead of exiting ([Multi-lane repos](#multi-lane-repos)). |
 
 **`execution.orchestrator`** (`code`, the default, or `llm`) picks who drives. `llm` is the opt-in for the LLM-per-stage loop: the session calls `next`, `prompt`, `done` and the gates itself, one stage at a time, from `skills/pipeline/refs/llm-loop.md`. `talos.sh env` prints the effective mode as `ORCHESTRATOR=code|llm`; it is `llm` whatever the key says under `vcs.provider: file`, which the driver cannot run (one stderr line says why), and an unknown value reads as `code`.
 
@@ -401,7 +401,7 @@ Every change is listed in [CHANGELOG.md](../CHANGELOG.md).
 3. `bash ~/.talos/scripts/bootstrap-labels.sh [owner/repo]` creates or updates the `pipeline:*`, approval and control labels (`spec:ready`, `skip-qa`, `epic`, `p0`-`p2`) and the display-only `talos:stage:<role>` labels (used only with `board.stage_label`). Idempotent; needs `gh` (GitHub only).
 4. `bash ~/.talos/scripts/bootstrap-board.sh [owner/project_number]` adds the missing Status options (In progress, In review, Done, Blocked, Ready) to `board.status_field` (it does not create the field). Azure: validates `board.azure_states.*`; GitLab: checks labels; file provider or `board.enabled: false`: no-op.
 5. Queue: `gh issue edit 42 --add-label pipeline:ready`, or a `- [ ] task` line in `plan.md` (file mode).
-6. Run: `/talos:pipeline` in Claude Code; any other agent: `Read ~/.talos/skills/pipeline/SKILL.md and follow it`. Without an orchestrator session: `bash ~/.talos/scripts/talos.sh run [--issue <N>] [--max-iterations <n>]` (default 20 passes; a long drain passes a larger number). It loops `talos.sh next`, dispatches stages through `pipeline-agent.sh` and runs the gates in code. Started without `--issue` it drains the queue in priority order: after each merge the checkout is back on the base branch and the next pass runs. Exit codes: 0 on a clean stop (ask-owner, a stage block, a wait, a requested stop, the iteration cap), 1 on an unreadable state and on the stops that need a person's fix (`provider-failed`, `merge-failed`, `worktree-unavailable`, `ready-pr-failed`, and the ones `next` passes through such as `max-fix-attempts` and `budget-exceeded`). Re-run to resume. `talos.sh run --stop` asks a running run to stop at the top of its next pass.
+6. Run: `/talos:pipeline` in Claude Code; any other agent: `Read ~/.talos/skills/pipeline/SKILL.md and follow it`. Without an orchestrator session: `bash ~/.talos/scripts/talos.sh run [--issue <N>] [--max-iterations <n>] [--lane auto|<dir>] [--wait-retry]` (default 20 passes; a long drain passes a larger number; `--lane` and `--wait-retry` are described under [Multi-lane repos](#multi-lane-repos)). It loops `talos.sh next`, dispatches stages through `pipeline-agent.sh` and runs the gates in code. Started without `--issue` it drains the queue in priority order: after each merge the checkout is back on the base branch and the next pass runs. Exit codes: 0 on a clean stop (ask-owner, a stage block, a wait, a requested stop, the iteration cap), 1 on an unreadable state and on the stops that need a person's fix (`provider-failed`, `merge-failed`, `worktree-unavailable`, `ready-pr-failed`, and the ones `next` passes through such as `max-fix-attempts` and `budget-exceeded`). Re-run to resume. `talos.sh run --stop` asks a running run to stop at the top of its next pass.
 
 ### Per harness
 
@@ -872,6 +872,13 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | Key | Type | Default | Env override | Scope |
 |---|---|---|---|---|
 | `map.enabled` | bool | `true` | - | any |
+
+#### run.*
+
+| Key | Type | Default | Env override | Scope |
+|---|---|---|---|---|
+| `run.lanes_dir` | path | - | - | any |
+| `run.on_wait` | enum | `exit` | - | any |
 
 <!-- config-table:end -->
 
@@ -1444,6 +1451,15 @@ Several lanes (say `main` and an experiment branch, each with its own config) ca
 
 - `list-prs`: each lane's `base_branch` is passed to the GitHub `list-prs`, so a lane sees only PRs aimed at its base.
 - `sweep`: it would delete an inline runner's lane-home checkout. Mark each home once: `touch <lane-home>/.talos-lane-home` (untracked). `sweep` and `remove` never delete a marked directory. With more than one marker in the repo, `sweep` does nothing (exit 0) unless `TALOS_SWEEP_ALL_LANES=1`; `remove <N>` is unaffected. With one marker the sweep still runs repo-wide and spares only that home; mark every lane home (two or more markers make `sweep` a no-op) or none.
+
+**One driver per lane home.** Start each driver with `talos.sh run --lane auto` (or `--lane <dir>` for one home). It takes the first marked home with no live driver, in sorted-path order, from the directories marked `.talos-lane-home` directly under `run.lanes_dir` (default: the parent directory of the repo's top-level; a relative path is read from the top-level), plus the top-level itself when it is marked. The claim is the file `<lane-home>/.talos-lane-claim` (`pid=<pid> host=<host> started=<utc>`), created atomically, so two drivers started at once take two homes. A claim whose process is gone on the same host is stale and taken over; a claim written on another host is never taken over (remove it by hand once that driver is gone). A home with uncommitted tracked changes is skipped with one stderr line, `lane skip <path> reason=dirty`, and so is a home that is not a checkout of this repo (neither a worktree sharing its git directory nor a clone with the same `origin` URL), `lane skip <path> reason=other-repo`, under `--lane <dir>` too. The driver then runs in that home and removes the claim when it ends (a normal end, `run --stop`, SIGTERM or SIGINT), keeping it across its own restart after a merge. With no free home the driver prints `stop action=wait reason=no-free-lane` and exits 0 before it reads any state. The claim file is added to the repo's `info/exclude`.
+
+**Waiting instead of exiting.** `talos.sh run --wait-retry`, or `run.on_wait: retry` in the config (default `exit`; the flag wins), keeps a driver up while nothing is routable: a `wait` answer of `next` that would end the run (`cap`, `lease`, `rate-limited`, ...) prints nothing, sleeps and asks `next` again, and a retried pass does not count against `--max-iterations`. Only `next`'s answers are retried; the driver's own waits still end it, as without the flag: the provider-quota wait (at start-up and after a stage dispatch), a rate limit the driver itself meets, `lease` when the driver cannot take an issue's lease, `base-synced` and `ci-pending`. The sleep is the answer's `retry_after_s` (at most 900 s), else 60 s doubling per consecutive wait up to 900 s, back to 60 s after a pass that dispatches or merges; each sleep is one stderr line, `wait-retry sleep=<s> reason=<reason> attempt=<n>`. `run --stop` (and `run --stop --now`) ends a sleeping driver within a second. `ask-owner`, a `block` verdict and a failure end the driver too: restarting a driver that exited on `block` or a failure remains the operator's job (Talos runs no supervisor).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `run.lanes_dir` | empty | Where `run --lane auto` looks for marked lane homes; empty means the parent of the repo top-level |
+| `run.on_wait` | `exit` | `retry` makes every `run` behave as `run --wait-retry` |
 
 ### Multi-user claims
 

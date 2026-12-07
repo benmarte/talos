@@ -209,9 +209,12 @@ _events_path_leaves_common() {
 # Never fails: outside a git repo, or when info/exclude cannot be written,
 # this is a no-op (the in-tree writes degrade to exactly their pre-#517
 # committable behaviour; the relocated run state stays safe regardless).
+#
+# An optional second argument is the pattern to add instead of `.talos/` (#1217:
+# `talos.sh run --lane` adds `.talos-lane-claim` for the lane home it claims).
 _TALOS_IGNORE_WARNED=""
 _talos_ignore_in_tree() {
-  local where="${1:-.}" common excl
+  local where="${1:-.}" pat="${2:-.talos/}" common excl
   common="$(git -C "$where" rev-parse --git-common-dir 2>/dev/null)" || return 0
   [ -n "$common" ] || return 0
   case "$common" in
@@ -226,11 +229,11 @@ _talos_ignore_in_tree() {
     fi
   fi
   excl="$common/info/exclude"
-  if [ -f "$excl" ] && grep -qxF '.talos/' "$excl" 2>/dev/null; then
+  if [ -f "$excl" ] && grep -qxF "$pat" "$excl" 2>/dev/null; then
     return 0
   fi
   mkdir -p "$common/info" 2>/dev/null || return 0
-  printf '.talos/\n' >> "$excl" 2>/dev/null || return 0
+  printf '%s\n' "$pat" >> "$excl" 2>/dev/null || return 0
   return 0
 }
 
