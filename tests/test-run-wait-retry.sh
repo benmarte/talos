@@ -17,6 +17,8 @@
 set -u
 . "$(dirname "$0")/helpers.sh"
 TALOS_RUN_PART=0 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
+# The stubbed hooks read stdin: a run here never inherits the caller's.
+exec < /dev/null
 
 mv "$GS/talos.sh" "$GS/talos-real.sh"
 cat > "$GS/talos.sh" <<'TALOS_lanewrapK7qXv2Mn'

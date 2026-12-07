@@ -604,6 +604,23 @@
 #         reads it at the top of every pass, before `next`, deletes it and ends
 #         with `stop reason=stop-requested` (exit 0), so the stage that was running
 #         finishes first. A run started fresh deletes a leftover request.
+#         `run --lane auto|<dir>` (#1217) first claims a lane home: `auto` takes
+#         the first free directory (sorted path) marked `.talos-lane-home` under
+#         `run.lanes_dir` (default: the parent of the repo top-level), plus the
+#         top-level itself when marked. The claim is `<home>/.talos-lane-claim`
+#         (`pid=<pid> host=<host> started=<utc>`, an exclusive create); a claim of
+#         a dead pid on this host is reclaimed, another host's never; a home with
+#         uncommitted tracked changes is skipped (stderr `lane skip <path>
+#         reason=dirty`). The run then works in that home and releases the claim
+#         on every exit (TERM and INT included), keeping it across the exec after
+#         a merge. No free home: `stop action=wait reason=no-free-lane`, exit 0,
+#         before any `next`. `run --wait-retry` (or `run.on_wait: retry`) turns a
+#         terminal `action=wait` of the pass loop into a sleep and another `next`
+#         (a retried pass is not counted): `retry_after_s` (at most 900 s) or 60 s
+#         doubling to 900, reset by a pass that dispatches or merges, with one
+#         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
+#         --stop` ends the sleep within a second. The provider-quota start,
+#         ask-owner, block and failure ends stay ends.
 #         The other ends: `stop reason=iterations-exhausted max=<n>` (the pass
 #         cap, exit 0), `stop reason=stage-blocked role=<role>` (a stage ended
 #         `BLOCKED:`, exit 0), `stop reason=provider-failed rc=<75|69>
@@ -6800,6 +6817,8 @@ print(last)' "$_TALOS_OUT" 2>/dev/null)"
   # This run's lane record goes before the render, unless the run goes on by exec (#878).
   [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_lane clear
   [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_run_pidfile clear
+  # The lane home's claim (#1217), unless the run goes on by exec.
+  [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_lane_release
   # The run_end event, before the render so the map reads it. Best effort, silent.
   [ -z "$_end" ] || [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "$_end" ${_TALOS_RUN_ISSUE:+--issue "$_TALOS_RUN_ISSUE"} >/dev/null 2>&1 || :
@@ -6973,6 +6992,197 @@ _talos_run_pidfile() {
   esac
 }
 
+# ── run --lane, run --wait-retry (#1217) ─────────────────────────────────────
+# _TALOS_LANE_PY <claim|release> <pid> ...: a lane home's claim file,
+# <lane>/.talos-lane-claim, one line `pid=<pid> host=<host> started=<utc>`.
+#   claim <pid> <dir> <root> <top>: the candidates are <dir> alone when it is
+#     not empty, else every depth-1 directory under <root> holding
+#     .talos-lane-home, and <top> when marked, in sorted-path order. A claim
+#     naming <pid> on this host is adopted (the run's own, across its re-execs);
+#     one from another host, or naming a live or unreadable pid, holds its home;
+#     one naming a dead pid on this host is stale and reclaimed. A home with
+#     uncommitted tracked changes is skipped with one stderr line `lane skip
+#     <path> reason=dirty`. The claim is an O_EXCL create under an flock of the
+#     home directory, so two runs never take one home. Prints the home, exit 0;
+#     exit 1 when none is free.
+#   release <pid> <dir>: removes <dir>'s claim when it still names <pid> on this
+#     host. Never fails.
+_TALOS_LANE_PY='
+import datetime, fcntl, os, socket, subprocess, sys
+NAME = ".talos-lane-claim"
+mode, pid = sys.argv[1], sys.argv[2]
+host = socket.gethostname()
+
+def read(path):
+    try:
+        with open(path) as f:
+            line = f.read(512)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {}
+    d = {}
+    for tok in line.split():
+        k, _, v = tok.partition("=")
+        d[k] = v
+    return d
+
+def alive(p):
+    # A pid that is not a plain number counts as live: never steal a home.
+    if not p.isdigit() or len(p) > 9:
+        return True
+    try:
+        os.kill(int(p), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+def locked(lane, fn):
+    try:
+        fd = os.open(lane, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fn()
+    finally:
+        os.close(fd)
+
+if mode == "release":
+    lane = sys.argv[3]
+    path = os.path.join(lane, NAME)
+    def drop():
+        c = read(path)
+        if c and c.get("pid") == pid and c.get("host") == host:
+            os.unlink(path)
+        return True
+    try:
+        locked(lane, drop)
+    except OSError:
+        pass
+    sys.exit(0)
+
+explicit, root, top = sys.argv[3], sys.argv[4], sys.argv[5]
+if explicit:
+    lanes = [os.path.realpath(explicit)]
+else:
+    found = set()
+    if root and os.path.isdir(root):
+        for e in os.scandir(root):
+            try:
+                if e.is_dir() and os.path.isfile(os.path.join(e.path, ".talos-lane-home")):
+                    found.add(os.path.realpath(e.path))
+            except OSError:
+                pass
+    if top and os.path.isfile(os.path.join(top, ".talos-lane-home")):
+        found.add(os.path.realpath(top))
+    lanes = sorted(found)
+
+def own(c):
+    return bool(c) and c.get("pid") == pid and c.get("host") == host
+
+def held(c):
+    return c is not None and not own(c) and (c.get("host") != host or alive(c.get("pid", "")))
+
+for lane in lanes:
+    path = os.path.join(lane, NAME)
+    c = read(path)
+    if own(c):
+        print(lane)
+        sys.exit(0)
+    if held(c):
+        continue
+    r = subprocess.run(["git", "-C", lane, "status", "--porcelain", "--untracked-files=no"],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if r.returncode != 0 or r.stdout.strip():
+        sys.stderr.write("lane skip %s reason=%s\n" % (lane, "dirty" if r.returncode == 0 else "unreadable"))
+        continue
+    def take():
+        c = read(path)
+        if own(c):
+            return True
+        if held(c):
+            return False
+        if c is not None:
+            os.unlink(path)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with os.fdopen(fd, "w") as f:
+            f.write("pid=%s host=%s started=%s\n" % (pid, host, now))
+        return True
+    try:
+        if locked(lane, take):
+            print(lane)
+            sys.exit(0)
+    except OSError:
+        continue
+sys.exit(1)
+'
+
+# _talos_lane_claim <auto|dir>: claim a lane home for this run (pid $$); the home
+# in _TALOS_LANE_DIR, rc 1 when none is free. The search root of `auto` is
+# run.lanes_dir (relative to the repo top-level), else the top-level's parent.
+# Runs before the scratch dir exists, so the config is read straight from
+# pipeline-config.sh; an unreadable config stops the run.
+_TALOS_LANE_DIR=""
+_talos_lane_claim() {
+  local _dir="" _root="" _top _out
+  _top="$(git rev-parse --show-toplevel 2>/dev/null)" || _top=""
+  if [ "$1" = auto ]; then
+    _root="$(bash "$SCRIPT_DIR/pipeline-config.sh" run.lanes_dir "")" || _talos_stop config-unreadable
+    if [ -z "$_root" ]; then
+      [ -z "$_top" ] || _root="$(dirname "$_top")"
+    else
+      case "$_root" in /*) ;; *) _root="${_top:-$PWD}/$_root" ;; esac
+    fi
+  else
+    _dir="$1"
+  fi
+  _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_dir" "$_root" "$_top")" || return 1
+  [ -n "$_out" ] && [ -d "$_out" ] || return 1
+  _TALOS_LANE_DIR="$_out"
+}
+
+# _talos_lane_release: drop this run's claim (best effort, any number of times).
+_talos_lane_release() {
+  [ -n "${_TALOS_LANE_DIR:-}" ] || return 0
+  python3 -I -c "$_TALOS_LANE_PY" release "$$" "$_TALOS_LANE_DIR" 2>/dev/null || :
+}
+
+# _talos_run_wait_retry <wait line>: the sleep of `run --wait-retry` before the
+# pass loop asks `next` again. retry_after_s=<s> on the line is the sleep (at most
+# 900 s); else 60 s doubling per consecutive wait (_RUN_WR_N, reset by a pass that
+# dispatches or merges), capped at 900. One stderr line names it; the sleep runs
+# in 1 s ticks (each a real `sleep` of TALOS_RETRY_SLEEP_SCALE seconds, default
+# 1) and a `run --stop` request ends the run within one tick.
+_RUN_WR_N=0
+_talos_run_wait_retry() {
+  local _r _s _t=0 _k=1 _scale="${TALOS_RETRY_SLEEP_SCALE:-1}"
+  _r="$(sed -n 's/^action=wait reason=\([a-z0-9-]*\).*/\1/p' <<<"$1")"
+  _s="$(sed -n 's/.* retry_after_s=\([0-9]*\).*/\1/p' <<<"$1")"
+  _RUN_WR_N=$((_RUN_WR_N + 1))
+  if [ -n "$_s" ]; then
+    { [ "${#_s}" -le 6 ] && [ "$_s" -le 900 ]; } || _s=900
+  else
+    _s=60
+    while [ "$_k" -lt "$_RUN_WR_N" ] && [ "$_s" -lt 900 ]; do _s=$((_s * 2)); _k=$((_k + 1)); done
+    [ "$_s" -le 900 ] || _s=900
+  fi
+  [[ "$_scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _scale=1
+  echo "wait-retry sleep=$_s reason=${_r:-unknown} attempt=$_RUN_WR_N" >&2
+  while [ "$_t" -lt "$_s" ]; do
+    if [ -n "$_stopf" ] && [ -e "$_stopf" ]; then
+      rm -f "$_stopf"
+      _talos_emit stop "reason=stop-requested"
+      _talos_end
+    fi
+    sleep "$_scale"
+    _t=$((_t + 1))
+  done
+}
+
 # _talos_proc_cwd <pid>: the process's working directory, or nothing.
 _talos_proc_cwd() {
   if [ -d "/proc/$1" ]; then
@@ -7047,6 +7257,8 @@ _talos_run_continue() {
   _talos_run_exit_hooks
   trap - EXIT
   TALOS_RUN_PASSES="$$:$2"; export TALOS_RUN_PASSES
+  [ -z "${_TALOS_LANE_DIR:-}" ] || { TALOS_RUN_LANE_DIR="$$:$_TALOS_LANE_DIR"; export TALOS_RUN_LANE_DIR; }
+  [ "${_RUN_ON_WAIT:-}" != retry ] || { TALOS_RUN_ON_WAIT="$$:retry"; export TALOS_RUN_ON_WAIT; }
   exec bash "$SCRIPT_DIR/talos.sh" run --max-iterations "$1"
 }
 
@@ -7091,14 +7303,18 @@ _talos_run_loop() {
     printf 'stop=requested\n'
     return 0
   fi
-  local _argv=("$@")
+  local _argv=("$@") _lane="" _i
+  _RUN_ON_WAIT=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --issue) _issue="${2:-}"; shift 2 ;;
       --max-iterations) _max="$2"; shift 2 ;;
+      --lane) [ "$#" -ge 2 ] || _talos_stop usage 2; _lane="$2"; shift 2 ;;
+      --wait-retry) _RUN_ON_WAIT=retry; shift ;;
       *) _talos_stop usage 2 ;;
     esac
   done
+  [ -z "$_lane" ] || [ "$_lane" = auto ] || [ -d "$_lane" ] || _talos_stop usage 2
   [ -z "$_issue" ] || _talos_isnum "$_issue" || _talos_stop usage 2
   _TALOS_RUN_ISSUE="$_issue"   # the run_end event's issue when the stop line names none
   [ -z "$_max" ] || _talos_isnum "$_max" || _talos_stop usage 2
@@ -7113,6 +7329,30 @@ _talos_run_loop() {
       if _talos_isnum "$_r" && [ "${#_r}" -le 9 ]; then _iter="$_r"; _fresh=0; fi ;;
   esac
   unset TALOS_RUN_PASSES
+  # #1217: the lane home and the wait-retry setting cross the exec after a merge
+  # the same way (_talos_run_continue), honoured only by the process they name.
+  case "${TALOS_RUN_LANE_DIR:-}" in "$$:"?*) [ -n "$_lane" ] || _lane="${TALOS_RUN_LANE_DIR#*:}" ;; esac
+  case "${TALOS_RUN_ON_WAIT:-}" in "$$:retry") _RUN_ON_WAIT=retry ;; esac
+  unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT
+  # #1217: `--lane auto|<dir>` claims a lane home before anything else runs, and
+  # the run works there. The claim names this pid, which the setpgid exec below
+  # and the exec after a merge keep, so each new image adopts its own claim
+  # (`--lane auto` becomes `--lane <home>`). No free home ends the run on a wait,
+  # before any `next`. Until the exit hooks exist, the EXIT trap releases it.
+  if [ -n "$_lane" ]; then
+    if ! _talos_lane_claim "$_lane"; then
+      printf 'stop action=wait reason=no-free-lane\n'
+      exit 0
+    fi
+    # A TERM or INT ends the run through its exit hooks, which release the claim.
+    trap '_talos_lane_release' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    cd "$_TALOS_LANE_DIR" || exit 1
+    for _i in "${!_argv[@]}"; do
+      [ "${_argv[$_i]}" != --lane ] || _argv[$((_i + 1))]="$_TALOS_LANE_DIR"
+    done
+  fi
   # #1134 (from #1139): each run is the leader of its own process group, so
   # `run --stop --now` signals this run's driver and its stage children (claude,
   # pi and theirs) and nothing else on the host. setpgid, not setsid: the run
@@ -7144,6 +7384,10 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # the first stage dispatch -- never via a tracked .gitignore commit.
   # Idempotent and never fails outside a repository.
   _talos_ignore_in_tree
+  # #1217: the claim file is never untracked work in the lane home.
+  [ -z "$_TALOS_LANE_DIR" ] || _talos_ignore_in_tree "$_TALOS_LANE_DIR" .talos-lane-claim
+  # #1217: run.on_wait: retry is --wait-retry from the config; the flag wins.
+  [ "${_RUN_ON_WAIT:-}" = retry ] || [ "$(cfg run.on_wait)" != retry ] || _RUN_ON_WAIT=retry
   # Once per run: the pass after a merge's exec is the same run.
   [ "$_fresh" -eq 0 ] || _talos_run_dirty
   TALOS_RUN_PID="$$"; export TALOS_RUN_PID
@@ -7287,6 +7531,9 @@ for ent in data.values():
         _talos_emit stop "$_act"; _talos_end ;;
       "action=wait reason=rate-limited"*)
         # The provider's quota is spent (#1004): every walk below reads it again.
+        # Under --wait-retry (#1217) the run sleeps and asks again instead; a
+        # retried pass is not counted.
+        if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue; fi
         _talos_emit stop "$_act"; _talos_end ;;
       "action=wait reason="*)
         # The queue drained (or the issue is lease-held): work the in-flight
@@ -7309,6 +7556,7 @@ for ent in data.values():
             "action=dispatch stage="*" issue="*|"action=dispatch stage="*" pr="*" issue="*|"action=merge pr="*" issue="*)
               break ;;
             "action=wait reason=rate-limited"*)
+              if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue 2; fi
               _talos_emit stop "$_act"; _talos_end ;;
             "action=wait reason="*) continue ;;
             "action=ask-owner"*)
@@ -7332,14 +7580,16 @@ for ent in data.values():
                 case "$_pr" in ''|*[!0-9]*) _talos_stop state-unavailable ;; esac
                 case "$_n" in ''|*[!0-9]*) _talos_stop state-unavailable ;; esac
                 # A kept fix round goes before anything is marked ready (#1189).
+                _RUN_WR_N=0
                 ! _talos_run_fix_resume "$_act" 1 || continue
                 _talos_run_draft_complete "$_pr" "$_n"
                 continue ;;
               "action=wait reason=blocked"*)
                 # A PR the last run left blocked by a review finding (#639): a
                 # run on its issue takes it to the fix round.
-                if [ -n "$_issue" ] && _talos_run_blocked_pr "$_issue"; then continue; fi ;;
+                if [ -n "$_issue" ] && _talos_run_blocked_pr "$_issue"; then _RUN_WR_N=0; continue; fi ;;
             esac
+            if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue; fi
             _talos_emit stop "$_act"
             _talos_end ;;
         esac ;;
@@ -7352,6 +7602,7 @@ for ent in data.values():
       *) _talos_stop state-unavailable ;;
     esac
     _RUN_ACT="${_act#action=}"
+    _RUN_WR_N=0   # a pass that dispatches or merges resets the wait-retry backoff (#1217)
     # A fix round the rate limit ended goes before the stage `next` names for
     # its unchanged head (#1189). A developer answer is the owner's newer reply.
     case "$_RUN_ACT" in
