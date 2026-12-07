@@ -786,6 +786,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `agents.roles.*.model` | str | derived | - | any |
 | `agents.roles.*.runner` | enum | derived | - | any |
 | `agents.roles.*.runner_cmd` | str | derived | - | any |
+| `agents.roles.*.profile` | str | derived | - | any |
 | `agents.roles.*.claude_allowed_tools` | list | derived | - | any |
 | `agents.roles.*.claude_permission_mode` | enum | derived | - | any |
 | `agents.roles.*.restamp_model` | str | derived | - | any |
@@ -890,7 +891,7 @@ Invocations (the prompt is the last argument): `claude -p --setting-sources proj
 
 ### Per-role model, effort and runner
 
-Each key resolves `agents.roles.<role>.<key>`, then `agents.<key>`.
+Each key resolves `agents.roles.<role>.<key>`, then `agents.<key>` — except that `model`, `effort`, `runner` and `runner_cmd` consult a borrowed profile in between when the role sets `profile` ([Profiles](#profiles)).
 
 | Key | Effect |
 |---|---|
@@ -898,11 +899,12 @@ Each key resolves `agents.roles.<role>.<key>`, then `agents.<key>`.
 | `effort` (`low\|medium\|high\|max`) | Adapter: the built-in `claude` runner gets `--effort <level>` when one resolves (an explicit `--effort` in `agents.runner_args` wins; unset passes nothing, so the CLI default applies); `pi`, `codex`, `gemini` and `antigravity` ignore it; `custom` gets `$TALOS_EFFORT`. Native: advisory; commit `effort:` in the role file, `pipeline-agent.sh --check-effort <role>` flags a mismatch. |
 | `context_window` (int tokens, 1024-100000000) | Adapter: the built-in `claude` runner's child gets `CLAUDE_CODE_AUTO_COMPACT_WINDOW=<n>` when one resolves, unless the caller already exported that variable; `custom` gets `$TALOS_CONTEXT_WINDOW` (unset when none); `pi`, `codex`, `gemini` and `antigravity` ignore it. A claude stage on a non-Anthropic endpoint with no window resolved and no exported `CLAUDE_CODE_AUTO_COMPACT_WINDOW` prints one `talos: notice:` line naming `agents.context_window`. |
 | `runner`, `runner_cmd` | Both paths; `runner_cmd` is read only for `custom`. No per-role `runner_args`. |
+| `profile` (another profile's name) | Borrow that profile's **connection** for this role alone (#1214): `runner`, `runner_cmd`, `model`, `effort` and `claude_api_credits` resolve from its view, and `runner_args` — which has no per-role key — comes from it whole. A non-empty value on this role's own entry wins over the borrowed one. Nothing else moves: mode, prompts, gates, `claude_allowed_tools`, timeouts, `context_window`, the restamp pair and the fallback chain stay the active profile's. One hop only. See [Profiles](#profiles). |
 | `restamp_model`, `restamp_effort` | Delta re-review of a stale approval: role restamp, global restamp, then `model` / `effort`. Adapter: when the dispatch is a re-stamp (`TALOS_SHAPE=restamp`, which `talos.sh run` sets for the docs re-stamp and the LLM loop sets on every adapter re-stamp), `restamp_model` is the attempt's model (the `claude` runner's `--model`, `TALOS_MODEL`, the stage event) and the `claude` runner applies `restamp_effort` as `--effort`; a failover profile entry keeps its own `model` and `effort`. |
 
 The user-level file `${TALOS_HOME:-~/.talos}/talos.pipeline.json` applies to every repo and accepts every key except the repo-only ones; a `runner_cmd` there runs in every repo, so keep only trusted values in it.
 
-See the result with `bash scripts/pipeline-agent.sh --resolve <role>` (`runner= runner_cmd= model= effort=`) and `--resolve-all` (one row per role with `origin=project|global|session default`).
+See the result with `bash scripts/pipeline-agent.sh --resolve <role>` (`runner= runner_cmd= model= effort=`, plus ` fallback=` for a role with a chain and ` profile=<name> origin=role-profile` for a role borrowing another profile's connection) and `--resolve-all` (one row per role with `origin=project|global|session default`).
 
 Shipped `agents/*.md` carry no `model:` line: the Talos config is the only place a model is set, and `--resolve-all` warns when a role file under `.claude/agents/` or `${CLAUDE_CONFIG_DIR:-~/.claude}/agents/` has one.
 
@@ -919,6 +921,19 @@ Shipped `agents/*.md` carry no `model:` line: the Talos config is the only place
 ```
 
 - Order per key: environment, selected profile, base `agents.*`, default. A profile's `roles` merges role by role over the base `roles` (#1215): a role the profile names with a dict merges key by key (the profile wins per key), a role set to `null` drops the base entry for that role, and any other value replaces that role's entry. Roles the profile does not name keep their base entry, so `"roles": {}` clears nothing. Cross-layer example: a repo commits `agents.roles.qa.claude_allowed_tools` and the operator's user-file profile `claude` sets only `roles.security.model` — under `TALOS_PROFILE=claude` the repo's `qa` entry survives and `security.model` comes from the profile.
+- `agents.roles.<role>.profile: "<other>"` (#1214) makes one role borrow another profile's **connection**: `runner`, `runner_cmd`, `model`, `effort` and `claude_api_credits` resolve from that profile's *resolved* view (its `roles.<role>.<key>`, else its `<key>`), as if it were the active profile for this role alone, and `runner_args` — which has no per-role key — is taken from it whole. A non-empty value on the referring entry itself wins (`profile` excepted). Everything else keeps the active profile's value: mode and harness, prompts, gates, `claude_allowed_tools`, timeouts, `context_window`, the restamp pair and the fallback chain. A role borrows an endpoint, not a configuration. **One hop only**: the referenced profile's own `roles.<role>.profile` is never followed.
+
+  ```json
+  { "agents": { "profile": "local", "roles": { "adversarial": { "profile": "claude" } },
+    "profiles": {
+      "claude": { "mode": "native", "model": "opus", "claude_api_credits": true },
+      "local":  { "mode": "adapter", "model": "glm-5.3-flash",
+                  "runner_args": ["--settings", "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8080\"}}"] }
+  } } }
+  ```
+
+  Here the adversarial review runs on real Opus while every other role stays on the local gateway: the same `claude` binary, `--model opus`, no `--settings`, and the plan's API credits the `claude` profile turns on — with `local` active, `--resolve adversarial` ends `profile=claude origin=role-profile` and every other role's row is unchanged.
+- A bad reference is a config error, not a runtime condition, and is reported at config load whatever the active profile is — including none: an unknown name gives `reason=role-profile-unknown role=<r> name=<x>` (exit 4), and a reference to the active profile itself, or to a profile that points back at the referring one or at itself, gives `reason=role-profile-cycle role=<r> name=<p>` (exit 4). Both use the same `pipeline-config:` failure as `profile-unknown`. A referenced profile that exists but cannot run — its runner CLI is off `PATH`, its mode is not provided by the harness — refuses the dispatch before any runner starts: `pipeline-agent: reason=role-profile-unusable role=<r> profile=<p> detail=<why>` (exit 4). There is never a silent fallback to the active profile's endpoint: a stage told to run somewhere else either runs there or the run stops.
 - An unknown name stops the run: `reason=profile-unknown name='x' origin=env valid=...` (exit 4), never a silent fallback to the base config.
 - A profile is usable when the harness provides its mode and its runner CLI is on `PATH` (`custom`: a non-empty `runner_cmd`); with more than one candidate, a runner marked down in `providers.json` is passed over too (a lone candidate is used anyway). Candidates are `[profile, ...fallback entries naming a profile]`; the first usable is active, each one passed over is `PROFILE_SKIPPED=<name> reason=<why>`. None usable: `reason=profile-unusable` (exit 4). The one exception is map drawing: `talos.sh map` (plain, `--refresh`, `--forget`) sets `TALOS_PROFILE_RUNNER_OPTIONAL=1` for itself, and then a profile skipped only because its runner CLI is not on `PATH` (`runner-*-not-on-path`) does not stop the config load: it continues with the requested profile, since drawing a map dispatches no stage. `profile-unknown`, a harness-mode mismatch and a `custom` runner with no `runner_cmd` still fail, and `talos.sh` clears an inherited `TALOS_PROFILE_RUNNER_OPTIONAL` for every other verb, so `run`, `prompt` and `next` never relax the check.
 - `bash scripts/talos.sh env` prints `HARNESS`, `PROFILE`, `PROFILE_ORIGIN`, `HARNESS_ORIGIN`, `AGENTS_MODE`, `PROFILE_SKIPPED` and a `PROFILE_INFO` per profile once profiles are configured or `TALOS_PROFILE` / `TALOS_HARNESS` is set.

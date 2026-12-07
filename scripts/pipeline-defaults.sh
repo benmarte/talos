@@ -228,6 +228,7 @@ agents.restamp_effort	enum		derived	-	any
 agents.roles.*.model	str		derived	-	any
 agents.roles.*.runner	enum		derived	-	any
 agents.roles.*.runner_cmd	str		derived	-	any
+agents.roles.*.profile	str		derived	-	any
 agents.roles.*.claude_allowed_tools	list		derived	-	any
 agents.roles.*.claude_permission_mode	enum		derived	-	any
 agents.roles.*.restamp_model	str		derived	-	any

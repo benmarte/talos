@@ -385,25 +385,52 @@ fi
 # agents.runner / agents.runner_cmd when set. One function each, shared by
 # --resolve below and the real dispatch further down, so there is exactly
 # one place this precedence is decided.
+# _rp_val <role> <key> -- resolve one of the four connection keys (#1214):
+# runner, runner_cmd, model, effort. Precedence is the role's own entry first,
+# then -- only when agents.roles.<role>.profile names another profile -- that
+# profile's RESOLVED view for this role, then that view's global value; with no
+# reference it is exactly the old role-then-global chain. The referenced
+# profile's own `profile` key is never followed: one hop, and config load
+# rejects a reference that would need a second.
+#
+# Only these keys redirect. Everything else about the role -- mode and harness,
+# prompts, gates, claude_allowed_tools, timeouts, context_window, the restamp
+# pair, the fallback chain -- keeps the active profile's value, so a role
+# borrows a connection and not a configuration.
+_rp_val() {
+  local _role="$1" _key="$2" _v _base _ref
+  # Each key is spelled out here rather than composed from $_key: the
+  # known-keys guard (#176) reads the literal path out of the source, and a
+  # dynamic "…$_key" path would read as an undocumented key. cfg_prof takes
+  # the composed path because the profile layer is not a table key.
+  case "$_key" in
+    runner)     _v="$(cfg "agents.roles.$_role.runner")";     _base="$(cfg agents.runner)" ;;
+    runner_cmd) _v="$(cfg "agents.roles.$_role.runner_cmd")"; _base="$(cfg agents.runner_cmd)" ;;
+    model)      _v="$(cfg "agents.roles.$_role.model")";      _base="$(cfg agents.model)" ;;
+    effort)     _v="$(cfg "agents.roles.$_role.effort")";     _base="$(cfg agents.effort)" ;;
+    *)          _v=""; _base="" ;;
+  esac
+  [ -z "$_v" ] || { printf '%s' "$_v"; return 0; }
+  _ref="$(cfg "agents.roles.$_role.profile")"
+  if [ -n "$_ref" ]; then
+    _v="$(cfg_prof "$_ref" "roles.$_role.$_key")"
+    [ -n "$_v" ] || _v="$(cfg_prof "$_ref" "$_key")"
+    printf '%s' "$_v"
+    return 0
+  fi
+  printf '%s' "$_base"
+}
+
 _resolve_runner() {
-  local _role="$1" _r
-  _r="$(cfg "agents.roles.$_role.runner")"
-  [ -n "$_r" ] || _r="$(cfg agents.runner)"
-  printf '%s' "$_r"
+  _rp_val "$1" runner
 }
 
 _resolve_runner_cmd() {
-  local _role="$1" _c
-  _c="$(cfg "agents.roles.$_role.runner_cmd")"
-  [ -n "$_c" ] || _c="$(cfg agents.runner_cmd)"
-  printf '%s' "$_c"
+  _rp_val "$1" runner_cmd
 }
 
 _resolve_model() {
-  local _role="$1" _m
-  _m="$(cfg "agents.roles.$_role.model")"
-  [ -n "$_m" ] || _m="$(cfg agents.model)"
-  printf '%s' "$_m"
+  _rp_val "$1" model
 }
 
 # _resolve_effort (#271): same role-first precedence as _resolve_model above
@@ -413,10 +440,7 @@ _resolve_model() {
 # default to lean on, so it is resolved here rather than in
 # pipeline-config.sh, exactly like _resolve_model.
 _resolve_effort() {
-  local _role="$1" _e
-  _e="$(cfg "agents.roles.$_role.effort")"
-  [ -n "$_e" ] || _e="$(cfg agents.effort)"
-  printf '%s' "$_e"
+  _rp_val "$1" effort
 }
 
 # _resolve_context_window (#1225): same role-first precedence as _resolve_effort
@@ -600,7 +624,7 @@ _resolve_role_profile() {
 # native-path per-role dispatch decision (skills/pipeline/SKILL.md). Returns 2
 # on a missing role, 1 on an unknown runner.
 _verb_resolve() {
-  local _role="${1:-}" _RESOLVED_RUNNER _fb
+  local _role="${1:-}" _RESOLVED_RUNNER _fb _RP
   if [ -z "$_role" ]; then
     echo "Usage: pipeline-agent.sh --resolve <role>" >&2
     return 2
@@ -616,12 +640,16 @@ _verb_resolve() {
   # fallback= (#418): appended only when a chain resolves, so a role without
   # one keeps the exact line.
   _fb="$(_fallback_chain "$_role" "$_RESOLVED_RUNNER" 2>/dev/null | paste -sd, -)"
-  printf 'runner=%s runner_cmd=%s model=%s effort=%s%s\n' \
+  # profile=/origin= (#1214): the last columns, and only on a role that
+  # borrows another profile's connection -- every other row stays byte-identical.
+  _RP="$(cfg "agents.roles.$_role.profile")"
+  printf 'runner=%s runner_cmd=%s model=%s effort=%s%s%s\n' \
     "$_RESOLVED_RUNNER" \
     "$(_resolve_runner_cmd "$_role")" \
     "$(_resolve_model "$_role")" \
     "$(_resolve_effort "$_role")" \
-    "${_fb:+ fallback=$_fb}"
+    "${_fb:+ fallback=$_fb}" \
+    "${_RP:+ profile=$_RP origin=role-profile}"
 }
 if [ "${1:-}" = "--resolve" ]; then
   _verb_resolve "${2:-}"
@@ -1293,14 +1321,37 @@ case "$RUNNER" in
     exit 1
     ;;
 esac
+# ── Borrowed connection (#1214) ──────────────────────────────────────────────
+# agents.roles.<role>.profile makes this role use another profile's connection:
+# the four connection keys resolve through _rp_val above, and the two keys with
+# no per-role entry (runner_args, claude_api_credits) are read from the named
+# profile's resolved view here. Config load already rejected an unknown name and
+# a cycle; whether the profile it names can actually run is a runtime question,
+# so it is asked HERE, before any runner starts. A role that cannot borrow the
+# connection it was told to borrow fails with exit 4 instead of silently running
+# on the active profile's endpoint — the silent fallback is the failure this key
+# exists to prevent. _ROLE_REF stays set for the rest of the dispatch.
+_ROLE_REF="$(cfg "agents.roles.$ROLE.profile")"
+if [ -n "$_ROLE_REF" ] && [ "$(cfg_prof "$_ROLE_REF" usable)" = "no" ]; then
+  echo "pipeline-agent: reason=role-profile-unusable role=$ROLE profile=$_ROLE_REF detail=$(cfg_prof "$_ROLE_REF" reason)" >&2
+  exit 4
+fi
 echo "talos:runner role=$ROLE runner=$RUNNER" >&2
 
-# agents.runner_args comes back newline-separated (list) — build an array.
+# agents.runner_args comes back newline-separated (list) — build an array. A
+# redirected role takes the referenced profile's list whole (#1214): there is no
+# per-role runner_args key to merge, and the gateway settings belong to whoever
+# owns the connection.
+if [ -n "$_ROLE_REF" ]; then
+  _RUNNER_ARGS_SRC="$(cfg_prof "$_ROLE_REF" runner_args)"
+else
+  _RUNNER_ARGS_SRC="$(cfg agents.runner_args)"
+fi
 RUNNER_ARGS=()
 while IFS= read -r line; do
   [ -n "$line" ] && RUNNER_ARGS+=("$line")
 done <<EOF
-$(cfg agents.runner_args)
+$_RUNNER_ARGS_SRC
 EOF
 
 # ── Context-window gateway notice (#1225) ───────────────────────────────────
@@ -1942,7 +1993,14 @@ _CR_KEY="" _CR_POOL="" _CR_LOADED=""
 _cr_load() {
   [ -z "$_CR_LOADED" ] || return 0
   _CR_LOADED=1
-  [ "$(cfg agents.claude_api_credits)" = "true" ] || return 0
+  # #1214: a role that borrows another profile's connection borrows the answer
+  # to "who pays for it" with it — claude_api_credits has no per-role key, so
+  # the referenced profile's resolved value decides, not the active one's.
+  if [ -n "${_ROLE_REF:-}" ]; then
+    [ "$(cfg_prof "$_ROLE_REF" claude_api_credits)" = "true" ] || return 0
+  else
+    [ "$(cfg agents.claude_api_credits)" = "true" ] || return 0
+  fi
   [ -f "$SCRIPT_DIR/pipeline-secrets.sh" ] || return 0
   # shellcheck source=pipeline-secrets.sh
   . "$SCRIPT_DIR/pipeline-secrets.sh"

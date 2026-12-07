@@ -42,7 +42,7 @@ notifications.buzz_relay notifications.buzz_timeout_s notifications.templates_di
 notifications.threading notifications.events notifications.cmd
 notifications.cmd_timeout_s notifications.slack.webhook notifications.discord.webhook notifications.teams.webhook notifications.slack.bot_token notifications.discord.bot_token notifications.buzz.bot_key agents.runner agents.subagents agents.runner_args
 agents.runner_cmd agents.model agents.restamp_model agents.effort agents.restamp_effort
-agents.roles.*.model agents.roles.*.runner agents.roles.*.runner_cmd
+agents.roles.*.model agents.roles.*.runner agents.roles.*.runner_cmd agents.roles.*.profile
 agents.roles.*.restamp_model agents.roles.*.effort agents.roles.*.restamp_effort
 agents.claude_allowed_tools agents.claude_permission_mode agents.roles.*.claude_allowed_tools agents.roles.*.claude_permission_mode
 agents.fallback agents.roles.*.fallback agents.provider_down_s agents.stage_timeout_s agents.roles.*.stage_timeout_s agents.context_window agents.roles.*.context_window agents.capture_usage agents.claude_api_credits agents.profile agents.mode projects.* limits.max_fix_attempts
