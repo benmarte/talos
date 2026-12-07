@@ -119,6 +119,9 @@ key_of() {
   printf '%s' "$1" | python3 -I -c 'import hashlib, sys
 print("spec-" + hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])'
 }
+# key_file <file>: the same, of a file's bytes as they are (no newline stripped).
+key_file() { python3 -I -c 'import hashlib, sys
+print("spec-" + hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()[:16])' "$1"; }
 # spec_doc <labels JSON> [<spec text>]: a view-issue (and view-issue --spec) answer.
 spec_doc() {
   python3 -I -c 'import json, sys
@@ -427,7 +430,7 @@ printf 1 > "$STUB_DIR/red-check.rc"
 drv 2
 REPOSTED="$(cat "$STUB_DIR/reposted.spec" 2>/dev/null)"
 assert_contains "$REPOSTED" "revised by the driver after red-check" "AC14 control: the run re-posted the spec"
-assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: key=$(key_of "$REPOSTED")" \
+assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: key=$(key_file "$STUB_DIR/reposted.spec")" \
   "AC14 the red-check re-post re-stamps PR 12 with the re-posted spec's key"
 assert_eq "2" "$(cat "$STUB_DIR/bodies.upsert-pr-comment" 2>/dev/null | grep -c '^spec: key=')" \
   "AC14 the PR is stamped at PR_OPENED and again after the re-post"
