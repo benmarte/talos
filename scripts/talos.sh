@@ -8266,6 +8266,14 @@ _talos_run_dispatch() {
     _talos_run_plan_act "$_n" "$_CFG_CACHE_DIR/agent.out"
   fi
 
+  # #1229: a QA verify killed by the timeout may leave the issue's environment
+  # up; the repo's verify.teardown runs before `done` labels anything and before
+  # the verify-timeout stop below.
+  if [ "$_role" = qa ] && [ "$_v" = BLOCKED ] \
+     && grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | grep -q '^BLOCKED: verify: timed out after '; then
+    _talos_run_verify_teardown "$_n" "$_qawt"
+  fi
+
   # 4. The bookkeeping is always `done`'s, the final message as the summary
   # file on stdin: `done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file -`.
   _dargs=(done "$_role" --issue "$_n")
@@ -8352,6 +8360,38 @@ _talos_run_dispatch() {
           [ "${_RUN_BATCH:-0}" -eq 1 ] || _talos_run_review_fail "$_pr" "$_n" "$_role" "$_next" ;;
       esac ;;
   esac
+  return 0
+}
+
+# _talos_run_verify_teardown <issue> <checkout> (#1229): every verify.teardown
+# command (repo-only list, default empty), in order, each as `bash -c <cmd>` from
+# <checkout> through pipeline-verify.sh --issue <issue> --worktree <checkout>,
+# under a wall-clock limit of verify.timeout_ms (talos_bounded). Best effort: a
+# command that exits non-zero or is killed prints `talos: verify.teardown: <cmd>
+# exited <rc>` on stderr (<cmd> printable characters, cut to 120) and the next
+# one still runs. Output goes to the run's scratch, never to the driver's stdout.
+_talos_teardown_one() {
+  cd "$1" || exit 1
+  exec bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$2" --worktree "$1" -- bash -c "$3"
+}
+_talos_run_verify_teardown() {
+  local _n="$1" _wt="$2" _c _s _cmds
+  _cmds="$(cfg verify.teardown 2>/dev/null)"
+  [ -n "$_cmds" ] || return 0
+  [ -n "$_wt" ] || _wt="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
+  type talos_bounded >/dev/null 2>&1 || . "$SCRIPT_DIR/pipeline-bounded.sh"
+  _s="$(cfg verify.timeout_ms)"
+  _s="$(talos_pos_int "$_s" 600000)"
+  _s=$(( (_s + 999) / 1000 ))
+  while IFS= read -r _c; do
+    [ -n "$_c" ] || continue
+    talos_bounded "$_s" _talos_teardown_one "$_wt" "$_n" "$_c" \
+      < /dev/null > "$_CFG_CACHE_DIR/teardown.out" 2>&1
+    [ "$_BOUNDED_RC" -eq 0 ] || printf 'talos: verify.teardown: %s exited %s\n' \
+      "$(printf '%s' "$_c" | tr -cd '[:print:]' | cut -c1-120)" "$_BOUNDED_RC" >&2
+  done <<EOF
+$_cmds
+EOF
   return 0
 }
 

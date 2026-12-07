@@ -438,6 +438,7 @@
 10 test-vcs-wait-stop-1134.sh
 68 test-vcs.sh
 0 test-verb-parity.sh
+40 test-verify-teardown-1229.sh
 33 test-verify-timeout-cap.sh
 3 test-view-issue-large-comments.sh
 10 test-view-issue-since-stage.sh
