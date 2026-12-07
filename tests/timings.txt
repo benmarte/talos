@@ -376,6 +376,7 @@
 0 test-skill-size.sh
 6 test-spec-check-752.sh
 60 test-spec-check-id-collision.sh
+33 test-spec-changed-fix-round-1230.sh
 2 test-spec-check-stdin-892.sh
 12 test-spec-check.sh
 69 test-spec-fault-648.sh
