@@ -12,6 +12,7 @@
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
+unset TALOS_STATUSLINE_LINKS   # links on: the plain dashboard tail is pinned literally (#1237)
 
 INSTALL="$TALOS_ROOT/install.sh"
 BASH_BIN="$(command -v bash)"

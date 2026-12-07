@@ -18,7 +18,7 @@ use_stubs
 mkdir -p "$SANDBOX/tmp"
 export TMPDIR="$SANDBOX/tmp"
 export TALOS_HOME="$SANDBOX/talos-home"   # an owner's user-level config cannot leak in
-unset TALOS_TRANSCRIPT_PATH
+unset TALOS_TRANSCRIPT_PATH TALOS_STATUSLINE_LINKS   # links on: the plain dashboard tail is pinned literally (#1237)
 
 INST="$SANDBOX/inst"
 mkdir -p "$INST"

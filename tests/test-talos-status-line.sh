@@ -33,7 +33,7 @@ NOGIT="$(mktemp -d "${TMPDIR:-/tmp}/talos-nogit.XXXXXX")" || exit 1
 trap '_is_trap_owner && { [ -n "${SANDBOX:-}" ] && rm -rf "$SANDBOX"; [ -n "${NOGIT:-}" ] && rm -rf "$NOGIT"; }' EXIT
 
 export TALOS_HOME="$SANDBOX/.talos-home"
-unset COLUMNS NO_COLOR TALOS_STATUS_DEBUG
+unset COLUMNS NO_COLOR TALOS_STATUS_DEBUG TALOS_STATUSLINE_LINKS   # links on: the plain dashboard tail is pinned literally (#1237)
 
 # ts_ago SECONDS: a UTC timestamp that many seconds in the past.
 ts_ago() { python3 -I -c 'import datetime as d,sys; print((d.datetime.now(d.timezone.utc)-d.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
