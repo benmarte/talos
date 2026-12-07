@@ -12,7 +12,7 @@
 #   AC7  next keeps ci / ready when the PR is not CONFLICTING, or merge.auto is false;
 #        green and red checks go to merge with no pr-mergeable read
 #   AC8  merge.queue_ci is resolved once per run: one base-protection read, candidate
-#        everywhere, the draft is queued
+#        everywhere, the draft is queued; queue-ci inside a run answers the run's value
 #   AC9  the repro: `run --issue` dispatches the developer merge-conflict round
 #   AC10 outside a run queue-ci and `talos.sh env` resolve as today
 # AC11 is prose (docs/reference.md and the CHANGELOG).
@@ -180,6 +180,14 @@ printf 1 > "$STUB_DIR/pr-checks-required.rc"; printf 'pr-checks-required: failed
 assert_eq "merge" "$(stage12)" "AC7 red checks go to merge"
 assert_eq "0" "$(jc '^vcs pr-mergeable ')" "AC7 red checks: no pr-mergeable read"
 
+# qc10: a queue_ci=candidate config whose base-protection answers checks (pr today).
+qc10() {
+  reset_stubs
+  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "base_branch": "main", "issues": {"max_parallel": 1}, "execution": {"isolation": "branch"}, "roles": {"qa": true}, "pr": {"draft": true}, "merge": {"queue": "talos", "queue_ci": "candidate"}}' \
+    > "$SANDBOX/talos.pipeline.json"
+  printf 'checks' > "$STUB_DIR/base-protection.out"; printf 1 > "$STUB_DIR/base-protection.rc"
+}
+
 # ── AC8: merge.queue_ci resolved once per run ────────────────────────────────
 # base-protection answers checks-bypass on its first call and fails on every later one.
 col_fx draft true no
@@ -203,6 +211,10 @@ assert_eq "1" "$(jc '^vcs upsert-pr-comment 12 --marker queue ')" "AC8 the draft
 assert_not_contains "$OUT" "draft-pr" "AC8 never redispatch reason=draft-pr"
 assert_not_contains "$OUT" "reason=draft" "AC8 collect did not route the draft to the ready wait"
 assert_eq "0" "$(jc '^vcs ready-pr ')" "AC8 the draft is not marked ready"
+# The run hands its value to every child: queue-ci inside a run answers it with no read.
+qc10
+OUT="$(cd "$SANDBOX" && env "TALOS_RUN_QUEUE_CI=candidate" bash "$GC/pipeline-draft-check.sh" queue-ci 2>/dev/null)"
+assert_eq "candidate|0" "$OUT|$(jc '^vcs base-protection ')" "AC8 inside a run (the run's value set) queue-ci answers it with no read"
 
 # ── AC9: the repro end to end ────────────────────────────────────────────────
 col_fx ready true yes
@@ -221,25 +233,14 @@ assert_not_contains "$OUT" "stop action=wait reason=ci" "AC9 never stop action=w
 assert_not_contains "$OUT" "reason=draft-pr" "AC9 never redispatch reason=draft-pr"
 
 # ── AC10: outside a run, queue-ci and talos.sh env resolve as today ──────────
-qc10() {
-  reset_stubs
-  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "base_branch": "main", "issues": {"max_parallel": 1}, "execution": {"isolation": "branch"}, "roles": {"qa": true}, "pr": {"draft": true}, "merge": {"queue": "talos", "queue_ci": "candidate"}}' \
-    > "$SANDBOX/talos.pipeline.json"
-  printf 'checks' > "$STUB_DIR/base-protection.out"; printf 1 > "$STUB_DIR/base-protection.rc"
-}
 qc10
 OUT="$(cd "$SANDBOX" && bash "$GC/pipeline-draft-check.sh" queue-ci 2>"$ERR")"
 assert_eq "pr|note reason=queue-ci-protected base=main" "$OUT|$(cat "$ERR")" "AC10 standalone queue-ci: checks reads pr with the protected note"
 assert_eq "1" "$(jc '^vcs base-protection ')" "AC10 standalone queue-ci reads base-protection"
-for v in candidate bogus; do
-  qc10
-  OUT="$(cd "$SANDBOX" && env "TALOS_RUN_QUEUE_CI=$v" bash "$GC/pipeline-draft-check.sh" queue-ci 2>/dev/null)"
-  if [ "$v" = candidate ]; then
-    assert_eq "candidate|0" "$OUT|$(jc '^vcs base-protection ')" "AC10 inside a run (the run's value set) queue-ci answers it with no read"
-  else
-    assert_eq "pr|1" "$OUT|$(jc '^vcs base-protection ')" "AC10 a value that is not pr or candidate is ignored and resolved as today"
-  fi
-done
+# A value that is not pr or candidate (never one a run sets) is ignored: resolved as today.
+qc10
+OUT="$(cd "$SANDBOX" && env "TALOS_RUN_QUEUE_CI=bogus" bash "$GC/pipeline-draft-check.sh" queue-ci 2>/dev/null)"
+assert_eq "pr|1" "$OUT|$(jc '^vcs base-protection ')" "AC10 a value that is not pr or candidate is ignored and resolved as today"
 # After a run that resolved candidate, a standalone call never reuses that value.
 qc10
 OUT="$(cd "$SANDBOX" && bash "$GC/pipeline-draft-check.sh" queue-ci 2>/dev/null)"
