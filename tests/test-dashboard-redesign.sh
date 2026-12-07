@@ -185,6 +185,10 @@ elif verb == "summary":       # <field>: title, heading, where, differs, tile <n
         print(first(box, "where"))
     elif what == "differs":
         print(" ".join(n.attrs["data-differs"] for n in box.walk() if "data-differs" in n.attrs))
+    elif what == "unresolved":  # the roles the sentence names as not resolved
+        print(" ".join(n.attrs["data-unresolved"] for n in box.walk() if "data-unresolved" in n.attrs))
+    elif what == "sentence":
+        print(" ".join(p.text() for p in box.find("p")))
     elif what == "tile":
         for n in box.find(data_summary=args[1]):
             print(" ".join(b.text() for b in n.find("b")))
@@ -307,11 +311,29 @@ page() { : > "$2"; req -o "$2" -b "talos_settings=$TOKEN" "$BASE$1"; }
 # the roles the render passed (AC4).
 COPY="$BOX/scripts-copy"
 cp -R "$TALOS_ROOT/scripts" "$COPY" || exit 1
+# $BOX/resolve.mode makes --resolve-roles fail ("fail") or leave one role
+# unresolved ("drop <role>": that role's record gets exit code 1), for AC3's
+# "the resolver did not answer" cases.
 cat > "$COPY/pipeline-agent.sh" <<WRAP || exit 1
 #!/usr/bin/env bash
-[ "\${1:-}" = "--resolve-roles" ] && { shift; printf '%s\n' "\$*" > "$BOX/resolve-roles.args"; set -- --resolve-roles "\$@"; }
+if [ "\${1:-}" = "--resolve-roles" ]; then
+  shift; printf '%s\n' "\$*" > "$BOX/resolve-roles.args"; set -- --resolve-roles "\$@"
+  read -r mode drop 2>/dev/null < "$BOX/resolve.mode" || mode=""
+  case "\$mode" in
+    fail) exit 3 ;;
+    drop) bash "$AGENT_SH" "\$@" | python3 -I "$BOX/drop.py" "\$drop"; exit "\${PIPESTATUS[0]}" ;;
+  esac
+fi
 exec bash "$AGENT_SH" "\$@"
 WRAP
+cat > "$BOX/drop.py" <<'PY'
+import sys
+recs = sys.stdin.buffer.read().split(b"\0")
+for i in range(0, len(recs) - 4, 5):
+    if recs[i] == sys.argv[1].encode():
+        recs[i + 1] = b"1"
+sys.stdout.buffer.write(b"\0".join(recs))
+PY
 
 # The registry the fleet reads: four projects. Written once the server is up:
 # the launcher re-renders this checkout's map (and its registry entry) before
@@ -447,6 +469,23 @@ printf '%s\n' '{"agents": {"model": "haiku"}}' > "$GFILE"
 page /project/acme/widget "$BOX/noprofile.html"
 assert_eq "No profile, on haiku" "$(q "$BOX/noprofile.html" summary heading)" "AC3 with no profile in effect: No profile, on <model>"
 cp "$BOX/gfile.keep" "$GFILE"
+assert_contains "$(q "$PROJ" summary sentence)" "Every stage runs on $RUNNER with $MODEL, except adversarial on " \
+  "AC3 every role resolved: the sentence states the profile's runner and model, with its exceptions"
+# A role the resolver could not resolve is named as not known, never folded
+# into "every stage runs on ..." (#1238: a failed resolver is not an answer).
+echo "drop adversarial" > "$BOX/resolve.mode"
+page /project/acme/widget "$BOX/dropped.html"
+assert_eq "" "$(q "$BOX/dropped.html" summary differs)" "AC3 fixture: the unresolved role is not counted as differing"
+assert_eq "adversarial" "$(q "$BOX/dropped.html" summary unresolved)" "AC3 the sentence names the role the resolver could not resolve"
+assert_not_contains "$(q "$BOX/dropped.html" summary sentence)" "Every stage runs on" \
+  "AC3 with a role unresolved the sentence does not claim every stage runs on the profile"
+echo "fail" > "$BOX/resolve.mode"
+page /project/acme/widget "$BOX/unresolved.html"
+assert_contains "$(q "$BOX/unresolved.html" summary sentence)" "not known" \
+  "AC3 with the role resolver failed the sentence says the stages are not known"
+assert_not_contains "$(q "$BOX/unresolved.html" summary sentence)" "runs on" \
+  "AC3 with the role resolver failed the sentence states no runner"
+rm -f "$BOX/resolve.mode"
 
 # ── AC4: the Stages table ────────────────────────────────────────────────────
 assert_eq "validator pm developer qa reviewer security adversarial docs planner" "$PASSED_ROLES" \
@@ -578,13 +617,14 @@ async function page(path, to) {
   ids["#saves-to"] = element({ value: to, dataset: { prefix: PREFIX } });
   const { span, input } = field("project", "agents.effort");
   const store = new Map();
+  const clicks = [];
   const context = vm.createContext({
     document: {
       body: { dataset: { files: attr("files"), gates: attr("gates"), project: attr("project") } },
       querySelector: (s) => ids[s] || null,
       querySelectorAll: (s) => s === ".edit" ? [span] : [],
       createElement: () => element(),
-      addEventListener() {},
+      addEventListener(type, run) { if (type === "click") clicks.push(run); },
     },
     sessionStorage: { getItem: (k) => store.has(k) ? store.get(k) : null,
       setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
@@ -594,7 +634,27 @@ async function page(path, to) {
     setTimeout, clearTimeout, console,
   });
   vm.runInContext(APP, context);
-  return { ids, span, input, store };
+  // Press an Advanced table's Add (a `*` row): the served holder's data-*,
+  // a name and a value, the click going through the page's own listener.
+  const add = (data, name, text) => {
+    const holder = element({ dataset: data });
+    const parts = { ".name": element({ value: name }), ".new": element({ value: text }) };
+    holder.querySelector = (s) => parts[s] || null;
+    holder.matches = () => false;
+    const button = element({ parentElement: holder, matches: (s) => s === ".add button" });
+    for (const run of clicks) run({ target: button });
+  };
+  return { ids, span, input, store, add, html };
+}
+// The served Add holder of a `*` row whose data-prefix is `prefix`, as a dataset.
+function holderOf(html, prefix) {
+  const tag = html.match(new RegExp('<span class="add"[^>]* data-prefix="' + prefix.replace(/\./g, "\\.") + '"[^>]*>'));
+  if (!tag) throw new Error("no Add control for " + prefix + "* on the page");
+  const data = {};
+  for (const [, name, value] of tag[0].matchAll(/ data-([a-z-]+)(?:="([^"]*)")?/g)) {
+    data[name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = plain(value || "");
+  }
+  return data;
 }
 const same = (want, got) => {
   if (JSON.stringify(want) !== JSON.stringify(got)) throw new Error("want " + JSON.stringify(want) + " got " + JSON.stringify(got));
@@ -624,6 +684,32 @@ for (const [to, file, key] of [["repo", PFILE, "agents.effort"], ["me", GFILE, P
     same(false, shown.ids["#save"].disabled);
     same([file + " " + key], keys(shown.store));
   });
+  // The Advanced tables' Add follows Saves to like every other edit: a key the
+  // user file may hold lands at the target; a repo-only key is refused for
+  // the two user-file targets rather than written to the committed file.
+  const added = { repo: [PFILE, "agents.roles.qa.model"], me: [GFILE, PREFIX + ".agents.roles.qa.model"],
+    all: [GFILE, "agents.roles.qa.model"] }[to];
+  await check("AC5 an Advanced Add lands at the Saves to target (" + to + ")", async () => {
+    const shown = await page("/project/acme/widget", to);
+    shown.add({ file: "project", prefix: "agents.roles.qa.", type: "str" }, "model", "opus");
+    same([added.join(" ")], keys(shown.store));
+    same("1 change · saving to " + added[0], shown.ids["#savebar-text"].textContent);
+  });
+  await check("AC5 an Advanced Add of a repo-only key never leaves the repo file (" + to + ")", async () => {
+    const shown = await page("/project/acme/widget", to);
+    const data = holderOf(shown.html, "board.statuses.");
+    same("project", data.file);
+    shown.add(data, "todo", "Todo");
+    if (to === "repo") {
+      same([PFILE + " board.statuses.todo"], keys(shown.store));
+    } else {
+      same([], keys(shown.store));
+      same(true, shown.ids["#savebar"].hidden);
+      if (!/repo file only/.test(shown.ids["#status"].textContent)) {
+        throw new Error("no refusal shown: " + JSON.stringify(shown.ids["#status"].textContent));
+      }
+    }
+  });
 }
 process.exit(0);
 TALOS_SAVEBAR_HARNESS_Q4ZRW8
@@ -638,7 +724,7 @@ else
       FAIL) fail "$label" "$detail" ;;
     esac
   done <<<"$OUT"
-  assert_eq "6" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every page-script case reported"
+  assert_eq "12" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every page-script case reported"
 fi
 stop
 
