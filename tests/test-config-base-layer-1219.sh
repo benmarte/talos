@@ -214,6 +214,16 @@ assert_contains "$JOURNAL" "agent qa" "AC1 the run dispatched a stage"
 assert_contains "$JOURNAL" "agent qa ci_wait_s=900" "AC1 the stage resolves the base's copy, not the checkout's"
 assert_not_contains "$OUT" "stop reason=config-mutated" "AC1 ... and the run is not config-mutated"
 assert_not_contains "$DERR" "config-base" "AC1 ... with no base note"
+# Started from a subfolder of the checkout (#1110), the run still reads the
+# base's copy: the tree lookup is from the repository root, not the folder.
+TOP="$PWD"
+mkdir -p "$TOP/sub/deeper"
+cd "$TOP/sub/deeper" || exit 1
+run_driver
+cd "$TOP" || exit 1
+rmdir "$TOP/sub/deeper" "$TOP/sub"
+assert_contains "$JOURNAL" "agent qa ci_wait_s=900" "AC1 from a subfolder the stage still resolves the base's copy"
+assert_not_contains "$DERR" "config-base-absent" "AC1 ... with no false config-base-absent note"
 
 # ── AC4: an origin that cannot be read ───────────────────────────────────────
 git remote set-url origin "$SANDBOX/no-such-origin.git"
