@@ -134,6 +134,13 @@
 #       each); no AC line, no report. TALOS_QA_RESULTS then starts with
 #       `BLOCKED environment: <cmd> exited <N>`; the driver stops `reason=
 #       environment` and starts no fix round (the code is unchanged).
+#       verify.teardown (#1229, repo-only list, default empty): shell commands run
+#       once per call, in order, from the repo root through pipeline-verify.sh,
+#       before the first verify.ready command and the head run (never again in
+#       the same call), so an environment a killed verify left up is taken down
+#       first. Best effort: a command that exits non-zero prints `qa-run:
+#       verify.teardown: <cmd> exited <N>` (<cmd> printable characters, cut to
+#       120) and the run goes on; it never changes the verdict or the exit code.
 #       On a FAIL or BLOCKED verdict the run's head.out, rerun.out, red.out and
 #       frozen.out (those that exist) are copied to <repo root>/.talos/qa-run-<pr>/
 #       (replaced each run, removed by a run that passes) and `qa-run: raw output
@@ -1352,6 +1359,23 @@ _qa_ready() {
   done
 }
 
+# verify.teardown (#1229): the commands that take down an environment a killed
+# verify left up, set by qa-run and run once per call by _qa_teardown, before the
+# first verify.ready and the head run. Best effort: a failing command is one
+# `qa-run: verify.teardown: <cmd> exited <N>` line, the later ones still run, and
+# _QA_ENV_FAIL is never set (no BLOCKED environment, no verdict change).
+_QA_TEARDOWN=()
+_qa_teardown() {
+  local c r
+  for c in ${_QA_TEARDOWN[@]+"${_QA_TEARDOWN[@]}"}; do
+    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" -- \
+      bash -c "$c" > "$tmp/teardown.out" 2>&1 < /dev/null; r=$?
+    [ "$r" -eq 0 ] \
+      || printf 'qa-run: verify.teardown: %s exited %s\n' "$(printf '%s' "$c" | tr -cd '[:print:]' | cut -c1-120)" "$r"
+  done
+  return 0
+}
+
 # _qa_env_blocked: the closing of a run whose verify.ready command failed. HEAD
 # and the Tests files go back first; the verdict, the output tail and the
 # driver's results file follow. Exit 5; no AC line, no report.
@@ -1660,7 +1684,7 @@ cmd_qa_run() {
   # The raw outputs of an earlier run of this PR are replaced (#751).
   _QA_RAW_SRC="$tmp"; _QA_RAW_DST="$top/.talos/qa-run-$pr"
   rm -rf "${_QA_RAW_DST:?}"
-  _QA_READY=(); _QA_ENV_FAIL=""
+  _QA_READY=(); _QA_TEARDOWN=(); _QA_ENV_FAIL=""
   _qa_art_init "$tmp" "$top" "$pr" "$vcs"
 
   # 1. Let the sweeps find this working copy again once the PR is done (#240).
@@ -1758,6 +1782,9 @@ cmd_qa_run() {
   while IFS= read -r c; do [ -z "$c" ] || _QA_READY+=("$c"); done <<EOF
 $(cfg verify.ready 2>/dev/null)
 EOF
+  while IFS= read -r c; do [ -z "$c" ] || _QA_TEARDOWN+=("$c"); done <<EOF
+$(cfg verify.teardown 2>/dev/null)
+EOF
   _runner_pick . ${present[@]+"${present[@]}"} ${reg_present[@]+"${reg_present[@]}"} || runner_rc=$?
   case "$runner_rc" in
     4) printf 'qa-run: verdict BLOCKED spec: %s\n' "$runner_why"; return 4 ;;
@@ -1768,6 +1795,10 @@ EOF
       return 3 ;;
   esac
   label="${runner:-targeted}"
+
+  # 8. verify.teardown (#1229), once per call, before the first verify.ready and
+  #    the head run; never again before the re-run, regression, red or frozen run.
+  _qa_teardown
 
   # 8. Head run.
   : > "$tmp/head.out"; : > "$tmp/red.out"
