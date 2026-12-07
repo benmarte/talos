@@ -997,7 +997,7 @@ def _model_from_problem(url, allow):
     if not isinstance(url, str):
         return "scheme"
     try:
-        p = urlsplit(url.strip())
+        p = urlsplit(url)
         host = p.hostname or ""
     except ValueError:
         return "host-not-allowed"

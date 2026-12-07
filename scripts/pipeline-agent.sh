@@ -13,6 +13,9 @@
 #                                             # and exit 0 -- no prompt is
 #                                             # run. One line on stdout:
 #                                             #   runner=<r> runner_cmd=<c> model=<m> effort=<e>
+#                                             # (model=auto(<id>) when the
+#                                             # model comes from
+#                                             # agents.model_from, #1216)
 #                                             # Shared with the orchestrator
 #                                             # (skills/pipeline/SKILL.md) so
 #                                             # both the adapter path and the
