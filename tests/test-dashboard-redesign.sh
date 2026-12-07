@@ -21,12 +21,15 @@
 #       every key; the menu is never sticky and stacks on narrow screens
 #   AC7 the shared header: mark and name, the project switcher ("All projects"
 #       first), the two tabs, the "Saves to" picker; the map page's tabs
-#   AC8 (the contrast half) every text colour token is 4.5:1 or better on its
-#       surfaces in both themes; the 390 px layout and screenshots stay prose
+#   AC8 every text colour token is 4.5:1 or better on its surfaces in both
+#       themes; at a 390 px viewport no element outside a table scroller is
+#       wider than the screen (read from markup and stylesheet); screenshots
+#       stay prose
 #
 # Sandboxed: TALOS_HOME and every fixture repo live inside $SANDBOX, so the
 # real ~/.talos is never read. Every request goes to 127.0.0.1 only. Markup is
-# read with an HTML parser, never its layout.
+# read with an HTML parser; no browser renders it (AC8's 390 px check reads
+# widths from the markup and the stylesheet).
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -238,6 +241,11 @@ elif verb == "groups":        # the side menu's groups, in order: "<data-group>|
     for n in root.walk():
         if "data-group" in n.attrs:
             print("%s|%s|%s" % (n.attrs["data-group"], n.text(), n.attrs.get("href", "")))
+elif verb == "side":          # the text of every link in the side menu, in order
+    for nav in root.find("nav"):
+        if "side" in nav.classes():
+            for a in nav.find("a"):
+                print(a.text())
 elif verb == "advanced":      # every key-table row inside #advanced
     box = by_id("advanced")
     for n in (box.walk() if box else []):
@@ -523,6 +531,9 @@ Raw JSON"
 for P in "$PROJ" "$GLOB"; do
   assert_eq "$WANT_GROUPS" "$(q "$P" groups | cut -d'|' -f2 | sed 's/ [0-9]*$//')" \
     "AC6 the side menu's groups, Advanced and Raw JSON last ($(basename "$P"))"
+  # Only those ten: no per-section sub-links (the raw keys with their counts).
+  assert_eq "$WANT_GROUPS" "$(q "$P" side | sed 's/ [0-9]*$//')" \
+    "AC6 the side menu holds exactly the eight group links, Advanced and Raw JSON ($(basename "$P"))"
 done
 . "$TALOS_ROOT/scripts/pipeline-defaults.sh"
 printf '%s' "$_TALOS_DEFAULTS_TSV" | grep . > "$BOX/table.tsv"
@@ -688,6 +699,304 @@ assert_contains "$(python3 -I "$BOX/contrast.py" "$BOX/style.gate.css" 2>&1)" "d
 # (opacity would bring --muted under 4.5:1, where the token check cannot see it).
 assert_not_contains "$(grep -o '\.tabs span\.tab{[^}]*}' "$BOX/style.css")" "opacity" "AC8 the unlinked header tab keeps a 4.5:1 text colour, no opacity"
 assert_contains "$(cat "$BOX/style.css")" ".tabs span.tab{color:var(--faint)" "AC8 the unlinked header tab uses the --faint text token"
+
+# ── AC8: no element outside a table scroller is wider than a 390 px viewport ─
+# No browser here, so the width each element needs is read from the served
+# markup and stylesheet as a 390 px viewport applies them (rules under a
+# max-width media query of 390 px or more included): a form control's
+# intrinsic width (an input's size, a select's longest option), a fixed or
+# minimum width in px/vw, a grid's fixed tracks and gaps. That need is held
+# against the viewport less every ancestor's horizontal padding. Only a box
+# that scrolls a table in its own box (overflow-x auto/scroll holding a
+# <table>) excuses what it holds; `main` never does, so its overflow-x:auto
+# cannot hide a page that is wider than the screen.
+cat > "$BOX/layout.py" <<'TALOS_PY_k3Vq8LrTz5Wn'
+import re, sys
+from html.parser import HTMLParser
+
+VW = 390.0
+CHAR = 7.0  # px per character of a form control's default 13.33px font
+VOID = ("meta", "link", "br", "input", "hr", "img", "source", "wbr", "col")
+
+class Node:
+    def __init__(self, tag, attrs, parent):
+        self.tag, self.attrs, self.parent, self.kids = tag, attrs, parent, []
+    def walk(self):
+        yield self
+        for k in self.kids:
+            if isinstance(k, Node):
+                yield from k.walk()
+    def text(self):
+        return " ".join("".join(k if isinstance(k, str) else " " + k.text() + " "
+                                for k in self.kids).split())
+    def classes(self):
+        return self.attrs.get("class", "").split()
+
+class Tree(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.root = self.cur = Node("root", {}, None)
+    def handle_starttag(self, tag, attrs):
+        n = Node(tag, {k: v or "" for k, v in attrs}, self.cur)
+        self.cur.kids.append(n)
+        if tag not in VOID:
+            self.cur = n
+    def handle_endtag(self, tag):
+        n = self.cur
+        while n.parent and n.tag != tag:
+            n = n.parent
+        if n.parent:
+            self.cur = n.parent
+    def handle_data(self, data):
+        self.cur.kids.append(data)
+
+def media_applies(prelude):
+    if re.search(r"\bprint\b", prelude):
+        return False
+    for kind, n in re.findall(r"\((max|min)-width:\s*([\d.]+)px\)", prelude):
+        if (kind == "max" and VW > float(n)) or (kind == "min" and VW < float(n)):
+            return False
+    return True
+
+def rules(css):
+    """(selector, body) of every rule a 390 px viewport applies, in order."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    out = []
+    def scan(text, on):
+        pos = 0
+        while True:
+            brace = text.find("{", pos)
+            if brace < 0:
+                return
+            prelude = text[pos:brace].strip()
+            if prelude.startswith("@"):
+                depth, end = 1, brace + 1
+                while depth and end < len(text):
+                    depth += {"{": 1, "}": -1}.get(text[end], 0)
+                    end += 1
+                if prelude.startswith("@media"):
+                    scan(text[brace + 1:end - 1], on and media_applies(prelude))
+                pos = end
+                continue
+            end = text.find("}", brace)
+            if on:
+                for sel in prelude.split(","):
+                    out.append((sel.strip(), text[brace + 1:end]))
+            pos = end + 1
+    scan(css, True)
+    return out
+
+def compile_sel(sel):
+    """[(compound, combinator)] right-most last, or None when unsupported
+    (a pseudo-class or a sibling combinator: not the resting layout)."""
+    if ":" in sel or not sel:
+        return None
+    parts, comb = [], " "
+    for tok in re.findall(r"[>+~]|[^\s>+~]+", sel):
+        if tok in "+~":
+            return None
+        if tok == ">":
+            comb = ">"
+            continue
+        m = re.fullmatch(r"(\*|[a-zA-Z][\w-]*)?((?:[#.][\w-]+|\[[^\]]+\])*)", tok)
+        if not m:
+            return None
+        tests = []
+        for piece in re.findall(r"[#.][\w-]+|\[[^\]]+\]", m.group(2)):
+            if piece[0] == "[":
+                a = re.fullmatch(r"\[([\w-]+)(?:=\"?([^\"\]]*)\"?)?\]", piece)
+                if not a:
+                    return None
+                tests.append(("attr", a.group(1), a.group(2)))
+            else:
+                tests.append((piece[0], piece[1:], None))
+        parts.append(((m.group(1) or "*").lower(), tests, comb))
+        comb = " "
+    return parts or None
+
+def spec(parts):
+    ids = sum(1 for _, t, _ in parts for k, _, _ in t if k == "#")
+    cls = sum(1 for _, t, _ in parts for k, _, _ in t if k != "#")
+    return (ids, cls, sum(1 for tag, _, _ in parts if tag != "*"))
+
+def one(node, compound):
+    tag, tests, _ = compound
+    if node.tag == "root" or (tag != "*" and node.tag != tag):
+        return False
+    for kind, name, value in tests:
+        if kind == "#" and node.attrs.get("id") != name:
+            return False
+        if kind == "." and name not in node.classes():
+            return False
+        if kind == "attr" and (name not in node.attrs or (value is not None and node.attrs[name] != value)):
+            return False
+    return True
+
+def matches(node, parts, i):
+    if not one(node, parts[i]):
+        return False
+    if i == 0:
+        return True
+    up = node.parent
+    if parts[i][2] == ">":
+        return up is not None and matches(up, parts, i - 1)
+    while up is not None:
+        if matches(up, parts, i - 1):
+            return True
+        up = up.parent
+    return False
+
+def px(v):
+    """A length in px at a 390 px viewport, or None when it depends on the
+    parent (%, auto, calc) and so cannot by itself overflow."""
+    v = re.sub(r"env\([^,()]*,\s*([^()]*)\)", r"\1", (v or "").replace("!important", "").strip())
+    if v == "0":
+        return 0.0
+    m = re.fullmatch(r"(-?[\d.]+)(px|vw|em|rem)", v)
+    if m:
+        n = float(m.group(1))
+        return {"px": n, "vw": n * VW / 100, "em": n * 13.5, "rem": n * 13.5}[m.group(2)]
+    m = re.fullmatch(r"(min|max)\((.*)\)", v)
+    if m:
+        vals = [px(a) for a in split_top(m.group(2))]
+        if None in vals:
+            return None
+        return min(vals) if m.group(1) == "min" else max(vals)
+    return None
+
+def split_top(text, sep=","):
+    out, depth, cur = [], 0, ""
+    for ch in text:
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        if ch == sep and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return out + [cur]
+
+def tracks(value, gap):
+    """The least width a grid-template-columns can take: its fixed tracks and gaps."""
+    total, count = 0.0, 0
+    for tok in re.findall(r"repeat\([^()]*(?:\([^()]*\)[^()]*)*\)|minmax\([^()]*\)|\S+", value):
+        m = re.fullmatch(r"repeat\((\w[\w-]*),(.*)\)", tok.replace(" ", ""))
+        n, track = (1, tok) if not m else ((int(m.group(1)) if m.group(1).isdigit() else 1), m.group(2))
+        mm = re.fullmatch(r"minmax\(([^,]*),(.*)\)", track.replace(" ", ""))
+        least = px(mm.group(1)) if mm else px(track)
+        total += n * (least or 0.0)
+        count += n
+    return total + max(count - 1, 0) * gap
+
+def main():
+    css = open(sys.argv[1], encoding="utf-8").read()
+    tree = Tree()
+    tree.feed(open(sys.argv[2], encoding="utf-8").read())
+    compiled = [(p, body, order) for order, (sel, body) in enumerate(rules(css))
+                for p in [compile_sel(sel)] if p]
+    cache = {}
+    def style(node):
+        if id(node) not in cache:
+            got = {}
+            for parts, body, order in compiled:
+                if not matches(node, parts, len(parts) - 1):
+                    continue
+                key0 = spec(parts)
+                for decl in body.split(";"):
+                    prop, _, value = decl.partition(":")
+                    prop, value = prop.strip(), value.strip()
+                    if not prop or prop.startswith("--"):
+                        continue
+                    key = ("!important" in value, key0, order)
+                    if prop not in got or key >= got[prop][0]:
+                        got[prop] = (key, value.replace("!important", "").strip())
+            cache[id(node)] = got
+        return cache[id(node)]
+    def get(node, prop):
+        found = style(node).get(prop)
+        return found[1] if found else None
+    def side_pad(node):
+        got = style(node)
+        total = 0.0
+        for side in ("left", "right"):
+            short, long = got.get("padding"), got.get("padding-" + side)
+            pick = None
+            if short:  # 1 value: all sides; 2 or 3: [1] is left and right; 4: right [1], left [3]
+                vals = [x for x in split_top(short[1], " ") if x] or ["0"]
+                at = 3 if side == "left" and len(vals) == 4 else min(1, len(vals) - 1)
+                pick = (short[0], vals[at])
+            if long and (pick is None or long[0] >= pick[0]):
+                pick = (long[0], long[1])
+            total += (px(pick[1]) or 0.0) if pick else 0.0
+        return total
+    def overflow_x(node):
+        return get(node, "overflow-x") or (get(node, "overflow") or "").split(" ")[0] or "visible"
+    def scroller(node):
+        return node.tag not in ("main", "body", "html") and overflow_x(node) in ("auto", "scroll") \
+            and any(n.tag == "table" for n in node.walk())
+    def control(node):
+        if node.tag == "input" and node.attrs.get("type", "text") in ("text", "search", "url", "email", "number", "tel", "password"):
+            size = node.attrs.get("size", "20")
+            return (int(size) if size.isdigit() else 20) * CHAR + 16
+        if node.tag == "select":
+            opts = [n.text() for n in node.walk() if n.tag == "option"] or [""]
+            return max(len(o) for o in opts) * CHAR + 36
+        if node.tag == "textarea":
+            cols = node.attrs.get("cols", "20")
+            return (int(cols) if cols.isdigit() else 20) * CHAR + 16
+        return None
+    def need(node):
+        width, least, most = get(node, "width"), get(node, "min-width"), get(node, "max-width")
+        base = control(node) if width in (None, "auto") else px(width)
+        if base is not None and most and most != "none":
+            cap = px(most)
+            base = None if cap is None else min(base, cap)
+        if least and px(least):
+            base = max(base or 0.0, px(least))
+        return base
+    def name(node):
+        out = node.tag + "".join("#" + node.attrs["id"] for _ in [0] if node.attrs.get("id"))
+        out += "".join("." + c for c in node.classes())
+        return out + ("[name=%s]" % node.attrs["name"] if node.attrs.get("name") else "")
+    bad = []
+    def visit(node, room):
+        if node.tag in ("head", "script", "style", "template", "option") or "hidden" in node.attrs \
+                or get(node, "display") == "none":
+            return
+        wanted = need(node)
+        if wanted is not None and wanted > room + 0.5:
+            bad.append("%s needs %dpx, has %dpx" % (name(node), wanted, room))
+        inner = room - side_pad(node)
+        cols = get(node, "grid-template-columns")
+        if get(node, "display") in ("grid", "inline-grid") and cols:
+            gap = get(node, "column-gap") or (split_top(get(node, "gap") or "0", " ") + [""])[1] \
+                or (get(node, "gap") or "0")
+            grid = tracks(cols, px(gap.split(" ")[0]) or 0.0)
+            if grid > inner + 0.5:
+                bad.append("%s grid needs %dpx, has %dpx" % (name(node), grid, inner))
+        if scroller(node):
+            return  # a table scrolls in its own box
+        for kid in node.kids:
+            if not isinstance(kid, Node):
+                continue
+            if node.tag == "details" and "open" not in node.attrs and kid.tag != "summary":
+                continue  # a closed menu shows only its summary
+            visit(kid, inner)
+    visit(tree.root, VW)
+    for line in bad:
+        print(line)
+
+main()
+TALOS_PY_k3Vq8LrTz5Wn
+for P in "$FLEET" "$PROJ" "$GLOB"; do
+  assert_eq "" "$(python3 -I "$BOX/layout.py" "$BOX/style.css" "$P" 2>&1)" \
+    "AC8 at 390 px no element outside a table scroller is wider than the viewport ($(basename "$P"))"
+done
+# Positive control: an over-wide control inside `main` is caught though main
+# scrolls sideways, and a wide table inside a .tablebox scroller is not.
+printf '%s' '<!doctype html><html><body><div class="layout"><main><form id="x"><input name="p" size="60"></form><div class="tablebox"><table><tr><td>x</td></tr></table></div></main></div></body></html>' > "$BOX/wide.html"
+WIDE="$(python3 -I "$BOX/layout.py" "$BOX/style.css" "$BOX/wide.html" 2>&1)"
+assert_contains "$WIDE" "input[name=p] needs" "AC8 the 390 px check catches a control wider than the viewport inside main"
+assert_not_contains "$WIDE" "table" "AC8 the 390 px check lets a table scroll in its own box"
 stop
 
 # ── AC5: the save bar, under node through the served /app.js ────────────────
