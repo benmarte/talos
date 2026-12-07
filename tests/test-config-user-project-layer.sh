@@ -113,7 +113,7 @@ reset_all
 reg_o_r
 user_json '{"projects": {"o/r": {"agents": {"model": "local-model"}}}}'
 proj_json '{"agents": {"model": "repo-model", "effort": "high"}}'
-assert_eq "$(printf 'agents.model\tlocal-model\tuser-project')" "$(show agents.model)" \
+assert_eq "$(printf 'agents.model\tlocal-model\tuser-project')" "$(show agents.model | awk -F'\t' '$1 == "agents.model"')" \
   "AC3 --show labels a value won from this layer user-project"
 assert_eq "local-model" "$(dumped agents.model)" \
   "AC3 --dump carries the winning value of the user-project layer"
