@@ -11,10 +11,12 @@
 #        the unavailable line, no log read
 #   AC3  a PR head with its own failed required job: that head's jobs, the
 #        marker's candidate is not read
-#   AC4  required ci-complete, started after test-rest (same run) completed: only
-#        test-rest's job and lines, no ci-complete header
+#   AC4  required ci-complete, started after test-rest (same run) completed and
+#        with no failure line in its log: only test-rest's job and lines, no
+#        ci-complete header
 #   AC5  a failed required job with no earlier-completed failed job in its own
-#        run is kept, required first
+#        run is kept, required first; so are two failing test jobs of one run
+#        that ran one after the other (each log has failure lines)
 #   AC6  the queue-ejected fix-round prompt (--ci-sha C) carries test-rest's FAIL
 #        line and no ci-complete script line
 #
@@ -146,7 +148,7 @@ assert_eq "job test-rest (run 6001):
 FAIL  AC2 rest drops a stale lease
 RESULT: 1 of 9 test file(s) FAILED" "$OUT" "AC4 a red aggregator resolves to the failed job it waited on: its header and lines only"
 assert_not_contains "$OUT" "job ci-complete" "AC4 no ci-complete header"
-assert_not_contains "$(cat "$GH_LOG")" "--job 9202" "AC4 the aggregator's log is not read"
+assert_not_contains "$OUT" "exit code 1" "AC4 no line of the aggregator's log"
 
 # ── AC5 ──────────────────────────────────────────────────────────────────────
 jlog 7001 9301 "FAIL  AC9 ci-complete's own failure" "RESULT: 1 of 1 test file(s) FAILED"
@@ -170,6 +172,22 @@ at "$CAND" "$(row test-rest 7001 9303 fail 2026-12-06T10:00:00Z 2026-12-06T10:05
 $(row ci-complete 7001 9301 fail 2026-12-06T10:01:00Z 2026-12-06T10:05:20Z)"
 excerpt "$CAND"
 assert_contains "$OUT" "job ci-complete (run 7001):" "AC5 a job that started before the other failure in its run completed is kept"
+# Fix round 1: two real test jobs of one run that ran one after the other (the
+# second waited for a runner, or `needs:` a job that passed) both have failure
+# lines, so neither is an aggregator: both are kept, the required one first.
+config '["test"]'
+jlog 8001 9401 "FAIL  AC1 lint finds a tab" "RESULT: 1 of 1 test file(s) FAILED"
+jlog 8001 9402 "FAIL  AC7 test rejects a bad sha" "RESULT: 1 of 9 test file(s) FAILED"
+at "$CAND" "$(row lint 8001 9401 fail 2026-12-06T10:00:00Z 2026-12-06T10:02:00Z)
+$(row test 8001 9402 fail 2026-12-06T10:03:00Z 2026-12-06T10:08:00Z)"
+excerpt "$CAND"
+assert_eq "job test (run 8001):
+FAIL  AC7 test rejects a bad sha
+RESULT: 1 of 9 test file(s) FAILED
+job lint (run 8001):
+FAIL  AC1 lint finds a tab
+RESULT: 1 of 1 test file(s) FAILED" "$OUT" "AC5 two failing test jobs that ran one after the other in one run are both kept, the required one first"
+config '["ci-complete"]'
 
 # ── AC6 ──────────────────────────────────────────────────────────────────────
 at "$CAND" "$AGG_ROWS"
