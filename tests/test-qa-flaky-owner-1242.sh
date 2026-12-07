@@ -165,7 +165,7 @@ assert_eq "stop reason=qa-flaky issue=9 pr=12" "$(grep '^stop ' <<<"$OUT")" "AC4
 # its prompt.
 owner_fixture() {
   reset_stubs "${2:-$HDR}"
-  sed -i.bak 's/"draft": true/"draft": false/' "$PIPELINE_CONFIG" && rm -f "$PIPELINE_CONFIG.bak"
+  sed 's/"draft": true/"draft": false/' "$PIPELINE_CONFIG" > "$PIPELINE_CONFIG.new" && mv "$PIPELINE_CONFIG.new" "$PIPELINE_CONFIG"
   case "$1" in
     none) printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"blocked"}],"pr_total":1,"ignored":0,"blocked":[["PR",12]],"queued":[],"held":[],"owners":[],"capped":[]}' ;;
     *) printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":true,"stage":"blocked"}],"pr_total":1,"ignored":0,"blocked":[["PR",12]],"queued":[],"held":[],"owners":[{"n":12,"status":"%s","question":"Design decision needed"}],"capped":[]}' "$1" ;;
