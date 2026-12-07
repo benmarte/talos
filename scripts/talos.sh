@@ -607,7 +607,10 @@
 #         `run --lane auto|<dir>` (#1217) first claims a lane home: `auto` takes
 #         the first free directory (sorted path) marked `.talos-lane-home` under
 #         `run.lanes_dir` (default: the parent of the repo top-level), plus the
-#         top-level itself when marked. The claim is `<home>/.talos-lane-claim`
+#         top-level itself when marked; a home of another repo (neither this
+#         repo's git common dir nor its origin URL) is skipped, an explicit
+#         <dir> too (stderr `lane skip <path> reason=other-repo`). The claim is
+#         `<home>/.talos-lane-claim`
 #         (`pid=<pid> host=<host> started=<utc>`, an exclusive create); a claim of
 #         a dead pid on this host is reclaimed, another host's never; a home with
 #         uncommitted tracked changes is skipped (stderr `lane skip <path>
@@ -619,8 +622,9 @@
 #         (a retried pass is not counted): `retry_after_s` (at most 900 s) or 60 s
 #         doubling to 900, reset by a pass that dispatches or merges, with one
 #         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
-#         --stop` ends the sleep within a second. The provider-quota start,
-#         ask-owner, block and failure ends stay ends.
+#         --stop` ends the sleep within a second. Only `next`'s waits are
+#         retried: the driver's own (provider-quota, its own rate limit, lease,
+#         base-synced, ci-pending), ask-owner, block and failure ends stay ends.
 #         The other ends: `stop reason=iterations-exhausted max=<n>` (the pass
 #         cap, exit 0), `stop reason=stage-blocked role=<role>` (a stage ended
 #         `BLOCKED:`, exit 0), `stop reason=provider-failed rc=<75|69>
@@ -6997,7 +7001,10 @@ _talos_run_pidfile() {
 # <lane>/.talos-lane-claim, one line `pid=<pid> host=<host> started=<utc>`.
 #   claim <pid> <dir> <root> <top>: the candidates are <dir> alone when it is
 #     not empty, else every depth-1 directory under <root> holding
-#     .talos-lane-home, and <top> when marked, in sorted-path order. A claim
+#     .talos-lane-home, and <top> when marked, in sorted-path order. A home that
+#     is not a checkout of <top>'s repo (neither the same git common dir nor the
+#     same origin URL) is skipped with one stderr line `lane skip <path>
+#     reason=other-repo`, an explicit <dir> too. A claim
 #     naming <pid> on this host is adopted (the run's own, across its re-execs);
 #     one from another host, or naming a live or unreadable pid, holds its home;
 #     one naming a dead pid on this host is stale and reclaimed. A home with
@@ -7080,6 +7087,42 @@ else:
         found.add(os.path.realpath(top))
     lanes = sorted(found)
 
+# git reads only the directory it is pointed at: no inherited GIT_DIR and the like.
+GITENV = {k: v for k, v in os.environ.items()
+          if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")}
+
+def git(d, *args):
+    try:
+        r = subprocess.run(["git", "-C", d] + list(args), stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, env=GITENV)
+    except OSError:
+        return None
+    return r
+
+def ident(d):
+    # (git common dir, origin URL) of the checkout at <d>; None when it is none.
+    if not d:
+        return None
+    r = git(d, "rev-parse", "--git-common-dir")
+    if r is None or r.returncode != 0:
+        return None
+    cd = r.stdout.decode("utf-8", "replace").strip()
+    if not cd:
+        return None
+    u = git(d, "config", "--get", "remote.origin.url")
+    url = u.stdout.decode("utf-8", "replace").strip() if u is not None and u.returncode == 0 else ""
+    return (os.path.realpath(os.path.join(d, cd)), url)
+
+mine = ident(top)
+
+def same_repo(lane):
+    # A home of this repo shares its git common dir (a worktree) or its origin URL
+    # (a clone). Unknown either side: not this repo, never claimed.
+    t = ident(lane)
+    if mine is None or t is None:
+        return False
+    return t[0] == mine[0] or (mine[1] != "" and t[1] == mine[1])
+
 def own(c):
     return bool(c) and c.get("pid") == pid and c.get("host") == host
 
@@ -7087,6 +7130,9 @@ def held(c):
     return c is not None and not own(c) and (c.get("host") != host or alive(c.get("pid", "")))
 
 for lane in lanes:
+    if not same_repo(lane):
+        sys.stderr.write("lane skip %s reason=other-repo\n" % lane)
+        continue
     path = os.path.join(lane, NAME)
     c = read(path)
     if own(c):
@@ -7094,10 +7140,9 @@ for lane in lanes:
         sys.exit(0)
     if held(c):
         continue
-    r = subprocess.run(["git", "-C", lane, "status", "--porcelain", "--untracked-files=no"],
-                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if r.returncode != 0 or r.stdout.strip():
-        sys.stderr.write("lane skip %s reason=%s\n" % (lane, "dirty" if r.returncode == 0 else "unreadable"))
+    r = git(lane, "status", "--porcelain", "--untracked-files=no")
+    if r is None or r.returncode != 0 or r.stdout.strip():
+        sys.stderr.write("lane skip %s reason=%s\n" % (lane, "dirty" if r is not None and r.returncode == 0 else "unreadable"))
         continue
     def take():
         c = read(path)
