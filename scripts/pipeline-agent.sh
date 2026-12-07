@@ -530,6 +530,28 @@ _ra_model() {
 # one answer per distinct URL and pattern for this process.
 _MF_ID="" _MF_OUT="" _MF_WHY=""
 _MF_KEYS=() _MF_OUTS=()
+# _mf_any: 0 when the config sets a model_from anywhere -- agents.model_from
+# (the active profile's, folded in) or any profile's -- else 1, decided once per
+# process (_MF_ANY: "" unchecked, 0/1). Without one, no role reads any
+# model_from key: an unset key's cfg lookup falls back to the schema table
+# (~12 ms), and --resolve-roles (the settings page) must not pay it per role.
+_MF_ANY=""
+_mf_any() {
+  if [ -z "$_MF_ANY" ]; then
+    local _p _ps
+    _MF_ANY=1
+    if [ -n "$(cfg agents.model_from)" ]; then
+      _MF_ANY=0
+    else
+      _ps="$(cfg_src profiles)"
+      local IFS=,
+      for _p in $_ps; do
+        if [ -n "$_p" ] && [ -n "$(cfg_prof "$_p" model_from)" ]; then _MF_ANY=0; break; fi
+      done
+    fi
+  fi
+  return "$_MF_ANY"
+}
 # _mf_cfg <role> url|match: agents.model_from / agents.model_match from the
 # profile the role's model comes from -- the one agents.roles.<role>.profile
 # borrows (#1214), as _rp_val reads the model and runner_args is read, else the
@@ -537,6 +559,7 @@ _MF_KEYS=() _MF_OUTS=()
 # would carry the gateway id to the Anthropic connection, and a role borrowing
 # `local` under `claude` would run on the literal `auto`.
 _mf_cfg() {
+  _mf_any || return 0
   local _ref
   _ref="$(cfg "agents.roles.$1.profile")"
   case "$2" in
@@ -546,6 +569,7 @@ _mf_cfg() {
 }
 # _mf_wanted <role> <runner> <model>: 0 when this role's model comes from model_from.
 _mf_wanted() {
+  _mf_any || return 1
   [ -n "$(_mf_cfg "$1" url)" ] || return 1
   case "$3" in "" | auto) ;; *) return 1 ;; esac
   [ "$2" != claude ] || [ -z "$(_ra_model)" ]
@@ -780,7 +804,7 @@ _verb_resolve() {
   # model=auto(<id>) (#1216): a model that resolves through agents.model_from
   # shows the id the gateway lists now, or plain `auto` when it cannot be read.
   _m="$(_resolve_model "$_role")"
-  if [ -n "$(_mf_cfg "$_role" url)" ]; then
+  if _mf_any && [ -n "$(_mf_cfg "$_role" url)" ]; then
     local RUNNER_ARGS _a
     RUNNER_ARGS=()
     while IFS= read -r _a; do
@@ -1045,10 +1069,13 @@ if [ "${1:-}" = "--resolve-roles" ]; then
   [ "$#" -gt 0 ] || { echo "Usage: pipeline-agent.sh --resolve-roles <role>..." >&2; exit 2; }
   # One gateway fetch per distinct URL (#1216): filled here, outside the
   # per-role $(...), so each role's _verb_resolve reads the cached answer. A
-  # role borrowing a profile reads that profile's model_from (_mf_cfg).
-  for _RR_ROLE in "$@"; do
-    [ -z "$(_mf_cfg "$_RR_ROLE" url)" ] || _mf_fetch "$_RR_ROLE"
-  done
+  # role borrowing a profile reads that profile's model_from (_mf_cfg). A
+  # config with no model_from at all skips this and every per-role check.
+  if _mf_any; then
+    for _RR_ROLE in "$@"; do
+      [ -z "$(_mf_cfg "$_RR_ROLE" url)" ] || _mf_fetch "$_RR_ROLE"
+    done
+  fi
   for _RR_ROLE in "$@"; do
     _RR_LINE="$(_verb_resolve "$_RR_ROLE")"; _RR_RC=$?
     _RR_CRC="" _RR_NOTICE=""
