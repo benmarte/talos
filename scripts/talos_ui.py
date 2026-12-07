@@ -38,22 +38,24 @@ FONT = ('--sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto
 
 # Light is the bare :root; dark applies under prefers-color-scheme unless the
 # embedder pins light, under an explicit data-theme="dark", and (map only)
-# under the #ui-dark fragment target.
+# under the #ui-dark fragment target. Every token used as a text colour is
+# 4.5:1 or better on the page, panel and its own pill background in both
+# blocks (#1239 AC8; tests/test-dashboard-redesign.sh computes it).
 TOKENS_LIGHT = (
     "--bg:#f4f4f7;--bg-2:#eceef4;--panel:#ffffff;--panel-2:#f7f8fb;--raised:#eef0f6;"
-    "--ink:#171a26;--muted:#5b6070;--faint:#9aa0b0;--line:#e3e5ee;--line-2:#cdd1e0;"
-    "--accent:#4f5ff0;--accent-2:#3d4ee0;--accent-ink:#3a49c8;--accent-bg:rgba(79,95,240,.10);"
+    "--ink:#171a26;--muted:#5b6070;--faint:#636a7e;--line:#e3e5ee;--line-2:#cdd1e0;"
+    "--accent:#4051ef;--accent-2:#3d4ee0;--accent-ink:#3a49c8;--accent-bg:rgba(79,95,240,.10);"
     "--glow:0 0 0 1px rgba(79,95,240,.35),0 4px 18px -6px rgba(79,95,240,.35);"
-    "--done:#188a4e;--done-bg:#e2f4e9;--fail:#b3261e;--fail-bg:#fbe4e2;"
-    "--redo:#9a6b00;--redo-bg:#f8eed6;--rail:#c98a00;"
+    "--done:#157a45;--done-bg:#e2f4e9;--fail:#b3261e;--fail-bg:#fbe4e2;"
+    "--redo:#8e6200;--redo-bg:#f8eed6;--rail:#c98a00;"
     "--todo:#d4d7e3;--todo-bg:#eceef5;--bar:#c9d2ea;"
-    "--env:#7a3fc9;--env-bg:#f0e7fb;--prof:#0d8a7c;--prof-bg:#e0f4f1;"
+    "--env:#7a3fc9;--env-bg:#f0e7fb;--prof:#0b786c;--prof-bg:#e0f4f1;"
     "--sh:0 1px 2px rgba(23,26,38,.06);--sh-2:0 10px 30px -12px rgba(23,26,38,.22);"
     "--r:14px;--r-md:9px;--r-sm:6px;" + FONT)
 
 TOKENS_DARK = (
     "--bg:#131311;--bg-2:#12131a;--panel:#1c1c19;--panel-2:#212120;--raised:#20232f;"
-    "--ink:#eceae4;--muted:#9b998f;--faint:#6c6a62;--line:#2d2c27;--line-2:#3b3934;"
+    "--ink:#eceae4;--muted:#9b998f;--faint:#8f8d83;--line:#2d2c27;--line-2:#3b3934;"
     "--accent:#8ab0f5;--accent-2:#5f6ef7;--accent-ink:#a9c6f8;--accent-bg:rgba(108,122,255,.14);"
     "--glow:0 0 0 1px rgba(124,140,255,.35),0 4px 24px -6px rgba(95,110,247,.45);"
     "--done:#6cc28f;--done-bg:#1d3326;--fail:#ef7b6d;--fail-bg:#3a1d1a;"
