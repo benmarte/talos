@@ -317,13 +317,14 @@ assert_eq "user-project" "$(show_exact agents.profile 3)" \
   "AC1 fixture: --show labels that value user-project"
 assert_eq "p1|user file projects.acme/widget" "$(q "$P" row agents.profile)" \
   "AC1 the agents.profile row shows the --show value with the --show layer's label"
-assert_eq "p1" "$(q "$P" text profile-chip-now)" \
-  "AC1 the header chip names the profile --show reports active"
-if grep -q '>active profile p1<' "$P"; then
-  pass "AC1 the Agents switch label names the profile --show reports active"
+# The summary card's heading (#1239) names the profile in effect.
+assert_eq "p1" "$(q "$P" text summary | sed -n 's/^.*What runs in this project *\([^ ]*\) profile, on .*$/\1/p')" \
+  "AC1 the summary names the profile --show reports active"
+if grep -q '<div class="pcard active" data-profile="p1">' "$P"; then
+  pass "AC1 the active profile card is the profile --show reports active"
 else
-  fail "AC1 the Agents switch label names the profile --show reports active" \
-    "no 'active profile p1' on the page"
+  fail "AC1 the active profile card is the profile --show reports active" \
+    "no active card for p1 on the page"
 fi
 
 # ── AC2: every role cell as pipeline-agent.sh resolves it ────────────────────

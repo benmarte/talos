@@ -9,43 +9,53 @@ one component set, one palette.
 Fully offline: system font stacks only, no external URLs, no webfonts. The map
 page keeps its script-free CSP (default-src 'none'), so its theme switch is
 CSS-only (:target fragments, which survive the page's meta refresh); the
-settings page may run scripts and uses SHARED_JS for a persisted theme toggle,
-a toast, and the header profile chip (which drives the page's existing
-activate/save checks -- it adds no endpoint and weakens no check).
+settings page may run scripts and uses SHARED_JS for a persisted theme toggle
+and a toast. Both carry the same header pieces (#1239): the Talos mark and name
+(brand_html) and the two-tab control (tabs_html).
 
 Palette: the status pair fail/redo is colorblind-validated (deutan and normal
 separation), never color-alone -- every state also carries a word.
 """
 
-# The gear icon in one place: talos-map.py puts it in the map header's settings
-# link, whose target is the settings page of that project (#1237).
+import html
+
+# The gear icon in one place: the Settings tab of a project's header carries it,
+# on the map page talos-map.py writes and on the served pages (#1237, #1239).
 GEAR_SVG = ('<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
             'stroke-width="1.5" aria-hidden="true">'
             '<circle cx="8" cy="8" r="2.4"/>'
             '<path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4'
             'M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>')
 
+# The Talos mark: the header's brand, on every page of the dashboard (#1239).
+MARK_SVG = ('<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+            'stroke-width="1.6" stroke-linecap="round" aria-hidden="true">'
+            '<rect x="1.5" y="1.5" width="13" height="13" rx="3.5"/>'
+            '<path d="M5 5.2h6M8 5.2v6"/></svg>')
+
 FONT = ('--sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;'
         '--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace')
 
 # Light is the bare :root; dark applies under prefers-color-scheme unless the
 # embedder pins light, under an explicit data-theme="dark", and (map only)
-# under the #ui-dark fragment target.
+# under the #ui-dark fragment target. Every token used as a text colour is
+# 4.5:1 or better on the page, panel and its own pill background in both
+# blocks (#1239 AC8; tests/test-dashboard-redesign.sh computes it).
 TOKENS_LIGHT = (
     "--bg:#f4f4f7;--bg-2:#eceef4;--panel:#ffffff;--panel-2:#f7f8fb;--raised:#eef0f6;"
-    "--ink:#171a26;--muted:#5b6070;--faint:#9aa0b0;--line:#e3e5ee;--line-2:#cdd1e0;"
-    "--accent:#4f5ff0;--accent-2:#3d4ee0;--accent-ink:#3a49c8;--accent-bg:rgba(79,95,240,.10);"
+    "--ink:#171a26;--muted:#5b6070;--faint:#636a7e;--line:#e3e5ee;--line-2:#cdd1e0;"
+    "--accent:#4051ef;--accent-2:#3d4ee0;--accent-ink:#3a49c8;--accent-bg:rgba(79,95,240,.10);"
     "--glow:0 0 0 1px rgba(79,95,240,.35),0 4px 18px -6px rgba(79,95,240,.35);"
-    "--done:#188a4e;--done-bg:#e2f4e9;--fail:#b3261e;--fail-bg:#fbe4e2;"
-    "--redo:#9a6b00;--redo-bg:#f8eed6;--rail:#c98a00;"
+    "--done:#157a45;--done-bg:#e2f4e9;--fail:#b3261e;--fail-bg:#fbe4e2;"
+    "--redo:#8e6200;--redo-bg:#f8eed6;--rail:#c98a00;"
     "--todo:#d4d7e3;--todo-bg:#eceef5;--bar:#c9d2ea;"
-    "--env:#7a3fc9;--env-bg:#f0e7fb;--prof:#0d8a7c;--prof-bg:#e0f4f1;"
+    "--env:#7a3fc9;--env-bg:#f0e7fb;--prof:#0b786c;--prof-bg:#e0f4f1;"
     "--sh:0 1px 2px rgba(23,26,38,.06);--sh-2:0 10px 30px -12px rgba(23,26,38,.22);"
     "--r:14px;--r-md:9px;--r-sm:6px;" + FONT)
 
 TOKENS_DARK = (
     "--bg:#131311;--bg-2:#12131a;--panel:#1c1c19;--panel-2:#212120;--raised:#20232f;"
-    "--ink:#eceae4;--muted:#9b998f;--faint:#6c6a62;--line:#2d2c27;--line-2:#3b3934;"
+    "--ink:#eceae4;--muted:#9b998f;--faint:#8f8d83;--line:#2d2c27;--line-2:#3b3934;"
     "--accent:#8ab0f5;--accent-2:#5f6ef7;--accent-ink:#a9c6f8;--accent-bg:rgba(108,122,255,.14);"
     "--glow:0 0 0 1px rgba(124,140,255,.35),0 4px 24px -6px rgba(95,110,247,.45);"
     "--done:#6cc28f;--done-bg:#1d3326;--fail:#ef7b6d;--fail-bg:#3a1d1a;"
@@ -86,7 +96,9 @@ COMPONENTS = (
     ".panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--sh)}"
     ".btn{border:1px solid var(--line-2);background:var(--panel-2);color:var(--ink);font:650 12.5px var(--sans);padding:6px 14px;border-radius:var(--r-md);cursor:pointer;transition:box-shadow .15s,border-color .15s}"
     ".btn:hover{border-color:var(--accent);box-shadow:var(--glow)}"
-    ".btn.primary{background:var(--accent-2);color:#fff;border-color:transparent}"
+    # #4f5ff0 in both themes: white on it is 4.98:1 (the lighter dark-theme
+    # accent-2 would be 4.1:1, under the 4.5:1 floor of #1239's AC8).
+    ".btn.primary{background:#4f5ff0;color:#fff;border-color:transparent}"
     ".btn.mini{padding:3px 10px;font-size:12px}"
     ".btn[disabled]{opacity:.45;cursor:default;box-shadow:none}"
     ".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px}"
@@ -138,6 +150,14 @@ COMPONENTS = (
     ".themes a,.themes button{border:0;background:none;color:var(--muted);font:600 11.5px var(--sans);padding:3px 10px;border-radius:999px;cursor:pointer;text-decoration:none}"
     ".themes a:hover,.themes button:hover{color:var(--ink);text-decoration:none}"
     ".themes a:target,.themes button.on{background:var(--accent-bg);color:var(--accent-ink)}"
+    # the shared header (#1239): the mark and name, and the two-tab control
+    ".brand{display:inline-flex;align-items:center;gap:7px;font:700 14px var(--sans);color:var(--ink);letter-spacing:-.01em}"
+    ".brand:hover{text-decoration:none}.brand svg{color:var(--accent)}"
+    ".tabs{display:inline-flex;gap:2px;border:1px solid var(--line);border-radius:var(--r-md);padding:3px;background:var(--panel)}"
+    ".tabs .tab{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:var(--r-sm);color:var(--muted);font:600 12.5px var(--sans);white-space:nowrap}"
+    ".tabs .tab:hover{color:var(--ink);text-decoration:none}"
+    ".tabs .tab[aria-current=page]{background:var(--accent-bg);color:var(--accent-ink)}"
+    ".tabs span.tab{color:var(--faint);font-weight:500}"
     # toast (settings only)
     "#toast{position:fixed;bottom:22px;left:50%;transform:translate(-50%,16px);z-index:60;opacity:0;pointer-events:none;background:var(--ink);color:var(--bg);font:600 12.5px var(--sans);padding:10px 18px;border-radius:999px;box-shadow:var(--sh-2);transition:opacity .18s,transform .18s;max-width:88vw}"
     "#toast.show{opacity:1;transform:translate(-50%,0)}")
@@ -202,68 +222,182 @@ MAP_CSS = (BASE +
     ".tier .here{font-size:11px;color:var(--accent-ink);font-weight:700;margin-left:6px}"
     ".index{padding-left:1.2em}.index li{margin:.15em 0;overflow-wrap:anywhere}"
     # the header's settings link: a plain link, since the page runs no script
-    ".dd-btn.gear{padding:7px 9px}"
+    ".brand{margin-right:4px}"
     "@media (max-width:980px){.grid{grid-template-columns:1fr}.row{grid-template-columns:1fr}}"
     "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.meta{margin-left:0;width:100%}.hide-sm{display:none}.wrap{padding:12px 10px 32px}.s{font-size:8.5px}}")
 
-# The settings page's own classes (names kept; values re-tokenized). Its theme
-# switch is the data-theme attribute, persisted by SHARED_JS.
+# The served pages' own classes: the fleet view, the settings pages and their
+# shared header (#1239). Their theme switch is the data-theme attribute,
+# persisted by SHARED_JS. The side menu is never sticky (the header is), and it
+# stacks above the page on a narrow screen.
 SETTINGS_CSS = (BASE +
     "@media (prefers-color-scheme:dark){:root:not([data-theme=\"light\"]){%s;color-scheme:dark}}" % TOKENS_DARK +
     ":root[data-theme=\"dark\"]{%s;color-scheme:dark}" % TOKENS_DARK +
     COMPONENTS +
     "body{padding:0}"
-    "header{padding:10px 16px;border-bottom:1px solid var(--line);display:flex;gap:14px;align-items:center;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);z-index:30}"
-    ".edit,.add{display:inline-flex;gap:4px;align-items:flex-start;margin-top:4px}"
+    "header.top{padding:10px 16px;border-bottom:1px solid var(--line);display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);z-index:30}"
+    "#status{margin-left:auto;font-size:12.5px;color:var(--muted);min-width:0;overflow-wrap:anywhere}"
+    ".saves-to{display:inline-flex;align-items:center;gap:8px;font:600 12px var(--sans);color:var(--muted);white-space:nowrap}"
+    ".saves-to select{border:1px solid var(--line-2);background:var(--panel);color:var(--ink);font:600 12px var(--sans);border-radius:var(--r-md);padding:5px 8px;max-width:60vw}"
+    # edit controls
+    ".edit,.add{display:inline-flex;gap:4px;align-items:flex-start;margin-top:4px;max-width:100%}"
     ".edit input[type=number]{width:8em}"
-    ".edit input,.edit textarea,.edit select{font:12.5px var(--mono);padding:4px 8px;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--panel-2);color:var(--ink)}"
+    ".edit input,.edit textarea,.edit select{font:12.5px var(--mono);padding:4px 8px;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--panel-2);color:var(--ink);min-width:0}"
     ".edit input:focus,.edit textarea:focus{border-color:var(--accent);background:var(--panel)}"
     ".dirty>input,.dirty>textarea,.dirty>select{outline:2px solid var(--rail)}"
     ".invalid>input,.invalid>textarea{outline:2px solid var(--fail)}"
+    ".edit .clear{border:1px solid var(--line-2);background:var(--panel);color:var(--muted);border-radius:var(--r-sm);cursor:pointer}"
+    # the On switch: a real checkbox, drawn as a switch
+    ".edit.switch{margin:0}"
+    "input[role=switch]{appearance:none;-webkit-appearance:none;width:32px;height:18px;border-radius:999px;background:var(--todo);border:0;padding:0;position:relative;cursor:pointer;vertical-align:middle;transition:background .15s}"
+    "input[role=switch]::before{content:\"\";position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:#fff;transition:left .15s}"
+    "input[role=switch]:checked{background:#4f5ff0}input[role=switch]:checked::before{left:17px}"
+    "input[role=switch]:indeterminate{background:var(--line-2)}input[role=switch]:disabled{opacity:.55;cursor:default}"
     "#pending{margin:0 16px}"
-    ".gate{background:var(--fail);color:#fff;border-radius:var(--r-sm);padding:0 5px;margin-right:4px;font-weight:700}"
+    ".gate{background:var(--fail-bg);color:var(--fail);border-radius:var(--r-sm);padding:0 5px;margin-right:4px;font-weight:700}"
     ".error{color:var(--fail)}"
     ".targets button.on{font-weight:700;box-shadow:var(--glow)}"
-    ".picker summary{cursor:pointer;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);border-radius:var(--r-md);padding:7px 12px;font:650 13px var(--sans);box-shadow:var(--sh)}"
-    ".drop{position:absolute;background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r);padding:8px;width:460px;max-height:75vh;overflow-y:auto;box-shadow:var(--sh-2);z-index:40}"
+    # the project switcher
+    ".picker{position:relative}"
+    ".picker summary{cursor:pointer;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);border-radius:var(--r-md);padding:6px 12px;font:650 13px var(--sans);box-shadow:var(--sh);list-style:none;max-width:70vw}"
+    ".picker summary::-webkit-details-marker{display:none}"
+    ".picker summary b{font-family:var(--mono);overflow-wrap:anywhere}"
+    ".picker summary small{display:none}"
+    ".picker summary .caret{width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid var(--muted)}"
+    ".picker[open] summary .caret{transform:rotate(180deg)}"
+    ".drop{position:absolute;background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r);padding:8px;width:min(460px,92vw);max-height:75vh;overflow-y:auto;box-shadow:var(--sh-2);z-index:40;margin-top:6px}"
+    ".drop a.all{display:block;padding:7px 9px;border-radius:var(--r-md);font-weight:650;margin-bottom:6px;background:var(--accent-bg);color:var(--accent-ink)}"
     ".drop input{width:100%;box-sizing:border-box}"
     ".drop ul{list-style:none;padding:0;margin:4px 0}"
     ".drop li{padding:4px 0;border-top:1px solid var(--line)}"
-    ".foot{display:flex;justify-content:space-between}"
+    ".foot{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}"
     ".missing{opacity:.55}"
     ".badge{border:1px solid var(--rail);border-radius:999px;padding:0 6px;font-size:12px;color:var(--redo)}"
     ".menu{display:inline-block;margin-left:8px;vertical-align:top}"
     ".menu summary{cursor:pointer}"
-    "#filters{display:flex;gap:12px;flex-wrap:wrap}"
-    "aside{padding:12px 16px;max-width:360px}"
+    # the page layout: the side menu beside the main column, stacked on a phone
     ".layout{display:flex;align-items:flex-start;gap:18px}"
-    "nav{padding:12px 16px;min-width:170px;position:sticky;top:64px}"
-    "nav a{display:flex;justify-content:space-between;gap:12px;padding:5px 9px;border-radius:var(--r-md);color:var(--muted);font-weight:550}"
-    "nav a:hover{background:var(--panel);color:var(--ink);text-decoration:none}"
-    "main{padding:0 16px 40px;flex:1;overflow-x:auto;min-width:0}"
+    "nav.side{padding:14px 8px 14px 16px;width:220px;flex:none;display:flex;flex-direction:column;gap:1px}"
+    "nav.side a{display:flex;justify-content:space-between;gap:12px;padding:5px 9px;border-radius:var(--r-md);color:var(--ink);font-weight:600;font-size:13px}"
+    "nav.side a span+span{color:var(--faint);font:500 11.5px var(--mono)}"
+    "nav.side a:hover{background:var(--panel);text-decoration:none}"
+    "nav.side .rule{height:1px;background:var(--line);margin:8px 6px}"
+    "main{padding:14px 16px 110px;flex:1;min-width:0;overflow-x:auto}"
+    "aside{padding:12px 16px;max-width:360px}"
     "small{display:block;color:var(--faint)}"
     "code{font-family:var(--mono);font-size:.92em;overflow-wrap:anywhere}"
     ".set{font-weight:700}"
     ".inherited{font-style:italic;color:var(--muted)}"
     ".value{display:inline-block;overflow-wrap:anywhere;font-family:var(--mono);font-size:12.5px}"
     ".effective{background:var(--accent-bg);color:var(--accent-ink);border-radius:var(--r-sm);padding:1px 7px;font-weight:650}"
-    ".card{border:1px solid var(--line)}"
-    # Fleet cards: the served `/` view, one card per registered project
-    ".fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}"
-    ".banner{background:var(--redo-bg);border:1px solid var(--rail);border-radius:var(--r-md);padding:6px 10px;color:var(--redo)}"
+    ".card{border:1px solid var(--line);background:var(--panel);border-radius:var(--r)}"
+    ".banner{background:var(--redo-bg);border:1px solid var(--rail);border-radius:var(--r-md);padding:6px 10px;color:var(--redo);margin:8px 16px}"
     ".switch a{margin-right:10px}"
     ".switch a.on{font-weight:700;color:var(--accent-ink)}"
+    # pills
+    ".pill.soft{background:var(--todo-bg);color:var(--muted)}"
+    ".pill.accent{background:var(--accent-bg);color:var(--accent-ink)}"
+    ".pill.green{background:var(--done-bg);color:var(--done)}"
+    ".pill.grey{background:var(--todo-bg);color:var(--muted)}"
+    ".pill.amber{background:var(--redo-bg);color:var(--redo)}"
+    ".dim{color:var(--muted);font-style:italic}"
+    # groups and blocks of a settings page
+    ".group{margin:0 0 26px}"
+    ".group>h2{font:700 18px var(--sans);margin:4px 0 12px}"
+    ".group h3{font:700 14px var(--sans);margin:18px 0 8px}"
+    ".group h4{font:700 12px var(--mono);color:var(--muted);margin:14px 0 6px}"
+    ".bhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}"
+    ".bhead h3{margin-right:auto}"
+    ".tablebox{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);max-width:100%}"
+    ".tablebox table{min-width:560px}"
+    # the summary card
+    ".summary{padding:16px 18px;margin-bottom:22px;border-color:var(--line-2)}"
+    ".summary .title{font:700 10.5px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}"
+    ".summary h2{font:700 20px var(--sans);margin:6px 0 6px;overflow-wrap:anywhere}"
+    ".summary h2::first-letter{text-transform:uppercase}"
+    ".summary p{margin:0 0 12px;color:var(--ink);overflow-wrap:anywhere}"
+    ".summary .where{font-weight:650}"
+    ".minitiles{display:flex;flex-wrap:wrap;gap:8px}"
+    ".minitile{border:1px solid var(--line);border-radius:var(--r-md);padding:7px 12px;background:var(--panel-2);min-width:110px}"
+    ".minitile b{display:block;font:650 15px var(--mono);overflow-wrap:anywhere}"
+    ".minitile small{font-size:11.5px;color:var(--muted)}"
+    # profile cards
+    ".pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}"
+    ".pcard{padding:12px 14px;display:flex;flex-direction:column;gap:6px}"
+    ".pcard.active{border-color:var(--accent);box-shadow:var(--glow)}"
+    ".pcard.chosen{outline:2px solid var(--rail)}"
+    ".pcard .phead{display:flex;flex-wrap:wrap;gap:6px;align-items:center}"
+    ".pcard .phead h3{font:700 14px var(--mono);margin:0 auto 0 0}"
+    ".pcard dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 10px;margin:0;font-size:12px}"
+    ".pcard dt{color:var(--muted)}.pcard dd{margin:0;font-family:var(--mono);overflow-wrap:anywhere}"
+    # the Stages table
+    # the row label is a <th>: undo the column-header look (uppercase, spaced, faint)
+    "table.stages th[scope=row]{text-align:left;text-transform:none;letter-spacing:normal;font:400 13px/1.4 var(--sans);color:var(--ink);vertical-align:top}"
+    "table.stages th[scope=row] a{font:600 13.5px var(--sans);color:var(--ink)}"
+    "table.stages .desc{font-size:11.5px;color:var(--muted);margin-top:2px;min-width:180px}"
+    "table.stages td{white-space:nowrap}"
+    ".cellv{border:0;background:none;padding:0;cursor:pointer;color:inherit;font:inherit;text-align:left}"
+    ".cellv:hover .value{text-decoration:underline dotted}"
+    ".value.pill{background:var(--todo-bg);color:var(--ink);font-weight:600}"
+    ".src{font-size:11px;color:var(--muted)}"
+    ".layers{font-size:11px;color:var(--muted);white-space:normal}"
+    # the agent-wide cards
+    ".kvcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:14px}"
+    ".kv{padding:12px 14px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}"
+    ".kv small{color:var(--muted)}"
+    # the floating save bar: only while the draft holds a change
+    "#savebar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:50;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r);padding:8px 10px 8px 16px;box-shadow:var(--sh-2);width:max-content;max-width:calc(100vw - 24px)}"
+    "#savebar[hidden]{display:none}"
+    "#savebar-text{font:600 12.5px var(--sans);overflow-wrap:anywhere;min-width:0}"
+    # the fleet view: stat tiles, two-column cards, the Needs-you column
+    ".tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0 18px}"
+    ".tile{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;min-width:0}"
+    ".tile span{font-size:11.5px;color:var(--muted);font-weight:600}"
+    ".tile b{display:block;font:650 26px/1.2 var(--mono);letter-spacing:-.02em}"
+    ".tile.amber{border-color:var(--rail)}.tile.amber b{color:var(--redo)}"
+    ".fleet-wrap{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;align-items:start}"
+    ".fleet{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}"
+    ".fcard{padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0}"
+    ".fcard .fhead{display:flex;align-items:flex-start;gap:8px}.fcard .fhead>div{flex:1;min-width:0}"
+    ".fcard .owner{font-size:11.5px;color:var(--muted)}"
+    ".fcard h3.name{font:700 15px var(--mono);overflow-wrap:anywhere}"
+    ".fcard .now{margin:0;font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}"
+    ".nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}"
+    ".nums span{display:block;font-size:10.5px;color:var(--muted)}"
+    ".nums .v{font:650 15px var(--mono)}.nums .amber .v{color:var(--redo)}"
+    ".fcard .pills{display:flex;flex-wrap:wrap;gap:6px;margin:0}"
+    ".fcard .foot{display:flex;align-items:center;gap:8px;margin-top:auto}"
+    ".needs-col{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;max-width:none}"
+    ".needs-col h2{font:700 13px var(--sans);margin:0 0 6px}"
+    "#needs-list{list-style:none;margin:0;padding:0}"
+    "#needs-list li{border-top:1px solid var(--line);padding:7px 0}#needs-list li:first-child{border-top:0}"
+    "#needs-list a{display:block;color:var(--ink)}#needs-list a:hover{text-decoration:none}"
+    "#needs-list .head{font:650 12px var(--mono);color:var(--accent-ink)}"
+    "#needs-list .date{font-size:11.5px;color:var(--muted);margin-left:6px}"
+    "#needs-list .title{display:block;font-size:12.5px;overflow-wrap:anywhere}"
+    "#needs-all{margin:8px 0 0;font-size:12px;color:var(--muted)}"
+    # the fleet's Add a project form and Config files block: cards, never wider than the screen
+    "#add,#unlinked{margin-top:18px;padding:14px 16px;max-width:none}"
+    "#add h2,#unlinked h2{font:700 13px var(--sans);margin:0}"
+    "#add .addrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}"
+    "#add input,#unlinked select{font:12.5px var(--mono);padding:6px 10px;border:1px solid var(--line-2);border-radius:var(--r-md);background:var(--panel-2);color:var(--ink);min-width:0;max-width:100%}"
+    "#add input{flex:1 1 220px;width:100%;max-width:560px}"
+    "#add small,#unlinked small{color:var(--muted)}#add .error{margin:0;font-size:12.5px;color:var(--fail)}#add .error:empty{display:none}"
+    "#unlinked ul{list-style:none;margin:0;padding:0}"
+    "#unlinked li{border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}#unlinked li:first-child{border-top:0}"
+    "#unlinked li code{display:block}#unlinked .menu{margin:6px 0 0}#unlinked .menu select{margin-right:6px}"
     ".editor{display:flex;border:1px solid var(--line);border-radius:var(--r);height:60vh;overflow:hidden;background:var(--panel)}"
     ".editor pre,.editor textarea{font:12.5px/1.75 var(--mono);margin:0;padding:10px}"
     ".editor pre{overflow:hidden;text-align:right;min-width:3em;color:var(--faint);background:var(--panel-2);border-right:1px solid var(--line)}"
     ".editor textarea{flex:1;border:0;resize:none;white-space:pre;background:var(--panel);color:var(--ink)}"
     ".warning{color:var(--redo)}.failed{color:var(--fail);font-weight:700}"
     "#problems button,#problems select{margin-left:6px}"
-    "#status{margin-left:auto;font-size:12.5px;color:var(--muted)}"
-    # header profile chip
-    ".profile-chip{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:4px 6px 4px 12px;font:650 12.5px var(--sans);color:var(--muted);box-shadow:var(--sh)}"
-    ".profile-chip b{color:var(--prof);font-family:var(--mono)}"
-    ".profile-chip select{appearance:none;border:1px solid var(--line-2);background:var(--prof-bg);color:var(--prof);font:650 12px var(--sans);border-radius:999px;padding:4px 24px 4px 10px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 12px) 55%,calc(100% - 7px) 55%;background-size:5px 5px;background-repeat:no-repeat}")
+    "@media (max-width:980px){.fleet-wrap{grid-template-columns:1fr}}"
+    "@media (max-width:760px){.layout{flex-direction:column;gap:0}"
+    "nav.side{width:100%;flex-direction:row;flex-wrap:wrap;gap:4px;padding:10px 12px 0}"
+    "nav.side .rule{display:none}main{width:100%;padding:10px 12px 120px}"
+    ".fleet{grid-template-columns:1fr}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}"
+    "#status{margin-left:0;width:100%;order:9}}")
 
 
 def theme_links():
@@ -280,12 +414,31 @@ def theme_toggle():
             '<button data-t="dark">Dark</button></span>')
 
 
-# Served on the map page and the settings page (whose CSP allows same-origin
-# scripts). It persists the theme and mirrors #status into a toast. The header
-# profile chip lives here too, but its two targets (#1147, #1209) stage a draft
-# entry, which is the settings page's own script (talos_settings_js.py) to do:
-# the change handler is there, so the chip runs the same checks and the same
-# /save as the Profiles card, with no endpoint of its own.
+def brand_html():
+    """The header's Talos mark and name, linking the fleet view `/` (#1239)."""
+    return '<a class="brand" href="/" title="All projects">%sTalos</a>' % MARK_SVG
+
+
+def tabs_html(tabs):
+    """The header's two-tab control (#1239). tabs: (key, label, href, current,
+    icon) tuples; the current tab carries aria-current="page", and a tab with
+    no href (a project the registry gives no map page) is shown, not linked."""
+    out = []
+    for key, label, href, current, icon in tabs:
+        mark = ' aria-current="page"' if current else ""
+        if href:
+            out.append('<a class="tab" data-tab="%s" href="%s"%s>%s%s</a>'
+                       % (key, html.escape(href, quote=True), mark, icon, html.escape(label)))
+        else:
+            out.append('<span class="tab" data-tab="%s"%s>%s%s</span>' % (key, mark, icon, html.escape(label)))
+    return '<nav class="tabs" aria-label="Pages">%s</nav>' % "".join(out)
+
+
+# Served on the settings pages (whose CSP allows same-origin scripts). It
+# persists the theme and mirrors #status into a toast. The "Saves to" picker
+# (#1239) stages through the settings page's own script (talos_settings_js.py),
+# so it runs the same checks and the same /save as every field, with no
+# endpoint of its own.
 SHARED_JS = """
 (function(){
   var KEY="talos-ui-theme",root=document.documentElement;

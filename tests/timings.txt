@@ -115,6 +115,7 @@
 2 test-criteria-first.sh
 1 test-criteria-marker-position.sh
 6 test-criteria-same-715.sh
+40 test-dashboard-redesign.sh
 96 test-dev-checklist-831.sh
 6 test-dev-final-verify-951.sh
 6 test-dev-tests-832.sh
