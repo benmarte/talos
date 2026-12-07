@@ -28,7 +28,7 @@ USERHOME="$SANDBOX/userhome"
 mkdir -p "$USERHOME"
 
 reset() {
-  rm -rf "${SANDBOX:?}/.talos" talos.pipeline.json "$USERHOME/talos.pipeline.json"
+  rm -rf "${SANDBOX:?}/.talos" talos.pipeline.json "${USERHOME:?}/talos.pipeline.json"
   unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE
 }
 set_repo() { printf '%s\n' "$1" > talos.pipeline.json; }
