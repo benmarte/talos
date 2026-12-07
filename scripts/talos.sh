@@ -7371,8 +7371,11 @@ _talos_run_base_config() {
   esac
   GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags origin "+refs/heads/$_b:refs/remotes/origin/$_b" >/dev/null 2>&1 \
     || _talos_stop "config-base-unfetchable base=$_b"
-  # A regular file only: a link or a directory there is no config.
-  _ent="$(git ls-tree "refs/remotes/origin/$_b" -- talos.pipeline.json 2>/dev/null)" || _ent=""
+  # A regular file only: a link or a directory there is no config. --full-tree:
+  # the path is from the tree's root even when the run starts in a subfolder
+  # (#1110); an ls-tree failure is no answer, so it stops, unlike an empty one.
+  _ent="$(git ls-tree --full-tree "refs/remotes/origin/$_b" -- talos.pipeline.json 2>/dev/null)" \
+    || _talos_stop "config-base-unfetchable base=$_b"
   case "$_ent" in
     "100644 blob "* | "100755 blob "*) ;;
     *) _talos_run_base_absent "$_b"; return 0 ;;
