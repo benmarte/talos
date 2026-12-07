@@ -1796,8 +1796,8 @@ EOF
   esac
   label="${runner:-targeted}"
 
-  # 8. verify.teardown (#1229), once per call, before the first verify.ready and
-  #    the head run; never again before the re-run, regression, red or frozen run.
+  # verify.teardown (#1229): once per call, before the first verify.ready and
+  # the head run; never again before the re-run, regression, red or frozen run.
   _qa_teardown
 
   # 8. Head run.
