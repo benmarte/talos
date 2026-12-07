@@ -51,6 +51,10 @@ substitute it).
      (red-commit test fails at head)` is a FAIL. Only after reading the file's
      diff between the red commit and head, and when the change was on purpose,
      rerun with `--ack-changed "<why>"` and state the why in the verdict.
+     `... same-guard-changed` after it is a `(same)` guard the fix had to
+     change: a spec fault (it is a `(test)` criterion). Report the FAIL; do
+     not rerun with `--ack-changed` for it. `talos.sh run` stops it as
+     `spec-unusable`.
    - `AC<n> FAIL flaky (failed at head, passed on re-run)` -- a
      FAIL, not a finding on the PR.
    - `qa-run: e2e ok` -- the repo's `verify.e2e` command exited 0;
