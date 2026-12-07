@@ -298,7 +298,8 @@
 # flag, e.g. case "$TALOS_EFFORT" in low) set -- --reasoning-effort low ;; esac.
 # TALOS_CONTEXT_WINDOW is the role's resolved agents.context_window (#1225), in
 # tokens — UNSET (not empty) when neither agents.roles.<role>.context_window
-# nor agents.context_window is set. A runner_cmd maps it to its own CLI's
+# nor agents.context_window is set (for a role with agents.roles.<role>.profile,
+# the borrowed profile's view of those keys instead, #1243). A runner_cmd maps it to its own CLI's
 # context/auto-compaction flag, e.g. [ -n "${TALOS_CONTEXT_WINDOW:-}" ] &&
 # set -- --context "$TALOS_CONTEXT_WINDOW". Only custom runners see it; the
 # claude runner gets the same value as CLAUDE_CODE_AUTO_COMPACT_WINDOW.
@@ -396,10 +397,12 @@ fi
 # profile's own `profile` key is never followed: one hop, and config load
 # rejects a reference that would need a second.
 #
-# Only these keys redirect. Everything else about the role -- mode and harness,
-# prompts, gates, claude_allowed_tools, timeouts, context_window, the restamp
-# pair, the fallback chain -- keeps the active profile's value, so a role
-# borrows a connection and not a configuration.
+# Only these keys redirect, plus runner_args, claude_api_credits and
+# context_window (#1243, _resolve_context_window below: the window belongs to
+# the model behind the connection). Everything else about the role -- mode and
+# harness, prompts, gates, claude_allowed_tools, timeouts, the restamp pair,
+# the fallback chain -- keeps the active profile's value, so a role borrows a
+# connection and not a configuration.
 _rp_val() {
   local _role="$1" _key="$2" _v _base _ref
   # Each key is spelled out here rather than composed from $_key: the
@@ -450,14 +453,26 @@ _resolve_effort() {
 # — agents.roles.<role>.context_window wins, else the global
 # agents.context_window, else empty (no cap; unchanged behaviour). The profile
 # layer is already folded into both keys by cfg, so an active profile's
-# context_window applies with no extra work. The config reader dropped a
-# non-integer or out-of-range value (with its own warning), so anything that
-# gets here is a token count.
+# context_window applies with no extra work. #1243: a role that borrows another
+# profile's connection (agents.roles.<role>.profile) takes the window like
+# _rp_val takes the connection keys — after its own key, that profile's
+# resolved roles.<role>.context_window, else its context_window (which already
+# folds in the base agents.context_window), and never the active profile's: an
+# empty result there means no cap. The config reader dropped a non-integer or
+# out-of-range value (with its own warning), so anything that gets here is a
+# token count.
 _resolve_context_window() {
-  local _role="$1" _w
+  local _role="$1" _w _ref
   _w="$(cfg "agents.roles.$_role.context_window")"
-  [ -n "$_w" ] || _w="$(cfg agents.context_window)"
-  printf '%s' "$_w"
+  [ -z "$_w" ] || { printf '%s' "$_w"; return 0; }
+  _ref="$(cfg "agents.roles.$_role.profile")"
+  if [ -n "$_ref" ]; then
+    _w="$(cfg_prof "$_ref" "roles.$_role.context_window")"
+    [ -n "$_w" ] || _w="$(cfg_prof "$_ref" context_window)"
+    printf '%s' "$_w"
+    return 0
+  fi
+  printf '%s' "$(cfg agents.context_window)"
 }
 
 # _claude_gateway (#1225): does a claude stage point at a non-Anthropic
@@ -1398,7 +1413,8 @@ TALOS_WORKTREE_PATH="$PWD"
 # _claude_effort); a runner_cmd maps it to its own CLI's effort/reasoning flag.
 TALOS_EFFORT="$(_resolve_effort "$ROLE")"
 # _CTX_WINDOW (#1225): the role-first resolved agents.context_window, in tokens;
-# empty when neither key is set. Used for the claude child's
+# empty when neither key is set (a borrowing role reads the borrowed profile's
+# view, #1243). Used for the claude child's
 # CLAUDE_CODE_AUTO_COMPACT_WINDOW and the custom runner's TALOS_CONTEXT_WINDOW,
 # and to gate the gateway notice below. Deliberately not exported here: it is
 # per-role state, and _run_runner scopes each export to one attempt.
