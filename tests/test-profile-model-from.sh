@@ -235,6 +235,45 @@ prof_cfg "$BASE/ok/v1/models"
 bash "$AGENT" --resolve-roles developer qa reviewer > /dev/null 2>&1
 assert_eq "1" "$(wc -l < "$REQ_LOG" | tr -d ' ')" "AC7 one fetch per URL for several roles"
 
+# ── A role that borrows another profile's connection (#1214) ───────────────
+# model_from and model_match follow the profile the stage model comes from:
+# the borrowed one when agents.roles.<role>.profile names it, else the active.
+# (a) `local` active with model_from; developer borrows `claude` (no model, no
+# model_from): no fetch, no gateway id on the Anthropic connection.
+fresh
+set_cfg '{"agents": {"profile": "local", "capture_usage": false, "roles": {"developer": {"profile": "claude"}}, "profiles": {
+  "local": {"runner": "claude", "model": "auto", "model_from": "'"$BASE/ok/v1/models"'"},
+  "claude": {"runner": "claude"}}}}'
+stage
+assert_eq "0" "$RC" "AC5 a role borrowing a profile without model_from runs (rc)"
+assert_not_contains "$ARGV" "[m-1]" "AC5 a role borrowing a profile without model_from never gets the gateway id"
+assert_not_contains "$ARGV" "[--model]" "AC5 a role borrowing a profile without model or model_from passes no --model"
+assert_eq "" "$(env_val ANTHROPIC_MODEL)" "AC5 a role borrowing a profile without model_from gets no ANTHROPIC_MODEL"
+assert_eq "0" "$(wc -l < "$REQ_LOG" | tr -d ' ')" "AC5 a role borrowing a profile without model_from fetches nothing"
+assert_eq "runner=claude runner_cmd= model= effort= profile=claude origin=role-profile" "$(resolve_line developer)" "AC5 --resolve-roles: a role borrowing a profile without model_from shows its own model"
+assert_contains "$(resolve_line qa)" "model=auto(m-1) " "AC7 --resolve-roles: a role on the active model_from profile still resolves"
+# (b) `claude` active without model_from; developer borrows `local` (model auto
+# + model_from): the borrowed profile's gateway decides the model.
+fresh
+set_cfg '{"agents": {"profile": "claude", "capture_usage": false, "roles": {"developer": {"profile": "local"}}, "profiles": {
+  "local": {"runner": "claude", "model": "auto", "model_from": "'"$BASE/two/v1/models"'", "model_match": "^b"},
+  "claude": {"runner": "claude"}}}}'
+stage
+assert_eq "0" "$RC" "AC1 a role borrowing a model_from profile runs (rc)"
+assert_contains "$ARGV" "[--model] [b-2]" "AC1 a role borrowing a model_from profile gets the borrowed gateway's matching id"
+assert_not_contains "$ARGV" "[auto]" "AC1 a role borrowing a model_from profile never gets the literal auto"
+assert_eq "b-2" "$(env_val ANTHROPIC_MODEL)" "AC1 a role borrowing a model_from profile gets ANTHROPIC_MODEL=b-2"
+assert_contains "$(resolve_line developer)" "model=auto(b-2) " "AC7 --resolve-roles: a role borrowing a model_from profile prints model=auto(b-2)"
+assert_eq "runner=claude runner_cmd= model= effort=" "$(resolve_line qa)" "AC5 --resolve-roles: a role on the active profile without model_from is unchanged"
+fresh
+set_cfg '{"agents": {"profile": "claude", "capture_usage": false, "roles": {"developer": {"profile": "local"}}, "profiles": {
+  "local": {"runner": "claude", "model": "auto", "model_from": "'"$BASE/nf/v1/models"'"},
+  "claude": {"runner": "claude"}}}}'
+stage
+check_rc "AC3 a borrowed model_from that answers 404 stops the stage (non-zero exit)"
+assert_contains "$(cat "$ERR_F")" "url=$BASE/nf/v1/models why=http-404" "AC3 the borrowed profile's URL is named in the failure"
+assert_eq "0" "$(claude_calls)" "AC3 a borrowed 404: the runner is never invoked"
+
 # ── AC9: MODEL_FROM_TOKEN ───────────────────────────────────────────────────
 TOKV="mft$RANDOM$RANDOM-$RANDOM"
 fresh
