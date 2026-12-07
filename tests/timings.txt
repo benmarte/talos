@@ -321,6 +321,7 @@
 18 test-revise-body-spec.sh
 41 test-role-profile-override.sh
 7 test-role-profile-quoting.sh
+15 test-role-profile.sh
 43 test-routing-e2e-azure.sh
 59 test-routing-e2e-github.sh
 57 test-routing-e2e-gitlab.sh
