@@ -230,6 +230,7 @@
 6 test-next-pr-side-lease-1133.sh
 13 test-next-router-golden.sh
 19 test-next.sh
+1 test-no-adversarial-wrapper.sh
 13 test-no-pyyaml-install-step.sh
 21 test-notify-buzz.sh
 10 test-notify-cmd.sh
