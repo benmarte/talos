@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # tests/test-role-profile.sh -- agents.roles.<role>.profile (#1214): a role may
 # borrow ANOTHER profile's CONNECTION -- runner, runner_cmd, model, effort,
-# runner_args and claude_api_credits resolve from the named profile's resolved
-# view, as if that profile were active for this one role -- while everything
-# else (mode and harness, prompts, gates, claude_allowed_tools, timeouts,
-# context_window, restamp, the fallback chain) keeps the ACTIVE profile's values.
+# runner_args and claude_api_credits (and context_window since #1243, covered by
+# tests/test-role-profile-context-window.sh) resolve from the named profile's
+# resolved view, as if that profile were active for this one role -- while
+# everything else (mode and harness, prompts, gates, claude_allowed_tools,
+# timeouts, restamp, the fallback chain) keeps the ACTIVE profile's values.
 # A non-empty key on the referring role entry itself wins. One hop only. An
 # unknown name or a cycle fails at config load (exit 4, even with no profile
 # selected); an unusable referenced profile refuses the dispatch before any
