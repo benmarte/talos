@@ -157,7 +157,7 @@ COMPONENTS = (
     ".tabs .tab{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:var(--r-sm);color:var(--muted);font:600 12.5px var(--sans);white-space:nowrap}"
     ".tabs .tab:hover{color:var(--ink);text-decoration:none}"
     ".tabs .tab[aria-current=page]{background:var(--accent-bg);color:var(--accent-ink)}"
-    ".tabs span.tab{opacity:.55}"
+    ".tabs span.tab{color:var(--faint);font-weight:500}"
     # toast (settings only)
     "#toast{position:fixed;bottom:22px;left:50%;transform:translate(-50%,16px);z-index:60;opacity:0;pointer-events:none;background:var(--ink);color:var(--bg);font:600 12.5px var(--sans);padding:10px 18px;border-radius:999px;box-shadow:var(--sh-2);transition:opacity .18s,transform .18s;max-width:88vw}"
     "#toast.show{opacity:1;transform:translate(-50%,0)}")
@@ -254,7 +254,7 @@ SETTINGS_CSS = (BASE +
     "input[role=switch]:checked{background:#4f5ff0}input[role=switch]:checked::before{left:17px}"
     "input[role=switch]:indeterminate{background:var(--line-2)}input[role=switch]:disabled{opacity:.55;cursor:default}"
     "#pending{margin:0 16px}"
-    ".gate{background:var(--fail);color:#fff;border-radius:var(--r-sm);padding:0 5px;margin-right:4px;font-weight:700}"
+    ".gate{background:var(--fail-bg);color:var(--fail);border-radius:var(--r-sm);padding:0 5px;margin-right:4px;font-weight:700}"
     ".error{color:var(--fail)}"
     ".targets button.on{font-weight:700;box-shadow:var(--glow)}"
     # the project switcher
