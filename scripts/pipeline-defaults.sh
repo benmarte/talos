@@ -222,6 +222,9 @@ agents.runner_cmd	str		-	-	any
 agents.claude_allowed_tools	list		-	-	any
 agents.claude_permission_mode	enum		-	-	any
 agents.model	str		-	-	any
+agents.model_from	str		-	-	any
+agents.model_match	str		-	-	any
+agents.model_from_allow	list		-	-	any
 agents.restamp_model	str		derived	-	any
 agents.effort	enum		-	-	any
 agents.restamp_effort	enum		derived	-	any

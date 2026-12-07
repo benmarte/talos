@@ -13,6 +13,9 @@
 #                                             # and exit 0 -- no prompt is
 #                                             # run. One line on stdout:
 #                                             #   runner=<r> runner_cmd=<c> model=<m> effort=<e>
+#                                             # (model=auto(<id>) when the
+#                                             # model comes from
+#                                             # agents.model_from, #1216)
 #                                             # Shared with the orchestrator
 #                                             # (skills/pipeline/SKILL.md) so
 #                                             # both the adapter path and the
@@ -501,6 +504,161 @@ if isinstance(v, str):
   [ "$_host" != "api.anthropic.com" ]
 }
 
+# _ra_model: the model an explicit `--model <x>` / `--model=<x>` in RUNNER_ARGS
+# names (the last one), empty when there is none (#668).
+_ra_model() {
+  local _a _prev="" _m=""
+  for _a in ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"}; do
+    case "$_a" in
+      --model=*) _m="${_a#--model=}" ;;
+      *) [ "$_prev" != "--model" ] || _m="$_a" ;;
+    esac
+    _prev="$_a"
+  done
+  printf '%s' "$_m"
+}
+
+# ── A profile's model from a gateway (#1216) ─────────────────────────────────
+# agents.model_from (an OpenAI-compatible /v1/models URL; config load already
+# refused a non-loopback host the user file does not allow-list) with a stage
+# model of `auto` or none: the stage runs on the first `data[].id` the gateway
+# lists, or the first one agents.model_match (a Python regex, re.search)
+# matches. A concrete model, or an explicit --model in the claude runner's
+# runner_args, fetches nothing. _MF_ID is the resolved id ("" = none), which
+# _stage_model hands out in place of auto/empty. _MF_OUT is the answer for the
+# last URL and pattern fetched, `ok <id>` or `err <why>`; _MF_KEYS/_MF_OUTS cache
+# one answer per distinct URL and pattern for this process.
+_MF_ID="" _MF_OUT="" _MF_WHY=""
+_MF_KEYS=() _MF_OUTS=()
+# _mf_any: 0 when the config sets a model_from anywhere -- agents.model_from
+# (the active profile's, folded in) or any profile's -- else 1, decided once per
+# process (_MF_ANY: "" unchecked, 0/1). Without one, no role reads any
+# model_from key: an unset key's cfg lookup falls back to the schema table
+# (~12 ms), and --resolve-roles (the settings page) must not pay it per role.
+_MF_ANY=""
+_mf_any() {
+  if [ -z "$_MF_ANY" ]; then
+    local _p _ps
+    _MF_ANY=1
+    if [ -n "$(cfg agents.model_from)" ]; then
+      _MF_ANY=0
+    else
+      _ps="$(cfg_src profiles)"
+      local IFS=,
+      for _p in $_ps; do
+        if [ -n "$_p" ] && [ -n "$(cfg_prof "$_p" model_from)" ]; then _MF_ANY=0; break; fi
+      done
+    fi
+  fi
+  return "$_MF_ANY"
+}
+# _mf_cfg <role> url|match: agents.model_from / agents.model_match from the
+# profile the role's model comes from -- the one agents.roles.<role>.profile
+# borrows (#1214), as _rp_val reads the model and runner_args is read, else the
+# active profile. Otherwise a role borrowing `claude` under an active `local`
+# would carry the gateway id to the Anthropic connection, and a role borrowing
+# `local` under `claude` would run on the literal `auto`.
+_mf_cfg() {
+  _mf_any || return 0
+  local _ref
+  _ref="$(cfg "agents.roles.$1.profile")"
+  case "$2" in
+    url)   if [ -n "$_ref" ]; then cfg_prof "$_ref" model_from; else cfg agents.model_from; fi ;;
+    match) if [ -n "$_ref" ]; then cfg_prof "$_ref" model_match; else cfg agents.model_match; fi ;;
+  esac
+}
+# _mf_wanted <role> <runner> <model>: 0 when this role's model comes from model_from.
+_mf_wanted() {
+  _mf_any || return 1
+  [ -n "$(_mf_cfg "$1" url)" ] || return 1
+  case "$3" in "" | auto) ;; *) return 1 ;; esac
+  [ "$2" != claude ] || [ -z "$(_ra_model)" ]
+}
+# The fetch: GET with a 5 s timeout, no proxy, no redirect followed, at most
+# 1 MB read. argv: url, pattern; the bearer token (or nothing) on stdin, so it
+# is never in argv. Prints `ok <id>` or `err <why>`.
+read -r -d '' _MF_PY <<'TALOS_PYmfQ3vX8kRz2Wd' || true
+import json, re, sys, urllib.error, urllib.request
+url, pat = sys.argv[1], sys.argv[2]
+tok = sys.stdin.read().strip()
+def done(s):
+    sys.stdout.write(s)
+    sys.exit(0)
+rx = None
+if pat:
+    try:
+        rx = re.compile(pat)
+    except re.error:
+        done("err bad-match")
+if not re.match(r"https?://", url, re.I):
+    done("err unreachable")
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+req = urllib.request.Request(url, headers={"Accept": "application/json"})
+if tok:
+    req.add_header("Authorization", "Bearer " + tok)
+try:
+    resp = opener.open(req, timeout=5)
+    code = resp.getcode()
+    body = resp.read(1048577)
+except urllib.error.HTTPError as e:
+    done("err http-%d" % e.code)
+except Exception:
+    done("err unreachable")
+if not 200 <= code < 300:
+    done("err http-%d" % code)
+try:
+    if len(body) > 1048576:
+        raise ValueError("too large")
+    data = json.loads(body.decode("utf-8"))["data"]
+    if not isinstance(data, list):
+        raise ValueError("data")
+except Exception:
+    done("err bad-json")
+ids = [d["id"] for d in data if isinstance(d, dict) and isinstance(d.get("id"), str)
+       and d["id"] and not re.search(r"[\s\x00-\x1f\x7f-\x9f]", d["id"])]
+if not ids:
+    done("err empty")
+if rx is not None:
+    ids = [i for i in ids if rx.search(i)]
+    if not ids:
+        done("err no-match")
+done("ok " + ids[0])
+TALOS_PYmfQ3vX8kRz2Wd
+# _mf_fetch <role>: fill _MF_OUT for that role's URL and pattern, once per
+# distinct pair per process (call it outside $(...) for the cache to outlive
+# the call). The token is MODEL_FROM_TOKEN from the user-level .env only
+# (talos_user_secret_get).
+_mf_fetch() {
+  local _url _pat _key _tok="" _i
+  _url="$(_mf_cfg "$1" url)"
+  _pat="$(_mf_cfg "$1" match)"
+  _key="$_url"$'\n'"$_pat"
+  for _i in ${_MF_KEYS[@]+"${!_MF_KEYS[@]}"}; do
+    if [ "${_MF_KEYS[$_i]}" = "$_key" ]; then _MF_OUT="${_MF_OUTS[$_i]}"; return 0; fi
+  done
+  if [ -f "$SCRIPT_DIR/pipeline-secrets.sh" ]; then
+    # shellcheck source=pipeline-secrets.sh
+    . "$SCRIPT_DIR/pipeline-secrets.sh"
+    talos_user_secret_get _tok MODEL_FROM_TOKEN || _tok=""
+  fi
+  _MF_OUT="$(printf '%s' "$_tok" | python3 -I -c "$_MF_PY" "$_url" "$_pat" 2>/dev/null)" || _MF_OUT=""
+  _tok=""
+  case "$_MF_OUT" in "ok "?* | "err "?*) ;; *) _MF_OUT="err unreachable" ;; esac
+  _MF_KEYS+=("$_key")
+  _MF_OUTS+=("$_MF_OUT")
+}
+# _mf_resolve <role>: _mf_fetch, then 0 with _MF_ID set, or 1 with _MF_WHY set.
+_mf_resolve() {
+  _mf_fetch "$1"
+  case "$_MF_OUT" in
+    "ok "*) _MF_ID="${_MF_OUT#ok }"; _MF_WHY=""; return 0 ;;
+    *) _MF_ID=""; _MF_WHY="${_MF_OUT#err }"; return 1 ;;
+  esac
+}
+
 # _resolve_stage_timeout <role> (#540): role-first agents.stage_timeout_s, in
 # whole seconds, or empty for "no timeout" (unset; the config reader already
 # dropped an out-of-range value). TALOS_STAGE_TIMEOUT_DIVISOR is a TEST SEAM:
@@ -624,7 +782,7 @@ _resolve_role_profile() {
 # native-path per-role dispatch decision (skills/pipeline/SKILL.md). Returns 2
 # on a missing role, 1 on an unknown runner.
 _verb_resolve() {
-  local _role="${1:-}" _RESOLVED_RUNNER _fb _RP
+  local _role="${1:-}" _RESOLVED_RUNNER _fb _RP _m
   if [ -z "$_role" ]; then
     echo "Usage: pipeline-agent.sh --resolve <role>" >&2
     return 2
@@ -643,10 +801,25 @@ _verb_resolve() {
   # profile=/origin= (#1214): the last columns, and only on a role that
   # borrows another profile's connection -- every other row stays byte-identical.
   _RP="$(cfg "agents.roles.$_role.profile")"
+  # model=auto(<id>) (#1216): a model that resolves through agents.model_from
+  # shows the id the gateway lists now, or plain `auto` when it cannot be read.
+  _m="$(_resolve_model "$_role")"
+  if _mf_any && [ -n "$(_mf_cfg "$_role" url)" ]; then
+    local RUNNER_ARGS _a
+    RUNNER_ARGS=()
+    while IFS= read -r _a; do
+      [ -z "$_a" ] || RUNNER_ARGS+=("$_a")
+    done <<EOF
+$(if [ -n "$_RP" ]; then cfg_prof "$_RP" runner_args; else cfg agents.runner_args; fi)
+EOF
+    if _mf_wanted "$_role" "$_RESOLVED_RUNNER" "$_m"; then
+      if _mf_resolve "$_role"; then _m="auto($_MF_ID)"; else _m="auto"; fi
+    fi
+  fi
   printf 'runner=%s runner_cmd=%s model=%s effort=%s%s%s\n' \
     "$_RESOLVED_RUNNER" \
     "$(_resolve_runner_cmd "$_role")" \
-    "$(_resolve_model "$_role")" \
+    "$_m" \
     "$(_resolve_effort "$_role")" \
     "${_fb:+ fallback=$_fb}" \
     "${_RP:+ profile=$_RP origin=role-profile}"
@@ -894,6 +1067,15 @@ fi
 if [ "${1:-}" = "--resolve-roles" ]; then
   shift
   [ "$#" -gt 0 ] || { echo "Usage: pipeline-agent.sh --resolve-roles <role>..." >&2; exit 2; }
+  # One gateway fetch per distinct URL (#1216): filled here, outside the
+  # per-role $(...), so each role's _verb_resolve reads the cached answer. A
+  # role borrowing a profile reads that profile's model_from (_mf_cfg). A
+  # config with no model_from at all skips this and every per-role check.
+  if _mf_any; then
+    for _RR_ROLE in "$@"; do
+      [ -z "$(_mf_cfg "$_RR_ROLE" url)" ] || _mf_fetch "$_RR_ROLE"
+    done
+  fi
   for _RR_ROLE in "$@"; do
     _RR_LINE="$(_verb_resolve "$_RR_ROLE")"; _RR_RC=$?
     _RR_CRC="" _RR_NOTICE=""
@@ -1245,6 +1427,11 @@ _stage_model() {
     [ -n "$_m" ] || _m="$(cfg agents.restamp_model)"
   fi
   [ -n "$_m" ] || _m="$(_resolve_model "$ROLE")"
+  # #1216: once agents.model_from resolved at stage start, auto (or none) is
+  # the gateway's id wherever the stage model is used.
+  if [ -n "$_MF_ID" ]; then
+    case "$_m" in "" | auto) _m="$_MF_ID" ;; esac
+  fi
   printf '%s' "$_m"
 }
 _export_model "$(_stage_model)"
@@ -1353,6 +1540,18 @@ while IFS= read -r line; do
 done <<EOF
 $_RUNNER_ARGS_SRC
 EOF
+
+# ── Model from a gateway (#1216) ─────────────────────────────────────────────
+# Before any runner starts: with agents.model_from set and a stage model of auto
+# or none, read the gateway's model list now. A failure stops the stage here,
+# exit 4, no runner invoked -- never a fallback to another model.
+if _mf_wanted "$ROLE" "$RUNNER" "$(_stage_model)"; then
+  if ! _mf_resolve "$ROLE"; then
+    echo "pipeline-agent: reason=model-resolve-failed role=$ROLE url=$(_mf_cfg "$ROLE" url | LC_ALL=C tr -d '\000-\037\177') why=$_MF_WHY" >&2
+    exit 4
+  fi
+  _export_model "$(_stage_model)"
+fi
 
 # ── Context-window gateway notice (#1225) ───────────────────────────────────
 # A claude stage behind a non-Anthropic endpoint (a local gateway) inherits a
@@ -1571,19 +1770,6 @@ _usage_finish_sidecar() {
     _usage_load "$_UDIR/usage.kv"
   fi
   _usage_end
-}
-# _ra_model: the model an explicit `--model <x>` / `--model=<x>` in RUNNER_ARGS
-# names (the last one), empty when there is none (#668).
-_ra_model() {
-  local _a _prev="" _m=""
-  for _a in ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"}; do
-    case "$_a" in
-      --model=*) _m="${_a#--model=}" ;;
-      *) [ "$_prev" != "--model" ] || _m="$_a" ;;
-    esac
-    _prev="$_a"
-  done
-  printf '%s' "$_m"
 }
 # _ra_effort: the same for `--effort <x>` / `--effort=<x>` (#1132).
 _ra_effort() {
@@ -2032,6 +2218,18 @@ local RUNNER="$1"
 _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_RUNNER="$RUNNER"
 _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 _AT_CFG_MODEL="$(_config_model "$RUNNER")"
+# #1216: an attempt on the id agents.model_from resolved also gets it as the
+# model alias variables, so a gateway's --settings aliases need not hard-code
+# it. Scoped to this attempt by `local`; a failover entry with its own model
+# (or none) gets none of them.
+if [ -n "$_MF_ID" ]; then
+  local _mf_am="$_FO_MODEL_NOW"
+  [ -n "$_FO_MODEL_SET" ] || _mf_am="$(_stage_model)"
+  if [ "$_mf_am" = "$_MF_ID" ]; then
+    local -x ANTHROPIC_MODEL="$_MF_ID" ANTHROPIC_DEFAULT_OPUS_MODEL="$_MF_ID" \
+      ANTHROPIC_DEFAULT_SONNET_MODEL="$_MF_ID" ANTHROPIC_DEFAULT_HAIKU_MODEL="$_MF_ID"
+  fi
+fi
 case "$RUNNER" in
   claude)
     # #603: developer and QA wait on a test suite for longer than the 5-minute
