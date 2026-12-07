@@ -958,6 +958,84 @@ def _load_user_layer(user_path, project_path):
     _take_projects_section(raw, user_path, shown)
     return raw
 
+# ── A profile's model from a gateway (#1216) ─────────────────────────────────
+# agents.model_from names an OpenAI-compatible /v1/models URL that
+# pipeline-agent.sh reads at stage start. A committed repo config must not make
+# that fetch reach any host it likes, so every model_from in the merged config
+# (the base agents.* and every profile, whatever is active) must be http/https,
+# carry no userinfo, and name a loopback host (localhost, 127.0.0.0/8, ::1) or a
+# host in agents.model_from_allow. The allow-list is honoured from the user-level
+# file only (its top level and its projects.<slug> section): a copy in the repo
+# file, top level or in a profile, is dropped with one note. Anything else stops
+# the load like an unknown profile: reason=model-from-refused, exit 4.
+def _drop_repo_model_from_allow(project, what):
+    agents = project.get("agents")
+    if not isinstance(agents, dict):
+        return project
+    agents = dict(agents)
+    if "model_from_allow" in agents:
+        del agents["model_from_allow"]
+        _warn("%s: ignoring agents.model_from_allow (honoured from the user-level "
+              "file only)" % what)
+    profs = agents.get("profiles")
+    if isinstance(profs, dict):
+        profs = dict(profs)
+        for n, prof in profs.items():
+            if isinstance(prof, dict) and "model_from_allow" in prof:
+                profs[n] = {k: v for k, v in prof.items() if k != "model_from_allow"}
+                _warn("%s: ignoring agents.profiles.%s.model_from_allow (honoured from "
+                      "the user-level file only)" % (what, repr(n)[:40]))
+        agents["profiles"] = profs
+    out = dict(project)
+    out["agents"] = agents
+    return out
+
+def _model_from_problem(url, allow):
+    """'' when url may be fetched, else the why= token."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    if not isinstance(url, str):
+        return "scheme"
+    try:
+        p = urlsplit(url.strip())
+        host = p.hostname or ""
+    except ValueError:
+        return "host-not-allowed"
+    if p.scheme.lower() not in ("http", "https"):
+        return "scheme"
+    if "@" in p.netloc:
+        return "userinfo"
+    host = host.lower()
+    if host == "localhost":
+        return ""
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return ""
+    except ValueError:
+        pass
+    if host and host in allow:
+        return ""
+    return "host-not-allowed"
+
+def _model_from_validate(merged, user_only):
+    ua = user_only.get("agents") if isinstance(user_only.get("agents"), dict) else {}
+    allow = ua.get("model_from_allow")
+    allow = set(h.strip().lower() for h in allow if isinstance(h, str) and h.strip()) \
+        if isinstance(allow, list) else set()
+    agents = merged.get("agents") if isinstance(merged.get("agents"), dict) else {}
+    sites = [("agents.model_from", agents.get("model_from"))]
+    profs = agents.get("profiles") if isinstance(agents.get("profiles"), dict) else {}
+    for n in profs:
+        if isinstance(profs[n], dict):
+            sites.append(("agents.profiles.%s.model_from" % n, profs[n].get("model_from")))
+    for key, url in sites:
+        if url is None or (isinstance(url, str) and not url.strip()):
+            continue
+        why = _model_from_problem(url, allow)
+        if why:
+            _profile_fail("reason=model-from-refused key=%s why=%s"
+                          % (re.sub(r"[^A-Za-z0-9._-]", "?", key)[:80], why))
+
 def _deep_merge(base, over):
     out = dict(base)
     for k, v in over.items():
@@ -987,6 +1065,8 @@ def load_layers(project_path, user_path, env=True):
         project = {}
     project = _drop_secret_shaped(project, "config %s" % repr(project_path))
     project = _check_agents(project, "config %s" % repr(project_path))
+    # agents.model_from_allow is the user's own list (#1216): never the repo's.
+    project = _drop_repo_model_from_allow(project, "config %s" % repr(project_path))
     # The per-project layer lives in the user file only (#1209); a `projects`
     # key here names nothing and is dropped with it, so it cannot leak into the
     # resolved config or the dump.
@@ -998,6 +1078,7 @@ def load_layers(project_path, user_path, env=True):
     merged = _deep_merge(_deep_merge(user, project), _USER_PROJECT)
     if not env:
         return project, user, merged
+    _model_from_validate(merged, _deep_merge(user, _USER_PROJECT))
     merged = _apply_env(_apply_profile(merged))
     if _PROFILE.get("active"):
         merged["agents"]["profile"] = _PROFILE["active"]
