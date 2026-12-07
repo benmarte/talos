@@ -415,8 +415,22 @@ _dc_ci_parallel() {
 # `note reason=queue-ci-protected base=<base>`. Every other reason is one stderr
 # line, as ci-parallel does; unset or `pr` is silent. The one resolver: talos.sh,
 # pipeline-vcs.sh and pipeline-status-file.sh read it, none re-derives it.
+# #1235: inside a `talos.sh run` the value is the run's, resolved once by the run
+# loop and handed to every child as TALOS_RUN_QUEUE_CI (with the protected base,
+# if any, in TALOS_RUN_QUEUE_CI_NOTE), so one transient base-protection failure
+# cannot route one PR in two modes. Only `pr` or `candidate` is taken; anything
+# else, or no value (outside a run), resolves as below.
 _dc_queue_ci() {
   local key q qa base out rc=0
+  case "${TALOS_RUN_QUEUE_CI:-}" in
+    candidate) echo candidate; return ;;
+    pr)
+      case "${TALOS_RUN_QUEUE_CI_NOTE:-}" in
+        '' | *[!A-Za-z0-9._/-]*) ;;
+        *) echo "note reason=queue-ci-protected base=$TALOS_RUN_QUEUE_CI_NOTE" >&2 ;;
+      esac
+      echo pr; return ;;
+  esac
   key="$(_dc_cfg merge.queue_ci)"
   case "$key" in
     candidate) ;;

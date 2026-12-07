@@ -208,6 +208,11 @@ make_sandbox() {
   # defines no `local` profile. A test that wants a profile or harness sets it
   # after make_sandbox, as tests already do today.
   #
+  # TALOS_RUN_QUEUE_CI, TALOS_RUN_QUEUE_CI_NOTE (#1235): the run's resolved
+  # merge.queue_ci, exported to every child of a `talos.sh run`. Left set (a QA
+  # stage running the suite inside a run), every sandboxed queue-ci answers the
+  # outer run's value instead of the test's config.
+  #
   # CLAUDE_CODE_AUTO_COMPACT_WINDOW, TALOS_CONTEXT_WINDOW (#1225): an operator
   # who caps their own Claude Code's auto-compaction exports the first; both
   # travel to runner children. Left set, they answer precedence checks for the
@@ -216,6 +221,7 @@ make_sandbox() {
   unset TALOS_HOME CLAUDE_PLUGIN_ROOT CLAUDE_CONFIG_DIR TALOS_AGENTS_HOME XDG_RUNTIME_DIR \
         TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_WORKTREE_PATH \
         TALOS_CLAIM_STATE TALOS_COLLECT_CACHE TALOS_REPO_CACHE TALOS_RUN_PID TALOS_MODEL TALOS_RUNNER \
+        TALOS_RUN_QUEUE_CI TALOS_RUN_QUEUE_CI_NOTE \
         TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS \
         TALOS_PROFILE TALOS_HARNESS TALOS_PROFILE_RUNNER_OPTIONAL \
         CLAUDE_CODE_AUTO_COMPACT_WINDOW TALOS_CONTEXT_WINDOW

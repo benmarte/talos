@@ -41,6 +41,8 @@ case "$verb" in
     [ -f "$FX/stale.$1" ] && cat "$FX/stale.$1"
     exit "$(rc_of "stale.$1.rc" 0)" ;;
   pr-checks-required) exit 0 ;;
+  # #1235: a read too (the ready and ci routes ask it under merge.auto); MERGEABLE.
+  pr-mergeable) echo MERGEABLE; exit 0 ;;
   pr-is-draft)
     rc="$(rc_of "draft.$1.rc" 1)"
     [ "$rc" = 0 ] && echo draft
