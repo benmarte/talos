@@ -362,6 +362,7 @@
 30 test-same-guard-changed-1221.sh
 139 test-scoped-collect-perf-1208.sh
 27 test-secret-refs.sh
+2 test-settings-endpoint-userinfo.sh
 42 test-settings-in-effect-resolver.sh
 15 test-settings-json.sh
 15 test-settings-projects.sh
