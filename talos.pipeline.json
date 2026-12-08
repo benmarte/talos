@@ -53,6 +53,7 @@
   "merge": {
     "method": "squash",
     "queue": "talos",
+    "queue_lock": "remote",
     "required_checks": [
       "test (ubuntu-latest)"
     ],
