@@ -252,8 +252,20 @@ The owner answered the design question:
 assert_eq "$FL1" "$(block 1)" "AC6 the qa findings block holds the question's flaky lines"
 assert_eq "$FIX" "$(block 2)" "AC6 the reply block holds the owner's reply"
 
-# AC7: a re-run reply sends the PR back to QA unchanged.
-for reply in 'Re-run' '`rerun` please'; do
+# AC5: a reply whose first word only begins with `rerun` is a fix reply: it goes
+# to the developer, not back to QA.
+NOT_RERUN="Rerunning won't help; fix the wait in the test"
+owner_fixture answered
+comments_json "$QA_C" "$Q_QA" "$NOT_RERUN"
+go
+assert_eq_ctx "vcs record-attempt 9 qa --pr 12>label-pr 12 --remove pipeline:blocked>agent developer" "$(rev_order)" \
+  "AC5 reply [$NOT_RERUN]: a fix reply, gate fix-round 9 qa --pr 12 then the developer" "$OUT $(tail -n 5 "$ERR")"
+assert_eq "1" "$(devs)" "AC5 reply [$NOT_RERUN]: one developer fix-round dispatch"
+assert_contains "$(prompt)" "$NOT_RERUN" "AC5 reply [$NOT_RERUN]: the reply is in the developer's summary"
+
+# AC7: a re-run reply sends the PR back to QA unchanged: the first word is
+# re-run or rerun, then end of line, whitespace or punctuation.
+for reply in 'Re-run' '`rerun` please' 'Rerun.' 'rerun please'; do
   owner_fixture answered
   comments_json "$QA_C" "$Q_QA" "$reply"
   go
