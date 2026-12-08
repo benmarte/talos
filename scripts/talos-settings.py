@@ -285,6 +285,11 @@ def string_values(obj):
             yield from string_values(value)
 
 
+def wrap_at_dashes(text):
+    """Escaped text that a narrow card wraps after - . / _ rather than mid-word."""
+    return re.sub(r"([-./_])", r"\1<wbr>", esc(text))
+
+
 def endpoint(body):
     """A profile's Endpoint fact (#1251): host[:port] of the first URL in its
     string values, never anything from the user info. "-" when no value holds
@@ -933,34 +938,83 @@ class Config:
                 % (esc(name), " disabled" if busy else "", esc(name)))
 
     def profiles_part(self):
-        """One card per profile (#1239): what it runs on, and where it is used."""
+        """One card per profile (#1239): what it runs on, and where it is used.
+        A key the profile does not set shows the value in effect, muted and
+        italic, with a chip naming its source; when both files define the same
+        profile, a chip on each set key names the file that set it."""
         default = dig(self.global_data, ["agents", "profile"])
         cards = []
         for name in self.profiles:
-            bodies = [dig(d, ["agents", "profiles", name]) for d in (self.global_data, self.project_data)]
-            bodies = [b for b in bodies if isinstance(b, dict)]
+            g_body = dig(self.global_data, ["agents", "profiles", name])
+            p_body = dig(self.project_data, ["agents", "profiles", name])
+            bodies = [b for b in (g_body, p_body) if isinstance(b, dict)]
             body = {k: v for b in bodies for k, v in b.items() if v is not None}
-            # The two files' profiles merge, so the roles set is the union.
-            roles = dict.fromkeys(r for b in bodies if isinstance(b.get("roles"), dict) for r in b["roles"])
-            facts = [("Runner", fmt(body["runner"]) if "runner" in body else "-"),
-                     ("Mode", fmt(body["mode"]) if "mode" in body else "-"),
-                     ("Model", fmt(body["model"]) if "model" in body else "-"),
-                     ("Endpoint", endpoint(body)),
-                     ("Roles", ", ".join(roles) or "-")]
+            merged = len(bodies) > 1
+
+            def setter(key):
+                """Which file's body set this key, when both define the profile."""
+                if not merged:
+                    return ""
+                win = isinstance(p_body, dict) and p_body.get(key) is not None
+                return ' <span class="chip %s">%s file</span>' % (
+                    "project" if win else "global", "project" if win else "global")
+
+            def fact(label, key):
+                """One row of the card: the profile's own value, or the value in
+                effect with a chip naming where it comes from."""
+                if key in body:
+                    return label, "%s%s" % (esc(fmt(body[key])), setter(key))
+                found = self.effective("agents." + key)
+                if found.layer == "unavailable":
+                    return label, UNAVAILABLE
+                return label, '<span class="value inherited">%s</span> %s' % (
+                    esc(fmt(self.shown_found(found))), self.inherit_chip(found))
+            # The two files' profiles merge, so the roles set is the union; a
+            # role's own keys merge the same way (the project file wins).
+            roles = {}
+            for b in bodies:
+                for r, v in (b.get("roles") or {}).items() if isinstance(b.get("roles"), dict) else ():
+                    roles.setdefault(r, {}).update(v if isinstance(v, dict) else {})
+            model = fmt(body["model"]) if "model" in body else ""
+            chips = "".join(
+                '<li class="rchip%s">%s%s</li>' % (
+                    " own" if fmt(v.get("model", "")) not in ("", model) else "", esc(r),
+                    '<i>%s</i>' % wrap_at_dashes(fmt(v["model"]))
+                    if fmt(v.get("model", "")) not in ("", model) else "")
+                for r, v in roles.items())
+            facts = [fact("Runner", "runner"), fact("Mode", "mode"),
+                     ("Endpoint", esc(endpoint(body)))]
+            if model:
+                model_html = wrap_at_dashes(model) + setter("model")
+            else:
+                found = self.effective("agents.model")
+                model_html = '<span class="dim">-</span>' if found.layer == "unavailable" else (
+                    '<span class="dim">%s</span> %s' % (
+                        esc(fmt(self.shown_found(found))), self.inherit_chip(found)))
             pills = ""
             if name == self.active:
-                pills += '<span class="pill green">%s</span>' % ("active here" if self.project else "active")
+                pills += '<span class="pill green"><i></i>%s</span>' % ("active here" if self.project else "active")
             if name == default:
                 pills += '<span class="pill soft">global default</span>'
             if self.project:
-                action = ('<button type="button" class="btn mini" data-choose-profile="%s"%s>Use here</button>'
-                          % (esc(name), " disabled" if name == self.active else ""))
+                if name == self.active:
+                    action = ('<button type="button" class="btn mini inuse" data-choose-profile="%s" disabled>'
+                              '✓ In use here</button>' % esc(name))
+                else:
+                    action = ('<button type="button" class="btn mini" data-choose-profile="%s">Use here</button>'
+                              % esc(name))
             else:
                 action = self.profile_actions(name)
             cards.append('<div class="pcard%s" data-profile="%s"><div class="phead"><h3>%s</h3>%s</div>'
-                         '<dl>%s</dl>%s</div>' % (
+                         '<div class="pmodel"><small>Model</small><b>%s</b></div>'
+                         '<dl>%s</dl><div class="proles"><small>Stages it sets%s</small>%s</div>'
+                         '<div class="pfoot">%s</div></div>' % (
                              " active" if name == self.active else "", esc(name), esc(name), pills,
-                             "".join("<dt>%s</dt><dd>%s</dd>" % (k, esc(v)) for k, v in facts), action))
+                             model_html,
+                             "".join("<dt>%s</dt><dd>%s</dd>" % (k, v) for k, v in facts),
+                             " · %d" % len(roles) if roles else "",
+                             '<ul>%s</ul>' % chips if chips else '<p class="dim">Uses the base stage settings</p>',
+                             action))
         new = "" if self.project else (
             '<p data-name=""><input placeholder="profile name" maxlength="32"> '
             '<button type="button" class="btn mini" data-op="new_profile">New profile</button></p>')
@@ -978,6 +1032,27 @@ class Config:
             return "env %s" % self.row(found.key).env
         return {"user-project": "your user file", "project": "this project",
                 "global": "global"}.get(kind, LAYER_LABEL.get(kind, kind))
+
+    def inherit_chip(self, found):
+        """The chip on an inherited profile-card value: the value and its layer
+        are the loader's, the words are brief()'s, and the class picks one of
+        the existing chip colours. Nothing here works out precedence (#1238)."""
+        kind = found.layer.partition(":")[0]
+        cls = {"project": "project", "user-project": "project", "profile": "profile",
+               "project-profile": "profile", "default": "default", "env": "env"}.get(kind, "global")
+        return '<span class="chip %s">inherited · %s</span>' % (cls, esc(self.brief(found)))
+
+    def src_class(self, found):
+        """Which words the CSS puts in front of a source line: a value the
+        viewed scope, one of its profiles or the environment set was set;
+        anything else was inherited from a layer above. The DOM text stays
+        exactly brief()'s -- the phrasing is presentation."""
+        kind = found.layer.partition(":")[0]
+        if kind in ("profile", "project-profile", "env"):
+            return "src-set"
+        if kind == ("project" if self.project else "global"):
+            return "src-set"
+        return "src-inh"
 
     def role_on(self, role):
         """Whether a stage runs: developer always does; the rest follow roles.<r>."""
@@ -1032,10 +1107,34 @@ class Config:
                  ("context", "Context window", fmt(window.value) if window.layer != "default" else "default"),
                  ("base", "Base branch", fmt(base.value)))
         return ('<section class="card summary" id="summary"><small class="title">What runs in this project'
-                '</small><h2>%s</h2><p>%s</p><div class="minitiles">%s</div></section>'
-                % (esc(heading), sentence, "".join(
+                '</small><h2>%s</h2><p>%s</p>%s<div class="minitiles">%s</div></section>'
+                % (esc(heading), sentence, self.runs_part(runner, model), "".join(
                     '<div class="minitile" data-summary="%s"><small>%s</small><b>%s</b></div>'
                     % (name, label, esc(value)) for name, label, value in tiles)))
+
+    def runs_part(self, runner, model):
+        """The sentence as rows to scan: one row per runner and model the role
+        resolver answered, the profile's own first, its stages as chips; a stage
+        that is switched off is struck through. Display only: the sentence above
+        stays the record."""
+        groups = {}
+        for role in ROLES:
+            got = self.resolved.get(role)
+            if not got:
+                continue
+            groups.setdefault((got.get("runner") or "-", got.get("model") or "session default"), []).append(role)
+        if not groups:
+            return ""
+        main = (runner or "-", model or "session default")
+        order = sorted(groups, key=lambda k: (k != main, -len(groups[k])))
+        rows = []
+        for key in order:
+            chips = "".join('<li class="%s">%s</li>' % ("on" if self.role_on(r) else "off", esc(r))
+                            for r in groups[key])
+            rows.append('<div class="run%s"><span class="runon"><b>%s</b><em>%s</em></span>'
+                        '<ul>%s</ul></div>' % (" main" if key == main else "", wrap_at_dashes(key[1]),
+                                               esc(key[0]), chips))
+        return '<div class="runs">%s</div>' % "".join(rows)
 
     def stage_layers(self, keys):
         """Every file's value along a cell's chain: hidden until Show sources."""
@@ -1066,7 +1165,8 @@ class Config:
         held = dig(self.project_data if self.project else self.global_data, ["roles", role])
         old = "" if held is None else ' data-old="%s"' % esc(json.dumps(held))
         off = " disabled" if self.files[file][1] is None or self.map is None else ""
-        src = "" if found.layer == "default" else '<small class="src">%s</small>' % esc(self.brief(found))
+        src = "" if found.layer == "default" else '<small class="src %s">%s</small>' % (
+            self.src_class(found), esc(self.brief(found)))
         return ('<td data-col="on" data-source="%s"><span class="edit switch" data-file="%s" data-path="%s" '
                 'data-type="switch"%s%s><input type="checkbox" role="switch"%s%s aria-label="Run the %s stage">'
                 '</span>%s%s</td>'
@@ -1087,7 +1187,8 @@ class Config:
                 esc(self.default_text(keys[-1])), "session default" if column == "model" else "default")
         else:
             shown = '<span class="value pill">%s</span>' % esc(text or fmt(self.shown_found(found)))
-        src = "" if found.layer == "default" else '<small class="src">%s</small>' % esc(self.brief(found))
+        src = "" if found.layer == "default" else '<small class="src %s">%s</small>' % (
+            self.src_class(found), esc(self.brief(found)))
         file = "project" if self.project else "global"
         row = self.row(keys[0])
         attrs = ""
@@ -1108,7 +1209,9 @@ class Config:
         query = "?project=" + urllib.parse.quote(self.project.slug, safe="") if self.project \
             else "?scope=global"
         out = ['<div class="bhead"><h3>Stages</h3><button type="button" class="btn mini" id="show-sources" '
-               'aria-pressed="false">Show sources</button></div><div class="tablebox">'
+               'aria-pressed="false">Show sources</button></div>'
+               '<p class="sintro">What each stage runs on. A stage that sets nothing takes the value '
+               'in effect above it.</p><div class="tablebox">'
                '<table class="stages" id="stages"><tr><th>Stage</th><th>On</th>%s</tr>'
                % "".join("<th>%s</th>" % label for _, label, _ in STAGE_COLUMNS)]
         for role in ROLES:
@@ -1126,7 +1229,8 @@ class Config:
             if key not in self.rows:
                 continue
             found = self.effective(key)
-            src = "" if found.layer == "default" else '<small class="src">%s</small>' % esc(self.brief(found))
+            src = "" if found.layer == "default" else '<small class="src %s">%s</small>' % (
+            self.src_class(found), esc(self.brief(found)))
             cards.append('<div class="kv" data-kv="%s"><b>%s</b>%s%s<small>%s</small>%s</div>'
                          % (esc(key), esc(label), self.value_span(found), src, esc(text),
                             self.control(file, [key])))
@@ -1159,7 +1263,8 @@ class Config:
                    '<a href="%s" data-group="raw"><span>Raw JSON</span></a>' % esc(raw))
         main = [self.summary_part()] if self.project else []
         main.append('<section class="card group" id="grp-agents-models"><h2>Agents &amp; models</h2>%s%s'
-                    '<h3>Agent-wide</h3>%s</section>'
+                    '<h3>Agent-wide</h3><p class="sintro">Keys every stage shares unless its profile '
+                    'or role overrides them.</p>%s</section>'
                     % (self.profiles_part(), self.stages_part(), self.agent_wide_part()))
         adv = ['<h2>Advanced</h2><p>Every key, as the side menu groups them.</p>'
                '<p>Global file: <code>%s</code></p>' % esc(self.global_path)]
