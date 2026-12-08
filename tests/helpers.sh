@@ -48,12 +48,20 @@ umask 022
 _PASS=0
 _FAIL=0
 
-pass() { _PASS=$((_PASS + 1)); printf '  ok  %s\n' "$1"; }
+# Result-line protocol: `  ok  <label>` on stdout, `FAIL  <label>` on stderr,
+# and the failure detail on the line after it at six spaces. `pipeline-criteria.sh
+# map` reads exactly those shapes, so nothing else a helper prints may look like
+# one. A multi-line label or detail (a CI log in an `expected:` value, say) used
+# to spill its continuation lines at column 0, where a line reading `FAIL  AC2
+# ...` inside the message was counted as a real AC2 result (#1283). Indent every
+# line of the message at six spaces -- deeper than any accepted result shape --
+# so a quoted value can never start a result. Single-line output is unchanged.
+pass() { _PASS=$((_PASS + 1)); printf '  ok  %s\n' "${1//$'\n'/$'\n      '}"; }
 
 fail() {
   _FAIL=$((_FAIL + 1))
-  printf 'FAIL  %s\n' "$1" >&2
-  [ -n "${2:-}" ] && printf '      %s\n' "$2" >&2
+  printf 'FAIL  %s\n' "${1//$'\n'/$'\n      '}" >&2
+  [ -n "${2:-}" ] && printf '      %s\n' "${2//$'\n'/$'\n      '}" >&2
 }
 
 assert_eq() {  # $1=expected $2=actual $3=label

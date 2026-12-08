@@ -22,6 +22,8 @@
 #       `AC<n> pass|fail` for each id seen in the output (`fail` when any
 #       assertion for the id failed). With --spec: each (test) and (same) id of the spec,
 #       `missing` when the output has no line for it (a crash, a typo).
+#       Default shapes only -- never a line indented past them, which is a value
+#       quoted inside a failure diagnostic rather than a result (#1283).
 #       --pass-re / --fail-re (#716): extended regexes matched against one output
 #       line, `{n}` replaced by the criterion number and not continuing into
 #       another digit (`AC1` never matches `AC10`); a missing one is today's
@@ -409,11 +411,15 @@ cmd_map() {
     _map_patterns "$file" "$want" "$pass_re" "$fail_re" "$([ -n "$spec" ] && echo spec || echo seen)"
     return $?
   fi
+  # Only the helpers' own result shapes count (#1283): `FAIL` at column 0, or
+  # `ok` at column 0 or after exactly two spaces. A result-looking line any
+  # deeper than that is a failed assertion echoing its multi-line
+  # expected:/actual: value, not a result, and must never decide a verdict.
   awk -v want="$want" '
-    match($0, /^[ \t]*(ok|FAIL)[ \t]+AC[0-9]+([^0-9]|$)/) {
+    match($0, /^((FAIL)|(  )?ok)[ \t]+AC[0-9]+([^0-9]|$)/) {
       line = substr($0, RSTART, RLENGTH)
-      status = (line ~ /^[ \t]*ok/) ? "pass" : "fail"
-      sub(/^[ \t]*(ok|FAIL)[ \t]+/, "", line); sub(/[^0-9]$/, "", line)
+      status = (line ~ /^FAIL/) ? "fail" : "pass"
+      sub(/^((FAIL)|(  )?ok)[ \t]+/, "", line); sub(/[^0-9]$/, "", line)
       if (!(line in state)) { order[++n] = line; state[line] = status }
       else if (status == "fail") state[line] = "fail"
     }
