@@ -488,7 +488,8 @@
 #         prints `settings=http://127.0.0.1:<port>/project/<slug>?t=<token>`, the
 #         settings page of this checkout's project, or `/global?t=<token>` when the
 #         registry names no entry for it; then serves until
-#         SIGINT/SIGTERM or TALOS_SETTINGS_IDLE_S (600) seconds without a request:
+#         SIGINT/SIGTERM, or until no request is in flight and none has ended for
+#         TALOS_SETTINGS_IDLE_S (600) seconds (#1264):
 #         `settings: closed reason=<idle|signal>`, exit 0. It opens the URL unless
 #         --no-open or TALOS_SETTINGS_NO_OPEN=1. It reads the global config file
 #         and the project file (--repo DIR, else this checkout; $PIPELINE_CONFIG
