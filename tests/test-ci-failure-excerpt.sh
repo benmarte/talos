@@ -106,8 +106,8 @@ glog 4343 lint "${many[@]}"
 glog 4444 e2e "${many[@]}"
 excerpt "12"
 assert_eq "120" "$(lines "$OUT")" "AC2 120 lines in all, the job headers included"
-assert_eq "40" "$(printf '%s\n' "$OUT" | awk '/^job /{j=$2} /^FAIL  /{n[j]++} END{print n["e2e"]}')" "AC2 at most 40 lines for a job"
-assert_eq "37" "$(printf '%s\n' "$OUT" | awk '/^job /{j=$2} /^FAIL  /{n[j]++} END{print n["test"]}')" "AC2 the job that meets the 120 line cap keeps the lines that fit (120 - 2 x 41 - 1)"
+# (#1223) the jobs share the 120 lines fairly: (120 - 3 headers) / 3 each.
+assert_eq "39 39 39" "$(printf '%s\n' "$OUT" | awk '/^job /{j=$2} /^FAIL  /{n[j]++} END{print n["e2e"], n["lint"], n["test"]}')" "AC2 three jobs over the budget share the 120 lines fairly, 39 lines each (at most 40 a job)"
 config github '["test", "lint"]'
 checks "test:4242:9001:fail"
 glog 4242 test \
