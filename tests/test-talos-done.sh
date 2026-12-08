@@ -328,7 +328,8 @@ notify developer #42 - 42
 hooks post_stage developer developer 42 --pr 57 --verdict PR_OPENED --summary-file F
 events cost --issue 42 --pr 57 --line
 notify pr-opened #42 PR #57 opened 42
-hooks post_stage pr-opened orchestrator 42 --pr 57 --summary PR #57 opened" "$(jr)" "developer PR_OPENED: board In review, relay, event, spend, the pr-opened lifecycle event"
+hooks post_stage pr-opened orchestrator 42 --pr 57 --summary PR #57 opened
+vcs view-issue 42 --spec" "$(jr)" "developer PR_OPENED: board In review, relay, event, spend, the pr-opened lifecycle event, the spec stamp's read (#1230)"
 assert_eq "continue" "$(line_of next)" "developer PR_OPENED: continue (the playbook runs the mergeability gate)"
 reset_stubs
 dn developer --issue 42 --verdict BLOCKED --summary-file "$SUM"

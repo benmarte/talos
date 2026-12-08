@@ -365,7 +365,11 @@
 # talos.pipeline.json). Each is checksummed before and after the stage, so a Bash
 # write is caught too; stderr gets `pipeline-agent: reason=config-mutated
 # role=<role> file=<path>`. For the claude runner every role is also denied
-# Edit/Write on those files (_claude_perm_build).
+# Edit/Write on those files (_claude_perm_build). Under a run's base copy
+# (#1219: PIPELINE_CONFIG = TALOS_RUN_BASE_CONFIG) the files are the user-level
+# one and that copy; a checkout config that differs from the copy at the end is
+# one stderr line, `pipeline-agent: note reason=config-applies-after-merge
+# role=<role> file=<path>`, not a stop.
 # (hooks.post_stage, if configured, runs after the runner exits but before
 # this script returns; it never changes the exit code.)
 set -uo pipefail
@@ -2718,6 +2722,12 @@ fi
 if _mutated="$(_guard_changed)"; then
   echo "pipeline-agent: reason=config-mutated role=$ROLE file=$_mutated" >&2
   RC=78
+fi
+# #1219: under the run's base copy the checkout's config is not read; one that
+# differs from the copy now (edited, or committed on the branch) applies only
+# once its PR merges, so it is a note, never a stop.
+if _guard_base_copy && [ -n "$_GUARD_TOP" ] && ! cmp -s "$_GUARD_TOP/talos.pipeline.json" "$PIPELINE_CONFIG"; then
+  echo "pipeline-agent: note reason=config-applies-after-merge role=$ROLE file=$_GUARD_TOP/talos.pipeline.json" >&2
 fi
 
 # hooks.post_stage (#182): fire once, here, the moment the stage runner has

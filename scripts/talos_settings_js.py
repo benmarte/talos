@@ -3,9 +3,12 @@
 
 It holds the one draft of the form and the raw JSON editor (#1150), kept in the
 tab's sessionStorage so it follows from page to page, lists it under "Pending
-changes" and POSTs it to /save. It also drives the project picker's search and
-the Projects page's add, remove and link (#1148). Config text only ever reaches
-the page through textContent and field values.
+changes", shows the floating save bar while it holds a change (#1239) and POSTs
+it to /save. A project page's edit lands where the header's "Saves to" picker
+points: the repo file, the user file's projects.<slug> section or the user
+file's top level. It opens a Stages cell's editor on a click, and drives the
+project picker's search and the fleet view's add, remove and link (#1148).
+Config text only ever reaches the page through textContent and field values.
 """
 
 APP_JS = r"""
@@ -74,7 +77,7 @@ function reset(input) {
     for (const option of input.options) option.selected = option.defaultSelected;
   } else if (input.type === "checkbox") {
     input.checked = input.defaultChecked;
-    input.indeterminate = old(input.parentElement) === undefined;
+    input.indeterminate = input.parentElement.dataset.type !== "switch" && old(input.parentElement) === undefined;
   } else {
     input.value = input.defaultValue;
   }
@@ -91,7 +94,7 @@ function show(span, value) {
   const input = field(span);
   if (input.type === "checkbox") {
     input.checked = String(value).toLowerCase() === "true";
-    input.indeterminate = value === undefined;
+    input.indeterminate = span.dataset.type !== "switch" && value === undefined;
     return;
   }
   const text = value === undefined ? ""
@@ -141,7 +144,8 @@ function restore() {
     if (base) rebase(spans, base.change.text);
     for (const { change } of entries.slice(entries.indexOf(base) + 1)) {
       if (change.op === "set" || change.op === "clear") {
-        for (const span of spans.filter((s) => s.dataset.path === change.key)) {
+        for (const span of spans.concat(mineOf(file, change.key)).filter(
+          (s) => s.dataset.path === change.key || s.mine === change.key)) {
           show(span, change.op === "set" ? change.value : undefined);
           span.classList.add("dirty");
         }
@@ -158,6 +162,7 @@ function read(span) {
   const input = field(span);
   const kind = span.dataset.type;
   if (kind === "bool") return input.indeterminate ? null : input.checked;
+  if (kind === "switch") return input.checked;
   if (input.validity && input.validity.badInput) return undefined;
   const text = input.value;
   if (kind === "int" || kind === "float") return text === "" ? null : Number(text);
@@ -179,9 +184,18 @@ function change(file, key, value, before) {
 
 function edited(span, cleared) {
   const input = field(span);
+  const to = target(span);
+  if (to.refused) {
+    $("#status").textContent = to.refused;
+    reset(input);
+    return;
+  }
   const value = cleared ? null : read(span);
-  const same = !cleared && state(input) === span.initial;
-  const nothing = value === null && old(span) === undefined;
+  // On its own file a field is unchanged when it reads as served; elsewhere
+  // when the value equals what that target already holds.
+  const same = !cleared && (to.own ? state(input) === span.initial
+    : JSON.stringify(value) === JSON.stringify(to.old));
+  const nothing = value === null && to.old === undefined;
   for (const other of peers(span)) {
     const copy = field(other);
     if (copy !== input) {
@@ -194,9 +208,8 @@ function edited(span, cleared) {
     other.classList.toggle("invalid", value === undefined);
     other.classList.toggle("dirty", !same && !nothing && value !== undefined);
   }
-  const id = files[span.dataset.file].path + "\n" + span.dataset.path;
-  record(id, same || nothing || value === undefined
-    ? null : change(span.dataset.file, span.dataset.path, value, old(span)));
+  const id = files[to.file].path + "\n" + to.path;
+  record(id, same || nothing || value === undefined ? null : change(to.file, to.path, value, to.old));
   if (span.dataset.path === "agents.profile") deletable(input.value);
 }
 
@@ -207,65 +220,36 @@ function deletable(active) {
   }
 }
 
-// The header profile chip (#1147) and its two targets (#1209). "this project
-// (committed)" drives the Profiles section's own agents.profile edit span; "for
-// me, in this project" stages the user file's projects[<slug>] section, which
-// outranks the repo file and is never committed. Both land in this page's one
-// draft, so both run the same checks and the same /save: the chip adds no
-// endpoint and no second save path.
-const chipProfile = () => $("#profile-chip-sel");
-const chipScope = () => $("#profile-chip-scope");
-// What a target holds now: undefined for "the key is not set there".
-const chipHeld = (select) => "old" in select.dataset ? JSON.parse(select.dataset.old) : undefined;
+// The header's "Saves to" picker (#1239): where a project page's edit lands.
+// "repo" is the field's own file; "me" the user file's projects.<slug> section
+// (#1209), which outranks the repo file and is never committed; "all" the user
+// file's top level. All three land in this page's one draft, so they run the
+// same checks and the same /save: the picker adds no endpoint.
+const held = (text) => text === undefined ? undefined : JSON.parse(text);
 
-function chipShow(profile, value) {
-  const text = value === undefined ? "" : value;
-  offer(profile, text);
-  profile.value = text;
-  const now = $("#profile-chip-now");
-  if (now) now.textContent = text || "use global";
-}
-
-function chipStage(profile, scope) {
-  const value = profile.value;
-  if (scope && scope.value === "me") {
-    const key = scope.dataset.key;
-    if (!key || !files.global || !$("#save")) {
-      uiToast("the user file is not editable from this page");
-      return;
-    }
-    record(files.global.path + "\n" + key,
-      change("global", key, value === "" ? null : value, chipHeld(scope)));
-  } else {
-    const target = $('.edit[data-path="agents.profile"] select');
-    if (!target || target.disabled) {
-      uiToast("no agents.profile control on this page");
-      return;
-    }
-    offer(target, value);
-    target.value = value;
-    target.dispatchEvent(new Event("change", { bubbles: true }));
+function target(span) {
+  const picker = $("#saves-to");
+  const to = picker && span.dataset.file === "project" ? picker.value : "repo";
+  if (to !== "me" && to !== "all") {
+    return { own: true, file: span.dataset.file, path: span.dataset.path, old: old(span) };
   }
-  const now = $("#profile-chip-now");
-  if (now) now.textContent = value || "use global";
-  uiToast('profile <b>' + (value || "use global") + '</b> staged — review it in Pending changes, then Save');
+  if ("repo" in span.dataset) {
+    return { refused: span.dataset.path + " is read from the repo file only: save it to this project, committed" };
+  }
+  if (!files.global) return { refused: "the user file cannot be read, so nothing can be saved to it" };
+  const path = to === "me" ? picker.dataset.prefix + "." + span.dataset.path : span.dataset.path;
+  return { own: false, file: "global", path, old: held(to === "me" ? span.dataset.oldMe : span.dataset.oldAll) };
 }
 
-// Choosing a target shows what that target already holds; it stages nothing.
-function chipTarget(profile, scope) {
-  const committed = $('.edit[data-path="agents.profile"] select');
-  chipShow(profile, scope.value === "me" ? chipHeld(scope)
-    : (committed && !committed.disabled ? committed.value : ""));
+// The project page's fields an entry of the user file's projects.<slug>
+// section stands for: a draft made with "me" shows in them after a reload.
+function mineOf(file, key) {
+  const picker = $("#saves-to");
+  const prefix = picker && picker.dataset.prefix ? picker.dataset.prefix + "." : "";
+  if (file !== "global" || !prefix || !key.startsWith(prefix)) return [];
+  return $$(".edit").filter((s) => s.dataset.file === "project" && prefix + s.dataset.path === key)
+    .map((s) => Object.assign(s, { mine: key }));
 }
-
-document.addEventListener("change", (event) => {
-  if (!event.target.closest(".profile-chip")) return;
-  const profile = chipProfile();
-  if (!profile) return;
-  const scope = chipScope();
-  if (event.target === scope) chipTarget(profile, scope);
-  else if (event.target === profile) chipStage(profile, scope);
-});
 
 // A move whose value was since cleared in the project only removes the key.
 const dropped = (entry) => entry.moved && !entriesOf(entry.moved.path).some(
@@ -290,11 +274,20 @@ function pending() {
 function render() {
   if (!$("#save")) return;  // the Projects page edits no key
   const count = draft.size;
-  $("#save").textContent = errors ? "Save · fix " + errors + " error(s) first"
-    : "Save · " + count + (count === 1 ? " change" : " changes");
+  $("#save").textContent = errors ? "Save · fix " + errors + " error(s) first" : "Save";
   $("#save").disabled = !count || !!errors || !!$(".invalid");
   $("#discard").disabled = !count && !$(".invalid");
   $("#pending").hidden = !count;
+  // The floating save bar: shown while the draft holds a change, naming the
+  // files the Save writes.
+  const bar = $("#savebar");
+  if (bar) bar.hidden = !count && !$(".invalid");
+  const line = $("#savebar-text");
+  if (line) {
+    const paths = Array.from(new Set(Array.from(draft.values(), (entry) => entry.path)));
+    line.textContent = count + (count === 1 ? " change" : " changes")
+      + (paths.length ? " · saving to " + paths.join(", ") : "");
+  }
   const gated = (entry) => gates.includes(entry.key) ? 0 : 1;
   const items = pending().sort((a, b) => gated(a) - gated(b)).map((entry) => {
     const item = document.createElement("li");
@@ -348,9 +341,17 @@ function addKey(holder) {
     $("#status").textContent = "give a name without dots and a value";
     return;
   }
+  // A new entry follows "Saves to" like any other edit: the same target(),
+  // which refuses a repo-only key (data-repo) for the two user-file targets.
+  const probe = { dataset: { file: holder.dataset.file, path: holder.dataset.prefix + name } };
+  if ("repo" in holder.dataset) probe.dataset.repo = "";
+  const to = target(probe);
+  if (to.refused) {
+    $("#status").textContent = to.refused;
+    return;
+  }
   $("#status").textContent = "";
-  const key = holder.dataset.prefix + name;
-  record(files[holder.dataset.file].path + "\n" + key, change(holder.dataset.file, key, value, undefined));
+  record(files[to.file].path + "\n" + to.path, change(to.file, to.path, value, to.own ? undefined : to.old));
 }
 
 function pickRow(row) {
@@ -743,42 +744,102 @@ async function save() {
   location.reload();
 }
 
-for (const span of $$(".edit")) {
+function wire(span) {
   const input = field(span);
   reset(input);
   span.initial = state(input);
   input.addEventListener(input.type === "checkbox" || input.tagName === "SELECT" ? "change" : "input",
     () => edited(span));
 }
+
+// A Stages cell rests as its value (#1239); a click builds its editor from the
+// cell's data: the same edit span, the same draft and the same /save.
+function openCell(cell) {
+  const open = $(".edit", cell);
+  if (open) return open;
+  const data = cell.dataset;
+  const span = element("span", "", "edit");
+  for (const name of ["file", "path", "type", "old", "oldMe", "oldAll", "repo"]) {
+    if (name in data) span.dataset[name] = data[name];
+  }
+  const input = document.createElement("input");
+  input.type = data.type === "int" ? "number" : "text";
+  if (data.type === "int") input.step = "1";
+  input.placeholder = data.hint || "";
+  input.setAttribute("aria-label", data.label || data.path);
+  const value = held(data.old);
+  input.defaultValue = value === undefined || value === null ? "" : String(value);
+  const clear = element("button", "×", "clear");
+  clear.type = "button";
+  clear.title = "remove from this file";
+  span.append(input, clear);
+  const button = $("button.cellv", cell);
+  if (button) button.hidden = true;
+  cell.append(span);
+  wire(span);
+  return span;
+}
+
+// The cells a draft entry stands for are opened before the draft is replayed.
+const prefixed = () => { const p = $("#saves-to"); return p && p.dataset.prefix ? p.dataset.prefix + "." : "\u0000"; };
+for (const cell of $$("td[data-edit]")) {
+  const path = cell.dataset.path;
+  if (Array.from(draft.values()).some((e) => e.change && (e.change.key === path || e.change.key === prefixed() + path))) {
+    openCell(cell);
+  }
+}
+for (const span of $$(".edit")) wire(span);
 restore();
 if (Array.from(draft.values()).some((e) => e.key === "agents.profile")) {
   const select = $('.edit[data-path="agents.profile"] select');
   if (select) deletable(select.value);
 }
 
+// The nearest node from `node` up that matches `selector`.
+function up(node, selector) {
+  for (; node && node.matches; node = node.parentElement) if (node.matches(selector)) return node;
+  return null;
+}
+
 document.addEventListener("click", (event) => {
-  const target = event.target;
-  if (target.matches(".edit .clear")) {
-    const span = target.parentElement;
-    if (old(span) === undefined) {
+  const clicked = event.target;
+  const cell = up(clicked, "button.cellv");
+  if (cell) {
+    const span = openCell(cell.parentElement);
+    field(span).focus();
+  } else if (clicked.matches(".edit .clear")) {
+    const span = clicked.parentElement;
+    const before = target(span).old;
+    if (before === undefined) {
       show(span, undefined);
     } else if (field(span).type === "checkbox") {
       field(span).indeterminate = true;
     } else {
       field(span).value = "";
     }
-    edited(span, old(span) !== undefined);
-  } else if (target.matches("button[data-op]")) {
-    profileOp(target);
-  } else if (target.matches(".add button")) {
-    addKey(target.parentElement);
-  } else if (target.matches("button[data-pick]")) {
-    for (const node of $$("[data-target]")) node.hidden = node.dataset.target !== target.dataset.pick;
-    for (const button of $$("button[data-pick]")) button.classList.toggle("on", button === target);
-  } else if (target.matches("a[data-switch]") && draft.size) {
-    event.preventDefault();  // a reload would drop an unfinished field: switch the fields only
-    for (const node of $$("[data-view]")) node.hidden = node.dataset.view !== target.dataset.switch;
-    for (const link of $$("a[data-switch]")) link.classList.toggle("on", link === target);
+    edited(span, before !== undefined);
+  } else if (clicked.matches("#show-sources")) {
+    const on = clicked.getAttribute("aria-pressed") !== "true";
+    clicked.setAttribute("aria-pressed", String(on));
+    clicked.textContent = on ? "Hide sources" : "Show sources";
+    for (const list of $$("#stages .layers")) list.hidden = !on;
+  } else if (clicked.matches("button[data-choose-profile]")) {
+    const select = $('.edit[data-path="agents.profile"] select');
+    if (!select || select.disabled) {
+      $("#status").textContent = "no agents.profile control on this page";
+      return;
+    }
+    offer(select, clicked.dataset.chooseProfile);
+    select.value = clicked.dataset.chooseProfile;
+    edited(select.parentElement);
+    for (const card of $$(".pcard")) card.classList.toggle("chosen", card.dataset.profile === select.value);
+  } else if (clicked.matches("button[data-op]")) {
+    profileOp(clicked);
+  } else if (clicked.matches(".add button")) {
+    addKey(clicked.parentElement);
+  } else if (clicked.matches("button[data-pick]")) {
+    for (const node of $$("[data-target]")) node.hidden = node.dataset.target !== clicked.dataset.pick;
+    for (const button of $$("button[data-pick]")) button.classList.toggle("on", button === clicked);
   }
 });
 if ($("#save")) {

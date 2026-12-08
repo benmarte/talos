@@ -11,7 +11,7 @@
 # it before running anything, so a stage only has to remember one command.
 #
 # Usage:
-#   pipeline-verify.sh [--issue N] [--worktree PATH] [--role ROLE] [--all] [-- <cmd...>]
+#   pipeline-verify.sh [--issue N] [--worktree PATH] [--role ROLE] [--base BRANCH] [--all] [-- <cmd...>]
 #   pipeline-verify.sh --guards [--worktree PATH]
 #
 # Identity resolution (per variable, first match wins):
@@ -41,6 +41,13 @@
 #      script would ever run — re-exporting the same value is a no-op).
 # --role sets TALOS_ROLE; there is no fallback chain for it, it is exported
 # only when --role is passed.
+#
+# TALOS_BASE_BRANCH (#1218) is always exported, so a verify command can scope
+# its work by diff (`git diff "origin/$TALOS_BASE_BRANCH"...HEAD`) without
+# hard-coding a branch: --base when passed (qa-run passes the base it judges
+# against), else base_branch from config (PIPELINE_BASE_BRANCH included), else
+# the branch origin/HEAD names, else main. A value already in the calling
+# environment is replaced, never read.
 #
 # With a command after `--`, that command is exec'd in the foreground (no
 # backgrounding) with the identity exported. Without one, every `verify:`
@@ -76,6 +83,7 @@ fi
 _issue=""
 _worktree=""
 _role=""
+_base=""
 _all=0
 _guards=0
 _cmd=()
@@ -91,6 +99,9 @@ while [ $# -gt 0 ]; do
     --role)
       [ $# -ge 2 ] || { echo "pipeline-verify: --role requires a value" >&2; exit 2; }
       _role="$2"; shift 2 ;;
+    --base)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "pipeline-verify: --base requires a value" >&2; exit 2; }
+      _base="$2"; shift 2 ;;
     --all)
       _all=1; shift ;;
     --guards)
@@ -102,7 +113,7 @@ while [ $# -gt 0 ]; do
       ;;
     *)
       echo "pipeline-verify: unknown argument: $1" >&2
-      echo "usage: pipeline-verify.sh [--issue N] [--worktree PATH] [--role ROLE] [--all | --guards] [-- <cmd...>]" >&2
+      echo "usage: pipeline-verify.sh [--issue N] [--worktree PATH] [--role ROLE] [--base BRANCH] [--all | --guards] [-- <cmd...>]" >&2
       exit 2
       ;;
   esac
@@ -202,6 +213,8 @@ fi
 export TALOS_ISSUE_NUMBER="$_issue"
 export TALOS_WORKTREE_PATH="$_worktree"
 [ -n "$_role" ] && export TALOS_ROLE="$_role"
+[ -n "$_base" ] || _base="$(_talos_resolved_base)"
+export TALOS_BASE_BRANCH="$_base"
 
 echo "talos:verify issue=$_issue worktree=$_worktree" >&2
 

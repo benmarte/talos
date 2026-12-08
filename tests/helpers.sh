@@ -208,6 +208,11 @@ make_sandbox() {
   # defines no `local` profile. A test that wants a profile or harness sets it
   # after make_sandbox, as tests already do today.
   #
+  # TALOS_RUN_QUEUE_CI, TALOS_RUN_QUEUE_CI_NOTE (#1235): the run's resolved
+  # merge.queue_ci, exported to every child of a `talos.sh run`. Left set (a QA
+  # stage running the suite inside a run), every sandboxed queue-ci answers the
+  # outer run's value instead of the test's config.
+  #
   # CLAUDE_CODE_AUTO_COMPACT_WINDOW, TALOS_CONTEXT_WINDOW (#1225): an operator
   # who caps their own Claude Code's auto-compaction exports the first; both
   # travel to runner children. Left set, they answer precedence checks for the
@@ -216,9 +221,23 @@ make_sandbox() {
   unset TALOS_HOME CLAUDE_PLUGIN_ROOT CLAUDE_CONFIG_DIR TALOS_AGENTS_HOME XDG_RUNTIME_DIR \
         TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_WORKTREE_PATH \
         TALOS_CLAIM_STATE TALOS_COLLECT_CACHE TALOS_REPO_CACHE TALOS_RUN_PID TALOS_MODEL TALOS_RUNNER \
+        TALOS_RUN_QUEUE_CI TALOS_RUN_QUEUE_CI_NOTE \
         TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS \
         TALOS_PROFILE TALOS_HARNESS TALOS_PROFILE_RUNNER_OPTIONAL \
         CLAUDE_CODE_AUTO_COMPACT_WINDOW TALOS_CONTEXT_WINDOW
+  # PIPELINE_CONFIG, TALOS_RUN_BASE_CONFIG (#1219): `talos.sh run` points both at
+  # its base-branch copy of the repo config, and every stage inherits them. Left
+  # set, a sandbox's own talos.pipeline.json would never be read. An operator's
+  # own PIPELINE_CONFIG (not the run's copy) is left as it was.
+  if [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; then
+    unset PIPELINE_CONFIG
+  fi
+  unset TALOS_RUN_BASE_CONFIG
+  # PIPELINE_BASE_BRANCH, PIPELINE_LABEL_FILTER, TALOS_BASE_BRANCH (#1218): a lane
+  # run sets the first two for its whole run and pipeline-verify.sh exports the
+  # third to the tests it runs. Left set, they would answer base_branch and
+  # issues.label_filter for the lane instead of for the test's own config.
+  unset PIPELINE_BASE_BRANCH PIPELINE_LABEL_FILTER TALOS_BASE_BRANCH
 
   # Fail closed (#448): a failed mktemp must not leave SANDBOX empty with the
   # EXIT trap armed and the caller still in its own directory (every later
@@ -269,6 +288,32 @@ make_sandbox() {
   unset CLAUDE_STUB_NO_PLUGIN CLAUDE_STUB_LIST_RAW CLAUDE_STUB_ADD_FAIL CLAUDE_STUB_INSTALL_FAIL CLAUDE_STUB_UPDATE_RC
   mkdir -p "$HOME/.claude-stub"
   export PATH="$STUBS_DIR/plugin-claude:$PATH"
+  # Hermetic `origin` (#1219). `talos.sh run` reads the base branch's config from
+  # origin, and the sandbox origin above (git@github.com:...) can never be
+  # fetched. `git remote get-url origin` must stay that URL (slug derivation
+  # reads it, and url.*.insteadOf would rewrite it), so ssh itself is stubbed:
+  # every ssh URL serves SANDBOX_ORIGIN_REPO, an empty bare repository by
+  # default, where no base branch exists (the run reads the checkout's layer
+  # and notes config-base-absent). A push is refused, as the network did. A test
+  # that wants a base branch pushes to that repository or points the variable
+  # at its own.
+  # An ambient GIT_CONFIG_COUNT (a CI or agent host's url.*.insteadOf, say) would
+  # send that URL elsewhere than ssh: the sandbox's git reads no such list.
+  unset GIT_CONFIG_COUNT
+  git init -q --bare "$HOME/.origin-empty.git"
+  export SANDBOX_ORIGIN_REPO="$HOME/.origin-empty.git"
+  cat > "$HOME/.git-ssh-origin" <<'TALOS_sshstub1219Fp6Rk2Yw'
+#!/bin/sh
+# git's "simple" ssh variant: <host> <command>.
+for _a in "$@"; do _cmd="$_a"; done
+case "$_cmd" in
+  git-upload-pack\ *) exec git upload-pack "${SANDBOX_ORIGIN_REPO:?}" ;;
+esac
+echo "sandbox ssh: no network" >&2
+exit 128
+TALOS_sshstub1219Fp6Rk2Yw
+  chmod +x "$HOME/.git-ssh-origin"
+  export GIT_SSH_COMMAND="$HOME/.git-ssh-origin" GIT_SSH_VARIANT=simple
 }
 
 # use_stubs — put the gh/curl/nak stubs first on PATH and reset their logs.

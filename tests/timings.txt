@@ -89,6 +89,7 @@
 12 test-comment-guard.sh
 6 test-comment-placeholder-guard.sh
 13 test-comment-post-failure.sh
+32 test-config-base-layer-1219.sh
 3 test-config-cache.sh
 7 test-config-defaults-table.sh
 24 test-config-fail-closed.sh
@@ -116,6 +117,7 @@
 2 test-criteria-first.sh
 1 test-criteria-marker-position.sh
 6 test-criteria-same-715.sh
+40 test-dashboard-redesign.sh
 96 test-dev-checklist-831.sh
 6 test-dev-final-verify-951.sh
 6 test-dev-tests-832.sh
@@ -285,6 +287,7 @@
 94 test-qa-environment-751.sh
 54 test-qa-fail-verdict-814.sh
 51 test-qa-flaky-e2e-717.sh
+30 test-qa-flaky-owner-1242.sh
 29 test-qa-gate-no-ci-wait.sh
 42 test-qa-guard-693.sh
 15 test-qa-no-runner-824.sh
@@ -300,6 +303,7 @@
 9 test-qa-targeted-budget.sh
 109 test-qa-unverifiable.sh
 22 test-qa-verdict-digest-1109.sh
+30 test-queue-conflict-route-1235.sh
 80 test-queue-run.sh
 36 test-queue-sync-then-batch.sh
 28 test-rate-limit-raw-sites.sh
@@ -356,6 +360,7 @@
 0 test-sandbox-cwd.sh
 9 test-sandbox-operator-env.sh
 1 test-sandbox-signal-race.sh
+30 test-same-guard-changed-1221.sh
 139 test-scoped-collect-perf-1208.sh
 27 test-secret-refs.sh
 42 test-settings-in-effect-resolver.sh
@@ -374,6 +379,7 @@
 0 test-skill-size.sh
 6 test-spec-check-752.sh
 60 test-spec-check-id-collision.sh
+33 test-spec-changed-fix-round-1230.sh
 2 test-spec-check-stdin-892.sh
 12 test-spec-check.sh
 69 test-spec-fault-648.sh
@@ -439,6 +445,7 @@
 10 test-vcs-wait-stop-1134.sh
 68 test-vcs.sh
 0 test-verb-parity.sh
+12 test-verify-base-branch-1218.sh
 40 test-verify-teardown-1229.sh
 33 test-verify-timeout-cap.sh
 3 test-view-issue-large-comments.sh

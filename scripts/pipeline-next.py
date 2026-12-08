@@ -52,6 +52,10 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
     threat-key  talos.sh done threat (#1088): a `view-issue --spec` document on
                 stdin; prints the attempt key of its latest spec while that spec
                 has no `## Threat model` line, else an empty line.
+    spec-key    talos.sh done developer and next (#1230): a `view-issue --spec`
+                document on stdin; prints `spec-` and the first 16 hex of the
+                sha256 of its latest spec comment (with none, of the issue body),
+                whatever the spec holds. Exit 1 on an unreadable document.
     plan-parse  talos.sh run, the planner stage (#1127): the planner's final
                 message on stdin; prints `{"tasks": [{"i", "title", "context",
                 "depends_on", "batch_into"}]}` in plan order. A plan that cannot
@@ -285,6 +289,20 @@ def required_enabled(n, head, enabled):
     return enabled - ((skipped - needed) & REVIEW_ROLES)
 
 
+def conflicting(n):
+    """#1235: a PR the provider reads CONFLICTING (pr-mergeable exit 1) gets no CI
+    run of its own, so the ci wait would never end, and the ready-pr wait would
+    only lead there: it is routed to the merge gate, which confirms the conflict
+    locally (conflict-files, #1056) ahead of its draft and CI gates and answers
+    the developer's merge-base round. Read only on the ci and ready returns and
+    only under merge.auto (the human-merge route is unchanged); any other exit
+    keeps the stage it was."""
+    if opts.get('merge-auto') != 'true':
+        return False
+    rc, _, _ = vcs('pr-mergeable', str(n))
+    return rc == 1
+
+
 def next_stage(n, labels, issue_labels, enabled):
     """First match wins: blocked, then the draft or default order, counting only
     enabled roles; an approval label that is stale, or missing and not just
@@ -346,6 +364,8 @@ def next_stage(n, labels, issue_labels, enabled):
             # Every approval is current and the PR stays a draft until the merge
             # queue merges it: the merge gate enqueues it, no ready-pr, no CI wait.
             return 'merge' if opts.get('merge-auto') == 'true' else 'human-merge'
+        if conflicting(n):
+            return 'merge'
         return 'ready'
     if qa_last and 'qa' in enabled and (('qa:pass' not in labels and 'qa' not in lost) or 'qa' in stale):
         return 'qa'
@@ -357,7 +377,7 @@ def next_stage(n, labels, issue_labels, enabled):
         # answer stays fail-closed on the ci wait.
         red = rc == 1 and 'pr-checks-required: failed:' in err
         if rc != 0 and not red:
-            return 'ci'
+            return 'merge' if conflicting(n) else 'ci'
     return 'merge' if opts.get('merge-auto') == 'true' else 'human-merge'
 
 
@@ -1070,16 +1090,23 @@ def latest_spec(d):
     return b if isinstance(b, str) else ''
 
 
-def threat_key(d):
-    """'' when the latest spec of a `view-issue --spec` document has its
-    `## Threat model` line. Else the attempt key of the spec that lacks it (the
-    comment, with none the issue body): a new spec is a new key (#1088)."""
+def spec_key(d):
+    """The key of the latest spec of a `view-issue --spec` document (the comment,
+    with none the issue body): `spec-` and the first 16 hex of its sha256, never
+    empty. A new spec is a new key (#1088, #1230)."""
     spec = latest_spec(d)
-    if THREAT_MODEL_RE.search(spec):
-        return ''
     body = d.get('body')
     text = spec or (body if isinstance(body, str) else '')
     return 'spec-' + hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:16]
+
+
+def threat_key(d):
+    """'' when the latest spec of a `view-issue --spec` document has its
+    `## Threat model` line. Else the attempt key of the spec that lacks it,
+    spec_key's (#1088)."""
+    if THREAT_MODEL_RE.search(latest_spec(d)):
+        return ''
+    return spec_key(d)
 
 
 # ── plan-parse: the planner's PLAN block (#1127) ─────────────────────────────
@@ -1746,6 +1773,16 @@ def main(argv):
         d = json.load(sys.stdin)
         print(threat_key(d))
         return 0
+    if mode == 'spec-key':
+        try:
+            d = json.load(sys.stdin)
+        except ValueError:
+            d = None
+        if not isinstance(d, dict):
+            sys.stderr.write('pipeline-next: spec-key: the view-issue --spec document is not readable\n')
+            return 1
+        print(spec_key(d))
+        return 0
     if mode == 'sweep-scope':
         opts = opts_from(argv[1:])
         _start_read_phase()
@@ -1766,7 +1803,7 @@ def main(argv):
             print('stop reason=' + str(e))
             return 1
         return 0
-    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse ...\n')
+    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|spec-key ...\n')
     return 2
 
 
