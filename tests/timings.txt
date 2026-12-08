@@ -116,6 +116,7 @@
 20 test-context-window.sh
 1 test-contract.sh
 2 test-criteria-first.sh
+0 test-criteria-map-diagnostics.sh
 1 test-criteria-marker-position.sh
 6 test-criteria-same-715.sh
 40 test-dashboard-redesign.sh
