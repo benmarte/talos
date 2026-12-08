@@ -105,6 +105,7 @@ BASE="http://$HOSTPORT"
 TOKEN="${URL##*\?t=}"
 req() { curl -s --max-time 30 --noproxy '*' "$@"; }
 P="$SANDBOX/project.html"
+G="$SANDBOX/global.html"
 req -b "talos_settings=$TOKEN" "$BASE/project/acme/widget" > "$P"
 CSS="$(req -b "talos_settings=$TOKEN" "$BASE/style.css")"
 
@@ -130,6 +131,13 @@ assert_not_contains "$BETA_MODEL" "profile alpha" "AC1 the beta card never carri
 # The other fields beta does set answer for beta, not for alpha: the card reads
 # its own profile, in both directions.
 assert_contains "$(card "$P" beta Runner)" "pi" "AC1 the beta card shows beta's own runner"
+
+# The same rule with NO profile selected anywhere (the global page): every card
+# is then an inactive one, and each still answers for itself.
+req -b "talos_settings=$TOKEN" "$BASE/global" > "$G"
+assert_contains "$(card "$G" beta model)" "haiku" "AC1 the global page's beta card shows beta's model too"
+assert_contains "$(card "$G" alpha model)" "sonnet" "AC1 the global page's alpha card shows the model alpha sets"
+assert_contains "$(card "$G" beta Endpoint)" "none" "AC2 the global page reads Endpoint none as well"
 
 # ── AC2: an unset Endpoint reads none, marked inherited ──────────────────────
 BETA_EP="$(card "$P" beta Endpoint)"

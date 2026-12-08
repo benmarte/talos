@@ -41,6 +41,7 @@ the edit controls: they say which file holds a value, never which one wins.
 
 import argparse
 import collections
+import copy
 import hmac
 import json
 import os
@@ -292,16 +293,18 @@ def wrap_at_dashes(text):
 
 def endpoint(body):
     """A profile's Endpoint fact (#1251): host[:port] of the first URL in its
-    string values, never anything from the user info. "-" when no value holds
-    a URL, the URL or its port does not parse, or an "@" still follows the
-    parsed netloc before the next "/", "?" or "#": the token was cut inside the
-    user info (a password holding a space, '"', '}' or '\\'), so fail closed."""
+    string values, never anything from the user info. None when no value holds a
+    URL at all: the profile names no endpoint, which the card reads `none`
+    (#1288). "-" when the URL or its port does not parse, or an "@" still follows
+    the parsed netloc before the next "/", "?" or "#": the token was cut inside
+    the user info (a password holding a space, '"', '}' or '\\'), so fail
+    closed."""
     for value in string_values(body):
         starts = [i for i in (value.find("http://"), value.find("https://")) if i >= 0]
         if starts:
             break
     else:
-        return "-"
+        return None
     start = end = min(starts)
     while end < len(value) and not value[end].isspace() and value[end] not in URL_STOP:
         end += 1
@@ -458,6 +461,7 @@ class Config:
                 if PROFILE_NAME.match(name) and isinstance(body, dict) and name not in self.profiles:
                     self.profiles.append(name)
         self.map, self.resolved, self.show_all = None, {}, {}
+        self._profile_views = {}  # one loader answer per inactive profile, per render (#1288)
         self.snapshot()
         requested = (os.environ.get("TALOS_PROFILE") or "").strip()
         if not requested and self.map is not None:
@@ -468,19 +472,14 @@ class Config:
         if requested and not self.active:
             self.problems.append("profile %s is not defined under agents.profiles" % requested)
 
-    def snapshot(self):
-        """The two resolver calls this page is built on, one each per render.
-
-        `pipeline-config.sh --show` answers every key's value in effect and the
-        layer that set it; `pipeline-agent.sh --resolve-roles` answers what each
-        role actually runs with. Both run in the page's scope: a project page in
-        the checkout itself, so the projects.<slug> layer (#1209), the active
+    def _resolver_scope(self):
+        """(env, cwd, tmp) the page asks the loaders in: a project page in the
+        checkout itself, so the projects.<slug> layer (#1209), the active
         profile and the environment a run would see all apply; a global or fleet
         page in an empty directory outside any repo, with the PIPELINE_CONFIG
-        pointer (which names one checkout's file) removed.
-
-        When the loader refuses the config the page still renders: one banner,
-        `-` in every in-effect cell, and no role call to hang on (#1238)."""
+        pointer (which names one checkout's file) removed. `tmp` is non-empty
+        only when this call made one, and its caller removes it. None, with the
+        reason appended to self.problems, when there is nowhere to run."""
         root = self.project.root if self.project and os.path.isdir(self.project.root) else ""
         env, cwd, tmp = dict(os.environ), root, ""
         if not cwd:
@@ -488,9 +487,24 @@ class Config:
                 cwd = tmp = tempfile.mkdtemp(prefix="talos-settings-scope-")
             except OSError as error:
                 self.problems.append("no directory to ask the config resolver in: %s" % error)
-                return
+                return None
             env.pop("PIPELINE_CONFIG", None)  # that pointer names one checkout
             env["GIT_CEILING_DIRECTORIES"] = cwd  # and no parent repo stands in
+        return env, cwd, tmp
+
+    def snapshot(self):
+        """The two resolver calls this page is built on, one each per render.
+
+        `pipeline-config.sh --show` answers every key's value in effect and the
+        layer that set it; `pipeline-agent.sh --resolve-roles` answers what each
+        role actually runs with. Both run in the page's scope (_resolver_scope).
+
+        When the loader refuses the config the page still renders: one banner,
+        `-` in every in-effect cell, and no role call to hang on (#1238)."""
+        scope = self._resolver_scope()
+        if scope is None:
+            return
+        env, cwd, tmp = scope
         try:
             shown = run_resolver(["bash", CONFIG_SH, "--show"], cwd, env)
             if shown is None or shown[0] != 0:
@@ -511,6 +525,45 @@ class Config:
         finally:
             if tmp:
                 shutil.rmtree(tmp, ignore_errors=True)
+
+    def profile_show(self, name):
+        """`--show` with this profile chosen -- exactly what `TALOS_PROFILE=<name>`
+        does for a run -- so a card answers with the value that profile would run
+        with and never borrows the active profile's (#1288). Display-only, like
+        `talos.sh map`: the loader's own runner-optional escape carries the call
+        past a runner CLI this machine has not installed, because a card says
+        what the profile runs ON, not whether a run can start here. None when the
+        loader refuses the profile outright."""
+        scope = self._resolver_scope()
+        if scope is None:
+            return None
+        env, cwd, tmp = scope
+        env["TALOS_PROFILE"] = name
+        env["TALOS_PROFILE_RUNNER_OPTIONAL"] = "1"
+        try:
+            shown = run_resolver(["bash", CONFIG_SH, "--show"], cwd, env)
+        finally:
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
+        if shown is None or shown[0] != 0:
+            return None
+        return parse_show(shown[1])
+
+    def profile_view(self, name):
+        """This page as it would render with `name` selected: the same files, the
+        same schema, and the map the loader reports for that profile -- one call
+        per profile per render, never a second precedence rule here (#1288). The
+        active profile's view is the page itself. A profile the loader refuses
+        has no map, and its card falls back to the unavailable `-` like any other
+        loader failure."""
+        if name == self.active:
+            return self
+        if name not in self._profile_views:
+            view = copy.copy(self)
+            view.map = self.profile_show(name)
+            view.active = name
+            self._profile_views[name] = view
+        return self._profile_views[name]
 
     def row(self, key):
         if key in self.rows:
@@ -950,6 +1003,9 @@ class Config:
             bodies = [b for b in (g_body, p_body) if isinstance(b, dict)]
             body = {k: v for b in bodies for k, v in b.items() if v is not None}
             merged = len(bodies) > 1
+            # What a field the profile does not set would be UNDER THAT PROFILE:
+            # the loader's answer with it chosen, not the active profile's (#1288).
+            view = self.profile_view(name)
 
             def setter(key):
                 """Which file's body set this key, when both define the profile."""
@@ -964,7 +1020,7 @@ class Config:
                 effect with a chip naming where it comes from."""
                 if key in body:
                     return label, "%s%s" % (esc(fmt(body[key])), setter(key))
-                found = self.effective("agents." + key)
+                found = view.effective("agents." + key)
                 if found.layer == "unavailable":
                     return label, UNAVAILABLE
                 return label, '<span class="value inherited">%s</span> %s' % (
@@ -982,12 +1038,16 @@ class Config:
                     '<i>%s</i>' % wrap_at_dashes(fmt(v["model"]))
                     if fmt(v.get("model", "")) not in ("", model) else "")
                 for r, v in roles.items())
-            facts = [fact("Runner", "runner"), fact("Mode", "mode"),
-                     ("Endpoint", esc(endpoint(body)))]
+            ep = endpoint(body)
+            # A profile that names no URL runs on no endpoint of its own: the
+            # harness default, shown as `none` and marked inherited (#1288).
+            ep_html = ('<span class="value inherited">none</span> %s' % self.inherit_chip(
+                Found("none", "default", "agents.profiles.%s" % name))) if ep is None else esc(ep)
+            facts = [fact("Runner", "runner"), fact("Mode", "mode"), ("Endpoint", ep_html)]
             if model:
                 model_html = wrap_at_dashes(model) + setter("model")
             else:
-                found = self.effective("agents.model")
+                found = view.effective("agents.model")
                 model_html = '<span class="dim">-</span>' if found.layer == "unavailable" else (
                     '<span class="dim">%s</span> %s' % (
                         esc(fmt(self.shown_found(found))), self.inherit_chip(found)))
