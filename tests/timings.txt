@@ -63,6 +63,7 @@
 1 test-ci-concurrency-draft-race.sh
 1 test-ci-count-merge-base.sh
 3 test-ci-excerpt-marker-safe.sh
+12 test-ci-excerpt-queue-aggregator-1223.sh
 21 test-ci-failure-excerpt.sh
 28 test-ci-gate.sh
 91 test-ci-parallel-qa.sh
@@ -108,12 +109,14 @@
 9 test-config-user-layer.sh
 4 test-config-user-project-layer.sh
 8 test-config.sh
+20 test-conflict-draft-no-qa-1258.sh
 4 test-conflict-files-gitlab-azure-766.sh
 4 test-conflict-files.sh
 2 test-context-budget.sh
 20 test-context-window.sh
 1 test-contract.sh
 2 test-criteria-first.sh
+0 test-criteria-map-diagnostics.sh
 1 test-criteria-marker-position.sh
 6 test-criteria-same-715.sh
 40 test-dashboard-redesign.sh
@@ -187,6 +190,8 @@
 59 test-lease-holder-pid.sh
 179 test-lease-reset-helper.sh
 10 test-live-holder-fixture-1106.sh
+0 test-llm-loop-followup-rule.sh
+0 test-llm-loop-summary-preexisting.sh
 243 test-llm-profiles.sh
 25 test-lock-claim-atomic.sh
 17 test-lock-contention.sh

@@ -435,8 +435,17 @@
 #                                             red (#993, #1137): `job <name> (run <id>):`
 #                                             then FAIL, expected:/actual:/missing:,
 #                                             first failure: and RESULT: lines, or the
-#                                             log's last 20 lines when it has none; 40 a
-#                                             job, 120 in all. For stages that cannot
+#                                             log's last 20 lines when it has none.
+#                                             Every failed job, the required ones
+#                                             first, then the run's job order; they
+#                                             share 120 lines fairly (40 a job at
+#                                             most, a job's unused share going to
+#                                             the others), no aggregator guessing
+#                                             (#1223). A PR whose
+#                                             head has no failed required job reads
+#                                             the candidate its trusted talos:queue
+#                                             eject marker names at that head; a sha
+#                                             never falls back. For stages that cannot
 #                                             read CI logs. Another provider or an
 #                                             unreadable log is one
 #                                             `ci-failure-excerpt: unavailable (<why>)`
@@ -12892,7 +12901,10 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
 # exists and no author can be trusted (the login lookup was refused and
 # markers.trusted_authors is not set). Any other status is a failed read: the
 # caller refuses on everything but 10. The login is looked up only when a
-# comment names the marker.
+# comment names the marker. (#1223) With a third argument `candidate`, an
+# ejected state also prints the 40-hex sha of the one `Failing check: ... on
+# candidate <branch> at <sha>: <url>` line above the first fence (none, or more
+# than one, is 10), as _TALOS_QUEUE_PY's `candidate` reads it.
 _vcs_pa_login() {
   local _o _rc=0
   _o="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user ${REPO:+--repo "$REPO"} 2>/dev/null)" || _rc=$?
@@ -12917,10 +12929,17 @@ for c in queue:
     if enforced and (c.get("author") or {}).get("login") not in trusted:
         continue
     found = strip_footer(c["body"]).replace("\r\n", "\n")
-data = [l.strip() for l in found.split("\n```")[0].split("\n") if l.strip().startswith("queue:")]
+above = found.split("\n```")[0].split("\n")
+data = [l.strip() for l in above if l.strip().startswith("queue:")]
 ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"\Z", data[0])
+if ok and sys.argv[2:] == ["candidate"]:
+    cand = re.compile(r"Failing check: .* on candidate \S+ at ([0-9a-f]{40}):(?: \S*)?\Z")
+    shas = [m.group(1) for m in (cand.match(l.strip()) for l in above) if m]
+    if len(shas) != 1:
+        sys.exit(10)
+    print(shas[0])
 sys.exit(0 if ok else 10)
-' "$2"
+' "$2" ${3:+"$3"}
   )
 }
 
@@ -14092,13 +14111,21 @@ _vcs_ref_checks_required_dispatch() {
 # log it cannot read or no failed required check is ONE
 # `ci-failure-excerpt: unavailable (<reason>)` line, exit 0: the verb never fails
 # a run. A red required check opens the excerpt to every failed GitHub Actions
-# job at the sha, the required ones first (#1137). Per job: `job <name> (run
+# job at the sha, the required ones first (#1137), then the others in the run's
+# job order. No job is guessed to be an aggregator (#1223): a red `ci-complete`
+# shows beside the failed jobs it waited on, whatever their log's format.
+# A PR number whose head has no failed required job (a PR the merge queue
+# ejected has no CI runs of its own) reads instead the candidate sha that its
+# newest trusted talos:queue comment names, when that comment is `queue: ejected`
+# at the PR's current head (#1223); a sha argument never falls back. Per job: `job <name> (run
 # <id>):`, then at most 40 lines of FAIL<2 spaces>, the expected:/actual:/missing:
 # line after one, `first failure:` and `RESULT:`; a log with none of those
 # contributes its last 20 non-blank lines instead (#1137). Every line has control
 # characters stripped, is cut to 300 characters, and shows `<!--` as `<!- -`,
 # `-->` as `- ->` (no line can carry a Talos marker, #1008) and three backticks as
-# spaced ones (no line can close the fence it is quoted in); 120 lines in all.
+# spaced ones (no line can close the fence it is quoted in); 120 lines in all,
+# the headers included, shared fairly (#1223): each job gets an equal share of
+# what the headers leave, a job that needs less gives the rest to the others.
 _vcs_ci_failure_excerpt_filter() {
   python3 -I -c '
 import collections, re, sys
@@ -14132,8 +14159,9 @@ sys.stdout.write("".join(l + "\n" for l in out or list(tail)[-cap:]))
 ' "$1"
 }
 # The failed check runs of <sha> (the newest of each name), "name TAB run id TAB
-# job id" per line, the required ones first so the line cap falls on the others.
-# Nothing unless a required check is among them.
+# job id" per line: the required ones first (by name), then the others in the
+# run's job order (run id, then job id; #1223). Nothing unless a required check
+# is among them.
 _vcs_ci_failure_excerpt_jobs() {
   python3 -I -c '
 import json, re, sys
@@ -14145,21 +14173,38 @@ for c in json.load(sys.stdin).get("check_runs") or []:
         key = (c.get("started_at") or "", c.get("id") or 0)
         if n not in newest or key > newest[n][0]:
             newest[n] = (key, c)
-failed = [(n not in required, n, c) for n, (_, c) in newest.items()
-          if c.get("status") == "completed" and c.get("conclusion") not in ("success", "skipped", "neutral")]
-if all(other for other, _, _ in failed):
-    sys.exit(0)
-for _, n, c in sorted(failed, key=lambda f: f[:2]):
+failed = []
+for n, (_, c) in newest.items():
+    if c.get("status") != "completed" or c.get("conclusion") in ("success", "skipped", "neutral"):
+        continue
     url = c.get("html_url") or c.get("details_url") or ""
     run = re.search(r"/actions/runs/([0-9]+)", url)
     job = re.search(r"/job/([0-9]+)", url)
+    job = job.group(1) if job else str(c.get("id") or "")
+    order = (0, n, 0, 0) if n in required else (1, "", int(run.group(1)) if run else 0, int(job) if job.isdigit() else 0)
+    failed.append((order, n, run, job))
+if not any(o[0] == 0 for o, _, _, _ in failed):
+    sys.exit(0)
+for _, n, run, job in sorted(failed, key=lambda f: f[0]):
     if run:
-        print(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", n) + "\t" + run.group(1) + "\t" + (job.group(1) if job else str(c.get("id") or "")))
+        print(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", n) + "\t" + run.group(1) + "\t" + job)
 ' "$1"
 }
+# _vcs_ci_failure_excerpt_candidate <pr> <head> (#1223): the 40-hex sha of the
+# merge-queue candidate the PR's newest trusted talos:queue comment names, when
+# that comment is `queue: ejected` at <head> and exactly one `Failing check: ...
+# on candidate <branch> at <sha>: <url>` line above its first fence names one
+# (_vcs_queue_ejected_at's rules). Nothing, and non-zero, otherwise.
+_vcs_ci_failure_excerpt_candidate() {
+  local _xc_json
+  _xc_json="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$1" ${REPO:+--repo "$REPO"} 2>/dev/null)" || return 1
+  [ -n "$_xc_json" ] || return 1
+  _vcs_queue_ejected_at "$_xc_json" "$2" candidate
+}
 _vcs_ci_failure_excerpt_body() {
-  local _x_ref="${ARGS[0]:-}" _x_sha _x_required _x_runs _x_jobs _x_name _x_run _x_job _x_log _x_lines _x_room
-  local _x_total=0 _x_why="no failed required job found" _x_out=""
+  local _x_ref="${ARGS[0]:-}" _x_sha _x_required _x_runs _x_jobs _x_name _x_run _x_job _x_log _x_lines _x_cand _x_pr="" _x_i _x_w _x_s _x_k _x_left
+  local -a _x_names=() _x_runids=() _x_logs=() _x_got=() _x_want=() _x_share=()
+  local _x_n=0 _x_why="no failed required job found" _x_out=""
   _x_unavailable() { printf 'ci-failure-excerpt: unavailable (%s)\n' "$1"; exit 0; }
   case "$PROVIDER" in
     github | github-api) ;;
@@ -14173,6 +14218,7 @@ _vcs_ci_failure_excerpt_body() {
   if [[ "$_x_ref" =~ ^[0-9a-f]{40}$ ]]; then
     _x_sha="$_x_ref"
   elif [[ "$_x_ref" =~ ^[0-9]+$ ]]; then
+    _x_pr="$_x_ref"
     _x_sha="$(_gh_try GET "$_GH_API/pulls/$_x_ref" | _gh_field head.sha)" || _x_sha=""
     [[ "$_x_sha" =~ ^[0-9a-f]{40}$ ]] || _x_unavailable "could not read the head of PR #$_x_ref"
   else
@@ -14182,25 +14228,56 @@ _vcs_ci_failure_excerpt_body() {
     || _x_unavailable "could not read the check runs of $_x_sha"
   _x_jobs="$(printf '%s' "$_x_runs" | _vcs_ci_failure_excerpt_jobs "$_x_required")" \
     || _x_unavailable "could not parse the check runs of $_x_sha"
+  # (#1223) A PR the merge queue ejected has no failed run of its own: its CI ran
+  # on the queue's candidate. The candidate its talos:queue eject marker names at
+  # this very head stands in; a sha argument never falls back.
+  if [ -z "$_x_jobs" ] && [ -n "$_x_pr" ]; then
+    _x_cand="$(_vcs_ci_failure_excerpt_candidate "$_x_pr" "$_x_sha")" || _x_cand=""
+    if [[ "$_x_cand" =~ ^[0-9a-f]{40}$ ]]; then
+      _x_runs="$(_gh_pages "$_GH_API/commits/$_x_cand/check-runs?per_page=100" "" "check runs" check_runs)" \
+        || _x_unavailable "could not read the check runs of $_x_cand"
+      _x_jobs="$(printf '%s' "$_x_runs" | _vcs_ci_failure_excerpt_jobs "$_x_required")" \
+        || _x_unavailable "could not parse the check runs of $_x_cand"
+    fi
+  fi
+  # Every failed job with lines, at most 60 (each shown job takes its header and
+  # at least one line of the 120).
   while IFS=$'\t' read -r _x_name _x_run _x_job; do
     [ -n "$_x_run" ] || continue
-    _x_room=$((120 - _x_total - 1))   # the header takes a line of the 120
-    [ "$_x_room" -ge 1 ] || break
-    [ "$_x_room" -le 40 ] || _x_room=40
+    [ "$_x_n" -lt 60 ] || break
     _x_log="$(gh run view "$_x_run" ${REPO:+--repo "$REPO"} ${_x_job:+--job "$_x_job"} --log-failed 2>/dev/null)" \
       || { _x_why="could not read the log of run $_x_run"; continue; }
-    _x_lines="$(printf '%s\n' "$_x_log" | _vcs_ci_failure_excerpt_filter "$_x_room")" || _x_lines=""
+    _x_lines="$(printf '%s\n' "$_x_log" | _vcs_ci_failure_excerpt_filter 40)" || _x_lines=""
     [ -n "$_x_lines" ] || { _x_why="the log of run $_x_run is empty"; continue; }
-    _x_out="${_x_out}job $_x_name (run $_x_run):"$'\n'"$_x_lines"$'\n'
-    _x_total=$((_x_total + 1 + $(printf '%s\n' "$_x_lines" | wc -l)))
+    _x_names[_x_n]="$_x_name"; _x_runids[_x_n]="$_x_run"; _x_logs[_x_n]="$_x_log"; _x_got[_x_n]="$_x_lines"
+    _x_want[_x_n]=$(($(printf '%s\n' "$_x_lines" | wc -l)))
+    _x_n=$((_x_n + 1))
   done <<<"$_x_jobs"
+  [ "$_x_n" -gt 0 ] || _x_unavailable "$_x_why"
+  # (#1223) A fair share of the lines the headers leave: the job that wants the
+  # fewest takes min(its lines, an equal share of what is left), and so on; on a
+  # tie the later job goes first, so a remainder line falls to the earlier one.
+  _x_left=$((120 - _x_n)); _x_k=$_x_n
+  while IFS=$'\t' read -r _x_w _x_i; do
+    [ -n "$_x_i" ] || continue
+    _x_s=$((_x_left / _x_k))
+    [ "$_x_w" -ge "$_x_s" ] || _x_s="$_x_w"
+    _x_share[_x_i]="$_x_s"; _x_left=$((_x_left - _x_s)); _x_k=$((_x_k - 1))
+  done <<<"$(for ((_x_i = 0; _x_i < _x_n; _x_i++)); do printf '%s\t%s\n' "${_x_want[$_x_i]}" "$_x_i"; done | sort -t "$(printf '\t')" -k1,1n -k2,2nr)"
+  for ((_x_i = 0; _x_i < _x_n; _x_i++)); do
+    _x_lines="${_x_got[$_x_i]}"
+    [ "${_x_share[$_x_i]}" -ge "${_x_want[$_x_i]}" ] \
+      || _x_lines="$(printf '%s\n' "${_x_logs[$_x_i]}" | _vcs_ci_failure_excerpt_filter "${_x_share[$_x_i]}")" || _x_lines=""
+    [ -n "$_x_lines" ] || continue
+    _x_out="${_x_out}job ${_x_names[$_x_i]} (run ${_x_runids[$_x_i]}):"$'\n'"$_x_lines"$'\n'
+  done
   [ -n "$_x_out" ] || _x_unavailable "$_x_why"
   printf '%s' "$_x_out"
 }
 _vcs_ci_failure_excerpt() {
   local _x_out _x_rc=0
   if [ "$DRY_RUN" = "true" ]; then
-    echo "[dry-run] GET $_GH_API/pulls/<n> (head SHA); GET $_GH_API/commits/<sha>/check-runs; gh run view <run> --job <job> --log-failed for each failed job when a required check failed"
+    echo "[dry-run] GET $_GH_API/pulls/<n> (head SHA); GET $_GH_API/commits/<sha>/check-runs; for a PR with no failed required job: GET $_GH_API/issues/<n>/comments (read-comments) and, when its talos:queue marker is ejected at the head, GET $_GH_API/commits/<candidate sha>/check-runs; gh run view <run> --job <job> --log-failed for every failed job (required first, then the run's job order) when a required check failed, the 120 lines shared fairly"
     return 0
   fi
   _x_out="$(_vcs_ci_failure_excerpt_body 2>/dev/null)" || _x_rc=$?

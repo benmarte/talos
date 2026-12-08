@@ -3383,6 +3383,25 @@ _talos_gate_conflict() {
   _talos_verdict redispatch
 }
 
+# _talos_gate_conflict_test <pr> (#1235, #1258): gate 4c's confirmed-conflict test.
+# On github/github-api conflict-files lists a path; on other providers pr-mergeable
+# says CONFLICTING and the local trial merge is not clean. A confirmed conflict ends
+# the gate with _talos_gate_conflict. Anything else returns, with the reads left in
+# the caller's _prov, _cfrc, _cfout and _pmrc for step 7 to reuse.
+_talos_gate_conflict_test() {
+  _prov="$(cfg vcs.provider)"
+  case "$_prov" in
+    github | github-api)
+      _talos_cap _vcs conflict-files "$1"
+      _cfrc="$_RC"; _cfout="$_OUT"
+      [ "$_cfrc" -ne 0 ] || [ -z "$_cfout" ] || _talos_gate_conflict "$1" paths ;;
+    *)
+      _talos_cap _vcs pr-mergeable "$1"
+      _pmrc="$_RC"
+      [ "$_pmrc" -ne 1 ] || _talos_local_clean "$1" || _talos_gate_conflict "$1" mergeable ;;
+  esac
+}
+
 # gate merge <pr> <issue>: Step 4 in its order, one verdict. It writes only what
 # the prose wrote (labels, comments, the notice, the update push) and never
 # merges: on `merge` the orchestrator runs `merge-pr`.
@@ -3434,6 +3453,18 @@ _talos_gate_merge() {
         [ "$_RC" -eq 0 ] || _talos_stop view-failed
         _prl="$(_talos_labels "$_OUT")" || _talos_stop labels-unreadable
         _missing="$(_talos_gate_missing "$_prl")"
+      fi
+    fi
+    # #1258: a draft whose only missing approval is QA's has not had its QA run
+    # yet (under pr.ready_gate off QA runs once the PR is ready), so a confirmed
+    # conflict with the base must not park it here: it gets gate 4c's answer.
+    # Anything else (no confirmed conflict, a read that fails, a ready PR, another
+    # label missing too) waits on the approvals as before.
+    if [ -n "$_missing" ] && [ "$_missing" = "$(_talos_label_of qa)" ] \
+      && [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" resolve 2>/dev/null)" = "true" ]; then
+      _talos_cap _vcs pr-is-draft "$_pr"
+      if [ "$_RC" -eq 0 ] && [ "$_OUT" = "draft" ]; then
+        _talos_gate_conflict_test "$_pr"
       fi
     fi
     if [ -n "$_missing" ]; then
@@ -3499,17 +3530,8 @@ _talos_gate_merge() {
   # clean. Its answer is step 7's (_talos_gate_conflict). Anything else (no path,
   # a check that cannot run, a lagging CONFLICTING read) goes on to steps 5 and 6
   # as before, and step 7 reuses these reads rather than running them again.
-  _prov="$(cfg vcs.provider)"
-  case "$_prov" in
-    github | github-api)
-      _talos_cap _vcs conflict-files "$_pr"
-      _cfrc="$_RC"; _cfout="$_OUT"
-      [ "$_cfrc" -ne 0 ] || [ -z "$_cfout" ] || _talos_gate_conflict "$_pr" paths ;;
-    *)
-      _talos_cap _vcs pr-mergeable "$_pr"
-      _pmrc="$_RC"
-      [ "$_pmrc" -ne 1 ] || _talos_local_clean "$_pr" || _talos_gate_conflict "$_pr" mergeable ;;
-  esac
+  # Step 1 runs the same test for a draft that only lacks qa:pass (#1258).
+  _talos_gate_conflict_test "$_pr"
 
   # 5. Draft state, only with PR_DRAFT = true: a draft was never CI-verified.
   _draft="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" resolve)" || _talos_stop draft-resolve-failed
