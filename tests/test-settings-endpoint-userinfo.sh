@@ -4,6 +4,11 @@
 # never a user:password@ part (#1251).
 #   AC1  http://user:key@host.example:8080/v1 shows host.example:8080, and the
 #        page holds neither user:key nor key@
+#        an apostrophe in the password, http://apuser:zqxpart'wvkpart@host:8080/v1,
+#        shows host:8080, and the page holds neither the user name nor any
+#        part of the password; a query or fragment ends the host, so
+#        http://host:8080?x=a@qtail and https://host:8080?api_key=QSECRET both
+#        show host:8080
 #   AC2  http://127.0.0.1:9000/v1 shows 127.0.0.1:9000, as before
 # AC3 is prose.
 #
@@ -30,6 +35,9 @@ unset PIPELINE_SLACK_CHANNEL PIPELINE_DISCORD_CHANNEL PIPELINE_BUZZ_CHANNEL PIPE
 cat > "$GHOME/talos.pipeline.json" <<'JSON'
 {"agents": {"profile": "plain", "profiles": {
   "secret": {"runner": "claude", "base_url": "http://user:key@host.example:8080/v1"},
+  "apos": {"runner": "claude", "base_url": "http://apuser:zqxpart'wvkpart@host:8080/v1"},
+  "query": {"runner": "claude", "base_url": "http://host:8080?x=a@qtail"},
+  "apikey": {"runner": "claude", "base_url": "https://host:8080?api_key=QSECRET"},
   "plain": {"runner": "claude", "base_url": "http://127.0.0.1:9000/v1"}}}}
 JSON
 
@@ -67,6 +75,12 @@ curl -s --max-time 30 --noproxy '*' -b "talos_settings=$TOKEN" "$BASE/project/ac
 assert_eq "host.example:8080" "$(endpoint "$P" secret)" "AC1 the Endpoint fact is the host and port only"
 assert_not_contains "$(cat "$P")" "user:key" "AC1 the page HTML holds no user:key"
 assert_not_contains "$(cat "$P")" "key@" "AC1 the page HTML holds no key@"
+assert_eq "host:8080" "$(endpoint "$P" apos)" "AC1 an apostrophe in the password: the Endpoint fact is the host and port only"
+for part in apuser zqxpart wvkpart; do
+  assert_not_contains "$(cat "$P")" "$part" "AC1 an apostrophe in the password: the page HTML holds no $part"
+done
+assert_eq "host:8080" "$(endpoint "$P" query)" "AC1 a query ends the host: http://host:8080?x=a@qtail shows host:8080"
+assert_eq "host:8080" "$(endpoint "$P" apikey)" "AC1 a query ends the host: https://host:8080?api_key=QSECRET shows host:8080"
 
 # ── AC2: a URL without user info shows as before ─────────────────────────────
 assert_eq "127.0.0.1:9000" "$(endpoint "$P" plain)" "AC2 the Endpoint fact without user info is unchanged"
