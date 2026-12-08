@@ -190,6 +190,7 @@
 179 test-lease-reset-helper.sh
 10 test-live-holder-fixture-1106.sh
 0 test-llm-loop-followup-rule.sh
+0 test-llm-loop-summary-preexisting.sh
 243 test-llm-profiles.sh
 25 test-lock-claim-atomic.sh
 17 test-lock-contention.sh
