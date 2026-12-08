@@ -233,6 +233,11 @@ make_sandbox() {
     unset PIPELINE_CONFIG
   fi
   unset TALOS_RUN_BASE_CONFIG
+  # PIPELINE_BASE_BRANCH, PIPELINE_LABEL_FILTER, TALOS_BASE_BRANCH (#1218): a lane
+  # run sets the first two for its whole run and pipeline-verify.sh exports the
+  # third to the tests it runs. Left set, they would answer base_branch and
+  # issues.label_filter for the lane instead of for the test's own config.
+  unset PIPELINE_BASE_BRANCH PIPELINE_LABEL_FILTER TALOS_BASE_BRANCH
 
   # Fail closed (#448): a failed mktemp must not leave SANDBOX empty with the
   # EXIT trap armed and the caller still in its own directory (every later
