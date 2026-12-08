@@ -591,9 +591,10 @@
 #         question on the PR (`Design decision needed: qa blocked PR #<M> on
 #         flaky <ids>. Re-run QA, or fix the test?`, the flaky lines; a failed
 #         post is `warn reason=comment-failed`), and the answered-owner
-#         developer dispatch takes the reply: one starting `re-run`/`rerun`
-#         clears pipeline:blocked and pipeline:needs-owner, frees the lease and
-#         goes on to the next pass (QA on the unchanged head; no gate, no
+#         developer dispatch takes the reply: one whose first word is
+#         `re-run`/`rerun` (then end of line, whitespace or punctuation; so
+#         `Rerunning ...` is a fix reply) clears pipeline:blocked and
+#         pipeline:needs-owner, frees the lease and goes on to the next pass (QA on the unchanged head; no gate, no
 #         attempt); any other reply is one `gate fix-round <N> qa --pr <M>`
 #         round with the flaky lines and the reply as its summary (#1242). So is a QA FAIL whose `qa-run.<pr>` starts `BLOCKED
 #         environment:` (a verify.ready command failed; the code was not judged):
@@ -9338,7 +9339,8 @@ _TALOS_FINDING_RE='^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|FINDINGS|(?i:changes nee
 # path: the question's `AC<n> FAIL flaky` lines are the `qa findings:` block,
 # the replies follow as above, and it prints `qa`; a newest reply whose first
 # non-blank line, stripped of whitespace, backticks and `*` and lowercased,
-# starts `re-run` or `rerun` writes nothing and prints `qa-rerun`.
+# has `re-run` or `rerun` as its first word (followed by end of line, whitespace
+# or punctuation, so `rerunning` is not one) writes nothing and prints `qa-rerun`.
 _TALOS_BLOCKED_PY="$_TALOS_COMMENT_PY$_TALOS_DATA_PY"'
 import json, re, string, sys
 header, enforce, trusted, mode, out = sys.argv[1].strip(), sys.argv[2] == "1", set(sys.argv[3].splitlines()), sys.argv[4], sys.argv[5]
@@ -9348,13 +9350,15 @@ VERDICT = re.compile(sys.argv[6], re.M)
 ASKED = re.compile(r"<!--\s*talos:needs-owner\s*-->")
 QUESTION = re.compile(r"Design decision needed: ([a-z]+) blocked PR")
 FLAKY = re.compile(r"AC[0-9]+ FAIL flaky")
+RERUN = re.compile(r"(?:re-run|rerun)(?:$|[\s%s])" % re.escape(string.punctuation))
 cs = [c["body"] for c in json.load(sys.stdin)["comments"]
       if isinstance(c.get("body"), str) and (not enforce or login(c) in trusted)]
 asked = max([k for k, b in enumerate(cs) if ASKED.fullmatch(last_line(b))] or [-1])
 def answers():
     return [b for b in cs[asked + 1:] if b.strip() and "<!-- talos:" not in b and not HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())]
 # A qa-flaky question (#1242): its flaky lines are the finding; a reply whose
-# first non-blank line starts `re-run`/`rerun` sends the PR back to QA.
+# first non-blank line has `re-run`/`rerun` as its first word (then end of line,
+# whitespace or punctuation) sends the PR back to QA, so `Rerunning ...` is a fix.
 q = QUESTION.match(cs[asked]) if mode == "answered" and asked >= 0 else None
 if q and q.group(1) == "qa":
     flaky = "\n".join(l for l in lines(cs[asked]) if FLAKY.match(l))
@@ -9362,7 +9366,7 @@ if q and q.group(1) == "qa":
     if not flaky or not replies:
         sys.exit(0)
     first = next((l for l in replies[-1].split("\n") if l.strip()), "")
-    if first.strip(string.whitespace + "`*").lower().startswith(("re-run", "rerun")):
+    if RERUN.match(first.strip(string.whitespace + "`*").lower()):
         print("qa-rerun")
         sys.exit(0)
     token = data_token([flaky] + replies)
