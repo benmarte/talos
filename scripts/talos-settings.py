@@ -16,8 +16,9 @@ status line can link the dashboard; it removes the record when it exits. The
 one request that writes a config file is POST /save
 (talos_settings_save.py; the checks and moves of talos_settings_raw.py write
 nothing); the project list is the map's registry, changed only through
-`talos.sh map` (talos_settings_projects.py). It exits 0 after
-TALOS_SETTINGS_IDLE_S (600) seconds without a request, or on SIGINT/SIGTERM.
+`talos.sh map` (talos_settings_projects.py). It exits 0 once no request is in
+flight and none has ended for TALOS_SETTINGS_IDLE_S (600) seconds, or on
+SIGINT/SIGTERM.
 
 The pages share one header (#1239): the Talos mark, the project switcher (its
 first entry "All projects"), two tabs -- Fleet and Global settings on `/` and
@@ -1326,7 +1327,6 @@ class Handler(BaseHTTPRequestHandler):
                                        "errors": [{"key": None, "message": message}]}
             for entry in result.get("saved", ()):
                 print("settings: saved file=%s keys=%d" % (entry["file"], entry["keys"]), flush=True)
-        self.server.last_request = time.monotonic()
         return self.reply(status, json.dumps(result), "application/json")
 
     def serve_map(self, path):
@@ -1350,11 +1350,6 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, text, "text/html")
 
     def reply(self, status, text, kind="text/plain", headers=()):
-        # Answering a request is activity, and it is marked when the page is
-        # ready, not only when the request arrived: a render now costs the two
-        # resolver calls it makes (#1238), and a server that is busy answering
-        # requests must not close as though nobody were talking to it.
-        self.server.last_request = time.monotonic()
         body = text.encode("utf-8", "replace")
         self.send_response(status)
         for name, value in headers:
@@ -1366,8 +1361,22 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def respond(self):
+        # A request is in flight from here until its reply is written (#1264):
+        # a render costs the two resolver calls it makes (#1238) and can outlast
+        # the idle window, and a server busy answering must not close as idle.
+        # The finally counts an error or a dropped connection out too, and the
+        # idle window runs from when the request ended.
+        with self.server.flight_lock:
+            self.server.in_flight += 1
+        try:
+            return self.route()
+        finally:
+            with self.server.flight_lock:
+                self.server.in_flight -= 1
+                self.server.last_request = time.monotonic()
+
+    def route(self):
         self.csp = CSP  # keep-alive reuses this instance: no leakage between routes
-        self.server.last_request = time.monotonic()
         port = self.server.server_port
         hosts = self.headers.get_all("Host") or []
         if len(hosts) != 1 or hosts[0] not in ("127.0.0.1:%d" % port, "localhost:%d" % port):
@@ -1455,6 +1464,8 @@ def main():
     server.scope = scope
     server.token = secrets.token_hex(32)
     server.save_lock = threading.Lock()
+    server.flight_lock = threading.Lock()  # guards in_flight and last_request
+    server.in_flight = 0
     server.timeout = 0.2
     # Bound and tokened: now the record can name this server. A home we cannot
     # write costs the reuse check and the status line link, not the dashboard.
@@ -1478,7 +1489,9 @@ def main():
     server.last_request = time.monotonic()
     while not closing:
         server.handle_request()
-        if time.monotonic() - server.last_request >= idle:
+        with server.flight_lock:  # idle: nothing in flight, and none ended lately
+            quiet = server.in_flight == 0 and time.monotonic() - server.last_request >= idle
+        if quiet:
             closing.append("idle")
     server.server_close()
     # Stop naming this server only if the record is still ours: one a newer
