@@ -8,8 +8,11 @@
 #        shows host:8080, and the page holds neither the user name nor any
 #        part of the password; a query or fragment ends the host, so
 #        http://host:8080?x=a@qtail and https://host:8080?api_key=QSECRET both
-#        show host:8080
-#   AC2  http://127.0.0.1:9000/v1 shows 127.0.0.1:9000, as before
+#        show host:8080, and so does http://host:8080?email=a@b.com; a password
+#        holding }, ", a space or \ cuts the URL inside the user info, so the
+#        fact fails closed to - and the page holds no part of the user info
+#   AC2  http://127.0.0.1:9000/v1 shows 127.0.0.1:9000, as before, and so does
+#        a URL inside a runner_args --settings JSON string
 # AC3 is prose.
 #
 # Sandboxed: TALOS_HOME and the fixture repo live inside $SANDBOX, so the real
@@ -38,6 +41,12 @@ cat > "$GHOME/talos.pipeline.json" <<'JSON'
   "apos": {"runner": "claude", "base_url": "http://apuser:zqxpart'wvkpart@host:8080/v1"},
   "query": {"runner": "claude", "base_url": "http://host:8080?x=a@qtail"},
   "apikey": {"runner": "claude", "base_url": "https://host:8080?api_key=QSECRET"},
+  "email": {"runner": "claude", "base_url": "http://host:8080?email=a@b.com"},
+  "brace": {"runner": "claude", "base_url": "http://bruser:brpart}brtail@host:8080/v1"},
+  "dquote": {"runner": "claude", "base_url": "http://dquser:dqpart\"dqtail@host:8080/v1"},
+  "space": {"runner": "claude", "base_url": "http://spuser:sppart sptail@host:8080/v1"},
+  "bslash": {"runner": "claude", "base_url": "http://bsuser:bspart\\bstail@host:8080/v1"},
+  "args": {"runner": "claude", "runner_args": ["--settings", "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:9000\"}}"]},
   "plain": {"runner": "claude", "base_url": "http://127.0.0.1:9000/v1"}}}}
 JSON
 
@@ -81,8 +90,16 @@ for part in apuser zqxpart wvkpart; do
 done
 assert_eq "host:8080" "$(endpoint "$P" query)" "AC1 a query ends the host: http://host:8080?x=a@qtail shows host:8080"
 assert_eq "host:8080" "$(endpoint "$P" apikey)" "AC1 a query ends the host: https://host:8080?api_key=QSECRET shows host:8080"
+assert_eq "host:8080" "$(endpoint "$P" email)" "AC1 an @ in the query: http://host:8080?email=a@b.com shows host:8080"
+for p in brace dquote space bslash; do
+  assert_eq "-" "$(endpoint "$P" "$p")" "AC1 a password holding the $p character fails closed: the Endpoint fact is -"
+done
+for part in bruser brpart brtail dquser dqpart dqtail spuser sppart sptail bsuser bspart bstail; do
+  assert_not_contains "$(cat "$P")" "$part" "AC1 user info cut by }, \", a space or \\: the page HTML holds no $part"
+done
 
 # ── AC2: a URL without user info shows as before ─────────────────────────────
 assert_eq "127.0.0.1:9000" "$(endpoint "$P" plain)" "AC2 the Endpoint fact without user info is unchanged"
+assert_eq "127.0.0.1:9000" "$(endpoint "$P" args)" "AC2 a URL inside a runner_args --settings string shows 127.0.0.1:9000"
 
 finish
