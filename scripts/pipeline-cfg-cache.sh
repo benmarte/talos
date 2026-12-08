@@ -153,10 +153,12 @@ cfg() {
 # _talos_resolved_base (#1218): the base branch a verify command is judged
 # against, exported to it as TALOS_BASE_BRANCH: base_branch (any config layer,
 # PIPELINE_BASE_BRANCH included), else the full branch name origin/HEAD names in
-# the current directory's repository, else main.
+# the current directory's repository, else main. The explicit empty default is
+# base_branch's table default (derived, so empty): it keeps a copy without
+# pipeline-defaults.sh from stopping on a key that is not security-relevant.
 _talos_resolved_base() {
   local _b
-  _b="$(cfg base_branch)"
+  _b="$(cfg base_branch "")"
   [ -n "$_b" ] || { _b="$(git symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null)" && _b="${_b#refs/remotes/origin/}"; }
   printf '%s' "${_b:-main}"
 }
