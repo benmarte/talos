@@ -116,7 +116,8 @@ CHOSEN_IN = {"user-project": "your user file for this project", "repo": "the rep
              "global": "the global file", "env": "the environment (TALOS_PROFILE)"}
 # The Saves to targets of a project page (#1239), as the header lists them.
 SAVES_TO = (("repo", "this project, committed"), ("me", "me, in this project"), ("all", "me, everywhere"))
-ENDPOINT = re.compile(r"https?://([^/\s\"'\\}]+)")
+# A profile URL's host[:port]: user info up to the last "@" is skipped, never shown (#1251).
+ENDPOINT = re.compile(r"https?://(?:[^/\s\"'\\}]*@)?([^/@\s\"'\\}]+)(?=[/\s\"'\\}]|\Z)")
 # The last link of a re-stamp chain, after agents.roles.<r>.<k> and agents.<k>.
 EXTRA_LINK = {"restamp_model": "agents.model", "restamp_effort": "agents.effort"}
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
