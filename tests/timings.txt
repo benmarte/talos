@@ -109,6 +109,7 @@
 9 test-config-user-layer.sh
 4 test-config-user-project-layer.sh
 8 test-config.sh
+20 test-conflict-draft-no-qa-1258.sh
 4 test-conflict-files-gitlab-azure-766.sh
 4 test-conflict-files.sh
 2 test-context-budget.sh
