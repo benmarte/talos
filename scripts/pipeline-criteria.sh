@@ -1350,7 +1350,7 @@ _QA_ENV_FAIL=""
 _qa_ready() {
   local c r
   for c in ${_QA_READY[@]+"${_QA_READY[@]}"}; do
-    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" -- \
+    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
       bash -c "$c" > "$tmp/ready.out" 2>&1; r=$?
     if [ "$r" -ne 0 ]; then
       _QA_ENV_FAIL="$(printf '%s' "$c" | tr -cd '[:print:]' | cut -c1-120) exited $r"
@@ -1368,7 +1368,7 @@ _QA_TEARDOWN=()
 _qa_teardown() {
   local c r
   for c in ${_QA_TEARDOWN[@]+"${_QA_TEARDOWN[@]}"}; do
-    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" -- \
+    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
       bash -c "$c" > "$tmp/teardown.out" 2>&1 < /dev/null; r=$?
     [ "$r" -eq 0 ] \
       || printf 'qa-run: verify.teardown: %s exited %s\n' "$(printf '%s' "$c" | tr -cd '[:print:]' | cut -c1-120)" "$r"
@@ -1593,6 +1593,19 @@ _runner_pick() {
   return 0
 }
 
+# The base every command qa-run and red-check start through pipeline-verify.sh
+# sees as TALOS_BASE_BRANCH (#1218): `--base <branch>` for pipeline-verify.sh,
+# set once per verb (_verify_base_set), empty when no resolution is available.
+_VERIFY_BASE=()
+# _verify_base_set [BRANCH]: BRANCH (qa-run --base), else the resolved base of
+# the repo the verb was started in, never that of a throwaway worktree.
+_verify_base_set() {
+  local b="${1:-}"
+  [ -n "$b" ] || ! type _talos_resolved_base >/dev/null 2>&1 || b="$(_talos_resolved_base)"
+  _VERIFY_BASE=()
+  [ -z "$b" ] || _VERIFY_BASE=(--base "$b")
+}
+
 # _tc_exec OUTFILE SEL FILE -- one run of a verify.targeted_commands entry; its
 # lines are appended to OUTFILE. Reads the caller's tmp, issue, top and spec.
 _tc_exec() {
@@ -1605,7 +1618,7 @@ _tc_exec() {
   cmd="${TC_RUN[$sel]}"
   cmd="${cmd//\{file\}/$f}"; cmd="${cmd//\{class\}/$cls}"; cmd="${cmd//\{dir\}/$dir}"
   raw="$tmp/entry.out"
-  bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" -- \
+  bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
     bash -c "$cmd" > "$raw" 2>&1; rc=$?
   cat "$raw" >> "$out"
   if [ -n "${TC_PASS[$sel]}${TC_FAIL[$sel]}" ]; then
@@ -1641,10 +1654,10 @@ _qa_exec() {
   [ "${#rest[@]}" -gt 0 ] || return "$rc"
   if [ "$runner" = talos ]; then
     for q in "${rest[@]}"; do a+=(--for "$q"); done
-    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" -- \
+    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
       bash tests/run-tests.sh "${a[@]}" --strict --no-cache >> "$out" 2>&1; r=$?
   else
-    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" -- \
+    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
       bash -c "$vline \"\$@\"" talos-qa "${rest[@]}" ${filters[@]+"${filters[@]}"} >> "$out" 2>&1; r=$?
   fi
   [ "$rc" -ne 0 ] || rc="$r"
@@ -1777,6 +1790,7 @@ cmd_qa_run() {
   # 7. The runner. A Tests file that fits a verify.targeted_commands entry (#716)
   #    runs as that entry; the runner below is for the files that fit none.
   local runner vline runner_why label runner_rc=0 c
+  _verify_base_set "$base"
   _tc_load
   _tc_origin
   while IFS= read -r c; do [ -z "$c" ] || _QA_READY+=("$c"); done <<EOF
@@ -1947,7 +1961,7 @@ EOF
   e2e="$(cfg verify.e2e 2>/dev/null)"
   if [ -n "$e2e" ] && [ "${#present[@]}" -gt 0 ]; then
     _qa_art_begin
-    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" -- \
+    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
       bash -c "$e2e" > "$tmp/e2e.out" 2>&1; e2e_rc=$?
     _qa_art_collect
     if [ "$e2e_rc" -ne 0 ]; then
@@ -2060,6 +2074,7 @@ cmd_red_check() {
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-red-check.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: red-check: no scratch directory" >&2; return 1; }
   if type _talos_on_exit >/dev/null 2>&1; then _talos_on_exit "rm -rf \"$tmp\""; fi
+  _verify_base_set
 
   # 1. The spec, as data; what there is to check.
   local spec="$tmp/spec.md" table paths filters refused found spec_why suite_ids n_test

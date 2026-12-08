@@ -94,7 +94,7 @@
 unset _TD_ROWS _TD_ROWS_SRC
 
 IFS= read -r -d '' _TALOS_DEFAULTS_RAW <<'TALOS_Qz7vK2mXr9Lp' || true
-base_branch	str		derived	-	repo
+base_branch	str		derived	PIPELINE_BASE_BRANCH	repo
 repo	str		derived	-	repo
 vcs.provider	enum	github	-	-	repo
 vcs.repo	str		derived	PIPELINE_REPO	repo
@@ -170,7 +170,7 @@ merge.queue_solo_labels	list		-	-	any
 merge.queue_solo_paths	list		-	-	any
 merge.queue_precheck	str		-	-	repo
 merge.queue_precheck_timeout_s	int	300	-	-	any
-issues.label_filter	str	pipeline:ready	-	-	repo
+issues.label_filter	str	pipeline:ready	-	PIPELINE_LABEL_FILTER	repo
 issues.skip_labels	list	pipeline:blocked\nwontfix	-	-	repo
 issues.max_parallel	int	1	-	-	any
 issues.assignee	str	self	-	-	any

@@ -150,6 +150,17 @@ cfg() {
   printf '%s' "$_default"
 }
 
+# _talos_resolved_base (#1218): the base branch a verify command is judged
+# against, exported to it as TALOS_BASE_BRANCH: base_branch (any config layer,
+# PIPELINE_BASE_BRANCH included), else the full branch name origin/HEAD names in
+# the current directory's repository, else main.
+_talos_resolved_base() {
+  local _b
+  _b="$(cfg base_branch)"
+  [ -n "$_b" ] || { _b="$(git symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null)" && _b="${_b#refs/remotes/origin/}"; }
+  printf '%s' "${_b:-main}"
+}
+
 # cfg_src NAME / cfg_prof PROFILE KEY (#539): the dump's profile pairs. They are
 # header data, not config keys (so not in the schema table): `sources.<NAME>`
 # (harness, harness_origin, profile, profile_origin, profile_mode, profiles,
