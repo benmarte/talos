@@ -63,6 +63,7 @@
 1 test-ci-concurrency-draft-race.sh
 1 test-ci-count-merge-base.sh
 3 test-ci-excerpt-marker-safe.sh
+12 test-ci-excerpt-queue-aggregator-1223.sh
 21 test-ci-failure-excerpt.sh
 28 test-ci-gate.sh
 91 test-ci-parallel-qa.sh

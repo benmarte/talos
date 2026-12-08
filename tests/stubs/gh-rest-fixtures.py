@@ -151,9 +151,16 @@ def mergeable():
     return {"MERGEABLE": True, "CONFLICTING": False}.get(value)
 
 
-def pr_checks():
+def pr_checks(sha=None):
+    """STUB_PR_CHECKS rows (name TAB state TAB elapsed TAB url [TAB suite id]) as
+    REST check runs. (#1223, opt-in) STUB_CHECKS_BY_SHA_JSON maps a sha to its own
+    rows (a sha it does not name keeps STUB_PR_CHECKS)."""
+    rows = E("STUB_PR_CHECKS", "test\tpass\t1m2s\thttps://example/checks")
+    by_sha = jenv("STUB_CHECKS_BY_SHA_JSON", {})
+    if sha is not None and sha in by_sha:
+        rows = by_sha[sha]
     runs = []
-    for line in (E("STUB_PR_CHECKS", "test\tpass\t1m2s\thttps://example/checks")).splitlines():
+    for line in rows.splitlines():
         cols = line.split("\t")
         if len(cols) < 2:
             continue
@@ -312,10 +319,12 @@ if method == "GET":
         if E("STUB_GH_COMMIT_SHA"):
             reply(200, {"sha": E("STUB_GH_COMMIT_SHA")})
         reply(404, {"message": "Not Found"})
-    if re.fullmatch(r"/commits/[^/]+/check-runs", rest):
+    mm = re.fullmatch(r"/commits/([^/]+)/check-runs", rest)
+    if mm:
         if E("STUB_GH_API_FAIL") == "check-runs":   # (#928) the check-run read fails
             reply(502, {"message": "Bad Gateway"})
-        paged([{"total_count": len(pr_checks()), "check_runs": pr_checks()}])
+        runs = pr_checks(mm.group(1))
+        paged([{"total_count": len(runs), "check_runs": runs}])
     if re.fullmatch(r"/commits/[^/]+/status", rest):
         reply(200, {"state": "success", "statuses": []})
     if rest == "/actions/runs" and E("STUB_GH_API_FAIL") == "runs":

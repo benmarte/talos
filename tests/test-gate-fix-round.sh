@@ -98,7 +98,9 @@ long=(); for i in $(seq 1 50); do long+=("row $i"); done
 for i in 1 2 3 4 5 6 7; do glog "60$i" "${long[@]}"; done
 excerpt 12
 assert_eq "120" "$(count_lines "$OUT")" "AC2 the tails stay inside the 120 line total"
-assert_eq "20" "$(printf '%s\n' "$OUT" | awk '/^job /{j=$2; next} {n[j]++} END{print n["t1"]}')" "AC2 a job's tail is 20 lines, inside the 40 per job"
+# (#1223) seven 20-line tails share the 120 lines fairly: (120 - 7) / 7 each,
+# the remainder line to the first job.
+assert_eq "17 16 16 16 16 16 16" "$(printf '%s\n' "$OUT" | awk '/^job /{j=$2; next} {n[j]++} END{print n["t1"], n["t2"], n["t3"], n["t4"], n["t5"], n["t6"], n["t7"]}')" "AC2 every job's tail gets a fair share of the 120 lines, inside the 40 per job"
 
 # ── AC3 ──────────────────────────────────────────────────────────────────────
 config '["test"]'

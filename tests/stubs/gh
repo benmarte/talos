@@ -456,9 +456,15 @@ print(json.dumps(c))
   "run view "*)
     # ci-failure-excerpt (#993): `gh run view <run> [--repo ..] [--job <id>]
     # --log-failed`. The log is the file $STUB_RUN_LOG_DIR/<run> (absent: a log
-    # gh cannot read, exit 1); STUB_RUN_VIEW_EXIT forces that exit code.
+    # gh cannot read, exit 1); STUB_RUN_VIEW_EXIT forces that exit code. (#1223)
+    # $STUB_RUN_LOG_DIR/<run>.<job>, when present, is that one job's log instead.
     _rv_run="${3:-}"
+    _rv_job="$(printf '%s\n' "$*" | sed -n 's/.* --job \([0-9][0-9]*\).*/\1/p')"
     [ -n "${STUB_RUN_VIEW_EXIT:-}" ] && exit "$STUB_RUN_VIEW_EXIT"
+    if [ -n "$_rv_job" ] && [ -f "${STUB_RUN_LOG_DIR:-/nonexistent}/$_rv_run.$_rv_job" ]; then
+      cat "$STUB_RUN_LOG_DIR/$_rv_run.$_rv_job"
+      exit 0
+    fi
     [ -f "${STUB_RUN_LOG_DIR:-/nonexistent}/$_rv_run" ] || { echo "gh: no log for run $_rv_run" >&2; exit 1; }
     cat "$STUB_RUN_LOG_DIR/$_rv_run" ;;
   "pr checks "*)
