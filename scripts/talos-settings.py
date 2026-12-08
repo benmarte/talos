@@ -116,10 +116,8 @@ CHOSEN_IN = {"user-project": "your user file for this project", "repo": "the rep
              "global": "the global file", "env": "the environment (TALOS_PROFILE)"}
 # The Saves to targets of a project page (#1239), as the header lists them.
 SAVES_TO = (("repo", "this project, committed"), ("me", "me, in this project"), ("all", "me, everywhere"))
-# A profile URL's host[:port]: user info up to the last "@" (which may hold "'")
-# is skipped, never shown, and "?" or "#" ends the host; a host with an "@"
-# still ahead in the authority (user info but no host) matches nothing (#1251).
-ENDPOINT = re.compile(r"https?://(?:[^/?#\s\"\\}]*@)?([^/?#@\s\"'\\}]+)(?![^/?#\s\"\\}]*@)")
+# Besides whitespace, the characters that end a profile URL's token (#1251).
+URL_STOP = frozenset('"<>\\`{}|^')
 # The last link of a re-stamp chain, after agents.roles.<r>.<k> and agents.<k>.
 EXTRA_LINK = {"restamp_model": "agents.model", "restamp_effort": "agents.effort"}
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
@@ -273,6 +271,48 @@ def project_prefix(slug):
     project_profile_key escapes it: the "me, in this project" target of the
     Saves to picker (#1239) writes under it."""
     return ".".join(p.replace("%", "%25").replace(".", "%2E") for p in ["projects", slug])
+
+
+def string_values(obj):
+    """Every string value in obj, nested dicts and lists included, in order."""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for value in obj.values():
+            yield from string_values(value)
+    elif isinstance(obj, list):
+        for value in obj:
+            yield from string_values(value)
+
+
+def endpoint(body):
+    """A profile's Endpoint fact (#1251): host[:port] of the first URL in its
+    string values, never anything from the user info. "-" when no value holds
+    a URL, the URL or its port does not parse, or an "@" still follows the
+    parsed netloc before the next "/", "?" or "#": the token was cut inside the
+    user info (a password holding a space, '"', '}' or '\\'), so fail closed."""
+    for value in string_values(body):
+        starts = [i for i in (value.find("http://"), value.find("https://")) if i >= 0]
+        if starts:
+            break
+    else:
+        return "-"
+    start = end = min(starts)
+    while end < len(value) and not value[end].isspace() and value[end] not in URL_STOP:
+        end += 1
+    token = value[start:end]
+    try:
+        parts = urllib.parse.urlsplit(token)
+        port = parts.port
+    except ValueError:
+        return "-"
+    rest = value[start + token.index("//") + 2 + len(parts.netloc):]
+    stop = min((i for i in (rest.find(c) for c in "/?#") if i >= 0), default=len(rest))
+    host = parts.hostname
+    if not host or "@" in rest[:stop]:
+        return "-"
+    host = "[%s]" % host if ":" in host else host
+    return host if port is None else "%s:%d" % (host, port)
 
 
 def fmt(value):
@@ -902,11 +942,10 @@ class Config:
             body = {k: v for b in bodies for k, v in b.items() if v is not None}
             # The two files' profiles merge, so the roles set is the union.
             roles = dict.fromkeys(r for b in bodies if isinstance(b.get("roles"), dict) for r in b["roles"])
-            host = ENDPOINT.search(json.dumps(body, ensure_ascii=False))
             facts = [("Runner", fmt(body["runner"]) if "runner" in body else "-"),
                      ("Mode", fmt(body["mode"]) if "mode" in body else "-"),
                      ("Model", fmt(body["model"]) if "model" in body else "-"),
-                     ("Endpoint", host.group(1) if host else "-"),
+                     ("Endpoint", endpoint(body)),
                      ("Roles", ", ".join(roles) or "-")]
             pills = ""
             if name == self.active:
