@@ -581,7 +581,10 @@
 #         first commit's red run red), and, at an unchanged spec, the second QA
 #         FAIL whose lines are all `vacuous`/`head=missing` (#648); the QA lines
 #         are relayed. So is a QA FAIL whose FAIL lines are all `AC<n> FAIL
-#         flaky` (failed at the head, passed on qa-run's one re-run): PR and
+#         weakened (red-commit test fails at head) same-guard-changed` (a `(same)`
+#         guard the fix had to change; #1221): `stop reason=spec-unusable
+#         detail=same-guard-changed issue=<N> pr=<M>`, no attempt. So is a QA
+#         FAIL whose FAIL lines are all `AC<n> FAIL flaky` (failed at the head, passed on qa-run's one re-run): PR and
 #         issue blocked, `stop reason=qa-flaky issue=<N> pr=<M>`, exit 0, no
 #         attempt (#717). So is a QA FAIL whose `qa-run.<pr>` starts `BLOCKED
 #         environment:` (a verify.ready command failed; the code was not judged):
@@ -8799,12 +8802,22 @@ _talos_run_fix_gate() {
 # no later commit can turn it red -- stop at once. All lines `vacuous` or
 # `head=missing`, one at least `head=missing`: one fix round (a test file in the
 # wrong place is the developer's to move); the same fault at an unchanged spec
-# (`view-issue --spec` read, checksummed in the run's scratch) is the stop. Any
-# other line, or an unreadable spec, returns: the existing fix-round path.
+# (`view-issue --spec` read, checksummed in the run's scratch) is the stop. All
+# lines `AC<n> FAIL weakened (...) same-guard-changed` (#1221): stop at once,
+# `detail=same-guard-changed`. Any other line, or an unreadable spec, returns:
+# the existing fix-round path.
 _talos_run_qa_spec_fault() {
   local _pr="$1" _n="$2" _fl _sum _f="$_CFG_CACHE_DIR/qa-spec-fault.$1"
   _fl="$(grep -E '^AC[0-9]+ FAIL ' "$_CFG_CACHE_DIR/qa-run.$1" 2>/dev/null | cut -c1-200)"
   [ -n "$_fl" ] || return 0
+  # All lines `same-guard-changed` (#1221): a (same) guard the fix had to change
+  # is the spec's fault (it is a (test) criterion); no fix round repairs it.
+  if ! grep -qvE '^AC[0-9]+ FAIL weakened \(red-commit test fails at head\) same-guard-changed$' <<<"$_fl"; then
+    _talos_block_labels "$_n" "$_pr"
+    _talos_relay spec-unusable "$(head -n 24 <<<"$_fl")"
+    _talos_emit stop "reason=spec-unusable detail=same-guard-changed issue=$_n pr=$_pr"
+    _talos_end
+  fi
   if grep -qvE 'AC[0-9]+ FAIL (vacuous|head=missing)' <<<"$_fl"; then return 0; fi
   if grep -qE 'AC[0-9]+ FAIL head=missing' <<<"$_fl"; then
     _talos_cap _vcs view-issue "$_n" --spec
