@@ -65,6 +65,10 @@
 #                                one file (the question is parked with mark-needs-owner),
 #                                or that question has no reply yet. An unreadable thread
 #                                is `warn reason=area-check-failed` and the round runs
+#            qa with --pr never asks; with TALOS_GATE_OWNER_PR=<M> (set by the
+#            run's answered-owner route) it reads the comments, and when the
+#            PR's newest owner question (a qa-flaky stop's) has its reply the
+#            unblock clears pipeline:needs-owner too (#1242)
 #   gate merge <pr> <issue>
 #            Approval labels are SHA-pinned facts (#521): a missing one is read
 #            through `check-approval-sha --evidence-list` at the current head.
@@ -586,7 +590,16 @@
 #         detail=same-guard-changed issue=<N> pr=<M>`, no attempt. So is a QA
 #         FAIL whose FAIL lines are all `AC<n> FAIL flaky` (failed at the head, passed on qa-run's one re-run): PR and
 #         issue blocked, `stop reason=qa-flaky issue=<N> pr=<M>`, exit 0, no
-#         attempt (#717). So is a QA FAIL whose `qa-run.<pr>` starts `BLOCKED
+#         attempt (#717); with comments on and a header it parks a `qa` owner
+#         question on the PR (`Design decision needed: qa blocked PR #<M> on
+#         flaky <ids>. Re-run QA, or fix the test?`, the flaky lines; a failed
+#         post is `warn reason=comment-failed`), and the answered-owner
+#         developer dispatch takes the reply: one whose first word is
+#         `re-run`/`rerun` (then end of line, whitespace or punctuation; so
+#         `Rerunning ...` is a fix reply) clears pipeline:blocked and
+#         pipeline:needs-owner, frees the lease and goes on to the next pass (QA on the unchanged head; no gate, no
+#         attempt); any other reply is one `gate fix-round <N> qa --pr <M>`
+#         round with the flaky lines and the reply as its summary (#1242). So is a QA FAIL whose `qa-run.<pr>` starts `BLOCKED
 #         environment:` (a verify.ready command failed; the code was not judged):
 #         PR and issue blocked, `stop reason=environment issue=<N> pr=<M>`, exit 0,
 #         no attempt, no gate (#751). Other FAIL shapes, or an edited spec, run the fix round. A QA stage that ends
@@ -621,7 +634,10 @@
 #         then `gate fix-round` once and one round for every finding; block and
 #         ask-owner end the run with the gate's line (`stop verdict=<v> ...`). A
 #         round that pushed nothing blocks the PR and the issue and stops
-#         (`fix-round-unchanged-head`). An untargeted run whose `next` waits
+#         (`fix-round-unchanged-head`). A PR whose owner question has its reply
+#         (`next` answers `dispatch stage=developer pr=<M> issue=<N>`) gets the fix
+#         round of the role the question names, the replies in its summary (#639);
+#         a `qa` question is the qa-flaky route above (#1242). An untargeted run whose `next` waits
 #         works the `inflight` issues. --max-iterations caps the passes of the
 #         whole command, the passes after a merge included (default 20; a long
 #         drain passes a larger number). The count crosses the exec in
@@ -1746,7 +1762,7 @@ _talos_roles_record() {
 #                     a later comment that is not empty and not a Talos comment
 #                     (the list-needs-owner rule)
 # Only the findings comments after the newest owner question count.
-# argv: the rounds, the stage's header, 1 or 0 for "only trusted authors count",
+# argv: the rounds (0: never `ask`, #1242), the stage's header, 1 or 0 for "only trusted authors count",
 # the trusted logins one per line. Prints `open` (the newest question has no
 # reply), `ask <file>[,<file>...]` (the newest <rounds> findings comments share
 # those files; one `- round <i>: <summary line>` line per round follows),
@@ -1791,7 +1807,7 @@ for b in cs:
             bodies.pop()
         bodies.append(b)
 found = [files(b) for b in bodies]
-common = sorted(set.intersection(*found[-rounds:])) if len(found) >= rounds else []
+common = sorted(set.intersection(*found[-rounds:])) if rounds and len(found) >= rounds else []
 if common:
     print("ask " + ",".join(common))
     for i, b in enumerate(bodies[-rounds:], 1):
@@ -1838,10 +1854,30 @@ _talos_same_area() {
   _talos_verdict ask-owner
 }
 
+# _talos_owner_answered <stage> <pr> (#1242): the answered half of the check
+# above, for a stage that never asks (qa, whose owner question a qa-flaky stop
+# parks): _AREA_ANSWERED=1 when the PR's newest owner question has its reply.
+# Comments off, no header or an unreadable thread changes nothing. A qa gate
+# reads no comments unless TALOS_GATE_OWNER_PR names its PR (the run's
+# answered-owner route sets it), so every other qa round reads what it read
+# before (#599).
+_talos_owner_answered() {
+  local _h _a
+  _h="$(cfg comments.header)"
+  { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$_h" ]; } || return 0
+  _talos_trust
+  _talos_cap _vcs read-comments "$2"
+  [ "$_RC" -eq 0 ] || return 0
+  _a="$(python3 -I -c "$_TALOS_AREA_PY" 0 "${_h//\{role\}/$1}" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)" || return 0
+  [ "$_a" != answered ] || _AREA_ANSWERED=1
+}
+
 # gate fix-round <N> <stage> [--pr M]: the Step 3 intro, in its order. The
 # budget guard (exit 1 = exceeded), the same-area check (a review role's round
 # on a PR), then record-attempt (with --pr when a PR exists), then the unblock
 # after a fix round is cleared to run.
+# A qa round on a PR named by TALOS_GATE_OWNER_PR clears pipeline:needs-owner
+# when its owner question (a qa-flaky stop's, #1242) has its reply.
 _talos_gate_fix_round() {
   [ "$#" -ge 2 ] || _talos_stop usage 2
   local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _r _by _line _board _AREA_ANSWERED=0
@@ -1878,7 +1914,10 @@ _talos_gate_fix_round() {
   esac
 
   if [ -n "$_pr" ]; then
-    case "$_stage" in reviewer | security | adversarial) _talos_same_area "$_stage" "$_pr" ;; esac
+    case "$_stage" in
+      reviewer | security | adversarial) _talos_same_area "$_stage" "$_pr" ;;
+      qa) [ "${TALOS_GATE_OWNER_PR:-}" != "$_pr" ] || _talos_owner_answered "$_stage" "$_pr" ;;
+    esac
   fi
 
   _talos_cap _vcs record-attempt "$_n" "$_stage" ${_pr:+--pr "$_pr"}
@@ -8774,6 +8813,9 @@ _talos_run_pr_branch() {
 # verdict=ask-owner reason=design-decision stage=<stage> [rounds=<k>
 # area=<files>]`. Any other answer is `stop reason=state-unavailable`. The
 # round's stage and <head> are noted for a round the rate limit ends (#1189).
+# _RUN_OWNER_PR, the PR of an answered qa-flaky question's round (#1242), is
+# the gate's TALOS_GATE_OWNER_PR.
+_RUN_OWNER_PR=""
 _RUN_FIX_STAGE=""
 _RUN_FIX_HEAD=""
 _talos_run_fix_gate() {
@@ -8781,7 +8823,7 @@ _talos_run_fix_gate() {
   _talos_run_pr_branch "$3" "$1"
   _RUN_FIX_STAGE="$2"
   _RUN_FIX_HEAD="$4"
-  _r="$(bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"
+  _r="$(TALOS_GATE_OWNER_PR="$_RUN_OWNER_PR" bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"
   _talos_relay gate-fix-round "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   case "$_r" in
     verdict=redispatch*) _talos_run_warns "$_r"; return 0 ;;
@@ -8855,13 +8897,28 @@ _talos_run_qa_environment() {
 # blocked, the lines relayed, `stop reason=qa-flaky issue=<N> pr=<M>`, exit 0;
 # no attempt is recorded and no gate runs. A flaky line beside any other FAIL
 # line, or no flaky line, returns: the existing paths.
+# With comments on and a header (#1242) the stop parks a `qa` owner question on
+# the PR (mark-needs-owner): `Design decision needed: qa blocked PR #<M> on
+# flaky <ids>. Re-run QA, or fix the test?`, the flaky lines, and how to reply.
+# The answered path (_TALOS_BLOCKED_PY) takes the reply: `re-run` back to QA,
+# anything else a developer fix round. A failed post is warn comment-failed.
 _talos_run_qa_flaky() {
-  local _pr="$1" _n="$2" _fl
+  local _pr="$1" _n="$2" _fl _ids
   _fl="$(grep -E '^AC[0-9]+ FAIL ' "$_CFG_CACHE_DIR/qa-run.$_pr" 2>/dev/null | cut -c1-200)"
   [ -n "$_fl" ] || return 0
   if grep -qvE '^AC[0-9]+ FAIL flaky' <<<"$_fl"; then return 0; fi
+  _fl="$(head -n 24 <<<"$_fl")"
   _talos_block_labels "$_n" "$_pr"
-  _talos_relay qa-flaky "$(head -n 24 <<<"$_fl")"
+  _talos_relay qa-flaky "$_fl"
+  if [ "$(cfg comments.enabled)" = "true" ] && [ -n "$(cfg comments.header)" ]; then
+    _ids="$(grep -oE '^AC[0-9]+' <<<"$_fl" | tr '\n' ',' | sed 's/,$//')"
+    { printf 'Design decision needed: qa blocked PR #%s on flaky %s. Re-run QA, or fix the test?\n\nFlaky lines:\n%s\n\n%s\n' \
+        "$_pr" "$_ids" "$_fl" \
+        "Reply re-run to send the PR back to QA unchanged, or reply with how to fix the test to have the developer fix it in this PR." \
+        > "$_CFG_CACHE_DIR/body" \
+        && _vcs mark-needs-owner "$_pr" --body-file "$_CFG_CACHE_DIR/body" > /dev/null; } \
+      || _talos_emit warn "reason=comment-failed"
+  fi
   _talos_emit stop "reason=qa-flaky issue=$_n pr=$_pr"
   _talos_end
 }
@@ -9291,16 +9348,46 @@ _TALOS_FINDING_RE='^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|FINDINGS|(?i:changes nee
 # marker mid-body is not the question (#1184). Every comment body sits between
 # delimiter lines of one token per file (_TALOS_DATA_PY), so no body can imitate
 # a label or lead.
+# An answered question naming `qa` (a qa-flaky stop, #1242) takes its own
+# path: the question's `AC<n> FAIL flaky` lines are the `qa findings:` block,
+# the replies follow as above, and it prints `qa`; a newest reply whose first
+# non-blank line, stripped of whitespace, backticks and `*` and lowercased,
+# has `re-run` or `rerun` as its first word (followed by end of line, whitespace
+# or punctuation, so `rerunning` is not one) writes nothing and prints `qa-rerun`.
 _TALOS_BLOCKED_PY="$_TALOS_COMMENT_PY$_TALOS_DATA_PY"'
-import json, re, sys
+import json, re, string, sys
 header, enforce, trusted, mode, out = sys.argv[1].strip(), sys.argv[2] == "1", set(sys.argv[3].splitlines()), sys.argv[4], sys.argv[5]
 pre, post = header.split("{role}", 1) if "{role}" in header else (header, "")
 HEAD = re.compile(re.escape(pre) + "([a-z]+)" + re.escape(post))
 VERDICT = re.compile(sys.argv[6], re.M)
 ASKED = re.compile(r"<!--\s*talos:needs-owner\s*-->")
 QUESTION = re.compile(r"Design decision needed: ([a-z]+) blocked PR")
+FLAKY = re.compile(r"AC[0-9]+ FAIL flaky")
+RERUN = re.compile(r"(?:re-run|rerun)(?:$|[\s%s])" % re.escape(string.punctuation))
 cs = [c["body"] for c in json.load(sys.stdin)["comments"]
       if isinstance(c.get("body"), str) and (not enforce or login(c) in trusted)]
+asked = max([k for k, b in enumerate(cs) if ASKED.fullmatch(last_line(b))] or [-1])
+def answers():
+    return [b for b in cs[asked + 1:] if b.strip() and "<!-- talos:" not in b and not HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())]
+# A qa-flaky question (#1242): its flaky lines are the finding; a reply whose
+# first non-blank line has `re-run`/`rerun` as its first word (then end of line,
+# whitespace or punctuation) sends the PR back to QA, so `Rerunning ...` is a fix.
+q = QUESTION.match(cs[asked]) if mode == "answered" and asked >= 0 else None
+if q and q.group(1) == "qa":
+    flaky = "\n".join(l for l in lines(cs[asked]) if FLAKY.match(l))
+    replies = answers()
+    if not flaky or not replies:
+        sys.exit(0)
+    first = next((l for l in replies[-1].split("\n") if l.strip()), "")
+    if RERUN.match(first.strip(string.whitespace + "`*").lower()):
+        print("qa-rerun")
+        sys.exit(0)
+    token = data_token([flaky] + replies)
+    open(out, "w").write("qa findings:\n" + delimited(flaky, token)
+                         + "\n\nThe owner answered the design question:\n"
+                         + "\n\n".join(delimited(b, token) for b in replies) + "\n")
+    print("qa")
+    sys.exit(0)
 stage = [(i, m.group(1)) for i, b in enumerate(cs) for m in [HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())] if m]
 if not stage:
     sys.exit(0)
@@ -9314,7 +9401,6 @@ if mode == "blocked":
     found = bool(current)
     if current:
         role = next(r for r in REVIEW if r in current)
-asked = max([k for k, b in enumerate(cs) if ASKED.fullmatch(last_line(b))] or [-1])
 if mode == "answered" and asked >= 0:
     q = QUESTION.match(cs[asked])
     if q and q.group(1) in REVIEW:
@@ -9327,7 +9413,7 @@ if not found:
 if mode == "answered":
     current[role] = i
 findings = [(r, cs[current[r]]) for r in REVIEW if r in current]
-replies = [b for b in cs[asked + 1:] if mode == "answered" and asked >= 0 and b.strip() and "<!-- talos:" not in b and not HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())]
+replies = answers() if mode == "answered" and asked >= 0 else []
 token = data_token([b for r, b in findings] + replies)
 text = "\n\n".join(r + " findings:\n" + delimited(b, token) for r, b in findings)
 if replies:
@@ -9340,7 +9426,9 @@ print(role)
 # a PR the last run left blocked by a review finding (or parked on a question
 # the owner has since answered) goes to the fix round, as the run that saw the
 # verdict takes it. Returns 1 when the PR holds no such finding; otherwise the
-# round runs (`_talos_run_review_round`) and the run may end there.
+# round runs (`_talos_run_review_round`) and the run may end there. An answered
+# qa-flaky question (#1242) is a `qa` round, or, on a `re-run` reply, no round:
+# _talos_run_qa_rerun, and the run goes on to its next pass.
 _talos_run_blocked_fix() {
   local _pr="$1" _n="$2" _h _role _sum
   _h="$(cfg comments.header)"
@@ -9351,7 +9439,28 @@ _talos_run_blocked_fix() {
   [ "$_RC" -eq 0 ] || return 1
   _role="$(python3 -I -c "$_TALOS_BLOCKED_PY" "$_h" "$_TRUST_ON" "$_TRUST_SET" "$3" "$_sum" "$_TALOS_FINDING_RE" <<< "$_OUT" 2>/dev/null)" || return 1
   [ -n "$_role" ] || return 1
+  if [ "$_role" = qa-rerun ]; then
+    _talos_run_qa_rerun "$_pr" "$_n"
+    return 0
+  fi
+  [ "$_role" != qa ] || _RUN_OWNER_PR="$_pr"
   _talos_run_review_round "$_pr" "$_n" "$_role" "$_sum" "$4"
+  _RUN_OWNER_PR=""
+}
+
+# _talos_run_qa_rerun <pr> <issue> (#1242): the owner answered a qa-flaky
+# question `re-run`. No gate runs and no attempt is recorded: pipeline:blocked
+# and pipeline:needs-owner come off the PR and pipeline:blocked off the issue,
+# the issue's lease (taken by `next` for the answered dispatch) is released and
+# the collect cache dropped, so the next pass sends the unchanged head to QA.
+_talos_run_qa_rerun() {
+  local _pr="$1" _n="$2" _l
+  for _l in pipeline:blocked pipeline:needs-owner; do
+    _vcs label-pr "$_pr" --remove "$_l" > /dev/null || _talos_emit warn "reason=label-failed"
+  done
+  _vcs label-issue "$_n" --remove pipeline:blocked > /dev/null || _talos_emit warn "reason=label-failed"
+  _talos_lease_release "$_n"
+  _talos_collect_drop
 }
 
 # _talos_run_blocked_pr <issue> (#639): `next --issue` answered the blocked wait.
