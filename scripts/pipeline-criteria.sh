@@ -52,6 +52,10 @@
 #       A criterion with a frozen state adds a column or fails:
 #         AC<n> red@<sha8> green@head frozen@head   the red-commit test still passes
 #         AC<n> FAIL weakened (red-commit test fails at head)
+#         AC<n> FAIL weakened (red-commit test fails at head) same-guard-changed
+#                                   #1221: a (same) criterion pass at red and at
+#                                   head whose red-commit test fails at head (a
+#                                   guard the fix had to change: a spec fault)
 #       An existing FAIL (vacuous, head=fail) wins over weakened. No frozen state
 #       for an id (its file did not change) adds no column; without --frozen the
 #       output is exactly the lines above. --ack-changed <reason> (printable
@@ -453,7 +457,7 @@ cmd_report() {
   if [ "${#hex}" -lt 7 ] || [ "${#hex}" -gt 40 ]; then
     echo "pipeline-criteria: report: --red-sha must be 7-40 hex characters" >&2; return 2
   fi
-  local table red_map head_map frozen_map="" rerun_map="" id kind r h f rr fcol rc=0
+  local table red_map head_map frozen_map="" rerun_map="" id kind r h f rr fcol sgc rc=0
   table="$(cmd_ids "$spec")" || return 1
   red_map="$(cmd_map "$red" --spec "$spec")" || return 1
   head_map="$(cmd_map "$head" --spec "$spec")" || return 1
@@ -486,7 +490,10 @@ cmd_report() {
       elif [ "$r" = "fail" ]; then
         buf[${#buf[@]}]="$id FAIL same red=fail head=pass"; rc=1
       elif [ "$f" = "fail" ]; then
-        buf[${#buf[@]}]="$(_weakened "$id" "$ack")" || rc=1
+        # Pass at red, pass at head, the red-commit copy fails at head: a guard
+        # whose assertion had to change for the fix (#1221), a spec fault.
+        sgc=""; [ "$r" != "pass" ] || sgc=" same-guard-changed"
+        buf[${#buf[@]}]="$(_weakened "$id" "$ack" "$sgc")" || rc=1
       elif [ "$r" = "pass" ]; then
         buf[${#buf[@]}]="$id PASS same red@$sha green@head$fcol"
       else
@@ -521,14 +528,14 @@ cmd_report() {
   return "$rc"
 }
 
-# _weakened ID ACK (#714): the line for a criterion whose red-commit test fails
-# at the head. Without an ack reason it is a FAIL (status 1); with one it is
-# reported, not failed.
+# _weakened ID ACK [SUFFIX] (#714): the line for a criterion whose red-commit
+# test fails at the head. Without an ack reason it is a FAIL (status 1), SUFFIX
+# (` same-guard-changed`, #1221) appended; with one it is reported, not failed.
 _weakened() {
   if [ -n "$2" ]; then
     printf '%s weakened-ack (red-commit test fails at head; changed on purpose: %s)\n' "$1" "$2"
   else
-    printf '%s FAIL weakened (red-commit test fails at head)\n' "$1"; return 1
+    printf '%s FAIL weakened (red-commit test fails at head)%s\n' "$1" "${3:-}"; return 1
   fi
 }
 
