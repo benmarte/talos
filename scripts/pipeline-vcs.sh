@@ -435,13 +435,13 @@
 #                                             red (#993, #1137): `job <name> (run <id>):`
 #                                             then FAIL, expected:/actual:/missing:,
 #                                             first failure: and RESULT: lines, or the
-#                                             log's last 20 lines when it has none; 40 a
-#                                             job, 120 in all. An aggregator job (one
-#                                             that started after another failed job
-#                                             of its workflow run completed and whose
-#                                             log has no failure line, e.g.
-#                                             ci-complete) gives way to the failed
-#                                             jobs it waited on (#1223). A PR whose
+#                                             log's last 20 lines when it has none.
+#                                             Every failed job, the required ones
+#                                             first, then the run's job order; they
+#                                             share 120 lines fairly (40 a job at
+#                                             most, a job's unused share going to
+#                                             the others), no aggregator guessing
+#                                             (#1223). A PR whose
 #                                             head has no failed required job reads
 #                                             the candidate its trusted talos:queue
 #                                             eject marker names at that head; a sha
@@ -14111,10 +14111,9 @@ _vcs_ref_checks_required_dispatch() {
 # log it cannot read or no failed required check is ONE
 # `ci-failure-excerpt: unavailable (<reason>)` line, exit 0: the verb never fails
 # a run. A red required check opens the excerpt to every failed GitHub Actions
-# job at the sha, the required ones first (#1137), an aggregator job dropped in
-# favour of the failed jobs it waited on (#1223): one that started after another
-# failed job of its workflow run completed AND whose log has no failure line
-# (FAIL/RESULT/first failure:); it shows only when no other job gave lines.
+# job at the sha, the required ones first (#1137), then the others in the run's
+# job order. No job is guessed to be an aggregator (#1223): a red `ci-complete`
+# shows beside the failed jobs it waited on, whatever their log's format.
 # A PR number whose head has no failed required job (a PR the merge queue
 # ejected has no CI runs of its own) reads instead the candidate sha that its
 # newest trusted talos:queue comment names, when that comment is `queue: ejected`
@@ -14124,9 +14123,9 @@ _vcs_ref_checks_required_dispatch() {
 # contributes its last 20 non-blank lines instead (#1137). Every line has control
 # characters stripped, is cut to 300 characters, and shows `<!--` as `<!- -`,
 # `-->` as `- ->` (no line can carry a Talos marker, #1008) and three backticks as
-# spaced ones (no line can close the fence it is quoted in); 120 lines in all.
-# _vcs_ci_failure_excerpt_filter <cap> [strict]: with strict, only the failure
-# lines (no last-lines fallback), so an empty result means the log has none.
+# spaced ones (no line can close the fence it is quoted in); 120 lines in all,
+# the headers included, shared fairly (#1223): each job gets an equal share of
+# what the headers leave, a job that needs less gives the rest to the others.
 _vcs_ci_failure_excerpt_filter() {
   python3 -I -c '
 import collections, re, sys
@@ -14156,23 +14155,16 @@ for raw in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
         prev = False
     if len(out) >= cap:
         break
-sys.stdout.write("".join(l + "\n" for l in out or ([] if sys.argv[2:] == ["strict"] else list(tail)[-cap:])))
-' "$1" ${2:+"$2"}
+sys.stdout.write("".join(l + "\n" for l in out or list(tail)[-cap:]))
+' "$1"
 }
 # The failed check runs of <sha> (the newest of each name), "name TAB run id TAB
-# job id TAB late" per line, the required ones first so the line cap falls on the
-# others. Nothing unless a required check is among them. (#1223) late is 1 when
-# another failed run of the same workflow run (the same /actions/runs/<id> in its
-# URL) completed at or before this one started, else 0. Timing alone does not
-# make an aggregator (a test job that waited for a runner, or `needs:` a job that
-# passed, starts late too): _vcs_ci_failure_excerpt_body drops a late job only
-# when its log has no failure line either (an aggregator such as ci-complete
-# logs only its check script). Every failed job still counts for the "a
-# required check is red" gate.
+# job id" per line: the required ones first (by name), then the others in the
+# run's job order (run id, then job id; #1223). Nothing unless a required check
+# is among them.
 _vcs_ci_failure_excerpt_jobs() {
   python3 -I -c '
 import json, re, sys
-from datetime import datetime
 required = {l.strip() for l in sys.argv[1].splitlines() if l.strip()}
 newest = {}
 for c in json.load(sys.stdin).get("check_runs") or []:
@@ -14181,37 +14173,21 @@ for c in json.load(sys.stdin).get("check_runs") or []:
         key = (c.get("started_at") or "", c.get("id") or 0)
         if n not in newest or key > newest[n][0]:
             newest[n] = (key, c)
-failed = [(n not in required, n, c) for n, (_, c) in newest.items()
-          if c.get("status") == "completed" and c.get("conclusion") not in ("success", "skipped", "neutral")]
-if all(other for other, _, _ in failed):
-    sys.exit(0)
-def run_of(c):
-    m = re.search(r"/actions/runs/([0-9]+)", c.get("html_url") or c.get("details_url") or "")
-    return m.group(1) if m else None
-def when(v):
-    try:
-        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-    except (TypeError, ValueError):
-        return None
-def late(c):
-    run, start = run_of(c), when(c.get("started_at"))
-    if run is None or start is None:
-        return False
-    for _, _, o in failed:
-        end = when(o.get("completed_at")) if o is not c and run_of(o) == run else None
-        try:
-            if end is not None and end <= start:
-                return True
-        except TypeError:   # a naive and an aware time: no judgement
-            pass
-    return False
-for _, n, c in sorted(failed, key=lambda f: f[:2]):
+failed = []
+for n, (_, c) in newest.items():
+    if c.get("status") != "completed" or c.get("conclusion") in ("success", "skipped", "neutral"):
+        continue
     url = c.get("html_url") or c.get("details_url") or ""
     run = re.search(r"/actions/runs/([0-9]+)", url)
     job = re.search(r"/job/([0-9]+)", url)
+    job = job.group(1) if job else str(c.get("id") or "")
+    order = (0, n, 0, 0) if n in required else (1, "", int(run.group(1)) if run else 0, int(job) if job.isdigit() else 0)
+    failed.append((order, n, run, job))
+if not any(o[0] == 0 for o, _, _, _ in failed):
+    sys.exit(0)
+for _, n, run, job in sorted(failed, key=lambda f: f[0]):
     if run:
-        print(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", n) + "\t" + run.group(1) + "\t" + (job.group(1) if job else str(c.get("id") or ""))
-              + "\t" + ("1" if late(c) else "0"))
+        print(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", n) + "\t" + run.group(1) + "\t" + job)
 ' "$1"
 }
 # _vcs_ci_failure_excerpt_candidate <pr> <head> (#1223): the 40-hex sha of the
@@ -14226,9 +14202,9 @@ _vcs_ci_failure_excerpt_candidate() {
   _vcs_queue_ejected_at "$_xc_json" "$2" candidate
 }
 _vcs_ci_failure_excerpt_body() {
-  local _x_ref="${ARGS[0]:-}" _x_sha _x_required _x_runs _x_jobs _x_name _x_run _x_job _x_log _x_lines _x_room _x_cand _x_pr="" _x_late _x_i
-  local -a _x_held_name=() _x_held_run=() _x_held_log=()
-  local _x_total=0 _x_why="no failed required job found" _x_out=""
+  local _x_ref="${ARGS[0]:-}" _x_sha _x_required _x_runs _x_jobs _x_name _x_run _x_job _x_log _x_lines _x_cand _x_pr="" _x_i _x_w _x_s _x_k _x_left
+  local -a _x_names=() _x_runids=() _x_logs=() _x_got=() _x_want=() _x_share=()
+  local _x_n=0 _x_why="no failed required job found" _x_out=""
   _x_unavailable() { printf 'ci-failure-excerpt: unavailable (%s)\n' "$1"; exit 0; }
   case "$PROVIDER" in
     github | github-api) ;;
@@ -14264,47 +14240,44 @@ _vcs_ci_failure_excerpt_body() {
         || _x_unavailable "could not parse the check runs of $_x_cand"
     fi
   fi
-  while IFS=$'\t' read -r _x_name _x_run _x_job _x_late; do
+  # Every failed job with lines, at most 60 (each shown job takes its header and
+  # at least one line of the 120).
+  while IFS=$'\t' read -r _x_name _x_run _x_job; do
     [ -n "$_x_run" ] || continue
-    _x_room=$((120 - _x_total - 1))   # the header takes a line of the 120
-    [ "$_x_room" -ge 1 ] || break
-    [ "$_x_room" -le 40 ] || _x_room=40
+    [ "$_x_n" -lt 60 ] || break
     _x_log="$(gh run view "$_x_run" ${REPO:+--repo "$REPO"} ${_x_job:+--job "$_x_job"} --log-failed 2>/dev/null)" \
       || { _x_why="could not read the log of run $_x_run"; continue; }
-    if [ "$_x_late" = 1 ]; then
-      # (#1223) Started after another failed job of its run completed: an
-      # aggregator only if its log has no failure line either. Held back, shown
-      # (its last lines) only when no other job gives lines.
-      _x_lines="$(printf '%s\n' "$_x_log" | _vcs_ci_failure_excerpt_filter "$_x_room" strict)" || _x_lines=""
-      if [ -z "$_x_lines" ]; then
-        _x_held_name+=("$_x_name"); _x_held_run+=("$_x_run"); _x_held_log+=("$_x_log")
-        continue
-      fi
-    else
-      _x_lines="$(printf '%s\n' "$_x_log" | _vcs_ci_failure_excerpt_filter "$_x_room")" || _x_lines=""
-    fi
+    _x_lines="$(printf '%s\n' "$_x_log" | _vcs_ci_failure_excerpt_filter 40)" || _x_lines=""
     [ -n "$_x_lines" ] || { _x_why="the log of run $_x_run is empty"; continue; }
-    _x_out="${_x_out}job $_x_name (run $_x_run):"$'\n'"$_x_lines"$'\n'
-    _x_total=$((_x_total + 1 + $(printf '%s\n' "$_x_lines" | wc -l)))
+    _x_names[_x_n]="$_x_name"; _x_runids[_x_n]="$_x_run"; _x_logs[_x_n]="$_x_log"; _x_got[_x_n]="$_x_lines"
+    _x_want[_x_n]=$(($(printf '%s\n' "$_x_lines" | wc -l)))
+    _x_n=$((_x_n + 1))
   done <<<"$_x_jobs"
-  if [ -z "$_x_out" ]; then
-    for ((_x_i = 0; _x_i < ${#_x_held_name[@]}; _x_i++)); do   # bash 3.2 + set -u safe
-      _x_room=$((120 - _x_total - 1))
-      [ "$_x_room" -ge 1 ] || break
-      [ "$_x_room" -le 40 ] || _x_room=40
-      _x_lines="$(printf '%s\n' "${_x_held_log[$_x_i]}" | _vcs_ci_failure_excerpt_filter "$_x_room")" || _x_lines=""
-      [ -n "$_x_lines" ] || { _x_why="the log of run ${_x_held_run[$_x_i]} is empty"; continue; }
-      _x_out="${_x_out}job ${_x_held_name[$_x_i]} (run ${_x_held_run[$_x_i]}):"$'\n'"$_x_lines"$'\n'
-      _x_total=$((_x_total + 1 + $(printf '%s\n' "$_x_lines" | wc -l)))
-    done
-  fi
+  [ "$_x_n" -gt 0 ] || _x_unavailable "$_x_why"
+  # (#1223) A fair share of the lines the headers leave: the job that wants the
+  # fewest takes min(its lines, an equal share of what is left), and so on; on a
+  # tie the later job goes first, so a remainder line falls to the earlier one.
+  _x_left=$((120 - _x_n)); _x_k=$_x_n
+  while IFS=$'\t' read -r _x_w _x_i; do
+    [ -n "$_x_i" ] || continue
+    _x_s=$((_x_left / _x_k))
+    [ "$_x_w" -ge "$_x_s" ] || _x_s="$_x_w"
+    _x_share[_x_i]="$_x_s"; _x_left=$((_x_left - _x_s)); _x_k=$((_x_k - 1))
+  done <<<"$(for ((_x_i = 0; _x_i < _x_n; _x_i++)); do printf '%s\t%s\n' "${_x_want[$_x_i]}" "$_x_i"; done | sort -t "$(printf '\t')" -k1,1n -k2,2nr)"
+  for ((_x_i = 0; _x_i < _x_n; _x_i++)); do
+    _x_lines="${_x_got[$_x_i]}"
+    [ "${_x_share[$_x_i]}" -ge "${_x_want[$_x_i]}" ] \
+      || _x_lines="$(printf '%s\n' "${_x_logs[$_x_i]}" | _vcs_ci_failure_excerpt_filter "${_x_share[$_x_i]}")" || _x_lines=""
+    [ -n "$_x_lines" ] || continue
+    _x_out="${_x_out}job ${_x_names[$_x_i]} (run ${_x_runids[$_x_i]}):"$'\n'"$_x_lines"$'\n'
+  done
   [ -n "$_x_out" ] || _x_unavailable "$_x_why"
   printf '%s' "$_x_out"
 }
 _vcs_ci_failure_excerpt() {
   local _x_out _x_rc=0
   if [ "$DRY_RUN" = "true" ]; then
-    echo "[dry-run] GET $_GH_API/pulls/<n> (head SHA); GET $_GH_API/commits/<sha>/check-runs; for a PR with no failed required job: GET $_GH_API/issues/<n>/comments (read-comments) and, when its talos:queue marker is ejected at the head, GET $_GH_API/commits/<candidate sha>/check-runs; gh run view <run> --job <job> --log-failed for each failed job when a required check failed, aggregator jobs (started after another failed job of their run completed, and no failure line in their log) skipped while another failed job gives lines"
+    echo "[dry-run] GET $_GH_API/pulls/<n> (head SHA); GET $_GH_API/commits/<sha>/check-runs; for a PR with no failed required job: GET $_GH_API/issues/<n>/comments (read-comments) and, when its talos:queue marker is ejected at the head, GET $_GH_API/commits/<candidate sha>/check-runs; gh run view <run> --job <job> --log-failed for every failed job (required first, then the run's job order) when a required check failed, the 120 lines shared fairly"
     return 0
   fi
   _x_out="$(_vcs_ci_failure_excerpt_body 2>/dev/null)" || _x_rc=$?
