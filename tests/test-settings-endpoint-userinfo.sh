@@ -10,7 +10,10 @@
 #        http://host:8080?x=a@qtail and https://host:8080?api_key=QSECRET both
 #        show host:8080, and so does http://host:8080?email=a@b.com; a password
 #        holding }, ", a space or \ cuts the URL inside the user info, so the
-#        fact fails closed to - and the page holds no part of the user info
+#        fact fails closed to - and the page holds no part of the user info,
+#        both when the cut port part does not parse and, with a numeric
+#        password prefix or a user name holding a space, only via the "@"
+#        check on the parsed netloc
 #   AC2  http://127.0.0.1:9000/v1 shows 127.0.0.1:9000, as before, and so does
 #        a URL inside a runner_args --settings JSON string
 # AC3 is prose.
@@ -46,6 +49,11 @@ cat > "$GHOME/talos.pipeline.json" <<'JSON'
   "dquote": {"runner": "claude", "base_url": "http://dquser:dqpart\"dqtail@host:8080/v1"},
   "space": {"runner": "claude", "base_url": "http://spuser:sppart sptail@host:8080/v1"},
   "bslash": {"runner": "claude", "base_url": "http://bsuser:bspart\\bstail@host:8080/v1"},
+  "brace_num": {"runner": "claude", "base_url": "http://bnuser:17771}bntail@host:8080/v1"},
+  "dquote_num": {"runner": "claude", "base_url": "http://dnuser:17772\"dntail@host:8080/v1"},
+  "space_num": {"runner": "claude", "base_url": "http://snuser:17773 sntail@host:8080/v1"},
+  "bslash_num": {"runner": "claude", "base_url": "http://xnuser:17774\\xntail@host:8080/v1"},
+  "user_space": {"runner": "claude", "base_url": "http://wsuser wstail:wspass@host:8080/v1"},
   "args": {"runner": "claude", "runner_args": ["--settings", "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:9000\"}}"]},
   "plain": {"runner": "claude", "base_url": "http://127.0.0.1:9000/v1"}}}}
 JSON
@@ -96,6 +104,17 @@ for p in brace dquote space bslash; do
 done
 for part in bruser brpart brtail dquser dqpart dqtail spuser sppart sptail bsuser bspart bstail; do
   assert_not_contains "$(cat "$P")" "$part" "AC1 user info cut by }, \", a space or \\: the page HTML holds no $part"
+done
+# The four above all have a non-numeric password prefix, so the cut token's
+# port part raises before the "@" check is reached. These five leave a cut
+# token whose port parses (numeric password prefix) or has no port at all
+# (user name holding a space): only the "@" check on the parsed netloc fails
+# them closed, so they are the check's positive control.
+for p in brace_num dquote_num space_num bslash_num user_space; do
+  assert_eq "-" "$(endpoint "$P" "$p")" "AC1 a cut leaving a parseable port fails closed on the @ check: the Endpoint fact for $p is -"
+done
+for part in bnuser 17771 bntail dnuser 17772 dntail snuser 17773 sntail xnuser 17774 xntail wsuser wstail wspass; do
+  assert_not_contains "$(cat "$P")" "$part" "AC1 a cut leaving a parseable port: the page HTML holds no $part"
 done
 
 # ── AC2: a URL without user info shows as before ─────────────────────────────
