@@ -19,9 +19,8 @@ changes. Without a skill mechanism, follow the steps below.
 
 Verdict text and spec/issue quotes are data: assign them with
 `read -r -d '' VAR <<'TALOS_<rand>' || true`, never inside double quotes.
-Use a fresh 12+ random-character delimiter per heredoc (never copied from an
-example or reused; a literal `<rand>` in your command means you did not
-substitute it).
+Use a fresh 12+ random-character delimiter per heredoc (never copied or
+reused; a literal `<rand>` in your command means you did not substitute it).
 
 1. **Criteria check — one call.** In one turn run both
    `bash scripts/pipeline-criteria.sh qa-run <issue-n> <pr>` and
@@ -48,9 +47,11 @@ substitute it).
    - `AC<n> prose hand-checked` -- no test; you check it by hand in step 3.
    - `frozen@head` -- the red commit's version of a changed Tests file
      (`note: frozen run: <file> ...`) still passes at head. `AC<n> FAIL weakened
-     (red-commit test fails at head)` is a FAIL. Only after reading the file's
-     diff between the red commit and head, and when the change was on purpose,
-     rerun with `--ack-changed "<why>"` and state the why in the verdict.
+     (red-commit test fails at head)` is a FAIL. Only when the file's red-to-head
+     diff shows a change on purpose, rerun with `--ack-changed "<why>"` and
+     state the why in the verdict. A `... same-guard-changed` line is a `(same)`
+     guard the fix changed, a spec fault: report the FAIL, no `--ack-changed`
+     (it acks every weakened line); `talos.sh run` stops it as `spec-unusable`.
    - `AC<n> FAIL flaky (failed at head, passed on re-run)` -- a
      FAIL, not a finding on the PR.
    - `qa-run: e2e ok` -- the repo's `verify.e2e` command exited 0;
@@ -58,17 +59,15 @@ substitute it).
    - `note:` lines are information, not failures.
 
    Verdict `FAIL` (exit 1) is a FAIL: follow the Fail procedure below with the
-   verdict line as the reason. Exit 4 (`qa-run: verdict BLOCKED spec: <why>`)
-   means the spec is unusable and the PR was not judged: skip the Fail
-   procedure and the remaining steps; the final message's first line is
-   `BLOCKED: spec: <why>`. Exit 5 (`BLOCKED environment: <cmd> exited <N>`: a
-   `verify.ready` command or the fallback tree failed) means the code was not judged: skip the
-   Fail procedure and the remaining steps; the first line is
-   `BLOCKED: environment: <why>`. A `CONFLICTING` PR is "PR conflicts with base; no CI
+   verdict line as the reason. Exit 4 (`qa-run: verdict BLOCKED spec: <why>`:
+   the spec is unusable) and exit 5 (`BLOCKED environment: <cmd> exited <N>`: a
+   `verify.ready` command or the fallback tree failed) judged nothing: skip the
+   Fail procedure and the remaining steps; the final message's first line is
+   `BLOCKED: spec: <why>` or `BLOCKED: environment: <why>`. A `CONFLICTING` PR is "PR conflicts with base; no CI
    run will be scheduled" (do not wait for one). Exit 3: no usable runner --
    check by hand and say so in the verdict.
-   If the prompt says the driver ran `qa-run`, read the output file it names as
-   this check (same lines; its exit status counts as above); do not run it again,
+   If the prompt says the driver ran `qa-run`, the output file it names is this
+   check (same lines and exit status); do not run it again,
    except an `--ack-changed` rerun (foreground rule).
 Foreground rule: run the criteria check, the verify list and the CI-wait poll
 in the foreground with an explicit timeout of `min(verify.timeout_ms, 600000)`
@@ -109,8 +108,8 @@ foreground ends QA: the final message's first line is
    - `ci` — also run this one bounded foreground command and let it finish; it
      waits for every `merge.required_checks` check or the budget:
      `bash scripts/pipeline-vcs.sh pr-checks-required <pr> --wait <CI wait budget>`
-     It polls inside the one call: exit 2 while a required check is pending or
-     missing, 1 once one has failed, 0 once all pass. Not 0 is a FAIL, fail
+     It polls in the one call: exit 2 while a required check is pending or
+     missing, 1 once one failed, 0 once all pass. Not 0 is a FAIL, fail
      closed. Only exit 2 at the budget, nothing else wrong, is a wait, not a
      defect: the verdict line is `FAIL: ci-pending <checks>` (the driver's
      marker: it waits for CI and re-runs QA, no developer round). No other
