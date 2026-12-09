@@ -206,22 +206,22 @@ case ",$SONNET_STAGES," in
 esac
 
 # ── AC7: the larger type and the stacked phone layout ────────────────────────
-if printf '%s' "$CSS" | grep -q 'main{[^}]*font-size:15px'; then
+if grep -q 'main{[^}]*font-size:15px' <<<"$CSS"; then
   pass "AC7 the stylesheet sets main to 15px"
 else
   fail "AC7 the stylesheet sets main to 15px" "no font-size:15px on the main rule"
 fi
-if printf '%s' "$CSS" | grep -q '\.pmodel b{[^}]*20px'; then
+if grep -q '\.pmodel b{[^}]*20px' <<<"$CSS"; then
   pass "AC7 the card model line is 20px"
 else
   fail "AC7 the card model line is 20px" "no 20px on the .pmodel b rule"
 fi
-if printf '%s' "$CSS" | grep -q '@media (max-width:600px){\.pcards{grid-template-columns:1fr'; then
+if grep -q '@media (max-width:600px){\.pcards{grid-template-columns:1fr' <<<"$CSS"; then
   pass "AC7 at 600px the profile cards stack to one column"
 else
   fail "AC7 at 600px the profile cards stack to one column" "no 600px rule putting .pcards in one column"
 fi
-if printf '%s' "$CSS" | grep -q 'table\.stages tr{[^}]*display:block'; then
+if grep -q 'table\.stages tr{[^}]*display:block' <<<"$CSS"; then
   pass "AC7 at 600px the Stages rows stack to blocks"
 else
   fail "AC7 at 600px the Stages rows stack to blocks" "no 600px rule stacking table.stages rows"
