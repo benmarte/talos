@@ -37,7 +37,7 @@ Re-running `install.sh` also brings agent-skills to upstream's latest: the Claud
 
 `install.sh` also ships the latest [TanStack Oracles](https://github.com/TanStack/oracles) skills: the package's `skills/` and `docs/` go to `<repo>/.claude/oracles/` (`--global`: `~/.talos/oracles/`), with pointer skills in `.claude/skills/` (`--global`: the Claude config's `skills/`) that read the repo's `node_modules` copy first and the vendored one otherwise. Your repo's `@tanstack/oracles` dependency is never added or upgraded. The developer and reviewer use the skills only in repos that depend on Oracles; `oracles-explore` and `oracles-setup` are operator-run. `--no-oracles` opts out; `TALOS_ORACLES_SOURCE=<dir>` replaces the npm fetch ([details](docs/reference.md#install)).
 
-Needs `bash`, `git`, `python3`, and the CLI of your tracker (`gh` for GitHub). Details: [Install and setup](docs/reference.md#install-and-setup). Upgrading: [from v0.24.0](docs/reference.md#upgrading-from-v0240), [from v0.23.0](docs/reference.md#upgrading-from-v0230), [from v0.22.2](docs/reference.md#upgrading-from-v0222), [from v0.22.1](docs/reference.md#upgrading-from-v0221), [from v0.22.0](docs/reference.md#upgrading-from-v0220), [from v0.21](docs/reference.md#upgrading-from-v021), [from v0.20](docs/reference.md#upgrading-from-v020), [from v0.19](docs/reference.md#upgrading-from-v019), [from v0.18](docs/reference.md#upgrading-from-v018).
+Needs `bash`, `git`, `python3`, and the CLI of your tracker (`gh` for GitHub). Details: [Install and setup](docs/reference.md#install-and-setup). Upgrading: [from v0.25.0](docs/reference.md#upgrading-from-v0250), [from v0.24.0](docs/reference.md#upgrading-from-v0240), [from v0.23.0](docs/reference.md#upgrading-from-v0230), [from v0.22.2](docs/reference.md#upgrading-from-v0222), [from v0.22.1](docs/reference.md#upgrading-from-v0221), [from v0.22.0](docs/reference.md#upgrading-from-v0220), [from v0.21](docs/reference.md#upgrading-from-v021), [from v0.20](docs/reference.md#upgrading-from-v020), [from v0.19](docs/reference.md#upgrading-from-v019), [from v0.18](docs/reference.md#upgrading-from-v018).
 
 ## Quickstart
 
@@ -55,6 +55,8 @@ Then, in Claude Code, inside the repo:
 ```
 
 Without Claude Code: `bash ~/.talos/scripts/talos.sh run` (the same driver `/talos:pipeline` starts), or tell any agentic CLI `Read ~/.talos/skills/pipeline/SKILL.md and follow it`. A minimal config is `{ "base_branch": "main", "verify": ["npm test"] }`; every key is in the [config reference](docs/reference.md#config-key-reference). `talos.sh run` also works from a Claude Code cloud session (claude.ai/code) on a GitHub repository, without the project board: [Running in a Claude Code cloud session](docs/reference.md#running-in-a-claude-code-cloud-session).
+
+To work several issues at once, give each driver its own checkout: mark each one with `touch <checkout>/.talos-lane-home` and start `talos.sh run --lane auto` once per lane. Each driver claims a free checkout and the merge queue lands their PRs one at a time. See [Multi-lane repos](docs/reference.md#multi-lane-repos).
 
 ## Repo guides: REVIEW.md and VERIFY.md
 
@@ -79,6 +81,8 @@ A repository driven by hand from a Claude Code session (stage agents dispatched 
 Every repository Talos works on gets a one-page map in your browser: what needs you, what's in flight and at which stage, what merged in the last 7 days and what it cost in tokens. It's a plain HTML file with no script, no login and no Buzz, and it reloads itself every 30 seconds. `talos.sh ui` serves it, together with every other project's map and the settings pages, as one dashboard on your own machine.
 
 ![The project map in a browser](docs/images/project-map-browser.png)
+
+![The fleet view at / on the served dashboard: one card per project, stat tiles above, and a Needs you column (example projects)](docs/images/dashboard-fleet.png)
 
 **Opening it:**
 
@@ -124,6 +128,8 @@ The plugin holds no token and makes no network call of its own. **After you upgr
 ## Configuration
 
 Talos reads two JSON files: the repo's `talos.pipeline.json` and your user-level `~/.talos/talos.pipeline.json`. Inside `talos.sh run` the repo file is the base branch's committed copy, read from `origin` at run start, so a PR's own change to `talos.pipeline.json` applies once it merges ([Layers](docs/reference.md#layers)). The user file can also hold a `projects` section keyed by `owner/repo`: the entry for the checkout you are in is a config layer of its own, above the repo file and below the environment — your own choice for one repository (a local LLM profile, a path that exists only on your machine) that is never committed. See [Per-project user overrides](docs/reference.md#per-project-user-overrides). Edit them by hand, or run `bash ~/.talos/scripts/talos.sh settings` for a local page (127.0.0.1 only, closes when idle) that shows every key at every layer, edits it per role, profile and project, and offers the raw JSON with the same checks. See [Settings page](docs/reference.md#settings-page). `talos.sh ui` serves that page together with the project's [map](#project-map): the link it prints opens the dashboard, and the dashboard's **Settings** tab links into the settings form.
+
+![The settings page's profile cards: the active profile framed, each value marked with the file it comes from or the layer it inherits from (example profiles)](docs/images/settings-profile-cards.png)
 
 _Screenshot placeholder: the settings page._
 
