@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: `install.sh --global` now updates the `talos` plugin itself after installing it (#1295). Claude Code loads a versioned copy of the plugin taken at install or update time, not the checkout, so after a version bump every session kept running the previous version's playbooks until `claude plugin update talos@talos` was run by hand. A successful `claude plugin install talos@talos` is now followed by that update (never fatal: a failure prints a notice naming the command to run yourself, the same guard as the agent-skills update), and the closing note says the plugin is a copy this run refreshed and open Claude Code sessions need a restart (or `/reload-plugins`) to load it.
 
 ## [0.26.0] - 2026-12-09
 - docs: the README shows the served dashboard's fleet view and the settings page's profile cards, refreshes the project map screenshot, and says how to run several lanes at once (`talos.sh run --lane auto`).

@@ -182,6 +182,7 @@
 190 test-install-harness.sh
 31 test-install-manifest.sh
 20 test-install-oracles.sh
+13 test-install-plugin-self-update.sh
 90 test-install-statusline.sh
 17 test-install.sh
 4 test-instructions.sh
