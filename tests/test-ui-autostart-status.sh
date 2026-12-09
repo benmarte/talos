@@ -4,7 +4,9 @@
 #   AC1 no ui.json in a repo with a Talos config: one draw of the status line
 #       returns in under 2 s and starts a server; within 10 s <TALOS_HOME>/ui.json
 #       passes talos_ui_record.read(); the next draw links `dashboard ↗` at that
-#       record's port and token.
+#       record's port and token. A checkout without its own talos.pipeline.json
+#       (a global config alone) draws the plain hint and starts nothing: no
+#       unrelated repo is adopted into the fleet by a status-line draw (#1290).
 #   AC2 two draws at the same time with no ui.json leave exactly one listening
 #       server (the start lock).
 #   AC3 dashboard.autostart false in the global file: no server, the plain hint
@@ -44,6 +46,10 @@ printf '%s\n' '{"vcs": {"provider": "github", "repo": "acme/widget"}}' > "$REPO/
 # REPO_REAL -- the physical path: the server is handed `git rev-parse --show-toplevel`,
 # which resolves the /var -> /private/var symlink macOS mktemp returns.
 REPO_REAL="$(cd "$REPO" && pwd -P)" || exit 1
+# SANDBOX_REAL -- the same resolution for the sandbox root: every server this
+# file starts (either fixture repo, either way in) carries a --repo path under
+# it, so one pattern counts them all.
+SANDBOX_REAL="$(cd "$SANDBOX" && pwd -P)" || exit 1
 
 export TALOS_HOME="$GHOME"
 unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE PIPELINE_CONFIG TALOS_SETTINGS_IDLE_S \
@@ -123,13 +129,15 @@ except OSError:
 print("link" if stat.S_ISLNK(st.st_mode) else "regular %s" % oct(stat.S_IMODE(st.st_mode)))' "$1"
 }
 
-# server_pids -- the pids of the dashboard servers serving THIS fixture repo. The
-# status line spawns `talos.sh ui --no-open --repo <toplevel>` and start_ui below
-# names the repo the same way, so the exec'd server carries the path in its argv
-# and one pid per server is counted whichever way it was started.
-server_pids() { pgrep -f "talos-settings\.py.*--repo ${REPO_REAL}" 2>/dev/null | tr '\n' ' '; }
+# server_pids -- the pids of the dashboard servers serving EITHER fixture repo
+# (both live under the sandbox). The status line spawns `talos.sh ui --no-open
+# --repo <toplevel>` and start_ui below names the repo the same way, so the
+# exec'd server carries the path in its argv and one pid per server is counted
+# whichever way it was started.
+server_pids() { pgrep -f "talos-settings\.py.*--repo ${SANDBOX_REAL}" 2>/dev/null | tr '\n' ' '; }
 server_count() { printf '%s' "$(server_pids)" | wc -w | tr -d ' '; }
 gone() { [ -z "$(server_pids)" ]; }
+any_server() { [ -n "$(server_pids)" ]; }
 
 # ── the server harness (direct starts: AC5, AC6) ──────────────────────────────
 PIDS=""
@@ -186,6 +194,17 @@ time.sleep(300)' > "$SANDBOX/squat.out" 2> "$SANDBOX/squat.err" &
   [ -n "$SQUAT_PORT" ]
 }
 squat_line() { [ -s "$SANDBOX/squat.out" ]; }
+# free_port -- print a port nothing listens on (bind :0, read it, let go). The
+# two untrusted-saved-file fixtures below point their file at such a port, so
+# a removed file gate would read it, bind it and hand back its token: the
+# token assertion is what notices the gate is gone (#1290 review).
+free_port() {
+  python3 -I -c 'import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()'
+}
 unsquat() { [ -n "${SQUAT_PID:-}" ] && kill "$SQUAT_PID" 2>/dev/null; wait "${SQUAT_PID:-0}" 2>/dev/null; SQUAT_PID=""; }
 
 # ── positive control: the counter sees a server this file starts ──────────────
@@ -222,6 +241,26 @@ assert_contains "$OUT" "$DASH" "AC1 with the dashboard ↗ link text"
 assert_not_contains "$OUT" "starting" "AC1 the link replaces the starting note"
 assert_not_contains "$OUT" "$HINT" "AC1 and the plain hint"
 stop_ui
+
+# ── AC1 scope: a checkout without its own config starts nothing ───────────────
+# A global talos.pipeline.json alone draws the idle line, but a draw must not
+# adopt an unrelated checkout into the fleet: the start is for a repo with its
+# own talos.pipeline.json (#1290 review).
+reset_state
+REPO2="$SANDBOX/repo2"
+mkdir -p "$REPO2" || exit 1
+git -c init.defaultBranch=main -C "$REPO2" init -q || exit 1
+git -C "$REPO2" -c user.name=talos -c user.email=talos@example.com commit -q --allow-empty -m init || exit 1
+git -C "$REPO2" remote add origin git@github.com:acme/unrelated.git || exit 1
+printf '%s\n' '{"vcs": {"provider": "github"}}' > "$GHOME/talos.pipeline.json" || exit 1
+OUT2="$(cd "$REPO2" && printf '' | bash "$STATUS" --line 2>"$SANDBOX/err2.txt")"; RC2=$?
+assert_eq "0" "$RC2" "AC1 a config-less checkout still draws the idle line"
+assert_contains "$OUT2" "$HINT" "AC1 and keeps the plain hint there"
+# the spawn is detached: give it a moment, then assert the absence is real.
+wait_until 3 any_server || :
+assert_eq "0" "$(server_count)" "AC1 a checkout without its own talos.pipeline.json starts no server"
+assert_file_absent "$LOCK" "AC1 and takes no start lock"
+rm -f "$GHOME/talos.pipeline.json"
 
 # ── AC2: two simultaneous draws, one server ───────────────────────────────────
 reset_state
@@ -282,26 +321,33 @@ SAVED_TOKEN="$(printf 'b%.0s' $(seq 64))"
 write_bind "$BIND" "$SQUAT_PORT" "$SAVED_TOKEN" 600 || exit 1
 start_ui taken-port
 assert_not_eq "$SQUAT_PORT" "$SRV_PORT" "AC6 a taken saved port: another one is bound"
-assert_eq "$SAVED_TOKEN" "$SRV_TOKEN" "AC6 the saved token is kept"
+# the published URL was saved-port + saved-token: whoever holds that port now
+# reads the token off any old link followed there, so a moved server must not
+# keep serving under it (#1290 review).
+assert_not_eq "$SAVED_TOKEN" "$SRV_TOKEN" "AC6 a server moved off the saved port mints a fresh token"
 assert_contains "$SRV_URL" ":${SRV_PORT}/" "AC6 the new port is the one printed in ui="
-assert_eq "$SRV_PORT" "$(bind_field port)" "AC6 and saved for the next start"
+assert_eq "$SRV_PORT" "$(bind_field port)" "AC6 and the new port is saved for the next start"
+assert_eq "$SRV_TOKEN" "$(bind_field token)" "AC6 with the fresh token, not the published one"
 assert_eq "regular 0o600" "$(file_kind "$BIND")" "AC6 the saved file is mode 0600"
 stop_ui
 
-# a symlinked saved file is not read, and is replaced by a private regular file
+# a symlinked saved file is not read, and is replaced by a private regular
+# file. Its port is free on purpose: were the gate removed the file would be
+# read, the port bound, and the token below come back in the URL.
+FREE_PORT="$(free_port)" || exit 1
 rm -f "$BIND"
-write_bind "$SANDBOX/real-bind.json" "$SQUAT_PORT" "$SAVED_TOKEN" 600 || exit 1
+write_bind "$SANDBOX/real-bind.json" "$FREE_PORT" "$SAVED_TOKEN" 600 || exit 1
 ln -s "$SANDBOX/real-bind.json" "$BIND" || exit 1
 start_ui symlinked
-assert_not_eq "$SQUAT_PORT" "$SRV_PORT" "AC6 a symlinked saved file is ignored"
+assert_not_eq "$SAVED_TOKEN" "$SRV_TOKEN" "AC6 a symlinked saved file is ignored (its token is not reused)"
 assert_eq "regular 0o600" "$(file_kind "$BIND")" "AC6 and replaced by a private regular file"
 stop_ui
 
 # a group- or world-readable saved file is not read, and is replaced at 0600
 rm -f "$BIND"
-write_bind "$BIND" "$SQUAT_PORT" "$SAVED_TOKEN" 644 || exit 1
+write_bind "$BIND" "$FREE_PORT" "$SAVED_TOKEN" 644 || exit 1
 start_ui world-readable
-assert_not_eq "$SQUAT_PORT" "$SRV_PORT" "AC6 a mode-0644 saved file is ignored"
+assert_not_eq "$SAVED_TOKEN" "$SRV_TOKEN" "AC6 a mode-0644 saved file is ignored (its token is not reused)"
 assert_eq "regular 0o600" "$(file_kind "$BIND")" "AC6 and replaced by a mode-0600 file"
 stop_ui
 unsquat
