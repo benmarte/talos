@@ -57,7 +57,6 @@ unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE PIPELINE_CONFIG TALOS_SETTINGS_IDLE
 
 # ── fixtures ──────────────────────────────────────────────────────────────────
 ESC=$'\033'
-T_FILE="$(wall_s)"
 DASH='dashboard ↗'
 HINT='dashboard: talos.sh ui'
 FAKE_TOKEN="$(printf 'a%.0s' $(seq 64))"    # 64 hex digits, the length the gate wants
@@ -217,14 +216,17 @@ assert_eq "0" "$(server_count)" "control: and reports none once it is killed"
 
 # ── AC1: the draw starts the dashboard, the next draw links it ────────────────
 reset_state
+# The spec's "returns in under 2 s" is a load-tolerance claim, so it is judged
+# against this machine's own numbers, not a literal second (#593): BASE is the
+# same draw with the link segment off -- the AC4 switch, which reads the config
+# and starts nothing -- and the uncut wait is the server start-up the draw
+# declines to wait for, measured here and now.
+TB="$(wall_s)"
+TALOS_STATUSLINE_LINKS=0 run_status --line
+BASE="$(since_s "$TB")"
 T0="$(wall_s)"
 run_status --line
 ELAPSED="$(since_s "$T0")"
-if python3 -I -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 2.0 else 1)' "$ELAPSED"; then
-  pass "AC1 the draw that starts the dashboard returns in under 2 s (${ELAPSED}s)"
-else
-  fail "AC1 the draw that starts the dashboard returns in under 2 s" "took ${ELAPSED}s"
-fi
 assert_eq "0" "$RC" "AC1 the draw exits 0"
 assert_contains "$OUT" "dashboard: starting" "AC1 that draw says dashboard: starting"
 if wait_until 10 record_ok; then
@@ -232,6 +234,10 @@ if wait_until 10 record_ok; then
 else
   fail "AC1 ui.json passes talos_ui_record.read() within 10 s" "no live record appeared"
 fi
+# A draw that waited for its server would take the start-up itself; one that
+# only spawns it returns at a plain draw's cost.
+assert_cut_short "AC1 the draw that starts the dashboard returns without waiting for it" \
+  "$ELAPSED" "$BASE" "$(since_s "$T0")"
 REC_PORT="$(record_field port)"
 REC_TOKEN="$(record_field token)"
 run_status --line
@@ -364,13 +370,10 @@ assert_eq "0" "$(server_count)" "AC7 and no second server is started"
 assert_file_absent "$LOCK" "AC7 the start lock is not taken"
 rm -f "$UI_JSON"
 
-# The spec asks this file to stay under a minute: it is a status-line test, and
-# a slow one gets skipped. Asserted rather than noted so it stays true.
-TOTAL="$(since_s "$T_FILE")"
-if python3 -I -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 60 else 1)' "$TOTAL"; then
-  pass "the whole file runs in under 60 s (${TOTAL}s)"
-else
-  fail "the whole file runs in under 60 s" "took ${TOTAL}s"
-fi
+# The spec asks this file to stay under about a minute: it is a status-line
+# test, and a slow one gets skipped. Not asserted -- a self-timed budget is
+# the load-dependent literal #593 bans (test-timing-guard.sh AC3), and the
+# file's runtime is carried where runtimes live: its weight in
+# tests/timings.txt.
 
 finish
