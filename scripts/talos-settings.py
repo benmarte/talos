@@ -12,7 +12,12 @@ settings page. Its routes are `/` the fleet view of every registered project,
 A foreground server on 127.0.0.1 only: no daemon. While it runs it records
 itself in <TALOS_HOME>/ui.json (talos_ui_record.py) so that a second `talos.sh
 ui` prints this server's URL instead of starting another listener, and the
-status line can link the dashboard; it removes the record when it exits. The
+status line can link the dashboard; it removes the record when it exits. It
+saves the port and token it bound in <TALOS_HOME>/ui.bind.json and reuses them
+when it starts again, so the URL a statusline link or a bookmark holds survives
+a restart (#1287); the status line may be the one that starts this command, and
+what it starts is still this: a server that exits when the page stops being
+looked at. The
 one request that writes a config file is POST /save
 (talos_settings_save.py; the checks and moves of talos_settings_raw.py write
 nothing); the project list is the map's registry, changed only through
@@ -100,7 +105,7 @@ STAGE_COLUMNS = (("model", "Model", "model"), ("runner", "Runner", "runner"),
 # table gains later and no group names joins Pipeline, so no key is unreachable.
 GROUPS = (("agents-models", "Agents & models", ("agents", "roles", "execution")),
           ("pipeline", "Pipeline", ("base_branch", "repo", "vcs", "pipeline", "identity", "comments",
-                                    "markers", "hooks", "events", "map")),
+                                    "markers", "hooks", "events", "map", "dashboard")),
           ("review-gates", "Review gates", ("review", "developer", "docs", "pr")),
           ("verify-tests", "Verify & tests", ("verify", "qa")),
           ("merge-ci", "Merge & CI", ("merge", "ci")),
@@ -1654,7 +1659,9 @@ def main():
     # server already listening, so this command points at it and binds nothing
     # -- no adopt, no render, no port. The record's own token rides along, so
     # the page opens without a typed one.
-    record_path = talos_ui_record.path(os.path.dirname(global_config_path()))
+    home = os.path.dirname(global_config_path())
+    record_path = talos_ui_record.path(home)
+    saved_path = talos_ui_record.bind_path(home)
     live = talos_ui_record.read(record_path)
     if live:
         url = talos_ui_record.url(live["port"], live["token"], start_page(project, args.ui))
@@ -1664,12 +1671,28 @@ def main():
     if project:  # before the URL is printed: the first page lists it
         project = talos_settings_projects.adopt(global_config_path(), project)
     scope = Scope(load_table(), project, {})
+    # A URL that survives a restart (#1287): the address the last server bound
+    # and the token it minted are saved in this same private home, so the next
+    # one answers the link a statusline draw or a bookmark already holds. An
+    # explicit --port outranks the saved port; a saved file that fails the gate
+    # -- a symlink, a readable one, another home's -- is not read at all, and
+    # the address actually bound below replaces it.
+    saved = talos_ui_record.read_bind(saved_path) or {}
+    port = args.port or saved.get("port") or 0
     try:
-        server = Server(("127.0.0.1", args.port), Handler)
+        server = Server(("127.0.0.1", port), Handler)
     except OSError as error:
-        sys.exit("settings: cannot listen on 127.0.0.1:%d: %s" % (args.port, error.strerror))
+        if args.port or port == 0:
+            # A port asked for by name is a request, not a hint: say so.
+            sys.exit("settings: cannot listen on 127.0.0.1:%d: %s" % (port, error.strerror))
+        # Someone else took the saved port since: any free one will do, and the
+        # next start is told which one that was.
+        try:
+            server = Server(("127.0.0.1", 0), Handler)
+        except OSError as free_error:
+            sys.exit("settings: cannot listen on 127.0.0.1: %s" % free_error.strerror)
     server.scope = scope
-    server.token = secrets.token_hex(32)
+    server.token = saved.get("token") or secrets.token_hex(32)
     server.save_lock = threading.Lock()
     server.flight_lock = threading.Lock()  # guards in_flight and last_request
     server.in_flight = 0
@@ -1682,6 +1705,15 @@ def main():
         sys.stderr.write("settings: no ui.json record (%s): a second `talos.sh ui` would start "
                          "another server, and the status line cannot link this one\n"
                          % type(error).__name__)
+    # Save the address that was actually bound -- a saved port that was taken
+    # left us on another one, and this is the only place that fact is written
+    # down. Best effort like the record: without it the next start simply picks
+    # a new port and prints that.
+    try:
+        talos_ui_record.write_bind(saved_path, server.server_port, server.token)
+    except OSError as error:
+        sys.stderr.write("settings: no saved address (%s): the next `talos.sh ui` will answer "
+                         "a different URL (%s)\n" % (type(error).__name__, error.strerror))
 
     closing = []
     for number in (signal.SIGINT, signal.SIGTERM):

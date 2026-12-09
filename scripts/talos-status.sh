@@ -59,8 +59,15 @@
 #          live server), and <file> is the entry talos-map.py's locate() names
 #          in <TALOS_HOME>/maps/index.json. The registry naming no page of this
 #          repo's links the fleet view `/` instead. With no record that passes
-#          the gate the segment is the plain text `dashboard: talos.sh ui`: the
-#          status line never links a page on disk and never starts a server.
+#          the gate the status line starts one (#1287): `talos.sh ui --no-open
+#          --repo <this checkout>` in its own session, and this draw says the
+#          plain text `dashboard: starting`. The next draw links it. A lock
+#          beside the record (<TALOS_HOME>/ui.start.lock, ignored once older
+#          than 30 s) keeps a burst of draws from starting a server each, and
+#          dashboard.autostart: false -- or TALOS_STATUSLINE_LINKS=0 -- leaves
+#          the segment the plain `dashboard: talos.sh ui` and starts nothing.
+#          It never links a page on disk: the link is only ever true because a
+#          server wrote the record it points at.
 #   board  board.url when it is an http(s) URL; else Azure DevOps
 #          <vcs.azure.org_url>/<project>/_boards/board/t/<team>/<board> (the
 #          board.azure_team and board.azure_board keys, each part percent-encoded)
@@ -73,9 +80,10 @@
 # (and so without any escape byte).
 #
 # Config (data only, JSON): roles.*, events.path, board.enabled, board.url,
-# board.azure_team, board.azure_board, vcs.provider, vcs.repo (else repo) and
-# vcs.azure.org_url / vcs.azure.project from the project's
-# talos.pipeline.json (git toplevel) over ${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json.
+# board.azure_team, board.azure_board, dashboard.autostart, vcs.provider,
+# vcs.repo (else repo) and vcs.azure.org_url / vcs.azure.project from the
+# project's talos.pipeline.json (git toplevel) over
+# ${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json.
 # Log: <git common dir>/<events.path>, default talos/events.jsonl (#517). A path
 # that is absolute, leaves the common dir, or is a symlink means no log. The file
 # is opened O_NOFOLLOW|O_NONBLOCK, must be regular, and only its last 16 MB is
@@ -130,7 +138,7 @@ TALOS_BRANCH_PREFIX_ALT=""
 [ ! -f "$SCRIPT_DIR/pipeline-contract.sh" ] || . "$SCRIPT_DIR/pipeline-contract.sh" 2>/dev/null || :
 export TALOS_BRANCH_PREFIX_ALT
 python3 -I -B - "$SCRIPT_DIR" "$_common" "$_top" "$_branch" "$_remote" <<'PYEOF'
-import calendar, glob, importlib, json, os, re, select, signal, stat, sys, time, urllib.parse
+import calendar, glob, importlib, json, os, re, select, signal, stat, subprocess, sys, time, urllib.parse
 
 scripts_dir, common, top, branch, remote = sys.argv[1:6]
 DEBUG = os.environ.get("TALOS_STATUS_DEBUG") == "1"
@@ -206,7 +214,7 @@ for path in (os.path.join(home, "talos.pipeline.json"), os.path.join(top, "talos
     if path and os.path.isfile(path):
         has_config = True
     d = read_json(path) if path else {}
-    for key in ("roles", "events", "board", "vcs"):
+    for key in ("roles", "events", "board", "dashboard", "vcs"):
         if isinstance(d.get(key), dict):
             merge(cfg.setdefault(key, {}), d[key])
     if isinstance(d.get("repo"), str):
@@ -251,14 +259,79 @@ def dashboard_url(provider, repo, az):
     """This project's page on the one running dashboard server (#1237): its map
     page when the registry names one, else the fleet view. "" when no server
     recorded itself in <TALOS_HOME>/ui.json -- nothing is ever linked at a
-    path on disk, and no server is started to make the link true. Imported the
-    way talos-map is: a home without the module gets the plain hint."""
+    path on disk. Reading is all this does; the caller decides whether to
+    start a server and say so (#1287). Imported the way talos-map is: a home
+    without the module gets the plain hint."""
     ui = importlib.import_module("talos_ui_record")
     record = ui.read(ui.path(home))
     if not record:
         return ""
     name = map_page(provider, repo, az)
     return ui.url(record["port"], record["token"], "/map/" + name if name else "/")
+
+
+START_LOCK = "ui.start.lock"    # beside ui.json: one start at a time (#1287)
+START_STALE_S = 30              # older than this, the spawn that took it is gone
+
+
+def start_dashboard():
+    """Start this checkout's dashboard and return True when one is on its way
+    (#1287). Returns False when nothing is to be started, so the draw says the
+    command instead.
+
+    The draw must return at once, so nothing here waits for the server: this
+    draw says `dashboard: starting`, the next one links the record the server
+    writes. It is started detached, in its own session with its own stdio -- the
+    status line has no terminal of its own to leave a server attached to, and
+    Popen closes the fds it inherits rather than passing the draw's fd 3 down.
+    `talos.sh ui` keeps its own rule that a second one points at the server
+    already listening, and exits idle when nobody looks at the page: Talos still
+    runs no daemon.
+
+    A lock taken with O_EXCL is what makes "start it when it is down" mean one
+    server and not one per draw: whoever takes it spawns, anyone who finds it
+    held reports the start already in flight. It is ignored once older than
+    START_STALE_S, so a spawn killed before it listened cannot wedge the
+    dashboard. Nothing is started outside a repo with a Talos config, and
+    dashboard.autostart: false in either config file restores the draw that
+    only reports."""
+    if not has_config or not top:
+        return False
+    if section("dashboard").get("autostart") is False:
+        return False
+    lock = os.path.join(home, START_LOCK)
+    try:
+        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            if time.time() - os.stat(lock).st_mtime <= START_STALE_S:
+                return True  # a draw a moment ago already started one
+            os.unlink(lock)
+        except OSError:
+            return True
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except OSError:
+            return True  # lost the race to another draw: its server is coming
+    except OSError:
+        return False  # a home we cannot write starts nothing
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write("%d\n" % os.getpid())
+    except OSError:
+        pass  # the lock is taken either way; what it holds is the pid's company
+    try:
+        subprocess.Popen(["bash", os.path.join(scripts_dir, "talos.sh"), "ui", "--no-open",
+                          "--repo", top], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        dbg("dashboard start: %s" % type(e).__name__)
+        try:
+            os.unlink(lock)  # nothing is coming: let the next draw try
+        except OSError:
+            pass
+        return False
+    return True
 
 
 def board_url(provider, repo, az):
@@ -282,8 +355,9 @@ def board_url(provider, repo, az):
 
 def link_parts():
     """The link suffix, "" when links are off. Never raises. The dashboard
-    always has a segment: the link when a server recorded itself, the command
-    that starts one when none did (#1237)."""
+    always has a segment: the link when a server recorded itself, `starting`
+    when this draw started one, and the command that starts one where nothing
+    is to be started (#1237, #1287)."""
     if os.environ.get("TALOS_STATUSLINE_LINKS") == "0":
         return ""
     vcs = section("vcs")
@@ -294,7 +368,14 @@ def link_parts():
     except Exception as e:
         dbg("dashboard link: %s" % type(e).__name__)
         url = ""
-    out = " · " + (osc(url, "dashboard ↗") if url else "dashboard: talos.sh ui")
+    starting = False
+    if not url:
+        try:
+            starting = start_dashboard()
+        except Exception as e:
+            dbg("dashboard start: %s" % type(e).__name__)
+    out = " · " + (osc(url, "dashboard ↗") if url
+                   else "dashboard: starting" if starting else "dashboard: talos.sh ui")
     try:
         url = board_url(provider, repo, az)
     except Exception as e:
