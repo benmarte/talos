@@ -278,17 +278,24 @@ SETTINGS_CSS = (BASE +
     # the page layout: the side menu beside the main column, stacked on a phone
     ".layout{display:flex;align-items:flex-start;gap:18px}"
     "nav.side{padding:14px 8px 14px 16px;width:220px;flex:none;display:flex;flex-direction:column;gap:1px}"
-    "nav.side a{display:flex;justify-content:space-between;gap:12px;padding:5px 9px;border-radius:var(--r-md);color:var(--ink);font-weight:600;font-size:13px}"
+    "nav.side a{display:flex;justify-content:space-between;gap:12px;padding:7px 10px;border-radius:var(--r-md);color:var(--ink);font-weight:600;font-size:14.5px}"
     "nav.side a span+span{color:var(--faint);font:500 11.5px var(--mono)}"
     "nav.side a:hover{background:var(--panel);text-decoration:none}"
     "nav.side .rule{height:1px;background:var(--line);margin:8px 6px}"
-    "main{padding:14px 16px 110px;flex:1;min-width:0;overflow-x:auto}"
+    # the settings main column reads a step larger than the rest of the UI
+    "main{padding:14px 16px 110px;flex:1;min-width:0;overflow-x:auto;font-size:15px;line-height:1.6}"
+    "main table{font-size:14px}"
+    # every section of a settings page: title, one muted line, content
+    ".sintro{margin:0 0 16px;color:var(--muted);font-size:13.5px;max-width:80ch}"
+    ".bhead+.sintro{margin-top:8px}"
+    ".choice{margin:0 0 16px;color:var(--muted);font-size:13.5px}"
+    ".choice label{font-weight:650;color:var(--ink)}"
     "aside{padding:12px 16px;max-width:360px}"
     "small{display:block;color:var(--faint)}"
     "code{font-family:var(--mono);font-size:.92em;overflow-wrap:anywhere}"
     ".set{font-weight:700}"
     ".inherited{font-style:italic;color:var(--muted)}"
-    ".value{display:inline-block;overflow-wrap:anywhere;font-family:var(--mono);font-size:12.5px}"
+    ".value{display:inline-block;overflow-wrap:anywhere;font-family:var(--mono);font-size:13px}"
     ".effective{background:var(--accent-bg);color:var(--accent-ink);border-radius:var(--r-sm);padding:1px 7px;font-weight:650}"
     ".card{border:1px solid var(--line);background:var(--panel);border-radius:var(--r)}"
     ".banner{background:var(--redo-bg);border:1px solid var(--rail);border-radius:var(--r-md);padding:6px 10px;color:var(--redo);margin:8px 16px}"
@@ -301,49 +308,92 @@ SETTINGS_CSS = (BASE +
     ".pill.grey{background:var(--todo-bg);color:var(--muted)}"
     ".pill.amber{background:var(--redo-bg);color:var(--redo)}"
     ".dim{color:var(--muted);font-style:italic}"
-    # groups and blocks of a settings page
-    ".group{margin:0 0 26px}"
-    ".group>h2{font:700 18px var(--sans);margin:4px 0 12px}"
+    # groups and blocks of a settings page. A group is the recessed panel the
+    # cards sit in: the page tint, a hairline, no shadow -- the cards carry the
+    # elevation, so they read as raised surfaces against it (#1239 redesign).
+    ".group{margin:0 0 32px;padding:22px 24px;background:var(--bg-2);border-color:var(--line);box-shadow:none}"
+    ".group>h2{font:700 20px var(--sans);margin:0 0 2px;letter-spacing:-.015em}"
     ".group h3{font:700 14px var(--sans);margin:18px 0 8px}"
+    # a group's block titles: small caps labels with a fading rule, so the
+    # blocks read as sections rather than one long list (the only uppercase
+    # small text on the page: labels inside cards are sentence case)
+    ".group>h3,.group .bhead h3{display:flex;align-items:center;gap:12px;font:700 11px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:32px 0 10px}"
+    ".group>h3::after{content:\"\";flex:1;height:1px;background:linear-gradient(90deg,var(--line-2),transparent)}"
+    ".group .bhead{margin:32px 0 0}.group .bhead h3{margin:0 auto 0 0}"
     ".group h4{font:700 12px var(--mono);color:var(--muted);margin:14px 0 6px}"
     ".bhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}"
     ".bhead h3{margin-right:auto}"
     ".tablebox{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);max-width:100%}"
     ".tablebox table{min-width:560px}"
     # the summary card
-    ".summary{padding:16px 18px;margin-bottom:22px;border-color:var(--line-2)}"
+    ".summary{padding:22px 24px;margin-bottom:32px;border-color:var(--line-2);box-shadow:var(--sh-2);background:radial-gradient(120% 140% at 0 0,var(--accent-bg),transparent 55%),var(--panel)}"
     ".summary .title{font:700 10.5px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}"
-    ".summary h2{font:700 20px var(--sans);margin:6px 0 6px;overflow-wrap:anywhere}"
+    ".summary h2{font:700 24px/1.2 var(--sans);margin:6px 0 6px;letter-spacing:-.02em;overflow-wrap:anywhere}"
     ".summary h2::first-letter{text-transform:uppercase}"
-    ".summary p{margin:0 0 12px;color:var(--ink);overflow-wrap:anywhere}"
-    ".summary .where{font-weight:650}"
-    ".minitiles{display:flex;flex-wrap:wrap;gap:8px}"
-    ".minitile{border:1px solid var(--line);border-radius:var(--r-md);padding:7px 12px;background:var(--panel-2);min-width:110px}"
-    ".minitile b{display:block;font:650 15px var(--mono);overflow-wrap:anywhere}"
-    ".minitile small{font-size:11.5px;color:var(--muted)}"
-    # profile cards
-    ".pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}"
-    ".pcard{padding:12px 14px;display:flex;flex-direction:column;gap:6px}"
-    ".pcard.active{border-color:var(--accent);box-shadow:var(--glow)}"
-    ".pcard.chosen{outline:2px solid var(--rail)}"
+    ".summary p{margin:0 0 16px;color:var(--muted);font-size:13px;max-width:900px;overflow-wrap:anywhere}"
+    ".summary .where{font-weight:650;color:var(--ink)}"
+    # the sentence as rows: one per runner and model, its stages as chips
+    ".runs{display:flex;flex-direction:column;gap:8px;margin:0 0 18px}"
+    ".run{display:grid;grid-template-columns:minmax(150px,230px) minmax(0,1fr);gap:14px;align-items:center;padding:12px 16px;border:1px solid var(--line-2);border-radius:var(--r-md);background:var(--raised);box-shadow:var(--sh)}"
+    ".run.main{border-left:3px solid var(--accent)}"
+    ".runon{min-width:0}.runon b{display:block;font:700 14px/1.3 var(--mono);overflow-wrap:break-word}"
+    ".runon em{font:500 11.5px var(--sans);font-style:normal;color:var(--muted)}"
+    ".runs ul,.proles ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}"
+    ".runs li{padding:4px 12px;border-radius:999px;background:var(--panel);border:1px solid var(--line-2);font:600 13px var(--sans)}"
+    ".runs li.off{background:none;border-style:dashed;color:var(--muted);text-decoration:line-through}"
+    ".minitiles{display:flex;flex-wrap:wrap;gap:10px}"
+    ".minitile{border:1px solid var(--line-2);border-radius:var(--r-md);padding:10px 14px;background:var(--raised);box-shadow:var(--sh);min-width:130px}"
+    ".minitile b{display:block;font:650 18px var(--mono);overflow-wrap:anywhere}"
+    ".minitile small{font-size:13px;color:var(--muted)}"
+    # profile cards: every profile a raised card on the recessed group panel --
+    # the row filled, equal heights, the action pinned to the bottom, a lift on
+    # hover. Inherited values sit muted and italic with a chip naming their
+    # source; a chip on a set value names the file that set a merged profile.
+    ".pcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px;align-items:stretch}"
+    ".pcard{position:relative;overflow:hidden;min-width:0;display:flex;flex-direction:column;gap:14px;padding:20px;background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r);box-shadow:var(--sh-2);transition:border-color .15s,box-shadow .15s,transform .15s}"
+    ".pcard:hover{transform:translateY(-1px);border-color:var(--accent);box-shadow:var(--sh-2),0 0 0 3px var(--accent-bg)}"
+    ".pcard.active{border-color:var(--accent);box-shadow:var(--glow),var(--sh-2)}"
+    ".pcard.active::before{content:\"\";position:absolute;inset:0 0 auto;height:3px;background:linear-gradient(90deg,var(--accent),var(--prof),transparent)}"
+    ".pcard.chosen{border-color:var(--rail);box-shadow:0 0 0 1px var(--rail),var(--sh-2)}"
     ".pcard .phead{display:flex;flex-wrap:wrap;gap:6px;align-items:center}"
-    ".pcard .phead h3{font:700 14px var(--mono);margin:0 auto 0 0}"
-    ".pcard dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 10px;margin:0;font-size:12px}"
-    ".pcard dt{color:var(--muted)}.pcard dd{margin:0;font-family:var(--mono);overflow-wrap:anywhere}"
+    ".pcard .phead h3{font:700 18px var(--mono);margin:0 auto 0 0;letter-spacing:-.01em;text-transform:none;color:var(--ink)}"
+    ".pmodel small,.proles small{font:650 13px var(--sans);letter-spacing:0;text-transform:none;color:var(--muted);margin-bottom:4px}"
+    ".pmodel b{display:block;font:650 20px/1.3 var(--mono);overflow-wrap:break-word;color:var(--ink)}"
+    ".pcard dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 16px;margin:0;font-size:14px;padding:14px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}"
+    ".pcard dt{color:var(--muted);font-size:13px}.pcard dd{margin:0;font-family:var(--mono);overflow-wrap:break-word}"
+    ".pcard dd .chip{margin-left:8px;vertical-align:1px}"
+    ".proles p{margin:0;font-size:13.5px}"
+    ".proles li{display:inline-flex;align-items:baseline;gap:5px;padding:3px 11px;border-radius:999px;background:var(--raised);border:1px solid var(--line);font:600 13px var(--sans)}"
+    ".proles li.own{background:var(--accent-bg);color:var(--accent-ink)}"
+    ".proles li i{font:500 12px var(--mono);font-style:normal}"
+    ".pfoot{margin-top:auto;display:flex;flex-direction:column;gap:6px}"
+    ".pfoot p{margin:0;display:flex;flex-wrap:wrap;gap:6px}"
+    ".pfoot>.btn{width:100%;padding:8px 12px}"
+    ".btn.inuse[disabled]{opacity:1;background:var(--done-bg);color:var(--done);border-color:transparent}"
     # the Stages table
     # the row label is a <th>: undo the column-header look (uppercase, spaced, faint)
-    "table.stages th[scope=row]{text-align:left;text-transform:none;letter-spacing:normal;font:400 13px/1.4 var(--sans);color:var(--ink);vertical-align:top}"
-    "table.stages th[scope=row] a{font:600 13.5px var(--sans);color:var(--ink)}"
-    "table.stages .desc{font-size:11.5px;color:var(--muted);margin-top:2px;min-width:180px}"
+    "table.stages th:first-child{width:32%}"
+    "table.stages tr:first-child th:nth-child(2){width:76px}"
+    "table.stages th,table.stages td{padding:14px 16px;vertical-align:middle}"
+    "table.stages th[scope=row]{text-align:left;text-transform:none;letter-spacing:normal;font:400 13px/1.4 var(--sans);color:var(--ink)}"
+    "table.stages th[scope=row] a{font:650 14px var(--sans);color:var(--ink)}"
+    "table.stages .desc{font-size:12px;color:var(--muted);margin-top:2px;min-width:180px}"
     "table.stages td{white-space:nowrap}"
+    "table.stages tr:has(input[role=switch]:not(:checked)) th[scope=row] a{color:var(--muted);text-decoration:line-through}"
     ".cellv{border:0;background:none;padding:0;cursor:pointer;color:inherit;font:inherit;text-align:left}"
     ".cellv:hover .value{text-decoration:underline dotted}"
-    ".value.pill{background:var(--todo-bg);color:var(--ink);font-weight:600}"
-    ".src{font-size:11px;color:var(--muted)}"
+    ".value.pill{background:var(--raised);border:1px solid var(--line);color:var(--ink);font:600 12px var(--mono);padding:3px 10px}"
+    "table.stages .value.dim{font:italic 12px var(--sans);color:var(--muted)}"
+    ".src{font-size:12px;color:var(--muted);margin-top:4px}"
+    # the source line says how the value got there; the words are CSS so the
+    # DOM text stays exactly what brief() returns
+    ".src.src-inh::before{content:\"inherited from \"}"
+    ".src.src-set::before{content:\"set in \"}"
     ".layers{font-size:11px;color:var(--muted);white-space:normal}"
     # the agent-wide cards
-    ".kvcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:14px}"
-    ".kv{padding:12px 14px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}"
+    ".kvcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:14px}"
+    ".kv{padding:18px 20px;display:flex;flex-direction:column;gap:6px;align-items:flex-start;background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r);box-shadow:var(--sh-2);min-width:0}"
+    ".kv>b{font:650 15px var(--sans)}"
     ".kv small{color:var(--muted)}"
     # the floating save bar: only while the draft holds a change
     "#savebar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:50;display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r);padding:8px 10px 8px 16px;box-shadow:var(--sh-2);width:max-content;max-width:calc(100vw - 24px)}"
@@ -396,8 +446,23 @@ SETTINGS_CSS = (BASE +
     "@media (max-width:760px){.layout{flex-direction:column;gap:0}"
     "nav.side{width:100%;flex-direction:row;flex-wrap:wrap;gap:4px;padding:10px 12px 0}"
     "nav.side .rule{display:none}main{width:100%;padding:10px 12px 120px}"
+    ".group,.summary{padding:16px 14px}.run{grid-template-columns:minmax(0,1fr);gap:8px}"
     ".fleet{grid-template-columns:1fr}.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}"
-    "#status{margin-left:0;width:100%;order:9}}")
+    "#status{margin-left:0;width:100%;order:9}}"
+    # narrow phones: profile cards go full width, and each stage row becomes a
+    # stacked block -- stage name, then label/value pairs. Same table markup,
+    # labels come from the data-col attribute.
+    "@media (max-width:600px){.pcards{grid-template-columns:1fr}"
+    "table.stages{min-width:0}"
+    "table.stages tr{display:block;border:1px solid var(--line-2);border-radius:var(--r-md);"
+    "background:var(--panel);box-shadow:var(--sh);margin-bottom:12px;padding:4px 14px}"
+    "table.stages tr:first-child{display:none}"
+    "table.stages th,table.stages td{display:block;border-bottom:0;padding:8px 0}"
+    "table.stages td[data-col]::before{content:attr(data-col);display:block;"
+    "font:700 10.5px var(--sans);letter-spacing:.1em;text-transform:uppercase;"
+    "color:var(--faint);margin-bottom:3px}"
+    "table.stages td[data-col=on]{display:flex;align-items:center;gap:10px}"
+    "table.stages .desc{min-width:0}}")
 
 
 def theme_links():
