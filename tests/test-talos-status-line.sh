@@ -6,7 +6,10 @@
 #
 # The dashboard segment is always there with links enabled (#1237): the plain
 # hint below, or the OSC 8 `dashboard ↗` link when a live server recorded
-# itself -- that form is pinned by test-one-dashboard-ui-link.sh.
+# itself -- that form is pinned by test-one-dashboard-ui-link.sh. A draw with no
+# live record may start a server for that record (#1287); dashboard.autostart is
+# switched off in the config layer below so the hint this file pins stays the
+# hint and no server is started here.
 #
 # Dots, in order: validator, pm, developer, review (reviewer/security/adversarial),
 # qa, merge. ● done, ◐ running (a `stage_start` event newer than the role's last
@@ -187,7 +190,11 @@ set_cfg '{"roles": {"adversarial": true, "security": false, "reviewer": false}}'
 run_status --line
 assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "adversarial on keeps a review dot"
 mkdir -p "$TALOS_HOME"
-printf '%s\n' '{"roles": {"pm": false}}' > "$TALOS_HOME/talos.pipeline.json"
+# dashboard.autostart: false because this file is the first config the status
+# line can act on: without it the draw that reads this layer would start a
+# dashboard server (#1287) and every later assertion would link that server
+# instead of printing the hint this file pins.
+printf '%s\n' '{"roles": {"pm": false}, "dashboard": {"autostart": false}}' > "$TALOS_HOME/talos.pipeline.json"
 rm -f "$SANDBOX/talos.pipeline.json"
 run_status --line
 assert_eq "talos #7 developer ●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "the global config layer is read too"

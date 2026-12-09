@@ -482,9 +482,13 @@
 # settings  The settings pages of the one served dashboard (#1146, editing #1147,
 #         projects #1148, one dashboard #1237):
 #         `settings [--repo DIR] [--port N] [--no-open]` runs the same server as
-#         `ui` (see it for the record, the one-server rule and the routes) in the
-#         foreground, bound
-#         to 127.0.0.1 only (the OS picks the port unless --port is given), and
+#         `ui` (see it for the record, the one-server rule, the saved address
+#         and the routes) in the foreground, bound to 127.0.0.1 only: a --port
+#         given wins, else the port saved in <TALOS_HOME>/ui.bind.json is reused
+#         when it is free, else the OS picks one, and what was bound is saved
+#         for the next start (#1287). The saved token rides only with the port
+#         it was published on: a start that lands on another port mints a fresh
+#         one, so a URL someone else answers grants nothing here. It
 #         prints `settings=http://127.0.0.1:<port>/project/<slug>?t=<token>`, the
 #         settings page of this checkout's project, or `/global?t=<token>` when the
 #         registry names no entry for it; then serves until
@@ -521,11 +525,18 @@
 #         controls), `/map/<file>` (the map pages, their gear linking straight
 #         into the settings pages) and the settings pages beside them.
 #         While it runs it records itself in <TALOS_HOME>/ui.json (pid, port,
-#         token, mode 0600) and removes the record when it exits; the status line
-#         links `dashboard ↗` at it. A second `ui` or `settings` while one runs
-#         prints that server's URL and exits 0 without binding a port: one
-#         dashboard at a time, still no daemon. Same token, cookie, idle
-#         exit and `settings: closed` line as `settings`.
+#         token, mode 0600), removes the record when it exits, and saves its port
+#         and token in <TALOS_HOME>/ui.bind.json (mode 0600) for the next start to
+#         reuse, so the URL a statusline link or a bookmark holds survives a
+#         restart (#1287). A second `ui` or `settings` while one runs prints that
+#         server's URL and exits 0 without binding a port: one dashboard at a
+#         time. Still no daemon -- the status line starts this command when it
+#         draws a link for a repo whose server is down, in a checkout that
+#         carries its own talos.pipeline.json (`dashboard: starting`,
+#         one start at a time behind <TALOS_HOME>/ui.start.lock), and it is the
+#         same command: it exits when the page stops being looked at, and
+#         dashboard.autostart: false stops the status line starting anything.
+#         Same token, cookie, idle exit and `settings: closed` line as `settings`.
 # ui-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)
 #

@@ -58,6 +58,7 @@ board.iteration_field		empty	pipeline-vcs.sh (#1136, new)
 comments.enabled	true	table	docs
 comments.header		explicit	pipeline-events.sh
 comments.templates_dir	templates/comments	table	pipeline-vcs.sh
+dashboard.autostart	true	table	talos-status.sh
 docs.paths	README.md\ndocs/*\nscripts/pipeline-defaults.sh	table	talos.sh:_talos_docs_gate (#754, new)
 events.enabled	true	table	pipeline-hooks.sh
 events.path	talos/events.jsonl	table	pipeline-events.sh,pipeline-hooks.sh

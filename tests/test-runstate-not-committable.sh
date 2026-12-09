@@ -134,6 +134,9 @@ assert_file_exists "$ABS" "AC3: an absolute events.path is used as-is"
 # no ui.json record the idle line ends with the plain hint (#1237), whatever
 # server the machine running the suite happens to have listening.
 mkdir -p "$SANDBOX/empty-home"
+# dashboard.autostart: false for the same reason (#1287): a draw with no record
+# would start a server and print `dashboard: starting` where the hint is pinned.
+printf '%s\n' '{"dashboard": {"autostart": false}}' > "$SANDBOX/empty-home/talos.pipeline.json"
 out="$(cd "$R3" && TALOS_HOME="$SANDBOX/empty-home" TALOS_STATUS_DEBUG=1 bash "$STATUS" --line 2>"$SANDBOX/ac3-dbg.log" </dev/null)"
 assert_eq "talos idle · dashboard: talos.sh ui" "$out" "AC3: talos-status.sh still refuses an absolute events.path (idle line, #883)"
 assert_contains "$(cat "$SANDBOX/ac3-dbg.log")" "relative to the git common dir" "AC3: the refusal names the git common dir as the required root"

@@ -5,20 +5,30 @@ dashboard server (#1237).
 exits. Three readers share it: `talos.sh ui` and `talos.sh settings` consult it
 before binding, so a second one prints the first server's URL instead of
 starting another listener; talos-status.sh reads it to link `dashboard ↗` at the
-live page; the server itself uses it to clean up after itself.
+live page, and starts `talos.sh ui` when it finds no live record there (#1287);
+the server itself uses it to clean up after itself.
 
 The record is a JSON object: {"pid": int, "port": int, "token": "<hex>"}. It
 carries the server's own token so a statusline link opens the page without
 anyone typing anything: the file is private by construction, mode 0600, and
 read() accepts nothing else.
 
-read() is the one validity gate, for every reader: a regular file, not a
-symlink, mode exactly 0600, JSON that parses to an object, a pid that is alive,
-a port that is an int and a token that is hex. Anything else is no record -- a
-file a crashed server left behind, one made by hand, one symlinked into another
-home -- and the next server replaces it. Talos stays orchestrator-only: nothing
-here starts, watches or restarts a server; the file is a note a running server
-leaves, not a service. Stdlib only.
+Beside it lives the saved address, {"port": int, "token": "<hex>"} at
+bind_path(): what the server bound and minted, kept so the next start answers
+the URL the last one printed and so a bookmark or a statusline link survives a
+restart (#1287) -- the token only for the port it was published with: a start
+that lands elsewhere mints a fresh pair. It carries no pid because it outlives the server that wrote
+it, and it holds a token, so it is guarded by the same rules as the record.
+
+read() and read_bind() are that one gate, for every reader: a regular file, not
+a symlink, mode exactly 0600, JSON that parses to an object, a port that is an
+int and a token that is hex -- and for a record, a pid that is alive. Anything
+else is nothing: a file a crashed server left behind, one made by hand, one
+symlinked into another home -- and the next server replaces it. Talos stays
+orchestrator-only: nothing here starts, watches or restarts a server. The status
+line may start one when it draws a link for a repo whose dashboard is down, but
+it starts it as `talos.sh ui`, which exits when the page stops being looked at;
+nothing here keeps a server alive. Stdlib only.
 """
 
 import json
@@ -35,6 +45,11 @@ def path(home):
     return os.path.join(home, "ui.json")
 
 
+def bind_path(home):
+    """The saved address's path under a Talos home (#1287)."""
+    return os.path.join(home, "ui.bind.json")
+
+
 def alive(pid):
     """Whether a process of that pid exists (a pid we may not signal does)."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
@@ -48,10 +63,11 @@ def alive(pid):
     return True
 
 
-def read(file_path):
-    """The live server's record as {"pid", "port", "token"}, or None when no
-    record passes the gate. Never raises: no file, an unreadable file and an
-    invalid one all mean "no server is known"."""
+def _private_object(file_path):
+    """The JSON object a private file holds, or None: a regular file, not a
+    symlink, mode exactly 0600, no larger than MAX_BYTES, parsing to an object.
+    The one reading gate; never raises -- no file, an unreadable file and an
+    invalid one all return None."""
     try:
         fd = os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -69,30 +85,55 @@ def read(file_path):
     finally:
         if fd >= 0:
             os.close(fd)
-    if not isinstance(record, dict):
-        return None
-    pid, port, token = record.get("pid"), record.get("port"), record.get("token")
-    if not alive(pid):
-        return None
+    return record if isinstance(record, dict) else None
+
+
+def _address(record):
+    """The {"port", "token"} a record or a saved address names, or None: the
+    port an int in range, the token hex of the length a token ever has."""
+    port, token = record.get("port"), record.get("token")
     if not isinstance(port, int) or isinstance(port, bool) or not 0 < port <= 65535:
         return None
     if not isinstance(token, str) or not TOKEN_RE.match(token):
         return None
-    return {"pid": pid, "port": port, "token": token}
+    return {"port": port, "token": token}
 
 
-def write(file_path, pid, port, token):
-    """Publish this server's record: written beside the target under a name of
-    this pid's own, then moved into place, so a reader never sees a half-written
-    file and a stale one is replaced in one step. Raises OSError when the home
-    directory cannot be written; the caller decides whether that matters."""
-    tmp = "%s.%d.tmp" % (file_path, pid)
+def read(file_path):
+    """The live server's record as {"pid", "port", "token"}, or None when no
+    record passes the gate. Nothing has to be listening for the address alone
+    to be worth reusing: that is read_bind()."""
+    record = _private_object(file_path)
+    if record is None or not alive(record.get("pid")):
+        return None
+    address = _address(record)
+    if address is None:
+        return None
+    address["pid"] = record["pid"]
+    return address
+
+
+def read_bind(file_path):
+    """The saved address as {"port", "token"}, or None when the file fails the
+    gate (#1287). The same rules as read(), minus the pid: an address outlives
+    the server that wrote it. An untrusted file is left where it is; the server
+    that starts next overwrites it with the address it actually bound."""
+    record = _private_object(file_path)
+    return _address(record) if record else None
+
+
+def _write_private(file_path, payload):
+    """Write `payload` beside the target under a name of this process's own,
+    then move it into place: a reader never sees a half-written file and a stale
+    one is replaced in one step. Raises OSError when the home directory cannot
+    be written; the caller decides whether that matters."""
+    tmp = "%s.%d.tmp" % (file_path, os.getpid())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.fchmod(fd, 0o600)  # the mode is the gate: never umask's to choose
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             fd = -1
-            json.dump({"pid": pid, "port": port, "token": token}, handle)
+            json.dump(payload, handle)
         os.replace(tmp, file_path)
     except BaseException:
         if fd >= 0:
@@ -102,6 +143,16 @@ def write(file_path, pid, port, token):
         except OSError:
             pass
         raise
+
+
+def write(file_path, pid, port, token):
+    """Publish this server's record."""
+    _write_private(file_path, {"pid": pid, "port": port, "token": token})
+
+
+def write_bind(file_path, port, token):
+    """Save the address this server bound, for the next one to reuse (#1287)."""
+    _write_private(file_path, {"port": port, "token": token})
 
 
 def clear(file_path, pid):
