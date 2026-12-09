@@ -36,13 +36,13 @@ printf '%s\n' '{"acme/widget":{"root":"'"$SANDBOX"'","file":"acme-widget.html","
 # --- render the pages under test -------------------------------------------------
 MAP="$H/maps/acme-widget.html"
 echo "git@github.com:acme/widget.git" \
-  | python3 -I "$SCRIPTS/talos-map.py" --events "$SD/events.jsonl" --state "$SD/state.json" \
+  | python3 -I -B "$SCRIPTS/talos-map.py" --events "$SD/events.jsonl" --state "$SD/state.json" \
              --home "$H" --provider github --repo acme/widget \
   > "$SANDBOX/map.out" 2> "$SANDBOX/map.err"
 assert_eq "0" "$?" "the map page renders" "$(cat "$SANDBOX/map.err")"
 assert_file_exists "$MAP" "the map page exists"
 
-python3 -I - "$SCRIPTS" "$SANDBOX" > "$SANDBOX/pages.out" 2> "$SANDBOX/pages.err" <<'PY'
+python3 -I -B - "$SCRIPTS" "$SANDBOX" > "$SANDBOX/pages.out" 2> "$SANDBOX/pages.err" <<'PY'
 import importlib.util, os, sys
 
 scripts, box = sys.argv[1], sys.argv[2]
@@ -64,7 +64,7 @@ print("pages rendered")
 PY
 assert_eq "0" "$?" "the fleet, global and project settings pages render" "$(cat "$SANDBOX/pages.err")"
 
-CSS="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import talos_ui;
+CSS="$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import talos_ui;
 sys.stdout.write(talos_ui.BASE + talos_ui.COMPONENTS + talos_ui.MAP_CSS + talos_ui.SETTINGS_CSS)' "$SCRIPTS")"
 [ -n "$CSS" ] || { echo "FAIL  the shared stylesheet reads empty" >&2; exit 1; }
 
@@ -226,7 +226,7 @@ PX_MUT="$(sed 's/border-collapse:collapse/border-collapse:collapse;font-size:11p
 assert_contains "$(python3 -I "$SANDBOX/check.py" px <<< "$PX_MUT")" "11.0px" \
                 "positive control: the px check catches an injected font-size:11px"
 # Anchored on the body rule's font declaration in px or rem, so the mutation
-# bites both while the stylesheet is px (this commit's red run) and once it is
+# bites both while the stylesheet is px (the red commit's run) and once it is
 # rem (the green and frozen replays of this same file).
 BODY_MUT="$(sed -E 's%(body[{][^}]*font(-size)?:)[0-9.]+(px|rem)%\1 13.5px%' <<< "$CSS")"
 if [[ -z "$BODY_MUT" ]]; then
