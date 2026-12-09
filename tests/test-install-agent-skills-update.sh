@@ -58,7 +58,7 @@ assert_contains "$OUT" "Done. Global Talos install" "AC2 a failed update: the in
 newcase opt-out
 inst --no-agent-skills
 assert_eq "1" "$(calls '\[plugin\] \[install\] \[talos@talos\]')" "AC3 --no-agent-skills: talos is still installed"
-assert_eq "0" "$(calls '\[plugin\] \[update\]')" "AC3 --no-agent-skills: no plugin update call"
+assert_eq "0" "$(calls '\[plugin\] \[update\] \[agent-skills@talos\]')" "AC3 --no-agent-skills: no agent-skills plugin update call (the talos self-update is not an agent-skills step, #1295)"
 
 newcase install-fails
 export CLAUDE_STUB_INSTALL_FAIL=1

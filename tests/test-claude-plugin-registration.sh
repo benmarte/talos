@@ -52,7 +52,8 @@ assert_eq "1" "$(calls "\[plugin\] \[marketplace\] \[add\] \[$TALOS_ROOT\] \[--j
 assert_eq "1" "$(calls '\[plugin\] \[install\] \[talos@talos\] \[--json\]')" "fresh: installs talos@talos"
 assert_eq "dir	$TALOS_ROOT" "$(cat "$CLAUDE_STUB_STATE/marketplace")" "fresh: the stub config now holds the checkout as the talos marketplace"
 assert_contains "$OUT" "registered: talos@talos" "fresh: output says the plugin is registered"
-assert_contains "$OUT" "Claude Code reads the plugin from that checkout" "AC4 fresh: the success line says the plugin is read from the checkout"
+assert_contains "$OUT" "versioned copy of the plugin taken at install or update time" "AC4 fresh: the success line says Claude Code loads a versioned copy this run refreshed (#1295)"
+assert_not_contains "$OUT" "reads the plugin from that checkout" "AC4 fresh: the success line no longer claims a live checkout read (#1295)"
 assert_not_contains "$OUT" "copied the plugin into its plugin cache" "AC4 fresh: the success line claims no cache copy"
 assert_not_contains "$OUT" "only after you re-run" "AC4 fresh: the success line does not say edits need a re-run"
 assert_not_contains "$OUT" "loads from $TALOS_ROOT in place" "fresh: output no longer claims the plugin loads from the checkout in place"
@@ -234,7 +235,7 @@ assert_eq "1" "$(calls '\[install\] \[talos@talos\]')" "AC1 --local-plugin insta
 assert_eq "dir	$TALOS_ROOT" "$(cat "$CLAUDE_STUB_STATE/marketplace")" "AC1 --local-plugin leaves the checkout as the directory marketplace"
 assert_not_contains "$OUT" "target directory not found" "AC1 --local-plugin is not mistaken for the target path"
 assert_not_contains "$OUT" "Configuring Talos for repo" "AC1 --local-plugin is not mistaken for a repo target"
-assert_contains "$OUT" "Claude Code reads the plugin from that checkout (it reads on each session start" "AC1 --local-plugin success line says the checkout is read on each session start"
+assert_contains "$OUT" "restart open Claude Code sessions (or run /reload-plugins) to load it" "AC1 --local-plugin success line says to restart sessions to load the refreshed plugin copy (#1295)"
 
 newcase local-github
 seed_marketplace github "benmarte/talos"
