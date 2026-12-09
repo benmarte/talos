@@ -290,6 +290,25 @@
 #       finding is given, a listed criterion is not a flippable line, or a dropped file
 #       is not on the Tests: line (a `revise-spec: ...` line on stderr); exit 5 when the
 #       spec is unreadable.
+#   pipeline-criteria.sh test-footprint <pr>
+#       The PR diff's test footprint for the reviewer (#1305): the diff is read
+#       through `pipeline-vcs.sh diff-pr <pr>` (never a checkout) and counted,
+#       one field per line, counts first:
+#         test-lines <n>          added lines in test files (a `tests/` or `test/`
+#                                 directory component, a basename starting `test_`
+#                                 or `test-`, or containing `.test.`, `.spec.`,
+#                                 `_test.`, or ending `.bats`)
+#         prod-lines <n>          added lines in every other file
+#         new-test-file <path>    one per test file the diff adds (a `new file
+#                                 mode` section); modified test files print none
+#         new-test-func <name>    one per added top-level test function def (a
+#                                 column-0 `def test_`, `async def test_`, `func
+#                                 Test` or `function test`; indented defs and
+#                                 non-test defs print none)
+#       Counts and lists only: duplicates, vendor tests, ticket names and the
+#       3x size ratio are the reviewer's judgement (#1301), never this verb's.
+#       A non-numeric PR is usage (exit 2). Exit 1 with a message on stderr
+#       when diff-pr fails; exit 0 on a readable diff.
 #
 # Exit codes: 0 ok, 1 a failing report or an unreadable/empty input, 2 usage, 3 no usable runner, 4 an unusable spec, 5 a broken environment (qa-run).
 set -uo pipefail
@@ -2329,6 +2348,92 @@ cmd_revise_spec() {
   return "$rc"
 }
 
+# _FOOTPRINT_PY (#1305): the test-footprint parser. Reads a unified diff on
+# stdin, prints the fields documented on the usage entry: the added-line counts
+# per class, the new test files and the added top-level test function names.
+# A file is a test file on its path alone (a tests/ or test/ directory
+# component, or a test-/test_/.test./.spec./_test./.bats basename); an added
+# line is a diff body `+` line (headers are read only before the first hunk,
+# so an added line whose text starts `++ ` is still a line); a new file is a
+# section carrying `new file mode`; a top-level test function is a column-0
+# `def test_`/`async def test_`/`func Test`/`function test` def.
+_FOOTPRINT_PY='
+import re, sys
+_TEST_DIR = re.compile(r"(^|/)tests?/")
+_FUNCS = (re.compile(r"^(?:async\s+)?def\s+(test_\w+)"),
+          re.compile(r"^func\s+(Test\w*)"),
+          re.compile(r"^function\s+(test\w*)"))
+def is_test_path(p):
+    if _TEST_DIR.search(p):
+        return True
+    base = p.rsplit("/", 1)[-1]
+    return (base.startswith(("test_", "test-")) or ".test." in base
+            or ".spec." in base or "_test." in base or base.endswith(".bats"))
+test_lines = 0
+prod_lines = 0
+new_files = []
+funcs = []
+is_test = False
+is_new = False
+in_hunk = False
+for ln in sys.stdin:
+    ln = ln.rstrip("\n")
+    if ln.startswith("diff --git "):
+        is_new = False
+        in_hunk = False
+        continue
+    if ln.startswith("@@"):
+        in_hunk = True
+        continue
+    if not in_hunk:
+        if ln.startswith("new file mode"):
+            is_new = True
+        elif ln.startswith("+++ ") and ln[4:] != "/dev/null":
+            p = ln[4:]
+            if p.startswith("b/"):
+                p = p[2:]
+            is_test = is_test_path(p)
+            if is_new and is_test:
+                new_files.append(p)
+        continue
+    if ln.startswith("+"):
+        body = ln[1:]
+        if is_test:
+            test_lines += 1
+        else:
+            prod_lines += 1
+        for rx in _FUNCS:
+            m = rx.match(body)
+            if m:
+                funcs.append(m.group(1))
+                break
+sys.stdout.write("test-lines %d\nprod-lines %d\n" % (test_lines, prod_lines))
+for p in new_files:
+    sys.stdout.write("new-test-file %s\n" % p)
+for f in funcs:
+    sys.stdout.write("new-test-func %s\n" % f)
+'
+
+# test-footprint PR (#1305): the PR diff's test footprint for the reviewer
+# (#1301). The diff is read through pipeline-vcs.sh diff-pr, never a checkout;
+# the verb only counts and lists -- the reviewer judges hygiene from the
+# output and the diff.
+cmd_test_footprint() {
+  local pr="${1:-}" tmp rc=0
+  [ $# -eq 1 ] || usage
+  case "$pr" in ''|*[!0-9]*) usage ;; esac
+  tmp="$(mktemp "${TMPDIR:-/tmp}/talos-footprint.XXXXXX")" \
+    || { echo "pipeline-criteria: test-footprint: no scratch file" >&2; return 5; }
+  if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" diff-pr "$pr" > "$tmp"; then
+    echo "pipeline-criteria: test-footprint: diff unreadable for PR #$pr" >&2
+    rm -f "$tmp"
+    return 1
+  fi
+  python3 -I -c "$_FOOTPRINT_PY" < "$tmp" || rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
 sub="${1:-}"
 [ $# -gt 0 ] && shift
 case "$sub" in
@@ -2346,5 +2451,6 @@ case "$sub" in
   placement) cmd_placement "$@" ;;
   red-check) cmd_red_check "$@" ;;
   revise-spec) cmd_revise_spec "$@" ;;
+  test-footprint) cmd_test_footprint "$@" ;;
   *) usage ;;
 esac
