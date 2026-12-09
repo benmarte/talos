@@ -80,8 +80,9 @@
 #       runs with only the cases this branch added or changed -- the runner is
 #       invoked once per selectable file with that file's in-scope ids: a Go
 #       `*_test.go` with `-run '^<TestFunc>$/^(AC1|AC2)([^0-9]|$)'` (the enclosing
-#       `func Test...` of each label line, one invocation per func), a `*.test.*` or
-#       `*.spec.*` spec with `-t '\bAC1\b|\bAC2\b'`, or `-g` when the repo root has a
+#       `func Test...` of each *in-scope* label line -- never the file's first label
+#       of the id -- one invocation per func), a `*.test.*` or `*.spec.*` spec other
+#       than a `.sh` one with `-t '\bAC1\b|\bAC2\b'`, or `-g` when the repo root has a
 #       `playwright.config.*`. The selector goes after the file path; a `Tests:` line
 #       filter still appends to every run. Everything else runs whole, as before: a
 #       shell test file, a file with no id in scope or a label the runner cannot
@@ -1696,15 +1697,20 @@ _qa_pc_arm() {
 }
 _qa_pc_disarm() { _QA_PC_ON=""; _QA_PC_MB=""; _QA_PC_REV=""; }
 
-# Go: the enclosing `func Test...` of a label line. t/g: the id as a whole word.
+# Go: the enclosing `func Test...` of an in-scope label line. t/g: the id as a whole
+# word. argv3 is the 1-based line numbers of the in-scope lines (_rc_scope_linenos);
+# empty when every line is in scope (no merge-base, or the file is new).
 _CASE_SEL_PY='
 import re, sys
 mode, ids = sys.argv[1], sys.argv[2].split()
+scope = frozenset(int(x) for x in sys.argv[3].split()) if len(sys.argv) > 3 else frozenset()
 lines = sys.stdin.read().split("\n")
 # The label rule of _rc_label_re: the id first in a quoted string or after ok/FAIL.
 label = re.compile(r"(?:[\x22\x27]|\b(?:ok|FAIL)\s+)(AC[0-9]+)(?![A-Za-z0-9_])")
 first = {}
 for n, l in enumerate(lines):
+    if scope and (n + 1) not in scope:
+        continue
     for m in label.finditer(l):
         if m.group(1) in ids and m.group(1) not in first:
             first[m.group(1)] = n
@@ -1743,6 +1749,7 @@ _qa_case_select() {
   [ -n "$_QA_PC_ON" ] || return 0
   case "$p" in
     *_test.go) mode=go ;;
+    *.test.sh|*.spec.sh) return 0 ;;   # a shell spec has no -t: it runs whole
     *.test.*|*.spec.*)
       mode=t
       for g in playwright.config.*; do [ -e "$g" ] && mode=g; done ;;
@@ -1752,7 +1759,8 @@ _qa_case_select() {
   git cat-file -e "$rev:$p" 2>/dev/null || return 0
   ids="$(_rc_scope_ids "$_QA_PC_MB" "$p" "$rev")"
   [ -n "$ids" ] || return 0
-  git show "$rev:$p" 2>/dev/null | python3 -I -c "$_CASE_SEL_PY" "$mode" "$(printf '%s ' $ids)"
+  git show "$rev:$p" 2>/dev/null | python3 -I -c "$_CASE_SEL_PY" "$mode" "$(printf '%s ' $ids)" \
+    "$(_rc_scope_linenos "$_QA_PC_MB" "$p" "$rev" | tr '\n' ' ')"
 }
 
 # _qa_exec OUTFILE PATH... -- one run of the Tests files, from the current
@@ -2173,6 +2181,19 @@ _rc_scope_ids() {
   _rc_scope_lines "$1" "$2" "$3" \
     | grep -oE "$(_rc_label_re 'AC[0-9]+')" \
     | grep -oE 'AC[0-9]+' | awk '!seen[$0]++'
+}
+
+# _rc_scope_linenos MB PATH REV (#1303): the 1-based line numbers, in REV's version
+# of PATH, of the in-scope lines (_rc_scope_lines) -- the new-side line each `+` of
+# `git diff -U0` lands on. Prints nothing when every line is in scope (no MB, or
+# PATH absent at MB), which callers read as "whole file".
+_rc_scope_linenos() {
+  local mb_="$1" p="$2" rev="${3:-}"
+  if [ -z "$mb_" ] || ! git cat-file -e "$mb_:$p" 2>/dev/null; then
+    return 0
+  fi
+  if [ -n "$rev" ]; then git diff -U0 "$mb_" "$rev" -- "$p"; else git diff -U0 "$mb_" -- "$p"; fi \
+    2>/dev/null | awk '/^@@/{split($3,h,","); n=substr(h[1],2)+0; next} /^\+\+\+/{next} /^\+/{print n++; next}'
 }
 
 # _rc_collisions (#1303): one `id-collision AC<n> file=<f>` per file for every
