@@ -8,7 +8,7 @@
 #   AC2 the shared stylesheet sets the body (and the settings main) to 1rem and
 #       never sets a font size on html or :root
 #   AC3 no font size is written in px: every size is rem or em, none below 0.75rem
-#   AC4 table text is 0.9375rem and every label/secondary size is >= 0.8125rem
+#   AC4 table text is 0.9375rem and no text size is below the 0.8125rem label floor
 #
 # Pages are rendered in-process (importlib on talos-settings.py) plus one
 # talos-map.py run, so the file stays well under its 30 s budget. The CSS is read
@@ -76,7 +76,7 @@ px     a font size written in px (font-size: or the font shorthand)
 unit   a font size that is neither rem nor em
 min    the smallest rem size anywhere in the sheet (one line, or "none")
 root   a rule that sets a font size on html or :root
-label  a label/secondary rule sized below 0.8125rem
+label  any rule sized below the 0.8125rem label floor
 """
 import re
 import sys
@@ -85,9 +85,6 @@ mode = sys.argv[1]
 css = sys.stdin.read()
 RULE = re.compile(r"([^{}]*)\{([^{}]*)\}")
 SIZE = re.compile(r"([0-9]+(?:\.[0-9]+)?)(px|rem|em)")
-LABELS = ("tag", "badge", "pill", "livepill", "key", "meta", "sub", "desc", "src", "owner",
-          "date", "hint", "why", "do", "ask", "layers", "here", "now", "sintro", "choice",
-          "foot", "small")
 
 
 def sizes(decls):
@@ -112,8 +109,7 @@ for selector, decls in RULE.findall(css):
         elif mode == "root" and (":root" in selector or re.search(r"(^|[\s,])html\b", selector)):
             print("%s -> %s%s" % (selector, value, unit))
         elif mode == "label" and unit == "rem" and value < 0.8125:
-            if any(re.search(r"\b" + token + r"\b", selector) for token in LABELS):
-                print("%s -> %srem" % (selector, value))
+            print("%s -> %srem" % (selector, value))
         elif mode == "min" and unit == "rem":
             print("%s" % value)
 PY
@@ -201,7 +197,7 @@ else
     fail "AC4 the settings table text is 0.9375rem" "no main table{...font-size:0.9375rem...} rule"
 fi
 LABELS="$(python3 -I "$SANDBOX/check.py" label <<< "$CSS")"
-assert_eq "" "$LABELS" "AC4 no label/secondary size is below 0.8125rem" "$LABELS"
+assert_eq "" "$LABELS" "AC4 no text size is below the 0.8125rem label floor" "$LABELS"
 
 # --- positive controls: each checker must be able to fail --------------------------
 SUN='<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
@@ -239,9 +235,9 @@ fi
 ROOT_MUT="$CSS"'html{font-size:16px}'
 assert_contains "$(python3 -I "$SANDBOX/check.py" root <<< "$ROOT_MUT")" "html" \
                 "positive control: the root check catches html{font-size:16px}"
-LABEL_MUT="$CSS"'.tag{font-size:0.5rem}'
+LABEL_MUT="$CSS"'.zz{font-size:0.5rem}'
 assert_contains "$(python3 -I "$SANDBOX/check.py" label <<< "$LABEL_MUT")" "0.5rem" \
-                "positive control: the label check catches .tag{font-size:0.5rem}"
+                "positive control: the label check catches 0.5rem on any selector"
 MIN_MUT="$CSS"'.x{font-size:0.6rem}'
 assert_eq "0.6" "$(smallest "$MIN_MUT")" "positive control: the min check finds a 0.6rem size" ""
 
