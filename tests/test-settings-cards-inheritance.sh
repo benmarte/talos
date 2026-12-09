@@ -206,15 +206,15 @@ case ",$SONNET_STAGES," in
 esac
 
 # ── AC7: the larger type and the stacked phone layout ────────────────────────
-if grep -q 'main{[^}]*font-size:15px' <<<"$CSS"; then
-  pass "AC7 the stylesheet sets main to 15px"
+if grep -q 'main{[^}]*font-size:1rem' <<<"$CSS"; then
+  pass "AC7 the stylesheet sets main to 1rem"
 else
-  fail "AC7 the stylesheet sets main to 15px" "no font-size:15px on the main rule"
+  fail "AC7 the stylesheet sets main to 1rem" "no font-size:1rem on the main rule"
 fi
-if grep -q '\.pmodel b{[^}]*20px' <<<"$CSS"; then
-  pass "AC7 the card model line is 20px"
+if grep -q '\.pmodel b{[^}]*1\.5rem' <<<"$CSS"; then
+  pass "AC7 the card model line is 1.5rem"
 else
-  fail "AC7 the card model line is 20px" "no 20px on the .pmodel b rule"
+  fail "AC7 the card model line is 1.5rem" "no 1.5rem on the .pmodel b rule"
 fi
 if grep -q '@media (max-width:600px){\.pcards{grid-template-columns:1fr' <<<"$CSS"; then
   pass "AC7 at 600px the profile cards stack to one column"
