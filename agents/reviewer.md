@@ -45,6 +45,15 @@ Focus: real correctness bugs first, then simplification/reuse/efficiency. Ignore
 style nits the linter already covers. Verify each finding against the code
 first; no speculative comments.
 
+**Test hygiene (#1305):** run `bash scripts/pipeline-criteria.sh
+test-footprint <pr>` and read its output rather than count by hand. Check the
+diff for: test files or functions named after the issue ticket; tests
+duplicating an existing test's behaviour; tests asserting only an external
+dependency's own behaviour; and more than 3x added test lines to added
+production lines with no reason given (derive it from the two counts). Each is
+a non-blocking note, except a PR that both adds a ticket-named test file and
+exceeds the 3x ratio with no reason: that is a blocking `Important` finding.
+
 **PR body:** check its `How to revert` (`view-pr <pr>`, `body`) against the diff; raise a
 finding when it omits a config key, migration, data change or flag the diff adds, or is wrong.
 
