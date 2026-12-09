@@ -93,7 +93,7 @@ COMPONENTS = (
     ".livepill{display:inline-flex;align-items:center;gap:7px;padding:3px 12px;border-radius:999px;font-size:0.8125rem;font-weight:650;background:var(--done-bg);color:var(--done)}"
     ".livepill i{box-shadow:0 0 8px currentColor;animation:pulse 2.2s ease-in-out infinite}"
     "@keyframes pulse{50%{opacity:.35}}"
-    ".chip{display:inline-block;padding:1px 8px;border-radius:var(--r-sm);font:650 0.75rem var(--sans);letter-spacing:.03em}"
+    ".chip{display:inline-block;padding:1px 8px;border-radius:var(--r-sm);font:650 0.8125rem var(--sans);letter-spacing:.03em}"
     ".chip.env{background:var(--env-bg);color:var(--env)}.chip.profile{background:var(--prof-bg);color:var(--prof)}"
     ".chip.project{background:var(--accent-bg);color:var(--accent-ink)}.chip.global{background:var(--todo-bg);color:var(--muted)}"
     ".chip.default{border:1px dashed var(--line-2);color:var(--faint)}"
@@ -122,7 +122,7 @@ COMPONENTS = (
     ".section .rule{flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}"
     ".section .tag{font:0.8125rem var(--mono);color:var(--faint)}"
     "table{width:100%;border-collapse:collapse;font-size:0.9375rem}"
-    "th{text-align:left;font:700 0.75rem var(--sans);text-transform:uppercase;letter-spacing:.12em;color:var(--faint);padding:10px 12px;border-bottom:1px solid var(--line)}"
+    "th{text-align:left;font:700 0.8125rem var(--sans);text-transform:uppercase;letter-spacing:.12em;color:var(--faint);padding:10px 12px;border-bottom:1px solid var(--line)}"
     "td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}"
     "tbody tr:last-child td{border-bottom:0}"
     "tbody tr:hover td{background:var(--panel-2)}"
@@ -205,7 +205,7 @@ MAP_CSS = (BASE +
     ".tag{display:inline-block;font-size:0.8125rem;font-weight:700;padding:1px 7px;border-radius:var(--r-sm);margin-right:6px;vertical-align:1px}"
     ".tag.run{background:var(--accent-bg);color:var(--accent-ink)}.tag.stalled,.tag.stuck{background:var(--fail-bg);color:var(--fail)}"
     ".steps{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;align-self:center;list-style:none;margin:0;padding:0}"
-    ".s{margin:0;font-size:0.75rem;text-align:center;color:var(--muted);overflow-wrap:anywhere}"
+    ".s{margin:0;font-size:0.8125rem;text-align:center;color:var(--muted);overflow-wrap:anywhere}"
     ".s::before{content:\"\";display:block;height:7px;border-radius:4px;margin-bottom:3px;background:var(--todo)}"
     ".s.d::before{background:var(--done)}.s.r::before{background:var(--accent)}.s.f::before{background:var(--fail)}.s.x::before{background:var(--rail)}"
     ".s.r{color:var(--accent-ink);font-weight:700}.s.f{color:var(--fail);font-weight:700}"
@@ -228,7 +228,7 @@ MAP_CSS = (BASE +
     # the header's settings link: a plain link, since the page runs no script
     ".brand{margin-right:4px}"
     "@media (max-width:980px){.grid{grid-template-columns:1fr}.row{grid-template-columns:1fr}}"
-    "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.meta{margin-left:0;width:100%}.hide-sm{display:none}.wrap{padding:12px 10px 32px}.s{font-size:0.75rem}}")
+    "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.meta{margin-left:0;width:100%}.hide-sm{display:none}.wrap{padding:12px 10px 32px}.s{font-size:0.8125rem}}")
 
 # The served pages' own classes: the fleet view, the settings pages and their
 # shared header (#1239). Their theme switch is the data-theme attribute,
@@ -331,7 +331,7 @@ SETTINGS_CSS = (BASE +
     ".tablebox table{min-width:560px}"
     # the summary card
     ".summary{padding:22px 24px;margin-bottom:32px;border-color:var(--line-2);box-shadow:var(--sh-2);background:radial-gradient(120% 140% at 0 0,var(--accent-bg),transparent 55%),var(--panel)}"
-    ".summary .title{font:700 0.75rem var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}"
+    ".summary .title{font:700 0.8125rem var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}"
     ".summary h2{font:700 1.75rem/1.2 var(--sans);margin:6px 0 6px;letter-spacing:-.02em;overflow-wrap:anywhere}"
     ".summary h2::first-letter{text-transform:uppercase}"
     ".summary p{margin:0 0 16px;color:var(--muted);font-size:0.9375rem;max-width:900px;overflow-wrap:anywhere}"
@@ -417,7 +417,7 @@ SETTINGS_CSS = (BASE +
     ".fcard h3.name{font:700 1.125rem var(--mono);overflow-wrap:anywhere}"
     ".fcard .now{margin:0;font-size:0.875rem;color:var(--muted);overflow-wrap:anywhere}"
     ".nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}"
-    ".nums span{display:block;font-size:0.75rem;color:var(--muted)}"
+    ".nums span{display:block;font-size:0.8125rem;color:var(--muted)}"
     ".nums .v{font:650 1.125rem var(--mono)}.nums .amber .v{color:var(--redo)}"
     ".fcard .pills{display:flex;flex-wrap:wrap;gap:6px;margin:0}"
     ".fcard .foot{display:flex;align-items:center;gap:8px;margin-top:auto}"
@@ -463,7 +463,7 @@ SETTINGS_CSS = (BASE +
     "table.stages tr:first-child{display:none}"
     "table.stages th,table.stages td{display:block;border-bottom:0;padding:8px 0}"
     "table.stages td[data-col]::before{content:attr(data-col);display:block;"
-    "font:700 0.75rem var(--sans);letter-spacing:.1em;text-transform:uppercase;"
+    "font:700 0.8125rem var(--sans);letter-spacing:.1em;text-transform:uppercase;"
     "color:var(--faint);margin-bottom:3px}"
     "table.stages td[data-col=on]{display:flex;align-items:center;gap:10px}"
     "table.stages .desc{min-width:0}}")
