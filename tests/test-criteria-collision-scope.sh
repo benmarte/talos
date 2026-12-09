@@ -138,6 +138,9 @@ argv() { ARGVS="$(cat "$ARGV" 2>/dev/null)"; }
 T1='- [ ] AC1 greet prints hello (test)'
 T2='- [ ] AC2 greet takes a name (test)'
 T3='- [ ] AC3 farewell prints goodbye (test)'
+T4='- [ ] AC4 greet says hello again (test)'
+T5='- [ ] AC5 greet takes a name again (test)'
+T6='- [ ] AC6 farewell says goodbye again (test)'
 TL='**Tests:** `tests/test-greet.sh`'
 
 # ── AC1 red-check scopes a collision to the cases the branch adds or changes ────
@@ -226,6 +229,57 @@ pl_run
 assert_eq "placement: ok" "$OUT" "AC3 a subtest label on a line the branch adds is in scope"
 assert_eq "0" "$RC" "AC3 the subtest-label placement exits 0"
 
+# The same three files, but their subtest labels predate the branch and the
+# branch adds its own cases under new ids. A whole-file grep (the old placement)
+# finds every id and says ok; the diff-scoped rule finds only the added ones, so
+# this is the assertion that proves placement's scope for the subtest shape.
+predating_subtests() {
+  cat > tests/greet_test.go <<'TALOS_GoPredA_r4Wq7'
+package greet
+
+import "testing"
+
+func TestLegacy(t *testing.T) {
+	t.Run("AC1 an earlier issue's case", func(t *testing.T) {})
+}
+TALOS_GoPredA_r4Wq7
+  cat > tests/cases_test.go <<'TALOS_GoPredB_t8Zc1'
+package greet
+
+var cases = []struct{ name string }{
+	{name: "AC2 an earlier issue's row"},
+}
+TALOS_GoPredB_t8Zc1
+  cat > tests/greet.test.js <<'TALOS_GoPredC_u5Yd9'
+it("AC3 an earlier issue's case", () => {})
+TALOS_GoPredC_u5Yd9
+}
+new_repo predating_subtests
+cat >> tests/greet_test.go <<'TALOS_GoPredD_v2Xe4'
+
+func TestGreeting(t *testing.T) {
+	t.Run("AC4 greet says hello again", func(t *testing.T) {})
+}
+TALOS_GoPredD_v2Xe4
+cat >> tests/cases_test.go <<'TALOS_GoPredE_w7Kf2'
+
+var more = []struct{ name string }{
+	{name: "AC5 greet takes a name again"},
+}
+TALOS_GoPredE_w7Kf2
+cat >> tests/greet.test.js <<'TALOS_GoPredF_x3Jg6'
+
+it("AC6 farewell says goodbye again", () => {})
+TALOS_GoPredF_x3Jg6
+red_commit; feature_commit
+spec "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" '' '**Tests:** `tests/greet_test.go` `tests/cases_test.go` `tests/greet.test.js`'
+pl_run
+assert_eq "AC1 not-in-tests-files
+AC2 not-in-tests-files
+AC3 not-in-tests-files
+placement: GAP 3" "$OUT" "AC3 a predating subtest label is out of scope; the added ones are in scope"
+assert_eq "1" "$RC" "AC3 the predating-subtest placement exits 1"
+
 # ── AC4 per-case selection on the verify runner ────────────────────────────────
 # Go: the branch adds its cases to the feature's existing test file, which holds
 # another issue's TestLegacy (AC9) that the branch never touches.
@@ -277,6 +331,66 @@ argv
 assert_contains "$ARGVS" "ran [AC1] [AC2]" "AC4 the head run selects the cases of one func together"
 assert_contains "$ARGVS" "ran [AC3]" "AC4 the head run selects the other func's case"
 assert_not_contains "$ARGVS" "[AC9]" "AC4 the head run never selects a case the branch did not add"
+
+# The same id in two funcs: the file already labels AC1 in TestLegacy at the
+# merge-base (the shape #1303 makes normal), and the branch adds its own AC1
+# case in TestGreeting. The selector must name the func of the label line the
+# branch added -- the file's first label of the id belongs to the older case,
+# and selecting it would satisfy the red gate without the branch's case ever
+# running.
+go_dup_base() {
+  cat > tests/greet_test.go <<'TALOS_GoDupA_y9Lh3'
+package greet
+
+import "testing"
+
+func TestLegacy(t *testing.T) {
+	t.Run("AC1 an earlier issue's case", func(t *testing.T) {})
+}
+TALOS_GoDupA_y9Lh3
+}
+go_dup_add() {
+  cat >> tests/greet_test.go <<'TALOS_GoDupB_z6Mi8'
+
+func TestGreeting(t *testing.T) {
+	t.Run("AC1 greet prints hello", func(t *testing.T) {
+		t.Fatal("not implemented")
+	})
+}
+TALOS_GoDupB_z6Mi8
+}
+new_verify_repo go_dup_base
+go_dup_add; red_commit; feature_commit
+spec "$T1" '' '**Tests:** `tests/greet_test.go`'
+rc_run 7
+assert_eq "red-check: ok" "$OUT" "AC4 a repeated id in a new func still red-checks ok"
+assert_eq "0" "$RC" "AC4 the repeated-id red-check exits 0"
+argv
+assert_contains "$ARGVS" "run [tests/greet_test.go] [-run] [^TestGreeting$/^AC1([^0-9]|$)]" "AC4 the selector names the func of the added label, not the file's first label of the id"
+assert_not_contains "$ARGVS" "TestLegacy" "AC4 the func holding only the predating label is never selected"
+qa_run
+assert_contains "$OUT" "qa-run: verdict PASS" "AC4 qa-run is PASS: the repeated-id case is red at the red commit and green at head"
+assert_eq "0" "$RC" "AC4 the repeated-id qa-run exits 0"
+
+# A *.test.sh file is a shell script, not a JS spec: it runs whole, with no -t
+# selector (a shell runner would read -t as an argument).
+sh_spec_base() {
+  cat > tests/greet.test.sh <<'TALOS_ShSpecA_a4Nj7'
+#!/usr/bin/env bash
+echo "AC9 an earlier case"
+TALOS_ShSpecA_a4Nj7
+}
+new_verify_repo sh_spec_base
+cat >> tests/greet.test.sh <<'TALOS_ShSpecB_b7Pk5'
+echo "AC1 greet prints hello"
+TALOS_ShSpecB_b7Pk5
+red_commit; feature_commit
+spec "$T1" '' '**Tests:** `tests/greet.test.sh`'
+rc_run 7
+assert_eq "red-check: ok" "$OUT" "AC4 a *.test.sh file is red-check: ok"
+argv
+assert_contains "$ARGVS" "run [tests/greet.test.sh]" "AC4 the *.test.sh file runs"
+assert_not_contains "$ARGVS" "[-t]" "AC4 a *.test.sh file gets no -t selector"
 
 # vitest: a *.test.* file gets -t with the id word boundaries.
 js_base() {
