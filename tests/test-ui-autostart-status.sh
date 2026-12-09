@@ -51,6 +51,7 @@ unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE PIPELINE_CONFIG TALOS_SETTINGS_IDLE
 
 # ── fixtures ──────────────────────────────────────────────────────────────────
 ESC=$'\033'
+T_FILE="$(wall_s)"
 DASH='dashboard ↗'
 HINT='dashboard: talos.sh ui'
 FAKE_TOKEN="$(printf 'a%.0s' $(seq 64))"    # 64 hex digits, the length the gate wants
@@ -93,7 +94,7 @@ record_field() {
 sys.path.insert(0, sys.argv[1])
 import talos_ui_record as u
 rec = u.read(u.path(sys.argv[2]))
-print(rec[sys.argv[3]] if rec else "")' "$TALOS_ROOT/scripts" "$GHOME"
+print(rec[sys.argv[3]] if rec else "")' "$TALOS_ROOT/scripts" "$GHOME" "$1"
 }
 # write_bind PATH PORT TOKEN MODE -- a saved-bind file the fixture controls.
 write_bind() {
@@ -316,5 +317,14 @@ assert_not_contains "$OUT" "$HINT" "AC7 no plain hint"
 assert_eq "0" "$(server_count)" "AC7 and no second server is started"
 assert_file_absent "$LOCK" "AC7 the start lock is not taken"
 rm -f "$UI_JSON"
+
+# The spec asks this file to stay under a minute: it is a status-line test, and
+# a slow one gets skipped. Asserted rather than noted so it stays true.
+TOTAL="$(since_s "$T_FILE")"
+if python3 -I -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 60 else 1)' "$TOTAL"; then
+  pass "the whole file runs in under 60 s (${TOTAL}s)"
+else
+  fail "the whole file runs in under 60 s" "took ${TOTAL}s"
+fi
 
 finish
