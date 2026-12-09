@@ -1040,12 +1040,16 @@ class Config:
                 for r, v in (b.get("roles") or {}).items() if isinstance(b.get("roles"), dict) else ():
                     roles.setdefault(r, {}).update(v if isinstance(v, dict) else {})
             model = fmt(body["model"]) if "model" in body else ""
-            chips = "".join(
-                '<li class="rchip%s">%s%s</li>' % (
-                    " own" if fmt(v.get("model", "")) not in ("", model) else "", esc(r),
-                    '<i>%s</i>' % wrap_at_dashes(fmt(v["model"]))
-                    if fmt(v.get("model", "")) not in ("", model) else "")
-                for r, v in roles.items())
+            # A role has a model of its own only when it names one, and that
+            # name differs from the profile's. fmt("") is "(empty)", never "",
+            # so the #1288 guard opened its branch for an entry without a
+            # model and read a key that is not there (#1291).
+            chips = ""
+            for r, v in roles.items():
+                own = v.get("model") not in (None, "") and fmt(v["model"]) != model
+                chips += '<li class="rchip%s">%s%s</li>' % (
+                    " own" if own else "", esc(r),
+                    '<i>%s</i>' % wrap_at_dashes(fmt(v["model"])) if own else "")
             ep = endpoint(body)
             # A profile that names no URL runs on no endpoint of its own: the
             # harness default, shown as `none` and marked inherited (#1288).

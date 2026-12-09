@@ -373,6 +373,7 @@
 15 test-settings-json.sh
 15 test-settings-projects.sh
 8 test-settings-read.sh
+6 test-settings-role-without-model.sh
 14 test-settings-save.sh
 12 test-settings-secret-mask-1169.sh
 1 test-setup-draft-ci-check.sh
