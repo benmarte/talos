@@ -21,7 +21,11 @@ LOG="$SANDBOX/.git/talos/events.jsonl"
 export TMPDIR="$SANDBOX/tmp"; mkdir -p "$TMPDIR"
 export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
 export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
-printf '{"vcs": {"provider": "github", "repo": "acme/widget"}}\n' > "$PIPELINE_CONFIG"
+# dashboard.autostart: false (#1287): AC8 compares two status-line draws
+# byte-for-byte, and a draw with no live record now starts a dashboard server --
+# the first would say `dashboard: starting`, the second would link the server it
+# started. The start itself is pinned by test-ui-autostart-status.sh.
+printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "dashboard": {"autostart": false}}\n' > "$PIPELINE_CONFIG"
 
 # field JSON-LINE KEY: one key from a JSON line (python3 -I).
 field() {
@@ -94,7 +98,7 @@ bash "$HOOKS" run_end 'stop reason=x' >/dev/null 2>"$SANDBOX/err"; RC=$?
 assert_eq "0" "$RC" "AC4 an escaping relative events.path: exit 0"
 assert_contains "$(cat "$SANDBOX/err")" "leaves the git common dir" "AC4 an escaping relative events.path is refused with a note"
 assert_file_absent "$SANDBOX/../escaped.jsonl" "AC4 nothing is written outside the common dir"
-printf '{"vcs": {"provider": "github", "repo": "acme/widget"}}\n' > "$PIPELINE_CONFIG"
+printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "dashboard": {"autostart": false}}\n' > "$PIPELINE_CONFIG"
 
 # ── AC5, AC6: a run, and a run that continues ───────────────────────────────
 # The real talos.sh in a copy of the scripts dir, with the stage machinery

@@ -50,6 +50,11 @@ unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE PIPELINE_CONFIG TALOS_SETTINGS_IDLE
 unset PIPELINE_REPO PIPELINE_PROJECT_NUMBER PIPELINE_BOARD_OWNER PIPELINE_STATUS_FIELD
 unset PIPELINE_SLACK_CHANNEL PIPELINE_DISCORD_CHANNEL PIPELINE_BUZZ_CHANNEL PIPELINE_BUZZ_RELAY
 printf '%s\n' '{"vcs": {"provider": "github", "repo": "acme/widget"}}' > "$REPO/talos.pipeline.json" || exit 1
+# This file pins the link draw and the record lifecycle, not the status line
+# starting a server. dashboard.autostart: false (#1287) is the off switch: with
+# it, a draw that finds no live record prints the plain hint and starts nothing,
+# which is exactly the draw these assertions were written against.
+printf '%s\n' '{"dashboard": {"autostart": false}}' > "$GHOME/talos.pipeline.json" || exit 1
 
 # The dashboards exist before anything reads the registry: the statusline link
 # and the fleet page are built from what `talos.sh map` registered.

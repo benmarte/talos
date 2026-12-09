@@ -7,6 +7,10 @@
 # <TALOS_HOME>/ui.json (the record `talos.sh ui` writes while it listens; the
 # talos_ui_record.py gate decides what counts as live) and <file> the registry's
 # name for this repo. Nothing is ever linked at a path on disk: no file:// URL.
+# A draw with no live record starts a dashboard server (#1287); every config this
+# file writes carries dashboard.autostart: false, so the hint stays the hint and
+# no server overwrites ui.json between assertions. test-ui-autostart-status.sh
+# pins the start itself.
 #   AC1 dashboard link: a live record + a registry page -> the served map page;
 #       the registry naming no page -> the fleet view /; a record failing the gate
 #       (no file, dead pid, symlink, mode 0644, unparsable JSON) -> the plain hint
@@ -81,7 +85,21 @@ run_status() {
   OUT="$(cd "${RUN_DIR:-$SANDBOX}" && printf '' | bash "$STATUS" "$@" 2>"$ERR")"
   RC=$?
 }
-set_cfg() { printf '%s\n' "$1" > "$SANDBOX/talos.pipeline.json"; }
+# set_cfg JSON -- the project config, with the dashboard autostart switched off.
+# A draw that finds no live record starts a dashboard server (#1287); a server
+# started part-way through this file would write its own ui.json and change the
+# port and token every later assertion reads. The hint these assertions pin is
+# the draw the off switch restores; the start itself is pinned by
+# test-ui-autostart-status.sh.
+set_cfg() {
+  printf '%s\n' "$1" > "$SANDBOX/talos.pipeline.json"
+  python3 -I -c 'import json,sys
+with open(sys.argv[1]) as handle:
+    d = json.load(handle)
+d.setdefault("dashboard", {})["autostart"] = False
+with open(sys.argv[1], "w") as handle:
+    json.dump(d, handle)' "$SANDBOX/talos.pipeline.json"
+}
 clear_cfg() { rm -f "$SANDBOX/talos.pipeline.json"; rm -rf "$TALOS_HOME"; }
 # set_map SLUG FILE [create] -- the registry entry (and the page file).
 set_map() {
@@ -198,7 +216,7 @@ done
 
 reset
 mkdir -p "$TALOS_HOME"
-printf '%s\n' '{"board": {"url": "http://example.com/global"}}' > "$TALOS_HOME/talos.pipeline.json"
+printf '%s\n' '{"board": {"url": "http://example.com/global"}, "dashboard": {"autostart": false}}' > "$TALOS_HOME/talos.pipeline.json"
 run_status --line
 assert_eq "$BASE · $HINT · $(osc http://example.com/global "$BOARD")" "$OUT" "AC2 board.url from the global config"
 set_cfg '{"board": {"url": "https://example.com/project"}}'
@@ -338,7 +356,7 @@ assert_eq "talos idle · $HINT" "$OUT" "AC6 a Talos config and nothing to link: 
 # a global config alone counts
 reset
 mkdir -p "$TALOS_HOME"
-printf '%s\n' '{}' > "$TALOS_HOME/talos.pipeline.json"
+printf '%s\n' '{"dashboard": {"autostart": false}}' > "$TALOS_HOME/talos.pipeline.json"
 rm -f "$LOG"
 run_status --line
 assert_eq "talos idle · $HINT" "$OUT" "AC6 a config in TALOS_HOME is a Talos config"
@@ -355,7 +373,7 @@ run_status --line
 assert_eq "" "$OUT" "AC6 no Talos config, merged issue: nothing"
 # not a git repo
 mkdir -p "$TALOS_HOME"
-printf '%s\n' '{}' > "$TALOS_HOME/talos.pipeline.json"
+printf '%s\n' '{"dashboard": {"autostart": false}}' > "$TALOS_HOME/talos.pipeline.json"
 RUN_DIR="$NOGIT"
 run_status --line
 assert_eq "" "$OUT" "AC6 outside a git repo: nothing"
@@ -401,7 +419,7 @@ chain_vs_direct() {
 }
 
 reset
-printf '%s\n' '{"vcs": {"provider": "github", "repo": "acme/widget"}, "board": {"url": "https://example.com/b/1"}}' > "$SANDBOX/talos.pipeline.json"
+printf '%s\n' '{"vcs": {"provider": "github", "repo": "acme/widget"}, "board": {"url": "https://example.com/b/1"}, "dashboard": {"autostart": false}}' > "$SANDBOX/talos.pipeline.json"
 mkdir -p "$TH/maps"
 printf '%s\n' '{"acme/widget": {"file": "acme-widget.html"}}' > "$TH/maps/index.json"
 : > "$TH/maps/acme-widget.html"
