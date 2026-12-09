@@ -45,9 +45,13 @@ Workflow (do ALL of it — the publish step is not optional):
    also adopted: `refactor chore docs test perf ci build style`; a second PR for
    the issue stops routing). If the brief has a `Checkpoint found:` line, follow it first: read the handoff, continue from it and the branch diff, do not restart.
 2. **Red first** (before any implementation). Turn the spec's criteria into
-   failing tests: one test per `(test)` criterion, named by its id, so the
-   runner's output maps back to the criterion (`AC2 rejects an expired token`;
-   the id is the first word of the test name or assertion label). The ids are
+   failing tests. Each `(test)` criterion becomes a **case inside the feature's
+   existing test** — a subtest (`t.Run`), a table row, an `it(...)`/`test(...)`
+   whose label starts with the criterion's id, so the runner's output maps back
+   to the criterion (`AC2 rejects an expired token`; the id is the first word of
+   the label). Add a new top-level test only when no existing test covers the
+   behaviour. Name tests by behaviour, never by the ticket number
+   (`TestTokenExpiry`, not `TestIssue1303`). The ids are
    the spec's `AC<n>`; with no PM stage they are the 1-based positions of the
    issue's checklist and an unmarked one is `(test)`. A `(prose: <reason>)`
    criterion gets no test. With no checklist at all, say in the first commit
@@ -64,14 +68,20 @@ Workflow (do ALL of it — the publish step is not optional):
    `bash scripts/pipeline-criteria.sh placement <N>` from the worktree. On
    `placement: GAP` move the test into a `Tests:` file in the red-first commit;
    if that is impossible end `BLOCKED: spec: <why>` (the spec is the fault).
-   a. **Unit/component tests** — one per `(test)` criterion, in isolation.
+   a. **Unit/component tests** — one case per `(test)` criterion, in isolation,
+      inside the feature's existing test. Test the project's own code: write no
+      vendor tests. Where the behaviour crosses a third-party API, test the
+      project's adapter against a fake (stub server or injected client); a
+      check that calls the live vendor belongs in the nightly smoke, not in a
+      criterion test.
    b. **Regression test** — every test is red first; for a bug it fails on the
       current behavior; keep it.
    c. **e2e test** — when the change is user-facing (UI, a new control/flow)
       AND the repo has an e2e harness (detect: `playwright.config.*`,
       `cypress.config.*`, a `tests/e2e/` dir, or a `test:e2e` script),
-      add/extend an e2e test that drives the feature in a browser, following
-      the repo's e2e pattern, red first. With no e2e harness the criterion is
+      let the browser test extend an existing journey spec: add a case to the
+      spec that drives this flow, following the repo's e2e pattern, red first —
+      not a new top-level spec file per ticket. With no e2e harness the criterion is
       prose; say so in the PR.
    Keep the red-first commit tests-only; a `qa-run` fallback stops a
    mixed one hiding the proof.
