@@ -16,7 +16,8 @@ read() accepts nothing else.
 Beside it lives the saved address, {"port": int, "token": "<hex>"} at
 bind_path(): what the server bound and minted, kept so the next start answers
 the URL the last one printed and so a bookmark or a statusline link survives a
-restart (#1287). It carries no pid because it outlives the server that wrote
+restart (#1287) -- the token only for the port it was published with: a start
+that lands elsewhere mints a fresh pair. It carries no pid because it outlives the server that wrote
 it, and it holds a token, so it is guarded by the same rules as the record.
 
 read() and read_bind() are that one gate, for every reader: a regular file, not

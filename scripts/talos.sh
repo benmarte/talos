@@ -486,7 +486,9 @@
 #         and the routes) in the foreground, bound to 127.0.0.1 only: a --port
 #         given wins, else the port saved in <TALOS_HOME>/ui.bind.json is reused
 #         when it is free, else the OS picks one, and what was bound is saved
-#         for the next start (#1287). It
+#         for the next start (#1287). The saved token rides only with the port
+#         it was published on: a start that lands on another port mints a fresh
+#         one, so a URL someone else answers grants nothing here. It
 #         prints `settings=http://127.0.0.1:<port>/project/<slug>?t=<token>`, the
 #         settings page of this checkout's project, or `/global?t=<token>` when the
 #         registry names no entry for it; then serves until
@@ -529,7 +531,8 @@
 #         restart (#1287). A second `ui` or `settings` while one runs prints that
 #         server's URL and exits 0 without binding a port: one dashboard at a
 #         time. Still no daemon -- the status line starts this command when it
-#         draws a link for a repo whose server is down (`dashboard: starting`,
+#         draws a link for a repo whose server is down, in a checkout that
+#         carries its own talos.pipeline.json (`dashboard: starting`,
 #         one start at a time behind <TALOS_HOME>/ui.start.lock), and it is the
 #         same command: it exits when the page stops being looked at, and
 #         dashboard.autostart: false stops the status line starting anything.

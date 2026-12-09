@@ -59,7 +59,8 @@
 #          live server), and <file> is the entry talos-map.py's locate() names
 #          in <TALOS_HOME>/maps/index.json. The registry naming no page of this
 #          repo's links the fleet view `/` instead. With no record that passes
-#          the gate the status line starts one (#1287): `talos.sh ui --no-open
+#          the gate, in a checkout that carries its own talos.pipeline.json,
+#          the status line starts one (#1287): `talos.sh ui --no-open
 #          --repo <this checkout>` in its own session, and this draw says the
 #          plain text `dashboard: starting`. The next draw links it. A lock
 #          beside the record (<TALOS_HOME>/ui.start.lock, ignored once older
@@ -210,7 +211,12 @@ def merge(dst, src):
             dst[k] = v
 
 
-for path in (os.path.join(home, "talos.pipeline.json"), os.path.join(top, "talos.pipeline.json") if top else ""):
+# The checkout's own config file: what start_dashboard() requires before it
+# adopts this repo into the fleet. A global config alone merges its sections but
+# never starts a server for an unrelated checkout (#1290 review).
+repo_config = os.path.join(top, "talos.pipeline.json") if top else ""
+
+for path in (os.path.join(home, "talos.pipeline.json"), repo_config):
     if path and os.path.isfile(path):
         has_config = True
     d = read_json(path) if path else {}
@@ -292,10 +298,12 @@ def start_dashboard():
     server and not one per draw: whoever takes it spawns, anyone who finds it
     held reports the start already in flight. It is ignored once older than
     START_STALE_S, so a spawn killed before it listened cannot wedge the
-    dashboard. Nothing is started outside a repo with a Talos config, and
-    dashboard.autostart: false in either config file restores the draw that
-    only reports."""
-    if not has_config or not top:
+    dashboard. Nothing is started outside a checkout with its own
+    talos.pipeline.json -- a global config alone draws the hint and registers
+    nothing, so an unrelated repo is never adopted into the fleet by a status
+    line draw -- and dashboard.autostart: false in either config file restores
+    the draw that only reports."""
+    if not repo_config or not os.path.isfile(repo_config):
         return False
     if section("dashboard").get("autostart") is False:
         return False

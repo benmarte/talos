@@ -15,7 +15,10 @@ ui` prints this server's URL instead of starting another listener, and the
 status line can link the dashboard; it removes the record when it exits. It
 saves the port and token it bound in <TALOS_HOME>/ui.bind.json and reuses them
 when it starts again, so the URL a statusline link or a bookmark holds survives
-a restart (#1287); the status line may be the one that starts this command, and
+a restart (#1287). The token belongs to the port it was published on: a server
+that could not bind the saved port mints a fresh one for the port it took, so a
+URL whose port someone else has taken never grants this server's write access.
+The status line may be the one that starts this command, and
 what it starts is still this: a server that exits when the page stops being
 looked at. The
 one request that writes a config file is POST /save
@@ -1692,7 +1695,13 @@ def main():
         except OSError as free_error:
             sys.exit("settings: cannot listen on 127.0.0.1: %s" % free_error.strerror)
     server.scope = scope
-    server.token = saved.get("token") or secrets.token_hex(32)
+    # A published URL carries port and token together, so the saved token rides
+    # only with the port it was published on. If the saved port was taken and we
+    # landed on a free one, whatever used to answer the old URL must not be able
+    # to answer this one under the old token: mint fresh and save the new pair.
+    server.token = saved.get("token") if saved.get("port") == server.server_port else None
+    if not server.token:
+        server.token = secrets.token_hex(32)
     server.save_lock = threading.Lock()
     server.flight_lock = threading.Lock()  # guards in_flight and last_request
     server.in_flight = 0
