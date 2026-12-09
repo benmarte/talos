@@ -329,6 +329,7 @@
 4 test-rerun-ci-newest-run.sh
 101 test-resolve-all.sh
 45 test-review-findings-1183.sh
+10 test-review-test-footprint.sh
 0 test-restamp-dispatch.sh
 20 test-restamp-flush-model-1161.sh
 18 test-revise-body-spec.sh
