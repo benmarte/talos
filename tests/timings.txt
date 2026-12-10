@@ -188,6 +188,7 @@
 17 test-install.sh
 4 test-instructions.sh
 3 test-isolation.sh
+1 test-lane-marker-exclude.sh
 17 test-lean-stage-prompts.sh
 59 test-lease-holder-pid.sh
 179 test-lease-reset-helper.sh
