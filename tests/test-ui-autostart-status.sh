@@ -88,14 +88,14 @@ os.chmod(path, 0o600)' "$GHOME" "$1" "$2" "$3"
 }
 # record_ok -- the gate accepts <TALOS_HOME>/ui.json (talos_ui_record.read()).
 record_ok() {
-  python3 -I -c 'import sys
+  python3 -I -B -c 'import sys
 sys.path.insert(0, sys.argv[1])
 import talos_ui_record as u
 sys.exit(0 if u.read(u.path(sys.argv[2])) else 1)' "$TALOS_ROOT/scripts" "$GHOME"
 }
 # record_field KEY -- one field of the record the gate accepts ("" when none).
 record_field() {
-  python3 -I -c 'import sys
+  python3 -I -B -c 'import sys
 sys.path.insert(0, sys.argv[1])
 import talos_ui_record as u
 rec = u.read(u.path(sys.argv[2]))
