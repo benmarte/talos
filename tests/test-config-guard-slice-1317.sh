@@ -39,12 +39,13 @@ print(json.dumps(d))' "$1" "$2"
 }
 
 # stage <before text> <after text>: one developer stage whose Bash-style write
-# turns the user-level file from the first into the second.
+# turns the user-level file from the first into the second, then runs STAGE_ALSO.
+STAGE_ALSO=":"
 stage() {
   printf '%s\n' "$1" > "$USER_CFG"
   printf '%s\n' "$2" > "$AFTER"
   : > "$RUNNER_LOG"
-  STUB_CLAUDE_HOOK="cp '$AFTER' '$USER_CFG'" \
+  STUB_CLAUDE_HOOK="cp '$AFTER' '$USER_CFG' && $STAGE_ALSO" \
     bash "$AGENT" developer "the task text" >/dev/null 2>"$ERR" </dev/null
   RC=$?
   STDERR="$(cat "$ERR")"
@@ -91,6 +92,28 @@ stage "$BASE" "$(edited "$BASE" 'd["roles"]["pm"] = False')"
 stopped "AC2 a top-level key edited"
 stage "$BASE" "$(edited "$BASE" 'd["agents"]["profiles"]["p1"]["model"] = "m2"')"
 stopped "AC2 a shared profile key edited"
+
+# The registry picks the entry, so a stage that rewrites it is held to what the
+# checkout resolves after it, not only to the slug read before it.
+MAP_AA="$SANDBOX/map-aa.json"
+printf '{"a/a": {"root": "%s"}, "acme/here": {"root": "%s"}}\n' "$SANDBOX" "$SANDBOX" > "$MAP_AA"
+AA="$(edited "$BASE" 'd["projects"]["a/a"] = {"issues": {"max_parallel": 7}}')"
+STAGE_ALSO="cp '$MAP_AA' '$MAP'"
+stage "$BASE" "$AA"
+stopped "AC2 an added entry and a map entry that picks it"
+map_here
+stage "$AA" "$AA"
+stopped "AC2 only the map repointed at another entry"
+map_here
+# The control: a map write that changes nothing this checkout reads.
+STAGE_ALSO="printf '{\"acme/here\": {\"root\": \"%s\"}}' '$SANDBOX' > '$MAP'"
+stage "$BASE" "$BASE"
+assert_eq "0" "$RC" "AC2 control: a map write that keeps the entry does not stop the stage"
+STAGE_ALSO="cp '$MAP_AA' '$MAP'"
+stage "$BASE" "$BASE"
+assert_eq "0" "$RC" "AC2 control: a new slug with no entry of either does not stop the stage"
+STAGE_ALSO=":"
+map_here
 
 # ── AC3: failing closed ──────────────────────────────────────────────────────
 CHANGED="$(edited "$BASE" "$OTHER")"
