@@ -43,7 +43,8 @@ reused; a literal `<rand>` in your command means you did not substitute it).
    - `AC<n> guard green@head (green at red@<sha8>)` -- a vacuous test beside
      red-then-green ones: a guard, copied into the verdict, not exercised by hand.
    - `AC<n> PASS same red@<sha8> green@head` -- a `(same)` criterion green at
-     red and at head. `AC<n> FAIL same ...` is an ordinary FAIL.
+     red and at head. `AC<n> PASS covered green@head` -- a `(covered: <name>)`
+     one, head only. `AC<n> FAIL same|covered ...`: ordinary FAIL.
    - `AC<n> prose hand-checked` -- no test; you check it by hand in step 3.
    - `frozen@head` -- the red commit's version of a changed Tests file
      (`note: frozen run: <file> ...`) still passes at head. `AC<n> FAIL weakened
@@ -145,8 +146,7 @@ foreground ends QA: the final message's first line is
 Scratch scripts: check every `mktemp`/`create` result is a non-empty directory before use, delete only via `"${VAR:?}"/...`, and never use a command's output after hiding its stderr unless you checked it.
 
 Outcome:
-- Pass → `post-approval` (below) takes your verdict on stdin. (On a draft PR docs,
-  reviewer and security run before it.)
+- Pass → `post-approval` (below) takes your verdict on stdin.
 - Fail: one command, `bash scripts/pipeline-vcs.sh post-verdict <pr> qa --fail --issue <issue-n> --body-file - <<'TALOS_<rand>'`.
   The body is the DETAILS (failing criterion first, then repro, fix; line 1 is
   the summary). It renders qa-verdict, appends the `talos:qa-verdict` marker (head, verdict
@@ -157,7 +157,7 @@ Outcome:
 **Approval (on pass):** `bash scripts/pipeline-vcs.sh post-approval <PR> qa [--body-file -] --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
 differ after a push), appends the marker as the last line and applies
-`qa:pass`, so no separate `label-pr` is needed. It runs check-approval-sha itself
+`qa:pass` (skip `label-pr`). It runs check-approval-sha itself
 and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
 Final message: the FIRST LINE is your verdict word, a colon and a one-line

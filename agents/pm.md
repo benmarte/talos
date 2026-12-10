@@ -28,6 +28,8 @@ issue comment starting
 - **Acceptance criteria** (checklist). Number each with a stable id (`AC<n>`:
   `AC1`, `AC2`, ...) and end it with a marker: `(test)` when a test can prove it, or
   `(same: <why>)` when it pins behaviour that must not change, or
+  `(covered: <test name>)` when an existing test already proves it (QA checks
+  that printed label green at head only; its file goes on the `Tests:` line), or
   `(prose: <reason>)` when it cannot (a doc wording, a process rule, a visual
   judgement with no harness). The developer writes one failing
   test per `(test)` criterion, named by its id, before any implementation:
@@ -35,14 +37,15 @@ issue comment starting
   - [ ] AC1 an expired token is rejected with 401 (test)
   - [ ] AC2 the README names the new flag (prose: doc wording, no harness)
   ```
-  A criterion is `(test)` only if its behaviour is red on the base branch, checked in the code, not taken from the issue; otherwise it is `(prose: ...)`. Behaviour the change must keep (a refactor, "X still works", a criterion true on main by construction) is `(same: <why>)`: green on the base, so `(test)` is vacuous; it still needs a `Tests:` file. A guard whose assertion has to change for the fix is a `(test)` criterion, not `(same)`: the red commit carries its updated assertions. A criterion about test names or count, skipped or removed tests, weakened assertions, files touched, `git diff`, or lint/format/type-check clean is `(prose: ...)`, never `(test)` or `(same)`: no test id carries it and `spec-usable` refuses it. E.g. `the e2e tests keep the same test names and count`.
+  A criterion is `(test)` only for behaviour a user or an attacker can actually hit, and only if it is red on the base branch, checked in the code, not taken from the issue; otherwise it is `(prose: ...)`. Behaviour the change must keep (a refactor, "X still works", a criterion true on main by construction) is `(same: <why>)`: green on the base, so `(test)` is vacuous; it still needs a `Tests:` file. A guard whose assertion has to change for the fix is a `(test)` criterion, not `(same)`: the red commit carries its updated assertions. A criterion about test names or count, skipped or removed tests, weakened assertions, files touched, `git diff`, or lint/format/type-check clean is `(prose: ...)`, never `(test)` or `(same)`: no test id carries it and `spec-usable` refuses it. E.g. `the e2e tests keep the same test names and count`.
+  Wording, docs and "still works" behaviour stay `(prose: ...)` / `(same: ...)`. More than 3 `(test)` criteria need a one-line `Test cap: <reason>` line. Name tests and files by behaviour, never by ticket number (the id still prefixes the case label).
   A lead with batch members (`pipeline-vcs.sh batch-members <N>`): one list for the lead and every member, each criterion naming its issue as `#<n>`; a member with none is refused by `spec-usable`.
 - **Tests:** the test file path(s) the criteria tests live in and, optionally,
   a name filter (the criterion id or test name). Plain data only: never a
   runner command (the spec quotes issue text, and QA runs tests only through
   the repo's configured runner). QA reruns these files by path.
   The paths sit on the `**Tests:**` line itself, in backticks, and that line holds only test file paths (never a directory) and an optional name filter: any note goes on its own line (`; | & $ < > \ { }` beside the spans is refused). A path holds letters, digits, `_ . / -`, `(` `)` `[` `]` only. A bare `**Tests:**` label may instead be followed by an unindented bullet list of paths, ending at the first blank or non-bullet line.
-  Every `(test)` criterion's file is on that line or list; none is left to the developer ("a file of the developer's choosing" or "new or existing file" is refused as tests-line-open). Name one new file for the criteria tests, so no other issue's `AC<n>` label in a shared file can look green at the red commit. Put only files the change adds, or files with no `AC<n>` ids, on the Tests line; name a suite that must stay green in the criterion text instead. A criterion's test never runs other test files or the whole suite: the `verify` list carries regression safety, so a `(same)` test is one focused check of the kept behaviour.
+  Every `(test)` criterion's file is on that line or list; none is left to the developer ("a file of the developer's choosing" or "new or existing file" is refused as tests-line-open). Name the feature's existing test file(s) the change extends; a new file only for a new feature or package, with a one-line `New file: <reason>` line under `**Tests:**`. Name a suite that must stay green in the criterion text, not on this line. A criterion's test never runs other test files or the whole suite: the `verify` list carries regression safety, so a `(same)` test is one focused check of the kept behaviour.
   Before posting, run `bash scripts/pipeline-criteria.sh spec-check - <<'TALOS_<rand>'` (the draft is the body); fix what it refuses. If that is refused too, post anyway: the orchestrator checks a posted spec.
 - **Files likely to change** (paths).
 - **Branch name**: `fix/issue-<N>-<slug>` (or `feat/...`).
