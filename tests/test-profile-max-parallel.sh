@@ -74,6 +74,16 @@ set_repo '{"issues": {"max_parallel": 4}, "agents": {"profile": "local", "profil
 assert_eq "4" "$(read_key issues.max_parallel)" \
   "AC1 a cap of 8 above the resolved 4 leaves 4"
 
+# A whole-number float is the integer the validator accepted it as: 2.0 means a
+# cap of 2, not no cap at all. The validator takes it, so the applier must
+# honour it -- a raw float reaching the applier's int guard silently caps
+# nothing and the single-connection backend runs at full concurrency.
+set_repo '{"issues": {"max_parallel": 4}, "agents": {"profile": "local", "profiles": {"local": {"runner": "claude", "mode": "native", "max_parallel": 2.0}}}}'
+assert_eq "2" "$(read_key issues.max_parallel)" \
+  "AC1 a whole-number float cap of 2.0 caps a resolved 4 to 2"
+assert_eq "$(printf 'issues.max_parallel\t2\tproject-profile:local')" "$(show_row issues.max_parallel)" \
+  "AC1 and --show credits the float-capped value to the repo file's profile"
+
 # A profile that does not name the key caps nothing, even when another one does.
 set_repo '{"issues": {"max_parallel": 4}, "agents": {"profile": "plain", "profiles": {"plain": {"runner": "claude", "mode": "native"}, "local": {"runner": "claude", "mode": "native", "max_parallel": 1}}}}'
 assert_eq "4" "$(read_key issues.max_parallel)" \
