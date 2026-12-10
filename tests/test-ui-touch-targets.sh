@@ -111,6 +111,16 @@ elif mode == "ac2":
     got = max((h for h in (tallest(block, w) for w in AC2) if h is not None), default=None)
     if got is None or got < 44:
         print("td a -> %s" % ("no min-height" if got is None else "%.1fpx" % got))
+elif mode == "ac2box":
+    block = inside(css)
+    for want in ("td a", ".sub a", "h3.name a"):
+        h = tallest(block, want)
+        boxed = any(want in [p.strip() for p in sel.split(",")]
+                    and re.search(r"display\s*:\s*(inline-)?(flex|block)", decls)
+                    for sel, decls in rules(block))
+        if h is None or h < 44 or not boxed:
+            print("%s -> %s%s" % (want, "no min-height" if h is None else "%.1fpx" % h,
+                                  "" if boxed else ", no box"))
 elif mode == "ac3":
     for sel, decls in rules(outside(css)):
         if re.search(r"min-height\s*:", decls):
@@ -132,6 +142,7 @@ for sheet in MAP_CSS SETTINGS_CSS; do
     fi
     assert_eq "" "$(check ac1 "$CSS")" "AC1 $sheet: coarse block gives 44px to buttons, tabs and theme buttons"
     assert_eq "" "$(check ac2 "$CSS")" "AC2 $sheet: coarse block gives table links a 44px hit area"
+    assert_eq "" "$(check ac2box "$CSS")" "AC2 $sheet: table, .sub and card-name links get a 44px box"
     assert_eq "" "$(check ac3 "$CSS")" "AC3 $sheet: no min-height outside the coarse block"
 done
 
@@ -146,6 +157,10 @@ assert_contains "$(check ac1 "$MUT_SMALL")" ".btn" \
 MUT_TD="${CSS//td a/zz a}"
 assert_contains "$(check ac2 "$MUT_TD")" "td a" \
                 "positive control: AC2 rejects a sheet with no table-link hit area"
+# The display rule dropped: a min-height on an inline link reaches nothing.
+MUT_BOX="${CSS//display:inline-flex;align-items:center/color:inherit}"
+assert_contains "$(check ac2box "$MUT_BOX")" "td a -> 44.0px, no box" \
+                "positive control: AC2 rejects links with a min-height but no box"
 # A min-height added outside the block: AC3 must flag it.
 MUT_OUT="$CSS"'.zz{min-height:50px}'
 assert_contains "$(check ac3 "$MUT_OUT")" ".zz" \
