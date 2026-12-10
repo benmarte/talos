@@ -2161,8 +2161,8 @@ _rc_exit() {
 _rc_label_re() { printf '%s' "([\"']|(ok|FAIL)[[:space:]]+)$1([^A-Za-z0-9_]|\$)"; }
 
 # _rc_diff ARG...: a `git diff` whose output is parsed -- the user's external
-# diff, textconv and color settings are turned off.
-_rc_diff() { git diff --no-ext-diff --no-textconv --no-color "$@" 2>/dev/null; }
+# diff, textconv, color and inter-hunk context settings are turned off.
+_rc_diff() { git diff --no-ext-diff --no-textconv --no-color --inter-hunk-context=0 "$@" 2>/dev/null; }
 
 # _rc_scope_lines MB PATH REV (#1303): the lines of PATH that are *in scope* for
 # this branch -- the lines it adds or changes. MB is the merge-base (empty: no
