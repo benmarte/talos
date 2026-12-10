@@ -1233,6 +1233,7 @@ _INT_KEYS = {
     "verify.e2e_artifacts.max_files": ("files", 1, 1000),
     "verify.e2e_artifacts.max_mb": ("megabytes", 1, 10240),
     "verify.walk.max_mb": ("megabytes", 1, 10240),
+    "run.max_lanes": ("lanes", 1, 1000),
 }
 
 def _int_spec(key):

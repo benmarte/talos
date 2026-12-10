@@ -80,6 +80,9 @@ TALOS_lanelifewrapQ9tRv4Xm
 
 HOST="$(python3 -I -c 'import socket; print(socket.gethostname())')"
 LANES="$SANDBOX/lanes"
+mkdir -p "$LANES"
+# The journal records `pwd -P`, so expected lane paths are the resolved form.
+LANES_R="$(cd "$LANES" && pwd -P)"
 REPO="$(basename "$(cd "$SANDBOX" && pwd -P)")"
 BASE_SHA=""
 
@@ -149,7 +152,7 @@ reap() {
 reset_lanes; lane_cfg 4
 printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
 rn --lane auto
-_lane="$LANES/$REPO-lane-1"
+_lane="$LANES_R/$REPO-lane-1"
 assert_eq "0" "$RC" "AC5 --lane auto with no free home exits 0"
 assert_contains "$(journal)" "next cwd=$_lane claim=pid=" "AC5 the run works in the created lane <repo dir>-lane-1"
 assert_eq "yes" "$(cat "$STUB_DIR/lane.worktree" 2>/dev/null)" "AC5 the lane is a git worktree (.git is a file)"
@@ -172,13 +175,13 @@ reset_lanes; lane_cfg '"abc"'
 add_lane 1 auto dirty > /dev/null; add_lane 2 auto dirty > /dev/null; add_lane 3 auto dirty > /dev/null
 printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
 rn --lane auto
-assert_contains "$(journal)" "next cwd=$LANES/$REPO-lane-4 claim=pid=" "AC6 run.max_lanes=abc behaves as 4: the fourth auto lane is created"
+assert_contains "$(journal)" "next cwd=$LANES_R/$REPO-lane-4 claim=pid=" "AC6 run.max_lanes=abc behaves as 4: the fourth auto lane is created"
 # A below-1 value behaves as 4 too.
 reset_lanes; lane_cfg 0
 add_lane 1 auto dirty > /dev/null; add_lane 2 auto dirty > /dev/null; add_lane 3 auto dirty > /dev/null
 printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
 rn --lane auto
-assert_contains "$(journal)" "next cwd=$LANES/$REPO-lane-4 claim=pid=" "AC6 run.max_lanes=0 behaves as 4: the fourth auto lane is created"
+assert_contains "$(journal)" "next cwd=$LANES_R/$REPO-lane-4 claim=pid=" "AC6 run.max_lanes=0 behaves as 4: the fourth auto lane is created"
 
 # ── AC7: a free hand-marked home is claimed before any auto lane is created ──
 reset_lanes; lane_cfg 4
@@ -199,7 +202,7 @@ git update-ref refs/remotes/origin/fix/x "$(git rev-parse HEAD)"
 git checkout -q --detach refs/remotes/origin/main
 TALOS_hook_pushedB3nWz8Kd
 rn --lane auto
-_lane="$LANES/$REPO-lane-1"
+_lane="$LANES_R/$REPO-lane-1"
 assert_eq "0" "$RC" "AC8 a clean pushed auto lane run exits 0"
 assert_contains "$(journal)" "next cwd=$_lane " "AC8 the run worked in the created auto lane"
 assert_file_absent "$_lane" "AC8 the clean pushed auto lane directory is gone at the final exit"
@@ -209,7 +212,7 @@ assert_eq "0" "$(git -C "$SANDBOX" for-each-ref --format='%(refname:strip=2)' re
 reset_lanes; lane_cfg 4
 printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
 TALOS_RETRY_SLEEP_SCALE=1 bash "$RUN" run --lane auto --wait-retry > "$SANDBOX/out.term" 2> "$SANDBOX/err.term" & PT=$!
-wait_for 15 test -e "$LANES/$REPO-lane-1/.talos-lane-claim"
+wait_for 15 grep -q 'wait-retry sleep=' "$SANDBOX/err.term"
 kill -TERM "$PT" 2>/dev/null
 reap "$PT" 15
 assert_file_absent "$LANES/$REPO-lane-1" "AC8 SIGTERM removes the clean pushed auto lane"
@@ -217,7 +220,7 @@ assert_file_absent "$LANES/$REPO-lane-1" "AC8 SIGTERM removes the clean pushed a
 reset_lanes; lane_cfg 4
 printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
 TALOS_RETRY_SLEEP_SCALE=1 bash "$RUN" run --lane auto --wait-retry > "$SANDBOX/out.stop" 2> "$SANDBOX/err.stop" & PS=$!
-wait_for 15 test -e "$LANES/$REPO-lane-1/.talos-lane-claim"
+wait_for 15 grep -q 'wait-retry sleep=' "$SANDBOX/err.stop"
 (cd "$LANES/$REPO-lane-1" && bash "$RUN" run --stop > /dev/null 2>&1)
 reap "$PS" 15
 assert_contains "$(cat "$SANDBOX/out.stop")" "stop reason=stop-requested" "AC8 run --stop ends the lane run"
@@ -241,7 +244,7 @@ cat > "$STUB_DIR/next.hook" <<'TALOS_hook_dirtyH5pYt2Rc'
 printf 'dirt\n' > tracked.txt
 TALOS_hook_dirtyH5pYt2Rc
 rn --lane auto
-_lane="$LANES/$REPO-lane-1"
+_lane="$LANES_R/$REPO-lane-1"
 assert_file_exists "$_lane/.talos-lane-home" "AC10 a dirty auto lane keeps .talos-lane-home"
 assert_file_exists "$_lane/.talos-lane-auto" "AC10 a dirty auto lane keeps .talos-lane-auto"
 assert_eq "1" "$(grep -c '^talos: lane kept why=dirty path='"$_lane"'$' "$ERR")" "AC10 exactly one stderr line names the kept dirty lane"
@@ -261,7 +264,7 @@ git checkout -q -b fix/u
 printf 'u\n' > unpushed.txt && git add unpushed.txt && git commit -q -m unpushed
 TALOS_hook_unpushedJ7vLm3Qs
 rn --lane auto
-_lane="$LANES/$REPO-lane-1"
+_lane="$LANES_R/$REPO-lane-1"
 assert_file_exists "$_lane/.talos-lane-auto" "AC10 an unpushed auto lane is kept"
 assert_eq "1" "$(grep -c '^talos: lane kept why=unpushed path='"$_lane"'$' "$ERR")" "AC10 exactly one stderr line names the kept unpushed lane"
 
