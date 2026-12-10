@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+# test-run-lane-lifecycle.sh -- lanes are created on demand and removed when the
+# run is done (#1309). `run --lane auto` first claims a free marked home (#1217);
+# when none is free it creates one -- a `git worktree add --detach` at
+# origin/<base_branch> under run.lanes_dir named <repo dir>-lane-<n>, carrying the
+# empty markers .talos-lane-home and .talos-lane-auto -- capped by the new
+# run.max_lanes (default 4): once that many dirs under run.lanes_dir carry
+# .talos-lane-auto, --lane auto answers `stop action=wait reason=no-free-lane`
+# (exit 0) and creates nothing. At the run's final exit -- normal end, a stop,
+# SIGTERM or `run --stop`, never the image exec'd after a merge -- an auto lane
+# that is clean and fully pushed is removed (directory gone, no `git worktree
+# list` record, its fully-pushed local branches deleted); a dirty or unpushed one
+# is kept with its markers and exactly one stderr line. A home without
+# .talos-lane-auto is never removed; at final exit, on a clean fully-pushed
+# branch, it is left detached at origin/<base_branch> so it can never hold a PR
+# branch.
+#   AC5 no free home and under the cap: --lane auto creates the detached worktree,
+#       writes both markers, claims it, and the run works there
+#   AC6 run.max_lanes (int, default 4) caps creation; at the cap --lane auto
+#       answers no-free-lane and creates nothing; a non-integer or below-1 value
+#       behaves as 4
+#   AC7 a free hand-marked home is claimed before any auto lane is created
+#   AC8 a clean, fully-pushed auto lane is removed at the final exit (normal end,
+#       SIGTERM, `run --stop`), its fully-pushed branches with it
+#   AC9 the exec after a merge keeps the lane; it is removed only at the final exit
+#   AC10 a dirty or unpushed auto lane is kept with its markers and exactly one
+#        `talos: lane kept why=... path=...` stderr line; a later --lane auto
+#        claims it again once it is free
+#   AC11 a home without .talos-lane-auto is never removed; on a clean
+#        fully-pushed branch it is left detached at origin/<base_branch>, and
+#        free-pr-branch then answers state=free for the branch it held
+# The fixture is talos-run-sections.sh's part 0 (stubbed providers); `next` is a
+# wrapper over the real script that journals the lane it ran in, captures the
+# lane's shape on the first pass, and sources $STUB_DIR/next.hook once (the stage
+# work that would change the lane's end state). AC12 is documentation (prose).
+set -u
+. "$(dirname "$0")/helpers.sh"
+TALOS_RUN_PART=0 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
+# The stubbed hooks read stdin: a run here never inherits the caller's.
+exec < /dev/null
+
+mv "$GS/talos.sh" "$GS/talos-real.sh"
+cat > "$GS/talos.sh" <<'TALOS_lanelifewrapQ9tRv4Xm'
+#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+case "${1:-}" in
+  next)
+    printf 'next cwd=%s claim=%s\n' "$(pwd -P)" "$(cat .talos-lane-claim 2>/dev/null)" >> "$d/journal"
+    # Capture the lane's shape on the first pass, before any hook moves it.
+    if [ ! -e "$d/captured" ]; then
+      : > "$d/captured"
+      printf '%s' "$(pwd -P)" > "$d/lane.path"
+      git rev-parse HEAD > "$d/lane.head" 2>/dev/null
+      if git symbolic-ref -q HEAD >/dev/null 2>&1; then printf 'no' > "$d/lane.detached"; else printf 'yes' > "$d/lane.detached"; fi
+      if [ -f .git ]; then printf 'yes' > "$d/lane.worktree"; else printf 'no' > "$d/lane.worktree"; fi
+      if [ -f .talos-lane-home ]; then printf 'yes' > "$d/lane.home"; else printf 'no' > "$d/lane.home"; fi
+      if [ -f .talos-lane-auto ]; then printf 'yes' > "$d/lane.auto"; else printf 'no' > "$d/lane.auto"; fi
+    fi
+    # One-shot hook: the stage work that sets the lane's end state (a committed,
+    # pushed branch; a dirty tree; an unpushed commit).
+    if [ -f "$d/next.hook" ] && [ ! -e "$d/next.hook.done" ]; then
+      : > "$d/next.hook.done"; . "$d/next.hook"
+    fi
+    if [ -f "$d/next.block" ]; then
+      i=0
+      while [ ! -e "$d/release" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+    fi
+    n="$(cat "$d/next.count" 2>/dev/null || echo 0)"; n=$((n + 1)); printf '%s' "$n" > "$d/next.count"
+    line="$(sed -n "${n}p" "$d/next.seq")"
+    [ -n "$line" ] || line="$(tail -n 1 "$d/next.seq")"
+    printf '%s\n' "$line"
+    exit 0 ;;
+  gate) printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
+  post-merge) printf 'checkout=returned\n'; exit 0 ;;
+  run)
+    printf 'run pid=%s args=%s claim=%s\n' "$$" "$*" "$(cat .talos-lane-claim 2>/dev/null)" >> "$d/runs" ;;
+esac
+exec bash "$(dirname "$0")/talos-real.sh" "$@"
+TALOS_lanelifewrapQ9tRv4Xm
+
+HOST="$(python3 -I -c 'import socket; print(socket.gethostname())')"
+LANES="$SANDBOX/lanes"
+mkdir -p "$LANES"
+# The journal records `pwd -P`, so expected lane paths are the resolved form.
+LANES_R="$(cd "$LANES" && pwd -P)"
+REPO="$(basename "$(cd "$SANDBOX" && pwd -P)")"
+BASE_SHA=""
+
+# The driver repo gets one commit on main and a matching origin/main, so a lane
+# can be a detached worktree at origin/main whose HEAD is fully pushed.
+git -C "$SANDBOX" symbolic-ref HEAD refs/heads/main
+printf 'base\n' > "$SANDBOX/tracked.txt"
+git -C "$SANDBOX" add tracked.txt
+git -C "$SANDBOX" commit -q -m base
+BASE_SHA="$(git -C "$SANDBOX" rev-parse HEAD)"
+git -C "$SANDBOX" update-ref refs/remotes/origin/main "$BASE_SHA"
+
+# lane_cfg <max_lanes-json>: base_branch main, lanes_dir under the sandbox.
+lane_cfg() {
+  cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "base_branch": "main", "run": {"lanes_dir": "'"$LANES"'", "max_lanes": '"$1"'}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
+}
+# reset_lanes: no lane dirs, no stale worktree records, no branches but main.
+reset_lanes() {
+  rm -rf "${LANES:?}"
+  mkdir -p "$LANES"
+  git -C "$SANDBOX" worktree prune 2>/dev/null
+  local _b
+  for _b in $(git -C "$SANDBOX" for-each-ref --format='%(refname:strip=2)' refs/heads/ 2>/dev/null); do
+    [ "$_b" = main ] || git -C "$SANDBOX" branch -D "$_b" >/dev/null 2>&1
+  done
+  rm -f "$STUB_DIR/captured" "$STUB_DIR/lane.path" "$STUB_DIR/lane.head" \
+    "$STUB_DIR/lane.detached" "$STUB_DIR/lane.worktree" "$STUB_DIR/lane.home" \
+    "$STUB_DIR/lane.auto" "$STUB_DIR/next.hook" "$STUB_DIR/next.hook.done" \
+    "$STUB_DIR/next.count" "$STUB_DIR/next.seq" "$STUB_DIR/journal" "$STUB_DIR/runs"
+}
+# add_lane <n> <auto|hand> [dirty]: a detached worktree at origin/main, marked,
+# optionally dirty. Prints its realpath.
+add_lane() {
+  local _n="$1" _kind="$2" _state="${3:-clean}" _p
+  _p="$LANES/$REPO-lane-$_n"
+  git -C "$SANDBOX" worktree add --detach "$_p" refs/remotes/origin/main >/dev/null 2>&1 || return 1
+  : > "$_p/.talos-lane-home"
+  [ "$_kind" = auto ] && : > "$_p/.talos-lane-auto"
+  [ "$_state" = dirty ] && printf 'dirty\n' > "$_p/tracked.txt"
+  (cd "$_p" && pwd -P)
+}
+# add_hand <n>: a hand-marked home, not named <repo>-lane-*.
+add_hand() {
+  local _p="$LANES/hand$1"
+  git -C "$SANDBOX" worktree add --detach "$_p" refs/remotes/origin/main >/dev/null 2>&1 || return 1
+  : > "$_p/.talos-lane-home"
+  (cd "$_p" && pwd -P)
+}
+auto_count() { find "$LANES" -maxdepth 2 -name .talos-lane-auto 2>/dev/null | wc -l | tr -d ' '; }
+wait_for() {
+  local _n=$(( $1 * 10 )); shift
+  while [ "$_n" -gt 0 ]; do "$@" && return 0; sleep 0.1; _n=$((_n - 1)); done
+  return 1
+}
+reap() {
+  local _n=$(( $2 * 10 )) _st
+  while [ "$_n" -gt 0 ]; do
+    _st="$(ps -o stat= -p "$1" 2>/dev/null)"
+    case "$_st" in '' | Z*) break ;; esac
+    sleep 0.1; _n=$((_n - 1))
+  done
+  [ "$_n" -gt 0 ] || kill -KILL "$1" 2>/dev/null
+  wait "$1" 2>/dev/null; RC=$?
+}
+
+# ── AC5: no free home, under the cap -> create a detached worktree and run there ─
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+_lane="$LANES_R/$REPO-lane-1"
+assert_eq "0" "$RC" "AC5 --lane auto with no free home exits 0"
+assert_contains "$(journal)" "next cwd=$_lane claim=pid=" "AC5 the run works in the created lane <repo dir>-lane-1"
+assert_eq "yes" "$(cat "$STUB_DIR/lane.worktree" 2>/dev/null)" "AC5 the lane is a git worktree (.git is a file)"
+assert_eq "yes" "$(cat "$STUB_DIR/lane.detached" 2>/dev/null)" "AC5 the lane is detached (git worktree add --detach)"
+assert_eq "$BASE_SHA" "$(cat "$STUB_DIR/lane.head" 2>/dev/null)" "AC5 the lane is at origin/<base_branch>"
+assert_eq "yes" "$(cat "$STUB_DIR/lane.home" 2>/dev/null)" "AC5 the lane carries .talos-lane-home"
+assert_eq "yes" "$(cat "$STUB_DIR/lane.auto" 2>/dev/null)" "AC5 the lane carries .talos-lane-auto"
+
+# Another driver claims the new lane before its creator does (a post-checkout
+# hook writes a live claim): the creator leaves the directory alone.
+reset_lanes; lane_cfg 4
+mkdir -p "$SANDBOX/.git/hooks"
+printf '#!/bin/sh\nprintf "pid=%s host=%s\\n" > .talos-lane-claim\n' "$$" "$HOST" > "$SANDBOX/.git/hooks/post-checkout"
+chmod +x "$SANDBOX/.git/hooks/post-checkout"
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+rm -f "$SANDBOX/.git/hooks/post-checkout"
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC5 a lane claimed first by another driver is not this run's"
+assert_file_exists "$LANES/$REPO-lane-1/.talos-lane-claim" "AC5 the lane another driver claimed is not removed"
+
+# ── AC6: run.max_lanes caps creation; an invalid value behaves as 4 ──────────
+reset_lanes; lane_cfg 2
+add_lane 1 auto dirty > /dev/null; add_lane 2 auto dirty > /dev/null
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+assert_eq "0" "$RC" "AC6 at the cap --lane auto exits 0"
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC6 at run.max_lanes auto lanes --lane auto answers no-free-lane"
+assert_eq "2" "$(auto_count)" "AC6 the cap creates nothing: still exactly 2 auto lanes"
+assert_file_absent "$LANES/$REPO-lane-3/.talos-lane-auto" "AC6 no <repo dir>-lane-3 is created at the cap"
+# A non-integer value behaves as the default 4: 3 dirty auto lanes, the 4th is created.
+reset_lanes; lane_cfg '"abc"'
+add_lane 1 auto dirty > /dev/null; add_lane 2 auto dirty > /dev/null; add_lane 3 auto dirty > /dev/null
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+assert_contains "$(journal)" "next cwd=$LANES_R/$REPO-lane-4 claim=pid=" "AC6 run.max_lanes=abc behaves as 4: the fourth auto lane is created"
+# A below-1 value behaves as 4 too.
+reset_lanes; lane_cfg 0
+add_lane 1 auto dirty > /dev/null; add_lane 2 auto dirty > /dev/null; add_lane 3 auto dirty > /dev/null
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+assert_contains "$(journal)" "next cwd=$LANES_R/$REPO-lane-4 claim=pid=" "AC6 run.max_lanes=0 behaves as 4: the fourth auto lane is created"
+
+# ── AC7: a free hand-marked home is claimed before any auto lane is created ──
+reset_lanes; lane_cfg 4
+_hand="$(add_hand 1)"
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+assert_contains "$(journal)" "next cwd=$_hand claim=pid=" "AC7 the free hand-marked home is claimed"
+assert_file_absent "$LANES/$REPO-lane-1/.talos-lane-auto" "AC7 no auto lane is created when a marked home is free"
+
+# ── AC8: a clean, fully-pushed auto lane is removed at the final exit ────────
+# Normal end: the lane is removed, its fully-pushed branch deleted, no record left.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+cat > "$STUB_DIR/next.hook" <<'TALOS_hook_pushedB3nWz8Kd'
+git checkout -q -b fix/x
+printf 'work\n' > work.txt && git add work.txt && git commit -q -m work
+git update-ref refs/remotes/origin/fix/x "$(git rev-parse HEAD)"
+git checkout -q --detach refs/remotes/origin/main
+TALOS_hook_pushedB3nWz8Kd
+# The driver checkout's own branches, one pushed and one not: not the lane's.
+git -C "$SANDBOX" branch develop "$BASE_SHA"
+git -C "$SANDBOX" branch wip "$(git -C "$SANDBOX" commit-tree -m wip -p "$BASE_SHA" "$BASE_SHA^{tree}")"
+cat > "$STUB_DIR/hook.hooks" <<'TALOS_hook_atendW4cRn9Tb'
+if [ "$1" = run_end ]; then
+  if [ -f .talos-lane-claim ]; then echo held; else echo free; fi > "$d/claim.at.end"
+fi
+TALOS_hook_atendW4cRn9Tb
+rn --lane auto
+rm -f "$STUB_DIR/hook.hooks"
+_lane="$LANES_R/$REPO-lane-1"
+assert_eq "0" "$RC" "AC8 a clean pushed auto lane run exits 0"
+assert_contains "$(journal)" "next cwd=$_lane " "AC8 the run worked in the created auto lane"
+assert_file_absent "$_lane" "AC8 the clean pushed auto lane directory is gone at the final exit"
+assert_eq "0" "$(git -C "$SANDBOX" worktree list --porcelain | grep -c -- "-lane-1\$")" "AC8 no git worktree list record of the removed lane"
+assert_eq "0" "$(git -C "$SANDBOX" for-each-ref --format='%(refname:strip=2)' refs/heads/ | grep -c '^fix/x$')" "AC8 the lane's fully-pushed branch is deleted"
+assert_eq "develop wip " "$(git -C "$SANDBOX" for-each-ref --format='%(refname:strip=2)' refs/heads/develop refs/heads/wip | tr '\n' ' ')" \
+  "AC8 branches the lane never checked out survive"
+assert_eq "held" "$(cat "$STUB_DIR/claim.at.end" 2>/dev/null)" "AC8 the claim is still held at run_end, so no driver takes a lane being retired"
+# SIGTERM removes it too.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
+TALOS_RETRY_SLEEP_SCALE=1 bash "$RUN" run --lane auto --wait-retry > "$SANDBOX/out.term" 2> "$SANDBOX/err.term" & PT=$!
+wait_for 15 grep -q 'wait-retry sleep=' "$SANDBOX/err.term"
+assert_eq "0" "$?" "AC8 the SIGTERM run reached the wait"
+assert_file_exists "$LANES/$REPO-lane-1/.talos-lane-auto" "AC8 the lane exists before SIGTERM"
+kill -TERM "$PT" 2>/dev/null
+reap "$PT" 15
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 SIGTERM removes the clean pushed auto lane"
+# So does a SIGTERM that lands before the run's exit hooks exist: while the lane
+# is still being created (a post-checkout hook holds `git worktree add` open) ...
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+mkdir -p "$SANDBOX/.git/hooks"
+cat > "$SANDBOX/.git/hooks/post-checkout" <<'TALOS_hook_holdaddK3pXv7Ln'
+#!/bin/sh
+: > "$STUB_DIR/in-add"
+i=0
+while [ ! -e "$STUB_DIR/release.add" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+TALOS_hook_holdaddK3pXv7Ln
+chmod +x "$SANDBOX/.git/hooks/post-checkout"
+bash "$RUN" run --lane auto > "$SANDBOX/out.add" 2> "$SANDBOX/err.add" & PA=$!
+wait_for 15 test -e "$STUB_DIR/in-add"
+assert_eq "0" "$?" "AC8 the run is inside the lane creation"
+kill -TERM "$PA" 2>/dev/null
+: > "$STUB_DIR/release.add"
+reap "$PA" 15
+rm -f "$SANDBOX/.git/hooks/post-checkout" "$STUB_DIR/in-add" "$STUB_DIR/release.add"
+assert_eq "143" "$RC" "AC8 SIGTERM during the creation ends the run"
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 SIGTERM during the creation leaves no lane"
+# ... and right after the claim, as the run reads its config.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+mv "$GS/pipeline-config.sh" "$GS/pipeline-config-real.sh"
+cat > "$GS/pipeline-config.sh" <<'TALOS_cfgtermwrapH8sQm2Zt'
+#!/usr/bin/env bash
+if [ "${1:-}" = --dump ] && [ -e "$STUB_DIR/term.on-dump" ] && [ -f .talos-lane-claim ]; then
+  rm -f "${STUB_DIR:?}/term.on-dump"
+  kill -TERM "$PPID"
+fi
+[ "${1:-}" = --dump ] && [ -e "$STUB_DIR/fail.on-dump" ] && [ -f .talos-lane-claim ] && exit 1
+exec bash "$(dirname "$0")/pipeline-config-real.sh" "$@"
+TALOS_cfgtermwrapH8sQm2Zt
+chmod +x "$GS/pipeline-config.sh"
+: > "$STUB_DIR/term.on-dump"
+rn --lane auto
+assert_file_absent "$STUB_DIR/term.on-dump" "AC8 the SIGTERM was sent after the claim"
+assert_eq "143" "$RC" "AC8 SIGTERM right after the claim ends the run"
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 SIGTERM right after the claim removes the lane"
+# A stop at that point removes it too.
+reset_lanes; lane_cfg 4
+: > "$STUB_DIR/fail.on-dump"
+rn --lane auto
+rm -f "$STUB_DIR/fail.on-dump"
+mv -f "$GS/pipeline-config-real.sh" "$GS/pipeline-config.sh"
+assert_contains "$OUT" "stop reason=config-unreadable" "AC8 an unreadable config right after the claim stops the run"
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 that stop removes the clean pushed auto lane"
+# run --stop removes it too.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
+TALOS_RETRY_SLEEP_SCALE=1 bash "$RUN" run --lane auto --wait-retry > "$SANDBOX/out.stop" 2> "$SANDBOX/err.stop" & PS=$!
+wait_for 15 grep -q 'wait-retry sleep=' "$SANDBOX/err.stop"
+assert_file_exists "$LANES/$REPO-lane-1/.talos-lane-auto" "AC8 the lane exists before run --stop"
+(cd "$LANES/$REPO-lane-1" && bash "$RUN" run --stop > /dev/null 2>&1)
+reap "$PS" 15
+assert_contains "$(cat "$SANDBOX/out.stop")" "stop reason=stop-requested" "AC8 run --stop ends the lane run"
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 run --stop removes the clean pushed auto lane"
+
+# A stop before the pass loop removes it too (the base config cannot be read).
+# No info/exclude yet at that point: Talos's own markers are not unsaved work.
+reset_lanes; lane_cfg 4
+rm -f "$SANDBOX/.git/info/exclude"
+_url="$(git -C "$SANDBOX" config remote.origin.url)"
+git -C "$SANDBOX" config remote.origin.url "$SANDBOX/no-such-origin"
+OUT="$(env -u PIPELINE_CONFIG bash "$RUN" run --lane auto 2>"$ERR")"
+git -C "$SANDBOX" config remote.origin.url "$_url"
+assert_contains "$OUT" "stop reason=config-base-unfetchable" "AC8 the run stops before the loop"
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 a stop before the loop removes the clean pushed auto lane"
+
+# ── AC9: the exec after a merge keeps the lane; removed only at the final exit ─
+reset_lanes; lane_cfg 4
+_lane="$(add_lane 1 auto)"
+printf 'action=merge pr=12 issue=9\naction=wait reason=none\n' > "$STUB_DIR/next.seq"
+printf '%040d\n' 12 > "$STUB_DIR/pr-head.12"
+bash "$RUN" run --lane auto --max-iterations 3 > "$SANDBOX/out.m" 2> "$SANDBOX/err.m" & PM=$!
+reap "$PM" 60
+assert_contains "$(cat "$SANDBOX/out.m")" "merged=pr=12" "AC9 the run merged and went on"
+assert_eq "2" "$(journal | grep -c "^next cwd=$_lane ")" "AC9 the run works in the same lane home across the merge exec"
+assert_file_absent "$_lane" "AC9 the lane is removed at the final exit, after the exec"
+
+# ── AC10: a dirty or unpushed auto lane is kept with one stderr line ─────────
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+cat > "$STUB_DIR/next.hook" <<'TALOS_hook_dirtyH5pYt2Rc'
+printf 'dirt\n' > tracked.txt
+TALOS_hook_dirtyH5pYt2Rc
+rn --lane auto
+_lane="$LANES_R/$REPO-lane-1"
+assert_file_exists "$_lane/.talos-lane-home" "AC10 a dirty auto lane keeps .talos-lane-home"
+assert_file_exists "$_lane/.talos-lane-auto" "AC10 a dirty auto lane keeps .talos-lane-auto"
+assert_eq "1" "$(grep -c '^talos: lane kept why=dirty path='"$_lane"'$' "$ERR")" "AC10 exactly one stderr line names the kept dirty lane"
+assert_file_absent "$_lane/.talos-lane-claim" "AC10 the kept lane's claim is released so it can be claimed again"
+# Once it is free (cleaned), a later --lane auto claims it again.
+git -C "$_lane" checkout -- tracked.txt
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rm -f "$STUB_DIR/next.count"
+rn --lane auto
+assert_eq "2" "$(journal | grep -c "^next cwd=$_lane ")" "AC10 a later --lane auto claims the freed kept lane again"
+
+# One new, untracked file is unsaved work too: the lane and the file survive.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+cat > "$STUB_DIR/next.hook" <<'TALOS_hook_untrackedD6rGq2Zf'
+git checkout -q -b fix/n
+printf 'new\n' > new-module.txt
+TALOS_hook_untrackedD6rGq2Zf
+rn --lane auto
+_lane="$LANES_R/$REPO-lane-1"
+assert_file_exists "$_lane/new-module.txt" "AC10 a lane holding only a new untracked file is kept with the file"
+assert_eq "1" "$(grep -c '^talos: lane kept why=dirty path='"$_lane"'$' "$ERR")" "AC10 a new untracked file is reported as dirty"
+
+# Unpushed: a committed branch with no remote counterpart.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+cat > "$STUB_DIR/next.hook" <<'TALOS_hook_unpushedJ7vLm3Qs'
+git checkout -q -b fix/u
+printf 'u\n' > unpushed.txt && git add unpushed.txt && git commit -q -m unpushed
+TALOS_hook_unpushedJ7vLm3Qs
+rn --lane auto
+_lane="$LANES_R/$REPO-lane-1"
+assert_file_exists "$_lane/.talos-lane-auto" "AC10 an unpushed auto lane is kept"
+assert_eq "1" "$(grep -c '^talos: lane kept why=unpushed path='"$_lane"'$' "$ERR")" "AC10 exactly one stderr line names the kept unpushed lane"
+
+# A failing git check keeps the lane: nothing is shown to be clean or pushed.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+cat > "$STUB_DIR/next.hook" <<'TALOS_hook_badindexQ8sFv1Mp'
+printf 'dirt\n' > tracked.txt
+printf 'junk' > "$(git rev-parse --git-path index)"
+TALOS_hook_badindexQ8sFv1Mp
+rn --lane auto
+_lane="$LANES_R/$REPO-lane-1"
+assert_file_exists "$_lane/tracked.txt" "AC10 a lane whose git status fails is kept"
+assert_eq "1" "$(grep -c '^talos: lane kept why=unpushed path='"$_lane"'$' "$ERR")" "AC10 a failing git check is reported as unpushed"
+
+# ── AC11: a hand home is never removed; on a clean pushed branch it is detached ─
+reset_lanes; lane_cfg 4
+_hand="$(add_hand 1)"
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+cat > "$STUB_DIR/next.hook" <<'TALOS_hook_handbranchN2xKd6Wt'
+git checkout -q -b fix/h
+printf 'h\n' > hand.txt && git add hand.txt && git commit -q -m hand
+git update-ref refs/remotes/origin/fix/h "$(git rev-parse HEAD)"
+TALOS_hook_handbranchN2xKd6Wt
+rn --lane auto
+assert_file_exists "$_hand/.talos-lane-home" "AC11 a home without .talos-lane-auto is never removed"
+assert_file_absent "$_hand/.talos-lane-auto" "AC11 the hand home never gains .talos-lane-auto"
+if git -C "$_hand" symbolic-ref -q HEAD >/dev/null 2>&1; then _det=no; else _det=yes; fi
+assert_eq "yes" "$_det" "AC11 the hand home is left detached at final exit"
+assert_eq "$BASE_SHA" "$(git -C "$_hand" rev-parse HEAD)" "AC11 the hand home is detached at origin/<base_branch>"
+printf 'fix/h\n' > "$STUB_DIR/pr-head-ref.7"
+_free="$(cd "$SANDBOX" && bash "$GS/pipeline-worktree.sh" free-pr-branch 9 7 2>/dev/null)"
+assert_contains "$_free" "state=free" "AC11 free-pr-branch answers state=free for the branch the detached hand home held"
+
+finish

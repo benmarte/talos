@@ -233,6 +233,7 @@
 
   "run": {
     "lanes_dir": "",
+    "max_lanes": 4,
     "on_wait": "exit"
   }
 }

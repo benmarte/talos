@@ -58,7 +58,7 @@ Then, in Claude Code, inside the repo:
 
 Without Claude Code: `bash ~/.talos/scripts/talos.sh run` (the same driver `/talos:pipeline` starts), or tell any agentic CLI `Read ~/.talos/skills/pipeline/SKILL.md and follow it`. A minimal config is `{ "base_branch": "main", "verify": ["npm test"] }`; every key is in the [config reference](docs/reference.md#config-key-reference). `talos.sh run` also works from a Claude Code cloud session (claude.ai/code) on a GitHub repository, without the project board: [Running in a Claude Code cloud session](docs/reference.md#running-in-a-claude-code-cloud-session).
 
-To work several issues at once, give each driver its own checkout: mark each one with `touch <checkout>/.talos-lane-home` and start `talos.sh run --lane auto` once per lane. Each driver claims a free checkout and the merge queue lands their PRs one at a time. See [Multi-lane repos](docs/reference.md#multi-lane-repos).
+To work several issues at once, give each driver its own checkout: mark each one with `touch <checkout>/.talos-lane-home` and start `talos.sh run --lane auto` once per lane. Each driver claims a free checkout, and when none is marked free it creates a lane worktree on demand (up to `run.max_lanes`, default 4) and removes it again when the run is done. The merge queue lands their PRs one at a time. See [Multi-lane repos](docs/reference.md#multi-lane-repos).
 
 ## Repo guides: REVIEW.md and VERIFY.md
 
