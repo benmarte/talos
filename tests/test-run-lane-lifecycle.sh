@@ -161,6 +161,18 @@ assert_eq "$BASE_SHA" "$(cat "$STUB_DIR/lane.head" 2>/dev/null)" "AC5 the lane i
 assert_eq "yes" "$(cat "$STUB_DIR/lane.home" 2>/dev/null)" "AC5 the lane carries .talos-lane-home"
 assert_eq "yes" "$(cat "$STUB_DIR/lane.auto" 2>/dev/null)" "AC5 the lane carries .talos-lane-auto"
 
+# Another driver claims the new lane before its creator does (a post-checkout
+# hook writes a live claim): the creator leaves the directory alone.
+reset_lanes; lane_cfg 4
+mkdir -p "$SANDBOX/.git/hooks"
+printf '#!/bin/sh\nprintf "pid=%s host=%s\\n" > .talos-lane-claim\n' "$$" "$HOST" > "$SANDBOX/.git/hooks/post-checkout"
+chmod +x "$SANDBOX/.git/hooks/post-checkout"
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+rm -f "$SANDBOX/.git/hooks/post-checkout"
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC5 a lane claimed first by another driver is not this run's"
+assert_file_exists "$LANES/$REPO-lane-1/.talos-lane-claim" "AC5 the lane another driver claimed is not removed"
+
 # ── AC6: run.max_lanes caps creation; an invalid value behaves as 4 ──────────
 reset_lanes; lane_cfg 2
 add_lane 1 auto dirty > /dev/null; add_lane 2 auto dirty > /dev/null
@@ -201,18 +213,32 @@ printf 'work\n' > work.txt && git add work.txt && git commit -q -m work
 git update-ref refs/remotes/origin/fix/x "$(git rev-parse HEAD)"
 git checkout -q --detach refs/remotes/origin/main
 TALOS_hook_pushedB3nWz8Kd
+# The driver checkout's own branches, one pushed and one not: not the lane's.
+git -C "$SANDBOX" branch develop "$BASE_SHA"
+git -C "$SANDBOX" branch wip "$(git -C "$SANDBOX" commit-tree -m wip -p "$BASE_SHA" "$BASE_SHA^{tree}")"
+cat > "$STUB_DIR/hook.hooks" <<'TALOS_hook_atendW4cRn9Tb'
+if [ "$1" = run_end ]; then
+  if [ -f .talos-lane-claim ]; then echo held; else echo free; fi > "$d/claim.at.end"
+fi
+TALOS_hook_atendW4cRn9Tb
 rn --lane auto
+rm -f "$STUB_DIR/hook.hooks"
 _lane="$LANES_R/$REPO-lane-1"
 assert_eq "0" "$RC" "AC8 a clean pushed auto lane run exits 0"
 assert_contains "$(journal)" "next cwd=$_lane " "AC8 the run worked in the created auto lane"
 assert_file_absent "$_lane" "AC8 the clean pushed auto lane directory is gone at the final exit"
 assert_eq "0" "$(git -C "$SANDBOX" worktree list --porcelain | grep -c -- "-lane-1\$")" "AC8 no git worktree list record of the removed lane"
 assert_eq "0" "$(git -C "$SANDBOX" for-each-ref --format='%(refname:strip=2)' refs/heads/ | grep -c '^fix/x$')" "AC8 the lane's fully-pushed branch is deleted"
+assert_eq "develop wip " "$(git -C "$SANDBOX" for-each-ref --format='%(refname:strip=2)' refs/heads/develop refs/heads/wip | tr '\n' ' ')" \
+  "AC8 branches the lane never checked out survive"
+assert_eq "held" "$(cat "$STUB_DIR/claim.at.end" 2>/dev/null)" "AC8 the claim is still held at run_end, so no driver takes a lane being retired"
 # SIGTERM removes it too.
 reset_lanes; lane_cfg 4
 printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
 TALOS_RETRY_SLEEP_SCALE=1 bash "$RUN" run --lane auto --wait-retry > "$SANDBOX/out.term" 2> "$SANDBOX/err.term" & PT=$!
 wait_for 15 grep -q 'wait-retry sleep=' "$SANDBOX/err.term"
+assert_eq "0" "$?" "AC8 the SIGTERM run reached the wait"
+assert_file_exists "$LANES/$REPO-lane-1/.talos-lane-auto" "AC8 the lane exists before SIGTERM"
 kill -TERM "$PT" 2>/dev/null
 reap "$PT" 15
 assert_file_absent "$LANES/$REPO-lane-1" "AC8 SIGTERM removes the clean pushed auto lane"
@@ -221,10 +247,20 @@ reset_lanes; lane_cfg 4
 printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
 TALOS_RETRY_SLEEP_SCALE=1 bash "$RUN" run --lane auto --wait-retry > "$SANDBOX/out.stop" 2> "$SANDBOX/err.stop" & PS=$!
 wait_for 15 grep -q 'wait-retry sleep=' "$SANDBOX/err.stop"
+assert_file_exists "$LANES/$REPO-lane-1/.talos-lane-auto" "AC8 the lane exists before run --stop"
 (cd "$LANES/$REPO-lane-1" && bash "$RUN" run --stop > /dev/null 2>&1)
 reap "$PS" 15
 assert_contains "$(cat "$SANDBOX/out.stop")" "stop reason=stop-requested" "AC8 run --stop ends the lane run"
 assert_file_absent "$LANES/$REPO-lane-1" "AC8 run --stop removes the clean pushed auto lane"
+
+# A stop before the pass loop removes it too (the base config cannot be read).
+reset_lanes; lane_cfg 4
+_url="$(git -C "$SANDBOX" config remote.origin.url)"
+git -C "$SANDBOX" config remote.origin.url "$SANDBOX/no-such-origin"
+OUT="$(env -u PIPELINE_CONFIG bash "$RUN" run --lane auto 2>"$ERR")"
+git -C "$SANDBOX" config remote.origin.url "$_url"
+assert_contains "$OUT" "stop reason=config-base-unfetchable" "AC8 the run stops before the loop"
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 a stop before the loop removes the clean pushed auto lane"
 
 # ── AC9: the exec after a merge keeps the lane; removed only at the final exit ─
 reset_lanes; lane_cfg 4
@@ -267,6 +303,18 @@ rn --lane auto
 _lane="$LANES_R/$REPO-lane-1"
 assert_file_exists "$_lane/.talos-lane-auto" "AC10 an unpushed auto lane is kept"
 assert_eq "1" "$(grep -c '^talos: lane kept why=unpushed path='"$_lane"'$' "$ERR")" "AC10 exactly one stderr line names the kept unpushed lane"
+
+# A failing git check keeps the lane: nothing is shown to be clean or pushed.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+cat > "$STUB_DIR/next.hook" <<'TALOS_hook_badindexQ8sFv1Mp'
+printf 'dirt\n' > tracked.txt
+printf 'junk' > "$(git rev-parse --git-path index)"
+TALOS_hook_badindexQ8sFv1Mp
+rn --lane auto
+_lane="$LANES_R/$REPO-lane-1"
+assert_file_exists "$_lane/tracked.txt" "AC10 a lane whose git status fails is kept"
+assert_eq "1" "$(grep -c '^talos: lane kept why=unpushed path='"$_lane"'$' "$ERR")" "AC10 a failing git check is reported as unpushed"
 
 # ── AC11: a hand home is never removed; on a clean pushed branch it is detached ─
 reset_lanes; lane_cfg 4
