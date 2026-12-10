@@ -277,6 +277,7 @@
 13 test-pr-change-selection.sh
 67 test-pr-draft.sh
 6 test-pr-mergeable.sh
+2 test-pr-worktree-exclude.sh
 19 test-preexisting-findings-dedupe.sh
 41 test-preqa-union-sync.sh
 44 test-prior-summary-delimit-1178.sh
