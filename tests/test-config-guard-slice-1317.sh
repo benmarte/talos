@@ -79,6 +79,11 @@ stood "AC1 another project's entry added" 0
 NO_OWN="$(edited "$BASE" 'del d["projects"]["acme/here"]')"
 stage "$NO_OWN" "$(edited "$NO_OWN" "$OTHER")"
 stood "AC1 no entry of its own" 0
+# The repo file wins over this user-level key, so nothing resolved changes.
+printf '{"roles": {"pm": true}}\n' > "$SANDBOX/talos.pipeline.json"
+stage "$BASE" "$(edited "$BASE" 'd["roles"]["pm"] = False')"
+stood "AC1 a user-level key the repo file overrides" 0
+rm -f "$SANDBOX/talos.pipeline.json"
 
 # ── AC2: what this project resolves still stops the stage ────────────────────
 # The control: in this fixture an edit outside the slice does not stop it.
