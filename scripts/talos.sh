@@ -3023,7 +3023,8 @@ _talos_queue_prechecked() {
 # applied to the candidate by a union merge: the earlier PRs of the batch are
 # merged, so its own branch no longer merges into the base. The mechanical sync
 # (pipeline-mergebase.sh, exit 0: only merge.union_paths conflicts) brings it
-# up to date; its new head is in _QH. Approvals are judged as ever: a head
+# up to date; its new head is in _QH, re-read for a bounded time while the
+# provider still answers the cut head. Approvals are judged as ever: a head
 # check-approval-sha calls stale is not merged and its marker is left on the old
 # head, so the PR leaves the queue until it is re-stamped. Else the marker is
 # bound to the synced head with its original eligible time (its place in the
@@ -3032,12 +3033,15 @@ _talos_queue_prechecked() {
 # `wait` (the PR stays as it was, or leaves the queue for its own CI), with
 # `pr=<pr>`; nothing is merged for it.
 _talos_queue_sync() {
-  local _p="$1" _qh="$2" _qe="$3"
+  local _p="$1" _qh="$2" _qe="$3" _reads=1
   _talos_run_capture mergebase bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_p"
-  if [ "$_RC" -ne 0 ] || ! { _talos_queue_head "$_p" && [ "$_QH" != "$_qh" ]; }; then
-    _talos_emit pr "$_p"
-    _talos_queue_end wait sync-failed
-  fi
+  [ "$_RC" -eq 0 ] || { _talos_emit pr "$_p"; _talos_queue_end wait sync-failed; }
+  # GitHub's pull answer can lag the push (#1330): up to 6 reads, 5 s apart.
+  until _talos_queue_head "$_p" && [ "$_QH" != "$_qh" ]; do
+    [ "$_reads" -lt 6 ] || { _talos_emit pr "$_p"; _talos_queue_end wait sync-failed; }
+    _reads=$((_reads + 1))
+    _talos_queue_nap 5
+  done
   _talos_cap _vcs check-approval-sha "$_p"
   case "$_RC" in
     0 | 3) : ;;  # current, or no approval label at all (skip-qa)
