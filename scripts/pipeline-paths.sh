@@ -192,9 +192,11 @@ _events_path_leaves_common() {
 # before ANY creation of the deliberately in-tree .talos/ files (the
 # per-worktree .talos/env, providers.json), make sure the
 # git ignore file EXCLUDES .talos/ -- by appending a `.talos/` line to
-# <git-common-dir>/info/exclude when absent. Never a tracked file: the
-# repo's .gitignore is the user's, Talos does not edit it (and never
-# commits a .gitignore change to a PR branch).
+# <git-common-dir>/info/exclude when absent. The lane markers
+# `.talos-lane-home` and `.talos-lane-auto` get one line each in the same call
+# (#1318): a committed marker turns every checkout of the repo into a lane
+# home. Never a tracked file: the repo's .gitignore is the user's, Talos does
+# not edit it (and never commits a .gitignore change to a PR branch).
 #
 # <where> is a path inside the repository that is about to receive a
 # .talos/ entry (a worktree toplevel; default: the caller's cwd). Idempotent
@@ -210,11 +212,13 @@ _events_path_leaves_common() {
 # this is a no-op (the in-tree writes degrade to exactly their pre-#517
 # committable behaviour; the relocated run state stays safe regardless).
 #
-# An optional second argument is the pattern to add instead of `.talos/` (#1217:
-# `talos.sh run --lane` adds `.talos-lane-claim` for the lane home it claims).
+# An optional second argument is the one pattern to add instead of those three
+# (#1217: `talos.sh run --lane` adds `.talos-lane-claim` for the lane home it
+# claims).
 _TALOS_IGNORE_WARNED=""
 _talos_ignore_in_tree() {
-  local where="${1:-.}" pat="${2:-.talos/}" common excl
+  local where="${1:-.}" common excl p
+  if [ -n "${2:-}" ]; then set -- "$2"; else set -- .talos/ .talos-lane-home .talos-lane-auto; fi
   common="$(git -C "$where" rev-parse --git-common-dir 2>/dev/null)" || return 0
   [ -n "$common" ] || return 0
   case "$common" in
@@ -229,11 +233,17 @@ _talos_ignore_in_tree() {
     fi
   fi
   excl="$common/info/exclude"
-  if [ -f "$excl" ] && grep -qxF "$pat" "$excl" 2>/dev/null; then
-    return 0
-  fi
   mkdir -p "$common/info" 2>/dev/null || return 0
-  printf '%s\n' "$pat" >> "$excl" 2>/dev/null || return 0
+  for p in "$@"; do
+    if [ -f "$excl" ] && grep -qxF "$p" "$excl" 2>/dev/null; then
+      continue
+    fi
+    # No final newline: end the last rule first, or the pattern merges onto it.
+    if [ -s "$excl" ] && [ -n "$(tail -c1 "$excl" 2>/dev/null)" ]; then
+      printf '\n' >> "$excl" 2>/dev/null || return 0
+    fi
+    printf '%s\n' "$p" >> "$excl" 2>/dev/null || return 0
+  done
   return 0
 }
 
