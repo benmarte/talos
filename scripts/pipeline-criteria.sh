@@ -2583,16 +2583,20 @@ cmd_test_footprint() {
 # _AUDIT_OPEN_PY (#1311): reads the `pipeline-vcs.sh list-issues` JSON array on
 # stdin and prints `target<TAB>issue number` for every open issue carrying a
 # test-audit dedup marker as a whole line of its body. Input that is not a JSON
-# array of objects yields nothing, which is the safe reading of an empty list:
-# the file-issues loop files, and the marker it writes makes the next run skip.
+# array -- unparsable, empty, or a valid JSON value of another shape -- exits
+# non-zero: the header contract is fail-closed ("unreadable open issues fail
+# the run ... rather than risk duplicates"), and the real providers print `[]`
+# for zero issues, so anything else here is a broken read, not an empty board.
 _AUDIT_OPEN_PY='
 import json, re, sys
 MARKER = re.compile(r"^<!-- talos:test-audit target=(.*?) -->$", re.M)
 try:
     issues = json.load(sys.stdin)
 except ValueError:
-    issues = []
-for it in issues if isinstance(issues, list) else []:
+    sys.exit(1)
+if not isinstance(issues, list):
+    sys.exit(1)
+for it in issues:
     if not isinstance(it, dict):
         continue
     body, num = it.get("body"), it.get("number")

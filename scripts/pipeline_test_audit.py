@@ -114,8 +114,10 @@ def longest_run(a, b):
 
 
 def proposed_target(rel):
-    """The `new:` sibling a ticket-named file with no fold target would become."""
-    d = rel.rsplit("/", 1)[0]
+    """The `new:` sibling a ticket-named file with no fold target would become.
+    dirname, not rsplit: a repo-root path has no "/", and its own name is not
+    a directory."""
+    d = os.path.dirname(rel)
     d = d + "/" if d else ""
     s = stem(rel)
     name = "test-" + "-".join(s) if s else "test-uncategorized"
