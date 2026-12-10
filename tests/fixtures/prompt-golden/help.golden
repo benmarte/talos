@@ -47,6 +47,21 @@ verbs:
                                      records only; --refresh first reads the provider:
                                      one collect, the merged PRs of the last 7 days;
                                      --forget drops <slug> from the registry, forgot=<slug>)
+  test-audit [--file-issues] [--max N]
+                                     the checkout's own test suite, audited for
+                                     bloat (#1311), read-only: test-files,
+                                     test-lines, prod-lines, ratio; one
+                                     ticket-file <path> target=<behaviour file>
+                                     line per test file named after a ticket
+                                     (`new:` plus a proposed sibling when it
+                                     folds into nothing); one ticket-func line
+                                     per top-level test def named after a
+                                     criterion id or an issue number.
+                                     --file-issues files one cleanup issue per
+                                     fold target, biggest fold first, at most
+                                     --max N of them (default 5), skipping a
+                                     target whose issue is still open; the
+                                     issues carry no label, so none starts a run
   settings [--repo DIR] [--port N] [--no-open]
                                      the settings pages of the one served dashboard:
                                      shows and edits every config
