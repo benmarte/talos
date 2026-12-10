@@ -444,7 +444,6 @@ function projectActions() {
     $("#browse-up").disabled = listed.parent === null;
     $("#folder-list").replaceChildren(...listed.folders.map((one) => {
       const row = element("li", "", "folder");
-      row.dataset.path = one.path;
       row.append(element("code", one.name));
       if (one.git || one.talos) {
         row.append(element("span", [one.git && "git", one.talos && "talos"].filter(Boolean).join(" "), "tags"));

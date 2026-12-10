@@ -447,6 +447,10 @@ def folder_listing(raw_path):
     unreadable answers a JSON error. Nothing here raises to the socket."""
     home = home_dir()
     target = raw_path.strip() if isinstance(raw_path, str) else ""
+    if "\x00" in target:
+        # No syscall takes a NUL: os.path.realpath would raise ValueError, which
+        # is not an OSError and so slips past the guards below. Answer it here.
+        return 400, {"ok": False, "error": "that path is not valid"}
     real = os.path.realpath(os.path.expanduser(target) if target else home)
     if not inside(real, home):
         return 403, {"ok": False, "error": "only folders inside %s can be listed" % home}
