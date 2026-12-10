@@ -154,6 +154,9 @@ fi
 
 TALOS_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export TALOS_ROOT
+# No test writes bytecode into the checkout: scripts/__pycache__ is shared by
+# every test running at once (#1328). `python3 -I` ignores this: it needs -B.
+export PYTHONDONTWRITEBYTECODE=1
 
 # Stub-mode check (#821): the stubs run from PATH, so each must be committed
 # 100755. A run never chmods a tracked file (that left the checkout modified and
