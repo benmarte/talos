@@ -110,7 +110,7 @@ STAGE_ALSO="printf '{\"acme/here\": {\"root\": \"%s\"}}' '$SANDBOX' > '$MAP'"
 stage "$BASE" "$BASE"
 assert_eq "0" "$RC" "AC2 control: a map write that keeps the entry does not stop the stage"
 STAGE_ALSO="cp '$MAP_AA' '$MAP'"
-stage "$BASE" "$BASE"
+stage "$NO_OWN" "$NO_OWN"
 assert_eq "0" "$RC" "AC2 control: a new slug with no entry of either does not stop the stage"
 STAGE_ALSO=":"
 map_here
