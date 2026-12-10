@@ -8,8 +8,11 @@
 #       lists that PR
 #   AC2 a stalled in-flight row carries a trailing staleness caveat naming
 #       `--refresh`, and the row still carries no `running` text
-# AC3 (the stalled/running rendering itself, and the no-provider-call rule) is
-# pinned by tests/test-project-map-stalled.sh.
+# AC3 the stalled/running rendering is unchanged apart from the added note (the
+#    stalled tag still leads the sub line, the caveat trails it, and a young
+#    start still renders running with no stalled text); the no-provider-call
+#    rule is pinned by tests/test-project-map-stalled.sh — use_stubs here makes
+#    any gh/curl/glab/az call fail the whole file.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -106,12 +109,19 @@ ROW="$(flight_row "$PAGE" 1238)"
 assert_contains "$ROW" "stalled since" "AC2 the old open start still reads stalled since its date" "$ROW"
 assert_contains "$ROW" "--refresh" "AC2 the stalled row carries a staleness caveat naming --refresh" "$ROW"
 assert_not_contains "$ROW" "running" "AC2 the caveat adds no running text to the stalled row"
+# ── AC3: the caveat is additive — the stalled tag still leads, the note trails ──
+assert_eq "0" "$(python3 -I -c '
+import sys
+r = sys.argv[1]
+print(0 if -1 < r.find("stalled since") < r.find("--refresh") else 1)' "$ROW")" \
+  "AC3 the stalled since tag still leads the sub line and the caveat trails it"
 # positive control: a young open start runs and carries no caveat.
 : > "$STATE/events.jsonl"
 ev validator validator 1239 "" CONFIRMED "" $(( 2 * H + 100 ))
 ev stage_start orchestrator 1239 "" "" "" $(( 2 * H )) developer
-ROW="$(flight_row "$(render)" 1239)"
-assert_contains "$ROW" "running" "AC2 control: a young open start still reads running" "$ROW"
-assert_not_contains "$ROW" "--refresh" "AC2 control: a running row carries no staleness caveat"
+ROW2="$(flight_row "$(render)" 1239)"
+assert_contains "$ROW2" "running" "AC2 control: a young open start still reads running" "$ROW2"
+assert_not_contains "$ROW2" "--refresh" "AC2 control: a running row carries no staleness caveat"
+assert_not_contains "$ROW2" "stalled" "AC3 a young open start still renders running with no stalled text"
 
 finish
