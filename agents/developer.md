@@ -44,10 +44,11 @@ Workflow (do ALL of it — the publish step is not optional):
    `git checkout -b fix/issue-<N>-<slug> origin/<base>` (`feat/` for a feature;
    also adopted: `refactor chore docs test perf ci build style`; a second PR for
    the issue stops routing). If the brief has a `Checkpoint found:` line, follow it first: read the handoff, continue from it and the branch diff, do not restart.
-2. **Red first** (before any implementation). Turn the spec's criteria into
-   failing tests: one test per `(test)` criterion, named by its id, so the
-   runner's output maps back to the criterion (`AC2 rejects an expired token`;
-   the id is the first word of the test name or assertion label). The ids are
+2. **Red first.** Turn each `(test)` criterion into a
+   failing **case inside the feature's existing test** (`t.Run`, a table row,
+   `it`/`test`) whose label starts with its id (`AC2 rejects an expired token`).
+   Add a new top-level test only when none covers the behaviour; name tests by
+   behaviour, never by ticket number. The ids are
    the spec's `AC<n>`; with no PM stage they are the 1-based positions of the
    issue's checklist and an unmarked one is `(test)`. A `(prose: <reason>)`
    criterion gets no test. With no checklist at all, say in the first commit
@@ -58,20 +59,19 @@ Workflow (do ALL of it — the publish step is not optional):
    (message `test(#<N>): ...`; not `checkpoint`, whose message has no body) and
    put the red run in the body: the command, the exit code, the failing ids. Keep
    it too for the handoff `last_verify` (`rc` and the failing ids) and the PR
-   body. The criterion tests are the tests the spec requires, not extra ones.
-   Put each criterion's test in a file on the spec's `Tests:` line: QA runs
+   body. Put each criterion's test in a file on the spec's `Tests:` line: QA runs
    only those files. Before opening the PR run
    `bash scripts/pipeline-criteria.sh placement <N>` from the worktree. On
    `placement: GAP` move the test into a `Tests:` file in the red-first commit;
    if that is impossible end `BLOCKED: spec: <why>` (the spec is the fault).
-   a. **Unit/component tests** — one per `(test)` criterion, in isolation.
+   a. **Unit/component tests** — isolated. No vendor tests: test the project's
+      adapter against a fake; a live vendor check belongs in the nightly smoke.
    b. **Regression test** — every test is red first; for a bug it fails on the
       current behavior; keep it.
    c. **e2e test** — when the change is user-facing (UI, a new control/flow)
-      AND the repo has an e2e harness (detect: `playwright.config.*`,
-      `cypress.config.*`, a `tests/e2e/` dir, or a `test:e2e` script),
-      add/extend an e2e test that drives the feature in a browser, following
-      the repo's e2e pattern, red first. With no e2e harness the criterion is
+      AND the repo has an e2e harness (`playwright.config.*`, `cypress.config.*`,
+      `tests/e2e/` or a `test:e2e` script), add the case to an existing journey
+      spec, not a new spec file per ticket. With no harness the criterion is
       prose; say so in the PR.
    Keep the red-first commit tests-only; a `qa-run` fallback stops a
    mixed one hiding the proof.

@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# test-red-check-drop-773.sh -- red-check drops a pre-existing, id-colliding Tests
-# file instead of stopping (#773). Each assertion label starts with its AC id.
+# test-red-check-drop-773.sh -- the shapes #773 handled by dropping a pre-existing,
+# id-colliding Tests file. #1303 removes that rule: a label the branch does not add
+# or change is out of scope, so those shapes are plain `red-check: ok`, and only the
+# kind-mismatch findings and a true two-file collision remain. Each assertion label
+# starts with its AC id.
 #   AC1-AC6   `red-check` on fixture git branches (real scripts, stub view-issue)
 #   AC7-AC8   `revise-spec` on the stub spec
-#   AC9-AC10  `qa-run` and the **Regression:** line
+#   AC9-AC10  `qa-run` and the **Regression:** line (the parse stays; #1303 keeps it)
 #   AC11      `talos.sh run` on stubs
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -90,36 +93,41 @@ NEW='tests/test-new.sh'
 # An earlier issue's file: it already labels AC1 and AC3 on the base branch.
 base_old() { tf "$OLD" AC1:ok AC3:ok; }
 
-# ── AC1 a base-branch Tests file and a new one both label AC1 ─────────────────
+# ── AC1 a base-branch Tests file and a new one both label AC1 (#1303) ─────────
+# The base file's AC1 label is a line the branch never touches, so it is out of
+# scope: the id is in scope in one file only and nothing collides.
 new_repo base_old
 tf "$NEW" AC1:fail AC2:fail; red_commit; feature_commit
 spec "$T1" "$T2" '' "$TL"
 rc_run 7
-assert_eq "drop-file $OLD reason=id-collision-with-$NEW
-red-check: REVISE 1" "$OUT" "AC1 the pre-existing file is dropped: drop-file and red-check: REVISE 1, no id-collision"
-assert_eq "1" "$RC" "AC1 a droppable collision exits 1"
+assert_eq "red-check: ok" "$OUT" "AC1 the shape #773 dropped is red-check: ok, with no drop-file line"
+assert_eq "0" "$RC" "AC1 a merge-base label out of scope exits 0"
+assert_not_contains "$OUT" "drop-file" "AC1 no drop-file line is printed"
 
-# ── AC2 the dropped file does not run; a kind-mismatch is still printed ───────
+# ── AC2 both Tests files run; a kind-mismatch is still printed ────────────────
 new_repo base_old
 tf "$NEW" AC1:fail AC2:ok; red_commit; feature_commit
 spec "$T1" "$T2" '' "$TL"
 rc_run 7
-assert_contains "$OUT" "drop-file $OLD reason=id-collision-with-$NEW" "AC2 the drop-file line is printed beside a kind-mismatch"
-assert_contains "$OUT" "kind-mismatch AC2 want=same" "AC2 a kind-mismatch on the kept file is still printed"
-assert_contains "$OUT" "red-check: REVISE 2" "AC2 the verdict counts the kind-mismatch and the drop-file lines"
-assert_eq "$NEW" "$(sort -u "$RAN" 2>/dev/null)" "AC2 only the kept file runs in the red run; the dropped file does not"
+assert_contains "$OUT" "kind-mismatch AC2 want=same" "AC2 a kind-mismatch is still printed"
+assert_eq "kind-mismatch AC2 want=same
+red-check: MISMATCH 1" "$OUT" "AC2 the verdict counts the kind-mismatch alone"
+assert_not_contains "$OUT" "drop-file" "AC2 no file is dropped"
+assert_eq "$(printf '%s\n%s\n' "$NEW" "$OLD")" "$(sort -u "$RAN" 2>/dev/null)" "AC2 both Tests files run in the red run"
 
-# ── AC3 a (test) criterion labelled only in the dropped file ──────────────────
+# ── AC3 a (test) criterion labelled only in the pre-existing file ─────────────
 # The base file labels AC1; the branch's red commit also gives it AC3 (an id the
-# base did not label, so it is no collision of its own).
+# base did not label). AC3 is in scope in test-old.sh, so it is judged there: green
+# at the red commit as a (test) is a kind-mismatch, never a to-prose finding.
 only_ac1() { tf "$OLD" AC1:ok; }
 new_repo only_ac1
 tf "$OLD" AC1:ok AC3:ok; tf "$NEW" AC1:fail AC2:fail; red_commit; feature_commit
 spec "$T1" "$T2" "$T3" '' "$TL"
 rc_run 7
-assert_contains "$OUT" "to-prose AC3 file=$OLD" "AC3 a (test) labelled at the red commit only in the dropped file prints to-prose"
-assert_not_contains "$OUT" "to-prose AC1" "AC3 an id the kept file also labels is no to-prose"
-assert_contains "$OUT" "red-check: REVISE 2" "AC3 the verdict counts the drop-file and to-prose lines"
+assert_eq "kind-mismatch AC3 want=same
+red-check: MISMATCH 1" "$OUT" "AC3 a (test) green at the red commit is a kind-mismatch, not to-prose"
+assert_not_contains "$OUT" "to-prose" "AC3 no to-prose line is printed"
+assert_eq "1" "$RC" "AC3 a kind-mismatch exits 1"
 
 # ── AC4 both Tests files exist on the base: still a collision ─────────────────
 both_base() { tf tests/test-a.sh AC1:ok; tf tests/test-b.sh AC1:ok; }
@@ -143,36 +151,29 @@ assert_contains "$OUT" "id-collision AC1 file=tests/test-b.sh" "AC5 two new file
 assert_contains "$OUT" "red-check: COLLISION 2" "AC5 the verdict is COLLISION"
 assert_eq "4" "$RC" "AC5 the human-needed case exits 4"
 
-# ── AC6 a droppable collision beside a non-droppable one ──────────────────────
+# ── AC6 the former "droppable beside a non-droppable" shape ───────────────────
 # AC1: test-old.sh (base) and test-new.sh (new). AC2: test-x.sh alone, on the base.
+# Each id is in scope in exactly one Tests: file -- the case the branch added or
+# changed -- so neither collides and both are red at the red commit.
 mixed_base() { tf "$OLD" AC1:ok; tf tests/test-x.sh AC2:ok; }
 new_repo mixed_base
 tf "$NEW" AC1:fail; tf tests/test-x.sh AC2:fail; red_commit; feature_commit
 spec "$T1" "$T2" '' '**Tests:** `tests/test-old.sh` `tests/test-x.sh` `tests/test-new.sh`'
 rc_run 7
-assert_contains "$OUT" "id-collision AC2 file=tests/test-x.sh" "AC6 the non-droppable collision is printed"
-assert_contains "$OUT" "red-check: COLLISION 1" "AC6 the verdict is COLLISION"
-assert_not_contains "$OUT" "drop-file" "AC6 no drop-file line is printed beside a collision a human must settle"
-assert_eq "4" "$RC" "AC6 a droppable collision beside a non-droppable one exits 4"
+assert_eq "red-check: ok" "$OUT" "AC6 an id in scope in one Tests: file each is no collision"
+assert_eq "0" "$RC" "AC6 the shape with a former drop-file and a former collision exits 0"
+assert_not_contains "$OUT" "drop-file" "AC6 no drop-file line is printed"
 
-# ── AC7 revise-spec: drop-file and to-prose ───────────────────────────────────
+# ── AC7 revise-spec: drop-file and to-prose are no findings (#1303) ───────────
 REV_IN="drop-file $OLD reason=id-collision-with-$NEW
 to-prose AC3 file=$OLD"
 new_repo
 spec "$T1" "$T3" '' "$TL" '' 'trailer'
-OUT="$(printf '%s\n' "$REV_IN" | bash scripts/pipeline-criteria.sh revise-spec 7 2>&1)"; RC=$?
-assert_eq "0" "$RC" "AC7 revise-spec of a drop-file and a to-prose line exits 0"
-assert_eq "$(printf '%s\n' greeting '' '**Acceptance criteria**' "$T1" '- [ ] AC3 greet keeps its flag (prose: tests/test-old.sh must pass at head)' '' '**Tests:** `tests/test-new.sh`' '**Regression:** `tests/test-old.sh`' '' 'trailer')" \
-  "$(printf '%s\n' "$OUT" | sed -n '3,999p')" "AC7 the file moves from the Tests: line to a **Regression:** line and the marker becomes (prose: <file> must pass at head)"
-assert_contains "$(printf '%s\n' "$OUT" | sed -n 1p)" "$OLD" "AC7 the lead note names the dropped file"
-assert_contains "$(printf '%s\n' "$OUT" | sed -n 1p)" "shares an id with a file the branch adds" "AC7 the lead note says why"
-assert_eq "**PM spec:** revised" "$(printf '%s\n' "$OUT" | sed -n 1p | cut -c1-20)" "AC7 the lead note follows **PM spec:**"
-
-# the file in a bullet list: its bullet goes, the Regression line follows the list
-spec "$T1" "$T3" '' '**Tests:**' "- \`$OLD\`" "- \`$NEW\`" '' 'trailer'
-OUT="$(printf '%s\n' "$REV_IN" | bash scripts/pipeline-criteria.sh revise-spec 7 2>&1)"; RC=$?
-assert_eq "$(printf '%s\n' greeting '' '**Acceptance criteria**' "$T1" '- [ ] AC3 greet keeps its flag (prose: tests/test-old.sh must pass at head)' '' '**Tests:**' "- \`$NEW\`" '**Regression:** `tests/test-old.sh`' '' 'trailer')" \
-  "$(printf '%s\n' "$OUT" | sed -n '3,999p')" "AC7 a dropped bullet is removed and the Regression line follows the list"
+OUT="$(printf '%s\n' "$REV_IN" | bash scripts/pipeline-criteria.sh revise-spec 7 2>/dev/null)"; RC=$?
+assert_eq "1" "$RC" "AC7 revise-spec of a drop-file and a to-prose line exits 1"
+assert_eq "" "$OUT" "AC7 no revised spec is printed for a finding that no longer exists"
+ERRS="$(printf '%s\n' "$REV_IN" | bash scripts/pipeline-criteria.sh revise-spec 7 2>&1 >/dev/null)"
+assert_contains "$ERRS" "revise-spec: no finding to apply" "AC7 revise-spec says there is no finding to apply"
 
 # ── AC8 revise-spec of kind-mismatch lines only is #747's output ──────────────
 new_repo
@@ -328,19 +329,21 @@ print(json.dumps({"number": 9, "title": "t", "body": "- [ ] an item", "labels": 
 }
 drv() { OUT="$(TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$RUN" run --issue 9 --max-iterations "${1:-2}" 2>"$ERR")"; RC=$?; }
 
-# AC11 REVISE: the revised spec is posted, spec-usable is asked again, the run goes on.
+# AC11 MISMATCH: the revised spec is posted, spec-usable is asked again, the run goes on.
+# (#773's REVISE verdict went with the drop-file rule (#1303); a kind-mismatch is the
+# only finding the driver revises now.)
 first_round
-printf 'drop-file %s reason=id-collision-with-%s\nto-prose AC2 file=%s\nred-check: REVISE 2\n' "$OLD" "$NEW" "$OLD" > "$STUB_DIR/red-check.out"
+printf 'kind-mismatch AC1 want=same\nred-check: MISMATCH 1\n' > "$STUB_DIR/red-check.out"
 printf 1 > "$STUB_DIR/red-check.rc"
 drv
 BODY="$(cat "$STUB_DIR/body" 2>/dev/null)"
-assert_contains "$(printf '%s\n' "$BODY" | sed -n 1p)" "**PM spec:** revised by the driver after red-check: " "AC11 a red-check REVISE posts the revised spec"
-assert_contains "$BODY" '**Regression:** `tests/test-old.sh`' "AC11 the posted spec carries the **Regression:** line"
-assert_contains "$BODY" "AC2 \`greet\` keeps its flag (prose: $OLD must pass at head)" "AC11 the posted spec carries the to-prose marker"
-assert_contains "$(journal)" "criteria revise-spec 9" "AC11 revise-spec runs on a REVISE verdict"
+assert_contains "$(printf '%s\n' "$BODY" | sed -n 1p)" "**PM spec:** revised by the driver after red-check: " "AC11 a red-check MISMATCH posts the revised spec"
+assert_contains "$BODY" "AC1 \`greet\` prints hello (same: green at the red commit, found by red-check)" "AC11 the posted spec carries the flipped marker"
+assert_not_contains "$BODY" '**Regression:**' "AC11 no **Regression:** line is written to the spec"
+assert_contains "$(journal)" "criteria revise-spec 9" "AC11 revise-spec runs on a MISMATCH verdict"
 assert_contains "$(journal)" "criteria spec-usable 9" "AC11 spec-usable is asked again after the post"
 assert_eq "1" "$(journal | grep -c '^agent reviewer$')" "AC11 the run still dispatches reviewer"
-assert_eq "0" "$(printf '%s\n' "$OUT" | grep -cE '^stop reason=(spec-unusable|state-unavailable)')" "AC11 a REVISE verdict does not stop the run as an unusable spec"
+assert_eq "0" "$(printf '%s\n' "$OUT" | grep -cE '^stop reason=(spec-unusable|state-unavailable)')" "AC11 a MISMATCH verdict does not stop the run as an unusable spec"
 
 # AC11 COLLISION: still a stop before reviewer.
 first_round
