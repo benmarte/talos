@@ -430,4 +430,38 @@ for k in agents.restamp_effort agents.roles.qa.restamp_effort; do
 done
 rm talos.pipeline.json
 
+# ── tests.e2e_journeys: the declared critical browser journeys ─────────────
+# A list of repo-relative spec paths. Anything else is refused whole: one
+# warning naming the key, and the key reads as unset on both lookup paths.
+journeys_dump="$SANDBOX/dump-journeys"
+journeys_err="$SANDBOX/journeys-err"
+journeys_cfg() { printf '{"tests": {"e2e_journeys": %s}}\n' "$1" > talos.pipeline.json; }
+absent_out="$(bash "$CFG_SH" tests.e2e_journeys 2>/dev/null)"; absent_rc=$?
+
+journeys_cfg '["e2e/sign-in.spec.ts", "e2e/checkout.spec.ts", "app/(shop)/[id]/a_b-c.spec.ts"]'
+want="$(printf 'e2e/sign-in.spec.ts\ne2e/checkout.spec.ts\napp/(shop)/[id]/a_b-c.spec.ts')"
+assert_eq "$want" "$(bash "$CFG_SH" tests.e2e_journeys 2>"$journeys_err")" "AC1 tests.e2e_journeys prints each spec path"
+assert_eq "" "$(cat "$journeys_err")" "AC1 tests.e2e_journeys is a known key: no warning"
+bash "$CFG_SH" --dump > "$journeys_dump" 2>"$journeys_err"
+assert_eq "$want" "$(_dump_get tests.e2e_journeys "$journeys_dump")" "AC1 --dump carries the same journey list"
+assert_eq "" "$(cat "$journeys_err")" "AC1 --dump prints no warning for the journey list"
+
+journeys_refused() {  # $1=assertion label, $2=JSON value of tests.e2e_journeys
+  local out rc
+  journeys_cfg "$2"
+  out="$(bash "$CFG_SH" tests.e2e_journeys 2>"$journeys_err")"; rc=$?
+  assert_eq "$absent_out/$absent_rc" "$out/$rc" "$1 reads as unset: $2"
+  assert_eq "1" "$(grep -c '^pipeline-config: tests\.e2e_journeys' "$journeys_err")" "$1 one warning names the key: $2"
+  bash "$CFG_SH" --dump > "$journeys_dump" 2>"$journeys_err"
+  assert_eq "0" "$(tr '\0' '\n' < "$journeys_dump" | grep -c '^tests\.e2e_journeys')" "$1 --dump drops the key: $2"
+  assert_eq "1" "$(grep -c '^pipeline-config: tests\.e2e_journeys' "$journeys_err")" "$1 --dump warns once: $2"
+}
+for bad in '"e2e/sign-in.spec.ts"' '7' '{"sign_in": "e2e/sign-in.spec.ts"}'; do
+  journeys_refused "AC2 a value that is not a list" "$bad"
+done
+for bad in '7' '""' '"/etc/x.spec.ts"' '"../x.spec.ts"' '"e2e/../x.spec.ts"' '"a b.spec.ts"' '"x;rm.spec.ts"' '"x.spec.ts\n"'; do
+  journeys_refused "AC3 an entry that is not a spec path" "[\"e2e/ok.spec.ts\", $bad]"
+done
+rm talos.pipeline.json
+
 finish

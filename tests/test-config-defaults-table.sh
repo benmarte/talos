@@ -49,7 +49,7 @@ agents.fallback agents.roles.*.fallback agents.provider_down_s agents.stage_time
 limits.max_total_dispatches limits.same_area_rounds limits.max_retries limits.tokens_per_issue limits.warn_at
 spend.comment pr.draft pr.ready_gate ci.parallel_with_qa ci.known_flakes markers.trusted_authors markers.verify_authors
 hooks.pre_dispatch hooks.post_stage hooks.timeout_s events.enabled events.path map.enabled
-dashboard.autostart dashboard.port run.lanes_dir run.max_lanes run.on_wait"
+dashboard.autostart dashboard.port run.lanes_dir run.max_lanes run.on_wait tests.e2e_journeys"
 
 _table_keys="$( . "$DEFAULTS_SH"; _talos_defaults_keys | LC_ALL=C sort )"
 _old_sorted="$(printf '%s\n' $OLD_KEYS | LC_ALL=C sort)"

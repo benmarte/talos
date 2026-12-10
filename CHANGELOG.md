@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat: `tests.e2e_journeys` declares a project's critical browser journeys (a repo-only list of spec paths): the developer extends a declared journey's spec or adds no permanent browser spec, and QA's recorded walkthrough proves any other user-facing criterion. Unset, nothing changes (#1304).
 - feat: the PM marks `(test)` sparingly and points criteria at the feature's existing tests: a `(covered: <test name>)` criterion is checked green at head only (`AC<n> PASS covered green@head`), and `spec-usable` warns, without blocking, on a ticket-named test file with no `New file:` reason and on more than 3 `(test)` criteria with no `Test cap:` reason.
 - fix: the merge queue no longer reports `sync-failed` for a sync push that landed while GitHub's PR head still lags: after a successful `pipeline-mergebase.sh` it re-reads `pr-head`, at most 6 times 5 s apart, until the head moves (#1330).
 - feat: `dashboard.port` pins the dashboard to a port you choose (#1296). Set it in the user-level `talos.pipeline.json` (or on the Global settings page; a repo or per-project value is ignored); precedence is `--port`, `dashboard.port`, the saved port, any free port. A busy pinned port fails the start and the status line says `dashboard: port <N> busy`; a value outside 1024-65535 is a config error.

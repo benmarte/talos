@@ -93,6 +93,7 @@ qa.unverifiable
 repo
 review.guide
 roles.required_when.*
+tests.e2e_journeys
 vcs.azure.area_path
 vcs.azure.org_url
 vcs.azure.project
