@@ -2160,6 +2160,10 @@ _rc_exit() {
 # in a quoted string or after ok/FAIL.
 _rc_label_re() { printf '%s' "([\"']|(ok|FAIL)[[:space:]]+)$1([^A-Za-z0-9_]|\$)"; }
 
+# _rc_diff ARG...: a `git diff` whose output is parsed -- the user's external
+# diff, textconv and color settings are turned off.
+_rc_diff() { git diff --no-ext-diff --no-textconv --no-color "$@" 2>/dev/null; }
+
 # _rc_scope_lines MB PATH REV (#1303): the lines of PATH that are *in scope* for
 # this branch -- the lines it adds or changes. MB is the merge-base (empty: no
 # base to compare with), REV the commit whose version is read (empty: the working
@@ -2171,8 +2175,7 @@ _rc_scope_lines() {
     if [ -n "$rev" ]; then git show "$rev:$p" 2>/dev/null; else cat "$p" 2>/dev/null; fi
     return 0
   fi
-  if [ -n "$rev" ]; then git diff "$mb_" "$rev" -- "$p"; else git diff "$mb_" -- "$p"; fi \
-    2>/dev/null | awk '/^\+\+\+/{next} /^\+/{print substr($0,2)}'
+  _rc_diff "$mb_" ${rev:+"$rev"} -- "$p" | awk '/^\+\+\+/{next} /^\+/{print substr($0,2)}'
 }
 
 # _rc_scope_ids MB PATH REV: the AC ids labelled on those in-scope lines, in the
@@ -2192,8 +2195,7 @@ _rc_scope_linenos() {
   if [ -z "$mb_" ] || ! git cat-file -e "$mb_:$p" 2>/dev/null; then
     return 0
   fi
-  if [ -n "$rev" ]; then git diff -U0 "$mb_" "$rev" -- "$p"; else git diff -U0 "$mb_" -- "$p"; fi \
-    2>/dev/null | awk '/^@@/{split($3,h,","); n=substr(h[1],2)+0; next} /^\+\+\+/{next} /^\+/{print n++; next}'
+  _rc_diff -U0 "$mb_" ${rev:+"$rev"} -- "$p" | awk '/^@@/{split($3,h,","); n=substr(h[1],2)+0; next} /^\+\+\+/{next} /^\+/{print n++; next}'
 }
 
 # _rc_collisions (#1303): one `id-collision AC<n> file=<f>` per file for every
