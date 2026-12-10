@@ -7,6 +7,9 @@
 #                                           is not found and a config file
 #                                           could not be parsed (also 3 when
 #                                           the config set is dirty, #526)
+#          pipeline-config.sh --checkout-slug USER_FILE
+#                                           this checkout's projects.<slug> key
+#                                           (#1317, the config guard)
 #          pipeline-config.sh --show [--origin-only] [KEY-PREFIX]
 #                                           every key with its value and the
 #                                           layer that decided it (see below)
@@ -1978,7 +1981,20 @@ if [ "${1:-}" = "--dump" ]; then
   exit 0
 fi
 
-# ── --has KEY (#439, #440) ────────────────────────────────────────────────────
+# ── --checkout-slug USER_FILE (#1317) ─────────────────────────────────────────
+# Prints this checkout's slug in the map registry beside USER_FILE, the key of
+# its projects.<slug> section; an empty line when none. The config guard
+# (_guard_record, pipeline-paths.sh) reads it.
+if [ "${1:-}" = "--checkout-slug" ]; then
+  python3 -I - "${2:-}" "$(_cfg_loader_src)" <<'PYEOF'
+import sys
+exec(sys.argv[2])
+print(_checkout_slug(sys.argv[1]))
+PYEOF
+  exit $?
+fi
+
+# ── --has KEY (#439, #440)────────────────────────────────────────────────────
 # Exit 0 when KEY is set (a non-null value, a subtree counts) in any file layer,
 # exit 1 when it is absent -- for the "is it configured at all" probes that used
 # to pass a sentinel default (`unset` as the default argument). Never

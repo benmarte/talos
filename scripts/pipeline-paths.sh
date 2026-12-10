@@ -247,7 +247,12 @@ _talos_ignore_in_tree() {
 # base copy, #1219, where that file is not guarded); _GUARD_HEAD:
 # that repo's HEAD at _guard_record; _GUARD_OLD: the commit ids known then, one a
 # line (#1128).
+# _GUARD_USER: the user-level file when it is that layer only (empty when it is
+# also the project or repo file). Every project reads it, so _GUARD_SLICE holds
+# the digest of what this one reads (_guard_slice for _GUARD_SLUG) at
+# _guard_record, empty when that cannot be told (#1317).
 _GUARD_FILES=() _GUARD_BEFORE=() _GUARD_AT="" _GUARD_TOP="" _GUARD_REPO="" _GUARD_HEAD="" _GUARD_OLD=""
+_GUARD_USER="" _GUARD_SLUG="" _GUARD_SLICE="" _GUARD_MUTATED="" _GUARD_ELSEWHERE=""
 # _guard_add <path>: sets _GUARD_AT to the entry that stands for <path>.
 _guard_add() {
   local _f
@@ -267,19 +272,36 @@ _guard_collect() {
   _GUARD_FILES=() _GUARD_TOP="" _GUARD_REPO=""
   [ -z "${TALOS_HOME:-${HOME:+$HOME/.talos}}" ] || _user="${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"
   [ -z "$_user" ] || _guard_add "$_user"
+  _GUARD_USER="$_user"
   _p="${PIPELINE_CONFIG:-talos.pipeline.json}"
   case "$_p" in /*) ;; *) _p="$PWD/$_p" ;; esac
   _guard_add "$_p"
+  [ "$_GUARD_AT" != "$_user" ] || _GUARD_USER=""
   if _top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$_top" ]; then
     [ "$(pwd -P)" != "$_top" ] || _top="$PWD"
     _GUARD_TOP="$_top"
     # Under the run's base copy the personal layer and that copy are the set.
     _guard_base_copy && return 0
     _guard_add "$_top/talos.pipeline.json"
-    [ "$_GUARD_AT" = "$_user" ] || _GUARD_REPO="$_GUARD_AT"
+    if [ "$_GUARD_AT" = "$_user" ]; then _GUARD_USER=""; else _GUARD_REPO="$_GUARD_AT"; fi
   fi
 }
 _guard_sum() { if [ -f "$1" ]; then cksum < "$1"; else echo -; fi; }
+# _guard_slice <file> <slug> (#1317): the digest of the user-level <file> with
+# `projects` reduced to projects.<slug>; rc 1 when it is missing, not a JSON
+# object, or `projects` is not one.
+_guard_slice() {
+  python3 -I -c 'import hashlib, json, sys
+with open(sys.argv[1]) as f:
+    d = json.load(f)
+p = d.get("projects", {})
+if not isinstance(p, dict):
+    sys.exit(1)
+d.pop("projects", None)
+if sys.argv[2] in p:
+    d["projects"] = {sys.argv[2]: p[sys.argv[2]]}
+print(hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest())' "$1" "$2" 2>/dev/null
+}
 # _guard_git: git on the guarded repo, reading commits and blobs as stored: no
 # replace ref, graft file or commit-graph a stage can write.
 _guard_git() { GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git -C "$_GUARD_TOP" -c core.commitGraph=false "$@"; }
@@ -301,6 +323,12 @@ _guard_record() {
     [[ ! "$_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || _GUARD_OLD+=$'\n'"$_sha"
   fi
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do _GUARD_BEFORE+=("$(_guard_sum "$_f")"); done
+  # #1317: the slug is read now, so a stage cannot choose the slice it is held to.
+  _GUARD_SLUG="" _GUARD_SLICE=""
+  if [ -n "$_GUARD_USER" ] && [ -f "$_GUARD_USER" ]; then
+    _GUARD_SLUG="$(bash "$(dirname "${BASH_SOURCE[0]}")/pipeline-config.sh" --checkout-slug "$_GUARD_USER" 2>/dev/null </dev/null)" || _GUARD_SLUG=""
+    [ -z "$_GUARD_SLUG" ] || _GUARD_SLICE="$(_guard_slice "$_GUARD_USER" "$_GUARD_SLUG")" || _GUARD_SLICE=""
+  fi
 }
 # _guard_existed <commit>: rc 0 when <commit> is reachable from a _GUARD_OLD one,
 # so the stage did not make it. A commit the stage adds never is.
@@ -332,13 +360,21 @@ _guard_at_head() {
     [ "$(_guard_git hash-object --no-filters talos.pipeline.json 2>/dev/null)" = "$_tracked" ]
   fi
 }
-# _guard_changed: prints the first file that differs from _guard_record and is
-# not a checkout's (_guard_at_head); 1 when none.
+# _guard_changed: rc 0 with _GUARD_MUTATED the first file that differs from
+# _guard_record and is not a checkout's (_guard_at_head); 1 when none.
+# _GUARD_ELSEWHERE is the user-level file when it differs outside this project's
+# slice only (#1317). Call it directly: a $(...) would lose both.
 _guard_changed() {
   local _f _i=0
+  _GUARD_MUTATED="" _GUARD_ELSEWHERE=""
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
-    if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ] && ! _guard_at_head "$_f"; then
-      printf '%s' "$_f"; return 0
+    if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then
+      if [ -n "$_GUARD_SLICE" ] && [ "$_f" = "$_GUARD_USER" ] \
+         && [ "$(_guard_slice "$_f" "$_GUARD_SLUG")" = "$_GUARD_SLICE" ]; then
+        _GUARD_ELSEWHERE="$_f"
+      elif ! _guard_at_head "$_f"; then
+        _GUARD_MUTATED="$_f"; return 0
+      fi
     fi
     _i=$((_i + 1))
   done
