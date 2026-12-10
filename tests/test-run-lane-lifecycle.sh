@@ -242,6 +242,54 @@ assert_file_exists "$LANES/$REPO-lane-1/.talos-lane-auto" "AC8 the lane exists b
 kill -TERM "$PT" 2>/dev/null
 reap "$PT" 15
 assert_file_absent "$LANES/$REPO-lane-1" "AC8 SIGTERM removes the clean pushed auto lane"
+# So does a SIGTERM that lands before the run's exit hooks exist: while the lane
+# is still being created (a post-checkout hook holds `git worktree add` open) ...
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+mkdir -p "$SANDBOX/.git/hooks"
+cat > "$SANDBOX/.git/hooks/post-checkout" <<'TALOS_hook_holdaddK3pXv7Ln'
+#!/bin/sh
+: > "$STUB_DIR/in-add"
+i=0
+while [ ! -e "$STUB_DIR/release.add" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+TALOS_hook_holdaddK3pXv7Ln
+chmod +x "$SANDBOX/.git/hooks/post-checkout"
+bash "$RUN" run --lane auto > "$SANDBOX/out.add" 2> "$SANDBOX/err.add" & PA=$!
+wait_for 15 test -e "$STUB_DIR/in-add"
+assert_eq "0" "$?" "AC8 the run is inside the lane creation"
+kill -TERM "$PA" 2>/dev/null
+: > "$STUB_DIR/release.add"
+reap "$PA" 15
+rm -f "$SANDBOX/.git/hooks/post-checkout" "$STUB_DIR/in-add" "$STUB_DIR/release.add"
+assert_eq "143" "$RC" "AC8 SIGTERM during the creation ends the run"
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 SIGTERM during the creation leaves no lane"
+# ... and right after the claim, as the run reads its config.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+mv "$GS/pipeline-config.sh" "$GS/pipeline-config-real.sh"
+cat > "$GS/pipeline-config.sh" <<'TALOS_cfgtermwrapH8sQm2Zt'
+#!/usr/bin/env bash
+if [ "${1:-}" = --dump ] && [ -e "$STUB_DIR/term.on-dump" ] && [ -f .talos-lane-claim ]; then
+  rm -f "${STUB_DIR:?}/term.on-dump"
+  kill -TERM "$PPID"
+fi
+[ "${1:-}" = --dump ] && [ -e "$STUB_DIR/fail.on-dump" ] && [ -f .talos-lane-claim ] && exit 1
+exec bash "$(dirname "$0")/pipeline-config-real.sh" "$@"
+TALOS_cfgtermwrapH8sQm2Zt
+chmod +x "$GS/pipeline-config.sh"
+: > "$STUB_DIR/term.on-dump"
+rn --lane auto
+assert_file_absent "$STUB_DIR/term.on-dump" "AC8 the SIGTERM was sent after the claim"
+assert_eq "143" "$RC" "AC8 SIGTERM right after the claim ends the run"
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 SIGTERM right after the claim removes the lane"
+# A stop at that point removes it too.
+reset_lanes; lane_cfg 4
+: > "$STUB_DIR/fail.on-dump"
+rn --lane auto
+rm -f "$STUB_DIR/fail.on-dump"
+mv -f "$GS/pipeline-config-real.sh" "$GS/pipeline-config.sh"
+assert_contains "$OUT" "stop reason=config-unreadable" "AC8 an unreadable config right after the claim stops the run"
+assert_file_absent "$LANES/$REPO-lane-1" "AC8 that stop removes the clean pushed auto lane"
 # run --stop removes it too.
 reset_lanes; lane_cfg 4
 printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
