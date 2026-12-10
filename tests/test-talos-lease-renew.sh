@@ -141,18 +141,22 @@ rm -f "$LEASE"
 NOW="$(date +%s)"
 printf 'issue=42 held=%s expires=%s pid=%s\n' "$NOW" "$((NOW + 10))" "$A" > "$LEASE"
 : > "$RA/prompt"
-export TALOS_RUN_PID="$A" TALOS_LEASE_RENEW_S=1
-OUT="$(bash -c '
-  set -u
-  . "$1" help >/dev/null 2>&1
-  SCRIPT_DIR="$2"; _CFG_CACHE_DIR="$3"
-  _talos_relay() { :; }
-  _run_agent developer "$3/../prompt" "$3/../out" 42
-  printf "rc=%s\n" "$_AG_RC"
-  cp "$4" "$3/../after"
-  sleep 2
-' ac17 "$TALOS" "$RA/scripts" "$RA/cache" "$LEASE" 2>"$ERR")"
-unset TALOS_RUN_PID TALOS_LEASE_RENEW_S
+# run_stage <renew-interval-s>: _run_agent on the stub as holder $A.
+run_stage() {
+  export TALOS_RUN_PID="$A" TALOS_LEASE_RENEW_S="$1"
+  OUT="$(bash -c '
+    set -u
+    . "$1" help >/dev/null 2>&1
+    SCRIPT_DIR="$2"; _CFG_CACHE_DIR="$3"
+    _talos_relay() { :; }
+    _run_agent developer "$3/../prompt" "$3/../out" 42
+    printf "rc=%s\n" "$_AG_RC"
+    cp "$4" "$3/../after"
+    sleep 2
+  ' run_stage "$TALOS" "$RA/scripts" "$RA/cache" "$LEASE" 2>"$ERR")"
+  unset TALOS_RUN_PID TALOS_LEASE_RENEW_S
+}
+run_stage 1
 assert_eq "rc=7" "$OUT" "AC17 _run_agent keeps the stage's exit status"
 assert_eq "int-ignored=False" "$(cat "$RA/out")" "AC17 the waited-on stage still takes SIGINT"
 _renewed="$(expires_of)"
@@ -162,6 +166,17 @@ else
   fail "AC17 the lease is renewed to now + TTL during the stage" "expires=$_renewed now=$NOW"
 fi
 assert_eq "$(cat "$RA/after")" "$(line_of)" "AC17 nothing renews after _run_agent returns"
+
+# The lease was taken before the stage and expires before the first interval.
+NOW="$(date +%s)"
+printf 'issue=42 held=%s expires=%s pid=%s\n' "$NOW" "$((NOW + 10))" "$A" > "$LEASE"
+run_stage 30
+_renewed="$(expires_of)"
+if [ "${_renewed:-0}" -ge "$((NOW + 60))" ]; then
+  pass "AC15 a lease that expires sooner than one interval is renewed when the wait starts"
+else
+  fail "AC15 a lease that expires sooner than one interval is renewed when the wait starts" "expires=$_renewed now=$NOW"
+fi
 
 # A dead holder's line is never renewed, and `lease prune` treats it as before.
 DPID="$(dead_pid)"
