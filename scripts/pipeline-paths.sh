@@ -238,6 +238,10 @@ _talos_ignore_in_tree() {
     if [ -f "$excl" ] && grep -qxF "$p" "$excl" 2>/dev/null; then
       continue
     fi
+    # No final newline: end the last rule first, or the pattern merges onto it.
+    if [ -s "$excl" ] && [ -n "$(tail -c1 "$excl" 2>/dev/null)" ]; then
+      printf '\n' >> "$excl" 2>/dev/null || return 0
+    fi
     printf '%s\n' "$p" >> "$excl" 2>/dev/null || return 0
   done
   return 0
