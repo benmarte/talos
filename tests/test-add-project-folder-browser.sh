@@ -219,6 +219,15 @@ assert_not_contains "$(cat "$FJ")" "Traceback" "AC4 and no stack trace"
 STATUS="$(code "/folders?path=$FH/code/afile.txt")"
 assert_eq "4" "${STATUS:0:1}" "AC4 a path that is no folder answers 4xx too"
 assert_eq "200" "$(code /)" "AC4 the server still answers afterwards"
+# The reviewer's %00: a NUL in the path makes os.lstat raise ValueError, which is
+# not an OSError, so nothing on the GET path caught it and the connection dropped
+# with a traceback. It must answer JSON like every other bad path, not crash.
+STATUS="$(code "/folders?path=%00")"
+assert_eq "4" "${STATUS:0:1}" "AC4 a path holding a NUL answers 4xx, not a dropped connection"
+page "/folders?path=%00" "$FJ"
+assert_eq "True" "$(j 'bool(d.get("error"))')" "AC4 the NUL answer is a JSON error"
+assert_not_contains "$(cat "$FJ")" "Traceback" "AC4 and the NUL path leaves no stack trace"
+assert_eq "200" "$(code /)" "AC4 the server still answers after a NUL path"
 
 # ── AC5: suggestions of checkouts under home ─────────────────────────────────
 page / "$L"
