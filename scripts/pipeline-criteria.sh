@@ -335,6 +335,64 @@
 #       3x size ratio are the reviewer's judgement (#1301), never this verb's.
 #       A non-numeric PR is usage (exit 2). Exit 1 with a message on stderr
 #       when diff-pr fails; exit 0 on a readable diff.
+#       The classifier lives in `pipeline_footprint.py`, the module this verb
+#       runs and `test-audit` imports: the two verbs cannot disagree about what
+#       a test file or a top-level test function is (#1311).
+#   pipeline-criteria.sh test-audit [--file-issues] [--max N]
+#       The checkout's own test suite, audited for bloat (#1311) -- the
+#       companion to `test-footprint`, which sees only a PR's diff. The audited
+#       tree is the git top level of the current directory; its files are
+#       `git ls-files`. Report mode is read-only (nothing is written into the
+#       tree, the install directory or the provider) and prints one field per
+#       line, counts first:
+#         test-files <n>          the candidate test files: a tracked file
+#                                 `pipeline_footprint.is_test_path` calls a test
+#                                 file, with no fixtures/fixture/stubs/stub/
+#                                 testdata/golden/node_modules/__pycache__ path
+#                                 component and no NUL byte in its first 8 KiB
+#         test-lines <n>          their lines (newlines, plus one for a final
+#                                 line with no trailing newline)
+#         prod-lines <n>          the lines of every other tracked file
+#         ratio <n.nn>            test-lines over prod-lines, two decimals, or
+#                                 `ratio n/a` when prod-lines is 0
+#         ticket-file <path> target=<target>
+#                                 one per candidate whose basename without its
+#                                 extension carries a run of 3+ digits (a test
+#                                 named after a ticket). <target> is the
+#                                 non-ticket candidate sharing the longest
+#                                 contiguous stem-token run with it (a stem is
+#                                 the lowercased basename tokens, without the
+#                                 leading `test`/`tests` and without any
+#                                 all-digit token; ties go to the alphabetically
+#                                 first path), or `new:` plus the sibling path
+#                                 it should become (`new:tests/test-alpha.sh`),
+#                                 `new:...test-uncategorized...` when its stem
+#                                 is empty
+#         ticket-func <path> <name>
+#                                 one per column-0 top-level test def (the same
+#                                 regexes) whose own name carries `AC`+a digit or
+#                                 a run of 3+ digits: a test named after a
+#                                 criterion id or an issue number
+#       ticket-file lines are sorted by target then path, ticket-func lines by
+#       path then name. Outside a git repository: `test-audit: not a git
+#       repository` on stderr, exit 1.
+#       --file-issues turns the report into work items: it groups the
+#       ticket-named files by target, orders the groups by folded-file count
+#       descending then target path ascending, takes the first --max N of them
+#       (N a non-negative integer, default 5) and files one cleanup issue per
+#       group. It prints only `issue <url> <target>` and `skip <target>
+#       open=<n>` lines: `pipeline-vcs.sh list-issues` is read once per run, and
+#       a target whose marker line `<!-- talos:test-audit target=<target> -->`
+#       is in an open issue's body is skipped, so a second run files nothing
+#       new. Issues are created with `pipeline-vcs.sh create-issue <title>
+#       <body-file>` and no --label at all: none carries pipeline:ready, so
+#       filing them starts no run -- the owner picks which folds to do. A failed
+#       create-issue names its target on stderr and the run continues, exiting
+#       1 at the end; unreadable open issues fail the run the same way rather
+#       than risk duplicates. `--max` without `--file-issues`, a non-integer or
+#       negative N, an unknown flag or a positional argument is usage (exit 2).
+#       The body of a filed issue carries the three fold criteria as prose
+#       checklist lines, so the issue is a spec the developer can be held to.
 #
 # Exit codes: 0 ok, 1 a failing report or an unreadable/empty input, 2 usage, 3 no usable runner, 4 an unusable spec, 5 a broken environment (qa-run).
 set -uo pipefail
@@ -2502,72 +2560,6 @@ cmd_revise_spec() {
   return "$rc"
 }
 
-# _FOOTPRINT_PY (#1305): the test-footprint parser. Reads a unified diff on
-# stdin, prints the fields documented on the usage entry: the added-line counts
-# per class, the new test files and the added top-level test function names.
-# A file is a test file on its path alone (a tests/ or test/ directory
-# component, or a test-/test_/.test./.spec./_test./.bats basename); an added
-# line is a diff body `+` line (headers are read only before the first hunk,
-# so an added line whose text starts `++ ` is still a line); a new file is a
-# section carrying `new file mode`; a top-level test function is a column-0
-# `def test_`/`async def test_`/`func Test`/`function test` def.
-_FOOTPRINT_PY='
-import re, sys
-_TEST_DIR = re.compile(r"(^|/)tests?/")
-_FUNCS = (re.compile(r"^(?:async\s+)?def\s+(test_\w+)"),
-          re.compile(r"^func\s+(Test\w*)"),
-          re.compile(r"^function\s+(test\w*)"))
-def is_test_path(p):
-    if _TEST_DIR.search(p):
-        return True
-    base = p.rsplit("/", 1)[-1]
-    return (base.startswith(("test_", "test-")) or ".test." in base
-            or ".spec." in base or "_test." in base or base.endswith(".bats"))
-test_lines = 0
-prod_lines = 0
-new_files = []
-funcs = []
-is_test = False
-is_new = False
-in_hunk = False
-for ln in sys.stdin:
-    ln = ln.rstrip("\n")
-    if ln.startswith("diff --git "):
-        is_new = False
-        in_hunk = False
-        continue
-    if ln.startswith("@@"):
-        in_hunk = True
-        continue
-    if not in_hunk:
-        if ln.startswith("new file mode"):
-            is_new = True
-        elif ln.startswith("+++ ") and ln[4:] != "/dev/null":
-            p = ln[4:]
-            if p.startswith("b/"):
-                p = p[2:]
-            is_test = is_test_path(p)
-            if is_new and is_test:
-                new_files.append(p)
-        continue
-    if ln.startswith("+"):
-        body = ln[1:]
-        if is_test:
-            test_lines += 1
-        else:
-            prod_lines += 1
-        for rx in _FUNCS:
-            m = rx.match(body)
-            if m:
-                funcs.append(m.group(1))
-                break
-sys.stdout.write("test-lines %d\nprod-lines %d\n" % (test_lines, prod_lines))
-for p in new_files:
-    sys.stdout.write("new-test-file %s\n" % p)
-for f in funcs:
-    sys.stdout.write("new-test-func %s\n" % f)
-'
-
 # test-footprint PR (#1305): the PR diff's test footprint for the reviewer
 # (#1301). The diff is read through pipeline-vcs.sh diff-pr, never a checkout;
 # the verb only counts and lists -- the reviewer judges hygiene from the
@@ -2583,8 +2575,112 @@ cmd_test_footprint() {
     rm -f "$tmp"
     return 1
   fi
-  python3 -I -c "$_FOOTPRINT_PY" < "$tmp" || rc=$?
+  python3 -I "$SCRIPT_DIR/pipeline_footprint.py" < "$tmp" || rc=$?
   rm -f "$tmp"
+  return "$rc"
+}
+
+# _AUDIT_OPEN_PY (#1311): reads the `pipeline-vcs.sh list-issues` JSON array on
+# stdin and prints `target<TAB>issue number` for every open issue carrying a
+# test-audit dedup marker as a whole line of its body. Input that is not a JSON
+# array -- unparsable, empty, or a valid JSON value of another shape -- exits
+# non-zero: the header contract is fail-closed ("unreadable open issues fail
+# the run ... rather than risk duplicates"), and the real providers print `[]`
+# for zero issues, so anything else here is a broken read, not an empty board.
+_AUDIT_OPEN_PY='
+import json, re, sys
+MARKER = re.compile(r"^<!-- talos:test-audit target=(.*?) -->$", re.M)
+try:
+    issues = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+if not isinstance(issues, list):
+    sys.exit(1)
+for it in issues:
+    if not isinstance(it, dict):
+        continue
+    body, num = it.get("body"), it.get("number")
+    if not isinstance(body, str) or num is None:
+        continue
+    for m in MARKER.finditer(body):
+        sys.stdout.write("%s\t%s\n" % (m.group(1), num))
+'
+
+# test-audit [--file-issues] [--max N] (#1311): the checkout's own test suite,
+# audited for bloat. The tree walk, the classifier and every field of the report
+# are pipeline_test_audit.py's; this function owns the flags and, with
+# --file-issues, the provider side: one list-issues read for the whole run, one
+# create-issue per fold group, and the marker line in each body that keeps a
+# second run from filing the same cleanup twice. Issues are created with no
+# --label at all, so a filed cleanup carries no pipeline:ready and starts no
+# run -- folding tests is the owner's decision, never this verb's.
+cmd_test_audit() {
+  local file_issues="" max=5 max_given="" groups target count files open title body url
+  local tmpd rc=0 n=0 folded
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --file-issues) file_issues=1 ;;
+      --max)
+        [ $# -ge 2 ] || usage
+        case "$2" in ''|*[!0-9]*) usage ;; esac
+        max="$2"; max_given=1; shift ;;
+      *) usage ;;
+    esac
+    shift
+  done
+  # --max only bounds the filing loop; on its own it names no action.
+  [ -n "$file_issues" ] || [ -z "$max_given" ] || usage
+
+  [ -n "$file_issues" ] || { python3 -I "$SCRIPT_DIR/pipeline_test_audit.py"; return $?; }
+
+  tmpd="$(mktemp -d "${TMPDIR:-/tmp}/talos-test-audit.XXXXXX")" \
+    || { echo "pipeline-criteria: test-audit: no scratch directory" >&2; return 5; }
+  # The groups first: a tree with nothing to fold must not reach the provider.
+  if ! groups="$(python3 -I "$SCRIPT_DIR/pipeline_test_audit.py" --groups)"; then
+    rm -rf "${tmpd:?}"
+    return 1   # the module said why (outside a git repository, exit 1)
+  fi
+  if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" list-issues > "$tmpd/issues.json" 2>"$tmpd/issues.err"; then
+    cat "$tmpd/issues.err" >&2
+    echo "pipeline-criteria: test-audit: open issues unreadable, nothing filed" >&2
+    rm -rf "${tmpd:?}"
+    return 1
+  fi
+  python3 -I -c "$_AUDIT_OPEN_PY" < "$tmpd/issues.json" > "$tmpd/open.txt" \
+    || { echo "pipeline-criteria: test-audit: open issues unparsable" >&2; rm -rf "${tmpd:?}"; return 1; }
+
+  while IFS=$'\t' read -r target count files; do
+    [ -n "$target" ] || continue
+    [ "$n" -lt "$max" ] || break
+    n=$((n + 1))
+    open="$(awk -F'\t' -v t="$target" '$1 == t { print $2; exit }' "$tmpd/open.txt")"
+    if [ -n "$open" ]; then
+      printf 'skip %s open=%s\n' "$target" "$open"
+      continue
+    fi
+    body="$tmpd/body.$n"
+    {
+      printf 'The test-suite audit (`talos.sh test-audit`) found %s ticket-named test file(s) that fold into %s.\n\n' "$count" "$target"
+      printf 'Fold these files into the target, one test per behaviour:\n'
+      # The group's tab-separated file list, one markdown bullet per file.
+      folded="${files//$'\t'/$'\n'- }"
+      printf -- '- %s\n' "$folded"
+      printf '\n**Tests:** %s\n\n' "$target"
+      printf -- '- [ ] AC1 (prose: every folded case still runs, under a behaviour name that carries no ticket number)\n'
+      printf -- '- [ ] AC2 (prose: each folded case still fails when its behaviour is broken -- one positive control per case, listed in the PR)\n'
+      printf -- '- [ ] AC3 (prose: no assertion is dropped unless the PR names it as an exact duplicate)\n'
+      printf '\n<!-- talos:test-audit target=%s -->\n' "$target"
+    } > "$body"
+    title="test suite cleanup: fold $count ticket-named test files into $target"
+    if ! url="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" create-issue "$title" "$body")"; then
+      echo "pipeline-criteria: test-audit: create-issue failed for $target" >&2
+      rc=1
+      continue
+    fi
+    printf 'issue %s %s\n' "$url" "$target"
+  done <<< "$groups"
+
+  rm -rf "${tmpd:?}"
   return "$rc"
 }
 
@@ -2606,5 +2702,6 @@ case "$sub" in
   red-check) cmd_red_check "$@" ;;
   revise-spec) cmd_revise_spec "$@" ;;
   test-footprint) cmd_test_footprint "$@" ;;
+  test-audit) cmd_test_audit "$@" ;;
   *) usage ;;
 esac

@@ -147,6 +147,7 @@ TALOS_MARKERS=(
   talos:qa-evidence
   talos:queue
   talos:spec
+  talos:test-audit
 )
 
 # ── Branch prefixes ────────────────────────────────────────────────────────

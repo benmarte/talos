@@ -8,6 +8,8 @@
 #   AC3  one new-test-file line per new test file, none for the rest
 #   AC4  one new-test-func line per added top-level test function
 #   AC5  an unknown subcommand still prints usage on stderr and exits 2 (same)
+#   AC13 (same, #1311) the whole four-field output is unchanged when the
+#        classifier moves out of this script into pipeline_footprint.py
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -128,6 +130,17 @@ new-test-func test_added" "$(field_lines new-test-func)" \
   "AC4 one new-test-func line per added top-level test function, in diff order"
 assert_not_contains "$OUT" "new-test-func test_inner" "AC4 no new-test-func line for an indented nested def"
 assert_not_contains "$OUT" "new-test-func helper" "AC4 no new-test-func line for a non-test function def"
+
+# ── AC13 (same) the whole four-field output, after the classifier moves to a module ──
+run_fp test-footprint 42
+assert_eq "test-lines 9
+prod-lines 2
+new-test-file tests/test_greet.py
+new-test-file tests/issue-99-greet.sh
+new-test-func test_one
+new-test-func test_two
+new-test-func test_added" "$OUT" \
+  "AC13 test-footprint prints the same four fields, in the same order, on the same fixture"
 
 # ── AC5 (same) the usage fallback survives the new dispatch case ───────────────
 run_fp definitely-not-a-subcommand

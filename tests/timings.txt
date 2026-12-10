@@ -439,6 +439,7 @@
 172 test-talos-run.sh
 20 test-talos-state-next.sh
 7 test-talos-status-line.sh
+2 test-talos-test-audit.sh
 9 test-targeted-commands-716.sh
 1 test-tests-line-directory-672.sh
 10 test-threat-crlf-1099.sh
