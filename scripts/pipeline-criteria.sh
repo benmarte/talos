@@ -461,10 +461,25 @@ for aid, kind, i, a, b in parse_criteria(lines)[0]:
 }
 
 # _label_state NAME FILE: `pass`, `fail` or nothing for the label lines that are
-# NAME, or NAME followed by a space. The same line shapes as cmd_map (#1283).
+# NAME, or NAME followed by a space. The same line shapes as cmd_map (#1283),
+# plus Go's verbose result line `--- PASS: <path> (0.01s)` / `--- FAIL: <path>`
+# (#1334): after optional leading spaces, the path up to the first space is
+# matched whole against NAME (a subtest is `Parent/name`, never its last
+# segment), the duration is ignored, and a `--- SKIP:` or `=== RUN` line is no
+# result.
 _label_state() {
   [ -n "$1" ] || return 0
   NAME="$1" awk '
+    {
+      s = $0; sub(/^[ \t]+/, "", s)
+      if (match(s, /^--- (PASS|FAIL): /)) {
+        path = substr(s, RLENGTH + 1); sub(/[ \t].*$/, "", path)
+        if (path == ENVIRON["NAME"]) {
+          if (s ~ /^--- FAIL:/) failed = 1; else passed = 1
+        }
+        next
+      }
+    }
     match($0, /^((FAIL)|(  )?ok)[ \t]+/) {
       label = substr($0, RLENGTH + 1); sub(/[ \t\r]+$/, "", label)
       if (label != ENVIRON["NAME"] && index(label, ENVIRON["NAME"] " ") != 1) next
