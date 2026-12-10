@@ -176,9 +176,9 @@ COMPONENTS = (
     "@media (pointer:coarse){"
     ".btn,.tabs .tab,.themes a,.themes button,button,summary,.brand,nav.side a,"
     ".ddp a,.drop a,.foot a,#needs-list a,.switch a,td a,th a,.t a,.do a,"
-    ".lanes li a,.feed li a{min-height:2.75rem}"
+    ".lanes li a,.feed li a,.sub a,h3.name a{min-height:2.75rem}"
     ".btn,.themes a,.ddp a,.drop a,.foot a,.switch a,td a,th a,.t a,.do a,"
-    ".lanes li a,.feed li a{display:inline-flex;align-items:center}"
+    ".lanes li a,.feed li a,.sub a,h3.name a{display:inline-flex;align-items:center}"
     "}")
 
 # The map page's own classes (names kept from the pre-redesign page so the
