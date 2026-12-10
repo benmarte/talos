@@ -192,9 +192,11 @@ _events_path_leaves_common() {
 # before ANY creation of the deliberately in-tree .talos/ files (the
 # per-worktree .talos/env, providers.json), make sure the
 # git ignore file EXCLUDES .talos/ -- by appending a `.talos/` line to
-# <git-common-dir>/info/exclude when absent. Never a tracked file: the
-# repo's .gitignore is the user's, Talos does not edit it (and never
-# commits a .gitignore change to a PR branch).
+# <git-common-dir>/info/exclude when absent. The lane markers
+# `.talos-lane-home` and `.talos-lane-auto` get one line each in the same call
+# (#1318): a committed marker turns every checkout of the repo into a lane
+# home. Never a tracked file: the repo's .gitignore is the user's, Talos does
+# not edit it (and never commits a .gitignore change to a PR branch).
 #
 # <where> is a path inside the repository that is about to receive a
 # .talos/ entry (a worktree toplevel; default: the caller's cwd). Idempotent
@@ -210,11 +212,13 @@ _events_path_leaves_common() {
 # this is a no-op (the in-tree writes degrade to exactly their pre-#517
 # committable behaviour; the relocated run state stays safe regardless).
 #
-# An optional second argument is the pattern to add instead of `.talos/` (#1217:
-# `talos.sh run --lane` adds `.talos-lane-claim` for the lane home it claims).
+# An optional second argument is the one pattern to add instead of those three
+# (#1217: `talos.sh run --lane` adds `.talos-lane-claim` for the lane home it
+# claims).
 _TALOS_IGNORE_WARNED=""
 _talos_ignore_in_tree() {
-  local where="${1:-.}" pat="${2:-.talos/}" common excl
+  local where="${1:-.}" common excl p
+  if [ -n "${2:-}" ]; then set -- "$2"; else set -- .talos/ .talos-lane-home .talos-lane-auto; fi
   common="$(git -C "$where" rev-parse --git-common-dir 2>/dev/null)" || return 0
   [ -n "$common" ] || return 0
   case "$common" in
@@ -229,11 +233,17 @@ _talos_ignore_in_tree() {
     fi
   fi
   excl="$common/info/exclude"
-  if [ -f "$excl" ] && grep -qxF "$pat" "$excl" 2>/dev/null; then
-    return 0
-  fi
   mkdir -p "$common/info" 2>/dev/null || return 0
-  printf '%s\n' "$pat" >> "$excl" 2>/dev/null || return 0
+  for p in "$@"; do
+    if [ -f "$excl" ] && grep -qxF "$p" "$excl" 2>/dev/null; then
+      continue
+    fi
+    # No final newline: end the last rule first, or the pattern merges onto it.
+    if [ -s "$excl" ] && [ -n "$(tail -c1 "$excl" 2>/dev/null)" ]; then
+      printf '\n' >> "$excl" 2>/dev/null || return 0
+    fi
+    printf '%s\n' "$p" >> "$excl" 2>/dev/null || return 0
+  done
   return 0
 }
 
@@ -247,7 +257,13 @@ _talos_ignore_in_tree() {
 # base copy, #1219, where that file is not guarded); _GUARD_HEAD:
 # that repo's HEAD at _guard_record; _GUARD_OLD: the commit ids known then, one a
 # line (#1128).
+# _GUARD_USER: the user-level file when it is that layer only (empty when it is
+# also the project or repo file). Every project reads it, so the guard compares
+# what this checkout resolves from it (#1317): _GUARD_VIEW is that at
+# _guard_record, _GUARD_NOW that now (_guard_view), both over the project layer's
+# text as it stood at _guard_record, _GUARD_PROJECT.
 _GUARD_FILES=() _GUARD_BEFORE=() _GUARD_AT="" _GUARD_TOP="" _GUARD_REPO="" _GUARD_HEAD="" _GUARD_OLD=""
+_GUARD_USER="" _GUARD_PROJECT="" _GUARD_VIEW="" _GUARD_NOW="" _GUARD_MUTATED="" _GUARD_ELSEWHERE=""
 # _guard_add <path>: sets _GUARD_AT to the entry that stands for <path>.
 _guard_add() {
   local _f
@@ -267,19 +283,31 @@ _guard_collect() {
   _GUARD_FILES=() _GUARD_TOP="" _GUARD_REPO=""
   [ -z "${TALOS_HOME:-${HOME:+$HOME/.talos}}" ] || _user="${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"
   [ -z "$_user" ] || _guard_add "$_user"
+  _GUARD_USER="$_user"
   _p="${PIPELINE_CONFIG:-talos.pipeline.json}"
   case "$_p" in /*) ;; *) _p="$PWD/$_p" ;; esac
   _guard_add "$_p"
+  [ "$_GUARD_AT" != "$_user" ] || _GUARD_USER=""
   if _top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$_top" ]; then
     [ "$(pwd -P)" != "$_top" ] || _top="$PWD"
     _GUARD_TOP="$_top"
     # Under the run's base copy the personal layer and that copy are the set.
     _guard_base_copy && return 0
     _guard_add "$_top/talos.pipeline.json"
-    [ "$_GUARD_AT" = "$_user" ] || _GUARD_REPO="$_GUARD_AT"
+    if [ "$_GUARD_AT" = "$_user" ]; then _GUARD_USER=""; else _GUARD_REPO="$_GUARD_AT"; fi
   fi
 }
 _guard_sum() { if [ -f "$1" ]; then cksum < "$1"; else echo -; fi; }
+# _guard_config <args>: pipeline-config.sh's guard reads.
+_guard_config() { bash "$(dirname "${BASH_SOURCE[0]}")/pipeline-config.sh" "$@" 2>/dev/null; }
+# _guard_view (#1317): _GUARD_NOW is `<ok|closed>:<digest>` of the configuration
+# this checkout resolves from the user-level file now (--guard-digest); empty
+# when there is no such file or it cannot be told.
+_guard_view() {
+  _GUARD_NOW=""
+  [ -n "$_GUARD_USER" ] && [ -f "$_GUARD_USER" ] || return 0
+  _GUARD_NOW="$(printf '%s' "$_GUARD_PROJECT" | _guard_config --guard-digest "$_GUARD_USER")" || _GUARD_NOW=""
+}
 # _guard_git: git on the guarded repo, reading commits and blobs as stored: no
 # replace ref, graft file or commit-graph a stage can write.
 _guard_git() { GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null git -C "$_GUARD_TOP" -c core.commitGraph=false "$@"; }
@@ -301,6 +329,9 @@ _guard_record() {
     [[ ! "$_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || _GUARD_OLD+=$'\n'"$_sha"
   fi
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do _GUARD_BEFORE+=("$(_guard_sum "$_f")"); done
+  _GUARD_PROJECT="$(_guard_config --project-layer </dev/null)" || _GUARD_PROJECT=""
+  _guard_view
+  _GUARD_VIEW="$_GUARD_NOW"
 }
 # _guard_existed <commit>: rc 0 when <commit> is reachable from a _GUARD_OLD one,
 # so the stage did not make it. A commit the stage adds never is.
@@ -332,15 +363,26 @@ _guard_at_head() {
     [ "$(_guard_git hash-object --no-filters talos.pipeline.json 2>/dev/null)" = "$_tracked" ]
   fi
 }
-# _guard_changed: prints the first file that differs from _guard_record and is
-# not a checkout's (_guard_at_head); 1 when none.
+# _guard_changed: rc 0 with _GUARD_MUTATED the first file that differs from
+# _guard_record and is not a checkout's (_guard_at_head), or the user-level file
+# when only what it resolves to here differs (a repointed map registry, a mode
+# the trust check refuses); 1 when none. _GUARD_ELSEWHERE is the user-level file
+# when its bytes differ and what this checkout resolves from it does not (#1317).
+# Call it directly: a $(...) would lose both.
 _guard_changed() {
   local _f _i=0
+  _GUARD_MUTATED="" _GUARD_ELSEWHERE=""
+  _guard_view
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
-    if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ] && ! _guard_at_head "$_f"; then
-      printf '%s' "$_f"; return 0
+    if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then
+      if [ "$_f" = "$_GUARD_USER" ] && [[ "$_GUARD_VIEW" == ok:* ]] && [ "$_GUARD_NOW" = "$_GUARD_VIEW" ]; then
+        _GUARD_ELSEWHERE="$_f"
+      elif ! _guard_at_head "$_f"; then
+        _GUARD_MUTATED="$_f"; return 0
+      fi
     fi
     _i=$((_i + 1))
   done
-  return 1
+  [ "${_GUARD_NOW#*:}" != "${_GUARD_VIEW#*:}" ] || return 1
+  _GUARD_MUTATED="$_GUARD_USER"
 }

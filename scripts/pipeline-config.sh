@@ -7,6 +7,9 @@
 #                                           is not found and a config file
 #                                           could not be parsed (also 3 when
 #                                           the config set is dirty, #526)
+#          pipeline-config.sh --project-layer
+#          pipeline-config.sh --guard-digest USER_FILE
+#                                           the config guard's two reads (#1317)
 #          pipeline-config.sh --show [--origin-only] [KEY-PREFIX]
 #                                           every key with its value and the
 #                                           layer that decided it (see below)
@@ -1994,6 +1997,41 @@ if mode == "dump":
 else:
     _lookup(sys.argv[8], sys.argv[9], sys.argv[10] == "1")
 PYREAD
+
+# ── The config guard's reads (#1317, pipeline-paths.sh) ───────────────────────
+# --project-layer prints the project config file as this checkout locates it.
+# --guard-digest USER_FILE takes that text back on stdin, so the project layer
+# can be held at its pre-stage state, and prints `<ok|closed>:<digest>` of what
+# load_layers resolves from it and USER_FILE: trust check, drops, the
+# projects.<slug> section, every profile. Environment, profile selection and
+# providers.json are left out: they change without a config file being edited.
+# `closed` when USER_FILE is not read as written or the checkout has no slug:
+# the guard then cannot vouch for a change to it. Both come before the gate: a
+# project file that is gone is the guard's to judge, not a read error.
+if [ "${1:-}" = "--project-layer" ]; then
+  _GPROJ="$(_locate_project_cfg)"
+  [ -z "$_GPROJ" ] || cat -- "$_GPROJ"
+  exit 0
+fi
+if [ "${1:-}" = "--guard-digest" ]; then
+  [ -z "$(_cfg_user_problem)" ] || exit 3
+  python3 -I -c 'import sys
+exec(sys.argv[2])
+import hashlib, json
+user = sys.argv[1]
+merged = load_layers("/dev/stdin", user, env=False)[2]
+ok = False
+if trust_problem(os.geteuid(), "config-file", user) is None and _checkout_slug(user):
+    try:
+        raw = _parse_cfg_file(user)
+        ok = isinstance(raw, dict) and isinstance(raw.get("projects", {}), dict)
+    except Exception:
+        pass
+text = json.dumps(merged, sort_keys=True, default=str)
+print("%s:%s" % ("ok" if ok else "closed", hashlib.sha256(text.encode()).hexdigest()))' \
+    "${2:-}" "$(_cfg_loader_src)"
+  exit $?
+fi
 
 # Every read verb below (KEY, --show, --dump, --has) refuses a dirty config
 # set: one stderr line per layer problem, exit 3, before any value resolves.

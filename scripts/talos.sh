@@ -622,13 +622,13 @@
 #         (#747; a fix round never does): a `(test)` green at the red commit or a
 #         `(same)` red there (exit 1) is re-posted by the run as a new `**PM spec:**`
 #         comment with just those kinds flipped, spec-usable is asked again and the
-#         run goes on to reviewer; the same for `red-check: REVISE` (#773), where a
-#         pre-existing `Tests:` file that shares an id with a file the branch adds is
-#         moved to a `**Regression:**` line; any other id already labelled by an
-#         earlier issue's file or by two `Tests:` files (exit 4) blocks PR and issue and stops `reason=
+#         run goes on to reviewer; an id the branch adds or changes in two `Tests:`
+#         files (exit 4) blocks PR and issue and stops `reason=
 #         spec-unusable detail=id-collision issue=<N> pr=<M>` (exit 0), no reviewer
 #         (a `BLOCKED spec:` verdict stops without `detail=`); any other exit is
-#         relayed and the run continues.
+#         relayed and the run continues. A label an earlier issue already put in a
+#         `Tests:` file is no finding at all (#1303): the criterion is a case inside
+#         that existing test.
 #         The planner stage (an epic, roles.planner; #1127): before the agent, an
 #         open issue labelled `epic:<N>`, or a `list-issues` that cannot be read,
 #         blocks the epic with no dispatch. Its answer goes through
@@ -5775,7 +5775,8 @@ _talos_spec_check() {
     "1:spec-check: refused tests-line-refused: "*) _SPEC_SLUG=tests-line-refused ;;
     "1:spec-check: refused tests-line-missing: "*) _SPEC_SLUG=tests-line-missing ;;
     "1:spec-check: refused tests-line-open: "*) _SPEC_SLUG=tests-line-open ;;
-    "1:spec-check: refused id-collision: "*) _SPEC_SLUG=id-collision ;;
+    # No id-collision case (#1303): spec-check stopped refusing an id a `Tests:`
+    # file already labels, so the only id-collision stop left is red-check's.
     *) _talos_warn spec-check-unread "issue=$_n"; return 0 ;;
   esac
   # The reason is one line of fixed words, the fix, and at most 60 printable
@@ -8711,7 +8712,7 @@ EOF
 # Sets the caller's _qrc to the exit status, which the QA prompt states (no status
 # is judged here).
 _talos_run_qa_prerun() {
-  local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _cap="$_CFG_CACHE_DIR/qa-run-out.$1" _out _mutated
+  local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _cap="$_CFG_CACHE_DIR/qa-run-out.$1" _out
   _out="$(_talos_qa_run_out "$_wt" "$_pr")"
   rm -f "$_res" "$_cap" || _talos_stop scratch-unavailable
   _guard_collect
@@ -8721,8 +8722,8 @@ _talos_run_qa_prerun() {
     TALOS_QA_RESULTS="$_res" TALOS_ROLE=qa TALOS_ISSUE="$_n" TALOS_PR="$_pr" \
       exec bash "$SCRIPT_DIR/pipeline-criteria.sh" qa-run "$_n" "$_pr"
   ) < /dev/null > "$_cap" 2>&1 || _qrc=$?
-  if _mutated="$(_guard_changed)"; then
-    _talos_emit stop "reason=config-mutated role=qa file=$_mutated"
+  if _guard_changed; then
+    _talos_emit stop "reason=config-mutated role=qa file=$_GUARD_MUTATED"
     _talos_end 1
   fi
   { [ ! -L "$_wt/.talos" ] && mkdir -p "$_wt/.talos" && rm -f "$_out" && cp "$_cap" "$_out"; } \
@@ -9022,15 +9023,13 @@ _talos_run_record_pr_opened() {
 # red-check <issue> <pr-head>` compares each criterion's kind with its state at the
 # red commit.
 #   exit 0, 3 (no runner): the run continues.
-#   exit 1 with a `red-check: MISMATCH` line (kind-mismatch) or a `red-check: REVISE`
-#     line (#773: that and a pre-existing Tests file that shares an id with a file
-#     the branch adds, `drop-file` / `to-prose`): the lines are relayed, the spec is
-#     re-posted as a new `**PM spec:**` comment with those kinds flipped, the file
-#     moved to a `**Regression:**` line and its criteria made prose (`revise-spec`,
-#     the body in a file), spec-usable is asked again, and the run continues. A
-#     `revise-spec` that cannot apply a finding (exit 1; #954) blocks the PR and the
-#     issue and stops `reason=spec-unusable detail=revise-failed issue=<N> pr=<M>`
-#     (exit 0). An unreadable spec or a failed post is `stop reason=state-unavailable`.
+#   exit 1 with a `red-check: MISMATCH` line (a kind-mismatch): the lines are
+#     relayed, the spec is re-posted as a new `**PM spec:**` comment with those
+#     kinds flipped (`revise-spec`, the body in a file), spec-usable is asked
+#     again, and the run continues. A `revise-spec` that cannot apply a finding
+#     (exit 1; #954) blocks the PR and the issue and stops
+#     `reason=spec-unusable detail=revise-failed issue=<N> pr=<M>` (exit 0). An
+#     unreadable spec or a failed post is `stop reason=state-unavailable`.
 #   exit 4: PR and issue blocked, the lines relayed, `stop reason=spec-unusable
 #     detail=id-collision issue=<N> pr=<M>` (exit 0); a `BLOCKED spec:` verdict stops
 #     without `detail=`.
@@ -9048,8 +9047,8 @@ _talos_run_red_check() {
   fi
   _talos_run_capture red-check bash "$SCRIPT_DIR/pipeline-criteria.sh" red-check "$_n" "$_head" < /dev/null
   _lines="$(head -n 24 <<<"$_OUT")"
-  # Exit 1 is also the verb's own fault code: only a MISMATCH or REVISE verdict line is a finding.
-  { [ "$_RC" -ne 1 ] || grep -qE '^red-check: (MISMATCH|REVISE) ' <<<"$_OUT"; } || _RC=fault
+  # Exit 1 is also the verb's own fault code: only a MISMATCH verdict line is a finding.
+  { [ "$_RC" -ne 1 ] || grep -qE '^red-check: MISMATCH ' <<<"$_OUT"; } || _RC=fault
   case "$_RC" in
     0) return 0 ;;
     1)
