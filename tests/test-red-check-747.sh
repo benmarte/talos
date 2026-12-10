@@ -99,15 +99,16 @@ assert_eq "kind-mismatch AC2 want=test
 red-check: MISMATCH 1" "$OUT" "AC3 a (same) red at the red commit prints kind-mismatch want=test"
 assert_eq "1" "$RC" "AC3 a kind-mismatch exits 1"
 
-# ── AC4 a Tests: file that already labels the id at the merge-base ────────────
+# ── AC4 a Tests: file that already labelled the id at the merge-base (#1303) ───
+# The branch rewrites the file's own AC1 case; the id is in scope in one Tests:
+# file only, so nothing collides -- a criterion is a case in the feature's test.
 shared_base() { tf tests/test-greet.sh AC1:ok; }
 new_repo shared_base
 tf tests/test-greet.sh AC1:fail; red_commit; feature_commit
 spec "$T1" '' "$TL"
 rc_run 7
-assert_eq "id-collision AC1 file=tests/test-greet.sh
-red-check: COLLISION 1" "$OUT" "AC4 a Tests: file labelling the id at the merge-base prints id-collision and COLLISION 1"
-assert_eq "4" "$RC" "AC4 an id-collision exits 4"
+assert_eq "red-check: ok" "$OUT" "AC4 a Tests: file that already labelled the id at the merge-base is no collision"
+assert_eq "0" "$RC" "AC4 an id in scope in one Tests: file exits 0"
 
 # ── AC5 the same id in two Tests: files; collision wins over a mismatch ───────
 new_repo
