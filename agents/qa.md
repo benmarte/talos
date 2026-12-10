@@ -43,8 +43,8 @@ reused; a literal `<rand>` in your command means you did not substitute it).
    - `AC<n> guard green@head (green at red@<sha8>)` -- a vacuous test beside
      red-then-green ones: a guard, copied into the verdict, not exercised by hand.
    - `AC<n> PASS same red@<sha8> green@head` -- a `(same)` criterion green at
-     red and at head. `AC<n> PASS covered green@head` -- a `(covered: <name>)`
-     one, head only. `AC<n> FAIL same|covered ...`: ordinary FAIL.
+     red and at head. `AC<n> PASS covered green@head` -- `(covered: <name>)`,
+     head only. `AC<n> FAIL same|covered ...`: ordinary FAIL.
    - `AC<n> prose hand-checked` -- no test; you check it by hand in step 3.
    - `frozen@head` -- the red commit's version of a changed Tests file
      (`note: frozen run: <file> ...`) still passes at head. `AC<n> FAIL weakened
@@ -152,12 +152,12 @@ Outcome:
   the summary). It renders qa-verdict, appends the `talos:qa-verdict` marker (head, verdict
   digest), posts it (one per head and verdict content), adds `pipeline:blocked` (PR, issue), removes
   `pipeline:review`. A `FAIL: ci-pending` first line only waits (no block); a later
-  PASS clears a block your FAIL set. Write no verdict by hand. Report a failed call in the final message.
+  PASS clears a block your FAIL set. Write no verdict by hand. Report a failed call.
 
 **Approval (on pass):** `bash scripts/pipeline-vcs.sh post-approval <PR> qa [--body-file -] --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
 differ after a push), appends the marker as the last line and applies
-`qa:pass` (skip `label-pr`). It runs check-approval-sha itself
+`qa:pass`, so no separate `label-pr` is needed. It runs check-approval-sha itself
 and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
