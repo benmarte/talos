@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# test-spec-check-id-collision.sh -- `pipeline-criteria.sh spec-check` refuses a
-# `(test)`/`(same)` criterion id that an existing `Tests:` file already labels
-# (#975): the pure-text half of red-check's id-collision rule, before any
-# developer round runs.
-#   AC1  an existing Tests file that labels AC2 refuses a (test) AC2
+# test-spec-check-id-collision.sh -- `pipeline-criteria.sh spec-check` and the
+# criterion ids a `Tests:` file already labels. The #975 pure-text refusal is gone
+# (#1303): an id a file labelled before this branch is not a collision at all --
+# red-check compares only the cases the branch adds or changes -- so spec-check
+# prints ok and the other refusals are unchanged.
+#   AC1  an existing Tests file that labels AC2 no longer refuses a (test) AC2
 #   AC2  a Tests file that does not exist yet passes, whatever its ids
 #   AC3  ids not labelled in the existing file pass
 #   AC4  a (prose: ...) criterion whose id is labelled is no collision
-#   AC5  `spec-check -` (stdin) applies the same check
+#   AC5  `spec-check -` (stdin) applies the same rule
 #   AC6  red-check's collision tests still pass
 # No GitHub write, no LLM call, no network.
 set -u
@@ -41,8 +42,8 @@ run_spec() { OUT="$(cd "$FIX" && bash "$CRIT" spec-check "$SPEC" 2>/dev/null)"; 
 
 spec tests/test-old.sh
 run_spec
-assert_eq "1" "$RC" "AC1 an id already labelled in an existing Tests file exits 1"
-assert_eq "spec-check: refused id-collision: AC2 is already labelled in tests/test-old.sh (an earlier issue's id): name a new test file on the Tests: line" "$OUT" "AC1 the refusal names AC2 and the file"
+assert_eq "0:spec-check: ok" "$RC:$OUT" "AC1 an id already labelled in an existing Tests file is no refusal (#1303)"
+assert_not_contains "$OUT" "id-collision" "AC1 no id-collision line is printed"
 
 spec tests/test-new.sh
 run_spec
@@ -67,10 +68,10 @@ assert_eq "0:spec-check: ok" "$RC:$OUT" "AC3 ids not labelled in the existing fi
 run_spec
 assert_eq "0:spec-check: ok" "$RC:$OUT" "AC4 a prose criterion with a labelled id is not a collision"
 
-# AC5: the same check from stdin
+# AC5: the same rule from stdin
 spec tests/test-old.sh
 OUT="$(cd "$FIX" && bash "$CRIT" spec-check - < "$SPEC" 2>/dev/null)"; RC=$?
-assert_eq "1" "$RC" "AC5 spec-check - refuses the collision with exit 1"
-assert_contains "$OUT" "spec-check: refused id-collision: AC2 is already labelled in tests/test-old.sh" "AC5 spec-check - prints the id-collision line"
+assert_eq "0:spec-check: ok" "$RC:$OUT" "AC5 spec-check - passes a labelled id in an existing Tests file"
+assert_not_contains "$OUT" "id-collision" "AC5 spec-check - prints no id-collision line"
 
 finish

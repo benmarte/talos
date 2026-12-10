@@ -115,6 +115,7 @@
 2 test-context-budget.sh
 20 test-context-window.sh
 1 test-contract.sh
+10 test-criteria-collision-scope.sh
 2 test-criteria-first.sh
 0 test-criteria-map-diagnostics.sh
 1 test-criteria-marker-position.sh
