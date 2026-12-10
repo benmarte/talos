@@ -31,6 +31,13 @@ AC3 test
 AC4 test
 AC5 test" "$(bash "$CRIT" ids "$S")" "AC2 ids: covered for a trailing or leading (covered: name), never for one inside backticks"
 
+printf '%s\n' '- [ ] AC1 keeps the report (covered: report prints (prose) lines)' \
+  '- [ ] AC2 (covered: rejects (test: a) rows) keeps rejecting' \
+  '- [ ] AC3 the README (prose: how (covered: x) reads)' > "$S"
+assert_eq "AC1 covered
+AC2 covered
+AC3 prose" "$(bash "$CRIT" ids "$S")" "AC2 ids: marker-like text inside another marker's parentheses is its text, not the kind"
+
 SC="$SANDBOX/check.md"
 printf -- '- [ ] AC1 keeps parsing (covered: parses a header)\n- [ ] AC2 the README (prose: wording)\n' > "$SC"
 assert_eq "spec-check: refused tests-line-missing: 1 test criteria and no usable Tests: line (put the test paths on the Tests: line or in a bullet list right under it)" "$(bash "$CRIT" spec-check "$SC")" "AC2 spec-check: only a covered criterion and no Tests: line is refused tests-line-missing"
@@ -184,5 +191,20 @@ assert_eq "spec-usable: BLOCKED spec: 4 test criteria and no Tests: line" "$OUT"
 spec '- [ ] AC1 greet keeps printing hello (covered: greet prints hello)'
 usable
 assert_eq "spec-usable: BLOCKED spec: 1 test criteria and no Tests: line" "$OUT" "AC2 spec-usable: a covered criterion with no Tests: line is blocked, as a test one is"
+
+# ── AC3 a covered PASS line is no failure in a QA verdict ────────────────────
+# A FAIL naming only an unverified prose criterion is refused (#1095), also when
+# it copies the covered line `report` prints.
+use_stubs
+printf -- '- [ ] AC1 keeps parsing (covered: parses a header)\n' > "$SP"
+out_of "" "$OKL"
+printf '{"vcs": {"provider": "github"}}' > "$BASE_DIR/cfg.json"
+printf '[]' > "$BASE_DIR/cs.json"
+printf '%s\n' "$OUT" 'AC2 prose unverified (no browser)' |
+  PIPELINE_CONFIG="$BASE_DIR/cfg.json" STUB_COMMENT_STORE="$BASE_DIR/cs.json" STUB_CURRENT_USER=bot \
+  STUB_PR_HEAD_SHA=aabb1122ccdd3344eeff556677889900aabb1122 \
+  bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" post-verdict 9 qa --fail --issue 7 --body-file - >/dev/null 2>"$BASE_DIR/pv.err"; RC=$?
+assert_eq "1" "$RC" "AC3 post-verdict: a FAIL with only a covered PASS line and unverified prose is refused"
+assert_contains "$(cat "$BASE_DIR/pv.err")" "the body names no failure" "AC3 post-verdict: it is refused because the covered PASS line is no failure"
 
 finish
