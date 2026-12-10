@@ -950,6 +950,11 @@ _talos_prepare() {
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
 
   . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+  # run --lane (#1309): that source reset the exit hooks and replaced the EXIT
+  # trap, so the lane's hook goes back, ahead of the scratch removal and before
+  # any stop below. run's own call only: a subshell must never retire the lane.
+  [ "$_name" != run ] || [ -z "${_TALOS_LANE_DIR:-}" ] \
+    || _TALOS_EXIT_HOOKS=("_talos_lane_end" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
   if [ -z "${_CFG_CACHE_DIR:-}" ] || [ ! -d "$_CFG_CACHE_DIR" ]; then
     _talos_stop scratch-unavailable
   fi
@@ -7911,7 +7916,7 @@ _talos_run_loop() {
     printf 'stop=requested\n'
     return 0
   fi
-  local _argv=("$@") _lane="" _i
+  local _argv=("$@") _lane=""
   _RUN_ON_WAIT=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -7942,25 +7947,6 @@ _talos_run_loop() {
   case "${TALOS_RUN_LANE_DIR:-}" in "$$:"?*) [ -n "$_lane" ] || _lane="${TALOS_RUN_LANE_DIR#*:}" ;; esac
   case "${TALOS_RUN_ON_WAIT:-}" in "$$:retry") _RUN_ON_WAIT=retry ;; esac
   unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT
-  # #1217: `--lane auto|<dir>` claims a lane home before anything else runs, and
-  # the run works there. The claim names this pid, which the setpgid exec below
-  # and the exec after a merge keep, so each new image adopts its own claim
-  # (`--lane auto` becomes `--lane <home>`). No free home ends the run on a wait,
-  # before any `next`. Until the exit hooks exist, the EXIT trap releases it.
-  if [ -n "$_lane" ]; then
-    if ! _talos_lane_claim "$_lane"; then
-      printf 'stop action=wait reason=no-free-lane\n'
-      exit 0
-    fi
-    # A TERM or INT ends the run through its exit hooks, which release the claim.
-    trap '_talos_lane_release' EXIT
-    trap 'exit 143' TERM
-    trap 'exit 130' INT
-    cd "$_TALOS_LANE_DIR" || exit 1
-    for _i in "${!_argv[@]}"; do
-      [ "${_argv[$_i]}" != --lane ] || _argv[$((_i + 1))]="$_TALOS_LANE_DIR"
-    done
-  fi
   # #1134 (from #1139): each run is the leader of its own process group, so
   # `run --stop --now` signals this run's driver and its stage children (claude,
   # pi and theirs) and nothing else on the host. setpgid, not setsid: the run
@@ -7978,6 +7964,23 @@ except OSError:
 os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]+"${_argv[@]}"}
   fi
   unset TALOS_RUN_PGROUP_DONE
+  # #1217: `--lane auto|<dir>` claims a lane home before anything else runs, and
+  # the run works there. The claim names this pid, which the exec after a merge
+  # keeps, so the new image adopts its own claim. No free home ends the run on a
+  # wait, before any `next`. A TERM or INT is only noted until the exit hooks
+  # know the lane (#1309): acted on sooner, it would leave the lane behind.
+  local _sig=""
+  if [ -n "$_lane" ]; then
+    trap '_talos_lane_end' EXIT
+    trap '_sig=143' TERM
+    trap '_sig=130' INT
+    if ! _talos_lane_claim "$_lane"; then
+      [ -z "$_sig" ] || exit "$_sig"
+      printf 'stop action=wait reason=no-free-lane\n'
+      exit 0
+    fi
+    cd "$_TALOS_LANE_DIR" || exit 1
+  fi
   # A stop request left over from before this run is not for it; the pass after
   # a merge's exec is the same run and keeps it.
   _stopf="$(_talos_run_stop_file 2>/dev/null)" || _stopf=""
@@ -7994,9 +7997,12 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh pipeline-agent.sh \
                      pipeline-notify.sh pipeline-hooks.sh pipeline-events.sh
   _TALOS_RL_MODE=run
-  # Registered before the first stop below can happen, and ahead of the scratch
-  # removal; _talos_run_end_hook is later put in front of it.
-  [ -z "$_TALOS_LANE_DIR" ] || _TALOS_EXIT_HOOKS=("_talos_lane_end" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
+  # The lane's exit hook is in place (_talos_prepare): act on a TERM or INT now.
+  if [ -n "$_TALOS_LANE_DIR" ]; then
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    [ -z "$_sig" ] || exit "$_sig"
+  fi
   _talos_run_base_config
   # #517: self-ignore the deliberately in-tree .talos/ files (per-worktree
   # .talos/env, providers.json) via info/exclude before
