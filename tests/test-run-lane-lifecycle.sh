@@ -254,7 +254,9 @@ assert_contains "$(cat "$SANDBOX/out.stop")" "stop reason=stop-requested" "AC8 r
 assert_file_absent "$LANES/$REPO-lane-1" "AC8 run --stop removes the clean pushed auto lane"
 
 # A stop before the pass loop removes it too (the base config cannot be read).
+# No info/exclude yet at that point: Talos's own markers are not unsaved work.
 reset_lanes; lane_cfg 4
+rm -f "$SANDBOX/.git/info/exclude"
 _url="$(git -C "$SANDBOX" config remote.origin.url)"
 git -C "$SANDBOX" config remote.origin.url "$SANDBOX/no-such-origin"
 OUT="$(env -u PIPELINE_CONFIG bash "$RUN" run --lane auto 2>"$ERR")"
@@ -291,6 +293,18 @@ printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
 rm -f "$STUB_DIR/next.count"
 rn --lane auto
 assert_eq "2" "$(journal | grep -c "^next cwd=$_lane ")" "AC10 a later --lane auto claims the freed kept lane again"
+
+# One new, untracked file is unsaved work too: the lane and the file survive.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+cat > "$STUB_DIR/next.hook" <<'TALOS_hook_untrackedD6rGq2Zf'
+git checkout -q -b fix/n
+printf 'new\n' > new-module.txt
+TALOS_hook_untrackedD6rGq2Zf
+rn --lane auto
+_lane="$LANES_R/$REPO-lane-1"
+assert_file_exists "$_lane/new-module.txt" "AC10 a lane holding only a new untracked file is kept with the file"
+assert_eq "1" "$(grep -c '^talos: lane kept why=dirty path='"$_lane"'$' "$ERR")" "AC10 a new untracked file is reported as dirty"
 
 # Unpushed: a committed branch with no remote counterpart.
 reset_lanes; lane_cfg 4
