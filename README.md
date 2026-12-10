@@ -138,7 +138,7 @@ _Screenshot placeholder: the settings page._
 
 ## Switching LLMs: profiles
 
-A profile bundles a mode, a runner, a model and per-role overrides under one name. Select one with `agents.profile` or per run with `TALOS_PROFILE`; `agents.fallback` lists what to switch to when a provider is down. For one project on your machine only, set `agents.profile` in that project's entry of the user file's `projects` section — on the settings page, set **Saves to** to "me, in this project" and press **Use here** on a profile card ([Per-project user overrides](docs/reference.md#per-project-user-overrides)).
+A profile bundles a mode, a runner, a model and per-role overrides under one name. Select one with `agents.profile` or per run with `TALOS_PROFILE`; `agents.fallback` lists what to switch to when a provider is down. A profile can also cap concurrency: `agents.profiles.<name>.max_parallel` (#1316) is a ceiling on `issues.max_parallel` that applies only while that profile is active — never a floor — so a `local` profile that sets `2` holds a repo configured for `4` to two issues at once ([Profiles](docs/reference.md#profiles)). For one project on your machine only, set `agents.profile` in that project's entry of the user file's `projects` section — on the settings page, set **Saves to** to "me, in this project" and press **Use here** on a profile card ([Per-project user overrides](docs/reference.md#per-project-user-overrides)).
 
 ```json
 { "agents": { "profile": "claude", "fallback": ["local"],
