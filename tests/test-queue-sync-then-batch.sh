@@ -39,6 +39,7 @@ cp "$TALOS_ROOT/scripts/pipeline-mergebase.sh" "$GQ/mergebase-real.sh"
 cat > "$GQ/pipeline-mergebase.sh" <<'TALOS_mbshimQ7vN2xKd4'
 #!/usr/bin/env bash
 printf 'mergebase %s\n' "$*" >> "${STUB_DIR:?}/journal"
+[ ! -f "$STUB_DIR/mergebase.fail.$1" ] || exit 1
 exec bash "$(dirname "$0")/mergebase-real.sh" "$@"
 TALOS_mbshimQ7vN2xKd4
 
@@ -141,6 +142,14 @@ marker_bodies() { awk -v pr="$1" '/^\[/ { on = index($0, "upsert-pr-comment " pr
 marker_writes() { grep -c -E "^\[upsert-pr-comment $1 --marker queue " "$STUB_DIR/bodies" 2>/dev/null; }
 merge_sha() { journal | sed -n "s/^vcs merge-pr $1 --sha \([0-9a-f]*\).*/\1/p"; }
 merge_failed() { cat "$STUB_DIR/merge.fail" 2>/dev/null; }
+# pr-head reads of a PR made after its `mergebase` call
+reads_after_sync() { journal | awk -v pr="$1" '$0 == "mergebase " pr { on = 1; next } on && $0 == "vcs pr-head " pr { n++ } END { print n + 0 }'; }
+# pr_lag <pr> <reads>: GitHub's pull answer lags the push: that many pr-head
+# reads after `mergebase <pr>` still answer the cut head.
+LAG_HOOK='if grep -qx "mergebase $2" "$d/journal" && lag="$(cat "$d/lag.$2" 2>/dev/null)" && [ "$lag" -gt 0 ]; then
+  printf "%s" "$((lag - 1))" > "$d/lag.$2"
+else '"$HEAD_HOOK"'; fi'
+pr_lag() { printf '%s' "$2" > "$STUB_DIR/lag.$1"; printf '%s' "$LAG_HOOK" > "$STUB_DIR/hook.pr-head"; }
 
 # ── AC1: two CHANGELOG-adding PRs share one candidate, one CI run ────────────
 q_reset
@@ -268,6 +277,41 @@ CHK="$(
 )"
 assert_contains "$CHK" "STALE qa:pass (qa)" "AC6 a sync that changes a non-waivable file: check-approval-sha answers STALE"
 assert_eq "2" "$(printf '%s\n' "$CHK" | grep -c '^rc=1$')" "AC6 STALE is exit 1 for the synced head and for a later docs-only commit"
+
+# ── #1330: GitHub's PR head can lag a successful sync push ───────────────────
+q_reset
+q_pr 11 41 CHANGELOG.md '- pr11 entry'
+q_pr 12 42 CHANGELOG.md '- pr12 entry'
+OLD12="$(origin_head 42)"
+pr_lag 12 1
+qr
+NEW12="$(origin_head 42)"
+assert_eq "verdict=merged|11 12" "$(line1)|$(merged_prs)" "AC7 a pr-head that answers the cut head once after the push: both PRs merge"
+assert_eq "different" "$([ -n "$NEW12" ] && [ "$NEW12" != "$OLD12" ] && echo different || echo same)" "AC7 the sync pushed a new head"
+assert_eq "$NEW12" "$(merge_sha 12)" "AC7 merge-pr is bound to the synced head"
+assert_contains "$(marker_bodies 12)" "queue: base=main head=$NEW12 eligible=$(elig 2)" "AC7 the marker is rebound to the synced head with its original eligible time"
+# positive control: a head that never changes is still a failed sync, after a bound
+q_reset
+q_pr 11 41 CHANGELOG.md '- pr11 entry'
+q_pr 12 42 CHANGELOG.md '- pr12 entry'
+pr_lag 12 99
+qr
+assert_eq "verdict=wait|11" "$(line1)|$(merged_prs)" "AC7 a pr-head that never moves: verdict=wait, only PR 11 merges"
+assert_line "AC7 a pr-head that never moves: reason=sync-failed" "reason=sync-failed"
+assert_line "AC7 a pr-head that never moves: pr=12" "pr=12"
+assert_eq "0" "$(marker_writes 12)" "AC7 a pr-head that never moves: no marker is written for PR 12"
+READS="$(reads_after_sync 12)"
+assert_eq "bounded retry" "$([ "$READS" -gt 1 ] && [ "$READS" -le 6 ] && echo 'bounded retry' || echo "$READS reads")" "AC7 a pr-head that never moves is read again, at most 6 times"
+# a mergebase that fails is not waited for
+q_reset
+q_pr 11 41 CHANGELOG.md '- pr11 entry'
+q_pr 12 42 CHANGELOG.md '- pr12 entry'
+: > "$STUB_DIR/mergebase.fail.12"
+qr
+assert_eq "verdict=wait|11" "$(line1)|$(merged_prs)" "AC8 a failed mergebase: verdict=wait, only PR 11 merges"
+assert_line "AC8 a failed mergebase: reason=sync-failed" "reason=sync-failed"
+assert_line "AC8 a failed mergebase: pr=12" "pr=12"
+assert_eq "1|0" "$(jc '^mergebase 12$')|$(reads_after_sync 12)" "AC8 a failed mergebase: no pr-head read follows it"
 
 # ── AC3/AC4: the verb behind the queue's protection read, on both transports ─
 # `pipeline-vcs.sh base-protection <branch>`: exit 0 `open` (no required status
