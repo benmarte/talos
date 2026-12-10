@@ -32,7 +32,7 @@ def problems(src):
             bad.append("%s: %d fields, want 6" % (key, len(r)))
             continue
         _, typ, default, derived, env, scope = r
-        if scope not in ("any", "repo"):
+        if scope not in ("any", "repo", "user"):
             bad.append("%s: scope column %r" % (key, scope))
         if key in seen:
             bad.append("%s: duplicate key" % key)
