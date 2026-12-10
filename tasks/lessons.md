@@ -254,3 +254,26 @@ Three ideas taken from an agent-fleet guide (done-in-one-line per stage, per-rol
 
 - **When the brief says "each guard test by its file", run every file `pipeline-verify.sh --guards` lists, not a self-chosen subset.** The #1288 developer ran the 14 settings/UI guards and pushed; QA's head run then failed on `test-shard-weights.sh` (missing `tests/timings.txt` line) and the full sweep also caught `test-unsafe-cleanup-guard.sh` R5 (`printf | grep -q`) in the PR's own new test file — both would have been caught locally for a few minutes of guard runtime.
 - **`update-timings.sh` cannot time a test file main CI has never run** (`--from-ci` reads main's logs; the full local suite busts the foreground timeout). Measure the one file with `run-tests.sh --no-cache --quiet --timings <pattern>` and insert its `<secs> <basename>` line in name order by hand; the file has no header comment, so don't let the script rewrite it with one.
+## 2026-11-27: released v0.24.0 before Ben tested it
+- Pattern: "so we can test and cut a release after we test everything" means a live run in a real repo and Ben's explicit go, not my suite run and spot checks. I tagged and published with two follow-ups open.
+- Rule: never merge a release PR, tag or publish without Ben's explicit go for that version. Report the evidence, list open issues, ask, and stop.
+
+## 2026-11-30: a background runner looped for 7 h on a deleted helper
+- Pattern: temp cleanup removed the scratchpad `lanes.sh`; `rerun2.sh` sourced it without checking, then retried `claim_lane: command not found` every 60 s (427 times). The #1122 driver never started, the release waited, and I reported "Talos is running it" without checking that the driver had actually started.
+- Rule: keep long-lived operator scripts outside /tmp (now `talos-lanes/bin/`), fail fast when a sourced helper is missing, cap every wait loop, and after launching a background run confirm its "started" line before telling Ben it is running.
+
+## 2026-12-06: a run I launched with `nohup … &` died with my session's cleanup
+- Pattern: I started lidartect `talos.sh run --issue 96` from a Bash tool call with `nohup … &`. Thirty minutes later, as my watch on it expired, the whole run tree ended at once: the developer was mid-turn, there was no stop line and no stage_complete. Lane chains started the same way by an earlier session survived. Talos resumed cleanly (`next` → docs) because state lives on the remote.
+- Rule: launch long Talos runs from an agent session in their own session (`python3 -c 'subprocess.Popen([...], start_new_session=True, ...)'`, run with `env -u CLAUDECODE CLAUDE_CONFIG_DIR=$HOME/.claude`; unsetting CLAUDE_CONFIG_DIR leaves the opus adversarial wrapper with no login: dispatch-failed rc=1 in 1 s). Check `pgid == pid` and the first stage line before saying it is running. If a run's log ends without a `stop` line, check `ps` and the stage transcript before blaming Talos.
+
+## 2026-12-06: an exported TALOS_PROFILE in the lane env broke stage test runs
+- Pattern: to put the talos repo on the `local` profile I exported `TALOS_PROFILE=local` in `lanes.sh`. Every stage inherits it, `make_sandbox` does not clear it, and sandboxed tests stopped `profile-unknown` (20 of 23 in test-next-collect-call-budget.sh). The #1208 developer lost time working around it.
+- Rule: never select a profile for a Talos lane through an exported env var while the stages run the Talos suite. Use a config layer (#1209's `projects[slug]`). Filed #1211 so the sandbox clears TALOS_PROFILE/TALOS_HARNESS.
+
+## 2026-12-08 — Check a diagnosis against the evidence before instructing another driver
+- I told Ben to have Duet run queue passes "in the background with a long timeout" because leftover candidate branches looked like killed passes. Ben asked "is that advisable?"; the evidence (a live pass had cancelled the stale candidate's CI, a `talos-mergebase` sync commit, the playbook already running `talos.sh run` in the background) showed most re-cuts were the queue's designed flow.
+- Rule: before sending another agent an instruction that changes how it runs things, check each piece of the theory against what's visible (run conclusions, commit authors, the playbook text). If one fact contradicts it, say so and ask for the real output lines instead of guessing.
+
+## 2026-12-09 — A release check covers the docs, not just the tests
+- After "cut it" I had checked CI, the canary, the local suite and a UI crawl, but not whether the README showed the new dashboard. Ben asked "did we update the docs with the dashboard and screens?"; the README's only UI image was a Nov 11 map screenshot. Talos's docs stage updates text only: nothing in it refreshes an image that shows a page the diff changed.
+- Rule: before tagging a release, list every user-visible feature in the Unreleased section and check that the README describes it, and that each image in README/docs still matches the page it shows. Fix gaps in the release PR, with screenshots from a neutral sandbox (benmarte/talos is public).
