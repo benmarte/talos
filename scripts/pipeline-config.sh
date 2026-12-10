@@ -1824,8 +1824,26 @@ def _validate_dev_tests(key, value):
     )
     return None
 
+# tests.e2e_journeys (#1304): a list of repo-relative spec paths. Anything else
+# is refused whole with one warning and reads as unset: the prompts then behave
+# as with no journeys declared.
+def _validate_journeys(key, value):
+    if key != "tests.e2e_journeys" or value is None:
+        return value
+    import re
+    if isinstance(value, list) and all(
+            isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_./()\[\]-]+", v)
+            and not v.startswith("/") and ".." not in v.split("/") for v in value):
+        return value
+    sys.stderr.write(
+        "pipeline-config: tests.e2e_journeys must be a list of repo-relative spec "
+        "paths -- got: %r -- reading it as unset\n" % (value,)
+    )
+    return None
+
 def _lookup(key, default, no_default):
     value = _validate_dev_tests(key, walk(cfg, key.split(".")))
+    value = _validate_journeys(key, value)
     # "verify" is historically a flat list of shell commands; the dict form
     # (verify: {commands: [...], qa_mode: ..., ...}) reads as its commands.
     if key == "verify" and isinstance(value, dict):
@@ -1897,6 +1915,13 @@ def _dump(env_keys, secrets_path):
 
     if "verify.dev_tests" in flat and _validate_dev_tests("verify.dev_tests", flat["verify.dev_tests"]) is None:
         del flat["verify.dev_tests"]
+
+    # Judged on the unflattened value: a refused mapping was flattened into
+    # tests.e2e_journeys.<k> pairs, and those go too.
+    _journeys = walk(cfg, ["tests", "e2e_journeys"])
+    if _journeys is not None and _validate_journeys("tests.e2e_journeys", _journeys) is None:
+        for _jkey in [k for k in flat if (k + ".").startswith("tests.e2e_journeys.")]:
+            del flat[_jkey]
 
     # An invalid value warns once on stderr and is dropped: the caller then
     # gets the key's table default. The defaults are the CALLER's -- the dump
