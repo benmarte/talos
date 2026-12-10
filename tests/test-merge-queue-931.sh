@@ -250,29 +250,22 @@ assert_eq "(11 13)" "$(cand_sets)" "AC11 queue run leaves the ejected PR out of 
 assert_eq "verdict=merged" "$(line1)" "AC11 queue run merges the rest"
 
 # ── #1314: a head pushed mid-pass is skipped, never tested or ejected ───────
-# The check hook of a moved PR: at the first check call it pushes a new commit
-# on the PR's branch and answers it as that PR's head from then on.
-moved_hook() {  # <pr> <branch>
+# The check hook of a pushed PR: from the first check call on, the stubbed
+# provider answers a new head for it (the old head is what the candidate tested).
+moved_hook() {  # <pr>
   cat <<TALOS_movedhookK9qW3xLp7
-$CHECK_HOOK
 if [ ! -f "\$d/moved.$1" ]; then
   : > "\$d/moved.$1"
-  git -C "\$Q_SEED" fetch -q origin
-  git -C "\$Q_SEED" checkout -q -B "$2" "origin/$2"
-  printf 'moved\n' > "\$Q_SEED/moved.$1.txt"
-  git -C "\$Q_SEED" add -A
-  git -C "\$Q_SEED" -c user.name=t -c user.email=t@t.invalid -c commit.gpgsign=false commit -q -m "moved $1"
-  git -C "\$Q_SEED" push -q -f origin "$2"
-  git -C "\$Q_SEED" checkout -q main
-  git -C "\$Q_SEED" rev-parse "$2" > "\$d/pr-head.$1"
+  printf '%s' "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" > "\$d/pr-head.$1"
 fi
+$CHECK_HOOK
 TALOS_movedhookK9qW3xLp7
 }
 
 # AC1: 11 is red and ejected; 12 was pushed again before the re-cut: the next
 # candidate holds only 13, 12 is reported skipped and stays queued.
 q_reset; q_three; bad 11
-moved_hook 12 feat/issue-42-q > "$STUB_DIR/hook.ref-checks-required"
+moved_hook 12 > "$STUB_DIR/hook.ref-checks-required"
 qr
 assert_eq "verdict=merged" "$(line1)" "AC1 (#1314) a member pushed mid-pass: the rest still merges"
 assert_line "AC1 (#1314) the pushed member is skipped: skipped=12 reason=head-changed" "skipped=12 reason=head-changed"
@@ -284,7 +277,7 @@ assert_eq "vcs merge-pr 13" "$(merge_order)" "AC1 (#1314) only 13 merges"
 # AC2: the candidate is red on 12, whose current head differs from the tested
 # one: 12 is not ejected and the pass goes on with 11.
 q_reset; q_pr 11 41; q_pr 12 42; bad 12
-moved_hook 12 feat/issue-42-q > "$STUB_DIR/hook.ref-checks-required"
+moved_hook 12 > "$STUB_DIR/hook.ref-checks-required"
 qr
 assert_eq "verdict=merged" "$(line1)" "AC2 (#1314) a red member whose head moved: the pass goes on"
 assert_eq "vcs merge-pr 11" "$(merge_order)" "AC2 (#1314) the remaining member merges"

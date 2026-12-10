@@ -223,7 +223,7 @@
 #         (--pr, --sha the PR head), each with --duration-s (since the first
 #         push) and --batch-size; queue_eject per ejected PR (its issue, --pr,
 #         --sha its cut head, --batch-size the red set it was isolated from).
-# queue-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable trust-unverified queue-state-unverified no-candidate candidate-unverified candidate-timeout checks-unverified base-moved head-moved merge-failed cleanup-failed post-merge-failed checks-read-failed queue-busy ready-pr-failed pr-run-cancel-failed precheck-timeout precheck-base-red
+# queue-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable trust-unverified queue-state-unverified no-candidate candidate-unverified candidate-timeout checks-unverified base-moved head-moved head-changed merge-failed cleanup-failed post-merge-failed checks-read-failed queue-busy ready-pr-failed pr-run-cancel-failed precheck-timeout precheck-base-red
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         trust-unverified (exit 2 for usage; else 1), and queue list's
 #         queue-state-unverified
@@ -2388,6 +2388,10 @@ _QR_SYNC=" "
 _QR_GATTRS=""
 _QR_REGEN=0
 _QR_GENFAIL=" "
+# #1314: the PRs skipped in this pass because their head moved (see
+# _talos_queue_recheck). Reset at the start of every pass, so a later pass may
+# take a skipped PR at its new head.
+_QR_SKIP=" "
 
 # _talos_queue_wt_drop: remove the throwaway worktree, if any.
 _talos_queue_wt_drop() {
@@ -2541,9 +2545,12 @@ _talos_queue_fresh() {
 # printed (`verdict=` first, as ever) and 0 is returned for the next pass. Else
 # (an empty queue, the bound, an unreadable queue) the pass's verdict ends the run.
 _talos_queue_finish() {
-  local _p _r
-  _QR_HANDLED=$((_QR_HANDLED + $2))
-  while read -r _p _r; do _QR_SEEN="$_QR_SEEN$_p "; done <<< "$3"
+  local _p _r _kept
+  # #1314: a member skipped for a moved head was not handled by this pass: it is
+  # neither counted nor marked seen, so a later pass may take it at its new head.
+  _kept="$(printf '%s\n' "$3" | awk -v skip="$_QR_SKIP" 'BEGIN { n = split(skip, a, " "); for (i = 1; i <= n; i++) s[a[i]] = 1 } NF && !($1 in s)')"
+  _QR_HANDLED=$((_QR_HANDLED + $(printf '%s\n' "$_kept" | grep -c .)))
+  while read -r _p _r; do [ -z "$_p" ] || _QR_SEEN="$_QR_SEEN$_p "; done <<< "$_kept"
   _talos_queue_wt_drop
   _talos_queue_drop warn
   [ "$_QR_HANDLED" -lt $((_QR_BATCH * 4)) ] || _talos_verdict "$1"
@@ -2742,6 +2749,27 @@ _talos_queue_wt_new() {
 # _talos_queue_csv <rows>: the PR numbers of `<pr> <head> <issue>` rows, a,b,c.
 _talos_queue_csv() { printf '%s\n' "$1" | awk 'NF { printf "%s%s", (n++ ? "," : ""), $1 }'; }
 
+# _talos_queue_recheck <rows>: every row's head re-read (#1314) right before a cut
+# that leads to a push, and right before an eject is recorded. A row whose head
+# moved since it was recorded leaves the set (`skipped=<pr> reason=head-changed`),
+# is remembered in _QR_SKIP and keeps its queue marker: it stays queued for a
+# later pass. A failed head read is wait reason=queue-state-unverified, never a
+# skip or an eject on a guess. The rows kept, verbatim, are in _QR_RECHECK.
+_talos_queue_recheck() {
+  local _p _qh _rest _kept=""
+  while read -r _p _qh _rest <&3; do
+    [ -n "$_p" ] || continue
+    _talos_queue_head "$_p" || { _talos_emit pr "$_p"; _talos_queue_end wait queue-state-unverified; }
+    if [ "$_QH" = "$_qh" ]; then
+      _kept="$_kept$_p $_qh${_rest:+ $_rest}"$'\n'
+    else
+      _talos_emit skipped "$_p reason=head-changed"
+      _QR_SKIP="$_QR_SKIP$_p "
+    fi
+  done 3<<< "$1"
+  _QR_RECHECK="${_kept%$'\n'}"
+}
+
 # _talos_queue_cut <base sha> <method> <rows>: the cut of a sub-candidate or of
 # the rest after an eject (#931): base sha B, then each row's queued head in
 # order. A row that does not apply (or a worktree that cannot be made) is wait
@@ -2880,10 +2908,19 @@ _talos_queue_bisect() {
 # _QR_BAD leaves the queue. Its talos:queue marker becomes `queue: ejected
 # base=<base> head=<cut head>` followed by the failure text of <failure file>;
 # then `ejected=<pr> issue=<n>` and a queue_eject event. A failed write is wait
-# reason=queue-state-unverified with `pr=<pr>`: no event, nothing merged.
+# reason=queue-state-unverified with `pr=<pr>`: no event, nothing merged. Its head
+# is re-read first (#1314): a PR pushed since the candidate was cut is skipped
+# (`skipped=<pr> reason=head-changed`, marker untouched) and 1 is returned, so
+# nothing is ever ejected at a head it no longer has.
 _talos_queue_eject() {
   local _p _qh _n
   read -r _p _qh _n <<< "$_QR_BAD"
+  _talos_queue_head "$_p" || { _talos_emit pr "$_p"; _talos_queue_end wait queue-state-unverified; }
+  if [ "$_QH" != "$_qh" ]; then
+    _talos_emit skipped "$_p reason=head-changed"
+    _QR_SKIP="$_QR_SKIP$_p "
+    return 1
+  fi
   { printf '**Merge queue:** ejected\n\nqueue: ejected base=%s head=%s\n' "$1" "$_qh"; cat "$4"; } \
     | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
   _talos_cap _vcs upsert-pr-comment "$_p" --marker queue --body-file - < "$_CFG_CACHE_DIR/queue"
@@ -2894,6 +2931,7 @@ _talos_queue_eject() {
   _talos_emit ejected "$_p issue=$_n"
   _talos_post_stage queue_eject orchestrator "$_n" --pr "$_p" --sha "$_qh" --duration-s "$((SECONDS - $3))" \
     --batch-size "$2" < /dev/null
+  return 0
 }
 
 # _talos_queue_ci_failure: the eject's failure text for a red candidate, in
@@ -3052,6 +3090,10 @@ _talos_queue_prechecked() {
     _talos_queue_eject "$1" "$_size" "${5:-$SECONDS}" "$_f"
     _QR_PRE_LEFT="$(printf '%s\n' "$_QR_PRE_LEFT" | awk -v p="${_QR_BAD%% *}" 'NF && $1 != p')"
     [ -n "$_QR_PRE_LEFT" ] || return 0
+    # #1314: a member pushed since it was recorded is skipped at the re-cut.
+    _talos_queue_recheck "$_QR_PRE_LEFT"
+    _QR_PRE_LEFT="$_QR_RECHECK"
+    [ -n "$_QR_PRE_LEFT" ] || return 0
     _talos_queue_cut "$2" "$3" "$_QR_PRE_LEFT"
   done
 }
@@ -3060,33 +3102,43 @@ _talos_queue_prechecked() {
 # applied to the candidate by a union merge: the earlier PRs of the batch are
 # merged, so its own branch no longer merges into the base. The mechanical sync
 # (pipeline-mergebase.sh, exit 0: only merge.union_paths conflicts) brings it
-# up to date; its new head is in _QH, re-read for a bounded time while the
-# provider still answers the cut head. Approvals are judged as ever: a head
-# check-approval-sha calls stale is not merged and its marker is left on the old
-# head, so the PR leaves the queue until it is re-stamped. Else the marker is
-# bound to the synced head with its original eligible time (its place in the
-# queue), and the caller merges at that head: the candidate's CI tested the
-# combination, so the synced head needs none of its own. Every failure is
-# `wait` (the PR stays as it was, or leaves the queue for its own CI), with
-# `pr=<pr>`; nothing is merged for it.
+# up to date and prints the commit it pushed (`head=<sha>`, #1314). That commit
+# is the only head accepted: re-read for a bounded time while the provider still
+# answers the cut head (#1330), any other head ends the sync as wait
+# reason=head-changed. Approvals are judged against it (`check-approval-sha
+# --head`, no second read of the PR head): a head it calls stale is not merged
+# and its marker is left on the old head, so the PR leaves the queue until it is
+# re-stamped. Else the marker is bound to the synced head with its original
+# eligible time (its place in the queue), and the caller merges at that head:
+# the candidate's CI tested the combination, so the synced head needs none of
+# its own. Every failure is `wait` (the PR stays as it was, or leaves the queue
+# for its own CI), with `pr=<pr>`; nothing is merged for it.
 _talos_queue_sync() {
-  local _p="$1" _qh="$2" _qe="$3" _reads=1
+  local _p="$1" _qh="$2" _qe="$3" _x _reads=1
   _talos_run_capture mergebase bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_p"
   [ "$_RC" -eq 0 ] || { _talos_emit pr "$_p"; _talos_queue_end wait sync-failed; }
+  # #1314: the commit our own push produced, never just any head that differs
+  # from the cut head.
+  _x="$(sed -n 's/^head=\([0-9a-f]\{40\}\)$/\1/p' <<< "$_OUT" | tail -n 1)"
+  [ -n "$_x" ] || { _talos_emit pr "$_p"; _talos_queue_end wait sync-failed; }
   # GitHub's pull answer can lag the push (#1330): up to 6 reads, 5 s apart.
-  until _talos_queue_head "$_p" && [ "$_QH" != "$_qh" ]; do
+  while :; do
+    _talos_queue_head "$_p" || { _talos_emit pr "$_p"; _talos_queue_end wait sync-failed; }
+    [ "$_QH" != "$_x" ] || break
+    [ "$_QH" = "$_qh" ] || { _talos_emit pr "$_p"; _talos_queue_end wait head-changed; }
     [ "$_reads" -lt 6 ] || { _talos_emit pr "$_p"; _talos_queue_end wait sync-failed; }
     _reads=$((_reads + 1))
     _talos_queue_nap 5
   done
-  _talos_cap _vcs check-approval-sha "$_p"
+  _talos_cap _vcs check-approval-sha "$_p" --head "$_x"
   case "$_RC" in
     0 | 3) : ;;  # current, or no approval label at all (skip-qa)
     1) _talos_emit pr "$_p"; _talos_queue_end wait approvals-stale ;;
     *) _talos_emit pr "$_p"; _talos_queue_end wait approvals-unverified ;;
   esac
-  _talos_queue_mark "$_p" "$_QR_BASE" "$_QH" "$_qe"
+  _talos_queue_mark "$_p" "$_QR_BASE" "$_x" "$_qe"
   [ "$_RC" -eq 0 ] || { _talos_emit pr "$_p"; _talos_queue_end wait queue-state-unverified; }
+  _QH="$_x"
 }
 
 # Whether a changed path matches a merge.queue_solo_paths glob (argv: the globs,
@@ -3149,7 +3201,7 @@ _talos_queue_pick() {
 
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0=""
-  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0
+  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _ej=0
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -3230,7 +3282,7 @@ _talos_queue_run() {
   while :; do
   # 1. Stale candidates of this base.
   _talos_queue_cleanup "$_prefix$_base-"
-  _t0=""; _recuts=0
+  _t0=""; _recuts=0; _QR_SKIP=" "
   while :; do
   _picked=""; _csv=""; _size=0; _n1=""; _branches=()
   # 2-3. The queue, and its first merge.queue_batch PRs with their issues.
@@ -3240,6 +3292,11 @@ _talos_queue_run() {
   [ -n "$_QFRESH" ] || _talos_queue_end empty
   _talos_queue_pick "$_batch"
   _rows="$_QROWS_PICK"
+  # #1314: every member's head is re-read right before the cut: a PR pushed since
+  # the load is skipped, not tested at its old head. All skipped: no candidate.
+  _talos_queue_recheck "$_rows"
+  _rows="$_QR_RECHECK"
+  [ -n "$_rows" ] || _talos_queue_end wait no-candidate
   [ -n "${TALOS_BRANCH_PREFIX_ALT:-}" ] || _talos_stop scripts-missing
   _rx="^($TALOS_BRANCH_PREFIX_ALT)/issue-([0-9]+)(-|\$)"
   while read -r _p _qh _qe _br; do
@@ -3327,18 +3384,31 @@ _talos_queue_run() {
     _talos_queue_bisect "$_b" "$_method" "$_prefix$_base-" "$_picked"
     _talos_queue_ci_failure
     _talos_queue_eject "$_base" "$(printf '%s\n' "$_picked" | grep -c .)" "$_t0" "$_CFG_CACHE_DIR/queue.failure"
+    _ej=$?
     _picked="$(printf '%s\n' "$_picked" | awk -v p="${_QR_BAD%% *}" 'NF && $1 != p')"
     # The rest is cut again and, under merge.queue_precheck (#1135), prechecked.
+    # #1314: its heads are re-read first; a member pushed since the candidate was
+    # cut is skipped, never tested again at its old head.
+    if [ -n "$_picked" ]; then
+      _talos_queue_recheck "$_picked"
+      _picked="$_QR_RECHECK"
+    fi
     if [ -n "$_picked" ]; then
       _talos_queue_cut "$_b" "$_method" "$_picked"
       _talos_queue_prechecked "$_base" "$_b" "$_method" "$_picked" "$_t0"
       _picked="$_QR_PRE_LEFT"
     fi
-    # Every PR of the batch ejected: the pass ends, the drain may start the next
-    # (continue 3: the poll loop, the re-cut loop, then the pass loop).
-    [ -n "$_picked" ] || { _talos_queue_finish ejected "$_size" "$_rows"; continue 3; }
-    _talos_queue_push "$_prefix$_base-" "$(_talos_queue_csv "$_picked")"
-    _QR_PICKED="$_picked"; _rt=0
+    if [ -n "$_picked" ]; then
+      _talos_queue_push "$_prefix$_base-" "$(_talos_queue_csv "$_picked")"
+      _QR_PICKED="$_picked"; _rt=0
+    elif [ "$_ej" -eq 0 ]; then
+      # Every PR of the batch ejected: the pass ends, the drain may start the
+      # next (continue 3: the poll loop, the re-cut loop, then the pass loop).
+      _talos_queue_finish ejected "$_size" "$_rows"; continue 3
+    else
+      # The culprit was skipped for a moved head and nothing is left: no candidate.
+      _talos_queue_end wait no-candidate
+    fi
   done
   [ "$_stale" -eq 1 ] || break
   _recuts=$((_recuts + 1))
