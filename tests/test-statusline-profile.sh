@@ -135,7 +135,7 @@ event validator validator 7 CONFIRMED 100 null 300
 event pm pm 7 "" 100 null 250
 start_ev developer 7
 run_status --line
-assert_contains "$OUT" "talos #7 stage: developer ○○◐○○○" \
+assert_contains "$OUT" "talos #7 stage: developer ●●◐○○○" \
   "AC6 the line reads talos #<n> stage: developer followed by the stage dots"
 assert_not_contains "$OUT" "talos #7 developer" "AC6 no unlabelled stage name"
 

@@ -119,34 +119,34 @@ clear_cfg
 reset_log
 start_ev validator 7 30
 run_status --line
-assert_eq "talos #7 validator ◐○○○○○ · dashboard: talos.sh ui" "$OUT" "validator running (stage_start only), no tokens yet"
+assert_eq "talos #7 stage: validator ◐○○○○○ · dashboard: talos.sh ui" "$OUT" "validator running (stage_start only), no tokens yet"
 
 reset_log
 done_ev validator 7 CONFIRMED 30000 300
 start_ev pm 7 30
 run_status --line
-assert_eq "talos #7 pm ●◐○○○○ 30k · dashboard: talos.sh ui" "$OUT" "validator done, pm running, tokens so far"
+assert_eq "talos #7 stage: pm ●◐○○○○ 30k · dashboard: talos.sh ui" "$OUT" "validator done, pm running, tokens so far"
 
 reset_log
 done_ev validator 7 CONFIRMED 30000 400
 done_ev pm 7 "" 20000 300
 done_ev developer 7 PR_OPENED 500000 200
 run_status --line
-assert_eq "talos #7 reviewer ●●●○○○ 550k · dashboard: talos.sh ui" "$OUT" "nothing running: the label is the next pending stage (review comes before qa in the draft order)"
+assert_eq "talos #7 stage: reviewer ●●●○○○ 550k · dashboard: talos.sh ui" "$OUT" "nothing running: the label is the next pending stage (review comes before qa in the draft order)"
 
 done_ev qa 7 PASS 100000 100
 start_ev reviewer 7 20
 start_ev security 7 20
 run_status --line
-assert_eq "talos #7 security ●●●◐●○ 650k · dashboard: talos.sh ui" "$OUT" "two stages running: the label is the newest start, the review group is running"
+assert_eq "talos #7 stage: security ●●●◐●○ 650k · dashboard: talos.sh ui" "$OUT" "two stages running: the label is the newest start, the review group is running"
 
 done_ev reviewer 7 APPROVED 40000 15
 run_status --line
-assert_eq "talos #7 security ●●●◐●○ 690k · dashboard: talos.sh ui" "$OUT" "reviewer done, security still running keeps the group running"
+assert_eq "talos #7 stage: security ●●●◐●○ 690k · dashboard: talos.sh ui" "$OUT" "reviewer done, security still running keeps the group running"
 
 done_ev security 7 CLEAR 30000 10
 run_status --line
-assert_eq "talos #7 merge ●●●●●○ 720k · dashboard: talos.sh ui" "$OUT" "all stages done, merge pending"
+assert_eq "talos #7 stage: merge ●●●●●○ 720k · dashboard: talos.sh ui" "$OUT" "all stages done, merge pending"
 
 # A stage that failed is pending again; a new stage_start makes it running.
 reset_log
@@ -155,20 +155,20 @@ done_ev pm 7 "" 100 800
 done_ev developer 7 PR_OPENED 100 700
 done_ev qa 7 FAIL 100 600
 run_status --line
-assert_eq "talos #7 developer ●●○○○○ 400 · dashboard: talos.sh ui" "$OUT" "a FAIL verdict sends the work back: developer pending again"
+assert_eq "talos #7 stage: developer ●●○○○○ 400 · dashboard: talos.sh ui" "$OUT" "a FAIL verdict sends the work back: developer pending again"
 start_ev developer 7 400
 run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 400 · dashboard: talos.sh ui" "$OUT" "fix round: developer running again, review/qa wait"
+assert_eq "talos #7 stage: developer ●●◐○○○ 400 · dashboard: talos.sh ui" "$OUT" "fix round: developer running again, review/qa wait"
 start_ev docs 7 300
 run_status --line
-assert_contains "$OUT" "talos #7 docs " "docs is not a dot but can be the running stage"
+assert_contains "$OUT" "talos #7 stage: docs " "docs is not a dot but can be the running stage"
 
 # A stage nobody ran (pm skipped, spec already present) is omitted once a later stage has begun.
 reset_log
 done_ev validator 7 CONFIRMED 100 500
 start_ev developer 7 30
 run_status --line
-assert_eq "talos #7 developer ●◐○○○ 100 · dashboard: talos.sh ui" "$OUT" "pm never ran but developer has started: the pm dot is omitted"
+assert_eq "talos #7 stage: developer ●◐○○○ 100 · dashboard: talos.sh ui" "$OUT" "pm never ran but developer has started: the pm dot is omitted"
 
 # ── (c) roles switched off in the config ────────────────────────────────────
 reset_log
@@ -176,19 +176,19 @@ done_ev validator 7 CONFIRMED 1000 300
 done_ev pm 7 "" 0 200
 start_ev developer 7 30
 run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "no config: every default-on role has a dot"
+assert_eq "talos #7 stage: developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "no config: every default-on role has a dot"
 set_cfg '{"roles": {"pm": false}}'
 run_status --line
-assert_eq "talos #7 developer ●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "roles.pm false: the pm dot is omitted"
+assert_eq "talos #7 stage: developer ●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "roles.pm false: the pm dot is omitted"
 set_cfg '{"roles": {"validator": false, "pm": false, "qa": false, "reviewer": false, "security": false}}'
 run_status --line
-assert_eq "talos #7 developer ◐○ 1k · dashboard: talos.sh ui" "$OUT" "validator, pm, qa and the whole review group off: developer and merge remain"
+assert_eq "talos #7 stage: developer ◐○ 1k · dashboard: talos.sh ui" "$OUT" "validator, pm, qa and the whole review group off: developer and merge remain"
 set_cfg '{"roles": {"reviewer": false}}'
 run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "reviewer off but security on: the review dot stays"
+assert_eq "talos #7 stage: developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "reviewer off but security on: the review dot stays"
 set_cfg '{"roles": {"adversarial": true, "security": false, "reviewer": false}}'
 run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "adversarial on keeps a review dot"
+assert_eq "talos #7 stage: developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "adversarial on keeps a review dot"
 mkdir -p "$TALOS_HOME"
 # dashboard.autostart: false because this file is the first config the status
 # line can act on: without it the draw that reads this layer would start a
@@ -197,14 +197,14 @@ mkdir -p "$TALOS_HOME"
 printf '%s\n' '{"roles": {"pm": false}, "dashboard": {"autostart": false}}' > "$TALOS_HOME/talos.pipeline.json"
 rm -f "$SANDBOX/talos.pipeline.json"
 run_status --line
-assert_eq "talos #7 developer ●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "the global config layer is read too"
+assert_eq "talos #7 stage: developer ●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "the global config layer is read too"
 set_cfg '{"roles": {"pm": true}}'
 run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "the project config overrides the global one"
+assert_eq "talos #7 stage: developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "the project config overrides the global one"
 clear_cfg
 set_cfg '{not json'
 run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "an unreadable config means defaults, never an error"
+assert_eq "talos #7 stage: developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "an unreadable config means defaults, never an error"
 clear_cfg
 
 # ── (d) token total ─────────────────────────────────────────────────────────
@@ -278,22 +278,22 @@ tr_line "$SANDBOX/session/subagents/agent-a.jsonl" s2 1 300 0 0 40
 # live = m1 (10+300+5000) + m2 (2+200) + s1 (1+700+4000) + s2 (1+300) = 10514 ; recorded 1000
 STDIN_TEXT="{\"transcript_path\":\"$TR\",\"session_id\":\"s\"}" run_status --line
 # cache reads (#604) are their own figure, never in the total: m1 99999 + m2 40000
-assert_eq "talos #7 developer ●●◐○○○ $(fmt_ref 11514) · cache read $(fmt_ref 139999) · dashboard: talos.sh ui" "$OUT" "recorded + main transcript + subagent transcripts since stage_start"
+assert_eq "talos #7 stage: developer ●●◐○○○ $(fmt_ref 11514) · cache read $(fmt_ref 139999) · dashboard: talos.sh ui" "$OUT" "recorded + main transcript + subagent transcripts since stage_start"
 tr_line "$TR" m3 0 1000 0 0 5
 STDIN_TEXT="{\"transcript_path\":\"$TR\"}" run_status --line
-assert_eq "talos #7 developer ●●◐○○○ $(fmt_ref 12514) · cache read $(fmt_ref 139999) · dashboard: talos.sh ui" "$OUT" "the count rises as the transcript grows"
+assert_eq "talos #7 stage: developer ●●◐○○○ $(fmt_ref 12514) · cache read $(fmt_ref 139999) · dashboard: talos.sh ui" "$OUT" "the count rises as the transcript grows"
 STDIN_TEXT="{\"transcript_path\":\"$SANDBOX/missing.jsonl\"}" run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "a transcript that does not exist: recorded tokens only"
+assert_eq "talos #7 stage: developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "a transcript that does not exist: recorded tokens only"
 STDIN_TEXT='{not json' run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "garbage on stdin: recorded tokens only"
+assert_eq "talos #7 stage: developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "garbage on stdin: recorded tokens only"
 STDIN_TEXT="{\"transcript_path\":\"relative/../x\"}" run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "a relative transcript path is ignored"
+assert_eq "talos #7 stage: developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "a relative transcript path is ignored"
 STDIN_TEXT="{\"transcript_path\":[1]}" run_status --line
-assert_eq "talos #7 developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "a non-string transcript path is ignored"
+assert_eq "talos #7 stage: developer ●●◐○○○ 1k · dashboard: talos.sh ui" "$OUT" "a non-string transcript path is ignored"
 # No stage running: the transcript is not this issue's, so it is not added.
 done_ev developer 7 PR_OPENED 5000 1
 STDIN_TEXT="{\"transcript_path\":\"$TR\"}" run_status --line
-assert_eq "talos #7 reviewer ●●●○○○ 6k · dashboard: talos.sh ui" "$OUT" "no stage running: transcript usage is not added"
+assert_eq "talos #7 stage: reviewer ●●●○○○ 6k · dashboard: talos.sh ui" "$OUT" "no stage running: transcript usage is not added"
 
 # ── (g) bounded work ────────────────────────────────────────────────────────
 # Linear in the log: a 10k-event log against a 625-event one (1/16), both timed
@@ -339,7 +339,7 @@ set_cfg '{"events": {"path": "custom/ev.jsonl"}}'
 mkdir -p "$SANDBOX/.git/custom"
 printf '{"event":"developer","role":"developer","issue":7,"tokens":2000,"verdict":"PASS","ts":"%s"}\n' "$(ts_ago 5)" > "$SANDBOX/.git/custom/ev.jsonl"
 run_status --line
-assert_eq "talos #7 reviewer ●○○○ 2k · dashboard: talos.sh ui" "$OUT" "events.path is honoured under the git common dir"
+assert_eq "talos #7 stage: reviewer ●○○○ 2k · dashboard: talos.sh ui" "$OUT" "events.path is honoured under the git common dir"
 clear_cfg
 
 [ "$_FAIL" -eq 0 ] || { printf '%d failed\n' "$_FAIL" >&2; exit 1; }

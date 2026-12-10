@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # talos-status.sh -- the harness status line (#385, simplified by #550).
 #
-#   talos #7 qa ●●●●◐○ 3.41M · cache read 48.20M · dashboard ↗ · board ↗
-#   talos idle · dashboard ↗ · board ↗
+#   talos #7 stage: qa ●●●●◐○ 3.41M · cache read 48.20M · profile: local · dashboard ↗ · board ↗
+#   talos idle · profile: claude · dashboard ↗ · board ↗
 #
 # Usage: talos-status.sh [--line]
 #
@@ -26,7 +26,8 @@
 #   running  a `stage_start` event (talos.sh prompt writes it, pipeline-hooks.sh
 #            stage_start) newer than the role's last finishing event and not
 #            older than 6 hours (a crashed run's marker must not stay running).
-# The label is the newest running stage, else the first pending one.
+# The label is the newest running stage, else the first pending one, printed
+# as `stage: <name>` on the issue line (`talos idle` keeps no stage).
 #
 # Tokens: the issue's non-orchestrator total from the events log (the figure
 # `pipeline-events.sh cost` reports, formatted by pipeline-spend-format.py), plus,
@@ -45,6 +46,17 @@
 # stage started (same messages, same dedupe, subagent transcripts included). With
 # no event carrying the field and no transcript figure the segment is absent:
 # an unknown figure is never printed as 0.
+#
+# Profile (#1337): after the issue fields and before the links, ` · profile:
+# <name>` names the profile this checkout resolves, plain text (so it prints
+# with TALOS_STATUSLINE_LINKS=0 too), through the same printable filter as the
+# other fields. It is resolved in process from the files this draw already
+# reads -- no talos.sh call -- with the precedence non-empty TALOS_PROFILE, then
+# the user file's projects.<slug>.agents.profile, then the repo file's
+# agents.profile, then the user file's agents.profile (each layer replaces the
+# one below; a non-string or empty value means no profile). <slug> is the map
+# registry entry whose root is this checkout, as pipeline-config.sh reads it.
+# No profile resolved: no segment.
 #
 # Which issue: the current branch (^<prefix>/issue-<N>), else the newest event's.
 # An issue with a `merged` event is no longer active: the idle line.
@@ -253,6 +265,66 @@ def text(v):
     return v if isinstance(v, str) else ""
 
 
+def clean_label(s):
+    """A name as one printable token: letters, digits, - and _ only."""
+    return "".join(c for c in s if c.isalnum() or c in "-_")
+
+
+# ── the profile (#1337): resolved here from the files this draw reads ─────────
+def checkout_slug():
+    """The map registry's slug for this checkout, "" when no entry names it.
+    The same root-to-slug rule as pipeline-config.sh's _checkout_slug: a linked
+    worktree counts as the checkout it was cut from."""
+    if not top:
+        return ""
+    main = os.path.realpath(top)
+    if not os.path.isdir(os.path.join(top, ".git")):
+        common_real = os.path.realpath(common)
+        if os.path.basename(common_real) == ".git":
+            main = os.path.dirname(common_real)
+    try:
+        with open(os.path.join(home, "maps", "index.json")) as f:
+            reg = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(reg, dict):
+        return ""
+    for slug in sorted(reg):
+        entry = reg[slug]
+        root = entry.get("root") if isinstance(entry, dict) else None
+        if isinstance(root, str) and root and os.path.realpath(root) == main:
+            return slug
+    return ""
+
+
+def profile_name():
+    """The profile this checkout resolves, already filtered; "" when none."""
+    def agents_of(d):
+        a = d.get("agents") if isinstance(d, dict) else None
+        return a if isinstance(a, dict) else {}
+
+    user = read_json(os.path.join(home, "talos.pipeline.json"))
+    repo = read_json(repo_config) if repo_config else {}
+    layers = [agents_of(user), agents_of(repo)]
+    slug = checkout_slug()
+    projects = user.get("projects") if isinstance(user.get("projects"), dict) else {}
+    if slug and slug in projects:
+        layers.append(agents_of(projects[slug]))
+    name = ""
+    for agents in layers:
+        if "profile" in agents:
+            v = agents["profile"]
+            name = v if isinstance(v, str) else ""
+    env_name = (os.environ.get("TALOS_PROFILE") or "").strip()
+    name = env_name if env_name else (name.strip() if isinstance(name, str) else "")
+    return clean_label(name)
+
+
+def profile_part():
+    name = profile_name()
+    return " · profile: " + name if name else ""
+
+
 def map_page(provider, repo, az):
     """The registry's map page name for this repository, "" when it names none
     that exists on disk."""
@@ -423,7 +495,7 @@ def idle(msg):
     if not has_config:
         bye(msg)
     sys.stdout.reconfigure(encoding="utf-8")
-    print("talos idle" + link_parts())
+    print("talos idle" + profile_part() + link_parts())
     bye(msg)
 
 
@@ -541,8 +613,7 @@ for name in ORDER:
     if s == "pending" and first_pending is None:
         first_pending = next((r for r in GROUPS[name] if role_on(r) and not finished(r)), name)
 
-label = "".join(c for c in (max(running, key=lambda k: running[k][0]) if running else first_pending or "done")
-                if c.isalnum() or c in "-_")
+label = clean_label(max(running, key=lambda k: running[k][0]) if running else first_pending or "done")
 
 # ── tokens: recorded, plus the transcript usage while a stage runs ─────────────
 total = 0
@@ -608,11 +679,12 @@ if running:
             if u["cache_read"] is not None:
                 cache_read = (cache_read or 0) + u["cache_read"]
 
-line = "talos #%d %s %s" % (issue, label, dots)
+line = "talos #%d stage: %s %s" % (issue, label, dots)
 if total > 0:
     line += " " + fmt.fmt_num(total)
 if cache_read is not None:
     line += " · cache read " + fmt.fmt_num(cache_read)
+line += profile_part()
 line += link_parts()
 sys.stdout.reconfigure(encoding="utf-8")
 print(line)
