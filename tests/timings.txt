@@ -47,6 +47,7 @@
 12 test-board-sync.sh
 4 test-body-file-extension.sh
 6 test-bootstrap-board.sh
+55 test-bytecode-isolation.sh
 101 test-branch-prefix-adoption.sh
 22 test-budget-guard.sh
 19 test-buzz-entry-904.sh
