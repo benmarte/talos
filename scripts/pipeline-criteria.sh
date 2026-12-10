@@ -6,10 +6,14 @@
 #
 # The PM numbers each criterion `AC<n>` and marks it `(test)`,
 # `(same: <why>)` (behaviour that must not change: green at the red commit and
-# at the head, #715) or `(prose: <reason>)`; the developer names each criterion's test after its id
+# at the head, #715) or `(prose: <reason>)`; the developer makes each criterion a
+# case inside the feature's existing test whose label starts with its id
 # (`AC2 rejects an expired token`), so a runner's own output maps back to the
 # criterion. Talos's test helpers print one assertion label per line,
 # `  ok  <label>` or `FAIL  <label>`; the id is the first word of the label.
+# An id is resolved among the label lines *this branch adds or changes* (#1303),
+# not anywhere in the `Tests:` files: a label an earlier issue left in the same
+# file is another criterion's case, so it neither collides nor is selected.
 #
 # Usage:
 #   pipeline-criteria.sh ids <spec-file>
@@ -72,6 +76,18 @@
 #       `Tests:` line, validates every item, runs the test files at the PR head
 #       and at the red commit (the first commit after the merge-base), and
 #       prints the `report` lines plus one verdict line.
+#       Per-case selection (#1303): on the generic `verify` runner path a Tests file
+#       runs with only the cases this branch added or changed -- the runner is
+#       invoked once per selectable file with that file's in-scope ids: a Go
+#       `*_test.go` with `-run '^<TestFunc>$/^(AC1|AC2)([^0-9]|$)'` (the enclosing
+#       `func Test...` of each *in-scope* label line -- never the file's first label
+#       of the id -- one invocation per func), a `*.test.*` or `*.spec.*` spec other
+#       than a `.sh` one with `-t '\bAC1\b|\bAC2\b'`, or `-g` when the repo root has a
+#       `playwright.config.*`. The selector goes after the file path; a `Tests:` line
+#       filter still appends to every run. Everything else runs whole, as before: a
+#       shell test file, a file with no id in scope or a label the runner cannot
+#       locate, a `**Regression:**` file, every `verify.targeted_commands` entry and
+#       the talos `tests/run-tests.sh --for` path.
 #       The fallback red tree (#1153): when that first commit is not tests-only,
 #       the red run takes the merge-base plus the head's version of every
 #       test-path file the branch changed, labelled `<mb8>+tests` in every line,
@@ -191,7 +207,6 @@
 #         spec-check: refused tests-line-refused: <the parser's reason and its fix>
 #         spec-check: refused tests-line-missing: <n> test criteria and no usable Tests: line (<fix>)
 #         spec-check: refused tests-line-open: name the file, QA runs no file left open: <the line>
-#         spec-check: refused id-collision: AC<n> is already labelled in <file> (an earlier issue's id): name a new test file on the Tests: line
 #       Each refusal is one line and says how to fix it: a note beside the list
 #       moves to its own line, a path holds letters, digits and _ . / - ( ) [ ],
 #       the paths go on the `Tests:` line or in a bullet list right under a bare
@@ -201,9 +216,11 @@
 #       file open (`developer's choosing`, `developer's choice`, `new or existing
 #       file`, any case); every test criterion's file is on the `Tests:` line.
 #       Other sections (Files likely to change) are not scanned (#752).
-#       id-collision (#975): a (test)/(same) criterion id `AC<n>` that a `Tests:` file already in
-#       the working tree labels (red-check's label rule, shared) is refused before any developer
-#       round; a file not there yet and a (prose: ...) id never collide.
+#       No id-collision refusal (#1303, was #975): a criterion is a case inside the
+#       feature's existing test, so a `Tests:` file that already labels `AC<n>` is
+#       the normal shape, not a fault. A collision is a scope question and belongs
+#       to red-check, which reads the diff: only the ids this branch adds or
+#       changes in two `Tests:` files collide.
 #       Exit 1 on a refusal. A (same) criterion counts as a test criterion. A
 #       spec with none (prose only, or no checklist) needs no `Tests:` line and
 #       is ok.
@@ -223,12 +240,17 @@
 #       (prose: ...) criterion is never read). `talos.sh run` asks it after a QA FAIL: a spec fault
 #       blocks the issue instead of starting a developer fix round.
 #   pipeline-criteria.sh placement <issue>
-#       Is every (test) and (same) criterion's id in a test file the `Tests:` line names
-#       (#648)? Run from the PR worktree; pure text, no test runs. The spec is
-#       read through the same parse as qa-run (an unusable spec is BLOCKED). An
-#       id counts when it is the first word of an assertion label (`"AC2 ..."`,
-#       `ok  AC2 ...`) in one of those files; the same id in any other file does
-#       not. Output and exit codes:
+#       Is every (test) and (same) criterion's id a case this branch added to a test
+#       file the `Tests:` line names (#648; scoped to the branch in #1303)? Run from
+#       the PR worktree; pure text, no test runs. The spec is read through the same
+#       parse as qa-run (an unusable spec is BLOCKED). An id is in scope when it is
+#       the first word of a label (`"AC2 ..."`, `ok  AC2 ...`) on a line the branch
+#       adds or changes: the `+` lines of `git diff <merge-base>..HEAD`, every line
+#       of a file the branch creates, and the whole file when there is no
+#       merge-base to compare with. A subtest label counts as much as a top-level
+#       one: `t.Run("AC2 ...`, a Go table row `{name: "AC2 ...`, `it("AC2 ...`. The
+#       same id in any other file, or on a line that predates the branch, is not in
+#       scope. Output and exit codes:
 #         placement: ok                       exit 0
 #         AC<n> not-in-tests-files            one per missing id, then
 #         placement: GAP <n>                  exit 1
@@ -244,29 +266,21 @@
 #       line, then one verdict line:
 #         kind-mismatch AC<n> want=same   a (test) that is pass at the red commit
 #         kind-mismatch AC<n> want=test   a (same) that is fail at the red commit
-#         id-collision AC<n> file=<f>     pure text: <f> is a `Tests:` file that exists
-#                                         at the merge-base and already labels AC<n>
-#                                         (an earlier issue's id), or AC<n> is labelled
-#                                         by two `Tests:` files at the red commit; not
-#                                         printed for the droppable case below
-#         drop-file <f> reason=id-collision-with-<g>   (#773) exactly two `Tests:` files label
-#                                         an id, <f> exists at the merge-base and <g>
-#                                         (a file the branch adds) does not: <f> is left out
-#                                         of the red run, so its results reach no
-#                                         kind-mismatch, and qa-run runs it whole at the head
-#         to-prose AC<n> file=<f>         a (test)/(same) criterion labelled at the red
-#                                         commit in a dropped file <f> and in no kept file
+#         id-collision AC<n> file=<f>     pure text, one line per file: AC<n> is
+#                                         labelled on a line the red commit adds or
+#                                         changes -- the `+` lines of
+#                                         `git diff <mb>..<red>` (every line of a
+#                                         file absent at the merge-base; the whole
+#                                         file when there is no merge-base) -- in
+#                                         two or more `Tests:` files (#1303). A
+#                                         merge-base label this branch leaves
+#                                         untouched is out of scope and never
+#                                         collides: the criterion is a case inside
+#                                         that feature's existing test.
 #         red-check: ok                           exit 0
 #         red-check: MISMATCH <k>                 exit 1 (kind-mismatch lines only)
-#         red-check: REVISE <k>                   exit 1: k = kind-mismatch + drop-file +
-#                                                 to-prose lines, at least one drop-file
-#                                                 and no remaining collision
 #         red-check: COLLISION <k>                exit 4 (wins over a mismatch, whose
-#                                                 lines are still printed, and over a
-#                                                 droppable collision, whose drop-file
-#                                                 lines are then not printed: both files
-#                                                 new, both on the base, a lone
-#                                                 pre-existing file, or three or more)
+#                                                 lines are still printed)
 #         red-check: skipped <why>                exit 0: no `Tests:` line or no test
 #                                                 criteria, no commit after the
 #                                                 merge-base, or no test file in the red
@@ -278,18 +292,17 @@
 #       non-numeric issue is usage (exit 2); no usable runner is exit 3. `talos.sh
 #       run` calls it once per PR after the first-round developer opens it.
 #   pipeline-criteria.sh revise-spec <issue>
-#       Reads `kind-mismatch`, `drop-file` and `to-prose` lines on stdin and prints the
-#       issue's spec comment with just those criteria's final kind markers flipped, led
-#       by `**PM spec:** revised by the driver after red-check: ...` (the driver posts
-#       it). A `to-prose` criterion's marker becomes `(prose: <f> must pass at head)`;
-#       a `drop-file` file leaves the `Tests:` line (or its bullet) for a `**Regression:**`
-#       line of the dropped files in backticks, right after it (#773). Ids are read as
+#       Reads `kind-mismatch AC<n> want=same|test` lines on stdin -- the only finding
+#       left, `drop-file` and `to-prose` (#773) went with the drop rule they served
+#       (#1303) -- and prints the issue's spec comment with just those criteria's
+#       final kind markers flipped, led by
+#       `**PM spec:** revised by the driver after red-check: ...` (the driver posts
+#       it). Ids are read as
 #       qa-run reads them: on a spec with no `AC<n>` ids (an issue body) by 1-based
 #       position of the checklist line, an unmarked line counting as `(test)`; a flip
 #       there inserts the marker right after the checkbox (#954). Exit 1 when no
-#       finding is given, a listed criterion is not a flippable line, or a dropped file
-#       is not on the Tests: line (a `revise-spec: ...` line on stderr); exit 5 when the
-#       spec is unreadable.
+#       finding is given or a listed criterion is not a flippable line (a
+#       `revise-spec: ...` line on stderr); exit 5 when the spec is unreadable.
 #   pipeline-criteria.sh test-footprint <pr>
 #       The PR diff's test footprint for the reviewer (#1305): the diff is read
 #       through `pipeline-vcs.sh diff-pr <pr>` (never a checkout) and counted,
@@ -772,18 +785,9 @@ _spec_check_file() {
       return 1
     fi
   fi
-  # #975: red-check's pure-text id-collision rule, on the current checkout.
-  if [ "$n_test" -gt 0 ] && [ "$found" -eq 1 ]; then
-    local id p re
-    for id in $(cmd_ids "$spec" 2>/dev/null | awk '$2 == "test" || $2 == "same" { print $1 }'); do
-      re="$(_rc_label_re "$id")"
-      for p in ${paths[@]+"${paths[@]}"}; do
-        [ -f "$p" ] && grep -qE -e "$re" -- "$p" 2>/dev/null || continue
-        echo "spec-check: refused id-collision: $id is already labelled in $p (an earlier issue's id): name a new test file on the Tests: line"
-        return 1
-      done
-    done
-  fi
+  # #1303: no id-collision refusal. A criterion is a case inside the feature's
+  # existing test, so a `Tests:` file that already labels the id is the normal
+  # shape, not a fault: red-check scopes a collision to the cases the branch adds.
   echo "spec-check: ok"
 }
 
@@ -920,10 +924,19 @@ cmd_placement() {
   fi
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || top="$(pwd)"
   cd "$top" || return 1
+  # #1303: an id is in scope when the branch adds or changes the line that labels
+  # it -- the `+` lines of `git diff <mb>..HEAD`. A label that predates the branch
+  # belongs to an earlier criterion's case in the same file, not to this one. No
+  # merge-base (no base branch, a fresh checkout): every line of the file counts,
+  # as the whole-file grep did.
+  local mb="" bref="" rev=""
+  _merge_base_of HEAD ""
+  [ -n "$mb" ] && rev=HEAD
   for id in $(printf '%s\n' "$table" | awk '$2 == "test" || $2 == "same" { print $1 }'); do
     hit=0
     for p in ${paths[@]+"${paths[@]}"}; do
-      if [ -f "$p" ] && grep -qE "([\"']|(ok|FAIL)[[:space:]]+)$id([^A-Za-z0-9_]|\$)" "$p"; then hit=1; break; fi
+      [ -f "$p" ] || continue
+      grep -qxF "$id" <<<"$(_rc_scope_ids "$mb" "$p" "$rev")" && { hit=1; break; }
     done
     [ "$hit" -eq 1 ] || { out="$out$id not-in-tests-files"$'\n'; gaps=$((gaps + 1)); }
   done
@@ -1666,12 +1679,97 @@ EOF
   return "$rc"
 }
 
+# ---- Per-case selection (#1303) ------------------------------------------------
+# A criterion is a case inside the feature's existing test, so on the generic
+# `verify` runner path a Tests file runs with only the cases the branch put in
+# scope: the ids whose label line the commit being run adds or changes (see
+# _rc_scope_ids). cmd_qa_run and cmd_red_check arm a run and disarm it. Unarmed --
+# the talos run-tests.sh path, every verify.targeted_commands entry, and any file
+# with no selectable case -- the file runs whole, exactly as before.
+_QA_PC_ON="" _QA_PC_MB="" _QA_PC_REV=""
+# _qa_pc_arm REV: arm for the run of REV (HEAD by default). Needs the caller's
+# runner (verify only) and mb (no merge-base: nothing is out of scope to leave out).
+_qa_pc_arm() {
+  _QA_PC_ON="" _QA_PC_MB=""; _QA_PC_REV=""
+  [ "${runner:-}" = verify ] || return 0
+  [ -n "${mb:-}" ] || return 0
+  _QA_PC_ON=1; _QA_PC_MB="$mb"; _QA_PC_REV="${1:-HEAD}"
+}
+_qa_pc_disarm() { _QA_PC_ON=""; _QA_PC_MB=""; _QA_PC_REV=""; }
+
+# Go: the enclosing `func Test...` of an in-scope label line. t/g: the id as a whole
+# word. argv3 is the 1-based line numbers of the in-scope lines (_rc_scope_linenos);
+# empty when every line is in scope (no merge-base, or the file is new).
+_CASE_SEL_PY='
+import re, sys
+mode, ids = sys.argv[1], sys.argv[2].split()
+scope = frozenset(int(x) for x in sys.argv[3].split()) if len(sys.argv) > 3 else frozenset()
+lines = sys.stdin.read().split("\n")
+# The label rule of _rc_label_re: the id first in a quoted string or after ok/FAIL.
+label = re.compile(r"(?:[\x22\x27]|\b(?:ok|FAIL)\s+)(AC[0-9]+)(?![A-Za-z0-9_])")
+first = {}
+for n, l in enumerate(lines):
+    if scope and (n + 1) not in scope:
+        continue
+    for m in label.finditer(l):
+        if m.group(1) in ids and m.group(1) not in first:
+            first[m.group(1)] = n
+if any(a not in first for a in ids):
+    sys.exit(0)                      # a label this tree does not hold: run whole
+if mode == "go":
+    func, byf, order = re.compile(r"^\s*func\s+(Test\w*)\s*\("), {}, []
+    for a in ids:
+        n, f = first[a], ""
+        while n >= 0:
+            m = func.match(lines[n])
+            if m:
+                f = m.group(1)
+                break
+            n -= 1
+        if not f:
+            sys.exit(0)              # no enclosing test: run whole
+        if f not in byf:
+            byf[f] = []
+            order.append(f)
+        byf[f].append(a)
+    for f in order:
+        pat = "|".join(byf[f])
+        pat = "^(%s)([^0-9]|$)" % pat if len(byf[f]) > 1 else "^%s([^0-9]|$)" % pat
+        sys.stdout.write("-run\t^%s$/%s\n" % (f, pat))
+else:
+    sys.stdout.write("-%s\t%s\n" % (mode, "|".join(r"\b" + a + r"\b" for a in ids)))
+'
+
+# _qa_case_select PATH: one `-flag<TAB>pattern` line per runner invocation for
+# PATH, in the order their cases appear in the file. Prints nothing (and the
+# caller runs the file whole) when the file has no selectable kind of case, is not
+# in the tree being run, or brings no id in scope.
+_qa_case_select() {
+  local p="$1" rev ids="" mode="" g
+  [ -n "$_QA_PC_ON" ] || return 0
+  case "$p" in
+    *_test.go) mode=go ;;
+    *.test.sh|*.spec.sh) return 0 ;;   # a shell spec has no -t: it runs whole
+    *.test.*|*.spec.*)
+      mode=t
+      for g in playwright.config.*; do [ -e "$g" ] && mode=g; done ;;
+    *) return 0 ;;
+  esac
+  rev="${_QA_PC_REV:-HEAD}"
+  git cat-file -e "$rev:$p" 2>/dev/null || return 0
+  ids="$(_rc_scope_ids "$_QA_PC_MB" "$p" "$rev")"
+  [ -n "$ids" ] || return 0
+  git show "$rev:$p" 2>/dev/null | python3 -I -c "$_CASE_SEL_PY" "$mode" "$(printf '%s ' $ids)" \
+    "$(_rc_scope_linenos "$_QA_PC_MB" "$p" "$rev" | tr '\n' ' ')"
+}
+
 # _qa_exec OUTFILE PATH... -- one run of the Tests files, from the current
 # directory; output (stdout+stderr) to OUTFILE. Reads the caller's tmp, issue,
 # top, spec, runner, vline and filters. verify.ready (#751) runs first; when it
 # fails the files do not run and _QA_ENV_FAIL is set (the caller checks it).
+# Armed per-case selection (#1303) runs a selectable file once per selector.
 _qa_exec() {
-  local out="$1" a=() rest=() q rc=0 r
+  local out="$1" a=() rest=() whole=() flags=() pats=() q rc=0 r flag pat i
   shift
   : > "$out"
   _qa_ready || return 1
@@ -1688,10 +1786,32 @@ _qa_exec() {
     for q in "${rest[@]}"; do a+=(--for "$q"); done
     bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
       bash tests/run-tests.sh "${a[@]}" --strict --no-cache >> "$out" 2>&1; r=$?
-  else
-    bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
-      bash -c "$vline \"\$@\"" talos-qa "${rest[@]}" ${filters[@]+"${filters[@]}"} >> "$out" 2>&1; r=$?
+    [ "$rc" -ne 0 ] || rc="$r"
+    return "$rc"
   fi
+  # The generic verify runner: a selectable file runs once per selector, the
+  # selector after the file path; a Tests: line filter still appends to every run.
+  # The files with no selector run together, in one invocation, as before.
+  for q in "${rest[@]}"; do
+    flags=(); pats=()
+    while IFS=$'\t' read -r flag pat; do
+      [ -n "$flag$pat" ] || continue
+      flags+=("$flag"); pats+=("$pat")
+    done <<EOF
+$(_qa_case_select "$q")
+EOF
+    if [ "${#flags[@]}" -eq 0 ]; then whole+=("$q"); continue; fi
+    i=0
+    while [ "$i" -lt "${#flags[@]}" ]; do
+      bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
+        bash -c "$vline \"\$@\"" talos-qa "$q" "${flags[$i]}" "${pats[$i]}" ${filters[@]+"${filters[@]}"} >> "$out" 2>&1; r=$?
+      [ "$rc" -ne 0 ] || rc="$r"
+      i=$((i + 1))
+    done
+  done
+  [ "${#whole[@]}" -gt 0 ] || return "$rc"
+  bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
+    bash -c "$vline \"\$@\"" talos-qa "${whole[@]}" ${filters[@]+"${filters[@]}"} >> "$out" 2>&1; r=$?
   [ "$rc" -ne 0 ] || rc="$r"
   return "$rc"
 }
@@ -1846,11 +1966,19 @@ EOF
   # the head run; never again before the re-run, regression, red or frozen run.
   _qa_teardown
 
+  # The red commit, resolved before the head run: per-case selection (#1303) needs
+  # its merge-base to tell the cases this branch added from the ones that predate
+  # it, and the head run is the first run that needs it. Read-only; step 9 still
+  # looks at the tree the head run leaves behind.
+  local note="" bref mb red="" red8="" red_why="" red_tests="" frozen_files=() frozen_rc=0
+  [ "${#present[@]}" -eq 0 ] || _red_commit "$head" "$base"
+
   # 8. Head run.
   : > "$tmp/head.out"; : > "$tmp/red.out"
   local head_rc=0
   if [ "${#present[@]}" -gt 0 ]; then
     _qa_art_begin
+    _qa_pc_arm "$head"
     _qa_exec "$tmp/head.out" "${present[@]}"; head_rc=$?
     [ -z "$_QA_ENV_FAIL" ] || { _qa_env_blocked; return $?; }
     _qa_art_collect
@@ -1867,7 +1995,9 @@ EOF
   fi
   # The **Regression:** files (#773), whole, at the head and apart from the Tests
   # run. Nothing from this output reaches the report: a pass is no evidence for a
-  # criterion; a non-zero exit fails the gate below.
+  # criterion; a non-zero exit fails the gate below. Never per-case selected: this
+  # is the whole file's behaviour, and its cases are not this issue's (#1303).
+  _qa_pc_disarm
   local reg_rc=0
   if [ "${#reg_present[@]}" -gt 0 ]; then
     : > "$tmp/regression.out"
@@ -1876,20 +2006,17 @@ EOF
   fi
 
   # 9. Red run: the first commit after the merge-base when its own change is
-  #    tests-only, else the fallback red tree (#1153).
-  local note="" bref mb red="" red8="" red_why="" red_tests="" frozen_files=() frozen_rc=0
+  #    tests-only, else the fallback red tree (#1153). _red_commit ran above,
+  #    before the head run (#1303); the tree it left is checked here.
   if [ "${#present[@]}" -eq 0 ]; then
     note="no test file to run; red proof skipped"
-  else
-    _red_commit "$head" "$base"
-    if [ -z "$red" ]; then
-      note="$red_why; red proof skipped"
-    elif [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
-      note="the head run left tracked files modified; red proof skipped"
-      red=""
-    elif [ -n "$red_why" ]; then
-      note="$red_why; red proof from $red8"
-    fi
+  elif [ -z "$red" ]; then
+    note="$red_why; red proof skipped"
+  elif [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    note="the head run left tracked files modified; red proof skipped"
+    red=""
+  elif [ -n "$red_why" ]; then
+    note="$red_why; red proof from $red8"
   fi
   if [ -n "$red" ]; then
     local at_red=()
@@ -1903,7 +2030,9 @@ EOF
       if git checkout -q --detach "$red" >/dev/null 2>"$tmp/ready.out"; then
         _QA_MOVED=1
         _red_overlay . "$tmp/overlay.list" 2>"$tmp/ready.out" || { _qa_no_red_tree $?; return $?; }
+        _qa_pc_arm "${red_tests:-$red}"
         _qa_exec "$tmp/red.out" "${at_red[@]}"
+        _qa_pc_disarm
         [ -z "$_QA_ENV_FAIL" ] || { _qa_env_blocked; return $?; }
         _qa_restore || { _qa_fail "could not return to $_QA_ORIG after the red run$(_qa_left_modified)"; return $?; }
         # The frozen run (#714): the red commit's version of each Tests file the
@@ -1917,7 +2046,9 @@ EOF
           : > "$tmp/frozen.out"
           _QA_FROZEN=("${frozen_files[@]}")
           if git checkout -q "$red" -- "${frozen_files[@]}" >/dev/null 2>&1; then
+            _qa_pc_arm "$red"
             _qa_exec "$tmp/frozen.out" "${frozen_files[@]}"; frozen_rc=$?
+            _qa_pc_disarm
             [ -z "$_QA_ENV_FAIL" ] || { _qa_env_blocked; return $?; }
           else
             frozen_rc=-1
@@ -2029,43 +2160,68 @@ _rc_exit() {
 # in a quoted string or after ok/FAIL.
 _rc_label_re() { printf '%s' "([\"']|(ok|FAIL)[[:space:]]+)$1([^A-Za-z0-9_]|\$)"; }
 
-# _rc_collisions: lines on stdout for the criteria (table) whose id is already
-# labelled in a Tests file before this branch (the file exists at the merge-base
-# mb and labels it there) or labelled by two Tests files at the red commit. Pure
-# text, one `git show` per file and commit. `id-collision AC<n> file=<f>` for a
-# collision a human settles; `droppable AC<n> old=<f> new=<g>` (#773) when exactly
-# two Tests files label the id, <f> exists at the merge-base and <g> does not.
+# _rc_diff ARG...: a `git diff` whose output is parsed -- the user's external
+# diff, textconv, color and inter-hunk context settings are turned off.
+_rc_diff() { git diff --no-ext-diff --no-textconv --no-color --inter-hunk-context=0 "$@" 2>/dev/null; }
+
+# _rc_scope_lines MB PATH REV (#1303): the lines of PATH that are *in scope* for
+# this branch -- the lines it adds or changes. MB is the merge-base (empty: no
+# base to compare with), REV the commit whose version is read (empty: the working
+# tree). The `+` lines of `git diff MB..REV` without their leading `+`; a file
+# with no MB or absent at MB is all its own, so every line counts.
+_rc_scope_lines() {
+  local mb_="$1" p="$2" rev="${3:-}"
+  if [ -z "$mb_" ] || ! git cat-file -e "$mb_:$p" 2>/dev/null; then
+    if [ -n "$rev" ]; then git show "$rev:$p" 2>/dev/null; else cat "$p" 2>/dev/null; fi
+    return 0
+  fi
+  _rc_diff "$mb_" ${rev:+"$rev"} -- "$p" | awk '/^\+\+\+/{next} /^\+/{print substr($0,2)}'
+}
+
+# _rc_scope_ids MB PATH REV: the AC ids labelled on those in-scope lines, in the
+# order they appear, deduplicated. The same label rule as _rc_label_re.
+_rc_scope_ids() {
+  _rc_scope_lines "$1" "$2" "$3" \
+    | grep -oE "$(_rc_label_re 'AC[0-9]+')" \
+    | grep -oE 'AC[0-9]+' | awk '!seen[$0]++'
+}
+
+# _rc_scope_linenos MB PATH REV (#1303): the 1-based line numbers, in REV's version
+# of PATH, of the in-scope lines (_rc_scope_lines) -- the new-side line each `+` of
+# `git diff -U0` lands on. Prints nothing when every line is in scope (no MB, or
+# PATH absent at MB), which callers read as "whole file".
+_rc_scope_linenos() {
+  local mb_="$1" p="$2" rev="${3:-}"
+  if [ -z "$mb_" ] || ! git cat-file -e "$mb_:$p" 2>/dev/null; then
+    return 0
+  fi
+  _rc_diff -U0 "$mb_" ${rev:+"$rev"} -- "$p" | awk '/^@@/{split($3,h,","); n=substr(h[1],2)+0; next} /^\+\+\+/{next} /^\+/{print n++; next}'
+}
+
+# _rc_collisions (#1303): one `id-collision AC<n> file=<f>` per file for every
+# (test)/(same) criterion whose id is in scope -- a label line the red commit adds
+# or changes (_red_commit/_red_rev, see _rc_scope_lines) -- in two or more `Tests:`
+# files. A merge-base label this branch leaves untouched is out of scope and never
+# collides: a criterion is a case inside the feature's existing test. Pure text,
+# one diff per file.
 _rc_collisions() {
-  local id p i re n_red n_lab n_old o_i n_i hit
-  local red_txt=() mb_txt=() on_mb=() lab_r=() lab_m=()
+  local id p i n_scope scope_lab=()
+  local scope=()
   for p in ${paths[@]+"${paths[@]}"}; do
-    red_txt+=("$(git show "$(_red_rev "$p"):$p" 2>/dev/null)")
-    mb_txt+=("$([ -z "$mb" ] || git show "$mb:$p" 2>/dev/null)")
-    if [ -n "$mb" ] && git cat-file -e "$mb:$p" 2>/dev/null; then on_mb+=(1); else on_mb+=(0); fi
+    scope+=("$(_rc_scope_ids "$mb" "$p" "$(_red_rev "$p")")")
   done
   for id in $(printf '%s\n' "$table" | awk '$2 == "test" || $2 == "same" { print $1 }'); do
-    re="$(_rc_label_re "$id")"
-    n_red=0; n_lab=0; n_old=0; o_i=-1; n_i=-1; i=0
-    lab_r=(); lab_m=()
+    n_scope=0; i=0
+    scope_lab=()
     for p in ${paths[@]+"${paths[@]}"}; do
-      lab_r+=(0); lab_m+=(0)
-      grep -qE "$re" <<<"${red_txt[$i]}" && { lab_r[$i]=1; n_red=$((n_red + 1)); }
-      grep -qE "$re" <<<"${mb_txt[$i]}" && lab_m[$i]=1
-      if [ "${lab_r[$i]}" -eq 1 ] || [ "${lab_m[$i]}" -eq 1 ]; then
-        n_lab=$((n_lab + 1))
-        if [ "${on_mb[$i]}" -eq 1 ]; then n_old=$((n_old + 1)); o_i=$i; else n_i=$i; fi
-      fi
+      scope_lab+=(0)
+      if grep -qxF "$id" <<<"${scope[$i]}"; then scope_lab[$i]=1; n_scope=$((n_scope + 1)); fi
       i=$((i + 1))
     done
-    if [ "$n_lab" -eq 2 ] && [ "$n_old" -eq 1 ]; then
-      printf 'droppable %s old=%s new=%s\n' "$id" "${paths[$o_i]}" "${paths[$n_i]}"
-      continue
-    fi
+    [ "$n_scope" -ge 2 ] || continue
     i=0
     for p in ${paths[@]+"${paths[@]}"}; do
-      hit="${lab_m[$i]}"
-      if [ "$n_red" -ge 2 ] && [ "${lab_r[$i]}" -eq 1 ]; then hit=1; fi
-      [ "$hit" -eq 0 ] || printf 'id-collision %s file=%s\n' "$id" "$p"
+      [ "${scope_lab[$i]}" -eq 1 ] && printf 'id-collision %s file=%s\n' "$id" "$p"
       i=$((i + 1))
     done
   done
@@ -2135,44 +2291,14 @@ cmd_red_check() {
   if [ "${#at_red[@]}" -eq 0 ]; then echo "red-check: skipped no test file exists at the red commit $red8"; return 0; fi
 
   # 3. The id collisions (text), then the red run in a detached worktree.
-  local out="" cols drop_c n_col=0 n_mis=0 line
+  # #1303: a collision is a scope question only -- the id the branch adds or
+  # changes in two Tests files. #773's droppable shape (a pre-existing file that
+  # labels the id beside a file the branch adds) is no finding at all: the
+  # pre-existing label is out of scope, both files run and each case is judged.
+  local out="" cols n_col=0 n_mis=0 line
   out="$(_rc_collisions)"
   cols="$(printf '%s\n' "$out" | grep '^id-collision ')"
-  drop_c="$(printf '%s\n' "$out" | grep '^droppable ')"
   [ -z "$cols" ] || n_col="$(printf '%s\n' "$cols" | wc -l | tr -d ' ')"
-  # A droppable collision (#773): the pre-existing file leaves the criteria run
-  # and is run whole at the head by qa-run; no drop-file line beside a real collision.
-  local dropped=() drops="" n_drop=0 i q id_d old_d new_d kept=()
-  if [ "$n_col" -eq 0 ] && [ -n "$drop_c" ]; then
-    while read -r _ id_d old_d new_d; do
-      old_d="${old_d#old=}"; new_d="${new_d#new=}"
-      i=0
-      for q in ${dropped[@]+"${dropped[@]}"}; do [ "$q" != "$old_d" ] || i=1; done
-      [ "$i" -eq 0 ] || continue
-      dropped+=("$old_d")
-      drops="${drops}drop-file $old_d reason=id-collision-with-$new_d"$'\n'; n_drop=$((n_drop + 1))
-    done <<EOF
-$drop_c
-EOF
-    for p in "${at_red[@]}"; do
-      i=0
-      for q in "${dropped[@]}"; do [ "$q" != "$p" ] || i=1; done
-      [ "$i" -eq 1 ] || kept+=("$p")
-    done
-    at_red=("${kept[@]}")
-    # A (test)/(same) criterion labelled at the red commit in a dropped file and in no kept file.
-    local re hit_d hit_k
-    for id_d in $(printf '%s\n' "$table" | awk '$2 == "test" || $2 == "same" { print $1 }'); do
-      re="$(_rc_label_re "$id_d")"; hit_d=""; hit_k=0
-      for p in ${paths[@]+"${paths[@]}"}; do
-        git show "$(_red_rev "$p"):$p" 2>/dev/null | grep -qE "$re" || continue
-        i=0
-        for q in "${dropped[@]}"; do [ "$q" != "$p" ] || i=1; done
-        if [ "$i" -eq 1 ]; then hit_d="${hit_d:-$p}"; else hit_k=1; fi
-      done
-      [ -z "$hit_d" ] || [ "$hit_k" -eq 1 ] || { drops="${drops}to-prose $id_d file=$hit_d"$'\n'; n_drop=$((n_drop + 1)); }
-    done
-  fi
   local runner vline runner_why runner_rc=0 top="$tmp/wt"
   git worktree add -q --detach "$top" "$red" >/dev/null 2>&1 || { _rc_no_tree $?; return $?; }
   _RC_HOME="$home"; _RC_WT="$top"
@@ -2184,7 +2310,9 @@ EOF
     3) echo "red-check: no tests/run-tests.sh and no test command in verify:"; return 3 ;;
   esac
   : > "$tmp/red.out"
+  _qa_pc_arm "${red_tests:-$red}"
   ( cd "$top" && _qa_exec "$tmp/red.out" "${at_red[@]}" ) >/dev/null 2>&1 || :
+  _qa_pc_disarm
   _rc_exit
 
   # 4. Each (test) that passed at red and each (same) that failed there.
@@ -2198,39 +2326,29 @@ $(cmd_map "$tmp/red.out" --spec "$spec")
 EOF
   [ -z "$mis" ] || printf '%s' "$mis"
   [ -z "$cols" ] || printf '%s\n' "$cols"
-  [ -z "$drops" ] || printf '%s' "$drops"
   if [ "$n_col" -gt 0 ]; then echo "red-check: COLLISION $n_col"; return 4; fi
-  if [ "$n_drop" -gt 0 ]; then echo "red-check: REVISE $((n_mis + n_drop))"; return 1; fi
   if [ "$n_mis" -gt 0 ]; then echo "red-check: MISMATCH $n_mis"; return 1; fi
   echo "red-check: ok"
 }
 
 # The spec text on argv[1] with the red-check findings on stdin applied: each
 # `kind-mismatch AC<n> want=same|test` flips the final kind marker of that
-# criterion's checklist line. `to-prose AC<n> file=<f>` (#773) rewrites it to
-# `(prose: <f> must pass at head)`; `drop-file <f> ...` moves <f> from the
-# `Tests:` line (backtick span or bullet) to a `**Regression:**` line right after
-# it. The spec's leading `**PM spec:**` is followed by a line saying the driver
-# revised it. Every other byte is unchanged. Exit 1 when a listed criterion is
-# not a flippable line of the spec or a dropped file is not on the Tests: line.
+# criterion's checklist line. The spec's leading `**PM spec:**` is followed by a
+# line saying the driver revised it. Every other byte is unchanged. Exit 1 when no
+# finding is given or a listed criterion is not a flippable line of the spec.
 # A spec with no `AC<n>` ids numbers its checklist lines by position (#954).
+# #1303: `to-prose` and `drop-file` (#773) are gone with the drop rule they served.
 _REVISE_PY='
 import re, sys
 text = open(sys.argv[1], encoding="utf-8", newline="").read()
-want, order, prose, drops = {}, [], {}, []
+want, order = {}, []
 for ln in sys.stdin:
     ln = ln.strip()
     m = re.match(r"^kind-mismatch (AC[0-9]+) want=(same|test)$", ln)
     if m and m.group(1) not in want:
         want[m.group(1)] = m.group(2)
         order.append(m.group(1))
-    m = re.match(r"^to-prose (AC[0-9]+) file=(\S+)$", ln)
-    if m and m.group(1) not in prose:
-        prose[m.group(1)] = m.group(2)
-    m = re.match(r"^drop-file (\S+)( reason=\S+)?$", ln)
-    if m and m.group(1) not in drops:
-        drops.append(m.group(1))
-if not want and not prose and not drops:
+if not want:
     sys.stderr.write("revise-spec: no finding to apply\n")
     sys.exit(1)
 done = set()
@@ -2241,72 +2359,31 @@ lines = text.split("\n")
 rows, positional = parse_criteria(lines)
 for aid, mkind, i, start, end in rows:
     ln = lines[i]
-    if (aid not in want and aid not in prose) or aid in done:
+    if aid not in want or aid in done:
         continue
     if start < 0:
         # Only a positional line may lack a marker: it is read as (test), and the
         # flip inserts the new marker right after the checkbox.
-        if not positional or (aid in want and want[aid] != "same"):
+        if not positional or want[aid] != "same":
             continue
-        new = "(prose: %s must pass at head)" % prose[aid] if aid in prose else "(same: green at the red commit, found by red-check)"
+        new = "(same: green at the red commit, found by red-check)"
         at = _BOX.match(ln).end()
         lines[i] = ln[:at] + new + " " + ln[at:]
         done.add(aid)
         continue
     if end < 0:
         continue
-    if aid in prose:
-        # A (test) or (same) whose evidence was only in a dropped file is prose.
-        if mkind == "prose":
-            continue
-        new = "(prose: %s must pass at head)" % prose[aid]
-    else:
-        # (test) is flipped to (same), (same...) to (test); anything else is not a kind to flip.
-        if mkind != ("test" if want[aid] == "same" else "same"):
-            continue
-        new = "(same: green at the red commit, found by red-check)" if want[aid] == "same" else "(test)"
+    # (test) is flipped to (same), (same...) to (test); anything else is not a kind to flip.
+    if mkind != ("test" if want[aid] == "same" else "same"):
+        continue
+    new = "(same: green at the red commit, found by red-check)" if want[aid] == "same" else "(test)"
     lines[i] = ln[:start] + new + ln[end:]
     done.add(aid)
-if len(done) != len(order) + len(prose):
-    sys.stderr.write("revise-spec: not a flippable criterion line: " + " ".join(a for a in order + list(prose) if a not in done) + "\n")
+if len(done) != len(order):
+    sys.stderr.write("revise-spec: not a flippable criterion line: " + " ".join(a for a in order if a not in done) + "\n")
     sys.exit(1)
-if drops:
-    label = re.compile(r"^\s*(?:[-*+]\s+)?(?:\[[ xX]\]\s+)?\**Tests\**:\**\s*(.*)$")
-    at = [(i, label.match(l)) for i, l in enumerate(lines) if label.match(l)]
-    if not at:
-        sys.stderr.write("revise-spec: no Tests: line to drop from\n")
-        sys.exit(1)
-    first, m = at[0]
-    # The same block the Tests: parse reads: a bare label takes the bullets right under it.
-    bullet = r"^\s*[-*+]\s+(?!\[[ xX]\]\s)(.*)$" if not m.group(1).strip().strip("* ") else r"^\s+[-*+]\s+(.*)$"
-    last = first + 1
-    while last < len(lines) and re.match(bullet, lines[last]):
-        last += 1
-    block = lines[first:last]
-    ch = r"A-Za-z0-9_./()\[\]-"
-    for f in drops:
-        hit = False
-        for k, l in enumerate(block):
-            tok = re.escape("`" + f + "`") if "`" in l else "(?<![" + ch + "])" + re.escape(f) + "(?![" + ch + "])"
-            for pat in (",[ \t]*" + tok, "[ \t]*" + tok + ",?"):
-                new = re.sub(pat, "", l, count=1)
-                if new != l:
-                    block[k], hit = new, True
-                    break
-            if hit:
-                break
-        if not hit:
-            sys.stderr.write("revise-spec: not on the Tests: line: " + f + "\n")
-            sys.exit(1)
-    # A bullet that held only the dropped file goes with it.
-    block = [l for k, l in enumerate(block) if k == 0 or re.sub(r"^\s*[-*+]\s*", "", l).strip("*`, \t")]
-    block.append("**Regression:** " + " ".join("`%s`" % f for f in drops))
-    lines[first:last] = block
 text = "\n".join(lines)
-why = [("%s is (same) (green at the red commit)" if want[a] == "same" else "%s is (test) (red at the red commit)") % a for a in order]
-why += ["%s is (prose: %s must pass at head)" % (a, prose[a]) for a in prose]
-why += ["%s is dropped from Tests: (it shares an id with a file the branch adds) and runs as a regression check" % f for f in drops]
-why = ", ".join(why)
+why = ", ".join(("%s is (same) (green at the red commit)" if want[a] == "same" else "%s is (test) (red at the red commit)") % a for a in order)
 lead = "**PM spec:**"
 note = lead + " revised by the driver after red-check: " + why + "\n\n"
 # The header is the `**PM spec:**` line of the spec itself, one of its first two non-blank

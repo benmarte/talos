@@ -142,7 +142,7 @@ placement: GAP 1" "$RC:$OUT" "AC3 placement: the same id in a file off the Tests
 
 # ── AC4: spec-check and done pm refuse an open test file ─────────────────────
 OPEN="plus a new or existing file of the developer's choosing for AC2."
-# From a directory with no tests/: spec-check's id-collision check (#975) reads the Tests: files there.
+# From a directory with no tests/: spec-check reads the Tests: files relative to the checkout.
 mkdir -p "$SANDBOX/bare"
 sc() { OUT="$(cd "$SANDBOX/bare" && bash "$GS/pipeline-criteria.sh" spec-check "$SANDBOX/spec.md" 2>"$ERR")"; RC=$?; }
 reset_stubs
@@ -179,14 +179,15 @@ dn
 assert_eq "next=stop" "$(printf '%s\n' "$OUT" | tail -n 1)" "AC4 done pm: at the attempt ceiling it ends next=stop"
 assert_contains "$(journal)" "vcs label-issue 9 --add pipeline:blocked" "AC4 done pm: at the ceiling the issue is blocked"
 
-# #975: an id already labelled in an existing Tests file is a refusal under done pm too, not a warning.
+# #1303: an id an existing Tests file already labelled is no refusal at all -- a
+# criterion is a case in that file -- so done pm sends the PM round back for nothing.
 reset_stubs
 mk_test tests/test-a.sh "AC1 greet prints hello"
 spec '**Tests:** `tests/test-a.sh`'
 OUT="$(cd "$SANDBOX" && bash "$RUN" done pm --issue 9 --summary-file "$SANDBOX/summary.txt" 2>"$ERR" < /dev/null)"; RC=$?
-assert_contains "$OUT" "spec_check=id-collision" "AC4 done pm: an id-collision is spec_check=id-collision"
-assert_eq "next=fix-round stage=pm" "$(printf '%s\n' "$OUT" | tail -n 1)" "AC4 done pm: an id-collision ends next=fix-round stage=pm"
-assert_contains "$(journal)" "vcs label-issue 9 --add pipeline:confirmed --remove pipeline:dev" "AC4 done pm: an id-collision sends the label back to pipeline:confirmed"
+assert_eq "" "$(printf '%s\n' "$OUT" | grep '^spec_check=')" "AC4 done pm: a labelled id in an existing Tests file is no spec_check refusal"
+assert_not_contains "$OUT" "next=fix-round stage=pm" "AC4 done pm: the PM round is not sent back for a fix"
+assert_not_contains "$(journal)" "vcs record-attempt 9 pm" "AC4 done pm: no attempt is recorded for a labelled id"
 rm -rf "${SANDBOX:?}/tests"
 
 # ── AC5 / AC6: talos.sh run after a QA FAIL ──────────────────────────────────
