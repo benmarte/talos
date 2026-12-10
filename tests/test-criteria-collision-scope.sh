@@ -178,6 +178,11 @@ rc_run 7
 assert_contains "$OUT" "red-check: COLLISION 2" "AC1 an id whose label the branch changes in two files still collides"
 assert_eq "4" "$RC" "AC1 a changed label in two files exits 4"
 
+# The user's own diff settings must not empty the scope: the same fixture again.
+git config color.diff always; git config diff.external true
+rc_run 7
+assert_contains "$OUT" "red-check: COLLISION 2" "AC1 color.diff and diff.external do not hide the changed labels"
+
 # ── AC2 spec-check no longer refuses an id a Tests: file already labels ─────────
 FIX="$SANDBOX/checkout"; mkdir -p "$FIX/tests" || exit 1
 cat > "$FIX/tests/test-old.sh" <<'TALOS_OldLabel_z9Wd3'
