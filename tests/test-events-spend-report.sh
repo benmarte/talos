@@ -425,6 +425,7 @@ assert_eq "$NO_EVENTS" "$(bash "$EVENTS" cost --summary --issue 99 2>/dev/null)"
 
 # a missing / broken module: one note on stderr, empty stdout, exit 0; cost and list still work
 rm -rf "${SANDBOX:?}/scripts-nomod"; cp -R "$TALOS_ROOT/scripts" "$SANDBOX/scripts-nomod"
+rm -rf "${SANDBOX:?}/scripts-nomod/__pycache__"   # only what this test writes counts
 rm -f "$SANDBOX/scripts-nomod/pipeline-spend-format.py"
 for mode in "--issue 7 --pr 9 --markdown" "--summary --issue 7"; do
   # shellcheck disable=SC2086
@@ -441,7 +442,6 @@ assert_eq "0" "$RC" "module broken: --markdown exits 0"
 assert_eq "" "$OUT" "module broken: --markdown prints nothing"
 assert_eq "0" "$(grep -c Traceback "$SANDBOX/err.log")" "module broken: no traceback"
 assert_eq "no" "$([ -d "$SANDBOX/scripts-nomod/__pycache__" ] && echo yes || echo no)" "module broken: no __pycache__"
-assert_eq "no" "$([ -d "$TALOS_ROOT/scripts/__pycache__" ] && echo yes || echo no)" "no __pycache__ written into the real scripts dir"
 
 # usage errors: exit 2 with usage, nothing on stdout
 for args in "--markdown" "--pr 9 --markdown" "--summary" "--summary --pr 9" "--markdown --line --issue 7" \
