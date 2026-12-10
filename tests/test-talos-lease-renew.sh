@@ -107,15 +107,17 @@ as "$B" "$((T0 + 110))" _talos_lease acquire 42
 assert_exit_code "1" "$RC" "AC16 the issue is still held at t0+110"
 as "$B" "$((T0 + 121))" _talos_lease acquire 42
 assert_exit_code "0" "$RC" "AC16 the issue is free at t0+121"
-# The bound the wait passes, read role first.
-lease_call _run_stage_bound developer
+# The bound the wait passes, read role first (cfg is loaded by _talos_prepare).
+bound_of() { _talos_prepare lease >/dev/null; _run_stage_bound "$1"; }
+export -f bound_of
+lease_call bound_of developer
 assert_eq "" "$OUT" "AC16 with neither key set renewal is unbounded"
 printf '%s' '{"vcs": {"provider": "github"}, "agents": {"stage_timeout_s": 120}}' > "$SANDBOX/talos.pipeline.json"
-lease_call _run_stage_bound developer
+lease_call bound_of developer
 assert_eq "120" "$OUT" "AC16 agents.stage_timeout_s is the bound"
 printf '%s' '{"vcs": {"provider": "github"}, "agents": {"stage_timeout_s": 120, "roles": {"developer": {"stage_timeout_s": 90}}}}' \
   > "$SANDBOX/talos.pipeline.json"
-lease_call _run_stage_bound developer
+lease_call bound_of developer
 assert_eq "90" "$OUT" "AC16 the role's stage_timeout_s wins"
 printf '%s' "$CONFIG" > "$SANDBOX/talos.pipeline.json"
 rm -f "$LEASE"
