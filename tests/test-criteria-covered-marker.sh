@@ -89,6 +89,37 @@ FAIL  parses a header
 '
 assert_contains "$OUT" "AC1 FAIL vacuous" "AC3 report: a covered criterion red at red does not count as red-then-green"
 
+# ── AC1..AC3 Go verbose result lines resolve a covered name (#1334) ─────────
+printf -- '- [ ] AC1 keeps parsing (covered: TestFoo)\n' > "$SP"
+out_of "" '--- PASS: TestFoo (0.01s)
+'
+assert_eq "AC1 PASS covered green@head" "$OUT" "AC1 report: a Go PASS result line resolves the covered name"
+assert_eq "0" "$RC" "AC1 report: a Go PASS result line exits 0"
+out_of "" '--- PASS: TestFooBar (0.01s)
+'
+assert_eq "AC1 FAIL covered head=missing" "$OUT" "AC1 report: a longer Go test name is not the covered name"
+assert_eq "1" "$RC" "AC1 report: a longer Go test name exits 1"
+
+printf -- '- [ ] AC2 keeps parsing (covered: TestFoo)\n' > "$SP"
+out_of "" '--- FAIL: TestFoo (0.01s)
+'
+assert_eq "AC2 FAIL covered head=fail" "$OUT" "AC2 report: a Go FAIL result line fails the covered name"
+assert_eq "1" "$RC" "AC2 report: a Go FAIL result line exits 1"
+out_of "" '--- SKIP: TestFoo (0.00s)
+'
+assert_eq "AC2 FAIL covered head=missing" "$OUT" "AC2 report: a Go SKIP result line is neither pass nor fail"
+assert_eq "1" "$RC" "AC2 report: a Go SKIP result line exits 1"
+
+printf -- '- [ ] AC3 keeps parsing (covered: TestParent/sub)\n' > "$SP"
+out_of "" '    --- PASS: TestParent/sub (0.00s)
+'
+assert_eq "AC3 PASS covered green@head" "$OUT" "AC3 report: an indented Go subtest line resolves the whole path"
+printf -- '- [ ] AC3 keeps parsing (covered: sub)\n' > "$SP"
+out_of "" '    --- PASS: TestParent/sub (0.00s)
+'
+assert_eq "AC3 FAIL covered head=missing" "$OUT" "AC3 report: the last path segment alone is not the subtest"
+assert_eq "1" "$RC" "AC3 report: the last path segment alone exits 1"
+
 # ── AC3 qa-run on a stub repo (as tests/test-criteria-same-715.sh) ───────────
 write_test() {  # $1=path $2=green|red -- the pre-existing case "greet prints hello"
   {
