@@ -377,6 +377,18 @@ qa_run
 assert_contains "$OUT" "qa-run: verdict PASS" "AC4 qa-run is PASS: the repeated-id case is red at the red commit and green at head"
 assert_eq "0" "$RC" "AC4 the repeated-id qa-run exits 0"
 
+# The user's diff.interHunkContext must not merge the -U0 hunks: the context
+# lines between them would shift the added line numbers onto TestLegacy's label.
+new_verify_repo go_dup_base
+awk '/^func TestLegacy/{print "// greeting tests"} {print}' tests/greet_test.go > tests/greet_test.go.new
+mv tests/greet_test.go.new tests/greet_test.go
+go_dup_add; red_commit; feature_commit
+git config diff.interHunkContext 20
+rc_run 7
+argv
+assert_contains "$ARGVS" "run [tests/greet_test.go] [-run] [^TestGreeting$/^AC1([^0-9]|$)]" "AC4 diff.interHunkContext does not shift the selector off the added case"
+assert_not_contains "$ARGVS" "TestLegacy" "AC4 diff.interHunkContext never selects the predating case"
+
 # A *.test.sh file is a shell script, not a JS spec: it runs whole, with no -t
 # selector (a shell runner would read -t as an argument).
 sh_spec_base() {
