@@ -121,6 +121,17 @@ elif mode == "ac2box":
         if h is None or h < 44 or not boxed:
             print("%s -> %s%s" % (want, "no min-height" if h is None else "%.1fpx" % h,
                                   "" if boxed else ", no box"))
+elif mode == "ac1centre":
+    # A flex box starts its label at the left; a stretched .btn must centre it.
+    # The menu rows (.ddp a) must stay left-aligned.
+    def centred(want):
+        return any(want in [p.strip() for p in sel.split(",")]
+                   and re.search(r"justify-content\s*:\s*center", decls)
+                   for sel, decls in rules(inside(css)))
+    if not centred(".btn"):
+        print(".btn -> label not centred")
+    if centred(".ddp a"):
+        print(".ddp a -> menu rows centred")
 elif mode == "ac3":
     for sel, decls in rules(outside(css)):
         if re.search(r"min-height\s*:", decls):
@@ -141,6 +152,7 @@ for sheet in MAP_CSS SETTINGS_CSS; do
         continue
     fi
     assert_eq "" "$(check ac1 "$CSS")" "AC1 $sheet: coarse block gives 44px to buttons, tabs and theme buttons"
+    assert_eq "" "$(check ac1centre "$CSS")" "AC1 $sheet: a stretched button keeps its label centred on touch"
     assert_eq "" "$(check ac2 "$CSS")" "AC2 $sheet: coarse block gives table links a 44px hit area"
     assert_eq "" "$(check ac2box "$CSS")" "AC2 $sheet: table, .sub and card-name links get a 44px box"
     assert_eq "" "$(check ac3 "$CSS")" "AC3 $sheet: no min-height outside the coarse block"
