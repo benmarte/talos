@@ -8,7 +8,8 @@
 #   (c) `cost --issue` / `--pr` take digits only; anything else exits 2 with usage
 #   (d) `list --json` is still one JSON object per line
 #   (e) a missing module degrades silently: `cost --line` prints nothing, exits 0
-#   (f) the import writes no __pycache__ next to the module
+#   (f) the import writes no __pycache__ next to the module (checked on a copy
+#       in the sandbox, never on the shared scripts/ directory)
 #   (#383) fmt_compact, model_family / model_summary, md_code, strip_controls, warn_percent,
 #   parse_budget and fmt_budget / fmt_budget_suffix, at their boundaries
 set -u
@@ -178,8 +179,33 @@ qb "" '' 'm.fmt_budget(b, "0.8")' "fmt_budget: no budget"
 qrun
 
 # ── (f) importing writes no bytecode next to the module ────────────────────
-assert_eq "no" "$([ -d "$MODULE_DIR/__pycache__" ] && echo yes || echo no)" \
-  "module: no __pycache__ written next to the module"
+# A copy of its own: other tests run at the same time and share scripts/, so a
+# __pycache__ there says nothing about this import.
+# import_copy DIR MODE PYFLAGS... -- copy the module into DIR and import it from
+# there. MODE `write` turns bytecode writing on whatever the interpreter's
+# default is. pycache_prefix is always cleared, so a python that keeps bytecode
+# elsewhere (Apple's) cannot make the check pass on its own.
+import_copy() {
+  local _d="$1" _mode="$2"; shift 2
+  mkdir -p "$_d"
+  cp "$MODULE_DIR/pipeline-spend-format.py" "$MODULE_DIR/talos_events.py" "$_d/"
+  env -u PYTHONDONTWRITEBYTECODE python3 "$@" -c '
+import importlib, sys
+sys.pycache_prefix = None
+if sys.argv[2] == "write":
+    sys.dont_write_bytecode = False
+sys.path.insert(0, sys.argv[1])
+importlib.import_module("pipeline-spend-format")' "$_d" "$_mode"
+}
+has_pycache() { [ -d "$1/__pycache__" ] && echo yes || echo no; }
+
+import_copy "$SANDBOX/import-nobytecode" as-is -I -B; rc=$?
+assert_eq "0 no" "$rc $(has_pycache "$SANDBOX/import-nobytecode")" \
+  "AC1 module: no __pycache__ written next to the module"
+# positive control: without -B the same detector sees the folder
+import_copy "$SANDBOX/import-bytecode" write -I; rc=$?
+assert_eq "0 yes" "$rc $(has_pycache "$SANDBOX/import-bytecode")" \
+  "AC2 positive control: an import that writes bytecode is detected"
 
 # ── (b) bad token values in the log ────────────────────────────────────────
 # The raw lines are written by hand: Infinity/NaN are not valid JSON but
@@ -313,7 +339,5 @@ assert_eq "" "$(grep -c Traceback "$SANDBOX/err.log" | sed 's/^0$//')" "module b
 # the copy under the sandbox must not have grown a __pycache__ either
 assert_eq "no" "$([ -d "$SANDBOX/scripts-nomod/__pycache__" ] && echo yes || echo no)" \
   "module broken: no __pycache__ written"
-assert_eq "no" "$([ -d "$MODULE_DIR/__pycache__" ] && echo yes || echo no)" \
-  "cost --line: no __pycache__ written into the real scripts dir"
 
 finish
