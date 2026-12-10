@@ -484,9 +484,11 @@
 #         `settings [--repo DIR] [--port N] [--no-open]` runs the same server as
 #         `ui` (see it for the record, the one-server rule, the saved address
 #         and the routes) in the foreground, bound to 127.0.0.1 only: a --port
-#         given wins, else the port saved in <TALOS_HOME>/ui.bind.json is reused
-#         when it is free, else the OS picks one, and what was bound is saved
-#         for the next start (#1287). The saved token rides only with the port
+#         given wins, else `dashboard.port` of the global config file (#1296: held
+#         by anything else it fails the start, never another port; a value outside
+#         1024-65535 is a config error), else the port saved in
+#         <TALOS_HOME>/ui.bind.json is reused when it is free, else the OS picks
+#         one, and what was bound is saved for the next start (#1287). The saved token rides only with the port
 #         it was published on: a start that lands on another port mints a fresh
 #         one, so a URL someone else answers grants nothing here. It
 #         prints `settings=http://127.0.0.1:<port>/project/<slug>?t=<token>`, the
@@ -535,7 +537,8 @@
 #         carries its own talos.pipeline.json (`dashboard: starting`,
 #         one start at a time behind <TALOS_HOME>/ui.start.lock), and it is the
 #         same command: it exits when the page stops being looked at, and
-#         dashboard.autostart: false stops the status line starting anything.
+#         dashboard.autostart: false stops the status line starting anything, and
+#         a busy `dashboard.port` shows `dashboard: port <N> busy` instead.
 #         Same token, cookie, idle exit and `settings: closed` line as `settings`.
 # ui-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)

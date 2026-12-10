@@ -39,6 +39,9 @@
 #                 a "repo" key found in the global file is dropped with one
 #                 stderr note that names the key, never the value. The env
 #                 variable of a "repo" key still applies (env is the last layer).
+#                 "user" when it is one choice per machine (#1296): honoured
+#                 from the global file's top level only, dropped with one note
+#                 from the repo file and from a projects.<slug> section.
 #
 #   Example row:  limits.warn_at<TAB>float<TAB>0.8<TAB>-<TAB>-<TAB>any
 #
@@ -270,6 +273,7 @@ events.enabled	bool	true	-	-	any
 events.path	path	talos/events.jsonl	-	-	any
 map.enabled	bool	true	-	-	any
 dashboard.autostart	bool	true	-	-	any
+dashboard.port	int		-	-	user
 run.lanes_dir	path		-	-	any
 run.on_wait	enum	exit	-	-	any
 TALOS_Qz7vK2mXr9Lp
@@ -380,8 +384,8 @@ _talos_known_keys_json() {
 }
 
 # _talos_scope_env_json -- the rows that matter to the python loader as a JSON
-# array of [key, scope, env-var] triples: every repo-scoped key and every key
-# that has an env override. pipeline-config.sh prepends it to the shared loader
+# array of [key, scope, env-var] triples: every repo- or user-scoped key and
+# every key that has an env override. pipeline-config.sh prepends it to the shared loader
 # (_CFG_LOADER_PY) so the python side never carries its own copy of either list.
 _talos_scope_env_json() {
   local _row _out="[" _sep=$'\n  ' _f _key _scope _env
@@ -390,7 +394,7 @@ _talos_scope_env_json() {
     _key="${_row%%$'\t'*}"; _f="${_row#*$'\t'}"          # type default derived env scope
     _f="${_f#*$'\t'}"; _f="${_f#*$'\t'}"; _f="${_f#*$'\t'}"  # env scope
     _env="${_f%%$'\t'*}"; _scope="${_f#*$'\t'}"
-    if [ "$_scope" = "repo" ] || [ "$_env" != "-" ]; then
+    if [ "$_scope" != "any" ] || [ "$_env" != "-" ]; then
       _out="$_out$_sep[\"$_key\", \"$_scope\", \"$_env\"]"
       _sep=$',\n  '
     fi

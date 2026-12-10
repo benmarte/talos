@@ -594,6 +594,8 @@ class Config:
         data = self.project_data if kind.startswith("project") else self.global_data
         if kind in ("global", "profile") and row.scope == "repo":
             return None  # the loader drops a repo-only key of the global file
+        if kind.startswith("project") and row.scope == "user":
+            return None  # and a user-only key of the project file
         parts = key.split(".")
         if profile:
             if parts[0] != "agents" or parts[1] in ("profile", "profiles"):
@@ -957,8 +959,8 @@ class Config:
                 continue
             if row.key in STRUCTURAL_ROWS:
                 continue
-            if row.scope == "repo" and not self.project:
-                continue
+            if row.scope == ("user" if self.project else "repo"):
+                continue  # not settable from this page
             if "*" not in row.key:
                 keys.append(row.key)
                 continue
@@ -1661,6 +1663,12 @@ def main():
     idle = os.environ.get("TALOS_SETTINGS_IDLE_S", "")
     idle = int(idle) if re.match(r"[1-9][0-9]{0,8}\Z", idle) else 600
 
+    # `dashboard.port` (#1296): read from the global file alone, and checked
+    # before anything else -- a bad value is a config error, never another port.
+    try:
+        pinned = talos_ui_record.configured_port(read_layer(global_config_path())[0])
+    except ValueError as error:
+        sys.exit("settings: %s (%s)" % (error, global_config_path()))
     project = find_project(args.repo)
     # One dashboard at a time (#1237): a record that passes the gate names a
     # server already listening, so this command points at it and binds nothing
@@ -1685,10 +1693,13 @@ def main():
     # -- a symlink, a readable one, another home's -- is not read at all, and
     # the address actually bound below replaces it.
     saved = talos_ui_record.read_bind(saved_path) or {}
-    port = args.port or saved.get("port") or 0
+    port = args.port or pinned or saved.get("port") or 0
     try:
         server = Server(("127.0.0.1", port), Handler)
     except OSError as error:
+        if pinned and not args.port:  # the user pinned it: never another one
+            sys.exit("settings: cannot listen on 127.0.0.1:%d (dashboard.port): %s"
+                     % (port, error.strerror))
         if args.port or port == 0:
             # A port asked for by name is a request, not a hint: say so.
             sys.exit("settings: cannot listen on 127.0.0.1:%d: %s" % (port, error.strerror))

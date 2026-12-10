@@ -34,6 +34,7 @@ nothing here keeps a server alive. Stdlib only.
 import json
 import os
 import re
+import socket
 import stat
 
 MAX_BYTES = 4096                                  # a record is ~120 bytes
@@ -48,6 +49,42 @@ def path(home):
 def bind_path(home):
     """The saved address's path under a Talos home (#1287)."""
     return os.path.join(home, "ui.bind.json")
+
+
+def configured_port(config):
+    """`dashboard.port` of the user-level config mapping (#1296): None when
+    unset, else the port. Raises ValueError on anything but an integer
+    1024..65535 (read as pipeline-config.sh reads an int key), so no caller
+    falls back to another port. Pass the global file's content only: one
+    dashboard serves every project."""
+    section = config.get("dashboard") if isinstance(config, dict) else None
+    value = section.get("port") if isinstance(section, dict) else None
+    if value is None:
+        return None
+    port = None
+    if isinstance(value, int) and not isinstance(value, bool):
+        port = value
+    elif isinstance(value, float) and value.is_integer():
+        port = int(value)
+    elif isinstance(value, str) and re.match(r"\s*[0-9]{1,18}\s*\Z", value):
+        port = int(value)
+    if port is None or not 1024 <= port <= 65535:
+        raise ValueError("dashboard.port must be an integer 1024-65535")
+    return port
+
+
+def port_free(port):
+    """Whether the server could bind 127.0.0.1:<port> now: the same bind it
+    makes (SO_REUSEADDR), let go at once and never listened on."""
+    probe = socket.socket()
+    try:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind(("127.0.0.1", port))
+    except OSError:
+        return False
+    finally:
+        probe.close()
+    return True
 
 
 def alive(pid):
