@@ -170,8 +170,8 @@ LINES_BEFORE="$(wc -l < "$EXCL" | tr -d ' ')"
 W4="$(cd "$R4" && bash "$WTS" create 12 "fix/issue-12-demo" 2>/dev/null)"
 assert_eq "1" "$([ -f "$W4/.talos/env" ] && echo 1 || echo 0)" "AC4 setup: create wrote the in-tree .talos/env"
 assert_eq "0" "$(git -C "$W4" check-ignore -q .talos/env; echo $?)" "AC4: after create, git check-ignore passes on the written .talos/env"
-assert_eq "$((LINES_BEFORE + 1))" "$(wc -l < "$EXCL" | tr -d ' ')" "AC4: the info/exclude diff is exactly one added line"
-assert_eq "1" "$(grep -cxF '.talos/' "$EXCL")" "AC4: that one line is .talos/ and it was appended exactly once"
+assert_eq "$((LINES_BEFORE + 3))" "$(wc -l < "$EXCL" | tr -d ' ')" "AC4: the info/exclude diff is exactly three added lines (.talos/ and the two lane markers, #1318)"
+assert_eq "1" "$(grep -cxF '.talos/' "$EXCL")" "AC4: .talos/ was appended exactly once"
 # second call (tag) -- idempotent: a second invocation adds nothing
 (cd "$W4" && bash "$WTS" tag 12 >/dev/null 2>&1)
 assert_eq "1" "$(grep -cxF '.talos/' "$EXCL")" "AC4: a second run-state write leaves exactly one .talos/ line in info/exclude (idempotent)"
