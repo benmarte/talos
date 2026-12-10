@@ -5363,8 +5363,10 @@ _talos_done_verdicts() {
 # expired nor reclaimable (_talos_lease_scan): a reader can never shorten a held
 # lease and the answer never depends on line order. Every line `lease prune`
 # removes is therefore a line no reader counts. The only writers are `acquire`,
-# `release` and `lease prune`, each under _lock_acquire. TALOS_RUN_PID keeps a
-# manual loop's lease live for the life of the loop's process.
+# `renew`, `release` and `lease prune`, each under _lock_acquire. `renew` is the
+# holder extending its own live lease, as `run` does while it waits on a stage
+# (#1324). TALOS_RUN_PID keeps a manual loop's lease live for the life of the
+# loop's process.
 #
 # File: <common dir>/talos-lease.ledger, one line `issue=<N> held=<unix-ts>
 # expires=<unix-ts> pid=<pid>` per lease. TALOS_NOW overrides the clock in tests.
@@ -5544,12 +5546,45 @@ _talos_lease_prune() {
   return "$_rc"
 }
 
-# _talos_lease <acquire|release|check> <issue> [ttl-s]:
+# _talos_lease_renew <file> <issue> <ttl-s> <bound-s> (lock held by caller):
+# extend the effective line when it is this caller's own and its holder is live.
+# E = max(old expires, now + ttl), capped at held + bound + ttl when a bound is
+# given, and never below the old expires: a renewal never shortens a lease.
+_talos_lease_renew() {
+  local _f="$1" _issue="$2" _ttl="$3" _bound="$4" _now _pid _held _old _exp _tmp
+  _now="$(_talos_now)"
+  _talos_lease_scan "$_f" "$_issue" "$_now" || return 2
+  [ -n "$_LS_BEST" ] || return 1
+  _pid="$(_talos_lease_line_pid "$_LS_BEST")"
+  [ "$_pid" = "$(_talos_lease_holder_pid)" ] && _talos_lease_pid_live "$_pid" || return 1
+  _held="${_LS_BEST##* held=}"; _held="${_held%% *}"
+  _old="${_LS_BEST##* expires=}"; _old="${_old%% *}"
+  _exp=$((_now + _ttl))
+  case "$_bound" in
+    ''|*[!0-9]*) ;;
+    *)
+      case "$_held" in ''|*[!0-9]*) return 2 ;; esac
+      [ "$_exp" -le $((_held + _bound + _ttl)) ] || _exp=$((_held + _bound + _ttl)) ;;
+  esac
+  [ "$_exp" -gt "$_old" ] || return 0
+  _tmp="${_f}.tmp.$$"
+  if { grep -v -e "^issue=$_issue " "$_f" 2>/dev/null || true
+       printf 'issue=%s held=%s expires=%s pid=%s\n' "$_issue" "$_held" "$_exp" "$_pid"
+     } > "$_tmp" 2>/dev/null && mv "$_tmp" "$_f" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "${_tmp:?}" 2>/dev/null
+  return 2
+}
+
+# _talos_lease <acquire|renew|release|check> <issue> [ttl-s [bound-s]]:
 #   check    -- _talos_lease_read's answer.
 #   acquire  -- 0 acquired (the lease line is written under pipeline-lock.sh),
 #               1 held by another run (its line is printed), 2 ledger/lock
 #               unavailable, 3 the lock timed out (never a takeover: the caller
 #               waits). An expired lease is acquired (its line is replaced).
+#   renew    -- 0 renewed (or nothing left to extend), 1 not this caller's live
+#               lease (nothing written), 2 unavailable, 3 the lock timed out.
 #   release  -- 0 released, 1 not held (no line), 2 unavailable.
 _talos_lease() {
   local _op="$1" _issue="$2" _ttl="${3:-}" _f _now _rc _tmp
@@ -5565,9 +5600,16 @@ _talos_lease() {
       [ "$_rc" -eq 0 ] || return 2
       return 0 ;;
   esac
-  # acquire
+  # acquire, renew
   [ -z "$_ttl" ] && _ttl="$(_talos_lease_ttl_s)"
   case "$_ttl" in ''|*[!0-9]*) return 2 ;; esac
+  if [ "$_op" = renew ]; then
+    _lock_acquire "$_f" "${TALOS_LEASE_LOCK_S:-10}" || return 3
+    _talos_lease_renew "$_f" "$_issue" "$_ttl" "${4:-}"
+    _rc=$?
+    _lock_release "$_f"
+    return "$_rc"
+  fi
   _TALOS_LEASE_RECLAIMED=0
   _lock_acquire "$_f" "${TALOS_LEASE_LOCK_S:-10}" || return 3
   _now="$(_talos_now)"
@@ -7209,6 +7251,15 @@ new = [int(x) for x in sys.argv[2].split() if x not in old]
 print(min(new) if new else "")' "$2" "$_o1"
 }
 
+# _run_stage_bound <role>: the stage timeout as configured, role first; empty
+# when neither key is set. It bounds how far a stage's lease is renewed (#1324).
+_run_stage_bound() {
+  local _t
+  _t="$(cfg "agents.roles.$1.stage_timeout_s")"
+  [ -n "$_t" ] || _t="$(cfg agents.stage_timeout_s)"
+  printf '%s' "$_t"
+}
+
 # _run_agent <role> <prompt-file> <out-file> <issue> [<pr> [<cwd> [<qa-run-rc> [<shape> [<profile>]]]]]:
 # pipeline-agent.sh <role> - with the prompt file on stdin (never argv, AC6);
 # stdout to <out-file>, the exit status in _AG_RC, stderr relayed as note lines.
@@ -7221,17 +7272,57 @@ print(min(new) if new else "")' "$2" "$_o1"
 #   75/69 are the provider contract (#418: failover exhausted) -- the caller's
 #   queued provider check reads them and stops the run; any other code is a
 #   dispatch failure.
+# While the stage runs, this function renews the run's lease on <issue> when the
+# wait starts and then every half TTL (TALOS_LEASE_RENEW_S is an env-only test
+# override), so a long stage keeps its issue. There is no renewer process: a dead run renews nothing.
 _run_agent() {
   _AG_RC=0
+  local _apid _bound _ivl _last _naps=0 _sig="" _traps
   # <cwd> (#640): the docs stage runs in a worktree of the PR's head branch.
   # QA's `qa-run` leaves its per-criterion lines in TALOS_QA_RESULTS (#678). An
   # earlier file is removed, unless the driver's own qa-run just wrote it (<qa-run-rc>).
   [ "$1" != qa ] || [ -n "${7:-}" ] || rm -f "$_CFG_CACHE_DIR/qa-run.${5:-0}"
+  # A background job ignores INT and QUIT and hands that to its children, and
+  # bash cannot undo it (`trap - INT` is a no-op there): python3 resets them
+  # before the exec, so Ctrl-C still ends the stage.
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
-      exec bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
-  ) < "$2" > "$3" 2>"$_CFG_CACHE_DIR/agent.err" || _AG_RC=$?
+      exec python3 -I -c '
+import os, signal, sys
+for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
+    signal.signal(s, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
+  ) < "$2" > "$3" 2>"$_CFG_CACHE_DIR/agent.err" &
+  _apid=$!
+  # A TERM or INT takes effect once the stage has ended, as with a foreground
+  # stage: it is noted, and raised again after the caller's traps are back.
+  _traps="$(trap -p INT TERM)"
+  trap '_sig=INT' INT
+  trap '_sig=TERM' TERM
+  _bound="$(_run_stage_bound "$1" 2>/dev/null)"
+  _ivl="${TALOS_LEASE_RENEW_S:-}"
+  case "$_ivl" in
+    ''|*[!0-9]*) _ivl="$(_talos_lease_ttl_s 2>/dev/null)"; _ivl=$((${_ivl:-1800} / 2)) ;;
+  esac
+  [ "$_ivl" -ge 1 ] || _ivl=1
+  # The lease may be much older than this wait (a clamped QA runs `qa-run`
+  # first), so it is renewed now and then every interval.
+  _talos_lease renew "$4" "" "$_bound" >/dev/null 2>&1
+  _last=$SECONDS
+  while kill -0 "$_apid" 2>/dev/null; do
+    # Short naps first, so a stage that ends at once costs no whole second.
+    if [ "$_naps" -lt 10 ]; then sleep 0.1; _naps=$((_naps + 1)); else sleep 1; fi
+    if [ $((SECONDS - _last)) -ge "$_ivl" ]; then
+      # A failed renewal never stops the stage.
+      _talos_lease renew "$4" "" "$_bound" >/dev/null 2>&1
+      _last=$SECONDS
+    fi
+  done
+  wait "$_apid" || _AG_RC=$?
+  trap - INT TERM
+  eval "$_traps"
+  [ -z "$_sig" ] || kill -s "$_sig" "$$"
   _talos_relay "agent.$1" "$(cat "$_CFG_CACHE_DIR/agent.err")"
 }
 
