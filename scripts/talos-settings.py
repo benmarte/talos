@@ -1632,6 +1632,12 @@ class Handler(BaseHTTPRequestHandler):
             listed = talos_settings_projects.picker(self.server.scope, global_config_path(),
                                                     query.get("q", [""])[0])
             return self.reply(200, json.dumps(listed), "application/json")
+        if path == "/folders":
+            # GET /folders?path=<dir> (#1298): one directory's folders, inside
+            # home only. Reached from here, so it needs the cookie every other
+            # path needs; the answer is JSON whatever went wrong.
+            status, listed = talos_settings_projects.folder_listing(query.get("path", [""])[0])
+            return self.reply(status, json.dumps(listed), "application/json")
         if path.startswith("/map/"):
             return self.serve_map(path)
         page = render(self.server.scope, path, query)

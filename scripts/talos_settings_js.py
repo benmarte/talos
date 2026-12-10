@@ -7,7 +7,9 @@ changes", shows the floating save bar while it holds a change (#1239) and POSTs
 it to /save. A project page's edit lands where the header's "Saves to" picker
 points: the repo file, the user file's projects.<slug> section or the user
 file's top level. It opens a Stages cell's editor on a click, and drives the
-project picker's search and the fleet view's add, remove and link (#1148).
+project picker's search and the fleet view's add, remove and link (#1148), and
+fills the add card's folder browser, which lists the dashboard's own
+`/folders` answers one directory at a time (#1298).
 Config text only ever reaches the page through textContent and field values.
 """
 
@@ -418,9 +420,59 @@ function projectActions() {
     const path = $("input", form).value.trim();
     if (await send("/add", { path }, $(".error", form))) location.assign("/");
   });
+  // Browse… (#1298): the dashboard lists its own user's folders, so a checkout
+  // is picked rather than typed. The typed path stays exactly as it was.
+  const listing = $("#browse");
+  let browsePath = "";  // the directory the panel shows, "" while it shows none
+  let browseUp = null;  // its parent, while that is still inside home
+  async function browseTo(path) {
+    let listed;
+    try {
+      const reply = await fetch("/folders" + (path ? "?path=" + encodeURIComponent(path) : ""));
+      listed = await reply.json();
+    } catch (error) {
+      listed = { ok: false, error: "no answer from the dashboard" };
+    }
+    if (!listed.ok) {  // stay where we are: a refused path must not empty the panel
+      $("#browse-note").textContent = listed.error || "that folder cannot be listed";
+      return;
+    }
+    browsePath = listed.path;
+    browseUp = listed.parent;
+    $("#browse-note").textContent = "";
+    $("#browse-path").textContent = listed.path;
+    $("#browse-up").disabled = listed.parent === null;
+    $("#folder-list").replaceChildren(...listed.folders.map((one) => {
+      const row = element("li", "", "folder");
+      row.dataset.path = one.path;
+      row.append(element("code", one.name));
+      if (one.git || one.talos) {
+        row.append(element("span", [one.git && "git", one.talos && "talos"].filter(Boolean).join(" "), "tags"));
+      }
+      for (const [label, key] of [["Open", "enter"], ["Add", "add"]]) {
+        const button = element("button", label, "btn mini");
+        button.type = "button";
+        button.dataset[key] = one.path;
+        row.append(button);
+      }
+      return row;
+    }));
+  }
+  if (listing) {
+    $("#browse-btn").addEventListener("click", () => {
+      listing.hidden = !listing.hidden;
+      $("#browse-btn").setAttribute("aria-expanded", String(!listing.hidden));
+      if (!listing.hidden && !browsePath) browseTo("");
+    });
+    $("#browse-up").addEventListener("click", () => { if (browseUp) browseTo(browseUp); });
+  }
   document.addEventListener("click", async (event) => {
-    const { forget, link } = event.target.dataset;
-    if (forget !== undefined) {
+    const { forget, link, add, enter } = event.target.dataset;
+    if (add !== undefined) {  // a suggestion or a browsed folder, registered as typed paths are
+      if (await send("/add", { path: add }, $("#add .error"))) location.assign("/");
+    } else if (enter !== undefined) {
+      browseTo(enter);
+    } else if (forget !== undefined) {
       if (await send("/forget", { slug: forget }, $("#status"))) location.reload();
     } else if (link !== undefined) {
       const slug = $("select", event.target.parentElement).value;

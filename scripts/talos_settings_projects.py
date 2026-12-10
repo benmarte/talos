@@ -10,7 +10,10 @@ what it is doing now, four numbers, its provider and profile, links to its map
 page and its settings page -- and a Needs-you column of every project's blocked
 issues, oldest first; it also holds the add, forget and link controls. It reads
 only what `talos.sh map` wrote into maps/index.json, plus each project file's
-agents.profile. Stdlib only.
+agents.profile. The add card does not make anyone type a path to find a
+checkout: `GET /folders` lists one directory's folders (#1298), and the card
+suggests the checkouts a bounded scan finds under the home directory. Stdlib
+only.
 """
 
 import collections
@@ -21,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 
 import talos_settings_save
@@ -405,6 +409,144 @@ def unlinked_html(scope, global_path, entries):
             % ("".join(items) or "<li>None.</li>"))
 
 
+# ── the folder browser (#1298) ───────────────────────────────────────────────
+# "Which checkout?" answered by pointing instead of typing. The dashboard
+# already runs on 127.0.0.1 for this user alone, behind the cookie every other
+# path needs, so a listing is only ever of this user's own folders -- and even
+# that stays inside their home directory, folders only, never a file or its
+# contents.
+
+# The scan never enters these: a dependency tree, a build output or a cache
+# holds no checkout anyone means to add and is far too large to walk. Names
+# starting with "." are skipped as well, so nothing hidden is ever listed.
+SCAN_SKIP = frozenset((
+    "node_modules", "bower_components", "vendor", "dist", "build", "out", "target",
+    "venv", ".venv", "env", "envs", "virtualenvs", "site-packages", "__pycache__",
+    "Library", "AppData", "Downloads", "Pictures", "Music", "Movies", "Videos",
+    ".cache", ".cargo", ".rustup", ".gradle", ".m2", ".npm", ".Trash", ".Trash-1000"))
+SCAN_DEPTH = 3       # folder levels below home the checkout scan enters
+SCAN_SECONDS = 2.0   # the whole scan's time limit: a first page load waits, then shows what it has
+SCAN_LIMIT = 12      # suggestions the card lists
+
+
+def home_dir():
+    """The user's home directory, symlinks resolved: the browser's whole world."""
+    return os.path.realpath(os.path.expanduser("~"))
+
+
+def inside(path, home):
+    """Whether an already-resolved path is home itself or below it."""
+    return path == home or path.startswith(home + os.sep)
+
+
+def folder_listing(raw_path):
+    """(status, payload) of GET /folders?path=<dir>: the non-hidden folders one
+    directory holds -- each with the .git and talos.pipeline.json it contains --
+    and its parent while that is still inside home. A path that resolves outside
+    home, through a symlink included, is refused 403; a path that is missing or
+    unreadable answers a JSON error. Nothing here raises to the socket."""
+    home = home_dir()
+    target = raw_path.strip() if isinstance(raw_path, str) else ""
+    real = os.path.realpath(os.path.expanduser(target) if target else home)
+    if not inside(real, home):
+        return 403, {"ok": False, "error": "only folders inside %s can be listed" % home}
+    try:
+        names = sorted(os.listdir(real))
+    except FileNotFoundError:
+        return 404, {"ok": False, "error": "no such folder"}
+    except NotADirectoryError:
+        return 400, {"ok": False, "error": "that path is not a folder"}
+    except PermissionError:
+        return 400, {"ok": False, "error": "that folder cannot be read"}
+    except OSError:
+        return 400, {"ok": False, "error": "that folder cannot be listed"}
+    folders = []
+    for name in names:
+        if name.startswith("."):
+            continue
+        full = os.path.join(real, name)
+        try:
+            # A folder whose own contents the guard above would still list: a
+            # symlink out of home is never offered, only refused.
+            if not os.path.isdir(full) or not inside(os.path.realpath(full), home):
+                continue
+        except OSError:
+            continue
+        folders.append({"name": name, "path": full,
+                        "git": os.path.exists(os.path.join(full, ".git")),
+                        "talos": os.path.isfile(os.path.join(full, "talos.pipeline.json"))})
+    return 200, {"ok": True, "path": real,
+                 "parent": None if real == home else os.path.dirname(real),
+                 "folders": folders}
+
+
+def find_checkouts(home, max_depth=SCAN_DEPTH, time_limit=SCAN_SECONDS):
+    """Checkout roots under home, shallowest first: no deeper than max_depth
+    folder levels, hidden folders and SCAN_SKIP never entered, symlinked folders
+    never followed, and never walking for longer than time_limit seconds."""
+    found, queue, deadline = [], [(home, 0)], time.monotonic() + time_limit
+    while queue:
+        if time.monotonic() > deadline:
+            break
+        folder, depth = queue.pop(0)
+        if depth >= max_depth:
+            continue
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for name in names:
+            if name.startswith(".") or name in SCAN_SKIP:
+                continue
+            full = os.path.join(folder, name)
+            try:
+                if os.path.islink(full) or not os.path.isdir(full):
+                    continue
+            except OSError:
+                continue
+            if os.path.exists(os.path.join(full, ".git")):
+                found.append(full)
+            queue.append((full, depth + 1))
+    return found
+
+
+def suggestions(global_path, limit=SCAN_LIMIT):
+    """Checkouts under home the registry does not already name, shallowest
+    first: the card's one-click starting points."""
+    known = {os.path.realpath(text(e, "root")) for e in registry(global_path)[0].values()
+             if text(e, "root")}
+    return [one for one in find_checkouts(home_dir()) if one not in known][:limit]
+
+
+def suggestions_html(global_path):
+    """The add card's suggestions list (#1298), each row with its own Add
+    button. Nothing at all when the scan found none: Browse… and the typed path
+    still work, and an empty list would only say "slow disk"."""
+    hits = suggestions(global_path)
+    if not hits:
+        return ""
+    return ('<div id="suggest"><h3>Checkouts under your home not yet added</h3><ul id="suggestions">%s</ul></div>'
+            % "".join('<li data-path="%s"><code>%s</code>%s<button type="button" class="btn mini" '
+                      'data-add="%s">Add</button></li>'
+                      % (esc(one), esc(one), flags_html(one), esc(one)) for one in hits))
+
+
+def flags_html(checkout):
+    """The card's hint about what a folder already holds."""
+    tags = [kind for kind, marked in (("git", os.path.exists(os.path.join(checkout, ".git"))),
+                                      ("talos", os.path.isfile(os.path.join(checkout, "talos.pipeline.json"))))
+            if marked]
+    return '<span class="tags">%s</span>' % esc(" ".join(tags)) if tags else ""
+
+
+def browser_html():
+    """The browse panel, hidden until Browse… is clicked (#1298) and filled by
+    app.js from /folders. Serving it empty keeps the card the shape it was."""
+    return ('<div id="browse" hidden><div class="brow"><button type="button" class="btn mini" id="browse-up" '
+            'disabled>Up</button><code id="browse-path">%s</code></div><ul id="folder-list"></ul>'
+            '<p class="note" id="browse-note"></p></div>' % esc(home_dir()))
+
+
 def fleet_body(scope, global_path):
     """(body, problem) of the fleet view `/` (#1237, #1239): the four stat
     tiles, one card per registered project, newest first, the Needs-you
@@ -420,12 +562,15 @@ def fleet_body(scope, global_path):
     body = ('<div class="layout"><main><h1>Fleet</h1><p class="meta">%s</p>%s'
             '<div class="fleet-wrap"><div><div class="fleet">%s</div>%s</div>%s</div>'
             '<form id="add" class="card"><h2>Add a project…</h2><div class="addrow"><input name="path" '
-            'placeholder="/absolute/path/to/a/checkout" aria-label="Checkout path"><button class="btn">Add</button></div>'
-            "<small>A folder holding .git; <code>talos.sh map</code> runs there, offline.</small>"
+            'placeholder="/absolute/path/to/a/checkout" aria-label="Checkout path">'
+            '<button type="button" class="btn" id="browse-btn" aria-expanded="false" aria-controls="browse">'
+            'Browse…</button><button class="btn">Add</button></div>%s'
+            "<small>A folder holding .git; <code>talos.sh map</code> runs there, offline. Browse… lists the "
+            "folders of your home directory and never leaves it.</small>%s"
             '<p class="error" role="alert"></p></form>%s</main></div>'
             % (esc("%d project%s registered, newest first." % (len(cards), "" if len(cards) == 1 else "s")),
-               tiles, "".join(cards), note, needs_html(entries, total),
-               unlinked_html(scope, global_path, entries)))
+               tiles, "".join(cards), note, needs_html(entries, total), browser_html(),
+               suggestions_html(global_path), unlinked_html(scope, global_path, entries)))
     return body, problem
 
 

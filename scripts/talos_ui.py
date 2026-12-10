@@ -454,6 +454,18 @@ SETTINGS_CSS = (BASE +
     "#add input,#unlinked select{font:0.875rem var(--mono);padding:6px 10px;border:1px solid var(--line-2);border-radius:var(--r-md);background:var(--panel-2);color:var(--ink);min-width:0;max-width:100%}"
     "#add input{flex:1 1 220px;width:100%;max-width:560px}"
     "#add small,#unlinked small{color:var(--muted)}#add .error{margin:0;font-size:0.875rem;color:var(--fail)}#add .error:empty{display:none}"
+    # the add card's folder browser and its checkout suggestions (#1298): rows
+    # of one column, wrapping, so a long path never pushes the page sideways
+    "#suggest,#browse{margin-top:12px}"
+    "#suggest h3{font:650 0.8125rem var(--sans);margin:0 0 4px;color:var(--muted)}"
+    "#suggestions,#folder-list{list-style:none;margin:0;padding:0;max-height:18rem;overflow-y:auto}"
+    "#suggestions li,#folder-list li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;border-top:1px solid var(--line);padding:6px 0;min-width:0}"
+    "#suggestions li:first-child,#folder-list li:first-child{border-top:0}"
+    "#suggestions code,#folder-list code{flex:1 1 12rem;min-width:0;font:0.8125rem var(--mono);overflow-wrap:anywhere}"
+    "#suggestions .tags,#folder-list .tags{font-size:0.8125rem;color:var(--muted)}"
+    "#browse .brow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 6px}"
+    "#browse .brow code{flex:1 1 10rem;min-width:0;font:0.8125rem var(--mono);overflow-wrap:anywhere;color:var(--muted)}"
+    "#browse .note{margin:6px 0 0;font-size:0.8125rem;color:var(--fail)}#browse .note:empty{display:none}"
     "#unlinked ul{list-style:none;margin:0;padding:0}"
     "#unlinked li{border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}#unlinked li:first-child{border-top:0}"
     "#unlinked li code{display:block}#unlinked .menu{margin:6px 0 0}#unlinked .menu select{margin-right:6px}"
