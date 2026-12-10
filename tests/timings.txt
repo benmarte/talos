@@ -1,4 +1,5 @@
 14 test-adapter-body-parity.sh
+6 test-add-project-folder-browser.sh
 36 test-adversarial-stage.sh
 0 test-agent-frontmatter-no-model.sh
 42 test-agent-runner.sh
