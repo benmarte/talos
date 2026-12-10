@@ -267,6 +267,7 @@
 27 test-post-approval-body.sh
 14 test-post-approval-stdin.sh
 54 test-post-approval.sh
+6 test-profile-max-parallel.sh
 12 test-profile-model-from.sh
 2 test-profile-roles-merge.sh
 21 test-provider-quota-wait.sh

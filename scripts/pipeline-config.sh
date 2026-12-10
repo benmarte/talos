@@ -717,6 +717,70 @@ def _role_profile_validate(agents, profs, names, active):
             _profile_fail("reason=role-profile-cycle role=%s name=%s via=%s"
                           % (_safe_role(rn), ref, own))
 
+def _profile_max_parallel_int(v):
+    """#1316: the integer a profile's max_parallel means, or None when it means
+    no integer at all. A bool is not a count; a float counts only when it is a
+    finite whole number, so 2.0 means the cap 2 and 1.5 means nothing.
+
+    The validator and the recorded cap both go through here, which is the point:
+    a value that passes validation is exactly a value the applier can honour.
+    A whole-number float recorded raw would fail the applier's int guard and
+    silently cap nothing while the config reads as valid."""
+    import math
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and math.isfinite(v) and v == int(v):
+        return int(v)
+    return None
+
+def _profile_max_parallel_validate(profs, names):
+    """#1316: `agents.profiles.<name>.max_parallel` is a positive integer that
+    caps the effective issues.max_parallel while that profile is active.
+
+    Every profile is checked, not only the active one, and before any profile is
+    selected: a cap that cannot be honoured is a config error rather than a
+    runtime condition, so it is reported the same way a bad role reference is
+    (_profile_fail, one reason line, exit 4) even when another profile is the
+    one in use. A bool, a fraction, a negative, zero and any string -- "2"
+    included, unlike the table's lenient int keys -- are all refused: a
+    concurrency limit read as something else silently means a different one."""
+    for pn in names:
+        if "max_parallel" not in profs[pn]:
+            continue
+        v = profs[pn]["max_parallel"]
+        n = _profile_max_parallel_int(v)
+        if n is None or n < 1:
+            _profile_fail("reason=profile-max-parallel-invalid key=agents.profiles.%s.max_parallel value=%s"
+                          % (_safe_role(pn), repr(v)[:40]))
+
+def _apply_profile_max_parallel(merged):
+    """#1316: with a capping profile active, issues.max_parallel is the smaller of
+    the resolved value and the cap. Never a floor: a cap above the resolved value
+    changes nothing, and nothing at all is written when no cap is in force, so a
+    config without one dumps and shows exactly as it did before.
+
+    The cap is read from the profile's own body (_PROFILE["max_parallel"], set
+    from profs[active] through _profile_max_parallel_int, so a whole-number
+    float cap is the int the validator accepted it as), never from the resolved
+    agents view: `agents.max_parallel` is not a key, and stays an unknown one
+    that warns. A resolved value that is not an integer is left alone for the
+    same reason the loader leaves it -- pipeline-isolation.sh refuses a
+    non-integer max_parallel."""
+    cap = _PROFILE.get("max_parallel")
+    if not _PROFILE.get("active") or not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+        return merged
+    issues = merged.get("issues")
+    cur = issues.get("max_parallel") if isinstance(issues, dict) else None
+    if not isinstance(cur, int) or isinstance(cur, bool) or cur <= cap:
+        return merged
+    out = dict(merged)
+    out["issues"] = dict(issues)
+    out["issues"]["max_parallel"] = cap
+    _PROFILE["max_parallel_capped"] = True
+    return out
+
 def _apply_profile(merged):
     import copy
     _PROFILE.clear()
@@ -728,6 +792,9 @@ def _apply_profile(merged):
     # checked for a bad `profile` reference before anything else, so the error
     # appears even when no profile is selected at all.
     _role_profile_validate(agents, profs, names, "")
+    # #1316: likewise every profile's max_parallel must be a positive integer,
+    # whichever profile turns out to be the active one.
+    _profile_max_parallel_validate(profs, names)
     env_name = (os.environ.get("TALOS_PROFILE") or "").strip()
     cfg_name = agents.get("profile")
     cfg_name = cfg_name.strip() if isinstance(cfg_name, str) else ""
@@ -802,7 +869,10 @@ def _apply_profile(merged):
         _profile_fail("reason=profile-unusable requested=%s harness=%s skipped=%s"
                       % (repr(requested)[:40], _HARNESS[0], ",".join("%s:%s" % s for s in skipped)))
     new_agents = dict(agents)
-    new_agents.update(resolved[active])
+    # max_parallel is a profile-only key: it belongs to the resolved profile view
+    # (so `profile.<name>.max_parallel` still dumps) but never to the agents view,
+    # where it would surface as an `agents.max_parallel` row that no key reads.
+    new_agents.update({k: v for k, v in resolved[active].items() if k != "max_parallel"})
     # The active view is checked a second time with the active profile as owner:
     # a role entry that resolves to the profile already running would borrow its
     # own connection back through itself.
@@ -810,7 +880,8 @@ def _apply_profile(merged):
     out = dict(merged)
     out["agents"] = new_agents
     _PROFILE.update(active=active, origin=origin if active == requested else "fallback",
-                    skipped=skipped, mode=states[active][0])
+                    skipped=skipped, mode=states[active][0],
+                    max_parallel=_profile_max_parallel_int(profs[active].get("max_parallel")))
     return out
 
 # ── The per-project user layer (#1209) ───────────────────────────────────────
@@ -1083,6 +1154,9 @@ def load_layers(project_path, user_path, env=True):
         return project, user, merged
     _model_from_validate(merged, _deep_merge(user, _USER_PROJECT))
     merged = _apply_env(_apply_profile(merged))
+    # After env, so the cap is the last word on concurrency: no env override of
+    # issues.max_parallel exists, and a profile that caps is a deliberate limit.
+    merged = _apply_profile_max_parallel(merged)
     if _PROFILE.get("active"):
         merged["agents"]["profile"] = _PROFILE["active"]
     return project, user, merged
@@ -1359,6 +1433,18 @@ def _walk(obj, path):
 def _layer(dotted, path):
     if dotted in _env_keys:
         return "env"
+    # An issues.max_parallel the active profile lowered (#1316) is credited to
+    # that profile, in the layer that holds its cap key. The settings page reads
+    # these three names and labels them "global / project / user file (profile
+    # <name>)"; the key has no env override, so env can never compete with it.
+    if dotted == "issues.max_parallel" and _PROFILE.get("max_parallel_capped"):
+        _cappath = ("agents", "profiles", _PROFILE["active"], "max_parallel")
+        if _walk(_USER_PROJECT, _cappath) is not None:
+            return "user-project-profile:%s" % _PROFILE["active"]
+        if _walk(_project, _cappath) is not None:
+            return "project-profile:%s" % _PROFILE["active"]
+        if _walk(_user, _cappath) is not None:
+            return "profile:%s" % _PROFILE["active"]
     # A key decided by the active profile (#539) is in the layer that defines
     # the profile (the per-project section over project over user-level), ahead
     # of the base key it replaced.
@@ -1512,10 +1598,16 @@ def _key_matches(parts, template_parts):
     )
 
 def _key_is_known(parts, templates):
-    """Whether these segments name a key the table knows, including the one
-    structural exception: agents.profiles.<name>.<rest> holds any agents.<rest>
-    key (#539), but a profile cannot select or define profiles."""
+    """Whether these segments name a key the table knows, including two
+    structural exceptions: agents.profiles.<name>.<rest> holds any agents.<rest>
+    key (#539), but a profile cannot select or define profiles; and
+    agents.profiles.<name>.max_parallel (#1316) is a profile-only key, with no
+    agents.* counterpart -- exactly that shape, so anything nested under it stays
+    unknown."""
     if any(_key_matches(parts, t) for t in templates):
+        return True
+    if (len(parts) == 4 and parts[:2] == ["agents", "profiles"]
+            and parts[3] == "max_parallel"):
         return True
     return (len(parts) >= 4 and parts[:2] == ["agents", "profiles"]
             and parts[3] not in ("profile", "profiles")
