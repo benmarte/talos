@@ -63,6 +63,15 @@ assert_eq "$((before7 + 3))" "$(lines "$EXCL7")" "AC7 a second call appends noth
 assert_eq "" "$(git -C "$R7" ls-files -- .gitignore)" "AC7 the repo tracks no .gitignore"
 assert_file_absent "$R7/.gitignore" "AC7 no .gitignore is created"
 
+# An info/exclude without a final newline keeps the user's last rule intact.
+R7N="$SANDBOX/ac7-nonl"
+mk_repo "$R7N"
+EXCL7N="$R7N/.git/info/exclude"
+printf '.env' > "$EXCL7N"
+_talos_ignore_in_tree "$R7N"
+assert_eq "$(printf '.env\n.talos/\n.talos-lane-home\n.talos-lane-auto')" "$(cat "$EXCL7N")" \
+  "AC7 an exclude without a final newline keeps its last rule on its own line"
+
 # ── AC8: an explicit pattern appends that pattern only ──────────────────────
 R8="$SANDBOX/ac8"
 mk_repo "$R8"
