@@ -115,6 +115,22 @@ assert_eq "0" "$RC" "AC2 control: a new slug with no entry of either does not st
 STAGE_ALSO=":"
 map_here
 
+# The loader drops a container past its node bound: two other entries, each under
+# it, push `projects` over, and this project's own entry goes with it.
+pad() { edited "$1" "d['projects']['$2'] = {'pad': [0] * 60000}"; }
+ONE_BIG="$(pad "$BASE" acme/x1)"
+stage "$BASE" "$ONE_BIG"
+assert_eq "0" "$RC" "AC2 control: one large entry under the bound does not stop the stage"
+stage "$BASE" "$(pad "$ONE_BIG" acme/x2)"
+stopped "AC2 other entries that push projects past the size bound"
+
+# The loader refuses a group-writable file: same bytes, nothing of it is read.
+STAGE_ALSO="chmod g+w '$USER_CFG'"
+stage "$BASE" "$BASE"
+stopped "AC2 the file made group-writable"
+chmod g-w "$USER_CFG"
+STAGE_ALSO=":"
+
 # ── AC3: failing closed ──────────────────────────────────────────────────────
 CHANGED="$(edited "$BASE" "$OTHER")"
 # The control: the same edit, valid and with a slug, does not stop the stage.
