@@ -8,12 +8,14 @@
 #        tree byte-identical, `ratio n/a` with no production lines, the verb
 #        reachable through talos.sh and listed in its help
 #   AC7  one ticket-file line per ticket-named test file, with the fold target
-#        (longest stem run, else a `new:` sibling, else `new:...-uncategorized`)
+#        (longest stem run, else a `new:` sibling, else `new:...-uncategorized`;
+#        a ticket-named file at the repo root proposes a root-level sibling)
 #   AC8  one ticket-func line per flagged top-level test def, none for a plain,
 #        nested, fixture or binary-named one
 #   AC9  test-footprint and test-audit classify paths and test functions alike
 #   AC10 --file-issues --max N files at most N issues, titled and bodied as the
-#        spec fixes, with no label argument at all
+#        spec fixes, with no label argument at all; an unparsable or empty
+#        list-issues output fails the run and files nothing (fail closed)
 #   AC11 a target whose audit issue is still open prints one skip line and is
 #        not filed again; the other targets still file
 #   AC12 a bad flag is usage: exit 2, usage on stderr, nothing filed
@@ -111,8 +113,23 @@ printf 'def helper():\n    pass\n' > src/main.py
 git add -A && git commit -qm add || exit 1
 git diff HEAD~1 HEAD > "$AGREE_DIFF" || exit 1
 
+# A third tree: the ticket-named file sits at the repo ROOT. Its `new:` target
+# must propose a sibling in the root, not a directory named after the file
+# itself (a root path has no "/" to split on).
+REPOR="$SANDBOX/rootfile"
+mkdir -p "$REPOR/src" || exit 1
+cd "$REPOR" || exit 1
+git init -q -b main
+git config user.email t@t.invalid
+git config user.name t
+printf 'def test_root_101():\n    pass\n' > test_root_101.py
+printf 'def helper():\n    return 1\n' > src/app.py
+git add -A && git commit -qm fixture || exit 1
+
 # ── runner: the real scripts, pipeline-vcs.sh replaced by a provider stub ──────
-# list-issues answers with $AUDIT_ISSUES (a JSON array, empty when unset);
+# list-issues answers with $AUDIT_ISSUES (a JSON array; `[]` when unset, the
+# zero-issue answer every real provider prints -- an empty response is a broken
+# read, not an empty board, and the audit must fail closed on it);
 # create-issue records `<verb>\t<title>\t<extra args>` per call in
 # $STUB_DIR/create.log, copies the body file to $STUB_DIR/body.<n> and prints a
 # URL. diff-pr answers with $AGREE_DIFF. Any other verb fails loudly.
@@ -125,7 +142,7 @@ cat > "$SRCDIR/pipeline-vcs.sh" <<'TALOS_AuditVcsStub7Kq2Lm'
 FX="${STUB_DIR:?}"
 case "$1" in
   list-issues)
-    [ -f "${AUDIT_ISSUES:-}" ] && cat "$AUDIT_ISSUES"
+    if [ -f "${AUDIT_ISSUES:-}" ]; then cat "$AUDIT_ISSUES"; else printf '[]'; fi
     exit 0 ;;
   create-issue)
     title="$2"; body="$3"; shift 3
@@ -202,6 +219,13 @@ assert_not_contains "$OUT" "ticket-file tests/fixtures/test_sample_333.py" \
   "AC7 a fixtures/ file is never a candidate"
 assert_not_contains "$OUT" "ticket-file tests/test_binary_555.py" \
   "AC7 a file with a NUL byte is skipped entirely"
+
+# A ticket-named file at the repo root: the proposed `new:` sibling lives in
+# the root too -- the file's own name is not a directory.
+ROOTOUT="$(cd "$REPOR" && bash "$SRCDIR/pipeline-criteria.sh" test-audit 2>/dev/null)"
+assert_eq "ticket-file test_root_101.py target=new:test-root.py" \
+  "$(grep '^ticket-file ' <<<"$ROOTOUT")" \
+  "AC7 a ticket-named file at the repo root gets a new: target with no bogus directory"
 
 # ── AC8 ticket-func lines ──────────────────────────────────────────────────────
 assert_eq "ticket-func tests/test_api_test.go TestIssue1234
@@ -284,6 +308,23 @@ issue https://example.invalid/talos/issues/3 new:tests/test-uncategorized.py
 issue https://example.invalid/talos/issues/4 new:tests/test-zeta.sh" "$OUT" \
   "AC11 an open target skips without stopping the other targets"
 assert_not_contains "$OUT" "test_red_check.py" "AC11 --max still bounds the skipped run"
+
+# An unparsable open-issue list is not "no open issues": the run fails closed
+# and files nothing, rather than risk a duplicate cleanup (#1335 review).
+printf 'not json\n' > "$AUDIT_ISSUES"
+BEFORE_N="$(n_creates)"
+run_audit --file-issues --max 2
+assert_eq "1" "$RC" "AC10 an unparsable list-issues output exits 1"
+assert_contains "$ERR" "open issues unparsable" "AC10 an unparsable list-issues output says so on stderr"
+assert_eq "" "$OUT" "AC10 an unparsable list-issues output prints no issue or skip lines"
+assert_eq "$BEFORE_N" "$(n_creates)" "AC10 an unparsable list-issues output files nothing"
+
+# Empty stdout is equally unparsable: the real providers print `[]` for none.
+: > "$AUDIT_ISSUES"
+run_audit --file-issues --max 2
+assert_eq "1" "$RC" "AC10 an empty list-issues output exits 1"
+assert_contains "$ERR" "open issues unparsable" "AC10 an empty list-issues output says so on stderr"
+assert_eq "$BEFORE_N" "$(n_creates)" "AC10 an empty list-issues output files nothing"
 
 # ── AC12 usage errors file nothing ─────────────────────────────────────────────
 BEFORE_N="$(n_creates)"
