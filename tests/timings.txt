@@ -445,6 +445,7 @@
 8 test-ui-idle-inflight.sh
 11 test-ui-server-links.sh
 15 test-ui-shared-css.sh
+2 test-ui-touch-targets.sh
 6 test-unsafe-cleanup-guard.sh
 3 test-update-timings-ci.sh
 55 test-upsert-pr-comment.sh
