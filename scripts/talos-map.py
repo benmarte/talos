@@ -61,6 +61,9 @@ STOP_WHY = {"merge": "every stage passed, but the merge did not complete"}
 STOP_DO = {"owner": "answer on the issue", "epic": "approve or edit the split",
            "merge": "rerun the issue. Talos merges main in a fix round.",
            "blocked": "read the issue's latest comment, resolve what it names, then run again."}
+# A stalled tag is the absence of a lane record, not knowledge of the work: the
+# offline draw cannot tell a dead stage from one another lane finished (#1294).
+STALE_NOTE = "data may be stale — run `talos.sh map --refresh`"
 RELOAD_S = 30
 MERGED_SHOWN = 8
 ACTIVITY_SHOWN = 7
@@ -789,11 +792,13 @@ class MapPage:
         evs = self.by_issue.get(n, [])
         op = self.running_now(n, evs)
         tag = ""
+        stale = ""
         stalled = self.stalled_since(n, evs)
         if stalled:
             stage, since_at = stalled
             tag = '<span class="tag stalled">%s</span>' % esc("%s · stalled since %s" % (
                 "QA" if stage == "qa" else stage, since_at.strftime("%Y-%m-%d")))
+            stale = esc(STALE_NOTE)  # the offline draw cannot know how it ended (#1294)
         if op:
             stage, (_, ts) = max(op.items(), key=lambda kv: kv[1][0])
             began = parse_ts(ts)
@@ -801,7 +806,7 @@ class MapPage:
                                                           + (" · running " + dur((self.now - began).total_seconds()) if began else ""))
         last = self.last_line(n)
         return '<div class="row"><div>%s%s%s</div>%s</div>' % (
-            self.head(n), sub_line(tag, "fix round %d" % self.rounds[n] if self.rounds.get(n) else "", self.pr_text(n), esc(self.tok_text(n))),
+            self.head(n), sub_line(tag, "fix round %d" % self.rounds[n] if self.rounds.get(n) else "", self.pr_text(n), esc(self.tok_text(n)), stale),
             '<div class="why">Last: %s</div>' % esc(last) if last else "", steps_html(evs, op))
 
     def queue_row(self, i, n):
@@ -861,10 +866,26 @@ class MapPage:
                 % (RECENT_DAYS, len(rows), "".join(rows[:MERGED_SHOWN]), more))
 
     def next_bar(self):
-        """The next step, as `pipeline-next.py where` answers it for the collect."""
+        """The next step, as `pipeline-next.py where` answers it for the collect.
+
+        A scoped snapshot keeps the other issues' entries (#1038), so the collect
+        can still name work the local events log records as merged (#1294): the
+        dump handed to pipeline-next.py drops every prs entry whose issue is
+        merged and those issues from queued and inflight. The Merged section
+        reads pr_of/self.merged, not this copy, so a locally-merged PR stays
+        listed there."""
         col, a = self.col, self.a
         if not col:
             return ""
+        if self.merged:
+            merged = self.merged
+            col = dict(col)
+            if isinstance(col.get("prs"), list):
+                col["prs"] = [p for p in col["prs"]
+                              if not (isinstance(p, dict) and num(p.get("issue")) in merged)]
+            for key in ("queued", "inflight"):
+                if isinstance(col.get(key), list):
+                    col[key] = [n for n in col[key] if num(n) not in merged]
         nxt = ""
         tmp = "%s.collect.%d.json" % (a.state, os.getpid())
         try:
