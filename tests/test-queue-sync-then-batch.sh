@@ -142,8 +142,8 @@ marker_bodies() { awk -v pr="$1" '/^\[/ { on = index($0, "upsert-pr-comment " pr
 marker_writes() { grep -c -E "^\[upsert-pr-comment $1 --marker queue " "$STUB_DIR/bodies" 2>/dev/null; }
 merge_sha() { journal | sed -n "s/^vcs merge-pr $1 --sha \([0-9a-f]*\).*/\1/p"; }
 merge_failed() { cat "$STUB_DIR/merge.fail" 2>/dev/null; }
-# pr-head reads of a PR made after its `mergebase` call
-reads_after_sync() { journal | awk -v pr="$1" '$0 == "mergebase " pr { on = 1; next } on && $0 == "vcs pr-head " pr { n++ } END { print n + 0 }'; }
+# pr-head reads of a PR made after its `mergebase` call, up to the approval check
+reads_after_sync() { journal | awk -v pr="$1" '$0 == "mergebase " pr { on = 1; next } on && index($0, "vcs check-approval-sha " pr) == 1 { exit } on && $0 == "vcs pr-head " pr { n++ } END { print n + 0 }'; }
 # pr_lag <pr> <reads>: GitHub's pull answer lags the push: that many pr-head
 # reads after `mergebase <pr>` still answer the cut head.
 LAG_HOOK='if grep -qx "mergebase $2" "$d/journal" && lag="$(cat "$d/lag.$2" 2>/dev/null)" && [ "$lag" -gt 0 ]; then
@@ -312,6 +312,49 @@ assert_eq "verdict=wait|11" "$(line1)|$(merged_prs)" "AC8 a failed mergebase: ve
 assert_line "AC8 a failed mergebase: reason=sync-failed" "reason=sync-failed"
 assert_line "AC8 a failed mergebase: pr=12" "pr=12"
 assert_eq "1|0" "$(jc '^mergebase 12$')|$(reads_after_sync 12)" "AC8 a failed mergebase: no pr-head read follows it"
+
+# ── #1314: the sync accepts only the commit its own push produced ───────────
+Y_HEAD="cccccccccccccccccccccccccccccccccccccccc"
+# after the sync of <pr>, pr-head answers <head>
+head_after_sync() {  # <pr> <head>
+  { printf '%s\n' "$HEAD_HOOK"
+    printf 'if grep -qx "mergebase %s" "$d/journal"; then printf "%%s" "%s" > "$d/pr-head.%s"; fi\n' "$1" "$2" "$1"
+  } > "$STUB_DIR/hook.pr-head"
+}
+# after the sync of <pr>, the first read is origin's real head, every later one <head>
+head_then() {  # <pr> <head>
+  { printf '%s\n' "$HEAD_HOOK"
+    printf 'if grep -qx "mergebase %s" "$d/journal"; then\n  if [ -f "$d/after.%s" ]; then printf "%%s" "%s" > "$d/pr-head.%s"; else : > "$d/after.%s"; fi\nfi\n' \
+      "$1" "$1" "$2" "$1" "$1"
+  } > "$STUB_DIR/hook.pr-head"
+}
+
+# AC3: a provider head that is neither the cut head nor the pushed commit is
+# not accepted: the sync ends wait head-changed, nothing is merged or marked.
+q_reset
+q_pr 11 41 CHANGELOG.md '- pr11 entry'
+q_pr 12 42 CHANGELOG.md '- pr12 entry'
+head_after_sync 12 "$Y_HEAD"
+qr
+assert_eq "verdict=wait" "$(line1)" "AC3 (#1314) a provider head that is neither the cut head nor the pushed one: verdict=wait"
+assert_line "AC3 (#1314) reason=head-changed" "reason=head-changed"
+assert_eq "11" "$(merged_prs)" "AC3 (#1314) the PR is not merged"
+assert_eq "0" "$(marker_writes 12)" "AC3 (#1314) its marker is not rewritten"
+
+# AC4, AC5: the first answer is the pushed commit X and a later read would be Y:
+# the approvals are judged on X, the marker is rebound to X and X merges (AC5:
+# a synced head equal to the pushed commit still merges it).
+q_reset
+q_pr 11 41 CHANGELOG.md '- pr11 entry'
+q_pr 12 42 CHANGELOG.md '- pr12 entry'
+head_then 12 "$Y_HEAD"
+qr
+NEW12="$(origin_head 42)"
+assert_eq "verdict=merged" "$(line1)" "AC4 (#1314) the pushed commit is accepted: verdict=merged"
+assert_eq "1" "$(reads_after_sync 12)" "AC4 (#1314) the head is read once after the sync (the approvals take that commit)"
+assert_eq "1" "$(jc "^vcs check-approval-sha 12 --head $NEW12\$")" "AC4 (#1314) check-approval-sha is invoked for the pushed commit"
+assert_contains "$(marker_bodies 12)" "queue: base=main head=$NEW12 eligible=$(elig 2)" "AC4 (#1314) the marker is rebound to the pushed commit, eligible kept"
+assert_eq "$NEW12" "$(merge_sha 12)" "AC5 (#1314, same) a synced head equal to the pushed commit is marked and merged"
 
 # ── AC3/AC4: the verb behind the queue's protection read, on both transports ─
 # `pipeline-vcs.sh base-protection <branch>`: exit 0 `open` (no required status
