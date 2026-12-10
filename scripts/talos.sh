@@ -679,8 +679,8 @@
 #         home: `stop action=wait reason=no-free-lane`, exit 0, before any `next`.
 #         At the run's final exit (a normal end, `stop`, SIGTERM or `run --stop`,
 #         never the exec after a merge) an auto lane that is clean and fully pushed
-#         is removed -- directory, `git worktree list` record and its fully-pushed
-#         branches; a dirty or unpushed one is kept, markers and all, with one
+#         is removed -- directory, `git worktree list` record and the pushed
+#         branches it checked out; a dirty or unpushed one is kept, markers and all, with one
 #         stderr line `talos: lane kept why=dirty|unpushed path=<p>` (a later
 #         `--lane auto` reclaims it once free). A home without `.talos-lane-auto`
 #         is never removed; at final exit, on a branch, clean and fully pushed, it
@@ -7100,15 +7100,10 @@ print(last)' "$_TALOS_OUT" 2>/dev/null)"
   # This run's lane record goes before the render, unless the run goes on by exec (#878).
   [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_lane clear
   [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_run_pidfile clear
-  # The lane home's claim (#1217), unless the run goes on by exec.
-  [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_lane_release
   # The run_end event, before the render so the map reads it. Best effort, silent.
   [ -z "$_end" ] || [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "$_end" ${_TALOS_RUN_ISSUE:+--issue "$_TALOS_RUN_ISSUE"} >/dev/null 2>&1 || :
   _talos_run_map end "$_end"
-  # The lane home's retirement (#1309), after the map so its cwd change is
-  # harmless, and never on the image that goes on by exec.
-  [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_lane_cleanup
 }
 
 # ── run (#472, slice 8) ──────────────────────────────────────────────────────
@@ -7508,17 +7503,24 @@ _talos_lane_create() {
     _n=$((_n + 1)); _path="$_root/$_repo-lane-$_n"
     git -C "$_top" worktree add --detach "$_path" "refs/remotes/origin/$_base" >/dev/null 2>&1 || return 1
   fi
-  if ! : > "$_path/.talos-lane-home" 2>/dev/null; then
+  # The auto marker before the home marker a scanner looks for, so a driver that
+  # finds this home always sees it is an auto lane.
+  if ! { : > "$_path/.talos-lane-auto" && : > "$_path/.talos-lane-home"; } 2>/dev/null; then
     git -C "$_top" worktree remove --force "$_path" >/dev/null 2>&1 || :
     return 1
   fi
-  : > "$_path/.talos-lane-auto" 2>/dev/null || :
-  _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_path" "" "$_top")" || {
-    git -C "$_top" worktree remove --force "$_path" >/dev/null 2>&1 || :
-    return 1
-  }
+  # A failed claim leaves the directory: another driver may have taken it first.
+  _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_path" "" "$_top")" || return 1
   [ -n "$_out" ] && [ -d "$_out" ] || return 1
   _TALOS_LANE_DIR="$_out"
+}
+
+# _talos_lane_end: the lane's exit hook (#1309): retire the lane while the claim
+# is still held, then release it. Nothing on the image that goes on by exec.
+_talos_lane_end() {
+  [ -z "${_TALOS_RUN_CONTINUES:-}" ] || return 0
+  _talos_lane_cleanup
+  _talos_lane_release
 }
 
 # _talos_lane_release: drop this run's claim (best effort, any number of times).
@@ -7527,53 +7529,63 @@ _talos_lane_release() {
   python3 -I -c "$_TALOS_LANE_PY" release "$$" "$_TALOS_LANE_DIR" 2>/dev/null || :
 }
 
-# _talos_lane_unpushed <lane>: rc 0 (true) when the lane holds work that is not on
-# origin -- an unpushed commit on HEAD, or on any local branch. A failing rev-list
-# counts as unpushed (fail closed: never delete what cannot be shown to be pushed).
-_talos_lane_unpushed() {
-  local _lane="$1" _b _o
-  _o="$(git -C "$_lane" rev-list HEAD --not --remotes 2>/dev/null)" || return 0
-  [ -z "$_o" ] || return 0
-  for _b in $(git -C "$_lane" for-each-ref --format='%(refname:strip=2)' refs/heads/ 2>/dev/null); do
-    _o="$(git -C "$_lane" rev-list "refs/heads/$_b" --not --remotes 2>/dev/null)" || return 0
-    [ -z "$_o" ] || return 0
+# _talos_lane_refs <lane>: the local branch refs this lane checked out, from its
+# own HEAD reflog plus the branch it is on. refs/heads/ is shared by every
+# worktree of the repo, so it never says which branches are the lane's; logs/HEAD
+# is the lane's alone. rc 1 when the reflog cannot be read.
+_talos_lane_refs() {
+  local _log _b
+  _log="$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null)" || return 1
+  {
+    sed -n 's/^checkout: moving from [^ ]* to //p' <<<"$_log"
+    git -C "$1" symbolic-ref -q HEAD | sed 's|^refs/heads/||'
+  } | sort -u | while IFS= read -r _b; do
+    ! git -C "$1" show-ref --verify -q "refs/heads/$_b" || printf 'refs/heads/%s\n' "$_b"
   done
-  return 1
 }
 
 # _talos_lane_cleanup: at the run's final exit (never the image exec'd after a
 # merge), retire the lane home this run used (#1309). An auto lane (carrying
 # .talos-lane-auto) that is clean and fully pushed is removed -- the directory
-# gone, no `git worktree list` record, its fully-pushed local branches deleted --
-# from the main worktree; a dirty or unpushed one is kept with its markers and
-# exactly one stderr line. A hand home (no .talos-lane-auto) is never removed; on
-# a clean, fully-pushed branch it is left detached at origin/<base_branch> so it
-# can never hold a PR branch. Best effort; runs after the map, so a cwd change
-# here is harmless.
+# gone, no `git worktree list` record, the branches it checked out
+# (_talos_lane_refs) deleted -- from the main worktree; a dirty or unpushed one is
+# kept with its markers and exactly one stderr line. A git read that fails keeps
+# the lane (unpushed): never delete what cannot be shown to be pushed. A hand home
+# (no .talos-lane-auto) is never removed; on a clean, fully-pushed branch it is
+# left detached at origin/<base_branch> so it can never hold a PR branch. Best
+# effort; called while this run still holds the claim, so no other driver takes
+# the lane while it goes.
 _talos_lane_cleanup() {
-  local lane="$_TALOS_LANE_DIR" _main _base _b _o
+  local lane="$_TALOS_LANE_DIR" _main _base _b _o _s _refs _r _why=""
   [ -n "$lane" ] && [ -d "$lane" ] || return 0
   _main="$(git -C "$lane" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed -n '1p')"
   [ -n "$_main" ] && [ -d "$_main" ] || _main="$lane"
   _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
   [ -n "$_base" ] || _base="main"
   if [ -f "$lane/.talos-lane-auto" ]; then
-    if [ -n "$(git -C "$lane" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
-      printf 'talos: lane kept why=dirty path=%s\n' "$lane" >&2
-      return 0
+    if ! _s="$(git -C "$lane" status --porcelain --untracked-files=no 2>/dev/null)"; then
+      _why=unpushed
+    elif [ -n "$_s" ]; then
+      _why=dirty
+    elif ! _refs="$(_talos_lane_refs "$lane")"; then
+      _why=unpushed
+    else
+      # Ref names hold no space or glob character, so the list splits safely.
+      for _r in HEAD $_refs; do
+        _o="$(git -C "$lane" rev-list "$_r" --not --remotes 2>/dev/null)" && [ -z "$_o" ] \
+          || { _why=unpushed; break; }
+      done
     fi
-    if _talos_lane_unpushed "$lane"; then
-      printf 'talos: lane kept why=unpushed path=%s\n' "$lane" >&2
+    if [ -n "$_why" ]; then
+      printf 'talos: lane kept why=%s path=%s\n' "$_why" "$lane" >&2
       return 0
     fi
     cd "$_main" 2>/dev/null || return 0
     if git -C "$_main" worktree remove --force "$lane" >/dev/null 2>&1; then
       git -C "$_main" worktree prune >/dev/null 2>&1 || :
-      for _b in $(git -C "$_main" for-each-ref --format='%(refname:strip=2)' refs/heads/ 2>/dev/null); do
-        [ "$_b" != "$_base" ] || continue
-        _o="$(git -C "$_main" rev-list "refs/heads/$_b" --not --remotes 2>/dev/null)" || continue
-        [ -z "$_o" ] || continue
-        git -C "$_main" branch -D "$_b" >/dev/null 2>&1 || :
+      # Each was shown pushed above; git refuses one another worktree holds.
+      for _r in $_refs; do
+        [ "$_r" = "refs/heads/$_base" ] || git -C "$_main" branch -D "${_r#refs/heads/}" >/dev/null 2>&1 || :
       done
     else
       printf 'talos: lane kept why=remove-failed path=%s\n' "$lane" >&2
@@ -7582,7 +7594,7 @@ _talos_lane_cleanup() {
   fi
   # A hand home: never removed. Detach it off a clean, fully-pushed branch.
   git -C "$lane" symbolic-ref -q HEAD >/dev/null 2>&1 || return 0
-  [ -z "$(git -C "$lane" status --porcelain --untracked-files=no 2>/dev/null)" ] || return 0
+  _s="$(git -C "$lane" status --porcelain --untracked-files=no 2>/dev/null)" && [ -z "$_s" ] || return 0
   _b="$(git -C "$lane" symbolic-ref --short HEAD 2>/dev/null)" || return 0
   _o="$(git -C "$lane" rev-list "refs/heads/$_b" --not --remotes 2>/dev/null)" || return 0
   [ -z "$_o" ] || return 0
@@ -7884,6 +7896,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh pipeline-agent.sh \
                      pipeline-notify.sh pipeline-hooks.sh pipeline-events.sh
   _TALOS_RL_MODE=run
+  # Registered before the first stop below can happen, and ahead of the scratch
+  # removal; _talos_run_end_hook is later put in front of it.
+  [ -z "$_TALOS_LANE_DIR" ] || _TALOS_EXIT_HOOKS=("_talos_lane_end" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
   _talos_run_base_config
   # #517: self-ignore the deliberately in-tree .talos/ files (per-worktree
   # .talos/env, providers.json) via info/exclude before
