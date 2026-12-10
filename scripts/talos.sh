@@ -7272,9 +7272,9 @@ _run_stage_bound() {
 #   75/69 are the provider contract (#418: failover exhausted) -- the caller's
 #   queued provider check reads them and stops the run; any other code is a
 #   dispatch failure.
-# While the stage runs, this function's loop renews the run's lease on <issue>
-# every half TTL (TALOS_LEASE_RENEW_S is an env-only test override), so a long
-# stage keeps its issue. There is no renewer process: a dead run renews nothing.
+# While the stage runs, this function renews the run's lease on <issue> when the
+# wait starts and then every half TTL (TALOS_LEASE_RENEW_S is an env-only test
+# override), so a long stage keeps its issue. There is no renewer process: a dead run renews nothing.
 _run_agent() {
   _AG_RC=0
   local _apid _bound _ivl _last _naps=0 _sig="" _traps
@@ -7306,6 +7306,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" 
     ''|*[!0-9]*) _ivl="$(_talos_lease_ttl_s 2>/dev/null)"; _ivl=$((${_ivl:-1800} / 2)) ;;
   esac
   [ "$_ivl" -ge 1 ] || _ivl=1
+  # The lease may be much older than this wait (a clamped QA runs `qa-run`
+  # first), so it is renewed now and then every interval.
+  _talos_lease renew "$4" "" "$_bound" >/dev/null 2>&1
   _last=$SECONDS
   while kill -0 "$_apid" 2>/dev/null; do
     # Short naps first, so a stage that ends at once costs no whole second.
