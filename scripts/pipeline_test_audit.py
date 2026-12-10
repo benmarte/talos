@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""pipeline_test_audit.py -- the existing test suite's bloat, audited (#1311).
+
+Walks the git top level of the current directory and prints the fields
+documented on the `test-audit` entry of `pipeline-criteria.sh --help`: the suite
+totals, every ticket-named test file with the behaviour file it should fold
+into, and every top-level test def named after a criterion id or an issue
+number. Read-only -- it writes nothing, anywhere.
+
+The classifier is the reviewer's: `is_test_path` and the top-level test-function
+regexes come from `pipeline_footprint.py`, the one module both verbs read, so
+the audit and `test-footprint` cannot disagree about what a test is.
+
+`--groups` prints the same ticket-file data as fold groups, one per line --
+`<target>\\t<count>\\t<file>...<file>`, ordered by count descending then target
+path ascending -- for the `--file-issues` loop in `cmd_test_audit`, which takes
+the first N and files one cleanup issue per group.
+"""
+import os
+import re
+import subprocess
+import sys
+
+# Never write a __pycache__ next to the installed scripts: this runs against
+# other people's checkouts and against the install directory itself.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pipeline_footprint  # noqa: E402  (the shared classifier, #1311)
+
+# A candidate test file lives in none of these: a fixture tree's files are the
+# audited project's inputs, not its suite, and neither vendored code nor
+# bytecode belongs in anyone's count.
+_EXCLUDED_DIRS = frozenset(("fixtures", "fixture", "stubs", "stub", "testdata",
+                            "golden", "node_modules", "__pycache__"))
+_SPLIT = re.compile(r"[^a-z0-9]+")      # the stem's token separator
+_TICKET = re.compile(r"\d{3,}")         # a run of 3+ digits: a ticket reference
+_FLAG = re.compile(r"AC\d|\d{3,}")      # a test named after a criterion or issue
+_HEAD_BYTES = 8192                      # the NUL-byte sniff window
+
+
+def repo_root():
+    """The git top level holding the current directory, or None outside a repo."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    if p.returncode != 0:
+        return None
+    out = os.fsdecode(p.stdout).strip()
+    return out or None
+
+
+def tracked_files(root):
+    """Every path in the index, repo-relative. NUL-separated, so no name is
+    mis-read: a tracked path may contain a space, a quote or a newline."""
+    p = subprocess.run(["git", "-C", root, "ls-files", "-z"],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if p.returncode != 0:
+        return []
+    return [os.fsdecode(b) for b in p.stdout.split(b"\0") if b]
+
+
+def read_file(root, rel):
+    """The file's bytes, or None when it is unreadable (a tracked file deleted
+    from the worktree, a broken symlink, a submodule's gitlink)."""
+    try:
+        with open(os.path.join(root, rel), "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def has_nul(data):
+    """A NUL in the first 8 KiB makes it a binary file: skipped whole, in every
+    count and every scan, so the report stays a text report."""
+    return b"\0" in data[:_HEAD_BYTES]
+
+
+def count_lines(data):
+    """Newlines, plus one for a last line with no trailing newline."""
+    if not data:
+        return 0
+    n = data.count(b"\n")
+    return n + 1 if not data.endswith(b"\n") else n
+
+
+def in_excluded_dir(rel):
+    return any(part in _EXCLUDED_DIRS for part in rel.split("/")[:-1])
+
+
+def stem(rel):
+    """The behaviour tokens of a test file's name: the basename without its
+    extension, lowercased, split on every run of non-alphanumeric characters,
+    without the leading `test`/`tests` token and without any all-digit token
+    (the issue number is not part of what a test covers)."""
+    base = os.path.splitext(rel.rsplit("/", 1)[-1])[0].lower()
+    toks = [t for t in _SPLIT.split(base) if t]
+    while toks and toks[0] in ("test", "tests"):
+        toks.pop(0)
+    return [t for t in toks if not t.isdigit()]
+
+
+def longest_run(a, b):
+    """The length of the longest token run that appears contiguously in both."""
+    best = 0
+    for i in range(len(a)):
+        for j in range(len(b)):
+            k = 0
+            while i + k < len(a) and j + k < len(b) and a[i + k] == b[j + k]:
+                k += 1
+                best = max(best, k)
+    return best
+
+
+def proposed_target(rel):
+    """The `new:` sibling a ticket-named file with no fold target would become."""
+    d = rel.rsplit("/", 1)[0]
+    d = d + "/" if d else ""
+    s = stem(rel)
+    name = "test-" + "-".join(s) if s else "test-uncategorized"
+    return "new:%s%s%s" % (d, name, os.path.splitext(rel)[1])
+
+
+def target_of(rel, candidates):
+    """The non-ticket candidate sharing the longest contiguous stem-token run
+    with `rel` (at least one token; ties go to the alphabetically first path),
+    else the proposed `new:` sibling."""
+    s = stem(rel)
+    best_len, best = 0, None
+    if s:
+        for path in sorted(candidates):
+            n = longest_run(s, candidates[path])
+            if n > best_len:
+                best_len, best = n, path
+        if best_len >= 1:
+            return best
+    return proposed_target(rel)
+
+
+def flagged_funcs(data):
+    """The column-0 top-level test defs whose own name carries `AC`+a digit or a
+    run of 3+ digits: a test named after the criterion or the ticket instead of
+    the behaviour it checks."""
+    out = []
+    for line in data.decode("utf-8", "replace").split("\n"):
+        for rx in pipeline_footprint._FUNCS:
+            m = rx.match(line)
+            if m:
+                if _FLAG.search(m.group(1)):
+                    out.append(m.group(1))
+                break
+    return out
+
+
+def audit(root):
+    """Walk the tree once. Returns (test_files, test_lines, prod_lines, ticket,
+    candidates, funcs): `ticket` holds the ticket-named candidate paths,
+    `candidates` the others as path -> stem (the fold targets), `funcs` the
+    flagged defs as (path, name)."""
+    test_files, test_lines, prod_lines, ticket, candidates, funcs = \
+        [], 0, 0, [], {}, []
+    for rel in tracked_files(root):
+        data = read_file(root, rel)
+        if data is None or has_nul(data):
+            continue
+        if pipeline_footprint.is_test_path(rel) and not in_excluded_dir(rel):
+            test_files.append(rel)
+            test_lines += count_lines(data)
+            funcs += [(rel, n) for n in flagged_funcs(data)]
+            if _TICKET.search(os.path.splitext(rel.rsplit("/", 1)[-1])[0]):
+                ticket.append(rel)
+            else:
+                candidates[rel] = stem(rel)
+        else:
+            prod_lines += count_lines(data)
+    return test_files, test_lines, prod_lines, ticket, candidates, funcs
+
+
+def main(argv):
+    groups = False
+    if argv[:1] == ["--groups"]:
+        groups, argv = True, argv[1:]
+    if argv:
+        sys.stderr.write("test-audit: unexpected argument: %s\n" % argv[0])
+        return 2
+    root = repo_root()
+    if root is None:
+        sys.stderr.write("test-audit: not a git repository\n")
+        return 1
+
+    test_files, test_lines, prod_lines, ticket, candidates, funcs = audit(root)
+    targets = {rel: target_of(rel, candidates) for rel in ticket}
+    if not groups:
+        out = ["test-files %d" % len(test_files),
+               "test-lines %d" % test_lines,
+               "prod-lines %d" % prod_lines,
+               "ratio n/a" if prod_lines == 0
+               else "ratio %.2f" % (test_lines / prod_lines)]
+        out += ["ticket-file %s target=%s" % (rel, targets[rel])
+                for rel in sorted(ticket, key=lambda p: (targets[p], p))]
+        out += ["ticket-func %s %s" % fn for fn in sorted(funcs)]
+        sys.stdout.write("\n".join(out) + "\n")
+        return 0
+
+    by_target = {}
+    for rel in ticket:
+        by_target.setdefault(targets[rel], []).append(rel)
+    lines = ["\t".join([t, str(len(by_target[t]))] + sorted(by_target[t]))
+             for t in sorted(by_target, key=lambda k: (-len(by_target[k]), k))]
+    sys.stdout.write("".join(line + "\n" for line in lines))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

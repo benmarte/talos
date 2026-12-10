@@ -185,8 +185,8 @@ assert_contains "$OUT" "test-audit" "AC6 talos.sh help lists test-audit"
 # ── AC7 ticket-file lines and their fold targets ───────────────────────────────
 run_audit
 assert_eq "ticket-file tests/test-alpha-111.sh target=new:tests/test-alpha.sh
-ticket-file tests/test-zeta-222.sh target=new:tests/test-zeta.sh
 ticket-file tests/test_747.py target=new:tests/test-uncategorized.py
+ticket-file tests/test-zeta-222.sh target=new:tests/test-zeta.sh
 ticket-file tests/test_greet_747.py target=tests/test_greet.py
 ticket-file tests/test_greet_900.py target=tests/test_greet.py
 ticket-file tests/test_red_check_777.py target=tests/test_red_check.py" \

@@ -1041,6 +1041,21 @@ _talos_help_text() {
                                      records only; --refresh first reads the provider:
                                      one collect, the merged PRs of the last 7 days;
                                      --forget drops <slug> from the registry, forgot=<slug>)
+  test-audit [--file-issues] [--max N]
+                                     the checkout's own test suite, audited for
+                                     bloat (#1311), read-only: test-files,
+                                     test-lines, prod-lines, ratio; one
+                                     ticket-file <path> target=<behaviour file>
+                                     line per test file named after a ticket
+                                     (`new:` plus a proposed sibling when it
+                                     folds into nothing); one ticket-func line
+                                     per top-level test def named after a
+                                     criterion id or an issue number.
+                                     --file-issues files one cleanup issue per
+                                     fold target, biggest fold first, at most
+                                     --max N of them (default 5), skipping a
+                                     target whose issue is still open; the
+                                     issues carry no label, so none starts a run
   settings [--repo DIR] [--port N] [--no-open]
                                      the settings pages of the one served dashboard:
                                      shows and edits every config
@@ -6963,6 +6978,19 @@ _talos_map() {
   _talos_flush
 }
 
+# test-audit [--file-issues] [--max N] (#1311): the checkout's own test suite,
+# audited for bloat, and the per-target cleanup issues the audit can file. Report
+# mode writes nothing at all; --file-issues writes only through the provider, and
+# with no label on the issues it files. Like `map` it dispatches no stage, so it
+# needs no runner CLI on PATH (#907). Not exec'd, so prepare's scratch directory
+# (the issue bodies) is removed by the EXIT trap on every way out.
+_talos_test_audit() {
+  export TALOS_PROFILE_RUNNER_OPTIONAL=1
+  _talos_prepare test-audit pipeline-criteria.sh pipeline-vcs.sh \
+    pipeline_footprint.py pipeline_test_audit.py
+  bash "$SCRIPT_DIR/pipeline-criteria.sh" test-audit "$@"
+}
+
 # _talos_dashboard <ui|settings> [args...]: the one launcher of the served
 # dashboard (#1237). `ui` names this checkout's dashboard page, `settings` its
 # settings page; both exec the same server, and the server prints the URL of the
@@ -10052,8 +10080,8 @@ _talos_run_draft_complete() {
 verb="${1:-}"
 [ "$#" -eq 0 ] || shift
 
-# Only `map` and `ui` may relax the runner check (#907); an inherited value
-# never reaches run, prompt, next or any stage.
+# Only `map`, `ui` and `test-audit` may relax the runner check (#907); an
+# inherited value never reaches run, prompt, next or any stage.
 unset TALOS_PROFILE_RUNNER_OPTIONAL
 
 # A verb that writes makes the collected state stale (#554): empty the run's copy first.
@@ -10069,6 +10097,7 @@ case "$verb" in
   prompt) _talos_prompt "$@" ;;
   done) _talos_done "$@" ;;
   map) _talos_map "$@" ;;
+  test-audit) _talos_test_audit "$@" ;;
   settings) _talos_settings "$@" ;;
   ui) _talos_ui "$@" ;;
   state) _talos_state "$@" ;;
