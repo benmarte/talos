@@ -96,7 +96,11 @@ assert_contains "$(read_err issues.max_parallel)" "unknown config key 'agents.ma
 # ── AC3: a value that is not a positive integer is config-invalid ────────────
 check_invalid() {  # <json value> <label>
   local v="$1" label="$2" err rc
-  set_repo "{\"issues\": {\"max_parallel\": 4}, \"agents\": {\"profile\": \"local\", \"profiles\": {\"local\": {\"runner\": \"claude\", \"mode\": \"native\", \"max_parallel\": $v}}}}}"
+  set_repo "{\"issues\": {\"max_parallel\": 4}, \"agents\": {\"profile\": \"local\", \"profiles\": {\"local\": {\"runner\": \"claude\", \"mode\": \"native\", \"max_parallel\": $v}}}}"
+  # A config that does not parse is treated as absent, which would make every
+  # check below pass for the wrong reason: name the fixture as the cause.
+  python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' talos.pipeline.json \
+    || fail "AC3 $label: the fixture parses" "not valid JSON: $(cat talos.pipeline.json)"
   err="$(env TALOS_HOME="$USERHOME" bash "$CONFIG" --dump 2>&1 >/dev/null)"; rc=$?
   assert_eq "4" "$rc" "AC3 $label: --dump exits 4"
   assert_eq "1" "$(printf '%s\n' "$err" | grep -c '^pipeline-config:')" \
