@@ -137,6 +137,7 @@
 35 test-draft-complete-qa-fresh.sh
 108 test-draft-stage-order.sh
 14 test-e2e-artifacts-776.sh
+2 test-e2e-journey-specs.sh
 83 test-e2e-pipeline.sh
 5 test-env-allowlist.sh
 44 test-env-qa-keys.sh
