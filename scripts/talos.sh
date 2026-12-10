@@ -488,9 +488,10 @@
 #         by anything else it fails the start, never another port; a value outside
 #         1024-65535 is a config error), else the port saved in
 #         <TALOS_HOME>/ui.bind.json is reused when it is free, else the OS picks
-#         one, and what was bound is saved for the next start (#1287). The saved token rides only with the port
-#         it was published on: a start that lands on another port mints a fresh
-#         one, so a URL someone else answers grants nothing here. It
+#         one, and what was bound is saved for the next start (#1287). The saved
+#         token rides only with the port it was published on: a start that lands
+#         on another port mints a fresh one, so a URL someone else answers grants
+#         nothing here. It
 #         prints `settings=http://127.0.0.1:<port>/project/<slug>?t=<token>`, the
 #         settings page of this checkout's project, or `/global?t=<token>` when the
 #         registry names no entry for it; then serves until

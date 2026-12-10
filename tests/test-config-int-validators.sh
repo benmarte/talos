@@ -38,7 +38,8 @@ BOUNDS="verify.timeout_ms:1:86400000 verify.ci_wait_s:1:86400 hooks.timeout_s:1:
 notifications.cmd_timeout_s:1:86400 notifications.buzz_timeout_s:1:3600
 limits.max_fix_attempts:1:100 limits.max_total_dispatches:1:1000 limits.same_area_rounds:1:100
 execution.worktree_warn_threshold:0:10000 execution.context_budget_tokens:0:100000000 board.project_number:1:2147483647
-agents.stage_timeout_s:60:86400 agents.context_window:1024:100000000 verify.e2e_artifacts.max_files:1:1000 verify.e2e_artifacts.max_mb:1:10240 verify.walk.max_mb:1:10240"
+agents.stage_timeout_s:60:86400 agents.context_window:1024:100000000 verify.e2e_artifacts.max_files:1:1000 verify.e2e_artifacts.max_mb:1:10240 verify.walk.max_mb:1:10240
+dashboard.port:1024:65535"
 BOUNDS="$(printf '%s' "$BOUNDS" | tr '\n' ' ')"
 OWN="limits.tokens_per_issue agents.provider_down_s agents.roles.*.stage_timeout_s agents.roles.*.context_window"
 CONSUMER="issues.max_parallel limits.max_retries merge.queue_timeout_s merge.queue_retry merge.queue_lock_ttl_s merge.queue_precheck_timeout_s"
@@ -62,14 +63,16 @@ done
 assert_eq "" "$_unbucketed" "every int row of the table has a validator, an owner or a consumer that rejects bad values"
 
 cfg_json() { printf '%s\n' "$1" > "$PROJ/talos.pipeline.json"; }
-# set KEY RAWJSON -- write {"a":{"b":RAW}} for KEY a.b (pure bash: no spawn per call)
+# set KEY RAWJSON -- write {"a":{"b":RAW}} for KEY a.b (pure bash: no spawn per call),
+# into the repo file, or the global one for a user-scoped key (#1296).
 set_key() {
-  local _sk_open="" _sk_close="" _sk_rest="$1" _sk_part
+  local _sk_open="" _sk_close="" _sk_rest="$1" _sk_part _sk_file="$PROJ/talos.pipeline.json"
+  _talos_defaults_row "$1" && [ "$_TD_SCOPE" = "user" ] && _sk_file="$TALOS_HOME/talos.pipeline.json"
   while [ "${_sk_rest#*.}" != "$_sk_rest" ]; do
     _sk_part="${_sk_rest%%.*}"; _sk_rest="${_sk_rest#*.}"
     _sk_open="$_sk_open{\"$_sk_part\":"; _sk_close="$_sk_close}"
   done
-  printf '%s{"%s":%s}%s\n' "$_sk_open" "$_sk_rest" "$2" "$_sk_close" > "$PROJ/talos.pipeline.json"
+  printf '%s{"%s":%s}%s\n' "$_sk_open" "$_sk_rest" "$2" "$_sk_close" > "$_sk_file"
 }
 probe() {  # KEY -> the cached cfg() value
   bash -c 'SCRIPT_DIR="$1"; . "$SCRIPT_DIR/pipeline-cfg-cache.sh"; printf "%s" "$(cfg "$2")"' _ "$SCRIPTS" "$1" 2>/dev/null
@@ -98,6 +101,7 @@ for spec in $BOUNDS; do
     assert_contains "$(cat "$SANDBOX/err")" "pipeline-config: $key must be" "$key: $bad warns and names the key"
     assert_eq "$want" "$(probe "$key")" "$key: $bad falls back to the table default through cfg() too"
   done
+  rm -f "$TALOS_HOME/talos.pipeline.json"
 done
 assert_file_absent "$PROJ/PWNED" "a shell metacharacter in an integer key never ran"
 

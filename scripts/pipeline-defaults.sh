@@ -385,8 +385,9 @@ _talos_known_keys_json() {
 
 # _talos_scope_env_json -- the rows that matter to the python loader as a JSON
 # array of [key, scope, env-var] triples: every repo- or user-scoped key and
-# every key that has an env override. pipeline-config.sh prepends it to the shared loader
-# (_CFG_LOADER_PY) so the python side never carries its own copy of either list.
+# every key that has an env override. pipeline-config.sh prepends it to the
+# shared loader (_CFG_LOADER_PY) so the python side never carries its own copy
+# of either list.
 _talos_scope_env_json() {
   local _row _out="[" _sep=$'\n  ' _f _key _scope _env
   _talos_defaults_split

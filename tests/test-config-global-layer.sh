@@ -47,7 +47,7 @@ src = open(sys.argv[1]).read()
 m = re.search(r"<<'(TALOS_\w+)' \|\| true\n(.*?)\n\1\n", src, re.S)
 rows = [r.split("\t") for r in m.group(2).split("\n")]
 repo = sorted(r[0] for r in rows if len(r) == 6 and r[5] == "repo")
-bad = ["%s: scope %r" % (r[0], r[5]) for r in rows if len(r) == 6 and r[5] not in ("any", "repo")]
+bad = ["%s: scope %r" % (r[0], r[5]) for r in rows if len(r) == 6 and r[5] not in ("any", "repo", "user")]
 print("\n".join(bad))
 print("--REPO--")
 print("\n".join(repo))
@@ -120,7 +120,7 @@ verify.walk.require_video
 verify.walk.specs
 verify.walk.ui_paths"
 assert_eq "$EXPECTED_REPO" "$(printf '%s\n' "$_scope_out" | sed '1,/^--REPO--$/d')" "the repo-only set is exactly the owner-approved list (hooks.* and notifications.cmd stay global)"
-assert_eq "" "$(printf '%s\n' "$_scope_out" | sed '/^--REPO--$/,$d')" "every table row's scope is any or repo"
+assert_eq "" "$(printf '%s\n' "$_scope_out" | sed '/^--REPO--$/,$d')" "every table row's scope is any, repo or user"
 
 # ── (a) global-only keys are read; the repo overrides key by key ─────────────
 GLOBAL_ANY='{"pr":{"draft":false},"limits":{"max_fix_attempts":5,"warn_at":0.5,"tokens_per_issue":9000},"spend":{"comment":false},"events":{"enabled":false,"path":"g/e.jsonl"},"verify":{"ci_wait_s":321,"targeted":false},"hooks":{"pre_dispatch":"echo hi","timeout_s":9},"notifications":{"cmd":"echo n","slack_channel":"CGLOBAL"},"issues":{"max_parallel":3}}'
