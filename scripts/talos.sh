@@ -484,11 +484,14 @@
 #         `settings [--repo DIR] [--port N] [--no-open]` runs the same server as
 #         `ui` (see it for the record, the one-server rule, the saved address
 #         and the routes) in the foreground, bound to 127.0.0.1 only: a --port
-#         given wins, else the port saved in <TALOS_HOME>/ui.bind.json is reused
-#         when it is free, else the OS picks one, and what was bound is saved
-#         for the next start (#1287). The saved token rides only with the port
-#         it was published on: a start that lands on another port mints a fresh
-#         one, so a URL someone else answers grants nothing here. It
+#         given wins, else `dashboard.port` of the global config file (#1296: held
+#         by anything else it fails the start, never another port; a value outside
+#         1024-65535 is a config error), else the port saved in
+#         <TALOS_HOME>/ui.bind.json is reused when it is free, else the OS picks
+#         one, and what was bound is saved for the next start (#1287). The saved
+#         token rides only with the port it was published on: a start that lands
+#         on another port mints a fresh one, so a URL someone else answers grants
+#         nothing here. It
 #         prints `settings=http://127.0.0.1:<port>/project/<slug>?t=<token>`, the
 #         settings page of this checkout's project, or `/global?t=<token>` when the
 #         registry names no entry for it; then serves until
@@ -535,7 +538,8 @@
 #         carries its own talos.pipeline.json (`dashboard: starting`,
 #         one start at a time behind <TALOS_HOME>/ui.start.lock), and it is the
 #         same command: it exits when the page stops being looked at, and
-#         dashboard.autostart: false stops the status line starting anything.
+#         dashboard.autostart: false stops the status line starting anything, and
+#         a busy `dashboard.port` shows `dashboard: port <N> busy` instead.
 #         Same token, cookie, idle exit and `settings: closed` line as `settings`.
 # ui-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)
@@ -671,8 +675,21 @@
 #         uncommitted tracked changes is skipped (stderr `lane skip <path>
 #         reason=dirty`). The run then works in that home and releases the claim
 #         on every exit (TERM and INT included), keeping it across the exec after
-#         a merge. No free home: `stop action=wait reason=no-free-lane`, exit 0,
-#         before any `next`. `run --wait-retry` (or `run.on_wait: retry`) turns a
+#         a merge. With no free marked home, `auto` creates one on demand (#1309):
+#         when fewer than `run.max_lanes` (default 4) dirs under `run.lanes_dir`
+#         carry `.talos-lane-auto`, `git worktree add --detach` the next
+#         `<repo dir>-lane-<n>` at `origin/<base_branch>`, mark it `.talos-lane-home`
+#         and `.talos-lane-auto`, and claim it. Only at the cap is there no free
+#         home: `stop action=wait reason=no-free-lane`, exit 0, before any `next`.
+#         At the run's final exit (a normal end, `stop`, SIGTERM or `run --stop`,
+#         never the exec after a merge) an auto lane that is clean and fully pushed
+#         is removed -- directory, `git worktree list` record and the pushed
+#         branches it checked out; a dirty one (a new, untracked, non-ignored file
+#         counts) or unpushed one is kept, markers and all, with one
+#         stderr line `talos: lane kept why=dirty|unpushed path=<p>` (a later
+#         `--lane auto` reclaims it once free). A home without `.talos-lane-auto`
+#         is never removed; at final exit, on a branch, clean and fully pushed, it
+#         is left detached at `origin/<base_branch>` so it cannot hold a PR branch. `run --wait-retry` (or `run.on_wait: retry`) turns a
 #         terminal `action=wait` of the pass loop into a sleep and another `next`
 #         (a retried pass is not counted): `retry_after_s` (at most 900 s) or 60 s
 #         doubling to 900, reset by a pass that dispatches or merges, with one
@@ -937,6 +954,11 @@ _talos_prepare() {
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
 
   . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+  # run --lane (#1309): that source reset the exit hooks and replaced the EXIT
+  # trap, so the lane's hook goes back, ahead of the scratch removal and before
+  # any stop below. run's own call only: a subshell must never retire the lane.
+  [ "$_name" != run ] || [ -z "${_TALOS_LANE_DIR:-}" ] \
+    || _TALOS_EXIT_HOOKS=("_talos_lane_end" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
   if [ -z "${_CFG_CACHE_DIR:-}" ] || [ ! -d "$_CFG_CACHE_DIR" ]; then
     _talos_stop scratch-unavailable
   fi
@@ -7131,8 +7153,6 @@ print(last)' "$_TALOS_OUT" 2>/dev/null)"
   # This run's lane record goes before the render, unless the run goes on by exec (#878).
   [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_lane clear
   [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_run_pidfile clear
-  # The lane home's claim (#1217), unless the run goes on by exec.
-  [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_lane_release
   # The run_end event, before the render so the map reads it. Best effort, silent.
   [ -z "$_end" ] || [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "$_end" ${_TALOS_RUN_ISSUE:+--issue "$_TALOS_RUN_ISSUE"} >/dev/null 2>&1 || :
@@ -7541,18 +7561,151 @@ _talos_lane_claim() {
     else
       case "$_root" in /*) ;; *) _root="${_top:-$PWD}/$_root" ;; esac
     fi
-  else
-    _dir="$1"
+    # A free marked home first (#1217); creating one is only the fallback (#1309).
+    _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "" "$_root" "$_top")" \
+      && [ -n "$_out" ] && [ -d "$_out" ] && { _TALOS_LANE_DIR="$_out"; return 0; }
+    _talos_lane_create "$_root" "$_top"
+    return
   fi
-  _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_dir" "$_root" "$_top")" || return 1
+  _dir="$1"
+  _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_dir" "" "$_top")" || return 1
   [ -n "$_out" ] && [ -d "$_out" ] || return 1
   _TALOS_LANE_DIR="$_out"
+}
+
+# _talos_lane_create <lanes-root> <top>: no marked home was free, so create one
+# (#1309) -- a detached `git worktree add` at origin/<base_branch> under the lanes
+# root, named <repo dir>-lane-<n> (the smallest free n), carrying the empty
+# markers .talos-lane-home and .talos-lane-auto -- then claim it. Capped by
+# run.max_lanes (default 4): when that many dirs under the root already carry
+# .talos-lane-auto, create nothing and fail (rc 1), so the caller answers
+# no-free-lane. The fetch of the base branch is best effort; the worktree is made
+# at the local origin/<base_branch>, and creation fails (never a detached HEAD at
+# the driver's own commit) when that ref does not resolve. rc 0 with the new lane
+# in _TALOS_LANE_DIR.
+_talos_lane_create() {
+  local _root="$1" _top="$2" _max _n _c _d _repo _base _path _out
+  [ -n "$_root" ] && [ -n "$_top" ] || return 1
+  _max="$(bash "$SCRIPT_DIR/pipeline-config.sh" run.max_lanes)" || _max=""
+  case "$_max" in '' | *[!0-9]*) _max=4 ;; esac
+  _c=0
+  for _d in "$_root"/*/; do
+    [ -f "${_d}.talos-lane-auto" ] && _c=$((_c + 1))
+  done
+  [ "$_c" -lt "$_max" ] || return 1
+  _repo="$(basename "$_top")"
+  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
+  [ -n "$_base" ] || _base="main"
+  git -C "$_top" fetch -q origin "$_base" 2>/dev/null || :
+  git -C "$_top" rev-parse --verify -q "refs/remotes/origin/$_base" >/dev/null || return 1
+  _n=1
+  while [ -e "$_root/$_repo-lane-$_n" ]; do _n=$((_n + 1)); done
+  _path="$_root/$_repo-lane-$_n"
+  if ! git -C "$_top" worktree add --detach "$_path" "refs/remotes/origin/$_base" >/dev/null 2>&1; then
+    _n=$((_n + 1)); _path="$_root/$_repo-lane-$_n"
+    git -C "$_top" worktree add --detach "$_path" "refs/remotes/origin/$_base" >/dev/null 2>&1 || return 1
+  fi
+  # The auto marker before the home marker a scanner looks for, so a driver that
+  # finds this home always sees it is an auto lane.
+  if ! { : > "$_path/.talos-lane-auto" && : > "$_path/.talos-lane-home"; } 2>/dev/null; then
+    git -C "$_top" worktree remove --force "$_path" >/dev/null 2>&1 || :
+    return 1
+  fi
+  # A failed claim leaves the directory: another driver may have taken it first.
+  _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_path" "" "$_top")" || return 1
+  [ -n "$_out" ] && [ -d "$_out" ] || return 1
+  _TALOS_LANE_DIR="$_out"
+}
+
+# _talos_lane_end: the lane's exit hook (#1309): retire the lane while the claim
+# is still held, then release it. Nothing on the image that goes on by exec.
+_talos_lane_end() {
+  [ -z "${_TALOS_RUN_CONTINUES:-}" ] || return 0
+  _talos_lane_cleanup
+  _talos_lane_release
 }
 
 # _talos_lane_release: drop this run's claim (best effort, any number of times).
 _talos_lane_release() {
   [ -n "${_TALOS_LANE_DIR:-}" ] || return 0
   python3 -I -c "$_TALOS_LANE_PY" release "$$" "$_TALOS_LANE_DIR" 2>/dev/null || :
+}
+
+# _talos_lane_refs <lane>: the local branch refs this lane checked out, from its
+# own HEAD reflog plus the branch it is on. refs/heads/ is shared by every
+# worktree of the repo, so it never says which branches are the lane's; logs/HEAD
+# is the lane's alone. rc 1 when the reflog cannot be read.
+_talos_lane_refs() {
+  local _log _b
+  _log="$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null)" || return 1
+  {
+    sed -n 's/^checkout: moving from [^ ]* to //p' <<<"$_log"
+    git -C "$1" symbolic-ref -q HEAD | sed 's|^refs/heads/||'
+  } | sort -u | while IFS= read -r _b; do
+    ! git -C "$1" show-ref --verify -q "refs/heads/$_b" || printf 'refs/heads/%s\n' "$_b"
+  done
+}
+
+# _talos_lane_cleanup: at the run's final exit (never the image exec'd after a
+# merge), retire the lane home this run used (#1309). An auto lane (carrying
+# .talos-lane-auto) that is clean and fully pushed is removed -- the directory
+# gone, no `git worktree list` record, the branches it checked out
+# (_talos_lane_refs) deleted -- from the main worktree; a dirty or unpushed one is
+# kept with its markers and exactly one stderr line. Dirty here also means a new,
+# untracked, non-ignored file (Talos's own markers aside): unlike a claim, which
+# ignores untracked files, removal would delete it. A git read that fails keeps
+# the lane (unpushed): never delete what cannot be shown to be pushed. A hand home
+# (no .talos-lane-auto) is never removed; on a clean, fully-pushed branch it is
+# left detached at origin/<base_branch> so it can never hold a PR branch. Best
+# effort; called while this run still holds the claim, so no other driver takes
+# the lane while it goes.
+_talos_lane_cleanup() {
+  local lane="$_TALOS_LANE_DIR" _main _base _b _o _s _refs _r _why=""
+  [ -n "$lane" ] && [ -d "$lane" ] || return 0
+  _main="$(git -C "$lane" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed -n '1p')"
+  [ -n "$_main" ] && [ -d "$_main" ] || _main="$lane"
+  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
+  [ -n "$_base" ] || _base="main"
+  if [ -f "$lane/.talos-lane-auto" ]; then
+    # Unlike a claim, removal destroys: a new, untracked file is unsaved work too.
+    # Talos's own markers are named, since info/exclude may not list them yet.
+    if ! _s="$(git -C "$lane" status --porcelain --untracked-files=normal -- . \
+          ':(exclude).talos-lane-home' ':(exclude).talos-lane-auto' ':(exclude).talos-lane-claim' 2>/dev/null)"; then
+      _why=unpushed
+    elif [ -n "$_s" ]; then
+      _why=dirty
+    elif ! _refs="$(_talos_lane_refs "$lane")"; then
+      _why=unpushed
+    else
+      # Ref names hold no space or glob character, so the list splits safely.
+      for _r in HEAD $_refs; do
+        _o="$(git -C "$lane" rev-list "$_r" --not --remotes 2>/dev/null)" && [ -z "$_o" ] \
+          || { _why=unpushed; break; }
+      done
+    fi
+    if [ -n "$_why" ]; then
+      printf 'talos: lane kept why=%s path=%s\n' "$_why" "$lane" >&2
+      return 0
+    fi
+    cd "$_main" 2>/dev/null || return 0
+    if git -C "$_main" worktree remove --force "$lane" >/dev/null 2>&1; then
+      git -C "$_main" worktree prune >/dev/null 2>&1 || :
+      # Each was shown pushed above; git refuses one another worktree holds.
+      for _r in $_refs; do
+        [ "$_r" = "refs/heads/$_base" ] || git -C "$_main" branch -D "${_r#refs/heads/}" >/dev/null 2>&1 || :
+      done
+    else
+      printf 'talos: lane kept why=remove-failed path=%s\n' "$lane" >&2
+    fi
+    return 0
+  fi
+  # A hand home: never removed. Detach it off a clean, fully-pushed branch.
+  git -C "$lane" symbolic-ref -q HEAD >/dev/null 2>&1 || return 0
+  _s="$(git -C "$lane" status --porcelain --untracked-files=no 2>/dev/null)" && [ -z "$_s" ] || return 0
+  _b="$(git -C "$lane" symbolic-ref --short HEAD 2>/dev/null)" || return 0
+  _o="$(git -C "$lane" rev-list "refs/heads/$_b" --not --remotes 2>/dev/null)" || return 0
+  [ -z "$_o" ] || return 0
+  git -C "$lane" checkout --detach "refs/remotes/origin/$_base" >/dev/null 2>&1 || :
 }
 
 # _talos_run_wait_retry <wait line>: the sleep of `run --wait-retry` before the
@@ -7767,7 +7920,7 @@ _talos_run_loop() {
     printf 'stop=requested\n'
     return 0
   fi
-  local _argv=("$@") _lane="" _i
+  local _argv=("$@") _lane=""
   _RUN_ON_WAIT=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -7798,25 +7951,6 @@ _talos_run_loop() {
   case "${TALOS_RUN_LANE_DIR:-}" in "$$:"?*) [ -n "$_lane" ] || _lane="${TALOS_RUN_LANE_DIR#*:}" ;; esac
   case "${TALOS_RUN_ON_WAIT:-}" in "$$:retry") _RUN_ON_WAIT=retry ;; esac
   unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT
-  # #1217: `--lane auto|<dir>` claims a lane home before anything else runs, and
-  # the run works there. The claim names this pid, which the setpgid exec below
-  # and the exec after a merge keep, so each new image adopts its own claim
-  # (`--lane auto` becomes `--lane <home>`). No free home ends the run on a wait,
-  # before any `next`. Until the exit hooks exist, the EXIT trap releases it.
-  if [ -n "$_lane" ]; then
-    if ! _talos_lane_claim "$_lane"; then
-      printf 'stop action=wait reason=no-free-lane\n'
-      exit 0
-    fi
-    # A TERM or INT ends the run through its exit hooks, which release the claim.
-    trap '_talos_lane_release' EXIT
-    trap 'exit 143' TERM
-    trap 'exit 130' INT
-    cd "$_TALOS_LANE_DIR" || exit 1
-    for _i in "${!_argv[@]}"; do
-      [ "${_argv[$_i]}" != --lane ] || _argv[$((_i + 1))]="$_TALOS_LANE_DIR"
-    done
-  fi
   # #1134 (from #1139): each run is the leader of its own process group, so
   # `run --stop --now` signals this run's driver and its stage children (claude,
   # pi and theirs) and nothing else on the host. setpgid, not setsid: the run
@@ -7834,6 +7968,23 @@ except OSError:
 os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]+"${_argv[@]}"}
   fi
   unset TALOS_RUN_PGROUP_DONE
+  # #1217: `--lane auto|<dir>` claims a lane home before anything else runs, and
+  # the run works there. The claim names this pid, which the exec after a merge
+  # keeps, so the new image adopts its own claim. No free home ends the run on a
+  # wait, before any `next`. A TERM or INT is only noted until the exit hooks
+  # know the lane (#1309): acted on sooner, it would leave the lane behind.
+  local _sig=""
+  if [ -n "$_lane" ]; then
+    trap '_talos_lane_end' EXIT
+    trap '_sig=143' TERM
+    trap '_sig=130' INT
+    if ! _talos_lane_claim "$_lane"; then
+      [ -z "$_sig" ] || exit "$_sig"
+      printf 'stop action=wait reason=no-free-lane\n'
+      exit 0
+    fi
+    cd "$_TALOS_LANE_DIR" || exit 1
+  fi
   # A stop request left over from before this run is not for it; the pass after
   # a merge's exec is the same run and keeps it.
   _stopf="$(_talos_run_stop_file 2>/dev/null)" || _stopf=""
@@ -7850,6 +8001,12 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh pipeline-agent.sh \
                      pipeline-notify.sh pipeline-hooks.sh pipeline-events.sh
   _TALOS_RL_MODE=run
+  # The lane's exit hook is in place (_talos_prepare): act on a TERM or INT now.
+  if [ -n "$_TALOS_LANE_DIR" ]; then
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    [ -z "$_sig" ] || exit "$_sig"
+  fi
   _talos_run_base_config
   # #517: self-ignore the deliberately in-tree .talos/ files (per-worktree
   # .talos/env, providers.json) via info/exclude before

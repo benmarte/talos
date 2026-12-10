@@ -123,6 +123,7 @@
 0 test-criteria-map-diagnostics.sh
 1 test-criteria-marker-position.sh
 6 test-criteria-same-715.sh
+25 test-dashboard-port-setting.sh
 40 test-dashboard-redesign.sh
 96 test-dev-checklist-831.sh
 6 test-dev-final-verify-951.sh
@@ -353,6 +354,7 @@
 22 test-run-fix-round-worktree-1220.sh
 42 test-run-id-740.sh
 40 test-run-lane-claim.sh
+38 test-run-lane-lifecycle.sh
 52 test-run-repeat-stamped-671.sh
 25 test-run-stop-now-1139.sh
 20 test-run-stop-waits-1134.sh
