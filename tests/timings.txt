@@ -122,6 +122,7 @@
 0 test-criteria-map-diagnostics.sh
 1 test-criteria-marker-position.sh
 6 test-criteria-same-715.sh
+25 test-dashboard-port-setting.sh
 40 test-dashboard-redesign.sh
 96 test-dev-checklist-831.sh
 6 test-dev-final-verify-951.sh

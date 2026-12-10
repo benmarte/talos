@@ -87,6 +87,9 @@ with open(path, "w") as handle:
 os.chmod(path, 0o600)' "$GHOME" "$1" "$2" "$3"
 }
 # record_ok -- the gate accepts <TALOS_HOME>/ui.json (talos_ui_record.read()).
+# -B on both helpers: importing from the real scripts dir must write no
+# __pycache__ there (the repo convention; test-spend-format.sh asserts the dir
+# stays clean and shares a CI shard with this file).
 record_ok() {
   python3 -I -B -c 'import sys
 sys.path.insert(0, sys.argv[1])

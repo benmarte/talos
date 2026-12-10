@@ -537,7 +537,8 @@ for P in "$PROJ" "$GLOB"; do
 done
 . "$TALOS_ROOT/scripts/pipeline-defaults.sh"
 printf '%s' "$_TALOS_DEFAULTS_TSV" | grep . > "$BOX/table.tsv"
-awk -F'\t' '$1 != "projects.*" && $1 !~ /^agents\.roles\.\*\./ {print $1}' "$BOX/table.tsv" | sort -u > "$BOX/want.keys"
+# A user-scoped key (#1296) is one choice per machine: the global page only.
+awk -F'\t' '$1 != "projects.*" && $1 !~ /^agents\.roles\.\*\./ && $6 != "user" {print $1}' "$BOX/table.tsv" | sort -u > "$BOX/want.keys"
 q "$PROJ" advanced | sort -u > "$BOX/adv.keys"
 assert_eq "" "$(comm -23 "$BOX/want.keys" "$BOX/adv.keys")" "AC6 Advanced lists every key the old tables listed (project page)"
 assert_eq "" "$(grep -E '^(projects\.|agents\.roles\.)' "$BOX/adv.keys")" "AC6 Advanced leaves out projects.* and the per-role rows"

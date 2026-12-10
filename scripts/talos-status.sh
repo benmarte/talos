@@ -67,6 +67,8 @@
 #          than 30 s) keeps a burst of draws from starting a server each, and
 #          dashboard.autostart: false -- or TALOS_STATUSLINE_LINKS=0 -- leaves
 #          the segment the plain `dashboard: talos.sh ui` and starts nothing.
+#          With `dashboard.port` (#1296, global file) held by something else,
+#          the segment is `dashboard: port <N> busy` and nothing is started.
 #          It never links a page on disk: the link is only ever true because a
 #          server wrote the record it points at.
 #   board  board.url when it is an http(s) URL; else Azure DevOps
@@ -81,7 +83,8 @@
 # (and so without any escape byte).
 #
 # Config (data only, JSON): roles.*, events.path, board.enabled, board.url,
-# board.azure_team, board.azure_board, dashboard.autostart, vcs.provider,
+# board.azure_team, board.azure_board, dashboard.autostart, dashboard.port
+# (global file only), vcs.provider,
 # vcs.repo (else repo) and vcs.azure.org_url / vcs.azure.project from the
 # project's talos.pipeline.json (git toplevel) over
 # ${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json.
@@ -342,6 +345,23 @@ def start_dashboard():
     return True
 
 
+def pinned_port_busy():
+    """The `dashboard.port` (#1296) something else holds, else 0. Read from the
+    global file alone, as the server reads it. A start a draw took a moment ago
+    is that server binding it, not something else. Raises ValueError on a bad
+    value: nothing is to be started, and the command says why."""
+    ui = importlib.import_module("talos_ui_record")
+    port = ui.configured_port(read_json(os.path.join(home, "talos.pipeline.json")))
+    if not port or ui.port_free(port):
+        return 0
+    try:
+        if time.time() - os.stat(os.path.join(home, START_LOCK)).st_mtime <= START_STALE_S:
+            return 0
+    except OSError:
+        pass
+    return port
+
+
 def board_url(provider, repo, az):
     board = section("board")
     if board.get("enabled") is False:
@@ -364,8 +384,9 @@ def board_url(provider, repo, az):
 def link_parts():
     """The link suffix, "" when links are off. Never raises. The dashboard
     always has a segment: the link when a server recorded itself, `starting`
-    when this draw started one, and the command that starts one where nothing
-    is to be started (#1237, #1287)."""
+    when this draw started one, `port N busy` when the pinned port is taken
+    (#1296), and the command that starts one where nothing is to be started
+    (#1237, #1287)."""
     if os.environ.get("TALOS_STATUSLINE_LINKS") == "0":
         return ""
     vcs = section("vcs")
@@ -376,14 +397,17 @@ def link_parts():
     except Exception as e:
         dbg("dashboard link: %s" % type(e).__name__)
         url = ""
-    starting = False
+    state = "dashboard: talos.sh ui"
     if not url:
         try:
-            starting = start_dashboard()
+            busy = pinned_port_busy()
+            if busy:
+                state = "dashboard: port %d busy" % busy
+            elif start_dashboard():
+                state = "dashboard: starting"
         except Exception as e:
             dbg("dashboard start: %s" % type(e).__name__)
-    out = " · " + (osc(url, "dashboard ↗") if url
-                   else "dashboard: starting" if starting else "dashboard: talos.sh ui")
+    out = " · " + (osc(url, "dashboard ↗") if url else state)
     try:
         url = board_url(provider, repo, az)
     except Exception as e:

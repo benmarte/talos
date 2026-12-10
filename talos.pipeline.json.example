@@ -227,6 +227,7 @@
     "enabled": true
   },
 
+  "_note_dashboard_port": "dashboard.port (integer 1024-65535, unset by default) pins the dashboard to one port. It is honoured from the user-level file only (~/.talos/talos.pipeline.json), so it is not set here: a value in a repo file is ignored.",
   "dashboard": {
     "autostart": true
   },

@@ -978,6 +978,7 @@ def _take_projects_section(user, user_path, shown):
     label = "%s: projects.%s" % (shown, repr(slug)[:60])
     body = _drop_secret_shaped(body, "user-level config %s" % label)
     body = _drop_repo_only(_check_agents(body, "user-level config %s" % label), [], label)
+    body = _drop_user_only(body, "user-level config %s" % label)
     if "projects" in body:
         _warn("user-level config %s: projects is read one level deep only -- "
               "ignoring it" % label)
@@ -1064,6 +1065,22 @@ def _drop_repo_model_from_allow(project, what):
     out["agents"] = agents
     return out
 
+# A key of scope "user" (#1296, dashboard.port) is one choice per machine: it is
+# honoured from the top level of the user-level file only, and a copy in the repo
+# file or in a projects.<slug> section is dropped with one note.
+def _drop_user_only(obj, what):
+    for key, scope, _var in _CFG_TABLE:
+        if scope != "user":
+            continue
+        section, leaf = key.split(".")
+        body = obj.get(section)
+        if isinstance(body, dict) and leaf in body:
+            obj = dict(obj)
+            obj[section] = {k: v for k, v in body.items() if k != leaf}
+            _warn("%s: ignoring key '%s' (honoured from the user-level file's top "
+                  "level only)" % (what, key))
+    return obj
+
 def _model_from_problem(url, allow):
     """'' when url may be fetched, else the why= token."""
     import ipaddress
@@ -1141,6 +1158,7 @@ def load_layers(project_path, user_path, env=True):
     project = _check_agents(project, "config %s" % repr(project_path))
     # agents.model_from_allow is the user's own list (#1216): never the repo's.
     project = _drop_repo_model_from_allow(project, "config %s" % repr(project_path))
+    project = _drop_user_only(project, "config %s" % repr(project_path))
     # The per-project layer lives in the user file only (#1209); a `projects`
     # key here names nothing and is dropped with it, so it cannot leak into the
     # resolved config or the dump.
@@ -1310,6 +1328,7 @@ _INT_KEYS = {
     "verify.e2e_artifacts.max_files": ("files", 1, 1000),
     "verify.e2e_artifacts.max_mb": ("megabytes", 1, 10240),
     "verify.walk.max_mb": ("megabytes", 1, 10240),
+    "dashboard.port": ("port", 1024, 65535),
     "run.max_lanes": ("lanes", 1, 1000),
 }
 
