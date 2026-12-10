@@ -8803,7 +8803,7 @@ EOF
 # Sets the caller's _qrc to the exit status, which the QA prompt states (no status
 # is judged here).
 _talos_run_qa_prerun() {
-  local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _cap="$_CFG_CACHE_DIR/qa-run-out.$1" _out _mutated
+  local _pr="$1" _n="$2" _wt="$3" _res="$_CFG_CACHE_DIR/qa-run.$1" _cap="$_CFG_CACHE_DIR/qa-run-out.$1" _out
   _out="$(_talos_qa_run_out "$_wt" "$_pr")"
   rm -f "$_res" "$_cap" || _talos_stop scratch-unavailable
   _guard_collect
@@ -8813,8 +8813,8 @@ _talos_run_qa_prerun() {
     TALOS_QA_RESULTS="$_res" TALOS_ROLE=qa TALOS_ISSUE="$_n" TALOS_PR="$_pr" \
       exec bash "$SCRIPT_DIR/pipeline-criteria.sh" qa-run "$_n" "$_pr"
   ) < /dev/null > "$_cap" 2>&1 || _qrc=$?
-  if _mutated="$(_guard_changed)"; then
-    _talos_emit stop "reason=config-mutated role=qa file=$_mutated"
+  if _guard_changed; then
+    _talos_emit stop "reason=config-mutated role=qa file=$_GUARD_MUTATED"
     _talos_end 1
   fi
   { [ ! -L "$_wt/.talos" ] && mkdir -p "$_wt/.talos" && rm -f "$_out" && cp "$_cap" "$_out"; } \
