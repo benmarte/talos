@@ -419,6 +419,7 @@
 122 test-talos-done.sh
 78 test-talos-env.sh
 65 test-talos-gate.sh
+8 test-talos-lease-renew.sh
 4 test-talos-lease.sh
 61 test-talos-next.sh
 8 test-talos-post-merge-closing-822.sh
