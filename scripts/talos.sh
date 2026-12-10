@@ -680,7 +680,8 @@
 #         At the run's final exit (a normal end, `stop`, SIGTERM or `run --stop`,
 #         never the exec after a merge) an auto lane that is clean and fully pushed
 #         is removed -- directory, `git worktree list` record and the pushed
-#         branches it checked out; a dirty or unpushed one is kept, markers and all, with one
+#         branches it checked out; a dirty one (a new, untracked, non-ignored file
+#         counts) or unpushed one is kept, markers and all, with one
 #         stderr line `talos: lane kept why=dirty|unpushed path=<p>` (a later
 #         `--lane auto` reclaims it once free). A home without `.talos-lane-auto`
 #         is never removed; at final exit, on a branch, clean and fully pushed, it
@@ -7550,7 +7551,9 @@ _talos_lane_refs() {
 # .talos-lane-auto) that is clean and fully pushed is removed -- the directory
 # gone, no `git worktree list` record, the branches it checked out
 # (_talos_lane_refs) deleted -- from the main worktree; a dirty or unpushed one is
-# kept with its markers and exactly one stderr line. A git read that fails keeps
+# kept with its markers and exactly one stderr line. Dirty here also means a new,
+# untracked, non-ignored file (Talos's own markers aside): unlike a claim, which
+# ignores untracked files, removal would delete it. A git read that fails keeps
 # the lane (unpushed): never delete what cannot be shown to be pushed. A hand home
 # (no .talos-lane-auto) is never removed; on a clean, fully-pushed branch it is
 # left detached at origin/<base_branch> so it can never hold a PR branch. Best
@@ -7564,7 +7567,10 @@ _talos_lane_cleanup() {
   _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
   [ -n "$_base" ] || _base="main"
   if [ -f "$lane/.talos-lane-auto" ]; then
-    if ! _s="$(git -C "$lane" status --porcelain --untracked-files=no 2>/dev/null)"; then
+    # Unlike a claim, removal destroys: a new, untracked file is unsaved work too.
+    # Talos's own markers are named, since info/exclude may not list them yet.
+    if ! _s="$(git -C "$lane" status --porcelain --untracked-files=normal -- . \
+          ':(exclude).talos-lane-home' ':(exclude).talos-lane-auto' ':(exclude).talos-lane-claim' 2>/dev/null)"; then
       _why=unpushed
     elif [ -n "$_s" ]; then
       _why=dirty
