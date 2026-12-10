@@ -17,8 +17,7 @@ Done when: the spec comment (criteria, branch name) is posted and
 Without a skill mechanism, follow the steps below.
 
 Read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage`:
-the issue body, the latest stage comment (the validator's verdict) and every
-comment posted after it. If
+the body, the validator's verdict and every later comment. If
 `earlier_comments` (older human comments) is non-zero and you need them, `bash
 scripts/pipeline-vcs.sh read-comments <N>` returns the thread. Then read the relevant code and write a spec as an
 issue comment starting
@@ -31,23 +30,20 @@ issue comment starting
   (QA checks it at head only; its file goes on `Tests:`), or
   `(prose: <reason>)` when it cannot (a doc wording, a process rule, a visual
   judgement with no harness). The developer writes one failing
-  test per `(test)` criterion, named by its id, first:
-  ```
-  - [ ] AC1 an expired token is rejected with 401 (test)
-  - [ ] AC2 the README names the new flag (prose: doc wording, no harness)
-  ```
-  A criterion is `(test)` only for behaviour a user or an attacker can actually hit that is red on the base branch, checked in the code, not taken from the issue; otherwise it is `(prose: ...)`. Behaviour the change must keep (a refactor, "X still works", a criterion true on main by construction) is `(same: <why>)`: green on the base, so `(test)` is vacuous; it still needs a `Tests:` file. A guard whose assertion has to change for the fix is a `(test)` criterion, not `(same)`: the red commit carries its updated assertions. A criterion about test names or count, skipped or removed tests, weakened assertions, files touched, `git diff`, or lint/format/type-check clean is `(prose: ...)`, never `(test)` or `(same)`: no test id carries it and `spec-usable` refuses it. E.g. `the e2e tests keep the same test names and count`.
+  test per `(test)` criterion, named by its id, first.
+  A criterion is `(test)` only for behaviour a user or an attacker can hit that is red on the base branch, checked in the code, not taken from the issue; otherwise it is `(prose: ...)`. Behaviour the change must keep (a refactor, "X still works", a criterion true on main by construction) is `(same: <why>)`: green on the base, so `(test)` is vacuous; it still needs a `Tests:` file. A guard whose assertion has to change for the fix is a `(test)` criterion, not `(same)`: the red commit carries its updated assertions. A criterion about test names or count, skipped or removed tests, weakened assertions, files touched, `git diff`, or lint/format/type-check clean is `(prose: ...)`, never `(test)` or `(same)`: `spec-usable` refuses it. E.g. `the e2e tests keep the same test names and count`.
   Over 3 `(test)` criteria need a `Test cap: <reason>` line. Name tests and files by behaviour, never ticket number (the id still prefixes the case label).
   A lead with batch members (`pipeline-vcs.sh batch-members <N>`): one list for the lead and every member, each criterion naming its issue as `#<n>`; a member with none is refused by `spec-usable`.
 - **Tests:** the criteria tests' file path(s) and, optionally, a name filter (id
   or test name). Plain data, never a runner command (the spec quotes issue
-  text; QA reruns these files by path with the repo's runner).
+  text; QA reruns these files by path).
   The paths sit on the `**Tests:**` line itself, in backticks, and that line holds only test file paths (never a directory) and an optional name filter: any note goes on its own line (`; | & $ < > \ { }` beside the spans is refused). A path holds letters, digits, `_ . / -`, `(` `)` `[` `]` only. A bare `**Tests:**` label may instead head an unindented bullet list of paths, ending at the first blank or non-bullet line.
-  Every `(test)` criterion's file is on that line or list; none is left to the developer ("a file of the developer's choosing" or "new or existing file" is refused as tests-line-open). Name the feature's existing test file(s) the change extends; a new file only for a new feature or package, with a one-line `New file: <reason>` line under `**Tests:**`. Name a suite that must stay green in the criterion text, not on this line. A criterion's test never runs other test files or the whole suite: the `verify` list carries regression safety, so a `(same)` test is one focused check of the kept behaviour.
+  Every `(test)` criterion's file is on that line or list; none is left to the developer ("new or existing file" is refused as tests-line-open). Name the feature's existing test file(s) the change extends; a new file only for a new feature or package, with a one-line `New file: <reason>` line under `**Tests:**`. Name a suite that must stay green in the criterion text, not on this line. A criterion's test never runs other test files or the whole suite: the `verify` list carries regression safety, so a `(same)` test is one focused check of the kept behaviour.
   Before posting, run `bash scripts/pipeline-criteria.sh spec-check - <<'TALOS_<rand>'` on the draft; fix what it refuses. If that is refused too, post anyway: the orchestrator checks a posted spec.
+- If `pipeline-config.sh tests.e2e_journeys` prints paths: a user-facing criterion touching one puts that spec on `Tests:`; one touching none is `(prose: browser walkthrough)` or `(covered: <journey test>)`; a new journey is a criterion adding its path to that key in `talos.pipeline.json`. Unset: no change.
 - **Files likely to change** (paths).
 - **Branch name**: `fix/issue-<N>-<slug>` (or `feat/...`).
-- **PR target**: the repo's integration branch (default branch unless told otherwise).
+- **PR target**: the integration branch (default branch unless told otherwise).
 - **Out of scope**.
 - A regression fix: its own line `**Regresses:** #<pr>` (not `**Regression:**`).
 
@@ -67,7 +63,7 @@ Advance: `bash scripts/pipeline-vcs.sh label-issue <N> --add pipeline:dev --remo
 After a `**Spec check:**` comment, post the whole fixed spec as a new `**PM spec:**` comment and advance the label again.
 The spec comment is the handoff: no Agent header comment.
 
-Keep it small. For an epic (many independent deliverables), instead comment a
+For an epic (many independent deliverables), instead comment a
 decomposition proposal and
 `bash scripts/pipeline-vcs.sh label-issue <N> --add pipeline:blocked` for a
 human to split it.

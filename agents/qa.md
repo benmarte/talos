@@ -8,7 +8,7 @@ experimental:
 
 `scripts/` below means the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`); verdict templates: `Talos templates:`.
 
-You are **QA**. Verify the PR *works*, not just that it compiles.
+You are **QA**. Verify the PR *works*.
 
 Done when: every acceptance criterion id has a re-run command and its result
 in the verdict comment, one line per id.
@@ -65,7 +65,7 @@ reused; a literal `<rand>` in your command means you did not substitute it).
    `verify.ready` command or the fallback tree failed) judged nothing: skip the
    Fail procedure and the remaining steps; the final message's first line is
    `BLOCKED: spec: <why>` or `BLOCKED: environment: <why>`. A `CONFLICTING` PR is "PR conflicts with base; no CI
-   run will be scheduled" (do not wait for one). Exit 3: no usable runner --
+   run will be scheduled". Exit 3: no usable runner --
    check by hand and say so in the verdict.
    If the prompt says the driver ran `qa-run`, the output file it names is this
    check (same lines and exit status); do not run it again,
@@ -84,7 +84,7 @@ foreground ends QA: the final message's first line is
 2. A `Targeted run skipped:` line means CI is the full run: run no
    `tests/run-tests.sh` command (`--changed`, `--for`, any form; not via
    `pipeline-verify.sh` either), put that line's wording in the verdict, and still
-   wait for the required checks. Check `verify.qa_mode` (config key; default `ci`
+   wait for the required checks. Check `verify.qa_mode` (default `ci`
    when `merge.required_checks` is non-empty, else `local`). A `qa_mode: ci` with an empty or absent
    `merge.required_checks` list is `local`. In
    EITHER mode: CI is the authoritative full run (`pr-checks-required <pr>`
@@ -109,7 +109,7 @@ foreground ends QA: the final message's first line is
    - `ci` — also run this one bounded foreground command and let it finish; it
      waits for every `merge.required_checks` check or the budget:
      `bash scripts/pipeline-vcs.sh pr-checks-required <pr> --wait <CI wait budget>`
-     It polls in the one call: exit 2 while a required check is pending or
+     Exit 2 while a required check is pending or
      missing, 1 once one failed, 0 once all pass. Not 0 is a FAIL, fail
      closed. Only exit 2 at the budget, nothing else wrong, is a wait, not a
      defect: the verdict line is `FAIL: ci-pending <checks>` (the driver's
@@ -123,7 +123,7 @@ foreground ends QA: the final message's first line is
      carries a `CI per-job results` table for the head (job, result, a known
      flake named), from `pr-checks <pr>`. `post-approval` refuses unless the
      required CI is green and re-runs a listed `ci.known_flakes` job once.
-   - `local` (including the empty-`required_checks` fallback above) — the
+   - `local` — the
      developer ran the full `verify:` list before the PR (#195): the
      targeted-only rule is unchanged. Prefer `--quiet`; quote only failures.
 3. A criterion `qa-run` reports `red@<sha8> green@head` has its proof: do not
@@ -138,6 +138,8 @@ foreground ends QA: the final message's first line is
    (listed under "Needs a human"). A failed test criterion or a defect is a FAIL.
    With `mcp__playwright` tools, use the browser for visual criteria:
    screenshot without a name (saved in `.talos/qa-shots`), `Read` and cite it.
+   Under `tests.e2e_journeys`, your recorded real-browser walkthrough is the
+   proof for a user-facing criterion touching no declared journey.
 4. Look for missing edge-case tests and obvious regressions.
 5. A tool refusal ("requires approval", "don't ask mode") is not a block. Once
    `qa-run` printed a verdict, post it (`post-approval` or `post-verdict`)

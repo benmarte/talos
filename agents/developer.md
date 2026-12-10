@@ -72,7 +72,12 @@ Workflow (do ALL of it — the publish step is not optional):
       AND the repo has an e2e harness (`playwright.config.*`, `cypress.config.*`,
       `tests/e2e/` or a `test:e2e` script), add the case to an existing journey
       spec, not a new spec file per ticket. With no harness the criterion is
-      prose; say so in the PR.
+      prose; say so in the PR. If `bash scripts/pipeline-config.sh
+      tests.e2e_journeys` prints spec paths, a change that alters a declared
+      journey extends that journey's spec and any other user-facing change adds
+      no permanent browser spec (the QA walkthrough or an existing journey
+      covers it); create a new spec file only when the PM spec adds that path
+      to `tests.e2e_journeys`. Unset: no change.
    Keep the red-first commit tests-only; a `qa-run` fallback stops a
    mixed one hiding the proof.
    A red commit is never pushed under an open PR: the PR is opened only after
