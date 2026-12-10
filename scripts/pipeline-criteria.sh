@@ -6,8 +6,10 @@
 #
 # The PM numbers each criterion `AC<n>` and marks it `(test)`,
 # `(same: <why>)` (behaviour that must not change: green at the red commit and
-# at the head, #715) or `(prose: <reason>)`; the developer makes each criterion a
-# case inside the feature's existing test whose label starts with its id
+# at the head, #715), `(covered: <test name>)` (an existing test already proves
+# it: green at the head only) or `(prose: <reason>)`; the developer makes each
+# (test) criterion a case inside the feature's existing test whose label starts
+# with its id
 # (`AC2 rejects an expired token`), so a runner's own output maps back to the
 # criterion. Talos's test helpers print one assertion label per line,
 # `  ok  <label>` or `FAIL  <label>`; the id is the first word of the label.
@@ -17,7 +19,7 @@
 #
 # Usage:
 #   pipeline-criteria.sh ids <spec-file>
-#       One line per criterion: `AC<n> test|same|prose`. A spec with `AC<n>` ids
+#       One line per criterion: `AC<n> test|same|covered|prose`. A spec with `AC<n>` ids
 #       uses them. A spec with none (no PM stage: the issue's own checklist)
 #       numbers its `- [ ]` / `- [x]` items 1-based; an unmarked item is test.
 #       `(same)` with or without a reason is `same`; `(prose` is checked first.
@@ -45,6 +47,11 @@
 #                                   beside a red-then-green one, no other FAIL
 #         AC<n> FAIL head=<fail|missing> red=<state>
 #         AC<n> prose hand-checked
+#       A (covered) criterion (#1302) is checked at head only, by the name in its
+#       marker (an `ok`/`FAIL` label equal to it, or starting with it and a
+#       space); red, frozen and rerun are never read, and it is no guard:
+#         AC<n> PASS covered green@head
+#         AC<n> FAIL covered head=<fail|missing>
 #       A (same) criterion (#715) passes when green at red AND at head:
 #         AC<n> PASS same red@<sha8> green@head
 #         AC<n> PASS same green@head (red: missing)   no per-id output at red
@@ -87,7 +94,8 @@
 #       filter still appends to every run. Everything else runs whole, as before: a
 #       shell test file, a file with no id in scope or a label the runner cannot
 #       locate, a `**Regression:**` file, every `verify.targeted_commands` entry and
-#       the talos `tests/run-tests.sh --for` path.
+#       the talos `tests/run-tests.sh --for` path. A spec with any (covered)
+#       criterion selects nothing: every Tests file runs whole.
 #       The fallback red tree (#1153): when that first commit is not tests-only,
 #       the red run takes the merge-base plus the head's version of every
 #       test-path file the branch changed, labelled `<mb8>+tests` in every line,
@@ -221,8 +229,8 @@
 #       the normal shape, not a fault. A collision is a scope question and belongs
 #       to red-check, which reads the diff: only the ids this branch adds or
 #       changes in two `Tests:` files collide.
-#       Exit 1 on a refusal. A (same) criterion counts as a test criterion. A
-#       spec with none (prose only, or no checklist) needs no `Tests:` line and
+#       Exit 1 on a refusal. A (same) or (covered) criterion counts as a test
+#       criterion. A spec with none (prose only, or no checklist) needs no `Tests:` line and
 #       is ok.
 #   pipeline-criteria.sh spec-usable <issue>
 #       Can QA use this issue's spec (#610)? The check qa-run makes, on its own:
@@ -239,6 +247,11 @@
 #       behaviour: mark it (prose: ...)` for each, before the BLOCKED line; a
 #       (prose: ...) criterion is never read). `talos.sh run` asks it after a QA FAIL: a spec fault
 #       blocks the issue instead of starting a developer fix round.
+#       Before `spec-usable: ok`, advisory lines that change no exit code (#1302):
+#         spec-usable: warning ticket-named-test-file <path> (...)
+#             a Tests: file name holds the issue number; no `New file:` reason
+#         spec-usable: warning test-cap <n> (test) criteria, ... (more than 3
+#             (test) criteria and no `Test cap:` reason line)
 #   pipeline-criteria.sh placement <issue>
 #       Is every (test) and (same) criterion's id a case this branch added to a test
 #       file the `Tests:` line names (#648; scoped to the branch in #1303)? Run from
@@ -339,23 +352,34 @@ usage() { sed -n '/^# Usage:/,/^# Exit codes/p' "$0" | sed 's/^# \{0,1\}//' >&2;
 #       (kind test).
 # The kind marker is the first one directly after the id (after the checkbox on a
 # positional line); failing that, the last one outside backticks (a trailing
-# `(test)`). Marker-shaped text in backticks is description, never a kind.
+# `(test)`). Marker-shaped text in backticks, or inside the parentheses of an
+# earlier marker, is description, never a kind.
 _KIND_PY='
 import re, sys
 _BOX = re.compile(r"^[ \t]*[-*][ \t]+\[[ xX]\][ \t]+")
 _ITEM = re.compile(r"^[ \t]*[-*][ \t]+\[[ xX]\][ \t]+[*`]*(AC[0-9]+)")
-_MARK = re.compile(r"\((test|prose|same)[:)]")
+_MARK = re.compile(r"\((test|prose|same|covered(?=:))[:)]")
 _LEAD = re.compile(r"(?:[*`]*AC[0-9]+[*`]*[:.]?[ \t]*)?")
+def _closer(ln, start):
+    # the ")" that closes the "(" at start: a covered test name may hold its own
+    depth = 0
+    for i in range(start, len(ln)):
+        depth += {"(": 1, ")": -1}.get(ln[i], 0)
+        if depth == 0:
+            return i
+    return -1
 def _kind(ln):
     pos = _BOX.match(ln).end()
     m = _MARK.match(ln, _LEAD.match(ln, pos).end())
     if not m:
         quoted = [s.span() for s in re.finditer(r"`[^`]*`", ln)]
-        free = [x for x in _MARK.finditer(ln, pos) if not any(a <= x.start() < b for a, b in quoted)]
-        if not free:
+        inside = 0  # the end of the last marker: marker text before it is its text
+        for x in _MARK.finditer(ln, pos):
+            if x.start() >= inside and not any(a <= x.start() < b for a, b in quoted):
+                m, inside = x, _closer(ln, x.start()) + 1
+        if not m:
             return ("test", -1, -1)
-        m = free[-1]
-    end = ln.find(")", m.start())
+    end = _closer(ln, m.start()) if m.group(1) == "covered" else ln.find(")", m.start())
     return (m.group(1), m.start(), end + 1 if end >= 0 else -1)
 def parse_criteria(lines):
     boxes = [i for i, ln in enumerate(lines) if _BOX.match(ln)]
@@ -368,7 +392,30 @@ def parse_criteria(lines):
     return rows, positional
 '
 
-# ids FILE: the criteria table, `AC<n> test|same|prose`.
+# _covered_name SPEC ID: the test name in ID's `(covered: <name>)` marker.
+_covered_name() {
+  python3 -I -c "$_KIND_PY
+lines = open(sys.argv[1], encoding='utf-8', errors='replace').read().split('\n')
+for aid, kind, i, a, b in parse_criteria(lines)[0]:
+    if aid == sys.argv[2] and kind == 'covered':
+        print(lines[i][a + len('(covered:'):b - 1 if b > 0 else None].strip().strip('\`').strip())
+        break" "$1" "$2"
+}
+
+# _label_state NAME FILE: `pass`, `fail` or nothing for the label lines that are
+# NAME, or NAME followed by a space. The same line shapes as cmd_map (#1283).
+_label_state() {
+  [ -n "$1" ] || return 0
+  NAME="$1" awk '
+    match($0, /^((FAIL)|(  )?ok)[ \t]+/) {
+      label = substr($0, RLENGTH + 1); sub(/[ \t\r]+$/, "", label)
+      if (label != ENVIRON["NAME"] && index(label, ENVIRON["NAME"] " ") != 1) next
+      if ($0 ~ /^FAIL/) failed = 1; else passed = 1
+    }
+    END { if (failed) print "fail"; else if (passed) print "pass" }' "$2"
+}
+
+# ids FILE: the criteria table, `AC<n> test|same|covered|prose`.
 cmd_ids() {
   local file="${1:-}"
   [ -n "$file" ] || usage
@@ -510,6 +557,14 @@ cmd_report() {
   while read -r id kind; do
     if [ "$kind" = "prose" ]; then
       buf[${#buf[@]}]="$id prose hand-checked"
+      continue
+    fi
+    # An existing test proves it: the head state of that label, never the red one.
+    if [ "$kind" = "covered" ]; then
+      h="$(_label_state "$(_covered_name "$spec" "$id")" "$head")"
+      if [ "$h" = "pass" ]; then buf[${#buf[@]}]="$id PASS covered green@head"
+      else buf[${#buf[@]}]="$id FAIL covered head=${h:-missing}"; rc=1
+      fi
       continue
     fi
     r="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$red_map")"
@@ -771,7 +826,7 @@ _spec_check_file() {
     echo "spec-check: refused tests-line-refused: $refused"
     return 1
   fi
-  n_test="$(cmd_ids "$spec" 2>/dev/null | awk '$2 == "test" || $2 == "same"' | wc -l | tr -d ' ')"
+  n_test="$(cmd_ids "$spec" 2>/dev/null | awk '$2 != "prose"' | wc -l | tr -d ' ')"
   if [ "$n_test" -gt 0 ]; then
     # #648: a test file left to the developer is a file QA does not run.
     if [ -n "$open_line" ]; then
@@ -868,7 +923,7 @@ _spec_usable() {
   table="$(cmd_ids "$spec" 2>/dev/null)" || { spec_why="no criteria checklist"; return 1; }
   _tests_line "$spec"
   [ -z "$refused" ] || { spec_why="Tests: line refused ($refused)"; return 1; }
-  n="$(printf '%s\n' "$table" | awk '$2 == "test" || $2 == "same"' | wc -l | tr -d ' ')"
+  n="$(printf '%s\n' "$table" | awk '$2 != "prose"' | wc -l | tr -d ' ')"
   [ "$found" -eq 1 ] || [ "$n" -eq 0 ] || { spec_why="$n test criteria and no Tests: line"; return 1; }
   # #813: after the four faults above, so their text and precedence hold.
   suite_ids="$(printf '%s\n' "$table" | python3 -I -c "$_SUITE_PY" "$spec")" \
@@ -899,6 +954,7 @@ cmd_spec_usable() {
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-spec-usable.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: spec-usable: no scratch directory" >&2; return 1; }
   _spec_usable "$issue" "$tmp/spec.md"
+  [ -n "$spec_why" ] || _spec_warnings "$issue" "$tmp/spec.md"
   rm -rf "${tmp:?}"
   if [ -n "$spec_why" ]; then
     for id in $suite_ids; do echo "$id describes the test suite or the diff, not behaviour: mark it (prose: ...)"; done
@@ -906,6 +962,24 @@ cmd_spec_usable() {
     return 4
   fi
   echo "spec-usable: ok"
+}
+
+# _spec_warnings ISSUE FILE: the advisory lines of spec-usable on a usable spec;
+# they never change the verdict. Reads the caller's paths and table. A ticket
+# number in a test file name, and more than 3 (test) criteria, each need a
+# reason line.
+_spec_warnings() {
+  local p n
+  if ! grep -Eq '^[[:space:]]*\**New file\**:\**[[:space:]]*[^[:space:]*]' "$2"; then
+    for p in ${paths[@]+"${paths[@]}"}; do
+      grep -Eq "(^|[^0-9])$1([^0-9]|\$)" <<<"${p##*/}" \
+        && echo "spec-usable: warning ticket-named-test-file $p (name it by behaviour, or give a New file: reason line)"
+    done
+  fi
+  n="$(printf '%s\n' "$table" | awk '$2 == "test"' | wc -l | tr -d ' ')"
+  if [ "$n" -gt 3 ] && ! grep -Eq '^[[:space:]]*\**Test cap\**:\**[[:space:]]*[^[:space:]*]' "$2"; then
+    echo "spec-usable: warning test-cap $n (test) criteria, more than 3 and no Test cap: reason line"
+  fi
 }
 
 # placement ISSUE (#648): one line per (test) criterion whose id is in no file
@@ -1747,6 +1821,9 @@ else:
 _qa_case_select() {
   local p="$1" rev ids="" mode="" g
   [ -n "$_QA_PC_ON" ] || return 0
+  # A (covered) criterion names a case that predates the branch: run whole, so
+  # the selector cannot filter it out. $table is the calling verb's criteria.
+  ! grep -q ' covered$' <<<"${table:-}" || return 0
   case "$p" in
     *_test.go) mode=go ;;
     *.test.sh|*.spec.sh) return 0 ;;   # a shell spec has no -t: it runs whole
