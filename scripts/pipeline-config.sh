@@ -714,6 +714,24 @@ def _role_profile_validate(agents, profs, names, active):
             _profile_fail("reason=role-profile-cycle role=%s name=%s via=%s"
                           % (_safe_role(rn), ref, own))
 
+def _profile_max_parallel_int(v):
+    """#1316: the integer a profile's max_parallel means, or None when it means
+    no integer at all. A bool is not a count; a float counts only when it is a
+    finite whole number, so 2.0 means the cap 2 and 1.5 means nothing.
+
+    The validator and the recorded cap both go through here, which is the point:
+    a value that passes validation is exactly a value the applier can honour.
+    A whole-number float recorded raw would fail the applier's int guard and
+    silently cap nothing while the config reads as valid."""
+    import math
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and math.isfinite(v) and v == int(v):
+        return int(v)
+    return None
+
 def _profile_max_parallel_validate(profs, names):
     """#1316: `agents.profiles.<name>.max_parallel` is a positive integer that
     caps the effective issues.max_parallel while that profile is active.
@@ -725,18 +743,11 @@ def _profile_max_parallel_validate(profs, names):
     one in use. A bool, a fraction, a negative, zero and any string -- "2"
     included, unlike the table's lenient int keys -- are all refused: a
     concurrency limit read as something else silently means a different one."""
-    import math
     for pn in names:
         if "max_parallel" not in profs[pn]:
             continue
         v = profs[pn]["max_parallel"]
-        n = None
-        if isinstance(v, bool):
-            pass
-        elif isinstance(v, int):
-            n = v
-        elif isinstance(v, float) and math.isfinite(v) and v == int(v):
-            n = int(v)
+        n = _profile_max_parallel_int(v)
         if n is None or n < 1:
             _profile_fail("reason=profile-max-parallel-invalid key=agents.profiles.%s.max_parallel value=%s"
                           % (_safe_role(pn), repr(v)[:40]))
@@ -748,10 +759,12 @@ def _apply_profile_max_parallel(merged):
     config without one dumps and shows exactly as it did before.
 
     The cap is read from the profile's own body (_PROFILE["max_parallel"], set
-    from profs[active]), never from the resolved agents view: `agents.max_parallel`
-    is not a key, and stays an unknown one that warns. A resolved value that is
-    not an integer is left alone for the same reason the loader leaves it --
-    pipeline-isolation.sh refuses a non-integer max_parallel."""
+    from profs[active] through _profile_max_parallel_int, so a whole-number
+    float cap is the int the validator accepted it as), never from the resolved
+    agents view: `agents.max_parallel` is not a key, and stays an unknown one
+    that warns. A resolved value that is not an integer is left alone for the
+    same reason the loader leaves it -- pipeline-isolation.sh refuses a
+    non-integer max_parallel."""
     cap = _PROFILE.get("max_parallel")
     if not _PROFILE.get("active") or not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
         return merged
@@ -865,7 +878,7 @@ def _apply_profile(merged):
     out["agents"] = new_agents
     _PROFILE.update(active=active, origin=origin if active == requested else "fallback",
                     skipped=skipped, mode=states[active][0],
-                    max_parallel=profs[active].get("max_parallel"))
+                    max_parallel=_profile_max_parallel_int(profs[active].get("max_parallel")))
     return out
 
 # ── The per-project user layer (#1209) ───────────────────────────────────────
