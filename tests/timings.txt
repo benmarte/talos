@@ -96,6 +96,7 @@
 36 test-config-global-layer.sh
 39 test-config-golden-defaults.sh
 31 test-config-guard-checkout-1128.sh
+24 test-config-guard-slice-1317.sh
 46 test-config-int-validators.sh
 3 test-config-json-only.sh
 1 test-config-known-keys-guard.sh
@@ -445,6 +446,7 @@
 8 test-ui-idle-inflight.sh
 11 test-ui-server-links.sh
 15 test-ui-shared-css.sh
+2 test-ui-touch-targets.sh
 6 test-unsafe-cleanup-guard.sh
 3 test-update-timings-ci.sh
 55 test-upsert-pr-comment.sh

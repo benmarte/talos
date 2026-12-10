@@ -164,7 +164,24 @@ COMPONENTS = (
     ".tabs span.tab{color:var(--faint);font-weight:500}"
     # toast (settings only)
     "#toast{position:fixed;bottom:22px;left:50%;transform:translate(-50%,16px);z-index:60;opacity:0;pointer-events:none;background:var(--ink);color:var(--bg);font:600 0.875rem var(--sans);padding:10px 18px;border-radius:999px;box-shadow:var(--sh-2);transition:opacity .18s,transform .18s;max-width:88vw}"
-    "#toast.show{opacity:1;transform:translate(-50%,0)}")
+    "#toast.show{opacity:1;transform:translate(-50%,0)}"
+    # Touch targets (#1308): every link and button on the dashboard gets a
+    # 44px hit area on coarse pointers (the Apple HIG / Material minimum).
+    # Touch-only, so the pointer:fine layout is untouched; 2.75rem = 44px at
+    # the 1rem root. min-height is ignored on non-replaced inline boxes, so
+    # the links that are not already flex or grid items get a box here; the
+    # rules that give a control its own display have higher specificity and
+    # keep it. A flex .btn starts its label at the left, so it is centred
+    # (the full-width profile-card buttons); other buttons keep their own
+    # display and only need the min-height.
+    "@media (pointer:coarse){"
+    ".btn,.tabs .tab,.themes a,.themes button,button,summary,.brand,nav.side a,"
+    ".ddp a,.drop a,.foot a,#needs-list a,.switch a,td a,th a,.t a,.do a,"
+    ".lanes li a,.feed li a,.sub a,h3.name a{min-height:2.75rem}"
+    ".btn,.themes a,.ddp a,.drop a,.foot a,.switch a,td a,th a,.t a,.do a,"
+    ".lanes li a,.feed li a,.sub a,h3.name a{display:inline-flex;align-items:center}"
+    ".btn{justify-content:center}"
+    "}")
 
 # The map page's own classes (names kept from the pre-redesign page so the
 # data layer and its tests are untouched).

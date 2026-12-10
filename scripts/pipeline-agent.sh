@@ -2719,9 +2719,12 @@ else
 fi
 # #754: a stage that changed the pipeline's own config ends here, whatever the
 # runner exited with; the post_stage hook below still fires, verdict FAIL.
-if _mutated="$(_guard_changed)"; then
-  echo "pipeline-agent: reason=config-mutated role=$ROLE file=$_mutated" >&2
+if _guard_changed; then
+  echo "pipeline-agent: reason=config-mutated role=$ROLE file=$_GUARD_MUTATED" >&2
   RC=78
+elif [ -n "$_GUARD_ELSEWHERE" ]; then
+  # #1317: only other projects' entries in the user-level file changed.
+  echo "pipeline-agent: config-changed-elsewhere file=$_GUARD_ELSEWHERE" >&2
 fi
 # #1219: under the run's base copy the checkout's config is not read; one that
 # differs from the copy now (edited, or committed on the branch) applies only
