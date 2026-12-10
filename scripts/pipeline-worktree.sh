@@ -965,7 +965,7 @@ _wt_create_body() {
 # _wt_pr_worktree_body <issue> <pr> -- the work of `pr-worktree` (#640).
 _wt_pr_worktree_no() { echo "pipeline-worktree: pr-worktree: $*" >&2; exit 1; }
 _wt_pr_worktree_body() {
-  local n="$1" pr="$2" ref main wt slug line cur="" excl
+  local n="$1" pr="$2" ref main wt slug line cur=""
   ref="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head-ref "$pr" 2>/dev/null)" || ref=""
   ref="$(printf '%s' "$ref" | head -n 1)"
   [ -n "$ref" ] || _wt_pr_worktree_no "could not read the head branch of PR #$pr"
@@ -1001,9 +1001,7 @@ EOF_WT
   # The main checkout stays clean: .claude/worktrees/ is ignored there, by the
   # repository's own rules or by one info/exclude line (never a tracked file).
   if ! git -C "$main" check-ignore -q "$wt" 2>/dev/null; then
-    excl="$(git -C "$main" rev-parse --git-path info/exclude 2>/dev/null)"
-    case "$excl" in /*) : ;; *) excl="$main/$excl" ;; esac
-    mkdir -p "$(dirname "$excl")" 2>/dev/null && printf '/.claude/worktrees/\n' >> "$excl"
+    _talos_ignore_in_tree "$main" '/.claude/worktrees/'
   fi
   _talos_ignore_in_tree "$wt"
   mkdir -p "$wt/.talos"
