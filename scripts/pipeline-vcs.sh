@@ -13041,6 +13041,7 @@ QUIET = re.compile("|".join([
     r"AC\d+ prose hand-checked",
     r"AC\d+ PASS same red@" + RED + " " + GREEN,
     r"AC\d+ PASS same " + GREEN + r" \(red: missing\)",
+    r"AC\d+ PASS covered green@head",
     r"AC\d+ weakened-ack \(red-commit test fails at head; changed on purpose: [^()]*\)",
     r"qa-run: issue #\d+ PR #\d+ head " + SHA + r" red (?:none|" + RED + r") runner [\w-]+ tests (?:none|"
     + PATHS + r"(?: " + PATHS + r")*)",

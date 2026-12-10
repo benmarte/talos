@@ -352,7 +352,8 @@ usage() { sed -n '/^# Usage:/,/^# Exit codes/p' "$0" | sed 's/^# \{0,1\}//' >&2;
 #       (kind test).
 # The kind marker is the first one directly after the id (after the checkbox on a
 # positional line); failing that, the last one outside backticks (a trailing
-# `(test)`). Marker-shaped text in backticks is description, never a kind.
+# `(test)`). Marker-shaped text in backticks, or inside the parentheses of an
+# earlier marker, is description, never a kind.
 _KIND_PY='
 import re, sys
 _BOX = re.compile(r"^[ \t]*[-*][ \t]+\[[ xX]\][ \t]+")
@@ -372,10 +373,12 @@ def _kind(ln):
     m = _MARK.match(ln, _LEAD.match(ln, pos).end())
     if not m:
         quoted = [s.span() for s in re.finditer(r"`[^`]*`", ln)]
-        free = [x for x in _MARK.finditer(ln, pos) if not any(a <= x.start() < b for a, b in quoted)]
-        if not free:
+        inside = 0  # the end of the last marker: marker text before it is its text
+        for x in _MARK.finditer(ln, pos):
+            if x.start() >= inside and not any(a <= x.start() < b for a, b in quoted):
+                m, inside = x, _closer(ln, x.start()) + 1
+        if not m:
             return ("test", -1, -1)
-        m = free[-1]
     end = _closer(ln, m.start()) if m.group(1) == "covered" else ln.find(")", m.start())
     return (m.group(1), m.start(), end + 1 if end >= 0 else -1)
 def parse_criteria(lines):
