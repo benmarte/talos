@@ -105,6 +105,7 @@
 28 test-config-mutation-754.sh
 3 test-config-parse-warn.sh
 2 test-config-repo-root-1110.sh
+1 test-config-schema.sh
 16 test-config-secret-shapes.sh
 5 test-config-show.sh
 12 test-config-spend-keys.sh
