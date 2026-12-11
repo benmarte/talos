@@ -21,6 +21,8 @@ assert_file_absent ".claude/skills/pipeline/SKILL.md" \
   "per-repo install does not write skill to repo (goes to ~/.claude/skills/ via --global)"
 assert_contains "$out" "talos.pipeline" \
   "per-repo install mentions config"
+assert_file_exists "$SANDBOX/talos.pipeline.schema.json" \
+  "AC4 per-repo install ships talos.pipeline.schema.json"
 
 # Legacy .claude/pipeline layout triggers a migration note (files untouched)
 mkdir -p .claude/pipeline/scripts && echo "old" > .claude/pipeline/scripts/keep.sh
@@ -91,6 +93,8 @@ assert_file_absent "$FAKE_CLAUDE_HOME/skills/pipeline-setup" \
   "--global installs no /pipeline-setup alias (#553)"
 
 assert_contains "$gout" "Installing Talos globally" "--global output says 'Installing Talos globally'"
+assert_file_exists "$GLOBAL_HOME/.talos/talos.pipeline.schema.json" \
+  "AC4 --global install ships talos.pipeline.schema.json"
 
 # --global re-run overwrites by default (no --force needed)
 echo "MODIFIED" >> "$GLOBAL_HOME/.talos/scripts/pipeline-vcs.sh"
