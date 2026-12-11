@@ -399,6 +399,7 @@
 34 test-shared-events-reader.sh
 0 test-shared-helpers-dedupe.sh
 35 test-single-verbs.sh
+0 test-skill-precedence.sh
 0 test-skill-size.sh
 6 test-spec-check-752.sh
 60 test-spec-check-id-collision.sh
