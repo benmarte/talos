@@ -14,7 +14,7 @@
 #                                           `untrusted:<d>` refused by the trust
 #                                           check, `noslug:<d>` no slug; a
 #                                           failed read exits non-zero (#1348)
-#          pipeline-config.sh --show [--origin-only] [KEY-PREFIX]
+#          pipeline-config.sh --show [--origin-only] [--profiles] [KEY-PREFIX]
 #                                           every key with its value and the
 #                                           layer that decided it (see below)
 # Example: pipeline-config.sh board.project_number 1
@@ -1400,6 +1400,7 @@ import sys
 exec(sys.argv[4])
 _prefix = sys.argv[5]
 _origin_only = sys.argv[6] == "1"
+_with_profiles = sys.argv[7] == "1"
 
 # The table rows: key, type, default, derived, env, scope.
 _rows = [f for f in (ln.split("\t") for ln in sys.argv[3].split("\n"))
@@ -1541,6 +1542,13 @@ for _dotted, _row in _order:
         _lay = "default"
         _text = _esc(_row[2])
     _line = _esc(_dotted) + "\t" + (_lay if _origin_only else _text + "\t" + _lay) + "\n"
+    out.write(_line.encode("utf-8", "replace"))
+# --profiles: the loader's own merged profile names, as one sources.* row, so a
+# caller that needs both the map and the names makes one call, not two (#1339).
+# Only the unfiltered call carries it, and an empty list prints no row.
+if _with_profiles and not _prefix and _PROFILE.get("names"):
+    _names = _esc(",".join(_PROFILE["names"]))
+    _line = "sources.profiles\t" + ("profile" if _origin_only else _names + "\tprofile") + "\n"
     out.write(_line.encode("utf-8", "replace"))
 PYSHOW
 
@@ -2107,11 +2115,12 @@ _cfg_gate || exit 3
 
 if [ "${1:-}" = "--show" ]; then
   shift
-  _SHOW_ORIGIN="" _SHOW_PREFIX=""
+  _SHOW_ORIGIN="" _SHOW_PREFIX="" _SHOW_PROFILES=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --origin-only) _SHOW_ORIGIN=1 ;;
-      -*) echo "pipeline-config: --show: unknown option (usage: --show [--origin-only] [KEY-PREFIX])" >&2; exit 2 ;;
+      --profiles) _SHOW_PROFILES=1 ;;
+      -*) echo "pipeline-config: --show: unknown option (usage: --show [--origin-only] [--profiles] [KEY-PREFIX])" >&2; exit 2 ;;
       *) _SHOW_PREFIX="$1" ;;
     esac
     shift
@@ -2133,7 +2142,7 @@ if [ "${1:-}" = "--show" ]; then
     _TS_VAL=""
   }
   python3 -I -c "$_CFG_SHOW_PY" "$(_locate_project_cfg)" "$(_locate_user_cfg)" \
-      "${_TALOS_DEFAULTS_TSV:-}" "$(_cfg_loader_src)" "$_SHOW_PREFIX" "$_SHOW_ORIGIN" \
+      "${_TALOS_DEFAULTS_TSV:-}" "$(_cfg_loader_src)" "$_SHOW_PREFIX" "$_SHOW_ORIGIN" "$_SHOW_PROFILES" \
     | while IFS= read -r _SL || [ -n "$_SL" ]; do
         _SR="${_SL#*$'\t'}"
         case "$_SR" in

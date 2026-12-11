@@ -6964,7 +6964,8 @@ _talos_map_render() {  # extra arguments go to talos-map.py (--missing-titles)
     --provider "$(cfg vcs.provider)" --repo "$(cfg vcs.repo)" \
     --azure-org "$(cfg vcs.azure.org_url)" --azure-project "$(cfg vcs.azure.project)" \
     --scripts "$SCRIPT_DIR" --titles "${XDG_RUNTIME_DIR:-${HOME:-/nonexistent}/.cache}/talos/meta" \
-    --stage-timeouts "$_st" --root "$_rt" --config "$_pc" "$@"
+    --stage-timeouts "$_st" --root "$_rt" --config "$_pc" \
+    --profile "$(cfg agents.profile)" --profiles "$(cfg_src profiles)" "$@"
 }
 
 # _talos_map_refresh: the reads of `map --refresh` (#889), the only network calls a

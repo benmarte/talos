@@ -455,6 +455,7 @@
 10 test-ui-autostart-status.sh
 12 test-ui-cog-icon-rem-type.sh
 8 test-ui-idle-inflight.sh
+15 test-ui-profile-switcher.sh
 11 test-ui-server-links.sh
 15 test-ui-shared-css.sh
 1 test-ui-starting-link.sh
