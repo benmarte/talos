@@ -79,7 +79,7 @@ os.chmod(path, 0o600)' "$GHOME" "$1" "$2" "$3"
 # fresh_lock -- a start lock a moment old: the draw reports the start in flight
 # and spawns nothing.
 fresh_lock() { : > "$GHOME/ui.start.lock"; }
-reset() { rm -f "$GHOME/ui.json" "$GHOME/ui.bind.json" "$GHOME/ui.start.lock"; rm -rf "$GHOME/maps"; }
+reset() { rm -f "$GHOME/ui.json" "$GHOME/ui.bind.json" "$GHOME/ui.start.lock"; rm -rf "${GHOME:?}/maps"; }
 
 # ── AC1: the starting draw links the saved map page ───────────────────────────
 reset
