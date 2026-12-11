@@ -206,6 +206,8 @@ The developer and reviewer use these skills only in a repo that depends on `@tan
 
 **Pointer skills.** With `codex`, `pi`, `cursor` or `opencode` in `--harness`, `--global` writes thin pointers `~/.agents/skills/talos-<command>/SKILL.md` (`$TALOS_AGENTS_HOME` moves the root) to the `~/.talos` playbooks; a non-Talos file there is never overwritten.
 
+**Skill precedence.** When the same skill name exists at more than one scope, exactly one wins and nothing is merged: a role/agent-scoped skill (`agents/<role>/skills/<name>/SKILL.md`, then `$TALOS_HOME/agents/<role>/skills/<name>/SKILL.md`) beats the repo's `skills/<name>/SKILL.md`, which beats the global `~/.talos/skills/<name>/SKILL.md` (`$TALOS_HOME`, default `~/.talos`, moves the role-install and global roots). Only a regular `SKILL.md` counts, never a symlink. `scripts/pipeline-skills.sh resolve <role> <name>` prints the winner as `skill=<name> scope=<role|repo|global> path=<path>`, and `pipeline-agent.sh --resolve-skills <role>` lists every distinct name once with its winner.
+
 | Path | Content |
 |------|---------|
 | `~/.talos/{scripts,agents,templates,skills}` | scripts, nine role profiles (plus `~/.claude/agents/` with the adapter), templates, playbooks `skills/{pipeline,setup}/SKILL.md` with `refs/*.md` |

@@ -65,6 +65,12 @@
 #                                             # every role in one process, five
 #                                             # NUL-terminated fields per role
 #                                             # (talos.sh env reads them).
+#        pipeline-agent.sh --resolve-skills <role>
+#                                             # (#1356) one line per distinct
+#                                             # skill name: the winner across
+#                                             # role/agent, repo and global
+#                                             # scopes, from pipeline-skills.sh
+#                                             # list. Never merged.
 #
 # The executed prompt = role definition body (the profile found by the order
 # below, with its YAML frontmatter stripped — the frontmatter is Claude Code
@@ -997,6 +1003,18 @@ EOF
     fi
   done
   exit 0
+fi
+
+# --resolve-skills <role> (#1356): delegate to pipeline-skills.sh list, so a
+# duplicate skill name resolves to exactly one winner (role/agent > repo >
+# global) and nothing is merged. Invalid <role> is pipeline-skills.sh's exit 2.
+if [ "${1:-}" = "--resolve-skills" ]; then
+  if [ -z "${2:-}" ]; then
+    echo "Usage: pipeline-agent.sh --resolve-skills <role>" >&2
+    exit 2
+  fi
+  bash "$SCRIPT_DIR/pipeline-skills.sh" list "$2"
+  exit $?
 fi
 
 # --resolve-profile <role> (#367): print the role definition a stage run would

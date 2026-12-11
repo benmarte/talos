@@ -28,13 +28,13 @@ assert_eq "0" "$rc" "AC1 resolve exits 0 with all three scopes present"
 assert_eq "skill=shared scope=role path=$PWD/agents/$ROLE/skills/shared/SKILL.md" "$out" \
   "AC1 with all three scopes the role-scoped skill wins"
 
-rm -rf "$PWD/agents"
+mv "$PWD/agents" "$PWD/agents.off"
 out="$(bash "$SKILLS" resolve "$ROLE" shared)"; rc=$?
 assert_eq "0" "$rc" "AC1 resolve exits 0 with repo and global present"
 assert_eq "skill=shared scope=repo path=$PWD/skills/shared/SKILL.md" "$out" \
   "AC1 with role absent repo beats global"
 
-rm -rf "$PWD/skills"
+mv "$PWD/skills" "$PWD/skills.off"
 out="$(bash "$SKILLS" resolve "$ROLE" shared)"; rc=$?
 assert_eq "0" "$rc" "AC1 resolve exits 0 with only global present"
 assert_eq "skill=shared scope=global path=$GLOBAL/skills/shared/SKILL.md" "$out" \
