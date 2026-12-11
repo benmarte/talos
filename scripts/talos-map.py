@@ -381,6 +381,11 @@ class MapPage:
 
     def __init__(self, a, slug, title_key, links, provider, now):
         self.a, self.slug, self.title_key, self.links, self.provider, self.now = a, slug, title_key, links, provider, now
+        # The header's profile control (#1339): the profile this project
+        # resolves and every profile its merged config defines, from
+        # `talos.sh map` (the loader's own answer, never worked out here).
+        self.profile = str(getattr(a, "profile", "") or "").strip()
+        self.profiles = [one for one in str(getattr(a, "profiles", "") or "").split(",") if one]
         every = read_events(a.events)
         self.events = [e for e in every if num(e.get("issue"))]
         self.run_end = max((t for t in (parse_ts(e.get("ts")) for e in every if e.get("event") == "run_end") if t), default=None)
@@ -630,9 +635,34 @@ class MapPage:
             else:
                 why = "no run recorded"
             pill = '<span class="pill idle"><span class="dot"></span>Idle · %s</span>' % why
-        return '<header>%s%s<h1>%s</h1>%s<span class="meta">updated %s · reloads every %d s</span>%s%s</header>' % (
-            talos_ui.brand_html(), self.switcher_html(), esc(self.slug), pill, esc(when(now, now)), RELOAD_S,
-            self.tabs_html(), talos_ui.theme_links())
+        # Order (#1339): brand, project switcher, title, run pill, tabs and the
+        # profile control on the left; the updated meta and the theme switch
+        # (last) on the right, where .meta's auto margin pushes them.
+        return '<header>%s%s<h1>%s</h1>%s%s%s<span class="meta">updated %s · reloads every %d s</span>%s</header>' % (
+            talos_ui.brand_html(), self.switcher_html(), esc(self.slug), pill,
+            self.tabs_html(), self.profile_html(), esc(when(now, now)), RELOAD_S, talos_ui.theme_links())
+
+    def profile_html(self):
+        """The header's profile control (#1339), right after the tabs: the
+        profile this project resolves and one plain form per profile, which
+        the dashboard's /profile answers. Disabled while a run is going: the
+        config guard stops that run on a config write (#1317). A page opened
+        straight from disk has no server to answer the forms."""
+        going = getattr(self, "going", False)
+        reason = "A run is in flight; switch when it ends" if going else ""
+        forms = "".join(
+            '<form method="post" action="/profile"><input type="hidden" name="project" value="%s">'
+            '<input type="hidden" name="profile" value="%s"><button type="submit" class="item" '
+            'data-switch-profile="%s" aria-current="%s"%s><span class="nm">%s</span>%s</button></form>'
+            % (esc(self.slug), esc(one), esc(one), "true" if one == self.profile else "false",
+               " disabled" if going else "", esc(one),
+               ' <span class="meta">in use</span>' if one == self.profile else "")
+            for one in self.profiles)
+        return ('<details class="dd profile-dd%s"><summary class="dd-btn"%s>Profile: %s'
+                '<span class="caret"></span></summary><div class="ddp">%s%s</div></details>' % (
+                    " disabled" if going else "", ' aria-disabled="true"' if going else "",
+                    esc(self.profile or "none"),
+                    '<div class="hint">%s</div>' % esc(reason) if going else "", forms))
 
     def tabs_html(self):
         """The header's two tabs (#1239), as on every page of the served
@@ -1053,7 +1083,7 @@ def publish(page, body, facts):
 def main(argv):
     ap = argparse.ArgumentParser()
     for k in ("events", "state", "home", "provider", "repo", "azure-org", "azure-project", "scripts", "titles", "stage-timeouts",
-              "root", "config"):
+              "root", "config", "profile", "profiles"):
         ap.add_argument("--" + k, default="")
     ap.add_argument("--missing-titles", action="store_true")
     ap.add_argument("--forget", default=None)
