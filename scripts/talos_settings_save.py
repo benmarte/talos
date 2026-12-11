@@ -328,7 +328,21 @@ def check_secrets(data, parts):
             bad("%s is a secret: the form saves only an env:NAME reference there" % key, key)
 
 
-def apply_change(data, change, deleted):
+def merged_profiles(global_path, project, current):
+    """Every profile a project page shows, by name, for a duplicate (#1339):
+    the user file's top level, its projects.<slug> section over that, then the
+    project file's own top level. The card shows this merge, so a copy must
+    find its source here even when it writes into the other file."""
+    found = {}
+    data = parse(global_path, current.get("global", b""))
+    found.update(profiles_of(data))
+    if project:
+        found.update(profiles_of(under(data, ["projects", project.slug])))
+        found.update(profiles_of(parse(project.path, current.get("project", b""))))
+    return found
+
+
+def apply_change(data, change, deleted, merged=None):
     op = change.get("op") if isinstance(change, dict) else None
     if op in ("set", "clear"):
         parts = split_key(change.get("key"))
@@ -368,13 +382,15 @@ def apply_change(data, change, deleted):
             # (#1339): the section holds the project's overrides, and the card
             # shows the merged profile.
             source = profiles_of(data).get(profile_name(change, "from"))
+        if not isinstance(source, dict) and merged:
+            source = merged.get(profile_name(change, "from"))
         if not isinstance(source, dict):
             bad("this file has no profile to copy", key)
         body = copy.deepcopy(source)
     set_key(data, parts, body)
 
 
-def draft_of(path, current, changes, deleted):
+def draft_of(path, current, changes, deleted, merged=None):
     """(mapping, payload) of one file under its draft's changes. payload is what
     a save writes: `current` itself when they change nothing, the typed text when
     the last change is a "replace", else the mapping encoded. A draft that starts
@@ -388,7 +404,7 @@ def draft_of(path, current, changes, deleted):
         if replace:
             data = parse_text(path, change.get("text"))
         else:
-            apply_change(data, change, gone)
+            apply_change(data, change, gone, merged)
     deleted += [n for n in gone if n not in profiles_of(data)]
     if raw[-1:] == [True]:
         payload = typed(changes[-1]["text"])
@@ -682,11 +698,15 @@ def checked_changes(raw, global_path, project):
         check_no_run(wanted, global_path, project)
 
     parsed, after, deleted, changed = {}, dict(current), [], []
+    merged = {}
+    if any(isinstance(c, dict) and c.get("op") == "duplicate_profile"
+           for _, _, changes in wanted.values() for c in changes):
+        merged = merged_profiles(global_path, project, current)
     # Both files, changed or not: the loader reads an unparseable project file
     # as absent without a word, and would then check without it.
     for name, path in paths.items() if wanted else ():
         changes = wanted[name][2] if name in wanted else []
-        parsed[name], after[name] = draft_of(path, current[name], changes, deleted)
+        parsed[name], after[name] = draft_of(path, current[name], changes, deleted, merged)
         if after[name] != current[name]:
             changed.append((name, path, after[name], current[name], len(wanted[name][2])))
 
