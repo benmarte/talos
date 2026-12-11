@@ -25,8 +25,7 @@ BASE1="$(git rev-parse HEAD)"
 printf 'two\n' >> file.txt
 git commit -qam "two"
 BASE2="$(git rev-parse HEAD)"
-COMMON="$(git rev-parse --git-common-dir)"
-case "$COMMON" in /*) ;; *) COMMON="$SANDBOX/$COMMON" ;; esac
+COMMON="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
 
 # The scripts directory: links to the real scripts, except the stage runner,
 # which is a stub recording its cwd, HEAD, profile and stdin.
