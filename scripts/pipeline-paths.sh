@@ -264,8 +264,12 @@ _talos_ignore_in_tree() {
 # text as it stood at _guard_record, _GUARD_PROJECT. A digest holds the map
 # registry's slug for this checkout as well as the config it resolves (#1320):
 # a registry write that repoints it at another entry stops the stage too.
+# _GUARD_DIGESTS is the shortened pair `<before>-><after>` for the stop line and
+# the note; _GUARD_UNRESOLVED is the user-level file when a read that was
+# readable before cannot be taken now -- reported, never a stop (#1348).
 _GUARD_FILES=() _GUARD_BEFORE=() _GUARD_AT="" _GUARD_TOP="" _GUARD_REPO="" _GUARD_HEAD="" _GUARD_OLD=""
 _GUARD_USER="" _GUARD_PROJECT="" _GUARD_VIEW="" _GUARD_NOW="" _GUARD_MUTATED="" _GUARD_ELSEWHERE=""
+_GUARD_DIGESTS="" _GUARD_UNRESOLVED=""
 # _guard_add <path>: sets _GUARD_AT to the entry that stands for <path>.
 _guard_add() {
   local _f
@@ -302,14 +306,30 @@ _guard_collect() {
 _guard_sum() { if [ -f "$1" ]; then cksum < "$1"; else echo -; fi; }
 # _guard_config <args>: pipeline-config.sh's guard reads.
 _guard_config() { bash "$(dirname "${BASH_SOURCE[0]}")/pipeline-config.sh" "$@" 2>/dev/null; }
-# _guard_view (#1317): _GUARD_NOW is `<ok|closed>:<digest>` of the configuration
-# this checkout resolves from the user-level file now, its registry slug
-# included (#1320, --guard-digest); empty when there is no such file or it
-# cannot be told.
+# _guard_view (#1317, #1348): _GUARD_NOW is `<ok|untrusted|noslug>:<digest>` of
+# the configuration this checkout resolves from the user-level file now, its
+# registry slug included (#1320, --guard-digest); empty when there is no such
+# file or the read cannot be taken. A failed read or a `noslug` answer is tried
+# again (3 attempts, 0.2 s then 0.4 s apart): the map redraw rewrites the
+# registry at every stage end, and one torn read is not a change. `ok` and
+# `untrusted` are final.
 _guard_view() {
+  local _try=0 _wait=0.2
   _GUARD_NOW=""
   [ -n "$_GUARD_USER" ] && [ -f "$_GUARD_USER" ] || return 0
-  _GUARD_NOW="$(printf '%s' "$_GUARD_PROJECT" | _guard_config --guard-digest "$_GUARD_USER")" || _GUARD_NOW=""
+  while :; do
+    _GUARD_NOW="$(printf '%s' "$_GUARD_PROJECT" | _guard_config --guard-digest "$_GUARD_USER")" || _GUARD_NOW=""
+    case "$_GUARD_NOW" in ok:* | untrusted:*) return 0 ;; esac
+    [ "$_try" -lt 2 ] || return 0
+    _try=$((_try + 1))
+    sleep "$_wait"
+    _wait=0.4
+  done
+}
+# _guard_short <view>: `<state>:<first 8 hex>` of a view, `none` when empty.
+_guard_short() {
+  [ -n "$1" ] || { printf 'none'; return 0; }
+  printf '%s:%.8s' "${1%%:*}" "${1#*:}"
 }
 # _guard_git: git on the guarded repo, reading commits and blobs as stored: no
 # replace ref, graft file or commit-graph a stage can write.
@@ -371,11 +391,15 @@ _guard_at_head() {
 # when only what it resolves to here differs (a repointed map registry, a mode
 # the trust check refuses); 1 when none. _GUARD_ELSEWHERE is the user-level file
 # when its bytes differ and what this checkout resolves from it does not (#1317).
-# Call it directly: a $(...) would lose both.
+# _GUARD_DIGESTS is the shortened before/after pair; _GUARD_UNRESOLVED is the
+# user-level file when it read before and cannot now -- a registry redraw or a
+# failed read is not a mutation (#1348). Call it directly: a $(...) would lose
+# all of them.
 _guard_changed() {
   local _f _i=0
-  _GUARD_MUTATED="" _GUARD_ELSEWHERE=""
+  _GUARD_MUTATED="" _GUARD_ELSEWHERE="" _GUARD_UNRESOLVED=""
   _guard_view
+  _GUARD_DIGESTS="$(_guard_short "$_GUARD_VIEW")->$(_guard_short "$_GUARD_NOW")"
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
     if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then
       if [ "$_f" = "$_GUARD_USER" ] && [[ "$_GUARD_VIEW" == ok:* ]] && [ "$_GUARD_NOW" = "$_GUARD_VIEW" ]; then
@@ -386,6 +410,19 @@ _guard_changed() {
     fi
     _i=$((_i + 1))
   done
-  [ "${_GUARD_NOW#*:}" != "${_GUARD_VIEW#*:}" ] || return 1
-  _GUARD_MUTATED="$_GUARD_USER"
+  case "$_GUARD_NOW" in
+    untrusted:*)
+      # Refused by the trust check now: a change to what every project reads.
+      [ -z "$_GUARD_VIEW" ] || { _GUARD_MUTATED="$_GUARD_USER"; return 0; } ;;
+    ok:*)
+      # Both readable: only a different resolution is a change (#1320).
+      if [[ "$_GUARD_VIEW" == ok:* ]] && [ "${_GUARD_NOW#*:}" != "${_GUARD_VIEW#*:}" ]; then
+        _GUARD_MUTATED="$_GUARD_USER"; return 0
+      fi ;;
+    *)
+      # `noslug` or a failed read: not a mutation by itself. From a readable
+      # one it is a change the guard could not take, to report not to stop.
+      [[ "$_GUARD_VIEW" != ok:* ]] || _GUARD_UNRESOLVED="$_GUARD_USER" ;;
+  esac
+  return 1
 }
