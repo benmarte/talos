@@ -212,6 +212,7 @@ The developer and reviewer use these skills only in a repo that depends on `@tan
 | `~/.talos/oracles/`, `<repo>/.claude/oracles/` | the vendored `@tanstack/oracles` skills and docs |
 | `~/.talos/talos.pipeline.json`, `.env` | optional user-level config and secrets, never written by the installer ([Configuration](#configuration)) |
 | `<repo>/talos.pipeline.json` | repo config; the installer never writes it (copy `talos.pipeline.json.example` or run the wizard) |
+| `~/.talos/talos.pipeline.schema.json`, `<repo>/talos.pipeline.schema.json` | the JSON Schema for the config, copied by each install so your editor can autocomplete and validate it ([Editor schema](#editor-schema)) |
 | `<repo>/AGENTS.md` | marker-fenced Talos block, the same for all harnesses. Commit it: untracked, it makes `assert-sync` abort on a dirty tree |
 
 Overrides win over the install: `<repo>/.claude/agents/<role>.md`, then `<repo>/.agents/talos/agents/<role>.md` (adapter and pi paths only). Scripts resolve from `$TALOS_HOME`, `~/.talos`, `$CLAUDE_PLUGIN_ROOT`, `.claude/talos` (old vendored installs), then the source repo (each `/scripts`). Treat `TALOS_HOME` like `PATH`.
