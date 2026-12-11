@@ -7,7 +7,7 @@
 set -u
 . "$(dirname "$0")/helpers.sh"
 
-ROLES="validator pm developer qa reviewer security adversarial docs planner"
+ROLES="validator pm developer qa reviewer security adversarial docs planner scorer"
 for role in $ROLES; do
   f="$TALOS_ROOT/agents/$role.md"
   assert_file_exists "$f" "AC7: agents/$role.md exists"
@@ -20,7 +20,7 @@ for role in $ROLES; do
     pass "AC7: agents/$role.md has no model: frontmatter line"
   fi
 done
-assert_eq "9" "$(ls "$TALOS_ROOT"/agents/*.md | wc -l | tr -d ' ')" "AC7: exactly the nine shipped agents are checked"
+assert_eq "10" "$(ls "$TALOS_ROOT"/agents/*.md | wc -l | tr -d ' ')" "AC7: exactly the ten shipped agents are checked"
 
 # .claude/agents is a symlink to agents/, so it is covered by the loop above.
 if [ -L "$TALOS_ROOT/.claude/agents" ]; then

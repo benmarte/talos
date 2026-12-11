@@ -128,7 +128,10 @@
 #          sonnet · qa sonnet ×1, session default ×1 · sec opus`), `Top PRs:`
 #          (up to 3), `Per issue:` totals, `Total: <T> (cache reads not
 #          included) · cache read <R>, cache write <W>`, the same `Pools:` line
-#          as --markdown when a stage run in scope carries a pool (#616), and the
+#          as --markdown when a stage run in scope carries a pool (#616), one
+#          `Scores: <stage_profile> avg=<0.xx> n=<k>` line per stage profile of
+#          the `scorer` events in scope (sorted by profile, mean to two
+#          decimals; #1352, no scorer event adds none), and the
 #          session line, at most 20 lines (the smallest rows fold into one `+K more rows`
 #          line).
 #          Orchestrator events are left out. No events: `no events recorded
@@ -434,6 +437,10 @@ pending = {}
 def _usage_less(rec):
     return all(_number(rec.get(k)) is None for k in ("tokens", "tool_uses", "duration_s"))
 events = []   # (issue, pr, role, tokens or None, model, cache write, cache read, pool or None, effort) -- report modes only
+# #1352: the sampled scorer events, read apart from the cost rows: one
+# (stage_profile, score) pair each, for the `Scores:` lines of --summary. They
+# are not stage runs, so they never make a cost row.
+scores = []
 have_ci_runs = False
 have_pool = False
 stats = {}
@@ -443,6 +450,14 @@ for rec in talos_events.read_events(log_path, stats=stats):
     # #550: a dispatch marker for the status line, not a finished stage;
     # a run_end is the run's stop line, not a stage either, and a hand_note
     # records a person's intervention, a finding_outcome how a review finding ended.
+    # A scorer (#1352) is an advisory judge of a stage, not a stage run: its
+    # profile and score go to the Scores lines, never to the cost rows.
+    if rec.get("event") == "scorer":
+        _sp = rec.get("stage_profile")
+        _sc = talos_events.number(rec.get("score"))
+        if _sc is not None and 0 <= _sc <= 1:
+            scores.append((_sp if isinstance(_sp, str) and _sp else "none", _sc))
+        continue
     if rec.get("event") in ("stage_start", "run_end", "hand_note", "finding_outcome"):
         continue
     if not matches(rec):
@@ -733,6 +748,16 @@ def render_summary(fmt):
     lines.append(total_line + " (cache reads not included) · " + fmt.fmt_cache(*cache_of(stage_events)))
     if pools:
         lines.append(pools)
+    # #1352: the mean judge score per stage profile, after Total (and Pools)
+    # and before the session line. No scorer event: no line, exactly as before.
+    if scores:
+        per = {}
+        for _sp, _sc in scores:
+            t, n = per.get(_sp, (0.0, 0))
+            per[_sp] = (t + _sc, n + 1)
+        for _sp in sorted(per):
+            t, n = per[_sp]
+            lines.append("Scores: %s avg=%.2f n=%d" % (_sp, t / n, n))
     lines.append(session)
     print("\n".join(lines))
 

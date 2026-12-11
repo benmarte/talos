@@ -1168,6 +1168,19 @@ _talos_help_text() {
                                      files=<m>`; no branch or nothing to remove
                                      exits 0 with a message; a refused read or
                                      write exits 1 with the provider's status
+  score <issue> [--role R] [--scorer S]
+                                     run the sampled LLM-as-judge scorers of
+                                     scorers/<slug>/ (rubric.md + scorer.json):
+                                     one `score: <slug> label=<l> score=<x>
+                                     pass=<true|false>` line per scored run,
+                                     or one `score: skipped reason=<why>` line
+                                     (scorer-invalid, no-pr, sample,
+                                     not-merged, judge-failed,
+                                     judge-answer-malformed); --role defaults
+                                     to the handoff's stage, and without
+                                     --scorer every scorer grading that role
+                                     runs. Appends one advisory `scorer` event;
+                                     never blocks a merge
   help                              this text
 HELP
 }
@@ -4517,6 +4530,17 @@ _talos_summary() {
     fi
   fi
   _talos_flush
+}
+
+# score <issue> [--role R] [--scorer S]: sampled LLM-as-judge scorers (#1352).
+# Advisory only: it appends one `scorer` event and never changes a gate.
+_talos_score() {
+  local _issue="${1:-}"
+  case "$_issue" in ''|*[!0-9]*) _talos_stop usage 2 ;; esac
+  shift
+  _talos_prepare score pipeline-score.sh pipeline-vcs.sh pipeline-config.sh \
+                         pipeline-worktree.sh pipeline-hooks.sh pipeline-agent.sh
+  bash "$SCRIPT_DIR/pipeline-score.sh" "$_issue" "$@"
 }
 
 # ── prompt ───────────────────────────────────────────────────────────────────
@@ -10178,6 +10202,7 @@ case "$verb" in
   lease) _talos_lease_verb "$@" ;;
   queue) _talos_queue_verb "$@" ;;
   evidence) _talos_evidence_verb "$@" ;;
+  score) _talos_score "$@" ;;
   help | -h | --help) _talos_help ;;
   "") _talos_help >&2; exit 2 ;;
   *) printf 'stop reason=unknown-verb\n'; exit 2 ;;

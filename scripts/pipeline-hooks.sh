@@ -23,6 +23,8 @@
 #        pipeline-hooks.sh hand_note <kind> [--issue N] [--pr M] [--role R] < body
 #        pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]
 #        pipeline-hooks.sh finding_outcome <role> <issue> --pr N --prev-file F --now-file F [--reply-file F]
+#        pipeline-hooks.sh score_event <issue> --pr N --scorer S --label L --score X
+#          [--pass-score P] [--model M] [--runner R] [--stage-profile P] [--rationale R] [--sha S]
 #
 # run_end appends one `run_end` event when a `talos.sh run` ends (talos.sh's run
 # exit hook calls it with the stop line as printed). The line's verdict=,
@@ -64,6 +66,18 @@
 # <path>; else `unclassified`. It reads three files and makes no provider call.
 # Same only-appends, events.enabled / events.path and never-block contract as
 # stage_start.
+#
+# score_event (#1352) appends one advisory `scorer` event from a sampled
+# LLM-as-judge run (scripts/pipeline-score.sh is its caller): role
+# `orchestrator` (no cost view counts it as a stage run), `scorer` (the rubric
+# slug), `verdict` (the judge's label), `score` (0..1) and `pass` (score >=
+# --pass-score, false when the flag is absent), `stage_profile` (the profile the
+# graded stage ran under, `none` when empty), `model` / `runner` (the judge's),
+# `summary` (the rationale, one line, at most 200 characters), plus the shared
+# keys with `sha` null unless --sha is given. A non-digit issue or PR, a bad
+# slug, a missing label, or a score that is not a number in 0..1 exits 2 and
+# appends nothing. Same only-appends, events.enabled / events.path and
+# never-block contract as stage_start.
 #
 # stage_start (#550) appends one `stage_start` event to the events log when a
 # stage is dispatched (talos.sh prompt calls it), so the status line
@@ -401,6 +415,7 @@ _hooks_usage() {
   echo "       pipeline-hooks.sh hand_note <kind> [--issue N] [--pr M] [--role R] < body" >&2
   echo "       pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]" >&2
   echo "       pipeline-hooks.sh finding_outcome <role> <issue> --pr N --prev-file F --now-file F [--reply-file F]" >&2
+  echo "       pipeline-hooks.sh score_event <issue> --pr N --scorer S --label L --score X [--pass-score P] [--model M] [--runner R] [--stage-profile P] [--rationale R] [--sha S]" >&2
   echo "       pipeline-hooks.sh post_stage <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--summary \"...\" | --summary - | --summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R] [--effort E] [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N] [--pool api|plan] [--batch-size N]" >&2
 }
 
@@ -885,6 +900,74 @@ for path, cit, text in prev:
   done <<<"$out"
 }
 
+# score_event ISSUE --pr N --scorer S --label L --score X [--pass-score P] [--model M]
+#               [--runner R] [--stage-profile P] [--rationale R] [--sha S]: see the header.
+score_event() {
+  local issue="${1:-}" pr="" scorer="" label="" score="" pass_score="" model="" runner="" stage_profile="" rationale="" sha=""
+  case "$issue" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pr|--scorer|--label|--score|--pass-score|--model|--runner|--stage-profile|--rationale|--sha)
+        _hooks_need_value "$1" $#
+        case "$1" in
+          --pr)            case "$2" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac; pr="$2" ;;
+          --scorer)        case "$2" in ''|[!a-z]*|*[!a-z0-9-]*) _hooks_usage; exit 2 ;; esac; scorer="$2" ;;
+          --label)         [ -n "$2" ] || { _hooks_usage; exit 2; }; label="$2" ;;
+          --score)         score="$2" ;;
+          --pass-score)    pass_score="$2" ;;
+          --model)         model="$2" ;;
+          --runner)        runner="$2" ;;
+          --stage-profile) stage_profile="$2" ;;
+          --rationale)     rationale="$2" ;;
+          --sha)           sha="$2" ;;
+        esac
+        shift 2 ;;
+      *) _hooks_usage; exit 2 ;;
+    esac
+  done
+  [ -n "$pr" ] && [ -n "$scorer" ] && [ -n "$label" ] && [ -n "$score" ] || { _hooks_usage; exit 2; }
+  local json
+  # The score and the threshold are numbers in 0..1: anything else is a usage
+  # error (exit 2), never a half-written event.
+  json="$(TALOS_SE_ISSUE="$issue" TALOS_SE_PR="$pr" TALOS_SE_SCORER="$scorer" \
+    TALOS_SE_LABEL="$label" TALOS_SE_SCORE="$score" TALOS_SE_PASS_SCORE="$pass_score" \
+    TALOS_SE_MODEL="$model" TALOS_SE_RUNNER="$runner" TALOS_SE_STAGE_PROFILE="$stage_profile" \
+    TALOS_SE_RATIONALE="$rationale" TALOS_SE_SHA="$sha" TALOS_SE_REPO="$(_talos_repo)" \
+    python3 -I -c '
+import datetime, json, os, sys
+e = os.environ
+def num(name, required):
+    raw = (e[name] or "").strip()
+    if raw == "":
+        if required:
+            sys.exit(2)
+        return None
+    try:
+        v = float(raw)
+    except ValueError:
+        sys.exit(2)
+    if v != v or v < 0 or v > 1:
+        sys.exit(2)
+    return v
+score = num("TALOS_SE_SCORE", True)
+pass_score = num("TALOS_SE_PASS_SCORE", False)
+rationale = " ".join(e["TALOS_SE_RATIONALE"].split())[:200]
+print(json.dumps({
+    "event": "scorer", "role": "orchestrator", "issue": int(e["TALOS_SE_ISSUE"]),
+    "pr": int(e["TALOS_SE_PR"]), "repo": e["TALOS_SE_REPO"], "sha": e["TALOS_SE_SHA"] or None,
+    "verdict": e["TALOS_SE_LABEL"], "summary": rationale, "details": "",
+    "attempt": None, "model": e["TALOS_SE_MODEL"] or None, "runner": e["TALOS_SE_RUNNER"] or None,
+    "duration_s": None, "tokens": None, "tool_uses": None,
+    "scorer": e["TALOS_SE_SCORER"], "score": score,
+    "pass": pass_score is not None and score >= pass_score,
+    "stage_profile": e["TALOS_SE_STAGE_PROFILE"] or "none",
+    "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}))
+')" || { _hooks_usage; exit 2; }
+  _events_append "$json"
+}
+
 VERB="${1:-}"
 case "$VERB" in
   stage_start)
@@ -906,6 +989,10 @@ case "$VERB" in
   finding_outcome)
     shift
     finding_outcome "$@"
+    ;;
+  score_event)
+    shift
+    score_event "$@"
     ;;
   pre_dispatch)
     shift

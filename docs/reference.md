@@ -2288,6 +2288,35 @@ bash scripts/pipeline-eval.sh compare [--role R] [A B]
 - **Matching rule:** a finding is **found** when its path equals the case's bug file and its line is within `--tolerance` (default 5) lines of the bug line; otherwise the bug case is `missed`, as it is when the stage run fails. On a clean case each `Important` finding is a **false alarm** (`false-alarm xK`; `clean` when none; `error` when the stage run failed). Extra findings on a bug case are neither found nor false alarms. The **score** is `found` over the bug cases as a whole percent (rounded down; `n/a`, saved as null, with no bug case); false alarms are reported beside it, never folded into it.
 - **`compare`:** prints found/bugs, false alarms and score of two saved runs (default: the two newest of the role, or of the newest run's role) and the delta; exit 1 when the later run has a lower score or more false alarms, else 0; fewer than two runs exits 2.
 
+### Scorers
+
+Scorers grade a completed stage with an independent LLM judge. They are advisory: a score never blocks a merge and never changes a gate. Each scorer is a directory `scorers/<slug>/` (slug `[a-z][a-z0-9-]*`) in the repository holding `rubric.md` (the rubric text) and `scorer.json`:
+
+```json
+{"roles": ["developer", "qa"], "labels": {"excellent": 1, "good": 0.75, "weak": 0.25, "bad": 0},
+ "pass_score": 0.7, "sample": 100, "merged_only": false, "judge_profile": "judge"}
+```
+
+- `roles`: the non-empty list of stage roles it grades.
+- `labels`: every label the judge may return, each with a score in 0..1. `pass_score` is in 0..1 and the event records `pass` as `score >= pass_score`.
+- `sample`: an integer percentage 0..100. `0` never runs, `100` always does, and 1..99 runs when a uniform draw is below the percentage.
+- `merged_only` (default false): run only when `find-pr <issue> merged` names a PR; otherwise skip with `reason=not-merged`.
+- `judge_profile`: an existing `agents.profiles` entry. The judge runs on it, independently of the profile the graded stage ran under, so it can be a different model.
+
+`talos.sh score <issue> [--role R] [--scorer S]` is the only entry point (it is not wired into a default `post_stage` hook). `--role` defaults to the `stage` of the issue's handoff; without `--scorer` every scorer whose `roles` contains the role runs, in slug order. The PR is the first `find-pr <issue> all` result (none: `score: skipped reason=no-pr`), the diff `diff-pr <pr>` bounded to 200000 bytes with a truncation note, the spec `view-issue <issue> --spec`, and the handoff `pipeline-worktree.sh handoff <issue>` when valid (absent: an empty section, not a skip). The judge is `TALOS_PROFILE=<judge_profile> pipeline-agent.sh scorer -` (`agents/scorer.md`), given the rubric, spec, handoff and diff as data between `BEGIN_DATA_<token>` / `END_DATA_<token>` lines (the token is random and cannot occur in the text) and told to end with exactly one line `SCORE: <label> | <one-line rationale>`; the last such line is read and the rationale collapsed to one line and cut to 200 characters.
+
+A run prints one `score: <slug> label=<label> score=<score> pass=<true|false>` line. A missing, unreadable or invalid `scorer.json` or `rubric.md` prints `score: skipped reason=scorer-invalid (<detail>)`; a missing `SCORE` line, an unknown label or a non-numeric or out-of-range score prints `score: skipped reason=judge-answer-malformed`, and a failed judge process `score: skipped reason=judge-failed`. Every skip records nothing and exits 0: a malformed scorer or judge answer never fails the issue.
+
+A scored run appends one `scorer` event (`pipeline-hooks.sh score_event`) with role `orchestrator`, and `event` `scorer`: `issue`, `pr`, `repo`, `sha` (null), `verdict` (the label), `summary` (the rationale), `details` (empty), `attempt` / `duration_s` / `tokens` / `tool_uses` null, `model` and `runner` (the judge's), `scorer` (the slug), `score`, `pass`, `stage_profile` (the profile the stage ran under, `none` when none) and `ts`. It follows the `events.enabled` / `events.path` rules and never blocks; no cost view counts it as a stage run.
+
+`cost --summary` reads the `scorer` events apart from the cost rows and, after `Total:` (and after `Pools:` when present) and before the session line, appends one line per stage profile, sorted by profile:
+
+```
+Scores: <stage_profile> avg=<0.xx> n=<k>
+```
+
+`avg` is the mean score to two decimals and `n` the number of scorer events; no scorer event adds no line.
+
 ### Spend
 
 Talos records tokens, never a price. Sources: on the native path the orchestrator passes the completion notification's usage to `talos.sh done --tokens --tool-uses --duration-s [--model]`; on the adapter path `pipeline-agent.sh` records the claude runner's usage (`agents.capture_usage`, default true; input + output + cache creation, cache reads excluded) and a `custom` runner's sidecar file `$TALOS_USAGE_FILE` (`{"tokens":N,"tool_uses":N,"model":"..."}`, every key optional). Other runners report nothing. A missing figure is `unrecorded`, shown as such and never as 0; totals read `(+K unrecorded)`.
@@ -2315,7 +2344,7 @@ Pools: API credits 1.50M (cache read 48.00M), plan 300k (cache read 2.00M) (+2 u
 |---|---|
 | `--line` | ends ` · cache read <R> (not in total), cache write <W> (in total)`, before any budget suffix; `(not in total, +K unrecorded)` when K events have no cache read; ` · cache reads unrecorded` when none has. The breakdown is cut to keep 200 characters, never this part |
 | `--markdown` | `cache write` and `cache read` columns after `tokens` (`<sum>`, `<sum> (+K unrecorded)` or `unrecorded`); `This PR (#M): <T> (<n> tokens, cache reads not included) · cache read <R>, cache write <W>`; the footer says what `tokens` and TOTAL are made of |
-| `--summary` | the same two columns; `Total: <T> (cache reads not included) · cache read <R>, cache write <W>`; then the session line |
+| `--summary` | the same two columns; `Total: <T> (cache reads not included) · cache read <R>, cache write <W>`; then one `Scores:` line per stage profile ([Scorers](#scorers)); then the session line |
 
 `cost --summary` ends with the orchestrating session's own usage, read from the transcript that `TALOS_TRANSCRIPT_PATH` names (an absolute path ending `.jsonl`, a regular file, not a symlink; that file only, each message id counted once with its last figures; the last 64 MB of a larger file, marked `(partial: transcript over 64 MB)`):
 
