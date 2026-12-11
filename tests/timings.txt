@@ -381,6 +381,7 @@
 1 test-sandbox-signal-race.sh
 30 test-same-guard-changed-1221.sh
 139 test-scoped-collect-perf-1208.sh
+26 test-scorers.sh
 27 test-secret-refs.sh
 4 test-settings-cards-inheritance.sh
 2 test-settings-endpoint-userinfo.sh
