@@ -18,8 +18,13 @@ git config user.email "test@talos.invalid"
 git config user.name "talos-test"
 
 # A repo with two commits: a task pins the first while HEAD is the second.
+# Its config enables the events log and a post_stage hook, so a bench run that
+# leaks the operator's config would write the shared log and run the hook.
+cat > talos.pipeline.json <<JSON
+{"events": {"enabled": true}, "hooks": {"post_stage": "touch '$SANDBOX/hook-ran'"}, "agents": {"profiles": {"p-alpha": {}, "p-beta": {}}}}
+JSON
 printf 'one\n' > file.txt
-git add file.txt
+git add file.txt talos.pipeline.json
 git commit -qm "one"
 BASE1="$(git rev-parse HEAD)"
 printf 'two\n' >> file.txt
@@ -36,14 +41,22 @@ export BENCH_AGENT_LOG="$SANDBOX/agent.log"
 : > "$BENCH_AGENT_LOG"
 cat > "$SD/pipeline-agent.sh" <<'STUB'
 #!/usr/bin/env bash
+prompt="$(cat)"
 {
   printf 'cwd=%s\n' "$PWD"
   printf 'head=%s\n' "$(git rev-parse HEAD)"
   printf 'branch=%s\n' "$(git rev-parse --abbrev-ref HEAD)"
   printf 'profile=%s\n' "${TALOS_PROFILE:-unset}"
-  printf 'prompt=%s\n' "$(cat)"
+  printf 'issue=%s\n' "${TALOS_ISSUE:-unset}"
+  printf 'pr=%s\n' "${TALOS_PR:-unset}"
+  printf 'events=%s\n' "$(env -u TALOS_PROFILE bash "$(dirname "$0")/pipeline-config.sh" events.enabled 2>/dev/null)"
+  printf 'hook=%s\n' "$(env -u TALOS_PROFILE bash "$(dirname "$0")/pipeline-config.sh" hooks.post_stage 2>/dev/null)"
+  printf 'prompt=%s\n' "$prompt"
   printf -- '---\n'
 } >> "$BENCH_AGENT_LOG"
+# What the real runner does when the stage exits: fire the post_stage event and
+# the configured hook. Neither may reach the operator's shared state.
+bash "$(dirname "$0")/pipeline-hooks.sh" post_stage stage_complete developer "${TALOS_ISSUE_NUMBER:-0}" >/dev/null 2>&1
 printf 'talos:usage runner=stub tokens=42 input=1 output=41 cache_write=0 cache_read=0\n' >&2
 exit "${BENCH_AGENT_RC:-0}"
 STUB
@@ -71,7 +84,10 @@ write_suite <<JSON
  "tasks": [{"id": "task-a", "prompt": "prompts/a.txt", "base": "$BASE1"}]}
 JSON
 : > "$BENCH_AGENT_LOG"
+# A nested run's own state must not reach the stage.
+export TALOS_ISSUE=999 TALOS_PR=998 TALOS_ISSUE_NUMBER=997
 bench --suite "$SANDBOX/suite.json"
+unset TALOS_ISSUE TALOS_PR TALOS_ISSUE_NUMBER
 assert_eq "0" "$RC" "AC1 exits 0"
 assert_eq "$(printf 'configuration\ttask\toutcome\tcost\ttime_s')" "$(row 0)" "AC1 header"
 assert_eq "3" "$(row_count)" "AC1 header and one row per configuration"
@@ -87,6 +103,10 @@ assert_eq "$BASE1" "$(agent_lines head | sort -u)" "AC1 every worktree is at the
 assert_eq "HEAD" "$(agent_lines branch | sort -u)" "AC1 every worktree is detached"
 assert_eq "$(printf 'p-alpha\np-beta')" "$(agent_lines profile | sort)" "AC1 TALOS_PROFILE comes from the configuration"
 assert_eq "TASK PROMPT A" "$(agent_lines prompt | sort -u)" "AC1 the prompt file reaches the stage on stdin"
+assert_eq "unset" "$(agent_lines issue | sort -u)" "AC1 an inherited TALOS_ISSUE does not reach the stage"
+assert_eq "unset" "$(agent_lines pr | sort -u)" "AC1 an inherited TALOS_PR does not reach the stage"
+assert_eq "false" "$(agent_lines events | sort -u)" "AC1 the stage's events log is disabled"
+assert_eq "" "$(agent_lines hook | sort -u)" "AC1 the operator's post_stage hook is cleared"
 for d in $(agent_lines cwd); do
   case "$d" in
     "$COMMON"/talos/bench/*) pass "AC1 worktree under <git common dir>/talos/bench" ;;
@@ -102,6 +122,8 @@ write_suite <<JSON
  "tasks": [{"id": "good", "prompt": "prompts/a.txt", "base": "$BASE1"},
            {"id": "bad", "prompt": "prompts/a.txt", "base": "$(printf '%040d' 0)"}]}
 JSON
+# Start from no event log or hook marker, so AC2 proves this run wrote neither.
+rm -f "$COMMON/talos/events.jsonl" "$SANDBOX/hook-ran"
 before_files="$(find "$COMMON" -type f | sort)"
 before_status="$(git status --porcelain)"
 before_head="$(git rev-parse HEAD)"
@@ -113,6 +135,8 @@ assert_eq "1" "$(worktree_count)" "AC2 git worktree list names only the operator
 assert_eq "$before_files" "$(find "$COMMON" -type f | sort)" "AC2 no lease, lane, event or queue file was created or changed"
 assert_eq "$before_status" "$(git status --porcelain)" "AC2 the operator checkout is unchanged (status)"
 assert_eq "$before_head" "$(git rev-parse HEAD)" "AC2 the operator checkout is unchanged (HEAD)"
+assert_file_absent "$COMMON/talos/events.jsonl" "AC2 the stage wrote no event"
+assert_file_absent "$SANDBOX/hook-ran" "AC2 the operator's hook did not run"
 
 # ── AC3 ──────────────────────────────────────────────────────────────────────
 write_suite <<JSON
