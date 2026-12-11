@@ -8846,8 +8846,9 @@ _talos_run_dispatch() {
         _talos_end 1 ;;
       78)
         # #754: the stage changed a resolved config file (pipeline-agent.sh named
-        # it on stderr). A stop, never a verdict; nothing is recorded.
-        _w="$(sed -n 's/^pipeline-agent: reason=config-mutated role=[^ ]* file=//p' "$_CFG_CACHE_DIR/agent.err" | head -n 1)"
+        # it on stderr). A stop, never a verdict; nothing is recorded. file= is the
+        # path only: the line's trailing digests stay out of the event (#1348).
+        _w="$(sed -n 's/^pipeline-agent: reason=config-mutated role=[^ ]* file=\([^ ]*\).*/\1/p' "$_CFG_CACHE_DIR/agent.err" | head -n 1)"
         _talos_emit stop "reason=config-mutated role=$_role file=$_w"
         _talos_end 1 ;;
       *)

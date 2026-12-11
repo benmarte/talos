@@ -364,8 +364,14 @@
 # project file $PIPELINE_CONFIG or ./talos.pipeline.json, the repo's
 # talos.pipeline.json). Each is checksummed before and after the stage, so a Bash
 # write is caught too; stderr gets `pipeline-agent: reason=config-mutated
-# role=<role> file=<path>`. For the claude runner every role is also denied
-# Edit/Write on those files (_claude_perm_build). Under a run's base copy
+# role=<role> file=<path> digests=<before>-><after>`, each digest
+# `<state>:<first 8 hex>` (`ok`, `untrusted` or `noslug`) or `none`. For the
+# claude runner every role is also denied Edit/Write on those files
+# (_claude_perm_build). A user-level read that cannot be taken -- a failed
+# --guard-digest or an unresolved map registry -- is retried, and is never a
+# mutation by itself: from a readable one it prints `pipeline-agent: note
+# reason=config-digest-unreadable role=<role> file=<path> digests=<before>-><after>`
+# and the stage keeps its result (#1348). Under a run's base copy
 # (#1219: PIPELINE_CONFIG = TALOS_RUN_BASE_CONFIG) the files are the user-level
 # one and that copy; a checkout config that differs from the copy at the end is
 # one stderr line, `pipeline-agent: note reason=config-applies-after-merge
@@ -2720,8 +2726,11 @@ fi
 # #754: a stage that changed the pipeline's own config ends here, whatever the
 # runner exited with; the post_stage hook below still fires, verdict FAIL.
 if _guard_changed; then
-  echo "pipeline-agent: reason=config-mutated role=$ROLE file=$_GUARD_MUTATED" >&2
+  echo "pipeline-agent: reason=config-mutated role=$ROLE file=$_GUARD_MUTATED digests=$_GUARD_DIGESTS" >&2
   RC=78
+elif [ -n "$_GUARD_UNRESOLVED" ]; then
+  # #1348: the read could not be taken, which is not a change to stop on.
+  echo "pipeline-agent: note reason=config-digest-unreadable role=$ROLE file=$_GUARD_UNRESOLVED digests=$_GUARD_DIGESTS" >&2
 elif [ -n "$_GUARD_ELSEWHERE" ]; then
   # #1317: only other projects' entries in the user-level file changed.
   echo "pipeline-agent: config-changed-elsewhere file=$_GUARD_ELSEWHERE" >&2
