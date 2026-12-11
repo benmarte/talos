@@ -458,6 +458,7 @@
 15 test-ui-profile-switcher.sh
 11 test-ui-server-links.sh
 15 test-ui-shared-css.sh
+1 test-ui-starting-link.sh
 2 test-ui-touch-targets.sh
 6 test-unsafe-cleanup-guard.sh
 3 test-update-timings-ci.sh
