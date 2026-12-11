@@ -298,13 +298,18 @@ def check_endpoint_userinfo(data, parts):
         value = value.get(part) if isinstance(value, dict) else None
     if not isinstance(value, str) or not value:
         return
+    key = ".".join(parts)
     try:
         parsed = urllib.parse.urlsplit(value)
+        host = parsed.hostname
     except ValueError:
-        return
+        # Fail closed: a URL the parser refuses is never written. The same
+        # error used to pass the value through, credentials included.
+        bad("%s must be a valid URL" % key, key)
     if parsed.username is not None or parsed.password is not None:
-        key = ".".join(parts)
         bad("%s must not carry a user name or password" % key, key)
+    if parsed.scheme not in ("http", "https") or not host:
+        bad("%s must be an http(s) URL" % key, key)
 
 
 def profile_name(change, field="name"):

@@ -133,7 +133,6 @@ SAVES_TO = (("repo", "this project, committed"), ("me", "me, in this project"), 
 URL_STOP = frozenset('"<>\\`{}|^')
 # The last link of a re-stamp chain, after agents.roles.<r>.<k> and agents.<k>.
 EXTRA_LINK = {"restamp_model": "agents.model", "restamp_effort": "agents.effort"}
-PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
 COOKIE = "talos_settings"
 MASKED = talos_settings_save.MASKED
 CSP = "default-src 'self'; frame-ancestors 'none'"
@@ -213,6 +212,17 @@ def parse_show(text):
             continue
         out[key] = (ENV_REF_NOTE.sub("", value), LAYERS.get(layer, layer))
     return out
+
+
+def parse_dump_profiles(text):
+    """`pipeline-config.sh --dump`'s `sources.profiles` -- the loader's own
+    profile names for this checkout -- from its NUL-delimited pairs. Absent
+    when no profile is configured, which is the same empty list."""
+    fields = (text or "").split("\0")
+    for i in range(0, len(fields) - 1, 2):
+        if fields[i] == "sources.profiles":
+            return [one for one in fields[i + 1].split(",") if one]
+    return []
 
 
 def parse_show_all(text):
@@ -478,12 +488,10 @@ class Config:
             self.project_data, problem, base = read_layer(project.path, required=project.pointed)
             self.problems.append(problem)
             self.files["project"] = (project.path, base)
+        # One source of truth for the names: the loader's merged answer, filled
+        # in by snapshot() below. Never a second list worked out from the files
+        # here -- it would miss the user file's projects.<slug> layer (#1339).
         self.profiles = []
-        for data in (self.global_data, self.project_data):
-            found = dig(data, ["agents", "profiles"])
-            for name, body in (found.items() if isinstance(found, dict) else ()):
-                if PROFILE_NAME.match(name) and isinstance(body, dict) and name not in self.profiles:
-                    self.profiles.append(name)
         self.map, self.resolved, self.show_all = None, {}, {}
         self._profile_views = {}  # one loader answer per inactive profile, per render (#1288)
         self.snapshot()
@@ -538,6 +546,14 @@ class Config:
                 return
             self.map = parse_show(shown[1])
             self.show_all = parse_show_all(shown[1])
+            # The profiles the loader resolves for this checkout: the global
+            # agents.profiles with projects.<slug> cascading on top, a project
+            # entry overriding a global one by name. --show lists leaves, so an
+            # empty profile would be invisible; the dump's sources.profiles is
+            # the loader's own list.
+            dumped = run_resolver(["bash", CONFIG_SH, "--dump"], cwd, env)
+            if dumped is not None:
+                self.profiles = parse_dump_profiles(dumped[1])
             roles = run_resolver(["bash", AGENT_SH, "--resolve-roles"] + list(ROLES), cwd, env)
             if roles is None or roles[0] != 0:
                 # The role cells keep the config chain, which is the same loader's
