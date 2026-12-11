@@ -743,5 +743,12 @@ if ! git -C "$_MB_TMPDIR" push -q origin "HEAD:refs/heads/$HEAD_REF"; then
   exit 1
 fi
 
+_MB_PUSHED="$(git -C "$_MB_TMPDIR" rev-parse HEAD 2>/dev/null)"
+if ! [[ "$_MB_PUSHED" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "pipeline-mergebase: could not resolve the pushed commit" >&2
+  exit 1
+fi
 echo "pipeline-mergebase: merged $BASE_BRANCH into $HEAD_REF (mechanical union: $_MB_MSG_PATHS) and pushed"
+# The commit this push produced, for a caller that must act on exactly it (#1314).
+printf 'head=%s\n' "$_MB_PUSHED"
 exit 0
