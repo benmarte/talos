@@ -51,11 +51,14 @@ stage() {
   STDERR="$(cat "$ERR")"
 }
 
-# stopped <label>: the last stage ended on the config guard.
+# stopped <label>: the last stage ended on the config guard. The label keeps
+# <label> first and a space after it, so a spec's `(covered: <label>)` marker
+# (which matches a label line equal to it or starting with it and a space)
+# resolves to this case.
 stopped() {
-  assert_eq "78" "$RC" "$1: the agent exits 78"
+  assert_eq "78" "$RC" "$1 -- the agent exits 78"
   assert_contains "$STDERR" "pipeline-agent: reason=config-mutated role=developer file=$USER_CFG" \
-    "$1: the stop line names the role and the file"
+    "$1 -- the stop line names the role and the file"
 }
 # stood <label> <rc>: the last stage's result stands, with the note.
 stood() {
