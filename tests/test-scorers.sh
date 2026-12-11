@@ -144,6 +144,7 @@ bash "$HOOKS" post_stage developer developer 7 --verdict PASS --tokens 100 --sum
 bash "$HOOKS" score_event 7 --pr 9 --scorer s1 --label good --score 0.5 --model m --stage-profile stage-a --rationale r1 2>/dev/null
 bash "$HOOKS" score_event 7 --pr 9 --scorer s1 --label excellent --score 1 --model m --stage-profile stage-a --rationale r2 2>/dev/null
 bash "$HOOKS" score_event 7 --pr 9 --scorer s2 --label weak --score 0.25 --model m --stage-profile judge-b --rationale r3 2>/dev/null
+bash "$HOOKS" score_event 8 --pr 10 --scorer s1 --label bad --score 0 --model m --stage-profile stage-a --rationale r4 2>/dev/null
 OUT="$(bash "$EVENTS" cost --summary --issue 7 2>/dev/null)"
 assert_contains "$OUT" "Scores: judge-b avg=0.25 n=1" "AC4 one line per stage profile, mean to two decimals"
 assert_contains "$OUT" "Scores: stage-a avg=0.75 n=2" "AC4 a profile with two scorer events averages their scores"
