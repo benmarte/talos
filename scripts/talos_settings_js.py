@@ -301,8 +301,22 @@ function render() {
   $("#pending ul").replaceChildren(...items);
 }
 
+// Where a profile op writes (#1339): the file "Saves to" names, and the section
+// prefix it writes under ("projects.<slug>" for "me, in this project").
+function profileTarget() {
+  const picker = $("#saves-to");
+  if (!picker) return { file: "global", prefix: "" };
+  if (picker.value === "me") return { file: "global", prefix: picker.dataset.prefix };
+  if (picker.value === "all") return { file: "global", prefix: "" };
+  return { file: "project", prefix: "" };
+}
+
 function profileOp(button) {
   const op = button.dataset.op;
+  if (op === "create_profile") {
+    createProfile(button);
+    return;
+  }
   const holder = button.parentElement;
   const select = $('.edit[data-path="agents.profile"] select');
   const input = $("input", holder);
@@ -311,6 +325,8 @@ function profileOp(button) {
     edited(select.parentElement);
     return;
   }
+  const to = profileTarget();
+  const lead = to.prefix ? to.prefix + "." : "";
   const entry = { op, name: holder.dataset.name };
   let after = "(deleted)";
   if (op !== "delete_profile") {
@@ -325,13 +341,73 @@ function profileOp(button) {
       entry.from = holder.dataset.name;
       after = "(copy of " + entry.from + ")";
     }
+    if (to.prefix) entry.prefix = to.prefix;
     offer(select, name);
     input.value = "";
   }
   $("#status").textContent = "";
-  record(files.global.path + "\nprofile " + op + " " + entry.name,
-    { ...meta("global"), key: "agents.profiles." + entry.name, change: entry,
+  record(files[to.file].path + "\nprofile " + op + " " + entry.name,
+    { ...meta(to.file), key: lead + "agents.profiles." + entry.name, change: entry,
       before: op === "delete_profile" ? "(profile)" : "(unset)", after });
+}
+
+// A created profile's card, right away, marked unsaved like any pending edit.
+function addProfileCard(name, values) {
+  const grid = $(".pcards");
+  const fresh = grid && $("[data-new-profile]", grid);
+  const card = element("div", "", "pcard pending");
+  card.dataset.profile = name;
+  const head = element("div", "", "phead");
+  head.append(element("h3", name), element("span", "unsaved", "pill soft"));
+  card.append(head);
+  const list = document.createElement("dl");
+  for (const key of Object.keys(values)) list.append(element("dt", key), element("dd", values[key]));
+  card.append(list);
+  const foot = element("div", "", "pfoot");
+  const use = element("button", "Use here", "btn mini");
+  use.type = "button";
+  use.dataset.chooseProfile = name;
+  foot.append(use);
+  card.append(foot);
+  if (grid && fresh) grid.insertBefore(card, fresh);
+  else if (grid) grid.append(card);
+}
+
+// The New profile card (#1339): one new_profile op plus one set per field
+// filled, all in the draft, so the one /save writes them together.
+function createProfile(button) {
+  const card = up(button, ".pcard");
+  const node = (name) => card ? $('[data-field="' + name + '"]', card) : null;
+  const value = (name) => { const field = node(name); return field ? field.value.trim() : ""; };
+  const name = value("name");
+  if (!NAME.test(name)) {
+    $("#status").textContent = "a profile name is 1-32 of A-Z a-z 0-9 _ -, starting with a letter or digit";
+    return;
+  }
+  const to = profileTarget();
+  if (!files[to.file]) {
+    $("#status").textContent = "that file cannot be read, so nothing can be saved to it";
+    return;
+  }
+  const lead = to.prefix ? to.prefix + "." : "";
+  const id = files[to.file].path + "\nprofile new_profile " + name;
+  record(id, { ...meta(to.file), key: lead + "agents.profiles." + name,
+    change: { op: "new_profile", name, prefix: to.prefix }, before: "(unset)", after: "(new)" });
+  const written = {};
+  for (const [field, key] of [["runner", "runner"], ["mode", "mode"], ["model", "model"], ["endpoint", "base_url"]]) {
+    const text = value(field);
+    if (!text) continue;
+    written[key] = text;
+    record(id + " " + key, change(to.file, lead + "agents.profiles." + name + "." + key, text, undefined));
+  }
+  const select = $('.edit[data-path="agents.profile"] select');
+  if (select) offer(select, name);
+  addProfileCard(name, written);
+  for (const field of ["name", "runner", "mode", "model", "endpoint"]) {
+    const input = node(field);
+    if (input) input.value = "";
+  }
+  $("#status").textContent = "";
 }
 
 function addKey(holder) {
@@ -901,6 +977,13 @@ if ($("#save")) {
   });
 }
 projectActions();
+const savesTo = $("#saves-to");
+if (savesTo) {
+  savesTo.addEventListener("change", () => {
+    const to = profileTarget();
+    for (const line of $$("[data-to-file]")) line.textContent = files[to.file] ? files[to.file].path : "";
+  });
+}
 if (raw) editor();
 
 const saved = sessionStorage.getItem("talos-saved");
