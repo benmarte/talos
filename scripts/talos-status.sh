@@ -74,7 +74,11 @@
 #          the gate, in a checkout that carries its own talos.pipeline.json,
 #          the status line starts one (#1287): `talos.sh ui --no-open
 #          --repo <this checkout>` in its own session, and this draw says the
-#          plain text `dashboard: starting`. The next draw links it. A lock
+#          plain text `dashboard: starting`. When <TALOS_HOME>/ui.bind.json
+#          passes the same gate, that draw already knows the address the
+#          server will answer on and prints `dashboard ↗ starting` as a link
+#          to it (#1338): the project's map page, or the fleet view when the
+#          registry names no page. The next draw links the record. A lock
 #          beside the record (<TALOS_HOME>/ui.start.lock, ignored once older
 #          than 30 s) keeps a burst of draws from starting a server each, and
 #          dashboard.autostart: false -- or TALOS_STATUSLINE_LINKS=0 -- leaves
@@ -351,6 +355,13 @@ def dashboard_url(provider, repo, az):
     return ui.url(record["port"], record["token"], "/map/" + name if name else "/")
 
 
+def saved_address():
+    """The address <TALOS_HOME>/ui.bind.json saves for the next start (#1338),
+    or None when no saved address passes the same gate as the live record."""
+    ui = importlib.import_module("talos_ui_record")
+    return ui.read_bind(ui.bind_path(home))
+
+
 START_LOCK = "ui.start.lock"    # beside ui.json: one start at a time (#1287)
 START_STALE_S = 30              # older than this, the spawn that took it is gone
 
@@ -455,10 +466,10 @@ def board_url(provider, repo, az):
 
 def link_parts():
     """The link suffix, "" when links are off. Never raises. The dashboard
-    always has a segment: the link when a server recorded itself, `starting`
-    when this draw started one, `port N busy` when the pinned port is taken
-    (#1296), and the command that starts one where nothing is to be started
-    (#1237, #1287)."""
+    always has a segment: the link when a server recorded itself, a link to the
+    saved address (or `starting`) when this draw started one, `port N busy`
+    when the pinned port is taken (#1296), and the command that starts one
+    where nothing is to be started (#1237, #1287, #1338)."""
     if os.environ.get("TALOS_STATUSLINE_LINKS") == "0":
         return ""
     vcs = section("vcs")
@@ -470,6 +481,7 @@ def link_parts():
         dbg("dashboard link: %s" % type(e).__name__)
         url = ""
     state = "dashboard: talos.sh ui"
+    label = "dashboard ↗"
     if not url:
         try:
             busy = pinned_port_busy()
@@ -477,9 +489,15 @@ def link_parts():
                 state = "dashboard: port %d busy" % busy
             elif start_dashboard():
                 state = "dashboard: starting"
+                saved = saved_address()
+                if saved:
+                    name = map_page(provider, repo, az)
+                    url = importlib.import_module("talos_ui_record").url(
+                        saved["port"], saved["token"], "/map/" + name if name else "/")
+                    label = "dashboard ↗ starting"
         except Exception as e:
             dbg("dashboard start: %s" % type(e).__name__)
-    out = " · " + (osc(url, "dashboard ↗") if url else state)
+    out = " · " + (osc(url, label) if url else state)
     try:
         url = board_url(provider, repo, az)
     except Exception as e:
