@@ -499,12 +499,12 @@ Lookup order, first match wins: (1) the exported environment, (2) the repo `.env
 ### Inspect the effective config
 
 ```bash
-bash ~/.talos/scripts/pipeline-config.sh --show [--origin-only] [KEY-PREFIX]
+bash ~/.talos/scripts/pipeline-config.sh --show [--origin-only] [--profiles] [KEY-PREFIX]
 bash ~/.talos/scripts/pipeline-config.sh KEY [default]
 bash ~/.talos/scripts/pipeline-config.sh --has KEY
 ```
 
-- `--show` prints `key<TAB>value<TAB>layer` for every table key plus any unknown key present; layer is `default`, `global`, `repo`, `user-project` (the user file's `projects.<slug>` section, [above](#per-project-user-overrides)) or `env`. `--origin-only` drops the value; a prefix filters (`--show agents.`). A secret-typed key or `env:` value prints `env:NAME (set|unset|denied)`; a literal there prints `<masked>`. Validators are not applied, and a derived default shows empty.
+- `--show` prints `key<TAB>value<TAB>layer` for every table key plus any unknown key present; layer is `default`, `global`, `repo`, `user-project` (the user file's `projects.<slug>` section, [above](#per-project-user-overrides)) or `env`. `--origin-only` drops the value; a prefix filters (`--show agents.`). `--profiles` appends one `sources.profiles` row naming the loader's merged profile list (the same names `--dump` reports), so one call answers both the map and the names; a prefix or no profile drops it. A secret-typed key or `env:` value prints `env:NAME (set|unset|denied)`; a literal there prints `<masked>`. Validators are not applied, and a derived default shows empty.
 - A leaf named `_note` or starting `_note_` is prose: the loader never warns about it and `--show` never lists it. `talos.pipeline.json.example` keeps its per-key prose as one `_note_<key>` entry per line (dots in the key become underscores), so two PRs that document different keys edit different lines. A leaf `_notes` or `note_x` is not prose and warns.
 - `KEY` prints the config value, else the `default` argument, else the table default. `--has KEY` exits 0 if a config file sets it, 1 if not, 3 if one cannot be parsed; it ignores the env layer.
 - `pipeline-agent.sh --resolve-all` shows each role's model and deciding layer.

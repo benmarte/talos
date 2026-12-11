@@ -214,15 +214,12 @@ def parse_show(text):
     return out
 
 
-def parse_dump_profiles(text):
-    """`pipeline-config.sh --dump`'s `sources.profiles` -- the loader's own
-    profile names for this checkout -- from its NUL-delimited pairs. Absent
-    when no profile is configured, which is the same empty list."""
-    fields = (text or "").split("\0")
-    for i in range(0, len(fields) - 1, 2):
-        if fields[i] == "sources.profiles":
-            return [one for one in fields[i + 1].split(",") if one]
-    return []
+def parse_show_profiles(shown):
+    """`--show --profiles`'s `sources.profiles` row -- the loader's own profile
+    names for this checkout -- from the parsed map. Absent when no profile is
+    configured, which is the same empty list."""
+    found = shown.get("sources.profiles")
+    return [one for one in (found[0] if found else "").split(",") if one]
 
 
 def parse_show_all(text):
@@ -538,7 +535,7 @@ class Config:
             return
         env, cwd, tmp = scope
         try:
-            shown = run_resolver(["bash", CONFIG_SH, "--show"], cwd, env)
+            shown = run_resolver(["bash", CONFIG_SH, "--show", "--profiles"], cwd, env)
             if shown is None or shown[0] != 0:
                 self.problems.append("pipeline-config.sh --show failed (%s): %s" % (
                     "could not run" if shown is None else "exit %d" % shown[0],
@@ -548,12 +545,10 @@ class Config:
             self.show_all = parse_show_all(shown[1])
             # The profiles the loader resolves for this checkout: the global
             # agents.profiles with projects.<slug> cascading on top, a project
-            # entry overriding a global one by name. --show lists leaves, so an
-            # empty profile would be invisible; the dump's sources.profiles is
-            # the loader's own list.
-            dumped = run_resolver(["bash", CONFIG_SH, "--dump"], cwd, env)
-            if dumped is not None:
-                self.profiles = parse_dump_profiles(dumped[1])
+            # entry overriding a global one by name. --profiles appends the
+            # loader's own list to the same call -- a second --dump call would
+            # break the one-resolver-call-per-render rule (#1238, #1339).
+            self.profiles = parse_show_profiles(self.map)
             roles = run_resolver(["bash", AGENT_SH, "--resolve-roles"] + list(ROLES), cwd, env)
             if roles is None or roles[0] != 0:
                 # The role cells keep the config chain, which is the same loader's
