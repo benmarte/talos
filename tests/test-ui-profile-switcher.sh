@@ -45,6 +45,11 @@ unset PIPELINE_SLACK_CHANNEL PIPELINE_DISCORD_CHANNEL PIPELINE_BUZZ_CHANNEL PIPE
 
 GFILE="$GHOME/talos.pipeline.json"
 PFILE="$REPO/talos.pipeline.json"
+# The fixture's p2 runs pi, and CI has no real pi CLI (#1339): expose only the
+# pi stub, so the test's own requests still reach the local server through the
+# real curl.
+BIN="$SANDBOX/bin"
+mkdir -p "$BIN" && ln -sf "$STUBS_DIR/pi" "$BIN/pi" || exit 1
 cat > "$GFILE" <<'JSON'
 {"_note": "kept", "limits": {"max_fix_attempts": 5},
  "agents": {"profile": "p1", "model": "sonnet", "_note_model": "kept too",
@@ -283,7 +288,7 @@ assert_eq '"p2"' "$(j get "$GFILE" 'projects.acme/widget.agents.profile')" \
   "AC3 it writes projects.<slug>.agents.profile"
 assert_eq "yes" "$(j same_but "$SANDBOX/snap.json" "$GFILE" 'projects.acme/widget.agents.profile')" \
   "AC3 every other key's value is unchanged"
-assert_contains "$( cd "$REPO" && bash "$TALOS" env 2>/dev/null )" "PROFILE=p2" \
+assert_contains "$( cd "$REPO" && PATH="$BIN:$PATH" bash "$TALOS" env 2>/dev/null )" "PROFILE=p2" \
   "AC3 talos.sh env prints the switched profile"
 PAGE="$SANDBOX/project2.html"
 page "/project/acme/widget" > "$PAGE"
@@ -365,6 +370,16 @@ assert_eq '{"model": "m-p1", "runner": "claude"}' \
 assert_eq "MISSING" "$(j get "$GFILE" agents.profiles.copy1)" "AC10 it does not land at the user file's top level"
 assert_eq "yes" "$(j same_but "$SANDBOX/snap.json" "$GFILE" 'projects.acme/widget.agents.profiles.copy1')" \
   "AC10 every other key's value is unchanged"
+
+# A duplicate from a project page whose Saves to is the project file still
+# finds a profile the user file holds: the card shows the merged profile.
+snap "$GFILE"
+DUP='[{"op": "duplicate_profile", "from": "p1", "name": "copy2"}]'
+assert_eq "200" "$(save acme/widget project "$PFILE" "$DUP")" \
+  "AC10 a user-file profile duplicates into the project file"
+assert_eq '{"model": "m-p1", "runner": "claude"}' "$(j get "$PFILE" agents.profiles.copy2)" \
+  "AC10 the copy of the merged profile lands in the project file"
+assert_eq "yes" "$(unchanged "$GFILE")" "AC10 the user file is unchanged"
 
 kill "$SRV_PID" 2>/dev/null
 wait "$SRV_PID" 2>/dev/null
