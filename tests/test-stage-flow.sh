@@ -43,17 +43,19 @@ exit 0
 TALOS_stubvcsQm7Vx2Kd9
 chmod +x "$STUB"
 
-# next_stage <labels csv> <enabled csv>: one PR-side routing answer through the
-# real function, over the stub.
+# next_stage <labels csv> <enabled csv> [draft] [ready-gate]: one PR-side
+# routing answer through the real function, over the stub.
 next_stage() {
   export STUB_FILES STUB_FILES_RC
-  NEXT_PY="$NEXT" VCS_STUB="$STUB" L="${1:-}" E="${2:-}" python3 -I - <<'PY'
+  NEXT_PY="$NEXT" VCS_STUB="$STUB" L="${1:-}" E="${2:-}" DRAFT="${3:-false}" READY_GATE="${4:-}" python3 -I - <<'PY'
 import importlib.util, os, sys
 sys.dont_write_bytecode = True  # -I ignores PYTHONDONTWRITEBYTECODE: no __pycache__ in scripts/
 spec = importlib.util.spec_from_file_location("pnext", os.environ["NEXT_PY"])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-m.opts = {"vcs": os.environ["VCS_STUB"], "pr-draft": "false", "merge-auto": "true"}
+m.opts = {"vcs": os.environ["VCS_STUB"], "pr-draft": os.environ.get("DRAFT") or "false", "merge-auto": "true"}
+if os.environ.get("READY_GATE"):
+    m.opts["ready-gate"] = os.environ["READY_GATE"]
 m._start_read_phase()
 labels = set(x for x in os.environ.get("L", "").split(",") if x)
 enabled = set(x for x in os.environ.get("E", "").split(",") if x)
@@ -96,6 +98,10 @@ cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer"
 : > "$STUB_LOG"
 assert_eq "reviewer" "$(STUB_FILES=src/app.ts next_stage '' 'qa,docs,reviewer')" \
   "AC3 diff_touches does not match: docs is skipped and reviewer is routed"
+# The condition was read for docs, and the skipped stage left nothing behind: no
+# write verb (an attempt marker, a label) was issued for it. The first assertion
+# is the positive control: without the skip the read never happens.
+assert_contains "$(cat "$STUB_LOG")" "pr-files 7" "AC3 the skipped stage's condition is read"
 assert_not_contains "$(cat "$STUB_LOG")" "record-attempt" "AC3 a skipped stage records nothing (no attempt marker)"
 assert_eq "docs" "$(STUB_FILES=docs/guide.md next_stage '' 'qa,docs,reviewer')" \
   "AC3 diff_touches matches: docs is routed"
@@ -107,6 +113,57 @@ assert_eq "reviewer" "$(next_stage 'docs:done,needs-review' 'docs,reviewer')" \
   "AC3 control: with the label the condition matches and reviewer is routed"
 assert_eq "docs" "$(next_stage '' 'docs,reviewer')" \
   "AC3 a labels condition that does not match skips reviewer"
+
+# ── the draft window: qa stays the pre-CI gate, never a loop stage ──────────
+# The qa move in the order in effect must not put qa back in the loop: a draft
+# missing only qa:pass with pr.ready_gate off still waits to be ready.
+DRAFT_LABELS='docs:done,review:approved,security:approved,adversarial:approved'
+assert_eq "ready" "$(next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial' true)" \
+  "the draft window: a draft missing only qa:pass is ready, not routed to qa"
+assert_eq "qa" "$(next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial' true qa-local)" \
+  "control: pr.ready_gate qa-local routes the same draft to qa"
+
+# ── a conditionally skipped stage is not required at the gate either ───────
+# `next` routes past a skipped stage, so the approval verbs must not name it.
+github_leg gh ',"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "adversarial", "qa"], "stage_when": {"reviewer": ["labels:needs-review"]}}, "roles": {"adversarial": true}'
+printf '%s\n%s\n%s\n' "{\"head\":{\"sha\":\"$SHA\"}}" "{\"head\":{\"sha\":\"$SHA\"}}" '[]' > "$CURL_QUEUE"
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=adversarial" "a conditionally skipped stage is not required: reviewer is not in roles="
+printf '%s\n%s\n%s\n' "{\"head\":{\"sha\":\"$SHA\"},\"labels\":[{\"name\":\"needs-review\"}]}" "{\"head\":{\"sha\":\"$SHA\"}}" '[]' > "$CURL_QUEUE"
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,adversarial" "control: with the label the condition matches and reviewer is required"
+github_leg gh ',"roles": {"adversarial": true}'
+
+# pm_route <pm-skip>: route_confirmed for issue 3 with roles pm,developer, over
+# the stub; prints the provider verbs it read and the dispatch it answered.
+pm_route() {
+  NEXT_PY="$NEXT" VCS_STUB="$STUB" PM_SKIP="$1" python3 -I - <<'PY'
+import contextlib, importlib.util, io, os, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("pnext", os.environ["NEXT_PY"])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.opts = {"vcs": os.environ["VCS_STUB"]}
+calls = []
+r = m.Router({}, {"vcs": os.environ["VCS_STUB"], "roles": "pm,developer", "pm-skip": os.environ["PM_SKIP"]})
+r.run_vcs = lambda *a: (calls.append(" ".join(a)), (0, "", ""))[1]
+r.spec_usable = lambda n: True
+r.developer_route = lambda n, labels: r.say("dispatch", stage="developer", issue=n)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    try:
+        r.route_confirmed(3, set(), "")
+    except SystemExit:
+        pass
+print(",".join(calls) + "|" + buf.getvalue().strip())
+PY
+}
+cfg '{"pipeline": {"stage_when": {"pm": ["labels:epic"]}}}'
+assert_eq "|action=dispatch stage=developer issue=3" "$(pm_route true)" \
+  "a condition that skips pm: has-spec is not read, the developer is routed"
+cfg '{"pipeline": {}}'
+assert_eq "has-spec 3|action=dispatch stage=developer issue=3" "$(pm_route true)" \
+  "control: with no condition the PM reads has-spec before handing off"
 
 # ── AC4: an invalid declaration stops with one reason line ─────────────────
 bad() {  # <json> <expected flow-invalid line>

@@ -221,6 +221,17 @@ assert_eq "verdict=merge" "$OUT" "ready: a disabled role's label is not required
 cfg_json '{"roles": {"adversarial": true}}'
 gm
 assert_contains "$OUT" "missing=review:approved,security:approved,adversarial:approved" "ready: roles.adversarial=true requires adversarial:approved"
+# A stage whose declared condition does not match is not required (#1354): the
+# gate requires exactly the stages `next` routes.
+reset_stubs; set_stub view-pr 0 "$(labels_json qa:pass security:approved docs:done)"
+cfg_json '{"pipeline": {"stage_when": {"reviewer": ["labels:needs-review"]}}}'
+gm
+assert_eq "verdict=merge" "$OUT" "ready: a conditionally skipped stage's label is not required"
+set_stub view-pr 0 "$(labels_json qa:pass security:approved docs:done needs-review)"
+gm
+assert_eq "verdict=wait
+reason=approvals-missing
+missing=review:approved" "$OUT" "control: with the label the condition matches and reviewer is required"
 reset_stubs; set_stub view-pr 0 "$(labels_json skip-qa)"
 gm
 assert_eq "verdict=merge" "$OUT" "skip-qa: on the PR it waives the approval labels"
