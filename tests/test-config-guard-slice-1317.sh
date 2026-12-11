@@ -116,7 +116,29 @@ stage "$BASE" "$BASE"
 assert_eq "0" "$RC" "AC2 control: a map write that keeps the entry does not stop the stage"
 STAGE_ALSO="cp '$MAP_AA' '$MAP'"
 stage "$NO_OWN" "$NO_OWN"
-assert_eq "0" "$RC" "AC2 control: a new slug with no entry of either does not stop the stage"
+stopped "AC3 a new slug with no entry of either"
+STAGE_ALSO=":"
+map_here
+
+# AC1 (#1320): the registry repoints this checkout at another existing entry
+# whose settings resolve the same, so nothing but the slug changes -- and the
+# slug is held for the stage too.
+SAME="$(edited "$BASE" 'd["projects"]["a/a"] = {"issues": {"max_parallel": 1}}')"
+STAGE_ALSO="cp '$MAP_AA' '$MAP'"
+stage "$SAME" "$SAME"
+stopped "AC1 the registry repoints it at another entry with the same settings"
+STAGE_ALSO=":"
+map_here
+
+# AC2 (#1320): a registry redraw -- a new project added, this entry's updated
+# time changed -- that keeps this checkout's slug does not stop a stage.
+REDRAW="$SANDBOX/map-redraw.json"
+printf '{"acme/here": {"root": "%s", "updated": "2026-12-11T00:00:00Z"}, "zz/new": {"root": "%s/new", "updated": "2026-12-11T00:00:00Z"}}\n' \
+  "$SANDBOX" "$SANDBOX" > "$REDRAW"
+STAGE_ALSO="cp '$REDRAW' '$MAP'"
+stage "$BASE" "$BASE"
+assert_eq "0" "$RC" "AC2 a registry redraw that keeps the slug does not stop the stage"
+assert_not_contains "$STDERR" "reason=config-mutated" "AC2 a registry redraw: no config-mutated line"
 STAGE_ALSO=":"
 map_here
 
