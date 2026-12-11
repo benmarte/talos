@@ -937,7 +937,7 @@ score_event() {
     python3 -I -c '
 import datetime, json, os, sys
 e = os.environ
-def num(name, required):
+def unit(name, required):
     raw = (e[name] or "").strip()
     if raw == "":
         if required:
@@ -950,8 +950,8 @@ def num(name, required):
     if v != v or v < 0 or v > 1:
         sys.exit(2)
     return v
-score = num("TALOS_SE_SCORE", True)
-pass_score = num("TALOS_SE_PASS_SCORE", False)
+score = unit("TALOS_SE_SCORE", True)
+pass_score = unit("TALOS_SE_PASS_SCORE", False)
 rationale = " ".join(e["TALOS_SE_RATIONALE"].split())[:200]
 print(json.dumps({
     "event": "scorer", "role": "orchestrator", "issue": int(e["TALOS_SE_ISSUE"]),

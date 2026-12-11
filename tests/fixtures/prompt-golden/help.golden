@@ -174,5 +174,18 @@ verbs:
                                      files=<m>`; no branch or nothing to remove
                                      exits 0 with a message; a refused read or
                                      write exits 1 with the provider's status
+  score <issue> [--role R] [--scorer S]
+                                     run the sampled LLM-as-judge scorers of
+                                     scorers/<slug>/ (rubric.md + scorer.json):
+                                     one `score: <slug> label=<l> score=<x>
+                                     pass=<true|false>` line per scored run,
+                                     or one `score: skipped reason=<why>` line
+                                     (scorer-invalid, no-pr, sample,
+                                     not-merged, judge-failed,
+                                     judge-answer-malformed); --role defaults
+                                     to the handoff's stage, and without
+                                     --scorer every scorer grading that role
+                                     runs. Appends one advisory `scorer` event;
+                                     never blocks a merge
   help                              this text
 exit=0
