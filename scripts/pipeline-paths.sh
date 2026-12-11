@@ -261,7 +261,9 @@ _talos_ignore_in_tree() {
 # also the project or repo file). Every project reads it, so the guard compares
 # what this checkout resolves from it (#1317): _GUARD_VIEW is that at
 # _guard_record, _GUARD_NOW that now (_guard_view), both over the project layer's
-# text as it stood at _guard_record, _GUARD_PROJECT.
+# text as it stood at _guard_record, _GUARD_PROJECT. A digest holds the map
+# registry's slug for this checkout as well as the config it resolves (#1320):
+# a registry write that repoints it at another entry stops the stage too.
 _GUARD_FILES=() _GUARD_BEFORE=() _GUARD_AT="" _GUARD_TOP="" _GUARD_REPO="" _GUARD_HEAD="" _GUARD_OLD=""
 _GUARD_USER="" _GUARD_PROJECT="" _GUARD_VIEW="" _GUARD_NOW="" _GUARD_MUTATED="" _GUARD_ELSEWHERE=""
 # _guard_add <path>: sets _GUARD_AT to the entry that stands for <path>.
@@ -301,8 +303,9 @@ _guard_sum() { if [ -f "$1" ]; then cksum < "$1"; else echo -; fi; }
 # _guard_config <args>: pipeline-config.sh's guard reads.
 _guard_config() { bash "$(dirname "${BASH_SOURCE[0]}")/pipeline-config.sh" "$@" 2>/dev/null; }
 # _guard_view (#1317): _GUARD_NOW is `<ok|closed>:<digest>` of the configuration
-# this checkout resolves from the user-level file now (--guard-digest); empty
-# when there is no such file or it cannot be told.
+# this checkout resolves from the user-level file now, its registry slug
+# included (#1320, --guard-digest); empty when there is no such file or it
+# cannot be told.
 _guard_view() {
   _GUARD_NOW=""
   [ -n "$_GUARD_USER" ] && [ -f "$_GUARD_USER" ] || return 0
