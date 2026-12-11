@@ -1733,10 +1733,30 @@ _talos_stage_in_flow() {
   return 1
 }
 
-# _talos_role_enabled <role>: roles.<role> of an approval role (literal keys, so
-# the config-key guard can see every one), and the stage is in the flow (#1354).
-_talos_role_enabled() {
+# _talos_stage_active <stage> <pr> <labels>: is the stage in the flow and, for a
+# PR-side stage, do its declared conditions match for that PR (#1354)? Same
+# answer `next` routes by, so the merge gate never requires a stage routing
+# skips. Cached per PR; an unreadable resolver keeps the flow's stages.
+_TALOS_FLOW_ACTIVE_KEY=""
+_TALOS_FLOW_ACTIVE=""
+_talos_stage_active() {
   _talos_stage_in_flow "$1" || return 1
+  case "$1" in qa | docs | reviewer | security | adversarial) ;; *) return 0 ;; esac
+  if [ "$_TALOS_FLOW_ACTIVE_KEY" != "$2|$3" ]; then
+    _TALOS_FLOW_ACTIVE_KEY="$2|$3"
+    _TALOS_FLOW_ACTIVE="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --vcs "$SCRIPT_DIR/pipeline-vcs.sh" \
+      --pr "$2" --labels "$3" 2>/dev/null | sed -n 's/^active=//p')"
+    [ -n "$_TALOS_FLOW_ACTIVE" ] || _TALOS_FLOW_ACTIVE="$_TALOS_FLOW_STAGES"
+  fi
+  case ",$_TALOS_FLOW_ACTIVE," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+# _talos_role_enabled <role> <pr> <labels>: roles.<role> of an approval role
+# (literal keys, so the config-key guard can see every one), and the stage is in
+# the flow with its conditions matching (#1354).
+_talos_role_enabled() {
+  _talos_stage_active "$1" "$2" "$3" || return 1
   case "$1" in
     qa) cfg roles.qa ;;
     reviewer) cfg roles.reviewer ;;
@@ -1779,11 +1799,11 @@ _talos_roles_decide() {
   _RR_OK=1
 }
 
-# _talos_role_needed <role>: the role is enabled and the last decision (when there
-# is one) does not skip it. Only a review role the decision lists as skipped and
-# not as required is ever dropped.
+# _talos_role_needed <role> <pr> <labels>: the role is enabled and the last
+# decision (when there is one) does not skip it. Only a review role the decision
+# lists as skipped and not as required is ever dropped.
 _talos_role_needed() {
-  [ "$(_talos_role_enabled "$1")" = "true" ] || return 1
+  [ "$(_talos_role_enabled "$1" "$2" "$3")" = "true" ] || return 1
   [ "${_RR_OK:-0}" -eq 1 ] || return 0
   case "$1" in reviewer | security | adversarial) ;; *) return 0 ;; esac
   case ",$_RR_ROLES," in *",$1,"*) return 0 ;; esac
@@ -2070,7 +2090,7 @@ _talos_gate_block() {
   _talos_verdict block
 }
 
-# _talos_gate_missing <pr labels>: the approval labels of the enabled roles that
+# _talos_gate_missing <pr> <pr labels>: the approval labels of the enabled roles that
 # are not on the PR, comma-separated, in contract order.
 _talos_gate_missing() {
   local _i=0 _role _label _m=""
@@ -2078,8 +2098,8 @@ _talos_gate_missing() {
     _role="${TALOS_APPROVAL_ROLES[$_i]}"
     _label="${TALOS_APPROVAL_LABELS[$_i]%%|*}"
     _i=$((_i + 1))
-    _talos_role_needed "$_role" || continue
-    _talos_has "$1" "$_label" || _m="${_m:+$_m,}$_label"
+    _talos_role_needed "$_role" "$1" "$2" || continue
+    _talos_has "$2" "$_label" || _m="${_m:+$_m,}$_label"
   done
   printf '%s' "$_m"
 }
@@ -3618,7 +3638,7 @@ _talos_gate_merge() {
     fi
   fi
   if ! _talos_has "$_all" skip-qa; then
-    _missing="$(_talos_gate_missing "$_prl")"
+    _missing="$(_talos_gate_missing "$_pr" "$_prl")"
     if [ -n "$_missing" ]; then
       _talos_gate_recover_stamps "$_pr" "$_missing"
       if [ -n "$_RECOVERED" ]; then
@@ -3627,7 +3647,7 @@ _talos_gate_merge() {
         _talos_cap _vcs view-pr "$_pr"
         [ "$_RC" -eq 0 ] || _talos_stop view-failed
         _prl="$(_talos_labels "$_OUT")" || _talos_stop labels-unreadable
-        _missing="$(_talos_gate_missing "$_prl")"
+        _missing="$(_talos_gate_missing "$_pr" "$_prl")"
       fi
     fi
     # #1258: a draft whose only missing approval is QA's has not had its QA run
@@ -9604,7 +9624,7 @@ _talos_run_review_fail() {
     [ "$_RC" -ne 0 ] || _labels="$(_talos_labels "$_OUT" 2>/dev/null)"
     for _r in reviewer security adversarial; do
       if [ "$_r" = "$_role" ]; then _after=1; continue; fi
-      [ "$_after" -eq 1 ] && _talos_role_needed "$_r" || continue
+      [ "$_after" -eq 1 ] && _talos_role_needed "$_r" "$_pr" "$_labels" || continue
       if _talos_has "$_labels" "$(_talos_label_of "$_r")"; then
         # The stale list, read once, for the first role that has its label.
         # Exit 1 is both "stale approvals" (the stale lines) and a failed read.
