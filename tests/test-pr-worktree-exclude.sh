@@ -98,6 +98,11 @@ assert_eq "0" "$(git -C "$DRV" check-ignore -q "$WT" 2>/dev/null; echo "$?")" \
 assert_eq "" "$(git -C "$DRV" status --porcelain)" "AC2 the main checkout's status is empty"
 git -C "$DRV" add -A 2>/dev/null
 assert_eq "" "$(git -C "$DRV" status --porcelain)" "AC2 git add -A cannot stage the worktree"
+assert_eq "1" "$(grep -cxF '/.talos/worktrees/' "$EXCL")" \
+  "AC2 exactly one /.talos/worktrees/ line is in the exclude"
+assert_eq "1" "$(grep -qxF '/.claude/worktrees/' "$EXCL" 2>/dev/null; echo "$?")" \
+  "AC2 the legacy /.claude/worktrees/ root is not written"
+
 git -C "$DRV" reset -q   # a pre-fix add -A stages the worktree; unstage it so
                         # AC3's check-ignore is not skewed by a tracked path
 
