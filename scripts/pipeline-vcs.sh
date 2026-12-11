@@ -13903,13 +13903,29 @@ if matched:
 say([r for r in enabled if r not in entries], [r for r in enabled if r in entries], "no-match")
 '
 
+# _vcs_stage_in_flow <stage>: is the stage part of the effective flow (#1354)?
+# The one resolver is `pipeline-next.py flow`; an omitted stage is never required,
+# whatever roles.<role> says. Cached for this process; an unreadable resolver
+# keeps today's order.
+_VCS_FLOW_STAGES=""
+_vcs_stage_in_flow() {
+  if [ -z "$_VCS_FLOW_STAGES" ]; then
+    _VCS_FLOW_STAGES="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow 2>/dev/null | sed -n 's/^stages=//p')"
+    [ -n "$_VCS_FLOW_STAGES" ] || _VCS_FLOW_STAGES="validator,planner,pm,threat,developer,qa,docs,reviewer,security,adversarial"
+  fi
+  case ",$_VCS_FLOW_STAGES," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
 # _vcs_enabled_roles <role>... -- the roles among the arguments that are enabled,
 # comma-joined (empty when none). roles.<role> decides; unset, the defaults table
-# does: enabled when not false (default true) / true (default false). Shared by
-# required-roles and check-approval-sha --require-roles.
+# does: enabled when not false (default true) / true (default false). A stage the
+# flow (#1354) leaves out is never enabled. Shared by required-roles and
+# check-approval-sha --require-roles.
 _vcs_enabled_roles() {
   local _r _v _d _en=""
   for _r in "$@"; do
+    _vcs_stage_in_flow "$_r" || continue
     # Literal keys, so the config-key guard sees each one.
     case "$_r" in
       qa) _v="$(cfg roles.qa)"; _d="$(_talos_default roles.qa)" ;;
