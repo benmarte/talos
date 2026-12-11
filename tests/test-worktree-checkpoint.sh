@@ -16,7 +16,7 @@ git symbolic-ref HEAD refs/heads/main
 git init -q --bare "$ORIGIN"
 git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
 git remote set-url origin "$ORIGIN"
-printf '.talos/\n.claude/worktrees/\n' > .gitignore
+printf '.talos/\n.talos/worktrees/\n' > .gitignore
 printf 'base\n' > base.txt
 git add .gitignore base.txt
 git commit -q -m "root"

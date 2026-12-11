@@ -452,7 +452,7 @@ assert_eq "2" "$rc3" "tag rejects a non-numeric issue number"
 git worktree remove --force "$SANDBOX/wt/tagtest" 2>/dev/null
 git branch -D agent-tag-test >/dev/null 2>&1
 
-# ── status: counts and total .claude/worktrees size (#240) ──────────────────
+# ── status: counts and total .talos/worktrees size (#240) ───────────────────
 # Differential, not absolute -- other sections in this file leave worktrees
 # and branches behind at various points, so only the DELTA this section
 # itself introduces is asserted.
