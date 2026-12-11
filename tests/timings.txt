@@ -419,6 +419,7 @@
 14 test-statusline-chain.sh
 1 test-statusline-hardening.sh
 8 test-statusline-links-883.sh
+27 test-statusline-profile.sh
 5 test-sweep-branch-safety.sh
 7 test-sweep-operator-scope.sh
 10 test-sweep-squash-head.sh

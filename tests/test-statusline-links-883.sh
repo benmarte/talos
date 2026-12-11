@@ -42,7 +42,7 @@ unset COLUMNS NO_COLOR TALOS_STATUS_DEBUG TALOS_STATUSLINE_LINKS
 
 ESC=$'\033'
 NL=$'\n'
-BASE="talos #7 reviewer ●○○○ 2k"
+BASE="talos #7 stage: reviewer ●○○○ 2k"
 
 # osc URL TEXT -- the OSC 8 link, ST being ESC followed by a backslash.
 osc() { printf '%s]8;;%s%s\\%s%s]8;;%s\\' "$ESC" "$1" "$ESC" "$2" "$ESC" "$ESC"; }
