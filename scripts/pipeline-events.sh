@@ -450,17 +450,18 @@ for rec in talos_events.read_events(log_path, stats=stats):
     # #550: a dispatch marker for the status line, not a finished stage;
     # a run_end is the run's stop line, not a stage either, and a hand_note
     # records a person's intervention, a finding_outcome how a review finding ended.
+    if rec.get("event") in ("stage_start", "run_end", "hand_note", "finding_outcome"):
+        continue
+    if not matches(rec):
+        continue
     # A scorer (#1352) is an advisory judge of a stage, not a stage run: its
-    # profile and score go to the Scores lines, never to the cost rows.
+    # profile and score go to the Scores lines, never to the cost rows. It is
+    # collected only in scope, so --issue A never averages B's scores.
     if rec.get("event") == "scorer":
         _sp = rec.get("stage_profile")
         _sc = talos_events.number(rec.get("score"))
         if _sc is not None and 0 <= _sc <= 1:
             scores.append((_sp if isinstance(_sp, str) and _sp else "none", _sc))
-        continue
-    if rec.get("event") in ("stage_start", "run_end", "hand_note", "finding_outcome"):
-        continue
-    if not matches(rec):
         continue
     key = (rec.get("issue"), rec.get("role"))
     if rec.get("event") == "stage_complete":
