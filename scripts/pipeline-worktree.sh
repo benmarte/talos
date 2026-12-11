@@ -71,7 +71,8 @@
 #                           checkout can never be mistaken for a disposable
 #                           issue worktree.
 #   status                  Print worktree/dirty/branch counts and the total
-#                           size of .claude/worktrees.
+#                           size of .talos/worktrees (plus any legacy
+#                           .claude/worktrees left to reclaim).
 #   list                    Print "id<TAB>path<TAB>branch" for each issue and
 #                           harness worktree (id is "-" for harness entries).
 #                           When the count of non-active worktrees (excluding
@@ -81,7 +82,7 @@
 #   create <n> <branch>     Create a worktree for issue <n> on a new local
 #                           <branch> off origin/<default-branch> (best-effort
 #                           default: origin/HEAD, else local main/master), at
-#                           .claude/worktrees/<branch, "/" -> "-">. Prints
+#                           .talos/worktrees/<branch, "/" -> "-">. Prints
 #                           the absolute worktree
 #                           path on stdout. After creating it, writes
 #                           <worktree>/.talos/env with two plain `KEY=value`
@@ -170,12 +171,12 @@
 #                           pr-head-ref`). A worktree that already holds that
 #                           branch (the developer's, or the current checkout) is
 #                           used as it is, with no git write. Otherwise one is
-#                           created at <main checkout>/.claude/worktrees/<branch,
+#                           created at <main checkout>/.talos/worktrees/<branch,
 #                           "/" -> "-"> from origin/<branch> (fetched first): on
 #                           the local branch fast-forwarded to it when one
 #                           exists, else on a new tracking branch. The new
 #                           worktree is tagged for <issue> (.talos/env, as
-#                           `create`), and `.claude/worktrees/` goes into
+#                           `create`), and `.talos/worktrees/` goes into
 #                           info/exclude when git does not already ignore it,
 #                           so the main checkout stays clean. Under the
 #                           repo-wide lock. Exit 1, nothing left behind, when
@@ -607,6 +608,16 @@ _stale_worktree_count() {
   printf '%d' "$count"
 }
 
+# _wt_prune_legacy_root -- reclaim the old .claude/worktrees root once every
+# worktree under it is gone. rmdir refuses a non-empty directory, so a legacy
+# root that still holds work is never touched (#1349).
+_wt_prune_legacy_root() {
+  local main
+  main="$(_wt_main_worktree_path_for '.')" || return 0
+  [ -d "$main/.claude/worktrees" ] || return 0
+  rmdir "$main/.claude/worktrees" 2>/dev/null || true
+}
+
 # _wt_remove_body <issue-number> -- the actual work of `remove`, run under
 # the repo-wide lock (#180) so a concurrent `remove`/`sweep` from another
 # stage can't race `git worktree remove`/`git branch -D` against this one.
@@ -646,6 +657,7 @@ _wt_remove_body() {
     echo "pipeline-worktree: removed worktree for issue #$n ($wt_path, $wt_branch)"
   done < <(_wt_all_worktrees)
   git worktree prune 2>/dev/null || true
+  _wt_prune_legacy_root
   [ "$removed" -eq 0 ] && echo "pipeline-worktree: no worktree for issue #$n (already clean)"
   # #419: the handoff goes with the worktree it described (a preserved
   # worktree keeps it).
@@ -731,6 +743,7 @@ _wt_sweep_body() {
   _wt_sweep_branches "$keep"
 
   git worktree prune 2>/dev/null || true
+  _wt_prune_legacy_root
   local br_field=""
   [ "$_WT_BRANCHES_DELETED" -gt 0 ] && br_field=" branches=$_WT_BRANCHES_NAMES"
   echo "talos:worktree-sweep removed=$removed kept=$kept freed=$(_wt_format_kb "$freed_kb") branches_deleted=$_WT_BRANCHES_DELETED$br_field"
@@ -901,7 +914,8 @@ _wt_tag_body() {
 }
 
 # _wt_status_body -- counts of worktrees/dirty-worktrees/local-branches, plus
-# the total on-disk size of the main worktree's .claude/worktrees directory.
+# the total on-disk size of the main worktree's .talos/worktrees directory and
+# any legacy .claude/worktrees left to reclaim.
 # Read-only; does not need the #180 lock.
 _wt_status_body() {
   local total=0 dirty=0 branches main_path size_kb=0
@@ -915,8 +929,12 @@ _wt_status_body() {
   done < <(_wt_all_worktrees)
   branches="$(git for-each-ref --format='%(refname)' refs/heads/ 2>/dev/null | wc -l | tr -d ' ')"
   main_path="$(_wt_main_worktree_path_for '.')"
+  if [ -n "$main_path" ] && [ -d "$main_path/.talos/worktrees" ]; then
+    size_kb="$((size_kb + $(_wt_dir_size_kb "$main_path/.talos/worktrees")))"
+  fi
+  # Legacy root: still sized until its last worktree is reclaimed (#1349).
   if [ -n "$main_path" ] && [ -d "$main_path/.claude/worktrees" ]; then
-    size_kb="$(_wt_dir_size_kb "$main_path/.claude/worktrees")"
+    size_kb="$((size_kb + $(_wt_dir_size_kb "$main_path/.claude/worktrees")))"
   fi
   echo "pipeline-worktree: status worktrees=$total dirty=$dirty branches=$branches size=$(_wt_format_kb "$size_kb")"
   exit 0
@@ -934,7 +952,7 @@ _wt_create_body() {
     exit 1
   }
   slug="$(printf '%s' "$branch" | tr '/' '-')"
-  wt_path="$PWD/.claude/worktrees/$slug"
+  wt_path="$PWD/.talos/worktrees/$slug"
   if [ -e "$wt_path" ]; then
     echo "pipeline-worktree: create: $wt_path already exists" >&2
     exit 1
@@ -984,7 +1002,7 @@ EOF_WT
   main="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
   [ -n "$main" ] && [ -d "$main" ] || _wt_pr_worktree_no "not inside a git repository"
   slug="$(printf '%s' "$ref" | tr '/' '-')"
-  wt="$main/.claude/worktrees/$slug"
+  wt="$main/.talos/worktrees/$slug"
   [ ! -e "$wt" ] || _wt_pr_worktree_no "$wt exists and does not hold $ref"
   GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$ref:refs/remotes/origin/$ref" 2>/dev/null \
     || _wt_pr_worktree_no "could not fetch $ref from origin"
@@ -998,10 +1016,10 @@ EOF_WT
     git worktree add -q --track -b "$ref" "$wt" "refs/remotes/origin/$ref" 2>/dev/null \
       || _wt_pr_worktree_no "git worktree add failed for $ref"
   fi
-  # The main checkout stays clean: .claude/worktrees/ is ignored there, by the
+  # The main checkout stays clean: .talos/worktrees/ is ignored there, by the
   # repository's own rules or by one info/exclude line (never a tracked file).
   if ! git -C "$main" check-ignore -q "$wt" 2>/dev/null; then
-    _talos_ignore_in_tree "$main" '/.claude/worktrees/'
+    _talos_ignore_in_tree "$main" '/.talos/worktrees/'
   fi
   _talos_ignore_in_tree "$wt"
   mkdir -p "$wt/.talos"
@@ -1062,7 +1080,7 @@ EOF_WT
     case "$pid" in ''|*[!0-9]*) : ;; *) ! kill -0 "$pid" 2>/dev/null || _wt_free_pr_branch_held leased "$holder" ;; esac
   fi
   # Nested: another worktree record under the holder. `git status` cannot see
-  # it (Talos's own /.claude/worktrees/ exclude hides it), and removing the
+  # it (Talos's own worktree-root exclude hides it), and removing the
   # holder would delete it with whatever uncommitted work it holds.
   while IFS= read -r wtp; do
     case "$wtp" in "$holder"/*) _wt_free_pr_branch_held nested "$holder" ;; esac

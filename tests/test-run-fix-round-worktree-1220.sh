@@ -21,7 +21,7 @@ PSB="$(cd "$SANDBOX" && pwd -P)"
 ORIGIN="$PSB/origin.git"
 DRV="$PSB/driver"
 BR="fix/issue-9-held"
-HOLDER="$PSB/lane-4/.claude/worktrees/fix-issue-9"
+HOLDER="$PSB/lane-4/.talos/worktrees/fix-issue-9"
 LANE2="$PSB/lane-2"
 
 git init -q --bare "$ORIGIN"
@@ -122,13 +122,13 @@ held AC3 dirty "a modified file"
 assert_eq "edited" "$(cat "$HOLDER/feature.txt" 2>/dev/null)" "AC3 a modified file: the edit is untouched"
 
 # A clean holder with a dirty worktree nested under it (the issue's layout:
-# .claude/worktrees/lane-4/.claude/worktrees/fix-1563). Talos's own exclude
+# .talos/worktrees/lane-4/.talos/worktrees/fix-1563). Talos's own exclude
 # hides the nested worktree from the holder's `git status`; removing the holder
 # would delete its uncommitted work, so the holder is held, why=nested.
 hold
-grep -qxF '/.claude/worktrees/' "$DRV/.git/info/exclude" 2>/dev/null \
-  || printf '/.claude/worktrees/\n' >> "$DRV/.git/info/exclude"
-NESTED="$HOLDER/.claude/worktrees/fix-7"
+grep -qxF '/.talos/worktrees/' "$DRV/.git/info/exclude" 2>/dev/null \
+  || printf '/.talos/worktrees/\n' >> "$DRV/.git/info/exclude"
+NESTED="$HOLDER/.talos/worktrees/fix-7"
 mkdir -p "${NESTED%/*}"
 git -C "$DRV" worktree add -q -b fix/issue-7-nested "$NESTED" origin/main 2>/dev/null
 printf 'unsaved\n' > "$NESTED/work.txt"
