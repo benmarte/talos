@@ -294,6 +294,31 @@ PAGE="$SANDBOX/project2.html"
 page "/project/acme/widget" > "$PAGE"
 assert_contains "$(q control "$PAGE")" "label=Profile: p2" "AC3 the page then shows the new profile"
 
+# ── AC3: the control lists the loader's merged profiles ────────────────────
+# A profile defined in the user file's projects.<slug> section (what the New
+# profile card writes for "me, in this project") is part of the merged config:
+# the control must list it and mark it when the project resolves it, never
+# keep a second list built from the files' top-level agents.profiles.
+snap "$GFILE"
+python3 -I - "$GFILE" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+    data = json.load(handle)
+agents = data.setdefault("projects", {}).setdefault("acme/widget", {}).setdefault("agents", {})
+agents.setdefault("profiles", {})["p3"] = {"runner": "claude", "model": "m-p3"}
+agents["profile"] = "p3"
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(data, handle)
+PY
+page "/project/acme/widget" > "$PAGE"
+OUT="$(q control "$PAGE")"
+assert_contains "$OUT" "label=Profile: p3" "AC3 the control names a project-section profile the loader resolves"
+assert_contains "$OUT" "p3:true" "AC3 it marks that profile resolved"
+assert_contains "$OUT" "p1:false" "AC3 it lists the global profile unmarked"
+assert_contains "$OUT" "p2:false" "AC3 it lists the other global profile unmarked"
+cp "$SANDBOX/snap.json" "$GFILE"
+
 # ── AC4: refused while a run is live ────────────────────────────────────────
 mkdir -p "$REPO/.git/talos/lanes" "$GHOME/maps" || exit 1
 if [ ! -f "$GHOME/maps/index.json" ]; then
@@ -355,6 +380,24 @@ assert_eq "422" "$(save "" global "$GFILE" "$BAD")" "AC9 a credentialed endpoint
 assert_contains "$(resp)" "agents.profiles.gamma.base_url must not carry a user name or password" \
   "AC9 the refusal names the key and the reason"
 assert_eq "yes" "$(unchanged "$GFILE")" "AC9 nothing is written"
+
+# A plain endpoint keeps working, and every URL the parser refuses or that
+# carries user info is refused too (fail closed, never a silent write).
+snap "$GFILE"
+OK='[{"op": "new_profile", "name": "okep", "prefix": ""},
+      {"op": "set", "key": "agents.profiles.okep.base_url", "value": "http://127.0.0.1:9000/v1"}]'
+assert_eq "200" "$(save "" global "$GFILE" "$OK")" "AC9 a plain endpoint URL is written"
+assert_eq '"http://127.0.0.1:9000/v1"' "$(j get "$GFILE" agents.profiles.okep.base_url)" \
+  "AC9 the plain endpoint keeps its value"
+for row in "ipv6|http://user:pass@[::1" "multi_at|http://user@pass@host" "garbage|not a url"; do
+  label="${row%%|*}"; value="${row#*|}"
+  BAD="$(printf '[{"op": "new_profile", "name": "bad-%s", "prefix": ""},{"op": "set", "key": "agents.profiles.bad-%s.base_url", "value": %s}]' \
+    "$label" "$label" "$(python3 -I -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$value")")"
+  snap "$GFILE"
+  assert_eq "422" "$(save "" global "$GFILE" "$BAD")" "AC9 $label is refused"
+  assert_contains "$(resp)" "agents.profiles.bad-$label.base_url" "AC9 $label names the key"
+  assert_eq "yes" "$(unchanged "$GFILE")" "AC9 $label writes nothing"
+done
 
 # ── AC10: Duplicate on a project page, into the file Saves to names ────────
 page "/project/acme/widget" > "$PAGE"
