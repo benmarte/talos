@@ -1046,6 +1046,14 @@ if [ "$GLOBAL" = "true" ]; then
     ship "scripts/$(basename "$script_src")"
   done
 
+  # The JSON Schema for talos.pipeline.json (#1355), beside the user-level
+  # config so a "$schema" pointing at it resolves for every repo.
+  if [ -f "$SRC/talos.pipeline.schema.json" ]; then
+    echo ""
+    echo "Config schema:"
+    install_file "$SRC/talos.pipeline.schema.json" "$TALOS_HOME_DIR/talos.pipeline.schema.json"
+  fi
+
   # Buzz plugin (#902) -> ~/.talos/buzz-plugin/, loaded by hand from Buzz's
   # Settings. Every buzz-plugin/*.js is copied and manifest.template.json becomes
   # manifest.json, both with __TALOS_HOME__ replaced by the absolute TALOS_HOME
@@ -1296,6 +1304,12 @@ if [ "$WRITE_AGENTS_MD" = "true" ]; then
   [ "$IMPORT_AGENTS_MD" = "true" ] && _INSTR_ARGS+=(--import-agents-md)
   bash "$SRC/scripts/pipeline-instructions.sh" write "$TARGET" ${_INSTR_ARGS[@]+"${_INSTR_ARGS[@]}"} \
     || echo "  warning: could not write the Talos block into $(printable "$TARGET")/AGENTS.md"
+fi
+
+# The JSON Schema ships beside the config so "$schema":
+# "./talos.pipeline.schema.json" resolves in this repo.
+if [ -f "$SRC/talos.pipeline.schema.json" ]; then
+  install_file "$SRC/talos.pipeline.schema.json" "$TARGET/talos.pipeline.schema.json"
 fi
 
 # Offer to copy config example. talos.pipeline.json is NEVER overwritten; a

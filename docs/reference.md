@@ -505,9 +505,23 @@ bash ~/.talos/scripts/pipeline-config.sh --has KEY
 ```
 
 - `--show` prints `key<TAB>value<TAB>layer` for every table key plus any unknown key present; layer is `default`, `global`, `repo`, `user-project` (the user file's `projects.<slug>` section, [above](#per-project-user-overrides)) or `env`. `--origin-only` drops the value; a prefix filters (`--show agents.`). `--profiles` appends one `sources.profiles` row naming the loader's merged profile list (the same names `--dump` reports), so one call answers both the map and the names; a prefix or no profile drops it. A secret-typed key or `env:` value prints `env:NAME (set|unset|denied)`; a literal there prints `<masked>`. Validators are not applied, and a derived default shows empty.
-- A leaf named `_note` or starting `_note_` is prose: the loader never warns about it and `--show` never lists it. `talos.pipeline.json.example` keeps its per-key prose as one `_note_<key>` entry per line (dots in the key become underscores), so two PRs that document different keys edit different lines. A leaf `_notes` or `note_x` is not prose and warns.
+- A leaf named `_note` or starting `_note_` is prose, and so is a leaf named exactly `$schema` (the JSON Schema opt-in, [below](#editor-schema)): the loader never warns about either and `--show` never lists them. `talos.pipeline.json.example` keeps its per-key prose as one `_note_<key>` entry per line (dots in the key become underscores), so two PRs that document different keys edit different lines. A leaf `_notes` or `note_x` is not prose and warns.
 - `KEY` prints the config value, else the `default` argument, else the table default. `--has KEY` exits 0 if a config file sets it, 1 if not, 3 if one cannot be parsed; it ignores the env layer.
 - `pipeline-agent.sh --resolve-all` shows each role's model and deciding layer.
+
+### Editor schema
+
+`talos.pipeline.schema.json` is a JSON Schema for `talos.pipeline.json`, generated from the defaults table (`scripts/pipeline-defaults.sh`) and shipped with the repo and by `install.sh` (beside the config in a repo, and at `$TALOS_HOME/talos.pipeline.schema.json` for `--global`). Opt in by adding `"$schema": "./talos.pipeline.schema.json"` to your `talos.pipeline.json`: editors then autocomplete the known keys and flag an unknown key or a wrong-typed value as you type. `$schema` is an opt-in, not a config key -- the loader ignores it and `--show` never lists it.
+
+Regenerate it after a defaults-table change, and check or validate it with:
+
+```bash
+python3 tests/gen-config-schema.py --write talos.pipeline.schema.json
+python3 tests/gen-config-schema.py --check talos.pipeline.schema.json
+python3 tests/gen-config-schema.py --validate talos.pipeline.json
+```
+
+`--check` exits 1 when the checked-in file differs from the generated one; `--validate` prints one `<path>: <problem>` line per problem and exits 1.
 
 ### Unknown keys and fail-closed behaviour
 

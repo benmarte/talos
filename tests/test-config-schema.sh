@@ -54,11 +54,11 @@ cat > talos.pipeline.json <<'EOF'
 EOF
 err_file="$SANDBOX/config.err"
 show="$(bash "$TALOS_ROOT/scripts/pipeline-config.sh" --show 2>"$err_file")"
-err="$(cat "$err_file")"
 assert_not_contains "$show" '$schema' "AC3 --show prints no \$schema line"
-assert_not_contains "$err" "unknown config key '\$schema'" \
+dump_err="$(bash "$TALOS_ROOT/scripts/pipeline-config.sh" --dump 2>&1 1>/dev/null)"
+assert_not_contains "$dump_err" "unknown config key '\$schema'" \
   "AC3 the \$schema opt-in produces no unknown-key warning"
-assert_contains "$err" "limits.bogus" \
+assert_contains "$dump_err" "limits.bogus" \
   "AC3 a genuinely unknown key beside \$schema still warns"
 
 finish
