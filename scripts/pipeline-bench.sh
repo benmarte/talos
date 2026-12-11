@@ -29,7 +29,10 @@
 #   that cannot be created is one error=base-sha row and the other rows still
 #   run. Every worktree and the run directory are removed on exit, then
 #   `git worktree prune` runs; the suite never claims a lease, takes a lane,
-#   writes an event, changes a label or touches the operator's checkout.
+#   writes an event, changes a label or touches the operator's checkout. Each
+#   stage runs with the caller's per-run state removed and a private project
+#   config (the worktree's own, with the events log and hooks off), so it
+#   cannot reach the operator's shared log or run their hooks.
 #
 #   Output is only the table on stdout, tab-separated, header first:
 #     configuration<TAB>task<TAB>outcome<TAB>cost<TAB>time_s
@@ -62,6 +65,14 @@ STAGES = ("developer", "reviewer")
 SAFE = re.compile(r"[A-Za-z0-9._-]+\Z")
 HEX40 = re.compile(r"[0-9a-fA-F]{40}\Z")
 USAGE = re.compile(r"\btalos:usage\b.*?\btokens=(\d+)\b")
+# Per-run state the stage driver exports: a bench stage is not part of any real
+# run, so none of it may reach the stage (an inherited TALOS_ISSUE would make it
+# checkpoint and write the shared handoff/baseline, TALOS_WRITE_LOG its log).
+STAGE_ENV_DROP = (
+    "TALOS_ISSUE", "TALOS_PR", "TALOS_ISSUE_NUMBER", "TALOS_WORKTREE_PATH",
+    "TALOS_ROLE", "TALOS_ROLE_PROFILE", "TALOS_STAGE_DURATION_S",
+    "TALOS_USAGE_FILE", "TALOS_WRITE_LOG", "TALOS_RUN_BASE_CONFIG",
+)
 
 
 class BenchError(Exception):
@@ -218,6 +229,36 @@ def parse_cost(output):
     return cost
 
 
+def stage_config(wt, path):
+    """The private project config for one stage run: the worktree's own config
+    with the events log and both hooks off, so a bench stage can never append
+    the operator's shared events log or run their hooks. events.path is an
+    absolute path inside the run directory as a second guard, should another
+    config layer re-enable the log."""
+    data = {}
+    try:
+        with open(os.path.join(wt, "talos.pipeline.json"), "rb") as fh:
+            found = json.load(fh)
+        if isinstance(found, dict):
+            data = found
+    except (OSError, ValueError):
+        data = {}
+    events = data.get("events")
+    events = dict(events) if isinstance(events, dict) else {}
+    events["enabled"] = False
+    events["path"] = os.path.join(os.path.dirname(path), "events.jsonl")
+    data["events"] = events
+    hooks = data.get("hooks")
+    hooks = dict(hooks) if isinstance(hooks, dict) else {}
+    hooks["pre_dispatch"] = ""
+    hooks["post_stage"] = ""
+    data["hooks"] = hooks
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    return path
+
+
 def main():
     suite = parse_args(args)
 
@@ -251,6 +292,9 @@ def main():
     config_dirs = [component(c["name"], used) for c in configs]
     used = set()
     task_dirs = [component(t["id"], used) for t in tasks]
+    # A name no suite label can be: '+' is outside [A-Za-z0-9._-], so this can
+    # never collide with a configuration or task worktree path.
+    configs_root = os.path.join(run_dir, ".bench+configs")
 
     worktrees = []
 
@@ -290,12 +334,16 @@ def main():
                 if added:
                     worktrees.append(wt)
                     env = os.environ.copy()
+                    for key in STAGE_ENV_DROP:
+                        env.pop(key, None)
                     if cfg["profile"]:
                         env["TALOS_PROFILE"] = cfg["profile"]
                     else:
                         env.pop("TALOS_PROFILE", None)
+                    cfg_path = os.path.join(configs_root, cfg_dir, task_dir, "talos.pipeline.json")
                     started = time.monotonic()
                     try:
+                        env["PIPELINE_CONFIG"] = stage_config(wt, cfg_path)
                         with open(task["prompt_path"], "rb") as stdin:
                             proc = subprocess.run(
                                 ["bash", os.path.join(script_dir, "pipeline-agent.sh"), stage, "-"],
