@@ -140,7 +140,7 @@ d="${STUB_DIR:?}"
 cat > /dev/null
 printf "agent %s\n" "$1" >> "$d/journal"
 printf 'CONFIRMED: would be fine\n'
-printf 'pipeline-agent: reason=config-mutated role=%s file=/home/x/.talos/talos.pipeline.json\n' "$1" >&2
+printf 'pipeline-agent: reason=config-mutated role=%s file=/home/x/.talos/talos.pipeline.json digests=ok:aaaaaaaa->ok:bbbbbbbb\n' "$1" >&2
 exit 78
 TALOS_stubagentM4q9ZkTw2Vb
 cat > "$GS/pipeline-status-file.sh" <<'TALOS_stubstatusP7xHn3Rc8Ld'
@@ -155,6 +155,9 @@ RC=$?
 assert_eq "1" "$RC" "AC4 run: the agent's 78 ends the run with exit 1"
 assert_contains "$OUT" "stop reason=config-mutated role=validator file=/home/x/.talos/talos.pipeline.json" \
   "AC4 run: the stop line names the reason, the role and the file"
+# AC7: the digests the agent's line carries stay out of the stop event: file= is
+# a path only.
+assert_not_contains "$OUT" "digests=" "AC7 run: the stop event carries no digests"
 assert_not_contains "$OUT" "dispatch-failed" "AC4 run: 78 is not a generic dispatch failure"
 assert_not_contains "$(cat "$STUB_DIR/journal")" "hooks post_stage" "AC4 run: no verdict was read or recorded"
 assert_not_contains "$(cat "$STUB_DIR/journal")" "label-issue" "AC4 run: no label changed"

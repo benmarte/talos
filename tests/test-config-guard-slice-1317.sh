@@ -64,6 +64,30 @@ stood() {
     "$1: stderr says the file changed elsewhere"
   assert_not_contains "$STDERR" "reason=config-mutated" "$1: no config-mutated line"
 }
+# mutated_digests <label> <before state> <after state>: exactly one
+# config-mutated line, naming the user file with a shortened digest pair in
+# those states (and the two digests different).
+mutated_digests() {
+  local _l _n _d _a _b
+  _l="$(printf '%s\n' "$STDERR" | grep -E '^pipeline-agent: reason=config-mutated role=[^ ]+ file=.* digests=[a-z]+:[0-9a-f]{8}->[a-z]+:[0-9a-f]{8}$' | head -n 1)"
+  _n="$(printf '%s\n' "$STDERR" | grep -cE '^pipeline-agent: reason=config-mutated ' || true)"
+  assert_eq "1" "$_n" "$1: one config-mutated line"
+  _d="${_l##*digests=}"
+  _a="${_d%%->*}" _b="${_d#*->}"
+  assert_eq "$2" "${_a%%:*}" "$1: the state before the stage"
+  assert_eq "$3" "${_b%%:*}" "$1: the state after it"
+  _a="${_a#*:}" _b="${_b#*:}"
+  assert_eq "8" "${#_a}" "$1: the before digest is shortened to 8"
+  assert_eq "8" "${#_b}" "$1: the after digest is shortened to 8"
+  if [ "$_a" != "$_b" ]; then pass "$1: the two digests differ"; else fail "$1: the two digests differ" "both $_a"; fi
+}
+# unreadable_note <label>: exactly one config-digest-unreadable note, for the
+# developer role and the user file, with digests=ok:<8>->noslug:<8>.
+unreadable_note() {
+  local _n
+  _n="$(printf '%s\n' "$STDERR" | grep -cE "^pipeline-agent: note reason=config-digest-unreadable role=developer file=$USER_CFG digests=ok:[0-9a-f]{8}->noslug:[0-9a-f]{8}$" || true)"
+  assert_eq "1" "$_n" "$1: one note, naming the role, the user file and the digest pair"
+}
 
 map_here
 
@@ -175,5 +199,58 @@ stopped "AC3 no map entry for this checkout"
 rm -f "$MAP"
 stage "$BASE" "$CHANGED"
 stopped "AC3 no map registry"
+map_here
+
+# ── AC4: an unreadable registry is not a mutation ────────────────────────────
+# The user-level file is byte-identical before and after; the only write turns
+# the map registry into invalid JSON, so the read cannot be taken. The stage
+# keeps its result instead of being named as a mutation, and one note says why.
+STAGE_ALSO="printf 'not json' > '$MAP'"
+stage "$BASE" "$BASE"
+assert_eq "0" "$RC" "AC4 an unreadable registry: the agent exits with the runner's code"
+assert_not_contains "$STDERR" "reason=config-mutated" "AC4 an unreadable registry: no config-mutated line"
+unreadable_note "AC4 an unreadable registry"
+map_here
+STAGE_ALSO=":"
+
+# ── AC5: a failed digest read is retried ─────────────────────────────────────
+# The second --guard-digest call of the stage (the first read after it) fails
+# once; every later call succeeds. The read is taken again, so nothing is
+# reported: no config-mutated line and no unreadable note.
+CFGSH="$HOME/.talos/scripts/pipeline-config.sh"
+export TALOS_DIGEST_COUNTER="$SANDBOX/digest-calls"
+mv "$CFGSH" "$HOME/.talos/scripts/pipeline-config-real.sh"
+cat > "$CFGSH" <<'TALOS_cfgwrap1348Qm4Xz9Lw'
+#!/usr/bin/env bash
+# Test wrapper (#1348): the second --guard-digest read of the stage fails once.
+if [ "${1:-}" = "--guard-digest" ]; then
+  _n=0
+  [ ! -f "${TALOS_DIGEST_COUNTER:?}" ] || _n="$(cat "$TALOS_DIGEST_COUNTER")"
+  _n=$((_n + 1))
+  printf '%s' "$_n" > "$TALOS_DIGEST_COUNTER"
+  [ "$_n" -ne 2 ] || exit 3
+fi
+exec bash "$(dirname "$0")/pipeline-config-real.sh" "$@"
+TALOS_cfgwrap1348Qm4Xz9Lw
+: > "$TALOS_DIGEST_COUNTER"
+stage "$BASE" "$BASE"
+assert_eq "0" "$RC" "AC5 a failed digest read is retried: the agent exits with the runner's code"
+assert_not_contains "$STDERR" "reason=config-mutated" "AC5 a failed digest read is retried: no config-mutated line"
+assert_not_contains "$STDERR" "config-digest-unreadable" "AC5 a failed digest read is retried: no unreadable note"
+assert_eq "3" "$(cat "$TALOS_DIGEST_COUNTER")" "AC5 three digest reads: the failed one was retried"
+mv "$HOME/.talos/scripts/pipeline-config-real.sh" "$CFGSH"
+unset TALOS_DIGEST_COUNTER
+
+# ── AC6: a real repoint still stops, and the line carries both digests ──────
+# Another existing entry resolves the same settings, so only the slug changes.
+MAP_REPOINT="$SANDBOX/map-repoint.json"
+printf '{"a/a": {"root": "%s"}, "acme/here": {"root": "%s"}}\n' "$SANDBOX" "$SANDBOX" > "$MAP_REPOINT"
+SAME="$(edited "$BASE" 'd["projects"]["a/a"] = {"issues": {"max_parallel": 1}}')"
+STAGE_ALSO="cp '$MAP_REPOINT' '$MAP'"
+stage "$SAME" "$SAME"
+assert_eq "78" "$RC" "AC6 a repoint at an entry with the same settings: the agent exits 78"
+mutated_digests "AC6 a repoint at an entry with the same settings" ok ok
+STAGE_ALSO=":"
+map_here
 
 finish
