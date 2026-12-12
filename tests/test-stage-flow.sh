@@ -262,4 +262,53 @@ cfg '{"vcs": {"provider": "github"}}'
 ENV_OUT="$(bash "$TALOS" env 2>/dev/null)"
 assert_contains "$ENV_OUT" "STAGE_WHEN=-" "AC5 env prints STAGE_WHEN=- without conditions"
 
+# ── #1367: an invalid declaration stops every in-process consumer ──────────
+# The `flow` mode already reports it (AC4 above); collect, pr-side and
+# issue-side must stop on the same line instead of routing on the default flow.
+cat > "$SANDBOX/state.json" <<'TALOS_state1367Vq7mK2p'
+{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [], "held": [],
+ "inflight": [], "owners": [], "capped": []}
+TALOS_state1367Vq7mK2p
+cat > "$SANDBOX/pr-state.json" <<'TALOS_prstate1367Wn4xR8c'
+{"prs": [{"n": 7, "issue": 3, "stage": "qa"}], "pr_total": 1, "ignored": 0, "blocked": [],
+ "queued": [], "held": [], "inflight": [], "owners": [], "capped": []}
+TALOS_prstate1367Wn4xR8c
+in_process() {  # <mode> <state> <roles>: one in-process mode into OUT, ERR and RC
+  OUT="$(python3 -I "$NEXT" "$1" "$2" --vcs "$STUB" --roles "$3" 2>"$SANDBOX/err")"
+  RC=$?
+  ERR="$(cat "$SANDBOX/err")"
+}
+cfg '{"pipeline": {"stages": ["validator", "merge"]}}'
+in_process issue-side "$SANDBOX/state.json" pm,developer
+assert_eq "1" "$RC" "AC1 issue-side exits 1 on an invalid declaration"
+assert_eq "flow-invalid reason=not-a-stage stage=merge" "$ERR" "AC1 issue-side reports the flow-invalid line"
+assert_not_contains "$OUT" "action=" "AC1 issue-side prints no action line"
+# Positive control: the same command under a valid declaration does print one.
+cfg '{"vcs": {"provider": "github"}}'
+in_process issue-side "$SANDBOX/state.json" pm,developer
+assert_eq "0" "$RC" "AC1 control: a valid declaration exits 0"
+assert_eq "action=wait reason=none" "$OUT" "AC1 control: issue-side prints its action line"
+cfg '{"pipeline": {"stage_when": {"pm": ["diff_touches:src/**"]}}}'
+in_process pr-side "$SANDBOX/pr-state.json" qa
+assert_eq "1" "$RC" "AC2 pr-side exits 1 on an invalid declaration"
+assert_eq "flow-invalid reason=bad-condition stage=pm" "$ERR" "AC2 pr-side reports the flow-invalid line"
+assert_not_contains "$OUT" "stage=" "AC2 pr-side prints no stage line"
+# Positive control: the same PR under a valid declaration routes to its stage.
+cfg '{"vcs": {"provider": "github"}}'
+in_process pr-side "$SANDBOX/pr-state.json" qa
+assert_eq "0" "$RC" "AC2 control: a valid declaration exits 0"
+assert_eq "action=dispatch stage=qa pr=7 issue=3" "$OUT" "AC2 control: pr-side prints its stage line"
+# AC3 is (same): the `flow` mode's answer and a valid declaration's order in
+# every mode are unchanged.
+cfg '{"pipeline": {"stages": ["validator", "merge"]}}'
+assert_eq "flow-invalid reason=not-a-stage stage=merge" "$(flow_out)" "AC3 the flow mode reports the same declaration"
+cfg '{"pipeline": {"stage_when": {"pm": ["diff_touches:src/**"]}}}'
+assert_eq "flow-invalid reason=bad-condition stage=pm" "$(flow_out)" "AC3 the flow mode reports the same bad condition"
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"]}}'
+assert_eq "stages=validator,pm,developer,docs,reviewer,qa" "$(flow_out)" "AC3 the flow mode still resolves a valid declaration"
+in_process issue-side "$SANDBOX/state.json" pm,developer
+assert_eq "0" "$RC" "AC3 issue-side still runs a valid declaration"
+in_process pr-side "$SANDBOX/pr-state.json" qa
+assert_eq "0" "$RC" "AC3 pr-side still runs a valid declaration"
+
 finish

@@ -217,13 +217,24 @@ def resolve_flow():
 _FLOW = None
 
 
+class FlowInvalid(Exception):
+    """An invalid stage declaration: the reason and stage `flow` refused."""
+
+    def __init__(self, reason, stage):
+        self.reason = reason
+        self.stage = stage
+        super().__init__('flow-invalid reason=%s stage=%s' % (reason, stage))
+
+
 def flow():
     """(stages, when) of the effective flow, resolved once per process. An
-    invalid declaration keeps today's order here: the `flow` mode and the shell
-    driver report it before any dispatch, so routing never sees one."""
+    invalid declaration raises FlowInvalid: every in-process consumer stops on
+    the same line the `flow` mode prints, never routing on the default order."""
     global _FLOW
     if _FLOW is None:
-        stages, when, _ = resolve_flow()
+        stages, when, err = resolve_flow()
+        if err:
+            raise FlowInvalid(*err)
         _FLOW = (stages, when)
     return _FLOW
 
@@ -1972,9 +1983,22 @@ def sweep_scope(raw_issues):
 
 # ── entry point ──────────────────────────────────────────────────────────────
 
+def flow_invalid(err):
+    """The `flow` mode's one reason line on stderr, for an in-process consumer."""
+    sys.stderr.write('flow-invalid reason=%s stage=%s\n' % err)
+    return 1
+
+
 def main(argv):
     global opts
     mode = argv[0] if argv else ''
+    # An invalid declaration stops every in-process consumer before it reads or
+    # prints anything, on the same line the `flow` mode prints (#1367).
+    if mode in ('collect', 'pr-side', 'issue-side'):
+        try:
+            flow()
+        except FlowInvalid as e:
+            return flow_invalid((e.reason, e.stage))
     if mode == 'collect':
         opts = opts_from(argv[1:])
         collect()
@@ -2039,8 +2063,7 @@ def main(argv):
         opts = opts_from(argv[1:])
         stages, when, err = resolve_flow()
         if err:
-            sys.stderr.write('flow-invalid reason=%s stage=%s\n' % err)
-            return 1
+            return flow_invalid(err)
         print('stages=' + ','.join(stages))
         for s in stages:
             if when.get(s):
