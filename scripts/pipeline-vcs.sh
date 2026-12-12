@@ -13931,16 +13931,46 @@ _vcs_has_when() {
 
 # _vcs_pr_labels <pr>: the PR's labels, comma-joined (empty for none). Non-zero
 # when the PR cannot be read: a caller then keeps every stage (never skips on an
-# unreadable read).
+# unreadable read). github reads the REST pull, gitlab the MR JSON and azure the
+# labels API (`pr show` carries none); file has no PR and answers nothing.
 _vcs_pr_labels() {
-  case "$PROVIDER" in github | github-api) _gh_init ;; *) return 1 ;; esac
-  _gh_pull_cached "$1" 2>/dev/null | python3 -I -c '
+  local _rarg=()
+  case "$PROVIDER" in
+    github | github-api)
+      _gh_init
+      _gh_pull_cached "$1" 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
 except ValueError:
     sys.exit(1)
 print(",".join(l.get("name", "") for l in d.get("labels") or [] if isinstance(l, dict)))'
+      ;;
+    gitlab)
+      # glab prints labels as plain strings (older) or objects (newer).
+      [ -n "$REPO" ] && _rarg=(-R "$REPO")
+      glab mr view "$1" --output json "${_rarg[@]}" 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+print(",".join(l.get("name", "") if isinstance(l, dict) else l for l in d.get("labels") or []))'
+      ;;
+    azure)
+      local _gb
+      _gb="$(_azure_git_base)" || return 1
+      az rest --method get --resource "$ADO_RESOURCE" \
+        --url "$_gb/pullRequests/$1/labels?api-version=7.1-preview.1" 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+print(",".join(l.get("name", "") for l in d.get("value") or [] if isinstance(l, dict)))'
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 # _vcs_stage_active <stage> <pr> <labels>: in the flow and, for a PR-side stage,

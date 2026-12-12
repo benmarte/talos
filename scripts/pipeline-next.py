@@ -2046,6 +2046,10 @@ def main(argv):
         pr = opts.get('pr', '')
         if pr.isdigit():
             labels = set(x for x in re.split(r'[,\n]', opts.get('labels', '')) if x)
+            # A diff_touches condition reads the PR's files through vcs(), whose
+            # deadline belongs to a read phase: start one, as every other mode does.
+            if opts.get('vcs'):
+                _start_read_phase()
             active = active_pr_stages(int(pr), labels, bool(opts.get('vcs')))
             print('active=' + (','.join(active) or '-'))
         return 0
