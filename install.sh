@@ -358,6 +358,16 @@ install_file() {
   echo "  installed: $(printable "$dest")"
 }
 
+# install_file_fresh <src> <dest> -- install a generated artifact that must
+# match the version that installed it: always copy_atomic, even where
+# install_file would skip (the per-repo default, or --no-overwrite). The JSON
+# Schema is generated from the defaults table, so a stale copy after an
+# upgrade is worse than the (meaningless) edit a skip would preserve.
+install_file_fresh() {
+  local src="$1" dest="$2"
+  copy_atomic "$src" "$dest" || return 1
+  echo "  installed: $(printable "$dest")"
+}
 # ── agent-skills, per repo (#1092) ───────────────────────────────────────────
 # vendor_agent_skills <clone> <skills-dir> -- copy every skills/<name>/SKILL.md of
 # the upstream clone into <skills-dir>/<name>/. What Talos vendored is recorded in
@@ -1046,6 +1056,14 @@ if [ "$GLOBAL" = "true" ]; then
     ship "scripts/$(basename "$script_src")"
   done
 
+  # The JSON Schema for talos.pipeline.json (#1355), beside the user-level
+  # config so a "$schema" pointing at it resolves for every repo.
+  if [ -f "$SRC/talos.pipeline.schema.json" ]; then
+    echo ""
+    echo "Config schema:"
+    install_file_fresh "$SRC/talos.pipeline.schema.json" "$TALOS_HOME_DIR/talos.pipeline.schema.json"
+  fi
+
   # Buzz plugin (#902) -> ~/.talos/buzz-plugin/, loaded by hand from Buzz's
   # Settings. Every buzz-plugin/*.js is copied and manifest.template.json becomes
   # manifest.json, both with __TALOS_HOME__ replaced by the absolute TALOS_HOME
@@ -1296,6 +1314,12 @@ if [ "$WRITE_AGENTS_MD" = "true" ]; then
   [ "$IMPORT_AGENTS_MD" = "true" ] && _INSTR_ARGS+=(--import-agents-md)
   bash "$SRC/scripts/pipeline-instructions.sh" write "$TARGET" ${_INSTR_ARGS[@]+"${_INSTR_ARGS[@]}"} \
     || echo "  warning: could not write the Talos block into $(printable "$TARGET")/AGENTS.md"
+fi
+
+# The JSON Schema ships beside the config so "$schema":
+# "./talos.pipeline.schema.json" resolves in this repo.
+if [ -f "$SRC/talos.pipeline.schema.json" ]; then
+  install_file_fresh "$SRC/talos.pipeline.schema.json" "$TARGET/talos.pipeline.schema.json"
 fi
 
 # Offer to copy config example. talos.pipeline.json is NEVER overwritten; a

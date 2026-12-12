@@ -387,9 +387,10 @@ import sys
 _LOAD_ERRORS = []
 
 def _is_note(leaf):
-    # Prose, never config: a leaf named _note or _note_<key> (#853) is skipped
-    # by the unknown-key warning and the --show listing.
-    return leaf == "_note" or leaf.startswith("_note_")
+    # Prose, never config: a leaf named _note or _note_<key> (#853), or exactly
+    # $schema (the JSON Schema opt-in), is skipped by the unknown-key warning
+    # and the --show listing.
+    return leaf in ("_note", "$schema") or leaf.startswith("_note_")
 
 def _warn(msg):
     sys.stderr.write("pipeline-config: [warn] %s\n" % msg)
