@@ -168,6 +168,20 @@ assert_contains "$OUT" "roles=adversarial" "gitlab: a labels-skipped stage is no
 export GLAB_MR_JSON='{"labels":["needs-review"]}'
 OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
 assert_contains "$OUT" "roles=reviewer,adversarial" "gitlab control: with the label reviewer is required"
+# bash 3.2: an empty array is unbound under set -u, so the label read must not
+# depend on vcs.repo being set (it only adds glab's -R).
+_origin="$(git remote get-url origin 2>/dev/null || true)"
+git remote remove origin 2>/dev/null || true
+export GH_FAIL_STDERR="no repo to detect"
+cfg "{\"vcs\": {\"provider\": \"gitlab\"}, $FLOW_WHEN, \"roles\": {\"adversarial\": true}}"
+export GLAB_MR_JSON='{"labels":[]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=adversarial" "gitlab without vcs.repo: a labels-skipped stage is not required"
+export GLAB_MR_JSON='{"labels":["needs-review"]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,adversarial" "gitlab without vcs.repo control: with the label reviewer is required"
+unset GH_FAIL_STDERR
+[ -n "$_origin" ] && git remote add origin "$_origin"
 cfg "{\"vcs\": {\"provider\": \"azure\", \"repo\": \"acme/widget\", \"azure\": {\"org_url\": \"https://dev.azure.com/acme\", \"project\": \"proj\"}}, $FLOW_WHEN, \"roles\": {\"adversarial\": true}}"
 export AZ_LABELS_JSON='{"value":[]}'
 OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
