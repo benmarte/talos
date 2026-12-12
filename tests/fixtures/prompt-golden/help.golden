@@ -187,5 +187,11 @@ verbs:
                                      --scorer every scorer grading that role
                                      runs. Appends one advisory `scorer` event;
                                      never blocks a merge
+  bench --suite <file>              replay a suite's tasks at pinned commits
+                                     under each configuration in throwaway
+                                     worktrees and print one tab-separated
+                                     comparison table (configuration, task,
+                                     outcome, cost, time_s); exits 2 with one
+                                     `bench: <reason>` line on an invalid suite
   help                              this text
 exit=0

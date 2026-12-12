@@ -1181,6 +1181,12 @@ _talos_help_text() {
                                      --scorer every scorer grading that role
                                      runs. Appends one advisory `scorer` event;
                                      never blocks a merge
+  bench --suite <file>              replay a suite's tasks at pinned commits
+                                     under each configuration in throwaway
+                                     worktrees and print one tab-separated
+                                     comparison table (configuration, task,
+                                     outcome, cost, time_s); exits 2 with one
+                                     `bench: <reason>` line on an invalid suite
   help                              this text
 HELP
 }
@@ -4541,6 +4547,20 @@ _talos_score() {
   _talos_prepare score pipeline-score.sh pipeline-vcs.sh pipeline-config.sh \
                          pipeline-worktree.sh pipeline-hooks.sh pipeline-agent.sh
   bash "$SCRIPT_DIR/pipeline-score.sh" "$_issue" "$@"
+}
+
+# bench --suite <file>: replay a suite's tasks under several configurations in
+# throwaway worktrees and print one comparison table (#1353). The parser, the
+# isolated runs and the table are pipeline-bench.sh's; this verb hands it the
+# arguments and keeps its exit code (0 a completed suite, 1 unreadable repo
+# state, 2 usage or an invalid suite).
+_talos_bench() {
+  if [ ! -f "$SCRIPT_DIR/pipeline-bench.sh" ]; then
+    printf 'bench: pipeline-bench.sh missing; reinstall Talos\n' >&2
+    exit 1
+  fi
+  bash "$SCRIPT_DIR/pipeline-bench.sh" "$@"
+  exit $?
 }
 
 # ── prompt ───────────────────────────────────────────────────────────────────
@@ -10204,6 +10224,7 @@ case "$verb" in
   queue) _talos_queue_verb "$@" ;;
   evidence) _talos_evidence_verb "$@" ;;
   score) _talos_score "$@" ;;
+  bench) _talos_bench "$@" ;;
   help | -h | --help) _talos_help ;;
   "") _talos_help >&2; exit 2 ;;
   *) printf 'stop reason=unknown-verb\n'; exit 2 ;;
