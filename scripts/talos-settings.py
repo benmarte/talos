@@ -50,6 +50,7 @@ the edit controls: they say which file holds a value, never which one wins.
 import argparse
 import collections
 import copy
+import functools
 import hmac
 import json
 import os
@@ -81,6 +82,9 @@ import talos_ui_record
 MAX_BODY = 1 << 20
 POSTS = dict(talos_settings_projects.POSTS)  # every POST but /save
 POSTS.update(talos_settings_raw.POSTS)
+# The header's profile control (#1339): a form post that answers a redirect,
+# not a change's JSON, so change() replies what post_profile returns.
+POSTS["/profile"] = talos_settings_projects.post_profile
 GATE_KEYS = ("merge.forbidden_files", "merge.required_checks", "merge.auto")
 # Table rows that name a layer's shape, not a field: `projects.*` is the
 # per-project user layer (#1209), written through the header's "Saves to" picker
@@ -129,7 +133,6 @@ SAVES_TO = (("repo", "this project, committed"), ("me", "me, in this project"), 
 URL_STOP = frozenset('"<>\\`{}|^')
 # The last link of a re-stamp chain, after agents.roles.<r>.<k> and agents.<k>.
 EXTRA_LINK = {"restamp_model": "agents.model", "restamp_effort": "agents.effort"}
-PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z")
 COOKIE = "talos_settings"
 MASKED = talos_settings_save.MASKED
 CSP = "default-src 'self'; frame-ancestors 'none'"
@@ -211,6 +214,14 @@ def parse_show(text):
     return out
 
 
+def parse_show_profiles(shown):
+    """`--show --profiles`'s `sources.profiles` row -- the loader's own profile
+    names for this checkout -- from the parsed map. Absent when no profile is
+    configured, which is the same empty list."""
+    found = shown.get("sources.profiles")
+    return [one for one in (found[0] if found else "").split(",") if one]
+
+
 def parse_show_all(text):
     """Every `--show` line as {key: (value, layer)}, the default layer kept and
     the layer named as the loader names it: the summary card reports the
@@ -280,6 +291,18 @@ def project_prefix(slug):
     project_profile_key escapes it: the "me, in this project" target of the
     Saves to picker (#1239) writes under it."""
     return ".".join(p.replace("%", "%25").replace(".", "%2E") for p in ["projects", slug])
+
+
+@functools.lru_cache(maxsize=None)
+def runner_rows():
+    """(id, display name) of every runner Talos supports, from TALOS_RUNNERS in
+    pipeline-contract.sh: the one list the adapter's case arms and the docs
+    table are checked against, so the New profile card offers no other."""
+    out = subprocess.run(
+        ["bash", "-c", '. "$1" && printf "%s\\n" "${TALOS_RUNNERS[@]}"', "talos-settings",
+         os.path.join(HERE, "pipeline-contract.sh")],
+        stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, check=True).stdout.decode("utf-8")
+    return tuple(tuple(line.split("|", 1)) for line in out.splitlines() if line)
 
 
 def string_values(obj):
@@ -462,12 +485,10 @@ class Config:
             self.project_data, problem, base = read_layer(project.path, required=project.pointed)
             self.problems.append(problem)
             self.files["project"] = (project.path, base)
+        # One source of truth for the names: the loader's merged answer, filled
+        # in by snapshot() below. Never a second list worked out from the files
+        # here -- it would miss the user file's projects.<slug> layer (#1339).
         self.profiles = []
-        for data in (self.global_data, self.project_data):
-            found = dig(data, ["agents", "profiles"])
-            for name, body in (found.items() if isinstance(found, dict) else ()):
-                if PROFILE_NAME.match(name) and isinstance(body, dict) and name not in self.profiles:
-                    self.profiles.append(name)
         self.map, self.resolved, self.show_all = None, {}, {}
         self._profile_views = {}  # one loader answer per inactive profile, per render (#1288)
         self.snapshot()
@@ -514,7 +535,7 @@ class Config:
             return
         env, cwd, tmp = scope
         try:
-            shown = run_resolver(["bash", CONFIG_SH, "--show"], cwd, env)
+            shown = run_resolver(["bash", CONFIG_SH, "--show", "--profiles"], cwd, env)
             if shown is None or shown[0] != 0:
                 self.problems.append("pipeline-config.sh --show failed (%s): %s" % (
                     "could not run" if shown is None else "exit %d" % shown[0],
@@ -522,6 +543,12 @@ class Config:
                 return
             self.map = parse_show(shown[1])
             self.show_all = parse_show_all(shown[1])
+            # The profiles the loader resolves for this checkout: the global
+            # agents.profiles with projects.<slug> cascading on top, a project
+            # entry overriding a global one by name. --profiles appends the
+            # loader's own list to the same call -- a second --dump call would
+            # break the one-resolver-call-per-render rule (#1238, #1339).
+            self.profiles = parse_show_profiles(self.map)
             roles = run_resolver(["bash", AGENT_SH, "--resolve-roles"] + list(ROLES), cwd, env)
             if roles is None or roles[0] != 0:
                 # The role cells keep the config chain, which is the same loader's
@@ -886,6 +913,47 @@ class Config:
                                    ("global", "Global settings", "/global", page != "fleet",
                                     talos_ui.GEAR_SVG)))
 
+    def live_issue(self):
+        """The issue of a live lane in this project (#1339): None when none
+        runs, the issue number when one does, "unknown" when that cannot be
+        told. Read once per page render; the switch endpoint checks every
+        registered repository, this only the page's own."""
+        if not hasattr(self, "_live"):
+            self._live = None
+            if self.project:
+                try:
+                    found = talos_settings_save.live_targets(self.global_path, self.project, False)
+                    self._live = found[0][1] if found else None
+                except talos_settings_save.Refused:
+                    self._live = "unknown"
+        return self._live
+
+    def profile_control(self):
+        """The header's profile control (#1339), right after the tabs on a
+        project's page: a details dropdown naming the profile this project
+        resolves, and one form per profile of its merged config. It is
+        disabled, with the reason, while a run is live: the config guard would
+        stop that run on the write (#1317). No script is needed."""
+        if not self.project:
+            return ""
+        live = self.live_issue()
+        off = live is not None
+        reason = ("A run is in flight; switch when it ends" if live != "unknown"
+                  else "Cannot tell whether a run is going; reload the page")
+        forms = "".join(
+            '<form method="post" action="/profile"><input type="hidden" name="project" value="%s">'
+            '<input type="hidden" name="profile" value="%s"><button type="submit" class="item" '
+            'data-switch-profile="%s" aria-current="%s"%s><span class="nm">%s</span>%s</button></form>'
+            % (esc(self.project.slug), esc(name), esc(name),
+               "true" if name == self.active else "false", " disabled" if off else "", esc(name),
+               ' <span class="meta">in use</span>' if name == self.active else "")
+            for name in self.profiles)
+        return ('<details class="dd profile-dd%s"><summary class="dd-btn"%s>Profile: %s'
+                '<span class="caret"></span></summary><div class="ddp">%s%s</div></details>' % (
+                    " disabled" if off else "", ' aria-disabled="true"' if off else "",
+                    esc(self.active or "none"),
+                    '<div class="hint">%s</div>' % esc(reason) if off else "", forms))
+
     def saves_to(self):
         """The header's "Saves to" picker (#1239): where an edit of a project
         page lands -- the repo file (committed), the user file's
@@ -912,7 +980,8 @@ class Config:
         header = (talos_ui.brand_html()
                   + talos_settings_projects.picker_html(scope, self.global_path, self.project,
                                                         fleet=page == "fleet")
-                  + self.tabs(page) + '<span id="status" role="status"></span>'
+                  + self.tabs(page) + self.profile_control()
+                  + '<span id="status" role="status"></span>'
                   + (self.other_view(raw) if raw else "") + (self.saves_to() if editable else "")
                   + talos_ui.theme_toggle())
         bar = ('<div id="savebar" hidden><span id="savebar-text"></span>'
@@ -1077,6 +1146,11 @@ class Config:
                 else:
                     action = ('<button type="button" class="btn mini" data-choose-profile="%s">Use here</button>'
                               % esc(name))
+                # Duplicate works here too (#1339): it copies into the file
+                # "Saves to" names, as the Global page's control does.
+                action += ('<p data-name="%s"><input placeholder="copy name" maxlength="32"> '
+                           '<button type="button" class="btn mini" data-op="duplicate_profile">Duplicate</button></p>'
+                           % esc(name))
             else:
                 action = self.profile_actions(name)
             cards.append('<div class="pcard%s" data-profile="%s"><div class="phead"><h3>%s</h3>%s</div>'
@@ -1089,12 +1163,33 @@ class Config:
                              " · %d" % len(roles) if roles else "",
                              '<ul>%s</ul>' % chips if chips else '<p class="dim">Uses the base stage settings</p>',
                              action))
-        new = "" if self.project else (
-            '<p data-name=""><input placeholder="profile name" maxlength="32"> '
-            '<button type="button" class="btn mini" data-op="new_profile">New profile</button></p>')
         return ('<h3>Profiles</h3><p class="choice">%s<small>The profile requested: a run passes over one '
-                'it cannot use.</small></p><div class="pcards">%s</div>%s'
-                % (self.profile_choice(), "".join(cards) or "<p>No profiles.</p>", new))
+                'it cannot use.</small></p><div class="pcards">%s%s</div>'
+                % (self.profile_choice(), "".join(cards) or "<p>No profiles.</p>", self.new_profile_card()))
+
+    def new_profile_card(self):
+        """The New profile card (#1339, folding #1297): the last card of the
+        grid, on the Global page and on every project page. It creates a profile
+        from its fields where "Saves to" points, and names that file first.
+        Fields left empty are not written, so the profile inherits them."""
+        file = "global"
+        if self.project:
+            mine = dig(self.global_data, ["projects", self.project.slug])
+            file = "project" if self.files["global"][1] is None or not isinstance(mine, dict) else "global"
+        runners = "".join('<option value="%s">%s</option>' % (esc(i), esc(n)) for i, n in runner_rows())
+        return ('<div class="pcard newpcard" data-new-profile data-prefix="%s">'
+                '<div class="phead"><h3>New profile</h3></div>'
+                '<label class="np">Name <input data-field="name" placeholder="profile name" maxlength="32"></label>'
+                '<label class="np">Runner <select data-field="runner"><option value="">inherit</option>%s</select></label>'
+                '<label class="np">Mode <select data-field="mode"><option value="">inherit</option>'
+                '<option value="native">native</option><option value="adapter">adapter</option></select></label>'
+                '<label class="np">Model <input data-field="model" placeholder="model"></label>'
+                '<label class="np">Endpoint URL <input data-field="endpoint" placeholder="https://host:port/v1"></label>'
+                '<p class="to">Saves to <code data-to-file>%s</code></p>'
+                '<div class="pfoot"><button type="button" class="btn mini" data-op="create_profile">'
+                'Create</button></div></div>' % (
+                    esc(project_prefix(self.project.slug)) if self.project else "", runners,
+                    esc(self.files[file][0])))
 
     # ── What runs in this project, and the Stages table (#1239) ─────────────
     def brief(self, found):
@@ -1541,11 +1636,16 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     result = POSTS[path](scope, global_path, raw)
             except talos_settings_save.Refused as refused:
+                if path == "/profile":  # the switch answers plain text, as it posts a form
+                    return self.reply(refused.status, "".join(
+                        one["message"] + "\n" for one in refused.body["errors"]))
                 status, result = refused.status, refused.body
             except Exception as error:  # the type only: a message may echo a value
                 message = "the request failed (%s)" % type(error).__name__
                 status, result = 500, {"ok": False, "reason": "failed", "warnings": [],
                                        "errors": [{"key": None, "message": message}]}
+            if isinstance(result, talos_settings_save.Reply):  # /profile's 303
+                return self.reply(result.status, result.text, headers=result.headers)
             for entry in result.get("saved", ()):
                 print("settings: saved file=%s keys=%d" % (entry["file"], entry["keys"]), flush=True)
         return self.reply(status, json.dumps(result), "application/json")

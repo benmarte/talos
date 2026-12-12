@@ -697,6 +697,23 @@ def post_forget(scope, global_path, raw):
     return {"ok": True}
 
 
+def post_profile(scope, global_path, raw):
+    """POST /profile (#1339): switch one project's profile from the header's
+    profile control. Form-encoded (project, profile); answers 303 to the
+    project page so it shows the new profile, or the refusal's status."""
+    try:
+        form = urllib.parse.parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+    except (UnicodeDecodeError, AttributeError):
+        talos_settings_save.refuse(400, "bad-request", "not a form request")
+    slug = (form.get("project") or [""])[0]
+    name = (form.get("profile") or [""])[0].strip()
+    project = resolve(scope, registry(global_path)[0], slug) if slug else None
+    if project is None:
+        talos_settings_save.refuse(409, "unknown-project", "that project is not in the list, reload")
+    talos_settings_save.switch_profile(global_path, project, name)
+    return talos_settings_save.Reply(303, "", (("Location", url_of(project.slug)),))
+
+
 def post_link(scope, global_path, raw):
     slug, path = request_field(raw, "slug"), request_field(raw, "file")
     entries = readable(global_path)

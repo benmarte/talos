@@ -9,8 +9,12 @@
 #                                           the config set is dirty, #526)
 #          pipeline-config.sh --project-layer
 #          pipeline-config.sh --guard-digest USER_FILE
-#                                           the config guard's two reads (#1317)
-#          pipeline-config.sh --show [--origin-only] [KEY-PREFIX]
+#                                           the config guard's two reads (#1317):
+#                                           `ok:<d>` trusted with a slug,
+#                                           `untrusted:<d>` refused by the trust
+#                                           check, `noslug:<d>` no slug; a
+#                                           failed read exits non-zero (#1348)
+#          pipeline-config.sh --show [--origin-only] [--profiles] [KEY-PREFIX]
 #                                           every key with its value and the
 #                                           layer that decided it (see below)
 # Example: pipeline-config.sh board.project_number 1
@@ -383,9 +387,10 @@ import sys
 _LOAD_ERRORS = []
 
 def _is_note(leaf):
-    # Prose, never config: a leaf named _note or _note_<key> (#853) is skipped
-    # by the unknown-key warning and the --show listing.
-    return leaf == "_note" or leaf.startswith("_note_")
+    # Prose, never config: a leaf named _note or _note_<key> (#853), or exactly
+    # $schema (the JSON Schema opt-in), is skipped by the unknown-key warning
+    # and the --show listing.
+    return leaf in ("_note", "$schema") or leaf.startswith("_note_")
 
 def _warn(msg):
     sys.stderr.write("pipeline-config: [warn] %s\n" % msg)
@@ -1396,6 +1401,7 @@ import sys
 exec(sys.argv[4])
 _prefix = sys.argv[5]
 _origin_only = sys.argv[6] == "1"
+_with_profiles = sys.argv[7] == "1"
 
 # The table rows: key, type, default, derived, env, scope.
 _rows = [f for f in (ln.split("\t") for ln in sys.argv[3].split("\n"))
@@ -1537,6 +1543,13 @@ for _dotted, _row in _order:
         _lay = "default"
         _text = _esc(_row[2])
     _line = _esc(_dotted) + "\t" + (_lay if _origin_only else _text + "\t" + _lay) + "\n"
+    out.write(_line.encode("utf-8", "replace"))
+# --profiles: the loader's own merged profile names, as one sources.* row, so a
+# caller that needs both the map and the names makes one call, not two (#1339).
+# Only the unfiltered call carries it, and an empty list prints no row.
+if _with_profiles and not _prefix and _PROFILE.get("names"):
+    _names = _esc(",".join(_PROFILE["names"]))
+    _line = "sources.profiles\t" + ("profile" if _origin_only else _names + "\tprofile") + "\n"
     out.write(_line.encode("utf-8", "replace"))
 PYSHOW
 
@@ -2050,17 +2063,21 @@ PYREAD
 # ── The config guard's reads (#1317, pipeline-paths.sh) ───────────────────────
 # --project-layer prints the project config file as this checkout locates it.
 # --guard-digest USER_FILE takes that text back on stdin, so the project layer
-# can be held at its pre-stage state, and prints `<ok|closed>:<digest>` of what
-# load_layers resolves from it and USER_FILE: trust check, drops, the slug this
-# checkout resolves from the map registry, the projects.<slug> section, every
-# profile. Environment, profile selection and providers.json are left out: they
-# change without a config file being edited. The slug is digested with the
+# can be held at its pre-stage state, and prints `<ok|untrusted|noslug>:<digest>`
+# of what load_layers resolves from it and USER_FILE: trust check, drops, the slug
+# this checkout resolves from the map registry, the projects.<slug> section,
+# every profile. Environment, profile selection and providers.json are left out:
+# they change without a config file being edited. The slug is digested with the
 # config, not only used to pick the section (#1320): a registry write that
 # repoints the checkout at another existing entry, even one resolving the same
-# settings, or at a slug with no entry, is a change to what it resolves.
-# `closed` when USER_FILE is not read as written or the checkout has no slug:
-# the guard then cannot vouch for a change to it. Both come before the gate: a
-# project file that is gone is the guard's to judge, not a read error.
+# settings, or at a slug with no entry, is a change to what it resolves. The
+# state says which read answered (#1348): `ok` when the trust check accepts the
+# file and a slug resolves, `untrusted` when the trust check refuses it, and
+# `noslug` when it is accepted but the registry resolves no entry for this
+# checkout. The guard retries a failed read or a `noslug` answer before it
+# judges one (pipeline-paths.sh _guard_view): only `ok` and `untrusted` are
+# final. Both reads come before the gate: a project file that is gone is the
+# guard's to judge, not a read error.
 if [ "${1:-}" = "--project-layer" ]; then
   _GPROJ="$(_locate_project_cfg)"
   [ -z "$_GPROJ" ] || cat -- "$_GPROJ"
@@ -2074,17 +2091,25 @@ import hashlib, json
 user = sys.argv[1]
 merged = load_layers("/dev/stdin", user, env=False)[2]
 slug = _checkout_slug(user)
-ok = False
-if trust_problem(os.geteuid(), "config-file", user) is None and slug:
+# Three states, so the guard can tell a refused file from an unresolved one and
+# from a read that cannot be taken at all (#1348).
+if trust_problem(os.geteuid(), "config-file", user) is not None:
+    state = "untrusted"
+else:
     try:
         raw = _parse_cfg_file(user)
-        ok = isinstance(raw, dict) and isinstance(raw.get("projects", {}), dict)
+        readable = isinstance(raw, dict) and isinstance(raw.get("projects", {}), dict)
     except Exception:
-        pass
+        readable = False
+    # Not read as written is a failed read (non-zero, no output): the guard
+    # retries it and never blames a change on it.
+    if not readable:
+        sys.exit(1)
+    state = "ok" if slug else "noslug"
 # The registry slug is part of the digest: the section it picks can resolve
 # the same settings as another entry, and a new slug has no section at all.
 text = json.dumps([slug, merged], sort_keys=True, default=str)
-print("%s:%s" % ("ok" if ok else "closed", hashlib.sha256(text.encode()).hexdigest()))' \
+print("%s:%s" % (state, hashlib.sha256(text.encode()).hexdigest()))' \
     "${2:-}" "$(_cfg_loader_src)"
   exit $?
 fi
@@ -2095,11 +2120,12 @@ _cfg_gate || exit 3
 
 if [ "${1:-}" = "--show" ]; then
   shift
-  _SHOW_ORIGIN="" _SHOW_PREFIX=""
+  _SHOW_ORIGIN="" _SHOW_PREFIX="" _SHOW_PROFILES=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --origin-only) _SHOW_ORIGIN=1 ;;
-      -*) echo "pipeline-config: --show: unknown option (usage: --show [--origin-only] [KEY-PREFIX])" >&2; exit 2 ;;
+      --profiles) _SHOW_PROFILES=1 ;;
+      -*) echo "pipeline-config: --show: unknown option (usage: --show [--origin-only] [--profiles] [KEY-PREFIX])" >&2; exit 2 ;;
       *) _SHOW_PREFIX="$1" ;;
     esac
     shift
@@ -2121,7 +2147,7 @@ if [ "${1:-}" = "--show" ]; then
     _TS_VAL=""
   }
   python3 -I -c "$_CFG_SHOW_PY" "$(_locate_project_cfg)" "$(_locate_user_cfg)" \
-      "${_TALOS_DEFAULTS_TSV:-}" "$(_cfg_loader_src)" "$_SHOW_PREFIX" "$_SHOW_ORIGIN" \
+      "${_TALOS_DEFAULTS_TSV:-}" "$(_cfg_loader_src)" "$_SHOW_PREFIX" "$_SHOW_ORIGIN" "$_SHOW_PROFILES" \
     | while IFS= read -r _SL || [ -n "$_SL" ]; do
         _SR="${_SL#*$'\t'}"
         case "$_SR" in

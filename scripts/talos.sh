@@ -1174,6 +1174,25 @@ _talos_help_text() {
                                      files=<m>`; no branch or nothing to remove
                                      exits 0 with a message; a refused read or
                                      write exits 1 with the provider's status
+  score <issue> [--role R] [--scorer S]
+                                     run the sampled LLM-as-judge scorers of
+                                     scorers/<slug>/ (rubric.md + scorer.json):
+                                     one `score: <slug> label=<l> score=<x>
+                                     pass=<true|false>` line per scored run,
+                                     or one `score: skipped reason=<why>` line
+                                     (scorer-invalid, no-pr, sample,
+                                     not-merged, judge-failed,
+                                     judge-answer-malformed); --role defaults
+                                     to the handoff's stage, and without
+                                     --scorer every scorer grading that role
+                                     runs. Appends one advisory `scorer` event;
+                                     never blocks a merge
+  bench --suite <file>              replay a suite's tasks at pinned commits
+                                     under each configuration in throwaway
+                                     worktrees and print one tab-separated
+                                     comparison table (configuration, task,
+                                     outcome, cost, time_s); exits 2 with one
+                                     `bench: <reason>` line on an invalid suite
   help                              this text
 HELP
 }
@@ -4592,6 +4611,31 @@ _talos_summary() {
   _talos_flush
 }
 
+# score <issue> [--role R] [--scorer S]: sampled LLM-as-judge scorers (#1352).
+# Advisory only: it appends one `scorer` event and never changes a gate.
+_talos_score() {
+  local _issue="${1:-}"
+  case "$_issue" in ''|*[!0-9]*) _talos_stop usage 2 ;; esac
+  shift
+  _talos_prepare score pipeline-score.sh pipeline-vcs.sh pipeline-config.sh \
+                         pipeline-worktree.sh pipeline-hooks.sh pipeline-agent.sh
+  bash "$SCRIPT_DIR/pipeline-score.sh" "$_issue" "$@"
+}
+
+# bench --suite <file>: replay a suite's tasks under several configurations in
+# throwaway worktrees and print one comparison table (#1353). The parser, the
+# isolated runs and the table are pipeline-bench.sh's; this verb hands it the
+# arguments and keeps its exit code (0 a completed suite, 1 unreadable repo
+# state, 2 usage or an invalid suite).
+_talos_bench() {
+  if [ ! -f "$SCRIPT_DIR/pipeline-bench.sh" ]; then
+    printf 'bench: pipeline-bench.sh missing; reinstall Talos\n' >&2
+    exit 1
+  fi
+  bash "$SCRIPT_DIR/pipeline-bench.sh" "$@"
+  exit $?
+}
+
 # ── prompt ───────────────────────────────────────────────────────────────────
 # The stage prompts the playbook used to carry as fenced blocks, rendered from
 # templates/prompts/<role>.md (restamp.md for --shape restamp, restamp-docs.md
@@ -7039,7 +7083,8 @@ _talos_map_render() {  # extra arguments go to talos-map.py (--missing-titles)
     --provider "$(cfg vcs.provider)" --repo "$(cfg vcs.repo)" \
     --azure-org "$(cfg vcs.azure.org_url)" --azure-project "$(cfg vcs.azure.project)" \
     --scripts "$SCRIPT_DIR" --titles "${XDG_RUNTIME_DIR:-${HOME:-/nonexistent}/.cache}/talos/meta" \
-    --stage-timeouts "$_st" --root "$_rt" --config "$_pc" "$@"
+    --stage-timeouts "$_st" --root "$_rt" --config "$_pc" \
+    --profile "$(cfg agents.profile)" --profiles "$(cfg_src profiles)" "$@"
 }
 
 # _talos_map_refresh: the reads of `map --refresh` (#889), the only network calls a
@@ -8920,8 +8965,9 @@ _talos_run_dispatch() {
         _talos_end 1 ;;
       78)
         # #754: the stage changed a resolved config file (pipeline-agent.sh named
-        # it on stderr). A stop, never a verdict; nothing is recorded.
-        _w="$(sed -n 's/^pipeline-agent: reason=config-mutated role=[^ ]* file=//p' "$_CFG_CACHE_DIR/agent.err" | head -n 1)"
+        # it on stderr). A stop, never a verdict; nothing is recorded. file= is the
+        # path only: the line's trailing digests stay out of the event (#1348).
+        _w="$(sed -n 's/^pipeline-agent: reason=config-mutated role=[^ ]* file=\([^ ]*\).*/\1/p' "$_CFG_CACHE_DIR/agent.err" | head -n 1)"
         _talos_emit stop "reason=config-mutated role=$_role file=$_w"
         _talos_end 1 ;;
       *)
@@ -10252,6 +10298,8 @@ case "$verb" in
   lease) _talos_lease_verb "$@" ;;
   queue) _talos_queue_verb "$@" ;;
   evidence) _talos_evidence_verb "$@" ;;
+  score) _talos_score "$@" ;;
+  bench) _talos_bench "$@" ;;
   help | -h | --help) _talos_help ;;
   "") _talos_help >&2; exit 2 ;;
   *) printf 'stop reason=unknown-verb\n'; exit 2 ;;

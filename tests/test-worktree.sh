@@ -452,7 +452,7 @@ assert_eq "2" "$rc3" "tag rejects a non-numeric issue number"
 git worktree remove --force "$SANDBOX/wt/tagtest" 2>/dev/null
 git branch -D agent-tag-test >/dev/null 2>&1
 
-# ── status: counts and total .claude/worktrees size (#240) ──────────────────
+# ── status: counts and total .talos/worktrees size (#240) ───────────────────
 # Differential, not absolute -- other sections in this file leave worktrees
 # and branches behind at various points, so only the DELTA this section
 # itself introduces is asserted.
@@ -478,15 +478,49 @@ assert_eq "$((before_dirty + 1))" "$after_dirty" "status counts exactly one newl
 assert_eq "$((before_br + 2))" "$after_br" "status counts two newly added local branches"
 assert_contains "$after" "size=" "status prints a size= field"
 
-mkdir -p "$SANDBOX/.claude/worktrees"
-dd if=/dev/zero of="$SANDBOX/.claude/worktrees/dummy.bin" bs=1024 count=100 >/dev/null 2>&1
+mkdir -p "$SANDBOX/.talos/worktrees"
+dd if=/dev/zero of="$SANDBOX/.talos/worktrees/dummy.bin" bs=1024 count=100 >/dev/null 2>&1
 size_out="$(bash "$WT" status)"
-assert_not_contains "$size_out" "size=0K" "status reports a non-zero size once .claude/worktrees has content"
-rm -rf "${SANDBOX:?}/.claude/worktrees"
+assert_not_contains "$size_out" "size=0K" "status reports a non-zero size once .talos/worktrees has content"
+rm -rf "${SANDBOX:?}/.talos/worktrees"
 
 git worktree remove --force "$SANDBOX/wt/911" 2>/dev/null
 git worktree remove --force "$SANDBOX/wt/910" 2>/dev/null
 git branch -D fix/issue-910-status-a fix/issue-911-status-b >/dev/null 2>&1
+
+# ── AC1/AC3: stage worktrees live under .talos/worktrees ────────────────────
+# A local main is the base `create` resolves when origin/HEAD is absent.
+git branch main HEAD 2>/dev/null || true
+
+create_out="$(bash "$WT" create 930 acme/issue-930-root)"; create_rc=$?
+assert_eq "0" "$create_rc" "AC1 create exits 0"
+assert_eq "$(cd "$SANDBOX" && pwd)/.talos/worktrees/acme-issue-930-root" "$create_out" \
+  "AC1 create puts the worktree under .talos/worktrees"
+assert_file_absent "$SANDBOX/.claude/worktrees" "AC1 create makes no .claude/worktrees directory"
+bash "$WT" remove 930 >/dev/null
+
+mkdir -p "$SANDBOX/.talos/worktrees"
+dd if=/dev/zero of="$SANDBOX/.talos/worktrees/dummy.bin" bs=1024 count=100 >/dev/null 2>&1
+assert_not_contains "$(bash "$WT" status)" "size=0K" "AC1 status sizes .talos/worktrees"
+rm -rf "${SANDBOX:?}/.talos/worktrees"
+
+# AC3: a worktree left under the legacy root is still reclaimed for its issue,
+# a non-empty legacy root is left alone, and an empty one is pruned.
+git worktree add -q -b fix/issue-931-legacy "$SANDBOX/.claude/worktrees/fix-issue-931-legacy" >/dev/null 2>&1
+mkdir -p "$SANDBOX/.claude/worktrees/keep"
+printf 'keep\n' > "$SANDBOX/.claude/worktrees/keep/file"
+legacy_out="$(bash "$WT" remove 931)"
+assert_contains "$legacy_out" "removed worktree for issue #931" "AC3 remove reclaims a legacy .claude/worktrees worktree"
+assert_file_absent "$SANDBOX/.claude/worktrees/fix-issue-931-legacy" "AC3 the legacy worktree directory is gone"
+assert_file_exists "$SANDBOX/.claude/worktrees/keep/file" "AC3 a non-empty legacy root is left alone"
+
+bash "$WT" create 932 acme/issue-932-root >/dev/null
+bash "$WT" remove 932 >/dev/null
+assert_file_absent "$SANDBOX/.talos/worktrees/acme-issue-932-root" "AC3 remove deletes a worktree under the new root"
+
+rm -rf "${SANDBOX:?}/.claude/worktrees/keep"
+bash "$WT" remove 933 >/dev/null
+assert_file_absent "$SANDBOX/.claude/worktrees" "AC3 an empty legacy root is pruned"
 
 # ── #240 acceptance scenario: full lifecycle in one pass ────────────────────
 #

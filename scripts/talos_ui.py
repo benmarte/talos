@@ -149,6 +149,11 @@ COMPONENTS = (
     ".ddp .meta{margin-left:auto;display:flex;gap:7px;align-items:center;font-size:0.8125rem;color:var(--faint)}"
     ".ddp .sep{height:1px;background:var(--line);margin:6px 4px}"
     ".ddp .foot{padding:8px 10px 4px;font-size:0.8125rem;color:var(--faint)}"
+    # the header's profile control (#1339): one plain form per profile
+    ".profile-dd .ddp form{margin:0}"
+    ".profile-dd .ddp .item[aria-current=true]{background:var(--accent-bg)}"
+    ".profile-dd .ddp .hint{color:var(--redo)}"
+    ".profile-dd.disabled .dd-btn{opacity:.6;cursor:default}"
     # theme switch: links (map, :target) or buttons (settings, JS)
     ".themes{display:inline-flex;gap:2px;border:1px solid var(--line);border-radius:999px;padding:3px;background:var(--panel)}"
     ".themes a,.themes button{border:0;background:none;color:var(--muted);font:600 0.8125rem var(--sans);padding:3px 10px;border-radius:999px;cursor:pointer;text-decoration:none}"
@@ -383,6 +388,11 @@ SETTINGS_CSS = (BASE +
     ".pcard dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 16px;margin:0;font-size:1rem;padding:14px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}"
     ".pcard dt{color:var(--muted);font-size:0.9375rem}.pcard dd{margin:0;font-family:var(--mono);overflow-wrap:break-word}"
     ".pcard dd .chip{margin-left:8px;vertical-align:1px}"
+    # the New profile card (#1339): a form in the last card of the grid
+    ".newpcard .np{display:flex;flex-direction:column;gap:4px;font:600 0.8125rem var(--sans);color:var(--muted)}"
+    ".newpcard .np input,.newpcard .np select{font:0.875rem var(--mono);padding:5px 8px;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--panel-2);color:var(--ink);min-width:0}"
+    ".newpcard .to{font-size:0.8125rem;color:var(--faint);margin:0;overflow-wrap:anywhere}"
+    ".pcard.pending{border-style:dashed;box-shadow:none}"
     ".proles p{margin:0;font-size:1rem}"
     ".proles li{display:inline-flex;align-items:baseline;gap:5px;padding:3px 11px;border-radius:999px;background:var(--raised);border:1px solid var(--line);font:600 0.9375rem var(--sans)}"
     ".proles li.own{background:var(--accent-bg);color:var(--accent-ink)}"

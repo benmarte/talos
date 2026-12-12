@@ -9,9 +9,14 @@ list of "changes":
     {"op": "clear", "key": "<dot path>"}
     {"op": "rename", "key": "<dot path>", "to": "<dot path>"}
     {"op": "replace", "text": "<the whole file>"}    the raw JSON editor (#1150)
-    {"op": "new_profile", "name": "<n>"}
-    {"op": "duplicate_profile", "from": "<n>", "name": "<m>"}
+    {"op": "new_profile", "name": "<n>", "prefix": "<dot path>"}
+    {"op": "duplicate_profile", "from": "<n>", "name": "<m>", "prefix": "<dot path>"}
     {"op": "delete_profile", "name": "<n>"}
+
+A profile op's optional "prefix" is the section it writes under (the user
+file's projects.<slug> for the header's "Saves to" target, #1339); empty or
+absent, it writes agents.profiles.<n> at the top level. POST /profile switches
+one project's profile through switch_profile, with the same checks as a save.
 
 Nothing is written unless every changed file passes: it has the path the page
 showed and still holds what the page read, no live run holds the repository (any registered one for the
@@ -36,6 +41,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOADER_TIMEOUT_S = 60
@@ -74,6 +80,14 @@ def refuse(status, reason, message, key=None):
 
 def bad(message, key=None):
     refuse(422, "invalid", message, key)
+
+
+class Reply:
+    """An answer that is not a change's JSON: a status, its text and headers.
+    POST /profile answers 303 to the project page, or its refusal's status."""
+
+    def __init__(self, status, text="", headers=()):
+        self.status, self.text, self.headers = status, text, headers
 
 
 def read_bytes(path):
@@ -266,6 +280,38 @@ def profiles_of(data):
     return found if isinstance(found, dict) else {}
 
 
+def under(data, parts):
+    """The mapping at parts, or {} when it is not there."""
+    for part in parts:
+        data = data.get(part) if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def check_endpoint_userinfo(data, parts):
+    """Refuse a profile endpoint URL that carries a user name or password
+    (#1339): the card shows only the host, and the credentials would sit in a
+    plain config file. Matches agents.profiles.<n>.base_url at any prefix."""
+    if len(parts) < 4 or parts[-1] != "base_url" or parts[-4] != "agents" or parts[-3] != "profiles":
+        return
+    value = data
+    for part in parts:
+        value = value.get(part) if isinstance(value, dict) else None
+    if not isinstance(value, str) or not value:
+        return
+    key = ".".join(parts)
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        host = parsed.hostname
+    except ValueError:
+        # Fail closed: a URL the parser refuses is never written. The same
+        # error used to pass the value through, credentials included.
+        bad("%s must be a valid URL" % key, key)
+    if parsed.username is not None or parsed.password is not None:
+        bad("%s must not carry a user name or password" % key, key)
+    if parsed.scheme not in ("http", "https") or not host:
+        bad("%s must be an http(s) URL" % key, key)
+
+
 def profile_name(change, field="name"):
     name = change.get(field)
     if not isinstance(name, str) or not name:
@@ -287,7 +333,21 @@ def check_secrets(data, parts):
             bad("%s is a secret: the form saves only an env:NAME reference there" % key, key)
 
 
-def apply_change(data, change, deleted):
+def merged_profiles(global_path, project, current):
+    """Every profile a project page shows, by name, for a duplicate (#1339):
+    the user file's top level, its projects.<slug> section over that, then the
+    project file's own top level. The card shows this merge, so a copy must
+    find its source here even when it writes into the other file."""
+    found = {}
+    data = parse(global_path, current.get("global", b""))
+    found.update(profiles_of(data))
+    if project:
+        found.update(profiles_of(under(data, ["projects", project.slug])))
+        found.update(profiles_of(parse(project.path, current.get("project", b""))))
+    return found
+
+
+def apply_change(data, change, deleted, merged=None):
     op = change.get("op") if isinstance(change, dict) else None
     if op in ("set", "clear"):
         parts = split_key(change.get("key"))
@@ -297,6 +357,7 @@ def apply_change(data, change, deleted):
         else:
             set_key(data, parts, value)
             check_secrets(data, parts)
+            check_endpoint_userinfo(data, parts)
         return
     if op == "rename":
         rename_key(data, split_key(change.get("key")), split_key(change.get("to")))
@@ -304,25 +365,37 @@ def apply_change(data, change, deleted):
     if op not in ("new_profile", "duplicate_profile", "delete_profile"):
         refuse(400, "bad-request", "unknown change")
     name = profile_name(change)
-    key = "agents.profiles.%s" % name
+    prefix = change.get("prefix") or ""
+    if not isinstance(prefix, str):
+        bad("a profile prefix must be a dot path", "agents.profiles")
+    lead = split_key(prefix) if prefix else []
+    parts = lead + ["agents", "profiles", name]
+    key = ".".join(parts)
     if op == "delete_profile":
-        if name not in profiles_of(data):
+        if name not in profiles_of(under(data, lead)):
             bad("this file has no profile of that name", key)
-        clear_key(data, ["agents", "profiles", name])
+        clear_key(data, parts)
         deleted.append(name)
         return
-    if name in profiles_of(data):
+    if name in profiles_of(under(data, lead)):
         bad("a profile of that name already exists", key)
     body = {}
     if op == "duplicate_profile":
-        source = profiles_of(data).get(profile_name(change, "from"))
+        source = profiles_of(under(data, lead)).get(profile_name(change, "from"))
+        if not isinstance(source, dict) and lead:
+            # A section profile may be copied from the file's own top-level one
+            # (#1339): the section holds the project's overrides, and the card
+            # shows the merged profile.
+            source = profiles_of(data).get(profile_name(change, "from"))
+        if not isinstance(source, dict) and merged:
+            source = merged.get(profile_name(change, "from"))
         if not isinstance(source, dict):
             bad("this file has no profile to copy", key)
         body = copy.deepcopy(source)
-    set_key(data, ["agents", "profiles", name], body)
+    set_key(data, parts, body)
 
 
-def draft_of(path, current, changes, deleted):
+def draft_of(path, current, changes, deleted, merged=None):
     """(mapping, payload) of one file under its draft's changes. payload is what
     a save writes: `current` itself when they change nothing, the typed text when
     the last change is a "replace", else the mapping encoded. A draft that starts
@@ -336,7 +409,7 @@ def draft_of(path, current, changes, deleted):
         if replace:
             data = parse_text(path, change.get("text"))
         else:
-            apply_change(data, change, gone)
+            apply_change(data, change, gone, merged)
     deleted += [n for n in gone if n not in profiles_of(data)]
     if raw[-1:] == [True]:
         payload = typed(changes[-1]["text"])
@@ -498,16 +571,44 @@ def registered(global_path):
     return [(slug, entry["root"]) for slug, entry in sorted(registry.items()) if "root" in entry]
 
 
-def check_no_run(targets, global_path, project):
-    """A save under a running stage would trip the config guard (#754)."""
+def live_targets(global_path, project, everywhere=True):
+    """[(slug, issue)] of the live lanes among the repositories a write
+    touches: the project's own, and -- writing the user file, or for every
+    repository when `everywhere` -- every registered one. Refuses (run-unknown)
+    when one of them cannot be read."""
     repos = [(project.slug, project.root)] if project else []
     talos_map = load_map()
-    if "global" in targets:
+    if everywhere:
         repos += registered(global_path)
+    found = []
     for slug, root in repos:
         issue = live_run(talos_map, slug, root)
         if issue is not None:
-            refuse(409, "run-going", "run going: %s issue #%s" % (slug, issue))
+            found.append((slug, issue))
+    return found
+
+
+def check_no_run(targets, global_path, project):
+    """A save under a running stage would trip the config guard (#754)."""
+    for slug, issue in live_targets(global_path, project, "global" in targets):
+        refuse(409, "run-going", "run going: %s issue #%s" % (slug, issue))
+
+
+def switch_profile(global_path, project, name):
+    """POST /profile (#1339): write projects.<slug>.agents.profile in the user
+    file through the same checked path as a save -- no live run, the loader
+    over both files, one atomic write keeping the mode. Nothing else changes."""
+    if not isinstance(name, str) or not re.match(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}\Z", name):
+        bad("a profile name is 1-32 of A-Z a-z 0-9 _ -, starting with a letter or digit", "agents.profile")
+    check_no_run(["global"], global_path, project)
+    current = read_bytes(global_path)
+    data = parse(global_path, current)
+    set_key(data, ["projects", project.slug, "agents", "profile"], name)
+    payload = encode(data)
+    check(global_path, payload, project.path or "", read_bytes(project.path or ""))
+    if read_bytes(global_path) != current:  # the loader's run took a moment
+        refuse(409, "changed-on-disk", "%s: changed on disk, reload" % global_path)
+    write_all([("global", global_path, payload)], {"global": 0o600})
 
 
 # ── writing ──────────────────────────────────────────────────────────────────
@@ -602,11 +703,15 @@ def checked_changes(raw, global_path, project):
         check_no_run(wanted, global_path, project)
 
     parsed, after, deleted, changed = {}, dict(current), [], []
+    merged = {}
+    if any(isinstance(c, dict) and c.get("op") == "duplicate_profile"
+           for _, _, changes in wanted.values() for c in changes):
+        merged = merged_profiles(global_path, project, current)
     # Both files, changed or not: the loader reads an unparseable project file
     # as absent without a word, and would then check without it.
     for name, path in paths.items() if wanted else ():
         changes = wanted[name][2] if name in wanted else []
-        parsed[name], after[name] = draft_of(path, current[name], changes, deleted)
+        parsed[name], after[name] = draft_of(path, current[name], changes, deleted, merged)
         if after[name] != current[name]:
             changed.append((name, path, after[name], current[name], len(wanted[name][2])))
 

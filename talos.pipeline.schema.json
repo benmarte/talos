@@ -1,0 +1,1228 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Talos pipeline configuration",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Opt-in: names this schema for editors and validation. Not a config key."
+    },
+    "base_branch": {
+      "type": "string",
+      "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Environment override: PIPELINE_BASE_BRANCH. Derived at runtime; the table states no default."
+    },
+    "repo": {
+      "type": "string",
+      "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+    },
+    "vcs": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "default": "github",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "repo": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Environment override: PIPELINE_REPO. Derived at runtime; the table states no default."
+        },
+        "token_env": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "azure": {
+          "type": "object",
+          "properties": {
+            "org_url": {
+              "type": "string",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "project": {
+              "type": "string",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "work_item_type": {
+              "type": "string",
+              "default": "Product Backlog Item",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "area_path": {
+              "type": "string",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false
+        },
+        "file": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "default": "plan.md",
+                  "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+                }
+              },
+              "patternProperties": {
+                "^_note($|_)": true
+              },
+              "additionalProperties": false
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "board": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "stage_label": {
+          "type": "boolean",
+          "default": false,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "url": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "project_number": {
+          "type": "integer",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Environment override: PIPELINE_PROJECT_NUMBER."
+        },
+        "owner": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Environment override: PIPELINE_BOARD_OWNER. Derived at runtime; the table states no default."
+        },
+        "status_field": {
+          "type": "string",
+          "default": "Status",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Environment override: PIPELINE_STATUS_FIELD."
+        },
+        "iteration_field": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "statuses": {
+          "type": "object",
+          "patternProperties": {
+            "^_note($|_)": true,
+            "^[^.]+$": {
+              "type": "string",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+            }
+          },
+          "additionalProperties": false
+        },
+        "status_map": {
+          "type": "object",
+          "patternProperties": {
+            "^_note($|_)": true,
+            "^[^.]+$": {
+              "type": "string",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+            }
+          },
+          "additionalProperties": false
+        },
+        "azure_team": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "azure_board": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "azure_columns": {
+          "type": "object",
+          "patternProperties": {
+            "^_note($|_)": true,
+            "^[^.]+$": {
+              "type": "string",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            }
+          },
+          "additionalProperties": false
+        },
+        "azure_states": {
+          "type": "object",
+          "properties": {
+            "ready": {
+              "type": "string",
+              "default": "New",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "in_progress": {
+              "type": "string",
+              "default": "Committed",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "in_review": {
+              "type": "string",
+              "default": "Committed",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "done": {
+              "type": "string",
+              "default": "Done",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true,
+            "^[^.]+$": {
+              "type": "string",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "verify": {
+      "type": [
+        "array",
+        "object"
+      ],
+      "properties": {
+        "commands": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "qa_mode": {
+          "type": "string",
+          "default": "local",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "targeted": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "ci_scope": {
+          "type": "string",
+          "default": "full",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "ci_covers": {
+          "type": "boolean",
+          "default": true,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "targeted_commands": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "dev_tests": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "e2e": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "guide": {
+          "type": "string",
+          "default": "VERIFY.md",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "e2e_artifacts": {
+          "type": "object",
+          "properties": {
+            "dir": {
+              "type": "string",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "include": {
+              "type": "array",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "max_files": {
+              "type": "integer",
+              "default": 12,
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "max_mb": {
+              "type": "integer",
+              "default": 25,
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false
+        },
+        "walk": {
+          "type": "object",
+          "properties": {
+            "specs": {
+              "type": "array",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "max_mb": {
+              "type": "integer",
+              "default": 50,
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "require_video": {
+              "type": "boolean",
+              "default": false,
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "ui_paths": {
+              "type": "array",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false
+        },
+        "ready": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "teardown": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "ci_wait_s": {
+          "type": "integer",
+          "default": 900,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "ci_requeue_stuck": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "default": 600000,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false,
+      "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+    },
+    "review": {
+      "type": "object",
+      "properties": {
+        "guide": {
+          "type": "string",
+          "default": "REVIEW.md",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "developer": {
+      "type": "object",
+      "properties": {
+        "checklist": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "tests": {
+      "type": "object",
+      "properties": {
+        "e2e_journeys": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "merge": {
+      "type": "object",
+      "properties": {
+        "auto": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "method": {
+          "type": "string",
+          "default": "squash",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "required_checks": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "forbidden_files": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
+        "forbidden_files_replace": {
+          "type": "boolean",
+          "default": false,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "forbidden_files_allow": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "approval_waiver_paths": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
+        "union_paths": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
+        "generated_paths": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "generate_command": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "auto_sync": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "require_current_base": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue": {
+          "type": "string",
+          "default": "off",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_ci": {
+          "type": "string",
+          "default": "pr",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_batch": {
+          "type": "integer",
+          "default": 3,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_branch_prefix": {
+          "type": "string",
+          "default": "talos/queue/",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_timeout_s": {
+          "type": "integer",
+          "default": 3600,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_retry": {
+          "type": "integer",
+          "default": 1,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_lock": {
+          "type": "string",
+          "default": "local",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_lock_ttl_s": {
+          "type": "integer",
+          "default": 600,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_solo_labels": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_solo_paths": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "queue_precheck": {
+          "type": "string",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "queue_precheck_timeout_s": {
+          "type": "integer",
+          "default": 300,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "issues": {
+      "type": "object",
+      "properties": {
+        "label_filter": {
+          "type": "string",
+          "default": "pipeline:ready",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json. Environment override: PIPELINE_LABEL_FILTER."
+        },
+        "skip_labels": {
+          "type": "array",
+          "default": [
+            "pipeline:blocked",
+            "wontfix"
+          ],
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "max_parallel": {
+          "type": "integer",
+          "default": 1,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "assignee": {
+          "type": "string",
+          "default": "self",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "claim": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "prefer_current_sprint": {
+          "type": "boolean",
+          "default": false,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "pipeline": {
+      "type": "object",
+      "properties": {
+        "risk_areas": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "identity": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "execution": {
+      "type": "object",
+      "properties": {
+        "isolation": {
+          "type": "string",
+          "default": "worktree",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "worktree_warn_threshold": {
+          "type": "integer",
+          "default": 10,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "orchestrator": {
+          "type": "string",
+          "default": "code",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "context_budget_tokens": {
+          "type": "integer",
+          "default": 150000,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "roles": {
+      "type": "object",
+      "properties": {
+        "validator": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "pm": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "pm_skip_when_spec_present": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "qa": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "reviewer": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "security": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "adversarial": {
+          "type": "boolean",
+          "default": false,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "docs": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "docs_mode": {
+          "type": "string",
+          "default": "auto",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "planner": {
+          "type": "boolean",
+          "default": false,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "fix_on_first_findings": {
+          "type": "boolean",
+          "default": false,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "required_when": {
+          "type": "object",
+          "patternProperties": {
+            "^_note($|_)": true,
+            "^[^.]+$": {
+              "type": "array",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "qa": {
+      "type": "object",
+      "properties": {
+        "unverifiable": {
+          "type": "string",
+          "default": "note",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "browser": {
+          "type": "string",
+          "default": "off",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "docs": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "default": [
+            "README.md",
+            "docs/*",
+            "scripts/pipeline-defaults.sh"
+          ],
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "comments": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "header": {
+          "type": "string",
+          "default": "**Agent:** {role} (talos)",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "templates_dir": {
+          "type": "string",
+          "default": "templates/comments",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "notifications": {
+      "type": "object",
+      "properties": {
+        "slack_channel": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Environment override: PIPELINE_SLACK_CHANNEL."
+        },
+        "discord_channel": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Environment override: PIPELINE_DISCORD_CHANNEL."
+        },
+        "buzz_channel": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Environment override: PIPELINE_BUZZ_CHANNEL."
+        },
+        "buzz_relay": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Environment override: PIPELINE_BUZZ_RELAY."
+        },
+        "buzz_timeout_s": {
+          "type": "integer",
+          "default": 15,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "slack": {
+          "type": "object",
+          "properties": {
+            "webhook": {
+              "type": "string",
+              "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+            },
+            "bot_token": {
+              "type": "string",
+              "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false
+        },
+        "discord": {
+          "type": "object",
+          "properties": {
+            "webhook": {
+              "type": "string",
+              "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+            },
+            "bot_token": {
+              "type": "string",
+              "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false
+        },
+        "teams": {
+          "type": "object",
+          "properties": {
+            "webhook": {
+              "type": "string",
+              "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false
+        },
+        "buzz": {
+          "type": "object",
+          "properties": {
+            "bot_key": {
+              "type": "string",
+              "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false
+        },
+        "templates_dir": {
+          "type": "string",
+          "default": "templates/notifications",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "threading": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "events": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "cmd": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "cmd_timeout_s": {
+          "type": "integer",
+          "default": 10,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "agents": {
+      "type": "object",
+      "properties": {
+        "runner": {
+          "type": "string",
+          "default": "claude",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "subagents": {
+          "type": "string",
+          "default": "auto",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "runner_args": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "runner_cmd": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "claude_allowed_tools": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "claude_permission_mode": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "model": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "model_from": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "model_match": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "model_from_allow": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "restamp_model": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
+        "effort": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "restamp_effort": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
+        "roles": {
+          "type": "object",
+          "patternProperties": {
+            "^_note($|_)": true,
+            "^[^.]+$": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "runner": {
+                  "type": "string",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "runner_cmd": {
+                  "type": "string",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "profile": {
+                  "type": "string",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "claude_allowed_tools": {
+                  "type": "array",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "claude_permission_mode": {
+                  "type": "string",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "restamp_model": {
+                  "type": "string",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "effort": {
+                  "type": "string",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "restamp_effort": {
+                  "type": "string",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "fallback": {
+                  "type": "array",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "stage_timeout_s": {
+                  "type": "integer",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                },
+                "context_window": {
+                  "type": "integer",
+                  "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+                }
+              },
+              "patternProperties": {
+                "^_note($|_)": true
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "fallback": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "provider_down_s": {
+          "type": "integer",
+          "default": 900,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "stage_timeout_s": {
+          "type": "integer",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "context_window": {
+          "type": "integer",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "capture_usage": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "claude_api_credits": {
+          "type": "boolean",
+          "default": false,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "profile": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Environment override: TALOS_PROFILE."
+        },
+        "mode": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "profiles": {
+          "type": "object",
+          "description": "A named profile section: any subset of the agents.* keys plus agents.mode. Selected by agents.profile; its roles block merges role by role over the base roles.",
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": {
+            "type": "object"
+          }
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "projects": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      },
+      "description": "User-level only: a slug -> section map merged above the repo file and below the environment. Repo-only and user-scope keys are dropped from a section.",
+      "patternProperties": {
+        "^_note($|_)": true
+      }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "max_fix_attempts": {
+          "type": "integer",
+          "default": 3,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Environment override: MAX_FIX_ATTEMPTS."
+        },
+        "max_total_dispatches": {
+          "type": "integer",
+          "default": 8,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "same_area_rounds": {
+          "type": "integer",
+          "default": 2,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "max_retries": {
+          "type": "integer",
+          "default": 5,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "tokens_per_issue": {
+          "type": "integer",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "warn_at": {
+          "type": "number",
+          "default": 0.8,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "spend": {
+      "type": "object",
+      "properties": {
+        "comment": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "pr": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "type": "boolean",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
+        "ready_gate": {
+          "type": "string",
+          "default": "off",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "ci": {
+      "type": "object",
+      "properties": {
+        "parallel_with_qa": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "known_flakes": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "markers": {
+      "type": "object",
+      "properties": {
+        "trusted_authors": {
+          "type": "array",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "verify_authors": {
+          "type": "boolean",
+          "default": true,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "hooks": {
+      "type": "object",
+      "properties": {
+        "pre_dispatch": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "post_stage": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "timeout_s": {
+          "type": "integer",
+          "default": 30,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "events": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "path": {
+          "type": "string",
+          "default": "talos/events.jsonl",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "map": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "dashboard": {
+      "type": "object",
+      "properties": {
+        "autostart": {
+          "type": "boolean",
+          "default": true,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "port": {
+          "type": "integer",
+          "description": "One choice per machine: honoured only at the top level of the user-level file."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
+    "run": {
+      "type": "object",
+      "properties": {
+        "lanes_dir": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "max_lanes": {
+          "type": "integer",
+          "default": 4,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "on_wait": {
+          "type": "string",
+          "default": "exit",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    }
+  },
+  "patternProperties": {
+    "^_note($|_)": true
+  },
+  "additionalProperties": false
+}
