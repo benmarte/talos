@@ -56,6 +56,8 @@ spec.loader.exec_module(m)
 m.opts = {"vcs": os.environ["VCS_STUB"], "pr-draft": os.environ.get("DRAFT") or "false", "merge-auto": "true"}
 if os.environ.get("READY_GATE"):
     m.opts["ready-gate"] = os.environ["READY_GATE"]
+if os.environ.get("FIX_ON_FIRST"):
+    m.opts["fix-on-first-findings"] = "true"
 m._start_read_phase()
 labels = set(x for x in os.environ.get("L", "").split(",") if x)
 enabled = set(x for x in os.environ.get("E", "").split(",") if x)
@@ -122,6 +124,18 @@ assert_eq "ready" "$(next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adver
   "the draft window: a draft missing only qa:pass is ready, not routed to qa"
 assert_eq "qa" "$(next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial' true qa-local)" \
   "control: pr.ready_gate qa-local routes the same draft to qa"
+# A qa condition applies to the pre-CI gate too: a qa the flow skips is not run.
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"],
+                   "stage_when": {"qa": ["labels:needs-qa"]}}}'
+assert_eq "ready" "$(next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial' true qa-local)" \
+  "AC3 a qa condition that does not match skips the qa pre-CI gate"
+assert_eq "qa" "$(next_stage "needs-qa,$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial' true qa-local)" \
+  "AC3 control: with the label the qa pre-CI gate routes to qa"
+# ... and to the qa-last walk on a ready PR (roles.fix_on_first_findings).
+assert_eq "merge" "$(FIX_ON_FIRST=1 next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial')" \
+  "AC3 a qa condition that does not match skips the qa-last walk"
+assert_eq "qa" "$(FIX_ON_FIRST=1 next_stage "needs-qa,$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial')" \
+  "AC3 control: with the label the qa-last walk routes to qa"
 
 # ── a conditionally skipped stage is not required at the gate either ───────
 # `next` routes past a skipped stage, so the approval verbs must not name it.
