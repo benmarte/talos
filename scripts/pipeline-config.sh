@@ -1892,6 +1892,10 @@ def _lookup(key, default, no_default):
         # The whole map as JSON (#835): `required-roles` judges its shape itself.
         import json
         print(json.dumps(value, separators=(",", ":")), end="")
+    elif key == "pipeline.stage_when":
+        # The whole map as JSON (#1354): the flow resolver judges its shape itself.
+        import json
+        print(json.dumps(value, separators=(",", ":")), end="")
     elif isinstance(value, bool):
         # Python True/False to "true"/"false", so callers can do
         # [ "$(pipeline-config.sh board.enabled true)" = "true" ]

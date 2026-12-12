@@ -13903,13 +13903,114 @@ if matched:
 say([r for r in enabled if r not in entries], [r for r in enabled if r in entries], "no-match")
 '
 
+# _vcs_flow_load: the effective flow (#1354), cached for this process. The one
+# resolver is `pipeline-next.py flow`; an unreadable resolver keeps today's order.
+_VCS_FLOW_OUT=""
+_vcs_flow_load() {
+  [ -n "$_VCS_FLOW_OUT" ] && return 0
+  _VCS_FLOW_OUT="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow 2>/dev/null)"
+  case "$_VCS_FLOW_OUT" in *stages=*) ;; *)
+    _VCS_FLOW_OUT="stages=validator,planner,pm,threat,developer,qa,docs,reviewer,security,adversarial" ;; esac
+}
+
+# _vcs_stage_in_flow <stage>: is the stage part of the effective flow (#1354)?
+# An omitted stage is never required, whatever roles.<role> says.
+_vcs_stage_in_flow() {
+  local _s
+  _vcs_flow_load
+  _s="$(printf '%s\n' "$_VCS_FLOW_OUT" | sed -n 's/^stages=//p')"
+  case ",$_s," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+# _vcs_has_when: does the flow declare any stage condition?
+_vcs_has_when() {
+  _vcs_flow_load
+  grep -q '^when=' <<<"$_VCS_FLOW_OUT"
+}
+
+# _vcs_pr_labels <pr>: the PR's labels, comma-joined (empty for none). Non-zero
+# when the PR cannot be read: a caller then keeps every stage (never skips on an
+# unreadable read). github reads the REST pull, gitlab the MR JSON and azure the
+# labels API (`pr show` carries none); file has no PR and answers nothing.
+_vcs_pr_labels() {
+  local _rarg=()
+  case "$PROVIDER" in
+    github | github-api)
+      _gh_init
+      _gh_pull_cached "$1" 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+print(",".join(l.get("name", "") for l in d.get("labels") or [] if isinstance(l, dict)))'
+      ;;
+    gitlab)
+      # glab prints labels as plain strings (older) or objects (newer).
+      [ -n "$REPO" ] && _rarg=(-R "$REPO")
+      glab mr view "$1" --output json ${_rarg[@]+"${_rarg[@]}"} 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+print(",".join(l.get("name", "") if isinstance(l, dict) else l for l in d.get("labels") or []))'
+      ;;
+    azure)
+      local _gb
+      _gb="$(_azure_git_base)" || return 1
+      az rest --method get --resource "$ADO_RESOURCE" \
+        --url "$_gb/pullRequests/$1/labels?api-version=7.1-preview.1" 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+print(",".join(l.get("name", "") for l in d.get("value") or [] if isinstance(l, dict)))'
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# _vcs_stage_active <stage> <pr> <labels>: in the flow and, for a PR-side stage,
+# its declared conditions match -- the same answer `next` routes by (#1354), so
+# the approval verbs never require a stage routing skips. Cached per PR.
+_VCS_FLOW_ACTIVE_KEY=""
+_VCS_FLOW_ACTIVE=""
+_vcs_stage_active() {
+  _vcs_stage_in_flow "$1" || return 1
+  _vcs_has_when || return 0
+  case "$1" in qa | docs | reviewer | security | adversarial) ;; *) return 0 ;; esac
+  if [ "$_VCS_FLOW_ACTIVE_KEY" != "$2|$3" ]; then
+    _VCS_FLOW_ACTIVE_KEY="$2|$3"
+    _VCS_FLOW_ACTIVE="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --vcs "$SCRIPT_DIR/pipeline-vcs.sh" \
+      --pr "$2" --labels "$3" 2>/dev/null | sed -n 's/^active=//p')"
+    [ -n "$_VCS_FLOW_ACTIVE" ] || _VCS_FLOW_ACTIVE="$(printf '%s\n' "$_VCS_FLOW_OUT" | sed -n 's/^stages=//p')"
+  fi
+  case ",$_VCS_FLOW_ACTIVE," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+# _vcs_active_roles <pr> <labels> <roles csv>: the roles whose stage is active.
+_vcs_active_roles() {
+  local _r _en=""
+  for _r in ${3//,/ }; do
+    _vcs_stage_active "$_r" "$1" "$2" || continue
+    _en="${_en:+$_en,}$_r"
+  done
+  printf '%s' "$_en"
+}
+
 # _vcs_enabled_roles <role>... -- the roles among the arguments that are enabled,
 # comma-joined (empty when none). roles.<role> decides; unset, the defaults table
-# does: enabled when not false (default true) / true (default false). Shared by
-# required-roles and check-approval-sha --require-roles.
+# does: enabled when not false (default true) / true (default false). A stage the
+# flow (#1354) leaves out is never enabled. Shared by required-roles and
+# check-approval-sha --require-roles.
 _vcs_enabled_roles() {
   local _r _v _d _en=""
   for _r in "$@"; do
+    _vcs_stage_in_flow "$_r" || continue
     # Literal keys, so the config-key guard sees each one.
     case "$_r" in
       qa) _v="$(cfg roles.qa)"; _d="$(_talos_default roles.qa)" ;;
@@ -13929,7 +14030,7 @@ _vcs_enabled_roles() {
 # required-roles <n>: see the usage header. Handled before the provider dispatch,
 # so gitlab, azure and file answer too (every role, reason unsupported-provider).
 _vcs_required_roles() {
-  local _n="${ARGS[0]-}" _rt _en="" _head="" _files="[]" _pok=0 _fok=0
+  local _n="${ARGS[0]-}" _rt _en="" _head="" _files="[]" _pok=0 _fok=0 _lbl
   case "$_n" in
     '' | *[!0-9]*) echo "pipeline-vcs: required-roles: PR number must be numeric (got '$_n')" >&2; exit 1 ;;
   esac
@@ -13939,6 +14040,12 @@ _vcs_required_roles() {
     return 0
   fi
   _en="$(_vcs_enabled_roles reviewer security adversarial)"
+  # A stage whose declared conditions do not match for this PR is not required
+  # (#1354): the gate and `next` must answer the same. An unreadable label read
+  # keeps every stage.
+  if _vcs_has_when && _lbl="$(_vcs_pr_labels "$_n")"; then
+    _en="$(_vcs_active_roles "$_n" "$_lbl" "$_en")"
+  fi
   # An unreadable config is a decision too: a string is no map, so config-invalid.
   _rt="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.required_when 2>/dev/null)" || _rt='"unreadable"'
   case "$_rt" in '' | '{}' | null) ;; *)
@@ -14364,7 +14471,7 @@ sys.stdout.write(out)
 # `stale role=`, so no caller strips a label for it. Exits; --dry-run and a
 # non-numeric PR number fall through to the provider's own handling.
 _vcs_require_roles() {
-  local _n="${ARGS[0]:-}" _a _out _rc _ev _en _rr _sk="" _line _role _label _state _seen=0 _miss=0
+  local _n="${ARGS[0]:-}" _a _out _rc _ev _en _rr _sk="" _line _role _label _state _seen=0 _miss=0 _lbl
   for _a in "${ARGS[@]}"; do
     if [ "$_a" = "--evidence-list" ]; then
       echo "pipeline-vcs: usage: check-approval-sha <n> --require-roles [--stale-list] (not with --evidence-list)" >&2
@@ -14384,6 +14491,10 @@ _vcs_require_roles() {
   }
   _vcs_shared_contract_env
   _en="$(_vcs_enabled_roles "${TALOS_APPROVAL_ROLES[@]}")"
+  # A conditionally skipped stage (#1354) is not required here either.
+  if _vcs_has_when && _lbl="$(_vcs_pr_labels "$_n")"; then
+    _en="$(_vcs_active_roles "$_n" "$_lbl" "$_en")"
+  fi
   _rr="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" required-roles "$_n" ${REPO:+--repo "$REPO"} 2>/dev/null | sed -n '/^required-roles head=/{p;q;}')" || _rr=""
   if [ -n "$_rr" ]; then
     _sk="$(printf '%s\n' "$_rr" | tr ' ' '\n' | sed -n 's/^skipped=//p' | head -n 1)"

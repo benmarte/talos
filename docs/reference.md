@@ -58,6 +58,30 @@ Approval order (`APPROVALS` in `pipeline-next.py`): validator, planner (optional
 
 Everything except the stage agents is mechanical: routing (`next`), bookkeeping (`done`), gates, sweeps, merge.
 
+### The stage flow
+
+A repo declares which stages run, in what order and under which conditions in its own `talos.pipeline.json`; the driver routes by that declaration. The default is the order above, so a repo that sets neither key runs exactly as before.
+
+```json
+{"pipeline": {
+  "stages": ["validator", "pm", "developer", "docs", "reviewer", "security", "adversarial", "qa"],
+  "stage_when": {"docs": ["diff_touches:docs/**"], "adversarial": ["labels:security-review"]}
+}}
+```
+
+- `pipeline.stages` (list, repo file): stage names in order, from `validator planner pm threat developer qa docs reviewer security adversarial`. Each routing context keeps only the stages it owns, in the flow's relative order: the PR side (`qa docs reviewer security adversarial`) and the issue side (`validator planner pm threat developer`).
+- `pipeline.stage_when.<stage>` (list, repo file): conditions for one stage, each `<kind>:<value>`; all of them must match.
+  - `labels:<label>`: the label is on the issue for an issue-side stage and on the PR for a PR-side one.
+  - `diff_touches:<glob>`: PR-side stages only. Matches when one changed path of the PR matches the glob (case-insensitive, `fnmatch`). A failed diff read matches: an unreadable diff never skips a stage.
+
+An omitted stage is removed everywhere: `next` never routes it, `gate merge` does not require its approval label, and `required-roles` does not name it. `roles.<role>: false` still turns its stage off; the flow never turns one back on. A stage whose conditions do not match is skipped: routing goes on with the next stage and nothing is recorded for it (no attempt marker, no label, no dispatch). The draft-window moves stay: under `pr.draft` (or `roles.fix_on_first_findings`) qa moves to the end of the order in effect.
+
+Transitions are code, never config: QA FAIL still starts a developer fix round and BLOCKED still stops, whatever the flow says.
+
+`talos.sh env` prints the effective flow as `STAGES=<comma-joined>` and its conditions as `STAGE_WHEN=<stage>=<cond>+<cond>,...` (`-` when none).
+
+An invalid declaration stops before any dispatch or provider read, with one line `stop reason=config-invalid detail=<reason>:<stage>`. The reasons: `unknown-stage` (not one of the ten), `not-a-stage` (a gate name such as `merge` or `ready`, or a condition on one), `cycle` (a stage named twice), `bad-condition` (a condition without `:`, an unknown kind, an empty or illegal value, or `diff_touches` on an issue-side stage). A `stage_when` entry for a stage outside the effective flow is `unknown-stage` too.
+
 ### Branch names and PR adoption
 
 A PR belongs to an issue by its head branch, `<prefix>/issue-<N>-<slug>`. The developer is told to use `fix/` unless the change is a feature (`feat/`), but Talos adopts a PR on any of `fix`, `feat`, `refactor`, `chore`, `docs`, `test`, `perf`, `ci`, `build` and `style` (`TALOS_BRANCH_PREFIXES` in `scripts/pipeline-contract.sh`, the one list every parser reads: the PR routing of `next`, the merge queue, the sweep, the worktree and checkpoint verbs, the status line). A PR on any other prefix (`wip/issue-7-x`) is not adopted: its issue looks PR-less and is routed to a developer again.
@@ -776,6 +800,8 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | Key | Type | Default | Env override | Scope |
 |---|---|---|---|---|
 | `pipeline.risk_areas` | list | - | - | repo |
+| `pipeline.stages` | list | - | - | repo |
+| `pipeline.stage_when.*` | list | - | - | repo |
 
 #### identity.*
 
@@ -2545,6 +2571,7 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `state-unavailable` | The answer of `next` or of a gate was not one of the shapes the driver knows, usually a transient failure reading the state dir. Nothing is recorded; the next start can simply run again. If it repeats, check the state dir is writable. A failed state read carries `detail=<read>:<cause>` (`list-prs:deadline`, `list-issues:failed`, `check-approval-sha:auth`): the read that failed, and `deadline` (out of time), `auth` (HTTP 401 or 403), `failed` or `invalid` (not the JSON expected); see [GitHub transport](#github-transport). |
 | `python-missing` | `python3` is not on `PATH`. Install it, then run again. |
 | `scratch-unavailable` | A scratch file or directory (`TMPDIR`, default `/tmp`) could not be created or written. Free space or fix `TMPDIR`, then run again. |
+| `config-invalid detail=<reason>:<stage>` | The declared stage flow (`pipeline.stages` / `pipeline.stage_when`) is invalid: `<reason>` is `unknown-stage`, `not-a-stage`, `cycle` or `bad-condition`, and `<stage>` names the stage at fault. Nothing was dispatched. `python3 scripts/pipeline-next.py flow` prints the same reason line and `talos.sh env` prints the flow it resolves; fix the declaration and run again. |
 | `config-unreadable` | The pipeline config file could not be read or parsed. Fix the file (`talos.sh env` prints what it reads) and run again. |
 | `map-failed` | Updating the project map failed. It is a `warn` line: the first failure turns the map off for the rest of the run and the run goes on. Run the map verb by hand to see why. |
 | `verdict=wait reason=queued` | `merge.queue: talos`: every gate passed and the PR is in the merge queue (its `talos:queue` marker). `talos.sh run` then runs one `talos.sh queue run` (it drains the queue when this lane holds the runner lock) and ends `stop queue verdict=...`; `talos.sh queue list` shows the order. See [Merge queue](#merge-queue). |

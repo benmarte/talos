@@ -412,6 +412,7 @@
 29 test-spend-cache-split.sh
 12 test-spend-format.sh
 16 test-spend-wiring.sh
+30 test-stage-flow.sh
 119 test-stage-label-873.sh
 0 test-stage-overhead.sh
 47 test-stage-rate-limit-1189.sh

@@ -39,16 +39,18 @@
 #         and per role agent.<role>.<field> (runner, runner_cmd, model, effort,
 #         fallback, effort_notice and, for a role borrowing another profile's
 #         connection (#1214), profile; only runner is always printed) from
-#         `pipeline-agent.sh --resolve-roles`. Then the `ref=` lines, last: none
+#         `pipeline-agent.sh --resolve-roles`. STAGES (the effective stage flow,
+#         comma-joined) and STAGE_WHEN (`<stage>=<cond>+<cond>,...`, `-` for none)
+#         are the flow (#1354) the driver routes by. Then the `ref=` lines, last: none
 #         under ORCHESTRATOR=code, `ref=llm-loop` first under llm. QA_BROWSER
 #         and QA_UNVERIFIABLE (#1095) are the effective qa.browser and
 #         qa.unverifiable (any other value: the default, `warn
 #         reason=invalid-value key=<key>`); `warn
 #         reason=required-checks-skip-verify` says merge.required_checks is set,
 #         verify.ci_scope is full and verify.ci_covers is false.
-# env-reasons: scripts-missing python-missing scratch-unavailable config-unreadable isolation-invalid usage unknown-verb draft-resolve-failed resolve-failed effort-check-failed value-truncated invalid-value required-checks-skip-verify
+# env-reasons: scripts-missing python-missing scratch-unavailable config-unreadable config-invalid isolation-invalid usage unknown-verb draft-resolve-failed resolve-failed effort-check-failed value-truncated invalid-value required-checks-skip-verify
 #   stop: scripts-missing python-missing scratch-unavailable config-unreadable
-#         isolation-invalid usage unknown-verb draft-resolve-failed
+#         config-invalid isolation-invalid usage unknown-verb draft-resolve-failed
 #   warn: resolve-failed effort-check-failed value-truncated invalid-value
 #         required-checks-skip-verify
 #
@@ -447,6 +449,10 @@
 #           stop reason=threat-unresolved issue=<n>
 #         Post a `**PM spec:**` comment with that section to go on, or a changed
 #         spec without it for one more threat run.
+#         The stage flow (#1354, pipeline.stages and pipeline.stage_when) decides
+#         which stages may run, in what order and under which conditions; an
+#         invalid declaration stops before any read:
+#           stop reason=config-invalid detail=<reason>:<stage>
 #         `next` leases the issue before answering dispatch or merge (see Lease).
 #         Context budget (#605), under ORCHESTRATOR=llm outside `run` only: at or
 #         over execution.context_budget_tokens (the latest call's context in the
@@ -458,10 +464,10 @@
 #         A dispatch or merge answer with execution.orchestrator: llm outside `run`
 #         whose lease has no live holder process (TALOS_LEASE_PID unset or dead,
 #         see Lease) carries `warn reason=lease-holder-unset` beside the answer.
-# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved
+# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved config-invalid
 #   stop: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts
 #         max-total-dispatches budget-exceeded record-failed context-budget duplicate-pr
-#         threat-unresolved
+#         threat-unresolved config-invalid
 #         (exit 2 for usage; exit 0 for context-budget and duplicate-pr; else 1)
 #   warn: context-unknown lease-holder-unset
 #   wait: draft ci human-merge blocked owner lease none dependency batched cap unassigned
@@ -732,7 +738,7 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
@@ -1278,7 +1284,7 @@ _talos_env() {
   [ "$#" -eq 0 ] || _talos_stop usage 2
 
   _talos_prepare env pipeline-config.sh pipeline-cfg-cache.sh pipeline-agent.sh pipeline-draft-check.sh \
-                     pipeline-isolation.sh
+                     pipeline-isolation.sh pipeline-next.py
 
   # The startup isolation gate: its error text stays on stderr.
   if ! bash "$SCRIPT_DIR/pipeline-isolation.sh" validate >/dev/null; then
@@ -1300,6 +1306,14 @@ _talos_env() {
   _talos_emit AGENT_SOURCE "$_val"
 
   _talos_emit BASE_BRANCH "$(_talos_base_branch)"
+
+  # The effective stage flow (#1354): STAGES is the flow, STAGE_WHEN its
+  # conditions (`-` for none). An invalid declaration stops here, before anything
+  # else is read.
+  _talos_flow_check || _talos_stop "$_TALOS_FLOW_STOP"
+  _talos_emit STAGES "$(printf '%s\n' "$_TALOS_FLOW" | sed -n 's/^stages=//p')"
+  _val="$(printf '%s\n' "$_TALOS_FLOW" | sed -n 's/^when=//p' | paste -sd, -)"
+  _talos_emit STAGE_WHEN "${_val:--}"
 
   while IFS="$(printf '\t')" read -r _var _key _kind; do
     _val="$(cfg "$_key")"
@@ -1700,9 +1714,68 @@ _talos_label_of() {
   return 1
 }
 
-# _talos_role_enabled <role>: roles.<role> of an approval role (literal keys, so
-# the config-key guard can see every one).
+# _talos_flow_check: resolve the stage flow (#1354) through its one resolver,
+# `pipeline-next.py flow`. Sets _TALOS_FLOW (the resolver's output: `stages=` and
+# one `when=<stage>=<cond>+<cond>` per conditioned stage) and returns 0. On an
+# invalid declaration it sets _TALOS_FLOW_STOP to the stop line
+# (`config-invalid detail=<reason>:<stage>`) and returns 1.
+_TALOS_FLOW=""
+_TALOS_FLOW_STOP=""
+_talos_flow_check() {
+  local _out _r _s
+  _TALOS_FLOW=""; _TALOS_FLOW_STOP=""
+  if _out="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow 2>&1)"; then
+    _TALOS_FLOW="$_out"
+    return 0
+  fi
+  case "$_out" in
+    flow-invalid\ reason=*)
+      _r="${_out#flow-invalid reason=}"; _r="${_r%% *}"
+      _s="${_out##* stage=}"
+      _TALOS_FLOW_STOP="config-invalid detail=$_r:$_s" ;;
+    *) _TALOS_FLOW_STOP="config-invalid detail=unknown-stage:-" ;;
+  esac
+  return 1
+}
+
+# _talos_stage_in_flow <stage>: is the stage part of the effective flow? An
+# omitted stage is never dispatched, whatever roles.<role> says. The answer is
+# cached for this process; an unreadable resolver keeps today's order.
+_TALOS_FLOW_STAGES=""
+_talos_stage_in_flow() {
+  if [ -z "$_TALOS_FLOW_STAGES" ]; then
+    _talos_flow_check > /dev/null 2>&1 || :
+    _TALOS_FLOW_STAGES="$(printf '%s\n' "$_TALOS_FLOW" | sed -n 's/^stages=//p')"
+    [ -n "$_TALOS_FLOW_STAGES" ] || _TALOS_FLOW_STAGES="validator,planner,pm,threat,developer,qa,docs,reviewer,security,adversarial"
+  fi
+  case ",$_TALOS_FLOW_STAGES," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+# _talos_stage_active <stage> <pr> <labels>: is the stage in the flow and, for a
+# PR-side stage, do its declared conditions match for that PR (#1354)? Same
+# answer `next` routes by, so the merge gate never requires a stage routing
+# skips. Cached per PR; an unreadable resolver keeps the flow's stages.
+_TALOS_FLOW_ACTIVE_KEY=""
+_TALOS_FLOW_ACTIVE=""
+_talos_stage_active() {
+  _talos_stage_in_flow "$1" || return 1
+  case "$1" in qa | docs | reviewer | security | adversarial) ;; *) return 0 ;; esac
+  if [ "$_TALOS_FLOW_ACTIVE_KEY" != "$2|$3" ]; then
+    _TALOS_FLOW_ACTIVE_KEY="$2|$3"
+    _TALOS_FLOW_ACTIVE="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --vcs "$SCRIPT_DIR/pipeline-vcs.sh" \
+      --pr "$2" --labels "$3" 2>/dev/null | sed -n 's/^active=//p')"
+    [ -n "$_TALOS_FLOW_ACTIVE" ] || _TALOS_FLOW_ACTIVE="$_TALOS_FLOW_STAGES"
+  fi
+  case ",$_TALOS_FLOW_ACTIVE," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+# _talos_role_enabled <role> <pr> <labels>: roles.<role> of an approval role
+# (literal keys, so the config-key guard can see every one), and the stage is in
+# the flow with its conditions matching (#1354).
 _talos_role_enabled() {
+  _talos_stage_active "$1" "$2" "$3" || return 1
   case "$1" in
     qa) cfg roles.qa ;;
     reviewer) cfg roles.reviewer ;;
@@ -1745,11 +1818,11 @@ _talos_roles_decide() {
   _RR_OK=1
 }
 
-# _talos_role_needed <role>: the role is enabled and the last decision (when there
-# is one) does not skip it. Only a review role the decision lists as skipped and
-# not as required is ever dropped.
+# _talos_role_needed <role> <pr> <labels>: the role is enabled and the last
+# decision (when there is one) does not skip it. Only a review role the decision
+# lists as skipped and not as required is ever dropped.
 _talos_role_needed() {
-  [ "$(_talos_role_enabled "$1")" = "true" ] || return 1
+  [ "$(_talos_role_enabled "$1" "$2" "$3")" = "true" ] || return 1
   [ "${_RR_OK:-0}" -eq 1 ] || return 0
   case "$1" in reviewer | security | adversarial) ;; *) return 0 ;; esac
   case ",$_RR_ROLES," in *",$1,"*) return 0 ;; esac
@@ -2036,7 +2109,7 @@ _talos_gate_block() {
   _talos_verdict block
 }
 
-# _talos_gate_missing <pr labels>: the approval labels of the enabled roles that
+# _talos_gate_missing <pr> <pr labels>: the approval labels of the enabled roles that
 # are not on the PR, comma-separated, in contract order.
 _talos_gate_missing() {
   local _i=0 _role _label _m=""
@@ -2044,8 +2117,8 @@ _talos_gate_missing() {
     _role="${TALOS_APPROVAL_ROLES[$_i]}"
     _label="${TALOS_APPROVAL_LABELS[$_i]%%|*}"
     _i=$((_i + 1))
-    _talos_role_needed "$_role" || continue
-    _talos_has "$1" "$_label" || _m="${_m:+$_m,}$_label"
+    _talos_role_needed "$_role" "$1" "$2" || continue
+    _talos_has "$2" "$_label" || _m="${_m:+$_m,}$_label"
   done
   printf '%s' "$_m"
 }
@@ -3584,7 +3657,7 @@ _talos_gate_merge() {
     fi
   fi
   if ! _talos_has "$_all" skip-qa; then
-    _missing="$(_talos_gate_missing "$_prl")"
+    _missing="$(_talos_gate_missing "$_pr" "$_prl")"
     if [ -n "$_missing" ]; then
       _talos_gate_recover_stamps "$_pr" "$_missing"
       if [ -n "$_RECOVERED" ]; then
@@ -3593,7 +3666,7 @@ _talos_gate_merge() {
         _talos_cap _vcs view-pr "$_pr"
         [ "$_RC" -eq 0 ] || _talos_stop view-failed
         _prl="$(_talos_labels "$_OUT")" || _talos_stop labels-unreadable
-        _missing="$(_talos_gate_missing "$_prl")"
+        _missing="$(_talos_gate_missing "$_pr" "$_prl")"
       fi
     fi
     # #1258: a draft whose only missing approval is QA's has not had its QA run
@@ -6780,6 +6853,8 @@ _talos_next() {
   _talos_prepare next pipeline-config.sh pipeline-cfg-cache.sh pipeline-status-file.sh \
                      pipeline-contract.sh pipeline-next.py pipeline-draft-check.sh \
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh
+  # The flow (#1354) is judged before any read or dispatch: one reason line.
+  _talos_flow_check || _talos_stop "$_TALOS_FLOW_STOP"
   _TALOS_RL_MODE=next
   # The repo-wide, slow-changing reads (#1208): this pass asks pipeline-vcs.sh to
   # reuse the assignee map, the needs-owner listing and the base branch's
@@ -9595,7 +9670,7 @@ _talos_run_review_fail() {
     [ "$_RC" -ne 0 ] || _labels="$(_talos_labels "$_OUT" 2>/dev/null)"
     for _r in reviewer security adversarial; do
       if [ "$_r" = "$_role" ]; then _after=1; continue; fi
-      [ "$_after" -eq 1 ] && _talos_role_needed "$_r" || continue
+      [ "$_after" -eq 1 ] && _talos_role_needed "$_r" "$_pr" "$_labels" || continue
       if _talos_has "$_labels" "$(_talos_label_of "$_r")"; then
         # The stale list, read once, for the first role that has its label.
         # Exit 1 is both "stale approvals" (the stale lines) and a failed read.

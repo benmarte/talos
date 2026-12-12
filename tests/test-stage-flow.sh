@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# test-stage-flow.sh -- the declared stage flow (#1354): pipeline.stages and
+# pipeline.stage_when. A repo says which stages run, in what order and under
+# which conditions; the driver routes by that declaration, and with no
+# declaration it routes exactly as today.
+#   AC1 no pipeline.stages: the default flow is today's order
+#   AC2 a declared order is honored, and an omitted stage is never dispatched
+#       nor required
+#   AC3 a condition that does not match skips the stage and records nothing
+#   AC4 an invalid declaration stops before any dispatch, one reason line
+#   AC5 `talos.sh env` prints STAGES and STAGE_WHEN
+# AC1's routing half is the golden in test-next-router-golden.sh: the flow line
+# is checked here. Stubs only: no GitHub write, no LLM call.
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+use_stubs
+export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
+export TALOS_RETRY_SLEEP_SCALE=0
+# The routing harness imports pipeline-next.py: no __pycache__ in the repo's scripts/.
+export PYTHONDONTWRITEBYTECODE=1
+NEXT="$TALOS_ROOT/scripts/pipeline-next.py"
+TALOS="$TALOS_ROOT/scripts/talos.sh"
+VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
+SHA="0123456789abcdef0123456789abcdef01234567"
+DEFAULT_FLOW="stages=validator,planner,pm,threat,developer,qa,docs,reviewer,security,adversarial"
+
+cfg() { printf '%s\n' "$1" > talos.pipeline.json; }
+flow_out() { python3 -I "$NEXT" flow 2>&1; }
+
+# The read-verb stub of the routing harness: pr-files answers STUB_FILES (one
+# path per line, exit STUB_FILES_RC), every other verb answers nothing, exit 0.
+# Each call is logged, so a test can show a skipped stage recorded nothing.
+STUB="$SANDBOX/vcs-stub.sh"
+export STUB_LOG="$SANDBOX/vcs.log"
+cat > "$STUB" <<'TALOS_stubvcsQm7Vx2Kd9'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${STUB_LOG:?}"
+case "$1" in
+  pr-files) [ "${STUB_FILES_RC:-0}" = 0 ] || exit "${STUB_FILES_RC}"; printf '%s\n' "${STUB_FILES:-}" ;;
+esac
+exit 0
+TALOS_stubvcsQm7Vx2Kd9
+chmod +x "$STUB"
+
+# next_stage <labels csv> <enabled csv> [draft] [ready-gate]: one PR-side
+# routing answer through the real function, over the stub.
+next_stage() {
+  export STUB_FILES STUB_FILES_RC
+  NEXT_PY="$NEXT" VCS_STUB="$STUB" L="${1:-}" E="${2:-}" DRAFT="${3:-false}" READY_GATE="${4:-}" python3 -I - <<'PY'
+import importlib.util, os, sys
+sys.dont_write_bytecode = True  # -I ignores PYTHONDONTWRITEBYTECODE: no __pycache__ in scripts/
+spec = importlib.util.spec_from_file_location("pnext", os.environ["NEXT_PY"])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.opts = {"vcs": os.environ["VCS_STUB"], "pr-draft": os.environ.get("DRAFT") or "false", "merge-auto": "true"}
+if os.environ.get("READY_GATE"):
+    m.opts["ready-gate"] = os.environ["READY_GATE"]
+if os.environ.get("FIX_ON_FIRST"):
+    m.opts["fix-on-first-findings"] = "true"
+m._start_read_phase()
+labels = set(x for x in os.environ.get("L", "").split(",") if x)
+enabled = set(x for x in os.environ.get("E", "").split(",") if x)
+print(m.next_stage(7, labels, set(), enabled))
+PY
+}
+
+# ── AC1: no declaration, today's order ──────────────────────────────────────
+cfg '{"vcs": {"provider": "github"}}'
+assert_eq "$DEFAULT_FLOW" "$(flow_out)" "AC1 no pipeline.stages: the default flow is today's order"
+assert_eq "qa" "$(next_stage '' 'qa,docs,reviewer,security,adversarial')" "AC1 no declaration: qa is routed first, as before"
+
+# ── AC2: a declared order is honored, an omitted stage is never dispatched ──
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"]}}'
+assert_eq "stages=validator,pm,developer,docs,reviewer,qa" "$(flow_out)" "AC2 the declared order is the flow"
+assert_eq "docs" "$(next_stage '' 'qa,docs,reviewer')" "AC2 docs declared before reviewer is routed first"
+# Positive control: the same labels under the default order answer qa, so the
+# assertion above is not vacuous.
+cfg '{"vcs": {"provider": "github"}}'
+assert_eq "qa" "$(next_stage '' 'qa,docs,reviewer')" "AC2 control: the default order answers qa for the same labels"
+
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "reviewer", "qa"]}}'
+assert_eq "merge" \
+  "$(next_stage 'qa:pass,review:approved,security:approved,adversarial:approved' 'qa,docs,reviewer,security,adversarial')" \
+  "AC2 an omitted stage is not dispatched: docs missing its label routes on to the merge"
+# ... and it is not required: required-roles never names it.
+github_leg gh ',"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "adversarial", "qa"]}, "roles": {"adversarial": true}'
+printf '%s\n%s\n' "{\"head\":{\"sha\":\"$SHA\"}}" '[]' > "$CURL_QUEUE"
+: > "$CURL_LINK_QUEUE"
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,adversarial" "AC2 an omitted stage is not required: security is not in roles="
+github_leg gh ',"roles": {"adversarial": true}'
+printf '%s\n%s\n' "{\"head\":{\"sha\":\"$SHA\"}}" '[]' > "$CURL_QUEUE"
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,security,adversarial" "AC2 control: without the declaration security is required"
+
+# ── AC3: a condition that does not match skips the stage, recording nothing ─
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"],
+                   "stage_when": {"docs": ["diff_touches:docs/**"]}}}'
+: > "$STUB_LOG"
+assert_eq "reviewer" "$(STUB_FILES=src/app.ts next_stage '' 'qa,docs,reviewer')" \
+  "AC3 diff_touches does not match: docs is skipped and reviewer is routed"
+# The condition was read for docs, and the skipped stage left nothing behind: no
+# write verb (an attempt marker, a label) was issued for it. The first assertion
+# is the positive control: without the skip the read never happens.
+assert_contains "$(cat "$STUB_LOG")" "pr-files 7" "AC3 the skipped stage's condition is read"
+assert_not_contains "$(cat "$STUB_LOG")" "record-attempt" "AC3 a skipped stage records nothing (no attempt marker)"
+assert_eq "docs" "$(STUB_FILES=docs/guide.md next_stage '' 'qa,docs,reviewer')" \
+  "AC3 diff_touches matches: docs is routed"
+assert_eq "docs" "$(STUB_FILES=src/app.ts STUB_FILES_RC=1 next_stage '' 'qa,docs,reviewer')" \
+  "AC3 a failed pr-files read never skips the stage"
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"],
+                   "stage_when": {"reviewer": ["labels:needs-review"]}}}'
+assert_eq "reviewer" "$(next_stage 'docs:done,needs-review' 'docs,reviewer')" \
+  "AC3 control: with the label the condition matches and reviewer is routed"
+assert_eq "docs" "$(next_stage '' 'docs,reviewer')" \
+  "AC3 a labels condition that does not match skips reviewer"
+
+# ── the draft window: qa stays the pre-CI gate, never a loop stage ──────────
+# The qa move in the order in effect must not put qa back in the loop: a draft
+# missing only qa:pass with pr.ready_gate off still waits to be ready.
+DRAFT_LABELS='docs:done,review:approved,security:approved,adversarial:approved'
+assert_eq "ready" "$(next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial' true)" \
+  "the draft window: a draft missing only qa:pass is ready, not routed to qa"
+assert_eq "qa" "$(next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial' true qa-local)" \
+  "control: pr.ready_gate qa-local routes the same draft to qa"
+# A qa condition applies to the pre-CI gate too: a qa the flow skips is not run.
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"],
+                   "stage_when": {"qa": ["labels:needs-qa"]}}}'
+assert_eq "ready" "$(next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial' true qa-local)" \
+  "AC3 a qa condition that does not match skips the qa pre-CI gate"
+assert_eq "qa" "$(next_stage "needs-qa,$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial' true qa-local)" \
+  "AC3 control: with the label the qa pre-CI gate routes to qa"
+# ... and to the qa-last walk on a ready PR (roles.fix_on_first_findings).
+assert_eq "merge" "$(FIX_ON_FIRST=1 next_stage "$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial')" \
+  "AC3 a qa condition that does not match skips the qa-last walk"
+assert_eq "qa" "$(FIX_ON_FIRST=1 next_stage "needs-qa,$DRAFT_LABELS" 'qa,docs,reviewer,security,adversarial')" \
+  "AC3 control: with the label the qa-last walk routes to qa"
+
+# ── a conditionally skipped stage is not required at the gate either ───────
+# `next` routes past a skipped stage, so the approval verbs must not name it.
+github_leg gh ',"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "adversarial", "qa"], "stage_when": {"reviewer": ["labels:needs-review"]}}, "roles": {"adversarial": true}'
+printf '%s\n%s\n%s\n' "{\"head\":{\"sha\":\"$SHA\"}}" "{\"head\":{\"sha\":\"$SHA\"}}" '[]' > "$CURL_QUEUE"
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=adversarial" "a conditionally skipped stage is not required: reviewer is not in roles="
+printf '%s\n%s\n%s\n' "{\"head\":{\"sha\":\"$SHA\"},\"labels\":[{\"name\":\"needs-review\"}]}" "{\"head\":{\"sha\":\"$SHA\"}}" '[]' > "$CURL_QUEUE"
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,adversarial" "control: with the label the condition matches and reviewer is required"
+github_leg gh ',"roles": {"adversarial": true}'
+
+# ── flow --pr --vcs: its diff read has a read phase ─────────────────────────
+# The gate and required-roles read `active=` from this mode. Without a read
+# phase the diff read raises and the caller's fallback keeps the stage `next`
+# skips, so the condition is never really evaluated.
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"],
+                   "stage_when": {"docs": ["diff_touches:docs/**"]}}}'
+flow_active() { STUB_FILES="$1" python3 -I "$NEXT" flow --vcs "$STUB" --pr 7 --labels '' 2>&1 | sed -n 's/^active=//p'; }
+assert_eq "reviewer,qa" "$(flow_active src/app.ts)" "flow --pr: a diff_touches-skipped stage is not active"
+assert_eq "docs,reviewer,qa" "$(flow_active docs/guide.md)" "flow --pr control: a matching diff keeps docs active"
+
+# ── a labels condition is honoured on every provider ────────────────────────
+# required-roles must skip the same stage `next` skips whatever the provider:
+# an unreadable label read keeps every stage, a readable one applies the flow.
+BIN="$SANDBOX/flowbin"; mkdir -p "$BIN"
+cat > "$BIN/glab" <<'TALOS_glabstubK3n8Vq2'
+#!/usr/bin/env bash
+case "$*" in "mr view "*) printf '%s' "${GLAB_MR_JSON:-}"; exit 0 ;; esac
+exit 1
+TALOS_glabstubK3n8Vq2
+cat > "$BIN/az" <<'TALOS_azstubP9w4Zx7'
+#!/usr/bin/env bash
+case "$*" in "rest --method get "*) printf '%s' "${AZ_LABELS_JSON:-}"; exit 0 ;; esac
+exit 1
+TALOS_azstubP9w4Zx7
+chmod +x "$BIN/glab" "$BIN/az"
+export PATH="$BIN:$PATH"
+FLOW_WHEN='"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "adversarial", "qa"], "stage_when": {"reviewer": ["labels:needs-review"]}}'
+cfg "{\"vcs\": {\"provider\": \"gitlab\", \"repo\": \"acme/widget\"}, $FLOW_WHEN, \"roles\": {\"adversarial\": true}}"
+export GLAB_MR_JSON='{"labels":[]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=adversarial" "gitlab: a labels-skipped stage is not required"
+export GLAB_MR_JSON='{"labels":["needs-review"]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,adversarial" "gitlab control: with the label reviewer is required"
+# bash 3.2: an empty array is unbound under set -u, so the label read must not
+# depend on vcs.repo being set (it only adds glab's -R).
+_origin="$(git remote get-url origin 2>/dev/null || true)"
+git remote remove origin 2>/dev/null || true
+export GH_FAIL_STDERR="no repo to detect"
+cfg "{\"vcs\": {\"provider\": \"gitlab\"}, $FLOW_WHEN, \"roles\": {\"adversarial\": true}}"
+export GLAB_MR_JSON='{"labels":[]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=adversarial" "gitlab without vcs.repo: a labels-skipped stage is not required"
+export GLAB_MR_JSON='{"labels":["needs-review"]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,adversarial" "gitlab without vcs.repo control: with the label reviewer is required"
+unset GH_FAIL_STDERR
+[ -n "$_origin" ] && git remote add origin "$_origin"
+cfg "{\"vcs\": {\"provider\": \"azure\", \"repo\": \"acme/widget\", \"azure\": {\"org_url\": \"https://dev.azure.com/acme\", \"project\": \"proj\"}}, $FLOW_WHEN, \"roles\": {\"adversarial\": true}}"
+export AZ_LABELS_JSON='{"value":[]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=adversarial" "azure: a labels-skipped stage is not required"
+export AZ_LABELS_JSON='{"value":[{"name":"needs-review"}]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,adversarial" "azure control: with the label reviewer is required"
+
+# pm_route <pm-skip>: route_confirmed for issue 3 with roles pm,developer, over
+# the stub; prints the provider verbs it read and the dispatch it answered.
+pm_route() {
+  NEXT_PY="$NEXT" VCS_STUB="$STUB" PM_SKIP="$1" python3 -I - <<'PY'
+import contextlib, importlib.util, io, os, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("pnext", os.environ["NEXT_PY"])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.opts = {"vcs": os.environ["VCS_STUB"]}
+calls = []
+r = m.Router({}, {"vcs": os.environ["VCS_STUB"], "roles": "pm,developer", "pm-skip": os.environ["PM_SKIP"]})
+r.run_vcs = lambda *a: (calls.append(" ".join(a)), (0, "", ""))[1]
+r.spec_usable = lambda n: True
+r.developer_route = lambda n, labels: r.say("dispatch", stage="developer", issue=n)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    try:
+        r.route_confirmed(3, set(), "")
+    except SystemExit:
+        pass
+print(",".join(calls) + "|" + buf.getvalue().strip())
+PY
+}
+cfg '{"pipeline": {"stage_when": {"pm": ["labels:epic"]}}}'
+assert_eq "|action=dispatch stage=developer issue=3" "$(pm_route true)" \
+  "a condition that skips pm: has-spec is not read, the developer is routed"
+cfg '{"pipeline": {}}'
+assert_eq "has-spec 3|action=dispatch stage=developer issue=3" "$(pm_route true)" \
+  "control: with no condition the PM reads has-spec before handing off"
+
+# ── AC4: an invalid declaration stops with one reason line ─────────────────
+bad() {  # <json> <expected flow-invalid line>
+  cfg "$1"
+  assert_eq "$2" "$(flow_out)" "AC4 $2"
+}
+bad '{"pipeline": {"stages": ["validator", "merge"]}}' "flow-invalid reason=not-a-stage stage=merge"
+bad '{"pipeline": {"stages": ["validator", "nope"]}}' "flow-invalid reason=unknown-stage stage=nope"
+bad '{"pipeline": {"stages": ["validator", "qa", "qa"]}}' "flow-invalid reason=cycle stage=qa"
+bad '{"pipeline": {"stage_when": {"pm": ["diff_touches:src/**"]}}}' "flow-invalid reason=bad-condition stage=pm"
+bad '{"pipeline": {"stage_when": {"docs": ["nokind:x"]}}}' "flow-invalid reason=bad-condition stage=docs"
+bad '{"pipeline": {"stages": ["validator", "qa"], "stage_when": {"docs": ["labels:x"]}}}' \
+  "flow-invalid reason=unknown-stage stage=docs"
+cfg '{"pipeline": {"stages": ["validator", "qw"]}}'
+OUT="$(bash "$TALOS" next --issue 5 2>&1)"; RC=$?
+assert_eq "stop reason=config-invalid detail=unknown-stage:qw" "$OUT" "AC4 next stops before any dispatch, one reason line"
+assert_eq "1" "$RC" "AC4 the stop exits 1"
+
+# ── AC5: env prints the effective flow and its conditions ──────────────────
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"],
+                   "stage_when": {"docs": ["diff_touches:docs/**"], "reviewer": ["labels:x", "labels:y"]}}}'
+ENV_OUT="$(bash "$TALOS" env 2>/dev/null)"
+assert_contains "$ENV_OUT" "STAGES=validator,pm,developer,docs,reviewer,qa" "AC5 env prints STAGES"
+assert_contains "$ENV_OUT" "STAGE_WHEN=docs=diff_touches:docs/**,reviewer=labels:x+labels:y" "AC5 env prints STAGE_WHEN"
+cfg '{"vcs": {"provider": "github"}}'
+ENV_OUT="$(bash "$TALOS" env 2>/dev/null)"
+assert_contains "$ENV_OUT" "STAGE_WHEN=-" "AC5 env prints STAGE_WHEN=- without conditions"
+
+finish

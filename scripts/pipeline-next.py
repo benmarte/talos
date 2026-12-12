@@ -77,6 +77,7 @@ pr-side) or a `pipeline-status-file: <why>` line on stderr (collect).
 """
 
 import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -114,9 +115,156 @@ APPROVALS = (('qa', 'qa:pass'), ('docs', 'docs:done'), ('reviewer', 'review:appr
 REVIEW_ROLES = frozenset(('reviewer', 'security', 'adversarial'))
 REQUIRED_ROLES_RE = re.compile(r'^required-roles head=(\S+) roles=(\S+) skipped=(\S+) reason=[a-z-]+ matched=.* matched_count=[0-9]+\Z')
 ROLE_STAGES = tuple(role for role, _ in APPROVALS)
+APPROVAL_LABEL = dict(APPROVALS)
 # A PR at one of these stages waits on someone else and holds no lane (#1129, #1166).
 # A `human-merge` PR only once handed off: see `handoff_due` in read_prs.
 PARKED_STAGES = frozenset(('blocked', 'unverified', 'ci', 'human-merge'))
+
+# ── the stage flow (#1354): pipeline.stages and pipeline.stage_when ──────────
+# The driver routes by this declaration: it decides which stages may run, in
+# what order and under which conditions. Transitions stay code-evaluated (a
+# verdict routes; the flow never says how). With no declaration the flow is
+# today's order, so a repo that sets nothing routes exactly as before.
+FLOW_DEFAULT = ('validator', 'planner', 'pm', 'threat', 'developer',
+                'qa', 'docs', 'reviewer', 'security', 'adversarial')
+ISSUE_STAGES = ('validator', 'planner', 'pm', 'threat', 'developer')
+PR_STAGES = ('qa', 'docs', 'reviewer', 'security', 'adversarial')
+# The gate names a stage list may never hold (the "stage after the merge gate" case).
+GATE_NAMES = frozenset(('merge', 'ready', 'ci', 'human-merge', 'blocked', 'unverified'))
+COND_KINDS = ('labels', 'diff_touches')
+LABEL_VALUE_RE = re.compile(r'^[A-Za-z0-9._:/-]+$')
+GLOB_VALUE_RE = re.compile(r'^[A-Za-z0-9._*?\[\]/-]+$')
+
+
+def cfg_read(key):
+    """One config key through pipeline-config.sh: its stdout, '' on a failed read.
+    The shell driver resolves the same keys; this is the one flow resolver's read."""
+    try:
+        p = subprocess.run(['bash', os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                  'pipeline-config.sh'), key],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL)
+    except OSError:
+        return ''
+    return p.stdout.decode('utf-8', 'replace') if p.returncode == 0 else ''
+
+
+def read_stage_when():
+    """(the stage_when map, error): {stage: [condition]}, or an error (reason, stage).
+    A malformed value is no map, so it is refused rather than guessed away."""
+    raw = cfg_read('pipeline.stage_when')
+    if not raw.strip():
+        return {}, None
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return {}, ('bad-condition', '-')
+    if d is None or d == {}:
+        return {}, None
+    if not isinstance(d, dict):
+        return {}, ('bad-condition', '-')
+    out = {}
+    for k, v in d.items():
+        if not isinstance(k, str):
+            return {}, ('bad-condition', '-')
+        if not isinstance(v, list) or not all(isinstance(c, str) for c in v):
+            return {}, ('bad-condition', k)
+        out[k] = v
+    return out, None
+
+
+def condition_ok(c, stage):
+    """Is one `<kind>:<value>` condition well formed for `stage`?"""
+    kind, sep, value = c.partition(':')
+    if not sep or kind not in COND_KINDS or not value:
+        return False
+    if kind == 'labels':
+        return LABEL_VALUE_RE.match(value) is not None
+    return stage in PR_STAGES and GLOB_VALUE_RE.match(value) is not None
+
+
+def resolve_flow():
+    """(stages, when, error) from the two keys. error is (reason, stage) or None;
+    the reasons are unknown-stage, not-a-stage, cycle and bad-condition."""
+    when, err = read_stage_when()
+    if err:
+        return tuple(FLOW_DEFAULT), {}, err
+    declared = [s for s in cfg_read('pipeline.stages').splitlines() if s]
+    if not declared:
+        flow = list(FLOW_DEFAULT)
+    else:
+        flow, seen = [], set()
+        for s in declared:
+            if s in GATE_NAMES:
+                return tuple(FLOW_DEFAULT), {}, ('not-a-stage', s)
+            if s not in FLOW_DEFAULT:
+                return tuple(FLOW_DEFAULT), {}, ('unknown-stage', s)
+            if s in seen:
+                return tuple(FLOW_DEFAULT), {}, ('cycle', s)
+            seen.add(s)
+            flow.append(s)
+    for s, conds in when.items():
+        if s in GATE_NAMES:
+            return tuple(FLOW_DEFAULT), {}, ('not-a-stage', s)
+        if s not in FLOW_DEFAULT or s not in flow:
+            return tuple(FLOW_DEFAULT), {}, ('unknown-stage', s)
+        for c in conds:
+            if not condition_ok(c, s):
+                return tuple(FLOW_DEFAULT), {}, ('bad-condition', s)
+    return tuple(flow), when, None
+
+
+_FLOW = None
+
+
+def flow():
+    """(stages, when) of the effective flow, resolved once per process. An
+    invalid declaration keeps today's order here: the `flow` mode and the shell
+    driver report it before any dispatch, so routing never sees one."""
+    global _FLOW
+    if _FLOW is None:
+        stages, when, _ = resolve_flow()
+        _FLOW = (stages, when)
+    return _FLOW
+
+
+def context_order(context):
+    """The stages of one routing context ('pr' or 'issue'), in the flow's order."""
+    stages, _ = flow()
+    own = PR_STAGES if context == 'pr' else ISSUE_STAGES
+    return tuple(s for s in stages if s in own)
+
+
+def approval_order(qa_last=False):
+    """The approval roles in the flow's PR-side order, qa last in the draft window."""
+    order = [s for s in context_order('pr') if s in ROLE_STAGES]
+    if qa_last and 'qa' in order:
+        order = [s for s in order if s != 'qa'] + ['qa']
+    return order
+
+
+def stage_conditions(stage):
+    """The declared conditions of `stage` (empty when it has none)."""
+    return flow()[1].get(stage) or []
+
+
+def conditions_match(conds, labels, files=None):
+    """Do all conditions match? `labels` is the issue's for an issue-side stage
+    and the PR's for a PR-side one; `files` is the PR's changed paths, or None
+    when the diff could not be read -- an unreadable diff never skips a stage."""
+    for c in conds:
+        kind, _, value = c.partition(':')
+        if kind == 'labels':
+            if value not in labels:
+                return False
+        elif kind == 'diff_touches':
+            if files is None:
+                continue
+            if not any(fnmatch.fnmatchcase(f.lower(), value.lower()) for f in files):
+                return False
+        else:
+            return False
+    return True
 APPROVED_LABEL = 'pipeline:approved'  # `gate merge` sets it as it answers `handoff`
 PRIORITY = {'p0': 0, 'p1': 1, 'p2': 2}
 MAX_PR_LINES = 40    # bounds the per-PR reads: only the lowest-numbered PRs are looked up
@@ -262,6 +410,43 @@ def vcs(*args, optional=False):
     return p.returncode, out.decode('utf-8', 'replace'), err.decode('utf-8', 'replace')
 
 
+_PR_FILES = {}
+
+
+def pr_files(n):
+    """The changed paths of PR `n`, lowercased, or None when the read fails: a
+    `diff_touches` condition matches on an unreadable diff, never skips on one."""
+    if n not in _PR_FILES:
+        rc, out, _ = vcs('pr-files', str(n), optional=True)
+        _PR_FILES[n] = None if rc != 0 else [x.strip().lower() for x in out.splitlines() if x.strip()]
+    return _PR_FILES[n]
+
+
+def active_pr_stages(pr, labels, files_readable):
+    """The PR-side stages of the flow whose declared conditions match (#1354).
+    Without a readable diff a `diff_touches` condition never skips a stage."""
+    out = []
+    for s in context_order('pr'):
+        conds = stage_conditions(s)
+        files = pr_files(pr) if files_readable and any(c.startswith('diff_touches:') for c in conds) else None
+        if conditions_match(conds, labels, files):
+            out.append(s)
+    return out
+
+
+def stage_matches(stage, labels, pr=None):
+    """Do `stage`'s declared conditions match in this context? A `diff_touches`
+    condition needs the PR's changed paths: no PR, no answer, so it never matches."""
+    conds = stage_conditions(stage)
+    if not conds:
+        return True
+    if any(c.startswith('diff_touches:') for c in conds):
+        if pr is None:
+            return False
+        return conditions_match(conds, labels, pr_files(pr))
+    return conditions_match(conds, labels)
+
+
 def parse_array(text, what):
     try:
         d = json.loads(text)
@@ -345,9 +530,17 @@ def next_stage(n, labels, issue_labels, enabled):
     # on a ready PR as it is on a draft one (below), so a review finding runs its
     # fix round before qa has spent a run.
     qa_last = opts.get('fix-on-first-findings') == 'true'
-    for role, label in APPROVALS:
-        if role == 'qa' and (draft or qa_last):
-            continue
+    # The order in effect (#1354): the declared PR-side flow, with qa moved to
+    # the end under roles.fix_on_first_findings. In the draft window qa is not
+    # walked here at all: the QA pre-CI gate below owns it, so a draft missing
+    # only qa:pass still reaches `ready` when pr.ready_gate is off.
+    order = approval_order(qa_last)
+    if draft:
+        order = [r for r in order if r != 'qa']
+    for role in order:
+        label = APPROVAL_LABEL[role]
+        if not stage_matches(role, labels, n):
+            continue  # skipped: routing continues and nothing is recorded for it
         if role in enabled and ((label not in labels and role not in lost) or role in stale):
             return role
     if draft:
@@ -358,6 +551,7 @@ def next_stage(n, labels, issue_labels, enabled):
         # The queue's candidate CI mode (#1081) runs QA the same way, on the draft.
         candidate = opts.get('queue-ci') == 'candidate'
         if (opts.get('ready-gate') == 'qa-local' or candidate) and 'qa' in enabled \
+                and stage_matches('qa', labels, n) \
                 and (('qa:pass' not in labels and 'qa' not in lost) or 'qa' in stale):
             return 'qa'
         if candidate:
@@ -367,7 +561,8 @@ def next_stage(n, labels, issue_labels, enabled):
         if conflicting(n):
             return 'merge'
         return 'ready'
-    if qa_last and 'qa' in enabled and (('qa:pass' not in labels and 'qa' not in lost) or 'qa' in stale):
+    if qa_last and 'qa' in enabled and stage_matches('qa', labels, n) \
+            and (('qa:pass' not in labels and 'qa' not in lost) or 'qa' in stale):
         return 'qa'
     if opts.get('required-checks') == 'yes':
         rc, _, err = vcs('pr-checks-required', str(n))
@@ -752,7 +947,7 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
     budget = max(MAX_PR_LINES - (1 if ignored else 0) - (1 if capped else 0), MIN_BLOCK_LINES)
     others = len(blocked) + len(owners or []) + (1 if queued else 0)
     shown = len(eligible) if 2 + len(eligible) + others <= budget else budget - 3
-    enabled = set(x for x in opts.get('roles', '').split(',') if x)
+    enabled = set(x for x in opts.get('roles', '').split(',') if x) & set(context_order('pr'))
     # The per-PR reads are a second read phase with its own deadline.
     _start_read_phase()
     by_diff = opts.get('required-when') == 'yes'
@@ -1235,6 +1430,10 @@ class Router:
         self.by_owner = dict((x['n'], x) for x in owners if isinstance(x, dict))
         self.answered = answered_owner_prs(data)
         roles = set(x for x in o.get('roles', '').split(',') if x)
+        # The declared flow (#1354) owns this context's stages: a stage it leaves
+        # out is not dispatched, whatever roles.<role> says.
+        self.issue_order = context_order('issue')
+        roles &= set(self.issue_order)
         self.skip_labels = set(x for x in o.get('skip-labels', '').split(',') if x)
         self.label_filter = o.get('label-filter', READY_LABEL)
         self.leased = [x for x in o.get('leased', '').split(',') if x]
@@ -1417,16 +1616,20 @@ class Router:
             raise Stop('threat-unresolved issue=%d' % n)
         return True
 
-    def developer_route(self, n):
+    def developer_route(self, n, labels):
         # A developer dispatch for an issue that already has an open PR is a fix
         # round: compose the gate outcome first, never dispatch past a ceiling.
         # Without a PR, a spec that touches a risk area goes through the threat
-        # stage first (#837).
+        # stage first (#837). The flow (#1354) may leave either stage out, or a
+        # condition may not match: routing then goes on to the next stage.
         if any(p.get('issue') == n for p in self.prs):
+            if not self.stage_allowed('developer', labels):
+                return
             self.fix_round_gate(n)
-        elif self.needs_threat(n):
+        elif self.stage_allowed('threat', labels) and self.needs_threat(n):
             self.say('dispatch', stage='threat', issue=n)
-        self.say('dispatch', stage='developer', issue=n)
+        if self.stage_allowed('developer', labels):
+            self.say('dispatch', stage='developer', issue=n)
 
     def spec_usable(self, n):
         """Can the developer use issue n's spec (#1130)? `spec-usable` of the
@@ -1447,34 +1650,58 @@ class Router:
         if BLOCKED_LABEL in labels:
             self.say('wait', reason='blocked')
         if DEV_LABEL in labels:
-            self.developer_route(n)
+            self.developer_route(n, labels)
         if CONFIRMED_LABEL in labels:
             self.route_confirmed(n, labels, body)
-        if READY_LABEL in labels and self.validator_on:
+        if READY_LABEL in labels and self.validator_on and self.stage_allowed('validator', labels):
             self.say('dispatch', stage='validator', issue=n)
         # A named issue with no pipeline label at all: say which one starts it (#1136).
         if not self.walking and not any(l.startswith('pipeline:') for l in labels):
             self.say('wait', reason='none', hint='add-label:' + READY_LABEL)
         self.say('wait', reason='none')
 
+    def stage_allowed(self, stage, labels):
+        """The flow's say (#1354): the stage is in this context's flow and its
+        declared conditions match. A skipped stage records nothing -- no attempt
+        marker, no label, no dispatch -- and routing goes on with the next one."""
+        return stage in self.issue_order and stage_matches(stage, labels)
+
     def route_confirmed(self, n, labels, body):
         # Epic detection feeds routing (#471, AC4); the sub-issue creation
         # itself stays in the planner act/done path, never here.
-        if self.planner_on and ('epic' in labels or len(re.findall(r'- \[ \]', body)) >= 4
-                                or len(body) >= 2000):
-            self.say('dispatch', stage='planner', issue=n)
-        if self.pm_on:
-            if self.pm_skip:
-                rc, _, err = self.run_vcs('has-spec', str(n))
-                if rc != 0:
-                    if UNSUPPORTED_RE.search(err):
-                        raise Stop('unsupported-verb:has-spec')
-                    if rc != 1:
-                        raise Stop('state-unavailable')
-                elif self.spec_usable(n):
-                    self.developer_route(n)
-            self.say('dispatch', stage='pm', issue=n)
-        self.developer_route(n)
+        epic = 'epic' in labels or len(re.findall(r'- \[ \]', body)) >= 4 or len(body) >= 2000
+        # The candidate stages, walked in the flow's order (#1354): a stage the
+        # flow leaves out, or whose conditions do not match, is skipped.
+        cands = []
+        if self.planner_on and epic:
+            cands.append('planner')
+        # A stage the flow leaves out, or whose conditions do not match, is not
+        # a candidate: its reads (has-spec) are not made either.
+        if self.pm_on and self.stage_allowed('pm', labels):
+            if self.pm_skip and self.spec_ready(n):
+                cands.append('developer')  # the PM hands a usable spec to the developer
+            else:
+                cands.append('pm')
+        cands.append('developer')
+        for stage in sorted(cands, key=lambda s: self.issue_order.index(s) if s in self.issue_order else len(self.issue_order)):
+            if not self.stage_allowed(stage, labels):
+                continue
+            if stage == 'developer':
+                self.developer_route(n, labels)
+            else:
+                self.say('dispatch', stage=stage, issue=n)
+
+    def spec_ready(self, n):
+        """roles.pm_skip_when_spec_present (#1130): has-spec, then spec-usable.
+        Fails closed to the PM on any answer but a usable spec."""
+        rc, _, err = self.run_vcs('has-spec', str(n))
+        if rc != 0:
+            if UNSUPPORTED_RE.search(err):
+                raise Stop('unsupported-verb:has-spec')
+            if rc != 1:
+                raise Stop('state-unavailable')
+            return False
+        return self.spec_usable(n)
 
     # ── the gates of a candidate ─────────────────────────────────────────────
 
@@ -1803,7 +2030,32 @@ def main(argv):
             print('stop reason=' + str(e))
             return 1
         return 0
-    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|spec-key ...\n')
+    if mode == 'flow':
+        # The one flow resolver (#1354): the effective stage flow and its
+        # conditions from pipeline.stages and pipeline.stage_when. An invalid
+        # declaration is one reason line on stderr, exit 1. With --pr it also
+        # answers `active=`: the PR-side stages whose conditions match, so the
+        # merge gate and the approval verbs require the same stages `next` routes.
+        opts = opts_from(argv[1:])
+        stages, when, err = resolve_flow()
+        if err:
+            sys.stderr.write('flow-invalid reason=%s stage=%s\n' % err)
+            return 1
+        print('stages=' + ','.join(stages))
+        for s in stages:
+            if when.get(s):
+                print('when=%s=%s' % (s, '+'.join(when[s])))
+        pr = opts.get('pr', '')
+        if pr.isdigit():
+            labels = set(x for x in re.split(r'[,\n]', opts.get('labels', '')) if x)
+            # A diff_touches condition reads the PR's files through vcs(), whose
+            # deadline belongs to a read phase: start one, as every other mode does.
+            if opts.get('vcs'):
+                _start_read_phase()
+            active = active_pr_stages(int(pr), labels, bool(opts.get('vcs')))
+            print('active=' + (','.join(active) or '-'))
+        return 0
+    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|spec-key|flow ...\n')
     return 2
 
 
