@@ -30,9 +30,11 @@
 #   run. Every worktree and the run directory are removed on exit, then
 #   `git worktree prune` runs; the suite never claims a lease, takes a lane,
 #   writes an event, changes a label or touches the operator's checkout. Each
-#   stage runs with the caller's per-run state removed and a private project
-#   config (the worktree's own, with the events log and hooks off), so it
-#   cannot reach the operator's shared log or run their hooks.
+#   stage runs with the caller's per-run state removed, a private project
+#   config (the worktree's own, with the events log and hooks off) and a private
+#   TALOS_HOME whose config keeps the user layer but drops its projects section
+#   (that section merges above the project config), so it cannot reach the
+#   operator's shared log or run their hooks.
 #
 #   Output is only the table on stdout, tab-separated, header first:
 #     configuration<TAB>task<TAB>outcome<TAB>cost<TAB>time_s
@@ -259,6 +261,36 @@ def stage_config(wt, path):
     return path
 
 
+def stage_home(home):
+    """A private TALOS_HOME for one stage run: the operator's user directory,
+    every entry linked in except the config, whose `projects` section is dropped.
+    That section merges above PIPELINE_CONFIG, so it could re-enable the events
+    log or a hook the private config turned off."""
+    os.makedirs(home, exist_ok=True)
+    user = os.environ.get("TALOS_HOME")
+    if not user and os.environ.get("HOME"):
+        user = os.path.join(os.environ["HOME"], ".talos")
+    if user and os.path.isdir(user):
+        for name in os.listdir(user):
+            if name == "talos.pipeline.json":
+                continue
+            try:
+                os.symlink(os.path.join(user, name), os.path.join(home, name))
+            except OSError:
+                pass
+        try:
+            with open(os.path.join(user, "talos.pipeline.json"), "rb") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data.pop("projects", None)
+        with open(os.path.join(home, "talos.pipeline.json"), "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+    return home
+
+
 def main():
     suite = parse_args(args)
 
@@ -341,9 +373,11 @@ def main():
                     else:
                         env.pop("TALOS_PROFILE", None)
                     cfg_path = os.path.join(configs_root, cfg_dir, task_dir, "talos.pipeline.json")
+                    home_path = os.path.join(configs_root, cfg_dir, task_dir, "home")
                     started = time.monotonic()
                     try:
                         env["PIPELINE_CONFIG"] = stage_config(wt, cfg_path)
+                        env["TALOS_HOME"] = stage_home(home_path)
                         with open(task["prompt_path"], "rb") as stdin:
                             proc = subprocess.run(
                                 ["bash", os.path.join(script_dir, "pipeline-agent.sh"), stage, "-"],
