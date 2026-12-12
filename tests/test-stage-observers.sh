@@ -757,7 +757,7 @@ issue1366_ac2() {
   reset_case
   write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "fail"')]"
   obs start qa 42
-  rm -rf "$SANDBOX/.git/talos/observers/42/qa/app-errors.state"
+  rm -rf "${SANDBOX:?}/.git/talos/observers/42/qa/app-errors.state"
   out="$(obs finish qa 42 --verdict PASS)"
   assert_contains "$out" "result=fail" \
     "AC2 a deleted state dir still fails under on_error fail"
@@ -770,7 +770,7 @@ issue1366_ac3() {
   reset_case
   write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "warn"')]"
   obs start qa 42
-  rm -rf "$SANDBOX/.git/talos/observers/42/qa/app-errors.state"
+  rm -rf "${SANDBOX:?}/.git/talos/observers/42/qa/app-errors.state"
   out="$(obs finish qa 42 --verdict PASS)"
   assert_contains "$out" "result=ok" \
     "AC3 a deleted state dir only warns under on_error warn"
