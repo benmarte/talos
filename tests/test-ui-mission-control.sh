@@ -1,0 +1,599 @@
+#!/usr/bin/env bash
+# Tests for #1359: the Mission Control redesign of the Fleet, project Dashboard
+# and Settings pages. Each test is named by the spec's AC id.
+#
+#   AC1 the Fleet deck's parts, in order, each a data-part
+#   AC2 the Dashboard deck (a project's map page) without the three fleet-only
+#       parts, and the header order #1339 shipped
+#   AC3 the aggregates worked out by hand from the fixture events log
+#   AC4 the live pipeline draws the resolved flow, then Merge
+#   AC5 a stage with a stage_when condition is conditional and names it
+#   AC6 in-flight issues are chips under their stage; Lanes has one card per
+#       record and one free card per empty slot
+#   AC7 the Gate verdicts cells follow the verdict mapping, and a conditional
+#       stage with no run is skipped
+#   AC8 observer findings badge the stage node and the issue's lane card
+#   AC9 Quality's average and per-stage rows; the empty state with no scorer
+#   AC10 is prose (the harness has no layout engine): the responsive rules are read
+#       from the stylesheet instead
+#   AC11 the Settings profile cards equal the loader's merged profile names
+#   AC12 Cascade's rows carry an origin badge; RESOLVED equals --show
+#   AC13 Stages in flow order with their conditions; pipeline.stages is a repo key
+#   AC14 one Observers card per entry, and the empty state
+#   AC15 the save bar hidden at rest, its live-run reason, and the save 409
+#   AC16 stage switches are aria-pressed buttons, and developer has none
+#   AC17 the stylesheet's reduced-motion block turns animation off
+#   AC18 the map page has no script and its range chips are fragment targets
+#   AC19 no page links a web font or an external script
+#   AC20 no served CSS sets a font size under 0.75rem
+#   AC21 the stylesheet gives every interactive control a 44 px minimum
+#
+# Sandboxed: TALOS_HOME and every fixture repo live inside $SANDBOX. Every
+# request goes to 127.0.0.1 only. Markup is read with an HTML parser; no browser
+# renders it, so layout criteria are prose or read from the stylesheet.
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+
+TALOS="$TALOS_ROOT/scripts/talos.sh"
+CFG_SH="$TALOS_ROOT/scripts/pipeline-config.sh"
+MAPPY="$TALOS_ROOT/scripts/talos-map.py"
+BOX="$(cd "$SANDBOX" && pwd -P)" || exit 1
+GHOME="$BOX/talos-home"
+REPO="$BOX/widget"
+OLD="$BOX/old"
+IDLE="$BOX/idle"
+mkdir -p "$GHOME/maps" "$REPO" "$OLD" "$IDLE" || exit 1
+for d in "$REPO" "$OLD" "$IDLE"; do git -C "$d" init -q || exit 1; done
+git -C "$REPO" remote add origin git@github.com:acme/widget.git || exit 1
+
+export TALOS_HOME="$GHOME"
+# 2026-12-07T12:00:00Z: the deck reads "now" the way talos-map.py does.
+TALOS_NOW="$(python3 -c 'import datetime;print(int(datetime.datetime(2026,12,7,12,tzinfo=datetime.timezone.utc).timestamp()))')"
+export TALOS_NOW
+unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE PIPELINE_CONFIG TALOS_SETTINGS_IDLE_S TALOS_SETTINGS_NO_OPEN
+unset PIPELINE_REPO PIPELINE_PROJECT_NUMBER PIPELINE_BOARD_OWNER PIPELINE_STATUS_FIELD MAX_FIX_ATTEMPTS
+unset PIPELINE_SLACK_CHANNEL PIPELINE_DISCORD_CHANNEL PIPELINE_BUZZ_CHANNEL PIPELINE_BUZZ_RELAY TALOS_CONFIG_STRICT_KEYS
+
+GFILE="$GHOME/talos.pipeline.json"
+PFILE="$REPO/talos.pipeline.json"
+# The user file: two global profiles, and projects.acme/widget picking "local".
+cat > "$GFILE" <<'JSON'
+{"agents": {"profile": "claude",
+            "profiles": {"claude": {"runner": "claude", "model": "sonnet"},
+                         "local": {"runner": "custom", "runner_cmd": "/bin/true", "model": "qwen3.8"}}},
+ "projects": {"acme/widget": {"agents": {"profile": "local"}}}}
+JSON
+# The project file: a declared flow (threat omitted, qa before reviewer), two
+# conditions, a project-layer profile, one observer and a token cap.
+cat > "$PFILE" <<'JSON'
+{"pipeline": {"stages": ["validator", "pm", "developer", "qa", "reviewer"],
+              "stage_when": {"qa": ["labels:has-tests"], "pm": ["labels:design"]}},
+ "run": {"max_lanes": 3},
+ "agents": {"profiles": {"repo-prof": {"model": "haiku"}}},
+ "observers": [{"name": "lint", "stages": ["developer"],
+                "on_findings": {"warn": "fail", "info": "attach"},
+                "on_error": "warn", "timeout_s": 30}],
+ "limits": {"tokens_per_issue": 1000, "warn_at": 0.8}}
+JSON
+
+# The run records of the widget checkout, under its git common dir.
+STATE="$REPO/.git/talos"
+mkdir -p "$STATE/lanes" "$STATE/observers/103/reviewer" || exit 1
+cat > "$STATE/events.jsonl" <<'JSONL'
+{"ts": "2026-12-01T10:00:00Z", "event": "merged", "issue": 101, "pr": 201, "role": "developer", "tokens": 100, "duration_s": 10, "cache_read_tokens": 100}
+{"ts": "2026-12-02T10:00:00Z", "event": "merged", "issue": 102, "pr": 202, "role": "qa", "tokens": 200, "duration_s": 20, "verdict": "CHANGES"}
+{"ts": "2026-12-03T10:00:00Z", "event": "merged", "issue": 103, "pr": 203, "role": "reviewer", "tokens": 300, "duration_s": 30, "cache_read_tokens": 100}
+{"ts": "2026-12-05T10:00:00Z", "event": "stage", "issue": 104, "role": "qa", "tokens": 50, "duration_s": 40, "verdict": "PASS"}
+{"ts": "2026-12-06T10:00:00Z", "event": "blocked", "issue": 105, "summary": "waiting on you"}
+{"ts": "2026-12-06T11:00:00Z", "event": "scorer", "issue": 102, "score": 0.8, "stage": "qa", "scorer": "judge"}
+{"ts": "2026-12-06T12:00:00Z", "event": "scorer", "issue": 103, "score": 0.6, "stage": "reviewer", "scorer": "judge"}
+JSONL
+cat > "$STATE/state.json" <<'JSON'
+{"collect": {"blocked": [["issue", 105]], "queued": [106, 107],
+             "prs": [{"issue": 103, "n": 203, "stage": "reviewer"}], "inflight": [103]}}
+JSON
+# A lane record with this test's own pid: live for the save's 409, and one
+# lane card for the Lanes part.
+python3 - "$STATE/lanes/1.json" "$$" "$REPO" <<'PY' || exit 1
+import datetime, json, sys
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump({"worktree": sys.argv[3], "issue": 103, "role": "reviewer",
+           "stage_start": "2026-12-07T11:00:00Z", "ts": now, "pid": int(sys.argv[2])},
+          open(sys.argv[1], "w"))
+PY
+printf '%s\n' '{"observer": "lint", "role": "reviewer", "findings": [{"id": "a"}, {"id": "b"}]}' \
+  > "$STATE/observers/103/reviewer/lint.json"
+
+# q.py <html-file> <verb> ...: read the page's markup, never its layout.
+cat > "$BOX/q.py" <<'PY'
+import sys
+from html.parser import HTMLParser
+
+VOID = ("meta", "link", "br", "input", "hr", "img")
+
+class Node:
+    def __init__(self, tag, attrs, parent):
+        self.tag, self.attrs, self.parent, self.kids = tag, attrs, parent, []
+    def walk(self):
+        yield self
+        for k in self.kids:
+            if isinstance(k, Node):
+                yield from k.walk()
+    def text(self):
+        return " ".join("".join(k if isinstance(k, str) else " " + k.text() + " "
+                                for k in self.kids).split())
+    def find(self, tag=None, **attrs):
+        want = {k.replace("_", "-"): v for k, v in attrs.items()}
+        return [n for n in self.walk() if n is not self and (tag is None or n.tag == tag)
+                and all(n.attrs.get(k) == v for k, v in want.items())]
+    def classes(self):
+        return self.attrs.get("class", "").split()
+    def has(self, name):
+        return [n for n in self.walk() if n is not self and name in n.classes()]
+
+class Tree(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.root = self.cur = Node("root", {}, None)
+    def handle_starttag(self, tag, attrs):
+        n = Node(tag, {k: v or "" for k, v in attrs}, self.cur)
+        self.cur.kids.append(n)
+        if tag not in VOID:
+            self.cur = n
+    def handle_endtag(self, tag):
+        n = self.cur
+        while n.parent and n.tag != tag:
+            n = n.parent
+        if n.parent:
+            self.cur = n.parent
+    def handle_data(self, data):
+        self.cur.kids.append(data)
+
+t = Tree()
+with open(sys.argv[1], encoding="utf-8") as f:
+    t.feed(f.read())
+root, verb, args = t.root, sys.argv[2], sys.argv[3:]
+
+def part(name):
+    for n in root.walk():
+        if n.attrs.get("data-part") == name:
+            return n
+    return None
+
+if verb == "parts":            # every data-part, in document order
+    print(" ".join(n.attrs["data-part"] for n in root.walk() if "data-part" in n.attrs))
+elif verb == "header-pieces":  # the header's pieces, in order
+    box = part("header")
+    print(" ".join(n.attrs["data-piece"] for n in box.walk() if "data-piece" in n.attrs) if box else "")
+elif verb == "kpi":           # <name> <b|small|class|spark>
+    box = next((n for n in root.walk() if n.attrs.get("data-kpi") == args[0]), None)
+    what = args[1]
+    if box is None:
+        print("")
+    elif what == "b":
+        print(" ".join(b.text() for b in box.find("b")))
+    elif what == "small":
+        print(" ".join(s.text() for s in box.find("small")))
+    elif what == "class":
+        print(" ".join(box.classes()))
+    elif what == "spark":
+        svg = box.find("svg")
+        print(svg[0].attrs.get("data-values", "") if svg else "")
+elif verb == "fact":          # <name>: its data-value, else its text
+    found = [n for n in root.walk() if n.attrs.get("data-fact") == args[0]]
+    print(found[0].attrs.get("data-value", found[0].text()) if found else "")
+elif verb == "node":          # <stage> <count|class|when|obs|chips|avg>
+    found = [n for n in root.walk() if n.attrs.get("data-stage") == args[0] and "mc-node" in n.classes()]
+    node, what = (found[0] if found else None), args[1]
+    if node is None:
+        print("")
+    elif what == "count":
+        print(" ".join(b.text() for b in node.find("b")))
+    elif what == "class":
+        print(" ".join(node.classes()))
+    elif what == "when":
+        print(" ".join(w.text() for w in node.has("mc-when")))
+    elif what == "obs":
+        badges = node.has("mc-obs-badge")
+        print(badges[0].attrs.get("data-observer", "") if badges else "")
+    elif what == "chips":
+        print(" ".join(c.attrs.get("data-issue", "") for c in node.has("mc-issue-chip")))
+    elif what == "avg":
+        avgs = node.has("mc-avg")
+        print(avgs[0].attrs.get("data-avg", "") if avgs else "")
+    elif what == "order":     # not used per node
+        print("")
+elif verb == "flow":          # every node's data-stage, in order (Merge included)
+    print(" ".join(n.attrs["data-stage"] for n in root.walk()
+                   if "mc-node" in n.classes() and "data-stage" in n.attrs))
+elif verb == "lane":          # <count|free|issues|obs>
+    box = part("lanes")
+    cards = box.find(article=("")) if box else []
+    cards = [n for n in box.walk() if n.tag == "article" and "mc-lane" in n.classes()] if box else []
+    what = args[0]
+    if what == "count":
+        print(len([c for c in cards if "free" not in c.classes()]))
+    elif what == "free":
+        print(len([c for c in cards if "free" in c.classes()]))
+    elif what == "issues":
+        print(" ".join(c.attrs.get("data-issue", "") for c in cards if "data-issue" in c.attrs))
+    elif what == "obs":
+        print(" ".join(b.attrs.get("data-observer", "") for c in cards for b in c.has("mc-obs-badge")))
+elif verb == "gate":          # <stage> <cells|rate>
+    row = next((n for n in root.walk() if n.tag == "tr" and n.attrs.get("data-stage") == args[0]
+                and part("gates") is not None and any(x is n for x in part("gates").walk())), None)
+    if row is None:
+        print("")
+    elif args[1] == "cells":
+        print(" ".join(c.attrs.get("data-cell", "") for c in row.walk() if "mc-cell" in c.classes()))
+    else:
+        rate = [td for td in row.find("td") if "data-rate" in td.attrs]
+        print(rate[0].attrs["data-rate"] if rate else "")
+elif verb == "quality":       # <avg|rows|empty|text>
+    box = part("quality")
+    what = args[0]
+    if what == "avg":
+        gauge = box.has("mc-gauge-big") if box else []
+        print(gauge[0].attrs.get("data-score", "") if gauge else "")
+    elif what == "rows":
+        print(" ".join("%s=%s" % (n.attrs["data-stage"], n.attrs["data-score"])
+                       for n in box.walk() if n.tag == "li" and "data-stage" in n.attrs) if box else "")
+    elif what == "empty":
+        empties = [n for n in box.walk() if "data-empty" in n.attrs] if box else []
+        print(empties[0].attrs["data-empty"] if empties else "")
+    elif what == "text":
+        print(box.text() if box else "")
+elif verb == "role-tokens":   # <role>
+    box = part("tokens")
+    rows = [n for n in box.walk() if n.tag == "li" and n.attrs.get("data-role") == args[0]] if box else []
+    print(rows[0].attrs.get("data-tokens", "") if rows else "")
+elif verb == "cache":
+    found = [n for n in root.walk() if "data-cache-share" in n.attrs]
+    print(found[0].attrs["data-cache-share"] if found else "")
+elif verb == "avg":           # <stage>
+    found = [n for n in root.walk() if n.attrs.get("data-stage") == args[0] and "mc-node" in n.classes()]
+    avgs = found[0].has("mc-avg") if found else []
+    print(avgs[0].attrs.get("data-avg", "") if avgs else "")
+elif verb == "bar":           # <day>: the throughput bar's count
+    box = part("throughput")
+    bars = [n for n in box.walk() if n.attrs.get("data-day") == args[0]] if box else []
+    print(bars[0].attrs.get("data-count", "") if bars else "")
+elif verb == "profiles":      # the Settings profile cards' names
+    box = part("profiles")
+    print(" ".join(n.attrs["data-profile"] for n in (box.walk() if box else [])
+                   if "data-profile" in n.attrs and n.attrs["data-profile"] != "__new"))
+elif verb == "cascade":       # one line per row: layer=origin=value
+    for n in root.walk():
+        if "mc-cascade-row" in n.classes():
+            print("%s=%s=%s" % (n.attrs.get("data-layer", ""), n.attrs.get("data-origin", ""),
+                                n.attrs.get("data-value", "")))
+elif verb == "stage-rows":    # one line per Settings stage row: stage=saves-to
+    box = part("stages")
+    for n in (box.walk() if box else []):
+        if n.tag == "tr" and "data-stage" in n.attrs:
+            print("%s=%s" % (n.attrs["data-stage"], n.attrs.get("data-saves-to", "")))
+elif verb == "stage-cell":    # <stage> <col>: the cell's text
+    box = part("stages")
+    row = next((n for n in (box.walk() if box else []) if n.tag == "tr"
+                and n.attrs.get("data-stage") == args[0]), None)
+    cell = next((td for td in row.find("td") if td.attrs.get("data-col") == args[1]), None) if row else None
+    print(cell.text() if cell else "")
+elif verb == "switch":        # <stage>: control:aria-pressed, or none
+    box = part("stages")
+    row = next((n for n in (box.walk() if box else []) if n.tag == "tr"
+                and n.attrs.get("data-stage") == args[0]), None)
+    if row is None:
+        print("")
+    else:
+        buttons = [n for n in row.walk() if n.tag == "button" and "mc-switch" in n.classes()]
+        inputs = [n for n in row.walk() if n.tag == "input" and n.attrs.get("role") == "switch"]
+        if buttons:
+            print("button:%s" % buttons[0].attrs.get("aria-pressed", ""))
+        elif inputs:
+            print("input")
+        else:
+            print("none")
+elif verb == "observer-cards":  # one line per Observers card: name|stages|rules
+    box = part("observers")
+    for n in (box.walk() if box else []):
+        if n.tag == "article" and "data-observer" in n.attrs:
+            stages = " ".join(c.text() for c in n.has("mc-stage-chip"))
+            rules = " ".join(r.attrs.get("data-rule", "") for r in n.has("mc-rule"))
+            print("%s|%s|%s" % (n.attrs["data-observer"], stages, rules))
+elif verb == "observers-empty":
+    box = part("observers")
+    print(" ".join(n.text() for n in box.walk() if "data-empty" in n.attrs) if box else "")
+elif verb == "repo-keys":
+    found = [n for n in root.walk() if "data-repo-keys" in n.attrs]
+    print(found[0].attrs["data-repo-keys"] if found else "")
+elif verb == "saves-to":      # the Saves to select's option values
+    found = [n for n in root.walk() if n.tag == "select" and n.attrs.get("id") == "saves-to"]
+    print(" ".join(o.attrs.get("value", "") for o in found[0].find("option")) if found else "")
+elif verb == "savebar":       # <hidden|live|reason|disabled|text>
+    found = [n for n in root.walk() if n.attrs.get("id") == "savebar"]
+    bar = found[0] if found else None
+    what = args[0]
+    if bar is None:
+        print("")
+    elif what == "hidden":
+        print("yes" if "hidden" in bar.attrs else "no")
+    elif what == "live":
+        print(bar.attrs.get("data-live", ""))
+    elif what == "reason":
+        print(" ".join(n.text() for n in bar.walk() if n.attrs.get("id") == "savebar-live"))
+    elif what == "disabled":
+        save = [n for n in bar.walk() if n.attrs.get("id") == "save"]
+        print("yes" if save and "disabled" in save[0].attrs else "no")
+elif verb == "chip-targets":  # the range chips' fragment targets
+    print(" ".join(a.attrs["href"][1:] for a in root.walk()
+                   if a.tag == "a" and "data-range-chip" in a.attrs
+                   and a.attrs.get("href", "").startswith("#")))
+elif verb == "ids":
+    print(" ".join(n.attrs["id"] for n in root.walk() if n.attrs.get("id")))
+elif verb == "external":      # every link/script that is not served by this app
+    for n in root.walk():
+        if n.tag == "link" and n.attrs.get("href") not in ("", "/style.css"):
+            print("link %s" % n.attrs.get("href"))
+        if n.tag == "script" and n.attrs.get("src") not in ("/ui.js", "/app.js"):
+            print("script %s" % n.attrs.get("src"))
+elif verb == "scripts":
+    print(len(root.find("script")))
+PY
+q() { python3 -I "$BOX/q.py" "$@"; }
+
+PIDS=""
+trap '_is_trap_owner && { [ -z "$PIDS" ] || kill $PIDS 2>/dev/null; }; _sandbox_cleanup' EXIT
+exited() { ! kill -0 "$SRV_PID" 2>/dev/null; }
+started() { grep -q '^settings=' "$SRV_OUT" || exited; }
+SRV_OUT="$BOX/server.out"
+: > "$SRV_OUT"
+( cd "$REPO" && exec bash "$TALOS" settings --no-open --port 0 ) > "$SRV_OUT" 2> "$BOX/server.err" &
+SRV_PID=$!
+PIDS="$PIDS $SRV_PID"
+wait_until 30 started
+URL="$(sed -n 's/^settings=//p' "$SRV_OUT")"
+HOSTPORT="${URL#*://}"; HOSTPORT="${HOSTPORT%%/*}"
+BASE="http://$HOSTPORT"
+TOKEN="${URL##*\?t=}"
+if [ -z "$TOKEN" ]; then
+  fail "the dashboard server did not start" "$(head -5 "$BOX/server.err")"
+  finish
+fi
+req() { curl -s --max-time 30 --noproxy '*' "$@"; }
+page() { : > "$2"; req -o "$2" -b "talos_settings=$TOKEN" "$BASE$1"; }
+
+# The registry, written after the server started (the launcher re-renders this
+# checkout's entry first): three projects, widget newest.
+python3 - "$GHOME/maps/index.json" "$BOX" <<'PY' || exit 1
+import json, sys
+path, box = sys.argv[1], sys.argv[2]
+reg = {
+    "acme/widget": {"root": box + "/widget", "file": "acme-widget.html", "provider": "github",
+                    "updated": "2026-12-07T10:00:00Z", "state_read": "2026-12-07T10:00:00Z",
+                    "line": "x", "run": {"going": True, "lanes": 1}},
+    "acme/old": {"root": box + "/old", "file": "acme-old.html", "provider": "github",
+                 "updated": "2026-12-01T10:00:00Z", "state_read": "2026-12-01T10:00:00Z", "line": "x"},
+    "acme/idle": {"root": box + "/idle", "file": "acme-idle.html", "provider": "github",
+                  "updated": "2026-12-02T10:00:00Z", "state_read": "2026-12-02T10:00:00Z", "line": "x"},
+}
+json.dump(reg, open(path, "w"), indent=1)
+PY
+
+FLEET="$BOX/fleet.html"
+PROJ="$BOX/project.html"
+GLOB="$BOX/global.html"
+page / "$FLEET"
+page /project/acme/widget "$PROJ"
+page /global "$GLOB"
+page /style.css "$BOX/style.css"
+page /app.js "$BOX/app.js"
+
+# The Dashboard page: a project's map page, rendered by talos-map.py itself.
+render_map() {  # <repo> <slug> <config>
+  printf '' | python3 -I "$MAPPY" --events "$1/.git/talos/events.jsonl" --state "$1/.git/talos/state.json" \
+    --home "$GHOME" --provider github --repo "$2" --scripts "$TALOS_ROOT/scripts" \
+    --titles "$BOX/titles" --stage-timeouts "default=21600" --root "$1" --config "$3" \
+    --profile "" --profiles "" > /dev/null 2> "$BOX/map.err"
+}
+render_map "$REPO" acme/widget "$PFILE"
+render_map "$OLD" acme/old ""
+DASH="$GHOME/maps/acme-widget.html"
+DASH_OLD="$GHOME/maps/acme-old.html"
+
+# ── AC1: the Fleet deck's parts, in order ────────────────────────────────────
+PARTS="$(q "$FLEET" parts)"
+WANT="header ticker hero kpis pipeline lanes needs throughput tokens gates quality projects add-project config-files"
+MISSING=""
+for want in $WANT; do
+  case " $PARTS " in *" $want "*) ;; *) MISSING="$MISSING $want" ;; esac
+done
+assert_eq "" "$MISSING" "AC1 the Fleet page renders every deck part"
+ORDERED="$(python3 - "$PARTS" "$WANT" <<'PY'
+import sys
+have, want = sys.argv[1].split(), sys.argv[2].split()
+i = 0
+for name in have:
+    if i < len(want) and name == want[i]:
+        i += 1
+print("yes" if i == len(want) else "no")
+PY
+)"
+assert_eq "yes" "$ORDERED" "AC1 the parts appear in the design's order"
+assert_contains "$(q "$FLEET" kpi running class)" "mc-kpi" "AC1 the KPI tiles are stable elements"
+
+# ── AC2: the Dashboard deck, and the header order ───────────────────────────
+DPARTS="$(q "$DASH" parts)"
+assert_eq "" "$(printf '%s' "$DPARTS" | grep -o -E 'projects|add-project|config-files' | tr '\n' ' ')" \
+  "AC2 the Dashboard has no Projects, Add a project or Config files part"
+assert_contains "$DPARTS" "pipeline" "AC2 the Dashboard renders the deck"
+assert_contains "$DPARTS" "quality" "AC2 the Dashboard renders the deck's last part"
+assert_eq "brand switcher tabs profile meta lanes-live theme" "$(q "$DASH" header-pieces)" \
+  "AC2 the Dashboard header keeps the order #1339 shipped"
+assert_eq "brand switcher tabs profile meta lanes-live theme" "$(q "$FLEET" header-pieces)" \
+  "AC2 the Fleet header has the same pieces in order"
+
+# ── AC3: the aggregates, worked out by hand ─────────────────────────────────
+assert_eq "1,1,1,0,0,0,0" "$(q "$FLEET" kpi merged spark)" "AC3 the merged sparkline is one value per day"
+assert_eq "100,200,300,0,50,0,0" "$(q "$FLEET" kpi tokens spark)" "AC3 the tokens sparkline is one value per day"
+assert_eq "3" "$(q "$FLEET" kpi merged b)" "AC3 Merged 7d sums the fixture's merged events"
+assert_eq "650" "$(q "$FLEET" kpi tokens b | sed 's/^0$/0/')" "AC3 Tokens 7d sums the fixture's tokens"
+for day in 2026-12-01:1 2026-12-02:1 2026-12-03:1 2026-12-04:0; do
+  assert_eq "${day#*:}" "$(q "$FLEET" bar "${day%%:*}")" "AC3 the throughput bar for ${day%%:*} is ${day#*:}"
+done
+assert_eq "100" "$(q "$FLEET" role-tokens developer)" "AC3 7-day tokens per role: developer"
+assert_eq "250" "$(q "$FLEET" role-tokens qa)" "AC3 7-day tokens per role: qa (200 + 50)"
+assert_eq "300" "$(q "$FLEET" role-tokens reviewer)" "AC3 7-day tokens per role: reviewer"
+# 200 cache reads of (650 stage tokens + 200 cache reads) = 23.5% -> 24%
+assert_eq "24" "$(q "$FLEET" cache)" "AC3 the cache share is cache reads over every input token"
+assert_eq "10" "$(q "$FLEET" avg developer)" "AC3 average duration_s: developer"
+assert_eq "30" "$(q "$FLEET" avg qa)" "AC3 average duration_s: qa ((20 + 40) / 2)"
+assert_eq "67" "$(q "$FLEET" fact no-fix)" "AC3 merged with no fix round: 2 of 3 merged issues"
+
+# ── AC4: the live pipeline draws the resolved flow, then Merge ──────────────
+assert_eq "validator pm developer qa reviewer merge" "$(q "$DASH" flow)" \
+  "AC4 the declared flow omits threat and puts qa before reviewer"
+DEFAULT_FLOW="validator planner pm threat developer qa docs reviewer security adversarial merge"
+assert_eq "$DEFAULT_FLOW" "$(q "$DASH_OLD" flow)" "AC4 no declared flow draws the built-in default order"
+
+# ── AC5: a conditional stage ────────────────────────────────────────────────
+assert_contains "$(q "$DASH" node qa class)" "conditional" "AC5 a stage with a condition is conditional"
+assert_eq "when labels:has-tests" "$(q "$DASH" node qa when)" "AC5 the when tag names the condition"
+assert_not_contains "$(q "$DASH" node developer class)" "conditional" "AC5 an unconditional stage is not"
+
+# ── AC6: in-flight chips and Lanes ──────────────────────────────────────────
+assert_eq "103" "$(q "$DASH" node reviewer chips)" "AC6 the in-flight issue is a chip under its stage"
+assert_eq "" "$(q "$DASH" node developer chips)" "AC6 no chip under a stage with nothing in flight"
+assert_eq "1" "$(q "$DASH" lane count)" "AC6 one card per lane record"
+assert_eq "2" "$(q "$DASH" lane free)" "AC6 one free card per empty slot up to run.max_lanes (3 - 1)"
+
+# ── AC7: gate verdict cells ────────────────────────────────────────────────
+QA_CELLS="$(q "$DASH" gate qa cells)"
+assert_contains "$QA_CELLS" "fix-round" "AC7 a CHANGES verdict is a fix-round cell"
+assert_contains "$QA_CELLS" "pass" "AC7 a PASS verdict is a pass cell"
+assert_contains "$(q "$DASH" gate pm cells)" "skipped" "AC7 a conditional stage with no run is skipped"
+assert_eq "50" "$(q "$DASH" gate qa rate)" "AC7 the pass rate is pass cells over the verdicts (1 of 2)"
+
+# ── AC8: observer badges ───────────────────────────────────────────────────
+assert_eq "2" "$(q "$DASH" node reviewer obs)" "AC8 the stage node badges the finding count"
+assert_eq "2" "$(q "$DASH" lane obs)" "AC8 the issue's lane card badges it too"
+
+# ── AC9: Quality ───────────────────────────────────────────────────────────
+assert_eq "0.700" "$(q "$DASH" quality avg)" "AC9 the gauge averages the scorer events ((0.8 + 0.6) / 2)"
+assert_eq "qa=0.800 reviewer=0.600" "$(q "$DASH" quality rows)" "AC9 one row per stage with its average"
+assert_eq "scores" "$(q "$DASH_OLD" quality empty)" "AC9 with no scorer events the empty state shows"
+assert_contains "$(q "$DASH_OLD" quality text)" "No scores yet" "AC9 the empty state's text"
+
+# ── AC10 is prose: the responsive rules are read from the stylesheet ───────
+assert_contains "$(cat "$BOX/style.css")" "@media (max-width:700px)" "AC10 the narrow layout stacks the pipeline and KPI tiles"
+
+# ── AC11: profile cards equal the loader's merged profile names ────────────
+LOADER_PROFILES="$( ( cd "$REPO" && bash "$CFG_SH" --show --profiles 2>/dev/null ) \
+  | awk -F'\t' '$1 == "sources.profiles" {print $2}' | tr ',' ' ')"
+assert_eq "claude local repo-prof" "$(printf '%s' "$LOADER_PROFILES" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" \
+  "AC11 fixture: the loader merges the project layer's profile"
+assert_eq "$(printf '%s' "$LOADER_PROFILES" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" \
+             "$(q "$PROJ" profiles | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" \
+  "AC11 the Settings profile cards are exactly the loader's merged names"
+assert_contains "$(q "$PROJ" profiles)" "repo-prof" "AC11 the project layer's profile is there"
+
+# ── AC12: the cascade ─────────────────────────────────────────────────────
+CASCADE="$(q "$PROJ" cascade)"
+assert_eq "6" "$(printf '%s\n' "$CASCADE" | grep -c .)" "AC12 one row per layer (DEFAULT GLOBAL REPO PROJECT ENV RESOLVED)"
+assert_eq "" "$(printf '%s\n' "$CASCADE" | awk -F= '$2 == ""')" "AC12 every row carries an origin badge"
+SHOWN_PROFILE="$( ( cd "$REPO" && bash "$CFG_SH" agents.profile 2>/dev/null ) )"
+assert_eq "RESOLVED=$SHOWN_PROFILE" "$(printf '%s\n' "$CASCADE" | awk -F= '$1 == "RESOLVED" {print "RESOLVED=" $3}')" \
+  "AC12 the RESOLVED row equals pipeline-config.sh's agents.profile"
+assert_contains "$(printf '%s\n' "$CASCADE" | grep '^PROJECT=')" "local" \
+  "AC12 the project layer's value is the one in the user file"
+
+# ── AC13: Stages in flow order, conditions, and repo keys ──────────────────
+assert_eq "validator=repo pm=repo developer=repo qa=repo reviewer=repo" \
+             "$(q "$PROJ" stage-rows | tr '\n' ' ' | sed 's/ $//')" \
+  "AC13 the Settings stage rows follow the resolved flow order"
+assert_eq "labels:design" "$(q "$PROJ" stage-cell pm when)" "AC13 a stage row shows its stage_when conditions"
+assert_eq "always" "$(q "$PROJ" stage-cell developer when)" "AC13 a stage with no condition reads always"
+assert_contains "$(q "$PROJ" repo-keys)" "pipeline.stages" "AC13 pipeline.stages is declared a repo key"
+assert_contains "$(q "$PROJ" repo-keys)" "pipeline.stage_when" "AC13 pipeline.stage_when is declared a repo key"
+SAVES="$(q "$PROJ" saves-to)"
+assert_contains "$SAVES" "repo" "AC13 the Saves to picker offers this project, committed"
+
+# ── AC14: Observers ───────────────────────────────────────────────────────
+assert_eq "lint|developer|info warn" "$(q "$PROJ" observer-cards)" \
+  "AC14 one card per observvers entry, with its stages and on_findings rules"
+assert_eq "" "$(q "$GLOB" observer-cards)" "AC14 no entry: no card"
+assert_contains "$(q "$GLOB" observers-empty)" "No observers yet" "AC14 no entry: the empty state"
+
+# ── AC15: the save bar ────────────────────────────────────────────────────
+assert_eq "yes" "$(q "$PROJ" savebar hidden)" "AC15 the save bar is hidden with no pending change"
+assert_eq "true" "$(q "$PROJ" savebar live)" "AC15 a live run marks the save bar"
+assert_contains "$(q "$PROJ" savebar reason)" "run is in flight" "AC15 the in-flight reason is shown"
+assert_eq "yes" "$(q "$PROJ" savebar disabled)" "AC15 Save is disabled while a run is live"
+assert_contains "$(cat "$BOX/app.js")" "saving to " "AC15 the page script names the target and file"
+assert_contains "$(cat "$BOX/app.js")" 'dataset.live === "true"' "AC15 the page script keeps Save disabled for a live run"
+SHA="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$PFILE")"
+BODY="$(python3 - "$PFILE" "$SHA" <<'PY'
+import json, sys
+print(json.dumps({"project": "acme/widget", "files": [
+    {"file": "project", "path": sys.argv[1], "sha256": sys.argv[2],
+     "changes": [{"op": "set", "key": "agents.effort", "value": "high"}]}]}))
+PY
+)"
+CODE="$(req -o "$BOX/save.json" -w '%{http_code}' -X POST -H "Origin: $BASE" \
+  -H 'Content-Type: application/json' -b "talos_settings=$TOKEN" --data-binary "$BODY" "$BASE/save")"
+assert_eq "409" "$CODE" "AC15 a save under a live run still answers 409"
+assert_contains "$(cat "$BOX/save.json")" "run going" "AC15 and the 409 says a run is going"
+
+# ── AC16: the switches ───────────────────────────────────────────────────
+assert_eq "button:true" "$(q "$PROJ" switch qa)" "AC16 a stage switch is a button with aria-pressed"
+assert_eq "none" "$(q "$PROJ" switch developer)" "AC16 the developer row has no switch"
+
+# ── AC17-AC21: stylesheet and page guards ─────────────────────────────────
+CSS_TEXT="$(cat "$BOX/style.css")"
+assert_contains "$CSS_TEXT" "@media (prefers-reduced-motion:reduce)" "AC17 a reduced-motion block exists"
+assert_contains "$CSS_TEXT" "animation:none!important" "AC17 it turns animation off"
+assert_eq "0" "$(q "$DASH" scripts)" "AC18 the map page has no script"
+TARGETS="$(q "$DASH" chip-targets)"
+IDS=" $(q "$DASH" ids) "
+MISSING=""
+for target in $TARGETS; do
+  case "$IDS" in *" $target "*) ;; *) MISSING="$MISSING $target" ;; esac
+done
+assert_eq "" "$MISSING" "AC18 every range chip's fragment is a target on the page"
+assert_eq "" "$(q "$FLEET" external)" "AC19 the Fleet page loads no external resource"
+assert_eq "" "$(q "$PROJ" external)" "AC19 the Settings page loads no external resource"
+assert_eq "" "$(q "$DASH" external)" "AC19 the Dashboard page loads no external resource"
+assert_not_contains "$CSS_TEXT" "@import" "AC19 the stylesheet imports nothing"
+assert_not_contains "$CSS_TEXT" "url(http" "AC19 the stylesheet loads no remote asset"
+SMALL="$(python3 - "$BOX/style.css" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+bad = []
+for m in re.finditer(r"font(?:-size)?\s*:\s*(?:[^;{}]*?\s)?([0-9.]+)(rem|px)", text):
+    size, unit = float(m.group(1)), m.group(2)
+    rem = size if unit == "rem" else size / 16.0
+    if rem < 0.75 - 1e-9:
+        bad.append(m.group(0))
+print(" ".join(bad))
+PY
+)"
+assert_eq "" "$SMALL" "AC20 no served CSS sets a font size under 0.75rem"
+assert_contains "$CSS_TEXT" "min-height:44px;min-width:44px" "AC21 interactive controls get a 44 px minimum"
+SMALL_HIT="$(python3 - "$BOX/style.css" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+bad = []
+for rule in re.findall(r"([^{}]+)\{([^{}]*)\}", text):
+    selector, body = rule
+    if not re.search(r"(^|[,\s])(a|button|summary|input|select)([,\s.:\[]|$)", selector):
+        continue
+    for m in re.finditer(r"min-height:([0-9.]+)px", body):
+        if float(m.group(1)) < 44:
+            bad.append(selector.strip()[:60] + " " + m.group(0))
+print(" ".join(bad))
+PY
+)"
+assert_eq "" "$SMALL_HIT" "AC21 no interactive control is declared smaller than 44 px"
+
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
+finish
