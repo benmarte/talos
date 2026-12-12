@@ -9,6 +9,7 @@
 #   pipeline-observers.sh start  <role> <issue> [--pr N] [--worktree PATH] [--base BRANCH] [--lane L]
 #   pipeline-observers.sh context <role> <issue>
 #   pipeline-observers.sh finish <role> <issue> [--pr N] [--verdict V]
+#   pipeline-observers.sh post   <role> <issue> <section-file> [--pr N]
 #   pipeline-observers.sh stop   <role> <issue>
 #   pipeline-observers.sh sweep  [<issue>]
 #
@@ -27,6 +28,8 @@
 #         redacts and caps them, writes the stage section, applies on_findings
 #         and always stops the observer. Its stdout is one KEY=value line per
 #         fact: result=ok|fail, reason=..., warning=..., section=<path|->.
+# post    posts a finished section as the stage comment on the issue and, with
+#         a PR, as one upserted PR comment per issue and stage.
 # stop    stops one role's open observers; sweep stops every open observer.
 #
 # A start failure under on_error=fail exits 10 (the stage is not dispatched).
@@ -41,12 +44,13 @@ for _dep in pipeline-cfg-cache.sh pipeline-paths.sh pipeline-bounded.sh; do
 done
 
 # The roles a stage can have, and the only stage names `stages` may hold.
-_OBS_ROLES="validator pm planner developer reviewer security adversarial qa docs"
+_OBS_ROLES="validator pm planner developer reviewer security adversarial qa docs threat"
 
 _obs_usage() {
   echo "Usage: pipeline-observers.sh start <role> <issue> [--pr N] [--worktree PATH] [--base BRANCH] [--lane L]" >&2
   echo "       pipeline-observers.sh context <role> <issue>" >&2
   echo "       pipeline-observers.sh finish <role> <issue> [--pr N] [--verdict V]" >&2
+  echo "       pipeline-observers.sh post <role> <issue> <section-file> [--pr N]" >&2
   echo "       pipeline-observers.sh stop <role> <issue>" >&2
   echo "       pipeline-observers.sh sweep [<issue>]" >&2
 }
@@ -455,14 +459,19 @@ _obs_stop_one() {
 }
 
 # _obs_rebuild_env <worktree>: .talos/observers.env is exactly the env lines of
-# the still-open observers, or absent when none is open.
+# the still-open observers of THAT worktree, or absent when none is open. The
+# state root is shared by every issue of the repository (the git common dir),
+# so an observer of another issue -- possibly another lane's telemetry token --
+# must never reach this worktree's verify commands (#1341 review).
 _obs_rebuild_env() {
-  local _wt="$1" _root _sf _sd _env
+  local _wt="$1" _root _sf _sd _env _swt
   _root="$(_obs_root 2>/dev/null)" || return 0
   _env=""
   for _sf in "$_root"/*/*/*.json; do
     [ -f "$_sf" ] || continue
     _obs_state_open "$_sf" || continue
+    _swt="$(_obs_state_get "$_sf" worktree)"
+    [ -n "$_swt" ] && [ "$_swt" = "$_wt" ] || continue
     _sd="$(_obs_state_get "$_sf" state_dir)"
     [ -n "$_sd" ] && [ -f "$_sd/observer.env" ] || continue
     _env="$_env$(cat "$_sd/observer.env")"$'\n'
@@ -477,15 +486,35 @@ _obs_rebuild_env() {
   printf '%s\n' "$_env" > "$_wt/.talos/observers.env"
 }
 
-# _obs_sweep [<issue>]: stop every open observer (of one issue when given).
+# _obs_sweep [<issue>] [--keep-alive <role>]: stop every open observer (of one
+# issue when given). --keep-alive is for a start: a new stage of <role> replaces
+# that role's abandoned observer, but another role's observer may be running in
+# parallel (the LLM loop dispatches reviewer and security together), so it is
+# stopped only when the stage process recorded at its start is gone.
 _obs_sweep() {
-  local _only="${1:-}" _root _sf _issue _wt
+  local _only="" _keep_role="" _root _sf _issue _wt _role _pid
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --keep-alive) _keep_role="${2:-}"; shift 2 ;;
+      *) _only="$1"; shift ;;
+    esac
+  done
   _root="$(_obs_root 2>/dev/null)" || return 0
   for _sf in "$_root"/*/*/*.json; do
     [ -f "$_sf" ] || continue
     _obs_state_open "$_sf" || continue
     _issue="$(_obs_state_get "$_sf" issue)"
     [ -z "$_only" ] || [ "$_issue" = "$_only" ] || continue
+    if [ -n "$_keep_role" ]; then
+      _role="$(_obs_state_get "$_sf" role)"
+      if [ "$_role" != "$_keep_role" ]; then
+        _pid="$(_obs_state_get "$_sf" stage_pid)"
+        case "$_pid" in
+          ''|*[!0-9]*) ;;
+          *) kill -0 "$_pid" 2>/dev/null && continue ;;
+        esac
+      fi
+    fi
     _wt="$(_obs_state_get "$_sf" worktree)"
     _obs_stop_one "$_sf"
     [ -z "$_wt" ] || _obs_rebuild_env "$_wt"
@@ -518,8 +547,9 @@ _obs_start() {
   mkdir -p "$_root/$_issue/$_role" 2>/dev/null || {
     echo "pipeline-observers: cannot create $_root/$_issue/$_role" >&2; exit 1; }
 
-  # A stage that died before `done` leaves an open observer: stop it now.
-  _obs_sweep "$_issue"
+  # A stage that died before `done` leaves an open observer: stop it now,
+  # without touching another role's observer that is still running.
+  _obs_sweep "$_issue" --keep-alive "$_role"
 
   local _ts _record _sf _sd _id _out _err _warnfile
   _ts="$(date +%s)"
@@ -534,7 +564,8 @@ _obs_start() {
     _OBS_BASELINE="[]"; _OBS_WARNINGS="[]"; _OBS_OPEN=1
     _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
       "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
-      "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT"
+      "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
+      "stage_pid=$PPID"
     _out="$_sd.start.out"; _err="$_sd.start.err"
     _obs_export_env "$_O_NAME" "$_id" "$_issue" "$_pr" "$_role" "$_lane" "$_wt" "$_base" "$_sd"
     _obs_run "$_O_START" "$_O_TIMEOUT" "$_out" "$_err" "$_wt"
@@ -551,7 +582,8 @@ _obs_start() {
       _OBS_OPEN=1
       _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
         "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
-        "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT"
+        "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
+        "stage_pid=$PPID"
       rm -f "$_out" "$_err"
       _obs_stop_one "$_sf"
       continue
@@ -593,7 +625,8 @@ _obs_start() {
     [ -f "$_sd/baseline.json" ] || printf '%s' "$_OBS_BASELINE" > "$_sd/baseline.json"
     _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
       "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
-      "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT"
+      "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
+      "stage_pid=$PPID"
   done <<EOF
 $(_obs_list "$_role")
 EOF
@@ -641,6 +674,9 @@ _obs_finish() {
     _obs_run "$_collect" "$_timeout" "$_out" "$_err" "$_wt"
     _warnfile="$_sd/warnings"
     : > "$_warnfile.case"
+    # A baseline collect that failed at start is judged by on_error here too:
+    # `warnings` holds it, and `.case` is what decides fail versus warn.
+    [ ! -s "$_warnfile" ] || cat "$_warnfile" >> "$_warnfile.case"
     [ ! -s "$_root/$_issue/$_role/start-warnings" ] || cat "$_root/$_issue/$_role/start-warnings" >> "$_warnfile"
     _count=0
     if [ "$_OBS_RC" -ne 0 ]; then
@@ -733,6 +769,35 @@ EOF
   printf 'fail'
 }
 
+# ── post ─────────────────────────────────────────────────────────────────
+# _obs_post <role> <issue> <section-file> [--pr N]: post a finished section as
+# the stage comment on the issue and, with a PR, as one upserted PR comment per
+# issue and stage. Best effort: a failure is one stderr line, never a verdict.
+_obs_post() {
+  local _role="${1:-}" _issue="${2:-}" _section="${3:-}" _pr=""
+  shift 3 2>/dev/null || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pr) _pr="${2:-}"; shift 2 ;;
+      *) _obs_usage; exit 2 ;;
+    esac
+  done
+  _obs_is_role "$_role" || { _obs_usage; exit 2; }
+  case "$_issue" in ''|*[!0-9]*) _obs_usage; exit 2 ;; esac
+  [ -n "$_section" ] && [ "$_section" != "-" ] && [ -s "$_section" ] || return 0
+  [ -f "$SCRIPT_DIR/pipeline-vcs.sh" ] || return 0
+  [ "$(cfg comments.enabled 2>/dev/null)" = "true" ] || return 0
+  if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" comment-issue "$_issue" --body-file "$_section" >/dev/null 2>&1; then
+    echo "pipeline-observers: observer findings comment failed for issue $_issue" >&2
+  fi
+  if [ -n "$_pr" ]; then
+    if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" upsert-pr-comment "$_pr" \
+         --marker "observer-findings-$_role" --body-file "$_section" >/dev/null 2>&1; then
+      echo "pipeline-observers: observer findings PR comment failed for PR $_pr" >&2
+    fi
+  fi
+}
+
 # ── context ───────────────────────────────────────────────────────────────
 _obs_context() {
   local _role="${1:-}" _issue="${2:-}" _root _last
@@ -762,6 +827,7 @@ VERB="${1:-}"
 case "$VERB" in
   start) shift; _obs_start "$@" ;;
   context) shift; _obs_context "$@" ;;
+  post) shift; _obs_post "$@" ;;
   finish) shift; _obs_finish "$@" ;;
   stop) shift; _obs_stop "$@" ;;
   sweep) shift; _obs_sweep "$@" ;;

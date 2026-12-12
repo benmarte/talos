@@ -2784,6 +2784,7 @@ if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ] && [ -n "$TALOS_ISSUE_NUMBER" ]; t
   [ "$RC" -eq 0 ] || _OBS_VERDICT="FAIL"
   _OBS_RESULT="$(bash "$SCRIPT_DIR/pipeline-observers.sh" finish "$ROLE" "$TALOS_ISSUE_NUMBER" \
     ${_stage_pr:+--pr "$_stage_pr"} --verdict "$_OBS_VERDICT" 2>/dev/null)"
+  _OBS_SECTION=""
   while IFS= read -r _OBS_LINE; do
     case "$_OBS_LINE" in
       reason=*)
@@ -2791,10 +2792,17 @@ if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ] && [ -n "$TALOS_ISSUE_NUMBER" ]; t
         [ "$RC" -ne 0 ] || RC=1 ;;
       warning=*)
         echo "pipeline-agent: warning: ${_OBS_LINE#warning=}" >&2 ;;
+      section=*) _OBS_SECTION="${_OBS_LINE#section=}" ;;
     esac
   done <<EOF
 $_OBS_RESULT
 EOF
+  # Post the findings section: the stage comment on the issue and, with a PR,
+  # one upserted PR comment. Best effort, it never changes the verdict.
+  if [ -n "$_OBS_SECTION" ] && [ "$_OBS_SECTION" != "-" ]; then
+    bash "$SCRIPT_DIR/pipeline-observers.sh" post "$ROLE" "$TALOS_ISSUE_NUMBER" "$_OBS_SECTION" \
+      ${_stage_pr:+--pr "$_stage_pr"} >/dev/null 2>&1 || :
+  fi
 fi
 
 # hooks.post_stage (#182): fire once, here, the moment the stage runner has

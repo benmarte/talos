@@ -117,12 +117,12 @@ ac1() {
 ac2() {
   reset_case
   write_cfg "[$(one_observer all-stages '"*"')]"
-  for role in validator pm planner developer reviewer security adversarial qa docs; do
+  for role in validator pm planner threat developer reviewer security adversarial qa docs; do
     obs start "$role" 42
     obs finish "$role" 42 --verdict PASS
   done
-  assert_eq "9" "$(count_verb start all-stages)" "AC2 start runs around every role"
-  assert_eq "9" "$(count_verb stop all-stages)" "AC2 stop runs around every role"
+  assert_eq "10" "$(count_verb start all-stages)" "AC2 start runs around every role"
+  assert_eq "10" "$(count_verb stop all-stages)" "AC2 stop runs around every role"
 }
 
 # ── AC3: the same block and section whatever the runner ─────────────────────
@@ -209,6 +209,22 @@ ac6() {
   assert_contains "$out" "result=ok" "AC6 on_error warn keeps the verdict"
   sec="$(sed -n 's/^section=//p' <<< "$out")"
   assert_contains "$(cat "$sec")" "warning:" "AC6 on_error warn posts a warning line"
+  # A baseline collect that fails is judged by on_error, not ignored.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "fail"')]"
+  printf '{not json' > "$COLLECT_FILE"
+  obs start qa 42 > /dev/null 2>&1
+  : > "$COLLECT_FILE"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" "AC6 a failed baseline collect cannot pass under on_error fail"
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "warn"')]"
+  printf '{not json' > "$COLLECT_FILE"
+  obs start qa 42 > /dev/null 2>&1
+  : > "$COLLECT_FILE"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=ok" "AC6 a failed baseline collect only warns under on_error warn"
+  assert_contains "$out" "warning=observer app-errors collect failed" "AC6 the baseline failure is named"
 }
 
 # ── AC7: invalid JSON is an error, never zero findings ──────────────────────
@@ -250,6 +266,15 @@ ac8() {
   obs start qa 42 > /dev/null
   assert_eq "2" "$(count_verb start app-errors)" "AC8 the next start starts a new observer"
   assert_eq "1" "$(count_verb stop app-errors)" "AC8 the next start stops the abandoned one once"
+  # (e) a parallel role's start leaves the other role's observer alone
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa","reviewer"]')]"
+  obs start qa 42
+  obs start reviewer 42 > /dev/null
+  assert_eq "0" "$(count_verb stop app-errors)" "AC8 a parallel role never stops the other role's observer"
+  obs finish qa 42 --verdict PASS > /dev/null
+  obs finish reviewer 42 --verdict APPROVED > /dev/null
+  assert_eq "2" "$(count_verb stop app-errors)" "AC8 each parallel stage stops its own observer"
 }
 
 # ── AC9: start stdout is parsed, never sourced ──────────────────────────────
@@ -267,6 +292,19 @@ ac9() {
   assert_eq "APP_TELEMETRY_URL=http://localhost:9/x" "$(cat "$envfile")" "AC9 only the valid assignment is kept"
   seen="$(bash "$VERIFY" --issue 42 --worktree "$SANDBOX" -- bash -c 'printf "%s|%s" "${APP_TELEMETRY_URL:-unset}" "${TALOS_ROLE:-unset}"' 2>/dev/null)"
   assert_eq "http://localhost:9/x|unset" "$seen" "AC9 verify sees the observer var and TALOS_ROLE is unchanged"
+  # Another issue's observer (same git common dir, another worktree) never
+  # reaches this worktree's verify environment.
+  reset_case
+  mkdir -p "$SANDBOX/other"
+  write_cfg "[$(one_observer app-errors '["developer"]')]"
+  printf 'APP_OTHER_URL=http://localhost:8/y\n' > "$START_OUT"
+  obs start developer 43 --worktree "$SANDBOX/other" > /dev/null 2>&1
+  : > "$START_OUT"
+  printf 'APP_TELEMETRY_URL=http://localhost:9/x\n' > "$START_OUT"
+  obs start developer 42 > /dev/null 2>&1
+  envfile="$SANDBOX/.talos/observers.env"
+  assert_not_contains "$(cat "$envfile")" "APP_OTHER_URL" "AC9 another issue's observer env never reaches this worktree"
+  assert_contains "$(cat "$envfile")" "APP_TELEMETRY_URL" "AC9 this issue's observer env is kept"
 }
 
 # ── AC10: the documented command environment ───────────────────────────────

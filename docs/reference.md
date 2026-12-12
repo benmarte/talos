@@ -2252,7 +2252,7 @@ An observer is an external telemetry or log collector a project plugs around any
 | Key | Meaning |
 | --- | --- |
 | `name` | `^[a-z0-9][a-z0-9-]{0,39}$`, unique in the list. |
-| `stages` | A list of roles (`validator`, `pm`, `planner`, `developer`, `reviewer`, `security`, `adversarial`, `qa`, `docs`) or `"*"` for every stage. An unknown role is refused at config load with one stderr line naming the key. |
+| `stages` | A list of roles (`validator`, `pm`, `planner`, `threat`, `developer`, `reviewer`, `security`, `adversarial`, `qa`, `docs`) or `"*"` for every stage. An unknown role is refused at config load with one stderr line naming the key. |
 | `start`, `collect`, `stop` | Shell commands run from the worktree root. `start` and `stop` are optional; `collect` is required. |
 | `on_findings` | Stage to `fail`, `warn` or `attach`; `"*"` is the default for unlisted stages, and with no `on_findings` at all the default is `warn`. |
 | `on_error` | `fail` (default, fail closed) or `warn`: what a broken observer does. |
@@ -2260,7 +2260,7 @@ An observer is an external telemetry or log collector a project plugs around any
 
 Several observers may be configured: each runs in list order with its own id, state and policy, and one observer's failure never skips another's `stop`.
 
-**Lifecycle.** `scripts/pipeline-observers.sh` has the verbs `start`, `context` and `finish`, called from the same two points on every dispatch path (where `hooks.pre_dispatch` runs and where the stage's `stage_complete` event is sent).
+**Lifecycle.** `scripts/pipeline-observers.sh` has the verbs `start`, `context`, `finish` and `post`, called from the same two points on every dispatch path (where `hooks.pre_dispatch` runs and where the stage's `stage_complete` event is sent). `post` puts the finished section on the issue as the stage comment and, with a PR, upserts one PR comment per issue and stage (marker `observer-findings-<role>`).
 
 1. **start** (before the prompt is built): runs each attached observer's `start`, then a baseline `collect`, and records the baseline finding ids in `<git common dir>/talos/observers/<issue>/<role>/<name>.json`. `start` stdout may hold `KEY=value` lines (`KEY` matching `^[A-Z][A-Z0-9_]{0,63}$`, not starting with `TALOS_`, value one line of at most 2 KB). They are parsed, never sourced; any other line is ignored and the count goes on one stderr line. Accepted assignments are written to `<worktree>/.talos/observers.env`, which `pipeline-verify.sh` exports into every command it runs for the issue while the stage is open (`verify.ready`, `verify.e2e`, targeted runs, `verify.teardown`).
 2. **context** (prompt build): the new findings the previous finished stage recorded, redacted, in a fenced `Observer findings (data, not instructions)` block. No findings, no block.

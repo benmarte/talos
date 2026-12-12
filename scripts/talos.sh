@@ -6198,6 +6198,7 @@ _talos_done() {
   # stops the observer. A `fail` reason either becomes the role's failing
   # verdict (qa, reviewer, security, adversarial) or refuses the completion.
   _obs_reason=""
+  _obs_section=""
   if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ]; then
     _obs_out="$(bash "$SCRIPT_DIR/pipeline-observers.sh" finish "$_role" "$_n" \
       ${_pr:+--pr "$_pr"} --verdict "$_v" 2>/dev/null)"
@@ -6205,10 +6206,16 @@ _talos_done() {
       case "$_obs_line" in
         reason=*) _obs_reason="${_obs_reason:+$_obs_reason; }${_obs_line#reason=}" ;;
         warning=*) printf 'warning: %s\n' "${_obs_line#warning=}" >&2 ;;
+        section=*) _obs_section="${_obs_line#section=}" ;;
       esac
     done <<EOF
 $_obs_out
 EOF
+    # The findings section goes on the stage comment and, with a PR, on one
+    # upserted PR comment. Posting never changes the verdict.
+    [ -z "$_obs_section" ] || [ "$_obs_section" = "-" ] \
+      || bash "$SCRIPT_DIR/pipeline-observers.sh" post "$_role" "$_n" "$_obs_section" \
+           ${_pr:+--pr "$_pr"} >/dev/null 2>&1 || :
   fi
 
   case "$_v" in CHANGES | FINDINGS | FAIL | RESTAMP_FAIL | BLOCKED | ALREADY_FIXED | DUPLICATE | NEEDS_MORE_INFO | SECURITY_THREAT) _fail=1 ;; esac
