@@ -1854,9 +1854,68 @@ def _validate_journeys(key, value):
     )
     return None
 
+# observers (#1341): a list of objects, each an external collector the driver
+# runs around a stage (scripts/pipeline-observers.sh). An entry that cannot be
+# run is dropped with one stderr line naming its key; the rest still load.
+_OBS_ROLES = ("validator", "pm", "planner", "developer", "reviewer",
+              "security", "adversarial", "qa", "docs")
+
+def _validate_observers(key, value):
+    if key != "observers" or value is None:
+        return value
+    import re
+    if not isinstance(value, list):
+        sys.stderr.write("pipeline-config: observers must be a list of objects -- reading it as empty\n")
+        return []
+    out, seen = [], set()
+    for i, o in enumerate(value):
+        where = "observers[%d]" % i
+        if not isinstance(o, dict):
+            sys.stderr.write("pipeline-config: %s must be an object -- dropped\n" % where)
+            continue
+        name = o.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name):
+            sys.stderr.write("pipeline-config: %s.name is invalid -- dropped\n" % where)
+            continue
+        if name in seen:
+            sys.stderr.write("pipeline-config: observers '%s' is a duplicate name -- dropped\n" % name)
+            continue
+        stages = o.get("stages")
+        if stages != "*" and not (
+                isinstance(stages, list) and stages
+                and all(isinstance(s, str) and s in _OBS_ROLES for s in stages)):
+            sys.stderr.write("pipeline-config: observers '%s'.stages names an unknown role -- dropped\n" % name)
+            continue
+        if not isinstance(o.get("collect"), str) or not o["collect"].strip():
+            sys.stderr.write("pipeline-config: observers '%s'.collect is required -- dropped\n" % name)
+            continue
+        of = o.get("on_findings")
+        if of is not None and (not isinstance(of, dict) or any(
+                (k != "*" and k not in _OBS_ROLES) or v not in ("fail", "warn", "attach")
+                for k, v in of.items())):
+            sys.stderr.write("pipeline-config: observers '%s'.on_findings is invalid -- dropped\n" % name)
+            continue
+        if o.get("on_error") not in (None, "fail", "warn"):
+            sys.stderr.write("pipeline-config: observers '%s'.on_error is not fail or warn -- dropped\n" % name)
+            continue
+        t = o.get("timeout_s")
+        if t is not None and (not isinstance(t, int) or isinstance(t, bool) or t <= 0):
+            sys.stderr.write("pipeline-config: observers '%s'.timeout_s must be a positive integer -- using 60\n" % name)
+            o = dict(o)
+            o["timeout_s"] = 60
+        for cmd_key in ("start", "stop"):
+            if o.get(cmd_key) is not None and not isinstance(o.get(cmd_key), str):
+                sys.stderr.write("pipeline-config: observers '%s'.%s must be a command string -- ignored\n" % (name, cmd_key))
+                o = dict(o)
+                o[cmd_key] = ""
+        seen.add(name)
+        out.append(o)
+    return out
+
 def _lookup(key, default, no_default):
     value = _validate_dev_tests(key, walk(cfg, key.split(".")))
     value = _validate_journeys(key, value)
+    value = _validate_observers(key, value)
     # "verify" is historically a flat list of shell commands; the dict form
     # (verify: {commands: [...], qa_mode: ..., ...}) reads as its commands.
     if key == "verify" and isinstance(value, dict):
@@ -1900,6 +1959,10 @@ def _lookup(key, default, no_default):
         # A list of objects (#716): JSON, never a Python repr, for the shell to parse.
         import json
         print(json.dumps(value), end="")
+    elif key == "observers" and isinstance(value, list):
+        # A list of objects (#1341): JSON, for pipeline-observers.sh to parse.
+        import json
+        print(json.dumps(value), end="")
     elif isinstance(value, list):
         # Lists come back newline-separated for easy shell iteration.
         print("\n".join(str(v) for v in value), end="")
@@ -1925,6 +1988,9 @@ def _dump(env_keys, secrets_path):
     if isinstance(flat.get("verify.targeted_commands"), list):
         import json
         flat["verify.targeted_commands"] = json.dumps(flat["verify.targeted_commands"])
+    if "observers" in flat:
+        import json
+        flat["observers"] = json.dumps(_validate_observers("observers", flat["observers"]) or [])
 
     if "verify.dev_tests" in flat and _validate_dev_tests("verify.dev_tests", flat["verify.dev_tests"]) is None:
         del flat["verify.dev_tests"]

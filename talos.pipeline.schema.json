@@ -1146,6 +1146,10 @@
       },
       "additionalProperties": false
     },
+    "observers": {
+      "type": "array",
+      "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+    },
     "events": {
       "type": "object",
       "properties": {
