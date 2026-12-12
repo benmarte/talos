@@ -89,6 +89,8 @@ merge.required_checks
 merge.union_paths
 observers
 pipeline.risk_areas
+pipeline.stage_when.*
+pipeline.stages
 qa.browser
 qa.unverifiable
 repo

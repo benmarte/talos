@@ -33,7 +33,7 @@ verify.targeted verify.ci_scope verify.ci_covers qa.unverifiable qa.browser veri
 merge.required_checks merge.forbidden_files
 merge.forbidden_files_replace merge.forbidden_files_allow merge.approval_waiver_paths
 merge.union_paths merge.generated_paths merge.generate_command merge.auto_sync merge.require_current_base merge.queue merge.queue_ci merge.queue_batch merge.queue_branch_prefix merge.queue_timeout_s merge.queue_retry merge.queue_lock merge.queue_lock_ttl_s merge.queue_solo_labels merge.queue_solo_paths merge.queue_precheck merge.queue_precheck_timeout_s issues.label_filter issues.skip_labels
-issues.max_parallel issues.assignee issues.claim issues.prefer_current_sprint pipeline.risk_areas identity.name execution.isolation execution.worktree_warn_threshold execution.orchestrator execution.context_budget_tokens
+issues.max_parallel issues.assignee issues.claim issues.prefer_current_sprint pipeline.risk_areas pipeline.stages pipeline.stage_when.* identity.name execution.isolation execution.worktree_warn_threshold execution.orchestrator execution.context_budget_tokens
 roles.validator roles.pm roles.pm_skip_when_spec_present roles.qa roles.reviewer
 roles.security roles.adversarial roles.docs roles.docs_mode roles.planner roles.fix_on_first_findings roles.required_when.* docs.paths
 comments.enabled comments.header comments.templates_dir

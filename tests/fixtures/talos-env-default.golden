@@ -1,6 +1,8 @@
 SCRIPTS_DIR=<scripts>
 AGENT_SOURCE=global/bare (~/.claude/agents/ or none)
 BASE_BRANCH=main
+STAGES=validator,planner,pm,threat,developer,qa,docs,reviewer,security,adversarial
+STAGE_WHEN=-
 VCS_PROVIDER=github
 BOARD_ENABLED=true
 PROJECT_NUMBER=

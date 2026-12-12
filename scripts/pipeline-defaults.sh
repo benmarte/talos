@@ -181,6 +181,8 @@ issues.assignee	str	self	-	-	any
 issues.claim	bool	true	-	-	any
 issues.prefer_current_sprint	bool	false	-	-	any
 pipeline.risk_areas	list		-	-	repo
+pipeline.stages	list		-	-	repo
+pipeline.stage_when.*	list		-	-	repo
 identity.name	str		-	-	any
 execution.isolation	enum	worktree	-	-	any
 execution.worktree_warn_threshold	int	10	-	-	any
