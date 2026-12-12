@@ -568,6 +568,20 @@ finding_missing_state() {
   assert_contains "$out" "warning=observer app-errors collect failed" "the missing state warn is named"
 }
 
+# ── finding: a forged start warning never skips the fail-closed branch ────
+finding_forged_start_warning() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]')]"
+  obs start qa 42
+  warnfile="$SANDBOX/.git/talos/observers/42/qa/start-warnings"
+  rm -f "$SANDBOX/.git/talos/observers/42/qa/app-errors.json"
+  printf 'observer app-errors unavailable (start exited 3)\n' >> "$warnfile"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" "a forged start warning never turns on_error fail into a pass"
+  assert_contains "$out" "observer app-errors collect failed" "a forged start warning is still a collect failure"
+  assert_eq "1" "$(count_verb stop app-errors)" "stop still runs after the forged skip"
+}
+
 # ── finding: .talos/observers.env never injects shell or loader variables ──
 finding_unsafe_env() {
   reset_case
@@ -606,5 +620,6 @@ ac16
 finding_marker_smuggling
 finding_dsn_redaction
 finding_missing_state
+finding_forged_start_warning
 finding_unsafe_env
 finish
