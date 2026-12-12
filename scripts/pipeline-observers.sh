@@ -218,7 +218,7 @@ CRED = [re.compile(p) for p in (
     r"AKIA[0-9A-Z]{16}", r"-----BEGIN", r"eyJ[\w-]+\.[\w-]+\.[\w-]+",
     r"hooks\.slack\.com/services/", r"/api/(v\d+/)?webhooks/", r"office(365)?\.com/webhook", r"nsec1")]
 CRED += [re.compile(p, re.I) for p in (
-    r"bearer\s+\S+", r"authorization\s*:\s*\S+",
+    r"authorization\s*:\s*[^\r\n]+", r"bearer\s+\S+",
     r"(?:password|passwd|token|secret|api[_-]?key|key)\s*[=:]\s*\S+")]
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 USERINFO = re.compile(r"(https?://)[^/\s@]+@")
@@ -486,6 +486,31 @@ _obs_rebuild_env() {
   printf '%s\n' "$_env" > "$_wt/.talos/observers.env"
 }
 
+# _obs_stage_pid: the pid whose life bounds the stage. TALOS_RUN_PID is the
+# `run` driver and TALOS_LEASE_PID the LLM loop's session-long holder; without
+# either, the caller's process group leader is the durable process (a
+# `talos.sh prompt` shell is short-lived, the harness group it runs in is not).
+# The pid is recorded once at start, so start, collect and stop agree on it.
+_obs_stage_pid() {
+  local _p
+  for _p in "${TALOS_RUN_PID:-}" "${TALOS_LEASE_PID:-}"; do
+    case "$_p" in ''|*[!0-9]*) continue ;; esac
+    kill -0 "$_p" 2>/dev/null || continue
+    printf '%s' "$_p"; return 0
+  done
+  _p="$(ps -o pgid= -p "$PPID" 2>/dev/null | tr -d '[:space:]')"
+  case "$_p" in ''|*[!0-9]*) printf '%s' "$PPID" ;; *) printf '%s' "$_p" ;; esac
+}
+
+# _obs_stage_alive <pid>: 0 while the process -- or the process group it leads
+# -- still exists. kill -0 cannot tell EPERM from ESRCH, so the group is checked
+# too; an empty or non-numeric pid is the caller's fail-closed case, not this.
+_obs_stage_alive() {
+  kill -0 "$1" 2>/dev/null && return 0
+  kill -0 -- "-$1" 2>/dev/null && return 0
+  return 1
+}
+
 # _obs_sweep [<issue>] [--keep-alive <role>]: stop every open observer (of one
 # issue when given). --keep-alive is for a start: a new stage of <role> replaces
 # that role's abandoned observer, but another role's observer may be running in
@@ -510,8 +535,9 @@ _obs_sweep() {
       if [ "$_role" != "$_keep_role" ]; then
         _pid="$(_obs_state_get "$_sf" stage_pid)"
         case "$_pid" in
-          ''|*[!0-9]*) ;;
-          *) kill -0 "$_pid" 2>/dev/null && continue ;;
+          # Not readable: fail closed, never sweep it as stale.
+          ''|*[!0-9]*) continue ;;
+          *) _obs_stage_alive "$_pid" && continue ;;
         esac
       fi
     fi
@@ -551,7 +577,8 @@ _obs_start() {
   # without touching another role's observer that is still running.
   _obs_sweep "$_issue" --keep-alive "$_role"
 
-  local _ts _record _sf _sd _id _out _err _warnfile
+  local _ts _record _sf _sd _id _out _err _warnfile _stage_pid
+  _stage_pid="$(_obs_stage_pid)"
   _ts="$(date +%s)"
   while IFS= read -r _record; do
     [ -n "$_record" ] || continue
@@ -565,7 +592,7 @@ _obs_start() {
     _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
       "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
       "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
-      "stage_pid=$PPID"
+      "stage_pid=$_stage_pid"
     _out="$_sd.start.out"; _err="$_sd.start.err"
     _obs_export_env "$_O_NAME" "$_id" "$_issue" "$_pr" "$_role" "$_lane" "$_wt" "$_base" "$_sd"
     _obs_run "$_O_START" "$_O_TIMEOUT" "$_out" "$_err" "$_wt"
@@ -583,7 +610,7 @@ _obs_start() {
       _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
         "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
         "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
-        "stage_pid=$PPID"
+        "stage_pid=$_stage_pid"
       rm -f "$_out" "$_err"
       _obs_stop_one "$_sf"
       continue
@@ -626,7 +653,7 @@ _obs_start() {
     _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
       "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
       "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
-      "stage_pid=$PPID"
+      "stage_pid=$_stage_pid"
   done <<EOF
 $(_obs_list "$_role")
 EOF
