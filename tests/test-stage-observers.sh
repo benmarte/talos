@@ -296,6 +296,33 @@ ac8() {
   obs finish qa 42 --verdict PASS > /dev/null
   obs finish reviewer 42 --verdict APPROVED > /dev/null
   assert_eq "2" "$(count_verb stop app-errors)" "AC8 each parallel stage stops its own observer"
+  # (f) the shell that ran start may exit while the stage lives: the
+  # session-long holder recorded at start keeps the observer from being swept.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa","reviewer"]')]"
+  sleep 30 & holder=$!
+  ( export TALOS_LEASE_PID="$holder"; obs start qa 42 )
+  obs start reviewer 42 > /dev/null
+  assert_eq "0" "$(count_verb stop app-errors)" "AC8 a live stage pid is never swept"
+  obs finish qa 42 --verdict PASS > /dev/null
+  obs finish reviewer 42 --verdict APPROVED > /dev/null
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null || true
+  assert_eq "2" "$(count_verb stop app-errors)" "AC8 each stage still stops its own observer"
+  # (g) a stage pid that cannot be read is never swept as stale.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa","reviewer"]')]"
+  obs start qa 42
+  state="$SANDBOX/.git/talos/observers/42/qa/app-errors.json"
+  python3 -I -c 'import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d.pop("stage_pid", None)
+json.dump(d, open(p, "w"))' "$state"
+  obs start reviewer 42 > /dev/null
+  assert_eq "0" "$(count_verb stop app-errors)" "AC8 an unreadable stage pid is never swept"
+  obs finish qa 42 --verdict PASS > /dev/null
+  obs finish reviewer 42 --verdict APPROVED > /dev/null
 }
 
 # ── AC9: start stdout is parsed, never sourced ──────────────────────────────
@@ -384,6 +411,17 @@ print(json.dumps({"findings": [{"id": "f%d" % i, "severity": "error", "title": "
   sec="$(sed -n 's/^section=//p' <<< "$out")"
   assert_eq "20" "$(grep -c '^- \*\*' "$sec")" "AC11 at most 20 findings per observer are posted"
   assert_contains "$(cat "$sec")" "and 5 more" "AC11 the omitted count is named"
+  # The whole Authorization value, scheme and credentials, is removed.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]')]"
+  obs start qa 42
+  finding_json f1 error "Auth" "Authorization: Basic dXNlcjpwYXNz
+ authorization:  token abc123" > "$COLLECT_FILE"
+  out="$(obs finish qa 42 --verdict PASS)"
+  sec="$(sed -n 's/^section=//p' <<< "$out")"
+  body="$(cat "$sec")"
+  assert_not_contains "$body" "dXNlcjpwYXNz" "AC11 an Authorization Basic credential is removed"
+  assert_not_contains "$body" "abc123" "AC11 an Authorization token is removed"
 }
 
 # ── AC12: several observers, list order, separate state ───────────────────
