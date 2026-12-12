@@ -428,6 +428,27 @@ _obs_export_env() {
 }
 
 # ── stop ───────────────────────────────────────────────────────────────────
+# _obs_stop_run <name> <id> <role> <issue> <pr> <sd> <stop> <timeout> <wt> <base> <lane>
+# Run one observer's stop (best effort, never a verdict) and retire its state
+# dir. Split out of _obs_stop_one so finish can still stop an observer whose
+# state file was deleted, from the config and the id kept in the state dir.
+_obs_stop_run() {
+  local _name="$1" _id="$2" _role="$3" _issue="$4" _pr="$5" _sd="$6"
+  local _stop="$7" _timeout="$8" _wt="$9" _base="${10}" _lane="${11}"
+  [ -n "$_wt" ] && [ -d "$_wt" ] || _wt="${TALOS_WORKTREE_PATH:-$PWD}"
+  _timeout="$(talos_pos_int "$_timeout" 60)"
+  if [ -n "$_stop" ]; then
+    _obs_export_env "$_name" "$_id" "$_issue" "$_pr" "$_role" "$_lane" "$_wt" "$_base" "$_sd"
+    _obs_run "$_stop" "$_timeout" "$_sd.stop.out" "$_sd.stop.err" "$_wt" 2>/dev/null || true
+    if [ "$_OBS_RC" -ne 0 ]; then
+      echo "pipeline-observers: observer $_name stop exited $_OBS_RC" >&2
+    fi
+    rm -f "$_sd.stop.out" "$_sd.stop.err"
+  fi
+  rm -rf "$_sd"
+  return 0
+}
+
 # _obs_stop_one <state file>: run stop (best effort) and retire the state,
 # exactly once whatever the result.
 _obs_stop_one() {
@@ -444,17 +465,8 @@ _obs_stop_one() {
   _wt="$(_obs_state_get "$_sf" worktree)"
   _base="$(_obs_state_get "$_sf" base)"
   _lane="$(_obs_state_get "$_sf" lane)"
-  [ -n "$_wt" ] && [ -d "$_wt" ] || _wt="${TALOS_WORKTREE_PATH:-$PWD}"
-  _timeout="$(talos_pos_int "$_timeout" 60)"
-  if [ -n "$_stop" ]; then
-    _obs_export_env "$_name" "$_id" "$_issue" "$_pr" "$_role" "$_lane" "$_wt" "$_base" "$_sd"
-    _obs_run "$_stop" "$_timeout" "$_sd.stop.out" "$_sd.stop.err" "$_wt" 2>/dev/null || true
-    if [ "$_OBS_RC" -ne 0 ]; then
-      echo "pipeline-observers: observer $_name stop exited $_OBS_RC" >&2
-    fi
-    rm -f "$_sd.stop.out" "$_sd.stop.err"
-  fi
-  rm -rf "$_sd"
+  _obs_stop_run "$_name" "$_id" "$_role" "$_issue" "$_pr" "$_sd" "$_stop" \
+    "$_timeout" "$_wt" "$_base" "$_lane"
   rm -f "$_sf"
   return 0
 }
@@ -589,11 +601,25 @@ _obs_start() {
     rm -rf "$_sd"
     mkdir -p "$_sd" || continue
     _id="$_issue-$_role-$_O_NAME-$_ts"
+    # finish recovers the id from here if the state file is deleted.
+    printf '%s' "$_id" > "$_sd/id" 2>/dev/null || true
     _OBS_BASELINE="[]"; _OBS_WARNINGS="[]"; _OBS_OPEN=1
-    _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
+    if ! _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
       "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
       "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
-      "stage_pid=$_stage_pid"
+      "stage_pid=$_stage_pid"; then
+      # No record means finish cannot judge this observer: fail closed here.
+      if [ "$_O_ON_ERROR" = "fail" ]; then
+        echo "observer $_O_NAME state write failed" >&2
+        rm -rf "$_sd"
+        exit 10
+      fi
+      echo "warning: observer $_O_NAME unavailable (state write failed)" >&2
+      printf 'observer %s unavailable (state write failed)\n' "$_O_NAME" \
+        >> "$_root/$_issue/$_role/start-warnings"
+      rm -rf "$_sd"
+      continue
+    fi
     _out="$_sd.start.out"; _err="$_sd.start.err"
     _obs_export_env "$_O_NAME" "$_id" "$_issue" "$_pr" "$_role" "$_lane" "$_wt" "$_base" "$_sd"
     _obs_run "$_O_START" "$_O_TIMEOUT" "$_out" "$_err" "$_wt"
@@ -680,10 +706,11 @@ _obs_finish() {
   _root="$(_obs_root 2>/dev/null)" || _root=""
   [ -n "$_root" ] || { echo "result=ok"; echo "section=-"; return 0; }
 
-  local _findings_json="[]" _last_dir=""
+  local _findings_json="[]" _last_dir="" _done_names=" "
   for _sf in "$_root/$_issue/$_role"/*.json; do
     [ -f "$_sf" ] || continue
     _name="$(_obs_state_get "$_sf" name)"
+    _done_names="$_done_names$_name "
     _id="$(_obs_state_get "$_sf" id)"
     _issuef="$(_obs_state_get "$_sf" issue)"
     _prf="$(_obs_state_get "$_sf" pr)"
@@ -758,6 +785,44 @@ _obs_finish() {
     _obs_stop_one "$_sf"
     [ -z "$_wt" ] || _obs_rebuild_env "$_wt"
   done
+
+  # A configured observer with no state file is an observer error, never "no
+  # observer": the state dir is agent-writable, so a deleted record must not
+  # turn a fail policy into a pass. stop still runs, best effort, from the
+  # config and the id kept in the state dir.
+  local _record _miss_id _miss_wt _miss_base _miss_lane
+  while IFS= read -r _record; do
+    [ -n "$_record" ] || continue
+    _obs_split "$_record"
+    case "$_done_names" in *" $_O_NAME "*) continue ;; esac
+    _sf="$_root/$_issue/$_role/$_O_NAME.json"
+    [ -f "$_sf" ] && continue
+    # start already warned and stopped this one under on_error=warn.
+    grep -qF "observer $_O_NAME unavailable" "$_root/$_issue/$_role/start-warnings" 2>/dev/null && continue
+    _name="$_O_NAME"; _on_error="$_O_ON_ERROR"
+    _sd="$_root/$_issue/$_role/$_O_NAME.state"
+    _miss_id="$(cat "$_sd/id" 2>/dev/null || true)"
+    [ -n "$_miss_id" ] || _miss_id="$_issue-$_role-$_name-0"
+    _miss_wt="${TALOS_WORKTREE_PATH:-$PWD}"
+    _miss_lane="$(_obs_lane "$_issue" "$_miss_wt")"
+    _miss_base="$(_talos_resolved_base 2>/dev/null || true)"
+    mkdir -p "$_sd" 2>/dev/null || true
+    if [ "$_on_error" = "fail" ]; then
+      _result=fail
+      echo "reason=observer $_name collect failed"
+    else
+      echo "warning=observer $_name collect failed"
+      printf '<!-- talos:observer-findings -->\n### Observer findings (stage: %s, observer: %s)\nwarning: observer %s collect failed\n' \
+        "$_role" "$_name" "$_name" > "$_sd/section.md" 2>/dev/null || true
+      [ ! -s "$_sd/section.md" ] || _section="$_section$(cat "$_sd/section.md")"$'\n'
+    fi
+    _obs_stop_run "$_name" "$_miss_id" "$_role" "$_issue" "$_pr" "$_sd" \
+      "$_O_STOP" "$_O_TIMEOUT" "$_miss_wt" "$_miss_base" "$_miss_lane"
+    _obs_rebuild_env "$_miss_wt"
+  done <<EOF
+$(_obs_list "$_role")
+EOF
+
   echo "result=$_result"
   if [ -n "$_section" ]; then
     mkdir -p "$_root/$_issue/$_role" 2>/dev/null || true
