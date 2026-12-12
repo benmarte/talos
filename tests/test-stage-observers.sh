@@ -548,6 +548,26 @@ finding_dsn_redaction() {
   assert_not_contains "$(cat "$sec")" "hunter2" "a DSN password is redacted from a finding detail"
 }
 
+# ── finding: a deleted state file is an observer error, never a pass ───────
+finding_missing_state() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_findings": {"qa": "fail"}')]"
+  obs start qa 42
+  rm -f "$SANDBOX/.git/talos/observers/42/qa/app-errors.json"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" "a missing observer state never passes under on_error fail"
+  assert_contains "$out" "observer app-errors collect failed" "a missing observer state is a collect failure"
+  assert_eq "1" "$(count_verb stop app-errors)" "stop still runs after the state file is deleted"
+  # on_error: warn keeps the verdict, but says so.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "warn"')]"
+  obs start qa 42
+  rm -f "$SANDBOX/.git/talos/observers/42/qa/app-errors.json"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=ok" "a missing observer state only warns under on_error warn"
+  assert_contains "$out" "warning=observer app-errors collect failed" "the missing state warn is named"
+}
+
 # ── finding: .talos/observers.env never injects shell or loader variables ──
 finding_unsafe_env() {
   reset_case
@@ -585,5 +605,6 @@ ac15
 ac16
 finding_marker_smuggling
 finding_dsn_redaction
+finding_missing_state
 finding_unsafe_env
 finish
