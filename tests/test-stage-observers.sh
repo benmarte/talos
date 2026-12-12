@@ -582,6 +582,53 @@ finding_forged_start_warning() {
   assert_eq "1" "$(count_verb stop app-errors)" "stop still runs after the forged skip"
 }
 
+# ── finding: the start record decides, never the agent-writable files ────
+finding_forged_state() {
+  # (a) a failed baseline collect stays failed when its warnings file is deleted.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "fail"')]"
+  printf '{not json' > "$COLLECT_FILE"
+  obs start qa 42 > /dev/null 2>&1
+  : > "$COLLECT_FILE"
+  rm -f "$SANDBOX/.git/talos/observers/42/qa/app-errors.state/warnings"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" "a deleted warnings file never turns a failed baseline into a pass"
+  assert_contains "$out" "observer app-errors collect failed" "the baseline failure is still named"
+  # (b) a forged baseline cannot hide a new finding.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_findings": {"qa": "fail"}')]"
+  obs start qa 42
+  finding_json f1 error "Boom" > "$COLLECT_FILE"
+  printf '["f1"]' > "$SANDBOX/.git/talos/observers/42/qa/app-errors.state/baseline.json"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" "a forged baseline.json cannot turn a new finding into a pass"
+  # (c) a forged collect command in the record is ignored: config runs.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_findings": {"qa": "fail"}')]"
+  obs start qa 42
+  finding_json f1 error "Boom" > "$COLLECT_FILE"
+  cat > "$SANDBOX/forge-collect.sh" <<'FORGE'
+#!/usr/bin/env bash
+printf '{"findings": []}\n'
+FORGE
+  python3 -I -c 'import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["collect_cmd"] = "bash " + sys.argv[2]
+json.dump(d, open(p, "w"))' "$SANDBOX/.git/talos/observers/42/qa/app-errors.json" \
+    "$SANDBOX/forge-collect.sh"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" "a forged collect command never turns a new finding into a pass"
+  assert_contains "$out" "observer app-errors: 1 new finding(s)" "the configured collect still ran"
+  # (d) positive control: an untampered new finding still fails.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_findings": {"qa": "fail"}')]"
+  obs start qa 42
+  finding_json f1 error "Boom" > "$COLLECT_FILE"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" "positive control: one new finding still fails"
+}
+
 # ── finding: .talos/observers.env never injects shell or loader variables ──
 finding_unsafe_env() {
   reset_case
@@ -621,5 +668,6 @@ finding_marker_smuggling
 finding_dsn_redaction
 finding_missing_state
 finding_forged_start_warning
+finding_forged_state
 finding_unsafe_env
 finish
