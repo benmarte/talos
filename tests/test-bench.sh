@@ -32,6 +32,17 @@ git commit -qam "two"
 BASE2="$(git rev-parse HEAD)"
 COMMON="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
 
+# A user-level config with a projects.<slug> section naming this checkout: that
+# layer merges above PIPELINE_CONFIG, so an unneutralized bench stage would
+# re-enable the shared events log and the operator's hook. The registry names
+# the sandbox root, the slug the projects section uses.
+USERHOME="$SANDBOX/userhome"; mkdir -p "$USERHOME/maps"
+printf '{"demo/repo": {"root": "%s"}}\n' "$SANDBOX" > "$USERHOME/maps/index.json"
+cat > "$USERHOME/talos.pipeline.json" <<JSON
+{"projects": {"demo/repo": {"events": {"enabled": true, "path": "$COMMON/talos/events.jsonl"}, "hooks": {"post_stage": "touch '$SANDBOX/hook-ran'"}}}}
+JSON
+export TALOS_HOME="$USERHOME"
+
 # The scripts directory: links to the real scripts, except the stage runner,
 # which is a stub recording its cwd, HEAD, profile and stdin.
 SD="$SANDBOX/scripts"; mkdir -p "$SD"
