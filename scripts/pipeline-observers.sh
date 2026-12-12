@@ -460,6 +460,13 @@ _obs_stop_one() {
   _issue="$(_obs_state_get "$_sf" issue)"
   _pr="$(_obs_state_get "$_sf" pr)"
   _sd="$(_obs_state_get "$_sf" state_dir)"
+  # The record is agent-writable: never retire a directory outside the
+  # observers' state root (a forged state_dir could name $HOME). The
+  # canonical path is the record's own role dir.
+  case "$_sd" in
+    "$(_obs_root 2>/dev/null)"/*) ;;
+    *) _sd="${_sf%.json}.state" ;;
+  esac
   _stop="$(_obs_state_get "$_sf" stop_cmd)"
   _timeout="$(_obs_state_get "$_sf" timeout_s)"
   _wt="$(_obs_state_get "$_sf" worktree)"
@@ -603,11 +610,11 @@ _obs_start() {
     _id="$_issue-$_role-$_O_NAME-$_ts"
     # finish recovers the id from here if the state file is deleted.
     printf '%s' "$_id" > "$_sd/id" 2>/dev/null || true
-    _OBS_BASELINE="[]"; _OBS_WARNINGS="[]"; _OBS_OPEN=1
+    _OBS_BASELINE="[]"; _OBS_WARNINGS="[]"; _OBS_BASELINE_RC=0; _OBS_OPEN=1
     if ! _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
       "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
       "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
-      "stage_pid=$_stage_pid"; then
+      "baseline_rc=$_OBS_BASELINE_RC" "stage_pid=$_stage_pid"; then
       # No record means finish cannot judge this observer: fail closed here.
       if [ "$_O_ON_ERROR" = "fail" ]; then
         echo "observer $_O_NAME state write failed" >&2
@@ -637,7 +644,7 @@ _obs_start() {
       _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
         "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
         "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
-        "stage_pid=$_stage_pid"
+        "baseline_rc=$_OBS_BASELINE_RC" "stage_pid=$_stage_pid"
       rm -f "$_out" "$_err"
       _obs_stop_one "$_sf"
       continue
@@ -652,27 +659,18 @@ _obs_start() {
     _obs_run "$_O_COLLECT" "$_O_TIMEOUT" "$_out" "$_err" "$_wt"
     _OBS_BASELINE="[]"
     if [ "$_OBS_RC" -ne 0 ]; then
-      if [ "$_O_ON_ERROR" = "fail" ]; then
-        _warnfile="$_sd/warnings"; printf 'observer %s collect failed\n' "$_O_NAME" > "$_warnfile"
-        _OBS_WARNINGS="[\"observer $_O_NAME collect failed\"]"
-        _OBS_BASELINE="[]"
-      else
-        _warnfile="$_sd/warnings"; printf 'observer %s collect failed\n' "$_O_NAME" > "$_warnfile"
-        _OBS_WARNINGS="[\"observer $_O_NAME collect failed\"]"
-        _OBS_BASELINE="[]"
-        echo "warning: observer $_O_NAME collect failed" >&2
-      fi
+      _OBS_BASELINE_RC="$_OBS_RC"
+      _warnfile="$_sd/warnings"; printf 'observer %s collect failed\n' "$_O_NAME" > "$_warnfile"
+      _OBS_WARNINGS="[\"observer $_O_NAME collect failed\"]"
+      _OBS_BASELINE="[]"
+      [ "$_O_ON_ERROR" = "fail" ] || echo "warning: observer $_O_NAME collect failed" >&2
     else
       if ! _OBS_BASELINE="$(TALOS_OBS_SCRIPTS="$SCRIPT_DIR" python3 -I -c "$_OBS_FINDINGS_PY" baseline "$_out")"; then
         _OBS_BASELINE="[]"
-        if [ "$_O_ON_ERROR" = "fail" ]; then
-          printf 'observer %s collect failed\n' "$_O_NAME" > "$_sd/warnings"
-          _OBS_WARNINGS="[\"observer $_O_NAME collect failed\"]"
-        else
-          printf 'observer %s collect failed\n' "$_O_NAME" > "$_sd/warnings"
-          _OBS_WARNINGS="[\"observer $_O_NAME collect failed\"]"
-          echo "warning: observer $_O_NAME collect failed" >&2
-        fi
+        _OBS_BASELINE_RC=1
+        printf 'observer %s collect failed\n' "$_O_NAME" > "$_sd/warnings"
+        _OBS_WARNINGS="[\"observer $_O_NAME collect failed\"]"
+        [ "$_O_ON_ERROR" = "fail" ] || echo "warning: observer $_O_NAME collect failed" >&2
       fi
     fi
     rm -f "$_out" "$_err"
@@ -680,7 +678,7 @@ _obs_start() {
     _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
       "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
       "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
-      "stage_pid=$_stage_pid"
+      "baseline_rc=$_OBS_BASELINE_RC" "stage_pid=$_stage_pid"
   done <<EOF
 $(_obs_list "$_role")
 EOF
@@ -714,9 +712,11 @@ _obs_finish() {
     _id="$(_obs_state_get "$_sf" id)"
     _issuef="$(_obs_state_get "$_sf" issue)"
     _prf="$(_obs_state_get "$_sf" pr)"
-    _sd="$(_obs_state_get "$_sf" state_dir)"
-    _collect="$(_obs_state_get "$_sf" collect_cmd)"
-    _timeout="$(talos_pos_int "$(_obs_state_get "$_sf" timeout_s)" 60)"
+    _sd="$_root/$_issue/$_role/$_name.state"
+    # The record is agent-writable: the command, its timeout and the state
+    # dir come from CONFIG and the canonical layout, never from the record.
+    _collect="$(_obs_field_for "$_role" "$_name" collect)" || _collect=""
+    _timeout="$(talos_pos_int "$(_obs_field_for "$_role" "$_name" timeout)" 60)"
     _wt="$(_obs_state_get "$_sf" worktree)"
     _base="$(_obs_state_get "$_sf" base)"
     _lane="$(_obs_state_get "$_sf" lane)"
@@ -728,22 +728,62 @@ _obs_finish() {
     _out="$_sd.finish.out"; _err="$_sd.finish.err"
     _obs_run "$_collect" "$_timeout" "$_out" "$_err" "$_wt"
     _warnfile="$_sd/warnings"
+    # The record start wrote BEFORE the agent ran is the truth. The side files
+    # are agent-writable, so they may only add warnings (fail closed): a
+    # deleted, edited or unreadable record is an observer error, never "no
+    # findings", and a forged baseline can never hide a new finding.
+    _trust_ok=1
+    _baseline_json="$(_obs_state_get "$_sf" baseline)"
+    _warnings_json="$(_obs_state_get "$_sf" warnings)"
+    _baseline_rc="$(_obs_state_get "$_sf" baseline_rc)"
+    case "$_baseline_json" in \[*) ;; *) _trust_ok=0; _baseline_json="[]" ;; esac
+    case "$_warnings_json" in \[*) ;; *) _trust_ok=0; _warnings_json="[]" ;; esac
+    case "$_baseline_rc" in ''|*[!0-9]*) _trust_ok=0; _baseline_rc=1 ;; esac
     : > "$_warnfile.case"
-    # A baseline collect that failed at start is judged by on_error here too:
-    # `warnings` holds it, and `.case` is what decides fail versus warn.
+    printf '%s' "$_warnings_json" | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+if not isinstance(d, list):
+    sys.exit(1)
+for x in d:
+    if isinstance(x, str) and "\n" not in x:
+        print(x)
+' >> "$_warnfile.case" 2>/dev/null || _trust_ok=0
+    # baseline.json is written at start: a missing or disagreeing copy is
+    # tampering, not an empty baseline.
+    printf '%s' "$_baseline_json" > "$_sd/baseline.trusted" 2>/dev/null || _trust_ok=0
+    if [ ! -f "$_sd/baseline.json" ] || ! python3 -I -c '
+import json, sys
+try:
+    a = json.load(open(sys.argv[1]))
+    b = json.load(open(sys.argv[2]))
+except (OSError, ValueError):
+    sys.exit(1)
+sys.exit(0 if a == b else 1)
+' "$_sd/baseline.json" "$_sd/baseline.trusted" 2>/dev/null; then
+      _trust_ok=0
+    fi
     [ ! -s "$_warnfile" ] || cat "$_warnfile" >> "$_warnfile.case"
-    [ ! -s "$_root/$_issue/$_role/start-warnings" ] || cat "$_root/$_issue/$_role/start-warnings" >> "$_warnfile"
+    [ ! -s "$_root/$_issue/$_role/start-warnings" ] || cat "$_root/$_issue/$_role/start-warnings" >> "$_warnfile.case"
+    [ "$_trust_ok" -eq 1 ] || printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
+    [ "$_baseline_rc" -eq 0 ] || printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
     _count=0
     if [ "$_OBS_RC" -ne 0 ]; then
       printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
     else
-      if _count="$(TALOS_OBS_SCRIPTS="$SCRIPT_DIR" TALOS_OBS_WARNFILE="$_warnfile" \
-           python3 -I -c "$_OBS_FINDINGS_PY" finish "$_out" "$_sd/baseline.json" "$_name" "$_role" "$_sd/section.md" 2>/dev/null)"; then
+      if _count="$(TALOS_OBS_SCRIPTS="$SCRIPT_DIR" TALOS_OBS_WARNFILE="$_warnfile.case" \
+           python3 -I -c "$_OBS_FINDINGS_PY" finish "$_out" "$_sd/baseline.trusted" "$_name" "$_role" "$_sd/section.md" 2>/dev/null)"; then
         :
       else
         _count=0
         printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
       fi
+    fi
+    if [ -s "$_warnfile.case" ]; then
+      awk '!seen[$0]++' "$_warnfile.case" > "$_warnfile.case.d" && mv "$_warnfile.case.d" "$_warnfile.case"
     fi
     # Baseline for the next call is the one saved at start.
     [ -f "$_sd/baseline.json" ] || echo '[]' > "$_sd/baseline.json"
@@ -864,6 +904,27 @@ _obs_on_error_for() {
 $(_obs_list "$_role")
 EOF
   printf 'fail'
+}
+# _obs_field_for <role> <name> <collect|stop|timeout>: one field from CONFIG,
+# never from the agent-writable state record. Rc 1 when the observer is no
+# longer configured (finish then fails closed instead of running a forged
+# command).
+_obs_field_for() {
+  local _role="$1" _name="$2" _field="$3" _record
+  while IFS= read -r _record; do
+    [ -n "$_record" ] || continue
+    _obs_split "$_record"
+    [ "$_O_NAME" = "$_name" ] || continue
+    case "$_field" in
+      collect) printf '%s' "$_O_COLLECT" ;;
+      stop) printf '%s' "$_O_STOP" ;;
+      timeout) printf '%s' "$_O_TIMEOUT" ;;
+    esac
+    return 0
+  done <<EOF
+$(_obs_list "$_role")
+EOF
+  return 1
 }
 
 # ── post ─────────────────────────────────────────────────────────────────
