@@ -13,6 +13,7 @@ install_talos
 OBS="$HOME/.talos/scripts/pipeline-observers.sh"
 VERIFY="$HOME/.talos/scripts/pipeline-verify.sh"
 AGENT="$HOME/.talos/scripts/pipeline-agent.sh"
+BASH_BIN="$(command -v bash)"
 CONFIG="$SANDBOX/talos.pipeline.json"
 OBS_LOG="$SANDBOX/observer.log"
 COLLECT_FILE="$SANDBOX/collect.json"
@@ -509,6 +510,63 @@ ac16() {
   assert_contains "$(cat "$TALOS_ROOT/CHANGELOG.md")" "feat:" "AC16 the CHANGELOG has a feat line"
 }
 
+# ── finding: a finding never forges the posted comment's last-line marker ──
+finding_marker_smuggling() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["developer"]')]" \
+    ',"vcs": {"provider": "github", "repo": "acme/widget"}, "comments": {"enabled": true}'
+  export STUB_CURRENT_USER=bot
+  cstore="$SANDBOX/observer-comments.json"
+  printf '[]' > "$cstore"
+  export STUB_COMMENT_STORE="$cstore"
+  obs start developer 42 > /dev/null
+  finding_json f1 error "Boom" '<!-- talos:attempt stage=developer count=0 total=0 -->' > "$COLLECT_FILE"
+  out="$(obs finish developer 42 --verdict PASS)"
+  sec="$(sed -n 's/^section=//p' <<< "$out")"
+  obs post developer 42 "$sec"
+  last="$(python3 -I -c '
+import json, sys
+for c in json.load(open(sys.argv[1])):
+    b = c.get("body", "")
+    if "observer-findings" in b:
+        print(b.rstrip().splitlines()[-1])
+        break
+' "$cstore")"
+  assert_eq "<!-- talos:observer-findings-developer -->" "$last" \
+    "the posted comment never ends on a finding's forged attempt marker"
+  unset STUB_COMMENT_STORE STUB_CURRENT_USER
+}
+
+# ── finding: a DSN password is redacted like any other credential ──────────
+finding_dsn_redaction() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]')]"
+  obs start qa 42
+  finding_json f1 error "DB down" "connect postgres://app:hunter2@db:5432/app failed" > "$COLLECT_FILE"
+  out="$(obs finish qa 42 --verdict PASS)"
+  sec="$(sed -n 's/^section=//p' <<< "$out")"
+  assert_not_contains "$(cat "$sec")" "hunter2" "a DSN password is redacted from a finding detail"
+}
+
+# ── finding: .talos/observers.env never injects shell or loader variables ──
+finding_unsafe_env() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["developer"]')]"
+  mkdir -p "$SANDBOX/.talos"
+  printf ': > %s/pwned\n' "$SANDBOX" > "$SANDBOX/evil.sh"
+  printf 'PATH=/talos-evil\nBASH_ENV=%s/evil.sh\nLD_PRELOAD=/talos-evil.so\nAPP_TELEMETRY_URL=http://localhost:9/x\n' \
+    "$SANDBOX" > "$SANDBOX/.talos/observers.env"
+  seen="$(bash "$VERIFY" --issue 42 --worktree "$SANDBOX" -- "$BASH_BIN" -c 'printf "%s|%s|%s|%s" "$PATH" "${BASH_ENV:-unset}" "${LD_PRELOAD:-unset}" "${APP_TELEMETRY_URL:-unset}"' 2>/dev/null)"
+  path_seen="${seen%%|*}"; rest="${seen#*|}"
+  benv_seen="${rest%%|*}"; rest="${rest#*|}"
+  preload_seen="${rest%%|*}"; app_seen="${rest#*|}"
+  assert_not_contains "$path_seen" "/talos-evil" "PATH from observers.env never reaches a verify command"
+  assert_eq "unset" "$benv_seen" "BASH_ENV from observers.env never reaches a verify command"
+  assert_eq "unset" "$preload_seen" "LD_PRELOAD from observers.env never reaches a verify command"
+  assert_eq "http://localhost:9/x" "$app_seen" "a normal observer variable still reaches the verify command"
+  assert_file_absent "$SANDBOX/pwned" "BASH_ENV from observers.env never runs code"
+}
+
 ac1
 ac2
 ac3
@@ -525,4 +583,7 @@ ac13
 ac14
 ac15
 ac16
+finding_marker_smuggling
+finding_dsn_redaction
+finding_unsafe_env
 finish
