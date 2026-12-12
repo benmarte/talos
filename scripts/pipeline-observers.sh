@@ -67,6 +67,44 @@ _obs_root() {
   printf '%s/observers' "$_st"
 }
 
+# The trust root: the values that decide pass/fail (the baseline, the warnings
+# and the baseline exit) are kept here, NOT in the record under the worktree's
+# git common dir, which the stage can rewrite. It is the user's Talos home,
+# mode 0700, keyed by the run-state root so two repos never mix. The state dir
+# keeps the raw output and the section, which never decide a verdict.
+_obs_trust_root() {
+  local _home _root _id
+  _home="${TALOS_HOME:-${HOME:+$HOME/.talos}}"
+  [ -n "$_home" ] || return 1
+  _root="$(_obs_root 2>/dev/null)" || return 1
+  _id="$(printf '%s' "$_root" | cksum | awk '{print $1}')"
+  [ -n "$_id" ] || return 1
+  printf '%s/observer-trust/%s' "$_home" "$_id"
+}
+
+_obs_trust_file() {  # <issue> <role> <name>
+  local _tr
+  # Every component is validated: a caller may hold a value from a record.
+  case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+  _obs_is_role "${2:-}" || return 1
+  case "${3:-}" in ''|.|..|*/*) return 1 ;; esac
+  _tr="$(_obs_trust_root 2>/dev/null)" || return 1
+  printf '%s/%s/%s/%s.json' "$_tr" "$1" "$2" "$3"
+}
+
+# _obs_canon_dir <dir>: the physical path when it is a real directory under the
+# observers' state root, else rc 1. A textual prefix test is not enough: a path
+# with `..` components (or a symlink) passes it and then leaves the root.
+_obs_canon_dir() {
+  local _d="${1:-}" _root _croot _canon
+  [ -n "$_d" ] && [ -d "$_d" ] || return 1
+  _root="$(_obs_root 2>/dev/null)" || return 1
+  _croot="$(cd "$_root" 2>/dev/null && pwd -P)" || return 1
+  _canon="$(cd "$_d" 2>/dev/null && pwd -P)" || return 1
+  case "$_canon" in "$_croot"/*) printf '%s' "$_canon"; return 0 ;; esac
+  return 1
+}
+
 # _obs_worktree PATH -- the toplevel when PATH is empty, else PATH itself.
 _obs_worktree() {
   local _p="${1:-}"
@@ -198,6 +236,47 @@ _obs_state_write() {  # <file> <k=v...>
 }
 _obs_state_get() { python3 -I -c "$_OBS_STATE_PY" get "$1" "$2" 2>/dev/null; }
 _obs_state_open() { python3 -I -c "$_OBS_STATE_PY" open "$1" 2>/dev/null; }
+
+# The trust record: written once at start, read at finish. Only these values
+# decide a verdict, and they live outside the checkout (see _obs_trust_root).
+IFS= read -r -d '' _OBS_TRUST_PY <<'TALOS_TRUST_PY' || true
+import json, os, sys
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "write":
+    data = {
+        "baseline": json.loads(os.environ.get("TALOS_TRUST_BASELINE") or "[]"),
+        "warnings": json.loads(os.environ.get("TALOS_TRUST_WARNINGS") or "[]"),
+        "baseline_rc": int(os.environ.get("TALOS_TRUST_BASELINE_RC") or "0"),
+    }
+    d = os.path.dirname(path)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, sort_keys=True)
+    os.replace(tmp, path)
+elif mode == "get":
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        sys.exit(1)
+    if not isinstance(data, dict):
+        sys.exit(1)
+    v = data.get(sys.argv[3])
+    if isinstance(v, (list, dict)):
+        print(json.dumps(v))
+    elif isinstance(v, bool):
+        print("1" if v else "0")
+    elif v is not None:
+        print(v)
+TALOS_TRUST_PY
+
+_obs_trust_write() {  # <file> <baseline-json> <warnings-json> <baseline-rc>
+  TALOS_TRUST_BASELINE="$2" TALOS_TRUST_WARNINGS="$3" TALOS_TRUST_BASELINE_RC="$4" \
+    python3 -I -c "$_OBS_TRUST_PY" write "$1" 2>/dev/null
+}
+_obs_trust_get() { python3 -I -c "$_OBS_TRUST_PY" get "$1" "$2" 2>/dev/null; }
 
 # ── findings: parse, validate, redact, cap, render ──────────────────────────
 # One python program: the collect schema, the redaction rules and the caps are
@@ -437,6 +516,9 @@ _obs_stop_run() {
   local _stop="$7" _timeout="$8" _wt="$9" _base="${10}" _lane="${11}"
   [ -n "$_wt" ] && [ -d "$_wt" ] || _wt="${TALOS_WORKTREE_PATH:-$PWD}"
   _timeout="$(talos_pos_int "$_timeout" 60)"
+  # Never touch a directory that is not physically under the state root: the
+  # caller's path may come from an agent-writable record.
+  _sd="$(_obs_canon_dir "$_sd")" || return 0
   if [ -n "$_stop" ]; then
     _obs_export_env "$_name" "$_id" "$_issue" "$_pr" "$_role" "$_lane" "$_wt" "$_base" "$_sd"
     _obs_run "$_stop" "$_timeout" "$_sd.stop.out" "$_sd.stop.err" "$_wt" 2>/dev/null || true
@@ -454,26 +536,25 @@ _obs_stop_run() {
 _obs_stop_one() {
   local _sf="$1" _name _id _role _issue _pr _sd _stop _timeout _wt _base _lane
   [ -f "$_sf" ] || return 0
-  _name="$(_obs_state_get "$_sf" name)"
+  # The record is agent-writable: only its filename is a safe identity (the
+  # glob reaches direct children of the role dir, never a path with `..`).
+  _name="${_sf##*/}"; _name="${_name%.json}"
   _id="$(_obs_state_get "$_sf" id)"
   _role="$(_obs_state_get "$_sf" role)"
   _issue="$(_obs_state_get "$_sf" issue)"
   _pr="$(_obs_state_get "$_sf" pr)"
-  _sd="$(_obs_state_get "$_sf" state_dir)"
-  # The record is agent-writable: never retire a directory outside the
-  # observers' state root (a forged state_dir could name $HOME). The
-  # canonical path is the record's own role dir.
-  case "$_sd" in
-    "$(_obs_root 2>/dev/null)"/*) ;;
-    *) _sd="${_sf%.json}.state" ;;
-  esac
-  _stop="$(_obs_state_get "$_sf" stop_cmd)"
-  _timeout="$(_obs_state_get "$_sf" timeout_s)"
+  # The state dir is the record's own canonical sibling, never a path the
+  # record names.
+  _sd="${_sf%.json}.state"
+  # The command and its timeout come from CONFIG, never from the record.
+  _stop="$(_obs_field_for "$_role" "$_name" stop 2>/dev/null)" || _stop=""
+  _timeout="$(talos_pos_int "$(_obs_field_for "$_role" "$_name" timeout 2>/dev/null)" 60)"
   _wt="$(_obs_state_get "$_sf" worktree)"
   _base="$(_obs_state_get "$_sf" base)"
   _lane="$(_obs_state_get "$_sf" lane)"
   _obs_stop_run "$_name" "$_id" "$_role" "$_issue" "$_pr" "$_sd" "$_stop" \
     "$_timeout" "$_wt" "$_base" "$_lane"
+  rm -f "$(_obs_trust_file "$_issue" "$_role" "$_name" 2>/dev/null)" 2>/dev/null || true
   rm -f "$_sf"
   return 0
 }
@@ -492,7 +573,7 @@ _obs_rebuild_env() {
     _obs_state_open "$_sf" || continue
     _swt="$(_obs_state_get "$_sf" worktree)"
     [ -n "$_swt" ] && [ "$_swt" = "$_wt" ] || continue
-    _sd="$(_obs_state_get "$_sf" state_dir)"
+    _sd="${_sf%.json}.state"
     [ -n "$_sd" ] && [ -f "$_sd/observer.env" ] || continue
     _env="$_env$(cat "$_sd/observer.env")"$'\n'
   done
@@ -606,6 +687,8 @@ _obs_start() {
     _sf="$_root/$_issue/$_role/$_O_NAME.json"
     _sd="$_root/$_issue/$_role/$_O_NAME.state"
     rm -rf "$_sd"
+    rm -f "$_root/$_issue/$_role/start-warnings.$_O_NAME"
+    rm -f "$(_obs_trust_file "$_issue" "$_role" "$_O_NAME" 2>/dev/null)" 2>/dev/null || true
     mkdir -p "$_sd" || continue
     _id="$_issue-$_role-$_O_NAME-$_ts"
     # finish recovers the id from here if the state file is deleted.
@@ -623,7 +706,7 @@ _obs_start() {
       fi
       echo "warning: observer $_O_NAME unavailable (state write failed)" >&2
       printf 'observer %s unavailable (state write failed)\n' "$_O_NAME" \
-        >> "$_root/$_issue/$_role/start-warnings"
+        >> "$_root/$_issue/$_role/start-warnings.$_O_NAME"
       rm -rf "$_sd"
       continue
     fi
@@ -639,7 +722,7 @@ _obs_start() {
       fi
       _OBS_WARNINGS="[\"observer $_O_NAME unavailable (start exited $_OBS_RC)\"]"
       echo "warning: observer $_O_NAME unavailable (start exited $_OBS_RC)" >&2
-      printf 'observer %s unavailable (start exited %s)\n' "$_O_NAME" "$_OBS_RC" >> "$_root/$_issue/$_role/start-warnings"
+      printf 'observer %s unavailable (start exited %s)\n' "$_O_NAME" "$_OBS_RC" >> "$_root/$_issue/$_role/start-warnings.$_O_NAME"
       _OBS_OPEN=1
       _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
         "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
@@ -675,6 +758,21 @@ _obs_start() {
     fi
     rm -f "$_out" "$_err"
     [ -f "$_sd/baseline.json" ] || printf '%s' "$_OBS_BASELINE" > "$_sd/baseline.json"
+    # The values that decide the verdict go to the trust record, outside the
+    # worktree; the record under the git common dir never decides one.
+    if ! _obs_trust_write "$(_obs_trust_file "$_issue" "$_role" "$_O_NAME")" \
+         "$_OBS_BASELINE" "$_OBS_WARNINGS" "$_OBS_BASELINE_RC"; then
+      if [ "$_O_ON_ERROR" = "fail" ]; then
+        echo "observer $_O_NAME trust write failed" >&2
+        _obs_stop_one "$_sf"
+        exit 10
+      fi
+      echo "warning: observer $_O_NAME unavailable (trust write failed)" >&2
+      printf 'observer %s unavailable (trust write failed)\n' "$_O_NAME" \
+        >> "$_root/$_issue/$_role/start-warnings.$_O_NAME"
+      _obs_stop_one "$_sf"
+      continue
+    fi
     _obs_state_write "$_sf" "name=$_O_NAME" "role=$_role" "issue=$_issue" "pr=$_pr" \
       "id=$_id" "worktree=$_wt" "base=$_base" "lane=$_lane" "state_dir=$_sd" \
       "stop_cmd=$_O_STOP" "timeout_s=$_O_TIMEOUT" "collect_cmd=$_O_COLLECT" \
@@ -704,10 +802,12 @@ _obs_finish() {
   _root="$(_obs_root 2>/dev/null)" || _root=""
   [ -n "$_root" ] || { echo "result=ok"; echo "section=-"; return 0; }
 
-  local _findings_json="[]" _last_dir="" _done_names=" "
+  local _findings_json="[]" _last_dir="" _done_names=" " _tf
   for _sf in "$_root/$_issue/$_role"/*.json; do
     [ -f "$_sf" ] || continue
-    _name="$(_obs_state_get "$_sf" name)"
+    # The record is agent-writable: its filename is the safe identity (a glob
+    # reaches direct children only), never the name field it holds.
+    _name="${_sf##*/}"; _name="${_name%.json}"
     _done_names="$_done_names$_name "
     _id="$(_obs_state_get "$_sf" id)"
     _issuef="$(_obs_state_get "$_sf" issue)"
@@ -728,14 +828,16 @@ _obs_finish() {
     _out="$_sd.finish.out"; _err="$_sd.finish.err"
     _obs_run "$_collect" "$_timeout" "$_out" "$_err" "$_wt"
     _warnfile="$_sd/warnings"
-    # The record start wrote BEFORE the agent ran is the truth. The side files
-    # are agent-writable, so they may only add warnings (fail closed): a
-    # deleted, edited or unreadable record is an observer error, never "no
-    # findings", and a forged baseline can never hide a new finding.
+    # The trust record start wrote BEFORE the agent ran is the truth, and it
+    # lives outside the worktree. The record and the side files here are
+    # agent-writable, so they may only add warnings (fail closed): a missing or
+    # unreadable trust record is an observer error, never "no findings", and a
+    # forged baseline can never hide a new finding.
     _trust_ok=1
-    _baseline_json="$(_obs_state_get "$_sf" baseline)"
-    _warnings_json="$(_obs_state_get "$_sf" warnings)"
-    _baseline_rc="$(_obs_state_get "$_sf" baseline_rc)"
+    _tf="$(_obs_trust_file "$_issue" "$_role" "$_name")"
+    _baseline_json="$(_obs_trust_get "$_tf" baseline)"
+    _warnings_json="$(_obs_trust_get "$_tf" warnings)"
+    _baseline_rc="$(_obs_trust_get "$_tf" baseline_rc)"
     case "$_baseline_json" in \[*) ;; *) _trust_ok=0; _baseline_json="[]" ;; esac
     case "$_warnings_json" in \[*) ;; *) _trust_ok=0; _warnings_json="[]" ;; esac
     case "$_baseline_rc" in ''|*[!0-9]*) _trust_ok=0; _baseline_rc=1 ;; esac
@@ -767,7 +869,6 @@ sys.exit(0 if a == b else 1)
       _trust_ok=0
     fi
     [ ! -s "$_warnfile" ] || cat "$_warnfile" >> "$_warnfile.case"
-    [ ! -s "$_root/$_issue/$_role/start-warnings" ] || cat "$_root/$_issue/$_role/start-warnings" >> "$_warnfile.case"
     [ "$_trust_ok" -eq 1 ] || printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
     [ "$_baseline_rc" -eq 0 ] || printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
     _count=0
@@ -830,21 +931,31 @@ sys.exit(0 if a == b else 1)
   # observer": the state dir is agent-writable, so a deleted record must not
   # turn a fail policy into a pass. stop still runs, best effort, from the
   # config and the id kept in the state dir.
-  local _record _miss_id _miss_wt _miss_base _miss_lane
+  local _record _miss_id _miss_wt _miss_base _miss_lane _miss_warn
   while IFS= read -r _record; do
     [ -n "$_record" ] || continue
     _obs_split "$_record"
     case "$_done_names" in *" $_O_NAME "*) continue ;; esac
     _sf="$_root/$_issue/$_role/$_O_NAME.json"
     [ -f "$_sf" ] && continue
-    # start already warned and stopped this one under on_error=warn. Under
-    # on_error=fail the file is agent-writable, so it never skips the fail.
-    if [ "$_O_ON_ERROR" = "warn" ] \
-      && grep -qF "observer $_O_NAME unavailable" "$_root/$_issue/$_role/start-warnings" 2>/dev/null; then
-      continue
-    fi
+    # start already warned and stopped this one under on_error=warn: say so
+    # on the stage and move on. Under on_error=fail the file is
+    # agent-writable, so it never skips the fail.
     _name="$_O_NAME"; _on_error="$_O_ON_ERROR"
     _sd="$_root/$_issue/$_role/$_O_NAME.state"
+    mkdir -p "$_sd" 2>/dev/null || true
+    _miss_warn=""
+    [ ! -s "$_root/$_issue/$_role/start-warnings.$_O_NAME" ] \
+      || _miss_warn="$(head -n 1 "$_root/$_issue/$_role/start-warnings.$_O_NAME" 2>/dev/null)"
+    if [ "$_on_error" = "warn" ] && [ -n "$_miss_warn" ]; then
+      echo "warning=$_miss_warn"
+      printf '<!-- talos:observer-findings -->\n### Observer findings (stage: %s, observer: %s)\nwarning: %s\n' \
+        "$_role" "$_name" "$_miss_warn" > "$_sd/section.md" 2>/dev/null || true
+      [ ! -s "$_sd/section.md" ] || _section="$_section$(cat "$_sd/section.md")"$'\n'
+      rm -f "$(_obs_trust_file "$_issue" "$_role" "$_name" 2>/dev/null)" 2>/dev/null || true
+      _obs_rebuild_env "${TALOS_WORKTREE_PATH:-$PWD}"
+      continue
+    fi
     _miss_id="$(cat "$_sd/id" 2>/dev/null || true)"
     [ -n "$_miss_id" ] || _miss_id="$_issue-$_role-$_name-0"
     _miss_wt="${TALOS_WORKTREE_PATH:-$PWD}"
@@ -862,6 +973,7 @@ sys.exit(0 if a == b else 1)
     fi
     _obs_stop_run "$_name" "$_miss_id" "$_role" "$_issue" "$_pr" "$_sd" \
       "$_O_STOP" "$_O_TIMEOUT" "$_miss_wt" "$_miss_base" "$_miss_lane"
+    rm -f "$(_obs_trust_file "$_issue" "$_role" "$_name" 2>/dev/null)" 2>/dev/null || true
     _obs_rebuild_env "$_miss_wt"
   done <<EOF
 $(_obs_list "$_role")
@@ -876,7 +988,7 @@ EOF
     echo "section=-"
   fi
   printf '%s' "$_findings_json" > "$_root/$_issue/last.json" 2>/dev/null || true
-  rm -f "$_root/$_issue/$_role/start-warnings"
+  rm -f "$_root/$_issue/$_role"/start-warnings.*
   return 0
 }
 
