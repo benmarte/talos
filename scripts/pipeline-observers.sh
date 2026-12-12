@@ -797,8 +797,12 @@ _obs_finish() {
     case "$_done_names" in *" $_O_NAME "*) continue ;; esac
     _sf="$_root/$_issue/$_role/$_O_NAME.json"
     [ -f "$_sf" ] && continue
-    # start already warned and stopped this one under on_error=warn.
-    grep -qF "observer $_O_NAME unavailable" "$_root/$_issue/$_role/start-warnings" 2>/dev/null && continue
+    # start already warned and stopped this one under on_error=warn. Under
+    # on_error=fail the file is agent-writable, so it never skips the fail.
+    if [ "$_O_ON_ERROR" = "warn" ] \
+      && grep -qF "observer $_O_NAME unavailable" "$_root/$_issue/$_role/start-warnings" 2>/dev/null; then
+      continue
+    fi
     _name="$_O_NAME"; _on_error="$_O_ON_ERROR"
     _sd="$_root/$_issue/$_role/$_O_NAME.state"
     _miss_id="$(cat "$_sd/id" 2>/dev/null || true)"
