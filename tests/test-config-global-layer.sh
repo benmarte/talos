@@ -87,6 +87,7 @@ merge.generated_paths
 merge.queue_precheck
 merge.required_checks
 merge.union_paths
+observers
 pipeline.risk_areas
 qa.browser
 qa.unverifiable

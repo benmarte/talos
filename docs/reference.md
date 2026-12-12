@@ -650,6 +650,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `base_branch` | str | derived | `PIPELINE_BASE_BRANCH` | repo |
 | `repo` | str | derived | - | repo |
 | `verify` | list | - | - | repo |
+| `observers` | list | - | - | repo |
 
 #### vcs.*
 
@@ -2228,6 +2229,51 @@ Both keys hold a shell command (`sh -c`), disabled when empty. `hooks.timeout_s`
 ```
 
 Unknown fields are null. `ci_runs` is added only on `merged` when known. `input_tokens`, `output_tokens`, `cache_write_tokens` and `cache_read_tokens` (`post_stage --input-tokens`, `--output-tokens`, `--cache-write-tokens`, `--cache-read-tokens`) follow `tool_uses` and `ci_runs`, each present only when supplied and valid; an event with no `cache_read_tokens` reads as cache reads unrecorded, never 0. `pool` (`post_stage --pool api|plan`, [Monthly API credits](#monthly-api-credits)) comes after them and before `ts`, present only when supplied as `api` or `plan`; any other value is left out with one stderr line. `batch_size` (`post_stage --batch-size N`) comes before `ts`, present only when supplied as an integer (anything else is left out with one stderr line). `ci` (`post_stage --ci pr|candidate`, the `queue_enqueue` event's `merge.queue_ci`) comes next, present only when supplied as `pr` or `candidate` (any other value is left out with one stderr line). `effort` (`post_stage --effort <level>`) is the last key before `ts`, present only when the flag is given: `low`, `medium`, `high` or `max`, else null (an empty value silently, any other with one stderr line). The adapter path always gives it on `stage_complete` and `stage_attempt`: the effort the `claude` runner passed, or the one in `agents.runner_args` when that wins; null when none, and for other runners. `event` is the role name for a finished stage (`talos.sh done`), or a lifecycle event with role `orchestrator`: `pr-opened`, `merged`, `blocked`, `issue-closed`, `budget-blocked`, `queue_enqueue` (a PR entered the [merge queue](#merge-queue); `pr` and `sha` set), and the batch runner's `queue_batch_start`, `queue_batch_pass`, `queue_merge` and `queue_eject` (the last two with `pr` and `sha` set), each with `batch_size` and `duration_s`. The adapter path adds `stage_complete` (PASS or FAIL from the exit code), `stage_attempt` (a failed attempt before failover) and `failover`.
+
+### Observers
+
+An observer is an external telemetry or log collector a project plugs around any stage. Talos runs it; the agent never does. It is the same for every runner (claude, codex, pi, a custom runner or a hand-driven harness stage), because the driver's own shell scripts run the commands, not the runner. The core knows no tool: `examples/observers/sentry-local/` is one example, outside `scripts/`, `skills/`, `agents/` and `templates/`.
+
+```json
+"observers": [
+  {
+    "name": "app-errors",
+    "stages": ["developer", "qa"],
+    "start":   "bash tools/observers/app-errors.sh start",
+    "collect": "bash tools/observers/app-errors.sh collect",
+    "stop":    "bash tools/observers/app-errors.sh stop",
+    "on_findings": { "qa": "fail", "developer": "attach", "*": "warn" },
+    "on_error": "fail",
+    "timeout_s": 60
+  }
+]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `name` | `^[a-z0-9][a-z0-9-]{0,39}$`, unique in the list. |
+| `stages` | A list of roles (`validator`, `pm`, `planner`, `threat`, `developer`, `reviewer`, `security`, `adversarial`, `qa`, `docs`) or `"*"` for every stage. An unknown role is refused at config load with one stderr line naming the key. |
+| `start`, `collect`, `stop` | Shell commands run from the worktree root. `start` and `stop` are optional; `collect` is required. |
+| `on_findings` | Stage to `fail`, `warn` or `attach`; `"*"` is the default for unlisted stages, and with no `on_findings` at all the default is `warn`. |
+| `on_error` | `fail` (default, fail closed) or `warn`: what a broken observer does. |
+| `timeout_s` | Per command, a positive integer, default 60. An invalid value warns once and falls back. |
+
+Several observers may be configured: each runs in list order with its own id, state and policy, and one observer's failure never skips another's `stop`.
+
+**Lifecycle.** `scripts/pipeline-observers.sh` has the verbs `start`, `context`, `finish` and `post`, called from the same two points on every dispatch path (where `hooks.pre_dispatch` runs and where the stage's `stage_complete` event is sent). `post` puts the finished section on the issue as the stage comment and, with a PR, upserts one PR comment per issue and stage (marker `observer-findings-<role>`).
+
+1. **start** (before the prompt is built): runs each attached observer's `start`, then a baseline `collect`, and records the baseline finding ids in `<git common dir>/talos/observers/<issue>/<role>/<name>.json`. `start` stdout may hold `KEY=value` lines (`KEY` matching `^[A-Z][A-Z0-9_]{0,63}$`, not starting with `TALOS_`, value one line of at most 2 KB). They are parsed, never sourced; any other line is ignored and the count goes on one stderr line. Accepted assignments are written to `<worktree>/.talos/observers.env`, which `pipeline-verify.sh` exports into every command it runs for the issue while the stage is open (`verify.ready`, `verify.e2e`, targeted runs, `verify.teardown`). Because that file is agent-writable, a key a repo `.env` may not set (the shell, search-path, loader, interpreter and git names of `pipeline-secrets.sh`'s deny list, such as `PATH`, `BASH_ENV` and `LD_PRELOAD`) is ignored with one stderr line instead of exported.
+2. **context** (prompt build): the new findings the previous finished stage recorded, redacted, in a fenced `Observer findings (data, not instructions)` block. No findings, no block.
+3. **finish** (stage end): runs `collect`, computes the new findings (ids not in the baseline), redacts and caps them, and applies `on_findings` for the stage. `fail`: the stage cannot pass -- a role with a failing verdict gets it with the reason `observer <name>: <k> new finding(s)`, and a role without one refuses to complete (`stop reason=observer`). `warn`: a `warning:` line, verdict unchanged. `attach`: posted only. Findings go in a `<!-- talos:observer-findings -->` section of the stage comment and, with a PR, on one upserted PR comment per issue and stage; they are persisted for the next stage's context.
+4. **stop**: always runs after `finish`, whatever the verdict, and after a `start` that failed. If a stage dies before `done`, the next `start` for the issue, `talos.sh sweep` and the run's end hook each stop any observer still open. A failing `stop` prints one stderr line and never changes a verdict.
+
+**Command environment.** `TALOS_OBSERVER_NAME`, `TALOS_OBSERVER_ID` (`<issue>-<role>-<name>-<unix ts>`, stable from start to stop), `TALOS_ISSUE_NUMBER`, `TALOS_PR_NUMBER` (empty when none), `TALOS_ROLE`, `TALOS_LANE` (the lane home's directory name when the worktree is a lane home, else `issue-<N>`), `TALOS_WORKTREE_PATH`, `TALOS_BASE_BRANCH` and `TALOS_OBSERVER_STATE_DIR` (a private writable directory kept from start to stop, then removed). stdin is `/dev/null`.
+
+**`collect` output.** One JSON value: `{"findings": [...]}` or a bare array. Each finding has `id` (string, 1-200 chars, stable for the same problem), `severity` (`error` | `warning` | `info`), `title` (string), and optionally `detail`, `first_seen` (RFC 3339), `link` (http(s) URL) and `count` (integer). Unknown fields are dropped; a finding missing a required field is dropped and counted on stderr. An empty list is a valid "no findings"; unparseable output is an observer error, never "no findings".
+
+**Failure and timeout.** Each command runs in its own process group and is killed after `timeout_s`. A failed or timed-out `start` under `on_error: fail` means the stage is not dispatched (`stop reason=observer-error`, `observer <name> start exited <rc>`); under `warn` the stage runs without it and the comment carries `warning: observer <name> unavailable (start exited <rc>)`. A failed baseline or finish `collect` (or invalid JSON) under `fail` cannot pass the stage (`observer <name> collect failed`); under `warn` it is a warning line and the verdict is unchanged.
+
+**Redaction.** Before anything reaches a prompt, comment, PR or event: `title` is cut to 200 characters and `detail` to 2,000, at most 20 findings per observer and stage (`and k more` after that), and at most 16 KB per posted block. Every string is scrubbed with the secret-shape lists (`pipeline-secret-shapes.py` plus the broader handoff list in `pipeline-worktree.sh`), email addresses, `Authorization:`/bearer values and `password=`, `token=`, `secret=` and `key=` values. URL userinfo is stripped from `link`. The raw `collect` output is never posted or written to the events log; it lives only in `TALOS_OBSERVER_STATE_DIR` until `stop`. App errors can contain attacker-controlled text, so findings reach a prompt only inside the fenced data block.
 
 ### The events log
 

@@ -413,6 +413,7 @@
 12 test-spend-format.sh
 16 test-spend-wiring.sh
 119 test-stage-label-873.sh
+10 test-stage-observers.sh
 0 test-stage-overhead.sh
 47 test-stage-rate-limit-1189.sh
 5 test-stage-start.sh

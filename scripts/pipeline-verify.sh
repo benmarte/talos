@@ -49,6 +49,17 @@
 # the branch origin/HEAD names, else main. A value already in the calling
 # environment is replaced, never read.
 #
+# Observer variables (#1341): while a stage's observers are open,
+# <toplevel>/.talos/observers.env holds the KEY=value lines their `start`
+# printed. It is parsed the same way .talos/env is (never sourced): KEY must
+# match ^[A-Z][A-Z0-9_]{0,63}$, must not start with TALOS_, and the value is one
+# line of at most 2 KB. A key a repo .env may not set (the shell, search-path,
+# loader, interpreter and git names of pipeline-secrets.sh's deny list) is
+# ignored with one stderr line: the file is agent-writable. Every other
+# accepted line is exported into the command, so a lane's app stack can start
+# pointed at the observer. Any other line is ignored; a missing file changes
+# nothing.
+#
 # With a command after `--`, that command is exec'd in the foreground (no
 # backgrounding) with the identity exported. Without one, every `verify:`
 # command from config is run in order, stopping at the first failure and
@@ -215,6 +226,40 @@ export TALOS_WORKTREE_PATH="$_worktree"
 [ -n "$_role" ] && export TALOS_ROLE="$_role"
 [ -n "$_base" ] || _base="$(_talos_resolved_base)"
 export TALOS_BASE_BRANCH="$_base"
+
+# Observer variables (#1341): <toplevel>/.talos/observers.env, written by
+# pipeline-observers.sh start, parsed line-by-line and never sourced.
+_obs_toplevel="$(git rev-parse --show-toplevel 2>/dev/null)" || _obs_toplevel=""
+_obs_envfile="${_obs_toplevel:-$PWD}/.talos/observers.env"
+if [ -f "$_obs_envfile" ]; then
+  # The deny list lives in pipeline-secrets.sh; without it no observer
+  # variable can be checked, so refuse rather than export an agent-written key.
+  if [ -f "$SCRIPT_DIR/pipeline-secrets.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$SCRIPT_DIR/pipeline-secrets.sh"
+  else
+    echo "talos: pipeline-secrets.sh missing; reinstall Talos" >&2
+    exit 1
+  fi
+  while IFS= read -r _obs_line || [ -n "$_obs_line" ]; do
+    [ -n "$_obs_line" ] || continue
+    _obs_key="${_obs_line%%=*}"
+    _obs_val="${_obs_line#*=}"
+    case "$_obs_key" in
+      ''|[!A-Z]*|*[!A-Z0-9_]*) continue ;;
+    esac
+    [ "$_obs_key" != "TALOS_" ] || continue
+    case "$_obs_key" in TALOS_*) continue ;; esac
+    [ ${#_obs_val} -le 2048 ] || continue
+    # .talos/observers.env is agent-writable: the same deny list a repo .env
+    # gets, so PATH/BASH_ENV/LD_PRELOAD and the like never reach a verify command.
+    if _talos_dotenv_denied "$_obs_key"; then
+      echo "talos:verify: ignoring unsafe observer variable $_obs_key" >&2
+      continue
+    fi
+    export "$_obs_key=$_obs_val"
+  done < "$_obs_envfile"
+fi
 
 echo "talos:verify issue=$_issue worktree=$_worktree" >&2
 

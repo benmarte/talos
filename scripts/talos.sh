@@ -4351,6 +4351,9 @@ _talos_sweep() {
   _TALOS_RL_MODE=wait
   . "$SCRIPT_DIR/pipeline-contract.sh"
   _TALOS_NOTE_KEY=sweep
+  # observers (#1341): a stage that died before `done` leaves one open; sweep
+  # stops it (best effort, it never changes the sweep's result).
+  [ ! -f "$SCRIPT_DIR/pipeline-observers.sh" ] || bash "$SCRIPT_DIR/pipeline-observers.sh" sweep >/dev/null 2>&1 || :
   _talos_emit sweep done
 
   # The scope "," acts on nothing: it only proves the list is a JSON array.
@@ -5040,7 +5043,7 @@ _talos_ci_excerpt() {
 #        [--qa-run-rc N] [--ci-sha SHA]
 _talos_prompt() {
   local _role="${1:-}" _issue="" _pr="" _shape=first _draft=0 _spec=pm _prior="" _title="" _body="" _ci="" _docs="" _rs="" _pre="" _wt="" _embed=0 _drv=0 _qrc="" _csha=""
-  local _f _h _tpl _base _td
+  local _f _h _tpl _base _td _OBS_CTX=""
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) : ;; *) _talos_stop unknown-role 2 ;; esac
   while [ "$#" -gt 0 ]; do
@@ -5122,6 +5125,15 @@ _talos_prompt() {
     python3 -I -c "$_TALOS_PRIOR_PY" "$_prior" "$_CFG_CACHE_DIR/prompt.prior" 2> /dev/null || _talos_stop render-failed
     _talos_pf PRIOR_STAGE_SUMMARY "$_CFG_CACHE_DIR/prompt.prior"
   elif [ "$_shape" != fix-round ] || [ -n "$_prior" ]; then _talos_pv PRIOR_STAGE_SUMMARY none
+  fi
+
+  # observers (#1341): Talos runs them around the stage, before the prompt is
+  # built; their context block is the previous finished stage's findings. A
+  # start failure under on_error=fail stops the dispatch here.
+  if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ]; then
+    bash "$SCRIPT_DIR/pipeline-observers.sh" start "$_role" "$_issue" \
+      ${_pr:+--pr "$_pr"} --worktree "${_wt:-$PWD}" --base "$_base" || _talos_stop observer-error
+    _OBS_CTX="$(bash "$SCRIPT_DIR/pipeline-observers.sh" context "$_role" "$_issue")"
   fi
 
   _talos_prompt_role
@@ -5455,6 +5467,11 @@ _talos_prompt_finish() {
       template-missing | file-unreadable | unknown-placeholder | value-missing | render-failed) _talos_stop "$_r" ;;
       *) _talos_stop render-failed ;;
     esac
+  fi
+  # The observers context goes on top of the hooks preamble (#1341).
+  if [ -n "$_OBS_CTX" ]; then
+    { printf '%s\n' "$_OBS_CTX"; cat "$_pf"; } > "$_CFG_CACHE_DIR/observers" \
+      && cat "$_CFG_CACHE_DIR/observers" > "$_pf" || { rm -f "${_pf:?}"; _talos_stop render-failed; }
   fi
   # The hooks.pre_dispatch text goes on top, byte for byte (the file keeps its mode).
   if [ -n "$_pre" ] && [ -n "$(cat "$_pre")" ]; then
@@ -6197,7 +6214,45 @@ _talos_done() {
   if [ "$_sf" = "-" ]; then head -c 65536 > "$_sum"; else head -c 65536 < "$_sf" > "$_sum"; fi
   [ -s "$_sum" ] || _talos_stop summary-empty
 
+  # observers (#1341): finish runs collect, posts the findings section and
+  # stops the observer. A `fail` reason either becomes the role's failing
+  # verdict (qa, reviewer, security, adversarial) or refuses the completion.
+  _obs_reason=""
+  _obs_section=""
+  if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ]; then
+    _obs_out="$(bash "$SCRIPT_DIR/pipeline-observers.sh" finish "$_role" "$_n" \
+      ${_pr:+--pr "$_pr"} --verdict "$_v" 2>/dev/null)"
+    while IFS= read -r _obs_line; do
+      case "$_obs_line" in
+        reason=*) _obs_reason="${_obs_reason:+$_obs_reason; }${_obs_line#reason=}" ;;
+        warning=*) printf 'warning: %s\n' "${_obs_line#warning=}" >&2 ;;
+        section=*) _obs_section="${_obs_line#section=}" ;;
+      esac
+    done <<EOF
+$_obs_out
+EOF
+    # The findings section goes on the stage comment and, with a PR, on one
+    # upserted PR comment. Posting never changes the verdict.
+    [ -z "$_obs_section" ] || [ "$_obs_section" = "-" ] \
+      || bash "$SCRIPT_DIR/pipeline-observers.sh" post "$_role" "$_n" "$_obs_section" \
+           ${_pr:+--pr "$_pr"} >/dev/null 2>&1 || :
+  fi
+
   case "$_v" in CHANGES | FINDINGS | FAIL | RESTAMP_FAIL | BLOCKED | ALREADY_FIXED | DUPLICATE | NEEDS_MORE_INFO | SECURITY_THREAT) _fail=1 ;; esac
+  if [ -n "$_obs_reason" ]; then
+    case "$_role" in
+      qa|reviewer|security|adversarial)
+        if [ "$_fail" -eq 0 ]; then
+          case "$_role" in
+            qa) _v=FAIL ;;
+            reviewer) _v=CHANGES ;;
+            *) _v=FINDINGS ;;
+          esac
+          _fail=1
+        fi ;;
+      *) _talos_stop observer ;;
+    esac
+  fi
 
   # What a failing verdict must set right first, before anything is announced:
   # a stale approval is stripped (RESTAMP_FAIL), and under PR_DRAFT a failed QA
@@ -6258,6 +6313,7 @@ _talos_done() {
     [ "$_RC" -eq 0 ] || _talos_warn board-failed "issue=$_n"
   fi
   _talos_notify "$_role" "#$_n" - "$_n" < "$_sum"
+  [ -z "$_obs_reason" ] || _msg="${_msg:+$_msg; }$_obs_reason"
 
   # The model reaches the hook only as one plain word: any other value is dropped.
   if [ -n "$_model" ] && ! [[ "$_model" =~ ^[A-Za-z0-9._:-]+$ ]]; then
@@ -7303,6 +7359,9 @@ print(last)' "$_TALOS_OUT" 2>/dev/null)"
   # The run_end event, before the render so the map reads it. Best effort, silent.
   [ -z "$_end" ] || [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "$_end" ${_TALOS_RUN_ISSUE:+--issue "$_TALOS_RUN_ISSUE"} >/dev/null 2>&1 || :
+  # observers (#1341): no observer stays open past the run that started it.
+  [ ! -f "$SCRIPT_DIR/pipeline-observers.sh" ] \
+    || bash "$SCRIPT_DIR/pipeline-observers.sh" sweep ${_TALOS_RUN_ISSUE:+"$_TALOS_RUN_ISSUE"} >/dev/null 2>&1 || :
   _talos_run_map end "$_end"
 }
 

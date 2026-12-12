@@ -12327,6 +12327,18 @@ if [ "$VERB" = "upsert-pr-comment" ]; then
   for _uc_m in "${TALOS_MARKERS[@]:-}"; do
     [ -n "$_uc_marker" ] && [ "$_uc_m" = "talos:$_uc_marker" ] && _uc_known=true
   done
+  # One marker per role where a verb keeps one comment per stage: the observer
+  # findings marker (talos:observer-findings) carries the role as a suffix, so
+  # each stage upserts its own comment instead of overwriting the last one.
+  if [ "$_uc_known" != true ]; then
+    case "$_uc_marker" in
+      observer-findings-*)
+        _uc_suffix="${_uc_marker#observer-findings-}"
+        case " ${TALOS_ROLES[*]:-} " in
+          *" $_uc_suffix "*) _uc_known=true ;;
+        esac ;;
+    esac
+  fi
   if [ "$_uc_known" != true ]; then
     echo "pipeline-vcs: upsert-pr-comment: --marker '$_uc_marker' is not a TALOS_MARKERS member (give the name without the talos: prefix, e.g. spend)" >&2
     exit 2

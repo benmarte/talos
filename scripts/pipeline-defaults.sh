@@ -270,6 +270,7 @@ markers.verify_authors	bool	true	-	-	repo
 hooks.pre_dispatch	str		-	-	any
 hooks.post_stage	str		-	-	any
 hooks.timeout_s	int	30	-	-	any
+observers	list		-	-	repo
 events.enabled	bool	true	-	-	any
 events.path	path	talos/events.jsonl	-	-	any
 map.enabled	bool	true	-	-	any

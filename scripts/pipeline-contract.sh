@@ -122,6 +122,7 @@ TALOS_MARKERS=(
   talos:attempt
   talos:needs-owner
   talos:reviewed
+  talos:observer-findings
   talos:qa-verdict
   talos:blocked-by
   talos:ci-rerun

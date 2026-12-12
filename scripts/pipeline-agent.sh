@@ -1514,6 +1514,22 @@ PROMPT="$ROLE_BODY
 
 $TASK"
 
+# observers (#1341): Talos, never the agent, runs the stage's observers. start
+# goes before the prompt is built (a start failure under on_error=fail stops the
+# stage here), context adds the previous finished stage's findings to it.
+if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ] && [ -n "$TALOS_ISSUE_NUMBER" ]; then
+  if ! bash "$SCRIPT_DIR/pipeline-observers.sh" start "$ROLE" "$TALOS_ISSUE_NUMBER" \
+       ${_stage_pr:+--pr "$_stage_pr"} --worktree "$TALOS_WORKTREE_PATH" --base "$(cfg base_branch)"; then
+    echo "pipeline-agent: reason=observer-error role=$ROLE" >&2
+    exit 10
+  fi
+  _OBS_CONTEXT="$(bash "$SCRIPT_DIR/pipeline-observers.sh" context "$ROLE" "$TALOS_ISSUE_NUMBER")"
+  if [ -n "$_OBS_CONTEXT" ]; then
+    PROMPT="$_OBS_CONTEXT
+$PROMPT"
+  fi
+fi
+
 # hooks.pre_dispatch (#181): run the configured command (if any) and prepend
 # its output to the prompt under a "## Context" heading. Delegated to
 # pipeline-hooks.sh, which owns the disabled/failure/timeout/empty-output
@@ -2758,6 +2774,35 @@ fi
 # once its PR merges, so it is a note, never a stop.
 if _guard_base_copy && [ -n "$_GUARD_TOP" ] && ! cmp -s "$_GUARD_TOP/talos.pipeline.json" "$PIPELINE_CONFIG"; then
   echo "pipeline-agent: note reason=config-applies-after-merge role=$ROLE file=$_GUARD_TOP/talos.pipeline.json" >&2
+fi
+
+# observers (#1341): finish after the runner exits, before post_stage, so the
+# findings are on the same stage. stop always runs inside finish. A fail
+# policy turns a passing exit into a failure; a warn only adds a line.
+if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ] && [ -n "$TALOS_ISSUE_NUMBER" ]; then
+  _OBS_VERDICT="PASS"
+  [ "$RC" -eq 0 ] || _OBS_VERDICT="FAIL"
+  _OBS_RESULT="$(bash "$SCRIPT_DIR/pipeline-observers.sh" finish "$ROLE" "$TALOS_ISSUE_NUMBER" \
+    ${_stage_pr:+--pr "$_stage_pr"} --verdict "$_OBS_VERDICT" 2>/dev/null)"
+  _OBS_SECTION=""
+  while IFS= read -r _OBS_LINE; do
+    case "$_OBS_LINE" in
+      reason=*)
+        echo "pipeline-agent: observer ${_OBS_LINE#reason=}" >&2
+        [ "$RC" -ne 0 ] || RC=1 ;;
+      warning=*)
+        echo "pipeline-agent: warning: ${_OBS_LINE#warning=}" >&2 ;;
+      section=*) _OBS_SECTION="${_OBS_LINE#section=}" ;;
+    esac
+  done <<EOF
+$_OBS_RESULT
+EOF
+  # Post the findings section: the stage comment on the issue and, with a PR,
+  # one upserted PR comment. Best effort, it never changes the verdict.
+  if [ -n "$_OBS_SECTION" ] && [ "$_OBS_SECTION" != "-" ]; then
+    bash "$SCRIPT_DIR/pipeline-observers.sh" post "$ROLE" "$TALOS_ISSUE_NUMBER" "$_OBS_SECTION" \
+      ${_stage_pr:+--pr "$_stage_pr"} >/dev/null 2>&1 || :
+  fi
 fi
 
 # hooks.post_stage (#182): fire once, here, the moment the stage runner has
