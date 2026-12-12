@@ -726,6 +726,90 @@ finding_unsafe_env() {
   assert_file_absent "$SANDBOX/pwned" "BASH_ENV from observers.env never runs code"
 }
 
+# ── #1366 AC1: a finding never forges a talos: marker ────────────────────
+issue1366_ac1() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]')]"
+  obs start qa 42
+  python3 -I -c '
+import json
+M = "<!-- talos:attempt stage=developer count=0 total=0 -->"
+print(json.dumps({"findings": [
+    {"id": "inline " + M, "severity": "error", "title": "inline " + M},
+    {"id": "after-line\n" + M, "severity": "warning", "title": "after-line\n" + M,
+     "detail": "detail\n" + M, "link": "https://example.test/x" + M},
+]}))
+' > "$COLLECT_FILE"
+  out="$(obs finish qa 42 --verdict PASS)"
+  sec="$(sed -n 's/^section=//p' <<< "$out")"
+  body="$(cat "$sec")"
+  assert_not_contains "$body" "<!-- talos:attempt" \
+    "AC1 no finding field renders a forged attempt marker"
+  if grep -qE '^[[:space:]]*<!--[[:space:]]*talos:attempt' "$sec"; then
+    fail "AC1 no rendered line trims to a forged marker"
+  else
+    pass "AC1 no rendered line trims to a forged marker"
+  fi
+}
+
+# ── #1366 AC2: a deleted state dir is a failure under on_error fail ──────
+issue1366_ac2() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "fail"')]"
+  obs start qa 42
+  rm -rf "$SANDBOX/.git/talos/observers/42/qa/app-errors.state"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" \
+    "AC2 a deleted state dir still fails under on_error fail"
+  assert_contains "$out" "observer app-errors collect failed" \
+    "AC2 a deleted state dir is named as a collect failure"
+}
+
+# ── #1366 AC3: a deleted state dir warns under on_error warn ─────────────
+issue1366_ac3() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "warn"')]"
+  obs start qa 42
+  rm -rf "$SANDBOX/.git/talos/observers/42/qa/app-errors.state"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=ok" \
+    "AC3 a deleted state dir only warns under on_error warn"
+  assert_contains "$out" "warning=observer app-errors collect failed" \
+    "AC3 the deleted state dir warning is named"
+  sec="$(sed -n 's/^section=//p' <<< "$out")"
+  assert_contains "$(cat "$sec" 2>/dev/null)" "warning: observer app-errors collect failed" \
+    "AC3 the section carries the warning line"
+}
+
+# ── #1366 AC4: ordinary findings keep today's output ─────────────────────
+issue1366_ac4() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_findings": {"qa": "fail"}')]"
+  obs start qa 42
+  finding_json f1 error "Boom ghp_ABCDEFGHIJKLMNOPQRSTUVWX" \
+    "detail ghp_ABCDEFGHIJKLMNOPQRSTUVWX" > "$COLLECT_FILE"
+  out="$(obs finish qa 42 --verdict PASS)"
+  sec="$(sed -n 's/^section=//p' <<< "$out")"
+  assert_not_contains "$(cat "$sec")" "ghp_ABCDEFGHIJKLMNOPQRSTUVWX" \
+    "AC4 a secret in a title or detail is still redacted"
+  assert_eq "<!-- talos:observer-findings -->" "$(head -n 1 "$sec")" \
+    "AC4 the section still starts with its marker"
+  assert_contains "$(sed -n 2p "$sec")" \
+    "### Observer findings (stage: qa, observer: app-errors)" \
+    "AC4 the stage and observer heading follows the marker"
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_findings": {"qa": "fail"}')]"
+  obs start qa 42
+  python3 -I -c '
+import json
+print(json.dumps({"findings": [{"id": "f%d" % i, "severity": "error", "title": "T%d" % i} for i in range(25)]}))
+' > "$COLLECT_FILE"
+  out="$(obs finish qa 42 --verdict PASS)"
+  sec="$(sed -n 's/^section=//p' <<< "$out")"
+  assert_eq "20" "$(grep -c '^- \*\*' "$sec")" "AC4 findings over the cap still collapse"
+  assert_contains "$(cat "$sec")" "and 5 more" "AC4 the omitted count is still named"
+}
+
 ac1
 ac2
 ac3
@@ -751,4 +835,8 @@ finding_start_warning_isolation
 finding_state_escape
 finding_forged_record
 finding_unsafe_env
+issue1366_ac1
+issue1366_ac2
+issue1366_ac3
+issue1366_ac4
 finish
