@@ -325,6 +325,16 @@ def redact_link(value):
     return USERINFO.sub(r"\1", out)
 
 
+MARKER_OPEN = re.compile(r"<!--")
+
+
+def sanitize(value):
+    # A finding is data: it must never open an HTML comment a marker reader
+    # would trust, whatever whitespace or newline follows the opener. Escaping
+    # the opener keeps the text readable and no `<!-- ... talos:` can form.
+    return MARKER_OPEN.sub("&lt;!--", value)
+
+
 def parse(text):
     """(findings, dropped) or None when the output is not the schema at all."""
     try:
@@ -361,16 +371,16 @@ def parse(text):
 def capped(findings):
     out = []
     for f in findings[:20]:
-        g = {"id": redact(f["id"])[:200], "severity": f["severity"],
-             "title": redact(f["title"])[:200]}
+        g = {"id": sanitize(redact(f["id"]))[:200], "severity": f["severity"],
+             "title": sanitize(redact(f["title"]))[:200]}
         if f.get("detail"):
-            g["detail"] = redact(f["detail"])[:2000]
+            g["detail"] = sanitize(redact(f["detail"]))[:2000]
         if f.get("link"):
-            g["link"] = redact_link(f["link"])[:500]
+            g["link"] = sanitize(redact_link(f["link"]))[:500]
         if f.get("count") is not None:
             g["count"] = f["count"]
         if f.get("first_seen"):
-            g["first_seen"] = redact(f["first_seen"])[:100]
+            g["first_seen"] = sanitize(redact(f["first_seen"]))[:100]
         out.append(g)
     return out, max(0, len(findings) - 20)
 
@@ -379,7 +389,7 @@ def render(name, role, findings, more, warnings, max_bytes=16384):
     lines = ["<!-- talos:observer-findings -->",
              "### Observer findings (stage: %s, observer: %s)" % (role, name)]
     for w in warnings:
-        lines.append("warning: " + w)
+        lines.append("warning: " + sanitize(w))
     for f in findings:
         lines.append("- **[%s] %s** (`%s`)" % (f["severity"], f["title"], f["id"]))
         if f.get("detail"):
@@ -798,7 +808,7 @@ _obs_finish() {
   _obs_is_role "$_role" || { _obs_usage; exit 2; }
   case "$_issue" in ''|*[!0-9]*) _obs_usage; exit 2 ;; esac
   local _root _sf _wt="" _sd _name _id _issuef _prf _collect _timeout _base _lane
-  local _policy _on_error _out _err _count _section="" _result=ok _warnfile
+  local _policy _on_error _out _err _count _section="" _result=ok _warnfile _warn_case _warn_sink_failed
   _root="$(_obs_root 2>/dev/null)" || _root=""
   [ -n "$_root" ] || { echo "result=ok"; echo "section=-"; return 0; }
 
@@ -828,6 +838,15 @@ _obs_finish() {
     _out="$_sd.finish.out"; _err="$_sd.finish.err"
     _obs_run "$_collect" "$_timeout" "$_out" "$_err" "$_wt"
     _warnfile="$_sd/warnings"
+    # A deleted or unwritable state dir must never read as "no warning":
+    # recreate it, and fall back to a private temp sink if that fails.
+    mkdir -p "$_sd" 2>/dev/null || true
+    _warn_case="$_warnfile.case"
+    _warn_sink_failed=0
+    if ! : > "$_warn_case" 2>/dev/null; then
+      _warn_case="$(mktemp "${TMPDIR:-/tmp}/talos-observer-warn.XXXXXX" 2>/dev/null)" || _warn_case=/dev/null
+      _warn_sink_failed=1
+    fi
     # The trust record start wrote BEFORE the agent ran is the truth, and it
     # lives outside the worktree. The record and the side files here are
     # agent-writable, so they may only add warnings (fail closed): a missing or
@@ -841,7 +860,7 @@ _obs_finish() {
     case "$_baseline_json" in \[*) ;; *) _trust_ok=0; _baseline_json="[]" ;; esac
     case "$_warnings_json" in \[*) ;; *) _trust_ok=0; _warnings_json="[]" ;; esac
     case "$_baseline_rc" in ''|*[!0-9]*) _trust_ok=0; _baseline_rc=1 ;; esac
-    : > "$_warnfile.case"
+    [ "$_warn_sink_failed" -eq 0 ] || _trust_ok=0
     printf '%s' "$_warnings_json" | python3 -I -c '
 import json, sys
 try:
@@ -853,7 +872,7 @@ if not isinstance(d, list):
 for x in d:
     if isinstance(x, str) and "\n" not in x:
         print(x)
-' >> "$_warnfile.case" 2>/dev/null || _trust_ok=0
+' >> "$_warn_case" 2>/dev/null || _trust_ok=0
     # baseline.json is written at start: a missing or disagreeing copy is
     # tampering, not an empty baseline.
     printf '%s' "$_baseline_json" > "$_sd/baseline.trusted" 2>/dev/null || _trust_ok=0
@@ -868,23 +887,23 @@ sys.exit(0 if a == b else 1)
 ' "$_sd/baseline.json" "$_sd/baseline.trusted" 2>/dev/null; then
       _trust_ok=0
     fi
-    [ ! -s "$_warnfile" ] || cat "$_warnfile" >> "$_warnfile.case"
-    [ "$_trust_ok" -eq 1 ] || printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
-    [ "$_baseline_rc" -eq 0 ] || printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
+    [ ! -s "$_warnfile" ] || cat "$_warnfile" >> "$_warn_case"
+    [ "$_trust_ok" -eq 1 ] || printf 'observer %s collect failed\n' "$_name" >> "$_warn_case"
+    [ "$_baseline_rc" -eq 0 ] || printf 'observer %s collect failed\n' "$_name" >> "$_warn_case"
     _count=0
     if [ "$_OBS_RC" -ne 0 ]; then
-      printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
+      printf 'observer %s collect failed\n' "$_name" >> "$_warn_case"
     else
-      if _count="$(TALOS_OBS_SCRIPTS="$SCRIPT_DIR" TALOS_OBS_WARNFILE="$_warnfile.case" \
+      if _count="$(TALOS_OBS_SCRIPTS="$SCRIPT_DIR" TALOS_OBS_WARNFILE="$_warn_case" \
            python3 -I -c "$_OBS_FINDINGS_PY" finish "$_out" "$_sd/baseline.trusted" "$_name" "$_role" "$_sd/section.md" 2>/dev/null)"; then
         :
       else
         _count=0
-        printf 'observer %s collect failed\n' "$_name" >> "$_warnfile.case"
+        printf 'observer %s collect failed\n' "$_name" >> "$_warn_case"
       fi
     fi
-    if [ -s "$_warnfile.case" ]; then
-      awk '!seen[$0]++' "$_warnfile.case" > "$_warnfile.case.d" && mv "$_warnfile.case.d" "$_warnfile.case"
+    if [ -s "$_warn_case" ]; then
+      awk '!seen[$0]++' "$_warn_case" > "$_warn_case.d" && mv "$_warn_case.d" "$_warn_case"
     fi
     # Baseline for the next call is the one saved at start.
     [ -f "$_sd/baseline.json" ] || echo '[]' > "$_sd/baseline.json"
@@ -893,7 +912,8 @@ sys.exit(0 if a == b else 1)
       _findings_json="$(cat "$_sd/section.md.new.json")"
     fi
     local _has_warn=0
-    [ ! -s "$_warnfile.case" ] || _has_warn=1
+    [ ! -s "$_warn_case" ] || _has_warn=1
+    [ "$_warn_sink_failed" -eq 0 ] || _has_warn=1
     if [ "$_has_warn" -eq 1 ]; then
       # A broken collect is judged by on_error, never by on_findings.
       case "$_on_error" in
@@ -923,6 +943,7 @@ sys.exit(0 if a == b else 1)
       _section="$_section$(cat "$_sd/section.md")"$'\n'
     fi
     rm -f "$_out" "$_err"
+    [ "$_warn_case" = "$_warnfile.case" ] || rm -f "$_warn_case" "$_warn_case.d"
     _obs_stop_one "$_sf"
     [ -z "$_wt" ] || _obs_rebuild_env "$_wt"
   done
