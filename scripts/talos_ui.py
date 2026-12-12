@@ -55,7 +55,12 @@ TOKENS_LIGHT = (
     "--todo:#d4d7e3;--todo-bg:#eceef5;--bar:#c9d2ea;"
     "--env:#7a3fc9;--env-bg:#f0e7fb;--prof:#0b786c;--prof-bg:#e0f4f1;"
     "--sh:0 1px 2px rgba(23,26,38,.06);--sh-2:0 10px 30px -12px rgba(23,26,38,.22);"
-    "--r:14px;--r-md:9px;--r-sm:6px;" + FONT)
+    "--r:14px;--r-md:9px;--r-sm:6px;"
+    # The Mission Control deck (#1359): its own palette, light values first,
+    # every one of them 4.5:1 or better as a text colour.
+    "--mc-bg:#f2f5fa;--mc-panel:#ffffff;--mc-line:#d7deea;--mc-grid:rgba(20,30,50,.05);"
+    "--mc-cyan:#0b6f86;--mc-violet:#5b45b8;--mc-mint:#0d7a4d;--mc-amber:#8a5a00;"
+    "--mc-pink:#a31b45;--mc-rose:#a51d5c;--mc-ink:#121826;" + FONT)
 
 TOKENS_DARK = (
     "--bg:#131311;--bg-2:#12131a;--panel:#1c1c19;--panel-2:#212120;--raised:#20232f;"
@@ -67,6 +72,9 @@ TOKENS_DARK = (
     "--todo:#4a4842;--todo-bg:#262521;--bar:#33415a;"
     "--env:#c3aef0;--env-bg:#2b2340;--prof:#7fd1c8;--prof-bg:#14312e;"
     "--sh:0 1px 2px rgba(0,0,0,.35);--sh-2:0 12px 40px -12px rgba(0,0,0,.65);"
+    "--mc-bg:#05070c;--mc-panel:#0a0f18;--mc-line:#172031;--mc-grid:#ffffff07;"
+    "--mc-cyan:#3de0ff;--mc-violet:#a99bff;--mc-mint:#3df5a6;--mc-amber:#ffb547;"
+    "--mc-pink:#ff5c8a;--mc-rose:#ff7ab6;--mc-ink:#e9eef7;"
     "color-scheme:dark;" + FONT)
 
 # The dark block, wrapped for each page's mechanism.

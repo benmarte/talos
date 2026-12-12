@@ -277,7 +277,8 @@ function render() {
   if (!$("#save")) return;  // the Projects page edits no key
   const count = draft.size;
   $("#save").textContent = errors ? "Save · fix " + errors + " error(s) first" : "Save";
-  $("#save").disabled = !count || !!errors || !!$(".invalid");
+  const live = $("#savebar") && $("#savebar").dataset.live === "true";
+  $("#save").disabled = live || !count || !!errors || !!$(".invalid");
   $("#discard").disabled = !count && !$(".invalid");
   $("#pending").hidden = !count;
   // The floating save bar: shown while the draft holds a change, naming the

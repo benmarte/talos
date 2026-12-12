@@ -44,6 +44,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the install
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import talos_events
 from talos_events import num
+import talos_mission_control
 import talos_ui
 
 STEPS = ("validator", "pm", "dev", "review", "qa", "docs", "merge")
@@ -638,9 +639,18 @@ class MapPage:
         # Order (#1339): brand, project switcher, title, run pill, tabs and the
         # profile control on the left; the updated meta and the theme switch
         # (last) on the right, where .meta's auto margin pushes them.
-        return '<header>%s%s<h1>%s</h1>%s%s%s<span class="meta">updated %s · reloads every %d s</span>%s</header>' % (
-            talos_ui.brand_html(), self.switcher_html(), esc(self.slug), pill,
-            self.tabs_html(), self.profile_html(), esc(when(now, now)), RELOAD_S, talos_ui.theme_links())
+        deck = getattr(self, "deck", None)
+        mark = talos_mission_control.mark
+        lanes_chip = talos_mission_control.lanes_piece(
+            len(deck.lanes()) if deck else len(lanes), deck.max_lanes() if deck else 4)
+        # The literal <header> stays: the page's tests read the header block by
+        # it. The contents wrapper is display:contents, so the flex layout of
+        # header{...} is unchanged.
+        return ('<header><div class="mc-contents" data-part="header">%s%s<h1>%s</h1>%s%s%s%s%s%s</div></header>' % (
+            mark(talos_ui.brand_html(), "brand"), mark(self.switcher_html(), "switcher"),
+            esc(self.slug), pill, mark(self.tabs_html(), "tabs"), mark(self.profile_html(), "profile"),
+            talos_mission_control.meta_piece(when(now, now), RELOAD_S), lanes_chip,
+            mark(talos_ui.theme_links(), "theme")))
 
     def profile_html(self):
         """The header's profile control (#1339), right after the tabs: the
@@ -1009,13 +1019,20 @@ class MapPage:
     # ── the page and the registry facts ──────────────────────────────────────
 
     def render(self):
-        """The page body: header, note, tiles, next step, the main column and the aside."""
+        """The page body: header, the Mission Control deck (#1359), note, tiles,
+        next step, the main column and the aside."""
+        self.deck = talos_mission_control.Deck(
+            self.a.home, self.now, only=self.slug,
+            roots={self.slug: self.a.root or self.a.repo or os.getcwd()},
+            events=self.a.events, state=os.path.dirname(self.a.state),
+            config_sh=os.path.join(self.a.scripts, "pipeline-config.sh") if self.a.scripts else None)
         header, note = self.header_html(), self.note_html()
         column = "".join((self.needs_section(), self.flight_section(), self.queue_section(), self.merged_section()))
         nxt_bar = self.next_bar()
         aside = self.aside_html()
         tiles = self.tiles_html()  # after the aside: it reads the spend the aside computed
-        return "".join([header, note, tiles, nxt_bar, '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div>"])
+        return "".join([header, self.deck.dashboard_parts(), note, tiles, nxt_bar,
+                        '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div>"])
 
     def facts(self):
         """What a card, or a redraw from outside the checkout, needs (#903): the
@@ -1186,7 +1203,7 @@ def registry_lock(path, wait=LOCK_WAIT_S):
 # unless the embedder pins data-theme="light", under data-theme="dark", and via
 # the #ui-dark fragment (the map page has no scripts; the fragment survives the
 # meta refresh).
-CSS = talos_ui.MAP_CSS
+CSS = talos_ui.MAP_CSS + talos_mission_control.MC_CSS
 
 
 def doc(title, body, refresh=False):

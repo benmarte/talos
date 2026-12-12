@@ -653,6 +653,29 @@ The project list is the [project map](#project-map)'s registry, `<TALOS_HOME>/ma
 - **Remove from list** runs `talos.sh map --forget`: it drops the project from Talos's list and deletes no file and no config.
 - **Link to…** opens a `<TALOS_HOME>/*.pipeline.json` that no entry uses as a project's file, for this session only.
 
+## Mission Control panels
+
+The Fleet view (`/`), a project's Dashboard (`/map/<file>`) and its Settings page render the Mission Control deck (#1359) from records Talos already writes. Every panel is a `data-part` element, so the layout is testable without a browser: `scripts/talos_mission_control.py` renders it, and `tests/test-ui-mission-control.sh` reads it with an HTML parser.
+
+| Panel | Shows | Reads |
+| --- | --- | --- |
+| `header` | brand, project switcher, tabs (Settings keeps its cog), profile control, `updated …` meta, `N / M lanes live` chip, theme switch | the map registry, `run.max_lanes`, lane records |
+| `ticker` | the last 16 events: time, kind dot, tag, one line | `events.jsonl` |
+| `kpis` | Running now (lanes held / `run.max_lanes`), Needs you (blocked count and oldest age), Queue (`collect.queued`), Merged · 7d and Tokens · 7d (sparkline, week-over-week delta, tokens per merged PR) | `events.jsonl`, `state.json`, lane records |
+| `pipeline` | one node per stage of the resolved flow, then Merge: in-flight count, issue chips, 7-day average stage time, `when <condition>` on a conditional stage, observer badges; a facts strip with oldest in flight, attempts, fix rounds per merged PR, lanes held and `merge.queue_lock` | `pipeline-next.py flow` (`pipeline.stages`, `pipeline.stage_when`), `events.jsonl`, lane records, `state.json`, observer result files |
+| `lanes` | one card per lane record (progress ring, step track, lane/repo/role/model/runner pills, fix-round and observer tags, time in stage and tokens) plus one dimmed free card per empty slot | lane records, `agents.roles.<role>` |
+| `needs` | blocked issues, oldest first: repo, age, title, reason, then `All N blocked issues` | `state.json`'s collect, `events.jsonl`'s `blocked`/`budget-blocked` summaries |
+| `throughput` | merged per day as bars, with 7D / 14D / 30D fragment chips (14D by default) | `events.jsonl` `merged` events |
+| `tokens` | 7-day token sum per role, and the share served from cache | `events.jsonl` `tokens` and `cache_read_tokens` |
+| `gates` | one row per flow stage: the last 14 verdict cells (pass, fix round, blocked, observer failed it, skipped, no run) and the pass rate | `events.jsonl` verdicts |
+| `quality` | a radial gauge of the average judge score with the passing score, chips by stage/profile/model, `N% of stages sampled · advisory, never gates`, or "No scores yet" | `scorer` events (#1352) |
+| `projects` (fleet only) | one card per registered project: state pill, merged/in flight/needs/tokens, merged-with-no-fix-round bar, provider and profile pills, Dashboard/Settings/run/… actions | the map registry, `events.jsonl`, `state.json` |
+| `add-project` (fleet only) | the path box, Browse…, Add and the nearby suggestions | the map registry |
+| `config-files` (fleet only) | each unlinked config file with its Link to select | `<TALOS_HOME>/*.pipeline.json` |
+| `facts`, `profiles`, `cascade`, `stages`, `observers`, `limits`, `notifications`, `resolved`, `skills` (settings) | the four fact cards with layer badges; one profile card per loader-merged name; the DEFAULT→…→RESOLVED cascade; flow-ordered stage rows with `aria-pressed` switches, effort meters and runs-when; one Observers card per `observers` entry; token bars against `limits.tokens_per_issue`; notification sinks and event chips; the `--show` key/value/layer table; the winning skill per name | `pipeline-config.sh --show`, `talos.pipeline.json`, `events.jsonl`, lane records |
+
+The page never collects new data: each figure is a sum, count or average of those files. A panel whose feature is not merged yet (#1341, #1352, #1354, #1355, #1356) renders from that feature's records when they exist and falls back as described above (the built-in stage order, an empty state). All motion is plain CSS behind `prefers-reduced-motion`, no page loads a web font or an external script, and the Dashboard runs no script at all: its range chips are fragment targets.
+
 ## Config key reference
 
 Every config key, generated from `scripts/pipeline-defaults.sh`, the only place a default is written. Regenerate after changing that table with `python3 tests/gen-config-table.py --write docs/reference.md`; `tests/test-docs-config-table.sh` fails while the two disagree. What a key does is described in the section named by its prefix; an unknown key warns and is ignored ([Configuration](#configuration)).

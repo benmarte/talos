@@ -430,8 +430,8 @@ assert_contains "$DPARTS" "pipeline" "AC2 the Dashboard renders the deck"
 assert_contains "$DPARTS" "quality" "AC2 the Dashboard renders the deck's last part"
 assert_eq "brand switcher tabs profile meta lanes-live theme" "$(q "$DASH" header-pieces)" \
   "AC2 the Dashboard header keeps the order #1339 shipped"
-assert_eq "brand switcher tabs profile meta lanes-live theme" "$(q "$FLEET" header-pieces)" \
-  "AC2 the Fleet header has the same pieces in order"
+assert_eq "brand switcher tabs meta lanes-live theme" "$(q "$FLEET" header-pieces)" \
+  "AC2 the Fleet header has the same pieces in order (no profile control without a project)"
 
 # ── AC3: the aggregates, worked out by hand ─────────────────────────────────
 assert_eq "1,1,1,0,0,0,0" "$(q "$FLEET" kpi merged spark)" "AC3 the merged sparkline is one value per day"

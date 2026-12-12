@@ -73,6 +73,7 @@ sys.path.insert(0, HERE)
 import talos_settings_projects
 import talos_settings_raw
 import talos_settings_save
+import talos_mission_control
 from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
 from talos_settings_save import read_layer
@@ -143,7 +144,7 @@ CSP = "default-src 'self'; frame-ancestors 'none'"
 MAP_CSP = "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 # The design system lives in talos_ui.SETTINGS_CSS (shared with the map page:
 # one token block, no drift; system fonts, fully offline).
-CSS = talos_ui.SETTINGS_CSS
+CSS = talos_ui.SETTINGS_CSS + talos_mission_control.MC_CSS
 
 # ── the resolvers, asked once per page render (#1238) ────────────────────────
 # The two helpers that decide what a run uses. A page shows their answer and
@@ -973,26 +974,39 @@ class Config:
                 'aria-label="Where an edit is saved">%s</select></label>'
                 % (esc(project_prefix(self.project.slug)), options))
 
-    def document(self, title, scope, body, editable=True, raw=False, page="settings"):
+    def document(self, title, scope, body, editable=True, raw=False, page="settings", extra_header=""):
         banners = "".join('<p class="banner">%s</p>' % esc(p) for p in self.problems if p)
         files = {name: {"path": path, "sha256": base} for name, (path, base) in self.files.items()
                  if base is not None}
-        header = (talos_ui.brand_html()
-                  + talos_settings_projects.picker_html(scope, self.global_path, self.project,
-                                                        fleet=page == "fleet")
-                  + self.tabs(page) + self.profile_control()
+        # Every header piece is a data-piece span (#1359): the Mission Control
+        # test checks the order #1339 shipped -- brand, switcher, tabs, profile,
+        # then the updated meta, the lanes-live chip and the theme switch.
+        # Each piece is marked in place, never wrapped: the tabs and the profile
+        # control must stay adjacent (#1339).
+        mark = talos_mission_control.mark
+        header = (mark(talos_ui.brand_html(), "brand")
+                  + mark(talos_settings_projects.picker_html(scope, self.global_path, self.project,
+                                                             fleet=page == "fleet"), "switcher")
+                  + mark(self.tabs(page), "tabs")
+                  + mark(self.profile_control(), "profile")
                   + '<span id="status" role="status"></span>'
-                  + (self.other_view(raw) if raw else "") + (self.saves_to() if editable else "")
-                  + talos_ui.theme_toggle())
-        bar = ('<div id="savebar" hidden><span id="savebar-text"></span>'
+                  + (self.other_view(raw) if raw else "")
+                  + (mark(self.saves_to(), "saves-to") if editable else "")
+                  + extra_header
+                  + mark(talos_ui.theme_toggle(), "theme"))
+        live = self.live_issue() if editable and self.project else None
+        bar = ('<div id="savebar" data-part="save-bar" data-live="%s" hidden>'
+               '<span id="savebar-text"></span><span id="savebar-live">%s</span>'
                '<button type="button" id="discard" class="btn" disabled>Discard</button>'
                '<button type="button" id="save" class="btn primary" disabled>Save</button></div>'
+               % ("true" if live is not None else "false",
+                  "A run is in flight; save when it ends" if live is not None else "")
                if editable else "")
-        return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        return ('<!doctype html><html lang="en" data-parts="mission-control"><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>'
                 '<link rel="stylesheet" href="/style.css"><script src="/ui.js" defer></script>'
                 '<script src="/app.js" defer></script></head>'
-                '<body data-files="%s" data-gates="%s" data-project="%s"><header class="top">%s</header>'
+                '<body data-files="%s" data-gates="%s" data-project="%s"><header class="top" data-part="header">%s</header>'
                 '%s<ul id="messages"></ul>'
                 '<section id="pending" hidden><h2>Pending changes</h2><ul></ul></section>'
                 '%s%s<div id="toast" role="status"></div></body></html>'
@@ -1411,6 +1425,67 @@ class Config:
                 return gid
         return "pipeline"
 
+    def mc_settings_part(self):
+        """The Mission Control Settings panels (#1359), from the same loader
+        answers this page already holds: no extra resolver call."""
+        slug = self.project.slug if self.project else None
+        root = self.project.root if self.project else ""
+        # No resolver call here: this page already made its one `--show` and one
+        # `--resolve-roles` (#1238). The flow and the run records are read from
+        # that answer and from the files a run wrote.
+        shown = self.show_all
+        flow = [x for x in re.split(r"(?:\\n|,|\n)+", (shown.get("pipeline.stages") or ("",))[0]) if x] \
+            or list(talos_mission_control.DEFAULT_FLOW)
+        when = {}
+        for key, entry in shown.items():
+            if key.startswith("pipeline.stage_when."):
+                conds = [c for c in re.split(r"(?:\\n|,|\n)+", entry[0]) if c]
+                if conds:
+                    when[key[len("pipeline.stage_when."):]] = conds
+        rec = talos_mission_control.records(root) if root else {
+            "events": [], "snap": {}, "lanes": [], "observers": {}}
+        project = rec if root else None
+        def value(key):
+            found = shown.get(key)
+            return found[0] if found else ""
+        layers = {"default": "", "global": "", "repo": "", "project": "", "env": os.environ.get("TALOS_PROFILE", "")}
+        layers["global"] = str(dig(self.global_data, ["agents", "profile"]) or "")
+        if self.project:
+            layers["repo"] = str(dig(self.project_data, ["agents", "profile"]) or "")
+            layers["project"] = str(dig(self.global_data, ["projects", slug, "agents", "profile"]) or "")
+        in_flight, tokens, staged = [], {}, {}
+        for e in rec["events"]:
+            if isinstance(e.get("issue"), int) and isinstance(e.get("tokens"), int):
+                tokens[e["issue"]] = tokens.get(e["issue"], 0) + e["tokens"]
+        for lane in rec["lanes"]:
+            staged.setdefault(int(lane["issue"]), str(lane.get("role") or "?"))
+        for pr in (rec["snap"].get("collect") or {}).get("prs") or []:
+            if isinstance(pr, dict) and isinstance(pr.get("issue"), int) and isinstance(pr.get("stage"), str):
+                staged.setdefault(pr["issue"], pr["stage"])
+        for issue in (rec["snap"].get("collect") or {}).get("inflight") or []:
+            if isinstance(issue, int):
+                staged.setdefault(issue, "?")
+        for issue in sorted(set(staged) | set(tokens)):
+            in_flight.append({"issue": issue, "tokens": tokens.get(issue, 0)})
+        sinks = {"slack": bool(value("notifications.slack.webhook")),
+                 "discord": bool(value("notifications.discord.webhook")),
+                 "teams": bool(value("notifications.teams.webhook")),
+                 "buzz": bool(value("notifications.buzz_channel") or value("notifications.buzz.bot_key")),
+                 "cmd": bool(value("notifications.cmd"))}
+        events = [x for x in re.split(r"[\s,]+", value("notifications.events")) if x]
+        mine = dig(self.global_data, ["projects", slug]) if self.project else None
+        return talos_mission_control.settings_panels({
+            "show": shown, "profiles": self.profiles, "active": self.active,
+            "layers": layers, "flow": flow, "when": when,
+            "observers": talos_mission_control.observer_entries(self.global_data, self.project_data),
+            "in_flight": in_flight, "max_tokens": value("limits.tokens_per_issue"),
+            "warn_at": value("limits.warn_at") or 0.8, "max_lanes": value("run.max_lanes") or 4,
+            "sinks": sinks, "events": events, "skills": [],
+            "save_target": ("me" if isinstance(mine, dict) else "repo") if self.project else "all",
+            "save_file": self.project.path if self.project else self.global_path,
+            "live": bool(rec["lanes"] or (rec["snap"].get("run") or {}).get("active")),
+            "live_reason": "A run is in flight; save when it ends"})
+
     def scope_page(self, scope, path):
         sections = collections.OrderedDict()
         for row in self.table:
@@ -1430,7 +1505,7 @@ class Config:
             else "/json?file=global"
         nav.append('<span class="rule"></span><a href="#advanced" data-group="advanced"><span>Advanced</span></a>'
                    '<a href="%s" data-group="raw"><span>Raw JSON</span></a>' % esc(raw))
-        main = [self.summary_part()] if self.project else []
+        main = [self.mc_settings_part()] + ([self.summary_part()] if self.project else [])
         main.append('<section class="card group" id="grp-agents-models"><h2>Agents &amp; models</h2>%s%s'
                     '<h3>Agent-wide</h3><p class="sintro">Keys every stage shares unless its profile '
                     'or role overrides them.</p>%s</section>'
@@ -1532,11 +1607,18 @@ Scope = collections.namedtuple("Scope", "table server_project links")
 
 
 def fleet_page(scope):
-    """The dashboard's root: one card per registered project (#1237)."""
+    """The dashboard's root: the Mission Control fleet deck (#1359) over the
+    registry (#1237). The pre-redesign body is kept below the deck, folded into
+    a <details>, so nothing it offered is lost while the deck lands in phases."""
     config = Config(scope.table, None)
     body, problem = talos_settings_projects.fleet_body(scope, config.global_path)
     config.problems.append(problem)
-    return config.document("Talos projects", scope, body, editable=False, page="fleet")
+    deck = talos_mission_control.Deck(os.path.dirname(config.global_path),
+                                      talos_mission_control.now_utc(), config_sh=CONFIG_SH)
+    body = (deck.fleet_parts()
+            + '<details class="legacy-deck"><summary>Earlier fleet layout</summary>' + body + '</details>')
+    return config.document("Talos projects", scope, body, editable=False, page="fleet",
+                           extra_header=talos_mission_control.header_extras(deck))
 
 
 def render(scope, path, query):
