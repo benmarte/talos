@@ -2351,6 +2351,34 @@ bash scripts/pipeline-eval.sh compare [--role R] [A B]
 - **Matching rule:** a finding is **found** when its path equals the case's bug file and its line is within `--tolerance` (default 5) lines of the bug line; otherwise the bug case is `missed`, as it is when the stage run fails. On a clean case each `Important` finding is a **false alarm** (`false-alarm xK`; `clean` when none; `error` when the stage run failed). Extra findings on a bug case are neither found nor false alarms. The **score** is `found` over the bug cases as a whole percent (rounded down; `n/a`, saved as null, with no bug case); false alarms are reported beside it, never folded into it.
 - **`compare`:** prints found/bugs, false alarms and score of two saved runs (default: the two newest of the role, or of the newest run's role) and the delta; exit 1 when the later run has a lower score or more false alarms, else 0; fewer than two runs exits 2.
 
+### The bench suite
+
+`talos.sh bench --suite <file>` replays one suite's tasks at pinned commits under several configurations and prints one comparison table, so a profile, prompt or routing change can be measured on the same task. Each configuration x task is a real stage run in a throwaway worktree; it is on demand only and touches neither the queue nor the events log.
+
+A suite is a JSON object:
+
+```json
+{"stage": "developer",
+ "configurations": [{"name": "sonnet", "profile": "default"}, {"name": "haiku", "profile": "fast"}],
+ "tasks": [{"id": "issue-1296", "prompt": "tasks/1296.md", "base": "<40-hex sha>", "verify": "bash tests/run-tests.sh"}]}
+```
+
+- `stage` (required): `developer` or `reviewer`. One stage per suite.
+- `configurations` (required, non-empty): each `{"name", "profile"}`; `name` is unique and matches `[A-Za-z0-9._-]+`, and an optional `profile` is exported as `TALOS_PROFILE` for that configuration's runs.
+- `tasks` (required, non-empty): each `{"id", "prompt", "base", "verify"}`; `id` is unique, `prompt` is a file whose text goes to the stage on stdin (a relative path resolves against the suite file's directory), `base` is a full 40-hex commit SHA, and an optional `verify` is a shell command run in the worktree after a stage that exits 0.
+
+An unknown or missing key, an empty list, a duplicate configuration name or task id, a malformed `base`, an unreadable suite or prompt file, or an unknown `stage` prints one `bench: <reason>` line on stderr and exits 2, creating no worktree.
+
+For every configuration x task, in configuration order then task order, `bench` creates a detached worktree of this repository at `<git common dir>/talos/bench/<run-id>/<configuration>/<task>` checked out at the task's `base`, runs `pipeline-agent.sh <stage> -` in it with the prompt on stdin (and `TALOS_PROFILE` when the configuration names a profile), runs `verify` with `bash -c` when the stage exits 0, and records `cost` (the token count of the stage's last numeric `talos:usage ... tokens=<n>` line, `n/a` when none) and `time_s` (whole seconds in the stage and verify). A worktree that cannot be created (an unknown SHA, a locked path) is one `error=base-sha` row and the remaining rows still run. The suite never claims a lease, takes a lane, writes an event, changes a label or touches the operator's checkout; every worktree and the run directory are removed on exit, including after a failure or interrupt, then `git worktree prune` runs.
+
+The output is only the table on stdout, tab-separated, header first:
+
+```
+configuration	task	outcome	cost	time_s
+```
+
+`outcome` is `tests=pass`, `tests=fail`, `stage=ok`, `stage=fail` or `error=base-sha`. The exit status is 0 when the suite is valid and every row was attempted (a failed row is still a result), 1 when the repository state cannot be read, and 2 for usage or an invalid suite.
+
 ### Scorers
 
 Scorers grade a completed stage with an independent LLM judge. They are advisory: a score never blocks a merge and never changes a gate. Each scorer is a directory `scorers/<slug>/` (slug `[a-z][a-z0-9-]*`) in the repository holding `rubric.md` (the rubric text) and `scorer.json`:
