@@ -551,6 +551,7 @@ def next_stage(n, labels, issue_labels, enabled):
         # The queue's candidate CI mode (#1081) runs QA the same way, on the draft.
         candidate = opts.get('queue-ci') == 'candidate'
         if (opts.get('ready-gate') == 'qa-local' or candidate) and 'qa' in enabled \
+                and stage_matches('qa', labels, n) \
                 and (('qa:pass' not in labels and 'qa' not in lost) or 'qa' in stale):
             return 'qa'
         if candidate:
@@ -560,7 +561,8 @@ def next_stage(n, labels, issue_labels, enabled):
         if conflicting(n):
             return 'merge'
         return 'ready'
-    if qa_last and 'qa' in enabled and (('qa:pass' not in labels and 'qa' not in lost) or 'qa' in stale):
+    if qa_last and 'qa' in enabled and stage_matches('qa', labels, n) \
+            and (('qa:pass' not in labels and 'qa' not in lost) or 'qa' in stale):
         return 'qa'
     if opts.get('required-checks') == 'yes':
         rc, _, err = vcs('pr-checks-required', str(n))
