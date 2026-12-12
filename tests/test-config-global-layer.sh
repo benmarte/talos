@@ -88,6 +88,8 @@ merge.queue_precheck
 merge.required_checks
 merge.union_paths
 pipeline.risk_areas
+pipeline.stage_when.*
+pipeline.stages
 qa.browser
 qa.unverifiable
 repo
