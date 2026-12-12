@@ -186,6 +186,27 @@ ac5() {
   rev_sec="$(sed -n 's/^section=//p' <<< "$out")"
   assert_contains "$(cat "$rev_sec")" "warning:" "AC5 warn adds a warning line"
   assert_contains "$out" "result=ok" "AC5 warn keeps the verdict"
+  # post upserts one PR comment per issue and stage, never one per call.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["developer"]')]" \
+    ',"vcs": {"provider": "github", "repo": "acme/widget"}, "comments": {"enabled": true}'
+  export STUB_CURRENT_USER=bot
+  cstore="$SANDBOX/observer-comments.json"
+  printf '[]' > "$cstore"
+  export STUB_COMMENT_STORE="$cstore"
+  obs start developer 42 --pr 7 > /dev/null
+  finding_json f1 error "Boom" > "$COLLECT_FILE"
+  out="$(obs finish developer 42 --pr 7 --verdict PASS)"
+  dev_sec="$(sed -n 's/^section=//p' <<< "$out")"
+  obs post developer 42 "$dev_sec" --pr 7
+  obs post developer 42 "$dev_sec" --pr 7
+  n="$(python3 -I -c '
+import json, sys
+print(sum(1 for c in json.load(open(sys.argv[1]))
+          if c.get("body", "").rstrip().endswith("<!-- talos:observer-findings-developer -->")))
+' "$cstore")"
+  assert_eq "1" "$n" "AC5 post upserts one PR comment per issue and stage"
+  unset STUB_COMMENT_STORE STUB_CURRENT_USER
 }
 
 # ── AC6: timeout kills the collect; fail vs warn ────────────────────────────
@@ -424,6 +445,13 @@ ac14() {
   write_cfg '[{"name": "no-collect", "stages": ["qa"]}]'
   err="$(bash "$HOME/.talos/scripts/pipeline-config.sh" observers 2>&1 >/dev/null)"
   assert_contains "$err" "no-collect" "AC14 a missing collect is named at config load"
+  # threat is a Talos stage, so an observer may name it in stages.
+  reset_case
+  write_cfg "[$(one_observer threat-obs '["threat"]')]"
+  out="$(bash "$HOME/.talos/scripts/pipeline-config.sh" observers 2>/dev/null)"
+  assert_contains "$out" "threat-obs" "AC14 an observer on the threat stage loads"
+  obs start threat 42 > /dev/null 2>&1
+  assert_eq "1" "$(count_verb start threat-obs)" "AC14 an observer on the threat stage runs"
 }
 
 # ── AC15: no tool name in the core ─────────────────────────────────────────
