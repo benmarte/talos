@@ -551,11 +551,13 @@ def browser_html():
             '<p class="note" id="browse-note"></p></div>' % esc(home_dir()))
 
 
-def fleet_body(scope, global_path):
+def fleet_body(scope, global_path, controls=True):
     """(body, problem) of the fleet view `/` (#1237, #1239): the four stat
     tiles, one card per registered project, newest first, the Needs-you
     column beside them, and the three controls that change the list. The
-    header's switcher searches the same registry."""
+    header's switcher searches the same registry. With `controls` false the
+    add card and its folder browser are left out: the Mission Control deck
+    above renders them, and the ids must exist once on the page."""
     entries, problem = registry(global_path)
     talos_map = talos_settings_save.load_map()
     now = now_utc()
@@ -563,18 +565,22 @@ def fleet_body(scope, global_path):
     tiles, total = tiles_html(entries)
     note = "" if cards else ("<p>No project is registered yet. Run <code>talos.sh map</code> in a "
                              "checkout, or add one below.</p>")
-    body = ('<div class="layout"><main><h1>Fleet</h1><p class="meta">%s</p>%s'
-            '<div class="fleet-wrap"><div><div class="fleet">%s</div>%s</div>%s</div>'
+    controls_html = ""
+    if controls:
+        controls_html = (
             '<form id="add" class="card"><h2>Add a project…</h2><div class="addrow"><input name="path" '
             'placeholder="/absolute/path/to/a/checkout" aria-label="Checkout path">'
             '<button type="button" class="btn" id="browse-btn" aria-expanded="false" aria-controls="browse">'
             'Browse…</button><button class="btn">Add</button></div>%s'
             "<small>A folder holding .git; <code>talos.sh map</code> runs there, offline. Browse… lists the "
             "folders of your home directory and never leaves it.</small>%s"
-            '<p class="error" role="alert"></p></form>%s</main></div>'
+            '<p class="error" role="alert"></p></form>'
+            % (browser_html(), suggestions_html(global_path)))
+    body = ('<div class="layout"><main><h1>Fleet</h1><p class="meta">%s</p>%s'
+            '<div class="fleet-wrap"><div><div class="fleet">%s</div>%s</div>%s</div>%s%s</main></div>'
             % (esc("%d project%s registered, newest first." % (len(cards), "" if len(cards) == 1 else "s")),
-               tiles, "".join(cards), note, needs_html(entries, total), browser_html(),
-               suggestions_html(global_path), unlinked_html(scope, global_path, entries)))
+               tiles, "".join(cards), note, needs_html(entries, total), controls_html,
+               unlinked_html(scope, global_path, entries)))
     return body, problem
 
 

@@ -707,6 +707,20 @@ class Deck:
                     self.merged_no_fix_share(), self.merged_no_fix_share()))
         return self.part("pipeline", '<div class="mc-flow">%s</div>%s' % ("".join(nodes), facts))
 
+    def lane_rounds(self, project, issue):
+        """The fix rounds an issue took: a CHANGES/FINDINGS verdict or a
+        fix_round/redo event, the rule merged_no_fix_share counts."""
+        return sum(1 for e in project.events
+                   if num(e.get("issue")) and int(e["issue"]) == issue
+                   and (str(e.get("verdict") or "") in FIX_VERDICTS
+                        or e.get("event") in ("fix_round", "redo")))
+
+    def lane_tokens(self, project, issue):
+        """The tokens the issue's finished stages recorded. The stage running
+        now has no event yet: it reports its tokens when it ends."""
+        return sum(e["tokens"] for e in project.events
+                   if num(e.get("issue")) and int(e["issue"]) == issue and num(e.get("tokens")))
+
     def lanes_html(self):
         cards = []
         for p, rec in self.lanes():
@@ -716,21 +730,25 @@ class Deck:
             runner = p.cfg("agents.roles.%s.runner" % role) or p.cfg("agents.runner")
             started = parse_ts(rec.get("stage_start"))
             obs = p.observer_findings(issue=issue)
+            flow = list(p.stages) or list(DEFAULT_FLOW)
+            at = flow.index(role) if role in flow else 0
+            progress = int(round(100.0 * (at + 1) / len(flow)))
+            rounds = self.lane_rounds(p, issue)
+            tokens = self.lane_tokens(p, issue)
             cards.append('<article class="mc-lane" data-lane="%d" data-issue="%d">'
-                         '<div class="mc-ring" style="--p:60"></div><div class="mc-track">%s</div>'
+                         '<div class="mc-ring" data-progress="%d" style="--p:%d"></div>'
+                         '<div class="mc-track">%s</div>'
                          '<div class="mc-pills"><span class="pill">lane %d</span><span class="pill">%s</span>'
                          '<span class="pill">%s</span><span class="pill">%s</span><span class="pill">%s</span></div>'
                          '%s%s<p class="mc-figures"><span data-figure="stage">%s in stage</span>'
-                         '<span data-figure="tokens">%s tokens</span></p>'
+                         '<span data-figure="tokens" data-value="%d">%s tokens</span></p>'
                          '<small class="mc-footnote">the running stage reports its tokens when it ends</small></article>'
-                         % (num(rec.get("n")) and rec["n"] or len(cards) + 1, issue,
-                            "".join('<i class="%s"></i>' % ("on" if i == 0 else "") for i in range(len(p.stages) or 1)),
+                         % (num(rec.get("n")) and rec["n"] or len(cards) + 1, issue, progress, progress,
+                            "".join('<i class="%s"></i>' % ("on" if i <= at else "") for i in range(len(flow))),
                             len(cards) + 1, esc(p.slug), esc(role or "?"), esc(model or "?"), esc(runner or "?"),
-                            '<span class="mc-tag fix">fix round 1</span>' if any(
-                                str(e.get("verdict") or "") in FIX_VERDICTS and int(e.get("issue") or 0) == issue
-                                for e in p.events) else "",
+                            '<span class="mc-tag fix">fix round %d</span>' % rounds if rounds else "",
                             '<span class="mc-obs-badge" data-observer="%d">observer \u00b7 %d</span>' % (obs, obs) if obs else "",
-                            esc(ago(started, self.now)), esc(short_count(0))))
+                            esc(ago(started, self.now)), tokens, esc(short_count(tokens))))
         free = max(0, (self.max_lanes() or 4) - len(cards))
         for i in range(free):
             cards.append('<article class="mc-lane free" data-lane="free"><span>free</span></article>')
@@ -857,18 +875,30 @@ class Deck:
         return self.part("projects", '<h2>Projects</h2><div class="mc-projects">%s</div>' % "".join(cards))
 
     def add_project_html(self):
+        import talos_settings_projects as projects
+        global_path = os.path.join(self.home, "talos.pipeline.json")
         return self.part("add-project",
                          '<h2>Add a project</h2><form id="add" class="mc-add card">'
                          '<div class="addrow"><input name="path" placeholder="/absolute/path/to/a/checkout" '
                          'aria-label="Checkout path"><button type="button" class="btn" id="browse-btn" '
                          'aria-expanded="false" aria-controls="browse">Browse\u2026</button>'
-                         '<button class="btn">Add</button></div>'
-                         '<p class="error" role="alert"></p></form>')
+                         '<button class="btn">Add</button></div>%s%s'
+                         '<p class="error" role="alert"></p></form>'
+                         % (projects.suggestions_html(global_path), projects.browser_html()))
 
     def config_files_html(self):
-        rows = "".join('<li data-file="%s">%s <label>Link to <select><option>%s</option></select></label></li>'
-                       % (esc(slug), esc(slug), esc(slug)) for slug in sorted(registry(self.home)))
-        return self.part("config-files", '<h2>Config files not linked</h2><ul class="mc-config-files">%s</ul>' % rows)
+        import talos_settings_projects as projects
+        global_path = os.path.join(self.home, "talos.pipeline.json")
+        entries = registry(self.home)
+        targets = "".join('<option value="%s">%s</option>' % (esc(slug), esc(slug))
+                          for slug in sorted(entries))
+        rows = "".join('<li data-file="%s"><code>%s</code><label>Link to '
+                       '<select>%s</select></label></li>'
+                       % (esc(path), esc(path), targets)
+                       for path in projects.unlinked(global_path, entries))
+        return self.part("config-files",
+                         '<h2>Config files not linked</h2><ul class="mc-config-files">%s</ul>'
+                         % (rows or "<li>None.</li>"))
 
     def fleet_parts(self):
         parts = [self.ticker_html(), self.hero_html(), self.kpis_html(), self.pipeline_html(),
@@ -941,8 +971,8 @@ def settings_panels(data):
     # 4. Profiles: one card per merged profile name, the project layer included.
     cards = []
     for name in profiles:
-        model, model_layer = layer("agents.profiles.%s.model" % name)
-        runner, runner_layer = layer("agents.profiles.%s.runner" % name)
+        model_layer, model = layer("agents.profiles.%s.model" % name)
+        runner_layer, runner = layer("agents.profiles.%s.runner" % name)
         stages = sorted({k.split(".")[3] for k in show if k.startswith("agents.profiles.%s.stages." % name)})
         cards.append('<article class="mc-profile" data-profile="%s">'
                      '<div class="mc-core" style="--c:var(--mc-violet)"><i></i><i></i><i></i></div>'
@@ -1177,7 +1207,7 @@ MC_CSS = (
     ".mc-chip.on{border-color:var(--mc-cyan);color:var(--mc-cyan)}"
     ".mc-bars{list-style:none;margin:0;padding:0;display:flex;align-items:flex-end;gap:3px;height:120px}"
     ".mc-bars.alt{display:none}"
-    ".mc-bars:target{display:flex}.mc-bars:target ~ .mc-bars{display:none}"
+    ".mc-bars:target{display:flex}.mc-bars:has(~ .mc-bars:target){display:none}.mc-bars:target ~ .mc-bars{display:none}"
     ".mc-bar{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;height:100%}"
     ".mc-bar i{display:block;width:100%;background:var(--mc-cyan);border-radius:4px 4px 0 0;height:calc(var(--h)*1%);animation:mc-grow .5s ease}"
     ".mc-bar:last-child i{background:var(--mc-mint)}.mc-bar span{font-size:0.75rem;color:var(--muted);writing-mode:vertical-rl}"

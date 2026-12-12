@@ -330,12 +330,16 @@ assert_eq "1" "$RC" "AC10 gitlab pr-checks-required a failed head pipeline exits
 # ── AC11 (same): outside the defaults table and docs only scripts/talos.sh reads
 # merge.queue (#929), and merge.queue_batch / merge.queue_branch_prefix (#930). The
 # one other reader is the effective-value resolver of merge.queue_ci (#1081),
-# `pipeline-draft-check.sh queue-ci`, which needs merge.queue and merge.queue_ci. ─
+# `pipeline-draft-check.sh queue-ci`, which needs merge.queue and merge.queue_ci.
+# The Mission Control deck only displays merge.queue_lock, and reads it from
+# pipeline-config.sh --show, so it resolves nothing itself. ─
 _readers="$(git -C "$TALOS_ROOT" grep -l -e 'merge\.queue' -- . ':(exclude)docs' ':(exclude)tests' ':(exclude)*.md' \
-  ':(exclude)scripts/pipeline-defaults.sh' ':(exclude)talos.pipeline.json.example' ':(exclude)scripts/pipeline-draft-check.sh')"; _grc=$?
+  ':(exclude)scripts/pipeline-defaults.sh' ':(exclude)talos.pipeline.json.example' ':(exclude)scripts/pipeline-draft-check.sh' \
+  ':(exclude)scripts/talos_mission_control.py')"; _grc=$?
 assert_eq "0|scripts/talos.sh" "$_grc|$_readers" "AC11 only scripts/talos.sh reads merge.queue outside scripts/pipeline-defaults.sh"
 _readers="$(git -C "$TALOS_ROOT" grep -l -e 'merge\.queue_' -- . ':(exclude)docs' ':(exclude)tests' ':(exclude)*.md' \
-  ':(exclude)scripts/pipeline-defaults.sh' ':(exclude)talos.pipeline.json.example' ':(exclude)scripts/pipeline-draft-check.sh')"; _grc=$?
+  ':(exclude)scripts/pipeline-defaults.sh' ':(exclude)talos.pipeline.json.example' ':(exclude)scripts/pipeline-draft-check.sh' \
+  ':(exclude)scripts/talos_mission_control.py')"; _grc=$?
 assert_eq "0|scripts/talos.sh" "$_grc|$_readers" "AC11 only scripts/talos.sh reads merge.queue_batch or merge.queue_branch_prefix"
 
 finish

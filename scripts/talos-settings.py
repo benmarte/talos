@@ -1611,7 +1611,7 @@ def fleet_page(scope):
     registry (#1237). The pre-redesign body is kept below the deck, folded into
     a <details>, so nothing it offered is lost while the deck lands in phases."""
     config = Config(scope.table, None)
-    body, problem = talos_settings_projects.fleet_body(scope, config.global_path)
+    body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
     config.problems.append(problem)
     deck = talos_mission_control.Deck(os.path.dirname(config.global_path),
                                       talos_mission_control.now_utc(), config_sh=CONFIG_SH)
