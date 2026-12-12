@@ -83,15 +83,13 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-for _dep in pipeline-cfg-cache.sh pipeline-secrets.sh; do
-  if [ -f "$SCRIPT_DIR/$_dep" ]; then
-    # shellcheck source=/dev/null
-    . "$SCRIPT_DIR/$_dep"
-  else
-    echo "talos: $_dep missing; reinstall Talos" >&2
-    exit 1
-  fi
-done
+if [ -f "$SCRIPT_DIR/pipeline-cfg-cache.sh" ]; then
+  # shellcheck source=pipeline-cfg-cache.sh
+  . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+else
+  echo "talos: pipeline-cfg-cache.sh missing; reinstall Talos" >&2
+  exit 1
+fi
 
 _issue=""
 _worktree=""
@@ -234,6 +232,15 @@ export TALOS_BASE_BRANCH="$_base"
 _obs_toplevel="$(git rev-parse --show-toplevel 2>/dev/null)" || _obs_toplevel=""
 _obs_envfile="${_obs_toplevel:-$PWD}/.talos/observers.env"
 if [ -f "$_obs_envfile" ]; then
+  # The deny list lives in pipeline-secrets.sh; without it no observer
+  # variable can be checked, so refuse rather than export an agent-written key.
+  if [ -f "$SCRIPT_DIR/pipeline-secrets.sh" ]; then
+    # shellcheck source=/dev/null
+    . "$SCRIPT_DIR/pipeline-secrets.sh"
+  else
+    echo "talos: pipeline-secrets.sh missing; reinstall Talos" >&2
+    exit 1
+  fi
   while IFS= read -r _obs_line || [ -n "$_obs_line" ]; do
     [ -n "$_obs_line" ] || continue
     _obs_key="${_obs_line%%=*}"
