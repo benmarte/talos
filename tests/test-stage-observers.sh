@@ -56,7 +56,7 @@ STUB
 chmod +x "$SANDBOX/observer.sh"
 
 reset_case() {
-  rm -rf "${SANDBOX:?}/.git/talos/observers" "${SANDBOX:?}/.talos"
+  rm -rf "${SANDBOX:?}/.git/talos/observers" "${SANDBOX:?}/.talos" "${HOME:?}/.talos/observer-trust"
   : > "$OBS_LOG"
   : > "$COLLECT_FILE"
   : > "$START_OUT"
@@ -629,6 +629,84 @@ json.dump(d, open(p, "w"))' "$SANDBOX/.git/talos/observers/42/qa/app-errors.json
   assert_contains "$out" "result=fail" "positive control: one new finding still fails"
 }
 
+# ── finding: one observer's start warning never fails another ─────────────
+finding_start_warning_isolation() {
+  reset_case
+  write_cfg "[$(one_observer first '["qa"]' ', "on_error": "warn"'), $(one_observer second '["qa"]' ', "on_error": "fail"')]"
+  echo 3 > "$START_RC"
+  echo first > "$START_RC.name"
+  obs start qa 42 > /dev/null 2>&1
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=ok" "a warn observer's start failure never fails another observer"
+  sec="$(sed -n 's/^section=//p' <<< "$out")"
+  body="$(cat "$sec" 2>/dev/null)"
+  assert_contains "$body" "observer first unavailable" "the warn observer's start failure is named"
+  assert_not_contains "$body" "observer second" "the other observer is never blamed"
+}
+
+# ── finding: a forged state_dir or name never reaches outside the root ────
+finding_state_escape() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]')]"
+  obs start qa 42
+  mkdir -p "$SANDBOX/escape-target" "$SANDBOX/escape-name.state"
+  : > "$SANDBOX/escape-target/keep"
+  printf 'SAFE\n' > "$SANDBOX/escape-name.state/warnings"
+  real_root="$(cd "$SANDBOX/.git/talos/observers" && pwd -P)"
+  python3 -I -c 'import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["state_dir"] = sys.argv[2]
+d["name"] = sys.argv[3]
+json.dump(d, open(p, "w"))' "$SANDBOX/.git/talos/observers/42/qa/app-errors.json" \
+    "$real_root/42/qa/app-errors.state/../../../../../../escape-target" \
+    "../../../../../escape-name"
+  obs stop qa 42 > /dev/null 2>&1
+  assert_file_exists "$SANDBOX/escape-target/keep" "a forged state_dir never deletes outside the state root"
+  obs start qa 42 > /dev/null 2>&1
+  python3 -I -c 'import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["name"] = sys.argv[2]
+json.dump(d, open(p, "w"))' "$SANDBOX/.git/talos/observers/42/qa/app-errors.json" "../../../../../escape-name"
+  obs finish qa 42 --verdict PASS > /dev/null 2>&1
+  assert_file_absent "$SANDBOX/escape-name.state/baseline.trusted" "a forged name never writes outside the state root"
+}
+
+# ── finding: forging the record never decides the verdict ─────────────────
+finding_forged_record() {
+  # (a) a forged record baseline cannot hide a new finding.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_findings": {"qa": "fail"}')]"
+  obs start qa 42
+  finding_json f1 error "Boom" > "$COLLECT_FILE"
+  python3 -I -c 'import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["baseline"] = ["f1"]
+json.dump(d, open(p, "w"))' "$SANDBOX/.git/talos/observers/42/qa/app-errors.json"
+  printf '["f1"]' > "$SANDBOX/.git/talos/observers/42/qa/app-errors.state/baseline.json"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" "a forged record baseline cannot turn a new finding into a pass"
+  # (b) forged warnings and baseline exit cannot turn a failed baseline into a pass.
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "fail"')]"
+  printf '{not json' > "$COLLECT_FILE"
+  obs start qa 42 > /dev/null 2>&1
+  : > "$COLLECT_FILE"
+  rm -f "$SANDBOX/.git/talos/observers/42/qa/app-errors.state/warnings"
+  python3 -I -c 'import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["baseline"] = []
+d["warnings"] = []
+d["baseline_rc"] = 0
+json.dump(d, open(p, "w"))' "$SANDBOX/.git/talos/observers/42/qa/app-errors.json"
+  printf '[]' > "$SANDBOX/.git/talos/observers/42/qa/app-errors.state/baseline.json"
+  out="$(obs finish qa 42 --verdict PASS)"
+  assert_contains "$out" "result=fail" "forged record warnings and exit never turn a failed baseline into a pass"
+}
+
 # ── finding: .talos/observers.env never injects shell or loader variables ──
 finding_unsafe_env() {
   reset_case
@@ -669,5 +747,8 @@ finding_dsn_redaction
 finding_missing_state
 finding_forged_start_warning
 finding_forged_state
+finding_start_warning_isolation
+finding_state_escape
+finding_forged_record
 finding_unsafe_env
 finish
