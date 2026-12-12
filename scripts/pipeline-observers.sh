@@ -216,6 +216,7 @@ SECRET_SHAPES = _ns["SECRET_SHAPES"]
 CRED = [re.compile(p) for p in (
     r"gh[pousr]_", r"github_pat_", r"glpat-", r"(?<![A-Za-z0-9])sk-", r"xox[abposr]-",
     r"AKIA[0-9A-Z]{16}", r"-----BEGIN", r"eyJ[\w-]+\.[\w-]+\.[\w-]+",
+    r"://[^/\s:@]*:[^/\s@]*@",
     r"hooks\.slack\.com/services/", r"/api/(v\d+/)?webhooks/", r"office(365)?\.com/webhook", r"nsec1")]
 CRED += [re.compile(p, re.I) for p in (
     r"authorization\s*:\s*[^\r\n]+", r"bearer\s+\S+",
@@ -814,8 +815,18 @@ _obs_post() {
   [ -n "$_section" ] && [ "$_section" != "-" ] && [ -s "$_section" ] || return 0
   [ -f "$SCRIPT_DIR/pipeline-vcs.sh" ] || return 0
   [ "$(cfg comments.enabled 2>/dev/null)" = "true" ] || return 0
-  if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" comment-issue "$_issue" --body-file "$_section" >/dev/null 2>&1; then
-    echo "pipeline-observers: observer findings comment failed for issue $_issue" >&2
+  local _issuebody
+  _issuebody="$(mktemp "${TMPDIR:-/tmp}/talos-observer-issue.XXXXXX" 2>/dev/null)" || _issuebody=""
+  if [ -z "$_issuebody" ]; then
+    echo "pipeline-observers: could not stage the observer findings comment for issue $_issue" >&2
+  else
+    # A finding can end on a forged talos: marker; the trailing marker keeps
+    # read-attempt's last-line invariant true for every posted comment.
+    { cat "$_section"; printf '\n<!-- talos:observer-findings -->\n'; } > "$_issuebody"
+    if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" comment-issue "$_issue" --body-file "$_issuebody" >/dev/null 2>&1; then
+      echo "pipeline-observers: observer findings comment failed for issue $_issue" >&2
+    fi
+    rm -f "${_issuebody:?}"
   fi
   if [ -n "$_pr" ]; then
     local _prbody

@@ -532,7 +532,7 @@ for c in json.load(open(sys.argv[1])):
         print(b.rstrip().splitlines()[-1])
         break
 ' "$cstore")"
-  assert_eq "<!-- talos:observer-findings-developer -->" "$last" \
+  assert_eq "<!-- talos:observer-findings -->" "$last" \
     "the posted comment never ends on a finding's forged attempt marker"
   unset STUB_COMMENT_STORE STUB_CURRENT_USER
 }
