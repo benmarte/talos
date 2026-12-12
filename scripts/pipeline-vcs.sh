@@ -13949,7 +13949,7 @@ print(",".join(l.get("name", "") for l in d.get("labels") or [] if isinstance(l,
     gitlab)
       # glab prints labels as plain strings (older) or objects (newer).
       [ -n "$REPO" ] && _rarg=(-R "$REPO")
-      glab mr view "$1" --output json "${_rarg[@]}" 2>/dev/null | python3 -I -c '
+      glab mr view "$1" --output json ${_rarg[@]+"${_rarg[@]}"} 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
