@@ -134,6 +134,48 @@ OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
 assert_contains "$OUT" "roles=reviewer,adversarial" "control: with the label the condition matches and reviewer is required"
 github_leg gh ',"roles": {"adversarial": true}'
 
+# ── flow --pr --vcs: its diff read has a read phase ─────────────────────────
+# The gate and required-roles read `active=` from this mode. Without a read
+# phase the diff read raises and the caller's fallback keeps the stage `next`
+# skips, so the condition is never really evaluated.
+cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"],
+                   "stage_when": {"docs": ["diff_touches:docs/**"]}}}'
+flow_active() { STUB_FILES="$1" python3 -I "$NEXT" flow --vcs "$STUB" --pr 7 --labels '' 2>&1 | sed -n 's/^active=//p'; }
+assert_eq "reviewer,qa" "$(flow_active src/app.ts)" "flow --pr: a diff_touches-skipped stage is not active"
+assert_eq "docs,reviewer,qa" "$(flow_active docs/guide.md)" "flow --pr control: a matching diff keeps docs active"
+
+# ── a labels condition is honoured on every provider ────────────────────────
+# required-roles must skip the same stage `next` skips whatever the provider:
+# an unreadable label read keeps every stage, a readable one applies the flow.
+BIN="$SANDBOX/flowbin"; mkdir -p "$BIN"
+cat > "$BIN/glab" <<'TALOS_glabstubK3n8Vq2'
+#!/usr/bin/env bash
+case "$*" in "mr view "*) printf '%s' "${GLAB_MR_JSON:-}"; exit 0 ;; esac
+exit 1
+TALOS_glabstubK3n8Vq2
+cat > "$BIN/az" <<'TALOS_azstubP9w4Zx7'
+#!/usr/bin/env bash
+case "$*" in "rest --method get "*) printf '%s' "${AZ_LABELS_JSON:-}"; exit 0 ;; esac
+exit 1
+TALOS_azstubP9w4Zx7
+chmod +x "$BIN/glab" "$BIN/az"
+export PATH="$BIN:$PATH"
+FLOW_WHEN='"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "adversarial", "qa"], "stage_when": {"reviewer": ["labels:needs-review"]}}'
+cfg "{\"vcs\": {\"provider\": \"gitlab\", \"repo\": \"acme/widget\"}, $FLOW_WHEN, \"roles\": {\"adversarial\": true}}"
+export GLAB_MR_JSON='{"labels":[]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=adversarial" "gitlab: a labels-skipped stage is not required"
+export GLAB_MR_JSON='{"labels":["needs-review"]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,adversarial" "gitlab control: with the label reviewer is required"
+cfg "{\"vcs\": {\"provider\": \"azure\", \"repo\": \"acme/widget\", \"azure\": {\"org_url\": \"https://dev.azure.com/acme\", \"project\": \"proj\"}}, $FLOW_WHEN, \"roles\": {\"adversarial\": true}}"
+export AZ_LABELS_JSON='{"value":[]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=adversarial" "azure: a labels-skipped stage is not required"
+export AZ_LABELS_JSON='{"value":[{"name":"needs-review"}]}'
+OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
+assert_contains "$OUT" "roles=reviewer,adversarial" "azure control: with the label reviewer is required"
+
 # pm_route <pm-skip>: route_confirmed for issue 3 with roles pm,developer, over
 # the stub; prints the provider verbs it read and the dispatch it answered.
 pm_route() {
