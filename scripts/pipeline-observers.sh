@@ -791,9 +791,18 @@ _obs_post() {
     echo "pipeline-observers: observer findings comment failed for issue $_issue" >&2
   fi
   if [ -n "$_pr" ]; then
-    if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" upsert-pr-comment "$_pr" \
-         --marker "observer-findings-$_role" --body-file "$_section" >/dev/null 2>&1; then
-      echo "pipeline-observers: observer findings PR comment failed for PR $_pr" >&2
+    local _prbody
+    _prbody="$(mktemp "${TMPDIR:-/tmp}/talos-observer-pr.XXXXXX" 2>/dev/null)" || _prbody=""
+    if [ -z "$_prbody" ]; then
+      echo "pipeline-observers: could not stage the observer findings PR comment for PR $_pr" >&2
+    else
+      # upsert-pr-comment finds its comment by the marker on the last line.
+      { cat "$_section"; printf '\n<!-- talos:observer-findings-%s -->\n' "$_role"; } > "$_prbody"
+      if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" upsert-pr-comment "$_pr" \
+           --marker "observer-findings-$_role" --body-file "$_prbody" >/dev/null 2>&1; then
+        echo "pipeline-observers: observer findings PR comment failed for PR $_pr" >&2
+      fi
+      rm -f "${_prbody:?}"
     fi
   fi
 }
