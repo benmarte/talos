@@ -547,6 +547,8 @@ assert_contains "$(cat "$BOX/save.json")" "run going" "AC15 and the 409 says a r
 # ── AC16: the switches ───────────────────────────────────────────────────
 assert_eq "button:true" "$(q "$PROJ" switch qa)" "AC16 a stage switch is a button with aria-pressed"
 assert_eq "none" "$(q "$PROJ" switch developer)" "AC16 the developer row has no switch"
+assert_contains "$(cat "$BOX/app.js")" "data-stage-switch" \
+  "AC16 the stage switch drives the Stages table's switch, so the draft and Save do the work"
 
 # ── AC17-AC21: stylesheet and page guards ─────────────────────────────────
 CSS_TEXT="$(cat "$BOX/style.css")"
