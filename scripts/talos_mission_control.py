@@ -258,22 +258,55 @@ def state_dir_of(root):
 
 # ── one project's records ────────────────────────────────────────────────────
 
+# A run entry or lane record untouched for this long is an ended run: a live
+# run writes at every pass and stage, and no stage takes this long.
+RUN_STALE_AFTER = timedelta(hours=6)
 
-def read_lanes(state):
-    """The lane records under <state>/lanes: one dict per readable record with
-    an issue number."""
-    out = []
+
+def pid_alive(pid):
+    """Whether a process of that pid exists (a pid we may not signal does)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def run_going(run, snap_ts, now):
+    """A run entry says `active`; it is going only while its pid is alive (when
+    the snapshot recorded one) and the snapshot is fresh."""
+    if not run.get("active"):
+        return False
+    if "pid" in run and run["pid"] is not None and not pid_alive(run["pid"]):
+        return False
+    return not (snap_ts and now - snap_ts > RUN_STALE_AFTER)
+
+
+def read_lanes(state, now):
+    """(the live lane records under <state>/lanes, whether any record was
+    readable). A record is live by talos-map.py's rule: its pid is alive and
+    its timestamp is inside the stale window, so a crashed run's record is not
+    a lane."""
+    out, seen = [], False
     try:
         names = sorted(os.listdir(os.path.join(state, "lanes")))
     except OSError:
-        return out
+        return out, seen
     for name in names:
         if not name.endswith(".json"):
             continue
         rec = read_json(os.path.join(state, "lanes", name), None)
-        if isinstance(rec, dict) and num(rec.get("issue")):
+        if not isinstance(rec, dict) or not num(rec.get("issue")):
+            continue
+        seen = True
+        ts = parse_ts(rec.get("ts"))
+        if ts and now - ts <= RUN_STALE_AFTER and pid_alive(rec.get("pid")):
             out.append(rec)
-    return out
+    return out, seen
 
 
 def read_observers(state):
@@ -309,7 +342,7 @@ def read_observers(state):
     return out
 
 
-def records(root, events=None, state=None):
+def records(root, events=None, state=None, now=None):
     """One checkout's records, read without asking the config loader: what the
     settings page needs for its panels, from files a run already wrote."""
     state_dir = state or git_state_dir(root)
@@ -317,7 +350,7 @@ def records(root, events=None, state=None):
     return {"state": state_dir,
             "events": read_events(events or os.path.join(state_dir, "events.jsonl")),
             "snap": snap if isinstance(snap, dict) else {},
-            "lanes": read_lanes(state_dir),
+            "lanes": read_lanes(state_dir, now or now_utc())[0],
             "observers": read_observers(state_dir)}
 
 
@@ -333,11 +366,11 @@ class Project:
         self.snap = read_json(os.path.join(self.state, "state.json"), {}) or {}
         self.show = show_map(root, config_sh) if config_sh or os.path.isdir(root) else {}
         self.stages, self.when = flow_of(root, next_py, self.show)
-        self.lanes = self._lanes()
+        self.lanes, self.lanes_seen = self._lanes()
         self.observers = self._observers()
 
     def _lanes(self):
-        return read_lanes(self.state)
+        return read_lanes(self.state, self.now)
 
     def _observers(self):
         return read_observers(self.state)
@@ -349,7 +382,10 @@ class Project:
         return as_int(self.cfg("run.max_lanes", 4), 4)
 
     def running(self):
-        return bool(self.lanes) or bool((self.snap.get("run") or {}).get("active"))
+        # A lane record is the word of a run; with none at all the snapshot's
+        # run entry decides, by the same pid/freshness rule as talos-map.py.
+        return bool(self.lanes) or (not self.lanes_seen and run_going(
+            self.snap.get("run") or {}, parse_ts(self.snap.get("ts")), self.now))
 
     def collect(self):
         found = self.snap.get("collect")
@@ -542,14 +578,17 @@ class Deck:
             sums[role] = (count + 1, total + e["duration_s"])
         return {role: int(round(total / float(count))) for role, (count, total) in sorted(sums.items())}
 
-    def merged_no_fix_share(self):
+    def merged_no_fix_share(self, project=None):
         """The share of merged issues that took no fix round, as a percent. A
-        fix round is a CHANGES/FINDINGS verdict or a redo event on the issue."""
-        merged = sorted({int(e["issue"]) for e in self.events("merged") if num(e.get("issue"))})
+        fix round is a CHANGES/FINDINGS verdict or a redo event on the issue.
+        With `project`, that checkout's own events, for its card."""
+        events = project.events if project is not None else [e for _, e in self.all_events]
+        merged = sorted({int(e["issue"]) for e in events
+                         if e.get("event") == "merged" and num(e.get("issue"))})
         if not merged:
             return 0
         fixed = set()
-        for _, e in self.all_events:
+        for e in events:
             if not num(e.get("issue")):
                 continue
             if str(e.get("verdict") or "") in FIX_VERDICTS or e.get("event") in ("fix_round", "redo"):
@@ -878,6 +917,7 @@ class Deck:
             provider = str(entry.get("provider") or "github")
             profile = p.cfg("agents.profile")
             fname = str(entry.get("file") or "")
+            no_fix = self.merged_no_fix_share(p)
             cards.append('<article class="mc-project" data-project="%s" data-state="%s">'
                          '<h3>%s</h3><span class="mc-state %s">%s</span>'
                          '<dl><dt>merged</dt><dd>%d</dd><dt>in flight</dt><dd>%d</dd>'
@@ -890,7 +930,7 @@ class Deck:
                          '<input type="hidden" name="project" value="%s"><button class="btn mini">Remove from list</button>'
                          '</form></details></div></article>'
                          % (esc(p.slug), state.lower(), esc(p.slug), state.lower(), esc(state),
-                            merged, flight, needs, short_count(tokens), self.merged_no_fix_share(),
+                            merged, flight, needs, short_count(tokens), self.vc(no_fix),
                             esc(provider), esc(profile or "no profile"), esc(fname), esc(p.slug), esc(p.slug)))
         return self.part("projects", '<h2>Projects</h2><div class="mc-projects">%s</div>' % "".join(cards))
 
