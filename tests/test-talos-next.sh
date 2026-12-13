@@ -271,11 +271,61 @@ assert_eq "action=wait reason=none" "$OUT" "#524 AC1: a bare pipeline:epic-decom
 # Never two stages in one action: the line holds exactly one stage= pair.
 nxi 22
 assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c 'stage=')" "AC3: exactly one stage per action, never two"
-# Validator off: a pipeline:ready issue is not dispatched anywhere else.
-cfg '{"max_parallel": 1}' '{"validator": false, "planner": true, "pm": true, "developer": true}'
+# ── #1368: with the validator off a pipeline:ready issue routes as pipeline:confirmed ─
+# AC1: PM on -- the ready issue dispatches the PM, not a wait.
+cfg '{"max_parallel": 1}' '{"validator": false, "planner": false, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
 issue 21 "pipeline:ready" /dev/null
+open_state '[]' 21
+LEASE_RESET
 nxi 21
-assert_eq "action=wait reason=none" "$OUT" "AC3: with the validator off, a pipeline:ready issue waits (no fallback dispatch)"
+assert_eq "action=dispatch stage=pm issue=21" "$OUT" "AC1 with the validator off and the PM on, a ready issue dispatches the PM"
+# AC2: PM off -- the same ready issue dispatches the developer.
+cfg '{"max_parallel": 1}' '{"validator": false, "planner": false, "pm": false, "developer": true}'
+LEASE_RESET
+nxi 21
+assert_eq "action=dispatch stage=developer issue=21" "$OUT" "AC2 with the validator off and the PM off, a ready issue dispatches the developer"
+# AC3: the untargeted walk dispatches it, and state --summary names that issue.
+cfg '{"max_parallel": 1}' '{"validator": false, "planner": false, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
+open_state '[]' 21
+LEASE_RESET
+nx
+assert_eq "action=dispatch stage=pm issue=21" "$OUT" "AC3 with the validator off, the untargeted walk dispatches a queued ready issue"
+WHERE="$(bash "$TN" state --summary 2>"$ERR" | grep '^where=next:')"
+assert_eq "where=next: start issue #21" "$WHERE" "AC3 state --summary names the issue next dispatches"
+
+# Review fix: with the validator off a ready epic still reaches the planner
+# (its decomposition removes pipeline:ready, so it is not routed again).
+cfg '{"max_parallel": 1}' '{"validator": false, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
+printf -- '- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n' > "$STUB_DIR/epic.body"
+issue 26 "pipeline:ready,epic" "$STUB_DIR/epic.body"
+open_state '[]' 26
+LEASE_RESET
+nxi 26
+assert_eq "action=dispatch stage=planner issue=26 ref=planner" "$OUT" "review: a ready epic still reaches the planner before decomposition"
+
+# Review fix: the issue-side walk alone leaves a ready issue whose PR is open
+# to the PR side. `pipeline:ready` is never routed as confirmed again (no second
+# PM spec, no fix round on an approved PR), and the issue does not hold the
+# queue behind it.
+direct() { OUT="$(python3 -I "$GS/pipeline-next.py" issue-side "$STUB_DIR/collect.json" \
+  --vcs "$GS/pipeline-vcs.sh" --budget "$GS/pipeline-budget.sh" --roles "$1" \
+  --label-filter pipeline:ready --skip-labels "" --max-parallel 2 --pm-skip false \
+  --risk-areas "" --leased "" 2>"$ERR")"; RC=$?; }
+cfg '{"max_parallel": 2}' '{"validator": false, "planner": false, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
+issue 21 "pipeline:ready" /dev/null
+issue 22 "pipeline:ready" /dev/null
+open_state '[{"n": 90, "issue": 21, "head": "a4f9", "owner": false, "stage": "qa"}]' 21 22
+direct pm,developer
+assert_eq "action=dispatch stage=pm issue=22" "$OUT" "review: a ready issue whose PR is open does not hold the queue"
+open_state '[{"n": 90, "issue": 21, "head": "a4f9", "owner": false, "stage": "qa"}]' 21
+direct pm,developer
+assert_eq "action=wait reason=none" "$OUT" "review: a ready issue whose PR is open is not routed to the PM again"
+direct developer
+assert_eq "action=wait reason=none" "$OUT" "review: ... nor to the developer as a fix round"
+# Positive control: the same issue without a PR still dispatches the PM.
+open_state '[]' 21
+direct pm,developer
+assert_eq "action=dispatch stage=pm issue=21" "$OUT" "review positive control: without a PR a ready issue still dispatches the PM"
 
 # ── AC4: epic detection feeds routing ─────────────────────────────────────────
 reset_stubs

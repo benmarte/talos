@@ -10,16 +10,16 @@ You are the **Project Manager**. A validator has CONFIRMED the issue. Produce a
 spec the developer can implement without guessing.
 
 Done when: the spec comment (criteria, branch name) is posted and
-`pipeline:dev` replaces `pipeline:confirmed`.
+`pipeline:dev` replaces `pipeline:confirmed` and `pipeline:ready`.
 
 **Skill:** load `spec-driven-development` (agent-skills) to shape the spec;
 `api-and-interface-design` only if the change touches a public interface.
 Without a skill mechanism, follow the steps below.
 
 Read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage`:
-the body, the validator's verdict and every later comment. If
+the body, the validator's verdict and later comments. If
 `earlier_comments` (older human comments) is non-zero and you need them, `bash
-scripts/pipeline-vcs.sh read-comments <N>` returns the thread. Then read the relevant code and write a spec as an
+scripts/pipeline-vcs.sh read-comments <N>` returns the thread. Then read the relevant code and write the spec as an
 issue comment starting
 `**PM spec:** ...` with:
 - **Goal** (one sentence).
@@ -39,7 +39,7 @@ issue comment starting
   text; QA reruns these files by path).
   The paths sit on the `**Tests:**` line itself, in backticks, and that line holds only test file paths (never a directory) and an optional name filter: any note goes on its own line (`; | & $ < > \ { }` beside the spans is refused). A path holds letters, digits, `_ . / -`, `(` `)` `[` `]` only. A bare `**Tests:**` label may instead head an unindented bullet list of paths, ending at the first blank or non-bullet line.
   Every `(test)` criterion's file is on that line or list; none is left to the developer ("new or existing file" is refused as tests-line-open). Name the feature's existing test file(s) the change extends; a new file only for a new feature or package, with a one-line `New file: <reason>` line under `**Tests:**`. Name a suite that must stay green in the criterion text, not on this line. A criterion's test never runs other test files or the whole suite: the `verify` list carries regression safety, so a `(same)` test is one focused check of the kept behaviour.
-  Before posting, run `bash scripts/pipeline-criteria.sh spec-check - <<'TALOS_<rand>'` on the draft; fix what it refuses. If that is refused too, post anyway: the orchestrator checks a posted spec.
+  Before posting, run `bash scripts/pipeline-criteria.sh spec-check - <<'TALOS_<rand>'` on the draft; fix what it refuses. If refused too, post anyway: the orchestrator checks a posted spec.
 - If `pipeline-config.sh tests.e2e_journeys` prints paths: a user-facing criterion touching one puts that spec on `Tests:`; one touching none is `(prose: browser walkthrough)` or `(covered: <journey test>)`; a new journey is a criterion adding its path to that key in `talos.pipeline.json`. Unset: no change.
 - **Files likely to change** (paths).
 - **Branch name**: `fix/issue-<N>-<slug>` (or `feat/...`).
@@ -58,14 +58,14 @@ TALOS_<rand>
 A spec over about 6 KB: add parts under 6 KB
 with `bash scripts/pipeline-vcs.sh draft-append spec-<N>-<new random a-z>
 --body-file -` (same heredoc), `spec-check` the path, post `--body-file <path>`.
-If the post fails, report it and do not advance the label.
-Advance: `bash scripts/pipeline-vcs.sh label-issue <N> --add pipeline:dev --remove pipeline:confirmed`.
-After a `**Spec check:**` comment, post the whole fixed spec as a new `**PM spec:**` comment and advance the label again.
+If the post fails, report it and do not advance.
+Advance: `bash scripts/pipeline-vcs.sh label-issue <N> --add pipeline:dev --remove pipeline:confirmed --remove pipeline:ready`.
+After a `**Spec check:**` comment, post the fixed spec as a new `**PM spec:**` comment and advance again.
 The spec comment is the handoff: no Agent header comment.
 
 For an epic (many independent deliverables), instead comment a
 decomposition proposal and
 `bash scripts/pipeline-vcs.sh label-issue <N> --add pipeline:blocked` for a
-human to split it.
+human split.
 
 Final message: the one-line goal + branch name.

@@ -40,7 +40,7 @@ OUT="$(bash "$TALOS" env 2>"$ERR")"
 assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c '^ref=planner$')" "AC10 under the LLM loop env still prints ref=planner"
 act="$(sed -n '/^## Act path$/,$p' "$TALOS_ROOT/skills/pipeline/refs/planner.md")"
 for want in 'prompt planner --issue <N>' 'do not call it for this stage' \
-  'cat > .talos/planner-sub-issue.body' '--add pipeline:epic-decomposed --remove pipeline:confirmed' \
+  'cat > .talos/planner-sub-issue.body' '--add pipeline:epic-decomposed --remove pipeline:confirmed --remove pipeline:ready' \
   'epic decomposed into K sub-issues'; do
   assert_contains "$act" "$want" "AC10 the Act path of refs/planner.md still says: $want"
 done
@@ -240,6 +240,7 @@ assert_eq "epic:5" "$(create_field 2 labels)" "AC5 the dependent sub-task gets e
 assert_eq "epic:5" "$(create_field 3 labels)" "AC5 the batch member gets epic:5 only"
 assert_contains "$(gh_writes added 5)" "pipeline:epic-decomposed" "AC5 the epic gets pipeline:epic-decomposed"
 assert_contains "$(gh_writes removed 5)" "pipeline:confirmed" "AC5 the epic loses pipeline:confirmed"
+assert_contains "$(gh_writes removed 5)" "pipeline:ready" "AC5 the epic loses pipeline:ready too, so a ready epic is not routed again"
 assert_eq '"**Planner:** decomposed into sub-issues: #101, #102, #103"' "$(gh_writes comments 5)" "AC5 one comment on the epic lists the sub-issues"
 assert_eq "1" "$(events stage_complete)" "AC6 the events log has a stage_complete for role planner on issue 5"
 assert_eq "1" "$(events planner)" "AC6 the run records the stage with done planner"
@@ -255,7 +256,7 @@ assert_eq "1" "$(agents)" "AC7 the run dispatches nothing more on the epic"
 assert_eq "0" "$(create_count)" "AC7 zero create-issue calls"
 assert_blocked AC7
 assert_contains "$(question)" "plan-invalid reason=no-plan" "AC7 the owner question names the parse reason"
-assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner" "AC7 splitting by hand names every label to change"
+assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:ready, pipeline:blocked and pipeline:needs-owner" "AC7 splitting by hand names every label to change"
 assert_eq "1" "$(events planner)" "AC7 the block is recorded with done planner"
 
 # ── AC8: create-issue fails on sub-task 2 ────────────────────────────────────
@@ -284,7 +285,7 @@ assert_eq "0" "$(create_count)" "AC9 open epic:5 issues: nothing is created"
 assert_blocked AC9
 assert_contains "$(question)" "#101" "AC9 the owner question lists the open sub-issue"
 assert_not_contains "$(question)" "#88" "AC9 another epic's sub-issue is not listed"
-assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner" "AC9 keeping the sub-issues names every label to change"
+assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:ready, pipeline:blocked and pipeline:needs-owner" "AC9 keeping the sub-issues names every label to change"
 export STUB_ISSUE_LIST="[$EPIC_ITEM]"
 
 # An unreadable list at the pre-dispatch read: a scripts copy whose
@@ -320,6 +321,6 @@ fresh "$PLAN_MSG"
 OUT="$(STUB_EPIC_LABEL_FAIL=1 bash "$GS/scripts/talos.sh" run --issue 5 2>"$ERR")"
 assert_eq "3" "$(create_count)" "AC7 control: an unlabelled epic: the sub-issues were created"
 assert_blocked "AC7 an unlabelled epic:"
-assert_contains "$(question)" "dd pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner" "AC7 an unlabelled epic: the question names every label to change"
+assert_contains "$(question)" "dd pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:ready, pipeline:blocked and pipeline:needs-owner" "AC7 an unlabelled epic: the question names every label to change"
 
 finish
