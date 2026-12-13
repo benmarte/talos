@@ -2624,7 +2624,7 @@ cmd_test_budget() {
   case "$pr" in ''|*[!0-9]*) usage ;; esac
   tmp="$(mktemp "${TMPDIR:-/tmp}/talos-budget.XXXXXX")" \
     || { echo "pipeline-criteria: test-budget: no scratch file" >&2; return 5; }
-  bash "$SCRIPT_DIR/pipeline-vcs.sh" diff-pr "$pr" > "$tmp" || rc=$?
+  bash "$SCRIPT_DIR/pipeline-vcs.sh" diff-pr "$pr" --git > "$tmp" || rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "pipeline-criteria: test-budget: diff unreadable for PR #$pr" >&2
     rm -f "$tmp"

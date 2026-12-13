@@ -1353,7 +1353,7 @@ Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azu
 
 The file provider supports `list-issues`, `view-issue`, `comment-issue` and `close-issue`.
 
-`diff-pr --stat` is a flag, not a verb, so the test cannot see it. It is supported on `github`, `github-api`, `gitlab` (counted from the merge request's diffs) and `azure` (from `git diff --numstat origin/<target>...origin/<source>`), with one output shape; without it every provider prints the full diff. No provider has a `--files` flag (`pr-files` lists the paths).
+`diff-pr --stat` is a flag, not a verb, so the test cannot see it. It is supported on `github`, `github-api`, `gitlab` (counted from the merge request's diffs) and `azure` (from `git diff --numstat origin/<target>...origin/<source>`), with one output shape; without it every provider prints the full diff. `diff-pr <n> --git`, which `test-budget` reads, is that diff with git headers: `gitlab` builds it from the merge request's diffs and exits 1 when GitLab withholds a file's content (`too_large` or `collapsed`), so the gate reports an unreadable diff rather than passing. No provider has a `--files` flag (`pr-files` lists the paths).
 
 ### File mode and chat mode
 
