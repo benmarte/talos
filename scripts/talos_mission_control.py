@@ -595,7 +595,7 @@ class Deck:
             slugs = [only]
         else:
             slugs = sorted(entries, key=lambda s: str(entries[s].get("updated") or ""), reverse=True)
-        found, self.gone = [], []
+        self.slugs, found, self.gone = slugs, [], []
         for slug in slugs:
             root = str((entries.get(slug) or {}).get("root") or "")
             if roots and slug in roots:
@@ -1194,7 +1194,7 @@ class Deck:
                             avg, esc(passing), "".join(groups), sampled), cls="mc-panel narrow c-cyan")
 
     def projects_html(self):
-        cards = []
+        cards = {}
         for p in self.projects:
             entry = self.entries.get(p.slug, {})
             read = parse_ts(entry.get("state_read"))
@@ -1211,7 +1211,7 @@ class Deck:
             fname = str(entry.get("file") or "")
             links = ('<a class="btn" href="/map/%s">Dashboard</a>' % esc(quote(fname, safe="")) if fname else "") + \
                 '<a class="btn" href="/project/%s">Settings</a>' % esc(quote(p.slug))
-            cards.append(
+            cards[p.slug] = (
                 '<article class="mc-project c-%s" data-project="%s" data-state="%s"><header><div><small>%s</small><h3>%s</h3>'
                 '<small>last event %s</small></div><span class="mc-state"><i></i>%s</span></header><dl>%s</dl>'
                 '<div class="mc-clean"><div><i class="%s"></i></div><p><span>merged with no fix round</span><b>%s</b></p></div>'
@@ -1223,12 +1223,12 @@ class Deck:
                    links, self.run_menu("Run this project's queue", p.root, "icon"), self.forget_menu(p.slug)))
         for slug in self.gone:
             owner, _, name = slug.rpartition("/")
-            cards.append('<article class="mc-project c-pink" data-project="%s" data-state="missing"><header><div><small>%s</small>'
-                         '<h3>%s</h3><small>its folder is gone</small></div><span class="mc-state"><i></i>Missing</span></header>'
-                         '<footer>%s</footer></article>' % (esc(slug), esc(owner), esc(name), self.forget_menu(slug)))
+            cards[slug] = ('<article class="mc-project c-pink" data-project="%s" data-state="missing"><header><div><small>%s</small>'
+                           '<h3>%s</h3><small>its folder is gone</small></div><span class="mc-state"><i></i>Missing</span></header>'
+                           '<footer>%s</footer></article>' % (esc(slug), esc(owner), esc(name), self.forget_menu(slug)))
         return self.part("projects", self.head("Projects", "newest first · figures are the last 7 days")
                          + '<div class="mc-projects">%s</div>' % (
-                             "".join(cards) or '<p class="mc-empty">No project is registered yet. Add one below.</p>'),
+                             "".join(cards[slug] for slug in self.slugs if slug in cards) or '<p class="mc-empty">No project is registered yet. Add one below.</p>'),
                          cls="mc-plain")
 
     @staticmethod
