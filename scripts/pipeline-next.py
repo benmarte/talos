@@ -1662,7 +1662,9 @@ class Router:
             self.say('wait', reason='blocked')
         if DEV_LABEL in labels:
             self.developer_route(n, labels)
-        if CONFIRMED_LABEL in labels:
+        # With the validator off, a ready issue has no other exit: route it
+        # exactly as confirmed, without relabelling it (#1368).
+        if CONFIRMED_LABEL in labels or (READY_LABEL in labels and not self.validator_on):
             self.route_confirmed(n, labels, body)
         if READY_LABEL in labels and self.validator_on and self.stage_allowed('validator', labels):
             self.say('dispatch', stage='validator', issue=n)
