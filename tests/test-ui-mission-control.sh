@@ -39,6 +39,10 @@ TALOS="$TALOS_ROOT/scripts/talos.sh"
 CFG_SH="$TALOS_ROOT/scripts/pipeline-config.sh"
 MAPPY="$TALOS_ROOT/scripts/talos-map.py"
 BOX="$(cd "$SANDBOX" && pwd -P)" || exit 1
+# Hermetic HOME: the Fleet page's nearby-project scan walks $HOME, so it must
+# never be the developer's real one.
+export HOME="$BOX/home"
+mkdir -p "$HOME" || exit 1
 GHOME="$BOX/talos-home"
 REPO="$BOX/widget"
 OLD="$BOX/old"
@@ -61,7 +65,8 @@ PFILE="$REPO/talos.pipeline.json"
 cat > "$GFILE" <<'JSON'
 {"agents": {"profile": "claude",
             "profiles": {"claude": {"runner": "claude", "model": "sonnet"},
-                         "local": {"runner": "custom", "runner_cmd": "/bin/true", "model": "qwen3.8"}}},
+                         "local": {"runner": "custom", "runner_cmd": "/bin/true", "model": "qwen3.8",
+                                   "base_url": "https://user:secret@gateway.test:8080/v1"}}},
  "projects": {"acme/widget": {"agents": {"profile": "local"}}}}
 JSON
 # The project file: a declared flow (threat omitted, qa before reviewer), two
@@ -70,11 +75,13 @@ cat > "$PFILE" <<'JSON'
 {"pipeline": {"stages": ["validator", "pm", "developer", "qa", "reviewer"],
               "stage_when": {"qa": ["labels:has-tests"], "pm": ["labels:design"]}},
  "run": {"max_lanes": 3},
- "agents": {"profiles": {"repo-prof": {"model": "haiku"}}},
+ "agents": {"profiles": {"repo-prof": {"model": "haiku"}},
+            "roles": {"validator": {"effort": "low"}, "pm": {"effort": "medium"},
+                      "developer": {"effort": "high"}, "qa": {"effort": "max"}}},
  "observers": [{"name": "lint", "stages": ["developer"],
                 "on_findings": {"warn": "fail", "info": "attach"},
                 "on_error": "warn", "timeout_s": 30}],
- "limits": {"tokens_per_issue": 1000, "warn_at": 0.8}}
+ "limits": {"tokens_per_issue": 1000, "warn_at": 0.5}}
 JSON
 
 # The run records of the widget checkout, under its git common dir.
@@ -91,7 +98,7 @@ cat > "$STATE/events.jsonl" <<'JSONL'
 {"ts": "2026-12-06T12:00:00Z", "event": "scorer", "issue": 103, "score": 0.6, "stage": "reviewer", "scorer": "judge"}
 JSONL
 cat > "$STATE/state.json" <<'JSON'
-{"collect": {"blocked": [["issue", 105]], "queued": [106, 107],
+{"collect": {"blocked": [["issue", 105], ["PR", 203]], "queued": [106, 107],
              "prs": [{"issue": 103, "n": 203, "stage": "reviewer"}], "inflight": [103]}}
 JSON
 # A lane record with this test's own pid: live for the save's 409, and one
@@ -264,6 +271,10 @@ elif verb == "spend":          # the Limits & spend bars' issues, in order
     box = part("limits")
     print(" ".join(n.attrs.get("data-issue", "") for n in (box.walk() if box else [])
                    if n.tag == "li" and "data-issue" in n.attrs))
+elif verb == "spend-warn":    # the warn line's percentage and its class
+    box = part("limits")
+    bars = next((n for n in (box.walk() if box else []) if "mc-spend" in n.classes()), None)
+    print("%s %s" % (bars.attrs.get("data-warn", ""), " ".join(bars.classes())) if bars else "")
 elif verb == "needs":          # the Needs you entries' issues, in order
     box = part("needs")
     print(" ".join(n.attrs.get("data-issue", "") for n in (box.walk() if box else [])
@@ -285,11 +296,21 @@ elif verb == "profiles":      # the Settings profile cards' names
     box = part("profiles")
     print(" ".join(n.attrs["data-profile"] for n in (box.walk() if box else [])
                    if "data-profile" in n.attrs and n.attrs["data-profile"] != "__new"))
+elif verb == "profile-field":  # <profile> <field>: the field's value
+    box = part("profiles")
+    card = next((n for n in (box.walk() if box else []) if n.attrs.get("data-profile") == args[0]), None)
+    field = next((n for n in card.walk() if n.attrs.get("data-field") == args[1]), None) if card else None
+    print(field.find("b")[0].text() if field and field.find("b") else "")
 elif verb == "cascade":       # one line per row: layer=origin=value
     for n in root.walk():
         if "mc-cascade-row" in n.classes():
             print("%s=%s=%s" % (n.attrs.get("data-layer", ""), n.attrs.get("data-origin", ""),
                                 n.attrs.get("data-value", "")))
+elif verb == "cascade-state": # one line per row: layer=state
+    for n in root.walk():
+        if "mc-cascade-row" in n.classes():
+            state = next((c for c in n.classes() if c in ("win", "set", "dim")), "")
+            print("%s=%s" % (n.attrs.get("data-layer", ""), state))
 elif verb == "stage-rows":    # one line per Settings stage row: stage=saves-to
     box = part("stages")
     for n in (box.walk() if box else []):
@@ -301,6 +322,12 @@ elif verb == "stage-cell":    # <stage> <col>: the cell's text
                 and n.attrs.get("data-stage") == args[0]), None)
     cell = next((td for td in row.find("td") if td.attrs.get("data-col") == args[1]), None) if row else None
     print(cell.text() if cell else "")
+elif verb == "effort-bars":   # <stage>: the effort meter's lit bars
+    box = part("stages")
+    row = next((n for n in (box.walk() if box else []) if n.tag == "tr"
+                and n.attrs.get("data-stage") == args[0]), None)
+    meter = next((n for n in row.walk() if "mc-effort" in n.classes()), None) if row else None
+    print(len([i for i in meter.walk() if i.tag == "i" and "on" in i.classes()]) if meter else "")
 elif verb == "switch":        # <stage>: control:aria-pressed, or none
     box = part("stages")
     row = next((n for n in (box.walk() if box else []) if n.tag == "tr"
@@ -531,6 +558,16 @@ assert_eq "RESOLVED=$SHOWN_PROFILE" "$(printf '%s\n' "$CASCADE" | awk -F= '$1 ==
   "AC12 the RESOLVED row equals pipeline-config.sh's agents.profile"
 assert_contains "$(printf '%s\n' "$CASCADE" | grep '^PROJECT=')" "local" \
   "AC12 the project layer's value is the one in the user file"
+assert_eq "GLOBAL=global" "$(printf '%s\n' "$CASCADE" | awk -F= '$1 == "GLOBAL" {print $1 "=" $2}')" \
+  "R4 every cascade row badges its own layer, not the winner's"
+assert_eq "PROJECT=user-project" "$(printf '%s\n' "$CASCADE" | awk -F= '$1 == "PROJECT" {print $1 "=" $2}')" \
+  "R4 the PROJECT row is the --show user-project layer"
+assert_eq "win" "$(q "$PROJ" cascade-state | awk -F= '$1 == "PROJECT" {print $2}')" \
+  "R4 the PROJECT row is highlighted when the user-project layer wins"
+assert_eq "set" "$(q "$PROJ" cascade-state | awk -F= '$1 == "GLOBAL" {print $2}')" \
+  "R4 a layer that sets a value is marked set"
+assert_eq "dim" "$(q "$PROJ" cascade-state | awk -F= '$1 == "DEFAULT" {print $2}')" \
+  "R4 a layer that sets nothing is dimmed"
 
 # ── AC13: Stages in flow order, conditions, and repo keys ──────────────────
 assert_eq "validator=repo pm=repo developer=repo qa=repo reviewer=repo" \
@@ -569,11 +606,48 @@ CODE="$(req -o "$BOX/save.json" -w '%{http_code}' -X POST -H "Origin: $BASE" \
 assert_eq "409" "$CODE" "AC15 a save under a live run still answers 409"
 assert_contains "$(cat "$BOX/save.json")" "run going" "AC15 and the 409 says a run is going"
 
-# ── Fix round (PR #1371): no stale rows ──────────────────────────────────
+# ── Fix round (PR #1371): no stale rows ───────────────────────────────────
 assert_eq "103" "$(q "$PROJ" spend)" \
   "R1 Limits & spend lists in-flight issues only, not every issue that ever recorded tokens"
-assert_eq "105" "$(q "$FLEET" needs)" \
+assert_not_contains "$(q "$FLEET" needs)" "108" \
   "R2 Needs you drops an issue whose blocked event is stale (the collect is authoritative)"
+assert_eq "105 103" "$(q "$FLEET" needs)" \
+  "R7 a blocked [\"PR\", n] entry shows the issue its PR belongs to, never the PR number"
+
+# ── Fix round (PR #1371): the effort meter ────────────────────────────────
+for pair in validator:1:low pm:2:medium developer:3:high qa:4:max reviewer:0:default; do
+  stage="${pair%%:*}"; rest="${pair#*:}"; bars="${rest%%:*}"; label="${rest#*:}"
+  assert_eq "$bars" "$(q "$PROJ" effort-bars "$stage")" "R3 $stage effort $label lights $bars of 4 bars"
+  assert_eq "$label" "$(q "$PROJ" stage-cell "$stage" effort)" "R3 $stage effort is labelled $label"
+done
+
+# ── Fix round (PR #1371): the other review notes ─────────────────────────
+assert_eq "50 mc-spend v-50" "$(q "$PROJ" spend-warn)" \
+  "R5 the spend warn line is drawn at limits.warn_at, not a fixed 80%"
+assert_eq "https://gateway.test:8080/v1" "$(q "$PROJ" profile-field local endpoint)" \
+  "R6 a profile card reads base_url, the endpoint key that exists"
+assert_not_contains "$(q "$PROJ" profile-field local endpoint)" "secret" \
+  "R6 the endpoint is still masked"
+MC_REDUCE="$(python3 - "$BOX/style.css" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+start = text.find("@media (prefers-reduced-motion:reduce){.mc-part")
+if start < 0:
+    print("")
+else:
+    depth = 0
+    for j in range(text.index("{", start), len(text)):
+        if text[j] == "{":
+            depth += 1
+        elif text[j] == "}":
+            depth -= 1
+            if depth == 0:
+                print(text[start:j + 1])
+                break
+PY
+)"
+assert_contains "$MC_REDUCE" ".livepill" \
+  "R8 the header's lanes-live dot stops under prefers-reduced-motion"
 
 # ── AC16: the switches ───────────────────────────────────────────────────
 assert_eq "button:true" "$(q "$PROJ" switch qa)" "AC16 a stage switch is a button with aria-pressed"
