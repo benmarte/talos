@@ -41,6 +41,8 @@ KIND_CLASS = {"merged": "mint", "pr-opened": "cyan", "blocked": "pink",
               "budget-blocked": "pink", "run_end": "violet", "scorer": "violet"}
 RECENT_DAYS = 30
 VERDICT_CELLS = 14
+# agents.roles.<role>.effort is an enum, not a number: the meter lights 1-4 bars.
+EFFORT_BARS = {"low": 1, "medium": 2, "high": 3, "max": 4}
 
 
 def esc(value):
@@ -510,6 +512,12 @@ class Deck:
                 if not (isinstance(item, list) and len(item) == 2 and num(item[1])):
                     continue
                 issue = int(item[1])
+                if item[0] == "PR":
+                    # The collect lists a blocked PR by number; show the issue
+                    # it belongs to, as talos-map.py does.
+                    issue = next((pr.get("issue") for pr in p.collect().get("prs") or []
+                                  if isinstance(pr, dict) and pr.get("n") == item[1]
+                                  and num(pr.get("issue"))), issue)
                 why, since = reasons.get(issue, ("", None))
                 out.append((p, issue, since, why))
         out.sort(key=lambda row: (row[2] is None, row[2] or datetime.max.replace(tzinfo=timezone.utc)))
@@ -1057,8 +1065,8 @@ def settings_panels(data):
                         esc(runner or "-"), esc(runner_layer), esc(runner_layer),
                         esc(layer("agents.profiles.%s.mode" % name)[1] or "-"), esc(layer("agents.profiles.%s.mode" % name)[0]),
                         esc(layer("agents.profiles.%s.mode" % name)[0]),
-                        esc(mask_url(layer("agents.profiles.%s.endpoint" % name)[1]) or "-"),
-                        esc(layer("agents.profiles.%s.endpoint" % name)[0]), esc(layer("agents.profiles.%s.endpoint" % name)[0]),
+                        esc(mask_url(layer("agents.profiles.%s.base_url" % name)[1]) or "-"),
+                        esc(layer("agents.profiles.%s.base_url" % name)[0]), esc(layer("agents.profiles.%s.base_url" % name)[0]),
                         esc(data.get("scores", {}).get(name, "-")),
                         "".join('<span class="mc-stage-chip">%s</span>' % esc(s) for s in stages),
                         esc(name), "\u2713 In use here" if name == active else "Use here"))
@@ -1068,15 +1076,23 @@ def settings_panels(data):
                '<div class="mc-profile-cards">%s</div></section>' % "".join(cards))
 
     # 5. Cascade: one row per layer, the winner and RESOLVED highlighted.
+    # --show names the user file's per-project layer `user-project`; on this
+    # page that is the PROJECT row. Each row badges its own layer, not the
+    # winner's.
     winner = show.get("agents.profile", ("", "default"))[1]
+    row_layer = {"DEFAULT": "default", "GLOBAL": "global", "REPO": "repo",
+                 "PROJECT": "user-project", "ENV": "env"}
     rows = []
     for name in ("DEFAULT", "GLOBAL", "REPO", "PROJECT", "ENV", "RESOLVED"):
         key = name.lower()
         value = layers.get(key, "")
-        origin = winner if name != "RESOLVED" else winner
+        origin = row_layer.get(name, winner)
         if name == "RESOLVED":
             value = show.get("agents.profile", ("", ""))[0]
-        state = "win" if (name == "RESOLVED" or key == winner or (name == "DEFAULT" and winner == "default")) else (
+            origin = winner
+        # `project` is an older spelling of the user-project layer.
+        wins = origin == winner or (name == "PROJECT" and winner == "project")
+        state = "win" if (name == "RESOLVED" or wins or (name == "DEFAULT" and winner == "default")) else (
             "set" if value else "dim")
         rows.append('<li class="mc-cascade-row %s" data-layer="%s" data-origin="%s" data-value="%s">'
                     '<span>%s</span><b>%s</b><i class="mc-badge">%s</i><span class="mc-spark-path"></span></li>'
@@ -1104,7 +1120,8 @@ def settings_panels(data):
                 on = ('<button type="button" class="mc-switch" aria-pressed="%s" aria-label="Run the %s stage" '
                       'data-stage-switch="%s"><span>%s</span></button>'
                       % (pressed, esc(stage), esc(stage), "on" if pressed == "true" else "off"))
-        effort = as_int(layer("agents.roles.%s.effort" % stage)[1] or 0)
+        effort_value = layer("agents.roles.%s.effort" % stage)[1] or ""
+        effort = EFFORT_BARS.get(effort_value, 0)
         stage_rows.append('<tr data-stage="%s" data-saves-to="repo"><th>%s<span class="mc-drag">\u2237</span></th>'
                           '<td data-col="on">%s</td><td data-col="model">%s</td><td data-col="runner">%s</td>'
                           '<td data-col="effort"><span class="mc-effort" data-effort="%d">%s</span>%s</td>'
@@ -1112,7 +1129,7 @@ def settings_panels(data):
                           % (esc(stage), esc(stage), on, esc(layer("agents.roles.%s.model" % stage)[1] or "-"),
                              esc(layer("agents.roles.%s.runner" % stage)[1] or "-"), effort,
                              "".join('<i class="%s"></i>' % ("on" if i < effort else "") for i in range(4)),
-                             esc(effort or "default"),
+                             esc(effort_value or "default"),
                              esc("+".join(conds) if conds else "always"),
                              esc(layer("agents.roles.%s.stage_timeout_s" % stage)[1] or "-")))
     flow_chips = ('<div class="mc-flow-strip">%s</div>' % " \u2192 ".join(
@@ -1157,8 +1174,9 @@ def settings_panels(data):
                        short_count(tokens), short_count(cap)))
     out.append('<section class="mc-part mc-limits" data-part="limits"><h2>Limits &amp; spend</h2>'
                '<p>tokens per issue <b>%s</b> \u00b7 warn at <b>%d%%</b></p>'
-               '<ul class="mc-spend" data-warn="%d">%s</ul></section>'
-               % (short_count(cap) if cap else "unset", int(100 * warn), int(100 * warn), "".join(bars)))
+               '<ul class="mc-spend %s" data-warn="%d">%s</ul></section>'
+               % (short_count(cap) if cap else "unset", int(100 * warn), Deck.vc(int(100 * warn)),
+                  int(100 * warn), "".join(bars)))
 
     # 9. Notifications: the sinks, lit when configured, and the event chips.
     sinks = data.get("sinks") or {}
@@ -1366,7 +1384,7 @@ MC_CSS = (
     ".mc-spend li{display:grid;grid-template-columns:4em minmax(0,1fr) max-content;gap:8px;align-items:center;position:relative}"
     ".mc-spend i{display:block;height:10px;background:var(--mc-cyan);border-radius:5px;width:calc(var(--v)*1%)}"
     ".mc-spend li.warn i{background:var(--mc-amber)}.mc-spend li.budget-blocked i{background:var(--mc-pink)}"
-    ".mc-spend li::after{content:\"\";position:absolute;left:calc(4em + 8px + var(--warnline, 80%));top:0;height:100%;border-left:1px dashed var(--mc-amber)}"
+    ".mc-spend li::after{content:\"\";position:absolute;left:calc(4em + 8px + calc(var(--v, 80) * 1%));top:0;height:100%;border-left:1px dashed var(--mc-amber)}"
     ".mc-sinks{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}"
     ".mc-sink{font-size:0.8125rem;border:1px solid var(--mc-line);border-radius:999px;padding:2px 10px;color:var(--muted)}"
     ".mc-sink.lit{border-color:var(--mc-mint);color:var(--mc-mint)}"
@@ -1395,7 +1413,7 @@ MC_CSS = (
     "@media (max-width:700px){.mc-kpis{grid-template-columns:1fr 1fr}.mc-node{min-width:0;flex:1 1 45%}"
     ".mc-stages-table .mc-switch{width:100%}}"
     # Motion is never required: everything above is off under reduce.
-    "@media (prefers-reduced-motion:reduce){.mc-part *,.mc-savebar *,.brand svg,.btn.primary{animation:none!important;"
+    "@media (prefers-reduced-motion:reduce){.mc-part *,.mc-savebar *,.brand svg,.btn.primary,.livepill i{animation:none!important;"
     "transition:none!important}.mc-ticker{max-height:none;overflow:visible}}"
     # The value classes behind the bars and rings (Deck.vc): the served pages
     # allow no inline styles, so a percentage travels as a class, not a
