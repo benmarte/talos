@@ -498,15 +498,20 @@ class Deck:
                 if e.get("event") in ("blocked", "budget-blocked") and num(e.get("issue")):
                     reasons[int(e["issue"])] = (str(e.get("summary") or e.get("event") or ""),
                                                 parse_ts(e.get("ts")))
-            for item in p.collect().get("blocked") or []:
+            listed = p.collect().get("blocked")
+            if listed is None:
+                # No collect answer: the events log is all there is.
+                for issue, (why, since) in reasons.items():
+                    out.append((p, issue, since, why))
+                continue
+            # The collect's blocked list is the current state; an old blocked
+            # event for an issue it no longer lists is history, not a row.
+            for item in listed:
                 if not (isinstance(item, list) and len(item) == 2 and num(item[1])):
                     continue
                 issue = int(item[1])
                 why, since = reasons.get(issue, ("", None))
                 out.append((p, issue, since, why))
-            for issue, (why, since) in reasons.items():
-                if not any(x[0].slug == p.slug and x[1] == issue for x in out):
-                    out.append((p, issue, since, why))
         out.sort(key=lambda row: (row[2] is None, row[2] or datetime.max.replace(tzinfo=timezone.utc)))
         return out
 

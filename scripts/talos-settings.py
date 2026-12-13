@@ -1465,7 +1465,7 @@ class Config:
         for issue in (rec["snap"].get("collect") or {}).get("inflight") or []:
             if isinstance(issue, int):
                 staged.setdefault(issue, "?")
-        for issue in sorted(set(staged) | set(tokens)):
+        for issue in sorted(staged):
             in_flight.append({"issue": issue, "tokens": tokens.get(issue, 0)})
         sinks = {"slack": bool(value("notifications.slack.webhook")),
                  "discord": bool(value("notifications.discord.webhook")),
