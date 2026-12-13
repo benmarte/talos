@@ -675,6 +675,8 @@ The Fleet view (`/`), a project's Dashboard (`/map/<file>`) and its Settings pag
 | `config-files` (fleet only) | each unlinked config file with its Link to select | `<TALOS_HOME>/*.pipeline.json` |
 | `facts`, `profiles`, `cascade`, `stages`, `observers`, `limits`, `notifications`, `resolved`, `skills` (settings) | the four fact cards with layer badges; one profile card per loader-merged name; the DEFAULT→…→RESOLVED cascade; flow-ordered stage rows with `aria-pressed` switches, effort meters and runs-when; one Observers card per `observers` entry; token bars against `limits.tokens_per_issue`; notification sinks and event chips; the `--show` key/value/layer table; the winning skill per name | `pipeline-config.sh --show`, `talos.pipeline.json`, `events.jsonl`, lane records |
 
+Observer results are read from `<git common dir>/talos/observers`: `<issue>/<role>/*.json`, and `<issue>/last.json`, which is what a finished run leaves (one observer's findings per issue). A card's last result is the newest of these naming it, else "clean". The event chips are `merged`, `blocked`, `budget`, `digest` plus every name in `notifications.events`.
+
 The page never collects new data: each figure is a sum, count or average of those files. A panel whose feature is not merged yet (#1341, #1352, #1354, #1355, #1356) renders from that feature's records when they exist and falls back as described above (the built-in stage order, an empty state). All motion is plain CSS behind `prefers-reduced-motion`, no page loads a web font or an external script, and the Dashboard runs no script at all: its range chips are fragment targets.
 
 ## Config key reference

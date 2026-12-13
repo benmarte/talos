@@ -311,37 +311,63 @@ def read_lanes(state, now):
     return out, seen
 
 
-def read_observers(state):
-    """{issue: {role: [finding counts per file]}}: the observer result files
-    (#1341) under <state>/observers/<issue>/<role>/*.json."""
+def observer_results(state):
+    """{(issue, role, observer): (mtime, finding count)} under
+    <state>/observers (#1341): <issue>/<role>/*.json, and <issue>/last.json,
+    which is what a finished run leaves behind. The newer of the two wins."""
     out = {}
     root = os.path.join(state, "observers")
-    try:
-        issues = sorted(os.listdir(root))
-    except OSError:
-        return out
-    for issue in issues:
+
+    def listing(path):
+        try:
+            return sorted(os.listdir(path))
+        except OSError:
+            return []
+
+    def take(path, issue, role=None, name=None):
+        data = read_json(path, None)
+        if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+            return
+        key = (int(issue), role or str(data.get("role") or ""),
+               str(data.get("observer") or name or ""))
+        try:
+            found = (os.path.getmtime(path), len(data["findings"]))
+        except OSError:
+            return
+        if key not in out or found[0] >= out[key][0]:
+            out[key] = found
+
+    for issue in listing(root):
         if not issue.isdigit():
             continue
-        try:
-            roles = sorted(os.listdir(os.path.join(root, issue)))
-        except OSError:
-            continue
-        for role in roles:
+        for role in listing(os.path.join(root, issue)):
             folder = os.path.join(root, issue, role)
-            try:
-                names = sorted(os.listdir(folder))
-            except OSError:
+            if role == "last.json":
+                take(folder, issue)
                 continue
-            for name in names:
-                if not name.endswith(".json"):
-                    continue
-                data = read_json(os.path.join(folder, name), None)
-                findings = data.get("findings") if isinstance(data, dict) else None
-                if not isinstance(findings, list):
-                    continue
-                out.setdefault(int(issue), {}).setdefault(role, []).append(len(findings))
+            for name in listing(folder):
+                if name.endswith(".json"):
+                    take(os.path.join(folder, name), issue, role, name[:-len(".json")])
     return out
+
+
+def read_observers(state):
+    """{issue: {role: [finding counts per observer]}}."""
+    out = {}
+    for (issue, role, _name), (_mtime, count) in observer_results(state).items():
+        out.setdefault(issue, {}).setdefault(role, []).append(count)
+    return out
+
+
+def observer_last(state):
+    """{observer: its newest result, as the Observers card words it}; an
+    observer with no findings in it is left out (the card reads "clean")."""
+    newest = {}
+    for (issue, role, name), (mtime, count) in observer_results(state).items():
+        if name not in newest or mtime >= newest[name][0]:
+            newest[name] = (mtime, count, issue, role)
+    return {name: "%d finding%s · #%d %s" % (count, "" if count == 1 else "s", issue, role)
+            for name, (_mtime, count, issue, role) in newest.items() if count}
 
 
 def records(root, events=None, state=None, now=None):
@@ -353,7 +379,8 @@ def records(root, events=None, state=None, now=None):
             "events": read_events(events or os.path.join(state_dir, "events.jsonl")),
             "snap": snap if isinstance(snap, dict) else {},
             "lanes": read_lanes(state_dir, now or now_utc())[0],
-            "observers": read_observers(state_dir)}
+            "observers": read_observers(state_dir),
+            "observer_last": observer_last(state_dir)}
 
 
 class Project:
@@ -1014,7 +1041,8 @@ def observer_entries(global_data, project_data):
 def settings_panels(data):
     """The Mission Control Settings panels (AC11-AC16), from a dict:
     show (--show map), profiles, active, layers ({name: value}), flow, when,
-    observers, in_flight ([{issue, tokens}]), max_tokens, warn_at, sinks,
+    observers, observer_last ({name: text}), in_flight ([{issue, tokens}]),
+    max_tokens, warn_at, sinks,
     events, skills, save_target, save_file, live, live_reason."""
     show = data.get("show") or {}
     profiles = data.get("profiles") or []
@@ -1143,6 +1171,7 @@ def settings_panels(data):
 
     # 7. Observers: one card per entry, or the empty state.
     observers = data.get("observers") or []
+    results = data.get("observer_last") or {}
     if observers:
         obs_cards = "".join(
             '<article class="mc-observer" data-observer="%s"><h3>%s <small>timeout %ss</small></h3>'
@@ -1153,7 +1182,7 @@ def settings_panels(data):
                "".join('<li class="mc-rule %s" data-rule="%s">%s: %s</li>'
                        % (esc(v), esc(k), esc(k), esc(v))
                        for k, v in sorted((one.get("on_findings") or {}).items())),
-               esc(one.get("on_error", "-")), esc(one.get("last") or "clean"))
+               esc(one.get("on_error", "-")), esc(results.get(str(one.get("name")), "clean")))
             for one in observers)
     else:
         obs_cards = '<p class="mc-empty" data-empty="observers">No observers yet. Add one to watch a stage.</p>'
@@ -1188,7 +1217,7 @@ def settings_panels(data):
                           for name in ("slack", "discord", "teams", "buzz", "cmd")),
                   "".join('<span class="mc-chip%s" data-event="%s">%s</span>'
                           % (" on" if (not events or name in events) else "", esc(name), esc(name))
-                          for name in ("merged", "blocked", "budget", "digest"))))
+                          for name in dict.fromkeys(["merged", "blocked", "budget", "digest"] + events))))
 
     # 10. Resolved values: the key / value / layer list from --show.
     resolved = "".join('<tr data-resolved-key="%s" data-resolved-layer="%s"><th>%s</th><td>%s</td>'

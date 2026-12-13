@@ -1443,7 +1443,7 @@ class Config:
                 if conds:
                     when[key[len("pipeline.stage_when."):]] = conds
         rec = talos_mission_control.records(root) if root else {
-            "events": [], "snap": {}, "lanes": [], "observers": {}}
+            "events": [], "snap": {}, "lanes": [], "observers": {}, "observer_last": {}}
         project = rec if root else None
         def value(key):
             found = shown.get(key)
@@ -1472,12 +1472,13 @@ class Config:
                  "teams": bool(value("notifications.teams.webhook")),
                  "buzz": bool(value("notifications.buzz_channel") or value("notifications.buzz.bot_key")),
                  "cmd": bool(value("notifications.cmd"))}
-        events = [x for x in re.split(r"[\s,]+", value("notifications.events")) if x]
+        events = [x for x in re.split(r"(?:\\n|[\s,])+", value("notifications.events")) if x]
         mine = dig(self.global_data, ["projects", slug]) if self.project else None
         return talos_mission_control.settings_panels({
             "show": shown, "profiles": self.profiles, "active": self.active,
             "layers": layers, "flow": flow, "when": when,
             "observers": talos_mission_control.observer_entries(self.global_data, self.project_data),
+            "observer_last": rec["observer_last"],
             "in_flight": in_flight, "max_tokens": value("limits.tokens_per_issue"),
             "warn_at": value("limits.warn_at") or 0.8, "max_lanes": value("run.max_lanes") or 4,
             "sinks": sinks, "events": events, "skills": [],
