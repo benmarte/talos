@@ -498,11 +498,6 @@ class Project:
         self.observers = observer_results(self.state)
         self.links = links(self) if links else None
         self.titles = titles_dir() if titles is None else titles
-        # What each lane's role runs with, as the role resolver answers it: asked
-        # only for a project that has a lane to show.
-        roles = sorted({str(rec.get("role")) for rec in self.lanes if rec.get("role") in DEFAULT_FLOW})
-        self.roles = parse_roles("\n".join(run_lines(
-            ["bash", os.path.join(HERE, "pipeline-agent.sh"), "--resolve-roles"] + roles, self.root))) if roles else {}
 
     def cfg(self, key, default=""):
         return (self.show.get(key) or ("",))[0] or default
@@ -518,9 +513,10 @@ class Project:
         return self.links.issue(issue) if self.links else ""
 
     def resolved(self, role):
-        """What a role runs with: the resolver's answer, else the config chain."""
-        return self.roles.get(role) or {
-            name: self.cfg("agents.roles.%s.%s" % (role, name)) or self.cfg("agents." + name) for name in RESOLVED_COLUMNS}
+        """What a role runs with, from the `--show` snapshot, which has the
+        profile folded in. A run redraws the map as each stage starts, so this
+        never asks pipeline-agent.sh, which may call a model gateway."""
+        return {name: self.cfg("agents.roles.%s.%s" % (role, name)) or self.cfg("agents." + name) for name in RESOLVED_COLUMNS}
 
     def running(self):
         # A lane record is the word of a run; with none at all the snapshot's

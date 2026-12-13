@@ -534,7 +534,13 @@ render_map() {  # <repo> <slug> <config>
     --titles "$BOX/titles" --stage-timeouts "default=21600" --root "$1" --config "$3" \
     --profile "" --profiles "" > /dev/null 2> "$BOX/map.err"
 }
-render_map "$REPO" acme/widget "$PFILE"
+# Every script the render starts is logged: a run redraws the map as each stage starts.
+mkdir -p "$BOX/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/started"\nexec "%s" "$@"\n' "$BOX" "$(command -v bash)" > "$BOX/bin/bash"
+chmod +x "$BOX/bin/bash"
+PATH="$BOX/bin:$PATH" render_map "$REPO" acme/widget "$PFILE"
+assert_contains "$(cat "$BOX/started")" "pipeline-config.sh --show" "AC6 the map render reads the resolved config"
+assert_not_contains "$(cat "$BOX/started")" "pipeline-agent.sh" "AC6 and never starts the agent script"
 render_map "$OLD" acme/old ""
 DASH="$GHOME/maps/acme-widget.html"
 DASH_OLD="$GHOME/maps/acme-old.html"
