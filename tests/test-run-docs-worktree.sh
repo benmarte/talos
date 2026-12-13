@@ -31,6 +31,7 @@ d="${STUB_DIR:?}"
 key="$1"
 printf 'vcs %s\n' "$*" >> "$d/journal"
 case "$key" in list-prs | list-needs-owner | list-issues) printf '[]'; exit 0 ;; esac
+if [ -f "$d/$key.err" ]; then cat "$d/$key.err" >&2; fi
 if [ -f "$d/$key.out" ]; then cat "$d/$key.out"; fi
 rc=0
 if [ -f "$d/$key.rc" ]; then rc="$(cat "$d/$key.rc")"; fi
@@ -163,5 +164,47 @@ printf 'CLEAR: no findings\n' > "$STUB_DIR/message.security"
 rn --max-iterations 5
 assert_eq "2" "$(agents security)" "AC10 security: two dispatches at the same head with the same verdict, no third" "$OUT $(cat "$ERR")"
 assert_contains "$OUT" "stop reason=same-verdict-same-head role=security pr=12" "AC10 security: one stop line names it"
+
+# ── a docs stamp refused for red CI is a developer fix round ─────────────────
+printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": ["ci-complete"]}}' \
+  > "$PIPELINE_CONFIG"
+red() {
+  # Earlier cases left the docs edit in the PR worktree; the developer round
+  # needs that branch free.
+  git -C "$DRV" worktree remove --force "$WT" 2>/dev/null
+  git -C "$DRV" checkout -q main 2>/dev/null
+  git -C "$DRV" branch -q -D fix/issue-9-docs 2>/dev/null
+  reset docs
+  printf 'feature.txt\n' > "$STUB_DIR/pr-files.out"
+  printf 1 > "$STUB_DIR/post-approval.rc"
+  printf 'post-approval: docs refused: required CI failed: ci-complete\n' > "$STUB_DIR/post-approval.err"
+  printf 1 > "$STUB_DIR/pr-checks-required.rc"
+  printf 'pr-checks-required: failed: ci-complete\n' > "$STUB_DIR/pr-checks-required.err"
+  printf 'job ci-complete (run 1):\nthe suite broke here\n' > "$STUB_DIR/ci-failure-excerpt.out"
+  printf 'BLOCKED: already fixed, no push needed\n' > "$STUB_DIR/message.developer"
+}
+red
+rn --max-iterations 5
+PROMPT="$(cat "$STUB_DIR/agent.stdin.developer" 2>/dev/null)"
+assert_eq "1" "$(agents developer)" "AC2 the developer is dispatched once" "$OUT $(cat "$ERR")"
+assert_eq "0" "$(agents docs)" "AC2 no docs agent runs"
+assert_contains "$PROMPT" "PR #12 is already open" "AC2 ...as a fix round on the same PR"
+assert_contains "$PROMPT" "required CI failed at the PR head: ci-complete" "AC2 its findings name the failing checks"
+assert_contains "$PROMPT" "the suite broke here" "AC2 ...and carry the CI failure excerpt"
+assert_eq "1" "$(grep -c '^vcs record-attempt 9 docs --pr 12' "$STUB_DIR/journal")" "AC2 one attempt is recorded" "$(cat "$STUB_DIR/journal")"
+assert_not_contains "$OUT" "dispatch-failed" "AC2 the run does not end dispatch-failed"
+assert_contains "$OUT" "stop verdict=ask-owner reason=ci-still-red pr=12 issue=9" "AC2 an unchanged red head ends ci-still-red" "$OUT $(cat "$ERR")"
+assert_eq "0" "$RC" "AC2 ...exit 0"
+red
+printf 'pushed nothing\n' > "$STUB_DIR/message.developer"
+rn --max-iterations 5
+assert_contains "$OUT" "reason=ci-still-red" "AC2 a developer that only reports, pushing nothing, ends ci-still-red too" "$OUT $(cat "$ERR")"
+
+red
+printf 'pipeline-vcs: post-approval: bo\033om token\n' > "$STUB_DIR/post-approval.err"
+rn --max-iterations 5
+assert_contains "$OUT" "reason=dispatch-failed role=docs" "AC6 any other failed stamp still ends the run"
+assert_contains "$(cat "$ERR")" "pipeline-vcs: post-approval: boom token" "AC6 talos.sh run shows the refusal's first line, control characters removed"
+assert_eq "0" "$(agents developer)" "AC6 ...with no fix round"
 
 finish

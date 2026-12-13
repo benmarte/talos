@@ -157,6 +157,31 @@ assert_not_contains "$(journal)" "post-approval" "dispatch: no stamp"
 assert_not_contains "$(journal)" "hooks " "dispatch: no done"
 cleanup_pf
 
+# ── a refused stamp ──────────────────────────────────────────────────────────
+reset $'scripts/talos.sh'
+printf '1\n' > "$STUB_DIR/post-approval.rc"
+printf 'post-approval: docs refused: required CI failed: ci-complete, lint\n' > "$STUB_DIR/post-approval.err"
+dg 7 --issue 3
+assert_eq "0" "$RC" "AC1 a red required check: exit 0"
+assert_eq "docs=redispatch reason=ci-failed checks=ci-complete, lint" "$OUT" "AC1 a red required check: the redispatch answer, and no stop line"
+assert_not_contains "$(journal)" "hooks " "AC1 a red required check: no done docs"
+assert_eq "1" "$(journal | grep -c '^vcs post-approval')" "AC1 a red required check: no second approval attempt"
+
+reset $'scripts/talos.sh'
+printf '1\n' > "$STUB_DIR/post-approval.rc"
+printf 'pipeline-vcs: post-approval: bo\033om\007 \302\233token\nsecond line\n' > "$STUB_DIR/post-approval.err"
+dg 7 --issue 3
+assert_eq "stop reason=stamp-failed" "$OUT" "AC3 any other failed stamp still stops with stamp-failed"
+assert_eq "1" "$RC" "AC3 ...exit 1"
+assert_contains "$(cat "$ERR")" "pipeline-vcs: post-approval: boom token" "AC3 the first line of post-approval's stderr is relayed, control characters removed"
+
+reset $'scripts/talos.sh'
+printf '2\n' > "$STUB_DIR/pr-checks-required.rc"
+printf 'pr-checks-required: pending or missing: ci-complete\n' > "$STUB_DIR/pr-checks-required.err"
+dg 7 --issue 3
+assert_eq "docs=skip reason=no-docs-paths" "$OUT" "AC4 a pending required check: docs is stamped and skipped"
+assert_contains "$(journal)" "vcs post-approval 7 docs" "AC4 ...through post-approval"
+
 # ── (f) usage ────────────────────────────────────────────────────────────────
 reset $'README.md'
 dg
