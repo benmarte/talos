@@ -978,6 +978,29 @@ function syncStageSwitches() {
 const listField = (path) => $('.edit[data-file="project"][data-path="' + path + '"]')
   || $('.edit[data-path="' + path + '"]');
 const listOf = (span) => field(span).value.split(/[\s,]+/).filter(Boolean);
+// The events lit when the page was served: the list in effect, whichever file
+// sets it. The field below holds only what its own file sets.
+const servedEvents = $$("button[data-event]").filter((chip) => chip.getAttribute("aria-pressed") === "true")
+  .map((chip) => chip.dataset.event);
+// A pending change's key as this page names it, "" for another project's: the
+// draft is the tab's, not the page's.
+function pageKey(entry) {
+  const key = entry.key || "";
+  if (files.project && entry.path === files.project.path) return key;
+  if (!files.global || entry.path !== files.global.path) return "";
+  return key.startsWith(prefixed()) ? key.slice(prefixed().length) : key.startsWith("projects.") ? "" : key;
+}
+// The newest pending list, else the served one.
+function eventsInEffect() {
+  const entry = pending().filter((one) => pageKey(one) === "notifications.events").pop();
+  if (!entry) return servedEvents;
+  try {
+    const list = JSON.parse(entry.after);
+    return Array.isArray(list) ? list : String(list).split(/[\s,]+/).filter(Boolean);
+  } catch (error) {
+    return [];  // "(unset)" or "(removed)"
+  }
+}
 const stageRows = () => $$(".mc-stages-table tr[data-stage]");
 
 function writeList(span, items) {
@@ -988,7 +1011,7 @@ function writeList(span, items) {
 // The deck says what the draft says: a row with a pending change is tinted, the
 // rows stand in the drafted order, and an event chip is lit when it is listed.
 function syncDeck() {
-  const keys = Array.from(draft.values(), (entry) => entry.key || "");
+  const keys = pending().map(pageKey);
   for (const row of stageRows()) {
     const stage = row.dataset.stage;
     row.classList.toggle("changed", keys.some((key) => ["roles." + stage, "pipeline.stage_when." + stage]
@@ -1003,10 +1026,11 @@ function syncDeck() {
     }
   }
   const events = listField("notifications.events");
+  const lit = eventsInEffect();
   for (const chip of $$("button[data-event]")) {
     chip.disabled = !events;
-    if (!events || !keys.some((key) => key.endsWith("notifications.events"))) continue;
-    const on = listOf(events).includes(chip.dataset.event);
+    if (!events) continue;
+    const on = lit.includes(chip.dataset.event);
     chip.classList.toggle("on", on);
     chip.setAttribute("aria-pressed", String(on));
   }
@@ -1112,8 +1136,13 @@ document.addEventListener("click", (event) => {
   } else if (clicked.matches("button[data-event]")) {
     const span = listField("notifications.events");
     const name = clicked.dataset.event;
-    const held = listOf(span);
-    writeList(span, held.includes(name) ? held.filter((one) => one !== name) : held.concat(name));
+    const held = eventsInEffect();
+    const next = held.includes(name) ? held.filter((one) => one !== name) : held.concat(name);
+    writeList(span, next);
+    // The file "Saves to" names already says this, so nothing is pending.
+    if (eventsInEffect().join() !== next.join()) {
+      $("#status").textContent = "not changed: another file sets the list in effect; choose that file in Saves to";
+    }
   } else if (clicked.matches("button[data-choose-profile]")) {
     const select = $('.edit[data-path="agents.profile"] select');
     if (!select || select.disabled) {

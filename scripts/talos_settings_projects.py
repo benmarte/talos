@@ -577,11 +577,13 @@ def fleet_body(scope, global_path, controls=True):
             "folders of your home directory and never leaves it.</small>%s"
             '<p class="error" role="alert"></p></form>'
             % (browser_html(), suggestions_html(global_path)))
-    body = ('<div class="layout"><main><h1>Fleet</h1><p class="meta">%s</p>%s'
-            '<div class="fleet-wrap"><div><div class="fleet">%s</div>%s</div>%s</div>%s%s</main></div>'
-            % (esc("%d project%s registered, newest first." % (len(cards), "" if len(cards) == 1 else "s")),
+    # Without its controls it is a section of another page, which has its own main.
+    top, end = ("<main><h1>Fleet</h1>", "</main>") if controls else ("<div><h2>Fleet</h2>", "</div>")
+    body = ('<div class="layout">%s<p class="meta">%s</p>%s'
+            '<div class="fleet-wrap"><div><div class="fleet">%s</div>%s</div>%s</div>%s%s%s</div>'
+            % (top, esc("%d project%s registered, newest first." % (len(cards), "" if len(cards) == 1 else "s")),
                tiles, "".join(cards), note, needs_html(entries, total), controls_html,
-               unlinked_html(scope, global_path, entries) if controls else ""))
+               unlinked_html(scope, global_path, entries) if controls else "", end))
     return body, problem
 
 

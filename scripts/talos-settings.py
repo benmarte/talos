@@ -1452,7 +1452,7 @@ class Config:
             "texts": dict(ROLE_TEXT, threat="Threat-models a spec that names a risk area"),
             "sources": {role: {name: self.deck_layer(self.find(self.chain(role, name)))
                                for name in ("model", "runner", "effort")} for role in flow if role in ROLES},
-            "observers": talos_mission_control.observer_entries(self.global_data, self.project_data),
+            "observers": talos_mission_control.observer_entries(self.project_data),
             "observer_last": rec["observer_last"],
             "in_flight": [{"issue": n, "tokens": tokens.get(n, 0)} for n in sorted(staged)],
             "max_tokens": value("limits.tokens_per_issue"), "warn_at": value("limits.warn_at") or 0.8,

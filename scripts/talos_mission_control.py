@@ -23,6 +23,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -40,7 +41,13 @@ DEFAULT_FLOW = ("validator", "planner", "pm", "threat", "developer",
 PASS_VERDICTS = frozenset(("PASS", "APPROVED", "CLEAR", "CONFIRMED", "RESTAMP_PASS", "PR_OPENED",
                            "ALREADY_FIXED", "DUPLICATE"))
 FIX_VERDICTS = frozenset(("CHANGES", "FINDINGS", "RESTAMP_FAIL"))
-BLOCK_VERDICTS = frozenset(("BLOCKED", "FAIL", "NEEDS_MORE_INFO"))
+BLOCK_VERDICTS = frozenset(("BLOCKED", "FAIL", "NEEDS_MORE_INFO", "SECURITY_THREAT"))
+# The gates whose failing verdict sends a PR back to the developer.
+PR_GATES = frozenset(("qa", "reviewer", "security", "adversarial"))
+# The reason `talos.sh done` adds to the block when an observer failed a gate.
+OBSERVER_REASON = re.compile(r"observer \S+(?:: \d+ new finding\(s\)| collect failed)")
+# The events `notifications.events` can name that are no stage's own comment.
+NOTIFY_EVENTS = ("merged", "blocked", "pr-opened", "issue-closed", "orchestrator", "info")
 # The ticker's event kinds: (tag, tone). A gate's verdict is added by its word.
 TICKER_KINDS = {"merged": ("MERGED", "mint"), "pr-opened": ("PR OPENED", "cyan"), "blocked": ("BLOCKED", "amber"),
                 "budget-blocked": ("BUDGET", "rose"), "run_end": ("RUN END", "dim"), "scorer": ("SCORE", "violet")}
@@ -95,7 +102,9 @@ def header_extras(deck, reload_s=30):
 def mask_url(value):
     """A URL's user info removed, as the settings page shows an endpoint: the
     deck never prints a credential the loader holds."""
-    return re.sub(r"(://)[^/?]*@", r"\1", str(value or ""))
+    shown = re.sub(r"(://)[^/?]*@", r"\1", str(value or ""))
+    # A "port" that is no number is the start of a password holding a / or ?.
+    return re.sub(r"(://)[^/?#\s:\[\]]+:(?!\d+(?![\w.-]))\S*", r"\1[withheld]", shown)
 
 
 def num(value):
@@ -307,6 +316,53 @@ def as_int(value, default=0):
         return default
 
 
+# ── what the event log says ──────────────────────────────────────────────────
+
+def is_verdict(event, roles=PR_GATES):
+    """A role's own verdict event, not the `stage_complete` beside it, whose
+    PASS only says the command ended."""
+    return event.get("role") in roles and event.get("event") != "stage_complete" and bool(event.get("verdict"))
+
+
+def fix_rounds(events, building=False):
+    """How often one issue's PR went back to the developer. Gates that fail the
+    same head are one round. A QA FAIL is a round once the developer answered
+    it: one that waits for CI is followed by another QA run instead. `building`
+    says the developer is at work now, on a round no event records yet."""
+    rounds, open_, qa = 0, False, False
+    for e in events:
+        verdict = str(e.get("verdict") or "")
+        if is_verdict(e, ("developer",)):
+            rounds += qa and not open_
+            open_ = qa = False
+        elif is_verdict(e) and verdict in ("CHANGES", "FINDINGS"):
+            rounds += not open_
+            open_ = True
+        elif is_verdict(e, ("qa",)):
+            qa = verdict == "FAIL"
+    return rounds + int(building and qa and not open_)
+
+
+def observer_failures(events):
+    """The indexes of the gate verdicts an observer turned from a pass into a
+    fail. `talos.sh done` writes the failing verdict under the gate's own
+    passing summary, then a block that names the observer."""
+    out, last = set(), {}
+    for i, e in enumerate(events):
+        issue = e.get("issue")
+        if not num(issue):
+            continue
+        if is_verdict(e):
+            said = re.match(r"\W*([A-Z_]+)", str(e.get("summary") or ""))
+            failed = str(e["verdict"]) in ("CHANGES", "FINDINGS", "FAIL")
+            last[issue] = i if failed and not (said and said.group(1) in FIX_VERDICTS | BLOCK_VERDICTS) else None
+        elif e.get("event") == "blocked" and last.get(issue) is not None:
+            if OBSERVER_REASON.search(str(e.get("summary") or "")):
+                out.add(last[issue])
+            last[issue] = None
+    return out
+
+
 # ── one project's records ────────────────────────────────────────────────────
 
 # A run entry or lane record untouched for this long is an ended run: a live
@@ -434,6 +490,7 @@ class Project:
         self.slug, self.root, self.now = slug, root, now
         self.state = state or git_state_dir(root)
         self.events = read_events(events or os.path.join(self.state, "events.jsonl"))
+        self.observer_failed = {id(self.events[i]) for i in observer_failures(self.events)}
         self.snap = read_json(os.path.join(self.state, "state.json"), {}) or {}
         self.show = show_map(root, config_sh)
         self.stages, self.when, _ = flow_of(self.show, next_py)
@@ -490,10 +547,9 @@ class Project:
         return out
 
     def fix_rounds(self, issue):
-        """The fix rounds an issue took: a CHANGES/FINDINGS verdict or a
-        fix_round/redo event."""
-        return sum(1 for e in self.events if num(e.get("issue")) and int(e["issue"]) == issue
-                   and (str(e.get("verdict") or "") in FIX_VERDICTS or e.get("event") in ("fix_round", "redo")))
+        """The fix rounds an issue took, the one its lane is in included."""
+        return fix_rounds([e for e in self.events if num(e.get("issue")) and e["issue"] == issue],
+                          any(rec.get("issue") == issue and rec.get("role") == "developer" for rec in self.lanes))
 
     def issue_tokens(self, issue):
         """The tokens the issue's finished stages recorded. The stage running
@@ -574,8 +630,10 @@ def ring_svg(size, radius, width, percent, label, text="", cls=""):
 
 def cell_state(verdict, observer_failed=False):
     """A verdict's Gate verdicts cell, or None for a word that is no verdict."""
+    if observer_failed:
+        return "observer-failed"
     if verdict in PASS_VERDICTS:
-        return "observer-failed" if observer_failed else "pass"
+        return "pass"
     if verdict in FIX_VERDICTS:
         return "fix-round"
     if verdict in BLOCK_VERDICTS:
@@ -754,8 +812,7 @@ class Deck:
 
     def merged_rounds(self, project=None):
         """{(slug, issue): its fix rounds} of the issues merged in the last
-        seven days. A fix round is a CHANGES/FINDINGS verdict or a redo event,
-        counted per project: two projects may both have an issue 12."""
+        seven days, counted per project: two may both have an issue 12."""
         out = {}
         for p in [project] if project is not None else self.projects:
             for e in p.events:
@@ -771,15 +828,22 @@ class Deck:
         return int(round(100.0 * sum(1 for n in rounds.values() if not n) / len(rounds))) if rounds else 0
 
     def verdicts(self, stage, limit=VERDICT_CELLS):
-        """The stage's last verdict events. A run writes two records per stage:
-        `stage_complete`, whose PASS only says the command ended, and the role's
-        own event with the gate's verdict. The second is the verdict; a stage
-        that never writes one (pm) is read from the first."""
-        own, ended = [], []
-        for _, e in self.all_events:
-            if stage in (e.get("role"), e.get("stage")) and cell_state(str(e.get("verdict") or "")):
-                (ended if e.get("event") == "stage_complete" else own).append(e)
-        return (own or ended)[-limit:]
+        """The stage's last cells, [(state, event)]. A run writes two records per
+        stage: `stage_complete`, whose PASS only says the command ended, and the
+        role's own event with the gate's verdict. The second is the verdict; a
+        stage that never writes one (pm) is read from the first. An issue that
+        merged without a conditional stage's verdict skipped that stage."""
+        own, ended, merged = [], [], []
+        for at, (p, e) in enumerate(self.all_events):
+            state = cell_state(str(e.get("verdict") or ""), id(e) in p.observer_failed)
+            if e.get("event") == "merged" and num(e.get("issue")) and p.when.get(stage) and stage in p.stages:
+                merged.append((at, p, e))
+            if state and stage in (e.get("role"), e.get("stage")):
+                (ended if e.get("event") == "stage_complete" else own).append((at, p, e, state))
+        ran = own or ended
+        seen = {(p.slug, e.get("issue")) for _, p, e, _ in ran}
+        ran = ran + [(at, p, e, "skipped") for at, p, e in merged if (p.slug, e["issue"]) not in seen]
+        return [(state, e) for _, _, e, state in sorted(ran, key=lambda one: one[0])][-limit:]
 
     def scorers(self):
         """{scorer slug: its scorer.json} of the scope's projects (#1352)."""
@@ -854,7 +918,7 @@ class Deck:
                 '<p>Runs start in a terminal%s</p><code>%s</code></div></details>'
                 % (cls, esc(label), PLAY_SVG, "" if cls == "icon" else "<span>%s</span>" % esc(label),
                    ":" if root else ", in the project's folder:",
-                   esc(("cd %s && " % root if root else "") + RUN_COMMAND)))
+                   esc(("cd %s && " % shlex.quote(root) if root else "") + RUN_COMMAND)))
 
     # ── the parts ──────────────────────────────────────────────────────────
     def ticker_rows(self):
@@ -1136,18 +1200,15 @@ class Deck:
 
     def gates_html(self):
         rows = []
-        when = self.when()
         for stage in self.flow():
-            cells, passed = [], 0
-            for e in self.verdicts(stage):
-                verdict = str(e["verdict"])
-                state = cell_state(verdict, e.get("observer_failed"))
+            cells, passed, ran = [], 0, 0
+            for state, e in self.verdicts(stage):
+                verdict = "skipped" if state == "skipped" else str(e["verdict"])
                 passed += state == "pass"
+                ran += state != "skipped"
                 cells.append('<i class="mc-cell %s" data-cell="%s" title="%s%s"></i>'
                              % (state, state, "#%d " % e["issue"] if num(e.get("issue")) else "", esc(verdict)))
-            ran = len(cells)
-            blank = "skipped" if not ran and when.get(stage) else "no-run"
-            cells = ['<i class="mc-cell %s" data-cell="%s"></i>' % (blank, blank)] * (VERDICT_CELLS - ran) + cells
+            cells = ['<i class="mc-cell no-run" data-cell="no-run"></i>'] * (VERDICT_CELLS - len(cells)) + cells
             rate = int(round(100.0 * passed / ran)) if ran else ""
             rows.append('<tr data-stage="%s"><th scope="row">%s</th><td><div class="mc-cells">%s</div></td>'
                         '<td data-rate="%s">%s</td></tr>'
@@ -1290,16 +1351,37 @@ def _json_value(value):
     return None
 
 
-def observer_entries(global_data, project_data):
-    """The `observers` entries in effect: the project file's entry replaces a
-    global one of the same name, project entries first."""
-    def entries(data):
-        found = _json_value((data or {}).get("observers"))
-        return [one for one in found if isinstance(one, dict)] if isinstance(found, list) else []
-    merged = {}
-    for one in entries(global_data) + entries(project_data):
-        merged[str(one.get("name") or "")] = one
-    return [one for name, one in merged.items() if name]
+def observer_entries(project_data):
+    """The project file's `observers` entries (a repo key), each with what is
+    wrong with it: [(entry, reason or "")]."""
+    found = _json_value((project_data or {}).get("observers"))
+    out, seen = [], set()
+    for one in found if isinstance(found, list) else []:
+        if isinstance(one, dict):
+            problem = observer_problem(one, seen)
+            out.append((one, problem))
+            if not problem:
+                seen.add(one["name"])
+    return out
+
+
+def observer_problem(one, seen=()):
+    """Why the loader drops an entry, or "": the rules of pipeline-config.sh's
+    _validate_observers, in its order."""
+    name, stages, rules = one.get("name"), one.get("stages"), one.get("on_findings")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name):
+        return "name is invalid"
+    if name in seen:
+        return "name is used twice"
+    if stages != "*" and not (isinstance(stages, list) and stages
+                              and all(isinstance(s, str) and s in DEFAULT_FLOW for s in stages)):
+        return "stages names an unknown stage"
+    if not isinstance(one.get("collect"), str) or not one["collect"].strip():
+        return "collect is missing"
+    if rules is not None and (not isinstance(rules, dict) or any(
+            k not in DEFAULT_FLOW + ("*",) or v not in ("fail", "warn", "attach") for k, v in rules.items())):
+        return "on_findings is invalid"
+    return "" if one.get("on_error") in (None, "fail", "warn") else "on_error is not fail or warn"
 
 
 def skill_rows(root, home, roles):
@@ -1506,19 +1588,18 @@ def settings_panels(data):
 
     # Observers: one card per entry, or the empty state.
     results, cards = data.get("observer_last") or {}, []
-    for one in data.get("observers") or []:
-        name = str(one.get("name"))
-        last, tone = results.get(name, ("no result recorded", "dim"))
-        if not isinstance(one.get("collect"), str) or not one["collect"].strip():
-            last, tone = "ignored: collect is missing", "pink"  # pipeline-config.sh drops it
+    for one, problem in data.get("observers") or []:
+        name = str(one.get("name") or "unnamed")
+        last, tone = ("ignored: " + problem, "pink") if problem else results.get(name, ("no result recorded", "dim"))
+        on, stages = one.get("on_findings"), one.get("stages")
         rules = "".join('<li class="mc-rule c-%s" data-rule="%s">%s → %s</li>'
                         % (RULE_TONES.get(str(v), "dim"), esc(k), esc(k), esc(v))
-                        for k, v in sorted((one.get("on_findings") or {}).items()))
+                        for k, v in (sorted(on.items()) if isinstance(on, dict) else []))
         cards.append('<article class="mc-observer c-%s" data-observer="%s"><header><h3>%s%s</h3><span>timeout %s</span></header>'
                      '<p class="mc-pills"><em>stages</em>%s</p>%s<p class="mc-onerror">on_error %s</p><p class="mc-last">%s</p></article>'
                      % (tone, esc(name), EYE_SVG, esc(name),
-                        "%ss" % esc(one["timeout_s"]) if one.get("timeout_s") else "default",
-                        "".join('<span class="mc-stage-chip">%s</span>' % esc(s) for s in (one.get("stages") or ["*"])),
+                        "%ds" % one["timeout_s"] if num(one.get("timeout_s")) and one["timeout_s"] > 0 else "default",
+                        "".join('<span class="mc-stage-chip">%s</span>' % esc(s) for s in (stages if isinstance(stages, list) else [stages or "*"])),
                         '<ul class="mc-rules"><li>on_findings</li>%s</ul>' % rules if rules else "",
                         esc(one.get("on_error") or "default"), esc(last)))
     out.append(part("observers", '<div class="mc-head"><div><h2>Observers</h2><p class="mc-sub">Commands that watch a stage '
@@ -1528,22 +1609,27 @@ def settings_panels(data):
                        '<p class="mc-empty" data-empty="observers">No observers yet. Add one to watch a stage.</p>')))
 
     # Limits & spend: a bar per in-flight issue against the cap.
-    cap, warn = as_int(data.get("max_tokens") or 0), float(data.get("warn_at") or 0.8)
+    cap, raw = as_int(data.get("max_tokens") or 0), data.get("warn_at") or 0.8
+    try:
+        warn = float(raw)
+        warn = warn if 0 < warn <= 1 else None  # nan is neither
+    except (TypeError, ValueError):
+        warn = None
     top = cap or max([one["tokens"] for one in data.get("in_flight") or []] or [1]) or 1
     bars = []
     for one in data.get("in_flight") or []:
         state, tone = ("budget-blocked", "pink") if cap and one["tokens"] >= cap else (
-            ("warn", "amber") if cap and one["tokens"] >= warn * cap else ("", "cyan"))
+            ("warn", "amber") if cap and warn and one["tokens"] >= warn * cap else ("", "cyan"))
         bars.append('<li data-issue="%d" data-tokens="%d" class="%s c-%s"><span>#%d</span><i class="%s"></i><b>%s</b>%s</li>'
                     % (one["issue"], one["tokens"], state, tone, one["issue"], vc(100.0 * one["tokens"] / top),
                        short_count(one["tokens"]), "<em>budget-blocked</em>" if state == "budget-blocked" else ""))
     out.append(part("limits", '<h2>Limits &amp; spend</h2><p class="mc-sub">limits.tokens_per_issue <b>%s</b> · warn_at '
-                    '<b>%g</b>.%s</p><ul class="mc-spend %s" data-warn="%d"%s>%s</ul>%s'
-                    % (short_count(cap) if cap else "unset", warn,
+                    '<b>%s</b>.%s</p><ul class="mc-spend %s" data-warn="%s"%s>%s</ul>%s'
+                    % (short_count(cap) if cap else "unset", "%g" % warn if warn else "not a share from 0 to 1",
                        " An issue over the cap is budget-blocked." if cap else " With no cap, no issue is stopped for its tokens.",
-                       vc(100 * warn), int(100 * warn), "" if cap else " data-uncapped",
+                       vc(100 * (warn or 0)), int(100 * warn) if warn else "", "" if cap and warn else " data-uncapped",
                        "".join(bars) or '<li class="mc-empty">No issue is in flight.</li>',
-                       '<p class="mc-warnkey">┆ warn at %d%%</p>' % int(100 * warn) if cap and bars else ""),
+                       '<p class="mc-warnkey">┆ warn at %d%%</p>' % int(100 * warn) if cap and warn and bars else ""),
                     cls="mc-panel half"))
 
     # Notifications: the sinks, lit when configured, and the event chips.
@@ -1555,7 +1641,7 @@ def settings_panels(data):
                                   " configured" if sinks.get(name) else " not configured") for name in SINKS),
                        "".join('<button type="button" class="%s" data-event="%s" aria-pressed="%s">%s</button>'
                                % ("on" if name in events else "", esc(name), "true" if name in events else "false", esc(name))
-                               for name in dict.fromkeys(["merged", "blocked", "budget", "digest"] + events))),
+                               for name in dict.fromkeys(NOTIFY_EVENTS + tuple(events)))),
                     cls="mc-panel half"))
 
     # Resolved values: the key / value / layer list from --show.
@@ -1785,7 +1871,7 @@ MC_CSS = (
     ".mc-part #unlinked summary{display:inline-flex;align-items:center;cursor:pointer;color:var(--accent);font-size:0.875rem}.mc-part #unlinked .menu{margin:0}"
     ".mc-below{max-width:1440px;margin:0 auto;padding:0 32px 64px}"
     ".mc-legacy{flex:1 1 100%;min-width:0;border-top:1px solid var(--line)}.mc-legacy>summary,.mc-fold>summary{display:flex;align-items:center;gap:10px;min-height:44px;margin:0;cursor:pointer;color:var(--muted);font-size:0.875rem}"
-    ".mc-legacy main{padding:0}"
+    ".mc-legacy .layout{padding:0}"
     # Settings: the rail beside the deck
     ".mc-deck{display:flex;flex-wrap:wrap;align-items:flex-start;gap:28px;max-width:1440px;margin:0 auto;padding:32px}"
     ".mc-deck .mc-main{flex:999 1 640px;min-width:0;margin:0;padding:0 0 110px;gap:28px 16px}"
