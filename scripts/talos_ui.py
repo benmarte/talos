@@ -208,7 +208,7 @@ MAP_CSS = (BASE +
     "header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:16px}"
     "h1{font-size:1.5rem;font-family:var(--mono);font-weight:600;overflow-wrap:anywhere}"
     ".pill.live{background:var(--done-bg);color:var(--done)}.pill.idle{background:var(--todo-bg);color:var(--muted)}"
-    ".meta{color:var(--muted);font-size:0.875rem;margin-left:auto}.note{color:var(--muted)}"
+    ".meta,header [data-piece=\"meta\"]{color:var(--muted);font-size:0.875rem;margin-left:auto}.note{color:var(--muted)}"
     ".kpi{background:var(--panel);border:1px solid var(--line)}"
     ".kpi.alert b,.kpi.alert span{color:var(--fail)}"
     ".next{background:var(--accent-bg);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:var(--r);padding:10px 14px;margin-bottom:16px;overflow-wrap:anywhere}"
@@ -258,7 +258,7 @@ MAP_CSS = (BASE +
     # the header's settings link: a plain link, since the page runs no script
     ".brand{margin-right:4px}"
     "@media (max-width:980px){.grid{grid-template-columns:1fr}.row{grid-template-columns:1fr}}"
-    "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.meta{margin-left:0;width:100%}.hide-sm{display:none}.wrap{padding:12px 10px 32px}.s{font-size:0.8125rem}}")
+    "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.meta{margin-left:0;width:100%}header [data-piece=\"meta\"]{margin-left:0}.hide-sm{display:none}.wrap{padding:12px 10px 32px}.s{font-size:0.8125rem}}")
 
 # The served pages' own classes: the fleet view, the settings pages and their
 # shared header (#1239). Their theme switch is the data-theme attribute,
