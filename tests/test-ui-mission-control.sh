@@ -80,7 +80,9 @@ cat > "$PFILE" <<'JSON'
                       "developer": {"effort": "high"}, "qa": {"effort": "max"}}},
  "observers": [{"name": "lint", "stages": ["developer"],
                 "on_findings": {"warn": "fail", "info": "attach"},
-                "on_error": "warn", "timeout_s": 30}],
+                "on_error": "warn", "timeout_s": 30},
+               {"name": "fmt", "stages": ["qa"]}],
+ "notifications": {"events": ["pr-opened", "merged"]},
  "limits": {"tokens_per_issue": 1000, "warn_at": 0.5}}
 JSON
 
@@ -117,6 +119,12 @@ cat > "$STATE/lanes/2.json" <<'JSON'
 JSON
 printf '%s\n' '{"observer": "lint", "role": "reviewer", "findings": [{"id": "a"}, {"id": "b"}]}' \
   > "$STATE/observers/103/reviewer/lint.json"
+touch -t 202612010000 "$STATE/observers/103/reviewer/lint.json" || exit 1
+# What a finished run leaves behind: <issue>/last.json, the per-observer state
+# records being removed. 104 is lint's newest result.
+mkdir -p "$STATE/observers/104" || exit 1
+printf '%s\n' '{"observer": "lint", "role": "developer", "findings": [{"id": "c"}, {"id": "d"}, {"id": "e"}]}' \
+  > "$STATE/observers/104/last.json"
 
 # q.py <html-file> <verb> ...: read the page's markup, never its layout.
 cat > "$BOX/q.py" <<'PY'
@@ -350,6 +358,15 @@ elif verb == "observer-cards":  # one line per Observers card: name|stages|rules
             stages = " ".join(c.text() for c in n.has("mc-stage-chip"))
             rules = " ".join(r.attrs.get("data-rule", "") for r in n.has("mc-rule"))
             print("%s|%s|%s" % (n.attrs["data-observer"], stages, rules))
+elif verb == "observer-last":  # one card's last-result line
+    box = part("observers")
+    for n in (box.walk() if box else []):
+        if n.tag == "article" and n.attrs.get("data-observer") == args[0]:
+            print(" ".join(c.text() for c in n.has("mc-last")))
+elif verb == "event-chips":    # name:on|off per notification event chip
+    box = part("notifications")
+    print(" ".join("%s:%s" % (n.attrs["data-event"], "on" if "on" in n.classes() else "off")
+                   for n in (box.walk() if box else []) if "data-event" in n.attrs))
 elif verb == "observers-empty":
     box = part("observers")
     print(" ".join(n.text() for n in box.walk() if "data-empty" in n.attrs) if box else "")
@@ -581,8 +598,15 @@ SAVES="$(q "$PROJ" saves-to)"
 assert_contains "$SAVES" "repo" "AC13 the Saves to picker offers this project, committed"
 
 # ── AC14: Observers ───────────────────────────────────────────────────────
-assert_eq "lint|developer|info warn" "$(q "$PROJ" observer-cards)" \
-  "AC14 one card per observvers entry, with its stages and on_findings rules"
+assert_eq "lint|developer|info warn
+fmt|qa|" "$(q "$PROJ" observer-cards)" \
+  "AC14 one card per observers entry, with its stages and on_findings rules"
+assert_eq "3 findings · #104 developer" "$(q "$PROJ" observer-last lint)" \
+  "AC14 the card shows the observer's newest result: its count and issue/stage"
+assert_eq "clean" "$(q "$PROJ" observer-last fmt)" "AC14 an observer with no findings reads clean"
+assert_eq "3" "$(q "$DASH" node developer obs)" "AC8 a finished run's last.json badges its stage node"
+assert_eq "merged:on blocked:off budget:off digest:off pr-opened:on" "$(q "$PROJ" event-chips)" \
+  "R9 a configured notifications.events name has its own chip, lit"
 assert_eq "" "$(q "$GLOB" observer-cards)" "AC14 no entry: no card"
 assert_contains "$(q "$GLOB" observers-empty)" "No observers yet" "AC14 no entry: the empty state"
 
