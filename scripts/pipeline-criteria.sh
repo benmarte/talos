@@ -338,6 +338,27 @@
 #       The classifier lives in `pipeline_footprint.py`, the module this verb
 #       runs and `test-audit` imports: the two verbs cannot disagree about what
 #       a test file or a top-level test function is (#1311).
+#   pipeline-criteria.sh test-budget <pr>
+#       The PR diff judged against the repo's `tests.budget` rules (#1374); no
+#       LLM. Each rule is its own key and an unset one reports nothing:
+#         over ratio test-lines=<a> prod-lines=<b> max=<N>
+#                                 `max_test_to_prod_ratio`: more than N added
+#                                 test lines per added production line; with no
+#                                 added production line, more test lines added
+#                                 than removed (`removed=<r>` before `max=`)
+#         over ticket-file <path> target=<fold target>
+#                                 `forbid_ticket_named_files`: a new test file
+#                                 whose basename has a run of 3+ digits
+#         over ticket-func <name> file=<path>
+#                                 `forbid_ticket_named_funcs`: a new top-level
+#                                 test function named after a ticket or AC<n>
+#         over browser-spec <path>
+#                                 `browser_specs_only_for_journeys`: a new
+#                                 browser spec not on `tests.e2e_journeys`
+#                                 (nothing when that list is unset)
+#       Exit 0 within budget, 1 over, 5 when the diff is unreadable, 7 when the
+#       provider is rate limited, 2 usage. `tests.budget.override_label` is the
+#       driver's to apply, not this verb's.
 #   pipeline-criteria.sh test-audit [--file-issues] [--max N]
 #       The checkout's own test suite, audited for bloat (#1311) -- the
 #       companion to `test-footprint`, which sees only a PR's diff. The audited
@@ -2595,6 +2616,34 @@ cmd_test_footprint() {
   return "$rc"
 }
 
+# test-budget PR (#1374): the PR diff judged against tests.budget. The diff is
+# the one test-footprint reads; the rules are pipeline_test_budget.py's. No LLM.
+cmd_test_budget() {
+  local pr="${1:-}" tmp rc=0 ratio files funcs specs journeys
+  [ $# -eq 1 ] || usage
+  case "$pr" in ''|*[!0-9]*) usage ;; esac
+  tmp="$(mktemp "${TMPDIR:-/tmp}/talos-budget.XXXXXX")" \
+    || { echo "pipeline-criteria: test-budget: no scratch file" >&2; return 5; }
+  bash "$SCRIPT_DIR/pipeline-vcs.sh" diff-pr "$pr" --git > "$tmp" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "pipeline-criteria: test-budget: diff unreadable for PR #$pr" >&2
+    rm -f "$tmp"
+    # 7 is the rate limit (#1004): the caller waits.
+    [ "$rc" -eq 7 ] && return 7
+    return 5
+  fi
+  ratio="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.max_test_to_prod_ratio)"
+  files="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_files 2>/dev/null)"
+  funcs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_funcs 2>/dev/null)"
+  specs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.browser_specs_only_for_journeys 2>/dev/null)"
+  journeys="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.e2e_journeys 2>/dev/null)"
+  TALOS_BUDGET_RATIO="$ratio" TALOS_BUDGET_FILES="$files" TALOS_BUDGET_FUNCS="$funcs" \
+    TALOS_BUDGET_SPECS="$specs" TALOS_BUDGET_JOURNEYS="$journeys" \
+    python3 -I "$SCRIPT_DIR/pipeline_test_budget.py" < "$tmp" || rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
 # _AUDIT_OPEN_PY (#1311): reads the `pipeline-vcs.sh list-issues` JSON array on
 # stdin and prints `target<TAB>issue number` for every open issue carrying a
 # test-audit dedup marker as a whole line of its body. Input that is not a JSON
@@ -2717,6 +2766,7 @@ case "$sub" in
   red-check) cmd_red_check "$@" ;;
   revise-spec) cmd_revise_spec "$@" ;;
   test-footprint) cmd_test_footprint "$@" ;;
+  test-budget) cmd_test_budget "$@" ;;
   test-audit) cmd_test_audit "$@" ;;
   *) usage ;;
 esac

@@ -1854,6 +1854,29 @@ def _validate_journeys(key, value):
     )
     return None
 
+# tests.budget.* (#1374): each rule key stands alone; an invalid value warns
+# once on stderr and reads as unset.
+def _validate_budget(key, value):
+    if not key.startswith("tests.budget.") or value is None:
+        return value
+    name = key.rsplit(".", 1)[-1]
+    if name == "max_test_to_prod_ratio":
+        ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+              and 0 < value < float("inf"))
+        want = "a positive number"
+    elif name == "override_label":
+        ok = (isinstance(value, str) and value != "" and value.strip() == value
+              and "," not in value and "\n" not in value)
+        want = "a label name"
+    else:
+        ok = isinstance(value, bool)
+        want = "true or false"
+    if ok:
+        return value
+    sys.stderr.write("pipeline-config: %s must be %s -- got: %r -- reading it as unset\n"
+                     % (key, want, value))
+    return None
+
 # observers (#1341): a list of objects, each an external collector the driver
 # runs around a stage (scripts/pipeline-observers.sh). An entry that cannot be
 # run is dropped with one stderr line naming its key; the rest still load.
@@ -1915,6 +1938,7 @@ def _validate_observers(key, value):
 def _lookup(key, default, no_default):
     value = _validate_dev_tests(key, walk(cfg, key.split(".")))
     value = _validate_journeys(key, value)
+    value = _validate_budget(key, value)
     value = _validate_observers(key, value)
     # "verify" is historically a flat list of shell commands; the dict form
     # (verify: {commands: [...], qa_mode: ..., ...}) reads as its commands.
@@ -2005,6 +2029,13 @@ def _dump(env_keys, secrets_path):
     if _journeys is not None and _validate_journeys("tests.e2e_journeys", _journeys) is None:
         for _jkey in [k for k in flat if (k + ".").startswith("tests.e2e_journeys.")]:
             del flat[_jkey]
+
+    for _bname in ("max_test_to_prod_ratio", "forbid_ticket_named_files",
+                   "forbid_ticket_named_funcs", "browser_specs_only_for_journeys",
+                   "override_label"):
+        _bkey = "tests.budget." + _bname
+        if _bkey in flat and _validate_budget(_bkey, walk(cfg, _bkey.split("."))) is None:
+            del flat[_bkey]
 
     # An invalid value warns once on stderr and is dropped: the caller then
     # gets the key's table default. The defaults are the CALLER's -- the dump

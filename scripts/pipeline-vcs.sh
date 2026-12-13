@@ -239,7 +239,13 @@
 #   view-pr <n|branch>                        View PR details
 #   list-prs                                  List open PRs
 #   diff-pr <n>                               Show PR diff
-#          <n> --stat                         Print a `git diff --stat`-style
+#          <n> --git                          The diff with git headers
+#                                             (`diff --git`, `new file mode`), for
+#                                             parsers. gitlab builds it from the
+#                                             MR diffs API and exits 1 when GitLab
+#                                             withholds a file's content; the
+#                                             other providers' diff has them.
+#          <n> --stat                        Print a `git diff --stat`-style
 #                                             per-file summary (path, additions,
 #                                             deletions) instead of the full diff,
 #                                             so reviewer/security/QA can decide
@@ -8177,6 +8183,32 @@ for p in paths:
     [ -n "$_raw" ] || return 1
     printf '%s' "$_raw" | _vcs_paginate_merge
   }
+  # MR <iid>'s diffs as a git unified diff (#1374): `glab mr diff` is not one a
+  # parser can rely on, so the headers come from the API's own fields. A file
+  # GitLab withholds (too_large, collapsed) fails the whole read.
+  _gl_pr_git_diff() {
+    local _diffs
+    _diffs="$(_gl_mr_diffs "$1")" || return 1
+    printf '%s' "$_diffs" | python3 -I -c '
+import json, sys
+out = []
+for d in json.load(sys.stdin):
+    old, new, body = d["old_path"], d["new_path"], d.get("diff") or ""
+    if "\n" in old + new:
+        sys.exit("pipeline-vcs: diff-pr: a path holds a newline")
+    if not body and (d.get("too_large") or d.get("collapsed")):
+        sys.exit("pipeline-vcs: diff-pr: GitLab withholds the diff of " + new)
+    added, deleted = d.get("new_file"), d.get("deleted_file")
+    out.append("diff --git a/%s b/%s\n" % (old, new))
+    if added or deleted:
+        out.append("%s file mode 100644\n" % ("new" if added else "deleted"))
+    if body:
+        out.append("--- %s\n" % ("/dev/null" if added else "a/" + old))
+        out.append("+++ %s\n" % ("/dev/null" if deleted else "b/" + new))
+        out.append(body if body.endswith("\n") else body + "\n")
+sys.stdout.buffer.write("".join(out).encode("utf-8"))
+'
+  }
   # MR <iid>'s per-file additions and deletions in _diff_stat_format's input
   # shape (#766): the +/- lines of each file's hunks (the diff field has no
   # ---/+++ header, so a deleted line starting `--` still counts), path =
@@ -8533,6 +8565,18 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
           exit 1
         }
         printf '%s' "$_dp_json" | _diff_stat_format
+        return
+      fi
+      if [ "${2:-}" = "--git" ]; then
+        _gl_require_iid diff-pr "$_dp_n" || exit 1
+        if [ "$DRY_RUN" = "true" ]; then
+          echo "[dry-run] glab api --paginate projects/$(_gl_api_project)/merge_requests/$_dp_n/diffs?per_page=100 | git unified diff"
+          return 0
+        fi
+        _gl_pr_git_diff "$_dp_n" || {
+          echo "pipeline-vcs: diff-pr: could not build the diff of MR !$_dp_n" >&2
+          exit 1
+        }
         return
       fi
       _run glab mr diff "$_dp_n" $RARG
