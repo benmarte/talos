@@ -40,7 +40,7 @@ OUT="$(bash "$TALOS" env 2>"$ERR")"
 assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c '^ref=planner$')" "AC10 under the LLM loop env still prints ref=planner"
 act="$(sed -n '/^## Act path$/,$p' "$TALOS_ROOT/skills/pipeline/refs/planner.md")"
 for want in 'prompt planner --issue <N>' 'do not call it for this stage' \
-  'cat > .talos/planner-sub-issue.body' '--add pipeline:epic-decomposed --remove pipeline:confirmed' \
+  'cat > .talos/planner-sub-issue.body' '--add pipeline:epic-decomposed --remove pipeline:confirmed --remove pipeline:ready' \
   'epic decomposed into K sub-issues'; do
   assert_contains "$act" "$want" "AC10 the Act path of refs/planner.md still says: $want"
 done
@@ -240,6 +240,7 @@ assert_eq "epic:5" "$(create_field 2 labels)" "AC5 the dependent sub-task gets e
 assert_eq "epic:5" "$(create_field 3 labels)" "AC5 the batch member gets epic:5 only"
 assert_contains "$(gh_writes added 5)" "pipeline:epic-decomposed" "AC5 the epic gets pipeline:epic-decomposed"
 assert_contains "$(gh_writes removed 5)" "pipeline:confirmed" "AC5 the epic loses pipeline:confirmed"
+assert_contains "$(gh_writes removed 5)" "pipeline:ready" "AC5 the epic loses pipeline:ready too, so a ready epic is not routed again"
 assert_eq '"**Planner:** decomposed into sub-issues: #101, #102, #103"' "$(gh_writes comments 5)" "AC5 one comment on the epic lists the sub-issues"
 assert_eq "1" "$(events stage_complete)" "AC6 the events log has a stage_complete for role planner on issue 5"
 assert_eq "1" "$(events planner)" "AC6 the run records the stage with done planner"

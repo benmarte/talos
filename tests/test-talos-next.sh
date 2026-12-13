@@ -293,6 +293,16 @@ assert_eq "action=dispatch stage=pm issue=21" "$OUT" "AC3 with the validator off
 WHERE="$(bash "$TN" state --summary 2>"$ERR" | grep '^where=next:')"
 assert_eq "where=next: start issue #21" "$WHERE" "AC3 state --summary names the issue next dispatches"
 
+# Review fix: with the validator off a ready epic still reaches the planner
+# (its decomposition removes pipeline:ready, so it is not routed again).
+cfg '{"max_parallel": 1}' '{"validator": false, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
+printf -- '- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n' > "$STUB_DIR/epic.body"
+issue 26 "pipeline:ready,epic" "$STUB_DIR/epic.body"
+open_state '[]' 26
+LEASE_RESET
+nxi 26
+assert_eq "action=dispatch stage=planner issue=26 ref=planner" "$OUT" "review: a ready epic still reaches the planner before decomposition"
+
 # ── AC4: epic detection feeds routing ─────────────────────────────────────────
 reset_stubs
 cfg '{"max_parallel": 1}' '{"validator": false, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
