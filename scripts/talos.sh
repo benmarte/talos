@@ -8799,7 +8799,7 @@ _talos_run_plan_precheck() {
       "The planner did not run on epic #$_n: the open issue list could not be read, so existing sub-issues cannot be ruled out. Remove pipeline:blocked and pipeline:needs-owner to try again?"
   fi
   [ -z "$_open" ] || _talos_run_plan_block "$_n" "the epic already has open sub-issues" \
-    "Epic #$_n already has open sub-issues labelled epic:$_n: $_open. Close them and remove pipeline:blocked and pipeline:needs-owner to plan it again, or keep them: add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner?"
+    "Epic #$_n already has open sub-issues labelled epic:$_n: $_open. Close them and remove pipeline:blocked and pipeline:needs-owner to plan it again, or keep them: add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:ready, pipeline:blocked and pipeline:needs-owner?"
   _talos_cap _vcs view-issue "$_n"
   { [ "$_RC" -eq 0 ] && python3 -I -c "$_TALOS_PLAN_EPIC_PY" "$_d/plan-epic.title" "$_d/plan-epic.body" <<< "$_OUT" 2>/dev/null; } \
     || _run_fail prompt-render
@@ -8814,7 +8814,7 @@ _talos_run_plan_act() {
   if ! python3 -I "$SCRIPT_DIR/pipeline-next.py" plan-parse < "$2" > "$_d/plan.json" 2>"$_d/err"; then
     _why="$(grep -m 1 '^plan-invalid reason=[a-z-]*$' "$_d/err")" || _why="plan-invalid reason=unknown"
     _talos_run_plan_block "$_n" "$_why" \
-      "The planner's answer for epic #$_n is not a usable plan ($_why), so no sub-issue was created. Remove pipeline:blocked and pipeline:needs-owner to run the planner again, or split the epic by hand, add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner?"
+      "The planner's answer for epic #$_n is not a usable plan ($_why), so no sub-issue was created. Remove pipeline:blocked and pipeline:needs-owner to run the planner again, or split the epic by hand, add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:ready, pipeline:blocked and pipeline:needs-owner?"
   fi
   _count="$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["tasks"]))' "$_d/plan.json")" \
     || _run_fail plan-unreadable
@@ -8860,7 +8860,7 @@ Closed again: ${_list:-none}"
   if ! _vcs label-issue "$_n" --add pipeline:epic-decomposed --remove pipeline:confirmed --remove pipeline:ready > /dev/null 2>"$_d/err"; then
     _talos_relay label-issue "$(cat "$_d/err")"
     _talos_run_plan_block "$_n" "the epic could not be labelled pipeline:epic-decomposed" \
-      "The sub-issues of epic #$_n were created ($_list) but the epic could not be labelled. Add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner by hand?"
+      "The sub-issues of epic #$_n were created ($_list) but the epic could not be labelled. Add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:ready, pipeline:blocked and pipeline:needs-owner by hand?"
   fi
   printf '**Planner:** decomposed into sub-issues: %s\n' "$_list" > "$_d/plan-comment"
   _vcs comment-issue "$_n" --body-file "$_d/plan-comment" > /dev/null 2>"$_d/err" \
