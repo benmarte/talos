@@ -94,7 +94,8 @@ cat > "$STATE/state.json" <<'JSON'
              "prs": [{"issue": 103, "n": 203, "stage": "reviewer"}], "inflight": [103]}}
 JSON
 # A lane record with this test's own pid: live for the save's 409, and one
-# lane card for the Lanes part.
+# lane card for the Lanes part. A second record is dead: its process is gone
+# and its timestamp is older than the run's stale window.
 python3 - "$STATE/lanes/1.json" "$$" "$REPO" <<'PY' || exit 1
 import datetime, json, sys
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -102,6 +103,10 @@ json.dump({"worktree": sys.argv[3], "issue": 103, "role": "reviewer",
            "stage_start": "2026-12-07T11:00:00Z", "ts": now, "pid": int(sys.argv[2])},
           open(sys.argv[1], "w"))
 PY
+cat > "$STATE/lanes/2.json" <<'JSON'
+{"worktree": "/nonexistent/dead-lane", "issue": 999, "role": "qa",
+ "stage_start": "2026-11-01T00:00:00Z", "ts": "2026-11-01T00:00:00Z", "pid": 2147483647}
+JSON
 printf '%s\n' '{"observer": "lint", "role": "reviewer", "findings": [{"id": "a"}, {"id": "b"}]}' \
   > "$STATE/observers/103/reviewer/lint.json"
 
@@ -166,6 +171,9 @@ if verb == "parts":            # every data-part, in document order
 elif verb == "header-pieces":  # the header's pieces, in order
     box = part("header")
     print(" ".join(n.attrs["data-piece"] for n in box.walk() if "data-piece" in n.attrs) if box else "")
+elif verb == "lanes-chip":    # the header's lanes-live chip text
+    chip = next((n for n in root.walk() if n.attrs.get("data-piece") == "lanes-live"), None)
+    print(chip.text() if chip else "")
 elif verb == "kpi":           # <name> <b|small|class|spark>
     box = next((n for n in root.walk() if n.attrs.get("data-kpi") == args[0]), None)
     what = args[1]
@@ -259,6 +267,11 @@ elif verb == "bar":           # <day>: the throughput bar's count
     box = part("throughput")
     bars = [n for n in box.walk() if n.attrs.get("data-day") == args[0]] if box else []
     print(bars[0].attrs.get("data-count", "") if bars else "")
+elif verb == "project-clean": # <slug>: the no-fix bar's class
+    card = next((n for n in root.walk() if n.attrs.get("data-project") == args[0]
+                 and "mc-project" in n.classes()), None)
+    bar = next((n for n in card.has("mc-clean")[0].walk() if n.tag == "i"), None) if card else None
+    print(bar.attrs.get("class", "") if bar else "")
 elif verb == "profiles":      # the Settings profile cards' names
     box = part("profiles")
     print(" ".join(n.attrs["data-profile"] for n in (box.walk() if box else [])
@@ -449,6 +462,8 @@ assert_eq "24" "$(q "$FLEET" cache)" "AC3 the cache share is cache reads over ev
 assert_eq "10" "$(q "$FLEET" avg developer)" "AC3 average duration_s: developer"
 assert_eq "30" "$(q "$FLEET" avg qa)" "AC3 average duration_s: qa ((20 + 40) / 2)"
 assert_eq "67" "$(q "$FLEET" fact no-fix)" "AC3 merged with no fix round: 2 of 3 merged issues"
+assert_eq "v-67" "$(q "$FLEET" project-clean acme/widget)" "AC3 the no-fix bar sets its share as a v-N class"
+assert_eq "v-0" "$(q "$FLEET" project-clean acme/old)" "AC3 each project card shows its own no-fix share"
 
 # ── AC4: the live pipeline draws the resolved flow, then Merge ──────────────
 assert_eq "validator pm developer qa reviewer merge" "$(q "$DASH" flow)" \
@@ -464,8 +479,9 @@ assert_not_contains "$(q "$DASH" node developer class)" "conditional" "AC5 an un
 # ── AC6: in-flight chips and Lanes ──────────────────────────────────────────
 assert_eq "103" "$(q "$DASH" node reviewer chips)" "AC6 the in-flight issue is a chip under its stage"
 assert_eq "" "$(q "$DASH" node developer chips)" "AC6 no chip under a stage with nothing in flight"
-assert_eq "1" "$(q "$DASH" lane count)" "AC6 one card per lane record"
+assert_eq "1" "$(q "$DASH" lane count)" "AC6 one card per live lane record"
 assert_eq "2" "$(q "$DASH" lane free)" "AC6 one free card per empty slot up to run.max_lanes (3 - 1)"
+assert_eq "1 / 3 lanes live" "$(q "$DASH" lanes-chip)" "AC6 a dead lane record is not counted live"
 
 # ── AC7: gate verdict cells ────────────────────────────────────────────────
 QA_CELLS="$(q "$DASH" gate qa cells)"
