@@ -1014,7 +1014,7 @@ assert_eq "hidden|btn primary|1" "$(q "$PROJ" savebar)" \
 PREFIX="$(q "$PROJ" attr saves-to data-prefix)"
 cat > "$BOX/savebar.mjs" <<'TALOS_SAVEBAR_HARNESS_Q4ZRW8'
 import vm from "node:vm";
-const [BASE, TOKEN, GFILE, PFILE, PREFIX] = process.argv.slice(2);
+const [BASE, TOKEN, GFILE, PFILE, PREFIX, MODE] = process.argv.slice(2);
 const cookie = { Cookie: "talos_settings=" + TOKEN };
 const get = async (path) => (await fetch(BASE + path, { headers: cookie })).text();
 const APP = await get("/app.js");
@@ -1050,13 +1050,25 @@ async function page(path, to) {
   ids["#savebar"] = element({ hidden: true });
   ids["#saves-to"] = element({ value: to, dataset: { prefix: PREFIX } });
   const { span, input } = field("project", "agents.effort");
+  // The deck's event chips as served, over the list the project file holds (none).
+  const events = field("project", "notifications.events");
+  Object.assign(events.span.dataset, { type: "list", oldMe: JSON.stringify(["merged", "blocked"]) });
+  const stages = field("project", "pipeline.stages");
+  Object.assign(stages.span.dataset, { type: "list", repo: "" });
+  const chips = Array.from(html.matchAll(/<button type="button" class="([^"]*)" data-event="([^"]*)"/g), ([, cls, name]) => {
+    const attrs = { "aria-pressed": String(cls === "on") };
+    return element({ dataset: { event: name }, attrs, getAttribute: (k) => attrs[k], setAttribute: (k, v) => { attrs[k] = v; },
+      matches: (s) => s === "button[data-event]" });
+  });
   const store = new Map();
   const clicks = [];
   const context = vm.createContext({
     document: {
       body: { dataset: { files: attr("files"), gates: attr("gates"), project: attr("project") } },
-      querySelector: (s) => ids[s] || null,
-      querySelectorAll: (s) => s === ".edit" ? [span] : [],
+      querySelector: (s) => ids[s] || (MODE && [events.span, stages.span]
+        .find((one) => s.includes('[data-path="' + one.dataset.path + '"]'))) || null,
+      querySelectorAll: (s) => s === ".edit" ? (MODE ? [span, events.span, stages.span] : [span])
+        : MODE && s === "button[data-event]" ? chips : [],
       createElement: () => element(),
       addEventListener(type, run) { if (type === "click") clicks.push(run); },
     },
@@ -1078,7 +1090,12 @@ async function page(path, to) {
     const button = element({ parentElement: holder, matches: (s) => s === ".add button" });
     for (const run of clicks) run({ target: button });
   };
-  return { ids, span, input, store, add, html };
+  const press = (name) => {
+    const chip = chips.find((one) => one.dataset.event === name);
+    for (const run of clicks) run({ target: chip });
+  };
+  const lit = () => chips.filter((one) => one.attrs["aria-pressed"] === "true").map((one) => one.dataset.event);
+  return { ids, span, input, store, add, html, press, lit, stages };
 }
 // The served Add holder of a `*` row whose data-prefix is `prefix`, as a dataset.
 function holderOf(html, prefix) {
@@ -1102,6 +1119,36 @@ async function check(label, fn) {
   }
 }
 const keys = (store) => JSON.parse(store.get("talos-draft") || "[]").map(([, e]) => e.path + " " + e.change.key);
+const drafted = (store) => JSON.parse(store.get("talos-draft") || "[]").map(([, e]) => [e.path, e.change.key, e.change.value]);
+if (MODE) {
+  const list = PREFIX + ".notifications.events";
+  await check("AC5 an event chip adds to the list in effect, wherever it is set", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    same(["merged", "blocked"], shown.lit());
+    shown.press("info");
+    same([[GFILE, list, ["merged", "blocked", "info"]]], drafted(shown.store));
+    same(["merged", "blocked", "info"], shown.lit());
+  });
+  await check("AC5 a lit event chip removes only its own event", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    shown.press("merged");
+    same([[GFILE, list, ["blocked"]]], drafted(shown.store));
+    same(["blocked"], shown.lit());
+  });
+  await check("AC5 two chips in a row keep both changes", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    shown.press("info");
+    shown.press("merged");
+    same([[GFILE, list, ["blocked", "info"]]], drafted(shown.store));
+  });
+  await check("AC5 a new stage order is saved to the project file though Saves to is me", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    shown.stages.input.value = "validator\npm\ndeveloper";
+    shown.stages.input.listeners.input();
+    same([PFILE + " pipeline.stages"], keys(shown.store));
+  });
+  process.exit(0);
+}
 for (const [to, file, key] of [["repo", PFILE, "agents.effort"], ["me", GFILE, PREFIX + ".agents.effort"],
   ["all", GFILE, "agents.effort"]]) {
   await check("AC5 no pending change: the save bar stays hidden (" + to + ")", async () => {
@@ -1159,6 +1206,25 @@ else
     esac
   done <<<"$OUT"
   assert_eq "12" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every page-script case reported"
+  # The event list is the user file's for this project; the project sets none.
+  cp "$GFILE" "$BOX/gfile.keep"
+  python3 - "$GFILE" "$PFILE" <<'PY'
+import json, sys
+g, p = (json.load(open(path)) for path in sys.argv[1:3])
+g.setdefault("projects", {}).setdefault("acme/widget", {})["notifications"] = {"events": ["merged", "blocked"]}
+p.pop("notifications", None)
+for path, data in zip(sys.argv[1:3], (g, p)):
+    json.dump(data, open(path, "w"))
+PY
+  OUT="$(node "$BOX/savebar.mjs" "$BASE" "$TOKEN" "$GFILE" "$PFILE" "$PREFIX" chips 2>&1)"
+  while IFS=$'\t' read -r verdict label detail; do
+    case "$verdict" in
+      ok) pass "$label" ;;
+      FAIL) fail "$label" "$detail" ;;
+    esac
+  done <<<"$OUT"
+  assert_eq "4" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
+  cp "$BOX/gfile.keep" "$GFILE"
 fi
 stop
 

@@ -79,7 +79,7 @@ cat > "$PFILE" <<'JSON'
             "roles": {"validator": {"effort": "low"}, "pm": {"effort": "medium"},
                       "developer": {"effort": "high"}, "qa": {"effort": "max"}}},
  "observers": [{"name": "lint", "collect": "true", "stages": ["developer"],
-                "on_findings": {"warn": "fail", "info": "attach"},
+                "on_findings": {"developer": "fail", "*": "attach"},
                 "on_error": "warn", "timeout_s": 30},
                {"name": "fmt", "collect": "true", "stages": ["qa"]},
                {"name": "types", "collect": "true", "stages": ["qa"]},
@@ -103,6 +103,8 @@ cat > "$STATE/events.jsonl" <<'JSONL'
 {"ts": "2026-12-05T11:30:00Z", "event": "stage_complete", "issue": 104, "role": "developer", "verdict": "PASS"}
 {"ts": "2026-12-05T11:30:01Z", "event": "developer", "issue": 104, "role": "developer", "verdict": "PR_OPENED"}
 {"ts": "2026-12-05T11:40:00Z", "event": "stage_complete", "issue": 104, "role": "validator", "verdict": "PASS"}
+{"ts": "2026-12-05T11:50:00Z", "event": "qa", "issue": 104, "role": "qa", "verdict": "FAIL", "summary": "PASS: every criterion holds"}
+{"ts": "2026-12-05T11:50:01Z", "event": "blocked", "issue": 104, "role": "orchestrator", "summary": "QA failed in PR #204; observer fmt: 1 new finding(s)"}
 {"ts": "2026-12-06T10:00:00Z", "event": "blocked", "issue": 105, "summary": "waiting on you"}
 {"ts": "2026-12-06T11:00:00Z", "event": "scorer", "issue": 102, "score": 0.8, "stage": "qa", "scorer": "judge", "model": "sonnet", "stage_profile": "judge-prof"}
 {"ts": "2026-12-06T12:00:00Z", "event": "scorer", "issue": 103, "score": 0.6, "stage": "reviewer", "scorer": "judge", "model": "haiku", "stage_profile": "judge-prof"}
@@ -611,7 +613,7 @@ QA_CELLS="$(q "$DASH" gate qa cells)"
 assert_contains "$QA_CELLS" "fix-round" "AC7 a CHANGES verdict is a fix-round cell"
 assert_contains "$QA_CELLS" "pass" "AC7 a PASS verdict is a pass cell"
 assert_contains "$(q "$DASH" gate pm cells)" "skipped" "AC7 a conditional stage with no run is skipped"
-assert_eq "50" "$(q "$DASH" gate qa rate)" "AC7 the pass rate is pass cells over the verdicts (1 of 2)"
+assert_eq "33" "$(q "$DASH" gate qa rate)" "AC7 the pass rate is pass cells over the verdicts (1 of 3)"
 
 # ── AC8: observer badges ───────────────────────────────────────────────────
 assert_eq "2" "$(q "$DASH" node reviewer obs)" "AC8 the stage node badges the finding count"
@@ -669,7 +671,7 @@ SAVES="$(q "$PROJ" saves-to)"
 assert_contains "$SAVES" "repo" "AC13 the Saves to picker offers this project, committed"
 
 # ── AC14: Observers ───────────────────────────────────────────────────────
-assert_eq "lint|developer|info warn
+assert_eq "lint|developer|* developer
 fmt|qa|
 types|qa|
 broken|qa|" "$(q "$PROJ" observer-cards)" \
@@ -680,8 +682,8 @@ assert_eq "clean · #103 qa" "$(q "$PROJ" observer-last fmt)" "AC14 an observer 
 assert_eq "no result recorded" "$(q "$PROJ" observer-last types)" \
   "AC14 an observer no record names is not called clean"
 assert_eq "3" "$(q "$DASH" node developer obs)" "AC8 a finished run's last.json badges its stage node"
-assert_eq "merged:on blocked:off budget:off digest:off pr-opened:on" "$(q "$PROJ" event-chips)" \
-  "R9 a configured notifications.events name has its own chip, lit"
+assert_eq "merged:on blocked:off pr-opened:on issue-closed:off orchestrator:off info:off" "$(q "$PROJ" event-chips)" \
+  "R9 the chips are events Talos sends, the configured ones lit"
 assert_eq "" "$(q "$GLOB" observer-cards)" "AC14 no entry: no card"
 assert_contains "$(q "$GLOB" observers-empty)" "No observers yet" "AC14 no entry: the empty state"
 
@@ -776,6 +778,82 @@ assert_eq "project repo=yes" "$(q "$PROJ" edit-target pipeline.stage_when.qa)" \
 
 assert_eq "ignored: collect is missing" "$(q "$PROJ" observer-last broken)" \
   "AC14 an entry the loader drops is not shown as one that runs"
+
+# ── a config the loader warns about still renders, and says what is ignored ──
+cp "$PFILE" "$BOX/pfile.good"
+python3 - "$PFILE" <<'PY' || exit 1
+import json, sys
+d = json.load(open(sys.argv[1]))
+ok = {"collect": "true", "stages": ["qa"]}
+d["limits"].update(warn_at="abc", tokens_per_issue="lots")
+d["notifications"] = {"events": {"merged": True}}
+d["observers"] = [dict(ok, name="rules-list", on_findings=["fail"]), dict(ok, name="rules-word", on_findings={"warn": "fail"}),
+                  dict(ok, name="stages-number", stages=3), dict(ok, name="stages-unknown", stages=["deploy"]),
+                  dict(ok, name="every", stages="*"), dict(ok, name="Bad Name"), dict(ok, name="twice"), dict(ok, name="twice"),
+                  dict(ok, name="bad-error", on_error=["x"]), 7]
+json.dump(d, open(sys.argv[1], "w"))
+PY
+page /project/acme/widget "$BOX/bad.html"
+for part in limits observers notifications resolved; do
+  assert_contains " $(q "$BOX/bad.html" parts) " " $part " "AC14 a malformed config value does not take down the Settings page: $part"
+done
+assert_contains "$(q "$BOX/bad.html" observer-cards)" "every|*|" "AC14 an observer on every stage shows *"
+for pair in "rules-list:on_findings" "rules-word:on_findings" "stages-number:stages" "stages-unknown:stages" "bad-error:on_error" "Bad Name:name"; do
+  assert_contains "$(q "$BOX/bad.html" observer-last "${pair%%:*}")" "ignored: ${pair#*:}" \
+    "AC14 an entry the loader drops says so: ${pair%%:*}"
+done
+cp "$BOX/pfile.good" "$PFILE"
+
+# ── the records real runs write, read by the renderer's own functions ───────
+cat > "$BOX/derived.py" <<'PY'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import talos_mission_control as m
+
+def ev(role, verdict, summary="", issue=1):
+    return {"event": role, "role": role, "issue": issue, "verdict": verdict, "summary": summary}
+
+def blocked(summary, issue=1):
+    return {"event": "blocked", "role": "orchestrator", "issue": issue, "summary": summary}
+
+opened, qa_fail = ev("developer", "PR_OPENED"), ev("qa", "FAIL", "FAIL: AC2")
+observed = blocked("reviewer: changes required; observer lint: 3 new finding(s)")
+cases = {
+    "rounds-qa": lambda: m.fix_rounds([opened, qa_fail, blocked("QA failed in PR #2"), opened, ev("qa", "PASS")]),
+    "rounds-batch": lambda: m.fix_rounds([opened, ev("reviewer", "CHANGES"), ev("adversarial", "FINDINGS"), opened]),
+    "rounds-ci": lambda: m.fix_rounds([opened, qa_fail, ev("qa", "PASS")]),
+    "rounds-docs": lambda: m.fix_rounds([opened, ev("docs", "RESTAMP_FAIL"), ev("docs", "RESTAMP_PASS")]),
+    "rounds-now": lambda: m.fix_rounds([opened, qa_fail], building=True),
+    "observer": lambda: sorted(m.observer_failures([ev("reviewer", "CHANGES", "APPROVED: no findings"), observed])),
+    "observer-own": lambda: sorted(m.observer_failures([ev("reviewer", "CHANGES", "CHANGES: 2 findings"), observed])),
+    "observer-other": lambda: sorted(m.observer_failures(
+        [ev("reviewer", "CHANGES", "APPROVED"), blocked("observer lint: 3 new finding(s)", 2)])),
+    "command": lambda: m.Deck.run_menu("Run", "/tmp/my app; $(id)", "icon").split("<code>")[1].split("</code>")[0],
+    "mask-slash": lambda: m.mask_url("https://user:pa/ss?w@host:8080/v1"),
+    "mask-plain": lambda: m.mask_url("https://user:secret@host:8080/v1 http://[::1]:81/x http://h:80?x=a@b"),
+}
+print(cases[sys.argv[2]]())
+PY
+derived() { python3 -I "$BOX/derived.py" "$TALOS_ROOT/scripts" "$1" 2>&1 | tail -1; }
+assert_eq "1" "$(derived rounds-qa)" "AC3 a PR that QA sent back to the developer took a fix round"
+assert_eq "1" "$(derived rounds-batch)" "AC3 two gates failing one head are one fix round"
+assert_eq "0" "$(derived rounds-ci)" "AC3 a QA FAIL no developer followed (CI still running) is no fix round"
+assert_eq "0" "$(derived rounds-docs)" "AC3 a docs re-stamp is no fix round"
+assert_eq "1" "$(derived rounds-now)" "AC6 the round the developer is in counts on its lane"
+assert_eq "[0]" "$(derived observer)" "AC7 a pass an observer turned into a fail is told apart"
+assert_eq "[]" "$(derived observer-own)" "AC7 a gate that failed by itself is not the observer's"
+assert_eq "[]" "$(derived observer-other)" "AC7 another issue's block says nothing about this verdict"
+assert_eq "cd &#x27;/tmp/my app; \$(id)&#x27; &amp;&amp; bash ~/.talos/scripts/talos.sh run" "$(derived command)" \
+  "AC1 the run command quotes the project's folder"
+assert_eq "https://[withheld]" "$(derived mask-slash)" "AC11 a password with a / or ? in it is withheld too"
+assert_eq "https://host:8080/v1 http://[::1]:81/x http://h:80?x=a@b" "$(derived mask-plain)" \
+  "AC11 an ordinary URL keeps its host, port and query"
+assert_contains "$(q "$DASH" gate qa cells)" "observer-failed" "AC7 the Dashboard draws the observer's cell"
+assert_eq "3" "$(q "$DASH" gate pm cells | tr ' ' '\n' | grep -c skipped)" \
+  "AC7 a conditional stage is skipped once per merged issue that ran without it, and nowhere else"
+assert_eq "1" "$(grep -o '<main' "$FLEET" | wc -l | tr -d ' ')" "AC1 the Fleet page has one main"
+assert_eq "1" "$(grep -o '<h1' "$FLEET" | wc -l | tr -d ' ')" "AC1 and one h1"
 
 # ── AC16: the switches ───────────────────────────────────────────────────
 assert_eq "button:true" "$(q "$PROJ" switch qa)" "AC16 a stage switch is a button with aria-pressed"
