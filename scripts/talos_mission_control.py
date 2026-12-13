@@ -581,8 +581,19 @@ class Deck:
     # ── markup helpers ──────────────────────────────────────────────────────
     @staticmethod
     def part(name, inner, kind="panel"):
-        return ('<section class="mc-part mc-%s mc-%s" data-part="%s">%s</section>'
+        # mc-sec-<name>, not mc-<name>: the inner element of a part often
+        # carries the plain name (the ticker's <ul>, the lanes grid), and a
+        # shared class made the section inherit its child's rule -- the
+        # ticker lost its padding and the lanes grid swallowed its heading.
+        return ('<section class="mc-part mc-sec-%s mc-%s" data-part="%s">%s</section>'
                 % (name, kind, name, inner))
+
+    @staticmethod
+    def vc(n):
+        """The CSP-safe stand-in for an inline custom property: class v-<n>
+        (v-0..v-100 are defined in MC_CSS). The served pages allow no inline
+        styles, so a bar or ring carries its value as a class."""
+        return "v-%d" % max(0, min(100, int(n)))
 
     @staticmethod
     def spark(values, cls=""):
@@ -736,14 +747,14 @@ class Deck:
             rounds = self.lane_rounds(p, issue)
             tokens = self.lane_tokens(p, issue)
             cards.append('<article class="mc-lane" data-lane="%d" data-issue="%d">'
-                         '<div class="mc-ring" data-progress="%d" style="--p:%d"></div>'
+                         '<div class="mc-ring %s" data-progress="%d"></div>'
                          '<div class="mc-track">%s</div>'
                          '<div class="mc-pills"><span class="pill">lane %d</span><span class="pill">%s</span>'
                          '<span class="pill">%s</span><span class="pill">%s</span><span class="pill">%s</span></div>'
                          '%s%s<p class="mc-figures"><span data-figure="stage">%s in stage</span>'
                          '<span data-figure="tokens" data-value="%d">%s tokens</span></p>'
                          '<small class="mc-footnote">the running stage reports its tokens when it ends</small></article>'
-                         % (num(rec.get("n")) and rec["n"] or len(cards) + 1, issue, progress, progress,
+                         % (num(rec.get("n")) and rec["n"] or len(cards) + 1, issue, self.vc(progress), progress,
                             "".join('<i class="%s"></i>' % ("on" if i <= at else "") for i in range(len(flow))),
                             len(cards) + 1, esc(p.slug), esc(role or "?"), esc(model or "?"), esc(runner or "?"),
                             '<span class="mc-tag fix">fix round %d</span>' % rounds if rounds else "",
@@ -770,9 +781,9 @@ class Deck:
         groups = []
         for label, days in (("7D", 7), ("14D", 14), ("30D", 30)):
             chunk = list(by_day.items())[-days:]
-            bars = "".join('<li class="mc-bar" data-day="%s" data-count="%d"><i style="--h:%d"></i>'
+            bars = "".join('<li class="mc-bar" data-day="%s" data-count="%d"><i class="%s"></i>'
                            '<span>%s</span></li>'
-                           % (d, c, int(100.0 * c / top), d[5:]) for d, c in chunk)
+                           % (d, c, self.vc(100.0 * c / top), d[5:]) for d, c in chunk)
             groups.append('<ol class="mc-bars%s" id="range-%s" data-range="%s">%s</ol>'
                           % ("" if label == "14D" else " alt", label.lower(), label, bars))
         chips = "".join('<a class="mc-chip%s" href="#range-%s" data-range-chip="%s">%s</a>'
@@ -785,13 +796,13 @@ class Deck:
     def tokens_html(self):
         by_role = self.tokens_by_role()
         top = max(by_role.values()) if by_role else 1
-        rows = "".join('<li data-role="%s" data-tokens="%d"><span>%s</span><i style="--w:%d"></i>'
-                       '<b>%s</b></li>' % (esc(r), t, esc(r), int(100.0 * t / top), short_count(t))
+        rows = "".join('<li data-role="%s" data-tokens="%d"><span>%s</span><i class="%s"></i>'
+                       '<b>%s</b></li>' % (esc(r), t, esc(r), self.vc(100.0 * t / top), short_count(t))
                        for r, t in by_role.items())
         share = self.cache_share()
         return self.part("tokens", '<h2>Tokens by stage</h2><ul class="mc-token-rows">%s</ul>'
-                         '<div class="mc-cache" data-cache-share="%d"><span class="mc-gauge" style="--p:%d"></span>'
-                         '<span>%d%% served from cache</span></div>' % (rows, share, share, share))
+                         '<div class="mc-cache" data-cache-share="%d"><span class="mc-gauge %s"></span>'
+                         '<span>%d%% served from cache</span></div>' % (rows, share, self.vc(share), share))
 
     def gates_html(self):
         rows = []
@@ -838,10 +849,10 @@ class Deck:
                         % (" on" if g == "stage" else "", g, g) for g in ("stage", "profile", "model"))
         sampled = len({stage for stage, _ in scores})
         return self.part("quality",
-                         '<h2>Quality</h2><div class="mc-gauge-big" data-score="%.3f" style="--p:%d">'
+                         '<h2>Quality</h2><div class="mc-gauge-big %s" data-score="%.3f">'
                          '<b>%.0f%%</b><small>pass %.0f%%</small></div><div class="mc-chips-row">%s</div>'
                          '<ul class="mc-score-rows">%s</ul><p class="mc-note">%d%% of stages sampled \u00b7 advisory, never gates</p>'
-                         % (avg, int(100 * avg), 100 * avg, 100 * pass_score, chips, rows,
+                         % (self.vc(100 * avg), avg, 100 * avg, 100 * pass_score, chips, rows,
                             int(round(100.0 * sampled / max(1, len(self.flow()))))))
 
     def projects_html(self):
@@ -862,7 +873,7 @@ class Deck:
                          '<h3>%s</h3><span class="mc-state %s">%s</span>'
                          '<dl><dt>merged</dt><dd>%d</dd><dt>in flight</dt><dd>%d</dd>'
                          '<dt>needs</dt><dd>%d</dd><dt>tokens</dt><dd>%s</dd></dl>'
-                         '<div class="mc-clean"><i style="--w:%d"></i><span>merged with no fix round</span></div>'
+                         '<div class="mc-clean"><i class="%s"></i><span>merged with no fix round</span></div>'
                          '<div class="mc-pills"><span class="pill">%s</span><span class="pill">%s</span></div>'
                          '<div class="mc-actions"><a href="/map/%s">Dashboard</a>'
                          '<a href="/project/%s">Settings</a><a href="/map/%s" data-action="run">\u25b6</a>'
@@ -975,7 +986,7 @@ def settings_panels(data):
         runner_layer, runner = layer("agents.profiles.%s.runner" % name)
         stages = sorted({k.split(".")[3] for k in show if k.startswith("agents.profiles.%s.stages." % name)})
         cards.append('<article class="mc-profile" data-profile="%s">'
-                     '<div class="mc-core" style="--c:var(--mc-violet)"><i></i><i></i><i></i></div>'
+                     '<div class="mc-core"><i></i><i></i><i></i></div>'
                      '<h3>%s</h3><div class="mc-pills">%s%s%s</div>'
                      '<p data-field="model">model <b>%s</b><i class="mc-badge %s">%s</i></p>'
                      '<p data-field="runner">runner <b>%s</b><i class="mc-badge %s">%s</i></p>'
@@ -1081,8 +1092,8 @@ def settings_panels(data):
         pct = int(100.0 * tokens / cap) if cap else 0
         state = "budget-blocked" if cap and tokens >= cap else ("warn" if cap and tokens >= warn * cap else "")
         bars.append('<li data-issue="%d" data-tokens="%d" class="%s"><span>#%d</span>'
-                    '<i style="--w:%d"></i><b>%s / %s</b></li>'
-                    % (one["issue"], tokens, state, one["issue"], min(100, pct),
+                    '<i class="%s"></i><b>%s / %s</b></li>'
+                    % (one["issue"], tokens, state, one["issue"], Deck.vc(min(100, pct)),
                        short_count(tokens), short_count(cap)))
     out.append('<section class="mc-part mc-limits" data-part="limits"><h2>Limits &amp; spend</h2>'
                '<p>tokens per issue <b>%s</b> \u00b7 warn at <b>%d%%</b></p>'
@@ -1187,7 +1198,7 @@ MC_CSS = (
     ".mc-lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}"
     ".mc-lane{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}"
     ".mc-lane.free{opacity:.4;align-items:center;justify-content:center;min-height:120px}"
-    ".mc-ring{width:44px;height:44px;border-radius:50%;background:conic-gradient(var(--mc-cyan) calc(var(--p)*1%),var(--mc-line) 0)}"
+    ".mc-ring{width:44px;height:44px;border-radius:50%;background:conic-gradient(var(--mc-cyan) calc(var(--v)*1%),var(--mc-line) 0)}"
     ".mc-track{display:flex;gap:3px}.mc-track i{flex:1;height:6px;border-radius:3px;background:var(--mc-line)}"
     ".mc-track i.on{background:var(--mc-mint)}"
     ".mc-pills{display:flex;flex-wrap:wrap;gap:4px}"
@@ -1209,15 +1220,15 @@ MC_CSS = (
     ".mc-bars.alt{display:none}"
     ".mc-bars:target{display:flex}.mc-bars:has(~ .mc-bars:target){display:none}.mc-bars:target ~ .mc-bars{display:none}"
     ".mc-bar{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;height:100%}"
-    ".mc-bar i{display:block;width:100%;background:var(--mc-cyan);border-radius:4px 4px 0 0;height:calc(var(--h)*1%);animation:mc-grow .5s ease}"
+    ".mc-bar i{display:block;width:100%;background:var(--mc-cyan);border-radius:4px 4px 0 0;height:calc(var(--v)*1%);animation:mc-grow .5s ease}"
     ".mc-bar:last-child i{background:var(--mc-mint)}.mc-bar span{font-size:0.75rem;color:var(--muted);writing-mode:vertical-rl}"
     "@keyframes mc-grow{from{height:0}}"
     ".mc-total{font:650 1rem var(--mono);margin:0 0 6px}"
     ".mc-token-rows{list-style:none;margin:0;padding:0;display:grid;gap:6px}"
     ".mc-token-rows li{display:grid;grid-template-columns:8em minmax(0,1fr) max-content;gap:8px;align-items:center;font-size:0.8125rem}"
-    ".mc-token-rows i{display:block;height:8px;background:var(--mc-violet);border-radius:4px;width:calc(var(--w)*1%)}"
+    ".mc-token-rows i{display:block;height:8px;background:var(--mc-violet);border-radius:4px;width:calc(var(--v)*1%)}"
     ".mc-cache{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:0.8125rem}"
-    ".mc-gauge{width:44px;height:44px;border-radius:50%;background:conic-gradient(var(--mc-mint) calc(var(--p)*1%),var(--mc-line) 0)}"
+    ".mc-gauge{width:44px;height:44px;border-radius:50%;background:conic-gradient(var(--mc-mint) calc(var(--v)*1%),var(--mc-line) 0)}"
     # Gates
     ".mc-gates{width:100%;border-collapse:collapse;font-size:0.8125rem}"
     ".mc-gates th{text-align:left;font-family:var(--mono);font-weight:650;padding:4px 8px 4px 0}"
@@ -1228,7 +1239,7 @@ MC_CSS = (
     ".mc-cell.skipped{border:1px dashed var(--mc-line);background:transparent}.mc-cell.no-run{background:var(--mc-line)}"
     # Quality
     ".mc-gauge-big{width:96px;height:96px;border-radius:50%;display:flex;flex-direction:column;align-items:center;"
-    "justify-content:center;background:conic-gradient(var(--mc-mint) calc(var(--p)*1%),var(--mc-line) 0);margin-bottom:10px}"
+    "justify-content:center;background:conic-gradient(var(--mc-mint) calc(var(--v)*1%),var(--mc-line) 0);margin-bottom:10px}"
     ".mc-gauge-big b{font:650 1.25rem var(--mono)}.mc-gauge-big small{font-size:0.75rem;color:var(--muted)}"
     ".mc-score-rows{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:0.8125rem}"
     ".mc-note{font-size:0.8125rem;color:var(--muted)}"
@@ -1241,7 +1252,7 @@ MC_CSS = (
     ".mc-project dl{display:grid;grid-template-columns:repeat(4,max-content max-content);gap:2px 8px;margin:0;font-size:0.8125rem}"
     ".mc-project dt{color:var(--muted)}.mc-project dd{margin:0;font-family:var(--mono)}"
     ".mc-clean{display:flex;flex-direction:column;gap:2px;font-size:0.75rem;color:var(--muted)}"
-    ".mc-clean i{display:block;height:6px;width:calc(var(--w)*1%);background:var(--mc-mint);border-radius:3px}"
+    ".mc-clean i{display:block;height:6px;width:calc(var(--v)*1%);background:var(--mc-mint);border-radius:3px}"
     ".mc-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}"
     ".mc-actions a,.mc-actions button{min-height:44px;display:inline-flex;align-items:center}"
     ".mc-add .addrow{display:flex;gap:8px;flex-wrap:wrap}"
@@ -1259,7 +1270,7 @@ MC_CSS = (
     ".mc-profile-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}"
     ".mc-profile{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:6px}"
     ".mc-profile p{margin:0;font-size:0.8125rem;display:flex;gap:6px;align-items:center;flex-wrap:wrap}"
-    ".mc-core{width:44px;height:44px;position:relative}.mc-core i{position:absolute;inset:0;border:2px solid var(--c);border-radius:50%;"
+    ".mc-core{width:44px;height:44px;position:relative}.mc-core i{position:absolute;inset:0;border:2px solid var(--mc-violet);border-radius:50%;"
     "animation:mc-spin 8s linear infinite}.mc-core i:nth-child(2){inset:6px;animation-duration:6s}.mc-core i:nth-child(3){inset:12px;animation-duration:4s}"
     "@keyframes mc-spin{to{transform:rotate(360deg)}}"
     ".mc-profile.new{border-style:dashed;align-items:center;justify-content:center}"
@@ -1289,7 +1300,7 @@ MC_CSS = (
     ".mc-rule.attach{color:var(--mc-cyan);border-color:var(--mc-cyan)}"
     ".mc-spend{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px;font-size:0.8125rem}"
     ".mc-spend li{display:grid;grid-template-columns:4em minmax(0,1fr) max-content;gap:8px;align-items:center;position:relative}"
-    ".mc-spend i{display:block;height:10px;background:var(--mc-cyan);border-radius:5px;width:calc(var(--w)*1%)}"
+    ".mc-spend i{display:block;height:10px;background:var(--mc-cyan);border-radius:5px;width:calc(var(--v)*1%)}"
     ".mc-spend li.warn i{background:var(--mc-amber)}.mc-spend li.budget-blocked i{background:var(--mc-pink)}"
     ".mc-spend li::after{content:\"\";position:absolute;left:calc(4em + 8px + var(--warnline, 80%));top:0;height:100%;border-left:1px dashed var(--mc-amber)}"
     ".mc-sinks{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}"
@@ -1322,4 +1333,8 @@ MC_CSS = (
     # Motion is never required: everything above is off under reduce.
     "@media (prefers-reduced-motion:reduce){.mc-part *,.mc-savebar *,.brand svg,.btn.primary{animation:none!important;"
     "transition:none!important}.mc-ticker{max-height:none;overflow:visible}}"
+    # The value classes behind the bars and rings (Deck.vc): the served pages
+    # allow no inline styles, so a percentage travels as a class, not a
+    # style="--v:N".
+    + "".join(".v-%d{--v:%d}" % (i, i) for i in range(101))
 )
