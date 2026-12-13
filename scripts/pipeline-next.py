@@ -149,10 +149,10 @@ def cfg_read(key):
     return p.stdout.decode('utf-8', 'replace') if p.returncode == 0 else ''
 
 
-def read_stage_when():
+def read_stage_when(read=cfg_read):
     """(the stage_when map, error): {stage: [condition]}, or an error (reason, stage).
     A malformed value is no map, so it is refused rather than guessed away."""
-    raw = cfg_read('pipeline.stage_when')
+    raw = read('pipeline.stage_when')
     if not raw.strip():
         return {}, None
     try:
@@ -183,13 +183,14 @@ def condition_ok(c, stage):
     return stage in PR_STAGES and GLOB_VALUE_RE.match(value) is not None
 
 
-def resolve_flow():
+def resolve_flow(read=cfg_read):
     """(stages, when, error) from the two keys. error is (reason, stage) or None;
-    the reasons are unknown-stage, not-a-stage, cycle and bad-condition."""
-    when, err = read_stage_when()
+    the reasons are unknown-stage, not-a-stage, cycle and bad-condition. `read`
+    answers a key: the dashboard passes the config it already holds (#1359)."""
+    when, err = read_stage_when(read)
     if err:
         return tuple(FLOW_DEFAULT), {}, err
-    declared = [s for s in cfg_read('pipeline.stages').splitlines() if s]
+    declared = [s for s in read('pipeline.stages').splitlines() if s]
     if not declared:
         flow = list(FLOW_DEFAULT)
     else:

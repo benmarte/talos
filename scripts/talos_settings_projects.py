@@ -557,7 +557,8 @@ def fleet_body(scope, global_path, controls=True):
     column beside them, and the three controls that change the list. The
     header's switcher searches the same registry. With `controls` false the
     add card and its folder browser are left out: the Mission Control deck
-    above renders them, and the ids must exist once on the page."""
+    above renders them and the unlinked files, and an id must exist once on
+    the page."""
     entries, problem = registry(global_path)
     talos_map = talos_settings_save.load_map()
     now = now_utc()
@@ -580,7 +581,7 @@ def fleet_body(scope, global_path, controls=True):
             '<div class="fleet-wrap"><div><div class="fleet">%s</div>%s</div>%s</div>%s%s</main></div>'
             % (esc("%d project%s registered, newest first." % (len(cards), "" if len(cards) == 1 else "s")),
                tiles, "".join(cards), note, needs_html(entries, total), controls_html,
-               unlinked_html(scope, global_path, entries)))
+               unlinked_html(scope, global_path, entries) if controls else ""))
     return body, problem
 
 

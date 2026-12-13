@@ -234,24 +234,24 @@ def locate(provider, repo, remote, az_org, az_project):
     return "/".join(named if len(named) > 1 else segs), key, Links(provider, base, base)
 
 
+def links_of(root, cfg):
+    """The Links of a checkout, from its config answers (`cfg(key)`) and its
+    origin remote: what `talos.sh map` passes this script for its own page."""
+    try:
+        done = subprocess.run(["git", "-C", root, "config", "--get", "remote.origin.url"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=10)
+        remote = done.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        remote = ""
+    return locate(cfg("vcs.provider") or "github", cfg("vcs.repo"), remote,
+                  cfg("vcs.azure.org_url"), cfg("vcs.azure.project"))[2]
+
+
 def link(url, text):
     return '<a href="%s">%s</a>' % (esc(url), esc(text)) if url else esc(text)
 
 
-def title_of(titles_dir, slug, n):
-    if not titles_dir:
-        return ""
-    key = re.sub(r"[^A-Za-z0-9_-]", "_", slug or "cwd")
-    path = os.path.join(titles_dir, "%s.issue.%d" % (key, n))
-    try:
-        if os.path.isfile(path) and not os.path.islink(path):
-            with open(path, errors="replace") as f:
-                first = f.read(300).splitlines()[0] if os.path.getsize(path) else ""
-            # A GitHub error body that an older reader cached is not a title (#886).
-            return "" if first.startswith("{") or '"documentation_url"' in first else first
-    except (OSError, IndexError):
-        pass
-    return ""
+title_of = talos_mission_control.title_of
 
 
 def fmt_ts(ts):
@@ -1025,14 +1025,15 @@ class MapPage:
             self.a.home, self.now, only=self.slug,
             roots={self.slug: self.a.root or self.a.repo or os.getcwd()},
             events=self.a.events, state=os.path.dirname(self.a.state),
-            config_sh=os.path.join(self.a.scripts, "pipeline-config.sh") if self.a.scripts else None)
+            config_sh=os.path.join(self.a.scripts, "pipeline-config.sh") if self.a.scripts else None,
+            links=lambda p: self.links, titles=self.a.titles or "")
         header, note = self.header_html(), self.note_html()
         column = "".join((self.needs_section(), self.flight_section(), self.queue_section(), self.merged_section()))
         nxt_bar = self.next_bar()
         aside = self.aside_html()
         tiles = self.tiles_html()  # after the aside: it reads the spend the aside computed
-        return "".join([header, self.deck.dashboard_parts(), note, tiles, nxt_bar,
-                        '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div>"])
+        return "".join([header, self.deck.dashboard_parts(), '<div class="mc-below">', note, tiles, nxt_bar,
+                        '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div></div>"])
 
     def facts(self):
         """What a card, or a redraw from outside the checkout, needs (#903): the

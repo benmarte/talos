@@ -171,7 +171,7 @@ KEY_ALIAS = {"verify": "verify.commands"}
 # file holds it (#1169), so the note is dropped when the map is built.
 ENV_REF_NOTE = re.compile(r" \((?:set|unset|denied)\)\Z")
 # The role cells only `--resolve-roles` can answer; the rest follow the keys.
-RESOLVED_COLUMNS = ("model", "runner", "effort")
+RESOLVED_COLUMNS = talos_mission_control.RESOLVED_COLUMNS
 
 Row = collections.namedtuple("Row", "key type default derived env scope")
 Found = collections.namedtuple("Found", "value layer key")
@@ -232,27 +232,6 @@ def parse_show_all(text):
         fields = line.split("\t")
         if len(fields) == 3:
             out[fields[0]] = (ENV_REF_NOTE.sub("", fields[1]), fields[2])
-    return out
-
-
-def role_field(line, name):
-    """One `name=value` field of a `--resolve-roles` line; "" when absent or empty."""
-    hit = re.search(r"(?:^| )%s=(\S*)" % name, line or "")
-    return hit.group(1) if hit else ""
-
-
-def parse_roles(text):
-    """`pipeline-agent.sh --resolve-roles`' records into {role: {column: value}}.
-    Each role is five NUL-separated fields: the role, its `--resolve` exit code,
-    the `runner=… model=… effort=…` line, its `--check-effort` exit code and a
-    notice. A role the resolver could not resolve gets no entry, so its cells
-    keep the config chain rather than going blank."""
-    out = {}
-    fields = (text or "").split("\0")
-    for i in range(0, len(fields) - 4, 5):
-        role, rc, line = fields[i], fields[i + 1], fields[i + 2]
-        if role and rc == "0":
-            out[role] = {name: role_field(line, name) for name in RESOLVED_COLUMNS}
     return out
 
 
@@ -557,7 +536,7 @@ class Config:
                 self.problems.append("pipeline-agent.sh --resolve-roles failed (%s)" % (
                     "could not run" if roles is None else "exit %d" % roles[0]))
             else:
-                self.resolved = parse_roles(roles[1])
+                self.resolved = talos_mission_control.parse_roles(roles[1])
         finally:
             if tmp:
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -997,8 +976,11 @@ class Config:
         live = self.live_issue() if editable and self.project else None
         bar = ('<div id="savebar" data-part="save-bar" data-live="%s" hidden>'
                '<span id="savebar-text"></span><span id="savebar-live">%s</span>'
+               '<button type="button" id="show-pending" class="btn" aria-expanded="false" aria-controls="pending">'
+               'Pending changes</button>'
                '<button type="button" id="discard" class="btn" disabled>Discard</button>'
-               '<button type="button" id="save" class="btn primary" disabled>Save</button></div>'
+               '<button type="button" id="save" class="btn primary" disabled>Save</button>'
+               '<section id="pending" hidden><h2>Pending changes</h2><ul></ul></section></div>'
                % ("true" if live is not None else "false",
                   "A run is in flight; save when it ends" if live is not None else "")
                if editable else "")
@@ -1008,7 +990,6 @@ class Config:
                 '<script src="/app.js" defer></script></head>'
                 '<body data-files="%s" data-gates="%s" data-project="%s"><header class="top" data-part="header">%s</header>'
                 '%s<ul id="messages"></ul>'
-                '<section id="pending" hidden><h2>Pending changes</h2><ul></ul></section>'
                 '%s%s<div id="toast" role="status"></div></body></html>'
                 % (esc(title), esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
                    esc(self.project.slug if self.project else ""), header, banners, body, bar))
@@ -1191,7 +1172,7 @@ class Config:
             mine = dig(self.global_data, ["projects", self.project.slug])
             file = "project" if self.files["global"][1] is None or not isinstance(mine, dict) else "global"
         runners = "".join('<option value="%s">%s</option>' % (esc(i), esc(n)) for i, n in runner_rows())
-        return ('<div class="pcard newpcard" data-new-profile data-prefix="%s">'
+        return ('<div class="pcard newpcard" id="new-profile" data-new-profile data-prefix="%s">'
                 '<div class="phead"><h3>New profile</h3></div>'
                 '<label class="np">Name <input data-field="name" placeholder="profile name" maxlength="32"></label>'
                 '<label class="np">Runner <select data-field="runner"><option value="">inherit</option>%s</select></label>'
@@ -1434,58 +1415,94 @@ class Config:
         # `--resolve-roles` (#1238). The flow and the run records are read from
         # that answer and from the files a run wrote.
         shown = self.show_all
-        flow = [x for x in re.split(r"(?:\\n|,|\n)+", (shown.get("pipeline.stages") or ("",))[0]) if x] \
-            or list(talos_mission_control.DEFAULT_FLOW)
-        when = {}
-        for key, entry in shown.items():
-            if key.startswith("pipeline.stage_when."):
-                conds = [c for c in re.split(r"(?:\\n|,|\n)+", entry[0]) if c]
-                if conds:
-                    when[key[len("pipeline.stage_when."):]] = conds
+        flow, when, problem = list(talos_mission_control.DEFAULT_FLOW), {}, ""
+        if root and os.path.isdir(root):
+            flow, when, problem = talos_mission_control.flow_of(shown)
         rec = talos_mission_control.records(root) if root else {
-            "events": [], "snap": {}, "lanes": [], "observers": {}, "observer_last": {}}
-        project = rec if root else None
+            "events": [], "snap": {}, "lanes": [], "observer_last": {}}
+
         def value(key):
             found = shown.get(key)
             return found[0] if found else ""
-        layers = {"default": "", "global": "", "repo": "", "project": "", "env": os.environ.get("TALOS_PROFILE", "")}
-        layers["global"] = str(dig(self.global_data, ["agents", "profile"]) or "")
+        layers = {"global": str(dig(self.global_data, ["agents", "profile"]) or ""),
+                  "env": os.environ.get("TALOS_PROFILE", "")}
         if self.project:
             layers["repo"] = str(dig(self.project_data, ["agents", "profile"]) or "")
             layers["project"] = str(dig(self.global_data, ["projects", slug, "agents", "profile"]) or "")
-        in_flight, tokens, staged = [], {}, {}
+        tokens, staged = {}, set()
         for e in rec["events"]:
             if isinstance(e.get("issue"), int) and isinstance(e.get("tokens"), int):
                 tokens[e["issue"]] = tokens.get(e["issue"], 0) + e["tokens"]
-        for lane in rec["lanes"]:
-            staged.setdefault(int(lane["issue"]), str(lane.get("role") or "?"))
-        for pr in (rec["snap"].get("collect") or {}).get("prs") or []:
-            if isinstance(pr, dict) and isinstance(pr.get("issue"), int) and isinstance(pr.get("stage"), str):
-                staged.setdefault(pr["issue"], pr["stage"])
-        for issue in (rec["snap"].get("collect") or {}).get("inflight") or []:
-            if isinstance(issue, int):
-                staged.setdefault(issue, "?")
-        for issue in sorted(staged):
-            in_flight.append({"issue": issue, "tokens": tokens.get(issue, 0)})
+        collect = rec["snap"].get("collect") or {}
+        staged.update(int(lane["issue"]) for lane in rec["lanes"])
+        staged.update(pr["issue"] for pr in collect.get("prs") or []
+                      if isinstance(pr, dict) and isinstance(pr.get("issue"), int))
+        staged.update(n for n in collect.get("inflight") or [] if isinstance(n, int))
         sinks = {"slack": bool(value("notifications.slack.webhook")),
                  "discord": bool(value("notifications.discord.webhook")),
                  "teams": bool(value("notifications.teams.webhook")),
                  "buzz": bool(value("notifications.buzz_channel") or value("notifications.buzz.bot_key")),
                  "cmd": bool(value("notifications.cmd"))}
-        events = [x for x in re.split(r"(?:\\n|[\s,])+", value("notifications.events")) if x]
-        mine = dig(self.global_data, ["projects", slug]) if self.project else None
+        home = os.path.dirname(self.global_path)
         return talos_mission_control.settings_panels({
-            "show": shown, "profiles": self.profiles, "active": self.active,
-            "layers": layers, "flow": flow, "when": when,
+            "slug": slug or "", "show": shown, "profiles": self.profile_facts(rec["events"]), "active": self.active,
+            "layers": layers, "files": {"global": self.global_path}, "flow": flow, "when": when, "flow_problem": problem,
+            "reorder": bool(self.project and self.files["project"][1] is not None),
+            "resolved": self.resolved,
+            "texts": dict(ROLE_TEXT, threat="Threat-models a spec that names a risk area"),
+            "sources": {role: {name: self.deck_layer(self.find(self.chain(role, name)))
+                               for name in ("model", "runner", "effort")} for role in flow if role in ROLES},
             "observers": talos_mission_control.observer_entries(self.global_data, self.project_data),
             "observer_last": rec["observer_last"],
-            "in_flight": in_flight, "max_tokens": value("limits.tokens_per_issue"),
-            "warn_at": value("limits.warn_at") or 0.8, "max_lanes": value("run.max_lanes") or 4,
-            "sinks": sinks, "events": events, "skills": [],
-            "save_target": ("me" if isinstance(mine, dict) else "repo") if self.project else "all",
-            "save_file": self.project.path if self.project else self.global_path,
-            "live": bool(rec["lanes"] or (rec["snap"].get("run") or {}).get("active")),
-            "live_reason": "A run is in flight; save when it ends"})
+            "in_flight": [{"issue": n, "tokens": tokens.get(n, 0)} for n in sorted(staged)],
+            "max_tokens": value("limits.tokens_per_issue"), "warn_at": value("limits.warn_at") or 0.8,
+            "sinks": sinks, "events": [x for x in re.split(r"(?:\\n|[\s,])+", value("notifications.events")) if x],
+            "skills": talos_mission_control.skill_rows(root, home, [r for r in flow if r in ROLES])
+            if root and os.path.isdir(root) else [],
+            "live": self.live_issue() is not None if self.project else False})
+
+    @staticmethod
+    def deck_layer(found):
+        """A Found's layer by the name the deck's legend gives it: the file that
+        holds the value, a profile body counted under the file it is in."""
+        return {"project": "repo", "project-profile": "repo", "profile": "global", "user-project-profile": "user-project",
+                "derived": "default", "unavailable": "default"}.get(found.layer.partition(":")[0], found.layer.partition(":")[0])
+
+    def profile_facts(self, events):
+        """[{name, runner, ...}] for the deck's profile cards (AC11): each value
+        and its layer as the loader answers them with that profile chosen."""
+        out = []
+        default = str(dig(self.global_data, ["agents", "profile"]) or "")
+        for name in self.profiles:
+            view = self.profile_view(name)
+
+            def says(key):
+                found = view.effective(key)
+                text = fmt(found.value) if found.value is not None else ""
+                return ("" if text in (UNAVAILABLE, "(unset)", "(empty)") else text, self.deck_layer(found))
+            layers = [(dig(data, ["agents", "profiles", name]), layer)
+                      for data, layer in ((self.global_data, "global"), (self.project_data, "repo"))]
+            bodies = [body for body, _ in layers if isinstance(body, dict)]
+            url, origin = says("agents.base_url")
+            if url not in ("", "unset"):
+                where = (talos_mission_control.mask_url(url), origin)
+            else:  # a URL only the runner's own arguments name (#1251)
+                where = next(((found, layer) for found, layer in ((endpoint(body), layer) for body, layer in reversed(layers)
+                                                                  if isinstance(body, dict)) if found), (url, origin))
+            roles = {}
+            for body in bodies:
+                roles.update(body["roles"] if isinstance(body.get("roles"), dict) else {})
+            scores = [e["score"] for e in events if e.get("event") == "scorer" and e.get("stage_profile") == name
+                      and isinstance(e.get("score"), (int, float)) and not isinstance(e["score"], bool)]
+            out.append({"name": name, "active": name == self.active, "default": name == default,
+                        "refused": view.map is None,
+                        "runner": says("agents.runner"), "mode": says("agents.mode"), "model": says("agents.model"),
+                        "endpoint": where,
+                        "max_parallel": next((body["max_parallel"] for body in reversed(bodies) if body.get("max_parallel")), ""),
+                        "stages": ["%s · %s" % (role, found["model"]) for role, found in sorted(roles.items())
+                                   if isinstance(found, dict) and found.get("model")],
+                        "score": sum(scores) / len(scores) if scores else None})
+        return out
 
     def scope_page(self, scope, path):
         sections = collections.OrderedDict()
@@ -1497,20 +1514,28 @@ class Config:
         grouped = collections.OrderedDict((gid, []) for gid, _, _ in GROUPS)
         for name in sections:
             grouped[self.group_of(name)].append(name)
-        nav = []
-        for gid, label, _ in GROUPS:
-            names = grouped[gid]
-            nav.append('<a href="#grp-%s" data-group="%s"><span>%s</span><span class="count">%d</span></a>'
-                       % (gid, gid, esc(label), sum(sections[n] for n in names)))
         raw = "/json?project=" + urllib.parse.quote(self.project.slug, safe="") if self.project \
             else "/json?file=global"
-        nav.append('<span class="rule"></span><a href="#advanced" data-group="advanced"><span>Advanced</span></a>'
+        nav = ['<a href="#part-facts" data-group="facts" aria-current="true"><span>What runs here</span></a>'
+               '<a href="#part-profiles" data-group="profiles"><span>Profiles</span><span class="count">%d</span></a>'
+               % len(self.profiles)]
+        for gid, label, _ in GROUPS:
+            nav.append('<a href="#grp-%s" data-group="%s"><span>%s</span><span class="count">%d</span></a>'
+                       % (gid, gid, esc(label), sum(sections[n] for n in grouped[gid])))
+        nav.append('<a href="#part-observers" data-group="observers"><span>Observers</span></a>'
+                   '<a href="#part-skills" data-group="skills"><span>Skills</span></a>'
+                   '<span class="rule"></span><a href="#advanced" data-group="advanced"><span>Advanced</span></a>'
                    '<a href="%s" data-group="raw"><span>Raw JSON</span></a>' % esc(raw))
-        main = [self.mc_settings_part()] + ([self.summary_part()] if self.project else [])
-        main.append('<section class="card group" id="grp-agents-models"><h2>Agents &amp; models</h2>%s%s'
-                    '<h3>Agent-wide</h3><p class="sintro">Keys every stage shares unless its profile '
-                    'or role overrides them.</p>%s</section>'
-                    % (self.profiles_part(), self.stages_part(), self.agent_wide_part()))
+        # The deck shows what is in effect; the editors below it change it. They
+        # are folded, and a rail link or a panel's button opens the one it names.
+        fold = '<details class="mc-fold"><summary>%s<small>%s</small></summary>%s</details>'
+        main = [self.mc_settings_part()]
+        main.append(fold % ("Edit agents &amp; models", "profiles, stages, agent-wide keys",
+                            (self.summary_part() if self.project else "")
+                            + '<section class="card group" id="grp-agents-models"><h2>Agents &amp; models</h2>%s%s'
+                            '<h3>Agent-wide</h3><p class="sintro">Keys every stage shares unless its profile '
+                            'or role overrides them.</p>%s</section>'
+                            % (self.profiles_part(), self.stages_part(), self.agent_wide_part())))
         adv = ['<h2>Advanced</h2><p>Every key, as the side menu groups them.</p>'
                '<p>Global file: <code>%s</code></p>' % esc(self.global_path)]
         if self.project:
@@ -1523,9 +1548,11 @@ class Config:
                     "<p>Every key here (%d) is set per project.</p>" % sections[name]
                 adv.append('<section id="sec-%s" data-section="%s" data-count="%d"><h4>%s</h4>%s</section>'
                            % (name, name, sections[name], name, table))
-        main.append('<section class="card group" id="advanced">%s</section>' % "".join(adv))
-        body = '<div class="layout"><nav class="side" aria-label="Settings">%s</nav><main>%s</main></div>' % (
-            "".join(nav), "".join(main))
+        main.append(fold % ("Edit every key", "%d keys in %d groups" % (sum(sections.values()), len(GROUPS)),
+                            '<section class="card group" id="advanced">%s</section>' % "".join(adv)))
+        body = ('<div class="mc-deck"><aside class="mc-rail"><nav class="side" aria-label="Settings">%s</nav>%s</aside>'
+                '<main class="mc-main">%s</main></div>'
+                % ("".join(nav), talos_mission_control.layer_legend(), "".join(main)))
         return self.document("Talos settings", scope, body)
 
     def raw_page(self, scope):
@@ -1609,15 +1636,17 @@ Scope = collections.namedtuple("Scope", "table server_project links")
 
 def fleet_page(scope):
     """The dashboard's root: the Mission Control fleet deck (#1359) over the
-    registry (#1237). The pre-redesign body is kept below the deck, folded into
-    a <details>, so nothing it offered is lost while the deck lands in phases."""
+    registry (#1237). The earlier layout's cards stay below it, folded: they
+    carry the registry's own facts for a project this machine cannot read."""
     config = Config(scope.table, None)
     body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
     config.problems.append(problem)
-    deck = talos_mission_control.Deck(os.path.dirname(config.global_path),
-                                      talos_mission_control.now_utc(), config_sh=CONFIG_SH)
-    body = (deck.fleet_parts()
-            + '<details class="legacy-deck"><summary>Earlier fleet layout</summary>' + body + '</details>')
+    talos_map = talos_settings_save.load_map()
+    deck = talos_mission_control.Deck(
+        os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
+        links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope)
+    body = deck.fleet_parts(
+        '<details class="mc-legacy"><summary>Earlier fleet layout</summary>' + body + '</details>')
     return config.document("Talos projects", scope, body, editable=False, page="fleet",
                            extra_header=talos_mission_control.header_extras(deck))
 

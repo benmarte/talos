@@ -17,13 +17,17 @@ records the run already produced. A panel tied to an unmerged feature (#1341,
 falls back as the design says when it is not.
 """
 
+import functools
 import html
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -31,14 +35,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # FLOW_DEFAULT, kept in step by the "no declaration draws the default" test).
 DEFAULT_FLOW = ("validator", "planner", "pm", "threat", "developer",
                 "qa", "docs", "reviewer", "security", "adversarial")
-DASHBOARD_EXCLUDED = frozenset(("projects", "add-project", "config-files"))
-PASS_VERDICTS = frozenset(("PASS", "APPROVED", "CLEAR", "CONFIRMED"))
-FIX_VERDICTS = frozenset(("CHANGES", "FINDINGS"))
-BLOCK_VERDICTS = frozenset(("BLOCKED", "FAIL"))
-# The event kinds the ticker names, and the colour each one gets.
-TICKER_KINDS = ("merged", "pr-opened", "blocked", "budget-blocked", "run_end", "scorer")
-KIND_CLASS = {"merged": "mint", "pr-opened": "cyan", "blocked": "pink",
-              "budget-blocked": "pink", "run_end": "violet", "scorer": "violet"}
+# A verdict's meaning at its gate. A re-stamp repeats the gate on a new head, a
+# developer's pass is its PR, and a validator that closes an issue did its job.
+PASS_VERDICTS = frozenset(("PASS", "APPROVED", "CLEAR", "CONFIRMED", "RESTAMP_PASS", "PR_OPENED",
+                           "ALREADY_FIXED", "DUPLICATE"))
+FIX_VERDICTS = frozenset(("CHANGES", "FINDINGS", "RESTAMP_FAIL"))
+BLOCK_VERDICTS = frozenset(("BLOCKED", "FAIL", "NEEDS_MORE_INFO"))
+# The ticker's event kinds: (tag, tone). A gate's verdict is added by its word.
+TICKER_KINDS = {"merged": ("MERGED", "mint"), "pr-opened": ("PR OPENED", "cyan"), "blocked": ("BLOCKED", "amber"),
+                "budget-blocked": ("BUDGET", "rose"), "run_end": ("RUN END", "dim"), "scorer": ("SCORE", "violet")}
 RECENT_DAYS = 30
 VERDICT_CELLS = 14
 # agents.roles.<role>.effort is an enum, not a number: the meter lights 1-4 bars.
@@ -128,8 +133,12 @@ def read_events(path):
 
 
 def parse_ts(value):
-    if not isinstance(value, str):
-        return None
+    """An event's time, or None. A page reads each one many times: cached."""
+    return _parse_ts(value) if isinstance(value, str) else None
+
+
+@functools.lru_cache(maxsize=65536)
+def _parse_ts(value):
     try:
         return datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
     except ValueError:
@@ -187,6 +196,29 @@ def git_state_dir(root):
     return os.path.join(dotgit, "talos")
 
 
+def titles_dir():
+    """Where `talos.sh map` caches issue titles (pipeline-meta.sh)."""
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.join(os.path.expanduser("~"), ".cache"),
+                        "talos", "meta")
+
+
+def title_of(titles, slug, n):
+    """The cached title of an issue, "" when there is none."""
+    if not titles:
+        return ""
+    key = re.sub(r"[^A-Za-z0-9_-]", "_", slug or "cwd")
+    path = os.path.join(titles, "%s.issue.%d" % (key, n))
+    try:
+        if os.path.isfile(path) and not os.path.islink(path):
+            with open(path, errors="replace") as f:
+                first = f.read(300).splitlines()[0] if os.path.getsize(path) else ""
+            # A GitHub error body that an older reader cached is not a title (#886).
+            return "" if first.startswith("{") or '"documentation_url"' in first else first
+    except (OSError, IndexError):
+        pass
+    return ""
+
+
 def registry(home):
     found = read_json(os.path.join(home, "maps", "index.json"), {})
     return {k: v for k, v in found.items() if isinstance(v, dict)} if isinstance(found, dict) else {}
@@ -215,36 +247,57 @@ def show_map(root, config_sh=None):
     return out
 
 
-def flow_of(root, next_py=None, show=None):
-    """(stages, when) of the project's resolved flow (#1354). Falls back to the
-    built-in default when the flow cannot be resolved (an old install, an
-    invalid declaration): the page still draws a pipeline."""
-    next_py = next_py or os.path.join(HERE, "pipeline-next.py")
-    stages, when = [], {}
-    for line in run_lines([sys.executable, "-I", next_py, "flow"], root):
-        if line.startswith("stages="):
-            stages = [s for s in line[len("stages="):].split(",") if s]
-        elif line.startswith("when="):
-            body = line[len("when="):]
-            stage, _, cond = body.partition("=")
-            if stage:
-                when[stage] = [c for c in cond.split("+") if c]
-    if not stages:
-        stages = list(DEFAULT_FLOW)
-        if show is not None:
-            declared = (show.get("pipeline.stages") or ("", ""))[0]
-            if declared:
-                kept = [s for s in re.split(r"[\s,]+", declared) if s]
-                if kept:
-                    stages = kept
-    return stages, when
+# The role cells `pipeline-agent.sh --resolve-roles` answers.
+RESOLVED_COLUMNS = ("model", "runner", "effort")
 
 
-def state_value(project, key, default=None):
-    value = (project.show.get(key) or (None, "default"))[0]
-    if value is None or value == "":
-        return default
-    return value
+def parse_roles(text):
+    """`pipeline-agent.sh --resolve-roles`' records into {role: {column: value}}.
+    Each role is five NUL-separated fields: the role, its `--resolve` exit code,
+    the `runner=… model=… effort=…` line, its `--check-effort` exit code and a
+    notice. A role the resolver could not resolve gets no entry, so its cells
+    keep the config chain rather than going blank."""
+    out = {}
+    fields = (text or "").split("\0")
+    for i in range(0, len(fields) - 4, 5):
+        role, rc, line = fields[i], fields[i + 1], fields[i + 2]
+        if role and rc == "0":
+            hits = {name: re.search(r"(?:^| )%s=(\S*)" % name, line) for name in RESOLVED_COLUMNS}
+            out[role] = {name: hit.group(1) if hit else "" for name, hit in hits.items()}
+    return out
+
+
+_NEXT = {}  # pipeline-next.py, loaded once per path: the flow's one validator
+
+
+def flow_of(show, next_py=None):
+    """(stages, when, problem) of a checkout's flow (#1354), from its `--show`
+    answer: no second config read. pipeline-next.py's resolve_flow decides, so
+    the page and a run accept the same flows. `problem` is its reason for
+    refusing one; the page then draws the stages as they were declared."""
+    def listed(key):
+        return [s for s in re.split(r"\\n|\n", (show.get(key) or ("",))[0]) if s]
+
+    def read(key):
+        if key != "pipeline.stage_when":
+            return "\n".join(listed(key))
+        lead = key + "."
+        # --show lists a mapping by its leaves; a value that is none is refused.
+        leaves = {k[len(lead):]: listed(k) for k in show if k.startswith(lead)}
+        return json.dumps(leaves) if leaves else (show.get(key) or ("",))[0]
+    path = next_py or os.path.join(HERE, "pipeline-next.py")
+    try:
+        if path not in _NEXT:
+            spec = importlib.util.spec_from_file_location("talos_pipeline_next", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _NEXT[path] = module  # only once it is whole: projects are read side by side
+        stages, when, error = _NEXT[path].resolve_flow(read)
+    except (OSError, ImportError, SyntaxError, AttributeError, TypeError):  # an older install's router
+        return listed("pipeline.stages") or list(DEFAULT_FLOW), {}, ""
+    if error:
+        return listed("pipeline.stages") or list(stages), {}, "flow-invalid reason=%s stage=%s" % error
+    return list(stages), when, ""
 
 
 def as_int(value, default=0):
@@ -252,10 +305,6 @@ def as_int(value, default=0):
         return int(str(value).strip())
     except (TypeError, ValueError):
         return default
-
-
-def state_dir_of(root):
-    return git_state_dir(root)
 
 
 # ── one project's records ────────────────────────────────────────────────────
@@ -351,23 +400,17 @@ def observer_results(state):
     return out
 
 
-def read_observers(state):
-    """{issue: {role: [finding counts per observer]}}."""
-    out = {}
-    for (issue, role, _name), (_mtime, count) in observer_results(state).items():
-        out.setdefault(issue, {}).setdefault(role, []).append(count)
-    return out
-
-
-def observer_last(state):
-    """{observer: its newest result, as the Observers card words it}; an
-    observer with no findings in it is left out (the card reads "clean")."""
+def observer_last(results):
+    """{observer: (its newest result in words, the tone)} of observer_results().
+    An observer no record names is absent: nothing is known about it, which is
+    not the same as clean."""
     newest = {}
-    for (issue, role, name), (mtime, count) in observer_results(state).items():
+    for (issue, role, name), (mtime, count) in results.items():
         if name not in newest or mtime >= newest[name][0]:
             newest[name] = (mtime, count, issue, role)
-    return {name: "%d finding%s · #%d %s" % (count, "" if count == 1 else "s", issue, role)
-            for name, (_mtime, count, issue, role) in newest.items() if count}
+    return {name: ("%s \u00b7 #%d %s" % ("%d finding%s" % (count, "" if count == 1 else "s") if count else "clean",
+                                         issue, role), "amber" if count else "mint")
+            for name, (_mtime, count, issue, role) in newest.items()}
 
 
 def records(root, events=None, state=None, now=None):
@@ -379,36 +422,48 @@ def records(root, events=None, state=None, now=None):
             "events": read_events(events or os.path.join(state_dir, "events.jsonl")),
             "snap": snap if isinstance(snap, dict) else {},
             "lanes": read_lanes(state_dir, now or now_utc())[0],
-            "observers": read_observers(state_dir),
-            "observer_last": observer_last(state_dir)}
+            "observer_last": observer_last(observer_results(state_dir))}
 
 
 class Project:
     """One registered checkout's records. Nothing here writes: the constructor
-    only reads the files a run already left behind."""
+    only reads the files a run already left behind. `links(project)` answers the
+    provider's link shapes (talos-map.py's Links), or None."""
 
-    def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None):
+    def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None, links=None, titles=None):
         self.slug, self.root, self.now = slug, root, now
-        self.state = state or state_dir_of(root)
-        self.events_path = events or os.path.join(self.state, "events.jsonl")
-        self.events = read_events(self.events_path)
+        self.state = state or git_state_dir(root)
+        self.events = read_events(events or os.path.join(self.state, "events.jsonl"))
         self.snap = read_json(os.path.join(self.state, "state.json"), {}) or {}
-        self.show = show_map(root, config_sh) if config_sh or os.path.isdir(root) else {}
-        self.stages, self.when = flow_of(root, next_py, self.show)
-        self.lanes, self.lanes_seen = self._lanes()
-        self.observers = self._observers()
-
-    def _lanes(self):
-        return read_lanes(self.state, self.now)
-
-    def _observers(self):
-        return read_observers(self.state)
+        self.show = show_map(root, config_sh)
+        self.stages, self.when, _ = flow_of(self.show, next_py)
+        self.lanes, self.lanes_seen = read_lanes(self.state, now)
+        self.observers = observer_results(self.state)
+        self.links = links(self) if links else None
+        self.titles = titles_dir() if titles is None else titles
+        # What each lane's role runs with, as the role resolver answers it: asked
+        # only for a project that has a lane to show.
+        roles = sorted({str(rec.get("role")) for rec in self.lanes if rec.get("role") in DEFAULT_FLOW})
+        self.roles = parse_roles("\n".join(run_lines(
+            ["bash", os.path.join(HERE, "pipeline-agent.sh"), "--resolve-roles"] + roles, self.root))) if roles else {}
 
     def cfg(self, key, default=""):
-        return state_value(self, key, default)
+        return (self.show.get(key) or ("",))[0] or default
 
     def max_lanes(self):
         return as_int(self.cfg("run.max_lanes", 4), 4)
+
+    def title(self, issue):
+        # The cache is keyed owner/name, the slug's last two parts.
+        return title_of(self.titles, "/".join(self.slug.split("/")[-2:]), issue)
+
+    def issue_url(self, issue):
+        return self.links.issue(issue) if self.links else ""
+
+    def resolved(self, role):
+        """What a role runs with: the resolver's answer, else the config chain."""
+        return self.roles.get(role) or {
+            name: self.cfg("agents.roles.%s.%s" % (role, name)) or self.cfg("agents." + name) for name in RESOLVED_COLUMNS}
 
     def running(self):
         # A lane record is the word of a run; with none at all the snapshot's
@@ -434,42 +489,128 @@ class Project:
                 out.setdefault(int(issue), "?")
         return out
 
-    def observer_findings(self, issue=None, role=None):
-        total = 0
-        for n, roles in self.observers.items():
-            if issue is not None and n != issue:
-                continue
-            for r, counts in roles.items():
-                if role is not None and r != role:
-                    continue
-                total += sum(counts)
-        return total
+    def fix_rounds(self, issue):
+        """The fix rounds an issue took: a CHANGES/FINDINGS verdict or a
+        fix_round/redo event."""
+        return sum(1 for e in self.events if num(e.get("issue")) and int(e["issue"]) == issue
+                   and (str(e.get("verdict") or "") in FIX_VERDICTS or e.get("event") in ("fix_round", "redo")))
+
+    def issue_tokens(self, issue):
+        """The tokens the issue's finished stages recorded. The stage running
+        now has no event yet: it reports its tokens when it ends."""
+        return sum(e["tokens"] for e in self.events
+                   if num(e.get("issue")) and int(e["issue"]) == issue and num(e.get("tokens")))
+
+    def observer_pairs(self, issue=None, role=None):
+        """[(observer, finding count)] of the results for an issue or a stage."""
+        return [(name, count) for (n, r, name), (_mtime, count) in sorted(self.observers.items())
+                if (issue is None or n == issue) and (role is None or r == role)]
 
 
 # ── the deck ────────────────────────────────────────────────────────────────
+
+# The canvas's short stage names; a stage a project adds keeps its own name.
+STAGE_NAMES = {"validator": "Validate", "planner": "Plan", "pm": "Spec", "threat": "Threat",
+               "developer": "Build", "qa": "QA", "docs": "Docs", "reviewer": "Review",
+               "security": "Security", "adversarial": "Adversarial"}
+# The colour each stage's lane card wears (a c-<tone> class, see MC_CSS).
+STAGE_TONES = {"validator": "mint", "planner": "blue", "pm": "violet", "threat": "rose",
+               "developer": "cyan", "qa": "blue", "docs": "mint", "reviewer": "violet",
+               "security": "violet", "adversarial": "rose"}
+GATE_LEGEND = (("pass", "PASS · APPROVED · CLEAR"), ("fix-round", "CHANGES · FINDINGS (fix round)"),
+               ("blocked", "BLOCKED · FAIL"), ("observer-failed", "observer failed it"),
+               ("skipped", "skipped: condition not met"), ("no-run", "no run"))
+RANGES = (("7D", 7), ("14D", 14), ("30D", 30))
+NODE_CHIPS = 4       # issue chips one pipeline node lists before "+N more"
+NEEDS_SHOWN = 5      # blocked issues shown before the rest fold away
+FREE_SHOWN = 4       # free-slot cards the fleet draws before one line counts the rest
+RUN_COMMAND = "bash ~/.talos/scripts/talos.sh run"
+
+PLAY_SVG = ('<svg class="mc-ico" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">'
+            '<path d="M3 1.5l7 4.5-7 4.5z" fill="currentColor"/></svg>')
+EYE_SVG = ('<svg class="mc-ico" width="12" height="12" viewBox="0 0 10 10" aria-hidden="true">'
+           '<circle cx="5" cy="5" r="4" fill="none" stroke="currentColor" stroke-width="1.4"/>'
+           '<circle cx="5" cy="5" r="1.5" fill="currentColor"/></svg>')
+
+
+def stage_name(stage):
+    return STAGE_NAMES.get(stage) or stage.replace("_", " ").replace("-", " ").capitalize()
+
+
+def plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def duration(seconds):
+    """Seconds as the deck words them: 45s, 22m, 1h 05m."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "%ds" % seconds
+    if seconds < 3600:
+        return "%dm" % (seconds // 60)
+    return "%dh %02dm" % (seconds // 3600, seconds % 3600 // 60)
+
+
+def vc(n):
+    """The CSP-safe stand-in for an inline custom property: class v-<n>
+    (v-0..v-100 are defined in MC_CSS). The served pages allow no inline
+    styles, so a bar or ring carries its value as a class."""
+    return "v-%d" % max(0, min(100, int(n)))
+
+
+def ring_svg(size, radius, width, percent, label, text="", cls=""):
+    """A progress ring. Its length is an SVG attribute, which the pages'
+    policy allows, not a style."""
+    around = 2 * 3.14159265 * radius
+    mid = size / 2.0
+    return ('<svg class="mc-ringsvg %s" width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-label="%s">'
+            '<circle class="track" cx="%g" cy="%g" r="%g" stroke-width="%g"/>'
+            '<circle class="arc" cx="%g" cy="%g" r="%g" stroke-width="%g" stroke-dasharray="%.1f %.1f" '
+            'transform="rotate(-90 %g %g)"/>%s</svg>'
+            % (cls, size, size, size, size, esc(label), mid, mid, radius, width, mid, mid, radius, width,
+               around * max(0, min(100, percent)) / 100.0, around + 1, mid, mid,
+               '<text x="%g" y="%g" text-anchor="middle">%s</text>' % (mid, mid + 5, esc(text)) if text else ""))
+
+
+def cell_state(verdict, observer_failed=False):
+    """A verdict's Gate verdicts cell, or None for a word that is no verdict."""
+    if verdict in PASS_VERDICTS:
+        return "observer-failed" if observer_failed else "pass"
+    if verdict in FIX_VERDICTS:
+        return "fix-round"
+    if verdict in BLOCK_VERDICTS:
+        return "blocked"
+    return None
+
 
 class Deck:
     """The Mission Control deck for one scope: the fleet (no `only`) or one
     project's Dashboard/Settings (`only` = slug)."""
 
     def __init__(self, home, now, only=None, config_sh=None, next_py=None,
-                 roots=None, events=None, state=None):
-        self.home, self.now, self.only = home, now, only
-        entries = registry(home)
+                 roots=None, events=None, state=None, links=None, titles=None, scope=None):
+        self.home, self.now, self.only, self.scope = home, now, only, scope
+        self.entries = entries = registry(home)
         if only:
             slugs = [only]
         else:
             slugs = sorted(entries, key=lambda s: str(entries[s].get("updated") or ""), reverse=True)
-        self.projects = []
+        found, self.gone = [], []
         for slug in slugs:
-            entry = entries.get(slug) or {}
-            root = str(entry.get("root") or "")
+            root = str((entries.get(slug) or {}).get("root") or "")
             if roots and slug in roots:
                 root = roots[slug]
             if root and os.path.isdir(root):
-                self.projects.append(Project(slug, root, now, config_sh, next_py,
-                                             events=events if only else None,
-                                             state=state if only else None))
+                found.append((slug, root))
+            elif not only:
+                self.gone.append(slug)
+
+        def read(one):
+            return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
+                           state=state if only else None, links=links, titles=titles)
+        # Each project waits on its own config and role lookups: side by side.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            self.projects = list(pool.map(read, found))
         self.all_events = [(p, e) for p in self.projects for e in p.events]
         self.all_events.sort(key=lambda pe: str(pe[1].get("ts") or ""))
 
@@ -508,14 +649,7 @@ class Deck:
 
     def inflight(self):
         """[(project, issue, stage)] across the scope, de-duplicated per issue."""
-        out, seen = [], set()
-        for p in self.projects:
-            for issue, stage in sorted(p.inflight().items()):
-                if (p.slug, issue) in seen:
-                    continue
-                seen.add((p.slug, issue))
-                out.append((p, issue, stage))
-        return out
+        return [(p, issue, stage) for p in self.projects for issue, stage in sorted(p.inflight().items())]
 
     def blocked(self):
         """[(project, issue, since, why)] from the collect's blocked list, oldest
@@ -535,6 +669,7 @@ class Deck:
                 continue
             # The collect's blocked list is the current state; an old blocked
             # event for an issue it no longer lists is history, not a row.
+            seen = set()
             for item in listed:
                 if not (isinstance(item, list) and len(item) == 2 and num(item[1])):
                     continue
@@ -545,6 +680,9 @@ class Deck:
                     issue = next((pr.get("issue") for pr in p.collect().get("prs") or []
                                   if isinstance(pr, dict) and pr.get("n") == item[1]
                                   and num(pr.get("issue"))), issue)
+                if issue in seen:
+                    continue  # the issue and its PR both carry the label
+                seen.add(issue)
                 why, since = reasons.get(issue, ("", None))
                 out.append((p, issue, since, why))
         out.sort(key=lambda row: (row[2] is None, row[2] or datetime.max.replace(tzinfo=timezone.utc)))
@@ -581,27 +719,25 @@ class Deck:
     def since_7d(self):
         return self.now - timedelta(days=7)
 
+    def last_week(self):
+        """[(project, event)] of the last seven days."""
+        return [(p, e) for p, e in self.all_events if (parse_ts(e.get("ts")) or self.since_7d()) > self.since_7d()]
+
     def tokens_by_role(self):
         found = {}
-        for _, e in self.all_events:
-            ts = parse_ts(e.get("ts"))
-            if not ts or ts < self.since_7d() or not num(e.get("tokens")):
-                continue
-            role = str(e.get("role") or e.get("stage") or "?")
-            found[role] = found.get(role, 0) + e["tokens"]
+        for _, e in self.last_week():
+            if num(e.get("tokens")):
+                role = str(e.get("role") or e.get("stage") or "?")
+                found[role] = found.get(role, 0) + e["tokens"]
         return dict(sorted(found.items(), key=lambda kv: (-kv[1], kv[0])))
 
     def cache_share(self):
         """Cache reads as a share of every input token the week recorded: the
         stage tokens (fresh input + output + cache write) plus cache reads."""
         cached = served = 0
-        for _, e in self.all_events:
-            ts = parse_ts(e.get("ts"))
-            if not ts or ts < self.since_7d():
-                continue
-            read = e.get("cache_read_tokens")
-            if num(read):
-                cached += read
+        for _, e in self.last_week():
+            if num(e.get("cache_read_tokens")):
+                cached += e["cache_read_tokens"]
             if num(e.get("tokens")):
                 served += e["tokens"]
         total = served + cached
@@ -609,411 +745,539 @@ class Deck:
 
     def avg_duration(self):
         sums = {}
-        for _, e in self.all_events:
-            ts = parse_ts(e.get("ts"))
-            if not ts or ts < self.since_7d() or not num(e.get("duration_s")):
-                continue
-            role = str(e.get("role") or e.get("stage") or "?")
-            count, total = sums.get(role, (0, 0))
-            sums[role] = (count + 1, total + e["duration_s"])
+        for _, e in self.last_week():
+            if num(e.get("duration_s")):
+                role = str(e.get("role") or e.get("stage") or "?")
+                count, total = sums.get(role, (0, 0))
+                sums[role] = (count + 1, total + e["duration_s"])
         return {role: int(round(total / float(count))) for role, (count, total) in sorted(sums.items())}
 
+    def merged_rounds(self, project=None):
+        """{(slug, issue): its fix rounds} of the issues merged in the last
+        seven days. A fix round is a CHANGES/FINDINGS verdict or a redo event,
+        counted per project: two projects may both have an issue 12."""
+        out = {}
+        for p in [project] if project is not None else self.projects:
+            for e in p.events:
+                ts = parse_ts(e.get("ts"))
+                if e.get("event") == "merged" and num(e.get("issue")) and ts and ts >= self.since_7d():
+                    out[(p.slug, int(e["issue"]))] = p.fix_rounds(int(e["issue"]))
+        return out
+
     def merged_no_fix_share(self, project=None):
-        """The share of merged issues that took no fix round, as a percent. A
-        fix round is a CHANGES/FINDINGS verdict or a redo event on the issue.
-        With `project`, that checkout's own events, for its card."""
-        events = project.events if project is not None else [e for _, e in self.all_events]
-        merged = sorted({int(e["issue"]) for e in events
-                         if e.get("event") == "merged" and num(e.get("issue"))})
-        if not merged:
-            return 0
-        fixed = set()
-        for e in events:
-            if not num(e.get("issue")):
-                continue
-            if str(e.get("verdict") or "") in FIX_VERDICTS or e.get("event") in ("fix_round", "redo"):
-                fixed.add(int(e["issue"]))
-        clean = sum(1 for n in merged if n not in fixed)
-        return int(round(100.0 * clean / len(merged)))
+        """The share of the week's merged issues that took no fix round, as a
+        percent. With `project`, that checkout's own, for its card."""
+        rounds = self.merged_rounds(project)
+        return int(round(100.0 * sum(1 for n in rounds.values() if not n) / len(rounds))) if rounds else 0
 
     def verdicts(self, stage, limit=VERDICT_CELLS):
-        out = []
+        """The stage's last verdict events. A run writes two records per stage:
+        `stage_complete`, whose PASS only says the command ended, and the role's
+        own event with the gate's verdict. The second is the verdict; a stage
+        that never writes one (pm) is read from the first."""
+        own, ended = [], []
         for _, e in self.all_events:
-            if not e.get("verdict"):
+            if stage in (e.get("role"), e.get("stage")) and cell_state(str(e.get("verdict") or "")):
+                (ended if e.get("event") == "stage_complete" else own).append(e)
+        return (own or ended)[-limit:]
+
+    def scorers(self):
+        """{scorer slug: its scorer.json} of the scope's projects (#1352)."""
+        out = {}
+        for p in self.projects:
+            folder = os.path.join(p.root, "scorers")
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
                 continue
-            if stage in (e.get("role"), e.get("stage")):
-                out.append(e)
-        return out[-limit:]
+            for name in names:
+                found = read_json(os.path.join(folder, name, "scorer.json"), None)
+                if isinstance(found, dict):
+                    out.setdefault(name, found)
+        return out
 
     def scores(self):
-        """[(stage, score)] from the sampled scorer events (#1352). `stage` is
-        the event's stage when it records one, else its stage profile."""
-        out = []
+        """The sampled scorer events (#1352) as [{stage, profile, model, score}].
+        The event names its stage, or its scorer grades one role only."""
+        out, rubrics = [], self.scorers()
         for _, e in self.all_events:
-            if e.get("event") != "scorer":
-                continue
             score = e.get("score")
-            if isinstance(score, (int, float)) and not isinstance(score, bool):
-                out.append((str(e.get("stage") or e.get("stage_profile") or "?"), float(score)))
+            if e.get("event") != "scorer" or isinstance(score, bool) or not isinstance(score, (int, float)):
+                continue
+            roles = (rubrics.get(str(e.get("scorer") or "")) or {}).get("roles")
+            stage = e.get("stage") or (roles[0] if isinstance(roles, list) and len(roles) == 1 else "several stages")
+            out.append({"stage": str(stage), "profile": str(e.get("stage_profile") or "none"),
+                        "model": str(e.get("model") or "unknown"), "score": float(score)})
         return out
 
     # ── markup helpers ──────────────────────────────────────────────────────
     @staticmethod
-    def part(name, inner, kind="panel"):
+    def part(name, inner, cls="mc-panel"):
         # mc-sec-<name>, not mc-<name>: the inner element of a part often
-        # carries the plain name (the ticker's <ul>, the lanes grid), and a
-        # shared class made the section inherit its child's rule -- the
-        # ticker lost its padding and the lanes grid swallowed its heading.
-        return ('<section class="mc-part mc-sec-%s mc-%s" data-part="%s">%s</section>'
-                % (name, kind, name, inner))
+        # carries the plain name (the ticker's list, the lanes list), and a
+        # shared class made the section inherit its child's rule.
+        return '<section class="mc-part mc-sec-%s %s" data-part="%s" id="part-%s">%s</section>' % (
+            name, cls, name, name, inner)
 
     @staticmethod
-    def vc(n):
-        """The CSP-safe stand-in for an inline custom property: class v-<n>
-        (v-0..v-100 are defined in MC_CSS). The served pages allow no inline
-        styles, so a bar or ring carries its value as a class."""
-        return "v-%d" % max(0, min(100, int(n)))
+    def head(title, note=""):
+        return '<div class="mc-head"><h2>%s</h2>%s</div>' % (
+            esc(title), '<span class="mc-note">%s</span>' % esc(note) if note else "")
 
     @staticmethod
-    def spark(values, cls=""):
-        if not values:
-            values = [0]
-        top = max(values) or 1
-        step = 100.0 / max(1, len(values) - 1)
-        points = " ".join("%.1f,%.1f" % (i * step, 28 - 24 * (v / float(top)))
-                          for i, v in enumerate(values))
-        return ('<svg class="mc-spark %s" viewBox="0 0 100 30" preserveAspectRatio="none" '
-                'data-values="%s" role="img" aria-hidden="true"><polyline points="%s"/></svg>'
-                % (cls, ",".join(str(v) for v in values), points))
+    def spark(values):
+        """A filled sparkline that draws itself in, the canvas's 240 x 52."""
+        values = values or [0]
+        top, low = max(values), min(values)
+        step = 240.0 / max(1, len(values) - 1)
+        line = " ".join("%s%.1f %.1f" % ("L" if i else "M", i * step, 46 - (v - low) / float((top - low) or 1) * 38)
+                        for i, v in enumerate(values))
+        return ('<svg class="mc-spark" viewBox="0 0 240 52" preserveAspectRatio="none" data-values="%s" '
+                'aria-hidden="true"><path class="area" d="%s L240 52 L0 52 Z"/><path class="line" d="%s"/></svg>'
+                % (",".join(str(v) for v in values), line, line))
+
+    def observer_badge(self, found):
+        """The amber badge of [(observer, findings)]: whose, and how many."""
+        found = [(name, n) for name, n in found if n]
+        if not found:
+            return ""
+        total = sum(n for _, n in found)
+        names = sorted({name or "observer" for name, _ in found})
+        return ('<span class="mc-obs-badge" data-observer="%d" title="observer findings">%s%s · %d</span>'
+                % (total, EYE_SVG, esc(names[0] if len(names) == 1 else plural(len(names), "observer")), total))
+
+    @staticmethod
+    def run_menu(label, root, cls):
+        """The run control. Nothing on this server starts a run: the menu shows
+        the command, and where to run it, instead of a button that cannot."""
+        return ('<details class="mc-menu %s"><summary aria-label="%s">%s%s</summary><div class="mc-pop">'
+                '<p>Runs start in a terminal%s</p><code>%s</code></div></details>'
+                % (cls, esc(label), PLAY_SVG, "" if cls == "icon" else "<span>%s</span>" % esc(label),
+                   ":" if root else ", in the project's folder:",
+                   esc(("cd %s && " % root if root else "") + RUN_COMMAND)))
 
     # ── the parts ──────────────────────────────────────────────────────────
-    def ticker_html(self):
-        events = [(p, e) for p, e in self.all_events][-16:]
+    def ticker_rows(self):
+        """The last 16 events worth a line: a merge, a PR, a block, a run's
+        end, a score, an observer, a gate's verdict. A stage's start and its
+        `stage_complete` twin say nothing the verdict does not."""
         rows = []
-        for p, e in reversed(events):
-            kind = str(e.get("event") or "event")
-            ts = parse_ts(e.get("ts"))
-            line = str(e.get("summary") or e.get("details") or e.get("verdict") or "")
-            line = " ".join(line.split())[:120]
-            tag = kind
-            if e.get("verdict") and kind not in ("merged", "blocked", "budget-blocked"):
-                tag = "%s %s" % (e.get("role") or "", e["verdict"])
-            rows.append('<li data-kind="%s" data-issue="%s"><time>%s</time><i class="mc-dot %s"></i>'
-                        '<span class="mc-tag">%s</span><span class="mc-line">%s</span></li>'
-                        % (esc(kind), esc(e.get("issue") or ""), ts.strftime("%H:%M") if ts else "--:--",
-                           KIND_CLASS.get(kind, "cyan"), esc(tag), esc(line)))
-        return self.part("ticker", '<h2>Events</h2><ul class="mc-ticker">%s</ul>' % "".join(rows),
-                         kind="strip")
+        for p, e in reversed(self.all_events):
+            kind, verdict = str(e.get("event") or ""), str(e.get("verdict") or "")
+            if kind not in TICKER_KINDS and "observer" not in kind and (
+                    kind == "stage_complete" or not cell_state(verdict)):
+                continue
+            if kind in TICKER_KINDS:
+                tag, tone = TICKER_KINDS[kind]
+            elif "observer" in kind:
+                tag, tone = "OBSERVER", "amber"
+            else:
+                tone = {"pass": "mint", "fix-round": "amber"}.get(cell_state(verdict), "pink")
+                tag = "%s %s" % (str(e.get("role") or e.get("stage") or "").upper(), verdict.replace("_", " "))
+            line = " ".join(str(e.get("summary") or e.get("details") or "").split())
+            line = re.sub(r"^%s[:,]?\s*" % re.escape(verdict), "", line) if verdict else line
+            if kind == "scorer" and not line:
+                line = "%s %s" % (e.get("scorer") or "", e.get("score"))
+            where = " ".join(x for x in ("" if self.only else p.slug,
+                                         "#%d" % e["issue"] if num(e.get("issue")) else "") if x)
+            rows.append((e, kind, tag, tone, " · ".join(x for x in (where, line[:90]) if x)))
+            if len(rows) == 16:
+                break
+        return rows
+
+    def ticker_html(self):
+        items = "".join(
+            '<li data-kind="%s"><time>%s</time><i class="mc-dot c-%s"></i><b class="c-%s">%s</b><span>%s</span></li>'
+            % (esc(kind), parse_ts(e.get("ts")).strftime("%H:%M") if parse_ts(e.get("ts")) else "--:--",
+               tone, tone, esc(tag.strip()), esc(line))
+            for e, kind, tag, tone, line in self.ticker_rows()) or "<li><span>No events recorded yet</span></li>"
+        # The second copy makes the loop seamless; it says nothing new, so a
+        # screen reader skips it and reduced motion drops it.
+        return self.part("ticker", '<h2 class="mc-sr">Recent events</h2><div class="mc-marquee"><ul>%s</ul>'
+                         '<ul aria-hidden="true">%s</ul></div>' % (items, items), cls="mc-strip")
 
     def hero_html(self):
-        last = max((parse_ts(e.get("ts")) for e in self.events("merged")), default=None)
-        title = self.only.split("/")[-1] if self.only else "Fleet"
-        # The Dashboard has no Add a project panel, so its hero carries no link
-        # to one; there is no queue action on either page to run.
-        add = ("" if self.only else
-               '<a class="btn" href="#add" data-action="add-project">Add a project</a>')
-        return self.part("hero",
-                         '<p class="mc-eyebrow">Mission Control</p><h1>%s</h1>'
-                         '<p class="mc-hero-line">%d project%s registered, newest first. Last merge %s ago</p>'
-                         '<div class="mc-hero-actions">%s</div>'
-                         % (esc(title), len(self.projects), "" if len(self.projects) == 1 else "s",
-                            ago(last, self.now), add), kind="strip")
+        last = max((ts for ts in (parse_ts(e.get("ts")) for e in self.events("merged")) if ts), default=None)
+        merge = ('Last merge <b class="c-mint">%s ago</b>.' % ago(last, self.now)) if last else "Nothing merged yet."
+        if self.only:
+            # The page header holds this page's h1 (the slug, #1339).
+            root = self.projects[0].root if self.projects else ""
+            title = '<p class="mc-title">%s</p>' % esc(self.only.split("/")[-1])
+            line = "What this project is doing now. " + merge
+            add = ""
+        else:
+            root = ""
+            title = '<h1 class="mc-title">Fleet</h1>'
+            line = "%s registered, newest first. %s" % (plural(len(self.projects) + len(self.gone), "project"), merge)
+            # The Dashboard has no Add a project panel, so its hero links none.
+            add = '<a class="btn" href="#add" data-action="add-project">Add a project</a>'
+        return self.part("hero", '<div><p class="mc-eyebrow">%s · MISSION CONTROL</p>%s<p class="mc-lead">%s</p></div>'
+                         '<div class="mc-hero-actions">%s%s</div>'
+                         % (esc((self.only or "Fleet").upper()), title, line, add,
+                            self.run_menu("Run the queue", root, "wide")), cls="mc-hero")
 
     def kpis_html(self):
-        merged = sum(self.merged_by_day(7).values())
-        tokens = sum(self.tokens_by_day(7).values())
-        prev_merged = sum(self.merged_by_day(14).values()) - merged
-        prev_tokens = sum(self.tokens_by_day(14).values()) - tokens
+        merged_days, token_days = self.merged_by_day(14), self.tokens_by_day(14)
+        week, before = list(merged_days.values())[7:], list(merged_days.values())[:7]
+        tweek, tbefore = list(token_days.values())[7:], list(token_days.values())[:7]
+        merged, tokens = sum(week), sum(tweek)
         blocked = self.blocked()
-        oldest = blocked[0][2] if blocked else None
         held, maxl = len(self.lanes()), self.max_lanes() or 4
-        queued = sum(len(p.collect().get("queued") or []) for p in self.projects)
+        queues = [len(p.collect().get("queued") or []) for p in self.projects]
+        queued = sum(queues)
 
-        def tile(key, label, value, small, extra="", cls=""):
-            return ('<div class="mc-kpi %s" data-kpi="%s"><span class="mc-kpi-label">%s</span>'
-                    '<b>%s</b><small>%s</small>%s</div>'
-                    % (cls, key, esc(label), esc(value), esc(small), extra))
+        def delta(now, then):
+            if not then:
+                return "new this wk" if now else ""
+            return "%+d%% wk" % round(100.0 * (now - then) / then)
 
-        meter = ('<div class="mc-meter" role="img" aria-label="%d of %d lanes held">%s</div>'
-                 % (held, maxl, "".join('<i class="%s"></i>' % ("on" if i < held else "")
-                                        for i in range(maxl))))
-        merged_spark = self.spark(list(self.merged_by_day(7).values()))
-        token_spark = self.spark(list(self.tokens_by_day(7).values()))
-        per_pr = (tokens // merged) if merged else 0
-        return self.part("kpis", '<div class="mc-kpis">%s</div>' % "".join((
-            tile("running", "Running now", "%d / %d" % (held, maxl), "lanes held", meter),
-            tile("needs", "Needs you", str(len(blocked)),
-                 ("oldest %s" % ago(oldest, self.now)) if oldest else "nothing blocked", "",
-                 "amber" if blocked else ""),
-            tile("queue", "Queue", str(queued), "waiting"),
-            tile("merged", "Merged \u00b7 7d", str(merged), "%+d vs last week" % (merged - prev_merged),
-                 merged_spark),
-            tile("tokens", "Tokens \u00b7 7d", short_count(tokens),
-                 "%+d vs last week \u00b7 %s per merged PR" % (tokens - prev_tokens, short_count(per_pr)),
-                 token_spark))))
+        def cells(on, total):
+            total = max(1, min(12, total))
+            return '<span class="mc-slots">%s</span>' % "".join(
+                '<i%s></i>' % (' class="on"' if i < on else "") for i in range(total))
+
+        def tile(key, tone, label, value, unit, aside, note, foot):
+            return ('<article class="mc-kpi c-%s" data-kpi="%s"><p class="mc-kpi-top"><span>%s</span><em>%s</em></p>'
+                    '<p class="mc-kpi-value"><b>%s</b><span>%s</span></p><p class="mc-kpi-note">%s</p>%s</article>'
+                    % (tone, key, esc(label), esc(aside), esc(value), esc(unit), esc(note), foot))
+
+        roles = {}
+        for _, rec in self.lanes():
+            roles[str(rec.get("role") or "?")] = roles.get(str(rec.get("role") or "?"), 0) + 1
+        doing = ", ".join("%d in %s" % (n, stage_name(r)) for r, n in sorted(roles.items(), key=lambda kv: -kv[1]))
+        oldest = next((since for _, _, since, _ in blocked if since), None)
+        shown = short_count(tokens)
+        value, unit = (shown[:-1], shown[-1]) if shown[-1:] in ("K", "M", "B") else (shown, "tokens")
+        return self.part("kpis", '<h2 class="mc-sr">Now</h2>' + "".join((
+            tile("running", "cyan", "Running now", str(held), "/ %d lanes" % maxl, "live" if held else "idle",
+                 doing or "no lane is held", cells(held, maxl)),
+            tile("needs", "amber", "Needs you", str(len(blocked)), "blocked",
+                 "oldest %s" % ago(oldest, self.now) if oldest else "",
+                 (blocked[0][3] or "blocked")[:60] if blocked else "nothing is blocked",
+                 cells(len(blocked), max(4, len(blocked)))),
+            tile("queue", "blue", "Queue", str(queued), "waiting",
+                 "" if self.only else plural(sum(1 for n in queues if n), "project"),
+                 "pipeline:ready, not yet picked", cells(queued, max(4, queued))),
+            tile("merged", "mint", "Merged · 7d", str(merged), "PRs", delta(merged, sum(before)),
+                 "best day this week: %d" % max(week), self.spark(week)),
+            tile("tokens", "violet", "Tokens · 7d", value, unit, delta(tokens, sum(tbefore)),
+                 "%s per merged PR" % short_count(tokens // merged) if merged else "nothing merged this week",
+                 self.spark(tweek)))), cls="mc-kpis")
+
+    def issue_chip(self, p, issue, tone):
+        text = p.title(issue) or ("" if self.only else p.slug)
+        inner = "<b>#%d</b>" % issue + ("<span>%s</span>" % esc(text) if text else "")
+        url = p.issue_url(issue)
+        return '<li class="mc-issue-chip c-%s" data-issue="%d" data-repo="%s">%s</li>' % (
+            tone, issue, esc(p.slug), '<a href="%s">%s</a>' % (esc(url), inner) if url else "<span>%s</span>" % inner)
 
     def pipeline_html(self):
-        flow = self.flow()
-        when = self.when()
-        inflight = self.inflight()
-        durations = self.avg_duration()
-        nodes = []
+        flow, when, inflight, averages = self.flow(), self.when(), self.inflight(), self.avg_duration()
+        # An issue a lane holds is being worked on, whatever its label still says.
+        held = {(p.slug, int(rec["issue"])) for p, rec in self.lanes()}
+        stuck = {(p.slug, n) for p, n, _, _ in self.blocked()} - held
+        nodes, fed = [], False
         for stage in flow:
             issues = [(p, n) for p, n, st in inflight if st == stage]
-            obs = sum(p.observer_findings(role=stage) for p in self.projects)
-            cond = (when.get(stage) or [])
-            chips = "".join('<li class="mc-issue-chip" data-issue="%d" data-repo="%s">#%d</li>'
-                            % (n, esc(p.slug), n) for p, n in issues)
-            nodes.append('<div class="mc-node%s" data-stage="%s">'
-                         '<span class="mc-node-name">%s</span><b data-count="%d">%d</b>'
-                         '%s%s<ul class="mc-chips">%s</ul><small class="mc-avg" data-avg="%d">%s avg</small></div>'
-                         % (" conditional" if cond else "", esc(stage), esc(stage),
-                            len(issues), len(issues),
-                            '<span class="mc-when">when %s</span>' % esc("+".join(cond)) if cond else "",
-                            '<span class="mc-obs-badge" data-observer="%d">observer \u00b7 %d</span>' % (obs, obs) if obs else "",
-                            chips, durations.get(stage, 0),
-                            "%ds" % durations[stage] if stage in durations else "no"))
-        nodes.append('<div class="mc-node merge" data-stage="merge"><span class="mc-node-name">Merge</span></div>')
-        attempts = counts = 0
-        for _, e in self.all_events:
-            one = e.get("attempt")
-            if isinstance(one, dict):
-                counts += as_int(one.get("count"))
-                attempts += as_int(one.get("total"))
-            elif isinstance(one, str) and one.count(":") == 2:
-                _, count, total = one.split(":")
-                counts += as_int(count)
-                attempts += as_int(total)
-        merged = sorted({int(e["issue"]) for e in self.events("merged") if num(e.get("issue"))})
-        fixed = 0
-        for n in merged:
-            if any(num(e.get("issue")) and int(e["issue"]) == n
-                   and (str(e.get("verdict") or "") in FIX_VERDICTS or e.get("event") in ("fix_round", "redo"))
-                   for _, e in self.all_events):
-                fixed += 1
-        rounds = (fixed / float(len(merged))) if merged else 0
-        facts = ('<div class="mc-facts">'
-                 '<span data-fact="oldest">oldest in flight: %s</span>'
-                 '<span data-fact="attempts">attempts %d / %d</span>'
-                 '<span data-fact="fix-rounds">%.1f fix rounds per merged PR \u00b7 7d</span>'
-                 '<span data-fact="lanes">%d / %d lanes held</span>'
-                 '<span data-fact="queue-lock">queue lock: %s</span>'
-                 '<span data-fact="no-fix" data-value="%d">%d%% merged with no fix round</span></div>'
-                 % (esc(ago(max((parse_ts(r.get("stage_start")) for _, r in self.lanes()
-                                if parse_ts(r.get("stage_start"))), default=None), self.now)),
-                    counts, attempts, rounds, len(self.lanes()), self.max_lanes() or 4,
-                    esc(state_value(self.projects[0], "merge.queue_lock", "off") if self.projects else "off"),
-                    self.merged_no_fix_share(), self.merged_no_fix_share()))
-        return self.part("pipeline", '<div class="mc-flow">%s</div>%s' % ("".join(nodes), facts))
+            waiting = [one for one in issues if (one[0].slug, one[1]) in stuck]
+            live = len(waiting) < len(issues)
+            conds = when.get(stage) or []
+            tone = "amber" if issues and not live else "cyan"
+            chips = "".join(self.issue_chip(p, n, "amber" if (p.slug, n) in stuck else STAGE_TONES.get(stage, "cyan"))
+                            for p, n in issues[:NODE_CHIPS])
+            if len(issues) > NODE_CHIPS:
+                chips += '<li class="mc-more">+%d more</li>' % (len(issues) - NODE_CHIPS)
+            nodes.append(
+                '<div class="mc-node c-%s%s%s%s%s" data-stage="%s"><div class="mc-orb"><b data-count="%d">%d</b></div>'
+                '<span class="mc-node-name">%s</span><span class="mc-avg" data-avg="%d">%s</span>%s%s%s</div>'
+                % (tone, " lit" if issues else "", " live" if live else "", " fed" if fed else "",
+                   " conditional" if conds else "", esc(stage), len(issues), len(issues), esc(stage_name(stage)),
+                   averages.get(stage, 0), "avg " + duration(averages[stage]) if stage in averages else "no runs yet",
+                   '<span class="mc-when" title="pipeline.stage_when">when %s</span>' % esc("+".join(conds)) if conds else "",
+                   self.observer_badge([pair for p in self.projects for pair in p.observer_pairs(role=stage)]),
+                   "<ul>%s</ul>" % chips if chips else ""))
+            fed = live
+        merged = sum(self.merged_by_day(7).values())
+        nodes.append('<div class="mc-node c-mint lit merge%s" data-stage="merge"><div class="mc-orb"><b data-count="%d">%d</b></div>'
+                     '<span class="mc-node-name">Merge</span><span class="mc-avg">this week</span></div>'
+                     % (" fed" if fed else "", merged, merged))
+        key = "".join('<span><i class="mc-dot %s"></i>%s</span>' % (cls, word)
+                      for cls, word in (("c-cyan", "working"), ("c-amber", "needs you"), ("hollow", "empty")))
+        return self.part("pipeline", '<div class="mc-head"><div><h2>Live pipeline</h2><p class="mc-sub">%s '
+                         'A dashed ring runs only when its condition matches.</p></div><p class="mc-key">%s</p></div><div class="mc-flow">%s</div>%s'
+                         % ("The flow <code>pipeline.stages</code> declares, in its order." if self.only else
+                            "Every stage the projects run, in the default order.",
+                            key, "".join(nodes), self.facts_strip()), cls="mc-panel deep")
 
-    def lane_rounds(self, project, issue):
-        """The fix rounds an issue took: a CHANGES/FINDINGS verdict or a
-        fix_round/redo event, the rule merged_no_fix_share counts."""
-        return sum(1 for e in project.events
-                   if num(e.get("issue")) and int(e["issue"]) == issue
-                   and (str(e.get("verdict") or "") in FIX_VERDICTS
-                        or e.get("event") in ("fix_round", "redo")))
-
-    def lane_tokens(self, project, issue):
-        """The tokens the issue's finished stages recorded. The stage running
-        now has no event yet: it reports its tokens when it ends."""
-        return sum(e["tokens"] for e in project.events
-                   if num(e.get("issue")) and int(e["issue"]) == issue and num(e.get("tokens")))
+    def facts_strip(self):
+        started = [(parse_ts(r.get("stage_start")), p, r) for p, r in self.lanes() if parse_ts(r.get("stage_start"))]
+        oldest = min(started, key=lambda one: one[0]) if started else None
+        # The fix rounds of each issue in flight, against the limit that stops it.
+        worst = max(((p.fix_rounds(n), as_int(p.cfg("limits.max_fix_attempts", 3), 3), p, n)
+                     for p, n, _ in self.inflight()), key=lambda one: one[0], default=None)
+        rounds = self.merged_rounds()
+        per_pr = sum(rounds.values()) / float(len(rounds)) if rounds else 0
+        locks = sorted({str(p.cfg("merge.queue_lock", "off") or "off") for p in self.projects}) or ["off"]
+        share = self.merged_no_fix_share()
+        facts = (("oldest", "Oldest in flight", "#%d" % int(oldest[2]["issue"]) if oldest else "none",
+                  "%s in %s" % (ago(oldest[0], self.now), stage_name(str(oldest[2].get("role") or "?")))
+                  if oldest else "", ""),
+                 ("attempts", "Fix rounds now", "%d / %d" % worst[:2] if worst else "0",
+                  "#%d" % worst[3] if worst and worst[0] else "on the issues in flight", ""),
+                 ("fix-rounds", "Fix rounds · 7d", "%.1f" % per_pr, "per merged PR", ""),
+                 ("no-fix", "No fix round · 7d", "%d%%" % share, "of merged PRs", ' data-value="%d"' % share),
+                 ("lanes", "Lanes held", "%d / %d" % (len(self.lanes()), self.max_lanes() or 4), "run.max_lanes", ""),
+                 ("queue-lock", "Merge lock", " / ".join(locks), "merge.queue_lock", ""))
+        return '<dl class="mc-strip-facts">%s</dl>' % "".join(
+            '<div data-fact="%s"%s><dt>%s</dt><dd><b>%s</b><span>%s</span></dd></div>'
+            % (key, attrs, esc(label), esc(value), esc(note)) for key, label, value, note, attrs in facts)
 
     def lanes_html(self):
         cards = []
-        for p, rec in self.lanes():
-            role = str(rec.get("role") or "")
-            issue = int(rec["issue"])
-            model = p.cfg("agents.roles.%s.model" % role) or p.cfg("agents.model")
-            runner = p.cfg("agents.roles.%s.runner" % role) or p.cfg("agents.runner")
-            started = parse_ts(rec.get("stage_start"))
-            obs = p.observer_findings(issue=issue)
+        lanes = self.lanes()
+        for at_card, (p, rec) in enumerate(lanes, 1):
+            role, issue = str(rec.get("role") or ""), int(rec["issue"])
+            got = p.resolved(role)
             flow = list(p.stages) or list(DEFAULT_FLOW)
             at = flow.index(role) if role in flow else 0
-            progress = int(round(100.0 * (at + 1) / len(flow)))
-            rounds = self.lane_rounds(p, issue)
-            tokens = self.lane_tokens(p, issue)
-            cards.append('<article class="mc-lane" data-lane="%d" data-issue="%d">'
-                         '<div class="mc-ring %s" data-progress="%d"></div>'
-                         '<div class="mc-track">%s</div>'
-                         '<div class="mc-pills"><span class="pill">lane %d</span><span class="pill">%s</span>'
-                         '<span class="pill">%s</span><span class="pill">%s</span><span class="pill">%s</span></div>'
-                         '%s%s<p class="mc-figures"><span data-figure="stage">%s in stage</span>'
-                         '<span data-figure="tokens" data-value="%d">%s tokens</span></p>'
-                         '<small class="mc-footnote">the running stage reports its tokens when it ends</small></article>'
-                         % (num(rec.get("n")) and rec["n"] or len(cards) + 1, issue, self.vc(progress), progress,
-                            "".join('<i class="%s"></i>' % ("on" if i <= at else "") for i in range(len(flow))),
-                            len(cards) + 1, esc(p.slug), esc(role or "?"), esc(model or "?"), esc(runner or "?"),
-                            '<span class="mc-tag fix">fix round %d</span>' % rounds if rounds else "",
-                            '<span class="mc-obs-badge" data-observer="%d">observer \u00b7 %d</span>' % (obs, obs) if obs else "",
-                            esc(ago(started, self.now)), tokens, esc(short_count(tokens))))
-        free = max(0, (self.max_lanes() or 4) - len(cards))
-        for i in range(free):
-            cards.append('<article class="mc-lane free" data-lane="free"><span>free</span></article>')
-        return self.part("lanes", '<h2>Lanes</h2><div class="mc-lanes">%s</div>' % "".join(cards))
+            progress = int(round(100.0 * (at + 0.5) / len(flow)))
+            rounds = p.fix_rounds(issue)
+            tokens = p.issue_tokens(issue)
+            # talos-lane-3 is lane 3; a checkout with no number is counted.
+            n = re.search(r"lane-?(\d+)$", str(rec.get("worktree") or ""))
+            pills = "".join('<span%s>%s</span>' % (' class="tone"' if one == role else "", esc(one)) for one in (
+                "lane %s" % (n.group(1) if n else at_card), p.slug, role or "?",
+                got.get("model") or "session default", got.get("runner") or "") if one)
+            url = p.issue_url(issue)
+            number = "#%d" % issue
+            started = parse_ts(rec.get("stage_start"))
+            cards.append(
+                '<article class="mc-lane c-%s" data-lane="%d" data-issue="%d" data-progress="%d">%s'
+                '<div class="mc-lane-main"><h3>%s<span>%s</span>%s</h3><p class="mc-pills">%s</p>%s'
+                '<div class="mc-track">%s</div></div><dl><div><dt>In stage</dt><dd data-figure="stage">%s</dd></div>'
+                '<div><dt>Tokens</dt><dd data-figure="tokens" data-value="%d">%s</dd></div></dl></article>'
+                % (STAGE_TONES.get(role, "cyan"), at_card, issue, progress,
+                   ring_svg(64, 26, 5, progress, "%d percent through the stages" % progress, "%d%%" % progress),
+                   '<a href="%s">%s</a>' % (esc(url), number) if url else "<b>%s</b>" % number,
+                   esc(p.title(issue) or "in %s" % stage_name(role or "?")),
+                   '<em class="mc-tag c-amber">fix round %d</em>' % rounds if rounds else "", pills,
+                   self.observer_badge(p.observer_pairs(issue=issue)),
+                   "".join('<i%s></i>' % (' class="at"' if i == at else ' class="on"' if i < at else "")
+                           for i in range(len(flow))),
+                   esc(duration((self.now - started).total_seconds()) if started else "-"), tokens,
+                   esc(short_count(tokens) if tokens else "-")))
+        maxl = self.max_lanes() or 4
+        free = max(0, maxl - len(lanes))
+        # A project draws every free slot (AC6); a fleet's sum can be dozens.
+        drawn = free if self.only else min(free, max(1, FREE_SHOWN - len(lanes)))
+        cards += ['<article class="mc-lane free" data-lane="free">%s<div class="mc-lane-main"><h3><b>free</b>'
+                  '<span>Waiting for the next issue</span></h3></div></article>'
+                  % ring_svg(64, 26, 5, 0, "Lane free", "—")] * drawn
+        more = '<p class="mc-foot">and %s</p>' % plural(free - drawn, "more free slot") if free > drawn else ""
+        return self.part("lanes", self.head("Lanes", "%d of %d slots held" % (len(lanes), maxl))
+                         + '<div class="mc-lanes">%s</div>%s<p class="mc-foot">Tokens count finished stages; the '
+                         'running stage reports when it ends.</p>' % ("".join(cards), more), cls="mc-panel wide")
 
     def needs_html(self):
         rows = self.blocked()
-        items = "".join('<li data-issue="%d"><span class="mc-repo">%s</span><time>%s</time>'
-                        '<span class="mc-title">#%d</span><span class="mc-why">%s</span></li>'
-                        % (n, esc(p.slug), esc(ago(since, self.now)), n, esc(why or "blocked"))
-                        for p, n, since, why in rows)
-        return self.part("needs", '<h2>Needs you</h2><ul class="mc-needs">%s</ul>'
-                         '<p class="mc-needs-all">All %d blocked issues</p>' % (items, len(rows)),
-                         kind="amber")
+        items = []
+        for p, n, since, why in rows:
+            url = p.issue_url(n)
+            inner = ('<span class="mc-needs-top"><b>#%d · %s</b><time>%s</time></span>%s<span class="mc-why">%s</span>'
+                     % (n, esc(p.slug), esc(ago(since, self.now)) if since else "",
+                        "<strong>%s</strong>" % esc(p.title(n)) if p.title(n) else "", esc((why or "blocked")[:240])))
+            items.append('<li data-issue="%d">%s</li>' % (
+                n, '<a href="%s">%s</a>' % (esc(url), inner) if url else "<div>%s</div>" % inner))
+        total = "All %s" % plural(len(rows), "blocked issue")
+        if len(items) > NEEDS_SHOWN:
+            tail = ('<details class="mc-needs-all"><summary>%s</summary><ul>%s</ul></details>'
+                    % (total, "".join(items[NEEDS_SHOWN:])))
+        else:
+            tail = '<p class="mc-needs-all">%s</p>' % total if items else ""
+        return self.part("needs", '<div class="mc-head"><h2>Needs you</h2><b class="mc-count">%d</b></div>'
+                         '<p class="mc-sub">%s</p><ul>%s</ul>%s'
+                         % (len(rows), "Blocked issues, oldest first." if rows else "Nothing is blocked.",
+                            "".join(items[:NEEDS_SHOWN]), tail), cls="mc-panel warm")
 
     def throughput_html(self):
-        by_day = self.merged_by_day()
-        top = max(by_day.values()) or 1
+        by_day = list(self.merged_by_day().items())
         groups = []
-        for label, days in (("7D", 7), ("14D", 14), ("30D", 30)):
-            chunk = list(by_day.items())[-days:]
-            bars = "".join('<li class="mc-bar" data-day="%s" data-count="%d"><i class="%s"></i>'
-                           '<span>%s</span></li>'
-                           % (d, c, self.vc(100.0 * c / top), d[5:]) for d, c in chunk)
-            groups.append('<ol class="mc-bars%s" id="range-%s" data-range="%s">%s</ol>'
-                          % ("" if label == "14D" else " alt", label.lower(), label, bars))
-        chips = "".join('<a class="mc-chip%s" href="#range-%s" data-range-chip="%s">%s</a>'
-                        % (" on" if label == "14D" else "", label.lower(), label, label)
-                        for label in ("7D", "14D", "30D"))
-        return self.part("throughput", '<h2>Throughput</h2><div class="mc-chips-row">%s</div>'
-                         '<p class="mc-total" data-total="%d">%d merged</p>%s'
-                         % (chips, sum(by_day.values()), sum(by_day.values()), "".join(groups)))
+        for label, days in RANGES:
+            chunk = by_day[-days:]
+            top, total = max(c for _, c in chunk) or 1, sum(c for _, c in chunk)
+            bars = []
+            for i, (day, c) in enumerate(chunk):
+                when = datetime.strptime(day, "%Y-%m-%d")
+                tag = when.strftime("%a")[0] if days <= 14 else (str(when.day) if i % 5 == 4 else "")
+                bars.append('<li data-day="%s" data-count="%d" title="%d merged on %s"><i class="%s"></i><span>%s</span></li>'
+                            % (day, c, c, when.strftime("%d %b"), vc(100.0 * c / top), tag))
+            groups.append('<div class="mc-range%s" id="range-%s" data-range="%s"><p class="mc-total" data-total="%d">'
+                          '<b>%d</b><span>merged in %d days</span></p><ol class="mc-bars">%s</ol></div>'
+                          % (" standing" if label == "14D" else "", label.lower(), label, total, total, days,
+                             "".join(bars)))
+        chips = "".join('<a class="mc-seg%s" href="#range-%s" data-range-chip="%s">%s</a>'
+                        % (" standing" if label == "14D" else "", label.lower(), label, label) for label, _ in RANGES)
+        return self.part("throughput", '<div class="mc-head"><h2>Throughput</h2><nav class="mc-segs" aria-label="Range">%s'
+                         '</nav></div>%s' % (chips, "".join(groups)), cls="mc-panel half")
 
     def tokens_html(self):
-        by_role = self.tokens_by_role()
-        top = max(by_role.values()) if by_role else 1
-        rows = "".join('<li data-role="%s" data-tokens="%d"><span>%s</span><i class="%s"></i>'
-                       '<b>%s</b></li>' % (esc(r), t, esc(r), self.vc(100.0 * t / top), short_count(t))
-                       for r, t in by_role.items())
+        by_role = list(self.tokens_by_role().items())[:10]
+        top = max([t for _, t in by_role] or [1])
+        rows = "".join('<li data-role="%s" data-tokens="%d"><span>%s</span><i class="%s"></i><b>%s</b></li>'
+                       % (esc(r), t, esc(r), vc(100.0 * t / top), short_count(t)) for r, t in by_role)
         share = self.cache_share()
-        return self.part("tokens", '<h2>Tokens by stage</h2><ul class="mc-token-rows">%s</ul>'
-                         '<div class="mc-cache" data-cache-share="%d"><span class="mc-gauge %s"></span>'
-                         '<span>%d%% served from cache</span></div>' % (rows, share, self.vc(share), share))
+        return self.part("tokens", '<div class="mc-head"><div><h2>Tokens by stage</h2><p class="mc-sub">Last 7 days%s.</p>'
+                         '</div><div class="mc-cache c-violet" data-cache-share="%d">%s<p><b>%d%%</b><span>from cache</span></p>'
+                         '</div></div><ul class="mc-token-rows">%s</ul>'
+                         % ("" if self.only else ", all projects", share,
+                            ring_svg(56, 22, 6, share, "%d percent of tokens served from cache" % share), share,
+                            rows or '<li class="mc-empty">No stage has reported its tokens this week.</li>'),
+                         cls="mc-panel half")
 
     def gates_html(self):
         rows = []
+        when = self.when()
         for stage in self.flow():
-            cells = []
-            verdicts = self.verdicts(stage)
-            for e in verdicts:
-                verdict = str(e.get("verdict") or "")
-                if verdict in PASS_VERDICTS:
-                    state = "observer-failed" if e.get("observer_failed") else "pass"
-                elif verdict in FIX_VERDICTS:
-                    state = "fix-round"
-                elif verdict in BLOCK_VERDICTS:
-                    state = "blocked"
-                else:
-                    state = "no-run"
-                cells.append('<i class="mc-cell %s" data-cell="%s" data-verdict="%s"></i>'
-                             % (state, state, esc(verdict)))
-            if not verdicts and (self.when().get(stage)):
-                cells.append('<i class="mc-cell skipped" data-cell="skipped"></i>')
-            while len(cells) < VERDICT_CELLS:
-                cells.append('<i class="mc-cell no-run" data-cell="no-run"></i>')
-            passed = sum(1 for c in cells if "pass" in c)
-            rate = int(round(100.0 * passed / max(1, len(verdicts)))) if verdicts else 0
-            rows.append('<tr data-stage="%s"><th>%s</th><td class="mc-cells">%s</td>'
-                        '<td data-rate="%d">%d%%</td></tr>'
-                        % (esc(stage), esc(stage), "".join(cells[-VERDICT_CELLS:]), rate, rate))
-        return self.part("gates", '<h2>Gate verdicts</h2><table class="mc-gates"><tbody>%s</tbody></table>'
-                         % "".join(rows))
+            cells, passed = [], 0
+            for e in self.verdicts(stage):
+                verdict = str(e["verdict"])
+                state = cell_state(verdict, e.get("observer_failed"))
+                passed += state == "pass"
+                cells.append('<i class="mc-cell %s" data-cell="%s" title="%s%s"></i>'
+                             % (state, state, "#%d " % e["issue"] if num(e.get("issue")) else "", esc(verdict)))
+            ran = len(cells)
+            blank = "skipped" if not ran and when.get(stage) else "no-run"
+            cells = ['<i class="mc-cell %s" data-cell="%s"></i>' % (blank, blank)] * (VERDICT_CELLS - ran) + cells
+            rate = int(round(100.0 * passed / ran)) if ran else ""
+            rows.append('<tr data-stage="%s"><th scope="row">%s</th><td><div class="mc-cells">%s</div></td>'
+                        '<td data-rate="%s">%s</td></tr>'
+                        % (esc(stage), esc(stage), "".join(cells), rate, "%d%%" % rate if ran else "—"))
+        legend = "".join('<span><i class="mc-cell %s"></i>%s</span>' % (cls, word) for cls, word in GATE_LEGEND)
+        return self.part("gates", self.head("Gate verdicts", "last %d runs per stage · pass rate" % VERDICT_CELLS)
+                         + '<table class="mc-gates"><tbody>%s</tbody></table><p class="mc-key">%s</p>'
+                         % ("".join(rows), legend), cls="mc-panel wide")
 
     def quality_html(self):
         scores = self.scores()
         if not scores:
-            return self.part("quality", '<h2>Quality</h2><p class="mc-empty" data-empty="scores">No scores yet</p>')
-        by_stage = {}
-        for stage, score in scores:
-            by_stage.setdefault(stage, []).append(score)
-        avg = sum(s for _, s in scores) / float(len(scores))
-        pass_score = 0.7
-        rows = "".join('<li data-stage="%s" data-score="%.3f">%s <b>%.0f%%</b></li>'
-                       % (esc(stage), sum(v) / len(v), esc(stage), 100 * sum(v) / len(v))
-                       for stage, v in sorted(by_stage.items()))
-        chips = "".join('<span class="mc-chip%s" data-group="%s">%s</span>'
-                        % (" on" if g == "stage" else "", g, g) for g in ("stage", "profile", "model"))
-        sampled = len({stage for stage, _ in scores})
-        return self.part("quality",
-                         '<h2>Quality</h2><div class="mc-gauge-big %s" data-score="%.3f">'
-                         '<b>%.0f%%</b><small>pass %.0f%%</small></div><div class="mc-chips-row">%s</div>'
-                         '<ul class="mc-score-rows">%s</ul><p class="mc-note">%d%% of stages sampled \u00b7 advisory, never gates</p>'
-                         % (self.vc(100 * avg), avg, 100 * avg, 100 * pass_score, chips, rows,
-                            int(round(100.0 * sampled / max(1, len(self.flow()))))))
+            return self.part("quality", '<h2>Quality</h2><svg class="mc-noscore" width="150" height="150" '
+                             'viewBox="0 0 150 150" aria-hidden="true"><circle class="mc-spin" cx="75" cy="75" r="64" '
+                             'stroke-width="10" stroke-dasharray="4 10"/><circle cx="75" cy="75" r="44" stroke-width="2"/>'
+                             '</svg><p class="mc-empty" data-empty="scores">No scores yet</p><p class="mc-sub">No scorer '
+                             'is configured here, or none has sampled a stage yet.</p>', cls="mc-panel narrow hollow")
+        groups = []
+        for by in ("stage", "profile", "model"):
+            found = {}
+            for one in scores:
+                found.setdefault(one[by], []).append(one["score"])
+            rows = []
+            for name, got in sorted(found.items()):
+                avg = sum(got) / len(got)
+                rows.append('<li class="c-%s" data-%s="%s" data-score="%.3f"><span>%s</span><i class="%s"></i><b>%.2f</b></li>'
+                            % ("mint" if avg >= 0.8 else "cyan" if avg >= 0.7 else "amber", by, esc(name), avg,
+                               esc(name), vc(100 * avg), avg))
+            groups.append('<ul class="mc-scores%s" id="by-%s">%s</ul>' % (" standing" if by == "stage" else "", by, "".join(rows)))
+        tabs = "".join('<a class="mc-seg%s" href="#by-%s" data-group-chip="%s"%s>%s</a>'
+                       % (" standing" if by == "stage" else "", by, by,
+                          ' title="the judge\'s model"' if by == "model" else "", by) for by in ("stage", "profile", "model"))
+        avg = sum(one["score"] for one in scores) / len(scores)
+        marks = sorted({float(one["pass_score"]) for one in self.scorers().values()
+                        if isinstance(one.get("pass_score"), (int, float)) and not isinstance(one["pass_score"], bool)})
+        passing = "of 1" if not marks else "pass " + " to ".join("%.2f" % m for m in dict.fromkeys((marks[0], marks[-1])))
+        runs = len(self.events("stage_complete"))
+        sampled = "%d%% of stages sampled" % min(100, round(100.0 * len(scores) / runs)) if runs else plural(len(scores), "score")
+        return self.part("quality", '<div class="mc-head"><h2>Quality</h2><nav class="mc-segs" aria-label="Group scores by">%s'
+                         '</nav></div><div class="mc-quality"><div class="mc-gauge-big" data-score="%.3f">%s'
+                         '<p><b>%.2f</b><span>%s</span></p></div><div class="mc-score-groups">%s</div></div>'
+                         '<p class="mc-foot">scorer events · %s · advisory, never gates</p>'
+                         % (tabs, avg, ring_svg(132, 56, 10, 100 * avg, "Average judge score %.2f of 1" % avg),
+                            avg, esc(passing), "".join(groups), sampled), cls="mc-panel narrow c-cyan")
 
     def projects_html(self):
         cards = []
         for p in self.projects:
-            entry = registry(self.home).get(p.slug, {})
-            state = "Running" if p.running() else (
-                "Stale" if (parse_ts(entry.get("state_read")) and
-                            (self.now - parse_ts(entry.get("state_read"))).days > 7) else "Idle")
-            merged = sum(1 for e in p.events if e.get("event") == "merged")
-            flight = len(p.inflight())
-            needs = len(p.collect().get("blocked") or [])
-            tokens = sum(e["tokens"] for e in p.events if num(e.get("tokens")))
-            provider = str(entry.get("provider") or "github")
-            profile = p.cfg("agents.profile")
+            entry = self.entries.get(p.slug, {})
+            read = parse_ts(entry.get("state_read"))
+            state, tone = ("Running", "cyan") if p.running() else (
+                ("Stale", "amber") if read and (self.now - read).days > 7 else ("Idle", "dim"))
+            week = [e for _, e in self.last_week() if _ is p]
+            needs = len([1 for one in self.blocked() if one[0] is p])
+            owner, _, name = p.slug.rpartition("/")
+            last = max((ts for ts in (parse_ts(e.get("ts")) for e in p.events) if ts), default=None)
+            figures = (("Merged", str(sum(1 for e in week if e.get("event") == "merged")), ""),
+                       ("Flight", str(len(p.inflight())), ""), ("Needs", str(needs), ' class="c-amber"' if needs else ""),
+                       ("Tokens", short_count(sum(e["tokens"] for e in week if num(e.get("tokens")))), ""))
+            share, merged = self.merged_no_fix_share(p), figures[0][1] != "0"
             fname = str(entry.get("file") or "")
-            no_fix = self.merged_no_fix_share(p)
-            cards.append('<article class="mc-project" data-project="%s" data-state="%s">'
-                         '<h3>%s</h3><span class="mc-state %s">%s</span>'
-                         '<dl><dt>merged</dt><dd>%d</dd><dt>in flight</dt><dd>%d</dd>'
-                         '<dt>needs</dt><dd>%d</dd><dt>tokens</dt><dd>%s</dd></dl>'
-                         '<div class="mc-clean"><i class="%s"></i><span>merged with no fix round</span></div>'
-                         '<div class="mc-pills"><span class="pill">%s</span><span class="pill">%s</span></div>'
-                         '<div class="mc-actions"><a href="/map/%s">Dashboard</a>'
-                         '<a href="/project/%s">Settings</a>'
-                         '<details><summary>\u22ef</summary><form method="post" action="/forget">'
-                         '<input type="hidden" name="project" value="%s"><button class="btn mini">Remove from list</button>'
-                         '</form></details></div></article>'
-                         % (esc(p.slug), state.lower(), esc(p.slug), state.lower(), esc(state),
-                            merged, flight, needs, short_count(tokens), self.vc(no_fix),
-                            esc(provider), esc(profile or "no profile"), esc(fname), esc(p.slug), esc(p.slug)))
-        return self.part("projects", '<h2>Projects</h2><div class="mc-projects">%s</div>' % "".join(cards))
+            links = ('<a class="btn" href="/map/%s">Dashboard</a>' % esc(quote(fname, safe="")) if fname else "") + \
+                '<a class="btn" href="/project/%s">Settings</a>' % esc(quote(p.slug))
+            cards.append(
+                '<article class="mc-project c-%s" data-project="%s" data-state="%s"><header><div><small>%s</small><h3>%s</h3>'
+                '<small>last event %s</small></div><span class="mc-state"><i></i>%s</span></header><dl>%s</dl>'
+                '<div class="mc-clean"><div><i class="%s"></i></div><p><span>merged with no fix round</span><b>%s</b></p></div>'
+                '<p class="mc-pills">%s</p><footer>%s%s%s</footer></article>'
+                % (tone, esc(p.slug), state.lower(), esc(owner), esc(name), "%s ago" % ago(last, self.now) if last else "never",
+                   state, "".join("<div><dt>%s</dt><dd%s>%s</dd></div>" % (k, cls, esc(v)) for k, v, cls in figures),
+                   vc(share), "%d%%" % share if merged else "—",
+                   "".join("<span>%s</span>" % esc(one) for one in (entry.get("provider") or "", p.cfg("agents.profile")) if one),
+                   links, self.run_menu("Run this project's queue", p.root, "icon"), self.forget_menu(p.slug)))
+        for slug in self.gone:
+            owner, _, name = slug.rpartition("/")
+            cards.append('<article class="mc-project c-pink" data-project="%s" data-state="missing"><header><div><small>%s</small>'
+                         '<h3>%s</h3><small>its folder is gone</small></div><span class="mc-state"><i></i>Missing</span></header>'
+                         '<footer>%s</footer></article>' % (esc(slug), esc(owner), esc(name), self.forget_menu(slug)))
+        return self.part("projects", self.head("Projects", "newest first · figures are the last 7 days")
+                         + '<div class="mc-projects">%s</div>' % (
+                             "".join(cards) or '<p class="mc-empty">No project is registered yet. Add one below.</p>'),
+                         cls="mc-plain")
+
+    @staticmethod
+    def forget_menu(slug):
+        """The card's menu: the button the page script answers (data-forget)."""
+        return ('<details class="mc-menu icon"><summary aria-label="More: remove from list">⋯</summary>'
+                '<div class="mc-pop"><p>Removes this project from this list only: no file and no config is deleted.</p>'
+                '<button type="button" class="btn" data-forget="%s">Remove from list</button></div></details>' % esc(slug))
 
     def add_project_html(self):
         import talos_settings_projects as projects
         global_path = os.path.join(self.home, "talos.pipeline.json")
-        return self.part("add-project",
-                         '<h2>Add a project</h2><form id="add" class="mc-add card">'
+        return self.part("add-project", '<h2>Add a project</h2><p class="mc-sub">A folder holding .git. '
+                         '<code>talos.sh map</code> runs there, offline.</p><form id="add" class="mc-add">'
                          '<div class="addrow"><input name="path" placeholder="/absolute/path/to/a/checkout" '
                          'aria-label="Checkout path"><button type="button" class="btn" id="browse-btn" '
-                         'aria-expanded="false" aria-controls="browse">Browse\u2026</button>'
-                         '<button class="btn">Add</button></div>%s%s'
-                         '<p class="error" role="alert"></p></form>'
-                         % (projects.suggestions_html(global_path), projects.browser_html()))
+                         'aria-expanded="false" aria-controls="browse">Browse…</button>'
+                         '<button class="btn primary">Add</button></div>%s%s<p class="error" role="alert"></p></form>'
+                         % (projects.suggestions_html(global_path), projects.browser_html()), cls="mc-panel wide")
 
     def config_files_html(self):
         import talos_settings_projects as projects
-        global_path = os.path.join(self.home, "talos.pipeline.json")
-        entries = registry(self.home)
-        # Nothing on this page links a file, so each row only names it: a
-        # select with no submit would be a control that does nothing.
-        rows = "".join('<li data-file="%s"><code>%s</code></li>' % (esc(path), esc(path))
-                       for path in projects.unlinked(global_path, entries))
-        return self.part("config-files",
-                         '<h2>Config files not linked</h2><ul class="mc-config-files">%s</ul>'
-                         % (rows or "<li>None.</li>"))
+        return self.part("config-files", projects.unlinked_html(
+            self.scope, os.path.join(self.home, "talos.pipeline.json"), self.entries), cls="mc-panel narrow")
 
-    def fleet_parts(self):
-        parts = [self.ticker_html(), self.hero_html(), self.kpis_html(), self.pipeline_html(),
-                 self.lanes_html(), self.needs_html(), self.throughput_html(), self.tokens_html(),
-                 self.gates_html(), self.quality_html(), self.projects_html(), self.add_project_html(),
-                 self.config_files_html()]
-        return "".join(parts)
+    def shared_parts(self):
+        return [self.kpis_html(), self.pipeline_html(), self.lanes_html(), self.needs_html(), self.throughput_html(),
+                self.tokens_html(), self.gates_html(), self.quality_html()]
+
+    def fleet_parts(self, below=""):
+        """The fleet page's body; `below` is markup for the foot of its column."""
+        return '%s<main class="mc-main">%s%s</main>' % (self.ticker_html(), "".join(
+            [self.hero_html()] + self.shared_parts()
+            + [self.projects_html(), self.add_project_html(), self.config_files_html()]), below)
 
     def dashboard_parts(self):
         """The same deck for one project, without the three fleet-only parts."""
-        return "".join(p for p in [
-            self.ticker_html(), self.hero_html(), self.kpis_html(), self.pipeline_html(),
-            self.lanes_html(), self.needs_html(), self.throughput_html(), self.tokens_html(),
-            self.gates_html(), self.quality_html()])
+        return '%s<div class="mc-main">%s</div>' % (
+            self.ticker_html(), "".join([self.hero_html()] + self.shared_parts()))
 
 
 # ── the Settings panels ─────────────────────────────────────────────────────
+
+LAYER_NAMES = ("default", "global", "repo", "user-project", "env")
+PROFILE_TONES = ("cyan", "violet", "mint", "blue", "amber", "rose")
+RULE_TONES = {"fail": "pink", "warn": "amber", "attach": "blue"}
+SCOPE_TONES = {"role": "mint", "repo": "violet", "global": "blue"}
+SINKS = ("slack", "discord", "teams", "buzz", "cmd")
+
 
 def _json_value(value):
     if isinstance(value, (dict, list)):
@@ -1038,414 +1302,606 @@ def observer_entries(global_data, project_data):
     return [one for name, one in merged.items() if name]
 
 
+def skill_rows(root, home, roles):
+    """[{name, scope, role, shadowed}] of the skills a stage in `root` would get:
+    pipeline-skills.sh names each winner (#1356); the scopes below it that hold
+    the same name are what it shadows."""
+    script, found = os.path.join(HERE, "pipeline-skills.sh"), {}
+    env = dict(os.environ, TALOS_HOME=home, PWD=root)
+    for role in roles:
+        for line in run_lines(["bash", script, "list", role], root, env):
+            hit = re.match(r"skill=(\S+) scope=(\S+) path=", line)
+            if hit:
+                found.setdefault((hit.group(1), hit.group(2)), []).append(role)
+    out = []
+    for (name, scope), names in sorted(found.items()):
+        below = [other for other, path in (("repo", os.path.join(root, "skills")), ("global", os.path.join(home, "skills")))
+                 if ("role", "repo", "global").index(other) > ("role", "repo", "global").index(scope)
+                 and os.path.isfile(os.path.join(path, name, "SKILL.md"))]
+        out.append({"name": name, "scope": scope, "shadowed": below,
+                    "from": "role · " + ", ".join(names) if scope == "role" else scope + " skills/"})
+    return out
+
+
+def home_path(path):
+    """A path as a person writes it: ~ for the home directory."""
+    home = os.path.expanduser("~").rstrip("/")
+    return "~" + path[len(home):] if home and path.startswith(home + "/") else path
+
+
+def layer_badge(layer):
+    """The badge naming the layer a value comes from (the rail's legend)."""
+    return '<i class="mc-badge o-%s">%s</i>' % (esc(layer), esc(layer))
+
+
+def layer_legend():
+    return ('<div class="mc-legend"><h2>Where values come from</h2><p>Later layers win.</p><ul>%s</ul></div>'
+            % "".join('<li data-legend="%s">%s</li>' % (name, layer_badge(name)) for name in LAYER_NAMES))
+
+
+def profile_card(one, tone, live):
+    """One profile (AC11): what it runs on, each value with its layer."""
+    name = one["name"]
+    badges = ('<span class="mc-live"><i></i>active here</span>' if one["active"] else "") + "".join(
+        "<span>%s</span>" % esc(text) for text in (
+            "global default" if one["default"] else "",
+            "refused by the loader" if one["refused"] else "",
+            "max_parallel %s" % one["max_parallel"] if one["max_parallel"] else "") if text)
+    rows = "".join('<p data-field="%s"><span>%s</span><b>%s</b>%s</p>'
+                   % (key, label, esc(one[key][0] or ("-" if one["refused"] else "none")), layer_badge(one[key][1]))
+                   for key, label in (("runner", "Runner"), ("mode", "Mode"), ("endpoint", "Endpoint")))
+    score = one.get("score")
+    return ('<article class="mc-profile c-%s%s" data-profile="%s"><header><svg class="mc-core" width="84" height="84" '
+            'viewBox="0 0 92 92" aria-hidden="true"><circle class="mc-spin a" cx="46" cy="46" r="42"/>'
+            '<circle class="mc-spin b" cx="46" cy="46" r="33"/><circle class="c" cx="46" cy="46" r="20"/>'
+            '<circle class="d" cx="46" cy="46" r="7"/></svg><div class="mc-pills">%s</div></header><h3>%s</h3>'
+            '<div class="mc-model" data-field="model"><p><span>Model</span>%s</p><b>%s</b></div>'
+            '<div class="mc-rows">%s</div><div class="mc-judge" data-field="score"><span>judge avg</span><i class="%s"></i>'
+            '<b>%s</b></div><p class="mc-pills">%s</p><button type="button" class="btn" data-choose-profile="%s"%s>%s</button>'
+            '</article>'
+            % (tone, " chosen" if one["active"] else "", esc(name), badges, esc(name), layer_badge(one["model"][1]),
+               esc(one["model"][0] or ("-" if one["refused"] else "session default")), rows, vc(100 * score if score else 0),
+               "%.2f" % score if score is not None else "—",
+               "".join("<span>%s</span>" % esc(s) for s in one["stages"]) or "<span>base stages</span>",
+               esc(name), ' disabled title="A run is in flight; switch when it ends"' if live else "",
+               "✓ In use here" if one["active"] else "Use here"))
+
+
+def cascade_rows(data, show):
+    """AC12: one row per layer of `agents.profile`, then what they resolve to.
+    Each row badges its own layer; `--show` names the winner's."""
+    layers = data.get("layers") or {}
+    value, winner = show.get("agents.profile", ("", "default"))
+    slug = data.get("slug") or ""
+    files = {name: home_path(path) for name, path in (data.get("files") or {}).items()}
+
+    def says(key, where, name):
+        return "%s · %s" % ('%s = "%s"' % (name, layers[key]) if layers.get(key) else "no " + name, where)
+
+    rows = (("DEFAULT", "default", "", "agents.profile unset: the base agents keys"),
+            ("GLOBAL", "global", layers.get("global", ""), says("global", files.get("global", ""), "agents.profile")),
+            ("REPO", "repo", layers.get("repo", ""),
+             says("repo", "talos.pipeline.json", "agents.profile") if slug else "each project's own file"),
+            ("PROJECT", "user-project", layers.get("project", ""),
+             says("project", files.get("global", ""), 'projects["%s"].agents.profile' % slug) if slug
+             else "your own choice per project"),
+            ("ENV", "env", layers.get("env", ""),
+             "TALOS_PROFILE = %s" % layers["env"] if layers.get("env") else "TALOS_PROFILE unset"),
+            ("RESOLVED", winner, value, "profile=%s · runner=%s · model=%s" % (
+                value or "none", (show.get("agents.runner") or ("-",))[0] or "-",
+                (show.get("agents.model") or ("",))[0] or "session default")))
+    out = []
+    for name, layer, held, line in rows:
+        # `project` is an older spelling of the user-project layer.
+        wins = name == "RESOLVED" or layer == winner or (name == "PROJECT" and winner == "project")
+        state = "win" if wins else "set" if held else "dim"
+        tag = "in effect" if name == "RESOLVED" else "wins" if wins else "overridden" if held else "not set"
+        out.append('<li class="mc-cascade-row %s o-%s" data-layer="%s" data-origin="%s" data-value="%s"><b>%s</b>'
+                   '<span>%s</span><em>%s</em></li>'
+                   % (state, "resolved" if name == "RESOLVED" else esc(layer), name, esc(layer), esc(held), name,
+                      esc(line), tag))
+    return "".join(out)
+
+
+def stage_row(stage, data, show):
+    """One Stages row (AC13, AC16): what the stage runs on and when it runs."""
+    conds = (data.get("when") or {}).get(stage) or []
+    got = (data.get("resolved") or {}).get(stage) or {}
+    sources = (data.get("sources") or {}).get(stage) or {}
+    switched = show.get("roles.%s" % stage, ("", "default"))[0]
+    off = switched.lower() in ("false", "0", "no")
+    if stage == "threat":
+        on = '<span class="mc-always">%s</span>' % esc("when " + "+".join(conds) if conds else "risk areas")
+    elif not switched:
+        on = '<span class="mc-always">always on</span>'  # no roles.<stage> key: developer
+    else:
+        # aria-pressed is the stage being on; a condition is "runs when".
+        on = ('<button type="button" class="mc-switch" aria-pressed="%s" aria-label="Run the %s stage" '
+              'data-stage-switch="%s"><i></i><span>%s</span></button>'
+              % ("false" if off else "true", esc(stage), esc(stage), "off" if off else "on"))
+
+    def setting(name, shared):
+        for key in ("agents.roles.%s.%s" % (stage, name), shared):
+            if (show.get(key) or ("",))[0]:
+                return show[key][0]
+        return ""
+    model = got.get("model") or setting("model", "agents.model")
+    tone = {"opus": "violet", "sonnet": "cyan", "haiku": "blue"}.get(model, "mint" if model else "dim")
+    effort = got.get("effort") or setting("effort", "agents.effort")
+    lit = EFFORT_BARS.get(effort, 0)
+    timeout = setting("stage_timeout_s", "agents.stage_timeout_s")
+
+    def src(name):
+        return ' data-src="%s"' % esc(sources.get(name) or "default")
+    handle = ('<button type="button" class="mc-drag" data-move-stage="%s" title="Drag, or use the arrow keys" '
+              'aria-label="Move %s in the flow"><svg width="12" height="16" viewBox="0 0 12 16" aria-hidden="true">%s</svg>'
+              '</button>' % (esc(stage), esc(stage), "".join(
+                  '<circle cx="%d" cy="%d" r="1.4" fill="currentColor"/>' % (x, y) for y in (3, 8, 13) for x in (3, 9)))
+              if data.get("reorder") else "")
+    return ('<tr data-stage="%s" data-saves-to="repo"%s%s><td class="mc-move">%s</td><th scope="row"><b>%s</b><span>%s</span></th>'
+            '<td data-col="on">%s</td><td data-col="model"%s><span class="mc-model-pill c-%s">%s</span></td>'
+            '<td data-col="runner"%s>%s</td><td data-col="effort"%s><span class="mc-effort" data-effort="%d">%s</span>'
+            '<span>%s</span></td><td data-col="when">%s</td><td data-col="timeout"%s>%s</td></tr>'
+            % (esc(stage), ' class="off"' if off else "", ' draggable="true"' if handle else "", handle, esc(stage),
+               esc((data.get("texts") or {}).get(stage, "")), on, src("model"), tone, esc(model or "session default"),
+               src("runner"), esc(got.get("runner") or setting("runner", "agents.runner") or "default"),
+               src("effort"), lit,
+               "".join('<i%s></i>' % (' class="on"' if i < lit else "") for i in range(4)), esc(effort or "default"),
+               "".join('<span class="mc-when">%s</span>' % esc(c) for c in conds) or '<span class="mc-always">always</span>',
+               src("timeout"), esc(duration(as_int(timeout)) if as_int(timeout) else timeout or "default")))
+
+
 def settings_panels(data):
-    """The Mission Control Settings panels (AC11-AC16), from a dict:
-    show (--show map), profiles, active, layers ({name: value}), flow, when,
-    observers, observer_last ({name: text}), in_flight ([{issue, tokens}]),
-    max_tokens, warn_at, sinks,
-    events, skills, save_target, save_file, live, live_reason."""
+    """The Mission Control Settings panels (AC11-AC16), from a dict of the
+    loader's answers and the run records: see mc_settings_part()."""
     show = data.get("show") or {}
-    profiles = data.get("profiles") or []
-    active = data.get("active") or ""
     flow = data.get("flow") or list(DEFAULT_FLOW)
     when = data.get("when") or {}
-    layers = data.get("layers") or {}
-    out = []
+    slug = data.get("slug") or ""
+    part, head = Deck.part, Deck.head
+    out = [part("settings-hero", '<div><p class="mc-eyebrow">%s · CONTROL DECK</p><h1 class="mc-title">%s</h1>'
+                '<p class="mc-lead">What runs where. Changes stay staged in the save bar until you save.</p></div>'
+                % (esc((slug or "Global").upper()), "Settings" if slug else "Global settings"), cls="mc-hero")]
 
-    def layer(key):
-        found = show.get(key)
-        return (found[1] if found else "default"), (found[0] if found else "")
-
-    # 3. What runs in this project: four fact cards with their layer badge.
+    # What runs: four fact cards, each with the layer its value comes from.
     facts = []
-    for key, label in (("agents.profile", "Active profile"), ("agents.model", "Model"),
-                       ("run.max_lanes", "Max parallel"), ("agents.isolation", "Isolation")):
-        name, value = layer(key)
-        facts.append('<div class="mc-fact" data-fact="%s" data-layer="%s"><span>%s</span><b>%s</b>'
-                     '<i class="mc-badge %s">%s</i></div>'
-                     % (esc(key), esc(name), esc(label), esc(value or "-"), esc(name), esc(name)))
-    out.append('<section class="mc-part mc-facts" data-part="facts"><h2>What runs in this project</h2>'
-               '<div class="mc-facts-grid">%s</div></section>' % "".join(facts))
+    for key, label, unset in (("agents.profile", "Active profile", "none"), ("agents.model", "Model", "session default"),
+                              ("issues.max_parallel", "Max parallel", "-"), ("execution.isolation", "Isolation", "-")):
+        value, layer = show.get(key, ("", "default"))
+        facts.append('<div class="mc-fact o-%s" data-fact="%s" data-layer="%s"><span>%s</span><b>%s</b>%s</div>'
+                     % (esc(layer), key, esc(layer), label, esc(value or unset), layer_badge(layer)))
+    out.append(part("facts", '<h2>What runs %s</h2><div class="mc-facts">%s</div>'
+                    % ("in this project" if slug else "by default", "".join(facts)), cls="mc-plain"))
 
-    # 4. Profiles: one card per merged profile name, the project layer included.
-    cards = []
-    for name in profiles:
-        model_layer, model = layer("agents.profiles.%s.model" % name)
-        runner_layer, runner = layer("agents.profiles.%s.runner" % name)
-        stages = sorted({k.split(".")[4] for k in show
-                         if k.startswith("agents.profiles.%s.roles." % name)
-                         and len(k.split(".")) > 4})
-        cards.append('<article class="mc-profile" data-profile="%s">'
-                     '<div class="mc-core"><i></i><i></i><i></i></div>'
-                     '<h3>%s</h3><div class="mc-pills">%s%s%s</div>'
-                     '<p data-field="model">model <b>%s</b><i class="mc-badge %s">%s</i></p>'
-                     '<p data-field="runner">runner <b>%s</b><i class="mc-badge %s">%s</i></p>'
-                     '<p data-field="mode">mode <b>%s</b><i class="mc-badge %s">%s</i></p>'
-                     '<p data-field="endpoint">endpoint <b>%s</b><i class="mc-badge %s">%s</i></p>'
-                     '<p data-field="score">judge score <b>%s</b></p>'
-                     '<div class="mc-chips-row">%s</div>'
-                     '<button class="btn" data-choose-profile="%s">%s</button></article>'
-                     % (esc(name), esc(name),
-                        '<span class="pill">active here</span>' if name == active else "",
-                        '<span class="pill">global default</span>' if name == profiles[0] else "",
-                        '<span class="pill">max_parallel %s</span>' % esc(data.get("max_lanes", "4")),
-                        esc(model or "-"), esc(model_layer), esc(model_layer),
-                        esc(runner or "-"), esc(runner_layer), esc(runner_layer),
-                        esc(layer("agents.profiles.%s.mode" % name)[1] or "-"), esc(layer("agents.profiles.%s.mode" % name)[0]),
-                        esc(layer("agents.profiles.%s.mode" % name)[0]),
-                        esc(mask_url(layer("agents.profiles.%s.base_url" % name)[1]) or "-"),
-                        esc(layer("agents.profiles.%s.base_url" % name)[0]), esc(layer("agents.profiles.%s.base_url" % name)[0]),
-                        esc(data.get("scores", {}).get(name, "-")),
-                        "".join('<span class="mc-stage-chip">%s</span>' % esc(s) for s in stages),
-                        esc(name), "\u2713 In use here" if name == active else "Use here"))
-    cards.append('<article class="mc-profile new" data-profile="__new"><div class="mc-plus">+</div>'
-                 '<h3>New profile</h3></article>')
-    out.append('<section class="mc-part mc-profiles" data-part="profiles"><h2>Profiles</h2>'
-               '<div class="mc-profile-cards">%s</div></section>' % "".join(cards))
+    cards = "".join(profile_card(one, PROFILE_TONES[i % len(PROFILE_TONES)], data.get("live"))
+                    for i, one in enumerate(data.get("profiles") or []))
+    out.append(part("profiles", head("Profiles", "global definitions + this project's layer, as the loader merges them"
+                                     if slug else "global definitions") + '<div class="mc-profile-cards">%s'
+                    '<a class="mc-profile new c-cyan" data-profile="__new" href="#new-profile"><svg width="64" height="64" '
+                    'viewBox="0 0 64 64" aria-hidden="true"><circle class="mc-spin" cx="32" cy="32" r="28"/>'
+                    '<path d="M32 22v20M22 32h20"/></svg><b>New profile</b><span>name, runner, mode, model, endpoint</span></a>'
+                    '</div>' % cards, cls="mc-plain"))
 
-    # 5. Cascade: one row per layer, the winner and RESOLVED highlighted.
-    # --show names the user file's per-project layer `user-project`; on this
-    # page that is the PROJECT row. Each row badges its own layer, not the
-    # winner's.
-    winner = show.get("agents.profile", ("", "default"))[1]
-    row_layer = {"DEFAULT": "default", "GLOBAL": "global", "REPO": "repo",
-                 "PROJECT": "user-project", "ENV": "env"}
-    rows = []
-    for name in ("DEFAULT", "GLOBAL", "REPO", "PROJECT", "ENV", "RESOLVED"):
-        key = name.lower()
-        value = layers.get(key, "")
-        origin = row_layer.get(name, winner)
-        if name == "RESOLVED":
-            value = show.get("agents.profile", ("", ""))[0]
-            origin = winner
-        # `project` is an older spelling of the user-project layer.
-        wins = origin == winner or (name == "PROJECT" and winner == "project")
-        state = "win" if (name == "RESOLVED" or wins or (name == "DEFAULT" and winner == "default")) else (
-            "set" if value else "dim")
-        rows.append('<li class="mc-cascade-row %s" data-layer="%s" data-origin="%s" data-value="%s">'
-                    '<span>%s</span><b>%s</b><i class="mc-badge">%s</i><span class="mc-spark-path"></span></li>'
-                    % (state, name, esc(origin), esc(value), name, esc(value or "-"), esc(origin)))
-    out.append('<section class="mc-part mc-cascade" data-part="cascade"><h2>Profile cascade</h2>'
-               '<ol class="mc-cascade">%s</ol></section>' % "".join(rows))
+    out.append(part("cascade", head("Cascade", "agents.profile · which layer wins")
+                    + '<ol class="mc-cascade">%s</ol>' % cascade_rows(data, show)))
 
-    # 6. Stages: resolved flow order, a button switch, effort meter, runs when.
-    stage_rows = []
-    for stage in flow:
-        conds = when.get(stage) or []
-        if stage == "developer":
-            on = '<span class="mc-always">always on</span>'
-        elif stage == "threat":
-            on = '<span class="mc-always">when %s</span>' % esc("+".join(conds) or "condition")
-        else:
-            # aria-pressed is the stage being on (a role the config disables
-            # reads off); a condition is the separate "runs when" column. A
-            # stage with no roles.<stage> key always runs and gets no switch.
-            value = layer("roles.%s" % stage)[1]
-            if not value:
-                on = '<span class="mc-always">always on</span>'
-            else:
-                pressed = "false" if value in ("false", "0", "no") else "true"
-                on = ('<button type="button" class="mc-switch" aria-pressed="%s" aria-label="Run the %s stage" '
-                      'data-stage-switch="%s"><span>%s</span></button>'
-                      % (pressed, esc(stage), esc(stage), "on" if pressed == "true" else "off"))
-        effort_value = layer("agents.roles.%s.effort" % stage)[1] or ""
-        effort = EFFORT_BARS.get(effort_value, 0)
-        stage_rows.append('<tr data-stage="%s" data-saves-to="repo"><th>%s<span class="mc-drag">\u2237</span></th>'
-                          '<td data-col="on">%s</td><td data-col="model">%s</td><td data-col="runner">%s</td>'
-                          '<td data-col="effort"><span class="mc-effort" data-effort="%d">%s</span>%s</td>'
-                          '<td data-col="when">%s</td><td data-col="timeout">%s</td></tr>'
-                          % (esc(stage), esc(stage), on, esc(layer("agents.roles.%s.model" % stage)[1] or "-"),
-                             esc(layer("agents.roles.%s.runner" % stage)[1] or "-"), effort,
-                             "".join('<i class="%s"></i>' % ("on" if i < effort else "") for i in range(4)),
-                             esc(effort_value or "default"),
-                             esc("+".join(conds) if conds else "always"),
-                             esc(layer("agents.roles.%s.stage_timeout_s" % stage)[1] or "-")))
-    flow_chips = ('<div class="mc-flow-strip">%s</div>' % " \u2192 ".join(
-        '<span class="mc-chip">%s</span>' % esc(s) for s in flow))
-    out.append('<section class="mc-part mc-stages" data-part="stages"><h2>Stages</h2>%s'
-               '<table class="mc-stages-table"><tr><th>Stage</th><th>On</th><th>Model</th><th>Runner</th>'
-               '<th>Effort</th><th>Runs when</th><th>Timeout</th></tr>%s</table>'
-               '<p class="mc-repo-keys" data-repo-keys="pipeline.stages pipeline.stage_when">'
-               'pipeline.stages and pipeline.stage_when are repo keys: a change to them always saves to '
-               'this project, committed.</p></section>' % (flow_chips, "".join(stage_rows)))
+    # Stages: the flow as chips, then one row per stage in its order.
+    problem = data.get("flow_problem") or ""
+    chips = "".join('<li data-flow="%s" class="%s%s">%s</li>'
+                    % (esc(s), "conditional" if when.get(s) else "", " off" if show.get("roles.%s" % s, ("",))[0].lower()
+                       in ("false", "0", "no") else "", esc(s)) for s in flow)
+    out.append(part("stages", '<div class="mc-head"><div><h2>Stages</h2><p class="mc-sub">%s A stage that sets nothing '
+                    'takes the value above it.</p></div><button type="button" class="btn" data-show-sources '
+                    'aria-pressed="false">Show sources</button></div><div class="mc-flow-strip%s"><b>FLOW %s</b><ol>%s</ol>'
+                    '<p class="mc-flow-problem" role="status">%s</p><p class="mc-repo-keys" '
+                    'data-repo-keys="pipeline.stages pipeline.stage_when">pipeline.stages and pipeline.stage_when are repo '
+                    'keys: a change to them always saves to this project, committed.%s</p></div>'
+                    '<table class="mc-stages-table"><thead><tr><th><span class="mc-sr">Order</span></th><th>Stage</th>'
+                    '<th>On</th><th>Model</th><th>Runner</th><th>Effort</th><th>Runs when</th><th>Timeout</th></tr></thead>'
+                    '<tbody>%s</tbody></table>'
+                    % ("Resolved from %s." % esc(data["active"]) if data.get("active") else "What each stage runs on.",
+                       " invalid" if problem else "", "✗" if problem else "✓", chips, esc(problem),
+                       " Drag a row to reorder it." if data.get("reorder") else "",
+                       "".join(stage_row(stage, data, show) for stage in flow))))
 
-    # 7. Observers: one card per entry, or the empty state.
-    observers = data.get("observers") or []
-    results = data.get("observer_last") or {}
-    if observers:
-        obs_cards = "".join(
-            '<article class="mc-observer" data-observer="%s"><h3>%s <small>timeout %ss</small></h3>'
-            '<div class="mc-chips-row">%s</div><ul class="mc-rules">%s</ul><p>on_error %s</p>'
-            '<p class="mc-last">%s</p></article>'
-            % (esc(one.get("name")), esc(one.get("name")), esc(one.get("timeout_s", "-")),
-               "".join('<span class="mc-stage-chip">%s</span>' % esc(s) for s in (one.get("stages") or [])),
-               "".join('<li class="mc-rule %s" data-rule="%s">%s: %s</li>'
-                       % (esc(v), esc(k), esc(k), esc(v))
-                       for k, v in sorted((one.get("on_findings") or {}).items())),
-               esc(one.get("on_error", "-")), esc(results.get(str(one.get("name")), "clean")))
-            for one in observers)
-    else:
-        obs_cards = '<p class="mc-empty" data-empty="observers">No observers yet. Add one to watch a stage.</p>'
-    out.append('<section class="mc-part mc-observers" data-part="observers"><h2>Observers</h2>%s'
-               '</section>' % obs_cards)
+    # Observers: one card per entry, or the empty state.
+    results, cards = data.get("observer_last") or {}, []
+    for one in data.get("observers") or []:
+        name = str(one.get("name"))
+        last, tone = results.get(name, ("no result recorded", "dim"))
+        if not isinstance(one.get("collect"), str) or not one["collect"].strip():
+            last, tone = "ignored: collect is missing", "pink"  # pipeline-config.sh drops it
+        rules = "".join('<li class="mc-rule c-%s" data-rule="%s">%s → %s</li>'
+                        % (RULE_TONES.get(str(v), "dim"), esc(k), esc(k), esc(v))
+                        for k, v in sorted((one.get("on_findings") or {}).items()))
+        cards.append('<article class="mc-observer c-%s" data-observer="%s"><header><h3>%s%s</h3><span>timeout %s</span></header>'
+                     '<p class="mc-pills"><em>stages</em>%s</p>%s<p class="mc-onerror">on_error %s</p><p class="mc-last">%s</p></article>'
+                     % (tone, esc(name), EYE_SVG, esc(name),
+                        "%ss" % esc(one["timeout_s"]) if one.get("timeout_s") else "default",
+                        "".join('<span class="mc-stage-chip">%s</span>' % esc(s) for s in (one.get("stages") or ["*"])),
+                        '<ul class="mc-rules"><li>on_findings</li>%s</ul>' % rules if rules else "",
+                        esc(one.get("on_error") or "default"), esc(last)))
+    out.append(part("observers", '<div class="mc-head"><div><h2>Observers</h2><p class="mc-sub">Commands that watch a stage '
+                    'and report findings. Repo key <code>observers</code>; off until a project adds one.</p></div>%s</div>%s'
+                    % ('<a class="btn dashed" href="#sec-observers">+ Add observer</a>' if slug else "",
+                       '<div class="mc-observers">%s</div>' % "".join(cards) if cards else
+                       '<p class="mc-empty" data-empty="observers">No observers yet. Add one to watch a stage.</p>')))
 
-    # 8. Limits & spend: a bar per in-flight issue against the cap.
-    cap = as_int(data.get("max_tokens") or 0)
-    warn = float(data.get("warn_at") or 0.8)
+    # Limits & spend: a bar per in-flight issue against the cap.
+    cap, warn = as_int(data.get("max_tokens") or 0), float(data.get("warn_at") or 0.8)
+    top = cap or max([one["tokens"] for one in data.get("in_flight") or []] or [1]) or 1
     bars = []
     for one in data.get("in_flight") or []:
-        tokens = as_int(one.get("tokens"))
-        pct = int(100.0 * tokens / cap) if cap else 0
-        state = "budget-blocked" if cap and tokens >= cap else ("warn" if cap and tokens >= warn * cap else "")
-        bars.append('<li data-issue="%d" data-tokens="%d" class="%s"><span>#%d</span>'
-                    '<i class="%s"></i><b>%s / %s</b></li>'
-                    % (one["issue"], tokens, state, one["issue"], Deck.vc(min(100, pct)),
-                       short_count(tokens), short_count(cap)))
-    out.append('<section class="mc-part mc-limits" data-part="limits"><h2>Limits &amp; spend</h2>'
-               '<p>tokens per issue <b>%s</b> \u00b7 warn at <b>%d%%</b></p>'
-               '<ul class="mc-spend %s" data-warn="%d">%s</ul></section>'
-               % (short_count(cap) if cap else "unset", int(100 * warn), Deck.vc(int(100 * warn)),
-                  int(100 * warn), "".join(bars)))
+        state, tone = ("budget-blocked", "pink") if cap and one["tokens"] >= cap else (
+            ("warn", "amber") if cap and one["tokens"] >= warn * cap else ("", "cyan"))
+        bars.append('<li data-issue="%d" data-tokens="%d" class="%s c-%s"><span>#%d</span><i class="%s"></i><b>%s</b>%s</li>'
+                    % (one["issue"], one["tokens"], state, tone, one["issue"], vc(100.0 * one["tokens"] / top),
+                       short_count(one["tokens"]), "<em>budget-blocked</em>" if state == "budget-blocked" else ""))
+    out.append(part("limits", '<h2>Limits &amp; spend</h2><p class="mc-sub">limits.tokens_per_issue <b>%s</b> · warn_at '
+                    '<b>%g</b>.%s</p><ul class="mc-spend %s" data-warn="%d"%s>%s</ul>%s'
+                    % (short_count(cap) if cap else "unset", warn,
+                       " An issue over the cap is budget-blocked." if cap else " With no cap, no issue is stopped for its tokens.",
+                       vc(100 * warn), int(100 * warn), "" if cap else " data-uncapped",
+                       "".join(bars) or '<li class="mc-empty">No issue is in flight.</li>',
+                       '<p class="mc-warnkey">┆ warn at %d%%</p>' % int(100 * warn) if cap and bars else ""),
+                    cls="mc-panel half"))
 
-    # 9. Notifications: the sinks, lit when configured, and the event chips.
-    sinks = data.get("sinks") or {}
-    events = data.get("events") or []
-    out.append('<section class="mc-part mc-notifications" data-part="notifications"><h2>Notifications</h2>'
-               '<div class="mc-sinks">%s</div><div class="mc-chips-row">%s</div></section>'
-               % ("".join('<span class="mc-sink %s" data-sink="%s">%s</span>'
-                          % ("lit" if sinks.get(name) else "", esc(name), esc(name))
-                          for name in ("slack", "discord", "teams", "buzz", "cmd")),
-                  "".join('<span class="mc-chip%s" data-event="%s">%s</span>'
-                          % (" on" if (not events or name in events) else "", esc(name), esc(name))
-                          for name in dict.fromkeys(["merged", "blocked", "budget", "digest"] + events))))
+    # Notifications: the sinks, lit when configured, and the event chips.
+    sinks, events = data.get("sinks") or {}, data.get("events") or []
+    out.append(part("notifications", '<h2>Notifications</h2><p class="mc-sub">Where messages go, and which events send one. '
+                    'No event picked means all.</p><ul class="mc-sinks">%s</ul><h3>notifications.events</h3><div class="mc-events">%s</div>'
+                    % ("".join('<li class="%s" data-sink="%s"><i></i>%s<span class="mc-sr">%s</span></li>'
+                               % ("lit" if sinks.get(name) else "", name, name,
+                                  " configured" if sinks.get(name) else " not configured") for name in SINKS),
+                       "".join('<button type="button" class="%s" data-event="%s" aria-pressed="%s">%s</button>'
+                               % ("on" if name in events else "", esc(name), "true" if name in events else "false", esc(name))
+                               for name in dict.fromkeys(["merged", "blocked", "budget", "digest"] + events))),
+                    cls="mc-panel half"))
 
-    # 10. Resolved values: the key / value / layer list from --show.
-    resolved = "".join('<tr data-resolved-key="%s" data-resolved-layer="%s"><th>%s</th><td>%s</td>'
-                       '<td>%s</td></tr>'
-                       % (esc(k), esc(v[1]), esc(k), esc(mask_url(v[0])), esc(v[1]))
-                       for k, v in sorted(show.items()))
-    out.append('<section class="mc-part mc-resolved" data-part="resolved"><h2>Resolved values</h2>'
-               '<input type="search" aria-label="Filter keys" data-filter="resolved" '
-               'aria-controls="resolved-values" placeholder="Filter keys">'
-               '<table class="mc-resolved-table" id="resolved-values">%s</table></section>' % resolved)
+    # Resolved values: the key / value / layer list from --show.
+    out.append(part("resolved", head("Resolved values", "pipeline-config.sh --show") + '<input type="search" '
+                    'aria-label="Filter keys" data-filter="resolved" aria-controls="resolved-values" placeholder="filter keys">'
+                    '<div class="mc-scroll" tabindex="0" role="region" aria-label="Resolved values"><table id="resolved-values">%s</table></div>'
+                    % "".join('<tr data-resolved-key="%s" data-resolved-layer="%s"><th scope="row">%s</th><td>%s</td>'
+                              '<td class="o-%s">%s</td></tr>' % (esc(k), esc(v[1]), esc(k), esc(mask_url(v[0])), esc(v[1]), esc(v[1]))
+                              for k, v in sorted(show.items())), cls="mc-panel half deep"))
 
-    # 11. Skills: the winning skill per name and the ones it shadows.
-    skills = data.get("skills") or []
-    skill_rows = "".join('<li data-skill="%s" data-scope="%s"><b>%s</b><span>%s</span>%s</li>'
-                         % (esc(one.get("name")), esc(one.get("scope")),
-                            esc(one.get("name")), esc(one.get("scope")),
-                            "".join('<s>%s</s>' % esc(s) for s in one.get("shadowed") or []))
-                         for one in skills)
-    out.append('<section class="mc-part mc-skills" data-part="skills"><h2>Skills</h2>'
-               '<ul class="mc-skills">%s</ul></section>' % skill_rows)
-
+    # Skills: the winning skill per name and the ones it shadows.
+    out.append(part("skills", '<h2>Skills</h2><p class="mc-sub">One skill per name: role, then repo, then global wins.</p><ul>%s</ul>'
+                    % ("".join('<li data-skill="%s" data-scope="%s"><b>%s</b><span class="c-%s">%s</span>%s</li>'
+                               % (esc(one["name"]), esc(one["scope"]), esc(one["name"]), SCOPE_TONES.get(one["scope"], "dim"),
+                                  esc(one["from"]), "<p>shadows %s</p>" % ", ".join("<s>%s</s>" % esc(s) for s in one["shadowed"])
+                                  if one["shadowed"] else "") for one in data.get("skills") or [])
+                       or '<li class="mc-empty">No skill is installed in any scope.</li>'), cls="mc-panel half"))
     return "".join(out)
 
 
 # ── the shared stylesheet ───────────────────────────────────────────────────
 
 # The Mission Control tokens live in talos_ui (TOKENS_LIGHT/TOKENS_DARK), so the
-# one token block stays one block; this is the deck's own rules.
+# one token block stays one block; these are the deck's own rules. A c-<tone> or
+# o-<layer> class picks --c, the colour the element and its children draw in.
+TONES = ("cyan", "violet", "mint", "amber", "pink", "rose", "blue")
+LAYER_TONES = {"default": "--faint", "global": "--mc-blue", "repo": "--mc-violet", "project": "--mc-violet",
+               "user-project": "--mc-mint", "env": "--mc-amber", "resolved": "--mc-cyan"}
+
 MC_CSS = (
-    # The deck's own surface: the dark background with its 56 px grid.
-    ".mc-part,.mc-savebar{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:18px;"
-    "padding:16px 18px;margin:0 0 16px;color:var(--mc-ink)}"
-    ".mc-part{background-image:linear-gradient(var(--mc-grid) 1px,transparent 1px),"
+    "".join(".c-%s{--c:var(--mc-%s)}" % (t, t) for t in TONES) + ".c-dim{--c:var(--faint)}"
+    + "".join(".o-%s{--c:var(%s)}" % one for one in LAYER_TONES.items()) +
+    # The page: the 56 px grid, the full-width header and strip, the deck column.
+    "body:has(.mc-main){padding:0;background-image:linear-gradient(var(--mc-grid) 1px,transparent 1px),"
     "linear-gradient(90deg,var(--mc-grid) 1px,transparent 1px);background-size:56px 56px}"
-    ".mc-part h2{font:700 0.8125rem var(--mono);letter-spacing:.14em;text-transform:uppercase;"
-    "color:var(--faint);margin:0 0 10px}"
-    ".mc-part h1{font-size:1.5rem;margin:2px 0 4px}"
-    ".mc-eyebrow{font:700 0.75rem var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--mc-cyan);margin:0}"
-    ".mc-hero-line{color:var(--muted);margin:0 0 10px}"
-    ".mc-hero-actions{display:flex;flex-wrap:wrap;gap:8px}"
-    # The header pieces
-    ".mc-contents{display:contents}"
-    "header.top [data-piece],header [data-piece]{display:inline-flex;align-items:center;gap:6px}"
-    # Ticker
-    ".mc-ticker{list-style:none;margin:0;padding:0;display:grid;gap:2px;max-height:220px;overflow:hidden}"
-    ".mc-ticker li{display:grid;grid-template-columns:max-content max-content max-content minmax(0,1fr);"
-    "gap:8px;align-items:center;font-size:0.8125rem;padding:3px 0;border-top:1px solid var(--mc-line)}"
-    ".mc-ticker li:first-child{border-top:0}.mc-ticker time{font-family:var(--mono);color:var(--muted)}"
-    ".mc-dot{width:8px;height:8px;border-radius:50%;background:var(--mc-cyan)}"
-    ".mc-dot.mint{background:var(--mc-mint)}.mc-dot.pink{background:var(--mc-pink)}.mc-dot.violet{background:var(--mc-violet)}"
-    ".mc-tag{font:700 0.75rem var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}"
-    ".mc-line{overflow-wrap:anywhere;color:var(--muted)}"
+    ".wrap:has(>.mc-main){max-width:none;padding:0}"
+    ".mc-main,main.mc-main{max-width:1440px;margin:0 auto;padding:32px 32px 64px;display:flex;flex-wrap:wrap;gap:24px 16px;"
+    "align-items:stretch;overflow:visible}"
+    "#messages:empty{display:none}header.top,.mc-strip{margin-bottom:0}"
+    ".mc-sr,.mc-contents>h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}"
+    # A part is a region of the deck; mc-panel gives it a surface.
+    "section.mc-part{flex:1 1 100%;min-width:0;background:none;border:0;border-radius:0;padding:0;margin:0;color:var(--ink);scroll-margin-top:96px}"
+    "section.mc-panel{padding:24px;border-radius:20px;background:var(--panel);border:1px solid var(--line)}"
+    "section.mc-panel.deep{background:var(--mc-deep)}section.mc-panel.hollow{border-style:dashed}"
+    "section.mc-panel.wide{flex:999 1 560px}section.mc-panel.half{flex:1 1 420px}section.mc-panel.narrow{flex:1 1 360px}"
+    "section.mc-sec-lanes.wide{flex-basis:640px}section.mc-sec-throughput.half{flex-basis:520px}"
+    "section.mc-sec-needs{flex:1 1 340px}"
+    ".mc-part h2,.mc-config h2{margin:0;display:block;font:600 1.25rem/1.3 var(--disp);letter-spacing:-.01em;text-transform:none;color:inherit}"
+    ".mc-part h3{margin:0}.mc-part p,.mc-part dl,.mc-part dd{margin:0}.mc-part ul,.mc-part ol{list-style:none;margin:0;padding:0}"
+    ".mc-part code{font-size:.9375em;color:var(--ink)}.mc-part em{font-style:normal}"
+    ".mc-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;margin-bottom:18px}"
+    ".mc-part .mc-sub{margin-top:4px;font-size:0.8125rem;color:var(--muted);max-width:76ch}"
+    ".mc-note,.mc-key,.mc-foot{font:400 0.75rem var(--mono);color:var(--muted)}.mc-part .mc-foot{margin-top:12px;color:var(--faint)}"
+    ".mc-key{display:flex;flex-wrap:wrap;gap:6px 16px}.mc-key span{display:inline-flex;align-items:center;gap:6px}"
+    ".mc-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--c)}.mc-dot.hollow{background:none;border:1px solid var(--mc-dash)}"
+    ".mc-ico{flex:none}.mc-empty{color:var(--muted);font-size:0.875rem}"
+    ".mc-part b[class^=c-],.mc-part dd[class^=c-]{color:var(--c,inherit)}"
+    # Controls: 44 px, one look.
+    ".mc-part a,.mc-part button,.mc-part summary,.mc-part input,.mc-part select,#savebar button{min-height:44px;min-width:44px}"
+    ".mc-part .btn,#savebar .btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:0 18px;border-radius:10px;"
+    "border:1px solid var(--line-2);background:var(--raised);color:var(--ink);font:600 0.875rem var(--sans);text-decoration:none}"
+    ".mc-part .btn:hover{border-color:var(--mc-cyan);box-shadow:none;text-decoration:none}"
+    ".mc-part .btn.primary,#savebar .btn.primary{border-color:transparent;background:var(--mc-cyan);color:var(--bg);font-weight:700}"
+    ".mc-part .btn.dashed{border-style:dashed}"
+    ".mc-part input,.mc-part select{padding:0 14px;border-radius:10px;border:1px solid var(--line-2);background:var(--panel-2);color:var(--ink);font:400 0.875rem var(--mono)}"
+    ".mc-segs{display:inline-flex;gap:4px;padding:3px;border:1px solid var(--line-2);border-radius:12px;background:var(--panel-2)}"
+    ".mc-part .mc-seg{display:inline-grid;place-items:center;padding:0 12px;border-radius:9px;color:var(--muted);font:600 0.75rem var(--mono);text-decoration:none}"
+    ".mc-part .mc-seg:hover{color:var(--ink)}"
+    ".mc-menu{position:relative}.mc-part .mc-menu summary{list-style:none;margin:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:10px;"
+    "border-radius:10px;border:1px solid var(--line-2);background:var(--raised);color:var(--muted);font:600 0.875rem var(--sans)}"
+    ".mc-menu summary::-webkit-details-marker{display:none}"
+    ".mc-part .mc-menu.wide summary{padding:0 20px;background:var(--mc-live);border-color:var(--mc-live-line);color:var(--mc-live-ink);animation:mc-breathe 3s ease-in-out infinite}"
+    ".mc-menu .mc-pop{position:absolute;right:0;top:calc(100% + 8px);z-index:12;width:min(340px,84vw);display:grid;gap:10px;padding:14px;border-radius:12px;"
+    "background:var(--panel-2);border:1px solid var(--line-2);box-shadow:var(--sh-2);font-size:0.8125rem;color:var(--muted)}"
+    ".mc-pop code{display:block;padding:10px 12px;border-radius:8px;background:var(--bg);overflow-wrap:anywhere;font:400 0.8125rem/1.5 var(--mono);user-select:all}"
+    # The header (#1339's pieces, in the canvas's look).
+    "header.top,header:has(>.mc-contents){display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;margin:0;padding:14px 32px;border-bottom:1px solid var(--line);background:var(--mc-top)}"
+    ".mc-contents{display:contents}header [data-piece]{flex:none}"
+    ".brand{gap:10px;min-height:44px;font:700 1rem var(--disp);letter-spacing:.28em;text-transform:uppercase}.brand svg{width:36px;height:36px}"
+    "header .dd-btn,header .picker summary,header .saves-to select{min-height:44px;border-radius:10px;border-color:var(--line-2);background:var(--panel-2);box-shadow:none;font:500 0.875rem var(--mono)}"
+    "header .tabs{gap:4px;padding:3px;border-color:var(--line-2);border-radius:12px;background:var(--panel-2)}"
+    "header .tabs .tab{min-height:44px;padding:0 16px;border-radius:9px}"
+    "header .tabs .tab[aria-current=page]{box-shadow:inset 0 0 0 1px var(--mc-live-line)}"
+    "header .themes{padding:3px;border-radius:12px;border-color:var(--line-2);background:var(--panel-2)}"
+    "header .themes a,header .themes button{display:inline-grid;place-items:center;min-height:44px;min-width:44px;border-radius:9px;font:500 0.75rem var(--sans)}"
+    "header [data-piece=meta]{margin-left:auto}header [data-piece=meta] .meta{margin:0;font:400 0.75rem var(--mono);color:var(--faint)}"
+    # The map's header has more pieces: what wraps stays on the right, where it was.
+    ".mc-contents>[data-piece=lanes-live]{margin-left:auto}"
+    ".mc-below .kpi{border-radius:var(--r)}"
+    "header .livepill{gap:10px;min-height:44px;padding:0 14px;background:var(--mc-live);border:1px solid var(--mc-live-line);color:var(--mc-live-ink);font:500 0.8125rem var(--mono)}"
+    "header .livepill i{width:8px;height:8px;border-radius:50%;background:var(--mc-cyan);box-shadow:0 0 0 0 var(--mc-cyan)}"
+    ".mc-contents>.pill{display:block;max-width:20rem;overflow:hidden;text-overflow:ellipsis;font-weight:500}"
+    ".mc-contents>.pill .dot{display:inline-block;margin-right:6px}"
+    # The event ticker: two copies side by side, so half the track is one loop.
+    "section.mc-strip{overflow:hidden;border-bottom:1px solid var(--line);background:var(--mc-top)}"
+    ".mc-marquee{display:flex;width:max-content;min-width:200%;animation:mc-marquee 60s linear infinite}"
+    ".mc-strip:hover .mc-marquee,.mc-strip:focus-within .mc-marquee{animation-play-state:paused}"
+    ".mc-marquee ul{flex:1 0 auto;display:flex}"
+    ".mc-marquee li{display:flex;align-items:center;gap:8px;padding:10px 22px;border-right:1px solid var(--line);white-space:nowrap;font:400 0.8125rem var(--mono);color:var(--ink)}"
+    ".mc-marquee time{color:var(--faint)}.mc-marquee .mc-dot{width:6px;height:6px;box-shadow:0 0 8px var(--c)}"
+    # Hero
+    ".mc-hero{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:24px}"
+    ".mc-part .mc-eyebrow{font:500 0.75rem var(--mono);letter-spacing:.3em;color:var(--mc-cyan);overflow-wrap:anywhere}"
+    ".mc-part .mc-title{margin:10px 0 6px;font:700 clamp(2.5rem,6vw,4rem)/1 var(--disp);letter-spacing:-.03em;color:var(--ink);overflow-wrap:anywhere}"
+    ".mc-lead{color:var(--muted)}.mc-lead b{font-family:var(--mono);font-weight:500}.mc-hero-actions{display:flex;flex-wrap:wrap;gap:12px}"
     # KPI tiles
-    ".mc-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}"
-    ".mc-kpi{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:16px;padding:14px 16px;"
-    "display:flex;flex-direction:column;gap:4px;position:relative;overflow:hidden}"
-    ".mc-kpi.amber{border-color:var(--mc-amber)}"
-    ".mc-kpi-label{font:600 0.8125rem var(--sans);color:var(--muted)}"
-    ".mc-kpi b{font:650 1.75rem/1.1 var(--mono);font-variant-numeric:tabular-nums}"
-    ".mc-kpi small{font-size:0.8125rem;color:var(--muted)}"
-    ".mc-meter{display:flex;gap:3px}.mc-meter i{flex:1;height:8px;border-radius:4px;background:var(--mc-line)}"
-    ".mc-meter i.on{background:var(--mc-cyan)}"
-    ".mc-spark{width:100%;height:32px}.mc-spark polyline{fill:none;stroke:var(--mc-cyan);stroke-width:2;"
-    "stroke-dasharray:400;stroke-dashoffset:400;animation:mc-draw 1.2s ease forwards}"
-    "@keyframes mc-draw{to{stroke-dashoffset:0}}"
-    # Pipeline
-    ".mc-flow{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch;overflow-x:visible}"
-    ".mc-node{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:14px;padding:10px 12px;"
-    "min-width:120px;display:flex;flex-direction:column;gap:4px;position:relative}"
-    ".mc-node.conditional{border-style:dashed;border-color:var(--mc-violet)}"
-    ".mc-node.merge{border-color:var(--mc-mint)}"
-    ".mc-node-name{font:700 0.8125rem var(--mono);text-transform:uppercase;letter-spacing:.06em}"
-    ".mc-node b{font:650 1.5rem/1 var(--mono)}"
-    ".mc-when{font-size:0.75rem;color:var(--mc-violet)}"
-    ".mc-obs-badge{font-size:0.75rem;color:var(--mc-amber);border:1px solid var(--mc-amber);border-radius:999px;padding:1px 8px;align-self:flex-start}"
-    ".mc-chips{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px}"
-    ".mc-issue-chip{font:650 0.75rem var(--mono);background:var(--accent-bg);color:var(--mc-cyan);border:1px solid var(--mc-cyan);border-radius:999px;padding:1px 8px}"
-    ".mc-avg{font-size:0.75rem;color:var(--muted)}"
-    ".mc-facts{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:12px;font-size:0.8125rem;color:var(--muted)}"
-    ".mc-node::after{content:\"\";position:absolute;right:-10px;top:50%;width:10px;height:2px;background:var(--mc-line)}"
-    ".mc-node:last-child::after{display:none}"
-    ".mc-node.live::before{content:\"\";position:absolute;left:0;top:0;width:6px;height:6px;border-radius:50%;"
-    "background:var(--mc-cyan);animation:mc-travel 1.6s linear infinite}"
-    "@keyframes mc-travel{from{left:0}to{left:100%}}"
+    ".mc-part.mc-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}"
+    ".mc-kpi{position:relative;display:flex;flex-direction:column;min-height:190px;padding:20px 20px 0;border-radius:16px;background:var(--panel);border:1px solid var(--line);overflow:hidden}"
+    ".mc-kpi::before,.mc-fact::before{content:\"\";position:absolute;top:0;left:20px;right:20px;height:1px;background:var(--c)}"
+    ".mc-kpi-top{display:flex;justify-content:space-between;gap:8px;font:500 0.75rem var(--mono);color:var(--muted)}"
+    ".mc-kpi-top span{letter-spacing:.14em;text-transform:uppercase}.mc-kpi-top em{font-weight:600;color:var(--c,inherit);text-align:right}"
+    ".mc-part .mc-kpi-value{display:flex;align-items:baseline;gap:8px;margin-top:10px;font:500 0.875rem var(--mono);color:var(--muted)}"
+    ".mc-kpi b{font:700 2.75rem/1 var(--disp);letter-spacing:-.02em;color:var(--ink)}"
+    ".mc-part .mc-kpi-note{margin:6px 0 auto;font-size:0.8125rem;color:var(--muted);overflow-wrap:anywhere}"
+    ".mc-spark{display:block;width:calc(100% + 40px);height:52px;margin:10px -20px 0}"
+    ".mc-spark .area{fill:var(--c);fill-opacity:.1}.mc-spark .line{fill:none;stroke:var(--c);stroke-width:2;stroke-linejoin:round;stroke-dasharray:700;animation:mc-draw 2.4s ease-out both}"
+    ".mc-slots{display:flex;gap:6px;margin:14px 0 20px}.mc-slots i{flex:1;height:10px;border-radius:3px;background:var(--mc-off)}"
+    ".mc-slots i.on{background:var(--c);box-shadow:0 0 10px color-mix(in srgb,var(--c) 50%,transparent)}"
+    # Pipeline: each node draws its own half of the two connectors beside it,
+    # so a wrapped row never reaches past its own edge.
+    ".mc-flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:24px 0}"
+    ".mc-node{position:relative;min-width:0;display:flex;flex-direction:column;align-items:center;gap:8px;padding:0 4px;text-align:center}"
+    ".mc-node::before,.mc-node::after{content:\"\";position:absolute;top:26px;height:12px;--rail:var(--mc-off);"
+    "background:linear-gradient(var(--rail),var(--rail)) 0 50%/100% 2px no-repeat}"
+    ".mc-node::before{left:0;right:calc(50% + 34px)}.mc-node::after{left:calc(50% + 34px);right:0}"
+    ".mc-node:first-child::before,.mc-node:last-child::after{display:none}"
+    ".mc-node.live::after,.mc-node.fed::before{--rail:color-mix(in srgb,var(--mc-cyan) 53%,transparent);"
+    "background:radial-gradient(circle,var(--mc-cyan) 0 4px,transparent 6px) -14px 50%/14px 12px no-repeat,linear-gradient(var(--rail),var(--rail)) 0 50%/100% 2px no-repeat}"
+    ".mc-node.live::after{animation:mc-out 2.4s linear infinite}.mc-node.fed::before{animation:mc-in 2.4s linear infinite}"
+    ".mc-orb{position:relative;width:64px;height:64px;display:grid;place-items:center;border-radius:50%;background:var(--panel-2);border:2px solid var(--mc-off);color:var(--faint)}"
+    ".mc-orb b{font:700 1.25rem var(--disp)}.mc-node.conditional .mc-orb{border-style:dashed;border-color:var(--mc-dash)}"
+    ".mc-node.lit .mc-orb{border-color:var(--c);color:var(--ink);box-shadow:0 0 24px color-mix(in srgb,var(--c) 33%,transparent),inset 0 0 12px color-mix(in srgb,var(--c) 20%,transparent)}"
+    ".mc-node.live .mc-orb::after{content:\"\";position:absolute;inset:-2px;border-radius:50%;border:2px solid var(--c);animation:mc-ping 2s ease-out infinite}"
+    ".mc-node-name{font:600 0.875rem var(--disp);letter-spacing:.04em;overflow-wrap:anywhere}.mc-avg{font:400 0.75rem var(--mono);color:var(--faint)}"
+    ".mc-when{display:inline-block;max-width:100%;padding:2px 4px;border-radius:5px;border:1px dashed var(--mc-dash);font:500 0.75rem var(--mono);color:var(--muted);overflow-wrap:anywhere}"
+    ".mc-obs-badge{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:2px 8px;border-radius:6px;background:var(--mc-warm-2);border:1px solid var(--mc-warm-line);"
+    "font:600 0.75rem var(--mono);color:var(--mc-warm-ink);overflow-wrap:anywhere}"
+    ".mc-node ul{width:100%;display:grid;justify-items:center;gap:6px}.mc-node li{width:100%;max-width:150px}"
+    ".mc-issue-chip>*{display:block;padding:8px 10px;border-radius:10px;background:var(--panel-2);border:1px solid color-mix(in srgb,var(--c) 33%,transparent);text-align:left;text-decoration:none;font-size:0.75rem;line-height:1.35;color:var(--ink)}"
+    ".mc-issue-chip>a:hover{border-color:var(--c);text-decoration:none}.mc-issue-chip b{display:block;font:700 0.75rem var(--mono);color:var(--c,inherit)}"
+    ".mc-issue-chip a>span,.mc-issue-chip span>span{display:block;margin-top:2px;overflow-wrap:anywhere}.mc-more{font:400 0.75rem var(--mono);color:var(--muted)}"
+    ".mc-part .mc-strip-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-top:24px}"
+    ".mc-strip-facts div{padding:12px 14px;border-radius:12px;background:var(--panel-2);border:1px solid var(--line)}"
+    ".mc-strip-facts dt,.mc-lane dt,.mc-project dt{font:500 0.75rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}"
+    ".mc-strip-facts dd{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;font:400 0.75rem var(--mono);color:var(--muted)}.mc-part .mc-strip-facts dd{margin-top:4px}"
+    ".mc-strip-facts b{font:700 1.125rem var(--mono);color:var(--ink)}"
     # Lanes
-    ".mc-lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}"
-    ".mc-lane{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}"
-    ".mc-lane.free{opacity:.4;align-items:center;justify-content:center;min-height:120px}"
-    ".mc-ring{width:44px;height:44px;border-radius:50%;background:conic-gradient(var(--mc-cyan) calc(var(--v)*1%),var(--mc-line) 0)}"
-    ".mc-track{display:flex;gap:3px}.mc-track i{flex:1;height:6px;border-radius:3px;background:var(--mc-line)}"
-    ".mc-track i.on{background:var(--mc-mint)}"
-    ".mc-pills{display:flex;flex-wrap:wrap;gap:4px}"
-    ".mc-figures{display:flex;gap:12px;margin:0;font-size:0.8125rem;color:var(--muted)}"
-    ".mc-footnote{font-size:0.75rem;color:var(--muted)}"
-    ".mc-tag.fix{color:var(--mc-amber);border:1px solid var(--mc-amber);border-radius:999px;padding:1px 8px;align-self:flex-start}"
-    # Needs you
-    ".mc-needs{list-style:none;margin:0;padding:0;display:grid;gap:6px}"
-    ".mc-needs li{display:grid;grid-template-columns:max-content max-content max-content minmax(0,1fr);gap:10px;"
-    "font-size:0.8125rem;border-top:1px solid var(--mc-line);padding:5px 0}"
-    ".mc-needs li:first-child{border-top:0}.mc-repo{font-family:var(--mono)}.mc-needs time,.mc-why{color:var(--muted)}"
-    ".mc-needs-all{font-weight:650;color:var(--mc-amber);margin:10px 0 0}"
-    # Throughput / tokens
-    ".mc-chips-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}"
-    ".mc-chip{border:1px solid var(--mc-line);border-radius:999px;padding:4px 12px;font:650 0.8125rem var(--sans);"
-    "color:var(--muted);min-height:44px;display:inline-flex;align-items:center}"
-    ".mc-chip.on{border-color:var(--mc-cyan);color:var(--mc-cyan)}"
-    ".mc-bars{list-style:none;margin:0;padding:0;display:flex;align-items:flex-end;gap:3px;height:120px}"
-    ".mc-bars.alt{display:none}"
-    ".mc-bars:target{display:flex}.mc-bars:has(~ .mc-bars:target){display:none}.mc-bars:target ~ .mc-bars{display:none}"
-    ".mc-bar{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;height:100%}"
-    ".mc-bar i{display:block;width:100%;background:var(--mc-cyan);border-radius:4px 4px 0 0;height:calc(var(--v)*1%);animation:mc-grow .5s ease}"
-    ".mc-bar:last-child i{background:var(--mc-mint)}.mc-bar span{font-size:0.75rem;color:var(--muted);writing-mode:vertical-rl}"
-    "@keyframes mc-grow{from{height:0}}"
-    ".mc-total{font:650 1rem var(--mono);margin:0 0 6px}"
-    ".mc-token-rows{list-style:none;margin:0;padding:0;display:grid;gap:6px}"
-    ".mc-token-rows li{display:grid;grid-template-columns:8em minmax(0,1fr) max-content;gap:8px;align-items:center;font-size:0.8125rem}"
-    ".mc-token-rows i{display:block;height:8px;background:var(--mc-violet);border-radius:4px;width:calc(var(--v)*1%)}"
-    ".mc-cache{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:0.8125rem}"
-    ".mc-gauge{width:44px;height:44px;border-radius:50%;background:conic-gradient(var(--mc-mint) calc(var(--v)*1%),var(--mc-line) 0)}"
-    # Gates
-    ".mc-gates{width:100%;border-collapse:collapse;font-size:0.8125rem}"
-    ".mc-gates th{text-align:left;font-family:var(--mono);font-weight:650;padding:4px 8px 4px 0}"
-    ".mc-cells{display:flex;gap:3px;flex-wrap:wrap}"
-    ".mc-cell{width:12px;height:20px;border-radius:3px;background:var(--mc-line);display:inline-block}"
-    ".mc-cell.pass{background:var(--mc-mint)}.mc-cell.fix-round{background:var(--mc-amber)}"
-    ".mc-cell.blocked{background:var(--mc-pink)}.mc-cell.observer-failed{background:var(--mc-rose)}"
-    ".mc-cell.skipped{border:1px dashed var(--mc-line);background:transparent}.mc-cell.no-run{background:var(--mc-line)}"
+    ".mc-ringsvg{flex:none;fill:none}.mc-ringsvg .track{stroke:var(--mc-track)}.mc-ringsvg .arc{stroke:var(--c,var(--mc-cyan));stroke-linecap:round}"
+    ".mc-ringsvg text{fill:var(--ink);font:700 0.8125rem var(--mono)}"
+    ".mc-lanes{display:grid;gap:12px}"
+    ".mc-lane{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;padding:16px;border-radius:14px;background:var(--panel-2);border:1px solid var(--line)}"
+    ".mc-lane.free{border-style:dashed;background:none;color:var(--faint)}.mc-lane.free .track{stroke-dasharray:4 6}.mc-lane.free .arc{display:none}.mc-lane.free text{fill:var(--faint)}"
+    ".mc-lane-main{flex:1 1 240px;min-width:0;display:grid;gap:8px;justify-items:start}"
+    ".mc-lane h3{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font:600 1rem/1.35 var(--disp);letter-spacing:0}"
+    ".mc-lane h3 a,.mc-lane h3 b{font:700 0.875rem var(--mono);color:var(--c,inherit)}.mc-lane h3 a{display:inline-flex;align-items:center}"
+    ".mc-tag{padding:2px 8px;border-radius:6px;background:var(--mc-warm-2);border:1px solid var(--mc-warm-line);color:var(--mc-warm-ink);font:600 0.75rem var(--mono)}"
+    ".mc-pills{display:flex;flex-wrap:wrap;align-items:center;gap:6px}"
+    ".mc-pills>span:not(.mc-live){padding:3px 8px;border-radius:6px;background:var(--raised);border:1px solid var(--line-2);font:500 0.75rem var(--mono);color:var(--ink);overflow-wrap:anywhere}"
+    ".mc-pills>span.tone{border-color:color-mix(in srgb,var(--c) 40%,transparent);color:var(--c,inherit)}.mc-pills>em{align-self:center;font:500 0.75rem var(--mono);color:var(--faint)}"
+    ".mc-track{display:flex;gap:4px;width:100%}.mc-track i{flex:1;height:4px;border-radius:2px;background:var(--mc-off)}.mc-track i.on,.mc-track i.at{background:var(--c)}"
+    ".mc-track i.at{box-shadow:0 0 10px var(--c)}"
+    ".mc-lane dl{display:flex;gap:20px}.mc-lane dd{font:700 1.125rem var(--mono)}"
+    # Needs you: the one warm panel.
+    "section.mc-panel.warm{background:var(--mc-warm);border-color:var(--mc-warm-line);color:var(--mc-warm-ink)}"
+    ".warm .mc-head{margin-bottom:0}.mc-part.warm .mc-sub{margin:2px 0 16px;color:var(--mc-warm-muted)}"
+    ".mc-count{padding:2px 10px;border-radius:999px;background:var(--mc-amber);color:var(--bg);font:700 0.8125rem var(--mono)}"
+    ".warm ul{display:grid;gap:10px}.warm li>*{display:grid;gap:4px;padding:14px;border-radius:12px;background:var(--mc-warm-2);border:1px solid var(--mc-warm-line);color:var(--mc-warm-ink);text-decoration:none}"
+    ".warm li>a:hover{border-color:var(--mc-amber);text-decoration:none}.mc-needs-top{display:flex;justify-content:space-between;gap:8px;font:400 0.8125rem var(--mono);color:var(--mc-warm-muted)}"
+    ".mc-needs-top b{color:var(--mc-amber);overflow-wrap:anywhere}.warm strong{font:600 0.9375rem var(--disp);overflow-wrap:anywhere}.mc-why{font-size:0.8125rem;color:var(--mc-warm-muted);overflow-wrap:anywhere}"
+    ".mc-part .mc-needs-all{margin-top:14px;font-size:0.875rem;color:var(--mc-amber)}.mc-needs-all summary{display:flex;align-items:center;margin:0;cursor:pointer;color:var(--mc-amber)}"
+    # Throughput and tokens
+    ".mc-range,.mc-scores{scroll-margin-top:40vh}.mc-range:not(.standing),.mc-scores:not(.standing){display:none}"
+    ".mc-part .mc-range:target{display:block}.mc-part .mc-scores:target{display:grid}"
+    ".mc-part:has(.mc-range:target) .mc-range:not(:target),.mc-part:has(.mc-scores:target) .mc-scores:not(:target){display:none}"
+    + ",".join([".mc-part:not(:has(.mc-range:target,.mc-scores:target)) .mc-seg.standing"]
+               + ["#part-throughput:has(#range-%s:target) [href=\"#range-%s\"]" % (r, r) for r in ("7d", "14d", "30d")]
+               + ["#part-quality:has(#by-%s:target) [href=\"#by-%s\"]" % (g, g) for g in ("stage", "profile", "model")])
+    + "{background:var(--accent-bg);color:var(--ink);box-shadow:inset 0 0 0 1px var(--mc-live-line)}"
+    ".mc-total{display:flex;align-items:baseline;gap:10px;font:500 0.8125rem var(--mono);color:var(--muted)}.mc-total b{font:700 2.25rem/1 var(--disp);color:var(--ink)}"
+    ".mc-part .mc-bars{display:flex;gap:6px;height:230px;margin-top:18px;background:linear-gradient(var(--line),var(--line)) 0 calc(100% - 24px)/100% 1px no-repeat}"
+    "[data-range=\"30D\"] .mc-bars{gap:3px}"
+    ".mc-bars li{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:flex-end}"
+    ".mc-bars i{display:block;height:calc((100% - 30px)*var(--v)/100);border-radius:4px 4px 1px 1px;background:var(--mc-bar);transform-origin:bottom;animation:mc-rise .9s cubic-bezier(.2,.8,.2,1) both}"
+    ".mc-bars li:last-child i{background:var(--mc-cyan);box-shadow:0 0 18px color-mix(in srgb,var(--mc-cyan) 53%,transparent)}"
+    ".mc-bars span{flex:none;height:30px;padding-top:12px;text-align:center;font:400 0.75rem/1.5 var(--mono);color:var(--faint);white-space:nowrap;overflow:visible}"
+    ".mc-cache{display:flex;align-items:center;gap:10px;font-family:var(--mono)}.mc-cache b{display:block;font-size:1rem}.mc-cache span{font-size:0.75rem;color:var(--muted)}"
+    ".mc-token-rows{display:grid;gap:10px}.mc-token-rows li:not(.mc-empty){display:grid;grid-template-columns:92px minmax(0,1fr) 56px;align-items:center;gap:12px;font:500 0.8125rem var(--mono)}"
+    ".mc-token-rows b{text-align:right}.mc-token-rows span{overflow-wrap:anywhere}"
+    # One bar: the track is the element, the fill its ::before at --v percent.
+    ".mc-token-rows i,.mc-scores i,.mc-spend i,.mc-judge i,.mc-clean div{display:block;height:10px;border-radius:5px;background:var(--mc-track);overflow:hidden}"
+    ".mc-token-rows i::before,.mc-scores i::before,.mc-spend i::before,.mc-judge i::before{content:\"\";display:block;width:calc(var(--v)*1%);height:100%;border-radius:inherit;background:var(--c);transform-origin:left;animation:mc-grow 1.1s cubic-bezier(.2,.8,.2,1) both}"
+    ".mc-token-rows i::before{background:linear-gradient(90deg,var(--mc-cyan),var(--mc-violet))}"
+    # Gate verdicts
+    ".mc-part table{width:100%;font-size:0.8125rem}.mc-part tbody tr:hover td{background:none}"
+    ".mc-gates{table-layout:fixed}.mc-gates th,.mc-gates td{padding:3.5px 0;border:0;vertical-align:middle}"
+    ".mc-gates th{width:106px;font:500 0.75rem var(--mono);letter-spacing:0;text-transform:none;color:var(--muted);overflow-wrap:anywhere}"
+    ".mc-gates td:last-child{width:52px;text-align:right;font:700 0.8125rem var(--mono)}"
+    ".mc-cells{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:3px}"
+    ".mc-cell{display:block;height:20px;border-radius:4px;background:var(--mc-track)}.mc-cell.pass{background:var(--mc-pass)}.mc-cell.fix-round{background:var(--mc-rail)}"
+    ".mc-cell.blocked{background:var(--mc-pink)}.mc-cell.observer-failed{background:var(--mc-failbg);border:1px solid var(--mc-pink)}.mc-cell.skipped{background:none;border:1px dashed var(--mc-dash)}"
+    ".mc-key .mc-cell{width:10px;height:10px;border-radius:3px}.mc-sec-gates .mc-key{margin-top:14px}"
     # Quality
-    ".mc-gauge-big{width:96px;height:96px;border-radius:50%;display:flex;flex-direction:column;align-items:center;"
-    "justify-content:center;background:conic-gradient(var(--mc-mint) calc(var(--v)*1%),var(--mc-line) 0);margin-bottom:10px}"
-    ".mc-gauge-big b{font:650 1.25rem var(--mono)}.mc-gauge-big small{font-size:0.75rem;color:var(--muted)}"
-    ".mc-score-rows{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:0.8125rem}"
-    ".mc-note{font-size:0.8125rem;color:var(--muted)}"
-    # Projects / add / config files
-    ".mc-projects{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}"
-    ".mc-project{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px}"
-    ".mc-project h3{margin:0;font:700 1rem var(--mono);overflow-wrap:anywhere}"
-    ".mc-state{font-size:0.75rem;text-transform:uppercase;letter-spacing:.08em}"
-    ".mc-state.running{color:var(--mc-mint)}.mc-state.stale{color:var(--mc-amber)}.mc-state.idle{color:var(--muted)}"
-    ".mc-project dl{display:grid;grid-template-columns:repeat(4,max-content max-content);gap:2px 8px;margin:0;font-size:0.8125rem}"
-    ".mc-project dt{color:var(--muted)}.mc-project dd{margin:0;font-family:var(--mono)}"
-    ".mc-clean{display:flex;flex-direction:column;gap:2px;font-size:0.75rem;color:var(--muted)}"
-    ".mc-clean i{display:block;height:6px;width:calc(var(--v)*1%);background:var(--mc-mint);border-radius:3px}"
-    ".mc-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}"
-    ".mc-actions a,.mc-actions button{min-height:44px;display:inline-flex;align-items:center}"
-    ".mc-add .addrow{display:flex;gap:8px;flex-wrap:wrap}"
-    ".mc-add input{min-height:44px;flex:1;min-width:180px;background:var(--mc-panel);border:1px solid var(--mc-line);"
-    "border-radius:10px;color:var(--mc-ink);padding:0 10px;font:400 1rem var(--sans)}"
-    ".mc-config-files{list-style:none;margin:0;padding:0;display:grid;gap:8px;font-size:0.8125rem}"
-    ".mc-config-files code{overflow-wrap:anywhere}"
-    # Settings panels
-    ".mc-facts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}"
-    ".mc-fact{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:4px}"
-    ".mc-fact b{font:650 1.125rem var(--mono)}"
-    ".mc-badge{font-style:normal;font-size:0.75rem;border:1px solid var(--mc-line);border-radius:999px;padding:1px 8px;align-self:flex-start;color:var(--muted)}"
-    ".mc-badge.env{color:var(--mc-pink);border-color:var(--mc-pink)}.mc-badge.repo,.mc-badge.project{color:var(--mc-cyan);border-color:var(--mc-cyan)}"
-    ".mc-badge.global{color:var(--mc-violet);border-color:var(--mc-violet)}.mc-badge.user-project{color:var(--mc-amber);border-color:var(--mc-amber)}"
-    ".mc-profile-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}"
-    ".mc-profile{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:6px}"
-    ".mc-profile.chosen{border-color:var(--mc-cyan);box-shadow:0 0 0 1px var(--mc-cyan) inset}"
-    ".mc-profile.chosen .btn{color:var(--mc-cyan);border-color:var(--mc-cyan)}"
-    ".mc-profile p{margin:0;font-size:0.8125rem;display:flex;gap:6px;align-items:center;flex-wrap:wrap}"
-    ".mc-core{width:44px;height:44px;position:relative}.mc-core i{position:absolute;inset:0;border:2px solid var(--mc-violet);border-radius:50%;"
-    "animation:mc-spin 8s linear infinite}.mc-core i:nth-child(2){inset:6px;animation-duration:6s}.mc-core i:nth-child(3){inset:12px;animation-duration:4s}"
-    "@keyframes mc-spin{to{transform:rotate(360deg)}}"
-    ".mc-profile.new{border-style:dashed;align-items:center;justify-content:center}"
-    ".mc-plus{font-size:2rem;animation:mc-spin 6s linear infinite}"
-    ".mc-stage-chip{font:650 0.75rem var(--mono);background:var(--mc-line);border-radius:999px;padding:1px 8px}"
-    ".mc-cascade{list-style:none;margin:0;padding:0;display:grid;gap:2px;position:relative}"
-    ".mc-cascade-row{display:grid;grid-template-columns:7em minmax(0,1fr) max-content;gap:10px;align-items:center;"
-    "padding:6px 10px;border-left:2px solid var(--mc-line);font-size:0.8125rem}"
-    ".mc-cascade-row.win{border-left-color:var(--mc-cyan);background:rgba(61,224,255,.06)}"
-    ".mc-cascade-row.set{border-left-color:var(--mc-violet)}.mc-cascade-row.dim{opacity:.45}"
-    ".mc-spark-path{height:2px;background:var(--mc-cyan);animation:mc-travel 2s linear infinite}"
-    ".mc-stages-table{width:100%;border-collapse:collapse;font-size:0.8125rem}"
-    ".mc-stages-table th,.mc-stages-table td{text-align:left;padding:6px 8px 6px 0;border-top:1px solid var(--mc-line)}"
-    ".mc-switch{min-height:44px;min-width:44px;border:1px solid var(--mc-line);border-radius:999px;background:var(--mc-panel);color:var(--mc-ink);cursor:pointer}"
-    ".mc-switch[aria-pressed=\"true\"]{background:var(--done-bg);color:var(--mc-mint);border-color:var(--mc-mint)}"
-    ".mc-switch:disabled,.mc-switch[aria-disabled=\"true\"]{opacity:.5;cursor:not-allowed}"
-    ".mc-always{color:var(--muted);font-size:0.8125rem}"
-    ".mc-effort{display:inline-flex;gap:2px;margin-right:6px}.mc-effort i{width:6px;height:14px;border-radius:2px;background:var(--mc-line)}"
-    ".mc-effort i.on{background:var(--mc-cyan)}"
-    ".mc-drag{color:var(--muted);margin-left:6px}"
-    ".mc-flow-strip{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;font-size:0.8125rem}"
-    ".mc-repo-keys{font-size:0.8125rem;color:var(--muted)}"
-    ".mc-observer,.mc-profile{min-width:0}"
-    ".mc-observer{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:14px;padding:12px;margin-bottom:10px}"
-    ".mc-rules{list-style:none;margin:6px 0;padding:0;display:flex;gap:6px;flex-wrap:wrap}"
-    ".mc-rule{font-size:0.75rem;border-radius:999px;padding:1px 8px;border:1px solid var(--mc-line)}"
-    ".mc-rule.fail{color:var(--mc-pink);border-color:var(--mc-pink)}.mc-rule.warn{color:var(--mc-amber);border-color:var(--mc-amber)}"
-    ".mc-rule.attach{color:var(--mc-cyan);border-color:var(--mc-cyan)}"
-    ".mc-spend{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px;font-size:0.8125rem}"
-    ".mc-spend li{display:grid;grid-template-columns:4em minmax(0,1fr) max-content;gap:8px;align-items:center;position:relative}"
-    ".mc-spend i{display:block;height:10px;background:var(--mc-cyan);border-radius:5px;width:calc(var(--v)*1%)}"
-    ".mc-spend li.warn i{background:var(--mc-amber)}.mc-spend li.budget-blocked i{background:var(--mc-pink)}"
-    ".mc-spend li::after{content:\"\";position:absolute;left:calc(4em + 8px + calc(var(--v, 80) * 1%));top:0;height:100%;border-left:1px dashed var(--mc-amber)}"
-    ".mc-sinks{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}"
-    ".mc-sink{font-size:0.8125rem;border:1px solid var(--mc-line);border-radius:999px;padding:2px 10px;color:var(--muted)}"
-    ".mc-sink.lit{border-color:var(--mc-mint);color:var(--mc-mint)}"
-    ".mc-resolved input{min-height:44px;width:100%;margin-bottom:8px;background:var(--mc-panel);border:1px solid var(--mc-line);"
-    "border-radius:10px;color:var(--mc-ink);padding:0 10px;font:400 1rem var(--sans)}"
-    ".mc-resolved-table{width:100%;border-collapse:collapse;font-size:0.8125rem}"
-    ".mc-resolved-table td,.mc-resolved-table th{text-align:left;padding:4px 8px 4px 0;border-top:1px solid var(--mc-line)}"
-    ".mc-skills{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:0.8125rem}"
-    ".mc-skills s{color:var(--muted);margin-left:8px}"
-    ".mc-savebar{position:sticky;bottom:0;display:flex;gap:10px;align-items:center;flex-wrap:wrap;z-index:20}"
-    ".mc-savebar[hidden]{display:none}.mc-savebar button{min-height:44px;min-width:44px}"
-    ".mc-live-reason{font-size:0.8125rem;color:var(--mc-amber)}"
-    ".mc-empty{color:var(--muted);font-size:0.8125rem}"
-    # The brand's dashed ring rotates.
-    ".brand svg{animation:mc-spin 12s linear infinite}"
-    # The primary button breathes.
-    ".btn.primary{animation:mc-breathe 3s ease-in-out infinite}"
-    "@keyframes mc-breathe{50%{box-shadow:0 0 0 6px rgba(61,224,255,.12)}}"
-    # The live dot pulses.
-    ".mc-dot,.livepill i,.mc-state.running{animation:mc-pulse 2s ease-in-out infinite}"
-    "@keyframes mc-pulse{50%{opacity:.35}}"
-    # Every control is at least 44 px.
-    ".mc-part a,.mc-part button,.mc-part summary,.mc-part input,.mc-part select,.mc-savebar button{min-height:44px;min-width:44px}"
-    # Responsive: the pipeline wraps, never scrolls sideways.
-    "@media (max-width:1100px){.mc-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}"
-    "@media (max-width:700px){.mc-kpis{grid-template-columns:1fr 1fr}.mc-node{min-width:0;flex:1 1 45%}"
-    ".mc-stages-table .mc-switch{width:100%}}"
-    # Motion is never required: everything above is off under reduce.
-    "@media (prefers-reduced-motion:reduce){.mc-part *,.mc-savebar *,.brand svg,.btn.primary,.livepill i{animation:none!important;"
-    "transition:none!important}.mc-ticker{max-height:none;overflow:visible}}"
-    # The value classes behind the bars and rings (Deck.vc): the served pages
-    # allow no inline styles, so a percentage travels as a class, not a
-    # style="--v:N".
+    ".mc-quality{display:flex;flex-wrap:wrap;align-items:center;gap:18px}.mc-gauge-big{position:relative;width:132px;height:132px;flex:none}"
+    ".mc-gauge-big p{position:absolute;inset:0;display:grid;place-content:center;text-align:center;font:400 0.75rem var(--mono);color:var(--muted)}.mc-gauge-big b{font:700 1.75rem/1.2 var(--disp);color:var(--ink)}"
+    ".mc-score-groups{flex:1;min-width:150px}.mc-scores{gap:8px}.mc-scores.standing{display:grid}"
+    ".mc-scores li{display:grid;grid-template-columns:minmax(70px,1fr) 1.2fr 36px;align-items:center;gap:8px;font:500 0.75rem var(--mono)}.mc-scores i{height:6px}.mc-scores span{overflow-wrap:anywhere}"
+    ".mc-scores b{text-align:right;color:var(--c,inherit)}"
+    ".mc-noscore{display:block;margin:12px auto 8px;fill:none;stroke:var(--mc-track)}.mc-sec-quality.hollow{text-align:center}.mc-sec-quality.hollow h2{text-align:left}"
+    ".mc-sec-quality.hollow .mc-empty{font:600 1rem var(--disp);color:var(--ink)}.mc-sec-quality.hollow .mc-sub{margin:6px auto 0;max-width:240px}"
+    # Projects
+    ".mc-projects{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px}"
+    ".mc-project{display:flex;flex-direction:column;gap:16px;min-width:0;padding:20px;border-radius:18px;background:var(--panel);border:1px solid var(--line)}"
+    ".mc-project header,.mc-profile header,.mc-observer header{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin:0;padding:0;border:0;background:none}"
+    ".mc-project header>div{min-width:0}.mc-project small{display:block;font:400 0.75rem var(--mono);color:var(--faint)}.mc-project h3{font:700 1.25rem var(--disp);overflow-wrap:anywhere}"
+    ".mc-state{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--c) 40%,transparent);color:var(--c,inherit);font:500 0.75rem var(--mono)}"
+    ".mc-state i,.mc-live i{width:6px;height:6px;border-radius:50%;background:var(--c)}"
+    ".mc-project dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.mc-project dt{letter-spacing:0}.mc-project dd{font:700 1.125rem var(--mono)}"
+    ".mc-clean div{height:6px}.mc-clean i{display:block;height:100%;width:calc(var(--v)*1%);border-radius:inherit;background:var(--c);transform-origin:left;animation:mc-grow 1.1s cubic-bezier(.2,.8,.2,1) both}"
+    ".mc-part .mc-clean p{display:flex;justify-content:space-between;margin-top:8px;font:400 0.75rem var(--mono);color:var(--faint)}.mc-clean b{font-weight:400;color:var(--ink)}"
+    ".mc-project footer{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto}.mc-project footer .btn{flex:1;padding:0 8px}.mc-project footer .mc-menu:has(.mc-ico) summary{background:var(--mc-live);border-color:var(--mc-live-line);color:var(--mc-cyan)}"
+    # Add a project, and the config files no project names
+    "#add.mc-add{margin:14px 0 0;padding:0}#add.mc-add .addrow{display:flex;flex-wrap:wrap;gap:8px}#add.mc-add input{flex:1 1 280px;max-width:none;padding:0 14px;background:var(--panel-2)}"
+    ".mc-add #suggest h3{font:500 0.75rem var(--mono);text-transform:uppercase;color:var(--faint)}"
+    ".mc-add #suggestions li,.mc-add #folder-list li{border-color:var(--line)}"
+    ".mc-part #unlinked{margin:0;padding:0;border:0;background:none}.mc-part #unlinked h2{font:600 1.25rem/1.3 var(--disp)}.mc-part #unlinked small{display:block;margin:4px 0 14px;font-size:0.8125rem}"
+    ".mc-part #unlinked ul{display:grid;gap:8px}.mc-part #unlinked li{padding:12px;border-radius:12px;background:var(--panel-2);border:1px solid var(--line)}.mc-part #unlinked li code{font-size:0.8125rem}"
+    ".mc-part #unlinked summary{display:inline-flex;align-items:center;cursor:pointer;color:var(--accent);font-size:0.875rem}.mc-part #unlinked .menu{margin:0}"
+    ".mc-below{max-width:1440px;margin:0 auto;padding:0 32px 64px}"
+    ".mc-legacy{flex:1 1 100%;min-width:0;border-top:1px solid var(--line)}.mc-legacy>summary,.mc-fold>summary{display:flex;align-items:center;gap:10px;min-height:44px;margin:0;cursor:pointer;color:var(--muted);font-size:0.875rem}"
+    ".mc-legacy main{padding:0}"
+    # Settings: the rail beside the deck
+    ".mc-deck{display:flex;flex-wrap:wrap;align-items:flex-start;gap:28px;max-width:1440px;margin:0 auto;padding:32px}"
+    ".mc-deck .mc-main{flex:999 1 640px;min-width:0;margin:0;padding:0 0 110px;gap:28px 16px}"
+    ".mc-deck aside.mc-rail{flex:1 1 220px;max-width:260px;padding:0;display:grid;gap:20px}"
+    ".mc-rail nav.side{width:auto;padding:8px;gap:2px;border-radius:16px;background:var(--panel);border:1px solid var(--line)}"
+    ".mc-rail nav.side a{position:relative;align-items:center;min-height:44px;padding:0 14px;border-radius:10px;font:500 0.9375rem var(--sans);color:var(--muted)}"
+    ".mc-rail nav.side a:hover{background:var(--raised);color:var(--ink)}.mc-rail nav.side a[aria-current=true]{background:var(--raised);color:var(--ink)}"
+    ".mc-rail nav.side a[aria-current=true]::before{content:\"\";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:2px;background:var(--mc-cyan);box-shadow:0 0 10px var(--mc-cyan)}"
+    ".mc-rail nav.side a span+span{font:400 0.75rem var(--mono)}"
+    ".mc-legend{padding:18px;border-radius:16px;background:var(--panel);border:1px solid var(--line)}.mc-legend h2{font:500 0.75rem var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}"
+    ".mc-legend p{margin:8px 0 12px;font-size:0.8125rem}.mc-legend ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}"
+    ".mc-badge{display:inline-block;padding:2px 8px;border-radius:6px;border:1px solid var(--c,var(--faint));color:var(--c,inherit);font:600 0.75rem var(--mono);font-style:normal;white-space:nowrap}.mc-badge.o-default{border-style:dashed}"
+    ".mc-plain>h2,.mc-plain>.mc-head{margin-bottom:14px}"
+    ".mc-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}"
+    ".mc-fact{position:relative;padding:16px;border-radius:14px;background:var(--panel);border:1px solid var(--line);overflow:hidden}"
+    ".mc-fact>span{font:500 0.75rem var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}.mc-fact>b{display:block;margin:6px 0 10px;font:700 1.375rem var(--mono);overflow-wrap:anywhere}"
+    # Profiles
+    ".mc-profile-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:16px}"
+    ".mc-profile{display:flex;flex-direction:column;gap:14px;min-width:0;padding:20px;border-radius:20px;background:var(--panel);border:1px solid var(--line);transition:transform .3s ease,border-color .3s}"
+    ".mc-profile:hover{transform:translateY(-4px)}.mc-profile.chosen{border-color:color-mix(in srgb,var(--c) 67%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--c) 33%,transparent),0 20px 60px -20px color-mix(in srgb,var(--c) 40%,transparent)}"
+    ".mc-profile header .mc-pills{flex-direction:column;align-items:flex-end}.mc-profile h3{font:700 1.5rem var(--disp);overflow-wrap:anywhere}"
+    ".mc-live{--c:var(--mc-mint);display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--mc-mint) 45%,transparent);color:var(--mc-mint);font:600 0.75rem var(--mono)}"
+    ".mc-core{flex:none;fill:none;stroke:var(--c)}.mc-core .a{stroke-opacity:.35;stroke-dasharray:1 5}.mc-core .b{stroke-opacity:.7;stroke-width:2;stroke-dasharray:40 18 6 18;animation-duration:7s;animation-direction:reverse}"
+    ".mc-core .c{fill:var(--c);fill-opacity:.14;stroke-width:1.5}.mc-core .d{fill:var(--c);stroke:none}"
+    ".mc-model{padding:12px 14px;border-radius:12px;background:var(--panel-2);border:1px solid var(--line)}.mc-model p{display:flex;justify-content:space-between;align-items:center;gap:8px;font:500 0.75rem var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}"
+    ".mc-model .mc-badge{letter-spacing:0;text-transform:none}.mc-model>b{display:block;margin-top:4px;font:700 1.125rem var(--mono);overflow-wrap:anywhere}"
+    ".mc-rows{display:grid;gap:8px;font-size:0.875rem}.mc-rows p{display:grid;grid-template-columns:70px minmax(0,1fr) max-content;align-items:center;gap:10px}.mc-rows span{color:var(--muted)}.mc-rows b{font:400 0.875rem var(--mono);overflow-wrap:anywhere}"
+    ".mc-judge{display:grid;grid-template-columns:max-content 1fr max-content;align-items:center;gap:10px;font:500 0.8125rem var(--mono)}.mc-judge span{color:var(--muted)}.mc-judge i{height:6px}"
+    ".mc-profile>.btn{margin-top:auto}.mc-profile.chosen>.btn{border-color:color-mix(in srgb,var(--c) 53%,transparent);background:color-mix(in srgb,var(--c) 13%,transparent)}.mc-part .btn[disabled]{opacity:1;cursor:not-allowed;color:var(--muted)}"
+    ".mc-part .mc-profile.new{align-items:center;justify-content:center;min-height:280px;border:1px dashed var(--mc-dash);background:var(--mc-deep);text-decoration:none;color:var(--muted)}.mc-profile.new b{font:600 1rem var(--disp);color:var(--ink)}.mc-profile.new span{font:400 0.75rem var(--mono);text-align:center}"
+    ".mc-profile.new svg{fill:none;stroke:var(--c)}.mc-profile.new circle{stroke-opacity:.5;stroke-dasharray:3 6}.mc-profile.new path{stroke-width:2.5;stroke-linecap:round}"
+    # Cascade
+    ".mc-cascade{position:relative;display:grid;gap:10px}.mc-part .mc-cascade{padding-left:28px}"
+    ".mc-cascade::before{content:\"\";position:absolute;left:8px;top:22px;bottom:22px;width:2px;background:linear-gradient(var(--mc-off),var(--mc-cyan))}"
+    ".mc-cascade::after{content:\"\";position:absolute;left:4px;top:18px;width:10px;height:10px;border-radius:50%;background:var(--mc-cyan);box-shadow:0 0 14px 4px color-mix(in srgb,var(--mc-cyan) 60%,transparent);animation:mc-drop 2.6s linear infinite}"
+    ".mc-cascade-row{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:12px 14px;border-radius:12px;background:var(--panel-2);border:1px solid var(--line);font:400 0.8125rem var(--mono)}"
+    ".mc-cascade-row::before{content:\"\";position:absolute;z-index:1;left:-25px;top:50%;margin-top:-6px;width:12px;height:12px;border-radius:50%;background:var(--bg);border:2px solid var(--c)}"
+    ".mc-cascade-row b{width:110px;letter-spacing:.1em;color:var(--c,inherit)}.mc-cascade-row span{flex:1 1 280px;min-width:0;overflow-wrap:anywhere}.mc-cascade-row em{font-weight:600;font-size:0.75rem;color:var(--faint)}"
+    ".mc-cascade-row.win{border-color:color-mix(in srgb,var(--c) 53%,transparent)}.mc-cascade-row.win em{color:var(--c,inherit)}.mc-cascade-row.o-resolved{background:var(--mc-live)}"
+    ".mc-cascade-row.dim{background:none;border-style:dashed}.mc-cascade-row.dim b,.mc-cascade-row.dim span{color:var(--faint)}"
+    # Stages
+    ".mc-flow-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px;padding:12px 14px;border-radius:12px;background:var(--mc-live);border:1px solid var(--mc-live-line);font:500 0.75rem var(--mono)}"
+    ".mc-flow-strip>b{margin-right:6px;letter-spacing:.12em;color:var(--mc-live-ink)}.mc-flow-strip ol{display:flex;flex-wrap:wrap;gap:6px 0}"
+    ".mc-flow-strip li{padding:3px 8px;border-radius:6px;border:1px solid color-mix(in srgb,var(--mc-cyan) 40%,transparent)}.mc-flow-strip li.conditional{border:1px dashed var(--mc-dash)}.mc-flow-strip li.off{display:none}"
+    ".mc-flow-strip li:not(:last-child){margin-right:24px;position:relative}.mc-flow-strip li:not(:last-child)::after{content:\"\\2192\";position:absolute;left:calc(100% + 7px);color:var(--faint)}"
+    ".mc-flow-strip p{flex-basis:100%;font-weight:400;color:var(--muted)}.mc-flow-strip .mc-flow-problem{color:var(--mc-pink);font-weight:600}.mc-flow-problem:empty{display:none}.mc-flow-strip.invalid{border-color:var(--mc-pink)}"
+    ".mc-stages-table{table-layout:fixed}.mc-stages-table th,.mc-stages-table td{padding:10px 6px;border:0;border-bottom:1px solid var(--line);vertical-align:middle;text-align:left;overflow-wrap:anywhere}"
+    ".mc-stages-table thead th{font:500 0.75rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}"
+    ".mc-stages-table thead th:nth-child(1){width:48px}.mc-stages-table thead th:nth-child(2){width:24%}.mc-stages-table thead th:nth-child(3){width:96px}.mc-stages-table thead th:nth-child(6){width:11%}.mc-stages-table thead th:nth-child(7){width:17%}.mc-stages-table thead th:nth-child(8){width:80px}"
+    ".mc-stages-table tbody th{letter-spacing:0;text-transform:none;font:400 0.8125rem/1.45 var(--sans);color:var(--muted)}.mc-stages-table tbody th b{display:block;font:600 0.9375rem var(--disp);color:var(--ink)}"
+    ".mc-stages-table td{font:500 0.8125rem var(--mono)}.mc-stages-table tr.off th b,.mc-stages-table tr.off td{color:var(--faint)}.mc-stages-table tr.off th b{text-decoration:line-through}"
+    ".mc-part .mc-stages-table tr.changed>*{background:var(--mc-warm-2)}.mc-stages-table tr.dragging{opacity:.5}.mc-stages-table tbody tr:last-child>*{border-bottom:0}"
+    ".mc-part .mc-drag{display:grid;place-items:center;border:0;background:none;color:var(--faint);cursor:grab;padding:0}.mc-part .mc-move{padding:0}"
+    ".mc-model-pill{display:inline-block;max-width:100%;padding:4px 10px;border-radius:8px;background:var(--raised);border:1px solid color-mix(in srgb,var(--c) 40%,transparent);color:var(--c,inherit);font-weight:600}"
+    ".mc-part .mc-switch{display:inline-flex;align-items:center;min-width:56px;padding:0;border:0;background:none;cursor:pointer}.mc-switch>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}"
+    ".mc-switch i{position:relative;width:48px;height:26px;border-radius:13px;background:var(--mc-off);transition:background .2s}.mc-switch i::after{content:\"\";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--panel);transition:transform .25s cubic-bezier(.3,1.4,.5,1)}"
+    ".mc-switch[aria-pressed=true] i{background:var(--mc-cyan);box-shadow:0 0 14px color-mix(in srgb,var(--mc-cyan) 40%,transparent)}.mc-switch[aria-pressed=true] i::after{transform:translateX(22px)}.mc-switch[aria-disabled=true]{cursor:not-allowed}.mc-switch[aria-disabled=true] i{outline:1px dashed var(--mc-dash)}"
+    ".mc-always{font:400 0.75rem var(--mono);color:var(--faint)}.mc-effort{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;max-width:110px;margin-bottom:4px}.mc-effort i{height:8px;border-radius:2px;background:var(--mc-off)}.mc-effort i.on{background:var(--mc-cyan)}.mc-effort i.on:nth-child(4){background:var(--mc-rose)}"
+    ".mc-effort+span{font-size:0.75rem;font-weight:400;color:var(--faint)}.mc-stages-table td .mc-when{margin:2px 4px 2px 0}"
+    ".mc-stages-table.sources td[data-src]::after{content:attr(data-src);display:block;margin-top:4px;font:400 0.75rem var(--mono);color:var(--faint)}"
+    # Observers
+    ".mc-observers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:12px}.mc-observer{display:grid;gap:10px;min-width:0;padding:16px;border-radius:14px;background:var(--panel-2);border:1px solid var(--line)}"
+    ".mc-observer header span,.mc-onerror{font:400 0.75rem var(--mono);color:var(--faint)}.mc-observer h3{display:flex;align-items:center;gap:8px;font:700 1rem var(--mono);letter-spacing:0;overflow-wrap:anywhere}.mc-observer h3 svg{color:var(--c,inherit)}"
+    ".mc-rules{display:flex;flex-wrap:wrap;gap:6px;font:500 0.75rem var(--mono);color:var(--faint)}.mc-rule{padding:2px 7px;border-radius:5px;border:1px solid color-mix(in srgb,var(--c) 53%,transparent);color:var(--c,inherit);font-weight:600}"
+    ".mc-part .mc-last{padding-top:10px;border-top:1px solid var(--line);font:500 0.8125rem var(--mono);color:var(--c,inherit)}"
+    # Limits, notifications, resolved values, skills
+    ".mc-part .mc-spend{position:relative;display:grid;gap:12px;margin-top:16px}.mc-spend li:not(.mc-empty){display:grid;grid-template-columns:56px minmax(0,1fr) 60px;align-items:center;gap:12px;font:500 0.8125rem var(--mono)}"
+    ".mc-spend i{height:12px;border-radius:6px}.mc-spend li span{font-weight:700;color:var(--c,inherit)}.mc-spend b{text-align:right;font-weight:500}.mc-spend em{grid-column:2/4;margin-top:-8px;font-size:0.75rem;color:var(--mc-pink)}"
+    ".mc-spend:not([data-uncapped]):has(li[data-issue])::after{content:\"\";position:absolute;top:-6px;bottom:0;left:calc(68px + (100% - 140px)*var(--v)/100);border-left:1px dashed var(--mc-amber)}"
+    ".mc-part .mc-warnkey{margin-top:10px;text-align:right;font:400 0.75rem var(--mono);color:var(--mc-amber)}"
+    ".mc-part .mc-sinks{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 16px}.mc-sinks li{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;background:var(--panel-2);border:1px solid var(--line);font:500 0.8125rem var(--mono);color:var(--faint)}"
+    ".mc-sinks i{width:6px;height:6px;border-radius:50%;background:var(--mc-dash)}.mc-sinks .lit{border-color:color-mix(in srgb,var(--mc-mint) 45%,transparent);color:var(--ink)}.mc-sinks .lit i{background:var(--mc-mint)}"
+    ".mc-sec-notifications h3{margin-bottom:8px;font:500 0.75rem var(--mono);letter-spacing:.12em;color:var(--faint)}.mc-events{display:flex;flex-wrap:wrap;gap:6px}"
+    ".mc-events button{padding:0 14px;border-radius:999px;border:1px solid var(--line-2);background:none;color:var(--muted);font:500 0.8125rem var(--mono);cursor:pointer}.mc-events button.on{border-color:var(--mc-cyan);background:var(--mc-live);color:var(--ink)}"
+    ".mc-sec-resolved .mc-head{margin-bottom:10px}.mc-sec-resolved input{width:100%;margin-bottom:12px}.mc-scroll{max-height:380px;overflow:auto}"
+    "#resolved-values{table-layout:fixed;font-family:var(--mono)}#resolved-values th,#resolved-values td{padding:7px 8px 7px 0;border-bottom:1px solid var(--line);font:400 0.8125rem var(--mono);letter-spacing:0;text-transform:none;overflow-wrap:anywhere}"
+    "#resolved-values th{color:var(--muted);width:46%}#resolved-values td:last-child{width:104px;padding-right:0;text-align:right;font-weight:600;font-size:0.75rem;color:var(--c,inherit)}"
+    ".mc-part.mc-sec-skills ul{display:grid;gap:8px;margin-top:14px}.mc-sec-skills li:not(.mc-empty){display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 8px;padding:10px 12px;border-radius:10px;background:var(--panel-2);border:1px solid var(--line);font:600 0.875rem var(--mono)}"
+    ".mc-sec-skills li span{font-size:0.75rem;color:var(--c,inherit)}.mc-sec-skills li p{flex-basis:100%;font:400 0.75rem var(--mono);color:var(--faint)}"
+    # The editors: every key, folded under the deck until a rail link opens one.
+    ".mc-fold{flex:1 1 100%;min-width:0;padding:4px 24px;border-radius:20px;background:var(--panel);border:1px solid var(--line)}.mc-fold>summary{font:600 1rem var(--disp);color:var(--ink);justify-content:space-between}"
+    ".mc-fold>summary small{display:inline;font:400 0.75rem var(--mono);color:var(--muted);text-align:right}.mc-fold .group,.mc-fold .summary{margin:12px 0 20px;padding:0;border:0;background:none;box-shadow:none}"
+    ".mc-fold [id]{scroll-margin-top:96px}"
+    # The save bar
+    "#savebar{background:color-mix(in srgb,var(--panel-2) 95%,transparent);border-color:var(--line-2);border-radius:16px;padding:14px 16px;box-shadow:0 24px 60px -16px var(--mc-shade)}"
+    "#savebar-text{display:flex;align-items:center;gap:8px;margin-right:auto;font:600 0.875rem var(--mono)}#savebar-text::before{content:\"\";flex:none;width:8px;height:8px;border-radius:50%;background:var(--mc-amber);box-shadow:0 0 10px var(--mc-amber)}"
+    "#savebar-live{font-size:0.8125rem;color:var(--mc-amber)}#savebar-live:empty{display:none}#savebar .btn.primary:not([disabled]){animation:mc-breathe 3s ease-in-out infinite}"
+    "#savebar #pending{flex:1 1 100%;order:9;margin:0;max-height:40vh;overflow:auto;font:400 0.8125rem/1.8 var(--mono)}#savebar #pending h2{font:500 0.75rem var(--mono);color:var(--muted)}#savebar #pending ul{margin:6px 0 0;padding:0;list-style:none}"
+    "#savebar #pending li{padding:4px 12px;border-top:1px solid var(--line);overflow-wrap:anywhere}"
+    # Motion, every bit of it off under reduce (below).
+    ".mc-spin{transform-box:fill-box;transform-origin:center;animation:mc-spin 18s linear infinite}"
+    ".mc-dot.c-cyan,.mc-live i,.mc-project[data-state=running] .mc-state i,.livepill i{animation:mc-pulse 2s ease-in-out infinite}"
+    "@keyframes mc-draw{from{stroke-dashoffset:700}to{stroke-dashoffset:0}}@keyframes mc-spin{to{transform:rotate(360deg)}}"
+    "@keyframes mc-rise{from{transform:scaleY(0)}}@keyframes mc-grow{from{transform:scaleX(0)}}@keyframes mc-marquee{to{transform:translateX(-50%)}}"
+    "@keyframes mc-ping{0%{opacity:.9;transform:scale(1)}100%{opacity:0;transform:scale(1.6)}}@keyframes mc-pulse{50%{opacity:.35}}"
+    "@keyframes mc-out{from{background-position:-14px 50%,0 50%}50%,to{background-position:calc(100% + 14px) 50%,0 50%}}"
+    "@keyframes mc-in{from,50%{background-position:-14px 50%,0 50%}to{background-position:calc(100% + 14px) 50%,0 50%}}"
+    "@keyframes mc-drop{0%{top:18px;opacity:0}15%,85%{opacity:1}100%{top:calc(100% - 28px);opacity:0}}"
+    "@keyframes mc-breathe{0%,100%{box-shadow:0 0 0 1px var(--mc-live-line),0 0 24px color-mix(in srgb,var(--mc-cyan) 13%,transparent)}50%{box-shadow:0 0 0 1px var(--mc-cyan),0 0 40px color-mix(in srgb,var(--mc-cyan) 27%,transparent)}}"
+    # Narrow screens: one column, nothing sideways; a stage is a block.
+    "@media (max-width:960px){.mc-deck aside.mc-rail{max-width:none;flex-basis:100%}.mc-rail nav.side{flex-direction:row;flex-wrap:wrap}.mc-legend ul{display:flex;flex-wrap:wrap}}"
+    "@media (max-width:700px){header.top,header:has(>.mc-contents){padding:12px 16px}.mc-main,main.mc-main{padding:24px 16px 48px}.mc-deck{padding:24px 16px}.mc-below{padding:0 16px 48px}"
+    "section.mc-panel{padding:18px 16px}.mc-fold{padding:4px 16px}header [data-piece=meta]{margin-left:0;flex:1 1 100%;order:9}header [data-piece=meta] .meta{white-space:normal}.mc-part.mc-kpis{grid-template-columns:1fr 1fr;gap:12px}.mc-kpi{min-height:164px;padding:16px 14px 0}.mc-kpi b{font-size:2rem}"
+    ".mc-spark{width:calc(100% + 28px);margin:10px -14px 0}.mc-kpi-top{flex-wrap:wrap}.mc-kpi-top em{text-align:left}"
+    ".mc-menu .mc-pop{position:static;width:auto;margin-top:8px}.mc-menu[open]{flex:1 1 100%}.mc-cells{gap:2px}.mc-gates th{width:88px}"
+    ".mc-stages-table,.mc-stages-table tbody{display:block}.mc-stages-table thead{display:none}.mc-stages-table tr{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}"
+    ".mc-stages-table tr>*{border:0}.mc-stages-table th{grid-column:2}.mc-stages-table td[data-col=on]{grid-column:3}.mc-stages-table td:not([data-col=on]):not(.mc-move){grid-column:1/-1;display:grid;grid-template-columns:88px minmax(0,1fr);gap:4px 8px;padding:4px 6px}"
+    ".mc-stages-table td:not([data-col=on]):not(.mc-move)::before{content:attr(data-col);grid-row:1/3;font-weight:400;color:var(--faint)}.mc-stages-table td>*{justify-self:start}.mc-effort{width:110px}"
+    "#savebar{left:8px;right:8px;bottom:8px;transform:none;max-width:none}}"
+    # A dropdown never opens past the screen's edge.
+    "@media (max-width:700px){header .picker,header .dd{position:static}header .drop,header .ddp{left:16px;right:16px;width:auto;max-width:none;min-width:0}}"
+    # Motion is never required: everything above is off under reduce, and the
+    # strip becomes the plain list its first copy already is.
+    "@media (prefers-reduced-motion:reduce){.mc-part *,.mc-part *::before,.mc-part *::after,#savebar *,.brand svg *,.livepill i{animation:none!important;"
+    "transition:none!important}.mc-marquee{width:auto;min-width:0}.mc-marquee ul{flex-wrap:wrap}.mc-marquee ul[aria-hidden]{display:none}}"
+    # The value classes behind the bars and rings (vc): the served pages allow
+    # no inline styles, so a percentage travels as a class.
     + "".join(".v-%d{--v:%d}" % (i, i) for i in range(101))
 )

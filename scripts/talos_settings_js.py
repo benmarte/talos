@@ -235,6 +235,11 @@ function target(span) {
   if (to !== "me" && to !== "all") {
     return { own: true, file: span.dataset.file, path: span.dataset.path, old: old(span) };
   }
+  // The flow is the project's, committed: the Stages panel says so, and a
+  // change to it goes there whichever file the picker names (#1359).
+  if ("repo" in span.dataset && /^pipeline\.(stages|stage_when)(\.|$)/.test(span.dataset.path)) {
+    return { own: true, file: span.dataset.file, path: span.dataset.path, old: old(span) };
+  }
   if ("repo" in span.dataset) {
     return { refused: span.dataset.path + " is read from the repo file only: save it to this project, committed" };
   }
@@ -273,6 +278,15 @@ function pending() {
   return out;
 }
 
+// The "Saves to" option an entry lands at, by the picker's own words.
+function savedAs(entry) {
+  const picker = $("#saves-to");
+  const prefix = picker && picker.dataset.prefix;
+  const value = entry.file === "project" ? "repo" : prefix && String(entry.key).startsWith(prefix + ".") ? "me" : "all";
+  const option = picker && Array.from(picker.options).find((one) => one.value === value);
+  return option ? option.textContent + " · " : "";
+}
+
 function render() {
   if (!$("#save")) return;  // the Projects page edits no key
   const count = draft.size;
@@ -280,16 +294,18 @@ function render() {
   const live = $("#savebar") && $("#savebar").dataset.live === "true";
   $("#save").disabled = live || !count || !!errors || !!$(".invalid");
   $("#discard").disabled = !count && !$(".invalid");
-  $("#pending").hidden = !count;
+  const list = $("#show-pending");
+  if (list) list.hidden = !count;
+  $("#pending").hidden = !count || (!!list && list.getAttribute("aria-expanded") !== "true");
   // The floating save bar: shown while the draft holds a change, naming the
   // files the Save writes.
   const bar = $("#savebar");
   if (bar) bar.hidden = !count && !$(".invalid");
   const line = $("#savebar-text");
   if (line) {
-    const paths = Array.from(new Set(Array.from(draft.values(), (entry) => entry.path)));
-    line.textContent = count + (count === 1 ? " change" : " changes")
-      + (paths.length ? " · saving to " + paths.join(", ") : "");
+    const targets = Array.from(new Set(Array.from(draft.values(), (entry) => savedAs(entry) + entry.path)));
+    line.textContent = count + (count === 1 ? " unsaved change" : " unsaved changes")
+      + (targets.length ? " · saving to " + targets.join(", ") : "");
   }
   const gated = (entry) => gates.includes(entry.key) ? 0 : 1;
   const items = pending().sort((a, b) => gated(a) - gated(b)).map((entry) => {
@@ -301,6 +317,7 @@ function render() {
   });
   $("#pending ul").replaceChildren(...items);
   syncStageSwitches();
+  syncDeck();
 }
 
 // Where a profile op writes (#1339): the file "Saves to" names, and the section
@@ -956,8 +973,114 @@ function syncStageSwitches() {
   }
 }
 
+// ── the deck's own controls (#1359): each drives a field the editors hold, so
+// the one draft, its checks and its /save do the rest.
+const listField = (path) => $('.edit[data-file="project"][data-path="' + path + '"]')
+  || $('.edit[data-path="' + path + '"]');
+const listOf = (span) => field(span).value.split(/[\s,]+/).filter(Boolean);
+const stageRows = () => $$(".mc-stages-table tr[data-stage]");
+
+function writeList(span, items) {
+  field(span).value = items.join(span.dataset.type === "list" ? "\n" : ",");
+  edited(span);
+}
+
+// The deck says what the draft says: a row with a pending change is tinted, the
+// rows stand in the drafted order, and an event chip is lit when it is listed.
+function syncDeck() {
+  const keys = Array.from(draft.values(), (entry) => entry.key || "");
+  for (const row of stageRows()) {
+    const stage = row.dataset.stage;
+    row.classList.toggle("changed", keys.some((key) => ["roles." + stage, "pipeline.stage_when." + stage]
+      .some((own) => key === own || key.endsWith("." + own)) || key.includes("agents.roles." + stage + ".")));
+  }
+  const flow = listField("pipeline.stages");
+  if (flow && keys.includes("pipeline.stages")) {
+    const rows = new Map(stageRows().map((row) => [row.dataset.stage, row]));
+    for (const stage of listOf(flow)) {
+      const row = rows.get(stage);
+      if (row) row.parentElement.append(row);
+    }
+  }
+  const events = listField("notifications.events");
+  for (const chip of $$("button[data-event]")) {
+    chip.disabled = !events;
+    if (!events || !keys.some((key) => key.endsWith("notifications.events"))) continue;
+    const on = listOf(events).includes(chip.dataset.event);
+    chip.classList.toggle("on", on);
+    chip.setAttribute("aria-pressed", String(on));
+  }
+}
+
+function moveStage(stage, before) {
+  const span = listField("pipeline.stages");
+  if (!span || field(span).disabled) {
+    $("#status").textContent = "pipeline.stages cannot be changed on this page";
+    return;
+  }
+  const order = stageRows().map((row) => row.dataset.stage).filter((one) => one !== stage);
+  order.splice(before === null ? order.length : order.indexOf(before), 0, stage);
+  writeList(span, order);
+  const handle = $('button[data-move-stage="' + stage + '"]');
+  if (handle) handle.focus();
+}
+
+let dragged = "";
+const stageTable = $(".mc-stages-table");
+if (stageTable) {
+  const rowAt = (event) => up(event.target, "tr[data-stage]");
+  stageTable.addEventListener("dragstart", (event) => {
+    const row = rowAt(event);
+    if (!row) return;
+    dragged = row.dataset.stage;
+    row.classList.add("dragging");
+    event.dataTransfer.effectAllowed = "move";
+  });
+  stageTable.addEventListener("dragover", (event) => { if (dragged) event.preventDefault(); });
+  stageTable.addEventListener("dragend", () => {
+    for (const row of stageRows()) row.classList.remove("dragging");
+    dragged = "";
+  });
+  stageTable.addEventListener("drop", (event) => {
+    const row = rowAt(event);
+    event.preventDefault();
+    if (row && dragged && row.dataset.stage !== dragged) {
+      const box = row.getBoundingClientRect();
+      const next = row.nextElementSibling;
+      const after = event.clientY > box.top + box.height / 2;
+      const before = after ? (next ? next.dataset.stage : null) : row.dataset.stage;
+      if (before !== dragged) moveStage(dragged, before);
+    }
+  });
+  stageTable.addEventListener("keydown", (event) => {
+    const handle = up(event.target, "button[data-move-stage]");
+    if (!handle || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+    event.preventDefault();
+    const order = stageRows().map((row) => row.dataset.stage);
+    const from = order.indexOf(handle.dataset.moveStage);
+    const to = from + (event.key === "ArrowUp" ? -1 : 1);
+    if (to < 0 || to >= order.length) return;
+    moveStage(handle.dataset.moveStage, event.key === "ArrowUp" ? order[to] : order[to + 1] || null);
+  });
+}
+
+// A link into a folded editor opens it; the rail marks the part it names.
+function followHash() {
+  const id = location.hash.slice(1);
+  const part = id && document.getElementById(id);
+  if (!part) return;
+  for (let node = part; node; node = node.parentElement) if (node.tagName === "DETAILS") node.open = true;
+  part.scrollIntoView();
+  for (const link of $$("nav.side a")) link.setAttribute("aria-current", String(link.getAttribute("href") === "#" + id));
+}
+if ($(".mc-deck")) {
+  window.addEventListener("hashchange", followHash);
+  followHash();
+}
+
 document.addEventListener("click", (event) => {
-  const clicked = event.target;
+  // A control's icon or label is the control.
+  const clicked = up(event.target, "button") || event.target;
   const cell = up(clicked, "button.cellv");
   if (cell) {
     const span = openCell(cell.parentElement);
@@ -978,6 +1101,19 @@ document.addEventListener("click", (event) => {
     clicked.setAttribute("aria-pressed", String(on));
     clicked.textContent = on ? "Hide sources" : "Show sources";
     for (const list of $$("#stages .layers")) list.hidden = !on;
+  } else if (clicked.matches("button[data-show-sources]")) {
+    const on = clicked.getAttribute("aria-pressed") !== "true";
+    clicked.setAttribute("aria-pressed", String(on));
+    clicked.textContent = on ? "Hide sources" : "Show sources";
+    $(".mc-stages-table").classList.toggle("sources", on);
+  } else if (clicked.matches("#show-pending")) {
+    clicked.setAttribute("aria-expanded", String(clicked.getAttribute("aria-expanded") !== "true"));
+    render();
+  } else if (clicked.matches("button[data-event]")) {
+    const span = listField("notifications.events");
+    const name = clicked.dataset.event;
+    const held = listOf(span);
+    writeList(span, held.includes(name) ? held.filter((one) => one !== name) : held.concat(name));
   } else if (clicked.matches("button[data-choose-profile]")) {
     const select = $('.edit[data-path="agents.profile"] select');
     if (!select || select.disabled) {

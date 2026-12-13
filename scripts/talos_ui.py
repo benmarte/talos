@@ -32,13 +32,17 @@ GEAR_SVG = ('<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke=
             '<circle cx="8" cy="8" r="2.3"/></svg>')
 
 # The Talos mark: the header's brand, on every page of the dashboard (#1239).
-MARK_SVG = ('<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
-            'stroke-width="1.6" stroke-linecap="round" aria-hidden="true">'
-            '<rect x="1.5" y="1.5" width="13" height="13" rx="3.5"/>'
-            '<path d="M5 5.2h6M8 5.2v6"/></svg>')
+MARK_SVG = ('<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">'
+            '<circle class="mc-spin" cx="18" cy="18" r="16" stroke="currentColor" stroke-opacity=".55" '
+            'stroke-dasharray="2 5"/><path d="M18 7L27.5 12.5L27.5 23.5L18 29L8.5 23.5L8.5 12.5Z" '
+            'stroke="currentColor" stroke-width="1.5"/><path class="t" d="M13 14.5h10M18 14.5v9" '
+            'stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>')
 
 FONT = ('--sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;'
-        '--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace')
+        '--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;'
+        # The pages load nothing from outside: the canvas's faces when the
+        # machine has them, else the nearest system one.
+        '--disp:"Space Grotesk","Avenir Next",Avenir,ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif')
 
 # Light is the bare :root; dark applies under prefers-color-scheme unless the
 # embedder pins light, under an explicit data-theme="dark", and (map only)
@@ -46,35 +50,41 @@ FONT = ('--sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto
 # 4.5:1 or better on the page, panel and its own pill background in both
 # blocks (#1239 AC8; tests/test-dashboard-redesign.sh computes it).
 TOKENS_LIGHT = (
-    "--bg:#f4f4f7;--bg-2:#eceef4;--panel:#ffffff;--panel-2:#f7f8fb;--raised:#eef0f6;"
-    "--ink:#171a26;--muted:#5b6070;--faint:#636a7e;--line:#e3e5ee;--line-2:#cdd1e0;"
-    "--accent:#4051ef;--accent-2:#3d4ee0;--accent-ink:#3a49c8;--accent-bg:rgba(79,95,240,.10);"
-    "--glow:0 0 0 1px rgba(79,95,240,.35),0 4px 18px -6px rgba(79,95,240,.35);"
-    "--done:#157a45;--done-bg:#e2f4e9;--fail:#b3261e;--fail-bg:#fbe4e2;"
-    "--redo:#8e6200;--redo-bg:#f8eed6;--rail:#c98a00;"
-    "--todo:#d4d7e3;--todo-bg:#eceef5;--bar:#c9d2ea;"
-    "--env:#7a3fc9;--env-bg:#f0e7fb;--prof:#0b786c;--prof-bg:#e0f4f1;"
-    "--sh:0 1px 2px rgba(23,26,38,.06);--sh-2:0 10px 30px -12px rgba(23,26,38,.22);"
+    "--bg:#f2f5fa;--bg-2:#eaeff6;--panel:#ffffff;--panel-2:#f6f8fc;--raised:#edf1f8;"
+    "--ink:#121826;--muted:#4f5a70;--faint:#5a6579;--line:#d7deea;--line-2:#c2ccdd;"
+    "--accent:#0b667b;--accent-2:#0b6f86;--accent-ink:#0b5d70;--accent-bg:#d9eef4;"
+    "--glow:0 0 0 1px rgba(11,111,134,.35),0 4px 18px -6px rgba(11,111,134,.35);"
+    "--done:#0d6b44;--done-bg:#dcf3e8;--fail:#b3261e;--fail-bg:#fbe4e2;"
+    "--redo:#7d5300;--redo-bg:#f8eed6;--rail:#c98a00;"
+    "--todo:#ccd4e2;--todo-bg:#e8edf5;--bar:#b9cde0;"
+    "--env:#7038bd;--env-bg:#f0e7fb;--prof:#0b6b61;--prof-bg:#e0f4f1;"
+    "--sh:0 1px 2px rgba(18,24,38,.06);--sh-2:0 10px 30px -12px rgba(18,24,38,.22);"
     "--r:14px;--r-md:9px;--r-sm:6px;"
-    # The Mission Control deck (#1359): its own palette, light values first,
-    # every one of them 4.5:1 or better as a text colour.
-    "--mc-bg:#f2f5fa;--mc-panel:#ffffff;--mc-line:#d7deea;--mc-grid:rgba(20,30,50,.05);"
-    "--mc-cyan:#0b6f86;--mc-violet:#5b45b8;--mc-mint:#0d7a4d;--mc-amber:#8a5a00;"
-    "--mc-pink:#a31b45;--mc-rose:#a51d5c;--mc-ink:#121826;" + FONT)
+    # The Mission Control deck (#1359): its tones, each 4.5:1 or better as a
+    # text colour on every surface above, then the surfaces only it draws.
+    "--mc-cyan:#0b667b;--mc-violet:#5b45b8;--mc-mint:#0d6b44;--mc-amber:#7d5300;"
+    "--mc-pink:#a31b45;--mc-rose:#a51d5c;--mc-blue:#2a56a8;"
+    "--mc-grid:rgba(20,30,50,.05);--mc-top:#ffffff;--mc-deep:#f8fafd;--mc-track:#e1e7f0;--mc-off:#ccd5e3;--mc-dash:#93a1b8;"
+    "--mc-live:#e0f1f6;--mc-live-line:#9ccfdc;--mc-live-ink:#0b4a5a;"
+    "--mc-warm:#fff9ec;--mc-warm-2:#fdf1d7;--mc-warm-line:#e2c88d;--mc-warm-ink:#3b2a08;--mc-warm-muted:#6b5526;"
+    "--mc-bar:#a9c8d6;--mc-pass:#1f9d6b;--mc-rail:#d9930f;--mc-failbg:#fbdfe7;--mc-shade:rgba(18,24,38,.3);" + FONT)
 
 TOKENS_DARK = (
-    "--bg:#131311;--bg-2:#12131a;--panel:#1c1c19;--panel-2:#212120;--raised:#20232f;"
-    "--ink:#eceae4;--muted:#9b998f;--faint:#8f8d83;--line:#2d2c27;--line-2:#3b3934;"
-    "--accent:#8ab0f5;--accent-2:#5f6ef7;--accent-ink:#a9c6f8;--accent-bg:rgba(108,122,255,.14);"
-    "--glow:0 0 0 1px rgba(124,140,255,.35),0 4px 24px -6px rgba(95,110,247,.45);"
-    "--done:#6cc28f;--done-bg:#1d3326;--fail:#ef7b6d;--fail-bg:#3a1d1a;"
-    "--redo:#e8bf4a;--redo-bg:#332a12;--rail:#f0c23c;"
-    "--todo:#4a4842;--todo-bg:#262521;--bar:#33415a;"
+    "--bg:#05070c;--bg-2:#080c14;--panel:#0a0f18;--panel-2:#0d1420;--raised:#111a28;"
+    "--ink:#e8edf5;--muted:#9aa6ba;--faint:#8a96aa;--line:#172031;--line-2:#22304a;"
+    "--accent:#3de0ff;--accent-2:#3de0ff;--accent-ink:#8fecff;--accent-bg:#13233a;"
+    "--glow:0 0 0 1px rgba(61,224,255,.35),0 4px 24px -6px rgba(61,224,255,.35);"
+    "--done:#3df5a6;--done-bg:#0b2a22;--fail:#ef7b6d;--fail-bg:#3a1d1a;"
+    "--redo:#ffb547;--redo-bg:#1f1a0c;--rail:#ffb547;"
+    "--todo:#2a3447;--todo-bg:#151c29;--bar:#2a3a55;"
     "--env:#c3aef0;--env-bg:#2b2340;--prof:#7fd1c8;--prof-bg:#14312e;"
     "--sh:0 1px 2px rgba(0,0,0,.35);--sh-2:0 12px 40px -12px rgba(0,0,0,.65);"
-    "--mc-bg:#05070c;--mc-panel:#0a0f18;--mc-line:#172031;--mc-grid:#ffffff07;"
     "--mc-cyan:#3de0ff;--mc-violet:#a99bff;--mc-mint:#3df5a6;--mc-amber:#ffb547;"
-    "--mc-pink:#ff5c8a;--mc-rose:#ff7ab6;--mc-ink:#e9eef7;"
+    "--mc-pink:#ff5c8a;--mc-rose:#ff7ab6;--mc-blue:#7fb2ff;"
+    "--mc-grid:#ffffff07;--mc-top:#070a11;--mc-deep:#070b12;--mc-track:#121a27;--mc-off:#1e2738;--mc-dash:#3a475c;"
+    "--mc-live:#0e2a33;--mc-live-line:#1b4650;--mc-live-ink:#dffaff;"
+    "--mc-warm:#120e07;--mc-warm-2:#1f1a0c;--mc-warm-line:#5a4114;--mc-warm-ink:#f4e6cc;--mc-warm-muted:#b8a88c;"
+    "--mc-bar:#2a3a55;--mc-pass:#2bc78e;--mc-rail:#ffb547;--mc-failbg:#3a1020;--mc-shade:rgba(0,0,0,.8);"
     "color-scheme:dark;" + FONT)
 
 # The dark block, wrapped for each page's mechanism.
@@ -108,9 +118,7 @@ COMPONENTS = (
     ".panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--sh)}"
     ".btn{border:1px solid var(--line-2);background:var(--panel-2);color:var(--ink);font:650 0.875rem var(--sans);padding:6px 14px;border-radius:var(--r-md);cursor:pointer;transition:box-shadow .15s,border-color .15s}"
     ".btn:hover{border-color:var(--accent);box-shadow:var(--glow)}"
-    # #4f5ff0 in both themes: white on it is 4.98:1 (the lighter dark-theme
-    # accent-2 would be 4.1:1, under the 4.5:1 floor of #1239's AC8).
-    ".btn.primary{background:#4f5ff0;color:#fff;border-color:transparent}"
+    ".btn.primary{background:var(--mc-cyan);color:var(--bg);border-color:transparent}"
     ".btn.mini{padding:3px 10px;font-size:0.8125rem}"
     ".btn[disabled]{opacity:.45;cursor:default;box-shadow:none}"
     ".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px}"
