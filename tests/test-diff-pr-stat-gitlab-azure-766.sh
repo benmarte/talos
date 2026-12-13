@@ -110,6 +110,22 @@ assert_eq "0" "$rc" "AC6 gitlab diff-pr without --stat exits 0"
 assert_contains "$(cat "$GH_LOG")" "mr diff 9" "AC6 gitlab diff-pr without --stat still runs glab mr diff"
 assert_not_contains "$out" "files changed" "AC6 gitlab diff-pr without --stat prints no summary"
 
+# ── AC7/AC8: azure, a failed fetch never prints the earlier fetch's diff ─────
+use_provider azure
+git rev-parse -q --verify origin/feature/stat >/dev/null && git rev-parse -q --verify origin/main >/dev/null
+assert_eq "0" "$?" "AC7 an earlier fetch's refs are still present"
+git remote set-url origin "$UPSTREAM_PARENT/gone.git"
+ERR="$UPSTREAM_PARENT/diff-pr.err"
+out="$(STUB_AZURE_PR_SOURCE=feature/stat bash "$VCS" diff-pr 9 2>"$ERR")"; rc=$?
+assert_eq "1" "$rc" "AC7 azure diff-pr exits 1 when the fetch fails"
+assert_eq "" "$out" "AC7 azure diff-pr prints nothing on stdout when the fetch fails"
+assert_contains "$(cat "$ERR")" "pipeline-vcs: diff-pr: git fetch origin main feature/stat failed" "AC7 azure diff-pr names the failed fetch on stderr"
+out="$(STUB_AZURE_PR_SOURCE=feature/stat bash "$VCS" diff-pr 9 --stat 2>"$ERR")"; rc=$?
+assert_eq "1" "$rc" "AC8 azure diff-pr --stat exits 1 when the fetch fails"
+assert_eq "" "$out" "AC8 azure diff-pr --stat prints nothing on stdout when the fetch fails"
+assert_contains "$(cat "$ERR")" "pipeline-vcs: diff-pr: git fetch origin main feature/stat failed" "AC8 azure diff-pr --stat names the failed fetch on stderr"
+git remote set-url origin "$UPSTREAM"
+
 rm -f talos.pipeline.json
 
 finish
