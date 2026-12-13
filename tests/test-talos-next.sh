@@ -303,6 +303,30 @@ LEASE_RESET
 nxi 26
 assert_eq "action=dispatch stage=planner issue=26 ref=planner" "$OUT" "review: a ready epic still reaches the planner before decomposition"
 
+# Review fix: the issue-side walk alone leaves a ready issue whose PR is open
+# to the PR side. `pipeline:ready` is never routed as confirmed again (no second
+# PM spec, no fix round on an approved PR), and the issue does not hold the
+# queue behind it.
+direct() { OUT="$(python3 -I "$GS/pipeline-next.py" issue-side "$STUB_DIR/collect.json" \
+  --vcs "$GS/pipeline-vcs.sh" --budget "$GS/pipeline-budget.sh" --roles "$1" \
+  --label-filter pipeline:ready --skip-labels "" --max-parallel 2 --pm-skip false \
+  --risk-areas "" --leased "" 2>"$ERR")"; RC=$?; }
+cfg '{"max_parallel": 2}' '{"validator": false, "planner": false, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
+issue 21 "pipeline:ready" /dev/null
+issue 22 "pipeline:ready" /dev/null
+open_state '[{"n": 90, "issue": 21, "head": "a4f9", "owner": false, "stage": "qa"}]' 21 22
+direct pm,developer
+assert_eq "action=dispatch stage=pm issue=22" "$OUT" "review: a ready issue whose PR is open does not hold the queue"
+open_state '[{"n": 90, "issue": 21, "head": "a4f9", "owner": false, "stage": "qa"}]' 21
+direct pm,developer
+assert_eq "action=wait reason=none" "$OUT" "review: a ready issue whose PR is open is not routed to the PM again"
+direct developer
+assert_eq "action=wait reason=none" "$OUT" "review: ... nor to the developer as a fix round"
+# Positive control: the same issue without a PR still dispatches the PM.
+open_state '[]' 21
+direct pm,developer
+assert_eq "action=dispatch stage=pm issue=21" "$OUT" "review positive control: without a PR a ready issue still dispatches the PM"
+
 # ── AC4: epic detection feeds routing ─────────────────────────────────────────
 reset_stubs
 cfg '{"max_parallel": 1}' '{"validator": false, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
