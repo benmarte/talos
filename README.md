@@ -136,7 +136,7 @@ Talos reads two JSON files: the repo's `talos.pipeline.json` and your user-level
 
 ![The settings page's profile cards: the active profile framed, each value marked with the file it comes from or the layer it inherits from (example profiles)](docs/images/settings-profile-cards.png)
 
-_Screenshot placeholder: the settings page._
+![The settings page's Stages panel: the project's flow in its order, with each stage's switch, model, runner, effort, condition and timeout (example project)](docs/images/settings-page.png)
 
 ## Switching LLMs: profiles
 
