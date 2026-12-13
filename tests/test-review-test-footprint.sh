@@ -147,4 +147,231 @@ run_fp definitely-not-a-subcommand
 assert_eq "2" "$RC" "AC5 an unknown subcommand exits 2"
 assert_contains "$ERR" "Usage:" "AC5 an unknown subcommand prints usage on stderr"
 
+# ── test-budget (#1374): the tests.budget gate on the same classifier ─────────
+# newf PATH LINE...  -- the diff section of a new file.
+# modf PATH HUNKLINE... -- the section of a changed file (each line carries its sign).
+newf() {
+  local p="$1" l; shift
+  printf 'diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%s @@\n' "$p" "$p" "$p" "$#"
+  for l in "$@"; do printf '+%s\n' "$l"; done
+}
+modf() {
+  local p="$1" l; shift
+  printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n' "$p" "$p" "$p" "$p"
+  for l in "$@"; do printf '%s\n' "$l"; done
+}
+budget_cfg() { printf '{"tests": %s}\n' "$1" > "$REPO/talos.pipeline.json"; }
+budget() { run_fp test-budget 42; }
+
+# AC1 the ratio rule: over only above N; no production line compares removals.
+budget_cfg '{"budget": {"max_test_to_prod_ratio": 3}}'
+{ newf src/a.py 'x = 1'; modf tests/test_a.py '+a' '+b' '+c'; } > "$DIFF"
+budget
+assert_eq "0|" "$RC|$OUT" "AC1 exactly N test lines per production line is within budget"
+{ newf src/a.py 'x = 1'; modf tests/test_a.py '+a' '+b' '+c' '+d'; } > "$DIFF"
+budget
+assert_eq "1|over ratio test-lines=4 prod-lines=1 max=3" "$RC|$OUT" "AC1 more than N test lines per production line is over ratio"
+modf tests/test_a.py '-a' '-b' '+c' '+d' > "$DIFF"
+budget
+assert_eq "0|" "$RC|$OUT" "AC1 no production line and as many test lines removed as added passes"
+modf tests/test_a.py '-a' '+c' '+d' > "$DIFF"
+budget
+assert_eq "1|over ratio test-lines=2 prod-lines=0 removed=1 max=3" "$RC|$OUT" "AC1 no production line and more test lines added than removed is over"
+export FOOTPRINT_DIFF_FAIL=1; budget; unset FOOTPRINT_DIFF_FAIL
+assert_eq "5|" "$RC|$OUT" "AC1 an unreadable diff exits 5"
+
+# AC2 ticket-named new test files and new test functions; changed files are not.
+mkdir -p "$REPO/tests"; printf 'echo\n' > "$REPO/tests/test-greet.sh"
+git -C "$REPO" add tests/test-greet.sh
+budget_cfg '{"budget": {"forbid_ticket_named_files": true, "forbid_ticket_named_funcs": true}}'
+{ newf tests/test-greet-123.sh 'echo'
+  newf tests/test_new.py 'def test_AC2_greets():' 'def test_issue_4567():' 'def test_greets():'
+  modf tests/test-old-999.sh '+echo'
+  modf tests/test_old.py '-def test_moved_321():' '+def test_moved_321():' '+def test_late_555():'
+} > "$DIFF"
+budget
+assert_eq "1" "$RC" "AC2 ticket-named additions are over budget"
+assert_eq "over ticket-file tests/test-greet-123.sh target=tests/test-greet.sh
+over ticket-func test_AC2_greets file=tests/test_new.py
+over ticket-func test_issue_4567 file=tests/test_new.py
+over ticket-func test_late_555 file=tests/test_old.py" "$OUT" \
+  "AC2 the new ticket-named file with its test-audit fold target and each new ticket or AC named function, not a changed file or a moved def"
+
+# AC3 new browser specs must be declared journeys.
+{ newf e2e/checkout.spec.ts 'x'; newf e2e/sign-in.spec.ts 'x'; newf src/greet.spec.ts 'x'; newf e2e/helpers.ts 'x'; } > "$DIFF"
+budget_cfg '{"budget": {"browser_specs_only_for_journeys": true}, "e2e_journeys": ["e2e/sign-in.spec.ts"]}'
+budget
+assert_eq "1|over browser-spec e2e/checkout.spec.ts" "$RC|$OUT" "AC3 only the new browser spec that is off the journey list is reported"
+budget_cfg '{"budget": {"browser_specs_only_for_journeys": true}}'
+budget
+assert_eq "0|" "$RC|$OUT" "AC3 with no journey list the rule reports nothing"
+
+# AC2 on gitlab: the real adapter builds the headers the parser needs from the
+# MR diffs API, so a new file is seen as new.
+printf '{"vcs": {"provider": "gitlab", "repo": "acme/widget"}, "tests": {"budget": {"forbid_ticket_named_files": true}}}\n' > "$REPO/talos.pipeline.json"
+gl_budget() {
+  OUT="$(STUB_GITLAB_MR_DIFFS="$1" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget 9 2>"$SANDBOX/err.txt")"; RC=$?
+}
+gl_budget '[{"old_path":"tests/test-greet-123.sh","new_path":"tests/test-greet-123.sh","new_file":true,"diff":"@@ -0,0 +1 @@\n+echo\n"}]'
+assert_eq "1|over ticket-file tests/test-greet-123.sh target=tests/test-greet.sh" "$RC|$OUT" "AC2 a new ticket-named file in a GitLab MR is reported"
+gl_budget '[{"old_path":"tests/test-big.sh","new_path":"tests/test-big.sh","new_file":true,"too_large":true,"diff":""}]'
+assert_eq "5|" "$RC|$OUT" "AC2 a file GitLab will not show reads as an unreadable diff, never as within budget"
+
+# AC6 the config layer: repo-only keys, no default, invalid reads as unset.
+assert_eq "" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_ratio 2>&1)" "AC6 an unset budget key has no default"
+budget_cfg '{"budget": {"max_test_to_prod_ratio": "lots", "forbid_ticket_named_files": true}}'
+assert_eq "" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_ratio 2>"$SANDBOX/err.txt")" "AC6 an invalid value reads as unset"
+assert_eq "1" "$(grep -c '^pipeline-config: tests\.budget\.max_test_to_prod_ratio' "$SANDBOX/err.txt")" "AC6 an invalid value warns once"
+assert_eq "true" "$(bash scripts/pipeline-config.sh tests.budget.forbid_ticket_named_files 2>/dev/null)" "AC6 each rule key stands alone"
+budget_cfg '{"budget": {"max_test_to_prod_ratio": 3.0, "forbid_ticket_named_files": true, "forbid_ticket_named_funcs": true, "browser_specs_only_for_journeys": true, "override_label": "tests:justified"}}'
+assert_eq "" "$(bash scripts/pipeline-config.sh tests.budget.override_label x 2>&1 >/dev/null)" "AC6 the keys are known: the resolved config accepts them with no warning"
+python3 -I "$TALOS_ROOT/tests/gen-config-schema.py" --validate "$REPO/talos.pipeline.json" >/dev/null 2>&1
+assert_eq "0" "$?" "AC6 the generator's schema accepts the keys"
+assert_contains "$(cat "$TALOS_ROOT/talos.pipeline.schema.json")" '"max_test_to_prod_ratio"' "AC6 the shipped JSON schema names the keys"
+git -C "$REPO" remote add origin git@github.com:acme/widget.git
+PAGE="$(python3 -I -B - "$TALOS_ROOT/scripts" 2>&1 <<'TALOS_Qd8Lm3Vx6Tn2'
+import importlib.util, os, sys
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_file_location("m", os.path.join(sys.argv[1], "talos-settings.py"))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+scope = mod.Scope(mod.load_table(), mod.find_project(None), {})
+print(mod.render(scope, "/project/acme/widget", {}))
+TALOS_Qd8Lm3Vx6Tn2
+)"
+assert_contains "$PAGE" "tests.budget.max_test_to_prod_ratio" "AC6 the settings page offers the budget keys"
+
+# ── AC4/AC5 the driver on stubs ───────────────────────────────────────────────
+cd "$SANDBOX" || exit 1
+export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
+export TALOS_RETRY_SLEEP_SCALE=0
+ERR="$SANDBOX/stderr"
+GS="$SANDBOX/gs"
+export STUB_DIR="$SANDBOX/stub"
+mkdir -p "$GS" "$SANDBOX/templates"
+cp "$TALOS_ROOT"/scripts/* "$GS/"
+cp -R "$TALOS_ROOT/templates/prompts" "$TALOS_ROOT/templates/comments" "$SANDBOX/templates/"
+STUB_BODY='#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+n="$(basename "$0" .sh)"; n="${n#pipeline-}"
+if [ "$n" = "vcs" ]; then key="$1"; else key="$n"; fi
+printf "%s %s\n" "$n" "$*" >> "$d/journal"
+if [ -f "$d/hook.$key" ]; then . "$d/hook.$key"; fi
+if [ "$key" = "list-prs" ] || [ "$key" = "list-needs-owner" ] || [ "$key" = "list-issues" ]; then printf "[]"; exit 0; fi
+a1="${2:-}"
+if [ -f "$d/$key.$a1" ]; then cat "$d/$key.$a1"; elif [ -f "$d/$key" ]; then cat "$d/$key"; fi
+exit 0
+'
+for s in pipeline-vcs.sh pipeline-notify.sh pipeline-hooks.sh pipeline-budget.sh pipeline-events.sh pipeline-status.sh; do
+  printf '%s' "$STUB_BODY" > "$GS/$s"
+done
+cat > "$GS/pipeline-agent.sh" <<'TALOS_Zr4Nc8Wb1Kf6'
+#!/usr/bin/env bash
+d="${STUB_DIR:?}"
+cat > /dev/null
+printf "agent %s\n" "$1" >> "$d/journal"
+cnt="$(grep -c "^agent $1\$" "$d/journal")"
+if [ -f "$d/message.$1" ]; then cat "$d/message.$1"; fi
+if [ -f "$d/hook.$1.$cnt" ]; then . "$d/hook.$1.$cnt"; fi
+exit 0
+TALOS_Zr4Nc8Wb1Kf6
+cat > "$GS/pipeline-status-file.sh" <<'TALOS_Hm2Pj7Xs9Cv3'
+#!/usr/bin/env bash
+cat "${STUB_DIR:?}/collect.json"
+TALOS_Hm2Pj7Xs9Cv3
+mv "$GS/pipeline-criteria.sh" "$GS/pipeline-criteria-real.sh"
+cat > "$GS/pipeline-criteria.sh" <<'TALOS_Ub5Dq1Gy8Ln4'
+#!/usr/bin/env bash
+printf "criteria %s\n" "$*" >> "${STUB_DIR:?}/journal"
+if [ "$1" = red-check ]; then exit 0; fi
+exec bash "$(dirname "$0")/pipeline-criteria-real.sh" "$@"
+TALOS_Ub5Dq1Gy8Ln4
+
+export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
+BUDGET='{"budget": {"max_test_to_prod_ratio": 3, "override_label": "tests:justified"}}'
+OVER="$({ newf src/a.py 'x = 1'; modf tests/test_a.py '+a' '+b' '+c' '+d'; })"
+WITHIN="$({ newf src/a.py 'x = 1'; modf tests/test_a.py '+a'; })"
+journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
+count() { journal | grep -c -e "$1"; }
+line_of() { journal | grep -n -m 1 -e "$1" | cut -d: -f1 | grep . || echo 0; }
+prs() { printf '{"prs":[%s],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' "$1"; }
+AT_REVIEW="$(prs '{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"reviewer"}')"
+# world <tests-config>: a first-round developer opens PR 12 (an over-budget
+# diff); the next pass finds it at the reviewer stage.
+world() {
+  rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
+  rm -f "$SANDBOX/.git/talos-lease.ledger"
+  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"reviewer": true}, "pr": {"draft": false}, "comments": {"enabled": false}%s}' \
+    "${1:+, \"tests\": $1}" > "$PIPELINE_CONFIG"
+  printf 'bot\n' > "$STUB_DIR/current-user"
+  printf '{"number":9,"title":"t","body":"- [ ] an item","labels":[{"name":"pipeline:dev"}],"state":"open","comments":[]}' > "$STUB_DIR/view-issue.9"
+  printf '{"number":12,"labels":[]}' > "$STUB_DIR/view-pr.12"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.12"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.9"
+  printf '%s\n' "$OVER" > "$STUB_DIR/diff-pr.12"
+  printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
+  printf '{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.json"
+  printf '%s' "$AT_REVIEW" > "$STUB_DIR/collect.dev"
+  # The developer's done moves the issue off pipeline:dev; the PR is at reviewer.
+  printf '{"number":9,"title":"t","body":"- [ ] an item","labels":[],"state":"open","comments":[]}' > "$STUB_DIR/view-issue.9.after"
+  printf 'cp "$d/collect.dev" "$d/collect.json"; cp "$d/view-issue.9.after" "$d/view-issue.9"\n' > "$STUB_DIR/hook.developer.1"
+  printf 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"\n' > "$STUB_DIR/hook.developer.2"
+  printf 'https://github.com/acme/widget/pull/12\nopened\n' > "$STUB_DIR/message.developer"
+  printf 'APPROVED: fine\n' > "$STUB_DIR/message.reviewer"
+  # The posted marker comment is what a later read returns.
+  cat > "$STUB_DIR/hook.comment-pr" <<'TALOS_Sk6Rw2Fm9Jt5'
+python3 -I -c 'import json, sys
+json.dump({"comments": [{"body": open(sys.argv[1]).read(), "author": {"login": "bot"}}]}, open(sys.argv[2], "w"))' "$4" "$d/read-comments.$2"
+TALOS_Sk6Rw2Fm9Jt5
+  printf 'if [ "$2" = test-budget-skipped ]; then cat > "$d/skip.stdin"; fi\n' > "$STUB_DIR/hook.hooks"
+}
+drv() { OUT="$(TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GS/talos.sh" run --issue 9 --max-iterations 2 2>"$ERR")"; RC=$?; }
+stop_line() { printf '%s\n' "$OUT" | grep '^stop '; }
+
+# AC4 over budget twice: one fix round through the gate, then the block.
+world "$BUDGET"
+drv
+assert_eq "stop reason=test-budget pr=12 issue=9" "$(stop_line)" "AC4 a second over-budget result ends stop reason=test-budget"
+assert_eq "2" "$(count '^agent developer$')" "AC4 the PR goes back to the developer once"
+assert_eq "1" "$(count '^vcs record-attempt 9 developer --pr 12')" "AC4 the round goes through gate fix-round"
+assert_eq "0" "$(count '^agent reviewer$')" "AC4 no reviewer stage starts before the budget passes"
+assert_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "AC4 the PR is blocked"
+assert_contains "$(journal)" "vcs label-issue 9 --add pipeline:blocked" "AC4 the issue is blocked"
+assert_contains "$(cat "$ERR")" "over ratio test-lines=4" "AC4 the stop relays the over lines"
+
+# AC4 a later run on the same PR blocks without a developer or a review stage.
+: > "$STUB_DIR/journal"
+rm -f "$SANDBOX/.git/talos-lease.ledger"
+drv
+assert_eq "stop reason=test-budget pr=12 issue=9" "$(stop_line)" "AC4 a later run's over-budget result blocks too"
+assert_eq "0" "$(count '^agent ')" "AC4 the later run dispatches no stage"
+
+# AC4 the fix round that gets within budget goes on to the reviewer.
+world "$BUDGET"
+printf '%s\n' "$WITHIN" > "$STUB_DIR/diff.within"
+printf 'cp "$d/diff.within" "$d/diff-pr.12"\n' >> "$STUB_DIR/hook.developer.2"
+drv
+GATE="$(line_of '^vcs record-attempt 9 developer')"; REV="$(line_of '^agent reviewer$')"
+assert_eq "yes" "$([ "$GATE" -gt 0 ] && [ "$REV" -gt "$GATE" ] && echo yes || echo "no gate=$GATE rev=$REV")" "AC4 the reviewer starts after the budget passes"
+
+# AC5 the override needs the label and a trusted justification.
+world "$BUDGET"
+printf '{"number":12,"labels":[{"name":"tests:justified"}]}' > "$STUB_DIR/view-pr.12"
+printf '{"comments":[{"body":"tests-justified: generated fixtures","author":{"login":"bot"}}]}' > "$STUB_DIR/read-comments.9"
+drv
+assert_eq "1|1" "$(count '^agent developer$')|$(count '^agent reviewer$')" "AC5 a justified PR skips the gate"
+assert_contains "$(cat "$STUB_DIR/skip.stdin" 2>/dev/null)" "tests-justified: generated fixtures" "AC5 the run log records the skip with the reason"
+
+world "$BUDGET"
+printf '{"number":12,"labels":[{"name":"tests:justified"}]}' > "$STUB_DIR/view-pr.12"
+printf '{"comments":[{"body":"tests-justified: trust me","author":{"login":"stranger"}}]}' > "$STUB_DIR/read-comments.9"
+drv
+assert_eq "stop reason=test-budget pr=12 issue=9" "$(stop_line)" "AC5 an untrusted comment does not justify"
+assert_contains "$(cat "$ERR")" "reason is missing" "AC5 with the label and no comment the output says the reason is missing"
+
+# AC6 an unset budget leaves a run with no test-budget call.
+world ""
+drv
+assert_eq "0|1" "$(count '^criteria test-budget')|$(count '^agent reviewer$')" "AC6 an unset budget makes no test-budget call"
+
 finish

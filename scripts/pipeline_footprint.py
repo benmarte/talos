@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pipeline_footprint.py -- Talos's one test classifier, and the PR diff parser.
 
-Two verbs read the same definitions through this single module (#1311):
+Three verbs read the same definitions through this single module (#1311):
 
 * `pipeline-criteria.sh test-footprint` runs this file on the PR diff and takes
   the four fields its output documents (it was an inline here-string before
@@ -9,6 +9,8 @@ Two verbs read the same definitions through this single module (#1311):
   the reviewer about what a test file is).
 * `pipeline_test_audit.py` imports `is_test_path` and `_FUNCS` and walks the
   whole checkout with them.
+* `pipeline-criteria.sh test-budget` (#1374) runs `pipeline_test_budget.py`,
+  which imports `parse` and judges the same PR diff against `tests.budget`.
 
 A file is a test file on its path alone (a `tests/` or `test/` directory
 component, or a `test_`/`test-`/`.test.`/`.spec.`/`_test.`/`.bats` basename); a
@@ -34,21 +36,18 @@ def is_test_path(p):
             or ".spec." in base or "_test." in base or base.endswith(".bats"))
 
 
-def main():
-    """Read a unified diff on stdin, print the test-footprint fields.
-
-    An added line is a diff body `+` line (headers are read only before the
-    first hunk, so an added line whose text starts `++ ` is still a line); a
-    new file is a section carrying `new file mode`.
-    """
-    test_lines = 0
-    prod_lines = 0
-    new_files = []
-    funcs = []
+def parse(stream):
+    """Walk a unified diff once. An added line is a diff body `+` line (headers
+    are read only before the first hunk, so an added line whose text starts
+    `++ ` is still a line); a new file is a section carrying `new file mode`.
+    `funcs` holds (path, name) per added top-level test function def and
+    `removed_funcs` the names of the removed ones, both from any file."""
+    d = {"test_lines": 0, "prod_lines": 0, "test_removed": 0, "new_files": [],
+         "new_test_files": [], "funcs": [], "removed_funcs": set()}
     is_test = False
     is_new = False
     in_hunk = False
-    for ln in sys.stdin:
+    for ln in stream:
         ln = ln.rstrip("\n")
         if ln.startswith("diff --git "):
             is_new = False
@@ -60,29 +59,42 @@ def main():
         if not in_hunk:
             if ln.startswith("new file mode"):
                 is_new = True
-            elif ln.startswith("+++ ") and ln[4:] != "/dev/null":
+            # `--- ` names a deleted file; `+++ ` overrides it otherwise.
+            elif ln.startswith(("--- ", "+++ ")) and ln[4:] != "/dev/null":
                 p = ln[4:]
-                if p.startswith("b/"):
+                if p.startswith(("a/", "b/")):
                     p = p[2:]
                 is_test = is_test_path(p)
-                if is_new and is_test:
-                    new_files.append(p)
+                if ln.startswith("+") and is_new:
+                    d["new_files"].append(p)
+                    if is_test:
+                        d["new_test_files"].append(p)
             continue
-        if ln.startswith("+"):
-            body = ln[1:]
-            if is_test:
-                test_lines += 1
-            else:
-                prod_lines += 1
-            for rx in _FUNCS:
-                m = rx.match(body)
-                if m:
-                    funcs.append(m.group(1))
-                    break
-    sys.stdout.write("test-lines %d\nprod-lines %d\n" % (test_lines, prod_lines))
-    for p in new_files:
+        if not ln.startswith(("+", "-")):
+            continue
+        added = ln.startswith("+")
+        if added:
+            d["test_lines" if is_test else "prod_lines"] += 1
+        elif is_test:
+            d["test_removed"] += 1
+        for rx in _FUNCS:
+            m = rx.match(ln[1:])
+            if m:
+                if added:
+                    d["funcs"].append((p, m.group(1)))
+                else:
+                    d["removed_funcs"].add(m.group(1))
+                break
+    return d
+
+
+def main():
+    """Read a unified diff on stdin, print the test-footprint fields."""
+    d = parse(sys.stdin)
+    sys.stdout.write("test-lines %d\nprod-lines %d\n" % (d["test_lines"], d["prod_lines"]))
+    for p in d["new_test_files"]:
         sys.stdout.write("new-test-file %s\n" % p)
-    for f in funcs:
+    for _, f in d["funcs"]:
         sys.stdout.write("new-test-func %s\n" % f)
     return 0
 
