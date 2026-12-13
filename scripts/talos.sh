@@ -8857,7 +8857,7 @@ Closed again: ${_list:-none}"
     _made+=("$_num")
   done
   for _m in "${_made[@]}"; do _list="${_list:+$_list, }#$_m"; done
-  if ! _vcs label-issue "$_n" --add pipeline:epic-decomposed --remove pipeline:confirmed > /dev/null 2>"$_d/err"; then
+  if ! _vcs label-issue "$_n" --add pipeline:epic-decomposed --remove pipeline:confirmed --remove pipeline:ready > /dev/null 2>"$_d/err"; then
     _talos_relay label-issue "$(cat "$_d/err")"
     _talos_run_plan_block "$_n" "the epic could not be labelled pipeline:epic-decomposed" \
       "The sub-issues of epic #$_n were created ($_list) but the epic could not be labelled. Add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner by hand?"
