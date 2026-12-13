@@ -169,6 +169,11 @@ assert_contains "$OUT" "stop reason=same-verdict-same-head role=security pr=12" 
 printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": ["ci-complete"]}}' \
   > "$PIPELINE_CONFIG"
 red() {
+  # Earlier cases left the docs edit in the PR worktree; the developer round
+  # needs that branch free.
+  git -C "$DRV" worktree remove --force "$WT" 2>/dev/null
+  git -C "$DRV" checkout -q main 2>/dev/null
+  git -C "$DRV" branch -q -D fix/issue-9-docs 2>/dev/null
   reset docs
   printf 'feature.txt\n' > "$STUB_DIR/pr-files.out"
   printf 1 > "$STUB_DIR/post-approval.rc"

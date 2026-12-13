@@ -1826,6 +1826,8 @@ Docs is decided by `talos.sh docs-gate <pr> --issue <N>`. With `docs:done` on th
 - none changed: it stamps `docs:done` again, runs `done docs` and prints `docs=skip reason=no-docs-delta`. No agent runs.
 - some changed: `docs=dispatch reason=docs-delta shape=restamp restamp-file=<F>`. `<F>` holds `approved_sha=`, `head_sha=`, those paths and their diff. `talos.sh prompt docs --shape restamp --restamp-file <F>` renders a read-only pass: the agent edits and commits nothing, stamps an accurate delta and starts its final message with `RESTAMP_PASS: `, or stamps nothing and starts it with `RESTAMP_FAIL: ` and what is wrong or missing.
 
+When the stamp is refused because a required check is red at the PR head, `docs-gate` posts no approval and prints `docs=redispatch reason=ci-failed checks=<checks>` (exit 0). `talos.sh run` turns that into a developer fix round on the same PR (`gate fix-round <N> docs`, so it counts as an attempt), with the check names and the CI failure excerpt as its findings; a round that leaves the head red ends `stop verdict=ask-owner reason=ci-still-red`. A pending or missing check does not stop the stamp.
+
 `docs-gate` stops with `stop reason=<r>` when it cannot decide:
 
 | Reason | Meaning and fix |
@@ -1835,7 +1837,7 @@ Docs is decided by `talos.sh docs-gate <pr> --issue <N>`. With `docs:done` on th
 | `python-missing` | `python3` is not on `PATH`. Install it and run again. |
 | `scratch-unavailable` | A scratch file for the paths or the delta could not be written. Fix `TMPDIR` or free space, then run again. |
 | `config-unreadable` | The pipeline config could not be read. Fix the file and run again. |
-| `stamp-failed` | Deciding `docs=skip` but the `docs:done` stamp could not be posted (exit 1). Nothing is skipped; fix the provider or token and run again. |
+| `stamp-failed` | Deciding `docs=skip` but the `docs:done` stamp could not be posted (exit 1) for a reason other than a red required check. The refusal's first line is on stderr. Nothing is skipped; fix the provider or token and run again. |
 | `done-failed` | The `done docs` step after the stamp failed. It is a `warn reason=done-failed` line, not a stop: the run's docs step takes the `docs=` line wherever it stands, so the warn before it no longer ends the run. Read the relayed `done` warns if the label is missing. |
 
 `done docs --verdict RESTAMP_FAIL` removes `docs:done` and answers `next=continue`: the next pass finds no label and runs the full docs stage, with no developer fix round. The full stage also runs on a first pass, under `roles.docs_mode: always`, when a read fails (labels, stale list, head, `git diff`) and when the delta is over `TALOS_PROMPT_CHANGE_MAX_BYTES`. `gate merge` strips a stale `docs:done` like any other label, so after that strip docs is a first pass again. On the code driver the docs re-stamp runs on the docs role's normal model.
