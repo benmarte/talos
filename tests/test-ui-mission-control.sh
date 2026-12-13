@@ -85,6 +85,7 @@ cat > "$STATE/events.jsonl" <<'JSONL'
 {"ts": "2026-12-02T10:00:00Z", "event": "merged", "issue": 102, "pr": 202, "role": "qa", "tokens": 200, "duration_s": 20, "verdict": "CHANGES"}
 {"ts": "2026-12-03T10:00:00Z", "event": "merged", "issue": 103, "pr": 203, "role": "reviewer", "tokens": 300, "duration_s": 30, "cache_read_tokens": 100}
 {"ts": "2026-12-05T10:00:00Z", "event": "stage", "issue": 104, "role": "qa", "tokens": 50, "duration_s": 40, "verdict": "PASS"}
+{"ts": "2026-12-04T10:00:00Z", "event": "blocked", "issue": 108, "summary": "stale, no longer blocked"}
 {"ts": "2026-12-06T10:00:00Z", "event": "blocked", "issue": 105, "summary": "waiting on you"}
 {"ts": "2026-12-06T11:00:00Z", "event": "scorer", "issue": 102, "score": 0.8, "stage": "qa", "scorer": "judge"}
 {"ts": "2026-12-06T12:00:00Z", "event": "scorer", "issue": 103, "score": 0.6, "stage": "reviewer", "scorer": "judge"}
@@ -259,6 +260,14 @@ elif verb == "role-tokens":   # <role>
 elif verb == "cache":
     found = [n for n in root.walk() if "data-cache-share" in n.attrs]
     print(found[0].attrs["data-cache-share"] if found else "")
+elif verb == "spend":          # the Limits & spend bars' issues, in order
+    box = part("limits")
+    print(" ".join(n.attrs.get("data-issue", "") for n in (box.walk() if box else [])
+                   if n.tag == "li" and "data-issue" in n.attrs))
+elif verb == "needs":          # the Needs you entries' issues, in order
+    box = part("needs")
+    print(" ".join(n.attrs.get("data-issue", "") for n in (box.walk() if box else [])
+                   if n.tag == "li" and "data-issue" in n.attrs))
 elif verb == "avg":           # <stage>
     found = [n for n in root.walk() if n.attrs.get("data-stage") == args[0] and "mc-node" in n.classes()]
     avgs = found[0].has("mc-avg") if found else []
@@ -559,6 +568,12 @@ CODE="$(req -o "$BOX/save.json" -w '%{http_code}' -X POST -H "Origin: $BASE" \
   -H 'Content-Type: application/json' -b "talos_settings=$TOKEN" --data-binary "$BODY" "$BASE/save")"
 assert_eq "409" "$CODE" "AC15 a save under a live run still answers 409"
 assert_contains "$(cat "$BOX/save.json")" "run going" "AC15 and the 409 says a run is going"
+
+# ── Fix round (PR #1371): no stale rows ──────────────────────────────────
+assert_eq "103" "$(q "$PROJ" spend)" \
+  "R1 Limits & spend lists in-flight issues only, not every issue that ever recorded tokens"
+assert_eq "105" "$(q "$FLEET" needs)" \
+  "R2 Needs you drops an issue whose blocked event is stale (the collect is authoritative)"
 
 # ── AC16: the switches ───────────────────────────────────────────────────
 assert_eq "button:true" "$(q "$PROJ" switch qa)" "AC16 a stage switch is a button with aria-pressed"
