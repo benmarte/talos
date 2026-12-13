@@ -810,6 +810,24 @@ for pair in "rules-list:on_findings" "rules-word:on_findings" "stages-number:sta
 done
 cp "$BOX/pfile.good" "$PFILE"
 
+# ── a record of the wrong shape reads as absent; the pages still render ──────
+EVENTS="$REPO/.git/talos/events.jsonl"; SNAP="$REPO/.git/talos/state.json"
+cp "$EVENTS" "$BOX/events.good"; cp "$SNAP" "$BOX/state.good"
+printf '%s\n' '{"ts": "2026-12-06T10:00:00Z", "event": "qa", "role": ["qa"], "issue": [104], "verdict": {"a": 1}}' \
+  '{"ts": ["x"], "event": "qa", "role": "qa", "issue": 104, "verdict": ["PASS"], "summary": {}}' >> "$EVENTS"
+printf '\377\376 not text\n' >> "$EVENTS"
+for snap in '7' '{"ts": 7, "collect": "x"}' '{"collect": {"blocked": 7, "queued": 7, "prs": 7, "inflight": 7, "held": 7}}'; do
+  printf '%s\n' "$snap" > "$SNAP"
+  page / "$BOX/bad-fleet.html"; page /project/acme/widget "$BOX/bad-settings.html"
+  assert_contains " $(q "$BOX/bad-fleet.html" parts) " " config-files " "AC3 the Fleet page renders over a malformed record: $snap"
+  assert_contains " $(q "$BOX/bad-settings.html" parts) " " skills " "AC14 the Settings page renders over a malformed record: $snap"
+  cp "$DASH" "$BOX/dash.good"; rm -f "$DASH"
+  render_map "$REPO" acme/widget "$PFILE"
+  assert_contains " $(q "$DASH" parts 2>/dev/null) " " quality " "AC2 the Dashboard renders over a malformed record: $snap"
+  cp "$BOX/dash.good" "$DASH"
+done
+cp "$BOX/events.good" "$EVENTS"; cp "$BOX/state.good" "$SNAP"
+
 # ── the records real runs write, read by the renderer's own functions ───────
 cat > "$BOX/derived.py" <<'PY'
 import sys
