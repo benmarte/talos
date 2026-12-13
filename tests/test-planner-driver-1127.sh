@@ -256,7 +256,7 @@ assert_eq "1" "$(agents)" "AC7 the run dispatches nothing more on the epic"
 assert_eq "0" "$(create_count)" "AC7 zero create-issue calls"
 assert_blocked AC7
 assert_contains "$(question)" "plan-invalid reason=no-plan" "AC7 the owner question names the parse reason"
-assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner" "AC7 splitting by hand names every label to change"
+assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:ready, pipeline:blocked and pipeline:needs-owner" "AC7 splitting by hand names every label to change"
 assert_eq "1" "$(events planner)" "AC7 the block is recorded with done planner"
 
 # ── AC8: create-issue fails on sub-task 2 ────────────────────────────────────
@@ -285,7 +285,7 @@ assert_eq "0" "$(create_count)" "AC9 open epic:5 issues: nothing is created"
 assert_blocked AC9
 assert_contains "$(question)" "#101" "AC9 the owner question lists the open sub-issue"
 assert_not_contains "$(question)" "#88" "AC9 another epic's sub-issue is not listed"
-assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner" "AC9 keeping the sub-issues names every label to change"
+assert_contains "$(question)" "add pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:ready, pipeline:blocked and pipeline:needs-owner" "AC9 keeping the sub-issues names every label to change"
 export STUB_ISSUE_LIST="[$EPIC_ITEM]"
 
 # An unreadable list at the pre-dispatch read: a scripts copy whose
@@ -321,6 +321,6 @@ fresh "$PLAN_MSG"
 OUT="$(STUB_EPIC_LABEL_FAIL=1 bash "$GS/scripts/talos.sh" run --issue 5 2>"$ERR")"
 assert_eq "3" "$(create_count)" "AC7 control: an unlabelled epic: the sub-issues were created"
 assert_blocked "AC7 an unlabelled epic:"
-assert_contains "$(question)" "dd pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:blocked and pipeline:needs-owner" "AC7 an unlabelled epic: the question names every label to change"
+assert_contains "$(question)" "dd pipeline:epic-decomposed and remove pipeline:confirmed, pipeline:ready, pipeline:blocked and pipeline:needs-owner" "AC7 an unlabelled epic: the question names every label to change"
 
 finish
