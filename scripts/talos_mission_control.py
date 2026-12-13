@@ -469,7 +469,7 @@ class Deck:
                 why, since = reasons.get(issue, ("", None))
                 out.append((p, issue, since, why))
             for issue, (why, since) in reasons.items():
-                if not any(x[1] == issue for x in out):
+                if not any(x[0].slug == p.slug and x[1] == issue for x in out):
                     out.append((p, issue, since, why))
         out.sort(key=lambda row: (row[2] is None, row[2] or datetime.max.replace(tzinfo=timezone.utc)))
         return out
@@ -629,13 +629,16 @@ class Deck:
     def hero_html(self):
         last = max((parse_ts(e.get("ts")) for e in self.events("merged")), default=None)
         title = self.only.split("/")[-1] if self.only else "Fleet"
+        # The Dashboard has no Add a project panel, so its hero carries no link
+        # to one; there is no queue action on either page to run.
+        add = ("" if self.only else
+               '<a class="btn" href="#add" data-action="add-project">Add a project</a>')
         return self.part("hero",
                          '<p class="mc-eyebrow">Mission Control</p><h1>%s</h1>'
                          '<p class="mc-hero-line">%d project%s registered, newest first. Last merge %s ago</p>'
-                         '<div class="mc-hero-actions"><a class="btn" href="#add" data-action="add-project">Add a project</a>'
-                         '<a class="btn primary" href="#pipeline" data-action="run-queue">\u25b6 Run the queue</a></div>'
+                         '<div class="mc-hero-actions">%s</div>'
                          % (esc(title), len(self.projects), "" if len(self.projects) == 1 else "s",
-                            ago(last, self.now)), kind="strip")
+                            ago(last, self.now), add), kind="strip")
 
     def kpis_html(self):
         merged = sum(self.merged_by_day(7).values())
@@ -692,10 +695,16 @@ class Deck:
                             chips, durations.get(stage, 0),
                             "%ds" % durations[stage] if stage in durations else "no"))
         nodes.append('<div class="mc-node merge" data-stage="merge"><span class="mc-node-name">Merge</span></div>')
-        attempts = sum(as_int((e.get("attempt") or "").split(":")[2]) for _, e in self.all_events
-                       if isinstance(e.get("attempt"), str) and e["attempt"].count(":") == 2)
-        counts = sum(as_int((e.get("attempt") or "").split(":")[1]) for _, e in self.all_events
-                     if isinstance(e.get("attempt"), str) and e["attempt"].count(":") == 2)
+        attempts = counts = 0
+        for _, e in self.all_events:
+            one = e.get("attempt")
+            if isinstance(one, dict):
+                counts += as_int(one.get("count"))
+                attempts += as_int(one.get("total"))
+            elif isinstance(one, str) and one.count(":") == 2:
+                _, count, total = one.split(":")
+                counts += as_int(count)
+                attempts += as_int(total)
         merged = sorted({int(e["issue"]) for e in self.events("merged") if num(e.get("issue"))})
         fixed = 0
         for n in merged:
@@ -845,7 +854,7 @@ class Deck:
         rows = "".join('<li data-stage="%s" data-score="%.3f">%s <b>%.0f%%</b></li>'
                        % (esc(stage), sum(v) / len(v), esc(stage), 100 * sum(v) / len(v))
                        for stage, v in sorted(by_stage.items()))
-        chips = "".join('<a class="mc-chip%s" href="#quality-%s">%s</a>'
+        chips = "".join('<span class="mc-chip%s" data-group="%s">%s</span>'
                         % (" on" if g == "stage" else "", g, g) for g in ("stage", "profile", "model"))
         sampled = len({stage for stage, _ in scores})
         return self.part("quality",
@@ -876,13 +885,13 @@ class Deck:
                          '<div class="mc-clean"><i class="%s"></i><span>merged with no fix round</span></div>'
                          '<div class="mc-pills"><span class="pill">%s</span><span class="pill">%s</span></div>'
                          '<div class="mc-actions"><a href="/map/%s">Dashboard</a>'
-                         '<a href="/project/%s">Settings</a><a href="/map/%s" data-action="run">\u25b6</a>'
+                         '<a href="/project/%s">Settings</a>'
                          '<details><summary>\u22ef</summary><form method="post" action="/forget">'
                          '<input type="hidden" name="project" value="%s"><button class="btn mini">Remove from list</button>'
                          '</form></details></div></article>'
                          % (esc(p.slug), state.lower(), esc(p.slug), state.lower(), esc(state),
                             merged, flight, needs, short_count(tokens), self.merged_no_fix_share(),
-                            esc(provider), esc(profile or "no profile"), esc(fname), esc(p.slug), esc(fname), esc(p.slug)))
+                            esc(provider), esc(profile or "no profile"), esc(fname), esc(p.slug), esc(p.slug)))
         return self.part("projects", '<h2>Projects</h2><div class="mc-projects">%s</div>' % "".join(cards))
 
     def add_project_html(self):
@@ -901,11 +910,9 @@ class Deck:
         import talos_settings_projects as projects
         global_path = os.path.join(self.home, "talos.pipeline.json")
         entries = registry(self.home)
-        targets = "".join('<option value="%s">%s</option>' % (esc(slug), esc(slug))
-                          for slug in sorted(entries))
-        rows = "".join('<li data-file="%s"><code>%s</code><label>Link to '
-                       '<select>%s</select></label></li>'
-                       % (esc(path), esc(path), targets)
+        # Nothing on this page links a file, so each row only names it: a
+        # select with no submit would be a control that does nothing.
+        rows = "".join('<li data-file="%s"><code>%s</code></li>' % (esc(path), esc(path))
                        for path in projects.unlinked(global_path, entries))
         return self.part("config-files",
                          '<h2>Config files not linked</h2><ul class="mc-config-files">%s</ul>'
@@ -984,7 +991,9 @@ def settings_panels(data):
     for name in profiles:
         model_layer, model = layer("agents.profiles.%s.model" % name)
         runner_layer, runner = layer("agents.profiles.%s.runner" % name)
-        stages = sorted({k.split(".")[3] for k in show if k.startswith("agents.profiles.%s.stages." % name)})
+        stages = sorted({k.split(".")[4] for k in show
+                         if k.startswith("agents.profiles.%s.roles." % name)
+                         and len(k.split(".")) > 4})
         cards.append('<article class="mc-profile" data-profile="%s">'
                      '<div class="mc-core"><i></i><i></i><i></i></div>'
                      '<h3>%s</h3><div class="mc-pills">%s%s%s</div>'
@@ -994,7 +1003,7 @@ def settings_panels(data):
                      '<p data-field="endpoint">endpoint <b>%s</b><i class="mc-badge %s">%s</i></p>'
                      '<p data-field="score">judge score <b>%s</b></p>'
                      '<div class="mc-chips-row">%s</div>'
-                     '<button class="btn" data-use-profile="%s">%s</button></article>'
+                     '<button class="btn" data-choose-profile="%s">%s</button></article>'
                      % (esc(name), esc(name),
                         '<span class="pill">active here</span>' if name == active else "",
                         '<span class="pill">global default</span>' if name == profiles[0] else "",
@@ -1040,10 +1049,16 @@ def settings_panels(data):
             on = '<span class="mc-always">when %s</span>' % esc("+".join(conds) or "condition")
         else:
             # aria-pressed is the stage being on (a role the config disables
-            # reads off); a condition is the separate "runs when" column.
-            pressed = "false" if layer("roles.%s" % stage)[1] in ("false", "0", "no") else "true"
-            on = ('<button type="button" class="mc-switch" aria-pressed="%s" data-stage-switch="%s">'
-                  '<span>%s</span></button>' % (pressed, esc(stage), "on" if pressed == "true" else "off"))
+            # reads off); a condition is the separate "runs when" column. A
+            # stage with no roles.<stage> key always runs and gets no switch.
+            value = layer("roles.%s" % stage)[1]
+            if not value:
+                on = '<span class="mc-always">always on</span>'
+            else:
+                pressed = "false" if value in ("false", "0", "no") else "true"
+                on = ('<button type="button" class="mc-switch" aria-pressed="%s" aria-label="Run the %s stage" '
+                      'data-stage-switch="%s"><span>%s</span></button>'
+                      % (pressed, esc(stage), esc(stage), "on" if pressed == "true" else "off"))
         effort = as_int(layer("agents.roles.%s.effort" % stage)[1] or 0)
         stage_rows.append('<tr data-stage="%s" data-saves-to="repo"><th>%s<span class="mc-drag">\u2237</span></th>'
                           '<td data-col="on">%s</td><td data-col="model">%s</td><td data-col="runner">%s</td>'
@@ -1081,7 +1096,7 @@ def settings_panels(data):
     else:
         obs_cards = '<p class="mc-empty" data-empty="observers">No observers yet. Add one to watch a stage.</p>'
     out.append('<section class="mc-part mc-observers" data-part="observers"><h2>Observers</h2>%s'
-               '<button class="btn" data-action="add-observer">+ Add observer</button></section>' % obs_cards)
+               '</section>' % obs_cards)
 
     # 8. Limits & spend: a bar per in-flight issue against the cap.
     cap = as_int(data.get("max_tokens") or 0)
@@ -1118,8 +1133,9 @@ def settings_panels(data):
                        % (esc(k), esc(v[1]), esc(k), esc(mask_url(v[0])), esc(v[1]))
                        for k, v in sorted(show.items()))
     out.append('<section class="mc-part mc-resolved" data-part="resolved"><h2>Resolved values</h2>'
-               '<input type="search" aria-label="Filter keys" placeholder="Filter keys">'
-               '<table class="mc-resolved-table">%s</table></section>' % resolved)
+               '<input type="search" aria-label="Filter keys" data-filter="resolved" '
+               'aria-controls="resolved-values" placeholder="Filter keys">'
+               '<table class="mc-resolved-table" id="resolved-values">%s</table></section>' % resolved)
 
     # 11. Skills: the winning skill per name and the ones it shadows.
     skills = data.get("skills") or []
@@ -1259,7 +1275,7 @@ MC_CSS = (
     ".mc-add input{min-height:44px;flex:1;min-width:180px;background:var(--mc-panel);border:1px solid var(--mc-line);"
     "border-radius:10px;color:var(--mc-ink);padding:0 10px;font:400 1rem var(--sans)}"
     ".mc-config-files{list-style:none;margin:0;padding:0;display:grid;gap:8px;font-size:0.8125rem}"
-    ".mc-config-files select{min-height:44px}"
+    ".mc-config-files code{overflow-wrap:anywhere}"
     # Settings panels
     ".mc-facts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}"
     ".mc-fact{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:4px}"
@@ -1269,6 +1285,8 @@ MC_CSS = (
     ".mc-badge.global{color:var(--mc-violet);border-color:var(--mc-violet)}.mc-badge.user-project{color:var(--mc-amber);border-color:var(--mc-amber)}"
     ".mc-profile-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}"
     ".mc-profile{background:var(--mc-panel);border:1px solid var(--mc-line);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:6px}"
+    ".mc-profile.chosen{border-color:var(--mc-cyan);box-shadow:0 0 0 1px var(--mc-cyan) inset}"
+    ".mc-profile.chosen .btn{color:var(--mc-cyan);border-color:var(--mc-cyan)}"
     ".mc-profile p{margin:0;font-size:0.8125rem;display:flex;gap:6px;align-items:center;flex-wrap:wrap}"
     ".mc-core{width:44px;height:44px;position:relative}.mc-core i{position:absolute;inset:0;border:2px solid var(--mc-violet);border-radius:50%;"
     "animation:mc-spin 8s linear infinite}.mc-core i:nth-child(2){inset:6px;animation-duration:6s}.mc-core i:nth-child(3){inset:12px;animation-duration:4s}"
@@ -1286,6 +1304,7 @@ MC_CSS = (
     ".mc-stages-table th,.mc-stages-table td{text-align:left;padding:6px 8px 6px 0;border-top:1px solid var(--mc-line)}"
     ".mc-switch{min-height:44px;min-width:44px;border:1px solid var(--mc-line);border-radius:999px;background:var(--mc-panel);color:var(--mc-ink);cursor:pointer}"
     ".mc-switch[aria-pressed=\"true\"]{background:var(--done-bg);color:var(--mc-mint);border-color:var(--mc-mint)}"
+    ".mc-switch:disabled,.mc-switch[aria-disabled=\"true\"]{opacity:.5;cursor:not-allowed}"
     ".mc-always{color:var(--muted);font-size:0.8125rem}"
     ".mc-effort{display:inline-flex;gap:2px;margin-right:6px}.mc-effort i{width:6px;height:14px;border-radius:2px;background:var(--mc-line)}"
     ".mc-effort i.on{background:var(--mc-cyan)}"

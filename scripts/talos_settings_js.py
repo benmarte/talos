@@ -300,6 +300,7 @@ function render() {
     return item;
   });
   $("#pending ul").replaceChildren(...items);
+  syncStageSwitches();
 }
 
 // Where a profile op writes (#1339): the file "Saves to" names, and the section
@@ -929,6 +930,32 @@ function up(node, selector) {
   return null;
 }
 
+// The Mission Control stage switch is the Stages table's switch: it toggles
+// that input and the existing draft and /save path does the rest.
+function stageInput(button) {
+  return $('.edit[data-type="switch"][data-path="roles.' + button.dataset.stageSwitch + '"] input[type="checkbox"]');
+}
+
+// aria-pressed follows the input (and so the draft), never a static attribute.
+function syncStageSwitches() {
+  for (const button of $$("button[data-stage-switch]")) {
+    const input = stageInput(button);
+    if (!input) {
+      button.hidden = true;
+      continue;
+    }
+    button.hidden = false;
+    // A switch that cannot write stays focusable: a click says why instead of
+    // being a disabled control that does nothing.
+    button.setAttribute("aria-disabled", String(!!input.disabled));
+    if (input.disabled) button.title = "this stage cannot be changed on this page";
+    else button.removeAttribute("title");
+    button.setAttribute("aria-pressed", String(input.checked));
+    const label = $("span", button);
+    if (label) label.textContent = input.checked ? "on" : "off";
+  }
+}
+
 document.addEventListener("click", (event) => {
   const clicked = event.target;
   const cell = up(clicked, "button.cellv");
@@ -960,7 +987,22 @@ document.addEventListener("click", (event) => {
     offer(select, clicked.dataset.chooseProfile);
     select.value = clicked.dataset.chooseProfile;
     edited(select.parentElement);
-    for (const card of $$(".pcard")) card.classList.toggle("chosen", card.dataset.profile === select.value);
+    for (const card of $$(".pcard, .mc-profile")) {
+      card.classList.toggle("chosen", card.dataset.profile === select.value);
+    }
+    for (const card of $$(".mc-profile")) {
+      const button = $("button[data-choose-profile]", card);
+      if (button) button.textContent = card.dataset.profile === select.value ? "\u2713 In use here" : "Use here";
+    }
+  } else if (clicked.matches("button[data-stage-switch]")) {
+    const input = stageInput(clicked);
+    if (!input || input.disabled) {
+      $("#status").textContent = "the " + clicked.dataset.stageSwitch + " stage cannot be changed on this page";
+      return;
+    }
+    input.checked = !input.checked;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    syncStageSwitches();
   } else if (clicked.matches("button[data-op]")) {
     profileOp(clicked);
   } else if (clicked.matches(".add button")) {
@@ -986,6 +1028,15 @@ if (savesTo) {
   });
 }
 if (raw) editor();
+
+// The resolved-values filter hides the rows whose key does not match.
+const resolvedFilter = $('input[data-filter="resolved"]');
+if (resolvedFilter) resolvedFilter.addEventListener("input", () => {
+  const query = resolvedFilter.value.trim().toLowerCase();
+  for (const row of $$("#resolved-values tr")) {
+    row.hidden = !!query && !(row.dataset.resolvedKey || "").toLowerCase().includes(query);
+  }
+});
 
 const saved = sessionStorage.getItem("talos-saved");
 if (saved) {
