@@ -206,6 +206,17 @@ budget_cfg '{"budget": {"browser_specs_only_for_journeys": true}}'
 budget
 assert_eq "0|" "$RC|$OUT" "AC3 with no journey list the rule reports nothing"
 
+# AC2 on gitlab: the real adapter builds the headers the parser needs from the
+# MR diffs API, so a new file is seen as new.
+printf '{"vcs": {"provider": "gitlab", "repo": "acme/widget"}, "tests": {"budget": {"forbid_ticket_named_files": true}}}\n' > "$REPO/talos.pipeline.json"
+gl_budget() {
+  OUT="$(STUB_GITLAB_MR_DIFFS="$1" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget 9 2>"$SANDBOX/err.txt")"; RC=$?
+}
+gl_budget '[{"old_path":"tests/test-greet-123.sh","new_path":"tests/test-greet-123.sh","new_file":true,"diff":"@@ -0,0 +1 @@\n+echo\n"}]'
+assert_eq "1|over ticket-file tests/test-greet-123.sh target=tests/test-greet.sh" "$RC|$OUT" "AC2 a new ticket-named file in a GitLab MR is reported"
+gl_budget '[{"old_path":"tests/test-big.sh","new_path":"tests/test-big.sh","new_file":true,"too_large":true,"diff":""}]'
+assert_eq "5|" "$RC|$OUT" "AC2 a file GitLab will not show reads as an unreadable diff, never as within budget"
+
 # AC6 the config layer: repo-only keys, no default, invalid reads as unset.
 assert_eq "" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_ratio 2>&1)" "AC6 an unset budget key has no default"
 budget_cfg '{"budget": {"max_test_to_prod_ratio": "lots", "forbid_ticket_named_files": true}}'
