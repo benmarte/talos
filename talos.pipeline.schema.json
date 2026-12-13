@@ -364,6 +364,35 @@
         "e2e_journeys": {
           "type": "array",
           "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "budget": {
+          "type": "object",
+          "properties": {
+            "max_test_to_prod_ratio": {
+              "type": "number",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "forbid_ticket_named_files": {
+              "type": "boolean",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "forbid_ticket_named_funcs": {
+              "type": "boolean",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "browser_specs_only_for_journeys": {
+              "type": "boolean",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "override_label": {
+              "type": "string",
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false
         }
       },
       "patternProperties": {

@@ -738,7 +738,7 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
@@ -748,7 +748,8 @@
 #         checkout-return-failed same-verdict-same-head qa-flaky issue-closed (#1057: the
 #         issue reads closed, or its PR merged, right before a dispatch) duplicate-pr
 #         (#1073: `next` found two open PRs for one issue) ci-still-red (#1137, on
-#         a `verdict=ask-owner` line); plus the stop reasons of `next`, passed
+#         a `verdict=ask-owner` line) test-budget (#1374: a second over-budget
+#         result on one PR); plus the stop reasons of `next`, passed
 #         through (exit 1)
 #   warn: notify-failed board-failed spend-upsert-failed lease-release-failed
 #         map-failed (the run's first map failure only, then the map is off for the
@@ -8908,6 +8909,12 @@ _talos_run_dispatch() {
   # can merge this PR and close the issue mid-run), so it is read again here.
   _talos_run_issue_gone "$_n" "$_pr"
 
+  # #1374: no PR-side stage starts while the PR is over tests.budget. A round
+  # that sent it back ends this pass; the next one re-reads the state.
+  case "$_role" in
+    qa | reviewer | security | adversarial | docs) _talos_run_test_budget "$_pr" "$_n" || return 0 ;;
+  esac
+
   # #1220: a fix round's developer checks the PR branch out in this checkout, so
   # another worktree must not hold it.
   [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_pr_branch "$_pr" "$_n"
@@ -9219,7 +9226,112 @@ _talos_run_dispatch() {
           [ "${_RUN_BATCH:-0}" -eq 1 ] || _talos_run_review_fail "$_pr" "$_n" "$_role" "$_next" ;;
       esac ;;
   esac
+  # #1374: right after a developer stage that opened or updated a PR, before any
+  # other stage. Last, so the fix round it may start reuses nothing of this one.
+  if [ "$_role" = developer ]; then
+    case "$_v" in "PR_OPENED "*) _talos_run_test_budget "${_v#PR_OPENED }" "$_n" || : ;; esac
+  fi
   return 0
+}
+
+# The trusted-comment marker that says a PR was already sent back once (#1374).
+_TALOS_BUDGET_MARK='<!-- talos:test-budget -->'
+
+# The first `tests-justified: <reason>` line of a trusted author's comment in a
+# read-comments object (argv: 1 or 0 for "only trusted authors count", the
+# trusted logins one per line). Prints the reason, or nothing.
+_TALOS_JUSTIFIED_PY="$_TALOS_COMMENT_PY"'
+import json, re, sys
+enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
+for c in json.load(sys.stdin).get("comments", []):
+    if not isinstance(c, dict) or not isinstance(c.get("body"), str) or (enforce and login(c) not in trusted):
+        continue
+    for ln in lines(c["body"]):
+        m = re.match(r"tests-justified:\s*(\S.*?)\s*$", ln)
+        if m:
+            print(m.group(1)[:300])
+            sys.exit(0)
+'
+
+# _talos_budget_justified <pr> <issue>: tests.budget.override_label (#1374). It
+# returns 0, the reason in _BUDGET_WHY, when the label is on the issue or the PR
+# and a trusted comment on either has a tests-justified line. Otherwise 1, with
+# _BUDGET_NOTE saying the reason is missing when the label is there.
+_talos_budget_justified() {
+  local _pr="$1" _n="$2" _label _verb _num _has=0
+  _BUDGET_WHY=""; _BUDGET_NOTE=""
+  _label="$(cfg tests.budget.override_label)"
+  [ -n "$_label" ] || return 1
+  for _verb in "view-pr $_pr" "view-issue $_n"; do
+    _talos_cap _vcs ${_verb% *} "${_verb#* }"
+    [ "$_RC" -eq 0 ] || continue
+    ! _talos_has "$(_talos_labels "$_OUT" 2>/dev/null)" "$_label" || _has=1
+  done
+  [ "$_has" -eq 1 ] || return 1
+  _talos_trust
+  for _num in "$_pr" "$_n"; do
+    _talos_cap _vcs read-comments "$_num"
+    [ "$_RC" -eq 0 ] || continue
+    _BUDGET_WHY="$(python3 -I -c "$_TALOS_JUSTIFIED_PY" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)"
+    [ -z "$_BUDGET_WHY" ] || return 0
+  done
+  _BUDGET_NOTE="the label $_label is set but the reason is missing: no trusted comment has a 'tests-justified: <reason>' line"
+  return 1
+}
+
+# _talos_run_test_budget <pr> <issue> (#1374): the deterministic tests.budget
+# gate, only when a rule is set. Returns 0 when the PR's head is within budget
+# or justified. The first over-budget result of a PR is one developer fix round
+# (`gate fix-round`, the `over` lines its findings) and returns 1. A second one,
+# in this run or a later one (the trusted marker comment on the PR), blocks the
+# PR and the issue and ends `stop reason=test-budget pr=<M> issue=<N>`. A verb
+# or comment read that fails is `stop reason=state-unavailable`.
+_talos_run_test_budget() {
+  local _pr="$1" _n="$2" _head _ok _lines _seen _sum="$_CFG_CACHE_DIR/test-budget.summary" _k _set=0
+  [ -z "$(cfg tests.budget.max_test_to_prod_ratio)" ] || _set=1
+  for _k in forbid_ticket_named_files forbid_ticket_named_funcs browser_specs_only_for_journeys; do
+    ! _talos_cfg_is "tests.budget.$_k" true || _set=1
+  done
+  [ "$_set" -eq 1 ] || return 0
+  _talos_pr_head "$_pr"
+  _head="$_OUT"
+  _ok="$_CFG_CACHE_DIR/budget-ok.$_pr"
+  [ "$(cat "$_ok" 2>/dev/null)" != "$_head" ] || return 0
+  _talos_run_capture test-budget bash "$SCRIPT_DIR/pipeline-criteria.sh" test-budget "$_pr" < /dev/null
+  _lines="$(grep '^over ' <<<"$_OUT")"
+  case "$_RC:${_lines:+over}" in
+    0:) printf '%s\n' "$_head" | _talos_scratch "$_ok" || _talos_stop scratch-unavailable; return 0 ;;
+    1:over) : ;;
+    *) _talos_stop state-unavailable ;;
+  esac
+  if _talos_budget_justified "$_pr" "$_n"; then
+    _talos_relay test-budget "skipped for PR #$_pr, tests-justified: $_BUDGET_WHY"
+    printf '%s' "tests.budget skipped, tests-justified: $_BUDGET_WHY" \
+      | _talos_post_stage test-budget-skipped orchestrator "$_n" --pr "$_pr" --summary -
+    printf '%s\n' "$_head" | _talos_scratch "$_ok" || _talos_stop scratch-unavailable
+    return 0
+  fi
+  [ -z "$_BUDGET_NOTE" ] || _lines="$_lines"$'\n'"$_BUDGET_NOTE"
+  _talos_trust
+  _talos_cap _vcs read-comments "$_pr"
+  [ "$_RC" -eq 0 ] || _talos_stop state-unavailable
+  _seen="$(_talos_count_marker "$_TALOS_BUDGET_MARK" "$_OUT")" || _talos_stop state-unavailable
+  _talos_relay test-budget "$_lines"
+  if [ "$_seen" != 0 ]; then
+    _talos_block_labels "$_n" "$_pr"
+    _talos_emit stop "reason=test-budget pr=$_pr issue=$_n"
+    _talos_end
+  fi
+  # A file name is PR text: it must not open a marker of its own.
+  _BODY="The test budget (tests.budget) sent this PR back to the developer once."$'\n\n'"${_lines//<!--/<! --}"$'\n\n'"$_TALOS_BUDGET_MARK"
+  _talos_say comment-pr "$_pr" || _talos_stop state-unavailable
+  {
+    printf 'PR #%s is over the test budget (tests.budget). Fix each line below on the PR branch and push; open no new PR. Fold a ticket-named test into the target it names.\n\n' "$_pr"
+    printf '%s\n' "$_lines"
+  } | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
+  _talos_lease_release "$_n"
+  _talos_run_review_round "$_pr" "$_n" developer "$_sum" 1
+  return 1
 }
 
 # _talos_run_verify_teardown <issue> <checkout> (#1229): every verify.teardown
@@ -10299,6 +10411,8 @@ _talos_run_draft_complete() {
   # merge.queue_ci candidate (#1081): no stage marks the PR ready before the queue
   # merges it (routing never answers `ready` here; this is the second guard).
   [ "${_RUN_QCI:-0}" -eq 0 ] || return 0
+  # #1374: ready-pr starts CI, so the budget is judged before it.
+  _talos_run_test_budget "$_pr" "$_n" || return 0
   # The write is leased first: a held lease or an unavailable ledger/lock ends
   # the run with the lease wait, zero ready-pr.
   _talos_run_lease "$_n"
