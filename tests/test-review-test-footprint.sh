@@ -301,7 +301,9 @@ world() {
   printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
   printf '{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.json"
   printf '%s' "$AT_REVIEW" > "$STUB_DIR/collect.dev"
-  printf 'cp "$d/collect.dev" "$d/collect.json"\n' > "$STUB_DIR/hook.developer.1"
+  # The developer's done moves the issue off pipeline:dev; the PR is at reviewer.
+  printf '{"number":9,"title":"t","body":"- [ ] an item","labels":[],"state":"open","comments":[]}' > "$STUB_DIR/view-issue.9.after"
+  printf 'cp "$d/collect.dev" "$d/collect.json"; cp "$d/view-issue.9.after" "$d/view-issue.9"\n' > "$STUB_DIR/hook.developer.1"
   printf 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"\n' > "$STUB_DIR/hook.developer.2"
   printf 'https://github.com/acme/widget/pull/12\nopened\n' > "$STUB_DIR/message.developer"
   printf 'APPROVED: fine\n' > "$STUB_DIR/message.reviewer"

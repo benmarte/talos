@@ -150,6 +150,11 @@ verify.ci_wait_s	int	900	-	-	any
 verify.ci_requeue_stuck	bool	true	-	-	any
 verify.timeout_ms	int	600000	-	-	any
 tests.e2e_journeys	list		-	-	repo
+tests.budget.max_test_to_prod_ratio	float		-	-	repo
+tests.budget.forbid_ticket_named_files	bool		-	-	repo
+tests.budget.forbid_ticket_named_funcs	bool		-	-	repo
+tests.budget.browser_specs_only_for_journeys	bool		-	-	repo
+tests.budget.override_label	str		-	-	repo
 merge.auto	bool	true	-	-	any
 merge.method	enum	squash	-	-	any
 merge.required_checks	list		-	-	repo
