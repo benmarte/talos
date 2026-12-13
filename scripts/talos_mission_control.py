@@ -30,6 +30,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
+import talos_events
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The built-in flow, used when a project declares none (pipeline-next.py's
@@ -121,24 +123,22 @@ def read_json(path, default):
 
 
 def read_events(path):
-    """The events log as dicts, oldest first. A line that is not an object is
-    skipped, never fatal: a half-written line must not blank the page."""
-    out = []
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    one = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(one, dict):
-                    out.append(one)
-    except OSError:
-        pass
-    return out
+    """The events log as dicts, oldest first. Every field the deck reads is a
+    word or a number, so one that holds a list or a mapping reads as absent:
+    one bad line must not blank the page."""
+    return [{k: v for k, v in one.items() if not isinstance(v, (dict, list))} for one in talos_events.read_events(path)]
+
+
+def read_snapshot(path):
+    """The state.json snapshot, with the shapes the pages iterate: `collect` a
+    mapping of lists. Anything else reads as not collected."""
+    snap = read_json(path, {})
+    snap = dict(snap) if isinstance(snap, dict) else {}
+    if "collect" in snap:
+        found = snap["collect"] if isinstance(snap["collect"], dict) else {}
+        snap["collect"] = {k: v for k, v in found.items()
+                           if isinstance(v, list) or k not in ("blocked", "queued", "prs", "inflight", "held", "owners")}
+    return snap
 
 
 def parse_ts(value):
@@ -473,10 +473,9 @@ def records(root, events=None, state=None, now=None):
     """One checkout's records, read without asking the config loader: what the
     settings page needs for its panels, from files a run already wrote."""
     state_dir = state or git_state_dir(root)
-    snap = read_json(os.path.join(state_dir, "state.json"), {}) or {}
     return {"state": state_dir,
             "events": read_events(events or os.path.join(state_dir, "events.jsonl")),
-            "snap": snap if isinstance(snap, dict) else {},
+            "snap": read_snapshot(os.path.join(state_dir, "state.json")),
             "lanes": read_lanes(state_dir, now or now_utc())[0],
             "observer_last": observer_last(observer_results(state_dir))}
 
@@ -491,7 +490,7 @@ class Project:
         self.state = state or git_state_dir(root)
         self.events = read_events(events or os.path.join(self.state, "events.jsonl"))
         self.observer_failed = {id(self.events[i]) for i in observer_failures(self.events)}
-        self.snap = read_json(os.path.join(self.state, "state.json"), {}) or {}
+        self.snap = read_snapshot(os.path.join(self.state, "state.json"))
         self.show = show_map(root, config_sh)
         self.stages, self.when, _ = flow_of(self.show, next_py)
         self.lanes, self.lanes_seen = read_lanes(self.state, now)

@@ -42,7 +42,6 @@ import urllib.parse
 
 sys.dont_write_bytecode = True  # no __pycache__ in the install
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import talos_events
 from talos_events import num
 import talos_mission_control
 import talos_ui
@@ -138,7 +137,7 @@ def esc(v):
 
 def read_events(path):
     # A run_end line may carry no issue: it is still the end of a run.
-    return [d for d in talos_events.read_events(path) if num(d.get("issue")) or d.get("event") == "run_end"]
+    return [d for d in talos_mission_control.read_events(path) if num(d.get("issue")) or d.get("event") == "run_end"]
 
 
 def read_state(path):
@@ -390,7 +389,7 @@ class MapPage:
         every = read_events(a.events)
         self.events = [e for e in every if num(e.get("issue"))]
         self.run_end = max((t for t in (parse_ts(e.get("ts")) for e in every if e.get("event") == "run_end") if t), default=None)
-        self.snap = read_state(a.state) or {}
+        self.snap = talos_mission_control.read_snapshot(a.state)
         # The queue view: the collect of the run's last state read. An empty one (no
         # snapshot, or a run that ended before it read the state) is no queue view,
         # never an empty queue.
