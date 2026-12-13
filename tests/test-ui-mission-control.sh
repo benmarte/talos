@@ -75,13 +75,15 @@ cat > "$PFILE" <<'JSON'
 {"pipeline": {"stages": ["validator", "pm", "developer", "qa", "reviewer"],
               "stage_when": {"qa": ["labels:has-tests"], "pm": ["labels:design"]}},
  "run": {"max_lanes": 3},
- "agents": {"profiles": {"repo-prof": {"model": "haiku"}},
+ "agents": {"profiles": {"repo-prof": {"model": "haiku", "runner_args": "--url https://user:hidden@args.test:81/v1"}},
             "roles": {"validator": {"effort": "low"}, "pm": {"effort": "medium"},
                       "developer": {"effort": "high"}, "qa": {"effort": "max"}}},
- "observers": [{"name": "lint", "stages": ["developer"],
+ "observers": [{"name": "lint", "collect": "true", "stages": ["developer"],
                 "on_findings": {"warn": "fail", "info": "attach"},
                 "on_error": "warn", "timeout_s": 30},
-               {"name": "fmt", "stages": ["qa"]}],
+               {"name": "fmt", "collect": "true", "stages": ["qa"]},
+               {"name": "types", "collect": "true", "stages": ["qa"]},
+               {"name": "broken", "stages": ["qa"]}],
  "notifications": {"events": ["pr-opened", "merged"]},
  "limits": {"tokens_per_issue": 1000, "warn_at": 0.5}}
 JSON
@@ -95,9 +97,15 @@ cat > "$STATE/events.jsonl" <<'JSONL'
 {"ts": "2026-12-03T10:00:00Z", "event": "merged", "issue": 103, "pr": 203, "role": "reviewer", "tokens": 300, "duration_s": 30, "cache_read_tokens": 100}
 {"ts": "2026-12-05T10:00:00Z", "event": "stage", "issue": 104, "role": "qa", "tokens": 50, "duration_s": 40, "verdict": "PASS"}
 {"ts": "2026-12-04T10:00:00Z", "event": "blocked", "issue": 108, "summary": "stale, no longer blocked"}
+{"ts": ["not a time"], "event": "reviewer", "issue": 109, "role": "reviewer", "verdict": 7}
+{"ts": "2026-12-05T11:00:00Z", "event": "stage_complete", "issue": 104, "role": "reviewer", "verdict": "PASS"}
+{"ts": "2026-12-05T11:00:01Z", "event": "reviewer", "issue": 104, "role": "reviewer", "verdict": "CHANGES"}
+{"ts": "2026-12-05T11:30:00Z", "event": "stage_complete", "issue": 104, "role": "developer", "verdict": "PASS"}
+{"ts": "2026-12-05T11:30:01Z", "event": "developer", "issue": 104, "role": "developer", "verdict": "PR_OPENED"}
+{"ts": "2026-12-05T11:40:00Z", "event": "stage_complete", "issue": 104, "role": "validator", "verdict": "PASS"}
 {"ts": "2026-12-06T10:00:00Z", "event": "blocked", "issue": 105, "summary": "waiting on you"}
-{"ts": "2026-12-06T11:00:00Z", "event": "scorer", "issue": 102, "score": 0.8, "stage": "qa", "scorer": "judge"}
-{"ts": "2026-12-06T12:00:00Z", "event": "scorer", "issue": 103, "score": 0.6, "stage": "reviewer", "scorer": "judge"}
+{"ts": "2026-12-06T11:00:00Z", "event": "scorer", "issue": 102, "score": 0.8, "stage": "qa", "scorer": "judge", "model": "sonnet", "stage_profile": "judge-prof"}
+{"ts": "2026-12-06T12:00:00Z", "event": "scorer", "issue": 103, "score": 0.6, "stage": "reviewer", "scorer": "judge", "model": "haiku", "stage_profile": "judge-prof"}
 JSONL
 cat > "$STATE/state.json" <<'JSON'
 {"collect": {"blocked": [["issue", 105], ["PR", 203]], "queued": [106, 107],
@@ -125,6 +133,26 @@ touch -t 202612010000 "$STATE/observers/103/reviewer/lint.json" || exit 1
 mkdir -p "$STATE/observers/104" || exit 1
 printf '%s\n' '{"observer": "lint", "role": "developer", "findings": [{"id": "c"}, {"id": "d"}, {"id": "e"}]}' \
   > "$STATE/observers/104/last.json"
+
+# fmt ran on 103 and found nothing; types has never left a record.
+printf '%s\n' '{"observer": "fmt", "role": "qa", "findings": []}' > "$STATE/observers/103/last.json"
+# A second live lane, entered later than the first: the oldest in flight is 103.
+python3 - "$STATE/lanes/3.json" "$$" "$REPO" <<'PY' || exit 1
+import datetime, json, sys
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump({"worktree": sys.argv[3] + "-lane-7", "issue": 104, "role": "qa",
+           "stage_start": "2026-12-07T11:50:00Z", "ts": now, "pid": int(sys.argv[2])},
+          open(sys.argv[1], "w"))
+PY
+# The title cache `talos.sh map` fills: one title.
+mkdir -p "$BOX/run/talos/meta" "$BOX/titles" || exit 1
+printf 'Cache the widget list\n' > "$BOX/run/talos/meta/acme_widget.issue.103"
+cp "$BOX/run/talos/meta/acme_widget.issue.103" "$BOX/titles/"
+export XDG_RUNTIME_DIR="$BOX/run"
+# One skill name in two scopes: the repo's wins, the global one is shadowed.
+mkdir -p "$REPO/skills/house-style" "$GHOME/skills/house-style" || exit 1
+printf 'x\n' > "$REPO/skills/house-style/SKILL.md"
+printf 'x\n' > "$GHOME/skills/house-style/SKILL.md"
 
 # q.py <html-file> <verb> ...: read the page's markup, never its layout.
 cat > "$BOX/q.py" <<'PY'
@@ -403,6 +431,48 @@ elif verb == "external":      # every link/script that is not served by this app
             print("link %s" % n.attrs.get("href"))
         if n.tag == "script" and n.attrs.get("src") not in ("/ui.js", "/app.js"):
             print("script %s" % n.attrs.get("src"))
+elif verb == "fact-text":     # <name>: the fact's whole text
+    found = [n for n in root.walk() if n.attrs.get("data-fact") == args[0]]
+    print(found[0].text() if found else "")
+elif verb == "chip-link":     # <issue>: the href of its chip under a stage node
+    chip = next((n for n in root.walk() if "mc-issue-chip" in n.classes()
+                 and n.attrs.get("data-issue") == args[0]), None)
+    links = chip.find("a") if chip else []
+    print(links[0].attrs.get("href", "") if links else "")
+elif verb == "live-nodes":    # the stages whose connector carries the spark
+    print(" ".join(n.attrs["data-stage"] for n in root.walk()
+                   if "mc-node" in n.classes() and "live" in n.classes()))
+elif verb == "range-total":   # <range>: that range's own total
+    box = next((n for n in root.walk() if n.attrs.get("data-range") == args[0]), None)
+    total = next((n for n in box.walk() if "data-total" in n.attrs), None) if box else None
+    print(total.attrs["data-total"] if total else "")
+elif verb == "score-group":   # <profile|model>: name=score rows of one grouping
+    print(" ".join("%s=%s" % (n.attrs["data-" + args[0]], n.attrs["data-score"])
+                   for n in part("quality").walk() if n.tag == "li" and "data-" + args[0] in n.attrs))
+elif verb == "lane-text":     # <issue>: the lane card's text
+    print(" ".join(n.text() for n in root.walk()
+                   if "mc-lane" in n.classes() and n.attrs.get("data-issue") == args[0]))
+elif verb == "forget":        # the slugs whose project card has the Remove button
+    print(" ".join(n.attrs["data-forget"] for n in part("projects").walk()
+                   if n.tag == "button" and "data-forget" in n.attrs))
+elif verb == "forms-to":      # every form action in a part
+    print(" ".join(n.attrs.get("action", "") for n in part(args[0]).walk() if n.tag == "form"))
+elif verb == "skills":        # name=scope(shadowed...)
+    print(" ".join("%s=%s(%s)" % (n.attrs["data-skill"], n.attrs["data-scope"],
+                                  " ".join(s.text() for s in n.find("s")))
+                   for n in part("skills").walk() if "data-skill" in n.attrs))
+elif verb == "rail":          # the rail's links that name no element of the page
+    have = {n.attrs["id"] for n in root.walk() if n.attrs.get("id")}
+    nav = next(n for n in root.walk() if n.tag == "nav" and "side" in n.classes())
+    print(" ".join(a.attrs["href"] for a in nav.find("a")
+                   if a.attrs.get("href", "").startswith("#") and a.attrs["href"][1:] not in have))
+elif verb == "legend":
+    print(" ".join(n.attrs["data-legend"] for n in root.walk() if "data-legend" in n.attrs))
+elif verb == "edit-target":   # <path>: the file its control writes, and whether it is a repo key
+    for n in root.walk():
+        if "edit" in n.classes() and n.attrs.get("data-path") == args[0]:
+            print("%s repo=%s" % (n.attrs.get("data-file", ""), "yes" if "data-repo" in n.attrs else "no"))
+            break
 elif verb == "scripts":
     print(len(root.find("script")))
 PY
@@ -532,9 +602,9 @@ assert_not_contains "$(q "$DASH" node developer class)" "conditional" "AC5 an un
 # ── AC6: in-flight chips and Lanes ──────────────────────────────────────────
 assert_eq "103" "$(q "$DASH" node reviewer chips)" "AC6 the in-flight issue is a chip under its stage"
 assert_eq "" "$(q "$DASH" node developer chips)" "AC6 no chip under a stage with nothing in flight"
-assert_eq "1" "$(q "$DASH" lane count)" "AC6 one card per live lane record"
-assert_eq "2" "$(q "$DASH" lane free)" "AC6 one free card per empty slot up to run.max_lanes (3 - 1)"
-assert_eq "1 / 3 lanes live" "$(q "$DASH" lanes-chip)" "AC6 a dead lane record is not counted live"
+assert_eq "2" "$(q "$DASH" lane count)" "AC6 one card per live lane record"
+assert_eq "1" "$(q "$DASH" lane free)" "AC6 one free card per empty slot up to run.max_lanes (3 - 2)"
+assert_eq "2 / 3 lanes live" "$(q "$DASH" lanes-chip)" "AC6 a dead lane record is not counted live"
 
 # ── AC7: gate verdict cells ────────────────────────────────────────────────
 QA_CELLS="$(q "$DASH" gate qa cells)"
@@ -545,7 +615,7 @@ assert_eq "50" "$(q "$DASH" gate qa rate)" "AC7 the pass rate is pass cells over
 
 # ── AC8: observer badges ───────────────────────────────────────────────────
 assert_eq "2" "$(q "$DASH" node reviewer obs)" "AC8 the stage node badges the finding count"
-assert_eq "2" "$(q "$DASH" lane obs)" "AC8 the issue's lane card badges it too"
+assert_eq "2 3" "$(q "$DASH" lane obs)" "AC8 each issue's lane card badges its own findings"
 
 # ── AC9: Quality ───────────────────────────────────────────────────────────
 assert_eq "0.700" "$(q "$DASH" quality avg)" "AC9 the gauge averages the scorer events ((0.8 + 0.6) / 2)"
@@ -565,6 +635,7 @@ assert_eq "$(printf '%s' "$LOADER_PROFILES" | tr ' ' '\n' | sort | tr '\n' ' ' |
              "$(q "$PROJ" profiles | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" \
   "AC11 the Settings profile cards are exactly the loader's merged names"
 assert_contains "$(q "$PROJ" profiles)" "repo-prof" "AC11 the project layer's profile is there"
+assert_eq "args.test:81" "$(q "$PROJ" profile-field repo-prof endpoint)" "AC11 a URL only the runner's arguments name is the card's endpoint, without its user info"
 
 # ── AC12: the cascade ─────────────────────────────────────────────────────
 CASCADE="$(q "$PROJ" cascade)"
@@ -599,11 +670,15 @@ assert_contains "$SAVES" "repo" "AC13 the Saves to picker offers this project, c
 
 # ── AC14: Observers ───────────────────────────────────────────────────────
 assert_eq "lint|developer|info warn
-fmt|qa|" "$(q "$PROJ" observer-cards)" \
+fmt|qa|
+types|qa|
+broken|qa|" "$(q "$PROJ" observer-cards)" \
   "AC14 one card per observers entry, with its stages and on_findings rules"
 assert_eq "3 findings · #104 developer" "$(q "$PROJ" observer-last lint)" \
   "AC14 the card shows the observer's newest result: its count and issue/stage"
-assert_eq "clean" "$(q "$PROJ" observer-last fmt)" "AC14 an observer with no findings reads clean"
+assert_eq "clean · #103 qa" "$(q "$PROJ" observer-last fmt)" "AC14 an observer whose newest record has no finding reads clean"
+assert_eq "no result recorded" "$(q "$PROJ" observer-last types)" \
+  "AC14 an observer no record names is not called clean"
 assert_eq "3" "$(q "$DASH" node developer obs)" "AC8 a finished run's last.json badges its stage node"
 assert_eq "merged:on blocked:off budget:off digest:off pr-opened:on" "$(q "$PROJ" event-chips)" \
   "R9 a configured notifications.events name has its own chip, lit"
@@ -631,7 +706,7 @@ assert_eq "409" "$CODE" "AC15 a save under a live run still answers 409"
 assert_contains "$(cat "$BOX/save.json")" "run going" "AC15 and the 409 says a run is going"
 
 # ── Fix round (PR #1371): no stale rows ───────────────────────────────────
-assert_eq "103" "$(q "$PROJ" spend)" \
+assert_eq "103 104" "$(q "$PROJ" spend)" \
   "R1 Limits & spend lists in-flight issues only, not every issue that ever recorded tokens"
 assert_not_contains "$(q "$FLEET" needs)" "108" \
   "R2 Needs you drops an issue whose blocked event is stale (the collect is authoritative)"
@@ -672,6 +747,35 @@ PY
 )"
 assert_contains "$MC_REDUCE" ".livepill" \
   "R8 the header's lanes-live dot stops under prefers-reduced-motion"
+
+# ── The owner's visual round (PR #1371): what the panels claim is true ──────
+assert_not_contains "$(q "$DASH" gate reviewer cells)" "pass" \
+  "V1 a stage_complete record is not a second verdict beside the role's own"
+assert_eq "100" "$(q "$DASH" gate developer rate)" "V1 PR_OPENED is the developer gate's pass"
+assert_eq "100" "$(q "$DASH" gate validator rate)" "V1 a stage with only stage_complete records still shows them"
+assert_contains "$(q "$DASH" fact-text oldest)" "#103" "V2 oldest in flight is the earliest stage_start, not the latest"
+assert_eq "qa reviewer" "$(q "$DASH" live-nodes)" "V3 every stage with work in flight is live, so its spark shows"
+assert_eq "https://github.com/acme/widget/issues/104" "$(q "$DASH" chip-link 104)" "V4 an issue chip links its issue"
+assert_eq "https://github.com/acme/widget/issues/104" "$(q "$FLEET" chip-link 104)" "V4 on the Fleet page too"
+assert_contains "$(q "$FLEET" lane-text 103)" "Cache the widget list" "V5 a lane card shows the cached issue title"
+assert_eq "3 3 3" "$(q "$FLEET" range-total 7D) $(q "$FLEET" range-total 14D) $(q "$FLEET" range-total 30D)" \
+  "V6 each range states its own total"
+assert_eq "acme/widget acme/idle acme/old" "$(q "$FLEET" forget)" \
+  "V7 every project card's Remove is the button the page script answers"
+assert_eq "" "$(q "$FLEET" forms-to projects)" "V7 and no card posts a form the server refuses"
+assert_eq "judge-prof=0.700" "$(q "$DASH" score-group profile)" "V8 scores group by profile"
+assert_eq "haiku=0.600 sonnet=0.800" "$(q "$DASH" score-group model)" "V8 scores group by model"
+assert_eq "house-style=repo(global)" "$(q "$PROJ" skills)" "V9 Skills names the winner and what it shadows"
+assert_eq "" "$(q "$PROJ" rail)" "V10 every rail link names a part of the page"
+assert_eq "default global repo user-project env" "$(q "$PROJ" legend)" "V10 the rail explains the five layers"
+assert_eq "qwen3.8" "$(q "$PROJ" stage-cell qa model)" "V11 a stage row shows the model the role resolver answered"
+assert_eq "project repo=yes" "$(q "$PROJ" edit-target pipeline.stages)" \
+  "AC13 a change to pipeline.stages targets the repo file whatever Saves to names"
+assert_eq "project repo=yes" "$(q "$PROJ" edit-target pipeline.stage_when.qa)" \
+  "AC13 a change to a stage_when condition does too"
+
+assert_eq "ignored: collect is missing" "$(q "$PROJ" observer-last broken)" \
+  "AC14 an entry the loader drops is not shown as one that runs"
 
 # ── AC16: the switches ───────────────────────────────────────────────────
 assert_eq "button:true" "$(q "$PROJ" switch qa)" "AC16 a stage switch is a button with aria-pressed"

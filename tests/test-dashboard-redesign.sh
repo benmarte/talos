@@ -175,11 +175,11 @@ elif verb == "needs-all":     # the "All N blocked issues" line
 elif verb == "summary":       # <field>: title, heading, where, differs, tile <name>, first
     box = by_id("summary")
     what = args[0]
-    if what == "first":       # the id of the first card of the main column
+    if what == "first":       # the ids of the first two sections of the main column
         mains = root.find("main")
         cards = [n for n in mains[0].walk() if n.tag in ("section", "div", "article")
                  and ("card" in n.classes() or n.attrs.get("id"))] if mains else []
-        print(cards[0].attrs.get("id", "") if cards else "")
+        print(" ".join([n.attrs.get("id", "") for n in cards if n.tag == "section"][:2]))
     elif box is None:
         print("")
     elif what == "title":
@@ -447,7 +447,8 @@ MODEL="$(show_exact agents.model 2)"
 RUNNER="$(show_exact agents.runner 2)"
 assert_eq "local|qwen3.8|user-project" "$PROFILE|$MODEL|$(show_exact agents.profile 3)" \
   "AC3 fixture: --show reports profile local, model qwen3.8, chosen in the user file's projects layer"
-assert_eq "summary" "$(q "$PROJ" summary first)" "AC3 the summary is the first card of the main column"
+assert_eq "part-settings-hero part-facts" "$(q "$PROJ" summary first)" \
+  "AC3 the page opens with its title and What runs in this project (#1359: the deck's fact cards)"
 assert_eq "What runs in this project" "$(q "$PROJ" summary title)" "AC3 the summary's title"
 assert_eq "$PROFILE profile, on $MODEL" "$(q "$PROJ" summary heading)" \
   "AC3 the heading names the profile and model --show reports"
@@ -518,7 +519,9 @@ assert_eq "yes" "$([ "${LAYERS% *}" -gt 0 ] && [ "${LAYERS% *}" = "${LAYERS#* }"
 assert_eq "Show sources" "$(q "$PROJ" stages toggle)" "AC4 a Show sources toggle reveals them"
 
 # ── AC6: the side menu ───────────────────────────────────────────────────────
-WANT_GROUPS="Agents & models
+WANT_GROUPS="What runs here
+Profiles
+Agents & models
 Pipeline
 Review gates
 Verify & tests
@@ -526,14 +529,16 @@ Merge & CI
 Board & issues
 Notifications
 Limits & spend
+Observers
+Skills
 Advanced
 Raw JSON"
 for P in "$PROJ" "$GLOB"; do
   assert_eq "$WANT_GROUPS" "$(q "$P" groups | cut -d'|' -f2 | sed 's/ [0-9]*$//')" \
     "AC6 the side menu's groups, Advanced and Raw JSON last ($(basename "$P"))"
-  # Only those ten: no per-section sub-links (the raw keys with their counts).
+  # Only those (#1359 adds the deck's four parts): no per-section sub-links (the raw keys with their counts).
   assert_eq "$WANT_GROUPS" "$(q "$P" side | sed 's/ [0-9]*$//')" \
-    "AC6 the side menu holds exactly the eight group links, Advanced and Raw JSON ($(basename "$P"))"
+    "AC6 the side menu holds exactly the deck's parts, the eight group links, Advanced and Raw JSON ($(basename "$P"))"
 done
 . "$TALOS_ROOT/scripts/pipeline-defaults.sh"
 printf '%s' "$_TALOS_DEFAULTS_TSV" | grep . > "$BOX/table.tsv"
@@ -1103,12 +1108,12 @@ for (const [to, file, key] of [["repo", PFILE, "agents.effort"], ["me", GFILE, P
     const shown = await page("/project/acme/widget", to);
     same(true, shown.ids["#savebar"].hidden);
   });
-  await check("AC5 one edit shows the bar: 1 change · saving to the Saves to target (" + to + ")", async () => {
+  await check("AC5 one edit shows the bar: 1 unsaved change · saving to the Saves to target (" + to + ")", async () => {
     const shown = await page("/project/acme/widget", to);
     shown.input.value = "high";
     shown.input.listeners.input();
     same(false, shown.ids["#savebar"].hidden);
-    same("1 change · saving to " + file, shown.ids["#savebar-text"].textContent);
+    same("1 unsaved change · saving to " + file, shown.ids["#savebar-text"].textContent);
     same("Save", shown.ids["#save"].textContent);
     same(false, shown.ids["#save"].disabled);
     same([file + " " + key], keys(shown.store));
@@ -1122,7 +1127,7 @@ for (const [to, file, key] of [["repo", PFILE, "agents.effort"], ["me", GFILE, P
     const shown = await page("/project/acme/widget", to);
     shown.add({ file: "project", prefix: "agents.roles.qa.", type: "str" }, "model", "opus");
     same([added.join(" ")], keys(shown.store));
-    same("1 change · saving to " + added[0], shown.ids["#savebar-text"].textContent);
+    same("1 unsaved change · saving to " + added[0], shown.ids["#savebar-text"].textContent);
   });
   await check("AC5 an Advanced Add of a repo-only key never leaves the repo file (" + to + ")", async () => {
     const shown = await page("/project/acme/widget", to);
