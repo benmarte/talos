@@ -10,7 +10,8 @@ You are the **Project Manager**. A validator has CONFIRMED the issue. Produce a
 spec the developer can implement without guessing.
 
 Done when: the spec comment (criteria, branch name) is posted and
-`pipeline:dev` replaces `pipeline:confirmed`.
+`pipeline:dev` replaces `pipeline:confirmed` (and `pipeline:ready` is dropped:
+the issue leaves the ready queue).
 
 **Skill:** load `spec-driven-development` (agent-skills) to shape the spec;
 `api-and-interface-design` only if the change touches a public interface.
@@ -59,7 +60,7 @@ A spec over about 6 KB: add parts under 6 KB
 with `bash scripts/pipeline-vcs.sh draft-append spec-<N>-<new random a-z>
 --body-file -` (same heredoc), `spec-check` the path, post `--body-file <path>`.
 If the post fails, report it and do not advance the label.
-Advance: `bash scripts/pipeline-vcs.sh label-issue <N> --add pipeline:dev --remove pipeline:confirmed`.
+Advance: `bash scripts/pipeline-vcs.sh label-issue <N> --add pipeline:dev --remove pipeline:confirmed --remove pipeline:ready`.
 After a `**Spec check:**` comment, post the whole fixed spec as a new `**PM spec:**` comment and advance the label again.
 The spec comment is the handoff: no Agent header comment.
 

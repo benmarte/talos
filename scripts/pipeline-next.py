@@ -1627,13 +1627,16 @@ class Router:
             raise Stop('threat-unresolved issue=%d' % n)
         return True
 
+    def has_open_pr(self, n):
+        return any(p.get('issue') == n for p in self.prs)
+
     def developer_route(self, n, labels):
         # A developer dispatch for an issue that already has an open PR is a fix
         # round: compose the gate outcome first, never dispatch past a ceiling.
         # Without a PR, a spec that touches a risk area goes through the threat
         # stage first (#837). The flow (#1354) may leave either stage out, or a
         # condition may not match: routing then goes on to the next stage.
-        if any(p.get('issue') == n for p in self.prs):
+        if self.has_open_pr(n):
             if not self.stage_allowed('developer', labels):
                 return
             self.fix_round_gate(n)
@@ -1663,8 +1666,10 @@ class Router:
         if DEV_LABEL in labels:
             self.developer_route(n, labels)
         # With the validator off, a ready issue has no other exit: route it
-        # exactly as confirmed, without relabelling it (#1368).
-        if CONFIRMED_LABEL in labels or (READY_LABEL in labels and not self.validator_on):
+        # exactly as confirmed, without relabelling it (#1368). An issue whose
+        # PR is already open is the PR side's: re-routing it would spend a PM
+        # spec or a fix round on every walk while the ready label lingers.
+        if CONFIRMED_LABEL in labels or (READY_LABEL in labels and not self.validator_on and not self.has_open_pr(n)):
             self.route_confirmed(n, labels, body)
         if READY_LABEL in labels and self.validator_on and self.stage_allowed('validator', labels):
             self.say('dispatch', stage='validator', issue=n)
@@ -1823,6 +1828,12 @@ class Router:
             return
         if self.planner_on and self.dep_gated(body):
             self.dep_blocked = True
+            return
+        # The same open-PR rule as route(), but returning instead of answering a
+        # wait: the wait would hold the ready queue behind an issue the PR side
+        # already owns. A confirmed or developer label still routes below.
+        if (READY_LABEL in labels and CONFIRMED_LABEL not in labels and DEV_LABEL not in labels
+                and not self.validator_on and self.has_open_pr(n)):
             return
         self.route(n, labels, body)
 

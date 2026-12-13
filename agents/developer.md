@@ -181,7 +181,8 @@ Workflow (do ALL of it — the publish step is not optional):
    not guess a PR number; follow step 10.
 8. On success:
    a. `bash scripts/pipeline-vcs.sh label-pr <PR> --add pipeline:review`
-   b. `bash scripts/pipeline-vcs.sh label-issue <N> --remove pipeline:dev`
+   b. `bash scripts/pipeline-vcs.sh label-issue <N> --remove pipeline:dev --remove pipeline:ready`
+      (the issue leaves the queue with its PR)
    c. Render the pr-opened template into `.talos/developer-pr-opened.body` and
       post it on the issue: VERDICT=OPENED, SUMMARY the
       PR title, DETAILS 2-5 bullets (what changed, files touched, verify
