@@ -20,7 +20,7 @@ out: action=dispatch stage=validator issue=4
 call: view-issue 4
 ## ready-no-validator-role
 rc=0
-out: action=wait reason=none
+out: action=dispatch stage=developer issue=3
 call: view-issue 3
 ## skip-labels
 rc=0
