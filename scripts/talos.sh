@@ -777,6 +777,11 @@
 #         `prompt docs --shape restamp --restamp-file <f>` and removes <f>) |
 #         `docs=skip reason=no-docs-delta` (stamped docs:done). A read that fails
 #         or a delta over TALOS_PROMPT_CHANGE_MAX_BYTES is the docs-paths answer.
+#         A stamp `post-approval` refuses for `required CI failed: <checks>` is
+#         `docs=redispatch reason=ci-failed checks=<checks>`, exit 0, nothing
+#         stamped: `run` makes it a developer fix round (`gate fix-round <N>
+#         docs`). Any other failed stamp is `stop reason=stamp-failed`, the
+#         refusal's first line on stderr (control characters removed).
 # docs-gate-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable stamp-failed done-failed
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable stamp-failed
 #         (exit 2 for usage; else 1)
@@ -6658,7 +6663,21 @@ _talos_docs_gate() {
   _body="$_CFG_CACHE_DIR/docs-stamp"
   printf '%s\n' "$_why" | _talos_scratch "$_body" || _talos_stop scratch-unavailable
   _talos_cap _vcs post-approval "$_pr" docs --body-file "$_body"
-  [ "$_RC" -eq 0 ] || _talos_stop stamp-failed
+  if [ "$_RC" -ne 0 ]; then
+    # A red required check is no fault of the stamp: the developer fixes it.
+    _why="$(sed -n 's/^post-approval: docs refused: required CI failed: //p' <<<"$_ERR" | tail -n 1)"
+    if [ -n "$_why" ]; then
+      _talos_emit docs "redispatch reason=ci-failed checks=$_why"
+      _talos_flush
+      return 0
+    fi
+    # The refusal's first line, without control characters, for the operator.
+    python3 -I -c 'import sys, unicodedata
+line = sys.stdin.buffer.read().decode("utf-8", "replace").split("\n", 1)[0]
+line = "".join(c for c in line if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp"))
+sys.stderr.buffer.write(("docs-gate: stamp refused: " + line + "\n").encode("utf-8"))' <<<"$_ERR"
+    _talos_stop stamp-failed
+  fi
   _talos_run_capture "done" bash "$SCRIPT_DIR/talos.sh" "done" docs --issue "$_n" --pr "$_pr" --summary-file "$_body"
   [ "$_RC" -eq 0 ] || _talos_warn done-failed "issue=$_n"
   _talos_emit docs "skip reason=$_reason"
@@ -8911,12 +8930,17 @@ _talos_run_dispatch() {
   # docs re-stamp (#590).
   local _dpf="" _drf=""
   if [ "$_role" = docs ]; then
-    _v="$(bash "$SCRIPT_DIR"/talos.sh docs-gate "$_pr" --issue "$_n" 2>"$_CFG_CACHE_DIR/err")" || _run_fail docs-gate "$_v"
+    _rc=0
+    _v="$(bash "$SCRIPT_DIR"/talos.sh docs-gate "$_pr" --issue "$_n" 2>"$_CFG_CACHE_DIR/err")" || _rc=$?
     _talos_relay docs-gate "$(cat "$_CFG_CACHE_DIR/err")"
+    [ "$_rc" -eq 0 ] || _run_fail docs-gate "$_v"
     # A warn line may precede the verdict: take the docs= line wherever it is.
     _v="$(grep -m1 '^docs=' <<<"$_v")" || _v=""
     case "$_v" in
       docs=skip*) return 0 ;;
+      "docs=redispatch reason=ci-failed checks="*)
+        _talos_run_docs_ci_red "$_pr" "$_n" "${_v#*checks=}"
+        return 0 ;;
       docs=dispatch*)
         _dpf="$(sed -n 's/^docs=.* paths-file=\([^ ]*\).*/\1/p' <<<"$_v")"
         _drf="$(sed -n 's/^docs=.* shape=restamp restamp-file=\([^ ]*\).*/\1/p' <<<"$_v")"
@@ -9966,6 +9990,18 @@ _talos_run_spec_changed() {
   printf 'The spec of issue #%s changed after PR #%s was built: read the latest spec (`bash scripts/pipeline-vcs.sh view-issue %s --spec`), implement the delta on the PR'"'"'s existing branch and push; open no new PR.\n' \
     "$_n" "$_pr" "$_n" | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
   _talos_run_review_round "$_pr" "$_n" developer "$_sum" 0
+}
+
+# _talos_run_docs_ci_red <pr> <issue> <checks>: `docs-gate` could not stamp
+# docs:done because a required check is red at the head. That is the developer's
+# fix round (gate fix-round, the dispatch, the unchanged-head backstop); the
+# prompt adds the CI failure excerpt itself, and a round that leaves the head
+# red ends `ci-still-red`.
+_talos_run_docs_ci_red() {
+  local _pr="$1" _n="$2" _sum="$_CFG_CACHE_DIR/docs-ci-red.summary" _RUN_RED=checks
+  printf 'PR #%s: required CI failed at the PR head: %s. Fix the failure and push.\n' "$_pr" "$3" \
+    | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
+  _talos_run_review_round "$_pr" "$_n" docs "$_sum" 0
 }
 
 # _talos_run_queue_ejected <pr> <issue> (#931): the merge gate answered
