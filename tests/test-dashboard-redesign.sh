@@ -1041,7 +1041,7 @@ function field(file, path) {
   span.querySelectorAll = () => [input];
   return { span, input };
 }
-async function page(path, to) {
+async function page(path, to, draft = []) {
   const html = await get(path);
   const attr = (name) => plain(html.match(new RegExp(' data-' + name + '="([^"]*)"'))[1]);
   const ids = {};
@@ -1060,7 +1060,7 @@ async function page(path, to) {
     return element({ dataset: { event: name }, attrs, getAttribute: (k) => attrs[k], setAttribute: (k, v) => { attrs[k] = v; },
       matches: (s) => s === "button[data-event]" });
   });
-  const store = new Map();
+  const store = new Map([["talos-draft", JSON.stringify(draft)]]);
   const clicks = [];
   const context = vm.createContext({
     document: {
@@ -1140,6 +1140,21 @@ if (MODE) {
     shown.press("info");
     shown.press("merged");
     same([[GFILE, list, ["blocked", "info"]]], drafted(shown.store));
+  });
+  // A draft is one per tab: it can hold another project's change, or one made here before a reload.
+  const held = (path, key, value) => [[path + "\n" + key, { file: "global", path, sha256: "", project: "", key,
+    change: { op: "set", key, value }, before: "(unset)", after: JSON.stringify(value) }]];
+  await check("AC5 another project's pending events are not this project's", async () => {
+    const shown = await page("/project/acme/widget", "me", held(GFILE, "projects.acme/other.notifications.events", ["info"]));
+    same(["merged", "blocked"], shown.lit());
+    shown.press("info");
+    same([GFILE, list, ["merged", "blocked", "info"]], drafted(shown.store).pop());
+  });
+  await check("AC5 a pending list for every project is read back after a reload", async () => {
+    const shown = await page("/project/acme/widget", "all", held(GFILE, "notifications.events", ["merged", "blocked", "info"]));
+    same(["merged", "blocked", "info"], shown.lit());
+    shown.press("merged");
+    same([[GFILE, "notifications.events", ["blocked", "info"]]], drafted(shown.store));
   });
   await check("AC5 a new stage order is saved to the project file though Saves to is me", async () => {
     const shown = await page("/project/acme/widget", "me");
@@ -1223,7 +1238,7 @@ PY
       FAIL) fail "$label" "$detail" ;;
     esac
   done <<<"$OUT"
-  assert_eq "4" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
+  assert_eq "6" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
   cp "$BOX/gfile.keep" "$GFILE"
 fi
 stop
