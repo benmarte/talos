@@ -10758,7 +10758,11 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
         fi
         return 0
       fi
-      git fetch -q origin "$tgt" "$src" 2>/dev/null
+      # A failed fetch leaves an earlier fetch's refs: diffing them shows a stale head.
+      if ! git fetch -q origin "$tgt" "$src" 2>/dev/null; then
+        echo "pipeline-vcs: diff-pr: git fetch origin $tgt $src failed" >&2
+        return 1
+      fi
       if [ "$_dp_stat" = "true" ]; then
         local _dp_json
         _dp_json="$(_az_numstat_json "origin/$tgt...origin/$src")" || {
