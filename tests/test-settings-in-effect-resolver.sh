@@ -531,10 +531,11 @@ stop
 BROKEN="$SANDBOX/scripts-broken"
 cp -R "$TALOS_ROOT/scripts" "$BROKEN" || exit 1
 printf '#!/usr/bin/env bash\nkill -9 $$\n' > "$BROKEN/pipeline-agent.sh" || exit 1
-shim() {  # <dir> <tool> <test that makes it die, over $a>: else the real tool
+shim() {  # <dir> <tool> <test that makes it die, over $a> [how]: else the real tool
+  local how="${4:-kill -9 \$\$}"
   mkdir -p "$SANDBOX/$1" || exit 1
-  printf '#!/usr/bin/env bash\nfor a in "$@"; do\n  case "$a" in %s) kill -9 $$ ;; esac\ndone\nexec "%s" "$@"\n' \
-    "$3" "$(command -v "$2")" > "$SANDBOX/$1/$2" && chmod +x "$SANDBOX/$1/$2" || exit 1
+  printf '#!/usr/bin/env bash\nfor a in "$@"; do\n  case "$a" in %s) %s ;; esac\ndone\nexec "%s" "$@"\n' \
+    "$3" "$how" "$(command -v "$2")" > "$SANDBOX/$1/$2" && chmod +x "$SANDBOX/$1/$2" || exit 1
 }
 shim no-git git '--show-toplevel'
 shim no-mktemp mktemp '*talos-cfg-cache*'
@@ -564,6 +565,19 @@ cat > "$GHOME/talos.pipeline.json" <<'JSON'
 JSON
 assert_eq "asked-again" "$(judged - "$BROKEN/pipeline-config.sh" --show)" \
   "AC3 an answer read without the provider-down marks is not kept"
+# The reader of the marks must not exit 0 when it could not read them.
+shim no-common git '--git-common-dir'
+# A killed one would have bash echo its source, which already reads as partial.
+shim no-marks python3 '*providers.json' 'exit 1'
+mkdir -p "$REPO/.talos" "$SANDBOX/outside" || exit 1
+printf '{}\n' > "$REPO/.talos/providers.json" || exit 1
+assert_eq "kept/kept" "$(judged - "$CFG_SH" --show)/$(REPO="$SANDBOX/outside" judged - "$CFG_SH" --show)" \
+  "AC3 fixture: marks that were read, and no checkout to hold any, are whole answers"
+assert_eq "asked-again" "$(judged "$SANDBOX/no-common" "$CFG_SH" --show)" \
+  "AC3 marks a git that gave no answer could not find are not kept"
+assert_eq "asked-again" "$(judged "$SANDBOX/no-marks" "$CFG_SH" --show)" \
+  "AC3 marks a reader that died did not give are not kept"
+rm "$REPO/.talos/providers.json" || exit 1
 user_file opus g-model
 assert_eq "asked-again" "$(judged "$SANDBOX/no-mktemp" "$AGENT_SH" --resolve-roles pm)" \
   "AC3 roles resolved without the config cache are not kept"
