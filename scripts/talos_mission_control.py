@@ -17,7 +17,6 @@ records the run already produced. A panel tied to an unmerged feature (#1341,
 falls back as the design says when it is not.
 """
 
-import functools
 import html
 import importlib.util
 import json
@@ -31,6 +30,8 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import talos_events
+from talos_judge import (Judge, PASS_VERDICTS, PR_GATES, in_week, is_blocked, is_verdict, parse_stage_timeouts, parse_ts, read_events,
+                         read_json, read_snapshot)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -38,14 +39,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # FLOW_DEFAULT, kept in step by the "no declaration draws the default" test).
 DEFAULT_FLOW = ("validator", "planner", "pm", "threat", "developer",
                 "qa", "docs", "reviewer", "security", "adversarial")
-# A verdict's meaning at its gate. A re-stamp repeats the gate on a new head, a
-# developer's pass is its PR, and a validator that closes an issue did its job.
-PASS_VERDICTS = frozenset(("PASS", "APPROVED", "CLEAR", "CONFIRMED", "RESTAMP_PASS", "PR_OPENED",
-                           "ALREADY_FIXED", "DUPLICATE"))
 FIX_VERDICTS = frozenset(("CHANGES", "FINDINGS", "RESTAMP_FAIL"))
 BLOCK_VERDICTS = frozenset(("BLOCKED", "FAIL", "NEEDS_MORE_INFO", "SECURITY_THREAT"))
-# The gates whose failing verdict sends a PR back to the developer.
-PR_GATES = frozenset(("qa", "reviewer", "security", "adversarial"))
 # The reason `talos.sh done` adds to the block when an observer failed a gate.
 OBSERVER_REASON = re.compile(r"observer \S+(?:: \d+ new finding\(s\)| collect failed)")
 # The events `notifications.events` can name that are no stage's own comment.
@@ -120,49 +115,6 @@ def shown_value(key, value):
 
 def num(value):
     return isinstance(value, int) and not isinstance(value, bool)
-
-
-def read_json(path, default):
-    try:
-        with open(path, encoding="utf-8") as f:
-            found = json.load(f)
-        return found
-    except (OSError, ValueError):
-        return default
-
-
-def read_events(path):
-    """The events log as dicts, oldest first. Every field the deck reads is a
-    word or a number, so one that holds a list or a mapping reads as absent:
-    one bad line must not blank the page."""
-    return [{k: v for k, v in one.items() if not isinstance(v, (dict, list))} for one in talos_events.read_events(path)]
-
-
-def read_snapshot(path):
-    """The state.json snapshot, with the shapes the pages iterate: `run` a
-    mapping, `collect` a mapping of lists. Anything else reads as not there."""
-    snap = read_json(path, {})
-    snap = dict(snap) if isinstance(snap, dict) else {}
-    if not isinstance(snap.get("run"), dict):
-        snap.pop("run", None)
-    if "collect" in snap:
-        found = snap["collect"] if isinstance(snap["collect"], dict) else {}
-        snap["collect"] = {k: v for k, v in found.items()
-                           if isinstance(v, list) or k not in ("blocked", "queued", "prs", "inflight", "held", "owners")}
-    return snap
-
-
-def parse_ts(value):
-    """An event's time, or None. A page reads each one many times: cached."""
-    return _parse_ts(value) if isinstance(value, str) else None
-
-
-@functools.lru_cache(maxsize=65536)
-def _parse_ts(value):
-    try:
-        return datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
 
 
 def ago(when, now):
@@ -329,59 +281,9 @@ def as_int(value, default=0):
 
 # ── what the event log says ──────────────────────────────────────────────────
 
-def is_verdict(event, roles=PR_GATES):
-    """A role's own verdict event, not the `stage_complete` beside it, whose
-    PASS only says the command ended."""
-    return event.get("role") in roles and event.get("event") != "stage_complete" and bool(event.get("verdict"))
 
 
-def fix_rounds(events, building=False):
-    """How often one issue's PR went back to the developer. Gates that fail the
-    same head are one round. A QA FAIL is a round once the developer answered
-    it: one that waits for CI is followed by another QA run instead. `building`
-    says the developer is at work now, on a round no event records yet."""
-    rounds, open_, qa = 0, False, False
-    for e in events:
-        verdict = str(e.get("verdict") or "")
-        if is_verdict(e, ("developer",)):
-            rounds += qa and not open_
-            open_ = qa = False
-        elif is_verdict(e) and verdict in ("CHANGES", "FINDINGS"):
-            rounds += not open_
-            open_ = True
-        elif is_verdict(e, ("qa",)):
-            qa = verdict == "FAIL"
-    return rounds + int(building and qa and not open_)
 
-
-def open_blocks(events):
-    """{issue: (why, since)} of the issues the log leaves blocked. The other
-    gates go on after one blocks, so a later stage alone lifts nothing: a merge
-    or a close does, and so does the developer, or the stage that blocked,
-    starting or passing again."""
-    out, failed, by = {}, {}, {}
-    for e in events:
-        issue, kind = e.get("issue"), e.get("event")
-        if not num(issue):
-            continue
-        if kind in ("blocked", "budget-blocked") and failed.get(issue) != "closed":
-            out[issue] = (str(e.get("summary") or kind), parse_ts(e.get("ts")))
-            by[issue] = failed.pop(issue, None)
-        elif kind in ("merged", "issue-closed"):
-            out.pop(issue, None)
-        elif kind == "stage_start" or is_verdict(e, DEFAULT_FLOW):
-            stage = e.get("stage") if kind == "stage_start" else e["role"]
-            passed = kind == "stage_start" or str(e["verdict"]) in PASS_VERDICTS
-            if failed.get(issue) == "closed":
-                del failed[issue]  # reopened
-            if not passed:
-                failed[issue] = stage
-            elif e.get("verdict") in ("ALREADY_FIXED", "DUPLICATE"):
-                failed[issue] = "closed"  # by the validator; its block event asks for nothing
-                out.pop(issue, None)
-            elif stage == "developer" or by.get(issue) in (None, stage):
-                out.pop(issue, None)
-    return out
 
 
 def observer_failures(events):
@@ -408,53 +310,9 @@ def observer_failures(events):
 
 # A run entry or lane record untouched for this long is an ended run: a live
 # run writes at every pass and stage, and no stage takes this long.
-RUN_STALE_AFTER = timedelta(hours=6)
 
 
-def pid_alive(pid):
-    """Whether a process of that pid exists (a pid we may not signal does)."""
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
 
-
-def run_going(run, snap_ts, now):
-    """A run entry says `active`; it is going only while its pid is alive (when
-    the snapshot recorded one) and the snapshot is fresh."""
-    if not run.get("active"):
-        return False
-    if "pid" in run and run["pid"] is not None and not pid_alive(run["pid"]):
-        return False
-    return not (snap_ts and now - snap_ts > RUN_STALE_AFTER)
-
-
-def read_lanes(state, now):
-    """(the live lane records under <state>/lanes, whether any record was
-    readable). A record is live by talos-map.py's rule: its pid is alive and
-    its timestamp is inside the stale window, so a crashed run's record is not
-    a lane."""
-    out, seen = [], False
-    try:
-        names = sorted(os.listdir(os.path.join(state, "lanes")))
-    except OSError:
-        return out, seen
-    for name in names:
-        if not name.endswith(".json"):
-            continue
-        rec = read_json(os.path.join(state, "lanes", name), None)
-        if not isinstance(rec, dict) or not num(rec.get("issue")):
-            continue
-        seen = True
-        ts = parse_ts(rec.get("ts"))
-        if ts and now - ts <= RUN_STALE_AFTER and pid_alive(rec.get("pid")):
-            out.append(rec)
-    return out, seen
 
 
 def observer_results(state):
@@ -510,15 +368,33 @@ def observer_last(results):
             for name, (_mtime, count, issue, role) in newest.items()}
 
 
-def records(root, events=None, state=None, now=None):
+def judge_score(event):
+    """A scorer event's score, or None: anything but a number from 0 to 1 is no
+    score."""
+    score = talos_events.number(event.get("score")) if event.get("event") == "scorer" else None
+    return score if score is not None and score <= 1 else None
+
+
+def judged(state, events, show, now):
+    """The Judge of one checkout's records: the rules its page reads (#1359)."""
+    def seconds(key):
+        return (show.get(key) or ("",))[0]
+    timeouts = ["default=%s" % seconds("agents.stage_timeout_s")] + [
+        "%s=%s" % (role, seconds("agents.roles.%s.stage_timeout_s" % role)) for role in DEFAULT_FLOW]
+    judge = Judge()
+    judge.read_records(events, read_snapshot(os.path.join(state, "state.json")), os.path.join(state, "lanes"),
+                       parse_stage_timeouts(",".join(timeouts)), now)
+    judge.judge()
+    return judge
+
+
+def records(root, show=None):
     """One checkout's records, read without asking the config loader: what the
     settings page needs for its panels, from files a run already wrote."""
-    state_dir = state or git_state_dir(root)
-    return {"state": state_dir,
-            "events": read_events(events or os.path.join(state_dir, "events.jsonl")),
-            "snap": read_snapshot(os.path.join(state_dir, "state.json")),
-            "lanes": read_lanes(state_dir, now or now_utc())[0],
-            "observer_last": observer_last(observer_results(state_dir))}
+    state = git_state_dir(root)
+    events = read_events(os.path.join(state, "events.jsonl"))
+    return {"events": events, "judge": judged(state, events, show or {}, now_utc()),
+            "observer_last": observer_last(observer_results(state))}
 
 
 class Project:
@@ -531,10 +407,10 @@ class Project:
         self.state = state or git_state_dir(root)
         self.events = read_events(events or os.path.join(self.state, "events.jsonl"))
         self.observer_failed = {id(self.events[i]) for i in observer_failures(self.events)}
-        self.snap = read_snapshot(os.path.join(self.state, "state.json"))
         self.show = show_map(root, config_sh)
         self.stages, self.when, _ = flow_of(self.show, next_py)
-        self.lanes, self.lanes_seen = read_lanes(self.state, now)
+        self.judge = judged(self.state, self.events, self.show, now)
+        self.lanes, self.places = self.judge.lanes, self.judge.places()
         self.observers = observer_results(self.state)
         self.links = links(self) if links else None
         self.titles = titles_dir() if titles is None else titles
@@ -559,33 +435,14 @@ class Project:
         return {name: self.cfg("agents.roles.%s.%s" % (role, name)) or self.cfg("agents." + name) for name in RESOLVED_COLUMNS}
 
     def running(self):
-        # A lane record is the word of a run; with none at all the snapshot's
-        # run entry decides, by the same pid/freshness rule as talos-map.py.
-        return bool(self.lanes) or (not self.lanes_seen and run_going(
-            self.snap.get("run") or {}, parse_ts(self.snap.get("ts")), self.now))
+        return self.judge.run_is_going()
 
     def collect(self):
-        found = self.snap.get("collect")
-        return found if isinstance(found, dict) else {}
+        return self.judge.col
 
-    def inflight(self):
-        """{issue: stage}: a lane record's role, and each open PR's stage."""
-        out = {}
-        for rec in self.lanes:
-            if isinstance(rec.get("role"), str) and rec["role"]:
-                out[int(rec["issue"])] = rec["role"]
-        for pr in self.collect().get("prs") or []:
-            if isinstance(pr, dict) and num(pr.get("issue")) and isinstance(pr.get("stage"), str):
-                out.setdefault(int(pr["issue"]), pr["stage"])
-        for issue in self.collect().get("inflight") or []:
-            if num(issue):
-                out.setdefault(int(issue), "?")
-        return out
-
-    def fix_rounds(self, issue):
-        """The fix rounds an issue took, the one its lane is in included."""
-        return fix_rounds([e for e in self.events if num(e.get("issue")) and e["issue"] == issue],
-                          any(rec.get("issue") == issue and rec.get("role") == "developer" for rec in self.lanes))
+    def in_flight(self):
+        """The issues in progress: not stuck, not merged."""
+        return self.judge.by_state["In progress"]
 
     def issue_tokens(self, issue):
         """The tokens the issue's finished stages recorded. The stage running
@@ -594,9 +451,10 @@ class Project:
                    if num(e.get("issue")) and int(e["issue"]) == issue and num(e.get("tokens")))
 
     def observer_pairs(self, issue=None, role=None):
-        """[(observer, finding count)] of the results for an issue or a stage."""
+        """[(observer, finding count)] of the results for an issue, or for the
+        issues in flight at a stage: a merged issue's last result stays on disk."""
         return [(name, count) for (n, r, name), (_mtime, count) in sorted(self.observers.items())
-                if (issue is None or n == issue) and (role is None or r == role)]
+                if (n in self.places if issue is None else n == issue) and (role is None or r == role)]
 
 
 # ── the deck ────────────────────────────────────────────────────────────────
@@ -647,7 +505,7 @@ def vc(n):
     """The CSP-safe stand-in for an inline custom property: class v-<n>
     (v-0..v-100 are defined in MC_CSS). The served pages allow no inline
     styles, so a bar or ring carries its value as a class."""
-    return "v-%d" % max(0, min(100, int(n)))
+    return "v-%d" % int(max(0, min(100, n)))
 
 
 def ring_svg(size, radius, width, percent, label, text="", cls=""):
@@ -741,42 +599,24 @@ class Deck:
                 out.setdefault(stage, conds)
         return out
 
-    def inflight(self):
-        """[(project, issue, stage)] across the scope, de-duplicated per issue."""
-        return [(p, issue, stage) for p in self.projects for issue, stage in sorted(p.inflight().items())]
+    def places(self):
+        """[(project, issue, stage)] of the issues in flight or stuck; the stage
+        is one the flow draws, "merge", or "" for an issue no record places."""
+        flow = set(self.flow())
+        return [(p, issue, stage if stage in flow or stage == "merge" else "")
+                for p in self.projects for issue, stage in sorted(p.places.items())]
 
     def blocked(self):
-        """[(project, issue, since, why)] from the collect's blocked list, oldest
-        first. The reason is the last blocked/budget-blocked event's summary.
-        With no collect, the blocks the events log leaves open."""
-        out = []
-        for p in self.projects:
-            listed = p.collect().get("blocked")
-            if listed is None:
-                out.extend((p, issue, since, why) for issue, (why, since) in open_blocks(p.events).items())
-                continue
-            reasons = {e["issue"]: (str(e.get("summary") or e["event"]), parse_ts(e.get("ts"))) for e in p.events
-                       if e.get("event") in ("blocked", "budget-blocked") and num(e.get("issue"))}
-            # The collect's blocked list is the current state; an old blocked
-            # event for an issue it no longer lists is history, not a row.
-            seen = set()
-            for item in listed:
-                if not (isinstance(item, list) and len(item) == 2 and num(item[1])):
-                    continue
-                issue = int(item[1])
-                if item[0] == "PR":
-                    # The collect lists a blocked PR by number; show the issue
-                    # it belongs to, as talos-map.py does.
-                    issue = next((pr.get("issue") for pr in p.collect().get("prs") or []
-                                  if isinstance(pr, dict) and pr.get("n") == item[1]
-                                  and num(pr.get("issue"))), issue)
-                if issue in seen:
-                    continue  # the issue and its PR both carry the label
-                seen.add(issue)
-                why, since = reasons.get(issue, ("", None))
-                out.append((p, issue, since, why))
+        """[(project, issue, since, why)] of the issues that wait on a person,
+        oldest first, by the rules the project page reads (talos_judge.py)."""
+        out = [(p, n, p.judge.stuck_at(n), p.judge.stuck_reason(n))
+               for p in self.projects for n in p.judge.by_state["Stuck"]]
         out.sort(key=lambda row: (row[2] is None, row[2] or datetime.max.replace(tzinfo=timezone.utc)))
         return out
+
+    def merges(self):
+        """[(project, when, issue or None)] of every merge the records know."""
+        return [(p, ts, n) for p in self.projects for ts, n in p.judge.merges()]
 
     def events(self, name=None, since=None):
         out = [e for _, e in self.all_events if (name is None or e.get("event") == name)]
@@ -791,9 +631,8 @@ class Deck:
 
     def merged_by_day(self, count=RECENT_DAYS):
         found = {d: 0 for d in self.days(count)}
-        for e in self.events("merged"):
-            ts = parse_ts(e.get("ts"))
-            if ts and ts.date().isoformat() in found:
+        for _, ts, _ in self.merges():
+            if ts.date().isoformat() in found:
                 found[ts.date().isoformat()] += 1
         return found
 
@@ -806,12 +645,9 @@ class Deck:
                 found[ts.date().isoformat()] += tokens
         return found
 
-    def since_7d(self):
-        return self.now - timedelta(days=7)
-
     def last_week(self):
-        """[(project, event)] of the last seven days."""
-        return [(p, e) for p, e in self.all_events if (parse_ts(e.get("ts")) or self.since_7d()) > self.since_7d()]
+        """[(project, event)] of the last seven days, the daily bars' own window."""
+        return [(p, e) for p, e in self.all_events if in_week(parse_ts(e.get("ts")), self.now)]
 
     def tokens_by_role(self):
         found = {}
@@ -844,14 +680,10 @@ class Deck:
 
     def merged_rounds(self, project=None):
         """{(slug, issue): its fix rounds} of the issues merged in the last
-        seven days, counted per project: two may both have an issue 12."""
-        out = {}
-        for p in [project] if project is not None else self.projects:
-            for e in p.events:
-                ts = parse_ts(e.get("ts"))
-                if e.get("event") == "merged" and num(e.get("issue")) and ts and ts >= self.since_7d():
-                    out[(p.slug, int(e["issue"]))] = p.fix_rounds(int(e["issue"]))
-        return out
+        seven days, counted per project: two may both have an issue 12. A merge
+        another machine made has no rounds here to count."""
+        return {(p.slug, n): p.judge.rounds[n] for p in ([project] if project is not None else self.projects)
+                for n in p.judge.recent if n not in p.judge.elsewhere}
 
     def merged_no_fix_share(self, project=None):
         """The share of the week's merged issues that took no fix round, as a
@@ -861,20 +693,31 @@ class Deck:
 
     def verdicts(self, stage, limit=VERDICT_CELLS):
         """The stage's last cells, [(state, event)]. A run writes two records per
-        stage: `stage_complete`, whose PASS only says the command ended, and the
-        role's own event with the gate's verdict. The second is the verdict; a
-        stage that never writes one (pm) is read from the first. An issue that
-        merged without a conditional stage's verdict skipped that stage."""
-        own, ended, merged = [], [], []
+        stage: `stage_complete`, whose PASS only says the command ended, then the
+        role's own event with the gate's verdict. The second is the verdict; docs
+        and pm finish with none, which is a pass. The first counts only when the
+        command failed and no own event followed, or the stage never writes one.
+        An issue that merged without a conditional stage's verdict skipped it."""
+        own, ended, merged = [], {}, []
         for at, (p, e) in enumerate(self.all_events):
-            state = cell_state(str(e.get("verdict") or ""), id(e) in p.observer_failed)
             if e.get("event") == "merged" and num(e.get("issue")) and p.when.get(stage) and stage in p.stages:
                 merged.append((at, p, e))
-            if state and stage in (e.get("role"), e.get("stage")):
-                (ended if e.get("event") == "stage_complete" else own).append((at, p, e, state))
-        ran = own or ended
+            if stage not in (e.get("role"), e.get("stage")) or e.get("event") in ("stage_start", "scorer"):
+                continue
+            said, key = str(e.get("verdict") or ""), (p.slug, e.get("issue"))
+            if e.get("event") == "stage_complete":
+                ended.setdefault(key, []).append((at, p, e, cell_state(said)))
+                continue
+            state = "blocked" if is_blocked(e) else cell_state(said, id(e) in p.observer_failed) or (
+                "pass" if e.get("event") == stage and not said and stage not in PR_GATES else "")
+            if state:
+                own.append((at, p, e, state))
+                if ended.get(key):
+                    ended[key].pop()
+        left = [one for rows in ended.values() for one in rows if one[3] and (one[3] != "pass" or not own)]
+        ran = own + left
         seen = {(p.slug, e.get("issue")) for _, p, e, _ in ran}
-        ran = ran + [(at, p, e, "skipped") for at, p, e in merged if (p.slug, e["issue"]) not in seen]
+        ran += [(at, p, e, "skipped") for at, p, e in merged if (p.slug, e["issue"]) not in seen]
         return [(state, e) for _, _, e, state in sorted(ran, key=lambda one: one[0])][-limit:]
 
     def scorers(self):
@@ -897,8 +740,8 @@ class Deck:
         The event names its stage, or its scorer grades one role only."""
         out, rubrics = [], self.scorers()
         for _, e in self.all_events:
-            score = talos_events.number(e.get("score"))
-            if e.get("event") != "scorer" or score is None:
+            score = judge_score(e)
+            if score is None:
                 continue
             roles = (rubrics.get(str(e.get("scorer") or "")) or {}).get("roles")
             stage = e.get("stage") or (roles[0] if isinstance(roles, list) and len(roles) == 1 else "several stages")
@@ -972,6 +815,8 @@ class Deck:
                 tag = "%s %s" % (str(e.get("role") or e.get("stage") or "").upper(), verdict.replace("_", " "))
             line = " ".join(str(e.get("summary") or e.get("details") or "").split())
             line = re.sub(r"^%s[:,]?\s*" % re.escape(verdict), "", line) if verdict else line
+            if kind == "run_end" and not line:
+                line = verdict
             if kind == "scorer" and not line:
                 line = "%s %s" % (e.get("scorer") or "", e.get("score"))
             where = " ".join(x for x in ("" if self.only else p.slug,
@@ -993,7 +838,7 @@ class Deck:
                          '<ul aria-hidden="true">%s</ul></div>' % (items, items), cls="mc-strip")
 
     def hero_html(self):
-        last = max((ts for ts in (parse_ts(e.get("ts")) for e in self.events("merged")) if ts), default=None)
+        last = max((ts for _, ts, _ in self.merges()), default=None)
         merge = ('Last merge <b class="c-mint">%s ago</b>.' % ago(last, self.now)) if last else "Nothing merged yet."
         if self.only:
             # The page header holds this page's h1 (the slug, #1339).
@@ -1016,7 +861,7 @@ class Deck:
         merged_days, token_days = self.merged_by_day(14), self.tokens_by_day(14)
         week, before = list(merged_days.values())[7:], list(merged_days.values())[:7]
         tweek, tbefore = list(token_days.values())[7:], list(token_days.values())[:7]
-        merged, tokens = sum(week), sum(tweek)
+        merged, tokens, here = sum(week), sum(tweek), len(self.merged_rounds())
         blocked = self.blocked()
         held, maxl = len(self.lanes()), self.max_lanes() or 4
         queues = [len(p.collect().get("queued") or []) for p in self.projects]
@@ -1045,8 +890,8 @@ class Deck:
         shown = short_count(tokens)
         value, unit = (shown[:-1], shown[-1]) if shown[-1:] in ("K", "M", "B") else (shown, "tokens")
         return self.part("kpis", '<h2 class="mc-sr">Now</h2>' + "".join((
-            tile("running", "cyan", "Running now", str(held), "/ %d lanes" % maxl, "live" if held else "idle",
-                 doing or "no lane is held", cells(held, maxl)),
+            tile("running", "cyan", "Running now", str(held), "/ %d lanes" % maxl, "live" if held or self.running() else "idle",
+                 doing or ("a run is going without a lane" if self.running() else "no lane is held"), cells(held, maxl)),
             tile("needs", "amber", "Needs you", str(len(blocked)), "blocked",
                  "oldest %s" % ago(oldest, self.now) if oldest else "",
                  (blocked[0][3] or "blocked")[:60] if blocked else "nothing is blocked",
@@ -1057,7 +902,7 @@ class Deck:
             tile("merged", "mint", "Merged · 7d", str(merged), "PRs", delta(merged, sum(before)),
                  "best day this week: %d" % max(week), self.spark(week)),
             tile("tokens", "violet", "Tokens · 7d", value, unit, delta(tokens, sum(tbefore)),
-                 "%s per merged PR" % short_count(tokens // merged) if merged else "nothing merged this week",
+                 "%s per merged PR" % short_count(tokens // here) if here else "nothing merged this week",
                  self.spark(tweek)))), cls="mc-kpis")
 
     def issue_chip(self, p, issue, tone):
@@ -1068,21 +913,25 @@ class Deck:
             tone, issue, esc(p.slug), '<a href="%s">%s</a>' % (esc(url), inner) if url else "<span>%s</span>" % inner)
 
     def pipeline_html(self):
-        flow, when, inflight, averages = self.flow(), self.when(), self.inflight(), self.avg_duration()
+        flow, when, placed, averages = self.flow(), self.when(), self.places(), self.avg_duration()
         # An issue a lane holds is being worked on, whatever its label still says.
         held = {(p.slug, int(rec["issue"])) for p, rec in self.lanes()}
         stuck = {(p.slug, n) for p, n, _, _ in self.blocked()} - held
+
+        def chips_of(issues, tone):
+            chips = "".join(self.issue_chip(p, n, "amber" if (p.slug, n) in stuck else tone) for p, n in issues[:NODE_CHIPS])
+            if len(issues) > NODE_CHIPS:
+                chips += '<li class="mc-more">+%d more</li>' % (len(issues) - NODE_CHIPS)
+            return "<ul>%s</ul>" % chips if chips else ""
+
         nodes, fed = [], False
         for stage in flow:
-            issues = [(p, n) for p, n, st in inflight if st == stage]
+            issues = [(p, n) for p, n, st in placed if st == stage]
             waiting = [one for one in issues if (one[0].slug, one[1]) in stuck]
             live = len(waiting) < len(issues)
             conds = when.get(stage) or []
             tone = "amber" if issues and not live else "cyan"
-            chips = "".join(self.issue_chip(p, n, "amber" if (p.slug, n) in stuck else STAGE_TONES.get(stage, "cyan"))
-                            for p, n in issues[:NODE_CHIPS])
-            if len(issues) > NODE_CHIPS:
-                chips += '<li class="mc-more">+%d more</li>' % (len(issues) - NODE_CHIPS)
+            chips = chips_of(issues, STAGE_TONES.get(stage, "cyan"))
             nodes.append(
                 '<div class="mc-node c-%s%s%s%s%s" data-stage="%s"><div class="mc-orb"><b data-count="%d">%d</b></div>'
                 '<span class="mc-node-name">%s</span><span class="mc-avg" data-avg="%d">%s</span>%s%s%s</div>'
@@ -1091,12 +940,22 @@ class Deck:
                    averages.get(stage, 0), "avg " + duration(averages[stage]) if stage in averages else "no runs yet",
                    '<span class="mc-when" title="pipeline.stage_when">when %s</span>' % esc("+".join(conds)) if conds else "",
                    self.observer_badge([pair for p in self.projects for pair in p.observer_pairs(role=stage)]),
-                   "<ul>%s</ul>" % chips if chips else ""))
+                   chips))
             fed = live
         merged = sum(self.merged_by_day(7).values())
+        ready = [(p, n) for p, n, st in placed if st == "merge"]
         nodes.append('<div class="mc-node c-mint lit merge%s" data-stage="merge"><div class="mc-orb"><b data-count="%d">%d</b></div>'
-                     '<span class="mc-node-name">Merge</span><span class="mc-avg">this week</span></div>'
-                     % (" fed" if fed else "", merged, merged))
+                     '<span class="mc-node-name">Merge</span><span class="mc-avg">this week</span>%s%s</div>'
+                     % (" fed" if fed else "", merged, merged,
+                        '<span class="mc-avg" data-ready="%d">%d to merge</span>' % (len(ready), len(ready)) if ready else "",
+                        chips_of(ready, "mint")))
+        lost = [(p, n) for p, n, st in placed if not st and (p.slug, n) not in stuck]
+        if lost:
+            # In flight, but no record places it: shown, never dropped. (One that
+            # is stuck without a stage is a Needs you row.)
+            nodes.append('<div class="mc-node c-dim" data-stage=""><div class="mc-orb"><b data-count="%d">%d</b></div>'
+                         '<span class="mc-node-name">Elsewhere</span><span class="mc-avg">stage not recorded</span>%s</div>'
+                         % (len(lost), len(lost), chips_of(lost, "cyan")))
         key = "".join('<span><i class="mc-dot %s"></i>%s</span>' % (cls, word)
                       for cls, word in (("c-cyan", "working"), ("c-amber", "needs you"), ("hollow", "empty")))
         unread = ", ".join(p.slug for p in self.projects if not p.show)
@@ -1111,9 +970,9 @@ class Deck:
     def facts_strip(self):
         started = [(parse_ts(r.get("stage_start")), p, r) for p, r in self.lanes() if parse_ts(r.get("stage_start"))]
         oldest = min(started, key=lambda one: one[0]) if started else None
-        # The fix rounds of each issue in flight, against the limit that stops it.
-        worst = max(((p.fix_rounds(n), as_int(p.cfg("limits.max_fix_attempts", 3), 3), p, n)
-                     for p, n, _ in self.inflight()), key=lambda one: one[0], default=None)
+        # As the `talos:attempt` marker counts them: the rounds running at the gate
+        # that sent the PR back last, then every round the issue took.
+        total, stage, count, worst = max((p.judge.attempts(n) + (n,) for p, n, _ in self.places()), default=(0, "", 0, 0))
         rounds = self.merged_rounds()
         per_pr = sum(rounds.values()) / float(len(rounds)) if rounds else 0
         locks = sorted({str(p.cfg("merge.queue_lock", "off") or "off") for p in self.projects}) or ["off"]
@@ -1121,9 +980,9 @@ class Deck:
         facts = (("oldest", "Oldest in flight", "#%d" % int(oldest[2]["issue"]) if oldest else "none",
                   "%s in %s" % (ago(oldest[0], self.now), stage_name(str(oldest[2].get("role") or "?")))
                   if oldest else "", ""),
-                 ("attempts", "Fix rounds now", "%d / %d" % worst[:2] if worst else "0",
-                  "#%d" % worst[3] if worst and worst[0] else "on the issues in flight", ""),
-                 ("fix-rounds", "Fix rounds · 7d", "%.1f" % per_pr, "per merged PR", ""),
+                 ("attempts", "Fix attempts", "%d / %d" % (count, total),
+                  "#%d: at %s / in all" % (worst, stage_name(stage)) if total else "on the issues in flight", ""),
+                 ("fix-rounds", "Fix rounds · 7d", "%.1f" % per_pr if rounds else "—", "per merged PR", ""),
                  ("no-fix", "No fix round · 7d", "%d%%" % share if rounds else "—", "of merged PRs", ' data-value="%d"' % share),
                  ("lanes", "Lanes held", "%d / %d" % (len(self.lanes()), self.max_lanes() or 4), "run.max_lanes", ""),
                  ("queue-lock", "Merge lock", " / ".join(locks), "merge.queue_lock", ""))
@@ -1140,12 +999,10 @@ class Deck:
             flow = list(p.stages) or list(DEFAULT_FLOW)
             at = flow.index(role) if role in flow else 0
             progress = int(round(100.0 * (at + 0.5) / len(flow)))
-            rounds = p.fix_rounds(issue)
+            rounds = p.judge.rounds.get(issue, 0)
             tokens = p.issue_tokens(issue)
-            # talos-lane-3 is lane 3; a checkout with no number is counted.
-            n = re.search(r"lane-?(\d+)$", str(rec.get("worktree") or ""))
             pills = "".join('<span%s>%s</span>' % (' class="tone"' if one == role else "", esc(one)) for one in (
-                "lane %s" % (n.group(1) if n else at_card), p.slug, role or "?",
+                "lane %s" % (rec["n"] if self.only else at_card), p.slug, role or "?",
                 got.get("model") or "session default", got.get("runner") or "") if one)
             url = p.issue_url(issue)
             number = "#%d" % issue
@@ -1221,7 +1078,7 @@ class Deck:
 
     def tokens_html(self):
         by_role = list(self.tokens_by_role().items())[:10]
-        top = max([t for _, t in by_role] or [1])
+        top = max([1] + [t for _, t in by_role])
         rows = "".join('<li data-role="%s" data-tokens="%d"><span>%s</span><i class="%s"></i><b>%s</b></li>'
                        % (esc(r), t, esc(r), vc(100.0 * t / top), short_count(t)) for r, t in by_role)
         share = self.cache_share()
@@ -1238,7 +1095,7 @@ class Deck:
         for stage in self.flow():
             cells, passed, ran = [], 0, 0
             for state, e in self.verdicts(stage):
-                verdict = "skipped" if state == "skipped" else str(e["verdict"])
+                verdict = "skipped" if state == "skipped" else str(e.get("verdict") or "finished")
                 passed += state == "pass"
                 ran += state != "skipped"
                 cells.append('<i class="mc-cell %s" data-cell="%s" title="%s%s"></i>'
@@ -1297,11 +1154,11 @@ class Deck:
             state, tone = ("Running", "cyan") if p.running() else (
                 ("Stale", "amber") if read and (self.now - read).days > 7 else ("Idle", "dim"))
             week = [e for _, e in self.last_week() if _ is p]
-            needs = len([1 for one in self.blocked() if one[0] is p])
+            needs = len(p.judge.by_state["Stuck"])
             owner, _, name = p.slug.rpartition("/")
             last = max((ts for ts in (parse_ts(e.get("ts")) for e in p.events) if ts), default=None)
-            figures = (("Merged", str(sum(1 for e in week if e.get("event") == "merged")), ""),
-                       ("Flight", str(len(p.inflight())), ""), ("Needs", str(needs), ' class="c-amber"' if needs else ""),
+            figures = (("Merged", str(sum(1 for ts, _ in p.judge.merges() if in_week(ts, self.now))), ""),
+                       ("Flight", str(len(p.in_flight())), ""), ("Needs", str(needs), ' class="c-amber"' if needs else ""),
                        ("Tokens", short_count(sum(e["tokens"] for e in week if num(e.get("tokens")))), ""))
             share, merged = self.merged_no_fix_share(p), figures[0][1] != "0"
             fname = str(entry.get("file") or "")
@@ -1650,14 +1507,19 @@ def settings_panels(data):
         warn = warn if 0 < warn <= 1 else None  # nan is neither
     except (TypeError, ValueError):
         warn = None
-    top = cap or max([one["tokens"] for one in data.get("in_flight") or []] or [1]) or 1
+    top = max([1] + [one["tokens"] for one in data.get("in_flight") or []])
     bars = []
     for one in data.get("in_flight") or []:
-        state, tone = ("budget-blocked", "pink") if cap and one["tokens"] >= cap else (
-            ("warn", "amber") if cap and warn and one["tokens"] >= warn * cap else ("", "cyan"))
-        bars.append('<li data-issue="%d" data-tokens="%d" class="%s c-%s"><span>#%d</span><i class="%s"></i><b>%s</b>%s</li>'
-                    % (one["issue"], one["tokens"], state, tone, one["issue"], vc(100.0 * one["tokens"] / top),
-                       short_count(one["tokens"]), "<em>budget-blocked</em>" if state == "budget-blocked" else ""))
+        # Each block an owner lifted granted one more full limit.
+        limit = cap * one["limits"]
+        share = 100.0 * one["tokens"] / (limit or top)
+        state, tone = ("budget-blocked", "pink") if cap and (one["stopped"] or share >= 100) else (
+            ("warn", "amber") if cap and warn and share >= 100 * warn else ("", "cyan"))
+        notes = [x for x in ("of %s: raised by an earlier block" % short_count(limit) if cap and one["limits"] > 1 else "",
+                             "budget-blocked" if one["stopped"] else "over the limit" if cap and share >= 100 else "") if x]
+        bars.append('<li data-issue="%d" data-tokens="%d" data-limit="%d" class="%s c-%s"><span>#%d</span><i class="%s"></i><b>%s</b>%s</li>'
+                    % (one["issue"], one["tokens"], limit, state, tone, one["issue"], vc(share),
+                       short_count(one["tokens"]), "<em>%s</em>" % " · ".join(notes) if notes else ""))
     out.append(part("limits", '<h2>Limits &amp; spend</h2><p class="mc-sub">limits.tokens_per_issue <b>%s</b> · warn_at '
                     '<b>%s</b>.%s</p><ul class="mc-spend %s" data-warn="%s"%s>%s</ul>%s'
                     % (short_count(cap) if cap else "unset", "%g" % warn if warn else "not a share from 0 to 1",
@@ -1672,8 +1534,8 @@ def settings_panels(data):
     out.append(part("notifications", '<h2>Notifications</h2><p class="mc-sub">Where messages go, and which events send one. '
                     'No event picked means all.</p><ul class="mc-sinks">%s</ul><h3>notifications.events</h3><div class="mc-events">%s</div>'
                     % ("".join('<li class="%s" data-sink="%s"><i></i>%s<span class="mc-sr">%s</span></li>'
-                               % ("lit" if sinks.get(name) else "", name, name,
-                                  " configured" if sinks.get(name) else " not configured") for name in SINKS),
+                               % ("lit" if sinks.get(name) == "configured" else "", name, name,
+                                  " " + sinks.get(name, "not configured")) for name in SINKS),
                        "".join('<button type="button" class="%s" data-event="%s" aria-pressed="%s">%s</button>'
                                % ("on" if name in events else "", esc(name), "true" if name in events else "false", esc(name))
                                for name in dict.fromkeys(NOTIFY_EVENTS + tuple(events)))),

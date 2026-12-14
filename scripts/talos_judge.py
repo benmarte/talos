@@ -1,0 +1,502 @@
+"""talos_judge.py -- what state each issue of one checkout is in.
+
+The one set of rules the project page (talos-map.py) and the Mission Control
+deck (talos_mission_control.py, #1359) both read, so the two halves of one page
+cannot disagree about what is blocked, running, merged or on its third round.
+
+A `Judge` reads the records a run already left behind: the events log, the
+state snapshot with its collect, and the lane records. Nothing here writes,
+runs a command or touches the network. Stdlib only.
+"""
+
+import functools
+import json
+import os
+import re
+from datetime import datetime, timedelta, timezone
+
+import talos_events
+from talos_events import num
+
+FAILING = {"FAIL", "CHANGES", "FINDINGS", "BLOCKED", "RESTAMP_FAIL"}
+# A verdict's meaning at its gate. A re-stamp repeats the gate on a new head, a
+# developer's pass is its PR, and a validator that closes an issue did its job.
+PASS_VERDICTS = frozenset(("PASS", "APPROVED", "CLEAR", "CONFIRMED", "RESTAMP_PASS", "PR_OPENED",
+                           "ALREADY_FIXED", "DUPLICATE"))
+# The gates whose failing verdict sends a PR back to the developer.
+PR_GATES = frozenset(("qa", "reviewer", "security", "adversarial"))
+WEEK = 7  # the days every "7 days" figure covers: today and the six before it
+# A run entry the snapshot has not touched for this long is an ended run: a live
+# run writes the snapshot at every pass and stage, and no stage takes this long.
+RUN_STALE_AFTER = timedelta(hours=6)
+STAGE_TIMEOUT_S = 6 * 3600  # a stage's timeout when the config sets none
+
+
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def read_events(path):
+    """The events log as dicts, oldest first. Every field a page reads is a
+    word or a number, so one that holds a list or a mapping reads as absent:
+    one bad line must not blank the page."""
+    return [{k: v for k, v in one.items() if not isinstance(v, (dict, list))} for one in talos_events.read_events(path)]
+
+
+def read_snapshot(path):
+    """The state.json snapshot, with the shapes the pages iterate: `run` a
+    mapping, `collect` a mapping of lists. Anything else reads as not there."""
+    snap = read_json(path, {})
+    snap = dict(snap) if isinstance(snap, dict) else {}
+    if not isinstance(snap.get("run"), dict):
+        snap.pop("run", None)
+    if "collect" in snap:
+        found = snap["collect"] if isinstance(snap["collect"], dict) else {}
+        snap["collect"] = {k: v for k, v in found.items()
+                           if isinstance(v, list) or k not in ("blocked", "queued", "prs", "inflight", "held", "owners")}
+    return snap
+
+
+def parse_ts(value):
+    """A record's time, or None. A page reads each one many times: cached."""
+    return _parse_ts(value) if isinstance(value, str) else None
+
+
+@functools.lru_cache(maxsize=65536)
+def _parse_ts(value):
+    try:
+        return datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def in_week(ts, now):
+    """Whether a moment is inside the last seven calendar days (UTC), today
+    included: the window of every 7-day figure and of its daily bars."""
+    return bool(ts) and (now.date() - ts.date()).days < WEEK
+
+
+def pid_alive(pid):
+    """Whether a process of that pid exists (a pid we may not signal does)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def run_going(run, snap_ts, now):
+    """A run entry says `active`; it is going only while its pid is alive (when
+    the snapshot recorded one) and the snapshot is fresh."""
+    if not run.get("active"):
+        return False
+    if "pid" in run and run["pid"] is not None and not pid_alive(run["pid"]):
+        return False
+    return not (snap_ts and now - snap_ts > RUN_STALE_AFTER)
+
+
+def read_lanes(lanes_dir, now):
+    """(live lanes, whether any record was readable, the issues with a record of
+    any kind, live or not). Each `talos.sh run` keeps
+    one record in <state dir>/lanes/, keyed by its worktree (#878). A lane is
+    live by the `run_going` rule: its pid is alive and the record is fresh. An
+    unreadable record is ignored. Each live lane gains `n`: the digits ending
+    its worktree's directory name, else its 1-based place by worktree path."""
+    try:
+        names = sorted(os.listdir(lanes_dir))
+    except OSError:
+        return [], False, set()
+    live, seen, recorded = [], False, set()
+    for name in names:
+        rec = read_json(os.path.join(lanes_dir, name), None) if name.endswith(".json") else None
+        if not isinstance(rec, dict) or not num(rec.get("issue")) or not isinstance(rec.get("worktree"), str):
+            continue
+        seen = True
+        recorded.add(rec["issue"])
+        ts = parse_ts(rec.get("ts"))
+        if ts and now - ts <= RUN_STALE_AFTER and pid_alive(rec.get("pid")):
+            live.append(rec)
+    live.sort(key=lambda r: r["worktree"])
+    for i, rec in enumerate(live, 1):
+        digits = re.search(r"(\d+)$", os.path.basename(rec["worktree"].rstrip("/")))
+        rec["n"] = int(digits.group(1)) if digits else i
+    return live, seen, recorded
+
+
+def open_starts(evs):
+    """stage -> (index, ts) of the stage's latest `stage_start` that has no later
+    event of its own with `event` equal to that stage: the stage running now.
+    The rule talos-status.sh uses for its running stage."""
+    start, fin = {}, {}
+    for i, e in enumerate(evs):
+        ev, role = e.get("event"), e.get("role")
+        if ev == "stage_start" and isinstance(e.get("stage"), str):
+            start[e["stage"]] = (i, e.get("ts"))
+        elif ev and ev == role and role != "orchestrator":
+            fin[role] = i
+    return {s: v for s, v in start.items() if v[0] > fin.get(s, -1)}
+
+
+def is_blocked(e):
+    """A BLOCKED verdict, or a role's own event whose summary opens with
+    `BLOCKED:` or `**BLOCKED:` (the PM stage of an epic says so only there)."""
+    if e.get("verdict") == "BLOCKED":
+        return True
+    s = str(e.get("summary") or "").lstrip()
+    return bool(e.get("event") and e.get("event") == e.get("role") and s.startswith(("BLOCKED:", "**BLOCKED:")))
+
+
+def parse_stage_timeouts(text):
+    """agents.roles.<role>.stage_timeout_s and agents.stage_timeout_s, as
+    `<role>=<s>,...,default=<s>` (talos.sh): a stage open longer than its
+    timeout has been ended by the agent's own wrapper, so it is not running."""
+    timeouts = {}
+    for part in text.split(","):
+        k, _, v = part.partition("=")
+        if k and re.fullmatch(r"[0-9]+", v) and int(v) >= 1:
+            timeouts[k] = int(v)
+    return timeouts
+
+
+def is_verdict(event, roles=PR_GATES):
+    """A role's own verdict event, not the `stage_complete` beside it, whose
+    PASS only says the command ended."""
+    return event.get("role") in roles and event.get("event") != "stage_complete" and bool(event.get("verdict"))
+
+
+def fix_attempts(events, building=False):
+    """(total, stage, count) of one issue: how often its PR went back to the
+    developer, the gate that sent it back last, and the rounds running at that
+    gate, as the `talos:attempt` marker counts them. Gates that fail the same
+    head are one round; a gate that fails again read a new head, whoever pushed
+    it. A QA FAIL is a round once the developer or a review gate followed it: one
+    that waits for CI is followed by another QA run instead. `building` says the developer is
+    at work now, on a round no event records yet."""
+    total, last, count, failed, qa = 0, "", 0, set(), False
+
+    def sent_back(stage):
+        nonlocal total, last, count
+        total, count, last = total + 1, count + 1 if stage == last else 1, stage
+
+    for e in events:
+        verdict = str(e.get("verdict") or "")
+        if is_verdict(e, ("developer",)):
+            if qa and not failed:
+                sent_back("qa")
+            failed, qa = set(), False
+        elif is_verdict(e, ("qa",)):
+            qa = verdict == "FAIL"
+        elif is_verdict(e) and verdict in ("CHANGES", "FINDINGS"):
+            if qa and not failed:
+                sent_back("qa")
+            qa = False
+            if not failed or e["role"] in failed:
+                sent_back(e["role"])
+                failed = set()
+            failed.add(e["role"])
+    if building and qa and not failed:
+        sent_back("qa")
+    return total, last, count
+
+
+def open_blocks(events, listed=None, since=None):
+    """{issue: (why, when, hard, stage)} of the issues that wait on a person. With a
+    collect, `listed` is its blocked issues and `since` its time: the log goes
+    on from there. The other gates go on after one blocks, so a later stage
+    alone lifts nothing: a merge or a close does, and so does the developer, or
+    the stage that blocked, starting or passing again. `hard` is False for a
+    failing review or QA verdict, which a run still going answers by itself."""
+    out, said, failed, by = {}, {}, {}, {}
+
+    def read_state():
+        for issue in [n for n in out if n not in listed]:
+            del out[issue]
+        for issue in listed:
+            why, when, _, stage = said.get(issue, ("", None, True, ""))
+            out[issue] = (why, when, True, stage)
+
+    # Lanes write the log side by side: what came before the state read is told
+    # by its time, not by its place in the file.
+    late = [bool(since) and (parse_ts(e.get("ts")) or since) >= since for e in events]
+    pending = listed is not None
+    for after, e in [(False, e) for e, yes in zip(events, late) if not yes] + [(True, e) for e, yes in zip(events, late) if yes]:
+        issue, kind = e.get("issue"), e.get("event")
+        if not num(issue):
+            continue
+        if pending and after:
+            pending = False
+            read_state()
+        if kind in ("blocked", "budget-blocked"):
+            if failed.get(issue) != "closed":
+                held, stage = out.get(issue), failed.pop(issue, None)
+                hard = kind != "blocked" or stage is None or bool(held and held[2])
+                by[issue] = stage or (by.get(issue) if held else None)
+                said[issue] = out[issue] = (str(e.get("summary") or kind), parse_ts(e.get("ts")), hard, by[issue] or "")
+        elif kind in ("merged", "issue-closed"):
+            out.pop(issue, None)
+        elif is_blocked(e):
+            said[issue] = out[issue] = (str(e.get("summary") or e.get("verdict")), parse_ts(e.get("ts")), True, e.get("role"))
+            failed[issue] = by[issue] = e.get("role")
+        elif kind == "stage_start" or (kind != "stage_complete" and kind == e.get("role")):
+            stage, verdict = e.get("stage") if kind == "stage_start" else kind, str(e.get("verdict") or "")
+            if failed.get(issue) == "closed":
+                del failed[issue]  # reopened
+            if kind != "stage_start" and verdict and verdict not in PASS_VERDICTS:
+                failed[issue] = stage
+            elif verdict in ("ALREADY_FIXED", "DUPLICATE"):
+                failed[issue] = "closed"  # by the validator; its block event asks for nothing
+                out.pop(issue, None)
+            elif stage == "developer" or by.get(issue) in (None, stage):
+                out.pop(issue, None)
+    if pending:
+        read_state()
+    return out
+
+
+class Judge:
+    """One checkout's issues, judged once: `read_records`, then `judge`."""
+
+    def read_records(self, events, snap, lanes_dir, timeouts, now):
+        """`events` is the whole log (read_events), `snap` the snapshot
+        (read_snapshot), `timeouts` the stage timeouts in seconds, by role."""
+        self.now, self.snap, self.timeouts = now, snap, timeouts
+        self.events = [e for e in events if num(e.get("issue"))]
+        # A run_end line may carry no issue: it is still the end of a run.
+        self.run_end = max((t for t in (parse_ts(e.get("ts")) for e in events if e.get("event") == "run_end") if t), default=None)
+        # The queue view: the collect of the run's last state read. An empty one (no
+        # snapshot, or a run that ended before it read the state) is no queue view,
+        # never an empty queue.
+        self.col = snap.get("collect") if isinstance(snap.get("collect"), dict) else {}
+        self.run = snap.get("run") if isinstance(snap.get("run"), dict) else {}
+        self.col_ts = parse_ts(snap.get("collect_ts")) if self.col else None
+        self.lanes, self.lanes_seen, self.lane_issues = read_lanes(lanes_dir, now)
+        self.live_issues = {ln["issue"] for ln in self.lanes}
+
+    def read_merges(self):
+        """by_issue, merged, elsewhere, orphans and pr_of. Merges the provider reported
+        (`talos.sh map --refresh`, #889), for work that ran elsewhere: a merge with a
+        local `merged` event keeps its local row; any other merge of the last
+        WEEK days is a "merged elsewhere" row, keyed by its issue or, with none
+        known, by its PR."""
+        by_issue = self.by_issue = {}
+        for e in self.events:
+            by_issue.setdefault(e["issue"], []).append(e)
+        merged = self.merged = {n for n, evs in by_issue.items() if any(e.get("event") == "merged" for e in evs)}
+        local_prs = {e["pr"] for evs in by_issue.values() for e in evs if e.get("event") == "merged" and num(e.get("pr"))}
+        elsewhere, orphans = self.elsewhere, self.orphans = {}, {}
+        snap = self.snap
+        for p in snap.get("merged_remote") if isinstance(snap.get("merged_remote"), list) else []:
+            at = parse_ts(p.get("mergedAt")) if isinstance(p, dict) else None
+            if not at or not num(p.get("number")) or not in_week(at, self.now) or p["number"] in local_prs:
+                continue
+            row = {"pr": p["number"], "title": str(p.get("title") or ""), "at": at}
+            if num(p.get("issue")):
+                if p["issue"] not in merged and (p["issue"] not in elsewhere or at > elsewhere[p["issue"]]["at"]):
+                    elsewhere[p["issue"]] = row
+            else:
+                orphans[p["number"]] = row
+        merged |= set(elsewhere)
+        pr_of = self.pr_of = {}
+        for n, evs in by_issue.items():
+            for e in evs:
+                if num(e.get("pr")):
+                    pr_of[n] = e["pr"]
+        for p in self.col.get("prs") or []:
+            if isinstance(p, dict) and num(p.get("issue")) and num(p.get("n")):
+                pr_of[p["issue"]] = p["n"]
+        for n, row in elsewhere.items():
+            pr_of.setdefault(n, row["pr"])
+
+    def read_queue(self):
+        """The collect's queued, in-flight and blocked issues, and those with an open PR."""
+        col = self.col
+        self.queued = [n for n in col.get("queued") or [] if num(n)]
+        self.inflight = [n for n in col.get("inflight") or [] if num(n)]
+        self.pr_issues = [p.get("issue") for p in col.get("prs") or [] if isinstance(p, dict) and num(p.get("issue"))]
+        self.blocked = set()
+        for item in col.get("blocked") or []:
+            if isinstance(item, list) and len(item) == 2 and num(item[1]):
+                self.blocked.add(item[1] if item[0] != "PR" else next(
+                    (p.get("issue") for p in col.get("prs") or [] if isinstance(p, dict) and p.get("n") == item[1] and num(p.get("issue"))), item[1]))
+        self.held = {n for n in col.get("held") or [] if num(n)}
+        self.pr_stage = {p["issue"]: p.get("stage") for p in col.get("prs") or []
+                         if isinstance(p, dict) and num(p.get("issue")) and isinstance(p.get("stage"), str)}
+
+    def open_stage(self, evs, past_blocked=False):
+        """(stage, start ts) of the issue's latest `stage_start` while it is open
+        (no `stage_complete` and no role event of its own for that stage after
+        it, no `blocked` after it unless `past_blocked`), else None."""
+        start = next((i for i in range(len(evs) - 1, -1, -1) if evs[i].get("event") == "stage_start"), -1)
+        if start < 0:
+            return None
+        stage = evs[start].get("stage")
+        if open_starts(evs).get(stage, (-1,))[0] != start:
+            return None
+        if any((e.get("event") == "blocked" and not past_blocked)
+               or (e.get("event") == "stage_complete" and e.get("role") == stage)
+               for e in evs[start + 1:]):
+            return None
+        return stage, parse_ts(evs[start].get("ts"))
+
+    def stalled_since(self, n, evs):
+        """(stage, start) of an open stage that no lane record vouches for and
+        that is older than its stage timeout (the role's, else the global one,
+        else 6 h), or None. A lane record is its own word: the agent's wrapper
+        ends it. A `blocked` after the start does not close it here: a fix round
+        records one and the start is still unfinished (display only; whether the
+        issue is running is `stage_running`)."""
+        op = self.open_stage(evs, past_blocked=True)
+        if not op or n in self.lane_issues or not op[1]:
+            return None
+        limit = self.timeouts.get(op[0]) or self.timeouts.get("default") or STAGE_TIMEOUT_S
+        return op if (self.now - op[1]).total_seconds() > limit else None
+
+    def running_now(self, n, evs):
+        """The one rule every row and stage bar reads for what is running now:
+        the open starts, none of them once the latest start is stalled."""
+        return {} if self.stalled_since(n, evs) else open_starts(evs)
+
+    def stage_running(self, n, evs):
+        """A stage is going only while its latest `stage_start` is open and
+        something vouches for it: its lane record when it has one (live by the
+        `run_going` rule), else a start younger than its stage timeout, newer
+        than the collect and than the last run's end (no collect: the start
+        counts)."""
+        op = self.open_stage(evs)
+        if not op:
+            return False
+        if n in self.lane_issues:
+            return n in self.live_issues
+        began = op[1]
+        return not began or not (self.stalled_since(n, evs) or (self.col_ts and began < self.col_ts)
+                                 or (self.run_end and began < self.run_end))
+
+    def judge_events(self):
+        """The collect is a read at col_ts and the log goes on after it (`done` writes
+        a stage's events after the pass read the state): an issue is judged by its
+        events since then, all of them when there is no collect. Stuck means
+        waiting on a person: what `open_blocks` leaves open, or an unanswered
+        owner question. A failing review or QA verdict only sends the work back to
+        the developer while a run is there to take it: that is a fix round, In
+        progress, and so is a stage that is running now."""
+        col, col_ts, merged = self.col, self.col_ts, self.merged
+        moved, running, rounds = self.moved, self.running, self.rounds = set(), set(), {}
+        self.blocks = open_blocks(self.events, self.blocked if col else None, col_ts)
+        for n, evs in self.by_issue.items():
+            rounds[n] = self.attempts(n)[0]
+            if n in merged:
+                continue
+            if self.stage_running(n, evs):
+                running.add(n)
+            if any(not col or (col_ts and (parse_ts(e.get("ts")) or col_ts) >= col_ts) for e in evs):
+                moved.add(n)
+        going = self.run_is_going()
+        blocked = self.blocked = {n for n, (_, _, hard, _) in self.blocks.items() if n not in running and n not in merged
+                                  and (hard or not (n in self.live_issues if self.lanes_seen else going))}
+        self.asks = {o["n"]: str(o.get("question") or "(question not readable)") for o in col.get("owners") or []
+                     if isinstance(o, dict) and num(o.get("n")) and o.get("status") == "unanswered"}
+        blocked |= set(self.asks) - merged
+        # With a collect, the log alone no longer keeps an issue in flight (#878): an
+        # issue a run closed or abandoned has events after an old collect and no
+        # live label. It stays only while the collect lists it (the lists that name
+        # an issue: `capped` names verbs), a live lane works it, or a stage runs.
+        if col:
+            listed = set(self.queued) | set(self.inflight) | set(self.pr_issues) | blocked | set(self.asks) | self.held
+            moved &= listed | running | self.live_issues
+
+    def merges(self):
+        """[(when, issue or None)] of every merge the records know: an issue
+        once, at its newest, and a PR no issue is known for."""
+        found = [(self.merged_at(n), n) for n in sorted(self.merged)] + [(row["at"], None) for row in self.orphans.values()]
+        return [one for one in found if one[0]]
+
+    def places(self):
+        """{issue: stage} of the issues in flight or stuck: its live lane's role,
+        else the stage running now, else the stage that blocked it, else what the
+        collect says of its PR, else the last stage it reached. "merge" is a PR
+        whose gates are done; "" is an issue no record places."""
+        out = {ln["issue"]: str(ln.get("role") or "") for ln in self.lanes}
+        for n in self.by_state["In progress"] + self.by_state["Stuck"]:
+            evs = self.by_issue.get(n, [])
+            running = self.running_now(n, evs) if n in self.running else {}
+            stage = self.pr_stage.get(n, "")
+            if stage in ("merge", "ready", "ci", "human-merge"):
+                stage = "merge"
+            elif stage in ("", "blocked", "unverified"):
+                stage = next((e["role"] for e in reversed(evs) if e.get("role") and e.get("event") == e["role"]), "")
+            if n in self.blocked and self.blocks.get(n, ("",) * 4)[3]:
+                stage = self.blocks[n][3]
+            if running:
+                stage = max(running.items(), key=lambda kv: kv[1][0])[0]
+            out[n] = out.get(n) or stage
+        return out
+
+    def run_is_going(self):
+        """A lane record is the word of a `talos.sh run` (#878); with none at all (a
+        session driven by `talos.sh next` writes none) the snapshot's run entry decides."""
+        return bool(self.lanes) if self.lanes_seen else run_going(self.run, parse_ts(self.snap.get("ts")), self.now)
+
+    def attempts(self, n):
+        """fix_attempts() of an issue, the round its developer is in included."""
+        evs = self.by_issue.get(n, [])
+        return fix_attempts(evs, any(ln["issue"] == n and ln.get("role") == "developer" for ln in self.lanes)
+                            or "developer" in self.running_now(n, evs))
+
+    def judge(self):
+        """Read the records into the state of each issue, and the issues the page shows."""
+        self.read_merges()
+        self.read_queue()
+        self.judge_events()
+        self.recent = set()
+        for n in self.merged:
+            if in_week(self.merged_at(n), self.now):
+                self.recent.add(n)
+        self.shown = sorted(set(self.queued) | set(self.inflight) | set(self.pr_issues) | self.blocked
+                            | self.recent | self.moved | self.running)
+        # The run state: the pill and the page header.
+        self.counts = {"Done": 0, "In progress": 0, "Stuck": 0, "Not started": 0}
+        for n in self.shown:
+            self.counts[self.state(n)] += 1
+        self.counts["Done"] += len(self.orphans)
+        self.by_state = {s: [n for n in self.shown if self.state(n) == s] for s in self.counts}
+        self.waiting = []
+        for n in self.queued:
+            if self.state(n) == "Not started" and n not in self.waiting:
+                self.waiting.append(n)
+
+    def state(self, n):
+        if n in self.merged:
+            return "Done"
+        if n in self.blocked:
+            return "Stuck"
+        if n in self.inflight or n in self.pr_issues or n in self.moved or n in self.running:
+            return "In progress"
+        return "Not started"
+
+    def merged_at(self, n):
+        """When the issue merged: its local `merged` event, else the provider's time."""
+        local = parse_ts(next((e.get("ts") for e in reversed(self.by_issue.get(n, [])) if e.get("event") == "merged"), ""))
+        return local or (self.elsewhere[n]["at"] if n in self.elsewhere else None)
+
+    def stuck_reason(self, n):
+        if n in self.asks:
+            return self.asks[n].strip().splitlines()[0][:200] if self.asks[n].strip() else ""
+        for e in reversed(self.by_issue.get(n, [])):
+            if e.get("event") == "blocked" or e.get("verdict") in FAILING or is_blocked(e):
+                return str(e.get("summary") or e.get("verdict") or "").splitlines()[0][:200] if (e.get("summary") or e.get("verdict")) else ""
+        return ""
+
+    def stuck_at(self, n):
+        """When the issue stopped: its block, else its latest event, else the state read."""
+        if self.blocks.get(n, ("", None))[1] and n not in self.asks:
+            return self.blocks[n][1]
+        evs = self.by_issue.get(n, [])
+        return (parse_ts(evs[-1].get("ts")) if evs else None) or self.col_ts

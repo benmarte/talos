@@ -1419,8 +1419,7 @@ class Config:
         flow, when, problem = list(talos_mission_control.DEFAULT_FLOW), {}, ""
         if root and os.path.isdir(root):
             flow, when, problem = talos_mission_control.flow_of(shown)
-        rec = talos_mission_control.records(root) if root else {
-            "events": [], "snap": {}, "lanes": [], "observer_last": {}}
+        rec = talos_mission_control.records(root, shown) if root else {"events": [], "judge": None, "observer_last": {}}
 
         def value(key):
             found = shown.get(key)
@@ -1430,20 +1429,19 @@ class Config:
         if self.project:
             layers["repo"] = str(dig(self.project_data, ["agents", "profile"]) or "")
             layers["project"] = str(dig(self.global_data, ["projects", slug, "agents", "profile"]) or "")
-        tokens, staged = {}, set()
+        # The budget guard (pipeline-budget.sh) grants an issue one more limit for
+        # each block an owner lifted: one still waiting has not been granted yet.
+        tokens, grants = {}, {}
         for e in rec["events"]:
             if isinstance(e.get("issue"), int) and isinstance(e.get("tokens"), int):
                 tokens[e["issue"]] = tokens.get(e["issue"], 0) + e["tokens"]
-        collect = rec["snap"].get("collect") or {}
-        staged.update(int(lane["issue"]) for lane in rec["lanes"])
-        staged.update(pr["issue"] for pr in collect.get("prs") or []
-                      if isinstance(pr, dict) and isinstance(pr.get("issue"), int))
-        staged.update(n for n in collect.get("inflight") or [] if isinstance(n, int))
-        sinks = {"slack": bool(value("notifications.slack.webhook")),
-                 "discord": bool(value("notifications.discord.webhook")),
-                 "teams": bool(value("notifications.teams.webhook")),
-                 "buzz": bool(value("notifications.buzz_channel") or value("notifications.buzz.bot_key")),
-                 "cmd": bool(value("notifications.cmd"))}
+            if e.get("event") == "budget-blocked" and isinstance(e.get("issue"), int):
+                grants[e["issue"]] = grants.get(e["issue"], 0) + 1
+        judge = rec["judge"]
+        stopped = {n for n in judge.blocked if n in grants and next(
+            e["event"] for e in reversed(judge.by_issue[n]) if e.get("event") in ("blocked", "budget-blocked")) == "budget-blocked"} if judge else set()
+        staged = sorted(set(judge.by_state["In progress"]) | judge.live_issues | set(judge.pr_issues) - judge.merged | stopped) if judge else []
+        sinks = self.sinks(value, [os.path.join(os.path.dirname(self.global_path), ".env")] + ([os.path.join(root, ".env")] if root else []))
         home = os.path.dirname(self.global_path)
         return talos_mission_control.settings_panels({
             "slug": slug or "", "show": shown, "profiles": self.profile_facts(rec["events"]), "active": self.active,
@@ -1455,12 +1453,44 @@ class Config:
                                for name in ("model", "runner", "effort")} for role in flow if role in ROLES},
             "observers": talos_mission_control.observer_entries(self.project_data),
             "observer_last": rec["observer_last"],
-            "in_flight": [{"issue": n, "tokens": tokens.get(n, 0)} for n in sorted(staged)],
+            "in_flight": [{"issue": n, "tokens": tokens.get(n, 0), "stopped": n in stopped,
+                           "limits": grants.get(n, 0) + (n not in stopped)} for n in staged],
             "max_tokens": value("limits.tokens_per_issue"), "warn_at": value("limits.warn_at") or 0.8,
             "sinks": sinks, "events": [x for x in re.split(r"(?:\\n|[\s,])+", value("notifications.events")) if x],
             "skills": talos_mission_control.skill_rows(root, home, [r for r in flow if r in ROLES])
             if root and os.path.isdir(root) else [],
             "live": self.live_issue() is not None if self.project else False})
+
+    @staticmethod
+    def sinks(value, dotenvs):
+        """{sink: "configured" | what is missing}, by pipeline-notify.sh's rule: a
+        webhook, or a bot key with its channel. Of an .env file only the names
+        that are set are read, never a value."""
+        named = set()
+        for path in dotenvs:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    named.update(re.findall(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=[\"']?[^\s\"'#]", f.read(), re.M))
+            except OSError:
+                pass
+
+        def has(env, *keys):
+            return bool(os.environ.get(env) or env in named or any(value(key) for key in keys))
+
+        def bot(name, token):
+            hook = has("%s_WEBHOOK_URL" % name.upper(), "notifications.%s.webhook" % name)
+            channel = has("PIPELINE_%s_CHANNEL" % name.upper(), "notifications.%s_channel" % name)
+            return "configured" if hook or (channel and token) else \
+                "channel set, no key found" if channel else "not configured"
+        buzz = {"channel": has("PIPELINE_BUZZ_CHANNEL", "notifications.buzz_channel"),
+                "key": has("BUZZ_BOT_PRIVATE_KEY", "notifications.buzz.bot_key"),
+                "relay": has("BUZZ_RELAY_URL", "notifications.buzz_relay") or has("PIPELINE_BUZZ_RELAY")}
+        lacks = [name for name, there in buzz.items() if not there]
+        return {"slack": bot("slack", has("SLACK_BOT_TOKEN", "notifications.slack.bot_token")),
+                "discord": bot("discord", has("DISCORD_BOT_TOKEN", "notifications.discord.bot_token")),
+                "teams": "configured" if has("TEAMS_WEBHOOK_URL", "notifications.teams.webhook") else "not configured",
+                "buzz": "configured" if not lacks else "not configured" if len(lacks) == 3 else "no %s found" % " or ".join(lacks),
+                "cmd": "configured" if value("notifications.cmd") else "not configured"}
 
     @staticmethod
     def deck_layer(found):
@@ -1493,8 +1523,8 @@ class Config:
             roles = {}
             for body in bodies:
                 roles.update(body["roles"] if isinstance(body.get("roles"), dict) else {})
-            scores = [e["score"] for e in events if e.get("event") == "scorer" and e.get("stage_profile") == name
-                      and talos_events.number(e.get("score")) is not None]
+            scores = [e["score"] for e in events if e.get("stage_profile") == name
+                      and talos_mission_control.judge_score(e) is not None]
             out.append({"name": name, "active": name == self.active, "default": name == default,
                         "refused": view.map is None,
                         "runner": says("agents.runner"), "mode": says("agents.mode"), "model": says("agents.model"),

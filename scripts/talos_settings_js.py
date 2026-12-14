@@ -278,11 +278,14 @@ function pending() {
   return out;
 }
 
-// The "Saves to" option an entry lands at, by the picker's own words.
+// The "Saves to" option an entry lands at, by the picker's own words. The draft
+// spans projects, so a key of another one is named by that project.
 function savedAs(entry) {
   const picker = $("#saves-to");
   const prefix = picker && picker.dataset.prefix;
-  const value = entry.file === "project" ? "repo" : prefix && String(entry.key).startsWith(prefix + ".") ? "me" : "all";
+  const own = prefix && String(entry.key).startsWith(prefix + ".");
+  if (entry.file !== "project" && !own && String(entry.key).startsWith("projects.")) return "me, in another project · ";
+  const value = entry.file === "project" ? "repo" : own ? "me" : "all";
   const option = picker && Array.from(picker.options).find((one) => one.value === value);
   return option ? option.textContent + " · " : "";
 }
