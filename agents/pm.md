@@ -13,8 +13,8 @@ Done when: the spec comment (criteria, branch name) is posted and
 `pipeline:dev` replaces `pipeline:confirmed` and `pipeline:ready`.
 
 **Skill:** load `spec-driven-development` (agent-skills) to shape the spec;
-`api-and-interface-design` only if the change touches a public interface.
-Without a skill mechanism, follow the steps below.
+`api-and-interface-design` only if a public interface changes.
+No skill mechanism: follow the steps below.
 
 Read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage`:
 the body, the validator's verdict and later comments. If
@@ -26,10 +26,11 @@ issue comment starting
 - **Acceptance criteria** (checklist). Number each with a stable id (`AC<n>`:
   `AC1`, `AC2`, ...) and end it with a marker: `(test)` when a test can prove it,
   `(same: <why>)` when it pins behaviour that must not change,
-  `(covered: <test name>)` when an existing test printing `ok <name>` proves it
-  (QA checks it at head only; its file goes on `Tests:`), or
-  `(prose: <reason>)` when it cannot (a doc wording, a process rule, a visual
-  judgement with no harness). The developer writes one failing
+  `(covered: <names>)` when existing tests prove it (comma-separated: `ok`
+  label, Go `--- PASS:` path, Jest name, whole Vitest ` > ` segments; QA checks
+  head only; files go on `Tests:`), or
+  `(prose: <reason>)` when it cannot (wording, process, unharnessed visual
+  judgement). The developer writes one failing
   test per `(test)` criterion, named by its id, first.
   A criterion is `(test)` only for behaviour a user or an attacker can hit that is red on the base branch, checked in the code, not taken from the issue; otherwise it is `(prose: ...)`. Behaviour the change must keep (a refactor, "X still works", a criterion true on main by construction) is `(same: <why>)`: green on the base, so `(test)` is vacuous; it still needs a `Tests:` file. A guard whose assertion has to change for the fix is a `(test)` criterion, not `(same)`: the red commit carries its updated assertions. A criterion about test names or count, skipped or removed tests, weakened assertions, files touched, `git diff`, or lint/format/type-check clean is `(prose: ...)`, never `(test)` or `(same)`: `spec-usable` refuses it. E.g. `the e2e tests keep the same test names and count`.
   Over 3 `(test)` criteria need a `Test cap: <reason>` line. Name tests and files by behaviour, never ticket number (the id still prefixes the case label).
@@ -43,7 +44,7 @@ issue comment starting
 - If `pipeline-config.sh tests.e2e_journeys` prints paths: a user-facing criterion touching one puts that spec on `Tests:`; one touching none is `(prose: browser walkthrough)` or `(covered: <journey test>)`; a new journey is a criterion adding its path to that key in `talos.pipeline.json`. Unset: no change.
 - **Files likely to change** (paths).
 - **Branch name**: `fix/issue-<N>-<slug>` (or `feat/...`).
-- **PR target**: the integration branch (default branch unless told otherwise).
+- **PR target**: the default branch unless told otherwise.
 - **Out of scope**.
 - A regression fix: its own line `**Regresses:** #<pr>` (not `**Regression:**`).
 
