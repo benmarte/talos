@@ -105,8 +105,17 @@ def mask_url(value):
     """A URL's user info removed, as the settings page shows an endpoint: the
     deck never prints a credential the loader holds."""
     shown = re.sub(r"(://)[^/?]*@", r"\1", str(value or ""))
-    # A "port" that is no number is the start of a password holding a / or ?.
-    return re.sub(r"(://)[^/?#\s:\[\]]+:(?!\d+(?![\w.-]))\S*", r"\1[withheld]", shown)
+    # A "port" that is no number, or has an @ after it, starts a password that
+    # holds a / or ?.
+    return re.sub(r"""(://)[^/?#\s:\[\]]+:(?!\d+(?![\w.-])[^\s"'@]*(?:[\s"']|$))\S*""", r"\1[withheld]", shown)
+
+
+def shown_value(key, value):
+    """A resolved value as the settings page lists it. runner_args goes to a
+    runner's command line and may hold a literal key, so it is only counted."""
+    if value and key.rsplit(".", 1)[-1] == "runner_args":
+        return plural(len(value.split("\\n")), "argument")
+    return mask_url(value)
 
 
 def num(value):
@@ -130,10 +139,12 @@ def read_events(path):
 
 
 def read_snapshot(path):
-    """The state.json snapshot, with the shapes the pages iterate: `collect` a
-    mapping of lists. Anything else reads as not collected."""
+    """The state.json snapshot, with the shapes the pages iterate: `run` a
+    mapping, `collect` a mapping of lists. Anything else reads as not there."""
     snap = read_json(path, {})
     snap = dict(snap) if isinstance(snap, dict) else {}
+    if not isinstance(snap.get("run"), dict):
+        snap.pop("run", None)
     if "collect" in snap:
         found = snap["collect"] if isinstance(snap["collect"], dict) else {}
         snap["collect"] = {k: v for k, v in found.items()
@@ -341,6 +352,31 @@ def fix_rounds(events, building=False):
         elif is_verdict(e, ("qa",)):
             qa = verdict == "FAIL"
     return rounds + int(building and qa and not open_)
+
+
+def open_blocks(events):
+    """{issue: (why, since)} of the issues the log leaves blocked. The other
+    gates go on after one blocks, so a later stage alone lifts nothing: a merge
+    or a close does, and so does the developer, or the stage that blocked,
+    starting or passing again."""
+    out, failed, by = {}, {}, {}
+    for e in events:
+        issue, kind = e.get("issue"), e.get("event")
+        if not num(issue):
+            continue
+        if kind in ("blocked", "budget-blocked"):
+            out[issue] = (str(e.get("summary") or kind), parse_ts(e.get("ts")))
+            by[issue] = failed.pop(issue, None)
+        elif kind in ("merged", "issue-closed"):
+            out.pop(issue, None)
+        elif kind == "stage_start" or is_verdict(e, DEFAULT_FLOW):
+            stage = e.get("stage") if kind == "stage_start" else e["role"]
+            passed = kind == "stage_start" or str(e["verdict"]) in PASS_VERDICTS
+            if not passed:
+                failed[issue] = stage
+            elif stage == "developer" or by.get(issue) in (None, stage):
+                out.pop(issue, None)
+    return out
 
 
 def observer_failures(events):
@@ -706,20 +742,16 @@ class Deck:
 
     def blocked(self):
         """[(project, issue, since, why)] from the collect's blocked list, oldest
-        first. The reason is the last blocked/budget-blocked event's summary."""
+        first. The reason is the last blocked/budget-blocked event's summary.
+        With no collect, the blocks the events log leaves open."""
         out = []
         for p in self.projects:
-            reasons = {}
-            for e in p.events:
-                if e.get("event") in ("blocked", "budget-blocked") and num(e.get("issue")):
-                    reasons[int(e["issue"])] = (str(e.get("summary") or e.get("event") or ""),
-                                                parse_ts(e.get("ts")))
             listed = p.collect().get("blocked")
             if listed is None:
-                # No collect answer: the events log is all there is.
-                for issue, (why, since) in reasons.items():
-                    out.append((p, issue, since, why))
+                out.extend((p, issue, since, why) for issue, (why, since) in open_blocks(p.events).items())
                 continue
+            reasons = {e["issue"]: (str(e.get("summary") or e["event"]), parse_ts(e.get("ts"))) for e in p.events
+                       if e.get("event") in ("blocked", "budget-blocked") and num(e.get("issue"))}
             # The collect's blocked list is the current state; an old blocked
             # event for an issue it no longer lists is history, not a row.
             seen = set()
@@ -860,8 +892,8 @@ class Deck:
         The event names its stage, or its scorer grades one role only."""
         out, rubrics = [], self.scorers()
         for _, e in self.all_events:
-            score = e.get("score")
-            if e.get("event") != "scorer" or isinstance(score, bool) or not isinstance(score, (int, float)):
+            score = talos_events.number(e.get("score"))
+            if e.get("event") != "scorer" or score is None:
                 continue
             roles = (rubrics.get(str(e.get("scorer") or "")) or {}).get("roles")
             stage = e.get("stage") or (roles[0] if isinstance(roles, list) and len(roles) == 1 else "several stages")
@@ -1062,10 +1094,13 @@ class Deck:
                      % (" fed" if fed else "", merged, merged))
         key = "".join('<span><i class="mc-dot %s"></i>%s</span>' % (cls, word)
                       for cls, word in (("c-cyan", "working"), ("c-amber", "needs you"), ("hollow", "empty")))
+        unread = ", ".join(p.slug for p in self.projects if not p.show)
         return self.part("pipeline", '<div class="mc-head"><div><h2>Live pipeline</h2><p class="mc-sub">%s '
-                         'A dashed ring runs only when its condition matches.</p></div><p class="mc-key">%s</p></div><div class="mc-flow">%s</div>%s'
+                         'A dashed ring runs only when its condition matches.%s</p></div><p class="mc-key">%s</p></div><div class="mc-flow">%s</div>%s'
                          % ("The flow <code>pipeline.stages</code> declares, in its order." if self.only else
                             "Every stage the projects run, in the default order.",
+                            ' <strong data-unread>The config of %s could not be read: the defaults are drawn.</strong>'
+                            % esc(unread) if unread else "",
                             key, "".join(nodes), self.facts_strip()), cls="mc-panel deep")
 
     def facts_strip(self):
@@ -1084,7 +1119,7 @@ class Deck:
                  ("attempts", "Fix rounds now", "%d / %d" % worst[:2] if worst else "0",
                   "#%d" % worst[3] if worst and worst[0] else "on the issues in flight", ""),
                  ("fix-rounds", "Fix rounds · 7d", "%.1f" % per_pr, "per merged PR", ""),
-                 ("no-fix", "No fix round · 7d", "%d%%" % share, "of merged PRs", ' data-value="%d"' % share),
+                 ("no-fix", "No fix round · 7d", "%d%%" % share if rounds else "—", "of merged PRs", ' data-value="%d"' % share),
                  ("lanes", "Lanes held", "%d / %d" % (len(self.lanes()), self.max_lanes() or 4), "run.max_lanes", ""),
                  ("queue-lock", "Merge lock", " / ".join(locks), "merge.queue_lock", ""))
         return '<dl class="mc-strip-facts">%s</dl>' % "".join(
@@ -1644,7 +1679,7 @@ def settings_panels(data):
                     'aria-label="Filter keys" data-filter="resolved" aria-controls="resolved-values" placeholder="filter keys">'
                     '<div class="mc-scroll" tabindex="0" role="region" aria-label="Resolved values"><table id="resolved-values">%s</table></div>'
                     % "".join('<tr data-resolved-key="%s" data-resolved-layer="%s"><th scope="row">%s</th><td>%s</td>'
-                              '<td class="o-%s">%s</td></tr>' % (esc(k), esc(v[1]), esc(k), esc(mask_url(v[0])), esc(v[1]), esc(v[1]))
+                              '<td class="o-%s">%s</td></tr>' % (esc(k), esc(v[1]), esc(k), esc(shown_value(k, v[0])), esc(v[1]), esc(v[1]))
                               for k, v in sorted(show.items())), cls="mc-panel half deep"))
 
     # Skills: the winning skill per name and the ones it shadows.

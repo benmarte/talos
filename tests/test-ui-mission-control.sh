@@ -847,10 +847,13 @@ open(sys.argv[1], "w").writelines(keep)
 PY
 DASH_KEEP="$BOX/dash.good"; cp "$DASH" "$DASH_KEEP"; render_map "$REPO" acme/widget "$PFILE"
 assert_eq "—" "$(q "$DASH" fact-text no-fix)" "AC4 with nothing merged the no-fix share is not 0%"
-# A config the loader cannot answer for is said, not drawn as if it were the project's.
-cp "$PFILE" "$BOX/pfile.good"; printf '{' > "$PFILE"; render_map "$REPO" acme/widget "$PFILE"
+# A loader that fails is said, not drawn as if it were the project's.
+mkdir -p "$BOX/noshow"
+printf '#!/bin/sh\ncase "$*" in *--show*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v bash)" > "$BOX/noshow/bash"
+chmod +x "$BOX/noshow/bash"
+PATH="$BOX/noshow:$PATH" render_map "$REPO" acme/widget "$PFILE"
 assert_contains "$(q "$DASH" unread)" "acme/widget" "AC4 the pipeline names a project whose config could not be read"
-cp "$BOX/pfile.good" "$PFILE"; cp "$DASH_KEEP" "$DASH"; cp "$BOX/events.good" "$EVENTS"
+cp "$DASH_KEEP" "$DASH"; cp "$BOX/events.good" "$EVENTS"
 assert_eq "" "$(q "$DASH" unread)" "AC4 and says nothing when it could"
 
 # runner_args may hold a literal key: the resolved table counts them.

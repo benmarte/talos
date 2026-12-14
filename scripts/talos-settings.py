@@ -73,6 +73,7 @@ sys.path.insert(0, HERE)
 import talos_settings_projects
 import talos_settings_raw
 import talos_settings_save
+import talos_events
 import talos_mission_control
 from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
@@ -1493,7 +1494,7 @@ class Config:
             for body in bodies:
                 roles.update(body["roles"] if isinstance(body.get("roles"), dict) else {})
             scores = [e["score"] for e in events if e.get("event") == "scorer" and e.get("stage_profile") == name
-                      and isinstance(e.get("score"), (int, float)) and not isinstance(e["score"], bool)]
+                      and talos_events.number(e.get("score")) is not None]
             out.append({"name": name, "active": name == self.active, "default": name == default,
                         "refused": view.map is None,
                         "runner": says("agents.runner"), "mode": says("agents.mode"), "model": says("agents.model"),
