@@ -525,25 +525,13 @@ SETTINGS_CSS = (BASE +
     "table.stages .desc{min-width:0}}")
 
 
-# The paths of Talos's own pages on an absolute address (#1410): the fleet
-# view, a project's settings page and a map page under /map/. Any other http
-# address leaves Talos. Relative links and fragments never do.
-def _talos_page(path):
-    path = path.split("?", 1)[0].split("#", 1)[0].rstrip("/")
-    return path in ("", "/global") or path.startswith("/project/") or path.startswith("/map/")
-
-
 def link_attrs(url):
-    """The extra attributes for an `<a href=url>` (#1410): a link that leaves
-    Talos -- an http(s) address that is not one of Talos's own pages -- opens
-    in a new tab with the opener reference dropped; Talos's own pages, relative
-    links and fragments keep this tab. Every page-rendering script writes an
-    external anchor through here, so the guard test can demand it."""
-    s = str(url or "")
-    m = re.match(r"https?://[^/]*(/[^?#]*)?", s, re.I)
-    if not m:
-        return ""
-    if _talos_page(m.group(1) or "/"):
+    """The extra attributes for an `<a href=url>` (#1410): an http(s) address
+    leaves Talos, so it opens in a new tab with the opener reference dropped.
+    The pages link to their own pages only by relative address, and those and
+    fragments keep this tab. Every page-rendering script writes an external
+    anchor through here, so the guard test can demand it."""
+    if not re.match(r"https?://", str(url or ""), re.I):
         return ""
     return ' target="_blank" rel="noopener noreferrer"'
 

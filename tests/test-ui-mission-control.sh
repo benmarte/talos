@@ -1434,7 +1434,7 @@ for P in "${GLPAGE#map=}" "${AZPAGE#map=}" "${SHPAGE#map=}"; do
 done
 
 # The classifier itself, one case per address shape.
-la() { python3 -I -c '
+la() { python3 -I -B -c '
 import sys; sys.path.insert(0, sys.argv[1])
 import talos_ui
 print("target" if talos_ui.link_attrs(sys.argv[2]) else "plain")' "$TALOS_ROOT/scripts" "$1"; }
