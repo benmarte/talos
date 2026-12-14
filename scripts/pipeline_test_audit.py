@@ -36,6 +36,17 @@ _SPLIT = re.compile(r"[^a-z0-9]+")      # the stem's token separator
 _TICKET = re.compile(r"\d{3,}")         # a run of 3+ digits: a ticket reference
 _FLAG = re.compile(r"AC\d|\d{3,}")      # a test named after a criterion or issue
 _HEAD_BYTES = 8192                      # the NUL-byte sniff window
+# Words that name a kind of test, not a behaviour: they never match two files.
+_KIND_WORDS = frozenset(("test", "tests", "spec", "dbtest", "e2e", "live",
+                         "integration", "unit", "issue", "ticket", "bug"))
+# A ticket number standing alone between separators, with the one before it.
+_LONE_TICKET = re.compile(r"(^|[_.-])\d{3,}(?=$|[_.-])")
+# The names go/build reads as a constraint at the end of a file name.
+_GOOS = frozenset("aix android darwin dragonfly freebsd hurd illumos ios js linux "
+                  "nacl netbsd openbsd plan9 solaris wasip1 windows zos".split())
+_GOARCH = frozenset("386 amd64 amd64p32 arm arm64 arm64be armbe loong64 mips "
+                    "mips64 mips64le mips64p32 mips64p32le mipsle ppc ppc64 "
+                    "ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm".split())
 
 
 def repo_root():
@@ -113,31 +124,81 @@ def longest_run(a, b):
     return best
 
 
+def behaviour_words(tokens):
+    """The stem tokens that say what a test covers. A ticket number glued to a
+    kind word (`bug1801`) does not turn it into a behaviour."""
+    bare = ((t, _TICKET.sub("", t)) for t in tokens)
+    return [t for t, b in bare if b and b not in _KIND_WORDS]
+
+
+def kind_words(tokens):
+    """The stem tokens that name a kind of test."""
+    return {t for t in (_TICKET.sub("", t) for t in tokens) if t in _KIND_WORDS}
+
+
+def go_constraint(name):
+    """The GOOS/GOARCH a Go file name (without `.go`) builds only for, as
+    go/build reads it: the last one or two `_` words, after the first word and
+    before a trailing `test`."""
+    words = name.split(".")[0].split("_")[1:]
+    if words[-1:] == ["test"]:
+        words.pop()
+    if len(words) > 1 and words[-2] in _GOOS and words[-1] in _GOARCH:
+        return words[-2:]
+    return [w for w in words[-1:] if w in _GOOS or w in _GOARCH]
+
+
+def go_sibling(base):
+    """A Go file's name without its ticket number. Where dropping it would leave
+    a build constraint the file did not have, `cases` takes its place."""
+    for word in ("", "cases"):
+        keep = r"\1" + word if word else ""
+        name, lone = _LONE_TICKET.subn(keep, base)
+        if not lone:  # glued to a word: drop the digits themselves
+            name = _TICKET.sub("_" + word if word else "", base)
+        name = name.strip("_.-")
+        if go_constraint(name) == go_constraint(base):
+            break
+    return name
+
+
 def proposed_target(rel):
     """The `new:` sibling a ticket-named file with no fold target would become.
-    dirname, not rsplit: a repo-root path has no "/", and its own name is not
-    a directory."""
+    A Go file keeps its own name without the ticket number, so it stays a
+    `_test.go` file Go runs. dirname, not rsplit: a repo-root path has no "/",
+    and its own name is not a directory."""
     d = os.path.dirname(rel)
     d = d + "/" if d else ""
+    base, ext = os.path.splitext(os.path.basename(rel))
     s = stem(rel)
-    name = "test-" + "-".join(s) if s else "test-uncategorized"
-    return "new:%s%s%s" % (d, name, os.path.splitext(rel)[1])
+    if not behaviour_words(s):
+        name = "test-uncategorized"
+    elif ext == ".go":
+        name = go_sibling(base)
+    else:
+        name = "test-" + "-".join(s)
+    return "new:%s%s%s" % (d, name, ext)
 
 
 def target_of(rel, candidates):
-    """The non-ticket candidate sharing the longest contiguous stem-token run
-    with `rel` (at least one token; ties go to the alphabetically first path),
-    else the proposed `new:` sibling."""
+    """The non-ticket candidate in `rel`'s own directory sharing the longest
+    contiguous run of behaviour words with it (at least one), else the proposed
+    `new:` sibling. Ties go to the file naming the same kinds of test, so a unit
+    case does not move behind a tag or into e2e, then to the alphabetically
+    first path. Same directory only: a test cannot move into another package's
+    file (#1390)."""
     s = stem(rel)
-    best_len, best = 0, None
-    if s:
-        for path in sorted(candidates):
-            n = longest_run(s, candidates[path])
-            if n > best_len:
-                best_len, best = n, path
-        if best_len >= 1:
-            return best
-    return proposed_target(rel)
+    words, kinds = behaviour_words(s), kind_words(s)
+    here = os.path.dirname(rel)
+    best_score, best = None, None
+    for path in sorted(candidates):
+        if os.path.dirname(path) != here:
+            continue
+        n = longest_run(words, behaviour_words(candidates[path]))
+        score = (n, -len(kinds ^ kind_words(candidates[path])))
+        if n and (best is None or score > best_score):
+            best_score, best = score, path
+    return best if best else proposed_target(rel)
 
 
 def flagged_funcs(data):
