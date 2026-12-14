@@ -19,6 +19,10 @@
 #   AC11 a target whose audit issue is still open prints one skip line and is
 #        not filed again; the other targets still file
 #   AC12 a bad flag is usage: exit 2, usage on stderr, nothing filed
+#   AC31 spec-check accepts the body of a filed issue: no `new:` on the
+#        `Tests:` line, and no `Tests:` line for an uncategorized target
+#   AC32 a proposed sibling keeps the file's own name without its ticket number
+#   AC33 a Go file name's GOOS/GOARCH constraint is not a ticket number
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -223,7 +227,7 @@ assert_not_contains "$OUT" "ticket-file tests/test_binary_555.py" \
 # A ticket-named file at the repo root: the proposed `new:` sibling lives in
 # the root too -- the file's own name is not a directory.
 ROOTOUT="$(cd "$REPOR" && bash "$SRCDIR/pipeline-criteria.sh" test-audit 2>/dev/null)"
-assert_eq "ticket-file test_root_101.py target=new:test-root.py" \
+assert_eq "ticket-file test_root_101.py target=new:test_root.py" \
   "$(grep '^ticket-file ' <<<"$ROOTOUT")" \
   "AC7 a ticket-named file at the repo root gets a new: target with no bogus directory"
 
@@ -278,6 +282,10 @@ assert_eq '<!-- talos:test-audit target=tests/test_greet.py -->' "$(tail -1 "$ST
   "AC10 the body ends with the dedup marker for its target"
 assert_eq '<!-- talos:test-audit target=new:tests/test-alpha.sh -->' "$(tail -1 "$STUB_DIR/body.2")" \
   "AC10 the marker carries a new: target verbatim"
+assert_contains "$(cat "$STUB_DIR/body.2")" "**Tests:** tests/test-alpha.sh" \
+  "AC31 the Tests line of a new: target names the path without new:"
+assert_eq "spec-check: ok" "$(bash "$SRCDIR/pipeline-criteria.sh" spec-check "$STUB_DIR/body.2" 2>&1)" \
+  "AC31 spec-check accepts the issue filed for a new: target"
 
 # ── AC11 an open audit issue makes its target skip ─────────────────────────────
 # The two issues AC10 filed, as the provider would list them (bodies verbatim,
@@ -374,7 +382,7 @@ assert_eq "" "$MIXED" "AC21 no --groups line holds files from two directories"
 assert_contains "$OUT" "ticket-file a/auto/stop_on_error_inventory_1770_dbtest_test.go target=new:a/auto/stop_on_error_inventory_dbtest_test.go" \
   "AC22 with no matching file a Go file's sibling keeps its name without the ticket number"
 
-assert_contains "$OUT" "ticket-file k/test_alpha_live_e2e_1901.py target=new:k/test-alpha-live-e2e.py" \
+assert_contains "$OUT" "ticket-file k/test_alpha_live_e2e_1901.py target=new:k/test_alpha_live_e2e.py" \
   "AC23 live, e2e and test match nothing, and stay in the proposed name"
 assert_contains "$OUT" "ticket-file k/test_retry_live_1902.py target=k/test_retry.py" \
   "AC23 a shared behaviour word still matches"
@@ -407,8 +415,10 @@ assert_contains "$(sed -n '1p' "$STUB_DIR/body.$N")" "pick the feature file for 
   "AC24 the first paragraph says to pick the feature file"
 assert_not_contains "$(grep -v -e '^\*\*Tests:' -e '^<!-- ' "$STUB_DIR/body.$N")" "uncategorized" \
   "AC24 the placeholder path is not presented as a file to create"
-assert_contains "$(cat "$STUB_DIR/body.$N")" "**Tests:** new:a/conn/test-uncategorized.go" \
-  "AC24 the Tests line keeps the target"
+assert_not_contains "$(cat "$STUB_DIR/body.$N")" "**Tests:**" \
+  "AC31 the issue for an uncategorized target has no Tests line"
+assert_eq "spec-check: ok" "$(bash "$SRCDIR/pipeline-criteria.sh" spec-check "$STUB_DIR/body.$N" 2>&1)" \
+  "AC31 spec-check accepts the issue filed for an uncategorized target"
 assert_eq '<!-- talos:test-audit target=new:a/conn/test-uncategorized.go -->' "$(tail -1 "$STUB_DIR/body.$N")" \
   "AC24 the dedup marker keeps the target"
 
@@ -417,5 +427,34 @@ printf '// fixture\n' > "$REPOG/a/auto/stop_on_error_inventory_dbtest_test.go"
 git -C "$REPOG" add -A && git -C "$REPOG" commit -qm sibling || exit 1
 assert_contains "$(gopkgs_audit)" "ticket-file a/auto/stop_on_error_inventory_1770_dbtest_test.go target=a/auto/stop_on_error_inventory_dbtest_test.go" \
   "AC22 the sibling in the same directory is the target when it exists"
+
+# ── AC32-AC33 proposed names, and Go architecture words ────────────────────────
+REPON="$SANDBOX/names"
+mkdir -p "$REPON/js" "$REPON/tsx" "$REPON/py" "$REPON/pys" "$REPON/x86" "$REPON/s390" "$REPON/both" || exit 1
+cd "$REPON" || exit 1
+git init -q -b main
+git config user.email t@t.invalid
+git config user.name t
+for f in js/login_1234.spec.ts tsx/cart-1234.test.tsx py/test_root_101.py pys/retry_1802_test.py \
+         x86/dial_386_test.go x86/dial_1771_test.go s390/dial_s390x_test.go s390/dial_1772_test.go \
+         both/dial_386_1234_test.go; do
+  printf '// fixture\n' > "$f"
+done
+git add -A && git commit -qm fixture || exit 1
+OUT="$(python3 -I "$SRCDIR/pipeline_test_audit.py")"
+
+for pair in js/login_1234.spec.ts:js/login.spec.ts tsx/cart-1234.test.tsx:tsx/cart.test.tsx \
+            py/test_root_101.py:py/test_root.py pys/retry_1802_test.py:pys/retry_test.py; do
+  assert_contains "$OUT" "ticket-file ${pair%:*} target=new:${pair#*:}" \
+    "AC32 ${pair%:*} is proposed under its own name without the ticket number"
+done
+assert_not_contains "$OUT" "ticket-file x86/dial_386_test.go" "AC33 dial_386_test.go is not ticket-named"
+assert_not_contains "$OUT" "ticket-file s390/dial_s390x_test.go" "AC33 dial_s390x_test.go is not ticket-named"
+assert_contains "$OUT" "ticket-file x86/dial_1771_test.go target=x86/dial_386_test.go" \
+  "AC33 dial_386_test.go is a fold candidate"
+assert_contains "$OUT" "ticket-file s390/dial_1772_test.go target=s390/dial_s390x_test.go" \
+  "AC33 dial_s390x_test.go is a fold candidate"
+assert_contains "$OUT" "ticket-file both/dial_386_1234_test.go " \
+  "AC33 a ticket number beside an architecture word is still ticket-named"
 
 finish
