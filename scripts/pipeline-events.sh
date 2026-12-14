@@ -1251,26 +1251,32 @@ for rec, issue, pr in talos_events.merged_runs(records, in_window):
         add(by_rounds, issue, n)
 
 # Gates: `done`'s <role> events that carry a pass or a block verdict. BLOCKED
-# (the gate could not review) is neither.
+# (the gate could not review) is neither. An issue's first verdict is read over
+# the whole log, so a --since cut never turns a later pass into a first pass;
+# the rate is over the issues whose first verdict is inside the window.
 verdicts = {g: [] for g in GATES}
-for rec in window:
+firsts = {g: {} for g in GATES}
+for rec in records:
     role = rec.get("role")
     if role in GATES and rec.get("event") == role and rec.get("verdict") in PASSES + BLOCKS:
-        verdicts[role].append((issue_no(rec.get("issue")), rec.get("verdict") in BLOCKS))
+        issue, blocked, inside = issue_no(rec.get("issue")), rec.get("verdict") in BLOCKS, in_window(rec)
+        if issue is not None:
+            firsts[role].setdefault(issue, (blocked, inside))
+        if inside:
+            verdicts[role].append((issue, blocked))
 
 
-def gate(seen):
+def gate(seen, first):
     if not seen:
         return {k: figure(None) for k in ("reviews", "blocks", "first_pass_rate")}
-    reviews, blocks, first = {}, {}, {}
+    reviews, blocks = {}, {}
     for issue, blocked in seen:
         add(reviews, issue, 1)
-        if issue is not None:
-            first.setdefault(issue, blocked)
-            if blocked:
-                add(blocks, issue, 1)
-    lost = {i: blocks[i] for i, blocked in first.items() if blocked}
-    rate = round((len(first) - len(lost)) / len(first), 4) if first else None
+        if blocked:
+            add(blocks, issue, 1)
+    started = {i: blocked for i, (blocked, inside) in first.items() if inside}
+    lost = {i: blocks[i] for i, blocked in started.items() if blocked}
+    rate = round((len(started) - len(lost)) / len(started), 4) if started else None
     return {"reviews": figure(len(seen), reviews),
             "blocks": figure(sum(1 for _, b in seen if b), blocks),
             "first_pass_rate": figure(rate, lost)}
@@ -1317,7 +1323,7 @@ report = {
     "skipped_lines": stats["skipped"],
     "merged": figure(merged or None, by_merged),
     "fix_rounds_per_merged_pr": figure(round(rounds / merged, 4) if any_dev else None, by_rounds),
-    "gates": {g: gate(verdicts[g]) for g in GATES},
+    "gates": {g: gate(verdicts[g], firsts[g]) for g in GATES},
     "stop_reasons": [{"reason": r, "count": c, "issues": figure(c, i)["issues"]}
                      for r, (c, i) in sorted(reasons.items(), key=lambda kv: (-kv[1][0], kv[0]))] or None,
     "stages": [{"stage": s, "model": m,

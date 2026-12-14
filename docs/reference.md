@@ -2410,7 +2410,7 @@ Output is oldest first, tab-separated (`ts`, `event`, `role`, `issue`, `pr`, `ve
 
 - **merged PRs:** merged runs, as the scoreboard counts them.
 - **fix rounds per merged PR:** each merged PR's `developer` events minus 1, averaged over the merged PRs. Unrecorded when none of them has a `developer` event.
-- **gates** (`reviewer`, `security`, `adversarial`, `qa`): **reviews** are the gate's verdicts, re-stamps included; **blocks** are the `CHANGES`, `FINDINGS`, `FAIL` and `RESTAMP_FAIL` ones; **first pass** is the share of issues the gate did not block on its first verdict. A `BLOCKED` verdict (the gate could not review) counts as neither. A QA `FAIL` recorded while CI was still pending counts as a block.
+- **gates** (`reviewer`, `security`, `adversarial`, `qa`): **reviews** are the gate's verdicts, re-stamps included; **blocks** are the `CHANGES`, `FINDINGS`, `FAIL` and `RESTAMP_FAIL` ones; **first pass** is the share of issues the gate did not block on its first verdict. With `--since`, reviews and blocks count the verdicts from that date on, and first pass covers only the issues whose first verdict (read over the whole log) is from that date on. A `BLOCKED` verdict (the gate could not review) counts as neither. A QA `FAIL` recorded while CI was still pending counts as a block.
 - **stop reasons:** `run_end` events by `reason` (`none` for a run end without one).
 - **stages:** tokens and duration in seconds per stage and model, over every stage run, most tokens first. Cache reads are not in `tokens` ([Spend](#spend)).
 
