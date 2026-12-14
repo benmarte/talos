@@ -143,6 +143,20 @@ assert_contains "$OUT" "skipped lines: 1" "AC3 text counts the skipped line"
 assert_not_contains "$OUT$ERR" "HOSTILE" "AC3 the skipped line is not printed"
 retro --since 2026-13-01
 assert_eq "2" "$RC" "AC3 a bad --since exits 2"
+# the first verdict is the issue's first, not the first one inside the window
+fresh
+ev "$OLD" reviewer reviewer 1 10 '{"verdict": "CHANGES"}'
+ev "$NEW" reviewer reviewer 1 10 '{"verdict": "APPROVED"}'
+ev "$NEW" reviewer reviewer 2 11 '{"verdict": "CHANGES"}'
+ev "$OLD" security security 1 10 '{"verdict": "FINDINGS"}'
+ev "$NEW" security security 1 10 '{"verdict": "CLEAR"}'
+retro --since 2026-10-01 --json
+assert_eq '[2, 1, {"value": 0.0, "issues": [2]}]' \
+  "$(jget '[d["gates"]["reviewer"]["reviews"]["value"], d["gates"]["reviewer"]["blocks"]["value"], d["gates"]["reviewer"]["first_pass_rate"]]')" \
+  "AC3 a block before --since is no first-pass success after it"
+assert_eq '[1, 0, {"value": null, "issues": []}]' \
+  "$(jget '[d["gates"]["security"]["reviews"]["value"], d["gates"]["security"]["blocks"]["value"], d["gates"]["security"]["first_pass_rate"]]')" \
+  "AC3 no first verdict inside --since: the rate is unrecorded"
 fresh
 retro
 assert_eq "0" "$RC" "AC3 an empty log exits 0"
