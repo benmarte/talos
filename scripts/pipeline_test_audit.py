@@ -148,35 +148,51 @@ def go_constraint(name):
     return [w for w in words[-1:] if w in _GOOS or w in _GOARCH]
 
 
+def is_ticket_named(rel):
+    """Whether a file's name carries a ticket number. A Go file's GOOS/GOARCH
+    constraint (`386`, `s390x`) is not one."""
+    base, ext = os.path.splitext(os.path.basename(rel))
+    constraint = go_constraint(base) if ext == ".go" else []
+    if constraint:
+        head, dot, tail = base.partition(".")
+        words = head.split("_")
+        end = len(words) - (words[-1] == "test")
+        del words[end - len(constraint):end]
+        base = "_".join(words) + dot + tail
+    return bool(_TICKET.search(base))
+
+
+def drop_ticket(base, word=""):
+    """A file name without its ticket number, `word` taking its place."""
+    name, lone = _LONE_TICKET.subn(r"\1" + word if word else "", base)
+    if not lone:  # glued to a word: drop the digits themselves
+        name = _TICKET.sub("_" + word if word else "", base)
+    return name.strip("_.-")
+
+
 def go_sibling(base):
     """A Go file's name without its ticket number. Where dropping it would leave
     a build constraint the file did not have, `cases` takes its place."""
-    for word in ("", "cases"):
-        keep = r"\1" + word if word else ""
-        name, lone = _LONE_TICKET.subn(keep, base)
-        if not lone:  # glued to a word: drop the digits themselves
-            name = _TICKET.sub("_" + word if word else "", base)
-        name = name.strip("_.-")
-        if go_constraint(name) == go_constraint(base):
-            break
+    name = drop_ticket(base)
+    if go_constraint(name) != go_constraint(base):
+        name = drop_ticket(base, "cases")
     return name
 
 
 def proposed_target(rel):
-    """The `new:` sibling a ticket-named file with no fold target would become.
-    A Go file keeps its own name without the ticket number, so it stays a
-    `_test.go` file Go runs. dirname, not rsplit: a repo-root path has no "/",
-    and its own name is not a directory."""
+    """The `new:` sibling a ticket-named file with no fold target would become:
+    its own name without the ticket number, so the project's test runner still
+    collects it. dirname, not rsplit: a repo-root path has no "/", and its own
+    name is not a directory."""
     d = os.path.dirname(rel)
     d = d + "/" if d else ""
     base, ext = os.path.splitext(os.path.basename(rel))
-    s = stem(rel)
-    if not behaviour_words(s):
+    if not behaviour_words(stem(rel)):
         name = "test-uncategorized"
     elif ext == ".go":
         name = go_sibling(base)
     else:
-        name = "test-" + "-".join(s)
+        name = drop_ticket(base)
     return "new:%s%s%s" % (d, name, ext)
 
 
@@ -231,7 +247,7 @@ def audit(root):
             test_files.append(rel)
             test_lines += count_lines(data)
             funcs += [(rel, n) for n in flagged_funcs(data)]
-            if _TICKET.search(os.path.splitext(rel.rsplit("/", 1)[-1])[0]):
+            if is_ticket_named(rel):
                 ticket.append(rel)
             else:
                 candidates[rel] = stem(rel)

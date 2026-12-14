@@ -348,7 +348,8 @@
 #                                 than removed (`removed=<r>` before `max=`)
 #         over ticket-file <path> target=<fold target>
 #                                 `forbid_ticket_named_files`: a new test file
-#                                 whose basename has a run of 3+ digits
+#                                 whose basename has a run of 3+ digits (a `.go`
+#                                 name's GOOS/GOARCH constraint aside)
 #         over ticket-func <name> file=<path>
 #                                 `forbid_ticket_named_funcs`: a new top-level
 #                                 test function named after a ticket or AC<n>
@@ -379,7 +380,9 @@
 #         ticket-file <path> target=<target>
 #                                 one per candidate whose basename without its
 #                                 extension carries a run of 3+ digits (a test
-#                                 named after a ticket). <target> is the
+#                                 named after a ticket; a `.go` name's GOOS/GOARCH
+#                                 constraint, as in `dial_386_test.go`, is not
+#                                 one). <target> is the
 #                                 non-ticket candidate in the same directory
 #                                 sharing the longest contiguous stem-token run
 #                                 with it (a stem is the lowercased basename
@@ -391,12 +394,11 @@
 #                                 `tests`, `spec`, `dbtest`, `e2e`, `live`,
 #                                 `integration`, `unit`, `issue`, `ticket`,
 #                                 `bug`. With no match <target> is `new:` plus
-#                                 the sibling path it should become: a Go file
-#                                 keeps its own name without the ticket number
-#                                 (`new:pkg/retry_dbtest_test.go`; `cases` takes
+#                                 the sibling path it should become: the file's
+#                                 own name without its ticket number
+#                                 (`new:web/login.spec.ts`; in Go `cases` takes
 #                                 the number's place where dropping it would add
-#                                 a Go build constraint), any other
-#                                 language gets `new:tests/test-alpha.sh`, and
+#                                 a build constraint), and
 #                                 `new:...test-uncategorized...` when no
 #                                 behaviour word is left
 #         ticket-func <path> <name>
@@ -422,6 +424,8 @@
 #       1 at the end; unreadable open issues fail the run the same way rather
 #       than risk duplicates. `--max` without `--file-issues`, a non-integer or
 #       negative N, an unknown flag or a positional argument is usage (exit 2).
+#       Its `**Tests:**` line names the target without `new:`; the issue for an
+#       uncategorized target has none.
 #       The body of a filed issue carries the three fold criteria as prose
 #       checklist lines, so the issue is a spec the developer can be held to.
 #       For a `test-uncategorized` target the title and first paragraph say to
@@ -2753,7 +2757,11 @@ cmd_test_audit() {
       # The group's tab-separated file list, one markdown bullet per file.
       folded="${files//$'\t'/$'\n'- }"
       printf -- '- %s\n' "$folded"
-      printf '\n**Tests:** %s\n\n' "$target"
+      # An uncategorized target is no file to create, so it names no test path.
+      case "$target" in
+        new:test-uncategorized*|new:*/test-uncategorized*) printf '\n' ;;
+        *) printf '\n**Tests:** %s\n\n' "${target#new:}" ;;
+      esac
       printf -- '- [ ] AC1 (prose: every folded case still runs, under a behaviour name that carries no ticket number)\n'
       printf -- '- [ ] AC2 (prose: each folded case still fails when its behaviour is broken -- one positive control per case, listed in the PR)\n'
       printf -- '- [ ] AC3 (prose: no assertion is dropped unless the PR names it as an exact duplicate)\n'
