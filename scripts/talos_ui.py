@@ -527,7 +527,7 @@ SETTINGS_CSS = (BASE +
 def theme_links():
     """Map header theme switch: plain links, CSS :target, survives meta refresh."""
     return ('<span class="themes" aria-label="Theme">'
-            '<a href="#ui-auto">Auto</a><a id="ui-light" href="#ui-light">Light</a>'
+            '<a id="ui-auto" href="#ui-auto">Auto</a><a id="ui-light" href="#ui-light">Light</a>'
             '<a id="ui-dark" href="#ui-dark">Dark</a></span>')
 
 

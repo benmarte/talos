@@ -115,7 +115,7 @@ If you use [Buzz](https://github.com/block/buzz-app), the Talos plugin shows eve
 2. In Buzz, open **Settings → Plugins → Manage plugins → Load from folder**. Press ⌘⇧G, paste `~/.talos/buzz-plugin` and choose the folder.
 3. Approve the access review. It lists two things:
    - reading files (the Talos maps in `~/.talos/maps`);
-   - one process, `talos`, which runs `~/.talos/scripts/talos-buzz.sh`. That script can only redraw, refresh, forget or open a project's map, or open a link that map shows; it can't start a run.
+   - one process, `talos`, which runs `~/.talos/scripts/talos-buzz.sh`. That script can only redraw, refresh or forget a project's map, open a page of your local dashboard (starting `talos.sh ui` when none runs), or open a link that map shows; it can't start a run.
 4. Open **Talos** in the sidebar.
 
 A project appears after Talos draws its map once: run `talos.sh map` in the repo, or start a Talos run there.
@@ -123,7 +123,8 @@ A project appears after Talos draws its map once: run `talos.sh map` in the repo
 **Using it:**
 
 - **Cards:** projects that need you come first, with the top three items (each opens its issue), then running projects.
-- **Project view:** click a card to see its map. **Refresh** redraws it and reads GitHub, Azure DevOps or GitLab again with Talos's own `gh`, `az` or `glab` login. The page updates by itself when the read finishes. **Open in browser** opens the same map in your browser.
+- **Project view:** click a card to see its map. **Refresh** redraws it and reads GitHub, Azure DevOps or GitLab again with Talos's own `gh`, `az` or `glab` login. The page updates by itself when the read finishes. **Open in browser** opens the same map on the served dashboard in your browser.
+- **Links:** issue and PR links open GitHub, Azure DevOps or GitLab. Links to other Talos pages (All projects, Settings, another project) open the dashboard in your browser. The range and group chips switch panels inside Buzz.
 - **Theme:** the plugin follows Buzz's light or dark theme.
 
 ![A project's map inside Buzz while a refresh reads GitHub](docs/images/buzz-plugin-map-dark.png)

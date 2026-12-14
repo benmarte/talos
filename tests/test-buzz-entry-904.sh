@@ -13,8 +13,10 @@
 #   AC5 one refresh per project: busy, the lock, a dead or old lock taken over
 #   AC6 map --forget removes one registry key and no page; buzz forget runs it
 #   AC7 a render of another repository during map --forget keeps its entry (20 rounds)
-#   AC8 open: the stub opener gets the rebuilt path; a bad file name exits 2
+#   AC8 open: a bad file name exits 2
 #   AC9 every stdout line starts `talos-buzz `, and the stub's stdout is never echoed
+#   AC67-AC71 (#1391) open goes to the served dashboard: the live record's URL,
+#       a start when none runs, the page rules, and no token in any line
 # AC10 is prose (the doc wording); AC11 is covered by test-map-refresh-889.sh and
 # test-map-registry-903.sh.
 set -u
@@ -53,6 +55,7 @@ case "$(cat "$(dirname "$0")/mode")" in
   nomap)  echo "note=stdout with no map path" ;;
 esac
 TALOS_STUBb7Qx2LmPz4Wd
+cp "$S/talos.sh" "$FX/talos.stub"   # AC68 swaps the stub and AC9 puts it back
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\necho "opener stdout"\n' "$OPENED" > "$BIN/open"
 cp "$BIN/open" "$BIN/xdg-open"
 printf '#!/usr/bin/env bash\necho "gh must not run" >> "%s/gh-called"\nexit 1\n' "$FX" > "$BIN/gh"
@@ -268,12 +271,7 @@ for i in $(seq 1 20); do
 done
 assert_eq "0" "$lost" "AC7 a render and map --forget at once keep the render's entry and drop the forgotten one, 20 rounds" "$LAST"
 
-# ── AC8: open ────────────────────────────────────────────────────────────────
-put_reg "$GOOD"; : > "$OPENED"
-buzz open acme/widget
-assert_eq "0" "$RC" "AC8 open exits 0"
-assert_eq "$TALOS_HOME/maps/acme-widget.html" "$(cat "$OPENED")" "AC8 the opener is called once with the path rebuilt from maps/ and the entry's file"
-assert_eq "talos-buzz done opened=$TALOS_HOME/maps/acme-widget.html" "$OUT" "AC8 open prints done opened=<path>"
+# ── AC8: open refuses a bad file name ────────────────────────────────────────
 for badfile in "../x.html" "x.htm" "a b.html" "sub/x.html" ".html" ""; do
   put_reg "{\"acme/widget\": {\"file\": \"$badfile\", \"root\": fx + \"/r1\"}}"
   : > "$OPENED"; : > "$CALLS"
@@ -286,7 +284,104 @@ put_reg '{"acme/widget": {"root": fx + "/r1"}}'
 buzz open acme/widget
 assert_eq "2" "$RC" "AC8 an entry with no file exits 2"
 
+# ── AC67: open on the running dashboard (#1391) ──────────────────────────────
+# talos_ui_record.py is the one reader and writer of the dashboard record.
+cp "$TALOS_ROOT/scripts/talos_ui_record.py" "$S/talos_ui_record.py"
+TOKEN="0123456789abcdef0123456789abcdef"
+ALL="$FX/all-output"; : > "$ALL"
+UIREC="$TALOS_HOME/ui.json"
+record() {  # <pid> <port>: the record `talos.sh ui` writes
+  python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import talos_ui_record as ui
+ui.write(ui.path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5])' "$S" "$TALOS_HOME" "$1" "$2" "$TOKEN"
+}
+open_buzz() {  # <slug> [<page>]: like buzz, keeping every line for AC71
+  OUT="$(bash "$S/talos-buzz.sh" open "$@" 2> "$FX/buzz.err")"; RC=$?
+  { printf '%s\n' "$OUT"; cat "$FX/buzz.err"; } >> "$ALL"
+}
+put_reg "$GOOD"; mode ok; record "$$" 8765
+: > "$CALLS"; : > "$OPENED"
+open_buzz acme/widget
+assert_eq "0" "$RC" "AC67 open with a live record exits 0"
+assert_eq "http://127.0.0.1:8765/map/acme-widget.html?t=$TOKEN" "$(cat "$OPENED")" "AC67 the opener gets the server's URL for the project's /map/<file>"
+assert_eq "talos-buzz done opened=/map/acme-widget.html" "$OUT" "AC67 open prints done opened=<page>"
+for page in / /global /project/acme/bare /map/acme-bare.html; do
+  : > "$OPENED"; open_buzz acme/widget "$page"
+  assert_eq "0:http://127.0.0.1:8765$page?t=$TOKEN" "$RC:$(cat "$OPENED")" "AC67 open <slug> $page opens the server's URL for it"
+done
+no_calls "AC67 no server is started:"
+
+# ── AC68: open starts the dashboard when none runs ───────────────────────────
+# `ui` records how it was called and its own process group, publishes a record
+# (unless ui-mode says not to) and stays.
+UIPID="$FX/ui.pid"
+cat > "$S/talos.sh" <<'TALOS_STUBm4Rt8VqNc2Yk'
+#!/usr/bin/env bash
+FXD="$(cd "$(dirname "$0")/.." && pwd)"
+printf '%s|%s|%s|%s\n' "$PWD" "$*" "${PIPELINE_CONFIG-<unset>}" "${TALOS_HOME-<unset>}" >> "$FXD/calls"
+if [ "$1" = ui ]; then
+  [ "$(cat "$FXD/ui-mode")" = serve ] || exit 1
+  printf '%s %s\n' "$$" "$(ps -o pgid= -p "$$" | tr -d ' ')" > "$FXD/ui.pid"
+  python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import talos_ui_record as ui
+ui.write(ui.path(sys.argv[2]), int(sys.argv[3]), 8766, sys.argv[4])' "$FXD/scripts" "$TALOS_HOME" "$$" 0123456789abcdef0123456789abcdef
+  exec sleep 60
+fi
+echo "map=/maps/stub.html"
+TALOS_STUBm4Rt8VqNc2Yk
+printf 'serve' > "$FX/ui-mode"
+rm -f "$UIREC" "$UIPID"; : > "$CALLS"; : > "$OPENED"
+open_buzz acme/widget /global
+assert_eq "0" "$RC" "AC68 open with no record exits 0"
+assert_eq "$FX/r1|ui --no-open --repo $FX/r1|$FX/cfg.json|$TALOS_HOME" "$(cat "$CALLS")" "AC68 one talos.sh ui --no-open --repo <root> is started in the root"
+assert_eq "http://127.0.0.1:8766/global?t=$TOKEN" "$(cat "$OPENED")" "AC68 the page opens on the started server"
+read -r SPID SPGID < "$UIPID" 2> /dev/null || { SPID=""; SPGID=""; }
+assert_eq "true" "$([ -n "$SPID" ] && [ "$SPID" = "$SPGID" ] && echo true || echo false)" "AC68 the server leads a session of its own"
+assert_eq "true" "$([ -n "$SPID" ] && kill -0 "$SPID" 2> /dev/null && echo true || echo false)" "AC68 the server is still running after the script has exited"
+[ -z "$SPID" ] || kill "$SPID" 2> /dev/null
+
+# ── AC69: no record in time ──────────────────────────────────────────────────
+printf 'die' > "$FX/ui-mode"
+rm -f "$UIREC" "$TALOS_HOME/ui.start.lock"; : > "$OPENED"
+export TALOS_BUZZ_UI_WAIT_S=1
+open_buzz acme/widget
+assert_eq "1:talos-buzz failed reason=dashboard-unavailable" "$RC:$OUT" "AC69 no record in time: failed reason=dashboard-unavailable, exit 1"
+assert_eq "" "$(cat "$OPENED")" "AC69 nothing is opened"
+# one start at a time: with the start lock held, no second server is started
+: > "$TALOS_HOME/ui.start.lock"; : > "$CALLS"
+open_buzz acme/widget
+assert_eq "1:0" "$RC:$(ncalls)" "AC69 a fresh ui.start.lock starts no second server"
+rm -f "$TALOS_HOME/ui.start.lock"
+unset TALOS_BUZZ_UI_WAIT_S
+
+# ── AC70: only the dashboard's own pages ─────────────────────────────────────
+record "$$" 8765; : > "$CALLS"; : > "$OPENED"
+for page in "" /x map/acme-widget.html /map/nope.html /map/../acme-widget.html /map/ /project/nope /project/.. \
+  "/global?x=1" "/?t=1" "/map/acme-widget.html#a" //evil.example /global/../x http://evil.example \
+  "$(printf '/global\nx')" "$(printf '/\001')"; do
+  open_buzz acme/widget "$page"
+  assert_eq "2:talos-buzz error=bad-page" "$RC:$OUT" "AC70 the page '$page' is bad-page"
+done
+assert_eq "" "$(cat "$OPENED")" "AC70 a refused page opens nothing"
+no_calls "AC70"
+
+# ── AC71: the token is in no line the script prints ──────────────────────────
+printf '#!/usr/bin/env bash\necho "cannot open $1" >&2\nexit 3\n' > "$BIN/open"
+cp "$BIN/open" "$BIN/xdg-open"
+open_buzz acme/widget
+assert_eq "1" "$RC" "AC71 a failing opener exits 1"
+assert_contains "$OUT" "talos-buzz failed reason=failed detail=cannot open " "AC71 the failure keeps the opener's reason"
+assert_not_contains "$(cat "$ALL")" "$TOKEN" "AC71 no printed line holds the token, success or failure"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\necho "opener stdout"\n' "$OPENED" > "$BIN/open"
+cp "$BIN/open" "$BIN/xdg-open"
+
 # ── AC9: every stdout line starts `talos-buzz ` ──────────────────────────────
+cat > "$S/talos.sh" < "$FX/talos.stub"
+record "$$" 8765
 put_reg "$GOOD"
 for m in ok warn auth state net other nomap; do
   mode "$m"
