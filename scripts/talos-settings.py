@@ -902,7 +902,7 @@ class Config:
         else:
             href = "/json?project=" + urllib.parse.quote(slug, safe="") if slug else "/json?file=global"
             label = "Raw JSON"
-        return '<a class="btn mini" href="%s">%s</a>' % (esc(href), label)
+        return '<a class="btn mini" href="%s"%s>%s</a>' % (esc(href), talos_ui.link_attrs(href), label)
 
     def tabs(self, page):
         """The header's two tabs (#1239): Dashboard and Settings on a project's
@@ -1571,7 +1571,7 @@ class Config:
         nav.append('<a href="#part-observers" data-group="observers"><span>Observers</span></a>'
                    '<a href="#part-skills" data-group="skills"><span>Skills</span></a>'
                    '<span class="rule"></span><a href="#advanced" data-group="advanced"><span>Advanced</span></a>'
-                   '<a href="%s" data-group="raw"><span>Raw JSON</span></a>' % esc(raw))
+                   '<a href="%s"%s data-group="raw"><span>Raw JSON</span></a>' % (esc(raw), talos_ui.link_attrs(raw)))
         # The deck shows what is in effect; the editors below it change it. They
         # are folded, and a rail link or a panel's button opens the one it names.
         fold = '<details class="mc-fold"><summary>%s<small>%s</small></summary>%s</details>'
