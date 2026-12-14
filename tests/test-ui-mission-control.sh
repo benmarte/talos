@@ -58,6 +58,8 @@ export TALOS_NOW
 unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE PIPELINE_CONFIG TALOS_SETTINGS_IDLE_S TALOS_SETTINGS_NO_OPEN
 unset PIPELINE_REPO PIPELINE_PROJECT_NUMBER PIPELINE_BOARD_OWNER PIPELINE_STATUS_FIELD MAX_FIX_ATTEMPTS
 unset PIPELINE_SLACK_CHANNEL PIPELINE_DISCORD_CHANNEL PIPELINE_BUZZ_CHANNEL PIPELINE_BUZZ_RELAY TALOS_CONFIG_STRICT_KEYS
+# The notifier's credentials: an exported one would light a sink the fixture left dark.
+unset SLACK_WEBHOOK_URL SLACK_BOT_TOKEN DISCORD_WEBHOOK_URL DISCORD_BOT_TOKEN TEAMS_WEBHOOK_URL BUZZ_BOT_PRIVATE_KEY BUZZ_RELAY_URL
 
 GFILE="$GHOME/talos.pipeline.json"
 PFILE="$REPO/talos.pipeline.json"
@@ -406,6 +408,22 @@ elif verb == "fact-text":     # one facts-strip value
     print(" ".join(b.text() for b in found[0].find("b")) if found else "")
 elif verb == "unread":
     print(" ".join(n.text() for n in root.walk() if "data-unread" in n.attrs))
+elif verb == "resolved-row":   # <key>: its layer|badge class|value
+    for n in part("resolved").walk():
+        if n.tag == "tr" and n.attrs.get("data-resolved-key") == args[0]:
+            cells = n.find("td")
+            print("%s|%s|%s" % (n.attrs.get("data-resolved-layer", ""), " ".join(cells[1].classes()), cells[0].text()))
+elif verb == "fact-layer":     # <key>: the fact card's layer|badge text
+    for n in part("facts").walk():
+        if n.attrs.get("data-fact") == args[0]:
+            print("%s|%s" % (n.attrs.get("data-layer", ""), " ".join(b.text() for b in n.has("mc-badge"))))
+elif verb == "unnamed-layers":  # fact badges and resolved rows naming a layer the legend does not have
+    named = {n.attrs["data-legend"] for n in root.walk() if "data-legend" in n.attrs}
+    used = {b.text() for b in part("facts").has("mc-badge")}
+    used |= {n.attrs["data-resolved-layer"] for n in part("resolved").walk() if "data-resolved-layer" in n.attrs}
+    print(" ".join(sorted(used - named)))
+elif verb == "part-text":      # <part>
+    print(part(args[0]).text())
 elif verb == "resolved-text":
     print(part("resolved").text())
 elif verb == "observers-empty":
@@ -1063,6 +1081,9 @@ cases = {
     "skill-link": lambda: linked_skill(),
     "scorer-slug": lambda: scorer_slugs(),
     "command": lambda: m.Deck.run_menu("Run", "/tmp/my app; $(id)", "icon", m.run_command("/nonexistent")).split("<code>")[1].split("</code>")[0],
+    "fleet-passes": lambda: [state for state, _ in m.Deck.verdicts(types.SimpleNamespace(all_events=[
+        (types.SimpleNamespace(slug=slug, observer_failed=set(), when={}, stages=["qa"]), one) for slug, one in (
+            ("a/b", ev("qa", "PASS")), ("c/d", {"event": "stage_complete", "role": "qa", "issue": 1, "verdict": "PASS"}))]), "qa")],
     "mask-slash": lambda: m.mask_url("https://user:pa/ss?w@host:8080/v1"),
     "mask-digits": lambda: m.mask_url("https://user:123/abc@host/v1"),
     "mask-plain": lambda: m.mask_url("https://user:secret@host:8080/v1 http://[::1]:81/x \"http://h:80?x=a\",\"b@c\""),
@@ -1172,6 +1193,8 @@ assert_contains "$(derived no-lane-run)" "a run is going without a lane" "AC3 a 
 assert_eq "[0.5]" "$(derived huge-score)" "AC9 a score outside 0 to 1 is left out"
 assert_eq "ask-owner" "$(derived run-end)" "AC3 the ticker says how a run ended"
 assert_eq "14" "$(derived cells)" "AC7 a stage with more verdicts shows its last 14"
+assert_eq "['pass', 'pass']" "$(derived fleet-passes)" \
+  "AC54 one project's qa event does not hide another's pass that only a stage_complete records"
 assert_eq "[0.5]" "$(derived scores)" "AC9 a score that is no number is left out of the average"
 assert_eq 'https://host:8080/v1 http://[::1]:81/x "http://h:80?x=a","b@c"' "$(derived mask-plain)" \
   "AC11 an ordinary URL keeps its host, port and query"
@@ -1232,6 +1255,51 @@ print(" ".join(bad))
 PY
 )"
 assert_eq "" "$SMALL_HIT" "AC21 no interactive control is declared smaller than 44 px"
+
+# ── #1389: masking, layer names and escaping ──────────────────────────────
+cp "$GFILE" "$BOX/gfile.good"
+python3 - "$GFILE" <<'PY' || exit 1
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["agents"]["profiles"]["local"]["base_url"] = "https://user:8080/p'w@host/v1"
+d["agents"]["profiles"]["plain"] = {"runner": "claude", "base_url": "http://localhost:9000/v1"}
+# A cap the profile lowers is the one --show credits to profile:<name>.
+d["agents"]["profiles"]["local"]["max_parallel"] = 1
+d["issues"] = {"max_parallel": 3}
+d["notifications"] = {"cmd":"curl -H 'Authorization: Bearer placeholder-value-3' http://localhost:9000/hook"}
+json.dump(d, open(sys.argv[1], "w"))
+PY
+chmod 600 "$GFILE"
+page /project/acme/widget "$BOX/masked.html"
+for part in "p'w" "p&#x27;w" "8080/p"; do
+  assert_not_contains "$(cat "$BOX/masked.html")" "$part" "AC51 the Settings page holds no $part"
+done
+assert_eq "http://localhost:9000/v1" "$(q "$BOX/masked.html" profile-field plain endpoint)" \
+  "AC51 an endpoint with no user info is shown whole"
+assert_eq "set" "$(q "$BOX/masked.html" resolved-row notifications.cmd | cut -d'|' -f3)" \
+  "AC52 Resolved values says a notifications.cmd is set"
+assert_not_contains "$(q "$BOX/masked.html" resolved-text)" "placeholder-value-3" "AC52 and never prints the command"
+assert_eq "global|global" "$(q "$BOX/masked.html" fact-layer issues.max_parallel)" \
+  "AC53 a fact from a profile layer is badged by the file that holds the profile"
+assert_eq "global|o-global" "$(q "$BOX/masked.html" resolved-row issues.max_parallel | cut -d'|' -f1,2)" \
+  "AC53 and so is its row in Resolved values"
+assert_eq "" "$(q "$BOX/masked.html" unnamed-layers)" "AC53 the legend names every layer a badge shows"
+cp "$BOX/gfile.good" "$GFILE"
+
+cp "$EVENTS" "$BOX/events.markup"; cp "$SNAP" "$BOX/state.markup"
+cp "$BOX/run/talos/meta/acme_widget.issue.103" "$BOX/title.103"
+printf '%s\n' '{"ts": "2026-12-06T14:00:00Z", "event": "blocked", "issue": 105, "summary": "<b>summary-mark"}' >> "$EVENTS"
+printf '%s\n' '{"collect": {"blocked": [["issue", 105]]}}' > "$SNAP"
+for n in 103 105; do printf '<b>title-mark-%s\n' "$n" > "$BOX/run/talos/meta/acme_widget.issue.$n"; done
+page / "$BOX/markup.html"
+assert_contains "$(q "$BOX/markup.html" part-text ticker)" "<b>summary-mark" "AC55 the ticker shows a summary's markup as text"
+assert_contains "$(q "$BOX/markup.html" part-text needs)" "<b>summary-mark" "AC55 Needs you shows it as text too"
+assert_contains "$(q "$BOX/markup.html" part-text needs)" "<b>title-mark-105" "AC55 and an issue title's markup"
+assert_contains "$(q "$BOX/markup.html" lane-text 103)" "<b>title-mark-103" "AC55 a lane card shows a title's markup as text"
+assert_not_contains "$(cat "$BOX/markup.html")" "<b>summary-mark" "AC55 the summary's markup never reaches the page raw"
+assert_not_contains "$(cat "$BOX/markup.html")" "<b>title-mark" "AC55 nor does a title's"
+cp "$BOX/events.markup" "$EVENTS"; cp "$BOX/state.markup" "$SNAP"
+cp "$BOX/title.103" "$BOX/run/talos/meta/acme_widget.issue.103"; rm -f "$BOX/run/talos/meta/acme_widget.issue.105"
 
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
 
