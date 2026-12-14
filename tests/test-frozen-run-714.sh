@@ -303,6 +303,71 @@ assert_contains "$OUT" "AC2 FAIL weakened (red-commit test fails at head)" "AC63
 assert_contains "$OUT" "qa-run: verdict FAIL 1 test criteria FAIL" "AC63 qa-run: the verdict is FAIL"
 assert_not_contains "$OUT" "with every criterion passing" "AC63 qa-run: no older-cases note"
 
+# A guard or covered criterion loosened after the red commit: the red version
+# fails at the head.
+loose_repo() {  # $1=always|crash (crash: the red version stops before AC2)
+  from_base
+  printf 'legacy\n' > feature.txt
+  commit_all "legacy flag"
+  git update-ref refs/remotes/origin/main HEAD
+  { printf '#!/usr/bin/env bash\nrc=0\nhas() { grep -q "$1" feature.txt 2>/dev/null; }\n'
+    printf 'if has hello; then echo "  ok  AC1 greet prints hello"; else echo "FAIL  AC1 greet prints hello"; rc=1; fi\n'
+    [ "$1" != crash ] || printf 'has legacy || exit 2\n'
+    printf 'if has legacy; then echo "  ok  AC2 greet keeps its flag"; else echo "FAIL  AC2 greet keeps its flag"; rc=1; fi\n'
+    printf 'exit $rc\n'; } > tests/test-greet.sh
+  commit_all "test(#7): AC1 (red first)"
+  { printf '#!/usr/bin/env bash\n'
+    printf 'echo "  ok  AC1 greet prints hello"\necho "  ok  AC2 greet keeps its flag"\n'; } > tests/test-greet.sh
+  printf 'hello\n' > feature.txt
+  commit_all "feat(#7): greet"
+}
+loose_repo always; two_spec; qa_run
+assert_contains "$OUT" "AC2 FAIL weakened (red-commit test fails at head)" "AC63 qa-run: a loosened guard criterion is weakened"
+assert_not_contains "$OUT" "with every criterion passing" "AC63 qa-run: a loosened guard is no older case"
+assert_eq "1" "$RC" "AC63 qa-run: a loosened guard exits 1"
+qa_run --ack-changed "the flag is gone on purpose"
+assert_contains "$OUT" "AC2 weakened-ack" "AC63 qa-run --ack-changed: a loosened guard is weakened-ack"
+assert_eq "0" "$RC" "AC63 qa-run --ack-changed: a loosened guard passes with a reason"
+
+covered_spec() { spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 keeps the flag (covered: AC2 greet keeps its flag)' '' "$TL"; }
+loose_repo always; covered_spec; qa_run
+assert_contains "$OUT" "AC2 FAIL weakened (red-commit test fails at head)" "AC63 qa-run: a loosened covered test is weakened"
+assert_eq "1" "$RC" "AC63 qa-run: a loosened covered test exits 1"
+loose_repo crash; covered_spec; qa_run
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 2" "AC62 qa-run: a crash before a covered test is a FAIL"
+
+# A label that is part of an identifier (TestAC2_...) is a label too.
+ident_test() {  # $1=path $2=old|new|crash $3=how AC1 is labelled: quoted|ident
+  { printf '#!/usr/bin/env bash\nrc=0\nhas() { grep -q "$1" feature.txt 2>/dev/null; }\n'
+    [ "$3" != quoted ] || printf ': "AC1 greets"\n'
+    printf 'TestAC1_greets() { if has hello; then echo "--- PASS: TestAC1_greets (0.00s)"; else echo "--- FAIL: TestAC1_greets (0.00s)"; rc=1; fi; }\n'
+    printf 'TestAC2_keeps() { if has hello; then echo "--- PASS: TestAC2_keeps (0.00s)"; else echo "--- FAIL: TestAC2_keeps (0.00s)"; rc=1; fi; }\n'
+    printf 'TestAC1_greets\n'
+    [ "$2" != crash ] || printf '! has hello || has legacy || exit 2\n'
+    printf 'TestAC2_keeps\n'
+    [ "$2" = new ] || printf 'has legacy || { echo "--- FAIL: TestOldConfig (0.00s)"; rc=1; }\n'
+    printf 'exit $rc\n'; } > "$1"
+}
+ident_repo() {  # $1=mode at the red commit, $2=how AC1 is labelled
+  from_base
+  printf '%s' '{"verify":{"targeted_commands":[{"match":"tests/*_test.go","run":"bash {file}","pass":"--- PASS: TestAC{n}_","fail":"--- FAIL: TestAC{n}_"}]}}' > talos.pipeline.json
+  commit_all "config"
+  git update-ref refs/remotes/origin/main HEAD
+  ident_test tests/greet_test.go "$1" "$2"
+  commit_all "test(#7): AC1 AC2 (red first)"
+  ident_test tests/greet_test.go new "$2"
+  printf 'hello\n' > feature.txt
+  commit_all "feat(#7): greet"
+  spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 greet keeps its flag (test)' '' '**Tests:** `tests/greet_test.go`'
+}
+ident_repo crash quoted; qa_run
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 2" "AC62 qa-run: a crash before a TestAC2_ case is a FAIL"
+ident_repo old ident; qa_run
+assert_contains "$OUT" "
+  TestOldConfig
+" "AC61 qa-run: identifier labels only, the older case is named"
+assert_contains "$OUT" "qa-run: verdict PASS" "AC61 qa-run: identifier labels only, every criterion passing is PASS"
+
 # The same rule on results read through verify.targeted_commands (Go and Vitest).
 go_test() {  # $1=path $2=old|new
   {
