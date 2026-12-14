@@ -158,7 +158,8 @@ PASS covered green@head rc=0
 PASS covered green@head rc=0
 PASS covered green@head rc=0
 FAIL covered head=fail rc=1
-FAIL covered head=fail rc=1" "$(
+FAIL covered head=fail rc=1
+PASS covered green@head rc=0" "$(
   covered 'Button — refetches after a run' "$V"
   covered 'Button — refetches after a run > AC5 dry run' "$V"
   covered 'adds numbers' '    ✓ adds numbers (5 ms)
@@ -168,14 +169,18 @@ FAIL covered head=fail rc=1" "$(
   covered 'Button' '   × src/b.test.tsx > Button > renders 1.20s
 '
   covered 'adds numbers' '    ✕ adds numbers
-')" "AC63 report: Vitest and Jest result lines match whole segments, duration ignored"
+'
+  covered 'times out after 500ms' ' ✓ a.test.ts > times out after 500ms
+'
+)" "AC63 report: Vitest and Jest result lines match whole segments, duration ignored"
 
 assert_eq "FAIL covered head=fail rc=1
 FAIL covered head=missing rc=1
 FAIL covered head=missing rc=1
-PASS covered green@head rc=0" "$(
+PASS covered green@head rc=0
+FAIL covered head=missing rc=1" "$(
   covered 'Button' ' ✓ b.test.tsx > Button > renders 1ms
- × b.test.tsx > Button > clicks 2ms
+ ×b.test.tsx > Button > clicks 2ms
 '
   covered 'refetches' "$V"
   covered 'adds numbers' ' ↓ b.test.ts > adds numbers
@@ -185,7 +190,10 @@ PASS covered green@head rc=0" "$(
 '
   covered 'Button' ' ✓ b.test.tsx > Button > renders 1ms
  ↓ b.test.tsx > Button > clicks
-')" "AC64 report: every matching line must pass; part of a segment and skipped or todo lines are no result"
+'
+  covered 'waits' ' ✓ a.test.ts > waits 2.5s
+'
+)" "AC64 report: every matching line must pass; part of a segment and skipped or todo lines are no result"
 
 # ── AC3 qa-run on a stub repo (as tests/test-criteria-same-715.sh) ───────────
 write_test() {  # $1=path $2=green|red -- the pre-existing case "greet prints hello"
