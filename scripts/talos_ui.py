@@ -18,6 +18,7 @@ separation), never color-alone -- every state also carries a word.
 """
 
 import html
+import re
 
 # The gear icon in one place: the Settings tab of a project's header carries it,
 # on the map page talos-map.py writes and on the served pages (#1237, #1239).
@@ -524,6 +525,29 @@ SETTINGS_CSS = (BASE +
     "table.stages .desc{min-width:0}}")
 
 
+# The paths of Talos's own pages on an absolute address (#1410): the fleet
+# view, a project's settings page and a map page under /map/. Any other http
+# address leaves Talos. Relative links and fragments never do.
+def _talos_page(path):
+    path = path.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    return path in ("", "/global") or path.startswith("/project/") or path.startswith("/map/")
+
+
+def link_attrs(url):
+    """The extra attributes for an `<a href=url>` (#1410): a link that leaves
+    Talos -- an http(s) address that is not one of Talos's own pages -- opens
+    in a new tab with the opener reference dropped; Talos's own pages, relative
+    links and fragments keep this tab. Every page-rendering script writes an
+    external anchor through here, so the guard test can demand it."""
+    s = str(url or "")
+    m = re.match(r"https?://[^/]*(/[^?#]*)?", s, re.I)
+    if not m:
+        return ""
+    if _talos_page(m.group(1) or "/"):
+        return ""
+    return ' target="_blank" rel="noopener noreferrer"'
+
+
 def theme_links():
     """Map header theme switch: plain links, CSS :target, survives meta refresh."""
     return ('<span class="themes" aria-label="Theme">'
@@ -551,8 +575,9 @@ def tabs_html(tabs):
     for key, label, href, current, icon in tabs:
         mark = ' aria-current="page"' if current else ""
         if href:
-            out.append('<a class="tab" data-tab="%s" href="%s"%s>%s%s</a>'
-                       % (key, html.escape(href, quote=True), mark, icon, html.escape(label)))
+            out.append('<a class="tab" data-tab="%s" href="%s"%s%s>%s%s</a>'
+                       % (key, html.escape(href, quote=True), link_attrs(href), mark,
+                          icon, html.escape(label)))
         else:
             out.append('<span class="tab" data-tab="%s"%s>%s%s</span>' % (key, mark, icon, html.escape(label)))
     return '<nav class="tabs" aria-label="Pages">%s</nav>' % "".join(out)
