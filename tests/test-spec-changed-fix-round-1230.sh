@@ -156,7 +156,7 @@ state() {
 # with SPEC_OLD's key, by the account Talos runs as.
 fresh() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
-  rm -rf "${LEASE:?}"*
+  rm -rf "${LEASE:?}"* "${SANDBOX:?}/.git/talos-spec-qa."*
   MAXP=1 cfg
   printf 'tester\n' > "$STUB_DIR/current-user.out"
   spec_doc "${1:-[]}" "$SPEC_NEW" > "$STUB_DIR/view-issue.9"
@@ -624,15 +624,18 @@ state "$(pr 12 9 merge)"
 nx --issue 9
 check "action=merge pr=12 issue=9" "AC61 with the qa role off no QA is dispatched"
 
-# done qa PASS: the verdict is on the latest spec, so the stamp moves to it and
-# QA is asked once.
+# done qa PASS: QA passed the spec next asked it about, so the stamp moves to that
+# spec and QA is asked once.
 dnq() { rm -rf "${LEASE:?}"*; OUT="$(bash "$RUN" done qa --issue 9 --pr 12 --verdict "${1:-PASS}" --summary-file "$SUM" 2>"$ERR" </dev/null)"; RC=$?; }
 qa_fixture() {
   fresh
   stamp_old9 "$SPEC_OLD" | with_qa > "$STUB_DIR/read-comments.12"
   latest "${1:-$SPEC_NOTE}"
+  state "$(pr 12 9 merge)"
 }
-qa_fixture
+# qa_asked: next has asked for that QA, as it has in a real flow.
+qa_asked() { qa_fixture; nx --issue 9; check "$QA_AGAIN" "AC61 control: next asks QA again"; }
+qa_asked
 printf '%s' "$UPSERT_HOOK" > "$STUB_DIR/hook.upsert-pr-comment"
 dnq
 assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: key=$(key_of "$SPEC_NOTE")" \
@@ -643,13 +646,21 @@ cp "$STUB_DIR/comments.after" "$STUB_DIR/read-comments.12"
 state "$(pr 12 9 merge)"
 nx --issue 9
 check "action=merge pr=12 issue=9" "AC61 after that QA pass the PR merges: QA is not asked twice"
-qa_fixture "$SPEC_NEW"
-dnq
-assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "AC62 done qa PASS never re-stamps over a change of text"
-qa_fixture
+for CASE in "AC62 a change of text:$SPEC_NEW" "AC61 a marker edit:$SPEC_COVERED"; do
+  qa_asked
+  latest "${CASE#*:}"
+  dnq
+  assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "${CASE%%:*} made while QA ran is not stamped as passed"
+done
+nx --issue 9
+check "$QA_AGAIN" "AC61 so next asks QA about the edited spec"
+qa_asked
 dnq RESTAMP_PASS
 assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "AC61 a QA re-stamp of a delta does not move the spec stamp"
 qa_fixture
+dnq
+assert_not_contains "$(journal)" "read-comments 12" "AC61 done qa reads nothing when next asked for no QA on a changed spec"
+qa_asked
 printf 1 > "$STUB_DIR/upsert-pr-comment.rc"
 dnq
 assert_contains "$OUT" "warn reason=spec-stamp-failed issue=9 pr=12" "AC61 a re-stamp that cannot be written is warned"
@@ -657,16 +668,15 @@ assert_contains "$OUT" "next=stop" "AC61 and ends the run rather than asking QA 
 
 # run: the merge answer of a QA-passed PR whose spec changed dispatches QA.
 qa_fixture
-state "$(pr 12 9 merge)"
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa.1"
 drv 1
 assert_eq_ctx "1" "$(journal | grep -c '^agent qa$')" "AC61 run dispatches QA for the old verdict" "$OUT $(cat "$ERR")"
 assert_eq "0" "$(journal | grep -c '^agent developer$')" "AC61 and no developer round"
+assert_contains "$(journal)" "vcs upsert-pr-comment 12 --marker spec" "AC61 and the run's QA pass moves the stamp"
 # A draft PR that only awaits its merge (a conflict) is not passed over for ever.
 qa_fixture
 printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "reviewer": true}, "pr": {"draft": true}, "comments": {"enabled": false}, "merge": {"required_checks": ["ci"]}, "verify": {"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900}}' > "$PIPELINE_CONFIG"
 printf 'draft\n' > "$STUB_DIR/pr-is-draft.12"
-state "$(pr 12 9 merge)"
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa.1"
 drv 1
 assert_eq_ctx "1" "$(journal | grep -c '^agent qa$')" "AC61 run dispatches that QA on a draft PR too" "$OUT $(cat "$ERR")"

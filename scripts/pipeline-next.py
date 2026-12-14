@@ -1325,36 +1325,43 @@ def threat_key(d):
     return spec_key(d)
 
 
-PM_SPEC_LEAD_RE = re.compile(r'^\*\*PM spec:\*\*')
+PM_SPEC_LEAD = '**PM spec:**'
+# The note revise-spec (pipeline-criteria.sh) puts after the header, matched
+# whole: words added to it are still a change of text.
+_FLIP = r'AC[0-9]+ is \((?:same|test)\) \((?:green|red) at the red commit\)'
+REVISE_NOTE_RE = re.compile(
+    r'revised by the driver after red-check: %s(?:, %s)*[ \t\r]*(?=\n|\Z)' % (_FLIP, _FLIP))
+
+
+def spec_words(text):
+    """`text` without the `**PM spec:**` header prefix (on one of its first two
+    non-blank lines) and the revision notes that follow it. The header's own
+    words stay: revise-spec moves them under its note."""
+    lines = text.split('\n')
+    for i in [i for i, ln in enumerate(lines) if ln.strip()][:2]:
+        if lines[i].lstrip().startswith(PM_SPEC_LEAD):
+            rest = '\n'.join(lines[i:]).lstrip()[len(PM_SPEC_LEAD):].lstrip()
+            note = REVISE_NOTE_RE.match(rest)
+            while note:
+                rest = rest[note.end():].lstrip()
+                note = REVISE_NOTE_RE.match(rest)
+            lines = lines[:i] + rest.split('\n')
+            break
+    return '\n'.join(lines).strip()
 
 
 def spec_markers(d):
     """(#1402) (markers_key, test_ids) of a `view-issue --spec` document: the
-    key of the latest spec (spec_key's text) with every criterion's kind marker
-    stripped off its line and the leading `**PM spec:**` line dropped (a plain
-    title or the driver's revision note: both name the spec, neither is
-    criterion text), and the sorted ids of the criteria the shared parser reads
-    as (test). Two specs that differ only in kind markers share the key, so a
-    marker-only revision is recognisable as one. ('', []) when the marker
-    reader is unavailable or fails: the caller then treats every spec change as
-    a change to build, as before #1402."""
+    key of the latest spec (spec_key's text, as spec_words reads it) with every
+    criterion's kind marker stripped off its line, and the sorted ids of the
+    criteria the shared parser reads as (test). Two specs that differ only in
+    kind markers share the key, so a marker-only revision is recognisable as
+    one. ('', []) when the marker reader is unavailable or fails: the caller
+    then treats every spec change as a change to build, as before #1402."""
     spec = latest_spec(d)
     body = d.get('body')
     text = spec or (body if isinstance(body, str) else '')
-    lines = text.split('\n')
-    seen = 0
-    for i, ln in enumerate(lines):
-        if not ln.strip():
-            continue
-        seen += 1
-        if PM_SPEC_LEAD_RE.match(ln.lstrip()):
-            j = i + 1
-            if j < len(lines) and not lines[j].strip():
-                j += 1
-            lines = lines[:i] + lines[j:]
-            break
-        if seen == 2:
-            break
+    lines = spec_words(text).split('\n')
     helper = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           'pipeline-criteria.sh')
     if not os.path.isfile(helper):

@@ -6138,23 +6138,27 @@ _talos_threat_record() {
 # and the red-check re-post write it; `next` compares it with the issue's latest
 # spec. It is routing state: comments.enabled does not gate it.
 
-# _talos_spec_stamp <issue> <pr>: write PR <pr>'s stamp with the key of issue
-# <issue>'s latest spec, read now. Non-zero when the spec read, the key or the
-# upsert fails (nothing is written then, or the upsert said why). The stamp
-# also carries the spec's kind-marker-stripped key and its (test) criterion ids
-# (#1402), so `next` can tell a marker-only revision from a change to build;
-# both are best effort -- with no marker read the stamp keeps the pre-#1402
+# _talos_spec_stamp <issue> <pr> [<view-issue --spec answer>]: write PR <pr>'s
+# stamp with the key of issue <issue>'s latest spec, read now unless the answer
+# is given. Non-zero when the spec read, the key or the upsert fails (nothing is
+# written then, or the upsert said why). The stamp also carries the spec's
+# kind-marker-stripped key and its (test) criterion ids (#1402), so `next` can
+# tell a marker-only revision from a change to build; both are best effort -- with no marker read the stamp keeps the pre-#1402
 # single-key shape and `next` routes every spec change to the developer.
 _talos_spec_stamp() {
-  local _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body
-  _talos_cap _vcs view-issue "$1" --spec
-  [ "$_RC" -eq 0 ] || return 1
-  _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" || return 1
+  local _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}"
+  if [ -z "$_doc" ]; then
+    _talos_cap _vcs view-issue "$1" --spec
+    [ "$_RC" -eq 0 ] || return 1
+    _doc="$_OUT"
+  fi
+  _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_doc" 2>/dev/null)" || return 1
   [[ "$_key" =~ ^spec-[0-9a-f]{16}$ ]] || return 1
   _body="$(printf '**Spec stamp:** PR #%s was built from the spec of issue #%s that has this key.\n\nspec: key=%s\n' "$2" "$1" "$_key")"
-  read -r _mk _mt <<< "$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-markers <<< "$_OUT" 2>/dev/null)"
+  read -r _mk _mt <<< "$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-markers <<< "$_doc" 2>/dev/null)"
+  # Each field is read as a whole line; $(...) ate the newline before these.
   [[ "$_mk" =~ ^specm-[0-9a-f]{16}$ ]] \
-    && _body="$_body$(printf 'spec: markers=%s\nspec: tests=%s\n' "$_mk" "$_mt")"
+    && _body="$_body"$'\n'"$(printf 'spec: markers=%s\nspec: tests=%s' "$_mk" "$_mt")"
   printf '%s\n' "$_body" | _talos_scratch "$_f" || return 1
   _talos_cap _vcs upsert-pr-comment "$2" --marker spec --body-file "$_f"
   [ "$_RC" -eq 0 ]
@@ -6163,15 +6167,17 @@ _talos_spec_stamp() {
 # The key of a read-comments object's spec stamp (argv: 1 or 0 for "only trusted
 # authors count", the trusted logins one per line): the newest counted comment
 # whose last line is the marker; an empty line with none or a stamp with no key.
-# A stamp with a key prints `<key> <markers key> <test ids>` (#1402): the last
-# two are empty for a pre-#1402 stamp or one whose extra lines are malformed.
+# A stamp with a key prints `<qa> <key> <markers key> <test ids>` (#1402): <qa>
+# is 1 when a counted comment is a QA approval, and the last two are empty for a
+# pre-#1402 stamp or one whose extra lines are malformed.
 _TALOS_SPEC_STAMP_PY="$_TALOS_COMMENT_PY"'
 import json, re, sys
 enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
 KEY = re.compile(r"spec: key=(spec-[0-9a-f]{16})\Z")
 MK = re.compile(r"spec: markers=(specm-[0-9a-f]{16})\Z")
 TS = re.compile(r"spec: tests=([A-Za-z0-9,]*)\Z")
-found = None
+QA = re.compile(r"<!--\s*talos:approval\s+sha=\S+?\s+role=qa\s*-->")
+found, qa = None, "0"
 for c in json.load(sys.stdin)["comments"]:
     if not isinstance(c, dict) or not isinstance(c.get("body"), str):
         continue
@@ -6180,13 +6186,15 @@ for c in json.load(sys.stdin)["comments"]:
     ls = lines(c["body"])
     if ls[-1].strip() == "<!-- talos:spec -->":
         found = ls
+    elif QA.fullmatch(ls[-1].strip()):
+        qa = "1"
 keys = [m.group(1) for m in (KEY.match(l.strip()) for l in found or []) if m]
 if len(keys) != 1:
     print("")
 else:
     mks = [m.group(1) for m in (MK.match(l.strip()) for l in found or []) if m]
     tss = [m.group(1) for m in (TS.match(l.strip()) for l in found or []) if m]
-    print(" ".join([keys[0], mks[0] if len(mks) == 1 else "", tss[0] if len(tss) == 1 else ""]))
+    print(" ".join([qa, keys[0], mks[0] if len(mks) == 1 else "", tss[0] if len(tss) == 1 else ""]))
 '
 
 # _talos_spec_trust: _TRUST_ON and _TRUST_SET as _talos_trust sets them, for a
@@ -6221,10 +6229,12 @@ print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null
 # A difference of the kind markers alone is not a change to build (#1402):
 # with a stamp that carries its markers key, a latest spec whose stripped text
 # and (test) id set match the stamp's (no criterion became (test)) leaves the
-# answer as it is. A pre-#1402 stamp, or one whose marker fields are missing,
-# routes every difference to the developer, as before.
+# answer as it is, except that a merge of a PR QA passed goes back to QA: that
+# verdict was on the stamped spec. A pre-#1402 stamp, or one whose marker fields
+# are missing, routes every difference to the developer, as before.
 _talos_spec_route() {
-  local _pr="" _n _stamp _stamp_mk="" _stamp_mt="" _key _e="$_CFG_CACHE_DIR/spec-route.err"
+  local _pr="" _n
+  _SPEC_STATE=""
   case "$_a" in
     "action=dispatch stage=qa pr="*" issue="* | "action=dispatch stage=docs pr="*" issue="* \
     | "action=dispatch stage=reviewer pr="*" issue="* | "action=dispatch stage=security pr="*" issue="* \
@@ -6241,41 +6251,91 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
     *) return 0 ;;
   esac
   _talos_isnum "$_pr" && _talos_isnum "$_n" || return 0
+  _talos_spec_state "$_n" "$_pr"
+  case "$_SPEC_STATE" in
+    unread) printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2 ;;
+    changed) _a="action=dispatch stage=developer reason=spec-changed pr=$_pr issue=$_n" ;;
+    keep)
+      case "$_a" in
+        "action=merge "*)
+          if [ "$_SPEC_QA" = 1 ] && [ "$(cfg roles.qa | tr '[:upper:]' '[:lower:]')" != false ]; then
+            _a="action=dispatch stage=qa pr=$_pr issue=$_n"
+          fi ;;
+      esac ;;
+  esac
+}
+
+# _talos_spec_state <issue> <pr> (#1230, #1402): how PR <pr>'s spec stamp
+# compares with issue <issue>'s latest spec. _SPEC_STATE is
+#   none     no stamp (a PR opened before #1230), or an untrusted one
+#   same     the stamp's key is the latest spec's
+#   keep     the kind markers alone differ and no criterion became (test)
+#   changed  any other difference
+#   unread   a read failed
+# With same, keep or changed, _SPEC_QA is 1 when a trusted QA approval is on the
+# PR, _SPEC_DOC is the `view-issue --spec` answer it compared with and _SPEC_KEY
+# is that spec's key.
+_talos_spec_state() {
+  local _n="$1" _pr="$2" _stamp _stamp_mk="" _stamp_mt="" _e="$_CFG_CACHE_DIR/spec-route.err"
+  _SPEC_STATE=unread; _SPEC_QA=0; _SPEC_DOC=""; _SPEC_KEY=""
   _OUT="$(_vcs read-comments "$_pr" 2>"$_e")"
   _RC=$?
   [ "$_RC" -ne 7 ] || _talos_rate_wait "$(cat "$_e")"
-  if [ "$_RC" -ne 0 ]; then
-    printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2
-    return 0
-  fi
+  [ "$_RC" -eq 0 ] || return 0
+  _SPEC_STATE=none
   # A PR with no marker at all (opened before #1230) needs no identity read.
   case "$_OUT" in *"<!-- talos:spec -->"*) ;; *) return 0 ;; esac
   _talos_spec_trust
   if ! _stamp="$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)"; then
-    printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2
+    _SPEC_STATE=unread
     return 0
   fi
-  # No stamp (a PR opened before #1230) or an untrusted one: routed as before.
   [ -n "$_stamp" ] || return 0
-  read -r _stamp _stamp_mk _stamp_mt <<< "$_stamp"
+  read -r _SPEC_QA _stamp _stamp_mk _stamp_mt <<< "$_stamp"
   _OUT="$(_vcs view-issue "$_n" --spec 2>"$_e")"
   _RC=$?
   [ "$_RC" -ne 7 ] || _talos_rate_wait "$(cat "$_e")"
   if [ "$_RC" -ne 0 ] \
-     || ! _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" \
-     || [ -z "$_key" ]; then
-    printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2
+     || ! _SPEC_KEY="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" \
+     || [ -z "$_SPEC_KEY" ]; then
+    _SPEC_STATE=unread
     return 0
   fi
-  [ "$_stamp" = "$_key" ] && return 0
-  # (#1402) the changed spec is the stamped one with kind markers flipped and
-  # no criterion become (test): keep `next`'s answer, the developer has nothing
-  # to build. `keep` is only ever printed for a stamp that carries its fields.
-  if [ -n "$_stamp_mk" ] \
+  _SPEC_DOC="$_OUT"
+  # `keep` is only ever printed for a stamp that carries its marker fields.
+  if [ "$_stamp" = "$_SPEC_KEY" ]; then
+    _SPEC_STATE=same
+  elif [ -n "$_stamp_mk" ] \
      && [ "$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-marker-route "$_stamp_mk" "$_stamp_mt" <<< "$_OUT" 2>/dev/null)" = keep ]; then
-    return 0
+    _SPEC_STATE=keep
+  else
+    _SPEC_STATE=changed
   fi
-  _a="action=dispatch stage=developer reason=spec-changed pr=$_pr issue=$_n"
+}
+
+# _talos_spec_asked <pr> (#1402): the file, beside the lease ledger, that holds
+# the key of the spec `next` last asked QA about on a marker-only change.
+_talos_spec_asked() {
+  local _f
+  _f="$(_talos_lease_file)" || return 1
+  printf '%s/talos-spec-qa.%s' "${_f%/*}" "$1"
+}
+
+# _talos_spec_restamp <issue> <pr> (#1402): QA passed the spec `next` asked it
+# about, so that marker-only difference is settled: the stamp moves to that spec
+# and `next` does not ask QA again. A spec changed since `next` asked (a change
+# of text, or a marker edit while QA ran) is never stamped over. With nothing
+# asked there is nothing to read. Non-zero only when the stamp cannot be written.
+_talos_spec_restamp() {
+  local _f _asked=""
+  _f="$(_talos_spec_asked "$2")" && [ -f "$_f" ] || return 0
+  IFS= read -r _asked < "$_f"
+  rm -f "${_f:?}"
+  _talos_spec_state "$1" "$2"
+  case "$_SPEC_STATE" in
+    keep) [ "$_SPEC_KEY" != "$_asked" ] || _talos_spec_stamp "$1" "$2" "$_SPEC_DOC" ;;
+    unread) _talos_warn spec-stamp-unread "issue=$1 pr=$2" ;;
+  esac
 }
 
 # done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft]
@@ -6483,6 +6543,11 @@ EOF
   # that cannot be written is a warning: the PR then routes as an unstamped one.
   if [ "$_role:$_v" = developer:PR_OPENED ]; then
     _talos_spec_stamp "$_n" "$_pr" || _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"
+  fi
+  # #1402: a QA PASS is a verdict on the latest spec. A stamp that cannot be
+  # moved ends the run: `next` would only ask QA again.
+  if [ "$_role:$_v" = qa:PASS ]; then
+    _talos_spec_restamp "$_n" "$_pr" || { _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"; _next=stop; }
   fi
   # The stage's work is complete: free the issue's lease (#470, AC4) so the
   # next `next` run answers immediately, not after the TTL.
@@ -7091,6 +7156,13 @@ _talos_next() {
     *)
       _talos_emit_next_wait "$(_talos_lease_wait "$_r")"
       _talos_end ;;
+  esac
+  # #1402: the spec this QA is asked about, for `done qa` to stamp on a PASS.
+  # Written under the lease, so no other `next` moves it while QA runs.
+  case "$_SPEC_STATE:$_a" in
+    "keep:action=dispatch stage=qa pr="*)
+      _r="${_a#* pr=}"
+      _r="$(_talos_spec_asked "${_r%% *}")" && printf '%s\n' "$_SPEC_KEY" > "$_r" || _talos_warn spec-stamp-failed "issue=$_issue" ;;
   esac
   # The lease just taken is stamped with $$ (dead on return) unless a session-long
   # process keeps it alive (#1076): under the LLM loop, outside `run`, say so.
@@ -10437,6 +10509,9 @@ for p in json.loads(sys.stdin.read()).get("prs") or []:
     if isinstance(p, dict) and p.get("n") == int(sys.argv[1]) and isinstance(p.get("stage"), str):
         print(p["stage"]); break' "$_pr" <<< "$_st" 2>/dev/null)" || _stage=""
   [ -n "$_stage" ] || _talos_stop state-unavailable
+  # #1402: a QA asked for again on a draft that only awaits its merge (it has a
+  # conflict, which the QA arm syncs first). Passed over, `next` asks for ever.
+  [ "$_stage" != merge ] || return 0
   _talos_lease_release "$_n"
   [ "$_stage" != ready ] || _talos_run_draft_complete "$_pr" "$_n"
   return 1
