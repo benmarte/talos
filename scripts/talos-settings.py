@@ -1692,13 +1692,17 @@ def fleet_page(scope):
     talos_map = talos_settings_save.load_map()
     entries = talos_settings_projects.registry(config.global_path)[0]
     # A variable of this process that names one checkout's file, repository,
-    # board or label says nothing about the other projects.
+    # board or label is the server's own project's: it says nothing about the others.
     theirs = {"PIPELINE_CONFIG"} | {row.env for row in scope.table if row.scope == "repo"}
     shared = {k: v for k, v in os.environ.items() if k not in theirs}
 
     def env_of(slug):
-        project = talos_settings_projects.resolve(scope, entries, slug)
-        return dict(shared, PIPELINE_CONFIG=os.path.abspath(project.path)) if project and project.pointed else shared
+        project, own = talos_settings_projects.resolve(scope, entries, slug), scope.server_project
+        env = dict(os.environ if own and own.slug == slug else shared)
+        env.pop("PIPELINE_CONFIG", None)
+        if project and project.pointed:
+            env["PIPELINE_CONFIG"] = os.path.abspath(project.path)
+        return env
     deck = talos_mission_control.Deck(
         os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
         links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,

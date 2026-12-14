@@ -1262,6 +1262,15 @@ json.dump({"acme/" + n: dict({"root": box + "/" + n, "file": "acme-%s.html" % n,
 PY
 page / "$BOX/fleet2.html"
 page /project/acme/moved "$BOX/moved.html"
+python3 - "$GHOME/maps/index.json" "$BOX" <<'PY' || exit 1
+import json, sys
+reg = json.load(open(sys.argv[1]))
+reg["acme/widget"] = {"root": sys.argv[2] + "/widget", "file": "acme-widget.html", "provider": "github", "updated": "2026-12-07T10:00:00Z"}
+json.dump(reg, open(sys.argv[1], "w"))
+PY
+page / "$BOX/fleet3.html"
+assert_contains "$(q "$BOX/fleet3.html" kpi queue text)" "go:now, pipeline:ready, widget:only, not yet picked" \
+  "AC3 the server's own project keeps the variables the server was started with, as on its Settings page"
 page /project/acme/pointed "$BOX/pointed.html"
 assert_eq "600" "$(q "$BOX/fleet2.html" kpi tokens b)" "AC3 the Fleet reads each project's log where its events.path says"
 assert_eq "1" "$(q "$BOX/fleet2.html" kpi merged b)" "AC3 and no merge from a default log left behind"
