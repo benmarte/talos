@@ -56,6 +56,15 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 document on stdin; prints `spec-` and the first 16 hex of the
                 sha256 of its latest spec comment (with none, of the issue body),
                 whatever the spec holds. Exit 1 on an unreadable document.
+    spec-markers talos.sh done developer and next (#1402): a `view-issue --spec`
+                document on stdin; prints the spec's kind-marker-stripped key
+                (`specm-...`) and its comma-joined (test) criterion ids, space
+                separated; empty fields when the marker reader is unavailable.
+                Exit 1 on an unreadable document.
+    spec-marker-route talos.sh next (#1402): the same document on stdin, the
+                stamp's markers key and (test) id list as argv; prints `keep`
+                when the spec changed only in kind markers with no criterion
+                becoming (test), else `changed`.
     plan-parse  talos.sh run, the planner stage (#1127): the planner's final
                 message on stdin; prints `{"tasks": [{"i", "title", "context",
                 "depends_on", "batch_into"}]}` in plan order. A plan that cannot
@@ -1316,6 +1325,75 @@ def threat_key(d):
     return spec_key(d)
 
 
+PM_SPEC_LEAD = '**PM spec:**'
+# The note revise-spec (pipeline-criteria.sh) puts after the header, matched
+# whole: words added to it are still a change of text.
+_FLIP = r'AC[0-9]+ is \((?:same|test)\) \((?:green|red) at the red commit\)'
+REVISE_NOTE_RE = re.compile(
+    r'revised by the driver after red-check: %s(?:, %s)*[ \t\r]*(?=\n|\Z)' % (_FLIP, _FLIP))
+
+
+def spec_words(text):
+    """`text` without the `**PM spec:**` header prefix (on one of its first two
+    non-blank lines) and the revision notes that follow it. The header's own
+    words stay: revise-spec moves them under its note."""
+    lines = text.split('\n')
+    for i in [i for i, ln in enumerate(lines) if ln.strip()][:2]:
+        if lines[i].lstrip().startswith(PM_SPEC_LEAD):
+            rest = '\n'.join(lines[i:]).lstrip()[len(PM_SPEC_LEAD):].lstrip()
+            note = REVISE_NOTE_RE.match(rest)
+            while note:
+                rest = rest[note.end():].lstrip()
+                note = REVISE_NOTE_RE.match(rest)
+            lines = lines[:i] + rest.split('\n')
+            break
+    return '\n'.join(lines).strip()
+
+
+def spec_markers(d):
+    """(#1402) (markers_key, test_ids) of a `view-issue --spec` document: the
+    key of the latest spec (spec_key's text, as spec_words reads it) with every
+    criterion's kind marker stripped off its line, and the sorted ids of the
+    criteria the shared parser reads as (test). Two specs that differ only in
+    kind markers share the key, so a marker-only revision is recognisable as
+    one. ('', []) when the marker reader is unavailable or fails: the caller
+    then treats every spec change as a change to build, as before #1402."""
+    spec = latest_spec(d)
+    body = d.get('body')
+    text = spec or (body if isinstance(body, str) else '')
+    lines = spec_words(text).split('\n')
+    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          'pipeline-criteria.sh')
+    if not os.path.isfile(helper):
+        return '', []
+    try:
+        p = subprocess.run(['bash', helper, 'marker-rows', '-'],
+                           input='\n'.join(lines), capture_output=True,
+                           text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return '', []
+    if p.returncode != 0:
+        return '', []
+    tests = []
+    for row in p.stdout.splitlines():
+        parts = row.split('\t')
+        if len(parts) != 5:
+            return '', []
+        try:
+            idx, a, b = int(parts[0]), int(parts[3]), int(parts[4])
+        except ValueError:
+            return '', []
+        if parts[2] == 'test':
+            tests.append(parts[1])
+        if a >= 0 and b > a and 0 <= idx < len(lines):
+            ln = lines[idx]
+            cut = b + 1 if b < len(ln) and ln[b] == ' ' else b
+            lines[idx] = (ln[:a] + ln[cut:]).rstrip()
+    key = 'specm-' + hashlib.sha256(
+        '\n'.join(lines).encode('utf-8', 'surrogatepass')).hexdigest()[:16]
+    return key, sorted(tests)
+
+
 # ── plan-parse: the planner's PLAN block (#1127) ─────────────────────────────
 
 PLAN_MAX_TASKS = 10
@@ -2050,6 +2128,34 @@ def main(argv):
             return 1
         print(spec_key(d))
         return 0
+    if mode == 'spec-markers':
+        # (#1402) `<markers key> <test ids, comma-joined>` for the document on
+        # stdin; ` ` (two empty fields) when the marker reader is unavailable.
+        try:
+            d = json.load(sys.stdin)
+        except ValueError:
+            d = None
+        if not isinstance(d, dict):
+            sys.stderr.write('pipeline-next: spec-markers: the view-issue --spec document is not readable\n')
+            return 1
+        mk, mt = spec_markers(d)
+        print('%s %s' % (mk, ','.join(mt)))
+        return 0
+    if mode == 'spec-marker-route':
+        # (#1402) `keep` when the document on stdin's latest spec differs from
+        # the stamped one only in kind markers: argv 1 is the stamp's markers
+        # key and matches, and no criterion became (test) -- every (test) id of
+        # the latest spec is in argv 2's stamped id list. `changed` otherwise,
+        # including any read failure: a marker-only change must be proven, not
+        # assumed.
+        try:
+            d = json.load(sys.stdin)
+        except ValueError:
+            d = None
+        stamped = set(x for x in (argv[2] if len(argv) > 2 else '').split(',') if x)
+        mk, mt = spec_markers(d) if isinstance(d, dict) else ('', [])
+        print('keep' if mk and argv[1:2] and mk == argv[1] and set(mt) <= stamped else 'changed')
+        return 0
     if mode == 'sweep-scope':
         opts = opts_from(argv[1:])
         _start_read_phase()
@@ -2094,7 +2200,7 @@ def main(argv):
             active = active_pr_stages(int(pr), labels, bool(opts.get('vcs')))
             print('active=' + (','.join(active) or '-'))
         return 0
-    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|spec-key|flow ...\n')
+    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|spec-key|spec-markers|spec-marker-route|flow ...\n')
     return 2
 
 
