@@ -26,7 +26,7 @@ RUNNER_CLIS = ("claude", "pi", "codex", "gemini", "agy")
 # Variables that send git elsewhere than the files stamp() reads.
 GIT_ELSEWHERE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
 # What a loader says when it went on without something it could not read.
-SKIPPED = re.compile(r"unreadable|refusing|Traceback")
+SKIPPED = re.compile(r"unreadable|refusing|Traceback|reason=partial-read")
 
 
 def stat_of(path):

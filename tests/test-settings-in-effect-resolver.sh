@@ -557,8 +557,14 @@ assert_eq "kept/kept" "$(judged - "$CFG_SH" --show)/$(judged - "$AGENT_SH" --res
   "AC3 fixture: both resolvers' whole answers are kept"
 assert_eq "asked-again" "$(judged "$SANDBOX/no-git" "$CFG_SH" --show)" \
   "AC3 an answer read without git's word on the checkout is not kept"
+cat > "$GHOME/talos.pipeline.json" <<'JSON'
+{"agents": {"profile": "p1", "profiles": {
+   "p1": {"runner": "custom", "runner_cmd": "/bin/true", "fallback": ["p2"]},
+   "p2": {"runner": "custom", "runner_cmd": "/bin/true"}}}}
+JSON
 assert_eq "asked-again" "$(judged - "$BROKEN/pipeline-config.sh" --show)" \
   "AC3 an answer read without the provider-down marks is not kept"
+user_file opus g-model
 assert_eq "asked-again" "$(judged "$SANDBOX/no-mktemp" "$AGENT_SH" --resolve-roles pm)" \
   "AC3 roles resolved without the config cache are not kept"
 assert_eq "asked-again" "$(judged "$SANDBOX/no-dump" "$AGENT_SH" --resolve-roles pm)" \
