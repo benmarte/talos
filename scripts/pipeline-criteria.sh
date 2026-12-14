@@ -50,9 +50,10 @@
 #       A (covered) criterion (#1302) is checked at head only, by the name in its
 #       marker (an `ok`/`FAIL` label equal to it, or starting with it and a
 #       space; a Go result path equal to it; or whole ` > ` segments of a Vitest
-#       or Jest result line); red, frozen and rerun are never read, and it is no
-#       guard. A marker no line matches as a whole may list names separated by
-#       commas, and then every one must pass:
+#       or Jest result line); red and rerun never decide its line, a frozen run
+#       where it fails makes it `FAIL weakened` (#1411), and it is no guard. A
+#       marker no line matches as a whole may list names separated by commas,
+#       and then every one must pass:
 #         AC<n> PASS covered green@head
 #         AC<n> FAIL covered head=<fail|missing>
 #         AC<n> FAIL covered head=<fail|missing> (<name>)   one name of a list
@@ -2065,17 +2066,20 @@ EOF
 # _frozen_unfinished OUTFILE (#1411): true when the failed frozen run may not have
 # judged the criteria:
 #   - OUTFILE names no failed case, so nothing explains the exit;
-#   - a (test)/(same)/(covered) criterion named in the red commit's version of the
-#     frozen files has no result, or none has a result at all;
-#   - a passing criterion has fewer result lines than the same files gave at the
-#     red commit ($tmp/red.frozen): the run stopped between two of them.
+#   - a (test)/(same)/(covered) criterion the frozen files hold has no result, or
+#     none has a result at all. They hold it when it had a result in their run at
+#     the red commit ($tmp/red.frozen); with no result there either, when their
+#     source names it;
+#   - a passing criterion has fewer result lines than in that red run: the run
+#     stopped between two of them.
 # A criterion that failed there counts as judged: cmd_report gives it a FAIL
 # weakened (or weakened-ack) line. Reads the caller's spec, table, tmp, red and
 # frozen_files.
 _frozen_unfinished() {
-  local map src id kind st key keys found=0
+  local map red_map src id kind st red_st key keys seg found=0
   [ -n "$(_frozen_failed_cases "$1")" ] || return 0
   map="$(cmd_map "$1" --spec "$spec")" || return 0
+  red_map="$(cmd_map "$tmp/red.frozen" --spec "$spec")" || return 0
   # Held, not piped into grep: one that stops at its first match leaves the
   # writer to die of SIGPIPE, and pipefail would read the match as no match.
   src="$(_frozen_source)"
@@ -2087,8 +2091,12 @@ _frozen_unfinished() {
     esac
     # A marker that lists names is judged name by name (#1400).
     while IFS= read -r key; do
-      if [ "$kind" = covered ]; then st="$(_label_state "$key" "$1")"
-      else st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$map")"
+      if [ "$kind" = covered ]; then
+        st="$(_label_state "$key" "$1")"
+        red_st="$(_label_state "$key" "$tmp/red.frozen")"
+      else
+        st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$map")"
+        red_st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$red_map")"
       fi
       case "$st" in
         fail) found=1; continue ;;
@@ -2097,10 +2105,14 @@ _frozen_unfinished() {
           [ "$(_result_count "$key" "$1")" -ge "$(_result_count "$key" "$tmp/red.frozen")" ] || return 0
           continue ;;
       esac
-      # No result: a fault only when the frozen files hold its case.
+      # No result here. One at red says the frozen files hold the case; only
+      # with none in either run is their source searched.
+      case "$red_st" in pass|fail) return 0 ;; esac
       if [ "$kind" = covered ]; then
-        key="${key##*/}"
-        [ -n "$key" ] && grep -F -e "$key" -e "${key//_/ }" >/dev/null <<<"$src" && return 0
+        # A runner's path is seldom literal in source: its last segment, as a
+        # whole word (a name that ends in `/` is kept whole).
+        seg="${key##* > }"; key="${seg##*/}"; key="${key:-$seg}"
+        [ -n "$key" ] && grep -Fw -e "$key" -e "${key//_/ }" >/dev/null <<<"$src" && return 0
       else
         # The id anywhere in a line of code, also inside an identifier (TestAC2_x).
         grep -E "(^|[^A-Z0-9])$id([^0-9]|\$)" >/dev/null <<<"$src" && return 0
@@ -2130,14 +2142,14 @@ _frozen_source() {
 }
 
 # _frozen_failed_cases OUTFILE (#1411): the names of the failed cases in OUTFILE
-# (a `FAIL  <name>` line, Go's `--- FAIL:`, Vitest's cross), as data; nothing
-# when it names none.
+# (a `FAIL  <name>` line, Go's `--- FAIL:`, Vitest's or Jest's cross), as data;
+# nothing when it names none.
 _frozen_failed_cases() {
   LC_ALL=C awk '
     {
       s = $0; sub(/^[ \t]+/, "", s)
       if (sub(/^--- FAIL: /, "", s)) sub(/ \([0-9.]+s\)$/, "", s)
-      else if (!sub(/^FAIL  +/, "", s) && !sub(/^(×|✗|✘) +/, "", s)) next
+      else if (!sub(/^FAIL  +/, "", s) && !sub(/^(×|✕|✗|✘) +/, "", s)) next
       if (!seen[s]++) print s
     }' "$1" | cut -c1-200 | head -n 24 | sed 's/^/  /'
 }
@@ -2443,7 +2455,7 @@ EOF
   [ "$n_flaky" -eq 0 ] || why="$why ($n_flaky flaky)"
   # A frozen run that failed fails QA only when it may hide a criterion (#1411);
   # otherwise only older cases failed, which are named, not judged.
-  if [ "${#frozen_files[@]}" -gt 0 ] && [ "$frozen_rc" -ne 0 ] && ! grep -q 'FAIL weakened' <<<"$lines"; then
+  if [ "${#frozen_files[@]}" -gt 0 ] && [ "$frozen_rc" -ne 0 ] && ! grep -qE '^AC[0-9]+ FAIL weakened' <<<"$lines"; then
     if _frozen_unfinished "$tmp/frozen.out"; then
       why="${why:+$why; }frozen run exited $frozen_rc"
     elif ! grep -q 'weakened' <<<"$lines"; then
