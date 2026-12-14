@@ -49,13 +49,13 @@
 12 test-board-sync.sh
 4 test-body-file-extension.sh
 6 test-bootstrap-board.sh
-55 test-bytecode-isolation.sh
 101 test-branch-prefix-adoption.sh
 22 test-budget-guard.sh
 19 test-buzz-entry-904.sh
 2 test-buzz-open-url-917.sh
 3 test-buzz-plugin-links-917.sh
 11 test-buzz-plugin.sh
+55 test-bytecode-isolation.sh
 0 test-callsite-guard.sh
 1 test-callsite-literal-defaults.sh
 1 test-canary-macos-shards-1125.sh
@@ -274,10 +274,6 @@
 27 test-post-approval-body.sh
 14 test-post-approval-stdin.sh
 54 test-post-approval.sh
-6 test-profile-max-parallel.sh
-12 test-profile-model-from.sh
-2 test-profile-roles-merge.sh
-21 test-provider-quota-wait.sh
 13 test-pr-change-selection.sh
 67 test-pr-draft.sh
 6 test-pr-mergeable.sh
@@ -285,6 +281,9 @@
 19 test-preexisting-findings-dedupe.sh
 41 test-preqa-union-sync.sh
 44 test-prior-summary-delimit-1178.sh
+6 test-profile-max-parallel.sh
+12 test-profile-model-from.sh
+2 test-profile-roles-merge.sh
 6 test-project-map-dashboard.sh
 22 test-project-map-live.sh
 9 test-project-map-readable.sh
@@ -296,6 +295,7 @@
 48 test-prompt-cache-ttl.sh
 82 test-prompt-embed-change.sh
 0 test-prompt-rules.sh
+21 test-provider-quota-wait.sh
 15 test-providers.sh
 16 test-python-safe-path.sh
 52 test-qa-ci-pending-driver-wait.sh
@@ -341,10 +341,10 @@
 146 test-rereview-785.sh
 4 test-rerun-ci-newest-run.sh
 101 test-resolve-all.sh
-45 test-review-findings-1183.sh
-10 test-review-test-footprint.sh
 0 test-restamp-dispatch.sh
 20 test-restamp-flush-model-1161.sh
+45 test-review-findings-1183.sh
+10 test-review-test-footprint.sh
 18 test-revise-body-spec.sh
 10 test-role-profile-context-window.sh
 41 test-role-profile-override.sh
@@ -377,10 +377,10 @@
 159 test-runner-failover.sh
 99 test-runner-usage.sh
 5 test-runstate-not-committable.sh
+30 test-same-guard-changed-1221.sh
 0 test-sandbox-cwd.sh
 9 test-sandbox-operator-env.sh
 1 test-sandbox-signal-race.sh
-30 test-same-guard-changed-1221.sh
 139 test-scoped-collect-perf-1208.sh
 26 test-scorers.sh
 27 test-secret-refs.sh
@@ -402,9 +402,9 @@
 35 test-single-verbs.sh
 0 test-skill-precedence.sh
 0 test-skill-size.sh
+33 test-spec-changed-fix-round-1230.sh
 6 test-spec-check-752.sh
 60 test-spec-check-id-collision.sh
-33 test-spec-changed-fix-round-1230.sh
 2 test-spec-check-stdin-892.sh
 12 test-spec-check.sh
 69 test-spec-fault-648.sh
@@ -461,6 +461,7 @@
 10 test-ui-autostart-status.sh
 12 test-ui-cog-icon-rem-type.sh
 8 test-ui-idle-inflight.sh
+20 test-ui-mission-control.sh
 15 test-ui-profile-switcher.sh
 11 test-ui-server-links.sh
 15 test-ui-shared-css.sh

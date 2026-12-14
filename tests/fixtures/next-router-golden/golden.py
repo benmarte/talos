@@ -475,8 +475,12 @@ def map_state():
                 run=dict(active=True, started=ago(30000)), collect=col, merged_remote=merged)
 
 
-def run_map(args, remote):
-    env = dict(os.environ, TALOS_NOW=str(NOW))
+def run_map(args, remote, home):
+    # hermetic: the page must not depend on the developer's own ~/.talos config
+    # (models, queue lock), so the user-level layer points at the temp home.
+    env = dict(os.environ, TALOS_NOW=str(NOW), HOME=home)
+    for k in ('TALOS_HOME', 'PIPELINE_CONFIG'):
+        env.pop(k, None)
     return subprocess.run(['python3', '-I', MAP] + args, input=remote.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=60)
 
 
@@ -502,7 +506,8 @@ def map_transcript():
     write(os.path.join(state_dir, 'lanes', 'b.json'), lane(22, '/w/lane-1', 'developer', os.getpid(), ago(300)))
     write(os.path.join(state_dir, 'lanes', 'dead.json'), lane(99, '/w/lane-3', 'developer', 2 ** 22 + 7, ago(5)))
     cfg = os.path.join(work, 'talos.pipeline.json')
-    write(cfg, {})
+    # explicit values so the page's model pills and queue-lock fact are fixed
+    write(cfg, {'agents': {'model': 'sonnet'}, 'merge': {'queue_lock': 'remote'}})
     base = ['--events', os.path.join(state_dir, 'events.jsonl'), '--state', os.path.join(state_dir, 'state.json'), '--home', home,
             '--provider', 'github', '--repo', 'acme/widget', '--scripts', os.path.join(ROOT, 'scripts'), '--titles', titles,
             '--stage-timeouts', 'developer=3600,default=7200', '--root', work, '--config', cfg]
@@ -527,15 +532,15 @@ def map_transcript():
         a[a.index(key) + 1] = val
         return a
 
-    dump('render rich', run_map(base, 'https://github.com/acme/widget.git\n'))
+    dump('render rich', run_map(base, 'https://github.com/acme/widget.git\n', home))
     files()
     # a second repo shares the registry; a third collides on the file name
-    dump('render other repo', run_map(swap(base, '--repo', 'a-b/c'), 'https://github.com/a-b/c.git\n'))
-    dump('render colliding name', run_map(swap(base, '--repo', 'a/b-c'), 'https://github.com/a/b-c.git\n'))
+    dump('render other repo', run_map(swap(base, '--repo', 'a-b/c'), 'https://github.com/a-b/c.git\n', home))
+    dump('render colliding name', run_map(swap(base, '--repo', 'a/b-c'), 'https://github.com/a/b-c.git\n', home))
     files()
     # no state at all
     empty = swap(swap(base, '--state', os.path.join(work, 'nostate.json')), '--events', os.path.join(work, 'noevents.jsonl'))
-    dump('render empty', run_map(empty, 'https://github.com/acme/widget.git\n'))
+    dump('render empty', run_map(empty, 'https://github.com/acme/widget.git\n', home))
     files()
     # azure, an ended run, a collect that lists nothing, no live lane
     st = map_state()
@@ -544,13 +549,13 @@ def map_transcript():
     write(os.path.join(state_dir, 'state.json'), st)
     shutil.rmtree(os.path.join(state_dir, 'lanes'))
     az = swap(base, '--provider', 'azure') + ['--azure-org', 'https://dev.azure.com/org', '--azure-project', 'proj']
-    dump('render azure ended run', run_map(az, 'https://dev.azure.com/org/proj/_git/widget\n'))
+    dump('render azure ended run', run_map(az, 'https://dev.azure.com/org/proj/_git/widget\n', home))
     files()
     write(os.path.join(state_dir, 'state.json'), map_state())
-    dump('missing titles', run_map(base + ['--missing-titles'], 'https://github.com/acme/widget.git\n'))
-    dump('forget', run_map(['--home', home, '--forget', 'a-b/c'], ''))
-    dump('forget unknown', run_map(['--home', home, '--forget', 'no/such'], ''))
-    dump('no slug', run_map(base, 'garbage\n'))
+    dump('missing titles', run_map(base + ['--missing-titles'], 'https://github.com/acme/widget.git\n', home))
+    dump('forget', run_map(['--home', home, '--forget', 'a-b/c'], '', home))
+    dump('forget unknown', run_map(['--home', home, '--forget', 'no/such'], '', home))
+    dump('no slug', run_map(base, 'garbage\n', home))
     files()
     shutil.rmtree(work)
     return out

@@ -76,8 +76,8 @@ page /style.css "$SANDBOX/s.css"
 page /ui.js "$SANDBOX/ui.js"
 
 # ── AC1: one token block, shared, embedded once per page ─────────────────────
-TOKEN='--bg:#f4f4f7'
-MARK='--glow:0 0 0 1px rgba(79,95,240,.35)'   # a token only talos_ui defines
+TOKEN='--bg:#f2f5fa'
+MARK='--glow:0 0 0 1px rgba(11,111,134,.35)'   # a token only talos_ui defines
 assert_eq "1" "$(grep -c -- "$TOKEN" "$PAGE")" "AC1 the light token block appears exactly once in the map page"
 assert_contains "$(cat "$PAGE")" "$MARK" "AC1 the map page embeds the shared token block"
 assert_eq "0" "$(grep -c -- "$TOKEN" "$FLEET")" "AC1 the fleet page inlines no token block (the shared /style.css is the single source)"

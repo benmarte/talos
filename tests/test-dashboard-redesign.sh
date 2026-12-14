@@ -175,11 +175,11 @@ elif verb == "needs-all":     # the "All N blocked issues" line
 elif verb == "summary":       # <field>: title, heading, where, differs, tile <name>, first
     box = by_id("summary")
     what = args[0]
-    if what == "first":       # the id of the first card of the main column
+    if what == "first":       # the ids of the first two sections of the main column
         mains = root.find("main")
         cards = [n for n in mains[0].walk() if n.tag in ("section", "div", "article")
                  and ("card" in n.classes() or n.attrs.get("id"))] if mains else []
-        print(cards[0].attrs.get("id", "") if cards else "")
+        print(" ".join([n.attrs.get("id", "") for n in cards if n.tag == "section"][:2]))
     elif box is None:
         print("")
     elif what == "title":
@@ -447,7 +447,8 @@ MODEL="$(show_exact agents.model 2)"
 RUNNER="$(show_exact agents.runner 2)"
 assert_eq "local|qwen3.8|user-project" "$PROFILE|$MODEL|$(show_exact agents.profile 3)" \
   "AC3 fixture: --show reports profile local, model qwen3.8, chosen in the user file's projects layer"
-assert_eq "summary" "$(q "$PROJ" summary first)" "AC3 the summary is the first card of the main column"
+assert_eq "part-settings-hero part-facts" "$(q "$PROJ" summary first)" \
+  "AC3 the page opens with its title and What runs in this project (#1359: the deck's fact cards)"
 assert_eq "What runs in this project" "$(q "$PROJ" summary title)" "AC3 the summary's title"
 assert_eq "$PROFILE profile, on $MODEL" "$(q "$PROJ" summary heading)" \
   "AC3 the heading names the profile and model --show reports"
@@ -518,7 +519,9 @@ assert_eq "yes" "$([ "${LAYERS% *}" -gt 0 ] && [ "${LAYERS% *}" = "${LAYERS#* }"
 assert_eq "Show sources" "$(q "$PROJ" stages toggle)" "AC4 a Show sources toggle reveals them"
 
 # ── AC6: the side menu ───────────────────────────────────────────────────────
-WANT_GROUPS="Agents & models
+WANT_GROUPS="What runs here
+Profiles
+Agents & models
 Pipeline
 Review gates
 Verify & tests
@@ -526,14 +529,16 @@ Merge & CI
 Board & issues
 Notifications
 Limits & spend
+Observers
+Skills
 Advanced
 Raw JSON"
 for P in "$PROJ" "$GLOB"; do
   assert_eq "$WANT_GROUPS" "$(q "$P" groups | cut -d'|' -f2 | sed 's/ [0-9]*$//')" \
     "AC6 the side menu's groups, Advanced and Raw JSON last ($(basename "$P"))"
-  # Only those ten: no per-section sub-links (the raw keys with their counts).
+  # Only those (#1359 adds the deck's four parts): no per-section sub-links (the raw keys with their counts).
   assert_eq "$WANT_GROUPS" "$(q "$P" side | sed 's/ [0-9]*$//')" \
-    "AC6 the side menu holds exactly the eight group links, Advanced and Raw JSON ($(basename "$P"))"
+    "AC6 the side menu holds exactly the deck's parts, the eight group links, Advanced and Raw JSON ($(basename "$P"))"
 done
 . "$TALOS_ROOT/scripts/pipeline-defaults.sh"
 printf '%s' "$_TALOS_DEFAULTS_TSV" | grep . > "$BOX/table.tsv"
@@ -1009,7 +1014,7 @@ assert_eq "hidden|btn primary|1" "$(q "$PROJ" savebar)" \
 PREFIX="$(q "$PROJ" attr saves-to data-prefix)"
 cat > "$BOX/savebar.mjs" <<'TALOS_SAVEBAR_HARNESS_Q4ZRW8'
 import vm from "node:vm";
-const [BASE, TOKEN, GFILE, PFILE, PREFIX] = process.argv.slice(2);
+const [BASE, TOKEN, GFILE, PFILE, PREFIX, MODE] = process.argv.slice(2);
 const cookie = { Cookie: "talos_settings=" + TOKEN };
 const get = async (path) => (await fetch(BASE + path, { headers: cookie })).text();
 const APP = await get("/app.js");
@@ -1036,22 +1041,55 @@ function field(file, path) {
   span.querySelectorAll = () => [input];
   return { span, input };
 }
-async function page(path, to) {
+async function page(path, to, draft = [], live = "false") {
   const html = await get(path);
   const attr = (name) => plain(html.match(new RegExp(' data-' + name + '="([^"]*)"'))[1]);
   const ids = {};
   for (const id of ["#status", "#save", "#discard", "#pending", "#pending ul", "#messages", "#pick-search",
     "#savebar-text"]) ids[id] = element();
-  ids["#savebar"] = element({ hidden: true });
+  ids["#savebar"] = element({ hidden: true, dataset: { live } });
   ids["#saves-to"] = element({ value: to, dataset: { prefix: PREFIX } });
+  if (MODE) {
+    ids["#saves-to"].options = Array.from(html.matchAll(/<option value="(repo|me|all)"[^>]*>([^<]*)</g),
+      ([, value, text]) => ({ value, textContent: plain(text) }));
+  }
+  // The Stages table: its rows as served, and the handle the arrow keys move.
+  const order = [];
+  const tbody = { append(row) { order.splice(order.indexOf(row), 1); order.push(row); } };
+  for (const [, name] of html.matchAll(/<tr data-stage="([^"]*)" data-saves-to/g)) {
+    order.push(element({ dataset: { stage: name }, parentElement: tbody }));
+  }
+  const table = element();
   const { span, input } = field("project", "agents.effort");
-  const store = new Map();
+  // The deck's event chips as served, over the list the project file holds (none).
+  const events = field("project", "notifications.events");
+  Object.assign(events.span.dataset, { type: "list", oldMe: JSON.stringify(["merged", "blocked"]) });
+  const stages = field("project", "pipeline.stages");
+  Object.assign(stages.span.dataset, { type: "list", repo: "" });
+  const chips = Array.from(html.matchAll(/<button type="button" class="([^"]*)" data-event="([^"]*)"/g), ([, cls, name]) => {
+    const attrs = { "aria-pressed": String(cls === "on") };
+    return element({ dataset: { event: name }, attrs, getAttribute: (k) => attrs[k], setAttribute: (k, v) => { attrs[k] = v; },
+      matches: (s) => s === "button[data-event]" });
+  });
+  // One of the Stages table's switches as served, and the deck's button that drives it.
+  const box = element({ type: "checkbox", tagName: "INPUT", defaultChecked: true, indeterminate: false });
+  const flip = element({ dataset: { file: "project", path: "roles.qa", type: "switch" }, querySelector: () => box,
+    querySelectorAll: () => [box] });
+  Object.assign(box, { parentElement: flip, dispatchEvent: (event) => box.listeners[event.type](event) });
+  const switchAttrs = {};
+  const qaSwitch = element({ dataset: { stageSwitch: "qa" }, attrs: switchAttrs, matches: (s) => s === "button[data-stage-switch]",
+    setAttribute: (k, v) => { switchAttrs[k] = v; }, removeAttribute: (k) => { delete switchAttrs[k]; } });
+  const store = new Map([["talos-draft", JSON.stringify(draft)]]);
   const clicks = [];
   const context = vm.createContext({
     document: {
       body: { dataset: { files: attr("files"), gates: attr("gates"), project: attr("project") } },
-      querySelector: (s) => ids[s] || null,
-      querySelectorAll: (s) => s === ".edit" ? [span] : [],
+      querySelector: (s) => ids[s] || (MODE && [events.span, stages.span]
+        .find((one) => s.includes('[data-path="' + one.dataset.path + '"]')))
+        || (MODE && s === ".mc-stages-table" ? table : null)
+        || (MODE && s.includes('[data-path="roles.qa"] input') ? box : null),
+      querySelectorAll: (s) => s === ".edit" ? (MODE ? [span, events.span, stages.span, flip] : [span])
+        : MODE && s === "button[data-stage-switch]" ? [qaSwitch] : MODE && s === "button[data-event]" ? chips : MODE && s.includes("tr[data-stage]") ? order.slice() : [],
       createElement: () => element(),
       addEventListener(type, run) { if (type === "click") clicks.push(run); },
     },
@@ -1060,9 +1098,11 @@ async function page(path, to) {
     location: { assign() {}, reload() {} },
     Option: function (label, value) { return { textContent: label, value }; },
     fetch: async () => ({ json: async () => ({ ok: false, errors: [] }) }),
+    Event: function (type) { return { type }; },
     setTimeout, clearTimeout, console,
   });
   vm.runInContext(APP, context);
+  const flipQa = () => { for (const run of clicks) run({ target: qaSwitch }); };
   // Press an Advanced table's Add (a `*` row): the served holder's data-*,
   // a name and a value, the click going through the page's own listener.
   const add = (data, name, text) => {
@@ -1073,7 +1113,16 @@ async function page(path, to) {
     const button = element({ parentElement: holder, matches: (s) => s === ".add button" });
     for (const run of clicks) run({ target: button });
   };
-  return { ids, span, input, store, add, html };
+  const press = (name) => {
+    const chip = chips.find((one) => one.dataset.event === name);
+    for (const run of clicks) run({ target: chip });
+  };
+  const lit = () => chips.filter((one) => one.attrs["aria-pressed"] === "true").map((one) => one.dataset.event);
+  const move = (stage, key) => {
+    const handle = { dataset: { moveStage: stage }, matches: (s) => s === "button[data-move-stage]" };
+    table.listeners.keydown({ target: handle, key, preventDefault() {} });
+  };
+  return { ids, span, input, store, add, html, press, lit, stages, move, box, flipQa, switchAttrs, rows: () => order.map((row) => row.dataset.stage) };
 }
 // The served Add holder of a `*` row whose data-prefix is `prefix`, as a dataset.
 function holderOf(html, prefix) {
@@ -1097,18 +1146,102 @@ async function check(label, fn) {
   }
 }
 const keys = (store) => JSON.parse(store.get("talos-draft") || "[]").map(([, e]) => e.path + " " + e.change.key);
+const drafted = (store) => JSON.parse(store.get("talos-draft") || "[]").map(([, e]) => [e.path, e.change.key, e.change.value]);
+if (MODE) {
+  const list = PREFIX + ".notifications.events";
+  await check("AC5 an event chip adds to the list in effect, wherever it is set", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    same(["merged", "blocked"], shown.lit());
+    shown.press("info");
+    same([[GFILE, list, ["merged", "blocked", "info"]]], drafted(shown.store));
+    same(["merged", "blocked", "info"], shown.lit());
+    same("1 unsaved change · saving to me, in this project · " + GFILE, shown.ids["#savebar-text"].textContent);
+  });
+  await check("AC5 an arrow key moves a stage, and the new order is the pending change", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    const before = shown.rows();
+    const after = [before[1], before[0], ...before.slice(2)];
+    shown.move(before[0], "ArrowDown");
+    same(after, shown.rows());
+    same([[PFILE, "pipeline.stages", after]], drafted(shown.store));
+    shown.move(before[1], "ArrowUp");
+    same(after, shown.rows());
+  });
+  await check("AC5 a stage switch's button flips the Stages table's switch, and that is the pending change", async () => {
+    const shown = await page("/project/acme/widget", "repo");
+    same("true", shown.switchAttrs["aria-pressed"]);
+    shown.flipQa();
+    same(false, shown.box.checked);
+    same("false", shown.switchAttrs["aria-pressed"]);
+    same([[PFILE, "roles.qa", false]], drafted(shown.store));
+  });
+  await check("AC5 a stage switch that cannot be changed says so and changes nothing", async () => {
+    const shown = await page("/project/acme/widget", "repo");
+    shown.box.disabled = true;
+    shown.flipQa();
+    same(true, shown.box.checked);
+    same([], drafted(shown.store));
+    same("the qa stage cannot be changed on this page", shown.ids["#status"].textContent);
+  });
+  await check("AC5 a live run keeps Save disabled with a change pending", async () => {
+    for (const [live, off] of [["true", true], ["false", false]]) {
+      const shown = await page("/project/acme/widget", "repo", [], live);
+      shown.flipQa();
+      same(1, drafted(shown.store).length);
+      same(off, shown.ids["#save"].disabled);
+    }
+  });
+  await check("AC5 a lit event chip removes only its own event", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    shown.press("merged");
+    same([[GFILE, list, ["blocked"]]], drafted(shown.store));
+    same(["blocked"], shown.lit());
+  });
+  await check("AC5 two chips in a row keep both changes", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    shown.press("info");
+    shown.press("merged");
+    same([[GFILE, list, ["blocked", "info"]]], drafted(shown.store));
+  });
+  // A draft is one per tab: it can hold another project's change, or one made here before a reload.
+  const held = (path, key, value) => [[path + "\n" + key, { file: "global", path, sha256: "", project: "", key,
+    change: { op: "set", key, value }, before: "(unset)", after: JSON.stringify(value) }]];
+  await check("AC5 a draft of another project says so, not everywhere", async () => {
+    const shown = await page("/project/acme/widget", "me", held(GFILE, "projects.acme/other.notifications.events", ["info"]));
+    same("1 unsaved change · saving to me, in another project · " + GFILE, shown.ids["#savebar-text"].textContent);
+  });
+  await check("AC5 another project's pending events are not this project's", async () => {
+    const shown = await page("/project/acme/widget", "me", held(GFILE, "projects.acme/other.notifications.events", ["info"]));
+    same(["merged", "blocked"], shown.lit());
+    shown.press("info");
+    same([GFILE, list, ["merged", "blocked", "info"]], drafted(shown.store).pop());
+  });
+  await check("AC5 a pending list for every project is read back after a reload", async () => {
+    const shown = await page("/project/acme/widget", "all", held(GFILE, "notifications.events", ["merged", "blocked", "info"]));
+    same(["merged", "blocked", "info"], shown.lit());
+    shown.press("merged");
+    same([[GFILE, "notifications.events", ["blocked", "info"]]], drafted(shown.store));
+  });
+  await check("AC5 a new stage order is saved to the project file though Saves to is me", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    shown.stages.input.value = "validator\npm\ndeveloper";
+    shown.stages.input.listeners.input();
+    same([PFILE + " pipeline.stages"], keys(shown.store));
+  });
+  process.exit(0);
+}
 for (const [to, file, key] of [["repo", PFILE, "agents.effort"], ["me", GFILE, PREFIX + ".agents.effort"],
   ["all", GFILE, "agents.effort"]]) {
   await check("AC5 no pending change: the save bar stays hidden (" + to + ")", async () => {
     const shown = await page("/project/acme/widget", to);
     same(true, shown.ids["#savebar"].hidden);
   });
-  await check("AC5 one edit shows the bar: 1 change · saving to the Saves to target (" + to + ")", async () => {
+  await check("AC5 one edit shows the bar: 1 unsaved change · saving to the Saves to target (" + to + ")", async () => {
     const shown = await page("/project/acme/widget", to);
     shown.input.value = "high";
     shown.input.listeners.input();
     same(false, shown.ids["#savebar"].hidden);
-    same("1 change · saving to " + file, shown.ids["#savebar-text"].textContent);
+    same("1 unsaved change · saving to " + file, shown.ids["#savebar-text"].textContent);
     same("Save", shown.ids["#save"].textContent);
     same(false, shown.ids["#save"].disabled);
     same([file + " " + key], keys(shown.store));
@@ -1122,7 +1255,7 @@ for (const [to, file, key] of [["repo", PFILE, "agents.effort"], ["me", GFILE, P
     const shown = await page("/project/acme/widget", to);
     shown.add({ file: "project", prefix: "agents.roles.qa.", type: "str" }, "model", "opus");
     same([added.join(" ")], keys(shown.store));
-    same("1 change · saving to " + added[0], shown.ids["#savebar-text"].textContent);
+    same("1 unsaved change · saving to " + added[0], shown.ids["#savebar-text"].textContent);
   });
   await check("AC5 an Advanced Add of a repo-only key never leaves the repo file (" + to + ")", async () => {
     const shown = await page("/project/acme/widget", to);
@@ -1154,6 +1287,25 @@ else
     esac
   done <<<"$OUT"
   assert_eq "12" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every page-script case reported"
+  # The event list is the user file's for this project; the project sets none.
+  cp "$GFILE" "$BOX/gfile.keep"
+  python3 - "$GFILE" "$PFILE" <<'PY'
+import json, sys
+g, p = (json.load(open(path)) for path in sys.argv[1:3])
+g.setdefault("projects", {}).setdefault("acme/widget", {})["notifications"] = {"events": ["merged", "blocked"]}
+p.pop("notifications", None)
+for path, data in zip(sys.argv[1:3], (g, p)):
+    json.dump(data, open(path, "w"))
+PY
+  OUT="$(node "$BOX/savebar.mjs" "$BASE" "$TOKEN" "$GFILE" "$PFILE" "$PREFIX" chips 2>&1)"
+  while IFS=$'\t' read -r verdict label detail; do
+    case "$verdict" in
+      ok) pass "$label" ;;
+      FAIL) fail "$label" "$detail" ;;
+    esac
+  done <<<"$OUT"
+  assert_eq "11" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
+  cp "$BOX/gfile.keep" "$GFILE"
 fi
 stop
 

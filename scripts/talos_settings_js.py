@@ -235,6 +235,11 @@ function target(span) {
   if (to !== "me" && to !== "all") {
     return { own: true, file: span.dataset.file, path: span.dataset.path, old: old(span) };
   }
+  // The flow is the project's, committed: the Stages panel says so, and a
+  // change to it goes there whichever file the picker names (#1359).
+  if ("repo" in span.dataset && /^pipeline\.(stages|stage_when)(\.|$)/.test(span.dataset.path)) {
+    return { own: true, file: span.dataset.file, path: span.dataset.path, old: old(span) };
+  }
   if ("repo" in span.dataset) {
     return { refused: span.dataset.path + " is read from the repo file only: save it to this project, committed" };
   }
@@ -273,22 +278,37 @@ function pending() {
   return out;
 }
 
+// The "Saves to" option an entry lands at, by the picker's own words. The draft
+// spans projects, so a key of another one is named by that project.
+function savedAs(entry) {
+  const picker = $("#saves-to");
+  const prefix = picker && picker.dataset.prefix;
+  const own = prefix && String(entry.key).startsWith(prefix + ".");
+  if (entry.file !== "project" && !own && String(entry.key).startsWith("projects.")) return "me, in another project · ";
+  const value = entry.file === "project" ? "repo" : own ? "me" : "all";
+  const option = picker && Array.from(picker.options).find((one) => one.value === value);
+  return option ? option.textContent + " · " : "";
+}
+
 function render() {
   if (!$("#save")) return;  // the Projects page edits no key
   const count = draft.size;
   $("#save").textContent = errors ? "Save · fix " + errors + " error(s) first" : "Save";
-  $("#save").disabled = !count || !!errors || !!$(".invalid");
+  const live = $("#savebar") && $("#savebar").dataset.live === "true";
+  $("#save").disabled = live || !count || !!errors || !!$(".invalid");
   $("#discard").disabled = !count && !$(".invalid");
-  $("#pending").hidden = !count;
+  const list = $("#show-pending");
+  if (list) list.hidden = !count;
+  $("#pending").hidden = !count || (!!list && list.getAttribute("aria-expanded") !== "true");
   // The floating save bar: shown while the draft holds a change, naming the
   // files the Save writes.
   const bar = $("#savebar");
   if (bar) bar.hidden = !count && !$(".invalid");
   const line = $("#savebar-text");
   if (line) {
-    const paths = Array.from(new Set(Array.from(draft.values(), (entry) => entry.path)));
-    line.textContent = count + (count === 1 ? " change" : " changes")
-      + (paths.length ? " · saving to " + paths.join(", ") : "");
+    const targets = Array.from(new Set(Array.from(draft.values(), (entry) => savedAs(entry) + entry.path)));
+    line.textContent = count + (count === 1 ? " unsaved change" : " unsaved changes")
+      + (targets.length ? " · saving to " + targets.join(", ") : "");
   }
   const gated = (entry) => gates.includes(entry.key) ? 0 : 1;
   const items = pending().sort((a, b) => gated(a) - gated(b)).map((entry) => {
@@ -299,6 +319,8 @@ function render() {
     return item;
   });
   $("#pending ul").replaceChildren(...items);
+  syncStageSwitches();
+  syncDeck();
 }
 
 // Where a profile op writes (#1339): the file "Saves to" names, and the section
@@ -928,8 +950,164 @@ function up(node, selector) {
   return null;
 }
 
+// The Mission Control stage switch is the Stages table's switch: it toggles
+// that input and the existing draft and /save path does the rest.
+function stageInput(button) {
+  return $('.edit[data-type="switch"][data-path="roles.' + button.dataset.stageSwitch + '"] input[type="checkbox"]');
+}
+
+// aria-pressed follows the input (and so the draft), never a static attribute.
+function syncStageSwitches() {
+  for (const button of $$("button[data-stage-switch]")) {
+    const input = stageInput(button);
+    if (!input) {
+      button.hidden = true;
+      continue;
+    }
+    button.hidden = false;
+    // A switch that cannot write stays focusable: a click says why instead of
+    // being a disabled control that does nothing.
+    button.setAttribute("aria-disabled", String(!!input.disabled));
+    if (input.disabled) button.title = "this stage cannot be changed on this page";
+    else button.removeAttribute("title");
+    button.setAttribute("aria-pressed", String(input.checked));
+    const label = $("span", button);
+    if (label) label.textContent = input.checked ? "on" : "off";
+  }
+}
+
+// ── the deck's own controls (#1359): each drives a field the editors hold, so
+// the one draft, its checks and its /save do the rest.
+const listField = (path) => $('.edit[data-file="project"][data-path="' + path + '"]')
+  || $('.edit[data-path="' + path + '"]');
+const listOf = (span) => field(span).value.split(/[\s,]+/).filter(Boolean);
+// The events lit when the page was served: the list in effect, whichever file
+// sets it. The field below holds only what its own file sets.
+const servedEvents = $$("button[data-event]").filter((chip) => chip.getAttribute("aria-pressed") === "true")
+  .map((chip) => chip.dataset.event);
+// A pending change's key as this page names it, "" for another project's: the
+// draft is the tab's, not the page's.
+function pageKey(entry) {
+  const key = entry.key || "";
+  if (files.project && entry.path === files.project.path) return key;
+  if (!files.global || entry.path !== files.global.path) return "";
+  return key.startsWith(prefixed()) ? key.slice(prefixed().length) : key.startsWith("projects.") ? "" : key;
+}
+// The newest pending list, else the served one.
+function eventsInEffect() {
+  const entry = pending().filter((one) => pageKey(one) === "notifications.events").pop();
+  if (!entry) return servedEvents;
+  try {
+    const list = JSON.parse(entry.after);
+    return Array.isArray(list) ? list : String(list).split(/[\s,]+/).filter(Boolean);
+  } catch (error) {
+    return [];  // "(unset)" or "(removed)"
+  }
+}
+const stageRows = () => $$(".mc-stages-table tr[data-stage]");
+
+function writeList(span, items) {
+  field(span).value = items.join(span.dataset.type === "list" ? "\n" : ",");
+  edited(span);
+}
+
+// The deck says what the draft says: a row with a pending change is tinted, the
+// rows stand in the drafted order, and an event chip is lit when it is listed.
+function syncDeck() {
+  const keys = pending().map(pageKey);
+  for (const row of stageRows()) {
+    const stage = row.dataset.stage;
+    row.classList.toggle("changed", keys.some((key) => ["roles." + stage, "pipeline.stage_when." + stage]
+      .some((own) => key === own || key.endsWith("." + own)) || key.includes("agents.roles." + stage + ".")));
+  }
+  const flow = listField("pipeline.stages");
+  if (flow && keys.includes("pipeline.stages")) {
+    const rows = new Map(stageRows().map((row) => [row.dataset.stage, row]));
+    for (const stage of listOf(flow)) {
+      const row = rows.get(stage);
+      if (row) row.parentElement.append(row);
+    }
+  }
+  const events = listField("notifications.events");
+  const lit = eventsInEffect();
+  for (const chip of $$("button[data-event]")) {
+    chip.disabled = !events;
+    if (!events) continue;
+    const on = lit.includes(chip.dataset.event);
+    chip.classList.toggle("on", on);
+    chip.setAttribute("aria-pressed", String(on));
+  }
+}
+
+function moveStage(stage, before) {
+  const span = listField("pipeline.stages");
+  if (!span || field(span).disabled) {
+    $("#status").textContent = "pipeline.stages cannot be changed on this page";
+    return;
+  }
+  const order = stageRows().map((row) => row.dataset.stage).filter((one) => one !== stage);
+  order.splice(before === null ? order.length : order.indexOf(before), 0, stage);
+  writeList(span, order);
+  const handle = $('button[data-move-stage="' + stage + '"]');
+  if (handle) handle.focus();
+}
+
+let dragged = "";
+const stageTable = $(".mc-stages-table");
+if (stageTable) {
+  const rowAt = (event) => up(event.target, "tr[data-stage]");
+  stageTable.addEventListener("dragstart", (event) => {
+    const row = rowAt(event);
+    if (!row) return;
+    dragged = row.dataset.stage;
+    row.classList.add("dragging");
+    event.dataTransfer.effectAllowed = "move";
+  });
+  stageTable.addEventListener("dragover", (event) => { if (dragged) event.preventDefault(); });
+  stageTable.addEventListener("dragend", () => {
+    for (const row of stageRows()) row.classList.remove("dragging");
+    dragged = "";
+  });
+  stageTable.addEventListener("drop", (event) => {
+    const row = rowAt(event);
+    event.preventDefault();
+    if (row && dragged && row.dataset.stage !== dragged) {
+      const box = row.getBoundingClientRect();
+      const next = row.nextElementSibling;
+      const after = event.clientY > box.top + box.height / 2;
+      const before = after ? (next ? next.dataset.stage : null) : row.dataset.stage;
+      if (before !== dragged) moveStage(dragged, before);
+    }
+  });
+  stageTable.addEventListener("keydown", (event) => {
+    const handle = up(event.target, "button[data-move-stage]");
+    if (!handle || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+    event.preventDefault();
+    const order = stageRows().map((row) => row.dataset.stage);
+    const from = order.indexOf(handle.dataset.moveStage);
+    const to = from + (event.key === "ArrowUp" ? -1 : 1);
+    if (to < 0 || to >= order.length) return;
+    moveStage(handle.dataset.moveStage, event.key === "ArrowUp" ? order[to] : order[to + 1] || null);
+  });
+}
+
+// A link into a folded editor opens it; the rail marks the part it names.
+function followHash() {
+  const id = location.hash.slice(1);
+  const part = id && document.getElementById(id);
+  if (!part) return;
+  for (let node = part; node; node = node.parentElement) if (node.tagName === "DETAILS") node.open = true;
+  part.scrollIntoView();
+  for (const link of $$("nav.side a")) link.setAttribute("aria-current", String(link.getAttribute("href") === "#" + id));
+}
+if ($(".mc-deck")) {
+  window.addEventListener("hashchange", followHash);
+  followHash();
+}
+
 document.addEventListener("click", (event) => {
-  const clicked = event.target;
+  // A control's icon or label is the control.
+  const clicked = up(event.target, "button") || event.target;
   const cell = up(clicked, "button.cellv");
   if (cell) {
     const span = openCell(cell.parentElement);
@@ -950,6 +1128,24 @@ document.addEventListener("click", (event) => {
     clicked.setAttribute("aria-pressed", String(on));
     clicked.textContent = on ? "Hide sources" : "Show sources";
     for (const list of $$("#stages .layers")) list.hidden = !on;
+  } else if (clicked.matches("button[data-show-sources]")) {
+    const on = clicked.getAttribute("aria-pressed") !== "true";
+    clicked.setAttribute("aria-pressed", String(on));
+    clicked.textContent = on ? "Hide sources" : "Show sources";
+    $(".mc-stages-table").classList.toggle("sources", on);
+  } else if (clicked.matches("#show-pending")) {
+    clicked.setAttribute("aria-expanded", String(clicked.getAttribute("aria-expanded") !== "true"));
+    render();
+  } else if (clicked.matches("button[data-event]")) {
+    const span = listField("notifications.events");
+    const name = clicked.dataset.event;
+    const held = eventsInEffect();
+    const next = held.includes(name) ? held.filter((one) => one !== name) : held.concat(name);
+    writeList(span, next);
+    // The file "Saves to" names already says this, so nothing is pending.
+    if (eventsInEffect().join() !== next.join()) {
+      $("#status").textContent = "not changed: another file sets the list in effect; choose that file in Saves to";
+    }
   } else if (clicked.matches("button[data-choose-profile]")) {
     const select = $('.edit[data-path="agents.profile"] select');
     if (!select || select.disabled) {
@@ -959,7 +1155,22 @@ document.addEventListener("click", (event) => {
     offer(select, clicked.dataset.chooseProfile);
     select.value = clicked.dataset.chooseProfile;
     edited(select.parentElement);
-    for (const card of $$(".pcard")) card.classList.toggle("chosen", card.dataset.profile === select.value);
+    for (const card of $$(".pcard, .mc-profile")) {
+      card.classList.toggle("chosen", card.dataset.profile === select.value);
+    }
+    for (const card of $$(".mc-profile")) {
+      const button = $("button[data-choose-profile]", card);
+      if (button) button.textContent = card.dataset.profile === select.value ? "\u2713 In use here" : "Use here";
+    }
+  } else if (clicked.matches("button[data-stage-switch]")) {
+    const input = stageInput(clicked);
+    if (!input || input.disabled) {
+      $("#status").textContent = "the " + clicked.dataset.stageSwitch + " stage cannot be changed on this page";
+      return;
+    }
+    input.checked = !input.checked;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    syncStageSwitches();
   } else if (clicked.matches("button[data-op]")) {
     profileOp(clicked);
   } else if (clicked.matches(".add button")) {
@@ -985,6 +1196,15 @@ if (savesTo) {
   });
 }
 if (raw) editor();
+
+// The resolved-values filter hides the rows whose key does not match.
+const resolvedFilter = $('input[data-filter="resolved"]');
+if (resolvedFilter) resolvedFilter.addEventListener("input", () => {
+  const query = resolvedFilter.value.trim().toLowerCase();
+  for (const row of $$("#resolved-values tr")) {
+    row.hidden = !!query && !(row.dataset.resolvedKey || "").toLowerCase().includes(query);
+  }
+});
 
 const saved = sessionStorage.getItem("talos-saved");
 if (saved) {

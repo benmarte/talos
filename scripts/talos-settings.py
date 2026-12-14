@@ -73,6 +73,8 @@ sys.path.insert(0, HERE)
 import talos_settings_projects
 import talos_settings_raw
 import talos_settings_save
+import talos_events
+import talos_mission_control
 from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
 from talos_settings_save import read_layer
@@ -143,7 +145,7 @@ CSP = "default-src 'self'; frame-ancestors 'none'"
 MAP_CSP = "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 # The design system lives in talos_ui.SETTINGS_CSS (shared with the map page:
 # one token block, no drift; system fonts, fully offline).
-CSS = talos_ui.SETTINGS_CSS
+CSS = talos_ui.SETTINGS_CSS + talos_mission_control.MC_CSS
 
 # ── the resolvers, asked once per page render (#1238) ────────────────────────
 # The two helpers that decide what a run uses. A page shows their answer and
@@ -170,7 +172,7 @@ KEY_ALIAS = {"verify": "verify.commands"}
 # file holds it (#1169), so the note is dropped when the map is built.
 ENV_REF_NOTE = re.compile(r" \((?:set|unset|denied)\)\Z")
 # The role cells only `--resolve-roles` can answer; the rest follow the keys.
-RESOLVED_COLUMNS = ("model", "runner", "effort")
+RESOLVED_COLUMNS = talos_mission_control.RESOLVED_COLUMNS
 
 Row = collections.namedtuple("Row", "key type default derived env scope")
 Found = collections.namedtuple("Found", "value layer key")
@@ -231,27 +233,6 @@ def parse_show_all(text):
         fields = line.split("\t")
         if len(fields) == 3:
             out[fields[0]] = (ENV_REF_NOTE.sub("", fields[1]), fields[2])
-    return out
-
-
-def role_field(line, name):
-    """One `name=value` field of a `--resolve-roles` line; "" when absent or empty."""
-    hit = re.search(r"(?:^| )%s=(\S*)" % name, line or "")
-    return hit.group(1) if hit else ""
-
-
-def parse_roles(text):
-    """`pipeline-agent.sh --resolve-roles`' records into {role: {column: value}}.
-    Each role is five NUL-separated fields: the role, its `--resolve` exit code,
-    the `runner=… model=… effort=…` line, its `--check-effort` exit code and a
-    notice. A role the resolver could not resolve gets no entry, so its cells
-    keep the config chain rather than going blank."""
-    out = {}
-    fields = (text or "").split("\0")
-    for i in range(0, len(fields) - 4, 5):
-        role, rc, line = fields[i], fields[i + 1], fields[i + 2]
-        if role and rc == "0":
-            out[role] = {name: role_field(line, name) for name in RESOLVED_COLUMNS}
     return out
 
 
@@ -469,6 +450,29 @@ def field_html(kind, row_type, value, below):
     return '<input type="text" value="%s" placeholder="%s">' % (esc(text), esc(hint))
 
 
+# pipeline-notify.sh's lookups, answered by name: the repo .env's allowed names,
+# then each secret by talos_secret_load, with the config values in SINK_<key>.
+SINKS_SH = r'''
+. "$1" || exit 1
+cfg() { local v="SINK_${1//./_}"; printf '%s' "${!v:-}"; }
+top="$(git rev-parse --show-toplevel 2>/dev/null)"
+talos_dotenv_load "${top:-$PWD}/.env"
+found() { [ -z "$2" ] || echo "$1"; }
+load() { local said="$1"; shift; talos_secret_load "$@" && echo "$said"; }
+load slack-hook SLACK_WEBHOOK_URL notifications.slack.webhook url
+load discord-hook DISCORD_WEBHOOK_URL notifications.discord.webhook url
+load teams-hook TEAMS_WEBHOOK_URL notifications.teams.webhook url
+load slack-token SLACK_BOT_TOKEN notifications.slack.bot_token
+load discord-token DISCORD_BOT_TOKEN notifications.discord.bot_token
+load buzz-key BUZZ_BOT_PRIVATE_KEY notifications.buzz.bot_key
+load buzz-relay BUZZ_RELAY_URL || found buzz-relay "${PIPELINE_BUZZ_RELAY:-$(cfg notifications.buzz_relay)}"
+found slack-channel "${PIPELINE_SLACK_CHANNEL:-$(cfg notifications.slack_channel)}"
+found discord-channel "${PIPELINE_DISCORD_CHANNEL:-$(cfg notifications.discord_channel)}"
+found buzz-channel "${PIPELINE_BUZZ_CHANNEL:-$(cfg notifications.buzz_channel)}"
+exit 0
+'''
+
+
 class Config:
     """One page's view: the schema table and the files of one scope."""
 
@@ -504,20 +508,22 @@ class Config:
     def _resolver_scope(self):
         """(env, cwd, tmp) the page asks the loaders in: a project page in the
         checkout itself, so the projects.<slug> layer (#1209), the active
-        profile and the environment a run would see all apply; a global or fleet
-        page in an empty directory outside any repo, with the PIPELINE_CONFIG
-        pointer (which names one checkout's file) removed. `tmp` is non-empty
+        profile and the environment a run would see all apply, with
+        PIPELINE_CONFIG naming the file this project was registered or started
+        with; a global or fleet page in an empty directory outside any repo. `tmp` is non-empty
         only when this call made one, and its caller removes it. None, with the
         reason appended to self.problems, when there is nowhere to run."""
         root = self.project.root if self.project and os.path.isdir(self.project.root) else ""
         env, cwd, tmp = dict(os.environ), root, ""
+        env.pop("PIPELINE_CONFIG", None)  # it names one checkout's file, maybe not this page's
+        if root and self.project.pointed:
+            env["PIPELINE_CONFIG"] = os.path.abspath(self.project.path)
         if not cwd:
             try:
                 cwd = tmp = tempfile.mkdtemp(prefix="talos-settings-scope-")
             except OSError as error:
                 self.problems.append("no directory to ask the config resolver in: %s" % error)
                 return None
-            env.pop("PIPELINE_CONFIG", None)  # that pointer names one checkout
             env["GIT_CEILING_DIRECTORIES"] = cwd  # and no parent repo stands in
         return env, cwd, tmp
 
@@ -556,7 +562,7 @@ class Config:
                 self.problems.append("pipeline-agent.sh --resolve-roles failed (%s)" % (
                     "could not run" if roles is None else "exit %d" % roles[0]))
             else:
-                self.resolved = parse_roles(roles[1])
+                self.resolved = talos_mission_control.parse_roles(roles[1])
         finally:
             if tmp:
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -973,28 +979,43 @@ class Config:
                 'aria-label="Where an edit is saved">%s</select></label>'
                 % (esc(project_prefix(self.project.slug)), options))
 
-    def document(self, title, scope, body, editable=True, raw=False, page="settings"):
+    def document(self, title, scope, body, editable=True, raw=False, page="settings", extra_header=""):
         banners = "".join('<p class="banner">%s</p>' % esc(p) for p in self.problems if p)
         files = {name: {"path": path, "sha256": base} for name, (path, base) in self.files.items()
                  if base is not None}
-        header = (talos_ui.brand_html()
-                  + talos_settings_projects.picker_html(scope, self.global_path, self.project,
-                                                        fleet=page == "fleet")
-                  + self.tabs(page) + self.profile_control()
+        # Every header piece is a data-piece span (#1359): the Mission Control
+        # test checks the order #1339 shipped -- brand, switcher, tabs, profile,
+        # then the updated meta, the lanes-live chip and the theme switch.
+        # Each piece is marked in place, never wrapped: the tabs and the profile
+        # control must stay adjacent (#1339).
+        mark = talos_mission_control.mark
+        header = (mark(talos_ui.brand_html(), "brand")
+                  + mark(talos_settings_projects.picker_html(scope, self.global_path, self.project,
+                                                             fleet=page == "fleet"), "switcher")
+                  + mark(self.tabs(page), "tabs")
+                  + mark(self.profile_control(), "profile")
                   + '<span id="status" role="status"></span>'
-                  + (self.other_view(raw) if raw else "") + (self.saves_to() if editable else "")
-                  + talos_ui.theme_toggle())
-        bar = ('<div id="savebar" hidden><span id="savebar-text"></span>'
+                  + (self.other_view(raw) if raw else "")
+                  + (mark(self.saves_to(), "saves-to") if editable else "")
+                  + extra_header
+                  + mark(talos_ui.theme_toggle(), "theme"))
+        live = self.live_issue() if editable and self.project else None
+        bar = ('<div id="savebar" data-part="save-bar" data-live="%s" hidden>'
+               '<span id="savebar-text"></span><span id="savebar-live">%s</span>'
+               '<button type="button" id="show-pending" class="btn" aria-expanded="false" aria-controls="pending">'
+               'Pending changes</button>'
                '<button type="button" id="discard" class="btn" disabled>Discard</button>'
-               '<button type="button" id="save" class="btn primary" disabled>Save</button></div>'
+               '<button type="button" id="save" class="btn primary" disabled>Save</button>'
+               '<section id="pending" hidden><h2>Pending changes</h2><ul></ul></section></div>'
+               % ("true" if live is not None else "false",
+                  "A run is in flight; save when it ends" if live is not None else "")
                if editable else "")
-        return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        return ('<!doctype html><html lang="en" data-parts="mission-control"><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>'
                 '<link rel="stylesheet" href="/style.css"><script src="/ui.js" defer></script>'
                 '<script src="/app.js" defer></script></head>'
-                '<body data-files="%s" data-gates="%s" data-project="%s"><header class="top">%s</header>'
+                '<body data-files="%s" data-gates="%s" data-project="%s"><header class="top" data-part="header">%s</header>'
                 '%s<ul id="messages"></ul>'
-                '<section id="pending" hidden><h2>Pending changes</h2><ul></ul></section>'
                 '%s%s<div id="toast" role="status"></div></body></html>'
                 % (esc(title), esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
                    esc(self.project.slug if self.project else ""), header, banners, body, bar))
@@ -1177,7 +1198,7 @@ class Config:
             mine = dig(self.global_data, ["projects", self.project.slug])
             file = "project" if self.files["global"][1] is None or not isinstance(mine, dict) else "global"
         runners = "".join('<option value="%s">%s</option>' % (esc(i), esc(n)) for i, n in runner_rows())
-        return ('<div class="pcard newpcard" data-new-profile data-prefix="%s">'
+        return ('<div class="pcard newpcard" id="new-profile" data-new-profile data-prefix="%s">'
                 '<div class="phead"><h3>New profile</h3></div>'
                 '<label class="np">Name <input data-field="name" placeholder="profile name" maxlength="32"></label>'
                 '<label class="np">Runner <select data-field="runner"><option value="">inherit</option>%s</select></label>'
@@ -1411,6 +1432,126 @@ class Config:
                 return gid
         return "pipeline"
 
+    def mc_settings_part(self):
+        """The Mission Control Settings panels (#1359), from the same loader
+        answers this page already holds: no extra resolver call."""
+        slug = self.project.slug if self.project else None
+        root = self.project.root if self.project else ""
+        # No resolver call here: this page already made its one `--show` and one
+        # `--resolve-roles` (#1238). The flow and the run records are read from
+        # that answer and from the files a run wrote.
+        shown = self.show_all
+        flow, when, problem = list(talos_mission_control.DEFAULT_FLOW), {}, ""
+        if root and os.path.isdir(root):
+            flow, when, problem = talos_mission_control.flow_of(shown)
+        rec = talos_mission_control.records(root, shown) if root else {"events": [], "judge": None, "observer_last": {}}
+
+        def value(key):
+            found = shown.get(key)
+            return found[0] if found else ""
+        layers = {"global": str(dig(self.global_data, ["agents", "profile"]) or ""),
+                  "env": os.environ.get("TALOS_PROFILE", "")}
+        if self.project:
+            layers["repo"] = str(dig(self.project_data, ["agents", "profile"]) or "")
+            layers["project"] = str(dig(self.global_data, ["projects", slug, "agents", "profile"]) or "")
+        # The budget guard (pipeline-budget.sh) grants an issue one more limit for
+        # each block an owner lifted: one still waiting has not been granted yet.
+        tokens, grants = {}, {}
+        for e in rec["events"]:
+            if isinstance(e.get("issue"), int) and isinstance(e.get("tokens"), int):
+                tokens[e["issue"]] = tokens.get(e["issue"], 0) + e["tokens"]
+            if e.get("event") == "budget-blocked" and isinstance(e.get("issue"), int):
+                grants[e["issue"]] = grants.get(e["issue"], 0) + 1
+        judge = rec["judge"]
+        stopped = {n for n in judge.blocked if n in grants and next(
+            e["event"] for e in reversed(judge.by_issue[n]) if e.get("event") in ("blocked", "budget-blocked")) == "budget-blocked"} if judge else set()
+        staged = sorted(set(judge.by_state["In progress"]) | judge.live_issues | set(judge.pr_issues) - judge.merged | stopped) if judge else []
+        sinks = self.sinks(value, root if root and os.path.isdir(root) else "")
+        home = os.path.dirname(self.global_path)
+        return talos_mission_control.settings_panels({
+            "slug": slug or "", "show": shown, "profiles": self.profile_facts(rec["events"]), "active": self.active,
+            "layers": layers, "files": {"global": self.global_path}, "flow": flow, "when": when, "flow_problem": problem,
+            "reorder": bool(self.project and self.files["project"][1] is not None),
+            "resolved": self.resolved,
+            "texts": dict(ROLE_TEXT, threat="Threat-models a spec that names a risk area"),
+            "sources": {role: {name: self.deck_layer(self.find(self.chain(role, name)))
+                               for name in ("model", "runner", "effort")} for role in flow if role in ROLES},
+            "observers": talos_mission_control.observer_entries(self.project_data),
+            "observer_last": rec["observer_last"],
+            "in_flight": [{"issue": n, "tokens": tokens.get(n, 0), "stopped": n in stopped,
+                           "limits": grants.get(n, 0) + (n not in stopped)} for n in staged],
+            "max_tokens": value("limits.tokens_per_issue"), "warn_at": value("limits.warn_at") or 0.8,
+            "sinks": sinks, "events": [x for x in re.split(r"(?:\\n|[\s,])+", value("notifications.events")) if x],
+            "skills": talos_mission_control.skill_rows(root, home, [r for r in flow if r in ROLES])
+            if root and os.path.isdir(root) else [],
+            "live": self.live_issue() is not None if self.project else False})
+
+    def sinks(self, value, root):
+        """{sink: "configured" | what is missing}. pipeline-secrets.sh itself
+        looks each secret up, as it does for pipeline-notify.sh, in a child that
+        answers with the names it found: no value comes back here."""
+        refs = {key.replace(".", "_"): value(key).split(" ")[0] for key in self.rows if key.startswith("notifications.")}
+        env = dict(os.environ, TALOS_HOME=os.path.dirname(self.global_path), **{"SINK_" + k: v for k, v in refs.items()})
+        asked = run_resolver(["bash", "-c", SINKS_SH, "sinks", os.path.join(HERE, "pipeline-secrets.sh")], root or "/", env)
+        if asked is None or asked[0] != 0:
+            return dict.fromkeys(("slack", "discord", "teams", "buzz"), "could not be checked")
+        there = set(asked[1].split())
+
+        def sink(name):
+            if name + "-hook" in there or {name + "-token", name + "-channel"} <= there:
+                return "configured"
+            if name + "-channel" in there:
+                return "channel set, no key found"
+            return "its secret was not found" if refs.get("notifications_%s_webhook" % name) or refs.get(
+                "notifications_%s_bot_token" % name) else "not configured"
+        lacks = [part for part in ("channel", "key", "relay") if "buzz-" + part not in there]
+        return {"slack": sink("slack"), "discord": sink("discord"), "teams": sink("teams"),
+                "buzz": "configured" if not lacks else "not configured" if len(lacks) == 3 else "no %s found" % " or ".join(lacks),
+                "cmd": "configured" if value("notifications.cmd") else "not configured"}
+
+    @staticmethod
+    def deck_layer(found):
+        """A Found's layer by the name the deck's legend gives it: the file that
+        holds the value, a profile body counted under the file it is in."""
+        return {"project": "repo", "project-profile": "repo", "profile": "global", "user-project-profile": "user-project",
+                "derived": "default", "unavailable": "default"}.get(found.layer.partition(":")[0], found.layer.partition(":")[0])
+
+    def profile_facts(self, events):
+        """[{name, runner, ...}] for the deck's profile cards (AC11): each value
+        and its layer as the loader answers them with that profile chosen."""
+        out = []
+        default = str(dig(self.global_data, ["agents", "profile"]) or "")
+        for name in self.profiles:
+            view = self.profile_view(name)
+
+            def says(key):
+                found = view.effective(key)
+                text = fmt(found.value) if found.value is not None else ""
+                return ("" if text in (UNAVAILABLE, "(unset)", "(empty)") else text, self.deck_layer(found))
+            layers = [(dig(data, ["agents", "profiles", name]), layer)
+                      for data, layer in ((self.global_data, "global"), (self.project_data, "repo"))]
+            bodies = [body for body, _ in layers if isinstance(body, dict)]
+            url, origin = says("agents.base_url")
+            if url not in ("", "unset"):
+                where = (talos_mission_control.mask_url(url), origin)
+            else:  # a URL only the runner's own arguments name (#1251)
+                where = next(((found, layer) for found, layer in ((endpoint(body), layer) for body, layer in reversed(layers)
+                                                                  if isinstance(body, dict)) if found), (url, origin))
+            roles = {}
+            for body in bodies:
+                roles.update(body["roles"] if isinstance(body.get("roles"), dict) else {})
+            scores = [e["score"] for e in events if e.get("stage_profile") == name
+                      and talos_mission_control.judge_score(e) is not None]
+            out.append({"name": name, "active": name == self.active, "default": name == default,
+                        "refused": view.map is None,
+                        "runner": says("agents.runner"), "mode": says("agents.mode"), "model": says("agents.model"),
+                        "endpoint": where,
+                        "max_parallel": next((body["max_parallel"] for body in reversed(bodies) if body.get("max_parallel")), ""),
+                        "stages": ["%s · %s" % (role, found["model"]) for role, found in sorted(roles.items())
+                                   if isinstance(found, dict) and found.get("model")],
+                        "score": sum(scores) / len(scores) if scores else None})
+        return out
+
     def scope_page(self, scope, path):
         sections = collections.OrderedDict()
         for row in self.table:
@@ -1421,20 +1562,28 @@ class Config:
         grouped = collections.OrderedDict((gid, []) for gid, _, _ in GROUPS)
         for name in sections:
             grouped[self.group_of(name)].append(name)
-        nav = []
-        for gid, label, _ in GROUPS:
-            names = grouped[gid]
-            nav.append('<a href="#grp-%s" data-group="%s"><span>%s</span><span class="count">%d</span></a>'
-                       % (gid, gid, esc(label), sum(sections[n] for n in names)))
         raw = "/json?project=" + urllib.parse.quote(self.project.slug, safe="") if self.project \
             else "/json?file=global"
-        nav.append('<span class="rule"></span><a href="#advanced" data-group="advanced"><span>Advanced</span></a>'
+        nav = ['<a href="#part-facts" data-group="facts" aria-current="true"><span>What runs here</span></a>'
+               '<a href="#part-profiles" data-group="profiles"><span>Profiles</span><span class="count">%d</span></a>'
+               % len(self.profiles)]
+        for gid, label, _ in GROUPS:
+            nav.append('<a href="#grp-%s" data-group="%s"><span>%s</span><span class="count">%d</span></a>'
+                       % (gid, gid, esc(label), sum(sections[n] for n in grouped[gid])))
+        nav.append('<a href="#part-observers" data-group="observers"><span>Observers</span></a>'
+                   '<a href="#part-skills" data-group="skills"><span>Skills</span></a>'
+                   '<span class="rule"></span><a href="#advanced" data-group="advanced"><span>Advanced</span></a>'
                    '<a href="%s" data-group="raw"><span>Raw JSON</span></a>' % esc(raw))
-        main = [self.summary_part()] if self.project else []
-        main.append('<section class="card group" id="grp-agents-models"><h2>Agents &amp; models</h2>%s%s'
-                    '<h3>Agent-wide</h3><p class="sintro">Keys every stage shares unless its profile '
-                    'or role overrides them.</p>%s</section>'
-                    % (self.profiles_part(), self.stages_part(), self.agent_wide_part()))
+        # The deck shows what is in effect; the editors below it change it. They
+        # are folded, and a rail link or a panel's button opens the one it names.
+        fold = '<details class="mc-fold"><summary>%s<small>%s</small></summary>%s</details>'
+        main = [self.mc_settings_part()]
+        main.append(fold % ("Edit agents &amp; models", "profiles, stages, agent-wide keys",
+                            (self.summary_part() if self.project else "")
+                            + '<section class="card group" id="grp-agents-models"><h2>Agents &amp; models</h2>%s%s'
+                            '<h3>Agent-wide</h3><p class="sintro">Keys every stage shares unless its profile '
+                            'or role overrides them.</p>%s</section>'
+                            % (self.profiles_part(), self.stages_part(), self.agent_wide_part())))
         adv = ['<h2>Advanced</h2><p>Every key, as the side menu groups them.</p>'
                '<p>Global file: <code>%s</code></p>' % esc(self.global_path)]
         if self.project:
@@ -1447,9 +1596,11 @@ class Config:
                     "<p>Every key here (%d) is set per project.</p>" % sections[name]
                 adv.append('<section id="sec-%s" data-section="%s" data-count="%d"><h4>%s</h4>%s</section>'
                            % (name, name, sections[name], name, table))
-        main.append('<section class="card group" id="advanced">%s</section>' % "".join(adv))
-        body = '<div class="layout"><nav class="side" aria-label="Settings">%s</nav><main>%s</main></div>' % (
-            "".join(nav), "".join(main))
+        main.append(fold % ("Edit every key", "%d keys in %d groups" % (sum(sections.values()), len(GROUPS)),
+                            '<section class="card group" id="advanced">%s</section>' % "".join(adv)))
+        body = ('<div class="mc-deck"><aside class="mc-rail"><nav class="side" aria-label="Settings">%s</nav>%s</aside>'
+                '<main class="mc-main">%s</main></div>'
+                % ("".join(nav), talos_mission_control.layer_legend(), "".join(main)))
         return self.document("Talos settings", scope, body)
 
     def raw_page(self, scope):
@@ -1532,11 +1683,34 @@ Scope = collections.namedtuple("Scope", "table server_project links")
 
 
 def fleet_page(scope):
-    """The dashboard's root: one card per registered project (#1237)."""
+    """The dashboard's root: the Mission Control fleet deck (#1359) over the
+    registry (#1237). The earlier layout's cards stay below it, folded: they
+    carry the registry's own facts for a project this machine cannot read."""
     config = Config(scope.table, None)
-    body, problem = talos_settings_projects.fleet_body(scope, config.global_path)
+    body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
     config.problems.append(problem)
-    return config.document("Talos projects", scope, body, editable=False, page="fleet")
+    talos_map = talos_settings_save.load_map()
+    entries = talos_settings_projects.registry(config.global_path)[0]
+    # A variable of this process that names one checkout's file, repository,
+    # board or label is the server's own project's: it says nothing about the others.
+    theirs = {"PIPELINE_CONFIG"} | {row.env for row in scope.table if row.scope == "repo"}
+    shared = {k: v for k, v in os.environ.items() if k not in theirs}
+
+    def env_of(slug):
+        project, own = talos_settings_projects.resolve(scope, entries, slug), scope.server_project
+        env = dict(os.environ if own and own.slug == slug else shared)
+        env.pop("PIPELINE_CONFIG", None)
+        if project and project.pointed:
+            env["PIPELINE_CONFIG"] = os.path.abspath(project.path)
+        return env
+    deck = talos_mission_control.Deck(
+        os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
+        links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,
+        env_of=env_of)
+    body = deck.fleet_parts(
+        '<details class="mc-legacy"><summary>Earlier fleet layout</summary>' + body + '</details>')
+    return config.document("Talos projects", scope, body, editable=False, page="fleet",
+                           extra_header=talos_mission_control.header_extras(deck))
 
 
 def render(scope, path, query):

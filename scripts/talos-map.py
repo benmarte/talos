@@ -42,8 +42,10 @@ import urllib.parse
 
 sys.dont_write_bytecode = True  # no __pycache__ in the install
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import talos_events
 from talos_events import num
+from talos_judge import (FAILING, Judge, WEEK as RECENT_DAYS, is_blocked, open_starts, parse_stage_timeouts,
+                         parse_ts, read_events, read_lanes, read_snapshot)  # noqa: F401 (read_lanes: talos_settings_save)
+import talos_mission_control
 import talos_ui
 
 STEPS = ("validator", "pm", "dev", "review", "qa", "docs", "merge")
@@ -53,7 +55,6 @@ STEP_OF = {"validator": "validator", "pm": "pm", "developer": "dev", "reviewer":
 STEP_CLASS = {"done": " d", "running": " r", "failed": " f", "redone": " x", "notreached": ""}
 KEY = (("done", "done"), ("run", "running now"), ("fail", "failed"), ("redo", "redone after a failure"), ("todo", "not reached"))
 ISO_TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
-FAILING = {"FAIL", "CHANGES", "FINDINGS", "BLOCKED", "RESTAMP_FAIL"}
 PASSING = {"PASS", "APPROVED", "CLEAR", "CONFIRMED"}
 # Why an issue waits on a person: the tag, a fallback reason and the one step to take.
 STOP_TAG = {"owner": "owner question", "epic": "epic · split proposed", "merge": "merge failed", "blocked": "blocked"}
@@ -69,75 +70,17 @@ MERGED_SHOWN = 8
 ACTIVITY_SHOWN = 7
 ACTIVITY_MAX = 60
 TOP_SPEND = 5
-RECENT_DAYS = 7
-# A run entry the snapshot has not touched for this long is an ended run: a live
-# run writes the snapshot at every pass and stage, and no stage takes this long.
-RUN_STALE_AFTER = datetime.timedelta(hours=6)
-STAGE_TIMEOUT_S = 6 * 3600  # a stage's timeout when the config sets none
 EARLIEST = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
 LOCK_WAIT_S = 10            # how long a render waits for the registry's lock
 REG_TEXT_MAX = 200          # a registry text field (title, why, next) is cut here
 REG_NEEDS = 3               # the registry keeps this many Needs you rows
 
 
-def pid_alive(pid):
-    """Whether a process of that pid exists (a pid we may not signal does)."""
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
-        return True
-    return True
 
-
-def run_going(run, snap_ts, now):
-    """A run entry says `active`; it is going only while its pid is alive (when
-    the snapshot recorded one) and the snapshot is fresh."""
-    if not run.get("active"):
-        return False
-    if "pid" in run and run["pid"] is not None and not pid_alive(run["pid"]):
-        return False
-    return not (snap_ts and now - snap_ts > RUN_STALE_AFTER)
-
-
-def read_lanes(lanes_dir, now):
-    """(live lanes, whether any record was readable, the issues with a record of
-    any kind, live or not). Each `talos.sh run` keeps
-    one record in <state dir>/lanes/, keyed by its worktree (#878). A lane is
-    live by the `run_going` rule: its pid is alive and the record is fresh. An
-    unreadable record is ignored. Each live lane gains `n`: the digits ending
-    its worktree's directory name, else its 1-based place by worktree path."""
-    try:
-        names = sorted(os.listdir(lanes_dir))
-    except OSError:
-        return [], False, set()
-    live, seen, recorded = [], False, set()
-    for name in names:
-        rec = read_state(os.path.join(lanes_dir, name)) if name.endswith(".json") else None
-        if not rec or not num(rec.get("issue")) or not isinstance(rec.get("worktree"), str):
-            continue
-        seen = True
-        recorded.add(rec["issue"])
-        ts = parse_ts(rec.get("ts"))
-        if ts and now - ts <= RUN_STALE_AFTER and pid_alive(rec.get("pid")):
-            live.append(rec)
-    live.sort(key=lambda r: r["worktree"])
-    for i, rec in enumerate(live, 1):
-        digits = re.search(r"(\d+)$", os.path.basename(rec["worktree"].rstrip("/")))
-        rec["n"] = int(digits.group(1)) if digits else i
-    return live, seen, recorded
 
 
 def esc(v):
     return html.escape("" if v is None else str(v), quote=True)
-
-
-def read_events(path):
-    # A run_end line may carry no issue: it is still the end of a run.
-    return [d for d in talos_events.read_events(path) if num(d.get("issue")) or d.get("event") == "run_end"]
 
 
 def read_state(path):
@@ -148,12 +91,6 @@ def read_state(path):
     except (OSError, ValueError):
         return None
 
-
-def parse_ts(ts):
-    try:
-        return datetime.datetime.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
-        return None
 
 
 class Links:
@@ -233,24 +170,24 @@ def locate(provider, repo, remote, az_org, az_project):
     return "/".join(named if len(named) > 1 else segs), key, Links(provider, base, base)
 
 
+def links_of(root, cfg):
+    """The Links of a checkout, from its config answers (`cfg(key)`) and its
+    origin remote: what `talos.sh map` passes this script for its own page."""
+    try:
+        done = subprocess.run(["git", "-C", root, "config", "--get", "remote.origin.url"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=10)
+        remote = done.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        remote = ""
+    return locate(cfg("vcs.provider") or "github", cfg("vcs.repo"), remote,
+                  cfg("vcs.azure.org_url"), cfg("vcs.azure.project"))[2]
+
+
 def link(url, text):
     return '<a href="%s">%s</a>' % (esc(url), esc(text)) if url else esc(text)
 
 
-def title_of(titles_dir, slug, n):
-    if not titles_dir:
-        return ""
-    key = re.sub(r"[^A-Za-z0-9_-]", "_", slug or "cwd")
-    path = os.path.join(titles_dir, "%s.issue.%d" % (key, n))
-    try:
-        if os.path.isfile(path) and not os.path.islink(path):
-            with open(path, errors="replace") as f:
-                first = f.read(300).splitlines()[0] if os.path.getsize(path) else ""
-            # A GitHub error body that an older reader cached is not a title (#886).
-            return "" if first.startswith("{") or '"documentation_url"' in first else first
-    except (OSError, IndexError):
-        pass
-    return ""
+title_of = talos_mission_control.title_of
 
 
 def fmt_ts(ts):
@@ -280,27 +217,6 @@ def scrub(text):
     return ISO_TS.sub(lambda m: fmt_ts(parse_ts(m.group(0))) if parse_ts(m.group(0)) else m.group(0), text)
 
 
-def open_starts(evs):
-    """stage -> (index, ts) of the stage's latest `stage_start` that has no later
-    event of its own with `event` equal to that stage: the stage running now.
-    The rule talos-status.sh uses for its running stage."""
-    start, fin = {}, {}
-    for i, e in enumerate(evs):
-        ev, role = e.get("event"), e.get("role")
-        if ev == "stage_start" and isinstance(e.get("stage"), str):
-            start[e["stage"]] = (i, e.get("ts"))
-        elif ev and ev == role and role != "orchestrator":
-            fin[role] = i
-    return {s: v for s, v in start.items() if v[0] > fin.get(s, -1)}
-
-
-def is_blocked(e):
-    """A BLOCKED verdict, or a role's own event whose summary opens with
-    `BLOCKED:` or `**BLOCKED:` (the PM stage of an epic says so only there)."""
-    if e.get("verdict") == "BLOCKED":
-        return True
-    s = str(e.get("summary") or "").lstrip()
-    return bool(e.get("event") and e.get("event") == e.get("role") and s.startswith(("BLOCKED:", "**BLOCKED:")))
 
 
 def steps(evs, opens):
@@ -357,23 +273,12 @@ def fmt_tok(t):
     return "%.2fM" % (t / 1e6) if t >= 1_000_000 else ("%dk" % round(t / 1000) if t >= 1000 else str(t))
 
 
-def parse_stage_timeouts(text):
-    """agents.roles.<role>.stage_timeout_s and agents.stage_timeout_s, as
-    `<role>=<s>,...,default=<s>` (talos.sh): a stage open longer than its
-    timeout has been ended by the agent's own wrapper, so it is not running."""
-    timeouts = {}
-    for part in text.split(","):
-        k, _, v = part.partition("=")
-        if k and re.fullmatch(r"[0-9]+", v) and int(v) >= 1:
-            timeouts[k] = int(v)
-    return timeouts
-
 
 def sub_line(tag, *bits):
     return '<div class="sub">%s%s</div>' % (tag, " · ".join(b for b in bits if b))
 
 
-class MapPage:
+class MapPage(Judge):
     """One repository's map page. `__init__` reads the records (the events log, the
     state snapshot and its collect, the live lanes); `judge` decides the state of
     each issue once; then one method per section renders it, and `render` puts the
@@ -386,20 +291,9 @@ class MapPage:
         # `talos.sh map` (the loader's own answer, never worked out here).
         self.profile = str(getattr(a, "profile", "") or "").strip()
         self.profiles = [one for one in str(getattr(a, "profiles", "") or "").split(",") if one]
-        every = read_events(a.events)
-        self.events = [e for e in every if num(e.get("issue"))]
-        self.run_end = max((t for t in (parse_ts(e.get("ts")) for e in every if e.get("event") == "run_end") if t), default=None)
-        self.snap = read_state(a.state) or {}
-        # The queue view: the collect of the run's last state read. An empty one (no
-        # snapshot, or a run that ended before it read the state) is no queue view,
-        # never an empty queue.
+        self.read_records(read_events(a.events), read_snapshot(a.state), os.path.join(os.path.dirname(a.state), "lanes"),
+                          parse_stage_timeouts(a.stage_timeouts), now)
         snap = self.snap
-        self.col = snap.get("collect") if isinstance(snap.get("collect"), dict) else {}
-        self.run = snap.get("run") if isinstance(snap.get("run"), dict) else {}
-        self.col_ts = parse_ts(snap.get("collect_ts")) if self.col else None
-        self.timeouts = parse_stage_timeouts(a.stage_timeouts)
-        self.lanes, self.lanes_seen, self.lane_issues = read_lanes(os.path.join(os.path.dirname(a.state), "lanes"), now)
-        self.live_issues = {ln["issue"] for ln in self.lanes}
         # Priority tiers, from the snapshot's own map. The collect's covers the
         # queued and in-flight issues only: a merged issue is no longer in it.
         self.prio = snap.get("priority") if isinstance(snap.get("priority"), dict) else {}
@@ -416,183 +310,6 @@ class MapPage:
 
     # ── what happened: merges, the queue, the stage of each issue ────────────
 
-    def read_merges(self):
-        """by_issue, merged, elsewhere, orphans and pr_of. Merges the provider reported
-        (`talos.sh map --refresh`, #889), for work that ran elsewhere: a merge with a
-        local `merged` event keeps its local row; any other merge of the last
-        RECENT_DAYS is a "merged elsewhere" row, keyed by its issue or, with none
-        known, by its PR."""
-        by_issue = self.by_issue = {}
-        for e in self.events:
-            by_issue.setdefault(e["issue"], []).append(e)
-        merged = self.merged = {n for n, evs in by_issue.items() if any(e.get("event") == "merged" for e in evs)}
-        local_prs = {e["pr"] for evs in by_issue.values() for e in evs if e.get("event") == "merged" and num(e.get("pr"))}
-        elsewhere, orphans = self.elsewhere, self.orphans = {}, {}
-        snap = self.snap
-        for p in snap.get("merged_remote") if isinstance(snap.get("merged_remote"), list) else []:
-            at = parse_ts(p.get("mergedAt")) if isinstance(p, dict) else None
-            if not at or not num(p.get("number")) or (self.now - at).days >= RECENT_DAYS or p["number"] in local_prs:
-                continue
-            row = {"pr": p["number"], "title": str(p.get("title") or ""), "at": at}
-            if num(p.get("issue")):
-                if p["issue"] not in merged and (p["issue"] not in elsewhere or at > elsewhere[p["issue"]]["at"]):
-                    elsewhere[p["issue"]] = row
-            else:
-                orphans[p["number"]] = row
-        merged |= set(elsewhere)
-        pr_of = self.pr_of = {}
-        for n, evs in by_issue.items():
-            for e in evs:
-                if num(e.get("pr")):
-                    pr_of[n] = e["pr"]
-        for p in self.col.get("prs") or []:
-            if isinstance(p, dict) and num(p.get("issue")) and num(p.get("n")):
-                pr_of[p["issue"]] = p["n"]
-        for n, row in elsewhere.items():
-            pr_of.setdefault(n, row["pr"])
-
-    def read_queue(self):
-        """The collect's queued, in-flight and blocked issues, and those with an open PR."""
-        col = self.col
-        self.queued = [n for n in col.get("queued") or [] if num(n)]
-        self.inflight = [n for n in col.get("inflight") or [] if num(n)]
-        self.pr_issues = [p.get("issue") for p in col.get("prs") or [] if isinstance(p, dict) and num(p.get("issue"))]
-        self.blocked = set()
-        for item in col.get("blocked") or []:
-            if isinstance(item, list) and len(item) == 2 and num(item[1]):
-                self.blocked.add(item[1] if item[0] != "PR" else next(
-                    (p.get("issue") for p in col.get("prs") or [] if isinstance(p, dict) and p.get("n") == item[1]), item[1]))
-        self.held = {n for n in col.get("held") or [] if num(n)}
-        self.pr_stage = {p["issue"]: p.get("stage") for p in col.get("prs") or []
-                         if isinstance(p, dict) and num(p.get("issue")) and isinstance(p.get("stage"), str)}
-
-    def open_stage(self, evs, past_blocked=False):
-        """(stage, start ts) of the issue's latest `stage_start` while it is open
-        (no `stage_complete` and no role event of its own for that stage after
-        it, no `blocked` after it unless `past_blocked`), else None."""
-        start = next((i for i in range(len(evs) - 1, -1, -1) if evs[i].get("event") == "stage_start"), -1)
-        if start < 0:
-            return None
-        stage = evs[start].get("stage")
-        if open_starts(evs).get(stage, (-1,))[0] != start:
-            return None
-        if any((e.get("event") == "blocked" and not past_blocked)
-               or (e.get("event") == "stage_complete" and e.get("role") == stage)
-               for e in evs[start + 1:]):
-            return None
-        return stage, parse_ts(evs[start].get("ts"))
-
-    def stalled_since(self, n, evs):
-        """(stage, start) of an open stage that no lane record vouches for and
-        that is older than its stage timeout (the role's, else the global one,
-        else 6 h), or None. A lane record is its own word: the agent's wrapper
-        ends it. A `blocked` after the start does not close it here: a fix round
-        records one and the start is still unfinished (display only; whether the
-        issue is running is `stage_running`)."""
-        op = self.open_stage(evs, past_blocked=True)
-        if not op or n in self.lane_issues or not op[1]:
-            return None
-        limit = self.timeouts.get(op[0]) or self.timeouts.get("default") or STAGE_TIMEOUT_S
-        return op if (self.now - op[1]).total_seconds() > limit else None
-
-    def running_now(self, n, evs):
-        """The one rule every row and stage bar reads for what is running now:
-        the open starts, none of them once the latest start is stalled."""
-        return {} if self.stalled_since(n, evs) else open_starts(evs)
-
-    def stage_running(self, n, evs):
-        """A stage is going only while its latest `stage_start` is open and
-        something vouches for it: its lane record when it has one (live by the
-        `run_going` rule), else a start younger than its stage timeout, newer
-        than the collect and than the last run's end (no collect: the start
-        counts)."""
-        op = self.open_stage(evs)
-        if not op:
-            return False
-        if n in self.lane_issues:
-            return n in self.live_issues
-        began = op[1]
-        return not began or not (self.stalled_since(n, evs) or (self.col_ts and began < self.col_ts)
-                                 or (self.run_end and began < self.run_end))
-
-    def judge_events(self):
-        """The collect is a read at col_ts and the log goes on after it (`done` writes
-        a stage's events after the pass read the state): an issue is judged by its
-        events since then, all of them when there is no collect. Stuck means
-        waiting on a person: a stage that ended BLOCKED:, or what the collect says
-        (a gate's block, the attempt ceiling), or an unanswered owner question.
-        A failing review or QA verdict only sends the work back to the developer:
-        that is a fix round, In progress, and so is a stage that started after the
-        last failing verdict."""
-        col, col_ts, blocked, merged = self.col, self.col_ts, self.blocked, self.merged
-        moved, running, rounds = self.moved, self.running, self.rounds = set(), set(), {}
-        for n, evs in self.by_issue.items():
-            rounds[n] = sum(1 for e in evs if e.get("event") == e.get("role") and e.get("verdict") in FAILING
-                            and e.get("verdict") != "BLOCKED")
-            if n in merged:
-                continue
-            if self.stage_running(n, evs):
-                running.add(n)
-                blocked.discard(n)
-            late = [e for e in evs if not col or (col_ts and (parse_ts(e.get("ts")) or col_ts) >= col_ts)]
-            if not late:
-                continue
-            moved.add(n)
-            said = [e for e in late if e.get("event") not in ("stage_start", "stage_complete", "run_end", "hand_note", "finding_outcome", "usage")]
-            if n in running:
-                continue
-            if said and is_blocked(said[-1]):
-                blocked.add(n)
-            elif said:
-                blocked.discard(n)
-        self.asks = {o["n"]: str(o.get("question") or "(question not readable)") for o in col.get("owners") or []
-                     if isinstance(o, dict) and num(o.get("n")) and o.get("status") == "unanswered"}
-        blocked |= set(self.asks) - merged
-        # With a collect, the log alone no longer keeps an issue in flight (#878): an
-        # issue a run closed or abandoned has events after an old collect and no
-        # live label. It stays only while the collect lists it (the lists that name
-        # an issue: `capped` names verbs), a live lane works it, or a stage runs.
-        if col:
-            listed = set(self.queued) | set(self.inflight) | set(self.pr_issues) | blocked | set(self.asks) | self.held
-            moved &= listed | running | self.live_issues
-
-    def judge(self):
-        """Read the records into the state of each issue, and the issues the page shows."""
-        self.read_merges()
-        self.read_queue()
-        self.judge_events()
-        self.recent = set()
-        for n in self.merged:
-            ts = self.merged_at(n)
-            if ts and (self.now - ts).days < RECENT_DAYS:
-                self.recent.add(n)
-        self.shown = sorted(set(self.queued) | set(self.inflight) | set(self.pr_issues) | self.blocked
-                            | self.recent | self.moved | self.running)
-        # The run state: the pill and the page header.
-        self.counts = {"Done": 0, "In progress": 0, "Stuck": 0, "Not started": 0}
-        for n in self.shown:
-            self.counts[self.state(n)] += 1
-        self.counts["Done"] += len(self.orphans)
-        self.by_state = {s: [n for n in self.shown if self.state(n) == s] for s in self.counts}
-        self.waiting = []
-        for n in self.queued:
-            if self.state(n) == "Not started" and n not in self.waiting:
-                self.waiting.append(n)
-
-    def state(self, n):
-        if n in self.merged:
-            return "Done"
-        if n in self.blocked:
-            return "Stuck"
-        if n in self.inflight or n in self.pr_issues or n in self.moved or n in self.running:
-            return "In progress"
-        return "Not started"
-
-    def merged_at(self, n):
-        """When the issue merged: its local `merged` event, else the provider's time."""
-        local = parse_ts(next((e.get("ts") for e in reversed(self.by_issue.get(n, [])) if e.get("event") == "merged"), ""))
-        return local or (self.elsewhere[n]["at"] if n in self.elsewhere else None)
-
     def tokens(self, n):
         """The issue's recorded tokens, or None when no event carried a number.
 
@@ -607,21 +324,11 @@ class MapPage:
         vals = [v for v in vals if v is not None]
         return sum(vals) if vals else None
 
-    def stuck_reason(self, n):
-        if n in self.asks:
-            return self.asks[n].strip().splitlines()[0][:200] if self.asks[n].strip() else ""
-        for e in reversed(self.by_issue.get(n, [])):
-            if e.get("event") == "blocked" or e.get("verdict") in FAILING or is_blocked(e):
-                return str(e.get("summary") or e.get("verdict") or "").splitlines()[0][:200] if (e.get("summary") or e.get("verdict")) else ""
-        return ""
-
     # ── the header and the tiles ─────────────────────────────────────────────
 
     def header_html(self):
         now, run, lanes = self.now, self.run, self.lanes
-        # A lane record is the word of a `talos.sh run` (#878); with none at all (a
-        # session driven by `talos.sh next` writes none) the snapshot's run entry decides.
-        self.going = bool(lanes) if self.lanes_seen else run_going(run, parse_ts(self.snap.get("ts")), now)
+        self.going = self.run_is_going()
         if self.going:
             began = parse_ts(run.get("started"))
             pill = '<span class="pill live"><span class="dot"></span>Run going%s%s</span>' % (
@@ -638,9 +345,18 @@ class MapPage:
         # Order (#1339): brand, project switcher, title, run pill, tabs and the
         # profile control on the left; the updated meta and the theme switch
         # (last) on the right, where .meta's auto margin pushes them.
-        return '<header>%s%s<h1>%s</h1>%s%s%s<span class="meta">updated %s · reloads every %d s</span>%s</header>' % (
-            talos_ui.brand_html(), self.switcher_html(), esc(self.slug), pill,
-            self.tabs_html(), self.profile_html(), esc(when(now, now)), RELOAD_S, talos_ui.theme_links())
+        deck = getattr(self, "deck", None)
+        mark = talos_mission_control.mark
+        lanes_chip = talos_mission_control.lanes_piece(
+            len(deck.lanes()) if deck else len(lanes), deck.max_lanes() if deck else 4)
+        # The literal <header> stays: the page's tests read the header block by
+        # it. The contents wrapper is display:contents, so the flex layout of
+        # header{...} is unchanged.
+        return ('<header><div class="mc-contents" data-part="header">%s%s<h1>%s</h1>%s%s%s%s%s%s</div></header>' % (
+            mark(talos_ui.brand_html(), "brand"), mark(self.switcher_html(), "switcher"),
+            esc(self.slug), pill, mark(self.tabs_html(), "tabs"), mark(self.profile_html(), "profile"),
+            talos_mission_control.meta_piece(when(now, now), RELOAD_S), lanes_chip,
+            mark(talos_ui.theme_links(), "theme")))
 
     def profile_html(self):
         """The header's profile control (#1339), right after the tabs: the
@@ -788,11 +504,6 @@ class MapPage:
         if all(sts[s] in ("done", "redone") for s in STEPS[:-1]) and sts["merge"] == "notreached":
             return "merge"
         return "blocked"
-
-    def stuck_at(self, n):
-        """When the issue stopped: its latest event, else the state read."""
-        evs = self.by_issue.get(n, [])
-        return (parse_ts(evs[-1].get("ts")) if evs else None) or self.col_ts
 
     def needs_entry(self, n):
         """A Needs you row for the registry: the text the page shows, not HTML."""
@@ -1009,13 +720,21 @@ class MapPage:
     # ── the page and the registry facts ──────────────────────────────────────
 
     def render(self):
-        """The page body: header, note, tiles, next step, the main column and the aside."""
+        """The page body: header, the Mission Control deck (#1359), note, tiles,
+        next step, the main column and the aside."""
+        self.deck = talos_mission_control.Deck(
+            self.a.home, self.now, only=self.slug,
+            roots={self.slug: self.a.root or self.a.repo or os.getcwd()},
+            events=self.a.events, state=os.path.dirname(self.a.state),
+            config_sh=os.path.join(self.a.scripts, "pipeline-config.sh") if self.a.scripts else None,
+            links=lambda p: self.links, titles=self.a.titles or "")
         header, note = self.header_html(), self.note_html()
         column = "".join((self.needs_section(), self.flight_section(), self.queue_section(), self.merged_section()))
         nxt_bar = self.next_bar()
         aside = self.aside_html()
         tiles = self.tiles_html()  # after the aside: it reads the spend the aside computed
-        return "".join([header, note, tiles, nxt_bar, '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div>"])
+        return "".join([header, self.deck.dashboard_parts(), '<div class="mc-below">', note, tiles, nxt_bar,
+                        '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div></div>"])
 
     def facts(self):
         """What a card, or a redraw from outside the checkout, needs (#903): the
@@ -1186,7 +905,7 @@ def registry_lock(path, wait=LOCK_WAIT_S):
 # unless the embedder pins data-theme="light", under data-theme="dark", and via
 # the #ui-dark fragment (the map page has no scripts; the fragment survives the
 # meta refresh).
-CSS = talos_ui.MAP_CSS
+CSS = talos_ui.MAP_CSS + talos_mission_control.MC_CSS
 
 
 def doc(title, body, refresh=False):
