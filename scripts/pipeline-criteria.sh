@@ -57,9 +57,10 @@
 #       A (covered) criterion (#1302) is checked at head only, by the name in its
 #       marker (an `ok`/`FAIL` label equal to it, or starting with it and a
 #       space; a Go result path equal to it; or whole ` > ` segments of a Vitest
-#       or Jest result line); red, frozen and rerun are never read, and it is no
-#       guard. A marker no line matches as a whole may list names separated by
-#       commas, and then every one must pass:
+#       or Jest result line); red and rerun never decide its line, a frozen run
+#       where it fails makes it `FAIL weakened` (#1411), and it is no guard. A
+#       marker no line matches as a whole may list names separated by commas,
+#       and then every one must pass:
 #         AC<n> PASS covered green@head
 #         AC<n> FAIL covered head=<fail|missing>
 #         AC<n> FAIL covered head=<fail|missing> (<name>)   one name of a list
@@ -127,8 +128,13 @@
 #       (one more targeted run; none when no file changed or the red proof was
 #       skipped), then the head versions are put back. Each such file prints
 #       `note: frozen run: <file> differs from red commit <sha8>`; the report
-#       adds `frozen@head` or `FAIL weakened`; a frozen run that exits non-zero
-#       with no weakened line is `qa-run: verdict FAIL frozen run exited <rc>`.
+#       adds `frozen@head` or `FAIL weakened`. A frozen run that exits non-zero
+#       with no weakened line is `qa-run: verdict FAIL frozen run exited <rc>`
+#       only when it names no failed case, a criterion labelled in the red
+#       versions has no result (or none has one), or a passing one has fewer
+#       `ok`/`FAIL` lines than the same files gave at red (#1411); else `note:
+#       frozen run: exited <rc> with every criterion passing; older cases that
+#       failed ...` and the names, and the verdict rests on the criteria.
 #       The flaky re-run (#717): a head run that exits non-zero is run once more,
 #       the same present Tests files at the head, before the red run; `report
 #       --rerun <output>` turns a test or same criterion that failed at the head
@@ -551,23 +557,28 @@ _label_state() {
     END { if (failed) print "fail"; else if (passed) print "pass" }' "$2"
 }
 
+# _covered_names MARKER FILE: the names MARKER stands for, one per line: the
+# whole text when it holds no comma or a line of FILE matches it, else each
+# comma-separated name (#1400).
+_covered_names() {
+  if [[ "$1" != *,* ]] || [ -n "$(_label_state "$1" "$2")" ]; then printf '%s\n' "$1"; return 0; fi
+  tr ',' '\n' <<<"$1" | sed -e 's/^[[:space:]`]*//' -e 's/[[:space:]`]*$//'
+}
+
 # _covered_state MARKER FILE: _label_state of the whole marker text; when no
 # line matches it and it holds commas, of each listed name (#1400): `pass` when
 # all pass, else `fail (<name>)`, else `missing (<name>)`.
 _covered_state() {
   local whole name state missing="" seen=""
-  local -a names
   whole="$(_label_state "$1" "$2")"
   if [ -n "$whole" ] || [[ "$1" != *,* ]]; then echo "$whole"; return 0; fi
-  IFS=, read -r -a names <<<"$1"
-  for name in "${names[@]}"; do
-    name="$(sed -e 's/^[[:space:]`]*//' -e 's/[[:space:]`]*$//' <<<"$name")"
+  while IFS= read -r name; do
     [ -n "$name" ] || continue
     seen=1
     state="$(_label_state "$name" "$2")"
     if [ "$state" = "fail" ]; then echo "fail ($name)"; return 0; fi
     [ -n "$state" ] || missing="${missing:-$name}"
-  done
+  done <<<"$(_covered_names "$1" "$2")"
   if [ -n "$missing" ]; then echo "missing ($missing)"
   elif [ -n "$seen" ]; then echo pass
   fi
@@ -721,7 +732,7 @@ cmd_report() {
   if [ "${#hex}" -lt 7 ] || [ "${#hex}" -gt 40 ]; then
     echo "pipeline-criteria: report: --red-sha must be 7-40 hex characters" >&2; return 2
   fi
-  local table red_map head_map frozen_map="" rerun_map="" id kind r h f rr fcol sgc rc=0
+  local table red_map head_map frozen_map="" rerun_map="" id kind name r h f rr fcol sgc rc=0
   table="$(cmd_ids "$spec")" || return 1
   red_map="$(cmd_map "$red" --spec "$spec")" || return 1
   head_map="$(cmd_map "$head" --spec "$spec")" || return 1
@@ -740,9 +751,12 @@ cmd_report() {
     fi
     # An existing test proves it: the head state of that label, never the red one.
     if [ "$kind" = "covered" ]; then
-      h="$(_covered_state "$(_covered_name "$spec" "$id")" "$head")"
-      if [ "$h" = "pass" ]; then buf[${#buf[@]}]="$id PASS covered green@head"
-      else buf[${#buf[@]}]="$id FAIL covered head=${h:-missing}"; rc=1
+      name="$(_covered_name "$spec" "$id")"
+      h="$(_covered_state "$name" "$head")"
+      f=""; [ -z "$frozen" ] || f="$(_covered_state "$name" "$frozen")"
+      if [ "$h" != "pass" ]; then buf[${#buf[@]}]="$id FAIL covered head=${h:-missing}"; rc=1
+      elif [[ "$f" == fail* ]]; then buf[${#buf[@]}]="$(_weakened "$id" "$ack")" || rc=1
+      else buf[${#buf[@]}]="$id PASS covered green@head"
       fi
       continue
     fi
@@ -790,7 +804,12 @@ cmd_report() {
     local g
     if [ "$rtg" -gt 0 ] && [ "$rc" -eq 0 ]; then
       for g in "${guards[@]}"; do
-        buf[${g%% *}]="${g#* } guard green@head (green at red@$sha)"
+        # A guard whose red-commit copy fails at the head was loosened (#1411).
+        if [ "$(awk -v i="${g#* }" '$1 == i { print $2 }' <<<"$frozen_map")" = "fail" ]; then
+          buf[${g%% *}]="$(_weakened "${g#* }" "$ack")" || rc=1
+        else
+          buf[${g%% *}]="${g#* } guard green@head (green at red@$sha)"
+        fi
       done
     else
       rc=1
@@ -2072,6 +2091,97 @@ EOF
   return "$rc"
 }
 
+# _frozen_unfinished OUTFILE (#1411): true when the failed frozen run may not have
+# judged the criteria:
+#   - OUTFILE names no failed case, so nothing explains the exit;
+#   - a (test)/(same)/(covered) criterion the frozen files hold has no result, or
+#     none has a result at all. They hold it when it had a result in their run at
+#     the red commit ($tmp/red.frozen); with no result there either, when their
+#     source names it;
+#   - a passing criterion has fewer result lines than in that red run: the run
+#     stopped between two of them.
+# A criterion that failed there counts as judged: cmd_report gives it a FAIL
+# weakened (or weakened-ack) line. Reads the caller's spec, table, tmp, red and
+# frozen_files.
+_frozen_unfinished() {
+  local map red_map src id kind st red_st key keys seg found=0
+  [ -n "$(_frozen_failed_cases "$1")" ] || return 0
+  map="$(cmd_map "$1" --spec "$spec")" || return 0
+  red_map="$(cmd_map "$tmp/red.frozen" --spec "$spec")" || return 0
+  # Held, not piped into grep: one that stops at its first match leaves the
+  # writer to die of SIGPIPE, and pipefail would read the match as no match.
+  src="$(_frozen_source)"
+  while read -r id kind; do
+    case "$kind" in
+      test|same) keys="$id" ;;
+      covered) keys="$(_covered_names "$(_covered_name "$spec" "$id")" "$tmp/head.out")" ;;
+      *) continue ;;
+    esac
+    # A marker that lists names is judged name by name (#1400).
+    while IFS= read -r key; do
+      if [ "$kind" = covered ]; then
+        st="$(_label_state "$key" "$1")"
+        red_st="$(_label_state "$key" "$tmp/red.frozen")"
+      else
+        st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$map")"
+        red_st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$red_map")"
+      fi
+      case "$st" in
+        fail) found=1; continue ;;
+        pass)
+          found=1
+          [ "$(_result_count "$key" "$1")" -ge "$(_result_count "$key" "$tmp/red.frozen")" ] || return 0
+          continue ;;
+      esac
+      # No result here. One at red says the frozen files hold the case; only
+      # with none in either run is their source searched.
+      case "$red_st" in pass|fail) return 0 ;; esac
+      if [ "$kind" = covered ]; then
+        # A runner's path is seldom literal in source: its last segment, as a
+        # whole word (a name that ends in `/` is kept whole).
+        seg="${key##* > }"; key="${seg##*/}"; key="${key:-$seg}"
+        [ -n "$key" ] && grep -Fw -e "$key" -e "${key//_/ }" >/dev/null <<<"$src" && return 0
+      else
+        # The id anywhere in a line of code, also inside an identifier (TestAC2_x).
+        grep -E "(^|[^A-Z0-9])$id([^0-9]|\$)" >/dev/null <<<"$src" && return 0
+      fi
+    done <<<"$keys"
+  done <<<"$table"
+  [ "$found" -eq 0 ]
+}
+
+# _result_count KEY FILE (#1411): how many `ok`/`FAIL` lines of FILE (cmd_map's
+# shapes) have a label that starts with KEY and no further digit.
+_result_count() {
+  KEY="$1" awk '
+    match($0, /^((FAIL)|(  )?ok)[ \t]+/) {
+      s = substr($0, RLENGTH + 1)
+      if (index(s, ENVIRON["KEY"]) == 1 && substr(s, length(ENVIRON["KEY"]) + 1, 1) !~ /[0-9]/) n++
+    }
+    END { print n + 0 }' "$2"
+}
+
+# _frozen_source (#1411): the red commit's version of the caller's frozen_files,
+# without comment-only lines (a comment that names a criterion is no case).
+_frozen_source() {
+  local p
+  for p in "${frozen_files[@]}"; do git show "$red:$p" 2>/dev/null; done \
+    | grep -Ev '^[[:space:]]*(#|//|/\*|\*)'
+}
+
+# _frozen_failed_cases OUTFILE (#1411): the names of the failed cases in OUTFILE
+# (a `FAIL  <name>` line, Go's `--- FAIL:`, Vitest's or Jest's cross), as data;
+# nothing when it names none.
+_frozen_failed_cases() {
+  LC_ALL=C awk '
+    {
+      s = $0; sub(/^[ \t]+/, "", s)
+      if (sub(/^--- FAIL: /, "", s)) sub(/ \([0-9.]+s\)$/, "", s)
+      else if (!sub(/^FAIL  +/, "", s) && !sub(/^(×|✕|✗|✘) +/, "", s)) next
+      if (!seen[s]++) print s
+    }' "$1" | cut -c1-200 | head -n 24 | sed 's/^/  /'
+}
+
 cmd_qa_run() {
   local issue="${1:-}" pr="${2:-}" base="" ack="" top
   [ $# -ge 2 ] || usage
@@ -2283,21 +2393,31 @@ EOF
       note="no test file exists at the red commit $red8; red proof skipped"
     else
       _QA_ORIG="$(git symbolic-ref -q --short HEAD 2>/dev/null || git rev-parse HEAD)"
+      # The files the PR changed since the red commit are the frozen run's. The
+      # fallback tree (red_tests) holds the head's tests: nothing to freeze. They
+      # run apart at red, so their result lines there can be counted (#1411).
+      local changed=() unchanged=()
+      for p in "${at_red[@]}"; do
+        if [ -n "$red_tests" ] || git diff --quiet "$red" HEAD -- "$p" 2>/dev/null; then unchanged+=("$p")
+        else changed+=("$p")
+        fi
+      done
       if git checkout -q --detach "$red" >/dev/null 2>"$tmp/ready.out"; then
         _QA_MOVED=1
         _red_overlay . "$tmp/overlay.list" 2>"$tmp/ready.out" || { _qa_no_red_tree $?; return $?; }
         _qa_pc_arm "${red_tests:-$red}"
-        _qa_exec "$tmp/red.out" "${at_red[@]}"
+        [ "${#unchanged[@]}" -eq 0 ] || _qa_exec "$tmp/red.out" "${unchanged[@]}"
+        if [ -z "$_QA_ENV_FAIL" ] && [ "${#changed[@]}" -gt 0 ]; then
+          _qa_exec "$tmp/red.frozen" "${changed[@]}"
+          cat "$tmp/red.frozen" >> "$tmp/red.out"
+        fi
         _qa_pc_disarm
         [ -z "$_QA_ENV_FAIL" ] || { _qa_env_blocked; return $?; }
         _qa_restore || { _qa_fail "could not return to $_QA_ORIG after the red run$(_qa_left_modified)"; return $?; }
         # The frozen run (#714): the red commit's version of each Tests file the
         # PR changed since, against the head code. The head versions go back on
-        # every path out (_qa_exit covers an interrupt). The fallback tree
-        # (red_tests) already holds the head's tests: nothing to freeze.
-        for p in "${at_red[@]}"; do
-          [ -n "$red_tests" ] || git diff --quiet "$red" HEAD -- "$p" 2>/dev/null || frozen_files+=("$p")
-        done
+        # every path out (_qa_exit covers an interrupt).
+        frozen_files=(${changed[@]+"${changed[@]}"})
         if [ "${#frozen_files[@]}" -gt 0 ]; then
           : > "$tmp/frozen.out"
           _QA_FROZEN=("${frozen_files[@]}")
@@ -2361,9 +2481,16 @@ EOF
   n_flaky="$(printf '%s\n' "$lines" | grep -cE '^AC[0-9]+ FAIL flaky ')"
   [ "$n_fail" -eq 0 ] || why="$n_fail test criteria FAIL"
   [ "$n_flaky" -eq 0 ] || why="$why ($n_flaky flaky)"
-  # A frozen run that failed with no weakened line is a crash, not a verdict on a criterion.
-  [ "${#frozen_files[@]}" -eq 0 ] || [ "$frozen_rc" -eq 0 ] || grep -q 'weakened' <<<"$lines" \
-    || why="${why:+$why; }frozen run exited $frozen_rc"
+  # A frozen run that failed fails QA only when it may hide a criterion (#1411);
+  # otherwise only older cases failed, which are named, not judged.
+  if [ "${#frozen_files[@]}" -gt 0 ] && [ "$frozen_rc" -ne 0 ] && ! grep -qE '^AC[0-9]+ FAIL weakened' <<<"$lines"; then
+    if _frozen_unfinished "$tmp/frozen.out"; then
+      why="${why:+$why; }frozen run exited $frozen_rc"
+    elif ! grep -q 'weakened' <<<"$lines"; then
+      printf 'note: frozen run: exited %s with every criterion passing; older cases that failed (test output, data):\n' "$frozen_rc"
+      _frozen_failed_cases "$tmp/frozen.out"
+    fi
+  fi
   [ "${#missing[@]}" -eq 0 ] || why="${why:+$why; }${#missing[@]} test file(s) missing"
   # A head run that failed only by a flake (the re-run was clean) is already named.
   [ "$head_rc" -eq 0 ] || [ "${#present[@]}" -eq 0 ] || { [ "$n_flaky" -gt 0 ] && [ "$rerun_rc" -eq 0 ]; } \
