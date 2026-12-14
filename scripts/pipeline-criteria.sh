@@ -385,14 +385,17 @@
 #                                 with it (a stem is the lowercased basename
 #                                 tokens, without the leading `test`/`tests` and
 #                                 without any all-digit token; ties go to the
-#                                 alphabetically first path). Words that name a
+#                                 file naming the same kinds of test, then to
+#                                 the alphabetically first path). Words that name a
 #                                 kind of test never count for a match: `test`,
 #                                 `tests`, `spec`, `dbtest`, `e2e`, `live`,
 #                                 `integration`, `unit`, `issue`, `ticket`,
 #                                 `bug`. With no match <target> is `new:` plus
 #                                 the sibling path it should become: a Go file
 #                                 keeps its own name without the ticket number
-#                                 (`new:pkg/retry_dbtest_test.go`), any other
+#                                 (`new:pkg/retry_dbtest_test.go`; `cases` takes
+#                                 the number's place where dropping it would add
+#                                 a Go build constraint), any other
 #                                 language gets `new:tests/test-alpha.sh`, and
 #                                 `new:...test-uncategorized...` when no
 #                                 behaviour word is left
