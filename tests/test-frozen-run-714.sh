@@ -223,6 +223,9 @@ assert_eq "1" "$RC" "AC10 qa-run: exit 1"
 #   silent once the code is there, exit 2 before any result (a compile error)
 #   part   AC1 reports, then exit 2 before AC2
 #   both   AC2 needs `legacy` too and fails beside an older case
+#   half   both ids report, then exit 2 before AC1's second assertion
+#   halfold  as half, with an older case failing before the stop
+#   big    as part with an older case failing first, and 200 KB of code after AC2
 LONG="$(printf 'x%.0s' $(seq 1 300))"
 write_cases() {
   {
@@ -231,9 +234,16 @@ write_cases() {
     [ "$2" != silent ] || printf '! has hello || has legacy || exit 2\n'
     printf 'if has hello; then echo "  ok  AC1 greet prints hello"; else echo "FAIL  AC1 greet prints hello"; rc=1; fi\n'
     [ "$2" != part ] || printf '! has hello || has legacy || exit 2\n'
+    [ "$2" != big ] || printf 'has legacy || { echo "FAIL  greet reads the old config"; rc=1; }\n! has hello || has legacy || exit 2\n'
     case "$2" in
       both) printf 'if has legacy; then echo "  ok  AC2 greet keeps its flag"; else echo "FAIL  AC2 greet keeps its flag"; rc=1; fi\n' ;;
       *) printf 'if has hello; then echo "  ok  AC2 greet keeps its flag"; else echo "FAIL  AC2 greet keeps its flag"; rc=1; fi\n' ;;
+    esac
+    [ "$2" != halfold ] || printf 'has legacy || { echo "FAIL  greet reads the old config"; rc=1; }\n'
+    case "$2" in
+      half|halfold)
+        printf '! has hello || has legacy || exit 2\n'
+        printf 'if has hello; then echo "  ok  AC1 greet ends its line"; else echo "FAIL  AC1 greet ends its line"; rc=1; fi\n' ;;
     esac
     if [ "$2" = new ]; then
       printf 'echo "  ok  greet reads the old config"\n'
@@ -241,9 +251,11 @@ write_cases() {
       printf 'has legacy || { echo "FAIL  greet reads the old config"; echo "FAIL  greet %s"; rc=1; }\n' "$LONG"
     fi
     printf 'exit $rc\n'
+    [ "$2" != big ] || awk 'BEGIN { for (i = 0; i < 4000; i++) print ": pad-pad-pad-pad-pad-pad-pad-pad-pad-pad-pad" }'
   } > "$1"
 }
 two_spec() { spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 greet keeps its flag (test)' '' "$TL"; }
+covered_spec() { spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 keeps the flag (covered: AC2 greet keeps its flag)' '' "$TL"; }
 from_base() {  # a fresh repo with the branch back on the base, for its own commits
   new_repo check check hello
   git checkout -q -B "$BR" origin/main
@@ -280,6 +292,40 @@ qa_run --ack-changed "changed on purpose"
 assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run --ack-changed does not pass a run with no results"
 cases_repo part new; two_spec; qa_run
 assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run: a crash after AC1 and before AC2 is a FAIL"
+
+# One result for an id is not every result it has: the run stops between two.
+cases_repo half new; two_spec; qa_run
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run: a stop with no failed case named is a FAIL"
+assert_eq "1" "$RC" "AC62 qa-run: a silent stop exits 1"
+cases_repo halfold new; two_spec; qa_run
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run: fewer results for AC1 than at red is a FAIL"
+assert_eq "1" "$RC" "AC62 qa-run: fewer results than at red exits 1"
+
+# The red count is the changed files' own: an unchanged file's AC1 is not owed.
+from_base
+write_cases tests/test-greet.sh old
+printf '#!/usr/bin/env bash\nif grep -q hello feature.txt 2>/dev/null; then echo "  ok  AC1 more"; else echo "FAIL  AC1 more"; exit 1; fi\n' > tests/test-more.sh
+commit_all "test(#7): AC1 AC2 (red first)"
+write_cases tests/test-greet.sh new
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 greet keeps its flag (test)' '' '**Tests:** `tests/test-greet.sh` `tests/test-more.sh`'
+qa_run
+assert_contains "$OUT" "qa-run: verdict PASS" "AC61 qa-run: an unchanged file's results are not owed by the frozen run"
+
+# GNU grep stops at its first match when stdout is /dev/null, so a writer piped
+# into it dies of SIGPIPE; this grep does the same on every host.
+REAL_GREP="$(command -v grep)"
+GNUGREP="$(mktemp -d)"; [ -d "$GNUGREP" ] || exit 1
+printf '#!/usr/bin/env bash\n[ /dev/stdout -ef /dev/null ] && exec %q -q "$@"\nexec %q "$@"\n' "$REAL_GREP" "$REAL_GREP" > "$GNUGREP/grep"
+chmod +x "$GNUGREP/grep"
+OLD_PATH="$PATH"
+for how in two_spec covered_spec; do
+  cases_repo big new; "$how"
+  PATH="$GNUGREP:$OLD_PATH"; qa_run; PATH="$OLD_PATH"
+  assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run ($how):a long frozen file still names the criterion with no result"
+done
+rm -rf "${GNUGREP:?}"
 
 # The only changed file holds no criterion's label.
 from_base
@@ -329,7 +375,6 @@ qa_run --ack-changed "the flag is gone on purpose"
 assert_contains "$OUT" "AC2 weakened-ack" "AC63 qa-run --ack-changed: a loosened guard is weakened-ack"
 assert_eq "0" "$RC" "AC63 qa-run --ack-changed: a loosened guard passes with a reason"
 
-covered_spec() { spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 keeps the flag (covered: AC2 greet keeps its flag)' '' "$TL"; }
 loose_repo always; covered_spec; qa_run
 assert_contains "$OUT" "AC2 FAIL weakened (red-commit test fails at head)" "AC63 qa-run: a loosened covered test is weakened"
 assert_eq "1" "$RC" "AC63 qa-run: a loosened covered test exits 1"
