@@ -5,7 +5,8 @@
 // by the absolute TALOS_HOME, next to a generated manifest.json. The plugin holds
 // no token and makes no network call: it reads maps/index.json, the map pages and
 // maps/.refresh/<file>.json, and spawns the one declared process,
-// scripts/talos-buzz.sh <redraw|refresh|forget|open> <slug> or open-url <slug> <url>.
+// scripts/talos-buzz.sh <redraw|refresh|forget|open> <slug>, open <slug> <page> or
+// open-url <slug> <url>. It never receives the served dashboard's URL or token.
 //
 // Layout: pure helpers (exported for tests), createStore (all state and every
 // spawn, no React), the components (thin views over the store), apply.
@@ -16,12 +17,13 @@ const TALOS_HOME = "__TALOS_HOME__";
 const MAPS = TALOS_HOME + "/maps";
 const PROCESS_ID = "talos";
 const PAGE_ID = "talos.map";
-// Why the map frame has no popups and no scripts (#917): Buzz opens no new
-// windows, and its CSP (script-src 'self') applies to a srcdoc frame too, so an
-// inline script in the map cannot relay a click either. `allow-same-origin`
-// without `allow-scripts` lets this plugin read the frame's document and handle
-// its clicks (openUrl below) while the map itself still runs no code.
-const SANDBOX = "allow-same-origin";
+// The map frame's sandbox (#917, #1391). Buzz opens no new windows, so this
+// plugin handles the frame's clicks from outside, which needs `allow-same-origin`.
+// WebKit, which Buzz uses on macOS, also runs no listener in a frame without
+// `allow-scripts`, ours included. So the frame gets both, and what stops a script
+// in the map is the page's own CSP (default-src 'none'): a page without it is
+// never framed (stopsScripts below).
+const SANDBOX = "allow-same-origin allow-scripts";
 const FILE_RE = /^[A-Za-z0-9._-]+\.html$/;
 const LAST_KEY = "talos.map.last";
 
@@ -149,39 +151,88 @@ export function prepareFrame(html, theme) {
   return out;
 }
 
-// The map frame runs no code (see SANDBOX), so the plugin handles its clicks from
-// outside, on the frame's document: an http(s) link opens through openUrl, a
-// #fragment link scrolls that element of the frame into view, every other link
-// does nothing. Middle-click opens an http(s) link the same way. Called on every
+// Whether the page's own policy stops every script in it, the one thing that does
+// once the frame has `allow-scripts`. Only the shape talos-map.py writes passes:
+// doctype, <html>, <head> and then <meta> tags, so nothing that could run or hide
+// the policy stands before it. One of those metas is a CSP with exactly
+// default-src 'none', and none sets a script-src. HTML's whitespace only: any
+// other character ends the head, and a CSP in the body is ignored. An entity in
+// a policy could spell a directive, so it fails too.
+export function stopsScripts(html) {
+  const ws = "[ \\t\\n\\f\\r]";
+  const attr = "(?:" + ws + "+[^ \\t\\n\\f\\r\"'<>/=]+(?:" + ws + "*=" + ws + "*(?:\"[^\"]*\"|'[^']*'|[^ \\t\\n\\f\\r\"'=<>`]+))?)";
+  const s = String(html);
+  const open = new RegExp("^" + ws + "*<!doctype html>" + ws + "*<html" + attr + "*" + ws + "*>" + ws + "*<head>", "i").exec(s);
+  if (!open) return false;
+  const meta = new RegExp(ws + "*<meta(" + attr + "*)" + ws + "*/?>", "iy");
+  meta.lastIndex = open[0].length;
+  let found = false;
+  let m;
+  while ((m = meta.exec(s))) {
+    const attrs = {};
+    for (const a of m[1].matchAll(/([^ \t\n\f\r"'<>/=]+)(?:[ \t\n\f\r]*=[ \t\n\f\r]*(?:"([^"]*)"|'([^']*)'|([^ \t\n\f\r"'=<>`]+)))?/g)) {
+      const name = a[1].toLowerCase();
+      if (!(name in attrs)) attrs[name] = a[2] ?? a[3] ?? a[4] ?? "";
+    }
+    if ((attrs["http-equiv"] || "").toLowerCase() !== "content-security-policy") continue;
+    const policy = attrs.content || "";
+    if (policy.includes("&")) return false;
+    const directives = policy.split(";").map((d) => d.toLowerCase().split(/[ \t\n\f\r]+/).filter(Boolean));
+    if (directives.some((d) => d[0] && d[0].startsWith("script-src"))) return false;
+    const fallback = directives.find((d) => d[0] === "default-src");
+    if (fallback && fallback.length === 2 && fallback[1] === "'none'") found = true;
+  }
+  return found;
+}
+
+// The dashboard page a link of Talos's own names, or null: `/`, `/global`,
+// `/project/<slug>`, `/map/<file>`, and a bare <file>.html, which is a map page.
+export function talosPage(href) {
+  if (href === "/" || href === "/global" || /^\/project\/[^?#]+$/.test(href)) return href;
+  const file = href.startsWith("/map/") ? href.slice("/map/".length) : href;
+  return validFile(file) ? "/map/" + file : null;
+}
+
+// The pages switch panels with CSS :target, so the frame's fragment has to
+// change. True when the element it names exists.
+function showFragment(doc, href) {
+  let id = href.slice(1);
+  try { id = decodeURIComponent(id); } catch (e) { /* keep the raw fragment */ }
+  if (!id || !doc.getElementById(id)) return false;
+  doc.location.hash = href;
+  return true;
+}
+
+// The plugin handles the frame's clicks from outside, on the frame's document:
+// an http(s) link goes to on.url, a link to a Talos page to on.page, a #fragment
+// link sets the frame's fragment (and is told to on.fragment), every other link
+// does nothing. Middle-click opens the first two the same way. Called on every
 // load of the frame, since a redraw replaces srcDoc and so the document.
-export function attachFrameClicks(doc, openUrl) {
+export function attachFrameClicks(doc, on) {
   const linkOf = (ev) => {
     let t = ev && ev.target;
     if (t && typeof t.closest !== "function") t = t.parentElement;
     return t && typeof t.closest === "function" ? t.closest("a[href]") : null;
   };
-  const isWeb = (href) => /^https?:\/\//i.test(href);
+  const follow = (href) => {
+    if (/^https?:\/\//i.test(href)) return on.url(href);
+    const page = talosPage(href);
+    if (page) on.page(page);
+  };
   doc.addEventListener("click", (ev) => {
     const a = linkOf(ev);
     if (!a) return;
     const href = String(a.getAttribute("href") || "");
     ev.preventDefault();
-    if (isWeb(href)) {
-      openUrl(href);
-    } else if (href.startsWith("#")) {
-      let id = href.slice(1);
-      try { id = decodeURIComponent(id); } catch (e) { /* keep the raw fragment */ }
-      const el = id ? doc.getElementById(id) : null;
-      if (el && typeof el.scrollIntoView === "function") el.scrollIntoView();
-    }
+    if (!href.startsWith("#")) follow(href);
+    else if (showFragment(doc, href)) on.fragment(href);
   });
   doc.addEventListener("auxclick", (ev) => {
     if (!ev || ev.button !== 1) return;
     const a = linkOf(ev);
     if (!a) return;
-    const href = String(a.getAttribute("href") || "");
     ev.preventDefault();
-    if (isWeb(href)) openUrl(href);
+    follow(String(a.getAttribute("href") || ""));
   });
 }
 
@@ -251,7 +302,8 @@ export function createStore(env) {
   const readTheme = env.theme || (() => "light");
   const storage = env.storage === undefined ? safeStorage() : env.storage;
 
-  const state = { reg: { state: "loading", entries: {}, error: "" }, view: null, confirm: null, mounted: false };
+  // fragment: the {slug, href} of the #fragment link chosen last in a map.
+  const state = { reg: { state: "loading", entries: {}, error: "" }, view: null, confirm: null, mounted: false, fragment: null };
   const projects = {};
   const listeners = new Set();
   const children = new Set();
@@ -326,7 +378,8 @@ export function createStore(env) {
   function refreshFrame(slug) {
     const p = proj(slug);
     if (p.raw === null) return;
-    const html = prepareFrame(p.raw, readTheme());
+    let html = prepareFrame(p.raw, readTheme());
+    if (!stopsScripts(html)) html = ""; // never framed; frameArea says why
     if (html !== p.frame) {
       p.frame = html;
       p.swaps += 1;
@@ -596,6 +649,7 @@ export function createStore(env) {
     if (!state.reg.entries[slug]) return;
     state.view = slug;
     state.confirm = null;
+    if (state.fragment && state.fragment.slug !== slug) state.fragment = null;
     remember(slug);
     emit();
     await loadMap(slug);
@@ -623,13 +677,14 @@ export function createStore(env) {
   function forget(slug) { enqueue({ verb: "forget", slug }); }
   function openInBrowser(slug) { enqueue({ verb: "open", slug }); }
 
-  // One link in the system browser (#917). It spawns at once, outside the queue:
-  // it reads and writes nothing, so a running refresh must not delay a click.
-  async function openUrl(slug, url) {
+  // One link in the system browser (#917): a provider URL (open-url) or a page of
+  // the served dashboard (open, #1391). It spawns at once, outside the queue: it
+  // writes no map and no record, so a running refresh must not delay a click.
+  async function openLink(verb, slug, target) {
     const mine = gen;
     const p = proj(slug);
     p.openError = "";
-    const out = await runOutcome("open-url", slug, [url]);
+    const out = await runOutcome(verb, slug, [target]);
     if (mine !== gen) return;
     if (!out.ok) p.openError = "Couldn't open the link in the browser: " + (out.failure.detail || out.failure.reason);
     emit();
@@ -686,7 +741,9 @@ export function createStore(env) {
 
   return {
     state, proj, subscribe, now, noRoot, loadRegistry, mount, unmount, retain, release,
-    showProjects, openProject, refresh, refreshAll, askForget, cancelForget, forget, openInBrowser, openUrl,
+    showProjects, openProject, refresh, refreshAll, askForget, cancelForget, forget, openInBrowser,
+    openUrl: (slug, url) => openLink("open-url", slug, url),
+    openPage: (slug, page) => openLink("open", slug, page),
     isQueued: (slug) => queue.some((j) => j.verb === "refresh" && j.slug === slug),
   };
 }
@@ -965,6 +1022,7 @@ function buildComponents(React, store) {
     if (p.raw === null && p.mapState === "missing") return h("div", { className: "tmap-empty", role: "status" }, "The map file isn't there yet. It appears after the next redraw; run `talos.sh map` in the repo to draw it now.");
     if (p.raw === null && p.mapState === "unreadable") return note("Couldn't read the map file.", "err");
     if (p.raw === null) return note("Loading the map…");
+    if (!p.frame) return note("This map page has no policy that stops scripts, so the plugin doesn't show it. Refresh draws it again.", "err");
     return h("div", { key: "framebox", className: "tmap-frame" },
       p.reading ? h("div", { key: "bar", className: "tmap-bar", role: "progressbar", "aria-label": "Reading " + providerOf(state.reg.entries[slug] || {}).name }) : null,
       h("iframe", {
@@ -973,7 +1031,13 @@ function buildComponents(React, store) {
           const frame = e && (e.currentTarget || e.target);
           let doc = null;
           try { doc = frame && frame.contentDocument; } catch (err) { /* not reachable: nothing to attach */ }
-          if (doc) attachFrameClicks(doc, (url) => store.openUrl(slug, url));
+          if (!doc) return;
+          attachFrameClicks(doc, {
+            url: (url) => store.openUrl(slug, url),
+            page: (page) => store.openPage(slug, page),
+            fragment: (href) => { state.fragment = { slug, href }; },
+          });
+          if (state.fragment && state.fragment.slug === slug) showFragment(doc, state.fragment.href);
         },
       }));
   }

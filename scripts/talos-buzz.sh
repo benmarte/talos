@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 # talos-buzz.sh <redraw|refresh|forget|open> <slug>  (#904)
+# talos-buzz.sh open <slug> <page>                    (#1391)
 # talos-buzz.sh open-url <slug> <url>                 (#917)
 #
 # The one narrow entry point of the Buzz plugin. Buzz's host.spawn appends the
 # caller's arguments to a declared command, so a plugin that could spawn talos.sh
 # itself could pass any verb, `run` included. This script takes five verbs, a
-# project slug (and, for open-url, one URL), checks the slug against the registry (<TALOS_HOME>/maps/index.json),
-# and runs talos.sh from the checkout the registry records, with the config it
-# records. It needs no shell profile: python3 -I, coreutils and pure shell.
+# project slug (and one dashboard page for open, one URL for open-url), checks the
+# slug against the registry (<TALOS_HOME>/maps/index.json), and runs talos.sh from
+# the checkout the registry records, with the config it records. It needs no shell
+# profile: python3 -I, coreutils and pure shell.
 #
 # Every stdout line starts `talos-buzz `; talos.sh's own stdout is never echoed.
 # Exit status: 0 for done and busy, 1 for failed, 2 for usage and error.
 # The registry is read here and never written (talos.sh map --forget writes it);
 # a refresh writes only maps/.refresh/<file>.lock and <file>.json.
+# open opens a page of the served dashboard (`talos.sh ui`) in the system browser,
+# <page> or the project's own /map/<file>: `/`, `/global`, `/project/<slug>` of a
+# registry key or `/map/<file>` of a registry entry, nothing else. With no
+# dashboard running it starts one, detached and in a session of its own, and waits
+# for its record (at most TALOS_BUZZ_UI_WAIT_S seconds, default 20); that server
+# exits when idle, so there is still no daemon. The URL carries the server's
+# token: it goes to the opener and into no line this script prints.
 # open-url opens one http(s) link in the system browser: Buzz opens no popups and
 # its plugin API has no open-URL call, so every link the plugin shows comes here.
 # It runs the opener only for a URL Talos drew for that project (an href of the
@@ -39,7 +48,8 @@ trap 'exit 130' INT HUP
 [ "$#" -ge 2 ] || die usage
 VERB="$1"; SLUG="$2"; URL=""
 case "$VERB" in
-  redraw | refresh | forget | open) [ "$#" -eq 2 ] || die usage ;;
+  redraw | refresh | forget) [ "$#" -eq 2 ] || die usage ;;
+  open) [ "$#" -le 3 ] || die usage ;;
   open-url) [ "$#" -eq 3 ] || die usage; URL="$3" ;;
   *) die usage ;;
 esac
@@ -50,10 +60,11 @@ case "$HOME_DIR" in /*) ;; *) HOME_DIR="$PWD/$HOME_DIR" ;; esac
 
 # The slug check: an exact registry key, an entry that points at a checkout, a
 # config that is a file, and (refresh and open) a file name that is a plain page.
-# Prints `root=`, `config=` and `file=` lines, or `error <reason>` and exits 1.
-# Values go in as argv and come out validated: no control characters.
+# For open also the page check: a dashboard page of the registry, rebuilt here.
+# Prints `root=`, `config=`, `file=` and `page=` lines, or `error <reason>` and
+# exits 1. Values go in as argv and come out validated: no control characters.
 CHECK='
-import json, os, re, sys
+import json, os, re, sys, urllib.parse
 path, slug, verb = sys.argv[1:4]
 def bad(why):
     print("error " + why)
@@ -82,11 +93,30 @@ if cfg is not None and (not isinstance(cfg, str) or ctl(cfg) or not os.path.isab
 name = e.get("file")
 if verb in ("refresh", "open", "open-url") and not (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._-]+\.html", name)):
     bad("file-invalid")
+page = ""
+if verb == "open":
+    page = sys.argv[4] if len(sys.argv) > 4 else "/map/" + name
+    if ctl(page) or "?" in page or "#" in page:
+        bad("bad-page")
+    if page.startswith("/project/"):
+        rest = page[len("/project/"):]
+        key = rest if rest in reg else urllib.parse.unquote(rest)
+        if key not in reg or ctl(key) or ".." in key.split("/"):
+            bad("bad-page")
+        page = "/project/" + urllib.parse.quote(key)
+    elif page.startswith("/map/"):
+        leaf = page[len("/map/"):]
+        files = [v.get("file") for v in reg.values() if isinstance(v, dict)]
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.html", leaf) or leaf not in files:
+            bad("bad-page")
+    elif page not in ("/", "/global"):
+        bad("bad-page")
 print("root=" + root)
 print("config=" + (cfg or ""))
 print("file=" + (name if isinstance(name, str) else ""))
+print("page=" + page)
 '
-CHK="$(python3 -I -c "$CHECK" "$HOME_DIR/maps/index.json" "$SLUG" "$VERB" 2> /dev/null)" || {
+CHK="$(python3 -I -c "$CHECK" "$HOME_DIR/maps/index.json" "$SLUG" "$VERB" "${@:3}" 2> /dev/null)" || {
   REASON="${CHK#error }"
   case "$REASON" in '' | *[!a-z-]*) REASON=registry-unreadable ;; esac
   die "$REASON"
@@ -94,6 +124,7 @@ CHK="$(python3 -I -c "$CHECK" "$HOME_DIR/maps/index.json" "$SLUG" "$VERB" 2> /de
 ROOT="$(sed -n 's/^root=//p' <<< "$CHK")"
 CONFIG="$(sed -n 's/^config=//p' <<< "$CHK")"
 FILE="$(sed -n 's/^file=//p' <<< "$CHK")"
+PAGE="$(sed -n 's/^page=//p' <<< "$CHK")"
 [ -n "$ROOT" ] || die registry-unreadable
 
 # open-url: the URL is one http(s) string of at most 2048 characters with no
@@ -143,17 +174,54 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/talos-buzz.XXXXXX")" || die tmp-unavailable
 [ -n "$TMP" ] && [ -d "$TMP" ] || { TMP=""; die tmp-unavailable; }
 
-# run_talos <talos.sh argument>...: talos.sh in the checkout, with the entry's
-# config (or none: an ambient PIPELINE_CONFIG must not leak in) and TALOS_HOME.
-# Its stdout and stderr go to $TMP/out and $TMP/err; stdin is closed.
-run_talos() {
+# in_project <command>...: the command in the checkout, with the entry's config
+# (or none: an ambient PIPELINE_CONFIG must not leak in) and TALOS_HOME.
+in_project() {
   (
     cd "$ROOT" || exit 126
     if [ -n "$CONFIG" ]; then export PIPELINE_CONFIG="$CONFIG"; else unset PIPELINE_CONFIG; fi
     export TALOS_HOME="$HOME_DIR"
-    exec bash "$SCRIPT_DIR/talos.sh" "$@"
-  ) < /dev/null > "$TMP/out" 2> "$TMP/err"
+    exec "$@"
+  )
 }
+
+# run_talos <talos.sh argument>...: talos.sh in the project. Its stdout and stderr
+# go to $TMP/out and $TMP/err; stdin is closed.
+run_talos() { in_project bash "$SCRIPT_DIR/talos.sh" "$@" < /dev/null > "$TMP/out" 2> "$TMP/err"; }
+
+# Open one page on the served dashboard, starting it when no live record names one
+# (talos_ui_record.py decides both). Exit 0: opened. 3: no record in time.
+# Else the opener's status, its stderr printed with the token masked. The opener
+# writes to a file, not a pipe: a browser it leaves running would hold a pipe.
+OPEN_PAGE='
+import os, subprocess, sys, time
+scripts, home, root, opener, page, raw = sys.argv[1:7]
+sys.path.insert(0, scripts)
+import talos_ui_record as ui
+record = ui.read(ui.path(home))
+if not record:
+    try:
+        wait = min(max(int(os.environ.get("TALOS_BUZZ_UI_WAIT_S", "20")), 1), 60)
+    except ValueError:
+        wait = 20
+    try:
+        started = ui.start(home, scripts, root)
+    except OSError:
+        started = False
+    end = time.monotonic() + wait
+    while started and not record and time.monotonic() < end:
+        time.sleep(0.1)
+        record = ui.read(ui.path(home))
+if not record:
+    sys.exit(3)
+with open(raw, "w+", errors="replace") as err:
+    rc = subprocess.call([opener, ui.url(record["port"], record["token"], page)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+    if rc:
+        err.seek(0)
+        sys.stderr.write(err.read().replace(record["token"], "***"))
+        sys.exit(1)
+'
 
 # classify: what talos.sh said, from $TMP/out and $TMP/err. Sets REASON, DETAIL,
 # MAP and WARN. The detail is the last non-empty stderr line, control characters
@@ -302,8 +370,9 @@ case "$VERB" in
     ;;
   open)
     case "$(uname -s)" in Darwin) OPENER=open ;; *) OPENER=xdg-open ;; esac
-    PAGE="$HOME_DIR/maps/$FILE"
-    "$OPENER" "$PAGE" > /dev/null 2> "$TMP/err" < /dev/null; RC=$?
+    in_project python3 -I -B -c "$OPEN_PAGE" "$SCRIPT_DIR" "$HOME_DIR" "$ROOT" "$OPENER" "$PAGE" "$TMP/raw" \
+      < /dev/null > /dev/null 2> "$TMP/err"; RC=$?
+    [ "$RC" -ne 3 ] || { say "failed reason=dashboard-unavailable"; exit 1; }
     : > "$TMP/out"
     after_run "$RC"
     [ "$RESULT" = done ] || failed failed "$DETAIL"
