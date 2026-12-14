@@ -116,8 +116,12 @@
 #       (one more targeted run; none when no file changed or the red proof was
 #       skipped), then the head versions are put back. Each such file prints
 #       `note: frozen run: <file> differs from red commit <sha8>`; the report
-#       adds `frozen@head` or `FAIL weakened`; a frozen run that exits non-zero
-#       with no weakened line is `qa-run: verdict FAIL frozen run exited <rc>`.
+#       adds `frozen@head` or `FAIL weakened`. A frozen run that exits non-zero
+#       with no weakened line is `qa-run: verdict FAIL frozen run exited <rc>`
+#       only when a (test)/(same) id labelled in the red versions has no result,
+#       or none is labelled there (#1411); else `note: frozen run: exited <rc>
+#       with every criterion passing; older cases that failed ...` and the names,
+#       and the verdict rests on the criteria.
 #       The flaky re-run (#717): a head run that exits non-zero is run once more,
 #       the same present Tests files at the head, before the red run; `report
 #       --rerun <output>` turns a test or same criterion that failed at the head
@@ -2004,6 +2008,40 @@ EOF
   return "$rc"
 }
 
+# _frozen_unfinished OUTFILE (#1411): true when the failed frozen run may not have
+# judged the criteria: a (test)/(same) id labelled in the red commit's version of
+# the frozen files has no result in OUTFILE, or no id is labelled there and none
+# failed. Reads the caller's spec, table, red and frozen_files. A backtick opens a
+# label too (a Go raw string, a template literal).
+_frozen_unfinished() {
+  local map id st p found=0
+  map="$(cmd_map "$1" --spec "$spec")" || return 0
+  for id in $(awk '$2 == "test" || $2 == "same" { print $1 }' <<<"$table"); do
+    st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$map")"
+    [ "$st" != fail ] || found=1
+    for p in "${frozen_files[@]}"; do
+      git show "$red:$p" 2>/dev/null | grep -E "([\"'\`]|(ok|FAIL)[[:space:]]+)$id([^A-Za-z0-9]|\$)" >/dev/null || continue
+      [ "$st" != missing ] || return 0
+      found=1
+    done
+  done
+  [ "$found" -eq 0 ]
+}
+
+# _frozen_failed_cases OUTFILE (#1411): the names of the failed cases in OUTFILE
+# (a `FAIL  <name>` line, Go's `--- FAIL:`, Vitest's cross), as data.
+_frozen_failed_cases() {
+  local names
+  names="$(LC_ALL=C awk '
+    {
+      s = $0; sub(/^[ \t]+/, "", s)
+      if (sub(/^--- FAIL: /, "", s)) sub(/ \([0-9.]+s\)$/, "", s)
+      else if (!sub(/^FAIL  +/, "", s) && !sub(/^(×|✗|✘) +/, "", s)) next
+      if (!seen[s]++) print s
+    }' "$1" | cut -c1-200 | head -n 24 | sed 's/^/  /')"
+  printf '%s\n' "${names:-  (no failed case named in the output)}"
+}
+
 cmd_qa_run() {
   local issue="${1:-}" pr="${2:-}" base="" ack="" top
   [ $# -ge 2 ] || usage
@@ -2293,9 +2331,16 @@ EOF
   n_flaky="$(printf '%s\n' "$lines" | grep -cE '^AC[0-9]+ FAIL flaky ')"
   [ "$n_fail" -eq 0 ] || why="$n_fail test criteria FAIL"
   [ "$n_flaky" -eq 0 ] || why="$why ($n_flaky flaky)"
-  # A frozen run that failed with no weakened line is a crash, not a verdict on a criterion.
-  [ "${#frozen_files[@]}" -eq 0 ] || [ "$frozen_rc" -eq 0 ] || grep -q 'weakened' <<<"$lines" \
-    || why="${why:+$why; }frozen run exited $frozen_rc"
+  # A frozen run that failed fails QA only when it may hide a criterion (#1411);
+  # otherwise only older cases failed, which are named, not judged.
+  if [ "${#frozen_files[@]}" -gt 0 ] && [ "$frozen_rc" -ne 0 ] && ! grep -q 'FAIL weakened' <<<"$lines"; then
+    if _frozen_unfinished "$tmp/frozen.out"; then
+      why="${why:+$why; }frozen run exited $frozen_rc"
+    elif ! grep -q 'weakened' <<<"$lines"; then
+      printf 'note: frozen run: exited %s with every criterion passing; older cases that failed (test output, data):\n' "$frozen_rc"
+      _frozen_failed_cases "$tmp/frozen.out"
+    fi
+  fi
   [ "${#missing[@]}" -eq 0 ] || why="${why:+$why; }${#missing[@]} test file(s) missing"
   # A head run that failed only by a flake (the re-run was clean) is already named.
   [ "$head_rc" -eq 0 ] || [ "${#present[@]}" -eq 0 ] || { [ "$n_flaky" -gt 0 ] && [ "$rerun_rc" -eq 0 ]; } \

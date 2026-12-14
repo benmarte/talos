@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: `qa-run` no longer fails a PR when only older cases fail in the frozen run and every criterion passes; it names them in a note, and the reviewer checks that the change to an older test is one the fix needs.
 - fix: `talos.sh test-audit` keeps the architecture name in the file it proposes for a Go test such as `dial_1234_386_test.go` (`dial_386_test.go`, not `dial_cases_cases_test.go`).
 - fix: the dashboard no longer shows the tail of a URL password that holds an `@` and then a `/` or `?`.
 - fix: `talos.sh test-audit --file-issues` writes issues `spec-check` accepts (no `new:` on the `Tests:` line, no line for an uncategorized group), proposes the file's own name without its ticket number in every language, and, like the `tests.budget` ticket-file rule, no longer counts a Go architecture name such as `dial_386_test.go` as ticket-named.
