@@ -197,8 +197,11 @@ def next_cases():
                    files={'has-spec.3.rc': '1', 'has-spec.3.err': 'unknown verb'}))
     add(issue_case('confirmed-pm-skip-rc2', S(), [iss(3, [C])], issue='3', roles='pm', pm_skip='true', files={'has-spec.3.rc': '2'}))
     add(issue_case('confirmed-planner-epic-label', S(), [iss(3, [C, 'epic'])], issue='3', roles='planner,pm'))
-    add(issue_case('confirmed-planner-checkboxes', S(), [iss(3, [C], body='- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d')], issue='3', roles='planner,pm'))
-    add(issue_case('confirmed-planner-long-body', S(), [iss(3, [C], body='x' * 2000)], issue='3', roles='planner,pm'))
+    # The size rules no longer route to the planner (#1407): the label alone does.
+    add(issue_case('confirmed-planner-checkboxes', S(), [iss(3, [C, 'epic'], body='- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d')], issue='3', roles='planner,pm'))
+    add(issue_case('confirmed-planner-long-body', S(), [iss(3, [C, 'epic'], body='x' * 2000)], issue='3', roles='planner,pm'))
+    add(issue_case('confirmed-checkboxes-no-label', S(), [iss(3, [C], body='- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d')], issue='3', roles='planner,pm'))
+    add(issue_case('confirmed-long-body-no-label', S(), [iss(3, [C], body='x' * 2000)], issue='3', roles='planner,pm'))
     add(issue_case('confirmed-planner-small', S(), [iss(3, [C], body='small')], issue='3', roles='planner,pm'))
     # threat
     no_attempt = {'read-attempt.3.json': 'stage= count=0 total=0'}

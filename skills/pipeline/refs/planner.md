@@ -4,7 +4,7 @@ Read when `talos.sh env` prints `ref=planner` or `next` answers `action=dispatch
 
 **Step 1 sweeps.** `epic=<E> action=closed|pending|waiting` (else `pipeline:epic-children-done`, one comment; `warn reason=epic-acceptance-unsupported` = unsupported, left open). `unblocked=<N>` = `pipeline:ready` once every `Depends on:` issue is closed.
 
-**Queue.** With the planner on, `next` gates dependencies and routes a `pipeline:confirmed` epic (the `epic` label, at least 4 `- [ ]` checklist items, or a body of at least 2000 characters) to the planner.
+**Queue.** With the planner on, `next` gates dependencies and routes a `pipeline:confirmed` issue to the planner only when it carries the `epic` label (#1407). A person, or an issue template, adds that label; the checklist count and body length never decide it.
 
 ## Act path
 
