@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # test-buzz-plugin-links-917.sh -- the Buzz plugin opens every link through talos-buzz.sh
 # open-url (#917). Tests are named by the spec's id.
-#   AC9  prepareFrame adds no <base>; the map iframe's sandbox is exactly allow-same-origin
+#   AC9  prepareFrame adds no <base>
+#   AC61 the map iframe's sandbox is exactly allow-same-origin allow-scripts (#1391)
+#   AC62 a page whose <head> CSP does not stop scripts is not framed
+#   AC63 a #fragment click sets the frame's location.hash
+#   AC64 the fragment is set again in a replaced document, not for another project
+#   AC65 a Talos link spawns `open <slug> <page>`
+#   AC66 "Open in browser" spawns `open <slug>` and shows the script's reason
 #   AC10 a click on an http(s) link in the frame document spawns open-url, default prevented
-#   AC11 a click on a #fragment link scrolls that element, spawns nothing
 #   AC12 a click on a mailto: link is prevented and spawns nothing
 #   AC13 auxclick button 1 on an http(s) link opens it; another button does not
 #   AC14 a second load (a redraw replaced srcDoc) attaches the listener again
@@ -27,6 +32,13 @@ fi
 
 WORK="$(safe_mktemp_dir "${TMPDIR:-/tmp}/talos-buzzlinks.XXXXXX")" || exit 1
 trap '_is_trap_owner && { rm -rf "${WORK:?}"; _sandbox_cleanup; }' EXIT
+# the page talos-map.py writes, the one the plugin must keep framing
+python3 -I -B -c '
+import importlib, sys
+sys.path.insert(0, sys.argv[1])
+sys.stdout.write(importlib.import_module("talos-map").doc("t", "<p>b</p>", refresh=True))
+' "$TALOS_ROOT/scripts" > "$WORK/real.html" || fail "AC61 talos-map.py did not render a page"
+
 cat > "$WORK/harness.mjs" <<'TALOS_NODE_HARNESS_L917'
 import fs from "node:fs";
 import path from "node:path";
@@ -61,7 +73,8 @@ const MIN = 60e3, HOUR = 3600e3;
 const NOW = Date.parse("2026-11-11T12:00:00Z");
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 const mapHtml = (marker) => '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="60">' +
-  "<title>Talos · " + marker + '</title></head><body><a href="https://github.com/o/r/pull/7">PR</a></body></html>\n';
+  '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">' +
+  "<title>Talos · " + marker +'</title></head><body><a href="https://github.com/o/r/pull/7">PR</a></body></html>\n';
 const row = (n) => ({ issue: n, title: "Issue " + n, kind: "blocked", since: iso(NOW - 3 * HOUR), why: "why " + n, next: "next " + n, url: "https://github.com/o/r/issues/" + n });
 function entry(slug, o = {}) {
   return {
@@ -164,9 +177,9 @@ const opens = (w) => w.spawns.filter((s) => s.args[0] === "open-url").map((s) =>
 function frameDoc(ids = []) {
   const listeners = {};
   const els = {};
-  for (const id of ids) els[id] = { scrolled: 0, scrollIntoView() { this.scrolled++; } };
+  for (const id of ids) els[id] = { id };
   return {
-    listeners, els,
+    listeners, els, location: { hash: "" },
     addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
     getElementById: (id) => els[id] || null,
   };
@@ -198,12 +211,43 @@ test("AC9 prepareFrame adds no <base> element", async () => {
   check(out.includes('data-theme="dark"'), "data-theme is gone");
 });
 
-test("AC9 the map iframe's sandbox is exactly allow-same-origin", async () => {
+test("AC61 the map iframe's sandbox is allow-same-origin allow-scripts, on the page talos-map.py writes", async () => {
   const w = await projectWorld();
+  fs.writeFileSync(path.join(HOME, "maps", "p.html"), fs.readFileSync(path.join(work, "real.html"), "utf8"));
   await mountPage(w);
   const f = iframeOf(page(w));
   check(f, "no iframe in the project view");
-  eq(f.props.sandbox, "allow-same-origin");
+  eq(f.props.sandbox, "allow-same-origin allow-scripts");
+});
+
+// ── AC62 ────────────────────────────────────────────────────────────────────
+test("AC62 a page whose head has no CSP that stops scripts is not framed", async () => {
+  const meta = (c) => '<meta http-equiv="Content-Security-Policy" content="' + c + '">';
+  const doc = (head, body = "") => '<!doctype html><html lang="en"><head><meta charset="utf-8">' + head + "<title>x</title></head><body>" + body + "</body></html>";
+  const good = meta("default-src 'none'; style-src 'unsafe-inline'");
+  const bad = {
+    "no CSP": doc(""),
+    "no default-src 'none'": doc(meta("default-src 'self'")),
+    "default-src with a second source": doc(meta("default-src 'none' https:")),
+    "script-src too": doc(meta("default-src 'none'; script-src 'unsafe-inline'")),
+    "script-src-attr too": doc(meta("default-src 'none'; Script-Src-Attr 'unsafe-inline'")),
+    "an entity in the policy": doc(meta("default-src 'none'; &#115;cript-src *")),
+    "a second policy with script-src": doc(good + meta("script-src *")),
+    "CSP in the body": doc("", good),
+    "CSP in a comment": doc("<!-- " + good + " -->"),
+    "CSP inside an attribute": doc("<meta name=\"x\" content='" + good + "'>"),
+    "a script before the CSP": doc("<script>1</script>" + good),
+    "a script before <head>": "<script>1</script>" + doc(good),
+    "a handler on <html>": '<html onload="1"><body>' + good,
+  };
+  for (const [name, html] of Object.entries(bad)) {
+    const w = await projectWorld();
+    fs.writeFileSync(path.join(HOME, "maps", "p.html"), html);
+    await mountPage(w);
+    check(!iframeOf(page(w)), name + ": the page was framed");
+    check(/doesn't show it/.test(textOf(page(w))), name + ": no error in its place: " + textOf(page(w)).slice(0, 300));
+    w.page.unmount();
+  }
 });
 
 // ── AC10 ────────────────────────────────────────────────────────────────────
@@ -220,19 +264,78 @@ test("AC10 a click on an http(s) link in the frame spawns open-url with the URL,
   eq(opens(w).length, 2, "http link spawns");
 });
 
-// ── AC11 ────────────────────────────────────────────────────────────────────
-test("AC11 a click on #needs scrolls that element and spawns nothing", async () => {
+// ── AC63 ────────────────────────────────────────────────────────────────────
+test("AC63 a click on #needs sets the frame's location.hash and spawns nothing", async () => {
   const w = await projectWorld();
   await mountPage(w);
-  const doc = frameDoc(["needs"]);
+  const doc = frameDoc(["needs", "range-7d"]);
   loadFrame(w, doc);
+  eq(doc.location.hash, "", "hash before any click");
   const ev = fire(doc, "click", "#needs");
   check(ev.defaultPrevented, "the default was not prevented");
-  eq(doc.els.needs.scrolled, 1, "scrollIntoView calls");
-  eq(opens(w), [], "spawned");
-  const miss = fire(doc, "click", "#nowhere");
-  check(miss.defaultPrevented, "a missing fragment default was not prevented");
-  eq(opens(w), [], "spawned for a missing fragment");
+  eq(doc.location.hash, "#needs");
+  fire(doc, "click", "#range-7d");
+  eq(doc.location.hash, "#range-7d");
+  for (const href of ["#nowhere", "#"]) {
+    check(fire(doc, "click", href).defaultPrevented, href + ": the default was not prevented");
+    eq(doc.location.hash, "#range-7d", href + " changed the hash");
+  }
+  eq(w.spawns.filter((s) => s.args[0] === "open" || s.args[0] === "open-url"), [], "spawned");
+});
+
+// ── AC64 ────────────────────────────────────────────────────────────────────
+test("AC64 the last fragment is set again in a replaced document; another project starts with none", async () => {
+  const w = await world({ entries: { p: entry("p"), q: entry("q") }, last: "p" });
+  await mountPage(w);
+  const first = frameDoc(["needs"]);
+  loadFrame(w, first);
+  fire(first, "click", "#needs");
+  const second = frameDoc(["needs"]);
+  loadFrame(w, second);
+  eq(second.location.hash, "#needs", "the replaced document");
+  const pick = async (slug) => { all(page(w), (n) => n.type === "select")[0].props.onChange({ target: { value: slug } }); await settle(); };
+  await pick("q");
+  const other = frameDoc(["needs"]);
+  loadFrame(w, other);
+  eq(other.location.hash, "", "another project");
+  await pick("p");
+  const again = frameDoc(["needs"]);
+  loadFrame(w, again);
+  eq(again.location.hash, "", "back on the first project");
+});
+
+// ── AC65 ────────────────────────────────────────────────────────────────────
+test("AC65 a click or middle-click on a Talos link spawns open <slug> <page>", async () => {
+  const w = await projectWorld();
+  await mountPage(w);
+  const doc = frameDoc();
+  loadFrame(w, doc);
+  const links = [["/", "/"], ["/global", "/global"], ["/project/acme/widget", "/project/acme/widget"],
+    ["/map/q.html", "/map/q.html"], ["acme-widget.html", "/map/acme-widget.html"]];
+  for (const [href, want] of links) {
+    for (const [type, extra] of [["click", {}], ["auxclick", { button: 1 }]]) {
+      const n = w.spawns.length;
+      check(fire(doc, type, href, extra).defaultPrevented, type + " " + href + ": the default was not prevented");
+      eq(w.spawns.slice(n).map((s) => s.args), [["open", "p", want]], type + " " + href);
+    }
+  }
+  const n = w.spawns.length;
+  for (const href of ["/other", "//host/x", "mailto:a@b.test", "x.htm", "sub/x.html", "/map/sub/x.html", "/project/", "/global?x=1"]) {
+    check(fire(doc, "click", href).defaultPrevented, href + ": the default was not prevented");
+    fire(doc, "auxclick", href, { button: 1 });
+  }
+  eq(w.spawns.slice(n).map((s) => s.args), [], "another link spawned");
+});
+
+// ── AC66 ────────────────────────────────────────────────────────────────────
+test("AC66 Open in browser spawns open <slug> and shows the script's reason", async () => {
+  const w = await world({ entries: { p: entry("p") }, last: "p",
+    replies: { redraw: { lines: ["talos-buzz done map=/m/p.html"] }, open: { lines: ["talos-buzz failed reason=dashboard-unavailable"], rc: 1 } } });
+  await mountPage(w);
+  buttonsIn(page(w), "Open in browser")[0].props.onClick({});
+  await settle();
+  eq(w.spawns.filter((s) => s.args[0] === "open").map((s) => s.args), [["open", "p"]]);
+  check(textOf(page(w)).includes("dashboard-unavailable"), "no reason shown: " + textOf(page(w)).slice(0, 300));
 });
 
 // ── AC12 ────────────────────────────────────────────────────────────────────
