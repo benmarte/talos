@@ -23,6 +23,13 @@
 #       uses them. A spec with none (no PM stage: the issue's own checklist)
 #       numbers its `- [ ]` / `- [x]` items 1-based; an unmarked item is test.
 #       `(same)` with or without a reason is `same`; `(prose` is checked first.
+#   pipeline-criteria.sh marker-rows <spec-file|->
+#       One line per criterion the shared parser reads, as
+#       `<line index>\t<AC id>\t<kind>\t<marker start>\t<marker end>`: the marker
+#       span is -1 when the line has none and the end is -1 when it is unclosed
+#       (#1402: lets a reader strip kind markers with the shared parse_criteria,
+#       never a second parser). `-` reads the spec from stdin. A spec with no
+#       criteria prints nothing and exits 0.
 #   pipeline-criteria.sh map <runner-output-file> [--spec <spec-file>] \
 #                            [--pass-re <ERE>] [--fail-re <ERE>]
 #       `AC<n> pass|fail` for each id seen in the output (`fail` when any
@@ -538,6 +545,27 @@ for r in rows:
     print(r[0], r[1])" "$file")"
   [ -n "$out" ] || { echo "pipeline-criteria: ids: no criteria checklist in $file" >&2; return 1; }
   printf '%s\n' "$out"
+}
+
+# marker-rows FILE| -: the criteria with their kind-marker spans, one line per
+# criterion as `<line index>\t<AC id>\t<kind>\t<start>\t<end>` (#1402). The
+# shared parse_criteria is the only reader of a kind; `-` reads stdin. No
+# criteria is not an error: nothing prints.
+cmd_marker_rows() {
+  local file="${1:-}"
+  [ -n "$file" ] || usage
+  if [ "$file" = "-" ]; then
+    python3 -I -c "$_KIND_PY
+rows, _ = parse_criteria(sys.stdin.read().split('\n'))
+for aid, kind, i, a, b in rows:
+    print('%d\t%s\t%s\t%d\t%d' % (i, aid, kind, a, b))"
+    return
+  fi
+  [ -f "$file" ] || { echo "pipeline-criteria: marker-rows: no such file: $file" >&2; return 1; }
+  python3 -I -c "$_KIND_PY
+rows, _ = parse_criteria(open(sys.argv[1], encoding='utf-8', errors='replace').read().split('\n'))
+for aid, kind, i, a, b in rows:
+    print('%d\t%s\t%s\t%d\t%d' % (i, aid, kind, a, b))" "$file"
 }
 
 # _re_valid RE (#716): an extended regex grep accepts ({n} read as a digit).
@@ -2783,6 +2811,7 @@ sub="${1:-}"
 [ $# -gt 0 ] && shift
 case "$sub" in
   ids) cmd_ids "$@" ;;
+  marker-rows) cmd_marker_rows "$@" ;;
   map) cmd_map "$@" ;;
   report) cmd_report "$@" ;;
   qa-run)

@@ -437,4 +437,165 @@ assert_eq "2" "$(cat "$STUB_DIR/bodies.upsert-pr-comment" 2>/dev/null | grep -c 
 assert_eq_ctx "1" "$(journal | grep -c '^agent reviewer$')" "AC14 the kind flip is not read as a spec change: the reviewer runs" "$OUT $(cat "$ERR")"
 assert_eq "1" "$(journal | grep -c '^agent developer$')" "AC14 no spec-changed developer round follows the re-post"
 
+# ── AC61-AC64 (#1402): a kind-marker-only spec change is no change to build ──
+# The fixtures: SPEC_OLD's AC1 flipped to (same) (a marker-only change), the
+# driver's revision note over the header line (AC63), AC2 becoming (test),
+# a new criterion, a removed one and a changed Tests: line (AC62).
+SPEC_MARK='**PM spec:** greeting
+
+**Acceptance criteria:**
+- [ ] AC1 `greet` prints hello (same: green at the red commit, found by red-check)
+- [ ] AC2 the README names it (prose: doc wording)
+
+**Tests:** `tests/test-greet.sh`
+'
+SPEC_NOTE='**PM spec:** revised by the driver after red-check: AC1 is (same) (green at the red commit)
+
+**Acceptance criteria:**
+- [ ] AC1 `greet` prints hello (same: green at the red commit, found by red-check)
+- [ ] AC2 the README names it (prose: doc wording)
+
+**Tests:** `tests/test-greet.sh`
+'
+SPEC_NOTEONLY='**PM spec:** revised by the driver after red-check: nothing to flip
+
+**Acceptance criteria:**
+- [ ] AC1 `greet` prints hello (test)
+- [ ] AC2 the README names it (prose: doc wording)
+
+**Tests:** `tests/test-greet.sh`
+'
+SPEC_BECAME='**PM spec:** greeting
+
+**Acceptance criteria:**
+- [ ] AC1 `greet` prints hello (test)
+- [ ] AC2 the README names it (test)
+
+**Tests:** `tests/test-greet.sh`
+'
+SPEC_ADDED='**PM spec:** greeting
+
+**Acceptance criteria:**
+- [ ] AC1 `greet` prints hello (test)
+- [ ] AC2 the README names it (prose: doc wording)
+- [ ] AC3 the changelog names it (test)
+
+**Tests:** `tests/test-greet.sh`
+'
+SPEC_REMOVED='**PM spec:** greeting
+
+**Acceptance criteria:**
+- [ ] AC1 `greet` prints hello (test)
+
+**Tests:** `tests/test-greet.sh`
+'
+SPEC_TLINE='**PM spec:** greeting
+
+**Acceptance criteria:**
+- [ ] AC1 `greet` prints hello (test)
+- [ ] AC2 the README names it (prose: doc wording)
+
+**Tests:** `tests/test-greet-2.sh`
+'
+# mk_of <spec text>: the #1402 stamp fields, as the writer computes them.
+mk_of() { python3 -I "$NEXT_PY" spec-markers <<<"$(spec_doc '[]' "$1")"; }
+# mk_key/mk_tests <spec text>: the two fields of mk_of, '' when there are none.
+mk_key() { local m; m="$(mk_of "$1")"; printf '%s' "${m%% *}"; }
+mk_tests() { local m; m="$(mk_of "$1")"; [ "$m" = "${m%% *}" ] && printf '' || printf '%s' "${m#* }"; }
+# stamp3 <key> <markers> <tests> [<login>]: a #1402 stamp.
+stamp3() {
+  python3 -I -c 'import json, sys
+body = "**Spec stamp:** PR #12 was built from this spec of issue #9.\n\nspec: key=%s\nspec: markers=%s\nspec: tests=%s\n\n<!-- talos:spec -->" % tuple(sys.argv[1:4])
+print(json.dumps({"comments": [{"author": {"login": sys.argv[4] if len(sys.argv) > 4 else "tester"}, "body": body}]}))' "$@"
+}
+# stamp_old9 <spec>: PR 12 stamped as the writer would stamp that spec.
+stamp_old9() { stamp3 "$(key_of "$1")" "$(mk_key "$1")" "$(mk_tests "$1")"; }
+# latest <spec text>: issue 9's latest spec becomes this.
+latest() { spec_doc '[]' "$1" > "$STUB_DIR/view-issue.9"; }
+
+# AC61 unit: the marker key ignores kind markers and the header note, and the
+# (test) ids come with it; a text change moves the key.
+assert_eq "$(mk_key "$SPEC_OLD")" "$(mk_key "$SPEC_MARK")" "AC61 the marker key of a criterion-kind-only change is the stamped one's"
+assert_eq "$(mk_key "$SPEC_OLD")" "$(mk_key "$SPEC_NOTE")" "AC61 the driver's revision note over the header line is not a text change"
+assert_eq "AC1" "$(mk_tests "$SPEC_OLD")" "AC61 the (test) ids of the stamped spec are its marked criteria"
+assert_eq "" "$(mk_tests "$SPEC_MARK")" "AC61 a spec whose only (test) flipped to (same) has no (test) ids"
+assert_eq "$(mk_of "$SPEC_NOTEONLY")" "$(mk_of "$SPEC_OLD")" "AC61 a note alone changes neither the marker key nor the (test) ids"
+assert_eq "changed" "$(python3 -I "$NEXT_PY" spec-marker-route "$(mk_key "$SPEC_OLD")" "$(mk_tests "$SPEC_OLD")" <<<"$(spec_doc '[]' "$SPEC_NEW")")" \
+  "AC61 control: criterion text still moves the marker key"
+# A positional (body) spec: an inserted (test) marker is the same kind as none.
+POS='**Acceptance criteria:**
+- [ ] greet prints hello
+- [ ] the README names it
+'
+POS_T='**Acceptance criteria:**
+- [ ] (test) greet prints hello
+- [ ] the README names it
+'
+assert_eq "$(python3 -I "$NEXT_PY" spec-markers <<<"$(spec_doc '[]' "$POS")")" \
+  "$(python3 -I "$NEXT_PY" spec-markers <<<"$(spec_doc '[]' "$POS_T")")" \
+  "AC61 an explicit (test) marker on a positional line is the same spec as the bare line"
+
+# AC61 routing: a marker-only latest spec leaves the QA answer; the developer
+# is not dispatched.
+for SPEC in "$SPEC_MARK" "$SPEC_NOTE"; do
+  fresh
+  stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+  latest "$SPEC"
+  state "$(pr 12 9 qa)"
+  nx --issue 9
+  check "action=dispatch stage=qa pr=12 issue=9" "AC61 a stamp that names its markers routes a marker-only spec change to QA, not the developer"
+done
+fresh
+stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+latest "$SPEC_MARK"
+state "$(pr 12 9 qa)"
+printf 'PASS: verified\n' > "$STUB_DIR/message.qa.1"
+drv 1
+assert_eq "0" "$(journal | grep -c '^agent developer$')" "AC61 run dispatches no developer round for a marker-only spec change"
+assert_eq "1" "$(journal | grep -c '^agent qa$')" "AC61 run dispatches QA, the PR's own stage, instead"
+
+# AC62: every other difference still answers the spec-changed round.
+for CASE in "AC2 became (test):$SPEC_BECAME" "criterion text:$SPEC_NEW" "criterion added:$SPEC_ADDED" \
+            "criterion removed:$SPEC_REMOVED" "the Tests: line:$SPEC_TLINE"; do
+  fresh
+  stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+  latest "${CASE#*:}"
+  state "$(pr 12 9 qa)"
+  nx --issue 9
+  check "$CHANGED" "AC62 a change of ${CASE%%:*} under a #1402 stamp still answers spec-changed"
+done
+
+# AC63: the driver's revision note (header line and marker flips together)
+# routes to QA. (Covered by the SPEC_NOTE loop above; this pins the note shape
+# revise-spec posts: the note replaces the `**PM spec:**` header line.)
+fresh
+stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+latest "$SPEC_NOTE"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "action=merge pr=12 issue=9" "AC63 a revised spec with the driver's note leaves the merge answer as it is"
+
+# AC64: a pre-#1402 stamp (key only) routes every difference as today, and an
+# untrusted #1402 stamp still routes as no stamp.
+fresh
+stamp "$(key_of "$SPEC_OLD")" > "$STUB_DIR/read-comments.12"
+latest "$SPEC_MARK"
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "$CHANGED" "AC64 a PR stamped before #1402 routes a marker-only change as it does today"
+fresh
+stamp3 "$(key_of "$SPEC_OLD")" "$(mk_key "$SPEC_OLD")" "$(mk_tests "$SPEC_OLD")" mallory > "$STUB_DIR/read-comments.12"
+latest "$SPEC_MARK"
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "AC64 an untrusted #1402 stamp routes as today (no rewrite)"
+
+# The writer: done developer PR_OPENED stamps the marker fields too.
+fresh
+dn
+assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: markers=$(mk_of "$SPEC_NEW" | cut -d' ' -f1)" \
+  "AC61 done developer PR_OPENED stamps the latest spec's marker key and (test) ids"
+assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: tests=AC1" \
+  "AC61 the stamp names the (test) criteria of the spec it was built from"
+
 finish

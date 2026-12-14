@@ -423,7 +423,12 @@
 #                       stamp, or a stamp outside the trust set, routes as before; a
 #                       read that fails leaves the answer and says `warn
 #                       reason=spec-stamp-unread pr=<M>` on stderr. Only PR <M>'s
-#                       comments are read. The developer's fix round follows (`run`).
+#                       comments are read. A stamp written since #1402 also names
+#                       the spec's kind-marker-stripped key and its (test) ids: a
+#                       latest spec that differs from the stamped one only in the
+#                       kind markers of its criteria, with no criterion become
+#                       (test), is no change to build and leaves the answer as it
+#                       is. The developer's fix round follows (`run`).
 #           `next --issue <N>` names the fix (#1136): reason=unassigned
 #           hint=claim:<N>; reason=none on an issue with no pipeline: label
 #           hint=add-label:pipeline:ready
@@ -6135,15 +6140,22 @@ _talos_threat_record() {
 
 # _talos_spec_stamp <issue> <pr>: write PR <pr>'s stamp with the key of issue
 # <issue>'s latest spec, read now. Non-zero when the spec read, the key or the
-# upsert fails (nothing is written then, or the upsert said why).
+# upsert fails (nothing is written then, or the upsert said why). The stamp
+# also carries the spec's kind-marker-stripped key and its (test) criterion ids
+# (#1402), so `next` can tell a marker-only revision from a change to build;
+# both are best effort -- with no marker read the stamp keeps the pre-#1402
+# single-key shape and `next` routes every spec change to the developer.
 _talos_spec_stamp() {
-  local _key _f="$_CFG_CACHE_DIR/spec-stamp"
+  local _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body
   _talos_cap _vcs view-issue "$1" --spec
   [ "$_RC" -eq 0 ] || return 1
   _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" || return 1
   [[ "$_key" =~ ^spec-[0-9a-f]{16}$ ]] || return 1
-  printf '**Spec stamp:** PR #%s was built from the spec of issue #%s that has this key.\n\nspec: key=%s\n' "$2" "$1" "$_key" \
-    | _talos_scratch "$_f" || return 1
+  _body="$(printf '**Spec stamp:** PR #%s was built from the spec of issue #%s that has this key.\n\nspec: key=%s\n' "$2" "$1" "$_key")"
+  read -r _mk _mt <<< "$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-markers <<< "$_OUT" 2>/dev/null)"
+  [[ "$_mk" =~ ^specm-[0-9a-f]{16}$ ]] \
+    && _body="$_body$(printf 'spec: markers=%s\nspec: tests=%s\n' "$_mk" "$_mt")"
+  printf '%s\n' "$_body" | _talos_scratch "$_f" || return 1
   _talos_cap _vcs upsert-pr-comment "$2" --marker spec --body-file "$_f"
   [ "$_RC" -eq 0 ]
 }
@@ -6151,10 +6163,14 @@ _talos_spec_stamp() {
 # The key of a read-comments object's spec stamp (argv: 1 or 0 for "only trusted
 # authors count", the trusted logins one per line): the newest counted comment
 # whose last line is the marker; an empty line with none or a stamp with no key.
+# A stamp with a key prints `<key> <markers key> <test ids>` (#1402): the last
+# two are empty for a pre-#1402 stamp or one whose extra lines are malformed.
 _TALOS_SPEC_STAMP_PY="$_TALOS_COMMENT_PY"'
 import json, re, sys
 enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
 KEY = re.compile(r"spec: key=(spec-[0-9a-f]{16})\Z")
+MK = re.compile(r"spec: markers=(specm-[0-9a-f]{16})\Z")
+TS = re.compile(r"spec: tests=([A-Za-z0-9,]*)\Z")
 found = None
 for c in json.load(sys.stdin)["comments"]:
     if not isinstance(c, dict) or not isinstance(c.get("body"), str):
@@ -6165,7 +6181,12 @@ for c in json.load(sys.stdin)["comments"]:
     if ls[-1].strip() == "<!-- talos:spec -->":
         found = ls
 keys = [m.group(1) for m in (KEY.match(l.strip()) for l in found or []) if m]
-print(keys[0] if len(keys) == 1 else "")
+if len(keys) != 1:
+    print("")
+else:
+    mks = [m.group(1) for m in (MK.match(l.strip()) for l in found or []) if m]
+    tss = [m.group(1) for m in (TS.match(l.strip()) for l in found or []) if m]
+    print(" ".join([keys[0], mks[0] if len(mks) == 1 else "", tss[0] if len(tss) == 1 else ""]))
 '
 
 # _talos_spec_trust: _TRUST_ON and _TRUST_SET as _talos_trust sets them, for a
@@ -6197,8 +6218,13 @@ print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null
 # spec. One read of PR <M>'s comments and, with a stamp, one `view-issue <N>
 # --spec`; no other PR is read. A read that fails leaves the answer and says
 # `warn reason=spec-stamp-unread pr=<M>` on stderr (stdout is the answer).
+# A difference of the kind markers alone is not a change to build (#1402):
+# with a stamp that carries its markers key, a latest spec whose stripped text
+# and (test) id set match the stamp's (no criterion became (test)) leaves the
+# answer as it is. A pre-#1402 stamp, or one whose marker fields are missing,
+# routes every difference to the developer, as before.
 _talos_spec_route() {
-  local _pr="" _n _stamp _key _e="$_CFG_CACHE_DIR/spec-route.err"
+  local _pr="" _n _stamp _stamp_mk="" _stamp_mt="" _key _e="$_CFG_CACHE_DIR/spec-route.err"
   case "$_a" in
     "action=dispatch stage=qa pr="*" issue="* | "action=dispatch stage=docs pr="*" issue="* \
     | "action=dispatch stage=reviewer pr="*" issue="* | "action=dispatch stage=security pr="*" issue="* \
@@ -6231,6 +6257,7 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
   fi
   # No stamp (a PR opened before #1230) or an untrusted one: routed as before.
   [ -n "$_stamp" ] || return 0
+  read -r _stamp _stamp_mk _stamp_mt <<< "$_stamp"
   _OUT="$(_vcs view-issue "$_n" --spec 2>"$_e")"
   _RC=$?
   [ "$_RC" -ne 7 ] || _talos_rate_wait "$(cat "$_e")"
@@ -6240,7 +6267,15 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
     printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2
     return 0
   fi
-  [ "$_stamp" = "$_key" ] || _a="action=dispatch stage=developer reason=spec-changed pr=$_pr issue=$_n"
+  [ "$_stamp" = "$_key" ] && return 0
+  # (#1402) the changed spec is the stamped one with kind markers flipped and
+  # no criterion become (test): keep `next`'s answer, the developer has nothing
+  # to build. `keep` is only ever printed for a stamp that carries its fields.
+  if [ -n "$_stamp_mk" ] \
+     && [ "$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-marker-route "$_stamp_mk" "$_stamp_mt" <<< "$_OUT" 2>/dev/null)" = keep ]; then
+    return 0
+  fi
+  _a="action=dispatch stage=developer reason=spec-changed pr=$_pr issue=$_n"
 }
 
 # done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft]
