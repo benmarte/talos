@@ -62,6 +62,13 @@ verbs:
                                      --max N of them (default 5), skipping a
                                      target whose issue is still open; the
                                      issues carry no label, so none starts a run
+  retro [--since YYYY-MM-DD] [--json]
+                                     where this repository's runs lose time, from
+                                     the events log: merged PRs and fix rounds,
+                                     each gate's reviews, blocks and first-pass
+                                     rate, stop reasons, tokens and duration per
+                                     stage and model, with the issues behind each.
+                                     Writes nothing, calls no provider
   settings [--repo DIR] [--port N] [--no-open]
                                      the settings pages of the one served dashboard:
                                      shows and edits every config
