@@ -408,7 +408,13 @@ print(json.dumps({'id': 5, 'fields': fields}))
         else
           printf 'refs/heads/fix/issue-5-x\n'
         fi ;;
-      *targetRefName*tsv*) printf 'refs/heads/main\n' ;;
+      *targetRefName*tsv*)
+        # STUB_AZURE_PR_TARGET overrides the target branch (#1381); "" as above.
+        if [ "${STUB_AZURE_PR_TARGET+set}" = "set" ]; then
+          [ -n "$STUB_AZURE_PR_TARGET" ] && printf 'refs/heads/%s\n' "$STUB_AZURE_PR_TARGET"
+        else
+          printf 'refs/heads/main\n'
+        fi ;;
       *)
         # find-pr (#298): STUB_AZURE_PR_<id> overrides the PR object per id.
         _prs_id=""; _prs_prev=""
