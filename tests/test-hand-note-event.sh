@@ -160,7 +160,7 @@ card() {  # <issue>: "stuck" when the issue sits in the Needs-you section, else 
   python3 -I -c '
 import re, sys
 html = open(sys.argv[1]).read()
-link = "https://github.com/acme/widget/issues/%s\">#%s</a>" % (sys.argv[2], sys.argv[2])
+link = "https://github.com/acme/widget/issues/%s\" target=\"_blank\" rel=\"noopener noreferrer\">#%s</a>" % (sys.argv[2], sys.argv[2])
 for sid, name in (("needs", "stuck"), ("flight", "progress")):
     m = re.search(r"<section[^>]*id=\"%s\".*?</section>" % sid, html, re.S)
     if m and link in m.group(0):

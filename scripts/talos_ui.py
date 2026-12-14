@@ -18,6 +18,7 @@ separation), never color-alone -- every state also carries a word.
 """
 
 import html
+import re
 
 # The gear icon in one place: the Settings tab of a project's header carries it,
 # on the map page talos-map.py writes and on the served pages (#1237, #1239).
@@ -524,6 +525,17 @@ SETTINGS_CSS = (BASE +
     "table.stages .desc{min-width:0}}")
 
 
+def link_attrs(url):
+    """The extra attributes for an `<a href=url>` (#1410): an http(s) address
+    leaves Talos, so it opens in a new tab with the opener reference dropped.
+    The pages link to their own pages only by relative address, and those and
+    fragments keep this tab. Every page-rendering script writes an external
+    anchor through here, so the guard test can demand it."""
+    if not re.match(r"https?://", str(url or ""), re.I):
+        return ""
+    return ' target="_blank" rel="noopener noreferrer"'
+
+
 def theme_links():
     """Map header theme switch: plain links, CSS :target, survives meta refresh."""
     return ('<span class="themes" aria-label="Theme">'
@@ -551,8 +563,9 @@ def tabs_html(tabs):
     for key, label, href, current, icon in tabs:
         mark = ' aria-current="page"' if current else ""
         if href:
-            out.append('<a class="tab" data-tab="%s" href="%s"%s>%s%s</a>'
-                       % (key, html.escape(href, quote=True), mark, icon, html.escape(label)))
+            out.append('<a class="tab" data-tab="%s" href="%s"%s%s>%s%s</a>'
+                       % (key, html.escape(href, quote=True), link_attrs(href), mark,
+                          icon, html.escape(label)))
         else:
             out.append('<span class="tab" data-tab="%s"%s>%s%s</span>' % (key, mark, icon, html.escape(label)))
     return '<nav class="tabs" aria-label="Pages">%s</nav>' % "".join(out)
