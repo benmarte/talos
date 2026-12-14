@@ -460,12 +460,14 @@ def check(global_path, global_bytes, project_path, project_bytes):
     text = text.replace(temp_global, global_path).replace(temp_project, project_path or "(no project file)")
     warnings, errors = [], []
     # Many of the loader's rejections carry no [warn] tag (an integer out of
-    # range, an unknown effort, ...): every line it prints refuses, bar one.
+    # range, an unknown effort, ...): every line it prints refuses, bar an
+    # unknown key and reason=partial-read, which is about the load and not the
+    # files (a crashed loader still refuses, by its exit status).
     for line in dict.fromkeys(text.splitlines()):
         entry = {"key": named_key(line), "message": line}
         if line.startswith(WARN + "unknown config key "):
             warnings.append(entry)
-        elif line.startswith("pipeline-config:"):
+        elif line.startswith("pipeline-config:") and not line.startswith(WARN + "reason=partial-read "):
             errors.append(entry)
     if done.returncode and not errors:  # it crashed or was killed: nothing was checked
         errors.append({"key": None, "message": "pipeline-config.sh --dump exited %d" % done.returncode})

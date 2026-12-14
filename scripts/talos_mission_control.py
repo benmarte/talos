@@ -225,12 +225,18 @@ def run_lines(argv, cwd, env=None):
     return done.stdout.decode("utf-8", "replace").splitlines()
 
 
-def show_map(root, config_sh=None, env=None):
+def show_map(root, config_sh=None, env=None, ask=None):
     """`pipeline-config.sh --show`'s every line as {key: (value, layer)}: the
-    default layer kept, so a panel can show a default and name it."""
-    config_sh = config_sh or os.path.join(HERE, "pipeline-config.sh")
+    default layer kept, so a panel can show a default and name it. `ask(argv,
+    root, env)` is the server's kept answer (talos_ui_answers.py)."""
+    argv = ["bash", config_sh or os.path.join(HERE, "pipeline-config.sh"), "--show"]
+    if ask:
+        done = ask(argv, root, dict(os.environ if env is None else env))
+        lines = done[1].splitlines() if done and done[0] == 0 else []
+    else:
+        lines = run_lines(argv, root, env)
     out = {}
-    for line in run_lines(["bash", config_sh, "--show"], root, env):
+    for line in lines:
         fields = line.split("\t")
         if len(fields) == 3:
             out[fields[0]] = (fields[1], fields[2])
@@ -423,10 +429,11 @@ class Project:
     the caller resolved ("" for none), None to find it here; `env` is the
     environment the config is asked in, None for this process's own."""
 
-    def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None, links=None, titles=None, env=None):
+    def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None, links=None, titles=None, env=None,
+                 ask=None):
         self.slug, self.root, self.now = slug, root, now
         self.state = state or git_state_dir(root)
-        self.show = show_map(root, config_sh, env)
+        self.show = show_map(root, config_sh, env, ask)
         self.events = read_events(events_log(self.state, self.show) if events is None else events)
         self.observer_failed = {id(self.events[i]) for i in observer_failures(self.events)}
         self.stages, self.when, _ = flow_of(self.show, next_py)
@@ -575,7 +582,7 @@ class Deck:
     fleet project's config is asked in."""
 
     def __init__(self, home, now, only=None, config_sh=None, next_py=None,
-                 roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None):
+                 roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None, ask=None):
         self.home, self.now, self.only, self.scope = home, now, only, scope
         self.entries = entries = registry(home)
         if only:
@@ -595,7 +602,7 @@ class Deck:
         def read(one):
             return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
                            state=state if only else None, links=links, titles=titles,
-                           env=env_of(one[0]) if env_of else None)
+                           env=env_of(one[0]) if env_of else None, ask=ask)
         # Each project waits on its own config and role lookups: side by side.
         with ThreadPoolExecutor(max_workers=8) as pool:
             self.projects = list(pool.map(read, found))

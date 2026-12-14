@@ -1244,7 +1244,7 @@ fi
 
 _prov_path() {
   local _cd
-  _cd="$(git rev-parse --git-common-dir 2>/dev/null)" || return 1
+  _cd="$(git rev-parse --git-common-dir 2>/dev/null)" || return $?  # git's own status
   [ -n "$_cd" ] || return 1
   case "$_cd" in
     /*) : ;;
@@ -1391,10 +1391,16 @@ fi
 # --down-rows (#539): name<TAB>down_until<TAB>reason per runner currently down,
 # from the same reader the failover chain uses. pipeline-config.sh asks for it to
 # skip a profile whose runner is down; it needs no config, so it never loads one.
+# Exit 0 means the marks were read: a git that gave no answer or a reader that
+# died is not "nothing down", and the caller says so (#1414).
 if [ "${1:-}" = "--down-rows" ]; then
-  _DR_FILE="$(_prov_path)" || exit 0
+  _DR_FILE="$(_prov_path)" || {
+    _DR_RC=$?
+    [ "$_DR_RC" -eq 128 ] && exit 0  # not a checkout: there are no marks
+    exit "$_DR_RC"
+  }
   _prov_down "$_DR_FILE" rows
-  exit 0
+  exit
 fi
 
 ROLE="${1:-}"

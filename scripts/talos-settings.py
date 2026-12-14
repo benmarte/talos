@@ -40,9 +40,10 @@ change.
 
 The form is generated from the schema table in pipeline-defaults.sh. What a page
 shows as in effect is what a run uses, so the page asks the loaders instead of
-working it out a second time: every render makes exactly two calls, in the page's
-scope -- `pipeline-config.sh --show` (each key's value in effect and the layer
-that set it) and `pipeline-agent.sh --resolve-roles` (what each role resolves to).
+working it out a second time, in the page's scope: `pipeline-config.sh --show`
+(each key's value in effect and the layer that set it) and, on a page that shows
+what roles run with, `pipeline-agent.sh --resolve-roles`. The server keeps those
+answers until something they read changes (talos_ui_answers.py, #1414).
 The two JSON files are still re-read on every page, for the per-layer columns and
 the edit controls: they say which file holds a value, never which one wins.
 """
@@ -79,6 +80,7 @@ from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
 from talos_settings_save import read_layer
 import talos_ui
+import talos_ui_answers
 import talos_ui_record
 
 MAX_BODY = 1 << 20
@@ -147,7 +149,7 @@ MAP_CSP = "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'
 # one token block, no drift; system fonts, fully offline).
 CSS = talos_ui.SETTINGS_CSS + talos_mission_control.MC_CSS
 
-# ── the resolvers, asked once per page render (#1238) ────────────────────────
+# ── the resolvers, asked at most once per page render (#1238) ────────────────
 # The two helpers that decide what a run uses. A page shows their answer and
 # never re-derives a precedence of its own, so a page and a run in the same
 # checkout cannot disagree about the projects.<slug> layer (#1209), a profile's
@@ -196,6 +198,9 @@ def run_resolver(argv, cwd, env):
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.returncode, done.stdout, done.stderr
+
+
+ANSWERS = talos_ui_answers.Answers(run_resolver, HERE)
 
 
 def parse_show(text):
@@ -493,7 +498,7 @@ class Config:
         # in by snapshot() below. Never a second list worked out from the files
         # here -- it would miss the user file's projects.<slug> layer (#1339).
         self.profiles = []
-        self.map, self.resolved, self.show_all = None, {}, {}
+        self.map, self.show_all, self._resolved = None, {}, None
         self._profile_views = {}  # one loader answer per inactive profile, per render (#1288)
         self.snapshot()
         requested = (os.environ.get("TALOS_PROFILE") or "").strip()
@@ -506,66 +511,59 @@ class Config:
             self.problems.append("profile %s is not defined under agents.profiles" % requested)
 
     def _resolver_scope(self):
-        """(env, cwd, tmp) the page asks the loaders in: a project page in the
+        """(root, env) the page asks the loaders in: a project page in the
         checkout itself, so the projects.<slug> layer (#1209), the active
         profile and the environment a run would see all apply, with
         PIPELINE_CONFIG naming the file this project was registered or started
-        with; a global or fleet page in an empty directory outside any repo. `tmp` is non-empty
-        only when this call made one, and its caller removes it. None, with the
-        reason appended to self.problems, when there is nowhere to run."""
+        with; a global or fleet page with root "", an empty directory outside any
+        repo."""
         root = self.project.root if self.project and os.path.isdir(self.project.root) else ""
-        env, cwd, tmp = dict(os.environ), root, ""
+        env = dict(os.environ)
         env.pop("PIPELINE_CONFIG", None)  # it names one checkout's file, maybe not this page's
         if root and self.project.pointed:
             env["PIPELINE_CONFIG"] = os.path.abspath(self.project.path)
-        if not cwd:
-            try:
-                cwd = tmp = tempfile.mkdtemp(prefix="talos-settings-scope-")
-            except OSError as error:
-                self.problems.append("no directory to ask the config resolver in: %s" % error)
-                return None
-            env["GIT_CEILING_DIRECTORIES"] = cwd  # and no parent repo stands in
-        return env, cwd, tmp
+        return root, env
 
     def snapshot(self):
-        """The two resolver calls this page is built on, one each per render.
-
-        `pipeline-config.sh --show` answers every key's value in effect and the
-        layer that set it; `pipeline-agent.sh --resolve-roles` answers what each
-        role actually runs with. Both run in the page's scope (_resolver_scope).
+        """`pipeline-config.sh --show` answers every key's value in effect and the
+        layer that set it, in the page's scope (_resolver_scope).
 
         When the loader refuses the config the page still renders: one banner,
         `-` in every in-effect cell, and no role call to hang on (#1238)."""
-        scope = self._resolver_scope()
-        if scope is None:
+        root, env = self._resolver_scope()
+        shown = ANSWERS.ask(["bash", CONFIG_SH, "--show", "--profiles"], root, env)
+        if shown is None or shown[0] != 0:
+            self.problems.append("pipeline-config.sh --show failed (%s): %s" % (
+                "could not run" if shown is None else "exit %d" % shown[0],
+                first_line(shown[2] if shown else "")))
             return
-        env, cwd, tmp = scope
-        try:
-            shown = run_resolver(["bash", CONFIG_SH, "--show", "--profiles"], cwd, env)
-            if shown is None or shown[0] != 0:
-                self.problems.append("pipeline-config.sh --show failed (%s): %s" % (
-                    "could not run" if shown is None else "exit %d" % shown[0],
-                    first_line(shown[2] if shown else "")))
-                return
-            self.map = parse_show(shown[1])
-            self.show_all = parse_show_all(shown[1])
-            # The profiles the loader resolves for this checkout: the global
-            # agents.profiles with projects.<slug> cascading on top, a project
-            # entry overriding a global one by name. --profiles appends the
-            # loader's own list to the same call -- a second --dump call would
-            # break the one-resolver-call-per-render rule (#1238, #1339).
-            self.profiles = parse_show_profiles(self.map)
-            roles = run_resolver(["bash", AGENT_SH, "--resolve-roles"] + list(ROLES), cwd, env)
-            if roles is None or roles[0] != 0:
-                # The role cells keep the config chain, which is the same loader's
-                # answer for every key the resolver did not have to reach.
-                self.problems.append("pipeline-agent.sh --resolve-roles failed (%s)" % (
-                    "could not run" if roles is None else "exit %d" % roles[0]))
-            else:
-                self.resolved = talos_mission_control.parse_roles(roles[1])
-        finally:
-            if tmp:
-                shutil.rmtree(tmp, ignore_errors=True)
+        self.map = parse_show(shown[1])
+        self.show_all = parse_show_all(shown[1])
+        # The profiles the loader resolves for this checkout: the global
+        # agents.profiles with projects.<slug> cascading on top, a project
+        # entry overriding a global one by name. --profiles appends the
+        # loader's own list to the same call -- a second --dump call would
+        # break the one-resolver-call-per-render rule (#1238, #1339).
+        self.profiles = parse_show_profiles(self.map)
+
+    @property
+    def resolved(self):
+        """{role: {column: value}}: what `pipeline-agent.sh --resolve-roles` says
+        each role runs with, asked only by a page that shows it (#1414). Read it
+        before document(), which shows the banners."""
+        if self._resolved is None:
+            self._resolved = {}
+            if self.map is not None:
+                root, env = self._resolver_scope()
+                roles = ANSWERS.ask(["bash", AGENT_SH, "--resolve-roles"] + list(ROLES), root, env)
+                if roles is None or roles[0] != 0:
+                    # The role cells keep the config chain, which is the same loader's
+                    # answer for every key the resolver did not have to reach.
+                    self.problems.append("pipeline-agent.sh --resolve-roles failed (%s)" % (
+                        "could not run" if roles is None else "exit %d" % roles[0]))
+                else:
+                    self._resolved = talos_mission_control.parse_roles(roles[1])
+        return self._resolved
 
     def profile_show(self, name):
         """`--show` with this profile chosen -- exactly what `TALOS_PROFILE=<name>`
@@ -575,17 +573,10 @@ class Config:
         past a runner CLI this machine has not installed, because a card says
         what the profile runs ON, not whether a run can start here. None when the
         loader refuses the profile outright."""
-        scope = self._resolver_scope()
-        if scope is None:
-            return None
-        env, cwd, tmp = scope
+        root, env = self._resolver_scope()
         env["TALOS_PROFILE"] = name
         env["TALOS_PROFILE_RUNNER_OPTIONAL"] = "1"
-        try:
-            shown = run_resolver(["bash", CONFIG_SH, "--show"], cwd, env)
-        finally:
-            if tmp:
-                shutil.rmtree(tmp, ignore_errors=True)
+        shown = ANSWERS.ask(["bash", CONFIG_SH, "--show"], root, env)
         if shown is None or shown[0] != 0:
             return None
         return parse_show(shown[1])
@@ -1437,9 +1428,8 @@ class Config:
         answers this page already holds: no extra resolver call."""
         slug = self.project.slug if self.project else None
         root = self.project.root if self.project else ""
-        # No resolver call here: this page already made its one `--show` and one
-        # `--resolve-roles` (#1238). The flow and the run records are read from
-        # that answer and from the files a run wrote.
+        # No resolver call of its own: the flow and the run records are read from
+        # the page's `--show` answer and from the files a run wrote (#1238).
         shown = self.show_all
         flow, when, problem = list(talos_mission_control.DEFAULT_FLOW), {}, ""
         if root and os.path.isdir(root):
@@ -1704,7 +1694,7 @@ def fleet_page(scope):
     deck = talos_mission_control.Deck(
         os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
         links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,
-        env_of=env_of)
+        env_of=env_of, ask=ANSWERS.ask)
     body = deck.fleet_parts(
         '<details class="mc-legacy"><summary>Earlier fleet layout</summary>' + body + '</details>')
     return config.document("Talos projects", scope, body, editable=False, page="fleet",

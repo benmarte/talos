@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- perf(ui): dashboard pages load faster: the Fleet no longer asks the role resolver, and the server keeps the config and role answers in memory until something they were read from changes (an edit by the page or by hand, a removed file, a switched branch), never a failed or partial one; a role whose model comes from `agents.model_from` is asked every time. Restart `talos.sh ui` after updating.
 - fix(next): a spec change that only flips the kind markers of its criteria (`(test)` ⇄ `(same: …)` and friends, as the driver's red-check revision does) no longer sends the PR back to the developer — `next` keeps its answer (QA, review) when the spec's marker-stripped text and `(test)` ids match the PR's `talos:spec` stamp and no criterion became `(test)`, and sends a PR QA already passed back to QA before the merge (#1402). Any other spec difference, and every PR stamped before this change, routes to the developer as before.
 - fix: `qa-run` no longer fails a PR when only older cases fail in the frozen run and every criterion passes; it names them in a note, and the reviewer checks that the change to an older test is one the fix needs.
 - feat(ui): every link on Talos's pages that leaves Talos — an issue, PR or work-item address on GitHub, GitLab, Azure DevOps or a self-hosted host — opens in a new tab (`target="_blank" rel="noopener noreferrer"`, one helper in `scripts/talos_ui.py`); links to Talos's own pages stay in the same tab (#1410).
