@@ -229,6 +229,8 @@ elif verb == "kpi":           # <name> <b|small|class|spark>
         print("")
     elif what == "b":
         print(" ".join(b.text() for b in box.find("b")))
+    elif what == "text":
+        print(box.text())
     elif what == "small":
         print(" ".join(s.text() for s in box.find("small")))
     elif what == "class":
@@ -707,7 +709,7 @@ assert_eq "yes" "$(q "$PROJ" savebar hidden)" "AC15 the save bar is hidden with 
 assert_eq "true" "$(q "$PROJ" savebar live)" "AC15 a live run marks the save bar"
 assert_contains "$(q "$PROJ" savebar reason)" "run is in flight" "AC15 the in-flight reason is shown"
 assert_eq "yes" "$(q "$PROJ" savebar disabled)" "AC15 Save is disabled while a run is live"
-assert_contains "$(cat "$BOX/app.js")" 'dataset.live === "true"' "AC15 the page script keeps Save disabled for a live run"
+# That the page script keeps Save disabled then runs in test-dashboard-redesign.sh's node harness.
 SHA="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$PFILE")"
 BODY="$(python3 - "$PFILE" "$SHA" <<'PY'
 import json, sys
@@ -885,17 +887,25 @@ printf 'SLACK_BOT_TOKEN=placeholder-value-2\n' > "$GHOME/.env"
 python3 - "$PFILE" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-d["notifications"].update(slack_channel="C1", discord_channel="D1")
+d["notifications"].update(slack_channel="C1", discord_channel="D1", teams={"webhook": "env:NO_SUCH_NAME"})
 json.dump(d, open(sys.argv[1], "w"))
 PY
+chmod 644 "$GHOME/.env"
 page /project/acme/widget "$BOX/budget.html"
+sink() { grep -o "data-sink=\"$1\".*" "$BOX/budget.html" | head -1 | sed 's/<\/li>.*//; s/.*mc-sr">//; s/<.*//'; }
+assert_eq " channel set, no key found" "$(sink slack)" "AC14 a user .env the notifier refuses (mode 0644) lights nothing"
+assert_eq " its secret was not found" "$(sink teams)" "AC14 a reference to a name that is not set lights nothing"
+chmod 600 "$GHOME/.env"
+# The notifier also refuses a user .env inside a git work tree, which the sandbox is.
+mv "$BOX/.git" "$BOX/.git.aside" || exit 1
+page /project/acme/widget "$BOX/budget.html"
+mv "$BOX/.git.aside" "$BOX/.git" || exit 1
 limits_row() { python3 -I -c 'import re, sys
 m = re.search(r"<li data-issue=\"%s\" data-tokens.*?</li>" % sys.argv[2], open(sys.argv[1]).read())
 print(re.sub(r"<[^>]+>", " ", m.group(0)).split() if m else "none", re.findall(r"class=\"([\w-]*) c-", m.group(0)) if m else "")' "$BOX/budget.html" "$1"; }
 assert_contains "$(limits_row 110)" "'of', '2K:'" "AC13 an issue whose budget block was lifted is measured against two limits"
 assert_contains "$(limits_row 110)" "['warn']" "AC13 and is not shown as blocked"
 assert_contains "$(limits_row 111)" "['budget-blocked']" "AC13 one still waiting on its budget block is"
-sink() { grep -o "data-sink=\"$1\".*" "$BOX/budget.html" | head -1 | sed 's/<\/li>.*//; s/.*mc-sr">//; s/<.*//'; }
 assert_eq " configured" "$(sink slack)" "AC14 a bot token named in the user .env, with a channel, lights Slack"
 assert_eq " channel set, no key found" "$(sink discord)" "AC14 a channel with no key says what is missing"
 assert_eq " not configured" "$(sink buzz)" "AC14 Buzz with nothing set is not configured"
@@ -1034,11 +1044,67 @@ cases = {
     "observer-own": lambda: sorted(m.observer_failures([ev("reviewer", "CHANGES", "CHANGES: 2 findings"), observed])),
     "observer-other": lambda: sorted(m.observer_failures(
         [ev("reviewer", "CHANGES", "APPROVED"), blocked("observer lint: 3 new finding(s)", 2)])),
-    "command": lambda: m.Deck.run_menu("Run", "/tmp/my app; $(id)", "icon").split("<code>")[1].split("</code>")[0],
+    "command-home": lambda: command_home(),
+    "log-path": lambda: [m.events_log("/r/.git/talos", {"events.path": (v, "repo")} if v is not None else {}) for v in (
+        "talos/events.jsonl", "talos/log/e.jsonl", "/var/log/e.jsonl", "talos/../../e.jsonl", "", None)],
+    "log-refused": lambda: len(m.Project("acme/widget", os.environ["BOX"] + "/widget", m.now_utc(), events="").events),
+    "odd-folder": lambda: odd_folder(),
+    "role-profile": lambda: [list(m.Project.resolved(types.SimpleNamespace(cfg=lambda key, default="": borrowed.get(key, default)), role).values())
+                             for role in ("developer", "qa", "pm", "docs")],
+    "skill-link": lambda: linked_skill(),
+    "scorer-slug": lambda: scorer_slugs(),
+    "command": lambda: m.Deck.run_menu("Run", "/tmp/my app; $(id)", "icon", m.run_command("/nonexistent")).split("<code>")[1].split("</code>")[0],
     "mask-slash": lambda: m.mask_url("https://user:pa/ss?w@host:8080/v1"),
     "mask-digits": lambda: m.mask_url("https://user:123/abc@host/v1"),
     "mask-plain": lambda: m.mask_url("https://user:secret@host:8080/v1 http://[::1]:81/x \"http://h:80?x=a\",\"b@c\""),
 }
+# developer and qa borrow the profile "deep", qa with a model of its own; pm has no profile.
+borrowed = {"agents.model": "fast", "agents.effort": "low", "agents.runner": "claude",
+            "agents.roles.developer.profile": "deep", "agents.roles.qa.profile": "deep", "agents.roles.qa.model": "own",
+            "agents.roles.docs.profile": "deep", "agents.profiles.deep.model": "deep-m", "agents.profiles.deep.runner": "custom",
+            "agents.profiles.deep.roles.docs.model": "deep-docs"}
+
+
+def linked_skill():
+    root, home = (os.path.join(os.environ["BOX"], n) for n in ("skill-repo", "skill-home"))
+    for top in (root, home):
+        os.makedirs(os.path.join(top, "skills", "one"), exist_ok=True)
+    with open(os.path.join(root, "skills", "one", "SKILL.md"), "w") as f:
+        f.write("---\nname: one\ndescription: x\n---\n")
+    link = os.path.join(home, "skills", "one", "SKILL.md")
+    if not os.path.lexists(link):
+        os.symlink(os.path.join(root, "skills", "one", "SKILL.md"), link)
+    m.run_lines = lambda argv, cwd, env=None: ["skill=one scope=repo path=x"]
+    return m.skill_rows(root, home, ["qa"])[0]["shadowed"]
+
+
+def scorer_slugs():
+    root = os.path.join(os.environ["BOX"], "scorer-repo")
+    for name in ("good-one", "Bad_Slug"):
+        os.makedirs(os.path.join(root, "scorers", name), exist_ok=True)
+        with open(os.path.join(root, "scorers", name, "scorer.json"), "w") as f:
+            json.dump({"pass": 0.5}, f)
+    return sorted(m.Deck.scorers(types.SimpleNamespace(projects=[types.SimpleNamespace(root=root)])))
+
+
+def command_home():
+    home = "/opt/my talos"
+    real, m.os.path.isfile = m.os.path.isfile, lambda path: path == home + "/scripts/talos.sh"
+    try:
+        return m.run_command(home)
+    finally:
+        m.os.path.isfile = real
+
+
+def odd_folder():
+    state = os.path.join(os.environ["BOX"], "odd-state")
+    folder = os.path.join(state, "observers", "\u00b2")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "last.json"), "w") as f:
+        json.dump({"role": "qa", "observer": "x", "findings": []}, f)
+    return m.observer_results(state)
+
+
 print(cases[sys.argv[2]]())
 PY
 derived() { BOX="$BOX" python3 -I "$BOX/derived.py" "$TALOS_ROOT/scripts" "$1" 2>&1 | tail -1; }
@@ -1052,6 +1118,15 @@ assert_eq "[]" "$(derived observer-own)" "AC7 a gate that failed by itself is no
 assert_eq "[]" "$(derived observer-other)" "AC7 another issue's block says nothing about this verdict"
 assert_eq "cd &#x27;/tmp/my app; \$(id)&#x27; &amp;&amp; bash ~/.talos/scripts/talos.sh run" "$(derived command)" \
   "AC1 the run command quotes the project's folder"
+assert_eq "bash '/opt/my talos/scripts/talos.sh' run" "$(derived command-home)" "AC1 and names the scripts of this TALOS_HOME"
+assert_eq "['/r/.git/talos/events.jsonl', '/r/.git/talos/log/e.jsonl', '/var/log/e.jsonl', '', '', '/r/.git/talos/events.jsonl']" \
+  "$(derived log-path)" "AC3 the events log is found by the writers' rule"
+assert_eq "0" "$(derived log-refused)" "AC3 a Dashboard whose events.path is refused reads no log, not the default one"
+assert_eq "[['deep-m', 'custom', ''], ['own', 'custom', ''], ['fast', 'claude', 'low'], ['deep-docs', 'custom', '']]" "$(derived role-profile)" \
+  "AC6 a lane card names what a role that borrows a profile runs with"
+assert_eq "[]" "$(derived skill-link)" "AC12 a linked SKILL.md, which no stage gets, is not shown as shadowed"
+assert_eq "['good-one']" "$(derived scorer-slug)" "AC10 a scorer folder the run skips by its name is left out"
+assert_eq "{}" "$(derived odd-folder)" "AC8 a folder whose name is a digit but no number is no issue"
 assert_eq "https://[withheld]" "$(derived mask-slash)" "AC11 a password with a / or ? in it is withheld too"
 assert_eq "https://[withheld]" "$(derived mask-digits)" "AC11 and one that starts like a port"
 assert_eq "[1]" "$(derived block)" "AC3 with no collect, an issue's last block is a Needs you row"
@@ -1100,8 +1175,7 @@ assert_eq "1" "$(grep -o '<h1' "$FLEET" | wc -l | tr -d ' ')" "AC1 and one h1"
 # ── AC16: the switches ───────────────────────────────────────────────────
 assert_eq "button:true" "$(q "$PROJ" switch qa)" "AC16 a stage switch is a button with aria-pressed"
 assert_eq "none" "$(q "$PROJ" switch developer)" "AC16 the developer row has no switch"
-assert_contains "$(cat "$BOX/app.js")" "data-stage-switch" \
-  "AC16 the stage switch drives the Stages table's switch, so the draft and Save do the work"
+# A press driving the Stages table's switch runs in test-dashboard-redesign.sh's node harness.
 
 # ── AC17-AC21: stylesheet and page guards ─────────────────────────────────
 CSS_TEXT="$(cat "$BOX/style.css")"
@@ -1150,5 +1224,60 @@ PY
 )"
 assert_eq "" "$SMALL_HIT" "AC21 no interactive control is declared smaller than 44 px"
 
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
+
+# ── each project's records are read by its own config ─────────────────────
+# "moved" sets events.path, with an old default log left behind. "pointed" was
+# registered with a config file outside its checkout. The server runs with
+# PIPELINE_CONFIG naming widget's file, which is neither's.
+MOVED="$BOX/moved"; POINTED="$BOX/pointed"
+for d in "$MOVED" "$POINTED"; do git init -q "$d" || exit 1; git -C "$d" remote add origin "git@github.com:acme/${d##*/}.git"; done
+mkdir -p "$MOVED/.git/talos/log" "$POINTED/.git/talos"
+printf '%s' '{"events": {"path": "talos/log/moved.jsonl"}, "vcs": {"provider": "gitlab"}, "issues": {"label_filter": "go:now"}, "limits": {"tokens_per_issue": 4000}, "run": {"max_lanes": 5}}' > "$MOVED/talos.pipeline.json"
+printf '{"events": {"path": "%s/elsewhere.jsonl"}, "run": {"max_lanes": 6}, "limits": {"tokens_per_issue": 6000}}' "$BOX" > "$BOX/pointed.json"
+echo '{"ts": "2026-12-05T10:00:00Z", "event": "merged", "issue": 9, "pr": 19, "role": "qa", "tokens": 9000}' \
+  | tee "$MOVED/.git/talos/events.jsonl" > "$POINTED/.git/talos/events.jsonl"
+cat > "$MOVED/.git/talos/log/moved.jsonl" <<'JSONL'
+{"ts": "2026-12-05T10:00:00Z", "event": "merged", "issue": 1, "pr": 11, "role": "qa", "tokens": 70}
+{"ts": "2026-12-05T11:00:00Z", "event": "stage_complete", "issue": 2, "role": "developer", "tokens": 500}
+JSONL
+echo '{"ts": "2026-12-05T12:00:00Z", "event": "stage_complete", "issue": 3, "role": "qa", "tokens": 30}' > "$BOX/elsewhere.jsonl"
+echo '{"collect": {"blocked": [], "queued": [], "prs": [], "inflight": [2]}}' > "$MOVED/.git/talos/state.json"
+SRV_OUT="$BOX/server2.out"
+: > "$SRV_OUT"
+( cd "$REPO" && PIPELINE_CONFIG="$PFILE" PIPELINE_LABEL_FILTER=widget:only exec bash "$TALOS" settings --no-open --port 0 ) > "$SRV_OUT" 2> "$BOX/server2.err" &
+SRV_PID=$!
+PIDS="$PIDS $SRV_PID"
+wait_until 30 started
+URL="$(sed -n 's/^settings=//p' "$SRV_OUT")"
+HOSTPORT="${URL#*://}"; HOSTPORT="${HOSTPORT%%/*}"
+BASE="http://$HOSTPORT"
+TOKEN="${URL##*\?t=}"
+python3 - "$GHOME/maps/index.json" "$BOX" <<'PY' || exit 1
+import json, sys
+path, box = sys.argv[1], sys.argv[2]
+json.dump({"acme/" + n: dict({"root": box + "/" + n, "file": "acme-%s.html" % n, "provider": "github",
+                              "updated": "2026-12-07T10:00:00Z", "state_read": "2026-12-07T10:00:00Z", "line": "x"}, **more)
+           for n, more in (("moved", {"state_read": "2026-11-29T23:00:00Z"}), ("pointed", {"config": box + "/pointed.json"}))}, open(path, "w"))
+PY
+page / "$BOX/fleet2.html"
+page /project/acme/moved "$BOX/moved.html"
+page /project/acme/pointed "$BOX/pointed.html"
+assert_eq "600" "$(q "$BOX/fleet2.html" kpi tokens b)" "AC3 the Fleet reads each project's log where its events.path says"
+assert_eq "1" "$(q "$BOX/fleet2.html" kpi merged b)" "AC3 and no merge from a default log left behind"
+assert_contains "$(q "$BOX/fleet2.html" kpi queue text)" "go:now, pipeline:ready, not yet picked" \
+  "AC3 the Queue tile names the label each project waits for, not the server's own override"
+CARD="$(grep -o 'data-project="acme/moved".*' "$BOX/fleet2.html" | sed 's/<\/article>.*//')"
+assert_contains "$CARD" 'data-state="stale"' "AC1 a state read seven and a half days ago is stale, as in the list below"
+assert_contains "$CARD" "<span>gitlab</span>" "AC1 a card names the provider the config names now"
+assert_not_contains "$(cat "$BOX/fleet2.html")" "reloads every" "AC2 the Fleet, which does not reload itself, does not say it does"
+assert_contains "$(tr -d '\n' < "$BOX/moved.html" | grep -o '<tr data-stage="threat".*' | sed 's/<\/tr>.*//')" "off: no risk areas" \
+  "AC13 the threat stage is off while pipeline.risk_areas is empty"
+assert_contains "$(cat "$BOX/fleet2.html")" "0 of 11 slots held" \
+  "AC3 each project answers with its own config, not the server's PIPELINE_CONFIG"
+assert_contains "$(cat "$BOX/moved.html")" 'data-issue="2" data-tokens="500" data-limit="4000"' \
+  "AC13 Limits and spend reads the log events.path names, against the project's own limit"
+assert_contains "$(cat "$BOX/pointed.html")" "limits.tokens_per_issue <b>6" \
+  "AC12 a project registered with a config file shows that file's values"
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
 finish

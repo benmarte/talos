@@ -1041,13 +1041,13 @@ function field(file, path) {
   span.querySelectorAll = () => [input];
   return { span, input };
 }
-async function page(path, to, draft = []) {
+async function page(path, to, draft = [], live = "false") {
   const html = await get(path);
   const attr = (name) => plain(html.match(new RegExp(' data-' + name + '="([^"]*)"'))[1]);
   const ids = {};
   for (const id of ["#status", "#save", "#discard", "#pending", "#pending ul", "#messages", "#pick-search",
     "#savebar-text"]) ids[id] = element();
-  ids["#savebar"] = element({ hidden: true });
+  ids["#savebar"] = element({ hidden: true, dataset: { live } });
   ids["#saves-to"] = element({ value: to, dataset: { prefix: PREFIX } });
   if (MODE) {
     ids["#saves-to"].options = Array.from(html.matchAll(/<option value="(repo|me|all)"[^>]*>([^<]*)</g),
@@ -1071,6 +1071,14 @@ async function page(path, to, draft = []) {
     return element({ dataset: { event: name }, attrs, getAttribute: (k) => attrs[k], setAttribute: (k, v) => { attrs[k] = v; },
       matches: (s) => s === "button[data-event]" });
   });
+  // One of the Stages table's switches as served, and the deck's button that drives it.
+  const box = element({ type: "checkbox", tagName: "INPUT", defaultChecked: true, indeterminate: false });
+  const flip = element({ dataset: { file: "project", path: "roles.qa", type: "switch" }, querySelector: () => box,
+    querySelectorAll: () => [box] });
+  Object.assign(box, { parentElement: flip, dispatchEvent: (event) => box.listeners[event.type](event) });
+  const switchAttrs = {};
+  const qaSwitch = element({ dataset: { stageSwitch: "qa" }, attrs: switchAttrs, matches: (s) => s === "button[data-stage-switch]",
+    setAttribute: (k, v) => { switchAttrs[k] = v; }, removeAttribute: (k) => { delete switchAttrs[k]; } });
   const store = new Map([["talos-draft", JSON.stringify(draft)]]);
   const clicks = [];
   const context = vm.createContext({
@@ -1078,9 +1086,10 @@ async function page(path, to, draft = []) {
       body: { dataset: { files: attr("files"), gates: attr("gates"), project: attr("project") } },
       querySelector: (s) => ids[s] || (MODE && [events.span, stages.span]
         .find((one) => s.includes('[data-path="' + one.dataset.path + '"]')))
-        || (MODE && s === ".mc-stages-table" ? table : null),
-      querySelectorAll: (s) => s === ".edit" ? (MODE ? [span, events.span, stages.span] : [span])
-        : MODE && s === "button[data-event]" ? chips : MODE && s.includes("tr[data-stage]") ? order.slice() : [],
+        || (MODE && s === ".mc-stages-table" ? table : null)
+        || (MODE && s.includes('[data-path="roles.qa"] input') ? box : null),
+      querySelectorAll: (s) => s === ".edit" ? (MODE ? [span, events.span, stages.span, flip] : [span])
+        : MODE && s === "button[data-stage-switch]" ? [qaSwitch] : MODE && s === "button[data-event]" ? chips : MODE && s.includes("tr[data-stage]") ? order.slice() : [],
       createElement: () => element(),
       addEventListener(type, run) { if (type === "click") clicks.push(run); },
     },
@@ -1089,9 +1098,11 @@ async function page(path, to, draft = []) {
     location: { assign() {}, reload() {} },
     Option: function (label, value) { return { textContent: label, value }; },
     fetch: async () => ({ json: async () => ({ ok: false, errors: [] }) }),
+    Event: function (type) { return { type }; },
     setTimeout, clearTimeout, console,
   });
   vm.runInContext(APP, context);
+  const flipQa = () => { for (const run of clicks) run({ target: qaSwitch }); };
   // Press an Advanced table's Add (a `*` row): the served holder's data-*,
   // a name and a value, the click going through the page's own listener.
   const add = (data, name, text) => {
@@ -1111,7 +1122,7 @@ async function page(path, to, draft = []) {
     const handle = { dataset: { moveStage: stage }, matches: (s) => s === "button[data-move-stage]" };
     table.listeners.keydown({ target: handle, key, preventDefault() {} });
   };
-  return { ids, span, input, store, add, html, press, lit, stages, move, rows: () => order.map((row) => row.dataset.stage) };
+  return { ids, span, input, store, add, html, press, lit, stages, move, box, flipQa, switchAttrs, rows: () => order.map((row) => row.dataset.stage) };
 }
 // The served Add holder of a `*` row whose data-prefix is `prefix`, as a dataset.
 function holderOf(html, prefix) {
@@ -1155,6 +1166,30 @@ if (MODE) {
     same([[PFILE, "pipeline.stages", after]], drafted(shown.store));
     shown.move(before[1], "ArrowUp");
     same(after, shown.rows());
+  });
+  await check("AC5 a stage switch's button flips the Stages table's switch, and that is the pending change", async () => {
+    const shown = await page("/project/acme/widget", "repo");
+    same("true", shown.switchAttrs["aria-pressed"]);
+    shown.flipQa();
+    same(false, shown.box.checked);
+    same("false", shown.switchAttrs["aria-pressed"]);
+    same([[PFILE, "roles.qa", false]], drafted(shown.store));
+  });
+  await check("AC5 a stage switch that cannot be changed says so and changes nothing", async () => {
+    const shown = await page("/project/acme/widget", "repo");
+    shown.box.disabled = true;
+    shown.flipQa();
+    same(true, shown.box.checked);
+    same([], drafted(shown.store));
+    same("the qa stage cannot be changed on this page", shown.ids["#status"].textContent);
+  });
+  await check("AC5 a live run keeps Save disabled with a change pending", async () => {
+    for (const [live, off] of [["true", true], ["false", false]]) {
+      const shown = await page("/project/acme/widget", "repo", [], live);
+      shown.flipQa();
+      same(1, drafted(shown.store).length);
+      same(off, shown.ids["#save"].disabled);
+    }
   });
   await check("AC5 a lit event chip removes only its own event", async () => {
     const shown = await page("/project/acme/widget", "me");
@@ -1269,7 +1304,7 @@ PY
       FAIL) fail "$label" "$detail" ;;
     esac
   done <<<"$OUT"
-  assert_eq "8" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
+  assert_eq "11" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
   cp "$BOX/gfile.keep" "$GFILE"
 fi
 stop
