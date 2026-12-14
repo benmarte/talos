@@ -329,8 +329,8 @@ def observer_failures(events):
 
 def observer_results(state):
     """{(issue, role, observer): (mtime, finding count)} under
-    <state>/observers (#1341): <issue>/<role>/*.json, and <issue>/last.json,
-    which is what a finished run leaves behind. The newer of the two wins."""
+    <state>/observers (#1341): <issue>/<role>/results/<name>.json, one per
+    observer a finished stage ran, and <issue>/last.json. The newer wins."""
     out = {}
     root = os.path.join(state, "observers")
 
@@ -361,6 +361,7 @@ def observer_results(state):
             if role == "last.json":
                 take(folder, issue)
                 continue
+            folder = os.path.join(folder, "results")
             for name in listing(folder):
                 if name.endswith(".json"):
                     take(os.path.join(folder, name), issue, role, name[:-len(".json")])
