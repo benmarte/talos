@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat: `talos.sh retro` reports where this repository's runs lose time (merged PRs and fix rounds, each gate's reviews, blocks and first-pass rate, stop reasons, tokens and duration per stage and model, with the issues behind each), from the events log only.
 - fix: the dashboard no longer shows the tail of a URL password that holds an `@` and then a `/` or `?`.
 - fix: `talos.sh test-audit --file-issues` writes issues `spec-check` accepts (no `new:` on the `Tests:` line, no line for an uncategorized group), proposes the file's own name without its ticket number in every language, and, like the `tests.budget` ticket-file rule, no longer counts a Go architecture name such as `dial_386_test.go` as ticket-named.
 - fix: the dashboard no longer shows a password that holds a `/`, `?` and a quote, or the text of `notifications.cmd`; profile layers carry badges the legend names, and the Fleet's gate pass rate no longer drops one project's passes because another has its own events.

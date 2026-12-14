@@ -94,7 +94,7 @@ assert_eq '[3, 1, 0.5, [1]]' "$(jget '[d["gates"]["security"][k]["value"] for k 
 assert_eq '[1, 0, 1.0]' "$(jget '[d["gates"]["qa"][k]["value"] for k in ("reviews", "blocks", "first_pass_rate")]')" "AC1 qa: BLOCKED is no review, no block is a real 0"
 assert_eq '[null, null, null]' "$(jget '[d["gates"]["adversarial"][k]["value"] for k in ("reviews", "blocks", "first_pass_rate")]')" "AC1 a gate with no verdict is null"
 # the same log, the same counts as the scoreboard
-SB="$(bash "$EVENTS" scoreboard --json 2>/dev/null)"
+SB="$(TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$EVENTS" scoreboard --json 2>/dev/null)"
 assert_eq "2 2" "$(python3 -I -c 'import json, sys; r = json.loads(sys.argv[1])["rows"][0]; print(r["merged"], r["fix_rounds"])' "$SB")" "AC1 the scoreboard agrees"
 retro
 assert_contains "$(line '^merged PRs')" "merged PRs: 2  issues: #2 #1" "AC1 text merged line"
@@ -155,7 +155,9 @@ retro --json
 assert_eq '[0, null, null, null]' "$(jget '[d["events"], d["merged"]["value"], d["stop_reasons"], d["stages"]]')" "AC3 --json on a missing log"
 
 # ── AC4 ──────────────────────────────────────────────────────────────────────
-# every file under the sandbox (the repo, its git dir, HOME, TMPDIR), with mtime
+# every path under the sandbox (the repo, its git dir, HOME, TMPDIR), a file with
+# its content and mtime. A directory's own mtime is left out: a shell heredoc's
+# temporary file changes it and leaves nothing behind.
 snapshot() {
   python3 -I -c '
 import hashlib, os, sys
@@ -164,8 +166,10 @@ for root, dirs, files in os.walk(sys.argv[1]):
         dirs[:] = [d for d in dirs if d != "out"]
     for name in sorted(dirs + files):
         p = os.path.join(root, name)
-        h = hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.isfile(p) else "-"
-        print(p, h, os.lstat(p).st_mtime_ns)' "$SANDBOX" | sort
+        if os.path.isfile(p):
+            print(p, hashlib.sha256(open(p, "rb").read()).hexdigest(), os.lstat(p).st_mtime_ns)
+        else:
+            print(p)' "$SANDBOX" | sort
 }
 fixture
 : > "$GH_LOG"

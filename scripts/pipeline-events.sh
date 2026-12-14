@@ -15,6 +15,7 @@
 #        pipeline-events.sh cost --summary --issue A [--issue B ...]
 #        pipeline-events.sh note --issue N [--pr M] --kind K [--body-file F|-]
 #        pipeline-events.sh scoreboard [--since YYYY-MM-DD] [--repo NAME] [--json]
+#        pipeline-events.sh retro [--since YYYY-MM-DD] [--json]
 #        pipeline-events.sh import-usage (--transcript F... | --session-dir D... | --projects-dir D...)
 #                                        [--since DATE] [--repo owner/name] [--dry-run]
 #
@@ -181,6 +182,10 @@
 #          missing or empty log prints the header only (rows: [] with --json),
 #          exit 0. A bad --since or an option with no value exits 2 with the usage.
 #          The reading rules are in docs/reference.md ("The events log").
+#
+#   retro (#1403, `talos.sh retro`) reports where this repository's runs lose
+#          time, from the log only: no write, no provider call. docs/reference.md
+#          says what each figure means.
 #
 #   import-usage (#911) records the token usage of hand-driven stage subagents: a
 #          repository driven from a Claude Code coordinator session dispatches
@@ -426,16 +431,8 @@ def _new_group():
 
 groups = {}
 order = []
-# #532: the code driver records a stage twice -- pipeline-agent.sh's
-# stage_complete (the usage) and then `done`'s own <role> event (the verdict,
-# no usage). The second folds into the first: one run, not an unrecorded one.
-# pending holds, per (issue, role), the PR of a stage_complete still open for
-# it: null on the developer's first run, whose `done --pr` names the PR it
-# opened. Any other event of that role closes it.
-pending = {}
-
-def _usage_less(rec):
-    return all(_number(rec.get(k)) is None for k in ("tokens", "tool_uses", "duration_s"))
+# #532: `done`'s usage-less verdict event is the same run as its stage_complete.
+fold = talos_events.DoneFold()
 events = []   # (issue, pr, role, tokens or None, model, cache write, cache read, pool or None, effort) -- report modes only
 # #1352: the sampled scorer events, read apart from the cost rows: one
 # (stage_profile, score) pair each, for the `Scores:` lines of --summary. They
@@ -447,10 +444,8 @@ stats = {}
 # a missing log reads as an empty one (only --summary reaches here without a file:
 # it reports no events)
 for rec in talos_events.read_events(log_path, stats=stats):
-    # #550: a dispatch marker for the status line, not a finished stage;
-    # a run_end is the run's stop line, not a stage either, and a hand_note
-    # records a person's intervention, a finding_outcome how a review finding ended.
-    if rec.get("event") in ("stage_start", "run_end", "hand_note", "finding_outcome"):
+    # not a finished stage; a scorer is read below.
+    if rec.get("event") != "scorer" and rec.get("event") in talos_events.NOT_STAGE_RUNS:
         continue
     if not matches(rec):
         continue
@@ -464,15 +459,11 @@ for rec in talos_events.read_events(log_path, stats=stats):
             scores.append((_sp if isinstance(_sp, str) and _sp else "none", _sc))
         continue
     key = (rec.get("issue"), rec.get("role"))
-    if rec.get("event") == "stage_complete":
-        pending[key] = rec.get("pr")
-    elif key in pending:
-        open_pr = pending.pop(key)
-        if rec.get("event") == rec.get("role") and open_pr in (None, rec.get("pr")) and _usage_less(rec):
-            # the run is already counted; only its verdict adds a re-stamp
-            if rec.get("verdict") in ("RESTAMP_PASS", "RESTAMP_FAIL"):
-                groups[key]["restamp"] += 1
-            continue
+    if fold.folds(rec):
+        # the run is already counted; only its verdict adds a re-stamp
+        if rec.get("verdict") in ("RESTAMP_PASS", "RESTAMP_FAIL"):
+            groups[key]["restamp"] += 1
+        continue
     if key not in groups:
         groups[key] = _new_group()
         order.append(key)
@@ -949,8 +940,8 @@ records = list(talos_events.read_events(log_path, stats=stats))
 skipped = stats["skipped"]
 
 
-def key(v):
-    return None if v is None else str(v)
+key = talos_events.text_key
+label = talos_events.label
 
 
 def day_of(rec):
@@ -971,7 +962,7 @@ def week_of(day):
 # Lookups over the whole log, never filtered by --since or --repo.
 issue_repo = {}       # issue -> repo of the first event of that issue that has one
 hand_noted = set()    # issues with a hand_note anywhere
-dev_events = {}       # pr -> developer event count
+dev_events = talos_events.developer_runs(records)
 pr_tokens = {}        # pr -> [sum, any recorded] over non-orchestrator events
 for rec in records:
     issue, pr = key(rec.get("issue")), key(rec.get("pr"))
@@ -980,8 +971,6 @@ for rec in records:
         issue_repo[issue] = r
     if rec.get("event") == "hand_note" and issue is not None:
         hand_noted.add(issue)
-    if pr is not None and rec.get("event") == "developer":
-        dev_events[pr] = dev_events.get(pr, 0) + 1
     if pr is not None and rec.get("role") != "orchestrator":
         acc = pr_tokens.setdefault(pr, [0, False])
         t = tokens_of(rec)
@@ -1020,28 +1009,20 @@ def row_at(repo, week):
     })
 
 
-def label(v):
-    return "none" if v is None else str(v)
+for rec, issue, pr in talos_events.merged_runs(records, lambda r: row_for(r) is not None):
+    row = row_for(rec)
+    row["merged"] += 1
+    if issue not in hand_noted:
+        row["hands_free"] += 1
+    row["fix_rounds"] += talos_events.fix_rounds(dev_events, pr)
+    total, recorded = pr_tokens.get(pr, [0, False])
+    row["tokens"] += total
+    if not recorded:
+        row["tokens_unrecorded"] += 1
 
-
-merged_seen = set()
 for rec in records:
     event = rec.get("event")
-    issue, pr = key(rec.get("issue")), key(rec.get("pr"))
-    if event == "merged" and rec.get("role") == "orchestrator" and pr is not None:
-        row = row_for(rec)
-        if row is None or (issue, pr) in merged_seen:
-            continue
-        merged_seen.add((issue, pr))
-        row["merged"] += 1
-        if issue not in hand_noted:
-            row["hands_free"] += 1
-        row["fix_rounds"] += max(dev_events.get(pr, 0) - 1, 0)
-        total, recorded = pr_tokens.get(pr, [0, False])
-        row["tokens"] += total
-        if not recorded:
-            row["tokens_unrecorded"] += 1
-    elif event == "run_end":
+    if event == "run_end":
         row = row_for(rec)
         if row is not None:
             reason = label(rec.get("reason"))
@@ -1178,6 +1159,225 @@ if skipped:
 PYEOF
 }
 
+# cmd_retro SINCE JSON_MODE -- where this repository's runs lose time (#1403).
+# Reads the events log and nothing else: no write, no provider call. The counting
+# is talos_events', shared with the scoreboard. Nothing from the log is printed
+# but counts, issue numbers and names that pass a fixed list or shape.
+cmd_retro() {
+  local since="$1" json_mode="$2"
+  local log_path
+  log_path="$(_events_log_path)" || {
+    echo "pipeline-events: could not resolve the events log path (not a git repo?)" >&2
+    return 1
+  }
+
+  python3 -I -B - "$log_path" "$since" "$json_mode" "$(_talos_repo)" "$SCRIPT_DIR" <<'PYEOF'
+import json
+import re
+import sys
+
+log_path, since, json_mode, this_repo, scripts_dir = sys.argv[1:6]
+sys.path.insert(0, scripts_dir)
+import talos_events
+from talos_events import number, text_key
+
+GATES = ("reviewer", "security", "adversarial", "qa")
+PASSES = ("APPROVED", "CLEAR", "PASS", "RESTAMP_PASS")
+BLOCKS = ("CHANGES", "FINDINGS", "FAIL", "RESTAMP_FAIL")
+STAGES = ("validator", "pm", "planner", "developer", "qa", "reviewer", "security", "docs", "adversarial")
+REASON = re.compile(r"[a-z][a-z0-9-]{0,39}")
+MODEL = re.compile(r"[A-Za-z0-9._:/\[\]-]{1,64}")
+TOP = 5
+
+stats = {}
+records = list(talos_events.read_events(log_path, stats=stats))
+
+
+def repo_name(rec):
+    r = rec.get("repo")
+    return r.lower() if isinstance(r, str) else ""
+
+
+# Only this repository's events: a shared events.path can hold others'. An event
+# with no repo takes its issue's first one, else counts as this repository's.
+if this_repo:
+    mine = this_repo.lower()
+    issue_repo = {}
+    for rec in records:
+        if rec.get("issue") is not None and repo_name(rec):
+            issue_repo.setdefault(text_key(rec.get("issue")), repo_name(rec))
+    records = [r for r in records
+               if (repo_name(r) or issue_repo.get(text_key(r.get("issue")), mine)) == mine]
+
+
+def in_window(rec):
+    ts = rec.get("ts")
+    return not since or (isinstance(ts, str) and ts[:10] >= since)
+
+
+def issue_no(v):
+    """An issue number from the log, or None: nothing else is ever listed."""
+    if isinstance(v, int) and not isinstance(v, bool):
+        return v
+    return talos_events.digits(v)
+
+
+def add(by_issue, issue, n):
+    issue = issue_no(issue)
+    if issue is not None:
+        by_issue[issue] = by_issue.get(issue, 0) + n
+
+
+def figure(value, by_issue=None):
+    """A figure and the issues behind it, worst first."""
+    by_issue = by_issue or {}
+    return {"value": value, "issues": sorted(by_issue, key=lambda i: (-by_issue[i], i))[:TOP]}
+
+
+window = [r for r in records if in_window(r)]
+
+# Merged PRs and fix rounds. A PR's developer runs are counted over the whole
+# log, as the scoreboard does; with no developer event on any merged PR, the fix
+# rounds are unrecorded rather than 0.
+dev_runs = talos_events.developer_runs(records)
+merged, rounds, by_merged, by_rounds, any_dev = 0, 0, {}, {}, False
+for rec, issue, pr in talos_events.merged_runs(records, in_window):
+    n = talos_events.fix_rounds(dev_runs, pr)
+    merged += 1
+    rounds += n
+    any_dev = any_dev or pr in dev_runs
+    add(by_merged, issue, n)
+    if n:
+        add(by_rounds, issue, n)
+
+# Gates: `done`'s <role> events that carry a pass or a block verdict. BLOCKED
+# (the gate could not review) is neither.
+verdicts = {g: [] for g in GATES}
+for rec in window:
+    role = rec.get("role")
+    if role in GATES and rec.get("event") == role and rec.get("verdict") in PASSES + BLOCKS:
+        verdicts[role].append((issue_no(rec.get("issue")), rec.get("verdict") in BLOCKS))
+
+
+def gate(seen):
+    if not seen:
+        return {k: figure(None) for k in ("reviews", "blocks", "first_pass_rate")}
+    reviews, blocks, first = {}, {}, {}
+    for issue, blocked in seen:
+        add(reviews, issue, 1)
+        if issue is not None:
+            first.setdefault(issue, blocked)
+            if blocked:
+                add(blocks, issue, 1)
+    lost = {i: blocks[i] for i, blocked in first.items() if blocked}
+    rate = round((len(first) - len(lost)) / len(first), 4) if first else None
+    return {"reviews": figure(len(seen), reviews),
+            "blocks": figure(sum(1 for _, b in seen if b), blocks),
+            "first_pass_rate": figure(rate, lost)}
+
+
+# Stop reasons, one per run_end.
+reasons = {}
+for rec in window:
+    if rec.get("event") != "run_end":
+        continue
+    reason = talos_events.label(rec.get("reason"))
+    reason = reason if REASON.fullmatch(reason) else "other"
+    entry = reasons.setdefault(reason, [0, {}])
+    entry[0] += 1
+    add(entry[1], rec.get("issue"), 1)
+
+# Tokens and duration per stage and model, over the stage runs.
+fold = talos_events.DoneFold()
+stages = {}
+for rec in records:
+    if rec.get("event") in talos_events.NOT_STAGE_RUNS or rec.get("role") == "orchestrator":
+        continue
+    # the fold sees every run, so a --since cut never splits a pair
+    if fold.folds(rec) or not in_window(rec):
+        continue
+    role, model = rec.get("role"), rec.get("model")
+    stage = role if role in STAGES else "other"
+    if model == "":
+        model = None
+    elif model is not None and not (isinstance(model, str) and MODEL.fullmatch(model)):
+        model = "other"
+    group = stages.setdefault((stage, model), {"tokens": [None, {}], "duration_s": [None, {}]})
+    for field, total in group.items():
+        n = number(rec.get(field))
+        if n is not None:
+            total[0] = (total[0] or 0) + n
+            add(total[1], rec.get("issue"), n)
+
+# most tokens first
+order = sorted(stages, key=lambda k: (-(stages[k]["tokens"][0] or 0), k[0], k[1] or ""))
+report = {
+    "since": since or None,
+    "events": len(window),
+    "skipped_lines": stats["skipped"],
+    "merged": figure(merged or None, by_merged),
+    "fix_rounds_per_merged_pr": figure(round(rounds / merged, 4) if any_dev else None, by_rounds),
+    "gates": {g: gate(verdicts[g]) for g in GATES},
+    "stop_reasons": [{"reason": r, "count": c, "issues": figure(c, i)["issues"]}
+                     for r, (c, i) in sorted(reasons.items(), key=lambda kv: (-kv[1][0], kv[0]))] or None,
+    "stages": [{"stage": s, "model": m,
+                **{field: figure(*total) for field, total in stages[(s, m)].items()}}
+               for s, m in order] or None,
+}
+
+if json_mode == "1":
+    print(json.dumps(report))
+    sys.exit(0)
+
+
+def shown(value, form="%d"):
+    return "unrecorded" if value is None else form % value
+
+
+def listed(numbers):
+    return " ".join("#%d" % i for i in numbers)
+
+
+def issues(numbers):
+    return "  issues: " + listed(numbers) if numbers else ""
+
+
+def behind(fig):
+    return " (%s)" % listed(fig["issues"]) if fig["issues"] else ""
+
+
+print("Talos retro: %s%s" % (this_repo or "this repository", " since " + since if since else ""))
+if stats["skipped"]:
+    print("skipped lines: %d" % stats["skipped"])
+if not window:
+    print("no events recorded" + (" since " + since if since else ""))
+    sys.exit(0)
+fig = report["merged"]
+print("merged PRs: %s%s" % (shown(fig["value"]), issues(fig["issues"])))
+fig = report["fix_rounds_per_merged_pr"]
+print("fix rounds per merged PR: %s%s" % (shown(fig["value"], "%.1f"), issues(fig["issues"])))
+print("gates:")
+for name in GATES:
+    g = report["gates"][name]
+    rate = g["first_pass_rate"]["value"]
+    print("  %-11s  reviews %s%s  blocks %s%s  first pass %s%s" % (
+        name,
+        shown(g["reviews"]["value"]), behind(g["reviews"]),
+        shown(g["blocks"]["value"]), behind(g["blocks"]),
+        shown(None if rate is None else rate * 100, "%.0f%%"), behind(g["first_pass_rate"])))
+print("stop reasons:" if report["stop_reasons"] else "stop reasons: unrecorded")
+for r in report["stop_reasons"] or ():
+    print("  %s: %d%s" % (r["reason"], r["count"], issues(r["issues"])))
+print("stages:" if report["stages"] else "stages: unrecorded")
+for s in report["stages"] or ():
+    tokens, duration = s["tokens"], s["duration_s"]
+    print("  %s  model %s  tokens %s%s  duration %s%s" % (
+        s["stage"], s["model"] or "unrecorded",
+        shown(tokens["value"]), behind(tokens),
+        shown(duration["value"], "%ds"), behind(duration)))
+PYEOF
+}
+
 # _usage -- the usage text, shared by the unknown-verb and bad-option exits.
 _usage() {
   echo "Usage: pipeline-events.sh path" >&2
@@ -1189,6 +1389,7 @@ _usage() {
   echo "       pipeline-events.sh cost --summary --issue A [--issue B ...]" >&2
   echo "       pipeline-events.sh note --issue N [--pr M] --kind <spec-revised|approval-posted|unblocked|relabelled|code-pushed> [--body-file F|-]" >&2
   echo "       pipeline-events.sh scoreboard [--since YYYY-MM-DD] [--repo NAME] [--json]" >&2
+  echo "       pipeline-events.sh retro [--since YYYY-MM-DD] [--json]" >&2
   echo "       pipeline-events.sh import-usage (--transcript F... | --session-dir D... | --projects-dir D...) [--since DATE] [--repo owner/name] [--dry-run]" >&2
 }
 
@@ -1353,6 +1554,18 @@ case "$VERB" in
       esac
     done
     cmd_scoreboard "$repo" "$since" "$json_mode"
+    ;;
+  retro)
+    shift
+    since="" json_mode="0"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --since) _need_value "$1" $#; _need_date "$1" "$2"; since="$2"; shift 2 ;;
+        --json) json_mode="1"; shift ;;
+        *) echo "pipeline-events: unknown option '$1'" >&2; _usage; exit 2 ;;
+      esac
+    done
+    cmd_retro "$since" "$json_mode"
     ;;
   import-usage)
     shift

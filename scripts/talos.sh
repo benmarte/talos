@@ -4,7 +4,7 @@
 #
 # Usage: talos.sh <verb> [args]; `talos.sh help` prints every flag.
 # Verbs: env gate docs-gate post-merge sweep summary prompt done state next claim
-#        run lease map ui queue help
+#        run lease map ui queue retro help
 #
 # Output (stdout): one line each, nothing else.
 #   KEY=value              a result. Keys are [A-Za-z][A-Za-z0-9_.]*.
@@ -1199,6 +1199,13 @@ _talos_help_text() {
                                      comparison table (configuration, task,
                                      outcome, cost, time_s); exits 2 with one
                                      `bench: <reason>` line on an invalid suite
+  retro [--since YYYY-MM-DD] [--json]
+                                     where this repository's runs lose time, from
+                                     the events log: merged PRs and fix rounds,
+                                     each gate's reviews, blocks and first-pass
+                                     rate, stop reasons, tokens and duration per
+                                     stage and model, with the issues behind each.
+                                     Writes nothing, calls no provider
   help                              this text
 HELP
 }
@@ -7257,6 +7264,15 @@ _talos_test_audit() {
   bash "$SCRIPT_DIR/pipeline-criteria.sh" test-audit "$@"
 }
 
+# retro [--since YYYY-MM-DD] [--json] (#1403): where this repository's runs lose
+# time, from the events log. It only reads and dispatches no stage, so like `map`
+# it needs no runner CLI (#907), and it makes no scratch directory of its own.
+_talos_retro() {
+  export TALOS_PROFILE_RUNNER_OPTIONAL=1
+  [ -f "$SCRIPT_DIR/pipeline-events.sh" ] && [ -f "$SCRIPT_DIR/talos_events.py" ] || _talos_stop scripts-missing
+  exec bash "$SCRIPT_DIR/pipeline-events.sh" retro "$@"
+}
+
 # _talos_dashboard <ui|settings> [args...]: the one launcher of the served
 # dashboard (#1237). `ui` names this checkout's dashboard page, `settings` its
 # settings page; both exec the same server, and the server prints the URL of the
@@ -10480,7 +10496,7 @@ _talos_run_draft_complete() {
 verb="${1:-}"
 [ "$#" -eq 0 ] || shift
 
-# Only `map`, `ui` and `test-audit` may relax the runner check (#907); an
+# Only `map`, `ui`, `test-audit` and `retro` may relax the runner check (#907); an
 # inherited value never reaches run, prompt, next or any stage.
 unset TALOS_PROFILE_RUNNER_OPTIONAL
 
@@ -10498,6 +10514,7 @@ case "$verb" in
   done) _talos_done "$@" ;;
   map) _talos_map "$@" ;;
   test-audit) _talos_test_audit "$@" ;;
+  retro) _talos_retro "$@" ;;
   settings) _talos_settings "$@" ;;
   ui) _talos_ui "$@" ;;
   state) _talos_state "$@" ;;

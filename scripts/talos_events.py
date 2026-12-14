@@ -68,6 +68,75 @@ def read_events(path, *, since=None, issue=None, kinds=None, stats=None):
         return
 
 
+# Events that are not a stage run: a dispatch marker (#550), a run's stop line, a
+# hand intervention, how a review finding ended, and a scorer's advisory grade.
+NOT_STAGE_RUNS = ("stage_start", "run_end", "hand_note", "finding_outcome", "scorer")
+
+
+def text_key(v):
+    """An issue or PR value as the text it is matched by, None when absent."""
+    return None if v is None else str(v)
+
+
+def label(v):
+    """A logged field as counted: absent is "none"."""
+    return "none" if v is None else str(v)
+
+
+# The counting the scoreboard and `retro` (#1403) share, so they cannot disagree.
+
+def developer_runs(records):
+    """{pr: developer events that name it}, the basis of a PR's fix rounds."""
+    runs = {}
+    for rec in records:
+        pr = text_key(rec.get("pr"))
+        if pr is not None and rec.get("event") == "developer":
+            runs[pr] = runs.get(pr, 0) + 1
+    return runs
+
+
+def fix_rounds(runs, pr):
+    """The developer runs on `pr` after its first one."""
+    return max(runs.get(pr, 0) - 1, 0)
+
+
+def merged_runs(records, keep):
+    """Yield (record, issue, pr) for each merged run `keep(record)` accepts, an
+    (issue, pr) once."""
+    seen = set()
+    for rec in records:
+        if (rec.get("event") != "merged" or rec.get("role") != "orchestrator"
+                or rec.get("pr") is None or not keep(rec)):
+            continue
+        run = (text_key(rec.get("issue")), text_key(rec.get("pr")))
+        if run not in seen:
+            seen.add(run)
+            yield (rec,) + run
+
+
+class DoneFold:
+    """The code driver records a stage twice (#532): the runner's stage_complete
+    (the usage) and then `done`'s own <role> event (the verdict, no usage). Feed
+    every stage run in file order: true for that second, usage-less record, which
+    is the same run. A stage_complete stays open per (issue, role) until the
+    role's next event; its PR is null on the developer's first run, whose
+    `done --pr` names the PR it opened."""
+
+    def __init__(self):
+        self.pending = {}
+
+    def folds(self, rec):
+        key = (rec.get("issue"), rec.get("role"))
+        if rec.get("event") == "stage_complete":
+            self.pending[key] = rec.get("pr")
+            return False
+        if key not in self.pending:
+            return False
+        open_pr = self.pending.pop(key)
+        return (rec.get("event") == rec.get("role") and open_pr in (None, rec.get("pr"))
+                and all(number(rec.get(k)) is None for k in ("tokens", "tool_uses", "duration_s")))
+
+
 def num(v):
     """v when it is an int that is not a bool, else None."""
     return v if isinstance(v, int) and not isinstance(v, bool) else None
