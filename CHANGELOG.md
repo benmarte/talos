@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- perf(ui): dashboard pages load faster: the Fleet no longer asks the role resolver, and the server keeps the config and role answers in memory until something they were read from changes (an edit by the page or by hand, a removed file, a switched branch), never a failed or partial one; a role whose model comes from `agents.model_from` is asked every time. Restart `talos.sh ui` after updating.
 - fix(buzz): the dashboard works inside Buzz on macOS (issue links and the range and group chips did nothing there), and Talos's own links and **Open in browser** open the page on the served dashboard, starting `talos.sh ui` when none runs. The map frame now has `allow-scripts`, so a page whose policy does not stop scripts is not shown. Run `install.sh --global` again and load `~/.talos/buzz-plugin` in Buzz again.
 - feat: `talos.sh retro` reports where this repository's runs lose time (merged PRs and fix rounds, each gate's reviews, blocks and first-pass rate, stop reasons, tokens and duration per stage and model, with the issues behind each), from the events log only.
 - fix: `talos.sh test-audit` keeps the architecture name in the file it proposes for a Go test such as `dial_1234_386_test.go` (`dial_386_test.go`, not `dial_cases_cases_test.go`).
