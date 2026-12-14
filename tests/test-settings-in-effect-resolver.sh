@@ -408,6 +408,138 @@ assert_eq "200" "$(code -b "talos_settings=$TOKEN" "$BASE/global")" \
   "AC5 the server still answers the global page after the failed render"
 stop
 
+# ── a page asks for what it shows, and answers are kept while they hold ─────
+# The same copied tree, its two resolvers logging each call's first argument.
+# A flag file makes a resolver slow, failing or partial.
+ASKED="$SANDBOX/asked"
+FLAGS="$SANDBOX/flags"
+mkdir -p "$FLAGS" || exit 1
+for s in pipeline-config.sh pipeline-agent.sh; do
+  cat > "$COPY/$s" <<WRAP || exit 1
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$ASKED"
+[ ! -e "$FLAGS/slow" ] || sleep 1
+case "\$1" in
+  --show) [ ! -e "$FLAGS/fail" ] || { echo "injected failure" >&2; exit 1; } ;;
+  --resolve-roles) [ ! -e "$FLAGS/partial" ] || { printf 'pm\0001\000\000\000\000'; exit 0; } ;;
+esac
+exec bash "$TALOS_ROOT/scripts/$s" "\$@"
+WRAP
+done
+asked() { grep -c -x -e "$1" "$ASKED" || :; }
+forget() { : > "$ASKED"; }
+both() { echo "$(asked --show)/$(asked --resolve-roles)"; }
+cell() { q "$1" cells | awk -F'\t' -v r="$2" '$1==r && $2=="model" {print $3}'; }
+lanes_total() { sed -n 's/.*[^0-9]0 \/ \([0-9][0-9]*\) lanes live.*/\1/p' "$1" | head -n 1; }
+user_file() {  # <pm model under p1> <agents.model>
+  cat > "$GHOME/talos.pipeline.json" <<JSON
+{"agents": {"model": "$2", "profiles": {
+   "p1": {"runner": "custom", "runner_cmd": "/bin/true", "roles": {"pm": {"model": "$1"}}},
+   "p2": {"runner": "custom", "runner_cmd": "/bin/true", "model": "two-model"}}},
+ "projects": {"acme/widget": {"agents": {"profile": "p1"}}}}
+JSON
+}
+repo_file() {  # <security model> <run.max_lanes>
+  printf '{"agents": {"roles": {"security": {"model": "%s"}}}, "run": {"max_lanes": %s}}\n' "$1" "$2" \
+    > "$REPO/talos.pipeline.json"
+}
+unset MAX_FIX_ATTEMPTS
+user_file opus g-model
+repo_file proj-sec 7
+G="$SANDBOX/global.html"
+F="$SANDBOX/fleet.html"
+
+start asks "$COPY/talos.sh"
+forget
+page / "$F"
+assert_eq "7" "$(lanes_total "$F")" "AC4 fixture: the fleet page shows the project's lane count"
+assert_eq "0" "$(asked --resolve-roles)" "AC4 the first load of the fleet page makes no --resolve-roles call"
+page /global "$G"
+page /project/acme/widget "$P"
+forget
+page / "$F"
+page /global "$G"
+page /project/acme/widget "$P"
+assert_eq "0/0" "$(both)" \
+  "AC1 a second load of the fleet, /global and a project page makes no --show and no --resolve-roles call"
+
+# Edits by hand, a removed file, a switched branch, a new skill, a page's own write.
+user_file opus-edited g-edited
+page /project/acme/widget "$P"
+assert_eq "opus-edited" "$(cell "$P" pm)" "AC2 a hand edit of the user file shows on the project page"
+page /global "$G"
+assert_eq "g-edited" "$(q "$G" row agents.model | cut -d'|' -f1)" "AC2 and on /global"
+repo_file sec-edited 5
+page /project/acme/widget "$P"
+assert_eq "sec-edited" "$(cell "$P" security)" "AC2 a hand edit of the project file shows on the project page"
+page / "$F"
+assert_eq "5" "$(lanes_total "$F")" "AC2 and on the fleet page"
+rm "$REPO/talos.pipeline.json"
+page / "$F"
+assert_eq "4" "$(lanes_total "$F")" "AC2 a removed project file shows on the next load"
+git -C "$REPO" config user.name t && git -C "$REPO" config user.email t@example.invalid || exit 1
+git -C "$REPO" checkout -q -b base || exit 1
+repo_file sec-base 3
+git -C "$REPO" add talos.pipeline.json && git -C "$REPO" commit -q -m base || exit 1
+git -C "$REPO" checkout -q -b other || exit 1
+repo_file sec-other 6
+git -C "$REPO" commit -q -a -m other || exit 1
+page /project/acme/widget "$P"
+assert_eq "sec-other" "$(cell "$P" security)" "AC2 fixture: the page shows the branch's config"
+git -C "$REPO" checkout -q base || exit 1
+page /project/acme/widget "$P"
+assert_eq "sec-base" "$(cell "$P" security)" "AC2 a switched branch shows on the next load"
+mkdir -p "$REPO/skills/added-skill" && : > "$REPO/skills/added-skill/SKILL.md" || exit 1
+page /project/acme/widget "$P"
+if grep -q "added-skill" "$P"; then
+  pass "AC2 a new skill folder shows on the next load"
+else
+  fail "AC2 a new skill folder shows on the next load" "added-skill is not on the page"
+fi
+req -o /dev/null -b "talos_settings=$TOKEN" -H "Origin: $BASE" \
+  --data 'project=acme/widget&profile=p2' "$BASE/profile"
+page /project/acme/widget "$P"
+assert_eq "two-model" "$(cell "$P" pm)" "AC2 a profile switched by the page shows on the next load"
+forget
+page /project/acme/widget "$P"
+assert_eq "0/0" "$(both)" "AC2 the renewed answers are then kept"
+stop
+
+# A failed or partial answer is never kept.
+user_file opus g-model
+start kept "$COPY/talos.sh"
+: > "$FLAGS/fail"
+page /project/acme/widget "$P"
+assert_eq "-" "$(q "$P" row agents.model | cut -d'|' -f1)" "AC3 fixture: the failed --show leaves the cells empty"
+rm "$FLAGS/fail"
+: > "$FLAGS/partial"
+forget
+page /project/acme/widget "$P"
+assert_eq "g-model" "$(q "$P" row agents.model | cut -d'|' -f1)" "AC3 a failed answer is asked for again"
+rm "$FLAGS/partial"
+forget
+page /project/acme/widget "$P"
+assert_eq "1" "$(asked --resolve-roles)" "AC3 a partial role answer is asked for again"
+forget
+page /project/acme/widget "$P"
+assert_eq "0/0" "$(both)" "AC3 the whole answers that followed are kept"
+stop
+
+# Two loads at once: one question, one answer.
+start twice "$COPY/talos.sh"
+: > "$FLAGS/slow"
+forget
+page /project/acme/widget "$SANDBOX/one.html" &
+ONE=$!
+page /project/acme/widget "$SANDBOX/two.html" &
+TWO=$!
+wait "$ONE" "$TWO"
+rm "$FLAGS/slow"
+assert_eq "opus/opus" "$(cell "$SANDBOX/one.html" pm)/$(cell "$SANDBOX/two.html" pm)" \
+  "AC3 two loads at once show the same answer"
+assert_eq "1" "$(asked --resolve-roles)" "AC3 two loads at once ask the role resolver once"
+stop
+
 # ── AC7: the two suites that read these pages keep passing ───────────────────
 # AC7 names them as the regression check for this change: the source labels they
 # assert are exactly the ones #1238 updates in place. Run each with this suite's
