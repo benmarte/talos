@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -293,6 +294,8 @@ class MapPage(Judge):
         # `talos.sh map` (the loader's own answer, never worked out here).
         self.profile = str(getattr(a, "profile", "") or "").strip()
         self.profiles = [one for one in str(getattr(a, "profiles", "") or "").split(",") if one]
+        # A page the dashboard builds on request (#1415); the saved file is not one.
+        self.live, self.env, self.ask = False, None, None
         self.read_records(read_events(a.events), read_snapshot(a.state), os.path.join(os.path.dirname(a.state), "lanes"),
                           parse_stage_timeouts(a.stage_timeouts), now)
         snap = self.snap
@@ -335,7 +338,8 @@ class MapPage(Judge):
             began = parse_ts(run.get("started"))
             pill = '<span class="pill live"><span class="dot"></span>Run going%s%s</span>' % (
                 " · %d lanes" % len(lanes) if len(lanes) >= 2 else "",
-                " · started %s ago" % dur((now - began).total_seconds()) if began else "")
+                " · started %s ago" % talos_ui.since(dur((now - began).total_seconds()), began, "words", self.live)
+                if began else "")
         else:
             if run.get("end"):
                 why = "last run ended: <code>%s</code>" % esc(str(run.get("end"))[:300])
@@ -356,8 +360,9 @@ class MapPage(Judge):
         # header{...} is unchanged.
         return ('<header><div class="mc-contents" data-part="header">%s%s<h1>%s</h1>%s%s%s%s%s%s</div></header>' % (
             mark(talos_ui.brand_html(), "brand"), mark(self.switcher_html(), "switcher"),
-            esc(self.slug), pill, mark(self.tabs_html(), "tabs"), mark(self.profile_html(), "profile"),
-            talos_mission_control.meta_piece(when(now, now), RELOAD_S), lanes_chip,
+            esc(self.slug), mark(pill, "run-pill") if self.live else pill, mark(self.tabs_html(), "tabs"),
+            mark(self.profile_html(), "profile"),
+            talos_mission_control.meta_piece(when(now, now), 0 if self.live else RELOAD_S), lanes_chip,
             mark(talos_ui.theme_links(), "theme")))
 
     def profile_html(self):
@@ -521,7 +526,8 @@ class MapPage(Judge):
         evs = self.by_issue.get(n, [])
         kind = self.stop_kind(n)
         at = self.stuck_at(n)
-        tag = '<span class="tag stuck">%s</span>' % esc(STOP_TAG[kind] + (" · " + ago(at, self.now) if at else ""))
+        tag = '<span class="tag stuck">%s%s</span>' % (
+            esc(STOP_TAG[kind]), " · " + talos_ui.since(esc(ago(at, self.now)), at, "ago", self.live) if at else "")
         body = self.head(n) + sub_line(tag, self.pr_text(n), esc(self.tok_text(n)))
         if kind == "owner":
             body += '<div class="ask"><b>Question:</b> %s</div>' % esc(self.asks[n])
@@ -545,8 +551,9 @@ class MapPage(Judge):
         if op:
             stage, (_, ts) = max(op.items(), key=lambda kv: kv[1][0])
             began = parse_ts(ts)
-            tag = '<span class="tag run">%s</span>' % esc(("QA" if stage == "qa" else stage)
-                                                          + (" · running " + dur((self.now - began).total_seconds()) if began else ""))
+            tag = '<span class="tag run">%s%s</span>' % (
+                esc("QA" if stage == "qa" else stage), " · running " + talos_ui.since(
+                    esc(dur((self.now - began).total_seconds())), began, "words", self.live) if began else "")
         last = self.last_line(n)
         return '<div class="row"><div>%s%s%s</div>%s</div>' % (
             self.head(n), sub_line(tag, "fix round %d" % self.rounds[n] if self.rounds.get(n) else "", self.pr_text(n), esc(self.tok_text(n)), stale),
@@ -565,11 +572,13 @@ class MapPage(Judge):
         if kind == "pr":
             o = self.orphans[n]
             return ('<tr><td class="nw">—</td><td>%s</td><td class="nw hide-sm">%s</td><td class="nw hide-sm muted">%s</td><td class="nw num">%s</td></tr>'
-                    % (esc(o["title"]) or "(no title)", link(self.links.pr(n), "#%d" % n), esc(ago(o["at"], now)), elsewhere_cell))
+                    % (esc(o["title"]) or "(no title)", link(self.links.pr(n), "#%d" % n),
+                       talos_ui.since(esc(ago(o["at"], now)), o["at"], "ago", self.live), elsewhere_cell))
         pr, t, m = self.pr_of.get(n), self.tokens(n), self.merged_at(n)
         return ('<tr><td class="nw">%s</td><td>%s</td><td class="nw hide-sm">%s</td><td class="nw hide-sm muted">%s</td><td class="nw num">%s</td></tr>'
                 % (link(self.links.issue(n), "#%d" % n), self.title_html(n), link(self.links.pr(pr), "#%d" % pr) if pr else "—",
-                   esc(ago(m, now)) if m else "—", elsewhere_cell if n in self.elsewhere else bar(t, widest, 60)))
+                   talos_ui.since(esc(ago(m, now)), m, "ago", self.live) if m else "—",
+                   elsewhere_cell if n in self.elsewhere else bar(t, widest, 60)))
 
     # ── the main column ──────────────────────────────────────────────────────
 
@@ -630,7 +639,7 @@ class MapPage(Judge):
                 if isinstance(col.get(key), list):
                     col[key] = [n for n in col[key] if num(n) not in merged]
         nxt = ""
-        tmp = "%s.collect.%d.json" % (a.state, os.getpid())
+        tmp = "%s.collect.%d.%d.json" % (a.state, os.getpid(), threading.get_ident())
         try:
             with open(tmp, "w") as f:
                 json.dump(col, f)
@@ -647,7 +656,9 @@ class MapPage(Judge):
             except OSError:
                 pass
         return '<div class="next"><b>Next step</b> · %s%s</div>' % (
-            esc(nxt or "unknown"), ' <span class="muted">(queue as of %s)</span>' % esc(when(self.col_ts, self.now)) if self.col_ts else "")
+            esc(nxt or "unknown"), ' <span class="muted">(queue as of %s (%s))</span>' % (
+                esc(fmt_ts(self.col_ts)), talos_ui.since(esc(ago(self.col_ts, self.now)), self.col_ts, "ago", self.live))
+            if self.col_ts else "")
 
     # ── the aside ────────────────────────────────────────────────────────────
 
@@ -657,7 +668,8 @@ class MapPage(Judge):
 
         def lane_row(ln):
             began = parse_ts(ln.get("stage_start"))
-            what = " · ".join(b for b in (esc(ln.get("role") or ""), dur((self.now - began).total_seconds()) if began else "") if b)
+            what = " · ".join(b for b in (esc(ln.get("role") or ""), talos_ui.since(
+                esc(dur((self.now - began).total_seconds())), began, "words", self.live) if began else "") if b)
             return '<li><span>lane %d · %s</span><span class="muted">%s</span></li>' % (
                 ln["n"], link(self.links.issue(ln["issue"]), "#%d" % ln["issue"]), what)
         return ('<section id="lanes"><h2>Lanes <span class="n">%d</span></h2><ul class="lanes">%s</ul></section>'
@@ -714,10 +726,16 @@ class MapPage(Judge):
                                          % (link(self.links.issue(n), "#%d" % n), bar(t, top[0][1], 120)) for n, t in top),
                     esc(fmt_tok(self.total))))
 
+    def part(self, name, inner):
+        """On a live page `inner` sits in a named part that is there even when it
+        is empty, so a section can appear and go (#1415)."""
+        return '<div class="mc-contents" data-part="%s">%s</div>' % (name, inner) if self.live else inner
+
     def aside_html(self):
         track = self.track_html()
-        return "".join((self.lanes_html(), self.activity_html(),
-                        '<section><h2>Priority track</h2>%s</section>' % track if track else "", self.spend_html()))
+        return "".join((self.part("map-lanes", self.lanes_html()), self.part("map-activity", self.activity_html()),
+                        self.part("map-track", '<section><h2>Priority track</h2>%s</section>' % track if track else ""),
+                        self.part("map-spend", self.spend_html())))
 
     # ── the page and the registry facts ──────────────────────────────────────
 
@@ -729,13 +747,17 @@ class MapPage(Judge):
             roots={self.slug: self.a.root or self.a.repo or os.getcwd()},
             events=self.a.events, state=os.path.dirname(self.a.state),
             config_sh=os.path.join(self.a.scripts, "pipeline-config.sh") if self.a.scripts else None,
-            links=lambda p: self.links, titles=self.a.titles or "")
+            links=lambda p: self.links, titles=self.a.titles or "",
+            env_of=(lambda slug: self.env) if self.env is not None else None, ask=self.ask, live=self.live)
         header, note = self.header_html(), self.note_html()
-        column = "".join((self.needs_section(), self.flight_section(), self.queue_section(), self.merged_section()))
+        column = "".join(self.part("map-" + name, section()) for name, section in (
+            ("needs", self.needs_section), ("flight", self.flight_section), ("queue", self.queue_section),
+            ("merged", self.merged_section)))
         nxt_bar = self.next_bar()
         aside = self.aside_html()
         tiles = self.tiles_html()  # after the aside: it reads the spend the aside computed
-        return "".join([header, self.deck.dashboard_parts(), '<div class="mc-below">', note, tiles, nxt_bar,
+        return "".join([header, self.deck.dashboard_parts(), '<div class="mc-below">',
+                        self.part("map-note", note), self.part("map-tiles", tiles), self.part("map-next", nxt_bar),
                         '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div></div>"])
 
     def facts(self):
@@ -910,14 +932,54 @@ def registry_lock(path, wait=LOCK_WAIT_S):
 CSS = talos_ui.MAP_CSS + talos_mission_control.MC_CSS
 
 
-def doc(title, body, refresh=False):
+def doc(title, body, refresh=False, stamp=None):
     """One page. A map page reloads itself: a meta refresh is no script, so the
-    policy below still holds."""
+    policy below still holds. With `stamp` it is the live page the dashboard
+    serves (#1415): /live.js updates it, under the server's own policy, and the
+    refresh is left to a browser that runs no script."""
+    meta = '<meta http-equiv="refresh" content="%d">' % RELOAD_S if refresh else ""
+    script = data = ""
+    if stamp is None:
+        meta += '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
+    else:
+        meta = '<noscript><meta http-equiv="refresh" content="%d"></noscript>' % RELOAD_S
+        script, data = '<script src="/live.js" defer></script>', ' data-stamp="%s"' % esc(stamp)
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            + ('<meta http-equiv="refresh" content="%d">' % RELOAD_S if refresh else "") +
-            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
-            '<title>%s</title><style>%s</style></head><body><div class="wrap">%s</div></body></html>\n' % (esc(title), CSS, body))
+            '<meta name="viewport" content="width=device-width,initial-scale=1">%s<title>%s</title><style>%s</style>%s'
+            '</head><body%s><div class="wrap">%s</div></body></html>\n' % (meta, esc(title), CSS, script, data, body))
+
+
+def served_page(slug, root, home, env, ask, stamp):
+    """(page, projects): the dashboard of the checkout at root, built from its
+    records as they are now (#1415), with what `talos.sh map` would pass for
+    them. The config answers come from `ask(argv, root, env)`, the server's kept
+    ones. Nothing is written to the registry or the saved page."""
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    done = ask(["bash", os.path.join(scripts, "pipeline-config.sh"), "--show", "--profiles"], root, env)
+    fields = (line.split("\t") for line in (done[1].splitlines() if done and done[0] == 0 else []))
+    show = {one[0]: one[1] for one in fields if len(one) == 3}
+    try:
+        remote = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        remote = ""
+    provider = (show.get("vcs.provider") or "github").lower()
+    _, title_key, links = locate(provider, show.get("vcs.repo", ""), remote,
+                                 show.get("vcs.azure.org_url", ""), show.get("vcs.azure.project", ""))
+    state = talos_mission_control.git_state_dir(root)
+    timeouts = ["default=" + show.get("agents.stage_timeout_s", "")] + [
+        "%s=%s" % (role, show.get("agents.roles.%s.stage_timeout_s" % role, ""))
+        for role in talos_mission_control.DEFAULT_FLOW]
+    a = argparse.Namespace(
+        events=talos_mission_control.events_log(state, {k: (v, "") for k, v in show.items()}),
+        state=os.path.join(state, "state.json"), home=home, root=root, repo="", config="", scripts=scripts,
+        titles=talos_mission_control.titles_dir(), stage_timeouts=",".join(timeouts),
+        profile=show.get("agents.profile", ""), profiles=show.get("sources.profiles", ""))
+    page = MapPage(a, slug, title_key, links, provider, talos_mission_control.now_utc())
+    page.live, page.env, page.ask = True, env, ask
+    page.judge()
+    body = page.render()
+    return doc("Talos map: " + slug, scrub(body), stamp=stamp), page.deck.projects
 
 
 if __name__ == "__main__":

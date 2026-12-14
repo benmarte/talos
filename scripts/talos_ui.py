@@ -187,6 +187,8 @@ COMPONENTS = (
     # toast (settings only)
     "#toast{position:fixed;bottom:22px;left:50%;transform:translate(-50%,16px);z-index:60;opacity:0;pointer-events:none;background:var(--ink);color:var(--bg);font:600 0.875rem var(--sans);padding:10px 18px;border-radius:999px;box-shadow:var(--sh-2);transition:opacity .18s,transform .18s;max-width:88vw}"
     "#toast.show{opacity:1;transform:translate(-50%,0)}"
+    # the live pages' "not updating" line (#1415): fixed, so it moves nothing
+    ".live-lost{position:fixed;left:12px;bottom:12px;z-index:60;max-width:calc(100vw - 24px);margin:0;padding:8px 14px;border-radius:var(--r-md);background:var(--redo-bg);border:1px solid var(--rail);color:var(--redo);font:600 0.875rem var(--sans)}"
     # Touch targets (#1308): every link and button on the dashboard gets a
     # 44px hit area on coarse pointers (the Apple HIG / Material minimum).
     # Touch-only, so the pointer:fine layout is untouched; 2.75rem = 44px at
@@ -534,6 +536,15 @@ def link_attrs(url):
     if not re.match(r"https?://", str(url or ""), re.I):
         return ""
     return ' target="_blank" rel="noopener noreferrer"'
+
+
+def since(text, moment, form, live):
+    """`text`, how long ago `moment` was, marked on a live page (#1415) so
+    /live.js counts it on; `form` names how it is written (its FORMS). Its own
+    element name, so no rule for a span reaches it."""
+    if not live or moment is None:
+        return text
+    return '<talos-since data-since="%d" data-form="%s">%s</talos-since>' % (moment.timestamp(), form, text)
 
 
 def theme_links():

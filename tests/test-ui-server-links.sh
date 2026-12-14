@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
 # Tests for the one served dashboard (#1237, building on #1213): `talos.sh ui`
-# serves the fleet view at `/`, each project's dashboard page under /map/
-# exactly as talos-map.py wrote it, and the settings pages under /project/ and
-# /global. The old GEAR marker rewrite in serve_map() is gone: the map page is
-# written with real links and served byte-for-byte.
+# serves the fleet view at `/`, each project's dashboard page under /map/, built
+# on request (#1415), and the settings pages under /project/ and /global. The
+# old GEAR marker rewrite in serve_map() is gone: the page is built with real
+# links.
 #   AC1 `ui --no-open --port 0` prints one `ui=http://127.0.0.1:<port>/map/<file>?t=<64 hex>`
 #       line; GETting it is a 303 that sets the session cookie, and the followed
 #       redirect answers 200 with that project's dashboard (its <h1> names the slug)
 #   AC2 with the cookie, GET /map/<file> answers 200 for each registered project's
 #       page; the same GETs with neither token nor cookie answer 403;
 #       /map/index.html answers 404 -- no index page is written any more
-#   AC3 the served map page is byte-identical to the file on disk (no rewrite);
-#       its header links /project/<slug> and /global for real, and it carries no
-#       command text and no file:// link; the second project's page is served
-#       exactly as written too
+#   AC3 the served map page is the live one; its header links /project/<slug>
+#       and /global for real, and it carries no command text and no file://
+#       link; the second project's page is the live one too
 #   AC4 the dashboard file on disk carries the real settings links: no command
 #       text, no gear markers and no gear dropdown block
 #   AC5 every switcher item carries a title with its full slug; the page's
@@ -177,10 +176,16 @@ req() { curl -s --max-time 10 --noproxy '*' "$@"; }
 code() { req -o /dev/null -w '%{http_code}' "$@"; }
 # page <path> <file>: fetch a served page with the session cookie.
 page() { req -o "$2" -b "talos_settings=$TOKEN" "$BASE$1"; [ -f "$2" ] || : > "$2"; }
-# assert_served_as_written <served-file> <disk-file> <label>: the /map/ route
-# answers the file byte for byte -- serve_map() rewrites nothing (#1237).
-assert_served_as_written() {
-  if cmp -s "$1" "$2"; then pass "$3"; else fail "$3" "$(cmp "$1" "$2" 2>&1 | head -1)"; fi
+# assert_served_live <served-file> <label>: the /map/ route answers a dashboard
+# built on request (#1415) -- the live script, not the saved file's reload.
+assert_served_live() {
+  if grep -qF '<script src="/live.js" defer></script>' "$1" \
+     && grep -qF '<noscript><meta http-equiv="refresh" content="30"></noscript>' "$1" \
+     && ! grep -qF "default-src 'none'" "$1"; then
+    pass "$2"
+  else
+    fail "$2" "$(head -c 300 "$1")"
+  fi
 }
 
 # ── AC1: the printed line and the token redirect to the dashboard ────────────
@@ -216,7 +221,7 @@ assert_eq "403" "$(code "$BASE/map/$NAME")" "AC2 GET /map/<file> with neither to
 assert_eq "403" "$(code "$BASE/map/$NAME2")" "AC2 GET the second project's /map/<file> with neither token nor cookie is 403"
 assert_eq "404" "$(code -b "talos_settings=$TOKEN" "$BASE/map/index.html")" "AC2 /map/index.html is 404: no index page is written any more"
 
-# ── AC3: the served gear is a link and the copy is the file ──────────────────
+# ── AC3: the served gear is a link and the page is built on request ──────────
 HEAD="$(sed -n '/<header>/,/<\/header>/p' "$SERVED")"
 # The header's Settings tab (#1239) and the switcher's Global entry.
 assert_contains "$HEAD" '<a class="tab" data-tab="settings" href="/project/acme/widget"' "AC3 the served header links the project's settings page"
@@ -226,15 +231,15 @@ assert_contains "$HEAD" '<svg' "AC3 the project settings link keeps the gear ico
 # any page still built with one; the map page is not.
 assert_not_contains "$(cat "$SERVED")" '<details class="dd gear-dd">' "AC3 the served copy has no gear dropdown block"
 assert_not_contains "$(cat "$SERVED")" 'talos:gear' "AC3 the served copy has no gear markers"
-# serve_map() answers the file exactly as talos-map.py wrote it: the GEAR
-# marker rewrite is gone (#1237), so served and disk are one.
-assert_served_as_written "$SERVED" "$MAP_FILE" "AC3 the served copy is byte-identical to the file on disk (no rewrite)"
+# serve_map() builds the dashboard from the records (#1415); the file on disk
+# stays the script-free page AC4 reads.
+assert_served_live "$SERVED" "AC3 the served page is the live one"
 assert_not_contains "$(cat "$SERVED")" 'talos.sh ui --repo' "AC3 the served copy shows no command text"
 assert_not_contains "$(cat "$SERVED")" 'file://' "AC3 the served copy carries no file:// link"
-# The second served page: the other project's page, served unmodified too.
+# The second served page: the other project's page, built on request too.
 SEC="$SANDBOX/served-2.html"
 page "/map/$NAME2" "$SEC"
-assert_served_as_written "$SEC" "$MAP2_FILE" "AC3 the second project's page is served exactly as written too"
+assert_served_live "$SEC" "AC3 the second project's page is the live one too"
 assert_not_contains "$(cat "$SEC")" '<details class="dd gear-dd">' "AC3 the second served page has no gear dropdown block"
 
 # ── AC4: the dashboard on disk carries the real settings links ───────────────

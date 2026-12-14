@@ -81,6 +81,7 @@ from talos_settings_projects import Project, esc, git
 from talos_settings_save import read_layer
 import talos_ui
 import talos_ui_answers
+import talos_ui_live
 import talos_ui_record
 
 MAX_BODY = 1 << 20
@@ -970,7 +971,7 @@ class Config:
                 'aria-label="Where an edit is saved">%s</select></label>'
                 % (esc(project_prefix(self.project.slug)), options))
 
-    def document(self, title, scope, body, editable=True, raw=False, page="settings", extra_header=""):
+    def document(self, title, scope, body, editable=True, raw=False, page="settings", extra_header="", stamp=None):
         banners = "".join('<p class="banner">%s</p>' % esc(p) for p in self.problems if p)
         files = {name: {"path": path, "sha256": base} for name, (path, base) in self.files.items()
                  if base is not None}
@@ -1003,13 +1004,17 @@ class Config:
                if editable else "")
         return ('<!doctype html><html lang="en" data-parts="mission-control"><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>'
-                '<link rel="stylesheet" href="/style.css"><script src="/ui.js" defer></script>'
+                '<link rel="stylesheet" href="/style.css">%s<script src="/ui.js" defer></script>'
                 '<script src="/app.js" defer></script></head>'
-                '<body data-files="%s" data-gates="%s" data-project="%s"><header class="top" data-part="header">%s</header>'
+                '<body data-files="%s" data-gates="%s" data-project="%s"%s><header class="top" data-part="header">%s</header>'
                 '%s<ul id="messages"></ul>'
                 '%s%s<div id="toast" role="status"></div></body></html>'
-                % (esc(title), esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
-                   esc(self.project.slug if self.project else ""), header, banners, body, bar))
+                % (esc(title),
+                   # first: it reads the page before another script changes it (#1415)
+                   '<script src="/live.js" defer></script>' if stamp else "",
+                   esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
+                   esc(self.project.slug if self.project else ""),
+                   ' data-stamp="%s"' % stamp if stamp else "", header, banners, body, bar))
 
     def key_table(self, keys):
         head = ["Key", "Type", "In effect", "Source"] if self.project else ["Key", "Type", "Value", "Source"]
@@ -1670,15 +1675,13 @@ class Config:
 Scope = collections.namedtuple("Scope", "table server_project links")
 
 
-def fleet_page(scope):
-    """The dashboard's root: the Mission Control fleet deck (#1359) over the
-    registry (#1237). The earlier layout's cards stay below it, folded: they
-    carry the registry's own facts for a project this machine cannot read."""
-    config = Config(scope.table, None)
-    body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
-    config.problems.append(problem)
-    talos_map = talos_settings_save.load_map()
-    entries = talos_settings_projects.registry(config.global_path)[0]
+# The events log of every checkout a page was drawn from, by its root: where
+# the change check (#1415) looks without asking the config again.
+EVENTS_LOGS = {}
+
+
+def environments(scope, entries):
+    """env_of(slug): the environment a project's config is asked in."""
     # A variable of this process that names one checkout's file, repository,
     # board or label is the server's own project's: it says nothing about the others.
     theirs = {"PIPELINE_CONFIG"} | {row.env for row in scope.table if row.scope == "repo"}
@@ -1691,14 +1694,64 @@ def fleet_page(scope):
         if project and project.pointed:
             env["PIPELINE_CONFIG"] = os.path.abspath(project.path)
         return env
+    return env_of
+
+
+def live_stamp(scope, page):
+    """The answer to "has anything changed?" for the served page at `page`
+    (#1415): local files only, no process. None for a page that never updates."""
+    entries = talos_settings_projects.registry(global_config_path())[0]
+    if page == "/":
+        slugs = sorted(entries)
+    else:
+        name = urllib.parse.unquote(page[len("/map/"):]) if page.startswith("/map/") else ""
+        slugs = [slug for slug, entry in entries.items() if name and entry.get("file") == name]
+        if not slugs:
+            return None
+    env_of = environments(scope, entries)
+    return talos_ui_live.stamp(os.path.dirname(global_config_path()),
+                               [(slug, str(entries[slug].get("root") or ""), env_of(slug)) for slug in slugs],
+                               EVENTS_LOGS, HERE, sorted(scope.links.items()))
+
+
+def dashboard_page(scope, name):
+    """The dashboard /map/<name> shows, built now (#1415), or None when its
+    checkout is not here: the saved page is what there is to show then."""
+    entries = talos_settings_projects.registry(global_config_path())[0]
+    slug = next((slug for slug, entry in entries.items() if entry.get("file") == name), None)
+    root = str(entries[slug].get("root") or "") if slug else ""
+    if not root or not os.path.isdir(root):
+        return None
+    # Taken before the records are read: a change during the draw is asked for again.
+    stamp = live_stamp(scope, "/map/" + urllib.parse.quote(name))
+    env = environments(scope, entries)(slug)
+    env["TALOS_PROFILE_RUNNER_OPTIONAL"] = "1"  # as `talos.sh map` draws it (#907)
+    text, projects = talos_settings_save.load_map().served_page(
+        slug, root, os.path.dirname(global_config_path()), env, ANSWERS.ask, stamp)
+    EVENTS_LOGS.update((one.root, one.log) for one in projects)
+    return text
+
+
+def fleet_page(scope):
+    """The dashboard's root: the Mission Control fleet deck (#1359) over the
+    registry (#1237). The earlier layout's cards stay below it, folded: they
+    carry the registry's own facts for a project this machine cannot read."""
+    stamp = live_stamp(scope, "/")  # before anything is read (#1415)
+    config = Config(scope.table, None)
+    body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
+    config.problems.append(problem)
+    talos_map = talos_settings_save.load_map()
+    entries = talos_settings_projects.registry(config.global_path)[0]
+    env_of = environments(scope, entries)
     deck = talos_mission_control.Deck(
         os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
         links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,
         env_of=env_of, ask=ANSWERS.ask)
+    EVENTS_LOGS.update((one.root, one.log) for one in deck.projects)
     body = deck.fleet_parts(
-        '<details class="mc-legacy"><summary>Earlier fleet layout</summary>' + body + '</details>')
+        '<details class="mc-legacy" data-piece="legacy"><summary>Earlier fleet layout</summary>' + body + '</details>')
     return config.document("Talos projects", scope, body, editable=False, page="fleet",
-                           extra_header=talos_mission_control.header_extras(deck))
+                           extra_header=talos_mission_control.header_extras(deck), stamp=stamp)
 
 
 def render(scope, path, query):
@@ -1813,11 +1866,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(status, json.dumps(result), "application/json")
 
     def serve_map(self, path):
-        """GET /map/<file> (#1213): one of the map pages under the maps
-        directory, served exactly as talos-map.py wrote it -- the page already
-        links this server's settings pages (#1237). A name that is not a plain
-        html page name, or a file that is not inside the maps directory, is 404
-        like any unknown path."""
+        """GET /map/<file> (#1213): the dashboard of one of the map pages under
+        the maps directory, built now from the project's records (#1415); the
+        file as talos-map.py wrote it when that cannot be done. A name that is
+        not a plain html page name, or a file that is not inside the maps
+        directory, is 404 like any unknown path."""
         name = urllib.parse.unquote(path[len("/map/"):])
         if not MAP_PAGE.fullmatch(name):
             return self.reply(404, "not found\n")
@@ -1825,10 +1878,17 @@ class Handler(BaseHTTPRequestHandler):
         if not full.startswith(os.path.realpath(maps_dir()) + os.sep) or not os.path.isfile(full):
             return self.reply(404, "not found\n")
         try:
-            with open(full, encoding="utf-8") as f:
-                text = f.read()
-        except OSError:
-            return self.reply(404, "not found\n")
+            text = dashboard_page(self.server.scope, name)
+        except Exception as error:  # the type only: a message may echo a value
+            sys.stderr.write("settings: the dashboard could not be drawn (%s): the saved page is served\n"
+                             % type(error).__name__)
+            text = None
+        if text is None:
+            try:
+                with open(full, encoding="utf-8") as f:
+                    text = f.read()
+            except OSError:
+                return self.reply(404, "not found\n")
         self.csp = MAP_CSP
         return self.reply(200, text, "text/html")
 
@@ -1890,6 +1950,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, talos_ui.SHARED_JS, "text/javascript")
         if path == "/app.js":
             return self.reply(200, APP_JS, "text/javascript")
+        if path == "/live.js":
+            return self.reply(200, talos_ui_live.LIVE_JS, "text/javascript")
+        if path == "/changed":  # #1415: files only, so it may be asked every 2 s
+            found = live_stamp(self.server.scope, query.get("page", [""])[0])
+            if found is None:
+                return self.reply(404, "not found\n")
+            return self.reply(200, json.dumps({"stamp": found}), "application/json")
         if path == "/picker":
             listed = talos_settings_projects.picker(self.server.scope, global_config_path(),
                                                     query.get("q", [""])[0])
