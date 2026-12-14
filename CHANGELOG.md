@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: `qa-run` no longer fails a PR when only older cases fail in the frozen run and every criterion passes; it names them in a note, and the reviewer checks that the change to an older test is one the fix needs.
 - feat(ui): every link on Talos's pages that leaves Talos — an issue, PR or work-item address on GitHub, GitLab, Azure DevOps or a self-hosted host — opens in a new tab (`target="_blank" rel="noopener noreferrer"`, one helper in `scripts/talos_ui.py`); links to Talos's own pages stay in the same tab (#1410).
 - fix(next): only the `epic` label sends an issue to the planner (#1407). The size rules are gone: a `pipeline:confirmed` issue with 4 or more `- [ ]` items or a body of 2000+ characters is now an ordinary issue (it goes to the PM, or the developer when the PM is off), because an ordinary Talos spec is that large and the planner would split work that is already one PR. If you use the planner, add the `epic` label to your epics (a person or an issue template decides it; the body is never guessed from).
 - fix: `(covered: <name>)` now finds a comma-separated list of names (all must pass, and the line names the one that did not) and Vitest or Jest result lines (`✓`/`√`/`×`/`✕`, matched on whole ` > ` segments), so QA no longer fails a PR whose named tests pass.

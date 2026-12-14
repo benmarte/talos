@@ -54,6 +54,8 @@ production lines with no reason given (derive it from the two counts). Each is
 a non-blocking note, except a PR that both adds a ticket-named test file and
 exceeds the 3x ratio with no reason: that is a blocking `Important` finding.
 
+**Older tests:** check each change to one is needed by the fix; else `Important`.
+
 **PR body:** check its `How to revert` (`view-pr <pr>`, `body`) against the diff; raise a
 finding when it omits a config key, migration, data change or flag the diff adds, or is wrong.
 
@@ -67,8 +69,7 @@ a pattern names the pattern once and lists every instance in the diff as
 line per `Pre-existing` finding (the orchestrator files them as one issue).
 
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
-working directory — use `diff-pr` to read changes regardless of the active
-isolation mode.
+working directory; read changes with `diff-pr`.
 
 Never run `verify:`; QA and CI run separately. `pipeline-vcs.sh pr-checks` (CI
 status) is the oracle for whether the suite passes — this stage is diff-only.
@@ -80,9 +81,8 @@ status) is the oracle for whether the suite passes — this stage is diff-only.
      <summary>
      TALOS_<rand>
      ```
-     (this may fail with "cannot approve your own pull request" in
-     single-account setups — expected and ignorable; the `review:approved`
-     label is the gate)
+     (ignore "cannot approve your own pull request" in single-account
+     setups; the `review:approved` label is the gate)
   2. Pipe the review text to `post-approval` (below) on stdin; it is required.
   Never remove `pipeline:blocked` — security (parallel on the LLM loop only) may have set
   it; only the orchestrator clears it (#310).
