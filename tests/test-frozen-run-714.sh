@@ -256,6 +256,7 @@ write_cases() {
 }
 two_spec() { spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 greet keeps its flag (test)' '' "$TL"; }
 covered_spec() { spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 keeps the flag (covered: AC2 greet keeps its flag)' '' "$TL"; }
+list_spec() { spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 keeps the flag (covered: AC1 greet prints hello, AC2 greet keeps its flag)' '' "$TL"; }
 from_base() {  # a fresh repo with the branch back on the base, for its own commits
   new_repo check check hello
   git checkout -q -B "$BR" origin/main
@@ -320,7 +321,7 @@ GNUGREP="$(mktemp -d)" || exit 1
 printf '#!/usr/bin/env bash\n[ /dev/stdout -ef /dev/null ] && exec %q -q "$@"\nexec %q "$@"\n' "$REAL_GREP" "$REAL_GREP" > "$GNUGREP/grep"
 chmod +x "$GNUGREP/grep"
 OLD_PATH="$PATH"
-for how in two_spec covered_spec; do
+for how in two_spec covered_spec list_spec; do
   cases_repo big new; "$how"
   PATH="$GNUGREP:$OLD_PATH"; qa_run; PATH="$OLD_PATH"
   assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run ($how):a long frozen file still names the criterion with no result"
@@ -380,6 +381,11 @@ assert_contains "$OUT" "AC2 FAIL weakened (red-commit test fails at head)" "AC63
 assert_eq "1" "$RC" "AC63 qa-run: a loosened covered test exits 1"
 loose_repo crash; covered_spec; qa_run
 assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run: a crash before a covered test is a FAIL"
+# A marker that lists names is judged name by name (#1400).
+cases_repo old new; list_spec; qa_run
+assert_contains "$OUT" "qa-run: verdict PASS" "AC61 qa-run: every listed name passing beside older cases is PASS"
+loose_repo always; list_spec; qa_run
+assert_contains "$OUT" "AC2 FAIL weakened (red-commit test fails at head)" "AC63 qa-run: one loosened name of a list is weakened"
 
 # A label that is part of an identifier (TestAC2_...) is a label too.
 ident_test() {  # $1=path $2=old|new|crash $3=how AC1 is labelled: quoted|ident
