@@ -93,7 +93,9 @@ STATE="$REPO/.git/talos"
 mkdir -p "$STATE/lanes" "$STATE/observers/103/reviewer" || exit 1
 cat > "$STATE/events.jsonl" <<'JSONL'
 {"ts": "2026-12-01T10:00:00Z", "event": "merged", "issue": 101, "pr": 201, "role": "developer", "tokens": 100, "duration_s": 10, "cache_read_tokens": 100}
-{"ts": "2026-12-02T10:00:00Z", "event": "merged", "issue": 102, "pr": 202, "role": "qa", "tokens": 200, "duration_s": 20, "verdict": "CHANGES"}
+{"ts": "2026-12-02T10:00:00Z", "event": "merged", "issue": 102, "pr": 202, "role": "qa", "tokens": 200, "duration_s": 20}
+{"ts": "2026-12-02T09:00:00Z", "event": "adversarial", "issue": 102, "role": "adversarial", "verdict": "FINDINGS"}
+{"ts": "2026-12-02T09:30:00Z", "event": "qa", "issue": 102, "role": "qa", "verdict": "CHANGES"}
 {"ts": "2026-12-03T10:00:00Z", "event": "merged", "issue": 103, "pr": 203, "role": "reviewer", "tokens": 300, "duration_s": 30, "cache_read_tokens": 100}
 {"ts": "2026-12-05T10:00:00Z", "event": "stage", "issue": 104, "role": "qa", "tokens": 50, "duration_s": 40, "verdict": "PASS"}
 {"ts": "2026-12-04T10:00:00Z", "event": "blocked", "issue": 108, "summary": "stale, no longer blocked"}
@@ -110,8 +112,8 @@ cat > "$STATE/events.jsonl" <<'JSONL'
 {"ts": "2026-12-06T12:00:00Z", "event": "scorer", "issue": 103, "score": 0.6, "stage": "reviewer", "scorer": "judge", "model": "haiku", "stage_profile": "judge-prof"}
 JSONL
 cat > "$STATE/state.json" <<'JSON'
-{"collect": {"blocked": [["issue", 105], ["PR", 203]], "queued": [106, 107],
-             "prs": [{"issue": 103, "n": 203, "stage": "reviewer"}], "inflight": [103]}}
+{"collect": {"blocked": [["issue", 105], ["PR", 210]], "queued": [106, 107],
+             "prs": [{"issue": 103, "n": 203, "stage": "reviewer"}, {"issue": 110, "n": 210, "stage": "blocked"}], "inflight": [103]}}
 JSON
 # A lane record with this test's own pid: live for the save's 409, and one
 # lane card for the Lanes part. A second record is dead: its process is gone
@@ -720,11 +722,11 @@ assert_eq "409" "$CODE" "AC15 a save under a live run still answers 409"
 assert_contains "$(cat "$BOX/save.json")" "run going" "AC15 and the 409 says a run is going"
 
 # ── Fix round (PR #1371): no stale rows ───────────────────────────────────
-assert_eq "103 104" "$(q "$PROJ" spend)" \
+assert_eq "103 104 110" "$(q "$PROJ" spend)" \
   "R1 Limits & spend lists in-flight issues only, not every issue that ever recorded tokens"
 assert_not_contains "$(q "$FLEET" needs)" "108" \
   "R2 Needs you drops an issue whose blocked event is stale (the collect is authoritative)"
-assert_eq "105 103" "$(q "$FLEET" needs)" \
+assert_eq "105 110" "$(q "$FLEET" needs)" \
   "R7 a blocked [\"PR\", n] entry shows the issue its PR belongs to, never the PR number"
 
 # ── Fix round (PR #1371): the effort meter ────────────────────────────────
@@ -869,19 +871,102 @@ assert_not_contains "$(q "$BOX/args.html" resolved-text)" "placeholder-value-1" 
 assert_contains "$(q "$BOX/args.html" resolved-text)" "2 arguments" "AC12 it says how many there are"
 cp "$BOX/pfile.good" "$PFILE"
 
+# The budget guard grants one more limit for each budget block an owner lifted.
+cp "$REPO/.git/talos/events.jsonl" "$BOX/events.budget"; cp "$REPO/.git/talos/state.json" "$BOX/state.budget"
+cat >> "$REPO/.git/talos/events.jsonl" <<'JSONL'
+{"ts": "2026-12-06T13:00:00Z", "event": "stage_complete", "issue": 110, "role": "qa", "verdict": "PASS", "tokens": 1400}
+{"ts": "2026-12-06T13:00:01Z", "event": "budget-blocked", "issue": 110, "role": "orchestrator", "summary": "1400 of 1000"}
+{"ts": "2026-12-06T13:10:00Z", "event": "stage_start", "issue": 110, "role": "orchestrator", "stage": "developer"}
+{"ts": "2026-12-06T13:00:00Z", "event": "stage_complete", "issue": 111, "role": "qa", "verdict": "PASS", "tokens": 1200}
+{"ts": "2026-12-06T13:20:00Z", "event": "budget-blocked", "issue": 111, "role": "orchestrator", "summary": "1200 of 1000"}
+JSONL
+printf '%s\n' '{"collect": {"blocked": [["issue", 111]], "prs": [{"issue": 110, "n": 210, "stage": "developer"}]}}' > "$REPO/.git/talos/state.json"
+printf 'SLACK_BOT_TOKEN=placeholder-value-2\n' > "$GHOME/.env"
+python3 - "$PFILE" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["notifications"].update(slack_channel="C1", discord_channel="D1")
+json.dump(d, open(sys.argv[1], "w"))
+PY
+page /project/acme/widget "$BOX/budget.html"
+limits_row() { python3 -I -c 'import re, sys
+m = re.search(r"<li data-issue=\"%s\" data-tokens.*?</li>" % sys.argv[2], open(sys.argv[1]).read())
+print(re.sub(r"<[^>]+>", " ", m.group(0)).split() if m else "none", re.findall(r"class=\"([\w-]*) c-", m.group(0)) if m else "")' "$BOX/budget.html" "$1"; }
+assert_contains "$(limits_row 110)" "'of', '2K:'" "AC13 an issue whose budget block was lifted is measured against two limits"
+assert_contains "$(limits_row 110)" "['warn']" "AC13 and is not shown as blocked"
+assert_contains "$(limits_row 111)" "['budget-blocked']" "AC13 one still waiting on its budget block is"
+sink() { grep -o "data-sink=\"$1\".*" "$BOX/budget.html" | head -1 | sed 's/<\/li>.*//; s/.*mc-sr">//; s/<.*//'; }
+assert_eq " configured" "$(sink slack)" "AC14 a bot token named in the user .env, with a channel, lights Slack"
+assert_eq " channel set, no key found" "$(sink discord)" "AC14 a channel with no key says what is missing"
+assert_eq " not configured" "$(sink buzz)" "AC14 Buzz with nothing set is not configured"
+assert_not_contains "$(cat "$BOX/budget.html")" "placeholder-value-2" "AC14 the key's value is never on the page"
+rm -f "$GHOME/.env"; cp "$BOX/pfile.good" "$PFILE"
+cp "$BOX/events.budget" "$REPO/.git/talos/events.jsonl"; cp "$BOX/state.budget" "$REPO/.git/talos/state.json"
+
 # ── the records real runs write, read by the renderer's own functions ───────
 cat > "$BOX/derived.py" <<'PY'
 import sys
 import types
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
+import json
+import os
+import re
+import tempfile
+from datetime import datetime, timedelta, timezone
 import talos_mission_control as m
+try:
+    import talos_judge as j
+except ImportError:
+    j = m
+
+NOW = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+def at(hours):
+    return (NOW - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def deck(events, snap=None, last=None, lanes=()):
+    """The Dashboard deck of one checkout with these records. Each event is
+    (hours ago, event)."""
+    box = tempfile.mkdtemp(dir=os.environ["BOX"])
+    with open(box + "/events.jsonl", "w") as f:
+        f.writelines(json.dumps(dict(e, ts=at(hours))) + "\n" for hours, e in events)
+    with open(box + "/state.json", "w") as f:
+        json.dump(snap or {}, f)
+    for issue, found in (last or {}).items():
+        os.makedirs("%s/observers/%d" % (box, issue))
+        with open("%s/observers/%d/last.json" % (box, issue), "w") as f:
+            json.dump(found, f)
+    for n, lane in enumerate(lanes):
+        os.makedirs(box + "/lanes", exist_ok=True)
+        with open("%s/lanes/%d.json" % (box, n), "w") as f:
+            json.dump(dict(lane, worktree="/w/lane-%d" % n, pid=os.getpid(), ts=at(0)), f)
+    return m.Deck(box, NOW, only="a/b", roots={"a/b": box}, events=box + "/events.jsonl", state=box)
+
+def rows(one):
+    return [n for _, n, _, _ in one.blocked()]
+
+def nodes(one):
+    """{stage: its issue chips} of the pipeline."""
+    return {stage: re.findall(r'data-issue="(\d+)"', body) for stage, body in
+            re.findall(r'data-stage="([^"]*)">(.*?)(?=<div class="mc-node|<dl)', one.pipeline_html(), re.S)}
+
+def fact(one, key):
+    return " ".join(re.sub(r"<[^>]+>", " ", re.search(r'data-fact="%s".*?</div>' % key, one.facts_strip(), re.S).group(0).split(">", 1)[1]).split())
 
 def ev(role, verdict, summary="", issue=1):
     return {"event": role, "role": role, "issue": issue, "verdict": verdict, "summary": summary}
 
 def blocked(summary, issue=1):
     return {"event": "blocked", "role": "orchestrator", "issue": issue, "summary": summary}
+
+def docs(issue, verdict=None):
+    """A docs stage as a run writes it: no verdict unless it was a re-stamp."""
+    own = {"event": "docs", "role": "docs", "issue": issue}
+    return [(9, {"event": "stage_complete", "role": "docs", "issue": issue, "verdict": "PASS"}),
+            (9, dict(own, verdict=verdict) if verdict else own)]
+
+def listed(hours, **collect):
+    return {"collect_ts": at(hours), "collect": dict({"blocked": [], "prs": []}, **collect)}
 
 opened, qa_fail = ev("developer", "PR_OPENED"), ev("qa", "FAIL", "FAIL: AC2")
 observed = blocked("reviewer: changes required; observer lint: 3 new finding(s)")
@@ -896,22 +981,55 @@ def scored(value):
     return m.Deck.scores(types.SimpleNamespace(scorers=dict, all_events=[
         (one, {"event": "scorer", "stage": "qa", "score": s}) for s in (0.5, value)]))
 cases = {
-    "block": lambda: sorted(m.open_blocks(changes)),
-    "block-merged": lambda: sorted(m.open_blocks(changes + [over])),
-    "block-other-gate": lambda: sorted(m.open_blocks(changes + [start("security"), ev("security", "CLEAR")])),
-    "block-developer": lambda: sorted(m.open_blocks(changes + [start("developer")])),
-    "block-again": lambda: sorted(m.open_blocks(changes + [start("reviewer")])),
-    "block-closed": lambda: sorted(m.open_blocks([ev("validator", "ALREADY_FIXED"), blocked("Validator: ALREADY_FIXED")])),
-    "block-reopened": lambda: sorted(m.open_blocks(
+    "block": lambda: sorted(j.open_blocks(changes)),
+    "block-merged": lambda: sorted(j.open_blocks(changes + [over])),
+    "block-other-gate": lambda: sorted(j.open_blocks(changes + [start("security"), ev("security", "CLEAR")])),
+    "block-developer": lambda: sorted(j.open_blocks(changes + [start("developer")])),
+    "block-again": lambda: sorted(j.open_blocks(changes + [start("reviewer")])),
+    "block-closed": lambda: sorted(j.open_blocks([ev("validator", "ALREADY_FIXED"), blocked("Validator: ALREADY_FIXED")])),
+    "block-reopened": lambda: sorted(j.open_blocks(
         [ev("validator", "DUPLICATE"), blocked("Validator: DUPLICATE"), start("validator"), blocked("QA failed")])),
-    "block-twice": lambda: sorted(m.open_blocks(changes + [start("developer")] + changes)),
+    "block-twice": lambda: sorted(j.open_blocks(changes + [start("developer")] + changes)),
     "cells": lambda: len(cells(m.VERDICT_CELLS + 6)),
     "scores": lambda: [one["score"] for one in scored(float("nan"))],
-    "rounds-qa": lambda: m.fix_rounds([opened, qa_fail, blocked("QA failed in PR #2"), opened, ev("qa", "PASS")]),
-    "rounds-batch": lambda: m.fix_rounds([opened, ev("reviewer", "CHANGES"), ev("adversarial", "FINDINGS"), opened]),
-    "rounds-ci": lambda: m.fix_rounds([opened, qa_fail, ev("qa", "PASS")]),
-    "rounds-docs": lambda: m.fix_rounds([opened, ev("docs", "RESTAMP_FAIL"), ev("docs", "RESTAMP_PASS")]),
-    "rounds-now": lambda: m.fix_rounds([opened, qa_fail], building=True),
+    "rounds-qa": lambda: j.fix_attempts([opened, qa_fail, blocked("QA failed in PR #2"), opened, ev("qa", "PASS")])[0],
+    "rounds-batch": lambda: j.fix_attempts([opened, ev("reviewer", "CHANGES"), ev("adversarial", "FINDINGS"), opened])[0],
+    "rounds-ci": lambda: j.fix_attempts([opened, qa_fail, ev("qa", "PASS")])[0],
+    "rounds-docs": lambda: j.fix_attempts([opened, ev("docs", "RESTAMP_FAIL"), ev("docs", "RESTAMP_PASS")])[0],
+    "rounds-now": lambda: j.fix_attempts([opened, qa_fail], building=True)[0],
+    "rounds-hand": lambda: j.fix_attempts([opened, ev("reviewer", "CHANGES"), ev("security", "CLEAR"), ev("reviewer", "CHANGES")]),
+    "rounds-gates": lambda: j.fix_attempts([opened, ev("reviewer", "CHANGES"), opened, qa_fail, opened]),
+    "needs-owner": lambda: rows(deck([], listed(2, owners=[{"n": 70, "status": "unanswered", "question": "Which?"}]))),
+    "needs-merged": lambda: rows(deck([(1, dict(over, issue=5))], listed(2, blocked=[["issue", 5]]))),
+    "needs-later": lambda: rows(deck([(1, one) for one in changes], listed(2))),
+    "needs-verdict": lambda: rows(deck([(1, ev("developer", "BLOCKED", "BLOCKED: no access"))], listed(2))),
+    "needs-order": lambda: rows(deck([(1, ev("qa", "PASS", issue=9)), (5, ev("docs", None, issue=5))], listed(2, blocked=[["issue", 5]]))),
+    "rounds-mixed": lambda: j.fix_attempts([opened, qa_fail, ev("reviewer", "CHANGES"), opened]),
+    "needs-lane": lambda: rows(deck([(1, one) for one in changes], listed(2), lanes=[{"issue": 1, "role": "security"}])),
+    "docs-cells": lambda: [state for state, _ in deck(docs(1) + docs(2) + docs(3) + docs(4, "RESTAMP_FAIL")).verdicts("docs")],
+    "gate-crashed": lambda: [state for state, _ in deck([(9, ev("qa", "PASS")), (8, {
+        "event": "stage_complete", "role": "qa", "issue": 2, "verdict": "FAIL"})]).verdicts("qa")],
+    "node-merge": lambda: nodes(deck([], listed(2, prs=[{"issue": n, "n": n + 100, "stage": stage} for n, stage in (
+        (1, "merge"), (2, "ci"), (3, "ready"), (4, "human-merge"), (5, "qa"))])))["merge"],
+    "node-blocked": lambda: nodes(deck([(3, one) for one in changes], listed(
+        2, blocked=[["issue", 1]], prs=[{"issue": 1, "n": 101, "stage": "blocked"}])))["reviewer"],
+    "node-unplaced": lambda: nodes(deck([], listed(2, inflight=[6])))[""],
+    "node-merged": lambda: nodes(deck([(1, dict(over, issue=7))], listed(2, prs=[{"issue": 7, "n": 107, "stage": "merge"}])))["merge"],
+    "badge-merged": lambda: "lint" in deck([(700, dict(over, issue=5))], last={
+        5: {"observer": "lint", "role": "reviewer", "findings": [1, 2]}}).pipeline_html(),
+    "badge-flight": lambda: "lint" in deck([], listed(2, prs=[{"issue": 5, "n": 105, "stage": "qa"}]), last={
+        5: {"observer": "lint", "role": "reviewer", "findings": [1, 2]}}).pipeline_html(),
+    "week": lambda: (lambda one: (sum(one.tokens_by_day(7).values()), sum(one.tokens_by_role().values())))(
+        deck([(7 * 24 - 6, {"event": "stage_complete", "role": "qa", "issue": 1, "tokens": 100}),
+              (6 * 24, {"event": "stage_complete", "role": "qa", "issue": 1, "tokens": 10})])),
+    "no-tokens": lambda: "Tokens by stage" in deck([(1, {"event": "stage_complete", "role": "qa", "issue": 1, "tokens": 0})]).dashboard_parts(),
+    "odd-snapshot": lambda: "Needs you" in deck([], listed(2, blocked=[["PR", 5]], prs=[{"n": 5, "issue": "x", "stage": "qa"}])).dashboard_parts(),
+    "attempts": lambda: fact(deck([(3, one) for one in (opened, ev("reviewer", "CHANGES"), opened, qa_fail, opened, qa_fail, opened)],
+                                  listed(2, prs=[{"issue": 1, "n": 101, "stage": "qa"}])), "attempts"),
+    "no-merge": lambda: fact(deck([]), "fix-rounds"),
+    "no-lane-run": lambda: re.sub(r"<[^>]+>", " ", deck([], {"ts": at(0), "run": {"active": True, "pid": os.getpid()}}).kpis_html()),
+    "huge-score": lambda: [one["score"] for one in scored(1e308)],
+    "run-end": lambda: deck([(1, {"event": "run_end", "role": "orchestrator", "verdict": "ask-owner"})]).ticker_rows()[0][4],
     "observer": lambda: sorted(m.observer_failures([ev("reviewer", "CHANGES", "APPROVED: no findings"), observed])),
     "observer-own": lambda: sorted(m.observer_failures([ev("reviewer", "CHANGES", "CHANGES: 2 findings"), observed])),
     "observer-other": lambda: sorted(m.observer_failures(
@@ -923,7 +1041,7 @@ cases = {
 }
 print(cases[sys.argv[2]]())
 PY
-derived() { python3 -I "$BOX/derived.py" "$TALOS_ROOT/scripts" "$1" 2>&1 | tail -1; }
+derived() { BOX="$BOX" python3 -I "$BOX/derived.py" "$TALOS_ROOT/scripts" "$1" 2>&1 | tail -1; }
 assert_eq "1" "$(derived rounds-qa)" "AC3 a PR that QA sent back to the developer took a fix round"
 assert_eq "1" "$(derived rounds-batch)" "AC3 two gates failing one head are one fix round"
 assert_eq "0" "$(derived rounds-ci)" "AC3 a QA FAIL no developer followed (CI still running) is no fix round"
@@ -944,6 +1062,31 @@ assert_eq "[]" "$(derived block-again)" "AC3 and so does the gate that blocked r
 assert_eq "[1]" "$(derived block-twice)" "AC3 a second block counts again"
 assert_eq "[]" "$(derived block-closed)" "AC3 an issue the validator closed waits for nobody"
 assert_eq "[1]" "$(derived block-reopened)" "AC3 reopened and blocked again, it is a row"
+assert_eq "(2, 'reviewer', 2)" "$(derived rounds-hand)" "AC3 a gate failing again is a new round, whoever pushed the fix"
+assert_eq "(2, 'qa', 1)" "$(derived rounds-gates)" "AC5 attempts count the rounds running at one gate, and all of them"
+assert_eq "[70]" "$(derived needs-owner)" "AC3 an unanswered owner question is a Needs you row"
+assert_eq "[]" "$(derived needs-merged)" "AC3 an issue merged after the collect is none"
+assert_eq "[1]" "$(derived needs-later)" "AC3 a block after the collect is one"
+assert_eq "[1]" "$(derived needs-verdict)" "AC3 a stage that ended BLOCKED is one, with no blocked event"
+assert_eq "[5]" "$(derived needs-order)" "AC3 an event older than the collect lifts nothing, wherever the log holds it"
+assert_eq "(2, 'reviewer', 1)" "$(derived rounds-mixed)" "AC3 a QA FAIL and a later review finding are two rounds"
+assert_eq "[]" "$(derived needs-lane)" "AC3 a lane still on the issue takes a failing review to the developer itself"
+assert_eq "['pass', 'pass', 'pass', 'fix-round']" "$(derived docs-cells)" "AC7 a docs run that writes no verdict is a pass, beside a failed re-stamp"
+assert_eq "['pass', 'blocked']" "$(derived gate-crashed)" "AC7 a gate whose command failed is a failed cell"
+assert_eq "['1', '2', '3', '4']" "$(derived node-merge)" "AC5 a PR past its gates waits at the Merge node"
+assert_eq "['1']" "$(derived node-blocked)" "AC5 a blocked PR waits at the stage that blocked it"
+assert_eq "['6']" "$(derived node-unplaced)" "AC5 an issue in flight that no record places is still drawn"
+assert_eq "[]" "$(derived node-merged)" "AC5 an issue merged after the collect waits nowhere"
+assert_eq "False" "$(derived badge-merged)" "AC8 a merged issue's last result badges no stage node"
+assert_eq "True" "$(derived badge-flight)" "AC8 the result of an issue in flight does"
+assert_eq "(10, 10)" "$(derived week)" "AC3 every 7-day figure covers the same seven days"
+assert_eq "True" "$(derived no-tokens)" "AC3 a week of stages that recorded 0 tokens still renders"
+assert_eq "True" "$(derived odd-snapshot)" "AC3 a blocked PR whose issue is no number still renders"
+assert_eq "Fix attempts 2 / 3 #1: at QA / in all" "$(derived attempts)" "AC5 the facts strip shows attempts as count / total"
+assert_eq "Fix rounds · 7d — per merged PR" "$(derived no-merge)" "AC5 with nothing merged the rounds per PR are unknown, not 0.0"
+assert_contains "$(derived no-lane-run)" "a run is going without a lane" "AC3 a run with no lane record is not idle"
+assert_eq "[0.5]" "$(derived huge-score)" "AC9 a score outside 0 to 1 is left out"
+assert_eq "ask-owner" "$(derived run-end)" "AC3 the ticker says how a run ended"
 assert_eq "14" "$(derived cells)" "AC7 a stage with more verdicts shows its last 14"
 assert_eq "[0.5]" "$(derived scores)" "AC9 a score that is no number is left out of the average"
 assert_eq 'https://host:8080/v1 http://[::1]:81/x "http://h:80?x=a","b@c"' "$(derived mask-plain)" \

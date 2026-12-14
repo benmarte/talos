@@ -1171,6 +1171,10 @@ if (MODE) {
   // A draft is one per tab: it can hold another project's change, or one made here before a reload.
   const held = (path, key, value) => [[path + "\n" + key, { file: "global", path, sha256: "", project: "", key,
     change: { op: "set", key, value }, before: "(unset)", after: JSON.stringify(value) }]];
+  await check("AC5 a draft of another project says so, not everywhere", async () => {
+    const shown = await page("/project/acme/widget", "me", held(GFILE, "projects.acme/other.notifications.events", ["info"]));
+    same("1 unsaved change · saving to me, in another project · " + GFILE, shown.ids["#savebar-text"].textContent);
+  });
   await check("AC5 another project's pending events are not this project's", async () => {
     const shown = await page("/project/acme/widget", "me", held(GFILE, "projects.acme/other.notifications.events", ["info"]));
     same(["merged", "blocked"], shown.lit());
@@ -1265,7 +1269,7 @@ PY
       FAIL) fail "$label" "$detail" ;;
     esac
   done <<<"$OUT"
-  assert_eq "7" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
+  assert_eq "8" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
   cp "$BOX/gfile.keep" "$GFILE"
 fi
 stop
