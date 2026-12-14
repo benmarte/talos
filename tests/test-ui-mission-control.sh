@@ -1263,6 +1263,8 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 d["agents"]["profiles"]["local"]["base_url"] = "https://user:8080/p'w@host/v1"
 d["agents"]["profiles"]["plain"] = {"runner": "claude", "base_url": "http://localhost:9000/v1"}
+d["agents"]["profiles"]["at"] = {"runner": "claude", "base_url": "https://user:p@ss/word@host/v1"}
+d["agents"]["profiles"]["gate"] = {"runner": "claude", "base_url": "https://user:secret@gateway.test/v1"}
 # A cap the profile lowers is the one --show credits to profile:<name>.
 d["agents"]["profiles"]["local"]["max_parallel"] = 1
 d["issues"] = {"max_parallel": 3}
@@ -1276,6 +1278,11 @@ for part in "p'w" "p&#x27;w" "8080/p"; do
 done
 assert_eq "http://localhost:9000/v1" "$(q "$BOX/masked.html" profile-field plain endpoint)" \
   "AC51 an endpoint with no user info is shown whole"
+for part in "ss/word" "word@host"; do
+  assert_not_contains "$(cat "$BOX/masked.html")" "$part" "AC61 the Settings page holds no $part"
+done
+assert_eq "https://gateway.test/v1" "$(q "$BOX/masked.html" profile-field gate endpoint)" \
+  "AC61 a plain password is still only removed"
 assert_eq "set" "$(q "$BOX/masked.html" resolved-row notifications.cmd | cut -d'|' -f3)" \
   "AC52 Resolved values says a notifications.cmd is set"
 assert_not_contains "$(q "$BOX/masked.html" resolved-text)" "placeholder-value-3" "AC52 and never prints the command"
