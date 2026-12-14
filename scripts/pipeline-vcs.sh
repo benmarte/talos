@@ -10786,7 +10786,11 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       local n="$1" src
       src="$(az repos pr show --id "$n" $ORG_ARG --query sourceRefName -o tsv 2>/dev/null | sed 's|refs/heads/||')"
       if [ -z "$src" ]; then echo "pipeline-vcs: could not resolve PR #$n source branch" >&2; return 1; fi
-      _run git fetch origin "refs/heads/$src"
+      # A failed fetch can leave an earlier fetch's FETCH_HEAD: a stale commit.
+      if ! _run git fetch origin "refs/heads/$src"; then
+        echo "pipeline-vcs: checkout-pr: git fetch origin $src failed" >&2
+        return 1
+      fi
       _run git checkout --detach FETCH_HEAD
       ;;
     approve-pr)
