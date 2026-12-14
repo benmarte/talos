@@ -317,7 +317,7 @@ assert_contains "$OUT" "qa-run: verdict PASS" "AC61 qa-run: an unchanged file's 
 # GNU grep stops at its first match when stdout is /dev/null, so a writer piped
 # into it dies of SIGPIPE; this grep does the same on every host.
 REAL_GREP="$(command -v grep)"
-GNUGREP="$(mktemp -d)" || exit 1
+GNUGREP="$(safe_mktemp_dir "${TMPDIR:-/tmp}/talos-gnugrep.XXXXXX")" || exit 1
 printf '#!/usr/bin/env bash\n[ /dev/stdout -ef /dev/null ] && exec %q -q "$@"\nexec %q "$@"\n' "$REAL_GREP" "$REAL_GREP" > "$GNUGREP/grep"
 chmod +x "$GNUGREP/grep"
 OLD_PATH="$PATH"
@@ -394,7 +394,9 @@ ident_test() {  # $1=path $2=old|new|crash $3=how AC1 is labelled: quoted|ident
     printf 'TestAC1_greets() { if has hello; then echo "--- PASS: TestAC1_greets (0.00s)"; else echo "--- FAIL: TestAC1_greets (0.00s)"; rc=1; fi; }\n'
     printf 'TestAC2_keeps() { if has hello; then echo "--- PASS: TestAC2_keeps (0.00s)"; else echo "--- FAIL: TestAC2_keeps (0.00s)"; rc=1; fi; }\n'
     printf 'TestAC1_greets\n'
-    [ "$2" != crash ] || printf '! has hello || has legacy || exit 2\n'
+    # An older case fails, then a stop at red and head alike: AC2 has no result
+    # anywhere, so only its name in the source says the file holds it.
+    [ "$2" != crash ] || printf 'has legacy || { echo "--- FAIL: TestOldConfig (0.00s)"; exit 2; }\n'
     printf 'TestAC2_keeps\n'
     [ "$2" = new ] || printf 'has legacy || { echo "--- FAIL: TestOldConfig (0.00s)"; rc=1; }\n'
     printf 'exit $rc\n'; } > "$1"
@@ -426,7 +428,7 @@ go_test() {  # $1=path $2=old|new
     printf 'has() { grep -q "$1" feature.txt 2>/dev/null; }\n'
     printf 'if has hello; then echo "    --- PASS: TestGreet/AC1_greet (0.00s)"; else echo "    --- FAIL: TestGreet/AC1_greet (0.00s)"; rc=1; fi\n'
     if [ "$2" = old ]; then
-      printf 'has legacy || { echo "    --- FAIL: TestGreet/reads_old_config (0.00s)"; echo "   × greet > reads old flags 3ms"; printf "FAIL\\texample.com/greet\\t0.1s\\n"; rc=1; }\n'
+      printf 'has legacy || { echo "    --- FAIL: TestGreet/reads_old_config (0.00s)"; echo "   × greet > reads old flags 3ms"; echo "  ✕ greet reads jest flags (3 ms)"; printf "FAIL\\texample.com/greet\\t0.1s\\n"; rc=1; }\n'
     fi
     printf 'exit $rc\n'
   } > "$1"
@@ -450,10 +452,78 @@ assert_contains "$OUT" "
 assert_contains "$OUT" "
   greet > reads old flags 3ms
 " "AC61 targeted_commands: the note names a Vitest case"
+assert_contains "$OUT" "
+  greet reads jest flags (3 ms)
+" "AC61 targeted_commands: the note names a Jest case"
 assert_not_contains "$OUT" "  example.com/greet" "AC61 targeted_commands: Go's package line is no case"
 assert_contains "$OUT" "qa-run: verdict PASS" "AC61 targeted_commands: the verdict is PASS"
 go_repo nothing; qa_run
 assert_contains "$OUT" "AC1 FAIL" "AC63 targeted_commands: a criterion failing at head stays a FAIL"
 assert_eq "1" "$RC" "AC63 targeted_commands: exit 1"
+
+# A covered name as a runner prints it (a Vitest ` > ` path, a Go path) is
+# seldom literal in the source: a result at red says the frozen files hold it.
+path_repo() {  # $1=head (the old version reaches the covered line at red) | both (never); $2=the line that prints it
+  from_base
+  { printf '#!/usr/bin/env bash\nrc=0\nhas() { grep -q "$1" feature.txt 2>/dev/null; }\n'
+    printf 'if has hello; then echo "  ok  AC1 greet prints hello"; else echo "FAIL  AC1 greet prints hello"; rc=1; fi\n'
+    printf 'has legacy || { echo "FAIL  greet reads the old config"; rc=1; }\n'
+    case "$1" in
+      head) printf '! has hello || has legacy || exit 2\n' ;;
+      both) printf 'has legacy || exit 2\n' ;;
+    esac
+    printf '%s\nexit $rc\n' "$2"; } > tests/test-greet.sh
+  commit_all "test(#7): AC1 (red first)"
+  printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\n%s\n' "$2" > tests/test-greet.sh
+  printf 'hello\n' > feature.txt
+  commit_all "feat(#7): greet"
+}
+cov_spec() { spec '- [ ] AC1 greet prints hello (test)' "- [ ] AC2 an older test (covered: $1)" '' "$TL"; }
+stops() {  # $1=covered marker $2=label
+  cov_spec "$1"; qa_run
+  assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "$2"
+}
+# The name is assembled by printf, so no search of the source can find it.
+path_repo head "printf ' ✓ session > exp%s 1ms\\n' ires"
+stops 'session > expires' "AC62 qa-run: a Vitest path with a result at red only is owed by the frozen run"
+stops 'AC1 greet prints hello, session > expires' "AC62 qa-run: a listed Vitest path with no frozen result is a FAIL"
+# No result at red either: the last segment of the path is searched for.
+path_repo both "printf ' ✓ session > %s 1ms\\n' expires"
+stops 'session > expires' "AC62 qa-run: a Vitest path with no result anywhere is found by its last segment"
+path_repo both "printf -- '--- PASS: TestSession/%s (0.00s)\\n' \"\$(echo 'keeps old flag' | tr ' ' _)\""
+stops 'TestSession/keeps_old_flag' "AC62 qa-run: a Go path with no result anywhere is found by its subtest name"
+path_repo both "name='redirects to /'; printf ' ✓ routes > %s 1ms\\n' \"\$name\""
+stops 'routes > redirects to /' "AC62 qa-run: a name that ends in a slash is still searched for"
+
+# The last segment is matched as a word: \`validConfig\` is not the test \`valid\`,
+# which lives in a file the PR did not change.
+from_base
+printf '#!/usr/bin/env bash\necho "%s"\n' '--- PASS: TestConfig/valid (0.00s)' > tests/test-config.sh
+write_cases tests/test-greet.sh old
+printf 'validConfig=1\n' >> tests/test-greet.sh
+commit_all "test(#7): AC1 AC2 (red first)"
+write_cases tests/test-greet.sh new
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 greet keeps its flag (test)' \
+  '- [ ] AC3 the config is read (covered: TestConfig/valid)' '' '**Tests:** `tests/test-greet.sh` `tests/test-config.sh`'
+qa_run
+assert_contains "$OUT" "qa-run: verdict PASS" "AC61 qa-run: a covered name inside a longer word of a changed file is not owed"
+
+# An ack reason that says "FAIL weakened" is no weakened line: the stop before
+# AC1 still fails. AC1's label is assembled, so only its red result can say so.
+from_base
+{ printf '#!/usr/bin/env bash\nrc=0\nhas() { grep -q "$1" feature.txt 2>/dev/null; }\n'
+  printf 'if has legacy; then echo "  ok  AC2 greet keeps its flag"; else echo "FAIL  AC2 greet keeps its flag"; rc=1; fi\n'
+  printf '! has hello || has legacy || exit 2\n'
+  printf 'if has hello; then m="  ok "; else m="FAIL "; rc=1; fi; printf "%%s AC%%s greet prints hello\\n" "$m" 1\n'
+  printf 'exit $rc\n'; } > tests/test-greet.sh
+commit_all "test(#7): AC1 AC2 (red first)"
+printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\necho "  ok  AC2 greet keeps its flag"\n' > tests/test-greet.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+two_spec; qa_run --ack-changed "no FAIL weakened here"
+assert_contains "$OUT" "AC2 weakened-ack" "AC62 qa-run --ack-changed: the changed criterion is acked"
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run --ack-changed: an ack reason does not hide a stop before AC1"
 
 finish
