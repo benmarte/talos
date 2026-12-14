@@ -38,6 +38,9 @@ import importlib, sys
 sys.path.insert(0, sys.argv[1])
 sys.stdout.write(importlib.import_module("talos-map").doc("t", "<p>b</p>", refresh=True))
 ' "$TALOS_ROOT/scripts" > "$WORK/real.html" || fail "AC61 talos-map.py did not render a page"
+: > "$WORK/events.jsonl"
+python3 -I -B "$TALOS_ROOT/scripts/talos-map.py" --events "$WORK/events.jsonl" --home "$WORK/maphome" --repo o/r >/dev/null 2>&1 &&
+  cp "$WORK/maphome/maps/o-r.html" "$WORK/map.html" || fail "AC63 talos-map.py did not write a map page"
 
 cat > "$WORK/harness.mjs" <<'TALOS_NODE_HARNESS_L917'
 import fs from "node:fs";
@@ -281,6 +284,21 @@ test("AC63 a click on #needs sets the frame's location.hash and spawns nothing",
     eq(doc.location.hash, "#range-7d", href + " changed the hash");
   }
   eq(w.spawns.filter((s) => s.args[0] === "open" || s.args[0] === "open-url"), [], "spawned");
+});
+
+test("AC63 every theme chip on the page talos-map.py writes sets the frame's fragment", async () => {
+  const map = fs.readFileSync(path.join(work, "map.html"), "utf8");
+  const body = map.slice(map.indexOf("<body"));
+  const chips = [...body.matchAll(/href="(#ui-[a-z]+)"/g)].map((m) => m[1]);
+  eq(chips, ["#ui-auto", "#ui-light", "#ui-dark"], "the chips on the page");
+  const w = await projectWorld();
+  await mountPage(w);
+  const doc = frameDoc([...body.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
+  loadFrame(w, doc);
+  for (const href of ["#ui-dark", "#ui-auto", "#ui-light", "#ui-auto"]) {
+    fire(doc, "click", href);
+    eq(doc.location.hash, href);
+  }
 });
 
 // ── AC64 ────────────────────────────────────────────────────────────────────
