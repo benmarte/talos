@@ -25,9 +25,10 @@ a symlink, mode exactly 0600, JSON that parses to an object, a port that is an
 int and a token that is hex -- and for a record, a pid that is alive. Anything
 else is nothing: a file a crashed server left behind, one made by hand, one
 symlinked into another home -- and the next server replaces it. Talos stays
-orchestrator-only: nothing here starts, watches or restarts a server. The status
-line may start one when it draws a link for a repo whose dashboard is down, but
-it starts it as `talos.sh ui`, which exits when the page stops being looked at;
+orchestrator-only: nothing here watches or restarts a server. start() is the one
+way another script starts one, the status line when it draws a link for a repo
+whose dashboard is down (#1287) and talos-buzz.sh when a link is clicked (#1391),
+and it starts `talos.sh ui`, which exits when the page stops being looked at;
 nothing here keeps a server alive. Stdlib only.
 """
 
@@ -36,6 +37,11 @@ import os
 import re
 import socket
 import stat
+import subprocess
+import time
+
+START_LOCK = "ui.start.lock"    # beside ui.json: one start at a time (#1287)
+START_STALE_S = 30              # older than this, the spawn that took it is gone
 
 MAX_BYTES = 4096                                  # a record is ~120 bytes
 TOKEN_RE = re.compile(r"\A[0-9a-f]{16,128}\Z")    # secrets.token_hex(32) is 64
@@ -202,6 +208,51 @@ def clear(file_path, pid):
             os.unlink(file_path)
         except OSError:
             pass
+
+
+def start(home, scripts, root):
+    """Start the dashboard of checkout `root` and return True when one is on its
+    way. Nothing here waits for the server: it is started detached, in its own
+    session with its own stdio, and Popen closes the fds it inherits.
+
+    A lock taken with O_EXCL is what makes "start it when it is down" mean one
+    server and not one per caller: whoever takes it spawns, anyone who finds it
+    held reports the start already in flight. It is ignored once older than
+    START_STALE_S, so a spawn killed before it listened cannot wedge the
+    dashboard. False when the home cannot be written; OSError when the spawn
+    itself fails, with the lock released so the next caller tries."""
+    lock = os.path.join(home, START_LOCK)
+    try:
+        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            if time.time() - os.stat(lock).st_mtime <= START_STALE_S:
+                return True  # a caller a moment ago already started one
+            os.unlink(lock)
+        except OSError:
+            return True
+        try:
+            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except OSError:
+            return True  # lost the race to another caller: its server is coming
+    except OSError:
+        return False  # a home we cannot write starts nothing
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write("%d\n" % os.getpid())
+    except OSError:
+        pass  # the lock is taken either way; what it holds is the pid's company
+    try:
+        subprocess.Popen(["bash", os.path.join(scripts, "talos.sh"), "ui", "--no-open",
+                          "--repo", root], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        try:
+            os.unlink(lock)  # nothing is coming
+        except OSError:
+            pass
+        raise
+    return True
 
 
 def url(port, token, page):

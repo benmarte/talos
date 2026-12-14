@@ -56,7 +56,7 @@ OKL='  ok  parses a header
 FAILL='FAIL  parses a header
 '
 out_of "$FAILL" "$OKL"
-assert_eq "AC1 PASS covered green@head" "$OUT" "AC3 report: the named test passing at head is PASS covered, whatever red says"
+assert_eq "AC1 PASS covered green@head" "$OUT" "AC65 report: a Talos ok line for the named test is PASS covered, whatever red says"
 assert_eq "0" "$RC" "AC3 report: exit 0"
 out_of "$OKL" "$OKL"
 assert_eq "AC1 PASS covered green@head" "$OUT" "AC3 report: green at red is neither vacuous nor a guard"
@@ -103,7 +103,7 @@ assert_eq "1" "$RC" "AC1 report: a longer Go test name exits 1"
 printf -- '- [ ] AC2 keeps parsing (covered: TestFoo)\n' > "$SP"
 out_of "" '--- FAIL: TestFoo (0.01s)
 '
-assert_eq "AC2 FAIL covered head=fail" "$OUT" "AC2 report: a Go FAIL result line fails the covered name"
+assert_eq "AC2 FAIL covered head=fail" "$OUT" "AC65 report: a Go FAIL result line fails the covered name"
 assert_eq "1" "$RC" "AC2 report: a Go FAIL result line exits 1"
 out_of "" '--- SKIP: TestFoo (0.00s)
 '
@@ -119,6 +119,81 @@ out_of "" '    --- PASS: TestParent/sub (0.00s)
 '
 assert_eq "AC3 FAIL covered head=missing" "$OUT" "AC3 report: the last path segment alone is not the subtest"
 assert_eq "1" "$RC" "AC3 report: the last path segment alone exits 1"
+
+# ── AC61..AC64 lists of names, Vitest and Jest result lines (#1400) ─────────
+covered() {  # $1=marker text ; $2=head output -> the report line, AC1 dropped
+  printf -- '- [ ] AC1 keeps it (covered: %s)\n' "$1" > "$SP"
+  out_of "" "$2"
+  printf '%s rc=%s\n' "${OUT#AC1 }" "$RC"
+}
+assert_eq "PASS covered green@head rc=0
+FAIL covered head=fail (TestB) rc=1
+FAIL covered head=missing (TestB) rc=1
+FAIL covered head=fail (TestC) rc=1" "$(
+  covered 'TestA, TestB' '--- PASS: TestA (0.00s)
+--- PASS: TestB (0.00s)
+'
+  covered '`TestA`, `TestB`' '--- PASS: TestA (0.00s)
+--- FAIL: TestB (0.00s)
+'
+  covered 'TestA, TestB' '--- PASS: TestA (0.00s)
+'
+  covered 'TestA, TestB, TestC' '  ok  TestA
+FAIL  TestC
+')" "AC61 report: a comma-separated list passes only when every name passes, and a FAIL names the one"
+
+assert_eq "PASS covered green@head rc=0
+FAIL covered head=fail rc=1" "$(
+  covered 'rejects a, b and c' '  ok  rejects a, b and c
+'
+  covered 'rejects a, b and c' 'FAIL  rejects a, b and c
+  ok  rejects a
+  ok  b and c
+')" "AC62 report: the whole marker text is tried as one name before it is split"
+
+V=' ✓ src/b.test.tsx > Button — refetches after a run > AC5 dry run 12ms
+'
+assert_eq "PASS covered green@head rc=0
+PASS covered green@head rc=0
+PASS covered green@head rc=0
+PASS covered green@head rc=0
+FAIL covered head=fail rc=1
+FAIL covered head=fail rc=1
+PASS covered green@head rc=0" "$(
+  covered 'Button — refetches after a run' "$V"
+  covered 'Button — refetches after a run > AC5 dry run' "$V"
+  covered 'adds numbers' '    ✓ adds numbers (5 ms)
+'
+  covered 'adds numbers' '  √ adds numbers (1.2 s)
+'
+  covered 'Button' '   × src/b.test.tsx > Button > renders 1.20s
+'
+  covered 'adds numbers' '    ✕ adds numbers
+'
+  covered 'times out after 500ms' ' ✓ a.test.ts > times out after 500ms
+'
+)" "AC63 report: Vitest and Jest result lines match whole segments, duration ignored"
+
+assert_eq "FAIL covered head=fail rc=1
+FAIL covered head=missing rc=1
+FAIL covered head=missing rc=1
+PASS covered green@head rc=0
+FAIL covered head=missing rc=1" "$(
+  covered 'Button' ' ✓ b.test.tsx > Button > renders 1ms
+ × b.test.tsx > Button > clicks 2ms
+'
+  covered 'refetches' "$V"
+  covered 'adds numbers' ' ↓ b.test.ts > adds numbers
+ □ b.test.ts > adds numbers
+    ○ skipped adds numbers
+    ✎ todo adds numbers
+'
+  covered 'Button' ' ✓ b.test.tsx > Button > renders 1ms
+ ↓ b.test.tsx > Button > clicks
+'
+  covered 'waits' ' ✓ a.test.ts > waits 2.5s
+'
+)" "AC64 report: every matching line must pass; part of a segment and skipped or todo lines are no result"
 
 # ── AC3 qa-run on a stub repo (as tests/test-criteria-same-715.sh) ───────────
 write_test() {  # $1=path $2=green|red -- the pre-existing case "greet prints hello"

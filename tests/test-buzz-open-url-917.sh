@@ -6,7 +6,7 @@
 #   AC4 javascript:, file:, a space, a newline, over 2048 characters: bad-url, even on the map page
 #   AC5 an unknown slug: unknown-slug
 #   AC6 a failing opener: failed, exit 1
-#   AC7 argc: open-url takes 3 arguments, every other verb 2
+#   AC7 argc: open-url takes 3 arguments, open 2 or 3 (a page), every other verb 2
 #   AC8 a successful open-url writes neither the registry nor maps/.refresh/
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -121,11 +121,16 @@ assert_eq "talos-buzz error=usage" "$OUT" "AC7 2 arguments is usage"
 buzz open-url o/r "$ON_MAP" extra
 assert_eq "2" "$RC" "AC7 open-url with 4 arguments exits 2"
 assert_eq "talos-buzz error=usage" "$OUT" "AC7 4 arguments is usage"
-for verb in open redraw refresh forget; do
+for verb in redraw refresh forget; do
   buzz "$verb" o/r "$ON_MAP"
   assert_eq "2" "$RC" "AC7 $verb with 3 arguments exits 2"
   assert_eq "talos-buzz error=usage" "$OUT" "AC7 $verb with 3 arguments is usage"
 done
+# open takes a dashboard page as its third argument (#1391), never a URL
+buzz open o/r /global extra
+assert_eq "2:talos-buzz error=usage" "$RC:$OUT" "AC7 open with 4 arguments is usage"
+buzz open o/r "$ON_MAP"
+assert_eq "2:talos-buzz error=bad-page" "$RC:$OUT" "AC7 open with a URL as its page is bad-page"
 nothing_ran "AC7"
 
 # ── AC8 ──────────────────────────────────────────────────────────────────────

@@ -115,7 +115,7 @@ If you use [Buzz](https://github.com/block/buzz-app), the Talos plugin shows eve
 2. In Buzz, open **Settings → Plugins → Manage plugins → Load from folder**. Press ⌘⇧G, paste `~/.talos/buzz-plugin` and choose the folder.
 3. Approve the access review. It lists two things:
    - reading files (the Talos maps in `~/.talos/maps`);
-   - one process, `talos`, which runs `~/.talos/scripts/talos-buzz.sh`. That script can only redraw, refresh, forget or open a project's map, or open a link that map shows; it can't start a run.
+   - one process, `talos`, which runs `~/.talos/scripts/talos-buzz.sh`. That script can only redraw, refresh or forget a project's map, open a page of your local dashboard (starting `talos.sh ui` when none runs), or open a link that map shows; it can't start a run.
 4. Open **Talos** in the sidebar.
 
 A project appears after Talos draws its map once: run `talos.sh map` in the repo, or start a Talos run there.
@@ -123,7 +123,8 @@ A project appears after Talos draws its map once: run `talos.sh map` in the repo
 **Using it:**
 
 - **Cards:** projects that need you come first, with the top three items (each opens its issue), then running projects.
-- **Project view:** click a card to see its map. **Refresh** redraws it and reads GitHub, Azure DevOps or GitLab again with Talos's own `gh`, `az` or `glab` login. The page updates by itself when the read finishes. **Open in browser** opens the same map in your browser.
+- **Project view:** click a card to see its map. **Refresh** redraws it and reads GitHub, Azure DevOps or GitLab again with Talos's own `gh`, `az` or `glab` login. The page updates by itself when the read finishes. **Open in browser** opens the same map on the served dashboard in your browser.
+- **Links:** issue and PR links open GitHub, Azure DevOps or GitLab. Links to other Talos pages (All projects, Settings, another project) open the dashboard in your browser. The range and group chips switch panels inside Buzz.
 - **Theme:** the plugin follows Buzz's light or dark theme.
 
 ![A project's map inside Buzz while a refresh reads GitHub](docs/images/buzz-plugin-map-dark.png)
@@ -166,6 +167,7 @@ An unknown profile name stops the run instead of silently using another one. Whe
 - [Critical browser journeys](docs/reference.md#verify-once-qa-trusts-ci): list your critical flows' spec paths in the repo's `tests.e2e_journeys`, and other user-facing changes add no permanent browser spec; QA's recorded walkthrough proves them.
 - [Test budget](docs/reference.md#verify-once-qa-trusts-ci): opt in with the repo's `tests.budget.*` rules (test/prod line ratio, no ticket-named test files or functions, new browser specs only for listed journeys), and `talos.sh run` sends an over-budget PR back to the developer once, then blocks it, with no LLM call; `tests.budget.override_label` plus a `tests-justified: <reason>` comment skips it.
 - [Test-suite audit](docs/reference.md#commands-to-run-by-hand): `talos.sh test-audit` reports the bloat your own suite has grown — the test/prod line totals, every test file and test function named after a ticket, and the file in the same directory each one folds into (or a proposed new one) — and `--file-issues` files the folds as unlabeled cleanup issues, so nothing starts a run you did not ask for. The reviewer's `test-footprint` check reads one PR's diff; this reads the whole tree.
+- [Where runs lose time](docs/reference.md#where-runs-lose-time): `talos.sh retro` reports, from the records Talos already keeps, merged PRs and fix rounds, each review gate's blocks and first-pass rate, stop reasons, and tokens and duration per stage and model, with the issues behind each figure; no model, no network, no writes.
 - [The bench suite](docs/reference.md#the-bench-suite): `talos.sh bench --suite <file>` replays a suite's tasks at pinned commits under each configuration in throwaway worktrees and prints one comparison table, so a profile, prompt or routing change is measured on the same task; it is on demand only and touches neither the queue nor the events log.
 - [Scorers](docs/reference.md#scorers): an independent LLM judge grades a completed stage against a `scorers/<slug>/` rubric, advisory only (`talos.sh score <issue> [--role R] [--scorer S]`); a scored run logs one `scorer` event and `cost --summary` prints the mean score per stage profile.
 - [CHANGELOG.md](CHANGELOG.md): one line per change.

@@ -383,12 +383,12 @@ test("AC8 the prepared frame HTML: no refresh, no base, data-theme, otherwise id
   eq(P.themeFromColor("", true), "dark", "falls back to prefers-color-scheme");
 });
 
-test("AC8 the iframe sandbox is exactly allow-same-origin and carries the prepared map", async () => {
+test("AC8 the iframe sandbox is exactly allow-same-origin allow-scripts and carries the prepared map", async () => {
   const w = await world({ entries: { p: entry("p") }, last: "p", theme: "dark" });
   await mountPage(w);
   const f = iframeOf(page(w));
   check(f, "no iframe in the project view");
-  eq(f.props.sandbox, "allow-same-origin");
+  eq(f.props.sandbox, "allow-same-origin allow-scripts");
   eq(f.props.srcDoc, P.prepareFrame(mapHtml("p"), "dark"), "srcDoc");
 });
 
