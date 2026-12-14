@@ -90,7 +90,7 @@ JSON
 
 # The run records of the widget checkout, under its git common dir.
 STATE="$REPO/.git/talos"
-mkdir -p "$STATE/lanes" "$STATE/observers/103/reviewer" || exit 1
+mkdir -p "$STATE/lanes" "$STATE/observers/103/reviewer/results" || exit 1
 cat > "$STATE/events.jsonl" <<'JSONL'
 {"ts": "2026-12-01T10:00:00Z", "event": "merged", "issue": 101, "pr": 201, "role": "developer", "tokens": 100, "duration_s": 10, "cache_read_tokens": 100}
 {"ts": "2026-12-02T10:00:00Z", "event": "merged", "issue": 102, "pr": 202, "role": "qa", "tokens": 200, "duration_s": 20}
@@ -130,8 +130,8 @@ cat > "$STATE/lanes/2.json" <<'JSON'
  "stage_start": "2026-11-01T00:00:00Z", "ts": "2026-11-01T00:00:00Z", "pid": 2147483647}
 JSON
 printf '%s\n' '{"observer": "lint", "role": "reviewer", "findings": [{"id": "a"}, {"id": "b"}]}' \
-  > "$STATE/observers/103/reviewer/lint.json"
-touch -t 202612010000 "$STATE/observers/103/reviewer/lint.json" || exit 1
+  > "$STATE/observers/103/reviewer/results/lint.json"
+touch -t 202612010000 "$STATE/observers/103/reviewer/results/lint.json" || exit 1
 # What a finished run leaves behind: <issue>/last.json, the per-observer state
 # records being removed. 104 is lint's newest result.
 mkdir -p "$STATE/observers/104" || exit 1
@@ -699,6 +699,15 @@ assert_eq "clean · #103 qa" "$(q "$PROJ" observer-last fmt)" "AC14 an observer 
 assert_eq "no result recorded" "$(q "$PROJ" observer-last types)" \
   "AC14 an observer no record names is not called clean"
 assert_eq "3" "$(q "$DASH" node developer obs)" "AC8 a finished run's last.json badges its stage node"
+# A later stage without the observer emptied last.json; its result file stays.
+mkdir -p "$STATE/observers/105/qa/results" || exit 1
+printf '[]' > "$STATE/observers/105/last.json"
+printf '%s\n' '{"observer": "types", "role": "qa", "findings": [{"id": "t"}, {"id": "u"}]}' \
+  > "$STATE/observers/105/qa/results/types.json"
+page /project/acme/widget "$BOX/kept.html"
+assert_eq "2 findings · #105 qa" "$(q "$BOX/kept.html" observer-last types)" \
+  "AC44 the card counts a result file's findings when last.json is empty"
+rm -rf "${STATE:?}/observers/105"
 assert_eq "merged:on blocked:off pr-opened:on issue-closed:off orchestrator:off info:off" "$(q "$PROJ" event-chips)" \
   "R9 the chips are events Talos sends, the configured ones lit"
 assert_eq "" "$(q "$GLOB" observer-cards)" "AC14 no entry: no card"

@@ -808,7 +808,7 @@ _obs_finish() {
   _obs_is_role "$_role" || { _obs_usage; exit 2; }
   case "$_issue" in ''|*[!0-9]*) _obs_usage; exit 2 ;; esac
   local _root _sf _wt="" _sd _name _id _issuef _prf _collect _timeout _base _lane
-  local _policy _on_error _out _err _count _section="" _result=ok _warnfile _warn_case _warn_sink_failed
+  local _policy _on_error _out _err _count _section="" _result=ok _warnfile _warn_case _warn_sink_failed _rf
   _root="$(_obs_root 2>/dev/null)" || _root=""
   [ -n "$_root" ] || { echo "result=ok"; echo "section=-"; return 0; }
 
@@ -907,13 +907,19 @@ sys.exit(0 if a == b else 1)
     fi
     # Baseline for the next call is the one saved at start.
     [ -f "$_sd/baseline.json" ] || echo '[]' > "$_sd/baseline.json"
-    # Persist this stage's new findings for the next stage's context.
-    if [ -s "$_sd/section.md.new.json" ]; then
-      _findings_json="$(cat "$_sd/section.md.new.json")"
-    fi
     local _has_warn=0
     [ ! -s "$_warn_case" ] || _has_warn=1
     [ "$_warn_sink_failed" -eq 0 ] || _has_warn=1
+    # Persist this stage's new findings for the next stage's context, and this
+    # observer's own result for the dashboard (display only, never read for a
+    # verdict). A broken collect with nothing found must not read as clean.
+    _rf="$_root/$_issue/$_role/results/$_name.json"
+    rm -f "$_rf"
+    if [ -s "$_sd/section.md.new.json" ] \
+       && { [ "$_has_warn" -eq 0 ] || [ "$_count" -gt 0 ]; }; then
+      _findings_json="$(cat "$_sd/section.md.new.json")"
+      mkdir -p "${_rf%/*}" 2>/dev/null && printf '%s' "$_findings_json" > "$_rf" 2>/dev/null || true
+    fi
     if [ "$_has_warn" -eq 1 ]; then
       # A broken collect is judged by on_error, never by on_findings.
       case "$_on_error" in
@@ -965,6 +971,8 @@ sys.exit(0 if a == b else 1)
     _name="$_O_NAME"; _on_error="$_O_ON_ERROR"
     _sd="$_root/$_issue/$_role/$_O_NAME.state"
     mkdir -p "$_sd" 2>/dev/null || true
+    # No collect ran, so an earlier run's result no longer speaks for it.
+    rm -f "$_root/$_issue/$_role/results/$_O_NAME.json"
     _miss_warn=""
     [ ! -s "$_root/$_issue/$_role/start-warnings.$_O_NAME" ] \
       || _miss_warn="$(head -n 1 "$_root/$_issue/$_role/start-warnings.$_O_NAME" 2>/dev/null)"
