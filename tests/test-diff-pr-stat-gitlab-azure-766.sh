@@ -126,6 +126,41 @@ assert_eq "" "$out" "AC8 azure diff-pr --stat prints nothing on stdout when the 
 assert_contains "$(cat "$ERR")" "pipeline-vcs: diff-pr: git fetch origin main feature/stat failed" "AC8 azure diff-pr --stat names the failed fetch on stderr"
 git remote set-url origin "$UPSTREAM"
 
+# ── AC10: azure, a failed target lookup never falls back to the default base ──
+for flag in "" --stat; do
+  out="$(STUB_AZURE_PR_SOURCE=feature/stat STUB_AZURE_PR_TARGET="" bash "$VCS" diff-pr 9 $flag 2>"$ERR")"; rc=$?
+  assert_eq "1" "$rc" "AC10 azure diff-pr $flag exits 1 when the target branch cannot be resolved"
+  assert_eq "" "$out" "AC10 azure diff-pr $flag prints nothing on stdout when the target branch cannot be resolved"
+  assert_contains "$(cat "$ERR")" "pipeline-vcs: could not resolve PR #9 target branch" "AC10 azure diff-pr $flag names the target branch on stderr"
+done
+
+# ── AC11: azure, a branch name is never a git option ─────────────────────────
+EVIL='--upload-pack=x'
+git push -q origin "feature/stat:refs/heads/$EVIL"
+out="$(STUB_AZURE_PR_SOURCE="$EVIL" bash "$VCS" diff-pr 9 2>/dev/null)"; rc=$?
+assert_eq "0" "$rc" "AC11 azure diff-pr fetches a source branch named $EVIL"
+assert_contains "$out" "diff --git a/a.txt b/a.txt" "AC11 azure diff-pr diffs the source branch named $EVIL"
+STUB_AZURE_PR_SOURCE="$EVIL" bash "$VCS" checkout-pr 9 >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "AC11 azure checkout-pr fetches a source branch named $EVIL"
+assert_eq "$(git rev-parse feature/stat)" "$(git rev-parse HEAD)" "AC11 azure checkout-pr checks out the head of $EVIL"
+git checkout -q main
+
+# ── AC12: azure, a PR into a branch other than the default ───────────────────
+git checkout -q -b release
+printf 'rel\n' > rel.txt
+git add rel.txt
+git commit -qm "release: own file"
+git push -q origin release
+git checkout -q -b topic
+printf 'topic\n' > topic.txt
+git add topic.txt
+git commit -qm "topic: own file"
+git push -q origin topic
+git checkout -q main
+out="$(STUB_AZURE_PR_SOURCE=topic STUB_AZURE_PR_TARGET=release bash "$VCS" diff-pr 9 2>/dev/null)"; rc=$?
+assert_eq "0" "$rc" "AC12 azure diff-pr into a non-default branch exits 0"
+assert_eq "$(git diff release...topic)" "$out" "AC12 azure diff-pr diffs against the PR's target branch"
+
 rm -f talos.pipeline.json
 
 finish

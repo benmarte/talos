@@ -5086,7 +5086,10 @@ _vcs_shared_conflict_files() {
     return 2
   fi
 
-  if ! git fetch -q origin "$base" 2>/dev/null; then
+  # A full ref name, so a branch starting with '-' is never read as an option.
+  local base_ref="$base"
+  case "$base_ref" in refs/*) ;; *) base_ref="refs/heads/$base_ref" ;; esac
+  if ! git fetch -q origin "$base_ref" 2>/dev/null; then
     echo "pipeline-vcs: conflict-files: git fetch origin $base failed" >&2
     return 2
   fi
@@ -10746,8 +10749,9 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       local n="$1" src tgt
       src="$(az repos pr show --id "$n" $ORG_ARG --query sourceRefName -o tsv 2>/dev/null | sed 's|refs/heads/||')"
       tgt="$(az repos pr show --id "$n" $ORG_ARG --query targetRefName -o tsv 2>/dev/null | sed 's|refs/heads/||')"
-      [ -z "$tgt" ] && tgt="${BASE_BRANCH:-main}"
       if [ -z "$src" ]; then echo "pipeline-vcs: could not resolve PR #$n source branch" >&2; return 1; fi
+      # Never guess the base: a PR into another branch would diff the wrong change.
+      if [ -z "$tgt" ]; then echo "pipeline-vcs: could not resolve PR #$n target branch" >&2; return 1; fi
       local _dp_stat=false
       [ "${2:-}" = "--stat" ] && _dp_stat=true
       if [ "$DRY_RUN" = "true" ]; then
@@ -10759,7 +10763,8 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
         return 0
       fi
       # A failed fetch leaves an earlier fetch's refs: diffing them shows a stale head.
-      if ! git fetch -q origin "$tgt" "$src" 2>/dev/null; then
+      # Full ref names, so a branch starting with '-' is never read as an option.
+      if ! git fetch -q origin "refs/heads/$tgt" "refs/heads/$src" 2>/dev/null; then
         echo "pipeline-vcs: diff-pr: git fetch origin $tgt $src failed" >&2
         return 1
       fi
@@ -10781,7 +10786,7 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       local n="$1" src
       src="$(az repos pr show --id "$n" $ORG_ARG --query sourceRefName -o tsv 2>/dev/null | sed 's|refs/heads/||')"
       if [ -z "$src" ]; then echo "pipeline-vcs: could not resolve PR #$n source branch" >&2; return 1; fi
-      _run git fetch origin "$src"
+      _run git fetch origin "refs/heads/$src"
       _run git checkout --detach FETCH_HEAD
       ;;
     approve-pr)
