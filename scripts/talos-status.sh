@@ -158,7 +158,7 @@ TALOS_BRANCH_PREFIX_ALT=""
 [ ! -f "$SCRIPT_DIR/pipeline-contract.sh" ] || . "$SCRIPT_DIR/pipeline-contract.sh" 2>/dev/null || :
 export TALOS_BRANCH_PREFIX_ALT
 python3 -I -B - "$SCRIPT_DIR" "$_common" "$_top" "$_branch" "$_remote" <<'PYEOF'
-import calendar, glob, importlib, json, os, re, select, signal, stat, subprocess, sys, time, urllib.parse
+import calendar, glob, importlib, json, os, re, select, signal, stat, sys, time, urllib.parse
 
 scripts_dir, common, top, branch, remote = sys.argv[1:6]
 DEBUG = os.environ.get("TALOS_STATUS_DEBUG") == "1"
@@ -362,10 +362,6 @@ def saved_address():
     return ui.read_bind(ui.bind_path(home))
 
 
-START_LOCK = "ui.start.lock"    # beside ui.json: one start at a time (#1287)
-START_STALE_S = 30              # older than this, the spawn that took it is gone
-
-
 def start_dashboard():
     """Start this checkout's dashboard and return True when one is on its way
     (#1287). Returns False when nothing is to be started, so the draw says the
@@ -373,59 +369,21 @@ def start_dashboard():
 
     The draw must return at once, so nothing here waits for the server: this
     draw says `dashboard: starting`, the next one links the record the server
-    writes. It is started detached, in its own session with its own stdio -- the
-    status line has no terminal of its own to leave a server attached to, and
-    Popen closes the fds it inherits rather than passing the draw's fd 3 down.
-    `talos.sh ui` keeps its own rule that a second one points at the server
-    already listening, and exits idle when nobody looks at the page: Talos still
-    runs no daemon.
+    writes. talos_ui_record.start() does the start, detached and one at a time
+    behind <TALOS_HOME>/ui.start.lock. `talos.sh ui` keeps its own rule that a
+    second one points at the server already listening, and exits idle when
+    nobody looks at the page: Talos still runs no daemon.
 
-    A lock taken with O_EXCL is what makes "start it when it is down" mean one
-    server and not one per draw: whoever takes it spawns, anyone who finds it
-    held reports the start already in flight. It is ignored once older than
-    START_STALE_S, so a spawn killed before it listened cannot wedge the
-    dashboard. Nothing is started outside a checkout with its own
-    talos.pipeline.json -- a global config alone draws the hint and registers
-    nothing, so an unrelated repo is never adopted into the fleet by a status
-    line draw -- and dashboard.autostart: false in either config file restores
-    the draw that only reports."""
+    Nothing is started outside a checkout with its own talos.pipeline.json -- a
+    global config alone draws the hint and registers nothing, so an unrelated
+    repo is never adopted into the fleet by a status line draw -- and
+    dashboard.autostart: false in either config file restores the draw that only
+    reports."""
     if not repo_config or not os.path.isfile(repo_config):
         return False
     if section("dashboard").get("autostart") is False:
         return False
-    lock = os.path.join(home, START_LOCK)
-    try:
-        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        try:
-            if time.time() - os.stat(lock).st_mtime <= START_STALE_S:
-                return True  # a draw a moment ago already started one
-            os.unlink(lock)
-        except OSError:
-            return True
-        try:
-            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except OSError:
-            return True  # lost the race to another draw: its server is coming
-    except OSError:
-        return False  # a home we cannot write starts nothing
-    try:
-        with os.fdopen(fd, "w") as handle:
-            handle.write("%d\n" % os.getpid())
-    except OSError:
-        pass  # the lock is taken either way; what it holds is the pid's company
-    try:
-        subprocess.Popen(["bash", os.path.join(scripts_dir, "talos.sh"), "ui", "--no-open",
-                          "--repo", top], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError as e:
-        dbg("dashboard start: %s" % type(e).__name__)
-        try:
-            os.unlink(lock)  # nothing is coming: let the next draw try
-        except OSError:
-            pass
-        return False
-    return True
+    return importlib.import_module("talos_ui_record").start(home, scripts_dir, top)
 
 
 def pinned_port_busy():
@@ -438,7 +396,7 @@ def pinned_port_busy():
     if not port or ui.port_free(port):
         return 0
     try:
-        if time.time() - os.stat(os.path.join(home, START_LOCK)).st_mtime <= START_STALE_S:
+        if time.time() - os.stat(os.path.join(home, ui.START_LOCK)).st_mtime <= ui.START_STALE_S:
             return 0
     except OSError:
         pass
