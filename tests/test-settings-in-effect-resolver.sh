@@ -525,6 +525,45 @@ page /project/acme/widget "$P"
 assert_eq "0/0" "$(both)" "AC3 the whole answers that followed are kept"
 stop
 
+# A resolver that goes on without part of what it reads still exits 0, so it has
+# to say so. Each part is broken for real and the answer is judged as the server
+# judges it.
+BROKEN="$SANDBOX/scripts-broken"
+cp -R "$TALOS_ROOT/scripts" "$BROKEN" || exit 1
+printf '#!/usr/bin/env bash\nkill -9 $$\n' > "$BROKEN/pipeline-agent.sh" || exit 1
+shim() {  # <dir> <tool> <test that makes it die, over $a>: else the real tool
+  mkdir -p "$SANDBOX/$1" || exit 1
+  printf '#!/usr/bin/env bash\nfor a in "$@"; do\n  case "$a" in %s) kill -9 $$ ;; esac\ndone\nexec "%s" "$@"\n' \
+    "$3" "$(command -v "$2")" > "$SANDBOX/$1/$2" && chmod +x "$SANDBOX/$1/$2" || exit 1
+}
+shim no-git git '--show-toplevel'
+shim no-mktemp mktemp '*talos-cfg-cache*'
+shim no-dump python3 'dump'
+judged() {  # <extra PATH dir or -> <script> <args...>: "kept" or "asked-again"
+  local dir="$1" path="$PATH"
+  shift
+  [ "$dir" = "-" ] || path="$dir:$PATH"
+  python3 -I -B -c 'import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import talos_ui_answers
+argv = sys.argv[4:]
+done = subprocess.run(["bash"] + argv, cwd=sys.argv[2], env=dict(__import__("os").environ, PATH=sys.argv[3]),
+                      capture_output=True, text=True)
+answer = (done.returncode, done.stdout, done.stderr)
+print("kept" if talos_ui_answers.whole(argv, answer) else "asked-again")' \
+    "$TALOS_ROOT/scripts" "$REPO" "$path" "$@"
+}
+assert_eq "kept/kept" "$(judged - "$CFG_SH" --show)/$(judged - "$AGENT_SH" --resolve-roles pm)" \
+  "AC3 fixture: both resolvers' whole answers are kept"
+assert_eq "asked-again" "$(judged "$SANDBOX/no-git" "$CFG_SH" --show)" \
+  "AC3 an answer read without git's word on the checkout is not kept"
+assert_eq "asked-again" "$(judged - "$BROKEN/pipeline-config.sh" --show)" \
+  "AC3 an answer read without the provider-down marks is not kept"
+assert_eq "asked-again" "$(judged "$SANDBOX/no-mktemp" "$AGENT_SH" --resolve-roles pm)" \
+  "AC3 roles resolved without the config cache are not kept"
+assert_eq "asked-again" "$(judged "$SANDBOX/no-dump" "$AGENT_SH" --resolve-roles pm)" \
+  "AC3 roles resolved without the config dump are not kept"
+
 # Two loads at once: one question, one answer.
 start twice "$COPY/talos.sh"
 : > "$FLAGS/slow"
