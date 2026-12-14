@@ -89,7 +89,7 @@ card() {  # <issue> [<page>]: the state of the issue, from the section its row i
   python3 -I -c '
 import re, sys
 p, n = open(sys.argv[1]).read(), sys.argv[2]
-anchor = "<a href=\"https://github.com/acme/widget/issues/%s\">#%s</a>" % (n, n)
+anchor = "<a href=\"https://github.com/acme/widget/issues/%s\" target=\"_blank\" rel=\"noopener noreferrer\">#%s</a>" % (n, n)
 for pat, st in ((r"<section[^>]*id=\"needs\"[^>]*>.*?</section>", "stuck"), (r"<section[^>]*id=\"flight\"[^>]*>.*?</section>", "inprogress"),
                 (r"<section[^>]*id=\"queue\"[^>]*>.*?</section>", "notstarted"), (r"<section><h2>Merged.*?</section>", "done")):
     m = re.search(pat, p, re.S)
@@ -103,7 +103,7 @@ assert_eq "done" "$(card 11)" "AC2 a merged issue is Done"
 assert_eq "stuck" "$(card 12)" "AC2 a blocked issue is Stuck"
 assert_eq "inprogress" "$(card 13)" "AC2 an issue with an open PR is In progress"
 assert_eq "notstarted" "$(card 14)" "AC2 a queued issue is Not started"
-assert_contains "$PAGE" '<a href="https://github.com/acme/widget/pull/23">#23</a>' "AC2 the in-flight card links its PR"
+assert_contains "$PAGE" '<a href="https://github.com/acme/widget/pull/23" target="_blank" rel="noopener noreferrer">#23</a>' "AC2 the in-flight card links its PR"
 assert_contains "$PAGE" '<div class="why">&lt;script&gt;alert(1)&lt;/script&gt; needs &quot;onload= work</div>' "AC2 the stuck card says why, escaped"
 assert_contains "$PAGE" 'Add a &lt;b&gt;bold&lt;/b&gt; title' "AC2 a cached title is shown, escaped"
 assert_contains "$PAGE" '<li class="s d">dev</li>' \

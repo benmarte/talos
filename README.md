@@ -82,7 +82,7 @@ A repository driven by hand from a Claude Code session (stage agents dispatched 
 
 ## Project map
 
-Every repository Talos works on gets a one-page map in your browser: what needs you, what's in flight and at which stage, what merged in the last 7 days and what it cost in tokens. It's a plain HTML file with no script, no login and no Buzz, and it reloads itself every 30 seconds. `talos.sh ui` serves it, together with every other project's map and the settings pages, as one dashboard on your own machine.
+Every repository Talos works on gets a one-page map in your browser: what needs you, what's in flight and at which stage, what merged in the last 7 days and what it cost in tokens. It's a plain HTML file with no script, no login and no Buzz, and it reloads itself every 30 seconds. `talos.sh ui` serves it, together with every other project's map and the settings pages, as one dashboard on your own machine. Links that leave Talos, such as an issue or PR on GitHub, GitLab or Azure DevOps, open in a new tab; links between Talos's own pages stay in the same one.
 
 ![The project map in a browser](docs/images/project-map-browser.png)
 

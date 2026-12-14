@@ -1686,9 +1686,11 @@ class Router:
         return stage in self.issue_order and stage_matches(stage, labels)
 
     def route_confirmed(self, n, labels, body):
-        # Epic detection feeds routing (#471, AC4); the sub-issue creation
-        # itself stays in the planner act/done path, never here.
-        epic = 'epic' in labels or len(re.findall(r'- \[ \]', body)) >= 4 or len(body) >= 2000
+        # Epic detection feeds routing (#471, #1407): only the `epic` label
+        # makes an issue an epic -- a person or a template decides, never a
+        # guess from the body's size (an ordinary spec has 4+ criteria). The
+        # sub-issue creation itself stays in the planner act/done path.
+        epic = 'epic' in labels
         # The candidate stages, walked in the flow's order (#1354): a stage the
         # flow leaves out, or whose conditions do not match, is skipped.
         cands = []

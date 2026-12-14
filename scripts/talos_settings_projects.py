@@ -28,6 +28,7 @@ import time
 import urllib.parse
 
 import talos_settings_save
+import talos_ui
 from talos_settings_save import Refused, bad
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -198,15 +199,15 @@ def picker_html(scope, global_path, current, fleet=False):
     for row in listed["projects"]:
         label = "<b>%s</b>" % esc(row["slug"])
         if row["url"]:
-            label = '<a href="%s">%s</a>' % (esc(row["url"]), label)
+            label = '<a href="%s"%s>%s</a>' % (esc(row["url"]), talos_ui.link_attrs(row["url"]), label)
         rows.append('<li data-slug="%s"%s>%s%s<small>%s</small></li>'
                     % (esc(row["slug"]), ' class="missing"' if row["missing"] else "", label,
                        badge_html(row["badge"]), esc(row["detail"])))
     own = scope.server_project
     unlisted = ""
     if own and own.slug not in registry(global_path)[0]:
-        unlisted = '<p><a href="%s">%s</a><small>this checkout, not in the list</small></p>' % (
-            esc(url_of(own.slug)), esc(own.slug))
+        unlisted = '<p><a href="%s"%s>%s</a><small>this checkout, not in the list</small></p>' % (
+            esc(url_of(own.slug)), talos_ui.link_attrs(url_of(own.slug)), esc(own.slug))
     total = listed["total"]
     return ('<details class="picker"><summary aria-label="Switch project"><b>%s</b>'
             '<small><code>%s</code>%s</small><span class="caret"></span></summary>'
@@ -321,10 +322,10 @@ def card_html(one, entry, now):
     name = esc(repo or one["slug"])
     if one["file"] and not one["missing"]:
         dashboard = "/map/" + urllib.parse.quote(one["file"], safe="")
-        name = '<a href="%s">%s</a>' % (dashboard, name)
-        links.append('<a class="btn mini" href="%s">Dashboard</a>' % dashboard)
+        name = '<a href="%s"%s>%s</a>' % (dashboard, talos_ui.link_attrs(dashboard), name)
+        links.append('<a class="btn mini" href="%s"%s>Dashboard</a>' % (dashboard, talos_ui.link_attrs(dashboard)))
     if one["url"]:
-        links.append('<a class="btn mini" href="%s">Settings</a>' % esc(one["url"]))
+        links.append('<a class="btn mini" href="%s"%s>Settings</a>' % (esc(one["url"]), talos_ui.link_attrs(one["url"])))
     pills = ['<span class="pill soft provider">%s</span>' % esc(one["provider"])] if one["provider"] else []
     if one["profile"]:
         pills.append('<span class="pill soft profile" title="agents.profile in the project file">%s</span>'
@@ -375,7 +376,7 @@ def needs_html(entries, total):
         inner = ('<span class="head">%s · #%d</span><span class="date">%s</span><span class="title">%s</span>'
                  % (esc(slug), need["issue"], esc(day_month(since)) if since else "", esc(text(need, "title"))))
         url = text(need, "url")
-        items.append("<li>%s</li>" % ('<a href="%s">%s</a>' % (esc(url), inner) if WEB_URL.match(url) else inner))
+        items.append("<li>%s</li>" % ('<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), inner) if WEB_URL.match(url) else inner))
     return ('<aside class="needs-col"><h2>Needs you</h2><ul id="needs-list">%s</ul>'
             '<p id="needs-all">All %d blocked issue%s</p></aside>'
             % ("".join(items) or "<li>Nothing is blocked.</li>", total, "" if total == 1 else "s"))
