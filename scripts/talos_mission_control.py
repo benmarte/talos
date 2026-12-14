@@ -99,13 +99,13 @@ def header_extras(deck):
 
 def mask_url(value):
     """A URL's user info removed, as the settings page shows an endpoint: the
-    deck never prints a credential the loader holds. Where that does not apply
-    and an @ still follows the ://, a password holding a / or ? may be there, so
-    the rest is withheld. A URL ends at the next :// or the `","` of a list."""
+    deck never prints a credential the loader holds. An @ still there afterwards
+    may end a password holding a / or ?, so the rest is withheld. A URL ends at
+    the next :// or the `","` of a list."""
     def one(found):
-        info, rest = found.group(1), found.group(2)
-        return "://" + (rest if info or "@" not in rest else "[withheld]")
-    return re.sub(r"""://([^/?]*@)?((?:(?!://|["']\s*,\s*["']).)*)""", one, str(value or ""), flags=re.S)
+        rest = found.group(1)
+        return "://" + ("[withheld]" if "@" in rest else rest)
+    return re.sub(r"""://(?:[^/?]*@)?((?:(?!://|["']\s*,\s*["']).)*)""", one, str(value or ""), flags=re.S)
 
 
 def shown_value(key, value):
