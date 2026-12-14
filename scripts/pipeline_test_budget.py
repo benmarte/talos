@@ -43,7 +43,7 @@ def ticket_files(new_files):
     """(path, fold target) per new ticket-named test file, as test-audit sees it."""
     named = [p for p in new_files
              if not pipeline_test_audit.in_excluded_dir(p)
-             and pipeline_test_audit._TICKET.search(os.path.splitext(p.rsplit("/", 1)[-1])[0])]
+             and pipeline_test_audit.is_ticket_named(p)]
     if not named:
         return []
     root = pipeline_test_audit.repo_root()

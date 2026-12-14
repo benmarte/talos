@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix: the dashboard no longer shows the tail of a URL password that holds an `@` and then a `/` or `?`.
+- fix: `talos.sh test-audit --file-issues` writes issues `spec-check` accepts (no `new:` on the `Tests:` line, no line for an uncategorized group), proposes the file's own name without its ticket number in every language, and, like the `tests.budget` ticket-file rule, no longer counts a Go architecture name such as `dial_386_test.go` as ticket-named.
 - fix: the dashboard no longer shows a password that holds a `/`, `?` and a quote, or the text of `notifications.cmd`; profile layers carry badges the legend names, and the Fleet's gate pass rate no longer drops one project's passes because another has its own events.
 - fix: `talos.sh test-audit` (and the `tests.budget` ticket-file rule) folds a ticket-named test file only into a file in its own directory, never matches on words like `test`, `dbtest`, `e2e` or `live`, proposes a `_test.go` sibling for an unmatched Go file, and asks you to pick the feature file for names with no behaviour word.
 - fix: the dashboard keeps each observer's last result after later stages finish: a finished stage writes one result file per observer it ran, and an observer whose collect failed no longer reads as clean.
