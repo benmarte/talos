@@ -810,6 +810,69 @@ print(json.dumps({"findings": [{"id": "f%d" % i, "severity": "error", "title": "
   assert_contains "$(cat "$sec")" "and 5 more" "AC4 the omitted count is still named"
 }
 
+# ── #1379: each observer keeps its own last result ──────────────────────
+obs_result() { printf '%s/.git/talos/observers/42/%s/results/%s.json' "$SANDBOX" "$1" "$2"; }
+# "<observer>/<role>:<finding ids>" of a result file, or "none" with no file.
+result_ids() {
+  python3 -I -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except OSError:
+    print("none"); sys.exit(0)
+print("%s/%s:%s" % (d["observer"], d["role"], ",".join(f["id"] for f in d["findings"])))
+' "$1"
+}
+issue1379_ac41() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["developer"]')]"
+  obs start developer 42
+  finding_json f1 error "Boom" > "$COLLECT_FILE"
+  obs finish developer 42 --verdict PASS > /dev/null
+  obs start reviewer 42
+  obs finish reviewer 42 --verdict APPROVED > /dev/null
+  assert_eq "app-errors/developer:f1" "$(result_ids "$(obs_result developer app-errors)")" \
+    "AC41 a later stage with no observer leaves the first observer's findings"
+}
+issue1379_ac42() {
+  reset_case
+  write_cfg "[$(one_observer app-errors '["qa"]'), $(one_observer app-logs '["qa"]')]"
+  obs start qa 42
+  finding_json f1 error "Boom" > "$COLLECT_FILE"
+  obs finish qa 42 --verdict PASS > /dev/null
+  assert_eq "app-errors/qa:f1 app-logs/qa:f1" \
+    "$(result_ids "$(obs_result qa app-errors)") $(result_ids "$(obs_result qa app-logs)")" \
+    "AC42 two observers on one stage each leave their own result file"
+  : > "$COLLECT_FILE"
+  obs start qa 42
+  finding_json f2 error "Bang" > "$COLLECT_FILE"
+  obs finish qa 42 --verdict PASS > /dev/null
+  assert_eq "app-errors/qa:f2 app-logs/qa:f2" \
+    "$(result_ids "$(obs_result qa app-errors)") $(result_ids "$(obs_result qa app-logs)")" \
+    "AC42 a rerun of the stage replaces both"
+}
+issue1379_ac43() {
+  local how
+  for how in finish baseline lost-record; do
+    reset_case
+    write_cfg "[$(one_observer app-errors '["qa"]' ', "on_error": "warn"')]"
+    obs start qa 42
+    obs finish qa 42 --verdict PASS > /dev/null
+    assert_eq "app-errors/qa:" "$(result_ids "$(obs_result qa app-errors)")" \
+      "AC43 a clean run leaves a clean result ($how)"
+    [ "$how" != baseline ] || printf '{not json' > "$COLLECT_FILE"
+    obs start qa 42 > /dev/null 2>&1
+    : > "$COLLECT_FILE"
+    [ "$how" != finish ] || printf '{not json' > "$COLLECT_FILE"
+    [ "$how" != lost-record ] || rm -f "$SANDBOX/.git/talos/observers/42/qa/app-errors.json"
+    obs finish qa 42 --verdict PASS > /dev/null 2>&1
+    assert_eq "none" "$(result_ids "$(obs_result qa app-errors)")" \
+      "AC43 a failed collect leaves no result that reads as clean ($how)"
+    assert_not_contains "$(cat "$SANDBOX/.git/talos/observers/42/last.json")" '"findings": []' \
+      "AC43 nor does last.json ($how)"
+  done
+}
+
 ac1
 ac2
 ac3
@@ -839,4 +902,7 @@ issue1366_ac1
 issue1366_ac2
 issue1366_ac3
 issue1366_ac4
+issue1379_ac41
+issue1379_ac42
+issue1379_ac43
 finish
