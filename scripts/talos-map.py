@@ -184,7 +184,9 @@ def links_of(root, cfg):
 
 
 def link(url, text):
-    return '<a href="%s">%s</a>' % (esc(url), esc(text)) if url else esc(text)
+    """One anchor for a URL that may be empty (then plain text). A link that
+    leaves Talos opens in a new tab (#1410, talos_ui.link_attrs)."""
+    return '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), esc(text)) if url else esc(text)
 
 
 title_of = talos_mission_control.title_of
@@ -419,8 +421,8 @@ class MapPage(Judge):
             state = ("%d need you" % len(needs)) if needs else ""
             # title carries the whole slug: a long one wraps in the panel
             # (#1213), and the tooltip names the project even when it does.
-            items.append('<a class="item%s" href="%s" title="%s"><span class="nm">%s</span><span class="meta">%s %s</span></a>'
-                         % (" cur" if k == self.slug else "", esc(f), esc(k), esc(k),
+            items.append('<a class="item%s" href="%s"%s title="%s"><span class="nm">%s</span><span class="meta">%s %s</span></a>'
+                         % (" cur" if k == self.slug else "", esc(f), talos_ui.link_attrs(f), esc(k), esc(k),
                             esc(state), esc(v.get("line", ""))))
         if not any('class="item cur"' in s for s in items):
             items.insert(0, '<a class="item cur" href="#" title="%s"><span class="nm">%s</span><span class="meta">this page</span></a>'

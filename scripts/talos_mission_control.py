@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import talos_events
+import talos_ui
 from talos_judge import (Judge, PASS_VERDICTS, PR_GATES, in_week, is_blocked, is_verdict, parse_stage_timeouts, parse_ts, read_events,
                          read_json, read_snapshot)
 
@@ -950,7 +951,8 @@ class Deck:
         inner = "<b>#%d</b>" % issue + ("<span>%s</span>" % esc(text) if text else "")
         url = p.issue_url(issue)
         return '<li class="mc-issue-chip c-%s" data-issue="%d" data-repo="%s">%s</li>' % (
-            tone, issue, esc(p.slug), '<a href="%s">%s</a>' % (esc(url), inner) if url else "<span>%s</span>" % inner)
+            tone, issue, esc(p.slug),
+            '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), inner) if url else "<span>%s</span>" % inner)
 
     def pipeline_html(self):
         flow, when, placed, averages = self.flow(), self.when(), self.places(), self.avg_duration()
@@ -1054,7 +1056,7 @@ class Deck:
                 '<div><dt>Tokens</dt><dd data-figure="tokens" data-value="%d">%s</dd></div></dl></article>'
                 % (STAGE_TONES.get(role, "cyan"), at_card, issue, progress,
                    ring_svg(64, 26, 5, progress, "%d percent through the stages" % progress, "%d%%" % progress),
-                   '<a href="%s">%s</a>' % (esc(url), number) if url else "<b>%s</b>" % number,
+                   '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), number) if url else "<b>%s</b>" % number,
                    esc(p.title(issue) or "in %s" % stage_name(role or "?")),
                    '<em class="mc-tag c-amber">fix round %d</em>' % rounds if rounds else "", pills,
                    self.observer_badge(p.observer_pairs(issue=issue)),
@@ -1083,7 +1085,7 @@ class Deck:
                      % (n, esc(p.slug), esc(ago(since, self.now)) if since else "",
                         "<strong>%s</strong>" % esc(p.title(n)) if p.title(n) else "", esc((why or "blocked")[:240])))
             items.append('<li data-issue="%d">%s</li>' % (
-                n, '<a href="%s">%s</a>' % (esc(url), inner) if url else "<div>%s</div>" % inner))
+                n, '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), inner) if url else "<div>%s</div>" % inner))
         total = "All %s" % plural(len(rows), "blocked issue")
         if len(items) > NEEDS_SHOWN:
             tail = ('<details class="mc-needs-all"><summary>%s</summary><ul>%s</ul></details>'

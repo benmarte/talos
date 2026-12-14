@@ -123,7 +123,7 @@ if mode == "section":      # the first section holding the text
     print(first([s for s in secs if arg in s]))
 elif mode == "row":        # the Needs you / In flight row of an issue
     print(first([r for r in re.findall(r"<div class=\"row\">.*?</ol></div>", p, re.S)
-                 if "/issues/%s\">#%s</a>" % (arg, arg) in r]))
+                 if "/issues/%s\" target=\"_blank\" rel=\"noopener noreferrer\">#%s</a>" % (arg, arg) in r]))
 elif mode == "key":
     m = re.search(r"<div class=\"key\">.*?</div>", p, re.S)
     print(m.group(0) if m else "<none>")
@@ -193,8 +193,8 @@ assert_contains "$ROW30" '<span class="tag stuck">owner question' "AC3 an owner 
 assert_contains "$ROW25" '<span class="tag stuck">epic · split proposed · 30 min ago</span>' "AC3 a PM block is an epic split proposed, with the age of its latest event"
 assert_contains "$ROW26" '<span class="tag stuck">merge failed · 9 min ago</span>' "AC3 every stage done and blocked is a merge failed"
 assert_contains "$ROW27" '<span class="tag stuck">blocked · 10 min ago</span>' "AC3 any other block is blocked"
-assert_contains "$ROW30" '<div class="do">To continue: <a href="https://github.com/acme/widget/issues/30">answer on the issue</a>' "AC3 owner question: answer on the issue, linked"
-assert_contains "$ROW25" '<div class="do">To continue: <a href="https://github.com/acme/widget/issues/25">approve or edit the split</a>' "AC3 epic: approve or edit the split, linked"
+assert_contains "$ROW30" '<div class="do">To continue: <a href="https://github.com/acme/widget/issues/30" target="_blank" rel="noopener noreferrer">answer on the issue</a>' "AC3 owner question: answer on the issue, linked"
+assert_contains "$ROW25" '<div class="do">To continue: <a href="https://github.com/acme/widget/issues/25" target="_blank" rel="noopener noreferrer">approve or edit the split</a>' "AC3 epic: approve or edit the split, linked"
 assert_contains "$ROW26" '<div class="do">To continue: rerun the issue. Talos merges main in a fix round.</div>' "AC3 merge failed: rerun the issue"
 assert_contains "$ROW27" "<div class=\"do\">To continue: read the issue's latest comment, resolve what it names, then run again.</div>" "AC3 blocked: read the latest comment"
 for n in 30 25 26 27; do
@@ -210,8 +210,8 @@ assert_eq "validator:d pm:d dev:d review:d qa:d docs:d merge:f" "$(steps_of "$RO
 # ── AC4: why it waits ────────────────────────────────────────────────────────
 QUEUE="$(piece section 'id="queue"')"
 assert_contains "$QUEUE" '<table>' "AC4 Queued is a table"
-assert_contains "$QUEUE" '<tr><td class="nw muted">1</td><td class="nw"><a href="https://github.com/acme/widget/issues/53">#53</a></td><td>(title not cached)</td><td class="nw"><span class="pri">—</span></td><td class="hide-sm muted">next free lane</td></tr>' "AC4 a capped issue waits for the next free lane (position 1, no priority)"
-assert_contains "$QUEUE" '<tr><td class="nw muted">2</td><td class="nw"><a href="https://github.com/acme/widget/issues/51">#51</a></td><td>Queued &lt;b&gt;one&lt;/b&gt;</td><td class="nw"><span class="pri p0">p0</span></td><td class="hide-sm muted">next free lane</td></tr>' "AC4 a queued issue waits for the next free lane; its priority is a chip"
+assert_contains "$QUEUE" '<tr><td class="nw muted">1</td><td class="nw"><a href="https://github.com/acme/widget/issues/53" target="_blank" rel="noopener noreferrer">#53</a></td><td>(title not cached)</td><td class="nw"><span class="pri">—</span></td><td class="hide-sm muted">next free lane</td></tr>' "AC4 a capped issue waits for the next free lane (position 1, no priority)"
+assert_contains "$QUEUE" '<tr><td class="nw muted">2</td><td class="nw"><a href="https://github.com/acme/widget/issues/51" target="_blank" rel="noopener noreferrer">#51</a></td><td>Queued &lt;b&gt;one&lt;/b&gt;</td><td class="nw"><span class="pri p0">p0</span></td><td class="hide-sm muted">next free lane</td></tr>' "AC4 a queued issue waits for the next free lane; its priority is a chip"
 assert_contains "$QUEUE" '<td class="nw"><span class="pri p1">p1</span></td><td class="hide-sm muted">waiting on you · pipeline:needs-owner</td></tr>' "AC4 a held issue is waiting on you"
 assert_eq "1" "$(grep -o 'waiting on you' <<< "$QUEUE" | wc -l | tr -d ' ')" "AC4 only the held issue is waiting on you"
 
@@ -230,7 +230,7 @@ assert_not_contains "$PAGE" 'class="legend"' "AC5 no Legend section"
 assert_not_contains "$PAGE" '<h2>Legend</h2>' "AC5 and no Legend heading"
 assert_not_contains "$PAGE" 'class="step ' "AC5 no per-card text chips"
 assert_contains "$FLIGHT" '<span class="tag run">QA · running 7 min</span>' "AC5 an in-flight row's tag names the stage and its age"
-assert_contains "$FLIGHT" 'PR <a href="https://github.com/acme/widget/pull/31">#31</a> · stage qa' "AC5 the row links its PR and gives the collect's stage"
+assert_contains "$FLIGHT" 'PR <a href="https://github.com/acme/widget/pull/31" target="_blank" rel="noopener noreferrer">#31</a> · stage qa' "AC5 the row links its PR and gives the collect's stage"
 assert_contains "$(piece row 22)" 'fix round 2' "AC5 a fix round is in the row"
 assert_not_contains "$(piece row 21)" 'fix round' "AC5 a first-round row has none"
 assert_contains "$(piece row 21)" '<div class="why">Last: &lt;b&gt;reviewed&lt;/b&gt; and fine</div>' "AC5 the latest summary is the Last line, escaped"
@@ -248,7 +248,7 @@ s = sys.stdin.read().split("<details>")[-1]
 print(s.count("<td class=\"nw\"><a href=\"https://github.com/acme/widget/issues/"))' <<< "$MERGED")" "AC6 the rest are inside it"
 assert_contains "$MERGED" '<details><summary>Show 2 more</summary>' "AC6 the summary counts the rest"
 assert_contains "$MERGED" '<span class="tok"><i style="width:' "AC6 a Merged row's tokens come with a bar"
-assert_contains "$MERGED" '<a href="https://github.com/acme/widget/pull/160">#160</a>' "AC6 a Merged row links its PR"
+assert_contains "$MERGED" '<a href="https://github.com/acme/widget/pull/160" target="_blank" rel="noopener noreferrer">#160</a>' "AC6 a Merged row links its PR"
 SPEND="$(piece section '<h2>Top spend')"
 assert_eq "5" "$(grep -o '<tr><td><a href=' <<< "$SPEND" | wc -l | tr -d ' ')" "AC6 Top spend has five rows"
 assert_eq "1" "$(grep -o '<tr class="total">' <<< "$SPEND" | wc -l | tr -d ' ')" "AC6 and one total row"

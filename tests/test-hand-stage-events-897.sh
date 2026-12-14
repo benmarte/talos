@@ -185,7 +185,7 @@ card_of() {  # <issue>: the id of the section the issue's card sits in
   python3 -I -c '
 import re, sys
 html = open(sys.argv[1]).read()
-link = "issues/%s\">#%s</a>" % (sys.argv[2], sys.argv[2])
+link = "issues/%s\" target=\"_blank\" rel=\"noopener noreferrer\">#%s</a>" % (sys.argv[2], sys.argv[2])
 for m in re.finditer(r"<section([^>]*)>(.*?)</section>", html, re.S):
     if link in m.group(2):
         i = re.search(r"id=\"(\w+)\"", m.group(1))
@@ -198,7 +198,7 @@ bar_of() {  # <issue>: the stage bar of the issue's card, "<step>=<d|-> ..." (d:
   python3 -I -c '
 import re, sys
 html = open(sys.argv[1]).read()
-i = html.find("issues/%s\">#%s</a>" % (sys.argv[2], sys.argv[2]))
+i = html.find("issues/%s\" target=\"_blank\" rel=\"noopener noreferrer\">#%s</a>" % (sys.argv[2], sys.argv[2]))
 m = re.search(r"<ol class=\"steps\">(.*?)</ol>", html[i:], re.S) if i >= 0 else None
 print(" ".join("%s=%s" % (n, "d" if "d" in c.split() else "-") for c, n in re.findall(r"<li class=\"s([^\"]*)\">(\w+)</li>", m.group(1))) if m else "<none>")' "$MAP" "$1"
 }
