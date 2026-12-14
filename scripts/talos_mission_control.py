@@ -364,7 +364,7 @@ def open_blocks(events):
         issue, kind = e.get("issue"), e.get("event")
         if not num(issue):
             continue
-        if kind in ("blocked", "budget-blocked"):
+        if kind in ("blocked", "budget-blocked") and failed.get(issue) != "closed":
             out[issue] = (str(e.get("summary") or kind), parse_ts(e.get("ts")))
             by[issue] = failed.pop(issue, None)
         elif kind in ("merged", "issue-closed"):
@@ -372,8 +372,13 @@ def open_blocks(events):
         elif kind == "stage_start" or is_verdict(e, DEFAULT_FLOW):
             stage = e.get("stage") if kind == "stage_start" else e["role"]
             passed = kind == "stage_start" or str(e["verdict"]) in PASS_VERDICTS
+            if failed.get(issue) == "closed":
+                del failed[issue]  # reopened
             if not passed:
                 failed[issue] = stage
+            elif e.get("verdict") in ("ALREADY_FIXED", "DUPLICATE"):
+                failed[issue] = "closed"  # by the validator; its block event asks for nothing
+                out.pop(issue, None)
             elif stage == "developer" or by.get(issue) in (None, stage):
                 out.pop(issue, None)
     return out

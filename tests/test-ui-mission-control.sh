@@ -901,6 +901,9 @@ cases = {
     "block-other-gate": lambda: sorted(m.open_blocks(changes + [start("security"), ev("security", "CLEAR")])),
     "block-developer": lambda: sorted(m.open_blocks(changes + [start("developer")])),
     "block-again": lambda: sorted(m.open_blocks(changes + [start("reviewer")])),
+    "block-closed": lambda: sorted(m.open_blocks([ev("validator", "ALREADY_FIXED"), blocked("Validator: ALREADY_FIXED")])),
+    "block-reopened": lambda: sorted(m.open_blocks(
+        [ev("validator", "DUPLICATE"), blocked("Validator: DUPLICATE"), start("validator"), blocked("QA failed")])),
     "block-twice": lambda: sorted(m.open_blocks(changes + [start("developer")] + changes)),
     "cells": lambda: len(cells(m.VERDICT_CELLS + 6)),
     "scores": lambda: [one["score"] for one in scored(float("nan"))],
@@ -939,6 +942,8 @@ assert_eq "[1]" "$(derived block-other-gate)" "AC3 another gate passing the same
 assert_eq "[]" "$(derived block-developer)" "AC3 the developer picking the issue up does"
 assert_eq "[]" "$(derived block-again)" "AC3 and so does the gate that blocked running again"
 assert_eq "[1]" "$(derived block-twice)" "AC3 a second block counts again"
+assert_eq "[]" "$(derived block-closed)" "AC3 an issue the validator closed waits for nobody"
+assert_eq "[1]" "$(derived block-reopened)" "AC3 reopened and blocked again, it is a row"
 assert_eq "14" "$(derived cells)" "AC7 a stage with more verdicts shows its last 14"
 assert_eq "[0.5]" "$(derived scores)" "AC9 a score that is no number is left out of the average"
 assert_eq 'https://host:8080/v1 http://[::1]:81/x "http://h:80?x=a","b@c"' "$(derived mask-plain)" \
