@@ -549,23 +549,28 @@ _label_state() {
     END { if (failed) print "fail"; else if (passed) print "pass" }' "$2"
 }
 
+# _covered_names MARKER FILE: the names MARKER stands for, one per line: the
+# whole text when it holds no comma or a line of FILE matches it, else each
+# comma-separated name (#1400).
+_covered_names() {
+  if [[ "$1" != *,* ]] || [ -n "$(_label_state "$1" "$2")" ]; then printf '%s\n' "$1"; return 0; fi
+  tr ',' '\n' <<<"$1" | sed -e 's/^[[:space:]`]*//' -e 's/[[:space:]`]*$//'
+}
+
 # _covered_state MARKER FILE: _label_state of the whole marker text; when no
 # line matches it and it holds commas, of each listed name (#1400): `pass` when
 # all pass, else `fail (<name>)`, else `missing (<name>)`.
 _covered_state() {
   local whole name state missing="" seen=""
-  local -a names
   whole="$(_label_state "$1" "$2")"
   if [ -n "$whole" ] || [[ "$1" != *,* ]]; then echo "$whole"; return 0; fi
-  IFS=, read -r -a names <<<"$1"
-  for name in "${names[@]}"; do
-    name="$(sed -e 's/^[[:space:]`]*//' -e 's/[[:space:]`]*$//' <<<"$name")"
+  while IFS= read -r name; do
     [ -n "$name" ] || continue
     seen=1
     state="$(_label_state "$name" "$2")"
     if [ "$state" = "fail" ]; then echo "fail ($name)"; return 0; fi
     [ -n "$state" ] || missing="${missing:-$name}"
-  done
+  done <<<"$(_covered_names "$1" "$2")"
   if [ -n "$missing" ]; then echo "missing ($missing)"
   elif [ -n "$seen" ]; then echo pass
   fi
@@ -2068,7 +2073,7 @@ EOF
 # weakened (or weakened-ack) line. Reads the caller's spec, table, tmp, red and
 # frozen_files.
 _frozen_unfinished() {
-  local map src id kind st key found=0
+  local map src id kind st key keys found=0
   [ -n "$(_frozen_failed_cases "$1")" ] || return 0
   map="$(cmd_map "$1" --spec "$spec")" || return 0
   # Held, not piped into grep: one that stops at its first match leaves the
@@ -2076,27 +2081,31 @@ _frozen_unfinished() {
   src="$(_frozen_source)"
   while read -r id kind; do
     case "$kind" in
-      test|same) key="$id"; st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$map")" ;;
-      covered)
-        key="$(_covered_name "$spec" "$id")"
-        st="$(_label_state "$key" "$1")" ;;
+      test|same) keys="$id" ;;
+      covered) keys="$(_covered_names "$(_covered_name "$spec" "$id")" "$tmp/head.out")" ;;
       *) continue ;;
     esac
-    case "$st" in
-      fail) found=1; continue ;;
-      pass)
-        found=1
-        [ "$(_result_count "$key" "$1")" -ge "$(_result_count "$key" "$tmp/red.frozen")" ] || return 0
-        continue ;;
-    esac
-    # No result: a fault only when the frozen files hold its case.
-    if [ "$kind" = covered ]; then
-      key="${key##*/}"
-      [ -n "$key" ] && grep -F -e "$key" -e "${key//_/ }" >/dev/null <<<"$src" && return 0
-    else
-      # The id anywhere in a line of code, also inside an identifier (TestAC2_x).
-      grep -E "(^|[^A-Z0-9])$id([^0-9]|\$)" >/dev/null <<<"$src" && return 0
-    fi
+    # A marker that lists names is judged name by name (#1400).
+    while IFS= read -r key; do
+      if [ "$kind" = covered ]; then st="$(_label_state "$key" "$1")"
+      else st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$map")"
+      fi
+      case "$st" in
+        fail) found=1; continue ;;
+        pass)
+          found=1
+          [ "$(_result_count "$key" "$1")" -ge "$(_result_count "$key" "$tmp/red.frozen")" ] || return 0
+          continue ;;
+      esac
+      # No result: a fault only when the frozen files hold its case.
+      if [ "$kind" = covered ]; then
+        key="${key##*/}"
+        [ -n "$key" ] && grep -F -e "$key" -e "${key//_/ }" >/dev/null <<<"$src" && return 0
+      else
+        # The id anywhere in a line of code, also inside an identifier (TestAC2_x).
+        grep -E "(^|[^A-Z0-9])$id([^0-9]|\$)" >/dev/null <<<"$src" && return 0
+      fi
+    done <<<"$keys"
   done <<<"$table"
   [ "$found" -eq 0 ]
 }
