@@ -1396,11 +1396,8 @@ for m in re.finditer(r"<a\b[^>]*>", open(sys.argv[1]).read()):
     if not h:
         continue
     href = h.group(1)
-    path = re.sub(r"[?#].*$", "", re.sub(r"^https?://[^/]*", "", href, flags=re.I))
-    mine = (not re.match(r"https?://", href, re.I)
-            or path.rstrip("/") in ("", "/global")
-            or path.startswith("/project/") or path.startswith("/map/"))
-    if mine and "target=" in tag:
+    # the pages write their own pages as relative addresses, never absolute
+    if not re.match(r"https?://", href, re.I) and "target=" in tag:
         bad.append(href)
 print(" ".join(bad))' "$1"
 }
@@ -1441,13 +1438,16 @@ la() { python3 -I -c '
 import sys; sys.path.insert(0, sys.argv[1])
 import talos_ui
 print("target" if talos_ui.link_attrs(sys.argv[2]) else "plain")' "$TALOS_ROOT/scripts" "$1"; }
+# An owner, group or organisation named like a Talos path, and a site root, are
+# as external as any other address: the path never decides.
 for U in "https://github.com/o/r/issues/1" "https://gitlab.com/o/r/-/issues/1" \
-         "https://dev.azure.com/o/p/_workitems/edit/1" "https://git.internal.example.com/o/r/issues/1"; do
+         "https://dev.azure.com/o/p/_workitems/edit/1" "https://git.internal.example.com/o/r/issues/1" \
+         "https://github.com/project/app/issues/1" "https://github.com/map/app/issues/7" \
+         "https://gitlab.com/project/gadget/-/issues/105" "https://dev.azure.com/map/p/_workitems/edit/1" \
+         "https://example.com/global" "https://example.com/" "https://github.com"; do
   assert_eq "target" "$(la "$U")" "AC71 $U is external"
 done
-for U in "http://127.0.0.1:8765/" "http://127.0.0.1:8765/global" "http://127.0.0.1:8765/project/a%2Fb" \
-         "http://127.0.0.1:8765/map/a-b.html" "http://127.0.0.1:8765/project/a/b?t=deadbeef" \
-         "/map/a-b.html" "a-b.html" "#needs"; do
+for U in "/" "/global" "/project/a%2Fb" "/project/a/b?t=deadbeef" "/map/a-b.html" "a-b.html" "#needs"; do
   assert_eq "plain" "$(la "$U")" "AC72 $U stays in the tab"
 done
 
