@@ -148,17 +148,28 @@ def go_constraint(name):
     return [w for w in words[-1:] if w in _GOOS or w in _GOARCH]
 
 
+def splice_constraint(name, drop=0, add=()):
+    """A Go file name with `drop` words removed and `add` put in, at the place
+    go/build reads a constraint: the end, before a trailing `test`."""
+    head, dot, tail = name.partition(".")
+    words = head.split("_")
+    end = len(words) - (words[-1] == "test")
+    words[end - drop:end] = add
+    return "_".join(words) + dot + tail
+
+
+def split_constraint(base):
+    """A Go file name without its build constraint, and the constraint."""
+    constraint = go_constraint(base)
+    return splice_constraint(base, drop=len(constraint)), constraint
+
+
 def is_ticket_named(rel):
     """Whether a file's name carries a ticket number. A Go file's GOOS/GOARCH
     constraint (`386`, `s390x`) is not one."""
     base, ext = os.path.splitext(os.path.basename(rel))
-    constraint = go_constraint(base) if ext == ".go" else []
-    if constraint:
-        head, dot, tail = base.partition(".")
-        words = head.split("_")
-        end = len(words) - (words[-1] == "test")
-        del words[end - len(constraint):end]
-        base = "_".join(words) + dot + tail
+    if ext == ".go":
+        base = split_constraint(base)[0]
     return bool(_TICKET.search(base))
 
 
@@ -171,11 +182,13 @@ def drop_ticket(base, word=""):
 
 
 def go_sibling(base):
-    """A Go file's name without its ticket number. Where dropping it would leave
-    a build constraint the file did not have, `cases` takes its place."""
-    name = drop_ticket(base)
-    if go_constraint(name) != go_constraint(base):
-        name = drop_ticket(base, "cases")
+    """A Go file's name without its ticket number, its build constraint kept.
+    Where dropping the number would leave a constraint the file did not have,
+    `cases` takes its place."""
+    rest, constraint = split_constraint(base)
+    name = splice_constraint(drop_ticket(rest), add=constraint)
+    if go_constraint(name) != constraint:
+        name = splice_constraint(drop_ticket(rest, "cases"), add=constraint)
     return name
 
 
