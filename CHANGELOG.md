@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: on Azure DevOps, `checkout-pr` now exits 1 with `git fetch origin <src> failed` and leaves the checkout as it was when the fetch fails, instead of checking out the commit an earlier fetch left in `FETCH_HEAD`.
 - fix: on Azure DevOps, `diff-pr` (with and without `--stat`) now exits 1 and prints no diff when the PR's target branch cannot be read, instead of diffing against the default base; `diff-pr`, `checkout-pr` and `conflict-files` fetch branches by their full `refs/heads/` name, so a branch starting with `-` is never read as a git option.
 - fix: on Azure DevOps, `diff-pr` and `diff-pr --stat` now exit 1 with `git fetch origin <tgt> <src> failed` and print no diff when the fetch fails, instead of diffing the refs an earlier fetch left.
 - feat: opt-in `tests.budget` gate (#1374): with any rule set (`max_test_to_prod_ratio`, `forbid_ticket_named_files`, `forbid_ticket_named_funcs`, `browser_specs_only_for_journeys`), `talos.sh run` checks the PR with `pipeline-criteria.sh test-budget` before any review, docs or QA stage, sends an over-budget PR back to the developer once and blocks on the second result (`stop reason=test-budget`); no LLM call, and `tests.budget.override_label` with a `tests-justified: <reason>` comment skips it.
