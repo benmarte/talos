@@ -451,13 +451,17 @@ SPEC_MARK='**PM spec:** greeting
 '
 SPEC_NOTE='**PM spec:** revised by the driver after red-check: AC1 is (same) (green at the red commit)
 
+greeting
+
 **Acceptance criteria:**
 - [ ] AC1 `greet` prints hello (same: green at the red commit, found by red-check)
 - [ ] AC2 the README names it (prose: doc wording)
 
 **Tests:** `tests/test-greet.sh`
 '
-SPEC_NOTEONLY='**PM spec:** revised by the driver after red-check: nothing to flip
+SPEC_NOTEONLY='**PM spec:** revised by the driver after red-check: AC2 is (same) (green at the red commit)
+
+greeting
 
 **Acceptance criteria:**
 - [ ] AC1 `greet` prints hello (test)
@@ -497,6 +501,11 @@ SPEC_TLINE='**PM spec:** greeting
 
 **Tests:** `tests/test-greet-2.sh`
 '
+# swap <text> <old> <new>: the text with one string replaced.
+swap() { python3 -I -c 'import sys
+sys.stdout.write(sys.argv[1].replace(sys.argv[2], sys.argv[3], 1))' "$@"; }
+SPEC_HEAD="$(swap "$SPEC_OLD" '** greeting' '** greeting, and greet must also print goodbye')"
+SPEC_APPENDED="$(swap "$SPEC_NOTE" 'red commit)' 'red commit), and greet must also print goodbye')"
 # mk_of <spec text>: the #1402 stamp fields, as the writer computes them.
 mk_of() { python3 -I "$NEXT_PY" spec-markers <<<"$(spec_doc '[]' "$1")"; }
 # mk_key/mk_tests <spec text>: the two fields of mk_of, '' when there are none.
@@ -556,7 +565,8 @@ assert_eq "1" "$(journal | grep -c '^agent qa$')" "AC61 run dispatches QA, the P
 
 # AC62: every other difference still answers the spec-changed round.
 for CASE in "AC2 became (test):$SPEC_BECAME" "criterion text:$SPEC_NEW" "criterion added:$SPEC_ADDED" \
-            "criterion removed:$SPEC_REMOVED" "the Tests: line:$SPEC_TLINE"; do
+            "criterion removed:$SPEC_REMOVED" "the Tests: line:$SPEC_TLINE" \
+            "the header line's words:$SPEC_HEAD" "words added to the driver's note:$SPEC_APPENDED"; do
   fresh
   stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
   latest "${CASE#*:}"
@@ -565,15 +575,101 @@ for CASE in "AC2 became (test):$SPEC_BECAME" "criterion text:$SPEC_NEW" "criteri
   check "$CHANGED" "AC62 a change of ${CASE%%:*} under a #1402 stamp still answers spec-changed"
 done
 
-# AC63: the driver's revision note (header line and marker flips together)
-# routes to QA. (Covered by the SPEC_NOTE loop above; this pins the note shape
-# revise-spec posts: the note replaces the `**PM spec:**` header line.)
+# AC63: the note revise-spec itself writes is no change of text. The spec under
+# test is that writer's output, not a hand-built shape.
+for SRC in "$SPEC_OLD" "$(swap "$SPEC_OLD" '** greeting' '**')"; do
+  fresh
+  latest "$SRC"
+  REVISED="$(bash "$GS/pipeline-criteria-real.sh" revise-spec 9 <<<'kind-mismatch AC1 want=same' 2>"$ERR")"
+  assert_contains "$REVISED" "revised by the driver after red-check" "AC63 control: revise-spec wrote its note"
+  assert_eq "$(mk_key "$SRC")" "$(mk_key "$REVISED")" "AC63 the revise-spec note does not move the marker key"
+done
+
+# A QA verdict recorded against the old spec does not count for the new one: a
+# merge of a PR QA passed goes back to QA, never to the developer.
+# with_qa [<login>]: add a QA approval to the comments document on stdin.
+with_qa() {
+  python3 -I -c 'import json, sys
+d = json.load(sys.stdin)
+d["comments"].append({"author": {"login": sys.argv[1]}, "body": "<!-- talos:approval sha=%s role=qa -->" % ("a" * 40)})
+print(json.dumps(d))' "${1:-tester}"
+}
+QA_AGAIN="action=dispatch stage=qa pr=12 issue=9"
+SPEC_COVERED="$(swap "$SPEC_OLD" '(prose: doc wording)' '(covered: the README names it)')"
+for CASE in "the driver's note:$SPEC_NOTE" "(prose) became (covered):$SPEC_COVERED"; do
+  fresh
+  stamp_old9 "$SPEC_OLD" | with_qa > "$STUB_DIR/read-comments.12"
+  latest "${CASE#*:}"
+  state "$(pr 12 9 merge)"
+  nx --issue 9
+  check "$QA_AGAIN" "AC61 after ${CASE%%:*} a merge of a QA-passed PR goes back to QA"
+done
 fresh
 stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
 latest "$SPEC_NOTE"
 state "$(pr 12 9 merge)"
 nx --issue 9
-check "action=merge pr=12 issue=9" "AC63 a revised spec with the driver's note leaves the merge answer as it is"
+check "action=merge pr=12 issue=9" "AC61 a PR no QA passed keeps its merge answer"
+fresh
+stamp_old9 "$SPEC_OLD" | with_qa mallory > "$STUB_DIR/read-comments.12"
+latest "$SPEC_NOTE"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "action=merge pr=12 issue=9" "AC61 a QA approval by an untrusted author is no QA verdict"
+fresh
+MAXP=1 cfg ', "roles": {"validator": true, "qa": false, "reviewer": true}'
+stamp_old9 "$SPEC_OLD" | with_qa > "$STUB_DIR/read-comments.12"
+latest "$SPEC_NOTE"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "action=merge pr=12 issue=9" "AC61 with the qa role off no QA is dispatched"
+
+# done qa PASS: the verdict is on the latest spec, so the stamp moves to it and
+# QA is asked once.
+dnq() { rm -rf "${LEASE:?}"*; OUT="$(bash "$RUN" done qa --issue 9 --pr 12 --verdict "${1:-PASS}" --summary-file "$SUM" 2>"$ERR" </dev/null)"; RC=$?; }
+qa_fixture() {
+  fresh
+  stamp_old9 "$SPEC_OLD" | with_qa > "$STUB_DIR/read-comments.12"
+  latest "${1:-$SPEC_NOTE}"
+}
+qa_fixture
+printf '%s' "$UPSERT_HOOK" > "$STUB_DIR/hook.upsert-pr-comment"
+dnq
+assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: key=$(key_of "$SPEC_NOTE")" \
+  "AC61 done qa PASS re-stamps the PR with the spec QA passed"
+assert_contains "$OUT" "next=continue" "AC61 done qa PASS still ends next=continue"
+with_qa < "$STUB_DIR/read-comments.12" > "$STUB_DIR/comments.after"
+cp "$STUB_DIR/comments.after" "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "action=merge pr=12 issue=9" "AC61 after that QA pass the PR merges: QA is not asked twice"
+qa_fixture "$SPEC_NEW"
+dnq
+assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "AC62 done qa PASS never re-stamps over a change of text"
+qa_fixture
+dnq RESTAMP_PASS
+assert_not_contains "$(journal)" "upsert-pr-comment 12 --marker spec" "AC61 a QA re-stamp of a delta does not move the spec stamp"
+qa_fixture
+printf 1 > "$STUB_DIR/upsert-pr-comment.rc"
+dnq
+assert_contains "$OUT" "warn reason=spec-stamp-failed issue=9 pr=12" "AC61 a re-stamp that cannot be written is warned"
+assert_contains "$OUT" "next=stop" "AC61 and ends the run rather than asking QA again and again"
+
+# run: the merge answer of a QA-passed PR whose spec changed dispatches QA.
+qa_fixture
+state "$(pr 12 9 merge)"
+printf 'PASS: verified\n' > "$STUB_DIR/message.qa.1"
+drv 1
+assert_eq_ctx "1" "$(journal | grep -c '^agent qa$')" "AC61 run dispatches QA for the old verdict" "$OUT $(cat "$ERR")"
+assert_eq "0" "$(journal | grep -c '^agent developer$')" "AC61 and no developer round"
+# A draft PR that only awaits its merge (a conflict) is not passed over for ever.
+qa_fixture
+printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "reviewer": true}, "pr": {"draft": true}, "comments": {"enabled": false}, "merge": {"required_checks": ["ci"]}, "verify": {"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900}}' > "$PIPELINE_CONFIG"
+printf 'draft\n' > "$STUB_DIR/pr-is-draft.12"
+state "$(pr 12 9 merge)"
+printf 'PASS: verified\n' > "$STUB_DIR/message.qa.1"
+drv 1
+assert_eq_ctx "1" "$(journal | grep -c '^agent qa$')" "AC61 run dispatches that QA on a draft PR too" "$OUT $(cat "$ERR")"
 
 # AC64: a pre-#1402 stamp (key only) routes every difference as today, and an
 # untrusted #1402 stamp still routes as no stamp.
@@ -583,12 +679,14 @@ latest "$SPEC_MARK"
 state "$(pr 12 9 qa)"
 nx --issue 9
 check "$CHANGED" "AC64 a PR stamped before #1402 routes a marker-only change as it does today"
-fresh
-stamp3 "$(key_of "$SPEC_OLD")" "$(mk_key "$SPEC_OLD")" "$(mk_tests "$SPEC_OLD")" mallory > "$STUB_DIR/read-comments.12"
-latest "$SPEC_MARK"
-state "$(pr 12 9 qa)"
-nx --issue 9
-check "action=dispatch stage=qa pr=12 issue=9" "AC64 an untrusted #1402 stamp routes as today (no rewrite)"
+for WHO in "tester:$CHANGED" "mallory:action=dispatch stage=qa pr=12 issue=9"; do
+  fresh
+  stamp3 "$(key_of "$SPEC_OLD")" "$(mk_key "$SPEC_OLD")" "$(mk_tests "$SPEC_OLD")" "${WHO%%:*}" > "$STUB_DIR/read-comments.12"
+  latest "$SPEC_NEW"
+  state "$(pr 12 9 qa)"
+  nx --issue 9
+  check "${WHO#*:}" "AC64 a #1402 stamp by ${WHO%%:*}: only a trusted one counts"
+done
 
 # The writer: done developer PR_OPENED stamps the marker fields too.
 fresh
@@ -597,5 +695,23 @@ assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: m
   "AC61 done developer PR_OPENED stamps the latest spec's marker key and (test) ids"
 assert_contains "$(cat "$STUB_DIR/body.upsert-pr-comment" 2>/dev/null)" "spec: tests=AC1" \
   "AC61 the stamp names the (test) criteria of the spec it was built from"
+for LINE in "spec: key=$(key_of "$SPEC_NEW")" "spec: markers=$(mk_key "$SPEC_NEW")" "spec: tests=AC1"; do
+  assert_eq "1" "$(grep -cx "$LINE" "$STUB_DIR/body.upsert-pr-comment")" "AC61 the stamp holds '${LINE%%=*}=' on a line of its own"
+done
+
+# The writer's own stamp, read back: what done developer writes is what next reads.
+# round_trip <latest spec> <answer> <label>
+round_trip() {
+  fresh
+  latest "$SPEC_OLD"
+  printf '%s' "$UPSERT_HOOK" > "$STUB_DIR/hook.upsert-pr-comment"
+  dn
+  latest "$1"
+  state "$(pr 12 9 qa)"
+  nx --issue 9
+  check "$2" "$3"
+}
+round_trip "$SPEC_NEW" "$CHANGED" "AC62 a change of text answers spec-changed against the stamp done developer wrote"
+round_trip "$SPEC_MARK" "action=dispatch stage=qa pr=12 issue=9" "AC61 a change of markers keeps QA against the stamp done developer wrote"
 
 finish
