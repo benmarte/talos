@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix: `(covered: <name>)` now finds a comma-separated list of names (all must pass, and the line names the one that did not) and Vitest or Jest result lines (`✓`/`√`/`×`/`✕`, matched on whole ` > ` segments), so QA no longer fails a PR whose named tests pass.
 - fix: the dashboard no longer shows the tail of a URL password that holds an `@` and then a `/` or `?`.
 - fix: `talos.sh test-audit --file-issues` writes issues `spec-check` accepts (no `new:` on the `Tests:` line, no line for an uncategorized group), proposes the file's own name without its ticket number in every language, and, like the `tests.budget` ticket-file rule, no longer counts a Go architecture name such as `dial_386_test.go` as ticket-named.
 - fix: the dashboard no longer shows a password that holds a `/`, `?` and a quote, or the text of `notifications.cmd`; profile layers carry badges the legend names, and the Fleet's gate pass rate no longer drops one project's passes because another has its own events.

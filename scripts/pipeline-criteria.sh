@@ -49,9 +49,13 @@
 #         AC<n> prose hand-checked
 #       A (covered) criterion (#1302) is checked at head only, by the name in its
 #       marker (an `ok`/`FAIL` label equal to it, or starting with it and a
-#       space); red, frozen and rerun are never read, and it is no guard:
+#       space; a Go result path equal to it; or whole ` > ` segments of a Vitest
+#       or Jest result line); red, frozen and rerun are never read, and it is no
+#       guard. A marker no line matches as a whole may list names separated by
+#       commas, and then every one must pass:
 #         AC<n> PASS covered green@head
 #         AC<n> FAIL covered head=<fail|missing>
+#         AC<n> FAIL covered head=<fail|missing> (<name>)   one name of a list
 #       A (same) criterion (#715) passes when green at red AND at head:
 #         AC<n> PASS same red@<sha8> green@head
 #         AC<n> PASS same green@head (red: missing)   no per-id output at red
@@ -504,16 +508,27 @@ for aid, kind, i, a, b in parse_criteria(lines)[0]:
 # (#1334): after optional leading spaces, the path up to the first space is
 # matched whole against NAME (a subtest is `Parent/name`, never its last
 # segment), the duration is ignored, and a `--- SKIP:` or `=== RUN` line is no
-# result.
+# result. Vitest and Jest result lines (#1400): `✓`/`√` pass, `×`/`✕` fail, at
+# any indent; NAME must equal one or more whole ` > ` segments in a row, the
+# trailing duration ignored; skipped and todo lines carry other marks. LC_ALL=C:
+# the marks are matched as bytes, and stray bytes in the output stop no awk.
 _label_state() {
   [ -n "$1" ] || return 0
-  NAME="$1" awk '
+  NAME="$1" LC_ALL=C awk '
     {
       s = $0; sub(/^[ \t]+/, "", s)
       if (match(s, /^--- (PASS|FAIL): /)) {
         path = substr(s, RLENGTH + 1); sub(/[ \t].*$/, "", path)
         if (path == ENVIRON["NAME"]) {
           if (s ~ /^--- FAIL:/) failed = 1; else passed = 1
+        }
+        next
+      }
+      if (match(s, /^(✓|√|×|✕)[ \t]+/)) {
+        label = substr(s, RLENGTH + 1); sub(/[ \t\r]+$/, "", label)
+        sub(/[ \t]+([0-9]+ms|[0-9]+[.][0-9]+s|[(][0-9]+([.][0-9]+)? ?m?s[)])$/, "", label)
+        if (index(" > " label " > ", " > " ENVIRON["NAME"] " > ")) {
+          if (s ~ /^(×|✕)/) failed = 1; else passed = 1
         }
         next
       }
@@ -524,6 +539,28 @@ _label_state() {
       if ($0 ~ /^FAIL/) failed = 1; else passed = 1
     }
     END { if (failed) print "fail"; else if (passed) print "pass" }' "$2"
+}
+
+# _covered_state MARKER FILE: _label_state of the whole marker text; when no
+# line matches it and it holds commas, of each listed name (#1400): `pass` when
+# all pass, else `fail (<name>)`, else `missing (<name>)`.
+_covered_state() {
+  local whole name state missing="" seen=""
+  local -a names
+  whole="$(_label_state "$1" "$2")"
+  if [ -n "$whole" ] || [[ "$1" != *,* ]]; then echo "$whole"; return 0; fi
+  IFS=, read -r -a names <<<"$1"
+  for name in "${names[@]}"; do
+    name="$(sed -e 's/^[[:space:]`]*//' -e 's/[[:space:]`]*$//' <<<"$name")"
+    [ -n "$name" ] || continue
+    seen=1
+    state="$(_label_state "$name" "$2")"
+    if [ "$state" = "fail" ]; then echo "fail ($name)"; return 0; fi
+    [ -n "$state" ] || missing="${missing:-$name}"
+  done
+  if [ -n "$missing" ]; then echo "missing ($missing)"
+  elif [ -n "$seen" ]; then echo pass
+  fi
 }
 
 # ids FILE: the criteria table, `AC<n> test|same|covered|prose`.
@@ -672,7 +709,7 @@ cmd_report() {
     fi
     # An existing test proves it: the head state of that label, never the red one.
     if [ "$kind" = "covered" ]; then
-      h="$(_label_state "$(_covered_name "$spec" "$id")" "$head")"
+      h="$(_covered_state "$(_covered_name "$spec" "$id")" "$head")"
       if [ "$h" = "pass" ]; then buf[${#buf[@]}]="$id PASS covered green@head"
       else buf[${#buf[@]}]="$id FAIL covered head=${h:-missing}"; rc=1
       fi
