@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - feat(ui): every link on Talos's pages that leaves Talos — an issue, PR or work-item address on GitHub, GitLab, Azure DevOps or a self-hosted host — opens in a new tab (`target="_blank" rel="noopener noreferrer"`, one helper in `scripts/talos_ui.py`); links to Talos's own pages stay in the same tab (#1410).
+- fix: `(covered: <name>)` now finds a comma-separated list of names (all must pass, and the line names the one that did not) and Vitest or Jest result lines (`✓`/`√`/`×`/`✕`, matched on whole ` > ` segments), so QA no longer fails a PR whose named tests pass.
 - fix(buzz): the dashboard works inside Buzz on macOS (issue links and the range and group chips did nothing there), and Talos's own links and **Open in browser** open the page on the served dashboard, starting `talos.sh ui` when none runs. The map frame now has `allow-scripts`, so a page whose policy does not stop scripts is not shown. Run `install.sh --global` again and load `~/.talos/buzz-plugin` in Buzz again.
 - feat: `talos.sh retro` reports where this repository's runs lose time (merged PRs and fix rounds, each gate's reviews, blocks and first-pass rate, stop reasons, tokens and duration per stage and model, with the issues behind each), from the events log only.
 - fix: `talos.sh test-audit` keeps the architecture name in the file it proposes for a Go test such as `dial_1234_386_test.go` (`dial_386_test.go`, not `dial_cases_cases_test.go`).
