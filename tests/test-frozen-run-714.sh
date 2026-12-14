@@ -8,6 +8,9 @@
 #   AC3  report --frozen on a (same) criterion         AC8  qa-run --ack-changed
 #   AC4  report without --frozen is as before          AC9  qa-run leaves the tree as the head
 #   AC5  qa-run: a weakened test is a FAIL verdict     AC10 qa-run with no red commit, no frozen run
+#   AC61 only older cases fail in the frozen run: PASS with a note
+#   AC62 a criterion with no frozen result, or none in the files, is still FAIL
+#   AC63 a criterion failing in the frozen run is still weakened
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -211,5 +214,130 @@ assert_not_contains "$OUT" "frozen" "AC10 qa-run: no frozen run, no frozen colum
 assert_contains "$OUT" "AC1 FAIL vacuous (green at red@$MB8+tests)" "AC10 qa-run: the head test is vacuous on the fallback tree"
 assert_contains "$OUT" "qa-run: verdict FAIL" "AC10 qa-run: the verdict is FAIL"
 assert_eq "1" "$RC" "AC10 qa-run: exit 1"
+
+# ── AC61-AC63 older cases beside the criteria in one changed file (#1411) ─────
+# write_cases $1=path $2=mode. Every mode but `new` also holds older cases the fix
+# has to change: they need `legacy` in feature.txt, which the head code drops.
+#   old    both criteria report, then two older cases fail
+#   new    the head's version: the older cases pass
+#   silent once the code is there, exit 2 before any result (a compile error)
+#   part   AC1 reports, then exit 2 before AC2
+#   both   AC2 needs `legacy` too and fails beside an older case
+LONG="$(printf 'x%.0s' $(seq 1 300))"
+write_cases() {
+  {
+    printf '#!/usr/bin/env bash\nrc=0\n'
+    printf 'has() { grep -q "$1" feature.txt 2>/dev/null; }\n'
+    [ "$2" != silent ] || printf '! has hello || has legacy || exit 2\n'
+    printf 'if has hello; then echo "  ok  AC1 greet prints hello"; else echo "FAIL  AC1 greet prints hello"; rc=1; fi\n'
+    [ "$2" != part ] || printf '! has hello || has legacy || exit 2\n'
+    case "$2" in
+      both) printf 'if has legacy; then echo "  ok  AC2 greet keeps its flag"; else echo "FAIL  AC2 greet keeps its flag"; rc=1; fi\n' ;;
+      *) printf 'if has hello; then echo "  ok  AC2 greet keeps its flag"; else echo "FAIL  AC2 greet keeps its flag"; rc=1; fi\n' ;;
+    esac
+    if [ "$2" = new ]; then
+      printf 'echo "  ok  greet reads the old config"\n'
+    else
+      printf 'has legacy || { echo "FAIL  greet reads the old config"; echo "FAIL  greet %s"; rc=1; }\n' "$LONG"
+    fi
+    printf 'exit $rc\n'
+  } > "$1"
+}
+two_spec() { spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 greet keeps its flag (test)' '' "$TL"; }
+from_base() {  # a fresh repo with the branch back on the base, for its own commits
+  new_repo check check hello
+  git checkout -q -B "$BR" origin/main
+}
+commit_all() { git add -A; git commit -q -m "$1"; }
+cases_repo() {  # $1=mode at the red commit, $2=mode at the head
+  from_base
+  write_cases tests/test-greet.sh "$1"
+  commit_all "test(#7): AC1 AC2 (red first)"
+  RED8="$(git rev-parse HEAD | cut -c1-8)"
+  write_cases tests/test-greet.sh "$2"
+  printf 'hello\n' > feature.txt
+  commit_all "feat(#7): greet"
+}
+
+cases_repo old new; two_spec; qa_run
+assert_contains "$OUT" "AC1 red@$RED8 green@head frozen@head" "AC61 qa-run: a criterion green in the frozen run keeps its frozen@head column"
+assert_contains "$OUT" "note: frozen run: exited 1 with every criterion passing; older cases that failed" "AC61 qa-run: a note says older cases failed"
+assert_contains "$OUT" "
+  greet reads the old config
+" "AC61 qa-run: the note names the older case"
+assert_contains "$OUT" "
+  greet ${LONG:0:194}
+" "AC61 qa-run: a long case name is cut to 200 characters"
+assert_contains "$OUT" "qa-run: verdict PASS (2 test criteria green, 0 prose to hand-check)" "AC61 qa-run: the verdict is PASS"
+assert_eq "0" "$RC" "AC61 qa-run: exit 0"
+assert_eq "" "$(git status --porcelain --untracked-files=no)" "AC61 qa-run: the tracked tree is clean"
+
+cases_repo silent new; two_spec; qa_run
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run: no result for any criterion (a compile error) is a FAIL"
+assert_not_contains "$OUT" "older cases that failed" "AC62 qa-run: a run that did not finish gets no older-cases note"
+assert_eq "1" "$RC" "AC62 qa-run: exit 1"
+qa_run --ack-changed "changed on purpose"
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run --ack-changed does not pass a run with no results"
+cases_repo part new; two_spec; qa_run
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run: a crash after AC1 and before AC2 is a FAIL"
+
+# The only changed file holds no criterion's label.
+from_base
+printf '#!/usr/bin/env bash\ngrep -q legacy feature.txt 2>/dev/null || { echo "FAIL  greet reads the old config"; exit 1; }\n' > tests/test-old.sh
+commit_all "older test"
+git update-ref refs/remotes/origin/main HEAD
+write_test tests/test-greet.sh check
+printf '# changed\n' >> tests/test-old.sh
+commit_all "test(#7): AC1 greet (red first)"
+printf 'echo "  ok  greet reads the config"\n' > tests/test-old.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+spec '- [ ] AC1 greet prints hello (test)' '' '**Tests:** `tests/test-greet.sh` `tests/test-old.sh`'
+qa_run
+assert_contains "$OUT" "note: frozen run: tests/test-old.sh differs" "AC62 qa-run: only the older file is frozen"
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run: no criterion in the changed files is a FAIL"
+assert_eq "1" "$RC" "AC62 qa-run: no criterion in the changed files exits 1"
+
+cases_repo both new; two_spec; qa_run
+assert_contains "$OUT" "AC2 FAIL weakened (red-commit test fails at head)" "AC63 qa-run: a criterion failing beside older cases is still weakened"
+assert_contains "$OUT" "qa-run: verdict FAIL 1 test criteria FAIL" "AC63 qa-run: the verdict is FAIL"
+assert_not_contains "$OUT" "with every criterion passing" "AC63 qa-run: no older-cases note"
+
+# The same rule on results read through verify.targeted_commands (Go and Vitest).
+go_test() {  # $1=path $2=old|new
+  {
+    printf '#!/usr/bin/env bash\n# t.Run(`AC1 greet prints hello`, ...)\nrc=0\n'
+    printf 'has() { grep -q "$1" feature.txt 2>/dev/null; }\n'
+    printf 'if has hello; then echo "    --- PASS: TestGreet/AC1_greet (0.00s)"; else echo "    --- FAIL: TestGreet/AC1_greet (0.00s)"; rc=1; fi\n'
+    if [ "$2" = old ]; then
+      printf 'has legacy || { echo "    --- FAIL: TestGreet/reads_old_config (0.00s)"; echo "   × greet > reads old flags 3ms"; printf "FAIL\\texample.com/greet\\t0.1s\\n"; rc=1; }\n'
+    fi
+    printf 'exit $rc\n'
+  } > "$1"
+}
+go_repo() {  # $1=the feature the head code holds
+  from_base
+  printf '%s' '{"verify":{"targeted_commands":[{"match":"tests/*_test.go","run":"bash {file}","pass":"--- PASS: [^ ]*/AC{n}_","fail":"--- FAIL: [^ ]*/AC{n}_"}]}}' > talos.pipeline.json
+  commit_all "config"
+  git update-ref refs/remotes/origin/main HEAD
+  go_test tests/greet_test.go old
+  commit_all "test(#7): AC1 greet (red first)"
+  go_test tests/greet_test.go new
+  printf '%s\n' "$1" > feature.txt
+  commit_all "feat(#7): greet"
+  spec '- [ ] AC1 greet prints hello (test)' '' '**Tests:** `tests/greet_test.go`'
+}
+go_repo hello; qa_run
+assert_contains "$OUT" "
+  TestGreet/reads_old_config
+" "AC61 targeted_commands: the note names a Go case"
+assert_contains "$OUT" "
+  greet > reads old flags 3ms
+" "AC61 targeted_commands: the note names a Vitest case"
+assert_not_contains "$OUT" "  example.com/greet" "AC61 targeted_commands: Go's package line is no case"
+assert_contains "$OUT" "qa-run: verdict PASS" "AC61 targeted_commands: the verdict is PASS"
+go_repo nothing; qa_run
+assert_contains "$OUT" "AC1 FAIL" "AC63 targeted_commands: a criterion failing at head stays a FAIL"
+assert_eq "1" "$RC" "AC63 targeted_commands: exit 1"
 
 finish
