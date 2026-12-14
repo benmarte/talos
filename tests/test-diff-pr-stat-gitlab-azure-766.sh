@@ -126,6 +126,29 @@ assert_eq "" "$out" "AC8 azure diff-pr --stat prints nothing on stdout when the 
 assert_contains "$(cat "$ERR")" "pipeline-vcs: diff-pr: git fetch origin main feature/stat failed" "AC8 azure diff-pr --stat names the failed fetch on stderr"
 git remote set-url origin "$UPSTREAM"
 
+# ── AC14: azure checkout-pr, a failed fetch never checks out the earlier one ──
+git fetch -q origin refs/heads/feature/stat
+assert_eq "$(git rev-parse feature/stat)" "$(git rev-parse FETCH_HEAD)" "AC14 an earlier fetch's FETCH_HEAD is present"
+# A git whose fetch dies before writing FETCH_HEAD (an unreachable remote
+# empties it instead, which would hide the stale checkout).
+NOFETCH="$UPSTREAM_PARENT/nofetch"
+mkdir "$NOFETCH"
+printf '#!/bin/sh\n[ "$1" = fetch ] && exit 128\nexec "%s" "$@"\n' "$(command -v git)" > "$NOFETCH/git"
+chmod +x "$NOFETCH/git"
+before="$(git rev-parse HEAD)"
+STUB_AZURE_PR_SOURCE=feature/stat PATH="$NOFETCH:$PATH" bash "$VCS" checkout-pr 9 >/dev/null 2>"$ERR"; rc=$?
+assert_eq "1" "$rc" "AC14 azure checkout-pr exits 1 when the fetch fails"
+assert_contains "$(cat "$ERR")" "pipeline-vcs: checkout-pr: git fetch origin feature/stat failed" "AC14 azure checkout-pr names the failed fetch on stderr"
+assert_eq "$before" "$(git rev-parse HEAD)" "AC14 azure checkout-pr leaves HEAD where it was"
+git checkout -q main
+
+# ── AC15: azure checkout-pr, a working fetch checks out the head, detached ───
+STUB_AZURE_PR_SOURCE=feature/stat bash "$VCS" checkout-pr 9 >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "AC15 azure checkout-pr exits 0 when the fetch works"
+assert_eq "$(git rev-parse feature/stat)" "$(git rev-parse HEAD)" "AC15 azure checkout-pr checks out the PR's head"
+assert_eq "HEAD" "$(git rev-parse --abbrev-ref HEAD)" "AC15 azure checkout-pr leaves HEAD detached"
+git checkout -q main
+
 # ── AC10: azure, a failed target lookup never falls back to the default base ──
 for flag in "" --stat; do
   out="$(STUB_AZURE_PR_SOURCE=feature/stat STUB_AZURE_PR_TARGET="" bash "$VCS" diff-pr 9 $flag 2>"$ERR")"; rc=$?
