@@ -338,4 +338,69 @@ for bad in "--bogus" "--file-issues --max abc" "--file-issues --max -1" \
 done
 assert_eq "$BEFORE_N" "$(n_creates)" "AC12 a usage error files nothing"
 
+# ── AC21-AC24 fold targets stay in their own directory (#1390) ─────────────────
+# Two Go packages plus a third with no behaviour word, and a directory whose
+# files share only words that name a kind of test.
+REPOG="$SANDBOX/gopkgs"
+mkdir -p "$REPOG/a/assist" "$REPOG/a/auto" "$REPOG/a/conn" "$REPOG/k" || exit 1
+cd "$REPOG" || exit 1
+git init -q -b main
+git config user.email t@t.invalid
+git config user.name t
+for f in a/assist/collect_dbtest_test.go a/auto/stop_on_error_inventory_1770_dbtest_test.go \
+         a/conn/dial_dbtest_test.go a/conn/issue_1801_dbtest_test.go \
+         k/test_beta_live_e2e.py k/test_alpha_live_e2e_1901.py \
+         k/test_retry.py k/test_retry_live_1902.py; do
+  printf '// fixture\n' > "$f"
+done
+git add -A && git commit -qm fixture || exit 1
+
+gopkgs_audit() {  # [--groups] -> the module's output on the Go fixture
+  (cd "$REPOG" && python3 -I "$SRCDIR/pipeline_test_audit.py" "$@")
+}
+
+OUT="$(gopkgs_audit)"
+assert_contains "$OUT" "ticket-file a/auto/stop_on_error_inventory_1770_dbtest_test.go target=new:a/auto/" \
+  "AC21 a file of the second package targets its own directory"
+assert_contains "$OUT" "ticket-file a/conn/issue_1801_dbtest_test.go target=new:a/conn/" \
+  "AC21 a file of the third package targets its own directory"
+MIXED="$(gopkgs_audit --groups | awk -F'\t' '{ d = ""; for (i = 3; i <= NF; i++) {
+  p = $i; sub(/\/[^\/]*$/, "", p); if (d != "" && p != d) print; d = p } }')"
+assert_eq "" "$MIXED" "AC21 no --groups line holds files from two directories"
+
+assert_contains "$OUT" "ticket-file a/auto/stop_on_error_inventory_1770_dbtest_test.go target=new:a/auto/stop_on_error_inventory_dbtest_test.go" \
+  "AC22 with no matching file a Go file's sibling keeps its name without the ticket number"
+
+assert_contains "$OUT" "ticket-file k/test_alpha_live_e2e_1901.py target=new:k/test-alpha-live-e2e.py" \
+  "AC23 live, e2e and test match nothing, and stay in the proposed name"
+assert_contains "$OUT" "ticket-file k/test_retry_live_1902.py target=k/test_retry.py" \
+  "AC23 a shared behaviour word still matches"
+
+assert_contains "$OUT" "ticket-file a/conn/issue_1801_dbtest_test.go target=new:a/conn/test-uncategorized.go" \
+  "AC24 a name with no behaviour word is uncategorized in its own directory, dbtest matching nothing"
+printf '[]\n' > "$AUDIT_ISSUES"
+: > "$STUB_DIR/create.log"
+printf '0\n' > "$STUB_DIR/create.count"
+REPO="$REPOG" run_audit --file-issues --max 9
+assert_contains "$OUT" "new:a/conn/test-uncategorized.go" "AC24 the uncategorized group is filed"
+N="$(grep -l 'target=new:a/conn/test-uncategorized.go' "$STUB_DIR"/body.* | head -1)"
+N="${N##*.}"
+TITLE="$(sed -n "${N}p" "$STUB_DIR/create.log" | cut -f2)"
+assert_contains "$TITLE" "pick the feature file" "AC24 the title says to pick the feature file"
+assert_not_contains "$TITLE" "uncategorized" "AC24 the title does not name the placeholder path"
+assert_contains "$(sed -n '1p' "$STUB_DIR/body.$N")" "pick the feature file for each listed file" \
+  "AC24 the first paragraph says to pick the feature file"
+assert_not_contains "$(grep -v -e '^\*\*Tests:' -e '^<!-- ' "$STUB_DIR/body.$N")" "uncategorized" \
+  "AC24 the placeholder path is not presented as a file to create"
+assert_contains "$(cat "$STUB_DIR/body.$N")" "**Tests:** new:a/conn/test-uncategorized.go" \
+  "AC24 the Tests line keeps the target"
+assert_eq '<!-- talos:test-audit target=new:a/conn/test-uncategorized.go -->' "$(tail -1 "$STUB_DIR/body.$N")" \
+  "AC24 the dedup marker keeps the target"
+
+# AC22, the other half: the sibling exists, so it is the target.
+printf '// fixture\n' > "$REPOG/a/auto/stop_on_error_inventory_dbtest_test.go"
+git -C "$REPOG" add -A && git -C "$REPOG" commit -qm sibling || exit 1
+assert_contains "$(gopkgs_audit)" "ticket-file a/auto/stop_on_error_inventory_1770_dbtest_test.go target=a/auto/stop_on_error_inventory_dbtest_test.go" \
+  "AC22 the sibling in the same directory is the target when it exists"
+
 finish
