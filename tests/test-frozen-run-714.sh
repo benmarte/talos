@@ -316,7 +316,7 @@ assert_contains "$OUT" "qa-run: verdict PASS" "AC61 qa-run: an unchanged file's 
 # GNU grep stops at its first match when stdout is /dev/null, so a writer piped
 # into it dies of SIGPIPE; this grep does the same on every host.
 REAL_GREP="$(command -v grep)"
-GNUGREP="$(mktemp -d)"; [ -d "$GNUGREP" ] || exit 1
+GNUGREP="$(mktemp -d)" || exit 1
 printf '#!/usr/bin/env bash\n[ /dev/stdout -ef /dev/null ] && exec %q -q "$@"\nexec %q "$@"\n' "$REAL_GREP" "$REAL_GREP" > "$GNUGREP/grep"
 chmod +x "$GNUGREP/grep"
 OLD_PATH="$PATH"
