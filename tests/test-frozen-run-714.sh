@@ -334,7 +334,7 @@ loose_repo always; covered_spec; qa_run
 assert_contains "$OUT" "AC2 FAIL weakened (red-commit test fails at head)" "AC63 qa-run: a loosened covered test is weakened"
 assert_eq "1" "$RC" "AC63 qa-run: a loosened covered test exits 1"
 loose_repo crash; covered_spec; qa_run
-assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 2" "AC62 qa-run: a crash before a covered test is a FAIL"
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run: a crash before a covered test is a FAIL"
 
 # A label that is part of an identifier (TestAC2_...) is a label too.
 ident_test() {  # $1=path $2=old|new|crash $3=how AC1 is labelled: quoted|ident

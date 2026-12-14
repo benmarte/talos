@@ -657,7 +657,7 @@ cmd_report() {
   if [ "${#hex}" -lt 7 ] || [ "${#hex}" -gt 40 ]; then
     echo "pipeline-criteria: report: --red-sha must be 7-40 hex characters" >&2; return 2
   fi
-  local table red_map head_map frozen_map="" rerun_map="" id kind r h f rr fcol sgc rc=0
+  local table red_map head_map frozen_map="" rerun_map="" id kind name r h f rr fcol sgc rc=0
   table="$(cmd_ids "$spec")" || return 1
   red_map="$(cmd_map "$red" --spec "$spec")" || return 1
   head_map="$(cmd_map "$head" --spec "$spec")" || return 1
@@ -676,9 +676,12 @@ cmd_report() {
     fi
     # An existing test proves it: the head state of that label, never the red one.
     if [ "$kind" = "covered" ]; then
-      h="$(_label_state "$(_covered_name "$spec" "$id")" "$head")"
-      if [ "$h" = "pass" ]; then buf[${#buf[@]}]="$id PASS covered green@head"
-      else buf[${#buf[@]}]="$id FAIL covered head=${h:-missing}"; rc=1
+      name="$(_covered_name "$spec" "$id")"
+      h="$(_label_state "$name" "$head")"
+      f=""; [ -z "$frozen" ] || f="$(_label_state "$name" "$frozen")"
+      if [ "$h" != "pass" ]; then buf[${#buf[@]}]="$id FAIL covered head=${h:-missing}"; rc=1
+      elif [ "$f" = "fail" ]; then buf[${#buf[@]}]="$(_weakened "$id" "$ack")" || rc=1
+      else buf[${#buf[@]}]="$id PASS covered green@head"
       fi
       continue
     fi
@@ -726,7 +729,12 @@ cmd_report() {
     local g
     if [ "$rtg" -gt 0 ] && [ "$rc" -eq 0 ]; then
       for g in "${guards[@]}"; do
-        buf[${g%% *}]="${g#* } guard green@head (green at red@$sha)"
+        # A guard whose red-commit copy fails at the head was loosened (#1411).
+        if [ "$(awk -v i="${g#* }" '$1 == i { print $2 }' <<<"$frozen_map")" = "fail" ]; then
+          buf[${g%% *}]="$(_weakened "${g#* }" "$ack")" || rc=1
+        else
+          buf[${g%% *}]="${g#* } guard green@head (green at red@$sha)"
+        fi
       done
     else
       rc=1
@@ -2009,23 +2017,41 @@ EOF
 }
 
 # _frozen_unfinished OUTFILE (#1411): true when the failed frozen run may not have
-# judged the criteria: a (test)/(same) id labelled in the red commit's version of
-# the frozen files has no result in OUTFILE, or no id is labelled there and none
-# failed. Reads the caller's spec, table, red and frozen_files. A backtick opens a
-# label too (a Go raw string, a template literal).
+# judged the criteria: a (test)/(same)/(covered) criterion named in the red
+# commit's version of the frozen files has no result in OUTFILE, or none has a
+# result at all. A criterion that failed there counts as judged: cmd_report gives
+# it a FAIL weakened (or weakened-ack) line. Reads the caller's spec, table, red
+# and frozen_files.
 _frozen_unfinished() {
-  local map id st p found=0
+  local map id kind st name found=0
   map="$(cmd_map "$1" --spec "$spec")" || return 0
-  for id in $(awk '$2 == "test" || $2 == "same" { print $1 }' <<<"$table"); do
-    st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$map")"
-    [ "$st" != fail ] || found=1
-    for p in "${frozen_files[@]}"; do
-      git show "$red:$p" 2>/dev/null | grep -E "([\"'\`]|(ok|FAIL)[[:space:]]+)$id([^A-Za-z0-9]|\$)" >/dev/null || continue
-      [ "$st" != missing ] || return 0
-      found=1
-    done
-  done
+  while read -r id kind; do
+    case "$kind" in
+      test|same) st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$map")" ;;
+      covered)
+        name="$(_covered_name "$spec" "$id")"
+        st="$(_label_state "$name" "$1")" ;;
+      *) continue ;;
+    esac
+    case "$st" in pass|fail) found=1; continue ;; esac
+    # No result: a fault only when the frozen files hold its case.
+    if [ "$kind" = covered ]; then
+      name="${name##*/}"
+      [ -z "$name" ] || ! _frozen_source | grep -F -e "$name" -e "${name//_/ }" >/dev/null || return 0
+    else
+      # The id anywhere in a line of code, also inside an identifier (TestAC2_x).
+      ! _frozen_source | grep -E "(^|[^A-Z0-9])$id([^0-9]|\$)" >/dev/null || return 0
+    fi
+  done <<<"$table"
   [ "$found" -eq 0 ]
+}
+
+# _frozen_source (#1411): the red commit's version of the caller's frozen_files,
+# without comment-only lines (a comment that names a criterion is no case).
+_frozen_source() {
+  local p
+  for p in "${frozen_files[@]}"; do git show "$red:$p" 2>/dev/null; done \
+    | grep -Ev '^[[:space:]]*(#|//|/\*|\*)'
 }
 
 # _frozen_failed_cases OUTFILE (#1411): the names of the failed cases in OUTFILE
