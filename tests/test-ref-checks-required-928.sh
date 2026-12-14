@@ -343,7 +343,7 @@ _readers="$(git -C "$TALOS_ROOT" grep -l -e 'merge\.queue_' -- . ':(exclude)docs
 assert_eq "0|scripts/talos.sh" "$_grc|$_readers" "AC11 only scripts/talos.sh reads merge.queue_batch or merge.queue_branch_prefix"
 # The deck is excluded above only because it displays merge.queue_lock; any
 # other merge.queue key it read directly would still be caught here.
-_deck_queue="$(git -C "$TALOS_ROOT" grep -o -h -e 'merge\.queue_[a-z_]*' -- scripts/talos_mission_control.py | sort -u | tr '\n' ' ')"
+_deck_queue="$(git -C "$TALOS_ROOT" grep -o -h -E -e 'merge\.queue(_[a-z_]*)?' -- scripts/talos_mission_control.py | sort -u | tr '\n' ' ')"
 assert_eq "merge.queue_lock " "$_deck_queue" "AC11 the Mission Control deck reads only merge.queue_lock"
 
 finish

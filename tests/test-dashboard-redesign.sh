@@ -1049,6 +1049,17 @@ async function page(path, to, draft = []) {
     "#savebar-text"]) ids[id] = element();
   ids["#savebar"] = element({ hidden: true });
   ids["#saves-to"] = element({ value: to, dataset: { prefix: PREFIX } });
+  if (MODE) {
+    ids["#saves-to"].options = Array.from(html.matchAll(/<option value="(repo|me|all)"[^>]*>([^<]*)</g),
+      ([, value, text]) => ({ value, textContent: plain(text) }));
+  }
+  // The Stages table: its rows as served, and the handle the arrow keys move.
+  const order = [];
+  const tbody = { append(row) { order.splice(order.indexOf(row), 1); order.push(row); } };
+  for (const [, name] of html.matchAll(/<tr data-stage="([^"]*)" data-saves-to/g)) {
+    order.push(element({ dataset: { stage: name }, parentElement: tbody }));
+  }
+  const table = element();
   const { span, input } = field("project", "agents.effort");
   // The deck's event chips as served, over the list the project file holds (none).
   const events = field("project", "notifications.events");
@@ -1066,9 +1077,10 @@ async function page(path, to, draft = []) {
     document: {
       body: { dataset: { files: attr("files"), gates: attr("gates"), project: attr("project") } },
       querySelector: (s) => ids[s] || (MODE && [events.span, stages.span]
-        .find((one) => s.includes('[data-path="' + one.dataset.path + '"]'))) || null,
+        .find((one) => s.includes('[data-path="' + one.dataset.path + '"]')))
+        || (MODE && s === ".mc-stages-table" ? table : null),
       querySelectorAll: (s) => s === ".edit" ? (MODE ? [span, events.span, stages.span] : [span])
-        : MODE && s === "button[data-event]" ? chips : [],
+        : MODE && s === "button[data-event]" ? chips : MODE && s.includes("tr[data-stage]") ? order.slice() : [],
       createElement: () => element(),
       addEventListener(type, run) { if (type === "click") clicks.push(run); },
     },
@@ -1095,7 +1107,11 @@ async function page(path, to, draft = []) {
     for (const run of clicks) run({ target: chip });
   };
   const lit = () => chips.filter((one) => one.attrs["aria-pressed"] === "true").map((one) => one.dataset.event);
-  return { ids, span, input, store, add, html, press, lit, stages };
+  const move = (stage, key) => {
+    const handle = { dataset: { moveStage: stage }, matches: (s) => s === "button[data-move-stage]" };
+    table.listeners.keydown({ target: handle, key, preventDefault() {} });
+  };
+  return { ids, span, input, store, add, html, press, lit, stages, move, rows: () => order.map((row) => row.dataset.stage) };
 }
 // The served Add holder of a `*` row whose data-prefix is `prefix`, as a dataset.
 function holderOf(html, prefix) {
@@ -1128,6 +1144,17 @@ if (MODE) {
     shown.press("info");
     same([[GFILE, list, ["merged", "blocked", "info"]]], drafted(shown.store));
     same(["merged", "blocked", "info"], shown.lit());
+    same("1 unsaved change · saving to me, in this project · " + GFILE, shown.ids["#savebar-text"].textContent);
+  });
+  await check("AC5 an arrow key moves a stage, and the new order is the pending change", async () => {
+    const shown = await page("/project/acme/widget", "me");
+    const before = shown.rows();
+    const after = [before[1], before[0], ...before.slice(2)];
+    shown.move(before[0], "ArrowDown");
+    same(after, shown.rows());
+    same([[PFILE, "pipeline.stages", after]], drafted(shown.store));
+    shown.move(before[1], "ArrowUp");
+    same(after, shown.rows());
   });
   await check("AC5 a lit event chip removes only its own event", async () => {
     const shown = await page("/project/acme/widget", "me");
@@ -1238,7 +1265,7 @@ PY
       FAIL) fail "$label" "$detail" ;;
     esac
   done <<<"$OUT"
-  assert_eq "6" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
+  assert_eq "7" "$(grep -E -c $'^(ok|FAIL)\t' <<<"$OUT")" "AC5 every deck-control case reported"
   cp "$BOX/gfile.keep" "$GFILE"
 fi
 stop

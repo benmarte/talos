@@ -397,6 +397,13 @@ elif verb == "event-chips":    # name:on|off per notification event chip
     box = part("notifications")
     print(" ".join("%s:%s" % (n.attrs["data-event"], "on" if "on" in n.classes() else "off")
                    for n in (box.walk() if box else []) if "data-event" in n.attrs))
+elif verb == "fact-text":     # one facts-strip value
+    found = [n for n in root.walk() if n.attrs.get("data-fact") == args[0]]
+    print(" ".join(b.text() for b in found[0].find("b")) if found else "")
+elif verb == "unread":
+    print(" ".join(n.text() for n in root.walk() if "data-unread" in n.attrs))
+elif verb == "resolved-text":
+    print(part("resolved").text())
 elif verb == "observers-empty":
     box = part("observers")
     print(" ".join(n.text() for n in box.walk() if "data-empty" in n.attrs) if box else "")
@@ -698,7 +705,6 @@ assert_eq "yes" "$(q "$PROJ" savebar hidden)" "AC15 the save bar is hidden with 
 assert_eq "true" "$(q "$PROJ" savebar live)" "AC15 a live run marks the save bar"
 assert_contains "$(q "$PROJ" savebar reason)" "run is in flight" "AC15 the in-flight reason is shown"
 assert_eq "yes" "$(q "$PROJ" savebar disabled)" "AC15 Save is disabled while a run is live"
-assert_contains "$(cat "$BOX/app.js")" "saving to " "AC15 the page script names the target and file"
 assert_contains "$(cat "$BOX/app.js")" 'dataset.live === "true"' "AC15 the page script keeps Save disabled for a live run"
 SHA="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$PFILE")"
 BODY="$(python3 - "$PFILE" "$SHA" <<'PY'
@@ -816,7 +822,7 @@ cp "$EVENTS" "$BOX/events.good"; cp "$SNAP" "$BOX/state.good"
 printf '%s\n' '{"ts": "2026-12-06T10:00:00Z", "event": "qa", "role": ["qa"], "issue": [104], "verdict": {"a": 1}}' \
   '{"ts": ["x"], "event": "qa", "role": "qa", "issue": 104, "verdict": ["PASS"], "summary": {}}' >> "$EVENTS"
 printf '\377\376 not text\n' >> "$EVENTS"
-for snap in '7' '{"ts": 7, "collect": "x"}' '{"collect": {"blocked": 7, "queued": 7, "prs": 7, "inflight": 7, "held": 7}}'; do
+for snap in '7' '{"run": "x", "collect": 7}' '{"ts": 7, "collect": "x"}' '{"collect": {"blocked": 7, "queued": 7, "prs": 7, "inflight": 7, "held": 7}}'; do
   printf '%s\n' "$snap" > "$SNAP"
   page / "$BOX/bad-fleet.html"; page /project/acme/widget "$BOX/bad-settings.html"
   assert_contains " $(q "$BOX/bad-fleet.html" parts) " " config-files " "AC3 the Fleet page renders over a malformed record: $snap"
@@ -827,10 +833,43 @@ for snap in '7' '{"ts": 7, "collect": "x"}' '{"collect": {"blocked": 7, "queued"
   cp "$BOX/dash.good" "$DASH"
 done
 cp "$BOX/events.good" "$EVENTS"; cp "$BOX/state.good" "$SNAP"
+mkdir -p "$BOX/lanes.keep" && mv "$REPO/.git/talos/lanes" "$BOX/lanes.keep/"
+printf '%s\n' '{"run": "x"}' > "$SNAP"
+page / "$BOX/bad-fleet.html"
+assert_contains " $(q "$BOX/bad-fleet.html" parts) " " config-files " "AC3 the Fleet page renders when the run entry is malformed and no lane exists"
+mv "$BOX/lanes.keep/lanes" "$REPO/.git/talos/lanes"; cp "$BOX/state.good" "$SNAP"
+
+# Nothing merged this week is no share, not "every PR needed a fix".
+python3 - "$EVENTS" <<'PY' || exit 1
+import sys
+keep = [line for line in open(sys.argv[1]) if '"event": "merged"' not in line]
+open(sys.argv[1], "w").writelines(keep)
+PY
+DASH_KEEP="$BOX/dash.good"; cp "$DASH" "$DASH_KEEP"; render_map "$REPO" acme/widget "$PFILE"
+assert_eq "—" "$(q "$DASH" fact-text no-fix)" "AC4 with nothing merged the no-fix share is not 0%"
+# A config the loader cannot answer for is said, not drawn as if it were the project's.
+cp "$PFILE" "$BOX/pfile.good"; printf '{' > "$PFILE"; render_map "$REPO" acme/widget "$PFILE"
+assert_contains "$(q "$DASH" unread)" "acme/widget" "AC4 the pipeline names a project whose config could not be read"
+cp "$BOX/pfile.good" "$PFILE"; cp "$DASH_KEEP" "$DASH"; cp "$BOX/events.good" "$EVENTS"
+assert_eq "" "$(q "$DASH" unread)" "AC4 and says nothing when it could"
+
+# runner_args may hold a literal key: the resolved table counts them.
+cp "$PFILE" "$BOX/pfile.good"
+python3 - "$PFILE" <<'PY' || exit 1
+import json, sys
+d = json.load(open(sys.argv[1]))
+d.setdefault("agents", {})["runner_args"] = ["--api-key", "placeholder-value-1"]
+json.dump(d, open(sys.argv[1], "w"))
+PY
+page /project/acme/widget "$BOX/args.html"
+assert_not_contains "$(q "$BOX/args.html" resolved-text)" "placeholder-value-1" "AC12 Resolved values never prints runner_args"
+assert_contains "$(q "$BOX/args.html" resolved-text)" "2 arguments" "AC12 it says how many there are"
+cp "$BOX/pfile.good" "$PFILE"
 
 # ── the records real runs write, read by the renderer's own functions ───────
 cat > "$BOX/derived.py" <<'PY'
 import sys
+import types
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import talos_mission_control as m
@@ -843,7 +882,25 @@ def blocked(summary, issue=1):
 
 opened, qa_fail = ev("developer", "PR_OPENED"), ev("qa", "FAIL", "FAIL: AC2")
 observed = blocked("reviewer: changes required; observer lint: 3 new finding(s)")
+start = lambda stage: {"event": "stage_start", "role": "orchestrator", "stage": stage, "issue": 1}
+over = {"event": "merged", "role": "orchestrator", "issue": 1}
+changes = [ev("reviewer", "CHANGES", "CHANGES: 1 finding"), blocked("reviewer: changes required")]
+def cells(count):
+    one = types.SimpleNamespace(slug="a/b", observer_failed=set(), when={}, stages=["qa"])
+    return m.Deck.verdicts(types.SimpleNamespace(all_events=[(one, ev("qa", "PASS", issue=n)) for n in range(count)]), "qa")
+def scored(value):
+    one = types.SimpleNamespace(slug="a/b")
+    return m.Deck.scores(types.SimpleNamespace(scorers=dict, all_events=[
+        (one, {"event": "scorer", "stage": "qa", "score": s}) for s in (0.5, value)]))
 cases = {
+    "block": lambda: sorted(m.open_blocks(changes)),
+    "block-merged": lambda: sorted(m.open_blocks(changes + [over])),
+    "block-other-gate": lambda: sorted(m.open_blocks(changes + [start("security"), ev("security", "CLEAR")])),
+    "block-developer": lambda: sorted(m.open_blocks(changes + [start("developer")])),
+    "block-again": lambda: sorted(m.open_blocks(changes + [start("reviewer")])),
+    "block-twice": lambda: sorted(m.open_blocks(changes + [start("developer")] + changes)),
+    "cells": lambda: len(cells(m.VERDICT_CELLS + 6)),
+    "scores": lambda: [one["score"] for one in scored(float("nan"))],
     "rounds-qa": lambda: m.fix_rounds([opened, qa_fail, blocked("QA failed in PR #2"), opened, ev("qa", "PASS")]),
     "rounds-batch": lambda: m.fix_rounds([opened, ev("reviewer", "CHANGES"), ev("adversarial", "FINDINGS"), opened]),
     "rounds-ci": lambda: m.fix_rounds([opened, qa_fail, ev("qa", "PASS")]),
@@ -855,7 +912,8 @@ cases = {
         [ev("reviewer", "CHANGES", "APPROVED"), blocked("observer lint: 3 new finding(s)", 2)])),
     "command": lambda: m.Deck.run_menu("Run", "/tmp/my app; $(id)", "icon").split("<code>")[1].split("</code>")[0],
     "mask-slash": lambda: m.mask_url("https://user:pa/ss?w@host:8080/v1"),
-    "mask-plain": lambda: m.mask_url("https://user:secret@host:8080/v1 http://[::1]:81/x http://h:80?x=a@b"),
+    "mask-digits": lambda: m.mask_url("https://user:123/abc@host/v1"),
+    "mask-plain": lambda: m.mask_url("https://user:secret@host:8080/v1 http://[::1]:81/x \"http://h:80?x=a\",\"b@c\""),
 }
 print(cases[sys.argv[2]]())
 PY
@@ -871,7 +929,16 @@ assert_eq "[]" "$(derived observer-other)" "AC7 another issue's block says nothi
 assert_eq "cd &#x27;/tmp/my app; \$(id)&#x27; &amp;&amp; bash ~/.talos/scripts/talos.sh run" "$(derived command)" \
   "AC1 the run command quotes the project's folder"
 assert_eq "https://[withheld]" "$(derived mask-slash)" "AC11 a password with a / or ? in it is withheld too"
-assert_eq "https://host:8080/v1 http://[::1]:81/x http://h:80?x=a@b" "$(derived mask-plain)" \
+assert_eq "https://[withheld]" "$(derived mask-digits)" "AC11 and one that starts like a port"
+assert_eq "[1]" "$(derived block)" "AC3 with no collect, an issue's last block is a Needs you row"
+assert_eq "[]" "$(derived block-merged)" "AC3 a merged issue is no longer blocked"
+assert_eq "[1]" "$(derived block-other-gate)" "AC3 another gate passing the same head does not lift the block"
+assert_eq "[]" "$(derived block-developer)" "AC3 the developer picking the issue up does"
+assert_eq "[]" "$(derived block-again)" "AC3 and so does the gate that blocked running again"
+assert_eq "[1]" "$(derived block-twice)" "AC3 a second block counts again"
+assert_eq "14" "$(derived cells)" "AC7 a stage with more verdicts shows its last 14"
+assert_eq "[0.5]" "$(derived scores)" "AC9 a score that is no number is left out of the average"
+assert_eq 'https://host:8080/v1 http://[::1]:81/x "http://h:80?x=a","b@c"' "$(derived mask-plain)" \
   "AC11 an ordinary URL keeps its host, port and query"
 assert_contains "$(q "$DASH" gate qa cells)" "observer-failed" "AC7 the Dashboard draws the observer's cell"
 assert_eq "3" "$(q "$DASH" gate pm cells | tr ' ' '\n' | grep -c skipped)" \
