@@ -77,11 +77,12 @@ def mark(markup, name):
     return markup[:end] + ' data-piece="%s"' % name + markup[end:]
 
 
-def meta_piece(updated, reload_s=30):
+def meta_piece(updated, reload_s=0):
     """The updated meta as the pages always wrote it (a literal
-    `<span class="meta">updated`), inside its data-piece wrapper."""
-    return ('<span data-piece="meta"><span class="meta">updated %s \u00b7 reloads every %d s</span></span>'
-            % (esc(updated), reload_s))
+    `<span class="meta">updated`), inside its data-piece wrapper. `reload_s` is
+    how often the page reloads itself, 0 for one that does not."""
+    return ('<span data-piece="meta"><span class="meta">updated %s%s</span></span>'
+            % (esc(updated), " \u00b7 reloads every %d s" % reload_s if reload_s else ""))
 
 
 def lanes_piece(lanes, max_lanes):
@@ -89,10 +90,10 @@ def lanes_piece(lanes, max_lanes):
             % (lanes, max_lanes or 4))
 
 
-def header_extras(deck, reload_s=30):
+def header_extras(deck):
     """The header pieces the deck adds before the theme switch: the updated
     meta and the N / M lanes-live chip."""
-    return (meta_piece(deck.now.strftime("%d %b %H:%M"), reload_s)
+    return (meta_piece(deck.now.strftime("%d %b %H:%M"))
             + lanes_piece(len(deck.lanes()), deck.max_lanes()))
 
 
@@ -168,6 +169,17 @@ def git_state_dir(root):
     return os.path.join(dotgit, "talos")
 
 
+def events_log(state, show):
+    """The events log of a checkout, "" for none, by the writers' rule
+    (pipeline-paths.sh): `events.path` as it is when absolute, else under the git
+    common dir `state` sits in, which it may not leave. With no `--show` answer
+    it is the default."""
+    path = (show.get("events.path") or ("talos/events.jsonl",))[0]
+    if not path or os.path.isabs(path):
+        return path
+    return "" if os.path.normpath(path).split(os.sep)[0] == os.pardir else os.path.join(os.path.dirname(state), path)
+
+
 def titles_dir():
     """Where `talos.sh map` caches issue titles (pipeline-meta.sh)."""
     return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.join(os.path.expanduser("~"), ".cache"),
@@ -207,12 +219,12 @@ def run_lines(argv, cwd, env=None):
     return done.stdout.decode("utf-8", "replace").splitlines()
 
 
-def show_map(root, config_sh=None):
+def show_map(root, config_sh=None, env=None):
     """`pipeline-config.sh --show`'s every line as {key: (value, layer)}: the
     default layer kept, so a panel can show a default and name it."""
     config_sh = config_sh or os.path.join(HERE, "pipeline-config.sh")
     out = {}
-    for line in run_lines(["bash", config_sh, "--show"], root):
+    for line in run_lines(["bash", config_sh, "--show"], root, env):
         fields = line.split("\t")
         if len(fields) == 3:
             out[fields[0]] = (fields[1], fields[2])
@@ -342,7 +354,7 @@ def observer_results(state):
             out[key] = found
 
     for issue in listing(root):
-        if not issue.isdigit():
+        if not re.fullmatch("[0-9]+", issue):
             continue
         for role in listing(os.path.join(root, issue)):
             folder = os.path.join(root, issue, role)
@@ -388,26 +400,28 @@ def judged(state, events, show, now):
     return judge
 
 
-def records(root, show=None):
-    """One checkout's records, read without asking the config loader: what the
-    settings page needs for its panels, from files a run already wrote."""
+def records(root, show):
+    """One checkout's records, from files a run already wrote, read by the
+    config answers (`show`) the settings page already holds."""
     state = git_state_dir(root)
-    events = read_events(os.path.join(state, "events.jsonl"))
-    return {"events": events, "judge": judged(state, events, show or {}, now_utc()),
+    events = read_events(events_log(state, show))
+    return {"events": events, "judge": judged(state, events, show, now_utc()),
             "observer_last": observer_last(observer_results(state))}
 
 
 class Project:
     """One registered checkout's records. Nothing here writes: the constructor
     only reads the files a run already left behind. `links(project)` answers the
-    provider's link shapes (talos-map.py's Links), or None."""
+    provider's link shapes (talos-map.py's Links), or None. `events` is the log
+    the caller resolved ("" for none), None to find it here; `env` is the
+    environment the config is asked in, None for this process's own."""
 
-    def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None, links=None, titles=None):
+    def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None, links=None, titles=None, env=None):
         self.slug, self.root, self.now = slug, root, now
         self.state = state or git_state_dir(root)
-        self.events = read_events(events or os.path.join(self.state, "events.jsonl"))
+        self.show = show_map(root, config_sh, env)
+        self.events = read_events(events_log(self.state, self.show) if events is None else events)
         self.observer_failed = {id(self.events[i]) for i in observer_failures(self.events)}
-        self.show = show_map(root, config_sh)
         self.stages, self.when, _ = flow_of(self.show, next_py)
         self.judge = judged(self.state, self.events, self.show, now)
         self.lanes, self.places = self.judge.lanes, self.judge.places()
@@ -429,10 +443,16 @@ class Project:
         return self.links.issue(issue) if self.links else ""
 
     def resolved(self, role):
-        """What a role runs with, from the `--show` snapshot, which has the
-        profile folded in. A run redraws the map as each stage starts, so this
-        never asks pipeline-agent.sh, which may call a model gateway."""
-        return {name: self.cfg("agents.roles.%s.%s" % (role, name)) or self.cfg("agents." + name) for name in RESOLVED_COLUMNS}
+        """What a role runs with, by pipeline-agent.sh's _rp_val: its own key,
+        else the profile it borrows, else the shared key. Read from the `--show`
+        snapshot, which has the active profile folded in. A run redraws the map
+        as each stage starts, so this never asks pipeline-agent.sh, which may
+        call a model gateway."""
+        own, other = "agents.roles.%s." % role, self.cfg("agents.roles.%s.profile" % role)
+        lent = "agents.profiles.%s." % other
+        return {name: self.cfg(own + name) or (
+            self.cfg("%sroles.%s.%s" % (lent, role, name)) or self.cfg(lent + name) if other else self.cfg("agents." + name))
+            for name in RESOLVED_COLUMNS}
 
     def running(self):
         return self.judge.run_is_going()
@@ -474,7 +494,14 @@ RANGES = (("7D", 7), ("14D", 14), ("30D", 30))
 NODE_CHIPS = 4       # issue chips one pipeline node lists before "+N more"
 NEEDS_SHOWN = 5      # blocked issues shown before the rest fold away
 FREE_SHOWN = 4       # free-slot cards the fleet draws before one line counts the rest
-RUN_COMMAND = "bash ~/.talos/scripts/talos.sh run"
+
+
+def run_command(home):
+    """The command that starts a run, with the scripts installed in `home`."""
+    script = os.path.join(home, "scripts", "talos.sh")
+    shown = home_path(script) if os.path.isfile(script) else "~/.talos/scripts/talos.sh"
+    return "bash %s run" % (shown if re.fullmatch(r"~?[\w./-]+", shown, re.ASCII) else shlex.quote(script))
+
 
 PLAY_SVG = ('<svg class="mc-ico" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">'
             '<path d="M3 1.5l7 4.5-7 4.5z" fill="currentColor"/></svg>')
@@ -537,10 +564,11 @@ def cell_state(verdict, observer_failed=False):
 
 class Deck:
     """The Mission Control deck for one scope: the fleet (no `only`) or one
-    project's Dashboard/Settings (`only` = slug)."""
+    project's Dashboard (`only` = slug). `env_of(slug)` is the environment a
+    fleet project's config is asked in."""
 
     def __init__(self, home, now, only=None, config_sh=None, next_py=None,
-                 roots=None, events=None, state=None, links=None, titles=None, scope=None):
+                 roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None):
         self.home, self.now, self.only, self.scope = home, now, only, scope
         self.entries = entries = registry(home)
         if only:
@@ -559,7 +587,8 @@ class Deck:
 
         def read(one):
             return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
-                           state=state if only else None, links=links, titles=titles)
+                           state=state if only else None, links=links, titles=titles,
+                           env=env_of(one[0]) if env_of else None)
         # Each project waits on its own config and role lookups: side by side.
         with ThreadPoolExecutor(max_workers=8) as pool:
             self.projects = list(pool.map(read, found))
@@ -730,6 +759,8 @@ class Deck:
             except OSError:
                 continue
             for name in names:
+                if not re.fullmatch("[a-z][a-z0-9-]*", name):
+                    continue  # pipeline-score.sh runs no such folder
                 found = read_json(os.path.join(folder, name, "scorer.json"), None)
                 if isinstance(found, dict):
                     out.setdefault(name, found)
@@ -786,14 +817,14 @@ class Deck:
                 % (total, EYE_SVG, esc(names[0] if len(names) == 1 else plural(len(names), "observer")), total))
 
     @staticmethod
-    def run_menu(label, root, cls):
+    def run_menu(label, root, cls, command):
         """The run control. Nothing on this server starts a run: the menu shows
         the command, and where to run it, instead of a button that cannot."""
         return ('<details class="mc-menu %s"><summary aria-label="%s">%s%s</summary><div class="mc-pop">'
                 '<p>Runs start in a terminal%s</p><code>%s</code></div></details>'
                 % (cls, esc(label), PLAY_SVG, "" if cls == "icon" else "<span>%s</span>" % esc(label),
                    ":" if root else ", in the project's folder:",
-                   esc(("cd %s && " % shlex.quote(root) if root else "") + RUN_COMMAND)))
+                   esc(("cd %s && " % shlex.quote(root) if root else "") + command)))
 
     # ── the parts ──────────────────────────────────────────────────────────
     def ticker_rows(self):
@@ -855,7 +886,7 @@ class Deck:
         return self.part("hero", '<div><p class="mc-eyebrow">%s · MISSION CONTROL</p>%s<p class="mc-lead">%s</p></div>'
                          '<div class="mc-hero-actions">%s%s</div>'
                          % (esc((self.only or "Fleet").upper()), title, line, add,
-                            self.run_menu("Run the queue", root, "wide")), cls="mc-hero")
+                            self.run_menu("Run the queue", root, "wide", run_command(self.home))), cls="mc-hero")
 
     def kpis_html(self):
         merged_days, token_days = self.merged_by_day(14), self.tokens_by_day(14)
@@ -898,7 +929,7 @@ class Deck:
                  cells(len(blocked), max(4, len(blocked)))),
             tile("queue", "blue", "Queue", str(queued), "waiting",
                  "" if self.only else plural(sum(1 for n in queues if n), "project"),
-                 "pipeline:ready, not yet picked", cells(queued, max(4, queued))),
+                 "%s, not yet picked" % (", ".join(sorted({p.cfg("issues.label_filter") for p in self.projects} - {""})) or "ready"), cells(queued, max(4, queued))),
             tile("merged", "mint", "Merged · 7d", str(merged), "PRs", delta(merged, sum(before)),
                  "best day this week: %d" % max(week), self.spark(week)),
             tile("tokens", "violet", "Tokens · 7d", value, unit, delta(tokens, sum(tbefore)),
@@ -1152,7 +1183,7 @@ class Deck:
             entry = self.entries.get(p.slug, {})
             read = parse_ts(entry.get("state_read"))
             state, tone = ("Running", "cyan") if p.running() else (
-                ("Stale", "amber") if read and (self.now - read).days > 7 else ("Idle", "dim"))
+                ("Stale", "amber") if read and self.now - read > timedelta(days=7) else ("Idle", "dim"))
             week = [e for _, e in self.last_week() if _ is p]
             needs = len(p.judge.by_state["Stuck"])
             owner, _, name = p.slug.rpartition("/")
@@ -1172,8 +1203,8 @@ class Deck:
                 % (tone, esc(p.slug), state.lower(), esc(owner), esc(name), "%s ago" % ago(last, self.now) if last else "never",
                    state, "".join("<div><dt>%s</dt><dd%s>%s</dd></div>" % (k, cls, esc(v)) for k, v, cls in figures),
                    vc(share), "%d%%" % share if merged else "—",
-                   "".join("<span>%s</span>" % esc(one) for one in (entry.get("provider") or "", p.cfg("agents.profile")) if one),
-                   links, self.run_menu("Run this project's queue", p.root, "icon"), self.forget_menu(p.slug)))
+                   "".join("<span>%s</span>" % esc(one) for one in (p.cfg("vcs.provider") or entry.get("provider") or "", p.cfg("agents.profile")) if one),
+                   links, self.run_menu("Run this project's queue", p.root, "icon", run_command(self.home)), self.forget_menu(p.slug)))
         for slug in self.gone:
             owner, _, name = slug.rpartition("/")
             cards[slug] = ('<article class="mc-project c-pink" data-project="%s" data-state="missing"><header><div><small>%s</small>'
@@ -1291,7 +1322,8 @@ def skill_rows(root, home, roles):
     for (name, scope), names in sorted(found.items()):
         below = [other for other, path in (("repo", os.path.join(root, "skills")), ("global", os.path.join(home, "skills")))
                  if ("role", "repo", "global").index(other) > ("role", "repo", "global").index(scope)
-                 and os.path.isfile(os.path.join(path, name, "SKILL.md"))]
+                 and os.path.isfile(os.path.join(path, name, "SKILL.md"))
+                 and not any(os.path.islink(os.path.join(path, *rest)) for rest in ((name,), (name, "SKILL.md")))]
         out.append({"name": name, "scope": scope, "shadowed": below,
                     "from": "role · " + ", ".join(names) if scope == "role" else scope + " skills/"})
     return out
@@ -1385,7 +1417,9 @@ def stage_row(stage, data, show):
     switched = show.get("roles.%s" % stage, ("", "default"))[0]
     off = switched.lower() in ("false", "0", "no")
     if stage == "threat":
-        on = '<span class="mc-always">%s</span>' % esc("when " + "+".join(conds) if conds else "risk areas")
+        on = '<span class="mc-always">%s</span>' % esc(
+            "off: no risk areas" if not (show.get("pipeline.risk_areas") or ("",))[0].strip()
+            else "when " + "+".join(conds) if conds else "risk areas")
     elif not switched:
         on = '<span class="mc-always">always on</span>'  # no roles.<stage> key: developer
     else:
@@ -1490,7 +1524,7 @@ def settings_panels(data):
         cards.append('<article class="mc-observer c-%s" data-observer="%s"><header><h3>%s%s</h3><span>timeout %s</span></header>'
                      '<p class="mc-pills"><em>stages</em>%s</p>%s<p class="mc-onerror">on_error %s</p><p class="mc-last">%s</p></article>'
                      % (tone, esc(name), EYE_SVG, esc(name),
-                        "%ds" % one["timeout_s"] if num(one.get("timeout_s")) and one["timeout_s"] > 0 else "default",
+                        "%ds" % one["timeout_s"] if num(one.get("timeout_s")) and one["timeout_s"] > 0 else "60s",
                         "".join('<span class="mc-stage-chip">%s</span>' % esc(s) for s in (stages if isinstance(stages, list) else [stages or "*"])),
                         '<ul class="mc-rules"><li>on_findings</li>%s</ul>' % rules if rules else "",
                         esc(one.get("on_error") or "default"), esc(last)))

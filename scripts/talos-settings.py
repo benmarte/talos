@@ -450,6 +450,29 @@ def field_html(kind, row_type, value, below):
     return '<input type="text" value="%s" placeholder="%s">' % (esc(text), esc(hint))
 
 
+# pipeline-notify.sh's lookups, answered by name: the repo .env's allowed names,
+# then each secret by talos_secret_load, with the config values in SINK_<key>.
+SINKS_SH = r'''
+. "$1" || exit 1
+cfg() { local v="SINK_${1//./_}"; printf '%s' "${!v:-}"; }
+top="$(git rev-parse --show-toplevel 2>/dev/null)"
+talos_dotenv_load "${top:-$PWD}/.env"
+found() { [ -z "$2" ] || echo "$1"; }
+load() { local said="$1"; shift; talos_secret_load "$@" && echo "$said"; }
+load slack-hook SLACK_WEBHOOK_URL notifications.slack.webhook url
+load discord-hook DISCORD_WEBHOOK_URL notifications.discord.webhook url
+load teams-hook TEAMS_WEBHOOK_URL notifications.teams.webhook url
+load slack-token SLACK_BOT_TOKEN notifications.slack.bot_token
+load discord-token DISCORD_BOT_TOKEN notifications.discord.bot_token
+load buzz-key BUZZ_BOT_PRIVATE_KEY notifications.buzz.bot_key
+load buzz-relay BUZZ_RELAY_URL || found buzz-relay "${PIPELINE_BUZZ_RELAY:-$(cfg notifications.buzz_relay)}"
+found slack-channel "${PIPELINE_SLACK_CHANNEL:-$(cfg notifications.slack_channel)}"
+found discord-channel "${PIPELINE_DISCORD_CHANNEL:-$(cfg notifications.discord_channel)}"
+found buzz-channel "${PIPELINE_BUZZ_CHANNEL:-$(cfg notifications.buzz_channel)}"
+exit 0
+'''
+
+
 class Config:
     """One page's view: the schema table and the files of one scope."""
 
@@ -485,20 +508,22 @@ class Config:
     def _resolver_scope(self):
         """(env, cwd, tmp) the page asks the loaders in: a project page in the
         checkout itself, so the projects.<slug> layer (#1209), the active
-        profile and the environment a run would see all apply; a global or fleet
-        page in an empty directory outside any repo, with the PIPELINE_CONFIG
-        pointer (which names one checkout's file) removed. `tmp` is non-empty
+        profile and the environment a run would see all apply, with
+        PIPELINE_CONFIG naming the file this project was registered or started
+        with; a global or fleet page in an empty directory outside any repo. `tmp` is non-empty
         only when this call made one, and its caller removes it. None, with the
         reason appended to self.problems, when there is nowhere to run."""
         root = self.project.root if self.project and os.path.isdir(self.project.root) else ""
         env, cwd, tmp = dict(os.environ), root, ""
+        env.pop("PIPELINE_CONFIG", None)  # it names one checkout's file, maybe not this page's
+        if root and self.project.pointed:
+            env["PIPELINE_CONFIG"] = os.path.abspath(self.project.path)
         if not cwd:
             try:
                 cwd = tmp = tempfile.mkdtemp(prefix="talos-settings-scope-")
             except OSError as error:
                 self.problems.append("no directory to ask the config resolver in: %s" % error)
                 return None
-            env.pop("PIPELINE_CONFIG", None)  # that pointer names one checkout
             env["GIT_CEILING_DIRECTORIES"] = cwd  # and no parent repo stands in
         return env, cwd, tmp
 
@@ -1441,7 +1466,7 @@ class Config:
         stopped = {n for n in judge.blocked if n in grants and next(
             e["event"] for e in reversed(judge.by_issue[n]) if e.get("event") in ("blocked", "budget-blocked")) == "budget-blocked"} if judge else set()
         staged = sorted(set(judge.by_state["In progress"]) | judge.live_issues | set(judge.pr_issues) - judge.merged | stopped) if judge else []
-        sinks = self.sinks(value, [os.path.join(os.path.dirname(self.global_path), ".env")] + ([os.path.join(root, ".env")] if root else []))
+        sinks = self.sinks(value, root if root and os.path.isdir(root) else "")
         home = os.path.dirname(self.global_path)
         return talos_mission_control.settings_panels({
             "slug": slug or "", "show": shown, "profiles": self.profile_facts(rec["events"]), "active": self.active,
@@ -1461,34 +1486,26 @@ class Config:
             if root and os.path.isdir(root) else [],
             "live": self.live_issue() is not None if self.project else False})
 
-    @staticmethod
-    def sinks(value, dotenvs):
-        """{sink: "configured" | what is missing}, by pipeline-notify.sh's rule: a
-        webhook, or a bot key with its channel. Of an .env file only the names
-        that are set are read, never a value."""
-        named = set()
-        for path in dotenvs:
-            try:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    named.update(re.findall(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=[\"']?[^\s\"'#]", f.read(), re.M))
-            except OSError:
-                pass
+    def sinks(self, value, root):
+        """{sink: "configured" | what is missing}. pipeline-secrets.sh itself
+        looks each secret up, as it does for pipeline-notify.sh, in a child that
+        answers with the names it found: no value comes back here."""
+        refs = {key.replace(".", "_"): value(key).split(" ")[0] for key in self.rows if key.startswith("notifications.")}
+        env = dict(os.environ, TALOS_HOME=os.path.dirname(self.global_path), **{"SINK_" + k: v for k, v in refs.items()})
+        asked = run_resolver(["bash", "-c", SINKS_SH, "sinks", os.path.join(HERE, "pipeline-secrets.sh")], root or "/", env)
+        if asked is None or asked[0] != 0:
+            return dict.fromkeys(("slack", "discord", "teams", "buzz"), "could not be checked")
+        there = set(asked[1].split())
 
-        def has(env, *keys):
-            return bool(os.environ.get(env) or env in named or any(value(key) for key in keys))
-
-        def bot(name, token):
-            hook = has("%s_WEBHOOK_URL" % name.upper(), "notifications.%s.webhook" % name)
-            channel = has("PIPELINE_%s_CHANNEL" % name.upper(), "notifications.%s_channel" % name)
-            return "configured" if hook or (channel and token) else \
-                "channel set, no key found" if channel else "not configured"
-        buzz = {"channel": has("PIPELINE_BUZZ_CHANNEL", "notifications.buzz_channel"),
-                "key": has("BUZZ_BOT_PRIVATE_KEY", "notifications.buzz.bot_key"),
-                "relay": has("BUZZ_RELAY_URL", "notifications.buzz_relay") or has("PIPELINE_BUZZ_RELAY")}
-        lacks = [name for name, there in buzz.items() if not there]
-        return {"slack": bot("slack", has("SLACK_BOT_TOKEN", "notifications.slack.bot_token")),
-                "discord": bot("discord", has("DISCORD_BOT_TOKEN", "notifications.discord.bot_token")),
-                "teams": "configured" if has("TEAMS_WEBHOOK_URL", "notifications.teams.webhook") else "not configured",
+        def sink(name):
+            if name + "-hook" in there or {name + "-token", name + "-channel"} <= there:
+                return "configured"
+            if name + "-channel" in there:
+                return "channel set, no key found"
+            return "its secret was not found" if refs.get("notifications_%s_webhook" % name) or refs.get(
+                "notifications_%s_bot_token" % name) else "not configured"
+        lacks = [part for part in ("channel", "key", "relay") if "buzz-" + part not in there]
+        return {"slack": sink("slack"), "discord": sink("discord"), "teams": sink("teams"),
                 "buzz": "configured" if not lacks else "not configured" if len(lacks) == 3 else "no %s found" % " or ".join(lacks),
                 "cmd": "configured" if value("notifications.cmd") else "not configured"}
 
@@ -1673,9 +1690,19 @@ def fleet_page(scope):
     body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
     config.problems.append(problem)
     talos_map = talos_settings_save.load_map()
+    entries = talos_settings_projects.registry(config.global_path)[0]
+    # A variable of this process that names one checkout's file, repository,
+    # board or label says nothing about the other projects.
+    theirs = {"PIPELINE_CONFIG"} | {row.env for row in scope.table if row.scope == "repo"}
+    shared = {k: v for k, v in os.environ.items() if k not in theirs}
+
+    def env_of(slug):
+        project = talos_settings_projects.resolve(scope, entries, slug)
+        return dict(shared, PIPELINE_CONFIG=os.path.abspath(project.path)) if project and project.pointed else shared
     deck = talos_mission_control.Deck(
         os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
-        links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope)
+        links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,
+        env_of=env_of)
     body = deck.fleet_parts(
         '<details class="mc-legacy"><summary>Earlier fleet layout</summary>' + body + '</details>')
     return config.document("Talos projects", scope, body, editable=False, page="fleet",

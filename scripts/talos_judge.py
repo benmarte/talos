@@ -212,7 +212,8 @@ def open_blocks(events, listed=None, since=None):
     collect, `listed` is its blocked issues and `since` its time: the log goes
     on from there. The other gates go on after one blocks, so a later stage
     alone lifts nothing: a merge or a close does, and so does the developer, or
-    the stage that blocked, starting or passing again. `hard` is False for a
+    the stage that blocked, starting or passing again. A block no stage's verdict
+    led to (a failed merge) is the run's own: any stage it starts next ends it. `hard` is False for a
     failing review or QA verdict, which a run still going answers by itself."""
     out, said, failed, by = {}, {}, {}, {}
 
