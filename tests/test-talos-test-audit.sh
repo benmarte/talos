@@ -430,14 +430,15 @@ assert_contains "$(gopkgs_audit)" "ticket-file a/auto/stop_on_error_inventory_17
 
 # ── AC32-AC33 proposed names, and Go architecture words ────────────────────────
 REPON="$SANDBOX/names"
-mkdir -p "$REPON/js" "$REPON/tsx" "$REPON/py" "$REPON/pys" "$REPON/x86" "$REPON/s390" "$REPON/both" || exit 1
+mkdir -p "$REPON/js" "$REPON/tsx" "$REPON/py" "$REPON/pys" "$REPON/x86" "$REPON/s390" "$REPON/both" "$REPON/n" || exit 1
 cd "$REPON" || exit 1
 git init -q -b main
 git config user.email t@t.invalid
 git config user.name t
 for f in js/login_1234.spec.ts tsx/cart-1234.test.tsx py/test_root_101.py pys/retry_1802_test.py \
          x86/dial_386_test.go x86/dial_1771_test.go s390/dial_s390x_test.go s390/dial_1772_test.go \
-         both/dial_386_1234_test.go; do
+         both/dial_386_1234_test.go n/dial_1234_386_test.go n/dial_1234_linux_386_test.go \
+         n/dial_1234_arm64_test.go; do
   printf '// fixture\n' > "$f"
 done
 git add -A && git commit -qm fixture || exit 1
@@ -456,5 +457,12 @@ assert_contains "$OUT" "ticket-file s390/dial_1772_test.go target=s390/dial_s390
   "AC33 dial_s390x_test.go is a fold candidate"
 assert_contains "$OUT" "ticket-file both/dial_386_1234_test.go " \
   "AC33 a ticket number beside an architecture word is still ticket-named"
+
+assert_contains "$OUT" "ticket-file n/dial_1234_386_test.go target=new:n/dial_386_test.go" \
+  "AC61 a 386 constraint is kept and only the ticket number goes"
+assert_contains "$OUT" "ticket-file n/dial_1234_linux_386_test.go target=new:n/dial_linux_386_test.go" \
+  "AC61 a linux_386 constraint is kept and only the ticket number goes"
+assert_contains "$OUT" "ticket-file n/dial_1234_arm64_test.go target=new:n/dial_arm64_test.go" \
+  "AC62 an arm64 file is proposed as before"
 
 finish
