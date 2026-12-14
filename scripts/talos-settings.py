@@ -1511,10 +1511,8 @@ class Config:
 
     @staticmethod
     def deck_layer(found):
-        """A Found's layer by the name the deck's legend gives it: the file that
-        holds the value, a profile body counted under the file it is in."""
-        return {"project": "repo", "project-profile": "repo", "profile": "global", "user-project-profile": "user-project",
-                "derived": "default", "unavailable": "default"}.get(found.layer.partition(":")[0], found.layer.partition(":")[0])
+        """A Found's layer by the name the deck's legend gives it."""
+        return talos_mission_control.layer_name(found.layer)
 
     def profile_facts(self, events):
         """[{name, runner, ...}] for the deck's profile cards (AC11): each value

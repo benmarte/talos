@@ -99,18 +99,23 @@ def header_extras(deck):
 
 def mask_url(value):
     """A URL's user info removed, as the settings page shows an endpoint: the
-    deck never prints a credential the loader holds."""
-    shown = re.sub(r"(://)[^/?]*@", r"\1", str(value or ""))
-    # A "port" that is no number, or has an @ after it, starts a password that
-    # holds a / or ?.
-    return re.sub(r"""(://)[^/?#\s:\[\]]+:(?!\d+(?![\w.-])[^\s"'@]*(?:[\s"']|$))\S*""", r"\1[withheld]", shown)
+    deck never prints a credential the loader holds. Where that does not apply
+    and an @ still follows the ://, a password holding a / or ? may be there, so
+    the rest is withheld. A URL ends at the next :// or the `","` of a list."""
+    def one(found):
+        info, rest = found.group(1), found.group(2)
+        return "://" + (rest if info or "@" not in rest else "[withheld]")
+    return re.sub(r"""://([^/?]*@)?((?:(?!://|["']\s*,\s*["']).)*)""", one, str(value or ""), flags=re.S)
 
 
 def shown_value(key, value):
-    """A resolved value as the settings page lists it. runner_args goes to a
-    runner's command line and may hold a literal key, so it is only counted."""
+    """A resolved value as the settings page lists it. runner_args and
+    notifications.cmd go to a command line and may hold a literal key, so the
+    first is only counted and the second only said to be set."""
     if value and key.rsplit(".", 1)[-1] == "runner_args":
         return plural(len(value.split("\\n")), "argument")
+    if value and key == "notifications.cmd":
+        return "set"
     return mask_url(value)
 
 
@@ -726,7 +731,8 @@ class Deck:
         stage: `stage_complete`, whose PASS only says the command ended, then the
         role's own event with the gate's verdict. The second is the verdict; docs
         and pm finish with none, which is a pass. The first counts only when the
-        command failed and no own event followed, or the stage never writes one.
+        command failed and no own event followed, or that project's issue has no
+        own event for the stage.
         An issue that merged without a conditional stage's verdict skipped it."""
         own, ended, merged = [], {}, []
         for at, (p, e) in enumerate(self.all_events):
@@ -744,7 +750,9 @@ class Deck:
                 own.append((at, p, e, state))
                 if ended.get(key):
                     ended[key].pop()
-        left = [one for rows in ended.values() for one in rows if one[3] and (one[3] != "pass" or not own)]
+        owned = {(p.slug, e.get("issue")) for _, p, e, _ in own}
+        left = [one for key, rows in ended.items() for one in rows
+                if one[3] and (one[3] != "pass" or key not in owned)]
         ran = own + left
         seen = {(p.slug, e.get("issue")) for _, p, e, _ in ran}
         ran += [(at, p, e, "skipped") for at, p, e in merged if (p.slug, e["issue"]) not in seen]
@@ -1336,6 +1344,14 @@ def home_path(path):
     return "~" + path[len(home):] if home and path.startswith(home + "/") else path
 
 
+def layer_name(layer):
+    """A loader layer by the name the legend gives it: the file that holds the
+    value, a profile body counted under the file it is in."""
+    name = layer.partition(":")[0]
+    return {"project": "repo", "project-profile": "repo", "profile": "global", "user-project-profile": "user-project",
+            "derived": "default", "unavailable": "default"}.get(name, name)
+
+
 def layer_badge(layer):
     """The badge naming the layer a value comes from (the rail's legend)."""
     return '<i class="mc-badge o-%s">%s</i>' % (esc(layer), esc(layer))
@@ -1477,6 +1493,7 @@ def settings_panels(data):
     for key, label, unset in (("agents.profile", "Active profile", "none"), ("agents.model", "Model", "session default"),
                               ("issues.max_parallel", "Max parallel", "-"), ("execution.isolation", "Isolation", "-")):
         value, layer = show.get(key, ("", "default"))
+        layer = layer_name(layer)
         facts.append('<div class="mc-fact o-%s" data-fact="%s" data-layer="%s"><span>%s</span><b>%s</b>%s</div>'
                      % (esc(layer), key, esc(layer), label, esc(value or unset), layer_badge(layer)))
     out.append(part("facts", '<h2>What runs %s</h2><div class="mc-facts">%s</div>'
@@ -1581,8 +1598,9 @@ def settings_panels(data):
                     'aria-label="Filter keys" data-filter="resolved" aria-controls="resolved-values" placeholder="filter keys">'
                     '<div class="mc-scroll" tabindex="0" role="region" aria-label="Resolved values"><table id="resolved-values">%s</table></div>'
                     % "".join('<tr data-resolved-key="%s" data-resolved-layer="%s"><th scope="row">%s</th><td>%s</td>'
-                              '<td class="o-%s">%s</td></tr>' % (esc(k), esc(v[1]), esc(k), esc(shown_value(k, v[0])), esc(v[1]), esc(v[1]))
-                              for k, v in sorted(show.items())), cls="mc-panel half deep"))
+                              '<td class="o-%s">%s</td></tr>' % (esc(k), esc(layer), esc(k), esc(shown_value(k, value)), esc(layer), esc(layer))
+                              for k, value, layer in ((k, v[0], layer_name(v[1])) for k, v in sorted(show.items()))),
+                    cls="mc-panel half deep"))
 
     # Skills: the winning skill per name and the ones it shadows.
     out.append(part("skills", '<h2>Skills</h2><p class="mc-sub">One skill per name: role, then repo, then global wins.</p><ul>%s</ul>'
