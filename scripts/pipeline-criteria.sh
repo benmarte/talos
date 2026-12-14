@@ -509,9 +509,11 @@ for aid, kind, i, a, b in parse_criteria(lines)[0]:
 # matched whole against NAME (a subtest is `Parent/name`, never its last
 # segment), the duration is ignored, and a `--- SKIP:` or `=== RUN` line is no
 # result. Vitest and Jest result lines (#1400): `✓`/`√` pass, `×`/`✕` fail, at
-# any indent; NAME must equal one or more whole ` > ` segments in a row, the
-# trailing duration ignored; skipped and todo lines carry other marks. LC_ALL=C:
-# the marks are matched as bytes, and stray bytes in the output stop no awk.
+# any indent; NAME must equal one or more whole ` > ` segments in a row;
+# skipped and todo lines carry other marks. A trailing `12ms` (Vitest) or
+# `(5 ms)` (Jest) may be a duration or the end of the test's own name, so the
+# line is matched both with and without it. LC_ALL=C: the marks are matched as
+# bytes, and stray bytes in the output stop no awk.
 _label_state() {
   [ -n "$1" ] || return 0
   NAME="$1" LC_ALL=C awk '
@@ -526,8 +528,9 @@ _label_state() {
       }
       if (match(s, /^(✓|√|×|✕)[ \t]+/)) {
         label = substr(s, RLENGTH + 1); sub(/[ \t\r]+$/, "", label)
-        sub(/[ \t]+([0-9]+ms|[0-9]+[.][0-9]+s|[(][0-9]+([.][0-9]+)? ?m?s[)])$/, "", label)
-        if (index(" > " label " > ", " > " ENVIRON["NAME"] " > ")) {
+        bare = label; sub(/[ \t]+([0-9]+ms|[(][0-9]+([.][0-9]+)? ?m?s[)])$/, "", bare)
+        want = " > " ENVIRON["NAME"] " > "
+        if (index(" > " label " > ", want) || index(" > " bare " > ", want)) {
           if (s ~ /^(×|✕)/) failed = 1; else passed = 1
         }
         next

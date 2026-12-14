@@ -27,8 +27,8 @@ issue comment starting
   `AC1`, `AC2`, ...) and end it with a marker: `(test)` when a test can prove it,
   `(same: <why>)` when it pins behaviour that must not change,
   `(covered: <test name>)` when an existing test proves it: the name is its
-  `ok <name>` label, its Go `--- PASS:` path, or whole ` > ` segments (a test or
-  `describe` block) of a Vitest or Jest result line; commas list several names
+  `ok <name>` label, its Go `--- PASS:` path, its Jest test name, or whole
+  ` > ` segments (a test or `describe` block) of a Vitest line; commas list several names
   (QA checks it at head only; its file goes on `Tests:`), or
   `(prose: <reason>)` when it cannot (a doc wording, a process rule, a visual
   judgement with no harness). The developer writes one failing

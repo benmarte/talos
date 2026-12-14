@@ -180,7 +180,7 @@ FAIL covered head=missing rc=1
 PASS covered green@head rc=0
 FAIL covered head=missing rc=1" "$(
   covered 'Button' ' ✓ b.test.tsx > Button > renders 1ms
- ×b.test.tsx > Button > clicks 2ms
+ × b.test.tsx > Button > clicks 2ms
 '
   covered 'refetches' "$V"
   covered 'adds numbers' ' ↓ b.test.ts > adds numbers
