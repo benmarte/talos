@@ -342,7 +342,7 @@ assert_eq "$BEFORE_N" "$(n_creates)" "AC12 a usage error files nothing"
 # Two Go packages plus a third with no behaviour word, and a directory whose
 # files share only words that name a kind of test.
 REPOG="$SANDBOX/gopkgs"
-mkdir -p "$REPOG/a/assist" "$REPOG/a/auto" "$REPOG/a/conn" "$REPOG/k" || exit 1
+mkdir -p "$REPOG/a/assist" "$REPOG/a/auto" "$REPOG/a/conn" "$REPOG/k" "$REPOG/z" "$REPOG/l" || exit 1
 cd "$REPOG" || exit 1
 git init -q -b main
 git config user.email t@t.invalid
@@ -350,7 +350,10 @@ git config user.name t
 for f in a/assist/collect_dbtest_test.go a/auto/stop_on_error_inventory_1770_dbtest_test.go \
          a/conn/dial_dbtest_test.go a/conn/issue_1801_dbtest_test.go \
          k/test_beta_live_e2e.py k/test_alpha_live_e2e_1901.py \
-         k/test_retry.py k/test_retry_live_1902.py; do
+         k/test_retry.py k/test_retry_live_1902.py \
+         z/zone_dbtest_test.go z/zone_test.go z/zone_edge_1770_test.go \
+         z/retry.e2e.test.ts z/retry.test.ts z/retry_1771.test.ts \
+         l/retry_linux_1770_test.go l/dial_darwin1771_test.go l/poll_1772_windows_test.go; do
   printf '// fixture\n' > "$f"
 done
 git add -A && git commit -qm fixture || exit 1
@@ -375,6 +378,18 @@ assert_contains "$OUT" "ticket-file k/test_alpha_live_e2e_1901.py target=new:k/t
   "AC23 live, e2e and test match nothing, and stay in the proposed name"
 assert_contains "$OUT" "ticket-file k/test_retry_live_1902.py target=k/test_retry.py" \
   "AC23 a shared behaviour word still matches"
+
+assert_contains "$OUT" "ticket-file z/zone_edge_1770_test.go target=z/zone_test.go" \
+  "AC23 on an equal match the file of the same kind of test wins over a tagged one"
+assert_contains "$OUT" "ticket-file z/retry_1771.test.ts target=z/retry.test.ts" \
+  "AC23 on an equal match a unit file does not fold into the e2e one"
+
+assert_contains "$OUT" "ticket-file l/retry_linux_1770_test.go target=new:l/retry_linux_cases_test.go" \
+  "AC22 dropping the ticket number adds no Go OS build constraint"
+assert_contains "$OUT" "ticket-file l/dial_darwin1771_test.go target=new:l/dial_darwin_cases_test.go" \
+  "AC22 dropping glued digits adds no Go OS build constraint"
+assert_contains "$OUT" "ticket-file l/poll_1772_windows_test.go target=new:l/poll_windows_test.go" \
+  "AC22 a constraint the name already has is kept"
 
 assert_contains "$OUT" "ticket-file a/conn/issue_1801_dbtest_test.go target=new:a/conn/test-uncategorized.go" \
   "AC24 a name with no behaviour word is uncategorized in its own directory, dbtest matching nothing"
