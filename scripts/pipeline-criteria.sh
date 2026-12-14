@@ -380,15 +380,22 @@
 #                                 one per candidate whose basename without its
 #                                 extension carries a run of 3+ digits (a test
 #                                 named after a ticket). <target> is the
-#                                 non-ticket candidate sharing the longest
-#                                 contiguous stem-token run with it (a stem is
-#                                 the lowercased basename tokens, without the
-#                                 leading `test`/`tests` and without any
-#                                 all-digit token; ties go to the alphabetically
-#                                 first path), or `new:` plus the sibling path
-#                                 it should become (`new:tests/test-alpha.sh`),
-#                                 `new:...test-uncategorized...` when its stem
-#                                 is empty
+#                                 non-ticket candidate in the same directory
+#                                 sharing the longest contiguous stem-token run
+#                                 with it (a stem is the lowercased basename
+#                                 tokens, without the leading `test`/`tests` and
+#                                 without any all-digit token; ties go to the
+#                                 alphabetically first path). Words that name a
+#                                 kind of test never count for a match: `test`,
+#                                 `tests`, `spec`, `dbtest`, `e2e`, `live`,
+#                                 `integration`, `unit`, `issue`, `ticket`,
+#                                 `bug`. With no match <target> is `new:` plus
+#                                 the sibling path it should become: a Go file
+#                                 keeps its own name without the ticket number
+#                                 (`new:pkg/retry_dbtest_test.go`), any other
+#                                 language gets `new:tests/test-alpha.sh`, and
+#                                 `new:...test-uncategorized...` when no
+#                                 behaviour word is left
 #         ticket-func <path> <name>
 #                                 one per column-0 top-level test def (the same
 #                                 regexes) whose own name carries `AC`+a digit or
@@ -414,6 +421,9 @@
 #       negative N, an unknown flag or a positional argument is usage (exit 2).
 #       The body of a filed issue carries the three fold criteria as prose
 #       checklist lines, so the issue is a spec the developer can be held to.
+#       For a `test-uncategorized` target the title and first paragraph say to
+#       pick the feature file for each listed file instead of naming that path;
+#       the `**Tests:**` line and the marker keep the target.
 #
 # Exit codes: 0 ok, 1 a failing report or an unreadable/empty input, 2 usage, 3 no usable runner, 4 an unusable spec, 5 a broken environment (qa-run).
 set -uo pipefail
@@ -2680,7 +2690,7 @@ for it in issues:
 # run -- folding tests is the owner's decision, never this verb's.
 cmd_test_audit() {
   local file_issues="" max=5 max_given="" groups target count files open title body url
-  local tmpd rc=0 n=0 folded
+  local tmpd rc=0 n=0 folded intro lead dir
   while [ $# -gt 0 ]; do
     case "$1" in
       --file-issues) file_issues=1 ;;
@@ -2723,9 +2733,20 @@ cmd_test_audit() {
       continue
     fi
     body="$tmpd/body.$n"
+    title="test suite cleanup: fold $count ticket-named test files into $target"
+    intro="found $count ticket-named test file(s) that fold into $target."
+    lead="Fold these files into the target, one test per behaviour:"
+    # A placeholder, not a file to create: ask for the feature file instead.
+    case "$target" in
+      new:test-uncategorized*|new:*/test-uncategorized*)
+        dir="$(dirname "${target#new:}")"
+        title="test suite cleanup: pick the feature file for each of $count ticket-named test files in $dir"
+        intro="found $count ticket-named test file(s) in $dir whose names say no behaviour: pick the feature file for each listed file."
+        lead="Fold each file into the feature file you pick for it, one test per behaviour:" ;;
+    esac
     {
-      printf 'The test-suite audit (`talos.sh test-audit`) found %s ticket-named test file(s) that fold into %s.\n\n' "$count" "$target"
-      printf 'Fold these files into the target, one test per behaviour:\n'
+      printf 'The test-suite audit (`talos.sh test-audit`) %s\n\n' "$intro"
+      printf '%s\n' "$lead"
       # The group's tab-separated file list, one markdown bullet per file.
       folded="${files//$'\t'/$'\n'- }"
       printf -- '- %s\n' "$folded"
@@ -2735,7 +2756,6 @@ cmd_test_audit() {
       printf -- '- [ ] AC3 (prose: no assertion is dropped unless the PR names it as an exact duplicate)\n'
       printf '\n<!-- talos:test-audit target=%s -->\n' "$target"
     } > "$body"
-    title="test suite cleanup: fold $count ticket-named test files into $target"
     if ! url="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" create-issue "$title" "$body")"; then
       echo "pipeline-criteria: test-audit: create-issue failed for $target" >&2
       rc=1

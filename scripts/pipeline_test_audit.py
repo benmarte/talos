@@ -36,6 +36,11 @@ _SPLIT = re.compile(r"[^a-z0-9]+")      # the stem's token separator
 _TICKET = re.compile(r"\d{3,}")         # a run of 3+ digits: a ticket reference
 _FLAG = re.compile(r"AC\d|\d{3,}")      # a test named after a criterion or issue
 _HEAD_BYTES = 8192                      # the NUL-byte sniff window
+# Words that name a kind of test, not a behaviour: they never match two files.
+_KIND_WORDS = frozenset(("test", "tests", "spec", "dbtest", "e2e", "live",
+                         "integration", "unit", "issue", "ticket", "bug"))
+# A ticket number standing alone between separators, with the one before it.
+_LONE_TICKET = re.compile(r"(^|[_.-])\d{3,}(?=$|[_.-])")
 
 
 def repo_root():
@@ -113,31 +118,49 @@ def longest_run(a, b):
     return best
 
 
+def behaviour_words(tokens):
+    """The stem tokens that say what a test covers. A ticket number glued to a
+    kind word (`bug1801`) does not turn it into a behaviour."""
+    bare = ((t, _TICKET.sub("", t)) for t in tokens)
+    return [t for t, b in bare if b and b not in _KIND_WORDS]
+
+
 def proposed_target(rel):
     """The `new:` sibling a ticket-named file with no fold target would become.
-    dirname, not rsplit: a repo-root path has no "/", and its own name is not
-    a directory."""
+    A Go file keeps its own name without the ticket number, so it stays a
+    `_test.go` file Go runs. dirname, not rsplit: a repo-root path has no "/",
+    and its own name is not a directory."""
     d = os.path.dirname(rel)
     d = d + "/" if d else ""
+    base, ext = os.path.splitext(os.path.basename(rel))
     s = stem(rel)
-    name = "test-" + "-".join(s) if s else "test-uncategorized"
-    return "new:%s%s%s" % (d, name, os.path.splitext(rel)[1])
+    if not behaviour_words(s):
+        name = "test-uncategorized"
+    elif ext == ".go":
+        name, lone = _LONE_TICKET.subn("", base)
+        if not lone:  # glued to a word: drop the digits themselves
+            name = _TICKET.sub("", base)
+        name = name.strip("_.-")
+    else:
+        name = "test-" + "-".join(s)
+    return "new:%s%s%s" % (d, name, ext)
 
 
 def target_of(rel, candidates):
-    """The non-ticket candidate sharing the longest contiguous stem-token run
-    with `rel` (at least one token; ties go to the alphabetically first path),
-    else the proposed `new:` sibling."""
-    s = stem(rel)
+    """The non-ticket candidate in `rel`'s own directory sharing the longest
+    contiguous run of behaviour words with it (at least one; ties go to the
+    alphabetically first path), else the proposed `new:` sibling. Same directory
+    only: a test cannot move into another package's file (#1390)."""
+    s = behaviour_words(stem(rel))
+    here = os.path.dirname(rel)
     best_len, best = 0, None
-    if s:
-        for path in sorted(candidates):
-            n = longest_run(s, candidates[path])
-            if n > best_len:
-                best_len, best = n, path
-        if best_len >= 1:
-            return best
-    return proposed_target(rel)
+    for path in sorted(candidates):
+        if os.path.dirname(path) != here:
+            continue
+        n = longest_run(s, behaviour_words(candidates[path]))
+        if n > best_len:
+            best_len, best = n, path
+    return best if best else proposed_target(rel)
 
 
 def flagged_funcs(data):
