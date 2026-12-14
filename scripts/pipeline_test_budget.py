@@ -7,9 +7,10 @@ adds no classifier of its own beyond "which new file is a browser spec".
 
 Usage: python3 -I pipeline_test_budget.py < unified.diff
 The rules come from the environment, set by `pipeline-criteria.sh test-budget`:
-TALOS_BUDGET_RATIO, _FILES, _FUNCS, _SPECS (empty or `true`), _JOURNEYS (one
-path per line). Prints one `over <rule> ...` line per violation; exit 0 within
-budget, 1 over.
+TALOS_BUDGET_RATIO (a number; `0` turns the ratio rule off), _FREE (the number
+of added test lines the ratio rule ignores before it judges anything, #1405),
+_FILES, _FUNCS, _SPECS (empty or `true`), _JOURNEYS (one path per line). Prints
+one `over <rule> ...` line per violation; exit 0 within budget, 1 over.
 """
 import os
 import re
@@ -56,13 +57,14 @@ def judge(d, env):
     ratio = env.get("TALOS_BUDGET_RATIO", "")
     if ratio:
         limit = float(ratio)
-        if d["prod_lines"]:
-            if d["test_lines"] > limit * d["prod_lines"]:
-                out.append("over ratio test-lines=%d prod-lines=%d max=%s"
-                           % (d["test_lines"], d["prod_lines"], ratio))
-        elif d["test_lines"] > d["test_removed"]:
-            out.append("over ratio test-lines=%d prod-lines=0 removed=%d max=%s"
-                       % (d["test_lines"], d["test_removed"], ratio))
+        free = float(env.get("TALOS_BUDGET_FREE", "") or 0)
+        # A ratio of 0 turns the rule off (#1405). A PR that adds no production
+        # line is never judged by it: adding missing tests is work of its own
+        # (AC63). The first `free` added test lines are ignored, so a normal
+        # change is not judged until it is big enough to ask about (AC61).
+        if limit > 0 and d["prod_lines"] and d["test_lines"] > free and d["test_lines"] > limit * d["prod_lines"]:
+            out.append("over ratio test-lines=%d prod-lines=%d max=%s"
+                       % (d["test_lines"], d["prod_lines"], ratio))
     if env.get("TALOS_BUDGET_FILES") == "true":
         out += ["over ticket-file %s target=%s" % f for f in ticket_files(d["new_test_files"])]
     if env.get("TALOS_BUDGET_FUNCS") == "true":

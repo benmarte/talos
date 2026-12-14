@@ -1862,8 +1862,12 @@ def _validate_budget(key, value):
     name = key.rsplit(".", 1)[-1]
     if name == "max_test_to_prod_ratio":
         ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
-              and 0 < value < float("inf"))
-        want = "a positive number"
+              and 0 <= value < float("inf"))
+        want = "a number (0 turns the ratio rule off)"
+    elif name == "free_test_lines":
+        ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+              and 0 <= value < float("inf"))
+        want = "a number of lines (0 judges from the first test line)"
     elif name == "override_label":
         ok = (isinstance(value, str) and value != "" and value.strip() == value
               and "," not in value and "\n" not in value)
@@ -2030,7 +2034,7 @@ def _dump(env_keys, secrets_path):
         for _jkey in [k for k in flat if (k + ".").startswith("tests.e2e_journeys.")]:
             del flat[_jkey]
 
-    for _bname in ("max_test_to_prod_ratio", "forbid_ticket_named_files",
+    for _bname in ("max_test_to_prod_ratio", "free_test_lines", "forbid_ticket_named_files",
                    "forbid_ticket_named_funcs", "browser_specs_only_for_journeys",
                    "override_label"):
         _bkey = "tests.budget." + _bname

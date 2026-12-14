@@ -370,10 +370,17 @@
           "properties": {
             "max_test_to_prod_ratio": {
               "type": "number",
+              "default": 3.0,
+              "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+            },
+            "free_test_lines": {
+              "type": "number",
+              "default": 100.0,
               "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
             },
             "forbid_ticket_named_files": {
               "type": "boolean",
+              "default": true,
               "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
             },
             "forbid_ticket_named_funcs": {
