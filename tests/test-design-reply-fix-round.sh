@@ -64,6 +64,12 @@ comments() {
 a = sys.argv[2:]
 print(json.dumps({"comments": [{"author": {"login": "owner" if i < len(a) - 1 else sys.argv[1]}, "body": b} for i, b in enumerate(a)]}))' "$@" > "$STUB_DIR/read-comments.12"
 }
+# comments_by <login> <body> ...: explicit author per comment.
+comments_by() {
+  python3 -I -c 'import json, sys
+a = sys.argv[1:]
+print(json.dumps({"comments": [{"author": {"login": a[i]}, "body": a[i + 1]} for i in range(0, len(a), 2)]}))' "$@" > "$STUB_DIR/read-comments.12"
+}
 go() { TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 bash "$GS/talos.sh" run --issue 9 --max-iterations 1 > /dev/null 2>&1; }
 
 REV="$(said reviewer "**Review:** CHANGES — 1 finding
@@ -79,7 +85,7 @@ fixture false blocked; comments owner "$REV" "$Q" "$REPLY"; go
 assert_eq developer "$(first_agent)" "AC1 the round is the developer's"
 assert_contains "$(prompt)" "(the-reviewer-marker)" "AC1 the prompt holds the blocking findings"
 assert_contains "$(prompt)" "$REPLY" "AC1 the prompt holds the owner's reply"
-assert_eq "findings reply" "$(prompt | grep -o 'the-reviewer-marker\|the-owner-reply' | sed 's/the-reviewer-marker/findings/; s/the-owner-reply/reply/' | tr '\n' ' ' | sed 's/ $//')" "AC1 the findings come before the reply"
+assert_eq "findings reply" "$(prompt | grep -oE 'the-reviewer-marker|the-owner-reply' | sed 's/the-reviewer-marker/findings/; s/the-owner-reply/reply/' | tr '\n' ' ' | sed 's/ $//')" "AC1 the findings come before the reply"
 
 # AC2: an owner-flagged PR whose question has its reply, head unchanged: the developer goes first
 for st in blocked review; do
@@ -88,9 +94,13 @@ for st in blocked review; do
   assert_contains "$(prompt)" "$REPLY" "AC2 stage $st: the prompt holds the reply"
 done
 
-# AC3: a reply from an untrusted author is never put in a prompt
-fixture false blocked; printf 'owner' > "$STUB_DIR/current-user"; comments stranger "$REV" "$Q" "$REPLY"; go
-assert_not_contains "$(prompt)" "the-owner-reply" "AC3 an untrusted reply is not in the prompt"
+# AC3: trust is enforced; a stranger's comment after the question is never put in a prompt,
+# while the owner's reply after it still is (so the developer ran and the check can fail)
+fixture false blocked; printf 'owner' > "$STUB_DIR/current-user"
+comments_by owner "$REV" owner "$Q" stranger "the-stranger-text" owner "$REPLY"; go
+assert_eq developer "$(first_agent)" "AC3 the round is the developer's"
+assert_contains "$(prompt)" "$REPLY" "AC3 the trusted reply is in the prompt"
+assert_not_contains "$(prompt)" "the-stranger-text" "AC3 an untrusted reply is not in the prompt"
 
 # AC4: a fix round with no design question gets the prompt it got before
 fixture false blocked; comments owner "$REV"; go
