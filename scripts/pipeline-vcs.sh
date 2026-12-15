@@ -3510,7 +3510,7 @@ _vcs_shared_attempt_blocked() {
 #   reads it back: the marker line under it carries the state.
 _vcs_attempt_message() {
   local stage="$1" count="$2" total="$3" max_count="$4" max_total="$5" pr="$6"
-  local bt='`' ref='#' name ord sent under where fix="it names" spec=""
+  local bt='`' ref='#' name ord sent under where look spec=""
   local stopped="so Talos has stopped." quiet="so you don't need to do anything."
   local at_total="This was round $total across all stages, and it stops after $max_total rounds in total."
   local at_stage="It stops after $max_count rounds at one stage."
@@ -3532,18 +3532,22 @@ _vcs_attempt_message() {
   if [ -n "$pr" ]; then
     sent="$name sent PR $ref$pr back"
     under="$sent to the developer"
-    where="the $name comment on the PR"
-    if [ "$stage" = developer ]; then
-      sent="PR $ref$pr went back to the developer"
-      under="$sent"
-      where="the newest comments on the PR" fix="they name"
-    fi
+    [ "$stage" != developer ] || { sent="PR $ref$pr went back to the developer"; under="$sent"; }
+    # Name a comment only for a stage that posts one: a docs round (red CI), a
+    # developer round (conflict, changed spec) and comments off have none.
+    where="a problem such as a failed check, a merge conflict or a changed spec"
+    look="Check the PR's checks and merge state and the issue's spec, fix what is wrong,"
+    case "$stage:$(cfg comments.enabled)" in
+      qa:true | reviewer:true | security:true | adversarial:true)
+        where="in the $name comment on the PR"
+        look="Read the $name comment on the PR, fix what it names," ;;
+    esac
     if [ "$total" -ge "$max_total" ]; then
-      printf '**%s, %s** %s Read %s, fix what %s, %s' "$sent" "$stopped" "$at_total" "$where" "$fix" "$resume"
+      printf '**%s, %s** %s %s %s' "$sent" "$stopped" "$at_total" "$look" "$resume"
     elif [ "$count" -ge "$max_count" ]; then
-      printf '**%s for the %s time, %s** %s Read %s, fix what %s, %s' "$sent" "$ord" "$stopped" "$at_stage" "$where" "$fix" "$resume"
+      printf '**%s for the %s time, %s** %s %s %s' "$sent" "$ord" "$stopped" "$at_stage" "$look" "$resume"
     else
-      printf '**%s (round %s of %s).** The reason is in %s. Talos is fixing it now, %s' "$under" "$count" "$max_count" "$where" "$quiet"
+      printf '**%s (round %s of %s).** The reason is %s. Talos is fixing it now, %s' "$under" "$count" "$max_count" "$where" "$quiet"
     fi
     return 0
   fi

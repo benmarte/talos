@@ -136,7 +136,7 @@ Every developer fix round goes through `talos.sh gate fix-round <N> <blocking-st
 | Comment | Message |
 | --- | --- |
 | Attempt record, under the limit | **QA sent PR #12 back to the developer (round 1 of 3).** The reason is in the QA comment on the PR. Talos is fixing it now, so you don't need to do anything. |
-| Attempt record, at the limit for one stage | **QA sent PR #12 back for the 3rd time, so Talos has stopped.** It stops after 3 rounds at one stage. Read the QA comment on the PR, fix what it names, then remove `pipeline:blocked` and run Talos again. (At the total limit it names that limit instead.) |
+| Attempt record, at the limit for one stage | **QA sent PR #12 back for the 3rd time, so Talos has stopped.** It stops after 3 rounds at one stage. Read the QA comment on the PR, fix what it names, then remove `pipeline:blocked` and run Talos again. (At the total limit it names that limit instead. A docs or developer round, or any round with `comments.enabled` off, has no stage comment to point to, so it names the likely causes and what to check.) |
 | Attempt record with no PR | **The spec for this issue can't be used yet (try 1 of 3).** Talos is asking for a new one, so you don't need to do anything. (A missing threat model waits for the spec to change.) Another stage reads **The developer stage has to run again (try 1 of 3).** At a limit it says Talos has stopped and to read the issue's newest comments. |
 | Spec stamp | **Built from the current spec of issue #9.** If the spec changes, Talos updates this PR to match. |
 | Docs verified by code | **No docs change needed.** Nothing in this PR affects the documentation. (After an earlier docs check it reads "Nothing changed since the last docs check affects the documentation.") |
