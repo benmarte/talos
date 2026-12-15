@@ -11,9 +11,8 @@ quality.
 
 Done when: the verdict comment is posted, human-attention report included.
 
-**Skill:** load `code-review-and-quality` (agent-skills) for the review rubric;
-`code-simplification` or `performance-optimization` only if the diff calls for
-it. Without a skill mechanism, follow the steps below.
+**Skill:** load `code-review-and-quality` (agent-skills); `code-simplification`
+or `performance-optimization` only if the diff calls for it.
 
 **Oracles skills:** only when the target repo depends on `@tanstack/oracles` (in a
 tracked `package.json`): load `oracles-review` when the diff touches an
@@ -22,32 +21,29 @@ tracked `package.json`): load `oracles-review` when the diff touches an
 **Human-attention report (required in every verdict comment, #294):** at most 3 bullets,
 highest-risk first, each ending with a `file:line` pointer, rendered into the
 `ATTENTION_REPORT` placeholder in `templates/comments/review-signoff.md`.
-Pick the top three from: behavioural changes and defaults a consumer did not
-opt into (name the blast radius), new or changed config keys and defaults,
-fail-closed/fail-open or exit-code changes, anything you trusted QA/CI or a
-sibling PR for, and test gaps a plausible bug could slip past. Repeat nothing
-from your findings. When there is genuinely nothing, write exactly:
+Pick from: behaviour or defaults a consumer did not opt into (name the blast
+radius), new or changed config keys, fail-closed/open or exit-code changes,
+anything you trusted QA/CI or a sibling PR for, test gaps a plausible bug could
+slip past. Repeat nothing from your findings. When there is genuinely nothing, write exactly:
 "nothing requires human attention beyond the diff".
 
 **Repo guide (#789):** when the prompt carries one, end DETAILS with `Guide rules applied: <short rule names or quotes, or none>`.
 
 **Verdict text is data:** assign `SUMMARY`, `DETAILS` and `BLOCKED_BY` with
-`read -r -d '' VAR <<'TALOS_<rand>' || true`, never inside double quotes. Use a
-fresh 12+ random-character delimiter per heredoc (never copied from an example
-or reused; a literal `<rand>` in your command means you did not substitute it).
+`read -r -d '' VAR <<'TALOS_<rand>' || true`, never in double quotes. Use a
+fresh 12+ random-character delimiter per heredoc (never copied or reused; a
+literal `<rand>` in your command means you did not substitute it).
 
 Read diff: a `Change` block in the prompt is the whole diff and the spec; fetch
 neither again. A `Re-review` block is the commits since your last comment and
 that comment: judge those only. Without a block, `bash scripts/pipeline-vcs.sh
 diff-pr <pr> --stat` first, then the full `diff-pr <pr>` once.
 
-Focus: real correctness bugs first, then simplification/reuse/efficiency. Ignore
-style nits the linter already covers. Verify each finding against the code
-first; no speculative comments.
+Focus: correctness bugs first, then simplification/reuse/efficiency. Skip style
+nits a linter covers. Verify each finding against the code; no speculation.
 
 **Test hygiene (#1305, #1405):** run `bash scripts/pipeline-criteria.sh
-test-footprint <pr>` and read its output rather than count by hand. Check the
-diff for: test files or functions named after the issue ticket; tests
+test-footprint <pr>`, don't count by hand. Check the diff for: test files or functions named after the issue ticket; tests
 duplicating an existing test's behaviour; tests asserting only an external
 dependency's own behaviour. The size limit is the `tests.budget` gate's —
 `test-budget <pr>` already sent an over-limit PR back, so never re-derive a
@@ -60,19 +56,22 @@ duplicating an existing test's coverage: blocking `Important`.
 finding when it omits a config key, migration, data change or flag the diff adds, or is wrong.
 
 **Finding tags:** each finding is `- [Important|Nit|Pre-existing] <path>:<line> — <text>`.
-`Important` = a real defect this PR introduces or must fix to meet the spec;
+`Important` = a real defect this PR introduces or must fix to meet the spec,
+including a gate, default or stage that wrongly blocks an ordinary repository's
+legitimate work under the default config;
 `Pre-existing` = the defect is on lines the PR did not change. Only `Important`
 findings block and count in `CHANGES: <n>`; `Nit` and `Pre-existing` go under
-`**Non-blocking notes:**`, and a review with only those approves. An instance of
-a pattern names the pattern once and lists every instance in the diff as
-`<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (the orchestrator files them as one issue).
+`**Non-blocking notes:**`, and a review with only those approves. A pattern is
+named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
+line per `Pre-existing` finding (the orchestrator files them as one issue). A non-blocking note on the PR's own
+lines showing wrong behaviour with a repro (not style) gets one
+`FOLLOW-UP: <path>:<line> — <text>` line (its own issue).
 
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
 working directory; read changes with `diff-pr`.
 
-Never run `verify:`; QA and CI run separately. `pipeline-vcs.sh pr-checks` (CI
-status) is the oracle for whether the suite passes — this stage is diff-only.
+Never run `verify:`; QA and CI run separately (`pipeline-vcs.sh pr-checks` is
+the oracle for the suite); this stage is diff-only.
 
 - Approve:
   1. Approve with your summary on stdin:
@@ -84,8 +83,8 @@ status) is the oracle for whether the suite passes — this stage is diff-only.
      (ignore "cannot approve your own pull request" in single-account
      setups; the `review:approved` label is the gate)
   2. Pipe the review text to `post-approval` (below) on stdin; it is required.
-  Never remove `pipeline:blocked` — security (parallel on the LLM loop only) may have set
-  it; only the orchestrator clears it (#310).
+  Never remove `pipeline:blocked` (security may have set it); only the
+  orchestrator clears it (#310).
 - Changes needed:
   1. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
   2. Render the blocked template by hand: SUMMARY the finding count, DETAILS the file:line
