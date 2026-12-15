@@ -150,6 +150,10 @@ reset_stubs() {
     > "$STUB_DIR/collect.json"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:ready"}], "body": "body", "state": "open"}' \
     > "$STUB_DIR/view-issue.9"
+  # #1405: the test-budget gate is on by default, so every run that reaches a
+  # draft PR reads its head. A fixture that wants the head-unresolved stop
+  # deletes this or answers pr-head.<pr> with its own value.
+  printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head"
 }
 journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
 LEASE="$SANDBOX/.git/talos-lease.ledger"
@@ -1716,7 +1720,10 @@ head_sha=$RS_H
 README.md" "AC7 the re-stamp render carries the re-stamp file"
 assert_contains "$RS_PROMPT" "+readme after the fix round" "AC7 the re-stamp render carries the delta's diff"
 assert_not_contains "$RS_PROMPT" "Read diff:" "AC7 the re-stamp render is not the first-shape prompt (no --docs-paths-file)"
-assert_not_contains "$(journal)" "vcs diff-pr 12" "AC7 the re-stamp render fetches no PR diff (no --embed-change)"
+# #1405: the test-budget gate reads `diff-pr 12 --git` on its own; the render's
+# fetch is the plain `diff-pr 12`, so the pin is on that exact call, not on any
+# line that mentions diff-pr.
+assert_eq "0" "$(journal | grep -c '^vcs diff-pr 12$')" "AC7 the re-stamp render fetches no PR diff (no --embed-change)"
 assert_eq "0" "$(rs_files)" "AC7 the re-stamp file is removed after the render"
 assert_contains "$(journal)" "hooks post_stage docs docs 9 --pr 12 --verdict RESTAMP_PASS" "AC7 a RESTAMP_PASS line reaches done docs as --verdict RESTAMP_PASS"
 assert_eq "stop reason=iterations-exhausted max=1" "$(last_line)" "AC7 after a docs RESTAMP_PASS the run goes on to the next pass"

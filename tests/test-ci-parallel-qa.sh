@@ -110,6 +110,9 @@ fixture() {
     > "$STUB_DIR/collect.json"
   printf ready > "$STUB_DIR/pr-is-draft.12.out"
   printf 1 > "$STUB_DIR/pr-is-draft.12.rc"
+  # #1405: the test-budget gate is on by default and reads the PR head before
+  # ready-pr, so the fixture answers it (the gate's one diff-pr read is allowed).
+  printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$STUB_DIR/pr-head.12.out"
   printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
   printf '{"labels": [{"name": "docs:done"}], "state": "open"}' > "$STUB_DIR/view-pr.12.out"
 }

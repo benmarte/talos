@@ -64,6 +64,12 @@ Workflow (do ALL of it — the publish step is not optional):
    `bash scripts/pipeline-criteria.sh placement <N>` from the worktree. On
    `placement: GAP` move the test into a `Tests:` file in the red-first commit;
    if that is impossible end `BLOCKED: spec: <why>` (the spec is the fault).
+   **Stay inside the test limit.** Run `bash scripts/pipeline-criteria.sh
+   test-budget --branch` before opening the PR and before each fix-round push;
+   trim until it passes (default: above 100 added test lines, max 3 test lines
+   per production line). Fold cases into a table, drop a test that repeats
+   another, share a fixture. Never drop a criterion's test, delete an unrelated
+   test or pad production code; if a change cannot fit, say why in the PR body.
    a. **Unit/component tests** — isolated. No vendor tests: test the project's
       adapter against a fake; a live vendor check belongs in the nightly smoke.
    b. **Regression test** — every test is red first; for a bug it fails on the

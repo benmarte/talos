@@ -355,14 +355,19 @@
 #       The classifier lives in `pipeline_footprint.py`, the module this verb
 #       runs and `test-audit` imports: the two verbs cannot disagree about what
 #       a test file or a top-level test function is (#1311).
-#   pipeline-criteria.sh test-budget <pr>
-#       The PR diff judged against the repo's `tests.budget` rules (#1374); no
-#       LLM. Each rule is its own key and an unset one reports nothing:
+#   pipeline-criteria.sh test-budget <pr> | --branch
+#       The diff judged against the repo's `tests.budget` rules (#1374, #1405);
+#       no LLM. `<pr>` reads the PR diff through the provider; `--branch` judges
+#       the current checkout against its merge-base with the base branch with a
+#       local `git diff` (staged and committed changes), for the developer to
+#       run before opening the PR: same rules, same output, no provider call.
+#       Each rule is its own key and an off one reports nothing:
 #         over ratio test-lines=<a> prod-lines=<b> max=<N>
 #                                 `max_test_to_prod_ratio`: more than N added
-#                                 test lines per added production line; with no
-#                                 added production line, more test lines added
-#                                 than removed (`removed=<r>` before `max=`)
+#                                 test lines per added production line, judged
+#                                 only once the PR adds more than `free_test_lines`
+#                                 test lines (#1405). A ratio of 0, or a PR with
+#                                 no added production line, is never judged by it
 #         over ticket-file <path> target=<fold target>
 #                                 `forbid_ticket_named_files`: a new test file
 #                                 whose basename has a run of 3+ digits (a `.go`
@@ -375,8 +380,8 @@
 #                                 browser spec not on `tests.e2e_journeys`
 #                                 (nothing when that list is unset)
 #       Exit 0 within budget, 1 over, 5 when the diff is unreadable, 7 when the
-#       provider is rate limited, 2 usage. `tests.budget.override_label` is the
-#       driver's to apply, not this verb's.
+#       provider is rate limited (`<pr>` only), 2 usage. `tests.budget.override_label`
+#       is the driver's to apply, not this verb's.
 #   pipeline-criteria.sh test-audit [--file-issues] [--max N]
 #       The checkout's own test suite, audited for bloat (#1311) -- the
 #       companion to `test-footprint`, which sees only a PR's diff. The audited
@@ -2831,25 +2836,40 @@ cmd_test_footprint() {
 # test-budget PR (#1374): the PR diff judged against tests.budget. The diff is
 # the one test-footprint reads; the rules are pipeline_test_budget.py's. No LLM.
 cmd_test_budget() {
-  local pr="${1:-}" tmp rc=0 ratio files funcs specs journeys
+  local pr="${1:-}" tmp rc=0 ratio files funcs specs journeys free top bref mb
   [ $# -eq 1 ] || usage
-  case "$pr" in ''|*[!0-9]*) usage ;; esac
   tmp="$(mktemp "${TMPDIR:-/tmp}/talos-budget.XXXXXX")" \
     || { echo "pipeline-criteria: test-budget: no scratch file" >&2; return 5; }
-  bash "$SCRIPT_DIR/pipeline-vcs.sh" diff-pr "$pr" --git > "$tmp" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "pipeline-criteria: test-budget: diff unreadable for PR #$pr" >&2
-    rm -f "$tmp"
-    # 7 is the rate limit (#1004): the caller waits.
-    [ "$rc" -eq 7 ] && return 7
-    return 5
+  if [ "$pr" = "--branch" ]; then
+    # #1405: judge the current checkout against its merge-base with the base
+    # branch, with a local git diff (staged and committed changes), for the
+    # developer to run before opening the PR. No provider call.
+    top="$(git rev-parse --show-toplevel 2>/dev/null)" || top="$(pwd)"
+    if ! ( cd "$top" || exit 1
+           _merge_base_of HEAD "$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
+           [ -n "$mb" ] || { echo "pipeline-criteria: test-budget: --branch: no merge-base with $bref to judge against" >&2; exit 5; }
+           git diff "$mb" ) > "$tmp"; then
+      rm -f "$tmp"
+      return 5
+    fi
+  else
+    case "$pr" in ''|*[!0-9]*) usage ;; esac
+    bash "$SCRIPT_DIR/pipeline-vcs.sh" diff-pr "$pr" --git > "$tmp" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "pipeline-criteria: test-budget: diff unreadable for PR #$pr" >&2
+      rm -f "$tmp"
+      # 7 is the rate limit (#1004): the caller waits.
+      [ "$rc" -eq 7 ] && return 7
+      return 5
+    fi
   fi
   ratio="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.max_test_to_prod_ratio)"
+  free="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.free_test_lines 2>/dev/null)"
   files="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_files 2>/dev/null)"
   funcs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_funcs 2>/dev/null)"
   specs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.browser_specs_only_for_journeys 2>/dev/null)"
   journeys="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.e2e_journeys 2>/dev/null)"
-  TALOS_BUDGET_RATIO="$ratio" TALOS_BUDGET_FILES="$files" TALOS_BUDGET_FUNCS="$funcs" \
+  TALOS_BUDGET_RATIO="$ratio" TALOS_BUDGET_FREE="$free" TALOS_BUDGET_FILES="$files" TALOS_BUDGET_FUNCS="$funcs" \
     TALOS_BUDGET_SPECS="$specs" TALOS_BUDGET_JOURNEYS="$journeys" \
     python3 -I "$SCRIPT_DIR/pipeline_test_budget.py" < "$tmp" || rc=$?
   rm -f "$tmp"

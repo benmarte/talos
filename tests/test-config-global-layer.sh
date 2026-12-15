@@ -99,6 +99,7 @@ roles.required_when.*
 tests.budget.browser_specs_only_for_journeys
 tests.budget.forbid_ticket_named_files
 tests.budget.forbid_ticket_named_funcs
+tests.budget.free_test_lines
 tests.budget.max_test_to_prod_ratio
 tests.budget.override_label
 tests.e2e_journeys

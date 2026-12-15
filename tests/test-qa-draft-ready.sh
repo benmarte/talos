@@ -92,6 +92,9 @@ fixture() {
   printf 'APPROVED\n' > "$STUB_DIR/message.reviewer"
   printf '{"labels": [{"name": "docs:done"}, {"name": "review:approved"}, {"name": "security:approved"}], "state": "open"}' > "$STUB_DIR/view-pr.12"
   printf 0 > "$STUB_DIR/check-approval-sha.rc"
+  # #1405: the test-budget gate is on by default and reads the PR head before
+  # ready-pr, so the fixture answers it (the gate's one diff-pr read is allowed).
+  printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
   if [ "$1" -eq 1 ]; then
     printf draft > "$STUB_DIR/pr-is-draft.12"
     printf 0 > "$STUB_DIR/pr-is-draft.12.rc"

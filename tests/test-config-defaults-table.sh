@@ -50,7 +50,7 @@ limits.max_total_dispatches limits.same_area_rounds limits.max_retries limits.to
 spend.comment pr.draft pr.ready_gate ci.parallel_with_qa ci.known_flakes markers.trusted_authors markers.verify_authors
 hooks.pre_dispatch hooks.post_stage hooks.timeout_s observers events.enabled events.path map.enabled
 dashboard.autostart dashboard.port run.lanes_dir run.max_lanes run.on_wait tests.e2e_journeys
-tests.budget.max_test_to_prod_ratio tests.budget.forbid_ticket_named_files tests.budget.forbid_ticket_named_funcs
+tests.budget.max_test_to_prod_ratio tests.budget.free_test_lines tests.budget.forbid_ticket_named_files tests.budget.forbid_ticket_named_funcs
 tests.budget.browser_specs_only_for_journeys tests.budget.override_label"
 
 _table_keys="$( . "$DEFAULTS_SH"; _talos_defaults_keys | LC_ALL=C sort )"

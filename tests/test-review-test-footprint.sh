@@ -10,6 +10,9 @@
 #   AC5  an unknown subcommand still prints usage on stderr and exits 2 (same)
 #   AC13 (same, #1311) the whole four-field output is unchanged when the
 #        classifier moves out of this script into pipeline_footprint.py
+#   AC61/62/63/64/65 (#1405) the default test limit: free_test_lines, the
+#        defaults on, ratio 0 off, no-production-line not judged, --branch, and
+#        the driver gate on by default
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -163,8 +166,10 @@ modf() {
 budget_cfg() { printf '{"tests": %s}\n' "$1" > "$REPO/talos.pipeline.json"; }
 budget() { run_fp test-budget 42; }
 
-# AC1 the ratio rule: over only above N; no production line compares removals.
-budget_cfg '{"budget": {"max_test_to_prod_ratio": 3}}'
+# AC1/AC63 the ratio rule: over only above N, judged only past free_test_lines
+# (0 here to test the ratio at small scale); a PR that adds no production line
+# is never judged by it (#1405).
+budget_cfg '{"budget": {"max_test_to_prod_ratio": 3, "free_test_lines": 0}}'
 { newf src/a.py 'x = 1'; modf tests/test_a.py '+a' '+b' '+c'; } > "$DIFF"
 budget
 assert_eq "0|" "$RC|$OUT" "AC1 exactly N test lines per production line is within budget"
@@ -173,10 +178,22 @@ budget
 assert_eq "1|over ratio test-lines=4 prod-lines=1 max=3" "$RC|$OUT" "AC1 more than N test lines per production line is over ratio"
 modf tests/test_a.py '-a' '-b' '+c' '+d' > "$DIFF"
 budget
-assert_eq "0|" "$RC|$OUT" "AC1 no production line and as many test lines removed as added passes"
+assert_eq "0|" "$RC|$OUT" "AC63 no production line and as many test lines removed as added passes"
 modf tests/test_a.py '-a' '+c' '+d' > "$DIFF"
 budget
-assert_eq "1|over ratio test-lines=2 prod-lines=0 removed=1 max=3" "$RC|$OUT" "AC1 no production line and more test lines added than removed is over"
+assert_eq "0|" "$RC|$OUT" "AC63 a PR that adds no production line is not judged by the ratio, even net-positive"
+# AC61 the default free_test_lines (100): the ratio is not judged until the PR
+# adds more than 100 test lines.
+budget_cfg '{"budget": {"max_test_to_prod_ratio": 3}}'
+{ newf src/a.py 'x = 1'; printf 'diff --git a/tests/t.py b/tests/t.py\n--- a/tests/t.py\n+++ b/tests/t.py\n@@ -1 +1,100 @@\n'; for i in $(seq 1 100); do printf '+t%s\n' "$i"; done; } > "$DIFF"
+budget
+assert_eq "0|" "$RC|$OUT" "AC61 100 test lines for 1 production line is within the default free allowance"
+{ newf src/a.py 'x = 1'; printf 'diff --git a/tests/t.py b/tests/t.py\n--- a/tests/t.py\n+++ b/tests/t.py\n@@ -1 +1,101 @@\n'; for i in $(seq 1 101); do printf '+t%s\n' "$i"; done; } > "$DIFF"
+budget
+assert_eq "1|over ratio test-lines=101 prod-lines=1 max=3" "$RC|$OUT" "AC61 101 test lines for 1 production line is over once past the free allowance"
+{ printf 'diff --git a/a.py b/a.py\nnew file mode 100644\n--- /dev/null\n+++ b/a.py\n@@ -0,0 +1,100 @@\n'; for i in $(seq 1 100); do printf '+p%s\n' "$i"; done; printf 'diff --git a/tests/t.py b/tests/t.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/t.py\n@@ -0,0 +1,300 @@\n'; for i in $(seq 1 300); do printf '+t%s\n' "$i"; done; } > "$DIFF"
+budget
+assert_eq "0|" "$RC|$OUT" "AC61 300 test lines for 100 production lines is within 3x"
 export FOOTPRINT_DIFF_FAIL=1; budget; unset FOOTPRINT_DIFF_FAIL
 assert_eq "5|" "$RC|$OUT" "AC1 an unreadable diff exits 5"
 
@@ -217,10 +234,21 @@ assert_eq "1|over ticket-file tests/test-greet-123.sh target=tests/test-greet.sh
 gl_budget '[{"old_path":"tests/test-big.sh","new_path":"tests/test-big.sh","new_file":true,"too_large":true,"diff":""}]'
 assert_eq "5|" "$RC|$OUT" "AC2 a file GitLab will not show reads as an unreadable diff, never as within budget"
 
-# AC6 the config layer: repo-only keys, no default, invalid reads as unset.
-assert_eq "" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_ratio 2>&1)" "AC6 an unset budget key has no default"
+# AC62 the config layer: repo-only keys, the defaults, invalid reads as unset.
+assert_eq "3" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_ratio 2>&1)" "AC62 an unset ratio reads the default 3"
+assert_eq "100" "$(bash scripts/pipeline-config.sh tests.budget.free_test_lines 2>&1)" "AC61 an unset free_test_lines reads the default 100"
+assert_eq "true" "$(bash scripts/pipeline-config.sh tests.budget.forbid_ticket_named_files 2>&1)" "AC62 forbid_ticket_named_files defaults on"
+budget_cfg '{"budget": {"max_test_to_prod_ratio": 0}}'
+assert_eq "0" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_ratio 2>/dev/null)" "AC62 a ratio of 0 is a valid value (the rule is off)"
+{ newf src/a.py 'x = 1'; modf tests/test_a.py '+a' '+b' '+c' '+d' '+e' '+f'; } > "$DIFF"
+budget
+assert_eq "0|" "$RC|$OUT" "AC62 a ratio of 0 turns the ratio rule off"
+budget_cfg '{"budget": {"forbid_ticket_named_files": false, "forbid_ticket_named_funcs": false}}'
+{ newf tests/test-greet-123.sh 'echo'; } > "$DIFF"
+budget
+assert_eq "0|" "$RC|$OUT" "AC62 forbid_ticket_named_files: false turns that rule off"
 budget_cfg '{"budget": {"max_test_to_prod_ratio": "lots", "forbid_ticket_named_files": true}}'
-assert_eq "" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_ratio 2>"$SANDBOX/err.txt")" "AC6 an invalid value reads as unset"
+assert_eq "3" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_ratio 2>"$SANDBOX/err.txt")" "AC6 an invalid value reads as unset, then as the default"
 assert_eq "1" "$(grep -c '^pipeline-config: tests\.budget\.max_test_to_prod_ratio' "$SANDBOX/err.txt")" "AC6 an invalid value warns once"
 assert_eq "true" "$(bash scripts/pipeline-config.sh tests.budget.forbid_ticket_named_files 2>/dev/null)" "AC6 each rule key stands alone"
 budget_cfg '{"budget": {"max_test_to_prod_ratio": 3.0, "forbid_ticket_named_files": true, "forbid_ticket_named_funcs": true, "browser_specs_only_for_journeys": true, "override_label": "tests:justified"}}'
@@ -288,7 +316,7 @@ exec bash "$(dirname "$0")/pipeline-criteria-real.sh" "$@"
 TALOS_Ub5Dq1Gy8Ln4
 
 export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
-BUDGET='{"budget": {"max_test_to_prod_ratio": 3, "override_label": "tests:justified"}}'
+BUDGET='{"budget": {"max_test_to_prod_ratio": 3, "free_test_lines": 0, "override_label": "tests:justified"}}'
 OVER="$({ newf src/a.py 'x = 1'; modf tests/test_a.py '+a' '+b' '+c' '+d'; })"
 WITHIN="$({ newf src/a.py 'x = 1'; modf tests/test_a.py '+a'; })"
 journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
@@ -369,9 +397,48 @@ drv
 assert_eq "stop reason=test-budget pr=12 issue=9" "$(stop_line)" "AC5 an untrusted comment does not justify"
 assert_contains "$(cat "$ERR")" "reason is missing" "AC5 with the label and no comment the output says the reason is missing"
 
-# AC6 an unset budget leaves a run with no test-budget call.
+# AC65 the default limits are on: an unset budget still runs the gate, and a
+# small diff (under free_test_lines=100) goes on with no extra stage.
 world ""
 drv
-assert_eq "0|1" "$(count '^criteria test-budget')|$(count '^agent reviewer$')" "AC6 an unset budget makes no test-budget call"
+assert_eq "1" "$([ "$(count '^criteria test-budget')" -ge 1 ] && echo 1 || echo 0)" "AC65 an unset budget runs the default test-budget gate"
+assert_eq "1" "$(count '^agent reviewer$')" "AC65 a within-default-limit PR goes on to the reviewer"
+
+# AC65 a PR over the DEFAULT limit (more than 100 test lines and more than 3x
+# production) is sent back to the developer once, with no repo config at all.
+world ""
+python3 -I -c "
+import sys
+sys.stdout.write('diff --git a/a.py b/a.py\nnew file mode 100644\n--- /dev/null\n+++ b/a.py\n@@ -0,0 +1,10 @@\n')
+for i in range(10): sys.stdout.write('+p%d\n' % i)
+sys.stdout.write('diff --git a/tests/t.py b/tests/t.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/t.py\n@@ -0,0 +1,200 @@\n')
+for i in range(200): sys.stdout.write('+t%d\n' % i)
+" > "$STUB_DIR/diff-pr.12"
+drv
+assert_eq "2" "$(count '^agent developer$')" "AC65 an over-default-limit PR goes back to the developer once"
+assert_contains "$(cat "$ERR")" "over ratio test-lines=200 prod-lines=10 max=3" "AC65 the default limit relays the over line"
+
+# AC64 test-budget --branch judges the checkout with a local git diff against
+# its merge-base and makes no provider call.
+BRT="$SANDBOX/branchrepo"
+mkdir -p "$BRT/tests"
+git -C "$BRT" init -q -b main
+git -C "$BRT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+git -C "$BRT" remote add origin "$BRT"
+git -C "$BRT" update-ref refs/remotes/origin/main HEAD
+printf '{"tests": {"budget": {"max_test_to_prod_ratio": 3, "free_test_lines": 0, "forbid_ticket_named_files": false}}}\n' > "$BRT/talos.pipeline.json"
+printf 'x\n' > "$BRT/src_a.py"; printf 'y\n' > "$BRT/tests/t.py"
+git -C "$BRT" add src_a.py tests/t.py
+OUT="$(cd "$BRT" && PIPELINE_CONFIG="$BRT/talos.pipeline.json" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget --branch 2>/dev/null)"; RC=$?
+assert_eq "0|" "$RC|$OUT" "AC64 --branch judges a within-limit branch (1 test, 1 prod, ratio 3)"
+printf 'y\nz\nw\nv\n' > "$BRT/tests/t.py"; git -C "$BRT" add tests/t.py
+OUT="$(cd "$BRT" && PIPELINE_CONFIG="$BRT/talos.pipeline.json" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget --branch 2>/dev/null)"; RC=$?
+assert_eq "1" "$RC" "AC64 --branch reports an over-limit branch (4 test, 1 prod, ratio 3, free 0)"
+assert_contains "$OUT" "over ratio test-lines=4 prod-lines=1 max=3" "AC64 --branch prints the same over line as <pr>"
+# A branch with no merge-base is a clear error, never a silent pass.
+git -C "$BRT" update-ref -d refs/remotes/origin/main
+git -C "$BRT" branch -m main renamed-base
+( cd "$BRT" && PIPELINE_CONFIG="$BRT/talos.pipeline.json" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget --branch > /dev/null 2>&1 ); RC=$?
+assert_eq "5" "$RC" "AC64 --branch with no merge-base exits 5, never a silent within-budget"
 
 finish

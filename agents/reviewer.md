@@ -45,14 +45,14 @@ Focus: real correctness bugs first, then simplification/reuse/efficiency. Ignore
 style nits the linter already covers. Verify each finding against the code
 first; no speculative comments.
 
-**Test hygiene (#1305):** run `bash scripts/pipeline-criteria.sh
+**Test hygiene (#1305, #1405):** run `bash scripts/pipeline-criteria.sh
 test-footprint <pr>` and read its output rather than count by hand. Check the
 diff for: test files or functions named after the issue ticket; tests
 duplicating an existing test's behaviour; tests asserting only an external
-dependency's own behaviour; and more than 3x added test lines to added
-production lines with no reason given (derive it from the two counts). Each is
-a non-blocking note, except a PR that both adds a ticket-named test file and
-exceeds the 3x ratio with no reason: that is a blocking `Important` finding.
+dependency's own behaviour. The size limit is the `tests.budget` gate's —
+`test-budget <pr>` already sent an over-limit PR back, so never re-derive a
+ratio here. Each is a non-blocking note, except a ticket-named test file
+duplicating an existing test's coverage: blocking `Important`.
 
 **Older tests:** check each change to one is needed by the fix; else `Important`.
 
