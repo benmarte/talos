@@ -944,7 +944,9 @@ def doc(title, body, refresh=False, stamp=None):
         meta += '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
     else:
         meta = '<noscript><meta http-equiv="refresh" content="%d"></noscript>' % RELOAD_S
-        script, data = '<script src="/live.js" defer></script>', ' data-stamp="%s"' % esc(stamp)
+        # served by the settings server: /favicon.svg and /menus.js are there (a static file has neither)
+        script = talos_ui.ICON_LINK + '<script src="/live.js" defer></script>' + talos_ui.MENU_SCRIPT
+        data = ' data-stamp="%s"' % esc(stamp)
         css += talos_ui.LIVE_CSS
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">%s<title>%s</title><style>%s</style>%s'

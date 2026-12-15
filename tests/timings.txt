@@ -463,6 +463,7 @@
 3 test-trust-empty-login.sh
 10 test-ui-autostart-status.sh
 12 test-ui-cog-icon-rem-type.sh
+2 test-ui-dropdowns-close.sh
 8 test-ui-idle-inflight.sh
 20 test-ui-mission-control.sh
 1 test-ui-partial-answers.sh

@@ -458,9 +458,9 @@ elif verb == "ids":
     print(" ".join(n.attrs["id"] for n in root.walk() if n.attrs.get("id")))
 elif verb == "external":      # every link/script that is not served by this app
     for n in root.walk():
-        if n.tag == "link" and n.attrs.get("href") not in ("", "/style.css"):
+        if n.tag == "link" and n.attrs.get("href") not in ("", "/style.css", "/favicon.svg"):
             print("link %s" % n.attrs.get("href"))
-        if n.tag == "script" and n.attrs.get("src") not in ("/ui.js", "/app.js", "/live.js"):
+        if n.tag == "script" and n.attrs.get("src") not in ("/ui.js", "/app.js", "/live.js", "/menus.js"):
             print("script %s" % n.attrs.get("src"))
 elif verb == "fact-text":     # <name>: the fact's whole text
     found = [n for n in root.walk() if n.attrs.get("data-fact") == args[0]]

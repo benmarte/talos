@@ -1003,15 +1003,15 @@ class Config:
                   "A run is in flight; save when it ends" if live is not None else "")
                if editable else "")
         return ('<!doctype html><html lang="en" data-parts="mission-control"><head><meta charset="utf-8">'
-                '<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>'
-                '<link rel="stylesheet" href="/style.css">%s<script src="/ui.js" defer></script>'
+                '<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>%s'
+                '<link rel="stylesheet" href="/style.css">%s<script src="/ui.js" defer></script>%s'
                 '<script src="/app.js" defer></script></head>'
                 '<body data-files="%s" data-gates="%s" data-project="%s"%s><header class="top" data-part="header">%s</header>'
                 '%s<ul id="messages"></ul>'
                 '%s%s<div id="toast" role="status"></div></body></html>'
-                % (esc(title),
+                % (esc(title), talos_ui.ICON_LINK,
                    # first: it reads the page before another script changes it (#1415)
-                   '<script src="/live.js" defer></script>' if stamp else "",
+                   '<script src="/live.js" defer></script>' if stamp else "", talos_ui.MENU_SCRIPT,
                    esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
                    esc(self.project.slug if self.project else ""),
                    ' data-stamp="%s"' % stamp if stamp else "", header, banners, body, bar))
@@ -1946,6 +1946,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(303, "", headers=[("Location", "/" + path.lstrip("/\\")), ("Set-Cookie", cookie)])
         if path == "/style.css":
             return self.reply(200, CSS, "text/css")
+        if path == "/favicon.svg":
+            return self.reply(200, talos_ui.FAVICON_SVG, "image/svg+xml")
+        if path == "/menus.js":
+            return self.reply(200, talos_ui.MENU_JS, "text/javascript")
         if path == "/ui.js":
             return self.reply(200, talos_ui.SHARED_JS, "text/javascript")
         if path == "/app.js":

@@ -203,6 +203,18 @@ function showFragment(doc, href) {
   return true;
 }
 
+// The dropdowns of a Talos page, as talos_ui.MENU_JS names them. The framed map is
+// a static page that runs no script, so the plugin closes an open one on a click
+// outside it, as /menus.js does on a served page.
+export const MENUS = "details.dd,details.picker,details.menu,details.mc-menu";
+
+export function closeMenus(doc, target) {
+  if (!doc || typeof doc.querySelectorAll !== "function") return;
+  for (const d of Array.from(doc.querySelectorAll(MENUS))) {
+    if (d.open && !d.contains(target)) d.open = false;
+  }
+}
+
 // The plugin handles the frame's clicks from outside, on the frame's document:
 // an http(s) link goes to on.url, a link to a Talos page to on.page, a #fragment
 // link sets the frame's fragment (and is told to on.fragment), every other link
@@ -220,6 +232,7 @@ export function attachFrameClicks(doc, on) {
     if (page) on.page(page);
   };
   doc.addEventListener("click", (ev) => {
+    closeMenus(doc, ev && ev.target);
     const a = linkOf(ev);
     if (!a) return;
     const href = String(a.getAttribute("href") || "");
