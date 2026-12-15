@@ -1,0 +1,38 @@
+{
+  "base_branch": "site",
+  "vcs": {
+    "provider": "github"
+  },
+  "board": {
+    "enabled": false
+  },
+  "issues": {
+    "label_filter": "pipeline:ready",
+    "skip_labels": ["pipeline:blocked", "wontfix"],
+    "max_parallel": 1
+  },
+  "roles": {
+    "validator": true,
+    "pm": true,
+    "qa": true,
+    "reviewer": true,
+    "security": true,
+    "adversarial": true,
+    "docs": true,
+    "fix_on_first_findings": true
+  },
+  "verify": {
+    "commands": ["bash tests/test-site.sh"],
+    "timeout_ms": 300000
+  },
+  "merge": {
+    "method": "squash"
+  },
+  "limits": {
+    "max_fix_attempts": 3,
+    "max_total_dispatches": 8
+  },
+  "pr": {
+    "draft": true
+  }
+}
