@@ -583,6 +583,14 @@ says "AC63 a threat record waits for a new spec" "" threat \
 says "AC63 at the limit with no PR" "pm 2 2" pm \
   "**The spec for this issue still can't be used after 3 tries, so Talos has stopped.** It stops after 3 rounds at one stage. Read the newest comments on this issue, fix what they name, then remove \`pipeline:blocked\` and run Talos again."
 
+# No stage comment to point at: a docs (red CI) or developer round posts none.
+for _s in docs:Docs\ sent\ PR\ #12\ back\ to\ the\ developer developer:PR\ #12\ went\ back\ to\ the\ developer; do
+  says "AC61 ${_s%%:*} names no comment" "" "${_s%%:*} --pr 12" \
+    "**${_s#*:} (round 1 of 3).** The reason is a problem such as a failed check, a merge conflict or a changed spec. Talos is fixing it now, so you don't need to do anything."
+done
+says "AC62 developer at the limit names no comment" "developer 2 2" "developer --pr 12" \
+  "**PR #12 went back to the developer for the 3rd time, so Talos has stopped.** It stops after 3 rounds at one stage. Check the PR's checks and merge state and the issue's spec, fix what is wrong, then remove \`pipeline:blocked\` and run Talos again."
+
 # AC64 the new comment is read like the old one (the old form is used above).
 _new="$(posted_body '[]' qa --pr 12 | python3 -I -c 'import json, sys; print(json.dumps([{"body": sys.stdin.read()}]))')"
 assert_eq "stage=qa count=1 total=1 key=qa-$_PR_SHA1" "$(read_attempt "$_new")" "AC64 read-attempt reads the new comment"
