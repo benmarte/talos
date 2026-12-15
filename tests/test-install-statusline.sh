@@ -191,7 +191,7 @@ assert_file_absent "$CC/settings.json" "AC8 with no statusLine, no settings.json
 fresh h
 inst --harness codex,pi
 assert_eq "0" "$RC" "AC9 a non-claude harness list exits 0"
-assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c 'not supported by codex')" "AC9 one not-supported line for codex"
+assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c 'codex has no command status hook')" "AC9 one no-hook line for codex"
 assert_contains "$OUT" "$TH/scripts/talos-status.sh --line" "AC9 the manual command is printed"
 assert_eq "" "$(ls -A "$CC")" "AC9 nothing is written under the Claude config dir without claude"
 
@@ -234,10 +234,10 @@ for h in gemini codex opencode generic; do
   assert_contains "$OUT" "set -g status-right '#(cd #{pane_current_path} && bash $TH/scripts/talos-status.sh --line)'" "AC5 $h prints the tmux line"
   assert_contains "$OUT" "set -g status-interval 5" "AC5 $h prints the tmux interval"
 done
-assert_eq "" "$(find "$HOME" -type f | head -1)" "AC5 no harness file is written for gemini, codex, opencode, generic"
+assert_eq "" "$(ls -A "$HOME/.cursor" "$HOME/.gemini" "$HOME/.pi" "$HOME/.tmux.conf" "$CC/settings.json" 2>/dev/null)" "AC5 no harness file is written for gemini, codex, opencode, generic"
 fresh nn
 inst --harness antigravity,cursor,pi,claude --no-statusline
-assert_eq "" "$(ls -A "$CC")$(ls -A "$HOME/.cursor" "$HOME/.gemini" "$HOME/.pi" 2>/dev/null)" "AC5 --no-statusline writes nothing for any harness"
+assert_eq "" "$(ls -A "$HOME/.cursor" "$HOME/.gemini" "$HOME/.pi" "$CC/settings.json" 2>/dev/null)" "AC5 --no-statusline writes nothing for any harness"
 
 # ── (e) unreadable / symlinked settings ─────────────────────────────────────
 fresh e

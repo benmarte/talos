@@ -146,7 +146,12 @@ IFS= read -r -d '' STATUSLINE_PY <<'TALOS_STATUSLINE_PY' || true
 import json, os, re, shlex, sys, tempfile
 
 TEMPLATE = os.environ["TALOS_WRAPPER_TEMPLATE"]
-WRAPPER_NAME, BACKUP_NAME = "statusline-chain.sh", "statusline-previous.json"
+# One pair of state files per harness (#1443): Claude's keep the plain names, another
+# harness's (TALOS_STATUSLINE_SLOT=cursor) carry its name, so two chains never share a backup.
+SLOT = re.sub(r"[^a-z0-9-]", "", os.environ.get("TALOS_STATUSLINE_SLOT", "").lower())
+WRAPPER_NAME = "statusline-chain-%s.sh" % SLOT if SLOT else "statusline-chain.sh"
+BACKUP_NAME = "statusline-previous-%s.json" % SLOT if SLOT else "statusline-previous.json"
+STACK = os.environ.get("TALOS_STATUSLINE_STACK") == "1"  # Antigravity: stack_with_default
 
 
 def absolute(path):
@@ -350,11 +355,13 @@ def wire(settings, scripts):
             refresh_chain(wrapper, status)
         return
     if kind in ("none", "direct"):
-        if cmd == direct:
+        if cmd == direct and (not STACK or sl.get("stack_with_default") is True):
             say("skip (already wired): statusLine runs %s" % status)
             return
         new = dict(sl, command=direct) if sl else {"command": direct}
         new.setdefault("type", "command")
+        if STACK:
+            new["stack_with_default"] = True
         doc["statusLine"] = new
         write_settings(real, doc)
         if sl is None:
@@ -412,6 +419,8 @@ def chain(real, doc, sl, cmd, status, settings):
         atomic_write(wrapper, render(cmd, status), 0o700)
         new = dict(sl, command="bash %s" % shlex.quote(wrapper))
         new.setdefault("type", "command")
+        if STACK:
+            new["stack_with_default"] = True
         doc["statusLine"] = new
         write_settings(real, doc)
     except OSError as e:

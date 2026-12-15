@@ -81,9 +81,13 @@
 #   --no-statusline   skip the status-line step for every harness (one line says so)
 #   --statusline-undo restore statusLine exactly as it was before the chain,
 #                     delete the wrapper and the backup, then exit 0 (implies --global)
-#   Every other selected harness (codex gemini antigravity pi cursor opencode
-#   generic) gets one "not supported by <harness>" line with the manual command:
-#   none has a command status hook the installer could set.
+#   --harness antigravity / cursor wire the same statusLine in
+#   ~/.gemini/antigravity-cli/settings.json (stack_with_default: true) and
+#   ~/.cursor/cli-config.json, chained and undone like Claude's (state files
+#   per harness); --harness pi writes ~/.pi/agent/extensions/talos-status.ts
+#   (undo deletes it) (#1443). codex, gemini, opencode and generic have no
+#   command hook: one line prints the tmux fallback and the manual command.
+#   Nothing is written for a harness that was not selected.
 #   Override: --harness claude forces the adapter; a list without claude
 #   skips it. A skipped adapter never deletes or refreshes an existing
 #   ~/.claude tree; the installer says so. --global prints one line saying
@@ -863,13 +867,59 @@ remove_retired_bare_skill() {
 # Claude Code's user settings (<dir>/settings.json, statusLine), chaining a
 # status line that is already there. All of it is scripts/talos-statusline.sh;
 # this only indents its output. Never aborts the install.
-statusline_run() {  # <wire|undo> -- the script's output, indented
-  local out
+statusline_run() {  # <wire|undo> [settings-file [slot [stack]]] -- the script's output, indented
+  local out file="${2:-$CLAUDE_DIR/settings.json}" slot="${3:-}" stack="${4:-}"
   case "$1" in
-    wire) out="$(TALOS_HOME="$TALOS_HOME_DIR" bash "$SRC/scripts/talos-statusline.sh" wire "$CLAUDE_DIR/settings.json" "$TALOS_HOME_DIR/scripts" 2>&1)" || true ;;
-    *)    out="$(TALOS_HOME="$TALOS_HOME_DIR" bash "$SRC/scripts/talos-statusline.sh" undo "$CLAUDE_DIR/settings.json" 2>&1)" || true ;;
+    wire) out="$(TALOS_STATUSLINE_SLOT="$slot" TALOS_STATUSLINE_STACK="$stack" TALOS_HOME="$TALOS_HOME_DIR" bash "$SRC/scripts/talos-statusline.sh" wire "$file" "$TALOS_HOME_DIR/scripts" 2>&1)" || true ;;
+    *)    out="$(TALOS_STATUSLINE_SLOT="$slot" TALOS_STATUSLINE_STACK="$stack" TALOS_HOME="$TALOS_HOME_DIR" bash "$SRC/scripts/talos-statusline.sh" undo "$file" 2>&1)" || true ;;
   esac
   printf '%s\n' "$out" | sed 's/^/    /'
+}
+
+PI_EXT_MARK="Talos status line (installed by install.sh --global --harness pi)"
+# pi_statusline <wire|undo> -- ~/.pi/agent/extensions/talos-status.ts: on turn_start,
+# turn_end and every 5 s it runs `talos-status.sh --line` through pi.exec (no shell)
+# in the session's directory and shows the output with ctx.ui.setStatus. A file at
+# that path without the marker is the user's own and is never touched.
+pi_statusline() {
+  local dest="$HOME/.pi/agent/extensions/talos-status.ts" script="$TALOS_HOME_DIR/scripts/talos-status.sh" tmp
+  if [ "$1" = "undo" ]; then
+    if [ ! -e "$dest" ]; then echo "    nothing to undo ($(printable "$dest") is absent)"
+    elif grep -q "$PI_EXT_MARK" "$dest" 2>/dev/null; then rm -f -- "${dest:?}"; echo "    removed: $(printable "$dest")"
+    else echo "    notice: $(printable "$dest") is not a Talos extension, left in place"; fi
+    return 0
+  fi
+  if [ -e "$dest" ] && ! grep -q "$PI_EXT_MARK" "$dest" 2>/dev/null; then
+    echo "    notice: $(printable "$dest") exists and is not a Talos extension, left as it is"
+    return 0
+  fi
+  case "$script" in *[[:cntrl:]]*) echo "    notice: the Talos path has a control character; the pi extension was not written"; return 0 ;; esac
+  script="${script//\\/\\\\}"; script="${script//\"/\\\"}"
+  mkdir -p "$(dirname "$dest")" 2>/dev/null || { echo "    notice: could not create $(printable "$(dirname "$dest")")"; return 0; }
+  tmp="$(mktemp "$dest.XXXXXX" 2>/dev/null)" || { echo "    notice: could not write $(printable "$dest")"; return 0; }
+  cat > "$tmp" <<TALOS_PI_EXT
+// $PI_EXT_MARK. Do not edit; undo: bash install.sh --global --statusline-undo
+// Runs talos-status.sh --line (no shell, no network call) and shows its output.
+const SCRIPT = "$script";
+export default function (pi: any) {
+  let ctx: any;
+  let timer: any;
+  const refresh = async () => {
+    if (!ctx) return;
+    try {
+      const r = await pi.exec("bash", [SCRIPT, "--line"], { cwd: ctx.cwd, timeout: 3000 });
+      ctx.ui.setStatus("talos", String(r.stdout || "").trim() || undefined);
+    } catch {}
+  };
+  const track = (_e: any, c: any) => { ctx = c; void refresh(); };
+  pi.on("turn_start", track);
+  pi.on("turn_end", track);
+  pi.on("session_start", (_e: any, c: any) => { ctx = c; timer = setInterval(refresh, 5000); void refresh(); });
+  pi.on("session_shutdown", () => { clearInterval(timer); });
+}
+TALOS_PI_EXT
+  mv -f -- "$tmp" "$dest" && chmod 0644 "$dest"
+  echo "    installed: $(printable "$dest")"
 }
 
 # install_statuslines -- the status-line step for every selected harness. Only
@@ -890,11 +940,22 @@ install_statuslines() {
     echo "  Claude Code ($(printable "$CLAUDE_DIR")/settings.json):"
     statusline_run wire
   fi
-  for h in codex gemini antigravity pi cursor opencode generic; do
+  if has_harness antigravity; then
+    echo "  Antigravity CLI ($(printable "$HOME")/.gemini/antigravity-cli/settings.json):"
+    statusline_run wire "$HOME/.gemini/antigravity-cli/settings.json" antigravity 1
+  fi
+  if has_harness cursor; then
+    echo "  Cursor CLI ($(printable "$HOME")/.cursor/cli-config.json):"
+    statusline_run wire "$HOME/.cursor/cli-config.json" cursor
+  fi
+  if has_harness pi; then
+    echo "  pi:"
+    pi_statusline wire
+  fi
+  for h in codex gemini opencode generic; do
     has_harness "$h" || continue
     extra="no command status hook"
-    [ "$h" = "pi" ] && extra="no command status hook; it needs a TS extension"
-    echo "    not supported by $h: $extra; run bash $(printable "$script") --line from your own prompt or footer"
+    echo "    $h has $extra; tmux: set -g status-right '#(cd #{pane_current_path} && bash $(printable "$script") --line)' and set -g status-interval 5 (~/.tmux.conf is not edited); or run bash $(printable "$script") --line from your own prompt or footer"
   done
 }
 
@@ -1024,6 +1085,9 @@ if [ "$GLOBAL" = "true" ]; then
     else
       echo "    nothing to undo ($(printable "$CLAUDE_WHY"))"
     fi
+    if has_harness antigravity; then echo "  Antigravity CLI:"; statusline_run undo "$HOME/.gemini/antigravity-cli/settings.json" antigravity 1; fi
+    if has_harness cursor; then echo "  Cursor CLI:"; statusline_run undo "$HOME/.cursor/cli-config.json" cursor; fi
+    if has_harness pi; then echo "  pi:"; pi_statusline undo; fi
     exit 0
   fi
   echo "Installing Talos globally into: $(printable "$TALOS_HOME_DIR")"

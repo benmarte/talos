@@ -130,6 +130,45 @@ while [ -h "$_src" ]; do
 done
 SCRIPT_DIR="$(cd -P "$(dirname "$_src")" 2>/dev/null && pwd)"
 
+# The repo is the stdin JSON's `cwd` (Antigravity) or `workspace.current_dir`
+# (Claude Code) when one is present, otherwise the working directory. The JSON is
+# read once here (a terminal is skipped) and replayed on fd 3 for the python below.
+_stdin_json="" _have_stdin=""
+if [ ! -t 0 ]; then
+  _have_stdin=1
+  _stdin_json="$(python3 -I -B -c '
+import json, os, select, sys, time
+buf, end = b"", time.time() + 0.3
+try:
+    while len(buf) < 1 << 20 and time.time() < end:
+        if not select.select([0], [], [], max(end - time.time(), 0))[0]:
+            break
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        buf += chunk
+except OSError:
+    pass
+text = buf.decode("utf-8", "replace")
+cwd = ""
+try:
+    d = json.loads(text)
+    w = d.get("workspace")
+    for v in (d.get("cwd"), w.get("current_dir") if isinstance(w, dict) else None):
+        if isinstance(v, str) and os.path.isabs(v) and "\n" not in v and os.path.isdir(v):
+            cwd = v
+            break
+except (ValueError, AttributeError):
+    pass
+print(cwd)
+sys.stdout.write(text)' 2>/dev/null)" || _stdin_json=""
+  _cwd="${_stdin_json%%
+*}"
+  _stdin_json="${_stdin_json#*
+}"
+  [ -z "$_cwd" ] || cd -- "$_cwd" 2>/dev/null || :
+fi
+
 _common="" _top="" _branch=""
 _git="$(git rev-parse --git-common-dir --show-toplevel 2>/dev/null)" || _git=""
 if [ -n "$_git" ]; then
@@ -151,7 +190,11 @@ if [ "${TALOS_STATUSLINE_LINKS:-}" != 0 ]; then
   _remote="$(git remote get-url origin 2>/dev/null | head -n 1 | sed 's#^\([A-Za-z][A-Za-z0-9+.-]*://\)[^/]*@#\1#')" || _remote=""
 fi
 
-exec 3<&0 || exec 3</dev/null
+if [ -n "$_have_stdin" ]; then
+  exec 3< <(printf '%s' "$_stdin_json") || exec 3</dev/null
+else
+  exec 3<&0 || exec 3</dev/null
+fi
 # The branch prefixes of `<prefix>/issue-<N>`: the one shared list (pipeline-contract.sh).
 TALOS_BRANCH_PREFIX_ALT=""
 # shellcheck disable=SC1091
