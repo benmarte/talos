@@ -3505,6 +3505,70 @@ _vcs_shared_attempt_blocked() {
   return 0
 }
 
+# _vcs_attempt_message <stage> <count> <total> <max-count> <max-total> <pr-or-empty>
+#   The attempt record's first line, the one a person reads (#1412). Nothing
+#   reads it back: the marker line under it carries the state.
+_vcs_attempt_message() {
+  local stage="$1" count="$2" total="$3" max_count="$4" max_total="$5" pr="$6"
+  local bt='`' ref='#' name ord sent under where fix="it names" spec=""
+  local stopped="so Talos has stopped." quiet="so you don't need to do anything."
+  local at_total="This was round $total across all stages, and it stops after $max_total rounds in total."
+  local at_stage="It stops after $max_count rounds at one stage."
+  local resume="then remove ${bt}pipeline:blocked${bt} and run Talos again."
+  case "$PROVIDER" in gitlab | azure) ref='!' ;; esac
+  case "$stage" in
+    qa) name=QA ;;
+    pm) name=PM ;;
+    *) name="$(printf '%s' "${stage:0:1}" | tr '[:lower:]' '[:upper:]')${stage:1}" ;;
+  esac
+  case $((count % 100)):$((count % 10)) in
+    1[123]:*) ord="${count}th" ;;
+    *:1) ord="${count}st" ;;
+    *:2) ord="${count}nd" ;;
+    *:3) ord="${count}rd" ;;
+    *) ord="${count}th" ;;
+  esac
+
+  if [ -n "$pr" ]; then
+    sent="$name sent PR $ref$pr back"
+    under="$sent to the developer"
+    where="the $name comment on the PR"
+    if [ "$stage" = developer ]; then
+      sent="PR $ref$pr went back to the developer"
+      under="$sent"
+      where="the newest comments on the PR" fix="they name"
+    fi
+    if [ "$total" -ge "$max_total" ]; then
+      printf '**%s, %s** %s Read %s, fix what %s, %s' "$sent" "$stopped" "$at_total" "$where" "$fix" "$resume"
+    elif [ "$count" -ge "$max_count" ]; then
+      printf '**%s for the %s time, %s** %s Read %s, fix what %s, %s' "$sent" "$ord" "$stopped" "$at_stage" "$where" "$fix" "$resume"
+    else
+      printf '**%s (round %s of %s).** The reason is in %s. Talos is fixing it now, %s' "$under" "$count" "$max_count" "$where" "$quiet"
+    fi
+    return 0
+  fi
+
+  case "$stage" in pm | threat) spec="The spec for this issue" ;; esac
+  where="Read the newest comments on this issue, fix what they name,"
+  if [ "$total" -ge "$max_total" ]; then
+    sent="The $stage stage failed"
+    [ -z "$spec" ] || sent="$spec still can't be used"
+    printf '**%s, %s** %s %s %s' "$sent" "$stopped" "$at_total" "$where" "$resume"
+  elif [ "$count" -ge "$max_count" ]; then
+    sent="The $stage stage failed $count times"
+    [ -z "$spec" ] || sent="$spec still can't be used after $count tries"
+    printf '**%s, %s** %s %s %s' "$sent" "$stopped" "$at_stage" "$where" "$resume"
+  elif [ "$stage" = threat ]; then
+    # Nothing is dispatched again on the same spec: `next` stops threat-unresolved.
+    printf "**%s can't be used yet (try %s of %s).** It has no threat model, so Talos waits for the spec to change. Add a %s## Threat model%s section to the spec, then run Talos again." \
+      "$spec" "$count" "$max_count" "$bt" "$bt"
+  elif [ -n "$spec" ]; then
+    printf "**%s can't be used yet (try %s of %s).** Talos is asking for a new one, %s" "$spec" "$count" "$max_count" "$quiet"
+  else
+    printf '**The %s stage has to run again (try %s of %s).** Talos is retrying it, %s' "$stage" "$count" "$max_count" "$quiet"
+  fi
+}
+
 # _vcs_shared_record_attempt <issue-n> <stage> <post-fn> [--idempotency-key <token> | --pr <pr-n>]
 #   Everything about record-attempt is provider-independent EXCEPT the actual
 #   write, so this function does all of it: parses the record-attempt CLI
@@ -3616,8 +3680,8 @@ _vcs_shared_record_attempt() {
   # key=<token> is appended only when --idempotency-key was supplied.
   local key_suffix="" marker_body
   [ "$idem_key_seen" = "true" ] && key_suffix=" key=${idem_key}"
-  marker_body="$(printf 'Talos attempt record — stage=%s count=%d total=%d\n<!-- talos:attempt stage=%s count=%d total=%d%s -->' \
-    "$stage" "$new_count" "$new_total" \
+  marker_body="$(printf '%s\n<!-- talos:attempt stage=%s count=%d total=%d%s -->' \
+    "$(_vcs_attempt_message "$stage" "$new_count" "$new_total" "$max_stage" "$max_total" "$pr_n")" \
     "$stage" "$new_count" "$new_total" "$key_suffix")"
   # Delegate the actual write to the adapter-supplied poster function. Its
   # exit status (not stdout emptiness) is the write-succeeded signal, because
@@ -10714,7 +10778,9 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       # marker line untouched (a body starting with "<" is passed through).
       _azure_post_attempt_marker() {
         local _first="${2%%$'\n'*}"
-        _first="$(printf '%s' "$_first" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
+        # After the escaping, the message's bold and code spans become HTML.
+        _first="$(printf '%s' "$_first" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
+          -e 's/\*\*\([^*]*\)\*\*/<b>\1<\/b>/g' -e 's/`\([^`]*\)`/<code>\1<\/code>/g')"
         _azure_post_comment "$1" "<p>${_first}</p>"$'\n'"${2##*$'\n'}" --print-url
       }
       shift 2 2>/dev/null || shift "$#"

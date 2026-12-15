@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(comments): the comments Talos posts by itself (attempt record, spec stamp, docs verified by code, review roles, merge queue) start with a plain message saying what happened and whether you need to do anything; markers, limits and the lines Talos reads back are unchanged.
 - fix(ui): every served page shows the Talos mark as its tab icon (`/favicon.svg`) and closes an open dropdown when you click anywhere outside it — folds such as Show more stay open — and the Buzz plugin does the same inside its map frame; the saved map file keeps its script-free page. Restart `talos.sh ui` after updating.
 - fix(run): the owner's reply to a `Design decision needed` question now reaches the developer's fix round: a PR left blocked by a review finding gets the trusted replies after the question in its prompt, as data next to the blocking findings, not only a PR still flagged for the owner.
 - fix(ui): a checkout git refuses for its ownership (`safe.directory`) is now read as a partial answer the dashboard server asks for again, not as "no checkout"; `talos.sh ui` stops with `scripts-missing` when `talos_ui_answers.py` is absent; the Fleet's config reads have their 60 s limit back.

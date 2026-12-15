@@ -193,7 +193,7 @@ assert_eq "1" "$(called upsert-pr-comment)" "AC2 exactly one upsert-pr-comment c
 assert_contains "$(journal)" "vcs upsert-pr-comment 9 --marker queue --body-file -" "AC2 the upsert names the queue marker and reads the body on stdin"
 assert_eq "0" "$(called merge-pr)" "AC2 merge-pr is never called"
 _qb="$(bodies | sed -n '/^\[upsert-pr-comment/,$p' | sed 1d)"
-assert_eq "**Merge queue:**" "$(printf '%s\n' "$_qb" | sed -n 1p)" "AC2 the body starts with the **Merge queue:** heading"
+assert_eq '**Approved and waiting to merge into `main`.** Talos merges it by itself when its turn comes.' "$(printf '%s\n' "$_qb" | sed -n 1p)" "AC2 the body starts with its plain message"
 assert_eq "" "$(printf '%s\n' "$_qb" | sed -n 2p)" "AC2 a blank line follows the heading"
 assert_eq "1" "$(printf '%s\n' "$_qb" | grep -c '^queue:')" "AC2 the body carries exactly one data line"
 printf '%s\n' "$_qb" | sed -n 3p | grep -Eq "$DATA_RX" \

@@ -265,7 +265,7 @@ gate_reset; set_stub required-roles 0 "$DEC_NO"
 gm
 assert_eq "1" "$(called comment-pr)" "AC7 one comment is posted"
 _b="$(cat "$STUB_DIR/bodies")"
-assert_contains "$_b" "**Review roles:**" "AC7 the comment opens with the Review roles header"
+assert_contains "$_b" "**Reviews this PR needs:** reviewer." "AC7 the comment opens with its plain message"
 assert_contains "$_b" "<!-- talos:review-roles head=$SHA required=reviewer skipped=security,adversarial reason=no-match -->" "AC7 the machine line carries head, required, skipped and reason"
 gate_reset; set_stub required-roles 0 "$DEC_YES"
 gm
