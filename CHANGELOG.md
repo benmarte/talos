@@ -3,6 +3,8 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+
+## [0.27.0] - 2026-12-15
 - feat(ui): the Fleet page and a project's dashboard update live: a served page asks the local server every 2 s whether anything changed and swaps only the parts that did, never one you are using (an open menu or popup, a half-typed field, keyboard focus, selected text), and says when it has lost the server. A served dashboard is now built on request, like the Fleet; the saved map file, the Buzz page and Settings pages behave as before. Restart `talos.sh ui` after updating.
 - perf(ui): dashboard pages load faster: the Fleet no longer asks the role resolver, and the server keeps the config and role answers in memory until something they were read from changes (an edit by the page or by hand, a removed file, a switched branch), never a failed or partial one; a role whose model comes from `agents.model_from` is asked every time. Restart `talos.sh ui` after updating.
 - fix(next): a spec change that only flips the kind markers of its criteria (`(test)` ⇄ `(same: …)` and friends, as the driver's red-check revision does) no longer sends the PR back to the developer — `next` keeps its answer (QA, review) when the spec's marker-stripped text and `(test)` ids match the PR's `talos:spec` stamp and no criterion became `(test)`, and sends a PR QA already passed back to QA before the merge (#1402). Any other spec difference, and every PR stamped before this change, routes to the developer as before.
