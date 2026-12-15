@@ -1874,7 +1874,7 @@ if found:
     print(" ".join(found))
 '
 
-# _talos_roles_record <pr>: decide, and post `**Review roles:**` with the machine
+# _talos_roles_record <pr>: decide, and post `**Reviews this PR needs:**` with the machine
 # line `<!-- talos:review-roles head=.. required=.. skipped=.. reason=.. -->` and
 # the matched paths (at most 20 and a count), unless the newest record of a
 # trusted author already holds this head and decision. Sets _RR_MISMATCH to the
@@ -1905,7 +1905,13 @@ _talos_roles_record() {
       _list="${_list}- ${_bt}${_p//$_bt/$_sq}${_bt}"$'\n'
     done <<< "${_RR_MATCHED//,/$'\n'}"
   fi
-  _body="**Review roles:** required ${_RR_ROLES}; skipped ${_RR_SKIPPED} (reason: ${_RR_REASON}) at head ${_bt}${_RR_HEAD}${_bt}"$'\n'
+  # The reader's lines (#1412); the marker below carries the head and decision.
+  _r="${_RR_ROLES//,/, }"
+  [ "$_r" != "-" ] || _r=none
+  _body="**Reviews this PR needs:** ${_r}."$'\n'
+  # Only reason=no-match skips a role.
+  [ "$_RR_SKIPPED" = "-" ] \
+    || _body="${_body}"$'\n'"Not needed: ${_RR_SKIPPED//,/, }. No changed file matches the ${_bt}roles.required_when${_bt} paths for a skipped review."$'\n'
   [ -z "$_list" ] || _body="${_body}"$'\n'"Matched paths (${_RR_COUNT}, at most 20 shown):"$'\n'"${_list}"
   _body="${_body}"$'\n'"<!-- talos:review-roles head=$_RR_HEAD required=$_RR_ROLES skipped=$_RR_SKIPPED reason=$_RR_REASON -->"
   _talos_post "$_pr" "$_body"
@@ -2226,7 +2232,7 @@ _talos_closing_check() {
 # ── merge queue (#929) ───────────────────────────────────────────────────────
 # Under merge.queue: talos the queue is one `talos:queue` marker comment per PR,
 # kept on the provider (never in the working tree), so it survives a restart:
-#   **Merge queue:**
+#   **Approved and waiting to merge into `<base>`.** Talos merges it by itself ...
 #
 #   queue: base=<base branch> head=<40 hex> eligible=<UTC YYYY-MM-DDTHH:MM:SSZ>
 #
@@ -2309,8 +2315,8 @@ _talos_queue_read() {
 # (the provider's upsert; _RC and _OUT are its answer). The enqueue writes one with
 # eligible = now, the batch runner's sync (#1042) writes one with the old eligible.
 _talos_queue_mark() {
-  printf '**Merge queue:**\n\nqueue: base=%s head=%s eligible=%s\n' \
-    "$2" "$3" "$4" | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
+  printf '**Approved and waiting to merge into `%s`.** Talos merges it by itself when its turn comes.\n\nqueue: base=%s head=%s eligible=%s\n' \
+    "$2" "$2" "$3" "$4" | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
   _talos_cap _vcs upsert-pr-comment "$1" --marker queue --body-file - < "$_CFG_CACHE_DIR/queue"
 }
 
@@ -6160,7 +6166,7 @@ _talos_spec_stamp() {
   fi
   _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_doc" 2>/dev/null)" || return 1
   [[ "$_key" =~ ^spec-[0-9a-f]{16}$ ]] || return 1
-  _body="$(printf '**Spec stamp:** PR #%s was built from the spec of issue #%s that has this key.\n\nspec: key=%s\n' "$2" "$1" "$_key")"
+  _body="$(printf '**Built from the current spec of issue #%s.** If the spec changes, Talos updates this PR to match.\n\nspec: key=%s\n' "$1" "$_key")"
   read -r _mk _mt <<< "$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-markers <<< "$_doc" 2>/dev/null)"
   # Each field is read as a whole line; $(...) ate the newline before these.
   [[ "$_mk" =~ ^specm-[0-9a-f]{16}$ ]] \
@@ -6597,13 +6603,13 @@ EOF
 # The delta is the local `git diff <approved>..<head>`, kept to <docs-paths>.
 # _DELTA is the answer:
 #   full  the trigger does not hold, or a read failed: the full stage, as before
-#   none  no docs-relevant path changed since _DELTA_SHA
+#   none  no docs-relevant path changed since the last docs check
 #   file  _DELTA_FILE holds `approved_sha=`, `head_sha=`, the delta's paths one
 #         per line and their diff as one DIFF section (the --embed-change form)
 # Nothing here stops the verb but a scratch file that cannot be written.
 _talos_docs_delta() {
   local _pr="$1" _hits="$2" _d="$_CFG_CACHE_DIR" _label _line _sha="" _head _top _p _paths="" _args=()
-  _DELTA=full; _DELTA_SHA=""; _DELTA_FILE=""
+  _DELTA=full; _DELTA_FILE=""
   _label="$(_talos_label_of docs)" || return 0
   _talos_cap _vcs view-pr "$_pr"
   [ "$_RC" -eq 0 ] || return 0
@@ -6626,7 +6632,7 @@ _talos_docs_delta() {
     ! _talos_has "$_hits" "$_p" || { _paths="$_paths$_p"$'\n'; _args+=("$_p"); }
   done < "$_d/delta.names"
   if [ -z "$_paths" ]; then
-    _DELTA=none; _DELTA_SHA="$_sha"
+    _DELTA=none
     return 0
   fi
   git -C "$_top" --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color \
@@ -6783,7 +6789,7 @@ _talos_docs_gate() {
     done <<< "$_globs"
   done <<< "$_OUT"
 
-  _why="docs verified by code: no docs-relevant changes (docs_mode: auto) — no subagent dispatched"
+  _why="**No docs change needed.** Nothing in this PR affects the documentation."
   if [ -n "$_hits" ]; then
     _talos_docs_delta "$_pr" "$_hits"
     case "$_DELTA" in
@@ -6792,7 +6798,7 @@ _talos_docs_gate() {
         _talos_flush; return 0 ;;
       none)
         _reason=no-docs-delta
-        _why="docs verified by code: no docs-relevant changes since $_DELTA_SHA — no subagent dispatched" ;;
+        _why="**No docs change needed.** Nothing changed since the last docs check affects the documentation." ;;
       *)
         _f="$(mktemp "${TMPDIR:-/tmp}/talos-docs-paths.XXXXXX")" && [ -n "$_f" ] && [ -f "$_f" ] || _talos_stop scratch-unavailable
         printf '%s' "$_hits" > "$_f" || { rm -f "${_f:?}"; _talos_stop scratch-unavailable; }

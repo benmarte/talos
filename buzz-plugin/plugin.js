@@ -24,6 +24,7 @@ const PAGE_ID = "talos.map";
 // in the map is the page's own CSP (default-src 'none'): a page without it is
 // never framed (stopsScripts below).
 const SANDBOX = "allow-same-origin allow-scripts";
+const FLEET_FILE = "fleet.html"; // the Fleet view talos-map.py saves next to the maps (#1440)
 const FILE_RE = /^[A-Za-z0-9._-]+\.html$/;
 const LAST_KEY = "talos.map.last";
 
@@ -316,7 +317,7 @@ export function createStore(env) {
   const storage = env.storage === undefined ? safeStorage() : env.storage;
 
   // fragment: the {slug, href} of the #fragment link chosen last in a map.
-  const state = { reg: { state: "loading", entries: {}, error: "" }, view: null, confirm: null, mounted: false, fragment: null };
+  const state = { reg: { state: "loading", entries: {}, error: "" }, fleet: { frame: "", swaps: 0 }, view: null, confirm: null, mounted: false, fragment: null };
   const projects = {};
   const listeners = new Set();
   const children = new Set();
@@ -397,6 +398,21 @@ export function createStore(env) {
       p.frame = html;
       p.swaps += 1;
     }
+  }
+
+  // The saved Fleet page, framed when it stops scripts like a map; otherwise the
+  // cards page shows (#1440). A missing file is no error: the next map writes it.
+  async function loadFleet() {
+    let html = "";
+    try {
+      html = prepareFrame(await readText(MAPS + "/" + FLEET_FILE), readTheme());
+      if (!stopsScripts(html)) html = "";
+    } catch (e) { html = ""; }
+    if (html !== state.fleet.frame) {
+      state.fleet.frame = html;
+      state.fleet.swaps += 1;
+    }
+    emit();
   }
 
   async function loadMap(slug) {
@@ -653,6 +669,7 @@ export function createStore(env) {
     state.confirm = null;
     emit();
     await loadRegistry();
+    await loadFleet();
     for (const [slug] of orderEntries(state.reg.entries, now())) {
       if (autoEligible(slug)) enqueue({ verb: "refresh", slug, auto: true });
     }
@@ -667,6 +684,16 @@ export function createStore(env) {
     emit();
     await loadMap(slug);
     if (hasRoot(state.reg.entries[slug])) enqueue({ verb: "redraw", slug, thenRefresh: true });
+  }
+
+  // A map chosen from the framed Fleet page: shown as saved, nothing spawned.
+  async function showMap(slug) {
+    if (!state.reg.entries[slug]) return;
+    state.view = slug;
+    state.confirm = null;
+    remember(slug);
+    emit();
+    await loadMap(slug);
   }
 
   async function refresh(slug) {
@@ -707,6 +734,7 @@ export function createStore(env) {
     if (!visible()) return;
     try {
       await loadRegistry();
+      if (state.mounted && !state.view) await loadFleet();
       if (state.mounted && state.view && state.reg.entries[state.view]) {
         await loadMap(state.view);
         await loadRecord(state.view);
@@ -754,7 +782,7 @@ export function createStore(env) {
 
   return {
     state, proj, subscribe, now, noRoot, loadRegistry, mount, unmount, retain, release,
-    showProjects, openProject, refresh, refreshAll, askForget, cancelForget, forget, openInBrowser,
+    showProjects, openProject, showMap, refresh, refreshAll, askForget, cancelForget, forget, openInBrowser,
     openUrl: (slug, url) => openLink("open-url", slug, url),
     openPage: (slug, page) => openLink("open", slug, page),
     isQueued: (slug) => queue.some((j) => j.verb === "refresh" && j.slug === slug),
@@ -983,6 +1011,34 @@ function buildComponents(React, store) {
     return h("div", { key: slug, className: "tmap-card", "data-slug": slug, "data-stale": days > 0 ? "true" : "false", "data-wide": rows.length ? "true" : "false" }, parts);
   }
 
+  // The saved Fleet page (#1440). A link to a project's map shows it here; every
+  // other Talos link opens the served page, through a project's open verb.
+  function fleetFrame() {
+    const entries = state.reg.entries;
+    const first = Object.keys(entries)[0];
+    return h("div", { key: "fleetbox", className: "tmap-frame" },
+      h("iframe", {
+        key: "fleet", title: "Talos fleet", sandbox: SANDBOX, srcDoc: state.fleet.frame,
+        onLoad: (e) => {
+          const frame = e && (e.currentTarget || e.target);
+          let doc = null;
+          try { doc = frame && frame.contentDocument; } catch (err) { /* not reachable */ }
+          if (!doc) return;
+          attachFrameClicks(doc, {
+            url: () => {},
+            page: (page) => {
+              const file = page.startsWith("/map/") ? page.slice("/map/".length) : null;
+              const slug = file && Object.keys(entries).find((s) => entries[s].file === file);
+              if (slug) store.showMap(slug);
+              else if (page.startsWith("/project/")) store.openPage(decodeURIComponent(page.slice("/project/".length)), page);
+              else if (first) store.openPage(first, page);
+            },
+            fragment: () => {},
+          });
+        },
+      }));
+  }
+
   function ProjectsView() {
     const now = store.now();
     const entries = state.reg.entries;
@@ -997,6 +1053,7 @@ function buildComponents(React, store) {
     if (state.reg.state === "loading") body = note("Loading Talos projects…");
     else if (state.reg.state === "none") body = h("div", { key: "empty", className: "tmap-empty", role: "status" }, "No Talos projects on this Mac yet. Run `talos.sh map` in a repo, or start a Talos run there.");
     else if (state.reg.state === "bad") body = h("div", { key: "bad", className: "tmap-banner err", role: "status" }, state.reg.error);
+    else if (state.fleet.frame) body = fleetFrame();
     else body = h("div", { key: "cards", className: "tmap-cards" }, orderEntries(entries, now).map(([slug, e]) => card(slug, e)));
     return h("div", { className: "tmap-projects" }, head, body);
   }
