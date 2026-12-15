@@ -626,7 +626,7 @@ def stage_action(st, pr, issue):
     if st == 'ci':
         return action('wait', reason='ci')
     if st == 'human-merge':
-        return action('wait', reason='human-merge')
+        return action('wait', reason='human-merge', pr=pr, issue=issue)
     if st in ('blocked', 'unverified'):
         return action('wait', reason='blocked')
     raise Stop('unsupported-verb:' + st)

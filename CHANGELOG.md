@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): `next` no longer answers `merge` when the PR's spec stamp or the issue's spec cannot be read (`wait reason=spec-stamp-unread`, retry it), and a PR waiting for a human merge now gets the changed-spec checks too: its wait line names `pr=` and `issue=`, and a changed spec sends it back to the developer or QA.
 - fix(ui): every served page shows the Talos mark as its tab icon (`/favicon.svg`) and closes an open dropdown when you click anywhere outside it — folds such as Show more stay open — and the Buzz plugin does the same inside its map frame; the saved map file keeps its script-free page. Restart `talos.sh ui` after updating.
 - fix(run): the owner's reply to a `Design decision needed` question now reaches the developer's fix round: a PR left blocked by a review finding gets the trusted replies after the question in its prompt, as data next to the blocking findings, not only a PR still flagged for the owner.
 - fix(ui): a checkout git refuses for its ownership (`safe.directory`) is now read as a partial answer the dashboard server asks for again, not as "no checkout"; `talos.sh ui` stops with `scripts-missing` when `talos_ui_answers.py` is absent; the Fleet's config reads have their 60 s limit back.

@@ -651,6 +651,15 @@ for CASE in approved none qa-off; do
 done
 
 fresh
+MAXP=2 cfg
+state "$(pr 12 9 human-merge)"
+rm -rf "${LEASE:?}"*
+printf 'issue=5 held=%s expires=%s pid=%s\nissue=3 held=%s expires=%s pid=%s\n' "$NOW" "$((NOW + 900))" "$$" "$NOW" "$((NOW + 900))" "$$" > "$LEASE"
+OUT="$(TALOS_NOW=$NOW bash "$RUN" next 2>"$ERR")"
+check "action=wait reason=cap held=3,5" "AC76 a stale human-merge PR starts no developer round over a full cap"
+rm -rf "${LEASE:?}"*
+
+fresh
 : > "$STUB_DIR/spec.fail"
 state "$(pr 12 9 human-merge)"
 nx --issue 9
