@@ -9451,6 +9451,7 @@ _talos_run_test_budget() {
   _seen="$(_talos_count_marker "$_TALOS_BUDGET_MARK" "$_OUT")" || _talos_stop state-unavailable
   _talos_relay test-budget "$_lines"
   if [ "$_seen" != 0 ]; then
+    _talos_relay test-budget "the owner can let this PR through: set the label in tests.budget.override_label and comment 'tests-justified: <reason>'"
     _talos_block_labels "$_n" "$_pr"
     _talos_emit stop "reason=test-budget pr=$_pr issue=$_n"
     _talos_end

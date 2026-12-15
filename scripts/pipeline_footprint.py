@@ -36,6 +36,19 @@ def is_test_path(p):
             or ".spec." in base or "_test." in base or base.endswith(".bats"))
 
 
+_DATA_DIRS = frozenset(("fixtures", "fixture", "testdata", "golden",
+                        "snapshots", "__snapshots__"))
+_DATA_EXTS = (".json", ".jsonl", ".yaml", ".yml", ".txt", ".csv", ".snap",
+              ".golden", ".xml", ".md")
+
+
+def is_data_path(p):
+    """A test path's fixture, golden or snapshot data: it counts as neither a
+    test line nor a production line (#1432)."""
+    return is_test_path(p) and (
+        any(d in _DATA_DIRS for d in p.split("/")[:-1]) or p.endswith(_DATA_EXTS))
+
+
 def parse(stream):
     """Walk a unified diff once. An added line is a diff body `+` line (headers
     are read only before the first hunk, so an added line whose text starts
@@ -45,6 +58,7 @@ def parse(stream):
     d = {"test_lines": 0, "prod_lines": 0, "test_removed": 0, "new_files": [],
          "new_test_files": [], "funcs": [], "removed_funcs": set()}
     is_test = False
+    is_data = False
     is_new = False
     in_hunk = False
     for ln in stream:
@@ -65,12 +79,15 @@ def parse(stream):
                 if p.startswith(("a/", "b/")):
                     p = p[2:]
                 is_test = is_test_path(p)
+                is_data = is_data_path(p)
                 if ln.startswith("+") and is_new:
                     d["new_files"].append(p)
-                    if is_test:
+                    if is_test and not is_data:
                         d["new_test_files"].append(p)
             continue
         if not ln.startswith(("+", "-")):
+            continue
+        if is_data:
             continue
         added = ln.startswith("+")
         if added:
