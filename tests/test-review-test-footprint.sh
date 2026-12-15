@@ -464,6 +464,17 @@ printf 'y\nz\nw\nv\n' > "$BRT/tests/t.py"; git -C "$BRT" add tests/t.py
 OUT="$(cd "$BRT" && PIPELINE_CONFIG="$BRT/talos.pipeline.json" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget --branch 2>/dev/null)"; RC=$?
 assert_eq "1" "$RC" "AC64 --branch reports an over-limit branch (4 test, 1 prod, ratio 3, free 0)"
 assert_contains "$OUT" "over ratio test-lines=4 prod-lines=1 max=3" "AC64 --branch prints the same over line as <pr>"
+# AC1 the developer's git settings (colour, an external diff) never change the count.
+git -C "$BRT" config color.ui always; git -C "$BRT" config diff.external /usr/bin/true
+OUT="$(cd "$BRT" && PIPELINE_CONFIG="$BRT/talos.pipeline.json" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget --branch 2>/dev/null)"; RC=$?
+assert_eq "1|over ratio test-lines=4 prod-lines=1 max=3" "$RC|$(printf '%s' "$OUT" | grep -o 'over ratio.*')" "AC1 --branch ignores color.ui and diff.external"
+git -C "$BRT" config --unset color.ui; git -C "$BRT" config --unset diff.external
+# AC2 a committed and a staged test file count; an unstaged edit does not.
+git -C "$BRT" -c user.email=t@t -c user.name=t commit -q -m work
+printf 'q\n' > "$BRT/tests/u.py"; git -C "$BRT" add tests/u.py
+printf 'y\nz\nw\nv\n1\n2\n3\n4\n5\n' > "$BRT/tests/t.py"
+OUT="$(cd "$BRT" && PIPELINE_CONFIG="$BRT/talos.pipeline.json" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget --branch 2>/dev/null)"; RC=$?
+assert_contains "$OUT" "test-lines=5 prod-lines=1" "AC2 --branch counts committed and staged tests, not an unstaged edit"
 # A branch with no merge-base is a clear error, never a silent pass.
 git -C "$BRT" update-ref -d refs/remotes/origin/main
 git -C "$BRT" branch -m main renamed-base
