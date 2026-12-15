@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(buzz): the Fleet view in Buzz fills the page instead of showing as a thin strip, `talos.sh map --forget` removes the project from it, and the saved Fleet page is built without holding up other lanes' registry updates. Load `~/.talos/buzz-plugin` in Buzz again.
 - fix(ui): every served page shows the Talos mark as its tab icon (`/favicon.svg`) and closes an open dropdown when you click anywhere outside it — folds such as Show more stay open — and the Buzz plugin does the same inside its map frame; the saved map file keeps its script-free page. Restart `talos.sh ui` after updating.
 - fix(run): the owner's reply to a `Design decision needed` question now reaches the developer's fix round: a PR left blocked by a review finding gets the trusted replies after the question in its prompt, as data next to the blocking findings, not only a PR still flagged for the owner.
 - feat(buzz): the Talos page in Buzz shows the Fleet view, from a copy `talos.sh map` saves as `maps/fleet.html` next to the project maps; a click on a project's map shows it inside Buzz. Load `~/.talos/buzz-plugin` in Buzz again.

@@ -816,6 +816,7 @@ const CSS = [
   "display:flex;flex-direction:column;height:100%;min-height:0;box-sizing:border-box;padding:18px 20px;font-size:14px;line-height:1.45}",
   ".tmap-page *{box-sizing:border-box}",
   ".tmap-projects{display:flex;flex-direction:column;gap:14px;width:100%}",
+  ".tmap-projects.tmap-has-fleet{flex:1 1 auto;min-height:0}",
   ".tmap-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}",
   ".tmap-head h2{margin:0;font-size:18px;font-weight:600}",
   ".tmap-sub{color:var(--tm-sub);font-size:12.5px}",
@@ -1055,7 +1056,9 @@ function buildComponents(React, store) {
     else if (state.reg.state === "bad") body = h("div", { key: "bad", className: "tmap-banner err", role: "status" }, state.reg.error);
     else if (state.fleet.frame) body = fleetFrame();
     else body = h("div", { key: "cards", className: "tmap-cards" }, orderEntries(entries, now).map(([slug, e]) => card(slug, e)));
-    return h("div", { className: "tmap-projects" }, head, body);
+    // The Fleet frame has no height of its own: only then does its container fill the page.
+    const fills = body.props.className === "tmap-frame" ? " tmap-has-fleet" : "";
+    return h("div", { className: "tmap-projects" + fills }, head, body);
   }
 
   function banner(slug, entry) {

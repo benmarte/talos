@@ -95,7 +95,7 @@ test("AC4 only the container that holds the Fleet frame grows to fill the page",
   for (const [text, want] of [[FLEET, true], [null, false]]) {
     const w = await fleetWorld(text);
     const has = all(page(w), (n) => String(n.props.className || "").split(" ").includes("tmap-projects"))[0].props.className.split(" ");
-    const css = [].concat(all(page(w), (n) => n.type === "style")[0].props.children).join("");
+    const css = textOf(all(page(w), (n) => n.type === "style")[0]);
     const decls = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
       .filter(([, sel]) => /^(\.[\w-]+)+$/.test(sel.trim()) && sel.trim().slice(1).split(".").every((c) => has.includes(c)))
       .map(([, , body]) => body).join(";").split(";");
