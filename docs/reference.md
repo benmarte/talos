@@ -1599,7 +1599,7 @@ A failed `redraw`, `refresh`, `forget`, `open` or `open-url` prints `talos-buzz 
 
 `buzz-plugin/` is a plugin for the [Buzz](https://github.com/block/buzz-app) desktop app (apiVersion 1): plain JavaScript, no build step, no npm dependency. It shows the saved Fleet view (above), or without one every project in `maps/index.json` as a card (what needs you, what is running, when the provider was last read), and, on a click, a project's map in a sandboxed frame, with Refresh and Open in browser. The badge on its sidebar row is the total of `tiles.needs`.
 
-![The Talos page in Buzz, light theme (example projects)](images/buzz-plugin-projects-light.png)
+![The cards the Talos page shows without a saved Fleet view, light theme (example projects)](images/buzz-plugin-projects-light.png)
 
 - **Load it.** `install.sh --global` writes `${TALOS_HOME:-~/.talos}/buzz-plugin/` (`plugin.js`, with `__TALOS_HOME__` replaced by the absolute `TALOS_HOME`, and a generated `manifest.json`; both are in `.install-manifest`, a per-repo install copies neither). In Buzz: Settings → Plugins → Manage plugins → Load from folder → `~/.talos/buzz-plugin`. After a Talos upgrade run `install.sh --global` again and load the folder again, so Buzz reads the new `plugin.js`.
 - **What the access review lists.** File reads (`host.files`: `maps/index.json`, `maps/fleet.html`, the map pages and `maps/.refresh/<file>.json`) and one process, `bash <TALOS_HOME>/scripts/talos-buzz.sh`. Buzz appends the plugin's arguments to it, and the script accepts only `redraw`, `refresh`, `forget`, `open` and `open-url` with a registry slug (above; `open-url` only for a URL on that project's map page or in its `needs`), so the plugin cannot start a run.

@@ -108,7 +108,7 @@ Details are in [docs/reference.md](docs/reference.md#project-map).
 
 If you use [Buzz](https://github.com/block/buzz-app), the Talos plugin shows the Fleet view of every project on your Mac, and each project's map, in a Buzz page. The Fleet view comes from a saved copy (`maps/fleet.html`), so Buzz needs no server or token; load the plugin folder in Buzz again after upgrading. A badge on its sidebar row counts the items that need you.
 
-![The Talos page in Buzz: one card per project with what needs you, what is running and when the provider was last read (example projects)](docs/images/buzz-plugin-projects-dark.png)
+![The Fleet view that Buzz's Talos page shows, here as the served dashboard draws it; the saved copy in Buzz has no Add a project button (example projects)](docs/images/dashboard-fleet.png)
 
 **Install it:**
 

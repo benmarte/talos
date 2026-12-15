@@ -23,6 +23,9 @@ trap '_is_trap_owner && { rm -rf "${WORK:?}"; _sandbox_cleanup; }' EXIT
 : > "$WORK/events.jsonl"
 mkdir -p "$WORK/checkout"
 MAPS="$WORK/maphome/maps"
+# A registered project whose folder is gone: its card must not carry a dead button.
+mkdir -p "$MAPS"
+printf '{"o/gone": %s"root": "%s", "file": "g.html"%s}\n' '{' "$WORK/nowhere" '}' > "$MAPS/index.json"
 python3 -I -B "$TALOS_ROOT/scripts/talos-map.py" --events "$WORK/events.jsonl" --home "$WORK/maphome" \
   --repo o/r --root "$WORK/checkout" --scripts "$TALOS_ROOT/scripts" >/dev/null 2>&1 || fail "AC1 talos-map.py did not render"
 
@@ -38,9 +41,9 @@ deck = mc.Deck(sys.argv[2], datetime.datetime.now(datetime.timezone.utc), config
 print(" ".join(sorted(re.findall(r"data-project=\"([^\"]+)\"", deck.projects_html()))))
 ' "$TALOS_ROOT/scripts" "$WORK/maphome")"
   saved="$(grep -o 'data-project="[^"]*"' "$FLEET" | sed 's/data-project="//; s/"$//' | sort | tr '\n' ' ' | sed 's/ $//')"
-  if [ "$served" = "o/r" ] && [ "$saved" = "$served" ] && grep -q "default-src 'none'" "$FLEET" \
-     && ! grep -q '<script' "$FLEET" && ! grep -q '<form' "$FLEET"; then
-    pass "AC1 fleet.html holds the served cards, the CSP, no script and no form"
+  if [ "$served" = "o/gone o/r" ] && [ "$saved" = "$served" ] && grep -q "default-src 'none'" "$FLEET" \
+     && ! grep -q '<script' "$FLEET" && ! grep -q '<form' "$FLEET" && ! grep -q '<button[^>]*data-forget' "$FLEET"; then
+    pass "AC1 fleet.html holds the served cards, the CSP, no script, no form and no dead button"
   else
     fail "AC1 fleet.html does not match" "served=[$served] saved=[$saved]"
   fi

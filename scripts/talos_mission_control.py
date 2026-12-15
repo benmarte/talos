@@ -1235,7 +1235,8 @@ class Deck:
             owner, _, name = slug.rpartition("/")
             cards[slug] = ('<article class="mc-project c-pink" data-project="%s" data-state="missing"><header><div><small>%s</small>'
                            '<h3>%s</h3><small>its folder is gone</small></div><span class="mc-state"><i></i>Missing</span></header>'
-                           '<footer>%s</footer></article>' % (esc(slug), esc(owner), esc(name), self.forget_menu(slug)))
+                           '%s</article>' % (esc(slug), esc(owner), esc(name),
+                                             "" if self.saved else "<footer>%s</footer>" % self.forget_menu(slug)))
         return self.part("projects", self.head("Projects", "newest first · figures are the last 7 days")
                          + '<div class="mc-projects">%s</div>' % (
                              "".join(cards[slug] for slug in self.slugs if slug in cards) or '<p class="mc-empty">No project is registered yet. Add one below.</p>'),
