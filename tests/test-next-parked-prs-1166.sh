@@ -117,7 +117,7 @@ check "action=wait reason=cap held=3,5" "AC4 the PR side's cap wait names the le
 reset; cfg 4
 open_state "$(parked_queued)" ""
 nx
-check "action=wait reason=human-merge" "AC5 the lowest passed-over PR's wait is the answer"
+check "action=wait reason=human-merge pr=20 issue=18" "AC5 the lowest passed-over PR's wait is the answer"
 reset; cfg 4
 open_state "$(pr 12 9 blocked)" "" "$BLOCKED_12"
 nx
@@ -132,7 +132,7 @@ reset; cfg 4; issue 81
 open_state "$(parked_queued)" 81 '["issue", 99]'
 nx
 # The passed-over PR's wait replaces the issue side's, as on main.
-check "action=wait reason=human-merge" "AC6 a blocked issue without a PR holds the ready issue beside parked PRs"
+check "action=wait reason=human-merge pr=20 issue=18" "AC6 a blocked issue without a PR holds the ready issue beside parked PRs"
 reset; cfg 4; issue 81
 open_state "" 81 '["issue", 99]'
 nx
@@ -147,7 +147,7 @@ reset; cfg 2; issue 81
 open_state "$(pr 20 18 human-merge)" 81
 lease 3; lease 5
 nx
-check "action=wait reason=human-merge" "AC7 an unleased human-merge PR keeps its wait at a full cap"
+check "action=wait reason=human-merge pr=20 issue=18" "AC7 an unleased human-merge PR keeps its wait at a full cap"
 reset; cfg 2; issue 81
 open_state "$(pr 12 9 blocked)" 81 "$BLOCKED_12"
 lease 3; lease 5
@@ -182,7 +182,7 @@ where() { WHERE="$(TALOS_NOW=$NOW bash "$GS/talos.sh" state --summary 2>"$ERR" |
 reset; cfg 4
 open_state "$(pr 12 9 blocked), $(due 20 18)" "" "$BLOCKED_12"
 nx
-check "action=wait reason=human-merge" "AC5 a lower blocked PR does not hide a due hand-off"
+check "action=wait reason=human-merge pr=20 issue=18" "AC5 a lower blocked PR does not hide a due hand-off"
 where
 assert_eq_ctx "where=next: wait (human-merge) on PR #20 (#18)" "$WHERE" "AC5 state --summary names the PR whose hand-off is due" "$(cat "$ERR")"
 reset; cfg 4
@@ -192,7 +192,7 @@ assert_eq_ctx "where=next: wait (human-merge) on PR #24 (#21)" "$WHERE" "AC5 a h
 reset; cfg 4; issue 81
 open_state "$(due 20 18)" 81
 nx
-check "action=wait reason=human-merge" "AC2 ready work does not postpone a due hand-off"
+check "action=wait reason=human-merge pr=20 issue=18" "AC2 ready work does not postpone a due hand-off"
 
 # AC2: the real collect marks the hand-off due until pipeline:approved is set.
 item() {  # $1 = PR, $2 = issue, $3 = a further label (default none)

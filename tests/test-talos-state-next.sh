@@ -219,7 +219,9 @@ if re.fullmatch(r"action=dispatch stage=(qa|docs|reviewer|security|adversarial) 
     sys.exit(0)
 if re.fullmatch(r"action=merge pr=[0-9]+ issue=[0-9]+", ln):
     sys.exit(0)
-if re.fullmatch(r"action=wait reason=(ci|human-merge|blocked|owner|lease|none)", ln):
+if re.fullmatch(r"action=wait reason=(ci|blocked|owner|lease|none)", ln):
+    sys.exit(0)
+if re.fullmatch(r"action=wait reason=human-merge pr=[0-9]+ issue=[0-9]+", ln):
     sys.exit(0)
 if re.fullmatch(r"action=wait reason=draft pr=[0-9]+ issue=[0-9]+ ref=draft-order", ln):
     sys.exit(0)
@@ -286,7 +288,9 @@ for reason in ci:ci human-merge:human-merge blocked:blocked; do
   set_state "{\"prs\": [{\"n\": 12, \"issue\": 34, \"head\": \"a4f9\", \"owner\": false, \"stage\": \"$s\"}], \"pr_total\": 1, \"ignored\": 0, \"blocked\": [], \"queued\": [], \"held\": [], \"owners\": [], \"capped\": []}"
   LEASE_RESET
   st next
-  assert_eq "action=wait reason=$r" "$OUT" "next (stage $s): wait reason=$r (bare)"
+  want="action=wait reason=$r"
+  [ "$r" != human-merge ] || want="$want pr=12 issue=34"
+  assert_eq "$want" "$OUT" "next (stage $s): wait reason=$r (AC72: human-merge names PR and issue)"
   assert_action "next ($s)"
 done
 

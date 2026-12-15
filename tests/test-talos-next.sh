@@ -549,12 +549,17 @@ LEASE_RESET
 nxi 71
 assert_eq "action=merge pr=17 issue=71" "$OUT" "#582: the PR at merge is merged by the pinned next"
 for _w in "ready|action=wait reason=draft pr=17 issue=71 ref=draft-order" "ci|action=wait reason=ci" \
-          "human-merge|action=wait reason=human-merge" "blocked|action=wait reason=blocked"; do
+          "human-merge|action=wait reason=human-merge pr=17 issue=71" "blocked|action=wait reason=blocked"; do
   open_state '[{"n": 17, "issue": 71, "head": "a4f9", "owner": false, "stage": "'"${_w%%|*}"'"}]'
   LEASE_RESET
   nxi 71
   assert_eq "${_w#*|}" "$OUT" "#582: the PR at ${_w%%|*} answers the unpinned wait"
 done
+
+open_state '[{"n": 17, "issue": 71, "head": "a4f9", "owner": false, "stage": "human-merge"}]'
+LEASE_RESET
+nx
+assert_eq "action=wait reason=human-merge pr=17 issue=71" "$OUT" "AC72 the untargeted fallback names the passed-over human-merge PR and issue"
 
 # Never another issue's PR: #72 has no PR of its own, PR 17 is #71's.
 open_state '[{"n": 17, "issue": 71, "head": "a4f9", "owner": false, "stage": "docs"}]'
