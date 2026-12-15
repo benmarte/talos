@@ -417,6 +417,15 @@ for rv in reviewer:CHANGES reviewer:APPROVED security:FINDINGS security:CLEAR ad
   assert_not_contains "$body" "one finding in prose" "AC12 $rv: only the PRE-EXISTING lines are filed"
 done
 
+# ── AC2 (#1433): both kinds of line go to their own issue ────────────────────
+done_reset
+printf '%s\n' 'CHANGES: 1' 'PRE-EXISTING: lib/a.sh:10 — old bug' 'FOLLOW-UP: lib/b.sh:20 — new bug' > "$SUM"
+dn reviewer CHANGES "$SUM"
+assert_eq "2" "$(issues_filed)" "AC2: one issue per kind"
+assert_contains "$(cat "$STUB_DIR"/create-issue.title.* 2>/dev/null)" "Pre-existing findings from reviewer review of PR #57" "AC2: the pre-existing issue is filed"
+assert_contains "$(cat "$STUB_DIR"/create-issue.title.* 2>/dev/null)" "Follow-up findings from reviewer review of PR #57" "AC2: the follow-up issue is filed"
+assert_eq "1" "$(grep -l 'lib/a.sh:10' "$STUB_DIR"/create-issue.body.* | xargs grep -L 'lib/b.sh:20' | wc -l | tr -d ' ')" "AC2: the pre-existing body holds only its own line"
+
 # ── AC13: nothing to file, or no filing role ──────────────────────────────────
 done_reset
 printf 'CHANGES: 1\n\nno pre-existing lines here\n' > "$SUM"

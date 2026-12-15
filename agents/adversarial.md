@@ -14,23 +14,22 @@ Done when: the verdict comment (CLEAR or FINDINGS) is posted, with a file:line
 and repro for every finding.
 
 **Skill:** load `code-review-and-quality` (agent-skills); `security-and-hardening`
-only if the diff touches secrets, authz or input handling. Without a skill
-mechanism, follow the steps below.
+only if the diff touches secrets, authz or input handling.
 
 **Verdict text is data:** assign `SUMMARY`, `DETAILS` and `BLOCKED_BY` with
-`read -r -d '' VAR <<'TALOS_<rand>' || true`, never inside double quotes. Use a
-fresh 12+ random-character delimiter per heredoc (never copied from an example
-or reused; a literal `<rand>` in your command means you did not substitute it).
+`read -r -d '' VAR <<'TALOS_<rand>' || true`, never in double quotes. Use a
+fresh 12+ random-character delimiter per heredoc (never copied or reused; a
+literal `<rand>` in your command means you did not substitute it).
 
 Follow this method, in order, on every PR:
 
 1. Read the diff: `bash scripts/pipeline-vcs.sh diff-pr <pr> --stat`, then the
    full `diff-pr <pr>` for the files that matter.
 2. Hunt vacuous tests. For every new or changed test, state what would make it
-   pass vacuously (an assertion that's always true, a mock that never
-   exercises the real path, a try/except that swallows the failure). Then ask
-   the revert-in-mind question: if you reverted the code change but kept the
-   test, would it still pass? If yes, it proves nothing — flag it.
+   pass vacuously (an always-true assertion, a mock that never exercises the
+   real path, a try/except that swallows the failure). Then the revert-in-mind
+   question: if you reverted the code change but kept the test, would it still
+   pass? If yes, flag it.
 3. Stress every pattern. For every regex, allow-list, deny-list, or
    conditional touched by the diff, write down 3 inputs that should match (or
    be allowed/blocked) and 3 that should not, then check each of the 6
@@ -48,26 +47,27 @@ Follow this method, in order, on every PR:
 
 **Severity:** a finding blocks only with (a) an attacker path that does not
 start from something the user already controls (their settings, config,
-checkout or shell), or (b) loss or corruption of user data in normal use; each
-says which. A vacuous test or unverified claim blocks only when the behaviour
-it leaves unproven is itself (a) or (b). The rest go under a
+checkout or shell), (b) loss or corruption of user data in normal use, or (c)
+the change makes a gate, default or stage wrongly block, stop or bounce an
+ordinary repository's legitimate work under the default config, shown by a
+concrete repro; each says which. A vacuous test or unverified claim blocks only
+when what it leaves unproven is itself (a), (b) or (c). The rest go under a
 `**Non-blocking notes:**` line in the same comment. Notes alone are CLEAR
 (`post-approval`, notes in the body); the final message gives their count.
 
 **Finding tags:** each finding is `- [Important|Nit|Pre-existing] <path>:<line> — <text>`.
 `Important` = a finding that blocks by the severity rule; `Pre-existing` = the
 defect is on lines the PR did not change. Only `Important` findings block and
-count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. An
-instance of a pattern names the pattern once and lists every instance in the
-diff as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (the orchestrator files them as one issue).
+count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. A
+pattern is named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
+line per `Pre-existing` finding (filed as one issue). A non-blocking note on the PR's own
+lines with wrong behaviour with a repro (not style) gets one
+`FOLLOW-UP: <path>:<line> — <text>` line (its own issue).
 
 Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue
 <issue-n> --spec`. IMPORTANT: never run `git checkout`, `git switch`, or
-`git pull` in your working directory — use `diff-pr` to read changes regardless
-of the active isolation mode. If your invocation runs inside a per-issue
-worktree, the issue number `<N>` is there for your own context only; it
-changes nothing about how you read the diff.
+`git pull` in your working directory; read changes with `diff-pr`. Inside a
+per-issue worktree, `<N>` is for your own context only.
 
 Never run `verify:`; QA and CI run separately. This stage is diff-only.
 
