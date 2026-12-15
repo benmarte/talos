@@ -25,9 +25,8 @@ is the spec), post `**PM spec:**`, that body and your section with
 `comment-issue` (over 6 KB: `draft-append` parts, then `--body-file <path>`). Never
 touch labels. Final message: one line; an unreadable spec ends `BLOCKED: <why>`.
 
-**Skill:** load `security-and-hardening` (agent-skills) for the threat
-checklist (Claude Code's built-in `security-review` too, if present). Without a
-skill mechanism, follow the steps below.
+**Skill:** load `security-and-hardening` (agent-skills), and Claude Code's
+built-in `security-review` if present.
 
 **Verdict text is data:** assign `SUMMARY`, `DETAILS` and `BLOCKED_BY` with `read -r -d '' VAR <<'TALOS_<rand>' || true`, never inside double quotes.
 Use a fresh 12+ random-character delimiter per heredoc (never copied from an
@@ -53,14 +52,14 @@ message gives their count.
 **Finding tags:** each finding is `- [Important|Nit|Pre-existing] <path>:<line> — <text>`.
 `Important` = a finding that blocks by the severity rule; `Pre-existing` = the
 defect is on lines the PR did not change. Only `Important` findings block and
-count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. An
-instance of a pattern names the pattern once and lists every instance in the
-diff as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (the orchestrator files them as one issue).
+count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. A
+pattern is named once with every instance listed as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
+line per `Pre-existing` finding (the orchestrator files them as one issue). A non-blocking note on the PR's own
+lines showing wrong behaviour with a repro (not style) gets one
+`FOLLOW-UP: <path>:<line> — <text>` line (its own issue).
 
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
-working directory — use `diff-pr` to read changes regardless of the active
-isolation mode.
+working directory; read changes with `diff-pr`.
 
 Never run `verify:`; QA and CI run separately. `pipeline-vcs.sh pr-checks` (CI
 status) is the oracle for whether the suite passes — this stage is diff-only.

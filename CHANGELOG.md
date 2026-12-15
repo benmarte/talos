@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(review): a default, gate or stage that wrongly blocks an ordinary repository's legitimate work now blocks the PR (adversarial case (c), reviewer `Important`), and reviewer, security and adversarial can end with `FOLLOW-UP: <path>:<line> — <text>` lines for non-blocking notes on the PR's own lines; `talos.sh done` files them as one `Follow-up findings from <role> review of PR #<pr>` issue, the same way as `PRE-EXISTING:` lines.
 - feat(tests): every repository now gets a default test limit (#1405). `tests.budget.max_test_to_prod_ratio` defaults to `3`, `tests.budget.forbid_ticket_named_files` to `true`, and a new `tests.budget.free_test_lines` defaults to `100`: the ratio is not judged until a PR adds more than that many test lines, and a PR that adds no production line is never judged by it. A ratio of `0` turns the ratio rule off. `pipeline-criteria.sh test-budget --branch` judges the current checkout against its merge-base with a local `git diff` (no provider call), so the developer runs it before opening the PR and before each fix-round push and trims until it passes; the after-the-PR check stays as the backstop. The reviewer judges duplicate and pointless tests against the same limit instead of re-deriving its own 3x.
 
 ## [0.27.0] - 2026-12-15
