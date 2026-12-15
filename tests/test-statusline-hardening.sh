@@ -67,4 +67,12 @@ assert_contains "$OUT" "python3 not found" "AC4 the no-python3 notice is printed
 assert_not_contains "$OUT" $'\x1b' "AC4 the scripts path in it carries no raw control character"
 assert_contains "$OUT" "/tmp/x?[2Jy/talos-status.sh" "AC4 the control character prints as ?"
 
+# ── #1443 AC4: the repo comes from the stdin JSON's cwd or workspace.current_dir ──
+R4="$SANDBOX/repo4"; mkdir -p "$R4"; git -C "$R4" init -q -b main; mkdir -p "$R4/.git/talos"
+printf '%s\n' '{"event":"developer","role":"developer","issue":4,"pr":null,"verdict":"PR_OPENED","tokens":2000,"ts":"2026-10-09T00:00:00Z"}' > "$R4/.git/talos/events.jsonl"
+for js in "{\"cwd\": \"$R4\"}" "{\"workspace\": {\"current_dir\": \"$R4\"}}"; do
+  GOT="$(cd "$SANDBOX" && printf '%s' "$js" | TALOS_STATUSLINE_LINKS=0 bash "$TALOS_ROOT/scripts/talos-status.sh" --line)"
+  assert_contains "$GOT" "talos #4" "AC4 the line is that repo's for $js"
+done
+
 finish
