@@ -192,9 +192,52 @@ fresh h
 inst --harness codex,pi
 assert_eq "0" "$RC" "AC9 a non-claude harness list exits 0"
 assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c 'not supported by codex')" "AC9 one not-supported line for codex"
-assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c 'not supported by pi')" "AC9 one not-supported line for pi"
 assert_contains "$OUT" "$TH/scripts/talos-status.sh --line" "AC9 the manual command is printed"
 assert_eq "" "$(ls -A "$CC")" "AC9 nothing is written under the Claude config dir without claude"
+
+# ── #1443: Antigravity, Cursor, pi and the tmux fallback ───────────────────
+jv() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d.get("statusLine"), sort_keys=True))' "$1"; }
+
+fresh ag
+AG="$HOME/.gemini/antigravity-cli/settings.json"; mkdir -p "$(dirname "$AG")"
+printf '{\n  "theme": "dark"\n}\n' > "$AG"; cp "$AG" "$SANDBOX/ag.orig"
+inst --harness antigravity
+assert_contains "$(jv "$AG")" "$TH/scripts/talos-status.sh --line" "AC1 antigravity statusLine runs the Talos command"
+assert_contains "$(jv "$AG")" '"stack_with_default": true' "AC1 antigravity keeps the built-in bar"
+assert_contains "$(cat "$AG")" '"theme": "dark"' "AC1 antigravity keeps other keys"
+inst --harness antigravity --statusline-undo
+assert_eq "$(cat "$SANDBOX/ag.orig")" "$(cat "$AG")" "AC1 undo restores the antigravity file byte for byte"
+
+fresh cu
+CU="$HOME/.cursor/cli-config.json"; mkdir -p "$HOME/.cursor"
+printf '{\n  "statusLine": {\n    "type": "command",\n    "command": "echo ORIG"\n  }\n}\n' > "$CU"; cp "$CU" "$SANDBOX/cu.orig"
+inst --harness cursor
+CMD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["statusLine"]["command"])' "$CU")"
+assert_contains "$CMD" "statusline-chain" "AC2 cursor statusLine is the chain wrapper"
+assert_eq "ORIG" "$(printf '{}' | sh -c "$CMD" 2>/dev/null | head -1)" "AC2 cursor prints the existing command's output first"
+S1="$(cat "$CU")"; inst --harness cursor
+assert_eq "$S1" "$(cat "$CU")" "AC2 a second cursor install wraps nothing twice"
+inst --harness cursor --statusline-undo
+assert_eq "$(cat "$SANDBOX/cu.orig")" "$(cat "$CU")" "AC2 undo restores the cursor file"
+
+fresh pi
+PIX="$HOME/.pi/agent/extensions/talos-status.ts"
+inst --harness pi; inst --harness pi
+assert_eq "1" "$(ls "$HOME/.pi/agent/extensions" | wc -l | tr -d ' ')" "AC3 two pi installs leave one file"
+for w in "talos-status.sh" "--line" "pi.exec" "ctx.ui.setStatus"; do assert_contains "$(cat "$PIX")" "$w" "AC3 the pi extension uses $w"; done
+inst --harness pi --statusline-undo
+assert_file_absent "$PIX" "AC3 undo removes the pi extension"
+
+fresh tm
+for h in gemini codex opencode generic; do
+  inst --harness "$h"
+  assert_contains "$OUT" "set -g status-right '#(cd #{pane_current_path} && bash $TH/scripts/talos-status.sh --line)'" "AC5 $h prints the tmux line"
+  assert_contains "$OUT" "set -g status-interval 5" "AC5 $h prints the tmux interval"
+done
+assert_eq "" "$(find "$HOME" -type f | head -1)" "AC5 no harness file is written for gemini, codex, opencode, generic"
+fresh nn
+inst --harness antigravity,cursor,pi,claude --no-statusline
+assert_eq "" "$(ls -A "$CC")$(ls -A "$HOME/.cursor" "$HOME/.gemini" "$HOME/.pi" 2>/dev/null)" "AC5 --no-statusline writes nothing for any harness"
 
 # ── (e) unreadable / symlinked settings ─────────────────────────────────────
 fresh e
