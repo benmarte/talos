@@ -187,8 +187,6 @@ COMPONENTS = (
     # toast (settings only)
     "#toast{position:fixed;bottom:22px;left:50%;transform:translate(-50%,16px);z-index:60;opacity:0;pointer-events:none;background:var(--ink);color:var(--bg);font:600 0.875rem var(--sans);padding:10px 18px;border-radius:999px;box-shadow:var(--sh-2);transition:opacity .18s,transform .18s;max-width:88vw}"
     "#toast.show{opacity:1;transform:translate(-50%,0)}"
-    # the live pages' "not updating" line (#1415): fixed, so it moves nothing
-    ".live-lost{position:fixed;left:12px;bottom:12px;z-index:60;max-width:calc(100vw - 24px);margin:0;padding:8px 14px;border-radius:var(--r-md);background:var(--redo-bg);border:1px solid var(--rail);color:var(--redo);font:600 0.875rem var(--sans)}"
     # Touch targets (#1308): every link and button on the dashboard gets a
     # 44px hit area on coarse pointers (the Apple HIG / Material minimum).
     # Touch-only, so the pointer:fine layout is untouched; 2.75rem = 44px at
@@ -271,6 +269,10 @@ MAP_CSS = (BASE +
     "@media (max-width:980px){.grid{grid-template-columns:1fr}.row{grid-template-columns:1fr}}"
     "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.meta{margin-left:0;width:100%}header [data-piece=\"meta\"]{margin-left:0}.hide-sm{display:none}.wrap{padding:12px 10px 32px}.s{font-size:0.8125rem}}")
 
+# The live pages' "not updating" line (#1415): fixed, so it moves nothing. Apart
+# from COMPONENTS so the saved map page, which runs no script, stays as it was.
+LIVE_CSS = ".live-lost{position:fixed;left:12px;bottom:12px;z-index:60;max-width:calc(100vw - 24px);margin:0;padding:8px 14px;border-radius:var(--r-md);background:var(--redo-bg);border:1px solid var(--rail);color:var(--redo);font:600 0.875rem var(--sans)}"
+
 # The served pages' own classes: the fleet view, the settings pages and their
 # shared header (#1239). Their theme switch is the data-theme attribute,
 # persisted by SHARED_JS. The side menu is never sticky (the header is), and it
@@ -279,6 +281,7 @@ SETTINGS_CSS = (BASE +
     "@media (prefers-color-scheme:dark){:root:not([data-theme=\"light\"]){%s;color-scheme:dark}}" % TOKENS_DARK +
     ":root[data-theme=\"dark\"]{%s;color-scheme:dark}" % TOKENS_DARK +
     COMPONENTS +
+    LIVE_CSS +
     "body{padding:0}"
     "header.top{padding:10px 16px;border-bottom:1px solid var(--line);display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);z-index:30}"
     "#status{margin-left:auto;font-size:0.875rem;color:var(--muted);min-width:0;overflow-wrap:anywhere}"

@@ -939,14 +939,16 @@ def doc(title, body, refresh=False, stamp=None):
     refresh is left to a browser that runs no script."""
     meta = '<meta http-equiv="refresh" content="%d">' % RELOAD_S if refresh else ""
     script = data = ""
+    css = CSS
     if stamp is None:
         meta += '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
     else:
         meta = '<noscript><meta http-equiv="refresh" content="%d"></noscript>' % RELOAD_S
         script, data = '<script src="/live.js" defer></script>', ' data-stamp="%s"' % esc(stamp)
+        css += talos_ui.LIVE_CSS
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">%s<title>%s</title><style>%s</style>%s'
-            '</head><body%s><div class="wrap">%s</div></body></html>\n' % (meta, esc(title), CSS, script, data, body))
+            '</head><body%s><div class="wrap">%s</div></body></html>\n' % (meta, esc(title), css, script, data, body))
 
 
 def served_page(slug, root, home, env, ask, stamp):
