@@ -526,7 +526,8 @@ def map_transcript():
 
     def files():
         for name in sorted(os.listdir(os.path.join(home, 'maps'))):
-            if name.endswith('.lock'):
+            # fleet.html is newer than the golden (#1440); test-buzz-fleet-frame.sh covers it
+            if name.endswith('.lock') or name == 'fleet.html':
                 continue
             out.append('### maps/%s\n%s' % (name, norm(open(os.path.join(home, 'maps', name)).read())))
 

@@ -52,6 +52,7 @@
 101 test-branch-prefix-adoption.sh
 22 test-budget-guard.sh
 19 test-buzz-entry-904.sh
+2 test-buzz-fleet-frame.sh
 2 test-buzz-open-url-917.sh
 3 test-buzz-plugin-links-917.sh
 11 test-buzz-plugin.sh
