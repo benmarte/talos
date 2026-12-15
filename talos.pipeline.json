@@ -8,7 +8,10 @@
   },
   "issues": {
     "label_filter": "pipeline:ready",
-    "skip_labels": ["pipeline:blocked", "wontfix"],
+    "skip_labels": [
+      "pipeline:blocked",
+      "wontfix"
+    ],
     "max_parallel": 1
   },
   "roles": {
@@ -22,11 +25,16 @@
     "fix_on_first_findings": true
   },
   "verify": {
-    "commands": ["bash tests/test-site.sh"],
+    "commands": [
+      "bash tests/test-site.sh"
+    ],
     "timeout_ms": 300000
   },
   "merge": {
-    "method": "squash"
+    "method": "squash",
+    "required_checks": [
+      "test"
+    ]
   },
   "limits": {
     "max_fix_attempts": 3,
