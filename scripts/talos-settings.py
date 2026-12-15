@@ -40,9 +40,10 @@ change.
 
 The form is generated from the schema table in pipeline-defaults.sh. What a page
 shows as in effect is what a run uses, so the page asks the loaders instead of
-working it out a second time: every render makes exactly two calls, in the page's
-scope -- `pipeline-config.sh --show` (each key's value in effect and the layer
-that set it) and `pipeline-agent.sh --resolve-roles` (what each role resolves to).
+working it out a second time, in the page's scope: `pipeline-config.sh --show`
+(each key's value in effect and the layer that set it) and, on a page that shows
+what roles run with, `pipeline-agent.sh --resolve-roles`. The server keeps those
+answers until something they read changes (talos_ui_answers.py, #1414).
 The two JSON files are still re-read on every page, for the per-layer columns and
 the edit controls: they say which file holds a value, never which one wins.
 """
@@ -79,6 +80,8 @@ from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
 from talos_settings_save import read_layer
 import talos_ui
+import talos_ui_answers
+import talos_ui_live
 import talos_ui_record
 
 MAX_BODY = 1 << 20
@@ -147,7 +150,7 @@ MAP_CSP = "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'
 # one token block, no drift; system fonts, fully offline).
 CSS = talos_ui.SETTINGS_CSS + talos_mission_control.MC_CSS
 
-# ── the resolvers, asked once per page render (#1238) ────────────────────────
+# ── the resolvers, asked at most once per page render (#1238) ────────────────
 # The two helpers that decide what a run uses. A page shows their answer and
 # never re-derives a precedence of its own, so a page and a run in the same
 # checkout cannot disagree about the projects.<slug> layer (#1209), a profile's
@@ -196,6 +199,9 @@ def run_resolver(argv, cwd, env):
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.returncode, done.stdout, done.stderr
+
+
+ANSWERS = talos_ui_answers.Answers(run_resolver, HERE)
 
 
 def parse_show(text):
@@ -493,7 +499,7 @@ class Config:
         # in by snapshot() below. Never a second list worked out from the files
         # here -- it would miss the user file's projects.<slug> layer (#1339).
         self.profiles = []
-        self.map, self.resolved, self.show_all = None, {}, {}
+        self.map, self.show_all, self._resolved = None, {}, None
         self._profile_views = {}  # one loader answer per inactive profile, per render (#1288)
         self.snapshot()
         requested = (os.environ.get("TALOS_PROFILE") or "").strip()
@@ -506,66 +512,59 @@ class Config:
             self.problems.append("profile %s is not defined under agents.profiles" % requested)
 
     def _resolver_scope(self):
-        """(env, cwd, tmp) the page asks the loaders in: a project page in the
+        """(root, env) the page asks the loaders in: a project page in the
         checkout itself, so the projects.<slug> layer (#1209), the active
         profile and the environment a run would see all apply, with
         PIPELINE_CONFIG naming the file this project was registered or started
-        with; a global or fleet page in an empty directory outside any repo. `tmp` is non-empty
-        only when this call made one, and its caller removes it. None, with the
-        reason appended to self.problems, when there is nowhere to run."""
+        with; a global or fleet page with root "", an empty directory outside any
+        repo."""
         root = self.project.root if self.project and os.path.isdir(self.project.root) else ""
-        env, cwd, tmp = dict(os.environ), root, ""
+        env = dict(os.environ)
         env.pop("PIPELINE_CONFIG", None)  # it names one checkout's file, maybe not this page's
         if root and self.project.pointed:
             env["PIPELINE_CONFIG"] = os.path.abspath(self.project.path)
-        if not cwd:
-            try:
-                cwd = tmp = tempfile.mkdtemp(prefix="talos-settings-scope-")
-            except OSError as error:
-                self.problems.append("no directory to ask the config resolver in: %s" % error)
-                return None
-            env["GIT_CEILING_DIRECTORIES"] = cwd  # and no parent repo stands in
-        return env, cwd, tmp
+        return root, env
 
     def snapshot(self):
-        """The two resolver calls this page is built on, one each per render.
-
-        `pipeline-config.sh --show` answers every key's value in effect and the
-        layer that set it; `pipeline-agent.sh --resolve-roles` answers what each
-        role actually runs with. Both run in the page's scope (_resolver_scope).
+        """`pipeline-config.sh --show` answers every key's value in effect and the
+        layer that set it, in the page's scope (_resolver_scope).
 
         When the loader refuses the config the page still renders: one banner,
         `-` in every in-effect cell, and no role call to hang on (#1238)."""
-        scope = self._resolver_scope()
-        if scope is None:
+        root, env = self._resolver_scope()
+        shown = ANSWERS.ask(["bash", CONFIG_SH, "--show", "--profiles"], root, env)
+        if shown is None or shown[0] != 0:
+            self.problems.append("pipeline-config.sh --show failed (%s): %s" % (
+                "could not run" if shown is None else "exit %d" % shown[0],
+                first_line(shown[2] if shown else "")))
             return
-        env, cwd, tmp = scope
-        try:
-            shown = run_resolver(["bash", CONFIG_SH, "--show", "--profiles"], cwd, env)
-            if shown is None or shown[0] != 0:
-                self.problems.append("pipeline-config.sh --show failed (%s): %s" % (
-                    "could not run" if shown is None else "exit %d" % shown[0],
-                    first_line(shown[2] if shown else "")))
-                return
-            self.map = parse_show(shown[1])
-            self.show_all = parse_show_all(shown[1])
-            # The profiles the loader resolves for this checkout: the global
-            # agents.profiles with projects.<slug> cascading on top, a project
-            # entry overriding a global one by name. --profiles appends the
-            # loader's own list to the same call -- a second --dump call would
-            # break the one-resolver-call-per-render rule (#1238, #1339).
-            self.profiles = parse_show_profiles(self.map)
-            roles = run_resolver(["bash", AGENT_SH, "--resolve-roles"] + list(ROLES), cwd, env)
-            if roles is None or roles[0] != 0:
-                # The role cells keep the config chain, which is the same loader's
-                # answer for every key the resolver did not have to reach.
-                self.problems.append("pipeline-agent.sh --resolve-roles failed (%s)" % (
-                    "could not run" if roles is None else "exit %d" % roles[0]))
-            else:
-                self.resolved = talos_mission_control.parse_roles(roles[1])
-        finally:
-            if tmp:
-                shutil.rmtree(tmp, ignore_errors=True)
+        self.map = parse_show(shown[1])
+        self.show_all = parse_show_all(shown[1])
+        # The profiles the loader resolves for this checkout: the global
+        # agents.profiles with projects.<slug> cascading on top, a project
+        # entry overriding a global one by name. --profiles appends the
+        # loader's own list to the same call -- a second --dump call would
+        # break the one-resolver-call-per-render rule (#1238, #1339).
+        self.profiles = parse_show_profiles(self.map)
+
+    @property
+    def resolved(self):
+        """{role: {column: value}}: what `pipeline-agent.sh --resolve-roles` says
+        each role runs with, asked only by a page that shows it (#1414). Read it
+        before document(), which shows the banners."""
+        if self._resolved is None:
+            self._resolved = {}
+            if self.map is not None:
+                root, env = self._resolver_scope()
+                roles = ANSWERS.ask(["bash", AGENT_SH, "--resolve-roles"] + list(ROLES), root, env)
+                if roles is None or roles[0] != 0:
+                    # The role cells keep the config chain, which is the same loader's
+                    # answer for every key the resolver did not have to reach.
+                    self.problems.append("pipeline-agent.sh --resolve-roles failed (%s)" % (
+                        "could not run" if roles is None else "exit %d" % roles[0]))
+                else:
+                    self._resolved = talos_mission_control.parse_roles(roles[1])
+        return self._resolved
 
     def profile_show(self, name):
         """`--show` with this profile chosen -- exactly what `TALOS_PROFILE=<name>`
@@ -575,17 +574,10 @@ class Config:
         past a runner CLI this machine has not installed, because a card says
         what the profile runs ON, not whether a run can start here. None when the
         loader refuses the profile outright."""
-        scope = self._resolver_scope()
-        if scope is None:
-            return None
-        env, cwd, tmp = scope
+        root, env = self._resolver_scope()
         env["TALOS_PROFILE"] = name
         env["TALOS_PROFILE_RUNNER_OPTIONAL"] = "1"
-        try:
-            shown = run_resolver(["bash", CONFIG_SH, "--show"], cwd, env)
-        finally:
-            if tmp:
-                shutil.rmtree(tmp, ignore_errors=True)
+        shown = ANSWERS.ask(["bash", CONFIG_SH, "--show"], root, env)
         if shown is None or shown[0] != 0:
             return None
         return parse_show(shown[1])
@@ -902,7 +894,7 @@ class Config:
         else:
             href = "/json?project=" + urllib.parse.quote(slug, safe="") if slug else "/json?file=global"
             label = "Raw JSON"
-        return '<a class="btn mini" href="%s">%s</a>' % (esc(href), label)
+        return '<a class="btn mini" href="%s"%s>%s</a>' % (esc(href), talos_ui.link_attrs(href), label)
 
     def tabs(self, page):
         """The header's two tabs (#1239): Dashboard and Settings on a project's
@@ -979,7 +971,7 @@ class Config:
                 'aria-label="Where an edit is saved">%s</select></label>'
                 % (esc(project_prefix(self.project.slug)), options))
 
-    def document(self, title, scope, body, editable=True, raw=False, page="settings", extra_header=""):
+    def document(self, title, scope, body, editable=True, raw=False, page="settings", extra_header="", stamp=None):
         banners = "".join('<p class="banner">%s</p>' % esc(p) for p in self.problems if p)
         files = {name: {"path": path, "sha256": base} for name, (path, base) in self.files.items()
                  if base is not None}
@@ -1012,13 +1004,17 @@ class Config:
                if editable else "")
         return ('<!doctype html><html lang="en" data-parts="mission-control"><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>'
-                '<link rel="stylesheet" href="/style.css"><script src="/ui.js" defer></script>'
+                '<link rel="stylesheet" href="/style.css">%s<script src="/ui.js" defer></script>'
                 '<script src="/app.js" defer></script></head>'
-                '<body data-files="%s" data-gates="%s" data-project="%s"><header class="top" data-part="header">%s</header>'
+                '<body data-files="%s" data-gates="%s" data-project="%s"%s><header class="top" data-part="header">%s</header>'
                 '%s<ul id="messages"></ul>'
                 '%s%s<div id="toast" role="status"></div></body></html>'
-                % (esc(title), esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
-                   esc(self.project.slug if self.project else ""), header, banners, body, bar))
+                % (esc(title),
+                   # first: it reads the page before another script changes it (#1415)
+                   '<script src="/live.js" defer></script>' if stamp else "",
+                   esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
+                   esc(self.project.slug if self.project else ""),
+                   ' data-stamp="%s"' % stamp if stamp else "", header, banners, body, bar))
 
     def key_table(self, keys):
         head = ["Key", "Type", "In effect", "Source"] if self.project else ["Key", "Type", "Value", "Source"]
@@ -1437,9 +1433,8 @@ class Config:
         answers this page already holds: no extra resolver call."""
         slug = self.project.slug if self.project else None
         root = self.project.root if self.project else ""
-        # No resolver call here: this page already made its one `--show` and one
-        # `--resolve-roles` (#1238). The flow and the run records are read from
-        # that answer and from the files a run wrote.
+        # No resolver call of its own: the flow and the run records are read from
+        # the page's `--show` answer and from the files a run wrote (#1238).
         shown = self.show_all
         flow, when, problem = list(talos_mission_control.DEFAULT_FLOW), {}, ""
         if root and os.path.isdir(root):
@@ -1571,7 +1566,7 @@ class Config:
         nav.append('<a href="#part-observers" data-group="observers"><span>Observers</span></a>'
                    '<a href="#part-skills" data-group="skills"><span>Skills</span></a>'
                    '<span class="rule"></span><a href="#advanced" data-group="advanced"><span>Advanced</span></a>'
-                   '<a href="%s" data-group="raw"><span>Raw JSON</span></a>' % esc(raw))
+                   '<a href="%s"%s data-group="raw"><span>Raw JSON</span></a>' % (esc(raw), talos_ui.link_attrs(raw)))
         # The deck shows what is in effect; the editors below it change it. They
         # are folded, and a rail link or a panel's button opens the one it names.
         fold = '<details class="mc-fold"><summary>%s<small>%s</small></summary>%s</details>'
@@ -1680,15 +1675,13 @@ class Config:
 Scope = collections.namedtuple("Scope", "table server_project links")
 
 
-def fleet_page(scope):
-    """The dashboard's root: the Mission Control fleet deck (#1359) over the
-    registry (#1237). The earlier layout's cards stay below it, folded: they
-    carry the registry's own facts for a project this machine cannot read."""
-    config = Config(scope.table, None)
-    body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
-    config.problems.append(problem)
-    talos_map = talos_settings_save.load_map()
-    entries = talos_settings_projects.registry(config.global_path)[0]
+# The events log of every checkout a page was drawn from, by its root: where
+# the change check (#1415) looks without asking the config again.
+EVENTS_LOGS = {}
+
+
+def environments(scope, entries):
+    """env_of(slug): the environment a project's config is asked in."""
     # A variable of this process that names one checkout's file, repository,
     # board or label is the server's own project's: it says nothing about the others.
     theirs = {"PIPELINE_CONFIG"} | {row.env for row in scope.table if row.scope == "repo"}
@@ -1701,14 +1694,64 @@ def fleet_page(scope):
         if project and project.pointed:
             env["PIPELINE_CONFIG"] = os.path.abspath(project.path)
         return env
+    return env_of
+
+
+def live_stamp(scope, page):
+    """The answer to "has anything changed?" for the served page at `page`
+    (#1415): local files only, no process. None for a page that never updates."""
+    entries = talos_settings_projects.registry(global_config_path())[0]
+    if page == "/":
+        slugs = sorted(entries)
+    else:
+        name = urllib.parse.unquote(page[len("/map/"):]) if page.startswith("/map/") else ""
+        slugs = [slug for slug, entry in entries.items() if name and entry.get("file") == name]
+        if not slugs:
+            return None
+    env_of = environments(scope, entries)
+    return talos_ui_live.stamp(os.path.dirname(global_config_path()),
+                               [(slug, str(entries[slug].get("root") or ""), env_of(slug)) for slug in slugs],
+                               EVENTS_LOGS, HERE, sorted(scope.links.items()))
+
+
+def dashboard_page(scope, name):
+    """The dashboard /map/<name> shows, built now (#1415), or None when its
+    checkout is not here: the saved page is what there is to show then."""
+    entries = talos_settings_projects.registry(global_config_path())[0]
+    slug = next((slug for slug, entry in entries.items() if entry.get("file") == name), None)
+    root = str(entries[slug].get("root") or "") if slug else ""
+    if not root or not os.path.isdir(root):
+        return None
+    # Taken before the records are read: a change during the draw is asked for again.
+    stamp = live_stamp(scope, "/map/" + urllib.parse.quote(name))
+    env = environments(scope, entries)(slug)
+    env["TALOS_PROFILE_RUNNER_OPTIONAL"] = "1"  # as `talos.sh map` draws it (#907)
+    text, projects = talos_settings_save.load_map().served_page(
+        slug, root, os.path.dirname(global_config_path()), env, ANSWERS.ask, stamp)
+    EVENTS_LOGS.update((one.root, one.log) for one in projects)
+    return text
+
+
+def fleet_page(scope):
+    """The dashboard's root: the Mission Control fleet deck (#1359) over the
+    registry (#1237). The earlier layout's cards stay below it, folded: they
+    carry the registry's own facts for a project this machine cannot read."""
+    stamp = live_stamp(scope, "/")  # before anything is read (#1415)
+    config = Config(scope.table, None)
+    body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
+    config.problems.append(problem)
+    talos_map = talos_settings_save.load_map()
+    entries = talos_settings_projects.registry(config.global_path)[0]
+    env_of = environments(scope, entries)
     deck = talos_mission_control.Deck(
         os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
         links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,
-        env_of=env_of)
+        env_of=env_of, ask=ANSWERS.ask)
+    EVENTS_LOGS.update((one.root, one.log) for one in deck.projects)
     body = deck.fleet_parts(
-        '<details class="mc-legacy"><summary>Earlier fleet layout</summary>' + body + '</details>')
+        '<details class="mc-legacy" data-piece="legacy"><summary>Earlier fleet layout</summary>' + body + '</details>')
     return config.document("Talos projects", scope, body, editable=False, page="fleet",
-                           extra_header=talos_mission_control.header_extras(deck))
+                           extra_header=talos_mission_control.header_extras(deck), stamp=stamp)
 
 
 def render(scope, path, query):
@@ -1823,11 +1866,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(status, json.dumps(result), "application/json")
 
     def serve_map(self, path):
-        """GET /map/<file> (#1213): one of the map pages under the maps
-        directory, served exactly as talos-map.py wrote it -- the page already
-        links this server's settings pages (#1237). A name that is not a plain
-        html page name, or a file that is not inside the maps directory, is 404
-        like any unknown path."""
+        """GET /map/<file> (#1213): the dashboard of one of the map pages under
+        the maps directory, built now from the project's records (#1415); the
+        file as talos-map.py wrote it when that cannot be done. A name that is
+        not a plain html page name, or a file that is not inside the maps
+        directory, is 404 like any unknown path."""
         name = urllib.parse.unquote(path[len("/map/"):])
         if not MAP_PAGE.fullmatch(name):
             return self.reply(404, "not found\n")
@@ -1835,10 +1878,17 @@ class Handler(BaseHTTPRequestHandler):
         if not full.startswith(os.path.realpath(maps_dir()) + os.sep) or not os.path.isfile(full):
             return self.reply(404, "not found\n")
         try:
-            with open(full, encoding="utf-8") as f:
-                text = f.read()
-        except OSError:
-            return self.reply(404, "not found\n")
+            text = dashboard_page(self.server.scope, name)
+        except Exception as error:  # the type only: a message may echo a value
+            sys.stderr.write("settings: the dashboard could not be drawn (%s): the saved page is served\n"
+                             % type(error).__name__)
+            text = None
+        if text is None:
+            try:
+                with open(full, encoding="utf-8") as f:
+                    text = f.read()
+            except OSError:
+                return self.reply(404, "not found\n")
         self.csp = MAP_CSP
         return self.reply(200, text, "text/html")
 
@@ -1900,6 +1950,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, talos_ui.SHARED_JS, "text/javascript")
         if path == "/app.js":
             return self.reply(200, APP_JS, "text/javascript")
+        if path == "/live.js":
+            return self.reply(200, talos_ui_live.LIVE_JS, "text/javascript")
+        if path == "/changed":  # #1415: files only, so it may be asked every 2 s
+            found = live_stamp(self.server.scope, query.get("page", [""])[0])
+            if found is None:
+                return self.reply(404, "not found\n")
+            return self.reply(200, json.dumps({"stamp": found}), "application/json")
         if path == "/picker":
             listed = talos_settings_projects.picker(self.server.scope, global_config_path(),
                                                     query.get("q", [""])[0])

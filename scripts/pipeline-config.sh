@@ -395,6 +395,11 @@ def _is_note(leaf):
 def _warn(msg):
     sys.stderr.write("pipeline-config: [warn] %s\n" % msg)
 
+def _partial(msg):
+    # The answer goes on without something that could not be read. The served
+    # dashboard never keeps an answer whose stderr says reason=partial-read (#1414).
+    _warn("reason=partial-read %s" % msg)
+
 def _parse_cfg_file(path):
     # JSON only (#526): the loader's only parser. A legacy YAML file never
     # reaches here - the shell gate (reason=config-shadowed / reason=config-legacy-file)
@@ -664,6 +669,9 @@ def _down_runners():
         res = subprocess.run(["bash", _AGENT_SH, "--down-rows"], stdout=subprocess.PIPE,
                              stdin=subprocess.DEVNULL, timeout=20)
     except Exception:
+        res = None
+    if res is None or res.returncode != 0:
+        _partial("the provider-down marks were not read -- treating every runner as up")
         return {}
     down = {}
     for row in res.stdout.decode("utf-8", "replace").splitlines():
@@ -903,12 +911,16 @@ _USER_PROJECT_KEY = ""
 
 def _git_out(*args):
     # One git call, best effort: "" on any failure (no git, not a checkout, a
-    # timeout). stderr is discarded: git's own message can echo a path.
+    # timeout). stderr is discarded: git's own message can echo a path. A git
+    # that gave no answer at all is said so; "not a checkout" is an answer.
     import subprocess
     try:
         done = subprocess.run(["git"] + list(args), stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=10)
     except Exception:
+        done = None
+    if done is None or done.returncode < 0:
+        _partial("git did not answer -- the user file's projects section may be missing")
         return ""
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 
@@ -2285,6 +2297,7 @@ if [ "${1:-}" = "--dump" ]; then
       "$(_cfg_loader_src)" "$_CFG_FALLBACK_PY" "$_CFG_INT_PY" "$_DENV_KEYS" "$_DSECRETS"
   _DRC=$?
   if [ "$_DRC" -eq 4 ]; then exit 4; fi
+  [ "$_DRC" -eq 0 ] || echo "pipeline-config: [warn] reason=partial-read the config loader did not finish (exit $_DRC)" >&2
   # --dump --strict (#1147): a loader that crashed or was killed shows in the
   # exit status, for a caller that must know the whole config was checked.
   if [ "${2:-}" = "--strict" ]; then exit "$_DRC"; fi

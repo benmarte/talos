@@ -107,7 +107,7 @@ art() {  # <issue> [<page>]: the issue's row markup (#877: a row of the Needs yo
   python3 -I -c '
 import re, sys
 n = sys.argv[2]
-m = re.search(r"<div class=\"row\"><div><div class=\"t\"><a href=\"https://github.com/acme/widget/issues/%s\">#%s</a>.*?</ol></div>" % (n, n),
+m = re.search(r"<div class=\"row\"><div><div class=\"t\"><a href=\"https://github.com/acme/widget/issues/%s\" target=\"_blank\" rel=\"noopener noreferrer\">#%s</a>.*?</ol></div>" % (n, n),
               open(sys.argv[1]).read(), re.S)
 print(m.group(0) if m else "<none>")' "${2:-$MAP}" "$1"
 }
@@ -130,8 +130,8 @@ assert_contains "$(art 41)" '#41</a> Hooked title</div>' "AC1 a dispatched issue
 # ── AC3: titles ────────────────────────────────────────────────────────────────
 assert_contains "$(art 21)" '#21</a> Add retry</div>' "AC3 a cached title follows the issue link"
 assert_contains "$(art 22)" '#22</a> (title not cached)</div>' "AC3 a card with no cached title says so, never a bare #N"
-assert_contains "$PAGE" '<td class="nw"><a href="https://github.com/acme/widget/issues/27">#27</a></td><td>(title not cached)</td>' "AC3 a queued row with no title says so"
-assert_contains "$PAGE" '<td class="nw"><a href="https://github.com/acme/widget/issues/26">#26</a></td><td>Queued one</td>' "AC3 a queued row shows the title"
+assert_contains "$PAGE" '<td class="nw"><a href="https://github.com/acme/widget/issues/27" target="_blank" rel="noopener noreferrer">#27</a></td><td>(title not cached)</td>' "AC3 a queued row with no title says so"
+assert_contains "$PAGE" '<td class="nw"><a href="https://github.com/acme/widget/issues/26" target="_blank" rel="noopener noreferrer">#26</a></td><td>Queued one</td>' "AC3 a queued row shows the title"
 printf '<b>x</b> & "q"\n' > "$META/acme_widget.issue.26"
 bash "$TALOS" map >/dev/null 2>&1
 assert_contains "$(cat "$MAP")" '&lt;b&gt;x&lt;/b&gt; &amp; &quot;q&quot;' "AC3 a title is escaped"
@@ -178,7 +178,7 @@ PAGE="$(cat "$MAP")"
 INFLIGHT="$(section flight)"
 assert_contains "$INFLIGHT" '<h2>In flight <span class="n">6</span></h2>' "AC5 the In flight section"
 for n in 21 22 23 24 31; do
-  assert_contains "$INFLIGHT" "<div class=\"row\"><div><div class=\"t\"><a href=\"https://github.com/acme/widget/issues/$n\">#$n</a>" "AC5 #$n is a row in the In flight section"
+  assert_contains "$INFLIGHT" "<div class=\"row\"><div><div class=\"t\"><a href=\"https://github.com/acme/widget/issues/$n\" target=\"_blank\" rel=\"noopener noreferrer\">#$n</a>" "AC5 #$n is a row in the In flight section"
 done
 assert_not_contains "$INFLIGHT" '/issues/25"' "AC5 a stuck issue is not in the In flight section"
 assert_contains "$(art 21)" '<span class="tag run">QA · running 12 min</span>' "AC5 a qa stage reads QA and its age in minutes"
@@ -188,7 +188,7 @@ assert_not_contains "$(art 24)" 'class="tag run"' "AC5 a start with a later fini
 assert_contains "$(art 22)" '<span class="tag run">developer · running 5 min</span>' "AC6 a developer stage after failing verdicts names the stage and its age"
 assert_contains "$(art 22)" 'fix round 2' "AC6 and the fix round K"
 assert_not_contains "$(art 21)" 'fix round' "AC6 a first-round stage has no fix round"
-assert_contains "$(art 21)" 'PR <a href="https://github.com/acme/widget/pull/31">#31</a> · stage qa' "AC7 the card links its PR and gives the collect's stage"
+assert_contains "$(art 21)" 'PR <a href="https://github.com/acme/widget/pull/31" target="_blank" rel="noopener noreferrer">#31</a> · stage qa' "AC7 the card links its PR and gives the collect's stage"
 assert_not_contains "$(art 22)" '· stage' "AC7 with no collect stage there is no stage text, never a draft or ready guess"
 assert_not_contains "$INFLIGHT" 'draft' "AC7 no draft or ready guess on an in-flight card"
 LAST="$(python3 -I -c '
@@ -217,7 +217,7 @@ import re, sys
 p = open(sys.argv[1]).read()
 a, b = p.find("<h2>Needs you <span"), p.find("<h2>In flight <span")
 print(p[a:b])' "$MAP")"
-assert_contains "$NEEDS" '<div class="row"><div><div class="t"><a href="https://github.com/acme/widget/issues/25">#25</a>' "AC8 a stuck card is under Needs you"
+assert_contains "$NEEDS" '<div class="row"><div><div class="t"><a href="https://github.com/acme/widget/issues/25" target="_blank" rel="noopener noreferrer">#25</a>' "AC8 a stuck card is under Needs you"
 assert_contains "$NEEDS" '<div class="ask"><b>Question:</b> Pick A or B?' "AC8 the owner question is under Needs you"
 assert_not_contains "$PAGE" 'Needs your call' "AC8 the old Needs your call heading is gone"
 assert_not_contains "$PAGE" 'Nothing waits on you' "AC8 so is its empty text"
@@ -229,8 +229,8 @@ m = re.search(r"<section><h2>Merged.*?</section>", open(sys.argv[1]).read(), re.
 print(m.group(0) if m else "<none>")' "$MAP")"
 assert_not_contains "$DONE" '<details' "AC9 two Merged rows sit in the open, with no <details>"
 assert_contains "$DONE" '<table>' "AC9 as a table"
-assert_contains "$DONE" '<tr><td class="nw"><a href="https://github.com/acme/widget/issues/28">#28</a></td><td>Done one</td><td class="nw hide-sm"><a href="https://github.com/acme/widget/pull/41">#41</a></td><td class="nw hide-sm muted">4 h ago</td><td class="nw num"><span class="tok"><i style="width:60px"></i>3k</span></td></tr>' "AC9 a Merged row: issue, title, PR, how long ago, tokens with a bar"
-assert_contains "$DONE" '<tr><td class="nw"><a href="https://github.com/acme/widget/issues/29">#29</a></td><td>(title not cached)</td><td class="nw hide-sm"><a href="https://github.com/acme/widget/pull/42">#42</a></td><td class="nw hide-sm muted">4 h ago</td><td class="nw num">—</td></tr>' "AC9 a Merged row with no title and no tokens"
+assert_contains "$DONE" '<tr><td class="nw"><a href="https://github.com/acme/widget/issues/28" target="_blank" rel="noopener noreferrer">#28</a></td><td>Done one</td><td class="nw hide-sm"><a href="https://github.com/acme/widget/pull/41" target="_blank" rel="noopener noreferrer">#41</a></td><td class="nw hide-sm muted">4 h ago</td><td class="nw num"><span class="tok"><i style="width:60px"></i>3k</span></td></tr>' "AC9 a Merged row: issue, title, PR, how long ago, tokens with a bar"
+assert_contains "$DONE" '<tr><td class="nw"><a href="https://github.com/acme/widget/issues/29" target="_blank" rel="noopener noreferrer">#29</a></td><td>(title not cached)</td><td class="nw hide-sm"><a href="https://github.com/acme/widget/pull/42" target="_blank" rel="noopener noreferrer">#42</a></td><td class="nw hide-sm muted">4 h ago</td><td class="nw num">—</td></tr>' "AC9 a Merged row with no title and no tokens"
 assert_eq "2" "$(grep -o '<tr><td class="nw"><a href=' <<< "$DONE" | wc -l | tr -d ' ')" "AC9 one row per merged issue"
 
 # ── AC10: one timestamp format ─────────────────────────────────────────────────

@@ -223,6 +223,14 @@ call: view-issue 3
 rc=0
 out: action=dispatch stage=planner issue=3
 call: view-issue 3
+## confirmed-checkboxes-no-label
+rc=0
+out: action=dispatch stage=pm issue=3
+call: view-issue 3
+## confirmed-long-body-no-label
+rc=0
+out: action=dispatch stage=pm issue=3
+call: view-issue 3
 ## confirmed-planner-small
 rc=0
 out: action=dispatch stage=pm issue=3

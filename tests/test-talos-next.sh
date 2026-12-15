@@ -327,7 +327,7 @@ open_state '[]' 21
 direct pm,developer
 assert_eq "action=dispatch stage=pm issue=21" "$OUT" "review positive control: without a PR a ready issue still dispatches the PM"
 
-# ── AC4: epic detection feeds routing ─────────────────────────────────────────
+# ── AC4/AC61/AC62 (#1407): only the epic label feeds planner routing ─────────
 reset_stubs
 cfg '{"max_parallel": 1}' '{"validator": false, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
 open_state '[]'
@@ -336,20 +336,35 @@ issue 31 "pipeline:confirmed,epic" /dev/null
 LEASE_RESET
 nxi 31
 assert_eq "action=dispatch stage=planner issue=31 ref=planner" "$OUT" "AC4: the epic label routes the planner dispatch"
-# Epic by >= 4 checklist items.
+# Not epic by >= 4 checklist items (the old rule, #1407): the PM is next.
 printf -- '- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n' > "$STUB_DIR/e.body"
 issue 32 "pipeline:confirmed" "$STUB_DIR/e.body"
 LEASE_RESET
 nxi 32
-assert_eq "action=dispatch stage=planner issue=32 ref=planner" "$OUT" "AC4: >= 4 checklist items routes the planner dispatch"
-# Epic by body length (>= 2000 chars), not otherwise epic-shaped.
-{ for i in 1 2 3 4 5 6 7 8 9 10; do printf 'x%.0s' 1 2 3 4 5 6 7 8 9 10; done; printf '\n'; } > /dev/null  # noqa
+assert_eq "action=dispatch stage=pm issue=32" "$OUT" "AC61: 4 checklist items without the epic label route to the PM"
+# Not epic by body length either.
 python3 -I -c "print('x' * 2000)" > "$STUB_DIR/long.body"
 issue 33 "pipeline:confirmed" "$STUB_DIR/long.body"
 LEASE_RESET
 nxi 33
-assert_eq "action=dispatch stage=planner issue=33 ref=planner" "$OUT" "AC4: a >= 2000-char body routes the planner dispatch"
-# Below all three thresholds: a non-epic passes through to PM.
+assert_eq "action=dispatch stage=pm issue=33" "$OUT" "AC61: a 2000-char body without the epic label routes to the PM"
+# Epic-shaped by both old size rules and labelled epic: still the planner.
+printf -- '- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n%s\n' "$(python3 -I -c "print('x' * 2000)")" > "$STUB_DIR/epic2.body"
+issue 35 "pipeline:confirmed,epic" "$STUB_DIR/epic2.body"
+LEASE_RESET
+nxi 35
+assert_eq "action=dispatch stage=planner issue=35 ref=planner" "$OUT" "AC62: an epic-labelled issue of any shape routes to the planner"
+# With the PM off, an unlabelled epic-shaped issue goes to the developer.
+cfg '{"max_parallel": 1}' '{"validator": false, "planner": true, "pm": false, "developer": true}'
+LEASE_RESET
+nxi 32
+assert_eq "action=dispatch stage=developer issue=32" "$OUT" "AC61: with the PM off, an unlabelled epic-shaped issue routes to the developer"
+cfg '{"max_parallel": 1}' '{"validator": false, "planner": false, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
+LEASE_RESET
+nxi 31
+assert_eq "action=dispatch stage=pm issue=31" "$OUT" "AC62: with the planner off, an epic-labelled issue routes to the PM"
+cfg '{"max_parallel": 1}' '{"validator": false, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
+# A short body passes through to PM.
 printf 'short body\n' > "$STUB_DIR/s.body"
 issue 34 "pipeline:confirmed" "$STUB_DIR/s.body"
 LEASE_RESET
@@ -586,7 +601,7 @@ assert_eq "action=wait reason=none" "$OUT" "#524 AC2: an epic-decomposed parent 
 reset_stubs
 cfg '{"max_parallel": 1}' '{"validator": true, "planner": true, "pm": true, "developer": true}'
 printf -- '- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n' > "$STUB_DIR/epic.body"
-issue 27 "pipeline:confirmed" "$STUB_DIR/epic.body"
+issue 27 "pipeline:confirmed,epic" "$STUB_DIR/epic.body"
 issue 26 "pipeline:epic-decomposed" /dev/null
 printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [], "held": [], "inflight": [26], "owners": [], "capped": []}' \
   > "$STUB_DIR/collect.json"

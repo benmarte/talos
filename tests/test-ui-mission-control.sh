@@ -460,7 +460,7 @@ elif verb == "external":      # every link/script that is not served by this app
     for n in root.walk():
         if n.tag == "link" and n.attrs.get("href") not in ("", "/style.css"):
             print("link %s" % n.attrs.get("href"))
-        if n.tag == "script" and n.attrs.get("src") not in ("/ui.js", "/app.js"):
+        if n.tag == "script" and n.attrs.get("src") not in ("/ui.js", "/app.js", "/live.js"):
             print("script %s" % n.attrs.get("src"))
 elif verb == "fact-text":     # <name>: the fact's whole text
     found = [n for n in root.walk() if n.attrs.get("data-fact") == args[0]]
@@ -1372,5 +1372,96 @@ assert_contains "$(cat "$BOX/moved.html")" 'data-issue="2" data-tokens="500" dat
   "AC13 Limits and spend reads the log events.path names, against the project's own limit"
 assert_contains "$(cat "$BOX/pointed.html")" "limits.tokens_per_issue <b>6" \
   "AC12 a project registered with a config file shows that file's values"
+# ── AC71-AC73 (#1410): links that leave Talos open in a new tab ─────────────
+ext_ok() {  # <page>: nothing when every http(s) anchor carries both attributes
+  python3 -I -c '
+import re, sys
+bad = []
+for m in re.finditer(r"<a\b[^>]*>", open(sys.argv[1]).read()):
+    tag = m.group(0)
+    h = re.search(r"href=\"([^\"]*)\"", tag)
+    if not h or not re.match(r"https?://", h.group(1), re.I):
+        continue
+    if "target=\"_blank\"" not in tag or "rel=\"noopener noreferrer\"" not in tag:
+        bad.append(h.group(1))
+print(" ".join(bad))' "$1"
+}
+own_ok() {  # <page>: nothing when no Talos-page, relative or fragment anchor sets a target
+  python3 -I -c '
+import re, sys
+bad = []
+for m in re.finditer(r"<a\b[^>]*>", open(sys.argv[1]).read()):
+    tag = m.group(0)
+    h = re.search(r"href=\"([^\"]*)\"", tag)
+    if not h:
+        continue
+    href = h.group(1)
+    # the pages write their own pages as relative addresses, never absolute
+    if not re.match(r"https?://", href, re.I) and "target=" in tag:
+        bad.append(href)
+print(" ".join(bad))' "$1"
+}
+for P in "$FLEET" "$PROJ" "$GLOB" "$DASH"; do
+  assert_eq "" "$(ext_ok "$P")" "AC71 every external anchor on $(basename "$P") opens in a new tab"
+  assert_eq "" "$(own_ok "$P")" "AC72 no Talos-page anchor on $(basename "$P") sets a target"
+done
+
+# The same fixture log rendered for each provider shape: the issue links of a
+# gitlab, an azure and a self-hosted repo carry the attributes too.
+render_prov() {  # <dir> <provider> <repo> <remote>: prints map=<page>
+  git -C "$1" init -q && git -C "$1" remote add origin "$4" || return 1
+  mkdir -p "$1/.git/talos"
+  cp "$REPO/.git/talos/events.jsonl" "$1/.git/talos/events.jsonl"
+  cp "$REPO/.git/talos/state.json" "$1/.git/talos/state.json"
+  printf '%s\n' "$4" | python3 -I "$MAPPY" --events "$1/.git/talos/events.jsonl" --state "$1/.git/talos/state.json" \
+    --home "$GHOME" --provider "$2" --repo "$3" --azure-org "" --azure-project "" --scripts "$TALOS_ROOT/scripts" \
+    --titles "$BOX/titles" --stage-timeouts "default=21600" --root "$1" --config "" \
+    --profile "" --profiles "" 2> "$BOX/map.err"
+}
+mkdir -p "$BOX/gl" "$BOX/az" "$BOX/sh"
+GLPAGE="$(render_prov "$BOX/gl" gitlab acme/gadget https://gitlab.com/acme/gadget.git)"
+AZPAGE="$(render_prov "$BOX/az" azure "" https://dev.azure.com/myorg/myproj/_git/myrepo)"
+SHPAGE="$(render_prov "$BOX/sh" github team/app https://git.internal.example.com/team/app.git)"
+assert_contains "$GLPAGE" "map=" "AC71 the gitlab fixture page renders: $(cat "$BOX/map.err" 2>/dev/null | head -2)"
+assert_contains "$(cat "${GLPAGE#map=}" 2>/dev/null)" 'href="https://gitlab.com/acme/gadget/-/issues/105" target="_blank" rel="noopener noreferrer"' \
+  "AC71 a gitlab issue link opens in a new tab"
+assert_contains "$(cat "${AZPAGE#map=}" 2>/dev/null)" 'href="https://dev.azure.com/myorg/myproj/_workitems/edit/105" target="_blank" rel="noopener noreferrer"' \
+  "AC71 an Azure DevOps work-item link opens in a new tab"
+assert_contains "$(cat "${SHPAGE#map=}" 2>/dev/null)" 'href="https://git.internal.example.com/team/app/issues/105" target="_blank" rel="noopener noreferrer"' \
+  "AC71 a self-hosted issue link opens in a new tab"
+for P in "${GLPAGE#map=}" "${AZPAGE#map=}" "${SHPAGE#map=}"; do
+  assert_eq "" "$(ext_ok "$P")" "AC71 every external anchor on $(basename "$P") opens in a new tab"
+done
+
+# The classifier itself, one case per address shape.
+la() { python3 -I -B -c '
+import sys; sys.path.insert(0, sys.argv[1])
+import talos_ui
+print("target" if talos_ui.link_attrs(sys.argv[2]) else "plain")' "$TALOS_ROOT/scripts" "$1"; }
+# An owner, group or organisation named like a Talos path, and a site root, are
+# as external as any other address: the path never decides.
+for U in "https://github.com/o/r/issues/1" "https://gitlab.com/o/r/-/issues/1" \
+         "https://dev.azure.com/o/p/_workitems/edit/1" "https://git.internal.example.com/o/r/issues/1" \
+         "https://github.com/project/app/issues/1" "https://github.com/map/app/issues/7" \
+         "https://gitlab.com/project/gadget/-/issues/105" "https://dev.azure.com/map/p/_workitems/edit/1" \
+         "https://example.com/global" "https://example.com/" "https://github.com"; do
+  assert_eq "target" "$(la "$U")" "AC71 $U is external"
+done
+for U in "/" "/global" "/project/a%2Fb" "/project/a/b?t=deadbeef" "/map/a-b.html" "a-b.html" "#needs"; do
+  assert_eq "plain" "$(la "$U")" "AC72 $U stays in the tab"
+done
+
+# AC73: every dynamic anchor a page script writes goes through the helper, so
+# a new link cannot miss it. A line with `<a ... href="%s"` must name
+# link_attrs within its statement (the format arguments run to the next line).
+MISSING=""
+for F in "$TALOS_ROOT"/scripts/*.py; do
+  while IFS=: read -r LN REST; do
+    WINDOW="$(sed -n "${LN},$((LN + 2))p" "$F")"
+    case "$WINDOW" in *link_attrs*) ;; *) MISSING="$MISSING $(basename "$F"):$LN" ;; esac
+  done < <(grep -n '<a [^>]*href="%s"' "$F" 2>/dev/null || true)
+done
+assert_eq "" "$MISSING" "AC73 every dynamic anchor in a page script writes through talos_ui.link_attrs"
+
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
 finish

@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import talos_events
+import talos_ui
 from talos_judge import (Judge, PASS_VERDICTS, PR_GATES, in_week, is_blocked, is_verdict, parse_stage_timeouts, parse_ts, read_events,
                          read_json, read_snapshot)
 
@@ -224,12 +225,18 @@ def run_lines(argv, cwd, env=None):
     return done.stdout.decode("utf-8", "replace").splitlines()
 
 
-def show_map(root, config_sh=None, env=None):
+def show_map(root, config_sh=None, env=None, ask=None):
     """`pipeline-config.sh --show`'s every line as {key: (value, layer)}: the
-    default layer kept, so a panel can show a default and name it."""
-    config_sh = config_sh or os.path.join(HERE, "pipeline-config.sh")
+    default layer kept, so a panel can show a default and name it. `ask(argv,
+    root, env)` is the server's kept answer (talos_ui_answers.py)."""
+    argv = ["bash", config_sh or os.path.join(HERE, "pipeline-config.sh"), "--show"]
+    if ask:
+        done = ask(argv, root, dict(os.environ if env is None else env))
+        lines = done[1].splitlines() if done and done[0] == 0 else []
+    else:
+        lines = run_lines(argv, root, env)
     out = {}
-    for line in run_lines(["bash", config_sh, "--show"], root, env):
+    for line in lines:
         fields = line.split("\t")
         if len(fields) == 3:
             out[fields[0]] = (fields[1], fields[2])
@@ -422,11 +429,13 @@ class Project:
     the caller resolved ("" for none), None to find it here; `env` is the
     environment the config is asked in, None for this process's own."""
 
-    def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None, links=None, titles=None, env=None):
+    def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None, links=None, titles=None, env=None,
+                 ask=None):
         self.slug, self.root, self.now = slug, root, now
         self.state = state or git_state_dir(root)
-        self.show = show_map(root, config_sh, env)
-        self.events = read_events(events_log(self.state, self.show) if events is None else events)
+        self.show = show_map(root, config_sh, env, ask)
+        self.log = events_log(self.state, self.show) if events is None else events
+        self.events = read_events(self.log)
         self.observer_failed = {id(self.events[i]) for i in observer_failures(self.events)}
         self.stages, self.when, _ = flow_of(self.show, next_py)
         self.judge = judged(self.state, self.events, self.show, now)
@@ -574,8 +583,10 @@ class Deck:
     fleet project's config is asked in."""
 
     def __init__(self, home, now, only=None, config_sh=None, next_py=None,
-                 roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None):
+                 roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None, ask=None,
+                 live=True):
         self.home, self.now, self.only, self.scope = home, now, only, scope
+        self.live = live  # a served page, whose times /live.js counts on (#1415)
         self.entries = entries = registry(home)
         if only:
             slugs = [only]
@@ -594,7 +605,7 @@ class Deck:
         def read(one):
             return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
                            state=state if only else None, links=links, titles=titles,
-                           env=env_of(one[0]) if env_of else None)
+                           env=env_of(one[0]) if env_of else None, ask=ask)
         # Each project waits on its own config and role lookups: side by side.
         with ThreadPoolExecutor(max_workers=8) as pool:
             self.projects = list(pool.map(read, found))
@@ -879,7 +890,8 @@ class Deck:
 
     def hero_html(self):
         last = max((ts for _, ts, _ in self.merges()), default=None)
-        merge = ('Last merge <b class="c-mint">%s ago</b>.' % ago(last, self.now)) if last else "Nothing merged yet."
+        merge = ('Last merge <b class="c-mint">%s ago</b>.'
+                 % talos_ui.since(ago(last, self.now), last, "short", self.live)) if last else "Nothing merged yet."
         if self.only:
             # The page header holds this page's h1 (the slug, #1339).
             root = self.projects[0].root if self.projects else ""
@@ -920,7 +932,7 @@ class Deck:
         def tile(key, tone, label, value, unit, aside, note, foot):
             return ('<article class="mc-kpi c-%s" data-kpi="%s"><p class="mc-kpi-top"><span>%s</span><em>%s</em></p>'
                     '<p class="mc-kpi-value"><b>%s</b><span>%s</span></p><p class="mc-kpi-note">%s</p>%s</article>'
-                    % (tone, key, esc(label), esc(aside), esc(value), esc(unit), esc(note), foot))
+                    % (tone, key, esc(label), aside, esc(value), esc(unit), esc(note), foot))  # aside is markup
 
         roles = {}
         for _, rec in self.lanes():
@@ -933,7 +945,7 @@ class Deck:
             tile("running", "cyan", "Running now", str(held), "/ %d lanes" % maxl, "live" if held or self.running() else "idle",
                  doing or ("a run is going without a lane" if self.running() else "no lane is held"), cells(held, maxl)),
             tile("needs", "amber", "Needs you", str(len(blocked)), "blocked",
-                 "oldest %s" % ago(oldest, self.now) if oldest else "",
+                 "oldest %s" % talos_ui.since(ago(oldest, self.now), oldest, "short", self.live) if oldest else "",
                  (blocked[0][3] or "blocked")[:60] if blocked else "nothing is blocked",
                  cells(len(blocked), max(4, len(blocked)))),
             tile("queue", "blue", "Queue", str(queued), "waiting",
@@ -950,7 +962,8 @@ class Deck:
         inner = "<b>#%d</b>" % issue + ("<span>%s</span>" % esc(text) if text else "")
         url = p.issue_url(issue)
         return '<li class="mc-issue-chip c-%s" data-issue="%d" data-repo="%s">%s</li>' % (
-            tone, issue, esc(p.slug), '<a href="%s">%s</a>' % (esc(url), inner) if url else "<span>%s</span>" % inner)
+            tone, issue, esc(p.slug),
+            '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), inner) if url else "<span>%s</span>" % inner)
 
     def pipeline_html(self):
         flow, when, placed, averages = self.flow(), self.when(), self.places(), self.avg_duration()
@@ -1018,17 +1031,17 @@ class Deck:
         locks = sorted({str(p.cfg("merge.queue_lock", "off") or "off") for p in self.projects}) or ["off"]
         share = self.merged_no_fix_share()
         facts = (("oldest", "Oldest in flight", "#%d" % int(oldest[2]["issue"]) if oldest else "none",
-                  "%s in %s" % (ago(oldest[0], self.now), stage_name(str(oldest[2].get("role") or "?")))
-                  if oldest else "", ""),
+                  "%s in %s" % (talos_ui.since(ago(oldest[0], self.now), oldest[0], "short", self.live),
+                                esc(stage_name(str(oldest[2].get("role") or "?")))) if oldest else "", ""),
                  ("attempts", "Fix attempts", "%d / %d" % (count, total),
-                  "#%d: at %s / in all" % (worst, stage_name(stage)) if total else "on the issues in flight", ""),
+                  "#%d: at %s / in all" % (worst, esc(stage_name(stage))) if total else "on the issues in flight", ""),
                  ("fix-rounds", "Fix rounds · 7d", "%.1f" % per_pr if rounds else "—", "per merged PR", ""),
                  ("no-fix", "No fix round · 7d", "%d%%" % share if rounds else "—", "of merged PRs", ' data-value="%d"' % share),
                  ("lanes", "Lanes held", "%d / %d" % (len(self.lanes()), self.max_lanes() or 4), "run.max_lanes", ""),
                  ("queue-lock", "Merge lock", " / ".join(locks), "merge.queue_lock", ""))
         return '<dl class="mc-strip-facts">%s</dl>' % "".join(
             '<div data-fact="%s"%s><dt>%s</dt><dd><b>%s</b><span>%s</span></dd></div>'
-            % (key, attrs, esc(label), esc(value), esc(note)) for key, label, value, note, attrs in facts)
+            % (key, attrs, esc(label), esc(value), note) for key, label, value, note, attrs in facts)  # note is markup
 
     def lanes_html(self):
         cards = []
@@ -1054,13 +1067,14 @@ class Deck:
                 '<div><dt>Tokens</dt><dd data-figure="tokens" data-value="%d">%s</dd></div></dl></article>'
                 % (STAGE_TONES.get(role, "cyan"), at_card, issue, progress,
                    ring_svg(64, 26, 5, progress, "%d percent through the stages" % progress, "%d%%" % progress),
-                   '<a href="%s">%s</a>' % (esc(url), number) if url else "<b>%s</b>" % number,
+                   '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), number) if url else "<b>%s</b>" % number,
                    esc(p.title(issue) or "in %s" % stage_name(role or "?")),
                    '<em class="mc-tag c-amber">fix round %d</em>' % rounds if rounds else "", pills,
                    self.observer_badge(p.observer_pairs(issue=issue)),
                    "".join('<i%s></i>' % (' class="at"' if i == at else ' class="on"' if i < at else "")
                            for i in range(len(flow))),
-                   esc(duration((self.now - started).total_seconds()) if started else "-"), tokens,
+                   talos_ui.since(duration((self.now - started).total_seconds()), started, "long", self.live)
+                   if started else "-", tokens,
                    esc(short_count(tokens) if tokens else "-")))
         maxl = self.max_lanes() or 4
         free = max(0, maxl - len(lanes))
@@ -1080,10 +1094,10 @@ class Deck:
         for p, n, since, why in rows:
             url = p.issue_url(n)
             inner = ('<span class="mc-needs-top"><b>#%d · %s</b><time>%s</time></span>%s<span class="mc-why">%s</span>'
-                     % (n, esc(p.slug), esc(ago(since, self.now)) if since else "",
+                     % (n, esc(p.slug), talos_ui.since(ago(since, self.now), since, "short", self.live) if since else "",
                         "<strong>%s</strong>" % esc(p.title(n)) if p.title(n) else "", esc((why or "blocked")[:240])))
             items.append('<li data-issue="%d">%s</li>' % (
-                n, '<a href="%s">%s</a>' % (esc(url), inner) if url else "<div>%s</div>" % inner))
+                n, '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), inner) if url else "<div>%s</div>" % inner))
         total = "All %s" % plural(len(rows), "blocked issue")
         if len(items) > NEEDS_SHOWN:
             tail = ('<details class="mc-needs-all"><summary>%s</summary><ul>%s</ul></details>'
@@ -1209,7 +1223,8 @@ class Deck:
                 '<small>last event %s</small></div><span class="mc-state"><i></i>%s</span></header><dl>%s</dl>'
                 '<div class="mc-clean"><div><i class="%s"></i></div><p><span>merged with no fix round</span><b>%s</b></p></div>'
                 '<p class="mc-pills">%s</p><footer>%s%s%s</footer></article>'
-                % (tone, esc(p.slug), state.lower(), esc(owner), esc(name), "%s ago" % ago(last, self.now) if last else "never",
+                % (tone, esc(p.slug), state.lower(), esc(owner), esc(name),
+                   "%s ago" % talos_ui.since(ago(last, self.now), last, "short", self.live) if last else "never",
                    state, "".join("<div><dt>%s</dt><dd%s>%s</dd></div>" % (k, cls, esc(v)) for k, v, cls in figures),
                    vc(share), "%d%%" % share if merged else "—",
                    "".join("<span>%s</span>" % esc(one) for one in (p.cfg("vcs.provider") or entry.get("provider") or "", p.cfg("agents.profile")) if one),

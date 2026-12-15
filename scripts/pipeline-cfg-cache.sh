@@ -65,6 +65,8 @@ trap _talos_run_exit_hooks EXIT
 _CFG_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/talos-cfg-cache.XXXXXX" 2>/dev/null)" || _CFG_CACHE_DIR=""
 if [ -n "$_CFG_CACHE_DIR" ]; then
   _talos_on_exit 'rm -rf "$_CFG_CACHE_DIR"'
+else
+  echo "pipeline: [warn] reason=partial-read no config cache (mktemp failed) -- config keys read as their defaults" >&2
 fi
 _CFG_CACHE_FILE="$_CFG_CACHE_DIR/dump"
 _CFG_CACHE_DONE="$_CFG_CACHE_DIR/done"
@@ -121,6 +123,8 @@ cfg() {
         kill -s TERM "$$"
         return 1
       fi
+      [ "$_cfg_rc" -eq 0 ] \
+        || echo "pipeline: [warn] reason=partial-read the config was not dumped whole (exit $_cfg_rc)" >&2
       _cfg_build_index
       : > "$_CFG_CACHE_DONE"
     fi
