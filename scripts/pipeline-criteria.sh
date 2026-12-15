@@ -2846,10 +2846,7 @@ cmd_test_budget() {
     # developer to run before opening the PR. No provider call.
     top="$(git rev-parse --show-toplevel 2>/dev/null)" || top="$(pwd)"
     if ! ( cd "$top" || exit 1
-           bref="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
-           [ -n "$bref" ] || bref="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
-           [ -n "$bref" ] || bref=main
-           mb="$(git merge-base HEAD "origin/$bref" 2>/dev/null || git merge-base HEAD "$bref" 2>/dev/null)"
+           _merge_base_of HEAD "$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
            [ -n "$mb" ] || { echo "pipeline-criteria: test-budget: --branch: no merge-base with $bref to judge against" >&2; exit 5; }
            git diff "$mb" ) > "$tmp"; then
       rm -f "$tmp"
