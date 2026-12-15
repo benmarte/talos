@@ -219,14 +219,17 @@ export function closeMenus(doc, target) {
 // The plugin handles the frame's clicks from outside, on the frame's document:
 // an http(s) link goes to on.url, a link to a Talos page to on.page, a #fragment
 // link sets the frame's fragment (and is told to on.fragment), every other link
-// does nothing. Middle-click opens the first two the same way. Called on every
-// load of the frame, since a redraw replaces srcDoc and so the document.
+// does nothing. Middle-click opens the first two the same way. An enabled
+// profile button goes to on.profile: the frame's form has no server behind it.
+// Called on every load of the frame, since a redraw replaces srcDoc and so the
+// document.
 export function attachFrameClicks(doc, on) {
-  const linkOf = (ev) => {
+  const closest = (ev, selector) => {
     let t = ev && ev.target;
     if (t && typeof t.closest !== "function") t = t.parentElement;
-    return t && typeof t.closest === "function" ? t.closest("a[href]") : null;
+    return t && typeof t.closest === "function" ? t.closest(selector) : null;
   };
+  const linkOf = (ev) => closest(ev, "a[href]");
   const follow = (href) => {
     if (/^https?:\/\//i.test(href)) return on.url(href);
     const page = talosPage(href);
@@ -234,6 +237,12 @@ export function attachFrameClicks(doc, on) {
   };
   doc.addEventListener("click", (ev) => {
     closeMenus(doc, ev && ev.target);
+    const button = on.profile && closest(ev, "button[data-switch-profile]");
+    if (button && !button.disabled) {
+      ev.preventDefault();
+      on.profile();
+      return;
+    }
     const a = linkOf(ev);
     if (!a) return;
     const href = String(a.getAttribute("href") || "");
@@ -1108,6 +1117,10 @@ function buildComponents(React, store) {
           attachFrameClicks(doc, {
             url: (url) => store.openUrl(slug, url),
             page: (page) => store.openPage(slug, page),
+            profile: () => {
+              const file = (state.reg.entries[slug] || {}).file;
+              if (validFile(file)) store.openPage(slug, "/map/" + file);
+            },
             fragment: (href) => { state.fragment = { slug, href }; },
           });
           if (state.fragment && state.fragment.slug === slug) showFragment(doc, state.fragment.href);

@@ -474,9 +474,10 @@ function pickRow(row) {
 
 async function search(input) {
   const query = input.value;
+  const fleet = input.closest("details.picker").dataset.fleet ? "&fleet=1" : "";
   let listed;
   try {
-    listed = await (await fetch("/picker?q=" + encodeURIComponent(query))).json();
+    listed = await (await fetch("/picker?q=" + encodeURIComponent(query) + fleet)).json();
   } catch (error) {
     $("#pick-title").textContent = "no answer from the settings server";
     return;

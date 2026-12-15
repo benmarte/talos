@@ -266,7 +266,7 @@ assert_eq "none" "$(link_of "$L" fixture/lidar-one)" "AC2 a missing folder's row
 page "/picker?q=a&fleet=1" "$P"
 assert_eq "/map/fixture-alpha.html" "$(url_in "$P" fixture/alpha)" "AC3 the Fleet search returns the dashboard"
 assert_eq "none" "$(url_in "$P" fixture/lidar-one)" "AC2 the Fleet search gives a missing folder no link"
-assert_contains "$(cat "$L")" '<details class="picker" data-fleet="1">' "AC3 the Fleet page's picker is marked"
+assert_contains "$(cat "$L")" '<details class="picker" data-fleet="1"' "AC3 the Fleet page's picker is marked"
 assert_contains "$(req -b "talos_settings=$TOKEN" "$BASE/app.js")" '.dataset.fleet ? "&fleet=1"' "AC3 the search sends fleet=1 from a marked picker"
 page "/picker?q=alpha" "$P"
 assert_eq "/project/fixture/alpha" "$(url_in "$P" fixture/alpha)" "AC4 a search without fleet links Settings"

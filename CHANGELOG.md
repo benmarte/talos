@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(ui): the Fleet page's project dropdown (and its search) opens each project's dashboard instead of its Settings page, and in Buzz a profile button in a framed map opens the served dashboard, where the switch works. Restart `talos.sh ui` and load `~/.talos/buzz-plugin` in Buzz again.
 - fix(buzz): the Fleet view in Buzz fills the page instead of showing as a thin strip, `talos.sh map --forget` removes the project from it, and the saved Fleet page is built without holding up other lanes' registry updates. Load `~/.talos/buzz-plugin` in Buzz again.
 - feat(comments): the comments Talos posts by itself (attempt record, spec stamp, docs verified by code, review roles, merge queue) start with a plain message saying what happened and whether you need to do anything; markers, limits and the lines Talos reads back are unchanged.
 - fix(ui): every served page shows the Talos mark as its tab icon (`/favicon.svg`) and closes an open dropdown when you click anywhere outside it — folds such as Show more stay open — and the Buzz plugin does the same inside its map frame; the saved map file keeps its script-free page. Restart `talos.sh ui` after updating.
