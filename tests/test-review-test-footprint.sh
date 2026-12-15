@@ -270,6 +270,14 @@ assert_eq "0" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_r
 { newf src/a.py 'x = 1'; modf tests/test_a.py '+a' '+b' '+c' '+d' '+e' '+f'; } > "$DIFF"
 budget
 assert_eq "0|" "$RC|$OUT" "AC62 a ratio of 0 turns the ratio rule off"
+# AC1 with no free allowance, ratio 0 passes 50 test lines for 1 production line and ratio 3 does not.
+{ newf src/a.py 'x = 1'; newf tests/t50.py $(seq 1 50); } > "$DIFF"
+budget_cfg '{"budget": {"max_test_to_prod_ratio": 0, "free_test_lines": 0}}'
+budget
+assert_eq "0|" "$RC|$OUT" "AC1 ratio 0 and free 0: 50 test lines for 1 production line is within the limit"
+budget_cfg '{"budget": {"max_test_to_prod_ratio": 3, "free_test_lines": 0}}'
+budget
+assert_eq "1|over ratio test-lines=50 prod-lines=1 max=3" "$RC|$OUT" "AC1 ratio 3 and free 0: the same branch is over"
 budget_cfg '{"budget": {"forbid_ticket_named_files": false, "forbid_ticket_named_funcs": false}}'
 { newf tests/test-greet-123.sh 'echo'; } > "$DIFF"
 budget
@@ -430,7 +438,7 @@ assert_contains "$(cat "$ERR")" "reason is missing" "AC5 with the label and no c
 # small diff (under free_test_lines=100) goes on with no extra stage.
 world ""
 drv
-assert_eq "1" "$([ "$(count '^criteria test-budget')" -ge 1 ] && echo 1 || echo 0)" "AC65 an unset budget runs the default test-budget gate"
+assert_eq "1" "$(count '^criteria test-budget')" "AC3 a within-default-limit PR head calls criteria test-budget exactly once"
 assert_eq "1" "$(count '^agent reviewer$')" "AC65 a within-default-limit PR goes on to the reviewer"
 
 # AC65 a PR over the DEFAULT limit (more than 100 test lines and more than 3x
@@ -475,6 +483,15 @@ printf 'q\n' > "$BRT/tests/u.py"; git -C "$BRT" add tests/u.py
 printf 'y\nz\nw\nv\n1\n2\n3\n4\n5\n' > "$BRT/tests/t.py"
 OUT="$(cd "$BRT" && PIPELINE_CONFIG="$BRT/talos.pipeline.json" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget --branch 2>/dev/null)"; RC=$?
 assert_contains "$OUT" "test-lines=5 prod-lines=1" "AC2 --branch counts committed and staged tests, not an unstaged edit"
+# AC2 with the same diff committed, --branch prints the same line and status as <pr>, and calls no provider.
+git -C "$BRT" add -A; git -C "$BRT" -c user.email=t@t -c user.name=t commit -q -m more
+mkdir -p "$SANDBOX/nobin"
+for c in gh glab curl; do printf '#!/bin/sh\necho "$0 $*" >> "%s/provider-calls"\nexit 1\n' "$SANDBOX" > "$SANDBOX/nobin/$c"; chmod +x "$SANDBOX/nobin/$c"; done
+BOUT="$(cd "$BRT" && PATH="$SANDBOX/nobin:$PATH" PIPELINE_CONFIG="$BRT/talos.pipeline.json" bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget --branch 2>/dev/null)"; BRC=$?
+git -C "$BRT" -c color.ui=never diff --no-ext-diff refs/remotes/origin/main HEAD > "$DIFF"
+POUT="$(cd "$REPO" && PIPELINE_CONFIG="$BRT/talos.pipeline.json" bash scripts/pipeline-criteria.sh test-budget 42 2>/dev/null)"; PRC=$?
+assert_eq "$PRC|$POUT" "$BRC|$BOUT" "AC2 a committed --branch run prints the same over line and status as <pr>"
+assert_eq "1|0" "$BRC|$([ -e "$SANDBOX/provider-calls" ] && echo 1 || echo 0)" "AC2 the --branch run is over and made no provider call"
 # A branch with no merge-base is a clear error, never a silent pass.
 git -C "$BRT" update-ref -d refs/remotes/origin/main
 git -C "$BRT" branch -m main renamed-base
