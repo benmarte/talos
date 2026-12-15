@@ -84,7 +84,7 @@ IFS= read -r -d '' WRAPPER_TEMPLATE <<'TALOS_WRAPPER_SH' || true
 #!/usr/bin/env bash
 # Talos status line chain (#585): your original statusLine command and the Talos
 # line, side by side. Written by talos-statusline.sh and regenerated on every
-# install; do not edit. Undo: bash install.sh --global --statusline-undo
+# install; do not edit. Undo: @UNDO@
 ORIG=@ORIG@
 TALOS_STATUS=@STATUS@
 T="${TALOS_STATUSLINE_TIMEOUT_S:-2}"
@@ -152,6 +152,8 @@ SLOT = re.sub(r"[^a-z0-9-]", "", os.environ.get("TALOS_STATUSLINE_SLOT", "").low
 WRAPPER_NAME = "statusline-chain-%s.sh" % SLOT if SLOT else "statusline-chain.sh"
 BACKUP_NAME = "statusline-previous-%s.json" % SLOT if SLOT else "statusline-previous.json"
 STACK = os.environ.get("TALOS_STATUSLINE_STACK") == "1"  # Antigravity: stack_with_default
+UNDO = ("bash install.sh --global --harness %s --statusline-undo" % SLOT
+        if SLOT else "bash install.sh --global --statusline-undo")
 
 
 def absolute(path):
@@ -278,8 +280,8 @@ def is_direct(cmd):
 
 def render(orig, status):
     # One pass: a placeholder inside the user's command is data, not a slot.
-    values = {"@ORIG@": shlex.quote(orig), "@STATUS@": shlex.quote(status)}
-    return re.sub(r"@ORIG@|@STATUS@", lambda m: values[m.group(0)], TEMPLATE)
+    values = {"@ORIG@": shlex.quote(orig), "@STATUS@": shlex.quote(status), "@UNDO@": UNDO}
+    return re.sub(r"@ORIG@|@STATUS@|@UNDO@", lambda m: values[m.group(0)], TEMPLATE)
 
 
 def read_text(path):
@@ -396,7 +398,7 @@ def refresh_chain(wrapper, status):
     value = read_backup()
     if value is None:
         say("notice: statusLine runs %s but its backup (%s) is missing, unreadable or not a usable command, left as it is; "
-            "run install.sh --global --statusline-undo, or set statusLine by hand" % (wrapper, BACKUP_NAME))
+            "run %s, or set statusLine by hand" % (wrapper, BACKUP_NAME, UNDO))
         return
     text = render(status_cmd(value), status)
     if read_text(wrapper) != text:
@@ -432,7 +434,7 @@ def chain(real, doc, sl, cmd, status, settings):
         say("notice: %s was not changed (%s: %s); the existing statusLine is untouched" % (settings, type(e).__name__, e))
         return
     say("chained: statusLine now runs %s, which prints your original line (%s) and then the Talos line" % (wrapper, cmd))
-    say("         original saved to %s; undo: bash install.sh --global --statusline-undo" % backup)
+    say("         original saved to %s; undo: %s" % (backup, UNDO))
 
 
 def remove(path, what):

@@ -212,6 +212,8 @@ fresh cu
 CU="$HOME/.cursor/cli-config.json"; mkdir -p "$HOME/.cursor"
 printf '{\n  "statusLine": {\n    "type": "command",\n    "command": "echo ORIG"\n  }\n}\n' > "$CU"; cp "$CU" "$SANDBOX/cu.orig"
 inst --harness cursor
+assert_contains "$OUT" "undo: bash install.sh --global --harness cursor --statusline-undo" "AC2 the undo hint names the harness"
+assert_contains "$(cat "$TH/statusline-chain-cursor.sh")" "Undo: bash install.sh --global --harness cursor --statusline-undo" "AC2 the wrapper header's undo hint names the harness"
 CMD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["statusLine"]["command"])' "$CU")"
 assert_contains "$CMD" "statusline-chain" "AC2 cursor statusLine is the chain wrapper"
 assert_eq "ORIG" "$(printf '{}' | sh -c "$CMD" 2>/dev/null | head -1)" "AC2 cursor prints the existing command's output first"
