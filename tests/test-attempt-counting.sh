@@ -559,23 +559,29 @@ posted_body() {
     | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["body"])'
 }
 
-# label|prior stage count total|record-attempt args|message
-while IFS='|' read -r _label _prior _args _want; do
-  _c='[]'
+# says <label> <prior stage count total> <record-attempt args> <message>
+says() {
+  local c='[]' b
   # shellcheck disable=SC2086
-  [ -z "$_prior" ] || _c="$(mk_attempt_comment $_prior)"
+  [ -z "$2" ] || c="$(mk_attempt_comment $2)"
   # shellcheck disable=SC2086
-  _b="$(posted_body "$_c" $_args)"
-  assert_eq "$_want" "$(printf '%s\n' "$_b" | sed '$d')" "$_label"
-  assert_contains "$(printf '%s\n' "$_b" | tail -n 1)" "<!-- talos:attempt stage=" "$_label: marker last"
-done <<'CASES'
-AC61 under the limit||qa --pr 12|**QA sent PR #12 back to the developer (round 1 of 3).** The reason is in the QA comment on the PR. Talos is fixing it now, so you don't need to do anything.
-AC62 the limit for one stage|qa 2 2|qa --pr 12|**QA sent PR #12 back for the 3rd time, so Talos has stopped.** It stops after 3 rounds at one stage. Read the QA comment on the PR, fix what it names, then remove `pipeline:blocked` and run Talos again.
-AC62 the limit in total|reviewer 1 7|qa --pr 12|**QA sent PR #12 back, so Talos has stopped.** This was round 8 across all stages, and it stops after 8 rounds in total. Read the QA comment on the PR, fix what it names, then remove `pipeline:blocked` and run Talos again.
-AC63 a spec with no PR||pm|**The spec for this issue can't be used yet (try 1 of 3).** Talos is asking for a new one, so you don't need to do anything.
-AC63 a threat record waits for a new spec||threat|**The spec for this issue can't be used yet (try 1 of 3).** It has no threat model, so Talos waits for the spec to change. Add a `## Threat model` section to the spec, then run Talos again.
-AC63 at the limit with no PR|pm 2 2|pm|**The spec for this issue still can't be used after 3 tries, so Talos has stopped.** It stops after 3 rounds at one stage. Read the newest comments on this issue, fix what they name, then remove `pipeline:blocked` and run Talos again.
-CASES
+  b="$(posted_body "$c" $3)"
+  assert_eq "$4" "$(printf '%s\n' "$b" | sed '$d')" "$1"
+  assert_contains "$(printf '%s\n' "$b" | tail -n 1)" "<!-- talos:attempt stage=" "$1: marker last"
+}
+
+says "AC61 under the limit" "" "qa --pr 12" \
+  "**QA sent PR #12 back to the developer (round 1 of 3).** The reason is in the QA comment on the PR. Talos is fixing it now, so you don't need to do anything."
+says "AC62 the limit for one stage" "qa 2 2" "qa --pr 12" \
+  "**QA sent PR #12 back for the 3rd time, so Talos has stopped.** It stops after 3 rounds at one stage. Read the QA comment on the PR, fix what it names, then remove \`pipeline:blocked\` and run Talos again."
+says "AC62 the limit in total" "reviewer 1 7" "qa --pr 12" \
+  "**QA sent PR #12 back, so Talos has stopped.** This was round 8 across all stages, and it stops after 8 rounds in total. Read the QA comment on the PR, fix what it names, then remove \`pipeline:blocked\` and run Talos again."
+says "AC63 a spec with no PR" "" pm \
+  "**The spec for this issue can't be used yet (try 1 of 3).** Talos is asking for a new one, so you don't need to do anything."
+says "AC63 a threat record waits for a new spec" "" threat \
+  "**The spec for this issue can't be used yet (try 1 of 3).** It has no threat model, so Talos waits for the spec to change. Add a \`## Threat model\` section to the spec, then run Talos again."
+says "AC63 at the limit with no PR" "pm 2 2" pm \
+  "**The spec for this issue still can't be used after 3 tries, so Talos has stopped.** It stops after 3 rounds at one stage. Read the newest comments on this issue, fix what they name, then remove \`pipeline:blocked\` and run Talos again."
 
 # AC64 the new comment is read like the old one (the old form is used above).
 _new="$(posted_body '[]' qa --pr 12 | python3 -I -c 'import json, sys; print(json.dumps([{"body": sys.stdin.read()}]))')"
