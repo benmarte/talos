@@ -63,10 +63,10 @@ printf '{"vcs": {"provider": "github", "repo": "acme/widget"}}\n' > "$PIPELINE_C
 #   tests/test-zeta-222.sh     2 lines -> new:tests/test-zeta.sh
 #   tests/test_747.py          2 lines -> empty stem -> new:tests/test-uncategorized.py
 # Never a candidate:
-#   tests/fixtures/test_sample_333.py  a fixtures/ component (production lines)
+#   tests/fixtures/test_sample_333.py  a fixtures/ component (no lines at all)
 #   tests/test_binary_555.py           a NUL in its first 8 KiB (skipped whole)
 # Production: src/app.py (2 lines), README.md (1 line).
-# Hand counts: test-files 12, test-lines 35, prod-lines 5, ratio 35/5 = 7.00.
+# Hand counts: test-files 12, test-lines 35, prod-lines 3, ratio 35/3 = 11.67.
 mkdir -p "$REPO/tests/fixtures" "$REPO/src" "$STUB_DIR" || exit 1
 cd "$REPO" || exit 1
 git init -q -b main
@@ -77,8 +77,8 @@ printf 'def test_one():\n    return "hi"\ndef test_two():\n    pass\n' > tests/t
 printf 'def test_helper_123():\n    pass\n' > tests/test_helpers.py
 printf 'def test_red():\n    pass\n' > tests/test_red_check.py
 printf 'def test_more():\n    pass\n' > tests/test_check_more.py
-printf 'function testWidget999() {}\nfunction testPlain() {}\n' > tests/test_ui.spec.js
-printf 'func TestIssue1234(t *testing.T) {\n}\nfunc TestPlain(t *testing.T) {\n}\n' > tests/test_api_test.go
+printf 'function testWidget_999() {}\nfunction testPlain() {}\n' > tests/test_ui.spec.js
+printf 'func Test_Issue_1234(t *testing.T) {\n}\nfunc TestPlain(t *testing.T) {\n}\n' > tests/test_api_test.go
 printf 'def test_AC2_rejects_expired():\n    pass\n\ndef test_plain():\n    pass\n\nclass Holder:\n    def test_inner_999(self):\n        pass\n' > tests/test_greet_747.py
 printf 'def test_greet_900():\n    pass\n' > tests/test_greet_900.py
 printf 'def test_rc_777():\n    pass\n' > tests/test_red_check_777.py
@@ -181,8 +181,8 @@ run_talos test-audit
 assert_eq "0" "$RC" "AC6 talos.sh test-audit exits 0 on a fixture repo"
 assert_contains "$OUT" "test-files 12" "AC6 test-files counts the candidate test files"
 assert_contains "$OUT" "test-lines 35" "AC6 test-lines counts their lines"
-assert_contains "$OUT" "prod-lines 5" "AC6 prod-lines counts the lines of every other file"
-assert_contains "$OUT" "ratio 7.00" "AC6 ratio is test-lines over prod-lines, two decimals"
+assert_contains "$OUT" "prod-lines 3" "AC6 prod-lines counts the lines of every other file"
+assert_contains "$OUT" "ratio 11.67" "AC6 ratio is test-lines over prod-lines, two decimals"
 assert_eq "" "$(cd "$REPO" && git status --porcelain -uall)" "AC6 the audit leaves the audited tree byte-identical"
 assert_eq "0" "$(find "$SRCDIR" -name '*.pyc' | wc -l | tr -d ' ')" "AC6 the audit writes no bytecode cache"
 
@@ -232,12 +232,12 @@ assert_eq "ticket-file test_root_101.py target=new:test_root.py" \
   "AC7 a ticket-named file at the repo root gets a new: target with no bogus directory"
 
 # ── AC8 ticket-func lines ──────────────────────────────────────────────────────
-assert_eq "ticket-func tests/test_api_test.go TestIssue1234
+assert_eq "ticket-func tests/test_api_test.go Test_Issue_1234
 ticket-func tests/test_greet_747.py test_AC2_rejects_expired
 ticket-func tests/test_greet_900.py test_greet_900
 ticket-func tests/test_helpers.py test_helper_123
 ticket-func tests/test_red_check_777.py test_rc_777
-ticket-func tests/test_ui.spec.js testWidget999" \
+ticket-func tests/test_ui.spec.js testWidget_999" \
   "$(grep '^ticket-func ' <<<"$OUT")" \
   "AC8 one ticket-func line per flagged top-level test def, sorted by path then name"
 assert_not_contains "$OUT" "test_plain" "AC8 no ticket-func line for a plain test name"
@@ -361,7 +361,7 @@ for f in a/assist/collect_dbtest_test.go a/auto/stop_on_error_inventory_1770_dbt
          k/test_retry.py k/test_retry_live_1902.py \
          z/zone_dbtest_test.go z/zone_test.go z/zone_edge_1770_test.go \
          z/retry.e2e.test.ts z/retry.test.ts z/retry_1771.test.ts \
-         l/retry_linux_1770_test.go l/dial_darwin1771_test.go l/poll_1772_windows_test.go; do
+         l/retry_linux_1770_test.go l/dial_darwin_1771_test.go l/poll_1772_windows_test.go; do
   printf '// fixture\n' > "$f"
 done
 git add -A && git commit -qm fixture || exit 1
@@ -394,7 +394,7 @@ assert_contains "$OUT" "ticket-file z/retry_1771.test.ts target=z/retry.test.ts"
 
 assert_contains "$OUT" "ticket-file l/retry_linux_1770_test.go target=new:l/retry_linux_cases_test.go" \
   "AC22 dropping the ticket number adds no Go OS build constraint"
-assert_contains "$OUT" "ticket-file l/dial_darwin1771_test.go target=new:l/dial_darwin_cases_test.go" \
+assert_contains "$OUT" "ticket-file l/dial_darwin_1771_test.go target=new:l/dial_darwin_cases_test.go" \
   "AC22 dropping glued digits adds no Go OS build constraint"
 assert_contains "$OUT" "ticket-file l/poll_1772_windows_test.go target=new:l/poll_windows_test.go" \
   "AC22 a constraint the name already has is kept"
