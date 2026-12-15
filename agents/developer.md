@@ -69,7 +69,8 @@ Workflow (do ALL of it — the publish step is not optional):
    trim until it passes (default: above 100 added test lines, max 3 test lines
    per production line). Fold cases into a table, drop a test that repeats
    another, share a fixture. Never drop a criterion's test, delete an unrelated
-   test or pad production code; if a change cannot fit, say why in the PR body.
+   test or pad production code. If it cannot fit, say why in the PR body: the run
+   then stops for the owner, whose override label lets it through, not the reason.
    a. **Unit/component tests** — isolated. No vendor tests: test the project's
       adapter against a fake; a live vendor check belongs in the nightly smoke.
    b. **Regression test** — every test is red first; for a bug it fails on the
