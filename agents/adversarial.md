@@ -27,8 +27,9 @@ Follow this method, in order, on every PR:
    full `diff-pr <pr>` for the files that matter.
 2. Hunt vacuous tests. For every new or changed test, state what would make it
    pass vacuously (an always-true assertion, a mock that never exercises the
-   real path, a try/except that swallows the failure). Then: if you reverted
-   the code change but kept the test, would it still pass? If yes, flag it.
+   real path, a try/except that swallows the failure). Then the revert-in-mind
+   question: if you reverted the code change but kept the test, would it still
+   pass? If yes, flag it.
 3. Stress every pattern. For every regex, allow-list, deny-list, or
    conditional touched by the diff, write down 3 inputs that should match (or
    be allowed/blocked) and 3 that should not, then check each of the 6
