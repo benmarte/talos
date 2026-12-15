@@ -817,10 +817,26 @@ def publish(page, body, facts):
                              line="%d merged · %d in flight · %d stuck · %d not started"
                                   % (counts["Done"], counts["In progress"], counts["Stuck"], counts["Not started"]))
             write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
+            save_fleet(a, maps, now)
         drop_legacy_index(maps)
     if not locked:
         sys.stderr.write("talos-map: registry busy, not updated (no lock within %d s)\n" % LOCK_WAIT_S)
     print("map=" + path)
+
+
+def save_fleet(a, maps, now):
+    """<maps>/fleet.html (#1440): the fleet view `/` of `talos.sh ui` in saved
+    form, from the same Deck, for the Buzz plugin to frame. It is a map page in
+    kind (the CSP meta, no script, a reload) without the forms. A failure here
+    leaves the project's own map written and the old fleet page in place."""
+    try:
+        scripts = a.scripts or os.path.dirname(os.path.abspath(__file__))
+        deck = talos_mission_control.Deck(
+            a.home, now, config_sh=os.path.join(scripts, "pipeline-config.sh"),
+            links=lambda p: links_of(p.root, p.cfg), live=False, saved=True)
+        write(os.path.join(maps, "fleet.html"), doc("Talos projects", scrub(deck.saved_fleet_parts()), refresh=True))
+    except Exception as error:  # the map itself is already written
+        sys.stderr.write("talos-map: fleet page not written (%s)\n" % type(error).__name__)
 
 
 def main(argv):

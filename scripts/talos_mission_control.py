@@ -584,8 +584,9 @@ class Deck:
 
     def __init__(self, home, now, only=None, config_sh=None, next_py=None,
                  roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None, ask=None,
-                 live=True):
+                 live=True, saved=False):
         self.home, self.now, self.only, self.scope = home, now, only, scope
+        self.saved = saved  # the page written to disk: no form, no control that needs the server (#1440)
         self.live = live  # a served page, whose times /live.js counts on (#1415)
         self.entries = entries = registry(home)
         if only:
@@ -903,7 +904,7 @@ class Deck:
             title = '<h1 class="mc-title">Fleet</h1>'
             line = "%s registered, newest first. %s" % (plural(len(self.projects) + len(self.gone), "project"), merge)
             # The Dashboard has no Add a project panel, so its hero links none.
-            add = '<a class="btn" href="#add" data-action="add-project">Add a project</a>'
+            add = "" if self.saved else '<a class="btn" href="#add" data-action="add-project">Add a project</a>'
         return self.part("hero", '<div><p class="mc-eyebrow">%s · MISSION CONTROL</p>%s<p class="mc-lead">%s</p></div>'
                          '<div class="mc-hero-actions">%s%s</div>'
                          % (esc((self.only or "Fleet").upper()), title, line, add,
@@ -1228,7 +1229,8 @@ class Deck:
                    state, "".join("<div><dt>%s</dt><dd%s>%s</dd></div>" % (k, cls, esc(v)) for k, v, cls in figures),
                    vc(share), "%d%%" % share if merged else "—",
                    "".join("<span>%s</span>" % esc(one) for one in (p.cfg("vcs.provider") or entry.get("provider") or "", p.cfg("agents.profile")) if one),
-                   links, self.run_menu("Run this project's queue", p.root, "icon", run_command(self.home)), self.forget_menu(p.slug)))
+                   links, self.run_menu("Run this project's queue", p.root, "icon", run_command(self.home)),
+                   "" if self.saved else self.forget_menu(p.slug)))
         for slug in self.gone:
             owner, _, name = slug.rpartition("/")
             cards[slug] = ('<article class="mc-project c-pink" data-project="%s" data-state="missing"><header><div><small>%s</small>'
@@ -1271,6 +1273,13 @@ class Deck:
         return '%s<main class="mc-main">%s%s</main>' % (self.ticker_html(), "".join(
             [self.hero_html()] + self.shared_parts()
             + [self.projects_html(), self.add_project_html(), self.config_files_html()]), below)
+
+    def saved_fleet_parts(self):
+        """The fleet page as `talos-map.py` saves it (#1440): the parts of
+        fleet_parts without the two that hold a form (Add a project, the config
+        files), so the file needs no server."""
+        return '%s<main class="mc-main">%s</main>' % (self.ticker_html(), "".join(
+            [self.hero_html()] + self.shared_parts() + [self.projects_html()]))
 
     def dashboard_parts(self):
         """The same deck for one project, without the three fleet-only parts."""

@@ -1595,6 +1595,8 @@ A failed `redraw`, `refresh`, `forget`, `open` or `open-url` prints `talos-buzz 
 
 #### Buzz plugin
 
+**Fleet view (#1440).** Each time `talos-map.py` writes a map it also writes `maps/fleet.html`, the Fleet view from the same renderer as `/` of `talos.sh ui`, without the Add a project and config-file forms. The Talos page frames it under the same CSP check and sandbox as a map; a link to a project's map shows that map inside Buzz, and every other Talos link opens the served page. Without a valid `fleet.html` the page shows the cards. Load `~/.talos/buzz-plugin` in Buzz again after upgrading.
+
 `buzz-plugin/` is a plugin for the [Buzz](https://github.com/block/buzz-app) desktop app (apiVersion 1): plain JavaScript, no build step, no npm dependency. It shows every project in `maps/index.json` as a card (what needs you, what is running, when the provider was last read) and, on a click, the project's map in a sandboxed frame, with Refresh and Open in browser. The badge on its sidebar row is the total of `tiles.needs`.
 
 ![The Talos page in Buzz, light theme (example projects)](images/buzz-plugin-projects-light.png)
