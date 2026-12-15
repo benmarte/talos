@@ -802,7 +802,8 @@ def publish(page, body, facts):
     view (`/` of `talos.sh ui`) renders it (#1237): no index page is written.
     Two renders, or a render and `map --forget`, each read it, change it and
     write it back: the lock makes that one step, so neither loses the other's
-    entry."""
+    entry. The fleet page is built after the lock is let go: it reads every
+    project's config, and write() replaces it in one step."""
     a, slug, now, counts = page.a, page.slug, page.now, page.counts
     maps = os.path.join(a.home, "maps")
     os.makedirs(maps, exist_ok=True)
@@ -817,9 +818,10 @@ def publish(page, body, facts):
                              line="%d merged · %d in flight · %d stuck · %d not started"
                                   % (counts["Done"], counts["In progress"], counts["Stuck"], counts["Not started"]))
             write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
-            save_fleet(a, maps, now)
         drop_legacy_index(maps)
-    if not locked:
+    if locked:
+        save_fleet(a, maps, now)
+    else:
         sys.stderr.write("talos-map: registry busy, not updated (no lock within %d s)\n" % LOCK_WAIT_S)
     print("map=" + path)
 
@@ -848,17 +850,14 @@ def main(argv):
     ap.add_argument("--forget", default=None)
     a = ap.parse_args(argv)
     if a.forget is not None:
-        return forget(a.home, a.forget)
+        return forget(a)
     remote = "" if sys.stdin.isatty() else sys.stdin.readline()
     provider = (a.provider or "github").lower()
     slug, title_key, links = locate(provider, a.repo, remote, a.azure_org, a.azure_project)
     if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+", slug):
         sys.stderr.write("talos-map: no repository slug\n")
         return 1
-    # TALOS_NOW (unix seconds) pins the clock, as it does in talos.sh: tests only.
-    pinned = os.environ.get("TALOS_NOW", "")
-    now = (datetime.datetime.fromtimestamp(int(pinned), datetime.timezone.utc) if pinned.isdigit()
-           else datetime.datetime.now(datetime.timezone.utc))
+    now = clock()
     page = MapPage(a, slug, title_key, links, provider, now)
     if a.missing_titles:
         for n in page.missing_titles():
@@ -868,6 +867,13 @@ def main(argv):
     body = page.render()
     publish(page, body, page.facts())
     return 0
+
+
+def clock():
+    """Now, in UTC. TALOS_NOW (unix seconds) pins it, as it does in talos.sh: tests only."""
+    pinned = os.environ.get("TALOS_NOW", "")
+    return (datetime.datetime.fromtimestamp(int(pinned), datetime.timezone.utc) if pinned.isdigit()
+            else datetime.datetime.now(datetime.timezone.utc))
 
 
 def drop_legacy_index(maps):
@@ -882,11 +888,13 @@ def drop_legacy_index(maps):
         sys.stderr.write("talos-map: could not remove index.html (%s)\n" % type(error).__name__)
 
 
-def forget(home, slug):
+def forget(a):
     """`map --forget <slug>` (#904): drop one entry from the registry, under the
-    registry's lock. It deletes no page, no events and
-    nothing in a repository, and needs only the home. An unknown slug is 2."""
-    maps = os.path.join(home, "maps")
+    registry's lock, then write the fleet page again without it. It deletes no
+    page, no events and nothing in a repository, and needs only the home. An
+    unknown slug is 2."""
+    slug = a.forget
+    maps = os.path.join(a.home, "maps")
     if not os.path.isdir(maps):
         sys.stderr.write("talos-map: unknown project\n")
         return 2
@@ -902,6 +910,7 @@ def forget(home, slug):
         del reg[slug]
         write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
         drop_legacy_index(maps)
+    save_fleet(a, maps, clock())
     print("forgot=" + slug)
     return 0
 

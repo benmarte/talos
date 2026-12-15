@@ -219,9 +219,9 @@ put_reg "$GOOD"
 printf 'page' > "$TALOS_HOME/maps/acme-widget.html"; printf 'page' > "$TALOS_HOME/maps/acme-bare.html"
 printf 'legacy fleet page' > "$TALOS_HOME/maps/index.html"   # left by a pre-#1237 version
 mkdir -p "$TALOS_HOME/maps/.refresh"; printf '{}' > "$TALOS_HOME/maps/.refresh/acme-widget.html.json"
-maps_files() {  # every file in maps/ but the registry and its lock (a forget rewrites those);
+maps_files() {  # every file in maps/ but the registry, its lock and the Fleet page (a forget rewrites those);
                 # a legacy index.html is excluded here -- its removal by the forget is asserted below
-  (cd "$TALOS_HOME/maps" && find . -type f ! -name 'index.json' ! -name 'index.html' ! -name 'index.json.lock' | sort | tr '\n' ' ')
+  (cd "$TALOS_HOME/maps" && find . -type f ! -name 'index.json' ! -name 'index.html' ! -name 'index.json.lock' ! -name 'fleet.html' | sort | tr '\n' ' ')
 }
 BEFORE="$(maps_files)"
 REPO_BEFORE="$(find "$FX/r1" | sort | tr '\n' ' ')"
