@@ -39,6 +39,15 @@ MARK_SVG = ('<svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hi
             'stroke="currentColor" stroke-width="1.5"/><path class="t" d="M13 14.5h10M18 14.5v9" '
             'stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>')
 
+# The tab icon: MARK_SVG's hexagon and T, without the dotted ring (lost at
+# 16 px), in the accent of each theme. The settings server serves it at
+# /favicon.svg; ICON_LINK is in the head of every page it serves.
+FAVICON_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none">'
+               '<style>*{stroke:#0b667b}@media (prefers-color-scheme:dark){*{stroke:#3de0ff}}</style>'
+               '<path d="M18 3L31 10.5L31 25.5L18 33L5 25.5L5 10.5Z" stroke-width="3" stroke-linejoin="round"/>'
+               '<path d="M12 13.5h12M18 13.5v11" stroke-width="3.5" stroke-linecap="round"/></svg>\n')
+ICON_LINK = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+
 FONT = ('--sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;'
         '--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;'
         # The pages load nothing from outside: the canvas's faces when the
@@ -590,6 +599,23 @@ def tabs_html(tabs):
 # (#1239) stages through the settings page's own script (talos_settings_js.py),
 # so it runs the same checks and the same /save as every field, with no
 # endpoint of its own.
+# Every dropdown is a <details> popup; a click anywhere outside an open one
+# closes it. Folds (Show more, Earlier fleet layout) are <details> too but not
+# dropdowns, so they are not in MENUS. The settings server serves this at
+# /menus.js for every page it serves; the Buzz plugin applies the same MENUS
+# inside its map frame, whose static page runs no script (buzz-plugin/plugin.js).
+MENU_JS = """
+(function(){
+  var MENUS="details.dd,details.picker,details.menu,details.mc-menu";
+  document.addEventListener("click",function(ev){
+    document.querySelectorAll(MENUS).forEach(function(d){
+      if(d.open&&!d.contains(ev.target))d.open=false;
+    });
+  });
+})();
+"""
+MENU_SCRIPT = '<script src="/menus.js" defer></script>'
+
 SHARED_JS = """
 (function(){
   var KEY="talos-ui-theme",root=document.documentElement;

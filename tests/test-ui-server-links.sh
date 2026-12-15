@@ -328,6 +328,24 @@ assert_contains "$MCSP" "default-src 'self'" "F1 the map CSP keeps default-src '
 assert_contains "$MCSP" "frame-ancestors 'none'" "F1 the map CSP keeps frame-ancestors 'none'"
 SCSP="$(req -D - -o /dev/null -b "talos_settings=$TOKEN" "$BASE/" | tr -d '\r' | grep -im1 '^content-security-policy:')"
 assert_not_contains "$SCSP" "style-src" "F1 the settings pages keep the strict CSP"
+
+# ── F1b: the tab shows the Talos mark ────────────────────────────────────────
+# One icon at /favicon.svg, linked from every served page. Served from 'self',
+# so neither CSP changes; the static map file keeps its exact meta CSP.
+FH="$(req -D - -o "$SANDBOX/favicon.svg" -b "talos_settings=$TOKEN" "$BASE/favicon.svg" | tr -d '\r')"
+assert_contains "$FH" " 200 " "F1b /favicon.svg answers 200"
+assert_contains "$FH" "Content-Type: image/svg+xml" "F1b /favicon.svg is served as SVG"
+assert_contains "$(head -c 5 "$SANDBOX/favicon.svg")" "<svg " "F1b /favicon.svg is an SVG document"
+ICON='<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+assert_contains "$(req -b "talos_settings=$TOKEN" "$BASE/")" "$ICON" "F1b the settings pages link the icon"
+assert_contains "$(req -b "talos_settings=$TOKEN" "$BASE/map/$NAME")" "$ICON" "F1b the served map page links the icon"
+# F1c: /menus.js closes an open dropdown on an outside click (its behaviour: test-ui-dropdowns-close.sh)
+MH="$(req -D - -o "$SANDBOX/menus.js" -b "talos_settings=$TOKEN" "$BASE/menus.js" | tr -d '\r')"
+assert_contains "$MH" " 200 " "F1c /menus.js answers 200"
+assert_contains "$MH" "Content-Type: text/javascript" "F1c /menus.js is served as a script"
+MENUS='<script src="/menus.js" defer></script>'
+assert_contains "$(req -b "talos_settings=$TOKEN" "$BASE/")" "$MENUS" "F1c the settings pages load /menus.js"
+assert_contains "$(req -b "talos_settings=$TOKEN" "$BASE/map/$NAME")" "$MENUS" "F1c the served map page loads /menus.js"
 stop_ui
 
 # ── F2: the render `ui` makes runs with the project's config ─────────────────
