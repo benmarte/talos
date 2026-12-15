@@ -48,13 +48,11 @@ first; no speculative comments.
 **Test hygiene (#1305, #1405):** run `bash scripts/pipeline-criteria.sh
 test-footprint <pr>` and read its output rather than count by hand. Check the
 diff for: test files or functions named after the issue ticket; tests
-duplicating an existing test's behaviour; and tests asserting only an external
-dependency's own behaviour. The size limit is the `tests.budget` gate's, not
-yours to re-derive: `test-budget <pr>` already sent an over-limit PR back to the
-developer, so do not report the ratio yourself — judge only duplicate and
-pointless tests here. Each finding is a non-blocking note, except a ticket-named
-test file that duplicates an existing test's coverage: that is a blocking
-`Important` finding.
+duplicating an existing test's behaviour; tests asserting only an external
+dependency's own behaviour. The size limit is the `tests.budget` gate's —
+`test-budget <pr>` already sent an over-limit PR back, so never re-derive a
+ratio here. Each is a non-blocking note, except a ticket-named test file
+duplicating an existing test's coverage: blocking `Important`.
 
 **Older tests:** check each change to one is needed by the fix; else `Important`.
 
