@@ -404,7 +404,7 @@
 #                       open PR that names a pipeline.risk_areas entry in its title,
 #                       body or latest PM spec while the spec has no `## Threat model`)
 #           action=ask-owner issue=<N> question=<sanitised>
-#           action=wait reason=<draft|ci|human-merge|blocked|owner|lease|dependency|batched|cap|unassigned|rate-limited|provider-quota|none>
+#           action=wait reason=<draft|ci|human-merge|spec-stamp-unread|blocked|owner|lease|dependency|batched|cap|unassigned|rate-limited|provider-quota|none>
 #                       [retry_after_s=<s>]  (rate-limited, #1004: the provider's rate
 #                       limit is on, pipeline-vcs.sh exit 7; retry_after_s is the seconds
 #                       to its reset; gate, queue run, sweep, state and run end on the
@@ -413,17 +413,22 @@
 #                       ends on it with exit 0, before it dispatches when the mark is
 #                       still down)
 #           The draft wait is key-carrying: action=wait reason=draft pr=<M> issue=<N>
+#           So is the human-merge wait: action=wait reason=human-merge pr=<M> issue=<N>
+#           action=wait reason=spec-stamp-unread pr=<M> issue=<N>
+#                       (#1426) in place of a merge of PR <M> whose spec stamp or
+#                       spec could not be read; retry it.
 #           action=dispatch stage=developer reason=spec-changed pr=<M> issue=<N>
 #                       (#1230) in place of a qa, docs, reviewer, security or
-#                       adversarial dispatch, a merge or the draft wait of PR <M>, or
-#                       of a pipeline:dev developer dispatch of an issue whose one open
+#                       adversarial dispatch, a merge, the draft wait or the
+#                       human-merge wait of PR <M>, or of a pipeline:dev
+#                       developer dispatch of an issue whose one open
 #                       pipeline PR is <M>, when PR <M>'s trusted `talos:spec` stamp
 #                       (written by `done developer --verdict PR_OPENED`: the key of
 #                       the spec it was built from, `pipeline-next.py spec-key`)
 #                       differs from the key of issue <N>'s latest spec. A PR with no
 #                       stamp, or a stamp outside the trust set, routes as before; a
-#                       read that fails leaves the answer and says `warn
-#                       reason=spec-stamp-unread pr=<M>` on stderr. Only PR <M>'s
+#                       read that fails says `warn reason=spec-stamp-unread pr=<M>`
+#                       on stderr and leaves the answer, except a merge. Only PR <M>'s
 #                       comments are read. A stamp written since #1402 also names
 #                       the spec's kind-marker-stripped key and its (test) ids: a
 #                       latest spec that differs from the stamped one only in the
@@ -476,7 +481,7 @@
 #         threat-unresolved config-invalid
 #         (exit 2 for usage; exit 0 for context-budget and duplicate-pr; else 1)
 #   warn: context-unknown lease-holder-unset
-#   wait: draft ci human-merge blocked owner lease none dependency batched cap unassigned
+#   wait: draft ci human-merge spec-stamp-unread blocked owner lease none dependency batched cap unassigned
 #
 # map     The project map (#614): one self-contained HTML page for this repository
 #         and the registry of every repository rendered under TALOS_HOME, from
@@ -6227,26 +6232,29 @@ print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null
 # _talos_spec_route (#1230): `next`'s answer in _a, rewritten to
 #   action=dispatch stage=developer reason=spec-changed pr=<M> issue=<N>
 # when it would start review, QA or merge work on PR <M> (a qa, docs, reviewer,
-# security or adversarial dispatch, a merge, the draft wait), or a pipeline:dev
+# security or adversarial dispatch, a merge, the draft wait, the human-merge
+# wait), or a pipeline:dev
 # developer dispatch of an issue with one open pipeline PR <M>, and PR <M>
 # carries a trusted spec stamp whose key is not the key of issue <N>'s latest
 # spec. One read of PR <M>'s comments and, with a stamp, one `view-issue <N>
-# --spec`; no other PR is read. A read that fails leaves the answer and says
-# `warn reason=spec-stamp-unread pr=<M>` on stderr (stdout is the answer).
+# --spec`; no other PR is read. A read that fails says `warn
+# reason=spec-stamp-unread pr=<M>` on stderr (stdout is the answer) and leaves
+# the answer, except a merge, which becomes
+# `action=wait reason=spec-stamp-unread pr=<M> issue=<N>` (#1426).
 # A difference of the kind markers alone is not a change to build (#1402):
 # with a stamp that carries its markers key, a latest spec whose stripped text
 # and (test) id set match the stamp's (no criterion became (test)) leaves the
-# answer as it is, except that a merge of a PR QA passed goes back to QA: that
-# verdict was on the stamped spec. A pre-#1402 stamp, or one whose marker fields
-# are missing, routes every difference to the developer, as before.
+# answer as it is, except that a merge or human-merge wait of a PR QA passed
+# goes back to QA: that verdict was on the stamped spec. A pre-#1402 stamp,
+# or one whose marker fields are missing, routes every difference to the developer, as before.
 _talos_spec_route() {
-  local _pr="" _n
+  local _pr="" _n _was="$_a"
   _SPEC_STATE=""
   case "$_a" in
     "action=dispatch stage=qa pr="*" issue="* | "action=dispatch stage=docs pr="*" issue="* \
     | "action=dispatch stage=reviewer pr="*" issue="* | "action=dispatch stage=security pr="*" issue="* \
     | "action=dispatch stage=adversarial pr="*" issue="* | "action=merge pr="*" issue="* \
-    | "action=wait reason=draft pr="*" issue="*)
+    | "action=wait reason=draft pr="*" issue="* | "action=wait reason=human-merge pr="*" issue="*)
       _pr="$(sed -n 's/.* pr=\([0-9]*\) issue=.*/\1/p' <<< "$_a")"
       _n="${_a##* issue=}" ;;
     "action=dispatch stage=developer issue="*)
@@ -6260,15 +6268,32 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
   _talos_isnum "$_pr" && _talos_isnum "$_n" || return 0
   _talos_spec_state "$_n" "$_pr"
   case "$_SPEC_STATE" in
-    unread) printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2 ;;
+    unread)
+      printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2
+      # A merge never goes ahead on a stamp nothing could read (#1426).
+      case "$_a" in
+        "action=merge "*) _a="action=wait reason=spec-stamp-unread pr=$_pr issue=$_n" ;;
+      esac ;;
     changed) _a="action=dispatch stage=developer reason=spec-changed pr=$_pr issue=$_n" ;;
     keep)
       case "$_a" in
-        "action=merge "*)
+        "action=merge "* | "action=wait reason=human-merge "*)
           if [ "$_SPEC_QA" = 1 ] && [ "$(cfg roles.qa | tr '[:upper:]' '[:lower:]')" != false ]; then
             _a="action=dispatch stage=qa pr=$_pr issue=$_n"
           fi ;;
       esac ;;
+  esac
+  # A human-merge wait that now starts work obeys the cap as the draft wait
+  # does (#1158): untargeted, no dispatch beyond the other runs' leases.
+  case "$_was:$_a" in
+    "action=wait reason=human-merge "*":action=dispatch "*)
+      [ -z "$_target" ] || return 0
+      case ",$_leased," in *",$_n,"*) return 0 ;; esac
+      local _held
+      _held="$(tr ',' '\n' <<< "$_leased" | grep . | sort -n -u)"
+      if [ "$(grep -c . <<< "$_held")" -ge "$(cfg issues.max_parallel)" ]; then
+        _a="action=wait reason=cap held=$(paste -sd, - <<< "$_held")"
+      fi ;;
   esac
 }
 

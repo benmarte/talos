@@ -314,10 +314,6 @@ state "$(pr 12 9 ci)"
 nx
 check "action=wait reason=ci" "AC9 the ci wait is not rewritten"
 fresh
-state "$(pr 12 9 human-merge)"
-nx
-check "action=wait reason=human-merge" "AC9 the human-merge wait is not rewritten"
-fresh
 state "$(pr 12 9 qa)" "" "" '{"n": 9, "status": "unanswered", "question": "which db?"}' 9
 nx --issue 9
 check "action=ask-owner issue=9 question=which db?" "AC9 action=ask-owner is not rewritten"
@@ -623,6 +619,58 @@ latest "$SPEC_NOTE"
 state "$(pr 12 9 merge)"
 nx --issue 9
 check "action=merge pr=12 issue=9" "AC61 with the qa role off no QA is dispatched"
+
+# ── AC71-AC75 (#1426): the merge answer fails closed, the human-merge wait is routed ──
+HM="action=wait reason=human-merge pr=12 issue=9"
+UNREAD="action=wait reason=spec-stamp-unread pr=12 issue=9"
+for CASE in stamp spec; do
+  fresh
+  if [ "$CASE" = stamp ]; then printf 1 > "$STUB_DIR/read-comments.12.rc"; else : > "$STUB_DIR/spec.fail"; fi
+  state "$(pr 12 9 merge)"
+  nx --issue 9
+  check "$UNREAD" "AC71 a merge whose $CASE read fails is a retryable wait"
+  assert_contains "$(cat "$ERR")" "warn reason=spec-stamp-unread pr=12" "AC71 the failed $CASE read still warns on stderr"
+  drv 1
+  assert_contains "$OUT" "stop $UNREAD" "AC71 run ends on the wait after a failed $CASE read"
+done
+
+fresh
+state "$(pr 12 9 human-merge)"
+nx --issue 9
+check "$CHANGED" "AC73 a human-merge PR built from an older spec goes back to the developer"
+
+for CASE in approved none qa-off; do
+  fresh
+  [ "$CASE" != qa-off ] || MAXP=1 cfg ', "roles": {"validator": true, "qa": false, "reviewer": true}'
+  if [ "$CASE" = none ]; then stamp_old9 "$SPEC_OLD"; else stamp_old9 "$SPEC_OLD" | with_qa; fi > "$STUB_DIR/read-comments.12"
+  latest "$SPEC_NOTE"
+  state "$(pr 12 9 human-merge)"
+  nx --issue 9
+  WANT="$HM"; [ "$CASE" != approved ] || WANT="$QA_AGAIN"
+  check "$WANT" "AC74 a marker-only change on a human-merge PR, QA approval case: $CASE"
+done
+
+fresh
+MAXP=2 cfg
+state "$(pr 12 9 human-merge)"
+rm -rf "${LEASE:?}"*
+printf 'issue=5 held=%s expires=%s pid=%s\nissue=3 held=%s expires=%s pid=%s\n' "$NOW" "$((NOW + 900))" "$$" "$NOW" "$((NOW + 900))" "$$" > "$LEASE"
+OUT="$(TALOS_NOW=$NOW bash "$RUN" next 2>"$ERR")"
+check "action=wait reason=cap held=3,5" "AC76 a stale human-merge PR starts no developer round over a full cap"
+rm -rf "${LEASE:?}"*
+
+fresh
+: > "$STUB_DIR/spec.fail"
+state "$(pr 12 9 human-merge)"
+nx --issue 9
+check "$HM" "AC75 a failed spec read keeps the human-merge wait"
+assert_contains "$(cat "$ERR")" "spec-stamp-unread pr=12" "AC75 and warns on stderr"
+
+fresh
+stamp "$(key_of "$SPEC_NEW")" > "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 human-merge)"
+drv 1
+assert_contains "$OUT" "stop $HM" "AC78 run ends on the human-merge wait that names the PR and issue"
 
 # done qa PASS: QA passed the spec next asked it about, so the stamp moves to that
 # spec and QA is asked once.

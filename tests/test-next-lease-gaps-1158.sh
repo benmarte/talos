@@ -168,6 +168,6 @@ open_state "$(pr 70 7 human-merge)"
 lease 8 900
 lease 9 900
 nx
-check "action=wait reason=human-merge" "AC9 a wait stage is kept at a full cap"
+check "action=wait reason=human-merge pr=70 issue=7" "AC9 a wait stage is kept at a full cap"
 
 finish
