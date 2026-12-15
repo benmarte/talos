@@ -2848,7 +2848,7 @@ cmd_test_budget() {
     if ! ( cd "$top" || exit 1
            _merge_base_of HEAD "$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
            [ -n "$mb" ] || { echo "pipeline-criteria: test-budget: --branch: no merge-base with $bref to judge against" >&2; exit 5; }
-           git diff "$mb" ) > "$tmp"; then
+           git diff --cached --no-color --no-ext-diff --no-textconv "$mb" ) > "$tmp"; then
       rm -f "$tmp"
       return 5
     fi
