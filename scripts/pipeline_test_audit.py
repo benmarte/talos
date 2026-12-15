@@ -34,13 +34,15 @@ _EXCLUDED_DIRS = frozenset(("fixtures", "fixture", "stubs", "stub", "testdata",
                             "golden", "node_modules", "__pycache__"))
 _SPLIT = re.compile(r"[^a-z0-9]+")      # the stem's token separator
 _TICKET = re.compile(r"\d{3,}")         # a run of 3+ digits: a ticket reference
-_FLAG = re.compile(r"AC\d|\d{3,}")      # a test named after a criterion or issue
+# A whole token `AC<n>` or of 3+ digits, between `_`, `-`, `.` or the name's
+# ends: `sha256`, `http404`, `x509` are not ticket names (#1432).
+_FLAG = re.compile(r"(^|[_.-])(AC\d+|\d{3,})(?=$|[_.-])")
 _HEAD_BYTES = 8192                      # the NUL-byte sniff window
 # Words that name a kind of test, not a behaviour: they never match two files.
 _KIND_WORDS = frozenset(("test", "tests", "spec", "dbtest", "e2e", "live",
                          "integration", "unit", "issue", "ticket", "bug"))
 # A ticket number standing alone between separators, with the one before it.
-_LONE_TICKET = re.compile(r"(^|[_.-])\d{3,}(?=$|[_.-])")
+_LONE_TICKET = _FLAG
 # The names go/build reads as a constraint at the end of a file name.
 _GOOS = frozenset("aix android darwin dragonfly freebsd hurd illumos ios js linux "
                   "nacl netbsd openbsd plan9 solaris wasip1 windows zos".split())
@@ -170,7 +172,7 @@ def is_ticket_named(rel):
     base, ext = os.path.splitext(os.path.basename(rel))
     if ext == ".go":
         base = split_constraint(base)[0]
-    return bool(_TICKET.search(base))
+    return bool(_FLAG.search(base))
 
 
 def drop_ticket(base, word=""):
@@ -255,6 +257,8 @@ def audit(root):
     for rel in tracked_files(root):
         data = read_file(root, rel)
         if data is None or has_nul(data):
+            continue
+        if pipeline_footprint.is_data_path(rel):
             continue
         if pipeline_footprint.is_test_path(rel) and not in_excluded_dir(rel):
             test_files.append(rel)

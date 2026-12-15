@@ -214,6 +214,33 @@ over ticket-func test_issue_4567 file=tests/test_new.py
 over ticket-func test_late_555 file=tests/test_old.py" "$OUT" \
   "AC2 the new ticket-named file with its test-audit fold target and each new ticket or AC named function, not a changed file or a moved def"
 
+# AC1 (#1432) only a whole `AC<n>` or 3+ digit token is a ticket name.
+while IFS='|' read -r f want; do
+  newf "$f" 'x' > "$DIFF"; budget
+  assert_eq "$want" "$(grep -c '^over ticket-file' <<<"$OUT")" "AC1 $f ticket-file lines: $want"
+done <<'TALOS_Fq3Lw8Zn5Vc2'
+tests/test_sha256.py|0
+tests/test_http404.py|0
+src/iso8601.test.ts|0
+test/test_x509.rb|0
+tests/test_1405.py|1
+tests/issue-1405.test.ts|1
+tests/test_AC3.py|1
+TALOS_Fq3Lw8Zn5Vc2
+
+# AC2 (#1432) data files under a test path are neither test nor production lines.
+budget_cfg '{"budget": {"max_test_to_prod_ratio": 3, "free_test_lines": 0}}'
+bigf() {  # PATH N -- the diff section of a new file of N lines
+  printf 'diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%s @@\n' "$1" "$1" "$1" "$2"
+  seq 1 "$2" | sed 's/^/+l/'
+}
+for data in tests/fixtures/big.json tests/__snapshots__/x.snap; do
+  { bigf src/a.py 20; bigf "$data" 300; } > "$DIFF"; budget
+  assert_eq "0|" "$RC|$OUT" "AC2 300 lines of $data are within the limit"
+done
+{ bigf src/a.py 20; bigf tests/test_big.py 300; } > "$DIFF"; budget
+assert_eq "1|over ratio test-lines=300 prod-lines=20 max=3" "$RC|$OUT" "AC2 the same lines in a test file are over"
+
 # AC3 new browser specs must be declared journeys.
 { newf e2e/checkout.spec.ts 'x'; newf e2e/sign-in.spec.ts 'x'; newf src/greet.spec.ts 'x'; newf e2e/helpers.ts 'x'; } > "$DIFF"
 budget_cfg '{"budget": {"browser_specs_only_for_journeys": true}, "e2e_journeys": ["e2e/sign-in.spec.ts"]}'
@@ -366,6 +393,8 @@ assert_eq "0" "$(count '^agent reviewer$')" "AC4 no reviewer stage starts before
 assert_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "AC4 the PR is blocked"
 assert_contains "$(journal)" "vcs label-issue 9 --add pipeline:blocked" "AC4 the issue is blocked"
 assert_contains "$(cat "$ERR")" "over ratio test-lines=4" "AC4 the stop relays the over lines"
+assert_contains "$(cat "$ERR")" "tests.budget.override_label" "AC3 the stop names the override label"
+assert_contains "$(cat "$ERR")" "tests-justified:" "AC3 the stop names the tests-justified comment"
 
 # AC4 a later run on the same PR blocks without a developer or a review stage.
 : > "$STUB_DIR/journal"
