@@ -227,8 +227,38 @@
           <div class="mock-body"><span class="prompt">&gt;</span></div>
           <div class="status-bar">talos #7 stage: qa <span class="dot-done">●●●●</span><span class="dot-run">◐</span><span class="dot-wait">○</span> 3.41M · cache read 48.20M · profile: local · dashboard ↗ · board ↗</div>
         </figure>
-        <figure class="mock mock-wide" data-harness="codex gemini opencode generic" data-line="tmux">
-          <figcaption><b>Codex CLI, Gemini CLI, OpenCode and any other CLI</b><small>No status-command hook. The installer prints these and never edits <code>~/.tmux.conf</code>.</small></figcaption>
+        <figure class="mock" data-harness="codex" data-line="tmux">
+          <figcaption><b>Codex CLI</b><small>No status-command hook. The installer prints these and never edits <code>~/.tmux.conf</code>.</small></figcaption>
+          <div class="mock-code">
+            <span class="cmd-label">tmux fallback</span>
+            <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; bash ~/.talos/scripts/talos-status.sh --line)'
+set -g status-interval 5</pre>
+            <span class="cmd-label">manual command</span>
+            <pre>bash ~/.talos/scripts/talos-status.sh --line</pre>
+          </div>
+        </figure>
+        <figure class="mock" data-harness="gemini" data-line="tmux">
+          <figcaption><b>Gemini CLI</b><small>No status-command hook. The installer prints these and never edits <code>~/.tmux.conf</code>.</small></figcaption>
+          <div class="mock-code">
+            <span class="cmd-label">tmux fallback</span>
+            <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; bash ~/.talos/scripts/talos-status.sh --line)'
+set -g status-interval 5</pre>
+            <span class="cmd-label">manual command</span>
+            <pre>bash ~/.talos/scripts/talos-status.sh --line</pre>
+          </div>
+        </figure>
+        <figure class="mock" data-harness="opencode" data-line="tmux">
+          <figcaption><b>OpenCode</b><small>No status-command hook. The installer prints these and never edits <code>~/.tmux.conf</code>.</small></figcaption>
+          <div class="mock-code">
+            <span class="cmd-label">tmux fallback</span>
+            <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; bash ~/.talos/scripts/talos-status.sh --line)'
+set -g status-interval 5</pre>
+            <span class="cmd-label">manual command</span>
+            <pre>bash ~/.talos/scripts/talos-status.sh --line</pre>
+          </div>
+        </figure>
+        <figure class="mock" data-harness="generic" data-line="tmux">
+          <figcaption><b>Any other CLI</b><small>No status-command hook. The installer prints these and never edits <code>~/.tmux.conf</code>.</small></figcaption>
           <div class="mock-code">
             <span class="cmd-label">tmux fallback</span>
             <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; bash ~/.talos/scripts/talos-status.sh --line)'

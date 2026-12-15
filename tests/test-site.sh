@@ -166,7 +166,7 @@ def ac3():
         for h in harness.split(", "):
             table[h] = ("wired" if shown == "yes" else "tmux", how)
     assert len(table) >= 8, "per-harness table not found"
-    shown = {h: n for n in nodes for h in n.attrs.get("data-harness", "").split()}
+    shown = {n.attrs["data-harness"]: n for n in nodes if "data-harness" in n.attrs}
     assert {h: n.attrs.get("data-line") for h, n in shown.items()} == {h: v[0] for h, v in table.items()}, \
         "status-line harness claims differ from the table: %s" % sorted(shown)
     line = re.search(r"^talos #7 stage: qa .*$", section, re.M).group(0)
