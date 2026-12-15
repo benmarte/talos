@@ -91,6 +91,18 @@ test("AC3 a map link shows the map and spawns nothing; a project link spawns ope
   eq(w.spawns.map((s) => s.args), [["open", "p", "/project/p"]]);
 });
 
+test("AC4 only the container that holds the Fleet frame grows to fill the page", async () => {
+  for (const [text, want] of [[FLEET, true], [null, false]]) {
+    const w = await fleetWorld(text);
+    const has = all(page(w), (n) => String(n.props.className || "").split(" ").includes("tmap-projects"))[0].props.className.split(" ");
+    const css = textOf(all(page(w), (n) => n.type === "style")[0]);
+    const decls = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, sel]) => /^(\.[\w-]+)+$/.test(sel.trim()) && sel.trim().slice(1).split(".").every((c) => has.includes(c)))
+      .map(([, , body]) => body).join(";").split(";");
+    eq([decls.includes("flex:1 1 auto"), decls.includes("min-height:0")], [want, want], want ? "fleet frame" : "cards");
+  }
+});
+
 TALOS_NODE_CASES_L1440
   sed -n '/^for (const \[label, fn\] of tests)/,/^process.exit(0);/p' "$SRC"
 } > "$WORK/harness.mjs"
@@ -105,5 +117,50 @@ while IFS=$'\t' read -r verdict label detail; do
     FAIL) fail "$label" "$detail" ;;
   esac
 done <<<"$OUT"
+
+# AC5, AC6: the registry holds o/gone and o/r, and fleet.html is the one written above.
+cp "$WORK/fleet.html" "$FLEET"
+cat > "$WORK/probe.py" <<'TALOS_PY_PROBE_L1450'
+# Runs talos-map.py, reporting whether the registry's lock is free while the saved Fleet page is built.
+import fcntl, importlib.util, os, sys
+scripts, home = sys.argv[1], sys.argv[2]
+sys.path.insert(0, scripts)
+import talos_mission_control
+
+
+def saved_fleet_parts(deck):
+    fd = os.open(os.path.join(home, "maps", "index.json.lock"), os.O_RDWR | os.O_CREAT)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print("lock=free")
+    except OSError:
+        print("lock=held")
+    os.close(fd)
+    return ""
+
+
+talos_mission_control.Deck.saved_fleet_parts = saved_fleet_parts
+spec = importlib.util.spec_from_file_location("talos_map", os.path.join(scripts, "talos-map.py"))
+talos_map = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(talos_map)
+sys.exit(talos_map.main(["--home", home, "--scripts", scripts] + sys.argv[3:]))
+TALOS_PY_PROBE_L1450
+
+# No --scripts, as `talos.sh map --forget` calls it.
+out="$(python3 -I -B "$TALOS_ROOT/scripts/talos-map.py" --home "$WORK/maphome" --forget o/gone 2>&1)"
+if [ "$out" = "forgot=o/gone" ] && ! grep -q 'o/gone' "$FLEET" && grep -q 'data-project="o/r"' "$FLEET"; then
+  pass "AC5 --forget rewrites fleet.html without the forgotten project"
+else
+  fail "AC5 --forget leaves a stale fleet.html" "out=[$out] projects=[$(grep -o 'data-project="[^"]*"' "$FLEET" | tr '\n' ' ')]"
+fi
+
+render="$(python3 -I -B "$WORK/probe.py" "$TALOS_ROOT/scripts" "$WORK/maphome" --events "$WORK/events.jsonl" \
+  --repo o/r --root "$WORK/checkout" </dev/null 2>&1 | grep '^lock=')"
+forgot="$(python3 -I -B "$WORK/probe.py" "$TALOS_ROOT/scripts" "$WORK/maphome" --forget o/r 2>&1 | grep '^lock=')"
+if [ "$render" = "lock=free" ] &&[ "$forgot" = "lock=free" ]; then
+  pass "AC6 fleet.html is built with the registry lock free, for a render and for --forget"
+else
+  fail "AC6 the registry lock is not free while fleet.html is built" "render=[$render] forget=[$forgot]"
+fi
 
 finish
