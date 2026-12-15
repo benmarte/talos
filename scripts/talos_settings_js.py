@@ -510,9 +510,11 @@ async function send(path, body, where) {
 function projectActions() {
   const input = $("#pick-search");
   input.value = "";
-  input.addEventListener("input", () => search(input));
+  // Listened for on the document: the fleet page replaces these as it updates (#1415).
+  document.addEventListener("input", (event) => { if (event.target.id === "pick-search") search(event.target); });
   if (!$("#add")) return;  // the fleet view `/` is the only page with these controls
-  $("#add").addEventListener("submit", async (event) => {
+  document.addEventListener("submit", async (event) => {
+    if (event.target.id !== "add") return;
     event.preventDefault();
     const form = event.target;
     const path = $("input", form).value.trim();
@@ -520,7 +522,6 @@ function projectActions() {
   });
   // Browse… (#1298): the dashboard lists its own user's folders, so a checkout
   // is picked rather than typed. The typed path stays exactly as it was.
-  const listing = $("#browse");
   let browsePath = "";  // the directory the panel shows, "" while it shows none
   let browseUp = null;  // its parent, while that is still inside home
   async function browseTo(path) {
@@ -555,17 +556,17 @@ function projectActions() {
       return row;
     }));
   }
-  if (listing) {
-    $("#browse-btn").addEventListener("click", () => {
-      listing.hidden = !listing.hidden;
-      $("#browse-btn").setAttribute("aria-expanded", String(!listing.hidden));
-      if (!listing.hidden && !browsePath) browseTo("");
-    });
-    $("#browse-up").addEventListener("click", () => { if (browseUp) browseTo(browseUp); });
-  }
   document.addEventListener("click", async (event) => {
     const { forget, link, add, enter } = event.target.dataset;
-    if (add !== undefined) {  // a suggestion or a browsed folder, registered as typed paths are
+    if (event.target.id === "browse-btn") {
+      const listing = $("#browse");
+      listing.hidden = !listing.hidden;
+      event.target.setAttribute("aria-expanded", String(!listing.hidden));
+      // A replaced panel is empty again: list the folder it showed.
+      if (!listing.hidden && (!browsePath || !$("#folder-list").children.length)) browseTo(browsePath);
+    } else if (event.target.id === "browse-up") {
+      if (browseUp) browseTo(browseUp);
+    } else if (add !== undefined) {  // a suggestion or a browsed folder, registered as typed paths are
       if (await send("/add", { path: add }, $("#add .error"))) location.assign("/");
     } else if (enter !== undefined) {
       browseTo(enter);

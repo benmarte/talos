@@ -269,6 +269,10 @@ MAP_CSS = (BASE +
     "@media (max-width:980px){.grid{grid-template-columns:1fr}.row{grid-template-columns:1fr}}"
     "@media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.meta{margin-left:0;width:100%}header [data-piece=\"meta\"]{margin-left:0}.hide-sm{display:none}.wrap{padding:12px 10px 32px}.s{font-size:0.8125rem}}")
 
+# The live pages' "not updating" line (#1415): fixed, so it moves nothing. Apart
+# from COMPONENTS so the saved map page, which runs no script, stays as it was.
+LIVE_CSS = ".live-lost{position:fixed;left:12px;bottom:12px;z-index:60;max-width:calc(100vw - 24px);margin:0;padding:8px 14px;border-radius:var(--r-md);background:var(--redo-bg);border:1px solid var(--rail);color:var(--redo);font:600 0.875rem var(--sans)}"
+
 # The served pages' own classes: the fleet view, the settings pages and their
 # shared header (#1239). Their theme switch is the data-theme attribute,
 # persisted by SHARED_JS. The side menu is never sticky (the header is), and it
@@ -277,6 +281,7 @@ SETTINGS_CSS = (BASE +
     "@media (prefers-color-scheme:dark){:root:not([data-theme=\"light\"]){%s;color-scheme:dark}}" % TOKENS_DARK +
     ":root[data-theme=\"dark\"]{%s;color-scheme:dark}" % TOKENS_DARK +
     COMPONENTS +
+    LIVE_CSS +
     "body{padding:0}"
     "header.top{padding:10px 16px;border-bottom:1px solid var(--line);display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);z-index:30}"
     "#status{margin-left:auto;font-size:0.875rem;color:var(--muted);min-width:0;overflow-wrap:anywhere}"
@@ -534,6 +539,15 @@ def link_attrs(url):
     if not re.match(r"https?://", str(url or ""), re.I):
         return ""
     return ' target="_blank" rel="noopener noreferrer"'
+
+
+def since(text, moment, form, live):
+    """`text`, how long ago `moment` was, marked on a live page (#1415) so
+    /live.js counts it on; `form` names how it is written (its FORMS). Its own
+    element name, so no rule for a span reaches it."""
+    if not live or moment is None:
+        return text
+    return '<talos-since data-since="%d" data-form="%s">%s</talos-since>' % (moment.timestamp(), form, text)
 
 
 def theme_links():
