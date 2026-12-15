@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(ui): a checkout git refuses for its ownership (`safe.directory`) is now read as a partial answer the dashboard server asks for again, not as "no checkout"; `talos.sh ui` stops with `scripts-missing` when `talos_ui_answers.py` is absent; the Fleet's config reads have their 60 s limit back.
 - feat(tests): every repository now gets a default test limit (#1405). `tests.budget.max_test_to_prod_ratio` defaults to `3`, `tests.budget.forbid_ticket_named_files` to `true`, and a new `tests.budget.free_test_lines` defaults to `100`: the ratio is not judged until a PR adds more than that many test lines, and a PR that adds no production line is never judged by it. A ratio of `0` turns the ratio rule off. `pipeline-criteria.sh test-budget --branch` judges the current checkout against its merge-base with a local `git diff` (no provider call), so the developer runs it before opening the PR and before each fix-round push and trims until it passes; the after-the-PR check stays as the backstop. The reviewer judges duplicate and pointless tests against the same limit instead of re-deriving its own 3x.
 
 ## [0.27.0] - 2026-12-15

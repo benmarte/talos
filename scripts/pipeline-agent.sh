@@ -1396,7 +1396,14 @@ fi
 if [ "${1:-}" = "--down-rows" ]; then
   _DR_FILE="$(_prov_path)" || {
     _DR_RC=$?
-    [ "$_DR_RC" -eq 128 ] && exit 0  # not a checkout: there are no marks
+    if [ "$_DR_RC" -eq 128 ]; then
+      # 128 is "not a checkout" and also a checkout git refuses (ownership):
+      # only the first has no marks to read.
+      case "$(git rev-parse --git-common-dir 2>&1 >/dev/null)" in
+        *"dubious ownership"*|*safe.directory*) exit 3 ;;
+      esac
+      exit 0
+    fi
     exit "$_DR_RC"
   }
   _prov_down "$_DR_FILE" rows
