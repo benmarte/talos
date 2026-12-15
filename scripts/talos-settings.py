@@ -157,7 +157,7 @@ CSS = talos_ui.SETTINGS_CSS + talos_mission_control.MC_CSS
 # roles (#1215) or a role's own profile (#1214).
 CONFIG_SH = os.path.join(HERE, "pipeline-config.sh")
 AGENT_SH = os.path.join(HERE, "pipeline-agent.sh")
-RESOLVER_TIMEOUT_S = 30
+RESOLVER_TIMEOUT_S = 60
 UNAVAILABLE = "-"  # an in-effect cell with no resolver answer to show
 # `--show`'s layer names, renamed for the page: the repo file is the "project".
 # An unknown layer name passes through as the loader wrote it.

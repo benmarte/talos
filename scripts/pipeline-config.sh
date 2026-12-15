@@ -916,11 +916,16 @@ def _git_out(*args):
     import subprocess
     try:
         done = subprocess.run(["git"] + list(args), stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=10)
+                              stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=10)
     except Exception:
         done = None
     if done is None or done.returncode < 0:
         _partial("git did not answer -- the user file's projects section may be missing")
+        return ""
+    # Exit 128 is also a repository git refuses (ownership): not "no checkout".
+    # Only the kind of refusal is read; the message itself is never echoed.
+    if done.returncode == 128 and (b"dubious ownership" in done.stderr or b"safe.directory" in done.stderr):
+        _partial("git refused the checkout (ownership) -- the user file's projects section may be missing")
         return ""
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 

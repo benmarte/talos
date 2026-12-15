@@ -465,6 +465,7 @@
 12 test-ui-cog-icon-rem-type.sh
 8 test-ui-idle-inflight.sh
 20 test-ui-mission-control.sh
+1 test-ui-partial-answers.sh
 15 test-ui-profile-switcher.sh
 11 test-ui-server-links.sh
 15 test-ui-shared-css.sh
