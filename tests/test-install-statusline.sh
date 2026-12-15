@@ -231,7 +231,7 @@ assert_file_absent "$PIX" "AC3 undo removes the pi extension"
 fresh tm
 for h in gemini codex opencode generic; do
   inst --harness "$h"
-  assert_contains "$OUT" "set -g status-right '#(cd #{pane_current_path} && bash $TH/scripts/talos-status.sh --line)'" "AC5 $h prints the tmux line"
+  assert_contains "$OUT" "set -g status-right '#(cd #{q:pane_current_path} && bash $TH/scripts/talos-status.sh --line)'" "AC5 $h prints the tmux line"
   assert_contains "$OUT" "set -g status-interval 5" "AC5 $h prints the tmux interval"
 done
 assert_eq "" "$(ls -A "$HOME/.cursor" "$HOME/.gemini" "$HOME/.pi" "$HOME/.tmux.conf" "$CC/settings.json" 2>/dev/null)" "AC5 no harness file is written for gemini, codex, opencode, generic"

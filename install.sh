@@ -898,7 +898,7 @@ pi_statusline() {
   mkdir -p "$(dirname "$dest")" 2>/dev/null || { echo "    notice: could not create $(printable "$(dirname "$dest")")"; return 0; }
   tmp="$(mktemp "$dest.XXXXXX" 2>/dev/null)" || { echo "    notice: could not write $(printable "$dest")"; return 0; }
   cat > "$tmp" <<TALOS_PI_EXT
-// $PI_EXT_MARK. Do not edit; undo: bash install.sh --global --statusline-undo
+// $PI_EXT_MARK. Do not edit; undo: bash install.sh --global --harness pi --statusline-undo
 // Runs talos-status.sh --line (no shell, no network call) and shows its output.
 const SCRIPT = "$script";
 export default function (pi: any) {
@@ -955,7 +955,7 @@ install_statuslines() {
   for h in codex gemini opencode generic; do
     has_harness "$h" || continue
     extra="no command status hook"
-    echo "    $h has $extra; tmux: set -g status-right '#(cd #{pane_current_path} && bash $(printable "$script") --line)' and set -g status-interval 5 (~/.tmux.conf is not edited); or run bash $(printable "$script") --line from your own prompt or footer"
+    echo "    $h has $extra; tmux: set -g status-right '#(cd #{q:pane_current_path} && bash $(printable "$script") --line)' and set -g status-interval 5 (~/.tmux.conf is not edited); or run bash $(printable "$script") --line from your own prompt or footer"
   done
 }
 
