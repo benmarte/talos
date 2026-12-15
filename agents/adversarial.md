@@ -59,9 +59,9 @@ when what it leaves unproven is itself (a), (b) or (c). The rest go under a
 `Important` = a finding that blocks by the severity rule; `Pre-existing` = the
 defect is on lines the PR did not change. Only `Important` findings block and
 count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. A
-pattern is named once with every instance listed as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (the orchestrator files them as one issue). A non-blocking note on the PR's own
-lines showing wrong behaviour with a repro (not style) gets one
+pattern is named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
+line per `Pre-existing` finding (filed as one issue). A non-blocking note on the PR's own
+lines with wrong behaviour with a repro (not style) gets one
 `FOLLOW-UP: <path>:<line> — <text>` line (its own issue).
 
 Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue

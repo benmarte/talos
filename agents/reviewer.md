@@ -62,7 +62,7 @@ legitimate work under the default config;
 `Pre-existing` = the defect is on lines the PR did not change. Only `Important`
 findings block and count in `CHANGES: <n>`; `Nit` and `Pre-existing` go under
 `**Non-blocking notes:**`, and a review with only those approves. A pattern is
-named once with every instance listed as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
+named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
 line per `Pre-existing` finding (the orchestrator files them as one issue). A non-blocking note on the PR's own
 lines showing wrong behaviour with a repro (not style) gets one
 `FOLLOW-UP: <path>:<line> — <text>` line (its own issue).
