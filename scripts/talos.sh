@@ -10258,7 +10258,10 @@ if not found:
 if mode == "answered":
     current[role] = i
 findings = [(r, cs[current[r]]) for r in REVIEW if r in current]
-replies = answers() if mode == "answered" and asked >= 0 else []
+# The owner reply goes with the round it was asked for (#1424): in blocked
+# mode too, when the newest question is newer than every non-review stage
+# comment (a developer round after it has already answered it).
+replies = answers() if asked >= 0 and (mode == "answered" or asked > taken) else []
 token = data_token([b for r, b in findings] + replies)
 text = "\n\n".join(r + " findings:\n" + delimited(b, token) for r, b in findings)
 if replies:
