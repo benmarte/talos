@@ -131,6 +131,18 @@ Each stage is a fresh agent. Spend is measured per run ([Hooks, events, spend an
 
 Every developer fix round goes through `talos.sh gate fix-round <N> <blocking-stage> [--pr M]`. It runs the budget guard, then the same-area check (a reviewer, security or adversarial round on a PR), then `record-attempt` (a `talos:attempt` marker comment, deduplicated per PR head with `--pr`), then clears `pipeline:blocked` if the round may run. It answers `verdict=redispatch`, `verdict=block` or `verdict=ask-owner`. Never count attempts by hand.
 
+**What the comments say.** Each comment Talos posts by itself starts with a plain message for a person; the hidden markers and the lines Talos reads back follow it. A PR is written `#12` on GitHub and `!12` on GitLab and Azure DevOps.
+
+| Comment | Message |
+| --- | --- |
+| Attempt record, under the limit | **QA sent PR #12 back to the developer (round 1 of 3).** The reason is in the QA comment on the PR. Talos is fixing it now, so you don't need to do anything. |
+| Attempt record, at the limit for one stage | **QA sent PR #12 back for the 3rd time, so Talos has stopped.** It stops after 3 rounds at one stage. Read the QA comment on the PR, fix what it names, then remove `pipeline:blocked` and run Talos again. (At the total limit it names that limit instead. A docs or developer round, or any round with `comments.enabled` off, has no stage comment to point to, so it names the likely causes and what to check.) |
+| Attempt record with no PR | **The spec for this issue can't be used yet (try 1 of 3).** Talos is asking for a new one, so you don't need to do anything. (A missing threat model waits for the spec to change.) Another stage reads **The developer stage has to run again (try 1 of 3).** At a limit it says Talos has stopped and to read the issue's newest comments. |
+| Spec stamp | **Built from the current spec of issue #9.** If the spec changes, Talos updates this PR to match. |
+| Docs verified by code | **No docs change needed.** Nothing in this PR affects the documentation. (After an earlier docs check it reads "Nothing changed since the last docs check affects the documentation.") |
+| Review roles | **Reviews this PR needs:** reviewer, security, adversarial. Then which review is not needed, and why. |
+| Merge queue | **Approved and waiting to merge into `main`.** Talos merges it by itself when its turn comes. |
+
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `limits.max_fix_attempts` | 3 | Consecutive attempts at one blocking stage. Env override: `MAX_FIX_ATTEMPTS`. |
@@ -1871,7 +1883,7 @@ By default every PR gets every enabled review role. `roles.required_when.<role>`
 - **The rule.** A role with no entry is always required. A role with an entry is skipped only when no changed path matches any glob of any `required_when` entry; any match requires every enabled review role. A role disabled by `roles.<role>: false` stays off.
 - **Fail closed.** Every enabled review role is required when the changed-file list cannot be read or is empty (or has 3000 files, GitHub's cap), a path is absolute or has a `..` segment, a backslash or a control character, a renamed file's previous name cannot be read or matches a glob, the provider is not `github` or `github-api` (`unsupported-provider`), or the value is invalid (not a list, an empty list, an empty or absolute glob, a role other than the three).
 - **One resolver.** `pipeline-vcs.sh required-roles <pr>` prints `required-roles head=<sha> roles=<csv> skipped=<csv or -> reason=<config-absent|no-match|matched|unclassified|unsupported-provider|config-invalid|files-unreadable> matched=<up to 20 paths> matched_count=<n>` and exits 0 whenever it decided. `next` (only with the key set), the review batch and `gate merge` all read that line; a non-zero exit or an unparsable line means every enabled role is required, which is the existing wait on a missing label.
-- **The PR record.** Before a review role is dispatched and at the start of `gate merge`, Talos posts one `**Review roles:**` comment with the matched paths and a machine line `<!-- talos:review-roles head=<sha> required=<csv> skipped=<csv or -> reason=<reason> -->`, and posts again only when the head or the decision changes. The gate never trusts the comment: it recomputes with the verb, and when the newest record of a trusted author for the current head skips a role the recomputation requires, it blocks (`roles-decision-mismatch`) after recording the current decision.
+- **The PR record.** Before a review role is dispatched and at the start of `gate merge`, Talos posts one `**Reviews this PR needs:**` comment with the matched paths and a machine line `<!-- talos:review-roles head=<sha> required=<csv> skipped=<csv or -> reason=<reason> -->`, and posts again only when the head or the decision changes. The gate never trusts the comment: it recomputes with the verb, and when the newest record of a trusted author for the current head skips a role the recomputation requires, it blocks (`roles-decision-mismatch`) after recording the current decision.
 
 ### Approvals bound to the head SHA
 
@@ -1999,7 +2011,7 @@ With `merge.queue: talos`, `gate merge` runs every gate as before; where it woul
 The queue lives on the provider, one marker comment per PR, so it survives a restart and is the same on every machine: never in the working tree. `gate merge` writes it with `upsert-pr-comment <pr> --marker queue` (GitHub, GitLab, Azure DevOps):
 
 ```
-**Merge queue:**
+**Approved and waiting to merge into `<base_branch>`.** Talos merges it by itself when its turn comes.
 
 queue: base=<base_branch> head=<40-hex PR head> eligible=<UTC YYYY-MM-DDTHH:MM:SSZ>
 

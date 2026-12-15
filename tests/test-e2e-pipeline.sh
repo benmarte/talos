@@ -588,8 +588,8 @@ assert_contains "$DOCS_GATE_OUT" "docs=skip reason=no-docs-paths" \
   "e2e: scripts+tests+CHANGELOG PR is a docs skip (#546)"
 assert_contains "$log" "issues/9/labels payload={\"labels\": [\"docs:done\"]}" \
   "e2e: scripts+tests+CHANGELOG PR still reaches docs:done via the code stamp (#546)"
-assert_contains "$log" "no docs-relevant changes" \
-  "e2e: the code stamp carries the no-docs-relevant-changes text (#546)"
+assert_contains "$log" "No docs change needed" \
+  "e2e: the code stamp carries the no-docs-change-needed text (#546)"
 
 # (b) a README change -> docs dispatches once, with a paths file.
 : > "$GH_LOG"
