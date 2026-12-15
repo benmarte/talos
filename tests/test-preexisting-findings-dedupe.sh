@@ -196,4 +196,25 @@ assert_eq "0" "$DRC" "AC7 done exits 0 when the identity lookup fails"
 assert_eq "0" "$(count create-issue.title)" "AC7 nothing is filed when the identity lookup fails"
 assert_eq "1" "$(printf '%s\n' "$DOUT" | grep -c 'warn reason=followup-lookup-failed')" "AC7 one warn line for a failed identity lookup"
 
+# ── AC1 (#1433): FOLLOW-UP lines file one follow-up issue per PR and role ─────
+reset
+printf 'CHANGES: 1\n\nprose\nFOLLOW-UP: lib/a.sh:10 — blocks a legit PR\n' > "$SUM"
+dn security FINDINGS "$SUM"
+assert_eq "1" "$(count create-issue.title)" "AC1 FOLLOW-UP lines file one issue"
+assert_eq "Follow-up findings from security review of PR #57" "$(cat "$STUB_DIR/create-issue.title.1" 2> /dev/null)" "AC1 the title names the role and the PR"
+assert_contains "$(cat "$STUB_DIR/create-issue.body.1" 2> /dev/null)" "- lib/a.sh:10 — blocks a legit PR" "AC1 the line is a bullet"
+cp "$STUB_DIR/create-issue.body.1" "$SANDBOX/fu.body"
+reset
+printf 'CHANGES: 1\n\nno follow-up here\n' > "$SUM"
+dn security FINDINGS "$SUM"
+assert_eq "0" "$(count create-issue.title)" "AC1 a summary without FOLLOW-UP lines files none"
+reset
+python3 -I -c '
+import json, sys
+json.dump([{"number": 91, "title": "Follow-up findings from security review of PR #57", "labels": [], "body": open(sys.argv[1]).read(), "author": {"login": "owner1"}}], sys.stdout)' "$SANDBOX/fu.body" > "$STUB_DIR/list-issues"
+printf '{"comments": []}' > "$STUB_DIR/read-comments.91"
+printf 'CHANGES: 1\n\nprose\nFOLLOW-UP: lib/a.sh:10 — blocks a legit PR\n' > "$SUM"
+dn security FINDINGS "$SUM"
+assert_eq "0" "$(count create-issue.title)" "AC1 an identical second summary files no duplicate"
+
 finish
