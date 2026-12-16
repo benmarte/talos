@@ -11,6 +11,8 @@
 #   AC61 only older cases fail in the frozen run: PASS with a note
 #   AC62 a criterion with no frozen result, or none in the files, is still FAIL
 #   AC63 a criterion failing in the frozen run is still weakened
+#   AC64 a `›` covered name with no result is found by its last segment
+#   AC65 fewer runner result lines for a covered name than at red is a FAIL
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -494,6 +496,21 @@ path_repo both "printf -- '--- PASS: TestSession/%s (0.00s)\\n' \"\$(echo 'keeps
 stops 'TestSession/keeps_old_flag' "AC62 qa-run: a Go path with no result anywhere is found by its subtest name"
 path_repo both "name='redirects to /'; printf ' ✓ routes > %s 1ms\\n' \"\$name\""
 stops 'routes > redirects to /' "AC62 qa-run: a name that ends in a slash is still searched for"
+path_repo both "name=opens; printf ' ✓ greet › Fleet › %s 1ms\\n' \"\$name\""
+stops 'greet › Fleet › opens' "AC64 qa-run: a Playwright path with no result anywhere is found by its last segment"
+
+# Two result lines at red, one in the frozen run: it stopped between them.
+from_base
+line='echo "  ✓ greet › Fleet › opens (5ms)"'
+{ printf '#!/usr/bin/env bash\nrc=0\nhas() { grep -q "$1" feature.txt 2>/dev/null; }\n'
+  printf 'if has hello; then echo "  ok  AC1 greet prints hello"; else echo "FAIL  AC1 greet prints hello"; rc=1; fi\n'
+  printf 'has legacy || { echo "FAIL  greet reads the old config"; rc=1; }\n'
+  printf '%s\n! has hello || has legacy || exit 2\n%s\nexit $rc\n' "$line" "$line"; } > tests/test-greet.sh
+commit_all "test(#7): AC1 (red first)"
+printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\n%s\n%s\n' "$line" "$line" > tests/test-greet.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+stops 'greet › Fleet › opens' "AC65 qa-run: fewer Playwright result lines than at red is a FAIL"
 
 # The last segment is matched as a word: \`validConfig\` is not the test \`valid\`,
 # which lives in a file the PR did not change.
