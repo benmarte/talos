@@ -1188,7 +1188,7 @@ _talos_help_text() {
   queue status                       one `position=<n> pr=<n>
                                      state=<queued|building> candidate=<branch|->`
                                      line per queued PR, in queue order
-  queue run                         one pass of the batch runner (merge.queue:
+  queue run                          one pass of the batch runner (merge.queue:
                                      talos): cut a candidate branch from the base
                                      and the next merge.queue_batch queued PRs,
                                      wait on its required checks, merge the PRs in
