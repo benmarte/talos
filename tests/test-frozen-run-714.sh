@@ -512,6 +512,28 @@ printf 'hello\n' > feature.txt
 commit_all "feat(#7): greet"
 stops 'greet › Fleet › opens' "AC65 qa-run: fewer Playwright result lines than at red is a FAIL"
 
+# Playwright's retry lines are attempts of one test, not further results.
+from_base
+cat > tests/test-greet.sh <<'TALOS_Vn3kPq8wRz5T'
+#!/usr/bin/env bash
+rc=0
+has() { grep -q "$1" feature.txt 2>/dev/null; }
+t="greet › Fleet › opens"
+if has hello; then echo "  ok  AC1 greet prints hello"; echo "  ✓ $t (5ms)"
+else
+  echo "FAIL  AC1 greet prints hello"; rc=1
+  for r in "" " (retry #1)" " (retry #2)"; do echo "  ✘ $t$r (5ms)"; done
+fi
+has legacy || { echo "FAIL  greet reads the old config"; rc=1; }
+exit $rc
+TALOS_Vn3kPq8wRz5T
+commit_all "test(#7): AC1 (red first)"
+printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\necho "  ✓ greet › Fleet › opens (5ms)"\n' > tests/test-greet.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 opens (covered: greet › Fleet › opens)' '' "$TL"; qa_run
+assert_contains "$OUT" "qa-run: verdict PASS" "AC65 qa-run: Playwright retry lines at red are not owed by the frozen run"
+
 # The last segment is matched as a word: \`validConfig\` is not the test \`valid\`,
 # which lives in a file the PR did not change.
 from_base
