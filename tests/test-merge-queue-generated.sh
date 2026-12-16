@@ -99,7 +99,7 @@ gen_pr() { Q_POST="$GEN" q_pr "$1" "$2" "gen/src/$3.txt" "$3"; }
 q_cfg() {
   python3 -I -c '
 import json, sys
-merge = {"queue": "talos", "method": "squash"}
+merge = {"queue": "talos", "method": "squash", "queue_batch": 3}
 if sys.argv[1]:
     merge["generated_paths"] = json.loads(sys.argv[1])
 if sys.argv[2]:

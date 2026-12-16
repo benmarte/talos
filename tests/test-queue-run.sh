@@ -123,7 +123,7 @@ PRE_CMD='bash "$PRE_SH"'
 q_cfg() {  # <precheck command or empty> [extra merge members]
   python3 -I -c '
 import json, sys
-m = {"queue": "talos", "method": "squash"}
+m = {"queue": "talos", "method": "squash", "queue_batch": 3}
 if sys.argv[1]:
     m["queue_precheck"] = sys.argv[1]
 m.update(json.loads("{" + sys.argv[2] + "}"))

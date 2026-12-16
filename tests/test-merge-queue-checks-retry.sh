@@ -83,7 +83,7 @@ q_pr() {  # <pr> <issue> <file> <line>: one queued PR on feat/issue-<issue>-q
 q_cfg() {  # <merge.queue or -> [extra merge members]
   local _q=""
   [ "$1" = "-" ] || _q="\"queue\": \"$1\", "
-  printf '{"vcs": {"provider": "github"}, "base_branch": "main", "merge": {%s"method": "squash"%s}}' \
+  printf '{"vcs": {"provider": "github"}, "base_branch": "main", "merge": {%s"queue_batch": 3, "method": "squash"%s}}' \
     "$_q" "${2:-}" > "$SANDBOX/talos.pipeline.json"
 }
 q_reset() {

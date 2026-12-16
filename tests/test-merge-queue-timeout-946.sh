@@ -123,7 +123,7 @@ pending ', "queue_timeout_s": 7200'
 timed_out "AC2 queue_timeout_s=7200:" 240
 
 # ── AC3: 7200 s, pending 199 times then green -> merged at call 200 ──────────
-q_reset; q_three; q_cfg talos ', "queue_timeout_s": 7200'
+q_reset; q_three; q_cfg talos ', "queue_batch": 3, "queue_timeout_s": 7200'
 printf '[ "$(grep -c "^vcs ref-checks-required " "$d/journal")" -ge 200 ] || exit 2\n' \
   > "$STUB_DIR/hook.ref-checks-required"
 qr
@@ -156,14 +156,9 @@ qr
 timed_out "AC6 a red batch, then a pending sub-candidate:" 3
 assert_eq "0|0" "$(jc '^vcs upsert-pr-comment')|$(jc '^hooks post_stage queue_eject ')" "AC6 nothing ejected"
 
-# ── AC7: the default is 3600 and the row is int ──────────────────────────────
-EMPTY="$SANDBOX/no-config"
-mkdir -p "$EMPTY" && git init -q "$EMPTY"
-assert_eq "3600" "$(cd "$EMPTY" && env -u PIPELINE_CONFIG TALOS_HOME="$EMPTY/home" \
-  bash "$TALOS_ROOT/scripts/pipeline-config.sh" merge.queue_timeout_s 2>/dev/null)" \
-  "AC7 with no config file pipeline-config.sh prints 3600"
-assert_eq "int 3600" "$(awk -F'\t' '$1 == "merge.queue_timeout_s" { print $2, $3 }' "$TALOS_ROOT/scripts/pipeline-defaults.sh")" \
-  "AC7 the defaults row is int with default 3600"
+# ── AC7: the row is int and derived (the pass computes it) ───────────────────
+assert_eq "int||derived" "$(awk -F'\t' '$1 == "merge.queue_timeout_s" { print $2 "|" $3 "|" $4 }' "$TALOS_ROOT/scripts/pipeline-defaults.sh")" \
+  "AC7 the defaults row is int, derived, with no default of its own"
 
 # ── AC8 (same): unset or off ignores a bad value ─────────────────────────────
 for q in - off; do

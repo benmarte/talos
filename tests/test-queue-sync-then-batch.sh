@@ -98,7 +98,7 @@ q_pr() {  # <pr> <issue> <file> <line>: one queued PR on feat/issue-<issue>-q, e
   export LIST_PRS="[$Q_LIST]"
 }
 q_cfg() {  # [extra merge members]
-  printf '{"vcs": {"provider": "github"}, "base_branch": "main", "merge": {"queue": "talos", "method": "squash"%s}}' \
+  printf '{"vcs": {"provider": "github"}, "base_branch": "main", "merge": {"queue": "talos", "queue_batch": 3, "method": "squash"%s}}' \
     "${1:-}" > "$SANDBOX/talos.pipeline.json"
 }
 # The stubs move origin the way the provider would: pr-head answers the branch's
