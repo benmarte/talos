@@ -700,6 +700,11 @@
           "default": false,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "followup_issues": {
+          "type": "boolean",
+          "default": false,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
         "required_when": {
           "type": "object",
           "patternProperties": {

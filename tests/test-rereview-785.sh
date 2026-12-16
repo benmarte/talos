@@ -406,25 +406,24 @@ for rv in reviewer:CHANGES reviewer:APPROVED security:FINDINGS security:CLEAR ad
   dn "$role" "$v" "$SUM"
   assert_eq "0" "$DRC" "AC12 $rv: done exits 0"
   assert_eq "1" "$(issues_filed)" "AC12 $rv: exactly one create-issue"
-  assert_eq "Pre-existing findings from $role review of PR #57" "$(cat "$STUB_DIR/create-issue.title.1" 2>/dev/null)" "AC12 $rv: the title names the role and the PR"
+  assert_eq "Review findings from PR #57" "$(cat "$STUB_DIR/create-issue.title.1" 2>/dev/null)" "AC12 $rv: the title names the PR"
   body="$(cat "$STUB_DIR/create-issue.body.1" 2>/dev/null)"
   assert_contains "$body" "PR #57" "AC12 $rv: the body links the PR"
   assert_contains "$body" "issue #42" "AC12 $rv: the body links the issue"
-  assert_contains "$body" "- lib/a.sh:10 — old bug one" "AC12 $rv: the first finding is a plain bullet"
-  assert_contains "$body" "- lib/b.sh:20 — old bug two" "AC12 $rv: the second finding is a plain bullet"
+  assert_contains "$body" "- ($role, pre-existing) lib/a.sh:10 — old bug one" "AC12 $rv: the first finding is a plain bullet"
+  assert_contains "$body" "- ($role, pre-existing) lib/b.sh:20 — old bug two" "AC12 $rv: the second finding is a plain bullet"
   assert_not_contains "$body" "- [ ]" "AC12 $rv: no unchecked checkbox"
   assert_not_contains "$body" "- [x]" "AC12 $rv: no checked checkbox"
   assert_not_contains "$body" "one finding in prose" "AC12 $rv: only the PRE-EXISTING lines are filed"
 done
 
-# ── AC2 (#1433): both kinds of line go to their own issue ────────────────────
+# ── AC2 (#1433, #1498): pre-existing is filed, a follow-up note stays on the PR ─
 done_reset
 printf '%s\n' 'CHANGES: 1' 'PRE-EXISTING: lib/a.sh:10 — old bug' 'FOLLOW-UP: lib/b.sh:20 — new bug' > "$SUM"
 dn reviewer CHANGES "$SUM"
-assert_eq "2" "$(issues_filed)" "AC2: one issue per kind"
-assert_contains "$(cat "$STUB_DIR"/create-issue.title.* 2>/dev/null)" "Pre-existing findings from reviewer review of PR #57" "AC2: the pre-existing issue is filed"
-assert_contains "$(cat "$STUB_DIR"/create-issue.title.* 2>/dev/null)" "Follow-up findings from reviewer review of PR #57" "AC2: the follow-up issue is filed"
-assert_eq "1" "$(grep -l 'lib/a.sh:10' "$STUB_DIR"/create-issue.body.* | xargs grep -L 'lib/b.sh:20' | wc -l | tr -d ' ')" "AC2: the pre-existing body holds only its own line"
+assert_eq "1" "$(issues_filed)" "AC2: one issue"
+assert_not_contains "$(cat "$STUB_DIR/create-issue.body.1" 2>/dev/null)" "lib/b.sh:20" "AC2: the issue holds no follow-up note"
+assert_contains "$(cat "$STUB_DIR/journal")" "upsert-pr-comment 57 --marker followups-reviewer" "AC2: the note is a PR comment"
 
 # ── AC13: nothing to file, or no filing role ──────────────────────────────────
 done_reset
@@ -455,10 +454,10 @@ assert_eq "1" "$(issues_filed)" "AC14: one issue"
 assert_eq "20" "$(grep -c '^- ' "$body")" "AC14: at most 20 bullets"
 assert_eq "0" "$(grep -Ec '^- \[[ xX]\]' "$body")" "AC14: no bullet reads as a checkbox"
 assert_eq "0" "$(grep -c '[[:cntrl:]]' "$body" | tr -d ' ')" "AC14: no control character reaches the body"
-assert_contains "$(cat "$body")" "- x.sh:1 — multilinecontrol[31m text" "AC14: control characters are dropped, the rest of the line stays"
+assert_contains "$(cat "$body")" "- (reviewer, pre-existing) x.sh:1 — multilinecontrol[31m text" "AC14: control characters are dropped, the rest of the line stays"
 assert_contains "$(cat "$body")" "looks like a task" "AC14: a leading [ ] keeps its words"
 assert_eq "0" "$(awk 'length($0) > 300' "$body" | wc -l | tr -d ' ')" "AC14: no line is over 300 characters"
-assert_eq "1" "$(grep -c '^- long.sh:2 — z' "$body")" "AC14: the over-long finding is cut, not dropped"
+assert_eq "1" "$(grep -c '^- (reviewer, pre-existing) long.sh:2 — z' "$body")" "AC14: the over-long finding is cut, not dropped"
 
 # ── AC15: a failing create-issue is a warn ────────────────────────────────────
 done_reset
