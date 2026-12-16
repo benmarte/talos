@@ -339,13 +339,15 @@
 #            docs RESTAMP_PASS RESTAMP_FAIL (its re-stamp only, #590: the full
 #            stage takes none; a RESTAMP_FAIL drops docs:done and is
 #            next=continue, so the next pass runs the full stage, no fix round)
-#         Follow-up (#785): reviewer APPROVED|CHANGES and security, adversarial
+#         Follow-up (#785, #1498): reviewer APPROVED|CHANGES and security, adversarial
 #         CLEAR|FINDINGS read the summary's `PRE-EXISTING: <path>:<line> — <text>`
-#         lines and, with at least one, file ONE `create-issue` (plain `- ` bullets,
-#         at most 20 of at most 300 bytes, control characters dropped, a leading
-#         `[ ]`/`[x]` neutralised). `FOLLOW-UP: <path>:<line> — <text>` lines (#1433)
-#         file the same way as their own issue, `Follow-up findings from <role> review of PR #<pr>`. A failed create-issue is `warn reason=followup-failed`
-#         and changes neither the exit status nor `next=`.
+#         lines into ONE `create-issue` per PR, `Review findings from PR #<pr>`,
+#         bullets `- (<role>, <kind>) <text>` (at most 20 per kind of at most 300
+#         bytes, control characters dropped); a later review adds the new ones as
+#         one comment. `FOLLOW-UP: <path>:<line> — <text>` lines (#1433) are one
+#         upserted PR comment per role (marker `followups-<role>`), or go in that
+#         issue with roles.followup_issues. A failed write is
+#         `warn reason=followup-failed` and changes neither the exit status nor `next=`.
 #         Any role may also end BLOCKED (#580): board Blocked, pipeline:blocked on the issue and
 #         the PR, next=stop. `run` reads it from a final message whose first line is `BLOCKED: <why>`.
 #         `done pm` (no verdict) checks the spec just posted (#594): one `view-issue
@@ -6622,11 +6624,10 @@ EOF
     _talos_post_stage "$_ev" orchestrator "$_n" ${_pr:+--pr "$_pr"} --summary "$_msg" < /dev/null
   fi
 
-  # #785: a finished review files its Pre-existing findings as one follow-up issue.
+  # #785: a finished review files its findings in the PR's one issue (#1498).
   case "$_role:$_v" in
     reviewer:APPROVED | reviewer:CHANGES | security:CLEAR | security:FINDINGS | adversarial:CLEAR | adversarial:FINDINGS)
-      _talos_followup "$_role" "$_pr" "$_n" "$_sum"
-      _talos_followup "$_role" "$_pr" "$_n" "$_sum" followup ;;
+      _talos_followup "$_role" "$_pr" "$_n" "$_sum" ;;
   esac
 
   if [ "$_fail" -eq 1 ]; then
@@ -6723,32 +6724,39 @@ _talos_docs_delta() {
   _DELTA=file
 }
 
-# The follow-up issue body of a review's Pre-existing findings (#785) or Follow-up
-# findings (#1433). argv: the PR, the issue, the summary file, the body file to
-# write, the line prefix, the sentence after the PR link. The summary is the
-# stage's free text: only lines with that prefix count, each one plain
-# bullet of at most 300 bytes (control and format characters dropped, a
-# leading `[ ]` or `[x]` neutralised so it cannot become a task), at most 20.
+# The bullets of a review's `PRE-EXISTING:` (#785) and `FOLLOW-UP:` (#1433) lines.
+# argv: the body file to write, its first paragraph, the role, the summary file,
+# then the kinds wanted (`pre-existing`, `follow-up`). The summary is the stage's
+# free text: only lines with those prefixes count, each one plain bullet
+# `- (<role>, <kind>) <text>` of at most 300 bytes (control and format characters
+# dropped, `<!--` escaped so it cannot forge a marker), at most 20 per kind.
 # A line that says there is nothing (`none`, `n/a`, `-`, an optional trailing
 # period, any case) is no finding (#1045).
 # Prints the number of bullets; the body is written only when it is not 0.
 _TALOS_FOLLOWUP_PY='
 import re, sys, unicodedata
-pr, issue, src, out, PREFIX, intro = sys.argv[1:7]
-bullets = []
-for line in open(src, "rb").read().decode("utf-8", "replace").split("\n"):
-    if not line.startswith(PREFIX) or len(bullets) == 20:
-        continue
-    text = "".join(c for c in line[len(PREFIX):] if unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp")).strip()
-    if text and not re.fullmatch(r"(none|n/a|-)\.?", text, re.I):
-        bullets.append(("- " + ("\\" if re.match(r"\[[ xX]\]", text) else "") + text).encode()[:300].decode("utf-8", "ignore").rstrip())
+out, intro, role, src = sys.argv[1:5]
+lines = open(src, "rb").read().decode("utf-8", "replace").split("\n")
+bullets, seen = [], set()
+for kind in sys.argv[5:]:
+    prefix, n = kind.upper() + ": ", 0
+    for line in lines:
+        if not line.startswith(prefix) or n == 20:
+            continue
+        text = "".join(c for c in line[len(prefix):] if unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp")).strip()
+        key = " ".join(text.split()).lower()
+        if text and key not in seen and not re.fullmatch(r"(none|n/a|-)\.?", text, re.I):
+            seen.add(key)
+            n += 1
+            text = text.replace("<!--", "&lt;!--")
+            bullets.append(("- (%s, %s) %s" % (role, kind, text)).encode()[:300].decode("utf-8", "ignore").rstrip())
 if bullets:
     with open(out, "w", encoding="utf-8") as f:
-        f.write("Found while reviewing PR #%s (issue #%s); %s\n\n%s\n" % (pr, issue, intro, "\n".join(bullets)))
+        f.write("%s\n\n%s\n" % (intro, "\n".join(bullets)))
 print(len(bullets))
 '
 
-# The open follow-up issue of one (PR, role) (#1045). stdin: a list-issues array;
+# The open findings issue of one PR (#1045, #1498). stdin: a list-issues array;
 # argv: the exact title, the file that gets that issue's body, the account login.
 # Only an issue that login opened counts: anyone can open one with that title.
 # Prints the lowest matching issue number, or nothing when there is none.
@@ -6768,12 +6776,13 @@ if found:
 # PR, the issue, the new body file, the existing issue's body file, the comment
 # body file to write, the account login. stdin: the issue's read-comments answer.
 # A bullet is known when a line of the body or of a comment that login wrote
-# equals it after whitespace and case are normalised. Prints the number of new
-# bullets; the file is written only when it is not 0.
+# equals it after whitespace and case are normalised, the `(<role>, <kind>)` tag
+# aside. Prints the number of new bullets; the file is written only when it is not 0.
 _TALOS_FOLLOWUP_NEW_PY='
-import json, sys
+import json, re, sys
 pr, issue, new, old, out, user = sys.argv[1:7]
-norm = lambda t: " ".join(t.split()).lower()
+TAG = r"^- \((reviewer|security|adversarial), (pre-existing|follow-up)\) "
+norm = lambda t: " ".join(re.sub(TAG, "- ", t).split()).lower()
 doc = json.load(sys.stdin)
 comments = doc.get("comments", []) if isinstance(doc, dict) else doc
 known = set()
@@ -6788,23 +6797,32 @@ if fresh:
 print(len(fresh))
 '
 
-# _talos_followup <role> <pr> <issue> <summary-file> [followup] (#785, #1433): the
-# one issue that collects a review's Pre-existing findings (`PRE-EXISTING:` lines)
-# or, with `followup`, its non-blocking `FOLLOW-UP:` notes, one per (PR, role, kind) (#1045): an open
-# issue with the title is the one, and it gets a comment with the bullets it does
-# not hold yet. Only the account user's issue and comments count, as anyone can
-# open an issue with the title. A failure is a warn, never a stop; a failed
-# lookup (identity included) files nothing.
+# _talos_followup <role> <pr> <issue> <summary-file> (#785, #1433, #1498): the
+# one issue per PR, `Review findings from PR #<pr>`, that collects every review
+# role's Pre-existing findings and, with roles.followup_issues, its `FOLLOW-UP:`
+# notes. Without it the notes are one PR comment per role, upserted. An open
+# issue with the title is the one (#1045), and it gets a comment with the bullets
+# it does not hold yet. Only the account user's issue and comments count, as
+# anyone can open an issue with the title. A failure is a warn, never a stop; a
+# failed lookup (identity included) files nothing.
 _talos_followup() {
-  local _role="$1" _pr="$2" _n="$3" _sum="$4" _kind="${5:-}" _d="$_CFG_CACHE_DIR" _c _t _e _u _pre _intro
-  if [ "$_kind" = followup ]; then
-    _t="Follow-up findings from $_role review of PR #$_pr"; _pre="FOLLOW-UP: "
-    _intro="non-blocking notes on the PR's own changed lines."
+  local _role="$1" _pr="$2" _n="$3" _sum="$4" _d="$_CFG_CACHE_DIR" _c _t _e _u
+  local _kinds=(pre-existing)
+  if [ "$(cfg roles.followup_issues | tr '[:upper:]' '[:lower:]')" = true ]; then
+    _kinds+=(follow-up)
   else
-    _t="Pre-existing findings from $_role review of PR #$_pr"; _pre="PRE-EXISTING: "
-    _intro="the code is older than the PR, so it did not block it."
+    _c="$(python3 -I -c "$_TALOS_FOLLOWUP_PY" "$_d/notes.body" \
+      "Non-blocking notes from the $_role review. Nothing needs doing: they are not filed as issues." \
+      "$_role" "$_sum" follow-up 2> /dev/null)" || { _talos_warn followup-failed "issue=$_n"; _c=0; }
+    if [ "$_c" != 0 ]; then
+      _talos_cap _vcs upsert-pr-comment "$_pr" --marker "followups-$_role" --body-file "$_d/notes.body"
+      [ "$_RC" -eq 0 ] || _talos_warn followup-failed "issue=$_n"
+    fi
   fi
-  _c="$(python3 -I -c "$_TALOS_FOLLOWUP_PY" "$_pr" "$_n" "$_sum" "$_d/followup.body" "$_pre" "$_intro" 2> /dev/null)" || { _talos_warn followup-failed "issue=$_n"; return 0; }
+  _t="Review findings from PR #$_pr"
+  _c="$(python3 -I -c "$_TALOS_FOLLOWUP_PY" "$_d/followup.body" \
+    "Found while reviewing PR #$_pr (issue #$_n); none of these blocked it." \
+    "$_role" "$_sum" "${_kinds[@]}" 2> /dev/null)" || { _talos_warn followup-failed "issue=$_n"; return 0; }
   [ "$_c" != 0 ] || return 0
   _talos_cap _vcs current-user
   _u="${_OUT//[[:space:]]/}"
