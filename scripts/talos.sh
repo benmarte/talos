@@ -6270,10 +6270,13 @@ else:
 # routing read that must never stop or print: an identity that cannot be
 # resolved counts markers.trusted_authors alone (none with that unset) and
 # leaves _TRUST_ME=0, so _talos_spec_state can tell a stamp nothing could verify
-# from an untrusted one (#1452).
+# from an untrusted one (#1452). A refused lookup (exit 3: an Actions or App
+# token) trusts markers.trusted_authors alone with nothing ambiguous: its own
+# comments come from that token, which the list names, never a stranger (#1474),
+# so it sets _TRUST_REFUSED=1.
 _talos_spec_trust() {
   local _u _rc=0
-  _TRUST_ON=0; _TRUST_SET=""; _TRUST_ME=0
+  _TRUST_ON=0; _TRUST_SET=""; _TRUST_ME=0; _TRUST_REFUSED=0
   [ "$(cfg markers.verify_authors)" != "false" ] || return 0
   _TRUST_ON=1
   _TRUST_SET="$(cfg markers.trusted_authors)"
@@ -6283,9 +6286,12 @@ m = json.load(open(sys.argv[1])).get("me")
 print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null)" || _u=""
   [ -n "$_u" ] || _u="$(_vcs current-user 2>/dev/null)" || _rc=$?
   _u="${_u%%$'\n'*}"
-  [ "$_rc" -eq 0 ] && [[ "$_u" =~ ^[^[:space:]]+$ ]] || return 0
-  _TRUST_ME=1
-  _TRUST_SET="${_TRUST_SET:+$_TRUST_SET$'\n'}$_u"
+  if [ "$_rc" -eq 0 ] && [[ "$_u" =~ ^[^[:space:]]+$ ]]; then
+    _TRUST_ME=1
+    _TRUST_SET="${_TRUST_SET:+$_TRUST_SET$'\n'}$_u"
+    return 0
+  fi
+  [ "$_rc" -eq 0 ] || [ "$_rc" -eq 1 ] || _TRUST_REFUSED=1
 }
 
 # _talos_spec_route (#1230): `next`'s answer in _a, rewritten to
@@ -6362,8 +6368,9 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
 #   same     the stamp's key is the latest spec's
 #   keep     the kind markers alone differ and no criterion became (test)
 #   changed  any other difference
-#   unread   a read failed, or an unresolved identity leaves an untrusted stamp
-#            or QA approval that may be the run's own (#1474)
+#   unread   a read failed, or an unresolved identity (not a refused lookup)
+#            leaves an untrusted stamp or QA approval that may be the run's own
+#            (#1474)
 # With same, keep or changed, _SPEC_QA is 1 when a trusted QA approval is on the
 # PR, _SPEC_DOC is the `view-issue --spec` answer it compared with and _SPEC_KEY
 # is that spec's key.
@@ -6380,7 +6387,9 @@ _talos_spec_state() {
   _talos_spec_trust
   # An identity that cannot be resolved cannot tell an untrusted stamp or QA
   # approval from the run's own: an older trusted stamp never stands in (#1474).
-  if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] \
+  # A refused lookup (Actions or App token) trusts trusted_authors alone, so a
+  # stranger's comment is ignored as on main (#1474).
+  if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] && [ "$_TRUST_REFUSED" = 0 ] \
      && [ -n "$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" unresolved <<< "$_OUT" 2>/dev/null)" ]; then
     _SPEC_STATE=unread
     return 0
