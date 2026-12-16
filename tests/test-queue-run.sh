@@ -169,6 +169,10 @@ qr
 assert_eq "0|verdict=merged" "$RC|$(line1)" "AC1 merge.queue_precheck unset: verdict=merged"
 assert_eq "11,12,13|1|11 12 13" "$(cand_prs)|$(cand_pushes)|$(merged_prs)" "AC1 one candidate of all three, pushed and merged"
 assert_eq "|" "$(pre_runs)|$(fails)" "AC1 no command runs, no precheck= line"
+assert_eq "0" "$(grep -c '^checkout=' <<<"$OUT")" "a returned or kept checkout adds no checkout= line"
+q_reset; q_three; q_cfg ""; printf 'talos:checkout state=failed reason=dirty' > "$STUB_DIR/worktree.out"
+qr
+assert_line "a member whose post-merge could not return the checkout prints checkout=failed" "checkout=failed"
 
 # ── AC2: the two keys and their defaults ─────────────────────────────────────
 EMPTY="$SANDBOX/no-config"
