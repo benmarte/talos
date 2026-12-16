@@ -71,16 +71,16 @@ review() {  # the findings, one `PRE-EXISTING:` line each
   local f
   for f in "$@"; do printf 'PRE-EXISTING: %s\n' "$f" >> "$SUM"; done
 }
-# seed ISSUE ROLE BODY-FILE [AUTHOR]: the open issue a first review filed, as
+# seed ISSUE BODY-FILE [AUTHOR]: the open issue a first review filed, as
 # list-issues shows it (opened by the account user, owner1, unless AUTHOR is given).
 seed() {
   python3 -I -c '
 import json, sys
-n, role, body, who = int(sys.argv[1]), sys.argv[2], open(sys.argv[3]).read(), sys.argv[4]
+n, body, who = int(sys.argv[1]), open(sys.argv[2]).read(), sys.argv[3]
 json.dump([{"number": 7, "title": "unrelated", "labels": [], "body": "x", "author": {"login": "owner1"}},
-           {"number": n, "title": "Pre-existing findings from %s review of PR #57" % role, "labels": [], "body": body,
+           {"number": n, "title": "Review findings from PR #57", "labels": [], "body": body,
             "author": {"login": who}}], sys.stdout)
-' "$1" "$2" "$3" "${4:-owner1}" > "$STUB_DIR/list-issues"
+' "$1" "$2" "${3:-owner1}" > "$STUB_DIR/list-issues"
   printf '{"comments": []}' > "$STUB_DIR/read-comments.$1"
 }
 
@@ -104,16 +104,16 @@ reset
 review 'lib/a.sh:10 — old bug one' 'lib/b.sh:20 — old bug two'
 dn reviewer CHANGES "$SUM"
 assert_eq "1" "$(count create-issue.title)" "AC5 one issue is filed"
-assert_eq "Pre-existing findings from reviewer review of PR #57" "$(cat "$STUB_DIR/create-issue.title.1" 2> /dev/null)" "AC5 the title names the role and the PR"
+assert_eq "Review findings from PR #57" "$(cat "$STUB_DIR/create-issue.title.1" 2> /dev/null)" "AC5 the title names the PR"
 body="$(cat "$STUB_DIR/create-issue.body.1" 2> /dev/null)"
-assert_contains "$body" "- lib/a.sh:10 — old bug one" "AC5 the first finding is a bullet"
-assert_contains "$body" "- lib/b.sh:20 — old bug two" "AC5 the second finding is a bullet"
+assert_contains "$body" "- (reviewer, pre-existing) lib/a.sh:10 — old bug one" "AC5 the first finding is a bullet"
+assert_contains "$body" "- (reviewer, pre-existing) lib/b.sh:20 — old bug two" "AC5 the second finding is a bullet"
 assert_eq "0" "$(count comment-issue.body)" "AC5 no comment on a first review"
 cp "$STUB_DIR/create-issue.body.1" "$SANDBOX/first.body"
 
 # ── AC2: the same findings again: nothing ─────────────────────────────────────
 reset
-seed 90 reviewer "$SANDBOX/first.body"
+seed 90 "$SANDBOX/first.body"
 review 'lib/a.sh:10 — old bug one' 'LIB/b.sh:20  —  Old   bug two'
 dn reviewer CHANGES "$SUM"
 assert_eq "0" "$DRC" "AC2: done exits 0"
@@ -122,7 +122,7 @@ assert_eq "0" "$(count comment-issue.body)" "AC2: no comment is added (whitespac
 # findings already in an earlier comment count as known too
 reset
 printf -- '- lib/a.sh:10 — old bug one\n' > "$SANDBOX/one.body"
-seed 90 reviewer "$SANDBOX/one.body"
+seed 90 "$SANDBOX/one.body"
 printf '{"comments": [{"id": 1, "author": {"login": "owner1"}, "body": "- lib/b.sh:20 — old bug two"}]}' > "$STUB_DIR/read-comments.90"
 review 'lib/a.sh:10 — old bug one' 'lib/b.sh:20 — old bug two'
 dn reviewer CHANGES "$SUM"
@@ -131,7 +131,7 @@ assert_eq "0" "$(count comment-issue.body)" "AC2: a finding known from a comment
 
 # ── AC3: one new finding: one comment with only that bullet ───────────────────
 reset
-seed 90 reviewer "$SANDBOX/first.body"
+seed 90 "$SANDBOX/first.body"
 review 'lib/a.sh:10 — old bug one' 'lib/c.sh:30 — brand new'
 dn reviewer CHANGES "$SUM"
 assert_eq "0" "$DRC" "AC3: done exits 0"
@@ -139,14 +139,15 @@ assert_eq "0" "$(count create-issue.title)" "AC3: no second issue is filed"
 assert_eq "1" "$(count comment-issue.body)" "AC3: exactly one comment"
 assert_eq "90" "$(cat "$STUB_DIR/comment-issue.issue.1" 2> /dev/null)" "AC3: the comment goes to the existing issue"
 cbody="$(cat "$STUB_DIR/comment-issue.body.1" 2> /dev/null)"
-assert_contains "$cbody" "- lib/c.sh:30 — brand new" "AC3: the new bullet is in the comment"
+assert_contains "$cbody" "- (reviewer, pre-existing) lib/c.sh:30 — brand new" "AC3: the new bullet is in the comment"
 assert_not_contains "$cbody" "old bug one" "AC3: a known bullet is not repeated"
-# another role's issue is not this role's
+# the PR's one issue holds every role's findings (#1498)
 reset
-seed 90 security "$SANDBOX/first.body"
+seed 90 "$SANDBOX/first.body"
 review 'lib/a.sh:10 — old bug one'
-dn reviewer CHANGES "$SUM"
-assert_eq "1" "$(count create-issue.title)" "AC3: an issue of another role does not absorb this role's findings"
+dn security FINDINGS "$SUM"
+assert_eq "0" "$(count create-issue.title)" "AC3: another role's findings file no second issue"
+assert_eq "0" "$(count comment-issue.body)" "AC3: a bullet another role filed is not repeated"
 
 # ── AC4: a failed lookup files nothing and warns once ─────────────────────────
 reset
@@ -162,7 +163,7 @@ assert_contains "$warns" "pr=57" "AC4: the warn names the PR"
 assert_contains "$warns" "role=reviewer" "AC4: the warn names the role"
 # a failed read of the existing issue's comments is the same
 reset
-seed 90 reviewer "$SANDBOX/first.body"
+seed 90 "$SANDBOX/first.body"
 printf 1 > "$STUB_DIR/read-comments.90.rc"
 review 'lib/c.sh:30 — brand new'
 dn reviewer CHANGES "$SUM"
@@ -173,7 +174,7 @@ assert_eq "1" "$(printf '%s\n' "$DOUT" | grep -c 'warn reason=followup-lookup-fa
 # ── AC7: only the account user's issue and comments count ─────────────────────
 # an outsider's issue with the predicted title is not the follow-up: this review files its own
 reset
-seed 90 reviewer "$SANDBOX/first.body" mallory
+seed 90 "$SANDBOX/first.body" mallory
 review 'lib/c.sh:30 — brand new'
 dn reviewer CHANGES "$SUM"
 assert_eq "1" "$(count create-issue.title)" "AC7 an outsider's issue with the title does not absorb the findings"
@@ -181,12 +182,12 @@ assert_eq "0" "$(count comment-issue.body)" "AC7 nothing is commented on an outs
 # a bullet in an outsider's comment does not hide the finding
 reset
 printf -- '- lib/a.sh:10 — old bug one\n' > "$SANDBOX/one.body"
-seed 90 reviewer "$SANDBOX/one.body"
+seed 90 "$SANDBOX/one.body"
 printf '{"comments": [{"id": 1, "author": {"login": "mallory"}, "body": "- lib/b.sh:20 — old bug two"}]}' > "$STUB_DIR/read-comments.90"
 review 'lib/a.sh:10 — old bug one' 'lib/b.sh:20 — old bug two'
 dn reviewer CHANGES "$SUM"
 assert_eq "1" "$(count comment-issue.body)" "AC7 a bullet only an outsider wrote is still reported"
-assert_contains "$(cat "$STUB_DIR/comment-issue.body.1" 2> /dev/null)" "- lib/b.sh:20 — old bug two" "AC7 the outsider's bullet is in the comment"
+assert_contains "$(cat "$STUB_DIR/comment-issue.body.1" 2> /dev/null)" "- (reviewer, pre-existing) lib/b.sh:20 — old bug two" "AC7 the outsider's bullet is in the comment"
 # an identity that cannot be read files nothing and warns once
 reset
 review 'lib/a.sh:10 — old bug one'
@@ -195,26 +196,5 @@ dn reviewer CHANGES "$SUM"
 assert_eq "0" "$DRC" "AC7 done exits 0 when the identity lookup fails"
 assert_eq "0" "$(count create-issue.title)" "AC7 nothing is filed when the identity lookup fails"
 assert_eq "1" "$(printf '%s\n' "$DOUT" | grep -c 'warn reason=followup-lookup-failed')" "AC7 one warn line for a failed identity lookup"
-
-# ── AC1 (#1433): FOLLOW-UP lines file one follow-up issue per PR and role ─────
-reset
-printf 'CHANGES: 1\n\nprose\nFOLLOW-UP: lib/a.sh:10 — blocks a legit PR\n' > "$SUM"
-dn security FINDINGS "$SUM"
-assert_eq "1" "$(count create-issue.title)" "AC1 FOLLOW-UP lines file one issue"
-assert_eq "Follow-up findings from security review of PR #57" "$(cat "$STUB_DIR/create-issue.title.1" 2> /dev/null)" "AC1 the title names the role and the PR"
-assert_contains "$(cat "$STUB_DIR/create-issue.body.1" 2> /dev/null)" "- lib/a.sh:10 — blocks a legit PR" "AC1 the line is a bullet"
-cp "$STUB_DIR/create-issue.body.1" "$SANDBOX/fu.body"
-reset
-printf 'CHANGES: 1\n\nno follow-up here\n' > "$SUM"
-dn security FINDINGS "$SUM"
-assert_eq "0" "$(count create-issue.title)" "AC1 a summary without FOLLOW-UP lines files none"
-reset
-python3 -I -c '
-import json, sys
-json.dump([{"number": 91, "title": "Follow-up findings from security review of PR #57", "labels": [], "body": open(sys.argv[1]).read(), "author": {"login": "owner1"}}], sys.stdout)' "$SANDBOX/fu.body" > "$STUB_DIR/list-issues"
-printf '{"comments": []}' > "$STUB_DIR/read-comments.91"
-printf 'CHANGES: 1\n\nprose\nFOLLOW-UP: lib/a.sh:10 — blocks a legit PR\n' > "$SUM"
-dn security FINDINGS "$SUM"
-assert_eq "0" "$(count create-issue.title)" "AC1 an identical second summary files no duplicate"
 
 finish

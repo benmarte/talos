@@ -206,6 +206,7 @@ roles.docs	bool	true	-	-	any
 roles.docs_mode	enum	auto	-	-	any
 roles.planner	bool	false	-	-	any
 roles.fix_on_first_findings	bool	false	-	-	any
+roles.followup_issues	bool	false	-	-	any
 roles.required_when.*	list		-	-	repo
 qa.unverifiable	enum	note	-	-	repo
 qa.browser	enum	off	-	-	repo
