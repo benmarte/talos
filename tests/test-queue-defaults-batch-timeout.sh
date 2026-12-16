@@ -11,13 +11,19 @@ TALOS_RUN_PART=930 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
 eval "$(sed -n '/^export TALOS_RETRY_SLEEP_SCALE=0$/,/^# pending \[/p' "$TALOS_ROOT/tests/test-merge-queue-timeout-946.sh")"
 
 EVENTS="$SANDBOX/.git/talos/events.jsonl"
-# record <seconds>...: the log holds these queue candidate CI durations.
+# record <seconds>...: the log holds these queue candidate CI durations, written
+# by the real hook; $RECORD_REPO moves them to another repo.
 record() {
   local _d
   mkdir -p "${EVENTS%/*}"; : > "$EVENTS"
   for _d in "$@"; do
-    printf '{"event": "queue_batch_pass", "role": "orchestrator", "duration_s": %s}\n' "$_d" >> "$EVENTS"
+    (cd "$SANDBOX" && bash "$TALOS_ROOT/scripts/pipeline-hooks.sh" post_stage \
+      queue_batch_pass orchestrator 41 --duration-s "$_d" </dev/null >/dev/null 2>&1)
   done
+  [ -z "${RECORD_REPO:-}" ] || {
+    sed 's|"repo": "[^"]*"|"repo": "'"$RECORD_REPO"'"|' "$EVENTS" > "$EVENTS.new"
+    mv "$EVENTS.new" "$EVENTS"
+  }
 }
 # waited <label> <calls> <extra merge members> [durations...]: checks stay pending.
 waited() {
@@ -44,6 +50,11 @@ waited "AC2 factor 3: 2700 s" 90 ', "queue_timeout_factor": 3' $P900
 # ── AC3: no measurement is 3600; an explicit value wins ──────────────────────
 waited "AC3 no recorded durations: 3600 s" 120 ""
 waited "AC3 only sub-poll durations are no measurement: 3600 s" 120 "" 0 2
+waited "AC3 four durations are too few to measure: 3600 s" 120 "" 35 35 35 35
+waited "AC2 five fast passes: the limit is floored at 900 s" 30 "" 35 35 35 35 35
+RECORD_REPO=other/repo
+waited "AC2 another repo's durations are not counted: 3600 s" 120 "" $P900
+unset RECORD_REPO
 waited "AC3 explicit queue_timeout_s 1200 wins over a measurement" 40 ', "queue_timeout_s": 1200' $P900
 
 finish
