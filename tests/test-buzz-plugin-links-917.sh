@@ -15,6 +15,7 @@
 #   AC15 a needs row: primary click and Enter open it; the href stays
 #   AC16 a needs-row click does not wait for a running refresh
 #   AC17 a failed open-url shows its message
+#   AC6 a profile button in a framed map opens the served dashboard (#1413)
 # The plugin runs under node with a stand-in ctx (the harness of test-buzz-plugin.sh, trimmed):
 # a minimal react, a scripted host.spawn and a stand-in frame document; jsdom is not needed.
 set -u
@@ -343,6 +344,23 @@ test("AC65 a click or middle-click on a Talos link spawns open <slug> <page>", a
     fire(doc, "auxclick", href, { button: 1 });
   }
   eq(w.spawns.slice(n).map((s) => s.args), [], "another link spawned");
+});
+
+// ── #1413 ───────────────────────────────────────────────────────────────────
+test("AC6 a profile button in a framed map opens that project's dashboard; a disabled one does nothing", async () => {
+  const w = await projectWorld();
+  await mountPage(w);
+  const doc = frameDoc();
+  loadFrame(w, doc);
+  const press = (disabled) => {
+    const button = { disabled };
+    return fire(doc, "click", null, { target: { closest: (sel) => (sel === "button[data-switch-profile]" ? button : null) } });
+  };
+  const spawned = () => w.spawns.filter((s) => s.args[0] === "open").map((s) => s.args);
+  press(true);
+  eq(spawned(), [], "a disabled button spawned");
+  check(press(false).defaultPrevented, "the default was not prevented");
+  eq(spawned(), [["open", "p", "/map/p.html"]]);
 });
 
 // ── AC66 ────────────────────────────────────────────────────────────────────

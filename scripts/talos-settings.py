@@ -1963,7 +1963,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({"stamp": found}), "application/json")
         if path == "/picker":
             listed = talos_settings_projects.picker(self.server.scope, global_config_path(),
-                                                    query.get("q", [""])[0])
+                                                    query.get("q", [""])[0],
+                                                    query.get("fleet", [""])[0] == "1")
             return self.reply(200, json.dumps(listed), "application/json")
         if path == "/folders":
             # GET /folders?path=<dir> (#1298): one directory's folders, inside
