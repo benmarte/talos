@@ -691,6 +691,41 @@ state "$(pr 12 9 merge)"
 nx --issue 9
 check "$CHANGED" "AC3 an unresolved identity still reads a stamp trusted_authors covers"
 
+# ── #1474: an untrusted stamp or QA approval makes the unresolved read unread ─
+# append_stamp <login> <key> <markers> <tests>: add a #1402 stamp comment.
+append_stamp() {
+  python3 -I -c 'import json, sys
+d = json.load(sys.stdin)
+body = "**Spec stamp:** PR #12 was built from this spec of issue #9.\n\nspec: key=%s\nspec: markers=%s\nspec: tests=%s\n\n<!-- talos:spec -->" % tuple(sys.argv[2:5])
+d["comments"].append({"author": {"login": sys.argv[1]}, "body": body})
+print(json.dumps(d))' "$@"
+}
+no_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+append_stamp mallory "$(key_of "$SPEC_NEW")" "$(mk_key "$SPEC_NEW")" "$(mk_tests "$SPEC_NEW")" \
+  < "$STUB_DIR/read-comments.12" > "$STUB_DIR/comments.after"
+cp "$STUB_DIR/comments.after" "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$UNREAD" "AC1 an older trusted stamp hides no newer own stamp under an unresolved identity"
+assert_contains "$(cat "$ERR")" "warn reason=spec-stamp-unread pr=12" "AC1 and the unresolved identity warns on stderr"
+no_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+stamp_old9 "$SPEC_OLD" | with_qa mallory > "$STUB_DIR/read-comments.12"
+latest "$SPEC_NOTE"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$UNREAD" "AC2 an untrusted QA approval under an unresolved identity makes the merge wait"
+assert_contains "$(cat "$ERR")" "spec-stamp-unread pr=12" "AC2 and the unresolved identity warns spec-stamp-unread on stderr"
+no_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$CHANGED" "AC3 a trusted-only stamp still decides under an unresolved identity"
+assert_not_contains "$(cat "$ERR")" "spec-stamp-unread" "AC3 and the trusted-only read prints no unread warning"
+
 # done qa PASS: QA passed the spec next asked it about, so the stamp moves to that
 # spec and QA is asked once.
 dnq() { rm -rf "${LEASE:?}"*; OUT="$(bash "$RUN" done qa --issue 9 --pr 12 --verdict "${1:-PASS}" --summary-file "$SUM" 2>"$ERR" </dev/null)"; RC=$?; }
