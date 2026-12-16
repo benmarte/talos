@@ -522,7 +522,8 @@ for aid, kind, i, a, b in parse_criteria(lines)[0]:
 
 # _label_state NAME FILE [count]: `pass`, `fail` or nothing for the label lines
 # that are NAME, or NAME followed by a space; with `count`, how many such result
-# lines there are (#1470). The same line shapes as cmd_map (#1283),
+# lines there are (#1470), Playwright retry lines not counted. The same line
+# shapes as cmd_map (#1283),
 # plus Go's verbose result line `--- PASS: <path> (0.01s)` / `--- FAIL: <path>`
 # (#1334): after optional leading spaces, the path up to the first space is
 # matched whole against NAME (a subtest is `Parent/name`, never its last
@@ -558,7 +559,7 @@ _label_state() {
         for (;;) {
           if (index(" > " label " > ", want)) {
             if (s ~ /^(×|✕|✘)/) failed = 1; else passed = 1
-            n++
+            if (!retried) n++   # a retry is another attempt, not another result
             break
           }
           if (!timed && sub(/[ \t]+([0-9]+ms|[(][0-9]+([.][0-9]+)? ?(ms|s|m)[)])$/, "", label)) timed = 1
