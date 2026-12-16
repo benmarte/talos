@@ -235,6 +235,15 @@ PASS covered green@head rc=0" "$(
 '
 )" "AC73 report: minutes durations and retry suffixes are ignored, and kept when part of the title"
 
+assert_eq "PASS covered green@head rc=0
+PASS covered green@head rc=0" "$(
+  covered 'adds numbers' ' ✓ a.test.ts > adds numbers 12ms
+'
+  covered 'TestA, adds numbers' '--- PASS: TestA (0.00s)
+  ok  adds numbers
+'
+)" "AC74 report: Vitest, Go, ok labels and comma lists read as before"
+
 # ── AC3 qa-run on a stub repo (as tests/test-criteria-same-715.sh) ───────────
 write_test() {  # $1=path $2=green|red -- the pre-existing case "greet prints hello"
   {
