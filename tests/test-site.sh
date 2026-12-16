@@ -178,6 +178,8 @@ def ac3():
     command = re.search(r"`(set -g status-right [^`]*)`", table["codex"][1]).group(1).replace("<TALOS_HOME>", "~/.talos")
     bars = [n for n in nodes if "status-bar" in n.attrs.get("class", "").split()]
     assert len(bars) == 1 and line in squash(bars[0].text()), "want one status-line mockup showing the real line"
+    hero = [n for n in nodes if "term-line" in n.attrs.get("class", "").split()]
+    assert hero and all(line in squash(n.text()) for n in hero), "the hero status line is not the real line"
     tmux = [n for n in nodes if n.attrs.get("data-fallback") == "tmux"]
     assert len(tmux) == 1, "want one tmux fallback block"
     text = squash(tmux[0].text())

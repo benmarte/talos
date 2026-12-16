@@ -362,13 +362,13 @@ set -g status-interval 5</pre>
       <div>
         <div class="eyebrow">06 — Stop, switch, resume</div>
         <h2>Stop any time. Switch models. Pick up where you left off.</h2>
-        <p class="lead">Talos keeps no database and no status file. Your tracker and git hold the state, so any session on any model carries on from the first missing stage.</p>
+        <p class="lead">Talos keeps no database and no status file. Your tracker and git hold the state, with a local events log beside them, so any session on any model carries on from the first missing stage.</p>
       </div>
       <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#resume">Resume</a>
     </div>
     <ol class="steps steps-4">
       <li class="step"><b>01 · Start</b><code>bash ~/.talos/scripts/talos.sh run</code><p>Works the queue on your active profile.</p></li>
-      <li class="step"><b>02 · Stop</b><code>bash ~/.talos/scripts/talos.sh run --stop</code><p>Finishes the stage it is on, then stops. <code>--stop --now</code> ends it at once.</p></li>
+      <li class="step"><b>02 · Stop</b><code>bash ~/.talos/scripts/talos.sh run --stop</code><p>Ends the run at its next pass, never mid-stage, and cuts a CI or merge-queue wait short. <code>--stop --now</code> ends it at once.</p></li>
       <li class="step"><b>03 · Switch</b><code>TALOS_PROFILE=local bash ~/.talos/scripts/talos.sh run</code><p>The same issue on another LLM or harness. Or change <code>agents.profile</code>.</p></li>
       <li class="step"><b>04 · Resume</b><code>/talos:pipeline</code><p>After a cleared session, a token limit or a crash. Any agentic CLI can follow the pipeline skill.</p></li>
     </ol>
@@ -377,9 +377,9 @@ set -g status-interval 5</pre>
       <li class="state-card"><b>Issue labels</b><p>Which stage each issue is at: <code>pipeline:dev</code>, <code>pipeline:review</code>, <code>pipeline:blocked</code>.</p></li>
       <li class="state-card"><b>Issue and PR comments</b><p>The spec, every stage's verdict and each fix attempt, in plain sight.</p></li>
       <li class="state-card"><b>Approvals on the head SHA</b><p>Each approval names the commit it reviewed, so a resumed run knows what is still current.</p></li>
-      <li class="state-card"><b>Branches and commits</b><p>Unfinished developer work is committed and pushed to the issue branch, ready for the next model.</p></li>
+      <li class="state-card"><b>Branches and commits</b><p>The developer's commits are pushed to the issue branch and its PR. On a provider failover, unfinished work is checkpointed there too.</p></li>
     </ul>
-    <p class="note">Nothing hides in a model's context window. A local events log beside them keeps spend and the status line.</p>
+    <p class="note">Nothing hides in a model's context window: a fresh session reads it all back from the tracker, git and the events log.</p>
     <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#entry-points">Start and stop a run</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#profiles-runners-and-fallback">Profiles, runners and fallback</a></p>
   </div>
 </section>
