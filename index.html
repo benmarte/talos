@@ -69,7 +69,7 @@
       Talos
     </a>
     <div class="nav-links">
-      <a href="#agnostic">Agnostic</a><a href="#how">How it works</a><a href="#safe">Safety</a><a href="#work">See it work</a><a href="#profiles">Profiles</a><a href="#resume">Resume</a><a href="#start">Get started</a>
+      <a href="#agnostic">Agnostic</a><a href="#how">How it works</a><a href="#safe">Safety</a><a href="#work">See it work</a><a href="#profiles">Profiles</a><a href="#resume">Stop &amp; resume</a><a href="#start">Get started</a>
     </div>
     <a class="btn" href="https://github.com/benmarte/talos">GitHub ↗</a>
   </div>
@@ -81,7 +81,7 @@
     <div data-claim>
       <div class="eyebrow">Issue-to-PR orchestrator</div>
       <h1>One queue.<br><span class="grad">Any model,<br>any harness,<br>any tracker.</span></h1>
-      <p class="lead">Talos takes a labeled issue through spec, build, review, QA and merge, with your own tests as the gate. Swap the LLM, the CLI harness or the tracker and keep the same pipeline.</p>
+      <p class="lead">Talos takes a labeled issue through spec, build, review, QA and merge, with your own tests as the gate. Swap the LLM, the CLI harness or the tracker and keep the same pipeline. Stop any time and resume where you left off, on any model: your tracker and git hold the state, not a database.</p>
       <div class="install-grid">
         <div class="cmd-card">
           <div class="cmd-label">Claude Code plugin</div>
@@ -109,7 +109,7 @@
         <img src="img/dashboard-fleet.png" alt="Talos Fleet dashboard with KPI tiles and the live pipeline, showing example projects" width="1280" height="1635">
       </div>
       <div class="term-float">
-        <div class="tl">Status line · Claude Code</div>
+        <div class="tl">Status line · every harness</div>
         <div class="term-line">talos #7 stage: qa <span class="dot-done">●●●●</span><span class="dot-run">◐</span><span class="dot-wait">○</span> 3.41M · cache read 48.20M · profile: local · dashboard ↗ · board ↗</div>
       </div>
     </div>
@@ -255,70 +255,41 @@
     </div>
 
     <div data-claim>
-      <h3 class="sub">The status line, in each harness</h3>
-      <p class="note">One line from the local events log, offline, with no model tokens. <code>install.sh --global --harness &lt;list&gt;</code> wires it where the harness can run a status command.
+      <h3 class="sub">One status line, every harness</h3>
+      <p class="note">The same line wherever you run Talos, read from the local events log, offline, with no model tokens. <code>install.sh --global --harness &lt;list&gt;</code> wires it where the harness can run a status command and prints a tmux line for the rest.
         <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#the-status-line">The status line</a></p>
-      <div class="harness-grid">
-        <figure class="mock" data-harness="claude" data-line="wired">
-          <figcaption><b>Claude Code</b><small><code>statusLine</code> in settings.json; an existing line stays above</small></figcaption>
-          <div class="mock-body"><span class="prompt">&gt;</span></div>
-          <div class="status-bar">talos #7 stage: qa <span class="dot-done">●●●●</span><span class="dot-run">◐</span><span class="dot-wait">○</span> 3.41M · cache read 48.20M · profile: local · dashboard ↗ · board ↗</div>
-        </figure>
-        <figure class="mock" data-harness="antigravity" data-line="wired">
-          <figcaption><b>Antigravity</b><small><code>statusLine</code>, stacked with the built-in bar</small></figcaption>
-          <div class="mock-body"><span class="prompt">&gt;</span></div>
-          <div class="status-bar">talos #7 stage: qa <span class="dot-done">●●●●</span><span class="dot-run">◐</span><span class="dot-wait">○</span> 3.41M · cache read 48.20M · profile: local · dashboard ↗ · board ↗</div>
-        </figure>
-        <figure class="mock" data-harness="cursor" data-line="wired">
-          <figcaption><b>Cursor CLI</b><small><code>statusLine</code> in cli-config.json; an existing line stays above</small></figcaption>
-          <div class="mock-body"><span class="prompt">&gt;</span></div>
-          <div class="status-bar">talos #7 stage: qa <span class="dot-done">●●●●</span><span class="dot-run">◐</span><span class="dot-wait">○</span> 3.41M · cache read 48.20M · profile: local · dashboard ↗ · board ↗</div>
-        </figure>
-        <figure class="mock" data-harness="pi" data-line="wired">
-          <figcaption><b>pi</b><small>a pi extension that Talos installs</small></figcaption>
-          <div class="mock-body"><span class="prompt">&gt;</span></div>
-          <div class="status-bar">talos #7 stage: qa <span class="dot-done">●●●●</span><span class="dot-run">◐</span><span class="dot-wait">○</span> 3.41M · cache read 48.20M · profile: local · dashboard ↗ · board ↗</div>
-        </figure>
-        <figure class="mock" data-harness="codex" data-line="tmux">
-          <figcaption><b>Codex CLI</b><small>No status-command hook. The installer prints these and never edits <code>~/.tmux.conf</code>.</small></figcaption>
+      <figure class="mock statusline-mock">
+        <figcaption><b>The Talos status line</b><small>Claude Code · Antigravity · Cursor CLI · pi · tmux</small></figcaption>
+        <div class="mock-body"><span class="prompt">&gt;</span></div>
+        <div class="status-bar">talos #7 stage: qa <span class="dot-done">●●●●</span><span class="dot-run">◐</span><span class="dot-wait">○</span> 3.41M · cache read 48.20M · profile: local · dashboard ↗ · board ↗</div>
+      </figure>
+      <div class="harness-ways">
+        <div class="way">
+          <h4 class="way-label">Built into the harness</h4>
+          <ul class="way-list">
+            <li data-harness="claude" data-line="wired"><b>Claude Code</b><small><code>statusLine</code> in settings.json; an existing line stays above</small></li>
+            <li data-harness="antigravity" data-line="wired"><b>Antigravity</b><small><code>statusLine</code>, stacked with the built-in bar</small></li>
+            <li data-harness="cursor" data-line="wired"><b>Cursor CLI</b><small><code>statusLine</code> in cli-config.json; an existing line stays above</small></li>
+            <li data-harness="pi" data-line="wired"><b>pi</b><small>a pi extension that Talos installs</small></li>
+          </ul>
+        </div>
+        <div class="way" data-fallback="tmux">
+          <h4 class="way-label">In tmux, for CLIs with no status hook</h4>
+          <ul class="way-list way-inline">
+            <li data-harness="codex" data-line="tmux"><b>Codex CLI</b></li>
+            <li data-harness="gemini" data-line="tmux"><b>Gemini CLI</b></li>
+            <li data-harness="opencode" data-line="tmux"><b>OpenCode</b></li>
+            <li data-harness="generic" data-line="tmux"><b>Any other CLI</b></li>
+          </ul>
           <div class="mock-code">
-            <span class="cmd-label">tmux fallback</span>
+            <span class="cmd-label">tmux.conf lines</span>
             <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; bash ~/.talos/scripts/talos-status.sh --line)'
 set -g status-interval 5</pre>
-            <span class="cmd-label">manual command</span>
+            <span class="cmd-label">or by hand</span>
             <pre>bash ~/.talos/scripts/talos-status.sh --line</pre>
+            <p class="way-note">The installer prints these and never edits <code>~/.tmux.conf</code>.</p>
           </div>
-        </figure>
-        <figure class="mock" data-harness="gemini" data-line="tmux">
-          <figcaption><b>Gemini CLI</b><small>No status-command hook. The installer prints these and never edits <code>~/.tmux.conf</code>.</small></figcaption>
-          <div class="mock-code">
-            <span class="cmd-label">tmux fallback</span>
-            <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; bash ~/.talos/scripts/talos-status.sh --line)'
-set -g status-interval 5</pre>
-            <span class="cmd-label">manual command</span>
-            <pre>bash ~/.talos/scripts/talos-status.sh --line</pre>
-          </div>
-        </figure>
-        <figure class="mock" data-harness="opencode" data-line="tmux">
-          <figcaption><b>OpenCode</b><small>No status-command hook. The installer prints these and never edits <code>~/.tmux.conf</code>.</small></figcaption>
-          <div class="mock-code">
-            <span class="cmd-label">tmux fallback</span>
-            <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; bash ~/.talos/scripts/talos-status.sh --line)'
-set -g status-interval 5</pre>
-            <span class="cmd-label">manual command</span>
-            <pre>bash ~/.talos/scripts/talos-status.sh --line</pre>
-          </div>
-        </figure>
-        <figure class="mock" data-harness="generic" data-line="tmux">
-          <figcaption><b>Any other CLI</b><small>No status-command hook. The installer prints these and never edits <code>~/.tmux.conf</code>.</small></figcaption>
-          <div class="mock-code">
-            <span class="cmd-label">tmux fallback</span>
-            <pre>set -g status-right '#(cd #{q:pane_current_path} &amp;&amp; bash ~/.talos/scripts/talos-status.sh --line)'
-set -g status-interval 5</pre>
-            <span class="cmd-label">manual command</span>
-            <pre>bash ~/.talos/scripts/talos-status.sh --line</pre>
-          </div>
-        </figure>
+        </div>
       </div>
     </div>
 
@@ -389,18 +360,27 @@ set -g status-interval 5</pre>
   <div class="wrap" data-claim>
     <div class="sec-head">
       <div>
-        <div class="eyebrow">06 — Switch and resume</div>
-        <h2>Change models mid-issue. Keep your place.</h2>
-        <p class="lead">Start an issue on one LLM. Stop, switch profiles, or end the session and tell your AI to continue. Talos picks up at the first missing stage.</p>
+        <div class="eyebrow">06 — Stop, switch, resume</div>
+        <h2>Stop any time. Switch models. Pick up where you left off.</h2>
+        <p class="lead">Talos keeps no database and no status file. Your tracker and git hold the state, with a local events log beside them, so any session on any model carries on from the first missing stage.</p>
       </div>
+      <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#resume">Resume</a>
     </div>
-    <ol class="steps">
-      <li class="step"><b>Start</b><code>bash ~/.talos/scripts/talos.sh run</code><p>The issue moves through its stages on your active profile.</p></li>
-      <li class="step"><b>Switch</b><code>TALOS_PROFILE=local bash ~/.talos/scripts/talos.sh run</code><p>Run it again on another profile.</p></li>
-      <li class="step"><b>Continue</b><code>/talos:pipeline</code><p>In a new session, or tell any agentic CLI to read the pipeline skill and follow it.</p></li>
+    <ol class="steps steps-4">
+      <li class="step"><b>01 · Start</b><code>bash ~/.talos/scripts/talos.sh run</code><p>Works the queue on your active profile.</p></li>
+      <li class="step"><b>02 · Stop</b><code>bash ~/.talos/scripts/talos.sh run --stop</code><p>Ends the run at its next pass, never mid-stage, and cuts a CI or merge-queue wait short. <code>--stop --now</code> ends it at once.</p></li>
+      <li class="step"><b>03 · Switch</b><code>TALOS_PROFILE=local bash ~/.talos/scripts/talos.sh run</code><p>The same issue on another LLM or harness. Or change <code>agents.profile</code>.</p></li>
+      <li class="step"><b>04 · Resume</b><code>/talos:pipeline</code><p>After a cleared session, a token limit or a crash. Any agentic CLI can follow the pipeline skill.</p></li>
     </ol>
-    <p class="note">State lives in labels, PR comments and the local events log: no database, no context-window tricks.</p>
-    <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#resume">Resume</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#profiles">Profiles</a></p>
+    <h3 class="sub state-head">Your VCS is the context</h3>
+    <ul class="state-grid">
+      <li class="state-card"><b>Issue labels</b><p>Which stage each issue is at: <code>pipeline:dev</code>, <code>pipeline:review</code>, <code>pipeline:blocked</code>.</p></li>
+      <li class="state-card"><b>Issue and PR comments</b><p>The spec, every stage's verdict and each fix attempt, in plain sight.</p></li>
+      <li class="state-card"><b>Approvals on the head SHA</b><p>Each approval names the commit it reviewed, so a resumed run knows what is still current.</p></li>
+      <li class="state-card"><b>Branches and commits</b><p>The developer's commits are pushed to the issue branch and its PR. On a provider failover, unfinished work is checkpointed there too.</p></li>
+    </ul>
+    <p class="note">Nothing hides in a model's context window: a fresh session reads it all back from the tracker, git and the events log.</p>
+    <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#entry-points">Start and stop a run</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#profiles-runners-and-fallback">Profiles, runners and fallback</a></p>
   </div>
 </section>
 
