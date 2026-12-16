@@ -207,7 +207,8 @@
 #            wait reason=head-moved with `pr=<pr>`, and the merges stop), merge-pr,
 #            `talos.sh post-merge <pr> <issue>`, `merged=<pr> issue=<n>`; a failed merge-pr is block
 #            reason=merge-failed with `pr=<pr>` and stops the merges; a failed
-#            post-merge is `warn reason=post-merge-failed pr=<pr>`. verdict=merged.
+#            post-merge is `warn reason=post-merge-failed pr=<pr>`, and one that did not
+#            return the checkout adds `checkout=failed`. verdict=merged.
 #            Under merge.queue_ci candidate (#1081, the members are drafts) each
 #            member gets `ready-pr` before its merge-pr (a failed one is block
 #            reason=ready-pr-failed with `pr=<pr>`) and `cancel-pr-runs <pr>` after
@@ -601,7 +602,8 @@
 #         A gate `wait reason=queued` (merge.queue: talos) runs `queue run` once
 #         (the runner that holds the lock drains the queue, #981) and prints `stop queue <its lines, warns dropped>` (#930). A
 #         last `verdict=merged` goes on to the next pass when untargeted
-#         (#1493); anything else ends the run, exit 0.
+#         (#1493); anything else ends the run, exit 0. A `checkout=failed` line
+#         ends it too, with ` reason=checkout-return-failed` on the stop line.
 #         An untargeted run drains the queue: once `post-merge` reports the
 #         checkout `returned`, `synced` or `kept`, it flushes its output, runs its
 #         exit hooks and execs `$SCRIPT_DIR/talos.sh run` for the next pass (same
@@ -3646,6 +3648,10 @@ _talos_queue_run() {
       --batch-size "$_size" < /dev/null
     _talos_run_capture post-merge bash "$SCRIPT_DIR/talos.sh" post-merge "$_p" "$_n" < /dev/null
     [ "$_RC" -eq 0 ] || _talos_warn post-merge-failed "pr=$_p"
+    # #1493: `run` must not go on in a checkout post-merge did not return.
+    if _talos_has "$_OUT" checkout=failed || ! grep -qxE 'checkout=(returned|synced|kept)' <<<"$_OUT"; then
+      _talos_emit checkout failed
+    fi
     _talos_emit merged "$_p issue=$_n"
   done 3<<< "$_picked"
   _talos_queue_finish merged "$_size" "$_rows"
@@ -8892,7 +8898,13 @@ for ent in data.values():
                 _talos_emit stop "reason=stop-requested"
                 _talos_end
               fi
-              _talos_emit stop "queue $(grep -v '^warn ' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')"
+              _q="queue $(grep -v '^warn ' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')"
+              # As on the direct merge path: no next pass, targeted or not.
+              if grep -qx 'checkout=failed' <<<"$_r"; then
+                _talos_emit stop "$_q reason=checkout-return-failed"
+                _talos_end
+              fi
+              _talos_emit stop "$_q"
               # #1493: a pass that merged goes on as a direct merge does. A drain
               # prints one verdict= line per batch; the last is its answer.
               if [ -z "$_issue" ] && [ "$(grep '^verdict=' <<<"$_r" | tail -n 1)" = "verdict=merged" ]; then
