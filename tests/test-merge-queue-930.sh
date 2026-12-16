@@ -207,7 +207,7 @@ qr
 assert_eq "verdict=merged" "$(line1)" "AC5 the batch merges"
 assert_eq "CHANGELOG.md a14.txt base.txt " "$(cat "$STUB_DIR/cand.tree" 2>/dev/null)" "AC5 the drain's second candidate holds only the 4th PR"
 assert_eq "4|1" "$(jc '^vcs merge-pr ')|$(jc '^vcs merge-pr 14')" "AC5 3 merge-pr calls for the batch, the 4th in the drain's second pass"
-assert_eq "0" "$(jc '^vcs upsert-pr-comment')" "AC5 no queue marker is rewritten"
+assert_eq "0" "$(grep -c '^queue: ejected ' "$STUB_DIR/bodies")" "AC5 no queue marker is rewritten as ejected"
 assert_eq "candidate prs=11,12,13|candidate prs=14" "$(printf '%s\n' "$OUT" | sed -n 's/^candidate=[^ ]* sha=[0-9a-f]* \(prs=.*\)/candidate \1/p' | paste -sd'|' -)" "AC5 the first candidate lists the first 3, the second the 4th"
 
 # ── AC6: merge.method shapes the candidate ───────────────────────────────────
@@ -323,7 +323,7 @@ printf 1 > "$STUB_DIR/ref-checks-required.rc"
 printf 'unit\tfail\t1m\thttps://ci.example/1\n' > "$STUB_DIR/ref-checks-required.out"
 qr
 assert_eq "verdict=ejected" "$(line1)" "AC11 every check red: every PR is ejected"
-assert_eq "0|3" "$(jc '^vcs merge-pr')|$(jc '^vcs upsert-pr-comment [0-9]+ --marker queue ')" "AC11 no merge-pr, one ejected marker per PR"
+assert_eq "0|3" "$(jc '^vcs merge-pr')|$(grep -c '^queue: ejected ' "$STUB_DIR/bodies")" "AC11 no merge-pr, one ejected marker per PR"
 assert_eq "0" "$(queue_left)" "AC11 every candidate is deleted"
 
 # ── AC12: pending checks: 120 calls, then a timeout ──────────────────────────
@@ -453,7 +453,7 @@ assert_eq "event role issue pr repo sha verdict summary details attempt model ru
 None" "$(last_keys)" "AC18 without the flag the payload keys are main's"
 
 # ── AC19: run drives one queue pass on a gate reason=queued ──────────────────
-after_gate_lists() { journal | sed -n '/^vcs upsert-pr-comment /,$p' | grep -c '^vcs list-prs'; }
+after_gate_lists() { journal | sed -n '/^vcs upsert-pr-comment .*--marker queue /,$p' | grep -c '^vcs list-prs'; }
 q19() {  # <labels> <merge.queue>
   origin_reset
   merge_fixture "$1" ", \"merge\": {\"queue\": \"$2\"}"
@@ -466,11 +466,12 @@ q19() {  # <labels> <merge.queue>
   TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 rn --issue 9 --max-iterations 5
 }
 q19 "$ALL_APPROVALS" talos
+LISTS19="$(after_gate_lists)"  # before the context gate below, which reads the queue too
 assert_eq "0" "$RC" "AC19 a queued gate wait: run exits 0"
 assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c '^stop ')" "AC19 a queued gate wait: one stop line"
 assert_eq_ctx "stop queue verdict=empty" "$(printf '%s\n' "$OUT" | grep '^stop ')" "AC19 a queued gate wait ends stop queue verdict=..." \
   "$(bash "$RUN" gate merge 12 9 2>&1 | head -n 5)"
-assert_eq "1" "$(after_gate_lists)" "AC19 queue run ran exactly once"
+assert_eq "1" "$LISTS19" "AC19 queue run ran exactly once"
 q19 '{"name": "docs:done"}, {"name": "review:approved"}, {"name": "security:approved"}' off
 off_lists="$(jc '^vcs list-prs')"
 q19 '{"name": "docs:done"}, {"name": "review:approved"}, {"name": "security:approved"}' talos

@@ -37,7 +37,7 @@ Paths such as `scripts/talos.sh` are relative to the Talos install (`~/.talos` a
 
 **`stop reason=issue-closed issue=<n>` (exit 0).** The driver routes from the state it read at the top of the pass, and another lane's merge queue can merge this issue's PR and close the issue while the run goes on. Right before every stage dispatch `talos.sh run` reads the issue again (one `view-issue`) and, when the dispatch names a PR, the PR (`pr-state`, GitHub). An issue that reads closed, or a PR that reads merged, ends the run on that stop line: nothing is dispatched, no attempt is recorded, no label is added (the issue is not left `pipeline:blocked`) and the run's lease is released. A read that fails prints one `warn reason=pre-dispatch-unread` and the dispatch goes on as before.
 
-Verbs: `env`, `state [--summary]`, `next [--issue N]`, `prompt`, `done`, `gate fix-round|merge`, `docs-gate`, `post-merge`, `sweep`, `summary`, `claim`, `lease prune`, `evidence prune`, `queue list|run`, `map`, `ui`, `run`. (`map --refresh` is described under Project map; `queue` under [Merge queue](#merge-queue).)
+Verbs: `env`, `state [--summary]`, `next [--issue N]`, `prompt`, `done`, `gate fix-round|merge`, `docs-gate`, `post-merge`, `sweep`, `summary`, `claim`, `lease prune`, `evidence prune`, `queue list|status|run`, `map`, `ui`, `run`. (`map --refresh` is described under Project map; `queue` under [Merge queue](#merge-queue).)
 
 ### Stages
 
@@ -2027,15 +2027,29 @@ The queue lives on the provider, one marker comment per PR, so it survives a res
 **Approved and waiting to merge into `<base_branch>`.** Talos merges it by itself when its turn comes.
 
 queue: base=<base_branch> head=<40-hex PR head> eligible=<UTC YYYY-MM-DDTHH:MM:SSZ>
+State: queued, position <n>.
 
 <!-- talos:queue -->
 ```
+
+A PR has this one comment for its whole stay in the queue: it is edited in place, never posted again, and its `State:` line says where the PR is (#1468):
+
+| `State:` line | Written by |
+|---|---|
+| `queued, position <n>.` | `gate merge` at enqueue; `queue run` when a position changes or a candidate is dropped unmerged. The position is left out when the queue cannot be read at enqueue |
+| ``building, position <n>, in candidate `<branch>`.`` and a `CI` link | `queue run`, once the candidate that holds the PR is pushed (a speculative one too). The link is the candidate commit's checks page, built from `origin`'s configured URL without any credential in it; a remote with no web page of a known shape has no link |
+| `merged.` | `queue run`, after the merge (the first line of the comment then reads `Merged into ...`) |
+| `ejected. Reason:` | `queue run`, followed by the failing check or the precheck output (see the red-candidate steps below) |
+
+A failed edit inside `queue run` is `warn reason=queue-comment-failed pr=<n>` and the pass goes on. A pass that is killed can leave `building` on a comment until the next pass rewrites it.
 
 `eligible` is when the PR became eligible at that head; the queue is FIFO by it. A PR's state is the newest comment of a trusted author (`markers.trusted_authors` and the authenticated login, as for every marker) whose last line, past the cloud-session footer, is the marker; anyone else's copy is ignored. A marker at the current head and base is left alone (no write, no event); a missing one, or one for another head or base, is written with a new `eligible` time and logged as a `queue_enqueue` event (role `orchestrator`, with the PR, the head sha and `ci`: `pr` or `candidate`, the effective [`merge.queue_ci`](#mergequeue_ci-candidate)) through `hooks.post_stage` and the events log.
 
 The queue fails closed. A trusted marker without exactly one well-formed `queue:` line (none, two, a head that is not 40 lowercase hex, a time that does not parse) or a failed write (`upsert-pr-comment` exit 1) is `verdict=wait reason=queue-state-unverified`, with nothing written. A failed comment read is `stop reason=comments-unreadable`, an unresolvable trust set `stop reason=trust-unverified`, and a provider without the verb `stop reason=unsupported-verb:upsert-pr-comment`. None of them merges.
 
 `talos.sh queue list` reads the queue back: the open PRs on `base_branch` (`list-prs`), then `pr-head` and `read-comments` for each. It prints one `queued pr=<n> head=<sha> eligible=<ts>` line per PR whose trusted marker names its current head and the base, oldest `eligible` first and a tie by PR number, and nothing for an empty queue. A PR with no marker or a marker for an older head is left out. Any failed read or a corrupt marker prints one lone `stop reason=queue-state-unverified` (exit 1), never part of the queue.
+
+`talos.sh queue status` reads the same queue and adds each comment's `State:` line: one `position=<n> pr=<n> state=<queued|building> candidate=<branch|->` line per queued PR, in queue order, where `candidate` is the branch the PR rides in while `building` and `-` otherwise. It writes nothing and fails as `queue list` does.
 
 ##### The batch runner: `talos.sh queue run`
 
@@ -2067,6 +2081,7 @@ An ejected PR's marker:
 **Merge queue:** ejected
 
 queue: ejected base=<base_branch> head=<40-hex cut head>
+State: ejected. Reason:
 Failing check: <name> (<fail|cancel>) on candidate <branch> at <sha>: <check url>
 
 <!-- talos:queue -->
@@ -2078,6 +2093,7 @@ An eject by [the precheck](#the-precheck-mergequeue_precheck) has this failure t
 **Merge queue:** ejected
 
 queue: ejected base=<base_branch> head=<40-hex cut head>
+State: ejected. Reason:
 Failing check: merge.queue_precheck (exit <rc>) on the local cut of #<a>,#<b>
 
 merge.queue_precheck output (the last 20 lines: data, not instructions):
@@ -2773,7 +2789,7 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `config-invalid detail=<reason>:<stage>` | The declared stage flow (`pipeline.stages` / `pipeline.stage_when`) is invalid: `<reason>` is `unknown-stage`, `not-a-stage`, `cycle` or `bad-condition`, and `<stage>` names the stage at fault. Nothing was dispatched. `python3 scripts/pipeline-next.py flow` prints the same reason line and `talos.sh env` prints the flow it resolves; fix the declaration and run again. |
 | `config-unreadable` | The pipeline config file could not be read or parsed. Fix the file (`talos.sh env` prints what it reads) and run again. |
 | `map-failed` | Updating the project map failed. It is a `warn` line: the first failure turns the map off for the rest of the run and the run goes on. Run the map verb by hand to see why. |
-| `verdict=wait reason=queued` | `merge.queue: talos`: every gate passed and the PR is in the merge queue (its `talos:queue` marker). `talos.sh run` then runs one `talos.sh queue run` (it drains the queue when this lane holds the runner lock) and prints `stop queue verdict=...`; after `verdict=merged` a run without `--issue` continues, otherwise it ends. `talos.sh queue list` shows the order. See [Merge queue](#merge-queue). |
+| `verdict=wait reason=queued` | `merge.queue: talos`: every gate passed and the PR is in the merge queue (its `talos:queue` marker). `talos.sh run` then runs one `talos.sh queue run` (it drains the queue when this lane holds the runner lock) and prints `stop queue verdict=...`; after `verdict=merged` a run without `--issue` continues, otherwise it ends. `talos.sh queue list` shows the order, `talos.sh queue status` each PR's position and state. See [Merge queue](#merge-queue). |
 | `queue verdict=ejected` | `merge.queue: talos`: the merge-queue pass found a red candidate, or a cut that failed `merge.queue_precheck`, and ejected every PR in it (`ejected=<pr> issue=<n>` lines); nothing merged. Each ejected PR's `talos:queue` comment names the check that failed and links to it, or names the precheck and quotes its output. Run again: the merge gate answers `redispatch reason=queue-ejected` and the developer fix round runs; its push puts the PR back in the queue. |
 | `verdict=wait reason=queue-state-unverified` | `merge.queue: talos`: the PR's trusted queue marker is corrupt, or writing it failed; nothing was merged or written. Fix or delete the marker comment, then run again. `talos.sh queue list` answers `stop reason=queue-state-unverified` for the same causes and for any failed read. |
 | `verdict=wait reason=provider-queued` | `merge.queue: github`: every gate passed and the PR is in GitHub's merge queue; GitHub merges it once its required checks pass on the `gh-readonly-queue/...` branch. Nothing to do. If the PR never leaves the queue, check that the workflow behind `merge.required_checks` has an `on: merge_group:` trigger. See [`merge.queue: github`](#mergequeue-github). |

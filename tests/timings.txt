@@ -240,6 +240,7 @@
 37 test-merge-queue-retry-950.sh
 27 test-merge-queue-runner-lock.sh
 32 test-merge-queue-solo.sh
+30 test-merge-queue-status.sh
 53 test-merge-queue-timeout-946.sh
 17 test-mergebase.sh
 0 test-mergesync-skill.sh
