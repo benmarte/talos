@@ -3359,7 +3359,7 @@ print(max(900, min(d[(9 * len(d) + 9) // 10 - 1] * int(sys.argv[2]), 86400)) if 
 
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0=""
-  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _ej=0
+  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _ej=0 _synced=""
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -3598,6 +3598,7 @@ _talos_queue_run() {
   # 9. Merge in queue order; post-merge for each. Each head is read again right
   # before its merge-pr: a push while the PRs before it merged was never tested.
   # merge-pr is bound to the cut head (--sha, #941), so a later push fails it.
+  _synced=""
   while read -r _p _qh _n <&3; do
     [ -n "$_p" ] || continue
     if ! { _talos_queue_head "$_p" && [ "$_QH" = "$_qh" ]; }; then
@@ -3606,11 +3607,20 @@ _talos_queue_run() {
     fi
     # #1042: a PR that applied to the candidate only by a union merge is synced
     # first and merges at its synced head, its eligible time kept.
+    # #1492: a sync can order lines differently than the cut did, so once one has
+    # landed, a PR that applied plainly may no longer merge into the real base:
+    # it is synced too (also when that cannot be told: the fetch or an old git).
+    if [ -n "$_synced" ] \
+      && ! { git fetch -q origin "+refs/heads/$_base:refs/remotes/origin/$_base" \
+        && git merge-tree --write-tree "refs/remotes/origin/$_base" "$_qh"; } >/dev/null 2>&1; then
+      _talos_queue_synced "$_p"
+    fi
     case "$_QR_SYNC" in
       *" $_p "*)
         _qe="$(awk -v p="$_p" '$1 == p { print $3 }' <<< "$_rows")"
         _talos_queue_sync "$_p" "$_qh" "$_qe"
-        _qh="$_QH" ;;
+        _qh="$_QH"
+        _synced=1 ;;
     esac
     # merge.queue_ci candidate (#1081): the member is still a draft, which the
     # provider refuses to merge: it is marked ready first, and the runs that
