@@ -520,8 +520,9 @@ for aid, kind, i, a, b in parse_criteria(lines)[0]:
         break" "$1" "$2"
 }
 
-# _label_state NAME FILE: `pass`, `fail` or nothing for the label lines that are
-# NAME, or NAME followed by a space. The same line shapes as cmd_map (#1283),
+# _label_state NAME FILE [count]: `pass`, `fail` or nothing for the label lines
+# that are NAME, or NAME followed by a space; with `count`, how many such result
+# lines there are (#1470). The same line shapes as cmd_map (#1283),
 # plus Go's verbose result line `--- PASS: <path> (0.01s)` / `--- FAIL: <path>`
 # (#1334): after optional leading spaces, the path up to the first space is
 # matched whole against NAME (a subtest is `Parent/name`, never its last
@@ -537,13 +538,14 @@ for aid, kind, i, a, b in parse_criteria(lines)[0]:
 # matched as bytes, and stray bytes in the output stop no awk.
 _label_state() {
   [ -n "$1" ] || return 0
-  NAME="$1" LC_ALL=C awk '
+  NAME="$1" COUNT="${3:-}" LC_ALL=C awk '
     {
       s = $0; sub(/^[ \t]+/, "", s)
       if (match(s, /^--- (PASS|FAIL): /)) {
         path = substr(s, RLENGTH + 1); sub(/[ \t].*$/, "", path)
         if (path == ENVIRON["NAME"]) {
           if (s ~ /^--- FAIL:/) failed = 1; else passed = 1
+          n++
         }
         next
       }
@@ -556,6 +558,7 @@ _label_state() {
         for (;;) {
           if (index(" > " label " > ", want)) {
             if (s ~ /^(×|✕|✘)/) failed = 1; else passed = 1
+            n++
             break
           }
           if (!timed && sub(/[ \t]+([0-9]+ms|[(][0-9]+([.][0-9]+)? ?(ms|s|m)[)])$/, "", label)) timed = 1
@@ -569,8 +572,9 @@ _label_state() {
       label = substr($0, RLENGTH + 1); sub(/[ \t\r]+$/, "", label)
       if (label != ENVIRON["NAME"] && index(label, ENVIRON["NAME"] " ") != 1) next
       if ($0 ~ /^FAIL/) failed = 1; else passed = 1
+      n++
     }
-    END { if (failed) print "fail"; else if (passed) print "pass" }' "$2"
+    END { if (ENVIRON["COUNT"] != "") print n + 0; else if (failed) print "fail"; else if (passed) print "pass" }' "$2"
 }
 
 # _covered_names MARKER FILE: the names MARKER stands for, one per line: the
@@ -2146,7 +2150,11 @@ _frozen_unfinished() {
         fail) found=1; continue ;;
         pass)
           found=1
-          [ "$(_result_count "$key" "$1")" -ge "$(_result_count "$key" "$tmp/red.frozen")" ] || return 0
+          if [ "$kind" = covered ]; then
+            [ "$(_label_state "$key" "$1" count)" -ge "$(_label_state "$key" "$tmp/red.frozen" count)" ] || return 0
+          else
+            [ "$(_result_count "$key" "$1")" -ge "$(_result_count "$key" "$tmp/red.frozen")" ] || return 0
+          fi
           continue ;;
       esac
       # No result here. One at red says the frozen files hold the case; only
@@ -2155,7 +2163,7 @@ _frozen_unfinished() {
       if [ "$kind" = covered ]; then
         # A runner's path is seldom literal in source: its last segment, as a
         # whole word (a name that ends in `/` is kept whole).
-        seg="${key##* > }"; key="${seg##*/}"; key="${key:-$seg}"
+        seg="${key// › / > }"; seg="${seg##* > }"; key="${seg##*/}"; key="${key:-$seg}"
         [ -n "$key" ] && grep -Fw -e "$key" -e "${key//_/ }" >/dev/null <<<"$src" && return 0
       else
         # The id anywhere in a line of code, also inside an identifier (TestAC2_x).
@@ -2166,8 +2174,9 @@ _frozen_unfinished() {
   [ "$found" -eq 0 ]
 }
 
-# _result_count KEY FILE (#1411): how many `ok`/`FAIL` lines of FILE (cmd_map's
-# shapes) have a label that starts with KEY and no further digit.
+# _result_count ID FILE (#1411): how many `ok`/`FAIL` lines of FILE (cmd_map's
+# shapes) have a label that starts with ID and no further digit. For (test) and
+# (same) ids; a (covered) name is counted by _label_state.
 _result_count() {
   KEY="$1" awk '
     match($0, /^((FAIL)|(  )?ok)[ \t]+/) {
