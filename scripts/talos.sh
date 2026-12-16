@@ -6226,7 +6226,9 @@ _talos_spec_stamp() {
 }
 
 # The key of a read-comments object's spec stamp (argv: 1 or 0 for "only trusted
-# authors count", the trusted logins one per line): the newest counted comment
+# authors count", the trusted logins one per line, and an optional "unresolved"
+# third argument that prints 1 when an untrusted comment is a stamp or QA
+# approval and nothing otherwise): the newest counted comment
 # whose last line is the marker; an empty line with none or a stamp with no key.
 # A stamp with a key prints `<qa> <key> <markers key> <test ids>` (#1402): <qa>
 # is 1 when a counted comment is a QA approval, and the last two are empty for a
@@ -6234,21 +6236,27 @@ _talos_spec_stamp() {
 _TALOS_SPEC_STAMP_PY="$_TALOS_COMMENT_PY"'
 import json, re, sys
 enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
+unresolved = len(sys.argv) > 3 and sys.argv[3] == "unresolved"
 KEY = re.compile(r"spec: key=(spec-[0-9a-f]{16})\Z")
 MK = re.compile(r"spec: markers=(specm-[0-9a-f]{16})\Z")
 TS = re.compile(r"spec: tests=([A-Za-z0-9,]*)\Z")
 QA = re.compile(r"<!--\s*talos:approval\s+sha=\S+?\s+role=qa\s*-->")
-found, qa = None, "0"
+found, qa, hidden = None, "0", False
 for c in json.load(sys.stdin)["comments"]:
     if not isinstance(c, dict) or not isinstance(c.get("body"), str):
         continue
-    if enforce and login(c) not in trusted:
-        continue
     ls = lines(c["body"])
+    if enforce and login(c) not in trusted:
+        if unresolved and (ls[-1].strip() == "<!-- talos:spec -->" or QA.fullmatch(ls[-1].strip())):
+            hidden = True
+        continue
     if ls[-1].strip() == "<!-- talos:spec -->":
         found = ls
     elif QA.fullmatch(ls[-1].strip()):
         qa = "1"
+if unresolved:
+    print("1" if hidden else "")
+    sys.exit(0)
 keys = [m.group(1) for m in (KEY.match(l.strip()) for l in found or []) if m]
 if len(keys) != 1:
     print("")
@@ -6262,10 +6270,13 @@ else:
 # routing read that must never stop or print: an identity that cannot be
 # resolved counts markers.trusted_authors alone (none with that unset) and
 # leaves _TRUST_ME=0, so _talos_spec_state can tell a stamp nothing could verify
-# from an untrusted one (#1452).
+# from an untrusted one (#1452). A refused lookup (exit 3: an Actions or App
+# token) trusts markers.trusted_authors alone with nothing ambiguous: its own
+# comments come from that token, which the list names, never a stranger (#1474),
+# so it sets _TRUST_REFUSED=1.
 _talos_spec_trust() {
   local _u _rc=0
-  _TRUST_ON=0; _TRUST_SET=""; _TRUST_ME=0
+  _TRUST_ON=0; _TRUST_SET=""; _TRUST_ME=0; _TRUST_REFUSED=0
   [ "$(cfg markers.verify_authors)" != "false" ] || return 0
   _TRUST_ON=1
   _TRUST_SET="$(cfg markers.trusted_authors)"
@@ -6275,9 +6286,12 @@ m = json.load(open(sys.argv[1])).get("me")
 print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null)" || _u=""
   [ -n "$_u" ] || _u="$(_vcs current-user 2>/dev/null)" || _rc=$?
   _u="${_u%%$'\n'*}"
-  [ "$_rc" -eq 0 ] && [[ "$_u" =~ ^[^[:space:]]+$ ]] || return 0
-  _TRUST_ME=1
-  _TRUST_SET="${_TRUST_SET:+$_TRUST_SET$'\n'}$_u"
+  if [ "$_rc" -eq 0 ] && [[ "$_u" =~ ^[^[:space:]]+$ ]]; then
+    _TRUST_ME=1
+    _TRUST_SET="${_TRUST_SET:+$_TRUST_SET$'\n'}$_u"
+    return 0
+  fi
+  [ "$_rc" -eq 0 ] || [ "$_rc" -eq 1 ] || _TRUST_REFUSED=1
 }
 
 # _talos_spec_route (#1230): `next`'s answer in _a, rewritten to
@@ -6354,7 +6368,9 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
 #   same     the stamp's key is the latest spec's
 #   keep     the kind markers alone differ and no criterion became (test)
 #   changed  any other difference
-#   unread   a read failed, or only the unresolved identity hides the stamp
+#   unread   a read failed, or an unresolved identity (not a refused lookup)
+#            leaves an untrusted stamp or QA approval that may be the run's own
+#            (#1474)
 # With same, keep or changed, _SPEC_QA is 1 when a trusted QA approval is on the
 # PR, _SPEC_DOC is the `view-issue --spec` answer it compared with and _SPEC_KEY
 # is that spec's key.
@@ -6369,18 +6385,22 @@ _talos_spec_state() {
   # A PR with no marker at all (opened before #1230) needs no identity read.
   case "$_OUT" in *"<!-- talos:spec -->"*) ;; *) return 0 ;; esac
   _talos_spec_trust
+  # An identity that cannot be resolved cannot tell an untrusted stamp or QA
+  # approval from the run's own: an older trusted stamp never stands in (#1474).
+  # A refused lookup (Actions or App token) trusts trusted_authors alone, so a
+  # stranger's comment is ignored as on main (#1474) -- unless that list is
+  # empty, when nothing can be verified and the read fails closed as before.
+  if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] \
+     && { [ "$_TRUST_REFUSED" = 0 ] || [ -z "$_TRUST_SET" ]; } \
+     && [ -n "$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" unresolved <<< "$_OUT" 2>/dev/null)" ]; then
+    _SPEC_STATE=unread
+    return 0
+  fi
   if ! _stamp="$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)"; then
     _SPEC_STATE=unread
     return 0
   fi
-  if [ -z "$_stamp" ]; then
-    # A stamp hidden only because the run's own login is unknown is unread.
-    if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] \
-       && [ -n "$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" 0 "" <<< "$_OUT" 2>/dev/null)" ]; then
-      _SPEC_STATE=unread
-    fi
-    return 0
-  fi
+  [ -n "$_stamp" ] || return 0
   read -r _SPEC_QA _stamp _stamp_mk _stamp_mt <<< "$_stamp"
   _OUT="$(_vcs view-issue "$_n" --spec 2>"$_e")"
   _RC=$?

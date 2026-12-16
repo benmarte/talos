@@ -691,6 +691,72 @@ state "$(pr 12 9 merge)"
 nx --issue 9
 check "$CHANGED" "AC3 an unresolved identity still reads a stamp trusted_authors covers"
 
+# ── #1474: an untrusted stamp or QA approval makes the unresolved read unread ─
+# append_stamp <login> <key> <markers> <tests>: add a #1402 stamp comment.
+append_stamp() {
+  python3 -I -c 'import json, sys
+d = json.load(sys.stdin)
+body = "**Spec stamp:** PR #12 was built from this spec of issue #9.\n\nspec: key=%s\nspec: markers=%s\nspec: tests=%s\n\n<!-- talos:spec -->" % tuple(sys.argv[2:5])
+d["comments"].append({"author": {"login": sys.argv[1]}, "body": body})
+print(json.dumps(d))' "$@"
+}
+no_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+append_stamp mallory "$(key_of "$SPEC_NEW")" "$(mk_key "$SPEC_NEW")" "$(mk_tests "$SPEC_NEW")" \
+  < "$STUB_DIR/read-comments.12" > "$STUB_DIR/comments.after"
+cp "$STUB_DIR/comments.after" "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$UNREAD" "AC1 an older trusted stamp hides no newer own stamp under an unresolved identity"
+assert_contains "$(cat "$ERR")" "warn reason=spec-stamp-unread pr=12" "AC1 and the unresolved identity warns on stderr"
+no_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+stamp_old9 "$SPEC_OLD" | with_qa mallory > "$STUB_DIR/read-comments.12"
+latest "$SPEC_NOTE"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$UNREAD" "AC2 an untrusted QA approval under an unresolved identity makes the merge wait"
+assert_contains "$(cat "$ERR")" "spec-stamp-unread pr=12" "AC2 and the unresolved identity warns spec-stamp-unread on stderr"
+no_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$CHANGED" "AC3 a trusted-only stamp still decides under an unresolved identity"
+assert_not_contains "$(cat "$ERR")" "spec-stamp-unread" "AC3 and the trusted-only read prints no unread warning"
+
+# A refused lookup (exit 3: an Actions or App token) trusts trusted_authors
+# alone, so a stranger's stamp or QA approval is ignored as on main.
+refused_me() { fresh; printf 3 > "$STUB_DIR/current-user.rc"; }
+refused_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+append_stamp mallory "$(key_of "$SPEC_NEW")" "$(mk_key "$SPEC_NEW")" "$(mk_tests "$SPEC_NEW")" \
+  < "$STUB_DIR/read-comments.12" > "$STUB_DIR/comments.after"
+cp "$STUB_DIR/comments.after" "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$CHANGED" "AC1 a refused identity routes by the trusted stamp despite a stranger's stamp"
+assert_not_contains "$(cat "$ERR")" "spec-stamp-unread" "AC1 and a refused identity prints no unread warning"
+refused_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+stamp_old9 "$SPEC_OLD" | with_qa mallory > "$STUB_DIR/read-comments.12"
+latest "$SPEC_NOTE"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "action=merge pr=12 issue=9" "AC2 a refused identity ignores a stranger's QA approval"
+assert_not_contains "$(cat "$ERR")" "spec-stamp-unread" "AC2 and a refused identity prints no unread warning"
+# A refused lookup with no trusted author configured trusts nobody: a stamp
+# nothing could verify is unread as on main.
+refused_me
+MAXP=1 cfg
+stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$UNREAD" "AC1 a refused identity with no trusted author reads the stamp unread"
+assert_contains "$(cat "$ERR")" "warn reason=spec-stamp-unread pr=12" "AC1 and a refused identity with no trusted author warns on stderr"
+
 # done qa PASS: QA passed the spec next asked it about, so the stamp moves to that
 # spec and QA is asked once.
 dnq() { rm -rf "${LEASE:?}"*; OUT="$(bash "$RUN" done qa --issue 9 --pr 12 --verdict "${1:-PASS}" --summary-file "$SUM" 2>"$ERR" </dev/null)"; RC=$?; }

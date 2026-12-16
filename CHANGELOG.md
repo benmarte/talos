@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): when the login `next` runs as cannot be resolved, a spec stamp or QA approval by a login outside `markers.trusted_authors` now makes the PR's spec-stamp read unread (`wait reason=spec-stamp-unread`, retry it) instead of letting an older trusted stamp stand in for it; a refused lookup with `markers.trusted_authors` unset also fails closed.
 - fix(ui): `talos.sh settings` and `talos.sh ui` stop with `scripts-missing` when `talos_ui.py`, `talos_ui_live.py`, `talos_mission_control.py`, `talos_judge.py` or `talos_events.py` is absent, instead of failing with a Python traceback.
 - fix(spec): `spec-check` refuses a `(test)`/`(same)` criterion that names two or more `Tests:` files (`criterion-multi-file`), so the PM revises before any developer round.
 - fix: a frozen run that stopped early is now caught for a `(covered:)` test reported by Vitest, Jest or Playwright, including ` › ` names, instead of passing with an older-cases note.
