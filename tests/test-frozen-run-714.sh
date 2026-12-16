@@ -11,6 +11,8 @@
 #   AC61 only older cases fail in the frozen run: PASS with a note
 #   AC62 a criterion with no frozen result, or none in the files, is still FAIL
 #   AC63 a criterion failing in the frozen run is still weakened
+#   AC64 a `›` covered name with no result is found by its last segment
+#   AC65 fewer runner result lines for a covered name than at red is a FAIL
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -494,6 +496,69 @@ path_repo both "printf -- '--- PASS: TestSession/%s (0.00s)\\n' \"\$(echo 'keeps
 stops 'TestSession/keeps_old_flag' "AC62 qa-run: a Go path with no result anywhere is found by its subtest name"
 path_repo both "name='redirects to /'; printf ' ✓ routes > %s 1ms\\n' \"\$name\""
 stops 'routes > redirects to /' "AC62 qa-run: a name that ends in a slash is still searched for"
+path_repo both "name=opens; printf ' ✓ greet › Fleet › %s 1ms\\n' \"\$name\""
+stops 'greet › Fleet › opens' "AC64 qa-run: a Playwright path with no result anywhere is found by its last segment"
+
+# Two result lines at red, one in the frozen run: it stopped between them.
+from_base
+line='echo "  ✓ greet › Fleet › opens (5ms)"'
+{ printf '#!/usr/bin/env bash\nrc=0\nhas() { grep -q "$1" feature.txt 2>/dev/null; }\n'
+  printf 'if has hello; then echo "  ok  AC1 greet prints hello"; else echo "FAIL  AC1 greet prints hello"; rc=1; fi\n'
+  printf 'has legacy || { echo "FAIL  greet reads the old config"; rc=1; }\n'
+  printf '%s\n! has hello || has legacy || exit 2\n%s\nexit $rc\n' "$line" "$line"; } > tests/test-greet.sh
+commit_all "test(#7): AC1 (red first)"
+printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\n%s\n%s\n' "$line" "$line" > tests/test-greet.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+stops 'greet › Fleet › opens' "AC65 qa-run: fewer Playwright result lines than at red is a FAIL"
+
+# Playwright's retry lines are attempts of one test, not further results.
+from_base
+cat > tests/test-greet.sh <<'TALOS_Vn3kPq8wRz5T'
+#!/usr/bin/env bash
+rc=0
+has() { grep -q "$1" feature.txt 2>/dev/null; }
+t="greet › Fleet › opens"
+if has hello; then echo "  ok  AC1 greet prints hello"; echo "  ✓ $t (5ms)"
+else
+  echo "FAIL  AC1 greet prints hello"; rc=1
+  for r in "" " (retry #1)" " (retry #2)"; do echo "  ✘ $t$r (5ms)"; done
+fi
+has legacy || { echo "FAIL  greet reads the old config"; rc=1; }
+exit $rc
+TALOS_Vn3kPq8wRz5T
+commit_all "test(#7): AC1 (red first)"
+printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\necho "  ✓ greet › Fleet › opens (5ms)"\n' > tests/test-greet.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 opens (covered: greet › Fleet › opens)' '' "$TL"; qa_run
+assert_contains "$OUT" "qa-run: verdict PASS" "AC65 qa-run: Playwright retry lines at red are not owed by the frozen run"
+
+# A covered describe block matches every test under it: its retry lines are
+# attempts of one test, not further results.
+from_base
+cat > tests/test-greet.sh <<'TALOS_X7mQ2vR9pL4wZk'
+#!/usr/bin/env bash
+rc=0
+has() { grep -q "$1" feature.txt 2>/dev/null; }
+if has hello; then
+  echo "  ok  AC1 greet prints hello"
+  echo "  ✓ greet › Fleet › opens (5ms)"
+  echo "  ✓ greet › Fleet › closes (5ms)"
+else
+  echo "FAIL  AC1 greet prints hello"; rc=1
+  for r in "" " (retry #1)" " (retry #2)"; do echo "  ✘ greet › Fleet › opens$r (5ms)"; done
+  echo "  ✓ greet › Fleet › closes (5ms)"
+fi
+has legacy || { echo "FAIL  greet reads the old config"; exit 2; }
+exit $rc
+TALOS_X7mQ2vR9pL4wZk
+commit_all "test(#7): AC1 (red first)"
+printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\necho "  ✓ greet › Fleet › opens (5ms)"\necho "  ✓ greet › Fleet › closes (5ms)"\n' > tests/test-greet.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 opens (covered: greet › Fleet)' '' "$TL"; qa_run
+assert_contains "$OUT" "qa-run: verdict PASS" "AC65 qa-run: Playwright retry lines in a covered describe block are not owed by the frozen run"
 
 # The last segment is matched as a word: \`validConfig\` is not the test \`valid\`,
 # which lives in a file the PR did not change.
