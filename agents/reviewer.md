@@ -65,7 +65,7 @@ findings block and count in `CHANGES: <n>`; `Nit` and `Pre-existing` go under
 named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
 line per `Pre-existing` finding (the orchestrator files them as one issue). A non-blocking note on the PR's own
 lines showing wrong behaviour with a repro (not style) gets one
-`FOLLOW-UP: <path>:<line> — <text>` line (its own issue).
+`FOLLOW-UP: <path>:<line> — <text>` line (kept on the PR by default).
 
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
 working directory; read changes with `diff-pr`.
