@@ -256,6 +256,32 @@ assert_contains "$(q "$L" card fixture/epsilon)" "folder missing" "AC4 a directo
 assert_eq "Remove from list" "$(q "$L" offers fixture/epsilon)" "AC4 and offers only Remove from list"
 assert_eq "404" "$(code /project/fixture/lidar-one)" "AC4 a missing project has no settings page"
 
+# ── #1413: on the Fleet page the dropdown opens dashboards (ids are #1413's) ──
+# link_of <page> <slug>: the href of the slug's row in the page's dropdown.
+link_of() { python3 -I -c 'import re, sys; li = re.search("<li data-slug=\"%s\"[^>]*>(.*?)</li>" % sys.argv[2], open(sys.argv[1]).read()); m = li and re.search("<a href=\"([^\"]*)\"", li.group(1)); print(m.group(1) if m else "none")' "$1" "$2" 2>&1; }
+# url_in <json> <slug>: the url of the slug's row in a picker response.
+url_in() { python3 -I -c 'import json, sys; print(next(p["url"] for p in json.load(open(sys.argv[1]))["projects"] if p["slug"] == sys.argv[2]) or "none")' "$1" "$2" 2>&1; }
+assert_eq "/map/fixture-alpha.html" "$(link_of "$L" fixture/alpha)" "AC1 a Fleet dropdown row links the project's dashboard"
+assert_eq "none" "$(link_of "$L" fixture/lidar-one)" "AC2 a missing folder's row keeps no link"
+page "/picker?q=a&fleet=1" "$P"
+assert_eq "/map/fixture-alpha.html" "$(url_in "$P" fixture/alpha)" "AC3 the Fleet search returns the dashboard"
+assert_eq "none" "$(url_in "$P" fixture/lidar-one)" "AC2 the Fleet search gives a missing folder no link"
+assert_contains "$(cat "$L")" '<details class="picker" data-fleet="1"' "AC3 the Fleet page's picker is marked"
+assert_contains "$(req -b "talos_settings=$TOKEN" "$BASE/app.js")" '.dataset.fleet ? "&fleet=1"' "AC3 the search sends fleet=1 from a marked picker"
+page "/picker?q=alpha" "$P"
+assert_eq "/project/fixture/alpha" "$(url_in "$P" fixture/alpha)" "AC4 a search without fleet links Settings"
+for at in /global /project/fixture/alpha /agent/developer; do
+  page "$at" "$BOX/at.html"
+  assert_eq "/project/fixture/alpha" "$(link_of "$BOX/at.html" fixture/alpha)" "AC4 the dropdown on $at links Settings"
+done
+assert_contains "$(q "$L" links)" "/map/fixture-alpha.html Dashboard" "AC5 the card keeps its Dashboard link"
+assert_contains "$(q "$L" links)" "/project/fixture/alpha Settings" "AC5 and its Settings link"
+cp "$INDEX" "$BOX/index.nofile"
+python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); del r["fixture/beta"]["file"]; json.dump(r, open(sys.argv[1], "w"))' "$INDEX"
+page / "$BOX/nofile.html"
+assert_eq "/project/fixture/beta" "$(link_of "$BOX/nofile.html" fixture/beta)" "AC2 a row with no map file keeps the Settings link"
+cp "$BOX/index.nofile" "$INDEX"
+
 # ── AC7: config files no project is linked to ────────────────────────────────
 assert_eq "$GHOME/b-lane.pipeline.json" "$(q "$L" unlinked)" "AC7 the unlinked panel lists only b-lane.pipeline.json"
 cp "$INDEX" "$BOX/index.before"

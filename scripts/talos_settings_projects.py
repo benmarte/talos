@@ -154,9 +154,18 @@ def facts(scope, entries, talos_map, slug):
             "url": "" if gone else url_of(slug)}
 
 
+def dashboard_url(one):
+    """The project's dashboard page, or "": no map file, or no folder."""
+    if one["file"] and not one["missing"]:
+        return "/map/" + urllib.parse.quote(one["file"], safe="")
+    return ""
+
+
 # ── the picker ───────────────────────────────────────────────────────────────
-def picker(scope, global_path, query):
-    """What the dropdown lists: the newest RECENT projects, or every match."""
+def picker(scope, global_path, query, fleet=False):
+    """What the dropdown lists: the newest RECENT projects, or every match.
+    On the Fleet page (fleet) a row opens the project's dashboard, else its
+    settings page."""
     entries = registry(global_path)[0]
     slugs = newest(entries)
     needle = query.strip().lower()
@@ -172,7 +181,8 @@ def picker(scope, global_path, query):
         if one["profile"]:
             detail.append("profile " + one["profile"])
         detail.append("last active " + (one["active"] or "-"))
-        rows.append({"slug": slug, "url": one["url"], "badge": one["badge"], "missing": one["missing"],
+        url = (fleet and dashboard_url(one)) or one["url"]
+        rows.append({"slug": slug, "url": url, "badge": one["badge"], "missing": one["missing"],
                      "detail": " · ".join(detail)})
     title = "%d matching" % len(rows) if needle else "Recent · %d of %d" % (len(rows), len(entries))
     return {"total": len(entries), "title": title, "projects": rows}
@@ -188,7 +198,7 @@ def picker_html(scope, global_path, current, fleet=False):
     then a search of the registry, the global page and the newest projects.
     current is the project of the page, None for the global scope and the
     fleet view."""
-    listed = picker(scope, global_path, "")
+    listed = picker(scope, global_path, "", fleet)
     if current:
         name, path, keys = current.slug, current.path, keys_text(file_facts(current.path)[0])
     elif fleet:
@@ -209,7 +219,7 @@ def picker_html(scope, global_path, current, fleet=False):
         unlisted = '<p><a href="%s"%s>%s</a><small>this checkout, not in the list</small></p>' % (
             esc(url_of(own.slug)), talos_ui.link_attrs(url_of(own.slug)), esc(own.slug))
     total = listed["total"]
-    return ('<details class="picker"><summary aria-label="Switch project"><b>%s</b>'
+    return ('<details class="picker"%s><summary aria-label="Switch project"><b>%s</b>'
             '<small><code>%s</code>%s</small><span class="caret"></span></summary>'
             '<div class="drop"><a class="all" href="/">All projects</a>'
             '<input type="search" id="pick-search" autocomplete="off" aria-label="Search projects" '
@@ -218,7 +228,7 @@ def picker_html(scope, global_path, current, fleet=False):
             '<small id="pick-title">%s</small><ul id="pick-list">%s</ul>'
             '<p class="foot"><a href="/">All projects (%d) →</a> '
             '<a href="/#add">+ Add a project…</a></p></div></details>'
-            % (esc(name), esc(path), " · " + esc(keys) if keys else "", total, esc(global_path),
+            % (' data-fleet="1"' if fleet else "", esc(name), esc(path), " · " + esc(keys) if keys else "", total, esc(global_path),
                unlisted, esc(listed["title"]), "".join(rows), total))
 
 
@@ -320,8 +330,8 @@ def card_html(one, entry, now):
     state, word, tone, doing = card_state(entry, now)
     links = []
     name = esc(repo or one["slug"])
-    if one["file"] and not one["missing"]:
-        dashboard = "/map/" + urllib.parse.quote(one["file"], safe="")
+    dashboard = dashboard_url(one)
+    if dashboard:
         name = '<a href="%s"%s>%s</a>' % (dashboard, talos_ui.link_attrs(dashboard), name)
         links.append('<a class="btn mini" href="%s"%s>Dashboard</a>' % (dashboard, talos_ui.link_attrs(dashboard)))
     if one["url"]:

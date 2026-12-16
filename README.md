@@ -139,7 +139,7 @@ A project appears after Talos draws its map once: run `talos.sh map` in the repo
 - **Fleet view:** the page opens on the saved Fleet view. It is saved again whenever Talos draws a map.
 - **Cards:** when there is no usable `fleet.html`, you see one card per project instead: projects that need you come first, with the top three items (each opens its issue), then running projects.
 - **Project view:** click a project's **Dashboard** link on the Fleet view, or its card, to see its map. **Refresh** redraws it and reads GitHub, Azure DevOps or GitLab again with Talos's own `gh`, `az` or `glab` login. The page updates by itself when the read finishes. **Open in browser** opens the same map on the served dashboard in your browser.
-- **Links:** on a project's map and the cards, issue and PR links open GitHub, Azure DevOps or GitLab; on the Fleet view they do nothing. Links to other Talos pages (Settings and the like) open the dashboard in your browser. The range and group chips switch panels inside Buzz.
+- **Links:** on a project's map and the cards, issue and PR links open GitHub, Azure DevOps or GitLab; on the Fleet view they do nothing. Links to other Talos pages (Settings and the like) open the dashboard in your browser, and so does picking a profile from a project map's **Profile:** menu: the switch happens on the served dashboard. The range and group chips switch panels inside Buzz.
 - **Theme:** the plugin follows Buzz's light or dark theme.
 
 ![A project's map inside Buzz while a refresh reads GitHub](docs/images/buzz-plugin-map-dark.png)
