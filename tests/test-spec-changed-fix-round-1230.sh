@@ -672,6 +672,25 @@ state "$(pr 12 9 human-merge)"
 drv 1
 assert_contains "$OUT" "stop $HM" "AC78 run ends on the human-merge wait that names the PR and issue"
 
+# ── #1452: an identity current-user cannot resolve hides no stamp ────────────
+# no_me: current-user fails, so the trust set holds markers.trusted_authors alone.
+no_me() { fresh; printf 1 > "$STUB_DIR/current-user.rc"; }
+no_me
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$UNREAD" "AC1 an unresolved identity that hides the stamp makes the merge wait"
+assert_contains "$(cat "$ERR")" "warn reason=spec-stamp-unread pr=12" "AC1 and the unresolved identity warns on stderr"
+no_me
+state "$(pr 12 9 qa)"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "AC2 an unresolved identity keeps the qa dispatch"
+assert_contains "$(cat "$ERR")" "spec-stamp-unread pr=12" "AC2 and the unresolved identity warns on stderr"
+no_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$CHANGED" "AC3 an unresolved identity still reads a stamp trusted_authors covers"
+
 # done qa PASS: QA passed the spec next asked it about, so the stamp moves to that
 # spec and QA is asked once.
 dnq() { rm -rf "${LEASE:?}"*; OUT="$(bash "$RUN" done qa --issue 9 --pr 12 --verdict "${1:-PASS}" --summary-file "$SUM" 2>"$ERR" </dev/null)"; RC=$?; }
