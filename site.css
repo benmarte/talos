@@ -181,7 +181,7 @@ h3{font-size:19px;letter-spacing:-.01em}
 .step>code{font-size:11.5px;overflow-wrap:anywhere}
 .step p{margin:6px 0 0;font-size:12.5px;color:var(--muted)}
 .state-head{margin-top:30px}
-#resume h2{text-wrap:balance}
+#resume h2,#teams h2{text-wrap:balance}
 .sec-head>.doc-link{white-space:nowrap}
 .step p code{white-space:nowrap}
 .state-grid{list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
@@ -246,3 +246,16 @@ footer{border-top:1px solid var(--line);padding:28px 0 40px;color:var(--dim);fon
 .json-lang{font-size:10.5px;letter-spacing:.14em;color:#7d91ad}
 .json-card .code-block{margin:0;padding:16px 18px;font-size:12.5px;line-height:1.75;color:#dce8f5;white-space:pre;overflow-x:auto;overflow-wrap:normal;tab-size:2}
 .j-key{color:#5ee0e8}.j-str{color:#52e39b}.j-num,.j-lit{color:#f5b84a}.j-p{color:#7d91ad}
+.team-mock{align-self:center}
+.team-mock .mock-code pre{margin:0;white-space:pre-wrap}
+.team-mock .hl{color:#5ee0e8}
+#teams .state-grid{margin-top:28px}
+.lanes-head{margin-top:48px}
+.lanes{list-style:none;margin:16px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.lane{border:1px solid var(--line-strong);border-radius:14px;padding:14px 16px;background:#070d18;color:#dce8f5;font-family:var(--mono);min-width:0;display:flex;flex-direction:column;gap:4px}
+.lane-dir{font-size:11px;color:#7d91ad}
+.lane b{font-size:18px;color:#5ee0e8}
+.lane small{font-size:11.5px;color:#93a7c1}
+.lane-free{border-style:dashed;background:transparent;color:var(--muted)}
+.lane-free b{color:var(--muted)}.lane-free .lane-dir,.lane-free small{color:var(--dim)}
+@media (max-width: 620px){ .lanes{grid-template-columns:repeat(2,minmax(0,1fr))} }

@@ -310,6 +310,32 @@ def profile_json():
     example = re.search(r"```json\n(.*?)```", section, re.S).group(1)
     assert data == json.loads(example), "the profile example differs from docs/reference.md's"
 
+def teams():
+    root = Tree(read("index.html")).root
+    sec = [n for n in root.walk() if n.attrs.get("id") == "teams"]
+    assert len(sec) == 1, "no teams section"
+    ref = main_doc("docs/reference.md")
+    codes = [squash(n.text()) for n in sec[0].walk() if n.tag == "code"]
+    for c in codes + [squash(n.text()) for n in sec[0].walk() if n.tag == "small" and n.text().startswith("talos.sh")]:
+        m = re.match(r"([a-z_]+\.[a-z_]+): (\S+)$", c)
+        if m:
+            rows = [r for r in ref.splitlines() if r.startswith("| `%s` |" % m.group(1))]
+            assert any("`%s`" % m.group(2) in r for r in rows), "config value not in its table row: %s" % c
+            continue
+        if re.fullmatch(r"[a-z_]+\.[a-z_]+", c):
+            assert any(r.startswith("| `%s` |" % c) for r in ref.splitlines()), "unknown config key: %s" % c
+            continue
+        m = re.match(r"talos\.sh ([a-z-]+)", c)
+        assert m and ("talos.sh %s" % m.group(1)) in ref, "unknown command in the teams section: %s" % c
+    summary = [n for n in sec[0].walk() if "data-summary" in n.attrs]
+    assert len(summary) == 1, "no state summary mockup"
+    lines = summary[0].text().splitlines()
+    assert [l.split(":")[0] for l in lines] == ["where=in flight", "where=waiting", "where=next", "where=theirs",
+                                                 "where=unassigned"], "summary lines out of order"
+    for l in lines:
+        assert "`%s: " % l.split(":")[0] in ref, "summary line not in main's docs: %s" % l
+    assert re.fullmatch(r"where=theirs: (#\d+ \(@[a-z]+\), )*#\d+ \(@[a-z]+\)", lines[3]), "theirs line format"
+
 def seo():
     root = Tree(read("index.html")).root
     nodes = list(root.walk())
@@ -382,7 +408,8 @@ for label, check in (("AC1 loads nothing from another origin", ac1),
                      ("AC4 motion is opt-in and content is in the HTML", ac4),
                      ("AC5 no third-party library and under 2 MB", ac5),
                      ("SEO metadata, icons and share card", seo),
-                     ("Profile example is formatted, highlighted JSON from main", profile_json)):
+                     ("Profile example is formatted, highlighted JSON from main", profile_json),
+                     ("Teams section uses commands, keys and output from main", teams)):
     try:
         check()
         print("ok   " + label)
