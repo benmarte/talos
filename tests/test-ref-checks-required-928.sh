@@ -54,11 +54,11 @@ _reset_logs() { : > "$GH_LOG"; : > "$GH_LOG.rest"; : > "$CURL_LOG"; }
 # ── AC1: the three keys and their defaults ───────────────────────────────────
 printf '{}\n' > talos.pipeline.json
 assert_eq "off" "$(bash "$CONFIG" merge.queue 2>/dev/null)" "AC1 merge.queue defaults to off"
-assert_eq "3" "$(bash "$CONFIG" merge.queue_batch 2>/dev/null)" "AC1 merge.queue_batch defaults to 3"
+assert_eq "1" "$(bash "$CONFIG" merge.queue_batch 2>/dev/null)" "AC1 merge.queue_batch defaults to 1"
 assert_eq "talos/queue/" "$(bash "$CONFIG" merge.queue_branch_prefix 2>/dev/null)" "AC1 merge.queue_branch_prefix defaults to talos/queue/"
 _row() { grep -E "^$1	" "$DEFAULTS" | head -n 1; }
 assert_eq "merge.queue	enum	off	-	-	any" "$(_row 'merge\.queue')" "AC1 merge.queue row: enum, off, derived -, env -, scope any"
-assert_eq "merge.queue_batch	int	3	-	-	any" "$(_row 'merge\.queue_batch')" "AC1 merge.queue_batch row: int, 3, derived -, env -, scope any"
+assert_eq "merge.queue_batch	int	1	-	-	any" "$(_row 'merge\.queue_batch')" "AC1 merge.queue_batch row: int, 1, derived -, env -, scope any"
 assert_eq "merge.queue_branch_prefix	str	talos/queue/	-	-	any" "$(_row 'merge\.queue_branch_prefix')" "AC1 merge.queue_branch_prefix row: str, talos/queue/, derived -, env -, scope any"
 python3 -I "$TALOS_ROOT/tests/check-defaults-table.py" >/dev/null 2>&1; rc=$?
 assert_eq "0" "$rc" "AC1 tests/check-defaults-table.py accepts the table"
