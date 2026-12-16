@@ -106,7 +106,7 @@ q_pr() {
 q_cfg() {
   local _q=""
   [ "$1" = "-" ] || _q="\"queue\": \"$1\", "
-  printf '{"vcs": {"provider": "github"}, "base_branch": "main", "merge": {%s"method": "%s"%s}}' \
+  printf '{"vcs": {"provider": "github"}, "base_branch": "main", "merge": {%s"queue_batch": 3, "method": "%s"%s}}' \
     "$_q" "${Q_METHOD:-squash}" "${2:-}" > "$SANDBOX/talos.pipeline.json"
 }
 # The default check hook records what origin holds when the checks are asked.

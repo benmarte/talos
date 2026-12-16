@@ -2948,7 +2948,7 @@ _talos_queue_stale() {
 
 # _talos_queue_poll [restart]: step 7 for the candidate _QR_SHA: ref-checks-required every
 # 30 s (times TALOS_RETRY_SLEEP_SCALE), at most _QR_POLLS calls (merge.queue_timeout_s
-# / 30, 120 by default). 0 green; 1 red, its stdout in _QR_RED; 3 (only with
+# / 30). 0 green; 1 red, its stdout in _QR_RED; 3 (only with
 # `restart`) stale while pending, see _talos_queue_stale. Exit 2 at the
 # last call is wait reason=candidate-timeout. Any other exit (#982) is a failed
 # lookup that counts as pending (`warn reason=checks-read-failed sha= attempt=`);
@@ -3321,6 +3321,39 @@ _talos_queue_pick() {
   done 4<<< "$_QFRESH"
 }
 
+# _talos_queue_timeout_default <factor>: the candidate wait limit when
+# merge.queue_timeout_s is unset: the p90 (nearest rank) of this repo's last 20
+# queue_batch_pass durations in the events log (events.path may be shared),
+# times <factor> (merge.queue_timeout_factor), 900 to 86400; 3600 with fewer
+# than 5 measurements. A limit that is too low records no new duration, so one
+# fast pass must not set it. A duration under one 30 s poll was not a wait for
+# CI and is not counted.
+_talos_queue_timeout_default() {
+  local _ep _log=""
+  _ep="$(cfg events.path)"
+  case "$_ep" in /*) ;; *) ! _events_path_leaves_common "$_ep" || _ep="" ;; esac
+  [ -z "$_ep" ] || _log="$(_events_log_path)" || _log=""
+  python3 -I -c '
+import json, sys
+seen = []
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("event") == "queue_batch_pass" and e.get("repo") == sys.argv[3]:
+                s = e.get("duration_s")
+                if type(s) is int and s >= 30:
+                    seen.append(s)
+except OSError:
+    pass
+d = sorted(seen[-20:])
+print(max(900, min(d[(9 * len(d) + 9) // 10 - 1] * int(sys.argv[2]), 86400)) if len(d) >= 5 else 3600)
+' "$_log" "$1" "$(_talos_repo)"
+}
+
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0=""
   local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _ej=0
@@ -3340,6 +3373,15 @@ _talos_queue_run() {
   # merge.queue_timeout_s (#946): 30-86400 digits, never a "no wait"; at most 5
   # digits and base 10 so a leading zero or a huge number cannot slip past.
   _tmo="$(cfg merge.queue_timeout_s)"
+  # Unset: derived from the measured CI time; the factor (1-100) is judged only then.
+  if [ -z "$_tmo" ]; then
+    _n="$(cfg merge.queue_timeout_factor)"
+    if ! { _talos_isnum "$_n" && [ "${#_n}" -le 3 ] && [ $((10#$_n)) -ge 1 ] && [ $((10#$_n)) -le 100 ]; }; then
+      printf 'talos: merge.queue_timeout_factor must be an integer from 1 to 100 -- got: %s\n' "$_n" >&2
+      _talos_stop config-unreadable
+    fi
+    _tmo="$(_talos_queue_timeout_default $((10#$_n)))"
+  fi
   if ! { _talos_isnum "$_tmo" && [ "${#_tmo}" -le 5 ] && [ $((10#$_tmo)) -ge 30 ] && [ $((10#$_tmo)) -le 86400 ]; }; then
     printf 'talos: merge.queue_timeout_s must be an integer from 30 to 86400 (seconds) -- got: %s\n' "$_tmo" >&2
     _talos_stop config-unreadable
@@ -6211,11 +6253,12 @@ else:
 
 # _talos_spec_trust: _TRUST_ON and _TRUST_SET as _talos_trust sets them, for a
 # routing read that must never stop or print: an identity that cannot be
-# resolved counts markers.trusted_authors alone (none with that unset), so an
-# unverified stamp routes as no stamp.
+# resolved counts markers.trusted_authors alone (none with that unset) and
+# leaves _TRUST_ME=0, so _talos_spec_state can tell a stamp nothing could verify
+# from an untrusted one (#1452).
 _talos_spec_trust() {
   local _u _rc=0
-  _TRUST_ON=0; _TRUST_SET=""
+  _TRUST_ON=0; _TRUST_SET=""; _TRUST_ME=0
   [ "$(cfg markers.verify_authors)" != "false" ] || return 0
   _TRUST_ON=1
   _TRUST_SET="$(cfg markers.trusted_authors)"
@@ -6226,6 +6269,7 @@ print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null
   [ -n "$_u" ] || _u="$(_vcs current-user 2>/dev/null)" || _rc=$?
   _u="${_u%%$'\n'*}"
   [ "$_rc" -eq 0 ] && [[ "$_u" =~ ^[^[:space:]]+$ ]] || return 0
+  _TRUST_ME=1
   _TRUST_SET="${_TRUST_SET:+$_TRUST_SET$'\n'}$_u"
 }
 
@@ -6303,7 +6347,7 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
 #   same     the stamp's key is the latest spec's
 #   keep     the kind markers alone differ and no criterion became (test)
 #   changed  any other difference
-#   unread   a read failed
+#   unread   a read failed, or only the unresolved identity hides the stamp
 # With same, keep or changed, _SPEC_QA is 1 when a trusted QA approval is on the
 # PR, _SPEC_DOC is the `view-issue --spec` answer it compared with and _SPEC_KEY
 # is that spec's key.
@@ -6322,7 +6366,14 @@ _talos_spec_state() {
     _SPEC_STATE=unread
     return 0
   fi
-  [ -n "$_stamp" ] || return 0
+  if [ -z "$_stamp" ]; then
+    # A stamp hidden only because the run's own login is unknown is unread.
+    if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] \
+       && [ -n "$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" 0 "" <<< "$_OUT" 2>/dev/null)" ]; then
+      _SPEC_STATE=unread
+    fi
+    return 0
+  fi
   read -r _SPEC_QA _stamp _stamp_mk _stamp_mt <<< "$_stamp"
   _OUT="$(_vcs view-issue "$_n" --spec 2>"$_e")"
   _RC=$?
@@ -9444,7 +9495,7 @@ _talos_budget_justified() {
 }
 
 # _talos_run_test_budget <pr> <issue> (#1374): the deterministic tests.budget
-# gate, only when a rule is set. Returns 0 when the PR's head is within budget
+# gate, only when a rule is set (a ratio of 0 counts as off). Returns 0 when the PR's head is within budget
 # or justified. The first over-budget result of a PR is one developer fix round
 # (`gate fix-round`, the `over` lines its findings) and returns 1. A second one,
 # in this run or a later one (the trusted marker comment on the PR), blocks the
@@ -9452,7 +9503,7 @@ _talos_budget_justified() {
 # or comment read that fails is `stop reason=state-unavailable`.
 _talos_run_test_budget() {
   local _pr="$1" _n="$2" _head _ok _lines _seen _sum="$_CFG_CACHE_DIR/test-budget.summary" _k _set=0
-  [ -z "$(cfg tests.budget.max_test_to_prod_ratio)" ] || _set=1
+  ! awk -v r="$(cfg tests.budget.max_test_to_prod_ratio)" 'BEGIN { exit !(r + 0 > 0) }' || _set=1
   for _k in forbid_ticket_named_files forbid_ticket_named_funcs browser_specs_only_for_journeys; do
     ! _talos_cfg_is "tests.budget.$_k" true || _set=1
   done
