@@ -176,13 +176,18 @@ def ac3():
         "status-line harness claims differ from the table: %s" % sorted(shown)
     line = re.search(r"^talos #7 stage: qa .*$", section, re.M).group(0)
     command = re.search(r"`(set -g status-right [^`]*)`", table["codex"][1]).group(1).replace("<TALOS_HOME>", "~/.talos")
+    bars = [n for n in nodes if "status-bar" in n.attrs.get("class", "").split()]
+    assert len(bars) == 1 and line in squash(bars[0].text()), "want one status-line mockup showing the real line"
+    tmux = [n for n in nodes if n.attrs.get("data-fallback") == "tmux"]
+    assert len(tmux) == 1, "want one tmux fallback block"
+    text = squash(tmux[0].text())
+    assert command in text and "bash ~/.talos/scripts/talos-status.sh --line" in text, "tmux and manual commands"
+    assert line not in text, "the tmux block shows the line as built in"
     for h, n in shown.items():
-        text = squash(n.text())
-        if table[h][0] == "wired":
-            assert line in text and "status-right" not in text, "%s mockup is not the real line" % h
-        else:
-            assert command in text and "bash ~/.talos/scripts/talos-status.sh --line" in text, "%s: tmux and manual commands" % h
-            assert line not in text, "%s shows the line as built in" % h
+        up = n
+        while up is not None and up is not tmux[0]:
+            up = up.parent
+        assert (up is not None) == (table[h][0] == "tmux"), "%s is listed under the wrong status-line group" % h
 
 def css_rules(css, inside=()):
     """(enclosing preludes, declarations) for every rule block."""
