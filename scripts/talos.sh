@@ -2948,7 +2948,7 @@ _talos_queue_stale() {
 
 # _talos_queue_poll [restart]: step 7 for the candidate _QR_SHA: ref-checks-required every
 # 30 s (times TALOS_RETRY_SLEEP_SCALE), at most _QR_POLLS calls (merge.queue_timeout_s
-# / 30, 120 by default). 0 green; 1 red, its stdout in _QR_RED; 3 (only with
+# / 30). 0 green; 1 red, its stdout in _QR_RED; 3 (only with
 # `restart`) stale while pending, see _talos_queue_stale. Exit 2 at the
 # last call is wait reason=candidate-timeout. Any other exit (#982) is a failed
 # lookup that counts as pending (`warn reason=checks-read-failed sha= attempt=`);
@@ -3322,10 +3322,12 @@ _talos_queue_pick() {
 }
 
 # _talos_queue_timeout_default <factor>: the candidate wait limit when
-# merge.queue_timeout_s is unset: the p90 (nearest rank) of the last 20
-# queue_batch_pass durations in the events log, times <factor>
-# (merge.queue_timeout_factor), at most 86400; 3600 with no measurement. A
-# duration under one 30 s poll was not a wait for CI and is not counted.
+# merge.queue_timeout_s is unset: the p90 (nearest rank) of this repo's last 20
+# queue_batch_pass durations in the events log (events.path may be shared),
+# times <factor> (merge.queue_timeout_factor), 900 to 86400; 3600 with fewer
+# than 5 measurements. A limit that is too low records no new duration, so one
+# fast pass must not set it. A duration under one 30 s poll was not a wait for
+# CI and is not counted.
 _talos_queue_timeout_default() {
   local _ep _log=""
   _ep="$(cfg events.path)"
@@ -3341,15 +3343,15 @@ try:
                 e = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(e, dict) and e.get("event") == "queue_batch_pass":
+            if isinstance(e, dict) and e.get("event") == "queue_batch_pass" and e.get("repo") == sys.argv[3]:
                 s = e.get("duration_s")
                 if type(s) is int and s >= 30:
                     seen.append(s)
 except OSError:
     pass
 d = sorted(seen[-20:])
-print(min(d[(9 * len(d) + 9) // 10 - 1] * int(sys.argv[2]), 86400) if d else 3600)
-' "$_log" "$1"
+print(max(900, min(d[(9 * len(d) + 9) // 10 - 1] * int(sys.argv[2]), 86400)) if len(d) >= 5 else 3600)
+' "$_log" "$1" "$(_talos_repo)"
 }
 
 _talos_queue_run() {
