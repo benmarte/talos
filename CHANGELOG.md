@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(spec): a PM spec with no `- [ ]` criteria checklist (plain bullets) is refused right after the PM (`criteria-missing`) instead of after a developer round, and the PM prompt shows the exact criterion line form.
 - fix(queue): a merge-queue member that no longer merges into the base after an earlier member's sync is now synced before its merge, instead of ending the pass `block reason=merge-failed`.
 - fix(run): when the login `next` runs as cannot be resolved, a spec stamp or QA approval by a login outside `markers.trusted_authors` now makes the PR's spec-stamp read unread (`wait reason=spec-stamp-unread`, retry it) instead of letting an older trusted stamp stand in for it; a refused lookup with `markers.trusted_authors` unset also fails closed.
 - fix(ui): `talos.sh settings` and `talos.sh ui` stop with `scripts-missing` when `talos_ui.py`, `talos_ui_live.py`, `talos_mission_control.py`, `talos_judge.py` or `talos_events.py` is absent, instead of failing with a Python traceback.
