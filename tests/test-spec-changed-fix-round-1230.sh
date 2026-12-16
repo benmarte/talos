@@ -747,6 +747,15 @@ state "$(pr 12 9 merge)"
 nx --issue 9
 check "action=merge pr=12 issue=9" "AC2 a refused identity ignores a stranger's QA approval"
 assert_not_contains "$(cat "$ERR")" "spec-stamp-unread" "AC2 and a refused identity prints no unread warning"
+# A refused lookup with no trusted author configured trusts nobody: a stamp
+# nothing could verify is unread as on main.
+refused_me
+MAXP=1 cfg
+stamp_old9 "$SPEC_OLD" > "$STUB_DIR/read-comments.12"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$UNREAD" "AC1 a refused identity with no trusted author reads the stamp unread"
+assert_contains "$(cat "$ERR")" "warn reason=spec-stamp-unread pr=12" "AC1 and a refused identity with no trusted author warns on stderr"
 
 # done qa PASS: QA passed the spec next asked it about, so the stamp moves to that
 # spec and QA is asked once.
