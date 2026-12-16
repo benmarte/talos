@@ -535,11 +535,22 @@ for aid, kind, i, a, b in parse_criteria(lines)[0]:
 # passes and `✘` fails. A trailing `12ms` (Vitest), `(5 ms)` (Jest), `(1.2m)`
 # or `(retry #N)` (Playwright) may be a suffix or the end of the test's own
 # name, so the line is matched with it and again after each strip: at most one
-# duration and one retry, in either order. LC_ALL=C: the marks and `›` are
-# matched as bytes, and stray bytes in the output stop no awk.
+# duration and one retry, in either order. A retry suffix whose removal still
+# matches the name (a covered describe block matches the tests under it) is
+# not a further result. LC_ALL=C: the marks and `›` are matched as bytes, and
+# stray bytes in the output stop no awk.
 _label_state() {
   [ -n "$1" ] || return 0
   NAME="$1" COUNT="${3:-}" LC_ALL=C awk '
+    function hits(l) { return index(" > " l " > ", want) > 0 }
+    function extra_retry(l,    t) {
+      t = l
+      if (sub(/[ \t]+[(]retry #[0-9]+[)]$/, "", t) && hits(t)) return 1
+      t = l
+      if (sub(/[ \t]+([0-9]+ms|[(][0-9]+([.][0-9]+)? ?(ms|s|m)[)])$/, "", t) &&
+          sub(/[ \t]+[(]retry #[0-9]+[)]$/, "", t) && hits(t)) return 1
+      return 0
+    }
     {
       s = $0; sub(/^[ \t]+/, "", s)
       if (match(s, /^--- (PASS|FAIL): /)) {
@@ -557,9 +568,9 @@ _label_state() {
         want = " > " name " > "
         timed = retried = 0
         for (;;) {
-          if (index(" > " label " > ", want)) {
+          if (hits(label)) {
             if (s ~ /^(×|✕|✘)/) failed = 1; else passed = 1
-            if (!retried) n++   # a retry is another attempt, not another result
+            if (!retried && !extra_retry(label)) n++   # a retry is another attempt, not another result
             break
           }
           if (!timed && sub(/[ \t]+([0-9]+ms|[(][0-9]+([.][0-9]+)? ?(ms|s|m)[)])$/, "", label)) timed = 1
