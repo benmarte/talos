@@ -191,7 +191,8 @@
     "adversarial": false,
     "docs": true,
     "planner": false,
-    "fix_on_first_findings": false
+    "fix_on_first_findings": false,
+    "followup_issues": false
   },
 
   "docs": {
