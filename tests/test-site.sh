@@ -5,7 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 python3 -I - <<'PY'
-import os, re, subprocess, sys
+import json, os, re, struct, subprocess, sys
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
 REPO = "https://github.com/benmarte/talos"
@@ -64,7 +65,11 @@ def loads(html):
     for n in Tree(html).root.walk():
         urls += [n.attrs[a] for a in ("src", "poster", "data") if a in n.attrs]
         urls += [p.split()[0] for p in n.attrs.get("srcset", "").split(",") if p.split()]
-        if n.tag == "link" or (n.tag in ("use", "image") and "href" in n.attrs):
+        if n.tag == "link":
+            rel = set(n.attrs.get("rel", "").lower().split())
+            if not (rel & {"canonical", "alternate", "sitemap", "author", "license", "help"}):
+                urls.append(n.attrs.get("href", ""))
+        elif n.tag in ("use", "image") and "href" in n.attrs:
             urls.append(n.attrs.get("href", ""))
         urls += css_loads(n.attrs.get("style", ""))
         if n.tag == "style":
@@ -106,8 +111,8 @@ def doc_link(href):
     return m.group(1) or "README.md", m.group(2)
 
 def ac1():
-    bad = '<img src="https://x.test/a.png"><link href="//x.test/a.css"><style>@import "http://x.test/b.css";a{background:url(https://x.test/c)}</style>'
-    assert len([u for u in loads(bad) if remote(u)]) == 4, "the detector misses a remote load"
+    bad = '<img src="https://x.test/a.png"><link href="//x.test/a.css"><link rel="canonical" href="https://x.test/page"><link rel="icon" href="//x.test/favicon.png"><style>@import "http://x.test/b.css";a{background:url(https://x.test/c)}</style>'
+    assert len([u for u in loads(bad) if remote(u)]) == 5, "the detector misses a remote load"
     hits = [u for u in all_loads() if remote(u)]
     assert not hits, "loads from another origin: %s" % hits
 
@@ -259,12 +264,84 @@ def ac5():
     weight = sum(os.path.getsize(p) for p in page)
     assert weight < 2 * 1024 * 1024, "page weight is %d bytes" % weight
 
+def png_size(path):
+    with open(path, "rb") as f:
+        head = f.read(24)
+    assert head[:8] == b"\x89PNG\r\n\x1a\n", "%s is not a PNG" % path
+    return struct.unpack(">II", head[16:24])
+
+def seo():
+    root = Tree(read("index.html")).root
+    nodes = list(root.walk())
+    meta, links = {}, []
+    for n in nodes:
+        if n.tag == "meta":
+            key = n.attrs.get("property") or n.attrs.get("name")
+            if key:
+                meta[key] = n.attrs.get("content", "")
+        elif n.tag == "link":
+            links.append(n)
+    canonical = "https://benmarte.github.io/talos/"
+    title = " ".join(squash(n.text()) for n in nodes if n.tag == "title").strip()
+    desc = meta.get("description", "")
+    assert 20 <= len(title) <= 70, "title length is %d" % len(title)
+    assert 50 <= len(desc) <= 170, "description length is %d" % len(desc)
+    assert meta.get("robots") == "index, follow", "robots meta"
+    assert any(n.attrs.get("name") == "theme-color" for n in nodes if n.tag == "meta"), "theme-color"
+    assert meta.get("og:type") == "website" and meta.get("og:site_name") == "Talos", "og basics"
+    assert meta.get("og:title") == title, "og:title must match title"
+    assert meta.get("og:description") == desc, "og:description must match description"
+    assert meta.get("og:url") == canonical, "og:url"
+    assert meta.get("og:image") == canonical + "img/og-card.png", "og:image"
+    assert meta.get("og:image:width") == "1200" and meta.get("og:image:height") == "630", "og:image size tags"
+    assert meta.get("og:image:type") == "image/png" and meta.get("og:image:alt"), "og:image details"
+    assert meta.get("twitter:card") == "summary_large_image", "twitter card"
+    assert meta.get("twitter:title") == title and meta.get("twitter:description") == desc, "twitter text"
+    assert meta.get("twitter:image") == canonical + "img/og-card.png" and meta.get("twitter:image:alt"), "twitter image"
+    rels = {}
+    for n in links:
+        rels.setdefault(n.attrs.get("rel", ""), []).append(n.attrs.get("href", ""))
+    assert rels.get("canonical") == [canonical], "canonical link: %s" % rels.get("canonical")
+    assert "favicon.svg" in rels.get("icon", []), "svg favicon link"
+    assert "favicon-32x32.png" in rels.get("icon", []) and "favicon-16x16.png" in rels.get("icon", []), "png favicon links"
+    assert "favicon.ico" in rels.get("icon", []), "ico favicon link"
+    assert rels.get("apple-touch-icon") == ["apple-touch-icon.png"], "apple touch icon link"
+    assert rels.get("manifest") == ["site.webmanifest"], "manifest link"
+    for p, size in (("favicon-16x16.png", (16, 16)), ("favicon-32x32.png", (32, 32)),
+                    ("apple-touch-icon.png", (180, 180)), ("img/icon-192.png", (192, 192)),
+                    ("img/icon-512.png", (512, 512)), ("img/og-card.png", (1200, 630))):
+        assert os.path.isfile(p), "missing %s" % p
+        assert png_size(p) == size, "%s is %s, want %s" % (p, png_size(p), size)
+    with open("favicon.ico", "rb") as f:
+        ico = f.read(6)
+    assert ico == b"\x00\x00\x01\x00\x03\x00", "favicon.ico is not a 3-image ICO"
+    manifest = json.loads(read("site.webmanifest"))
+    assert manifest.get("start_url") == canonical, "manifest start_url"
+    icons = {(i.get("src"), i.get("sizes")) for i in manifest.get("icons", [])}
+    assert ("img/icon-192.png", "192x192") in icons and ("img/icon-512.png", "512x512") in icons, "manifest icons"
+    robots = read("robots.txt")
+    assert "User-agent: *" in robots and "Allow: /" in robots, "robots.txt"
+    assert "Sitemap: " + canonical + "sitemap.xml" in robots, "robots sitemap"
+    tree = ET.fromstring(read("sitemap.xml"))
+    locs = [e.text for e in tree.findall("sm:url/sm:loc", {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"})]
+    assert locs == [canonical], "sitemap locs: %s" % locs
+    types = set()
+    for n in nodes:
+        if n.tag == "script" and n.attrs.get("type") == "application/ld+json":
+            block = json.loads(n.text())
+            for item in block.get("@graph", [block]):
+                types.add(item.get("@type"))
+                if item.get("@type") in ("WebSite", "SoftwareApplication"):
+                    assert item.get("url") == canonical, "JSON-LD url"
+    assert {"WebSite", "SoftwareApplication"} <= types, "JSON-LD types: %s" % sorted(types)
+
 failed = 0
 for label, check in (("AC1 loads nothing from another origin", ac1),
                      ("AC2 local files and doc anchors exist", ac2),
                      ("AC3 claims link to docs and lists match main", ac3),
                      ("AC4 motion is opt-in and content is in the HTML", ac4),
-                     ("AC5 no third-party library and under 2 MB", ac5)):
+                     ("AC5 no third-party library and under 2 MB", ac5),
+                     ("SEO metadata, icons and share card", seo)):
     try:
         check()
         print("ok   " + label)
