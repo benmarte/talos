@@ -286,11 +286,26 @@ def profile_json():
     assert text == json.dumps(data, indent=2), "the JSON is not formatted with a 2-space indent"
     plain = [k for k in blocks[0].kids if isinstance(k, str) and k.strip()]
     assert not plain, "JSON text outside a highlight span: %r" % plain[:3]
-    spans = [n for n in blocks[0].walk() if n.tag == "span"]
-    assert {n.attrs.get("class") for n in spans} <= {"j-key", "j-str", "j-num", "j-lit", "j-p"}, "unknown highlight class"
-    keys = {n.text() for n in spans if n.attrs.get("class") == "j-key"}
-    assert keys == {'"%s"' % k for k in ("agents", "profile", "fallback", "profiles", "claude", "mode", "model",
-                                       "roles", "security", "local", "runner")}, "keys are not all marked as keys"
+    def tokens(v):
+        if isinstance(v, (dict, list)):
+            items = v.items() if isinstance(v, dict) else enumerate(v)
+            yield "j-p", "{[" [isinstance(v, list)]
+            for i, (k, val) in enumerate(items):
+                if i:
+                    yield "j-p", ","
+                if isinstance(v, dict):
+                    yield "j-key", json.dumps(k)
+                    yield "j-p", ":"
+                yield from tokens(val)
+            yield "j-p", "}]" [isinstance(v, list)]
+        elif isinstance(v, str):
+            yield "j-str", json.dumps(v)
+        elif v is None or isinstance(v, bool):
+            yield "j-lit", json.dumps(v)
+        else:
+            yield "j-num", json.dumps(v)
+    spans = [(n.attrs.get("class"), n.text()) for n in blocks[0].walk() if n.tag == "span"]
+    assert spans == list(tokens(data)), "a JSON token has the wrong highlight class"
     section = main_doc("docs/reference.md").split("\n### Profiles\n")[1].split("\n### ")[0]
     example = re.search(r"```json\n(.*?)```", section, re.S).group(1)
     assert data == json.loads(example), "the profile example differs from docs/reference.md's"
