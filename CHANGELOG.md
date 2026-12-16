@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - change(queue): a merge-queue candidate now holds one PR by default (`merge.queue_batch`, was 3), and an unset `merge.queue_timeout_s` is your measured CI p90 times the new `merge.queue_timeout_factor` (default 2, never under 900 s), or 3600 s with fewer than 5 measurements in this repo. Set `merge.queue_batch: 3` to keep batching.
+- fix(run): `tests.budget.max_test_to_prod_ratio` of `0` with every other budget rule off now skips the test-budget gate, so the run no longer reads the PR diff for it or stops `state-unavailable` when that read fails.
 - fix(run): when the login `next` runs as cannot be read, a PR spec stamp that only that login would trust now counts as unread (`warn reason=spec-stamp-unread`; a merge waits, retry it) instead of as no stamp.
 - docs(readme): the notifications link in Why Talos, and the one in the reference contents, open the Notifications chapter of the reference, not the config key table.
 - fix: `(covered: <name>)` now finds Playwright list-reporter result lines (` › ` segments, `✓` pass, `✘` fail, `(1.2m)` and `(retry #N)` ignored), so a passing Playwright test is no longer `head=missing`.

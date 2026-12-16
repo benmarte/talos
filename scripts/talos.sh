@@ -9495,7 +9495,7 @@ _talos_budget_justified() {
 }
 
 # _talos_run_test_budget <pr> <issue> (#1374): the deterministic tests.budget
-# gate, only when a rule is set. Returns 0 when the PR's head is within budget
+# gate, only when a rule is set (a ratio of 0 counts as off). Returns 0 when the PR's head is within budget
 # or justified. The first over-budget result of a PR is one developer fix round
 # (`gate fix-round`, the `over` lines its findings) and returns 1. A second one,
 # in this run or a later one (the trusted marker comment on the PR), blocks the
@@ -9503,7 +9503,7 @@ _talos_budget_justified() {
 # or comment read that fails is `stop reason=state-unavailable`.
 _talos_run_test_budget() {
   local _pr="$1" _n="$2" _head _ok _lines _seen _sum="$_CFG_CACHE_DIR/test-budget.summary" _k _set=0
-  [ -z "$(cfg tests.budget.max_test_to_prod_ratio)" ] || _set=1
+  ! awk -v r="$(cfg tests.budget.max_test_to_prod_ratio)" 'BEGIN { exit !(r + 0 > 0) }' || _set=1
   for _k in forbid_ticket_named_files forbid_ticket_named_funcs browser_specs_only_for_journeys; do
     ! _talos_cfg_is "tests.budget.$_k" true || _set=1
   done
