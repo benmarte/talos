@@ -159,6 +159,7 @@ h3{font-size:19px;letter-spacing:-.01em}
 .slide{flex:0 0 100%;scroll-snap-align:start;min-width:0}
 .shot{background:#0b1220;border-bottom:1px solid var(--line)}
 .shot img{width:100%;aspect-ratio:4/3;object-fit:cover;object-position:top}
+.shot img.contain{object-fit:contain;object-position:center}
 .slide figcaption{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px;padding:16px 18px}
 .slide figcaption p{margin:0;font-size:13.5px;color:var(--muted);flex:1 1 260px}
 .controls{display:flex;align-items:center;justify-content:center;gap:16px;margin-top:14px}
