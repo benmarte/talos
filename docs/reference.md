@@ -282,6 +282,14 @@ claude plugin marketplace add benmarte/talos
 claude plugin install talos@talos
 ```
 
+### The landing page
+
+The landing page at <https://benmarte.github.io/talos/> lives on the orphan `site` branch of this repository. That branch shares no history with `main`, and its files are never copied onto `main`. A change to the site is a pull request that targets `site`, not `main`.
+
+`.github/workflows/pages.yml` on that branch runs `tests/test-site.sh` on every push and pull request to `site`. It fetches `origin/main` first, because the test checks the site's claims against `main`'s files with `git show origin/main:<file>`. On a push to `site`, once the test passes, the `deploy` job uploads the branch root with `actions/upload-pages-artifact` and publishes it with `actions/deploy-pages` to the `github-pages` environment. The repository owner enables Pages once: Settings → Pages → Source: GitHub Actions.
+
+Release checks cover the site. Before a release is tagged, check its feature list and screenshots against the release: every user-visible feature in the release is described, and each image still matches the page it shows. Fix gaps on `site`, taking screenshots from a neutral sandbox, since the repository is public.
+
 ### Upgrading from v0.26.0
 
 v0.27.0 rebuilds the dashboard as the Mission Control deck (#1359), makes it update live and load faster (#1415, #1414), lets a repo declare its own stage sequence (#1354), creates lanes on demand (#1309), and adds observers, test-bloat checks and measuring commands. Re-run `bash install.sh --global` on every machine that runs Talos, restart the Claude Code sessions, and restart `talos.sh ui` if it is running.
