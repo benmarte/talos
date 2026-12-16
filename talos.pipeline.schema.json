@@ -478,6 +478,11 @@
           "default": 1,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "queue_parallel": {
+          "type": "integer",
+          "default": 1,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
         "queue_branch_prefix": {
           "type": "string",
           "default": "talos/queue/",
