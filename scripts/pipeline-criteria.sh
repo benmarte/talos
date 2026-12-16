@@ -232,6 +232,7 @@
 #         spec-check: refused tests-line-refused: <the parser's reason and its fix>
 #         spec-check: refused tests-line-missing: <n> test criteria and no usable Tests: line (<fix>)
 #         spec-check: refused tests-line-open: name the file, QA runs no file left open: <the line>
+#         spec-check: refused criterion-multi-file: AC<n> names <k> Tests: files (<paths>): give each (test)/(same) criterion exactly one test file
 #       Each refusal is one line and says how to fix it: a note beside the list
 #       moves to its own line, a path holds letters, digits and _ . / - ( ) [ ],
 #       the paths go on the `Tests:` line or in a bullet list right under a bare
@@ -241,6 +242,10 @@
 #       file open (`developer's choosing`, `developer's choice`, `new or existing
 #       file`, any case); every test criterion's file is on the `Tests:` line.
 #       Other sections (Files likely to change) are not scanned (#752).
+#       criterion-multi-file (#1479): the `Tests:` paths named on a (test)/(same)
+#       criterion's own line, or on a line outside the `Tests:` block that names
+#       that one id and no other. A path is named in full, or by a basename no
+#       other `Tests:` path shares. Two or more for one id is refused.
 #       No id-collision refusal (#1303, was #975): a criterion is a case inside the
 #       feature's existing test, so a `Tests:` file that already labels `AC<n>` is
 #       the normal shape, not a fault. A collision is a scope question and belongs
@@ -873,6 +878,7 @@ sys.stdout.write(text)
 
 # The spec on stdin -> its `Tests:` items as data, one record per line:
 #   P<TAB>path  F<TAB>filter  B<TAB>reason (refused)  N (no usable Tests: line)
+#   L<TAB>index (0-based) of the Tests line or a line of its list
 #   O<TAB>line (the Tests line or a line of its list leaves a test file open)
 # Nothing here executes anything; a value is a path or a filter or refused.
 _QA_TESTS_PY='
@@ -915,6 +921,8 @@ for i, l in enumerate(lines):
             rest += " " + m2.group(1).strip()
             block.append(l2)
         break
+for k in range(len(block)):
+    print("L\t%d" % (i + k))
 for b in block:
     if OPEN_RE.search(b):
         print("O\t" + show(b.strip()))
@@ -974,17 +982,18 @@ for f in filters:
 
 # _tests_line SPEC: the spec's `Tests:` line through _QA_TESTS_PY, the one parse
 # qa-run and spec-check share (#594). It sets the caller's paths, filters,
-# refused (the parser's reason), found and open_line (a Tests-line text that
-# leaves a test file open, #648).
+# refused (the parser's reason), found, open_line (a Tests-line text that
+# leaves a test file open, #648) and block (the indexes of the lines it read).
 _tests_line() {
   local tag val
-  paths=(); filters=(); refused=""; found=0; open_line=""
+  paths=(); filters=(); refused=""; found=0; open_line=""; block=""
   while IFS="$(printf '\t')" read -r tag val; do
     case "$tag" in
       P) paths+=("$val"); found=1 ;;
       F) filters+=("$val"); found=1 ;;
       B) refused="$val" ;;
       O) open_line="$val" ;;
+      L) block="$block $val" ;;
     esac
   done <<EOF
 $(python3 -I -c "$_QA_TESTS_PY" < "$1")
@@ -1005,6 +1014,29 @@ _regression_line() {
   done <<EOF
 $(python3 -I -c "$_QA_TESTS_PY" Regression < "$1")
 EOF
+}
+
+# _multi_file SPEC BLOCK PATH...: `AC<n> names <k> Tests: files (...)` for the
+# first (test)/(same) criterion tied to two or more PATHs (#1479), else nothing.
+# BLOCK is the line indexes of the `Tests:` line and its list. Text only.
+_multi_file() {
+  python3 -I -c "$_KIND_PY
+lines = open(sys.argv[1], encoding='utf-8', errors='replace').read().splitlines()
+block = {int(i) for i in sys.argv[2].split()}
+paths = sys.argv[3:]
+bases = [p.rsplit('/', 1)[-1] for p in paths]
+def named(path, base, text):
+    names = [path] if bases.count(base) > 1 else [path, base]
+    return any(re.search(r'(?<![A-Za-z0-9_./-])' + re.escape(n) + r'(?![A-Za-z0-9_./-])', text) for n in names)
+ids = [set(re.findall(r'(?<![A-Za-z0-9_])AC[0-9]+(?![A-Za-z0-9_])', ln)) for ln in lines]
+for aid, kind, i, _, _ in parse_criteria(lines)[0]:
+    if kind not in ('test', 'same'):
+        continue
+    own = [ln for k, ln in enumerate(lines) if k == i or (k not in block and ids[k] == {aid})]
+    hit = [p for p, b in zip(paths, bases) if any(named(p, b, ln) for ln in own)]
+    if len(hit) > 1:
+        print('%s names %d Tests: files (%s)' % (aid, len(hit), ', '.join(hit)))
+        break" "$@"
 }
 
 # spec-check FILE (#594): the `Tests:` line first, then the test criteria it
@@ -1034,7 +1066,7 @@ cmd_spec_check() {
 
 # _spec_check_file FILE: the verdict line of spec-check on a regular file.
 _spec_check_file() {
-  local spec="$1" paths filters refused found n_test open_line
+  local spec="$1" paths filters refused found n_test open_line block multi
   _tests_line "$spec"
   if [ -n "$refused" ]; then
     echo "spec-check: refused tests-line-refused: $refused"
@@ -1051,6 +1083,15 @@ _spec_check_file() {
   if [ "$found" -eq 0 ]; then
     if [ "$n_test" -gt 0 ]; then
       echo "spec-check: refused tests-line-missing: $n_test test criteria and no usable Tests: line (put the test paths on the Tests: line or in a bullet list right under it)"
+      return 1
+    fi
+  fi
+  # #1479: a criterion spanning test files fails red-check after a whole
+  # developer round; refuse it here.
+  if [ "${#paths[@]}" -gt 1 ]; then
+    multi="$(_multi_file "$spec" "$block" "${paths[@]}")"
+    if [ -n "$multi" ]; then
+      echo "spec-check: refused criterion-multi-file: $multi: give each (test)/(same) criterion exactly one test file"
       return 1
     fi
   fi
