@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- change(queue): a merge-queue candidate now holds one PR by default (`merge.queue_batch`, was 3), and an unset `merge.queue_timeout_s` is your measured CI p90 times the new `merge.queue_timeout_factor` (default 2), or 3600 s with no measurement. Set `merge.queue_batch: 3` to keep batching.
 - docs(readme): the README links the website (https://benmarte.github.io/talos/), says up front what Talos does with a queued issue, and adds a Why Talos section; nothing existing was changed.
 - fix(ui): the Fleet page's project dropdown (and its search) opens each project's dashboard instead of its Settings page, and in Buzz a profile button in a framed map opens the served dashboard, where the switch works. Restart `talos.sh ui` and load `~/.talos/buzz-plugin` in Buzz again.
 - fix(run): `next` no longer answers `merge` when the PR's spec stamp or the issue's spec cannot be read (`wait reason=spec-stamp-unread`, retry it), and a PR waiting for a human merge now gets the changed-spec checks too: its wait line names `pr=` and `issue=`, and a changed spec sends it back to the developer or QA.

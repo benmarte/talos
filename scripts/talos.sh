@@ -3321,6 +3321,37 @@ _talos_queue_pick() {
   done 4<<< "$_QFRESH"
 }
 
+# _talos_queue_timeout_default <factor>: the candidate wait limit when
+# merge.queue_timeout_s is unset: the p90 (nearest rank) of the last 20
+# queue_batch_pass durations in the events log, times <factor>
+# (merge.queue_timeout_factor), at most 86400; 3600 with no measurement. A
+# duration under one 30 s poll was not a wait for CI and is not counted.
+_talos_queue_timeout_default() {
+  local _ep _log=""
+  _ep="$(cfg events.path)"
+  case "$_ep" in /*) ;; *) ! _events_path_leaves_common "$_ep" || _ep="" ;; esac
+  [ -z "$_ep" ] || _log="$(_events_log_path)" || _log=""
+  python3 -I -c '
+import json, sys
+seen = []
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("event") == "queue_batch_pass":
+                s = e.get("duration_s")
+                if type(s) is int and s >= 30:
+                    seen.append(s)
+except OSError:
+    pass
+d = sorted(seen[-20:])
+print(min(d[(9 * len(d) + 9) // 10 - 1] * int(sys.argv[2]), 86400) if d else 3600)
+' "$_log" "$1"
+}
+
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0=""
   local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _ej=0
@@ -3340,6 +3371,15 @@ _talos_queue_run() {
   # merge.queue_timeout_s (#946): 30-86400 digits, never a "no wait"; at most 5
   # digits and base 10 so a leading zero or a huge number cannot slip past.
   _tmo="$(cfg merge.queue_timeout_s)"
+  # Unset: derived from the measured CI time; the factor (1-100) is judged only then.
+  if [ -z "$_tmo" ]; then
+    _n="$(cfg merge.queue_timeout_factor)"
+    if ! { _talos_isnum "$_n" && [ "${#_n}" -le 3 ] && [ $((10#$_n)) -ge 1 ] && [ $((10#$_n)) -le 100 ]; }; then
+      printf 'talos: merge.queue_timeout_factor must be an integer from 1 to 100 -- got: %s\n' "$_n" >&2
+      _talos_stop config-unreadable
+    fi
+    _tmo="$(_talos_queue_timeout_default $((10#$_n)))"
+  fi
   if ! { _talos_isnum "$_tmo" && [ "${#_tmo}" -le 5 ] && [ $((10#$_tmo)) -ge 30 ] && [ $((10#$_tmo)) -le 86400 ]; }; then
     printf 'talos: merge.queue_timeout_s must be an integer from 30 to 86400 (seconds) -- got: %s\n' "$_tmo" >&2
     _talos_stop config-unreadable

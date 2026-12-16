@@ -475,7 +475,7 @@
         },
         "queue_batch": {
           "type": "integer",
-          "default": 3,
+          "default": 1,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
         "queue_branch_prefix": {
@@ -485,7 +485,11 @@
         },
         "queue_timeout_s": {
           "type": "integer",
-          "default": 3600,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json. Derived at runtime; the table states no default."
+        },
+        "queue_timeout_factor": {
+          "type": "integer",
+          "default": 2,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
         "queue_retry": {
