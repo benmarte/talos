@@ -90,6 +90,13 @@ assert_eq "" "$(filed)" "AC3 unset: FOLLOW-UP lines file no issue"
 assert_eq "57 followups-security" "$(cat "$STUB_DIR/upserts" 2> /dev/null)" "AC3 one PR comment is upserted"
 assert_contains "$(cat "$STUB_DIR/pr.followups-security" 2> /dev/null)" "- (security, follow-up) c.sh:3 — note" "AC3 the comment holds the note"
 
+# The verb is stubbed above, so ask the real one whether it takes each marker.
+for r in reviewer security adversarial; do
+  printf 'note\n' | bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" --dry-run \
+    upsert-pr-comment 57 --marker "followups-$r" --body-file - > /dev/null 2>&1
+  assert_eq "0" "$?" "AC3 pipeline-vcs.sh accepts marker followups-$r"
+done
+
 reset true
 dn reviewer CHANGES 'PRE-EXISTING: a.sh:1 — old one' 'FOLLOW-UP: c.sh:3 — note'
 dn security FINDINGS 'FOLLOW-UP: d.sh:4 — other note'
