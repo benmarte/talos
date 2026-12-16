@@ -3056,7 +3056,7 @@ _talos_queue_speculate() {
       read -r _b _s <<< "$_old"
     else
       if [ -n "$_QR_PRE" ]; then
-        _talos_queue_precheck "$_csv" || break
+        _talos_queue_precheck "$_csv" speculative || break
         _s="$_QR_PRE_SHA"
       else
         _s="$(git -C "$_QR_WT" rev-parse HEAD 2>/dev/null)"
@@ -3286,11 +3286,12 @@ print("exit %d" % (rc if rc >= 0 else 128 - rc))
 # _QR_PRE_RC and the last output lines in $_CFG_CACHE_DIR/precheck.out. A run over
 # the time limit is wait reason=precheck-timeout, never a pass; a run that cannot
 # be judged is wait reason=candidate-unverified. A stop request is honoured and the
-# remote lock renewed on both sides of the run.
+# remote lock renewed on both sides of the run. With `speculative` (#1467) none of
+# the three ends the pass, which has a healthy candidate ahead: each returns 1.
 _talos_queue_precheck() {
   local _res
   _QR_PRE_SHA="$(git -C "$_QR_WT" rev-parse HEAD 2>/dev/null)"
-  [[ "$_QR_PRE_SHA" =~ ^[0-9a-f]{40}$ ]] || _talos_queue_end wait candidate-unverified
+  [[ "$_QR_PRE_SHA" =~ ^[0-9a-f]{40}$ ]] || { [ "${2:-}" != speculative ] || return 1; _talos_queue_end wait candidate-unverified; }
   _talos_queue_stop_check
   _talos_qlock_renew
   _res="$(TALOS_WORKTREE_PATH="$_QR_WT" python3 -I -c "$_TALOS_PRECHECK_PY" "$_QR_WT" "$_QR_PRE" "$_QR_PRE_S" \
@@ -3303,8 +3304,8 @@ _talos_queue_precheck() {
       _QR_PRE_RC="${_res#exit }"
       _talos_emit precheck "fail prs=$1 exit=$_QR_PRE_RC"
       return 1 ;;
-    timeout) _talos_queue_end wait precheck-timeout ;;
-    *) _talos_queue_end wait candidate-unverified ;;
+    timeout) [ "${2:-}" != speculative ] || return 1; _talos_queue_end wait precheck-timeout ;;
+    *) [ "${2:-}" != speculative ] || return 1; _talos_queue_end wait candidate-unverified ;;
   esac
 }
 
