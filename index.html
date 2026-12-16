@@ -69,7 +69,7 @@
       Talos
     </a>
     <div class="nav-links">
-      <a href="#agnostic">Agnostic</a><a href="#how">How it works</a><a href="#safe">Safety</a><a href="#work">See it work</a><a href="#profiles">Profiles</a><a href="#resume">Stop &amp; resume</a><a href="#start">Get started</a>
+      <a href="#agnostic">Agnostic</a><a href="#how">How it works</a><a href="#safe">Safety</a><a href="#work">See it work</a><a href="#profiles">Profiles</a><a href="#resume">Stop &amp; resume</a><a href="#teams">Teams</a><a href="#start">Get started</a>
     </div>
     <a class="btn" href="https://github.com/benmarte/talos">GitHub ↗</a>
   </div>
@@ -401,11 +401,42 @@ set -g status-interval 5</pre>
   </div>
 </section>
 
+<section id="teams">
+  <div class="wrap" data-claim>
+    <div class="prof-grid">
+      <div>
+        <div class="eyebrow">07 — Teams</div>
+        <h2>Many people, one repo, no collisions.</h2>
+        <p class="lead">Everyone runs Talos with their own login. The issue assignee is the lock: your runs work only on issues assigned to you and never touch anyone else's.</p>
+        <p class="note">Two sessions of the same person are kept apart too, by a per-issue lease.</p>
+        <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#multi-user-claims">Multi-user claims</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#parallel-runs-and-locking">Parallel runs and locking</a></p>
+      </div>
+      <figure class="mock team-mock">
+        <figcaption><b>Your view of a shared repo</b><small>talos.sh state --summary</small></figcaption>
+        <div class="mock-code">
+          <pre data-summary>where=in flight: PR #58 (#42) at reviewer
+where=waiting: nothing
+where=next: dispatch reviewer on PR #58 (#42)
+<span class="hl">where=theirs: #44 (@ana), #48 (@sam)</span>
+where=unassigned: #60</pre>
+        </div>
+      </figure>
+    </div>
+    <ul class="state-grid">
+      <li class="state-card"><b>The assignee is the lock</b><p><code>talos.sh claim 42</code> assigns an issue to you and reads it back. If two people claim at once, the lowest login keeps it. No label or file is added.</p></li>
+      <li class="state-card"><b>Their work stays theirs</b><p>Runs and sweeps act only on your issues and their PRs. An unassigned issue waits until someone claims it; no one's Talos grabs it first.</p></li>
+      <li class="state-card"><b>One merge queue across machines</b><p>With <code>merge.queue_lock: remote</code>, a lock ref on origin lets one queue pass run at a time. A crashed holder's lock expires.</p></li>
+      <li class="state-card"><b>Shared config, your own setup</b><p>Keep <code>issues.assignee: self</code> in the committed config. Per-project user overrides hold each person's profiles on their own machine.</p></li>
+    </ul>
+    <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#merge-queue">Merge queue</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#per-project-user-overrides">Per-project user overrides</a></p>
+  </div>
+</section>
+
 <section id="notifications">
   <div class="wrap">
     <div class="notif-band" data-claim>
       <div>
-        <div class="eyebrow">07 — Notifications</div>
+        <div class="eyebrow">08 — Notifications</div>
         <h2>Ping the room when work moves.</h2>
         <p class="lead">Send pipeline events to chat or to a command of your own, filtered by event and threaded per issue where the platform allows.</p>
         <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#notifications">Notifications</a></p>
@@ -425,7 +456,7 @@ set -g status-interval 5</pre>
   <div class="wrap">
     <div class="sec-head" data-claim>
       <div>
-        <div class="eyebrow">08 — Get started</div>
+        <div class="eyebrow">09 — Get started</div>
         <h2>Install, then queue an issue.</h2>
         <p class="lead">Needs <code>bash</code>, <code>git</code>, <code>python3</code> and your tracker's CLI. Nothing stays resident between runs.</p>
       </div>
