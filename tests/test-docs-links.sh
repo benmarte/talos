@@ -58,6 +58,22 @@ TALOS_PYlnk9Hx3Vt6Bd
 out="$(cd "$TALOS_ROOT" && python3 -I -c "$LINK_PY")"
 assert_eq "" "$out" "every relative markdown link resolves"
 
+# The checker against a fixture: GitHub numbers repeated headings -1, -2, ...
+FIX="$(safe_mktemp_dir "${TMPDIR:-/tmp}/talos-links.XXXXXX")" || exit 1
+trap 'rm -rf "${FIX:?}"' EXIT
+: > "$FIX/CHANGELOG.md"
+: > "$FIX/CLAUDE.md"
+printf '## Same\n\n### Same\n' > "$FIX/twice.md"
+printf '## Same\n\n```\n## Same\n```\n\n## Same\n' > "$FIX/fenced.md"
+refused() {  # $1=target file -> the fragments the checker refuses
+  printf '[a](%s#same) [b](%s#same-1) [c](%s#same-2)\n' "$1" "$1" "$1" > "$FIX/README.md"
+  (cd "$FIX" && python3 -I -c "$LINK_PY")
+}
+assert_eq "README.md: twice.md#same-2 -> no heading #same-2 in twice.md" \
+  "$(refused twice.md)" "AC1 a repeated heading is linked as #slug-1, and no further"
+assert_eq "README.md: fenced.md#same-2 -> no heading #same-2 in fenced.md" \
+  "$(refused fenced.md)" "AC2 a heading inside a fence does not count toward the numbering"
+
 stale="$(cd "$TALOS_ROOT" && grep -rIl 'user-guide\.md' README.md CLAUDE.md docs/reference.md skills agents templates scripts install.sh tests talos.pipeline.json.example 2>/dev/null | grep -v '^tests/test-docs-links.sh$' || true)"
 assert_eq "" "$stale" "nothing references the removed docs/user-guide.md"
 
