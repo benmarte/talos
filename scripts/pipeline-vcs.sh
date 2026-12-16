@@ -12459,8 +12459,9 @@ if [ "$VERB" = "upsert-pr-comment" ]; then
   # each stage upserts its own comment instead of overwriting the last one.
   if [ "$_uc_known" != true ]; then
     case "$_uc_marker" in
-      observer-findings-*)
+      observer-findings-*|followups-*)  # followups: the review notes (#1498)
         _uc_suffix="${_uc_marker#observer-findings-}"
+        _uc_suffix="${_uc_suffix#followups-}"
         case " ${TALOS_ROLES[*]:-} " in
           *" $_uc_suffix "*) _uc_known=true ;;
         esac ;;
