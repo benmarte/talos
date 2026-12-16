@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(run): when the login `next` runs as cannot be read, a PR spec stamp that only that login would trust now counts as unread (`warn reason=spec-stamp-unread`; a merge waits, retry it) instead of as no stamp.
+- docs(readme): the notifications link in Why Talos, and the one in the reference contents, open the Notifications chapter of the reference, not the config key table.
 - fix: `(covered: <name>)` now finds Playwright list-reporter result lines (` › ` segments, `✓` pass, `✘` fail, `(1.2m)` and `(retry #N)` ignored), so a passing Playwright test is no longer `head=missing`.
 - docs(site): Talos has a landing page at https://benmarte.github.io/talos/, built on the orphan `site` branch, whose `pages.yml` workflow tests it and deploys it to GitHub Pages; the reference says how, and that release checks cover it.
 - docs(readme): the README links the website (https://benmarte.github.io/talos/), says up front what Talos does with a queued issue, and adds a Why Talos section; nothing existing was changed.
