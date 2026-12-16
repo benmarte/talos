@@ -23,8 +23,9 @@ scripts/pipeline-vcs.sh read-comments <N>` returns the thread. Then read the rel
 issue comment starting
 `**PM spec:** ...` with:
 - **Goal** (one sentence).
-- **Acceptance criteria** (checklist). Number each with a stable id (`AC<n>`:
-  `AC1`, `AC2`, ...) and end it with a marker: `(test)` when a test can prove it,
+- **Acceptance criteria** (checklist). Each line is
+  `- [ ] AC1 (test) <criterion>` (a plain bullet is not read), with a stable id
+  `AC<n>` and a marker: `(test)` when a test can prove it,
   `(same: <why>)` when it pins behaviour that must not change,
   `(covered: <names>)` when existing tests prove it (comma-separated: `ok`
   label, Go `--- PASS:` path, Jest name, whole Vitest ` > ` segments; QA checks

@@ -233,6 +233,7 @@
 #         spec-check: refused tests-line-missing: <n> test criteria and no usable Tests: line (<fix>)
 #         spec-check: refused tests-line-open: name the file, QA runs no file left open: <the line>
 #         spec-check: refused criterion-multi-file: AC<n> names <k> Tests: files (<paths>): give each (test)/(same) criterion exactly one test file
+#         spec-check: refused criteria-missing: no criteria checklist (<the line form>)
 #       Each refusal is one line and says how to fix it: a note beside the list
 #       moves to its own line, a path holds letters, digits and _ . / - ( ) [ ],
 #       the paths go on the `Tests:` line or in a bullet list right under a bare
@@ -1086,6 +1087,11 @@ _spec_check_file() {
   _tests_line "$spec"
   if [ -n "$refused" ]; then
     echo "spec-check: refused tests-line-refused: $refused"
+    return 1
+  fi
+  # #1495: spec-usable would refuse this after a whole developer round.
+  if ! cmd_ids "$spec" >/dev/null 2>&1; then
+    echo "spec-check: refused criteria-missing: no criteria checklist (write each criterion as \`- [ ] AC1 (test) <criterion>\`)"
     return 1
   fi
   n_test="$(cmd_ids "$spec" 2>/dev/null | awk '$2 != "prose"' | wc -l | tr -d ' ')"
