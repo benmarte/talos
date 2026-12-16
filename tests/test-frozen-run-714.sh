@@ -534,6 +534,32 @@ commit_all "feat(#7): greet"
 spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 opens (covered: greet › Fleet › opens)' '' "$TL"; qa_run
 assert_contains "$OUT" "qa-run: verdict PASS" "AC65 qa-run: Playwright retry lines at red are not owed by the frozen run"
 
+# A covered describe block matches every test under it: its retry lines are
+# attempts of one test, not further results.
+from_base
+cat > tests/test-greet.sh <<'TALOS_X7mQ2vR9pL4wZk'
+#!/usr/bin/env bash
+rc=0
+has() { grep -q "$1" feature.txt 2>/dev/null; }
+if has hello; then
+  echo "  ok  AC1 greet prints hello"
+  echo "  ✓ greet › Fleet › opens (5ms)"
+  echo "  ✓ greet › Fleet › closes (5ms)"
+else
+  echo "FAIL  AC1 greet prints hello"; rc=1
+  for r in "" " (retry #1)" " (retry #2)"; do echo "  ✘ greet › Fleet › opens$r (5ms)"; done
+  echo "  ✓ greet › Fleet › closes (5ms)"
+fi
+has legacy || { echo "FAIL  greet reads the old config"; exit 2; }
+exit $rc
+TALOS_X7mQ2vR9pL4wZk
+commit_all "test(#7): AC1 (red first)"
+printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\necho "  ✓ greet › Fleet › opens (5ms)"\necho "  ✓ greet › Fleet › closes (5ms)"\n' > tests/test-greet.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 opens (covered: greet › Fleet)' '' "$TL"; qa_run
+assert_contains "$OUT" "qa-run: verdict PASS" "AC65 qa-run: Playwright retry lines in a covered describe block are not owed by the frozen run"
+
 # The last segment is matched as a word: \`validConfig\` is not the test \`valid\`,
 # which lives in a file the PR did not change.
 from_base
