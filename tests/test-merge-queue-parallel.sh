@@ -156,6 +156,14 @@ assert_eq "a12.txt a13.txt |0" "$(merged_files)|$(left_branches)" "AC2 batch 2: 
 # ── AC4: the eject comment of the culprit links the failing CI run ────────────
 assert_contains "$(cat "$STUB_DIR/bodies")" "https://ci.example/run/77" "AC4 the eject comment links the failing run"
 
+# A speculative cut whose precheck cannot finish ends the chain, not the pass:
+# the candidate ahead of it still merges.
+q_reset; q_cfg ', "queue_parallel": 2, "queue_precheck": "test ! -f a12.txt || sleep 9", "queue_precheck_timeout_s": 1'
+q_three; checks_hook
+qr
+assert_eq "a11.txt " "$(merged_files)" "AC2 a speculative precheck timeout leaves the PR ahead to merge"
+assert_contains "$OUT" "reason=precheck-timeout" "AC2 the PR that times out at the front is still reported"
+
 # ── AC3: unset: one candidate at a time ──────────────────────────────────────
 q_reset; q_cfg; q_three; checks_hook
 qr
