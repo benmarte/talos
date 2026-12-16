@@ -360,7 +360,7 @@ New: the merge queue ([Merge queue](#merge-queue)). It is off by default (`merge
 - `merge.queue_ci: candidate` lets a reviewed PR join a batch without its own CI run. The PR stays a draft until the queue merges it, and the candidate's run is its only CI gate. It needs `pr.draft`, `roles.qa`, and either an unprotected base or one whose required checks admins may bypass (`base-protection` answers `checks-bypass`) (#1081).
 - `merge.queue_solo_labels` and `merge.queue_solo_paths` keep PRs such as migrations out of shared batches (#1082). `merge.generated_paths` and `merge.generate_command` regenerate a conflicting generated file instead of sending the PR to a developer (#1083).
 - `merge.queue: github` enqueues in GitHub's native merge queue where the plan offers one.
-- Other queue keys: `merge.queue_batch` (default 1) and `merge.queue_timeout_s` (default: the measured CI p90 times `merge.queue_timeout_factor`, default 2, else 3600; see [Merge queue](#merge-queue), step 7).
+- Other queue keys: `merge.queue_batch` (default 3 in v0.23.0, now 1) and `merge.queue_timeout_s` (default 3600 in v0.23.0; now the measured CI p90 times `merge.queue_timeout_factor`, default 2, else 3600; see [Merge queue](#merge-queue), step 7).
 
 Other changes: a GitHub rate limit is now a `wait reason=rate-limited`, not a failure. Routing makes far fewer API calls. `run` waits for CI in code before QA, and a QA `ci-pending` verdict is a wait. `pipeline-lock.sh` claims with an exclusive file create, because `mkdir` is not atomic on Ubuntu 26.04. `merge-pr --sha` refuses to merge a head that moved after the gate. `rerun-ci` re-runs only each workflow's newest run (#1077). Every change is listed in [CHANGELOG.md](../CHANGELOG.md).
 
