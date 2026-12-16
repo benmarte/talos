@@ -37,7 +37,7 @@ Paths such as `scripts/talos.sh` are relative to the Talos install (`~/.talos` a
 
 **`stop reason=issue-closed issue=<n>` (exit 0).** The driver routes from the state it read at the top of the pass, and another lane's merge queue can merge this issue's PR and close the issue while the run goes on. Right before every stage dispatch `talos.sh run` reads the issue again (one `view-issue`) and, when the dispatch names a PR, the PR (`pr-state`, GitHub). An issue that reads closed, or a PR that reads merged, ends the run on that stop line: nothing is dispatched, no attempt is recorded, no label is added (the issue is not left `pipeline:blocked`) and the run's lease is released. A read that fails prints one `warn reason=pre-dispatch-unread` and the dispatch goes on as before.
 
-Verbs: `env`, `state [--summary]`, `next [--issue N]`, `prompt`, `done`, `gate fix-round|merge`, `docs-gate`, `post-merge`, `sweep`, `summary`, `claim`, `lease prune`, `evidence prune`, `queue list|run`, `map`, `ui`, `run`. (`map --refresh` is described under Project map; `queue` under [Merge queue](#merge-queue).)
+Verbs: `env`, `state [--summary]`, `next [--issue N]`, `prompt`, `done`, `gate fix-round|merge`, `docs-gate`, `post-merge`, `sweep`, `summary`, `claim`, `lease prune`, `evidence prune`, `queue list|status|run`, `map`, `ui`, `run`. (`map --refresh` is described under Project map; `queue` under [Merge queue](#merge-queue).)
 
 ### Stages
 
@@ -2027,15 +2027,29 @@ The queue lives on the provider, one marker comment per PR, so it survives a res
 **Approved and waiting to merge into `<base_branch>`.** Talos merges it by itself when its turn comes.
 
 queue: base=<base_branch> head=<40-hex PR head> eligible=<UTC YYYY-MM-DDTHH:MM:SSZ>
+State: queued, position <n>.
 
 <!-- talos:queue -->
 ```
+
+A PR has this one comment for its whole stay in the queue: it is edited in place, never posted again, and its `State:` line says where the PR is (#1468):
+
+| `State:` line | Written by |
+|---|---|
+| `queued, position <n>.` | `gate merge` at enqueue; `queue run` when a position changes or a candidate is dropped unmerged. The position is left out when the queue cannot be read at enqueue |
+| ``building, position <n>, in candidate `<branch>`.`` and a `CI` link | `queue run`, once the candidate that holds the PR is pushed (a speculative one too). The link is the candidate commit's checks page, built from `origin`'s configured URL without any credential in it; a remote with no web page of a known shape has no link |
+| `merged.` | `queue run`, after the merge (the first line of the comment then reads `Merged into ...`) |
+| `ejected. Reason:` | `queue run`, followed by the failing check or the precheck output (see the red-candidate steps below) |
+
+A failed edit inside `queue run` is `warn reason=queue-comment-failed pr=<n>` and the pass goes on. A pass that is killed can leave `building` on a comment until the next pass rewrites it.
 
 `eligible` is when the PR became eligible at that head; the queue is FIFO by it. A PR's state is the newest comment of a trusted author (`markers.trusted_authors` and the authenticated login, as for every marker) whose last line, past the cloud-session footer, is the marker; anyone else's copy is ignored. A marker at the current head and base is left alone (no write, no event); a missing one, or one for another head or base, is written with a new `eligible` time and logged as a `queue_enqueue` event (role `orchestrator`, with the PR, the head sha and `ci`: `pr` or `candidate`, the effective [`merge.queue_ci`](#mergequeue_ci-candidate)) through `hooks.post_stage` and the events log.
 
 The queue fails closed. A trusted marker without exactly one well-formed `queue:` line (none, two, a head that is not 40 lowercase hex, a time that does not parse) or a failed write (`upsert-pr-comment` exit 1) is `verdict=wait reason=queue-state-unverified`, with nothing written. A failed comment read is `stop reason=comments-unreadable`, an unresolvable trust set `stop reason=trust-unverified`, and a provider without the verb `stop reason=unsupported-verb:upsert-pr-comment`. None of them merges.
 
 `talos.sh queue list` reads the queue back: the open PRs on `base_branch` (`list-prs`), then `pr-head` and `read-comments` for each. It prints one `queued pr=<n> head=<sha> eligible=<ts>` line per PR whose trusted marker names its current head and the base, oldest `eligible` first and a tie by PR number, and nothing for an empty queue. A PR with no marker or a marker for an older head is left out. Any failed read or a corrupt marker prints one lone `stop reason=queue-state-unverified` (exit 1), never part of the queue.
+
+`talos.sh queue status` reads the same queue and adds each comment's `State:` line: one `position=<n> pr=<n> state=<queued|building> candidate=<branch|->` line per queued PR, in queue order, where `candidate` is the branch the PR rides in while `building` and `-` otherwise. It writes nothing and fails as `queue list` does.
 
 ##### The batch runner: `talos.sh queue run`
 

@@ -125,13 +125,18 @@ has_line() { grep -qx -- "$1" <<< "$OUT"; }
 assert_line() { if has_line "$2"; then pass "$1"; else fail "$1" "no line '$2' in: $(printf '%s' "$OUT" | tr '\n' '|')"; fi; }
 merge_order() { journal | grep -oE '^vcs merge-pr [0-9]+' | tr '\n' '>' | sed 's/>$//'; }
 cand_sets() { sed 's/ [0-9a-f]*$//' "$STUB_DIR/cands" 2>/dev/null | tr '\n' ',' | sed 's/,$//'; }
-# upsert_body <pr>: the body of the upsert-pr-comment call on <pr>, as posted (the
-# verb appends a blank line and the marker).
+# upsert_body <pr>: the body of the ejecting upsert-pr-comment call on <pr>, as
+# posted (the verb appends a blank line and the marker). The queue state writes
+# (#1468) are not ejections.
 upsert_body() {
   awk -v h="[upsert-pr-comment $1 --marker queue --body-file -]" '
-    /^\[/ { on = ($0 == h); next } on { print }' "$STUB_DIR/bodies" 2>/dev/null
+    function keep() { if (b ~ /\nqueue: ejected /) last = b; b = "" }
+    /^\[/ { keep(); on = ($0 == h); next } on { b = b $0 "\n" }
+    END { keep(); printf "%s", last }' "$STUB_DIR/bodies" 2>/dev/null
   printf '\n%s\n' "$MARK"
 }
+# ejects: how many markers were written as ejected.
+ejects() { grep -c '^queue: ejected ' "$STUB_DIR/bodies" 2>/dev/null || :; }
 
 # ── AC1, AC2, AC3: one bad PR of three ───────────────────────────────────────
 q_reset; q_three; bad 12
@@ -146,9 +151,9 @@ assert_eq "1" "$(sort -u "$STUB_DIR/cand.live" 2>/dev/null | tr '\n' ' ' | sed '
 assert_eq "(11 12 13),(11),(11 12),(11 13)" "$(cand_sets)" "AC2 candidates tested in order (11 12 13), (11), (11 12), (11 13)"
 assert_eq "1" "$(sed 's/.* //' "$STUB_DIR/cands" 2>/dev/null | sort -u | grep -c .)" "AC2 every candidate is cut from the same base sha"
 assert_eq "$(git -C "$ORIGIN" rev-parse main)" "$(sed -n '1s/.* //p' "$STUB_DIR/cands" 2>/dev/null)" "AC2 that base sha is main's head"
-assert_eq "1" "$(jc '^vcs upsert-pr-comment ')" "AC3 exactly one upsert-pr-comment call"
-assert_eq "1" "$(jc '^vcs upsert-pr-comment 12 --marker queue ')" "AC3 the upsert is on PR 12 with --marker queue"
+assert_eq "1" "$(ejects)" "AC3 exactly one ejecting upsert"
 B12="$(upsert_body 12)"
+assert_contains "$B12" "queue: ejected " "AC3 the ejecting upsert is on PR 12 with --marker queue"
 assert_eq "queue: ejected base=main head=$H12" "$(printf '%s\n' "$B12" | grep '^queue:')" "AC3 the body has the single data line queue: ejected base=main head=<12 head>"
 assert_eq "**Merge queue:** ejected" "$(printf '%s\n' "$B12" | sed -n 1p)" "AC3 the body starts **Merge queue:** ejected"
 assert_contains "$B12" "unit-tests" "AC3 the body names the failing check"
@@ -181,13 +186,13 @@ q_bad_then() {  # <rc>: the first check call is red, every later one exits <rc>
 q_bad_then 3
 assert_eq "verdict=wait" "$(line1)" "AC6 a sub-candidate check exit 3: verdict=wait"
 assert_line "AC6 reason=checks-unverified" "reason=checks-unverified"
-assert_eq "0|0|0|0" "$(jc '^vcs merge-pr')|$(jc '^vcs upsert-pr-comment')|$(jc '^hooks post_stage queue_eject ')|$(queue_left)" \
+assert_eq "0|0|0|0" "$(jc '^vcs merge-pr')|$(ejects)|$(jc '^hooks post_stage queue_eject ')|$(queue_left)" \
   "AC6 no merge-pr, no upsert, no queue_eject, no candidate left"
 q_bad_then 2
 assert_eq "verdict=wait" "$(line1)" "AC7 a sub-candidate pending: verdict=wait"
 assert_line "AC7 reason=candidate-timeout" "reason=candidate-timeout"
 assert_eq "121" "$(jc '^vcs ref-checks-required ')" "AC7 one red call, then 120 calls on the sub-candidate"
-assert_eq "0|0|0" "$(jc '^vcs merge-pr')|$(jc '^vcs upsert-pr-comment')|$(queue_left)" "AC7 no merge-pr, no upsert, no candidate left"
+assert_eq "0|0|0" "$(jc '^vcs merge-pr')|$(ejects)|$(queue_left)" "AC7 no merge-pr, no upsert, no candidate left"
 
 # ── AC8: the isolating red answer names no failed check ──────────────────────
 q_reset; q_three; bad 12
@@ -195,7 +200,7 @@ printf 'unit-tests\tpass\t1m\thttps://ci.example/ok\nlint\tpending\t0s\thttps://
 qr
 assert_eq "verdict=wait" "$(line1)" "AC8 a red answer with no fail or cancel row: verdict=wait"
 assert_line "AC8 reason=checks-unverified" "reason=checks-unverified"
-assert_eq "0|0" "$(jc '^vcs upsert-pr-comment')|$(jc '^vcs merge-pr')" "AC8 no upsert, no merge-pr"
+assert_eq "0|0" "$(ejects)|$(jc '^vcs merge-pr')" "AC8 no upsert, no merge-pr"
 q_reset; q_pr 12 42; bad 12
 printf 'unit-tests\tcancel\t1m\thttps://ci.example/c\n' > "$STUB_DIR/badrow"
 qr
@@ -270,7 +275,7 @@ qr
 assert_eq "verdict=merged" "$(line1)" "AC1 (#1314) a member pushed mid-pass: the rest still merges"
 assert_line "AC1 (#1314) the pushed member is skipped: skipped=12 reason=head-changed" "skipped=12 reason=head-changed"
 assert_eq "(11 12 13),(11),(13)" "$(cand_sets)" "AC1 (#1314) the candidate after the eject holds only 13"
-assert_eq "0" "$(jc '^vcs upsert-pr-comment 12')" "AC1 (#1314) 12's queue marker is not rewritten"
+assert_not_contains "$(upsert_body 12)" "queue: ejected" "AC1 (#1314) 12's queue marker is not rewritten as ejected"
 assert_not_contains "$OUT" "ejected=12" "AC1 (#1314) 12 is not ejected"
 assert_eq "vcs merge-pr 13" "$(merge_order)" "AC1 (#1314) only 13 merges"
 
@@ -281,7 +286,7 @@ moved_hook 12 > "$STUB_DIR/hook.ref-checks-required"
 qr
 assert_eq "verdict=merged" "$(line1)" "AC2 (#1314) a red member whose head moved: the pass goes on"
 assert_eq "vcs merge-pr 11" "$(merge_order)" "AC2 (#1314) the remaining member merges"
-assert_eq "0|0" "$(jc '^vcs upsert-pr-comment 12')|$(jc '^hooks post_stage queue_eject ')" "AC2 (#1314) no eject marker, no queue_eject"
+assert_eq "0|0" "$(ejects)|$(jc '^hooks post_stage queue_eject ')" "AC2 (#1314) no eject marker, no queue_eject"
 assert_not_contains "$OUT" "ejected=12" "AC2 (#1314) no ejected=12 line"
 
 # ── AC12, AC13: gate merge on an ejected marker ──────────────────────────────

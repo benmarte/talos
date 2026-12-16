@@ -139,7 +139,7 @@ qs() { OUT="$(bash "$GQ/talos.sh" queue status </dev/null 2>"$ERR")"; RC=$?; }
 jc() { journal | grep -c -E "$1"; }
 comment_of() { python3 -I -c 'import json,sys; print("\n".join(c["body"] for c in json.load(open(sys.argv[1]))["comments"]))' "$STUB_DIR/read-comments.$1"; }
 history_of() { cat "$STUB_DIR/history.$1" 2>/dev/null; }
-states_of() { history_of "$1" | grep '^State: ' | sed -e 's/talos\/queue\/main-[0-9]*/CAND/' -e 's/ \[CI\](.*)//' | uniq | tr '\n' '|'; }
+states_of() { history_of "$1" | grep '^State: ' | sed -e 's/`talos\/queue\/main-[0-9]*`/CAND/' -e's/ \[CI\](.*)//' | uniq | tr '\n' '|'; }
 count_of() { cat "$STUB_DIR/$1" 2>/dev/null | grep -c .; }
 
 # ── AC1: enqueue posts one comment naming the position ────────────────────────

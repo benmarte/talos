@@ -154,7 +154,7 @@ printf '%s\n' 'if [ "$(grep -c "^vcs ref-checks-required " "$d/journal")" -le 1 
   > "$STUB_DIR/hook.ref-checks-required"
 qr
 timed_out "AC6 a red batch, then a pending sub-candidate:" 3
-assert_eq "0|0" "$(jc '^vcs upsert-pr-comment')|$(jc '^hooks post_stage queue_eject ')" "AC6 nothing ejected"
+assert_eq "0|0" "$(grep -c '^queue: ejected ' "$STUB_DIR/bodies")|$(jc '^hooks post_stage queue_eject ')" "AC6 nothing ejected"
 
 # ── AC7: the row is int and derived (the pass computes it) ───────────────────
 assert_eq "int||derived" "$(awk -F'\t' '$1 == "merge.queue_timeout_s" { print $2 "|" $3 "|" $4 }' "$TALOS_ROOT/scripts/pipeline-defaults.sh")" \
