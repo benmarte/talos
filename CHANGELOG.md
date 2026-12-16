@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): `tests.budget.max_test_to_prod_ratio` of `0` with every other budget rule off now skips the test-budget gate, so the run no longer reads the PR diff for it or stops `state-unavailable` when that read fails.
 - fix: `(covered: <name>)` now finds Playwright list-reporter result lines (` › ` segments, `✓` pass, `✘` fail, `(1.2m)` and `(retry #N)` ignored), so a passing Playwright test is no longer `head=missing`.
 - docs(site): Talos has a landing page at https://benmarte.github.io/talos/, built on the orphan `site` branch, whose `pages.yml` workflow tests it and deploys it to GitHub Pages; the reference says how, and that release checks cover it.
 - docs(readme): the README links the website (https://benmarte.github.io/talos/), says up front what Talos does with a queued issue, and adds a Why Talos section; nothing existing was changed.
