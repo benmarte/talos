@@ -6388,8 +6388,10 @@ _talos_spec_state() {
   # An identity that cannot be resolved cannot tell an untrusted stamp or QA
   # approval from the run's own: an older trusted stamp never stands in (#1474).
   # A refused lookup (Actions or App token) trusts trusted_authors alone, so a
-  # stranger's comment is ignored as on main (#1474).
-  if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] && [ "$_TRUST_REFUSED" = 0 ] \
+  # stranger's comment is ignored as on main (#1474) -- unless that list is
+  # empty, when nothing can be verified and the read fails closed as before.
+  if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] \
+     && { [ "$_TRUST_REFUSED" = 0 ] || [ -z "$_TRUST_SET" ]; } \
      && [ -n "$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" unresolved <<< "$_OUT" 2>/dev/null)" ]; then
     _SPEC_STATE=unread
     return 0
