@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(queue): `merge.queue_parallel` (default 1) lets `queue run` test up to N candidates at once, each on top of the ones ahead; a failing one drops and rebuilds only those behind it.
 - fix(spec): a PM spec with no `- [ ]` criteria checklist (plain bullets) is refused right after the PM (`criteria-missing`) instead of after a developer round, and the PM prompt shows the exact criterion line form.
 - fix(queue): a merge-queue member that no longer merges into the base after an earlier member's sync is now synced before its merge, instead of ending the pass `block reason=merge-failed`.
 - fix(run): when the login `next` runs as cannot be resolved, a spec stamp or QA approval by a login outside `markers.trusted_authors` now makes the PR's spec-stamp read unread (`wait reason=spec-stamp-unread`, retry it) instead of letting an older trusted stamp stand in for it; a refused lookup with `markers.trusted_authors` unset also fails closed.

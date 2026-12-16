@@ -492,6 +492,11 @@
           "default": 2,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "queue_parallel": {
+          "type": "integer",
+          "default": 1,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
         "queue_retry": {
           "type": "integer",
           "default": 1,

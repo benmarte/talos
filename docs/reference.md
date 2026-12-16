@@ -882,6 +882,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `merge.queue_branch_prefix` | str | `talos/queue/` | - | any |
 | `merge.queue_timeout_s` | int | derived | - | any |
 | `merge.queue_timeout_factor` | int | `2` | - | any |
+| `merge.queue_parallel` | int | `1` | - | any |
 | `merge.queue_retry` | int | `1` | - | any |
 | `merge.queue_lock` | enum | `local` | - | any |
 | `merge.queue_lock_ttl_s` | int | `600` | - | any |
@@ -1973,6 +1974,7 @@ When the stamp is refused because a required check is red at the PR head, `docs-
 | `merge.queue_ci` | `pr` | `pr` or `candidate`. `candidate` (with `merge.queue` `talos`, `pr.draft` on, `roles.qa` on, and a base whose required checks do not apply to the PR head or can be bypassed): a reviewed PR joins a batch as a draft with no CI run of its own, and the candidate's green CI is the only CI gate ([`merge.queue_ci: candidate`](#mergequeue_ci-candidate)); otherwise it reads `pr` with one stderr line. `talos.sh run` resolves it once per run (#1235) |
 | `merge.queue_batch` | `1` | the most queued PRs one `queue run` candidate holds; one invocation drains at most four times that many |
 | `merge.queue_timeout_s` | derived | how long one `queue run` candidate waits for its required checks, in seconds (30-86400; one check call per 30 s, so `3600` is 120 calls). Unset: the measured CI p90 times `merge.queue_timeout_factor`, no less than 900 and at most 86400, or `3600` with fewer than 5 measurements. The p90 is taken over this repo's last 20 `queue_batch_pass` events in the [events log](#merge-queue) (`duration_s`, first push to green; durations under 30 s are not counted). A value set in any config layer wins |
+| `merge.queue_parallel` | `1` | how many candidates `queue run` builds at once, each on top of the ones ahead of it (1-10; `1` is one at a time; any other value is `stop reason=config-unreadable`; [Parallel candidates](#parallel-candidates-mergequeue_parallel)) |
 | `merge.queue_timeout_factor` | `2` | the margin over the measured CI p90 when `merge.queue_timeout_s` is unset (1-100) |
 | `merge.queue_retry` | `1` | how many times `queue run` re-runs the failed required checks of a red candidate, at the same candidate sha, before it bisects and ejects (0-3; `0` ejects at the first red; any other value is `stop reason=config-unreadable`) |
 | `merge.queue_lock` | `local` | `local` or `remote` (#1140). `local`: one `queue run` pass per base at a time on this machine (a lock in the git common dir). `remote`: one pass per base across every machine that pushes to the repo, through a lock ref on origin, `refs/talos/queue-lock/<base>` ([Merge queue](#merge-queue), step 0). Set it when two operators run Talos against the same base |
@@ -2112,6 +2114,16 @@ Under `merge.queue` `talos` or `github`, post-merge does no sibling sync: no `li
 `talos.sh run` drives it: a `gate merge` answer of `verdict=wait reason=queued` runs `talos.sh queue run` once (which drains the queue when this lane holds the runner lock, step 10), and the run ends with one line, `stop queue <queue run's lines>` (its `warn` lines dropped), exit 0. Any other wait ends the run as before.
 
 The pass logs four events (role `orchestrator`; the batch events carry the first PR's issue), each with `duration_s` (seconds since the first push) and `batch_size` (the PRs in the batch): `queue_batch_start` at the first push (`duration_s` 0), `queue_batch_pass` when the checks are green, `queue_merge` for each merged PR, with its `pr` and `sha` (the PR head), and `queue_eject` for each ejected PR, with its own issue, `pr`, `sha` (its cut head) and as `batch_size` the red set it was isolated from (`duration_s` 0 for a precheck eject before the first push). See [Hooks](#hooks).
+
+##### Parallel candidates: `merge.queue_parallel`
+
+With one candidate at a time each PR waits for the full CI of every PR ahead of it. `merge.queue_parallel: N` (1-10, default `1`; any other value is `stop reason=config-unreadable`) builds up to `N` candidates at once. Each is speculative: it is cut on top of the one ahead of it, with the next batch of queued PRs.
+
+- **The push.** After step 6 the pass pushes up to `N` - 1 more candidates under the same `<prefix><base>-<digits>` names and prints `speculative=<branch> sha=<40 hex> prs=<a,b,c>` for each (the PRs it adds). Your CI runs on all of them at once. The pass polls only the front one.
+- **The take-over.** When the front candidate merges, the next pass of the drain cuts the next batch on the new base. If that tree is the tree of the next speculative candidate, no new candidate is pushed: that one, with its run already under way, is this pass's `candidate=`. Any other tree (the base moved, a synced PR ordered lines differently, a head moved) is pushed as a new candidate and the old one is dropped.
+- **The rebuild.** A red front candidate, once its retries are used up, drops every candidate behind it (branch deleted, runs cancelled by sha) before it is bisected, since all of them hold the failing PR. The culprit is ejected by the bisection as usual, and the candidates behind are built again without it, on the last good base. A candidate behind that is red on its own is judged when it reaches the front.
+- **What is not speculated.** A [solo](#merge-queue) PR runs alone, and the chain stops before a PR that does not apply, whose head moved or whose cut fails `merge.queue_precheck`; the pass that reaches it handles it as usual. The speculative PRs count against the drain's bound of `merge.queue_batch` × 4.
+- **One runner.** The runner lock of step 0 covers all `N` candidates. Under `merge.queue_lock: remote` the pass goes on draining while it still holds speculative candidates, and every exit deletes them.
 
 ##### The precheck: `merge.queue_precheck`
 

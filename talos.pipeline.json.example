@@ -149,6 +149,7 @@
     "queue": "off",
     "queue_ci": "pr",
     "queue_batch": 1,
+    "queue_parallel": 1,
     "queue_branch_prefix": "talos/queue/",
     "queue_retry": 1,
     "queue_lock": "local",
