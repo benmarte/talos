@@ -277,6 +277,24 @@ def png_size(path):
     assert head[:8] == b"\x89PNG\r\n\x1a\n", "%s is not a PNG" % path
     return struct.unpack(">II", head[16:24])
 
+def profile_json():
+    root = Tree(read("index.html")).root
+    blocks = [n for n in root.walk() if "data-json" in n.attrs]
+    assert len(blocks) == 1, "want one highlighted JSON block"
+    text = blocks[0].text()
+    data = json.loads(text)
+    assert text == json.dumps(data, indent=2), "the JSON is not formatted with a 2-space indent"
+    plain = [k for k in blocks[0].kids if isinstance(k, str) and k.strip()]
+    assert not plain, "JSON text outside a highlight span: %r" % plain[:3]
+    spans = [n for n in blocks[0].walk() if n.tag == "span"]
+    assert {n.attrs.get("class") for n in spans} <= {"j-key", "j-str", "j-num", "j-lit", "j-p"}, "unknown highlight class"
+    keys = {n.text() for n in spans if n.attrs.get("class") == "j-key"}
+    assert keys == {'"%s"' % k for k in ("agents", "profile", "fallback", "profiles", "claude", "mode", "model",
+                                       "roles", "security", "local", "runner")}, "keys are not all marked as keys"
+    section = main_doc("docs/reference.md").split("\n### Profiles\n")[1].split("\n### ")[0]
+    example = re.search(r"```json\n(.*?)```", section, re.S).group(1)
+    assert data == json.loads(example), "the profile example differs from docs/reference.md's"
+
 def seo():
     root = Tree(read("index.html")).root
     nodes = list(root.walk())
@@ -348,7 +366,8 @@ for label, check in (("AC1 loads nothing from another origin", ac1),
                      ("AC3 claims link to docs and lists match main", ac3),
                      ("AC4 motion is opt-in and content is in the HTML", ac4),
                      ("AC5 no third-party library and under 2 MB", ac5),
-                     ("SEO metadata, icons and share card", seo)):
+                     ("SEO metadata, icons and share card", seo),
+                     ("Profile example is formatted, highlighted JSON from main", profile_json)):
     try:
         check()
         print("ok   " + label)

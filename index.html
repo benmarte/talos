@@ -341,16 +341,33 @@ set -g status-interval 5</pre>
         </ul>
         <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#profiles">Profiles</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#runner-fallback">Runner fallback</a></p>
       </div>
-      <pre class="code-block">{ "agents": {
-    "profile": "claude",
-    "fallback": ["local"],
-    "profiles": {
-      "claude": { "mode": "native", "model": "sonnet",
-                  "roles": { "security": { "model": "opus" } } },
-      "local":  { "runner": "pi", "mode": "inline",
-                  "model": "glm-5.3-flash" }
-    }
-  } }</pre>
+      <figure class="json-card">
+        <figcaption><span class="json-file">talos.pipeline.json</span><span class="json-lang">JSON</span></figcaption>
+        <pre class="code-block" data-json><span class="j-p">{</span>
+  <span class="j-key">"agents"</span><span class="j-p">:</span> <span class="j-p">{</span>
+    <span class="j-key">"profile"</span><span class="j-p">:</span> <span class="j-str">"claude"</span><span class="j-p">,</span>
+    <span class="j-key">"fallback"</span><span class="j-p">:</span> <span class="j-p">[</span>
+      <span class="j-str">"local"</span>
+    <span class="j-p">]</span><span class="j-p">,</span>
+    <span class="j-key">"profiles"</span><span class="j-p">:</span> <span class="j-p">{</span>
+      <span class="j-key">"claude"</span><span class="j-p">:</span> <span class="j-p">{</span>
+        <span class="j-key">"mode"</span><span class="j-p">:</span> <span class="j-str">"native"</span><span class="j-p">,</span>
+        <span class="j-key">"model"</span><span class="j-p">:</span> <span class="j-str">"sonnet"</span><span class="j-p">,</span>
+        <span class="j-key">"roles"</span><span class="j-p">:</span> <span class="j-p">{</span>
+          <span class="j-key">"security"</span><span class="j-p">:</span> <span class="j-p">{</span>
+            <span class="j-key">"model"</span><span class="j-p">:</span> <span class="j-str">"opus"</span>
+          <span class="j-p">}</span>
+        <span class="j-p">}</span>
+      <span class="j-p">}</span><span class="j-p">,</span>
+      <span class="j-key">"local"</span><span class="j-p">:</span> <span class="j-p">{</span>
+        <span class="j-key">"runner"</span><span class="j-p">:</span> <span class="j-str">"pi"</span><span class="j-p">,</span>
+        <span class="j-key">"mode"</span><span class="j-p">:</span> <span class="j-str">"inline"</span><span class="j-p">,</span>
+        <span class="j-key">"model"</span><span class="j-p">:</span> <span class="j-str">"glm-5.3-flash"</span>
+      <span class="j-p">}</span>
+    <span class="j-p">}</span>
+  <span class="j-p">}</span>
+<span class="j-p">}</span></pre>
+      </figure>
     </div>
     <img class="wide-shot" src="img/settings-profile-cards.png" alt="Profile cards on the settings page: claude is active, beside fast and local, each value marked with its layer" width="1159" height="571" loading="lazy">
   </div>
