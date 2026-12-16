@@ -441,8 +441,8 @@ where=unassigned: #60</pre>
     <ul class="state-grid">
       <li class="state-card"><b>One worktree per lane</b><p>The claim is created atomically, so two drivers started at once take two lanes. Your own checkout is left alone.</p></li>
       <li class="state-card"><b>Created on demand</b><p>Up to <code>run.max_lanes</code> lanes, 4 by default, are made as needed, each a worktree at the tip of the base branch.</p></li>
-      <li class="state-card"><b>Removed when done</b><p>A clean, fully pushed lane is removed when its run ends. After a merge, the issue's worktrees and branches go too; one with unpushed work is kept.</p></li>
-      <li class="state-card"><b>Less overlap</b><p><code>issues.max_parallel</code> caps the issues in flight. Issues whose expected files do not overlap work in flight are picked first.</p></li>
+      <li class="state-card"><b>Removed when done</b><p>A clean, fully pushed lane that Talos created is removed when its run ends. After a merge, the issue's worktrees and branches go too; one with unpushed work is kept.</p></li>
+      <li class="state-card"><b>Less overlap</b><p><code>issues.max_parallel</code> caps the issues in flight: it defaults to 1, so raise it to your number of lanes. Issues whose expected files do not overlap work in flight are picked first.</p></li>
     </ul>
     <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#parallel-runs-and-locking">Parallel runs and locking</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#worktree-lifecycle-and-cleanup">Worktree lifecycle and cleanup</a></p>
   </div>
