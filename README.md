@@ -22,7 +22,7 @@ It is code-driven by default: `/talos:pipeline` starts `scripts/talos.sh run`, t
 - **Safe by default.** Approvals name the commit they reviewed ([head SHA](docs/reference.md#approvals-bound-to-the-head-sha)), your own tests and required checks decide, a [forbidden-files gate](docs/reference.md#forbidden-files-gate) blocks keys and credential files, and one role, such as an adversarial review, can run on a second model ([per-role overrides](docs/reference.md#per-role-model-effort-and-runner)).
 - **Watch it work.** A [status line](#status-line) in your terminal for every harness, a live Fleet dashboard across your projects and a [map for each project](#project-map), [settings pages](docs/reference.md#settings-page), and a [Buzz plugin](#buzz-plugin).
 - **Settings per project, kept on your machine.** One user file holds each project's profile, models and switches, editable on the settings pages, so a choice that only fits your machine never lands in the repo ([per-project user overrides](docs/reference.md#per-project-user-overrides)).
-- **Tells the room.** Slack, Discord, Teams, Buzz or a command of your own hear when work moves ([notifications](docs/reference.md#notifications)).
+- **Tells the room.** Slack, Discord, Teams, Buzz or a command of your own hear when work moves ([notifications](docs/reference.md#notifications-1)).
 
 ## How it works
 
