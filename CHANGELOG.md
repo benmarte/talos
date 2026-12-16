@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(spec): `spec-check` reads id ranges (`AC5-6`), file names that end a sentence and wrapped criterion lines correctly in its `criterion-multi-file` check.
 - change(review): review findings are now one issue per PR, `Review findings from PR #<pr>`, for every review role, with each bullet tagged `(<role>, pre-existing|follow-up)`; `FOLLOW-UP:` notes file no issue and are posted as a PR comment per role, unless the new `roles.followup_issues: true`.
 - fix(spec): a PM spec with no `- [ ]` criteria checklist (plain bullets) is refused right after the PM (`criteria-missing`) instead of after a developer round, and the PM prompt shows the exact criterion line form.
 - fix(queue): a merge-queue member that no longer merges into the base after an earlier member's sync is now synced before its merge, instead of ending the pass `block reason=merge-failed`.
