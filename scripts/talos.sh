@@ -6253,11 +6253,12 @@ else:
 
 # _talos_spec_trust: _TRUST_ON and _TRUST_SET as _talos_trust sets them, for a
 # routing read that must never stop or print: an identity that cannot be
-# resolved counts markers.trusted_authors alone (none with that unset), so an
-# unverified stamp routes as no stamp.
+# resolved counts markers.trusted_authors alone (none with that unset) and
+# leaves _TRUST_ME=0, so _talos_spec_state can tell a stamp nothing could verify
+# from an untrusted one (#1452).
 _talos_spec_trust() {
   local _u _rc=0
-  _TRUST_ON=0; _TRUST_SET=""
+  _TRUST_ON=0; _TRUST_SET=""; _TRUST_ME=0
   [ "$(cfg markers.verify_authors)" != "false" ] || return 0
   _TRUST_ON=1
   _TRUST_SET="$(cfg markers.trusted_authors)"
@@ -6268,6 +6269,7 @@ print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null
   [ -n "$_u" ] || _u="$(_vcs current-user 2>/dev/null)" || _rc=$?
   _u="${_u%%$'\n'*}"
   [ "$_rc" -eq 0 ] && [[ "$_u" =~ ^[^[:space:]]+$ ]] || return 0
+  _TRUST_ME=1
   _TRUST_SET="${_TRUST_SET:+$_TRUST_SET$'\n'}$_u"
 }
 
@@ -6345,7 +6347,7 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
 #   same     the stamp's key is the latest spec's
 #   keep     the kind markers alone differ and no criterion became (test)
 #   changed  any other difference
-#   unread   a read failed
+#   unread   a read failed, or only the unresolved identity hides the stamp
 # With same, keep or changed, _SPEC_QA is 1 when a trusted QA approval is on the
 # PR, _SPEC_DOC is the `view-issue --spec` answer it compared with and _SPEC_KEY
 # is that spec's key.
@@ -6364,7 +6366,14 @@ _talos_spec_state() {
     _SPEC_STATE=unread
     return 0
   fi
-  [ -n "$_stamp" ] || return 0
+  if [ -z "$_stamp" ]; then
+    # A stamp hidden only because the run's own login is unknown is unread.
+    if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] \
+       && [ -n "$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" 0 "" <<< "$_OUT" 2>/dev/null)" ]; then
+      _SPEC_STATE=unread
+    fi
+    return 0
+  fi
   read -r _SPEC_QA _stamp _stamp_mk _stamp_mt <<< "$_stamp"
   _OUT="$(_vcs view-issue "$_n" --spec 2>"$_e")"
   _RC=$?
