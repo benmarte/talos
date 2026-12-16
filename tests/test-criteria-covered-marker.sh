@@ -195,6 +195,46 @@ FAIL covered head=missing rc=1" "$(
 '
 )" "AC64 report: every matching line must pass; part of a segment and skipped or todo lines are no result"
 
+PW='  ✓  1 [chromium] › e2e/a.spec.ts:201:1 › opens the fleet view (15.1s)
+'
+assert_eq "PASS covered green@head rc=0
+PASS covered green@head rc=0
+FAIL covered head=missing rc=1" "$(
+  covered 'opens the fleet view' "$PW"
+  covered 'Fleet › opens the fleet view' '  ✓  2 [chromium] › e2e/a.spec.ts:9:3 › Fleet › opens the fleet view (350ms)
+'
+  covered 'opens the fleet' "$PW"
+)" "AC71 report: Playwright list lines match whole segments"
+
+assert_eq "FAIL covered head=fail rc=1
+FAIL covered head=fail rc=1" "$(
+  covered 'saves a profile' '  ✘  3 [chromium] › e2e/a.spec.ts:40:1 › saves a profile (2.0s)
+'
+  covered 'saves a profile' '  ✘  3 [chromium] › e2e/a.spec.ts:40:1 › saves a profile (2.0s)
+  ✓  4 [chromium] › e2e/a.spec.ts:40:1 › saves a profile (retry #1) (1.0s)
+'
+)" "AC72 report: a Playwright fail line fails the name, even with a passing retry"
+
+assert_eq "PASS covered green@head rc=0
+PASS covered green@head rc=0
+PASS covered green@head rc=0
+PASS covered green@head rc=0
+PASS covered green@head rc=0
+PASS covered green@head rc=0" "$(
+  covered 'syncs' '  ✓  1 a.spec.ts:1:1 › syncs (1.2m)
+'
+  covered 'syncs' '  ✓  1 a.spec.ts:1:1 › syncs (retry #1)
+'
+  covered 'syncs' '  ✓  1 a.spec.ts:1:1 › syncs (4.1s) (retry #1)
+'
+  covered 'syncs' '  ✓  1 a.spec.ts:1:1 › syncs (retry #1) (4.1s)
+'
+  covered 'waits (1.2m)' '  ✓  1 a.spec.ts:1:1 › waits (1.2m)
+'
+  covered 'survives (retry #1)' '  ✓  1 a.spec.ts:1:1 › survives (retry #1) (2.0s)
+'
+)" "AC73 report: minutes durations and retry suffixes are ignored, and kept when part of the title"
+
 # ── AC3 qa-run on a stub repo (as tests/test-criteria-same-715.sh) ───────────
 write_test() {  # $1=path $2=green|red -- the pre-existing case "greet prints hello"
   {
