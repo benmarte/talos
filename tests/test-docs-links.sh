@@ -29,7 +29,13 @@ def anchors(path):
             fence = not fence
         m = None if fence else re.match(r"#{1,6}\s+(.*)", line)
         if m:
-            found.add(slug(m.group(1)))
+            # GitHub suffixes a repeated slug -1, -2, ... in document order.
+            base = s = slug(m.group(1))
+            n = 0
+            while s in found:
+                n += 1
+                s = "%s-%d" % (base, n)
+            found.add(s)
     return found
 
 LINK = re.compile(r"\]\(([^)\s]+)\)")

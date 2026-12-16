@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- docs(readme): the notifications link in Why Talos opens the Notifications chapter of the reference, not the config key table.
 - docs(site): Talos has a landing page at https://benmarte.github.io/talos/, built on the orphan `site` branch, whose `pages.yml` workflow tests it and deploys it to GitHub Pages; the reference says how, and that release checks cover it.
 - docs(readme): the README links the website (https://benmarte.github.io/talos/), says up front what Talos does with a queued issue, and adds a Why Talos section; nothing existing was changed.
 - fix(ui): the Fleet page's project dropdown (and its search) opens each project's dashboard instead of its Settings page, and in Buzz a profile button in a framed map opens the served dashboard, where the switch works. Restart `talos.sh ui` and load `~/.talos/buzz-plugin` in Buzz again.
