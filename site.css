@@ -172,7 +172,6 @@ h3{font-size:19px;letter-spacing:-.01em}
 .bullets{margin:22px 0;display:grid;gap:10px}
 .bullets li{font-size:14px;color:var(--muted);padding-left:22px;position:relative}
 .bullets li::before{content:"→";color:var(--cyan);font-family:var(--mono);position:absolute;left:0}
-.code-block{background:#070d18;color:#dce8f5;border:1px solid var(--line-strong);border-radius:14px;padding:18px;font-size:11.5px;line-height:1.75}
 .wide-shot{width:100%;margin-top:28px;border-radius:14px;border:1px solid var(--line-strong)}
 /* steps, notifications, start */
 .steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:16px}
@@ -241,3 +240,9 @@ footer{border-top:1px solid var(--line);padding:28px 0 40px;color:var(--dim);fon
   .switch-panel,.notif-band{padding:20px}
   .cmd-card pre{padding-right:0}
 }
+/* highlighted JSON (static spans, no script) */
+.json-card{margin:0;border:1px solid var(--line-strong);border-radius:14px;overflow:hidden;background:#070d18;min-width:0}
+.json-card figcaption{display:flex;justify-content:space-between;align-items:center;padding:9px 16px;background:#0d1626;border-bottom:1px solid #1d2a40;font-family:var(--mono);font-size:11.5px;color:#93a7c1}
+.json-lang{font-size:10.5px;letter-spacing:.14em;color:#7d91ad}
+.json-card .code-block{margin:0;padding:16px 18px;font-size:12.5px;line-height:1.75;color:#dce8f5;white-space:pre;overflow-x:auto;overflow-wrap:normal;tab-size:2}
+.j-key{color:#5ee0e8}.j-str{color:#52e39b}.j-num,.j-lit{color:#f5b84a}.j-p{color:#7d91ad}
