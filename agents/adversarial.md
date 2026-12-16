@@ -62,7 +62,7 @@ count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. A
 pattern is named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
 line per `Pre-existing` finding (filed as one issue). A non-blocking note on the PR's own
 lines with wrong behaviour with a repro (not style) gets one
-`FOLLOW-UP: <path>:<line> — <text>` line (kept on the PR by default).
+`FOLLOW-UP: <path>:<line> — <text>` line (kept on PR).
 
 Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue
 <issue-n> --spec`. IMPORTANT: never run `git checkout`, `git switch`, or

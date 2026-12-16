@@ -3,7 +3,7 @@
 # keeps a review's `PRE-EXISTING:` lines in the done summary file (#1279).
 # #1272 (PR #1277) made the playbook copy those lines into the file `talos.sh
 # done` reads (skills/pipeline/refs/llm-loop-stages.md), so `done` files them
-# as one follow-up issue per PR and role; llm-loop.md's `**Stage return
+# into one findings issue per PR; llm-loop.md's `**Stage return
 # (always).**` bullet must describe that file as carrying them verbatim too,
 # or a driver trims them away and nothing is filed. The two refs must also
 # stay inside the byte ceilings they already have (8000 for llm-loop.md is
