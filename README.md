@@ -2,6 +2,10 @@
 
 > *The bronze automaton that patrols your backlog.*
 
+**[Website: benmarte.github.io/talos](https://benmarte.github.io/talos/)** · [Install](#install) · [Quickstart](#quickstart) · [Reference](docs/reference.md)
+
+Talos turns the issues you queue into merged pull requests. Label an issue `pipeline:ready`, and Talos checks that it is real, writes a spec with acceptance criteria, has a developer agent build it test-first, reviews the pull request for quality and security, proves every criterion with your own tests, and merges it, posting each step on the issue and the PR. One queue, any model, any harness, any tracker.
+
 Talos is an agnostic **issue-to-PR orchestrator**. Label an issue `pipeline:ready` and Talos walks it through validator, spec, developer, docs, review, security, QA and a squash merge, with your own test commands as the gate. It keeps nothing resident: the state lives in labels and comments on the issue and PR, plus a local events log.
 
 It is code-driven by default: `/talos:pipeline` starts `scripts/talos.sh run`, the deterministic orchestrator, once. Code decides the next step, runs the gates and calls the model only for the stage work itself; the session acts only when the driver stops on something that needs judgment. `execution.orchestrator: llm` opts back into the loop where the session dispatches each stage as a subagent.
@@ -10,6 +14,15 @@ It is code-driven by default: `/talos:pipeline` starts `scripts/talos.sh run`, t
 - **Harnesses:** Claude Code natively; pi, Codex CLI, Gemini CLI, Antigravity, or any agentic CLI (including a local llama.cpp model) as the stage runner.
 - **Notifications:** Slack, Discord, Teams, Buzz and a generic command sink.
 - **Safe by default:** approvals bound to the PR head SHA, draft PRs with one CI run that works in parallel with the final QA (`ci.parallel_with_qa`; the CI gate is `merge.required_checks`, for example one aggregate `ci-complete` job), a forbidden-files gate, secrets only by reference, and an opt-in token budget guard (`limits.tokens_per_issue`, unset by default).
+
+## Why Talos
+
+- **Any LLM, any harness, any tracker.** Pick the model for each project and each role with [profiles](#switching-llms-profiles): Claude, another hosted API, or a model on your own machine. Run the stages from Claude Code or any agentic CLI ([per harness](docs/reference.md#per-harness)), and work from GitHub, GitLab, Azure DevOps or a plain `plan.md` ([providers](docs/reference.md#providers-and-prerequisites)).
+- **Code drives, models do the stage work.** Routing, gates and merges are deterministic code; each stage is a fresh agent with one job. State lives in labels, comments and a local events log, so a stopped run resumes from any session, on any model ([the stage flow](docs/reference.md#the-stage-flow)).
+- **Safe by default.** Approvals name the commit they reviewed ([head SHA](docs/reference.md#approvals-bound-to-the-head-sha)), your own tests and required checks decide, a [forbidden-files gate](docs/reference.md#forbidden-files-gate) blocks keys and credential files, and one role, such as an adversarial review, can run on a second model ([per-role overrides](docs/reference.md#per-role-model-effort-and-runner)).
+- **Watch it work.** A [status line](#status-line) in your terminal for every harness, a live Fleet dashboard across your projects and a [map for each project](#project-map), [settings pages](docs/reference.md#settings-page), and a [Buzz plugin](#buzz-plugin).
+- **Settings per project, kept on your machine.** One user file holds each project's profile, models and switches, editable on the settings pages, so a choice that only fits your machine never lands in the repo ([per-project user overrides](docs/reference.md#per-project-user-overrides)).
+- **Tells the room.** Slack, Discord, Teams, Buzz or a command of your own hear when work moves ([notifications](docs/reference.md#notifications)).
 
 ## How it works
 
