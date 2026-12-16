@@ -328,6 +328,7 @@
 20 test-queue-defaults-batch-timeout.sh
 80 test-queue-run.sh
 36 test-queue-sync-then-batch.sh
+15 test-queue-union-sync-every-member.sh
 28 test-rate-limit-raw-sites.sh
 5 test-ready-gate.sh
 5 test-record-attempt-cap-override-1151.sh
