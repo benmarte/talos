@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(spec): `spec-check` refuses a `(test)`/`(same)` criterion that names two or more `Tests:` files (`criterion-multi-file`), so the PM revises before any developer round.
 - fix: a frozen run that stopped early is now caught for a `(covered:)` test reported by Vitest, Jest or Playwright, including ` › ` names, instead of passing with an older-cases note.
 - change(queue): a merge-queue candidate now holds one PR by default (`merge.queue_batch`, was 3), and an unset `merge.queue_timeout_s` is your measured CI p90 times the new `merge.queue_timeout_factor` (default 2, never under 900 s), or 3600 s with fewer than 5 measurements in this repo. Set `merge.queue_batch: 3` to keep batching.
 - fix(run): `tests.budget.max_test_to_prod_ratio` of `0` with every other budget rule off now skips the test-budget gate, so the run no longer reads the PR diff for it or stops `state-unavailable` when that read fails.

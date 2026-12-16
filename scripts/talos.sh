@@ -354,8 +354,9 @@
 #         <N> pm`, the issue back at pipeline:confirmed, one `**Spec check:**` issue
 #         comment with the reason (posted whatever comments.enabled says), then
 #         `spec_check=tests-line-refused|tests-line-missing|tests-line-open` (#648: a
-#         line other than `Tests:` leaves a test file open) and `next=fix-round
-#         stage=pm`: ask `next` again, it dispatches the PM. At the attempt
+#         line other than `Tests:` leaves a test file open; `criterion-multi-file`,
+#         #1479: one (test)/(same) criterion names two or more `Tests:` files) and
+#         `next=fix-round stage=pm`: ask `next` again, it dispatches the PM. At the attempt
 #         ceiling: pipeline:blocked on the issue, next=stop. A failed label
 #         rollback is `stop reason=label-failed`. No PM spec comment: nothing is
 #         checked; a read that failed is `warn reason=spec-check-unread`.
@@ -6119,8 +6120,8 @@ sys.stdout.write(text)
 # _SPEC_NEXT are set for the caller's last two lines. The spec's text reaches
 # the comment body only, never stdout.
 _talos_spec_check() {
-  local _n="$1" _spec="$_CFG_CACHE_DIR/spec.md" _why
-  : > "$_CFG_CACHE_DIR/spec.json"
+  local _n="$1" _spec="$_CFG_CACHE_DIR/spec.md" _why _how
+  : >"$_CFG_CACHE_DIR/spec.json"
   _talos_cap _vcs view-issue "$_n" --spec
   if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" <<< "$_OUT" > "$_spec" 2>/dev/null; then
     _talos_warn spec-check-unread "issue=$_n"
@@ -6134,6 +6135,7 @@ _talos_spec_check() {
     "1:spec-check: refused tests-line-refused: "*) _SPEC_SLUG=tests-line-refused ;;
     "1:spec-check: refused tests-line-missing: "*) _SPEC_SLUG=tests-line-missing ;;
     "1:spec-check: refused tests-line-open: "*) _SPEC_SLUG=tests-line-open ;;
+    "1:spec-check: refused criterion-multi-file: "*) _SPEC_SLUG=criterion-multi-file ;;
     # No id-collision case (#1303): spec-check stopped refusing an id a `Tests:`
     # file already labels, so the only id-collision stop left is red-check's.
     *) _talos_warn spec-check-unread "issue=$_n"; return 0 ;;
@@ -6160,9 +6162,14 @@ _talos_spec_check() {
   # 3. The handoff to the PM, like the spec itself: comments.enabled does not
   #    gate it. A plain comment (no marker, no stage header), so `view-issue
   #    --since-stage` hands the PM its own spec plus this note.
+  if [ "$_SPEC_SLUG" = criterion-multi-file ]; then
+    _how="A criterion spanning test files stops red-check after a developer round, so no developer work has started. Each \`(test)\` or \`(same)\` criterion names exactly one test file, in its text and in any line that names only its id: split a behaviour that spans files into one criterion per file."
+  else
+    _how="QA cannot run this spec's tests, so no developer work has started. The test file paths go on the \`**Tests:**\` line itself, in backticks, or in a bullet list right under a bare \`**Tests:**\` label (the list ends at the first blank line). A path holds letters, digits and _ . / - ( ) [ ] only, and nothing else sits on that line but an optional name filter, also in backticks; a note goes on a line of its own, and a test file is named, never left open."
+  fi
   { printf '%s\n\n%s\n' \
       "**Spec check:** $_SPEC_SLUG: $_why" \
-      "QA cannot run this spec's tests, so no developer work has started. The test file paths go on the \`**Tests:**\` line itself, in backticks, or in a bullet list right under a bare \`**Tests:**\` label (the list ends at the first blank line). A path holds letters, digits and _ . / - ( ) [ ] only, and nothing else sits on that line but an optional name filter, also in backticks; a note goes on a line of its own, and a test file is named, never left open. PM: post the whole spec again as a new \`**PM spec:**\` comment with this fixed, then advance the label again." \
+      "$_how PM: post the whole spec again as a new \`**PM spec:**\` comment with this fixed, then advance the label again." \
       > "$_CFG_CACHE_DIR/body" \
       && _vcs comment-issue "$_n" --body-file "$_CFG_CACHE_DIR/body" > /dev/null; } \
     || _talos_warn comment-failed "issue=$_n"

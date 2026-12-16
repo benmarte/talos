@@ -246,4 +246,44 @@ dn --verdict BLOCKED
 assert_not_contains "$(jr)" "view-issue" "a BLOCKED PM: the spec is not read"
 assert_eq "next=stop" "$(printf '%s\n' "$OUT" | tail -n 1)" "a BLOCKED PM: ends next=stop"
 
+# ── one criterion, one test file (#1479) ─────────────────────────────────────
+# mf MARKED-TEXT LINE...: $SPEC with AC5 as that criterion, then each LINE.
+mf() { { printf '**PM spec:** x\n\n- [ ] AC5 %s\n\n' "$1"; shift; printf '%s\n' "$@"; } > "$SPEC"; }
+TWO='**Tests:** `pkg/resolve_test.go` `cmd/worker/tenants_test.go`'
+BOTH='extends `resolve_test.go` and `cmd/worker/tenants_test.go`'
+REFUSED='spec-check: refused criterion-multi-file: AC5 names 2 Tests: files (pkg/resolve_test.go, cmd/worker/tenants_test.go): give each (test)/(same) criterion exactly one test file'
+mf "$BOTH (test)" "$TWO"
+sc "$SPEC"
+assert_eq "1:$REFUSED" "$RC:$OUT" "AC1 spec-check: two Tests: files on the criterion line are criterion-multi-file"
+mf 'resolves (test)' "$TWO" "AC5 $BOTH"
+sc "$SPEC"
+assert_eq "1:$REFUSED" "$RC:$OUT" "AC1 spec-check: a note line naming only AC5 is refused the same way"
+mf 'extends `x_test.go` and `b.sh` (test)' '**Tests:** `a/x_test.go` `b/x_test.go` `b.sh`'
+sc "$SPEC"
+assert_eq "0:spec-check: ok" "$RC:$OUT" "AC1 spec-check: a basename two Tests: paths share names neither"
+
+AB='**Tests:** `a.sh` `b.sh`'
+mf 'in a.sh and b.sh (prose: wording)' "$AB"; sc "$SPEC"
+assert_eq "0:spec-check: ok" "$RC:$OUT" "AC2 spec-check: a prose criterion naming two files is ok"
+mf 'in a.sh and b.sh (covered: greet prints)' "$AB"; sc "$SPEC"
+assert_eq "0:spec-check: ok" "$RC:$OUT" "AC2 spec-check: a covered criterion naming two files is ok"
+mf 'in `a.sh` (same: kept)' "$AB" 'AC5 in `a.sh`, AC6 in `b.sh`'; sc "$SPEC"
+assert_eq "0:spec-check: ok" "$RC:$OUT" "AC2 spec-check: one file each, and a note naming two ids, are ok"
+printf 'echo "ok   AC5 an earlier case"\n' > "$SANDBOX/a.sh"
+mf 'in `a.sh` (test)' "$AB"; sc "$SPEC"
+assert_eq "0:spec-check: ok" "$RC:$OUT" "AC2 spec-check: a Tests: file already labelling the id is ok (#1303)"
+
+reset_stubs
+mf "$BOTH (test)" "$TWO"
+posted
+dn
+assert_eq "$REFUSED_WRITES
+$RELAY" "$(jr)" "AC3 done pm multi-file: a PM attempt, the label back to pipeline:confirmed, one comment"
+assert_eq "done=ok
+spend=spend: 12 tokens
+spec_check=criterion-multi-file
+next=fix-round stage=pm" "$OUT" "AC3 done pm multi-file: spec_check=criterion-multi-file, then the PM again"
+assert_contains "$(body | head -n 1)" "**Spec check:** criterion-multi-file: AC5 names 2" "AC3 done pm multi-file: the comment's first line has the slug and reason"
+assert_contains "$(body)" "exactly one test file" "AC3 done pm multi-file: the comment explains the one-file rule"
+
 finish
