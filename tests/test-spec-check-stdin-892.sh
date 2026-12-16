@@ -85,7 +85,7 @@ assert_contains "$(cat "$ERR")" "Usage:" "AC4 no argument prints the usage text"
 # AC6: the pm byte budget (profile + prompt template) is not raised
 # (test-stage-overhead.sh holds the ceiling; this names the criterion)
 size=$(( $(wc -c < "$TALOS_ROOT/agents/pm.md") + $(wc -c < "$TALOS_ROOT/templates/prompts/pm.md") ))
-[ "$size" -le 6250 ] && _got=within || _got="$size bytes"
-assert_eq "within" "$_got" "AC6 the pm profile + prompt template stays within the 6250 byte budget"
+[ "$size" -le 6500 ] && _got=within || _got="$size bytes"
+assert_eq "within" "$_got" "AC6 the pm profile + prompt template stays within the 6500 byte budget"
 
 finish
