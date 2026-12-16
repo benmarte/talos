@@ -455,6 +455,18 @@ drv
 assert_eq "2" "$(count '^agent developer$')" "AC65 an over-default-limit PR goes back to the developer once"
 assert_contains "$(cat "$ERR")" "over ratio test-lines=200 prod-lines=10 max=3" "AC65 the default limit relays the over line"
 
+# AC1/AC2 (#1429) a ratio of 0 is off: with no bool rule on there is no diff
+# read to fail; a bool rule alone still runs the gate.
+world '{"budget": {"max_test_to_prod_ratio": 0, "forbid_ticket_named_files": false}}'
+printf 'exit 1\n' > "$STUB_DIR/hook.diff-pr"
+drv
+assert_eq "0" "$(count '^criteria test-budget')" "AC1 ratio 0 with every bool rule off never calls criteria test-budget"
+assert_not_contains "$(stop_line)" "reason=state-unavailable" "AC1 a failing diff read does not stop the run"
+assert_eq "1" "$(count '^agent reviewer$')" "AC1 the PR goes on to the reviewer"
+world '{"budget": {"max_test_to_prod_ratio": 0, "forbid_ticket_named_files": true}}'
+drv
+assert_eq "1" "$(count '^criteria test-budget')" "AC2 a bool rule alone runs test-budget once for the PR head"
+
 # AC64 test-budget --branch judges the checkout with a local git diff against
 # its merge-base and makes no provider call.
 BRT="$SANDBOX/branchrepo"
