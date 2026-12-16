@@ -405,10 +405,10 @@ set -g status-interval 5</pre>
   <div class="wrap" data-claim>
     <div class="prof-grid">
       <div>
-        <div class="eyebrow">07 — Teams</div>
+        <div class="eyebrow">07 — Teams and lanes</div>
         <h2>Many people, one repo, no collisions.</h2>
-        <p class="lead">Everyone runs Talos with their own login. The issue assignee is the lock: your runs work only on issues assigned to you and never touch anyone else's.</p>
-        <p class="note">Two sessions of the same person are kept apart too, by a per-issue lease.</p>
+        <p class="lead">Everyone runs Talos with their own login. The issue assignee is the lock: with claiming on, the default, your runs work only on issues assigned to you and never touch anyone else's.</p>
+        <p class="note">Two sessions of the same person on one machine are kept apart by a per-issue lease.</p>
         <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#multi-user-claims">Multi-user claims</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#parallel-runs-and-locking">Parallel runs and locking</a></p>
       </div>
       <figure class="mock team-mock">
@@ -423,12 +423,28 @@ where=unassigned: #60</pre>
       </figure>
     </div>
     <ul class="state-grid">
-      <li class="state-card"><b>The assignee is the lock</b><p><code>talos.sh claim 42</code> assigns an issue to you and reads it back. If two people claim at once, the lowest login keeps it. No label or file is added.</p></li>
-      <li class="state-card"><b>Their work stays theirs</b><p>Runs and sweeps act only on your issues and their PRs. An unassigned issue waits until someone claims it; no one's Talos grabs it first.</p></li>
-      <li class="state-card"><b>One merge queue across machines</b><p>With <code>merge.queue_lock: remote</code>, a lock ref on origin lets one queue pass run at a time. A crashed holder's lock expires.</p></li>
-      <li class="state-card"><b>Shared config, your own setup</b><p>Keep <code>issues.assignee: self</code> in the committed config. Per-project user overrides hold each person's profiles on their own machine.</p></li>
+      <li class="state-card"><b>The assignee is the lock</b><p><code>talos.sh claim 42</code> assigns an issue to you and reads it back. On GitHub and GitLab, if two people claim at once, the lowest login keeps it. No label or file is added.</p></li>
+      <li class="state-card"><b>Their work stays theirs</b><p>While claiming is on, runs and sweeps act only on your issues and their PRs. An unassigned issue waits until someone claims it; no one's Talos grabs it first.</p></li>
+      <li class="state-card"><b>One merge queue across machines</b><p>With <code>merge.queue_lock: remote</code>, a lock ref on origin lets one queue pass per base branch run at a time. A crashed holder's lock expires after its lease, 600 s by default.</p></li>
+      <li class="state-card"><b>Shared config, your own setup</b><p>Keep <code>issues.assignee: self</code> in the committed config. Per-project user overrides let each person pick their own profile and machine-specific settings.</p></li>
     </ul>
     <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#merge-queue">Merge queue</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#per-project-user-overrides">Per-project user overrides</a></p>
+    <h3 class="sub lanes-head">Parallel lanes, each in its own worktree</h3>
+    <p class="note">Start one driver per lane with <code>talos.sh run --lane auto</code>. Each claims a free lane, a git worktree of the repo, so its stages never share a checkout with another run or with yours.
+      <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#multi-lane-repos">Multi-lane repos</a></p>
+    <ol class="lanes" aria-label="Four lanes of one repo">
+      <li class="lane"><span class="lane-dir">repo-lane-1</span><b>#42</b><small>developer</small></li>
+      <li class="lane"><span class="lane-dir">repo-lane-2</span><b>#51</b><small>qa</small></li>
+      <li class="lane"><span class="lane-dir">repo-lane-3</span><b>#57</b><small>merge queue</small></li>
+      <li class="lane lane-free"><span class="lane-dir">repo-lane-4</span><b>free</b><small>created on demand</small></li>
+    </ol>
+    <ul class="state-grid">
+      <li class="state-card"><b>One worktree per lane</b><p>The claim is created atomically, so two drivers started at once take two lanes. Your own checkout is left alone.</p></li>
+      <li class="state-card"><b>Created on demand</b><p>Up to <code>run.max_lanes</code> lanes, 4 by default, are made as needed, each a worktree at the tip of the base branch.</p></li>
+      <li class="state-card"><b>Removed when done</b><p>A clean, fully pushed lane is removed when its run ends. After a merge, the issue's worktrees and branches go too; one with unpushed work is kept.</p></li>
+      <li class="state-card"><b>Less overlap</b><p><code>issues.max_parallel</code> caps the issues in flight. Issues whose expected files do not overlap work in flight are picked first.</p></li>
+    </ul>
+    <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#parallel-runs-and-locking">Parallel runs and locking</a> &nbsp; <a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#worktree-lifecycle-and-cleanup">Worktree lifecycle and cleanup</a></p>
   </div>
 </section>
 

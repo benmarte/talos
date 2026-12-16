@@ -319,7 +319,11 @@ def teams():
     for c in codes + [squash(n.text()) for n in sec[0].walk() if n.tag == "small" and n.text().startswith("talos.sh")]:
         m = re.match(r"([a-z_]+\.[a-z_]+): (\S+)$", c)
         if m:
-            assert "`%s`" % m.group(1) in ref and "`%s`" % m.group(2) in ref, "unknown config in the teams section: %s" % c
+            rows = [r for r in ref.splitlines() if r.startswith("| `%s` |" % m.group(1))]
+            assert any("`%s`" % m.group(2) in r for r in rows), "config value not in its table row: %s" % c
+            continue
+        if re.fullmatch(r"[a-z_]+\.[a-z_]+", c):
+            assert any(r.startswith("| `%s` |" % c) for r in ref.splitlines()), "unknown config key: %s" % c
             continue
         m = re.match(r"talos\.sh ([a-z-]+)", c)
         assert m and ("talos.sh %s" % m.group(1)) in ref, "unknown command in the teams section: %s" % c
