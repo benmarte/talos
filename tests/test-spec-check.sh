@@ -269,6 +269,9 @@ mf 'in a.sh and b.sh (covered: greet prints)' "$AB"; sc "$SPEC"
 assert_eq "0:spec-check: ok" "$RC:$OUT" "AC2 spec-check: a covered criterion naming two files is ok"
 mf 'in `a.sh` (same: kept)' "$AB" 'AC5 in `a.sh`, AC6 in `b.sh`'; sc "$SPEC"
 assert_eq "0:spec-check: ok" "$RC:$OUT" "AC2 spec-check: one file each, and a note naming two ids, are ok"
+printf 'echo "ok   AC5 an earlier case"\n' > "$SANDBOX/a.sh"
+mf 'in `a.sh` (test)' "$AB"; sc "$SPEC"
+assert_eq "0:spec-check: ok" "$RC:$OUT" "AC2 spec-check: a Tests: file already labelling the id is ok (#1303)"
 
 reset_stubs
 mf "$BOTH (test)" "$TWO"
