@@ -355,7 +355,8 @@
 #         comment with the reason (posted whatever comments.enabled says), then
 #         `spec_check=tests-line-refused|tests-line-missing|tests-line-open` (#648: a
 #         line other than `Tests:` leaves a test file open; `criterion-multi-file`,
-#         #1479: one (test)/(same) criterion names two or more `Tests:` files) and
+#         #1479: one (test)/(same) criterion names two or more `Tests:` files;
+#         `criteria-missing`, #1495: no `- [ ]` criteria checklist) and
 #         `next=fix-round stage=pm`: ask `next` again, it dispatches the PM. At the attempt
 #         ceiling: pipeline:blocked on the issue, next=stop. A failed label
 #         rollback is `stop reason=label-failed`. No PM spec comment: nothing is
@@ -6136,6 +6137,7 @@ _talos_spec_check() {
     "1:spec-check: refused tests-line-missing: "*) _SPEC_SLUG=tests-line-missing ;;
     "1:spec-check: refused tests-line-open: "*) _SPEC_SLUG=tests-line-open ;;
     "1:spec-check: refused criterion-multi-file: "*) _SPEC_SLUG=criterion-multi-file ;;
+    "1:spec-check: refused criteria-missing: "*) _SPEC_SLUG=criteria-missing ;;
     # No id-collision case (#1303): spec-check stopped refusing an id a `Tests:`
     # file already labels, so the only id-collision stop left is red-check's.
     *) _talos_warn spec-check-unread "issue=$_n"; return 0 ;;
@@ -6164,6 +6166,8 @@ _talos_spec_check() {
   #    --since-stage` hands the PM its own spec plus this note.
   if [ "$_SPEC_SLUG" = criterion-multi-file ]; then
     _how="A criterion spanning test files stops red-check after a developer round, so no developer work has started. Each \`(test)\` or \`(same)\` criterion names exactly one test file, in its text and in any line that names only its id: split a behaviour that spans files into one criterion per file."
+  elif [ "$_SPEC_SLUG" = criteria-missing ]; then
+    _how="QA reads criteria only from checklist lines, so no developer work has started. A plain bullet is not one: each criterion line starts \`- [ ] \`, then its id and marker, as in \`- [ ] AC1 (test) <criterion>\`, \`- [ ] AC2 (same: <why>) <criterion>\` or \`- [ ] AC3 (prose: <why>) <criterion>\`."
   else
     _how="QA cannot run this spec's tests, so no developer work has started. The test file paths go on the \`**Tests:**\` line itself, in backticks, or in a bullet list right under a bare \`**Tests:**\` label (the list ends at the first blank line). A path holds letters, digits and _ . / - ( ) [ ] only, and nothing else sits on that line but an optional name filter, also in backticks; a note goes on a line of its own, and a test file is named, never left open."
   fi
