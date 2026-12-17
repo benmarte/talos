@@ -756,6 +756,22 @@ state "$(pr 12 9 merge)"
 nx --issue 9
 check "$UNREAD" "AC1 a refused identity with no trusted author reads the stamp unread"
 assert_contains "$(cat "$ERR")" "warn reason=spec-stamp-unread pr=12" "AC1 and a refused identity with no trusted author warns on stderr"
+# A lookup that failed (exit 4: a timeout, a 5xx, a rate limit) is no refusal:
+# it fails closed like an unresolved identity, so the run's own stamp is never hidden.
+failed_me() { fresh; printf 4 > "$STUB_DIR/current-user.rc"; }
+failed_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["teammate"]}'
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$UNREAD" "AC3 a failed lookup hides no own stamp: the merge waits"
+assert_contains "$(cat "$ERR")" "warn reason=spec-stamp-unread pr=12" "AC3 and the failed lookup warns on stderr"
+failed_me
+MAXP=1 cfg ', "markers": {"trusted_authors": ["tester"]}'
+stamp_old9 "$SPEC_OLD" | with_qa mallory > "$STUB_DIR/read-comments.12"
+latest "$SPEC_NOTE"
+state "$(pr 12 9 merge)"
+nx --issue 9
+check "$UNREAD" "AC4 an untrusted QA approval under a failed lookup makes the merge wait"
 
 # done qa PASS: QA passed the spec next asked it about, so the stamp moves to that
 # spec and QA is asked once.

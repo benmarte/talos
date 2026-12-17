@@ -6731,7 +6731,9 @@ else:
 # from an untrusted one (#1452). A refused lookup (exit 3: an Actions or App
 # token) trusts markers.trusted_authors alone with nothing ambiguous: its own
 # comments come from that token, which the list names, never a stranger (#1474),
-# so it sets _TRUST_REFUSED=1.
+# so it sets _TRUST_REFUSED=1. A failed lookup (exit 4: a timeout, a transport
+# error, a 5xx, a rate limit; #1497) says nothing about the token, so it leaves
+# _TRUST_REFUSED=0 and counts as unresolved: the read fails closed.
 _talos_spec_trust() {
   local _u _rc=0
   _TRUST_ON=0; _TRUST_SET=""; _TRUST_ME=0; _TRUST_REFUSED=0
@@ -6749,7 +6751,7 @@ print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null
     _TRUST_SET="${_TRUST_SET:+$_TRUST_SET$'\n'}$_u"
     return 0
   fi
-  [ "$_rc" -eq 0 ] || [ "$_rc" -eq 1 ] || _TRUST_REFUSED=1
+  [ "$_rc" -ne 3 ] || _TRUST_REFUSED=1
 }
 
 # _talos_spec_route (#1230): `next`'s answer in _a, rewritten to
@@ -6826,7 +6828,8 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
 #   same     the stamp's key is the latest spec's
 #   keep     the kind markers alone differ and no criterion became (test)
 #   changed  any other difference
-#   unread   a read failed, or an unresolved identity (not a refused lookup)
+#   unread   a read failed, or an unresolved identity (not a refused lookup;
+#            a failed one, current-user exit 4, counts as unresolved, #1497)
 #            leaves an untrusted stamp or QA approval that may be the run's own
 #            (#1474)
 # With same, keep or changed, _SPEC_QA is 1 when a trusted QA approval is on the
@@ -6848,6 +6851,7 @@ _talos_spec_state() {
   # A refused lookup (Actions or App token) trusts trusted_authors alone, so a
   # stranger's comment is ignored as on main (#1474) -- unless that list is
   # empty, when nothing can be verified and the read fails closed as before.
+  # A failed lookup (exit 4) is no refusal: it fails closed here (#1497).
   if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] \
      && { [ "$_TRUST_REFUSED" = 0 ] || [ -z "$_TRUST_SET" ]; } \
      && [ -n "$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" unresolved <<< "$_OUT" 2>/dev/null)" ]; then
