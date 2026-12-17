@@ -236,6 +236,7 @@
 91 test-merge-queue-ci-candidate.sh
 50 test-merge-queue-drain.sh
 48 test-merge-queue-generated.sh
+19 test-merge-queue-native.sh
 40 test-merge-queue-parallel.sh
 41 test-merge-queue-remote-lock-1140.sh
 37 test-merge-queue-retry-950.sh

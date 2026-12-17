@@ -1626,4 +1626,55 @@ for _u455 in '{}' '{"login":null}' '{"login":""}' '{"login":false}' '{"login":0}
 done
 unset STUB_CURRENT_USER_JSON
 
+# ── diff-pr: a 406 (diff over GitHub's limits) falls back to the files API ──
+_dp_files='[{"filename":"src/mod.py","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-old\n+new"},{"filename":"src/new.py","status":"added","additions":1,"deletions":0,"patch":"@@ -0,0 +1 @@\n+hi"},{"filename":"src/gone.py","status":"removed","additions":0,"deletions":1,"patch":"@@ -1 +0,0 @@\n-bye"},{"filename":"src/after.py","previous_filename":"src/before.py","status":"renamed","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-a\n+b"}]'
+_dp() {  # <files-page> -> out, err, rc; the diff request answers 406
+  : > "$CURL_LOG"
+  printf '%s\n' '406:{"message":"Sorry, the diff exceeded the maximum number of files (300)."}' "$1" > "$CURL_QUEUE"
+  out="$(bash "$VCS" diff-pr 9 2>"$SANDBOX/dp.err")"; rc=$?; err="$(cat "$SANDBOX/dp.err")"
+}
+_dp "$_dp_files"
+assert_eq "0" "$rc" "AC1 diff-pr after a 406 exits 0 on the files-API fallback"
+assert_eq "diff --git a/src/mod.py b/src/mod.py
+--- a/src/mod.py
++++ b/src/mod.py
+@@ -1 +1 @@
+-old
++new
+diff --git a/src/new.py b/src/new.py
+new file mode 100644
+--- /dev/null
++++ b/src/new.py
+@@ -0,0 +1 @@
++hi
+diff --git a/src/gone.py b/src/gone.py
+deleted file mode 100644
+--- a/src/gone.py
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+diff --git a/src/before.py b/src/after.py
+--- a/src/before.py
++++ b/src/after.py
+@@ -1 +1 @@
+-a
++b" "$out" "AC1 the fallback prints a git unified diff: a header per file, new/deleted file modes, the rename's old path and each patch"
+assert_eq "https://api.github.com/repos/acme/widget/pulls/9
+https://api.github.com/repos/acme/widget/pulls/9/files?per_page=100" "$(cut -f1 "$CURL_LOG")" \
+  "AC1 the requests are the diff, then the files list"
+_dp '[{"filename":"src/huge.py","status":"modified","additions":5,"deletions":0}]'
+assert_eq "1|" "$rc|$out" "AC2 a file whose patch GitHub withholds fails the fallback with nothing on stdout"
+assert_contains "$err" "src/huge.py" "AC2 the withheld file is named on stderr"
+_dp "$(python3 -I -c 'import json; print(json.dumps([{"filename": "f%d" % i, "status": "added", "additions": 1, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+x"} for i in range(3000)]))')"
+assert_eq "1|" "$rc|$out" "AC2 a files list at GitHub's 3000-entry cap fails with nothing on stdout"
+assert_contains "$err" "may be truncated" "AC2 the capped list is reported as possibly truncated"
+_dp '[]'
+assert_eq "1|" "$rc|$out" "AC2 an empty files list after a 406 fails with nothing on stdout"
+assert_contains "$err" "is empty" "AC2 the empty list is reported on stderr"
+: > "$CURL_LOG"
+printf '%s\n' '404:{"message":"Not Found"}' > "$CURL_QUEUE"
+out="$(bash "$VCS" diff-pr 9 2>/dev/null)"; rc=$?
+assert_eq "1|" "$rc|$out" "AC4 a 404 on the diff still fails with nothing on stdout"
+assert_not_contains "$(cat "$CURL_LOG")" "pulls/9/files" "AC4 a non-406 failure sends no files-API request"
+
 finish

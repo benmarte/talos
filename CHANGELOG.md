@@ -4,6 +4,10 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - docs(reference): the Spend and Hooks links in the reference open the Spend and Hooks chapters (`#spend-1`, `#hooks-1`), not the `spend.*` and `hooks.*` config key entries, and `test-docs-links.sh` refuses a link labelled with a numbered heading that points at its sibling slug.
+- fix(vcs): github `diff-pr` rebuilds a PR's diff from the files API when GitHub refuses it with HTTP 406 (over 300 files or 20,000 lines), so the test-budget gate judges a large PR instead of stopping the run as `state-unavailable`; a withheld patch or a list at GitHub's 3000-file cap still fails closed.
+- fix(qa): `qa-run` no longer reads a finished frozen run as stopped early when a covered name's Vitest file passes whole and the default reporter omits its non-slow tests.
+- feat(queue): `merge.queue: native` uses the provider's own merge queue: GitHub's merge queue, a GitLab merge train, or, on a provider with none (Azure DevOps, `file`), the Talos queue after one note line instead of a `merge-queue-unsupported` block.
+- fix(queue): under `merge.queue_parallel`, an exit while the speculative chain is built deletes the candidates already pushed and cancels their runs, a rate limit on a speculative read ends only the chain, and 5-10 build that many candidates (the drain's bound is `merge.queue_batch` × max(4, `merge.queue_parallel`)).
 - fix(queue): an approval is stale when the PR's own files cannot be listed (was: fail open), and a file that conflicts with the base in a rebase or base merge always counts as changed.
 - fix(queue): an unset `merge.queue_timeout_s` is derived from the green candidate's own CI wait (from its push or last re-run), and a `candidate-timeout` under a derived limit logs `queue_batch_timeout` and raises the next limit by `merge.queue_timeout_factor` instead of repeating it.
 - fix(review): a long `PRE-EXISTING:` or `FOLLOW-UP:` line reported by two review roles is now listed once in the findings issue; each finding's text is cut to 270 bytes, whatever its role tag.
