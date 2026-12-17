@@ -164,6 +164,39 @@ qr
 assert_eq "a11.txt " "$(merged_files)" "AC2 a speculative precheck timeout leaves the PR ahead to merge"
 assert_contains "$OUT" "reason=precheck-timeout" "AC2 the PR that times out at the front is still reported"
 
+# ── AC5: a stop during the chain build deletes the candidates already pushed ──
+STOPF="$(git rev-parse --git-common-dir)/talos/run.stop"
+rm -f "$STOPF"
+q_reset; q_cfg ', "queue_parallel": 3, "queue_precheck": "test ! -f a13.txt || { d=$(git rev-parse --git-common-dir)/talos; mkdir -p $d; : > $d/run.stop; }"'
+q_three; checks_hook
+qr
+rm -f "$STOPF"
+S1="$(printf '%s\n' "$OUT" | sed -n 's/^speculative=.* sha=\([0-9a-f]*\) prs=12$/\1/p')"
+assert_eq "1|0" "$(printf '%s\n' "$OUT" | grep -c 'reason=stop-requested')|$(left_branches)" \
+  "AC5 the stop ends the pass with no talos/queue/ branch left"
+assert_eq "1" "$(jc "^vcs cancel-ref-runs ${S1:-none}\$")" "AC5 the pushed candidate of PRs 11+12 has its runs cancelled"
+
+# ── AC6: a rate-limited read while building the chain ends only the chain ─────
+# PR 12's head is read once by the queue load (a rate limit there is the queue's
+# own wait), then by the chain build: that first speculative read answers exit 7.
+q_reset; q_cfg ', "queue_parallel": 2'; q_three; checks_hook
+cat > "$STUB_DIR/hook.pr-head" <<'TALOS_rlhk1507Qe7HwT3c'
+rm -f "$d/pr-head.12.rc"
+[ "$2" != 12 ] || [ "$(grep -c '^vcs pr-head 12$' "$d/journal")" != 2 ] || printf 7 > "$d/pr-head.12.rc"
+TALOS_rlhk1507Qe7HwT3c
+qr
+assert_eq "1|0" "$(jc '^vcs merge-pr 11 ')|$(printf '%s\n' "$OUT" | grep -c 'reason=rate-limited')" \
+  "AC6 the front candidate merges PR 11 and nothing reports reason=rate-limited"
+assert_eq "a11.txt a12.txt a13.txt |0" "$(merged_files)|$(left_branches)" "AC6 all three PRs merge; no branch is left"
+
+# ── AC7: parallel 5 builds five candidates and drains five PRs ────────────────
+q_reset; q_cfg ', "queue_parallel": 5'
+q_three; q_pr 14 44 a14.txt; q_pr 15 45 a15.txt; q_pr 16 46 a16.txt; checks_hook
+qr
+assert_eq "5" "$(grep -c . "$STUB_DIR/snap")" "AC7 five candidates are on origin at the first check read"
+assert_eq "a11.txt a12.txt a13.txt a14.txt a15.txt |0|0" "$(merged_files)|$(jc '^vcs merge-pr 16 ')|$(left_branches)" \
+  "AC7 PRs 11-15 merge, PR 16 stays queued, no branch is left"
+
 # ── AC3: unset: one candidate at a time ──────────────────────────────────────
 q_reset; q_cfg; q_three; checks_hook
 qr

@@ -438,8 +438,12 @@ _dc_queue_ci() {
     *) echo "pipeline: merge.queue_ci: unknown value, reading it as pr (use pr or candidate)" >&2; echo pr; return ;;
   esac
   q="$(_dc_cfg merge.queue)"
+  # merge.queue: native (#1466) is the Talos queue on a provider with no queue of its own.
+  if [ "$q" = native ]; then
+    case "$(_dc_cfg vcs.provider)" in '' | github | github-api | gitlab) ;; *) q=talos ;; esac
+  fi
   if [ "$q" != talos ]; then
-    echo "pipeline: merge.queue_ci ignored: merge.queue is not talos, so there is no merge queue" >&2
+    echo "pipeline: merge.queue_ci ignored: merge.queue is not talos, so there is no Talos merge queue" >&2
     echo pr; return
   fi
   if [ "$(_dc_resolve 2>/dev/null)" != true ]; then
