@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(queue): under `merge.queue_parallel`, an exit while the speculative chain is built deletes the candidates already pushed and cancels their runs, a rate limit on a speculative read ends only the chain, and 5-10 build that many candidates (the drain's bound is `merge.queue_batch` × max(4, `merge.queue_parallel`)).
 - fix(ui): the dashboard server no longer idle-exits under an open hidden tab, a page retries a lost server and resumes by itself, and `talos.sh ui` shares the status line's start lock so concurrent starts leave one server.
 - fix(spec): `spec-check` reads id ranges (`AC5-6`), file names that end a sentence and wrapped criterion lines correctly in its `criterion-multi-file` check.
 - feat(queue): each queued PR's one queue comment is edited in place with its position and state (queued, building with the candidate's CI link, merged, or ejected and why), and `talos.sh queue status` prints position, PR, state and candidate per queued PR.
