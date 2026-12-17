@@ -2665,11 +2665,12 @@ _vcs_shared_current_user() {
 #   call (#1532), so their resolvers tell "failed" from "refused" as
 #   _gh_user_login does. Success: <cmd>'s stdout, exit 0. Failure: its stderr
 #   passes through and the exit is 127 (not there), 4 (no reliable answer:
-#   stderr names a 5xx, a 429 or rate limit, a timeout or a connection error,
-#   or the call timed out, 124) or 1 (refused: a 401, not signed in, the rest).
-_VCS_IDENTITY_TRANSIENT_RE="$_RETRY_STDERR_PATTERN"'|HTTP 5[0-9]{2}|\(5[0-9]{2}\)|internal server error|bad gateway|service unavailable|gateway time-?out|timed out|timeout|deadline exceeded|connection (refused|reset|aborted|error)|connectionerror|max retries exceeded|could not resolve|no such host|name resolution|network is unreachable'
+#   stderr names a 5xx, a 429 or rate limit (_RETRY_STDERR_PATTERN), a timeout
+#   or a connection error, or the call timed out, 124) or 1 (refused: a 401,
+#   not signed in, the rest).
 _vcs_identity_run() {
   local _ir_err _ir_out _ir_rc=0
+  local _ir_re='HTTP 5[0-9]{2}|\(5[0-9]{2}\)|internal server error|bad gateway|service unavailable|gateway time-?out|timed out|timeout|deadline exceeded|connection (refused|reset|aborted|error)|connectionerror|max retries exceeded|could not resolve|no such host|name resolution|network is unreachable'
   _ir_err="$(mktemp)" || return 4
   _ir_out="$("$@" 2>"$_ir_err")" || _ir_rc=$?
   if [ "$_ir_rc" -eq 0 ]; then
@@ -2679,7 +2680,7 @@ _vcs_identity_run() {
   fi
   cat "$_ir_err" >&2
   if [ "$_ir_rc" -ne 127 ]; then
-    if [ "$_ir_rc" -eq 124 ] || grep -qiE "$_VCS_IDENTITY_TRANSIENT_RE" "$_ir_err"; then _ir_rc=4; else _ir_rc=1; fi
+    if [ "$_ir_rc" -eq 124 ] || grep -qiE "${_RETRY_STDERR_PATTERN:-HTTP 429}|$_ir_re" "$_ir_err"; then _ir_rc=4; else _ir_rc=1; fi
   fi
   rm -f "$_ir_err"
   return "$_ir_rc"
