@@ -62,6 +62,22 @@ fx "$MERGE" "$MERGE" "$VAL"; gate_says wait base-synced
 TALOS_RETRY_SLEEP_SCALE=0 rn --wait-retry --max-iterations 1
 assert_eq "60 120" "$(sed -n 's/^wait-retry sleep=\([0-9]*\) .*/\1/p' "$ERR" | paste -sd' ' -)" "AC1 consecutive driver waits back off 60 then 120"
 
+# ci.parallel_with_qa: the ci-pending QA FAIL mark crosses the retry's exec.
+par() {  # $1 = pr-checks-required rc
+  fx "$QA" "$QA" "$VAL"
+  cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "merge": {"required_checks": ["ci"]}, "pr": {"draft": true}, "roles": {"validator": true, "qa": true}, "ci": {"parallel_with_qa": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900, "qa_mode": "ci"}}'
+  printf 'FAIL: ci-pending check ci was still pending\n' | tee "$STUB_DIR/message.qa.1" > "$STUB_DIR/message.qa.2"
+  printf '%s' "$1" > "$STUB_DIR/pr-checks-required.rc"
+  printf ready > "$STUB_DIR/pr-is-draft.12"; printf 1 > "$STUB_DIR/pr-is-draft.12.rc"
+  run --wait-retry
+}
+qas() { journal | grep -c '^agent qa$'; }
+par 2
+assert_eq "1" "$(qas)" "AC2 CI still pending after a retry: QA is not dispatched again"
+par 0
+assert_eq "2" "$(qas)" "AC2 a second ci-pending QA FAIL: no third QA"
+assert_contains "$OUT" "stop verdict=wait reason=ci-pending pr=12 issue=9" "AC2 the second ci-pending QA FAIL ends the run"
+
 # Without the flag, and for the waits and verdicts that are not retried.
 fx "$MERGE"; gate_says wait base-synced; run
 assert_eq "stop verdict=wait reason=base-synced" "$OUT" "AC3 without --wait-retry a base-synced pass ends the run"
