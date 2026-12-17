@@ -13,6 +13,9 @@
 #   AC63 a criterion failing in the frozen run is still weakened
 #   AC64 a `›` covered name with no result is found by its last segment
 #   AC65 fewer runner result lines for a covered name than at red is a FAIL
+#   AC75 a Vitest file passing whole owes no omitted covered lines
+#   AC76 a Vitest file passing whole may list none of a covered name's lines
+#   AC77 a still-failing Vitest file listing fewer covered lines is still a FAIL
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -559,6 +562,60 @@ printf 'hello\n' > feature.txt
 commit_all "feat(#7): greet"
 spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 opens (covered: greet › Fleet)' '' "$TL"; qa_run
 assert_contains "$OUT" "qa-run: verdict PASS" "AC65 qa-run: Playwright retry lines in a covered describe block are not owed by the frozen run"
+
+# Vitest lists every test of a failing file but, for a file passing whole, only
+# its header and its slow tests: the omitted lines are not owed (#1487).
+vitest_repo() {  # $1=slow|none (the file passes whole) | stop (it still fails, then the run stops)
+  from_base
+  { printf '#!/usr/bin/env bash\nmode=%s\n' "$1"; cat <<'TALOS_Hc6rWm2kYt9QpB'
+rc=0
+has() { grep -q "$1" feature.txt 2>/dev/null; }
+if has hello; then echo "  ok  AC1 greet prints hello"; else echo "FAIL  AC1 greet prints hello"; rc=1; fi
+if ! has hello; then
+  echo " ❯ src/fleet.test.ts (3 tests | 3 failed) 12ms"
+  for t in opens closes docks; do echo "   × Fleet > $t 4ms"; done
+elif [ "$mode" = stop ]; then
+  echo " ❯ src/fleet.test.ts (4 tests | 1 failed) 12ms"; echo "   ✓ Fleet > opens 2ms"; echo "   × Old > reads legacy 3ms"; exit 1
+else
+  echo " ✓ src/fleet.test.ts (3 tests) 412ms"
+  [ "$mode" = none ] || echo "   ✓ Fleet > opens 310ms"
+fi
+has legacy || { echo " ❯ src/old.test.ts (1 test | 1 failed) 3ms"; echo "   × Old > reads legacy 3ms"; rc=1; }
+exit $rc
+TALOS_Hc6rWm2kYt9QpB
+  } > tests/test-greet.sh
+  commit_all "test(#7): AC1 (red first)"
+  printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\necho " ✓ src/fleet.test.ts (3 tests) 9ms"\necho "   ✓ Fleet > opens 310ms"\n' > tests/test-greet.sh
+  printf 'hello\n' > feature.txt
+  commit_all "feat(#7): greet"
+  spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 the fleet (covered: Fleet)' '' "$TL"; qa_run
+}
+vitest_repo slow
+assert_contains "$OUT" "qa-run: verdict PASS" "AC75 qa-run: a Vitest file passing whole owes no omitted covered lines"
+assert_contains "$OUT" "older cases that failed" "AC75 qa-run: the older case in another file is a note"
+assert_not_contains "$OUT" "frozen run exited" "AC75 qa-run: a finished Vitest run is not read as stopped"
+vitest_repo none
+assert_contains "$OUT" "qa-run: verdict PASS" "AC76 qa-run: a Vitest file passing whole may list none of a covered name's lines"
+assert_not_contains "$OUT" "frozen run exited" "AC76 qa-run: no covered line under a whole-passing file is no stop"
+vitest_repo stop
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC77 qa-run: a still-failing Vitest file listing fewer covered lines than at red is a FAIL"
+# Retry lines alone at red, under no Vitest file, and a frozen run that crashes
+# before the name: no Vitest file vouches for it, so it is still a stop.
+from_base
+cat > tests/test-greet.sh <<'TALOS_Rk4vNw8qYm2pXt'
+#!/usr/bin/env bash
+has() { grep -q "$1" feature.txt 2>/dev/null; }
+if has hello; then echo "  ok  AC1 greet prints hello"
+else echo "FAIL  AC1 greet prints hello"; echo "  ✘ greet › Fleet › opens (retry #1) (5ms)"; fi
+has legacy || echo "FAIL  greet reads the old config"
+exit 1
+TALOS_Rk4vNw8qYm2pXt
+commit_all "test(#7): AC1 (red first)"
+printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\necho "  ✓ greet › Fleet › opens (5ms)"\n' > tests/test-greet.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 opens (covered: greet › Fleet › opens)' '' "$TL"; qa_run
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC77 qa-run: retry lines alone at red with a crashed frozen run are a FAIL"
 
 # The last segment is matched as a word: \`validConfig\` is not the test \`valid\`,
 # which lives in a file the PR did not change.

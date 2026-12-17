@@ -334,12 +334,20 @@
 #                                             github mode): GraphQL enqueuePullRequest
 #                                             with the head sha as expectedHeadOid;
 #                                             never a merge, no REST fallback.
+#                                             gitlab (#1466): the MR joins its
+#                                             target branch's merge train (POST
+#                                             merge_trains/merge_requests/<n> with
+#                                             the head sha); `PR #<n> merged by the
+#                                             merge train` once it merged; exit 4 =
+#                                             the train dropped it at this head
+#                                             (not added again until a new push).
 #                                             Exit 0 = `Queued PR #<n>` or `PR #<n>
 #                                             already queued`; 1 = the read or the
 #                                             mutation failed or was refused; 2 = a
-#                                             provider other than github/github-api
-#                                             (no provider call); 3 = the base
-#                                             branch has no merge queue.
+#                                             provider other than github/github-api/
+#                                             gitlab (no provider call); 3 = the base
+#                                             branch has no merge queue (gitlab: the
+#                                             project has no merge trains).
 #   update-branch <n>                        Update the PR's head branch by
 #                                             merging its base into it
 #                                             server-side (#289): GitHub
@@ -4113,9 +4121,9 @@ if not head_sha:
 
 # Three-dot diff: compute the set of files the PR itself touches relative to
 # origin/<base>. Files that arrived purely from a base-branch sync are absent
-# from this set (they are already in the merge base). Fail-open: if base_ref_name
-# is absent or the diff fails, pr_own_files = None and the filter is skipped --
-# the full changed set is used (conservative / pre-fix behavior).
+# from this set (they are already in the merge base). If the listing fails, every
+# stamp not at the head is stale (#1463). With no base_ref_name no listing is
+# tried: the filter is skipped and the full changed set is used.
 base_ref_name = data.get('baseRefName', '').strip()
 pr_own_files = None
 if base_ref_name:
@@ -4129,22 +4137,28 @@ if base_ref_name:
         )
         if _pr_own.returncode == 0:
             pr_own_files = set(split_nul(_pr_own.stdout))
-        # else: diff failed -- fail-open, pr_own_files stays None
+        # else: diff failed -- pr_own_files stays None, stale below
     except Exception:
-        pr_own_files = None  # fail-open
+        pr_own_files = None
 
 # A file both the PR and the base touched stays in pr_own_files, so a base merge
 # that only appended a line to it (tests/timings.txt, CHANGELOG.md) would stale
 # the approval. Skip it only when the file at the head is identical (mode and
 # blob) to the file in the clean merge of the marker with the base commit the
-# head already contains: then the base is the only thing that changed it. A
-# conflicting merge or any git failure keeps the file changed (fail-closed).
-def git_out(*args):
-    r = subprocess.run(['git'] + list(args), capture_output=True, text=True,
+# head already contains: then the base is the only thing that changed it. A file
+# that conflicts in that merge has no clean result to compare, so it stays
+# changed (#1463): a conflict resolution can move an approved hunk to another
+# spot with the same context, which no patch comparison can tell apart.
+# Any git failure keeps the file changed (fail-closed).
+def git_bytes(args, ok=(0,)):
+    r = subprocess.run(['git'] + args, capture_output=True,
                        cwd=_own_root, timeout=30)
-    if r.returncode != 0:
+    if r.returncode not in ok:
         raise RuntimeError('git ' + args[0] + ' failed')
     return r.stdout
+
+def git_out(*args):
+    return os.fsdecode(git_bytes(list(args)))
 
 def changed_only_by_base(path, marker_sha, head):
     try:
@@ -4152,15 +4166,14 @@ def changed_only_by_base(path, marker_sha, head):
         if not base_in_head:
             return False
         # merge-tree exits 1 when ANY path conflicts (CHANGELOG.md, which every PR
-        # edits, nearly always does) and still writes the tree. Only a conflicted
-        # path holds conflict markers there, so it can never match the head; every
-        # other path is judged on its own. Other exit codes are real failures.
-        r = subprocess.run(['git', 'merge-tree', '--write-tree', '--no-messages',
-                            marker_sha, base_in_head],
-                           capture_output=True, text=True, cwd=_own_root, timeout=30)
-        if r.returncode not in (0, 1) or not r.stdout.strip():
+        # edits, nearly always does) and still writes the tree, then names the
+        # conflicted paths. Every other path is judged on its own. Other exit
+        # codes are real failures.
+        merged_tree, *conflicted = split_nul(os.fsdecode(git_bytes(
+            ['merge-tree', '--write-tree', '--no-messages', '--name-only', '-z',
+             marker_sha, base_in_head], ok=(0, 1))))
+        if path in conflicted:
             return False
-        merged_tree = r.stdout.splitlines()[0].strip()
         want = git_out('ls-tree', '-z', merged_tree, '--', path)
         got = git_out('ls-tree', '-z', head, '--', path)
         return bool(want) and want == got
@@ -4205,6 +4218,10 @@ for entry in entries:
                 f'the {role} stage posted an invalid SHA; it must re-run and '
                 f're-post its marker using a SHA read from git, not reconstructed', None))
             continue
+        if base_ref_name and pr_own_files is None:
+            stale.append((label, role,
+                f'cannot list the files the PR changes against origin/{base_ref_name}', found_sha))
+            continue
         result = subprocess.run(
             ['git', 'diff', '--name-only', '-z', '--no-renames', f'{found_sha}..{head_sha}'],
             capture_output=True, text=True,
@@ -4222,7 +4239,7 @@ for entry in entries:
     # Intersect with the PR's own file set to exclude base-branch-only changes.
     # A file the PR itself also touches stays in pr_own_files and is evaluated
     # normally -- fail-closed for same-file-touched-by-both (rule 2).
-    # If pr_own_files is None (three-dot diff unavailable) the filter is skipped.
+    # pr_own_files is None only without a base_ref_name: the filter is skipped.
     if pr_own_files is not None:
         changed = [f for f in changed if f in pr_own_files]
         changed = [f for f in changed if not changed_only_by_base(f, found_sha, head_sha)]
@@ -8749,6 +8766,62 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       # --sha (#941): glab merges only while the source branch HEAD is it.
       _run glab mr merge "$1" ${_MERGE_SHA:+--sha "$_MERGE_SHA"} $RARG
       ;;
+    enqueue-pr)
+      # (#1466) the native merge queue on GitLab: the MR joins its target branch's
+      # merge train and the train merges it; never a direct merge. Reads, in
+      # order: the project (no merge trains: exit 3), the MR (merged: say so),
+      # the active train cars (on the train: already queued) and the MR's system
+      # notes (the newest train-or-push note is a removal from the train: the
+      # train dropped it at this head, exit 4, not added again until a push).
+      local _eq_n="${1:-}" _eq_proj _eq_out _eq_state _eq_sha _eq_base
+      _gl_require_iid enqueue-pr "$_eq_n" || exit 1
+      _eq_proj="$(_gl_api_project)"
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api projects/$_eq_proj (merge_trains_enabled); glab api projects/$_eq_proj/merge_requests/$_eq_n (state, sha, target branch); glab api --paginate projects/$_eq_proj/merge_trains?scope=active and .../merge_requests/$_eq_n/notes; glab api --method POST projects/$_eq_proj/merge_trains/merge_requests/$_eq_n -f sha=<head> unless merged, queued or dropped"; return 0; }
+      _eq_out="$(glab api "projects/$_eq_proj" | python3 -I -c '
+import json, sys
+print("on" if json.load(sys.stdin).get("merge_trains_enabled") is True else "off")' 2>/dev/null)" \
+        || { echo "pipeline-vcs: enqueue-pr: could not read the project's merge train setting for MR !$_eq_n" >&2; exit 1; }
+      [ "$_eq_out" = on ] || { echo "pipeline-vcs: enqueue-pr: the project has no merge trains" >&2; exit 3; }
+      _eq_out="$(glab api "projects/$_eq_proj/merge_requests/$_eq_n" | python3 -I -c '
+import json, re, sys
+d = json.load(sys.stdin)
+vals = [d.get("state"), d.get("sha"), d.get("target_branch")]
+if not all(isinstance(v, str) and v and "\n" not in v for v in vals) or not re.fullmatch(r"[0-9a-f]{40}", vals[1]):
+    sys.exit(1)
+print("\n".join(vals))' 2>/dev/null)" \
+        || { echo "pipeline-vcs: enqueue-pr: could not read MR !$_eq_n (state, head sha, target branch)" >&2; exit 1; }
+      { read -r _eq_state; read -r _eq_sha; read -r _eq_base; } <<< "$_eq_out"
+      case "$_eq_state" in
+        merged) echo "PR #$_eq_n merged by the merge train"; return 0 ;;
+        opened) ;;
+        *) echo "pipeline-vcs: enqueue-pr: MR !$_eq_n is $_eq_state" >&2; exit 1 ;;
+      esac
+      _eq_out="$(glab api --paginate "projects/$_eq_proj/merge_trains?scope=active&per_page=100" | _vcs_paginate_merge | python3 -I -c '
+import json, sys
+cars = json.load(sys.stdin)
+assert isinstance(cars, list) and all(isinstance(c, dict) and "merge_request" in c for c in cars)
+on = any(str((c.get("merge_request") or {}).get("iid")) == sys.argv[1] and c.get("target_branch") == sys.argv[2] for c in cars)
+print("queued" if on else "no")' "$_eq_n" "$_eq_base" 2>/dev/null)" \
+        || { echo "pipeline-vcs: enqueue-pr: could not read the merge train of '$_eq_base' for MR !$_eq_n" >&2; exit 1; }
+      [ "$_eq_out" != queued ] || { echo "PR #$_eq_n already queued"; return 0; }
+      _eq_out="$(glab api --paginate "projects/$_eq_proj/merge_requests/$_eq_n/notes?per_page=100&order_by=created_at&sort=asc" | _vcs_paginate_merge | python3 -I -c '
+import json, re, sys
+notes = json.load(sys.stdin)
+assert isinstance(notes, list) and all(isinstance(n, dict) and "id" in n for n in notes)
+last = ""
+for n in notes:
+    b = (n.get("body") or "") if n.get("system") else ""
+    if re.match(r"added \d+ commits?\b", b) or "merge train" in b:
+        last = b
+first = last.splitlines()[0] if last else ""
+if first.startswith("removed this merge request from the merge train"):
+    print(re.sub(r"[^ -~]", "?", first)[:200])' 2>/dev/null)" \
+        || { echo "pipeline-vcs: enqueue-pr: could not read the notes of MR !$_eq_n" >&2; exit 1; }
+      [ -z "$_eq_out" ] || { echo "pipeline-vcs: enqueue-pr: MR !$_eq_n was dropped from the merge train at its head: $_eq_out" >&2; exit 4; }
+      glab api --method POST "projects/$_eq_proj/merge_trains/merge_requests/$_eq_n" -f "sha=$_eq_sha" > /dev/null \
+        || { echo "pipeline-vcs: enqueue-pr: GitLab refused to add MR !$_eq_n to the merge train" >&2; exit 1; }
+      echo "Queued PR #$_eq_n"
+      ;;
     update-branch)
       # update-branch <n> (#289) — GitLab's equivalent of the server-side base
       # update: `glab mr rebase <iid>` rebases the MR onto its target branch.
@@ -12275,9 +12348,15 @@ case "$VERB" in
       exit 2
     fi
     ;;
-  enqueue-pr|rate-limit|cancel-pr-runs|cancel-ref-runs|list-sprint)
+  enqueue-pr)
+    # (#932) GitHub's merge queue and (#1466) GitLab merge trains; no Azure equivalent.
+    case "$PROVIDER" in
+      github | github-api | gitlab) ;;
+      *) echo "pipeline-vcs: $VERB: not implemented for provider '$PROVIDER'" >&2; exit 2 ;;
+    esac
+    ;;
+  rate-limit|cancel-pr-runs|cancel-ref-runs|list-sprint)
     # (#1136) list-sprint reads a GitHub Projects v2 board; no GitLab or Azure iterations.
-    # (#932) GitHub's merge queue only: no GitLab merge train or Azure equivalent.
     # (#1004) rate-limit reads GitHub's quota; no other provider has one.
     # (#1081) cancel-pr-runs cancels GitHub Actions runs; nothing is cancelled elsewhere.
     # (#1138) cancel-ref-runs likewise: GitHub Actions runs at a commit.

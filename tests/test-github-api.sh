@@ -973,6 +973,8 @@ printf 'base\n' > approval428-base.txt
 git add approval428-base.txt
 git commit -q -m "428 base"
 _A428="$(git rev-parse HEAD)"
+# The PR's base: without it the own-file listing fails and stales (#1463).
+git update-ref refs/remotes/origin/main "$_A428"
 # One-file deltas off _A428 are built with git plumbing (no checkout). A group of up
 # to five stale paths shares ONE check-approval-sha run: the stale reason names up
 # to five blocked files, so a path is stale when it is one of the names listed;
