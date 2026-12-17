@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- test: `tests/test-docs-links.sh` reads a code-formatted link label as its plain text, so a label like `` `Same` `` that names a numbered heading is refused at its sibling slug too, while a link written inside an inline code span is still not checked; `scripts/` is unchanged (#1527)
 - fix(vcs): on GitLab and Azure DevOps, a login lookup that fails for a transient reason (timeout, connection error, 5xx, rate limit) is now `current-user` exit 4 with nothing on stdout, as on GitHub, so the spec-stamp route fails closed instead of reading it as a refused token; a 401 or a not-signed-in answer stays exit 3.
 - fix(queue): under `merge.queue: github` or `native`, `gate merge` reads the PR head once before its approval checks and passes it as `enqueue-pr <pr> --sha <head>`, bound as GitHub's `expectedHeadOid` or the GitLab merge train's `sha`; a head that moved mid-gate is exit 1 with nothing queued (`wait reason=enqueue-failed`), so an unapproved push never enters the provider's queue.
 - fix(queue): under `merge.queue_parallel`, a speculative candidate a pass adopts logs its `queue_batch_pass` `duration_s` from its own push, not from its adoption, so the derived `merge.queue_timeout_s` p90 is no longer biased low.
