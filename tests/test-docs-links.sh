@@ -50,7 +50,10 @@ for f in sorted(FILES):
             fence = not fence
             continue
         if not fence:
-            text.append(INLINE_CODE.sub("", line))
+            # A code span keeps its text minus link syntax: a backticked label
+            # still reads as a label, a link written inside a span is no link.
+            text.append(INLINE_CODE.sub(
+                lambda m: re.sub(r"[`\[\]()]", "", m.group(0)), line))
     for label, target in LINK.findall("".join(text)):
         if re.match(r"[a-z][a-z0-9+.-]*:", target):
             continue
