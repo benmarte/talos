@@ -137,39 +137,41 @@
         <button class="switch-tab" type="button" aria-pressed="false" data-panel="p-harness"><i></i>Harness</button>
         <button class="switch-tab" type="button" aria-pressed="false" data-panel="p-tracker"><i></i>Tracker</button>
       </div>
-      <div class="panel active" id="p-llm" data-claim>
-        <h3 class="panel-label">Any LLM</h3>
-        <div class="chips">
-          <div class="chip"><span class="led"></span><div>Claude<small>Sonnet, Opus, per-role models</small></div></div>
-          <div class="chip"><span class="led"></span><div>Local llama.cpp<small>behind an agentic CLI</small></div></div>
-          <div class="chip"><span class="led"></span><div>sushi gateway<small>OpenAI-compatible endpoint</small></div></div>
-          <div class="chip"><span class="led"></span><div>Any CLI runner<small>agents.runner_cmd</small></div></div>
+      <div class="switch-panels">
+        <div class="panel active" id="p-llm" data-claim>
+          <h3 class="panel-label">Any LLM</h3>
+          <div class="chips">
+            <div class="chip"><span class="led"></span><div>Claude<small>Sonnet, Opus, per-role models</small></div></div>
+            <div class="chip"><span class="led"></span><div>Local llama.cpp<small>behind an agentic CLI</small></div></div>
+            <div class="chip"><span class="led"></span><div>sushi gateway<small>OpenAI-compatible endpoint</small></div></div>
+            <div class="chip"><span class="led"></span><div>Any CLI runner<small>agents.runner_cmd</small></div></div>
+          </div>
+          <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#modes-and-runners">Modes and runners</a></p>
         </div>
-        <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#modes-and-runners">Modes and runners</a></p>
-      </div>
-      <div class="panel" id="p-harness" data-claim>
-        <h3 class="panel-label">Any harness</h3>
-        <div class="chips">
-          <div class="chip" data-list="harness" data-item="Claude Code"><span class="led"></span><div>Claude Code<small>native subagents</small></div></div>
-          <div class="chip" data-list="harness" data-item="pi"><span class="led"></span><div>pi<small>inline sessions</small></div></div>
-          <div class="chip" data-list="harness" data-item="Codex CLI"><span class="led"></span><div>Codex CLI<small>codex exec</small></div></div>
-          <div class="chip" data-list="harness" data-item="Gemini CLI"><span class="led"></span><div>Gemini CLI<small>gemini -p</small></div></div>
-          <div class="chip" data-list="harness" data-item="Antigravity"><span class="led"></span><div>Antigravity<small>agy -p</small></div></div>
-          <div class="chip" data-list="harness" data-item="Cursor"><span class="led"></span><div>Cursor<small>custom runner</small></div></div>
-          <div class="chip" data-list="harness" data-item="OpenCode"><span class="led"></span><div>OpenCode<small>custom runner</small></div></div>
-          <div class="chip" data-list="harness" data-item="any agentic CLI"><span class="led"></span><div>Any agentic CLI<small>prompt on stdin</small></div></div>
+        <div class="panel" id="p-harness" data-claim>
+          <h3 class="panel-label">Any harness</h3>
+          <div class="chips">
+            <div class="chip" data-list="harness" data-item="Claude Code"><span class="led"></span><div>Claude Code<small>native subagents</small></div></div>
+            <div class="chip" data-list="harness" data-item="pi"><span class="led"></span><div>pi<small>inline sessions</small></div></div>
+            <div class="chip" data-list="harness" data-item="Codex CLI"><span class="led"></span><div>Codex CLI<small>codex exec</small></div></div>
+            <div class="chip" data-list="harness" data-item="Gemini CLI"><span class="led"></span><div>Gemini CLI<small>gemini -p</small></div></div>
+            <div class="chip" data-list="harness" data-item="Antigravity"><span class="led"></span><div>Antigravity<small>agy -p</small></div></div>
+            <div class="chip" data-list="harness" data-item="Cursor"><span class="led"></span><div>Cursor<small>custom runner</small></div></div>
+            <div class="chip" data-list="harness" data-item="OpenCode"><span class="led"></span><div>OpenCode<small>custom runner</small></div></div>
+            <div class="chip" data-list="harness" data-item="any agentic CLI"><span class="led"></span><div>Any agentic CLI<small>prompt on stdin</small></div></div>
+          </div>
+          <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#per-harness">Per harness</a></p>
         </div>
-        <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#per-harness">Per harness</a></p>
-      </div>
-      <div class="panel" id="p-tracker" data-claim>
-        <h3 class="panel-label">Any tracker</h3>
-        <div class="chips">
-          <div class="chip" data-list="tracker" data-item="GitHub"><span class="led"></span><div>GitHub<small>gh CLI or a token</small></div></div>
-          <div class="chip" data-list="tracker" data-item="GitLab"><span class="led"></span><div>GitLab<small>merge requests</small></div></div>
-          <div class="chip" data-list="tracker" data-item="Azure DevOps"><span class="led"></span><div>Azure DevOps<small>work items and PRs</small></div></div>
-          <div class="chip" data-list="tracker" data-item="plan.md"><span class="led"></span><div>Local plan.md<small>a checklist in the repo</small></div></div>
+        <div class="panel" id="p-tracker" data-claim>
+          <h3 class="panel-label">Any tracker</h3>
+          <div class="chips">
+            <div class="chip" data-list="tracker" data-item="GitHub"><span class="led"></span><div>GitHub<small>gh CLI or a token</small></div></div>
+            <div class="chip" data-list="tracker" data-item="GitLab"><span class="led"></span><div>GitLab<small>merge requests</small></div></div>
+            <div class="chip" data-list="tracker" data-item="Azure DevOps"><span class="led"></span><div>Azure DevOps<small>work items and PRs</small></div></div>
+            <div class="chip" data-list="tracker" data-item="plan.md"><span class="led"></span><div>Local plan.md<small>a checklist in the repo</small></div></div>
+          </div>
+          <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#providers-and-prerequisites">Providers and prerequisites</a></p>
         </div>
-        <p><a class="doc-link" href="https://github.com/benmarte/talos/blob/main/docs/reference.md#providers-and-prerequisites">Providers and prerequisites</a></p>
       </div>
     </div>
   </div>
