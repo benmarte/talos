@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# check-approval-sha keeps a stamp when the PR's own change (patch-id against its
-# merge base) is unchanged between the marker and the head, and treats the stamp
-# as stale when the PR's own files cannot be listed (#1463).
+# check-approval-sha keeps a stamp across a rebase or base merge whose files
+# merge cleanly with the base, judges a file that conflicts with the base as
+# changed (fail closed: patch-id never keeps a stamp), and treats the stamp as
+# stale when the PR's own files cannot be listed (#1463).
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox
@@ -19,22 +20,23 @@ check() { # <head> <marker>
   STUB_PR_COMMENTS_JSON="$(printf '[{"body":"ok\\n<!-- talos:approval sha=%s role=qa -->"}]' "$2")" \
   bash "$VCS" check-approval-sha 9 2>&1
 }
-lines() { # <first> <last> -- shared.sh with those two lines at the ends
+lines() { # <first> <last> -- a file with those two lines at the ends
   printf '%s\n' "$1" l2 l3 l4 l5 l6 l7 l8 l9 l10 l11 "$2"
 }
 
-# shared.sh is never merged by git (-merge), so a base edit far from the PR's
-# edit conflicts and is resolved by hand: only the patch-id can tell that the
-# PR's own change is the one that was approved.
-printf 'shared.sh -merge\n' > .gitattributes
+# shared.sh merges cleanly (the base edits its far end). conf.sh is never merged
+# by git (-merge), so a base edit to it conflicts and is resolved by hand.
+printf 'conf.sh -merge\n' > .gitattributes
 lines l1 l12 > shared.sh
+lines l1 l12 > conf.sh
 printf 'bin0\0one' > bin.dat
-git add .gitattributes shared.sh bin.dat
+git add .gitattributes shared.sh conf.sh bin.dat
 git commit -q -m base
 BASE0="$(git rev-parse HEAD)"
 
 git checkout -q -b pr "$BASE0"
 lines pr-own l12 > shared.sh
+lines pr-own l12 > conf.sh
 printf 'bin0\0pr' > bin.dat
 git commit -q -am "pr: own change"
 MARKER="$(git rev-parse HEAD)"
@@ -45,9 +47,10 @@ git commit -q -am "sibling: same file"
 BASE1="$(git rev-parse HEAD)"
 git update-ref refs/remotes/origin/main "$BASE1"
 
-# Rebased onto the newer base, conflict resolved to the same own change.
+# Rebased onto the newer base: the shared file merges cleanly.
 git checkout -q -b rebased "$BASE1"
 lines pr-own base-edit > shared.sh
+lines pr-own l12 > conf.sh
 printf 'bin0\0pr' > bin.dat
 git commit -q -am "pr: own change"
 REBASED="$(git rev-parse HEAD)"
@@ -55,14 +58,27 @@ out="$(check "$REBASED" "$MARKER")"; rc=$?
 assert_exit_code 0 "$rc" "AC1 rebase onto a base editing the same file keeps the approval"
 assert_not_contains "$out" "STALE" "AC1 rebase: no STALE line"
 
-# Merged the base instead, same resolution.
+# Merged the base instead.
 git checkout -q -b merged "$MARKER"
 git merge -q --no-edit "$BASE1" >/dev/null 2>&1
-lines pr-own base-edit > shared.sh
-git add shared.sh
-git commit -q --no-edit
 out="$(check "$(git rev-parse HEAD)" "$MARKER")"; rc=$?
 assert_exit_code 0 "$rc" "AC1 merging a base editing the same file keeps the approval"
+
+# A base that conflicts with the PR's file: even a resolution to the same own
+# change is stale, because a conflict resolution can move the approved hunk.
+git checkout -q -b conflictbase "$BASE1"
+lines l1 base-edit > conf.sh
+git commit -q -am "sibling: conflicting edit"
+git update-ref refs/remotes/origin/main "$(git rev-parse HEAD)"
+lines pr-own base-edit > conf.sh
+lines pr-own base-edit > shared.sh
+printf 'bin0\0pr' > bin.dat
+git commit -q -am "pr: own change, conflict resolved"
+out="$(check "$(git rev-parse HEAD)" "$MARKER")"; rc=$?
+assert_exit_code 1 "$rc" "AC1 a conflict resolved to the same own change is stale (fail closed)"
+assert_contains "$out" "conf.sh" "AC1 conflict: names the conflicting file"
+assert_not_contains "$out" "shared.sh" "AC1 conflict: the cleanly merging file is not named"
+git update-ref refs/remotes/origin/main "$BASE1"
 
 # Each variant is the rebased head plus one change to the PR's own work.
 stale_after() { # <label> <file> <command...>
