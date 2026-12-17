@@ -1968,11 +1968,11 @@ When the stamp is refused because a required check is red at the PR head, `docs-
 | `merge.auto` | `true` | `false`: human merge |
 | `merge.method` | `squash` | `squash`, `merge` or `rebase` |
 | `merge.auto_sync` | `true` | `update-branch` on a stale base; sync sibling PRs after a merge (never under `merge.queue` `talos` or `github`) |
-| `merge.require_current_base` | `true` | merge gate 7 also brings a PR that is behind its base, with no conflict, up to date before a `merge` verdict (`wait reason=base-synced`; the next run merges on green CI at the new head), whatever `merge.auto_sync` says. Ignored under `merge.queue` `talos` or `github`, whose queue tests the combination. `false`: merge a behind, clean PR as before. Without a merge queue, a repo that merges many PRs in parallel is better served by `merge.queue: github`, whose queue tests the combination of PRs |
+| `merge.require_current_base` | `true` | merge gate 7 also brings a PR that is behind its base, with no conflict, up to date before a `merge` verdict (`wait reason=base-synced`; the next run merges on green CI at the new head), whatever `merge.auto_sync` says. Ignored under `merge.queue` `talos`, `github` or `native`, whose queue tests the combination. `false`: merge a behind, clean PR as before. Without a merge queue, a repo that merges many PRs in parallel is better served by `merge.queue: github`, whose queue tests the combination of PRs |
 | `merge.union_paths` | `["CHANGELOG.md"]` | paths `pipeline-mergebase.sh` may union-merge |
 | `merge.generated_paths` | `[]` | path globs of generated files (generated code, lock files, schema dumps) that `pipeline-mergebase.sh` and the merge queue regenerate instead of leaving a conflict in them; used only with `merge.generate_command` ([Regenerating generated files](#regenerating-generated-files)). An entry that is not a plain path glob or that would cover `merge.forbidden_files`-shaped content is ignored with one stderr line. Repo config only |
 | `merge.generate_command` | `""` | the shell command that regenerates those files, run from the repo root (`bash -c`, `TALOS_WORKTREE_PATH` exported, killed after `verify.timeout_ms`). Repo config only: a user-level value is dropped with one stderr line |
-| `merge.queue` | `off` | `off`, `talos` or `github`. `talos`: a PR that passes every merge gate is queued, not merged, and `talos.sh queue run` merges it ([Merge queue](#merge-queue)); `github`: the PR is enqueued in GitHub's merge queue instead of merged ([`merge.queue: github`](#mergequeue-github)) |
+| `merge.queue` | `off` | `off`, `talos`, `github` or `native`. `talos`: a PR that passes every merge gate is queued, not merged, and `talos.sh queue run` merges it ([Merge queue](#merge-queue)); `github`: the PR is enqueued in GitHub's merge queue instead of merged ([`merge.queue: github`](#mergequeue-github)); `native`: the provider's own queue, GitHub's merge queue or a GitLab merge train, and `talos` on a provider with none, after one `note=` line ([`merge.queue: native`](#mergequeue-native)) |
 | `merge.queue_ci` | `pr` | `pr` or `candidate`. `candidate` (with `merge.queue` `talos`, `pr.draft` on, `roles.qa` on, and a base whose required checks do not apply to the PR head or can be bypassed): a reviewed PR joins a batch as a draft with no CI run of its own, and the candidate's green CI is the only CI gate ([`merge.queue_ci: candidate`](#mergequeue_ci-candidate)); otherwise it reads `pr` with one stderr line. `talos.sh run` resolves it once per run (#1235) |
 | `merge.queue_batch` | `1` | the most queued PRs one `queue run` candidate holds; one invocation drains at most four times that many |
 | `merge.queue_timeout_s` | derived | how long one `queue run` candidate waits for its required checks, in seconds (30-86400; one check call per 30 s, so `3600` is 120 calls). Unset: the measured CI p90 times `merge.queue_timeout_factor`, no less than 900 and at most 86400, or `3600` with fewer than 5 measurements. The p90 is taken over this repo's last 20 `queue_batch_pass` events in the [events log](#merge-queue) (`duration_s`, first push to green; durations under 30 s are not counted). A value set in any config layer wins |
@@ -2020,7 +2020,7 @@ Limits: the paths are plain globs (letters, digits and `._*?@+-/`); a path one s
 
 #### Merge queue
 
-With `merge.queue: talos`, `gate merge` runs every gate as before; where it would answer `verdict=merge`, it queues the PR instead and answers `verdict=wait reason=queued`. The batch runner, `talos.sh queue run` (below), merges from the queue. `merge.auto: false` still hands off first, and `off` or no key leave the gate as it was. `github` hands the PR to GitHub's own merge queue instead ([below](#mergequeue-github)).
+With `merge.queue: talos`, `gate merge` runs every gate as before; where it would answer `verdict=merge`, it queues the PR instead and answers `verdict=wait reason=queued`. The batch runner, `talos.sh queue run` (below), merges from the queue. `merge.auto: false` still hands off first, and `off` or no key leave the gate as it was. `github` hands the PR to GitHub's own merge queue instead ([below](#mergequeue-github)). `native` picks the provider's own queue, a GitLab merge train included, and falls back to `talos` where there is none ([below](#mergequeue-native)).
 
 The queue lives on the provider, one marker comment per PR, so it survives a restart and is the same on every machine: never in the working tree. `gate merge` writes it with `upsert-pr-comment <pr> --marker queue` (GitHub, GitLab, Azure DevOps):
 
@@ -2199,7 +2199,7 @@ With `merge.queue: github`, GitHub's own merge queue merges the PR. GitHub's mer
 |---|---|---|
 | `wait` | `provider-queued` | the PR is in GitHub's merge queue (enqueued now, or already in it) |
 | `block` | `merge-queue-disabled` | the base branch has no merge queue (`enqueue-pr` exit 3); enable it or set `merge.queue` to `off` |
-| `block` | `merge-queue-unsupported` | `vcs.provider` is not GitHub (`enqueue-pr` exit 2): GitLab merge trains and Azure have no equivalent here |
+| `block` | `merge-queue-unsupported` | `vcs.provider` is not GitHub (`enqueue-pr` exit 2); use `merge.queue: native` for GitLab merge trains or the Talos fallback |
 | `wait` | `enqueue-failed` | the queue read or the mutation failed or was refused (`enqueue-pr` exit 1, e.g. GraphQL unavailable); the next run tries again |
 
 GitHub runs the required checks on its own `gh-readonly-queue/<base>/...` branch before it merges, so the workflow behind `merge.required_checks` needs a `merge_group:` trigger next to `pull_request:`, or every queued PR waits until GitHub's queue times out:
@@ -2211,6 +2211,21 @@ on:
 ```
 
 Talos documents this trigger but does not write it. Add it to your workflow files yourself.
+
+##### `merge.queue: native`
+
+With `merge.queue: native` (#1466), `gate merge` picks the provider's own queue by `vcs.provider`, the same way it reaches `verdict=merge` under `github`:
+
+- **GitHub** (`github`, `github-api`): GitHub's merge queue, through the same `enqueue-pr` calls as `merge.queue: github` (above), which stays an alias of `native` there.
+- **GitLab** (`gitlab`): the MR joins its target branch's merge train. `pipeline-vcs.sh enqueue-pr <mr>` reads the project's `merge_trains_enabled` (off: `block reason=merge-queue-disabled`), the MR (merged: it prints `PR #<n> merged by the merge train`), the active train cars (on the train: `already queued`) and the MR's system notes, then adds it with `POST merge_trains/merge_requests/<iid>` at the MR's head sha. When the newest train-or-push system note is `removed this merge request from the merge train ...`, the train dropped the MR at its head: the gate waits with `reason=provider-dropped` and the MR is not added again until a new push. Merge trains (GitLab Premium, with merged results pipelines) must be on.
+- **Any other provider** (Azure DevOps, `file`): there is no native adapter. The gate prints one `note=merge.queue: native: vcs.provider <provider> has no native merge queue; using merge.queue: talos` line and queues the PR as under `merge.queue: talos`; `queue run` serves it, and nothing blocks with `merge-queue-unsupported`.
+
+| Verdict | Reason | Meaning |
+|---|---|---|
+| `wait` | `provider-queued` | the PR is in GitHub's merge queue or the GitLab merge train (added now, already in it, or merged by it) |
+| `wait` | `provider-dropped` | the GitLab merge train dropped the MR at its current head; fix the failure and push |
+| `block` | `merge-queue-disabled` | GitHub: the base branch has no merge queue; GitLab: the project has no merge trains |
+| `wait` | `enqueue-failed` | a read or the add failed or was refused; the next run tries again |
 
 ### Forbidden-files gate
 
@@ -2795,7 +2810,8 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `verdict=wait reason=queue-state-unverified` | `merge.queue: talos`: the PR's trusted queue marker is corrupt, or writing it failed; nothing was merged or written. Fix or delete the marker comment, then run again. `talos.sh queue list` answers `stop reason=queue-state-unverified` for the same causes and for any failed read. |
 | `verdict=wait reason=provider-queued` | `merge.queue: github`: every gate passed and the PR is in GitHub's merge queue; GitHub merges it once its required checks pass on the `gh-readonly-queue/...` branch. Nothing to do. If the PR never leaves the queue, check that the workflow behind `merge.required_checks` has an `on: merge_group:` trigger. See [`merge.queue: github`](#mergequeue-github). |
 | `verdict=block reason=merge-queue-disabled` | `merge.queue: github`, but the base branch has no merge queue. Turn on "Require merge queue" in its branch protection rule or ruleset, or set `merge.queue` to `off`, then run again. |
-| `verdict=block reason=merge-queue-unsupported` | `merge.queue: github` with a `vcs.provider` other than `github` or `github-api`. Set `merge.queue` to `talos` or `off`. |
+| `verdict=block reason=merge-queue-unsupported` | `merge.queue: github` with a `vcs.provider` other than `github` or `github-api`. Set `merge.queue` to `native`, `talos` or `off`. |
+| `verdict=wait reason=provider-dropped` | `merge.queue: native` on GitLab: the merge train dropped the MR at its current head (its pipeline failed, or it was removed). Fix the failure and push; the new head joins the train again. See [`merge.queue: native`](#mergequeue-native). |
 | `verdict=wait reason=enqueue-failed` | `merge.queue: github`: reading the PR's queue state or the `enqueuePullRequest` mutation failed or was refused (stderr names why); nothing was merged. Run again. |
 | `trust-unverified` | The login lookup was refused (an Actions or GitHub App token) and `markers.trusted_authors` is empty, so marker authors cannot be checked. Set `markers.trusted_authors`. |
 

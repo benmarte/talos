@@ -325,12 +325,20 @@
 #                                             github mode): GraphQL enqueuePullRequest
 #                                             with the head sha as expectedHeadOid;
 #                                             never a merge, no REST fallback.
+#                                             gitlab (#1466): the MR joins its
+#                                             target branch's merge train (POST
+#                                             merge_trains/merge_requests/<n> with
+#                                             the head sha); `PR #<n> merged by the
+#                                             merge train` once it merged; exit 4 =
+#                                             the train dropped it at this head
+#                                             (not added again until a new push).
 #                                             Exit 0 = `Queued PR #<n>` or `PR #<n>
 #                                             already queued`; 1 = the read or the
 #                                             mutation failed or was refused; 2 = a
-#                                             provider other than github/github-api
-#                                             (no provider call); 3 = the base
-#                                             branch has no merge queue.
+#                                             provider other than github/github-api/
+#                                             gitlab (no provider call); 3 = the base
+#                                             branch has no merge queue (gitlab: the
+#                                             project has no merge trains).
 #   update-branch <n>                        Update the PR's head branch by
 #                                             merging its base into it
 #                                             server-side (#289): GitHub
@@ -8677,6 +8685,62 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       # --sha (#941): glab merges only while the source branch HEAD is it.
       _run glab mr merge "$1" ${_MERGE_SHA:+--sha "$_MERGE_SHA"} $RARG
       ;;
+    enqueue-pr)
+      # (#1466) the native merge queue on GitLab: the MR joins its target branch's
+      # merge train and the train merges it; never a direct merge. Reads, in
+      # order: the project (no merge trains: exit 3), the MR (merged: say so),
+      # the active train cars (on the train: already queued) and the MR's system
+      # notes (the newest train-or-push note is a removal from the train: the
+      # train dropped it at this head, exit 4, not added again until a push).
+      local _eq_n="${1:-}" _eq_proj _eq_out _eq_state _eq_sha _eq_base
+      _gl_require_iid enqueue-pr "$_eq_n" || exit 1
+      _eq_proj="$(_gl_api_project)"
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api projects/$_eq_proj (merge_trains_enabled); glab api projects/$_eq_proj/merge_requests/$_eq_n (state, sha, target branch); glab api --paginate projects/$_eq_proj/merge_trains?scope=active and .../merge_requests/$_eq_n/notes; glab api --method POST projects/$_eq_proj/merge_trains/merge_requests/$_eq_n -f sha=<head> unless merged, queued or dropped"; return 0; }
+      _eq_out="$(glab api "projects/$_eq_proj" | python3 -I -c '
+import json, sys
+print("on" if json.load(sys.stdin).get("merge_trains_enabled") is True else "off")' 2>/dev/null)" \
+        || { echo "pipeline-vcs: enqueue-pr: could not read the project's merge train setting for MR !$_eq_n" >&2; exit 1; }
+      [ "$_eq_out" = on ] || { echo "pipeline-vcs: enqueue-pr: the project has no merge trains" >&2; exit 3; }
+      _eq_out="$(glab api "projects/$_eq_proj/merge_requests/$_eq_n" | python3 -I -c '
+import json, re, sys
+d = json.load(sys.stdin)
+vals = [d.get("state"), d.get("sha"), d.get("target_branch")]
+if not all(isinstance(v, str) and v and "\n" not in v for v in vals) or not re.fullmatch(r"[0-9a-f]{40}", vals[1]):
+    sys.exit(1)
+print("\n".join(vals))' 2>/dev/null)" \
+        || { echo "pipeline-vcs: enqueue-pr: could not read MR !$_eq_n (state, head sha, target branch)" >&2; exit 1; }
+      { read -r _eq_state; read -r _eq_sha; read -r _eq_base; } <<< "$_eq_out"
+      case "$_eq_state" in
+        merged) echo "PR #$_eq_n merged by the merge train"; return 0 ;;
+        opened) ;;
+        *) echo "pipeline-vcs: enqueue-pr: MR !$_eq_n is $_eq_state" >&2; exit 1 ;;
+      esac
+      _eq_out="$(glab api --paginate "projects/$_eq_proj/merge_trains?scope=active&per_page=100" | _vcs_paginate_merge | python3 -I -c '
+import json, sys
+cars = json.load(sys.stdin)
+assert isinstance(cars, list) and all(isinstance(c, dict) and "merge_request" in c for c in cars)
+on = any(str((c.get("merge_request") or {}).get("iid")) == sys.argv[1] and c.get("target_branch") == sys.argv[2] for c in cars)
+print("queued" if on else "no")' "$_eq_n" "$_eq_base" 2>/dev/null)" \
+        || { echo "pipeline-vcs: enqueue-pr: could not read the merge train of '$_eq_base' for MR !$_eq_n" >&2; exit 1; }
+      [ "$_eq_out" != queued ] || { echo "PR #$_eq_n already queued"; return 0; }
+      _eq_out="$(glab api --paginate "projects/$_eq_proj/merge_requests/$_eq_n/notes?per_page=100&order_by=created_at&sort=asc" | _vcs_paginate_merge | python3 -I -c '
+import json, re, sys
+notes = json.load(sys.stdin)
+assert isinstance(notes, list) and all(isinstance(n, dict) and "id" in n for n in notes)
+last = ""
+for n in notes:
+    b = (n.get("body") or "") if n.get("system") else ""
+    if re.match(r"added \d+ commits?\b", b) or "merge train" in b:
+        last = b
+first = last.splitlines()[0] if last else ""
+if first.startswith("removed this merge request from the merge train"):
+    print(re.sub(r"[^ -~]", "?", first)[:200])' 2>/dev/null)" \
+        || { echo "pipeline-vcs: enqueue-pr: could not read the notes of MR !$_eq_n" >&2; exit 1; }
+      [ -z "$_eq_out" ] || { echo "pipeline-vcs: enqueue-pr: MR !$_eq_n was dropped from the merge train at its head: $_eq_out" >&2; exit 4; }
+      glab api --method POST "projects/$_eq_proj/merge_trains/merge_requests/$_eq_n" -f "sha=$_eq_sha" > /dev/null \
+        || { echo "pipeline-vcs: enqueue-pr: GitLab refused to add MR !$_eq_n to the merge train" >&2; exit 1; }
+      echo "Queued PR #$_eq_n"
+      ;;
     update-branch)
       # update-branch <n> (#289) — GitLab's equivalent of the server-side base
       # update: `glab mr rebase <iid>` rebases the MR onto its target branch.
@@ -12203,9 +12267,15 @@ case "$VERB" in
       exit 2
     fi
     ;;
-  enqueue-pr|rate-limit|cancel-pr-runs|cancel-ref-runs|list-sprint)
+  enqueue-pr)
+    # (#932) GitHub's merge queue and (#1466) GitLab merge trains; no Azure equivalent.
+    case "$PROVIDER" in
+      github | github-api | gitlab) ;;
+      *) echo "pipeline-vcs: $VERB: not implemented for provider '$PROVIDER'" >&2; exit 2 ;;
+    esac
+    ;;
+  rate-limit|cancel-pr-runs|cancel-ref-runs|list-sprint)
     # (#1136) list-sprint reads a GitHub Projects v2 board; no GitLab or Azure iterations.
-    # (#932) GitHub's merge queue only: no GitLab merge train or Azure equivalent.
     # (#1004) rate-limit reads GitHub's quota; no other provider has one.
     # (#1081) cancel-pr-runs cancels GitHub Actions runs; nothing is cancelled elsewhere.
     # (#1138) cancel-ref-runs likewise: GitHub Actions runs at a commit.

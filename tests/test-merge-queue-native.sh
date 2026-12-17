@@ -71,7 +71,10 @@ eqg merged
 assert_eq "0|PR #7 merged by the merge train|0" "$RC|$OUT|$(posts)" "AC2 enqueue-pr reports the MR merged once the train merged it"
 
 # ── AC3: native on Azure DevOps falls back to the Talos queue, one line ──────
-mq native azure; gm
+mq native azure
+printf '0\n' > "$STUB_DIR/read-comments.rc"; printf '{"comments":[]}' > "$STUB_DIR/read-comments.out"
+printf '0\n' > "$STUB_DIR/upsert-pr-comment.rc"; printf 'upserted pr=12 comment=created' > "$STUB_DIR/upsert-pr-comment.out"
+gm
 assert_eq "0|verdict=wait" "$RC|$(printf '%s\n' "$OUT" | head -n 1)" "AC3 merge.queue=native on azure: the gate waits"
 assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c '^reason=queued$')" "AC3 merge.queue=native on azure: the PR is queued in the Talos queue"
 assert_eq "1" "$(printf '%s\n%s\n' "$OUT" "$(cat "$ERR")" | grep -c 'no native merge queue')" "AC3 merge.queue=native on azure: one fallback line"
