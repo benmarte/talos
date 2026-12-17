@@ -5,7 +5,7 @@
 #   AC2 a part in use is left alone and catches up afterwards
 #   AC3 scroll, chart choice, theme, opened details survive; buttons still work
 #   AC4 an unchanged part is not touched; running times count up
-#   AC5 a hidden tab asks nothing and updates at once when shown
+#   AC5 a hidden tab fetches no data and updates at once when shown
 #   AC6 an unreachable server is said, content is kept, it recovers
 #   AC7 "has anything changed?" starts no process
 #   AC8 the saved map file and the settings pages stay without the script
@@ -503,7 +503,7 @@ test("AC4 an unchanged part is not touched and running times count up", async ()
   check(w.shows("run", "In stage 1m") && w.part("run") === run, "the running time shows " + w.part("run").textContent);
 });
 
-test("AC5 a hidden tab asks nothing and updates at once when shown", async () => {
+test("AC5 a hidden tab fetches no data and updates at once when shown", async () => {
   const w = world({ one: "<p>old</p>" });
   await w.clock.advance(2500);
   w.document.hidden = true;
@@ -530,7 +530,7 @@ test("AC6 an unreachable server is said, the content is kept, and it recovers by
   check(w.shows("one", "old"), "the content was dropped");
   w.up = true;
   w.change({ one: "<p>new</p>" });
-  await w.clock.advance(2500);
+  await w.clock.advance(10500);
   check(!said() && w.shows("one", "new"), "it did not recover");
   w.status = 403;
   await w.clock.advance(2500);

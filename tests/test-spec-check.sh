@@ -286,4 +286,31 @@ next=fix-round stage=pm" "$OUT" "AC3 done pm multi-file: spec_check=criterion-mu
 assert_contains "$(body | head -n 1)" "**Spec check:** criterion-multi-file: AC5 names 2" "AC3 done pm multi-file: the comment's first line has the slug and reason"
 assert_contains "$(body)" "exactly one test file" "AC3 done pm multi-file: the comment explains the one-file rule"
 
+# Id ranges, sentence-final file names and wrapped criterion lines.
+for r in 'AC5-6' 'AC5-AC6' 'AC4–6'; do
+  mf 'resolves (test)' "$AB" "$r in \`a.sh\` and \`b.sh\`"; sc "$SPEC"
+  assert_eq "0:spec-check: ok" "$RC:$OUT" "AC1 spec-check: a note line with the id range $r is not AC5's alone"
+done
+
+ATB='**Tests:** `a.sh` `t/b.sh`'
+AB_REFUSED='spec-check: refused criterion-multi-file: AC5 names 2 Tests: files (a.sh, t/b.sh): give each (test)/(same) criterion exactly one test file'
+for p in '.' ',' ':' ';'; do
+  mf "extends a.sh$p and t/b.sh$p (test)" "$ATB"; sc "$SPEC"
+  assert_eq "1:$AB_REFUSED" "$RC:$OUT" "AC2 spec-check: a file name followed by '$p' is still read"
+done
+mf 'extends a.shx, a.sh.bak and t/b.sh. (test)' "$ATB"; sc "$SPEC"
+assert_eq "0:spec-check: ok" "$RC:$OUT" "AC2 spec-check: a.sh inside a longer path does not match"
+
+printf '**PM spec:** x\n\n- [ ] AC5 extends a.sh (test)\n  and then\n  t/b.sh too\n\n%s\n' "$ATB" > "$SPEC"
+sc "$SPEC"
+assert_eq "1:$AB_REFUSED" "$RC:$OUT" "AC3 spec-check: a file named on an indented continuation line counts"
+for end in '' 'unindented' '- [ ] AC6 other (prose: x)'; do
+  printf '**PM spec:** x\n\n- [ ] AC5 extends a.sh (test)\n%s\n  t/b.sh too\n\n%s\n' "$end" "$ATB" > "$SPEC"
+  sc "$SPEC"
+  assert_eq "0:spec-check: ok" "$RC:$OUT" "AC3 spec-check: the continuation ends at '$end'"
+done
+
+mf 'x in a.sh; b.sh must stay green (test)' "$AB"; sc "$SPEC"
+assert_eq "1:spec-check: refused criterion-multi-file: AC5 names 2 Tests: files (a.sh, b.sh): give each (test)/(same) criterion exactly one test file" "$RC:$OUT" "AC4 spec-check: a stay-green Tests: file in the criterion text is refused"
+
 finish
