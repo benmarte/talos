@@ -96,8 +96,9 @@ h3{font-size:19px;letter-spacing:-.01em}
 .switch-tab[aria-pressed="true"] i{background:var(--cyan)}
 .panel+.panel{margin-top:28px}
 .panel-label{margin-bottom:14px}
-.js .panel{display:none;margin:0}
-.js .panel.active{display:block}
+.js .switch-panels{display:grid;align-items:start}
+.js .panel{grid-area:1/1;visibility:hidden;margin:0}
+.js .panel.active{visibility:visible}
 .js .panel-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .chips{display:flex;flex-wrap:wrap;gap:12px}
 .chip{display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:12px;border:1px solid var(--line);background:color-mix(in srgb,var(--fg) 3%,transparent);font-size:14px;font-weight:550}
