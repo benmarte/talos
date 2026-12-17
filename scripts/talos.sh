@@ -228,9 +228,12 @@
 #         a pass that merged or ejected it reads the queue again; with PRs that no
 #         batch of this invocation held it runs the next pass (steps 1-9, each
 #         printing its own `verdict=` and lines), until the queue is empty, a pass
-#         ends wait|block (or stop), or merge.queue_batch * 4 PRs were handled.
+#         ends wait|block (or stop), or merge.queue_batch * max(4,
+#         merge.queue_parallel) PRs were handled.
 #         The last pass's lines end the output; queue-busy and the lock are unchanged.
-#         The candidate is deleted on every exit. Events (post_stage, role
+#         The candidate is deleted on every exit, and so is every speculative one
+#         already pushed (its runs cancelled); a rate limit on a speculative read
+#         ends only the chain. Events (post_stage, role
 #         orchestrator, the first PR's issue for a batch): queue_batch_start at
 #         the first push, queue_batch_pass when green (--duration-s the green
 #         candidate's own CI wait, from its push or its last started re-run),
@@ -2817,10 +2820,15 @@ _talos_queue_fresh() {
   _QFRESH="${_QFRESH%$'\n'}"
 }
 
+# _talos_queue_bound: the drain's bound, merge.queue_batch * max(4,
+# merge.queue_parallel) PRs (#1507), so every speculative candidate built can also
+# be taken over by this invocation's drain.
+_talos_queue_bound() { printf '%s' $((_QR_BATCH * (_QR_PARALLEL > 4 ? _QR_PARALLEL : 4))); }
+
 # _talos_queue_finish <verdict> <PRs in the candidate> <batch rows> (#981): the end
 # of a pass that merged or ejected. The candidate is cleaned up, then the queue is
 # read again under the same lock: with PRs that no batch of this invocation held,
-# and fewer than merge.queue_batch * 4 PRs handled, the pass's own lines are
+# and fewer than the drain's bound (_talos_queue_bound) handled, the pass's own lines are
 # printed (`verdict=` first, as ever) and 0 is returned for the next pass. Else
 # (an empty queue, the bound, an unreadable queue) the pass's verdict ends the run.
 _talos_queue_finish() {
@@ -2832,7 +2840,7 @@ _talos_queue_finish() {
   while read -r _p _r; do [ -z "$_p" ] || _QR_SEEN="$_QR_SEEN$_p "; done <<< "$_kept"
   _talos_queue_wt_drop
   _talos_queue_drop warn
-  [ "$_QR_HANDLED" -lt $((_QR_BATCH * 4)) ] || { _talos_queue_unbuild; _talos_verdict "$1"; }
+  [ "$_QR_HANDLED" -lt "$(_talos_queue_bound)" ] || { _talos_queue_unbuild; _talos_verdict "$1"; }
   # #1140: under the remote lock one pass per acquisition, so another machine's
   # queue gets its turn; its own next `queue run` drains what is left.
   [ -z "$_QR_RLOCK" ] || [ -n "$_QR_SPECS" ] || { _talos_queue_unbuild; _talos_verdict "$1"; }
@@ -3159,12 +3167,15 @@ _talos_queue_spec_take() {
 # pass does not hold. A held candidate with the wanted tree is kept, every other
 # one is dropped. The chain ends at anything that is the real pass's business: a
 # solo PR, a moved head, a PR that does not apply, a failing precheck, a failed
-# push, or the drain's bound of 4 batches.
+# push, a failed read (a rate limit included: it ends only the chain, never the
+# pass, #1507), or the drain's bound (_talos_queue_bound). Each candidate pushed is
+# in _QR_SPECS at once, so any exit during the build deletes it and cancels its runs.
 _talos_queue_speculate() {
   local _pfx="$1" _method="$2" _batch="$3" _used=" " _parent="$_QR_SHA" _k=1 _left
-  local _p _qh _qe _br _cnt _csv _rows _fetch _tree _old _new="" _b _s _t _sync _fail _pre
+  local _p _qh _qe _br _cnt _csv _rows _fetch _tree _old _new="" _b _s _t _sync _fail _pre _m
   [ "$_QR_PARALLEL" -gt 1 ] || return 0
-  _left=$((_QR_BATCH * 4 - _QR_HANDLED))
+  _m="$_TALOS_RL_MODE"; _TALOS_RL_MODE=""
+  _left=$(($(_talos_queue_bound) - _QR_HANDLED))
   while read -r _p _qh <&4; do
     [ -n "$_p" ] || continue
     _used="$_used$_p "
@@ -3199,7 +3210,7 @@ _talos_queue_speculate() {
     _tree="$(git -C "$_QR_WT" rev-parse 'HEAD^{tree}' 2>/dev/null)" || break
     _old=""
     while read -r _b _s _t <&4; do
-      [ -z "$_b" ] || [ "$_t" != "$_tree" ] || _old="$_b $_s"
+      [ -z "$_b" ] || [ "$_t" != "$_tree" ] || [[ $'\n'"$_new" == *$'\n'"$_b "* ]] || _old="$_b $_s"
     done 4<<< "$_QR_SPECS"
     if [ -n "$_old" ]; then
       read -r _b _s <<< "$_old"
@@ -3214,6 +3225,7 @@ _talos_queue_speculate() {
       _b="$_QR_NAME"
       git -C "$_QR_WT" push -q origin "$_s:refs/heads/$_b" >/dev/null 2>&1
       [ "$(_talos_queue_origin_sha "$_b")" = "$_s" ] || { _talos_queue_spec_delete "$_b" "$_s" warn; break; }
+      _QR_SPECS="$_QR_SPECS${_QR_SPECS:+$'\n'}$_b $_s $_tree"
       _talos_emit speculative "$_b sha=$_s prs=$_csv"
     fi
     _talos_queue_wt_drop
@@ -3230,6 +3242,7 @@ _talos_queue_speculate() {
     { [ -z "$_b" ] || [[ $'\n'"$_new" == *$'\n'"$_b "* ]]; } || _talos_queue_spec_delete "$_b" "$_s" warn
   done 4<<< "$_QR_SPECS"
   _QR_SPECS="$_new"
+  _TALOS_RL_MODE="$_m"
 }
 
 # _talos_queue_stale (#965): 0 when the candidate cut from the base sha _QR_B with

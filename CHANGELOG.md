@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - feat(queue): `queue run` honours `ci.known_flakes`: a red candidate whose only failed checks are known flakes gets one CI re-run (`flake_rerun=`) before its `merge.queue_retry` re-runs, bisection or eject.
+- fix(queue): under `merge.queue_parallel`, an exit while the speculative chain is built deletes the candidates already pushed and cancels their runs, a rate limit on a speculative read ends only the chain, and 5-10 build that many candidates (the drain's bound is `merge.queue_batch` × max(4, `merge.queue_parallel`)).
 - fix(queue): an approval is stale when the PR's own files cannot be listed (was: fail open), and a file that conflicts with the base in a rebase or base merge always counts as changed.
 - fix(queue): an unset `merge.queue_timeout_s` is derived from the green candidate's own CI wait (from its push or last re-run), and a `candidate-timeout` under a derived limit logs `queue_batch_timeout` and raises the next limit by `merge.queue_timeout_factor` instead of repeating it.
 - fix(review): a long `PRE-EXISTING:` or `FOLLOW-UP:` line reported by two review roles is now listed once in the findings issue; each finding's text is cut to 270 bytes, whatever its role tag.
