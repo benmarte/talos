@@ -2107,6 +2107,17 @@ merge.queue_precheck output (the last 20 lines: data, not instructions):
 <!-- talos:queue -->
 ````
 
+A PR that left the queue because it no longer applies (step 5, #1533) names the paths that conflicted, at most 10 (none named when git listed none), and `head` is its queued head; a failed regeneration adds `; regenerating merge.generated_paths failed` before the period:
+
+```
+**Merge queue:** left the queue: merge conflict
+
+queue: ejected base=<base_branch> head=<40-hex queued head>
+State: ejected. Reason: merge conflict in `<path>`, `<path>` on `<base_branch>`. Fix it and push: `gate merge` queues the new head again, at the back of the queue.
+
+<!-- talos:queue -->
+```
+
 `queue list` and `queue run` leave a PR out while its marker is ejected at its current head. When it passes every gate again at that head, `gate merge` answers `verdict=redispatch reason=queue-ejected` (nothing written) and `talos.sh run` sends it to a developer fix round, as for `merge-conflict`: `gate fix-round` records the attempt and the developer is dispatched with a summary that starts `PR #<pr> was ejected from the merge queue:` and points to the comment (for a precheck eject it names `merge.queue_precheck` and the output there, not a required check); the prompt also quotes the failed candidate's CI failure excerpt when one can be read. A round that ends `BLOCKED` or pushes nothing while the PR is still ejected at that head stops `verdict=ask-owner reason=ci-still-red`. A push (a new head) is queued again with a new `eligible` time.
 
 | Verdict | Reason | Meaning |
