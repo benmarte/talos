@@ -1666,6 +1666,8 @@ assert_contains "$err" "src/huge.py" "AC2 the withheld file is named on stderr"
 _dp "$(python3 -I -c 'import json; print(json.dumps([{"filename": "f%d" % i, "status": "added", "additions": 1, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+x"} for i in range(3000)]))')"
 assert_eq "1|" "$rc|$out" "AC2 a files list at GitHub's 3000-entry cap fails with nothing on stdout"
 assert_contains "$err" "may be truncated" "AC2 the capped list is reported as possibly truncated"
+_dp '[]'
+assert_eq "1|" "$rc|$out" "AC2 an empty files list after a 406 fails with nothing on stdout"
 : > "$CURL_LOG"
 printf '%s\n' '404:{"message":"Not Found"}' > "$CURL_QUEUE"
 out="$(bash "$VCS" diff-pr 9 2>/dev/null)"; rc=$?
