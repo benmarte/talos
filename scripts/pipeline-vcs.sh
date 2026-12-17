@@ -2671,6 +2671,31 @@ _vcs_shared_current_user() {
   esac
 }
 
+# _vcs_identity_run <cmd> [args...] -- the gitlab and azure identity lookups'
+#   call (#1532), so their resolvers tell "failed" from "refused" as
+#   _gh_user_login does. Success: <cmd>'s stdout, exit 0. Failure: its stderr
+#   passes through and the exit is 127 (not there), 4 (no reliable answer:
+#   stderr names a 5xx, a 429 or rate limit (_RETRY_STDERR_PATTERN), a timeout
+#   or a connection error, or the call timed out, 124) or 1 (refused: a 401,
+#   not signed in, the rest).
+_vcs_identity_run() {
+  local _ir_err _ir_out _ir_rc=0
+  local _ir_re='HTTP 5[0-9]{2}|\(5[0-9]{2}\)|internal server error|bad gateway|service unavailable|gateway time-?out|timed out|timeout|deadline exceeded|connection (refused|reset|aborted|error)|connectionerror|max retries exceeded|could not resolve|no such host|name resolution|network is unreachable'
+  _ir_err="$(mktemp)" || return 4
+  _ir_out="$("$@" 2>"$_ir_err")" || _ir_rc=$?
+  if [ "$_ir_rc" -eq 0 ]; then
+    rm -f "$_ir_err"
+    printf '%s\n' "$_ir_out"
+    return 0
+  fi
+  cat "$_ir_err" >&2
+  if [ "$_ir_rc" -ne 127 ]; then
+    if [ "$_ir_rc" -eq 124 ] || grep -qiE "${_RETRY_STDERR_PATTERN:-HTTP 429}|$_ir_re" "$_ir_err"; then _ir_rc=4; else _ir_rc=1; fi
+  fi
+  rm -f "$_ir_err"
+  return "$_ir_rc"
+}
+
 # _vcs_shared_print_current_user <resolver-cmd> [args...]
 #   The `current-user` verb (#466): print the authenticated login through the
 #   cached _vcs_shared_current_user. Exit 0 with the login; 1 when no identity
@@ -8168,8 +8193,11 @@ for a in json.load(sys.stdin).get('assignees') or []:
   _gl_mr_assignee_add() {
     glab mr update "$1" --assignee "+$2" $RARG
   }
+  # Exit 4 when GET /user got no reliable answer, 1 when refused (#1532).
   _gl_current_user() {
-    glab api user | python3 -I -c "import json, sys; print(json.load(sys.stdin).get('username', ''))"
+    local _glcu_json
+    _glcu_json="$(_vcs_identity_run glab api user)" || return $?
+    printf '%s' "$_glcu_json" | python3 -I -c "import json, sys; print(json.load(sys.stdin).get('username', ''))"
   }
 
   # ── Provider calls for upsert-pr-comment and the needs-owner verbs (#763) ──
@@ -9911,7 +9939,7 @@ elif v:
   }
   # read-attempt's answer for work item <id> (the arm's id check is already
   # done): the verb's body, and what check-attempt reads in-process.
-  _az_read_attempt() { _vcs_shared_read_attempt_run "$1" _az_wi_comments_obj az account show --query user.name --output tsv; }
+  _az_read_attempt() { _vcs_shared_read_attempt_run "$1" _az_wi_comments_obj _az_user_login; }
   # PR <id>'s policy evaluation records, a JSON array (rerun-ci, #304):
   # `az repos pr policy list --id <id>`, which calls GET _apis/policy/
   # evaluations?artifactId=vstfs:///CodeReview/CodeReviewId/<projectId>/<id>
@@ -10142,7 +10170,8 @@ json.dump({"comments": out}, sys.stdout)
   }
   # ── Provider calls for upsert-pr-comment and the needs-owner verbs (#709) ──
   # The authenticated user's login: the author a marker comment must carry.
-  _az_user_login() { az account show --query user.name --output tsv; }
+  # Exit 4 when the lookup got no reliable answer, 1 when refused (#1532).
+  _az_user_login() { _vcs_identity_run az account show --query user.name --output tsv; }
   # PR <id>'s thread comments as the REST comments array that
   # _vcs_shared_upsert_pr_comment reads, oldest first (the newest own marker
   # comment is the last match): [{"id": "<pr>/<thread>/<comment>", "user":
@@ -10512,8 +10541,7 @@ json.dump({"headRefOid": sha,
   local verb="$1"; shift
   case "$verb" in
     assign-issue)
-      _vcs_shared_assign_issue "${1:-}" _az_assignee_get _az_assignee_set \
-        az account show --query user.name --output tsv
+      _vcs_shared_assign_issue "${1:-}" _az_assignee_get _az_assignee_set _az_user_login
       ;;
     assign-pr)
       # An ADO pull request has no assignee field and its creator is the
@@ -10528,7 +10556,7 @@ json.dump({"headRefOid": sha,
       esac
       ;;
     current-user)
-      _vcs_shared_print_current_user az account show --query user.name --output tsv
+      _vcs_shared_print_current_user _az_user_login
       exit $?
       ;;
     issue-assignees)
@@ -10732,9 +10760,9 @@ d = json.load(sys.stdin)
 print(json.dumps({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or []}))
 ")" || exit 1
         if [ "$_azvi_spec" = "true" ]; then
-          _vi_spec_filter "$_azvi_meta" "$_azvi_cm" az account show --query user.name --output tsv
+          _vi_spec_filter "$_azvi_meta" "$_azvi_cm" _az_user_login
         else
-          _vi_delta_filter "$_azvi_meta" "$_azvi_cm" az account show --query user.name --output tsv
+          _vi_delta_filter "$_azvi_meta" "$_azvi_cm" _az_user_login
         fi
         return
       fi
@@ -10872,7 +10900,7 @@ PYEOF
       # Assign the new work item (#299) -- stdout stays az's JSON alone.
       _vcs_shared_assign_issue "$(printf '%s' "$_ci_out" \
           | python3 -I -c "import json, sys; print(json.load(sys.stdin).get('id', ''))" 2>/dev/null)" \
-        _az_assignee_get _az_assignee_set az account show --query user.name --output tsv >&2
+        _az_assignee_get _az_assignee_set _az_user_login >&2
       ;;
     create-pr)
       # The body file argument is read into _az_pr_body by the prologue above,
@@ -11032,7 +11060,7 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       local n="${1:-}"
       _az_require_id check-approval-sha "$n" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-approval-sha $n: verify all approval labels match current head SHA"; return 0; }
-      _vcs_shared_check_approval "$n" "${2:-}" "${3:-}" _az_marker_data az account show --query user.name --output tsv
+      _vcs_shared_check_approval "$n" "${2:-}" "${3:-}" _az_marker_data _az_user_login
       ;;
     list-prs)
       # PAGINATION (#171): `az repos pr list --top` exists (unlike `az boards
