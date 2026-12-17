@@ -4104,9 +4104,9 @@ if not head_sha:
 
 # Three-dot diff: compute the set of files the PR itself touches relative to
 # origin/<base>. Files that arrived purely from a base-branch sync are absent
-# from this set (they are already in the merge base). Fail-open: if base_ref_name
-# is absent or the diff fails, pr_own_files = None and the filter is skipped --
-# the full changed set is used (conservative / pre-fix behavior).
+# from this set (they are already in the merge base). If the listing fails, every
+# stamp not at the head is stale (#1463). With no base_ref_name no listing is
+# tried: the filter is skipped and the full changed set is used.
 base_ref_name = data.get('baseRefName', '').strip()
 pr_own_files = None
 if base_ref_name:
@@ -4120,9 +4120,9 @@ if base_ref_name:
         )
         if _pr_own.returncode == 0:
             pr_own_files = set(split_nul(_pr_own.stdout))
-        # else: diff failed -- fail-open, pr_own_files stays None
+        # else: diff failed -- pr_own_files stays None, stale below
     except Exception:
-        pr_own_files = None  # fail-open
+        pr_own_files = None
 
 # A file both the PR and the base touched stays in pr_own_files, so a base merge
 # that only appended a line to it (tests/timings.txt, CHANGELOG.md) would stale
@@ -4155,6 +4155,49 @@ def changed_only_by_base(path, marker_sha, head):
         want = git_out('ls-tree', '-z', merged_tree, '--', path)
         got = git_out('ls-tree', '-z', head, '--', path)
         return bool(want) and want == got
+    except Exception:
+        return False
+
+# The PR's own change at sha: what it adds on top of its own merge base with the
+# base branch (#1463). patch-id ignores line numbers, so a newer base does not
+# change it; --verbatim keeps whitespace significant. It does not see modes,
+# binary content, submodule commits or a lost final newline, so those are
+# compared beside it. Raises when any of it cannot be read.
+def own_change(sha):
+    bases = git_out('merge-base', '--all', 'origin/' + base_ref_name, sha).split()
+    if len(bases) != 1:
+        raise RuntimeError('no single merge base')
+
+    def run(args, stdin=None):
+        r = subprocess.run(['git'] + args, input=stdin, capture_output=True,
+                           cwd=_own_root, timeout=30)
+        if r.returncode != 0:
+            raise RuntimeError('git ' + args[0] + ' failed')
+        return r.stdout
+
+    def diff(*fmt):
+        return run(['diff', '--no-renames', '--no-ext-diff', '--no-textconv',
+                    '--ignore-submodules=none', '--submodule=short', '--no-color',
+                    '--src-prefix=a/', '--dst-prefix=b/', *fmt, bases[0], sha, '--'])
+
+    patch = diff('-p', '-U3')
+    patch_id = run(['patch-id', '--verbatim'], patch).split()[:1]
+    lines = patch.splitlines()
+    no_newline = [lines[i - 1] for i, l in enumerate(lines) if l[:1] == bytes([92])]
+    binary = {rec.split(b'\t', 2)[2] for rec in diff('--numstat', '-z').split(b'\0')
+              if rec.startswith(b'-\t-\t')}
+    raw = diff('--raw', '-z', '--no-abbrev').split(b'\0')
+    files = []
+    for meta, path in zip(raw[0::2], raw[1::2]):
+        old_mode, new_mode, old_oid, new_oid, status = meta[1:].split()
+        opaque = path in binary or b'160000' in (old_mode, new_mode)
+        files.append((path, status, old_mode, new_mode,
+                      (old_oid, new_oid) if opaque else None))
+    return patch_id, no_newline, files
+
+def own_change_unchanged(marker_sha, head):
+    try:
+        return own_change(marker_sha) == own_change(head)
     except Exception:
         return False
 
@@ -4196,6 +4239,13 @@ for entry in entries:
                 f'the {role} stage posted an invalid SHA; it must re-run and '
                 f're-post its marker using a SHA read from git, not reconstructed', None))
             continue
+        if base_ref_name:
+            if pr_own_files is None:
+                stale.append((label, role,
+                    f'cannot list the files the PR changes against origin/{base_ref_name}', found_sha))
+                continue
+            if own_change_unchanged(found_sha, head_sha):
+                continue  # the approved change is still the PR's change
         result = subprocess.run(
             ['git', 'diff', '--name-only', '-z', '--no-renames', f'{found_sha}..{head_sha}'],
             capture_output=True, text=True,
@@ -4213,7 +4263,7 @@ for entry in entries:
     # Intersect with the PR's own file set to exclude base-branch-only changes.
     # A file the PR itself also touches stays in pr_own_files and is evaluated
     # normally -- fail-closed for same-file-touched-by-both (rule 2).
-    # If pr_own_files is None (three-dot diff unavailable) the filter is skipped.
+    # pr_own_files is None only without a base_ref_name: the filter is skipped.
     if pr_own_files is not None:
         changed = [f for f in changed if f in pr_own_files]
         changed = [f for f in changed if not changed_only_by_base(f, found_sha, head_sha)]

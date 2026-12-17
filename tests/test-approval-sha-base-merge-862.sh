@@ -26,9 +26,10 @@ printf 'pr-own 9\na 1\nb 2\nc 3\nd 4\ne 5\n' > tests/timings.txt
 git commit -q -am "pr: own timings line"
 MARKER="$(git rev-parse HEAD)"
 
-# Base advances: a sibling PR appends a line at the end of the same file.
+# Base advances: a sibling PR adds a line to the same file, within the context
+# of the PR's own hunk, so the patch-id differs and the clean-merge rule decides.
 git checkout -q -b basebr "$BASE0"
-printf 'a 1\nb 2\nc 3\nd 4\ne 5\nsibling 7\n' > tests/timings.txt
+printf 'a 1\nb 2\nsibling 7\nc 3\nd 4\ne 5\n' > tests/timings.txt
 git commit -q -am "sibling: timings line"
 BASE1="$(git rev-parse HEAD)"
 git update-ref refs/remotes/origin/main "$BASE1"
@@ -53,7 +54,7 @@ assert_exit_code 0 "$rc" "AC1 base merge adding a line to a shared file keeps ap
 assert_not_contains "$out" "STALE" "AC1 no STALE line"
 
 # AC2: the PR changes its own line after the marker: stale, file named.
-printf 'pr-own 10\na 1\nb 2\nc 3\nd 4\ne 5\nsibling 7\n' > tests/timings.txt
+printf 'pr-own 10\na 1\nb 2\nsibling 7\nc 3\nd 4\ne 5\n' > tests/timings.txt
 git commit -q -am "pr: edit own line"
 EDITED="$(git rev-parse HEAD)"
 out="$(check "$EDITED" "$MARKER")"; rc=$?
