@@ -4128,14 +4128,45 @@ if base_ref_name:
 # that only appended a line to it (tests/timings.txt, CHANGELOG.md) would stale
 # the approval. Skip it only when the file at the head is identical (mode and
 # blob) to the file in the clean merge of the marker with the base commit the
-# head already contains: then the base is the only thing that changed it. A
-# conflicting merge or any git failure keeps the file changed (fail-closed).
-def git_out(*args):
-    r = subprocess.run(['git'] + list(args), capture_output=True, text=True,
+# head already contains: then the base is the only thing that changed it. A file
+# that conflicts in that merge has no clean result to compare, so it is skipped
+# only when the PR's own change to it is the same at the marker and the head
+# (#1463). patch-id never judges a cleanly merging file: it ignores line numbers,
+# so an author could move an approved hunk between places with identical context.
+# Any git failure keeps the file changed (fail-closed).
+def git_bytes(args, stdin=None, ok=(0,)):
+    r = subprocess.run(['git'] + args, input=stdin, capture_output=True,
                        cwd=_own_root, timeout=30)
-    if r.returncode != 0:
+    if r.returncode not in ok:
         raise RuntimeError('git ' + args[0] + ' failed')
     return r.stdout
+
+def git_out(*args):
+    return os.fsdecode(git_bytes(list(args)))
+
+# The PR's own change to path at sha: what it adds on top of its own merge base
+# with the base branch. --verbatim keeps whitespace significant. patch-id does
+# not see modes or a lost final newline, so those are compared beside it; binary
+# files and submodules raise (stale). Raises when any of it cannot be read.
+def own_change(path, sha):
+    bases = git_out('merge-base', '--all', 'origin/' + base_ref_name, sha).split()
+    if len(bases) != 1:
+        raise RuntimeError('no single merge base')
+
+    def diff(*fmt):
+        return git_bytes(['diff', '--no-renames', '--no-ext-diff', '--no-textconv',
+                          '--ignore-submodules=none', '--submodule=short', '--no-color',
+                          '--src-prefix=a/', '--dst-prefix=b/', *fmt, bases[0], sha,
+                          '--', ':(literal)' + path])
+
+    patch = diff('-p', '-U3')
+    patch_id = git_bytes(['patch-id', '--verbatim'], patch).split()[:1]
+    lines = patch.splitlines()
+    no_newline = [lines[i - 1] for i, l in enumerate(lines) if l[:1] == bytes([92])]
+    old_mode, new_mode, _, _, status = diff('--raw').split()[:5]
+    if diff('--numstat').startswith(b'-') or b'160000' in (old_mode[1:], new_mode):
+        raise RuntimeError('no text patch')
+    return patch_id, no_newline, status, old_mode, new_mode
 
 def changed_only_by_base(path, marker_sha, head):
     try:
@@ -4143,61 +4174,17 @@ def changed_only_by_base(path, marker_sha, head):
         if not base_in_head:
             return False
         # merge-tree exits 1 when ANY path conflicts (CHANGELOG.md, which every PR
-        # edits, nearly always does) and still writes the tree. Only a conflicted
-        # path holds conflict markers there, so it can never match the head; every
-        # other path is judged on its own. Other exit codes are real failures.
-        r = subprocess.run(['git', 'merge-tree', '--write-tree', '--no-messages',
-                            marker_sha, base_in_head],
-                           capture_output=True, text=True, cwd=_own_root, timeout=30)
-        if r.returncode not in (0, 1) or not r.stdout.strip():
-            return False
-        merged_tree = r.stdout.splitlines()[0].strip()
+        # edits, nearly always does) and still writes the tree, then names the
+        # conflicted paths. Every other path is judged on its own. Other exit
+        # codes are real failures.
+        merged_tree, *conflicted = split_nul(os.fsdecode(git_bytes(
+            ['merge-tree', '--write-tree', '--no-messages', '--name-only', '-z',
+             marker_sha, base_in_head], ok=(0, 1))))
+        if path in conflicted:
+            return own_change(path, marker_sha) == own_change(path, head)
         want = git_out('ls-tree', '-z', merged_tree, '--', path)
         got = git_out('ls-tree', '-z', head, '--', path)
         return bool(want) and want == got
-    except Exception:
-        return False
-
-# The PR's own change at sha: what it adds on top of its own merge base with the
-# base branch (#1463). patch-id ignores line numbers, so a newer base does not
-# change it; --verbatim keeps whitespace significant. It does not see modes,
-# binary content, submodule commits or a lost final newline, so those are
-# compared beside it. Raises when any of it cannot be read.
-def own_change(sha):
-    bases = git_out('merge-base', '--all', 'origin/' + base_ref_name, sha).split()
-    if len(bases) != 1:
-        raise RuntimeError('no single merge base')
-
-    def run(args, stdin=None):
-        r = subprocess.run(['git'] + args, input=stdin, capture_output=True,
-                           cwd=_own_root, timeout=30)
-        if r.returncode != 0:
-            raise RuntimeError('git ' + args[0] + ' failed')
-        return r.stdout
-
-    def diff(*fmt):
-        return run(['diff', '--no-renames', '--no-ext-diff', '--no-textconv',
-                    '--ignore-submodules=none', '--submodule=short', '--no-color',
-                    '--src-prefix=a/', '--dst-prefix=b/', *fmt, bases[0], sha, '--'])
-
-    patch = diff('-p', '-U3')
-    patch_id = run(['patch-id', '--verbatim'], patch).split()[:1]
-    lines = patch.splitlines()
-    no_newline = [lines[i - 1] for i, l in enumerate(lines) if l[:1] == bytes([92])]
-    binary = {rec.split(b'\t', 2)[2] for rec in diff('--numstat', '-z').split(b'\0')
-              if rec.startswith(b'-\t-\t')}
-    raw = diff('--raw', '-z', '--no-abbrev').split(b'\0')
-    files = []
-    for meta, path in zip(raw[0::2], raw[1::2]):
-        old_mode, new_mode, old_oid, new_oid, status = meta[1:].split()
-        opaque = path in binary or b'160000' in (old_mode, new_mode)
-        files.append((path, status, old_mode, new_mode,
-                      (old_oid, new_oid) if opaque else None))
-    return patch_id, no_newline, files
-
-def own_change_unchanged(marker_sha, head):
-    try:
-        return own_change(marker_sha) == own_change(head)
     except Exception:
         return False
 
@@ -4239,13 +4226,10 @@ for entry in entries:
                 f'the {role} stage posted an invalid SHA; it must re-run and '
                 f're-post its marker using a SHA read from git, not reconstructed', None))
             continue
-        if base_ref_name:
-            if pr_own_files is None:
-                stale.append((label, role,
-                    f'cannot list the files the PR changes against origin/{base_ref_name}', found_sha))
-                continue
-            if own_change_unchanged(found_sha, head_sha):
-                continue  # the approved change is still the PR's change
+        if base_ref_name and pr_own_files is None:
+            stale.append((label, role,
+                f'cannot list the files the PR changes against origin/{base_ref_name}', found_sha))
+            continue
         result = subprocess.run(
             ['git', 'diff', '--name-only', '-z', '--no-renames', f'{found_sha}..{head_sha}'],
             capture_output=True, text=True,
