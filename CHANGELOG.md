@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(vcs): on GitLab and Azure DevOps, a login lookup that fails for a transient reason (timeout, connection error, 5xx, rate limit) is now `current-user` exit 4 with nothing on stdout, as on GitHub, so the spec-stamp route fails closed instead of reading it as a refused token; a 401 or a not-signed-in answer stays exit 3.
 - fix(queue): under `merge.queue: github` or `native`, `gate merge` reads the PR head once before its approval checks and passes it as `enqueue-pr <pr> --sha <head>`, bound as GitHub's `expectedHeadOid` or the GitLab merge train's `sha`; a head that moved mid-gate is exit 1 with nothing queued (`wait reason=enqueue-failed`), so an unapproved push never enters the provider's queue.
 - fix(queue): under `merge.queue_parallel`, a speculative candidate a pass adopts logs its `queue_batch_pass` `duration_s` from its own push, not from its adoption, so the derived `merge.queue_timeout_s` p90 is no longer biased low.
 - fix(queue): an approval is stale when, after it, the PR reverts one of its files to the base, deletes a file it added, or resolves a base conflict by keeping its approved copy verbatim, and when the PR's files at the approved SHA cannot be listed (all four kept every stamp before).
