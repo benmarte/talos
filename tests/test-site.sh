@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
 REPO = "https://github.com/benmarte/talos"
+GTM = "https://www.googletagmanager.com/gtm.js?id=GTM-TLTQZZ27"
 VOID = {"area", "br", "hr", "img", "input", "link", "meta", "source", "stop"}
 
 def read(path):
@@ -113,7 +114,7 @@ def doc_link(href):
 def ac1():
     bad = '<img src="https://x.test/a.png"><link href="//x.test/a.css"><link rel="canonical" href="https://x.test/page"><link rel="icon" href="//x.test/favicon.png"><style>@import "http://x.test/b.css";a{background:url(https://x.test/c)}</style>'
     assert len([u for u in loads(bad) if remote(u)]) == 5, "the detector misses a remote load"
-    hits = [u for u in all_loads() if remote(u)]
+    hits = [u for u in all_loads() if remote(u) and u != GTM]
     assert not hits, "loads from another origin: %s" % hits
 
 def ac2():
@@ -401,15 +402,29 @@ def seo():
                     assert item.get("url") == canonical, "JSON-LD url"
     assert {"WebSite", "SoftwareApplication"} <= types, "JSON-LD types: %s" % sorted(types)
 
+def analytics():
+    root = Tree(read("index.html")).root
+    head = next((n for n in root.walk() if n.tag == "head"), None)
+    assert head is not None, "no head"
+    scripts = [n for n in head.walk() if n.tag == "script"]
+    tags = [n for n in scripts if n.attrs.get("src") == GTM]
+    assert len(tags) == 1 and "async" in tags[0].attrs, "Google tag script (async) missing from head"
+    text = re.sub(r"\s+", " ", "".join(n.text() for n in scripts))
+    for needle in ("window.dataLayer = window.dataLayer || []",
+                   "function gtag(){dataLayer.push(arguments);}",
+                   "gtag('js', new Date());"):
+        assert needle in text, "Google tag init missing %r" % needle
+
 failed = 0
-for label, check in (("AC1 loads nothing from another origin", ac1),
+for label, check in (("AC1 loads nothing from another origin except the Google tag", ac1),
                      ("AC2 local files and doc anchors exist", ac2),
                      ("AC3 claims link to docs and lists match main", ac3),
                      ("AC4 motion is opt-in and content is in the HTML", ac4),
                      ("AC5 no third-party library and under 2 MB", ac5),
                      ("SEO metadata, icons and share card", seo),
                      ("Profile example is formatted, highlighted JSON from main", profile_json),
-                     ("Teams section uses commands, keys and output from main", teams)):
+                     ("Teams section uses commands, keys and output from main", teams),
+                     ("Google tag is in head", analytics)):
     try:
         check()
         print("ok   " + label)
