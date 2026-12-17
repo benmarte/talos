@@ -10,7 +10,8 @@
 #   AC12      post-merge, with the merge-base/worktree/status scripts stubbed
 #   AC2-AC4   the real pipeline-vcs.sh on the gh and curl stubs (both GitHub
 #             transports); gh-rest-fixtures.py answers GraphQL by query content
-#   AC7       the real pipeline-vcs.sh with gitlab, azure and file
+#   AC7       the real pipeline-vcs.sh with azure and file (gitlab merge
+#             trains since #1466: tests/test-merge-queue-native.sh)
 # No network, no LLM call.
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -127,11 +128,9 @@ for leg in gh curl; do
   assert_eq "0|0" "$(gql enqueuePullRequest)|$(merges)" "AC4 $leg: no enqueuePullRequest, no PUT .../merge"
 done
 
-# ── AC7: gitlab, azure and file are not implemented (exit 2, no provider call) ─
-for p in gitlab azure file; do
+# ── AC7: azure and file are not implemented (exit 2, no provider call) ───────
+for p in azure file; do
   case "$p" in
-    gitlab) git remote set-url origin git@gitlab.com:acme/widget.git
-            printf '{"vcs": {"provider": "gitlab", "repo": "acme/widget"}}\n' > "$PIPELINE_CONFIG" ;;
     azure)  git remote set-url origin git@github.com:acme/widget.git
             printf '{"vcs": {"provider": "azure", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme", "project": "proj"}}}\n' > "$PIPELINE_CONFIG" ;;
     file)   printf '{"vcs": {"provider": "file"}}\n' > "$PIPELINE_CONFIG" ;;
