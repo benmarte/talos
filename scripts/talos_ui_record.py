@@ -42,6 +42,7 @@ import time
 
 START_LOCK = "ui.start.lock"    # beside ui.json: one start at a time (#1287)
 START_STALE_S = 30              # older than this, the spawn that took it is gone
+START_LOCK_ENV = "TALOS_UI_START_LOCK"  # the lock holder's pid, handed to its server
 
 MAX_BYTES = 4096                                  # a record is ~120 bytes
 TOKEN_RE = re.compile(r"\A[0-9a-f]{16,128}\Z")    # secrets.token_hex(32) is 64
@@ -210,47 +211,72 @@ def clear(file_path, pid):
             pass
 
 
-def start(home, scripts, root):
-    """Start the dashboard of checkout `root` and return True when one is on its
-    way. Nothing here waits for the server: it is started detached, in its own
-    session with its own stdio, and Popen closes the fds it inherits.
-
-    A lock taken with O_EXCL is what makes "start it when it is down" mean one
-    server and not one per caller: whoever takes it spawns, anyone who finds it
-    held reports the start already in flight. It is ignored once older than
-    START_STALE_S, so a spawn killed before it listened cannot wedge the
-    dashboard. False when the home cannot be written; OSError when the spawn
-    itself fails, with the lock released so the next caller tries."""
+def take_lock(home):
+    """Take <home>/ui.start.lock for this process: True when it is ours, False
+    while another start holds it, None when the home cannot be written. A lock
+    older than START_STALE_S is taken over, so a start killed before it
+    listened cannot wedge the dashboard."""
     lock = os.path.join(home, START_LOCK)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     try:
-        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(lock, flags, 0o600)
     except FileExistsError:
         try:
             if time.time() - os.stat(lock).st_mtime <= START_STALE_S:
-                return True  # a caller a moment ago already started one
+                return False
             os.unlink(lock)
+            fd = os.open(lock, flags, 0o600)
         except OSError:
-            return True
-        try:
-            fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except OSError:
-            return True  # lost the race to another caller: its server is coming
+            return False  # gone, or lost to another caller
     except OSError:
-        return False  # a home we cannot write starts nothing
+        return None
     try:
         with os.fdopen(fd, "w") as handle:
             handle.write("%d\n" % os.getpid())
     except OSError:
         pass  # the lock is taken either way; what it holds is the pid's company
+    return True
+
+
+def lock_holder(home):
+    """The pid the start lock names, as text; "" with no lock."""
+    try:
+        with open(os.path.join(home, START_LOCK), encoding="ascii") as handle:
+            return handle.read(32).strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def release_lock(home, pid):
+    """Remove the start lock when it still names `pid`."""
+    if pid and lock_holder(home) == str(pid):
+        try:
+            os.unlink(os.path.join(home, START_LOCK))
+        except OSError:
+            pass
+
+
+def start(home, scripts, root):
+    """Start the dashboard of checkout `root` and return True when one is on its
+    way. Nothing here waits for the server: it is started detached, in its own
+    session with its own stdio, and Popen closes the fds it inherits.
+
+    The start lock is what makes "start it when it is down" mean one server and
+    not one per caller: whoever takes it spawns, anyone who finds it held
+    reports the start already in flight. The server spawned is told the lock is
+    its own (START_LOCK_ENV) and releases it once it is recorded. False when the
+    home cannot be written; OSError when the spawn itself fails, with the lock
+    released so the next caller tries."""
+    taken = take_lock(home)
+    if not taken:
+        return taken is False
     try:
         subprocess.Popen(["bash", os.path.join(scripts, "talos.sh"), "ui", "--no-open",
                           "--repo", root], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+                         stderr=subprocess.DEVNULL, start_new_session=True,
+                         env=dict(os.environ, **{START_LOCK_ENV: str(os.getpid())}))
     except OSError:
-        try:
-            os.unlink(lock)  # nothing is coming
-        except OSError:
-            pass
+        release_lock(home, os.getpid())  # nothing is coming
         raise
     return True
 

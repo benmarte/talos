@@ -82,6 +82,8 @@ LIVE_JS = r"""
 "use strict";
 (function () {
   const EVERY = 2000;
+  const RETRY = 10000;  // while the server does not answer
+  const ALIVE = 60000;  // a hidden tab keeps the server up
   const PARTS = "[data-part],[data-piece]";
   const OPENED = 'details[open],[aria-expanded="true"]';
   const page = location.pathname;
@@ -244,7 +246,7 @@ LIVE_JS = r"""
 
   async function tick() {
     clearTimeout(timer);
-    if (document.hidden || asking) return;  // a hidden tab asks nothing
+    if (document.hidden || asking) return;  // a hidden tab fetches no data
     asking = true;
     try {
       const now = (await (await get("/changed?page=" + encodeURIComponent(page))).json()).stamp;
@@ -258,7 +260,7 @@ LIVE_JS = r"""
     }
     asking = false;
     settle();
-    if (!document.hidden) timer = setTimeout(tick, EVERY);
+    if (!document.hidden) timer = setTimeout(tick, lost ? RETRY : EVERY);
   }
 
   // Catch up soon after a part is let go, once the click it may belong to has run.
@@ -274,6 +276,7 @@ LIVE_JS = r"""
   for (const kind of ["focusout", "toggle", "selectionchange"]) document.addEventListener(kind, later, true);
   document.addEventListener("visibilitychange", () => (document.hidden ? clearTimeout(timer) : tick()));
   setInterval(count, 1000);
+  setInterval(() => { if (document.hidden) get("/alive").catch(() => {}); }, ALIVE);
   timer = setTimeout(tick, EVERY);
 })();
 """
