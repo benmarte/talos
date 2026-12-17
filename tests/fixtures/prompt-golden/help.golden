@@ -8,8 +8,11 @@ verbs:
   gate fix-round <N> <stage> [--pr M]  the checks before a developer fix round:
                                      verdict=redispatch, verdict=block or
                                      verdict=ask-owner
-  gate merge <pr> <issue>            every Step 4 merge gate, one verdict:
-                                     merge|handoff|redispatch|wait|block
+  gate merge <pr> <issue> [--head <sha>]
+                                     every Step 4 merge gate, one verdict:
+                                     merge|handoff|redispatch|wait|block;
+                                     --head: the head the merge binds (approvals
+                                     are judged against it), else one own read
   docs-gate <pr> --issue <N>         does the docs stage need an LLM: docs=dispatch
                                      reason=<docs-paths|always|fetch-failed>
                                      [paths-file=<f>] | docs=skip

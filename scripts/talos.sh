@@ -71,7 +71,11 @@
 #            run's answered-owner route) it reads the comments, and when the
 #            PR's newest owner question (a qa-flaky stop's) has its reply the
 #            unblock clears pipeline:needs-owner too (#1242)
-#   gate merge <pr> <issue>
+#   gate merge <pr> <issue> [--head <sha>]
+#            --head (#1539): the 40-hex head the merge (merge-pr --sha) or the
+#            queue marker binds, read by the caller before the gate; step 2's
+#            check-approval-sha judges the approvals against it. Without it the
+#            gate binds its own one early read (head-unresolved when it fails).
 #            Approval labels are SHA-pinned facts (#521): a missing one is read
 #            through `check-approval-sha --evidence-list` at the current head.
 #            A lost stamp (its marker pins the head) is re-applied through
@@ -1061,8 +1065,11 @@ _talos_help_text() {
   gate fix-round <N> <stage> [--pr M]  the checks before a developer fix round:
                                      verdict=redispatch, verdict=block or
                                      verdict=ask-owner
-  gate merge <pr> <issue>            every Step 4 merge gate, one verdict:
-                                     merge|handoff|redispatch|wait|block
+  gate merge <pr> <issue> [--head <sha>]
+                                     every Step 4 merge gate, one verdict:
+                                     merge|handoff|redispatch|wait|block;
+                                     --head: the head the merge binds (approvals
+                                     are judged against it), else one own read
   docs-gate <pr> --issue <N>         does the docs stage need an LLM: docs=dispatch
                                      reason=<docs-paths|always|fetch-failed>
                                      [paths-file=<f>] | docs=skip
@@ -2463,8 +2470,10 @@ _talos_queue_ci() {
   return 0
 }
 
-# _talos_queue_enqueue <pr> <issue>: gate merge's last step under merge.queue:
-# talos, reached only when every gate passed. No marker, or one for another head
+# _talos_queue_enqueue <pr> <issue> <head>: gate merge's last step under
+# merge.queue: talos, reached only when every gate passed; <head> is the head the
+# gate judged the approvals at (#1539), never a read of its own, so a push since
+# then is the batch runner's head-moved wait. No marker, or one for another head
 # or base: one is written (eligible = now) and, on comment=created|updated, a
 # queue_enqueue event follows. The same head and base writes nothing. It ends in
 # `verdict=wait` (reason=queued, or queue-state-unverified for a corrupt marker
@@ -2473,9 +2482,7 @@ _talos_queue_ci() {
 # is `verdict=redispatch reason=queue-ejected`: the developer fix round; an
 # ejected marker for another head or base is queued again as above.
 _talos_queue_enqueue() {
-  local _pr="$1" _n="$2" _head _base _tag _qb _qh _qe _pos
-  _talos_queue_head "$_pr" || _talos_stop head-unresolved
-  _head="$_QH"
+  local _pr="$1" _n="$2" _head="$3" _base _tag _qb _qh _qe _pos
   _base="$(_talos_base_branch)"
   _talos_trust
   _talos_queue_read "$_pr" || _talos_stop comments-unreadable
@@ -4153,25 +4160,28 @@ _talos_gate_conflict_test() {
   esac
 }
 
-# gate merge <pr> <issue>: Step 4 in its order, one verdict. It writes only what
-# the prose wrote (labels, comments, the notice, the update push) and never
-# merges: on `merge` the orchestrator runs `merge-pr`.
+# gate merge <pr> <issue> [--head <sha>]: Step 4 in its order, one verdict. It
+# writes only what the prose wrote (labels, comments, the notice, the update push)
+# and never merges: on `merge` the orchestrator runs `merge-pr`. --head (#1539) is
+# the head the merge or the queue binds: step 2 judges the approvals against it.
 _talos_gate_merge() {
-  [ "$#" -eq 2 ] || _talos_stop usage 2
+  { [ "$#" -eq 2 ] || { [ "$#" -eq 4 ] && [ "$3" = --head ] && [[ "$4" =~ ^[0-9a-f]{40}$ ]]; }; } || _talos_stop usage 2
   local _pr="$1" _n="$2" _prl _isl _all _missing="" _line _r _stale="" _stalelist=""
-  local _draft _cierr _sha _cnt _m _MEMBERS _prov _cfrc="" _cfout="" _pmrc="" _qhead=""
+  local _draft _cierr _sha _cnt _m _MEMBERS _prov _cfrc="" _cfout="" _pmrc="" _qhead="${4:-}"
   _talos_isnum "$_pr" && _talos_isnum "$_n" || _talos_stop usage 2
   _talos_prepare gate-merge pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-contract.sh \
                             pipeline-draft-check.sh pipeline-notify.sh pipeline-mergebase.sh
   _TALOS_RL_MODE=verdict
   . "$SCRIPT_DIR/pipeline-contract.sh"
 
-  # 0. Under a provider merge queue (#1526) the head is read once, before any
-  # approval check: it is the only head step 8b may enqueue (enqueue-pr --sha),
-  # so a push landing mid-gate never enters the queue unapproved. A read that
-  # fails or is not 40 hex is `stop reason=head-unresolved` (fail closed).
+  # 0. The bound head (#1526, #1539): --head, else under a provider merge queue
+  # one read before any approval check (else just before step 2). It is the head
+  # step 2 judges the approvals against and the only one step 8b may enqueue
+  # (enqueue-pr --sha) or mark (the talos queue), so a push landing mid-gate never
+  # gets in unapproved. A read that fails or is not 40 hex is `stop
+  # reason=head-unresolved` (fail closed).
   _talos_queue_mode
-  if [ "$_QM" = provider ]; then
+  if [ -z "$_qhead" ] && [ "$_QM" = provider ]; then
     _talos_pr_head "$_pr" sha
     _qhead="$_OUT"
   fi
@@ -4236,8 +4246,13 @@ _talos_gate_merge() {
     fi
   fi
 
-  # 2. Approval SHAs: strip the stale labels, say so on the PR, name the roles.
-  _talos_cap _vcs check-approval-sha "$_pr" --stale-list
+  # 2. Approval SHAs, judged at the bound head: strip the stale labels, say so on
+  # the PR, name the roles.
+  if [ -z "$_qhead" ]; then
+    _talos_pr_head "$_pr" sha
+    _qhead="$_OUT"
+  fi
+  _talos_cap _vcs check-approval-sha "$_pr" --stale-list --head "$_qhead"
   if [ "$_RC" -ne 0 ]; then
     while IFS= read -r _line; do
       case "$_line" in
@@ -4442,7 +4457,7 @@ _talos_gate_merge() {
   [ -z "$_QM_NATIVE" ] \
     || _talos_emit note "merge.queue: native: vcs.provider $_QM_NATIVE has no native merge queue; using merge.queue: talos"
   case "$_QM" in
-    talos) _talos_queue_enqueue "$_pr" "$_n" ;;
+    talos) _talos_queue_enqueue "$_pr" "$_n" "$_qhead" ;;
     provider) _talos_provider_enqueue "$_pr" "$_qhead" ;;
     unsupported) _talos_emit reason merge-queue-unsupported; _talos_verdict block ;;
   esac
@@ -9345,10 +9360,10 @@ for ent in data.values():
         _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_RUN_ACT")"
         # The head the merge is bound to (#941), read BEFORE the gate: a push
         # during or after the gate fails merge-pr at the provider, never merges
-        # an unreviewed head.
+        # an unreviewed head. The gate judges the approvals at it too (#1539).
         _talos_pr_head "$_pr" sha
         _head="$_OUT"
-        _r="$(bash "$SCRIPT_DIR"/talos.sh gate merge "$_pr" "$_n" 2>/dev/null)"
+        _r="$(bash "$SCRIPT_DIR"/talos.sh gate merge "$_pr" "$_n" --head "$_head" 2>/dev/null)"
         # A merge-conflict redispatch (#850) is the developer's merge-base round,
         # and a queue-ejected one (#931) the developer's fix round for the check
         # that failed in the merge queue, not a stop; every other redispatch

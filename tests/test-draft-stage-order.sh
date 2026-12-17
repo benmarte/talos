@@ -45,6 +45,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   '  view-pr|view-issue) printf "{\"labels\":[{\"name\":\"qa:pass\"},{\"name\":\"review:approved\"},{\"name\":\"security:approved\"},{\"name\":\"docs:done\"}]}\n" ;;' \
   '  pr-is-draft) printf "%s" "${STUB_DRAFT_OUT:-}"; exit "${STUB_DRAFT_RC:-0}" ;;' \
   '  pr-ci-runs) echo 1 ;;' \
+  '  pr-head) echo 0123456789abcdef0123456789abcdef01234567 ;;' \
   'esac' 'exit 0' > "$GATE_DIR/pipeline-vcs.sh"
 printf '%s\n' '#!/usr/bin/env bash' 'echo true' > "$GATE_DIR/pipeline-draft-check.sh"
 gate_verdict() {  # $1 = pr-is-draft exit code, $2 = its stdout
