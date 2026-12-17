@@ -2808,7 +2808,7 @@ A terminal wrapper that puts a `PermissionRequest` hook on `claude` (cmux does, 
 
 ### Approvals and merge
 
-- An approval is stale after a new commit that touches a non-waived file; only the affected stages re-run. `bash scripts/pipeline-vcs.sh check-approval-sha <PR> --stale-list` names them, each with the SHA it approved.
+- An approval is stale after a new commit that changes the PR's own patch and touches a non-waived file, or when the PR's own files cannot be listed ([Stale approvals](#stale-approvals-and-the-delta-re-stamp)); only the affected stages re-run. `bash scripts/pipeline-vcs.sh check-approval-sha <PR> --stale-list` names them, each with the SHA it approved.
 - An approval label that went missing while the head stayed the same is put back by `gate merge` (`recovered=<roles>`), with no stage run. `reason=approvals-missing` with `never_approved=<roles>` means no marker pins the head for those roles, so their stages run again. A label in `missing=` whose role is not listed there is a lost stamp the gate could not put back this time: run the gate again. `bash scripts/pipeline-vcs.sh check-approval-sha <PR> --evidence-list` shows each role as `present`, `lost` or `missing` ([Lost stamps](#approvals-bound-to-the-head-sha)).
 - `assert-sync` aborts on a dirty tree (an untracked `AGENTS.md` counts), a checkout behind or diverged from `origin/<base>`, or a failed `git fetch`. Commit, stash or `git pull --ff-only`.
 
