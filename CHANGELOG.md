@@ -4,6 +4,9 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(queue): an approval is stale when the PR's own files cannot be listed (was: fail open), and a file that conflicts with the base in a rebase or base merge always counts as changed.
+- fix(queue): an unset `merge.queue_timeout_s` is derived from the green candidate's own CI wait (from its push or last re-run), and a `candidate-timeout` under a derived limit logs `queue_batch_timeout` and raises the next limit by `merge.queue_timeout_factor` instead of repeating it.
+- fix(review): a long `PRE-EXISTING:` or `FOLLOW-UP:` line reported by two review roles is now listed once in the findings issue; each finding's text is cut to 270 bytes, whatever its role tag.
+- fix(run): `talos.sh run --wait-retry` (or `run.on_wait: retry`) now also sleeps and asks `next` again on the driver's own `base-synced` and `ci-pending` waits instead of exiting.
 - fix(ui): the dashboard server no longer idle-exits under an open hidden tab, a page retries a lost server and resumes by itself, and `talos.sh ui` shares the status line's start lock so concurrent starts leave one server.
 - fix(spec): `spec-check` reads id ranges (`AC5-6`), file names that end a sentence and wrapped criterion lines correctly in its `criterion-multi-file` check.
 - feat(queue): each queued PR's one queue comment is edited in place with its position and state (queued, building with the candidate's CI link, merged, or ejected and why), and `talos.sh queue status` prints position, PR, state and candidate per queued PR.
