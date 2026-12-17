@@ -4129,13 +4129,12 @@ if base_ref_name:
 # the approval. Skip it only when the file at the head is identical (mode and
 # blob) to the file in the clean merge of the marker with the base commit the
 # head already contains: then the base is the only thing that changed it. A file
-# that conflicts in that merge has no clean result to compare, so it is skipped
-# only when the PR's own change to it is the same at the marker and the head
-# (#1463). patch-id never judges a cleanly merging file: it ignores line numbers,
-# so an author could move an approved hunk between places with identical context.
+# that conflicts in that merge has no clean result to compare, so it stays
+# changed (#1463): a conflict resolution can move an approved hunk to another
+# spot with the same context, which no patch comparison can tell apart.
 # Any git failure keeps the file changed (fail-closed).
-def git_bytes(args, stdin=None, ok=(0,)):
-    r = subprocess.run(['git'] + args, input=stdin, capture_output=True,
+def git_bytes(args, ok=(0,)):
+    r = subprocess.run(['git'] + args, capture_output=True,
                        cwd=_own_root, timeout=30)
     if r.returncode not in ok:
         raise RuntimeError('git ' + args[0] + ' failed')
@@ -4143,30 +4142,6 @@ def git_bytes(args, stdin=None, ok=(0,)):
 
 def git_out(*args):
     return os.fsdecode(git_bytes(list(args)))
-
-# The PR's own change to path at sha: what it adds on top of its own merge base
-# with the base branch. --verbatim keeps whitespace significant. patch-id does
-# not see modes or a lost final newline, so those are compared beside it; binary
-# files and submodules raise (stale). Raises when any of it cannot be read.
-def own_change(path, sha):
-    bases = git_out('merge-base', '--all', 'origin/' + base_ref_name, sha).split()
-    if len(bases) != 1:
-        raise RuntimeError('no single merge base')
-
-    def diff(*fmt):
-        return git_bytes(['diff', '--no-renames', '--no-ext-diff', '--no-textconv',
-                          '--ignore-submodules=none', '--submodule=short', '--no-color',
-                          '--src-prefix=a/', '--dst-prefix=b/', *fmt, bases[0], sha,
-                          '--', ':(literal)' + path])
-
-    patch = diff('-p', '-U3')
-    patch_id = git_bytes(['patch-id', '--verbatim'], patch).split()[:1]
-    lines = patch.splitlines()
-    no_newline = [lines[i - 1] for i, l in enumerate(lines) if l[:1] == bytes([92])]
-    old_mode, new_mode, _, _, status = diff('--raw').split()[:5]
-    if diff('--numstat').startswith(b'-') or b'160000' in (old_mode[1:], new_mode):
-        raise RuntimeError('no text patch')
-    return patch_id, no_newline, status, old_mode, new_mode
 
 def changed_only_by_base(path, marker_sha, head):
     try:
@@ -4181,7 +4156,7 @@ def changed_only_by_base(path, marker_sha, head):
             ['merge-tree', '--write-tree', '--no-messages', '--name-only', '-z',
              marker_sha, base_in_head], ok=(0, 1))))
         if path in conflicted:
-            return own_change(path, marker_sha) == own_change(path, head)
+            return False
         want = git_out('ls-tree', '-z', merged_tree, '--', path)
         got = git_out('ls-tree', '-z', head, '--', path)
         return bool(want) and want == got
