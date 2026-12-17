@@ -90,7 +90,7 @@
 #                                 | ci-failed | base-synced | conflict-check-unverified | base-check-unverified
 #                                 | awaiting-human-merge | closing-keyword-unverified
 #                                 | queued | queue-state-unverified
-#                                 | provider-queued | enqueue-failed
+#                                 | provider-queued | provider-dropped | enqueue-failed
 #            verdict=block      reason=forbidden-files | closing-keyword | pr-body-checklist | siblings-capped
 #                                 | roles-decision-mismatch | merge-queue-disabled
 #                                 | merge-queue-unsupported
@@ -104,9 +104,15 @@
 #            into GitHub's merge queue through `pipeline-vcs.sh enqueue-pr` and
 #            waits with reason=provider-queued. A base branch with no merge
 #            queue is block reason=merge-queue-disabled, a provider other than
-#            GitHub block reason=merge-queue-unsupported, a failed enqueue wait
-#            reason=enqueue-failed. Unset and off: merged as before.
-# gate-reasons: budget-exceeded max-fix-attempts max-total-dispatches record-failed design-decision stale-approvals draft-pr ci-failed merge-conflict queue-ejected blocked-label approvals-missing ci-pending ci-rerun rerun-unsupported base-synced conflict-check-unverified base-check-unverified awaiting-human-merge closing-keyword-unverified forbidden-files closing-keyword pr-body-checklist siblings-capped roles-decision-mismatch queued queue-state-unverified provider-queued enqueue-failed merge-queue-disabled merge-queue-unsupported
+#            GitHub (GitLab included) block reason=merge-queue-unsupported with no
+#            enqueue-pr call, a failed enqueue wait
+#            reason=enqueue-failed. Under merge.queue: native (#1466) GitHub
+#            and GitHub-API do the same, GitLab adds the MR to its merge train
+#            (the same reasons; a train that dropped the MR at its head waits
+#            with reason=provider-dropped), and any other provider prints one
+#            `note=` line and queues the PR as under talos. Unset and off:
+#            merged as before.
+# gate-reasons: budget-exceeded max-fix-attempts max-total-dispatches record-failed design-decision stale-approvals draft-pr ci-failed merge-conflict queue-ejected blocked-label approvals-missing ci-pending ci-rerun rerun-unsupported base-synced conflict-check-unverified base-check-unverified awaiting-human-merge closing-keyword-unverified forbidden-files closing-keyword pr-body-checklist siblings-capped roles-decision-mismatch queued queue-state-unverified provider-queued provider-dropped enqueue-failed merge-queue-disabled merge-queue-unsupported
 #   stop: usage unknown-verb scripts-missing python-missing scratch-unavailable config-unreadable
 #         draft-resolve-failed view-failed labels-unreadable approval-sha-failed
 #         unsupported-verb:<verb> draft-unverified ci-unverified head-unresolved
@@ -2505,11 +2511,39 @@ _talos_queue_enqueue() {
   _talos_verdict wait
 }
 
+# _talos_queue_mode (#1466): the effective merge.queue in _QM, `off`, `talos`,
+# `provider` or `unsupported`. `github` is GitHub's merge queue on github and
+# github-api and `unsupported` on any other provider (the gate blocks with
+# merge-queue-unsupported; a GitLab merge train needs `native`); `native` is the
+# provider's queue on github, github-api and gitlab (merge trains), and `talos`
+# on any other provider, with _QM_NATIVE set to that provider for the gate's one
+# fallback line.
+_talos_queue_mode() {
+  local _q _p
+  _q="$(cfg merge.queue)"; _QM=off; _QM_NATIVE=""
+  _p="$(cfg vcs.provider)"; _p="${_p:-github}"
+  case "$_q" in
+    talos) _QM=talos ;;
+    github)
+      case "$_p" in
+        github | github-api) _QM=provider ;;
+        *) _QM=unsupported ;;
+      esac ;;
+    native)
+      case "$_p" in
+        github | github-api | gitlab) _QM=provider ;;
+        *) _QM=talos; _QM_NATIVE="$_p" ;;
+      esac ;;
+  esac
+}
+
 # _talos_provider_enqueue <pr>: gate merge's last step under merge.queue: github
-# (#932), reached only when every gate passed. The PR goes into GitHub's merge
-# queue through `enqueue-pr`, which merges it later; this never answers merge.
-# enqueue-pr's exit: 0 queued (or already), 3 no queue on the base, 2 not a
-# GitHub provider, anything else a failed call (the next pass tries again).
+# (#932) or native (#1466), reached only when every gate passed. The PR goes into
+# the provider's merge queue (GitHub's, or a GitLab merge train) through
+# `enqueue-pr`, which merges it later; this never answers merge. enqueue-pr's
+# exit: 0 queued (or already, or merged), 3 no queue on the base, 2 a provider
+# with no queue, 4 the merge train dropped it at its head, anything else a failed
+# call (the next pass tries again).
 _talos_provider_enqueue() {
   local _r=0
   _vcs enqueue-pr "$1" > /dev/null || _r=$?
@@ -2517,6 +2551,7 @@ _talos_provider_enqueue() {
     0) _talos_emit reason provider-queued; _talos_verdict wait ;;
     3) _talos_emit reason merge-queue-disabled; _talos_verdict block ;;
     2) _talos_emit reason merge-queue-unsupported; _talos_verdict block ;;
+    4) _talos_emit reason provider-dropped; _talos_verdict wait ;;
     *) _talos_emit reason enqueue-failed; _talos_verdict wait ;;
   esac
 }
@@ -3729,7 +3764,8 @@ _talos_queue_run() {
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
   _TALOS_RL_MODE=queue
-  [ "$(cfg merge.queue)" = "talos" ] || _talos_verdict off
+  _talos_queue_mode
+  [ "$_QM" = talos ] || _talos_verdict off
   # merge.queue_ci (#1081), once, before anything is cut: AC6's flow (pr) calls neither verb.
   _talos_queue_ci
   _base="$(_talos_base_branch)"
@@ -4373,11 +4409,16 @@ _talos_gate_merge() {
     _vcs label-pr "$_pr" --add pipeline:approved > /dev/null || _talos_stop handoff-label-failed
     _talos_verdict handoff
   fi
-  # 8b. merge.queue talos (#929) or github (#932): every gate passed, so the PR
-  # is queued, not merged.
-  case "$(cfg merge.queue)" in
+  # 8b. merge.queue talos (#929), github (#932) or native (#1466): every gate
+  # passed, so the PR is queued, not merged. native on a provider with no queue
+  # of its own says so in one line and uses the Talos queue.
+  _talos_queue_mode
+  [ -z "$_QM_NATIVE" ] \
+    || _talos_emit note "merge.queue: native: vcs.provider $_QM_NATIVE has no native merge queue; using merge.queue: talos"
+  case "$_QM" in
     talos) _talos_queue_enqueue "$_pr" "$_n" ;;
-    github) _talos_provider_enqueue "$_pr" ;;
+    provider) _talos_provider_enqueue "$_pr" ;;
+    unsupported) _talos_emit reason merge-queue-unsupported; _talos_verdict block ;;
   esac
   if [ "$_draft" = "true" ]; then
     _talos_cap _vcs pr-ci-runs "$_pr"
@@ -4622,11 +4663,13 @@ _talos_sibling() {
 
 # _talos_siblings <merged-issue> <merged-pr>: the sync of every OTHER open
 # pipeline PR, in PR-number order, when merge.auto_sync is on (the default).
-# Under merge.queue talos or github (#930) there is no sweep: the queue tests
-# each PR on top of the base it merges onto, so a sibling never needs syncing.
+# Under merge.queue talos, github or native (#930, #1466) there is no sweep: the
+# queue tests each PR on top of the base it merges onto, so a sibling never needs
+# syncing.
 _talos_siblings() {
   local _prs _s _i _b
-  case "$(cfg merge.queue)" in talos | github) return 0 ;; esac
+  _talos_queue_mode
+  [ "$_QM" = off ] || return 0
   [ "$(cfg merge.auto_sync)" = "true" ] || return 0
   _talos_cap _vcs list-prs
   if [ "$_RC" -ne 0 ] || ! _prs="$(_talos_pipeline_prs "$_OUT")"; then
