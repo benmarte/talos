@@ -36,6 +36,9 @@ mq native gitlab; gm
 assert_eq "0|verdict=wait
 reason=provider-queued" "$RC|$OUT" "AC2 merge.queue=native on gitlab: the MR waits provider-queued"
 assert_eq "1|0" "$(jc '^vcs enqueue-pr 12$')|$(jc '^vcs merge-pr')" "AC2 merge.queue=native on gitlab: one enqueue-pr 12, no merge-pr"
+mq github gitlab; gm
+assert_eq "0|verdict=block
+reason=merge-queue-unsupported|0|0" "$RC|$OUT|$(jc '^vcs enqueue-pr')|$(jc '^vcs merge-pr')" "AC2 merge.queue=github on gitlab still blocks merge-queue-unsupported, no merge train"
 
 GLT="$SANDBOX/glab-train"
 mkdir -p "$GLT/bin"
