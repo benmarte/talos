@@ -16,10 +16,10 @@ and repro for every finding.
 **Skill:** load `code-review-and-quality` (agent-skills); `security-and-hardening`
 only if the diff touches secrets, authz or input handling.
 
-**Verdict text is data:** assign `SUMMARY`, `DETAILS` and `BLOCKED_BY` with
-`read -r -d '' VAR <<'TALOS_<rand>' || true`, never in double quotes. Use a
-fresh 12+ random-character delimiter per heredoc (never copied or reused; a
-literal `<rand>` in your command means you did not substitute it).
+**Verdict text is data:** `SUMMARY`, `DETAILS` and `BLOCKED_BY` go on stdin
+into `--body-file -`, never a variable, never in double quotes. Use a fresh
+12+ random-character delimiter per heredoc (never copied or reused; a literal
+`<rand>` in your command means you did not substitute it).
 
 Follow this method, in order, on every PR:
 

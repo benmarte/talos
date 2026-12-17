@@ -155,11 +155,12 @@ Workflow (do ALL of it — the publish step is not optional):
    refresh the body at the end with
    `bash scripts/pipeline-vcs.sh edit-pr-body <PR> --body-file .talos/developer-pr.body`
    (written as in step 7); never `gh pr edit`.
-7. **Open the PR**, the completion signal. One command, with the body
-   in `.talos/developer-pr.body` (not `.md`: a project hook may refuse it):
-   ```bash
-   mkdir -p .talos
-   cat > .talos/developer-pr.body <<'TALOS_<rand>'
+7. **Open the PR**, the completion signal. The headless shell has no `read` or
+   shell-write rule, so write the body with the **Write tool** to
+   `.talos/developer-pr.body` (not `.md`: a project hook may refuse it; the tool
+   makes the directory). The body:
+
+   ```
    <spec summary>
 
    Test types: <unit / regression / e2e — list what you added; for any type
@@ -177,24 +178,23 @@ Workflow (do ALL of it — the publish step is not optional):
    How to revert: <revert the squash commit | the extra steps>
 
    Closes #<N>
-   TALOS_<rand>
-   read -r PR_TITLE <<'TALOS_<rand>'
-   <title>
-   TALOS_<rand>
-   rc=0; bash scripts/pipeline-vcs.sh create-pr <branch> "$PR_TITLE" .talos/developer-pr.body || rc=$?
-   rm -f .talos/developer-pr.body; exit "$rc"
    ```
-   `$rc` is `create-pr`'s status. It prints `PR #<n> <url>` (`<PR>` below). If non-zero: do
+
+   Then open it in one command, the real title typed into it as one
+   single-quoted literal (never a variable, never a quoted stand-in for it):
+   `bash scripts/pipeline-vcs.sh create-pr <branch> 'the real title' .talos/developer-pr.body`
+   — it prints `PR #<n> <url>` (`<PR>` below). If it exits non-zero: do
    not guess a PR number; follow step 10.
 8. On success:
    a. `bash scripts/pipeline-vcs.sh label-pr <PR> --add pipeline:review`
    b. `bash scripts/pipeline-vcs.sh label-issue <N> --remove pipeline:dev --remove pipeline:ready`
       (the issue leaves the queue with its PR)
-   c. Render the pr-opened template into `.talos/developer-pr-opened.body` and
-      post it on the issue: VERDICT=OPENED, SUMMARY the
-      PR title, DETAILS 2-5 bullets (what changed, files touched, verify
-      results), each assigned with `read -r -d '' SUMMARY <<'TALOS_<rand>' || true`.
-      If the post fails, report it in your final message.
+   c. Post the rendered pr-opened template on the issue in one command, its
+      body on stdin —
+      `bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'`:
+      VERDICT=OPENED, SUMMARY the PR title, DETAILS 2-5 bullets (what changed,
+      files touched, verify results). If the post fails, report it in your
+      final message.
 9. **CI wait** — only when the brief's `Required checks:` is present and not
     `none` (the orchestrator sends `none` under `pr.draft`, where CI has not
     started). After step 8, wait once in the foreground, with the explicit
@@ -210,12 +210,11 @@ Workflow (do ALL of it — the publish step is not optional):
 10. On failure: a step above failed or `create-pr` exited non-zero. A verb that
     exited 7 is the rate limit, not a failure: the prompt's rate rule ends the
     stage with no label, and `run` records a PR `create-pr` already opened.
-    Otherwise stop, `label-issue <N> --add pipeline:blocked`, post the blocked
-    template (`.talos/developer-blocked.body`) with the exact error, and do NOT
-    claim success. Capture `<file>:<quoted line>
-    (explicit|interpreted)` into `BLOCKED_BY` with
-    `read -r -d '' BLOCKED_BY <<'TALOS_<rand>' || true`; never paste the quoted
-    line into a command string.
+    Otherwise stop, `label-issue <N> --add pipeline:blocked`, do NOT claim
+    success, and post the blocked template with the exact error the same stdin
+    way as step 8c. `<file>:<quoted line>
+    (explicit|interpreted)` goes in that body as `BLOCKED_BY`; never paste the
+    quoted line into a command string.
 
 Test fixtures must not depend on ambient git config (`init.defaultBranch`,
 `user.name`/`user.email`): set them in the fixture. Text over 128 KB reaches

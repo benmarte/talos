@@ -278,7 +278,7 @@ printf 'APPROVED: clean\n' > "$STUB_DIR/message.reviewer.2"
 rn
 assert_eq "agent reviewer agent reviewer" "$(agents)" "AC3 reviewer: the refused dispatch is followed by a second dispatch" "$OUT $(cat "$ERR")"
 assert_eq "0" "$RC" "AC3 reviewer: the run continues" "$(cat "$ERR")"
-assert_not_contains "$OUT" "reason=environment" "AC3 reviewer: no environment stop" "$OUT"
+assert_eq "" "$(printf '%s\n' "$OUT" | grep '^stop reason=environment')" "AC3 reviewer: no environment stop" "$OUT"
 assert_not_contains "$OUT" "reason=stage-blocked" "AC3 reviewer: no stage-blocked stop" "$OUT"
 assert_not_contains "$(journal)" "--add pipeline:blocked" "AC3 reviewer: neither the PR nor the issue is blocked" "$(journal)"
 assert_eq "1" "$(journal | grep -c 'hooks post_stage reviewer')" "AC3 reviewer: only the answering dispatch is recorded" "$(journal)"

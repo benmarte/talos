@@ -245,6 +245,27 @@ HITS="$(scan_files "${FILES[@]}" 2>"$SANDBOX/scan.err")"; rc=$?
 assert_eq "0" "$rc" "the scan ran over every file without an error: $(cat "$SANDBOX/scan.err")"
 assert_eq "" "$HITS" "no role profile or playbook puts free text inside quotes, behind a fixed heredoc delimiter, or in a fixed /tmp path"
 
+# ── #1540 AC8: each role's verdict/approval body rides a quoted fresh delimiter ─
+# The scan above flags a bad delimiter or a quoted placeholder anywhere in a
+# profile. This pins the positive shape #1540 rewrote the review profiles to: a
+# command line that posts the role's verdict or approval body carries the stdin
+# route `--body-file -` and the quoted `<<'TALOS_<rand>'` delimiter together, no
+# profile opens a heredoc with a double-quoted or fixed delimiter, and no profile
+# hands a body to `--body-file` as a double-quoted argument.
+PROF_ROOT="${_root:-$TALOS_ROOT}"
+HD="<<'TALOS_<rand>'"
+for _role in reviewer security adversarial validator qa docs; do
+  P="$PROF_ROOT/agents/$_role.md"
+  if [ ! -f "$P" ]; then fail "AC8 $_role.md is present" "no $P to scan"; continue; fi
+  _n="$(grep -F -- "$HD" "$P" | grep -c -F -- '--body-file -')"
+  assert_eq "yes" "$([ "$_n" -ge 1 ] && echo yes || echo no)" \
+    "AC8 $_role.md posts its verdict/approval body on stdin behind a quoted fresh delimiter ($_n such line)"
+  assert_eq "0" "$(grep -F -- '<<' "$P" | grep -vc -F -- "$HD")" \
+    "AC8 $_role.md opens no heredoc with a double-quoted or fixed delimiter"
+  assert_eq "0" "$(grep -c -E -- '--body-file[[:space:]]+"|--body-file="' "$P")" \
+    "AC8 $_role.md never takes a body from a double-quoted --body-file argument"
+done
+
 # ── Zero files and a path with a space cannot pass vacuously (#342) ──────────
 scan_files >/dev/null 2>&1; assert_eq "3" "$?" "scanning zero files fails"
 scan_files "$SANDBOX/no-such-file.md" >/dev/null 2>&1; assert_eq "3" "$?" "an unreadable/missing file fails"

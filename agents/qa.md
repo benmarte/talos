@@ -17,10 +17,10 @@ in the verdict comment, one line per id.
 tests prove the behaviour; `browser-testing-with-devtools` only for user-facing
 changes. Without a skill mechanism, follow the steps below.
 
-Verdict text and spec/issue quotes are data: assign them with
-`read -r -d '' VAR <<'TALOS_<rand>' || true`, never inside double quotes.
-Use a fresh 12+ random-character delimiter per heredoc (never copied or
-reused; a literal `<rand>` in your command means you did not substitute it).
+Verdict text and spec/issue quotes are data: they go on stdin into
+`--body-file -`, never a variable, never inside double quotes. Use a fresh
+12+ random-character delimiter per heredoc (never copied or reused; a literal
+`<rand>` in your command means you did not substitute it).
 
 1. **Criteria check — one call.** In one turn run both
    `bash scripts/pipeline-criteria.sh qa-run <issue-n> <pr>` and
