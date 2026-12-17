@@ -85,6 +85,42 @@ stale_after "dropping the final newline" shared.sh no_eol
 stale_after "a mode change" shared.sh mode
 stale_after "a swapped binary" bin.dat binary
 
+# A hunk moved between two places with identical context has the same patch-id.
+# Only a file that conflicts with the base may be judged by patch-id.
+routes() { # <block given the extra line>
+  local b
+  for b in health admin; do
+    printf '%s\n' "- path: /$b" '  methods:' '  - GET' '  - POST' '  cors: false'
+    [ "$b" != "$1" ] || printf '  auth: none\n'
+    printf '%s\n' '  timeout: 30' '  retries: 2' '  log: true'
+  done
+}
+git checkout -q --detach "$BASE0"
+routes none > routes.yml
+git add routes.yml
+git commit -q -m routes
+ROUTES0="$(git rev-parse HEAD)"
+routes health > routes.yml
+git commit -q -am "pr: open health"
+APPROVED="$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main "$ROUTES0"
+moved_is_stale() { # <label> <start>
+  git checkout -q --detach "$2"
+  routes admin > routes.yml
+  git commit -q -am "move the line"
+  out="$(check "$(git rev-parse HEAD)" "$APPROVED")"; rc=$?
+  assert_exit_code 1 "$rc" "AC2 $1 is stale"
+  assert_contains "$out" "routes.yml" "AC2 $1 names the file"
+}
+moved_is_stale "a moved hunk on an unchanged base" "$APPROVED"
+git checkout -q --detach "$ROUTES0"
+printf 'other\n' > other.txt
+git add other.txt
+git commit -q -m sibling
+git update-ref refs/remotes/origin/main "$(git rev-parse HEAD)"
+moved_is_stale "a moved hunk after a rebase" "$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main "$BASE1"
+
 # AC3: the listing of the PR's own files fails. The delta since the marker is
 # waivable (README.md), so only the failed listing can stale the stamp.
 git checkout -q --detach "$MARKER"
