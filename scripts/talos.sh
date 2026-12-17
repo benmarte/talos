@@ -104,7 +104,8 @@
 #            into GitHub's merge queue through `pipeline-vcs.sh enqueue-pr` and
 #            waits with reason=provider-queued. A base branch with no merge
 #            queue is block reason=merge-queue-disabled, a provider other than
-#            GitHub block reason=merge-queue-unsupported, a failed enqueue wait
+#            GitHub (GitLab included) block reason=merge-queue-unsupported with no
+#            enqueue-pr call, a failed enqueue wait
 #            reason=enqueue-failed. Under merge.queue: native (#1466) GitHub
 #            and GitHub-API do the same, GitLab adds the MR to its merge train
 #            (the same reasons; a train that dropped the MR at its head waits
@@ -2499,22 +2500,28 @@ _talos_queue_enqueue() {
   _talos_verdict wait
 }
 
-# _talos_queue_mode (#1466): the effective merge.queue in _QM, `off`, `talos` or
-# `provider`. `github` is the provider's queue (enqueue-pr answers for a provider
-# without one); `native` is the provider's queue on github, github-api and gitlab
-# (merge trains), and `talos` on any other provider, with _QM_NATIVE set to that
-# provider for the gate's one fallback line.
+# _talos_queue_mode (#1466): the effective merge.queue in _QM, `off`, `talos`,
+# `provider` or `unsupported`. `github` is GitHub's merge queue on github and
+# github-api and `unsupported` on any other provider (the gate blocks with
+# merge-queue-unsupported; a GitLab merge train needs `native`); `native` is the
+# provider's queue on github, github-api and gitlab (merge trains), and `talos`
+# on any other provider, with _QM_NATIVE set to that provider for the gate's one
+# fallback line.
 _talos_queue_mode() {
   local _q _p
   _q="$(cfg merge.queue)"; _QM=off; _QM_NATIVE=""
+  _p="$(cfg vcs.provider)"; _p="${_p:-github}"
   case "$_q" in
     talos) _QM=talos ;;
-    github) _QM=provider ;;
+    github)
+      case "$_p" in
+        github | github-api) _QM=provider ;;
+        *) _QM=unsupported ;;
+      esac ;;
     native)
-      _p="$(cfg vcs.provider)"
       case "$_p" in
         github | github-api | gitlab) _QM=provider ;;
-        *) _QM=talos; _QM_NATIVE="${_p:-unset}" ;;
+        *) _QM=talos; _QM_NATIVE="$_p" ;;
       esac ;;
   esac
 }
@@ -4324,6 +4331,7 @@ _talos_gate_merge() {
   case "$_QM" in
     talos) _talos_queue_enqueue "$_pr" "$_n" ;;
     provider) _talos_provider_enqueue "$_pr" ;;
+    unsupported) _talos_emit reason merge-queue-unsupported; _talos_verdict block ;;
   esac
   if [ "$_draft" = "true" ]; then
     _talos_cap _vcs pr-ci-runs "$_pr"
