@@ -102,7 +102,10 @@
 #            redispatch reason=queue-ejected, with nothing written.
 #            Under merge.queue: github (#932) it is not merged either: it goes
 #            into GitHub's merge queue through `pipeline-vcs.sh enqueue-pr` and
-#            waits with reason=provider-queued. A base branch with no merge
+#            waits with reason=provider-queued; enqueue-pr gets --sha <the
+#            head the gate read before its approval checks> (#1526), so a push
+#            landing mid-gate is refused (enqueue-failed) and re-gated on the
+#            next pass. A base branch with no merge
 #            queue is block reason=merge-queue-disabled, a provider other than
 #            GitHub (GitLab included) block reason=merge-queue-unsupported with no
 #            enqueue-pr call, a failed enqueue wait
@@ -2538,16 +2541,18 @@ _talos_queue_mode() {
   esac
 }
 
-# _talos_provider_enqueue <pr>: gate merge's last step under merge.queue: github
+# _talos_provider_enqueue <pr> <head>: gate merge's last step under merge.queue: github
 # (#932) or native (#1466), reached only when every gate passed. The PR goes into
 # the provider's merge queue (GitHub's, or a GitLab merge train) through
-# `enqueue-pr`, which merges it later; this never answers merge. enqueue-pr's
+# `enqueue-pr --sha <head>`, bound to the head the gate read before its approval
+# checks (#1526; a moved head is exit 1), which merges it later; this never
+# answers merge. enqueue-pr's
 # exit: 0 queued (or already, or merged), 3 no queue on the base, 2 a provider
 # with no queue, 4 the merge train dropped it at its head, anything else a failed
 # call (the next pass tries again).
 _talos_provider_enqueue() {
   local _r=0
-  _vcs enqueue-pr "$1" > /dev/null || _r=$?
+  _vcs enqueue-pr "$1" --sha "$2" > /dev/null || _r=$?
   case "$_r" in
     0) _talos_emit reason provider-queued; _talos_verdict wait ;;
     3) _talos_emit reason merge-queue-disabled; _talos_verdict block ;;
@@ -4154,12 +4159,22 @@ _talos_gate_conflict_test() {
 _talos_gate_merge() {
   [ "$#" -eq 2 ] || _talos_stop usage 2
   local _pr="$1" _n="$2" _prl _isl _all _missing="" _line _r _stale="" _stalelist=""
-  local _draft _cierr _sha _cnt _m _MEMBERS _prov _cfrc="" _cfout="" _pmrc=""
+  local _draft _cierr _sha _cnt _m _MEMBERS _prov _cfrc="" _cfout="" _pmrc="" _qhead=""
   _talos_isnum "$_pr" && _talos_isnum "$_n" || _talos_stop usage 2
   _talos_prepare gate-merge pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-contract.sh \
                             pipeline-draft-check.sh pipeline-notify.sh pipeline-mergebase.sh
   _TALOS_RL_MODE=verdict
   . "$SCRIPT_DIR/pipeline-contract.sh"
+
+  # 0. Under a provider merge queue (#1526) the head is read once, before any
+  # approval check: it is the only head step 8b may enqueue (enqueue-pr --sha),
+  # so a push landing mid-gate never enters the queue unapproved. A read that
+  # fails or is not 40 hex is `stop reason=head-unresolved` (fail closed).
+  _talos_queue_mode
+  if [ "$_QM" = provider ]; then
+    _talos_pr_head "$_pr" sha
+    _qhead="$_OUT"
+  fi
 
   # 1. Ready: no pipeline:blocked on the PR or the issue; every approval label of
   # an enabled role on the PR, unless the PR or the issue carries skip-qa.
@@ -4428,7 +4443,7 @@ _talos_gate_merge() {
     || _talos_emit note "merge.queue: native: vcs.provider $_QM_NATIVE has no native merge queue; using merge.queue: talos"
   case "$_QM" in
     talos) _talos_queue_enqueue "$_pr" "$_n" ;;
-    provider) _talos_provider_enqueue "$_pr" ;;
+    provider) _talos_provider_enqueue "$_pr" "$_qhead" ;;
     unsupported) _talos_emit reason merge-queue-unsupported; _talos_verdict block ;;
   esac
   if [ "$_draft" = "true" ]; then
