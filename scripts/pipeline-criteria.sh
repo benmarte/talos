@@ -132,7 +132,9 @@
 #       with no weakened line is `qa-run: verdict FAIL frozen run exited <rc>`
 #       only when it names no failed case, a criterion labelled in the red
 #       versions has no result (or none has one), or a passing one has fewer
-#       `ok`/`FAIL` lines than the same files gave at red (#1411); else `note:
+#       `ok`/`FAIL` lines than the same files gave at red (#1411; a covered
+#       name's lines under a Vitest file passing whole in the frozen run are not
+#       owed, #1487); else `note:
 #       frozen run: exited <rc> with every criterion passing; older cases that
 #       failed ...` and the names, and the verdict rests on the criteria.
 #       The flaky re-run (#717): a head run that exits non-zero is run once more,
@@ -529,9 +531,14 @@ for aid, kind, i, a, b in parse_criteria(lines)[0]:
         break" "$1" "$2"
 }
 
-# _label_state NAME FILE [count]: `pass`, `fail` or nothing for the label lines
-# that are NAME, or NAME followed by a space; with `count`, how many such result
-# lines there are (#1470), Playwright retry lines not counted. The same line
+# _label_state NAME FILE [count [WHOLE]]: `pass`, `fail` or nothing for the label
+# lines that are NAME, or NAME followed by a space; with `count`, how many such
+# result lines there are (#1470), Playwright retry lines not counted, nor a mark
+# line under a Vitest file header whose path is a line of WHOLE (#1487: the
+# files passing whole in the frozen run, from _vitest_whole_files; Vitest lists
+# only the slow tests of such a file, so its other lines are not owed). A line
+# belongs to the nearest header above it (_VITEST_HDR); a `Test Files` summary
+# line ends that file. The same line
 # shapes as cmd_map (#1283),
 # plus Go's verbose result line `--- PASS: <path> (0.01s)` / `--- FAIL: <path>`
 # (#1334): after optional leading spaces, the path up to the first space is
@@ -550,7 +557,8 @@ for aid, kind, i, a, b in parse_criteria(lines)[0]:
 # stray bytes in the output stop no awk.
 _label_state() {
   [ -n "$1" ] || return 0
-  NAME="$1" COUNT="${3:-}" LC_ALL=C awk '
+  NAME="$1" COUNT="${3:-}" WHOLE="${4:-}" HDR="$_VITEST_HDR" LC_ALL=C awk '
+    BEGIN { nw = split(ENVIRON["WHOLE"], w, "\n"); for (i = 1; i <= nw; i++) if (w[i] != "") whole[w[i]] = 1 }
     function hits(l) { return index(" > " l " > ", want) > 0 }
     function extra_retry(l,    t) {
       t = l
@@ -562,6 +570,8 @@ _label_state() {
     }
     {
       s = $0; sub(/^[ \t]+/, "", s)
+      if (s ~ ENVIRON["HDR"]) { hdr = s; sub(/^[^ ]+ /, "", hdr); sub(/ .*$/, "", hdr); next }
+      if (s ~ /^Test Files /) { hdr = ""; next }
       if (match(s, /^--- (PASS|FAIL): /)) {
         path = substr(s, RLENGTH + 1); sub(/[ \t].*$/, "", path)
         if (path == ENVIRON["NAME"]) {
@@ -579,7 +589,8 @@ _label_state() {
         for (;;) {
           if (hits(label)) {
             if (s ~ /^(×|✕|✘)/) failed = 1; else passed = 1
-            if (!retried && !extra_retry(label)) n++   # a retry is another attempt, not another result
+            # A retry is another attempt, not another result; a whole-passing file owes no line.
+            if (!retried && !extra_retry(label) && !(hdr != "" && hdr in whole)) n++
             break
           }
           if (!timed && sub(/[ \t]+([0-9]+ms|[(][0-9]+([.][0-9]+)? ?(ms|s|m)[)])$/, "", label)) timed = 1
@@ -596,6 +607,24 @@ _label_state() {
       n++
     }
     END { if (ENVIRON["COUNT"] != "") print n + 0; else if (failed) print "fail"; else if (passed) print "pass" }' "$2"
+}
+
+# _VITEST_HDR: a Vitest file header after its leading spaces (#1487): `❯`, `✓`
+# or `×`, a path with no spaces, ` (<N> test[s]...)` and an optional duration.
+_VITEST_HDR='^(❯|✓|×) [^ ]+ [(][0-9]+ tests?( [|] [^)]*)?[)]( [0-9]+([.][0-9]+)?(ms|s|m))?[[:space:]]*$'
+
+# _vitest_whole_files FILE (#1487): the paths of the Vitest files that pass whole
+# in FILE, one per line: every header of the path starts with `✓` and holds no
+# `failed`.
+_vitest_whole_files() {
+  HDR="$_VITEST_HDR" LC_ALL=C awk '
+    {
+      s = $0; sub(/^[ \t]+/, "", s)
+      if (s !~ ENVIRON["HDR"]) next
+      p = s; sub(/^[^ ]+ /, "", p); sub(/ .*$/, "", p)
+      if (s ~ /^✓ / && s !~ /failed/) ok[p] = 1; else bad[p] = 1
+    }
+    END { for (p in ok) if (!(p in bad)) print p }' "$1"
 }
 
 # _covered_names MARKER FILE: the names MARKER stands for, one per line: the
@@ -2196,12 +2225,16 @@ EOF
 #     source names it;
 #   - a passing criterion has fewer result lines than in that red run: the run
 #     stopped between two of them.
+# For a (covered) name, a line under a Vitest file passing whole in OUTFILE is
+# not owed (#1487): neither run counts it, and a name with no result here that
+# has counted red lines, each under such a file, counts as judged and passing.
 # A criterion that failed there counts as judged: cmd_report gives it a FAIL
 # weakened (or weakened-ack) line. Reads the caller's spec, table, tmp, red and
 # frozen_files.
 _frozen_unfinished() {
-  local map red_map src id kind st red_st key keys seg found=0
+  local map red_map src id kind st red_st key keys seg whole found=0
   [ -n "$(_frozen_failed_cases "$1")" ] || return 0
+  whole="$(_vitest_whole_files "$1")"
   map="$(cmd_map "$1" --spec "$spec")" || return 0
   red_map="$(cmd_map "$tmp/red.frozen" --spec "$spec")" || return 0
   # Held, not piped into grep: one that stops at its first match leaves the
@@ -2227,15 +2260,24 @@ _frozen_unfinished() {
         pass)
           found=1
           if [ "$kind" = covered ]; then
-            [ "$(_label_state "$key" "$1" count)" -ge "$(_label_state "$key" "$tmp/red.frozen" count)" ] || return 0
+            [ "$(_label_state "$key" "$1" count "$whole")" -ge "$(_label_state "$key" "$tmp/red.frozen" count "$whole")" ] || return 0
           else
             [ "$(_result_count "$key" "$1")" -ge "$(_result_count "$key" "$tmp/red.frozen")" ] || return 0
           fi
           continue ;;
       esac
-      # No result here. One at red says the frozen files hold the case; only
-      # with none in either run is their source searched.
-      case "$red_st" in pass|fail) return 0 ;; esac
+      # No result here. One at red says the frozen files hold the case, unless
+      # it has counted lines at red and each sits under a Vitest file passing
+      # whole here (retry lines alone vouch for nothing); only with none in
+      # either run is their source searched.
+      case "$red_st" in
+        pass|fail)
+          if [ "$kind" = covered ] && [ "$(_label_state "$key" "$tmp/red.frozen" count)" -gt 0 ] &&
+            [ "$(_label_state "$key" "$tmp/red.frozen" count "$whole")" -eq 0 ]; then
+            found=1; continue
+          fi
+          return 0 ;;
+      esac
       if [ "$kind" = covered ]; then
         # A runner's path is seldom literal in source: its last segment, as a
         # whole word (a name that ends in `/` is kept whole).
