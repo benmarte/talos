@@ -260,6 +260,12 @@ gl_budget '[{"old_path":"tests/test-greet-123.sh","new_path":"tests/test-greet-1
 assert_eq "1|over ticket-file tests/test-greet-123.sh target=tests/test-greet.sh" "$RC|$OUT" "AC2 a new ticket-named file in a GitLab MR is reported"
 gl_budget '[{"old_path":"tests/test-big.sh","new_path":"tests/test-big.sh","new_file":true,"too_large":true,"diff":""}]'
 assert_eq "5|" "$RC|$OUT" "AC2 a file GitLab will not show reads as an unreadable diff, never as within budget"
+# AC3 on github: a diff GitHub refuses with 406 (too large) is rebuilt from the files API, not unreadable.
+printf '{"vcs": {"provider": "github-api", "repo": "acme/widget"}, "tests": {"budget": {"forbid_ticket_named_files": true}}}\n' > "$REPO/talos.pipeline.json"
+printf '%s\n' '406:{"message":"Sorry, the diff exceeded the maximum number of files (300)."}' \
+  '[{"filename":"tests/test-greet-123.sh","status":"added","additions":1,"deletions":0,"patch":"@@ -0,0 +1 @@\n+echo"}]' > "$CURL_QUEUE"
+OUT="$(GITHUB_TOKEN=t bash "$TALOS_ROOT/scripts/pipeline-criteria.sh" test-budget 9 2>"$SANDBOX/err.txt")"; RC=$?
+assert_eq "1|over ticket-file tests/test-greet-123.sh target=tests/test-greet.sh" "$RC|$OUT" "AC3 a GitHub PR whose diff gets 406 is judged from the files API, not stopped as unreadable"
 
 # AC62 the config layer: repo-only keys, the defaults, invalid reads as unset.
 assert_eq "3" "$(bash scripts/pipeline-config.sh tests.budget.max_test_to_prod_ratio 2>&1)" "AC62 an unset ratio reads the default 3"
