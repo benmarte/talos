@@ -251,8 +251,9 @@
 #                                             API (#1511), with one stderr note;
 #                                             it exits 1 with nothing on stdout
 #                                             when a file's patch is withheld or
-#                                             the list reaches GitHub's 3000-file
-#                                             cap. Any other failure: no fallback.
+#                                             the list is empty or reaches
+#                                             GitHub's 3000-file cap. Any other
+#                                             failure: no fallback.
 #          <n> --stat                        Print a `git diff --stat`-style
 #                                             per-file summary (path, additions,
 #                                             deletions) instead of the full diff,
