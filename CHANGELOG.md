@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(queue): an unset `merge.queue_timeout_s` is derived from the green candidate's own CI wait (from its push or last re-run), and a `candidate-timeout` under a derived limit logs `queue_batch_timeout` and raises the next limit by `merge.queue_timeout_factor` instead of repeating it.
 - fix(review): a long `PRE-EXISTING:` or `FOLLOW-UP:` line reported by two review roles is now listed once in the findings issue; each finding's text is cut to 270 bytes, whatever its role tag.
 - fix(run): `talos.sh run --wait-retry` (or `run.on_wait: retry`) now also sleeps and asks `next` again on the driver's own `base-synced` and `ci-pending` waits instead of exiting.
 - fix(ui): the dashboard server no longer idle-exits under an open hidden tab, a page retries a lost server and resumes by itself, and `talos.sh ui` shares the status line's start lock so concurrent starts leave one server.
