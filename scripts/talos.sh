@@ -726,9 +726,10 @@
 #         (a retried pass is not counted): `retry_after_s` (at most 900 s) or 60 s
 #         doubling to 900, reset by a pass that dispatches or merges, with one
 #         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
-#         --stop` ends the sleep within a second. Only `next`'s waits are
-#         retried: the driver's own (provider-quota, its own rate limit, lease,
-#         base-synced, ci-pending), ask-owner, block and failure ends stay ends.
+#         --stop` ends the sleep within a second. `next`'s waits are retried,
+#         and the driver's own base-synced and ci-pending (#1491); its other
+#         waits (provider-quota, its own rate limit, lease), ask-owner, block
+#         and failure ends stay ends.
 #         The other ends: `stop reason=iterations-exhausted max=<n>` (the pass
 #         cap, exit 0), `stop reason=stage-blocked role=<role>` (a stage ended
 #         `BLOCKED:`, exit 0), `stop reason=provider-failed rc=<75|69>
@@ -8607,6 +8608,7 @@ _talos_lane_cleanup() {
 # in 1 s ticks (each a real `sleep` of TALOS_RETRY_SLEEP_SCALE seconds, default
 # 1) and a `run --stop` request ends the run within one tick.
 _RUN_WR_N=0
+_RUN_WR_PREV=0   # the count before this pass's `next` answer reset it (#1491)
 _talos_run_wait_retry() {
   local _r _s _t=0 _k=1 _scale="${TALOS_RETRY_SLEEP_SCALE:-1}"
   _r="$(sed -n 's/^action=wait reason=\([a-z0-9-]*\).*/\1/p' <<<"$1")"
@@ -8630,6 +8632,25 @@ _talos_run_wait_retry() {
     sleep "$_scale"
     _t=$((_t + 1))
   done
+}
+
+# _talos_run_driver_wait <reason> <issue> <stop line> (#1491): the run's end on
+# one of the driver's own waits. Under --wait-retry a base-synced or ci-pending
+# one is not the end: the lease is released, the run sleeps with the backoff of a
+# `next` wait and goes on in a new image of this script (_talos_run_continue),
+# since the wait may sit deep inside a pass. That pass is not counted. Reads the
+# loop's _iter, _max and _issue.
+_talos_run_driver_wait() {
+  case "${_RUN_ON_WAIT:-}:$1" in
+    retry:base-synced | retry:ci-pending)
+      _talos_lease_release "$2"
+      _RUN_WR_N="$_RUN_WR_PREV"
+      _talos_run_wait_retry "action=wait reason=$1"
+      TALOS_RUN_WR_N="$$:$_RUN_WR_N"; export TALOS_RUN_WR_N
+      _talos_run_continue "$_max" "$((_iter - 1))" "$_issue" ;;
+  esac
+  _talos_emit stop "$3"
+  _talos_end
 }
 
 # _talos_proc_cwd <pid>: the process's working directory, or nothing.
@@ -8702,13 +8723,19 @@ _talos_run_continue() {
     _talos_end 1
   fi
   _talos_flush
+  # #1491: the ci-pending marks live in the scratch directory the hooks remove.
+  local _f _cip_prs=""
+  for _f in "${_CFG_CACHE_DIR:-/nonexistent}"/qa-ci-pending.*; do
+    [ ! -f "$_f" ] || _cip_prs="$_cip_prs ${_f##*.}"
+  done
+  [ -z "$_cip_prs" ] || { TALOS_RUN_CIP="$$:$_cip_prs"; export TALOS_RUN_CIP; }
   _TALOS_RUN_CONTINUES=1   # the map's exit hook: this run has not ended (#614)
   _talos_run_exit_hooks
   trap - EXIT
   TALOS_RUN_PASSES="$$:$2"; export TALOS_RUN_PASSES
   [ -z "${_TALOS_LANE_DIR:-}" ] || { TALOS_RUN_LANE_DIR="$$:$_TALOS_LANE_DIR"; export TALOS_RUN_LANE_DIR; }
   [ "${_RUN_ON_WAIT:-}" != retry ] || { TALOS_RUN_ON_WAIT="$$:retry"; export TALOS_RUN_ON_WAIT; }
-  exec bash "$SCRIPT_DIR/talos.sh" run --max-iterations "$1"
+  exec bash "$SCRIPT_DIR/talos.sh" run --max-iterations "$1" ${3:+--issue "$3"}
 }
 
 # _talos_run_dirty (#1111): stages commit in this checkout, and a checkpoint
@@ -8842,7 +8869,14 @@ _talos_run_loop() {
   # the same way (_talos_run_continue), honoured only by the process they name.
   case "${TALOS_RUN_LANE_DIR:-}" in "$$:"?*) [ -n "$_lane" ] || _lane="${TALOS_RUN_LANE_DIR#*:}" ;; esac
   case "${TALOS_RUN_ON_WAIT:-}" in "$$:retry") _RUN_ON_WAIT=retry ;; esac
-  unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT
+  case "${TALOS_RUN_WR_N:-}" in
+    "$$:"*) _r="${TALOS_RUN_WR_N#*:}"; if _talos_isnum "$_r" && [ "${#_r}" -le 9 ]; then _RUN_WR_N="$_r"; fi ;;
+  esac
+  # #1491: the PRs whose QA already ended ci-pending in this run; marked again
+  # below, once this image has its scratch directory.
+  local _cip_prs=""
+  case "${TALOS_RUN_CIP:-}" in "$$:"*) _cip_prs="${TALOS_RUN_CIP#*:}" ;; esac
+  unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT TALOS_RUN_WR_N TALOS_RUN_CIP
   # #1134 (from #1139): each run is the leader of its own process group, so
   # `run --stop --now` signals this run's driver and its stage children (claude,
   # pi and theirs) and nothing else on the host. setpgid, not setsid: the run
@@ -8893,6 +8927,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh pipeline-agent.sh \
                      pipeline-notify.sh pipeline-hooks.sh pipeline-events.sh
   _TALOS_RL_MODE=run
+  for _r in $_cip_prs; do
+    ! _talos_isnum "$_r" || : > "$_CFG_CACHE_DIR/qa-ci-pending.$_r" || _talos_stop scratch-unavailable
+  done
   # The lane's exit hook is in place (_talos_prepare): act on a TERM or INT now.
   if [ -n "$_TALOS_LANE_DIR" ]; then
     trap 'exit 143' TERM
@@ -9112,7 +9149,7 @@ for ent in data.values():
                 case "$_pr" in ''|*[!0-9]*) _talos_stop state-unavailable ;; esac
                 case "$_n" in ''|*[!0-9]*) _talos_stop state-unavailable ;; esac
                 # A kept fix round goes before anything is marked ready (#1189).
-                _RUN_WR_N=0
+                _RUN_WR_PREV=$_RUN_WR_N; _RUN_WR_N=0
                 ! _talos_run_fix_resume "$_act" 1 || continue
                 _talos_run_draft_complete "$_pr" "$_n"
                 continue ;;
@@ -9134,6 +9171,7 @@ for ent in data.values():
       *) _talos_stop state-unavailable ;;
     esac
     _RUN_ACT="${_act#action=}"
+    _RUN_WR_PREV=$_RUN_WR_N
     _RUN_WR_N=0   # a pass that dispatches or merges resets the wait-retry backoff (#1217)
     # A fix round the rate limit ended goes before the stage `next` names for
     # its unchanged head (#1189). A developer answer is the owner's newer reply.
@@ -9241,8 +9279,9 @@ for ent in data.values():
               fi
               _talos_end
             fi
-            _talos_emit stop "$(grep -v '^warn ' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')"
-            _talos_end ;;
+            _w=""
+            [ "${_r%%$'\n'*}" != "verdict=wait" ] || _w="$(sed -n 's/^reason=\([a-z0-9-]*\).*/\1/p' <<<"$_r" | head -n 1)"
+            _talos_run_driver_wait "$_w" "$_n" "$(grep -v '^warn ' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')" ;;
           *)
             _talos_stop state-unavailable ;;
         esac ;;
@@ -10852,8 +10891,7 @@ _talos_run_presync() {
   fi
   _talos_collect_drop   # the push moved the PR's head: the next pass reads it fresh
   _talos_lease_release "$_n"
-  _talos_emit stop "action=wait reason=base-synced pr=$_pr issue=$_n"
-  _talos_end
+  _talos_run_driver_wait base-synced "$_n" "action=wait reason=base-synced pr=$_pr issue=$_n"
 }
 
 # _talos_run_ci_wait <pr> <issue> (#991): before QA is dispatched, under
@@ -10874,7 +10912,9 @@ _talos_run_ci_wait() {
   # merge.queue_ci candidate (#1081): the PR has no CI of its own; QA never waits.
   [ "${_RUN_QCI:-0}" -eq 0 ] || return 0
   _par="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel 2>/dev/null)" || _par=false
-  [ "$_par" != true ] || return 0
+  # #1491: a PR whose QA already ended ci-pending in this run is waited for
+  # here too, so a retry does not dispatch QA into the same pending check.
+  [ "$_par" != true ] || [ -f "$_CFG_CACHE_DIR/qa-ci-pending.$_pr" ] || return 0
   # #1007: under the QA pre-CI gate (pr.ready_gate qa-local) QA runs on the draft
   # by design and CI skips a draft, so a wait here could only end ci-pending.
   # The PR is asked itself: once it is ready (post-gate) the wait applies.
@@ -10918,8 +10958,7 @@ _talos_run_ci_wait_now() {
     0 | 1) export TALOS_QA_CI_RC="$_RC" ;;
     2)
       _talos_lease_release "$_n"
-      _talos_emit stop "action=wait reason=ci-pending pr=$_pr issue=$_n"
-      _talos_end ;;
+      _talos_run_driver_wait ci-pending "$_n" "action=wait reason=ci-pending pr=$_pr issue=$_n" ;;
     *) _talos_stop state-unavailable ;;
   esac
 }
@@ -10934,7 +10973,7 @@ _talos_run_ci_wait_now() {
 # the lease released), then dispatches QA again on the same head, which finds CI
 # finished: green passes, red takes the normal route (QA FAIL with the CI excerpt,
 # then the developer). A second ci-pending QA FAIL for the PR in this run ends the
-# run the same way, so a CI that keeps restarting cannot loop. `done` freed the
+# run, under --wait-retry too, so a CI that keeps restarting cannot loop. `done` freed the
 # lease with the QA stage, so it is taken again for the wait.
 _talos_run_qa_ci_pending() {
   local _pr="$1" _n="$2" _f="$_CFG_CACHE_DIR/qa-ci-pending.$1"
