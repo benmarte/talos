@@ -146,8 +146,17 @@ def names(readme, label):
             out.add({"agentic CLI": "any agentic CLI"}.get(key[0], key[0]) if key else part)
     return out
 
+def shown(node):
+    """The node's text without its <small> descriptions."""
+    return "".join(k if isinstance(k, str) else "" if k.tag == "small" else shown(k) for k in node.kids)
+
 def check_lists(root, readme, ref):
     nodes = list(root.walk())
+    for n in nodes:
+        if "data-list" in n.attrs:
+            text = squash(shown(n))
+            assert re.search(r"(?<!\w)%s(?!\w)" % re.escape(n.attrs["data-item"]), text, re.I), \
+                "the %s chip reads %r" % (n.attrs["data-item"], text)
     listed = lambda kind: {n.attrs["data-item"] for n in nodes if n.attrs.get("data-list") == kind}
     others = re.search(r"^\| other \(([^)]*?),? *\.\.\.\)", ref, re.M).group(1)
     for kind, want in (("tracker", names(readme, "Trackers")), ("sink", names(readme, "Notifications")),
@@ -225,22 +234,35 @@ def moving(css):
     return out, still
 
 NODE = r"""
-const reduce = process.argv[1] === 'reduce', heard = [];
-let timers = 0, cleared = 0;
+const [mode, file] = process.argv.slice(1), src = require('fs').readFileSync(file, 'utf8');
 function el() {
-  return {addEventListener: (t, f) => heard.push([t, f]), querySelector: el, querySelectorAll: () => [el(), el()],
+  const heard = [];
+  return {heard, addEventListener: (t, f) => heard.push([t, f]), querySelector: el, querySelectorAll: () => [el(), el()],
     getElementById: el, closest: el, classList: {add() {}, remove() {}, toggle() {}, contains: () => false},
     setAttribute() {}, removeAttribute() {}, getAttribute: () => '', scrollTo() {}, contains: () => false,
     getBoundingClientRect: () => ({left: 0}), scrollLeft: 0, clientWidth: 100, offsetLeft: 0};
 }
-global.document = el(); document.documentElement = el();
-global.window = global; window.matchMedia = q => ({matches: q.includes('reduce') === reduce, addEventListener() {}});
-global.setInterval = () => ++timers; global.clearInterval = () => cleared++; global.setTimeout = () => 0;
-require(require('path').resolve(process.argv[2] || 'site.js'));
-const paused = ['mouseenter', 'focusin'].every(type => {
-  const before = cleared; heard.filter(h => h[0] === type).forEach(h => h[1]({})); return cleared > before;
-});
-console.log(timers > 0, paused);
+function load() {
+  const boxes = {switch: el(), carousel: el()}, live = new Set();
+  let ids = 0, started = 0;
+  global.document = el(); document.getElementById = id => boxes[id] || el(); document.documentElement = el();
+  global.window = global; window.matchMedia = q => ({matches: q.includes('reduce') === (mode === 'reduce'), addEventListener() {}});
+  global.setInterval = () => { started++; live.add(++ids); return ids; };
+  global.clearInterval = id => live.delete(id); global.setTimeout = () => 0;
+  new Function(src)();
+  return {boxes, live, started};
+}
+const out = {started: load().started};
+for (const box of ['switch', 'carousel']) {
+  out[box] = {};
+  for (const type of ['mouseleave', 'mouseenter', 'focusin']) {
+    const page = load(), before = [...page.live];
+    page.boxes[box].heard.filter(h => h[0] === type).forEach(h => h[1]({}));
+    out[box][type] = {gone: before.filter(id => !page.live.has(id)), left: [...page.live].filter(id => before.includes(id)),
+      added: [...page.live].filter(id => !before.includes(id))};
+  }
+}
+console.log(JSON.stringify(out));
 """
 
 def ac4():
@@ -260,18 +282,30 @@ def ac4():
     assert images == ["img/%s.png" % n for n in ("dashboard-fleet", "project-map-browser", "settings-page", "buzz-fleet")], \
         "carousel slides in the HTML: %s" % images
     assert "scroll-snap-type" in css and re.search(r"overflow-x\s*:\s*auto", css), "no scroll without JS"
-    run = lambda mode: subprocess.check_output(["node", "-e", NODE, mode]).decode().split()
-    assert run("motion") == ["true", "true"], "no auto-advance, or no pause on hover and focus"
-    assert run("reduce")[0] == "false", "auto-advances under reduced motion"
 
-def run_motion(mode, path="site.js"):
-    return subprocess.check_output(["node", "-e", NODE, mode, os.path.abspath(path)]).decode().split()
+BOXES = ("switch", "carousel")
+
+def motion(path="site.js", mode="motion"):
+    """Per box and event: the interval ids it cleared, the ids still running, the ids it started."""
+    return json.loads(subprocess.check_output(["node", "-e", NODE, mode, os.path.abspath(path)]))
+
+def timers(run):
+    own = {b: run[b]["mouseleave"]["gone"] for b in BOXES}
+    assert all(len(ids) == 1 for ids in own.values()) and own["switch"] != own["carousel"], \
+        "a box has no timer of its own: %s" % own
+    return own
 
 def own_timers(path):
-    assert run_motion("motion", path)[0] == "true", "a box has no timer of its own"
+    timers(motion(path))
 
 def own_pauses(path):
-    assert run_motion("motion", path)[1] == "true", "a box does not pause on its own"
+    run = motion(path)
+    own = timers(run)
+    for b, other in zip(BOXES, reversed(BOXES)):
+        for event in ("mouseenter", "focusin"):
+            e = run[b][event]
+            assert e["gone"] == own[b] and not e["added"] and e["left"] == own[other], \
+                "%s does not pause on its own %s: %s" % (b, event, e)
 
 def mutated(path, old, new, tmp):
     out, n = re.subn(old, new, read(path), count=1, flags=re.S)
@@ -328,7 +362,9 @@ def ac9():
         "off-by-default notes on %s (marked %s), main says %s" % (sorted(noted), sorted(marked), sorted(off))
 
 def ac10():
-    assert run_motion("reduce")[0] == "false", "auto-advances under reduced motion"
+    run = motion(mode="reduce")
+    assert not run["started"] and not [b for b in BOXES if any(e["added"] for e in run[b].values())], \
+        "a box starts a timer under reduced motion"
 
 def ac5():
     files = site_files()
