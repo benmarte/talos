@@ -385,6 +385,8 @@ print(json.dumps({'id': 5, 'fields': fields}))
     printf 'stub-ado-token\n' ;;
   "account show "*)
     # Operator identity for issues.assignee: self (#299).
+    # STUB_AZURE_ACCOUNT_ERR=<text> fails it with that error (#1532).
+    [ -n "${STUB_AZURE_ACCOUNT_ERR:-}" ] && _stub_fail "$STUB_AZURE_ACCOUNT_ERR"
     printf '%s\n' "${STUB_CURRENT_USER:-}" ;;
   "repos pr update "*)
     printf '{"pullRequestId":7,"status":"completed"}\n' ;;

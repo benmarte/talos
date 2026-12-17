@@ -544,6 +544,8 @@ open(os.environ["F"], "w").write("".join(json.dumps(r) + "\n" for r in rows))
       echo "ERROR: 401 Unauthorized" >&2
       exit 1
     fi
+    # STUB_GITLAB_USER_ERR=<text> fails it with that stderr (#1532).
+    [ -z "${STUB_GITLAB_USER_ERR:-}" ] || { printf '%s\n' "$STUB_GITLAB_USER_ERR" >&2; exit 1; }
     # Operator identity for issues.assignee: self (#299). glab api user is
     # GET /user; a subset of the documented response (#305).
     printf '{"id":1,"username":"%s","name":"Operator","state":"active","locked":false,"web_url":"https://gitlab.com/%s"}\n' \
