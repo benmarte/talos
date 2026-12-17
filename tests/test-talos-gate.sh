@@ -152,21 +152,30 @@ gm
 assert_eq "0" "$RC" "merge: exits 0"
 assert_eq "verdict=merge" "$OUT" "merge: PR_DRAFT=false, all gates green: exactly one verdict line"
 # #1235: the conflict check (conflict-files) runs ahead of the draft and CI gates.
-assert_eq "view-pr view-issue check-approval-sha check-pr-files check-closing-keyword batch-members conflict-files pr-checks-required pr-mergeable pr-behind" "$(vcs_verbs)" "merge: the gates run in Step 4's order and nothing else is called"
+assert_eq "view-pr view-issue pr-head check-approval-sha check-pr-files check-closing-keyword batch-members conflict-files pr-checks-required pr-mergeable pr-behind" "$(vcs_verbs)" "merge: the gates run in Step 4's order and nothing else is called"
 assert_eq "0" "$(called pr-is-draft)" "merge: PR_DRAFT=false never asks pr-is-draft"
 assert_eq "0" "$(called pr-ci-runs)" "merge: PR_DRAFT=false never reads pr-ci-runs"
 assert_eq "0" "$(called merge-pr)" "merge: the verdict never merges"
 assert_eq "0" "$(called label-pr)" "merge: a green run writes no label"
 assert_eq "1" "$(called check-approval-sha)" "merge: check-approval-sha runs once"
-assert_contains "$(journal)" "vcs check-approval-sha 9 --stale-list" "merge: the approval-SHA gate asks for --stale-list"
+assert_contains "$(journal)" "vcs check-approval-sha 9 --stale-list --head $HEAD_SHA" "AC3 no --head: the gate binds its own one head read to the approval-SHA check"
 assert_contains "$(journal)" "vcs check-closing-keyword 9 42" "merge: the closing-keyword gate gets the PR and the issue"
 assert_gate "merge"
+reset_stubs; OUT="$(bash "$GATE" gate merge 9 42 --head "$OTHER_SHA" 2>"$ERR")"
+assert_eq "verdict=merge|0" "$OUT|$(called pr-head)" "AC2 gate merge --head <sha>: green, with no pr-head read"
+assert_contains "$(journal)" "vcs check-approval-sha 9 --stale-list --head $OTHER_SHA" "AC2 the approval-SHA check judges the given head"
+for bad in "--head abc" "--head" "--sha $OTHER_SHA"; do
+  reset_stubs; OUT="$(bash "$GATE" gate merge 9 42 $bad 2>"$ERR")"
+  assert_eq "stop reason=usage|" "$OUT|$(journal)" "AC2 gate merge $bad: usage, no call"
+done
+reset_stubs; set_stub pr-head 1 ""; gm
+assert_eq "stop reason=head-unresolved|0" "$OUT|$(called check-approval-sha)" "AC3 an unreadable head stops before any check-approval-sha call"
 
 reset_stubs; set_stub draft-check 0 "true"; set_stub pr-is-draft 1 "ready"
 gm
 assert_eq "verdict=merge
 ci_runs=2" "$OUT" "merge: PR_DRAFT=true reads the CI-run count before the verdict"
-assert_eq "view-pr view-issue check-approval-sha check-pr-files check-closing-keyword batch-members conflict-files pr-is-draft pr-checks-required pr-mergeable pr-behind pr-ci-runs" "$(vcs_verbs)" "merge: PR_DRAFT=true adds pr-is-draft before CI and pr-ci-runs last"
+assert_eq "view-pr view-issue pr-head check-approval-sha check-pr-files check-closing-keyword batch-members conflict-files pr-is-draft pr-checks-required pr-mergeable pr-behind pr-ci-runs" "$(vcs_verbs)" "merge: PR_DRAFT=true adds pr-is-draft before CI and pr-ci-runs last"
 assert_gate "merge (draft)"
 set_stub pr-ci-runs 2 ""
 gm
@@ -279,7 +288,7 @@ assert_contains "$(journal)" "vcs label-pr 9 --remove review:approved" "stale: t
 assert_not_contains "$(journal)" "security:approved" "stale: only the stale labels are stripped"
 assert_contains "$(bodies)" "Stale approvals reset for re-review: qa,docs,reviewer" "stale: the PR comment names the roles"
 assert_contains "$(bodies)" "qa: approved at aaa, head is bbb" "stale: the PR comment carries the helper's reasons"
-assert_eq "view-pr view-issue check-approval-sha label-pr label-pr label-pr comment-pr" "$(vcs_verbs)" "stale: no later gate runs after a stale approval"
+assert_eq "view-pr view-issue pr-head check-approval-sha label-pr label-pr label-pr comment-pr" "$(vcs_verbs)" "stale: no later gate runs after a stale approval"
 assert_gate "redispatch (stale)"
 set_stub check-approval-sha 1 "stale role=evil label=x:y
 stale role=qa label=hostile-label" "reason"

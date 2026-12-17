@@ -88,6 +88,11 @@ out="$(STUB_AZURE_PR_9="$(_pr)" STUB_AZURE_PR_LABELS="$(_labels qa:pass)" STUB_A
 assert_eq "1" "$rc" "AC6 a marker from an untrusted author does not count (exit 1)"
 assert_contains "$out" "stale role=qa label=qa:pass" "AC6 the label is stale without a trusted marker"
 
+# #1539 AC6: --stale-list --head <sha> is forwarded and judges against <sha>.
+out="$(STUB_AZURE_PR_9="$(_pr)" STUB_AZURE_PR_LABELS="$(_labels qa:pass)" STUB_AZURE_PR_THREADS="$(_threads bot@acme.com "$OLD_SHA" qa)" \
+  bash "$VCS" check-approval-sha 9 --stale-list --head "$OLD_SHA" 2>&1)"; rc=$?
+assert_eq "0" "$rc" "AC6 --stale-list --head <marker sha> on azure judges that head: current (exit 0)"
+
 # ── AC7: --evidence-list ──────────────────────────────────────────────────────
 cur="$(STUB_AZURE_PR_9="$(_pr)" STUB_AZURE_PR_LABELS="$(_labels qa:pass)" STUB_AZURE_PR_THREADS="$(_threads bot@acme.com "$HEAD_SHA" qa)" \
   bash "$VCS" check-approval-sha 9 --evidence-list 2>&1)"; rc=$?

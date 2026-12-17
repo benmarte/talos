@@ -163,6 +163,10 @@ first_gate="$(journal | grep -n '^vcs view-pr 12$' | head -n 1 | cut -d: -f1)"
 [ -n "$first_head" ] && [ -n "$first_gate" ] && [ "$first_head" -lt "$first_gate" ] \
   && pass "AC10 pr-head is read before gate merge's first call" \
   || fail "AC10 pr-head is read before gate merge's first call" "pr-head line=${first_head:-none} gate view-pr line=${first_gate:-none}"
+# #1539 AC4: the gate gets that head too (`gate merge 12 9 --head <it>`), so its
+# approval-SHA check judges the head merge-pr binds, not the one pushed mid-gate.
+assert_eq "1|0" "$(journal | grep -c "^vcs check-approval-sha 12 --stale-list --head $HEAD_A\$")|$(journal | grep -c "check-approval-sha .*$HEAD_B")" \
+  "AC4 the gate's approval-SHA check judges the pre-gate head merge-pr is bound to"
 
 for how in fail short; do
   merge_fixture "$ALL_APPROVALS"

@@ -201,6 +201,12 @@ printf '%s\n' "$_qb" | sed -n 3p | grep -Eq "$DATA_RX" \
   || fail "AC2 the data line is queue: base=main head=<40 hex> eligible=<UTC>" "$(printf '%s\n' "$_qb" | sed -n 3p)"
 assert_contains "$_qb" "head=$HEAD_SHA " "AC2 the data line names the current head"
 
+# #1539 AC5: the marker records the head the gate was bound to, not a fresh read.
+reset_stubs; cfg_queue talos true
+OUT="$(bash "$GATE" gate merge 9 42 --head "$OTHER_SHA" </dev/null 2>"$ERR")"
+assert_eq "verdict=wait|0" "$(sed -n 1p <<<"$OUT")|$(called pr-head)" "AC5 gate merge --head: queued with no head read of its own"
+assert_contains "$(bodies)" "queue: base=main head=$OTHER_SHA eligible=" "AC5 the queue marker's data line names the bound head"
+
 # ── AC3: a trusted marker at the same head and base -> nothing written ───────
 reset_stubs; cfg_queue talos true
 set_stub read-comments 0 "$(comments_json "owner|$(qbody main "$HEAD_SHA" 2026-11-01T00:00:00Z)")"

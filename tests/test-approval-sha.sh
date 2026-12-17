@@ -452,6 +452,19 @@ assert_eq "stale role=docs label=docs:done sha=$SHA_A" "$(grep '^stale role=docs
 assert_eq "stale role=qa label=qa:pass" "$(grep '^stale role=qa ' <<<"$out")" \
   "AC1 a role stale through a marker fault: the two-pair line, no sha="
 
+# ── [test] #1539: --stale-list and --head combine, in either order ───────────
+_c="$(mk_comment_with_marker "$SHA_B" qa)"
+cas() { STUB_PR_HEAD_SHA="$SHA_E" STUB_PR_LABELS_JSON='[{"name":"qa:pass"}]' STUB_PR_COMMENTS_JSON="$_c" \
+  PIPELINE_CONFIG="$PIPELINE_CONFIG" bash "$VCS" check-approval-sha 9 "$@" 2>/dev/null; }
+out="$(cas --stale-list)"; rc=$?
+assert_eq "1|stale role=qa label=qa:pass sha=$SHA_B" "$rc|$out" "AC1 --stale-list alone judges the fresh head: stale"
+out="$(cas --stale-list --head "$SHA_B")"; rc=$?
+assert_eq "0" "$rc" "AC1 --stale-list --head <marker sha> judges that head: current"
+out="$(cas --head "$SHA_B" --stale-list)"; rc=$?
+assert_eq "0" "$rc" "AC1 --head <sha> --stale-list in either order"
+out="$(cas --stale-list --head "$SHA_C")"; rc=$?
+assert_eq "1|stale role=qa label=qa:pass sha=$SHA_B" "$rc|$out" "AC1 --stale-list --head still prints the stale role= line"
+
 # ── [test] pr-head: prints head SHA, fails when unresolvable ──────────────────
 out="$(STUB_PR_HEAD_SHA="$SHA_B" PIPELINE_CONFIG="$PIPELINE_CONFIG" \
        bash "$VCS" pr-head 9 2>&1)"; rc=$?

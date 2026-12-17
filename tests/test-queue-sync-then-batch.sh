@@ -363,6 +363,16 @@ assert_eq "$NEW12" "$(merge_sha 12)" "AC5 (#1314, same) a synced head equal to t
 # ruleset), exit 2 unreadable. use_stubs: the gh and curl stubs answer from a queue.
 use_stubs
 VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
+# AC7 (#1539, same): the single-flag `--head <sha>` the queue's sync reads with
+# still judges the labels against <sha>, not the PR's own head.
+printf '{}' > "$SANDBOX/cas.json"; M_HEAD="dddddddddddddddddddddddddddddddddddddddd"
+for h in "$M_HEAD" "$Y_HEAD"; do
+  STUB_PR_HEAD_SHA="$Y_HEAD" STUB_PR_LABELS_JSON='[{"name":"qa:pass"}]' PIPELINE_CONFIG="$SANDBOX/cas.json" \
+    STUB_PR_COMMENTS_JSON="[{\"body\":\"<!-- talos:approval sha=$M_HEAD role=qa -->\"}]" \
+    bash "$VCS" check-approval-sha 12 --head "$h" > /dev/null 2>&1
+  printf '%s ' "$?"
+done > "$SANDBOX/cas.rc"
+assert_eq "0 1 " "$(cat "$SANDBOX/cas.rc")" "AC7 check-approval-sha --head <marker sha> exits 0; another head is judged stale"
 bp() {  # <leg> <canned answers, one per line>
   github_leg "$1"
   printf '%s\n' "$2" > "$CURL_QUEUE"
