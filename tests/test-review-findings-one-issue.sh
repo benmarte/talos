@@ -106,6 +106,26 @@ assert_eq "- (reviewer, pre-existing) a.sh:1 — old one
 - (security, follow-up) d.sh:4 — other note" "$(bullets)" "AC4 FOLLOW-UP lines go into the findings issue tagged follow-up"
 assert_eq "" "$(cat "$STUB_DIR/upserts" 2> /dev/null)" "AC4 no PR comment"
 
+# #1501: the cut is on the text, so it does not depend on the role tag.
+long="$(printf '0123456789%.0s' {1..29})"
+cut="${long:0:269}"
+reset true
+dn reviewer CHANGES "PRE-EXISTING: $long"
+dn adversarial FINDINGS "PRE-EXISTING: $long"
+assert_eq "1" "$(bullets | grep -c '0123456789')" "AC1 a long line two roles report is one bullet"
+assert_eq "0" "$(comments)" "AC1 no comment is posted for it"
+
+reset true
+dn security FINDINGS "FOLLOW-UP: a$long"
+dn adversarial FINDINGS "PRE-EXISTING: b$long"
+assert_eq "- (security, follow-up) a$cut
+- (adversarial, pre-existing) b$cut" "$(bullets)" "AC2 the text is cut to 270 bytes whatever the tag"
+assert_eq "" "$(bullets | LC_ALL=C awk 'length > 300')" "AC2 no bullet is over 300 bytes"
+
+reset true
+dn adversarial FINDINGS 'PRE-EXISTING: e.sh:5 — short'
+assert_eq "- (adversarial, pre-existing) e.sh:5 — short" "$(bullets)" "AC3 a short line keeps its full text and tag"
+
 tab="$(printf '\t')"
 assert_eq "1" "$(grep -c "^roles\.followup_issues${tab}bool${tab}false${tab}" "$TALOS_ROOT/scripts/pipeline-defaults.sh")" "AC5 roles.followup_issues is a bool defaulting to false"
 
