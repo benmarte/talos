@@ -4,6 +4,8 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(run): a GitHub login lookup that fails for a transient reason (timeout, transport error, 5xx, rate limit) is now its own `current-user` outcome (exit 4), and the spec-stamp route fails closed on it (`wait reason=spec-stamp-unread`) instead of reading it as a refused Actions or App token and merging past a changed spec.
+- feat(queue): `queue run` honours `ci.known_flakes`: a red candidate whose only failed checks are known flakes gets one CI re-run (`flake_rerun=`) before its `merge.queue_retry` re-runs, bisection or eject.
+- docs(reference): the Spend and Hooks links in the reference open the Spend and Hooks chapters (`#spend-1`, `#hooks-1`), not the `spend.*` and `hooks.*` config key entries, and `test-docs-links.sh` refuses a link labelled with a numbered heading that points at its sibling slug.
 - fix(vcs): github `diff-pr` rebuilds a PR's diff from the files API when GitHub refuses it with HTTP 406 (over 300 files or 20,000 lines), so the test-budget gate judges a large PR instead of stopping the run as `state-unavailable`; a withheld patch or a list at GitHub's 3000-file cap still fails closed.
 - fix(qa): `qa-run` no longer reads a finished frozen run as stopped early when a covered name's Vitest file passes whole and the default reporter omits its non-slow tests.
 - feat(queue): `merge.queue: native` uses the provider's own merge queue: GitHub's merge queue, a GitLab merge train, or, on a provider with none (Azure DevOps, `file`), the Talos queue after one note line instead of a `merge-queue-unsupported` block.
