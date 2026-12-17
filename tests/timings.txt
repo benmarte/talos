@@ -8,6 +8,7 @@
 133 test-api-credits.sh
 28 test-appendpoints-853.sh
 21 test-approval-markers.sh
+3 test-approval-own-change-patch-id.sh
 10 test-approval-sha-base-merge-862.sh
 48 test-approval-sha.sh
 1 test-assert-sync-worktrees.sh
