@@ -128,6 +128,7 @@
 0 test-criteria-map-diagnostics.sh
 1 test-criteria-marker-position.sh
 6 test-criteria-same-715.sh
+3 test-current-user-transient-gitlab-azure.sh
 12 test-dashboard-live-update.sh
 25 test-dashboard-port-setting.sh
 40 test-dashboard-redesign.sh
@@ -232,6 +233,7 @@
 117 test-merge-queue-930.sh
 48 test-merge-queue-931.sh
 22 test-merge-queue-932.sh
+29 test-merge-queue-approved-head.sh
 15 test-merge-queue-checks-retry.sh
 91 test-merge-queue-ci-candidate.sh
 50 test-merge-queue-drain.sh
