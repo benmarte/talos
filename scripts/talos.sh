@@ -7055,8 +7055,10 @@ _talos_docs_delta() {
 # argv: the body file to write, its first paragraph, the role, the summary file,
 # then the kinds wanted (`pre-existing`, `follow-up`). The summary is the stage's
 # free text: only lines with those prefixes count, each one plain bullet
-# `- (<role>, <kind>) <text>` of at most 300 bytes (control and format characters
-# dropped, `<!--` escaped so it cannot forge a marker), at most 20 per kind.
+# `- (<role>, <kind>) <text>` (control and format characters dropped, `<!--`
+# escaped so it cannot forge a marker), at most 20 per kind. The text is cut to
+# 270 bytes whatever the tag, so roles cut one line alike (#1501) and a bullet
+# stays at most 300 bytes.
 # A line that says there is nothing (`none`, `n/a`, `-`, an optional trailing
 # period, any case) is no finding (#1045).
 # Prints the number of bullets; the body is written only when it is not 0.
@@ -7076,7 +7078,8 @@ for kind in sys.argv[5:]:
             seen.add(key)
             n += 1
             text = text.replace("<!--", "&lt;!--")
-            bullets.append(("- (%s, %s) %s" % (role, kind, text)).encode()[:300].decode("utf-8", "ignore").rstrip())
+            text = text.encode()[:270].decode("utf-8", "ignore").rstrip()
+            bullets.append("- (%s, %s) %s" % (role, kind, text))
 if bullets:
     with open(out, "w", encoding="utf-8") as f:
         f.write("%s\n\n%s\n" % (intro, "\n".join(bullets)))
