@@ -247,6 +247,15 @@
 #                                             MR diffs API and exits 1 when GitLab
 #                                             withholds a file's content; the
 #                                             other providers' diff has them.
+#                                             github: a diff GitHub refuses with
+#                                             406 (over 300 files / 20,000 lines)
+#                                             is rebuilt from the paginated files
+#                                             API (#1511), with one stderr note;
+#                                             it exits 1 with nothing on stdout
+#                                             when a file's patch is withheld or
+#                                             the list is empty or reaches
+#                                             GitHub's 3000-file cap. Any other
+#                                             failure: no fallback.
 #          <n> --stat                        Print a `git diff --stat`-style
 #                                             per-file summary (path, additions,
 #                                             deletions) instead of the full diff,
@@ -5729,11 +5738,64 @@ _gh_req() {
   printf '%s' "$_body"
 }
 
-# _gh_diff <path> -- the unified diff of a pull request.
+# _gh_diff <path> -- the unified diff of a pull request. Returns 1 with nothing
+# on stdout on a failure. Call it outside a command substitution: $_GH_STATUS
+# then holds the refusal's status (406: the diff is over GitHub's limits, #1511).
 _gh_diff() {
-  local _body
-  _body="$(_with_retry "$VERB" _gh_once GET "$1" "$_GH_DIFF" "")" || exit 1
+  local _f _body
+  _f="$(mktemp)" || return 1
+  if ! _with_retry "$VERB" _gh_once GET "$1" "$_GH_DIFF" "" > "$_f"; then
+    rm -f "$_f"
+    return 1
+  fi
+  _body="$(cat "$_f")"
+  rm -f "$_f"
   printf '%s\n' "$_body"
+}
+
+# _gh_pr_git_diff_from_files <n> -- PR <n>'s diff rebuilt as a git unified diff
+# from the paginated files API (#1511), for a PR whose diff GitHub refuses with
+# 406 (over 300 files or 20,000 lines). The headers are built as
+# _gl_pr_git_diff builds them (old path = previous_filename for a rename).
+# Fails closed, never a partial diff (non-zero, nothing on stdout): a file whose
+# patch GitHub withholds (no patch but changed lines), an empty list (a
+# refused diff is never empty), a list of 3000 entries or more (GitHub silently
+# caps the endpoint there, so it may be truncated), a path holding a newline.
+# A file with no patch and no changed lines (binary, pure rename, mode change)
+# gets its header lines only.
+_gh_pr_git_diff_from_files() {
+  local _files
+  _files="$(_gh_pages "$_GH_API/pulls/$1/files?per_page=100")" || return 1
+  printf '%s' "$_files" | python3 -I -c '
+import json, sys
+pr = sys.argv[1]
+try:
+    files = json.load(sys.stdin)
+    if not files:
+        sys.exit("pipeline-vcs: diff-pr: the files list of PR #%s is empty: GitHub refused the diff, so it cannot be empty" % pr)
+    if len(files) >= 3000:
+        sys.exit("pipeline-vcs: diff-pr: the files list of PR #%s holds %d entries, GitHub\x27s cap: it may be truncated" % (pr, len(files)))
+    out = []
+    for f in files:
+        new = f["filename"]
+        old = f.get("previous_filename") or new
+        body = f.get("patch") or ""
+        if "\n" in old + new:
+            sys.exit("pipeline-vcs: diff-pr: a path holds a newline")
+        if not body and (f.get("additions") or 0) + (f.get("deletions") or 0) > 0:
+            sys.exit("pipeline-vcs: diff-pr: GitHub withholds the patch of " + new)
+        added, deleted = f.get("status") == "added", f.get("status") == "removed"
+        out.append("diff --git a/%s b/%s\n" % (old, new))
+        if added or deleted:
+            out.append("%s file mode 100644\n" % ("new" if added else "deleted"))
+        if body:
+            out.append("--- %s\n" % ("/dev/null" if added else "a/" + old))
+            out.append("+++ %s\n" % ("/dev/null" if deleted else "b/" + new))
+            out.append(body if body.endswith("\n") else body + "\n")
+except (KeyError, TypeError, AttributeError):
+    sys.exit("pipeline-vcs: diff-pr: the files list of PR #%s is not readable" % pr)
+sys.stdout.buffer.write("".join(out).encode("utf-8"))
+' "$1"
 }
 
 # _gh_rel_path <url> -- when <url> is on the API origin (https, same host and
@@ -7034,7 +7096,17 @@ print(json.dumps([{'number': i.get('number'), 'title': i.get('title', ''),
         printf '%s' "$_dp_raw" | _diff_stat_format
         return
       fi
-      _gh_diff "$_GH_API/pulls/$_dp_n"
+      # A diff over GitHub's limits (300 files / 20,000 lines) is refused with
+      # 406 (#1511): only then rebuild it from the paginated files API, which
+      # fails closed (a withheld patch, the 3000-file cap). Any other failure
+      # stays a failure, with no files request. --git changes nothing here:
+      # GitHub's diff already carries the git headers.
+      # Not in a command substitution: _GH_STATUS must survive the call.
+      _GH_STATUS=""
+      _gh_diff "$_GH_API/pulls/$_dp_n" && return 0
+      [ "$_GH_STATUS" = 406 ] || exit 1
+      _gh_pr_git_diff_from_files "$_dp_n" || exit 1
+      echo "pipeline-vcs: diff-pr: PR #$_dp_n is over GitHub's diff limits (the 406 above); its diff was rebuilt from the files API" >&2
       ;;
     checkout-pr)
       # A git operation, so gh's own helper wins when it is the transport (it
