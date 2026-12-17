@@ -415,6 +415,64 @@ def analytics():
                    "gtag('js', new Date());"):
         assert needle in text, "Google tag init missing %r" % needle
 
+def decls(body):
+    return {k.lower(): squash(v).lower() for k, v in re.findall(r"([\w-]+)\s*:\s*([^;]+)", body)}
+
+def rule(css, sel):
+    """Declarations of the top-level rules that name selector sel."""
+    out = {}
+    for chain, body in css_rules(css):
+        if len(chain) == 1 and sel in [squash(s) for s in chain[0].split(",")]:
+            out.update(decls(body))
+    return out
+
+def panel_sels(prelude):
+    """Selectors in prelude whose subject is .panel or .switch-panels."""
+    return [squash(s) for s in prelude.split(",")
+            if re.search(r"\.(switch-panels|panel)(?![\w-])", re.split(r"[\s>+~]+", s.strip())[-1])]
+
+def hides(d):
+    return d.get("visibility") == "hidden" or d.get("display") == "none"
+
+def one_cell(d):
+    return re.sub(r"\s", "", d.get("grid-area", "")) == "1/1" or (d.get("grid-row") == "1" and d.get("grid-column") == "1")
+
+def ac6():
+    root = Tree(read("index.html")).root
+    cls = lambda n, c: c in n.attrs.get("class", "").split()
+    box = [n for n in root.walk() if n.attrs.get("id") == "switch"]
+    assert len(box) == 1, "no #switch"
+    wraps = [n for n in box[0].walk() if cls(n, "switch-panels")]
+    assert len(wraps) == 1, "want one .switch-panels inside #switch, found %d" % len(wraps)
+    held = [k.attrs.get("id") for k in wraps[0].kids if isinstance(k, Node) and cls(k, "panel")]
+    every = [n.attrs.get("id") for n in root.walk() if cls(n, "panel")]
+    assert held == every == ["p-llm", "p-harness", "p-tracker"], "panels held %s of %s" % (held, every)
+    css = read("site.css")
+    assert not one_cell({"grid-area": "2/1"}), "the cell detector"
+    assert rule(css, ".js .switch-panels").get("display") == "grid", ".js .switch-panels is not a grid"
+    assert one_cell(rule(css, ".js .panel")), ".js .panel is not placed in grid cell 1/1"
+    gone = [s for chain, body in css_rules(css) for s in panel_sels(chain[-1])
+            if s.startswith(".js ") and decls(body).get("display") == "none"]
+    assert not gone, "a .js .panel rule still sets display:none: %s" % gone
+
+def ac7():
+    css = read("site.css")
+    assert not hides({"opacity": "0"}), "the hiding detector"
+    off, on = rule(css, ".js .panel"), rule(css, ".js .panel.active")
+    assert hides(off), "an inactive panel is not hidden by visibility or display: %s" % off
+    back = on.get("visibility") == "visible" if off.get("visibility") == "hidden" else on.get("display", "none") != "none"
+    assert back and not hides(on), "the active panel is not shown again: %s" % on
+
+def unscoped(css):
+    layout = r"(^|;)\s*(display\s*:\s*(none|grid)|visibility\s*:\s*hidden|grid-[\w-]+\s*:|position\s*:\s*absolute)"
+    return [s for chain, body in css_rules(css) if re.search(layout, body)
+            for s in panel_sels(chain[-1]) if not s.startswith(".js ")]
+
+def ac8():
+    assert unscoped(".panel{display:none}") and not unscoped(".js .panel{display:none}"), "the scope detector"
+    bad = unscoped(read("site.css"))
+    assert not bad, "panel layout rules outside .js: %s" % bad
+
 failed = 0
 for label, check in (("AC1 loads nothing from another origin except the Google tag", ac1),
                      ("AC2 local files and doc anchors exist", ac2),
@@ -424,7 +482,10 @@ for label, check in (("AC1 loads nothing from another origin except the Google t
                      ("SEO metadata, icons and share card", seo),
                      ("Profile example is formatted, highlighted JSON from main", profile_json),
                      ("Teams section uses commands, keys and output from main", teams),
-                     ("Google tag is in head", analytics)):
+                     ("Google tag is in head", analytics),
+                     ("AC6 switch panels share one grid cell", ac6),
+                     ("AC7 inactive switch panels are hidden from tab order and readers", ac7),
+                     ("AC8 panel stacking is scoped under .js so the no-JS page shows every panel", ac8)):
     try:
         check()
         print("ok   " + label)
