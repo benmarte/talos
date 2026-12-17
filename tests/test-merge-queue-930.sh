@@ -293,8 +293,7 @@ q_pr 11 41 base.txt l11; q_pr 12 42 base.txt l12; q_pr 13 43 base.txt l13
 main_commit base.txt main-line
 : > "$UPD"
 qr
-assert_eq "verdict=wait" "$(line1)" "AC9 none apply: verdict=wait"
-assert_line "AC9 none apply: reason=no-candidate" "reason=no-candidate"
+assert_eq "verdict=empty" "$(line1)" "AC9 none apply: each leaves the queue, verdict=empty"
 assert_eq "0|0" "$(cand_pushes)|$(jc '^vcs ref-checks-required')" "AC9 none apply: no push, no check call"
 assert_eq "3" "$(jc '^mergebase ')" "AC9 none apply: each PR goes to the merge-base task"
 
