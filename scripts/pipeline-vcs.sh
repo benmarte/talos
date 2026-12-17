@@ -5727,10 +5727,11 @@ _gh_diff() {
 # 406 (over 300 files or 20,000 lines). The headers are built as
 # _gl_pr_git_diff builds them (old path = previous_filename for a rename).
 # Fails closed, never a partial diff (non-zero, nothing on stdout): a file whose
-# patch GitHub withholds (no patch but changed lines), a list of 3000 entries
-# or more (GitHub silently caps the endpoint there, so it may be truncated), a
-# path holding a newline. A file with no patch and no changed lines (binary,
-# pure rename, mode change) gets its header lines only.
+# patch GitHub withholds (no patch but changed lines), an empty list (a
+# refused diff is never empty), a list of 3000 entries or more (GitHub silently
+# caps the endpoint there, so it may be truncated), a path holding a newline.
+# A file with no patch and no changed lines (binary, pure rename, mode change)
+# gets its header lines only.
 _gh_pr_git_diff_from_files() {
   local _files
   _files="$(_gh_pages "$_GH_API/pulls/$1/files?per_page=100")" || return 1
@@ -5739,6 +5740,8 @@ import json, sys
 pr = sys.argv[1]
 try:
     files = json.load(sys.stdin)
+    if not files:
+        sys.exit("pipeline-vcs: diff-pr: the files list of PR #%s is empty: GitHub refused the diff, so it cannot be empty" % pr)
     if len(files) >= 3000:
         sys.exit("pipeline-vcs: diff-pr: the files list of PR #%s holds %d entries, GitHub\x27s cap: it may be truncated" % (pr, len(files)))
     out = []

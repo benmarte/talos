@@ -1668,6 +1668,7 @@ assert_eq "1|" "$rc|$out" "AC2 a files list at GitHub's 3000-entry cap fails wit
 assert_contains "$err" "may be truncated" "AC2 the capped list is reported as possibly truncated"
 _dp '[]'
 assert_eq "1|" "$rc|$out" "AC2 an empty files list after a 406 fails with nothing on stdout"
+assert_contains "$err" "is empty" "AC2 the empty list is reported on stderr"
 : > "$CURL_LOG"
 printf '%s\n' '404:{"message":"Not Found"}' > "$CURL_QUEUE"
 out="$(bash "$VCS" diff-pr 9 2>/dev/null)"; rc=$?
