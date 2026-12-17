@@ -204,7 +204,10 @@
 #            check answer again after 30 s (a rerun-ci answer of 2, runs still in
 #            progress, is asked again every 30 s within the same poll budget and
 #            spends no retry), `rerun=<n> sha=<sha>`; no new cut, no push, no
-#            approval touched. Green goes on to 8; a re-run that cannot start,
+#            approval touched. Before them (#1464), a red whose every failed
+#            check is named in ci.known_flakes gets ONE such re-run of its own,
+#            apart from merge.queue_retry: `flake_rerun=<sha> checks=<names>`.
+#            Green goes on to 8; a re-run that cannot start,
 #            or red with the retries used up, is the bisection below. A
 #            bisection step is not retried. Red (#931): the red set S (k PRs) is
 #            bisected: k=1 is its PR; else a binary search for the shortest red
@@ -2664,6 +2667,7 @@ _QR_B=""
 _QR_PICKED=""
 _QR_SHA=""
 _QR_RED=""
+_QR_FLAKES=""
 _QR_BAD=""
 _QR_ISO=""
 _QR_POLLS=120
@@ -3361,6 +3365,34 @@ _talos_queue_poll() {
   done
 }
 
+# _talos_queue_rerun (#950): rerun-ci --sha of the candidate _QR_SHA, asked again
+# every 30 s while it answers 2 (runs still in progress) within the poll budget
+# (then _talos_queue_timeout, wait reason=candidate-timeout); its last exit in _RC (0: a re-run started).
+_talos_queue_rerun() {
+  local _ra=0
+  while :; do
+    _talos_cap _vcs rerun-ci --sha "$_QR_SHA"
+    [ "$_RC" -eq 2 ] || return 0
+    _ra=$((_ra + 1))
+    [ "$_ra" -lt "$_QR_POLLS" ] || _talos_queue_timeout
+    _talos_queue_nap
+  done
+}
+
+# _talos_queue_flaky_only (#1464): 0 when the red answer _QR_RED has a failed
+# (fail or cancel) check and every such check is named in ci.known_flakes; the
+# names, comma-separated, in _QR_FLAKES. Else 1.
+_talos_queue_flaky_only() {
+  local _known _names _c
+  _known="$(cfg ci.known_flakes 2>/dev/null)"
+  _names="$(printf '%s\n' "$_QR_RED" | awk -F'\t' '$2 == "fail" || $2 == "cancel" { print $1 }')"
+  [ -n "$_known" ] && [ -n "$_names" ] || return 1
+  while IFS= read -r _c; do
+    grep -qxF -- "$_c" <<< "$_known" || return 1
+  done <<< "$_names"
+  _QR_FLAKES="$(paste -sd, - <<< "$_names" | sed 's/,/, /g')"
+}
+
 # _talos_queue_bisect <base sha> <method> <name prefix> <rows> (#931): the red
 # set <rows> (queue order; its whole cut just polled red) narrowed to one PR by
 # a binary search for its shortest red prefix: the base alone is taken as green,
@@ -3732,7 +3764,7 @@ else:
 
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0="" _tci=0
-  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _ej=0 _synced=""
+  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced=""
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -3907,7 +3939,7 @@ _talos_queue_run() {
   # re-cut the rest from B and poll again; none left is verdict=ejected. A
   # candidate gone stale while pending (#965) is deleted unwaited and the pass
   # goes back to step 2 for a fresh cut from the current queue.
-  _QR_B="$_b"; _QR_PICKED="$_picked"; _stale=0; _rt=0
+  _QR_B="$_b"; _QR_PICKED="$_picked"; _stale=0; _rt=0; _fl=0
   while :; do
     # A green candidate's runs are done: dropping it later cancels nothing (#1138).
     _talos_queue_poll restart
@@ -3922,15 +3954,20 @@ _talos_queue_run() {
     # poll is (a wait spends no retry; the poll budget bounds it). Only a re-run
     # that started counts, and the provider gets 30 s to reset its jobs before the
     # check is read again, or the old red is read back.
-    if [ "$_rt" -lt "$_retry" ]; then
-      _ra=0
-      while :; do
-        _talos_cap _vcs rerun-ci --sha "$_QR_SHA"
-        [ "$_RC" -eq 2 ] || break
-        _ra=$((_ra + 1))
-        [ "$_ra" -lt "$_QR_POLLS" ] || _talos_queue_timeout
+    # ci.known_flakes (#1464): a red whose every failed check is a known flake
+    # gets ONE re-run first, apart from merge.queue_retry; red again goes on below.
+    if [ "$_fl" -eq 0 ] && _talos_queue_flaky_only; then
+      _fl=1
+      _talos_queue_rerun
+      if [ "$_RC" -eq 0 ]; then
+        _talos_emit flake_rerun "$_QR_SHA checks=$_QR_FLAKES"
+        _tci=$SECONDS
         _talos_queue_nap
-      done
+        continue
+      fi
+    fi
+    if [ "$_rt" -lt "$_retry" ]; then
+      _talos_queue_rerun
       if [ "$_RC" -eq 0 ]; then
         _rt=$((_rt + 1))
         _talos_emit rerun "$_rt sha=$_QR_SHA"
@@ -3962,7 +3999,7 @@ _talos_queue_run() {
     if [ -n "$_picked" ]; then
       _talos_queue_push "$_prefix$_base-" "$(_talos_queue_csv "$_picked")"
       _tci=$SECONDS
-      _QR_PICKED="$_picked"; _rt=0
+      _QR_PICKED="$_picked"; _rt=0; _fl=0
       _QR_BUILD=""
       _talos_queue_building "$_picked" "$_QR_CAND" "$_QR_SHA"
       _talos_queue_speculate "$_prefix$_base-" "$_method" "$_batch" "$_rows"
