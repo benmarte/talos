@@ -2226,8 +2226,8 @@ EOF
 #   - a passing criterion has fewer result lines than in that red run: the run
 #     stopped between two of them.
 # For a (covered) name, a line under a Vitest file passing whole in OUTFILE is
-# not owed (#1487): neither run counts it, and a name with no result here whose
-# every red line sits under such a file counts as judged and passing.
+# not owed (#1487): neither run counts it, and a name with no result here that
+# has counted red lines, each under such a file, counts as judged and passing.
 # A criterion that failed there counts as judged: cmd_report gives it a FAIL
 # weakened (or weakened-ack) line. Reads the caller's spec, table, tmp, red and
 # frozen_files.
@@ -2267,11 +2267,13 @@ _frozen_unfinished() {
           continue ;;
       esac
       # No result here. One at red says the frozen files hold the case, unless
-      # each of its lines sits under a Vitest file passing whole here; only with
-      # none in either run is their source searched.
+      # it has counted lines at red and each sits under a Vitest file passing
+      # whole here (retry lines alone vouch for nothing); only with none in
+      # either run is their source searched.
       case "$red_st" in
         pass|fail)
-          if [ "$kind" = covered ] && [ "$(_label_state "$key" "$tmp/red.frozen" count "$whole")" -eq 0 ]; then
+          if [ "$kind" = covered ] && [ "$(_label_state "$key" "$tmp/red.frozen" count)" -gt 0 ] &&
+            [ "$(_label_state "$key" "$tmp/red.frozen" count "$whole")" -eq 0 ]; then
             found=1; continue
           fi
           return 0 ;;
