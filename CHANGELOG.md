@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - feat(queue): `queue run` honours `ci.known_flakes`: a red candidate whose only failed checks are known flakes gets one CI re-run (`flake_rerun=`) before its `merge.queue_retry` re-runs, bisection or eject.
+- fix(qa): `qa-run` no longer reads a finished frozen run as stopped early when a covered name's Vitest file passes whole and the default reporter omits its non-slow tests.
 - feat(queue): `merge.queue: native` uses the provider's own merge queue: GitHub's merge queue, a GitLab merge train, or, on a provider with none (Azure DevOps, `file`), the Talos queue after one note line instead of a `merge-queue-unsupported` block.
 - fix(queue): under `merge.queue_parallel`, an exit while the speculative chain is built deletes the candidates already pushed and cancels their runs, a rate limit on a speculative read ends only the chain, and 5-10 build that many candidates (the drain's bound is `merge.queue_batch` × max(4, `merge.queue_parallel`)).
 - fix(queue): an approval is stale when the PR's own files cannot be listed (was: fail open), and a file that conflicts with the base in a rebase or base merge always counts as changed.
