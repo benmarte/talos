@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 python3 -I - <<'PY'
-import json, os, re, struct, subprocess, sys
+import json, os, re, struct, subprocess, sys, tempfile
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
@@ -146,6 +146,23 @@ def names(readme, label):
             out.add({"agentic CLI": "any agentic CLI"}.get(key[0], key[0]) if key else part)
     return out
 
+def shown(node):
+    """The node's text without its <small> descriptions."""
+    return "".join(k if isinstance(k, str) else "" if k.tag == "small" else shown(k) for k in node.kids)
+
+def check_lists(root, readme, ref):
+    nodes = list(root.walk())
+    for n in nodes:
+        if "data-list" in n.attrs:
+            text = squash(shown(n))
+            assert re.search(r"(?<!\w)%s(?!\w)" % re.escape(n.attrs["data-item"]), text, re.I), \
+                "the %s chip reads %r" % (n.attrs["data-item"], text)
+    listed = lambda kind: {n.attrs["data-item"] for n in nodes if n.attrs.get("data-list") == kind}
+    others = re.search(r"^\| other \(([^)]*?),? *\.\.\.\)", ref, re.M).group(1)
+    for kind, want in (("tracker", names(readme, "Trackers")), ("sink", names(readme, "Notifications")),
+                       ("harness", names(readme, "Harnesses") | {o.strip() for o in others.split(",")})):
+        assert listed(kind) == want, "%s list is %s, main says %s" % (kind, sorted(listed(kind)), sorted(want))
+
 def ac3():
     root = Tree(read("index.html")).root
     nodes = list(root.walk())
@@ -160,11 +177,7 @@ def ac3():
                 up = up.parent
             assert up, "heading outside a linked claim: %r" % squash(n.text())
     readme, ref = main_doc("README.md"), main_doc("docs/reference.md")
-    listed = lambda kind: {n.attrs["data-item"] for n in nodes if n.attrs.get("data-list") == kind}
-    others = re.search(r"^\| other \(([^)]*?),? *\.\.\.\)", ref, re.M).group(1)
-    for kind, want in (("tracker", names(readme, "Trackers")), ("sink", names(readme, "Notifications")),
-                       ("harness", names(readme, "Harnesses") | {o.strip() for o in others.split(",")})):
-        assert listed(kind) == want, "%s list is %s, main says %s" % (kind, sorted(listed(kind)), sorted(want))
+    check_lists(root, readme, ref)
 
     section = ref.split("\n### The status line\n")[1].split("\n### ")[0]
     table = {}
@@ -221,22 +234,35 @@ def moving(css):
     return out, still
 
 NODE = r"""
-const reduce = process.argv[1] === 'reduce', heard = [];
-let timers = 0, cleared = 0;
+const [mode, file] = process.argv.slice(1), src = require('fs').readFileSync(file, 'utf8');
 function el() {
-  return {addEventListener: (t, f) => heard.push([t, f]), querySelector: el, querySelectorAll: () => [el(), el()],
+  const heard = [];
+  return {heard, addEventListener: (t, f) => heard.push([t, f]), querySelector: el, querySelectorAll: () => [el(), el()],
     getElementById: el, closest: el, classList: {add() {}, remove() {}, toggle() {}, contains: () => false},
     setAttribute() {}, removeAttribute() {}, getAttribute: () => '', scrollTo() {}, contains: () => false,
     getBoundingClientRect: () => ({left: 0}), scrollLeft: 0, clientWidth: 100, offsetLeft: 0};
 }
-global.document = el(); document.documentElement = el();
-global.window = global; window.matchMedia = q => ({matches: q.includes('reduce') === reduce, addEventListener() {}});
-global.setInterval = () => ++timers; global.clearInterval = () => cleared++; global.setTimeout = () => 0;
-require(require('path').resolve('site.js'));
-const paused = ['mouseenter', 'focusin'].every(type => {
-  const before = cleared; heard.filter(h => h[0] === type).forEach(h => h[1]({})); return cleared > before;
-});
-console.log(timers > 0, paused);
+function load() {
+  const boxes = {switch: el(), carousel: el()}, live = new Set();
+  let ids = 0, started = 0;
+  global.document = el(); document.getElementById = id => boxes[id] || el(); document.documentElement = el();
+  global.window = global; window.matchMedia = q => ({matches: q.includes('reduce') === (mode === 'reduce'), addEventListener() {}});
+  global.setInterval = () => { started++; live.add(++ids); return ids; };
+  global.clearInterval = id => live.delete(id); global.setTimeout = () => 0;
+  new Function(src)();
+  return {boxes, live, started};
+}
+const out = {started: load().started};
+for (const box of ['switch', 'carousel']) {
+  out[box] = {};
+  for (const type of ['mouseleave', 'mouseenter', 'focusin']) {
+    const page = load(), before = [...page.live];
+    page.boxes[box].heard.filter(h => h[0] === type).forEach(h => h[1]({}));
+    out[box][type] = {gone: before.filter(id => !page.live.has(id)), left: [...page.live].filter(id => before.includes(id)),
+      added: [...page.live].filter(id => !before.includes(id))};
+  }
+}
+console.log(JSON.stringify(out));
 """
 
 def ac4():
@@ -256,9 +282,89 @@ def ac4():
     assert images == ["img/%s.png" % n for n in ("dashboard-fleet", "project-map-browser", "settings-page", "buzz-fleet")], \
         "carousel slides in the HTML: %s" % images
     assert "scroll-snap-type" in css and re.search(r"overflow-x\s*:\s*auto", css), "no scroll without JS"
-    run = lambda mode: subprocess.check_output(["node", "-e", NODE, mode]).decode().split()
-    assert run("motion") == ["true", "true"], "no auto-advance, or no pause on hover and focus"
-    assert run("reduce")[0] == "false", "auto-advances under reduced motion"
+
+BOXES = ("switch", "carousel")
+
+def motion(path="site.js", mode="motion"):
+    """Per box and event: the interval ids it cleared, the ids still running, the ids it started."""
+    return json.loads(subprocess.check_output(["node", "-e", NODE, mode, os.path.abspath(path)]))
+
+def timers(run):
+    own = {b: run[b]["mouseleave"]["gone"] for b in BOXES}
+    assert all(len(ids) == 1 for ids in own.values()) and own["switch"] != own["carousel"], \
+        "a box has no timer of its own: %s" % own
+    return own
+
+def own_timers(path):
+    timers(motion(path))
+
+def own_pauses(path):
+    run = motion(path)
+    own = timers(run)
+    for b, other in zip(BOXES, reversed(BOXES)):
+        for event in ("mouseenter", "focusin"):
+            e = run[b][event]
+            assert e["gone"] == own[b] and not e["added"] and e["left"] == own[other], \
+                "%s does not pause on its own %s: %s" % (b, event, e)
+
+def mutated(path, old, new, tmp):
+    out, n = re.subn(old, new, read(path), count=1, flags=re.S)
+    assert n == 1, "no %r in %s to break" % (old, path)
+    dst = os.path.join(tmp, os.path.basename(path))
+    with open(dst, "w", encoding="utf-8") as f:
+        f.write(out)
+    return dst
+
+def fails(check, *args):
+    try:
+        check(*args)
+    except AssertionError:
+        return True
+    return False
+
+def ac6():
+    with tempfile.TemporaryDirectory() as tmp:
+        for call in (r"autoAdvance\(carousel,[^\n]*", r"autoAdvance\(document\.getElementById\('switch'\),[^\n]*"):
+            assert fails(own_timers, mutated("site.js", call, "", tmp)), "misses a box with no timer: %s" % call
+    own_timers("site.js")
+
+def ac7():
+    with tempfile.TemporaryDirectory() as tmp:
+        assert fails(own_pauses, mutated("site.js", re.escape(" && !hover && !focus"), "", tmp)), \
+            "misses a box that never pauses"
+    own_pauses("site.js")
+
+def ac8():
+    readme, ref = main_doc("README.md"), main_doc("docs/reference.md")
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = mutated("index.html", r'(data-item="Codex CLI".*?)>Codex CLI<', r"\1>Wrong Name<", tmp)
+        assert fails(check_lists, Tree(read(bad)).root, readme, ref), "misses a chip whose visible name is wrong"
+    check_lists(Tree(read("index.html")).root, readme, ref)
+
+def ac9():
+    table = main_doc("docs/reference.md").split("\n| Stage | Kind | Toggle |")[1].split("\n\n")[0]
+    kinds = {}
+    for stages, kind in re.findall(r"^\| ([a-z, ]+) \| ([^|]+) \|", table, re.M):
+        for s in stages.split(", "):
+            kinds[s] = [k.strip() for k in kind.split(",")]
+    assert "off" in kinds.get("planner", []) and "off" not in kinds.get("qa", ["off"]), "stage table not found"
+    lines = [n for n in Tree(read("index.html")).root.walk() if n.attrs.get("id") == "stageLine"]
+    assert len(lines) == 1, "want one stage line"
+    drawn = {}
+    for li in (n for n in lines[0].walk() if n.tag == "li"):
+        name = squash("".join(k.text() for k in li.walk() if k.tag == "strong")).lower().split()[0]
+        assert name in kinds, "stage %r is not in main's stage table" % name
+        drawn[name] = li
+    off = {s for s in drawn if "off" in kinds[s]}
+    marked = {s for s, li in drawn.items() if li.attrs.get("data-default") == "off"}
+    noted = {s for s, li in drawn.items() if "off by default" in squash(li.text()).lower()}
+    assert off and marked == off and noted == off, \
+        "off-by-default notes on %s (marked %s), main says %s" % (sorted(noted), sorted(marked), sorted(off))
+
+def ac10():
+    run = motion(mode="reduce")
+    assert not run["started"] and not [b for b in BOXES if any(e["added"] for e in run[b].values())], \
+        "a box starts a timer under reduced motion"
 
 def ac5():
     files = site_files()
@@ -479,6 +585,11 @@ for label, check in (("AC1 loads nothing from another origin except the Google t
                      ("AC3 claims link to docs and lists match main", ac3),
                      ("AC4 motion is opt-in and content is in the HTML", ac4),
                      ("AC5 no third-party library and under 2 MB", ac5),
+                     ("AC6 each auto-advancing box starts its own timer", ac6),
+                     ("AC7 each box pauses on its own hover and focus", ac7),
+                     ("AC8 list names match what the reader sees", ac8),
+                     ("AC9 the stage line notes the stages main has off by default", ac9),
+                     ("AC10 no box starts a timer under reduced motion", ac10),
                      ("SEO metadata, icons and share card", seo),
                      ("Profile example is formatted, highlighted JSON from main", profile_json),
                      ("Teams section uses commands, keys and output from main", teams),
