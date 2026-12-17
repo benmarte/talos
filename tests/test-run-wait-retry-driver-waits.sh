@@ -76,7 +76,7 @@ par 2
 assert_eq "1" "$(qas)" "AC2 CI still pending after a retry: QA is not dispatched again"
 par 0
 assert_eq "2" "$(qas)" "AC2 a second ci-pending QA FAIL: no third QA"
-assert_contains "$OUT" "stop verdict=wait reason=ci-pending pr=12 issue=9" "AC2 the second ci-pending QA FAIL ends the run"
+assert_contains "$OUT" "stop action=wait reason=ci-pending pr=12 issue=9" "AC2 the second ci-pending QA FAIL ends the run"
 
 # Without the flag, and for the waits and verdicts that are not retried.
 fx "$MERGE"; gate_says wait base-synced; run

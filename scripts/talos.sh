@@ -8720,6 +8720,12 @@ _talos_run_continue() {
     _talos_end 1
   fi
   _talos_flush
+  # #1491: the ci-pending marks live in the scratch directory the hooks remove.
+  local _f _cip_prs=""
+  for _f in "${_CFG_CACHE_DIR:-/nonexistent}"/qa-ci-pending.*; do
+    [ ! -f "$_f" ] || _cip_prs="$_cip_prs ${_f##*.}"
+  done
+  [ -z "$_cip_prs" ] || { TALOS_RUN_CIP="$$:$_cip_prs"; export TALOS_RUN_CIP; }
   _TALOS_RUN_CONTINUES=1   # the map's exit hook: this run has not ended (#614)
   _talos_run_exit_hooks
   trap - EXIT
@@ -8863,7 +8869,11 @@ _talos_run_loop() {
   case "${TALOS_RUN_WR_N:-}" in
     "$$:"*) _r="${TALOS_RUN_WR_N#*:}"; if _talos_isnum "$_r" && [ "${#_r}" -le 9 ]; then _RUN_WR_N="$_r"; fi ;;
   esac
-  unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT TALOS_RUN_WR_N
+  # #1491: the PRs whose QA already ended ci-pending in this run; marked again
+  # below, once this image has its scratch directory.
+  local _cip_prs=""
+  case "${TALOS_RUN_CIP:-}" in "$$:"*) _cip_prs="${TALOS_RUN_CIP#*:}" ;; esac
+  unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT TALOS_RUN_WR_N TALOS_RUN_CIP
   # #1134 (from #1139): each run is the leader of its own process group, so
   # `run --stop --now` signals this run's driver and its stage children (claude,
   # pi and theirs) and nothing else on the host. setpgid, not setsid: the run
@@ -8914,6 +8924,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh pipeline-agent.sh \
                      pipeline-notify.sh pipeline-hooks.sh pipeline-events.sh
   _TALOS_RL_MODE=run
+  for _r in $_cip_prs; do
+    ! _talos_isnum "$_r" || : > "$_CFG_CACHE_DIR/qa-ci-pending.$_r" || _talos_stop scratch-unavailable
+  done
   # The lane's exit hook is in place (_talos_prepare): act on a TERM or INT now.
   if [ -n "$_TALOS_LANE_DIR" ]; then
     trap 'exit 143' TERM
@@ -10896,7 +10909,9 @@ _talos_run_ci_wait() {
   # merge.queue_ci candidate (#1081): the PR has no CI of its own; QA never waits.
   [ "${_RUN_QCI:-0}" -eq 0 ] || return 0
   _par="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel 2>/dev/null)" || _par=false
-  [ "$_par" != true ] || return 0
+  # #1491: a PR whose QA already ended ci-pending in this run is waited for
+  # here too, so a retry does not dispatch QA into the same pending check.
+  [ "$_par" != true ] || [ -f "$_CFG_CACHE_DIR/qa-ci-pending.$_pr" ] || return 0
   # #1007: under the QA pre-CI gate (pr.ready_gate qa-local) QA runs on the draft
   # by design and CI skips a draft, so a wait here could only end ci-pending.
   # The PR is asked itself: once it is ready (post-gate) the wait applies.
@@ -10955,13 +10970,14 @@ _talos_run_ci_wait_now() {
 # the lease released), then dispatches QA again on the same head, which finds CI
 # finished: green passes, red takes the normal route (QA FAIL with the CI excerpt,
 # then the developer). A second ci-pending QA FAIL for the PR in this run ends the
-# run the same way, so a CI that keeps restarting cannot loop. `done` freed the
+# run, under --wait-retry too, so a CI that keeps restarting cannot loop. `done` freed the
 # lease with the QA stage, so it is taken again for the wait.
 _talos_run_qa_ci_pending() {
   local _pr="$1" _n="$2" _f="$_CFG_CACHE_DIR/qa-ci-pending.$1"
   if [ -f "$_f" ]; then
     _talos_lease_release "$_n"
-    _talos_run_driver_wait ci-pending "$_n" "action=wait reason=ci-pending pr=$_pr issue=$_n"
+    _talos_emit stop "action=wait reason=ci-pending pr=$_pr issue=$_n"
+    _talos_end
   fi
   : > "$_f" || _talos_stop scratch-unavailable
   _talos_run_lease "$_n"
