@@ -91,6 +91,7 @@ assert_eq "1|0" "$(grep -c 'merge conflict.*`base.txt`' <<< "$C11")|$(cat "$STUB
 assert_not_contains "$(tq status)" "pr=11 " "AC2 queue status no longer lists 11"
 
 # ── AC3: fixed, approvals current: gate merge queues it behind 13 ────────────
+Q_LIST="${Q_LIST%,\{*}"  # 12 merged: no longer an open PR
 q_pr 13 43 a13.txt 2026-11-02T00:00:00Z
 sg checkout -q feat/issue-41-q; sg merge -q -X theirs main -m fix >/dev/null 2>&1; sg push -q origin feat/issue-41-q
 sg rev-parse HEAD | tr -d '\n' > "$STUB_DIR/pr-head.11"; sg checkout -q main

@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(queue): a queued PR that no longer applies to the base leaves the queue in the same pass, with one comment naming its conflicting paths, so the PRs behind it still merge; it comes back through `gate merge` once fixed, at the back of the queue.
 - fix(queue): under `merge.queue_parallel`, a speculative candidate a pass adopts logs its `queue_batch_pass` `duration_s` from its own push, not from its adoption, so the derived `merge.queue_timeout_s` p90 is no longer biased low.
 - fix(queue): an approval is stale when, after it, the PR reverts one of its files to the base, deletes a file it added, or resolves a base conflict by keeping its approved copy verbatim, and when the PR's files at the approved SHA cannot be listed (all four kept every stamp before).
 - fix(run): a GitHub login lookup that fails for a transient reason (timeout, transport error, 5xx, rate limit) is now its own `current-user` outcome (exit 4), and the spec-stamp route fails closed on it (`wait reason=spec-stamp-unread`) instead of reading it as a refused Actions or App token and merging past a changed spec.
