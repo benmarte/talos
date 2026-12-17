@@ -229,10 +229,14 @@
 #         The last pass's lines end the output; queue-busy and the lock are unchanged.
 #         The candidate is deleted on every exit. Events (post_stage, role
 #         orchestrator, the first PR's issue for a batch): queue_batch_start at
-#         the first push, queue_batch_pass when green, queue_merge per merged PR
-#         (--pr, --sha the PR head), each with --duration-s (since the first
-#         push) and --batch-size; queue_eject per ejected PR (its issue, --pr,
-#         --sha its cut head, --batch-size the red set it was isolated from).
+#         the first push, queue_batch_pass when green (--duration-s the green
+#         candidate's own CI wait, from its push or its last started re-run),
+#         queue_merge per merged PR (--pr, --sha the PR head; --duration-s since
+#         the first push), each with --batch-size; queue_eject per ejected PR (its
+#         issue, --pr, --sha its cut head, --batch-size the red set it was
+#         isolated from); queue_batch_timeout at a candidate-timeout under a
+#         derived limit (--sha, --duration-s the limit in force, --batch-size),
+#         so the next derived limit is that limit times the factor (#1478).
 # queue-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable trust-unverified queue-state-unverified no-candidate candidate-unverified candidate-timeout checks-unverified base-moved head-moved head-changed merge-failed cleanup-failed post-merge-failed checks-read-failed queue-busy ready-pr-failed pr-run-cancel-failed precheck-timeout precheck-base-red queue-comment-failed
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         trust-unverified (exit 2 for usage; else 1), and queue list's
@@ -2619,6 +2623,9 @@ _QR_RED=""
 _QR_BAD=""
 _QR_ISO=""
 _QR_POLLS=120
+# #1478: the candidate wait limit in seconds when it was derived (merge.queue_timeout_s
+# unset); empty under an explicit value. A candidate-timeout logs it (queue_batch_timeout).
+_QR_TMO_D=""
 _QR_BATCH=3
 _QR_SOLO_L=""
 _QR_SOLO_P=""
@@ -3254,6 +3261,16 @@ _talos_queue_nap() {  # [<seconds>, default 30]
   _talos_queue_stop_check
   _talos_qlock_renew
 }
+# _talos_queue_timeout: wait reason=candidate-timeout. Under a derived limit
+# (#1478) a queue_batch_timeout event first records the limit in force
+# (--duration-s, seconds), so the next derivation raises it instead of repeating
+# it; an explicit merge.queue_timeout_s logs nothing. The batch's issue and size
+# are _talos_queue_run's _n1 and _size.
+_talos_queue_timeout() {
+  [ -z "$_QR_TMO_D" ] || _talos_post_stage queue_batch_timeout orchestrator "${_n1:-}" --sha "$_QR_SHA" \
+    --duration-s "$_QR_TMO_D" --batch-size "${_size:-0}" < /dev/null
+  _talos_queue_end wait candidate-timeout
+}
 _talos_queue_poll() {
   local _calls=0 _failed=0 _m _w
   while :; do
@@ -3282,7 +3299,7 @@ _talos_queue_poll() {
          [ "$_w" -le $(((_QR_POLLS - _calls) * 30)) ] || _w=$(((_QR_POLLS - _calls) * 30))
          _talos_queue_nap "$_w"
          _calls=$((_calls + (_w + 29) / 30)) ;;
-      *) [ "$_calls" -lt "$_QR_POLLS" ] || _talos_queue_end wait candidate-timeout
+      *) [ "$_calls" -lt "$_QR_POLLS" ] || _talos_queue_timeout
          # With `restart` (#965), a candidate gone stale is 3: the caller re-cuts.
          [ "${1:-}" != restart ] || ! _talos_queue_stale || return 3
          _talos_queue_nap ;;
@@ -3618,9 +3635,12 @@ _talos_queue_pick() {
 # merge.queue_timeout_s is unset: the p90 (nearest rank) of this repo's last 20
 # queue_batch_pass durations in the events log (events.path may be shared),
 # times <factor> (merge.queue_timeout_factor), 900 to 86400; 3600 with fewer
-# than 5 measurements. A limit that is too low records no new duration, so one
-# fast pass must not set it. A duration under one 30 s poll was not a wait for
-# CI and is not counted.
+# than 5 measurements. A duration is the green candidate's own CI wait, from its
+# push or its last re-run (#1478). One fast pass must not set the limit, and a
+# duration under one 30 s poll was not a wait for CI and is not counted. When
+# this repo's newest queue_batch_pass or queue_batch_timeout event is a timeout,
+# the limit is that timeout's duration_s (the limit it hit) times <factor>, 900
+# to 86400: consecutive timeouts raise it, the next green pass returns to the p90.
 _talos_queue_timeout_default() {
   local _ep _log=""
   _ep="$(cfg events.path)"
@@ -3629,6 +3649,7 @@ _talos_queue_timeout_default() {
   python3 -I -c '
 import json, sys
 seen = []
+hit = None
 try:
     with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -3636,19 +3657,27 @@ try:
                 e = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(e, dict) and e.get("event") == "queue_batch_pass" and e.get("repo") == sys.argv[3]:
-                s = e.get("duration_s")
+            if not isinstance(e, dict) or e.get("repo") != sys.argv[3]:
+                continue
+            s = e.get("duration_s")
+            if e.get("event") == "queue_batch_pass":
+                hit = None
                 if type(s) is int and s >= 30:
                     seen.append(s)
+            elif e.get("event") == "queue_batch_timeout" and type(s) is int and s > 0:
+                hit = s
 except OSError:
     pass
 d = sorted(seen[-20:])
-print(max(900, min(d[(9 * len(d) + 9) // 10 - 1] * int(sys.argv[2]), 86400)) if len(d) >= 5 else 3600)
+if hit is not None:
+    print(max(900, min(hit * int(sys.argv[2]), 86400)))
+else:
+    print(max(900, min(d[(9 * len(d) + 9) // 10 - 1] * int(sys.argv[2]), 86400)) if len(d) >= 5 else 3600)
 ' "$_log" "$1" "$(_talos_repo)"
 }
 
 _talos_queue_run() {
-  local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0=""
+  local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0="" _tci=0
   local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _ej=0 _synced=""
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
@@ -3674,12 +3703,14 @@ _talos_queue_run() {
       _talos_stop config-unreadable
     fi
     _tmo="$(_talos_queue_timeout_default $((10#$_n)))"
+    _QR_TMO_D="$_tmo"
   fi
   if ! { _talos_isnum "$_tmo" && [ "${#_tmo}" -le 5 ] && [ $((10#$_tmo)) -ge 30 ] && [ $((10#$_tmo)) -le 86400 ]; }; then
     printf 'talos: merge.queue_timeout_s must be an integer from 30 to 86400 (seconds) -- got: %s\n' "$_tmo" >&2
     _talos_stop config-unreadable
   fi
   _QR_POLLS=$((10#$_tmo / 30))
+  [ -z "$_QR_TMO_D" ] || _QR_TMO_D=$((10#$_tmo))
   _QR_BATCH="$((10#$_batch))"
   _QR_SOLO_L="$(cfg merge.queue_solo_labels)"
   _QR_SOLO_P="$(cfg merge.queue_solo_paths)"
@@ -3808,6 +3839,9 @@ _talos_queue_run() {
   # 6. Push the candidate; origin must hold exactly the cut sha.
   _talos_queue_push "$_prefix$_base-" "$_csv"
   [ -n "$_t0" ] || _t0=$SECONDS
+  # #1478: queue_batch_pass measures this candidate's own CI wait, from its push
+  # (or its last started re-run), not the whole pass.
+  _tci=$SECONDS
   _talos_post_stage queue_batch_start orchestrator "$_n1" --sha "$_QR_SHA" --duration-s 0 --batch-size "$_size" < /dev/null
   _QR_BUILD=""
   _talos_queue_building "$_picked" "$_QR_CAND" "$_QR_SHA"
@@ -3839,12 +3873,13 @@ _talos_queue_run() {
         _talos_cap _vcs rerun-ci --sha "$_QR_SHA"
         [ "$_RC" -eq 2 ] || break
         _ra=$((_ra + 1))
-        [ "$_ra" -lt "$_QR_POLLS" ] || _talos_queue_end wait candidate-timeout
+        [ "$_ra" -lt "$_QR_POLLS" ] || _talos_queue_timeout
         _talos_queue_nap
       done
       if [ "$_RC" -eq 0 ]; then
         _rt=$((_rt + 1))
         _talos_emit rerun "$_rt sha=$_QR_SHA"
+        _tci=$SECONDS
         _talos_queue_nap
         continue
       fi
@@ -3871,6 +3906,7 @@ _talos_queue_run() {
     fi
     if [ -n "$_picked" ]; then
       _talos_queue_push "$_prefix$_base-" "$(_talos_queue_csv "$_picked")"
+      _tci=$SECONDS
       _QR_PICKED="$_picked"; _rt=0
       _QR_BUILD=""
       _talos_queue_building "$_picked" "$_QR_CAND" "$_QR_SHA"
@@ -3891,7 +3927,7 @@ _talos_queue_run() {
   _talos_emit stale "$_QR_CAND"
   _talos_queue_drop warn
   done
-  _talos_post_stage queue_batch_pass orchestrator "$_n1" --sha "$_QR_SHA" --duration-s "$((SECONDS - _t0))" \
+  _talos_post_stage queue_batch_pass orchestrator "$_n1" --sha "$_QR_SHA" --duration-s "$((SECONDS - _tci))" \
     --batch-size "$_size" < /dev/null
 
   # 8. Nothing moved since the cut. Under the remote lock (#1140) the lease is
