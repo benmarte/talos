@@ -599,6 +599,23 @@ assert_contains "$OUT" "qa-run: verdict PASS" "AC76 qa-run: a Vitest file passin
 assert_not_contains "$OUT" "frozen run exited" "AC76 qa-run: no covered line under a whole-passing file is no stop"
 vitest_repo stop
 assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC77 qa-run: a still-failing Vitest file listing fewer covered lines than at red is a FAIL"
+# Retry lines alone at red, under no Vitest file, and a frozen run that crashes
+# before the name: no Vitest file vouches for it, so it is still a stop.
+from_base
+cat > tests/test-greet.sh <<'TALOS_Rk4vNw8qYm2pXt'
+#!/usr/bin/env bash
+has() { grep -q "$1" feature.txt 2>/dev/null; }
+if has hello; then echo "  ok  AC1 greet prints hello"
+else echo "FAIL  AC1 greet prints hello"; echo "  ✘ greet › Fleet › opens (retry #1) (5ms)"; fi
+has legacy || echo "FAIL  greet reads the old config"
+exit 1
+TALOS_Rk4vNw8qYm2pXt
+commit_all "test(#7): AC1 (red first)"
+printf '#!/usr/bin/env bash\necho "  ok  AC1 greet prints hello"\necho "  ✓ greet › Fleet › opens (5ms)"\n' > tests/test-greet.sh
+printf 'hello\n' > feature.txt
+commit_all "feat(#7): greet"
+spec '- [ ] AC1 greet prints hello (test)' '- [ ] AC2 opens (covered: greet › Fleet › opens)' '' "$TL"; qa_run
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC77 qa-run: retry lines alone at red with a crashed frozen run are a FAIL"
 
 # The last segment is matched as a word: \`validConfig\` is not the test \`valid\`,
 # which lives in a file the PR did not change.
