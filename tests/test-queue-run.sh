@@ -169,6 +169,10 @@ qr
 assert_eq "0|verdict=merged" "$RC|$(line1)" "AC1 merge.queue_precheck unset: verdict=merged"
 assert_eq "11,12,13|1|11 12 13" "$(cand_prs)|$(cand_pushes)|$(merged_prs)" "AC1 one candidate of all three, pushed and merged"
 assert_eq "|" "$(pre_runs)|$(fails)" "AC1 no command runs, no precheck= line"
+assert_eq "0" "$(grep -c '^checkout=' <<<"$OUT")" "a returned or kept checkout adds no checkout= line"
+q_reset; q_three; q_cfg ""; printf 'talos:checkout state=failed reason=dirty' > "$STUB_DIR/worktree.out"
+qr
+assert_line "a member whose post-merge could not return the checkout prints checkout=failed" "checkout=failed"
 
 # ── AC2: the two keys and their defaults ─────────────────────────────────────
 EMPTY="$SANDBOX/no-config"
@@ -250,7 +254,7 @@ q_cfg '[ -z "$(ls m*.sql 2>/dev/null | cut -d- -f1 | uniq -d)" ]'
 qr
 assert_eq "precheck=fail prs=11,12,13 exit=1|precheck=fail prs=11,12 exit=1" "$(fails)" "AC6 two migrations 0115 pass alone and fail together"
 assert_line "AC6 the later PR in queue order is ejected" "ejected=12 issue=42"
-assert_eq "1|11,13|11 13" "$(jc '^vcs upsert-pr-comment ')|$(cand_prs)|$(merged_prs)" "AC6 the earlier PR is kept and merges"
+assert_eq "1|11,13|11 13" "$(grep -c '^queue: ejected ' "$STUB_DIR/bodies")|$(cand_prs)|$(merged_prs)" "AC6 the earlier PR is kept and merges"
 
 # ── AC7: the first row, and a red base ───────────────────────────────────────
 q_reset; q_pr 12 42 a12.txt x12; PRE_BAD=12

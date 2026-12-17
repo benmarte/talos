@@ -4,6 +4,9 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(spec): `spec-check` reads id ranges (`AC5-6`), file names that end a sentence and wrapped criterion lines correctly in its `criterion-multi-file` check.
+- feat(queue): each queued PR's one queue comment is edited in place with its position and state (queued, building with the candidate's CI link, merged, or ejected and why), and `talos.sh queue status` prints position, PR, state and candidate per queued PR.
+- feat(queue): `merge.queue_parallel` (default 1) lets `queue run` test up to N candidates at once, each on top of the ones ahead; a failing one drops and rebuilds only those behind it.
+- fix(run): under `merge.queue: talos`, a `talos.sh run` without `--issue` now goes on to its next pass after a queue pass that merged, instead of ending on its `stop queue` line.
 - change(review): review findings are now one issue per PR, `Review findings from PR #<pr>`, for every review role, with each bullet tagged `(<role>, pre-existing|follow-up)`; `FOLLOW-UP:` notes file no issue and are posted as a PR comment per role, unless the new `roles.followup_issues: true`.
 - fix(spec): a PM spec with no `- [ ]` criteria checklist (plain bullets) is refused right after the PM (`criteria-missing`) instead of after a developer round, and the PM prompt shows the exact criterion line form.
 - fix(queue): a merge-queue member that no longer merges into the base after an earlier member's sync is now synced before its merge, instead of ending the pass `block reason=merge-failed`.

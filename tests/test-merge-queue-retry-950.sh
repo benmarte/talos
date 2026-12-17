@@ -118,7 +118,7 @@ q_reset; q_three; red_until 1
 qr
 assert_eq "verdict=merged" "$(line1)" "AC1 red once, green on the re-run: verdict=merged"
 assert_eq "3" "$(jc '^vcs merge-pr ')" "AC1 the 3 PRs merge"
-assert_eq "0|0" "$(jc '^vcs upsert-pr-comment')|$(jc '^hooks post_stage queue_eject ')" "AC1 no PR is ejected"
+assert_eq "0|0" "$(grep -c '^queue: ejected ' "$STUB_DIR/bodies")|$(jc '^hooks post_stage queue_eject ')" "AC1 no PR is ejected"
 assert_eq "1" "$(jc '^vcs rerun-ci ')" "AC1 exactly one re-run"
 assert_eq "2" "$(jc '^vcs ref-checks-required ')" "AC1 two check reads: the first red, the re-run green"
 
@@ -126,7 +126,7 @@ assert_eq "2" "$(jc '^vcs ref-checks-required ')" "AC1 two check reads: the firs
 SHA="$(cand_sha)"
 assert_eq "vcs rerun-ci --sha $SHA" "$(journal | grep '^vcs rerun-ci ')" "AC4 rerun-ci names the candidate sha and no PR"
 assert_eq "1" "$(pushes)" "AC4 one candidate was cut: the re-run cut no new one"
-assert_eq "0" "$(jc '^vcs (label-pr|approve-pr|comment-pr|upsert-pr-comment|post-approval|check-approval-sha)')" "AC4 no approval or label of a PR changes"
+assert_eq "0" "$(jc '^vcs (label-pr|approve-pr|comment-pr|post-approval|check-approval-sha)')" "AC4 no approval or label of a PR changes"
 assert_eq "$SHA|$SHA" "$(check_shas | sed -n 1p)|$(check_shas | sed -n 2p)" "AC4 both check reads are of the candidate sha"
 
 # ── AC2: the default, red again on the re-run -> ejected as today ────────────

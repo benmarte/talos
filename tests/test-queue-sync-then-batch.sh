@@ -139,7 +139,8 @@ first_cand() { printf '%s\n' "$OUT" | sed -n 's/^candidate=.* prs=//p' | head -n
 notes() { printf '%s\n' "$OUT" | grep -c '^note .*merge\.queue: github'; }
 # the queue marker bodies written for a PR, in order
 marker_bodies() { awk -v pr="$1" '/^\[/ { on = index($0, "upsert-pr-comment " pr " --marker queue ") > 0 } on' "$STUB_DIR/bodies" 2>/dev/null; }
-marker_writes() { grep -c -E "^\[upsert-pr-comment $1 --marker queue " "$STUB_DIR/bodies" 2>/dev/null; }
+# marker_writes: the sync's rebinds only; queue state writes (#1468) keep the head.
+marker_writes() { marker_bodies "$1" | grep -c -x 'State: building\.'; }
 merge_sha() { journal | sed -n "s/^vcs merge-pr $1 --sha \([0-9a-f]*\).*/\1/p"; }
 merge_failed() { cat "$STUB_DIR/merge.fail" 2>/dev/null; }
 # pr-head reads of a PR made after its `mergebase` call, up to the approval check
