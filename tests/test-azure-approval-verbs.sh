@@ -94,12 +94,12 @@ assert_contains "$out" "stale role=qa label=qa:pass" "AC6 the label is stale wit
 # exactly as on github (the marker is at OLD_SHA, the PR head is HEAD_SHA).
 out="$(STUB_AZURE_PR_9="$(_pr)" STUB_AZURE_PR_LABELS="$(_labels qa:pass)" STUB_AZURE_PR_THREADS="$(_threads bot@acme.com "$OLD_SHA" qa)" \
   bash "$VCS" check-approval-sha 9 --stale-list --head "$OLD_SHA" 2>&1)"; rc=$?
-assert_eq "0" "$rc" "#1539 azure --stale-list --head: judged against the given head, current (exit 0)"
+assert_eq "0" "$rc" "AC6 (#1539) azure --stale-list --head: judged against the given head, current (exit 0)"
 out="$(STUB_AZURE_PR_9="$(_pr)" STUB_AZURE_PR_LABELS="$(_labels qa:pass)" STUB_AZURE_PR_THREADS="$(_threads bot@acme.com "$OLD_SHA" qa)" \
   bash "$VCS" check-approval-sha 9 --stale-list --head "$HEAD_SHA" 2>&1)"; rc=$?
-assert_eq "1" "$rc" "#1539 azure --stale-list --head at the PR head: the older marker is stale (exit 1)"
+assert_eq "1" "$rc" "AC6 (#1539) azure --stale-list --head at the PR head: the older marker is stale (exit 1)"
 assert_contains "$out" "stale role=qa label=qa:pass" \
-  "#1539 azure --stale-list --head: the stale line is still printed with both flags"
+  "AC6 (#1539) azure --stale-list --head: the stale line is still printed with both flags"
 
 # ── AC7: --evidence-list ──────────────────────────────────────────────────────
 cur="$(STUB_AZURE_PR_9="$(_pr)" STUB_AZURE_PR_LABELS="$(_labels qa:pass)" STUB_AZURE_PR_THREADS="$(_threads bot@acme.com "$HEAD_SHA" qa)" \

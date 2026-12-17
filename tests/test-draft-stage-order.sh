@@ -43,6 +43,7 @@ cp "$TALOS_ROOT"/scripts/* "$GATE_DIR/"
 printf '%s\n' '#!/usr/bin/env bash' \
   'case "$1" in' \
   '  view-pr|view-issue) printf "{\"labels\":[{\"name\":\"qa:pass\"},{\"name\":\"review:approved\"},{\"name\":\"security:approved\"},{\"name\":\"docs:done\"}]}\n" ;;' \
+  '  pr-head) echo 0123456789abcdef0123456789abcdef01234567 ;;' \
   '  pr-is-draft) printf "%s" "${STUB_DRAFT_OUT:-}"; exit "${STUB_DRAFT_RC:-0}" ;;' \
   '  pr-ci-runs) echo 1 ;;' \
   'esac' 'exit 0' > "$GATE_DIR/pipeline-vcs.sh"

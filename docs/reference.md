@@ -1723,7 +1723,7 @@ Identity, resolved once per run: `issues.assignee` when it names a login, else `
 
 ## Gates: verify, QA, CI and merge
 
-`talos.sh gate merge <PR> <N>` runs every merge gate in this order and answers one verdict; it never merges itself (on `merge`, run `pipeline-vcs.sh merge-pr`).
+`talos.sh gate merge <PR> <N> [--head <sha>]` runs every merge gate in this order and answers one verdict; it never merges itself (on `merge`, run `pipeline-vcs.sh merge-pr`). `--head <sha>` is the head the merge/enqueue binds to — the same sha `merge-pr --sha` and the `talos:queue` marker carry — and gate 2 judges the approvals against it, never against a fresh read, so an A→B→A force-push mid-gate cannot merge or queue an unapproved head (#1539). A direct call without it reads the PR head once itself and binds that; an unreadable head stops `head-unresolved` before any check.
 
 | # | Gate | Fails as |
 |---|---|---|

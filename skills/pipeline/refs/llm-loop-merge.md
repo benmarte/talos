@@ -23,8 +23,10 @@ Then for each role: `done <role> --issue <N> --pr <PR> --verdict <V> --summary-f
 First read the head the merge will be bound to, BEFORE the gate: `bash scripts/pipeline-vcs.sh pr-head <PR_NUMBER>`. A failed read or anything but a 40-character lowercase hex sha: stop for this PR, run neither the gate nor `merge-pr`.
 
 ```bash
-bash scripts/talos.sh gate merge <PR_NUMBER> <N>
+bash scripts/talos.sh gate merge <PR_NUMBER> <N> --head <head>
 ```
+
+`--head <head>` (optional) is the head `merge-pr --sha` and the queue marker bind to; gate 2 judges the approvals at it, so a mid-gate push cannot land unapproved (#1539). Without it the gate binds its own early read.
 
 It runs every gate and never merges itself: no `pipeline:blocked`; every enabled role's approval label (`qa:pass`, `review:approved`, `security:approved`, `docs:done`, `adversarial:approved`), waived only by a human's `skip-qa`; `check-approval-sha`; `check-pr-files`; `check-closing-keyword`; the draft state; `pr-checks-required` (2 re-runs per head SHA); the stale-base guard; `merge.auto`. Act on the first line:
 - `merge`: `bash scripts/pipeline-vcs.sh merge-pr <PR_NUMBER> --sha <head>` (`<head>` = that pre-gate `pr-head`; a push since then makes the merge fail, never land an unreviewed head: a failed `merge-pr` is a stop, not a retry without `--sha`), then `post-merge`. With `PR_DRAFT` capture `ci_runs=` first (`ref=draft-order`).
