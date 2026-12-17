@@ -100,6 +100,17 @@ printf '[Same](keys.md#same) [Same](keys.md#same-1)\n' > "$FIX/README.md"
 assert_eq "README.md: keys.md#same -> label names heading #same-1 in keys.md" \
   "$(cd "$FIX" && python3 -I -c "$LINK_PY")" \
   "AC3 a link labelled with a numbered heading is refused at its sibling slug"
+checked() {  # $1=README line -> what the checker prints for it
+  printf '%s\n' "$1" > "$FIX/README.md"
+  (cd "$FIX" && python3 -I -c "$LINK_PY")
+}
+assert_eq "README.md: keys.md#same -> label names heading #same-1 in keys.md" \
+  "$(checked '[`Same`](keys.md#same)')" \
+  "AC4 a code-formatted label naming a numbered heading is refused at its sibling slug"
+assert_eq "" "$(checked 'see `[x](nope.md)` here')" \
+  "AC5 a link written inside an inline code span is not checked"
+assert_eq "" "$(checked '[`Same`](keys.md#same-1)')" \
+  "AC6 a code-formatted label whose own heading reads as the label is not refused"
 
 stale="$(cd "$TALOS_ROOT" && grep -rIl 'user-guide\.md' README.md CLAUDE.md docs/reference.md skills agents templates scripts install.sh tests talos.pipeline.json.example 2>/dev/null | grep -v '^tests/test-docs-links.sh$' || true)"
 assert_eq "" "$stale" "nothing references the removed docs/user-guide.md"
