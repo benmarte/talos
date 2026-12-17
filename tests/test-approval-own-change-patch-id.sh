@@ -160,4 +160,58 @@ out="$(PATH="$SANDBOX/fakebin:$PATH" check "$DOCS" "$MARKER")"; rc=$?
 assert_exit_code 1 "$rc" "AC3 failed own-file listing is stale"
 assert_contains "$out" "STALE qa:pass (qa)" "AC3 names the stale approval"
 
+# AC4: only the listing of the PR's own files at the marker fails; the head
+# listing works and the delta is waivable, so only that failure can stale it.
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'case "$*" in "diff "*"...%s"*) exit 128 ;; esac\n' "$MARKER"
+  printf 'exec "%s" "$@"\n' "$REAL_GIT"
+} > "$SANDBOX/fakebin/git"
+out="$(PATH="$SANDBOX/fakebin:$PATH" check "$DOCS" "$MARKER")"; rc=$?
+assert_exit_code 1 "$rc" "AC4 failed listing of the PR's files at the marker is stale"
+assert_contains "$out" "STALE qa:pass (qa)" "AC4 names the stale approval"
+
+# A file the PR changed at the marker is judged even when it left the head's
+# own set, and a file the base moved under the PR is judged too.
+stale_line() { printf '%s\n' "$out" | grep STALE; }
+commit_at() { # <start> <message> <command...>: commit the command's change on <start>
+  local start="$1" msg="$2"; shift 2
+  git checkout -q --detach "$start"; "$@"; git commit -q -am "$msg"
+}
+git checkout -q --detach "$BASE0"
+mkdir -p scripts
+lines l1 l12 > scripts/a.sh; lines l1 l12 > scripts/dep.sh; lines l1 l12 > ci.yml; lines l1 l12 > app.yml
+git add scripts ci.yml app.yml; git commit -q -m "base: more files"
+B="$(git rev-parse HEAD)"; git update-ref refs/remotes/origin/main "$B"
+own() { lines pr l12 > scripts/a.sh; lines pr l12 > scripts/dep.sh; }
+commit_at "$B" "pr: a and dep" own; M="$(git rev-parse HEAD)"
+commit_at "$M" "restore dep" git checkout -q "$B" -- scripts/dep.sh
+out="$(check "$(git rev-parse HEAD)" "$M")"; rc=$?
+assert_exit_code 1 "$rc" "AC1 restoring an approved own file to the base is stale"
+assert_contains "$(stale_line)" "scripts/dep.sh" "AC1 the STALE line names the restored file"
+
+guard() { mkdir -p tests; printf 'guard\n' > tests/test-guard.sh; git add tests; }
+commit_at "$B" "pr: add guard" guard; M="$(git rev-parse HEAD)"
+commit_at "$M" "drop guard" git rm -q tests/test-guard.sh
+out="$(check "$(git rev-parse HEAD)" "$M")"; rc=$?
+assert_exit_code 1 "$rc" "AC2 deleting an approved added file is stale"
+assert_contains "$(stale_line)" "tests/test-guard.sh" "AC2 the STALE line names the deleted file"
+
+commit_at "$B" "pr: ci" eval 'lines pr l12 > ci.yml'; M="$(git rev-parse HEAD)"
+commit_at "$B" "base: ci edit" eval 'lines base l12 > ci.yml'
+git update-ref refs/remotes/origin/main "$(git rev-parse HEAD)"
+git checkout -q --detach "$M"; git merge -q -X ours --no-edit origin/main >/dev/null 2>&1
+assert_eq "" "$(git diff --name-only "$M" HEAD)" "AC3 setup: the head keeps the marker's copy verbatim"
+out="$(check "$(git rev-parse HEAD)" "$M")"; rc=$?
+assert_exit_code 1 "$rc" "AC3 a conflict resolved by dropping the base's edit is stale"
+assert_contains "$(stale_line)" "ci.yml" "AC3 the STALE line names the kept file"
+
+commit_at "$B" "pr: app" eval 'lines pr l12 > app.yml'; M="$(git rev-parse HEAD)"
+commit_at "$B" "base: lands app plus more" eval 'lines pr base > app.yml'
+git update-ref refs/remotes/origin/main "$(git rev-parse HEAD)"
+git checkout -q --detach "$M"; git merge -q --no-edit origin/main >/dev/null 2>&1
+out="$(check "$(git rev-parse HEAD)" "$M")"; rc=$?
+assert_exit_code 0 "$rc" "AC5 a base that landed the PR's change plus more keeps the approval"
+assert_not_contains "$out" "STALE" "AC5 no STALE line"
+
 finish
