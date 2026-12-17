@@ -4104,9 +4104,9 @@ if not head_sha:
 
 # Three-dot diff: compute the set of files the PR itself touches relative to
 # origin/<base>. Files that arrived purely from a base-branch sync are absent
-# from this set (they are already in the merge base). Fail-open: if base_ref_name
-# is absent or the diff fails, pr_own_files = None and the filter is skipped --
-# the full changed set is used (conservative / pre-fix behavior).
+# from this set (they are already in the merge base). If the listing fails, every
+# stamp not at the head is stale (#1463). With no base_ref_name no listing is
+# tried: the filter is skipped and the full changed set is used.
 base_ref_name = data.get('baseRefName', '').strip()
 pr_own_files = None
 if base_ref_name:
@@ -4120,22 +4120,28 @@ if base_ref_name:
         )
         if _pr_own.returncode == 0:
             pr_own_files = set(split_nul(_pr_own.stdout))
-        # else: diff failed -- fail-open, pr_own_files stays None
+        # else: diff failed -- pr_own_files stays None, stale below
     except Exception:
-        pr_own_files = None  # fail-open
+        pr_own_files = None
 
 # A file both the PR and the base touched stays in pr_own_files, so a base merge
 # that only appended a line to it (tests/timings.txt, CHANGELOG.md) would stale
 # the approval. Skip it only when the file at the head is identical (mode and
 # blob) to the file in the clean merge of the marker with the base commit the
-# head already contains: then the base is the only thing that changed it. A
-# conflicting merge or any git failure keeps the file changed (fail-closed).
-def git_out(*args):
-    r = subprocess.run(['git'] + list(args), capture_output=True, text=True,
+# head already contains: then the base is the only thing that changed it. A file
+# that conflicts in that merge has no clean result to compare, so it stays
+# changed (#1463): a conflict resolution can move an approved hunk to another
+# spot with the same context, which no patch comparison can tell apart.
+# Any git failure keeps the file changed (fail-closed).
+def git_bytes(args, ok=(0,)):
+    r = subprocess.run(['git'] + args, capture_output=True,
                        cwd=_own_root, timeout=30)
-    if r.returncode != 0:
+    if r.returncode not in ok:
         raise RuntimeError('git ' + args[0] + ' failed')
     return r.stdout
+
+def git_out(*args):
+    return os.fsdecode(git_bytes(list(args)))
 
 def changed_only_by_base(path, marker_sha, head):
     try:
@@ -4143,15 +4149,14 @@ def changed_only_by_base(path, marker_sha, head):
         if not base_in_head:
             return False
         # merge-tree exits 1 when ANY path conflicts (CHANGELOG.md, which every PR
-        # edits, nearly always does) and still writes the tree. Only a conflicted
-        # path holds conflict markers there, so it can never match the head; every
-        # other path is judged on its own. Other exit codes are real failures.
-        r = subprocess.run(['git', 'merge-tree', '--write-tree', '--no-messages',
-                            marker_sha, base_in_head],
-                           capture_output=True, text=True, cwd=_own_root, timeout=30)
-        if r.returncode not in (0, 1) or not r.stdout.strip():
+        # edits, nearly always does) and still writes the tree, then names the
+        # conflicted paths. Every other path is judged on its own. Other exit
+        # codes are real failures.
+        merged_tree, *conflicted = split_nul(os.fsdecode(git_bytes(
+            ['merge-tree', '--write-tree', '--no-messages', '--name-only', '-z',
+             marker_sha, base_in_head], ok=(0, 1))))
+        if path in conflicted:
             return False
-        merged_tree = r.stdout.splitlines()[0].strip()
         want = git_out('ls-tree', '-z', merged_tree, '--', path)
         got = git_out('ls-tree', '-z', head, '--', path)
         return bool(want) and want == got
@@ -4196,6 +4201,10 @@ for entry in entries:
                 f'the {role} stage posted an invalid SHA; it must re-run and '
                 f're-post its marker using a SHA read from git, not reconstructed', None))
             continue
+        if base_ref_name and pr_own_files is None:
+            stale.append((label, role,
+                f'cannot list the files the PR changes against origin/{base_ref_name}', found_sha))
+            continue
         result = subprocess.run(
             ['git', 'diff', '--name-only', '-z', '--no-renames', f'{found_sha}..{head_sha}'],
             capture_output=True, text=True,
@@ -4213,7 +4222,7 @@ for entry in entries:
     # Intersect with the PR's own file set to exclude base-branch-only changes.
     # A file the PR itself also touches stays in pr_own_files and is evaluated
     # normally -- fail-closed for same-file-touched-by-both (rule 2).
-    # If pr_own_files is None (three-dot diff unavailable) the filter is skipped.
+    # pr_own_files is None only without a base_ref_name: the filter is skipped.
     if pr_own_files is not None:
         changed = [f for f in changed if f in pr_own_files]
         changed = [f for f in changed if not changed_only_by_base(f, found_sha, head_sha)]
