@@ -245,7 +245,8 @@
 #         ends only the chain. Events (post_stage, role
 #         orchestrator, the first PR's issue for a batch): queue_batch_start at
 #         the first push, queue_batch_pass when green (--duration-s the green
-#         candidate's own CI wait, from its push or its last started re-run),
+#         candidate's own CI wait, from its push or its last started re-run;
+#         an adopted speculative candidate from its own push, #1521),
 #         queue_merge per merged PR (--pr, --sha the PR head; --duration-s since
 #         the first push), each with --batch-size; queue_eject per ejected PR (its
 #         issue, --pr, --sha its cut head, --batch-size the red set it was
@@ -2708,9 +2709,12 @@ _QR_SKIP=" "
 
 # merge.queue_parallel (#1467): how many candidates are built at once (1: only the
 # pass's own), and the speculative ones pushed behind it, one `<branch> <sha>
-# <tree>` line each, front first. _QR_NAME_N keeps candidate names unique.
+# <tree> <push $SECONDS>` line each, front first. _QR_NAME_N keeps candidate
+# names unique. _QR_PUSH_T: $SECONDS at the push of the pass's candidate (an
+# adopted speculative one's own push, #1521), where queue_batch_pass counts from.
 _QR_PARALLEL=1
 _QR_SPECS=""
+_QR_PUSH_T=0
 _QR_NAME_N=0
 # #1468: the PRs in a pushed candidate, one `<pr> <branch> <sha>` line each.
 _QR_BUILD=""
@@ -3116,10 +3120,10 @@ _talos_queue_cut() {
 # _talos_queue_push <name prefix> <prs csv>: step 6 for the cut in _QR_WT. The
 # previous candidate is deleted first (origin holds one at a time), this one is
 # pushed as <prefix><epoch s> and printed `candidate=`, and the worktree is
-# dropped; its sha in _QR_SHA. A cut that was prechecked (#1135) is pushed at the
-# sha the precheck saw, whatever the command did to the worktree since. A failed
-# delete or push, or an origin ref that is not the cut sha, is wait
-# reason=candidate-unverified.
+# dropped; its sha in _QR_SHA and its push time in _QR_PUSH_T. A cut that was
+# prechecked (#1135) is pushed at the sha the precheck saw, whatever the command
+# did to the worktree since. A failed delete or push, or an origin ref that is not
+# the cut sha, is wait reason=candidate-unverified.
 _talos_queue_push() {
   local _prc _osha
   _QR_SHA="${_QR_PRE_SHA:-$(git -C "$_QR_WT" rev-parse HEAD 2>/dev/null)}"
@@ -3127,9 +3131,10 @@ _talos_queue_push() {
   _talos_queue_drop
   [ "$_QR_PUSHED" -eq 0 ] || _talos_queue_end wait candidate-unverified
   # merge.queue_parallel (#1467): a speculative candidate with this very tree is
-  # already on origin with its checks running: it is this candidate.
+  # already on origin with its checks running: it is this candidate, timed from
+  # its own push (#1521).
   if _talos_queue_spec_take "$(git -C "$_QR_WT" rev-parse "$_QR_SHA^{tree}" 2>/dev/null)"; then
-    _QR_CAND="$_QR_SPEC_B" _QR_SHA="$_QR_SPEC_S"
+    _QR_CAND="$_QR_SPEC_B" _QR_SHA="$_QR_SPEC_S" _QR_PUSH_T="${_QR_SPEC_T:-$SECONDS}"
     _QR_PUSHED=1 _QR_PUSHED_SHA="$_QR_SPEC_S"
     _talos_queue_wt_drop
     _talos_emit candidate "$_QR_CAND sha=$_QR_SHA prs=$2"
@@ -3143,6 +3148,7 @@ _talos_queue_push() {
   { [ "$_prc" -eq 0 ] || [ -n "$_osha" ]; } && { _QR_PUSHED=1; _QR_PUSHED_SHA="$_QR_SHA"; }
   _talos_queue_wt_drop
   { [ "$_prc" -eq 0 ] && [ "$_osha" = "$_QR_SHA" ]; } || _talos_queue_end wait candidate-unverified
+  _QR_PUSH_T=$SECONDS
   _talos_emit candidate "$_QR_CAND sha=$_QR_SHA prs=$2"
 }
 
@@ -3185,17 +3191,17 @@ _talos_queue_specs_drop() {
 }
 
 # _talos_queue_spec_take <tree>: 0 with the held candidate of that tree in
-# _QR_SPEC_B and _QR_SPEC_S, removed from the list; 1 when there is none or origin
-# no longer holds it at its sha.
+# _QR_SPEC_B and _QR_SPEC_S (its push time in _QR_SPEC_T), removed from the list;
+# 1 when there is none or origin no longer holds it at its sha.
 _talos_queue_spec_take() {
-  local _b _s _t _kept="" _found=1
+  local _b _s _t _pt _kept="" _found=1
   [ -n "$1" ] || return 1
-  while read -r _b _s _t <&5; do
+  while read -r _b _s _t _pt <&5; do
     [ -n "$_b" ] || continue
     if [ "$_found" -ne 0 ] && [ "$_t" = "$1" ] && [ "$(_talos_queue_origin_sha "$_b")" = "$_s" ]; then
-      _QR_SPEC_B="$_b" _QR_SPEC_S="$_s" _found=0
+      _QR_SPEC_B="$_b" _QR_SPEC_S="$_s" _QR_SPEC_T="$_pt" _found=0
     else
-      _kept="$_kept$_b $_s $_t"$'\n'
+      _kept="$_kept$_b $_s $_t $_pt"$'\n'
     fi
   done 5<<< "$_QR_SPECS"
   _QR_SPECS="$_kept"
@@ -3204,15 +3210,16 @@ _talos_queue_spec_take() {
 
 # _talos_queue_speculate <name prefix> <method> <batch size> <rows of the pass>:
 # (re)build the chain behind the pass's candidate _QR_SHA from the queued PRs the
-# pass does not hold. A held candidate with the wanted tree is kept, every other
-# one is dropped. The chain ends at anything that is the real pass's business: a
-# solo PR, a moved head, a PR that does not apply, a failing precheck, a failed
-# push, a failed read (a rate limit included: it ends only the chain, never the
-# pass, #1507), or the drain's bound (_talos_queue_bound). Each candidate pushed is
+# pass does not hold. A held candidate with the wanted tree is kept (with its
+# push time: it is the same push, #1521), every other one is dropped. The chain
+# ends at anything that is the real pass's business: a solo PR, a moved head, a
+# PR that does not apply, a failing precheck, a failed push, a failed read (a rate
+# limit included: it ends only the chain, never the pass, #1507), or the drain's
+# bound (_talos_queue_bound). Each candidate pushed is
 # in _QR_SPECS at once, so any exit during the build deletes it and cancels its runs.
 _talos_queue_speculate() {
   local _pfx="$1" _method="$2" _batch="$3" _used=" " _parent="$_QR_SHA" _k=1 _left
-  local _p _qh _qe _br _cnt _csv _rows _fetch _tree _old _new="" _b _s _t _sync _fail _pre _m
+  local _p _qh _qe _br _cnt _csv _rows _fetch _tree _old _new="" _b _s _t _pt _sync _fail _pre _m
   [ "$_QR_PARALLEL" -gt 1 ] || return 0
   _m="$_TALOS_RL_MODE"; _TALOS_RL_MODE=""
   _left=$(($(_talos_queue_bound) - _QR_HANDLED))
@@ -3249,11 +3256,11 @@ _talos_queue_speculate() {
     done 4<<< "$_rows"
     _tree="$(git -C "$_QR_WT" rev-parse 'HEAD^{tree}' 2>/dev/null)" || break
     _old=""
-    while read -r _b _s _t <&4; do
-      [ -z "$_b" ] || [ "$_t" != "$_tree" ] || [[ $'\n'"$_new" == *$'\n'"$_b "* ]] || _old="$_b $_s"
+    while read -r _b _s _t _pt <&4; do
+      [ -z "$_b" ] || [ "$_t" != "$_tree" ] || [[ $'\n'"$_new" == *$'\n'"$_b "* ]] || _old="$_b $_s $_pt"
     done 4<<< "$_QR_SPECS"
     if [ -n "$_old" ]; then
-      read -r _b _s <<< "$_old"
+      read -r _b _s _pt <<< "$_old"
     else
       if [ -n "$_QR_PRE" ]; then
         _talos_queue_precheck "$_csv" speculative || break
@@ -3265,11 +3272,12 @@ _talos_queue_speculate() {
       _b="$_QR_NAME"
       git -C "$_QR_WT" push -q origin "$_s:refs/heads/$_b" >/dev/null 2>&1
       [ "$(_talos_queue_origin_sha "$_b")" = "$_s" ] || { _talos_queue_spec_delete "$_b" "$_s" warn; break; }
-      _QR_SPECS="$_QR_SPECS${_QR_SPECS:+$'\n'}$_b $_s $_tree"
+      _pt=$SECONDS
+      _QR_SPECS="$_QR_SPECS${_QR_SPECS:+$'\n'}$_b $_s $_tree $_pt"
       _talos_emit speculative "$_b sha=$_s prs=$_csv"
     fi
     _talos_queue_wt_drop
-    _new="$_new$_b $_s $_tree"$'\n'
+    _new="$_new$_b $_s $_tree $_pt"$'\n'
     _talos_queue_building "$_rows" "$_b" "$_s"
     _parent="$_s"
     _left=$((_left - _cnt))
@@ -3722,8 +3730,10 @@ _talos_queue_pick() {
 # queue_batch_pass durations in the events log (events.path may be shared),
 # times <factor> (merge.queue_timeout_factor), 900 to 86400; 3600 with fewer
 # than 5 measurements. A duration is the green candidate's own CI wait, from its
-# push or its last re-run (#1478). One fast pass must not set the limit, and a
-# duration under one 30 s poll was not a wait for CI and is not counted. When
+# push or its last re-run (#1478); an adopted speculative candidate is timed from
+# its own push, not from its adoption (#1521). One fast pass must not set the
+# limit, and a duration under one 30 s poll was not a wait for CI and is not
+# counted. When
 # this repo's newest queue_batch_pass or queue_batch_timeout event is a timeout,
 # the limit is that timeout's duration_s (the limit it hit) times <factor>, 900
 # to 86400: consecutive timeouts raise it, the next green pass returns to the p90.
@@ -3927,8 +3937,9 @@ _talos_queue_run() {
   _talos_queue_push "$_prefix$_base-" "$_csv"
   [ -n "$_t0" ] || _t0=$SECONDS
   # #1478: queue_batch_pass measures this candidate's own CI wait, from its push
-  # (or its last started re-run), not the whole pass.
-  _tci=$SECONDS
+  # (or its last started re-run), not the whole pass; an adopted speculative
+  # candidate from its own earlier push (#1521).
+  _tci=$_QR_PUSH_T
   _talos_post_stage queue_batch_start orchestrator "$_n1" --sha "$_QR_SHA" --duration-s 0 --batch-size "$_size" < /dev/null
   _QR_BUILD=""
   _talos_queue_building "$_picked" "$_QR_CAND" "$_QR_SHA"

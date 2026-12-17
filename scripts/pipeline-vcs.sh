@@ -4003,8 +4003,14 @@ sys.exit(0)
 # AGENTS.md, CLAUDE.md, GEMINI.md, AGENTS.override.md or CLAUDE.local.md;
 # plus pipeline config filenames; all casefolded) --
 # checked FIRST, before the config waiver, so config can never widen a waiver
-# to cover them. Files that only arrived via a base-branch sync (absent from
-# the PR's own three-dot diff, #102) are excluded from consideration.
+# to cover them. The files judged are those changed since the marker plus those
+# the base moved under the PR (between the marker's and the head's merge bases),
+# kept only when in the PR's own three-dot diff at the marker or at the head:
+# files that only arrived via a base-branch sync are excluded (#102), while a
+# file reverted to the base, a deleted added file, or a conflict resolved by
+# keeping the marker's copy verbatim stays judged. A failed listing at the
+# marker or the head is stale; when the base-moved files cannot be listed,
+# every file in the PR's own sets is judged (fail closed).
 _vcs_shared_check_approval_sha() {
   python3 -I -c "
 import fnmatch, json, os, subprocess, sys
@@ -4142,37 +4148,8 @@ if not head_sha:
     print('pipeline-vcs: check-approval-sha: could not resolve head SHA', file=sys.stderr)
     sys.exit(1)
 
-# Three-dot diff: compute the set of files the PR itself touches relative to
-# origin/<base>. Files that arrived purely from a base-branch sync are absent
-# from this set (they are already in the merge base). If the listing fails, every
-# stamp not at the head is stale (#1463). With no base_ref_name no listing is
-# tried: the filter is skipped and the full changed set is used.
-base_ref_name = data.get('baseRefName', '').strip()
-pr_own_files = None
-if base_ref_name:
-    _own_root = os.environ.get('REPO_ROOT', '').strip() or None
-    try:
-        _pr_own = subprocess.run(
-            ['git', 'diff', '--name-only', '-z', '--no-renames',
-             'origin/' + base_ref_name + '...' + head_sha],
-            capture_output=True, text=True,
-            cwd=_own_root, timeout=30
-        )
-        if _pr_own.returncode == 0:
-            pr_own_files = set(split_nul(_pr_own.stdout))
-        # else: diff failed -- pr_own_files stays None, stale below
-    except Exception:
-        pr_own_files = None
-
-# A file both the PR and the base touched stays in pr_own_files, so a base merge
-# that only appended a line to it (tests/timings.txt, CHANGELOG.md) would stale
-# the approval. Skip it only when the file at the head is identical (mode and
-# blob) to the file in the clean merge of the marker with the base commit the
-# head already contains: then the base is the only thing that changed it. A file
-# that conflicts in that merge has no clean result to compare, so it stays
-# changed (#1463): a conflict resolution can move an approved hunk to another
-# spot with the same context, which no patch comparison can tell apart.
-# Any git failure keeps the file changed (fail-closed).
+# Any git failure in the helpers below raises; each caller fails closed.
+_own_root = os.environ.get('REPO_ROOT', '').strip() or None
 def git_bytes(args, ok=(0,)):
     r = subprocess.run(['git'] + args, capture_output=True,
                        cwd=_own_root, timeout=30)
@@ -4183,6 +4160,53 @@ def git_bytes(args, ok=(0,)):
 def git_out(*args):
     return os.fsdecode(git_bytes(list(args)))
 
+# Three-dot diff: the files the PR itself touches at <rev> relative to
+# origin/<base>. Files that arrived purely from a base-branch sync are absent
+# from this set (they are already in the merge base). None when the listing
+# fails: every stamp not at the head is then stale (#1463).
+_own_cache = {}
+def own_files_at(rev):
+    if rev not in _own_cache:
+        try:
+            # text=True: a name that is not valid UTF-8 raises, so it fails closed.
+            r = subprocess.run(
+                ['git', 'diff', '--name-only', '-z', '--no-renames',
+                 'origin/' + base_ref_name + '...' + rev],
+                capture_output=True, text=True, cwd=_own_root, timeout=30)
+            _own_cache[rev] = set(split_nul(r.stdout)) if r.returncode == 0 else None
+        except Exception:
+            _own_cache[rev] = None
+    return _own_cache[rev]
+
+# The files the base changed between the base commit the marker holds and the
+# one the head holds (empty when they are the same commit): a conflict resolved
+# by keeping the marker's copy verbatim drops the base's edit without touching
+# the file between the marker and the head. Raises on any git failure; the
+# caller then judges every file in the PR's own sets (fail closed).
+def base_moved_files(marker_sha, head):
+    old = git_out('merge-base', 'origin/' + base_ref_name, marker_sha).strip()
+    new = git_out('merge-base', 'origin/' + base_ref_name, head).strip()
+    if not old or not new:
+        raise RuntimeError('no merge base')
+    if old == new:
+        return set()
+    return set(split_nul(git_out('diff', '--name-only', '-z', '--no-renames', old, new)))
+
+# With no base_ref_name no listing is tried: the filter is skipped and the full
+# changed set is used.
+base_ref_name = data.get('baseRefName', '').strip()
+pr_own_files = own_files_at(head_sha) if base_ref_name else None
+
+# A file both the PR and the base touched stays in the PR's own set, so a base
+# merge that only appended a line to it (tests/timings.txt, CHANGELOG.md) would
+# stale the approval. Skip it only when the file at the head is identical (mode
+# and blob) to the file in the clean merge of the marker with the base commit
+# the head already contains: then the base is the only thing that changed it. A
+# file that conflicts in that merge has no clean result to compare, so it stays
+# changed (#1463): a conflict resolution can move an approved hunk to another
+# spot with the same context, which no patch comparison can tell apart. A file
+# reverted to the base or deleted since the marker differs from that merge too.
+# Any git failure keeps the file changed (fail-closed).
 def changed_only_by_base(path, marker_sha, head):
     try:
         base_in_head = git_out('merge-base', 'origin/' + base_ref_name, head).strip()
@@ -4245,6 +4269,18 @@ for entry in entries:
             stale.append((label, role,
                 f'cannot list the files the PR changes against origin/{base_ref_name}', found_sha))
             continue
+        if base_ref_name:
+            marker_own_files = own_files_at(found_sha)
+            if marker_own_files is None:
+                stale.append((label, role,
+                    f'cannot list the files the PR changed at {found_sha} against origin/{base_ref_name}', found_sha))
+                continue
+            try:
+                base_moved = base_moved_files(found_sha, head_sha)
+            except Exception:
+                # Fail closed: every own file is a candidate, so each is judged
+                # by changed_only_by_base, which keeps it changed when git fails.
+                base_moved = pr_own_files | marker_own_files
         result = subprocess.run(
             ['git', 'diff', '--name-only', '-z', '--no-renames', f'{found_sha}..{head_sha}'],
             capture_output=True, text=True,
@@ -4259,12 +4295,16 @@ for entry in entries:
         stale.append((label, role, f'git diff failed: {exc}', found_sha))
         continue
 
-    # Intersect with the PR's own file set to exclude base-branch-only changes.
-    # A file the PR itself also touches stays in pr_own_files and is evaluated
+    # Candidates: the files changed since the marker plus the files the base
+    # moved under the PR. Keep those in the PR's own set at the marker or at the
+    # head (a reverted or deleted file has left the head's set) to exclude
+    # base-branch-only changes. A file the PR itself also touches is evaluated
     # normally -- fail-closed for same-file-touched-by-both (rule 2).
     # pr_own_files is None only without a base_ref_name: the filter is skipped.
     if pr_own_files is not None:
-        changed = [f for f in changed if f in pr_own_files]
+        own = pr_own_files | marker_own_files
+        changed = changed + sorted(base_moved - set(changed))
+        changed = [f for f in changed if f in own]
         changed = [f for f in changed if not changed_only_by_base(f, found_sha, head_sha)]
 
     # First check hard-coded non-waivable paths (checked before the config waiver -- config cannot override)
