@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(review): a long `PRE-EXISTING:` or `FOLLOW-UP:` line reported by two review roles is now listed once in the findings issue; each finding's text is cut to 270 bytes, whatever its role tag.
 - fix(spec): `spec-check` reads id ranges (`AC5-6`), file names that end a sentence and wrapped criterion lines correctly in its `criterion-multi-file` check.
 - feat(queue): each queued PR's one queue comment is edited in place with its position and state (queued, building with the candidate's CI link, merged, or ejected and why), and `talos.sh queue status` prints position, PR, state and candidate per queued PR.
 - feat(queue): `merge.queue_parallel` (default 1) lets `queue run` test up to N candidates at once, each on top of the ones ahead; a failing one drops and rebuilds only those behind it.
