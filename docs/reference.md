@@ -2202,7 +2202,7 @@ With `merge.queue: github`, GitHub's own merge queue merges the PR. GitHub's mer
 | `wait` | `provider-queued` | the PR is in GitHub's merge queue (enqueued now, or already in it) |
 | `block` | `merge-queue-disabled` | the base branch has no merge queue (`enqueue-pr` exit 3); enable it or set `merge.queue` to `off` |
 | `block` | `merge-queue-unsupported` | `vcs.provider` is not GitHub or GitHub-API (no `enqueue-pr` call, GitLab included); use `merge.queue: native` for GitLab merge trains or the Talos fallback |
-| `wait` | `enqueue-failed` | the queue read or the mutation failed or was refused (`enqueue-pr` exit 1, e.g. GraphQL unavailable); the next run tries again |
+| `wait` | `enqueue-failed` | the queue read or the mutation failed or was refused (`enqueue-pr` exit 1, e.g. GraphQL unavailable), or the PR head moved from the one the gate read before its approval checks (nothing queued); the next run tries again, gating the new head |
 
 GitHub runs the required checks on its own `gh-readonly-queue/<base>/...` branch before it merges, so the workflow behind `merge.required_checks` needs a `merge_group:` trigger next to `pull_request:`, or every queued PR waits until GitHub's queue times out:
 
@@ -2227,7 +2227,7 @@ With `merge.queue: native` (#1466), `gate merge` picks the provider's own queue 
 | `wait` | `provider-queued` | the PR is in GitHub's merge queue or the GitLab merge train (added now, already in it, or merged by it; `enqueue-pr` exit 0) |
 | `wait` | `provider-dropped` | the GitLab merge train dropped the MR at its current head (`enqueue-pr` exit 4); fix the failure and push |
 | `block` | `merge-queue-disabled` | GitHub: the base branch has no merge queue; GitLab: the project has no merge trains (`enqueue-pr` exit 3) |
-| `wait` | `enqueue-failed` | a read or the add failed or was refused (`enqueue-pr` exit 1); the next run tries again |
+| `wait` | `enqueue-failed` | a read or the add failed or was refused, or the PR head moved from the one the gate read before its approval checks (`enqueue-pr` exit 1, nothing queued); the next run tries again |
 
 ### Forbidden-files gate
 
