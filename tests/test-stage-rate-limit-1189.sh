@@ -5,13 +5,19 @@
 #   AC2  ... also with the marker on a line of its own below the BLOCKED: line
 #   AC3  ... and for developer, reviewer, security, docs and adversarial
 #   AC4  their prompts and QA's name exit 7 and that ending
-#   AC5  a QA environment block without the marker is the #751 stop (same)
-#   AC6  a reviewer block without the marker is the #580 stop (same)
+#   AC5  a QA environment block without the marker is the #751 stop (same) —
+#        since #1540 it is dispatched once more first; the stop is unchanged
+#   AC6  a reviewer block that is not an environment block is the #580 stop,
+#        dispatched once (same)
 # AC3 also holds a developer fix round: the next run goes back to the developer
 # while the head is unchanged, and a first-round developer that had already
 # opened its PR keeps that PR's bookkeeping and red check before the wait.
 # AC7 is prose. `talos.sh run` is driven on stubs, as
 # tests/test-qa-environment-751.sh does. No GitHub call, no LLM call.
+# #1540 reuses ids AC3, AC4 and AC7 below for its environment re-dispatch: a
+# stage that ends with an environment block (no rate marker) is dispatched once
+# more in the same run; a second block ends the run on the environment stop;
+# the rate marker keeps precedence.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -51,7 +57,10 @@ cat > "$GS/pipeline-agent.sh" <<'TALOS_stubagent1189Hn4Vx'
 d="${STUB_DIR:?}"
 cat > "$d/agent.stdin"
 printf "agent %s\n" "$1" >> "$d/journal"
-cat "$d/message.$1" 2>/dev/null
+# #1540: message.<role>.<n> answers dispatch n (1-based) of that role; the
+# plain message.<role> answers every dispatch when no per-dispatch file fits.
+cnt="$(grep -c "^agent $1\$" "$d/journal")"
+if [ -f "$d/message.$1.$cnt" ]; then cat "$d/message.$1.$cnt"; else cat "$d/message.$1" 2>/dev/null; fi
 # A stage that pushes moves PR 12's head; hook.<role> is a snippet sourced here
 # (a stage that opened a PR adds it to the issue's open list).
 [ ! -f "$d/push.$1" ] || cp "$d/push.$1" "$d/pr-head.12"
@@ -250,6 +259,7 @@ assert_contains "$(journal)" "vcs label-issue 9 --add pipeline:blocked" "AC5 qa:
 fixture reviewer 'BLOCKED: spec unreadable'
 rn
 assert_eq "stop reason=stage-blocked role=reviewer" "$(stop_line)" "AC6 reviewer: the stage-blocked stop" "$(cat "$ERR")"
+assert_eq "agent reviewer" "$(agents)" "AC6 reviewer: a block that is not an environment block is dispatched once" "$OUT"
 assert_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "AC6 reviewer: the PR is blocked"
 
 # Only a BLOCKED: ending is read for the marker, and only a whole line or the
@@ -258,5 +268,40 @@ fixture reviewer "BLOCKED: spec unreadable
 the verb printed rate-limited reset=$RESET earlier"
 rn
 assert_eq "stop reason=stage-blocked role=reviewer" "$(stop_line)" "AC6 reviewer: a mention inside a later line is not the marker" "$(cat "$ERR")"
+
+# ── #1540 AC3: an environment block is dispatched once more ──────────────────
+# A refused verdict command is an environment fault, not a verdict: the driver
+# dispatches the role once more in the same run. The refused answer is never
+# recorded — done does not run for it, so no labels and no attempt.
+fixture reviewer 'BLOCKED: environment: the approval command was refused by the shell'
+printf 'APPROVED: clean\n' > "$STUB_DIR/message.reviewer.2"
+rn
+assert_eq "agent reviewer agent reviewer" "$(agents)" "AC3 reviewer: the refused dispatch is followed by a second dispatch" "$OUT $(cat "$ERR")"
+assert_eq "0" "$RC" "AC3 reviewer: the run continues" "$(cat "$ERR")"
+assert_not_contains "$OUT" "reason=environment" "AC3 reviewer: no environment stop" "$OUT"
+assert_not_contains "$OUT" "reason=stage-blocked" "AC3 reviewer: no stage-blocked stop" "$OUT"
+assert_not_contains "$(journal)" "--add pipeline:blocked" "AC3 reviewer: neither the PR nor the issue is blocked" "$(journal)"
+assert_eq "1" "$(journal | grep -c 'hooks post_stage reviewer')" "AC3 reviewer: only the answering dispatch is recorded" "$(journal)"
+assert_not_contains "$(journal)" "--verdict BLOCKED" "AC3 reviewer: the refused dispatch records no attempt" "$(journal)"
+assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c '^warn reason=environment-retry')" "AC3 reviewer: exactly one environment-retry warn" "$OUT"
+
+# ── #1540 AC4: at most one re-dispatch per stage ─────────────────────────────
+# Two consecutive environment blocks end the run: the environment stop names
+# the issue and the PR, never stage-blocked, exit 0, one warn, two dispatches.
+fixture reviewer 'BLOCKED: environment: the approval command was refused by the shell'
+rn
+assert_eq "agent reviewer agent reviewer" "$(agents)" "AC4 reviewer: exactly two dispatches, no third" "$OUT"
+assert_eq "stop reason=environment issue=9 pr=12" "$(stop_line)" "AC4 reviewer: the environment stop names the issue and the PR" "$(cat "$ERR")"
+assert_eq "0" "$RC" "AC4 reviewer: exit 0" "$(cat "$ERR")"
+assert_not_contains "$OUT" "reason=stage-blocked" "AC4 reviewer: never stage-blocked" "$OUT"
+assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c '^warn reason=environment-retry')" "AC4 reviewer: exactly one environment-retry warn" "$OUT"
+
+# ── #1540 AC7: the rate marker keeps precedence ──────────────────────────────
+# An environment block that carries the rate marker is still the rate wait:
+# no re-dispatch, the rate branch runs before the environment branch.
+fixture reviewer "BLOCKED: environment: rate-limited reset=$RESET"
+rn
+assert_eq "agent reviewer" "$(agents)" "AC7 reviewer: the rate wait does not re-dispatch" "$OUT"
+assert_eq "stop action=wait reason=rate-limited retry_after_s=120" "$(stop_line)" "AC7 reviewer: the rate branch keeps precedence" "$(cat "$ERR")"
 
 finish
