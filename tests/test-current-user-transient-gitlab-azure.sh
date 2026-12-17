@@ -22,17 +22,17 @@ cu() {
   OUT="$(env "$2" bash "$VCS" current-user 2>/dev/null)"; RC=$?
 }
 
-# id|provider|stub setting|want exit|what the lookup answered
-while IFS='|' read -r id prov setting want what; do
-  cu "$prov" "$setting"
-  assert_eq "$want:" "$RC:$OUT" "$id $prov current-user: $what exits $want with empty stdout"
-done <<'TALOS_cuT1532rows9x'
-AC1|gitlab|STUB_GITLAB_USER_ERR=glab: 503 Service Unavailable (HTTP 503)|4|a 503
-AC1|gitlab|STUB_GITLAB_USER_ERR=Get "https://gitlab.com/api/v4/user": context deadline exceeded (Client.Timeout exceeded while awaiting headers)|4|a timeout
-AC1|gitlab|STUB_GITLAB_USER_FAIL=1|3|a 401 (refused)
-AC2|azure|STUB_AZURE_ACCOUNT_ERR=HTTPSConnectionPool(host='login.microsoftonline.com', port=443): Max retries exceeded (Caused by NewConnectionError: [Errno 111] Connection refused)|4|a connection error
-AC2|azure|STUB_AZURE_ACCOUNT_ERR=Please run 'az login' to setup account.|3|not logged in (refused)
-TALOS_cuT1532rows9x
+# check <label> <provider> <VAR=value> <want exit>
+check() { cu "$2" "$3"; assert_eq "$4:" "$RC:$OUT" "$1"; }
+check "AC1 gitlab current-user: a 503 exits 4 with empty stdout" gitlab \
+  "STUB_GITLAB_USER_ERR=glab: 503 Service Unavailable (HTTP 503)" 4
+check "AC1 gitlab current-user: a timeout exits 4 with empty stdout" gitlab \
+  'STUB_GITLAB_USER_ERR=Get "https://gitlab.com/api/v4/user": context deadline exceeded (Client.Timeout exceeded while awaiting headers)' 4
+check "AC1 gitlab current-user: a 401 (refused) exits 3 with empty stdout" gitlab "STUB_GITLAB_USER_FAIL=1" 3
+check "AC2 azure current-user: a connection error exits 4 with empty stdout" azure \
+  "STUB_AZURE_ACCOUNT_ERR=HTTPSConnectionPool(host='login.microsoftonline.com', port=443): Max retries exceeded (Caused by NewConnectionError: [Errno 111] Connection refused)" 4
+check "AC2 azure current-user: not logged in (refused) exits 3 with empty stdout" azure \
+  "STUB_AZURE_ACCOUNT_ERR=Please run 'az login' to setup account." 3
 
 # AC3: the same transient answer is exit 4 on all three providers.
 got=""
