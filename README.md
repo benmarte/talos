@@ -111,7 +111,7 @@ Every repository Talos works on gets a one-page map in your browser: what needs 
 
 **Keeping it current:**
 
-- **On the served dashboard:** the fleet view and a project's page update themselves within a few seconds, with no page load, and never swap a part you are using. A hidden tab asks nothing, and the page says `Not updating since HH:MM` when it loses the server. After you upgrade Talos, restart `talos.sh ui`. See [Live updating](docs/reference.md#live-updating).
+- **On the served dashboard:** the fleet view and a project's page update themselves within a few seconds, with no page load, and never swap a part you are using. An open page, even in a hidden tab, keeps the server running (a tab the browser suspends does not). When a page loses the server it says `Not updating since HH:MM`, retries, and resumes by itself. After you upgrade Talos, restart `talos.sh ui`. See [Live updating](docs/reference.md#live-updating).
 - **During a run:** `talos.sh run` (or `/talos:pipeline`) redraws the saved map file at every stage.
 - **Without a run:** `talos.sh map` redraws it from local records, with no network call. `talos.sh map --refresh` also reads GitHub, Azure DevOps or GitLab first, which helps when the work ran in another checkout or environment.
 

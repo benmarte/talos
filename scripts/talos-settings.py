@@ -49,6 +49,7 @@ the edit controls: they say which file holds a value, never which one wins.
 """
 
 import argparse
+import atexit
 import collections
 import copy
 import functools
@@ -1956,6 +1957,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, APP_JS, "text/javascript")
         if path == "/live.js":
             return self.reply(200, talos_ui_live.LIVE_JS, "text/javascript")
+        if path == "/alive":  # a hidden page: any request restarts the idle window
+            return self.reply(204, "")
         if path == "/changed":  # #1415: files only, so it may be asked every 2 s
             found = live_stamp(self.server.scope, query.get("page", [""])[0])
             if found is None:
@@ -1985,6 +1988,32 @@ class Parser(argparse.ArgumentParser):
         sys.stderr.write("settings: %s\n" % message)
         print("stop reason=usage")
         sys.exit(2)
+
+
+def claim_start(home, record_path):
+    """One start at a time (#1510), behind the lock the status line autostart
+    takes. Returns (live record, None) when a server is already listening, else
+    (None, the pid the lock names, released once this server is recorded)."""
+    spawner = os.environ.pop(talos_ui_record.START_LOCK_ENV, "")
+    waiting = False
+    while True:
+        live = talos_ui_record.read(record_path)
+        if live:
+            talos_ui_record.release_lock(home, spawner)
+            return live, None
+        if spawner and talos_ui_record.lock_holder(home) == spawner:
+            return None, spawner  # whoever started us holds it for us
+        taken = talos_ui_record.take_lock(home)
+        if taken is not False:
+            live = talos_ui_record.read(record_path)  # recorded since the read above
+            if live:
+                talos_ui_record.release_lock(home, os.getpid())
+                return live, None
+            return None, os.getpid() if taken else None
+        if not waiting:
+            waiting = True
+            sys.stderr.write("settings: waiting for a start already in flight\n")
+        time.sleep(0.2)
 
 
 def main():
@@ -2017,12 +2046,13 @@ def main():
     home = os.path.dirname(global_config_path())
     record_path = talos_ui_record.path(home)
     saved_path = talos_ui_record.bind_path(home)
-    live = talos_ui_record.read(record_path)
+    live, holder = claim_start(home, record_path)
     if live:
         url = talos_ui_record.url(live["port"], live["token"], start_page(project, args.ui))
         print(("ui=" if args.ui else "settings=") + url, flush=True)
         open_url(url, args.no_open)
         return
+    atexit.register(talos_ui_record.release_lock, home, holder)  # a start that fails
     if project:  # before the URL is printed: the first page lists it
         project = talos_settings_projects.adopt(global_config_path(), project)
     scope = Scope(load_table(), project, {})
@@ -2078,6 +2108,7 @@ def main():
     except OSError as error:
         sys.stderr.write("settings: no saved address (%s): the next `talos.sh ui` will answer "
                          "a different URL (%s)\n" % (type(error).__name__, error.strerror))
+    talos_ui_record.release_lock(home, holder)  # recorded: the next start finds it
 
     closing = []
     for number in (signal.SIGINT, signal.SIGTERM):
