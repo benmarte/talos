@@ -331,11 +331,19 @@
 #                                             "remaining", "reset"}, "graphql": {...}}.
 #                                             Costs no quota. Exit 2 on a provider
 #                                             other than github/github-api.
-#   enqueue-pr <n>                           Put the PR into its base branch's
+#   enqueue-pr <n> [--sha <sha>]             Put the PR into its base branch's
 #                                             GitHub merge queue (#932, the queue's
 #                                             github mode): GraphQL enqueuePullRequest
 #                                             with the head sha as expectedHeadOid;
 #                                             never a merge, no REST fallback.
+#                                             --sha <approved head> (#1526, what
+#                                             gate merge passes): bound as the
+#                                             expectedHeadOid (gitlab: the train's
+#                                             sha); a head that moved from it is
+#                                             exit 1 with nothing queued. A value
+#                                             that is not 40 lowercase hex is a
+#                                             usage error (exit 1, no provider
+#                                             call, --dry-run too).
 #                                             gitlab (#1466): the MR joins its
 #                                             target branch's merge train (POST
 #                                             merge_trains/merge_requests/<n> with
@@ -1103,14 +1111,16 @@ fi
 # into _MERGE_SHA here, before the config reads and the repo auto-detect, so a
 # bad value is a usage error (exit 1) with no provider call, --dry-run included.
 # rerun-ci --sha <sha> (#950) takes the same flag: the commit to re-run, no PR.
+# enqueue-pr --sha <sha> (#1526): the head the merge gate approved, the only one
+# the provider's queue may take.
 _MERGE_SHA=""
-if [ "$VERB" = "merge-pr" ] || [ "$VERB" = "rerun-ci" ]; then
+if [ "$VERB" = "merge-pr" ] || [ "$VERB" = "rerun-ci" ] || [ "$VERB" = "enqueue-pr" ]; then
   _ms_args=() _ms_i=0
   while [ "$_ms_i" -lt "${#ARGS[@]}" ]; do
     if [ "${ARGS[$_ms_i]}" = "--sha" ]; then
       _MERGE_SHA="${ARGS[$((_ms_i + 1))]-}"
       if ! [[ "$_MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-        echo "pipeline-vcs: $VERB: --sha needs a 40-character lowercase hex commit sha (got '$_MERGE_SHA'); nothing $([ "$VERB" = "merge-pr" ] && echo merged || echo re-run)" >&2
+        echo "pipeline-vcs: $VERB: --sha needs a 40-character lowercase hex commit sha (got '$_MERGE_SHA'); nothing $(case "$VERB" in merge-pr) echo merged ;; enqueue-pr) echo queued ;; *) echo re-run ;; esac)" >&2
         exit 1
       fi
       _ms_i=$((_ms_i + 2))
@@ -7270,7 +7280,7 @@ print(json.dumps(out))' \
       # no REST fallback, no PUT .../merge and no branch delete.
       local _eq_n="${1:-}" _eq_vals _eq_node _eq_sha _eq_base _eq_repo _eq_q _eq_body _eq_resp _eq_state
       _gh_num "$verb" PR "$_eq_n"
-      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$_eq_n (node id, head sha, base); POST graphql mergeQueue(branch: <base>) and isInMergeQueue; POST graphql enqueuePullRequest(pullRequestId, expectedHeadOid) unless the base has no queue or the PR is in it"; return 0; }
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$_eq_n (node id, head sha, base); POST graphql mergeQueue(branch: <base>) and isInMergeQueue; POST graphql enqueuePullRequest(pullRequestId, expectedHeadOid${_MERGE_SHA:+=$_MERGE_SHA}) unless the base has no queue or the PR is in it"; return 0; }
       _eq_vals="$(_gh_req GET "$_GH_API/pulls/$_eq_n" | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -7281,6 +7291,13 @@ if not all(isinstance(v, str) and v and "\n" not in v for v in vals) or "/" not 
 print("\n".join(vals))' 2>/dev/null)" \
         || { echo "pipeline-vcs: enqueue-pr: could not read PR #$_eq_n (node id, head sha, base)" >&2; exit 1; }
       { read -r _eq_node; read -r _eq_sha; read -r _eq_base; read -r _eq_repo; } <<< "$_eq_vals"
+      # --sha (#1526): the head the merge gate approved. A moved head is refused
+      # here; a push after this read is refused by GitHub (expectedHeadOid).
+      if [ -n "$_MERGE_SHA" ]; then
+        [ "$_eq_sha" = "$_MERGE_SHA" ] \
+          || { echo "pipeline-vcs: enqueue-pr: PR #$_eq_n head moved from $_MERGE_SHA to $_eq_sha; nothing queued" >&2; exit 1; }
+        _eq_sha="$_MERGE_SHA"
+      fi
       # The payloads are built first: bash 3.2 misparses a quoted script nested
       # in two levels of "$( )".
       _eq_q='query($owner: String!, $name: String!, $branch: String!, $id: ID!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } } node(id: $id) { ... on PullRequest { isInMergeQueue } } }'
@@ -8845,7 +8862,7 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       local _eq_n="${1:-}" _eq_proj _eq_out _eq_state _eq_sha _eq_base
       _gl_require_iid enqueue-pr "$_eq_n" || exit 1
       _eq_proj="$(_gl_api_project)"
-      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api projects/$_eq_proj (merge_trains_enabled); glab api projects/$_eq_proj/merge_requests/$_eq_n (state, sha, target branch); glab api --paginate projects/$_eq_proj/merge_trains?scope=active and .../merge_requests/$_eq_n/notes; glab api --method POST projects/$_eq_proj/merge_trains/merge_requests/$_eq_n -f sha=<head> unless merged, queued or dropped"; return 0; }
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api projects/$_eq_proj (merge_trains_enabled); glab api projects/$_eq_proj/merge_requests/$_eq_n (state, sha, target branch); glab api --paginate projects/$_eq_proj/merge_trains?scope=active and .../merge_requests/$_eq_n/notes; glab api --method POST projects/$_eq_proj/merge_trains/merge_requests/$_eq_n -f sha=${_MERGE_SHA:-<head>} unless merged, queued or dropped"; return 0; }
       _eq_out="$(glab api "projects/$_eq_proj" | python3 -I -c '
 import json, sys
 print("on" if json.load(sys.stdin).get("merge_trains_enabled") is True else "off")' 2>/dev/null)" \
@@ -8862,7 +8879,12 @@ print("\n".join(vals))' 2>/dev/null)" \
       { read -r _eq_state; read -r _eq_sha; read -r _eq_base; } <<< "$_eq_out"
       case "$_eq_state" in
         merged) echo "PR #$_eq_n merged by the merge train"; return 0 ;;
-        opened) ;;
+        opened)
+          # --sha (#1526): the head the merge gate approved; the train's POST
+          # carries it, so GitLab refuses a push after this read too.
+          [ -z "$_MERGE_SHA" ] || [ "$_eq_sha" = "$_MERGE_SHA" ] \
+            || { echo "pipeline-vcs: enqueue-pr: MR !$_eq_n head moved from $_MERGE_SHA to $_eq_sha; nothing queued" >&2; exit 1; }
+          _eq_sha="${_MERGE_SHA:-$_eq_sha}" ;;
         *) echo "pipeline-vcs: enqueue-pr: MR !$_eq_n is $_eq_state" >&2; exit 1 ;;
       esac
       _eq_out="$(glab api --paginate "projects/$_eq_proj/merge_trains?scope=active&per_page=100" | _vcs_paginate_merge | python3 -I -c '
