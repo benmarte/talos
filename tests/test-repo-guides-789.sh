@@ -43,6 +43,8 @@ printf 'initial\n' > feature.txt
 git add feature.txt
 git commit -q -m "initial commit"
 SHA_A="$(git rev-parse HEAD)"
+# The PR's base: without it the own-file listing fails and stales (#1463).
+git update-ref refs/remotes/origin/main "$SHA_A"
 guide_commit() {  # FILE -> the sha of a commit off the baseline that changes only FILE
   git checkout -q --detach "$SHA_A"
   mkdir -p "$(dirname "$1")"

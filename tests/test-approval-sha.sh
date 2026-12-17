@@ -22,6 +22,8 @@ printf 'initial\n' > feature.txt
 git add feature.txt
 git commit -q -m "initial commit"
 SHA_A="$(git rev-parse HEAD)"
+# The PR's base: without it the own-file listing fails and stales (#1463).
+git update-ref refs/remotes/origin/main "$SHA_A"
 
 # SHA_B — docs-only delta: only README.md changed (covered by default *.md waiver)
 printf 'readme update\n' > README.md
@@ -304,7 +306,7 @@ assert_eq "ff2e6d6400" "$(git diff --name-only -z "$SHA_A" "$_bad_head" | od -An
   "#449 control: the fixture commit carries the raw invalid-UTF-8 path"
 out="$(vcs_check "$_bad_head" '[{"name":"qa:pass"}]' "$_c")"; rc=$?
 assert_exit_code 1 "$rc" "#449 invalid UTF-8 path in the delta: exits 1 (fail closed)"
-assert_contains "$out" "STALE qa:pass (qa): git diff failed" "#449 invalid UTF-8 path in the delta: qa approval stale, path unreadable"
+assert_contains "$out" "STALE qa:pass (qa): cannot list the files the PR changes" "#449 invalid UTF-8 path in the delta: qa approval stale, path unreadable"
 printf '%s\n' '{"merge": {"approval_waiver_paths": ["*.md*"]}}' > test-approval-config.json
 out="$(vcs_check "$_bad_head" '[{"name":"qa:pass"}]' "$_c")"; rc=$?
 printf '{}' > test-approval-config.json
@@ -317,6 +319,7 @@ printf 'instructions\n' > skills/x/SKILL.md
 git add skills/x/SKILL.md
 git commit -q -m "428 add skills/x/SKILL.md"
 _R0="$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main "$_R0"   # the skill is on the base
 mkdir -p docs
 git mv skills/x/SKILL.md docs/x.md
 git commit -q -m "428 mv skills/x/SKILL.md docs/x.md"
@@ -324,6 +327,7 @@ _R1="$(git rev-parse HEAD)"
 out="$(vcs_check "$_R1" '[{"name":"qa:pass"}]' "$(mk_comment_with_marker "$_R0" qa)")"; rc=$?
 assert_exit_code 1 "$rc" "#428 rename skills/x/SKILL.md -> docs/x.md: exits 1"
 assert_contains "$out" "skills/x/SKILL.md" "#428 rename out of skills/: old path named"
+git update-ref refs/remotes/origin/main "$SHA_A"
 
 # A config that lists skills/** as waivable is ignored for those paths, with a stderr note.
 printf '{"merge": {"approval_waiver_paths": ["skills/**", "*.md"]}}\n' > test-approval-config.json
@@ -751,10 +755,8 @@ out="$(STUB_PR_HEAD_SHA="$SHA_AFTER_SYNC" \
 assert_exit_code 0 "$rc" "#102-5 exit-zero proof: current marker exits 0"
 assert_contains "$out" "all approval labels are current" "#102-5 exit-zero proof: gate satisfied"
 
-# [test #102-6] Three-dot diff failure → fail-open (filter skipped, full changed set used).
-# A non-existent base_ref_name causes the three-dot diff to fail → pr_own_files=None.
-# Filter is skipped → full changed set evaluated → scripts/fake.sh is non-waivable → STALE.
-# Confirms: the three-dot diff failure path does not silently swallow genuine violations.
+# [test #102-6] Three-dot diff failure → fail closed (#1463).
+# A non-existent base_ref_name means the PR's own files cannot be listed: STALE.
 git update-ref refs/remotes/origin/main "$SHA_A"
 _c="$(mk_comment_with_marker "$SHA_A" qa)"
 out="$(STUB_PR_HEAD_SHA="$SHA_C" \
@@ -763,8 +765,8 @@ out="$(STUB_PR_HEAD_SHA="$SHA_C" \
        STUB_PR_COMMENTS_JSON="$_c" \
        PIPELINE_CONFIG="$PIPELINE_CONFIG" \
        bash "$VCS" check-approval-sha 9 2>&1)"; rc=$?
-assert_exit_code 1 "$rc" "#102-6 three-dot diff failure: fail-open uses full changed set -> exits 1 (fail-closed on content)"
-assert_contains "$out" "STALE" "#102-6 three-dot diff failure: STALE emitted (fail-closed preserved)"
+assert_exit_code 1 "$rc" "#102-6 three-dot diff failure: exits 1"
+assert_contains "$out" "STALE" "#102-6 three-dot diff failure: STALE emitted"
 
 # ── Issue #128: Role validation — VALID_ROLES enforcement ────────────────────
 #
