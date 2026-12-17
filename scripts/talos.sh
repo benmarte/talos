@@ -165,8 +165,12 @@
 #            unverified` (exit 0, 3, other); nothing is resolved in the candidate
 #            but a union merge of merge.union_paths (#1042) and the regeneration of
 #            merge.generated_paths with merge.generate_command (#1083: printed
-#            `regenerated=<pr>`; a failed one is `conflict=<pr> action=generate-failed`);
-#            none left is wait reason=no-candidate;
+#            `regenerated=<pr>`; a failed one is `conflict=<pr> action=generate-failed`).
+#            A PR left out leaves the queue (#1533): its marker becomes `queue:
+#            ejected` with one reason line naming the conflicting paths, and the
+#            pass goes on; with none applied it cuts again from the next queued PRs
+#            (an emptied queue is verdict=empty). `gate merge` queues it again once
+#            its conflict is fixed (a new head), behind the PRs queued by then;
 #            Then merge.queue_precheck (#1135, a repo-only command, unset by
 #            default), on this cut and on every re-cut after an eject (never on a
 #            bisection sub-candidate of step 7): `bash -c` from the cut's root,
@@ -3006,6 +3010,7 @@ _talos_queue_gen() {
 _talos_queue_apply() {
   local _pre
   _QR_REGEN=0
+  _QR_CONFLICTS=""
   _talos_queue_apply1 "$@" && return 0
   if _talos_queue_union && _talos_queue_apply1 "$1" "$2" "$3" "$4" "$_QR_ATTRS"; then
     _talos_queue_synced "$4"
@@ -3047,7 +3052,8 @@ _talos_queue_regen() {
 # _talos_queue_apply1 <method> <base sha> <head> <pr> [<attributes file>]: apply the
 # PR's queued head on top of the worktree's HEAD by merge.method: squash (one
 # commit), merge (a merge commit), rebase (its own non-merge commits replayed). 1
-# when it does not apply; the worktree is then back where it was.
+# when it does not apply; the worktree is then back where it was, and the paths
+# that conflicted are in _QR_CONFLICTS (#1533), one per line.
 _talos_queue_apply1() {
   local _m="$1" _b="$2" _h="$3" _p="$4" _pre _c _rc=0
   local _g=(git -C "$_QR_WT" -c user.name=talos-queue -c user.email=talos@local -c commit.gpgsign=false)
@@ -3066,6 +3072,7 @@ _talos_queue_apply1() {
       done ;;
   esac
   [ "$_rc" -eq 0 ] && return 0
+  _QR_CONFLICTS="$(git -C "$_QR_WT" diff --name-only --diff-filter=U 2>/dev/null)"
   git -C "$_QR_WT" merge --abort >/dev/null 2>&1
   git -C "$_QR_WT" cherry-pick --abort >/dev/null 2>&1
   git -C "$_QR_WT" reset -q --hard "$_pre" >/dev/null 2>&1
@@ -3462,6 +3469,26 @@ _talos_queue_eject() {
   return 0
 }
 
+# _talos_queue_leave <base> <pr> <head> [<note>] (#1533): a PR step 5 left out of
+# the cut leaves the queue in the same pass. Its talos:queue marker becomes
+# `queue: ejected base=<base> head=<head>` with one reason line naming the paths
+# that conflicted (_QR_CONFLICTS, at most 10), so queue list and queue status drop
+# it and no later pass picks it first again. `gate merge` queues it again once its
+# conflict is fixed (a new head), behind the PRs queued by then. A failed write is
+# `warn reason=queue-comment-failed`; either way this invocation takes it no more.
+_talos_queue_leave() {
+  local _paths _m="$_TALOS_RL_MODE"
+  _QR_SEEN="$_QR_SEEN$2 "
+  _paths="$(printf '%s\n' "${_QR_CONFLICTS:-}" | tr -d '`\r' | awk 'NF && n < 10 { printf "%s`%s`", (n++ ? ", " : ""), $0 }')"
+  { printf '**Merge queue:** left the queue: merge conflict\n\nqueue: ejected base=%s head=%s\n' "$1" "$3"
+    printf 'State: ejected. Reason: merge conflict%s on `%s`%s. Fix it and push: `gate merge` queues the new head again, at the back of the queue.\n' \
+      "${_paths:+ in $_paths}" "$1" "${4:-}"; } | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
+  _TALOS_RL_MODE=""
+  _talos_cap _vcs upsert-pr-comment "$2" --marker queue --body-file - < "$_CFG_CACHE_DIR/queue"
+  _TALOS_RL_MODE="$_m"
+  [ "$_RC" -eq 0 ] || _talos_warn queue-comment-failed "pr=$2"
+}
+
 # _talos_queue_ci_failure: the eject's failure text for a red candidate, in
 # $_CFG_CACHE_DIR/queue.failure: the failing check (the first fail or cancel row of
 # the isolating candidate's answer: name, state, url) and that candidate's branch
@@ -3777,7 +3804,7 @@ else:
 
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0="" _tci=0
-  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced=""
+  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone=""
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -3905,9 +3932,11 @@ _talos_queue_run() {
     >/dev/null 2>&1 || _talos_queue_end wait candidate-unverified
   _b="$(git rev-parse -q --verify "refs/remotes/origin/$_base^{commit}" 2>/dev/null)" || _talos_queue_end wait candidate-unverified
   _talos_queue_wt_new "$_b" || _talos_queue_end wait candidate-unverified
+  _gone=""
   while read -r _p _qh _qe _br <&3; do
     [[ "$_br" =~ $_rx ]]
     _n="${BASH_REMATCH[2]}"
+    _QR_CONFLICTS=""
     if git cat-file -e "$_qh^{commit}" 2>/dev/null && _talos_queue_apply "$_method" "$_b" "$_qh" "$_p"; then
       _picked="$_picked$_p $_qh $_n"$'\n'
       _csv="$_csv${_csv:+,}$_p"
@@ -3919,14 +3948,25 @@ _talos_queue_run() {
     # 5. Left out: the merge-base task, never a resolution inside the candidate other
     # than a union merge or a regeneration (#1042, #1083). A regeneration that failed
     # (merge.generate_command) is `generate-failed`: the generator is not run again here.
+    # Either way the PR leaves the queue (#1533), so it never heads it again.
+    _gone=1
     case "$_QR_GENFAIL" in
-      *" $_p "*) _talos_emit conflict "$_p action=generate-failed"; continue ;;
+      *" $_p "*)
+        _talos_emit conflict "$_p action=generate-failed"
+        _talos_queue_leave "$_base" "$_p" "$_qh" "; regenerating merge.generated_paths failed"
+        continue ;;
     esac
+    _talos_queue_leave "$_base" "$_p" "$_qh"
     _talos_run_capture mergebase bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_p"
     case "$_RC" in 0) _a=mergebase ;; 3) _a=developer ;; *) _a=unverified ;; esac
     _talos_emit conflict "$_p action=$_a"
   done 3<<< "$_rows"
-  [ "$_size" -gt 0 ] || _talos_queue_end wait no-candidate
+  # Nothing applied: the next queued PRs are cut in the same pass (#1533).
+  if [ "$_size" -eq 0 ]; then
+    [ -n "$_gone" ] || _talos_queue_end wait no-candidate
+    _talos_queue_wt_drop
+    continue
+  fi
 
   # merge.queue_precheck (#1135) on the cut, before anything is pushed; every PR
   # of the batch ejected ends the pass (continue 2: the re-cut and pass loops).
