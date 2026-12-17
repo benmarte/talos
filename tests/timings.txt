@@ -383,6 +383,7 @@
 1 test-run-tests-timings-select.sh
 6 test-run-tests-timings.sh
 38 test-run-verdict-stamp-708.sh
+53 test-run-wait-retry-driver-waits.sh
 25 test-run-wait-retry.sh
 11 test-runner-conformance.sh
 159 test-runner-failover.sh
