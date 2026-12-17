@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(vcs): github `diff-pr` rebuilds a PR's diff from the files API when GitHub refuses it with HTTP 406 (over 300 files or 20,000 lines), so the test-budget gate judges a large PR instead of stopping the run as `state-unavailable`; a withheld patch or a list at GitHub's 3000-file cap still fails closed.
 - fix(ui): the dashboard server no longer idle-exits under an open hidden tab, a page retries a lost server and resumes by itself, and `talos.sh ui` shares the status line's start lock so concurrent starts leave one server.
 - fix(spec): `spec-check` reads id ranges (`AC5-6`), file names that end a sentence and wrapped criterion lines correctly in its `criterion-multi-file` check.
 - feat(queue): each queued PR's one queue comment is edited in place with its position and state (queued, building with the candidate's CI link, merged, or ejected and why), and `talos.sh queue status` prints position, PR, state and candidate per queued PR.
