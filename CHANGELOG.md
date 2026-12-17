@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(queue): an approval is stale when, after it, the PR reverts one of its files to the base, deletes a file it added, or resolves a base conflict by keeping its approved copy verbatim, and when the PR's files at the approved SHA cannot be listed (all four kept every stamp before).
+- fix(queue): under `merge.queue_parallel`, a speculative candidate a pass adopts logs its `queue_batch_pass` `duration_s` from its own push, not from its adoption, so the derived `merge.queue_timeout_s` p90 is no longer biased low.
 - fix(run): a GitHub login lookup that fails for a transient reason (timeout, transport error, 5xx, rate limit) is now its own `current-user` outcome (exit 4), and the spec-stamp route fails closed on it (`wait reason=spec-stamp-unread`) instead of reading it as a refused Actions or App token and merging past a changed spec.
 - feat(queue): `queue run` honours `ci.known_flakes`: a red candidate whose only failed checks are known flakes gets one CI re-run (`flake_rerun=`) before its `merge.queue_retry` re-runs, bisection or eject.
 - docs(reference): the Spend and Hooks links in the reference open the Spend and Hooks chapters (`#spend-1`, `#hooks-1`), not the `spend.*` and `hooks.*` config key entries, and `test-docs-links.sh` refuses a link labelled with a numbered heading that points at its sibling slug.
