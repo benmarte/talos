@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(vcs): on GitLab and Azure DevOps, a login lookup that fails for a transient reason (timeout, connection error, 5xx, rate limit) is now `current-user` exit 4 with nothing on stdout, as on GitHub, so the spec-stamp route fails closed instead of reading it as a refused token; a 401 or a not-signed-in answer stays exit 3.
 - fix(run): a GitHub login lookup that fails for a transient reason (timeout, transport error, 5xx, rate limit) is now its own `current-user` outcome (exit 4), and the spec-stamp route fails closed on it (`wait reason=spec-stamp-unread`) instead of reading it as a refused Actions or App token and merging past a changed spec.
 - feat(queue): `queue run` honours `ci.known_flakes`: a red candidate whose only failed checks are known flakes gets one CI re-run (`flake_rerun=`) before its `merge.queue_retry` re-runs, bisection or eject.
 - docs(reference): the Spend and Hooks links in the reference open the Spend and Hooks chapters (`#spend-1`, `#hooks-1`), not the `spend.*` and `hooks.*` config key entries, and `test-docs-links.sh` refuses a link labelled with a numbered heading that points at its sibling slug.
