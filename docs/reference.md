@@ -1450,7 +1450,7 @@ Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azu
 | `post-threat-model` | yes | yes | yes | exception: exits 2 |
 | `pr-state` | yes (`open`, `closed` or `merged`; `talos.sh run` reads it before a dispatch) | exception: not implemented | exception: not implemented | exception: no PRs |
 | `ci-failure-excerpt` | yes (once a required check is red, the failing lines, or the log tail, of each failed job, read with `gh run view --log-failed`) | answers `ci-failure-excerpt: unavailable (...)`, exit 0 | answers `ci-failure-excerpt: unavailable (...)`, exit 0 | answers `ci-failure-excerpt: unavailable (...)`, exit 0 |
-| `enqueue-pr` | yes (GitHub's merge queue) | exception: exits 2 | exception: exits 2 | exception: exits 2 |
+| `enqueue-pr` | yes (GitHub's merge queue) | yes (the MR joins its target branch's merge train, #1466; exit 3 when the project has no merge trains, 4 when the train dropped the MR at its head) | exception: exits 2 (no merge queue) | exception: exits 2 (local-only) |
 | `rate-limit` | yes (core and graphql quota) | exception: exits 2 | exception: exits 2 | exception: exits 2 |
 | `list-sprint` | yes (the current iteration's open issues, from the GitHub Project) | exception: exits 2 (no sprint line, no reordering) | exception: exits 2 | exception: exits 2 |
 
@@ -2222,10 +2222,10 @@ With `merge.queue: native` (#1466), `gate merge` picks the provider's own queue 
 
 | Verdict | Reason | Meaning |
 |---|---|---|
-| `wait` | `provider-queued` | the PR is in GitHub's merge queue or the GitLab merge train (added now, already in it, or merged by it) |
-| `wait` | `provider-dropped` | the GitLab merge train dropped the MR at its current head; fix the failure and push |
-| `block` | `merge-queue-disabled` | GitHub: the base branch has no merge queue; GitLab: the project has no merge trains |
-| `wait` | `enqueue-failed` | a read or the add failed or was refused; the next run tries again |
+| `wait` | `provider-queued` | the PR is in GitHub's merge queue or the GitLab merge train (added now, already in it, or merged by it; `enqueue-pr` exit 0) |
+| `wait` | `provider-dropped` | the GitLab merge train dropped the MR at its current head (`enqueue-pr` exit 4); fix the failure and push |
+| `block` | `merge-queue-disabled` | GitHub: the base branch has no merge queue; GitLab: the project has no merge trains (`enqueue-pr` exit 3) |
+| `wait` | `enqueue-failed` | a read or the add failed or was refused (`enqueue-pr` exit 1); the next run tries again |
 
 ### Forbidden-files gate
 
