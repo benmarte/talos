@@ -234,6 +234,7 @@
 22 test-merge-queue-932.sh
 15 test-merge-queue-checks-retry.sh
 91 test-merge-queue-ci-candidate.sh
+8 test-merge-queue-conflict-leaves.sh
 50 test-merge-queue-drain.sh
 48 test-merge-queue-generated.sh
 10 test-merge-queue-known-flakes.sh
