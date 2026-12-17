@@ -40,7 +40,7 @@ mq github; set_stub enqueue-pr 0 "Queued PR #12"; gm
 assert_eq "0" "$RC" "AC1 gate merge exits 0"
 assert_eq "verdict=wait
 reason=provider-queued" "$OUT" "AC1 an eligible PR waits with reason=provider-queued"
-assert_eq "1" "$(jc '^vcs enqueue-pr 12$')" "AC1 the journal holds one enqueue-pr 12"
+assert_eq "1" "$(jc '^vcs enqueue-pr 12( --sha [0-9a-f]{40})?$')" "AC1 the journal holds one enqueue-pr 12"
 assert_eq "0" "$(jc '^vcs merge-pr')" "AC1 the journal holds no merge-pr"
 
 # ── AC5 / AC6 / AC8: the enqueue's exit code names the outcome, never a merge ─
