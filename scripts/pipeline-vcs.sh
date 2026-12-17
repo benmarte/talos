@@ -32,7 +32,9 @@
 #                                             github-api, gitlab, azure). Exit 1 and no
 #                                             output when it cannot be resolved (file
 #                                             mode, no lookup), 3 when the lookup was
-#                                             refused. Used by talos.sh to count only
+#                                             refused, 4 when it failed (github: a
+#                                             transport failure, a 5xx, a rate limit;
+#                                             #1497). Used by talos.sh to count only
 #                                             trusted-author markers.
 #   assign-issue <n>                          Assign issue <n> per issues.assignee
 #                                             (#299) only when it has no assignee;
@@ -2583,7 +2585,7 @@ _vcs_shared_valid_login() {
 #   as `_vcs_shared_current_user fail-open _gh_user_login` (a thin REST wrapper
 #   next to the other _gh_* helpers). This
 #   function owns the caching and the check of what came back (#453), and
-#   tells three outcomes apart:
+#   tells four outcomes apart:
 #     ok           the resolver exited 0 and its first line passes
 #                  _vcs_shared_valid_login;
 #     unavailable  it was not looked up: exit 127 (the command is not there) or
@@ -2592,17 +2594,22 @@ _vcs_shared_valid_login() {
 #                  Actions GITHUB_TOKEN or a GitHub App token), or exit 0 with a
 #                  first line that is not a login (the raw error JSON `gh api
 #                  --jq` prints). Never a trusted name.
+#     failed       exit 4: the resolver got no reliable answer (a transport
+#                  failure, a 5xx, a rate limit; #1497), so nothing says whether
+#                  the token would be refused. Never a trusted name.
 #   stdout: the login for `ok`, else the empty string.
 #   exit:   0 for `ok`. Otherwise by mode:
-#           fail-open   0 for `unavailable`, 3 for `refused`. A reader treats
+#           fail-open   0 for `unavailable`, 3 for `refused`, 4 for `failed`
+#                       (a caller that tells no difference treats it as 3;
+#                       talos.sh's spec route fails closed on it). A reader treats
 #                       `unavailable` as "identity unresolved" and degrades
 #                       exactly as an unset markers.trusted_authors already
 #                       does; on 3 it must trust markers.trusted_authors ONLY
 #                       (an empty list rejects every marker), because a refused
 #                       lookup is not the absence of an identity check.
 #                       Best-effort callers (assign-issue) ignore the code.
-#           fail-closed 1 for either (a write that must be made as that user,
-#                       e.g. upsert-pr-comment, refuses).
+#           fail-closed 1 for any of them (a write that must be made as that
+#                       user, e.g. upsert-pr-comment, refuses).
 #
 #   Caching mirrors pipeline-cfg-cache.sh's cfg(): most call sites run
 #   inside a `$(...)` command-substitution subshell, so a bare shell
@@ -2631,6 +2638,8 @@ _vcs_shared_current_user() {
     _cu_out="$(printf '%s\n' "$_cu_out" | head -1 | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     if [ "$_cu_rc" -eq 127 ]; then
       _cu_entry="unavailable:"
+    elif [ "$_cu_rc" -eq 4 ]; then
+      _cu_entry="failed:"
     elif [ "$_cu_rc" -ne 0 ]; then
       _cu_entry="refused:"
     elif [ -z "$_cu_out" ]; then
@@ -2647,6 +2656,7 @@ _vcs_shared_current_user() {
   case "$_cu_entry" in
     ok:?*) printf '%s' "${_cu_entry#ok:}"; return 0 ;;
     refused:*) [ "$_cu_mode" = "fail-open" ] && return 3; return 1 ;;
+    failed:*) [ "$_cu_mode" = "fail-open" ] && return 4; return 1 ;;
     *) [ "$_cu_mode" = "fail-open" ] && return 0; return 1 ;;
   esac
 }
@@ -2656,10 +2666,13 @@ _vcs_shared_current_user() {
 #   cached _vcs_shared_current_user. Exit 0 with the login; 1 when no identity
 #   was resolved (the lookup was not possible); 3 when it ran and was refused
 #   (an Actions GITHUB_TOKEN or a GitHub App token), the same two outcomes the
-#   marker readers tell apart.
+#   marker readers tell apart; 4 when it failed with no reliable answer (a
+#   transport failure, a 5xx, a rate limit; #1497), which talos.sh's spec route
+#   fails closed on instead of trusting markers.trusted_authors alone.
 _vcs_shared_print_current_user() {
   local _pc_user _pc_rc=0
   _pc_user="$(_vcs_shared_current_user fail-open "$@")" || _pc_rc=$?
+  [ "$_pc_rc" -ne 4 ] || return 4
   [ "$_pc_rc" -eq 0 ] || return 3
   [ -n "$_pc_user" ] || return 1
   printf '%s\n' "$_pc_user"
@@ -5941,14 +5954,30 @@ sys.exit(0 if isinstance(page, list) and page and all(isinstance(i, dict) and (i
 _gh_comments() { _gh_pages "$_GH_API/issues/$1/comments?per_page=100"; }
 
 # _gh_user_login -- resolver for _vcs_shared_current_user (#187): GET /user, print
-# .login. Non-zero when the request fails (403 for an Actions GITHUB_TOKEN or a
-# GitHub App token, a rate limit) or the login is missing, null, empty or not a
-# string: that is "refused" (#453, #455) and the marker readers then trust only
-# markers.trusted_authors. One attempt, no exit: a failure is a state.
+# .login. Exit 1 ("refused", #453, #455; the marker readers then trust only
+# markers.trusted_authors) for an HTTP 401, a 403 with none of _gh_once's
+# rate-limit signs (an Actions GITHUB_TOKEN or a GitHub App token), any other
+# 4xx, or a 2xx whose login is missing, null, empty or not a string. Exit 4
+# ("failed", #1497) when no reliable answer came: the transport failed (no
+# status), a 5xx, an HTTP 429, or a 403 that carries a rate-limit sign.
+# One attempt, no exit: a failure is a state.
 _gh_user_login() {
-  local _ul_body _ul_login
+  local _ul_body _ul_login _ul_tmp
+  # _gh_once's state lands in these locals: run in this shell, so its status is
+  # readable, and nothing leaks to the caller. A transport failure sets none.
+  local _GH_STATUS="" _GH_ERR_BODY="" _WR_RETRYABLE="" _WR_RETRY_AFTER="" _WR_RL_SPEC="" _WR_RL_EPOCH=""
   if _ul_login="$(_gh_cache_get user)"; then printf '%s\n' "$_ul_login"; return 0; fi
-  _ul_body="$(_gh_once GET user "$_GH_JSON" "" 2>/dev/null)" || return 1
+  _ul_tmp="$(mktemp)" || return 4
+  if ! _gh_once GET user "$_GH_JSON" "" > "$_ul_tmp" 2>/dev/null; then
+    rm -f "$_ul_tmp"
+    case "$_GH_STATUS" in
+      ''|5[0-9][0-9]) return 4 ;;
+    esac
+    [ -z "$_WR_RETRYABLE" ] || return 4
+    return 1
+  fi
+  _ul_body="$(cat "$_ul_tmp")"
+  rm -f "$_ul_tmp"
   _ul_login="$(printf '%s' "$_ul_body" | python3 -I -c "
 import json, sys
 try:

@@ -477,6 +477,9 @@ reason=ci-failed" "$OUT" "trust: the trusted_authors markers spend the budget"
 trust_setup 3 "" "$(cms "$(mk_cm alice ci-rerun)")"
 gm
 assert_eq "stop reason=trust-unverified" "$OUT" "trust: a refused identity with no trusted_authors stops, never counting blind"
+trust_setup 4 "" "$(cms "$(mk_cm alice ci-rerun)")"
+gm
+assert_eq "stop reason=trust-unverified" "$OUT" "AC6 a failed identity lookup with no trusted_authors stops as a refused one does"
 trust_setup 1 "" "$(cms "$(mk_cm mallory ci-rerun)" "$(mk_cm mallory ci-rerun)")"
 gm
 assert_eq "verdict=wait
@@ -991,6 +994,13 @@ OUT="$(STUB_CURRENT_USER= bash "$CU" current-user 2>/dev/null)"; RC=$?
 assert_eq "3:" "$RC:$OUT" "current-user: an answer with no login is a refused lookup (exit 3, no output)"
 OUT="$(STUB_CURRENT_USER_STATUS=403 bash "$CU" current-user 2>/dev/null)"; RC=$?
 assert_eq "3:" "$RC:$OUT" "current-user: a refused lookup is exit 3 and no output"
+# A lookup that failed for a transient reason is its own outcome, never a refusal.
+for _cu_case in "STUB_CURRENT_USER_STATUS=503|HTTP 503" "STUB_CURRENT_USER_STATUS=429|HTTP 429" \
+  "STUB_GH_AUTH=0 GITHUB_TOKEN=stub-token STUB_CURL_FAIL_RC=7|a curl transport failure"; do
+  # shellcheck disable=SC2086 # the case's assignments split into env's arguments
+  OUT="$(env ${_cu_case%%|*} bash "$CU" current-user --repo acme/widget 2>/dev/null)"; RC=$?
+  assert_eq "4:" "$RC:$OUT" "AC1 current-user: ${_cu_case#*|} on GET /user is a failed lookup (exit 4, no output)"
+done
 
 # ── (d) usage and environment ────────────────────────────────────────────────
 reset_stubs
