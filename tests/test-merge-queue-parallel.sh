@@ -197,6 +197,21 @@ assert_eq "5" "$(grep -c . "$STUB_DIR/snap")" "AC7 five candidates are on origin
 assert_eq "a11.txt a12.txt a13.txt a14.txt a15.txt |0|0" "$(merged_files)|$(jc '^vcs merge-pr 16 ')|$(left_branches)" \
   "AC7 PRs 11-15 merge, PR 16 stays queued, no branch is left"
 
+# ── #1521: queue_batch_pass times each candidate from its own push ───────────
+# slow_first <s>: the first check read sleeps <s> seconds; every read is green.
+slow_first() { rm -f "$STUB_DIR/slow1"; checks_hook; printf '[ -f "$d/slow1" ] || { : > "$d/slow1"; sleep %s; }\n' "$1" >> "$STUB_DIR/hook.ref-checks-required"; }
+pass_dur() { journal | sed -n "s/^hooks post_stage queue_batch_pass orchestrator $1 .*--duration-s \([0-9]*\).*/\1/p"; }
+q_reset; q_cfg ', "queue_parallel": 2'; q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; slow_first 3
+qr
+D="$(pass_dur 42)"
+if [ "${D:-0}" -ge 2 ]; then pass "AC1 the adopted speculative candidate's duration_s counts from its own push"
+else fail "AC1 the adopted speculative candidate's duration_s counts from its own push" "duration_s=${D:-none} out=$(tr '\n' '|' <<< "$OUT")"; fi
+q_reset; q_cfg; q_pr 11 41 a11.txt; slow_first 3
+qr
+D="$(pass_dur 41)"
+if [ "${D:-0}" -ge 2 ]; then pass "AC3 unset: a candidate the pass pushed is timed from that push"
+else fail "AC3 unset: a candidate the pass pushed is timed from that push" "duration_s=${D:-none} out=$(tr '\n' '|' <<< "$OUT")"; fi
+
 # ── AC3: unset: one candidate at a time ──────────────────────────────────────
 q_reset; q_cfg; q_three; checks_hook
 qr
