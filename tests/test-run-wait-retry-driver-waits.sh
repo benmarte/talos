@@ -30,7 +30,7 @@ QA='action=dispatch stage=qa pr=12 issue=9'
 VAL='action=dispatch stage=validator issue=9'
 fx() {  # $@ = the next answers
   reset_stubs; LEASE_RESET
-  cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "merge": {"required_checks": ["ci"]}, "roles": {"validator": true, "qa": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900, "qa_mode": "ci"}}'
+  cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "merge": {"required_checks": ["ci"]}, "pr": {"draft": false},"roles": {"validator": true, "qa": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900, "qa_mode": "ci"}}'
   printf '%s\n' "$@" > "$STUB_DIR/next.seq"
   printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
 }

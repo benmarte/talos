@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): `talos.sh run --wait-retry` (or `run.on_wait: retry`) now also sleeps and asks `next` again on the driver's own `base-synced` and `ci-pending` waits instead of exiting.
 - feat(queue): each queued PR's one queue comment is edited in place with its position and state (queued, building with the candidate's CI link, merged, or ejected and why), and `talos.sh queue status` prints position, PR, state and candidate per queued PR.
 - feat(queue): `merge.queue_parallel` (default 1) lets `queue run` test up to N candidates at once, each on top of the ones ahead; a failing one drops and rebuilds only those behind it.
 - fix(run): under `merge.queue: talos`, a `talos.sh run` without `--issue` now goes on to its next pass after a queue pass that merged, instead of ending on its `stop queue` line.
