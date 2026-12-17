@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(ui): the dashboard server no longer idle-exits under an open hidden tab, a page retries a lost server and resumes by itself, and `talos.sh ui` shares the status line's start lock so concurrent starts leave one server.
+- fix(spec): `spec-check` reads id ranges (`AC5-6`), file names that end a sentence and wrapped criterion lines correctly in its `criterion-multi-file` check.
 - feat(queue): each queued PR's one queue comment is edited in place with its position and state (queued, building with the candidate's CI link, merged, or ejected and why), and `talos.sh queue status` prints position, PR, state and candidate per queued PR.
 - feat(queue): `merge.queue_parallel` (default 1) lets `queue run` test up to N candidates at once, each on top of the ones ahead; a failing one drops and rebuilds only those behind it.
 - fix(run): under `merge.queue: talos`, a `talos.sh run` without `--issue` now goes on to its next pass after a queue pass that merged, instead of ending on its `stop queue` line.

@@ -244,9 +244,12 @@
 #       file`, any case); every test criterion's file is on the `Tests:` line.
 #       Other sections (Files likely to change) are not scanned (#752).
 #       criterion-multi-file (#1479): the `Tests:` paths named on a (test)/(same)
-#       criterion's own line, or on a line outside the `Tests:` block that names
-#       that one id and no other. A path is named in full, or by a basename no
-#       other `Tests:` path shares. Two or more for one id is refused.
+#       criterion's own line, its indented continuation lines (up to the next
+#       checkbox, blank or unindented line), or a line outside the `Tests:`
+#       block that names that one id and no other; an id range (`AC1-2`,
+#       `AC1-AC3`, en dash too) names every id in it. A path is named in full,
+#       or by a basename no other `Tests:` path shares, also when `.,:;` end
+#       the sentence after it. Two or more for one id is refused.
 #       No id-collision refusal (#1303, was #975): a criterion is a case inside the
 #       feature's existing test, so a `Tests:` file that already labels `AC<n>` is
 #       the normal shape, not a fault. A collision is a scope question and belongs
@@ -1044,12 +1047,26 @@ paths = sys.argv[3:]
 bases = [p.rsplit('/', 1)[-1] for p in paths]
 def named(path, base, text):
     names = [path] if bases.count(base) > 1 else [path, base]
-    return any(re.search(r'(?<![A-Za-z0-9_./-])' + re.escape(n) + r'(?![A-Za-z0-9_./-])', text) for n in names)
-ids = [set(re.findall(r'(?<![A-Za-z0-9_])AC[0-9]+(?![A-Za-z0-9_])', ln)) for ln in lines]
+    return any(re.search(r'(?<![A-Za-z0-9_./-])' + re.escape(n) + r'(?![A-Za-z0-9_/-]|[.][A-Za-z0-9_/-])', text) for n in names)
+def line_ids(ln):
+    found = set()
+    for a, b in re.findall(r'(?<![A-Za-z0-9_])AC([0-9]+)(?:[-–](?:AC)?([0-9]+))?(?![A-Za-z0-9_])', ln):
+        found.add('AC' + a)
+        if b:  # AC<n>-<m> is every id from n to m (capped: the spec is issue text)
+            found.add('AC' + b)
+            found.update('AC%d' % k for k in range(int(a), min(int(b), int(a) + 100)))
+    return found
+def wrapped(i):
+    for k in range(i + 1, len(lines)):
+        if not lines[k][:1].isspace() or not lines[k].strip() or _BOX.match(lines[k]):
+            return
+        yield k
+ids = [line_ids(ln) for ln in lines]
 for aid, kind, i, _, _ in parse_criteria(lines)[0]:
     if kind not in ('test', 'same'):
         continue
-    own = [ln for k, ln in enumerate(lines) if k == i or (k not in block and ids[k] == {aid})]
+    more = set(wrapped(i))
+    own = [ln for k, ln in enumerate(lines) if k == i or (k not in block and (k in more or ids[k] == {aid}))]
     hit = [p for p, b in zip(paths, bases) if any(named(p, b, ln) for ln in own)]
     if len(hit) > 1:
         print('%s names %d Tests: files (%s)' % (aid, len(hit), ', '.join(hit)))
