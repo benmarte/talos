@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(prompt): every developer render (first shape or fix round) removes `.talos/developer-pr-<N>.body` from the checkout it renders in, so `create-pr` and `edit-pr-body` can no longer send a PR body left by an earlier attempt; a symlinked `.talos` is not followed and other roles' renders and files are untouched.
 - fix(queue): under `merge.queue_ci: candidate` on a protected base, every `gate merge` under the Talos queue prints `note reason=queue-ci-protected base=<base>` again, a gate ending `draft-pr` or `ci-pending` too, not only the one that enqueues; the QA prompt now says the PR is a draft during QA and its own checks pass before it is queued.
 - test: `tests/test-docs-links.sh` keeps the parentheses of a code-formatted link label, so a label like `` `f(x)` `` is compared with its heading as written, while a code span's brackets and parentheses still form no link; its backticked fixture lines sit in variables so the test parses on bash 3.2; `scripts/` is unchanged (#1564)
 - feat(retro): the developer's fix-round `FINDING` marker can carry a cause from a fixed list (`spec-gap`, `missed-case`, `two-sources-of-truth`, `test-gap`, `environment`, `false-alarm`), a new `fixed` marker lets a fixed finding carry one too, the `finding_outcome` event records it as `cause`, and `talos.sh retro` (text and `--json`) counts blocking findings per cause with the issues behind each.

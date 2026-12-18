@@ -428,6 +428,29 @@ render developer --issue 4
 text="$(body)"; drop
 assert_not_contains "$text" "Fix round:" "a first-shape developer prompt has no fix-round line"
 
+# A developer render removes the issue's PR body left by an earlier dispatch, and nothing else.
+st() { if [ -L "$1" ] || [ -e "$1" ]; then cat "$1" 2>/dev/null || echo dangling; else echo absent; fi; }
+B="$SANDBOX/.talos/developer-pr-1568.body"
+mkdir -p "$SANDBOX/.talos"
+printf 'old\n' > "$B"; printf 'other\n' > "$SANDBOX/.talos/developer-pr-1569.body"; printf 'K=1\n' > "$SANDBOX/.talos/env"
+render developer --issue 1568
+assert_eq "0 1 absent" "$RC $(grep -c '^prompt_file=' "$OUT") $(st "$B")" "AC1 a first-shape developer render exits 0, prints prompt_file= and removes the left-over body"
+drop
+assert_eq "other K=1" "$(st "$SANDBOX/.talos/developer-pr-1569.body") $(st "$SANDBOX/.talos/env")" "AC3 another issue's body and .talos/env stay byte-identical"
+printf 'old\n' > "$B"
+render developer --issue 1568 --pr 9 --shape fix-round --prior-file "$F_PRIOR"; drop
+assert_eq "0 absent" "$RC $(st "$B")" "AC2 a fix-round developer render removes the left-over body"
+printf 'current\n' > "$B"
+for r in "pm --issue 1568" "qa --issue 1568 --pr 9 --prior-file $F_PRIOR" "reviewer --issue 1568 --pr 9"; do
+  # shellcheck disable=SC2086
+  render $r; drop
+  assert_eq "0 current" "$RC $(st "$B")" "AC4 a ${r%% *} render keeps the current dispatch's body"
+done
+rm -rf "${SANDBOX:?}/.talos"; mkdir -p "$SANDBOX/lnk"; printf 'old\n' > "$SANDBOX/lnk/developer-pr-1568.body"; ln -s lnk "$SANDBOX/.talos"
+render developer --issue 1568; drop
+assert_eq "0 old" "$RC $(st "$SANDBOX/lnk/developer-pr-1568.body")" "AC5 a symlinked .talos is not followed and the render exits 0"
+rm -f "$SANDBOX/.talos"
+
 # ── (e) the contract ──────────────────────────────────────────────────────────
 reset_cfg
 render pm --issue 4
