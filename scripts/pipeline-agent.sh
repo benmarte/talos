@@ -2027,15 +2027,19 @@ _tmo() {
 # The default allowlist (rule grammar: https://code.claude.com/docs/en/permissions,
 # `Bash(<prefix>:*)` = the prefix and anything after it; each shell subcommand of a
 # compound command must match on its own):
-#   every role  Read Glob Grep; the pipeline-*.sh and talos.sh scripts that exist in
-#               this install, by name, as scripts/X, ./scripts/X and <install>/X (a
-#               script the repo ships under another name is not allowed); read-only git
+#   every role  Read Glob Grep; but for the judges, the pipeline-*.sh and talos.sh
+#               scripts that exist in this install, by name, as scripts/X,
+#               ./scripts/X and <install>/X (a script the repo ships under another
+#               name is not allowed); read-only git
 #   developer   + Edit Write Bash(git:*) + the verify commands
 #   validator, qa  + the verify commands (they reproduce and run the tests)
 #   docs        + Edit Write. It commits through `pipeline-worktree.sh commit-docs`
 #               (#607), a script already on the list: a `git add` / `git commit` /
 #               `git push` rule would act on whatever branch is checked out, the
 #               base branch included, and the verb checks the PR's head branch first
+#   scorer, retro  Read Glob Grep only (#1580): no scripts, no git, no verify
+#               commands. A judge gets its data in the prompt and its calling script
+#               makes every write, so an injected line finds nothing to run
 # A verify command becomes `Bash(<command>:*)` only when it is plain words (letters,
 # digits and . / _ = : @ % + - and spaces): anything else cannot be said as a prefix
 # rule without widening it, so it is skipped with a warning (that names its position,
@@ -2175,23 +2179,30 @@ _claude_perm_build() {
   _rules=(Read Glob Grep)
   _home="$(cd "$HOME" 2>/dev/null && pwd)"
   _cp_safe_path "$_home" || _home=""
-  for _f in "$SCRIPT_DIR"/pipeline-*.sh "$SCRIPT_DIR"/talos.sh; do
-    [ -f "$_f" ] || continue
-    _n="${_f##*/}"
-    case "$_n" in *[!A-Za-z0-9._-]*) continue ;; esac
-    _rules+=("Bash(bash scripts/$_n:*)" "Bash(bash ./scripts/$_n:*)")
-    for _d in "${_dirs[@]}"; do
-      _cp_safe_path "$_d" || continue
-      _rules+=("Bash(bash $_d/$_n:*)")
-      # An agent writes the install as ~/.talos/scripts/X; the rule matches the command text.
-      if [ -n "$_home" ]; then
-        case "$_d" in "$_home"/*) _rules+=("Bash(bash ~${_d#"$_home"}/$_n:*)") ;; esac
-      fi
-    done
-  done
-  _rules+=("Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"
-           "Bash(git rev-parse:*)" "Bash(git ls-files:*)"
-           "Bash(git branch)" "Bash(git branch --show-current)" "Bash(git branch --list:*)")
+  # The judges (scorer, retro) read only (#1580): their data is in the prompt and
+  # their calling scripts make every write.
+  case "$ROLE" in
+    scorer | retro) ;;
+    *)
+      for _f in "$SCRIPT_DIR"/pipeline-*.sh "$SCRIPT_DIR"/talos.sh; do
+        [ -f "$_f" ] || continue
+        _n="${_f##*/}"
+        case "$_n" in *[!A-Za-z0-9._-]*) continue ;; esac
+        _rules+=("Bash(bash scripts/$_n:*)" "Bash(bash ./scripts/$_n:*)")
+        for _d in "${_dirs[@]}"; do
+          _cp_safe_path "$_d" || continue
+          _rules+=("Bash(bash $_d/$_n:*)")
+          # An agent writes the install as ~/.talos/scripts/X; the rule matches the command text.
+          if [ -n "$_home" ]; then
+            case "$_d" in "$_home"/*) _rules+=("Bash(bash ~${_d#"$_home"}/$_n:*)") ;; esac
+          fi
+        done
+      done
+      _rules+=("Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"
+               "Bash(git rev-parse:*)" "Bash(git ls-files:*)"
+               "Bash(git branch)" "Bash(git branch --show-current)" "Bash(git branch --list:*)")
+      ;;
+  esac
   case "$ROLE" in
     developer) _rules+=(Edit Write "Bash(git:*)") ;;
     docs) _rules+=(Edit Write) ;;
