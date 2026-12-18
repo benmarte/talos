@@ -2689,13 +2689,14 @@ _vcs_shared_current_user() {
 #   call (#1532), so their resolvers tell "failed" from "refused" as
 #   _gh_user_login does. Success: <cmd>'s stdout, exit 0. Failure: its stderr
 #   passes through and the exit is 127 (not there), 4 (no reliable answer:
-#   stderr names a 5xx, a 429 or rate limit (_RETRY_STDERR_PATTERN), a timeout
-#   or a connection error, or the call timed out, 124) or 1 (refused: a 401,
-#   not signed in, the rest).
+#   stderr names a 5xx, a 429 or rate limit (_RETRY_STDERR_PATTERN), a timeout,
+#   a connection error or a connection dropped mid-response (`unexpected EOF`,
+#   a bare `: EOF` at line end), or the call timed out, 124) or 1 (refused: a
+#   401, a 403, a 404, not signed in, the rest).
 _vcs_identity_run() {
   local _ir_err _ir_out _ir_rc=0
-  local _ir_re='HTTP 5[0-9]{2}|\(5[0-9]{2}\)|internal server error|bad gateway|service unavailable|gateway time-?out|timed out|timeout|deadline exceeded|connection (refused|reset|aborted|error)|connectionerror|max retries exceeded|could not resolve|no such host|name resolution|network is unreachable'
-  _ir_err="$(mktemp)" || return 4
+  local _ir_re='HTTP 5[0-9]{2}|\(5[0-9]{2}\)|internal server error|bad gateway|service unavailable|gateway time-?out|timed out|timeout|deadline exceeded|connection (refused|reset|aborted|error)|connectionerror|max retries exceeded|could not resolve|no such host|name resolution|network is unreachable|unexpected eof|: eof$'
+  _ir_err="$(mktemp "${TMPDIR:-/tmp}/talos-ir.XXXXXX")" || return 4
   _ir_out="$("$@" 2>"$_ir_err")" || _ir_rc=$?
   if [ "$_ir_rc" -eq 0 ]; then
     rm -f "$_ir_err"
