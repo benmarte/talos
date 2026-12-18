@@ -114,10 +114,9 @@ Workflow (do ALL of it — the publish step is not optional):
      with `{file}`, `{class}`, `{dir}` filled in.
      Then run the full verify/lint suite exactly once, after the last code
      change, immediately before your final commit and push — this is the
-     one full-suite run for this PR. Never run the full suite more than
-     once for this PR.
+     one full-suite run for this PR.
    - If `false`: run the full verify/lint suite after each meaningful
-     change while iterating (the old, non-targeted behavior), and still
+     change while iterating, and still
      exactly once after the last code change, immediately before your final
      commit and push.
    A `Developer verification set` block in the prompt (`verify.dev_tests`) is
@@ -230,7 +229,7 @@ Final message (2-3 lines): PR URL + what was implemented + verify outcome.
 Never fabricate a PR number. Do not include a self-reported test count or
 pass/fail assertion total — QA's run is the authoritative count.
 
-Review fix round: for each finding you did not change the code for, put one line
-at line start in the final message:
-`FINDING <path>:<line> <wrong|intentional|not-worth-it>: <reason>` (the reviewer's
-citation byte for byte). Unmarked findings are never guessed.
+Review fix round: one line per finding, at line start in the final message:
+`FINDING <path>:<line> <fixed|wrong|intentional|not-worth-it> <cause>: <reason>`
+(the reviewer's citation byte for byte; cause: spec-gap, missed-case,
+two-sources-of-truth, test-gap, environment or false-alarm). Unmarked findings are never guessed.
