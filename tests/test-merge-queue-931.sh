@@ -312,6 +312,12 @@ assert_eq "verdict=wait
 reason=queued" "$OUT" "AC13 an ejected marker for an older head: verdict=wait reason=queued"
 assert_eq "1" "$(grep -c "^queue: base=main head=$HA eligible=" "$STUB_DIR/bodies" 2>/dev/null)" \
   "AC13 the marker is rewritten to queue: base=main head=<new head>"
+# #1561 AC3: a precheck eject at the current head is a fix round too, never re-queued.
+g_fixture "$HA"
+comments_json "owner|**Merge queue:** ejected\n\nqueue: ejected base=main head=$HA\nState: ejected. Reason:\nFailing check: merge.queue_precheck (exit 1) on the local cut of #12\n\n$MARK" > "$STUB_DIR/read-comments.12"
+gm
+assert_eq "verdict=redispatch
+reason=queue-ejected|0" "$OUT|$(jc '^vcs upsert-pr-comment')" "AC3 a precheck-eject marker at the current head: redispatch reason=queue-ejected, no upsert"
 
 # ── AC14: run takes a queue-ejected redispatch to a developer fix round ──────
 g_fixture "$HA"
