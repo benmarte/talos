@@ -864,9 +864,12 @@ finding_outcome() {
   done
   [ -n "$pr" ] && [ -n "$prev" ] && [ -n "$now" ] || { _hooks_usage; exit 2; }
   out="$(TALOS_FO_ROLE="$role" TALOS_FO_ISSUE="$issue" TALOS_FO_PR="$pr" \
-    TALOS_FO_PREV="$prev" TALOS_FO_NOW="$now" TALOS_FO_REPLY="$reply" python3 -I -c '
-import datetime, json, os, re
+    TALOS_FO_PREV="$prev" TALOS_FO_NOW="$now" TALOS_FO_REPLY="$reply" TALOS_FO_SCRIPTS="$SCRIPT_DIR" python3 -I -c '
+import datetime, json, os, re, sys
 e = os.environ
+sys.dont_write_bytecode = True  # no __pycache__ in the install
+sys.path.insert(0, e["TALOS_FO_SCRIPTS"])
+import talos_events
 def read(path):
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -880,7 +883,7 @@ def findings(lines):
 prev = findings(read(e["TALOS_FO_PREV"]))[:20]
 cited = {path for path, _, _ in findings(read(e["TALOS_FO_NOW"]))}
 known = {cit for _, cit, _ in prev}
-CAUSES = ("spec-gap", "missed-case", "two-sources-of-truth", "test-gap", "environment", "false-alarm")
+CAUSES = talos_events.FINDING_CAUSES
 marks = {}
 if e["TALOS_FO_REPLY"]:
     for ln in read(e["TALOS_FO_REPLY"]):

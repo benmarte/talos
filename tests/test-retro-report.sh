@@ -7,6 +7,7 @@
 #   AC4 no file written, no provider call, no runner CLI on PATH
 # AC5 is prose (docs/reference.md, README.md, CHANGELOG.md).
 # #1555 AC4: blocking findings counted by their fixed-list cause.
+# #1575 AC13: the counted causes are talos_events.FINDING_CAUSES.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -186,6 +187,16 @@ retro --json
 assert_eq "null" "$(jget 'd["finding_causes"]')" "AC4 no listed cause gives finding_causes null"
 retro
 assert_contains "$OUT" "finding causes: unrecorded" "AC4 text says unrecorded"
+
+# #1575 AC13: the counted causes are talos_events.FINDING_CAUSES
+XS="$SANDBOX/out/xscripts"; rm -rf "$XS"; cp -R "$TALOS_ROOT/scripts" "$XS"
+python3 -I -c '
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("\"false-alarm\")\n", "\"false-alarm\", \"extra-cause\")\n", 1))' "$XS/talos_events.py"
+fresh; fo "$NEW" 7 wrong ', "cause": "extra-cause"'
+OUT="$(bash "$XS/talos.sh" retro --json 2>"$SANDBOX/out/err" </dev/null)"
+assert_eq '[["extra-cause", 1, [7]]]' "$(jget '[[c["cause"], c["count"], c["issues"]] for c in d["finding_causes"] or []]')" "AC13 a cause added only to talos_events.FINDING_CAUSES is counted"
 
 # ── AC4 ──────────────────────────────────────────────────────────────────────
 # every path under the sandbox (the repo, its git dir, HOME, TMPDIR), a file with

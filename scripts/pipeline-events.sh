@@ -1318,8 +1318,9 @@ for rec in records:
             add(total[1], rec.get("issue"), n)
 
 # Blocking findings by cause (#1555): every finding_outcome inside the window whose
-# cause is on the fixed list; any other cause (none, null, a hand edit) is skipped.
-CAUSES = ("spec-gap", "missed-case", "two-sources-of-truth", "test-gap", "environment", "false-alarm")
+# cause is on the fixed list, talos_events.FINDING_CAUSES; any other cause (none,
+# null, a hand edit) is skipped.
+CAUSES = talos_events.FINDING_CAUSES
 causes = {}
 for rec in window:
     cause = rec.get("cause")
