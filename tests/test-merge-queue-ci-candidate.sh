@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # test-merge-queue-ci-candidate.sh -- merge.queue_ci (#1081): under `merge.queue: talos`
-# with `merge.queue_ci: candidate` a reviewed PR joins the queue as a draft with no CI
-# run of its own, and the candidate's CI is the one gate for every member. Tests are
+# with `merge.queue_ci: candidate` QA runs on the draft with no CI run, and the
+# candidate's CI is the batch gate for every member. Tests are
 # named by the spec's criterion id.
-#   AC1  gate merge enqueues a draft with no CI run; queue_enqueue carries ci=candidate
-#   AC2  routing keeps the PR a draft; queue run: ready-pr, merge-pr, cancel-pr-runs
+#   AC1  gate merge: a red PR CI is handled as today (the enqueue rule itself is
+#        tests/test-merge-queue-ci-candidate-gates.sh's: own checks green first)
+#   AC2  routing runs QA on the draft, then the ready stage; queue run: ready-pr,
+#        merge-pr, cancel-pr-runs for a member still a draft
 #   AC3  the QA prompt and post-approval qa
 #   AC4  the effective value (pipeline-draft-check.sh queue-ci, talos.sh env)
 #   AC5  base-protection answers checks-bypass (gh and curl legs)
@@ -130,6 +132,23 @@ gate_fix() {
   printf '4' > "$STUB_DIR/pr-ci-runs.12.out"
 }
 gm() { rm -f "$STUB_DIR/journal"; OUT="$(bash "$GQ/talos.sh" gate merge 12 42 </dev/null 2>"$ERR")"; RC=$?; }
+# nxt <queue-ci> <labels, comma-joined> [ready [<pr-checks-required rc>]]: pipeline-next.py's
+# stage for PR 9, a draft unless `ready`.
+nxt() {
+  python3 -I -c '
+import importlib.util, sys
+sys.dont_write_bytecode = True
+s = importlib.util.spec_from_file_location("pn", sys.argv[1])
+m = importlib.util.module_from_spec(s)
+s.loader.exec_module(m)
+m.opts = {"pr-draft": "true", "queue-ci": sys.argv[2], "merge-auto": "true", "required-checks": "yes"}
+m.listed_draft = {9: sys.argv[4] != "ready"}
+m.vcs = lambda *a: (int(sys.argv[5]) if a[0] == "pr-checks-required" else 0, "", "")
+print(m.next_stage(9, set(x for x in sys.argv[3].split(",") if x), set(), {"qa", "docs", "reviewer", "security"}))' \
+    "$TALOS_ROOT/scripts/pipeline-next.py" "$1" "$2" "${3:-draft}" "${4:-0}"
+}
+# tests/test-merge-queue-ci-candidate-gates.sh sources this file for the fixture alone.
+[ -z "${QC_FIXTURE_ONLY:-}" ] || return 0
 
 # ── AC4: the effective value ─────────────────────────────────────────────────
 # qci: pipeline-draft-check.sh queue-ci over the stubbed provider; OUT is stdout, ERRTXT stderr.
@@ -167,18 +186,9 @@ for v in - pr; do
   assert_eq "pr||0" "$OUT|$ERRTXT|$(bp_calls)" "AC4 merge.queue_ci '$v': pr, silent, no protection read"
 done
 
-# ── AC1: a draft with every approval and no CI run is queued ─────────────────
-gate_fix draft 2
-gm
-assert_eq "verdict=wait" "$(line1)" "AC1 candidate: a draft PR with no CI run answers verdict=wait"
-assert_line "AC1 candidate: reason=queued" "reason=queued"
-assert_eq "1" "$(jc '^vcs upsert-pr-comment 12 ')" "AC1 candidate: the queue marker is written"
-assert_eq "1" "$(jc "^hooks post_stage queue_enqueue orchestrator 42 --pr 12 --sha $HEAD12 --ci candidate")" "AC1 candidate: queue_enqueue carries ci=candidate"
-assert_eq "0" "$(jc '^vcs (ready-pr|draft-pr) ')" "AC1 candidate: no stage marks the PR ready"
-assert_not_contains "$OUT" "ci-pending" "AC1 candidate: no ci-pending wait"
-assert_not_contains "$OUT" "draft-pr" "AC1 candidate: no draft redispatch"
-# A red required check that did run on the PR head is handled as today.
-gate_fix draft 1
+# ── AC1: candidate: a red PR CI ──────────────────────────────────────────────
+# A red required check on the PR head is handled as today.
+gate_fix ready 1
 printf 'pr-checks-required: failed: unit\n' > "$STUB_DIR/pr-checks-required.12.err"
 gm
 assert_line "AC1 candidate: a red PR CI is handled as today (a re-run), not queued" "reason=ci-rerun"
@@ -202,29 +212,16 @@ for v in - pr; do
   assert_eq "1" "$(jc "^hooks post_stage queue_enqueue orchestrator 42 --pr 12 --sha $HEAD12 --ci pr")" "AC6 merge.queue_ci '$v': queue_enqueue carries ci=pr"
 done
 
-# ── AC2: routing keeps the PR a draft; the queue marks it ready only to merge ─
-nxt() {  # <queue-ci> <labels, comma-joined>: pipeline-next.py's stage for draft PR 9
-  python3 -I -c '
-import importlib.util, sys
-sys.dont_write_bytecode = True
-s = importlib.util.spec_from_file_location("pn", sys.argv[1])
-m = importlib.util.module_from_spec(s)
-s.loader.exec_module(m)
-m.opts = {"pr-draft": "true", "queue-ci": sys.argv[2], "merge-auto": "true"}
-m.listed_draft = {9: True}
-m.vcs = lambda *a: (0, "", "")
-print(m.next_stage(9, set(x for x in sys.argv[3].split(",") if x), set(), {"qa", "docs", "reviewer", "security"}))' \
-    "$TALOS_ROOT/scripts/pipeline-next.py" "$1" "$2"
-}
+# ── AC2: routing: QA on the draft, then the ready stage; queue run ──────────
 NOQA="docs:done,review:approved,security:approved"
 assert_eq "qa" "$(nxt candidate "$NOQA")" "AC2 candidate: a draft with every approval but qa goes to QA, on the draft"
-assert_eq "merge" "$(nxt candidate "$NOQA,qa:pass")" "AC2 candidate: a draft with every approval current goes to the merge gate, not the ready wait"
+assert_eq "ready" "$(nxt candidate "$NOQA,qa:pass")" "AC2 candidate: a draft with every approval current is the ready stage"
 assert_eq "ready" "$(nxt pr "$NOQA")" "AC6 key unset or pr: a draft with the other approvals is the ready stage (ready-pr comes before QA)"
 assert_eq "ready" "$(nxt '' "$NOQA,qa:pass")" "AC6 an empty option reads as pr: the ready stage"
 
 q_reset; q_three
 qr
-assert_eq "verdict=merged" "$(line1)" "AC2 candidate: the queue merges the three drafts"
+assert_eq "verdict=merged" "$(line1)" "AC2 candidate: the queue merges three members still drafts"
 assert_eq "ready-pr 11>merge-pr 11>cancel-pr-runs 11>ready-pr 12>merge-pr 12>cancel-pr-runs 12>ready-pr 13>merge-pr 13>cancel-pr-runs 13" \
   "$(order 'ready-pr|merge-pr|cancel-pr-runs')" "AC2 each member: ready-pr, then merge-pr, then cancel-pr-runs, in queue order"
 assert_eq "0" "$(jc '^vcs draft-pr ')" "AC2 no member is put back to a draft"
