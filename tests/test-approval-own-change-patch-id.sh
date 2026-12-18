@@ -210,8 +210,22 @@ commit_at "$B" "pr: app" eval 'lines pr l12 > app.yml'; M="$(git rev-parse HEAD)
 commit_at "$B" "base: lands app plus more" eval 'lines pr base > app.yml'
 git update-ref refs/remotes/origin/main "$(git rev-parse HEAD)"
 git checkout -q --detach "$M"; git merge -q --no-edit origin/main >/dev/null 2>&1
+assert_eq "$M $(git rev-parse origin/main)" "$(git rev-list --parents -n 1 HEAD | cut -d' ' -f2-)" \
+  "AC4 setup: the merge moved HEAD off the marker onto origin/main"
 out="$(check "$(git rev-parse HEAD)" "$M")"; rc=$?
 assert_exit_code 0 "$rc" "AC5 a base that landed the PR's change plus more keeps the approval"
 assert_not_contains "$out" "STALE" "AC5 no STALE line"
+
+# The base lands the PR's exact change: app.yml is the same at the marker and the
+# head, so only base_moved brings it to the merge-tree filter.
+commit_at "$B" "pr: app" eval 'lines pr l12 > app.yml'; M="$(git rev-parse HEAD)"
+commit_at "$B" "base: lands app exactly" eval 'lines pr l12 > app.yml'
+git update-ref refs/remotes/origin/main "$(git rev-parse HEAD)"
+git checkout -q --detach "$M"; git merge -q --no-edit origin/main >/dev/null 2>&1
+assert_eq "moved|" "$([ "$(git rev-parse HEAD)" != "$M" ] && echo moved)|$(git diff --name-only "$M" HEAD -- app.yml)" \
+  "AC3 setup: HEAD left the marker and app.yml is unchanged since it"
+out="$(check "$(git rev-parse HEAD)" "$M")"; rc=$?
+assert_exit_code 0 "$rc" "AC3 a base that landed the PR's exact change keeps the approval"
+assert_not_contains "$out" "STALE" "AC3 exact change: no STALE line"
 
 finish
