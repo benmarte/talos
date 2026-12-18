@@ -5848,7 +5848,7 @@ _talos_prompt_role() {
         _talos_pv VERIFY_TIMEOUT_LINE "Verify timeout: $_v ms; CI wait budget: $(cfg verify.ci_wait_s) seconds"
       fi
       if [ "$_draft" -eq 1 ]; then
-        _talos_pv DRAFT_PR_LINE "Open the PR as a DRAFT: bash $SCRIPT_DIR/pipeline-vcs.sh create-pr <branch> \"\$PR_TITLE\" \"\$BODY_FILE\" --draft"
+        _talos_pv DRAFT_PR_LINE "Open the PR as a DRAFT: bash $SCRIPT_DIR/pipeline-vcs.sh create-pr <branch> - .talos/developer-pr-<N>.body --draft <<'TALOS_<rand>' (the title on the next line, then the closing delimiter, as in step 7; the title is never a shell word or quoted)"
       else
         _talos_pv DRAFT_PR_LINE ""
       fi
@@ -9980,13 +9980,15 @@ _talos_run_dispatch() {
   # routing ends the run on the environment stop. A first-round developer whose
   # PR is already open did the work (as in the #1189 branch above): that PR is
   # the outcome, recorded below as PR_OPENED with its #747 red check, never a
-  # second developer on finished work. An open-PR list it cannot read proves
-  # nothing new, so no re-dispatch (it could open a second PR): the block stands.
+  # second developer on finished work. An open-PR list it cannot read, before
+  # the stage or after it, proves nothing new, so no re-dispatch (it could open
+  # a second PR): the block stands.
+  # The check runs on the re-dispatch too, so a PR that one opens is recorded.
   _np=""
-  if [ "$_v" = BLOCKED ] && [ "$_env_retry" -ne 1 ] \
+  if [ "$_v" = BLOCKED ] \
      && grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | grep -q '^BLOCKED: environment:' \
-     && [ "$_role" = developer ] && [ -z "$_pr" ] && [ "$_o0ok" -eq 1 ]; then
-    if _np="$(_run_new_pr "$_n" "$_o0")"; then
+     && [ "$_role" = developer ] && [ -z "$_pr" ]; then
+    if [ "$_o0ok" -eq 1 ] && _np="$(_run_new_pr "$_n" "$_o0")"; then
       [ -z "$_np" ] || _v="PR_OPENED $_np"
     else
       _np="unproven"; _talos_warn environment-retry-pr-unproven "issue=$_n"
