@@ -2450,8 +2450,11 @@ _talos_queue_states() {
   [ -z "$_QR_RLOCK" ] || [ -n "$_QR_RLOCK_SHA" ] || return 0
   _TALOS_RL_MODE=""
   while read -r _p _qh _qe _br <&6; do
-    # A PR skipped for a moved head (#1314) is left as it is.
-    { [ -n "$_p" ] && [[ "$_QR_SKIP" != *" $_p "* ]]; } || continue
+    # A PR skipped for a moved head (#1314) is left as it is. One merged by this
+    # invocation (#1551) is never counted: its `merged.` write may have failed, so
+    # its comment can still say building, and _QROWS (or a stale reload) still
+    # lists it; counting it would rewrite it to queued and shift every PR behind.
+    { [ -n "$_p" ] && [[ "$_QR_SKIP" != *" $_p "* ]] && [[ "$_QR_MERGED" != *" $_p "* ]]; } || continue
     _talos_queue_read "$_p" state || continue
     case "$_QS" in "ok $_QR_BASE $_qh "*) ;; *) continue ;; esac
     case "$_QSS" in "merged "*) continue ;; esac
@@ -2747,6 +2750,8 @@ _QR_GENFAIL=" "
 # _talos_queue_recheck). Reset at the start of every pass, so a later pass may
 # take a skipped PR at its new head.
 _QR_SKIP=" "
+# #1551: the PRs this invocation merged (" 11 "), set right after each merge-pr.
+_QR_MERGED=" "
 
 # merge.queue_parallel (#1467): how many candidates are built at once (1: only the
 # pass's own), and the speculative ones pushed behind it, one `<branch> <sha>
@@ -4172,6 +4177,7 @@ _talos_queue_run() {
       _talos_emit pr "$_p"
       _talos_queue_end block merge-failed
     fi
+    _QR_MERGED="$_QR_MERGED$_p "
     if [ "$_qd" -eq 1 ]; then
       _talos_cap _vcs cancel-pr-runs "$_p"
       [ "$_RC" -eq 0 ] || _talos_warn pr-run-cancel-failed "pr=$_p"
