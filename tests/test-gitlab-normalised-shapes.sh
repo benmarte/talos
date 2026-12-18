@@ -115,6 +115,10 @@ assert_eq "42 https://gitlab.com/acme/widget/-/issues/42" "$(_field "$out" 'str(
 assert_eq "first human,**PM spec:** the spec v1,**PM spec:** the spec v2,later human" "$(_field "$out" '",".join(c["body"] for c in d["comments"])')" "AC7 view-issue lists the comments oldest first and drops system notes"
 assert_eq "alice 2026-10-01T10:00:00Z" "$(_field "$out" 'd["comments"][0]["author"]["login"] + " " + d["comments"][0]["createdAt"]')" "AC7 view-issue maps a note to {author:{login}, createdAt}"
 
+# AC6 (#1514): read-comments carries a merge-request note's edit time.
+out="$(STUB_GITLAB_MR_NOTES='[{"id":7,"body":"m","system":false,"author":{"username":"bot"},"created_at":"2026-10-01T10:00:00.000+02:00","updated_at":"2026-10-02T10:00:00.123+02:00"}]' bash "$VCS" read-comments 9 2>/dev/null)"
+assert_eq "2026-10-02T10:00:00.123+02:00" "$(_field "$out" 'd["comments"][0].get("updatedAt")')" "AC6 read-comments maps a note's updated_at to updatedAt"
+
 # ── AC8 --spec ───────────────────────────────────────────────────────────────
 out="$(bash "$VCS" view-issue 42 --spec 2>/dev/null)"; err="$(bash "$VCS" view-issue 42 --spec 2>&1 >/dev/null)"
 assert_eq "body,comments,labels,title" "$(_field "$out" '",".join(sorted(d))')" "AC8 view-issue --spec prints title, body, labels, comments"

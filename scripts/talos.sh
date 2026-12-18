@@ -2293,8 +2293,12 @@ _talos_closing_check() {
 #   <!-- talos:queue -->
 # A PR's state is the newest comment of a trusted author whose last non-blank
 # line (the cloud footer stripped, as for the other markers) is the marker;
-# other authors are ignored. A PR the batch runner ejected (#931) carries
-# `queue: ejected base=<base> head=<40 hex>` as its data line instead. Prints
+# other authors are ignored. Newest is by when it was last written (#1514):
+# updatedAt, else updated_at, else createdAt, as parsed UTC instants, so two
+# trusted accounts' markers read as the one written last; where either time is
+# missing or unparseable, the later one in read-comments order wins. A PR the
+# batch runner ejected (#931) carries `queue: ejected base=<base> head=<40 hex>`
+# as its data line instead. Prints
 # `none`, `corrupt` (not exactly one well-formed data line), `ok <base> <head>
 # <eligible>` or `ejected <base> <head>`. Data lines are read above the first
 # fence only: the quoted CI log under it is never data (#1137). argv: 1 or 0 for
@@ -2312,7 +2316,22 @@ enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
 MARK = "<!-- talos:queue -->"
 DATA = re.compile(r"queue: base=(\S+) head=([0-9a-f]{40}) eligible=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\Z")
 EJECTED = re.compile(r"queue: ejected base=(\S+) head=([0-9a-f]{40})\Z")
-found = None
+STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?(Z|[+-][0-9]{2}:?[0-9]{2})?\Z")
+def written(c):
+    for k in ("updatedAt", "updated_at", "createdAt"):
+        v = c.get(k)
+        if isinstance(v, str) and v:
+            m = STAMP.match(v.strip())
+            if not m:
+                return None
+            z = (m.group(3) or "Z").replace("Z", "+0000").replace(":", "")
+            try:
+                t = datetime.strptime(m.group(1) + z, "%Y-%m-%dT%H:%M:%S%z")
+            except ValueError:
+                return None
+            return int(t.timestamp()) * 10**6 + int(((m.group(2) or "") + "000000")[:6])
+    return None
+found, found_at = None, None
 for c in json.load(sys.stdin)["comments"]:
     if not isinstance(c, dict) or not isinstance(c.get("body"), str):
         continue
@@ -2320,7 +2339,9 @@ for c in json.load(sys.stdin)["comments"]:
         continue
     ls = lines(c["body"])
     if ls[-1].strip() == MARK:
-        found = ls
+        at = written(c)
+        if found is None or at is None or found_at is None or at >= found_at:
+            found, found_at = ls, at
 want_sha = sys.argv[3:] == ["candidate"]
 want_pre = sys.argv[3:] == ["precheck"]
 if found is None:
@@ -2397,11 +2418,12 @@ _talos_queue_say() {
 
 # _talos_queue_link <sha>: the page listing that commit's CI, from origin's
 # configured URL (any credential in it is dropped); nothing for a remote with no
-# web page of a known shape.
+# web page of a known shape. The URL goes on stdin, never in argv, so a token in
+# it is not in a process listing (#1514).
 _talos_queue_link() {
-  python3 -I -c '
+  git config --get remote.origin.url 2>/dev/null | python3 -I -c '
 import re, sys
-url, provider, sha = sys.argv[1:4]
+url, (provider, sha) = sys.stdin.read().strip(), sys.argv[1:3]
 m = re.match(r"(https?)://(?:[^@/]*@)?([A-Za-z0-9.-]+(?::[0-9]+)?)/(.+)$", url)
 if m:
     scheme, host, path = m.groups()
@@ -2415,7 +2437,7 @@ tail = {"github": "/commit/%s/checks", "github-api": "/commit/%s/checks",
         "gitlab": "/-/commit/%s/pipelines", "azure": "/commit/%s"}.get(provider)
 if tail and host != "ssh.dev.azure.com" and re.fullmatch(r"[A-Za-z0-9._~%/-]+", path):
     print("%s://%s/%s%s" % (scheme, host, path, tail % sha))
-' "$(git config --get remote.origin.url 2>/dev/null)" "$(cfg vcs.provider)" "$1" 2>/dev/null
+' "$(cfg vcs.provider)" "$1" 2>/dev/null
 }
 
 # _talos_queue_states (#1468): every queued PR's comment says where it is now:
@@ -2490,7 +2512,7 @@ _talos_queue_ci() {
 # is `verdict=redispatch reason=queue-ejected`: the developer fix round; an
 # ejected marker for another head or base is queued again as above.
 _talos_queue_enqueue() {
-  local _pr="$1" _n="$2" _head="$3" _base _tag _qb _qh _qe _pos
+  local _pr="$1" _n="$2" _head="$3" _base _tag _qb _qh _qe _pos _m
   _base="$(_talos_base_branch)"
   _talos_trust
   _talos_queue_read "$_pr" || _talos_stop comments-unreadable
@@ -2511,10 +2533,13 @@ _talos_queue_enqueue() {
     *) _talos_emit reason queue-state-unverified; _talos_verdict wait ;;
   esac
   # Its position (#1468): behind every PR queued now; unsaid when the queue
-  # cannot be read.
-  _pos=""
+  # cannot be read. The read is best-effort: a rate limit on it costs the
+  # position, never the mark (#1514), so it does not end the gate.
+  _pos="" _m="$_TALOS_RL_MODE"
+  _TALOS_RL_MODE=""
   ! _talos_queue_load "$_base" \
     || _pos="$(awk -v p="$_pr" 'NF && $1 != p { n++ } END { print n + 1 }' <<< "$_QROWS")"
+  _TALOS_RL_MODE="$_m"
   _talos_queue_mark "$_pr" "$_base" "$_head" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "queued${_pos:+, position $_pos}."
   case "$_RC" in
     0) : ;;
@@ -2591,10 +2616,11 @@ for p in json.load(sys.stdin):
 # _QROWS: for every open PR on the base whose trusted marker names its current
 # head and the base, one `<pr> <head> <eligible> <head branch>` line, oldest
 # eligible first, a tie by PR number (an ejected PR is not queued). 1 on any
-# failed read or a corrupt marker: never a partial queue. _talos_trust runs first.
+# failed read or a corrupt marker: never a partial queue, and _QROWS is left as
+# it was, so a caller can still reset the rows it holds (#1514). _talos_trust
+# runs first.
 _talos_queue_load() {
   local _base="$1" _prs _p _b _tag _qb _qh _qe _rows=""
-  _QROWS=""
   _talos_cap _vcs list-prs
   [ "$_RC" -eq 0 ] || return 1
   _prs="$(python3 -I -c "$_TALOS_QUEUE_PRS_PY" "$_base" <<< "$_OUT" 2>/dev/null)" || return 1
