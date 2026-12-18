@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- test: the `queue_batch_pass` `duration_s` checks in `tests/test-merge-queue-parallel.sh` now have an upper bound and time a push that follows a precheck, so a push time that is never set or goes stale fails them, and `tests/test-approval-own-change-patch-id.sh` asserts its base merge happened and covers a base that lands the PR's exact change (the file reaches the merge-tree filter through `base_moved` only); `scripts/` is unchanged (#1565)
 - fix(prompt): every developer render (first shape or fix round) removes `.talos/developer-pr-<N>.body` from the checkout it renders in, so `create-pr` and `edit-pr-body` can no longer send a PR body left by an earlier attempt; a symlinked `.talos` is not followed and other roles' renders and files are untouched.
 - fix(queue): under `merge.queue_ci: candidate` on a protected base, every `gate merge` under the Talos queue prints `note reason=queue-ci-protected base=<base>` again, a gate ending `draft-pr` or `ci-pending` too, not only the one that enqueues; the QA prompt now says the PR is a draft during QA and its own checks pass before it is queued.
 - test: `tests/test-docs-links.sh` keeps the parentheses of a code-formatted link label, so a label like `` `f(x)` `` is compared with its heading as written, while a code span's brackets and parentheses still form no link; its backticked fixture lines sit in variables so the test parses on bash 3.2; `scripts/` is unchanged (#1564)
