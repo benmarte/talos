@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(retro): the developer's fix-round `FINDING` marker can carry a cause from a fixed list (`spec-gap`, `missed-case`, `two-sources-of-truth`, `test-gap`, `environment`, `false-alarm`), a new `fixed` marker lets a fixed finding carry one too, the `finding_outcome` event records it as `cause`, and `talos.sh retro` (text and `--json`) counts blocking findings per cause with the issues behind each.
 - fix(queue): a PR's queue state is the trusted `talos:queue` marker written last (by its edit time, now read on GitHub, GitLab and Azure DevOps), so another account's ejection is no longer read as queued; a rate limit on `gate merge`'s position read still queues the PR, without a position; a failed end-of-pass queue reload still puts the PRs it built back to queued; and origin's URL reaches the CI-link builder on stdin, not in a process's arguments.
 - fix(queue): when a union-synced PR's `ready-pr` or `merge-pr` fails, its queue comment no longer stays on `building` and the PRs behind it keep their true positions.
 - fix(queue): under `merge.queue_ci: candidate` a PR enters the merge queue only after its own required checks pass: it stays a draft through review and QA, is marked ready once every approval is current, and `gate merge` waits for its CI before queuing it, so a PR that fails on its own no longer sinks a shared candidate; members queued as drafts earlier still merge.
