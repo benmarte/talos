@@ -176,4 +176,18 @@ assert_line "AC5 reason=queue-busy" "reason=queue-busy"
 assert_eq "0|0" "$(cands)|$(jc '^vcs merge-pr')" "AC5 no candidate cut, nothing merged"
 stop_holder
 
+# ── AC6-AC8: a trust stop at the drain's re-read keeps the merged pass's lines ─
+q_reset; q_pr 11 41 a11.txt x11
+printf '%s\n' '[ "$1" != merge-pr ] || { rm -f "$d/current-user"; printf 2 > "$d/current-user.rc"; }' > "$STUB_DIR/hook.merge-pr"
+qr
+assert_eq "verdict=merged" "$(line1)" "AC6 a trust stop after a merged pass prints verdict=merged first"
+assert_line "AC6 the merged pass's merged= line is kept" "merged=11 issue=41"
+assert_eq "stop reason=trust-unverified|1|1" "$(printf '%s\n' "$OUT" | tail -n 1)|$(verdicts)|$RC" \
+  "AC7 the stop is the last line, one verdict= line, exit 1"
+assert_eq "no" "$(locked)" "AC7 the lock is released after the trust stop"
+q_reset; q_pr 11 41 a11.txt x11; rm -f "$STUB_DIR/current-user"; printf 2 > "$STUB_DIR/current-user.rc"
+qr
+assert_eq "stop reason=trust-unverified|0|0" "$OUT|$(jc '^vcs merge-pr ')|$(verdicts)" \
+  "AC8 refused from the start: the lone stop line, nothing merged, no verdict= line"
+
 finish

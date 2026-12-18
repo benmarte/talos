@@ -11,6 +11,8 @@
 #   AC8 no cost view counts the event; list --event shows it
 #   AC9 talos.sh run records the events across a review fix round
 # AC10 and AC11 are prose (agent docs, docs/reference.md, headers).
+# The marker's cause (#1555) is named by that spec: AC1 AC2 cause parsing and
+# the fixed marker, AC3 the run path, AC5 old events still read.
 set -u
 . "$(dirname "$0")/helpers.sh"
 # The sandbox, the stubs and the `talos.sh run` fixtures of AC9; no part runs.
@@ -47,6 +49,8 @@ except OSError:
     rows = []
 print(",".join(r.get("outcome", "?") for r in rows if r.get("event") == "finding_outcome"))' "$LOG"
 }
+# causes: every event's cause, in order, as JSON, comma-joined.
+causes() { python3 -I -c 'import json, sys; print(",".join(json.dumps(json.loads(l).get("cause", "<absent>")) for l in open(sys.argv[1]) if l.strip()))' "$LOG"; }
 # fo ROLE [extra args...]: the verb for issue 9, PR 12, with the three files.
 fo() { local r="$1"; shift; bash "$HOOKS" finding_outcome "$r" 9 --pr 12 --prev-file "$PREV" --now-file "$NOW" "$@" 2>"$SANDBOX/err"; }
 fold() { printf '%s\n' "$@"; }
@@ -144,6 +148,22 @@ assert_eq "fixed,unclassified,fixed" "$(outcomes)" "AC4 no --reply-file is no ma
 rm -f "$LOG"; fo reviewer --reply-file "$REPLY"
 assert_eq "fixed,unclassified,intentional" "$(outcomes)" "AC4 intentional is recorded"
 
+# ── #1555 AC1 AC2: the cause ────────────────────────────────────────────────
+fold 'CHANGES: 5 findings' '- [Important] scripts/a.sh:12 — one' '- [Important] scripts/b.sh:7 — two' \
+  '- [Important] scripts/c.sh:3 — three' '- [Important] scripts/d.sh:5 — four' '- [Important] scripts/e.sh:1 — five' > "$PREV"
+fold 'CHANGES: 2 findings' '- [Important] scripts/b.sh:7 — again' '- [Important] scripts/d.sh:5 — again' > "$NOW"
+fold 'x' 'FINDING scripts/a.sh:12 wrong missed-case: a listed cause' \
+  'FINDING scripts/b.sh:7 not-worth-it: no cause' 'FINDING scripts/c.sh:3 intentional bogus: an off-list cause' > "$REPLY"
+rm -f "$LOG"; fo reviewer --reply-file "$REPLY"
+assert_eq '"missed-case",null,null,null,null' "$(causes)" "AC1 a listed cause is recorded; no cause, an off-list cause, unmarked unclassified and fixed are null"
+assert_eq "wrong,not-worth-it,intentional,unclassified,fixed|an off-list cause" "$(outcomes)|$(field 3 note)" "AC1 the off-list marker still sets its outcome and note"
+fold 'x' 'FINDING scripts/a.sh:12 fixed test-gap: the test missed it' \
+  'FINDING scripts/b.sh:7 fixed spec-gap: still cited' 'FINDING scripts/b.sh:7 wrong: a later marker loses' > "$REPLY"
+rm -f "$LOG"; fo reviewer --reply-file "$REPLY"
+assert_eq '"test-gap","spec-gap",null,null,null' "$(causes)" "AC2 a fixed marker records its cause"
+assert_eq "the test missed it|still cited" "$(field 1 note)|$(field 2 note)" "AC2 a fixed marker records its note"
+assert_eq "fixed,unclassified,fixed,unclassified,fixed" "$(outcomes)" "AC2 a fixed marker's outcome follows the next message: fixed when uncited, unclassified when cited"
+
 # ── AC5 ─────────────────────────────────────────────────────────────────────
 LONG="$(python3 -I -c 'import sys; sys.stdout.write("w" * 300)')"
 fold 'CHANGES: 2 findings' \
@@ -217,6 +237,16 @@ assert_eq "3" "$(lines)" "AC8 two finding_outcome events were appended"
 assert_eq "$BEFORE" "$(cost_forms)" "AC8 no cost form (table, --json, --line, --markdown) changes after finding_outcome events"
 assert_eq "2" "$(bash "$EVENTS" list --event finding_outcome 2>&1 | grep -c 'finding_outcome')" "AC8 list --event finding_outcome shows them"
 
+# #1555 AC5: an event with no cause key and one with a cause read in list, cost, scoreboard
+rm -f "$LOG"
+printf '{"event":"developer","role":"developer","issue":9,"pr":12,"verdict":"PR_OPENED","tokens":1000,"tool_uses":3,"duration_s":9,"ts":"2026-10-01T00:00:00Z"}\n' > "$LOG"
+BEFORE="$(cost_forms)"
+FO='{"event":"finding_outcome","role":"orchestrator","stage":"reviewer","issue":9,"pr":12,"finding":"a.sh:1","text":"x","outcome":"fixed","note":null'
+printf '%s\n' "$FO"',"ts":"2026-10-01T00:00:00Z"}' "$FO"',"cause":"test-gap","ts":"2026-10-01T00:00:00Z"}' >> "$LOG"
+assert_eq "$BEFORE" "$(cost_forms)" "AC5 no cost form changes with old and new finding_outcome events"
+assert_eq "2" "$(bash "$EVENTS" list --event finding_outcome 2>&1 | grep -c 'finding_outcome')" "AC5 list --event finding_outcome shows both"
+assert_eq '{"reviewer": {"fixed": 2}}' "$(TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$EVENTS" scoreboard --json 2>/dev/null | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["rows"][0]["finding_outcomes"]))')" "AC5 scoreboard --json counts both"
+
 # ── AC9 ─────────────────────────────────────────────────────────────────────
 # The run fixture of tests/talos-run-sections.sh section (l), with the real
 # finding_outcome verb behind the journalling hooks stub.
@@ -259,6 +289,10 @@ assert_eq "12" "$(field 1 pr)" "AC9 the pr is the run's"
 fo_fixture 'fixed both' 'APPROVED: the new head is fine'
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 1
 assert_eq "0" "$(lines)" "AC9 a first-round CHANGES alone appends no event"
+
+fo_fixture 'FINDING scripts/a.sh:3 fixed environment: a flaky runner' 'APPROVED: the new head is fine'
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 2
+assert_eq '"environment",null' "$(causes)" "AC3 talos.sh run records the developer marker's cause on the finding_outcome event"
 
 for V in RESTAMP_PASS RESTAMP_FAIL; do
   fo_fixture 'fixed both' "$V: restamp"

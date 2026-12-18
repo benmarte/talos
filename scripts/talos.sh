@@ -245,6 +245,8 @@
 #         ends wait|block (or stop), or merge.queue_batch * max(4,
 #         merge.queue_parallel) PRs were handled.
 #         The last pass's lines end the output; queue-busy and the lock are unchanged.
+#         A stop at the re-read (an unverifiable identity: stop reason=trust-unverified,
+#         exit 1, #1552) keeps the lines of the pass that already merged ahead of it.
 #         The candidate is deleted on every exit, and so is every speculative one
 #         already pushed (its runs cancelled); a rate limit on a speculative read
 #         ends only the chain. Events (post_stage, role
@@ -1756,7 +1758,8 @@ print(sum(1 for c in json.load(sys.stdin).get("comments", [])
 # trusted_authors (an exit 0 with no login included) is the same fail-open as
 # those readers (every marker counts), except under _TALOS_TRUST_SOFT
 # (post-merge), where it counts none; one that was refused and no
-# trusted_authors stops, as nothing could be counted.
+# trusted_authors stops, as nothing could be counted (under _TALOS_TRUST_KEEP
+# it returns 1 instead, for a caller that has lines to keep, #1552).
 _talos_trust() {
   _TRUST_ON=0; _TRUST_SET=""
   [ "$(cfg markers.verify_authors)" != "false" ] || return 0
@@ -1777,6 +1780,7 @@ _talos_trust() {
   # post-merge sets _TALOS_TRUST_SOFT: its marker only guards against a repeat,
   # so no trusted author means "no marker counted", with a warning.
   [ -z "${_TALOS_TRUST_SOFT:-}" ] || { _talos_emit warn "reason=trust-unverified issue=${_PM_ISSUE:-}"; return 0; }
+  [ -z "${_TALOS_TRUST_KEEP:-}" ] || return 1
   _talos_stop trust-unverified
 }
 # _talos_count_marker <marker> <read-comments-json> [<alternate marker>...]
@@ -2926,8 +2930,10 @@ _talos_queue_bound() { printf '%s' $((_QR_BATCH * (_QR_PARALLEL > 4 ? _QR_PARALL
 # and fewer than the drain's bound (_talos_queue_bound) handled, the pass's own lines are
 # printed (`verdict=` first, as ever) and 0 is returned for the next pass. Else
 # (an empty queue, the bound, an unreadable queue) the pass's verdict ends the run.
+# A trust stop at the re-read (#1552) keeps the pass's lines: `verdict=` first,
+# then `stop reason=trust-unverified` last, exit 1.
 _talos_queue_finish() {
-  local _p _r _kept
+  local _p _r _kept _ton="${_TRUST_ON:-0}" _tset="${_TRUST_SET:-}" _trc=0
   # #1314: a member skipped for a moved head was not handled by this pass: it is
   # neither counted nor marked seen, so a later pass may take it at its new head.
   _kept="$(printf '%s\n' "$3" | awk -v skip="$_QR_SKIP" 'BEGIN { n = split(skip, a, " "); for (i = 1; i <= n; i++) s[a[i]] = 1 } NF && !($1 in s)')"
@@ -2939,7 +2945,17 @@ _talos_queue_finish() {
   # #1140: under the remote lock one pass per acquisition, so another machine's
   # queue gets its turn; its own next `queue run` drains what is left.
   [ -z "$_QR_RLOCK" ] || [ -n "$_QR_SPECS" ] || { _talos_queue_unbuild; _talos_verdict "$1"; }
-  _talos_trust
+  _TALOS_TRUST_KEEP=1; _talos_trust || _trc=1; _TALOS_TRUST_KEEP=""
+  if [ "$_trc" -ne 0 ]; then
+    # The candidate's states are written with the trust the pass ran under.
+    _TRUST_ON="$_ton" _TRUST_SET="$_tset"
+    _talos_queue_unbuild
+    _talos_emit stop reason=trust-unverified
+    { printf 'verdict\0%s\0' "$1"; cat "$_TALOS_OUT"; } > "$_TALOS_OUT.v" \
+      && mv "$_TALOS_OUT.v" "$_TALOS_OUT" || _talos_stop scratch-unavailable
+    _talos_flush
+    exit 1
+  fi
   _talos_queue_load "$_QR_BASE" || { _talos_queue_unbuild; _talos_verdict "$1"; }
   _talos_queue_fresh
   [ -n "$_QFRESH" ] || { _talos_queue_unbuild; _talos_verdict "$1"; }
