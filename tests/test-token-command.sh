@@ -38,7 +38,7 @@ WITH=",\"token_command\":\"bash $SANDBOX/mint.sh\""
 # vcs <now> [VAR=val ...] -- one current-user call; rc in RC.
 vcs() { local _n="$1"; shift; env TALOS_NOW="$_n" "$@" bash "$INST/scripts/pipeline-vcs.sh" current-user >>"$OUT/vcs.out" 2>"$OUT/vcs.err"; RC=$?; }
 count() { [ -f "$SANDBOX/mint.count" ] && wc -l < "$SANDBOX/mint.count" | tr -d ' ' || echo 0; }
-fresh() { rm -rf "$CACHE" "$SANDBOX/mint.count" "$SANDBOX/gh.env"; }
+fresh() { rm -rf "${CACHE:?}"; rm -f "$SANDBOX/mint.count" "$SANDBOX/gh.env"; }
 stage() { rm -f "$SANDBOX/stage.env"; env TALOS_NOW="$T0" bash "$INST/scripts/pipeline-agent.sh" validator "task" >>"$OUT/stage.out" 2>>"$OUT/stage.err"; }
 
 cfg "$WITH"; fresh

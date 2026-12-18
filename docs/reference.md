@@ -782,6 +782,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `vcs.provider` | enum | `github` | - | repo |
 | `vcs.repo` | str | derived | `PIPELINE_REPO` | repo |
 | `vcs.token_env` | str | - | - | any |
+| `vcs.token_command` | str | - | - | any |
 | `vcs.azure.org_url` | str | - | - | repo |
 | `vcs.azure.project` | str | - | - | repo |
 | `vcs.azure.work_item_type` | str | `Product Backlog Item` | - | repo |
@@ -1378,6 +1379,18 @@ The token transport needs `owner/repo`: set `vcs.repo` if the origin remote lack
 - **`next --issue <N>` reads one issue's PR.** The answer for `<N>` depends on that issue and its own PR, so the collect behind it (`pipeline-status-file.sh collect --issue <N>`) makes the list reads and the per-PR reads of `<N>`'s PR only, and its JSON carries `"scope": <N>`. A scoped state is cached apart from the whole one, and the map's snapshot keeps the stored PRs of the other issues. An unscoped `next` still walks every PR, because it has to pick the work.
 
 On a repository with ten open PRs one `next` went from 65 REST calls to 25 and one `next --issue` from 67 to 9. A `state-unavailable` stop names the read that failed and why, `stop reason=state-unavailable detail=<read>:<cause>`, and so does the `run_end` event's `detail`: `list-prs:deadline` (the read phase ran out of its 120 s, or one read did), `list-issues:failed`, `check-approval-sha:auth` (an HTTP 401 or 403), `list-prs:invalid` (an answer that was not the JSON expected). A rate limit is no stop: it is the wait above.
+
+### Short-lived tokens
+
+`vcs.token_command` (any provider, default unset) lets agents act as a separate identity, such as a GitHub App installation, a GitLab project access token or an Azure DevOps service principal, instead of the operator's own login. Its value is a shell command that prints a token on its first stdout line and, optionally, the token's expiry as epoch seconds on the second.
+
+- Talos runs it and keeps the answer in `${XDG_RUNTIME_DIR:-~/.cache}/talos/token/` (a directory of mode 0700, a file of mode 0600), reusing it until 5 minutes before the expiry, or for 50 minutes when the command printed none. `talos.sh run --stop` removes the file.
+- Every `pipeline-vcs.sh` call sets `GH_TOKEN`, `GITHUB_TOKEN` and the variable `vcs.token_env` names to the token; `gh` prefers `GH_TOKEN` to its stored login.
+- Every stage `pipeline-agent.sh` starts gets the same variables, plus `GH_CONFIG_DIR` at an empty directory, so the operator's stored `gh` login is not visible inside the stage.
+- HTTPS pushes from a stage use `talos.sh git-credential` as the credential helper for the provider host (the `origin` remote's host when it is an `https` URL, else `github.com`, `gitlab.com` or `dev.azure.com`): it answers `username=x-access-token` and the token for that host and nothing for any other. It is set for the stage's processes only, as `credential.https://<host>.helper` entries appended to `GIT_CONFIG_COUNT` after an empty entry that clears inherited helpers for that host; the operator's git config is never written.
+- A command that exits non-zero or prints no token makes the verb exit 1 with `reason=token-command-failed` on stderr (a stage does not start); Talos never falls back to the stored login. The command's stderr is dropped, and the token is never printed, logged or written to an event.
+
+Unset, nothing changes: same transport, same login, no helper, no extra variables.
 
 ### Running in a Claude Code cloud session
 

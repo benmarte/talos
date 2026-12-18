@@ -1465,6 +1465,22 @@ _CTX_WINDOW="$(_resolve_context_window "$ROLE")"
 _STAGE_SHAPE="${TALOS_SHAPE:-}"
 unset TALOS_SHAPE
 export TALOS_ISSUE_NUMBER TALOS_WORKTREE_PATH TALOS_EFFORT
+# vcs.token_command (#1590): the stage session gets the command's token as
+# GH_TOKEN, GITHUB_TOKEN (and the vcs.token_env variable), an empty GH_CONFIG_DIR
+# and the `talos.sh git-credential` helper for HTTPS pushes (GIT_CONFIG_COUNT,
+# appended). Unset: nothing changes. A failed command ends the stage before it starts.
+if [ -n "$(cfg vcs.token_command)" ]; then
+  [ -f "$SCRIPT_DIR/pipeline-token.sh" ] || { echo "talos: pipeline-token.sh missing; reinstall Talos" >&2; exit 1; }
+  . "$SCRIPT_DIR/pipeline-token.sh"
+  if ! _talos_token_export; then
+    echo "pipeline-agent: reason=token-command-failed role=$ROLE" >&2
+    exit 1
+  fi
+  _talos_token_stage_env "$SCRIPT_DIR" || {
+    echo "pipeline-agent: reason=token-command-failed role=$ROLE (no empty GH_CONFIG_DIR could be made)" >&2
+    exit 1
+  }
+fi
 # TALOS_MODEL (#539): the attempt's model, for a runner_cmd to hand to its CLI.
 # _export_model sets it for the attempt about to run and unsets it when empty (or
 # when the text holds a control character), so one attempt's model never reaches

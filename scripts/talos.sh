@@ -1290,6 +1290,11 @@ _talos_help_text() {
                                      comparison table (configuration, task,
                                      outcome, cost, time_s); exits 2 with one
                                      `bench: <reason>` line on an invalid suite
+  git-credential get                 a git credential helper (vcs.token_command,
+                                     #1590): reads git's request on stdin and
+                                     answers username=x-access-token and the
+                                     command's token for the provider host only;
+                                     store and erase are ignored
   retro [--since YYYY-MM-DD] [--json]
                                      where this repository's runs lose time, from
                                      the events log: merged PRs and fix rounds,
@@ -9277,6 +9282,9 @@ _talos_run_loop() {
   # run --stop (#601): only the request, no pass. run --stop --now (#1134, from
   # #1139): this checkout's run, ended at once (_talos_run_stop_now).
   if [ "${1:-}" = "--stop" ]; then
+    # vcs.token_command (#1590): a stopped run leaves no cached token behind.
+    declare -F cfg >/dev/null || . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+    . "$SCRIPT_DIR/pipeline-token.sh" && _talos_token_forget
     case "$#:${2:-}" in
       1:) ;;
       2:--now) _talos_run_stop_now; return 0 ;;
@@ -11609,6 +11617,27 @@ _talos_run_draft_complete() {
   _talos_lease_release "$_n"
 }
 
+# git-credential <get|store|erase> (#1590): git's credential-helper protocol for
+# a stage worktree under vcs.token_command. `get` answers only an https request
+# for the provider host; anything else, and an unset key, answers nothing.
+_talos_git_credential() {
+  local _l _proto="" _host="" _rc
+  [ "${1:-}" = get ] || { cat >/dev/null 2>&1; return 0; }
+  while IFS= read -r _l; do
+    [ -n "$_l" ] || break
+    case "$_l" in protocol=*) _proto="${_l#protocol=}" ;; host=*) _host="${_l#host=}" ;; esac
+  done
+  . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+  . "$SCRIPT_DIR/pipeline-token.sh"
+  { [ "$_proto" = https ] && [ -n "$_host" ] && [ "$_host" = "$(_talos_token_host)" ]; } || return 0
+  _talos_token_get; _rc=$?
+  case "$_rc" in
+    2) return 0 ;;
+    1) printf 'talos: git-credential: reason=token-command-failed\n' >&2; return 1 ;;
+  esac
+  printf 'username=x-access-token\npassword=%s\n' "$_TALOS_TOKEN"
+}
+
 verb="${1:-}"
 [ "$#" -eq 0 ] || shift
 
@@ -11642,6 +11671,7 @@ case "$verb" in
   evidence) _talos_evidence_verb "$@" ;;
   score) _talos_score "$@" ;;
   bench) _talos_bench "$@" ;;
+  git-credential) _talos_git_credential "$@" ;;
   help | -h | --help) _talos_help ;;
   "") _talos_help >&2; exit 2 ;;
   *) printf 'stop reason=unknown-verb\n'; exit 2 ;;

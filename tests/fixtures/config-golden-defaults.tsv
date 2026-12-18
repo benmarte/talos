@@ -153,6 +153,7 @@ vcs.azure.work_item_type	Product Backlog Item	table	bootstrap-board.sh,pipeline-
 vcs.file.source.path	plan.md	table	pipeline-vcs.sh
 vcs.provider	github	table	bootstrap-board.sh,setup/SKILL.md,pipeline-status.sh,pipeline-vcs.sh
 vcs.repo		empty	pipeline-board-shared.sh,pipeline-hooks.sh,pipeline-status.sh,pipeline-vcs.sh
+vcs.token_command		empty	pipeline-token.sh
 vcs.token_env		empty	bootstrap-board.sh,pipeline-status.sh,pipeline-vcs.sh
 verify		empty	pipeline-verify.sh
 verify.ci_requeue_stuck	true	table	pipeline-vcs.sh
