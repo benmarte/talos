@@ -45,6 +45,8 @@ cfg "$WITH"; fresh
 vcs "$T0"; vcs "$((T0 + 60))"
 assert_eq "gh=$TOK github=$TOK" "$(tail -n 1 "$SANDBOX/gh.env" | cut -d' ' -f1-2)" "AC1 the gh call sees GH_TOKEN and GITHUB_TOKEN equal to the command token"
 assert_eq "1" "$(count)" "AC1 a second call within the cache window does not run the command again"
+R2="$SANDBOX/repo2"; git -c init.defaultBranch=main init -q "$R2"; cp talos.pipeline.json "$R2/"; (cd "$R2" && vcs "$((T0 + 60))")
+assert_eq "2 2" "$(count) $(ls "$CACHE"/*.token | wc -l | tr -d ' ')" "AC1 two repos with the same command get different cache files and tokens"
 
 fresh; vcs "$T0" MINT_EXP=200; vcs "$((T0 + 1))" MINT_EXP=200
 assert_eq "2" "$(count)" "AC2 a cached token expiring in under 5 minutes makes the next call run the command again"
@@ -60,6 +62,11 @@ done
 fresh; stage
 assert_eq "gh=$TOK github=$TOK cfgdir=empty cred-password=$TOK" "$(sed -n '1p;2p;4p' "$SANDBOX/stage.env" | cut -d' ' -f1-2 | tr '\n' ' ' | sed 's/ $//')" \
   "AC4 a stage session gets the token variables and an empty GH_CONFIG_DIR and git gets the token from the helper"
+Q="$SANDBOX/it's"; mkdir -p "$Q"; printf 'printf "username=u\\npassword=quoted-ok\\n"\n' > "$Q/talos.sh"
+assert_eq "password=quoted-ok" "$( (cfg() { :; }; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='!printf "username=u\npassword=operator\n"; :'
+  . "$INST/scripts/pipeline-token.sh"; _talos_token_stage_env "$Q"
+  printf 'protocol=https\nhost=github.com\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | grep '^password=') )" \
+  "AC4 a scripts path holding a quote gets the git-credential helper and the inherited helper is cleared"
 _g() { printf 'protocol=https\nhost=%s\n\n' "$1" | env TALOS_NOW="$T0" bash "$INST/scripts/talos.sh" git-credential get 2>>"$OUT/cred.err"; }
 assert_eq "username=x-access-token password=$TOK|" "$(_g github.com | tr '\n' ' ' | sed 's/ $//')|$(_g example.com)" \
   "AC4 git-credential get answers the token for github.com and nothing for another host"
