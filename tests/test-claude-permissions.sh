@@ -329,7 +329,7 @@ for f in "$TALOS_ROOT"/agents/*.md; do
     b="${b%]}"   # `[--body-file -]` is the optional-argument form of the same route
     case "$b" in
       -|'<path>') : ;;
-      .talos/developer-pr.body) [ "$r" = developer ] || stray="$stray [$b]" ;;
+      .talos/developer-pr-"<N>".body) [ "$r" = developer ] || stray="$stray [$b]" ;;
       *) stray="$stray [$b]" ;;
     esac
   done <<BODYFILES
