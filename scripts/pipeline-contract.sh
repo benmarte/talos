@@ -109,6 +109,7 @@ TALOS_MISC_LABELS=(
   "p0|b60205|Priority: critical — dispatched first"
   "p1|d93f0b|Priority: high"
   "p2|fbca04|Priority: normal"
+  "talos:findings|c5def5|Pipeline-filed review findings: the queue skips it until removed; next --issue still runs it"
 )
 
 # ── Markers ────────────────────────────────────────────────────────────────
