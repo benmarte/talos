@@ -316,6 +316,11 @@
 #         `run` passes it) says the stage is not worktree-isolated, works in the
 #         driver's checkout and commits only its own files, with no `--worktree`
 #         hint. Without it execution.isolation picks the note.
+#         A developer render (either shape, #1568) removes
+#         .talos/developer-pr-<N>.body from the checkout (git top-level, else
+#         $PWD) once the prompt renders, so no earlier attempt's PR body is sent;
+#         a symlinked .talos is not followed; a body it cannot remove is stop
+#         reason=scratch-unavailable. Other roles and files are left alone.
 #         A developer fix round's `CI failure excerpt` block reads the PR head when
 #         a required check is red there (#993); `--ci-sha <40 hex>` (#1137; `run`
 #         passes it for a queue-ejected round) adds the excerpt of that commit, the
@@ -6214,6 +6219,15 @@ _talos_prompt_finish() {
   if [ -n "$_pre" ] && [ -n "$(cat "$_pre")" ]; then
     { printf '%s\n' "$(cat "$_pre")"; cat "$_pf"; } > "$_CFG_CACHE_DIR/preamble" \
       && cat "$_CFG_CACHE_DIR/preamble" > "$_pf" || { rm -f "${_pf:?}"; _talos_stop render-failed; }
+  fi
+  # #1568: a developer dispatch starts with no PR body left by an earlier one, so
+  # create-pr / edit-pr-body never send it. The checkout is the one `run` uses;
+  # a symlinked .talos is not followed, a linked body goes as a link.
+  if [ "$_role" = developer ]; then
+    _r="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$_r" ] || _r="$PWD"
+    _v="$_r/.talos/developer-pr-$_issue.body"
+    [ -L "$_r/.talos" ] || { rm -f "$_v" 2>/dev/null; [ ! -e "$_v" ] && [ ! -L "$_v" ]; } \
+      || { rm -f "${_pf:?}"; _talos_stop scratch-unavailable; }
   fi
   # #550: the dispatch marker. Rendering the prompt is the one step both the
   # playbook and `talos.sh run` take for every dispatched stage; the status line
