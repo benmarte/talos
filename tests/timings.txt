@@ -163,6 +163,7 @@
 13 test-fd3-isolation-bound.sh
 8 test-find-pr-pagination.sh
 91 test-finding-outcome-event.sh
+11 test-findings-parked.sh
 68 test-fix-on-first-findings.sh
 32 test-free-text-as-data.sh
 8 test-frozen-run-714.sh

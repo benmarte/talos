@@ -167,6 +167,7 @@
       "pipeline:blocked",
       "wontfix"
     ],
+    "findings_label": "talos:findings",
     "max_parallel": 1,
     "prefer_current_sprint": false
   },
