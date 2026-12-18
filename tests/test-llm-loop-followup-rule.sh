@@ -13,7 +13,7 @@ set -u
 
 STAGES_MD="$TALOS_ROOT/skills/pipeline/refs/llm-loop-stages.md"
 REFERENCE_MD="$TALOS_ROOT/docs/reference.md"
-STAGES_MAX_BYTES=7340  # main's 7240 at #1272 + 100
+STAGES_MAX_BYTES=7505  # main's 7240 at #1272 + 100, + 165 for the findings-label rule (#1581)
 
 # _check <ac> <file>: exit 0 when the file meets the criterion, 1 (with the
 # offending text on stderr) when it does not. Sentences split at ". ", a "."
