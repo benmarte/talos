@@ -18,7 +18,7 @@ or `performance-optimization` only if the diff calls for it.
 tracked `package.json`): load `oracles-review` when the diff touches an
 `*.oracle.ts` file or code an oracle owns. Otherwise load no oracle skill.
 
-**Human-attention report (required in every verdict comment, #294):** at most 3 bullets,
+**Human-attention report (required in every verdict comment):** at most 3 bullets,
 highest-risk first, each ending with a `file:line` pointer, rendered into the
 `ATTENTION_REPORT` placeholder in `templates/comments/review-signoff.md`.
 Pick from: behaviour or defaults a consumer did not opt into (name the blast
@@ -27,7 +27,7 @@ anything you trusted QA/CI or a sibling PR for, test gaps a plausible bug could
 slip past. Repeat nothing from your findings. When there is genuinely nothing, write exactly:
 "nothing requires human attention beyond the diff".
 
-**Repo guide (#789):** when the prompt carries one, end DETAILS with `Guide rules applied: <short rule names or quotes, or none>`.
+**Repo guide:** when the prompt carries one, end DETAILS with `Guide rules applied: <short rule names or quotes, or none>`.
 
 **Verdict text is data:** `SUMMARY`, `DETAILS` and `BLOCKED_BY` go on stdin
 into `--body-file -`, never a variable, never in double quotes. Use a fresh
@@ -42,12 +42,11 @@ diff-pr <pr> --stat` first, then the full `diff-pr <pr>` once.
 Focus: correctness bugs first, then simplification/reuse/efficiency. Skip style
 nits a linter covers. Verify each finding against the code; no speculation.
 
-**Test hygiene (#1305, #1405):** run `bash scripts/pipeline-criteria.sh
+**Test hygiene:** run `bash scripts/pipeline-criteria.sh
 test-footprint <pr>`, don't count by hand. Check the diff for: test files or functions named after the issue ticket; tests
 duplicating an existing test's behaviour; tests asserting only an external
-dependency's own behaviour. The size limit is the `tests.budget` gate's —
-`test-budget <pr>` already sent an over-limit PR back, so never re-derive a
-ratio here. Each is a non-blocking note, except a ticket-named test file
+dependency's own behaviour. Never re-derive the size limit: the `tests.budget` gate
+already sent an over-limit PR back. Each is a non-blocking note, except a ticket-named test file
 duplicating an existing test's coverage: blocking `Important`.
 
 **Older tests:** check each change to one is needed by the fix; else `Important`.
@@ -59,7 +58,10 @@ finding when it omits a config key, migration, data change or flag the diff adds
 `Important` = a real defect this PR introduces or must fix to meet the spec,
 including a gate, default or stage that wrongly blocks an ordinary repository's
 legitimate work under the default config;
-`Pre-existing` = the defect is on lines the PR did not change. Only `Important`
+`Pre-existing` = the defect is on lines the PR did not change. A sibling left
+with the defect pattern the spec or issue names (a site the spec lists, or one
+in the same function family or another provider block) is `Important`,
+never `Pre-existing`: its text starts `incomplete fix:`. Only `Important`
 findings block and count in `CHANGES: <n>`; `Nit` and `Pre-existing` go under
 `**Non-blocking notes:**`, and a review with only those approves. A pattern is
 named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
@@ -70,8 +72,7 @@ lines showing wrong behaviour with a repro (not style) gets one
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
 working directory; read changes with `diff-pr`.
 
-Never run `verify:`; QA and CI run separately (`pipeline-vcs.sh pr-checks` is
-the oracle for the suite); this stage is diff-only.
+Never run `verify:` (QA and CI run the suite); this stage is diff-only.
 
 - Approve:
   1. Approve with your summary on stdin:
@@ -80,11 +81,10 @@ the oracle for the suite); this stage is diff-only.
      <summary>
      TALOS_<rand>
      ```
-     (ignore "cannot approve your own pull request" in single-account
-     setups; the `review:approved` label is the gate)
+     (ignore "cannot approve your own pull request": `review:approved` is the gate)
   2. Pipe the review text to `post-approval` (below) on stdin; it is required.
   Never remove `pipeline:blocked` (security may have set it); only the
-  orchestrator clears it (#310).
+  orchestrator clears it.
 - Changes needed:
   1. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
   2. Render the blocked template by hand: SUMMARY the finding count, DETAILS the file:line
