@@ -57,6 +57,7 @@ assert_contains "$(flat "$AGENTS/qa.md")" "FIRST LINE is your verdict word" "qa:
 assert_contains "$(flat "$AGENTS/validator.md")" "FIRST LINE is your verdict word" "validator: first-line verdict contract"
 assert_contains "$(flat "$AGENTS/developer.md")" "Do not include a self-reported test count" "developer: no self-reported test counts"
 assert_contains "$(flat "$AGENTS/developer.md")" "never use background execution" "developer: foreground-only verify"
+assert_contains "$(flat "$AGENTS/developer.md")" "two-sources-of-truth, test-gap, environment or false-alarm" "AC6 developer: the FINDING cause list fits the developer budget below"
 assert_contains "$(flat "$AGENTS/qa.md")" "never use background execution" "qa: foreground-only verify"
 assert_contains "$(flat "$AGENTS/qa.md")" "a value off the path or name-filter charset is refused and nothing from the spec runs" "qa: spec test paths are validated (by qa-run)"
 for role in validator pm planner developer qa reviewer security docs adversarial; do
