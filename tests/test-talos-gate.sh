@@ -152,21 +152,55 @@ gm
 assert_eq "0" "$RC" "merge: exits 0"
 assert_eq "verdict=merge" "$OUT" "merge: PR_DRAFT=false, all gates green: exactly one verdict line"
 # #1235: the conflict check (conflict-files) runs ahead of the draft and CI gates.
-assert_eq "view-pr view-issue check-approval-sha check-pr-files check-closing-keyword batch-members conflict-files pr-checks-required pr-mergeable pr-behind" "$(vcs_verbs)" "merge: the gates run in Step 4's order and nothing else is called"
+assert_eq "pr-head view-pr view-issue check-approval-sha check-pr-files check-closing-keyword batch-members conflict-files pr-checks-required pr-mergeable pr-behind" "$(vcs_verbs)" "merge: the gates run in Step 4's order and nothing else is called"
 assert_eq "0" "$(called pr-is-draft)" "merge: PR_DRAFT=false never asks pr-is-draft"
 assert_eq "0" "$(called pr-ci-runs)" "merge: PR_DRAFT=false never reads pr-ci-runs"
 assert_eq "0" "$(called merge-pr)" "merge: the verdict never merges"
 assert_eq "0" "$(called label-pr)" "merge: a green run writes no label"
 assert_eq "1" "$(called check-approval-sha)" "merge: check-approval-sha runs once"
-assert_contains "$(journal)" "vcs check-approval-sha 9 --stale-list" "merge: the approval-SHA gate asks for --stale-list"
+assert_contains "$(journal)" "vcs check-approval-sha 9 --stale-list --head $HEAD_SHA" \
+  "merge: the approval-SHA gate asks for --stale-list, bound to the head the gate read (#1539)"
 assert_contains "$(journal)" "vcs check-closing-keyword 9 42" "merge: the closing-keyword gate gets the PR and the issue"
 assert_gate "merge"
+
+# ── #1539: the gate binds step 2 to one head it resolves before checking ─────
+# AC2: `gate merge <pr> <issue> --head <sha>` judges the approval labels at the
+# head the caller will merge or enqueue at, and reads the PR head itself never.
+reset_stubs
+OUT="$(bash "$GATE" gate merge 9 42 --head "$OTHER_SHA" 2>"$ERR")"; RC=$?
+assert_eq "0" "$RC" "AC2 (#1539) --head: exits 0"
+assert_eq "verdict=merge" "$OUT" "AC2 (#1539) --head: the green merge verdict is unchanged"
+assert_contains "$(journal)" "vcs check-approval-sha 9 --stale-list --head $OTHER_SHA" \
+  "AC2 (#1539) --head: step 2 judges the bound head, not the freshly read PR head"
+assert_eq "0" "$(called pr-head)" "AC2 (#1539) --head: the gate reads the PR head itself never"
+assert_gate "AC2 merge (--head)"
+# AC3: without --head the gate reads the head once, before step 2, and binds it.
+reset_stubs
+gm
+assert_contains "$(journal)" "vcs check-approval-sha 9 --stale-list --head $HEAD_SHA" \
+  "AC3 (#1539): without --head, step 2 is bound to the gate's own read"
+assert_eq "1" "$(called pr-head)" "AC3 (#1539): the green path reads the head exactly once"
+first_head="$(journal | grep -n '^vcs pr-head 9$' | head -n 1 | cut -d: -f1)"
+first_appr="$(journal | grep -n '^vcs check-approval-sha 9' | head -n 1 | cut -d: -f1)"
+[ -n "$first_head" ] && [ -n "$first_appr" ] && [ "$first_head" -lt "$first_appr" ] \
+  && pass "AC3 (#1539): the bound head is read before the approval-SHA check" \
+  || fail "AC3 (#1539): the bound head is read before the approval-SHA check" \
+       "pr-head line=${first_head:-none} check-approval-sha line=${first_appr:-none}"
+# An unresolved head stops before any approval is judged.
+reset_stubs; set_stub pr-head 1 "" "boom"
+gm
+assert_eq "1:stop reason=head-unresolved" "$RC:$OUT" "AC3 (#1539): a failed head read stops head-unresolved"
+assert_eq "0" "$(called check-approval-sha)" "AC3 (#1539): nothing is judged before the head is bound"
+reset_stubs; set_stub pr-head 0 "abc123"
+gm
+assert_eq "1:stop reason=head-unresolved" "$RC:$OUT" "AC3 (#1539): a head that is not 40 hex stops head-unresolved"
+assert_eq "0" "$(called check-approval-sha)" "AC3 (#1539): a malformed head judges nothing"
 
 reset_stubs; set_stub draft-check 0 "true"; set_stub pr-is-draft 1 "ready"
 gm
 assert_eq "verdict=merge
 ci_runs=2" "$OUT" "merge: PR_DRAFT=true reads the CI-run count before the verdict"
-assert_eq "view-pr view-issue check-approval-sha check-pr-files check-closing-keyword batch-members conflict-files pr-is-draft pr-checks-required pr-mergeable pr-behind pr-ci-runs" "$(vcs_verbs)" "merge: PR_DRAFT=true adds pr-is-draft before CI and pr-ci-runs last"
+assert_eq "pr-head view-pr view-issue check-approval-sha check-pr-files check-closing-keyword batch-members conflict-files pr-is-draft pr-checks-required pr-mergeable pr-behind pr-ci-runs" "$(vcs_verbs)" "merge: PR_DRAFT=true adds pr-is-draft before CI and pr-ci-runs last"
 assert_gate "merge (draft)"
 set_stub pr-ci-runs 2 ""
 gm
@@ -203,7 +237,7 @@ reset_stubs; set_stub view-pr 0 "$(labels_json qa:pass review:approved security:
 gm
 assert_eq "verdict=wait
 reason=blocked-label" "$OUT" "wait: pipeline:blocked on the PR"
-assert_eq "view-pr view-issue" "$(vcs_verbs)" "wait: a blocked PR runs no later gate"
+assert_eq "pr-head view-pr view-issue" "$(vcs_verbs)" "wait: a blocked PR runs no later gate"
 assert_gate "wait (blocked pr)"
 reset_stubs; set_stub view-issue 0 "$(labels_json pipeline:blocked)"
 gm
@@ -279,7 +313,7 @@ assert_contains "$(journal)" "vcs label-pr 9 --remove review:approved" "stale: t
 assert_not_contains "$(journal)" "security:approved" "stale: only the stale labels are stripped"
 assert_contains "$(bodies)" "Stale approvals reset for re-review: qa,docs,reviewer" "stale: the PR comment names the roles"
 assert_contains "$(bodies)" "qa: approved at aaa, head is bbb" "stale: the PR comment carries the helper's reasons"
-assert_eq "view-pr view-issue check-approval-sha label-pr label-pr label-pr comment-pr" "$(vcs_verbs)" "stale: no later gate runs after a stale approval"
+assert_eq "pr-head view-pr view-issue check-approval-sha label-pr label-pr label-pr comment-pr" "$(vcs_verbs)" "stale: no later gate runs after a stale approval"
 assert_gate "redispatch (stale)"
 set_stub check-approval-sha 1 "stale role=evil label=x:y
 stale role=qa label=hostile-label" "reason"
@@ -1005,6 +1039,7 @@ done
 # ── (d) usage and environment ────────────────────────────────────────────────
 reset_stubs
 for args in "gate" "gate nonsense" "gate merge" "gate merge 9" "gate merge 9 42 7" "gate merge x 42" "gate merge 9 4x" \
+            "gate merge 9 42 --head" "gate merge 9 42 --head xyz" "gate merge 9 42 --head $HEAD_SHA extra" \
             "gate fix-round" "gate fix-round 42" "gate fix-round x qa" "gate fix-round 42 bogus" "gate fix-round 42 qa --pr" \
             "gate fix-round 42 qa --pr x" "gate fix-round 42 qa --nope 9" "gate fix-round 42 qa --pr 9 extra"; do
   # shellcheck disable=SC2086

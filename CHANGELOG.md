@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(queue): `gate merge`'s approval-SHA check now judges the head the merge/enqueue binds to (`--head <sha>`, the same sha `merge-pr --sha` and the `talos:queue` marker carry), so an A->B->A force-push mid-gate can no longer merge or queue an unapproved head; `check-approval-sha` takes `--stale-list --head <sha>` together on every provider (#1539).
 - fix(queue): a queued PR that no longer applies to the base leaves the queue in the same pass, with one comment naming its conflicting paths, so the PRs behind it still merge; it comes back through `gate merge` once fixed, at the back of the queue.
 - test: `tests/test-docs-links.sh` reads a code-formatted link label as its plain text, so a label like `` `Same` `` that names a numbered heading is refused at its sibling slug too, while a link written inside an inline code span is still not checked; `scripts/` is unchanged (#1527)
 - fix(vcs): on GitLab and Azure DevOps, a login lookup that fails for a transient reason (timeout, connection error, 5xx, rate limit) is now `current-user` exit 4 with nothing on stdout, as on GitHub, so the spec-stamp route fails closed instead of reading it as a refused token; a 401 or a not-signed-in answer stays exit 3.
