@@ -56,14 +56,18 @@
 # the stage's previous round (role reviewer, security or adversarial; any other
 # exits 2), saying how it ended: role `orchestrator` (so no cost view counts it),
 # `stage`, `issue`, `pr`, `finding` (`<path>:<line>`), `text` (cut to 200 chars),
-# `outcome`, `note` (the marker's reason, cut to 200 chars, else null) and `ts`.
+# `outcome`, `note` (the marker's reason, cut to 200 chars, else null), `cause`
+# (#1555: the marker's cause when it is one of spec-gap, missed-case,
+# two-sources-of-truth, test-gap, environment, false-alarm; else null) and `ts`.
 # A finding is a `- [Important] <path>:<line> — <text>` line of --prev-file (the
-# stage's previous final message; the first 20). Its outcome, first rule that
-# applies: a `FINDING <path>:<line> <wrong|intentional|not-worth-it>: <reason>`
+# stage's previous final message; the first 20). A marker is a
+# `FINDING <path>:<line> <fixed|wrong|intentional|not-worth-it> [<cause>]: <reason>`
 # line of --reply-file (the developer's fix-round final message; the first marker
-# of a finding wins, one naming no previous finding is ignored); `fixed` when no
-# `Important` line of --now-file (the stage's final message now) cites the same
-# <path>; else `unclassified`. It reads three files and makes no provider call.
+# of a finding wins, one naming no previous finding is ignored). Its outcome,
+# first rule that applies: a wrong / intentional / not-worth-it marker's word;
+# `fixed` when no `Important` line of --now-file (the stage's final message now)
+# cites the same <path>; else `unclassified` (a `fixed` marker sets only the note
+# and the cause). It reads three files and makes no provider call.
 # Same only-appends, events.enabled / events.path and never-block contract as
 # stage_start.
 #
@@ -876,22 +880,25 @@ def findings(lines):
 prev = findings(read(e["TALOS_FO_PREV"]))[:20]
 cited = {path for path, _, _ in findings(read(e["TALOS_FO_NOW"]))}
 known = {cit for _, cit, _ in prev}
+CAUSES = ("spec-gap", "missed-case", "two-sources-of-truth", "test-gap", "environment", "false-alarm")
 marks = {}
 if e["TALOS_FO_REPLY"]:
     for ln in read(e["TALOS_FO_REPLY"]):
-        m = re.fullmatch(r"FINDING (\S+:\d+) (wrong|intentional|not-worth-it):[ \t]*(.*)", ln)
+        m = re.fullmatch(r"FINDING (\S+:\d+) (fixed|wrong|intentional|not-worth-it)(?: (\S+))?:[ \t]*(.*)", ln)
         if m and m.group(1) in known and m.group(1) not in marks:
-            marks[m.group(1)] = (m.group(2), m.group(3).strip()[:200])
+            cause = m.group(3) if m.group(3) in CAUSES else None
+            marks[m.group(1)] = (m.group(2), m.group(4).strip()[:200], cause)
 ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 for path, cit, text in prev:
-    if cit in marks:
-        outcome, note = marks[cit]
-    else:
-        outcome, note = ("unclassified" if path in cited else "fixed"), None
+    outcome, note, cause = marks.get(cit, ("fixed", None, None))
+    # a developer cannot claim fixed: the next message of the stage decides it
+    if outcome == "fixed":
+        outcome = "unclassified" if path in cited else "fixed"
     print(json.dumps({
         "event": "finding_outcome", "role": "orchestrator", "stage": e["TALOS_FO_ROLE"],
         "issue": int(e["TALOS_FO_ISSUE"]), "pr": int(e["TALOS_FO_PR"]),
-        "finding": cit, "text": text[:200], "outcome": outcome, "note": note or None, "ts": ts,
+        "finding": cit, "text": text[:200], "outcome": outcome, "note": note or None,
+        "cause": cause, "ts": ts,
     }))
 ')" || out=""
   # One append per event: each line is its own write, as every other event.

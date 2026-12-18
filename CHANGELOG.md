@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(retro): the developer's fix-round `FINDING` marker can carry a cause from a fixed list (`spec-gap`, `missed-case`, `two-sources-of-truth`, `test-gap`, `environment`, `false-alarm`), a new `fixed` marker lets a fixed finding carry one too, the `finding_outcome` event records it as `cause`, and `talos.sh retro` (text and `--json`) counts blocking findings per cause with the issues behind each.
 - fix(queue): a `queue run` that stops at the drain's re-read (`stop reason=trust-unverified`) after a pass merged now keeps that pass's `verdict=merged` and `merged=` lines ahead of the stop line, so the merge is no longer lost from the output.
 - fix(queue): QA and docs approval and the queue-ejected CI excerpt now read the same `talos:queue` marker as `gate merge` (the one written last, by its edit time), so an ejection edited after a queued marker blocks the approval and a later re-queue no longer does.
 - fix(queue): a PR merged in a queue pass whose `merged.` comment write failed is no longer rewritten to `queued, position 1.` when the pass then ends early, and the PRs behind it keep their true positions.
