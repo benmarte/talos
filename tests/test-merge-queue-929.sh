@@ -390,6 +390,24 @@ assert_eq "verdict=wait
 reason=queued" "$OUT" "AC3 a rate-limited position read still answers reason=queued"
 assert_eq "1" "$(bodies | grep -c '^State: queued\.$')" "AC3 the marker is written with no position"
 
+# ── #1539 AC5: the marker records the head the gate was bound to ─────────────
+# The run arm passes `gate merge --head <the head it read before the gate>`; the
+# queue marker must name THAT head, not a separate read that a mid-gate push has
+# already made stale.
+gm_head() { rm -f "$STUB_DIR/journal" "$STUB_DIR/bodies"
+  OUT="$(bash "$GATE" gate merge 9 42 --head "$1" </dev/null 2>"$ERR")"; RC=$?; }
+reset_stubs; cfg_queue talos true
+gm_head "$OTHER_SHA"
+assert_eq "0" "$RC" "AC5 (#1539) gate merge --head exits 0"
+assert_eq "verdict=wait
+reason=queued" "$OUT" "AC5 (#1539) --head still queues a green gate"
+assert_eq "1" "$(called upsert-pr-comment)" "AC5 (#1539) one marker write"
+assert_contains "$(bodies)" "queue: base=main head=$OTHER_SHA " \
+  "AC5 (#1539) the marker names the bound head, not the stub pr-head's answer"
+assert_eq "0" "$(called pr-head)" "AC5 (#1539) --head: the queue step reads the head itself never"
+assert_contains "$(journal)" "vcs check-approval-sha 9 --stale-list --head $OTHER_SHA" \
+  "AC5 (#1539) the same bound head is what step 2 judged"
+
 # ── AC11: queue_enqueue reaches events.jsonl through the real scripts ────────
 GS2="$SANDBOX/gs2"
 mkdir -p "$GS2"

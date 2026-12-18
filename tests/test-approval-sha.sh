@@ -843,4 +843,37 @@ assert_contains "$out" "STALE" \
 assert_not_contains "$out" "ignoring marker" \
   "#128 M4 stale SHA: no spurious unknown-role warning for valid role"
 
+# ── [test] AC1 (#1539): --stale-list and --head combine ───────────────────────
+# The merge gate binds its approval-SHA check to the head it will merge or
+# enqueue at, so the two flags must work together: the labels are judged against
+# the given head, and --stale-list still prints its machine-readable lines.
+# Marker at SHA_B (docs-only delta); the freshly read PR head is SHA_E, whose
+# delta from SHA_B touches the non-waivable src_core.js.
+_c="$(mk_comment_with_marker "$SHA_B" qa)"
+out="$(STUB_PR_HEAD_SHA="$SHA_E" \
+       STUB_PR_LABELS_JSON='[{"name":"qa:pass"}]' \
+       STUB_PR_COMMENTS_JSON="$_c" \
+       PIPELINE_CONFIG="$PIPELINE_CONFIG" \
+       bash "$VCS" check-approval-sha 9 --stale-list --head "$SHA_B" 2>&1)"; rc=$?
+assert_exit_code 0 "$rc" \
+  "AC1 (#1539) --stale-list --head <sha>: the labels are judged against the given head, not the fresh read (exit 0)"
+out="$(STUB_PR_HEAD_SHA="$SHA_E" \
+       STUB_PR_LABELS_JSON='[{"name":"qa:pass"}]' \
+       STUB_PR_COMMENTS_JSON="$_c" \
+       PIPELINE_CONFIG="$PIPELINE_CONFIG" \
+       bash "$VCS" check-approval-sha 9 --stale-list 2>&1)"; rc=$?
+assert_exit_code 1 "$rc" \
+  "AC1 (#1539) control, same fixture without --head: the fresh head is stale (exit 1)"
+assert_contains "$out" "stale role=qa label=qa:pass" \
+  "AC1 (#1539) control: the stale line is printed (the --head form must print them too)"
+out="$(STUB_PR_HEAD_SHA="$SHA_E" \
+       STUB_PR_LABELS_JSON='[{"name":"qa:pass"}]' \
+       STUB_PR_COMMENTS_JSON="$_c" \
+       PIPELINE_CONFIG="$PIPELINE_CONFIG" \
+       bash "$VCS" check-approval-sha 9 --stale-list --head "$SHA_E" 2>&1)"; rc=$?
+assert_exit_code 1 "$rc" \
+  "AC1 (#1539) --stale-list --head at the fresh head: stale (exit 1), the flag order changes nothing"
+assert_contains "$out" "stale role=qa label=qa:pass sha=$SHA_B" \
+  "AC1 (#1539) --stale-list --head still prints the stale line with the marker sha"
+
 finish

@@ -396,4 +396,31 @@ not json'
   assert_eq "|2" "$OUT|$RC" "AC4 $leg: the rulesets unreadable is exit 2"
 done
 
+# ── AC7 (#1539): the single-flag --head form the queue precheck uses ──────────
+# `queue sync-then-batch` (#1314) calls `check-approval-sha <n> --head <sha>`
+# with no --stale-list; the multi-flag parse must keep that form judged against
+# the given sha and exiting as before. Real commits in this repo: the marker at
+# Q7_B (docs-only over Q7_A), the non-waivable src_core.js delta at Q7_C.
+git config user.email "test@talos.invalid"
+git config user.name "talos-test"
+printf 'q7 base\n' > q7-base.txt
+git add q7-base.txt && git commit -q -m "q7: base"
+Q7_A="$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main "$Q7_A"
+printf 'readme\n' > q7-readme.md
+git add q7-readme.md && git commit -q -m "q7: docs"
+Q7_B="$(git rev-parse HEAD)"
+printf 'source\n' > src_core.js
+git add src_core.js && git commit -q -m "q7: src"
+Q7_C="$(git rev-parse HEAD)"
+github_leg gh
+_c7="[{\"body\":\"qa pass\\n<!-- talos:approval sha=$Q7_B role=qa -->\"}]"
+out="$(STUB_PR_HEAD_SHA="$Q7_C" STUB_PR_LABELS_JSON='[{"name":"qa:pass"}]' STUB_PR_COMMENTS_JSON="$_c7" \
+  bash "$VCS" check-approval-sha 9 --head "$Q7_B" 2>&1)"; rc=$?
+assert_eq "0" "$rc" "AC7 (#1539) --head <sha> alone: judged against the given head, current (exit 0)"
+out="$(STUB_PR_HEAD_SHA="$Q7_B" STUB_PR_LABELS_JSON='[{"name":"qa:pass"}]' STUB_PR_COMMENTS_JSON="$_c7" \
+  bash "$VCS" check-approval-sha 9 --head "$Q7_C" 2>&1)"; rc=$?
+assert_eq "1" "$rc" "AC7 (#1539) --head <sha> alone: a non-waivable delta at the given head is stale (exit 1)"
+assert_not_contains "$out" "stale role=" "AC7 (#1539) --head <sha> alone: no --stale-list line without the flag"
+
 finish
