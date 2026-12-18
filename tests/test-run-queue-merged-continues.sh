@@ -57,6 +57,13 @@ qm "$MERGED\ncheckout=failed" --max-iterations 5
 assert_eq "stop queue verdict=merged prs=12 merged=12 issue=9 checkout=failed reason=checkout-return-failed" "$(stops)" \
   "AC1 a queue merge that left the checkout unreturned ends the run, as after a direct merge"
 
+# A drain that merged a batch, then ended on a stop line, ends the run (its last
+# verdict= line is still merged; the stub exits 0).
+qm "$MERGED\nstop reason=trust-unverified" --max-iterations 5
+assert_eq "0" "$RC" "AC1 a drain that merged then stopped exits 0"
+assert_eq "stop queue verdict=merged prs=12 merged=12 issue=9 stop reason=trust-unverified" "$(stops)" \
+  "AC1 a drain that merged then stopped prints one stop line and starts no next pass"
+
 # AC2: the answer is the pass's last verdict= line (a drain prints one per batch).
 for _q in 'verdict=wait\nreason=candidate-timeout' 'verdict=block\nreason=merge-failed' \
   'verdict=ejected\nejected=12' 'verdict=merged\nmerged=11 issue=8\nverdict=wait\nreason=head-moved'; do

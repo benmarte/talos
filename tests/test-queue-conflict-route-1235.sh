@@ -12,7 +12,8 @@
 #   AC7  next keeps ci / ready when the PR is not CONFLICTING, or merge.auto is false;
 #        green and red checks go to merge with no pr-mergeable read
 #   AC8  merge.queue_ci is resolved once per run: one base-protection read, candidate
-#        everywhere, the draft is queued; queue-ci inside a run answers the run's value
+#        everywhere, the draft is marked ready, not queued; queue-ci inside a run
+#        answers the run's value
 #   AC9  the repro: `run --issue` dispatches the developer merge-conflict round
 #   AC10 outside a run queue-ci and `talos.sh env` resolve as today
 # AC11 is prose (docs/reference.md and the CHANGELOG).
@@ -203,14 +204,13 @@ TALOS_bphookQ7wLx2Pd
 printf 'MERGEABLE' > "$STUB_DIR/pr-mergeable.out"
 printf '{"comments": []}' > "$STUB_DIR/read-comments.12"
 printf '{"number": 12, "headRefName": "fix/issue-9-x", "baseRefName": "main", "labels": [%s], "state": "open"}' "$APPROVED" > "$STUB_DIR/view-pr.12"
+printf 'printf ready > "$d/pr-is-draft.12"; printf 1 > "$d/pr-is-draft.12.rc"\n' > "$STUB_DIR/hook.ready-pr"
 OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; RC=$?
 assert_eq "1" "$(jc '^vcs base-protection ')" "AC8 the run reads base-protection once"
-# The gate's reason=queued writes the talos:queue marker; the run then hands the queue to
-# its runner, whose stub comment read finds no marker, so the run's own end line is the runner's.
-assert_eq "1" "$(jc '^vcs upsert-pr-comment 12 --marker queue ')" "AC8 the draft with every approval is enqueued (the gate's reason=queued writes the queue marker)"
+# Candidate: the draft with every approval is marked ready so its own checks run; the
+# queue takes it only once they pass.
+assert_eq "1|0" "$(jc '^vcs ready-pr 12')|$(jc '^vcs upsert-pr-comment 12 --marker queue ')" "AC8 the draft with every approval is marked ready, not queued"
 assert_not_contains "$OUT" "draft-pr" "AC8 never redispatch reason=draft-pr"
-assert_not_contains "$OUT" "reason=draft" "AC8 collect did not route the draft to the ready wait"
-assert_eq "0" "$(jc '^vcs ready-pr ')" "AC8 the draft is not marked ready"
 # The run hands its value to every child: queue-ci inside a run answers it with no read.
 qc10
 OUT="$(cd "$SANDBOX" && env "TALOS_RUN_QUEUE_CI=candidate" bash "$GC/pipeline-draft-check.sh" queue-ci 2>/dev/null)"
