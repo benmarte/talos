@@ -94,6 +94,7 @@ pipeline.stages
 qa.browser
 qa.unverifiable
 repo
+retro.propose
 review.guide
 roles.required_when.*
 tests.budget.browser_specs_only_for_journeys
