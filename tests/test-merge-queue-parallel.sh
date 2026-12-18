@@ -201,16 +201,22 @@ assert_eq "a11.txt a12.txt a13.txt a14.txt a15.txt |0|0" "$(merged_files)|$(jc '
 # slow_first <s>: the first check read sleeps <s> seconds; every read is green.
 slow_first() { rm -f "$STUB_DIR/slow1"; checks_hook; printf '[ -f "$d/slow1" ] || { : > "$d/slow1"; sleep %s; }\n' "$1" >> "$STUB_DIR/hook.ref-checks-required"; }
 pass_dur() { journal | sed -n "s/^hooks post_stage queue_batch_pass orchestrator $1 .*--duration-s \([0-9]*\).*/\1/p"; }
-q_reset; q_cfg ', "queue_parallel": 2'; q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; slow_first 3
+# PR 42's candidate is pushed behind PR 41's, then a 3 s first check read: timed
+# from its own push it is 2-7 s. The 2 s precheck on PR 41's cut alone comes
+# before that push, so a count from process start is at least 8 s.
+q_reset; q_cfg ', "queue_parallel": 2, "queue_precheck": "test -f a12.txt || sleep 2"'
+q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; slow_first 3
 qr
 D="$(pass_dur 42)"
-if [ "${D:-0}" -ge 2 ]; then pass "AC1 the adopted speculative candidate's duration_s counts from its own push"
-else fail "AC1 the adopted speculative candidate's duration_s counts from its own push" "duration_s=${D:-none} out=$(tr '\n' '|' <<< "$OUT")"; fi
-q_reset; q_cfg; q_pr 11 41 a11.txt; slow_first 3
+if [ "${D:-0}" -ge 2 ] && [ "${D:-99}" -le 7 ]; then pass "AC1 the adopted speculative candidate's duration_s counts from its own push (2-7 s)"
+else fail "AC1 the adopted speculative candidate's duration_s counts from its own push (2-7 s)" "duration_s=${D:-none} out=$(tr '\n' '|' <<< "$OUT")"; fi
+# A 3 s precheck before the push, then a 2 s first check read: timed from the
+# push it is 1-4 s; timed from process start it is at least 5 s.
+q_reset; q_cfg ', "queue_precheck": "sleep 3"'; q_pr 11 41 a11.txt; slow_first 2
 qr
 D="$(pass_dur 41)"
-if [ "${D:-0}" -ge 2 ]; then pass "AC3 unset: a candidate the pass pushed is timed from that push"
-else fail "AC3 unset: a candidate the pass pushed is timed from that push" "duration_s=${D:-none} out=$(tr '\n' '|' <<< "$OUT")"; fi
+if [ "${D:-0}" -ge 1 ] && [ "${D:-99}" -lt 5 ]; then pass "AC2 unset: a candidate the pass pushed is timed from that push, not from process start"
+else fail "AC2 unset: a candidate the pass pushed is timed from that push, not from process start" "duration_s=${D:-none} out=$(tr '\n' '|' <<< "$OUT")"; fi
 
 # ── AC3: unset: one candidate at a time ──────────────────────────────────────
 q_reset; q_cfg; q_three; checks_hook
