@@ -2330,8 +2330,10 @@ _talos_closing_check() {
 # line (the cloud footer stripped, as for the other markers) is the marker;
 # other authors are ignored. Newest is by when it was last written (#1514):
 # updatedAt, else updated_at, else createdAt, as parsed UTC instants, so two
-# trusted accounts' markers read as the one written last; where either time is
-# missing or unparseable, the later one in read-comments order wins. A PR the
+# trusted accounts' markers read as the one written last (a tie goes to the later
+# one in read-comments order); when any trusted marker's time is missing or
+# unparseable, the last one in read-comments order is the state, a total order
+# (#1566; pipeline-vcs.sh's _vcs_queue_ejected_at reads the same). A PR the
 # batch runner ejected (#931) carries `queue: ejected base=<base> head=<40 hex>`
 # as its data line instead. Prints
 # `none`, `corrupt` (not exactly one well-formed data line), `ok <base> <head>
@@ -2369,7 +2371,7 @@ def written(c):
                 return None
             return int(t.timestamp()) * 10**6 + int(((m.group(2) or "") + "000000")[:6])
     return None
-found, found_at = None, None
+marks = []
 for c in json.load(sys.stdin)["comments"]:
     if not isinstance(c, dict) or not isinstance(c.get("body"), str):
         continue
@@ -2377,9 +2379,13 @@ for c in json.load(sys.stdin)["comments"]:
         continue
     ls = lines(c["body"])
     if ls[-1].strip() == MARK:
-        at = written(c)
-        if found is None or at is None or found_at is None or at >= found_at:
-            found, found_at = ls, at
+        marks.append((written(c), ls))
+found = None
+if marks:
+    if any(at is None for at, _ in marks):
+        found = marks[-1][1]
+    else:
+        found = max(enumerate(marks), key=lambda im: (im[1][0], im[0]))[1][1]
 want_sha = sys.argv[3:] == ["candidate"]
 want_pre = sys.argv[3:] == ["precheck"]
 want_left = sys.argv[3:] == ["left"]
