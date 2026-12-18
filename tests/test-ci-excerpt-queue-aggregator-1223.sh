@@ -133,6 +133,20 @@ FAIL  AC1 the head's own failure
 RESULT: 1 of 1 test file(s) FAILED" "$OUT" "AC3 a head with its own failed required job gives that head's jobs"
 assert_not_contains "$(cat "$GH_LOG")" "run view 5001" "AC3 the marker's candidate run is not read"
 STUB_PR_CHECKS=""
+
+# The marker written last names the candidate (the written-last change's AC3):
+# the ejected marker is listed first but edited last, a queued one after it.
+config '["test-rest", "ci-complete"]'
+at "$CAND" "$(row test-rest 5001 9101 fail)"
+STUB_PR_COMMENTS_JSON="$(python3 -I -c '
+import json, sys
+print(json.dumps([{"body": sys.argv[1], "createdAt": "2026-11-01T00:00:00Z", "updatedAt": "2026-11-04T23:30:00.250-01:00"},
+                  {"body": sys.argv[2], "createdAt": "2026-11-02T00:00:00Z", "updatedAt": "2026-11-05T00:00:00Z"}]))' \
+  "$(ejected "$HEAD_SHA" "$FAILING$QUOTED")" \
+  "$(printf '**Merge queue:**\n\nqueue: base=main head=%s eligible=2026-11-02T00:00:00Z\n\n<!-- talos:queue -->' "$HEAD_SHA")")"
+export STUB_PR_COMMENTS_JSON
+excerpt 2141
+assert_eq "$CAND_EXCERPT" "$OUT" "AC3 ci-failure-excerpt: the ejected marker edited last, listed before a queued one, gives candidate C's excerpt"
 unset STUB_PR_COMMENTS_JSON
 
 # ── AC4 ──────────────────────────────────────────────────────────────────────
