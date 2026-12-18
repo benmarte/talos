@@ -1465,6 +1465,73 @@ _CTX_WINDOW="$(_resolve_context_window "$ROLE")"
 _STAGE_SHAPE="${TALOS_SHAPE:-}"
 unset TALOS_SHAPE
 export TALOS_ISSUE_NUMBER TALOS_WORKTREE_PATH TALOS_EFFORT
+
+# _commit_identity (#1592): vcs.commit_author (`Name <email>`) is the author and
+# committer of every commit the stage makes, exported as GIT_AUTHOR_* and
+# GIT_COMMITTER_* for every git child. In a git work tree each commit also gets
+# a `Co-authored-by: <login> <<id>+<login>@users.noreply.github.com>` trailer
+# for the issues.assignee login (self: identity.name, else the current-user
+# login), the id from `pipeline-vcs.sh user-id`: a commit-msg hook in
+# <git-dir>/talos-hooks, core.hooksPath for this process tree only (through
+# GIT_CONFIG_COUNT), runs the repository's own hook of that name and then adds
+# the trailer; every other hook of the repository is forwarded unchanged. Unset
+# changes nothing; a value not shaped `Name <email>`, or an assignee id that
+# cannot be read, says so in one stderr line and leaves that part out.
+_COMMIT_HOOK_SH='#!/bin/sh
+# Made by pipeline-agent.sh for vcs.commit_author: runs the repository hook of
+# this name, then (commit-msg) adds the Co-authored-by trailer in ./trailer.
+d=$(dirname "$0"); n=$(basename "$0"); o=$(cat "$d/orig" 2>/dev/null)
+if [ -n "$o" ] && [ "$o" != "$d" ] && [ -f "$o/$n" ] && [ -x "$o/$n" ]; then
+  "$o/$n" "$@" || exit $?
+fi
+if [ "$n" = commit-msg ] && [ -s "$d/trailer" ]; then
+  git interpret-trailers --in-place --if-exists addIfDifferent --trailer "$(cat "$d/trailer")" "$1" || exit 1
+fi
+exit 0
+'
+_commit_identity() {
+  local _ci _nm _em _who _id _gd _hd _orig _h _n
+  local _re='^([^<>]*[^<>[:space:]])[[:space:]]*<([^<>[:space:]]+@[^<>[:space:]]+)>$'
+  _ci="$(_talos_trim "$(cfg vcs.commit_author)")"
+  [ -n "$_ci" ] || return 0
+  if [[ ! "$_ci" =~ $_re ]]; then
+    echo "pipeline-agent: [warn] vcs.commit_author is not 'Name <email>': commits keep the git author" >&2
+    return 0
+  fi
+  _nm="${BASH_REMATCH[1]}" _em="${BASH_REMATCH[2]}"
+  GIT_AUTHOR_NAME="$_nm" GIT_AUTHOR_EMAIL="$_em" GIT_COMMITTER_NAME="$_nm" GIT_COMMITTER_EMAIL="$_em"
+  export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+  _gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || return 0
+  _who="$(_talos_trim "$(cfg issues.assignee)")"
+  case "$(printf '%s' "$_who" | tr '[:upper:]' '[:lower:]')" in
+    '' | none) return 0 ;;
+    self)
+      _who="$(_talos_trim "$(cfg identity.name)")"
+      [ -n "$_who" ] || _who="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user 2>/dev/null | head -n 1)" ;;
+  esac
+  _id="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" user-id "$_who" 2>/dev/null)" || _id=""
+  case "$_id" in '' | *[!0-9]*)
+    echo "pipeline-agent: [warn] vcs.commit_author: no GitHub id for the assignee: no Co-authored-by trailer" >&2
+    return 0 ;;
+  esac
+  # The repository's own hooks dir, read without an inherited GIT_CONFIG_COUNT
+  # (a nested stage's would name talos-hooks itself).
+  _orig="$(env -u GIT_CONFIG_COUNT git rev-parse --path-format=absolute --git-path hooks 2>/dev/null)" || _orig=""
+  _hd="$_gd/talos-hooks"
+  rm -rf "${_hd:?}" && mkdir -p "$_hd" || return 0
+  printf 'Co-authored-by: %s <%s+%s@users.noreply.github.com>\n' "$_who" "$_id" "$_who" > "$_hd/trailer"
+  printf '%s\n' "$_orig" > "$_hd/orig"
+  printf '%s' "$_COMMIT_HOOK_SH" > "$_hd/commit-msg" && chmod +x "$_hd/commit-msg" || return 0
+  for _h in "$_orig"/*; do
+    case "${_h##*/}" in *.* | commit-msg) continue ;; esac
+    [ -f "$_h" ] && [ -x "$_h" ] && cp -p "$_hd/commit-msg" "$_hd/${_h##*/}"
+  done
+  _n="${GIT_CONFIG_COUNT:-0}"
+  case "$_n" in '' | *[!0-9]*) _n=0 ;; esac
+  export "GIT_CONFIG_KEY_$_n=core.hooksPath" "GIT_CONFIG_VALUE_$_n=$_hd"
+  GIT_CONFIG_COUNT=$((_n + 1)); export GIT_CONFIG_COUNT
+}
+_commit_identity
 # TALOS_MODEL (#539): the attempt's model, for a runner_cmd to hand to its CLI.
 # _export_model sets it for the attempt about to run and unsets it when empty (or
 # when the text holds a control character), so one attempt's model never reaches

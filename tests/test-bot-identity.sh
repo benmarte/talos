@@ -40,7 +40,7 @@ cfg() {
     "${3:-}" "$1" "${2:+, $2}" > talos.pipeline.json
 }
 next() {  # [env assignments...]: OUT / RC of talos.sh next
-  rm -rf "$SANDBOX/.git/talos-lease.ledger"*
+  rm -rf "${SANDBOX:?}/.git/talos-lease.ledger" "${SANDBOX:?}/.git/talos-lease.ledger.lock.d"
   OUT="$(env "$@" bash "$P/scripts/talos.sh" next 2>/dev/null </dev/null)"; RC=$?
 }
 

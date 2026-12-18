@@ -188,8 +188,12 @@ cfg_prof() { cfg "$_CFG_PROF_PREFIX.$1.$2" ""; }
 #   off:disabled          issues.claim is false
 #   off:assignee-none     issues.assignee is none or empty: a claim needs an
 #                         assignment, so no assignment means no claiming
-#   off:identity-unresolved   no login could be resolved (an Actions token, file
-#                         mode): claiming is off and the old behaviour stands
+#   off:identity-unresolved   no login could be resolved (file mode, no
+#                         lookup): claiming is off and the old behaviour stands
+#   off:identity-refused  issues.assignee is self, identity.name is unset and
+#                         the `current-user` lookup was refused (exit 3: an
+#                         Actions token, a GitHub App token): `next` and `run`
+#                         stop and name issues.assignee as the fix (#1592)
 #   on:<login>            issues.assignee when it names someone, else
 #                         identity.name, else the `current-user` verb's login
 #                         (pipeline-vcs.sh caches that lookup in its own
@@ -197,7 +201,7 @@ cfg_prof() { cfg "$_CFG_PROF_PREFIX.$1.$2" ""; }
 _talos_trim() { printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
 talos_claim_resolve() {
   case "${TALOS_CLAIM_STATE:-}" in on:?*|off:?*) return 0 ;; esac
-  local _tc_state _tc_assignee _tc_lc _tc_me=""
+  local _tc_state _tc_assignee _tc_lc _tc_me="" _tc_rc=0
   if [ "$(cfg issues.claim | tr '[:upper:]' '[:lower:]')" = "false" ]; then
     _tc_state="off:disabled"
   else
@@ -208,11 +212,16 @@ talos_claim_resolve() {
     else
       if [ "$_tc_lc" = "self" ]; then
         _tc_me="$(_talos_trim "$(cfg identity.name)")"
-        [ -n "$_tc_me" ] || _tc_me="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user 2>/dev/null | head -n 1)"
+        if [ -z "$_tc_me" ]; then
+          _tc_me="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user 2>/dev/null)" || _tc_rc=$?
+          _tc_me="$(printf '%s\n' "$_tc_me" | head -n 1)"
+        fi
       else
         _tc_me="$_tc_assignee"
       fi
-      if [ -n "$_tc_me" ]; then _tc_state="on:$_tc_me"; else _tc_state="off:identity-unresolved"; fi
+      if [ -n "$_tc_me" ]; then _tc_state="on:$_tc_me"
+      elif [ "$_tc_rc" -eq 3 ]; then _tc_state="off:identity-refused"
+      else _tc_state="off:identity-unresolved"; fi
     fi
   fi
   TALOS_CLAIM_STATE="$_tc_state"
