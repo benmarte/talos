@@ -401,16 +401,13 @@ assert_eq "$(cat "$SANDBOX/r.sh.bodies/1")" "$(cat "$c.stdin")" "pm.md recipe: t
 cmp -s "$SANDBOX/r.sh.bodies/1" "$c.stdin"; assert_eq "0" "$?" "pm.md recipe: byte-identical, trailing newline included (cmp)"
 assert_no_pwned "pm.md recipe"
 
-# ── agents/developer.md: .talos body file + title heredoc + create-pr ────────
+# ── agents/developer.md: create-pr with the title on stdin (#1540) ──────────
+# The body is the per-issue file the Write tool writes; the title is the heredoc.
 run_recipe "$TALOS_ROOT/agents/developer.md" 'create-pr <branch>'; rc=$?
 assert_eq "0" "$rc" "developer.md recipe: runs ($(head -c 200 "$SANDBOX/r.err"))"
 c="$(call_of create-pr)"
-argv="$(argv_of "$c.argv")"
-assert_contains "$argv" "pipeline-vcs.sh|create-pr|fix/issue-7-x|first line|" "developer.md recipe: the title is the first line of the title heredoc, as one argument"
-cmp -s "$SANDBOX/r.sh.bodies/1" "$c.file"; assert_eq "0" "$?" "developer.md recipe: the body file the stub read is byte-identical to the hostile body"
-bodyfile="${argv##*|}"
-case "$bodyfile" in /tmp/pr-body-*) fail "developer.md recipe: body file is a fixed /tmp/pr-body-* name" ;; *) pass "developer.md recipe: body file is not a fixed /tmp/pr-body-* name ($(basename "$bodyfile" | cut -c1-8)...)" ;; esac
-assert_file_absent "$STUBROOT/$bodyfile" "developer.md recipe: the .talos body file is removed after create-pr succeeds"
+assert_eq "pipeline-vcs.sh|create-pr|fix/issue-7-x|-|.talos/developer-pr-7.body" "$(argv_of "$c.argv")" "developer.md recipe: the title goes in on stdin (-), the body as the per-issue file"
+cmp -s "$SANDBOX/r.sh.bodies/1" "$c.stdin"; assert_eq "0" "$?" "developer.md recipe: the stub received the title heredoc byte for byte"
 assert_no_pwned "developer.md recipe"
 
 # ── agents/reviewer.md: approve-pr <pr> --body-file - ────────────────────────
