@@ -10167,7 +10167,9 @@ print(" ".join(str(i) for i in sorted(ids)))
       --url "$_gb/pullRequests/$1/threads?api-version=7.1-preview.1"
   }
   # PR <id>'s thread comments as {"comments": [{"author": {"login"}, "body",
-  # "createdAt", "updatedAt"}]} (#684; updatedAt, the edit time, #1514), the shape the github reader gives the shared marker
+  # "createdAt", "updatedAt"}]} (#684; updatedAt, the edit time, #1514: the
+  # content edit time lastContentUpdatedDate, else lastUpdatedDate, which may
+  # also move on a non-content update, #1566), the shape the github reader gives the shared marker
   # code, from _az_threads_raw. System and deleted comments (and
   # threads) are skipped; the login is the author's uniqueName, empty when it
   # has none (#685: a displayName is not a verified identity, so such a comment
@@ -10189,7 +10191,7 @@ for t in json.load(sys.stdin)["value"]:
         out.append({"author": {"login": a.get("uniqueName") or ""},
                     "body": c.get("content") or "",
                     "createdAt": c.get("publishedDate") or c.get("lastUpdatedDate") or "",
-                    "updatedAt": c.get("lastUpdatedDate") or ""})
+                    "updatedAt": c.get("lastContentUpdatedDate") or c.get("lastUpdatedDate") or ""})
 json.dump({"comments": out}, sys.stdout)
 ' 2>/dev/null
   }
@@ -13358,8 +13360,9 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
 # <!-- talos:queue --> written last carries the one data line `queue: ejected
 # base=<b> head=<sha>` (the quoted CI log below it is never read as data), as
 # talos.sh's _TALOS_QUEUE_PY reads it. Written last is by updatedAt, else
-# updated_at, else createdAt, as parsed UTC instants; where either time is
-# missing or unparseable, the later one in read-comments order wins (#1553).
+# updated_at, else createdAt, as parsed UTC instants, a tie going to the later
+# one in read-comments order; when any trusted marker's time is missing or
+# unparseable, the last one in read-comments order is the state (#1553, #1566).
 # 10 when it is not. 11 when such a comment
 # exists and no author can be trusted (the login lookup was refused and
 # markers.trusted_authors is not set). Any other status is a failed read: the
@@ -13403,13 +13406,15 @@ queue = [c for c in json.load(sys.stdin).get("comments", [])
          if body_last_line(c.get("body") or "") == "<!-- talos:queue -->"]
 if queue and enforced and not trusted:
     sys.exit(11)
-found, found_at = None, None
-for c in queue:
-    if enforced and (c.get("author") or {}).get("login") not in trusted:
-        continue
-    at = written(c)
-    if found is None or at is None or found_at is None or at >= found_at:
-        found, found_at = strip_footer(c["body"]).replace("\r\n", "\n"), at
+marks = [(written(c), c) for c in queue
+         if not enforced or (c.get("author") or {}).get("login") in trusted]
+found = None
+if marks:
+    if any(at is None for at, _ in marks):
+        pick = marks[-1][1]
+    else:
+        pick = max(enumerate(marks), key=lambda im: (im[1][0], im[0]))[1][1]
+    found = strip_footer(pick["body"]).replace("\r\n", "\n")
 above = (found or "").split("\n```")[0].split("\n")
 data = [l.strip() for l in above if l.strip().startswith("queue:")]
 ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"\Z", data[0])
