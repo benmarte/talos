@@ -222,4 +222,37 @@ qr
 assert_contains "$OUT" "reason=candidate-timeout" "AC1 the pass times out"
 assert_contains "$(comment_of 11)" "State: queued, position 1." "AC1 a dropped candidate's PR is queued again"
 
+# ── a failed merge-pr / ready-pr right after a union sync (#1513) ─────────────
+# PR 11 changes only CHANGELOG.md, which main changed too: it applies to the
+# candidate by a union merge and is synced (the real pipeline-mergebase.sh) at
+# step 9; then the <verb> for it fails. PRs 12 and 13 are queued behind it.
+cp "$TALOS_ROOT/scripts/pipeline-mergebase.sh" "$GQ/mergebase-real.sh"
+printf '%s\n' 'printf "mergebase %s\n" "$*" >> "$STUB_DIR/journal"' \
+  'exec bash "$(dirname "$0")/mergebase-real.sh" "$@"' > "$GQ/pipeline-mergebase.sh"
+synced_then_fail() {  # <verb> [extra merge members]
+  q_reset; q_cfg "${2:-}"
+  [ -z "${2:-}" ] || printf 'candidate' > "$STUB_DIR/draft-check"
+  printf 'open\n' > "$STUB_DIR/base-protection.out"
+  printf '.github/workflows/*\n' > "$STUB_DIR/forbidden-files-patterns.out"
+  printf '%s' 'printf "%s" "$(git --git-dir="$Q_ORIGIN" rev-parse "refs/heads/feat/issue-$(($2 + 30))-q")" > "$d/pr-head.$2"' > "$STUB_DIR/hook.pr-head"
+  { printf '[ ! -f "$d/merge-pr.$2.rc" ] || return 0\n'; cat "$STUB_DIR/hook.merge-pr"; } > "$SANDBOX/mh" && mv "$SANDBOX/mh" "$STUB_DIR/hook.merge-pr"
+  printf '# Changelog\n' > "$SEED/CHANGELOG.md"; sg add -A; sg commit -qm cl; sg push -q origin main
+  q_pr 11 41 CHANGELOG.md; q_pr 12 42 a12.txt; q_pr 13 43 a13.txt
+  printf 'main\n' >> "$SEED/CHANGELOG.md"; sg commit -qam main; sg push -q origin main
+  printf 1 > "$STUB_DIR/$1.11.rc"
+  qr
+}
+behind() { printf '%s|%s' "$(comment_of 12 | grep '^State: ')" "$(comment_of 13 | grep '^State: ')"; }
+BEHIND='State: queued, position 2.|State: queued, position 3.'
+synced_then_fail merge-pr
+assert_contains "$OUT" "reason=merge-failed" "AC1 the merge-pr after the union sync fails"
+assert_eq "1" "$(jc '^mergebase 11$')" "AC1 PR 11 was union-synced before its merge-pr"
+assert_contains "$(comment_of 11)" "State: queued, position 1." "AC1 the synced PR's comment is rewritten off building"
+assert_eq "$BEHIND" "$(behind)" "AC2 the PRs behind the synced one name their true positions"
+synced_then_fail ready-pr ', "queue_ci": "candidate"'
+assert_contains "$OUT" "reason=ready-pr-failed" "AC3 the ready-pr after the union sync fails"
+assert_eq "1" "$(jc '^mergebase 11$')" "AC3 PR 11 was union-synced before its ready-pr"
+assert_contains "$(comment_of 11)" "State: queued, position 1." "AC3 the synced PR's comment is rewritten off building"
+assert_eq "$BEHIND" "$(behind)" "AC3 the PRs behind the synced one name their true positions"
+
 finish
