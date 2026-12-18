@@ -246,5 +246,10 @@
     "on_wait": "exit"
   },
 
+  "_note_retro": "retro.propose (default false, repo file only) switches on `talos.sh retro --propose`, which files at most three model-proposed issues from the retro report.",
+  "retro": {
+    "propose": false
+  },
+
   "observers": []
 }
