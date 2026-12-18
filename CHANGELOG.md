@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(vcs): on gitlab and azure, `current-user` exits 4 (no reliable answer) when the identity lookup's connection drops mid-response (`unexpected EOF`, a bare `: EOF`) instead of 3; a 403, 404 or expired token stays 3, and a missing `glab` or `az` CLI stays exit 1, now documented.
 - fix(prompt): every developer render (first shape or fix round) removes `.talos/developer-pr-<N>.body` from the checkout it renders in, so `create-pr` and `edit-pr-body` can no longer send a PR body left by an earlier attempt; a symlinked `.talos` is not followed and other roles' renders and files are untouched.
 - fix(queue): under `merge.queue_ci: candidate` on a protected base, every `gate merge` under the Talos queue prints `note reason=queue-ci-protected base=<base>` again, a gate ending `draft-pr` or `ci-pending` too, not only the one that enqueues; the QA prompt now says the PR is a draft during QA and its own checks pass before it is queued.
 - test: `tests/test-docs-links.sh` keeps the parentheses of a code-formatted link label, so a label like `` `f(x)` `` is compared with its heading as written, while a code span's brackets and parentheses still form no link; its backticked fixture lines sit in variables so the test parses on bash 3.2; `scripts/` is unchanged (#1564)
