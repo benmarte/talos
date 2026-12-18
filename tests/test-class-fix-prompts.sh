@@ -19,5 +19,6 @@ assert_contains "$VAL" 'every provider block of `scripts/pipeline-vcs.sh`' "AC2 
 
 assert_contains "$REV" 'its text starts `incomplete fix:`' "AC3 reviewer tags the finding incomplete fix"
 assert_contains "$REV" 'is `Important`, never `Pre-existing`' "AC3 reviewer makes a sibling with the same defect Important not Pre-existing"
+assert_contains "$REV" 'unless the spec names why it is out of scope' "AC3 reviewer exempts a sibling the spec names as out of scope"
 
 finish
