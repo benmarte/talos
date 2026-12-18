@@ -1580,11 +1580,19 @@ _talos_stage_label() {
   [ "$_RC" -eq 0 ] || _talos_warn stage-label-failed "issue=$_issue"
 }
 
+# _talos_verdict_first <verdict>: rewrite the buffer with `verdict=<v>` ahead of
+# the pairs collected so far; a rewrite that cannot be written or moved is
+# `stop reason=scratch-unavailable`. Call it in the current shell (never in
+# `$(...)`, a pipe or a subshell), so the stop ends the run; the caller flushes.
+_talos_verdict_first() {
+  { printf 'verdict\0%s\0' "$1"; cat "$_TALOS_OUT"; } > "$_TALOS_OUT.v" \
+    && mv "$_TALOS_OUT.v" "$_TALOS_OUT" || _talos_stop scratch-unavailable
+}
+
 # _talos_verdict <verdict>: print `verdict=<v>` first, then the pairs collected
 # so far, and leave with 0.
 _talos_verdict() {
-  { printf 'verdict\0%s\0' "$1"; cat "$_TALOS_OUT"; } > "$_TALOS_OUT.v" \
-    && mv "$_TALOS_OUT.v" "$_TALOS_OUT" || _talos_stop scratch-unavailable
+  _talos_verdict_first "$1"
   _talos_flush
   exit 0
 }
@@ -2988,16 +2996,14 @@ _talos_queue_finish() {
     _TRUST_ON="$_ton" _TRUST_SET="$_tset"
     _talos_queue_unbuild
     _talos_emit stop reason=trust-unverified
-    { printf 'verdict\0%s\0' "$1"; cat "$_TALOS_OUT"; } > "$_TALOS_OUT.v" \
-      && mv "$_TALOS_OUT.v" "$_TALOS_OUT" || _talos_stop scratch-unavailable
+    _talos_verdict_first "$1"
     _talos_flush
     exit 1
   fi
   _talos_queue_load "$_QR_BASE" || { _talos_queue_unbuild; _talos_verdict "$1"; }
   _talos_queue_fresh
   [ -n "$_QFRESH" ] || { _talos_queue_unbuild; _talos_verdict "$1"; }
-  { printf 'verdict\0%s\0' "$1"; cat "$_TALOS_OUT"; } > "$_TALOS_OUT.v" \
-    && mv "$_TALOS_OUT.v" "$_TALOS_OUT" || _talos_stop scratch-unavailable
+  _talos_verdict_first "$1"
   _talos_flush
   : > "$_TALOS_OUT"
 }
