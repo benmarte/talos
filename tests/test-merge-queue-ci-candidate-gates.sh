@@ -45,4 +45,29 @@ assert_eq "verdict=wait" "$(line1)" "AC5 candidate: a ready PR whose required ch
 assert_line "AC5 candidate: it is queued" "reason=queued"
 assert_eq "1|1" "$(jc '^vcs upsert-pr-comment 12 ')|$(enq)" "AC5 candidate: the queue marker is written and queue_enqueue carries ci=candidate"
 
+# A protected base reads candidate as pr: every gate merge under the Talos queue
+# relays the resolver's note, whatever it ends in, and only once.
+NOTE="note reason=queue-ci-protected base=main"
+prot() { printf 'checks' > "$STUB_DIR/base-protection.out"; printf '1' > "$STUB_DIR/base-protection.rc"; }
+notes() { printf '%s\n' "$OUT" | grep -cx -- "$NOTE"; }
+gate_fix ready 2; prot
+gm
+assert_eq "verdict=wait" "$(line1)" "AC4 protected base: a ready PR whose required checks are pending waits"
+assert_line "AC4 protected base: the wait is ci-pending" "reason=ci-pending"
+assert_line "AC4 protected base: a ci-pending gate carries the note" "$NOTE"
+gate_fix draft 2; prot
+gm
+assert_eq "verdict=redispatch" "$(line1)" "AC5 protected base: a draft is redispatched"
+assert_line "AC5 protected base: the redispatch is draft-pr" "reason=draft-pr"
+assert_line "AC5 protected base: a draft-pr gate carries the note" "$NOTE"
+gate_fix ready 2
+gm
+assert_line "AC6 open base: the gate still ends ci-pending" "reason=ci-pending"
+assert_eq "0" "$(notes)" "AC6 open base: no queue-ci-protected note"
+gate_fix ready 0; prot
+gm
+assert_line "AC7 protected base: a green PR is queued" "reason=queued"
+assert_eq "1" "$(notes)" "AC7 protected base: the note is printed exactly once"
+assert_eq "1" "$(jc "^hooks post_stage queue_enqueue orchestrator 42 --pr 12 --sha $HEAD12 --ci pr")" "AC7 protected base: queue_enqueue carries ci=pr"
+
 finish
