@@ -72,6 +72,10 @@ BOT="agents[bot] <1+agents[bot]@users.noreply.github.com>"
 commit_as ", \"commit_author\": \"$BOT\""
 assert_eq "$BOT|$BOT|alice <42+alice@users.noreply.github.com>" "$AUTH|$TRAILER" \
   "AC3 vcs.commit_author is the author and committer and the assignee's noreply address is a Co-authored-by trailer"
+git config core.hooksPath missing-hooks
+commit_as ", \"commit_author\": \"$BOT\""
+git config --unset core.hooksPath
+assert_eq "$BOT|$BOT|" "$AUTH|$TRAILER" "a hooks path that is not one existing directory: author kept, hooks left alone"
 commit_as ""
 assert_eq "talos-test <test@talos.invalid>|talos-test <test@talos.invalid>|" "$AUTH|$TRAILER" \
   "vcs.commit_author unset: the commit keeps today's author and carries no trailer"
