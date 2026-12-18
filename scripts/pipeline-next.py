@@ -14,9 +14,9 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 after the review roles too) or empty. `ready-gate` is
                 `qa-local` (pr.ready_gate, #535: on a draft PR qa is routed last,
                 after every other enabled approval) or empty/off. `queue-ci` is
-                `candidate` (the queue's candidate CI mode, #1081: the same qa-last routing, and a
-                draft PR whose approvals are all current is routed to `merge`, not
-                to the ready wait) or empty/pr. `required-when`
+                `candidate` (the queue's candidate CI mode, #1081: the same qa-last routing;
+                a draft PR whose approvals are all current goes to the ready wait
+                as under pr, #1465) or empty/pr. `required-when`
                 is `yes` when roles.required_when is set (#835): each PR's review
                 roles are then narrowed by `pipeline-vcs.sh required-roles`, the
                 one resolver; no key (`no`), no call. `issue` (#1038) scopes the
@@ -575,10 +575,9 @@ def next_stage(n, labels, issue_labels, enabled):
                 and stage_matches('qa', labels, n) \
                 and (('qa:pass' not in labels and 'qa' not in lost) or 'qa' in stale):
             return 'qa'
-        if candidate:
-            # Every approval is current and the PR stays a draft until the merge
-            # queue merges it: the merge gate enqueues it, no ready-pr, no CI wait.
-            return 'merge' if opts.get('merge-auto') == 'true' else 'human-merge'
+        # Every approval current: the ready stage, under candidate too (#1465): the
+        # PR's own required checks run once it is ready, and only a green PR is
+        # enqueued (the ready-PR path below answers `ci` until then).
         if conflicting(n):
             return 'merge'
         return 'ready'
