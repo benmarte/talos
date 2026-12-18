@@ -544,7 +544,11 @@
 #                                             repository, admins not enforced by the
 #                                             branch protection, and every ruleset that
 #                                             requires checks lists the admin role (or
-#                                             the user) as a bypass actor. Exit 2: cannot be read (nothing on
+#                                             the user) as a bypass actor. GitHub's 404
+#                                             "Branch not protected" on the classic
+#                                             read counts as no classic protection
+#                                             (#1588); any other failure is exit 2.
+#                                             Exit 2: cannot be read (nothing on
 #                                             stdout; treat it as `checks`). github
 #                                             and github-api only; the merge queue
 #                                             reads it once per run.
@@ -7741,6 +7745,9 @@ json.dump([dict(p, headRefName=(p.get('head') or {}).get('ref', '')) for p in pr
       # should be, nothing on stdout: the caller counts that as `checks`. Reads, in
       # order, the branch (`protected`), its required-status-checks protection when it
       # is protected, and the rules in force on it; stops at the first one that requires.
+      # GitHub's 404 "Branch not protected" on that classic read (a branch only a
+      # ruleset protects, #1588) counts as no classic protection; any other failure
+      # of any read is exit 2.
       local _bp_br="${1:-}" _bp_enc _bp_raw _bp_rc
       [ -n "$_bp_br" ] || { echo "pipeline-vcs: base-protection: branch name required" >&2; exit 2; }
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/branches/<branch> (+ /protection/required_status_checks, $_GH_API/rules/branches/<branch>)"; return 0; }
@@ -7784,6 +7791,8 @@ try:
 except ValueError:
     sys.exit(2)
 kind = sys.argv[1]
+if kind == "bnp":
+    sys.exit(0 if isinstance(d, dict) and d.get("message") == "Branch not protected" else 1)
 if kind == "admin":
     p = d.get("permissions") if isinstance(d, dict) else None
     sys.exit(0 if isinstance(p, dict) and p.get("admin") is True else 1)
@@ -7817,6 +7826,27 @@ for a in (d.get("bypass_actors") if isinstance(d, dict) else None) or []:
         users = True
 sys.exit(3 if users and len(sys.argv) < 3 else 1)' "$@"
       }
+      # #1588: a classic-protection read (required_status_checks, enforce_admins) of a
+      # branch that only a ruleset protects answers GitHub's 404 "Branch not
+      # protected". Read outside a command substitution so $_GH_STATUS and
+      # $_GH_ERR_BODY survive (both cleared first, so a transport failure or the
+      # branch read's 200 is never taken for it). 0: the body in $_bp_raw. 3: that
+      # 404 exactly (JSON, message `Branch not protected`), its stderr dropped.
+      # 1: any other failure, its stderr passed on.
+      _bp_classic() {  # <path>
+        local _co _ce _crc=0
+        _co="$(mktemp)" && _ce="$(mktemp)" || return 1
+        _GH_STATUS=""; _GH_ERR_BODY=""
+        _with_retry "$VERB" _gh_once GET "$1" "$_GH_JSON" "" >"$_co" 2>"$_ce" || _crc=$?
+        _bp_raw="$(cat "$_co")"
+        if [ "$_crc" -ne 0 ]; then
+          _crc=1
+          [ "$_GH_STATUS" = 404 ] && printf '%s' "$_GH_ERR_BODY" | _bp_py bnp && _crc=3
+        fi
+        [ "$_crc" -eq 3 ] || cat "$_ce" >&2
+        rm -f "${_co:?}" "${_ce:?}"
+        return "$_crc"
+      }
       _bp_admin() {  # 0 when the user has admin permission on the repository (read once)
         [ "${_bp_adm:-}" = 1 ] && return 0
         _bp_raw="$(_gh_try GET "$_GH_API")" || return 1
@@ -7842,7 +7872,8 @@ sys.exit(3 if users and len(sys.argv) < 3 else 1)' "$@"
       _bp_rc=0; printf '%s' "$_bp_raw" | _bp_has branch || _bp_rc=$?
       case "$_bp_rc" in
         0)
-          _bp_raw="$(_gh_try GET "$_GH_API/branches/$_bp_enc/protection/required_status_checks")" || exit 2
+          _bp_rc=0; _bp_classic "$_GH_API/branches/$_bp_enc/protection/required_status_checks" || _bp_rc=$?
+          case "$_bp_rc" in 0) ;; 3) _bp_raw='{}' ;; *) exit 2 ;; esac
           _bp_rc=0; printf '%s' "$_bp_raw" | _bp_has classic || _bp_rc=$?
           case "$_bp_rc" in 0) _bp_cls=1 ;; 1) ;; *) exit 2 ;; esac ;;
         1) ;;
@@ -7851,8 +7882,9 @@ sys.exit(3 if users and len(sys.argv) < 3 else 1)' "$@"
       if [ "$_bp_cls" -eq 1 ]; then
         # The classic protection requires checks: it must not be enforced for admins.
         # The rulesets are looked at too (they bind even where this one does not).
-        { _bp_admin && { _bp_raw="$(_gh_try GET "$_GH_API/branches/$_bp_enc/protection/enforce_admins")" \
-            && printf '%s' "$_bp_raw" | _bp_py enforce; }; } || { echo checks; exit 1; }
+        # A "Branch not protected" 404 here (removed between the reads) reads `checks` too.
+        { _bp_admin && _bp_classic "$_GH_API/branches/$_bp_enc/protection/enforce_admins" \
+            && printf '%s' "$_bp_raw" | _bp_py enforce; } || { echo checks; exit 1; }
       fi
       _bp_raw="$(_gh_try GET "$_GH_API/rules/branches/$_bp_enc")" || { [ "$_bp_cls" -eq 1 ] && { echo checks; exit 1; }; exit 2; }
       _bp_rc=0; printf '%s' "$_bp_raw" | _bp_has rules || _bp_rc=$?
