@@ -602,7 +602,10 @@
 #                                             --head <sha> (#1314) judges the labels
 #                                             against <sha> instead of a fresh read
 #                                             of the PR head (labels, comments and
-#                                             waivers are read as ever).
+#                                             waivers are read as ever). The flags
+#                                             combine in any order (#1539): with both,
+#                                             --stale-list prints against the head
+#                                             --head names.
 #                                             --stale-list additionally prints one
 #                                             stdout line per stale role:
 #                                             "stale role=<role> label=<label>
@@ -4401,27 +4404,36 @@ _vcs_shared_check_approval_run() {
   exit $?
 }
 
-# _vcs_shared_check_approval <pr-n> <flag> <flag-arg> <marker-fn> <identity cmd...>
+# _vcs_shared_check_approval <pr-n> <marker-fn> <identity cmd...> -- <flags...>
 #   The whole body of every provider's check-approval-sha once its id check and
-#   --dry-run are done: <flag> is --stale-list, --evidence-list, --head (with the
-#   commit sha as <flag-arg>, #1314) or anything else (neither); <marker-fn>
-#   <pr-n> prints the JSON _vcs_shared_check_approval_run reads, non-zero or
-#   empty when the fetch failed (exit 1, naming the PR). --head judges the
-#   approval labels against that commit instead of the PR's freshly read head;
-#   only the head is overridden (labels, comments and waivers are read as ever).
+#   --dry-run are done: <marker-fn> <pr-n> prints the JSON
+#   _vcs_shared_check_approval_run reads, non-zero or empty when the fetch
+#   failed (exit 1, naming the PR); <identity cmd...> is the login lookup the
+#   trust set resolves with; every flag after "--" is parsed in any order:
+#   --stale-list, --evidence-list, --head <commit sha> (#1314); anything else
+#   is ignored. --head judges the approval labels against that commit instead
+#   of the PR's freshly read head; only the head is overridden (labels,
+#   comments and waivers are read as ever).
 _vcs_shared_check_approval() {
-  local n="$1" flag="$2" flag_arg="$3" marker_fn="$4"; shift 4
+  local n="$1" marker_fn="$2"; shift 2
   local stale_list_flag="false" evidence_flag="false" head_override="" pr_data
-  case "$flag" in
-    --stale-list) stale_list_flag="true" ;;
-    --evidence-list) evidence_flag="true" ;;
-    --head)
-      head_override="$flag_arg"
-      [[ "$head_override" =~ ^[0-9a-f]{40}$ ]] || {
-        echo "pipeline-vcs: check-approval-sha: --head needs a 40-hex commit sha" >&2
-        exit 1
-      } ;;
-  esac
+  local -a _identity=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do _identity+=("$1"); shift; done
+  [ "$#" -gt 0 ] && shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --stale-list) stale_list_flag="true"; shift ;;
+      --evidence-list) evidence_flag="true"; shift ;;
+      --head)
+        head_override="${2:-}"
+        [[ "$head_override" =~ ^[0-9a-f]{40}$ ]] || {
+          echo "pipeline-vcs: check-approval-sha: --head needs a 40-hex commit sha" >&2
+          exit 1
+        }
+        shift 2 ;;
+      *) shift ;;
+    esac
+  done
   pr_data="$("$marker_fn" "$n")" || pr_data=""
   if [ -z "$pr_data" ]; then
     echo "pipeline-vcs: check-approval-sha: could not fetch PR #$n data" >&2
@@ -4438,7 +4450,8 @@ json.dump(d, sys.stdout)')" || pr_data=""
       exit 1
     fi
   fi
-  _vcs_shared_check_approval_run "$pr_data" "$stale_list_flag" "$evidence_flag" "$@"
+  _vcs_shared_check_approval_run "$pr_data" "$stale_list_flag" "$evidence_flag" \
+    ${_identity[@]+"${_identity[@]}"}
 }
 
 # _vcs_shared_read_attempt_run <issue-n> <fetch-fn> <identity cmd...>
@@ -7941,7 +7954,7 @@ print(s)' || { echo "pipeline-vcs: pr-state: PR #$n has no readable state" >&2; 
       local n="${1:-}"
       _gh_num "$verb" PR "$n"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-approval-sha $n: verify all approval labels match current head SHA"; return 0; }
-      _vcs_shared_check_approval "$n" "${2:-}" "${3:-}" _gh_marker_data _gh_user_login
+      _vcs_shared_check_approval "$n" _gh_marker_data _gh_user_login -- "${@:2}"
       ;;
     *) echo "pipeline-vcs: unknown verb: $verb" >&2; exit 1 ;;
   esac
@@ -8808,7 +8821,7 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       local n="${1:-}"
       _gl_require_iid check-approval-sha "$n" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-approval-sha $n: verify all approval labels match current head SHA"; return 0; }
-      _vcs_shared_check_approval "$n" "${2:-}" "${3:-}" _gl_marker_data _gl_current_user
+      _vcs_shared_check_approval "$n" _gl_marker_data _gl_current_user -- "${@:2}"
       ;;
     list-prs)
       # Same reasoning as list-issues above: raise the page size and warn
@@ -11060,7 +11073,7 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       local n="${1:-}"
       _az_require_id check-approval-sha "$n" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-approval-sha $n: verify all approval labels match current head SHA"; return 0; }
-      _vcs_shared_check_approval "$n" "${2:-}" "${3:-}" _az_marker_data _az_user_login
+      _vcs_shared_check_approval "$n" _az_marker_data _az_user_login -- "${@:2}"
       ;;
     list-prs)
       # PAGINATION (#171): `az repos pr list --top` exists (unlike `az boards
