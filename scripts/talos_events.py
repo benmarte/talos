@@ -83,6 +83,11 @@ def label(v):
     return "none" if v is None else str(v)
 
 
+# The fixed list of causes a blocking finding may carry (#1555), as
+# `retro --propose` (#1556) checks a proposal's cause against it.
+FINDING_CAUSES = ("spec-gap", "missed-case", "two-sources-of-truth", "test-gap", "environment", "false-alarm")
+
+
 # The counting the scoreboard and `retro` (#1403) share, so they cannot disagree.
 
 def developer_runs(records):

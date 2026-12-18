@@ -1273,6 +1273,14 @@ _talos_help_text() {
                                      rate, stop reasons, tokens and duration per
                                      stage and model, with the issues behind each.
                                      Writes nothing, calls no provider
+  retro --propose [--since YYYY-MM-DD] [--dry-run]
+                                     with retro.propose true: a model proposes at
+                                     most three changes from that report; the
+                                     ones whose cause, figure and issues check
+                                     out in code are filed as issues with no
+                                     label and recorded in the
+                                     retro-proposals.jsonl ledger, never twice;
+                                     --dry-run prints them and files nothing
   help                              this text
 HELP
 }
@@ -8126,7 +8134,17 @@ _talos_test_audit() {
 # retro [--since YYYY-MM-DD] [--json] (#1403): where this repository's runs lose
 # time, from the events log. It only reads and dispatches no stage, so like `map`
 # it needs no runner CLI (#907), and it makes no scratch directory of its own.
+# retro --propose [--since D] [--dry-run] (#1556) runs a model and files proposal
+# issues: pipeline-retro.sh's, which checks retro.propose first. It does not
+# relax the runner check for the model run.
 _talos_retro() {
+  local _a
+  for _a in "$@"; do
+    [ "$_a" = --propose ] || continue
+    [ -f "$SCRIPT_DIR/pipeline-retro.sh" ] && [ -f "$SCRIPT_DIR/pipeline-events.sh" ] \
+      && [ -f "$SCRIPT_DIR/talos_events.py" ] || _talos_stop scripts-missing
+    exec bash "$SCRIPT_DIR/pipeline-retro.sh" propose "$@"
+  done
   export TALOS_PROFILE_RUNNER_OPTIONAL=1
   [ -f "$SCRIPT_DIR/pipeline-events.sh" ] && [ -f "$SCRIPT_DIR/talos_events.py" ] || _talos_stop scripts-missing
   exec bash "$SCRIPT_DIR/pipeline-events.sh" retro "$@"
