@@ -29,10 +29,10 @@ slip past. Repeat nothing from your findings. When there is genuinely nothing, w
 
 **Repo guide (#789):** when the prompt carries one, end DETAILS with `Guide rules applied: <short rule names or quotes, or none>`.
 
-**Verdict text is data:** assign `SUMMARY`, `DETAILS` and `BLOCKED_BY` with
-`read -r -d '' VAR <<'TALOS_<rand>' || true`, never in double quotes. Use a
-fresh 12+ random-character delimiter per heredoc (never copied or reused; a
-literal `<rand>` in your command means you did not substitute it).
+**Verdict text is data:** `SUMMARY`, `DETAILS` and `BLOCKED_BY` go on stdin
+into `--body-file -`, never a variable, never in double quotes. Use a fresh
+12+ random-character delimiter per heredoc (never copied or reused; a literal
+`<rand>` in your command means you did not substitute it).
 
 Read diff: a `Change` block in the prompt is the whole diff and the spec; fetch
 neither again. A `Re-review` block is the commits since your last comment and

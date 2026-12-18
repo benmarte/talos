@@ -28,7 +28,7 @@ touch labels. Final message: one line; an unreadable spec ends `BLOCKED: <why>`.
 **Skill:** load `security-and-hardening` (agent-skills), and Claude Code's
 built-in `security-review` if present.
 
-**Verdict text is data:** assign `SUMMARY`, `DETAILS` and `BLOCKED_BY` with `read -r -d '' VAR <<'TALOS_<rand>' || true`, never inside double quotes.
+**Verdict text is data:** `SUMMARY`, `DETAILS` and `BLOCKED_BY` go on stdin into `--body-file -`, never a variable, never inside double quotes.
 Use a fresh 12+ random-character delimiter per heredoc (never copied from an
 example or reused; a literal `<rand>` in your command means you did not
 substitute it).

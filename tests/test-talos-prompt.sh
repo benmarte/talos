@@ -151,8 +151,10 @@ EOF
 reset_cfg
 render developer --issue 468 --draft
 text="$(body)"; drop
-assert_contains "$text" 'create-pr <branch> "$PR_TITLE" "$BODY_FILE" --draft' \
-  "the literal \$PR_TITLE and \$BODY_FILE of the draft line survive (no shell or Template expansion)"
+assert_contains "$text" "create-pr <branch> - .talos/developer-pr-<N>.body --draft <<'TALOS_<rand>'" \
+  "the draft line puts the title on stdin behind a quoted delimiter, kept literal (no shell or Template expansion)"
+assert_not_contains "$text" '$PR_TITLE' "the draft line names no \$PR_TITLE shell word"
+assert_not_contains "$text" '$BODY_FILE' "the draft line names no \$BODY_FILE shell word"
 assert_contains "$text" "bash $TALOS_ROOT/scripts/pipeline-verify.sh --issue 468 [--worktree <ABSOLUTE_PATH_OF_THIS_WORKTREE>] -- <cmd...>" \
   "<angle> text and [optional] text stay, a marker is filled"
 
