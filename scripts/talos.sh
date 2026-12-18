@@ -159,18 +159,28 @@
 #            head branch (another head branch: queue-state-unverified);
 #         4. base head B, then each PR's queued head applied in queue order in a
 #            throwaway detached worktree by merge.method (squash: one commit;
-#            merge: a merge commit; rebase: its own commits replayed);
+#            merge: a merge commit; rebase: its own commits replayed); a queued
+#            head this clone lacks after the fetch and one re-fetch of its branch
+#            (#1561) is `skipped=<pr> reason=head-missing`: its marker kept, still
+#            queued, not taken again by this invocation, and the PRs behind it
+#            are cut as for a PR left out (only such PRs left: wait
+#            reason=no-candidate);
 #         5. a PR that does not apply is left out and goes to
 #            pipeline-mergebase.sh <pr>: `conflict=<pr> action=mergebase|developer|
 #            unverified` (exit 0, 3, other); nothing is resolved in the candidate
 #            but a union merge of merge.union_paths (#1042) and the regeneration of
 #            merge.generated_paths with merge.generate_command (#1083: printed
 #            `regenerated=<pr>`; a failed one is `conflict=<pr> action=generate-failed`).
+#            An apply that fails with no conflicting path (a refused commit; not a
+#            generate failure) is `left=<pr> reason=apply-failed` instead, with no
+#            merge-base task and no conflict= line (#1561).
 #            A PR left out leaves the queue (#1533): its marker becomes `queue:
-#            ejected` with one reason line naming the conflicting paths, and the
-#            pass goes on; with none applied it cuts again from the next queued PRs
-#            (an emptied queue is verdict=empty). `gate merge` queues it again once
-#            its conflict is fixed (a new head), behind the PRs queued by then;
+#            ejected` with one reason line naming the conflicting paths (or `apply
+#            failed on <base>`), and the pass goes on; with none applied it cuts
+#            again from the next queued PRs (an emptied queue is verdict=empty).
+#            `gate merge` queues it again, behind the PRs queued by then: at a new
+#            head, or at the same head once it no longer conflicts with the base
+#            (a left marker is never the queue-ejected fix round, #1561);
 #            Then merge.queue_precheck (#1135, a repo-only command, unset by
 #            default), on this cut and on every re-cut after an eject (never on a
 #            bisection sub-candidate of step 7): `bash -c` from the cut's root,
@@ -2326,7 +2336,10 @@ _talos_closing_check() {
 # marker's `Failing check:` line names (else nothing), or `precheck`, which prints
 # `precheck` when that line names merge.queue_precheck (#1135; else nothing), or
 # `state`, which prints `<queued|building|merged> <position> <candidate>` (`-` for
-# what the comment does not say) before the state line (#1468). An
+# what the comment does not say) before the state line (#1468), or `left`, which
+# prints `left` when an ejected marker's reason line, above the first fence, says
+# `State: ejected. Reason: merge conflict` or `... apply failed` (#1561: it left
+# at queue run's step 5, not for a CI or precheck failure; else nothing). An
 # answer that is not read-comments JSON exits non-zero.
 _TALOS_QUEUE_PY="$_TALOS_COMMENT_PY"'
 import json, re, sys
@@ -2367,8 +2380,9 @@ if marks:
         found = max(enumerate(marks), key=lambda im: (im[1][0], im[0]))[1][1]
 want_sha = sys.argv[3:] == ["candidate"]
 want_pre = sys.argv[3:] == ["precheck"]
+want_left = sys.argv[3:] == ["left"]
 if found is None:
-    print("" if want_sha or want_pre else "none")
+    print("" if want_sha or want_pre or want_left else "none")
     sys.exit(0)
 found = found[:next((i for i, l in enumerate(found) if l.startswith("```")), len(found))]
 if sys.argv[3:] == ["state"]:
@@ -2385,6 +2399,10 @@ if want_sha:
 if want_pre:
     pre = re.compile(r"Failing check: merge\.queue_precheck \(exit [0-9]+\) on the local cut of #")
     print("precheck" if e and any(pre.match(l.strip()) for l in found) else "")
+    sys.exit(0)
+if want_left:
+    left = re.compile(r"State: ejected\. Reason: (merge conflict|apply failed)\b")
+    print("left" if e and any(left.match(l.strip()) for l in found) else "")
     sys.exit(0)
 if e:
     print("ejected %s %s" % e.groups())
@@ -2534,11 +2552,14 @@ _talos_queue_ci() {
 # queue_enqueue event follows. The same head and base writes nothing. It ends in
 # `verdict=wait` (reason=queued, or queue-state-unverified for a corrupt marker
 # or a failed write) or a stop, never a merge: the batch runner (#930) merges.
-# A PR the batch runner ejected at this head and base (#931) writes nothing and
-# is `verdict=redispatch reason=queue-ejected`: the developer fix round; an
-# ejected marker for another head or base is queued again as above.
+# A PR the batch runner ejected at this head and base (#931) for a CI or precheck
+# failure writes nothing and is `verdict=redispatch reason=queue-ejected`: the
+# developer fix round. One that left the queue at this head and base for a merge
+# conflict or a failed apply (#1561: _TALOS_QUEUE_PY's `left`; gate 4c already
+# answered merge-conflict when the base still conflicts), and an ejected marker
+# for another head or base, are queued again as above.
 _talos_queue_enqueue() {
-  local _pr="$1" _n="$2" _head="$3" _base _tag _qb _qh _qe _pos _m
+  local _pr="$1" _n="$2" _head="$3" _base _tag _qb _qh _qe _pos _m _left
   _base="$(_talos_base_branch)"
   _talos_trust
   _talos_queue_read "$_pr" || _talos_stop comments-unreadable
@@ -2553,8 +2574,13 @@ _talos_queue_enqueue() {
     "ejected "*)
       read -r _tag _qb _qh <<< "$_QS"
       if [ "$_qb" = "$_base" ] && [ "$_qh" = "$_head" ]; then
-        _talos_emit reason queue-ejected
-        _talos_verdict redispatch
+        # The same comments, read again as `left` (no second provider read).
+        _left="$(python3 -I -c "$_TALOS_QUEUE_PY" "$_TRUST_ON" "$_TRUST_SET" left <<< "$_OUT" 2>/dev/null)" \
+          || _talos_stop comments-unreadable
+        if [ "$_left" != left ]; then
+          _talos_emit reason queue-ejected
+          _talos_verdict redispatch
+        fi
       fi ;;
     *) _talos_emit reason queue-state-unverified; _talos_verdict wait ;;
   esac
@@ -3543,20 +3569,28 @@ _talos_queue_eject() {
   return 0
 }
 
-# _talos_queue_leave <base> <pr> <head> [<note>] (#1533): a PR step 5 left out of
-# the cut leaves the queue in the same pass. Its talos:queue marker becomes
-# `queue: ejected base=<base> head=<head>` with one reason line naming the paths
-# that conflicted (_QR_CONFLICTS, at most 10), so queue list and queue status drop
-# it and no later pass picks it first again. `gate merge` queues it again once its
-# conflict is fixed (a new head), behind the PRs queued by then. A failed write is
+# _talos_queue_leave <base> <pr> <head> [<note>] [apply-failed] (#1533): a PR step 5
+# left out of the cut leaves the queue in the same pass. Its talos:queue marker
+# becomes `queue: ejected base=<base> head=<head>` with one reason line naming the
+# paths that conflicted (_QR_CONFLICTS, at most 10), so queue list and queue status
+# drop it and no later pass picks it first again. With `apply-failed` (#1561: the
+# apply failed with no conflicting path) the reason is `apply failed on <base>`.
+# `gate merge` queues it again, behind the PRs queued by then: at a new head, or at
+# the same head once it no longer conflicts with the base. A failed write is
 # `warn reason=queue-comment-failed`; either way this invocation takes it no more.
 _talos_queue_leave() {
   local _paths _m="$_TALOS_RL_MODE"
   _QR_SEEN="$_QR_SEEN$2 "
-  _paths="$(printf '%s\n' "${_QR_CONFLICTS:-}" | tr -d '`\r' | awk 'NF && n < 10 { printf "%s`%s`", (n++ ? ", " : ""), $0 }')"
-  { printf '**Merge queue:** left the queue: merge conflict\n\nqueue: ejected base=%s head=%s\n' "$1" "$3"
-    printf 'State: ejected. Reason: merge conflict%s on `%s`%s. Fix it and push: `gate merge` queues the new head again, at the back of the queue.\n' \
-      "${_paths:+ in $_paths}" "$1" "${4:-}"; } | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
+  if [ "${5:-}" = apply-failed ]; then
+    { printf '**Merge queue:** left the queue: apply failed\n\nqueue: ejected base=%s head=%s\n' "$1" "$3"
+      printf 'State: ejected. Reason: apply failed on `%s`%s. `gate merge` queues it again, at the back of the queue.\n' \
+        "$1" "${4:-}"; } | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
+  else
+    _paths="$(printf '%s\n' "${_QR_CONFLICTS:-}" | tr -d '`\r' | awk 'NF && n < 10 { printf "%s`%s`", (n++ ? ", " : ""), $0 }')"
+    { printf '**Merge queue:** left the queue: merge conflict\n\nqueue: ejected base=%s head=%s\n' "$1" "$3"
+      printf 'State: ejected. Reason: merge conflict%s on `%s`%s. Fix it and push: `gate merge` queues the new head again, at the back of the queue.\n' \
+        "${_paths:+ in $_paths}" "$1" "${4:-}"; } | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
+  fi
   _TALOS_RL_MODE=""
   _talos_cap _vcs upsert-pr-comment "$2" --marker queue --body-file - < "$_CFG_CACHE_DIR/queue"
   _TALOS_RL_MODE="$_m"
@@ -3882,7 +3916,7 @@ else:
 
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0="" _tci=0
-  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone="" _qd=0
+  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone="" _missing="" _qd=0
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -3983,14 +4017,15 @@ _talos_queue_run() {
   while :; do
   # 1. Stale candidates of this base.
   _talos_queue_cleanup "$_prefix$_base-"
-  _t0=""; _recuts=0; _QR_SKIP=" "
+  _t0=""; _recuts=0; _QR_SKIP=" "; _missing=""
   while :; do
   _picked=""; _csv=""; _size=0; _n1=""; _branches=()
   # 2-3. The queue, and its first merge.queue_batch PRs with their issues.
   _talos_trust
   _talos_queue_load "$_base" || _talos_queue_end wait queue-state-unverified
   _talos_queue_fresh
-  [ -n "$_QFRESH" ] || _talos_queue_end empty
+  # Only PRs whose queued head is missing locally are left (#1561): still queued.
+  [ -n "$_QFRESH" ] || { [ -z "$_missing" ] || _talos_queue_end wait no-candidate; _talos_queue_end empty; }
   _talos_queue_pick "$_batch"
   _rows="$_QROWS_PICK"
   # #1314: every member's head is re-read right before the cut: a PR pushed since
@@ -4015,7 +4050,21 @@ _talos_queue_run() {
     [[ "$_br" =~ $_rx ]]
     _n="${BASH_REMATCH[2]}"
     _QR_CONFLICTS=""
-    if git cat-file -e "$_qh^{commit}" 2>/dev/null && _talos_queue_apply "$_method" "$_b" "$_qh" "$_p"; then
+    # #1561: a queued head this clone does not hold after the fetch (one re-fetch of
+    # its branch) is skipped, never left: its marker stays, it is still queued, and
+    # this invocation does not take it again (_QR_SEEN). Like a PR left out, it
+    # lets the next queued PRs be cut in the same pass.
+    if ! git cat-file -e "$_qh^{commit}" 2>/dev/null; then
+      git fetch -q origin "$_br" >/dev/null 2>&1
+      if ! git cat-file -e "$_qh^{commit}" 2>/dev/null; then
+        _talos_emit skipped "$_p reason=head-missing"
+        _QR_SKIP="$_QR_SKIP$_p "
+        _QR_SEEN="$_QR_SEEN$_p "
+        _gone=1 _missing=1
+        continue
+      fi
+    fi
+    if _talos_queue_apply "$_method" "$_b" "$_qh" "$_p"; then
       _picked="$_picked$_p $_qh $_n"$'\n'
       _csv="$_csv${_csv:+,}$_p"
       _size=$((_size + 1))
@@ -4034,6 +4083,13 @@ _talos_queue_run() {
         _talos_queue_leave "$_base" "$_p" "$_qh" "; regenerating merge.generated_paths failed"
         continue ;;
     esac
+    # #1561: an apply that failed with no conflicting path (a refused commit, a
+    # failed hook) is no merge conflict: no merge-base task.
+    if [ -z "$_QR_CONFLICTS" ]; then
+      _talos_queue_leave "$_base" "$_p" "$_qh" "" apply-failed
+      _talos_emit left "$_p reason=apply-failed"
+      continue
+    fi
     _talos_queue_leave "$_base" "$_p" "$_qh"
     _talos_run_capture mergebase bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_p"
     case "$_RC" in 0) _a=mergebase ;; 3) _a=developer ;; *) _a=unverified ;; esac
