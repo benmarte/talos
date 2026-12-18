@@ -220,6 +220,40 @@ print(json.dumps([{"id": 2, "created_at": "2026-12-01T00:00:00Z", "body": "<!-- 
   pa "$role" --recover-only
   assert_eq "0" "$RC" "AC11 $role --recover-only is not gated by a red head"
 done
+# The talos:queue marker written last is the state, as talos.sh reads it (spec
+# ids AC1, AC2, AC4 of the written-last change, not #1137's).
+marks() {  # marks <kind>,<created_at>,<updated_at>...: trusted markers at SHA in list order (- leaves a time out)
+  python3 -I -c '
+import json, sys
+b = {"ejected": "queue: ejected base=main head=%s\nFailing check: unit (fail)",
+     "queued": "queue: base=main head=%s eligible=2026-11-02T00:00:00Z"}
+out = []
+for i, a in enumerate(sys.argv[2:]):
+    kind, made, edited = a.split(",")
+    c = {"id": 20 + i, "body": "**Merge queue:**\n\n%s\n\n<!-- talos:queue -->" % (b[kind] % sys.argv[1]), "user": {"login": "bot"}}
+    c.update({k: v for k, v in (("created_at", made), ("updated_at", edited)) if v != "-"})
+    out.append(c)
+print(json.dumps(out))' "$SHA" "$@" > "$STUB_COMMENT_STORE"
+}
+# Created first, edited last: the offset time sorts before 2026-11-05T00:00:00Z
+# as a string, so only a parsed instant reads it as newer.
+FIRST=2026-11-01T00:00:00Z,2026-11-04T23:30:00.250-01:00 SECOND=2026-11-02T00:00:00Z,2026-11-05T00:00:00Z
+for role in qa docs; do
+  config '["unit"]'; checks "unit:800:8:pass"
+  marks "ejected,$FIRST" "queued,$SECOND"
+  pa "$role"; refused AC1 "$role" "post-approval $role: the ejected marker listed first but edited last refuses"
+  assert_contains "$(cat "$ERR")" "the merge queue ejected this head" "AC1 post-approval $role: the refusal names the ejection"
+  marks "queued,$FIRST" "ejected,$SECOND"
+  pa "$role"
+  assert_eq "0" "$RC" "AC2 post-approval $role: the queued marker edited last stamps over an ejected one listed last"
+  assert_contains "$(cat "$GH_LOG")" "talos:approval sha=$SHA role=$role" "AC2 post-approval $role: the approval marker is posted"
+  marks "queued,-,-" "ejected,-,-"
+  pa "$role"; refused AC4 "$role" "post-approval $role: no edit times, the ejected marker listed last refuses"
+  assert_contains "$(cat "$ERR")" "the merge queue ejected this head" "AC4 post-approval $role: with no edit times list order decides (ejected)"
+  marks "queued,2026-11-01T00:00:00Z,2026-12-31T25:00:00Z" "ejected,$SECOND"
+  pa "$role"; refused AC4 "$role" "post-approval $role: an unparseable edit time falls back to list order, ejected last refuses"
+  assert_contains "$(cat "$ERR")" "the merge queue ejected this head" "AC4 post-approval $role: an unparseable edit time leaves list order (ejected)"
+done
 unset STUB_COMMENT_STORE STUB_PR_LABELS_JSON STUB_PR_CHECKS
 
 # ── AC5 to AC8: the run driver over the journaling stubs ─────────────────────
