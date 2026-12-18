@@ -114,6 +114,11 @@ out="$(STUB_AZURE_PR_THREADS="$(_threads "$(_thr 5 2 mallory@acme.com "$OLD" 202
 assert_eq "0" "$rc" "AC4 upsert-pr-comment exits 0 next to someone else's marker comment"
 assert_eq "0" "$(_patches)" "AC4 never patches another author's comment"
 assert_eq "1" "$(_thread_posts)" "AC4 creates a new thread"
+# AC9 (#1514): next to another account's newer marker, the caller's own one is
+# still the one patched (the queue reader, not this writer, picks the authority).
+: > "$GH_LOG"
+STUB_AZURE_PR_THREADS="$(_threads "$(_thr 5 2 mallory@acme.com "$OLD" 2026-10-15T00:00:09Z)" "$t_old")" bash "$VCS" upsert-pr-comment 9 --marker spend --body-file f >/dev/null 2>&1
+assert_eq "1|0" "$(_count 'patch.*pullRequests/9/threads/3/comments/1')|$(_count 'patch.*pullRequests/9/threads/5/')" "AC9 only the caller's own marker comment is patched"
 
 # ── AC5: an unreadable PR or an unknown identity posts nothing ────────────────
 : > "$GH_LOG"

@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(queue): a PR's queue state is the trusted `talos:queue` marker written last (by its edit time, now read on GitHub, GitLab and Azure DevOps), so another account's ejection is no longer read as queued; a rate limit on `gate merge`'s position read still queues the PR, without a position; a failed end-of-pass queue reload still puts the PRs it built back to queued; and origin's URL reaches the CI-link builder on stdin, not in a process's arguments.
 - fix(queue): when a union-synced PR's `ready-pr` or `merge-pr` fails, its queue comment no longer stays on `building` and the PRs behind it keep their true positions.
 - fix(queue): under `merge.queue_ci: candidate` a PR enters the merge queue only after its own required checks pass: it stays a draft through review and QA, is marked ready once every approval is current, and `gate merge` waits for its CI before queuing it, so a PR that fails on its own no longer sinks a shared candidate; members queued as drafts earlier still merge.
 - fix(run): an untargeted `run` whose `queue run` drain merged a batch and then ended on a `stop reason=` line (for example `trust-unverified`) now ends the run on its `stop queue ...` line instead of starting a next pass.
