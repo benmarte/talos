@@ -18,6 +18,8 @@ install_talos
 
 AGENT="$HOME/.talos/scripts/pipeline-agent.sh"
 SCRIPTS="$(cd "$HOME/.talos/scripts" && pwd)"
+# install.sh copies no scorer.md; a checkout or plugin has it beside scripts/.
+cp "$TALOS_ROOT/agents/scorer.md" "$HOME/.talos/agents/" || exit 1
 # The stage cwd is a project dir beside the install, never a parent of it (a real
 # ~/.talos is outside the repo).
 mkdir -p "$SANDBOX/proj" && cd "$SANDBOX/proj" || exit 1
@@ -206,6 +208,35 @@ if [ -n "$DOCS_VERB" ] && allows "$DOCS_ARGV" "$DOCS_VERB"; then
 else
   fail "AC3 docs: the profile commits with commit-docs, which its allowlist permits" "in agents/docs.md: ${DOCS_VERB:-<no commit-docs command>}"
 fi
+
+# ── the judge roles read only (scorer, retro) ────────────────────────────────
+# Their data is in the prompt and their calling scripts make every write, so an
+# injected line must find no script, git or verify rule to run. span: the
+# --allowedTools rules alone (the retro prompt follows `--`).
+span() { local _s="${1#*"[--allowedTools] "}"; printf '%s' "${_s%%" [--"*}"; }
+set_cfg '{"verify": ["bash tests/test-greet.sh", "npm test"]}'
+reads_only() {  # <label>: $ARGV allows Read Glob Grep and no Bash rule
+  for t in --allowedTools Read Glob Grep; do has "$t" "$1: $t"; done
+  assert_not_contains "$(span "$ARGV")" "[Bash(" "$1: no Bash rule in --allowedTools"
+  for c in "bash scripts/pipeline-vcs.sh create-issue x" "bash scripts/talos.sh done 1"; do
+    if allows "$ARGV" "$c"; then fail "$1 may not run: $c" "a rule allows it"; else pass "$1 may not run: $c"; fi
+  done
+}
+run_role scorer
+reads_only "AC4 scorer"
+TALOS_ROLE_PROFILE="$TALOS_ROOT/templates/prompts/retro.md" run_role retro
+reads_only "AC5 retro"
+for r in developer qa docs validator reviewer security pm adversarial planner; do
+  run_role "$r"
+  for t in "Bash(bash scripts/pipeline-vcs.sh:*)" "Bash(bash scripts/talos.sh:*)" "Bash(git status:*)"; do
+    has "$t" "AC6 $r keeps $t"
+  done
+done
+set_cfg '{"agents": {"roles": {"scorer": {"claude_allowed_tools": ["Bash(mine:*)"]}}}}'
+run_role scorer
+has "Bash(mine:*)" "AC7 scorer: agents.roles.scorer.claude_allowed_tools still applies"
+has "--add-dir" "AC7 scorer: --add-dir"
+has "Edit(/$SCRIPTS/**)" "AC7 scorer: Edit denied on the scripts dir"
 
 # ── the usage-capture variant and the text variant both carry them ───────────
 set_cfg '{"agents": {"capture_usage": false}}'
