@@ -384,6 +384,17 @@ set_stub read-comments 0 "$(two_marks "$HEAD_SHA")"
 gm
 assert_eq "verdict=wait
 reason=queued|0" "$OUT|$(called upsert-pr-comment)" "AC8 markers with no edit time: the last trusted one in order is the state, as before"
+# Written-last as a total order: one unparseable stamp puts every marker on read order.
+reset_stubs; cfg_queue talos true "$TWO_TRUST"
+set_stub read-comments 0 "$(comments_json "owner|$(qbody main "$HEAD_SHA" 2026-11-02T00:00:00Z)" "owner|$(qbody main "$HEAD_SHA" 2026-11-02T00:00:00Z)" "bot|**Merge queue:**\n\nqueue: ejected base=main head=$HEAD_SHA\n\n$MARK" | stamp 2026-11-01T00:00:00Z,2026-12-31T25:00:00Z 2026-11-02T00:00:00Z,2026-11-06T00:00:00Z 2026-11-01T00:00:00Z,2026-11-01T00:00:00Z)"
+gm
+assert_eq "verdict=redispatch
+reason=queue-ejected" "$OUT" "AC3 gate merge: B unparseable, A latest, C earliest (ejected) in read order: C, the last read, is the state"
+reset_stubs; cfg_queue talos true "$TWO_TRUST"
+set_stub read-comments 0 "$(two_marks "$HEAD_SHA" 2026-11-01T00:00:00Z,2026-11-05T00:00:00Z 2026-11-02T00:00:00Z,2026-11-05T00:00:00.000Z)"
+gm
+assert_eq "verdict=wait
+reason=queued" "$OUT" "AC6 gate merge: equal edit times go to the marker later in read order (queued)"
 
 # AC3 (#1514): a rate limit on the best-effort position read costs the position, not the mark.
 reset_stubs; cfg_queue talos true; set_stub list-prs 7 "" "rate-limited reset=12300"; gm

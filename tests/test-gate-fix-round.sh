@@ -253,6 +253,9 @@ for role in qa docs; do
   marks "queued,2026-11-01T00:00:00Z,2026-12-31T25:00:00Z" "ejected,$SECOND"
   pa "$role"; refused AC4 "$role" "post-approval $role: an unparseable edit time falls back to list order, ejected last refuses"
   assert_contains "$(cat "$ERR")" "the merge queue ejected this head" "AC4 post-approval $role: an unparseable edit time leaves list order (ejected)"
+  marks "queued,2026-11-01T00:00:00Z,2026-12-31T25:00:00Z" "queued,2026-11-02T00:00:00Z,2026-11-06T00:00:00Z" "ejected,$FIRST"
+  pa "$role"; refused AC4 "$role" "post-approval $role: B unparseable, A latest, C earliest (ejected): read order, C refuses"
+  assert_contains "$(cat "$ERR")" "the merge queue ejected this head" "AC4 post-approval $role: one unparseable stamp puts all three on read order (ejected)"
 done
 unset STUB_COMMENT_STORE STUB_PR_LABELS_JSON STUB_PR_CHECKS
 
