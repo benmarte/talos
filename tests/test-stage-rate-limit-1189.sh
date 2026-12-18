@@ -298,21 +298,28 @@ assert_eq "1" "$(printf '%s\n' "$OUT" | grep -c '^warn reason=environment-retry'
 
 # A first-round developer that opened its PR before an environment block did the
 # work: that PR is recorded and red-checked, never a second developer on it. An
-# unreadable open-PR list proves nothing, so no re-dispatch either.
-for list in readable unreadable; do
+# open-PR list unreadable after the stage, or before it, proves nothing, so no
+# re-dispatch either.
+for list in readable after-unreadable before-unreadable; do
   fixture developer 'BLOCKED: environment: pr-checks-required could not reach the provider'
   dev_opens_pr
-  [ "$list" = readable ] || printf 'printf 1 > "$d/find-pr.9.rc"\n' >> "$STUB_DIR/hook.developer"
+  [ "$list" != after-unreadable ] || printf 'printf 1 > "$d/find-pr.9.rc"\n' >> "$STUB_DIR/hook.developer"
+  [ "$list" != before-unreadable ] || { printf 1 > "$STUB_DIR/find-pr.9.rc"; printf 'rm -f "$d/find-pr.9.rc"\n' >> "$STUB_DIR/hook.developer"; }
   rn
   assert_eq "1" "$(journal | grep -c '^agent developer$')" "AC3 developer opened PR, $list list: one developer dispatch" "$OUT $(cat "$ERR")"
   assert_not_contains "$OUT" "warn reason=environment-retry " "AC3 developer opened PR, $list list: no re-dispatch" "$OUT"
+  [ "$list" = readable ] || assert_contains "$OUT" "warn reason=environment-retry-pr-unproven issue=9" "AC3 developer $list list: the unproven PR is warned about" "$OUT"
 done
-assert_contains "$OUT" "warn reason=environment-retry-pr-unproven issue=9" "AC3 developer unreadable list: the unproven PR is warned about" "$OUT"
 fixture developer 'BLOCKED: environment: pr-checks-required could not reach the provider'
 dev_opens_pr
 rn
 assert_contains "$(journal)" "hooks post_stage developer developer 9 --pr 12 --verdict PR_OPENED" "AC3 developer opened PR: done recorded the PR" "$(journal)"
 assert_contains "$(journal)" "criteria red-check 9 " "AC3 developer opened PR: the #747 red check ran on it" "$(journal)"
+# A re-dispatch that opens the PR and then blocks on the environment too: recorded.
+fixture developer 'BLOCKED: environment: pr-checks-required could not reach the provider'
+dev_opens_pr; printf '[ "$cnt" = 2 ] || rm -f "$d/find-pr.9"\n' >> "$STUB_DIR/hook.developer"
+rn
+assert_contains "$(journal)" "hooks post_stage developer developer 9 --pr 12 --verdict PR_OPENED" "AC3 developer re-dispatch opened PR: done recorded it" "$(journal)"
 
 # ── #1540 AC7: the rate marker keeps precedence ──────────────────────────────
 # An environment block that carries the rate marker is still the rate wait:
