@@ -55,7 +55,8 @@ reset_stubs; LEASE_RESET
 printf 'owner' > "$STUB_DIR/current-user"
 printf 'talos:checkout state=kept' > "$STUB_DIR/worktree.out"
 printf 3 > "$STUB_DIR/mergebase.rc"
-q_cfg() { printf '{"vcs": {"provider": "github"}, "base_branch": "main", "merge": {"queue": "talos", "queue_batch": 1, "queue_retry": 0, "method": "%s"}}' "$1" > "$SANDBOX/talos.pipeline.json"; }
+# q_cfg <method> [<queue_batch>, default 1]
+q_cfg() { printf '{"vcs": {"provider": "github"}, "base_branch": "main", "merge": {"queue": "talos", "queue_batch": %s, "queue_retry": 0, "method": "%s"}}' "${2:-1}" "$1" > "$SANDBOX/talos.pipeline.json"; }
 q_cfg squash
 printf 'git -C "$Q_SEED" merge -q --squash "$4" >/dev/null 2>&1; git -C "$Q_SEED" commit -q -m "merged #$2"; git -C "$Q_SEED" push -q origin main\n' > "$STUB_DIR/hook.merge-pr"
 # The provider's upsert: one marker comment per PR, edited in place; a created one
@@ -142,5 +143,34 @@ assert_eq "1|0|0|1|0" "$(grep -cx 'left=34 reason=apply-failed' <<< "$OUT")|$(gr
 gate_ok 34 64
 assert_eq "1|0|1" "$(grep -c '^reason=queued$' <<< "$OUT")|$(grep -c queue-ejected <<< "$OUT")|$(qc 34 | grep -c "^queue: base=main head=$(cat "$STUB_DIR/pr-head.34") eligible=")" \
   "AC6 gate merge at the same head queues an apply-failed PR again, never queue-ejected"
+
+# ── #1562 AC1: batch 2, 53 conflicts only with 52; 52's candidate red ────────
+q_cfg squash 2; Q_LIST=""; rm -f "$STUB_DIR/journal"
+q_pr 52 72 s52.txt; q_pr 53 73 s52.txt
+printf '%s\n' 'git -C "$Q_ORIGIN" show "$2:s52.txt" 2>/dev/null | grep -qx pr52 && { printf "unit\tfail\t1m\thttps://ci.example/1\n"; exit 1; }' > "$STUB_DIR/hook.ref-checks-required"
+OUT="$(tq run)"
+assert_eq "1|0|0|1|1|0|0|0" "$(grep -cx 'skipped=53 reason=batch-conflict' <<< "$OUT")|$(grep -cE '^(conflict|left)=53' <<< "$OUT")|$(journal | grep -c '^mergebase 53')|$(grep -c '^ejected=52 ' <<< "$OUT")|$(journal | grep -c '^vcs merge-pr 53 ')|$(qc 53 | grep -c 'queue: ejected')|$(cat "$STUB_DIR/created.53" 2>/dev/null | grep -c .)|$(git worktree list | grep -c talos-queue)" \
+  "AC1 53 skipped for a batch conflict (no conflict=/left= line, no merge base task), 52 ejected, 53 cut alone and merged once, never ejected, no new comment, no queue worktree left"
+
+# ── #1562 AC2: batch 2, 54's candidate green; 55 then conflicts with the base ─
+rm -f "$STUB_DIR/hook.ref-checks-required"; Q_LIST=""; rm -f "$STUB_DIR/journal"
+q_pr 54 74 s54.txt; q_pr 55 75 s54.txt; H55="$(cat "$STUB_DIR/pr-head.55")"
+OUT="$(tq run)"
+assert_eq "1|1|1|1|0|1" "$(grep -cx 'skipped=55 reason=batch-conflict' <<< "$OUT")|$(journal | grep -c '^vcs merge-pr 54 ')|$(grep -cx 'conflict=55 action=developer' <<< "$OUT")|$(journal | grep -c '^mergebase 55')|$(journal | grep -c '^vcs merge-pr 55 ')|$(qc 55 | grep -c "^queue: ejected base=main head=$H55")" \
+  "AC2 55 skipped while 54 merges, then a later pass leaves it for its conflict with the new base"
+assert_contains "$(qc 55)" 'merge conflict in `s54.txt` on `main`' "AC2 55's comment names the shared file on main"
+
+# ── #1562 AC3: batch 2, 57 conflicts with 56 and with main itself ────────────
+Q_LIST=""; rm -f "$STUB_DIR/journal"
+q_pr 56 76 s56.txt
+sg checkout -q -B feat/issue-77-q main
+printf 'pr57\n' >> "$SEED/s56.txt"; printf 'pr57\n' >> "$SEED/b57.txt"; sg add -A; sg commit -q -m "pr57"; sg push -q -f origin feat/issue-77-q
+H57="$(sg rev-parse HEAD)"; sg checkout -q main; q_reg 57 77 "$H57"
+printf 'main57\n' >> "$SEED/b57.txt"; sg add -A; sg commit -q -m main57; sg push -q origin main
+OUT="$(tq run)"
+assert_eq "1|1|0|1" "$(grep -cx 'conflict=57 action=developer' <<< "$OUT")|$(journal | grep -c '^mergebase 57')|$(grep -c '^skipped=57' <<< "$OUT")|$(qc 57 | grep -c "^queue: ejected base=main head=$H57")" \
+  "AC3 57 leaves the queue as a base conflict: conflict=57, one merge base task, no skip"
+assert_contains "$(qc 57)" 'merge conflict in `b57.txt` on `main`' "AC3 57's comment names only the path that conflicts on main"
+q_cfg squash
 
 finish
