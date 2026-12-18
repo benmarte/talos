@@ -109,6 +109,7 @@ TALOS_MISC_LABELS=(
   "p0|b60205|Priority: critical — dispatched first"
   "p1|d93f0b|Priority: high"
   "p2|fbca04|Priority: normal"
+  "talos:findings|c5def5|Pipeline-filed review findings: parked, never routed until the owner removes this label"
 )
 
 # ── Markers ────────────────────────────────────────────────────────────────

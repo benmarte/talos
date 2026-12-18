@@ -184,6 +184,7 @@ merge.queue_precheck	str		-	-	repo
 merge.queue_precheck_timeout_s	int	300	-	-	any
 issues.label_filter	str	pipeline:ready	-	PIPELINE_LABEL_FILTER	repo
 issues.skip_labels	list	pipeline:blocked\nwontfix	-	-	repo
+issues.findings_label	str	talos:findings	-	-	any
 issues.max_parallel	int	1	-	-	any
 issues.assignee	str	self	-	-	any
 issues.claim	bool	true	-	-	any

@@ -42,7 +42,7 @@ for s in vcs notify hooks status events status-file budget; do cp "$SANDBOX/stub
 
 # reset [<issues object>]: a fresh stub state and config.
 reset() {
-  rm -rf "${STUB_DIR:?}"/* "$SANDBOX/.git/talos-lease.ledger"
+  rm -rf "${STUB_DIR:?}"/*; rm -f "$SANDBOX/.git/talos-lease.ledger"
   printf '{"vcs": {"provider": "github"}, "comments": {"enabled": false}, "issues": %s, "roles": {"validator": true}}' \
     "${1:-{\}}" > "$PIPELINE_CONFIG"
 }
