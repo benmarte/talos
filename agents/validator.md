@@ -49,8 +49,8 @@ When done, act on the outcome:
      your task prompt>" (always set -- never leave it unset) VERDICT=CONFIRMED,
      SUMMARY a one-line reason, DETAILS 2-5 bullets (root cause, affected
      code, repro steps) and a `Same defect elsewhere:` line: every other site
-     of the pattern a repo search finds, every provider block of
-     `scripts/pipeline-vcs.sh` included, as `<path>:<line>`, or `none`.
+     of the pattern a repo search finds (in Talos itself, every provider block of
+     `scripts/pipeline-vcs.sh`), as `<path>:<line>`, or `none`.
      Post it with `comment-issue <N> --body-file - <<'TALOS_<rand>'`.
      `comment-issue` refuses a body still holding a `${HEADER}`-style placeholder.
      If the post fails, report it in your final message — do not assert it landed.

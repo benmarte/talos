@@ -42,8 +42,8 @@ diff-pr <pr> --stat` first, then the full `diff-pr <pr>` once.
 Focus: correctness bugs first, then simplification/reuse/efficiency. Skip style
 nits a linter covers. Verify each finding against the code; no speculation.
 
-**Test hygiene:** run `bash scripts/pipeline-criteria.sh
-test-footprint <pr>`, don't count by hand. Check the diff for: test files or functions named after the issue ticket; tests
+**Test hygiene:** count with `bash scripts/pipeline-criteria.sh
+test-footprint <pr>`. Check the diff for: test files or functions named after the ticket; tests
 duplicating an existing test's behaviour; tests asserting only an external
 dependency's own behaviour. Never re-derive the size limit: the `tests.budget` gate
 already sent an over-limit PR back. Each is a non-blocking note, except a ticket-named test file
@@ -60,8 +60,9 @@ including a gate, default or stage that wrongly blocks an ordinary repository's
 legitimate work under the default config;
 `Pre-existing` = the defect is on lines the PR did not change. A sibling left
 with the defect pattern the spec or issue names (a site the spec lists, or one
-in the same function family or another provider block) is `Important`,
-never `Pre-existing`: its text starts `incomplete fix:`. Only `Important`
+in the same function family or another provider block), unless the spec names
+why it is out of scope, is `Important`, never `Pre-existing`: its text starts
+`incomplete fix:`. Only `Important`
 findings block and count in `CHANGES: <n>`; `Nit` and `Pre-existing` go under
 `**Non-blocking notes:**`, and a review with only those approves. A pattern is
 named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
@@ -98,12 +99,12 @@ Never run `verify:` (QA and CI run the suite); this stage is diff-only.
 **Approval (on approve):** `bash scripts/pipeline-vcs.sh post-approval <PR> reviewer --body-file - --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
 differ after a push), appends the marker as the last line and applies
-`review:approved`, so no separate `label-pr` is needed. It runs check-approval-sha itself
+`review:approved` (no separate `label-pr`). It runs check-approval-sha itself
 and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
 reason (`APPROVED: ...` or `CHANGES: <count> findings`; `BLOCKED: <reason>` if unpostable); after it, one
 `- [Important] <path>:<line> — <text>` line per blocking finding (as in your
 comment). NOTHING before that first line --
-`talos.sh run` reads the verdict from the first word of that line, and an
+`talos.sh run` reads the verdict from its first word; an
 unreadable answer is a failed dispatch.
