@@ -1275,6 +1275,18 @@ class Deck:
             [self.hero_html()] + self.shared_parts()
             + [self.projects_html(), self.add_project_html(), self.config_files_html()]), below)
 
+    @staticmethod
+    def turn_off_html():
+        """The Fleet view's Turn off dashboard control (#1585): a menu whose
+        Turn off button posts a form to /shutdown and whose Cancel closes it
+        (menus.js), so the confirmation stays in the page. Served pages only:
+        the saved copy has no server to stop."""
+        return ('<div class="mc-off" data-piece="turn-off"><details class="mc-menu"><summary class="btn">'
+                'Turn off dashboard</summary><div class="mc-pop" role="group" aria-label="Turn off the dashboard">'
+                '<p>Stops this dashboard server. It stays off until you run talos.sh ui.</p>'
+                '<form method="post" action="/shutdown"><button class="btn primary">Turn off</button> '
+                '<button type="button" class="btn" data-menu-close>Cancel</button></form></div></details></div>')
+
     def saved_fleet_parts(self):
         """The fleet page as `talos-map.py` saves it (#1440): the parts of
         fleet_parts without the two that hold a form (Add a project, the config
@@ -1847,6 +1859,8 @@ MC_CSS = (
     ".mc-below{max-width:1440px;margin:0 auto;padding:0 32px 64px}"
     ".mc-legacy{flex:1 1 100%;min-width:0;border-top:1px solid var(--line)}.mc-legacy>summary,.mc-fold>summary{display:flex;align-items:center;gap:10px;min-height:44px;margin:0;cursor:pointer;color:var(--muted);font-size:0.875rem}"
     ".mc-legacy .layout{padding:0}"
+    ".mc-off{flex:1 1 100%;display:flex;justify-content:flex-end}.mc-off summary{list-style:none;margin:0}"
+    ".mc-off .mc-pop{top:auto;bottom:calc(100% + 8px)}"
     # Settings: the rail beside the deck
     ".mc-deck{display:flex;flex-wrap:wrap;align-items:flex-start;gap:28px;max-width:1440px;margin:0 auto;padding:32px}"
     ".mc-deck .mc-main{flex:999 1 640px;min-width:0;margin:0;padding:0 0 110px;gap:28px 16px}"

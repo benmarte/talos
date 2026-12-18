@@ -28,8 +28,10 @@ symlinked into another home -- and the next server replaces it. Talos stays
 orchestrator-only: nothing here watches or restarts a server. start() is the one
 way another script starts one, the status line when it draws a link for a repo
 whose dashboard is down (#1287) and talos-buzz.sh when a link is clicked (#1391),
-and it starts `talos.sh ui`, which exits when the page stops being looked at;
-nothing here keeps a server alive. Stdlib only.
+and it starts `talos.sh ui`, which stays up until it is stopped (#1585):
+`talos.sh ui --stop`, the Fleet view's button, a signal, or the idle exit
+TALOS_SETTINGS_IDLE_S asks for. stopped_path() is the marker such a stop leaves.
+Stdlib only.
 """
 
 import json
@@ -209,6 +211,24 @@ def clear(file_path, pid):
             os.unlink(file_path)
         except OSError:
             pass
+
+
+def stopped_path(home):
+    """<home>/ui.stopped (#1585): the user turned the dashboard off, with
+    `talos.sh ui --stop` or the Fleet view's button. While it exists the status
+    line autostart starts nothing and a `--service` start exits at once; a plain
+    `talos.sh ui` removes it."""
+    return os.path.join(home, "ui.stopped")
+
+
+def stopped(home):
+    """Whether the user turned the dashboard off (the marker exists)."""
+    return os.path.lexists(stopped_path(home))
+
+
+def mark_stopped(home):
+    """Write the marker, mode 0600. Raises OSError when the home cannot be written."""
+    _write_private(stopped_path(home), {"stopped": int(time.time())})
 
 
 def take_lock(home):
