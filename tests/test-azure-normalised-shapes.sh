@@ -55,6 +55,9 @@ unset STUB_AZURE_PR_LIST
 # AC7 (#1514): read-comments carries a thread comment's lastUpdatedDate.
 out="$(STUB_AZURE_PR_THREADS='{"value":[{"id":5,"comments":[{"id":2,"content":"m","commentType":"text","author":{"uniqueName":"bot@acme.com"},"publishedDate":"2026-10-01T10:00:00.1234567Z","lastUpdatedDate":"2026-10-02T10:00:00.7654321Z"}]}]}' bash "$VCS" read-comments 9 2>/dev/null)"
 assert_eq "2026-10-02T10:00:00.7654321Z" "$(_field "$out" 'd["comments"][0].get("updatedAt")')" "AC7 read-comments maps a comment's lastUpdatedDate to updatedAt"
+# AC1 (written-last order): the content edit time wins over lastUpdatedDate, which may move on a like.
+out="$(STUB_AZURE_PR_THREADS='{"value":[{"id":5,"comments":[{"id":2,"content":"m","commentType":"text","author":{"uniqueName":"bot@acme.com"},"publishedDate":"2026-10-01T10:00:00Z","lastContentUpdatedDate":"2026-10-01T11:00:00Z","lastUpdatedDate":"2026-10-03T10:00:00Z"}]}]}' bash "$VCS" read-comments 9 2>/dev/null)"
+assert_eq "2026-10-01T11:00:00Z|2026-10-01T10:00:00Z" "$(_field "$out" 'd["comments"][0].get("updatedAt") + "|" + d["comments"][0].get("createdAt")')" "AC1 read-comments maps lastContentUpdatedDate, not a later lastUpdatedDate, to updatedAt; createdAt unchanged"
 
 # ── AC4 pipeline-next.py queues the work item ────────────────────────────────
 export STUB_AZURE_WORKITEM_LIST='[{"id":327,"fields":{"System.Title":"Add login","System.State":"New","System.Tags":"pipeline:ready"}}]'
