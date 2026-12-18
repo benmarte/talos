@@ -632,6 +632,7 @@ Control labels (created by bootstrap-labels.sh in Step 8):
               (CI checks and forbidden-files protection are ALWAYS enforced)
   pipeline:needs-owner — parked waiting on your decision; reply on the issue or PR and the next run clears it
               (never clears pipeline:blocked)
+  talos:findings — a review-findings issue the pipeline filed; the queue skips it until you remove it
 
 Next steps:
   1. Add the 'pipeline:ready' label to a GitHub issue (or a '- [ ] task' in plan.md for file mode)

@@ -50,6 +50,8 @@ _contract_marker_names() {
   # The display-only stage labels (#873) share one `talos:stage` prefix in prose.
   local role _e _n
   for _e in "${TALOS_STAGE_MARKER_LABELS[@]}"; do _n="${_e%%|*}"; printf '%s\n' "${_n%:*}"; done
+  # A talos:-prefixed misc label (talos:findings, #1581) is a label, named in prose.
+  for _e in "${TALOS_MISC_LABELS[@]}"; do case "$_e" in talos:*) printf '%s\n' "${_e%%|*}" ;; esac; done
   for role in "${TALOS_ROLES[@]}"; do
     printf 'talos:%s\n' "$role"
   done
