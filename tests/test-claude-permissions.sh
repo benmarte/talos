@@ -307,4 +307,50 @@ ARGV="$(grep '^CLAUDE ARGS' "$RUNNER_LOG" | head -n 1)"
 hasnt "--add-dir" "self-hosting: no --add-dir when the scripts are inside the cwd"
 hasnt "--disallowedTools" "self-hosting: and nothing is denied"
 
+# ── #1540: a profile never instructs a body through a refused idiom ──────────
+# The headless permission checker has no rule for `read`-assigned variables,
+# `mkdir` or `cat >` writes, so a profile that tells its role to assemble a
+# verdict or comment body that way sends the role to a command it cannot run.
+# Every body must reach its verb on stdin (one command, quoted heredoc) or, for
+# the developer's PR body, as a file the Write tool wrote. AC1: the idioms are
+# gone from every profile, and every concrete --body-file route is stdin or the
+# developer's Write-tool file. (`<path>` names draft-append's assembled file --
+# a verb's output, not one the role writes -- and has no verdict.)
+for f in "$TALOS_ROOT"/agents/*.md; do
+  r="$(basename "$f" .md)"
+  ids=""
+  for idiom in 'read -r' 'mkdir' 'cat >'; do
+    grep -qF -- "$idiom" "$f" && ids="$ids [$idiom]"
+  done
+  assert_eq "" "$ids" "AC1 $r: no read/mkdir/cat body idiom in its profile"
+  stray=""
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    b="${b%]}"   # `[--body-file -]` is the optional-argument form of the same route
+    case "$b" in
+      -|'<path>') : ;;
+      .talos/developer-pr-"<N>".body) [ "$r" = developer ] || stray="$stray [$b]" ;;
+      *) stray="$stray [$b]" ;;
+    esac
+  done <<BODYFILES
+$(grep -oE -- '--body-file [^ `]+' "$f" | sed 's/^--body-file //')
+BODYFILES
+  assert_eq "" "$stray" "AC1 $r: every body reaches its verb on stdin or the Write-tool file"
+done
+if grep -q 'Write tool' "$TALOS_ROOT/agents/developer.md"; then
+  pass "AC1 developer: the PR body is written with the Write tool"
+else
+  fail "AC1 developer: the PR body is written with the Write tool" "agents/developer.md never names the Write tool"
+fi
+# AC2: the fix widens no allowlist -- no role gains a Bash rule for the idioms
+# its profile no longer needs (scripts/pipeline-agent.sh does not change).
+for r in developer qa docs reviewer security validator pm adversarial planner; do
+  run_role "$r"
+  widened=""
+  for c in 'read -r X' 'mkdir -p .talos' 'cat > .talos/b.body' 'printf %s x' 'cd .talos' 'rm -f .talos/b.body'; do
+    allows "$ARGV" "$c" && widened="$widened [$c]"
+  done
+  assert_eq "" "$widened" "AC2 $r: its allowlist gains no rule for read/mkdir/cat/printf/cd/rm"
+done
+
 finish
