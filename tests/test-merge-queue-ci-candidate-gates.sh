@@ -4,7 +4,7 @@
 # approval is current the draft is routed to `ready` (ready-pr starts its checks),
 # `next` waits on them as `ci`, and `gate merge` enqueues on green. Tests are named
 # by the spec's criterion id. The fixture is tests/test-merge-queue-ci-candidate.sh's
-# (sourced with QC_FIXTURE_ONLY=1). No network, no LLM call.
+# (sourced with QC_FIXTURE_ONLY=1; it sources helpers.sh). No network, no LLM call.
 set -u
 QC_FIXTURE_ONLY=1 . "$(dirname "$0")/test-merge-queue-ci-candidate.sh"
 enq() { jc "^hooks post_stage queue_enqueue orchestrator 42 --pr 12 --sha $HEAD12 --ci candidate"; }
