@@ -1516,7 +1516,15 @@ _commit_identity() {
   esac
   # The repository's own hooks dir, read without an inherited GIT_CONFIG_COUNT
   # (a nested stage's would name talos-hooks itself).
+  # Only one absolute, existing directory is used; any other answer leaves the
+  # hooks alone (no core.hooksPath, no trailer) and keeps the author.
   _orig="$(env -u GIT_CONFIG_COUNT git rev-parse --path-format=absolute --git-path hooks 2>/dev/null)" || _orig=""
+  case "$_orig" in /*) ;; *) _orig="" ;; esac
+  case "$_orig" in *$'\n'*) _orig="" ;; esac
+  if [ -z "$_orig" ] || [ ! -d "$_orig" ]; then
+    echo "pipeline-agent: [warn] vcs.commit_author: no single repository hooks directory: hooks left alone, no Co-authored-by trailer" >&2
+    return 0
+  fi
   _hd="$_gd/talos-hooks"
   rm -rf "${_hd:?}" && mkdir -p "$_hd" || return 0
   printf 'Co-authored-by: %s <%s+%s@users.noreply.github.com>\n' "$_who" "$_id" "$_who" > "$_hd/trailer"

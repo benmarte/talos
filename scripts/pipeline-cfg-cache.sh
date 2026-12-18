@@ -198,10 +198,14 @@ cfg_prof() { cfg "$_CFG_PROF_PREFIX.$1.$2" ""; }
 #                         identity.name, else the `current-user` verb's login
 #                         (pipeline-vcs.sh caches that lookup in its own
 #                         per-process cfg-cache dir)
+# A login the `current-user` lookup answered is also exported as
+# TALOS_CURRENT_USER, so collect seeds its pass cache with it and one `next`
+# reads /user once (#1592: `next` resolves before collect's pass exists).
 _talos_trim() { printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
 talos_claim_resolve() {
   case "${TALOS_CLAIM_STATE:-}" in on:?*|off:?*) return 0 ;; esac
   local _tc_state _tc_assignee _tc_lc _tc_me="" _tc_rc=0
+  unset TALOS_CURRENT_USER
   if [ "$(cfg issues.claim | tr '[:upper:]' '[:lower:]')" = "false" ]; then
     _tc_state="off:disabled"
   else
@@ -215,6 +219,7 @@ talos_claim_resolve() {
         if [ -z "$_tc_me" ]; then
           _tc_me="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user 2>/dev/null)" || _tc_rc=$?
           _tc_me="$(printf '%s\n' "$_tc_me" | head -n 1)"
+          [ "$_tc_rc" -ne 0 ] || [ -z "$_tc_me" ] || { TALOS_CURRENT_USER="$_tc_me"; export TALOS_CURRENT_USER; }
         fi
       else
         _tc_me="$_tc_assignee"

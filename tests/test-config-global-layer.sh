@@ -295,7 +295,7 @@ TALOS_PYpar9Rk3Vb6Lm
 )"
 assert_eq "" "$(printf '%s\n' "$_parity" | sed '$d')" "(d) --dump and the single-key path agree for every table key across global, repo and env layers"
 case "$(printf '%s\n' "$_parity" | tail -n1)" in
-  KEYS=1[0-9][0-9]*DUMPED=[1-9]*) pass "(d) the parity run covered the whole table and a non-trivial dump" ;;
+  KEYS=[1-9][0-9][0-9]*DUMPED=[1-9]*) pass "(d) the parity run covered the whole table and a non-trivial dump" ;;
   *) fail "(d) the parity run covered the whole table and a non-trivial dump" "$(printf '%s\n' "$_parity" | tail -n1)" ;;
 esac
 unset PIPELINE_SLACK_CHANNEL PIPELINE_BOARD_OWNER
