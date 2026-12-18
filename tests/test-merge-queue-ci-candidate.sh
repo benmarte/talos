@@ -272,6 +272,7 @@ assert_contains "$ENVOUT" "QUEUE_CI=pr" "AC4 talos.sh env prints QUEUE_CI=pr whe
 printf '{"vcs":{"provider":"github"},"merge":{"queue":"talos","queue_ci":"candidate","required_checks":["ci-complete"]},"verify":{"qa_mode":"ci","ci_wait_s":600}}' > "$SANDBOX/talos.pipeline.json"
 cand="$(QCI_STUB=candidate render_qa)"
 assert_contains "$cand" "CI: the merge-queue candidate is the gate (merge.queue_ci: candidate)" "AC3 the QA prompt carries the candidate-gate line"
+for t in "Do not wait for CI" "Never run the full suite"; do assert_contains "$cand" "$t" "AC3 the QA prompt still says: $t"; done
 assert_not_contains "$cand" "CI wait budget" "AC3 the QA prompt carries no CI wait budget line"
 assert_not_contains "$cand" "pr-checks-required 12" "AC3 the QA prompt asks for no CI wait command"
 assert_not_contains "$cand" 'the full `verify:` list once' "AC3 the QA prompt carries no full verify step"
