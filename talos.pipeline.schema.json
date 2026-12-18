@@ -1288,6 +1288,20 @@
         "^_note($|_)": true
       },
       "additionalProperties": false
+    },
+    "retro": {
+      "type": "object",
+      "properties": {
+        "propose": {
+          "type": "boolean",
+          "default": false,
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
     }
   },
   "patternProperties": {
