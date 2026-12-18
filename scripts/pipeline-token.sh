@@ -7,7 +7,9 @@
 # The command prints the token on its first stdout line and, optionally, its
 # expiry (epoch seconds) on the second. The answer is cached in
 # ${XDG_RUNTIME_DIR:-$HOME/.cache}/talos/token/<key>.token (directory 0700,
-# file 0600; <key> is a checksum of the command), holding the epoch to fetch
+# file 0600; <key> is a checksum of the command and the repository's absolute git
+# common dir, so a user-level command never serves one repo another's token),
+# holding the epoch to fetch
 # again at (expiry - 300, or fetch time + 3000 without an expiry) and the token.
 # The command's stderr is dropped and the token is never printed, logged or put
 # in an event. TALOS_NOW overrides the clock (tests). Bash 3.2 safe.
@@ -22,11 +24,20 @@ _talos_token_dir() {
   printf '%s' "$_d"
 }
 
-# _talos_token_file <command> -- the cache file of that command.
+# _talos_token_repo -- this repository's identity: the absolute git common dir
+# (one for a checkout and all its worktrees), else the working directory.
+_talos_token_repo() {
+  local _c
+  _c="$(git rev-parse --git-common-dir 2>/dev/null)" && [ -n "$_c" ] && _c="$(cd "$_c" 2>/dev/null && pwd -P)" || _c=""
+  [ -n "$_c" ] || _c="$(pwd -P)"
+  printf '%s' "$_c"
+}
+
+# _talos_token_file <command> -- the cache file of that command in this repository.
 _talos_token_file() {
   local _d
   _d="$(_talos_token_dir)" || return 1
-  printf '%s/%s.token' "$_d" "$(printf '%s' "$1" | cksum | awk '{ print $1 "-" $2 }')"
+  printf '%s/%s.token' "$_d" "$(printf '%s\n%s' "$1" "$(_talos_token_repo)" | cksum | awk '{ print $1 "-" $2 }')"
 }
 
 # _talos_token_get -- the token in _TALOS_TOKEN. Rc 0: a token; 1: the command
@@ -100,7 +111,7 @@ _talos_token_host() {
 # that clears the helpers inherited for that host. Rc 1 when the directory
 # cannot be made.
 _talos_token_stage_env() {
-  local _d _g _p _h _n
+  local _d _g _p _h _n _q
   _d="$(_talos_token_dir)" || return 1
   for _g in "$_d"/gh-*; do   # directories of stages that have ended
     [ -d "$_g" ] || continue
@@ -111,16 +122,13 @@ _talos_token_stage_env() {
   _g="$_d/gh-$$"
   rm -rf "${_g:?}" && mkdir -m 700 "$_g" 2>/dev/null || return 1
   GH_CONFIG_DIR="$_g"; export GH_CONFIG_DIR
-  case "$1" in *"'"*)
-    echo "talos: [warn] the Talos scripts path holds a quote: no git credential helper for stage pushes" >&2
-    return 0 ;;
-  esac
+  _q="'\\''"; _q="${1//\'/$_q}"   # the scripts path single-quoted for git's shell
   _h="$(_talos_token_host)"
   _n="${GIT_CONFIG_COUNT:-0}"
   case "$_n" in '' | *[!0-9]*) _n=0 ;; esac
   export "GIT_CONFIG_KEY_$_n=credential.https://$_h.helper" "GIT_CONFIG_VALUE_$_n="
   _n=$((_n + 1))
-  export "GIT_CONFIG_KEY_$_n=credential.https://$_h.helper" "GIT_CONFIG_VALUE_$_n=!bash '$1/talos.sh' git-credential"
+  export "GIT_CONFIG_KEY_$_n=credential.https://$_h.helper" "GIT_CONFIG_VALUE_$_n=!bash '$_q/talos.sh' git-credential"
   GIT_CONFIG_COUNT=$((_n + 1)); export GIT_CONFIG_COUNT
 }
 
