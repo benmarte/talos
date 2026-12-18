@@ -43,4 +43,33 @@ for row in "github|STUB_CURRENT_USER_STATUS=503" "gitlab|STUB_GITLAB_USER_ERR=gl
 done
 assert_eq " github=4: gitlab=4: azure=4:" "$got" "AC3 a transient identity failure is current-user exit 4 on github, gitlab and azure"
 
+# A dropped connection mid-response is a transport failure (exit 4); refused answers stay 3.
+check "AC1 gitlab current-user: unexpected EOF exits 4 with empty stdout" gitlab \
+  'STUB_GITLAB_USER_ERR=Get "https://gitlab.com/api/v4/user": unexpected EOF' 4
+check "AC2 gitlab current-user: a bare EOF exits 4 with empty stdout" gitlab \
+  'STUB_GITLAB_USER_ERR=Get "https://gitlab.com/api/v4/user": EOF' 4
+check "AC3 azure current-user: unexpected EOF exits 4 with empty stdout" azure \
+  'STUB_AZURE_ACCOUNT_ERR=Get "https://login.microsoftonline.com/common/oauth2/token": unexpected EOF' 4
+check "AC4 gitlab current-user: a 403 exits 3 with empty stdout" gitlab "STUB_GITLAB_USER_ERR=glab: 403 Forbidden (HTTP 403)" 3
+check "AC4 gitlab current-user: a 404 exits 3 with empty stdout" gitlab "STUB_GITLAB_USER_ERR=glab: 404 Not Found (HTTP 404)" 3
+check "AC4 azure current-user: an expired token exits 3 with empty stdout" azure \
+  "STUB_AZURE_ACCOUNT_ERR=AADSTS700082: The refresh token has expired due to inactivity. Please run 'az login' to setup account." 3
+
+# _path_without <cmd>: a PATH on which <cmd> is not found; each dir holding it
+# becomes one shim dir of links to its other entries (first wins).
+_path_without() {
+  local d f out="" shim="$SANDBOX/path-without-$1" IFS=:
+  mkdir -p "$shim"
+  for d in $PATH; do
+    if [ -x "$d/$1" ]; then
+      for f in "$d"/*; do
+        [ "${f##*/}" = "$1" ] || [ -e "$shim/${f##*/}" ] || ln -s "$f" "$shim/${f##*/}"
+      done
+    else out="$out:$d"; fi
+  done
+  printf '%s%s' "$shim" "$out"
+}
+check "AC5 gitlab current-user: no glab on PATH exits 1 with empty stdout" gitlab "PATH=$(_path_without glab)" 1
+check "AC5 azure current-user: no az on PATH exits 1 with empty stdout" azure "PATH=$(_path_without az)" 1
+
 finish
