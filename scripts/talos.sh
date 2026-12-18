@@ -407,6 +407,9 @@
 #         upserted PR comment per role (marker `followups-<role>`), or go in that
 #         issue with roles.followup_issues. A failed write is
 #         `warn reason=followup-failed` and changes neither the exit status nor `next=`.
+#         A new findings issue carries issues.findings_label (#1581); a labelled
+#         create that made nothing is `warn reason=findings-label-failed pr=<pr>`
+#         and the issue is filed again without the label.
 #         Any role may also end BLOCKED (#580): board Blocked, pipeline:blocked on the issue and
 #         the PR, next=stop. `run` reads it from a final message whose first line is `BLOCKED: <why>`.
 #         `done pm` (no verdict) checks the spec just posted (#594): one `view-issue
@@ -439,12 +442,12 @@
 #         issue <N>'s latest spec (#1230), whatever comments.enabled says; a stamp
 #         that cannot be written is `warn reason=spec-stamp-failed issue=<N> pr=<M>`.
 #         `done` never calls `gate fix-round` and never merges.
-# done-reasons: usage unknown-role verdict-invalid file-unreadable summary-empty draft-pr-failed label-failed scripts-missing python-missing scratch-unavailable config-unreadable board-failed notify-failed model-invalid spend-upsert-failed lease-release-failed spec-check-unread comment-failed followup-failed spec-stamp-failed
+# done-reasons: usage unknown-role verdict-invalid file-unreadable summary-empty draft-pr-failed label-failed scripts-missing python-missing scratch-unavailable config-unreadable board-failed notify-failed model-invalid spend-upsert-failed lease-release-failed spec-check-unread comment-failed followup-failed spec-stamp-failed findings-label-failed
 #   stop: usage unknown-role verdict-invalid file-unreadable summary-empty draft-pr-failed label-failed
 #         scripts-missing python-missing scratch-unavailable config-unreadable
 #         (exit 2 for usage, unknown-role, verdict-invalid; else 1)
 #   warn: board-failed notify-failed model-invalid spend-upsert-failed lease-release-failed
-#         spec-check-unread comment-failed followup-failed spec-stamp-failed
+#         spec-check-unread comment-failed followup-failed spec-stamp-failed findings-label-failed
 #
 # state   `state=<JSON>`: the normalised run state of pipeline-status-file.sh
 #         `collect` (read verbs only). {"prs", "pr_total", "ignored", "blocked",
@@ -7575,7 +7578,7 @@ print(len(fresh))
 # anyone can open an issue with the title. A failure is a warn, never a stop; a
 # failed lookup (identity included) files nothing.
 _talos_followup() {
-  local _role="$1" _pr="$2" _n="$3" _sum="$4" _d="$_CFG_CACHE_DIR" _c _t _e _u
+  local _role="$1" _pr="$2" _n="$3" _sum="$4" _d="$_CFG_CACHE_DIR" _c _t _e _u _fl
   local _kinds=(pre-existing)
   if [ "$(cfg roles.followup_issues | tr '[:upper:]' '[:lower:]')" = true ]; then
     _kinds+=(follow-up)
@@ -7600,7 +7603,17 @@ _talos_followup() {
   [ "$_RC" -eq 0 ] && _e="$(python3 -I -c "$_TALOS_FOLLOWUP_FIND_PY" "$_t" "$_d/followup.old" "$_u" <<< "$_OUT" 2> /dev/null)" \
     || { _talos_warn followup-lookup-failed "pr=$_pr role=$_role"; return 0; }
   if [ -z "$_e" ]; then
-    _talos_cap _vcs create-issue "$_t" "$_d/followup.body"
+    # Filed with issues.findings_label so the router passes it over (#1581). A
+    # labelled create that made nothing (say the label is missing) is retried
+    # once without it: a findings issue is never lost.
+    _fl="$(cfg issues.findings_label)"
+    if [ -n "$_fl" ]; then
+      _talos_cap _vcs create-issue "$_t" "$_d/followup.body" --label "$_fl"
+      [ "$_RC" -eq 0 ] || [ -n "${_OUT//[[:space:]]/}" ] || _talos_warn findings-label-failed "pr=$_pr"
+    fi
+    if [ -z "$_fl" ] || { [ "$_RC" -ne 0 ] && [ -z "${_OUT//[[:space:]]/}" ]; }; then
+      _talos_cap _vcs create-issue "$_t" "$_d/followup.body"
+    fi
     [ "$_RC" -eq 0 ] || _talos_warn followup-failed "issue=$_n"
     return 0
   fi
@@ -8005,7 +8018,8 @@ _talos_next() {
     case "$(cfg roles.validator | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="validator," ;; esac
     case "$(cfg roles.planner | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}planner," ;; esac
     case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="${_roles}pm," ;; esac
-    _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" | paste -sd, -)"
+    # A findings issue (issues.findings_label, #1581) is parked like a skip label.
+    _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" "$(cfg issues.findings_label)" | sed '/^$/d' | paste -sd, -)"
     _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" issue-side "$_CFG_CACHE_DIR/state.json" \
             --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
             --issue "$_issue" --roles "$_roles" --label-filter "$(cfg issues.label_filter)" \

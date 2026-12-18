@@ -72,6 +72,7 @@ hooks.timeout_s	30	table	pipeline-hooks.sh
 identity.name		empty	pipeline-cfg-cache.sh,pipeline-vcs.sh
 issues.assignee	self	table	pipeline-status.sh,pipeline-vcs.sh
 issues.claim	true	table	pipeline-status-file.sh,talos.sh
+issues.findings_label	talos:findings	table	talos.sh (#1581, new)
 issues.label_filter	pipeline:ready	table	docs
 issues.max_parallel	1	table	pipeline-isolation.sh
 issues.prefer_current_sprint	false	table	pipeline-status-file.sh (#1136, new)
