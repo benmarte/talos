@@ -13344,10 +13344,13 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
 }
 
 # _vcs_queue_ejected_at <comments-json> <sha> (#1137): 0 when the PR's queue
-# state is `ejected` at <sha>: its newest trusted comment ending in
-# <!-- talos:queue --> carries the one data line `queue: ejected base=<b>
-# head=<sha>` (the quoted CI log below it is never read as data), as
-# talos.sh's _TALOS_QUEUE_PY reads it. 10 when it is not. 11 when such a comment
+# state is `ejected` at <sha>: its trusted comment ending in
+# <!-- talos:queue --> written last carries the one data line `queue: ejected
+# base=<b> head=<sha>` (the quoted CI log below it is never read as data), as
+# talos.sh's _TALOS_QUEUE_PY reads it. Written last is by updatedAt, else
+# updated_at, else createdAt, as parsed UTC instants; where either time is
+# missing or unparseable, the later one in read-comments order wins (#1553).
+# 10 when it is not. 11 when such a comment
 # exists and no author can be trusted (the login lookup was refused and
 # markers.trusted_authors is not set). Any other status is a failed read: the
 # caller refuses on everything but 10. The login is looked up only when a
@@ -13368,18 +13371,36 @@ _vcs_queue_ejected_at() {
     _vi_trust_load _vcs_pa_login
     printf '%s' "$1" | python3 -I -c "$(_vcs_shared_trust_py)"'
 import re
+from datetime import datetime
+STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?(Z|[+-][0-9]{2}:?[0-9]{2})?\Z")
+def written(c):
+    for k in ("updatedAt", "updated_at", "createdAt"):
+        v = c.get(k)
+        if isinstance(v, str) and v:
+            m = STAMP.match(v.strip())
+            if not m:
+                return None
+            z = (m.group(3) or "Z").replace("Z", "+0000").replace(":", "")
+            try:
+                t = datetime.strptime(m.group(1) + z, "%Y-%m-%dT%H:%M:%S%z")
+            except ValueError:
+                return None
+            return int(t.timestamp()) * 10**6 + int(((m.group(2) or "") + "000000")[:6])
+    return None
 verify, trusted = load_trust()
 enforced = author_check_enforced(verify, trusted)
 queue = [c for c in json.load(sys.stdin).get("comments", [])
          if body_last_line(c.get("body") or "") == "<!-- talos:queue -->"]
 if queue and enforced and not trusted:
     sys.exit(11)
-found = ""
+found, found_at = None, None
 for c in queue:
     if enforced and (c.get("author") or {}).get("login") not in trusted:
         continue
-    found = strip_footer(c["body"]).replace("\r\n", "\n")
-above = found.split("\n```")[0].split("\n")
+    at = written(c)
+    if found is None or at is None or found_at is None or at >= found_at:
+        found, found_at = strip_footer(c["body"]).replace("\r\n", "\n"), at
+above = (found or "").split("\n```")[0].split("\n")
 data = [l.strip() for l in above if l.strip().startswith("queue:")]
 ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"\Z", data[0])
 if ok and sys.argv[2:] == ["candidate"]:
@@ -14749,7 +14770,9 @@ for _, n, run, job in sorted(failed, key=lambda f: f[0]):
 ' "$1"
 }
 # _vcs_ci_failure_excerpt_candidate <pr> <head> (#1223): the 40-hex sha of the
-# merge-queue candidate the PR's newest trusted talos:queue comment names, when
+# merge-queue candidate the PR's trusted talos:queue comment written last
+# (updatedAt, else updated_at, else createdAt; list order where a time is
+# missing or unparseable) names, when
 # that comment is `queue: ejected` at <head> and exactly one `Failing check: ...
 # on candidate <branch> at <sha>: <url>` line above its first fence names one
 # (_vcs_queue_ejected_at's rules). Nothing, and non-zero, otherwise.
