@@ -636,7 +636,8 @@
 #         A gate `wait reason=queued` (merge.queue: talos) runs `queue run` once
 #         (the runner that holds the lock drains the queue, #981) and prints `stop queue <its lines, warns dropped>` (#930). A
 #         last `verdict=merged` goes on to the next pass when untargeted
-#         (#1493); anything else ends the run, exit 0. A `checkout=failed` line
+#         (#1493), unless the drain ended on a `stop ` line (#1508); anything
+#         else ends the run, exit 0. A `checkout=failed` line
 #         ends it too, with ` reason=checkout-return-failed` on the stop line.
 #         An untargeted run drains the queue: once `post-merge` reports the
 #         checkout `returned`, `synced` or `kept`, it flushes its output, runs its
@@ -9472,8 +9473,10 @@ for ent in data.values():
               fi
               _talos_emit stop "$_q"
               # #1493: a pass that merged goes on as a direct merge does. A drain
-              # prints one verdict= line per batch; the last is its answer.
-              if [ -z "$_issue" ] && [ "$(grep '^verdict=' <<<"$_r" | tail -n 1)" = "verdict=merged" ]; then
+              # prints one verdict= line per batch; the last is its answer. A
+              # drain that ended on a `stop reason=` line ended there (#1508).
+              if [ -z "$_issue" ] && ! grep -q '^stop ' <<<"$_r" \
+                && [ "$(grep '^verdict=' <<<"$_r" | tail -n 1)" = "verdict=merged" ]; then
                 _talos_run_continue "$_max" "$_iter"
               fi
               _talos_end
