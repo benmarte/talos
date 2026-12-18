@@ -185,7 +185,9 @@
 #
 #   retro (#1403, `talos.sh retro`) reports where this repository's runs lose
 #          time, from the log only: no write, no provider call. docs/reference.md
-#          says what each figure means.
+#          says what each figure means. Its `finding causes` section (#1555;
+#          `finding_causes` with --json) counts blocking findings by the
+#          `cause` field of their finding_outcome events.
 #
 #   import-usage (#911) records the token usage of hand-driven stage subagents: a
 #          repository driven from a Claude Code coordinator session dispatches
@@ -1315,6 +1317,17 @@ for rec in records:
             total[0] = (total[0] or 0) + n
             add(total[1], rec.get("issue"), n)
 
+# Blocking findings by cause (#1555): every finding_outcome inside the window whose
+# cause is on the fixed list; any other cause (none, null, a hand edit) is skipped.
+CAUSES = ("spec-gap", "missed-case", "two-sources-of-truth", "test-gap", "environment", "false-alarm")
+causes = {}
+for rec in window:
+    cause = rec.get("cause")
+    if rec.get("event") == "finding_outcome" and isinstance(cause, str) and cause in CAUSES:
+        entry = causes.setdefault(cause, [0, {}])
+        entry[0] += 1
+        add(entry[1], rec.get("issue"), 1)
+
 # most tokens first
 order = sorted(stages, key=lambda k: (-(stages[k]["tokens"][0] or 0), k[0], k[1] or ""))
 report = {
@@ -1329,6 +1342,8 @@ report = {
     "stages": [{"stage": s, "model": m,
                 **{field: figure(*total) for field, total in stages[(s, m)].items()}}
                for s, m in order] or None,
+    "finding_causes": [{"cause": c, "count": n, "issues": figure(n, i)["issues"]}
+                       for c, (n, i) in sorted(causes.items(), key=lambda kv: (-kv[1][0], kv[0]))] or None,
 }
 
 if json_mode == "1":
@@ -1381,6 +1396,9 @@ for s in report["stages"] or ():
         s["stage"], s["model"] or "unrecorded",
         shown(tokens["value"]), behind(tokens),
         shown(duration["value"], "%ds"), behind(duration)))
+print("finding causes:" if report["finding_causes"] else "finding causes: unrecorded")
+for c in report["finding_causes"] or ():
+    print("  %s: %d%s" % (c["cause"], c["count"], issues(c["issues"])))
 PYEOF
 }
 
