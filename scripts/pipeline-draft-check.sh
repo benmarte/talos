@@ -65,8 +65,10 @@
 #             saying why when the key is set to true explicitly (silent when it
 #             is only the default). The one resolver, as above.
 #   queue-ci  (#1081) The effective `merge.queue_ci` on stdout, `pr` or
-#             `candidate`: a reviewed PR joins a merge-queue batch with no CI run
-#             of its own, the candidate's CI is the gate. `candidate` only when it
+#             `candidate`: the PR is a draft during QA, is marked ready once every
+#             approval is current, and its own required checks pass before
+#             `gate merge` queues it; the candidate's CI is the batch gate on top
+#             (#1465). `candidate` only when it
 #             is set, `merge.queue` is `talos`, `resolve` answers true, `roles.qa` is
 #             on and the base's required checks do not apply to the PR head
 #             (`base-protection` answers `open` or `checks-bypass`); otherwise `pr`,
@@ -397,8 +399,10 @@ _dc_ci_parallel() {
     [ "$asked" -eq 0 ] || echo "pipeline: ci.parallel_with_qa ignored: pr.ready_gate is qa-local, which runs QA before CI" >&2
     echo false; return
   fi
-  # #1081: under merge.queue_ci candidate the PR stays a draft until the queue
-  # merges it, so no CI runs in parallel with QA; the candidate is the gate.
+  # #1081: under merge.queue_ci candidate the PR is a draft during QA, so no CI
+  # runs in parallel with QA; it is marked ready once every approval is current,
+  # and its own required checks pass before the enqueue (#1465), with the
+  # candidate's CI as the batch gate on top.
   if [ "$(_dc_queue_ci 2>/dev/null)" = candidate ]; then
     [ "$asked" -eq 0 ] || echo "pipeline: ci.parallel_with_qa ignored: merge.queue_ci is candidate, the merge-queue candidate is the CI gate" >&2
     echo false; return

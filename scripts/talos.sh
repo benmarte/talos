@@ -4408,6 +4408,12 @@ _talos_gate_merge() {
   _talos_gate_conflict_test "$_pr"
 
   # 5. Draft state, only with PR_DRAFT = true: a draft was never CI-verified.
+  # Under the Talos queue the effective merge.queue_ci is resolved here, once
+  # (#1567), so its `note reason=queue-ci-protected` (candidate read as pr on a
+  # protected base) shows on every gate, a draft-pr or ci-pending one too, not
+  # only at the enqueue; _QCI caches it, so step 8's enqueue does not repeat it.
+  # Inside a run it answers from TALOS_RUN_QUEUE_CI, with no new base read.
+  [ "$_QM" != talos ] || _talos_queue_ci
   _draft="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" resolve)" || _talos_stop draft-resolve-failed
   case "$_draft" in true | false) : ;; *) _talos_stop draft-resolve-failed ;; esac
   # Under merge.queue_ci candidate too (#1465): a PR enters the queue only after its
