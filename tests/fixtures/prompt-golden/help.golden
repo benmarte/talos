@@ -9,7 +9,12 @@ verbs:
                                      verdict=redispatch, verdict=block or
                                      verdict=ask-owner
   gate merge <pr> <issue>            every Step 4 merge gate, one verdict:
-                                     merge|handoff|redispatch|wait|block
+      [--head <sha>]                 merge|handoff|redispatch|wait|block;
+                                     --head is the head the merge/enqueue
+                                     binds to (the same sha `merge-pr --sha`
+                                     and the queue marker carry) and the head
+                                     the approval check judges; a direct call
+                                     without it binds its own early read
   docs-gate <pr> --issue <N>         does the docs stage need an LLM: docs=dispatch
                                      reason=<docs-paths|always|fetch-failed>
                                      [paths-file=<f>] | docs=skip
