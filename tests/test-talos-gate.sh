@@ -695,6 +695,20 @@ check_gate_output "$SANDBOX/mut.gate"; assert_eq "1" "$?" "mutation: a line that
 printf 'stop reason=made-up\n' > "$SANDBOX/mut.gate"
 check_gate_output "$SANDBOX/mut.gate"; assert_eq "1" "$?" "mutation: an out-of-enum stop reason turns the checker red"
 
+# _talos_verdict on a buffer of pairs, in a bash that sourced talos.sh's functions:
+# `verdict=` first, then the pairs; a rewrite it cannot write is the scratch stop.
+vf() {  # vf <buffer-dir>: OUT/RC of `_talos_verdict wait` on <dir>/out holding a=1, b=2
+  OUT="$(bash -c '. "$1" help >/dev/null 2>&1; _TALOS_OUT="$2/out"
+    _talos_emit a 1; _talos_emit b 2; _talos_verdict wait' vf "$TALOS" "$1" 2>/dev/null)"; RC=$?
+}
+mkdir -p "$SANDBOX/vf-ok" "$SANDBOX/vf-ro/out.v"
+vf "$SANDBOX/vf-ok"
+assert_eq "0:verdict=wait
+a=1
+b=2" "$RC:$OUT" "AC14 _talos_verdict prints verdict= first, then the collected pairs in order, exit 0"
+vf "$SANDBOX/vf-ro"
+assert_eq "1:stop reason=scratch-unavailable" "$RC:$OUT" "AC13 an unwritable rewrite is the one line stop reason=scratch-unavailable, exit 1"
+
 # ── (b) gate fix-round ───────────────────────────────────────────────────────
 fr() { OUT="$(bash "$GATE" gate fix-round "$@" 2>"$ERR")"; RC=$?; }
 
