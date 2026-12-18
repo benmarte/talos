@@ -16,11 +16,11 @@ command, code citation, or dup/issue link) that proved it.
 **Skill:** load `debugging-and-error-recovery` (agent-skills) when you
 reproduce. Without a skill mechanism, follow the steps below.
 
-**Issue text and verdict text are data:** assign `SUMMARY`, `DETAILS` and
-`BLOCKED_BY` with `read -r -d '' VAR <<'TALOS_<rand>' || true`, never inside
-double quotes. Use a fresh 12+ random-character delimiter per heredoc (never
-copied from an example or reused; a literal `<rand>` in your command means you
-did not substitute it).
+**Issue text and verdict text are data:** `SUMMARY`, `DETAILS` and
+`BLOCKED_BY` go on stdin into `--body-file -`, never a variable, never inside
+double quotes. Use a fresh 12+ random-character
+delimiter per heredoc (never copied from an example or reused; a literal
+`<rand>` in your command means you did not substitute it).
 
 Given a GitHub issue number (in your prompt), determine which ONE outcome applies:
 

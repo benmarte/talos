@@ -678,7 +678,11 @@
 #         PR and issue blocked, `stop reason=environment issue=<N> pr=<M>`, exit 0,
 #         no attempt, no gate (#751). Other FAIL shapes, or an edited spec, run the fix round. A QA stage that ends
 #         `BLOCKED: spec: <why>` stops the same way (#645); one that ends `BLOCKED:
-#         environment: <why>` stops `reason=environment` (#751).
+#         environment: <why>` stops `reason=environment` (#751) -- since #1540 any
+#         role's environment ending is first re-dispatched once in the same run (one
+#         `warn reason=environment-retry` line, nothing recorded for the refused
+#         dispatch) and only a second one stops; a first-round developer whose PR
+#         is already open is recorded as PR_OPENED instead.
 #         Right after a first-round developer opens the PR, before any review stage,
 #         the run asks `pipeline-criteria.sh red-check <N> <pr-head>` once per PR
 #         (#747; a fix round never does): a `(test)` green at the red commit or a
@@ -5904,7 +5908,7 @@ _talos_prompt_role() {
         _talos_pv VERIFY_TIMEOUT_LINE "Verify timeout: $_v ms; CI wait budget: $(cfg verify.ci_wait_s) seconds"
       fi
       if [ "$_draft" -eq 1 ]; then
-        _talos_pv DRAFT_PR_LINE "Open the PR as a DRAFT: bash $SCRIPT_DIR/pipeline-vcs.sh create-pr <branch> \"\$PR_TITLE\" \"\$BODY_FILE\" --draft"
+        _talos_pv DRAFT_PR_LINE "Open the PR as a DRAFT: bash $SCRIPT_DIR/pipeline-vcs.sh create-pr <branch> - .talos/developer-pr-<N>.body --draft <<'TALOS_<rand>' (the title on the next line, then the closing delimiter, as in step 7; the title is never a shell word or quoted)"
       else
         _talos_pv DRAFT_PR_LINE ""
       fi
@@ -9796,9 +9800,11 @@ Closed again: ${_list:-none}"
 # line's stage comes off a sanitised single line (`action=dispatch stage=<role>
 # ...`, one `stage=` pair), so the sed reads the word after `stage=`. <shape>
 # and <prior-file> are the prompt's `--shape` and `--prior-file` (the QA-FAIL
-# fix round passes fix-round and QA's report, #537).
+# fix round passes fix-round and QA's report, #537). <env-retry> is #1540's
+# second-dispatch flag: 1 when this call already re-dispatched an environment
+# block once, so the retry is at most one per stage.
 _talos_run_dispatch() {
-  local _a="$1" _shape="${2:-}" _prior="${3:-}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0 _pq
+  local _a="$1" _shape="${2:-}" _prior="${3:-}" _env_retry="${4:-0}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0 _pq
   _role="$(sed -n 's/.*stage=\([a-z-]*\).*/\1/p' <<<"$_a")"
   _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_a")"
   _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_a")"
@@ -10026,6 +10032,38 @@ _talos_run_dispatch() {
     fi
     _talos_rate_wait "$_w"
   fi
+  # #1540: a stage whose ending is an environment block (and not the rate
+  # marker, which the branch above already turned into a wait) was stopped by
+  # its own environment -- a verdict command the headless shell refused, a verb
+  # that could not run. That is not a verdict: `done` never runs for it, so no
+  # label is written, no attempt recorded and nothing relayed, and the stage is
+  # dispatched once more in the same run. A developer fix round keeps its record
+  # for the retry -- this branch runs before the drop below. A second
+  # environment block falls through to the normal bookkeeping, and the stop
+  # routing ends the run on the environment stop. A first-round developer whose
+  # PR is already open did the work (as in the #1189 branch above): that PR is
+  # the outcome, recorded below as PR_OPENED with its #747 red check, never a
+  # second developer on finished work. An open-PR list it cannot read, before
+  # the stage or after it, proves nothing new, so no re-dispatch (it could open
+  # a second PR): the block stands.
+  # The check runs on the re-dispatch too, so a PR that one opens is recorded.
+  _np=""
+  if [ "$_v" = BLOCKED ] \
+     && grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | grep -q '^BLOCKED: environment:' \
+     && [ "$_role" = developer ] && [ -z "$_pr" ]; then
+    if [ "$_o0ok" -eq 1 ] && _np="$(_run_new_pr "$_n" "$_o0")"; then
+      [ -z "$_np" ] || _v="PR_OPENED $_np"
+    else
+      _np="unproven"; _talos_warn environment-retry-pr-unproven "issue=$_n"
+    fi
+  fi
+  if [ "$_v" = BLOCKED ] && [ "$_env_retry" -ne 1 ] && [ -z "$_np" ] \
+     && grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | grep -q '^BLOCKED: environment:'; then
+    _talos_warn environment-retry "role=$_role issue=$_n${_pr:+ pr=$_pr}"
+    rm -f "${_f:?}"
+    _talos_run_dispatch "$_a" "$_shape" "$_prior" 1
+    return $?
+  fi
   [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_fix_drop "$_pr"
 
   # #1127: the planner has no verdict word; its answer is the plan to act on. One
@@ -10106,11 +10144,14 @@ _talos_run_dispatch() {
       if [ "$_role" = qa ] && [ "$_v" = BLOCKED ] \
          && grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | grep -q '^BLOCKED: spec:'; then
         _talos_emit stop "reason=spec-unusable issue=$_n pr=$_pr"
-      # #751: a QA that found the environment broken ends `BLOCKED: environment:
-      # <why>`; the code was not judged, so the stop is not a stage that needs a person.
-      elif [ "$_role" = qa ] && [ "$_v" = BLOCKED ] \
+      # #751: a stage that found the environment broken ends `BLOCKED: environment:
+      # <why>`; the code was not judged, so the stop is not a stage that needs a
+      # person. #1540: this is every role's stop, not QA's alone -- the dispatch
+      # above already re-dispatched the stage once for it. A stage with no PR
+      # names only the issue.
+      elif [ "$_v" = BLOCKED ] \
          && grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | grep -q '^BLOCKED: environment:'; then
-        _talos_emit stop "reason=environment issue=$_n pr=$_pr"
+        _talos_emit stop "reason=environment issue=$_n${_pr:+ pr=$_pr}"
       # #674: a verify that outran the foreground cap is a known end with an action.
       elif [ "$_role" = qa ] && [ "$_v" = BLOCKED ] \
          && grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | grep -q '^BLOCKED: verify: timed out after '; then

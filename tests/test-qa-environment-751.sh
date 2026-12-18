@@ -13,6 +13,8 @@
 # AC11 is prose. Each qa-run case builds a throwaway repo with the real scripts and
 # a stub pipeline-vcs.sh (as tests/test-qa-flaky-e2e-717.sh does); AC6/AC7 drive
 # the run on stubs (as tests/test-qa-spec-fault-678.sh does).
+# The labels in the last group are issue #1540's AC5 (QA's environment ending keeps
+# its clean stop now that every role's is re-dispatched once) -- not #751's AC5 above.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -379,5 +381,20 @@ assert_eq "0" "$RC" "AC7 a QA BLOCKED: environment: ends the run clean"
 assert_eq "stop reason=environment issue=9 pr=12" "$(printf '%s\n' "$OUT" | grep '^stop ')" "AC7 it is the environment stop, not stage-blocked"
 assert_eq "0" "$(devs)" "AC7 no developer dispatch"
 assert_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "AC7 the PR is blocked"
+
+# ── #1540 AC5: QA's environment ending keeps its own clean stop ──────────────
+# #1540 puts every role's `BLOCKED: environment:` inside one re-dispatch before it
+# stops. QA's ending must not change with that: the run exits 0 on
+# `stop reason=environment` naming the issue and the PR, both get
+# pipeline:blocked, and no developer round is dispatched. The two QA dispatches
+# are the first one and #1540's single re-dispatch.
+run_fixture 'BLOCKED: environment: the app on :3000 is down' ''
+rn
+assert_eq "0" "$RC" "AC5 QA environment block: the run still exits clean"
+assert_eq "stop reason=environment issue=9 pr=12" "$(printf '%s\n' "$OUT" | grep '^stop ')" "AC5 ... on the environment stop naming issue and PR"
+assert_contains "$(journal)" "vcs label-pr 12 --add pipeline:blocked" "AC5 ... the PR is blocked"
+assert_contains "$(journal)" "vcs label-issue 9 --add pipeline:blocked" "AC5 ... the issue is blocked"
+assert_eq "0" "$(devs)" "AC5 ... and no developer round"
+assert_eq "2" "$(journal | grep -c '^agent qa$')" "AC5 ... after QA's one re-dispatch (#1540)"
 
 finish

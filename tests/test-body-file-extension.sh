@@ -7,8 +7,8 @@
 #  AC1 agents/*.md: --body-file/--summary-file args are `-` or literal .talos/<role>-*.body
 #      paths; a profile whose tools: line lacks Write uses `-` (with draft-append, also
 #      the `<path>` it prints) and names no .body path
-#  AC2 no "render/post <template>.md" instruction in agents, prompts or refs; developer and
-#      docs name their .body file, the read-only roles post with `--body-file -`
+#  AC2 no "render/post <template>.md" instruction in agents, prompts or refs; every
+#      role's comment posts with `--body-file -` (#1540)
 #  AC3 planner and llm-loop refs use .talos/*.body, not mktemp or the placeholder F
 #  AC4 the body-file verbs treat a .body file exactly as a .md file
 set -u
@@ -17,7 +17,7 @@ set -u
 AGENTS="$TALOS_ROOT/agents"
 PROMPTS="$TALOS_ROOT/templates/prompts"
 REFS="$TALOS_ROOT/skills/pipeline/refs"
-BODY_RE='^\.talos/[a-z0-9-]+\.body$'
+BODY_RE='^\.talos/[a-z0-9-]+(-<N>)?\.body$'   # #1540: the developer's PR body is per issue
 
 # file_args <file> <flag-regex>: the token after each matching flag, one per line.
 file_args() {
@@ -65,11 +65,8 @@ done
 TEMPLATE_RE='\b([Rr]ender|[Pp]ost)( and post)? `?[a-z][a-z-]*\.md'
 hits="$(grep -nE "$TEMPLATE_RE" "$AGENTS"/*.md "$PROMPTS"/*.md "$REFS"/*.md || true)"
 assert_eq "" "$hits" "AC2 no instruction renders or posts a <template>.md"
-for site in developer:developer-pr-opened developer:developer-blocked docs:docs-posted; do
-  role="${site%%:*}"; name="${site#*:}"
-  assert_contains "$(cat "$AGENTS/$role.md")" ".talos/$name.body" "AC2 $role: the $name site names .talos/$name.body"
-done
-for role in validator reviewer security qa adversarial; do
+# #1540: the developer's and docs' comments post from stdin too.
+for role in developer docs validator reviewer security qa adversarial; do
   assert_contains "$(cat "$AGENTS/$role.md")" "--body-file -" "AC2 $role: posts from stdin with --body-file -"
 done
 
