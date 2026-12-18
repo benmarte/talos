@@ -64,6 +64,17 @@ TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 rn --issue 9 --max-iterations 3
 assert_eq "1" "$RC" "AC4 merge-pr exit 1 still exits 1"
 assert_eq "stop reason=merge-failed" "$(printf '%s\n' "$OUT" | grep '^stop ')" "AC4 merge-pr exit 1 still stops merge-failed"
 
+# AC10 (same, #1514): under merge.queue: talos, a rate limit on the queue marker
+# write itself still ends the gate on verdict=wait reason=rate-limited.
+merge_fixture "$ALL_APPROVALS" ', "merge": {"queue": "talos"}'
+draft_ready
+printf '{"comments":[]}' > "$STUB_DIR/read-comments"
+printf owner > "$STUB_DIR/current-user"
+printf 7 > "$STUB_DIR/upsert-pr-comment.rc"
+printf '%s\n' "$RL_LINE" > "$STUB_DIR/upsert-pr-comment.err"
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 rn --issue 9 --max-iterations 3
+assert_eq "1|stop verdict=wait reason=rate-limited retry_after_s=300" "$(rl_count 'vcs upsert-pr-comment 12')|$(printf '%s\n' "$OUT" | grep '^stop ')" "AC10 a rate-limited marker write ends the gate on verdict=wait reason=rate-limited"
+
 # AC2: the draft guard's collect exits 7: a wait, not state-unavailable.
 guard_fixture() {
   reset_stubs; LEASE_RESET

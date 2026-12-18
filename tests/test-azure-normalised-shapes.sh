@@ -52,6 +52,10 @@ assert_eq "False" "$(_field "$out" 'd[0]["isCrossRepository"]')" "AC3 list-prs a
 assert_eq "9 refs/heads/fix/issue-327-guard" "$(_field "$out" 'str(d[0]["pullRequestId"]) + " " + d[0]["sourceRefName"]')" "AC3 list-prs keeps the raw keys"
 unset STUB_AZURE_PR_LIST
 
+# AC7 (#1514): read-comments carries a thread comment's lastUpdatedDate.
+out="$(STUB_AZURE_PR_THREADS='{"value":[{"id":5,"comments":[{"id":2,"content":"m","commentType":"text","author":{"uniqueName":"bot@acme.com"},"publishedDate":"2026-10-01T10:00:00.1234567Z","lastUpdatedDate":"2026-10-02T10:00:00.7654321Z"}]}]}' bash "$VCS" read-comments 9 2>/dev/null)"
+assert_eq "2026-10-02T10:00:00.7654321Z" "$(_field "$out" 'd["comments"][0].get("updatedAt")')" "AC7 read-comments maps a comment's lastUpdatedDate to updatedAt"
+
 # ── AC4 pipeline-next.py queues the work item ────────────────────────────────
 export STUB_AZURE_WORKITEM_LIST='[{"id":327,"fields":{"System.Title":"Add login","System.State":"New","System.Tags":"pipeline:ready"}}]'
 state="$(python3 -I "$TALOS_ROOT/scripts/pipeline-next.py" collect --vcs "$VCS" --roles "" --me "" \

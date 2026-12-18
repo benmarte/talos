@@ -349,6 +349,47 @@ assert_eq "queued pr=12 head=$(printf '%040d' 12) eligible=2026-11-01T00:00:00Z
 queued pr=11 head=$(printf '%040d' 11) eligible=2026-11-03T00:00:00Z
 queued pr=13 head=$(printf '%040d' 13) eligible=2026-11-03T00:00:00Z" "$OUT" "AC10 queue list: an earlier untrusted marker neither adds a PR nor moves one"
 
+# ── #1514: two trusted accounts' markers: the last written is the state ──────
+# stamp <created,updated>...: put those times on the comments in order (- leaves one off).
+stamp() {
+  python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+for c, a in zip(d["comments"], sys.argv[1:]):
+    c.update({k: v for k, v in zip(("createdAt", "updatedAt"), a.split(",")) if v != "-"})
+print(json.dumps(d))' "$@"
+}
+TWO_TRUST='"markers": {"trusted_authors": ["bot"]}'
+# two_marks <head> [stamp args]: bot's ejected marker first, owner's queued one after.
+two_marks() {
+  comments_json "bot|**Merge queue:**\n\nqueue: ejected base=main head=$1\n\n$MARK" "owner|$(qbody main "$1" 2026-11-02T00:00:00Z)" | stamp "${@:2}"
+}
+# The ejected one was created first but edited last; its offset time sorts
+# before the queued one's as a string, so only a parsed instant reads it as newer.
+EDITED_LAST=(2026-11-01T00:00:00Z,2026-11-04T23:30:00.250-01:00 2026-11-02T00:00:00Z,2026-11-05T00:00:00Z)
+list_fixture; cfg_queue talos true "$TWO_TRUST"
+set_stub read-comments.13 0 "$(two_marks "$(printf '%040d' 13)" "${EDITED_LAST[@]}")"
+ql
+assert_eq "queued pr=12 head=$(printf '%040d' 12) eligible=2026-11-01T00:00:00Z
+queued pr=11 head=$(printf '%040d' 11) eligible=2026-11-03T00:00:00Z" "$OUT" "AC1 queue list: the marker edited last (ejected) is the state, not the one listed last"
+reset_stubs; cfg_queue talos true "$TWO_TRUST"
+set_stub read-comments 0 "$(two_marks "$HEAD_SHA" "${EDITED_LAST[@]}")"
+gm
+assert_eq "verdict=redispatch
+reason=queue-ejected" "$OUT" "AC2 gate merge at the newest marker's head answers queue-ejected"
+assert_eq "0" "$(called upsert-pr-comment)" "AC2 gate merge writes no marker"
+reset_stubs; cfg_queue talos true "$TWO_TRUST"
+set_stub read-comments 0 "$(two_marks "$HEAD_SHA")"
+gm
+assert_eq "verdict=wait
+reason=queued|0" "$OUT|$(called upsert-pr-comment)" "AC8 markers with no edit time: the last trusted one in order is the state, as before"
+
+# AC3 (#1514): a rate limit on the best-effort position read costs the position, not the mark.
+reset_stubs; cfg_queue talos true; set_stub list-prs 7 "" "rate-limited reset=12300"; gm
+assert_eq "verdict=wait
+reason=queued" "$OUT" "AC3 a rate-limited position read still answers reason=queued"
+assert_eq "1" "$(bodies | grep -c '^State: queued\.$')" "AC3 the marker is written with no position"
+
 # ── #1539 AC5: the marker records the head the gate was bound to ─────────────
 # The run arm passes `gate merge --head <the head it read before the gate>`; the
 # queue marker must name THAT head, not a separate read that a mid-gate push has

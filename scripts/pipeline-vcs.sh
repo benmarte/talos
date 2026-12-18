@@ -2079,7 +2079,8 @@ if not isinstance(raw, list):
 if not all(isinstance(c, dict) for c in raw):
     sys.exit('pipeline-vcs: read-comments: response holds a non-object comment entry')
 comments = [dict(c, author={'login': _login(c)},
-                  createdAt=c.get('created_at', c.get('createdAt', ''))) for c in raw]
+                  createdAt=c.get('created_at', c.get('createdAt', '')),
+                  updatedAt=c.get('updated_at', c.get('updatedAt', ''))) for c in raw]
 json.dump({'comments': comments}, sys.stdout)
 "
 }
@@ -8416,7 +8417,7 @@ try:
     assert isinstance(notes, list) and all(isinstance(n, dict) and "id" in n for n in notes)
     out = [{"id": n.get("id"), "body": n.get("body") or "",
             "author": {"login": (n.get("author") or {}).get("username", "")},
-            "createdAt": n.get("created_at", "")}
+            "createdAt": n.get("created_at", ""), "updatedAt": n.get("updated_at", "")}
            for n in notes if not n.get("system")]
 except Exception:
     sys.exit(1)
@@ -10156,7 +10157,7 @@ print(" ".join(str(i) for i in sorted(ids)))
       --url "$_gb/pullRequests/$1/threads?api-version=7.1-preview.1"
   }
   # PR <id>'s thread comments as {"comments": [{"author": {"login"}, "body",
-  # "createdAt"}]} (#684), the shape the github reader gives the shared marker
+  # "createdAt", "updatedAt"}]} (#684; updatedAt, the edit time, #1514), the shape the github reader gives the shared marker
   # code, from _az_threads_raw. System and deleted comments (and
   # threads) are skipped; the login is the author's uniqueName, empty when it
   # has none (#685: a displayName is not a verified identity, so such a comment
@@ -10177,7 +10178,8 @@ for t in json.load(sys.stdin)["value"]:
         a = c.get("author") or {}
         out.append({"author": {"login": a.get("uniqueName") or ""},
                     "body": c.get("content") or "",
-                    "createdAt": c.get("publishedDate") or c.get("lastUpdatedDate") or ""})
+                    "createdAt": c.get("publishedDate") or c.get("lastUpdatedDate") or "",
+                    "updatedAt": c.get("lastUpdatedDate") or ""})
 json.dump({"comments": out}, sys.stdout)
 ' 2>/dev/null
   }
