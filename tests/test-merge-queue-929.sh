@@ -245,7 +245,8 @@ reset_stubs; cfg_queue off false; gm
 handoff_j="$(journal_norm | grep -v '^vcs pr-behind ')"
 reset_stubs; cfg_queue talos false; gm
 assert_eq "verdict=handoff" "$OUT" "AC6 merge.queue: talos with merge.auto: false still hands off"
-assert_eq "$handoff_j" "$(journal_norm)" "AC6 the same calls as the hand-off without the queue"
+# The one call only the queue makes: the gate resolves merge.queue_ci under it.
+assert_eq "$handoff_j" "$(journal_norm | grep -v '^draft-check queue-ci$')" "AC6 the same calls as the hand-off without the queue"
 assert_eq "0|0|0" "$(called upsert-pr-comment)|$(called read-comments)|$(enqueued)" "AC6 no queue read or write"
 
 # ── AC7: queue list is FIFO by eligible, then PR number, across processes ─────
