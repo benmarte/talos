@@ -42,6 +42,7 @@ def anchors(path):
 
 LINK = re.compile(r"(?:\[([^\[\]]*))?\]\(([^)\s]+)\)")
 INLINE_CODE = re.compile(r"`[^`]*`")
+OPEN, CLOSE = "\ue000", "\ue001"
 bad = []
 for f in sorted(FILES):
     text, fence = [], False
@@ -52,8 +53,11 @@ for f in sorted(FILES):
         if not fence:
             # A code span keeps its text minus link syntax: a backticked label
             # still reads as a label, a link written inside a span is no link.
+            # Its parentheses become placeholders LINK cannot match, and turn
+            # back into parentheses in the label before it is compared.
             text.append(INLINE_CODE.sub(
-                lambda m: re.sub(r"[`\[\]()]", "", m.group(0)), line))
+                lambda m: re.sub(r"[`\[\]]", "", m.group(0))
+                .replace("(", OPEN).replace(")", CLOSE), line))
     for label, target in LINK.findall("".join(text)):
         if re.match(r"[a-z][a-z0-9+.-]*:", target):
             continue
@@ -68,7 +72,7 @@ for f in sorted(FILES):
                 continue
             # [Same](#same) where "Same" is the heading GitHub numbered #same-1;
             # a fragment whose own heading reads as the label is fine.
-            label = label.replace("`", "").strip()
+            label = label.replace("`", "").replace(OPEN, "(").replace(CLOSE, ")").strip()
             fbase, ftext = heads[frag]
             for s, (b, t) in sorted(heads.items()):
                 if ftext != label and s != b and b == fbase and t == label:
