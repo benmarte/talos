@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(queue): a PR's queue state is the trusted `talos:queue` marker written last (by its edit time, now read on GitHub, GitLab and Azure DevOps), so another account's ejection is no longer read as queued; a rate limit on `gate merge`'s position read still queues the PR, without a position; a failed end-of-pass queue reload still puts the PRs it built back to queued; and origin's URL reaches the CI-link builder on stdin, not in a process's arguments.
 - fix(queue): a queued PR that no longer applies to the base leaves the queue in the same pass, with one comment naming its conflicting paths, so the PRs behind it still merge; it comes back through `gate merge` once fixed, at the back of the queue.
 - test: `tests/test-docs-links.sh` reads a code-formatted link label as its plain text, so a label like `` `Same` `` that names a numbered heading is refused at its sibling slug too, while a link written inside an inline code span is still not checked; `scripts/` is unchanged (#1527)
 - fix(vcs): on GitLab and Azure DevOps, a login lookup that fails for a transient reason (timeout, connection error, 5xx, rate limit) is now `current-user` exit 4 with nothing on stdout, as on GitHub, so the spec-stamp route fails closed instead of reading it as a refused token; a 401 or a not-signed-in answer stays exit 3.
