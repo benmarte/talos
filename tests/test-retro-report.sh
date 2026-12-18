@@ -6,6 +6,7 @@
 #   AC3 --since, a malformed line, an empty or missing log
 #   AC4 no file written, no provider call, no runner CLI on PATH
 # AC5 is prose (docs/reference.md, README.md, CHANGELOG.md).
+# #1555 AC4: blocking findings counted by their fixed-list cause.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -167,6 +168,24 @@ assert_eq "0" "$RC" "AC3 a missing log exits 0"
 assert_contains "$OUT" "no events recorded" "AC3 a missing log says so"
 retro --json
 assert_eq '[0, null, null, null]' "$(jget '[d["events"], d["merged"]["value"], d["stop_reasons"], d["stages"]]')" "AC3 --json on a missing log"
+
+# ── #1555 AC4: finding causes ────────────────────────────────────────────────
+fo() { ev "$1" finding_outcome orchestrator "$2" 10 "{\"stage\": \"reviewer\", \"outcome\": \"$3\"$4}"; }
+fresh
+fo "$NEW" 1 fixed ', "cause": "test-gap"'; fo "$NEW" 2 wrong ', "cause": "test-gap"'; fo "$NEW" 2 fixed ', "cause": "test-gap"'
+fo "$NEW" 3 unclassified ', "cause": "missed-case"'; fo "$NEW" 4 fixed ', "cause": "environment"'; fo "$OLD" 5 fixed ', "cause": "spec-gap"'
+fo "$NEW" 6 fixed ''; fo "$NEW" 6 fixed ', "cause": null'; fo "$NEW" 6 fixed ', "cause": "HOSTILE cause"'
+retro --since 2026-10-01 --json
+assert_eq '[["test-gap", 3, [2, 1]], ["environment", 1, [4]], ["missed-case", 1, [3]]]' \
+  "$(jget '[[c["cause"], c["count"], c["issues"]] for c in d["finding_causes"]]')" "AC4 finding_causes per cause, worst first, inside --since, listed causes only"
+retro --since 2026-10-01
+assert_contains "$OUT" $'finding causes:\n  test-gap: 3  issues: #2 #1\n  environment: 1  issues: #4' "AC4 text prints the finding causes lines"
+assert_not_contains "$OUT$ERR" "HOSTILE" "AC4 an off-list cause is never printed"
+fresh; fo "$NEW" 6 fixed ''; fo "$NEW" 6 fixed ', "cause": null'; fo "$NEW" 6 fixed ', "cause": "bogus"'
+retro --json
+assert_eq "null" "$(jget 'd["finding_causes"]')" "AC4 no listed cause gives finding_causes null"
+retro
+assert_contains "$OUT" "finding causes: unrecorded" "AC4 text says unrecorded"
 
 # ── AC4 ──────────────────────────────────────────────────────────────────────
 # every path under the sandbox (the repo, its git dir, HOME, TMPDIR), a file with
