@@ -13,6 +13,7 @@
 # AC10 and AC11 are prose (agent docs, docs/reference.md, headers).
 # The marker's cause (#1555) is named by that spec: AC1 AC2 cause parsing and
 # the fixed marker, AC3 the run path, AC5 old events still read.
+# #1575 AC12: the accepted causes are talos_events.FINDING_CAUSES.
 set -u
 . "$(dirname "$0")/helpers.sh"
 # The sandbox, the stubs and the `talos.sh run` fixtures of AC9; no part runs.
@@ -163,6 +164,18 @@ rm -f "$LOG"; fo reviewer --reply-file "$REPLY"
 assert_eq '"test-gap","spec-gap",null,null,null' "$(causes)" "AC2 a fixed marker records its cause"
 assert_eq "the test missed it|still cited" "$(field 1 note)|$(field 2 note)" "AC2 a fixed marker records its note"
 assert_eq "fixed,unclassified,fixed,unclassified,fixed" "$(outcomes)" "AC2 a fixed marker's outcome follows the next message: fixed when uncited, unclassified when cited"
+
+# ── #1575 AC12: the cause list is talos_events.FINDING_CAUSES ───────────────
+XS="$SANDBOX/xscripts"; rm -rf "$XS"; cp -R "$TALOS_ROOT/scripts" "$XS"
+python3 -I -c '
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace("\"false-alarm\")\n", "\"false-alarm\", \"extra-cause\")\n", 1))' "$XS/talos_events.py"
+fold 'CHANGES: 1 finding' '- [Important] scripts/a.sh:12 — one' > "$PREV"
+fold 'APPROVED: ok' > "$NOW"
+fold 'x' 'FINDING scripts/a.sh:12 wrong extra-cause: only in talos_events' > "$REPLY"
+rm -f "$LOG"; bash "$XS/pipeline-hooks.sh" finding_outcome reviewer 9 --pr 12 --prev-file "$PREV" --now-file "$NOW" --reply-file "$REPLY" 2>"$SANDBOX/err"
+assert_eq '"extra-cause"' "$(causes)" "AC12 a cause added only to talos_events.FINDING_CAUSES is recorded"
 
 # ── AC5 ─────────────────────────────────────────────────────────────────────
 LONG="$(python3 -I -c 'import sys; sys.stdout.write("w" * 300)')"
