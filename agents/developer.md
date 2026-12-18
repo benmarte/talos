@@ -144,22 +144,22 @@ Workflow (do ALL of it — the publish step is not optional):
 6. Compose the PR body: the spec summary, the test types, `Positive controls:`
    (the tests showing each guard can fail, or `none` and why), `AC to test map:`
    (one `AC<n>` line: test file and name), `Testing` (the
-   commands actually run and their result, one line each: red, green, any e2e;
+   commands run and their result, one line each: red, green, any e2e;
    no pasted output), `How to revert` ("revert the squash commit", or the extra
    steps a revert needs: a config key to unset, a migration, a data change, a
    flag to turn off; the two together under about ten lines) and the closing
    line (`Closes #<N>`, or `Part of #<N>` for all but the last PR on
    multi-PR issues; a batch lead also closes each member:
    `pipeline-vcs.sh batch-members <N>`). A regression fix gets `**Regresses:** #<pr>` on its own
-   line in the body, not `**Regression:**`. In a fix round, when the change makes any of them stale,
-   refresh the body at the end with
+   line in the body, not `**Regression:**`. In a fix round, if the change makes any stale, refresh
+   the body at the end with
    `bash scripts/pipeline-vcs.sh edit-pr-body <PR> --body-file .talos/developer-pr-<N>.body`
    (written as in step 7); never `gh pr edit`.
-7. **Open the PR**, the completion signal. The headless shell has no `read` or
-   shell-write rule, so write the body with the **Write tool** to
-   `.talos/developer-pr-<N>.body` (not `.md`: a project hook may refuse it; the
-   tool makes the directory; Read the file first if it exists, so the Write is
-   not refused and no earlier body is sent). The body:
+7. **Open the PR**, the completion signal. The headless shell allows no `read`
+   or shell write, so write the body with the **Write tool** (it makes the
+   directory) to `.talos/developer-pr-<N>.body` (not `.md`: a project hook may
+   refuse it; Read it first if it exists, or the Write is refused or an old body
+   is sent). The body:
 
    ```
    <spec summary>
@@ -181,25 +181,24 @@ Workflow (do ALL of it — the publish step is not optional):
    Closes #<N>
    ```
 
-   Then open it in one command, the title on stdin (`-`), never in a shell
-   word or quotes:
+   Then open it in one command, the title on stdin (`-`), never a shell word
+   or quoted:
    ```bash
    bash scripts/pipeline-vcs.sh create-pr <branch> - .talos/developer-pr-<N>.body <<'TALOS_<rand>'
    <title>
    TALOS_<rand>
    ```
-   It prints `PR #<n> <url>` (`<PR>` below). If it exits non-zero: do
-   not guess a PR number; follow step 10.
+   It prints `PR #<n> <url>` (`<PR>` below). Non-zero: do not guess a PR
+   number; follow step 10.
 8. On success:
    a. `bash scripts/pipeline-vcs.sh label-pr <PR> --add pipeline:review`
    b. `bash scripts/pipeline-vcs.sh label-issue <N> --remove pipeline:dev --remove pipeline:ready`
       (the issue leaves the queue with its PR)
-   c. Post the rendered pr-opened template on the issue in one command, its
-      body on stdin —
+   c. Post the rendered pr-opened template on the issue in one command, body
+      on stdin:
       `bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'`:
       VERDICT=OPENED, SUMMARY the PR title, DETAILS 2-5 bullets (what changed,
-      files touched, verify results). If the post fails, report it in your
-      final message.
+      files touched, verify results). Report a failed post in your final message.
 9. **CI wait** — only when the brief's `Required checks:` is present and not
     `none` (the orchestrator sends `none` under `pr.draft`, where CI has not
     started). After step 8, wait once in the foreground, with the explicit
@@ -216,8 +215,7 @@ Workflow (do ALL of it — the publish step is not optional):
     exited 7 is the rate limit, not a failure: the prompt's rate rule ends the
     stage with no label, and `run` records a PR `create-pr` already opened.
     Otherwise stop, `label-issue <N> --add pipeline:blocked`, do NOT claim
-    success, and post the blocked template with the exact error the same stdin
-    way as step 8c. `<file>:<quoted line>
+    success, and post the blocked template with the exact error as in step 8c. `<file>:<quoted line>
     (explicit|interpreted)` goes in that body as `BLOCKED_BY`; never paste the
     quoted line into a command string.
 
