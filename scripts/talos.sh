@@ -174,6 +174,15 @@
 #            An apply that fails with no conflicting path (a refused commit; not a
 #            generate failure) is `left=<pr> reason=apply-failed` instead, with no
 #            merge-base task and no conflict= line (#1561).
+#            With earlier PRs already in the cut (merge.queue_batch > 1, #1562) a
+#            PR that conflicts is first tried alone at B in its own throwaway
+#            worktree (plainly, then with the union attributes; never
+#            regenerated): clean there, the conflict is with a batch peer and it
+#            is `skipped=<pr> reason=batch-conflict`: marker kept, no comment, no
+#            merge-base task, no conflict=/left= line, and a later pass of this
+#            invocation takes it first; a trial worktree that cannot be made is
+#            wait reason=candidate-unverified. Conflicting at B too, it leaves as
+#            below, naming the paths that conflict with the base.
 #            A PR left out leaves the queue (#1533): its marker becomes `queue:
 #            ejected` with one reason line naming the conflicting paths (or `apply
 #            failed on <base>`), and the pass goes on; with none applied it cuts
@@ -3185,6 +3194,36 @@ _talos_queue_apply1() {
   return 1
 }
 
+# _talos_queue_trial <method> <base sha> <head> <pr> (#1562): whether a PR that did
+# not apply to a cut holding earlier PRs applies alone at the base sha, in its own
+# throwaway worktree: plainly, then with the union attributes when
+# _talos_queue_union allows; never regenerated, never remembered for the sync. 0
+# clean (the conflict is with a batch peer), 1 a conflict with the base too (its
+# paths in _QR_CONFLICTS), 2 the trial worktree could not be made. _QR_WT is the
+# cut's worktree again on every return.
+_talos_queue_trial() {
+  local _cut="$_QR_WT" _rc=1
+  _QR_WT="$(mktemp -d "${TMPDIR:-/tmp}/talos-queue.XXXXXX" 2>/dev/null)" || _QR_WT=""
+  if [ -z "$_QR_WT" ] || [ ! -d "$_QR_WT" ]; then
+    _QR_WT="$_cut"
+    return 2
+  fi
+  if ! with_lock "$_QR_LOCK" 10 -- git worktree add -q --detach "$_QR_WT" "$2" >/dev/null 2>&1; then
+    _talos_queue_wt_drop
+    _QR_WT="$_cut"
+    return 2
+  fi
+  _QR_CONFLICTS=""
+  if _talos_queue_apply1 "$@"; then
+    _rc=0
+  elif _talos_queue_union && _talos_queue_apply1 "$1" "$2" "$3" "$4" "$_QR_ATTRS"; then
+    _rc=0
+  fi
+  _talos_queue_wt_drop
+  _QR_WT="$_cut"
+  return "$_rc"
+}
+
 # _talos_queue_wt_new <base sha>: a fresh throwaway detached worktree at the
 # base sha in _QR_WT; 1 when it cannot be made.
 _talos_queue_wt_new() {
@@ -3922,7 +3961,7 @@ else:
 
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0="" _tci=0
-  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone="" _missing="" _qd=0
+  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone="" _missing="" _qd=0 _cf=""
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -4095,6 +4134,23 @@ _talos_queue_run() {
       _talos_queue_leave "$_base" "$_p" "$_qh" "" apply-failed
       _talos_emit left "$_p reason=apply-failed"
       continue
+    fi
+    # #1562: a cut that already holds earlier PRs may be what it conflicts with. The
+    # PR is tried alone at B: clean there, it is skipped for this pass with its marker
+    # kept (_QR_SKIP, not _QR_SEEN): no leave, no comment, no merge-base task, and a
+    # later pass of this invocation takes it first. The leave below then names the
+    # paths that conflict with the base.
+    if [ "$_size" -gt 0 ]; then
+      _cf="$_QR_CONFLICTS"
+      _talos_queue_trial "$_method" "$_b" "$_qh" "$_p"
+      case "$?" in
+        0)
+          _talos_emit skipped "$_p reason=batch-conflict"
+          _QR_SKIP="$_QR_SKIP$_p "
+          continue ;;
+        2) _talos_queue_end wait candidate-unverified ;;
+      esac
+      [ -n "$_QR_CONFLICTS" ] || _QR_CONFLICTS="$_cf"
     fi
     _talos_queue_leave "$_base" "$_p" "$_qh"
     _talos_run_capture mergebase bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_p"
