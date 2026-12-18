@@ -1365,7 +1365,7 @@ Every VCS call goes through [`scripts/pipeline-vcs.sh`](../scripts/pipeline-vcs.
 
 `github` and `github-api` are one REST client with two transports. `github` uses `gh api` when `gh` is on PATH and `gh auth token` succeeds, else curl with a token. `github-api` always uses curl and never calls `gh` (CI, containers).
 
-Token lookup: the variable named by `vcs.token_env`, else `GITHUB_TOKEN`, then `GH_TOKEN`. Export it in the shell; `GH_*` and `GITHUB_*` are never read from a `.env` file. With neither, the client exits 1.
+Token lookup: the variable named by `vcs.token_env`, else `GITHUB_TOKEN`, then `GH_TOKEN`. Export it in the shell; `GH_*` and `GITHUB_*` are never read from a `.env` file. With neither, the client exits 1. With `vcs.token_command` set, Talos fills these variables itself from the command's short-lived token ([Short-lived tokens](#short-lived-tokens)).
 
 The token transport needs `owner/repo`: set `vcs.repo` if the origin remote lacks it.
 
@@ -2896,6 +2896,7 @@ A terminal wrapper that puts a `PermissionRequest` hook on `claude` (cmux does, 
 
 - `github: no authenticated gh CLI and GITHUB_TOKEN or GH_TOKEN required`: run `gh auth login` or export a token (`vcs.token_env` names another variable).
 - `github: cannot determine the repository (set vcs.repo)`: the token transport cannot read the git remote; set `vcs.repo` to `owner/repo`.
+- `reason=token-command-failed` (from a `pipeline-vcs.sh` verb, a stage start or `talos.sh git-credential`): `vcs.token_command` exited non-zero or printed no token on its first line. Its stderr is dropped, so run the command by hand to see why; Talos does not fall back to your `gh` login ([Short-lived tokens](#short-lived-tokens)).
 - Board updates fail: warnings by design, not a stop. `bash scripts/bootstrap-board.sh` adds a missing Status option (idempotent). With `gh`, Projects v2 needs the `project` scope (`gh auth refresh -s project`); check `board.project_number` and `board.owner`.
 - `talos:board-unverified` on stdout: a missing Status option, an API error or the item-page cap (`TALOS_BOARD_MAX_PAGES`, default 50) skipped the update. The run continues.
 - `pipeline-status: the board needs GitHub GraphQL, which this session refuses (HTTP 403); move skipped`: the run is in a Claude Code cloud session, where the board cannot be moved. The run continues; `board.enabled: false` drops the warning. See [Running in a Claude Code cloud session](#running-in-a-claude-code-cloud-session).
