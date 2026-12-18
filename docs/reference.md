@@ -1265,11 +1265,12 @@ Each stage event names the pool that paid, and `pipeline-events.sh cost` shows t
 
 | Role | Default allowlist |
 | --- | --- |
-| all | `Read`, `Glob`, `Grep`; each `pipeline-*.sh` and `talos.sh` present in the install, by name, as `scripts/X`, `./scripts/X` and `<install dir>/X`; read-only git (`status`, `diff`, `log`, `show`, `rev-parse`, `ls-files`, bare `branch`, `branch --show-current`, `branch --list`) |
+| all but scorer, retro | `Read`, `Glob`, `Grep`; each `pipeline-*.sh` and `talos.sh` present in the install, by name, as `scripts/X`, `./scripts/X` and `<install dir>/X`; read-only git (`status`, `diff`, `log`, `show`, `rev-parse`, `ls-files`, bare `branch`, `branch --show-current`, `branch --list`) |
 | developer | + `Edit`, `Write`, `Bash(git:*)`, the verify commands |
 | validator, qa | + the verify commands |
 | docs | + `Edit`, `Write` |
-| pm, planner, reviewer, security, adversarial, scorer | nothing more |
+| pm, planner, reviewer, security, adversarial | nothing more |
+| scorer, retro | `Read`, `Glob`, `Grep` only: no scripts, no git, no verify commands (the judges get their data in the prompt; their calling scripts make every write) |
 
 The docs role has no `git add`, `git commit` or `git push` rule: a raw git write acts on whatever branch is checked out, the base branch included. It commits its own edit with `pipeline-worktree.sh commit-docs <pr> -- <file>...` (a script the list already names; the commit message on stdin), which stages only the files it is given, commits with the repo's hooks and pushes, never forced. The verb refuses (exit 1, nothing committed or pushed) unless the current branch is the head branch of PR `<pr>` as the provider reports it (`pipeline-vcs.sh pr-head-ref <pr>`, on GitHub, GitLab and Azure; file mode has no PR, so it refuses) and is not `main`, `master` or the base branch; when the index already has staged changes; when a file is a directory, a symlink, ignored, outside the checkout or matches a forbidden-files pattern; and when `TALOS_ROLE` names a role other than docs. Exit 3 is a failed push (the commit is kept locally). `tests/test-claude-permissions.sh` checks every `git` command a role profile (`agents/*.md`) instructs in backticks against that role's list, so a profile cannot ask for a command its allowlist refuses.
 
