@@ -232,11 +232,12 @@
 #            reason=merge-failed with `pr=<pr>` and stops the merges; a failed
 #            post-merge is `warn reason=post-merge-failed pr=<pr>`, and one that did not
 #            return the checkout adds `checkout=failed`. verdict=merged.
-#            Under merge.queue_ci candidate (#1081, the members are drafts) each
-#            member gets `ready-pr` before its merge-pr (a failed one is block
-#            reason=ready-pr-failed with `pr=<pr>`) and `cancel-pr-runs <pr>` after
-#            it (a failed one is `warn reason=pr-run-cancel-failed pr=<pr>`);
-#            under `pr` neither verb is called.
+#            Under merge.queue_ci candidate (#1081) a member `pr-is-draft` does
+#            not read as ready (one queued as a draft before #1465) gets `ready-pr`
+#            before its merge-pr (a failed one is block reason=ready-pr-failed with
+#            `pr=<pr>`) and `cancel-pr-runs <pr>` after it (a failed one is `warn
+#            reason=pr-run-cancel-failed pr=<pr>`); a ready member and every member
+#            under `pr` get neither verb.
 #         The drain (#981): the runner holds the lock for the whole invocation. After
 #         a pass that merged or ejected it reads the queue again; with PRs that no
 #         batch of this invocation held it runs the next pass (steps 1-9, each
@@ -3807,7 +3808,7 @@ else:
 
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0="" _tci=0
-  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone=""
+  local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone="" _qd=0
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -4115,11 +4116,17 @@ _talos_queue_run() {
         _qh="$_QH"
         _synced=1 ;;
     esac
-    # merge.queue_ci candidate (#1081): the member is still a draft, which the
-    # provider refuses to merge: it is marked ready first, and the runs that
-    # event starts on its head (the candidate already tested it) are cancelled
-    # once it has merged. A failed cancel is a warning, the merges go on.
+    # merge.queue_ci candidate (#1081): a member queued while still a draft (before
+    # #1465 every member was), which the provider refuses to merge, is marked ready
+    # first, and the runs that event starts on its head (the candidate already
+    # tested it) are cancelled once it has merged. A failed cancel is a warning,
+    # the merges go on. Only a PR read as ready (exit 1, `ready`) skips both.
+    _qd=0
     if [ "$_QCI" = candidate ]; then
+      _talos_cap _vcs pr-is-draft "$_p"
+      [ "$_RC:$_OUT" = 1:ready ] || _qd=1
+    fi
+    if [ "$_qd" -eq 1 ]; then
       _talos_cap _vcs ready-pr "$_p"
       if [ "$_RC" -ne 0 ]; then
         _talos_emit pr "$_p"
@@ -4131,7 +4138,7 @@ _talos_queue_run() {
       _talos_emit pr "$_p"
       _talos_queue_end block merge-failed
     fi
-    if [ "$_QCI" = candidate ]; then
+    if [ "$_qd" -eq 1 ]; then
       _talos_cap _vcs cancel-pr-runs "$_p"
       [ "$_RC" -eq 0 ] || _talos_warn pr-run-cancel-failed "pr=$_p"
     fi
@@ -4363,29 +4370,26 @@ _talos_gate_merge() {
   # 5. Draft state, only with PR_DRAFT = true: a draft was never CI-verified.
   _draft="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" resolve)" || _talos_stop draft-resolve-failed
   case "$_draft" in true | false) : ;; *) _talos_stop draft-resolve-failed ;; esac
-  # merge.queue_ci candidate (#1081): a draft whose approvals are all current (step 2
-  # passed) is what the queue merges, so it is not redispatched.
-  _talos_queue_ci
+  # Under merge.queue_ci candidate too (#1465): a PR enters the queue only after its
+  # own required checks pass, so a draft is redispatched to the ready flow.
   if [ "$_draft" = "true" ]; then
     _talos_cap _vcs pr-is-draft "$_pr"
     if [ "$_RC" -eq 0 ] && [ "$_OUT" = "draft" ]; then
-      if [ "$_QCI" != candidate ]; then
-        _talos_emit reason draft-pr
-        _talos_verdict redispatch
-      fi
+      _talos_emit reason draft-pr
+      _talos_verdict redispatch
     elif ! { [ "$_RC" -eq 1 ] && [ "$_OUT" = "ready" ]; }; then
       _talos_stop draft-unverified
     fi
   fi
 
-  # 6. Required CI. Exit 2 is pending or missing (under merge.queue_ci candidate the
-  # candidate's CI is the gate: no CI run of the PR's own is waited for). Exit 1 with
-  # the `failed:` line is a red check: re-run it, at most twice per head SHA (the
-  # talos:ci-rerun markers).
+  # 6. Required CI. Exit 2 is pending or missing, waited for under every
+  # merge.queue_ci (#1465: under candidate the candidate's CI is the batch gate on
+  # top). Exit 1 with the `failed:` line is a red check: re-run it, at most twice
+  # per head SHA (the talos:ci-rerun markers).
   _talos_cap _vcs pr-checks-required "$_pr"
   case "$_RC" in
     0) : ;;
-    2) [ "$_QCI" = candidate ] || { _talos_emit reason ci-pending; _talos_verdict wait; } ;;
+    2) _talos_emit reason ci-pending; _talos_verdict wait ;;
     *)
       case "$_ERR" in *"pr-checks-required: failed:"*) : ;; *) _talos_stop ci-unverified ;; esac
       _cierr="$_ERR"
@@ -9209,7 +9213,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ready-gate 2>/dev/null)"
   [ "$_r" = "qa-local" ] && _RUN_GATE=1 || _RUN_GATE=0
   # merge.queue_ci candidate (#1081), once: QA runs on the draft like the pre-CI
-  # gate, and the PR stays a draft until the queue merges it (_RUN_QCI).
+  # gate (_RUN_QCI); once every approval is current the PR is marked ready and its
+  # own checks gate the enqueue (#1465).
   # #1235: the effective value is resolved once per run and handed to every
   # child (next, collect, gate, pipeline-vcs.sh) as TALOS_RUN_QUEUE_CI, so a
   # later base-protection read that fails cannot route the same PR as `pr`. An
@@ -11136,7 +11141,7 @@ _talos_run_ci_wait() {
   # second checks read; none means no wait ran here.
   export TALOS_QA_CI_RC=none
   [ "$(cfg verify.qa_mode)" = ci ] || return 0
-  # merge.queue_ci candidate (#1081): the PR has no CI of its own; QA never waits.
+  # merge.queue_ci candidate (#1081): QA runs on the draft, before any CI; it never waits.
   [ "${_RUN_QCI:-0}" -eq 0 ] || return 0
   _par="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel 2>/dev/null)" || _par=false
   # #1491: a PR whose QA already ended ci-pending in this run is waited for
@@ -11283,9 +11288,6 @@ for p in json.loads(sys.stdin.read()).get("prs") or []:
 # write that deletes the head branch).
 _talos_run_draft_complete() {
   local _pr="$1" _n="$2" _r _l _fresh
-  # merge.queue_ci candidate (#1081): no stage marks the PR ready before the queue
-  # merges it (routing never answers `ready` here; this is the second guard).
-  [ "${_RUN_QCI:-0}" -eq 0 ] || return 0
   # #1374: ready-pr starts CI, so the budget is judged before it.
   _talos_run_test_budget "$_pr" "$_n" || return 0
   # The write is leased first: a held lease or an unavailable ledger/lock ends
