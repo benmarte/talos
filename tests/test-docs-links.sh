@@ -42,6 +42,7 @@ def anchors(path):
 
 LINK = re.compile(r"(?:\[([^\[\]]*))?\]\(([^)\s]+)\)")
 INLINE_CODE = re.compile(r"`[^`]*`")
+OPEN, CLOSE = "\ue000", "\ue001"
 bad = []
 for f in sorted(FILES):
     text, fence = [], False
@@ -52,8 +53,11 @@ for f in sorted(FILES):
         if not fence:
             # A code span keeps its text minus link syntax: a backticked label
             # still reads as a label, a link written inside a span is no link.
+            # Its parentheses become placeholders LINK cannot match, and turn
+            # back into parentheses in the label before it is compared.
             text.append(INLINE_CODE.sub(
-                lambda m: re.sub(r"[`\[\]()]", "", m.group(0)), line))
+                lambda m: re.sub(r"[`\[\]]", "", m.group(0))
+                .replace("(", OPEN).replace(")", CLOSE), line))
     for label, target in LINK.findall("".join(text)):
         if re.match(r"[a-z][a-z0-9+.-]*:", target):
             continue
@@ -68,7 +72,7 @@ for f in sorted(FILES):
                 continue
             # [Same](#same) where "Same" is the heading GitHub numbered #same-1;
             # a fragment whose own heading reads as the label is fine.
-            label = label.replace("`", "").strip()
+            label = label.replace("`", "").replace(OPEN, "(").replace(CLOSE, ")").strip()
             fbase, ftext = heads[frag]
             for s, (b, t) in sorted(heads.items()):
                 if ftext != label and s != b and b == fbase and t == label:
@@ -107,13 +111,32 @@ checked() {  # $1=README line -> what the checker prints for it
   printf '%s\n' "$1" > "$FIX/README.md"
   (cd "$FIX" && python3 -I -c "$LINK_PY")
 }
+# Fixture lines with backticks sit in variables: a backtick inside $( ) is a
+# parse trap on bash 3.2.
+same_code='[`Same`](keys.md#same)'
+span_link='see `[x](nope.md)` here'
+same_code_own='[`Same`](keys.md#same-1)'
+paren_code='[`f(x)`](p.md#fx)'
+span_bracket='x `x]`(nope.md) y'
+span_parens='x [x]`(nope.md)` y'
 assert_eq "README.md: keys.md#same -> label names heading #same-1 in keys.md" \
-  "$(checked '[`Same`](keys.md#same)')" \
+  "$(checked "$same_code")" \
   "AC4 a code-formatted label naming a numbered heading is refused at its sibling slug"
-assert_eq "" "$(checked 'see `[x](nope.md)` here')" \
+assert_eq "" "$(checked "$span_link")" \
   "AC5 a link written inside an inline code span is not checked"
-assert_eq "" "$(checked '[`Same`](keys.md#same-1)')" \
+assert_eq "" "$(checked "$same_code_own")" \
   "AC6 a code-formatted label whose own heading reads as the label is not refused"
+printf '## f(x)\n\n### fx\n' > "$FIX/p.md"
+assert_eq "" "$(checked "$paren_code")" \
+  "AC7 a code-formatted label with parentheses naming its own heading is not refused"
+printf '## fx\n\n### f(x)\n' > "$FIX/p.md"
+assert_eq "README.md: p.md#fx -> label names heading #fx-1 in p.md" \
+  "$(checked "$paren_code")" \
+  "AC8 a code-formatted label with parentheses naming the numbered sibling is refused"
+assert_eq "" "$(checked "$span_bracket")" \
+  "AC11 a code span holding a closing bracket forms no link"
+assert_eq "" "$(checked "$span_parens")" \
+  "AC12 a code span holding the parentheses forms no link"
 
 stale="$(cd "$TALOS_ROOT" && grep -rIl 'user-guide\.md' README.md CLAUDE.md docs/reference.md skills agents templates scripts install.sh tests talos.pipeline.json.example 2>/dev/null | grep -v '^tests/test-docs-links.sh$' || true)"
 assert_eq "" "$stale" "nothing references the removed docs/user-guide.md"
