@@ -102,6 +102,9 @@ import json, os, sys
 d, pr = sys.argv[1], sys.argv[2]
 mark = "<!-- talos:queue -->"
 body = sys.stdin.read().rstrip("\n")
+# merged-fail.<pr>: the `merged.` write for that PR fails (#1551).
+if "State: merged." in body and os.path.exists(os.path.join(d, "merged-fail." + pr)):
+    sys.exit(1)
 path = os.path.join(d, "read-comments." + pr)
 try:
     with open(path) as f:
@@ -119,7 +122,7 @@ with open(path, "w") as f:
 open(os.path.join(d, "history." + pr), "a").write(body + "\n----\n")
 print("upserted pr=%s comment=%s" % (pr, "updated" if mine else "created"))
 ' "$d" "$2"
-exit 0
+exit $?
 TALOS_upserthk1468Vb9XcK4
 }
 # The first check read records `queue status` as it is while the candidates run;
@@ -195,6 +198,29 @@ q_reset; q_cfg ', "queue_parallel": 2'; q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; 
 printf 'printf 1 > "$d/pr-head.13.rc"\n' >> "$STUB_DIR/hook.merge-pr"
 qr
 assert_eq "State: queued, position 1." "$(comment_of 12 | grep '^State: ')" "AC4 the PR of the unmerged candidate goes back to queued"
+
+# ── #1551: a PR merged in the pass is never counted as queued again ─────────
+# Its `merged.` write fails (merged-fail.11), then the pass ends before a reload.
+assert_merged_skipped() {  # <id> <|-joined State lines> <PRs behind...>
+  local _id="$1" _want="$2"; shift 2
+  assert_contains "$OUT$(cat "$ERR")" "queue-comment-failed pr=11" "$_id control: PR 11's merged. write failed"
+  assert_not_contains "$(history_of 11)" "State: queued" "$_id the merged PR's comment never says queued"
+  assert_eq "$_want" "$(for p in "$@"; do comment_of "$p" | grep '^State: '; done | paste -sd'|' -)" \
+    "$_id the PRs behind it keep their true positions"
+}
+q_reset; q_cfg ', "queue_batch": 2'; q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; q_pr 13 43 a13.txt
+: > "$STUB_DIR/merged-fail.11"
+{ printf '[ ! -f "$d/merge-pr.$2.rc" ] || return 0\n'; cat "$STUB_DIR/hook.merge-pr"; } > "$SANDBOX/mh" && mv "$SANDBOX/mh" "$STUB_DIR/hook.merge-pr"
+printf 1 > "$STUB_DIR/merge-pr.12.rc"
+qr
+assert_contains "$OUT" "reason=merge-failed" "AC1 control: PR 12's merge-pr fails after PR 11 merged"
+assert_merged_skipped AC1 'State: queued, position 1.|State: queued, position 2.' 12 13
+q_reset; q_cfg ', "queue_parallel": 2'; q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; q_pr 13 43 a13.txt
+: > "$STUB_DIR/merged-fail.11"
+printf 'printf 1 > "$d/pr-head.13.rc"\n' >> "$STUB_DIR/hook.merge-pr"
+qr
+assert_contains "$OUT" "verdict=merged" "AC2 control: PR 11 merged and the pass ended on the failed reload"
+assert_merged_skipped AC2 'State: queued, position 1.' 12
 
 # ── AC5 (#1514): origin's URL reaches the CI-link builder on stdin ───────────
 REAL_PY="$(command -v python3)"
