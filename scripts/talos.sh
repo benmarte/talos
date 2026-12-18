@@ -3702,6 +3702,10 @@ _talos_queue_sync() {
   esac
   _talos_queue_mark "$_p" "$_QR_BASE" "$_x" "$_qe" building.
   [ "$_RC" -eq 0 ] || { _talos_emit pr "$_p"; _talos_queue_end wait queue-state-unverified; }
+  # #1513: _QROWS follows the marker to the synced head (row order, its position,
+  # kept), so a failed ready-pr/merge-pr after it still rewrites this PR's comment
+  # and numbers the PRs behind it.
+  _QROWS="$(awk -v p="$_p" -v h="$_x" '$1 == p { $2 = h } 1' <<< "$_QROWS")"
   _QH="$_x"
 }
 
