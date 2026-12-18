@@ -189,6 +189,25 @@ printf '1' > "$STUB_DIR/read-comments.11.rc"
 qs
 assert_eq "1|stop reason=queue-state-unverified" "$RC|$OUT" "AC3 a failed read prints no partial queue"
 
+# ── AC4 (#1514): a failed end-of-pass reload still resets what was built ─────
+q_reset; q_cfg ', "queue_parallel": 2'; q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; q_pr 13 43 a13.txt
+# From the first merge on, PR 13's head cannot be read: the reload fails.
+printf 'printf 1 > "$d/pr-head.13.rc"\n' >> "$STUB_DIR/hook.merge-pr"
+qr
+assert_eq "State: queued, position 1." "$(comment_of 12 | grep '^State: ')" "AC4 the PR of the unmerged candidate goes back to queued"
+
+# ── AC5 (#1514): origin's URL reaches the CI-link builder on stdin ───────────
+REAL_PY="$(command -v python3)"
+mkdir -p "$SANDBOX/pyshim"
+printf '#!/usr/bin/env bash\ncase "$*" in *ssh.dev.azure.com*) printf "%%s\\n" "$@" >> "%s" ;; esac\nexec "%s" "$@"\n' \
+  "$SANDBOX/pyshim.argv" "$REAL_PY" > "$SANDBOX/pyshim/python3"
+chmod +x "$SANDBOX/pyshim/python3"
+q_reset; q_cfg; q_pr 11 41 a11.txt
+PATH="$SANDBOX/pyshim:$PATH" qr
+assert_contains "$(cat "$SANDBOX/pyshim.argv" 2>/dev/null)" "ssh.dev.azure.com" "AC5 control: the shim logged the link builder's call"
+assert_not_contains "$(cat "$SANDBOX/pyshim.argv" 2>/dev/null)" "x-token" "AC5 no argument of the link builder holds the remote URL's token"
+assert_contains "$(history_of 11)" "[CI](https://github.com/acme/widgets/commit/" "AC5 the building comment still links its commit's CI"
+
 # ── AC2: an ejected PR's comment says ejected and why ─────────────────────────
 q_reset; q_cfg; q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; checks_hook a11.txt
 qr
