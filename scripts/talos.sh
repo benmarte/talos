@@ -679,7 +679,8 @@
 #         environment: <why>` stops `reason=environment` (#751) -- since #1540 any
 #         role's environment ending is first re-dispatched once in the same run (one
 #         `warn reason=environment-retry` line, nothing recorded for the refused
-#         dispatch) and only a second one stops.
+#         dispatch) and only a second one stops; a first-round developer whose PR
+#         is already open is recorded as PR_OPENED instead.
 #         Right after a first-round developer opens the PR, before any review stage,
 #         the run asks `pipeline-criteria.sh red-check <N> <pr-head>` once per PR
 #         (#747; a fix round never does): a `(test)` green at the red commit or a
@@ -9976,8 +9977,22 @@ _talos_run_dispatch() {
   # dispatched once more in the same run. A developer fix round keeps its record
   # for the retry -- this branch runs before the drop below. A second
   # environment block falls through to the normal bookkeeping, and the stop
-  # routing ends the run on the environment stop.
+  # routing ends the run on the environment stop. A first-round developer whose
+  # PR is already open did the work (as in the #1189 branch above): that PR is
+  # the outcome, recorded below as PR_OPENED with its #747 red check, never a
+  # second developer on finished work. An open-PR list it cannot read proves
+  # nothing new, so no re-dispatch (it could open a second PR): the block stands.
+  _np=""
   if [ "$_v" = BLOCKED ] && [ "$_env_retry" -ne 1 ] \
+     && grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | grep -q '^BLOCKED: environment:' \
+     && [ "$_role" = developer ] && [ -z "$_pr" ] && [ "$_o0ok" -eq 1 ]; then
+    if _np="$(_run_new_pr "$_n" "$_o0")"; then
+      [ -z "$_np" ] || _v="PR_OPENED $_np"
+    else
+      _np="unproven"; _talos_warn environment-retry-pr-unproven "issue=$_n"
+    fi
+  fi
+  if [ "$_v" = BLOCKED ] && [ "$_env_retry" -ne 1 ] && [ -z "$_np" ] \
      && grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | grep -q '^BLOCKED: environment:'; then
     _talos_warn environment-retry "role=$_role issue=$_n${_pr:+ pr=$_pr}"
     rm -f "${_f:?}"

@@ -185,6 +185,8 @@
 #                                             single '-', trimmed. Provider-agnostic
 #                                             (#199).
 #   create-pr <branch> <title> <body-file>    Open a pull / merge request
+#                                             (<title> `-`: the first non-blank
+#                                             line of stdin, #1540)
 #             [--draft]                       ...as a DRAFT (#332): GitHub
 #                                             `draft: true`, glab `--draft`, az
 #                                             `--draft true`; `--draft` goes
@@ -1105,6 +1107,14 @@ if [ "$VERB" = "create-pr" ] && [ "${#ARGS[@]}" -gt 3 ]; then
   done
   ARGS=("${_cp_args[@]}")
   unset _cp_args _cp_a
+fi
+# create-pr <branch> - <body-file> (#1540): the title is the first non-blank
+# line of stdin (a quoted heredoc), so a title a stage wrote is never a shell word.
+if [ "$VERB" = "create-pr" ] && [ "${ARGS[1]-}" = "-" ]; then
+  _cp_t="$(grep -m 1 -v '^[[:space:]]*$' || true)"
+  _cp_t="${_cp_t#"${_cp_t%%[![:space:]]*}"}"; _cp_t="${_cp_t%"${_cp_t##*[![:space:]]}"}"
+  [ -n "$_cp_t" ] || { echo "pipeline-vcs: create-pr: no title on stdin" >&2; exit 1; }
+  ARGS[1]="$_cp_t"; unset _cp_t
 fi
 
 # merge-pr --sha <sha> (#941): the head the gates approved. Pulled out of ARGS

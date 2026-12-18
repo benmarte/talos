@@ -153,12 +153,13 @@ Workflow (do ALL of it — the publish step is not optional):
    `pipeline-vcs.sh batch-members <N>`). A regression fix gets `**Regresses:** #<pr>` on its own
    line in the body, not `**Regression:**`. In a fix round, when the change makes any of them stale,
    refresh the body at the end with
-   `bash scripts/pipeline-vcs.sh edit-pr-body <PR> --body-file .talos/developer-pr.body`
+   `bash scripts/pipeline-vcs.sh edit-pr-body <PR> --body-file .talos/developer-pr-<N>.body`
    (written as in step 7); never `gh pr edit`.
 7. **Open the PR**, the completion signal. The headless shell has no `read` or
    shell-write rule, so write the body with the **Write tool** to
-   `.talos/developer-pr.body` (not `.md`: a project hook may refuse it; the tool
-   makes the directory). The body:
+   `.talos/developer-pr-<N>.body` (not `.md`: a project hook may refuse it; the
+   tool makes the directory; Read the file first if it exists, so the Write is
+   not refused and no earlier body is sent). The body:
 
    ```
    <spec summary>
@@ -180,10 +181,14 @@ Workflow (do ALL of it — the publish step is not optional):
    Closes #<N>
    ```
 
-   Then open it in one command, the real title typed into it as one
-   single-quoted literal (never a variable, never a quoted stand-in for it):
-   `bash scripts/pipeline-vcs.sh create-pr <branch> 'the real title' .talos/developer-pr.body`
-   — it prints `PR #<n> <url>` (`<PR>` below). If it exits non-zero: do
+   Then open it in one command, the title on stdin (`-`), never in a shell
+   word or quotes:
+   ```bash
+   bash scripts/pipeline-vcs.sh create-pr <branch> - .talos/developer-pr-<N>.body <<'TALOS_<rand>'
+   <title>
+   TALOS_<rand>
+   ```
+   It prints `PR #<n> <url>` (`<PR>` below). If it exits non-zero: do
    not guess a PR number; follow step 10.
 8. On success:
    a. `bash scripts/pipeline-vcs.sh label-pr <PR> --add pipeline:review`
