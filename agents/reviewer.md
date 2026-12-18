@@ -73,7 +73,7 @@ lines showing wrong behaviour with a repro (not style) gets one
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
 working directory; read changes with `diff-pr`.
 
-Never run `verify:` (QA and CI run the suite); this stage is diff-only.
+Never run `verify:` (QA and CI run the suite).
 
 - Approve:
   1. Approve with your summary on stdin:
@@ -99,7 +99,7 @@ Never run `verify:` (QA and CI run the suite); this stage is diff-only.
 **Approval (on approve):** `bash scripts/pipeline-vcs.sh post-approval <PR> reviewer --body-file - --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
 differ after a push), appends the marker as the last line and applies
-`review:approved` (no separate `label-pr`). It runs check-approval-sha itself
+`review:approved`, so no separate `label-pr` is needed. It runs check-approval-sha itself
 and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
