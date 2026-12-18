@@ -2194,7 +2194,7 @@ The enqueue rule is the same for both values: a PR enters the queue only after i
 
 A worked example: `merge.queue: talos`, `merge.queue_ci: candidate`, `merge.queue_batch: 3`, `merge.required_checks: ["ci-complete"]`, and a PR workflow that skips drafts. Three PRs pass review and QA as drafts, with no CI run on any push of that window. Each is then marked ready, its `ready_for_review` run turns `ci-complete` green, and `gate merge` queues it; a PR whose own run is red goes to its fix round and never reaches the queue. `queue run` cuts one candidate from the base and the three heads, pushes it to `talos/queue/main-<epoch>`, the push runs the full suite once, and when `ci-complete` is green on the candidate each PR merges at its reviewed head.
 
-The CI workflow needs two things. The PR workflow must skip drafts (`if: github.event.pull_request.draft != true`, see `pipeline-draft-check.sh`), so a draft's push or an early `ready_for_review` costs nothing; and the candidate's push to `talos/queue/**` must run the full suite and report the checks named in `merge.required_checks`:
+The CI workflow needs two things. The PR workflow must skip drafts (`if: github.event.pull_request.draft != true`, see `pipeline-draft-check.sh`), so a draft's push costs nothing, while the `ready_for_review` event (keep it in `types`) runs the PR's own required checks that `gate merge` waits on before it queues the PR; and the candidate's push to `talos/queue/**` must run the full suite and report the checks named in `merge.required_checks`:
 
 ```yaml
 on:
