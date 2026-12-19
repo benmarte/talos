@@ -37,17 +37,31 @@ ev() {
   printf '{"ts": "2026-11-%sT10:00:00Z", "repo": "acme/widget", "event": "%s", "role": "%s", "issue": %s, "pr": %s%s}\n' \
     "$1" "$2" "$role" "$3" "$4" "${5:+, $5}" >> "$LOG"
 }
-# One merge before the landing (#90, pr 900); #100-#102 land together on day 10
-# (pr 1000); then merges #1-#10 on days 11-20: issues 1 and 2 each took a fix
-# round and a reviewer block.
+# blocked DAY ISSUE PR: one reviewer block after an approval (the first pass holds).
+blocked() {
+  ev "$1" reviewer "$2" "$3" '"verdict": "APPROVED"'
+  ev "$1" reviewer "$2" "$3" '"verdict": "CHANGES"'
+}
+# Ten merges before the landing: #77-#79 on day 01, then #81-#87 on days 02-08.
+# #77-#79 share the 10th merge's time, so they are outside the window, ten
+# blocks and all. #100-#102 land together on day 10 (pr 1000): the window's 10
+# merged runs hold 10 blocks and 210 tokens. Then merges #1-#10 on days 11-20:
+# issues 1 and 2 each took a fix round and a reviewer block; 200 tokens.
 fixture() {
   : > "$LOG"
-  ev 05 merged 90 900
-  for n in 100 101 102; do ev 10 merged "$n" 1000; done
-  local n day
+  local n day extra
+  for n in 1 2 3 4 5 6 7 8 9 10; do ev 01 reviewer 77 770 '"verdict": "CHANGES"'; done
+  for n in 77 78 79; do ev 01 merged "$n" "${n}0"; done
+  for n in 1 2 3 4 5 6 7; do
+    day="0$((n + 1))"; extra=""; [ "$n" != 1 ] || extra='"model": "m1", "tokens": 210'
+    ev "$day" developer "8$n" "8${n}0" "$extra"
+    blocked "$day" "8$n" "8${n}0"
+    ev "$day" merged "8$n" "8${n}0"
+  done
+  for n in 100 101 102; do blocked 10 "$n" 1000; ev 10 merged "$n" 1000; done
   for n in 1 2 3 4 5 6 7 8 9 10; do
-    day=$((n + 10))
-    ev "$day" developer "$n" "$((n + 10))"
+    day=$((n + 10)); extra=""; [ "$n" != 1 ] || extra='"model": "m1", "tokens": 200'
+    ev "$day" developer "$n" "$((n + 10))" "$extra"
     if [ "$n" -le 2 ]; then
       ev "$day" developer "$n" "$((n + 10))"
       ev "$day" reviewer "$n" "$((n + 10))" '"verdict": "CHANGES"'
@@ -85,16 +99,18 @@ provider '[]' '[]'
 
 # ── AC1 ──────────────────────────────────────────────────────────────────────
 : > "$LEDGER"
-rec 100 gates.reviewer.blocks 10 10
-rec 101 fix_rounds_per_merged_pr 0.21 10
-rec 102 gates.reviewer.first_pass_rate 1.0 10
+# Filed over a quiet window (2 blocks in 20 merges, 0.1 per PR): the value at
+# filing is not the value before.
+rec 100 gates.reviewer.blocks 2 20
+rec 101 stages.developer.m1.tokens 5000 10
+rec 102 gates.reviewer.first_pass_rate 0.5 10
 retro --json
 assert_not_contains "$OUT" "retro-compare" "AC1 retro --json runs no comparison"
 retro
 assert_eq "0" "$RC" "AC1 retro exits 0 ($ERR)"
-assert_contains "$OUT" "merged PRs: 14" "AC1 the report still prints first"
-assert_contains "$OUT" "retro-compare: #100 gates.reviewer.blocks 1.0 -> 0.2: better" "AC1 a figure that fell by more than 10% is better"
-assert_contains "$OUT" "retro-compare: #101 fix_rounds_per_merged_pr 0.21 -> 0.2: no difference" "AC1 a figure within 10% is no difference"
+assert_contains "$OUT" "merged PRs: 23" "AC1 the report still prints first"
+assert_contains "$OUT" "retro-compare: #100 gates.reviewer.blocks 1.0 -> 0.2: better" "AC1 before is the 10 merges before the landing, and a fall of more than 10% is better"
+assert_contains "$OUT" "retro-compare: #101 stages.developer.m1.tokens 21.0 -> 20.0: no difference" "AC1 a figure within 10% is no difference"
 assert_contains "$OUT" "retro-compare: #102 gates.reviewer.first_pass_rate 1.0 -> 0.8: worse" "AC1 a first-pass rate that fell is worse"
 assert_contains "$OUT" "retro-compare: filed revert proposal #41" "AC1 worse files a revert proposal"
 assert_eq "1" "$(creates)" "AC1 exactly one issue is filed"
@@ -114,7 +130,7 @@ assert_eq '["no difference", null]:0' "$(compared 100):$(creates)" "AC2 it is re
 provider '[]' '[{"regresses": 12, "date": "2026-11-21"}]'
 blocks
 assert_contains "$(compares)" "no difference (reverts or fix-forwards rose)" "AC2 fewer blocks with more fix-forwards is not better"
-provider '[{"subject": "Revert \"feat: x (#11)\"", "date": "2026-11-21"}]' '[{"regresses": 900, "date": "2026-11-09"}]'
+provider '[{"subject": "Revert \"feat: x (#11)\"", "date": "2026-11-21"}]' '[{"regresses": 810, "date": "2026-11-09"}]'
 blocks
 assert_contains "$(compares)" "1.0 -> 0.2: better" "AC2 better stands when the rate is not above the one before landing"
 rm -f "${FX:?}/list-regresses"
@@ -128,14 +144,14 @@ provider '[]' '[]'
 rec null gates.reviewer.blocks 10 10
 rec 200 gates.reviewer.blocks 10 10
 rec 201 gates.reviewer.blocks 10 10
-rec 100 gates.reviewer.blocks 10
+rec 77 gates.reviewer.blocks 10 10
 ev 11 merged 201 2010
 before="$(cat "$LEDGER")"
 retro
 assert_eq "retro-compare: #? gates.reviewer.blocks: not comparable (no issue number)
 retro-compare: #200 gates.reviewer.blocks: pending (not landed)
 retro-compare: #201 gates.reviewer.blocks: pending (9/10 merges since it landed)
-retro-compare: #100 gates.reviewer.blocks: not comparable (no merged count recorded)" "$(compares)" "AC3 each uncompared proposal says why"
+retro-compare: #77 gates.reviewer.blocks: not comparable (no Talos merge before it landed)" "$(compares)" "AC3 each uncompared proposal says why"
 assert_eq "0" "$(creates)" "AC3 no issue is filed"
 assert_eq "$before" "$(cat "$LEDGER")" "AC3 no ledger line is written"
 
