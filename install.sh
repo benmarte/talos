@@ -1120,6 +1120,12 @@ if [ "$GLOBAL" = "true" ]; then
     install_file "$script_src" "$TALOS_HOME_DIR/scripts/$(basename "$script_src")"
     ship "scripts/$(basename "$script_src")"
   done
+  # An installed dashboard unit (talos.sh ui --install-service, #1586) restarts
+  # onto the scripts just copied; skipped while ui.stopped exists, and a unit is
+  # never installed here.
+  if [ -f "$TALOS_HOME_DIR/scripts/talos-ui-service.sh" ]; then
+    TALOS_HOME="$TALOS_HOME_DIR" bash "$TALOS_HOME_DIR/scripts/talos-ui-service.sh" restart || true
+  fi
 
   # The JSON Schema for talos.pipeline.json (#1355), beside the user-level
   # config so a "$schema" pointing at it resolves for every repo.
