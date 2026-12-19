@@ -15,7 +15,8 @@
 #   Darwin  ~/Library/LaunchAgents/dev.talos.ui.plist (launchctl, gui/<uid>)
 #   else    ~/.config/systemd/user/talos-ui.service   (systemctl --user)
 # Both run `<TALOS_HOME>/scripts/talos.sh ui --no-open --service` with PATH and
-# TALOS_HOME set, stdout and stderr appended to <TALOS_HOME>/logs/ui.log, and
+# TALOS_HOME set, stdout and stderr appended to <TALOS_HOME>/logs/ui.log (it
+# holds the token URL: the directory is 700, the file 600, the job's umask 077), and
 # restart it after a crash only: --service exits 0 while <TALOS_HOME>/ui.stopped
 # exists (#1585), so a stop by the user sticks across logins.
 #
@@ -87,6 +88,8 @@ _plist() {
     <key>SuccessfulExit</key>
     <false/>
   </dict>
+  <key>Umask</key>
+  <integer>63</integer>
   <key>StandardOutPath</key>
   <string>$(_xml "$_log")</string>
   <key>StandardErrorPath</key>
@@ -107,6 +110,7 @@ Environment=$(_sdq "PATH=$PATH")
 Environment=$(_sdq "TALOS_HOME=$_home")
 ExecStart=$(_sdq "$_cmd" exec) ui --no-open --service
 Restart=on-failure
+UMask=0077
 StandardOutput=append:$(_sdpath "$_log")
 StandardError=append:$(_sdpath "$_log")
 
@@ -122,7 +126,12 @@ _install() {
   _has_mgr || { echo "ui: no service manager found (launchd or systemd --user)" >&2; exit 1; }
   local _had=0 _tmp
   [ -f "$_unit" ] && _had=1
-  mkdir -p "$(dirname "$_unit")" "$_home/logs" || { echo "ui: cannot create the unit or log directory" >&2; exit 1; }
+  mkdir -p "$(dirname "$_unit")" || { echo "ui: cannot create $(dirname "$_unit")" >&2; exit 1; }
+  # ui.log gets the token URL (--service prints it): owner-only, like ui.json.
+  # The chmods also cover a log or directory left by an earlier install.
+  (umask 077 && mkdir -p "$_home/logs" && : >> "$_log") \
+    && { [ ! -O "$_home/logs" ] || chmod 700 "$_home/logs"; } && chmod 600 "$_log" \
+    || { echo "ui: cannot create a private $_log" >&2; exit 1; }
   _tmp="$_unit.tmp.$$"
   if [ "$_mgr" = launchctl ]; then _plist; else _sdunit; fi > "$_tmp" \
     && mv -f "$_tmp" "$_unit" || { rm -f "$_tmp"; echo "ui: cannot write $_unit" >&2; exit 1; }
@@ -132,8 +141,13 @@ _install() {
     _run launchctl bootstrap "$_gui" "$_unit"
   else
     _run systemctl --user daemon-reload
-    _run systemctl --user enable --now "$SD_NAME"
-    [ "$_had" = 1 ] && _run systemctl --user try-restart "$SD_NAME"
+    if [ "$_had" = 1 ]; then
+      # Replacing a unit: one start of the new one, running or stopped before.
+      _run systemctl --user enable "$SD_NAME"
+      _run systemctl --user restart "$SD_NAME"
+    else
+      _run systemctl --user enable --now "$SD_NAME"
+    fi
   fi
   echo "ui: service installed ($_unit)"
   [ -e "$_home/ui.stopped" ] && echo "ui: the dashboard stays off while $_home/ui.stopped exists; run talos.sh ui to start it"
