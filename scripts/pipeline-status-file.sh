@@ -213,6 +213,13 @@ _sf_pass="$(mktemp -d "${TMPDIR:-/tmp}/talos-pass.XXXXXX" 2>/dev/null)" || _sf_p
 if [ -n "$_sf_pass" ] && [ -d "$_sf_pass" ]; then
   _talos_on_exit 'rm -rf "${_sf_pass:?}"'   # the registry of pipeline-cfg-cache.sh: a raw trap would replace its cleanup
   printf '%s' "$$" > "$_sf_pass/owner" && export TALOS_PASS_CACHE="$_sf_pass"
+  # The login a `current-user` lookup above this pass already read (#1592,
+  # talos_claim_resolve, the claim it resolved): the pass's /user answer.
+  case "${TALOS_CURRENT_USER:-}" in
+    '' | *[!A-Za-z0-9._@-]*) ;;
+    *) [ "${TALOS_CLAIM_STATE:-}" != "on:$TALOS_CURRENT_USER" ] ||
+         printf '%s\n' "$TALOS_CURRENT_USER" > "$_sf_pass/user" ;;
+  esac
 fi
 
 # The operator (#560): with claiming on, collect keeps to the operator's issues.
