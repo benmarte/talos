@@ -89,20 +89,26 @@ verbs:
                                      map's registry, on 127.0.0.1, in the foreground:
                                      one settings=<url with token> line naming this
                                      checkout's project page (or /global), then it
-                                     serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
-                                     (600) idle seconds; --no-open (or
+                                     serves until stopped (ui --stop, the Fleet
+                                     view's button, Ctrl-C) or, when set,
+                                     TALOS_SETTINGS_IDLE_S idle seconds; --no-open (or
                                      TALOS_SETTINGS_NO_OPEN=1) opens no browser;
                                      while a server runs, this prints its URL and
                                      exits 0
-  ui [--repo DIR] [--port N] [--no-open]
+  ui [--repo DIR] [--port N] [--no-open] [--service]
                                      the one served dashboard: renders this
                                      repository's map best-effort, then serves
                                      `/` (the fleet view), `/map/<file>` (the map
                                      pages) and the settings pages; one
                                      ui=<url with token> line naming
                                      the dashboard page (the fleet view when
-                                     no page names this checkout), same idle
-                                     exit and messages as `settings`
+                                     no page names this checkout), same lifetime
+                                     and messages as `settings`; a plain start
+                                     removes <TALOS_HOME>/ui.stopped, --service
+                                     exits 0 while it exists
+  ui --stop                          asks the running dashboard to exit and
+                                     writes <TALOS_HOME>/ui.stopped: `ui: stopped`,
+                                     or `ui: not running` with none (exit 0)
   state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
