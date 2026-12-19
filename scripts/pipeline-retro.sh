@@ -186,7 +186,9 @@ fi
 
 # The reply, the checks and the bodies (step 4-5): p.<i>.title, p.<i>.body and
 # p.<i>.meta (the ledger record) for each survivor; the drop count on stdout.
-dropped="$(python3 -I -B - "$tmp" "$state_dir/retro-proposals.jsonl" "$SCRIPT_DIR" <<'PYEOF'
+# The heredoc stays outside "$( )": bash 3.2 reads an apostrophe in such a body
+# as an open quote and cannot parse the file (#1630).
+python3 -I -B - "$tmp" "$state_dir/retro-proposals.jsonl" "$SCRIPT_DIR" > "$tmp/dropped" <<'PYEOF' || exit 1
 import json, os, re, sys
 tmp, ledger, scripts_dir = sys.argv[1:4]
 sys.path.insert(0, scripts_dir)
@@ -289,7 +291,7 @@ for n, p in enumerate(kept, 1):
         json.dump({"cause": p["cause"], "figure": p["figure"], "value": fig["value"]}, fh)
 print(dropped)
 PYEOF
-)" || exit 1
+dropped="$(cat "$tmp/dropped")"
 
 i=1 filed=0
 while [ -f "$tmp/p.$i.title" ]; do
