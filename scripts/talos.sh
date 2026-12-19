@@ -2191,7 +2191,7 @@ _talos_owner_answered() {
 # when its owner question (a qa-flaky stop's, #1242) has its reply.
 _talos_gate_fix_round() {
   [ "$#" -ge 2 ] || _talos_stop usage 2
-  local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _r _by _line _board _AREA_ANSWERED=0
+  local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _r _by _line _board _board_tn _AREA_ANSWERED=0
   shift 2
   case "$#" in
     0) : ;;
@@ -2261,7 +2261,12 @@ _talos_gate_fix_round() {
   # board). A board failure is a warning, never a reason not to dispatch; a
   # write the status script could not make is its talos:board-unverified line
   # with exit 0, and counts as one.
-  _board="$(bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "In progress" 2> /dev/null)" || _board=talos:board-unverified
+  # Its stderr is dropped but for warn reason=board-token-needed (#1593).
+  _board_tn=/dev/null
+  [ -z "${_CFG_CACHE_DIR:-}" ] || _board_tn="$_CFG_CACHE_DIR/board.err"
+  _board="$(bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "In progress" 2> "$_board_tn")" || _board=talos:board-unverified
+  _board_tn="$(sed -n 's/^warn reason=board-token-needed //p' "$_board_tn" 2> /dev/null | head -n 1)"
+  [ -z "$_board_tn" ] || _talos_emit warn "reason=board-token-needed $_board_tn"
   case "$_board" in
     *talos:board-unverified*) _talos_emit warn "reason=board-failed issue=$_n" ;;
   esac

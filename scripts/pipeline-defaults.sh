@@ -116,6 +116,7 @@ board.stage_label	bool	false	-	-	repo
 board.url	str		-	-	repo
 board.project_number	int		-	PIPELINE_PROJECT_NUMBER	repo
 board.owner	str		derived	PIPELINE_BOARD_OWNER	repo
+board.token_command	str		-	-	any
 board.status_field	str	Status	-	PIPELINE_STATUS_FIELD	repo
 board.iteration_field	str		-	-	repo
 board.statuses.*	str		derived	-	repo
