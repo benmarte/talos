@@ -11,6 +11,8 @@
 # Guarded like every other pipeline-*.sh's cfg-cache source (a partial
 # install/sync may not yet ship this file) — callers must fall back
 # gracefully if sourcing this fails, same pattern as pipeline-cfg-cache.sh.
+# This file itself needs pipeline-curl-auth.sh next to it (the token reaches
+# curl on stdin, never argv) and exits the caller when it is missing.
 
 # _talos_curl_bearer (#1608): the token goes to curl on stdin, never on argv.
 # A missing helper is fatal (exit from the sourcing script), never a token on
