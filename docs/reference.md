@@ -1386,6 +1386,8 @@ Every VCS call goes through [`scripts/pipeline-vcs.sh`](../scripts/pipeline-vcs.
 
 Token lookup: the variable named by `vcs.token_env`, else `GITHUB_TOKEN`, then `GH_TOKEN`. Export it in the shell; `GH_*` and `GITHUB_*` are never read from a `.env` file. With neither, the client exits 1. With `vcs.token_command` set, Talos fills these variables itself from the command's short-lived token ([Short-lived tokens](#short-lived-tokens)).
 
+On the curl transport the token never appears in curl's argv, so another local user cannot read it from `ps` or `/proc/<pid>/cmdline` (#1608). `pipeline-vcs.sh` and the board scripts (`pipeline-status.sh`, its issue lookup included, and `bootstrap-board.sh`) send it through `scripts/pipeline-curl-auth.sh`, which hands curl the `Authorization` header as a config on stdin (`-K -`); request bodies go as `--data-binary @<file>`. A token holding a control character (a newline, for one) is refused with one stderr line and no request is sent. The helper must sit next to the other scripts: when it is missing, those scripts exit 1 (`pipeline-curl-auth.sh missing; reinstall Talos`) rather than put the token on the command line.
+
 A bot token (an Actions `GITHUB_TOKEN`, a GitHub App installation token) has no user of its own: set `issues.assignee` to the login it works for, and `vcs.commit_author` (`Name <email>`) for the author of the commits stages make. See [Talos as a bot](#talos-as-a-bot).
 
 The token transport needs `owner/repo`: set `vcs.repo` if the origin remote lacks it.
