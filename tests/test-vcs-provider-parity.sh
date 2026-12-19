@@ -233,6 +233,7 @@ azure list-sprint PARITY-EXCEPTION: GitHub Projects only (#1136), exits 2 before
 azure pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only
 azure pr-state PARITY-EXCEPTION: GitHub only (#1057), talos.sh run skips the PR read on an unsupported verb
 azure rate-limit PARITY-EXCEPTION: GitHub's quota only (#1004), exits 2 before any call
+azure user-id PARITY-EXCEPTION: GitHub noreply addresses only (#1592); unknown verb, so vcs.commit_author adds no trailer
 file assign-issue PARITY-EXCEPTION: local-only by design
 file assign-pr PARITY-EXCEPTION: local-only by design (no PRs)
 file attach-files PARITY-EXCEPTION: local-only by design (no PRs)
@@ -258,6 +259,7 @@ file read-attempt PARITY-EXCEPTION: local-only by design (no comments)
 file read-comments PARITY-EXCEPTION: local-only by design (no comments)
 file record-attempt PARITY-EXCEPTION: local-only by design (no comments)
 file upsert-pr-comment PARITY-EXCEPTION: local-only by design (no PRs)
+file user-id PARITY-EXCEPTION: GitHub noreply addresses only (#1592); unknown verb, so vcs.commit_author adds no trailer
 gitlab cancel-pr-runs PARITY-EXCEPTION: GitHub only (#1081), exits 2 before any call; nothing is cancelled
 gitlab cancel-ref-runs PARITY-EXCEPTION: GitHub only (#1138), exits 2 before any call; nothing is cancelled
 gitlab base-protection PARITY-EXCEPTION: GitHub only (#1042), the merge queue reads it on github and github-api only
@@ -265,6 +267,7 @@ gitlab list-sprint PARITY-EXCEPTION: GitHub Projects only (#1136), exits 2 befor
 gitlab pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only
 gitlab pr-state PARITY-EXCEPTION: GitHub only (#1057), talos.sh run skips the PR read on an unsupported verb
 gitlab rate-limit PARITY-EXCEPTION: GitHub's quota only (#1004), exits 2 before any call
+gitlab user-id PARITY-EXCEPTION: GitHub noreply addresses only (#1592); unknown verb, so vcs.commit_author adds no trailer
 TABLE
 printf '%s\n' "$PARITY_EXCEPTIONS" >"$FIX/exceptions"
 
