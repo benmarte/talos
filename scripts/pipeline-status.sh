@@ -268,7 +268,7 @@ except Exception:
       _item_id="<item-id>"
     else
       local _node_id
-      _node_id="$(curl -sS -H "Authorization: Bearer $_STATUS_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$_repo/issues/$_issue" 2>/dev/null | python3 -I -c "import json,sys; print(json.load(sys.stdin).get('node_id',''))" 2>/dev/null)"
+      _node_id="$(_talos_curl_bearer "$_STATUS_TOKEN" -sS -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$_repo/issues/$_issue" 2>/dev/null | python3 -I -c "import json,sys; print(json.load(sys.stdin).get('node_id',''))" 2>/dev/null)"
       _raw="$(_gql "{\"query\":\"mutation{addProjectV2ItemByContentId(input:{projectId:\\\"$_proj_id\\\" contentId:\\\"$_node_id\\\"}) {item{id}}}\"}")"
       _bail_on_gql_error "$_raw"
       _item_id="$(printf '%s' "$_raw" | python3 -I -c "

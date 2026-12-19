@@ -1042,6 +1042,16 @@ else
   exit 1
 fi
 
+# _talos_curl_bearer (#1608): the token transport's bearer header goes to curl
+# as a config on stdin, never on argv. Guarded the same way: a missing helper
+# is fatal, never a token on the command line.
+if [ -f "$SCRIPT_DIR/pipeline-curl-auth.sh" ]; then
+  . "$SCRIPT_DIR/pipeline-curl-auth.sh"
+else
+  echo "talos: pipeline-curl-auth.sh missing; reinstall Talos" >&2
+  exit 1
+fi
+
 # ── Contract (#178): roles / labels / markers single source of truth ────────
 # Makes TALOS_ROLES/TALOS_APPROVAL_LABELS/TALOS_APPROVAL_ROLES available
 # script-wide. If pipeline-contract.sh is missing (partial install/sync),
@@ -5456,12 +5466,13 @@ _gh_http() {
     printf '%s\n%s' "${_raw#*"$_crlf$_crlf"}" "${_line%% *}"
     return 0
   fi
+  # The token reaches curl on stdin (#1608), so the body goes from its file.
   local _args=(-sS -w "\n%{http_code}" -D "$_hdr" -X "$_m"
-    -H "Authorization: Bearer $_GH_TOKEN" -H "Accept: $_acc" -H "X-GitHub-Api-Version: 2022-11-28")
+    -H "Accept: $_acc" -H "X-GitHub-Api-Version: 2022-11-28")
   if [ -n "$_data" ]; then
-    curl "${_args[@]}" -H "Content-Type: application/json" --data-binary @- "$_GH_ROOT/$_p" < "$_data"
+    _talos_curl_bearer "$_GH_TOKEN" "${_args[@]}" -H "Content-Type: application/json" --data-binary @"$_data" "$_GH_ROOT/$_p"
   else
-    curl "${_args[@]}" "$_GH_ROOT/$_p"
+    _talos_curl_bearer "$_GH_TOKEN" "${_args[@]}" "$_GH_ROOT/$_p"
   fi
 }
 
