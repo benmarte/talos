@@ -155,7 +155,7 @@ CSP = "default-src 'self'; frame-ancestors 'none'"
 MAP_CSP = "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 # The design system lives in talos_ui.SETTINGS_CSS (shared with the map page:
 # one token block, no drift; system fonts, fully offline).
-CSS = talos_ui.SETTINGS_CSS + talos_mission_control.MC_CSS
+CSS = talos_ui.SETTINGS_CSS + talos_mission_control.MC_CSS + talos_mission_control.MC_SERVED_CSS
 
 # ── the resolvers, asked at most once per page render (#1238) ────────────────
 # The two helpers that decide what a run uses. A page shows their answer and

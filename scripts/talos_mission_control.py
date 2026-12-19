@@ -1859,8 +1859,6 @@ MC_CSS = (
     ".mc-below{max-width:1440px;margin:0 auto;padding:0 32px 64px}"
     ".mc-legacy{flex:1 1 100%;min-width:0;border-top:1px solid var(--line)}.mc-legacy>summary,.mc-fold>summary{display:flex;align-items:center;gap:10px;min-height:44px;margin:0;cursor:pointer;color:var(--muted);font-size:0.875rem}"
     ".mc-legacy .layout{padding:0}"
-    ".mc-off{flex:1 1 100%;display:flex;justify-content:flex-end}.mc-off summary{list-style:none;margin:0}"
-    ".mc-off .mc-pop{top:auto;bottom:calc(100% + 8px)}"
     # Settings: the rail beside the deck
     ".mc-deck{display:flex;flex-wrap:wrap;align-items:flex-start;gap:28px;max-width:1440px;margin:0 auto;padding:32px}"
     ".mc-deck .mc-main{flex:999 1 640px;min-width:0;margin:0;padding:0 0 110px;gap:28px 16px}"
@@ -1979,4 +1977,12 @@ MC_CSS = (
     # The value classes behind the bars and rings (vc): the served pages allow
     # no inline styles, so a percentage travels as a class.
     + "".join(".v-%d{--v:%d}" % (i, i) for i in range(101))
+)
+
+# The Fleet view's Turn off dashboard control (#1585) exists only on served
+# pages, so its rules stay out of MC_CSS, which talos-map.py inlines into the
+# saved copy: the saved page keeps no styling for a button it does not have.
+MC_SERVED_CSS = (
+    ".mc-off{flex:1 1 100%;display:flex;justify-content:flex-end}.mc-off summary{list-style:none;margin:0}"
+    ".mc-off .mc-pop{top:auto;bottom:calc(100% + 8px)}"
 )
