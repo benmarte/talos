@@ -4,6 +4,7 @@
 #   AC3 a hit names file, line, construct  AC4 `# bash3-ok: <reason>` opts a line out
 #   AC5 comment-only lines are skipped     AC6 portable forms pass
 #   AC8 the known false positives are not flagged
+#   #1630 AC9 every file parses under /bin/bash -n   AC10 that check is not vacuous
 # A cloud (Linux, bash 5, GNU sed) run cannot see a macOS (bash 3.2, BSD sed) break;
 # scripts/bash3-lint.sh is the pre-merge stand-in and this file drives it.
 # Fixture lines are written to temp files at run time, and this file is not scanned.
@@ -84,5 +85,29 @@ done
 # ── AC8 ──────────────────────────────────────────────────────────────────────
 assert_clean "python3 -I -c 're.compile(r\"\\bfoo\\b\")'" "AC8 a python \\b with no sed is not flagged"
 assert_clean 'pgrep -P "$pid"' "AC8 pgrep -P is not grep -P"
+
+# ── #1630 AC9 ────────────────────────────────────────────────────────────────
+# The text scanner cannot see a construct that bash 3.2 cannot parse, and bash 5
+# parses it, so ask the shell itself.
+PARSER=/bin/bash; [ -x "$PARSER" ] || PARSER=bash
+unparsed() {  # unparsed <file>...: the files $PARSER cannot parse, with its first error
+  local f err
+  for f in "$@"; do
+    err="$("$PARSER" -n "$f" 2>&1)" || printf '%s -- %s\n' "${f#$TALOS_ROOT/}" "${err%%$'\n'*}"
+  done
+}
+# shellcheck disable=SC2086
+assert_eq "" "$(unparsed $FILES)" "AC9 every *.sh under scripts/ and tests/ parses under $PARSER -n"
+
+# ── #1630 AC10 ───────────────────────────────────────────────────────────────
+printf '%s\n' 'x="$(cat <<'\''Q'\''' "the provider's title" 'Q' ')"' > "$FX/unbalanced.sh"
+printf '%s\n' 'x="$(cat <<'\''Q'\''' "the provider title" 'Q' ')"' > "$FX/balanced.sh"
+assert_eq "" "$(unparsed "$FX/balanced.sh")" "AC10 a balanced heredoc in \"\$( )\" is reported as parsing"
+if [ "$("$PARSER" -c 'echo "${BASH_VERSINFO[0]}"')" -ge 4 ]; then
+  pass "AC10 the unbalanced fixture skipped: /bin/bash is not 3.x"
+else
+  assert_contains "$(unparsed "$FX/unbalanced.sh")" "unbalanced.sh -- " \
+    "AC10 an unbalanced apostrophe in a heredoc in \"\$( )\" is reported as failing to parse"
+fi
 
 finish

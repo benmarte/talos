@@ -456,7 +456,8 @@ fi
 
 # The reply, the checks and the bodies (step 4-5): p.<i>.title, p.<i>.body and
 # p.<i>.meta (the ledger record) for each survivor; the drop count on stdout.
-# Never a heredoc inside $(...): bash 3.2 reads its quotes and backticks (#1611).
+# The heredoc stays outside "$( )": bash 3.2 reads an apostrophe in such a body
+# as an open quote and cannot parse the file (#1630).
 python3 -I -B - "$tmp" "$state_dir/retro-proposals.jsonl" "$SCRIPT_DIR" > "$tmp/dropped" <<'PYEOF' || exit 1
 import json, os, re, sys
 tmp, ledger, scripts_dir = sys.argv[1:4]
