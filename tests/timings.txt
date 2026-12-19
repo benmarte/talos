@@ -78,6 +78,7 @@
 10 test-ci-scope-wording.sh
 0 test-ci-tests-workflow.sh
 74 test-claim.sh
+0 test-class-fix-prompts.sh
 19 test-claude-hook-neutralise.sh
 81 test-claude-permissions.sh
 122 test-claude-plugin-registration.sh
