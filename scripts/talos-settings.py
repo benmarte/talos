@@ -9,7 +9,7 @@ only changes the link it prints: the project's dashboard page instead of its
 settings page. Its routes are `/` the fleet view of every registered project,
 `/map/<file>` a map page as talos-map.py wrote it, `/project/<slug>` and
 `/global` the settings pages.
-A foreground server on 127.0.0.1 only: no daemon. While it runs it records
+A server on 127.0.0.1 only. While it runs it records
 itself in <TALOS_HOME>/ui.json (talos_ui_record.py) so that a second `talos.sh
 ui` prints this server's URL instead of starting another listener, and the
 status line can link the dashboard; it removes the record when it exits. It
@@ -18,15 +18,18 @@ when it starts again, so the URL a statusline link or a bookmark holds survives
 a restart (#1287). The token belongs to the port it was published on: a server
 that could not bind the saved port mints a fresh one for the port it took, so a
 URL whose port someone else has taken never grants this server's write access.
-The status line may be the one that starts this command, and
-what it starts is still this: a server that exits when the page stops being
-looked at. The
-one request that writes a config file is POST /save
+The status line may be the one that starts this command. The server stays up
+until it is stopped (#1585): `talos.sh ui --stop` (POST /shutdown with the
+record's token in X-Talos-Token), the Fleet view's Turn off button (a form
+POST /shutdown with the cookie and this server's Origin), or SIGINT/SIGTERM.
+A stop writes <TALOS_HOME>/ui.stopped, which keeps the status line autostart
+and a `--service` start from starting it again until a plain `talos.sh ui`.
+The one request that writes a config file is POST /save
 (talos_settings_save.py; the checks and moves of talos_settings_raw.py write
 nothing); the project list is the map's registry, changed only through
-`talos.sh map` (talos_settings_projects.py). It exits 0 once no request is in
-flight and none has ended for TALOS_SETTINGS_IDLE_S (600) seconds, or on
-SIGINT/SIGTERM.
+`talos.sh map` (talos_settings_projects.py). It idle-exits only when
+TALOS_SETTINGS_IDLE_S is a positive number: then it exits 0 once no request is
+in flight and none has ended for that many seconds.
 
 The pages share one header (#1239): the Talos mark, the project switcher (its
 first entry "All projects"), two tabs -- Fleet and Global settings on `/` and
@@ -67,6 +70,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.dont_write_bytecode = True  # no __pycache__ in the install
@@ -140,6 +144,8 @@ URL_STOP = frozenset('"<>\\`{}|^')
 # The last link of a re-stamp chain, after agents.roles.<r>.<k> and agents.<k>.
 EXTRA_LINK = {"restamp_model": "agents.model", "restamp_effort": "agents.effort"}
 COOKIE = "talos_settings"
+STOPPED_PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Talos dashboard</title>'
+                '</head><body><p>Dashboard turned off. Start it again with talos.sh ui.</p></body></html>')
 MASKED = talos_settings_save.MASKED
 CSP = "default-src 'self'; frame-ancestors 'none'"
 # The map pages are written as self-contained files: all their styling is
@@ -149,7 +155,7 @@ CSP = "default-src 'self'; frame-ancestors 'none'"
 MAP_CSP = "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 # The design system lives in talos_ui.SETTINGS_CSS (shared with the map page:
 # one token block, no drift; system fonts, fully offline).
-CSS = talos_ui.SETTINGS_CSS + talos_mission_control.MC_CSS
+CSS = talos_ui.SETTINGS_CSS + talos_mission_control.MC_CSS + talos_mission_control.MC_SERVED_CSS
 
 # ── the resolvers, asked at most once per page render (#1238) ────────────────
 # The two helpers that decide what a run uses. A page shows their answer and
@@ -1750,7 +1756,8 @@ def fleet_page(scope):
         env_of=env_of, ask=ANSWERS.ask)
     EVENTS_LOGS.update((one.root, one.log) for one in deck.projects)
     body = deck.fleet_parts(
-        '<details class="mc-legacy" data-piece="legacy"><summary>Earlier fleet layout</summary>' + body + '</details>')
+        '<details class="mc-legacy" data-piece="legacy"><summary>Earlier fleet layout</summary>' + body + '</details>'
+        + deck.turn_off_html())
     return config.document("Talos projects", scope, body, editable=False, page="fleet",
                            extra_header=talos_mission_control.header_extras(deck), stamp=stamp)
 
@@ -1893,6 +1900,21 @@ class Handler(BaseHTTPRequestHandler):
         self.csp = MAP_CSP
         return self.reply(200, text, "text/html")
 
+    def shut_down(self, page):
+        """POST /shutdown (#1585): write ui.stopped, answer, then have the main
+        loop close the server (`settings: closed reason=stopped`). `page` is
+        the button's form post, answered with a page; the CLI gets plain text."""
+        self.body()
+        try:
+            talos_ui_record.mark_stopped(self.server.home)
+        except OSError as error:
+            sys.stderr.write("settings: no ui.stopped marker (%s)\n" % type(error).__name__)
+        if page:
+            self.reply(200, STOPPED_PAGE, "text/html")
+        else:
+            self.reply(200, "stopped\n")
+        self.server.closing.append("stopped")
+
     def reply(self, status, text, kind="text/plain", headers=()):
         body = text.encode("utf-8", "replace")
         self.send_response(status)
@@ -1928,9 +1950,19 @@ class Handler(BaseHTTPRequestHandler):
         path, _, raw = self.path.partition("?")
         query = urllib.parse.parse_qs(raw, keep_blank_values=True)
         if self.command == "POST":
+            # `talos.sh ui --stop` (#1585) sends no Origin and holds no cookie:
+            # its X-Talos-Token header is checked here, constant-time, ahead of
+            # the write gate. Without the header /shutdown is a write like any other.
+            tokens = self.headers.get_all("X-Talos-Token")
+            if path == "/shutdown" and tokens:
+                if len(tokens) != 1 or not self.matches(tokens[0]) or raw:
+                    return self.turn_away(403, "forbidden\n")
+                return self.shut_down(page=False)
             # A write needs the cookie itself and this server's own Origin.
             if not self.has_cookie() or self.headers.get_all("Origin") != ["http://" + hosts[0]]:
                 return self.turn_away(403, "forbidden\n")
+            if path == "/shutdown" and not raw:
+                return self.shut_down(page=True)
             if (path == "/save" or path in POSTS) and not raw:
                 return self.change(path)
         if "t" in query:
@@ -1957,7 +1989,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, APP_JS, "text/javascript")
         if path == "/live.js":
             return self.reply(200, talos_ui_live.LIVE_JS, "text/javascript")
-        if path == "/alive":  # a hidden page: any request restarts the idle window
+        if path == "/alive":  # a hidden page: keeps a server with an idle window up
             return self.reply(204, "")
         if path == "/changed":  # #1415: files only, so it may be asked every 2 s
             found = live_stamp(self.server.scope, query.get("page", [""])[0])
@@ -2016,6 +2048,37 @@ def claim_start(home, record_path):
         time.sleep(0.2)
 
 
+def stop_server(home):
+    """`talos.sh ui --stop` (#1585): write ui.stopped, then ask the server the
+    record names to exit -- POST /shutdown on 127.0.0.1 with the record's token
+    in X-Talos-Token, never a signal to a pid -- and wait for it to drop the
+    record. The token never reaches a message."""
+    code = 0
+    try:
+        talos_ui_record.mark_stopped(home)
+    except OSError as error:
+        sys.stderr.write("ui: cannot write ui.stopped (%s)\n" % type(error).__name__)
+        code = 1
+    record_path = talos_ui_record.path(home)
+    live = talos_ui_record.read(record_path)
+    if not live:
+        print("ui: not running", flush=True)
+        return code
+    request = urllib.request.Request("http://127.0.0.1:%d/shutdown" % live["port"], data=b"",
+                                     method="POST", headers={"X-Talos-Token": live["token"]})
+    try:  # never through a proxy: the server is on this machine
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10).read()
+    except (OSError, ValueError) as error:
+        sys.stderr.write("ui: the server on 127.0.0.1:%d did not stop (%s)\n"
+                         % (live["port"], type(error).__name__))
+        return 1
+    end = time.monotonic() + 10
+    while time.monotonic() < end and (talos_ui_record.read(record_path) or {}).get("pid") == live["pid"]:
+        time.sleep(0.1)
+    print("ui: stopped", flush=True)
+    return code
+
+
 def main():
     parser = Parser(prog="talos.sh settings", add_help=False, allow_abbrev=False)
     parser.add_argument("--repo")
@@ -2024,13 +2087,31 @@ def main():
     # `talos.sh ui` (#1213): the same server, printing a link to the project's
     # dashboard page and serving /map/ pages; nothing else about it differs.
     parser.add_argument("--ui", action="store_true")
+    # #1585: --stop asks the running server to exit; --service (the OS unit's
+    # start) starts nothing while the user's stop marker stands.
+    parser.add_argument("--stop", action="store_true")
+    parser.add_argument("--service", action="store_true")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be 0-65535")
     if args.repo is not None and not os.path.isdir(args.repo):
         parser.error("--repo is not a directory")
+    home = os.path.dirname(global_config_path())
+    if args.stop:
+        sys.exit(stop_server(home))
+    if args.service and talos_ui_record.stopped(home):
+        print("ui: stopped by the user; run talos.sh ui to start it", flush=True)
+        return
+    if not args.service:  # a start by hand undoes the stop
+        try:
+            os.unlink(talos_ui_record.stopped_path(home))
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            sys.stderr.write("settings: cannot remove ui.stopped (%s)\n" % type(error).__name__)
+    # Always on (#1585): an idle exit only when TALOS_SETTINGS_IDLE_S asks for one.
     idle = os.environ.get("TALOS_SETTINGS_IDLE_S", "")
-    idle = int(idle) if re.match(r"[1-9][0-9]{0,8}\Z", idle) else 600
+    idle = int(idle) if re.match(r"[1-9][0-9]{0,8}\Z", idle) else None
 
     # `dashboard.port` (#1296): read from the global file alone, and checked
     # before anything else -- a bad value is a config error, never another port.
@@ -2043,7 +2124,6 @@ def main():
     # server already listening, so this command points at it and binds nothing
     # -- no adopt, no render, no port. The record's own token rides along, so
     # the page opens without a typed one.
-    home = os.path.dirname(global_config_path())
     record_path = talos_ui_record.path(home)
     saved_path = talos_ui_record.bind_path(home)
     live, holder = claim_start(home, record_path)
@@ -2080,6 +2160,7 @@ def main():
         except OSError as free_error:
             sys.exit("settings: cannot listen on 127.0.0.1: %s" % free_error.strerror)
     server.scope = scope
+    server.home = home
     # A published URL carries port and token together, so the saved token rides
     # only with the port it was published on. If the saved port was taken and we
     # landed on a free one, whatever used to answer the old URL must not be able
@@ -2110,7 +2191,7 @@ def main():
                          "a different URL (%s)\n" % (type(error).__name__, error.strerror))
     talos_ui_record.release_lock(home, holder)  # recorded: the next start finds it
 
-    closing = []
+    closing = server.closing = []  # a reason appended here ends the loop below
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: closing.append("signal"))
     # In ui mode the printed link is the project's own dashboard page, when the
@@ -2124,7 +2205,7 @@ def main():
     while not closing:
         server.handle_request()
         with server.flight_lock:  # idle: nothing in flight, and none ended lately
-            quiet = server.in_flight == 0 and time.monotonic() - server.last_request >= idle
+            quiet = idle and server.in_flight == 0 and time.monotonic() - server.last_request >= idle
         if quiet:
             closing.append("idle")
     server.server_close()

@@ -621,14 +621,19 @@
 #         reuse, so the URL a statusline link or a bookmark holds survives a
 #         restart (#1287). A second `ui` or `settings` while one runs prints that
 #         server's URL and exits 0 without binding a port: one dashboard at a
-#         time. Still no daemon -- the status line starts this command when it
-#         draws a link for a repo whose server is down, in a checkout that
-#         carries its own talos.pipeline.json (`dashboard: starting`,
-#         one start at a time behind <TALOS_HOME>/ui.start.lock), and it is the
-#         same command: it exits when the page stops being looked at, and
-#         dashboard.autostart: false stops the status line starting anything, and
-#         a busy `dashboard.port` shows `dashboard: port <N> busy` instead.
-#         Same token, cookie, idle exit and `settings: closed` line as `settings`.
+#         time. The status line starts this command when it draws a link for a
+#         repo whose server is down, in a checkout that carries its own
+#         talos.pipeline.json (`dashboard: starting`, one start at a time behind
+#         <TALOS_HOME>/ui.start.lock); dashboard.autostart: false stops the status
+#         line starting anything, and a busy `dashboard.port` shows `dashboard:
+#         port <N> busy` instead. The server stays up (#1585): no idle exit
+#         unless TALOS_SETTINGS_IDLE_S is set. `ui --stop` asks it to exit (POST
+#         /shutdown with the record's token; `ui: stopped`, or `ui: not running`
+#         with none, exit 0), as the Fleet view's Turn off button does, and either
+#         writes <TALOS_HOME>/ui.stopped (0600): while it exists the status line
+#         starts nothing (`dashboard: stopped (talos.sh ui)`) and `ui --service`
+#         exits 0 at once; a plain `ui` removes it and starts.
+#         Same token, cookie and `settings: closed` line as `settings`.
 # ui-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)
 #
@@ -1172,20 +1177,26 @@ _talos_help_text() {
                                      map's registry, on 127.0.0.1, in the foreground:
                                      one settings=<url with token> line naming this
                                      checkout's project page (or /global), then it
-                                     serves until Ctrl-C or TALOS_SETTINGS_IDLE_S
-                                     (600) idle seconds; --no-open (or
+                                     serves until stopped (ui --stop, the Fleet
+                                     view's button, Ctrl-C) or, when set,
+                                     TALOS_SETTINGS_IDLE_S idle seconds; --no-open (or
                                      TALOS_SETTINGS_NO_OPEN=1) opens no browser;
                                      while a server runs, this prints its URL and
                                      exits 0
-  ui [--repo DIR] [--port N] [--no-open]
+  ui [--repo DIR] [--port N] [--no-open] [--service]
                                      the one served dashboard: renders this
                                      repository's map best-effort, then serves
                                      `/` (the fleet view), `/map/<file>` (the map
                                      pages) and the settings pages; one
                                      ui=<url with token> line naming
                                      the dashboard page (the fleet view when
-                                     no page names this checkout), same idle
-                                     exit and messages as `settings`
+                                     no page names this checkout), same lifetime
+                                     and messages as `settings`; a plain start
+                                     removes <TALOS_HOME>/ui.stopped, --service
+                                     exits 0 while it exists
+  ui --stop                          asks the running dashboard to exit and
+                                     writes <TALOS_HOME>/ui.stopped: `ui: stopped`,
+                                     or `ui: not running` with none (exit 0)
   state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
@@ -8364,6 +8375,8 @@ _talos_dashboard() {
     || _talos_stop scripts-missing
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
   export TALOS_PROFILE_RUNNER_OPTIONAL=1
+  # --stop (#1585) asks the running server to exit: nothing to render.
+  case " $* " in *" --stop "*) exec python3 -I "$SCRIPT_DIR/talos-settings.py" "$@" ;; esac
   # The render needs the config (events.path, vcs.*, the stage timeouts): an
   # unprepared cfg is undefined and the render would rewrite the page and the
   # registry entry from no config at all.
@@ -8377,8 +8390,9 @@ _talos_dashboard() {
 # served dashboard (#1146, #1147, #1148, #1150, one dashboard #1237).
 _talos_settings() { _talos_dashboard settings "$@"; }
 
-# ui [--repo DIR] [--port N] [--no-open]: the one served dashboard, this
-# repository's page of it (#1213, one dashboard #1237).
+# ui [--repo DIR] [--port N] [--no-open] [--service] | ui --stop: the one served
+# dashboard, this repository's page of it (#1213, one dashboard #1237); --stop
+# and --service and the ui.stopped marker (#1585) are talos-settings.py's.
 _talos_ui() { _talos_dashboard ui "$@"; }
 
 # _talos_run_snapshot <active|end> [<end line>]: the run's state snapshot
