@@ -8782,7 +8782,8 @@ print(json.dumps(d))
       if [ "$DRY_RUN" = "true" ]; then
         echo "[dry-run] glab issue note $n --message <body> && glab issue close $n $RARG"
       else
-        glab issue note "$n" --message "$body" $RARG
+        glab issue note "$n" --message "$body" $RARG \
+          || { echo "pipeline-vcs: close-issue: comment on issue #$n was not posted; issue left open" >&2; return 1; }
         glab issue close "$n" $RARG
       fi
       ;;
@@ -9532,12 +9533,9 @@ print(p.get("id") or "")
 # project and id, not parsed from the response) for record-attempt's log line.
 _azure_post_comment() {
   local n="$1" body="$2"
-  # #1623: set when the body could not be built, which close-issue must tell
-  # apart from a comment that was merely not posted.
-  _AZ_BODY_UNBUILT=""
   # Work-item comments render HTML (unlike PR threads) — convert markdown bodies.
   body="$(_md_to_html "$body")" \
-    || { _AZ_BODY_UNBUILT=1; echo "pipeline-vcs: azure comment: could not convert the body to HTML; nothing posted" >&2; return 1; }
+    || { echo "pipeline-vcs: azure comment: could not convert the body to HTML; nothing posted" >&2; return 1; }
   local base_org="$AZURE_ORG" proj="$AZURE_PROJECT"
   [ -z "$base_org" ] && base_org="$(az devops configure --list 2>/dev/null | awk -F'= *' '/^organization/{print $2}' | tr -d '[:space:]')"
   [ -z "$proj" ]     && proj="$(az devops configure --list 2>/dev/null | awk -F'= *' '/^project/{print $2}' | tr -d '[:space:]')"
@@ -9553,7 +9551,7 @@ _azure_post_comment() {
   fi
   local tmp; tmp="$(mktemp)"
   python3 -I -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"text": sys.argv[2]}))' "$tmp" "$body" \
-    || { _AZ_BODY_UNBUILT=1; rm -f "$tmp"; echo "pipeline-vcs: azure comment: could not build the request body; nothing posted" >&2; return 1; }
+    || { rm -f "$tmp"; echo "pipeline-vcs: azure comment: could not build the request body; nothing posted" >&2; return 1; }
   az rest --method post --url "$url" \
     --resource "499b84ac-1321-427f-aa17-267ca6975798" \
     --headers "Content-Type=application/json" --body "@$tmp" >/dev/null
@@ -10943,8 +10941,7 @@ print(json.dumps(d))
       ;;
     close-issue)
       local n="$1" body="$2"
-      _azure_post_comment "$n" "$body"
-      [ -z "$_AZ_BODY_UNBUILT" ] || return 1
+      _azure_post_comment "$n" "$body" || return 1
       # #298: honour the process's terminal state (e.g. "Closed" on Agile/
       # CMMI), same key and default pipeline-status.sh uses for "Done".
       local done_state
@@ -10952,7 +10949,7 @@ print(json.dumps(d))
       if [ "$DRY_RUN" = "true" ]; then
         echo "[dry-run] az boards work-item update --id $n --state $done_state $ORG_ARG"
       else
-        az boards work-item update --id "$n" --state "$done_state" $ORG_ARG --output none
+        az boards work-item update --id "$n" --state "$done_state" $ORG_ARG --output none || return 1
       fi
       # A Done work item stays "open" on the board with its tags, so strip
       # every pipeline:* tag or the next run treats it as in flight. Goes
