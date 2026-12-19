@@ -10,7 +10,7 @@
 #                                too, we have unassigned ourselves
 #   claim=unclaimed reason=not-assignable   the assignment did not land and
 #                                nobody else holds it: the work goes on
-#   claim=off reason=<disabled|assignee-none|identity-unresolved>   no claiming
+#   claim=off reason=<disabled|assignee-none|identity-unresolved|identity-refused>   no claiming
 #
 # A simultaneous claim is STUB_ASSIGNEE_RACER: the other operator's write
 # lands at the same moment as ours, so both are on the issue at the read-back.
@@ -120,7 +120,7 @@ assert_eq "0|claim=taken owner=dave" "$rc|$out" "#560 an explicit issues.assigne
 
 cfg_p github; setstate 16
 claim "" 16
-assert_eq "0|claim=off reason=identity-unresolved" "$rc|$out" "#560 no resolvable identity: claiming is off, not an error"
+assert_eq "0|claim=off reason=identity-refused" "$rc|$out" "#560 a refused identity lookup: claiming is off and claim names it, not an error"
 assert_eq "" "$(state 16)" "#560 no resolvable identity: nothing assigned"
 
 # ── off switches ────────────────────────────────────────────────────────────

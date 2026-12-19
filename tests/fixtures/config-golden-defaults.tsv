@@ -151,6 +151,7 @@ vcs.azure.area_path		empty	pipeline-vcs.sh
 vcs.azure.org_url		empty	bootstrap-board.sh,pipeline-status.sh,pipeline-vcs.sh
 vcs.azure.project		empty	bootstrap-board.sh,pipeline-vcs.sh
 vcs.azure.work_item_type	Product Backlog Item	table	bootstrap-board.sh,pipeline-vcs.sh
+vcs.commit_author		empty	pipeline-agent.sh
 vcs.file.source.path	plan.md	table	pipeline-vcs.sh
 vcs.provider	github	table	bootstrap-board.sh,setup/SKILL.md,pipeline-status.sh,pipeline-vcs.sh
 vcs.repo		empty	pipeline-board-shared.sh,pipeline-hooks.sh,pipeline-status.sh,pipeline-vcs.sh
