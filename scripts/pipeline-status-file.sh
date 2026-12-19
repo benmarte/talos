@@ -228,6 +228,13 @@ fi
 me=""
 talos_claim_resolve
 case "${TALOS_CLAIM_STATE:-}" in on:?*) me="${TALOS_CLAIM_STATE#on:}" ;; esac
+# A failed `current-user` lookup (#1605): whose issues is unknown, so fail
+# rather than read everyone's.
+if [ "${TALOS_CLAIM_STATE:-}" = "off:identity-failed" ]; then
+  [ -z "${TALOS_STATE_DETAIL_FILE:-}" ] || printf 'current-user:failed\n' > "$TALOS_STATE_DETAIL_FILE"
+  _sf_err "current-user lookup failed: the operator's issues are unknown"
+  exit 1
+fi
 
 # The sprint (#1136): the board is read only when someone will use the answer,
 # `talos.sh state --summary` (TALOS_SPRINT_CALLER=summary) or

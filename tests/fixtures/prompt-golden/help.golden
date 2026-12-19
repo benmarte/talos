@@ -146,7 +146,8 @@ verbs:
                                      owner=<me> | claim=lost owner=<login> |
                                      claim=unclaimed reason=not-assignable |
                                      claim=off reason=<disabled|assignee-none|
-                                     identity-unresolved|identity-refused>
+                                     identity-unresolved|identity-refused|
+                                     identity-failed>
   run [--issue <N>] [--max-iterations <n>]
                                      the deterministic orchestrator (the default:
                                      the playbook starts it once): loops `next`, dispatches

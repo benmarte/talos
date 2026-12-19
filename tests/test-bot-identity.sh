@@ -20,6 +20,7 @@ cat > "$P/scripts/pipeline-vcs.sh" <<'TALOS_botStubVcs8Qx2Lm4'
 #!/usr/bin/env bash
 # current-user prints $STUB_CU when set, else exits $STUB_CU_RC (3: refused).
 verb="${1:-}"; shift
+echo "$verb" >> "$BOT_FX/journal"
 case "$verb" in
   current-user) [ -z "${STUB_CU:-}" ] || { echo "$STUB_CU"; exit 0; }; exit "${STUB_CU_RC:-3}" ;;
   list-assignees) echo '{"1": ["bob"], "2": ["alice"]}' ;;
@@ -39,10 +40,13 @@ cfg() {
   printf '{"vcs": {"provider": "github", "repo": "acme/widget"%s}, "base_branch": "main", "pr": {"draft": false}, "issues": {"assignee": "%s"}%s}\n' \
     "${3:-}" "$1" "${2:+, $2}" > talos.pipeline.json
 }
-next() {  # [env assignments...]: OUT / RC of talos.sh next
-  rm -rf "${SANDBOX:?}/.git/talos-lease.ledger" "${SANDBOX:?}/.git/talos-lease.ledger.lock.d"
-  OUT="$(env "$@" bash "$P/scripts/talos.sh" next 2>/dev/null </dev/null)"; RC=$?
+verb() {  # <"verb args"> [env assignments...]: OUT / RC / LAST line of talos.sh, the stub's journal
+  local v; read -ra v <<< "$1"; shift
+  rm -rf "${SANDBOX:?}/.git/talos-lease.ledger" "${SANDBOX:?}/.git/talos-lease.ledger.lock.d" "${BOT_FX:?}/journal"
+  OUT="$(env "$@" bash "$P/scripts/talos.sh" "${v[@]}" 2>/dev/null </dev/null)"; RC=$?; LAST="${OUT##*$'\n'}"
 }
+next() { verb next "$@"; }
+reads() { grep -c '^list-issues$\|^list-prs$\|^assign-issue$' "$BOT_FX/journal" 2>/dev/null; }
 
 # ── claims under a bot ───────────────────────────────────────────────────────
 cfg alice; next STUB_CU_RC=3
@@ -56,6 +60,23 @@ cfg self '"identity": {"name": "alice"}'; next STUB_CU_RC=3
 assert_eq "0|action=dispatch stage=validator issue=2" "$RC|$OUT" "identity.name set: no stop, claims as that login"
 cfg self; next STUB_CU_RC=1
 assert_eq "0|action=dispatch stage=validator issue=1" "$RC|$OUT" "no identity to look up (file mode): unfiltered as before"
+
+# ── a failed current-user lookup (exit 4) under self: a retryable wait ──────
+cfg self; next STUB_CU_RC=4
+assert_eq "0|action=wait reason=identity-unavailable retry_after_s=60|0|no" "$RC|$OUT|$(reads)|$([ -s "$SANDBOX/.git/talos-lease.ledger" ] && echo leased || echo no)" \
+  "AC1 a failed current-user under self: next waits on identity-unavailable with no read and no lease"
+cfg self '"agents": {"runner": "custom", "runner_cmd": "true"}'; verb "run --max-iterations 1" STUB_CU_RC=4
+assert_eq "0|stop action=wait reason=identity-unavailable retry_after_s=60|0" "$RC|$LAST|$(reads)" \
+  "AC2 a failed current-user under self: run ends on the identity-unavailable wait before any collect"
+cfg self; verb "claim 1" STUB_CU_RC=4
+assert_eq "0|claim=off reason=identity-failed|0" "$RC|$OUT|$(reads)" "AC3 a failed current-user under self: claim is off and assigns nothing"
+cfg self; verb state STUB_CU_RC=4
+assert_eq "1|stop reason=state-unavailable detail=current-user:failed" "$RC|$LAST" \
+  "AC4 a failed current-user under self: state stops instead of reading everyone's issues"
+cfg self '"identity": {"name": "alice"}'; next STUB_CU_RC=4
+assert_eq "0|action=dispatch stage=validator issue=2" "$RC|$OUT" "AC8 identity.name set: a failing lookup is never made"
+cfg alice; next STUB_CU_RC=4
+assert_eq "0|action=dispatch stage=validator issue=2" "$RC|$OUT" "AC9 an explicit issues.assignee: a failing lookup is never made"
 
 cfg self; next STUB_CU=alice
 assert_eq "0|action=dispatch stage=validator issue=2" "$RC|$OUT" \
