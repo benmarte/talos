@@ -65,12 +65,13 @@ inst_err() {
   ERR="$(env -u CLAUDE_CONFIG_DIR -u TALOS_HOME PATH="$p" "$BASH_BIN" "$INSTALL" "$@" 2>&1 >/dev/null)"; RC=$?
 }
 
-assert_claude_tree() {  # $1=config dir $2=label -- cmp-equal to the sources
+assert_claude_tree() {  # $1=config dir $2=label -- each the source plus the marker line
   local d="$1" label="$2" role name
   for role in validator pm developer qa reviewer security adversarial docs planner scorer; do
     src="$TALOS_ROOT/agents/$role.md"; [ -f "$src" ] || src="$TALOS_ROOT/.claude/agents/$role.md"
-    if cmp -s "$src" "$d/agents/$role.md"; then pass "$label: agents/$role.md is cmp-equal"
-    else fail "$label: agents/$role.md is cmp-equal"; fi
+    if { cat "$src"; echo '<!-- talos:agent -->'; } | cmp -s - "$d/agents/$role.md"; then
+      pass "AC5 $label: agents/$role.md is the source plus one final marker line"
+    else fail "AC5 $label: agents/$role.md is the source plus one final marker line"; fi
   done
   # The commands come from the plugin (#335); the adapter writes no skill of its own (#553).
   for name in pipeline pipeline-setup; do
