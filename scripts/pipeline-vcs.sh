@@ -13391,7 +13391,8 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
 # _vcs_queue_ejected_at <comments-json> <sha> (#1137): 0 when the PR's queue
 # state is `ejected` at <sha>: its trusted comment ending in
 # <!-- talos:queue --> written last carries the one data line `queue: ejected
-# base=<b> head=<sha>` (the quoted CI log below it is never read as data), as
+# base=<b> head=<sha>`, with or without its ` left=<n>` (#1601; the quoted CI log
+# below it is never read as data), as
 # talos.sh's _TALOS_QUEUE_PY reads it. Written last is by updatedAt, else
 # updated_at, else createdAt, as parsed UTC instants, a tie going to the later
 # one in read-comments order; when any trusted marker's time is missing or
@@ -13450,7 +13451,7 @@ if marks:
     found = strip_footer(pick["body"]).replace("\r\n", "\n")
 above = (found or "").split("\n```")[0].split("\n")
 data = [l.strip() for l in above if l.strip().startswith("queue:")]
-ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"\Z", data[0])
+ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"(?: left=[0-9]+)?\Z", data[0])
 if ok and sys.argv[2:] == ["candidate"]:
     cand = re.compile(r"Failing check: .* on candidate \S+ at ([0-9a-f]{40}):(?: \S*)?\Z")
     shas = [m.group(1) for m in (cand.match(l.strip()) for l in above) if m]
