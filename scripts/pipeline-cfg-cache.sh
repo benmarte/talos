@@ -194,6 +194,13 @@ cfg_prof() { cfg "$_CFG_PROF_PREFIX.$1.$2" ""; }
 #                         the `current-user` lookup was refused (exit 3: an
 #                         Actions token, a GitHub App token): `next` and `run`
 #                         stop and name issues.assignee as the fix (#1592)
+#   off:identity-failed   issues.assignee is self, identity.name is unset and
+#                         the `current-user` lookup failed transiently (exit 4:
+#                         a 5xx, a rate limit, a timeout): `next` and `run` end
+#                         on a retryable wait, `claim` is off, `sweep` acts on
+#                         no issue and collect fails (#1605). Set in the
+#                         caller's shell but never exported, so a child process
+#                         or the next invocation looks up again
 #   on:<login>            issues.assignee when it names someone, else
 #                         identity.name, else the `current-user` verb's login
 #                         (pipeline-vcs.sh caches that lookup in its own
@@ -226,11 +233,13 @@ talos_claim_resolve() {
       fi
       if [ -n "$_tc_me" ]; then _tc_state="on:$_tc_me"
       elif [ "$_tc_rc" -eq 3 ]; then _tc_state="off:identity-refused"
+      elif [ "$_tc_rc" -eq 4 ]; then _tc_state="off:identity-failed"
       else _tc_state="off:identity-unresolved"; fi
     fi
   fi
   TALOS_CLAIM_STATE="$_tc_state"
-  export TALOS_CLAIM_STATE
+  if [ "$_tc_state" = "off:identity-failed" ]; then export -n TALOS_CLAIM_STATE
+  else export TALOS_CLAIM_STATE; fi
 }
 
 # _talos_repo -> prints "owner/name": the `repo` or `vcs.repo` key, else the

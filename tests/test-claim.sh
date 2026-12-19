@@ -10,7 +10,7 @@
 #                                too, we have unassigned ourselves
 #   claim=unclaimed reason=not-assignable   the assignment did not land and
 #                                nobody else holds it: the work goes on
-#   claim=off reason=<disabled|assignee-none|identity-unresolved|identity-refused>   no claiming
+#   claim=off reason=<disabled|assignee-none|identity-unresolved|identity-refused|identity-failed>   no claiming
 #
 # A simultaneous claim is STUB_ASSIGNEE_RACER: the other operator's write
 # lands at the same moment as ours, so both are on the issue at the read-back.
