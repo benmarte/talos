@@ -56,14 +56,15 @@ assert_eq "-rw-------" "$(ls -l "$TALOS_HOME/github-app/4242.pem" 2>/dev/null | 
 UNAME_S=Darwin TALOS_HOME="$SANDBOX/th-mac" gha create >"$L/mac.out" 2>"$L/mac.err"
 assert_eq "keychain|absent" "$(grep -qs '^add-generic-password' "$SANDBOX/security.log" && echo keychain)|$(ls "$SANDBOX/th-mac/github-app/4242.pem" 2>/dev/null || echo absent)" \
   "AC4 on macOS the key goes to the keychain through security -i and no key file is written"
-( unset TALOS_GITHUB_APP_FLOW DISPLAY WAYLAND_DISPLAY; TALOS_HOME="$SANDBOX/th-flow" gha create ) </dev/null >"$L/flow.out" 2>"$L/flow.err" & FP=$!
+printf '#!/bin/sh\necho "$0 $*" >> "$SANDBOX/launched"\n' > "$B/xdg-open"; chmod +x "$B/xdg-open"
+( unset TALOS_GITHUB_APP_FLOW; export DISPLAY=:0 BROWSER="$B/xdg-open"; TALOS_HOME="$SANDBOX/th-flow" gha create ) </dev/null >"$L/flow.out" 2>"$L/flow.err" & FP=$!
 FLOW="$(python3 -I -c '
-import http.client, re, sys, time
+import http.client, re, socket, sys, time
 for _ in range(100):
     m = re.search(r"open http://127\.0\.0\.1:(\d+)(/\S*)", open(sys.argv[1]).read())
     if m: break
     time.sleep(0.1)
-port, start = int(m.group(1)), m.group(2)
+port, start = int(m.group(1)), m.group(2); idle = socket.create_connection(("127.0.0.1", port))
 def get(path, host="127.0.0.1:%d" % port):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10); c.putrequest("GET", path, skip_host=True); c.putheader("Host", host); c.endheaders()
     r = c.getresponse(); return r.status, r.read().decode()
@@ -71,7 +72,8 @@ evil, root = get(start, "evil.example")[0], get("/x")[0]
 ok, body = get(start); cb = "/callback?code=abc123&state=" + re.search(r"state=([^\"&]+)", body).group(1)
 print(evil, root, ok, get(start)[0], get(cb, "evil.example")[0], get(cb)[0])' "$L/flow.err" 2>&1)"
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$FP" 2>/dev/null || break; sleep 1; done; kill "$FP" 2>/dev/null; wait "$FP"
-assert_eq "400 404 200 410 400 200|0" "$FLOW|$?" "AC1 the create page refuses another Host and an unknown path and is served once"
+assert_eq "400 404 200 410 400 200|0" "$FLOW|$?" "AC1 the create page refuses another Host and an unknown path and is served once with an idle peer connected"
+assert_eq "none" "$(cat "$SANDBOX/launched" 2>/dev/null || echo none)" "AC1 off macOS create prints the page URL and starts no browser launcher even with DISPLAY set"
 
 gha token >"$L/token.out" 2>"$L/token.err"
 assert_eq "ghs_fakeTok|2000000000" "$(tr '\n' '|' < "$L/token.out" | sed 's/|$//')" "AC2 token prints the token line and the epoch expiry line"
@@ -98,6 +100,10 @@ printf '{"vcs":{"provider":"github"},"merge":{"required_checks":["test"],}}\n' >
 gha protect --repo acme/widget --yes </dev/null >"$L/pbad.out" 2>"$L/pbad.err"
 assert_eq "1|absent|skipped" "$?|$([ -f "$SANDBOX/ruleset.json" ] && echo written || echo absent)|$(grep -o skipped "$L/pbad.err" | head -n 1)" \
   "AC3 protect skips the checkout's repo when its config cannot be parsed"
+_r=""; for _s in '[{"merge":{"required_checks":["t"]}}]' '{"merge":"t"}' '{"merge":{"required_checks":{"t":1}}}'; do
+  rm -f "$SANDBOX/ruleset.json"; printf '%s\n' "$_s" > talos.pipeline.json; gha protect --repo acme/widget --yes </dev/null >/dev/null 2>"$L/pshape.err"
+  _r="$_r $?$([ -f "$SANDBOX/ruleset.json" ] && echo written || echo absent)$(grep -c 'skipped acme/widget' "$L/pshape.err")"; done
+assert_eq " 1absent1 1absent1 1absent1" "$_r" "AC3 protect skips the checkout's repo when its config parses but has the wrong shape"
 cfg github
 
 gha doctor >"$L/doctor.out" 2>"$L/doctor.err"
