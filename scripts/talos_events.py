@@ -15,8 +15,10 @@ script's own directory, so it is explicit):
 Stdlib only. Nothing here writes, runs a command or touches the network.
 """
 
+import datetime
 import json
 import math
+import re
 
 
 def parse_line(line):
@@ -117,6 +119,69 @@ def merged_runs(records, keep):
         if run not in seen:
             seen.add(run)
             yield (rec,) + run
+
+
+def _earliest_days(entries, pr_of, known):
+    """{pr: earliest day} over the provider entries whose pr_of(entry) is in
+    `known`; an entry with no readable `date` is skipped."""
+    first = {}
+    for e in entries:
+        pr = pr_of(e)
+        try:
+            day = datetime.date.fromisoformat(str(e.get("date"))[:10])
+        except ValueError:
+            continue
+        if pr is not None and pr in known and (pr not in first or day < first[pr]):
+            first[pr] = day
+    return first
+
+
+def _reverted_pr(commit):
+    """The PR a `Revert "... (#<pr>)"` commit names: the last #<n> of its subject."""
+    subject = commit.get("subject")
+    if not isinstance(subject, str) or not subject.startswith('Revert "'):
+        return None
+    nums = re.findall(r"#(\d+)", subject)
+    return nums[-1] if nums else None
+
+
+def reverted(commits, known):
+    """{pr: day first reverted} for the PRs in `known`, from the default
+    branch's commits ({"subject", "date"})."""
+    return _earliest_days(commits, _reverted_pr, known)
+
+
+def fixed_forward(regresses, known):
+    """{pr: day first fixed forward} for the PRs in `known`, from the
+    **Regresses:** entries ({"regresses", "date"})."""
+    return _earliest_days(regresses, lambda e: text_key(e.get("regresses")), known)
+
+
+def report_figures(report):
+    """The `retro --json` report as {figure name: {"value", "issues"}}: the names
+    a retro proposal cites. A figure with no value is left out."""
+    figures = {}
+
+    def put(name, value, issues):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            figures[name] = {"value": value,
+                             "issues": [i for i in issues or () if num(i) is not None]}
+
+    for key in ("merged", "fix_rounds_per_merged_pr"):
+        fig = report.get(key) or {}
+        put(key, fig.get("value"), fig.get("issues"))
+    for gate, figs in sorted((report.get("gates") or {}).items()):
+        for key, fig in sorted(figs.items()):
+            put("gates.%s.%s" % (gate, key), fig.get("value"), fig.get("issues"))
+    for row in report.get("stop_reasons") or ():
+        put("stop_reasons." + row["reason"], row["count"], row["issues"])
+    for row in report.get("stages") or ():
+        for key in ("tokens", "duration_s"):
+            put("stages.%s.%s.%s" % (row["stage"], row["model"] or "unrecorded", key),
+                row[key].get("value"), row[key].get("issues"))
+    for row in report.get("finding_causes") or ():
+        put("finding_causes." + row["cause"], row["count"], row["issues"])
+    return figures
 
 
 class DoneFold:

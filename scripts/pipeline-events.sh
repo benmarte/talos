@@ -926,7 +926,6 @@ cmd_scoreboard() {
   python3 -I - "$log_path" "$repo" "$since" "$json_mode" "$SCRIPT_DIR/pipeline-vcs.sh" "$SCRIPT_DIR" <<'PYEOF'
 import datetime
 import json
-import re
 import subprocess
 import sys
 
@@ -1066,35 +1065,12 @@ def read_vcs(verb, read_since):
     return data
 
 
-def earliest_days(entries, pr_of, date_of):
-    """pr (as text) -> earliest day over the entries naming a Talos-merged PR."""
-    first = {}
-    for e in entries:
-        pr, day = pr_of(e), None
-        try:
-            day = datetime.date.fromisoformat(str(date_of(e))[:10])
-        except ValueError:
-            pass
-        if pr is None or pr not in merged_repo or day is None:
-            continue
-        if pr not in first or day < first[pr]:
-            first[pr] = day
-    return first
-
-
 def count_into(first, column):
     for pr, day in first.items():
         repo = merged_repo[pr]
         if (repo_filter and repo != repo_filter) or (since_day is not None and day < since_day):
             continue
         row_at(repo, week_of(day))[column] += 1
-
-
-def last_pr_number(subject):
-    if not isinstance(subject, str) or not subject.startswith('Revert "'):
-        return None
-    nums = re.findall(r"#(\d+)", subject)
-    return nums[-1] if nums else None
 
 
 unknown = set()
@@ -1104,14 +1080,12 @@ if merged_repo:
     if commits is None:
         unknown.add("reverts")
     else:
-        count_into(earliest_days(commits, lambda c: last_pr_number(c.get("subject")),
-                                 lambda c: c.get("date")), "reverts")
+        count_into(talos_events.reverted(commits, merged_repo), "reverts")
     regresses = read_vcs("list-regresses", read_since)
     if regresses is None:
         unknown.add("fix_forwards")
     else:
-        count_into(earliest_days(regresses, lambda e: key(e.get("regresses")),
-                                 lambda e: e.get("date")), "fix_forwards")
+        count_into(talos_events.fixed_forward(regresses, merged_repo), "fix_forwards")
 
 
 def shown(r, column):
@@ -1161,24 +1135,28 @@ if skipped:
 PYEOF
 }
 
-# cmd_retro SINCE JSON_MODE -- where this repository's runs lose time (#1403).
+# cmd_retro SINCE JSON_MODE AFTER UNTIL MERGES -- where this repository's runs
+# lose time (#1403). For pipeline-retro.sh's comparison (#1611): AFTER keeps only
+# the events whose full `ts` is later than it, UNTIL those not later than it, and
+# MERGES=1 prints this repository's merged runs, oldest first, as a JSON array of
+# {"ts", "issue", "pr"} instead of the report.
 # Reads the events log and nothing else: no write, no provider call. The counting
 # is talos_events', shared with the scoreboard. Nothing from the log is printed
 # but counts, issue numbers and names that pass a fixed list or shape.
 cmd_retro() {
-  local since="$1" json_mode="$2"
+  local since="$1" json_mode="$2" after="$3" until_ts="$4" merges="$5"
   local log_path
   log_path="$(_events_log_path)" || {
     echo "pipeline-events: could not resolve the events log path (not a git repo?)" >&2
     return 1
   }
 
-  python3 -I -B - "$log_path" "$since" "$json_mode" "$(_talos_repo)" "$SCRIPT_DIR" <<'PYEOF'
+  python3 -I -B - "$log_path" "$since" "$json_mode" "$(_talos_repo)" "$SCRIPT_DIR" "$after" "$until_ts" "$merges" <<'PYEOF'
 import json
 import re
 import sys
 
-log_path, since, json_mode, this_repo, scripts_dir = sys.argv[1:6]
+log_path, since, json_mode, this_repo, scripts_dir, after, until, merges = sys.argv[1:9]
 sys.path.insert(0, scripts_dir)
 import talos_events
 from talos_events import number, text_key
@@ -1214,7 +1192,9 @@ if this_repo:
 
 def in_window(rec):
     ts = rec.get("ts")
-    return not since or (isinstance(ts, str) and ts[:10] >= since)
+    if not isinstance(ts, str):
+        return not (since or after or until)
+    return (not since or ts[:10] >= since) and (not after or ts > after) and (not until or ts <= until)
 
 
 def issue_no(v):
@@ -1235,6 +1215,13 @@ def figure(value, by_issue=None):
     by_issue = by_issue or {}
     return {"value": value, "issues": sorted(by_issue, key=lambda i: (-by_issue[i], i))[:TOP]}
 
+
+if merges == "1":
+    runs = [{"ts": rec["ts"], "issue": issue, "pr": pr}
+            for rec, issue, pr in talos_events.merged_runs(
+                records, lambda r: isinstance(r.get("ts"), str) and in_window(r))]
+    print(json.dumps(sorted(runs, key=lambda m: m["ts"])))
+    sys.exit(0)
 
 window = [r for r in records if in_window(r)]
 
@@ -1582,15 +1569,18 @@ case "$VERB" in
     ;;
   retro)
     shift
-    since="" json_mode="0"
+    since="" json_mode="0" after="" until_ts="" merges="0"
     while [ $# -gt 0 ]; do
       case "$1" in
         --since) _need_value "$1" $#; _need_date "$1" "$2"; since="$2"; shift 2 ;;
         --json) json_mode="1"; shift ;;
+        --after) _need_value "$1" $#; after="$2"; shift 2 ;;
+        --until) _need_value "$1" $#; until_ts="$2"; shift 2 ;;
+        --merges) merges="1"; shift ;;
         *) echo "pipeline-events: unknown option '$1'" >&2; _usage; exit 2 ;;
       esac
     done
-    cmd_retro "$since" "$json_mode"
+    cmd_retro "$since" "$json_mode" "$after" "$until_ts" "$merges"
     ;;
   import-usage)
     shift

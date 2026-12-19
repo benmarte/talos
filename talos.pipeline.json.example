@@ -251,7 +251,7 @@
     "on_wait": "exit"
   },
 
-  "_note_retro": "retro.propose (default false, repo file only) switches on `talos.sh retro --propose`, which files at most three model-proposed issues from the retro report.",
+  "_note_retro": "retro.propose (default false, repo file only) switches on `talos.sh retro --propose`, which files at most three model-proposed issues from the retro report. retro.every_merges (a number, default unset = off, repo file only) makes `talos.sh run` do the retro every that many merges: it compares landed proposals and, with propose on, files new ones.",
   "retro": {
     "propose": false
   },

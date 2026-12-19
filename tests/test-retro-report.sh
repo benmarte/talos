@@ -225,5 +225,8 @@ retro --json
 assert_eq "0" "$RC" "AC4 retro --json exits 0 ($ERR)"
 assert_eq "$BEFORE" "$(snapshot)" "AC4 retro writes no file"
 assert_eq "" "$(cat "$GH_LOG")" "AC4 retro calls no provider"
+# #1611 AC8: with no retro-proposals.jsonl ledger there is no comparison.
+retro
+assert_not_contains "$OUT$ERR" "retro-compare" "AC8 no ledger: the same report, no comparison line"
 
 finish

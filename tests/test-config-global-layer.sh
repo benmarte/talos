@@ -94,6 +94,7 @@ pipeline.stages
 qa.browser
 qa.unverifiable
 repo
+retro.every_merges
 retro.propose
 review.guide
 roles.required_when.*

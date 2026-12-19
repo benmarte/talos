@@ -367,6 +367,7 @@
 101 test-resolve-all.sh
 0 test-restamp-dispatch.sh
 20 test-restamp-flush-model-1161.sh
+8 test-retro-compare.sh
 12 test-retro-propose.sh
 4 test-retro-report.sh
 45 test-review-findings-1183.sh

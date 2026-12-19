@@ -86,10 +86,10 @@ assert_eq "0:1" "$RC:$(creates)" "AC2 only the valid proposal is filed ($ERR)"
 assert_not_contains "$(cat "$FX/vcs.log")" "label" "AC2 the issue is filed with no label (no pipeline:ready)"
 
 # ── AC5 ──────────────────────────────────────────────────────────────────────
-assert_eq '[41, "test-gap", "finding_causes.test-gap", 1]' "$(python3 -I -c '
+assert_eq '[41, "test-gap", "finding_causes.test-gap", 1, 2]' "$(python3 -I -c '
 import json, sys
 d = json.loads(open(sys.argv[1]).readline())
-print(json.dumps([d["issue"], d["cause"], d["figure"], d["value"]]))' "$LEDGER" 2>&1)" "AC5 the ledger holds the issue, cause, figure and the report's value"
+print(json.dumps([d["issue"], d["cause"], d["figure"], d["value"], d.get("merged")]))' "$LEDGER" 2>&1)" "AC6 the ledger holds the issue, cause, figure, the report's value and its merged count"
 propose
 assert_eq "0:0" "$RC:$(creates)" "AC5 a second run with the same cause and figure files nothing"
 

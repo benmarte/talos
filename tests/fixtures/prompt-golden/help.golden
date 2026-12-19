@@ -73,7 +73,12 @@ verbs:
                                      each gate's reviews, blocks and first-pass
                                      rate, stop reasons, tokens and duration per
                                      stage and model, with the issues behind each.
-                                     Writes nothing, calls no provider
+                                     Writes nothing and calls no provider, except
+                                     that without --json and with filed proposals
+                                     it then says whether each landed one's figure
+                                     got better or worse, and files a revert
+                                     proposal for worse; retro.every_merges: N
+                                     makes run do that every N merges
   retro --propose [--since YYYY-MM-DD] [--dry-run]
                                      with retro.propose true: a model proposes at
                                      most three changes from that report; the

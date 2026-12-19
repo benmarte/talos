@@ -1353,6 +1353,7 @@ _INT_KEYS = {
     "verify.walk.max_mb": ("megabytes", 1, 10240),
     "dashboard.port": ("port", 1024, 65535),
     "run.max_lanes": ("lanes", 1, 1000),
+    "retro.every_merges": ("merges", 1, 100000),
 }
 
 def _int_spec(key):
