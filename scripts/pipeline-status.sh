@@ -50,6 +50,12 @@
 #   All GitHub Projects v2 GraphQL calls are made via curl + GITHUB_TOKEN (or
 #   GH_TOKEN). OWNER must be resolvable from config/env when gh is absent.
 #
+# board.token_command (#1593): when set, every GitHub call this script makes
+#   (gh or curl, the issue lookups included) uses its token; the assign-issue
+#   child keeps the vcs token. Unset, a permission refusal under
+#   vcs.token_command prints `warn reason=board-token-needed owner=<owner>`
+#   once per run (PIPELINE_RUN_ID).
+#
 # --dry-run: prints the gh/curl commands that WOULD run without executing them.
 #            Always exits 0 — safe to use in CI previews.
 #
@@ -117,6 +123,8 @@ _resolve_token_path() {
     if [ -z "$_STATUS_TOKEN" ]; then
       _STATUS_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
     fi
+    # board.token_command (#1593) wins for every board call.
+    [ -z "$_BOARD_TOKEN" ] || _STATUS_TOKEN="$_BOARD_TOKEN"
   fi
 }
 
@@ -150,6 +158,7 @@ _graphql_token_update() {
     _err="$(_board_gql_error_message "$1")"
     if [ -n "$_err" ]; then
       echo "pipeline-status: GraphQL error: $_err" >&2
+      _board_token_hint "$_err"
       echo "talos:board-unverified project=$_proj_num"
       exit 0
     fi
@@ -602,6 +611,14 @@ STATUS_FIELD="${PIPELINE_STATUS_FIELD:-$(cfg board.status_field)}"
 # An absent key passes through unchanged; an absent map changes nothing.
 MAPPED_STATUS="$(cfg "board.status_map.$STATUS" "$STATUS")"
 
+# ── board.token_command (#1593): board calls under their own token ────────────
+# Best effort like every board step: a failed command skips the move.
+if ! _board_token_scope; then
+  echo "pipeline-status: reason=board-token-command-failed (board.token_command failed or printed no token)" >&2
+  echo "talos:board-unverified project=$PROJECT_NUM"
+  exit 0
+fi
+
 # ── Detect whether to use token-based GraphQL path ────────────────────────────
 _resolve_token_path
 
@@ -653,6 +670,7 @@ _BOARD_UNVERIFIED=false
 _gh_fail_board() {
   local _msg="$1"
   [ -n "$_msg" ] && echo "pipeline-status: $_msg" >&2
+  _board_token_hint "$_msg"
   echo "talos:board-unverified project=$PROJECT_NUM"
   rm -f "$_BOARD_SENTINEL" 2>/dev/null || true
   exit 0
@@ -742,12 +760,16 @@ else
   if [ -z "$PROJ_ID" ]; then
     if [ "$DRY_RUN" = "true" ]; then
       PROJ_ID="<project-id>"
-    elif gh project list --owner "$OWNER" --format json --limit 1 2>&1 >/dev/null | grep -q 'GraphQL is not available'; then
-      # A Claude Code cloud session refuses GraphQL, and Projects v2 has no REST
-      # API (#618): say so instead of blaming the project number.
-      echo "pipeline-status: the board needs GitHub GraphQL, which this session refuses (HTTP 403); move skipped" >&2
-      exit 1
     else
+      _PL_ERR="$(gh project list --owner "$OWNER" --format json --limit 1 2>&1 >/dev/null)"
+      case "$_PL_ERR" in
+        *'GraphQL is not available'*)
+          # A Claude Code cloud session refuses GraphQL, and Projects v2 has no REST
+          # API (#618): say so instead of blaming the project number.
+          echo "pipeline-status: the board needs GitHub GraphQL, which this session refuses (HTTP 403); move skipped" >&2
+          exit 1 ;;
+      esac
+      _board_token_hint "$_PL_ERR"
       echo "pipeline-status: could not resolve project #$PROJECT_NUM for owner '$OWNER'" >&2
       exit 1
     fi
