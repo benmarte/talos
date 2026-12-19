@@ -9,7 +9,12 @@ only changes the link it prints: the project's dashboard page instead of its
 settings page. Its routes are `/` the fleet view of every registered project,
 `/map/<file>` a map page as talos-map.py wrote it, `/project/<slug>` and
 `/global` the settings pages.
-A server on 127.0.0.1 only. While it runs it records
+A server on 127.0.0.1 only. With `dashboard.remote` in the user-level file
+(#1583) the same process binds a second, read-only socket for a Cloudflare
+Tunnel: no token, no cookie and no Host rule there, a Cloudflare Access JWT
+checked on every request instead (talos_ui_remote.py), GET only for the fleet
+view, the /map/ pages, the live-update endpoints and their assets, every page
+without a form that posts, and no idle exit. While it runs it records
 itself in <TALOS_HOME>/ui.json (talos_ui_record.py) so that a second `talos.sh
 ui` prints this server's URL instead of starting another listener, and the
 status line can link the dashboard; it removes the record when it exits. It
@@ -61,6 +66,7 @@ import json
 import os
 import re
 import secrets
+import selectors
 import shutil
 import signal
 import socketserver
@@ -88,6 +94,7 @@ import talos_ui
 import talos_ui_answers
 import talos_ui_live
 import talos_ui_record
+import talos_ui_remote
 
 MAX_BODY = 1 << 20
 POSTS = dict(talos_settings_projects.POSTS)  # every POST but /save
@@ -100,7 +107,7 @@ GATE_KEYS = ("merge.forbidden_files", "merge.required_checks", "merge.auto")
 # per-project user layer (#1209), written through the header's "Saves to" picker
 # ("me, in this project", #1239) or by Raw JSON. A form control of its own would write
 # a string over the mapping, so it gets no row and no section.
-STRUCTURAL_ROWS = ("projects.*",)
+STRUCTURAL_ROWS = ("projects.*", "dashboard.remote")
 ROLES = ("validator", "pm", "developer", "qa", "reviewer", "security",
          "adversarial", "docs", "planner")
 # The Stages table's one-line description of each role (#1239).
@@ -148,6 +155,14 @@ STOPPED_PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><tit
                 '</head><body><p>Dashboard turned off. Start it again with talos.sh ui.</p></body></html>')
 MASKED = talos_settings_save.MASKED
 CSP = "default-src 'self'; frame-ancestors 'none'"
+# The remote socket's GET paths (#1583), besides /map/<name>.html: the fleet
+# view, the live-update endpoints and the assets those pages load. Every other
+# path and every method but GET is 404 there.
+REMOTE_PATHS = frozenset(("/", "/live.js", "/changed", "/alive", "/style.css", "/favicon.svg",
+                          "/menus.js", "/ui.js", "/app.js"))
+# A form that posts, cut from every page the remote socket serves: a saved map
+# page carries the profile forms, and nothing there can be written.
+POST_FORM = re.compile(r"<form\b[^>]*\bmethod\s*=\s*[\"']?post\b.*?</form>", re.I | re.S)
 # The map pages are written as self-contained files: all their styling is
 # inline, and a header CSP ands with the page's own meta CSP -- a stricter
 # header cannot be relaxed from inside the page. Only /map/ responses carry
@@ -1739,10 +1754,12 @@ def dashboard_page(scope, name):
     return text
 
 
-def fleet_page(scope):
+def fleet_page(scope, remote=False):
     """The dashboard's root: the Mission Control fleet deck (#1359) over the
     registry (#1237). The earlier layout's cards stay below it, folded: they
-    carry the registry's own facts for a project this machine cannot read."""
+    carry the registry's own facts for a project this machine cannot read.
+    On the remote socket (#1583) it is the deck as the saved page holds it, with
+    no Add a project, config files or Turn off control."""
     stamp = live_stamp(scope, "/")  # before anything is read (#1415)
     config = Config(scope.table, None)
     body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
@@ -1755,9 +1772,8 @@ def fleet_page(scope):
         links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,
         env_of=env_of, ask=ANSWERS.ask)
     EVENTS_LOGS.update((one.root, one.log) for one in deck.projects)
-    body = deck.fleet_parts(
-        '<details class="mc-legacy" data-piece="legacy"><summary>Earlier fleet layout</summary>' + body + '</details>'
-        + deck.turn_off_html())
+    legacy = '<details class="mc-legacy" data-piece="legacy"><summary>Earlier fleet layout</summary>' + body + '</details>'
+    body = deck.saved_fleet_parts() + legacy if remote else deck.fleet_parts(legacy + deck.turn_off_html())
     return config.document("Talos projects", scope, body, editable=False, page="fleet",
                            extra_header=talos_mission_control.header_extras(deck), stamp=stamp)
 
@@ -1798,6 +1814,7 @@ def render(scope, path, query):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
+    gate = None  # the remote socket's talos_ui_remote.Gate (#1583); None on the local one
 
     def server_bind(self):
         # HTTPServer's own bind resolves the host name, which can stall for seconds.
@@ -1916,6 +1933,8 @@ class Handler(BaseHTTPRequestHandler):
         self.server.closing.append("stopped")
 
     def reply(self, status, text, kind="text/plain", headers=()):
+        if self.server.gate and kind == "text/html":
+            text = POST_FORM.sub("", text)  # a remote page writes nothing (#1583)
         body = text.encode("utf-8", "replace")
         self.send_response(status)
         for name, value in headers:
@@ -1941,8 +1960,51 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.in_flight -= 1
                 self.server.last_request = time.monotonic()
 
+    def remote_route(self):
+        """A request on the remote socket (#1583): no Host rule, no token and no
+        cookie -- the Access JWT is the gate -- and a few read-only GET paths."""
+        status = self.server.gate.check(self.headers.get_all(talos_ui_remote.HEADER) or [])
+        if status != 200:
+            return self.turn_away(status, "unavailable\n" if status == 503 else "forbidden\n")
+        path, _, raw = self.path.partition("?")
+        if self.command != "GET" or not (path in REMOTE_PATHS or path.startswith("/map/")):
+            return self.turn_away(404, "not found\n")
+        if path == "/":
+            return self.reply(200, fleet_page(self.server.scope, remote=True), "text/html")
+        if path.startswith("/map/"):
+            return self.serve_map(path)
+        if path == "/changed":
+            return self.changed(urllib.parse.parse_qs(raw))
+        return self.static(path)
+
+    def changed(self, query):
+        """GET /changed (#1415): files only, so it may be asked every 2 s."""
+        found = live_stamp(self.server.scope, query.get("page", [""])[0])
+        if found is None:
+            return self.reply(404, "not found\n")
+        return self.reply(200, json.dumps({"stamp": found}), "application/json")
+
+    def static(self, path):
+        """One of the assets or the keep-alive that both sockets serve."""
+        if path == "/style.css":
+            return self.reply(200, CSS, "text/css")
+        if path == "/favicon.svg":
+            return self.reply(200, talos_ui.FAVICON_SVG, "image/svg+xml")
+        if path == "/menus.js":
+            return self.reply(200, talos_ui.MENU_JS, "text/javascript")
+        if path == "/ui.js":
+            return self.reply(200, talos_ui.SHARED_JS, "text/javascript")
+        if path == "/app.js":
+            return self.reply(200, APP_JS, "text/javascript")
+        if path == "/live.js":
+            return self.reply(200, talos_ui_live.LIVE_JS, "text/javascript")
+        if path == "/alive":  # a hidden page: keeps a server with an idle window up
+            return self.reply(204, "")
+
     def route(self):
         self.csp = CSP  # keep-alive reuses this instance: no leakage between routes
+        if self.server.gate:
+            return self.remote_route()
         port = self.server.server_port
         hosts = self.headers.get_all("Host") or []
         if len(hosts) != 1 or hosts[0] not in ("127.0.0.1:%d" % port, "localhost:%d" % port):
@@ -1977,25 +2039,10 @@ class Handler(BaseHTTPRequestHandler):
             # One leading slash: "//host" would redirect off this server.
             cookie = "%s=%s; HttpOnly; SameSite=Strict; Path=/" % (COOKIE, self.server.token)
             return self.reply(303, "", headers=[("Location", "/" + path.lstrip("/\\")), ("Set-Cookie", cookie)])
-        if path == "/style.css":
-            return self.reply(200, CSS, "text/css")
-        if path == "/favicon.svg":
-            return self.reply(200, talos_ui.FAVICON_SVG, "image/svg+xml")
-        if path == "/menus.js":
-            return self.reply(200, talos_ui.MENU_JS, "text/javascript")
-        if path == "/ui.js":
-            return self.reply(200, talos_ui.SHARED_JS, "text/javascript")
-        if path == "/app.js":
-            return self.reply(200, APP_JS, "text/javascript")
-        if path == "/live.js":
-            return self.reply(200, talos_ui_live.LIVE_JS, "text/javascript")
-        if path == "/alive":  # a hidden page: keeps a server with an idle window up
-            return self.reply(204, "")
-        if path == "/changed":  # #1415: files only, so it may be asked every 2 s
-            found = live_stamp(self.server.scope, query.get("page", [""])[0])
-            if found is None:
-                return self.reply(404, "not found\n")
-            return self.reply(200, json.dumps({"stamp": found}), "application/json")
+        if path in REMOTE_PATHS and path not in ("/", "/changed"):
+            return self.static(path)
+        if path == "/changed":
+            return self.changed(query)
         if path == "/picker":
             listed = talos_settings_projects.picker(self.server.scope, global_config_path(),
                                                     query.get("q", [""])[0],
@@ -2013,6 +2060,22 @@ class Handler(BaseHTTPRequestHandler):
         if page is None:
             return self.reply(404, "not found\n")
         return self.reply(200, page, "text/html")
+
+
+def note_remote(project, user):
+    """One note per place `dashboard.remote` is ignored (#1583): it is a machine
+    choice, honoured from the user-level file's top level only."""
+    places = []
+    if project:
+        mine = dig(user, ["projects", project.slug, "dashboard"])
+        if isinstance(mine, dict) and "remote" in mine:
+            places.append("projects.%s in %s" % (project.slug, global_config_path()))
+        theirs = read_layer(project.path)[0].get("dashboard")
+        if isinstance(theirs, dict) and "remote" in theirs:
+            places.append(project.path)
+    for place in places:
+        sys.stderr.write("settings: ignoring dashboard.remote in %s (honoured from the user-level "
+                         "file's top level only)\n" % place)
 
 
 class Parser(argparse.ArgumentParser):
@@ -2113,13 +2176,19 @@ def main():
     idle = os.environ.get("TALOS_SETTINGS_IDLE_S", "")
     idle = int(idle) if re.match(r"[1-9][0-9]{0,8}\Z", idle) else None
 
-    # `dashboard.port` (#1296): read from the global file alone, and checked
-    # before anything else -- a bad value is a config error, never another port.
+    # `dashboard.port` (#1296) and `dashboard.remote` (#1583): read from the
+    # global file alone, and checked before anything else -- a bad value is a
+    # config error, never another port.
+    user = read_layer(global_config_path())[0]
     try:
-        pinned = talos_ui_record.configured_port(read_layer(global_config_path())[0])
+        pinned = talos_ui_record.configured_port(user)
+        remote = talos_ui_remote.config(user, pinned)
     except ValueError as error:
         sys.exit("settings: %s (%s)" % (error, global_config_path()))
     project = find_project(args.repo)
+    note_remote(project, user)
+    if remote:  # a server a tunnel reaches stays up (#1583)
+        idle = None
     # One dashboard at a time (#1237): a record that passes the gate names a
     # server already listening, so this command points at it and binds nothing
     # -- no adopt, no render, no port. The record's own token rides along, so
@@ -2144,6 +2213,10 @@ def main():
     # the address actually bound below replaces it.
     saved = talos_ui_record.read_bind(saved_path) or {}
     port = args.port or pinned or saved.get("port") or 0
+    if remote and port == remote["port"]:
+        if args.port:
+            sys.exit("settings: dashboard.remote.port must differ from --port")
+        port = 0  # a saved port the remote socket now takes
     try:
         server = Server(("127.0.0.1", port), Handler)
     except OSError as error:
@@ -2161,6 +2234,20 @@ def main():
             sys.exit("settings: cannot listen on 127.0.0.1: %s" % free_error.strerror)
     server.scope = scope
     server.home = home
+    outside = None
+    if remote:
+        try:
+            outside = Server(("127.0.0.1", remote["port"]), Handler)
+        except OSError as error:
+            server.server_close()
+            sys.exit("settings: cannot listen on 127.0.0.1:%d (dashboard.remote.port): %s"
+                     % (remote["port"], error.strerror))
+        outside.gate = talos_ui_remote.Gate(remote)
+        if not outside.gate.openssl:
+            sys.stderr.write("settings: remote: openssl not found\n")
+        outside.scope, outside.home, outside.token, outside.timeout = scope, home, "", 0.2
+        outside.flight_lock = threading.Lock()
+        outside.in_flight, outside.last_request = 0, time.monotonic()
     # A published URL carries port and token together, so the saved token rides
     # only with the port it was published on. If the saved port was taken and we
     # landed on a free one, whatever used to answer the old URL must not be able
@@ -2175,7 +2262,8 @@ def main():
     # Bound and tokened: now the record can name this server. A home we cannot
     # write costs the reuse check and the status line link, not the dashboard.
     try:
-        talos_ui_record.write(record_path, os.getpid(), server.server_port, server.token)
+        talos_ui_record.write(record_path, os.getpid(), server.server_port, server.token,
+                              remote["port"] if remote else None)
     except OSError as error:
         sys.stderr.write("settings: no ui.json record (%s): a second `talos.sh ui` would start "
                          "another server, and the status line cannot link this one\n"
@@ -2202,12 +2290,20 @@ def main():
     open_url(url, args.no_open)
 
     server.last_request = time.monotonic()
+    # One loop for both sockets (#1583): each request on whichever is ready.
+    listening = selectors.DefaultSelector()
+    for one in (server, outside) if outside else (server,):
+        listening.register(one, selectors.EVENT_READ)
     while not closing:
-        server.handle_request()
+        for key, _ in listening.select(server.timeout):
+            key.fileobj.handle_request()
         with server.flight_lock:  # idle: nothing in flight, and none ended lately
             quiet = idle and server.in_flight == 0 and time.monotonic() - server.last_request >= idle
         if quiet:
             closing.append("idle")
+    listening.close()
+    if outside:
+        outside.server_close()
     server.server_close()
     # Stop naming this server only if the record is still ours: one a newer
     # server wrote is theirs to remove.

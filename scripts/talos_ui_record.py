@@ -8,7 +8,8 @@ starting another listener; talos-status.sh reads it to link `dashboard ↗` at t
 live page, and starts `talos.sh ui` when it finds no live record there (#1287);
 the server itself uses it to clean up after itself.
 
-The record is a JSON object: {"pid": int, "port": int, "token": "<hex>"}. It
+The record is a JSON object: {"pid": int, "port": int, "token": "<hex>"}, plus
+"remote_port": int while a dashboard.remote socket is bound (#1583). It
 carries the server's own token so a statusline link opens the page without
 anyone typing anything: the file is private by construction, mode 0600, and
 read() accepts nothing else.
@@ -191,9 +192,13 @@ def _write_private(file_path, payload):
         raise
 
 
-def write(file_path, pid, port, token):
-    """Publish this server's record."""
-    _write_private(file_path, {"pid": pid, "port": port, "token": token})
+def write(file_path, pid, port, token, remote_port=None):
+    """Publish this server's record; `remote_port` names the dashboard.remote
+    socket when one is bound (#1583)."""
+    record = {"pid": pid, "port": port, "token": token}
+    if remote_port:
+        record["remote_port"] = remote_port
+    _write_private(file_path, record)
 
 
 def write_bind(file_path, port, token):
