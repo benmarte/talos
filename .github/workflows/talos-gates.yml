@@ -4,6 +4,8 @@
 # pipeline:blocked); this job posts it as the `talos-gates` status on the PR's
 # head sha. Once the owner adds `talos-gates` to the required checks of the main
 # ruleset, GitHub refuses to merge a PR that skipped a stage, whoever merges it.
+# Require the commit-status context `talos-gates`, not this job's check run
+# (`talos-gates judge`), which a fork PR leaves skipped.
 #
 # Safety: pull_request_target runs this file and scripts/ as they are on the
 # default branch, never the PR's copy, so a PR cannot change the gate that judges
@@ -41,6 +43,10 @@ permissions:
 
 jobs:
   talos-gates:
+    # The check run must not be named talos-gates: a skipped check run counts as
+    # passing, and GitHub matches a required check against check runs and
+    # statuses by name, so a fork PR's skipped run would satisfy the status.
+    name: talos-gates judge
     # Same-repo PRs only; a fork PR (or one whose fork is gone) skips the job.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
