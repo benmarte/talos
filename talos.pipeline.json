@@ -70,5 +70,10 @@
   },
   "pr": {
     "draft": true
+  },
+  "markers": {
+    "trusted_authors": [
+      "benmarte"
+    ]
   }
 }
