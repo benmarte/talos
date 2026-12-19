@@ -356,21 +356,27 @@ _gha_token() {
 
 # _gha_required_checks <owner/name> -- that repo's merge.required_checks, one per
 # line: the checkout's config for the checkout's repo, else the repo's own
-# talos.pipeline.json on its default branch (none when it has no such file).
+# talos.pipeline.json on its default branch. Only a 404 means none; any other
+# failed or unreadable read returns 1, so protect never drops existing checks.
 _gha_required_checks() {
   if [ "$1" = "$(_gha_repo_default)" ]; then
     cfg merge.required_checks
     return 0
   fi
-  gh api "repos/$1/contents/talos.pipeline.json" -H "Accept: application/vnd.github.raw" 2>/dev/null \
-    | python3 -I -c 'import json, sys
-try:
-    c = json.load(sys.stdin).get("merge", {}).get("required_checks") or []
-except Exception:
-    c = []
+  if ! gh api "repos/$1/contents/talos.pipeline.json" -H "Accept: application/vnd.github.raw" \
+      > "$_GHA_TMP/cfg.json" 2> "$_GHA_TMP/cfg.err"; then
+    grep -q 'HTTP 404' "$_GHA_TMP/cfg.err" && return 0
+    printf 'github-app: reading talos.pipeline.json of %s failed: %s\n' "$1" "$(head -n 1 "$_GHA_TMP/cfg.err")" >&2
+    return 1
+  fi
+  python3 -I -c 'import json, sys
+c = (json.load(open(sys.argv[1])).get("merge") or {}).get("required_checks") or []
+if not isinstance(c, list):
+    sys.exit(1)
 for x in c:
     if isinstance(x, str) and x.strip() and "\n" not in x:
-        print(x)'
+        print(x)' "$_GHA_TMP/cfg.json" 2>/dev/null \
+    || { printf 'github-app: talos.pipeline.json of %s is not readable JSON\n' "$1" >&2; return 1; }
 }
 
 # _gha_all_repos -- every repository the app is installed on, one per line, in
@@ -407,8 +413,10 @@ print(len(r))' "$_GHA_TMP/resp" "$_GHA_TMP/repos" 2>/dev/null)"
 _gha_protect_one() {
   local _r="$1" _ans="" _id _out
   [[ "$_r" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { printf 'github-app: skipped %s: not owner/name\n' "$_r" >&2; return 1; }
-  _gha_required_checks "$_r" | python3 -I -c 'import json, sys
-checks = [c for c in sys.stdin.read().split("\n") if c.strip()]
+  _gha_required_checks "$_r" > "$_GHA_TMP/checks" \
+    || { printf 'github-app: skipped %s: its required checks are unknown\n' "$_r" >&2; return 1; }
+  python3 -I -c 'import json, sys
+checks = [c for c in open(sys.argv[2]).read().split("\n") if c.strip()]
 rules = [
     {"type": "deletion"},
     {"type": "non_fast_forward"},
@@ -424,7 +432,7 @@ if checks:
 print(json.dumps({
     "name": sys.argv[1], "target": "branch", "enforcement": "active", "bypass_actors": [],
     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
-    "rules": rules}, indent=2))' "$RULESET_NAME" > "$_GHA_TMP/ruleset.json"
+    "rules": rules}, indent=2))' "$RULESET_NAME" "$_GHA_TMP/checks" > "$_GHA_TMP/ruleset.json"
   printf 'ruleset repo=%s\n' "$_r"
   cat "$_GHA_TMP/ruleset.json"
   if [ "$2" != yes ]; then
