@@ -782,6 +782,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `vcs.provider` | enum | `github` | - | repo |
 | `vcs.repo` | str | derived | `PIPELINE_REPO` | repo |
 | `vcs.token_env` | str | - | - | any |
+| `vcs.token_command` | str | - | - | any |
 | `vcs.commit_author` | str | - | - | any |
 | `vcs.azure.org_url` | str | - | - | repo |
 | `vcs.azure.project` | str | - | - | repo |
@@ -1365,7 +1366,7 @@ Every VCS call goes through [`scripts/pipeline-vcs.sh`](../scripts/pipeline-vcs.
 
 `github` and `github-api` are one REST client with two transports. `github` uses `gh api` when `gh` is on PATH and `gh auth token` succeeds, else curl with a token. `github-api` always uses curl and never calls `gh` (CI, containers).
 
-Token lookup: the variable named by `vcs.token_env`, else `GITHUB_TOKEN`, then `GH_TOKEN`. Export it in the shell; `GH_*` and `GITHUB_*` are never read from a `.env` file. With neither, the client exits 1.
+Token lookup: the variable named by `vcs.token_env`, else `GITHUB_TOKEN`, then `GH_TOKEN`. Export it in the shell; `GH_*` and `GITHUB_*` are never read from a `.env` file. With neither, the client exits 1. With `vcs.token_command` set, Talos fills these variables itself from the command's short-lived token ([Short-lived tokens](#short-lived-tokens)).
 
 A bot token (an Actions `GITHUB_TOKEN`, a GitHub App installation token) has no user of its own: set `issues.assignee` to the login it works for, and `vcs.commit_author` (`Name <email>`) for the author of the commits stages make. See [Talos as a bot](#talos-as-a-bot).
 
@@ -1382,6 +1383,20 @@ The token transport needs `owner/repo`: set `vcs.repo` if the origin remote lack
 - **`next --issue <N>` reads one issue's PR.** The answer for `<N>` depends on that issue and its own PR, so the collect behind it (`pipeline-status-file.sh collect --issue <N>`) makes the list reads and the per-PR reads of `<N>`'s PR only, and its JSON carries `"scope": <N>`. A scoped state is cached apart from the whole one, and the map's snapshot keeps the stored PRs of the other issues. An unscoped `next` still walks every PR, because it has to pick the work.
 
 On a repository with ten open PRs one `next` went from 65 REST calls to 25 and one `next --issue` from 67 to 9. A `state-unavailable` stop names the read that failed and why, `stop reason=state-unavailable detail=<read>:<cause>`, and so does the `run_end` event's `detail`: `list-prs:deadline` (the read phase ran out of its 120 s, or one read did), `list-issues:failed`, `check-approval-sha:auth` (an HTTP 401 or 403), `list-prs:invalid` (an answer that was not the JSON expected). A rate limit is no stop: it is the wait above.
+
+### Short-lived tokens
+
+`vcs.token_command` (any provider, default unset) lets agents act as a separate identity, such as a GitHub App installation, a GitLab project access token or an Azure DevOps service principal, instead of the operator's own login. Its value is a shell command that prints a token on its first stdout line and, optionally, the token's expiry as epoch seconds on the second.
+
+- Talos runs it and keeps the answer in `${XDG_RUNTIME_DIR:-~/.cache}/talos/token/` (a directory of mode 0700, a file of mode 0600, one per command and repository, so a command set in the user-level config never hands one repository another's token), reusing it until 5 minutes before the expiry, or for 50 minutes when the command printed none. `talos.sh run --stop` removes this repository's file; after a soft stop (no `--now`) the pass still running may fetch and cache a fresh token before it ends, so run `run --stop` again once it has ended to leave none.
+- Every `pipeline-vcs.sh` call sets `GH_TOKEN`, `GITHUB_TOKEN` and the variable `vcs.token_env` names to the token; `gh` prefers `GH_TOKEN` to its stored login. On GitLab or Azure DevOps set `vcs.token_env` to the variable that provider's CLI reads (`GITLAB_TOKEN` for `glab`, `AZURE_DEVOPS_EXT_PAT` for `az devops`), since otherwise only the GitHub variables carry the token.
+- Every stage `pipeline-agent.sh` starts gets the same variables, plus `GH_CONFIG_DIR` at an empty directory, so the operator's stored `gh` login is not visible inside the stage.
+- HTTPS pushes from a stage use `talos.sh git-credential` as the credential helper for the provider host (the `origin` remote's host when it is an `https` URL, else `github.com`, `gitlab.com` or `dev.azure.com`): it answers `username=x-access-token` and the token for that host and nothing for any other. It is set for the stage's processes only, as `credential.https://<host>.helper` entries appended to `GIT_CONFIG_COUNT` after an empty entry that clears inherited helpers for that host; the operator's git config is never written.
+- A command that exits non-zero or prints no token makes the verb exit 1 with `reason=token-command-failed` on stderr (a stage does not start); Talos never falls back to the stored login. The command's stderr is dropped, and the token is never printed, logged or written to an event.
+
+A GitHub App installation token is a bot token: `current-user` is refused, so under `issues.assignee: self` with no `identity.name` `next` and `run` stop `identity-refused`. Set `issues.assignee` to the login the agents work for, and `vcs.commit_author` for the author of their commits, as [Talos as a bot](#talos-as-a-bot) describes. `vcs.token_command` decides which identity calls the API and pushes; `vcs.commit_author` decides whose name the commits carry.
+
+Unset, nothing changes: same transport, same login, no helper, no extra variables.
 
 ### Running in a Claude Code cloud session
 
@@ -1738,7 +1753,7 @@ Identity, resolved once per run: `issues.assignee` when it names a login, else `
 
 #### Talos as a bot
 
-A bot token (an Actions `GITHUB_TOKEN`, a GitHub App installation token) has no user: `current-user` is refused (exit 3) and a bot cannot be an assignee.
+A bot token (an Actions `GITHUB_TOKEN`, a GitHub App installation token) has no user: `current-user` is refused (exit 3) and a bot cannot be an assignee. Export it as the shell's token, or have `vcs.token_command` fetch a short-lived one ([Short-lived tokens](#short-lived-tokens)); the settings below apply either way.
 
 - **Claims.** Set `issues.assignee` to the login whose issues the bot works on, such as `alice`. That login is "me" for claiming and routing with no `current-user` lookup: `next` and `run` act on issues assigned to `alice` and leave the rest alone, as they do for a token's own user. **Behaviour change (#1592):** with `issues.assignee: self`, no `identity.name` and a refused `current-user`, `next` and `run` stop with `stop reason=identity-refused fix=issues.assignee` before any read or dispatch; before, claiming turned off and every operator's issues routed. `identity.name` set skips the stop (it is the login `self` means), and file mode, which has no lookup to refuse, keeps claiming off as before. `talos.sh claim <N>` answers `claim=off reason=identity-refused`.
 - **Commit author.** `vcs.commit_author: "agents[bot] <1+agents[bot]@users.noreply.github.com>"` makes every commit a stage makes in its worktree (the agent's own commits and `pipeline-worktree.sh checkpoint`) carry that author and committer, exported by `pipeline-agent.sh` as `GIT_AUTHOR_*` and `GIT_COMMITTER_*`. Each commit also gets `Co-authored-by: <login> <<id>+<login>@users.noreply.github.com>` for the `issues.assignee` login (`self`: `identity.name`, else the `current-user` login), the id read by `pipeline-vcs.sh user-id <login>` (`GET users/<login>`; GitHub and GitHub-API only), so the work still counts for that person. The trailer comes from a `commit-msg` hook in `<git dir>/talos-hooks`, set as `core.hooksPath` for the stage's processes only (through `GIT_CONFIG_COUNT`); it runs the repository's own hook of the same name first and forwards every other hook unchanged. `git commit --no-verify` skips hooks, so such a commit has no trailer. When the repository's hooks directory (`git rev-parse --git-path hooks`) is not one absolute, existing directory, the stage sets no `core.hooksPath`, leaves the hooks as they are and adds no trailer, but still sets the author. A value not shaped `Name <email>` leaves the author as it was; an id that cannot be read (another provider, a failed call, `issues.assignee: none`) leaves the trailer out; each prints one stderr line. Unset, commits keep today's author.
@@ -2914,6 +2929,7 @@ A terminal wrapper that puts a `PermissionRequest` hook on `claude` (cmux does, 
 
 - `github: no authenticated gh CLI and GITHUB_TOKEN or GH_TOKEN required`: run `gh auth login` or export a token (`vcs.token_env` names another variable).
 - `github: cannot determine the repository (set vcs.repo)`: the token transport cannot read the git remote; set `vcs.repo` to `owner/repo`.
+- `reason=token-command-failed` (from a `pipeline-vcs.sh` verb, a stage start or `talos.sh git-credential`): `vcs.token_command` exited non-zero or printed no token on its first line. Its stderr is dropped, so run the command by hand to see why; Talos does not fall back to your `gh` login ([Short-lived tokens](#short-lived-tokens)).
 - Board updates fail: warnings by design, not a stop. `bash scripts/bootstrap-board.sh` adds a missing Status option (idempotent). With `gh`, Projects v2 needs the `project` scope (`gh auth refresh -s project`); check `board.project_number` and `board.owner`.
 - `talos:board-unverified` on stdout: a missing Status option, an API error or the item-page cap (`TALOS_BOARD_MAX_PAGES`, default 50) skipped the update. The run continues.
 - `pipeline-status: the board needs GitHub GraphQL, which this session refuses (HTTP 403); move skipped`: the run is in a Claude Code cloud session, where the board cannot be moved. The run continues; `board.enabled: false` drops the warning. See [Running in a Claude Code cloud session](#running-in-a-claude-code-cloud-session).
