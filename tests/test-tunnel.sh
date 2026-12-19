@@ -17,6 +17,7 @@ echo "cloudflared $*" >> "$CF_LOG"
 case "$1 $2" in
   "tunnel login") : > "$HOME/.cloudflared/cert.pem" ;;
   "tunnel list") cat "$CF_LIST" 2>/dev/null || echo '[]' ;;
+  "tunnel delete") exit "${FAKE_DELETE:-0}" ;;
   "tunnel create") printf '[{"id": "0f1e2d3c-aaaa-bbbb-cccc-111122223333", "name": "%s"}]\n' "$3" > "$CF_LIST" ;;
 esac
 TALOS_cfStubR7kQ2mWx9v
@@ -41,7 +42,7 @@ export PATH="$STUB:$PATH" FAKE_JWT=403 FAKE_WRITE=404 FAKE_PUBLIC="302 https://a
 tun() {
   local e=()
   while [[ "${1:-}" == *=* ]]; do e+=("$1"); shift; done
-  OUT="$(cd "$SANDBOX" && env "${e[@]}" bash "$TALOS" "$@" 2>&1 </dev/null)"; RC=$?
+  OUT="$(cd "$SANDBOX" && env ${e[@]+"${e[@]}"} bash "$TALOS" "$@" 2>&1 </dev/null)"; RC=$?
 }
 SETUP=(tunnel setup dash.example.com --team acme --email owner@example.com)
 remote_of() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])).get("dashboard", {}); print(json.dumps([d.get("port"), d.get("remote")]))' "$UF" 2>&1; }
@@ -88,13 +89,20 @@ tun doctor
 assert_contains "$OUT" "verify ingress ok" "AC6 doctor includes the verify lines when dashboard.remote is set"
 
 # ── AC5: remove drops the rule and dashboard.remote and deletes the tunnel ───
+tun FAKE_DELETE=1 tunnel remove
+assert_eq_ctx 1 "$RC" "AC5 remove exits 1 when the tunnel delete fails" "$OUT"
+: > "$CF_LOG"
 tun tunnel remove
 assert_eq_ctx 0 "$RC" "AC5 remove exits 0" "$OUT"
 assert_eq "[7410, null]" "$(remote_of)" "AC5 remove drops dashboard.remote from the user file"
 assert_not_contains "$(cat "$CFG" 2>/dev/null)" "dash.example.com" "AC5 remove drops the hostname rule from config.yml"
-assert_eq "2" "$(ls "$CFD"/config.yml.bak-* 2>/dev/null | wc -l | tr -d ' ')" "AC5 remove keeps a backup of config.yml"
+assert_eq "3" "$(ls "$CFD"/config.yml.bak-* 2>/dev/null | wc -l | tr -d ' ')" "AC5 remove keeps a backup of config.yml"
 assert_contains "$(cat "$CF_LOG" 2>/dev/null)" "cloudflared tunnel delete talos-dash" "AC5 remove calls cloudflared tunnel delete"
 tun doctor
 assert_not_contains "$OUT" "verify " "AC6 doctor prints no verify line when dashboard.remote is unset"
+tun "${SETUP[@]}" --aud AUD1
+rm -f "$CF_LIST"
+tun FAKE_DELETE=1 tunnel remove
+assert_eq_ctx 0 "$RC" "AC5 remove exits 0 when the tunnel is already deleted" "$OUT"
 
 finish
