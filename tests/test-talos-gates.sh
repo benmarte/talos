@@ -79,12 +79,17 @@ wf_faults() {
   grep -Eq '^[[:space:]]*statuses:[[:space:]]*write' <<<"$t" || echo no-statuses-write
   grep -Eq '^[[:space:]]*(contents|pull-requests):[[:space:]]*write|write-all' <<<"$t" && echo write-perm
   grep -Eq 'context=talos-gates' <<<"$t" || echo no-context
+  grep -Eq '^[[:space:]]*if:[[:space:]]*github\.event\.pull_request\.head\.repo\.full_name[[:space:]]*==[[:space:]]*github\.repository[[:space:]]*$' <<<"$t" || echo posts-for-forks
+  awk '/state=pending/ && !p {p=NR} /git[[:space:]]+fetch/ && !f {f=NR} END {exit !(p && f && p < f)}' <<<"$t" || echo late-pending
+  grep -Eq '^[[:space:]]*if:[[:space:]]*failure\(\)' <<<"$t" || echo no-failure-post
 }
 assert_eq "" "$(wf_faults "$WF")" "AC5 the workflow: pull_request_target only, no PR head checkout, statuses write only, context talos-gates"
 FIX="$SANDBOX/wf.yml"
 for bad in 's/pull_request_target:/pull_request:/' 's/statuses: write/statuses: read/' \
   's/contents: read/contents: write/' 's/context=talos-gates/context=x/' \
-  's|persist-credentials: false|ref: ${{ github.event.pull_request.head.sha }}|'; do
+  's|persist-credentials: false|ref: ${{ github.event.pull_request.head.sha }}|' \
+  's/full_name == github.repository/full_name != github.repository/' \
+  's/state=pending/state=success/' 's/if: failure()/if: success()/'; do
   sed "$bad" "$WF" > "$FIX"
   [ -n "$(wf_faults "$FIX")" ] && pass "AC5 control: $bad is caught" || fail "AC5 control: $bad is caught" "no fault"
 done
