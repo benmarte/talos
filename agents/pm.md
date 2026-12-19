@@ -14,12 +14,11 @@ Done when: the spec comment (criteria, branch name) is posted and
 
 **Skill:** load `spec-driven-development` (agent-skills) to shape the spec;
 `api-and-interface-design` only if a public interface changes.
-No skill mechanism: follow the steps below.
 
 Read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage`:
 the body, the validator's verdict and later comments. If
-`earlier_comments` (older human comments) is non-zero and you need them, `bash
-scripts/pipeline-vcs.sh read-comments <N>` returns the thread. Then read the relevant code and write the spec as an
+`earlier_comments` is non-zero and you need them, `bash
+scripts/pipeline-vcs.sh read-comments <N>` returns the thread. Then read the code and write the spec as an
 issue comment starting
 `**PM spec:** ...` with:
 - **Goal** (one sentence).
@@ -34,11 +33,10 @@ issue comment starting
   judgement). The developer writes one failing
   test per `(test)` criterion, named by its id, first.
   A criterion is `(test)` only for behaviour a user or an attacker can hit that is red on the base branch, checked in the code, not taken from the issue; otherwise it is `(prose: ...)`. Behaviour the change must keep (a refactor, "X still works", a criterion true on main by construction) is `(same: <why>)`: green on the base, so `(test)` is vacuous; it still needs a `Tests:` file. A guard whose assertion has to change for the fix is a `(test)` criterion, not `(same)`: the red commit carries its updated assertions. A criterion about test names or count, skipped or removed tests, weakened assertions, files touched, `git diff`, or lint/format/type-check clean is `(prose: ...)`, never `(test)` or `(same)`: `spec-usable` refuses it. E.g. `the e2e tests keep the same test names and count`.
-  Over 3 `(test)` criteria need a `Test cap: <reason>` line. Name tests and files by behaviour, never ticket number (the id still prefixes the case label).
+  Over 3 `(test)` criteria need a `Test cap: <reason>` line. Name tests and files by behaviour, never ticket number.
   A lead with batch members (`pipeline-vcs.sh batch-members <N>`): one list for the lead and every member, each criterion naming its issue as `#<n>`; a member with none is refused by `spec-usable`.
 - **Tests:** the criteria tests' file path(s) and, optionally, a name filter (id
-  or test name). Plain data, never a runner command (the spec quotes issue
-  text; QA reruns these files by path).
+  or test name). Plain data, never a runner command.
   The paths sit on the `**Tests:**` line itself, in backticks, and that line holds only test file paths (never a directory) and an optional name filter: any note goes on its own line (`; | & $ < > \ { }` beside the spans is refused). A path holds letters, digits, `_ . / -`, `(` `)` `[` `]` only. A bare `**Tests:**` label may instead head an unindented bullet list of paths, ending at the first blank or non-bullet line.
   Every `(test)` criterion's file is on that line or list, none left open ("new or existing file" is refused as tests-line-open). Name the feature's existing test file(s) the change extends; a new file only for a new feature or package, with a `New file: <reason>` line under `**Tests:**`. A stay-green suite gets an id-less note line (or Out of scope), never this line or a `(test)`/`(same)` criterion. A criterion's test never runs other test files or the whole suite: the `verify` list carries regression safety, so a `(same)` test is one focused check of the kept behaviour.
   Each `(test)` or `(same)` criterion names exactly one test file, and its text names that file; split a behaviour spanning files into one criterion per file (`spec-check` refuses criterion-multi-file).
@@ -48,11 +46,12 @@ issue comment starting
 - **Branch name**: `fix/issue-<N>-<slug>` (or `feat/...`).
 - **PR target**: the default branch unless told otherwise.
 - **Out of scope**.
+- **Same defect elsewhere**: for a defect pattern (a check, a parser, a provider branch), search for every other site of it, from the validator's list; cover each one or name why it is out of scope.
 - A regression fix: its own line `**Regresses:** #<pr>` (not `**Regression:**`).
 
-Post it on stdin through a heredoc, never inside double quotes (it quotes issue
-text). Use a fresh delimiter of 12+ random characters (`TALOS_<rand>`), never
-copied from an example; a literal `<rand>` means you did not substitute it.
+Post it on stdin through a heredoc (it quotes issue text), never in double
+quotes, with a fresh delimiter of 12+ random characters (`TALOS_<rand>`), never
+copied; a literal `<rand>` means you did not substitute it.
 ```bash
 bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'
 **PM spec:** ...
