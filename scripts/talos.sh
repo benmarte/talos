@@ -541,7 +541,7 @@
 #         A dispatch or merge answer with execution.orchestrator: llm outside `run`
 #         whose lease has no live holder process (TALOS_LEASE_PID unset or dead,
 #         see Lease) carries `warn reason=lease-holder-unset` beside the answer.
-# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved config-invalid identity-refused
+# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved config-invalid identity-refused identity-unavailable
 #   stop: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts
 #         max-total-dispatches budget-exceeded record-failed context-budget duplicate-pr
 #         threat-unresolved config-invalid identity-refused (#1592: `fix=issues.assignee`,
@@ -549,6 +549,8 @@
 #         (exit 2 for usage; exit 0 for context-budget and duplicate-pr; else 1)
 #   warn: context-unknown lease-holder-unset
 #   wait: draft ci human-merge spec-stamp-unread blocked owner lease none dependency batched cap unassigned
+#         identity-unavailable (#1605: the current-user lookup failed transiently
+#         under issues.assignee self, retry_after_s=60, before any read)
 #
 # map     The project map (#614): one self-contained HTML page for this repository
 #         and the registry of every repository rendered under TALOS_HOME, from
@@ -632,7 +634,7 @@
 #         holds it, read the assignees back, and give it up if a lower login also
 #         claimed it: `claim=taken|owned owner=<me>` | `claim=lost owner=<login>` |
 #         `claim=unclaimed reason=not-assignable` | `claim=off reason=<disabled|
-#         assignee-none|identity-unresolved|identity-refused>`.
+#         assignee-none|identity-unresolved|identity-refused|identity-failed>`.
 #
 # run     The deterministic orchestrator: loop `next`, act, call `done`. Prompts come
 #         from `prompt` and go through `pipeline-agent.sh <role> -` on stdin. The
@@ -825,12 +827,14 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
 #         config-base-unfetchable config-base-mismatch (#1219: before any stage)
 #         identity-refused (#1592: `fix=issues.assignee`, before any stage) (exit 1; 2 for usage),
+#         `stop action=wait reason=identity-unavailable retry_after_s=60` (#1605: a failed
+#         current-user lookup under issues.assignee self, before any stage; exit 0),
 #         and with exit 0 stop-requested iterations-exhausted stage-blocked
 #         qa-fail-unchanged-head spec-unusable fix-round-unchanged-head
 #         checkout-return-failed same-verdict-same-head qa-flaky issue-closed (#1057: the
@@ -1212,7 +1216,8 @@ _talos_help_text() {
                                      owner=<me> | claim=lost owner=<login> |
                                      claim=unclaimed reason=not-assignable |
                                      claim=off reason=<disabled|assignee-none|
-                                     identity-unresolved|identity-refused>
+                                     identity-unresolved|identity-refused|
+                                     identity-failed>
   run [--issue <N>] [--max-iterations <n>]
                                      the deterministic orchestrator (the default:
                                      the playbook starts it once): loops `next`, dispatches
@@ -5218,11 +5223,16 @@ _talos_ids() {
 # _talos_sweep_scope: sets _SCOPE from $_issues, the issues sweep acts on (#1075).
 # `-` is all of them (claiming off, or a provider with no assignees); with claiming
 # on it is `,<n>,<m>,`, the operator's own (the rule of collect: pipeline-next.py
-# sweep-scope). A failed assignee read is `,` (none) and `assignees-unlisted`.
+# sweep-scope). A failed assignee read is `,` (none) and `assignees-unlisted`; a
+# failed `current-user` lookup (#1605) is `,` and `identity-unavailable`.
 _talos_sweep_scope() {
   _SCOPE="-"
   talos_claim_resolve
-  case "${TALOS_CLAIM_STATE:-}" in on:?*) : ;; *) return 0 ;; esac
+  case "${TALOS_CLAIM_STATE:-}" in
+    on:?*) : ;;
+    off:identity-failed) _SCOPE=","; _talos_warn identity-unavailable; return 0 ;;
+    *) return 0 ;;
+  esac
   _talos_run_capture scope python3 -I "$SCRIPT_DIR/pipeline-next.py" sweep-scope \
     --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --me "${TALOS_CLAIM_STATE#on:}" <<< "$_issues"
   if [ "$_RC" -eq 0 ] && [[ "$_OUT" =~ ^(-|,([0-9]+,)*)$ ]]; then
@@ -7806,10 +7816,20 @@ else:
 # identity.name (a bot token: an Actions GITHUB_TOKEN, a GitHub App token),
 # stop with the fix named, `stop reason=identity-refused fix=issues.assignee`,
 # instead of routing every operator's issues. A lookup that is not possible
-# (file mode) is not refused: claiming stays off as before.
+# (file mode) is not refused: claiming stays off as before. A lookup that failed
+# transiently (exit 4, #1605) ends the verb on a retryable wait in its <mode>'s
+# shape (next|run, the _talos_rate_wait shapes), exit 0.
 _talos_claim_identity_check() {
+  local _w="action=wait reason=identity-unavailable retry_after_s=60"
   talos_claim_resolve
   [ "${TALOS_CLAIM_STATE:-}" != "off:identity-refused" ] || _talos_stop "identity-refused fix=issues.assignee"
+  [ "${TALOS_CLAIM_STATE:-}" = "off:identity-failed" ] || return 0
+  case "$1" in
+    next) : > "$_TALOS_OUT"; _talos_emit_next_wait "$_w" ;;
+    *) _talos_emit stop "$_w" ;;
+  esac
+  _talos_flush
+  exit 0
 }
 
 # _talos_claim_one <issue>: claim the issue for this operator. Sets
@@ -7860,7 +7880,7 @@ _talos_claim_one() {
 
 # claim <issue>: the verb. One line: claim=taken|owned owner=<me>,
 # claim=lost owner=<login>, claim=unclaimed reason=not-assignable, or
-# claim=off reason=<disabled|assignee-none|identity-unresolved|identity-refused>; stop
+# claim=off reason=<disabled|assignee-none|identity-unresolved|identity-refused|identity-failed>; stop
 # reason=claim-unreadable|claim-release-failed (exit 1) when the assignees
 # cannot be read or a lost tie cannot be released.
 _talos_claim() {
@@ -7960,7 +7980,7 @@ _talos_next() {
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh
   # The flow (#1354) is judged before any read or dispatch: one reason line.
   _talos_flow_check || _talos_stop "$_TALOS_FLOW_STOP"
-  _talos_claim_identity_check
+  _talos_claim_identity_check next
   _TALOS_RL_MODE=next
   # The repo-wide, slow-changing reads (#1208): this pass asks pipeline-vcs.sh to
   # reuse the assignee map, the needs-owner listing and the base branch's
@@ -9423,8 +9443,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   _talos_run_pidfile write
   # The claim identity (#560), resolved once for the whole run: every `next`,
   # collect and claim below inherits it through TALOS_CLAIM_STATE. A refused
-  # lookup under `self` stops here (#1592).
-  _talos_claim_identity_check
+  # lookup under `self` stops here (#1592); a failed one waits (#1605).
+  _talos_claim_identity_check run
   # The collected state is read once per state inside this run (#554).
   TALOS_COLLECT_CACHE="$_CFG_CACHE_DIR/collect.cache"; export TALOS_COLLECT_CACHE
   # The repo-wide, slow-changing reads (#1208): every `next`, collect and
