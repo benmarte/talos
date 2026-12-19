@@ -82,6 +82,11 @@ assert_contains "$log" "[work-item] [update] [--id] [5] [--state] [Done]" "AC5 t
 assert_contains "$(printf '%s\n' "$log" | grep '^AZ BODY:')" '"value": "bug"' "AC5 the pipeline:* tags are stripped"
 unset STUB_AZURE_WORKITEM_TAGS
 
+# Agile/CMMI: with board.azure_states.done unset the state is the team board's.
+STUB_AZURE_BOARD_COLUMNS='{"value": [{"name": "Done", "stateMappings": {"Product Backlog Item": "Closed"}}]}' \
+  run none close-issue 5 "merged"
+assert_contains "$log" "[--state] [Closed]" "close-issue takes the done state from the team board's Done column"
+
 printf '# a heading\n' > body.md
 run convert create-issue "A title" body.md
 assert_eq 1 "$rc" "AC3 create-issue exits non-zero when the conversion fails"
