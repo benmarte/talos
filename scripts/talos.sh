@@ -1389,7 +1389,12 @@ _talos_help_text() {
                                      each gate's reviews, blocks and first-pass
                                      rate, stop reasons, tokens and duration per
                                      stage and model, with the issues behind each.
-                                     Writes nothing, calls no provider
+                                     Writes nothing and calls no provider, except
+                                     that without --json and with filed proposals
+                                     it then says whether each landed one's figure
+                                     got better or worse, and files a revert
+                                     proposal for worse; retro.every_merges: N
+                                     makes run do that every N merges
   retro --propose [--since YYYY-MM-DD] [--dry-run]
                                      with retro.propose true: a model proposes at
                                      most three changes from that report; the
@@ -8440,9 +8445,10 @@ _talos_test_audit() {
 # it needs no runner CLI (#907), and it makes no scratch directory of its own.
 # retro --propose [--since D] [--dry-run] (#1556) runs a model and files proposal
 # issues: pipeline-retro.sh's, which checks retro.propose first. It does not
-# relax the runner check for the model run.
+# relax the runner check for the model run. Plain `retro` then compares the filed
+# proposals that landed (#1611), only when the ledger exists; --json never does.
 _talos_retro() {
-  local _a
+  local _a _sd
   for _a in "$@"; do
     [ "$_a" = --propose ] || continue
     [ -f "$SCRIPT_DIR/pipeline-retro.sh" ] && [ -f "$SCRIPT_DIR/pipeline-events.sh" ] \
@@ -8451,7 +8457,11 @@ _talos_retro() {
   done
   export TALOS_PROFILE_RUNNER_OPTIONAL=1
   [ -f "$SCRIPT_DIR/pipeline-events.sh" ] && [ -f "$SCRIPT_DIR/talos_events.py" ] || _talos_stop scripts-missing
-  exec bash "$SCRIPT_DIR/pipeline-events.sh" retro "$@"
+  case " $* " in *" --json "*) exec bash "$SCRIPT_DIR/pipeline-events.sh" retro "$@" ;; esac
+  bash "$SCRIPT_DIR/pipeline-events.sh" retro "$@" || exit $?
+  _sd="$(_talos_state_dir 2>/dev/null)" && [ -f "$_sd/retro-proposals.jsonl" ] || exit 0
+  [ -f "$SCRIPT_DIR/pipeline-retro.sh" ] || _talos_stop scripts-missing
+  exec bash "$SCRIPT_DIR/pipeline-retro.sh" compare
 }
 
 # _talos_dashboard <ui|settings> [args...]: the one launcher of the served
@@ -8689,6 +8699,11 @@ print(last)' "$_TALOS_OUT" 2>/dev/null)"
   # The run_end event, before the render so the map reads it. Best effort, silent.
   [ -z "$_end" ] || [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "$_end" ${_TALOS_RUN_ISSUE:+--issue "$_TALOS_RUN_ISSUE"} >/dev/null 2>&1 || :
+  # retro.every_merges (#1611): the retro in the run's own call path, only for a
+  # run that ended on a stop line (never one that continues). Best effort, on
+  # stderr, so the run's stdout and exit code stay as they are.
+  [ -z "$_end" ] || [ ! -f "$SCRIPT_DIR/pipeline-retro.sh" ] \
+    || bash "$SCRIPT_DIR/pipeline-retro.sh" every-merges </dev/null >&2 || :
   # observers (#1341): no observer stays open past the run that started it.
   [ ! -f "$SCRIPT_DIR/pipeline-observers.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-observers.sh" sweep ${_TALOS_RUN_ISSUE:+"$_TALOS_RUN_ISSUE"} >/dev/null 2>&1 || :

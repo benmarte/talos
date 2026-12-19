@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # pipeline-retro.sh -- `talos.sh retro --propose` (#1556, step 4 of #1383): the
 # retro report turned into at most three proposal issues that a person approves
-# or closes.
+# or closes; and the comparison of such a proposal's figure after it landed
+# (#1611).
 #
 # Usage: pipeline-retro.sh propose [--since YYYY-MM-DD] [--dry-run]
+#        pipeline-retro.sh compare
+#        pipeline-retro.sh every-merges
 #
-# Off unless the repository's talos.pipeline.json sets `retro.propose: true`:
-# with it unset or false the verb prints one line naming the key and exits 1,
-# before it runs a model, reads the provider or writes anything.
+# `propose` is off unless the repository's talos.pipeline.json sets
+# `retro.propose: true`: with it unset or false the verb prints one line naming
+# the key and exits 1, before it runs a model, reads the provider or writes
+# anything.
 #
 # The run, in order:
 #   1. the report: `pipeline-events.sh retro --json [--since]`. Its figures are
-#      named `merged`, `fix_rounds_per_merged_pr`, `gates.<gate>.<figure>`,
+#      named by talos_events.report_figures: `merged`,
+#      `fix_rounds_per_merged_pr`, `gates.<gate>.<figure>`,
 #      `stop_reasons.<reason>`, `stages.<stage>.<model>.<tokens|duration_s>` and
 #      `finding_causes.<cause>`; a figure with no value (unrecorded) is not
 #      offered. The report's issues are the union of every figure's issues.
@@ -39,8 +44,9 @@
 #      and the model's change, control characters removed, cut to 2000
 #      characters and fenced so no mention or link in it renders. Each filed
 #      issue appends one line to <talos state dir>/retro-proposals.jsonl:
-#      {"issue", "cause", "figure", "value", "ts"} (issue null when the
-#      provider's answer held no number). A failed filing stops the run, exit 1.
+#      {"issue", "cause", "figure", "value", "merged", "ts"} (issue null when
+#      the provider's answer held no number; merged the report's count). A failed
+#      filing stops the run, exit 1.
 #
 # --dry-run runs 1-5 and prints each surviving proposal (title and body); it
 # files nothing and writes no ledger.
@@ -48,6 +54,21 @@
 # Output: `retro-propose: filed #<n> <title>` per filed issue (or
 # `retro-propose: would file: <title>` and the body, indented, with --dry-run),
 # then `retro-propose: filed=<n> dropped=<n>` (`would_file=` with --dry-run).
+#
+# `compare` (no model; `talos.sh retro` runs it after the report when the ledger
+# exists) prints one `retro-compare:` line per ledger proposal not compared yet.
+# A proposal lands with its issue's first `merged` event and is due once 10 other
+# PRs merged after that. Its recorded value is then compared with the same figure
+# over the events later than the landing: better, worse or no difference (within
+# 10%). A count is compared per merged PR. A better stands only when reverts plus
+# fix-forwards per PR did not rise (the one provider read). Worse files a revert
+# proposal, which a person approves or closes. Each comparison appends
+# {"compared", "result", "before", "after", "revert_issue", "ts"} to the ledger.
+#
+# `every-merges` (run by `talos.sh run` as it ends): with `retro.every_merges`
+# unset or not a positive integer, nothing. Else, once that many merges landed
+# since the last time (<state dir>/retro-last.json), `compare`, then `propose`
+# when `retro.propose` is true.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -56,12 +77,274 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 unset TALOS_PROFILE_RUNNER_OPTIONAL
 
 _usage() {
-  echo "Usage: pipeline-retro.sh propose [--since YYYY-MM-DD] [--dry-run]" >&2
+  echo "Usage: pipeline-retro.sh propose [--since YYYY-MM-DD] [--dry-run] | compare | every-merges" >&2
   exit 2
 }
 
-[ "${1:-}" = propose ] || _usage
-shift
+# The reads dispatch nothing, so like plain `retro` they may run with no runner
+# CLI on PATH; the model run itself resolves its profile as any stage does.
+_config() { TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$SCRIPT_DIR/pipeline-config.sh" "$1" 2>/dev/null; }
+_events() { TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$SCRIPT_DIR/pipeline-events.sh" "$@"; }
+_state() {
+  state_dir="$(_talos_state_dir)" || { echo "retro: the Talos state dir is unavailable (not a git repo?)" >&2; exit 1; }
+}
+_scratch() {
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-retro.XXXXXX" 2>/dev/null)" || tmp=""
+  [ -n "$tmp" ] && [ -d "$tmp" ] || { echo "retro: no scratch directory" >&2; exit 1; }
+  trap 'rm -rf "${tmp:?}"' EXIT
+}
+
+# _ledger_add META KEY -- append the record in META to the ledger, holding under
+# KEY the number of the issue in create-issue's answer (stdin; null with none),
+# and print that number: an id/number field (Azure prints the work item's JSON),
+# else the last .../issues/<n> or .../edit/<n> in a URL, else a bare number.
+_ledger_add() {
+  python3 -I -B -c '
+import json, os, re, sys, time
+meta, key, ledger = sys.argv[1:4]
+text = sys.stdin.read()
+num = None
+try:
+    d = json.loads(text)
+    num = d.get("number", d.get("id")) if isinstance(d, dict) else None
+except ValueError:
+    found = re.findall(r"/(?:issues|edit)/(\d+)", text) or re.findall(r"^\s*(\d+)\s*$", text, re.M)
+    num = int(found[-1]) if found else None
+if not (isinstance(num, int) and not isinstance(num, bool)):
+    num = None
+with open(meta, encoding="utf-8") as fh:
+    rec = json.load(fh)
+rec = {key: num, **rec, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+fd = os.open(ledger, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(rec) + "\n")
+print("" if num is None else num)
+' "$1" "$2" "$state_dir/retro-proposals.jsonl"
+}
+
+_ledger_failed() {
+  echo "retro: the ledger could not be written: $state_dir/retro-proposals.jsonl" >&2
+  exit 1
+}
+
+# compare: python works out each proposal's line (c.<i>.out), its ledger record
+# (c.<i>.meta) and a revert proposal (c.<i>.title, c.<i>.body); the loop below
+# files and records them one at a time.
+_compare() {
+  local i out n
+  _state
+  [ -f "$state_dir/retro-proposals.jsonl" ] || return 0
+  _scratch
+  python3 -I -B - "$tmp" "$state_dir/retro-proposals.jsonl" "$SCRIPT_DIR" <<'PYEOF' || exit 1
+import json, os, subprocess, sys
+tmp, ledger, scripts_dir = sys.argv[1:4]
+sys.path.insert(0, scripts_dir)
+import talos_events
+from talos_events import num, number
+
+AFTER = 10   # other PRs merged after the landing before a proposal is due
+BAND = 0.1   # a change within this share of the value before is no difference
+
+records = list(talos_events.read_events(ledger))
+done = {r.get("compared") for r in records if "compared" in r}
+todo = [r for r in records if "compared" not in r and isinstance(r.get("figure"), str)
+        and (num(r.get("issue")) is None or r["issue"] not in done)]
+if not todo:
+    sys.exit(0)
+
+
+def read(script, *args):
+    """The script's JSON answer, or None when the read fails."""
+    try:
+        p = subprocess.run(["bash", os.path.join(scripts_dir, script), *args], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True,
+                           env=dict(os.environ, TALOS_PROFILE_RUNNER_OPTIONAL="1"))
+        return json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+merges = read("pipeline-events.sh", "retro", "--merges")
+if merges is None:
+    sys.exit("retro: the events log could not be read; nothing compared")
+
+
+def around(landing):
+    """The PRs first merged before and after the landing's, oldest first."""
+    first = {}
+    for m in merges:
+        first.setdefault(m["pr"], m["ts"])
+    first.pop(landing["pr"], None)
+    return ([p for p in first if first[p] < landing["ts"]], [p for p in first if first[p] > landing["ts"]],
+            first)
+
+
+def rose(before, after, first):
+    """Whether reverts plus fix-forwards per PR of the AFTER PRs merged after the
+    landing are above those of the up-to-AFTER merged just before it; None when
+    the provider could not be read."""
+    before, after = before[-AFTER:], after[:AFTER]
+    known = set(before + after)
+    since = min(first[p] for p in known)[:10]
+    lists = [read("pipeline-vcs.sh", verb, "--since", since)
+             for verb in ("list-default-commits", "list-regresses")]
+    if not all(isinstance(l, list) and all(isinstance(e, dict) for e in l) for l in lists):
+        return None
+    hits = (talos_events.reverted(lists[0], known), talos_events.fixed_forward(lists[1], known))
+
+    def rate(prs):
+        return sum(p in h for h in hits for p in prs) / len(prs) if prs else 0
+
+    return rate(after) > rate(before)
+
+
+def value_of(report, figure):
+    """The figure's value in a report: 0 for a stop reason or cause that its
+    recorded list lacks, None when unrecorded."""
+    found = talos_events.report_figures(report).get(figure)
+    if found:
+        return found["value"]
+    for name in ("stop_reasons", "finding_causes"):
+        if figure.startswith(name + ".") and report.get(name):
+            return 0
+    return None
+
+
+def clean(v):
+    return "".join(c for c in str(v) if c.isprintable())
+
+
+def shown(v):
+    return json.dumps(round(float(v), 4))
+
+
+count = 0
+
+
+def emit(line, meta=None, title=None, body=None):
+    global count
+    count += 1
+    base = os.path.join(tmp, "c.%d." % count)
+    for ext, text in (("out", line + "\n"), ("meta", meta and json.dumps(meta)), ("title", title), ("body", body)):
+        if text:
+            with open(base + ext, "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+
+for rec in todo:
+    issue, figure = num(rec.get("issue")), clean(rec["figure"])
+    name = "retro-compare: #%s %s" % ("?" if issue is None else issue, figure)
+    if issue is None:
+        emit(name + ": not comparable (no issue number)")
+        continue
+    landing = next((m for m in merges if m["issue"] == str(issue)), None)
+    if landing is None:
+        emit(name + ": pending (not landed)")
+        continue
+    before_prs, after_prs, first = around(landing)
+    if len(after_prs) < AFTER:
+        emit("%s: pending (%d/%d merges since it landed)" % (name, len(after_prs), AFTER))
+        continue
+    higher = figure.startswith("gates.") and figure.endswith(".first_pass_rate")
+    per_pr = not (higher or figure == "fix_rounds_per_merged_pr")
+    value, merged = number(rec.get("value")), number(rec.get("merged"))
+    why = ("merged is not compared" if figure == "merged"
+           else "no value recorded" if value is None
+           else "no merged count recorded" if per_pr and not merged else None)
+    if why is None:
+        report = read("pipeline-events.sh", "retro", "--json", "--after", landing["ts"]) or {}
+        now, now_merged = value_of(report, rec["figure"]), value_of(report, "merged")
+        if now is None or (per_pr and not now_merged):
+            why = "unrecorded since it landed"
+    if why:
+        emit("%s: not comparable (%s)" % (name, why))
+        continue
+    before, after = (value / merged, now / now_merged) if per_pr else (value, now)
+    if abs(after - before) <= BAND * abs(before) + 1e-9:
+        result = "no difference"
+    else:
+        result = "better" if (after > before) == higher else "worse"
+    line = "%s %s -> %s: " % (name, shown(before), shown(after))
+    note = ""
+    if result == "better":
+        risen = rose(before_prs, after_prs, first)
+        if risen is None:
+            emit(line + "unknown (reverts or fix-forwards unreadable)")
+            continue
+        if risen:
+            result, note = "no difference", " (reverts or fix-forwards rose)"
+    meta = {"compared": issue, "result": result, "before": round(before, 4), "after": round(after, 4)}
+    title = body = None
+    if result == "worse":
+        cause = clean(rec.get("cause"))
+        title = "retro revert: #%d %s on %s" % (issue, cause, figure)
+        body = "\n".join([
+            "**Proposal:** #%d (cause `%s`)" % (issue, cause),
+            "**Figure:** `%s` got worse%s: %s -> %s" % (
+                figure, " per merged PR" if per_pr else "", shown(before), shown(after)),
+            "**Merges counted:** %d PRs merged since #%d landed (PR #%s)" % (
+                len(after_prs), issue, landing["pr"]),
+            "",
+            "Proposed change: revert what #%d changed." % issue,
+            "",
+            "---",
+            "Filed by `talos.sh retro`. Nothing applies it: a person approves this proposal or closes it.",
+        ]) + "\n"
+    emit(line + result + note, meta, title, body)
+PYEOF
+  i=1
+  while [ -f "$tmp/c.$i.out" ]; do
+    cat "$tmp/c.$i.out"
+    if [ -f "$tmp/c.$i.title" ]; then
+      if ! out="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" create-issue "$(cat "$tmp/c.$i.title")" "$tmp/c.$i.body")"; then
+        echo "retro: filing the revert proposal failed; the next retro tries again" >&2
+        exit 1
+      fi
+      n="$(printf '%s' "$out" | _ledger_add "$tmp/c.$i.meta" revert_issue)" || _ledger_failed
+      printf 'retro-compare: filed revert proposal #%s\n' "${n:-?}"
+    elif [ -f "$tmp/c.$i.meta" ]; then
+      _ledger_add "$tmp/c.$i.meta" revert_issue </dev/null >/dev/null || _ledger_failed
+    fi
+    i=$((i + 1))
+  done
+}
+
+_every_merges() {
+  local every
+  every="$(_config retro.every_merges)" || every=""
+  case "$every" in ''|*[!0123456789]*) return 0 ;; esac
+  [ "$every" -gt 0 ] || return 0
+  _state
+  _scratch
+  _events retro --merges > "$tmp/merges" || return 1
+  # Due: note this count first, so a second lane sees it, then run.
+  python3 -I -B -c '
+import json, os, sys, time
+path, every, merges = sys.argv[1:4]
+with open(merges, encoding="utf-8") as fh:
+    total = len(json.load(fh))
+try:
+    with open(path, encoding="utf-8") as fh:
+        last = int(json.load(fh)["merged"])
+except (OSError, ValueError, KeyError, TypeError):
+    last = 0
+if total - last < int(every):
+    sys.exit(1)
+tmp = "%s.%d.tmp" % (path, os.getpid())
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump({"merged": total, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, fh)
+os.replace(tmp, path)
+' "$state_dir/retro-last.json" "$every" "$tmp/merges" || return 0
+  bash "$SCRIPT_DIR/pipeline-retro.sh" compare
+  [ "$(_config retro.propose)" != true ] || bash "$SCRIPT_DIR/pipeline-retro.sh" propose
+}
+
+case "${1:-}" in
+  propose) shift ;;
+  compare) [ $# -eq 1 ] || _usage; _compare; exit 0 ;;
+  every-merges) [ $# -eq 1 ] || _usage; _every_merges; exit ;;
+  *) _usage ;;
+esac
 since="" dry_run=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -72,9 +355,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# The reads below dispatch nothing, so like plain `retro` they may run with no
-# runner CLI on PATH; the model run itself resolves its profile as any stage does.
-on="$(TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$SCRIPT_DIR/pipeline-config.sh" retro.propose 2>/dev/null)" || on=""
+on="$(_config retro.propose)" || on=""
 if [ "$on" != true ]; then
   echo "retro: --propose is off: set retro.propose to true in this repository's talos.pipeline.json" >&2
   exit 1
@@ -85,15 +366,11 @@ if [ -z "$profile_dir" ] || [ ! -f "$profile_dir/retro.md" ]; then
   echo "retro: templates/prompts/retro.md is missing; reinstall Talos" >&2
   exit 1
 fi
-state_dir="$(_talos_state_dir)" || { echo "retro: the Talos state dir is unavailable (not a git repo?)" >&2; exit 1; }
-log_path="$(TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$SCRIPT_DIR/pipeline-events.sh" path)" || exit 1
+_state
+log_path="$(_events path)" || exit 1
+_scratch
 
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-retro.XXXXXX" 2>/dev/null)" || tmp=""
-[ -n "$tmp" ] && [ -d "$tmp" ] || { echo "retro: no scratch directory" >&2; exit 1; }
-trap 'rm -rf "${tmp:?}"' EXIT
-
-TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$SCRIPT_DIR/pipeline-events.sh" retro --json ${since:+--since "$since"} \
-  > "$tmp/report.json" || exit $?
+_events retro --json ${since:+--since "$since"} > "$tmp/report.json" || exit $?
 
 # The figures, the report's issues and the task prompt (step 1-3).
 python3 -I -B - "$tmp" "$log_path" "$since" "$SCRIPT_DIR" <<'PYEOF' || exit 1
@@ -108,28 +385,8 @@ with open(os.path.join(tmp, "report.json"), encoding="utf-8") as fh:
 def is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
-figures, issues = {}, set()
-
-def put(name, value, nums):
-    nums = [i for i in nums or () if is_int(i)]
-    issues.update(nums)
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        figures[name] = {"value": value, "issues": nums}
-
-for key in ("merged", "fix_rounds_per_merged_pr"):
-    fig = report.get(key) or {}
-    put(key, fig.get("value"), fig.get("issues"))
-for gate, figs in sorted((report.get("gates") or {}).items()):
-    for key, fig in sorted(figs.items()):
-        put("gates.%s.%s" % (gate, key), fig.get("value"), fig.get("issues"))
-for row in report.get("stop_reasons") or ():
-    put("stop_reasons." + row["reason"], row["count"], row["issues"])
-for row in report.get("stages") or ():
-    for key in ("tokens", "duration_s"):
-        put("stages.%s.%s.%s" % (row["stage"], row["model"] or "unrecorded", key),
-            row[key].get("value"), row[key].get("issues"))
-for row in report.get("finding_causes") or ():
-    put("finding_causes." + row["cause"], row["count"], row["issues"])
+figures = talos_events.report_figures(report)
+issues = {i for f in figures.values() for i in f["issues"]}
 
 with open(os.path.join(tmp, "figures.json"), "w", encoding="utf-8") as fh:
     json.dump({"figures": figures, "issues": sorted(issues)}, fh)
@@ -186,7 +443,8 @@ fi
 
 # The reply, the checks and the bodies (step 4-5): p.<i>.title, p.<i>.body and
 # p.<i>.meta (the ledger record) for each survivor; the drop count on stdout.
-dropped="$(python3 -I -B - "$tmp" "$state_dir/retro-proposals.jsonl" "$SCRIPT_DIR" <<'PYEOF'
+# Never a heredoc inside $(...): bash 3.2 reads its quotes and backticks (#1611).
+python3 -I -B - "$tmp" "$state_dir/retro-proposals.jsonl" "$SCRIPT_DIR" > "$tmp/dropped" <<'PYEOF' || exit 1
 import json, os, re, sys
 tmp, ledger, scripts_dir = sys.argv[1:4]
 sys.path.insert(0, scripts_dir)
@@ -261,6 +519,7 @@ for pos, p in enumerate(proposals, 1):
     seen.add((p["cause"], p["figure"]))
     kept.append(p)
 
+merged = figures.get("merged", {}).get("value")
 for n, p in enumerate(kept, 1):
     fig = figures[p["figure"]]
     change = change_text(p["change"])
@@ -286,10 +545,10 @@ for n, p in enumerate(kept, 1):
     with open(base + "body", "w", encoding="utf-8") as fh:
         fh.write("\n".join(body) + "\n")
     with open(base + "meta", "w", encoding="utf-8") as fh:
-        json.dump({"cause": p["cause"], "figure": p["figure"], "value": fig["value"]}, fh)
+        json.dump({"cause": p["cause"], "figure": p["figure"], "value": fig["value"], "merged": merged}, fh)
 print(dropped)
 PYEOF
-)" || exit 1
+dropped="$(cat "$tmp/dropped")"
 
 i=1 filed=0
 while [ -f "$tmp/p.$i.title" ]; do
@@ -303,32 +562,8 @@ while [ -f "$tmp/p.$i.title" ]; do
       printf 'retro-propose: filed=%s dropped=%s\n' "$filed" "$dropped"
       exit 1
     fi
-    # The new issue's number: an id/number field (Azure prints the work item's
-    # JSON), else the last .../issues/<n> or .../edit/<n> in a URL, else a bare number.
     # The ledger line goes in at once, so a later failure never loses a filing.
-    n="$(printf '%s' "$out" | python3 -I -B -c '
-import json, os, re, sys, time
-text, meta, ledger = sys.stdin.read(), sys.argv[1], sys.argv[2]
-num = None
-try:
-    d = json.loads(text)
-    num = d.get("number", d.get("id")) if isinstance(d, dict) else None
-except ValueError:
-    found = re.findall(r"/(?:issues|edit)/(\d+)", text) or re.findall(r"^\s*(\d+)\s*$", text, re.M)
-    num = int(found[-1]) if found else None
-if not (isinstance(num, int) and not isinstance(num, bool)):
-    num = None
-with open(meta, encoding="utf-8") as fh:
-    rec = json.load(fh)
-rec = {"issue": num, **rec, "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-fd = os.open(ledger, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    fh.write(json.dumps(rec) + "\n")
-print("" if num is None else num)
-' "$tmp/p.$i.meta" "$state_dir/retro-proposals.jsonl")" || {
-      echo "retro: issue filed but the ledger could not be written: $state_dir/retro-proposals.jsonl" >&2
-      exit 1
-    }
+    n="$(printf '%s' "$out" | _ledger_add "$tmp/p.$i.meta" issue)" || _ledger_failed
     filed=$((filed + 1))
     printf 'retro-propose: filed #%s %s\n' "${n:-?}" "$title"
   fi

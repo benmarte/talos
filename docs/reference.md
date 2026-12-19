@@ -1175,6 +1175,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | Key | Type | Default | Env override | Scope |
 |---|---|---|---|---|
 | `retro.propose` | bool | `false` | - | repo |
+| `retro.every_merges` | int | - | - | repo |
 
 <!-- config-table:end -->
 
@@ -2696,7 +2697,7 @@ Output is oldest first, tab-separated (`ts`, `event`, `role`, `issue`, `pr`, `ve
 
 #### Where runs lose time
 
-`talos.sh retro [--since YYYY-MM-DD] [--json]` reports, for this repository, where runs lose time. It reads the events log and nothing else: it writes no file, calls no provider and needs no runner CLI on `PATH`. An event of another repository (a shared `events.path`) is left out. It counts merged runs, fix rounds and run ends with the scoreboard's code, so the two agree.
+`talos.sh retro [--since YYYY-MM-DD] [--json]` reports, for this repository, where runs lose time. It reads the events log and nothing else: it writes no file, calls no provider and needs no runner CLI on `PATH`. The one exception: with a `retro-proposals.jsonl` ledger, the text report (never `--json`) is followed by the [comparison of landed proposals](#comparing-a-landed-proposal), which can read the provider, file a revert proposal and write the ledger. An event of another repository (a shared `events.path`) is left out. It counts merged runs, fix rounds and run ends with the scoreboard's code, so the two agree.
 
 - **merged PRs:** merged runs, as the scoreboard counts them.
 - **fix rounds per merged PR:** each merged PR's `developer` events minus 1, averaged over the merged PRs. Unrecorded when none of them has a `developer` event.
@@ -2711,16 +2712,33 @@ Each figure lists at most five issues, worst first: merged PRs and fix rounds by
 
 #### Retro proposals
 
-`talos.sh retro --propose [--since YYYY-MM-DD] [--dry-run]` turns the report into at most three proposal issues that a person approves or closes. It is off unless the repository's own `talos.pipeline.json` sets `retro.propose: true` (bool, default `false`, repo scope); off, it prints one line naming `retro.propose` and exits 1 before it runs a model, reads the provider or writes anything. It runs once, by hand, for this repository only. A proposal never edits a prompt, gate or config, never gets `pipeline:ready` and is never merged by Talos.
+`talos.sh retro --propose [--since YYYY-MM-DD] [--dry-run]` turns the report into at most three proposal issues that a person approves or closes. It is off unless the repository's own `talos.pipeline.json` sets `retro.propose: true` (bool, default `false`, repo scope); off, it prints one line naming `retro.propose` and exits 1 before it runs a model, reads the provider or writes anything. It runs once, by hand or through [`retro.every_merges`](#retro-every-merges), for this repository only. A proposal never edits a prompt, gate or config, never gets `pipeline:ready` and is never merged by Talos.
 
 1. **The figures.** The `retro --json` report's figures are named `merged`, `fix_rounds_per_merged_pr`, `gates.<gate>.<reviews|blocks|first_pass_rate>`, `stop_reasons.<reason>`, `stages.<stage>.<model>.<tokens|duration_s>` (`unrecorded` for no model) and `finding_causes.<cause>`. A figure with no value is not offered. The report's issues are the union of every figure's issues.
 2. **The model.** It runs through `pipeline-agent.sh`, as the `score` judge does: `TALOS_ROLE_PROFILE=<install>/templates/prompts/retro.md pipeline-agent.sh retro -`, the task on stdin, on the active profile's runner. The task holds the figures, the report and the `finding_outcome` events of the report's issues (in the `--since` window, the last 40, text cut to 200 characters), each between `BEGIN_DATA_<token>` / `END_DATA_<token>` lines of a random token absent from all three. A report with no figure runs no model and files nothing (exit 0).
 3. **The reply.** The model ends with one line `PROPOSALS: [...]`, a JSON array of `{"cause", "issues", "change", "figure", "weakens_gate"}` objects; the last such line counts. A failed runner, no such line, or anything but an array files nothing and exits 1.
 4. **The checks, in code.** A proposal is dropped when it is not an object; when `issues` is empty or not a list of integers; when any cited issue is not one of the report's; when `cause` is not one of `spec-gap`, `missed-case`, `two-sources-of-truth`, `test-gap`, `environment`, `false-alarm`; when `figure` is not a figure of the report; when `change` holds no text; when the ledger already holds its `cause` and `figure` (open or closed: no provider lookup); or when an earlier proposal of the same reply has them. The first three left are filed and the rest dropped. Each drop is one stderr line, `retro: proposal <position> dropped reason=<reason>`, never the proposal's text.
 5. **The filing.** Each survivor is filed with `pipeline-vcs.sh create-issue <title> <body-file>` and no `--label`, so every provider takes the same call. The title is `retro proposal: <cause> on <figure>`. The body is built in code from the checked fields: the line `**Weakens a gate:** this proposal would switch off a gate or make one easier to pass.` first when `weakens_gate` is `true`, missing or not a boolean; then the cause, the figure with its value **read from the report** (never the model's), the cited issues, and the model's `change` with control characters removed, cut to 2000 characters and fenced as text, so no mention or link in it renders. A failed filing stops the run with exit 1; the issues filed before it stay recorded.
-6. **The ledger.** `<git common dir>/talos/retro-proposals.jsonl` (the Talos state dir, shared by every worktree, never in a git tree) gets one line per filed issue, written right after it is filed: `issue` (the number from `create-issue`'s answer, `null` when it held none), `cause`, `figure`, `value` and `ts`. A later run never files a proposal whose `cause` and `figure` match a ledger line. Delete a line to allow that pair again.
+6. **The ledger.** `<git common dir>/talos/retro-proposals.jsonl` (the Talos state dir, shared by every worktree, never in a git tree) gets one line per filed issue, written right after it is filed: `issue` (the number from `create-issue`'s answer, `null` when it held none), `cause`, `figure`, `value`, `merged` (the report's merged count at filing, the window `value` was measured over) and `ts`. A later run never files a proposal whose `cause` and `figure` match a ledger line. Delete a line to allow that pair again.
 
 `--dry-run` does everything up to the filing and prints each surviving proposal (`retro-propose: would file: <title>` and its body, indented); it files nothing and writes no ledger. A run prints `retro-propose: filed #<n> <title>` per filed issue and ends with `retro-propose: filed=<n> dropped=<n>` (`would_file=<n> dropped=<n>` with `--dry-run`). Like any `pipeline-agent.sh` run, the model run appends its own usage event (role `retro`) to the events log. `--propose` with `--json` is usage (exit 2).
+
+#### Comparing a landed proposal
+
+`talos.sh retro` (`pipeline-retro.sh compare`) says whether a filed proposal helped. It needs no `retro.propose`, runs no model, and with no ledger reads and writes nothing more than the report.
+
+- **Landed:** the earliest `merged` event of this repository whose `issue` is the ledger line's `issue`. A change merged by hand has no such event and is never compared; nor is a line whose `issue` is `null`.
+- **Due:** at least 10 other PRs merged after it landed.
+- **Before and after:** before is the ledger's `value`; after is the same figure over the events later than the landing, counted as the report counts it. `fix_rounds_per_merged_pr` and `gates.<gate>.first_pass_rate` compare as they are. Every other figure is a count and compares per merged PR: `value / merged` against the after count over the after `merged`. A stop reason or finding cause that a recorded list no longer holds counts 0. The figure `merged`, a count whose ledger line has no `merged`, or a figure unrecorded since the landing is not comparable.
+- **Result:** higher is better for a first-pass rate, lower for everything else; a change within 10% of before is `no difference`, else `better` or `worse`.
+- **Reverts guard:** `better` stands only when reverts plus fix-forwards per PR of the first 10 PRs merged after the landing are not above those of the up to 10 merged before it (none before counts as 0). They are matched as the [scoreboard](#the-events-log) matches them, from `pipeline-vcs.sh list-default-commits` and `list-regresses`. Above: `no difference (reverts or fix-forwards rose)`. A failed read: `unknown (reverts or fix-forwards unreadable)`, and the next retro tries again.
+- **Worse:** files one issue with no label, `retro revert: #<n> <cause> on <figure>`, holding the proposal, the figure before and after and the merges counted. Nothing applies it: a person approves it or closes it.
+
+Each line reads `retro-compare: #<n> <figure> <before> -> <after>: <result>`, or `retro-compare: #<n> <figure>: pending (...)` / `not comparable (...)`, and `retro-compare: filed revert proposal #<m>`. A compared proposal (`better`, `worse`, `no difference`) appends `{"compared": <n>, "result", "before", "after", "revert_issue": <m>|null, "ts"}` to the ledger and is not compared again; delete that line to compare it again.
+
+##### retro every merges
+
+`retro.every_merges: N` (a positive integer, default unset = off, repo file only) makes `talos.sh run` do the retro itself as a run ends on a stop line (`pipeline-retro.sh every-merges`), with no daemon. Once this repository has N more `merged` events than at the last time (`<git common dir>/talos/retro-last.json`, absent = 0), it writes the new count there first, so a second lane does not repeat it, then compares, then proposes when `retro.propose` is true. Its output goes to stderr and the run's stdout and exit code do not change. A run that continues by re-executing itself does it only at its real end.
 
 ### The eval set
 
