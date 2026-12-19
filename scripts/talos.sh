@@ -644,6 +644,18 @@
 # ui-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)
 #
+# tunnel  The Cloudflare Tunnel in front of dashboard.remote (#1584), in
+#         scripts/talos-tunnel.sh: `tunnel setup <hostname> --team T --aud A
+#         --email E [--port N]`, `tunnel verify` (one `verify <check> ok|FAIL
+#         <reason>` line per check, exit 1 on a FAIL), `tunnel remove`. It calls
+#         only cloudflared and curl, writes only ~/.cloudflared/ and the user
+#         file (through talos_settings_save.py's checked write), never sudo.
+# doctor  This machine's checks: `tunnel verify` when dashboard.remote is set,
+#         then `doctor: ok` or `doctor: FAIL` (exit 1).
+# tunnel-reasons: scripts-missing
+# doctor-reasons: usage scripts-missing
+#   stop: all of them (exit 2 for usage; else 1)
+#
 # claim   Multi-user claiming: assign issue N to this operator unless another
 #         holds it, read the assignees back, and give it up if a lower login also
 #         claimed it: `claim=taken|owned owner=<me>` | `claim=lost owner=<login>` |
@@ -1213,6 +1225,22 @@ _talos_help_text() {
                                      `ui: no service manager found` (exit 1)
   ui --uninstall-service             stops, unloads and deletes that unit, or
                                      `ui: no service installed` (exit 0)
+  tunnel setup <hostname> --team <T> --aud <A> --email <E> [--email ...] [--port N]
+                                     the Cloudflare Tunnel in front of
+                                     dashboard.remote: logs in, creates and
+                                     routes talos-<first label>, writes
+                                     ~/.cloudflared/config.yml (the old one kept
+                                     as config.yml.bak-<stamp>) and sets
+                                     dashboard.remote in the user file; without
+                                     cloudflared exit 1, without --aud the Zero
+                                     Trust steps and exit 2
+  tunnel verify                      `verify <public|remote-jwt|remote-write|
+                                     ingress> ok|FAIL <reason>`, exit 1 on a FAIL
+  tunnel remove                      drops the hostname rule (with a backup) and
+                                     dashboard.remote, deletes the tunnel, lists
+                                     what is left to delete by hand
+  doctor                             this machine's checks: `tunnel verify` when
+                                     dashboard.remote is set; doctor: ok|FAIL
   state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
@@ -8474,6 +8502,31 @@ _talos_settings() { _talos_dashboard settings "$@"; }
 # and --service and the ui.stopped marker (#1585) are talos-settings.py's.
 _talos_ui() { _talos_dashboard ui "$@"; }
 
+# tunnel setup|verify|remove (#1584): the Cloudflare Tunnel in front of
+# dashboard.remote, scripts/talos-tunnel.sh's. Like `map` it dispatches no stage,
+# so it needs no runner CLI; it loads no config.
+_talos_tunnel() {
+  [ -f "$SCRIPT_DIR/talos-tunnel.sh" ] || _talos_stop scripts-missing
+  exec bash "$SCRIPT_DIR/talos-tunnel.sh" "$@"
+}
+
+# doctor (#1584): the checks of this machine's setup. For now one: `tunnel
+# verify`, run when dashboard.remote is set in the user file, its lines as they
+# are; exit 1 when a check fails.
+_talos_doctor() {
+  local _rc=0
+  [ "$#" -eq 0 ] || _talos_stop usage 2
+  [ -f "$SCRIPT_DIR/talos-tunnel.sh" ] || _talos_stop scripts-missing
+  bash "$SCRIPT_DIR/talos-tunnel.sh" configured
+  case $? in
+    0) bash "$SCRIPT_DIR/talos-tunnel.sh" verify || _rc=1 ;;
+    3) printf 'doctor: tunnel skipped (dashboard.remote is not set)\n' ;;
+    *) _rc=1 ;;
+  esac
+  if [ "$_rc" -eq 0 ]; then printf 'doctor: ok\n'; else printf 'doctor: FAIL\n'; fi
+  return "$_rc"
+}
+
 # _talos_run_snapshot <active|end> [<end line>]: the run's state snapshot
 # (<state dir>/state.json), which the map reads for its queue view (#614). A
 # collect on stdin replaces the stored one and stamps its time (`collect_ts`);
@@ -11801,6 +11854,8 @@ case "$verb" in
   retro) _talos_retro "$@" ;;
   settings) _talos_settings "$@" ;;
   ui) _talos_ui "$@" ;;
+  tunnel) _talos_tunnel "$@" ;;
+  doctor) _talos_doctor "$@" ;;
   state) _talos_state "$@" ;;
   next) _talos_next "$@" ;;
   claim) _talos_claim "$@" ;;
