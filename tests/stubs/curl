@@ -64,8 +64,9 @@
 #     prints "Argument list too long" and exits 126 -- macOS has no such limit, so
 #     without this a body on argv would pass locally and fail only in CI.
 
-#   - attach-files on azure (#776): `--data-binary @<file>` (a file, not stdin) is
-#     the upload of one PR attachment. It is logged as `<upload N bytes>` in the
+#   - attach-files on azure (#776): `--data-binary @<file>` (a file, not stdin) to an
+#     Azure DevOps URL is the upload of one PR attachment (to any other URL it is a
+#     JSON body, logged by content like `@-`). It is logged as `<upload N bytes>` in the
 #     payload field and, with STUB_UPLOAD_DIR set, copied to <dir>/<name>. A POST
 #     to .../pullRequests/<id>/attachments/<name> answers 201 with
 #     {"id","displayName","url"}; STUB_AZURE_UPLOAD_FAIL=<text> fails (500) an
@@ -146,6 +147,13 @@ if [ -n "$cfg_in" ]; then
   done <<EOF_CFG
 $cfg_in
 EOF_CFG
+fi
+
+# A JSON body sent as `--data-binary @<file>` to a non-Azure URL (_gh_http, whose
+# stdin carries the token config) is logged by content, exactly like `@-`; an
+# Azure DevOps call (/_apis/) keeps the `<upload N bytes>` field and upload_file.
+if [ -n "$upload_file" ] && [[ "$url" != */_apis/* ]]; then
+  payload="$(cat "$upload_file")"
 fi
 
 # Log: one line per call — URL TAB payload TAB auth-field
