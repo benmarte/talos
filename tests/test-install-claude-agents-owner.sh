@@ -45,13 +45,16 @@ LABEL="AC1 re-run: the skip line is printed again"; check grep -qF "skip (not wr
 LABEL="AC3 a pre-marker copy identical to the pre-run ~/.talos copy becomes the source plus the marker"
 check marked developer "$A/developer.md"
 
-printf 'LOCAL\n' >> "$A/qa.md"; cp "$A/qa.md" "$SANDBOX/qa-edited"
+inst --force
+LABEL="AC2 --force replaces the user's reviewer.md with the source plus the marker"; check marked reviewer "$A/reviewer.md"
+
+# --no-overwrite alone in its own HOME: a user's reviewer.md and an edited marked qa.md.
+newhome keep
+cp "$SANDBOX/mine" "$A/reviewer.md"
+{ cat "$TALOS_ROOT/agents/qa.md"; printf '%s\nLOCAL\n' "$MARK"; } > "$A/qa.md"; cp "$A/qa.md" "$SANDBOX/qa-edited"
 inst --no-overwrite
 LABEL="AC7 --no-overwrite leaves the user's reviewer.md byte-identical"; check cmp -s "$SANDBOX/mine" "$A/reviewer.md"
 LABEL="AC7 --no-overwrite leaves an edited marked qa.md byte-identical"; check cmp -s "$SANDBOX/qa-edited" "$A/qa.md"
-
-inst --force
-LABEL="AC2 --force replaces the user's reviewer.md with the source plus the marker"; check marked reviewer "$A/reviewer.md"
 
 # A symlink at reviewer.md is left alone, with and without --force.
 newhome link
