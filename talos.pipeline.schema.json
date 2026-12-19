@@ -1272,6 +1272,36 @@
         "port": {
           "type": "integer",
           "description": "One choice per machine: honoured only at the top level of the user-level file."
+        },
+        "remote": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "type": "integer",
+              "description": "One choice per machine: honoured only at the top level of the user-level file."
+            },
+            "team": {
+              "type": "string",
+              "description": "One choice per machine: honoured only at the top level of the user-level file."
+            },
+            "aud": {
+              "type": "string",
+              "description": "One choice per machine: honoured only at the top level of the user-level file."
+            },
+            "emails": {
+              "type": "array",
+              "description": "One choice per machine: honoured only at the top level of the user-level file."
+            },
+            "certs_url": {
+              "type": "string",
+              "description": "One choice per machine: honoured only at the top level of the user-level file."
+            }
+          },
+          "patternProperties": {
+            "^_note($|_)": true
+          },
+          "additionalProperties": false,
+          "description": "One choice per machine: honoured only at the top level of the user-level file."
         }
       },
       "patternProperties": {

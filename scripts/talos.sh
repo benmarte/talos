@@ -8411,7 +8411,7 @@ _talos_dashboard() {
     && [ -f "$SCRIPT_DIR/talos_settings_raw.py" ] && [ -f "$SCRIPT_DIR/talos_ui_record.py" ] \
     && [ -f "$SCRIPT_DIR/talos_ui_answers.py" ] && [ -f "$SCRIPT_DIR/talos-map.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] \
     && [ -f "$SCRIPT_DIR/talos_ui.py" ] && [ -f "$SCRIPT_DIR/talos_ui_live.py" ] && [ -f "$SCRIPT_DIR/talos_mission_control.py" ] \
-    && [ -f "$SCRIPT_DIR/talos_judge.py" ] && [ -f "$SCRIPT_DIR/talos_events.py" ] \
+    && [ -f "$SCRIPT_DIR/talos_ui_remote.py" ] && [ -f "$SCRIPT_DIR/talos_judge.py" ] && [ -f "$SCRIPT_DIR/talos_events.py" ] \
     || _talos_stop scripts-missing
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
   export TALOS_PROFILE_RUNNER_OPTIONAL=1

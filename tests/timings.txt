@@ -494,6 +494,7 @@
 20 test-ui-mission-control.sh
 1 test-ui-partial-answers.sh
 15 test-ui-profile-switcher.sh
+9 test-ui-remote.sh
 11 test-ui-server-links.sh
 10 test-ui-service.sh
 15 test-ui-shared-css.sh

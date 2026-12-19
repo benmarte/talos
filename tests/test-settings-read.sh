@@ -186,9 +186,9 @@ G="$SANDBOX/global.html"
 page /global "$G"
 . "$TALOS_ROOT/scripts/pipeline-defaults.sh"
 printf '%s' "$_TALOS_DEFAULTS_TSV" | grep . > "$SANDBOX/table.tsv"
-# A structural row names a layer's shape, not a field: `projects.*` (#1209) gets
-# no section and no control, exactly as talos-settings.py's STRUCTURAL_ROWS says.
-WANT_SECTIONS="$(cut -f1 "$SANDBOX/table.tsv" | grep -v '^projects\.\*$' \
+# A structural row names a layer's shape, not a field: `projects.*` (#1209) and
+# `dashboard.remote` (#1583) get no control, as talos-settings.py's STRUCTURAL_ROWS says.
+WANT_SECTIONS="$(awk -F'\t' '$2 != "map" { print $1 }' "$SANDBOX/table.tsv" \
   | cut -d. -f1 | sort | uniq -c | awk '{print $2, $1}' | sort)"
 assert_eq "$WANT_SECTIONS" "$(q "$G" sections | sort)" "AC3 Advanced lists every section with its key count"
 q "$G" keys > "$SANDBOX/global.keys"
