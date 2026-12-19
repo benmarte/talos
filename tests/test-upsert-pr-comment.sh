@@ -262,7 +262,7 @@ TALOS_PY_Vb6sT2nQe9Dy
   if [ "$P" = "github" ]; then
     assert_contains "$(grep -- '-X POST' "$ARGV")" "--input <payload>" "$L: the write passes --input <file>, not the body"
   else
-    assert_contains "$(grep -- 'issues/7/comments' "$CURL_ARGV_LOG" | grep -- '-X POST')" "--data-binary @-" "$L: the write passes --data-binary @-"
+    assert_contains "$(grep -- 'issues/7/comments' "$CURL_ARGV_LOG" | grep -- '-X POST')" "--data-binary @/" "$L: the write passes --data-binary @<file>"
   fi
 
   # ── a retry re-sends the whole body (stdin is read once per attempt) ──────

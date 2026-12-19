@@ -11,13 +11,25 @@
 # Guarded like every other pipeline-*.sh's cfg-cache source (a partial
 # install/sync may not yet ship this file) — callers must fall back
 # gracefully if sourcing this fails, same pattern as pipeline-cfg-cache.sh.
+# This file itself needs pipeline-curl-auth.sh next to it (the token reaches
+# curl on stdin, never argv) and exits the caller when it is missing.
+
+# _talos_curl_bearer (#1608): the token goes to curl on stdin, never on argv.
+# A missing helper is fatal (exit from the sourcing script), never a token on
+# the command line.
+if [ -f "$SCRIPT_DIR/pipeline-curl-auth.sh" ]; then
+  . "$SCRIPT_DIR/pipeline-curl-auth.sh"
+else
+  echo "talos: pipeline-curl-auth.sh missing; reinstall Talos" >&2
+  exit 1
+fi
 
 # _board_gql TOKEN QUERY_JSON — POST a GraphQL request to the GitHub API via
 # curl using TOKEN for auth. Prints the raw JSON response body on stdout.
+# The query stays on -d (not a secret); the token goes through the helper.
 _board_gql() {
   local _token="$1" _query="$2"
-  curl -sS \
-    -H "Authorization: Bearer $_token" \
+  _talos_curl_bearer "$_token" -sS \
     -H "Content-Type: application/json" \
     -d "$_query" \
     "https://api.github.com/graphql"
