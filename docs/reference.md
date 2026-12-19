@@ -783,6 +783,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `vcs.repo` | str | derived | `PIPELINE_REPO` | repo |
 | `vcs.token_env` | str | - | - | any |
 | `vcs.token_command` | str | - | - | any |
+| `vcs.commit_author` | str | - | - | any |
 | `vcs.azure.org_url` | str | - | - | repo |
 | `vcs.azure.project` | str | - | - | repo |
 | `vcs.azure.work_item_type` | str | `Product Backlog Item` | - | repo |
@@ -1367,6 +1368,8 @@ Every VCS call goes through [`scripts/pipeline-vcs.sh`](../scripts/pipeline-vcs.
 
 Token lookup: the variable named by `vcs.token_env`, else `GITHUB_TOKEN`, then `GH_TOKEN`. Export it in the shell; `GH_*` and `GITHUB_*` are never read from a `.env` file. With neither, the client exits 1. With `vcs.token_command` set, Talos fills these variables itself from the command's short-lived token ([Short-lived tokens](#short-lived-tokens)).
 
+A bot token (an Actions `GITHUB_TOKEN`, a GitHub App installation token) has no user of its own: set `issues.assignee` to the login it works for, and `vcs.commit_author` (`Name <email>`) for the author of the commits stages make. See [Talos as a bot](#talos-as-a-bot).
+
 The token transport needs `owner/repo`: set `vcs.repo` if the origin remote lacks it.
 
 `github-api` ignores `pr.draft` (ready-PR flow, one warning); `github` without `gh` installed uses the same transport and keeps draft PRs. The board scripts use curl GraphQL when the provider is `github-api` or `gh` is not on PATH; they do not detect an installed but logged-out `gh`.
@@ -1443,7 +1446,7 @@ Cost: the plan's cloud session credit applies to cloud sessions only; a run on y
 
 ### GitHub-only verbs
 
-Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azure and GitLab), `upsert-pr-comment`, `mark-needs-owner` and `list-needs-owner` (also on Azure and, for merge requests, GitLab), `edit-pr-body` (also on GitLab and Azure; Azure refuses a body over 4000 characters, only `file` exits 2), `has-spec` (also on Azure and GitLab), `conflict-files` (also on GitLab and Azure), `attach-files` (on GitLab, Azure and GitHub). `ci-failure-excerpt` is the one verb that answers on every provider: GitHub gives the failing lines, any other provider the one `unavailable` line with exit 0. Other providers exit non-zero for the rest; `talos.sh next` then stops with `unsupported-verb:<verb>`.
+Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azure and GitLab), `upsert-pr-comment`, `mark-needs-owner` and `list-needs-owner` (also on Azure and, for merge requests, GitLab), `edit-pr-body` (also on GitLab and Azure; Azure refuses a body over 4000 characters, only `file` exits 2), `has-spec` (also on Azure and GitLab), `conflict-files` (also on GitLab and Azure), `attach-files` (on GitLab, Azure and GitHub). `user-id <login>` (a user's numeric id, for `vcs.commit_author`'s noreply trailer). `ci-failure-excerpt` is the one verb that answers on every provider: GitHub gives the failing lines, any other provider the one `unavailable` line with exit 0. Other providers exit non-zero for the rest; `talos.sh next` then stops with `unsupported-verb:<verb>`.
 
 ### Provider parity
 
@@ -1474,6 +1477,7 @@ Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azu
 | `enqueue-pr` | yes (GitHub's merge queue) | yes (the MR joins its target branch's merge train, #1466; exit 3 when the project has no merge trains, 4 when the train dropped the MR at its head) | exception: exits 2 (no merge queue) | exception: exits 2 (local-only) |
 | `rate-limit` | yes (core and graphql quota) | exception: exits 2 | exception: exits 2 | exception: exits 2 |
 | `list-sprint` | yes (the current iteration's open issues, from the GitHub Project) | exception: exits 2 (no sprint line, no reordering) | exception: exits 2 | exception: exits 2 |
+| `user-id` | yes (`GET users/<login>`: the numeric id of `vcs.commit_author`'s noreply `Co-authored-by` trailer, #1592) | exception: GitHub only (unknown verb, so no trailer) | exception: GitHub only (unknown verb, so no trailer) | exception: GitHub only (unknown verb, so no trailer) |
 
 The file provider supports `list-issues`, `view-issue`, `comment-issue` and `close-issue`.
 
@@ -1733,8 +1737,9 @@ Several people can run Talos on one repo, each with their own login. The issue a
 | `issues.claim` | `true` | `false` turns claiming and the filter off |
 | `issues.assignee` | `self` | Who `create-issue`, the move to `In progress` and `assign-pr` (a PR or MR Talos opens or resumes) assign: `self`, a login, or `none`. An existing assignee is never overwritten |
 | `identity.name` | unset | The login you claim under; what `self` means when set |
+| `vcs.commit_author` | unset | `Name <email>`: the author and committer of every commit a stage makes in its worktree, with a `Co-authored-by` trailer for the assignee (see [Talos as a bot](#talos-as-a-bot)) |
 
-Identity, resolved once per run: `issues.assignee` when it names a login, else `identity.name`, else the authenticated login (`current-user`). Claiming is off when `issues.claim` is false, `issues.assignee` is `none` or empty, or no login resolves (an Actions token, file mode). Set `identity.name` where the authenticated name is not assignable, such as an Azure DevOps UPN. Keep `self` in a shared config; a fixed login makes everyone claim as that person.
+Identity, resolved once per run: `issues.assignee` when it names a login, else `identity.name`, else the authenticated login (`current-user`). Claiming is off when `issues.claim` is false, `issues.assignee` is `none` or empty, or no login resolves (file mode, where there is no lookup). Set `identity.name` where the authenticated name is not assignable, such as an Azure DevOps UPN. Keep `self` in a shared config; a fixed login makes everyone claim as that person.
 
 **Claim.** `talos.sh claim <N>` is the one way Talos takes an unassigned issue: it assigns it to you and reads the assignees back. If another login landed at once, the lowest login (case-insensitive) keeps it and the others run `unassign-issue`. GitHub and GitLab hold several assignees, so both writes land and the read-back settles it; Azure DevOps holds one, so the later write wins. Talos releases a claim only when it loses that tie; a blocked issue stays yours until a human unassigns it. `next` and `run` never claim: an issue that nobody is assigned to is not picked up by whichever operator's Talos runs first (an issue made with `gh issue create`, `az boards work-item create` or by another tool has no assignee). Assign it to yourself, or run `claim <N>`; the next `next` routes it.
 
@@ -1742,7 +1747,15 @@ Identity, resolved once per run: `issues.assignee` when it names a login, else `
 
 `talos.sh sweep` keeps to the same rule: with claiming on it heals, unblocks (`Depends on:`), counts as blocked and epic-closes only your own issues, never another operator's or an unassigned one. It reads the same one bulk `list-assignees`; another operator's open issue still counts as open for your dependents and epics. On a provider with no assignees (`list-assignees` exit 2) or with claiming off it acts on every issue; a failed `list-assignees` read makes it do nothing for the run (`warn reason=assignees-unlisted`).
 
-`bash scripts/talos.sh claim <N>` claims one issue and prints `claim=taken|owned owner=<me>`, `claim=lost owner=<login>`, `claim=unclaimed reason=not-assignable` (the assignment did not land, nobody holds it) or `claim=off reason=<disabled|assignee-none|identity-unresolved>`. The lease ledger separates two sessions of one user; the assignee separates users.
+`bash scripts/talos.sh claim <N>` claims one issue and prints `claim=taken|owned owner=<me>`, `claim=lost owner=<login>`, `claim=unclaimed reason=not-assignable` (the assignment did not land, nobody holds it) or `claim=off reason=<disabled|assignee-none|identity-unresolved|identity-refused>`. The lease ledger separates two sessions of one user; the assignee separates users.
+
+#### Talos as a bot
+
+A bot token (an Actions `GITHUB_TOKEN`, a GitHub App installation token) has no user: `current-user` is refused (exit 3) and a bot cannot be an assignee.
+
+- **Claims.** Set `issues.assignee` to the login whose issues the bot works on, such as `alice`. That login is "me" for claiming and routing with no `current-user` lookup: `next` and `run` act on issues assigned to `alice` and leave the rest alone, as they do for a token's own user. **Behaviour change (#1592):** with `issues.assignee: self`, no `identity.name` and a refused `current-user`, `next` and `run` stop with `stop reason=identity-refused fix=issues.assignee` before any read or dispatch; before, claiming turned off and every operator's issues routed. `identity.name` set skips the stop (it is the login `self` means), and file mode, which has no lookup to refuse, keeps claiming off as before. `talos.sh claim <N>` answers `claim=off reason=identity-refused`.
+- **Commit author.** `vcs.commit_author: "agents[bot] <1+agents[bot]@users.noreply.github.com>"` makes every commit a stage makes in its worktree (the agent's own commits and `pipeline-worktree.sh checkpoint`) carry that author and committer, exported by `pipeline-agent.sh` as `GIT_AUTHOR_*` and `GIT_COMMITTER_*`. Each commit also gets `Co-authored-by: <login> <<id>+<login>@users.noreply.github.com>` for the `issues.assignee` login (`self`: `identity.name`, else the `current-user` login), the id read by `pipeline-vcs.sh user-id <login>` (`GET users/<login>`; GitHub and GitHub-API only), so the work still counts for that person. The trailer comes from a `commit-msg` hook in `<git dir>/talos-hooks`, set as `core.hooksPath` for the stage's processes only (through `GIT_CONFIG_COUNT`); it runs the repository's own hook of the same name first and forwards every other hook unchanged. `git commit --no-verify` skips hooks, so such a commit has no trailer. When the repository's hooks directory (`git rev-parse --git-path hooks`) is not one absolute, existing directory, the stage sets no `core.hooksPath`, leaves the hooks as they are and adds no trailer, but still sets the author. A value not shaped `Name <email>` leaves the author as it was; an id that cannot be read (another provider, a failed call, `issues.assignee: none`) leaves the trailer out; each prints one stderr line. Unset, commits keep today's author.
+- **Approval markers.** With the lookup refused, only `markers.trusted_authors` counts as a marker author and an empty list rejects every marker, so add the login the bot posts as, such as `["github-actions[bot]"]` (see [Approvals bound to the head SHA](#approvals-bound-to-the-head-sha)).
 
 ## Gates: verify, QA, CI and merge
 
@@ -2867,6 +2880,7 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `state-unavailable` | The answer of `next` or of a gate was not one of the shapes the driver knows, usually a transient failure reading the state dir. Nothing is recorded; the next start can simply run again. If it repeats, check the state dir is writable. A failed state read carries `detail=<read>:<cause>` (`list-prs:deadline`, `list-issues:failed`, `check-approval-sha:auth`): the read that failed, and `deadline` (out of time), `auth` (HTTP 401 or 403), `failed` or `invalid` (not the JSON expected); see [GitHub transport](#github-transport). |
 | `python-missing` | `python3` is not on `PATH`. Install it, then run again. |
 | `scratch-unavailable` | A scratch file or directory (`TMPDIR`, default `/tmp`) could not be created or written. Free space or fix `TMPDIR`, then run again. |
+| `identity-refused fix=issues.assignee` | The `current-user` lookup was refused (a bot token) under `issues.assignee: self` with no `identity.name`, so there is no login to claim under (#1592); nothing was read or dispatched. Set `issues.assignee` to the login whose issues the bot works on, or `identity.name`, then run again. See [Talos as a bot](#talos-as-a-bot). |
 | `config-invalid detail=<reason>:<stage>` | The declared stage flow (`pipeline.stages` / `pipeline.stage_when`) is invalid: `<reason>` is `unknown-stage`, `not-a-stage`, `cycle` or `bad-condition`, and `<stage>` names the stage at fault. Nothing was dispatched. `python3 scripts/pipeline-next.py flow` prints the same reason line and `talos.sh env` prints the flow it resolves; fix the declaration and run again. |
 | `config-unreadable` | The pipeline config file could not be read or parsed. Fix the file (`talos.sh env` prints what it reads) and run again. |
 | `map-failed` | Updating the project map failed. It is a `warn` line: the first failure turns the map off for the rest of the run and the run goes on. Run the map verb by hand to see why. |

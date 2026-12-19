@@ -35,6 +35,10 @@
           "type": "string",
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "commit_author": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
         "azure": {
           "type": "object",
           "properties": {

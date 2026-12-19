@@ -36,6 +36,12 @@
 #                                             transport failure, a 5xx, a rate limit;
 #                                             #1497). Used by talos.sh to count only
 #                                             trusted-author markers.
+#   user-id <login>                           Print a GitHub user's numeric id
+#                                             (GET users/<login>; github and
+#                                             github-api only, #1592), for the
+#                                             noreply address of vcs.commit_author's
+#                                             Co-authored-by trailer. Exit 1 when it
+#                                             cannot be read.
 #   assign-issue <n>                          Assign issue <n> per issues.assignee
 #                                             (#299) only when it has no assignee;
 #                                             read back, and print "assign-issue:
@@ -6072,6 +6078,28 @@ print(login)
   printf '%s\n' "$_ul_login"
 }
 
+# _gh_user_id <login> -- the `user-id` verb (#1592): GET users/<login>, print its
+# numeric .id, the half of a GitHub noreply address (<id>+<login>@users.noreply.
+# github.com) that vcs.commit_author's Co-authored-by trailer needs. Exit 1, no
+# output, for a login that is not a user's (letters, digits, `-`, `_` only: no
+# `[bot]`, no UPN; no call made), a failed call, or an answer without a
+# positive integer id.
+_gh_user_id() {
+  local _ui_body
+  case "$1" in '' | *[!A-Za-z0-9_-]*) echo "pipeline-vcs: user-id: not a user login" >&2; return 1 ;; esac
+  _vcs_shared_valid_login "$1" || { echo "pipeline-vcs: user-id: not a user login" >&2; return 1; }
+  _ui_body="$(_gh_try GET "users/$1")" || return 1
+  printf '%s' "$_ui_body" | python3 -I -c "
+import json, sys
+try:
+    v = json.load(sys.stdin).get('id')
+except Exception:
+    sys.exit(1)
+if type(v) is not int or v <= 0:
+    sys.exit(1)
+print(v)
+"
+}
 
 # _gh_num <verb> <kind> <value> -- exit 1 unless <value> is a plain number: it
 # becomes a URL path segment, so nothing else may reach a request.
@@ -6727,6 +6755,10 @@ _github() {
       ;;
     current-user)
       _vcs_shared_print_current_user _gh_user_login
+      exit $?
+      ;;
+    user-id)
+      _gh_user_id "${1:-}"
       exit $?
       ;;
     issue-assignees)

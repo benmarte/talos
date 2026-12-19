@@ -24,7 +24,7 @@ assert_eq "" "$_out" \
   "every row has six fields, a unique key, a valid type/derived/env/scope column, and a default of the right shape"
 
 # ── (d) the table's key set is the old known-keys list: no key lost ──────────
-OLD_KEYS="base_branch repo vcs.provider vcs.repo vcs.token_env vcs.token_command vcs.azure.org_url
+OLD_KEYS="base_branch repo vcs.provider vcs.repo vcs.token_env vcs.token_command vcs.commit_author vcs.azure.org_url
 vcs.azure.project vcs.azure.work_item_type vcs.azure.area_path vcs.file.source.path
 board.enabled board.stage_label board.url board.project_number board.owner board.status_field board.iteration_field board.statuses.*
 board.status_map.* board.azure_team board.azure_board board.azure_columns.* board.azure_states.* board.azure_states.ready board.azure_states.in_progress

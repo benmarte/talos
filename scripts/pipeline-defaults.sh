@@ -103,6 +103,7 @@ vcs.provider	enum	github	-	-	repo
 vcs.repo	str		derived	PIPELINE_REPO	repo
 vcs.token_env	str		-	-	any
 vcs.token_command	str		-	-	any
+vcs.commit_author	str		-	-	any
 vcs.azure.org_url	str		-	-	repo
 vcs.azure.project	str		-	-	repo
 vcs.azure.work_item_type	str	Product Backlog Item	-	-	repo
