@@ -121,14 +121,17 @@ FIELDS_RESP="$(_field_resp "$EXISTING_4")"
 MUT_RESP='{"data":{"updateProjectV2Field":{"projectV2Field":{"id":"FIELD_1"}}}}'
 VERIFY_RESP="$(_field_resp "$AFTER_5")"
 printf '%s\n' "$USER_RESP" "$FIELDS_RESP" "$MUT_RESP" "$VERIFY_RESP" > "$CURL_QUEUE"
+export CURL_ARGV_LOG="$SANDBOX/curl.argv.log"; : > "$CURL_ARGV_LOG"
 
 out="$(bash "$BOOTSTRAP")"
 rc=$?
 clog="$(cat "$CURL_LOG")"
 
-assert_eq 0 "$rc" "bootstrap-board (token): exits 0 on a successful update"
+assert_eq 0 "$rc" "AC3 bootstrap-board (token): exits 0 on a successful update"
 assert_contains "$out" "+ Ready" "bootstrap-board (token): reports the newly added option"
 assert_contains "$clog" "Authorization: Bearer" "bootstrap-board (token): every GraphQL call is authenticated"
+assert_eq 0 "$(grep -c -- "$GITHUB_TOKEN" "$CURL_ARGV_LOG")" "AC3 bootstrap-board (token): no curl argv line holds the token"
+unset CURL_ARGV_LOG
 
 unset GITHUB_TOKEN
 

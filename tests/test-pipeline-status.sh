@@ -163,6 +163,21 @@ assert_contains "$err6" "using default 50" "pipeline-status: falls back to the d
 assert_contains "$out" "talos:board-unverified project=4" "pipeline-status: still bails cleanly via board-unverified once the queue's staged GraphQL error is hit"
 assert_eq 4 "$items_calls6" "pipeline-status: page 1 is processed normally under the fallback default cap (user + fields + 1 items + 1 error = 4 calls) instead of bailing at page 1 like an unvalidated cap of 0 would"
 
+# ── Test 6b: an issue not on the board is added; the token stays off argv ──
+: > "$CURL_LOG"
+export CURL_ARGV_LOG="$SANDBOX/curl.argv.log"; : > "$CURL_ARGV_LOG"
+NO_MATCH_PAGE='{"data":{"node":{"items":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}'
+ADD_RESP='{"data":{"addProjectV2ItemByContentId":{"item":{"id":"ITEM_251"}}}}'
+printf '%s\n' "$USER_RESP" "$FIELDS_RESP" "$NO_MATCH_PAGE" '{"node_id":"I_NODE_251"}' "$ADD_RESP" "$UPDATE_RESP" > "$CURL_QUEUE"
+
+out="$(bash "$STATUS" 251 "In review" 2>"$SANDBOX/err6b.txt")"
+rc=$?
+assert_eq 0 "$rc" "AC2 pipeline-status: adding an issue not yet on the board exits 0"
+assert_contains "$out" "#251 → In review" "AC2 pipeline-status: the added issue is moved"
+assert_contains "$(cat "$CURL_LOG")" "I_NODE_251" "AC2 pipeline-status: the add uses the node id from the issue lookup"
+assert_eq 0 "$(grep -c -- "$GITHUB_TOKEN" "$CURL_ARGV_LOG")" "AC2 pipeline-status: no curl argv line holds the token"
+unset CURL_ARGV_LOG
+
 # ── Test 7 (#298): gitlab reports the board as unsupported, not a GitHub owner miss ─
 cat > talos.pipeline.json <<'EOF2'
 {"vcs": {"provider": "gitlab"}, "board": {"enabled": true, "project_number": 4}}
