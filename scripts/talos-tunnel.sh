@@ -179,7 +179,8 @@ def main():
     elif mode == "ingress":
         path, host, port, team, aud = args
         if not os.path.isfile(path):
-            return print("no-config")
+            print("no-config")
+            return 0
         rules = rules_of(read(path))
         mine = [r for r in rules if fields(r).get("hostname") == host]
         f = fields(mine[0]) if mine else {}
