@@ -38,8 +38,9 @@
 # slug, where the key is) and, off macOS, <app id>.pem (mode 0600). On macOS the
 # key is a Keychain generic password (service talos-github-app, account the app
 # id), stored base64 through `security -i` so it is never on a command line. The
-# key is never printed; the JWT and tokens reach curl in a -K file inside a
-# private temp directory, never on argv. Only `token` prints a token.
+# key is never printed; the JWT, tokens and request URL reach curl in a -K
+# file inside a private temp directory, never on argv. Only `token` prints a
+# token.
 #
 # Test seam: TALOS_GITHUB_APP_FLOW, a shell command run instead of the local page
 # with the manifest JSON on stdin; its last stdout line is GitHub's code.
@@ -83,18 +84,23 @@ print("" if v is None else v)' "$1" "$2" 2>/dev/null
 
 # _gha_curl <method> <url> [<bearer>] [<body-file>] -- the answer's body in
 # $_GHA_TMP/resp, its HTTP status on stdout (000 when curl itself failed).
+# The URL (it can hold the one-time manifest code) and the bearer go in the -K
+# file, never on curl's argv, which /proc shows to every local user.
 _gha_curl() {
-  local _k="$_GHA_TMP/curl.cfg" _c
-  { printf 'header = "Accept: application/vnd.github+json"\n'
+  local _k="$_GHA_TMP/curl.cfg" _c _u
+  case "$2" in *$'\n'* | *$'\r'*) printf '000'; return 0 ;; esac
+  _u="${2//\\/\\\\}"; _u="${_u//\"/\\\"}"
+  { printf 'url = "%s"\n' "$_u"
+    printf 'header = "Accept: application/vnd.github+json"\n'
     printf 'header = "X-GitHub-Api-Version: 2022-11-28"\n'
     [ -z "${3:-}" ] || printf 'header = "Authorization: Bearer %s"\n' "$3"
     [ -z "${4:-}" ] || printf 'header = "Content-Type: application/json"\n'
   } > "$_k"
   : > "$_GHA_TMP/resp"
   if [ -n "${4:-}" ]; then
-    _c="$(curl -sS -X "$1" -K "$_k" -o "$_GHA_TMP/resp" -w '%{http_code}' --data-binary "@$4" "$2" 2>/dev/null)" || _c=000
+    _c="$(curl -sS -X "$1" -K "$_k" -o "$_GHA_TMP/resp" -w '%{http_code}' --data-binary "@$4" 2>/dev/null)" || _c=000
   else
-    _c="$(curl -sS -X "$1" -K "$_k" -o "$_GHA_TMP/resp" -w '%{http_code}' "$2" 2>/dev/null)" || _c=000
+    _c="$(curl -sS -X "$1" -K "$_k" -o "$_GHA_TMP/resp" -w '%{http_code}' 2>/dev/null)" || _c=000
   fi
   rm -f "$_k"
   printf '%s' "${_c:-000}"
@@ -212,14 +218,16 @@ print(e)' "$_GHA_TMP/resp" > "$_GHA_TMP/mint.out" 2>/dev/null
 # URL reaches osascript on stdin; elsewhere a launcher would carry it in argv,
 # which /proc shows every local user, so the URL is only printed to stderr.
 # Each connection is served on its own thread with a 5-second socket timeout,
-# so an idle local client blocks neither the page nor the deadline.
+# so an idle local client blocks neither the page nor the deadline; the flow
+# waits (up to 5 s) for the "Done" answer to be written before it exits.
 # argv[1] is `uname -s`.
-_GHA_FLOW_PY='import html, http.server, json, secrets, sys, time, urllib.parse, webbrowser
+_GHA_FLOW_PY='import html, http.server, json, secrets, sys, threading, time, urllib.parse, webbrowser
 manifest = json.load(sys.stdin)
 state = secrets.token_urlsafe(24)
 start = "/" + secrets.token_urlsafe(16) + "/"
 result = {}
 page = []
+answered = threading.Event()
 
 class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 5
@@ -251,7 +259,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(400, "<p>This answer does not match the page Talos opened.</p>")
                 return
             result["code"] = q["code"][0]
-            self.send(200, "<p>Done: go back to the terminal. This tab can be closed.</p>")
+            try:
+                self.send(200, "<p>Done: go back to the terminal. This tab can be closed.</p>")
+            finally:
+                answered.set()
         else:
             self.send(404, "")
 
@@ -277,6 +288,8 @@ srv.timeout = 5
 deadline = time.time() + 600
 while "code" not in result and time.time() < deadline:
     srv.handle_request()
+if "code" in result:
+    answered.wait(5)
 srv.server_close()
 if "code" not in result:
     sys.exit(1)

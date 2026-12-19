@@ -14,9 +14,9 @@ python3 -I -c 'import json, sys; print(json.dumps({"id": 4242, "slug": "octo-age
 printf 'cat > "$SANDBOX/manifest.json"; echo abc123\n' > "$SANDBOX/flow.sh"
 cat > "$B/curl" <<'TALOS_curlstubQ7vN2mXk4'
 #!/usr/bin/env bash
-out=/dev/null k=/dev/null url=""; printf '%s\n' "$*" >> "$SANDBOX/curl.argv"
-while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -K) k="$2"; shift ;; -w | -X | --data-binary) shift ;; http*) url="$1" ;; esac; shift; done
-[ -n "$url" ] || url="$(sed -n 's/^url = "\(.*\)"$/\1/p' "$k")"
+out=/dev/null k=/dev/null; printf '%s\n' "$*" >> "$SANDBOX/curl.argv"
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -K) k="$2"; shift ;; -w | -X | --data-binary) shift ;; esac; shift; done
+url="$(sed -n 's/^url = "\(.*\)"$/\1/p' "$k")"
 case "$url" in */installation) sed -n 's/^header = "Authorization: Bearer \(.*\)"$/\1/p' "$k" > "$SANDBOX/jwt" ;; esac
 case "$url" in
   */app-manifests/abc123/conversions) c=201 b="$(cat "$SANDBOX/conv.json")" ;;
