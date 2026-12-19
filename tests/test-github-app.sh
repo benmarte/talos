@@ -34,6 +34,8 @@ case "$*" in
   "api user --jq .login") echo octo ;;
   *--method*) cat > "$SANDBOX/ruleset.json"; echo '{"id": 9}' ;;
   "api repos/acme/widget/rulesets"*) echo '[]' ;;
+  "api repos/acme/other/rulesets"*) echo '[{"name": "talos-default-branch", "id": 5}]' ;;
+  "api repos/acme/other/contents/"*) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
 esac
 TALOS_ghstubR3pW8cLz5
 printf '#!/bin/sh\necho "${UNAME_S:-Linux}"\n' > "$B/uname"
@@ -73,6 +75,9 @@ assert_eq "deletion non_fast_forward pull_request required_status_checks|test (u
 import json, sys; r = json.load(open(sys.argv[1])); rules = {x["type"]: x for x in r["rules"]}
 print("%s|%s|%s" % (" ".join(sorted(rules)), " ".join(c["context"] for c in rules["required_status_checks"]["parameters"]["required_status_checks"]), json.dumps(r["bypass_actors"])))' "$SANDBOX/ruleset.json" 2>&1)" \
   "AC3 protect sends deletion non_fast_forward pull_request and the required checks with no bypass actors"
+rm -f "$SANDBOX/ruleset.json"; gha protect --repo acme/other --yes </dev/null >"$L/p502.out" 2>"$L/p502.err"
+assert_eq "1|absent|skipped" "$?|$([ -f "$SANDBOX/ruleset.json" ] && echo written || echo absent)|$(grep -o skipped "$L/p502.err" | head -n 1)" \
+  "AC3 protect skips a repo whose talos.pipeline.json read fails and keeps its ruleset"
 
 gha doctor >"$L/doctor.out" 2>"$L/doctor.err"
 assert_contains "$(cat "$L/doctor.out")" "ruleset_write=refused" "AC4 doctor runs and reads the 403 ruleset probe"
