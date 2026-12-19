@@ -42,6 +42,10 @@ assert_eq 1 "$rc" "AC1 comment-issue exits non-zero when the conversion fails"
 assert_contains "$err" "could not convert" "AC1 the failed conversion is reported"
 assert_not_contains "$log" "[rest]" "AC1 no work-item comment is posted"
 
+run convert close-issue 5 "**hello**"
+assert_eq 1 "$rc" "AC1 close-issue exits non-zero when the conversion fails"
+assert_not_contains "$log" "[work-item] [update]" "AC1 close-issue leaves the work item open"
+
 run writer comment-issue 5 "**hello**"
 assert_eq 1 "$rc" "AC2 comment-issue exits non-zero when the JSON writer fails"
 assert_contains "$err" "could not build" "AC2 the failed writer is reported"
