@@ -173,4 +173,32 @@ assert_eq "1|1|0|1" "$(grep -cx 'conflict=57 action=developer' <<< "$OUT")|$(jou
 assert_contains "$(qc 57)" 'merge conflict in `b57.txt` on `main`' "AC3 57's comment names only the path that conflicts on main"
 q_cfg squash
 
+# ── #1601 AC1-AC3: a second leave at the same head and base goes to the owner ─
+Q_LIST=""; rm -f "$STUB_DIR/journal"; q_pr 36 66 a36.txt; H36="$(cat "$STUB_DIR/pr-head.36")"
+q_left() { git config core.hooksPath "$SANDBOX/hk"; tq run >/dev/null; git config --unset core.hooksPath; gate_ok 36 66; }
+q_left
+assert_eq "1|1" "$(grep -c '^reason=queued$' <<< "$OUT")|$(qc 36 | grep -c "^queue: base=main head=$H36 eligible=[0-9TZ:-]* left=1$")" \
+  "AC1 one leave at a head: gate merge queues it again and the marker counts one departure"
+rm -f "$STUB_DIR/bodies"; q_left
+assert_eq "verdict=block|1|1|0" "$(sed -n 1p <<< "$OUT")|$(grep -c '^reason=queue-left-twice$' <<< "$OUT")|$(journal | grep -c '^vcs label-pr 36 --add pipeline:blocked')|$(qc 36 | grep -c '^queue: base=')" \
+  "AC2 a second leave at the same head and base blocks the PR instead of queueing it"
+assert_eq "1" "$(grep -A3 '^\[comment-pr 36 ' "$STUB_DIR/bodies" | grep "$H36" | grep '`main`' | grep -c 'apply failed')" \
+  "AC2 the owner comment names the head and base and the leave reason"
+sg checkout -q feat/issue-66-q; printf 'fix\n' >> "$SEED/a36.txt"; sg commit -q -am fix; sg push -q origin feat/issue-66-q
+H36="$(sg rev-parse HEAD)"; printf '%s' "$H36" > "$STUB_DIR/pr-head.36"; sg checkout -q main
+gate_ok 36 66
+assert_eq "1|1" "$(grep -c '^reason=queued$' <<< "$OUT")|$(qc 36 | grep -c "^queue: base=main head=$H36 eligible=[0-9TZ:-]*$")" \
+  "AC3 a new head resets the count: gate merge queues the PR again"
+
+# An old ejected marker (no left=) counts one leave; a second leave by merge conflict blocks
+Q_LIST=""; q_pr 37 67 a37.txt; H37="$(cat "$STUB_DIR/pr-head.37")"
+python3 -I -c 'import json, sys; print(json.dumps({"comments": [{"author": {"login": "owner"}, "body": sys.argv[1]}]}))' \
+  "$(printf 'queue: ejected base=main head=%s\nState: ejected. Reason: merge conflict on `main`.\n\n%s' "$H37" "$MARK")" > "$STUB_DIR/read-comments.37"
+gate_ok 37 67
+assert_eq "1" "$(qc 37 | grep -c "^queue: base=main head=$H37 eligible=[0-9TZ:-]* left=1$")" "AC1 an old ejected marker without left= counts as one leave"
+printf 'main37\n' >> "$SEED/a37.txt"; sg add -A; sg commit -q -m main37; sg push -q origin main
+OUT="$(tq run)"; gate_ok 37 67
+assert_eq "verdict=block|1|1" "$(sed -n 1p <<< "$OUT")|$(grep -c '^reason=queue-left-twice$' <<< "$OUT")|$(qc 37 | grep -c "^queue: ejected base=main head=$H37 left=2$")" \
+  "AC2 a second leave by merge conflict also blocks the PR"
+
 finish
