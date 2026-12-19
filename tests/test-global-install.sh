@@ -194,6 +194,16 @@ done
 assert_eq "$(cat "$T6_HOME/.talos/agents/developer.md")" \
   "$(cat "$T6_CLAUDE/agents/developer.md")" \
   "role profile content at ~/.talos/agents/ and ~/.claude/agents/ matches (#166)"
+# The scorer judge profile ships like the stage roles (talos.sh score runs it);
+# retro's profile is a prompt template and ships with templates/.
+for d in "$T6_HOME/.talos/agents" "$T6_CLAUDE/agents"; do
+  if cmp -s "$TALOS_ROOT/agents/scorer.md" "$d/scorer.md"; then
+    pass "AC1 --global writes scorer.md matching the source to ${d#"$SANDBOX"/}"
+  else fail "AC1 --global writes scorer.md matching the source to ${d#"$SANDBOX"/}"; fi
+done
+if cmp -s "$TALOS_ROOT/templates/prompts/retro.md" "$T6_HOME/.talos/templates/prompts/retro.md"; then
+  pass "AC3 --global writes templates/prompts/retro.md matching the source"
+else fail "AC3 --global writes templates/prompts/retro.md matching the source"; fi
 
 # #166: re-running --global is idempotent -- second run produces the same
 # content, no errors.
