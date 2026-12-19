@@ -43,6 +43,10 @@ bash "$VCS" close-issue 5 "resolved" >/dev/null 2>&1
 log="$(cat "$GH_LOG")"
 assert_contains "$log" "issue note 5" "gitlab close-issue posts a note before closing"
 assert_contains "$log" "issue close 5" "gitlab close-issue closes the issue"
+: > "$GH_LOG"
+STUB_GITLAB_ISSUE_NOTE_FAIL=1 bash "$VCS" close-issue 5 "resolved" >/dev/null 2>&1; rc=$?
+assert_eq 1 "$rc" "AC1 gitlab close-issue exits non-zero when the note is not posted"
+assert_not_contains "$(cat "$GH_LOG")" "issue close 5" "AC1 gitlab close-issue leaves the issue open when the note fails"
 
 # create-pr → glab mr create --head ... --target-branch ...
 : > "$GH_LOG"
@@ -198,7 +202,7 @@ assert_contains "$log" "[--method] [patch]" "azure label-issue remove issues a P
 # #298: close-issue moves the item to the configured terminal state (not a
 # hardcoded Done) and strips every pipeline:* tag with a json-patch replace.
 cat > talos.pipeline.json <<'EOF'
-{"vcs": {"provider": "azure", "azure": {"org_url": "https://dev.azure.com/testorg"}}, "board": {"azure_states": {"done": "Closed"}}}
+{"vcs": {"provider": "azure", "azure": {"org_url": "https://dev.azure.com/testorg", "project": "proj"}}, "board": {"azure_states": {"done": "Closed"}}}
 EOF
 : > "$GH_LOG"
 STUB_AZURE_WORKITEM_TAGS="pipeline:review; bug; pipeline:qa" bash "$VCS" close-issue 157 "merged" >/dev/null 2>&1
@@ -209,7 +213,7 @@ patch_line="$(printf '%s\n' "$log" | grep '^AZ BODY:' | grep 'System.Tags')"
 assert_contains "$patch_line" '"op": "replace"' "#298 azure close-issue replaces System.Tags (the --fields path only appends)"
 assert_contains "$patch_line" '"value": "bug"' "#298 azure close-issue keeps non-pipeline tags and drops every pipeline:* tag"
 cat > talos.pipeline.json <<'EOF'
-{"vcs": {"provider": "azure", "azure": {"org_url": "https://dev.azure.com/testorg"}}}
+{"vcs": {"provider": "azure", "azure": {"org_url": "https://dev.azure.com/testorg", "project": "proj"}}}
 EOF
 : > "$GH_LOG"
 bash "$VCS" close-issue 5 "merged" >/dev/null 2>&1

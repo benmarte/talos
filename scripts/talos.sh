@@ -5148,7 +5148,7 @@ _TALOS_ISSUE_LIST=""
 # A 5th argument of 1 says the caller just listed the issue as open (the sweep
 # heal).
 _talos_post_merge_run() {
-  local _pr="$1" _n="$2" _heal="$3" _ci="$4" _known="${5:-0}" _rec=0 _mk _pk _cnt _pcnt _rc _mode=closes
+  local _pr="$1" _n="$2" _heal="$3" _ci="$4" _known="${5:-0}" _rec=0 _mk _pk _cnt _pcnt _rc _mode=closes _unclosed=0
   _PM_ISSUE="$_n"
   _mk="<!-- talos:issue-closed pr=$_pr -->"
   _pk="<!-- talos:part-of pr=$_pr -->"
@@ -5198,7 +5198,7 @@ _talos_post_merge_run() {
       case "$_rc" in
         0)
           _talos_run_capture close-issue _vcs close-issue "$_n" "closed by PR #$_pr"
-          [ "$_RC" -eq 0 ] || _talos_warn close-failed "issue=$_n"
+          [ "$_RC" -eq 0 ] || { _unclosed=1; _talos_warn close-failed "issue=$_n"; }
           ;;
         1) : ;;
         *) _talos_warn issue-state-unverified "issue=$_n" ;;
@@ -5214,9 +5214,11 @@ _talos_post_merge_run() {
   esac
   _talos_emit recorded "$([ "$_rec" -eq 1 ] && echo yes || echo no)"
 
-  case "$_mode" in
-    closes) _talos_run_capture board bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "Done" ;;
-    part-of) _talos_run_capture board bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "In progress" ;;
+  # A failed close (#1629) is not Done: on Azure the board move is the State, and
+  # a Done item drops out of list-issues, so no heal would retry it.
+  case "$_mode:$_unclosed" in
+    closes:0) _talos_run_capture board bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "Done" ;;
+    part-of:*) _talos_run_capture board bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "In progress" ;;
     *) _RC=0 ;;
   esac
   [ "$_RC" -eq 0 ] || _talos_warn board-failed "issue=$_n"
@@ -5240,15 +5242,19 @@ _talos_post_merge_run() {
   [ "$_RC" -eq 0 ] || _talos_warn worktree-remove-failed "issue=$_n"
 
   [ "$_rec" -eq 0 ] && [ "$_mode" != unverified ] || return 0
-  if [ "$_mode" = closes ]; then
+  local _closed=0
+  [ "$_mode:$_unclosed" != closes:0 ] || _closed=1
+  if [ "$_closed" -eq 1 ]; then
     _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, issue closed" "$_n"
+  elif [ "$_mode" = closes ]; then
+    _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, closing #$_n failed, issue stays open" "$_n"
   else
     _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, part of #$_n, issue stays open" "$_n"
   fi
   _talos_notify merged "#$_n" "PR #$_pr merged" "$_n"
-  [ "$_mode" != closes ] || _talos_notify issue-closed "#$_n" "issue resolved" "$_n"
+  [ "$_closed" -eq 0 ] || _talos_notify issue-closed "#$_n" "issue resolved" "$_n"
   _talos_post_stage merged orchestrator "$_n" --pr "$_pr" --summary "PR #$_pr merged" ${_ci:+--ci-runs "$_ci"}
-  [ "$_mode" != closes ] || _talos_post_stage issue-closed orchestrator "$_n" --pr "$_pr" --summary "issue resolved"
+  [ "$_closed" -eq 0 ] || _talos_post_stage issue-closed orchestrator "$_n" --pr "$_pr" --summary "issue resolved"
   _talos_spend "$_n" "$_pr"
 }
 
