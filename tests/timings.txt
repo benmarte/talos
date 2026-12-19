@@ -49,6 +49,7 @@
 41 test-blocked-template-resume.sh
 15 test-board-cache.sh
 12 test-board-sync.sh
+4 test-board-token.sh
 4 test-body-file-extension.sh
 6 test-bootstrap-board.sh
 18 test-bot-identity.sh

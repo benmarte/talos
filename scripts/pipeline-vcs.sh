@@ -74,7 +74,9 @@
 #                                             the GitHub Project board.project_number
 #                                             (owner: board.owner, else the repo's;
 #                                             iteration field: board.iteration_field,
-#                                             else the first on the items; #1136). Read
+#                                             else the first on the items; #1136;
+#                                             token: board.token_command when set,
+#                                             #1593). Read
 #                                             only. Exit 1 on a failed or unreadable
 #                                             read, or past TALOS_BOARD_MAX_PAGES pages
 #                                             of 100 (default 50); exit 2 for every

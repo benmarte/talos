@@ -804,6 +804,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `board.url` | str | - | - | repo |
 | `board.project_number` | int | - | `PIPELINE_PROJECT_NUMBER` | repo |
 | `board.owner` | str | derived | `PIPELINE_BOARD_OWNER` | repo |
+| `board.token_command` | str | - | - | any |
 | `board.status_field` | str | `Status` | `PIPELINE_STATUS_FIELD` | repo |
 | `board.iteration_field` | str | - | - | repo |
 | `board.statuses.*` | str | derived | - | repo |
@@ -1404,6 +1405,15 @@ On a repository with ten open PRs one `next` went from 65 REST calls to 25 and o
 A GitHub App installation token is a bot token: `current-user` is refused, so under `issues.assignee: self` with no `identity.name` `next` and `run` stop `identity-refused`. Set `issues.assignee` to the login the agents work for, and `vcs.commit_author` for the author of their commits, as [Talos as a bot](#talos-as-a-bot) describes. `vcs.token_command` decides which identity calls the API and pushes; `vcs.commit_author` decides whose name the commits carry.
 
 Unset, nothing changes: same transport, same login, no helper, no extra variables.
+
+#### A board owned by a personal account
+
+A GitHub App installation token can update a Project (v2) owned by an organisation, but not one owned by a personal account, and a fine-grained token cannot either. Under `vcs.token_command` with a user as `board.owner`, issues would stop being added to the board and moved through its columns. `board.token_command` (any provider, default unset) fixes that: a second command, read with the same runner, cache and expiry rules as `vcs.token_command`, whose token is used for board calls only.
+
+- Point it at a classic personal access token with only the `project` scope, printed from where you keep it, for example `security find-generic-password -s talos-board -w` on macOS. That token can edit boards and nothing else.
+- On a private repository the token also needs the `repo` scope: adding an issue to a board resolves the issue under the token that makes the add, so a `project`-only token cannot see a private issue (the issue lookups of `pipeline-status.sh` run under the board token too).
+- Set, every GitHub call of `pipeline-status.sh`, `bootstrap-board.sh` and `pipeline-vcs.sh list-sprint`, and the board add after `create-issue`, runs with this token; everything else, the issue `create-issue` makes and the assignment a move to In progress makes included, keeps the `vcs.token_command` one. A command that fails or prints no token skips the board step (`reason=board-token-command-failed` on stderr, `talos:board-unverified` on stdout); the board token is never printed, logged or written to an event.
+- Unset, board calls use the run's token as before. If a board call is then refused for permission while `vcs.token_command` is set, the run prints `warn reason=board-token-needed owner=<owner>` once and goes on: board updates are best effort.
 
 ### Running in a Claude Code cloud session
 
@@ -2941,6 +2951,7 @@ A terminal wrapper that puts a `PermissionRequest` hook on `claude` (cmux does, 
 - `github: no authenticated gh CLI and GITHUB_TOKEN or GH_TOKEN required`: run `gh auth login` or export a token (`vcs.token_env` names another variable).
 - `github: cannot determine the repository (set vcs.repo)`: the token transport cannot read the git remote; set `vcs.repo` to `owner/repo`.
 - `reason=token-command-failed` (from a `pipeline-vcs.sh` verb, a stage start or `talos.sh git-credential`): `vcs.token_command` exited non-zero or printed no token on its first line. Its stderr is dropped, so run the command by hand to see why; Talos does not fall back to your `gh` login ([Short-lived tokens](#short-lived-tokens)).
+- `warn reason=board-token-needed owner=<owner>`: a board call was refused under the `vcs.token_command` token, typically an app token on a board owned by a personal account. Set `board.token_command` ([A board owned by a personal account](#a-board-owned-by-a-personal-account)).
 - Board updates fail: warnings by design, not a stop. `bash scripts/bootstrap-board.sh` adds a missing Status option (idempotent). With `gh`, Projects v2 needs the `project` scope (`gh auth refresh -s project`); check `board.project_number` and `board.owner`.
 - `talos:board-unverified` on stdout: a missing Status option, an API error or the item-page cap (`TALOS_BOARD_MAX_PAGES`, default 50) skipped the update. The run continues.
 - `pipeline-status: the board needs GitHub GraphQL, which this session refuses (HTTP 403); move skipped`: the run is in a Claude Code cloud session, where the board cannot be moved. The run continues; `board.enabled: false` drops the warning. See [Running in a Claude Code cloud session](#running-in-a-claude-code-cloud-session).

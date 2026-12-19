@@ -42,7 +42,7 @@ printf 'body\n' > "$SANDBOX/body.md"
 conf() {
   printf '{"vcs":{"provider":"%s","repo":"acme/widget"%s},"board":{"project_number":3,"owner":"benm"%s},"issues":{"assignee":"none"}}\n' "$1" \
     "${2:+,\"token_command\":\"printf $2\"}" "${3:+,\"token_command\":\"printf $3\"}" > talos.pipeline.json
-  rm -rf "${HOME:?}/.cache/talos" "$SANDBOX/gh.log"
+  rm -rf "${HOME:?}/.cache/talos"; rm -f "$SANDBOX/gh.log"
 }
 move() { bash "$INST/scripts/pipeline-status.sh" 7 "In review" >>"$OUT/$1.out" 2>>"$OUT/$1.err"; RC=$?; }
 create() { bash "$INST/scripts/pipeline-vcs.sh" create-issue "New thing" "$SANDBOX/body.md" --label pipeline:ready >>"$OUT/$1.out" 2>>"$OUT/$1.err"; RC=$?; }
