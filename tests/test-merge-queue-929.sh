@@ -385,8 +385,10 @@ gm
 assert_eq "verdict=wait
 reason=queued|0" "$OUT|$(called upsert-pr-comment)" "AC8 markers with no edit time: the last trusted one in order is the state, as before"
 # Written-last as a total order: one unparseable stamp puts every marker on read order.
+# unparsed_mark <head>: B unparseable, A latest, C earliest (ejected) in read order.
+unparsed_mark() { comments_json "owner|$(qbody main "$1" 2026-11-02T00:00:00Z)" "owner|$(qbody main "$1" 2026-11-02T00:00:00Z)" "bot|**Merge queue:**\n\nqueue: ejected base=main head=$1\n\n$MARK" | stamp 2026-11-01T00:00:00Z,2026-12-31T25:00:00Z 2026-11-02T00:00:00Z,2026-11-06T00:00:00Z 2026-11-01T00:00:00Z,2026-11-01T00:00:00Z; }
 reset_stubs; cfg_queue talos true "$TWO_TRUST"
-set_stub read-comments 0 "$(comments_json "owner|$(qbody main "$HEAD_SHA" 2026-11-02T00:00:00Z)" "owner|$(qbody main "$HEAD_SHA" 2026-11-02T00:00:00Z)" "bot|**Merge queue:**\n\nqueue: ejected base=main head=$HEAD_SHA\n\n$MARK" | stamp 2026-11-01T00:00:00Z,2026-12-31T25:00:00Z 2026-11-02T00:00:00Z,2026-11-06T00:00:00Z 2026-11-01T00:00:00Z,2026-11-01T00:00:00Z)"
+set_stub read-comments 0 "$(unparsed_mark "$HEAD_SHA")"
 gm
 assert_eq "verdict=redispatch
 reason=queue-ejected" "$OUT" "AC3 gate merge: B unparseable, A latest, C earliest (ejected) in read order: C, the last read, is the state"
@@ -395,6 +397,23 @@ set_stub read-comments 0 "$(two_marks "$HEAD_SHA" 2026-11-01T00:00:00Z,2026-11-0
 gm
 assert_eq "verdict=wait
 reason=queued" "$OUT" "AC6 gate merge: equal edit times go to the marker later in read order (queued)"
+# The same shapes through queue list (#1574: the rule now comes from
+# scripts/pipeline_queue_order.py): PR 13 is listed only when its queued marker wins.
+P13="$(printf '%040d' 13)"
+for row in "equal instants (Z and .000Z) go to the later one in read order|1|2026-11-01T00:00:00Z,2026-11-05T00:00:00Z 2026-11-02T00:00:00Z,2026-11-05T00:00:00.000Z" \
+           "no stamps fall back to the last in read order|1|" \
+           "one unparseable stamp puts every trusted marker on read order|0|-"; do
+  IFS='|' read -r why want st <<< "$row"
+  list_fixture; cfg_queue talos true "$TWO_TRUST"
+  if [ "$st" = - ]; then
+    set_stub read-comments.13 0 "$(unparsed_mark "$P13")"
+  else
+    # shellcheck disable=SC2086 # the stamp pairs split on spaces
+    set_stub read-comments.13 0 "$(two_marks "$P13" $st)"
+  fi
+  ql
+  assert_eq "0|$want" "$RC|$(grep -c "^queued pr=13 head=$P13 " <<< "$OUT")" "AC2 shared written order: queue list: $why"
+done
 
 # AC3 (#1514): a rate limit on the best-effort position read costs the position, not the mark.
 reset_stubs; cfg_queue talos true; set_stub list-prs 7 "" "rate-limited reset=12300"; gm

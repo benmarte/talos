@@ -2358,7 +2358,10 @@ _talos_closing_check() {
 # trusted accounts' markers read as the one written last (a tie goes to the later
 # one in read-comments order); when any trusted marker's time is missing or
 # unparseable, the last one in read-comments order is the state, a total order
-# (#1566; pipeline-vcs.sh's _vcs_queue_ejected_at reads the same). A PR the
+# (#1566; pipeline-vcs.sh's _vcs_queue_ejected_at reads the same). That rule
+# (STAMP, written(), newest()) has one copy, scripts/pipeline_queue_order.py,
+# read here as text into _TALOS_QUEUE_ORDER_PY (#1574); without it the program
+# exits non-zero, never an inline copy. A PR the
 # batch runner ejected (#931) carries `queue: ejected base=<base> head=<40 hex>`
 # as its data line instead. Prints
 # `none`, `corrupt` (not exactly one well-formed data line), `ok <base> <head>
@@ -2374,28 +2377,17 @@ _talos_closing_check() {
 # `State: ejected. Reason: merge conflict` or `... apply failed` (#1561: it left
 # at queue run's step 5, not for a CI or precheck failure; else nothing). An
 # answer that is not read-comments JSON exits non-zero.
-_TALOS_QUEUE_PY="$_TALOS_COMMENT_PY"'
-import json, re, sys
-from datetime import datetime
+_TALOS_QUEUE_ORDER_PY=""
+if [ -r "$SCRIPT_DIR/pipeline_queue_order.py" ]; then
+  IFS= read -r -d '' _TALOS_QUEUE_ORDER_PY < "$SCRIPT_DIR/pipeline_queue_order.py" || true
+fi
+[ -n "$_TALOS_QUEUE_ORDER_PY" ] || _TALOS_QUEUE_ORDER_PY=$'\nraise SystemExit(3)\n'
+_TALOS_QUEUE_PY="$_TALOS_COMMENT_PY$_TALOS_QUEUE_ORDER_PY"'
+import json, sys
 enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
 MARK = "<!-- talos:queue -->"
 DATA = re.compile(r"queue: base=(\S+) head=([0-9a-f]{40}) eligible=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\Z")
 EJECTED = re.compile(r"queue: ejected base=(\S+) head=([0-9a-f]{40})\Z")
-STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?(Z|[+-][0-9]{2}:?[0-9]{2})?\Z")
-def written(c):
-    for k in ("updatedAt", "updated_at", "createdAt"):
-        v = c.get(k)
-        if isinstance(v, str) and v:
-            m = STAMP.match(v.strip())
-            if not m:
-                return None
-            z = (m.group(3) or "Z").replace("Z", "+0000").replace(":", "")
-            try:
-                t = datetime.strptime(m.group(1) + z, "%Y-%m-%dT%H:%M:%S%z")
-            except ValueError:
-                return None
-            return int(t.timestamp()) * 10**6 + int(((m.group(2) or "") + "000000")[:6])
-    return None
 marks = []
 for c in json.load(sys.stdin)["comments"]:
     if not isinstance(c, dict) or not isinstance(c.get("body"), str):
@@ -2405,12 +2397,7 @@ for c in json.load(sys.stdin)["comments"]:
     ls = lines(c["body"])
     if ls[-1].strip() == MARK:
         marks.append((written(c), ls))
-found = None
-if marks:
-    if any(at is None for at, _ in marks):
-        found = marks[-1][1]
-    else:
-        found = max(enumerate(marks), key=lambda im: (im[1][0], im[0]))[1][1]
+found = newest(marks)
 want_sha = sys.argv[3:] == ["candidate"]
 want_pre = sys.argv[3:] == ["precheck"]
 want_left = sys.argv[3:] == ["left"]
