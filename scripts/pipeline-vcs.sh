@@ -9533,7 +9533,8 @@ print(p.get("id") or "")
 _azure_post_comment() {
   local n="$1" body="$2"
   # Work-item comments render HTML (unlike PR threads) — convert markdown bodies.
-  body="$(_md_to_html "$body")"
+  body="$(_md_to_html "$body")" \
+    || { echo "pipeline-vcs: azure comment: could not convert the body to HTML; nothing posted" >&2; return 1; }
   local base_org="$AZURE_ORG" proj="$AZURE_PROJECT"
   [ -z "$base_org" ] && base_org="$(az devops configure --list 2>/dev/null | awk -F'= *' '/^organization/{print $2}' | tr -d '[:space:]')"
   [ -z "$proj" ]     && proj="$(az devops configure --list 2>/dev/null | awk -F'= *' '/^project/{print $2}' | tr -d '[:space:]')"
@@ -9548,7 +9549,8 @@ _azure_post_comment() {
     return 0
   fi
   local tmp; tmp="$(mktemp)"
-  python3 -I -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"text": sys.argv[2]}))' "$tmp" "$body"
+  python3 -I -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"text": sys.argv[2]}))' "$tmp" "$body" \
+    || { rm -f "$tmp"; echo "pipeline-vcs: azure comment: could not build the request body; nothing posted" >&2; return 1; }
   az rest --method post --url "$url" \
     --resource "499b84ac-1321-427f-aa17-267ca6975798" \
     --headers "Content-Type=application/json" --body "@$tmp" >/dev/null
@@ -11036,7 +11038,10 @@ PYEOF
       ci_desc="$_az_ci_body"
       # ADO's Description is an HTML field — convert the markdown body so it
       # renders instead of showing raw '#'/'**'/'- [ ]' text.
-      [ -n "$ci_desc" ] && ci_desc="$(_md_to_html "$ci_desc")"
+      if [ -n "$ci_desc" ]; then
+        ci_desc="$(_md_to_html "$ci_desc")" \
+          || { echo "pipeline-vcs: azure create-issue: could not convert the body to HTML; nothing created" >&2; return 1; }
+      fi
       local ci_args=(boards work-item create --title "$title" --type "$wtype")
       [ -n "$AZURE_ORG" ]     && ci_args+=(--org "$AZURE_ORG")
       [ -n "$AZURE_PROJECT" ] && ci_args+=(--project "$AZURE_PROJECT")
@@ -11294,9 +11299,12 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
         if [ -n "$body" ]; then
           local gitbase; if gitbase="$(_azure_git_base)"; then
             local tf; tf="$(mktemp)"
-            python3 -I -c 'import json,sys;open(sys.argv[1],"w").write(json.dumps({"comments":[{"parentCommentId":0,"content":sys.argv[2],"commentType":1}],"status":1}))' "$tf" "$body"
-            az rest --method post --url "$gitbase/pullRequests/$n/threads?api-version=7.1-preview.1" \
-              --resource "$ADO_RESOURCE" --headers "Content-Type=application/json" --body "@$tf" >/dev/null 2>&1 || true
+            if python3 -I -c 'import json,sys;open(sys.argv[1],"w").write(json.dumps({"comments":[{"parentCommentId":0,"content":sys.argv[2],"commentType":1}],"status":1}))' "$tf" "$body"; then
+              az rest --method post --url "$gitbase/pullRequests/$n/threads?api-version=7.1-preview.1" \
+                --resource "$ADO_RESOURCE" --headers "Content-Type=application/json" --body "@$tf" >/dev/null 2>&1 || true
+            else
+              echo "pipeline-vcs: approve-pr: could not build the request body; approval comment was not posted on PR #$n" >&2
+            fi
             rm -f "$tf"
           fi
         fi
@@ -11310,8 +11318,8 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       local l tf add_failed=0
       for l in $ADD_LABELS; do
         if [ "$DRY_RUN" = "true" ]; then echo "[dry-run] az rest POST $gitbase/pullRequests/$n/labels {\"name\":\"$l\"}"; continue; fi
-        tf="$(mktemp)"; python3 -I -c 'import json,sys;open(sys.argv[1],"w").write(json.dumps({"name":sys.argv[2]}))' "$tf" "$l"
-        az rest --method post --url "$gitbase/pullRequests/$n/labels?api-version=7.1-preview.1" \
+        tf="$(mktemp)"; python3 -I -c 'import json,sys;open(sys.argv[1],"w").write(json.dumps({"name":sys.argv[2]}))' "$tf" "$l" \
+          && az rest --method post --url "$gitbase/pullRequests/$n/labels?api-version=7.1-preview.1" \
           --resource "$ADO_RESOURCE" --headers "Content-Type=application/json" --body "@$tf" >/dev/null 2>&1 \
           || { echo "pipeline-vcs: label-pr add '$l' failed on PR #$n" >&2; add_failed=1; }
         rm -f "$tf"
@@ -11406,7 +11414,8 @@ with open(path, "w") as f:
       local url="$gitbase/pullRequests/$n/threads?api-version=7.1-preview.1"
       if [ "$DRY_RUN" = "true" ]; then echo "[dry-run] az rest POST $url {\"comments\":[{\"content\":<body>}]}"; return 0; fi
       local tf; tf="$(mktemp)"
-      python3 -I -c 'import json,sys;open(sys.argv[1],"w").write(json.dumps({"comments":[{"parentCommentId":0,"content":sys.argv[2],"commentType":1}],"status":1}))' "$tf" "$body"
+      python3 -I -c 'import json,sys;open(sys.argv[1],"w").write(json.dumps({"comments":[{"parentCommentId":0,"content":sys.argv[2],"commentType":1}],"status":1}))' "$tf" "$body" \
+        || { rm -f "$tf"; echo "pipeline-vcs: azure comment-pr: could not build the request body; nothing posted" >&2; return 1; }
       az rest --method post --url "$url" --resource "$ADO_RESOURCE" \
         --headers "Content-Type=application/json" --body "@$tf" >/dev/null
       local rc=$?; rm -f "$tf"; return $rc

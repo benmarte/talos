@@ -38,6 +38,7 @@
 14 test-azure-view-issue-comments.sh
 6 test-azure-wi-line-breaks.sh
 3 test-azure-write-verbs-quiet-783.sh
+2 test-azure-write-fails-closed.sh
 23 test-bare-path-guard-721.sh
 14 test-base-protection-rulesets.sh
 74 test-bash3-lint.sh
