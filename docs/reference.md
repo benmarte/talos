@@ -2045,6 +2045,8 @@ State: queued, position <n>.
 <!-- talos:queue -->
 ```
 
+A PR queued again at the same head after it left the queue at step 5 of `queue run` (a merge conflict or a failed apply) has a data line that ends ` left=<n>`, the times it has left at that head and base; `gate merge` stops re-queueing it at `left=2` (#1601, see the re-queue cap below).
+
 A PR has this one comment for its whole stay in the queue: it is edited in place, never posted again, and its `State:` line says where the PR is (#1468):
 
 | `State:` line | Written by |
