@@ -113,7 +113,7 @@ case_output() {
       *) args+=("$a") ;;
     esac
   done
-  render "${args[@]}"
+  render ${args[@]+"${args[@]}"}
   [ "$RC" -eq 0 ] && [ -n "$PF" ] || { printf 'render failed rc=%s: %s\n' "$RC" "$(cat "$OUT")"; return 1; }
   # The install's absolute paths (#814) are the checkout's: the fixtures say <TALOS_ROOT>.
   body | sed "s|$TALOS_ROOT|<TALOS_ROOT>|g"

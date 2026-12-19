@@ -98,7 +98,7 @@ run_verb() {
   for a in "$@"; do args+=("$(printf '%s' "$a" | sed "s|@F|.talos/x.$ext|")"); done
   OUT="$(STUB_PR_HEAD_SHA="aabb1122ccdd3344eeff556677889900aabb1122" \
     STUB_PR_LABELS_JSON='[{"name":"qa:pass"}]' \
-    bash "$VCS" --dry-run "${args[@]}" 2>&1)"; RC=$?
+    bash "$VCS" --dry-run ${args[@]+"${args[@]}"} 2>&1)"; RC=$?
   OUT="$(printf '%s' "$OUT" | sed "s/x\\.$ext/x.EXT/g")"
 }
 same_outcome() {  # <verb> <verb args...>

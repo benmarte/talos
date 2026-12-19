@@ -34,7 +34,7 @@ ci() {  # create-issue with the given labels; sets OUT, ERRS, RC
   : > "$STATUS_LOG"
   local _a=() _l
   for _l in "$@"; do _a+=(--label "$_l"); done
-  OUT="$(STUB_NEW_ISSUE_NUMBER=42 bash "${CI_SCRIPTS:-$CS}/pipeline-vcs.sh" create-issue "Fix the crash" "$SANDBOX/body.md" "${_a[@]}" 2>"$SANDBOX/ci.err")"; RC=$?
+  OUT="$(STUB_NEW_ISSUE_NUMBER=42 bash "${CI_SCRIPTS:-$CS}/pipeline-vcs.sh" create-issue "Fix the crash" "$SANDBOX/body.md" ${_a[@]+"${_a[@]}"} 2>"$SANDBOX/ci.err")"; RC=$?
   ERRS="$(cat "$SANDBOX/ci.err")"
 }
 printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "issues": {"assignee": "none"}, %s}\n' "$BOARD_CFG" > "$PIPELINE_CONFIG"
