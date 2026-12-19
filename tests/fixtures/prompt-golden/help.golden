@@ -222,5 +222,10 @@ verbs:
                                      comparison table (configuration, task,
                                      outcome, cost, time_s); exits 2 with one
                                      `bench: <reason>` line on an invalid suite
+  git-credential get                 a git credential helper (vcs.token_command,
+                                     #1590): reads git's request on stdin and
+                                     answers username=x-access-token and the
+                                     command's token for the provider host only;
+                                     store and erase are ignored
   help                              this text
 exit=0

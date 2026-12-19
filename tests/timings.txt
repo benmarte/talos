@@ -482,6 +482,7 @@
 67 test-threat-spec-1088.sh
 1 test-timing-guard.sh
 5 test-title-cache-886.sh
+7 test-token-command.sh
 3 test-trust-empty-login.sh
 10 test-ui-always-on.sh
 10 test-ui-autostart-status.sh
