@@ -470,14 +470,16 @@
 #                       open PR that names a pipeline.risk_areas entry in its title,
 #                       body or latest PM spec while the spec has no `## Threat model`)
 #           action=ask-owner issue=<N> question=<sanitised>
-#           action=wait reason=<draft|ci|human-merge|spec-stamp-unread|blocked|owner|lease|dependency|batched|cap|unassigned|rate-limited|provider-quota|none>
+#           action=wait reason=<draft|ci|human-merge|spec-stamp-unread|blocked|owner|lease|dependency|batched|cap|unassigned|rate-limited|provider-quota|identity-unavailable|none>
 #                       [retry_after_s=<s>]  (rate-limited, #1004: the provider's rate
 #                       limit is on, pipeline-vcs.sh exit 7; retry_after_s is the seconds
 #                       to its reset; gate, queue run, sweep, state and run end on the
 #                       same wait with exit 0. provider-quota, #1207: every Claude pool
 #                       is out of quota; retry_after_s is the seconds to its reset; run
 #                       ends on it with exit 0, before it dispatches when the mark is
-#                       still down)
+#                       still down. identity-unavailable, #1605: the current-user lookup
+#                       failed transiently under issues.assignee self; retry_after_s=60,
+#                       before any read; run ends on the same wait with exit 0)
 #           The draft wait is key-carrying: action=wait reason=draft pr=<M> issue=<N>
 #           So is the human-merge wait: action=wait reason=human-merge pr=<M> issue=<N>
 #           action=wait reason=spec-stamp-unread pr=<M> issue=<N>
@@ -790,7 +792,7 @@
 #         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
 #         --stop` ends the sleep within a second. `next`'s waits are retried,
 #         and the driver's own base-synced and ci-pending (#1491); its other
-#         waits (provider-quota, its own rate limit, lease), ask-owner, block
+#         waits (provider-quota, identity-unavailable, its own rate limit, lease), ask-owner, block
 #         and failure ends stay ends.
 #         The other ends: `stop reason=iterations-exhausted max=<n>` (the pass
 #         cap, exit 0), `stop reason=stage-blocked role=<role>` (a stage ended
