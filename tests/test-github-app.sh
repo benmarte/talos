@@ -14,8 +14,9 @@ python3 -I -c 'import json, sys; print(json.dumps({"id": 4242, "slug": "octo-age
 printf 'cat > "$SANDBOX/manifest.json"; echo abc123\n' > "$SANDBOX/flow.sh"
 cat > "$B/curl" <<'TALOS_curlstubQ7vN2mXk4'
 #!/usr/bin/env bash
-out=/dev/null k=/dev/null url=""
+out=/dev/null k=/dev/null url=""; printf '%s\n' "$*" >> "$SANDBOX/curl.argv"
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -K) k="$2"; shift ;; -w | -X | --data-binary) shift ;; http*) url="$1" ;; esac; shift; done
+[ -n "$url" ] || url="$(sed -n 's/^url = "\(.*\)"$/\1/p' "$k")"
 case "$url" in */installation) sed -n 's/^header = "Authorization: Bearer \(.*\)"$/\1/p' "$k" > "$SANDBOX/jwt" ;; esac
 case "$url" in
   */app-manifests/abc123/conversions) c=201 b="$(cat "$SANDBOX/conv.json")" ;;
@@ -110,6 +111,8 @@ gha doctor >"$L/doctor.out" 2>"$L/doctor.err"
 assert_contains "$(cat "$L/doctor.out")" "ruleset_write=refused" "AC4 doctor runs and reads the 403 ruleset probe"
 assert_not_contains "$(cat "$L/create.out" "$L/create.err" "$L/mac.out" "$L/mac.err" "$L/token.out" "$L/token.err" "$L/doctor.out" "$L/doctor.err")" "$KEYLINE" \
   "AC4 the private key appears on no stdout or stderr of create or token or doctor"
+assert_eq "ran|0|0" "$([ -s "$SANDBOX/curl.argv" ] && echo ran)|$(grep -c 'abc123' "$SANDBOX/curl.argv")|$(grep -c 'Bearer\|github.com' "$SANDBOX/curl.argv")" \
+  "AC4 the one-time manifest code and the URL and bearer tokens never reach curl's argv"
 
 cfg gitlab; _r=""
 for _v in create token protect doctor; do gha "$_v" </dev/null >"$L/p.out" 2>&1; _r="$_r $_v=$?$(grep -q gitlab "$L/p.out" && echo +named)"; done
