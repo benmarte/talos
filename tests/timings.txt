@@ -199,6 +199,7 @@
 11 test-install-agents-md.sh
 140 test-install-agents-skills.sh
 13 test-install-atomic-copy.sh
+40 test-install-claude-agents-owner.sh
 190 test-install-harness.sh
 31 test-install-manifest.sh
 20 test-install-oracles.sh

@@ -191,16 +191,21 @@ for agent in validator pm developer qa reviewer security adversarial docs planne
   assert_file_exists "$T6_CLAUDE/agents/$agent.md" \
     "--global writes $agent role profile to \$CLAUDE_CONFIG_DIR/agents/ (#166)"
 done
-assert_eq "$(cat "$T6_HOME/.talos/agents/developer.md")" \
-  "$(cat "$T6_CLAUDE/agents/developer.md")" \
-  "role profile content at ~/.talos/agents/ and ~/.claude/agents/ matches (#166)"
-# The scorer judge profile ships like the stage roles (talos.sh score runs it);
-# retro's profile is a prompt template and ships with templates/.
-for d in "$T6_HOME/.talos/agents" "$T6_CLAUDE/agents"; do
-  if cmp -s "$TALOS_ROOT/agents/scorer.md" "$d/scorer.md"; then
-    pass "AC1 --global writes scorer.md matching the source to ${d#"$SANDBOX"/}"
-  else fail "AC1 --global writes scorer.md matching the source to ${d#"$SANDBOX"/}"; fi
-done
+# ~/.talos/agents/<role>.md is the source as is; the Claude copy is the source
+# plus the <!-- talos:agent --> ownership marker line. The scorer judge profile
+# ships like the stage roles (talos.sh score runs it); retro's profile is a
+# prompt template and ships with templates/.
+agent_copies_ok() {  # $1=label
+  local r
+  for r in developer scorer; do
+    if cmp -s "$TALOS_ROOT/agents/$r.md" "$T6_HOME/.talos/agents/$r.md"; then pass "AC6 $1: ~/.talos/agents/$r.md is the source"
+    else fail "AC6 $1: ~/.talos/agents/$r.md is the source"; fi
+    if { cat "$TALOS_ROOT/agents/$r.md"; echo '<!-- talos:agent -->'; } | cmp -s - "$T6_CLAUDE/agents/$r.md"; then
+      pass "AC6 $1: the Claude agents/$r.md is the source plus the marker"
+    else fail "AC6 $1: the Claude agents/$r.md is the source plus the marker"; fi
+  done
+}
+agent_copies_ok "first run"
 if cmp -s "$TALOS_ROOT/templates/prompts/retro.md" "$T6_HOME/.talos/templates/prompts/retro.md"; then
   pass "AC3 --global writes templates/prompts/retro.md matching the source"
 else fail "AC3 --global writes templates/prompts/retro.md matching the source"; fi
@@ -211,10 +216,7 @@ gout_again="$(HOME="$T6_HOME" CLAUDE_CONFIG_DIR="$T6_CLAUDE" \
   bash "$TALOS_ROOT/install.sh" --global --no-agent-skills 2>&1)"
 rc_again=$?
 assert_eq "0" "$rc_again" "--global re-run exits 0 (idempotent, #166)"
-SRC_DEVELOPER_AGENT="$TALOS_ROOT/agents/developer.md"
-[ -f "$SRC_DEVELOPER_AGENT" ] || SRC_DEVELOPER_AGENT="$TALOS_ROOT/.claude/agents/developer.md"
-assert_eq "$(cat "$SRC_DEVELOPER_AGENT")" "$(cat "$T6_CLAUDE/agents/developer.md")" \
-  "--global re-run leaves \$CLAUDE_CONFIG_DIR/agents/developer.md matching source (idempotent, #166)"
+agent_copies_ok "re-run"
 
 # #166: --no-overwrite preserves a locally-edited ~/.claude/agents/<role>.md.
 printf '\nLOCAL EDIT TOKEN\n' >> "$T6_CLAUDE/agents/developer.md"
@@ -226,8 +228,7 @@ assert_contains "$(cat "$T6_CLAUDE/agents/developer.md")" "LOCAL EDIT TOKEN" \
 # Restore overwrite semantics (default) so a follow-up --global re-run cleans up.
 HOME="$T6_HOME" CLAUDE_CONFIG_DIR="$T6_CLAUDE" \
   bash "$TALOS_ROOT/install.sh" --global --no-agent-skills >/dev/null 2>&1
-assert_not_contains "$(cat "$T6_CLAUDE/agents/developer.md")" "LOCAL EDIT TOKEN" \
-  "--global (default overwrite) re-run clobbers the local edit again (#166)"
+agent_copies_ok "re-run over a marked copy carrying a local edit"
 
 # ── Test 7: per-repo install writes NO scripts ───────────────────────────────
 T7_REPO="$SANDBOX/t7-repo"

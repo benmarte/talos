@@ -8,7 +8,12 @@
 #   refs/*.md read on demand) to ~/.talos/ (the playbooks to ~/.talos/skills/). When the Claude adapter runs (see
 #   --harness below) it also copies the role profiles to ~/.claude/agents/, so
 #   Claude Code's native subagent discovery finds the current profiles instead
-#   of a stale plugin copy, and registers this checkout as the `talos` Claude
+#   of a stale plugin copy (#1616: each copy ends with the line
+#   <!-- talos:agent -->; a file there without it is the user's own and is
+#   skipped with a notice unless --force is typed, except a copy from before the
+#   marker that is identical to the pre-run ~/.talos/agents/<role>.md, which is
+#   updated and marked; a symlink is left alone; a project's own profile goes in
+#   <repo>/.claude/agents/<role>.md), and registers this checkout as the `talos` Claude
 #   Code plugin so the commands are /talos:pipeline and /talos:setup, the same
 #   as after `/plugin marketplace add benmarte/talos`.
 #   Registration is `claude plugin marketplace add <this checkout>` (a local
@@ -39,8 +44,8 @@
 #   a Talos script or config name). A skill there that is not Talos's is never
 #   overwritten or deleted, and a symlink on the path is skipped.
 #   A single update (git pull + install.sh --global) reaches every repo and harness.
-#   Re-runs overwrite existing ~/.talos/ and ~/.claude/ files by default.
-#   Pass --no-overwrite to skip.
+#   Re-runs overwrite existing ~/.talos/ files, and the ~/.claude/agents/ copies
+#   Talos wrote, by default. Pass --no-overwrite to skip.
 #   --with-browser (either mode, #1095) also runs `install-browser chromium` of the
 #   @playwright/mcp version pinned in templates/mcp/playwright.json, for repos
 #   that set qa.browser: playwright; off by default, a failure is a notice.
@@ -960,6 +965,61 @@ install_statuslines() {
   done
 }
 
+# Ownership of <claude-dir>/agents/<role>.md (#1616). --global overwrites by
+# default, but that directory is also where a user keeps their own subagents, so
+# the copy Talos writes there ends with CLAUDE_AGENT_MARKER (the sources and
+# ~/.talos/agents/ stay unmarked: pipeline-agent.sh reads those as prompts). A
+# file is Talos's when it carries the marker, or when it is a copy from before
+# the marker: unmarked and identical to ~/.talos/agents/<role>.md as it was
+# before this run (one run wrote both from one source; a user edit makes them
+# differ). claude_agent_legacy_scan records those roles before the ~/.talos
+# Agents loop rewrites the copies it compares with.
+CLAUDE_AGENT_MARKER='<!-- talos:agent -->'
+CLAUDE_AGENT_LEGACY=" "
+claude_agent_legacy_scan() {
+  local agent dest old
+  for agent in $TALOS_AGENT_ROLES; do
+    dest="$CLAUDE_DIR/agents/$agent.md"; old="$TALOS_HOME_DIR/agents/$agent.md"
+    [ -f "$dest" ] && [ ! -L "$dest" ] && [ -f "$old" ] && [ ! -L "$old" ] || continue
+    grep -qxF "$CLAUDE_AGENT_MARKER" "$dest" && continue
+    if cmp -s "$dest" "$old"; then CLAUDE_AGENT_LEGACY="$CLAUDE_AGENT_LEGACY$agent "; fi
+  done
+}
+
+# install_claude_agent <src> <dest> <role> -- write <src> plus the marker line to
+# <dest> when it is absent or Talos's (above), or when --force was typed. A
+# symlink or other non-regular file is left alone; --no-overwrite skips any
+# existing file, as install_file does; a user's own file is skipped with a line
+# naming --force and the repo override.
+install_claude_agent() {
+  local src="$1" dest="$2" role="$3" tmp mode
+  if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -f "$dest" ]; }; then
+    echo "  notice: $(printable "$dest") is a symlink or not a regular file; left untouched."
+    return 0
+  fi
+  if [ -f "$dest" ]; then
+    if [ "$FORCE" = "false" ]; then
+      echo "  skip (exists): $(printable "$dest")  (pass --force to overwrite)"
+      return 0
+    fi
+    if ! grep -qxF "$CLAUDE_AGENT_MARKER" "$dest" && [ "$FORCE_GIVEN" = "false" ] \
+       && [[ "$CLAUDE_AGENT_LEGACY" != *" $role "* ]]; then
+      echo "  skip (not written by Talos): $(printable "$dest")  (pass --force to replace it; for one repo, put your profile in <repo>/.claude/agents/$role.md)"
+      return 0
+    fi
+  fi
+  # As copy_atomic: write beside the destination, then rename over it.
+  mkdir -p "$(dirname "$dest")" || return 1
+  tmp="$(mktemp "$(dirname "$dest")/.install-file.XXXXXX")" || return 1
+  mode=$(( 0666 & ~$(umask) ))
+  if ! { { cat "$src" && { [ -z "$(tail -c 1 "$src")" ] || echo; } && printf '%s\n' "$CLAUDE_AGENT_MARKER"; } > "$tmp" \
+         && chmod "$(printf '%o' "$mode")" "$tmp" && mv -f "$tmp" "$dest"; }; then
+    rm -f "$tmp"
+    return 1
+  fi
+  echo "  installed: $(printable "$dest")"
+}
+
 # install_claude_adapter -- the ONLY place --global writes under
 # ${CLAUDE_CONFIG_DIR:-$HOME/.claude}: role profiles to <dir>/agents/ (Claude
 # Code's native subagent discovery), the talos plugin registration (so
@@ -972,7 +1032,7 @@ install_claude_adapter() {
   echo "Claude Code adapter ($(printable "$CLAUDE_DIR")):"
   for agent in $TALOS_AGENT_ROLES; do
     if src_agent="$(agent_source "$agent")"; then
-      install_file "$src_agent" "$CLAUDE_DIR/agents/$agent.md"
+      install_claude_agent "$src_agent" "$CLAUDE_DIR/agents/$agent.md" "$agent"
     fi
   done
   install_claude_plugin
@@ -1169,6 +1229,8 @@ sys.stdout.buffer.write(open(sys.argv[1], "rb").read().replace(b"__TALOS_HOME__"
   # antigravity). The Claude copy (~/.claude/agents/) is install_claude_adapter's.
   # A repo-level .claude/agents/<role>.md still wins over either -- see
   # SKILL.md's subagent-name resolution rules.
+  # Before the copies it compares with are rewritten (#1616).
+  if [ "$CLAUDE_ADAPTER" = "true" ]; then claude_agent_legacy_scan; fi
   echo ""
   echo "Agents:"
   for agent in $TALOS_AGENT_ROLES; do
