@@ -30,7 +30,7 @@ GUI="gui/$(id -u)"
 svc() {
   local e=()
   while [[ "${1:-}" == *=* ]]; do e+=("$1"); shift; done
-  : > "$SVC_LOG"; OUT="$(cd "$SANDBOX" && env "${e[@]}" bash "$TALOS" "$@" 2>&1 </dev/null)"; RC=$?; LOG="$(cat "$SVC_LOG")"
+  : > "$SVC_LOG"; OUT="$(cd "$SANDBOX" && env ${e[@]+"${e[@]}"} bash "$TALOS" "$@" 2>&1 </dev/null)"; RC=$?; LOG="$(cat "$SVC_LOG")"
 }
 flat() { tr -d ' \n\t'; }
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
