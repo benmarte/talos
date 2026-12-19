@@ -600,7 +600,7 @@ def tabs_html(tabs):
 # so it runs the same checks and the same /save as every field, with no
 # endpoint of its own.
 # Every dropdown is a <details> popup; a click anywhere outside an open one
-# closes it. Folds (Show more, Earlier fleet layout) are <details> too but not
+# closes it, and so does a click on a data-menu-close button inside it (#1585). Folds (Show more, Earlier fleet layout) are <details> too but not
 # dropdowns, so they are not in MENUS. The settings server serves this at
 # /menus.js for every page it serves; the Buzz plugin applies the same MENUS
 # inside its map frame, whose static page runs no script (buzz-plugin/plugin.js).
@@ -608,8 +608,9 @@ MENU_JS = """
 (function(){
   var MENUS="details.dd,details.picker,details.menu,details.mc-menu";
   document.addEventListener("click",function(ev){
+    var close=ev.target.closest&&ev.target.closest("[data-menu-close]");
     document.querySelectorAll(MENUS).forEach(function(d){
-      if(d.open&&!d.contains(ev.target))d.open=false;
+      if(d.open&&(!d.contains(ev.target)||close))d.open=false;
     });
   });
 })();
