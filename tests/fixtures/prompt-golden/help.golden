@@ -233,10 +233,11 @@ verbs:
                                      then its expiry in epoch seconds, the
                                      format vcs.token_command reads
   github-app protect [--repo owner/name | --all] [--yes]
-                                     as you: a default-branch ruleset (pull
-                                     requests only, merge.required_checks, no
-                                     force-push or deletion, no bypass actors),
-                                     printed and written only on a yes answer
+                                     an operator step, as you: changes the repo's
+                                     rulesets (default branch: pull requests only,
+                                     merge.required_checks, no force-push or
+                                     deletion, no bypass actors); printed first,
+                                     written only on a y answer or with --yes
   github-app doctor                  mints a token, prints the bot login and the
                                      repository count, checks a ruleset write as
                                      the app answers 403, and whether
