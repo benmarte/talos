@@ -1275,6 +1275,18 @@ class Deck:
             [self.hero_html()] + self.shared_parts()
             + [self.projects_html(), self.add_project_html(), self.config_files_html()]), below)
 
+    @staticmethod
+    def turn_off_html():
+        """The Fleet view's Turn off dashboard control (#1585): a menu whose
+        Turn off button posts a form to /shutdown and whose Cancel closes it
+        (menus.js), so the confirmation stays in the page. Served pages only:
+        the saved copy has no server to stop."""
+        return ('<div class="mc-off" data-piece="turn-off"><details class="mc-menu"><summary class="btn">'
+                'Turn off dashboard</summary><div class="mc-pop" role="group" aria-label="Turn off the dashboard">'
+                '<p>Stops this dashboard server. It stays off until you run talos.sh ui.</p>'
+                '<form method="post" action="/shutdown"><button class="btn primary">Turn off</button> '
+                '<button type="button" class="btn" data-menu-close>Cancel</button></form></div></details></div>')
+
     def saved_fleet_parts(self):
         """The fleet page as `talos-map.py` saves it (#1440): the parts of
         fleet_parts without the two that hold a form (Add a project, the config
@@ -1965,4 +1977,12 @@ MC_CSS = (
     # The value classes behind the bars and rings (vc): the served pages allow
     # no inline styles, so a percentage travels as a class.
     + "".join(".v-%d{--v:%d}" % (i, i) for i in range(101))
+)
+
+# The Fleet view's Turn off dashboard control (#1585) exists only on served
+# pages, so its rules stay out of MC_CSS, which talos-map.py inlines into the
+# saved copy: the saved page keeps no styling for a button it does not have.
+MC_SERVED_CSS = (
+    ".mc-off{flex:1 1 100%;display:flex;justify-content:flex-end}.mc-off summary{list-style:none;margin:0}"
+    ".mc-off .mc-pop{top:auto;bottom:calc(100% + 8px)}"
 )

@@ -486,6 +486,7 @@
 5 test-title-cache-886.sh
 7 test-token-command.sh
 3 test-trust-empty-login.sh
+10 test-ui-always-on.sh
 10 test-ui-autostart-status.sh
 12 test-ui-cog-icon-rem-type.sh
 2 test-ui-dropdowns-close.sh
