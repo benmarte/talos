@@ -1218,6 +1218,22 @@ AZURE_ORG="$(cfg vcs.azure.org_url)"
 AZURE_PROJECT="$(cfg vcs.azure.project)"
 FILE_PATH="$(cfg vcs.file.source.path)"
 
+# vcs.token_command (#1590): a short-lived token for this call. Set, GH_TOKEN,
+# GITHUB_TOKEN and the vcs.token_env variable carry the command's (cached)
+# token, so gh prefers it to its stored login; a command that fails stops the
+# verb here, never falling back to that login. --dry-run makes no call.
+if [ "$DRY_RUN" != "true" ] && [ -n "$(cfg vcs.token_command)" ]; then
+  if [ ! -f "$SCRIPT_DIR/pipeline-token.sh" ]; then
+    echo "talos: pipeline-token.sh missing; reinstall Talos" >&2
+    exit 1
+  fi
+  . "$SCRIPT_DIR/pipeline-token.sh"
+  if ! _talos_token_export; then
+    echo "pipeline-vcs: $VERB: reason=token-command-failed (vcs.token_command failed or printed no token)" >&2
+    exit 1
+  fi
+fi
+
 # _repo_from_remote: print owner/repo (gitlab: group[/sub]/project) parsed from
 # the origin remote, exit 0; exit 1 when the remote is not a github.com or
 # gitlab.com URL (an SSH alias host, a self-hosted instance, a port-and-path
