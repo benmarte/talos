@@ -15,7 +15,8 @@
 #             failover keys); tested in their own files
 #   CONSUMER  the consumer already refuses or falls back with its own message
 #             (issues.max_parallel #120 in test-isolation.sh, limits.max_retries
-#             #194 in test-github-api.sh)
+#             #194 in test-github-api.sh, dashboard.remote.port #1583 in
+#             test-ui-remote.sh)
 #   RESERVED  registered, but nothing reads it yet (merge.queue_batch, #928);
 #             the change that first reads it moves it to BOUNDS (#929-#932)
 # The sandbox has its own TALOS_HOME and HOME: the real ~/.talos is never read.
@@ -42,7 +43,7 @@ agents.stage_timeout_s:60:86400 agents.context_window:1024:100000000 verify.e2e_
 dashboard.port:1024:65535 run.max_lanes:1:1000"
 BOUNDS="$(printf '%s' "$BOUNDS" | tr '\n' ' ')"
 OWN="limits.tokens_per_issue agents.provider_down_s agents.roles.*.stage_timeout_s agents.roles.*.context_window"
-CONSUMER="issues.max_parallel limits.max_retries merge.queue_timeout_s merge.queue_retry merge.queue_lock_ttl_s merge.queue_precheck_timeout_s merge.queue_timeout_factor merge.queue_parallel"
+CONSUMER="dashboard.remote.port issues.max_parallel limits.max_retries merge.queue_timeout_s merge.queue_retry merge.queue_lock_ttl_s merge.queue_precheck_timeout_s merge.queue_timeout_factor merge.queue_parallel"
 RESERVED="merge.queue_batch"
 
 # ── Every int row is in a bucket ─────────────────────────────────────────────

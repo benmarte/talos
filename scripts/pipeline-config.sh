@@ -1089,10 +1089,11 @@ def _drop_repo_model_from_allow(project, what):
 
 # A key of scope "user" (#1296, dashboard.port) is one choice per machine: it is
 # honoured from the top level of the user-level file only, and a copy in the repo
-# file or in a projects.<slug> section is dropped with one note.
+# file or in a projects.<slug> section is dropped with one note. A deeper key
+# (dashboard.remote.port) goes with its section's own row (dashboard.remote).
 def _drop_user_only(obj, what):
     for key, scope, _var in _CFG_TABLE:
-        if scope != "user":
+        if scope != "user" or key.count(".") != 1:
             continue
         section, leaf = key.split(".")
         body = obj.get(section)
