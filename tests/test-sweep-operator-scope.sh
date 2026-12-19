@@ -110,6 +110,13 @@ assert_eq "0" "$(called close-issue)" "AC4 nothing is closed"
 assert_eq "0" "$(called label-issue)" "AC4 nothing is unblocked or labeled"
 assert_eq "0" "$(called check-epic-acceptance)" "AC4 no epic is touched"
 
+# ── a failed current-user lookup (exit 4): nobody's issues ──────────────────
+reset "$CFG_ON"
+set_stub current-user 4 "" "gh: 502"
+sw 1
+assert_eq "0|1|0" "$RC|$(grep -c '^warn reason=identity-unavailable$' <<< "$OUT")|$(journal | grep -c '^vcs \(find-pr\|close-issue\|label-issue\|check-epic-acceptance\) ')" \
+  "AC5 a failed current-user: sweep exits 0 and warns identity-unavailable and acts on no issue"
+
 # ── claiming off, or no assignees: today's sweep ─────────────────────────────
 reset "$CFG_OFF"
 sw 1
