@@ -191,7 +191,9 @@
 #            again from the next queued PRs (an emptied queue is verdict=empty).
 #            `gate merge` queues it again, behind the PRs queued by then: at a new
 #            head, or at the same head once it no longer conflicts with the base
-#            (a left marker is never the queue-ejected fix round, #1561);
+#            (a left marker is never the queue-ejected fix round, #1561). Its
+#            data line ends ` left=<n>`, the leaves at that head and base: at
+#            left=2 gate merge is block reason=queue-left-twice (#1601);
 #            Then merge.queue_precheck (#1135, a repo-only command, unset by
 #            default), on this cut and on every re-cut after an eject (never on a
 #            bisection sub-candidate of step 7): `bash -c` from the cut's root,

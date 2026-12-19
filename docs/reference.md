@@ -2175,7 +2175,7 @@ State: ejected. Reason: apply failed on `<base_branch>`. `gate merge` queues it 
 | `wait` | `head-changed` | a queued PR was pushed since it was recorded, so it was skipped for the rest of the pass (`skipped=<pr> reason=head-changed`, queue marker untouched, nothing pushed, merged or ejected for it), or a synced PR's provider head is not the commit the sync pushed; it stays queued for a later pass |
 | (line) | `head-missing` | `skipped=<pr> reason=head-missing`: the PR's queued head is not in the local clone after a re-fetch; its marker is unchanged, it stays queued, and the pass cuts the PRs behind it (step 4) |
 | (line) | `batch-conflict` | `skipped=<pr> reason=batch-conflict`: with `merge.queue_batch` above 1 the PR does not apply on top of the earlier PRs of the cut but applies alone at the base sha; its marker is unchanged, no comment or merge-base task, and a later pass of the same invocation takes it first (step 5) |
-| (line) | `apply-failed` | `left=<pr> reason=apply-failed`: the PR's apply failed with no conflicting path; it left the queue (`apply failed on <base>`) with no merge-base task, and `gate merge` queues it again at the same head (step 5) |
+| (line) | `apply-failed` | `left=<pr> reason=apply-failed`: the PR's apply failed with no conflicting path; it left the queue (`apply failed on <base>`) with no merge-base task, and `gate merge` queues it again at the same head once; a second leave there is `verdict=block reason=queue-left-twice` (step 5) |
 | `block` | `merge-failed` | `merge-pr` failed (`pr=<pr>`); the PRs before it merged |
 | `block` | `ready-pr-failed` | `merge.queue_ci: candidate`: `ready-pr` failed (`pr=<pr>`) before the `merge-pr` of a member still a draft; the PRs before it merged |
 
