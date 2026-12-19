@@ -175,6 +175,7 @@
 0 test-github-api-large-page.sh
 3 test-github-api-link-pinning.sh
 92 test-github-api.sh
+3 test-github-app.sh
 10 test-github-rate-limit-wait.sh
 85 test-github-transport-parity.sh
 3 test-gitlab-assignee-cli.sh
