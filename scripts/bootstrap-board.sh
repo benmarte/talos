@@ -28,7 +28,8 @@
 # Config keys read (via pipeline-config.sh): vcs.provider, board.enabled,
 # board.project_number, board.owner, board.status_field, board.status_map.*,
 # vcs.token_env, vcs.repo, vcs.azure.org_url, vcs.azure.project,
-# vcs.azure.work_item_type, board.azure_states.*.
+# vcs.azure.work_item_type, board.azure_states.*, board.token_command (#1593:
+# the token for the GitHub board calls, as in pipeline-status.sh).
 set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -152,6 +153,12 @@ fi
 
 STATUS_FIELD="$(cfg board.status_field)"
 
+# board.token_command (#1593): every board call below uses its token.
+if ! _board_token_scope; then
+  echo "bootstrap-board: reason=board-token-command-failed (board.token_command failed or printed no token)" >&2
+  exit 1
+fi
+
 USE_TOKEN_PATH=false
 TOKEN=""
 if [ "$PROVIDER" = "github-api" ] || ! command -v gh >/dev/null 2>&1; then
@@ -159,6 +166,7 @@ if [ "$PROVIDER" = "github-api" ] || ! command -v gh >/dev/null 2>&1; then
   _TOKEN_ENV="$(cfg vcs.token_env)"
   [ -n "$_TOKEN_ENV" ] && TOKEN="${!_TOKEN_ENV:-}"
   [ -z "$TOKEN" ] && TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  [ -z "$_BOARD_TOKEN" ] || TOKEN="$_BOARD_TOKEN"
   if [ -z "$TOKEN" ]; then
     echo "bootstrap-board: GITHUB_TOKEN or GH_TOKEN required for github-api board bootstrap" >&2
     exit 1

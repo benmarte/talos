@@ -24,6 +24,55 @@ else
   exit 1
 fi
 
+# board.token_command (#1593): a token for board calls only, read with
+# vcs.token_command's runner, cache and expiry (pipeline-token.sh). A Project
+# owned by a personal account refuses an app installation token, so its board
+# calls need a classic token with the `project` scope (plus `repo` for a
+# private repository: adding an issue to a project resolves the issue under
+# the token making the add).
+_BOARD_TOKEN=""
+
+# _board_token_scope -- with board.token_command set, its token in _BOARD_TOKEN
+# and, when the gh CLI is installed, a gh() function that runs every gh call of
+# the calling script with GH_TOKEN and GITHUB_TOKEN set to it. A function is not
+# inherited by a child process, so a child script (pipeline-vcs.sh) keeps the
+# vcs token. Rc 0: scoped, or the key is unset; 1: the command failed or
+# printed no token.
+_board_token_scope() {
+  [ -n "$(cfg board.token_command)" ] || return 0
+  if ! declare -F _talos_token_get >/dev/null; then
+    [ -f "$SCRIPT_DIR/pipeline-token.sh" ] || return 1
+    . "$SCRIPT_DIR/pipeline-token.sh"
+  fi
+  _talos_token_get board.token_command || return 1
+  _BOARD_TOKEN="$_TALOS_TOKEN"
+  if type -P gh >/dev/null 2>&1; then
+    gh() { GH_TOKEN="$_BOARD_TOKEN" GITHUB_TOKEN="$_BOARD_TOKEN" command gh "$@"; }
+  fi
+  return 0
+}
+
+# _board_token_hint TEXT -- TEXT is a failed board call's error. With
+# vcs.token_command set, board.token_command unset and TEXT a permission
+# refusal, print `warn reason=board-token-needed owner=<OWNER>` on stderr, once
+# per run (a marker named after PIPELINE_RUN_ID; without one, every call).
+_board_token_hint() {
+  local _d _m
+  [ -n "$(cfg vcs.token_command)" ] && [ -z "$(cfg board.token_command)" ] || return 0
+  case "$1" in
+    *"not accessible by integration"* | *INSUFFICIENT_SCOPES* | *FORBIDDEN* | *"HTTP 403"* \
+      | *"does not have permission"* | *"required scopes"*) ;;
+    *) return 0 ;;
+  esac
+  if [ -n "${PIPELINE_RUN_ID:-}" ]; then
+    _d="${XDG_RUNTIME_DIR:-${HOME:-/nonexistent}/.cache}/talos"
+    mkdir -p -m 700 "$_d" 2>/dev/null
+    _m="$_d/board-token-needed-$(printf '%s' "$PIPELINE_RUN_ID" | tr -c 'A-Za-z0-9_-' '_')"
+    [ ! -d "$_d" ] || (set -C; : > "$_m") 2>/dev/null || return 0
+  fi
+  echo "warn reason=board-token-needed owner=$(printf '%s' "${OWNER:-}" | tr -c 'A-Za-z0-9_.-' '_')" >&2
+}
+
 # _board_gql TOKEN QUERY_JSON — POST a GraphQL request to the GitHub API via
 # curl using TOKEN for auth. Prints the raw JSON response body on stdout.
 # The query stays on -d (not a secret); the token goes through the helper.
