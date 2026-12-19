@@ -33,6 +33,10 @@ svc() {
   : > "$SVC_LOG"; OUT="$(cd "$SANDBOX" && env "${e[@]}" bash "$TALOS" "$@" 2>&1 </dev/null)"; RC=$?; LOG="$(cat "$SVC_LOG")"
 }
 flat() { tr -d ' \n\t'; }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
+umask 022
+# A world-readable log left by an earlier install: ui.log carries the token URL.
+mkdir -p "$TALOS_HOME/logs" && : > "$TALOS_HOME/logs/ui.log" && chmod 755 "$TALOS_HOME/logs" && chmod 644 "$TALOS_HOME/logs/ui.log"
 
 # ── AC1: macOS writes the LaunchAgent plist and bootstraps it ────────────────
 svc FAKE_UNAME=Darwin ui --install-service
@@ -44,6 +48,9 @@ assert_contains "$P" "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/
 assert_contains "$P" "$(printf '<string>%s</string><string>ui</string><string>--no-open</string><string>--service</string>' "$CMD" | flat)" \
   "AC1 the plist runs the absolute talos.sh ui --no-open --service"
 assert_contains "$LOG" "launchctl bootstrap $GUI $PLIST" "AC1 it calls launchctl bootstrap on the plist"
+assert_eq "700 600" "$(mode "$TALOS_HOME/logs") $(mode "$TALOS_HOME/logs/ui.log")" "AC1 an earlier log and its directory are made private (700 and 600)"
+assert_contains "$P" "<key>Umask</key><integer>63</integer>" "AC1 the plist sets Umask 63 so a re-created log stays private"
+rm -rf "${TALOS_HOME:?}/logs"
 
 # ── AC2: Linux writes the user unit and enables it ───────────────────────────
 svc FAKE_UNAME=Linux ui --install-service
@@ -52,6 +59,10 @@ assert_contains "$OUT" "$UNIT" "AC2 it prints the unit path"
 assert_contains "$(cat "$UNIT" 2>/dev/null)" "Restart=on-failure" "AC2 the unit sets Restart=on-failure"
 assert_contains "$(cat "$UNIT" 2>/dev/null)" "ExecStart=\"$CMD\" ui --no-open --service" "AC2 the unit runs the same command"
 assert_contains "$LOG" "systemctl --user enable --now talos-ui.service" "AC2 it calls systemctl --user enable --now"
+assert_eq "700 600" "$(mode "$TALOS_HOME/logs") $(mode "$TALOS_HOME/logs/ui.log")" "AC2 a fresh log and its directory are private under umask 022 (700 and 600)"
+assert_contains "$(cat "$UNIT" 2>/dev/null)" "UMask=0077" "AC2 the unit sets UMask=0077"
+svc FAKE_UNAME=Linux ui --install-service
+assert_eq "systemctl --user daemon-reload|systemctl --user enable talos-ui.service|systemctl --user restart talos-ui.service" "$(printf '%s' "$LOG" | paste -sd'|' -)" "AC2 a re-install enables and restarts once"
 
 # ── AC4: uninstall unloads and deletes the unit; with none it says so ────────
 svc FAKE_UNAME=Darwin ui --uninstall-service
