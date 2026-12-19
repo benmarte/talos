@@ -4,7 +4,7 @@
 #
 # Usage: talos.sh <verb> [args]; `talos.sh help` prints every flag.
 # Verbs: env gate docs-gate post-merge sweep summary prompt done state next claim
-#        run lease map ui queue retro help
+#        run lease map ui queue retro github-app help
 #
 # Output (stdout): one line each, nothing else.
 #   KEY=value              a result. Keys are [A-Za-z][A-Za-z0-9_.]*.
@@ -1332,6 +1332,29 @@ _talos_help_text() {
                                      answers username=x-access-token and the
                                      command's token for the provider host only;
                                      store and erase are ignored
+  github-app create [--name <name>]  a GitHub App for the agents (github only,
+                                     #1591): GitHub's manifest flow from a one-shot
+                                     127.0.0.1 page; name <login>-agents, no
+                                     webhook; the key goes to the macOS Keychain
+                                     or a mode-0600 file under TALOS_HOME and is
+                                     never printed; prints the install URL
+  github-app token [--repo owner/name]
+                                     an installation token for that repository
+                                     (default the checkout's): the token line,
+                                     then its expiry in epoch seconds, the
+                                     format vcs.token_command reads
+  github-app protect [--repo owner/name | --all] [--yes]
+                                     an operator step, as you: changes the repo's
+                                     rulesets (default branch: pull requests only,
+                                     merge.required_checks, no force-push or
+                                     deletion, no bypass actors); printed first,
+                                     written only on a y answer or with --yes
+  github-app doctor                  mints a token, prints the bot login and the
+                                     repository count, checks a ruleset write as
+                                     the app answers 403, and whether
+                                     vcs.token_command, markers.trusted_authors
+                                     and issues.assignee are set for the bot;
+                                     exit 1 when a check fails
   retro [--since YYYY-MM-DD] [--json]
                                      where this repository's runs lose time, from
                                      the events log: merged PRs and fix rounds,
@@ -5513,6 +5536,17 @@ _talos_score() {
 # isolated runs and the table are pipeline-bench.sh's; this verb hands it the
 # arguments and keeps its exit code (0 a completed suite, 1 unreadable repo
 # state, 2 usage or an invalid suite).
+# github-app <create|token|protect|doctor> (#1591): a GitHub App identity for
+# the agents, in scripts/talos-github-app.sh (github provider only).
+_talos_github_app() {
+  if [ ! -f "$SCRIPT_DIR/talos-github-app.sh" ]; then
+    printf 'github-app: talos-github-app.sh missing; reinstall Talos\n' >&2
+    exit 1
+  fi
+  bash "$SCRIPT_DIR/talos-github-app.sh" "$@"
+  exit $?
+}
+
 _talos_bench() {
   if [ ! -f "$SCRIPT_DIR/pipeline-bench.sh" ]; then
     printf 'bench: pipeline-bench.sh missing; reinstall Talos\n' >&2
@@ -11772,6 +11806,7 @@ case "$verb" in
   score) _talos_score "$@" ;;
   bench) _talos_bench "$@" ;;
   git-credential) _talos_git_credential "$@" ;;
+  github-app) _talos_github_app "$@" ;;
   help | -h | --help) _talos_help ;;
   "") _talos_help >&2; exit 2 ;;
   *) printf 'stop reason=unknown-verb\n'; exit 2 ;;
