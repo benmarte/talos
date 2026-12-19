@@ -207,9 +207,14 @@ print(e)' "$_GHA_TMP/resp" > "$_GHA_TMP/mint.out" 2>/dev/null
 # manifest (stdin, plus redirect_url) to GitHub, takes GitHub's redirect back
 # with the code (its state checked), prints the code. Ten minutes at most. The
 # form sits under a random path and is served once, and any request whose Host
-# is not 127.0.0.1:<port> is refused, so neither another local user nor a
-# DNS-rebinding page can read the state and send its own code.
-_GHA_FLOW_PY='import html, http.server, json, os, secrets, sys, time, urllib.parse, webbrowser
+# is not 127.0.0.1:<port> is refused, so a DNS-rebinding page cannot read the
+# state and send its own code. The browser is opened only on macOS, where the
+# URL reaches osascript on stdin; elsewhere a launcher would carry it in argv,
+# which /proc shows every local user, so the URL is only printed to stderr.
+# Each connection is served on its own thread with a 5-second socket timeout,
+# so an idle local client blocks neither the page nor the deadline.
+# argv[1] is `uname -s`.
+_GHA_FLOW_PY='import html, http.server, json, secrets, sys, time, urllib.parse, webbrowser
 manifest = json.load(sys.stdin)
 state = secrets.token_urlsafe(24)
 start = "/" + secrets.token_urlsafe(16) + "/"
@@ -217,6 +222,8 @@ result = {}
 page = []
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 5
+
     def log_message(self, *args):
         pass
 
@@ -233,10 +240,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path)
         if self.headers.get("Host") != "127.0.0.1:%d" % port:
             self.send(400, "")
-        elif u.path == start and page:
-            self.send(200, page.pop())
         elif u.path == start:
-            self.send(410, "<p>This page was already opened.</p>")
+            try:
+                self.send(200, page.pop())
+            except IndexError:
+                self.send(410, "<p>This page was already opened.</p>")
         elif u.path == "/callback":
             q = urllib.parse.parse_qs(u.query)
             if q.get("state", [""])[0] != state or not q.get("code"):
@@ -247,7 +255,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.send(404, "")
 
-srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+srv.daemon_threads = True
 port = srv.server_address[1]
 manifest["redirect_url"] = "http://127.0.0.1:%d/callback" % port
 action = "https://github.com/settings/apps/new?state=" + urllib.parse.quote(state)
@@ -259,9 +268,9 @@ page.append(
     % (html.escape(action), html.escape(json.dumps(manifest))))
 url = "http://127.0.0.1:%d%s" % (port, start)
 sys.stderr.write("github-app: open %s in a browser signed in to GitHub (waiting up to 10 minutes)\n" % url)
-if sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+if sys.platform == "darwin" and sys.argv[1:2] == ["Darwin"]:
     try:
-        webbrowser.open(url)
+        webbrowser.get("MacOSX").open(url)
     except Exception:
         pass
 srv.timeout = 5
@@ -299,7 +308,7 @@ print(json.dumps({
   if [ -n "${TALOS_GITHUB_APP_FLOW:-}" ]; then
     _code="$(bash -c "$TALOS_GITHUB_APP_FLOW" < "$_GHA_TMP/manifest.json" | tail -n 1)"
   else
-    _code="$(python3 -I -c "$_GHA_FLOW_PY" < "$_GHA_TMP/manifest.json" | tail -n 1)"
+    _code="$(python3 -I -c "$_GHA_FLOW_PY" "$(uname -s 2>/dev/null)" < "$_GHA_TMP/manifest.json" | tail -n 1)"
   fi
   _code="$(printf '%s' "$_code" | tr -d '[:space:]')"
   case "$_code" in '' | *[!A-Za-z0-9_-]*) _die "GitHub sent back no code: the app was not created" ;; esac
@@ -362,10 +371,22 @@ _gha_token() {
   [ -z "$_EXPIRES" ] || printf '%s\n' "$_EXPIRES"
 }
 
+# _GHA_CHECKS_PY <file> -- the merge.required_checks of a talos.pipeline.json,
+# one per line; exit 1 when the file is not JSON of the expected shape (an
+# object whose merge is an object whose required_checks is a list or absent).
+_GHA_CHECKS_PY='import json, sys
+c = (json.load(open(sys.argv[1])).get("merge") or {}).get("required_checks") or []
+if not isinstance(c, list):
+    sys.exit(1)
+for x in c:
+    if isinstance(x, str) and x.strip() and "\n" not in x:
+        print(x)'
+
 # _gha_required_checks <owner/name> -- that repo's merge.required_checks, one per
 # line: the checkout's config for the checkout's repo, else the repo's own
 # talos.pipeline.json on its default branch. Only a 404 means none; any other
-# failed or unreadable read returns 1, so protect never drops existing checks.
+# failed or unreadable read, or a file of the wrong shape, returns 1, so protect
+# never drops existing checks.
 _gha_required_checks() {
   if [ "$1" = "$(_gha_repo_default)" ]; then
     # --has exits 3 when a config file could not be parsed, where cfg would
@@ -373,6 +394,13 @@ _gha_required_checks() {
     bash "$SCRIPT_DIR/pipeline-config.sh" --has merge.required_checks >/dev/null 2>&1
     if [ $? -eq 3 ]; then
       printf 'github-app: the Talos config of %s could not be parsed\n' "$1" >&2
+      return 1
+    fi
+    # A project file that parses but has the wrong shape reads as "no checks"
+    # through cfg; it is held to the same shape as another repo's file.
+    bash "$SCRIPT_DIR/pipeline-config.sh" --project-layer > "$_GHA_TMP/cfg.json" 2>/dev/null
+    if [ -s "$_GHA_TMP/cfg.json" ] && ! python3 -I -c "$_GHA_CHECKS_PY" "$_GHA_TMP/cfg.json" >/dev/null 2>&1; then
+      printf 'github-app: the Talos config of %s does not hold merge.required_checks as a list\n' "$1" >&2
       return 1
     fi
     cfg merge.required_checks
@@ -384,13 +412,7 @@ _gha_required_checks() {
     printf 'github-app: reading talos.pipeline.json of %s failed: %s\n' "$1" "$(head -n 1 "$_GHA_TMP/cfg.err")" >&2
     return 1
   fi
-  python3 -I -c 'import json, sys
-c = (json.load(open(sys.argv[1])).get("merge") or {}).get("required_checks") or []
-if not isinstance(c, list):
-    sys.exit(1)
-for x in c:
-    if isinstance(x, str) and x.strip() and "\n" not in x:
-        print(x)' "$_GHA_TMP/cfg.json" 2>/dev/null \
+  python3 -I -c "$_GHA_CHECKS_PY" "$_GHA_TMP/cfg.json" 2>/dev/null \
     || { printf 'github-app: talos.pipeline.json of %s is not readable JSON\n' "$1" >&2; return 1; }
 }
 
