@@ -93,13 +93,15 @@
 #                                 | provider-queued | provider-dropped | enqueue-failed
 #            verdict=block      reason=forbidden-files | closing-keyword | pr-body-checklist | siblings-capped
 #                                 | roles-decision-mismatch | merge-queue-disabled
-#                                 | merge-queue-unsupported
+#                                 | merge-queue-unsupported | queue-left-twice
 #            Under merge.queue: talos (#929) a PR that passes every gate is not
 #            merged: it is recorded in its `talos:queue` marker comment (see
 #            queue below) and waits with reason=queued; a corrupt trusted
 #            marker or a failed write waits with reason=queue-state-unverified.
 #            A PR the batch runner ejected at its current head (#931) is
-#            redispatch reason=queue-ejected, with nothing written.
+#            redispatch reason=queue-ejected, with nothing written. One that
+#            left the queue twice at the same head and base (a merge conflict or
+#            a failed apply, #1601) is block reason=queue-left-twice.
 #            Under merge.queue: github (#932) it is not merged either: it goes
 #            into GitHub's merge queue through `pipeline-vcs.sh enqueue-pr` and
 #            waits with reason=provider-queued; enqueue-pr gets --sha <the
@@ -189,7 +191,9 @@
 #            again from the next queued PRs (an emptied queue is verdict=empty).
 #            `gate merge` queues it again, behind the PRs queued by then: at a new
 #            head, or at the same head once it no longer conflicts with the base
-#            (a left marker is never the queue-ejected fix round, #1561);
+#            (a left marker is never the queue-ejected fix round, #1561). Its
+#            data line ends ` left=<n>`, the leaves at that head and base: at
+#            left=2 gate merge is block reason=queue-left-twice (#1601);
 #            Then merge.queue_precheck (#1135, a repo-only command, unset by
 #            default), on this cut and on every re-cut after an eject (never on a
 #            bisection sub-candidate of step 7): `bash -c` from the cut's root,
@@ -470,14 +474,16 @@
 #                       open PR that names a pipeline.risk_areas entry in its title,
 #                       body or latest PM spec while the spec has no `## Threat model`)
 #           action=ask-owner issue=<N> question=<sanitised>
-#           action=wait reason=<draft|ci|human-merge|spec-stamp-unread|blocked|owner|lease|dependency|batched|cap|unassigned|rate-limited|provider-quota|none>
+#           action=wait reason=<draft|ci|human-merge|spec-stamp-unread|blocked|owner|lease|dependency|batched|cap|unassigned|rate-limited|provider-quota|identity-unavailable|none>
 #                       [retry_after_s=<s>]  (rate-limited, #1004: the provider's rate
 #                       limit is on, pipeline-vcs.sh exit 7; retry_after_s is the seconds
 #                       to its reset; gate, queue run, sweep, state and run end on the
 #                       same wait with exit 0. provider-quota, #1207: every Claude pool
 #                       is out of quota; retry_after_s is the seconds to its reset; run
 #                       ends on it with exit 0, before it dispatches when the mark is
-#                       still down)
+#                       still down. identity-unavailable, #1605: the current-user lookup
+#                       failed transiently under issues.assignee self; retry_after_s=60,
+#                       before any read; run ends on the same wait with exit 0)
 #           The draft wait is key-carrying: action=wait reason=draft pr=<M> issue=<N>
 #           So is the human-merge wait: action=wait reason=human-merge pr=<M> issue=<N>
 #           action=wait reason=spec-stamp-unread pr=<M> issue=<N>
@@ -541,7 +547,7 @@
 #         A dispatch or merge answer with execution.orchestrator: llm outside `run`
 #         whose lease has no live holder process (TALOS_LEASE_PID unset or dead,
 #         see Lease) carries `warn reason=lease-holder-unset` beside the answer.
-# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved config-invalid identity-refused
+# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved config-invalid identity-refused identity-unavailable
 #   stop: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts
 #         max-total-dispatches budget-exceeded record-failed context-budget duplicate-pr
 #         threat-unresolved config-invalid identity-refused (#1592: `fix=issues.assignee`,
@@ -549,6 +555,8 @@
 #         (exit 2 for usage; exit 0 for context-budget and duplicate-pr; else 1)
 #   warn: context-unknown lease-holder-unset
 #   wait: draft ci human-merge spec-stamp-unread blocked owner lease none dependency batched cap unassigned
+#         identity-unavailable (#1605: the current-user lookup failed transiently
+#         under issues.assignee self, retry_after_s=60, before any read)
 #
 # map     The project map (#614): one self-contained HTML page for this repository
 #         and the registry of every repository rendered under TALOS_HOME, from
@@ -637,7 +645,7 @@
 #         holds it, read the assignees back, and give it up if a lower login also
 #         claimed it: `claim=taken|owned owner=<me>` | `claim=lost owner=<login>` |
 #         `claim=unclaimed reason=not-assignable` | `claim=off reason=<disabled|
-#         assignee-none|identity-unresolved|identity-refused>`.
+#         assignee-none|identity-unresolved|identity-refused|identity-failed>`.
 #
 # run     The deterministic orchestrator: loop `next`, act, call `done`. Prompts come
 #         from `prompt` and go through `pipeline-agent.sh <role> -` on stdin. The
@@ -793,7 +801,7 @@
 #         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
 #         --stop` ends the sleep within a second. `next`'s waits are retried,
 #         and the driver's own base-synced and ci-pending (#1491); its other
-#         waits (provider-quota, its own rate limit, lease), ask-owner, block
+#         waits (provider-quota, identity-unavailable, its own rate limit, lease), ask-owner, block
 #         and failure ends stay ends.
 #         The other ends: `stop reason=iterations-exhausted max=<n>` (the pass
 #         cap, exit 0), `stop reason=stage-blocked role=<role>` (a stage ended
@@ -830,12 +838,14 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
 #         config-base-unfetchable config-base-mismatch (#1219: before any stage)
 #         identity-refused (#1592: `fix=issues.assignee`, before any stage) (exit 1; 2 for usage),
+#         `stop action=wait reason=identity-unavailable retry_after_s=60` (#1605: a failed
+#         current-user lookup under issues.assignee self, before any stage; exit 0),
 #         and with exit 0 stop-requested iterations-exhausted stage-blocked
 #         qa-fail-unchanged-head spec-unusable fix-round-unchanged-head
 #         checkout-return-failed same-verdict-same-head qa-flaky issue-closed (#1057: the
@@ -1223,7 +1233,8 @@ _talos_help_text() {
                                      owner=<me> | claim=lost owner=<login> |
                                      claim=unclaimed reason=not-assignable |
                                      claim=off reason=<disabled|assignee-none|
-                                     identity-unresolved|identity-refused>
+                                     identity-unresolved|identity-refused|
+                                     identity-failed>
   run [--issue <N>] [--max-iterations <n>]
                                      the deterministic orchestrator (the default:
                                      the playbook starts it once): loops `next`, dispatches
@@ -2379,6 +2390,9 @@ _talos_closing_check() {
 #   queue: base=<base branch> head=<40 hex> eligible=<UTC YYYY-MM-DDTHH:MM:SSZ>
 #
 #   <!-- talos:queue -->
+# Either data line may end ` left=<n>` (#1601): the times the PR has left the queue
+# at step 5 at that head and base; a line without it (older markers too) reads as 0
+# when queued and 1 when ejected.
 # A PR's state is the newest comment of a trusted author whose last non-blank
 # line (the cloud footer stripped, as for the other markers) is the marker;
 # other authors are ignored. Newest is by when it was last written (#1514):
@@ -2393,7 +2407,7 @@ _talos_closing_check() {
 # batch runner ejected (#931) carries `queue: ejected base=<base> head=<40 hex>`
 # as its data line instead. Prints
 # `none`, `corrupt` (not exactly one well-formed data line), `ok <base> <head>
-# <eligible>` or `ejected <base> <head>`. Data lines are read above the first
+# <eligible> <left>` or `ejected <base> <head>`. Data lines are read above the first
 # fence only: the quoted CI log under it is never data (#1137). argv: 1 or 0 for
 # "only trusted authors count", the trusted logins one per line, and optionally
 # `candidate`, which prints instead the 40-hex sha of the candidate an ejected
@@ -2401,9 +2415,10 @@ _talos_closing_check() {
 # `precheck` when that line names merge.queue_precheck (#1135; else nothing), or
 # `state`, which prints `<queued|building|merged> <position> <candidate>` (`-` for
 # what the comment does not say) before the state line (#1468), or `left`, which
-# prints `left` when an ejected marker's reason line, above the first fence, says
-# `State: ejected. Reason: merge conflict` or `... apply failed` (#1561: it left
-# at queue run's step 5, not for a CI or precheck failure; else nothing). An
+# prints `left <left> <merge conflict|apply failed>` when an ejected marker's reason
+# line, above the first fence, says `State: ejected. Reason: merge conflict` or
+# `... apply failed` (#1561: it left at queue run's step 5, not for a CI or precheck
+# failure; else nothing). An
 # answer that is not read-comments JSON exits non-zero.
 _TALOS_QUEUE_ORDER_PY=""
 if [ -r "$SCRIPT_DIR/pipeline_queue_order.py" ]; then
@@ -2414,8 +2429,9 @@ _TALOS_QUEUE_PY="$_TALOS_COMMENT_PY$_TALOS_QUEUE_ORDER_PY"'
 import json, sys
 enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
 MARK = "<!-- talos:queue -->"
-DATA = re.compile(r"queue: base=(\S+) head=([0-9a-f]{40}) eligible=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\Z")
-EJECTED = re.compile(r"queue: ejected base=(\S+) head=([0-9a-f]{40})\Z")
+DATA = re.compile(r"queue: base=(\S+) head=([0-9a-f]{40}) eligible=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)(?: left=[0-9]+)?\Z")
+EJECTED = re.compile(r"queue: ejected base=(\S+) head=([0-9a-f]{40})(?: left=[0-9]+)?\Z")
+LEFT = re.compile(r" left=([0-9]+)\Z")
 marks = []
 for c in json.load(sys.stdin)["comments"]:
     if not isinstance(c, dict) or not isinstance(c.get("body"), str):
@@ -2450,7 +2466,9 @@ if want_pre:
     sys.exit(0)
 if want_left:
     left = re.compile(r"State: ejected\. Reason: (merge conflict|apply failed)\b")
-    print("left" if e and any(left.match(l.strip()) for l in found) else "")
+    r = next(filter(None, (left.match(l.strip()) for l in found)), None) if e else None
+    n = LEFT.search(data[0]) if r else None
+    print("left %d %s" % (min(int(n.group(1)), 99) if n else 1, r.group(1)) if r else "")
     sys.exit(0)
 if e:
     print("ejected %s %s" % e.groups())
@@ -2460,7 +2478,8 @@ try:
     ok = m and datetime.strptime(m.group(3), "%Y-%m-%dT%H:%M:%SZ")
 except ValueError:
     ok = None
-print("ok %s %s %s" % m.groups() if ok else "corrupt")
+n = LEFT.search(data[0]) if ok else None
+print("ok %s %s %s %d" % (m.groups() + (min(int(n.group(1)), 99) if n else 0,)) if ok else "corrupt")
 '
 
 # _talos_queue_head <pr>: the PR's head sha in _QH; 1 when it cannot be read.
@@ -2486,12 +2505,14 @@ _talos_queue_read() {
 # marker (the provider's upsert edits the one comment; _RC and _OUT are its answer).
 # <state> is what its `State:` line says (#1468): `queued, position <n>.`,
 # `building, ...` or `merged.`. The enqueue writes one with eligible = now, every
-# later write keeps the old eligible.
+# later write keeps the old eligible. A 6th argument above 0 is the leave count
+# (#1601), written as ` left=<n>`.
 _talos_queue_mark() {
-  local _h='**Approved and waiting to merge into `%s`.** Talos merges it by itself when its turn comes.'
+  local _h='**Approved and waiting to merge into `%s`.** Talos merges it by itself when its turn comes.' _l=""
   [ "$5" != merged. ] || _h='**Merged into `%s`** by the merge queue.'
-  printf "$_h"'\n\nqueue: base=%s head=%s eligible=%s\nState: %s\n' \
-    "$2" "$2" "$3" "$4" "$5" | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
+  [ "${6:-0}" = 0 ] || _l=" left=$6"
+  printf "$_h"'\n\nqueue: base=%s head=%s eligible=%s%s\nState: %s\n' \
+    "$2" "$2" "$3" "$4" "$_l" "$5" | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
   _talos_cap _vcs upsert-pr-comment "$1" --marker queue --body-file - < "$_CFG_CACHE_DIR/queue"
 }
 
@@ -2561,7 +2582,8 @@ _talos_queue_states() {
       _link="$(_talos_queue_link "$_s")"
       _text="building, position $_pos, in candidate \`$_b\`.${_link:+ [CI]($_link)}"
     fi
-    _talos_queue_say "$_p" "$_QR_BASE" "$_qh" "$_qe" "$_text"
+    # The leave count (#1601), the `ok` line's last word, is kept.
+    _talos_queue_say "$_p" "$_QR_BASE" "$_qh" "$_qe" "$_text" "${_QS##* }"
   done 6<<< "$_QROWS"
   _TALOS_RL_MODE="$_m"
 }
@@ -2605,16 +2627,19 @@ _talos_queue_ci() {
 # developer fix round. One that left the queue at this head and base for a merge
 # conflict or a failed apply (#1561: _TALOS_QUEUE_PY's `left`; gate 4c already
 # answered merge-conflict when the base still conflicts), and an ejected marker
-# for another head or base, are queued again as above.
+# for another head or base, are queued again as above; the first keeps its leave
+# count in the new marker (#1601). One that left twice at this head and base goes
+# to the owner instead: `verdict=block reason=queue-left-twice`, pipeline:blocked
+# and a comment naming the head, the base and the last leave reason.
 _talos_queue_enqueue() {
-  local _pr="$1" _n="$2" _head="$3" _base _tag _qb _qh _qe _pos _m _left
+  local _pr="$1" _n="$2" _head="$3" _base _tag _qb _qh _qe _ql _pos _m _left _lr _cnt=""
   _base="$(_talos_base_branch)"
   _talos_trust
   _talos_queue_read "$_pr" || _talos_stop comments-unreadable
   case "$_QS" in
     none) : ;;
     "ok "*)
-      read -r _tag _qb _qh _qe <<< "$_QS"
+      read -r _tag _qb _qh _qe _ql <<< "$_QS"
       if [ "$_qb" = "$_base" ] && [ "$_qh" = "$_head" ]; then
         _talos_emit reason queued
         _talos_verdict wait
@@ -2625,10 +2650,14 @@ _talos_queue_enqueue() {
         # The same comments, read again as `left` (no second provider read).
         _left="$(python3 -I -c "$_TALOS_QUEUE_PY" "$_TRUST_ON" "$_TRUST_SET" left <<< "$_OUT" 2>/dev/null)" \
           || _talos_stop comments-unreadable
-        if [ "$_left" != left ]; then
+        read -r _tag _cnt _lr <<< "$_left"
+        if [ "$_tag" != left ]; then
           _talos_emit reason queue-ejected
           _talos_verdict redispatch
         fi
+        [ "$_cnt" -lt 2 ] || _talos_gate_block queue-left-twice "$_pr" "$_n" \
+          "**Merge queue:** PR #$_pr left the queue twice at head \`$_head\` on base \`$_base\` (last reason: $_lr), so Talos does not queue it again at this head. Push a fix or sync it with \`$_base\` (a new head), then remove \`pipeline:blocked\`." \
+          "PR #$_pr left the merge queue twice at one head"
       fi ;;
     *) _talos_emit reason queue-state-unverified; _talos_verdict wait ;;
   esac
@@ -2640,7 +2669,7 @@ _talos_queue_enqueue() {
   ! _talos_queue_load "$_base" \
     || _pos="$(awk -v p="$_pr" 'NF && $1 != p { n++ } END { print n + 1 }' <<< "$_QROWS")"
   _TALOS_RL_MODE="$_m"
-  _talos_queue_mark "$_pr" "$_base" "$_head" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "queued${_pos:+, position $_pos}."
+  _talos_queue_mark "$_pr" "$_base" "$_head" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "queued${_pos:+, position $_pos}." "$_cnt"
   case "$_RC" in
     0) : ;;
     2) _talos_stop "unsupported-verb:upsert-pr-comment" ;;
@@ -2717,10 +2746,10 @@ for p in json.load(sys.stdin):
 # head and the base, one `<pr> <head> <eligible> <head branch>` line, oldest
 # eligible first, a tie by PR number (an ejected PR is not queued). 1 on any
 # failed read or a corrupt marker: never a partial queue, and _QROWS is left as
-# it was, so a caller can still reset the rows it holds (#1514). _talos_trust
-# runs first.
+# it was, so a caller can still reset the rows it holds (#1514). _QR_LEFT holds
+# `<pr> <head> <leave count>` for the same PRs (#1601). _talos_trust runs first.
 _talos_queue_load() {
-  local _base="$1" _prs _p _b _tag _qb _qh _qe _rows=""
+  local _base="$1" _prs _p _b _tag _qb _qh _qe _ql _rows="" _lefts=""
   _talos_cap _vcs list-prs
   [ "$_RC" -eq 0 ] || return 1
   _prs="$(python3 -I -c "$_TALOS_QUEUE_PRS_PY" "$_base" <<< "$_OUT" 2>/dev/null)" || return 1
@@ -2730,16 +2759,18 @@ _talos_queue_load() {
     _talos_queue_read "$_p" || return 1
     case "$_QS" in
       none | "ejected "*) continue ;;
-      "ok "*) read -r _tag _qb _qh _qe <<< "$_QS" ;;
+      "ok "*) read -r _tag _qb _qh _qe _ql <<< "$_QS" ;;
       *) return 1 ;;
     esac
     { [ "$_qb" = "$_base" ] && [ "$_qh" = "$_QH" ]; } || continue
     _rows="$_rows$_qe $_p $_qh $_b"$'\n'
+    _lefts="$_lefts$_p $_qh $_ql"$'\n'
   done 3<<< "$_prs"
   # Every value was validated (a timestamp, digits, 40 hex, a ref-safe name).
   _QROWS="$(printf '%s' "$_rows" | sort -k1,1 -k2,2n | while read -r _qe _p _qh _b; do
     printf '%s %s %s %s\n' "$_p" "$_qh" "$_qe" "$_b"
   done)"
+  _QR_LEFT="$_lefts"
 }
 
 # queue list (#929): one `queued pr=<n> head=<sha> eligible=<ts>` line per
@@ -3652,18 +3683,24 @@ _talos_queue_eject() {
 # drop it and no later pass picks it first again. With `apply-failed` (#1561: the
 # apply failed with no conflicting path) the reason is `apply failed on <base>`.
 # `gate merge` queues it again, behind the PRs queued by then: at a new head, or at
-# the same head once it no longer conflicts with the base. A failed write is
+# the same head once it no longer conflicts with the base. The data line ends
+# ` left=<n>` (#1601): one more than the count its queued marker held at this head
+# (_QR_LEFT), which `gate merge` refuses to queue again from 2 on. A failed write is
 # `warn reason=queue-comment-failed`; either way this invocation takes it no more.
 _talos_queue_leave() {
-  local _paths _m="$_TALOS_RL_MODE"
+  local _paths _m="$_TALOS_RL_MODE" _c _l _again='`gate merge` queues it again, at the back of the queue.'
   _QR_SEEN="$_QR_SEEN$2 "
+  _c="$(awk -v p="$2" -v h="$3" '$1 == p && $2 == h { print $3; exit }' <<< "${_QR_LEFT:-}")"
+  _c=$(( ${_c:-0} + 1 ))
+  _l=" left=$_c"
+  [ "$_c" -lt 2 ] || _again='It left twice at this head: `gate merge` hands it to the owner.'
   if [ "${5:-}" = apply-failed ]; then
-    { printf '**Merge queue:** left the queue: apply failed\n\nqueue: ejected base=%s head=%s\n' "$1" "$3"
-      printf 'State: ejected. Reason: apply failed on `%s`%s. `gate merge` queues it again, at the back of the queue.\n' \
-        "$1" "${4:-}"; } | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
+    { printf '**Merge queue:** left the queue: apply failed\n\nqueue: ejected base=%s head=%s%s\n' "$1" "$3" "$_l"
+      printf 'State: ejected. Reason: apply failed on `%s`%s. %s\n' \
+        "$1" "${4:-}" "$_again"; } | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
   else
     _paths="$(printf '%s\n' "${_QR_CONFLICTS:-}" | tr -d '`\r' | awk 'NF && n < 10 { printf "%s`%s`", (n++ ? ", " : ""), $0 }')"
-    { printf '**Merge queue:** left the queue: merge conflict\n\nqueue: ejected base=%s head=%s\n' "$1" "$3"
+    { printf '**Merge queue:** left the queue: merge conflict\n\nqueue: ejected base=%s head=%s%s\n' "$1" "$3" "$_l"
       printf 'State: ejected. Reason: merge conflict%s on `%s`%s. Fix it and push: `gate merge` queues the new head again, at the back of the queue.\n' \
         "${_paths:+ in $_paths}" "$1" "${4:-}"; } | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
   fi
@@ -5252,11 +5289,16 @@ _talos_ids() {
 # _talos_sweep_scope: sets _SCOPE from $_issues, the issues sweep acts on (#1075).
 # `-` is all of them (claiming off, or a provider with no assignees); with claiming
 # on it is `,<n>,<m>,`, the operator's own (the rule of collect: pipeline-next.py
-# sweep-scope). A failed assignee read is `,` (none) and `assignees-unlisted`.
+# sweep-scope). A failed assignee read is `,` (none) and `assignees-unlisted`; a
+# failed `current-user` lookup (#1605) is `,` and `identity-unavailable`.
 _talos_sweep_scope() {
   _SCOPE="-"
   talos_claim_resolve
-  case "${TALOS_CLAIM_STATE:-}" in on:?*) : ;; *) return 0 ;; esac
+  case "${TALOS_CLAIM_STATE:-}" in
+    on:?*) : ;;
+    off:identity-failed) _SCOPE=","; _talos_warn identity-unavailable; return 0 ;;
+    *) return 0 ;;
+  esac
   _talos_run_capture scope python3 -I "$SCRIPT_DIR/pipeline-next.py" sweep-scope \
     --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --me "${TALOS_CLAIM_STATE#on:}" <<< "$_issues"
   if [ "$_RC" -eq 0 ] && [[ "$_OUT" =~ ^(-|,([0-9]+,)*)$ ]]; then
@@ -7851,10 +7893,20 @@ else:
 # identity.name (a bot token: an Actions GITHUB_TOKEN, a GitHub App token),
 # stop with the fix named, `stop reason=identity-refused fix=issues.assignee`,
 # instead of routing every operator's issues. A lookup that is not possible
-# (file mode) is not refused: claiming stays off as before.
+# (file mode) is not refused: claiming stays off as before. A lookup that failed
+# transiently (exit 4, #1605) ends the verb on a retryable wait in its <mode>'s
+# shape (next|run, the _talos_rate_wait shapes), exit 0.
 _talos_claim_identity_check() {
+  local _w="action=wait reason=identity-unavailable retry_after_s=60"
   talos_claim_resolve
   [ "${TALOS_CLAIM_STATE:-}" != "off:identity-refused" ] || _talos_stop "identity-refused fix=issues.assignee"
+  [ "${TALOS_CLAIM_STATE:-}" = "off:identity-failed" ] || return 0
+  case "$1" in
+    next) : > "$_TALOS_OUT"; _talos_emit_next_wait "$_w" ;;
+    *) _talos_emit stop "$_w" ;;
+  esac
+  _talos_flush
+  exit 0
 }
 
 # _talos_claim_one <issue>: claim the issue for this operator. Sets
@@ -7905,7 +7957,7 @@ _talos_claim_one() {
 
 # claim <issue>: the verb. One line: claim=taken|owned owner=<me>,
 # claim=lost owner=<login>, claim=unclaimed reason=not-assignable, or
-# claim=off reason=<disabled|assignee-none|identity-unresolved|identity-refused>; stop
+# claim=off reason=<disabled|assignee-none|identity-unresolved|identity-refused|identity-failed>; stop
 # reason=claim-unreadable|claim-release-failed (exit 1) when the assignees
 # cannot be read or a lost tie cannot be released.
 _talos_claim() {
@@ -8005,7 +8057,7 @@ _talos_next() {
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh
   # The flow (#1354) is judged before any read or dispatch: one reason line.
   _talos_flow_check || _talos_stop "$_TALOS_FLOW_STOP"
-  _talos_claim_identity_check
+  _talos_claim_identity_check next
   _TALOS_RL_MODE=next
   # The repo-wide, slow-changing reads (#1208): this pass asks pipeline-vcs.sh to
   # reuse the assignee map, the needs-owner listing and the base branch's
@@ -9471,8 +9523,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   _talos_run_pidfile write
   # The claim identity (#560), resolved once for the whole run: every `next`,
   # collect and claim below inherits it through TALOS_CLAIM_STATE. A refused
-  # lookup under `self` stops here (#1592).
-  _talos_claim_identity_check
+  # lookup under `self` stops here (#1592); a failed one waits (#1605).
+  _talos_claim_identity_check run
   # The collected state is read once per state inside this run (#554).
   TALOS_COLLECT_CACHE="$_CFG_CACHE_DIR/collect.cache"; export TALOS_COLLECT_CACHE
   # The repo-wide, slow-changing reads (#1208): every `next`, collect and
