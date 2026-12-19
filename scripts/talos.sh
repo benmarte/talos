@@ -638,6 +638,9 @@
 #         starts nothing (`dashboard: stopped (talos.sh ui)`) and `ui --service`
 #         exits 0 at once; a plain `ui` removes it and starts.
 #         Same token, cookie and `settings: closed` line as `settings`.
+#         `ui --install-service` (#1586, opt-in) hands that `--service` start to
+#         the OS (scripts/talos-ui-service.sh): a launchd agent on macOS, a
+#         systemd --user unit elsewhere; `ui --uninstall-service` removes it.
 # ui-reasons: usage scripts-missing python-missing
 #   stop: all of them (exit 2 for usage; else 1)
 #
@@ -1203,6 +1206,13 @@ _talos_help_text() {
   ui --stop                          asks the running dashboard to exit and
                                      writes <TALOS_HOME>/ui.stopped: `ui: stopped`,
                                      or `ui: not running` with none (exit 0)
+  ui --install-service               opt-in: a launchd agent (macOS) or a
+                                     systemd --user unit that runs
+                                     `ui --no-open --service` at login and
+                                     after a crash; prints the unit path, or
+                                     `ui: no service manager found` (exit 1)
+  ui --uninstall-service             stops, unloads and deletes that unit, or
+                                     `ui: no service installed` (exit 0)
   state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
@@ -8422,6 +8432,14 @@ _talos_retro() {
 _talos_dashboard() {
   local _verb="$1"
   shift
+  # --install-service / --uninstall-service (#1586): the opt-in OS unit, written
+  # by the shell script alone: no server, no render, no python.
+  if [ "$_verb" = ui ]; then
+    case " $* " in *" --install-service "*|*" --uninstall-service "*)
+      [ -f "$SCRIPT_DIR/talos-ui-service.sh" ] || _talos_stop scripts-missing
+      exec bash "$SCRIPT_DIR/talos-ui-service.sh" "$@" ;;
+    esac
+  fi
   [ -f "$SCRIPT_DIR/talos-settings.py" ] && [ -f "$SCRIPT_DIR/talos_settings_save.py" ] \
     && [ -f "$SCRIPT_DIR/talos_settings_js.py" ] && [ -f "$SCRIPT_DIR/talos_settings_projects.py" ] \
     && [ -f "$SCRIPT_DIR/talos_settings_raw.py" ] && [ -f "$SCRIPT_DIR/talos_ui_record.py" ] \
