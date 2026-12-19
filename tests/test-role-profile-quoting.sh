@@ -272,10 +272,11 @@ assert_eq "1" "$(grep -F -- "$HD" "$PROF_ROOT/agents/developer.md" | grep -c -- 
   "AC8 developer.md opens its PR with the title on stdin behind a quoted fresh delimiter"
 if [ -z "${TALOS_QUOTING_NESTED:-}" ]; then   # the nested copy has no pipeline-vcs.sh
 printf 'b\n' > "$SANDBOX/pr.body"
-_t="$(PIPELINE_CONFIG=/dev/null bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" --dry-run create-pr fix/x - "$SANDBOX/pr.body" 2>/dev/null <<'TALOS_q7Rz2mKd9XwP'
+cat > "$SANDBOX/pr.title" <<'TALOS_q7Rz2mKd9XwP'
   the provider's $(touch pwned) title
 TALOS_q7Rz2mKd9XwP
-)"
+# bash 3.2 cannot parse that apostrophe in a heredoc inside "$( )" (#1630).
+_t="$(PIPELINE_CONFIG=/dev/null bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" --dry-run create-pr fix/x - "$SANDBOX/pr.body" 2>/dev/null < "$SANDBOX/pr.title")"
 assert_contains "$_t" "title=the provider's \$(touch pwned) title draft=" "AC8 create-pr - takes the title from stdin as data"
 fi
 
