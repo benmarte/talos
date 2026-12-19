@@ -13,6 +13,12 @@
 #
 # Inside Actions the login lookup is refused, so approval markers count only from
 # markers.trusted_authors in talos.pipeline.json; an empty list fails closed.
+#
+# Fail closed: the first step replaces any earlier status on the head with
+# `pending`, and a run that fails after it posts `failure`, so a run that dies
+# (a failed fetch, a timeout, a failed POST) never leaves an older `success`.
+# Fork PRs post nothing: a fork can push an approved PR's head commit, and a
+# status is per commit, so judging the fork would overwrite the approved PR's.
 
 name: talos-gates
 
@@ -35,9 +41,21 @@ permissions:
 
 jobs:
   talos-gates:
+    # Same-repo PRs only; a fork PR (or one whose fork is gone) skips the job.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - name: Mark the head pending until this run judges it
+        run: >-
+          gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}"
+          -f state=pending -f context=talos-gates
+          -f description="judging the stage approvals" -f target_url="$RUN_URL" >/dev/null
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -54,11 +72,7 @@ jobs:
           "+refs/pull/${PR}/head:refs/remotes/pull/${PR}/head"
       - name: Judge the stage approvals and post the talos-gates status
         env:
-          GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           line="$(bash scripts/pipeline-gates.sh "$PR" --head "$HEAD_SHA" | tail -n 1)" || true
           echo "${line:-talos-gates: no answer}"
@@ -71,3 +85,9 @@ jobs:
           gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}" \
             -f state="$state" -f context=talos-gates \
             -f description="${desc:0:140}" -f target_url="$RUN_URL" >/dev/null
+      - name: Post failure when the run failed before its verdict
+        if: failure()
+        run: >-
+          gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}"
+          -f state=failure -f context=talos-gates
+          -f description="the talos-gates run failed; re-run it" -f target_url="$RUN_URL" >/dev/null
