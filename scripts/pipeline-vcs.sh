@@ -74,7 +74,9 @@
 #                                             the GitHub Project board.project_number
 #                                             (owner: board.owner, else the repo's;
 #                                             iteration field: board.iteration_field,
-#                                             else the first on the items; #1136). Read
+#                                             else the first on the items; #1136;
+#                                             token: board.token_command when set,
+#                                             #1593). Read
 #                                             only. Exit 1 on a failed or unreadable
 #                                             read, or past TALOS_BOARD_MAX_PAGES pages
 #                                             of 100 (default 50); exit 2 for every
@@ -6351,8 +6353,10 @@ for s in stat:
 # `warn reason=board-add-failed` line on stderr and never fails the verb. A
 # step pipeline-status.sh could not make (the add or the edit failed, the board
 # lacks the status) is its talos:board-unverified line with exit 0: failed too.
+# Its stderr is dropped but for a `warn reason=board-token-needed` line (#1593);
+# it picks the board token itself (board.token_command).
 _gh_board_add_new() {
-  local _ba_n="$1" _ba_st="" _ba_l _ba_out
+  local _ba_n="$1" _ba_st="" _ba_l _ba_out _ba_err
   shift
   [ -n "$_ba_n" ] || return 0
   case "$(cfg board.enabled | tr '[:upper:]' '[:lower:]')" in false) return 0 ;; esac
@@ -6365,7 +6369,12 @@ _gh_board_add_new() {
     esac
   done
   [ -n "$_ba_st" ] || return 0
-  _ba_out="$(bash "$SCRIPT_DIR/pipeline-status.sh" "$_ba_n" "$_ba_st" 2>/dev/null)" || _ba_out=talos:board-unverified
+  _ba_err="$(mktemp 2>/dev/null)" || _ba_err=/dev/null
+  _ba_out="$(bash "$SCRIPT_DIR/pipeline-status.sh" "$_ba_n" "$_ba_st" 2>"$_ba_err")" || _ba_out=talos:board-unverified
+  if [ "$_ba_err" != /dev/null ]; then
+    grep '^warn reason=board-token-needed ' "$_ba_err" >&2
+    rm -f "$_ba_err"
+  fi
   case "$_ba_out" in
     *talos:board-unverified*) echo "warn reason=board-add-failed issue=$_ba_n" >&2 ;;
   esac
@@ -6661,7 +6670,8 @@ print(d.get("sha") or "")' "$1")" || { _EP_ST=200; _EP_MSG="the evidence tree is
 # _gh_list_sprint (#1136) -- the `list-sprint` verb: every page of the items of
 # the board project (GraphQL, 100 a page, bounded as pipeline-status.sh bounds
 # its item walk), then the one parser, `pipeline-next.py sprint-items`. A partial
-# board is never an answer.
+# board is never an answer. With board.token_command set (#1593) the reads go
+# over curl with its token; this is the verb's last call, so the switch stays.
 _TALOS_SPRINT_QUERY='query($owner: String!, $num: Int!, $after: String) {
   repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $num) {
     items(first: 100, after: $after) {
@@ -6687,6 +6697,14 @@ _gh_list_sprint() {
     *) echo "pipeline-vcs: list-sprint: cannot determine the repository (set vcs.repo)" >&2; return 1 ;;
   esac
   [ "$DRY_RUN" = "true" ] && { echo "[dry-run] POST graphql repositoryOwner($_owner).projectV2($_num).items (100 a page, up to $_max pages) | the open issues of $REPO in the current iteration"; return 0; }
+  if [ -n "$(cfg board.token_command)" ]; then
+    declare -F _talos_token_get >/dev/null || . "$SCRIPT_DIR/pipeline-token.sh"
+    _talos_token_get board.token_command || {
+      echo "pipeline-vcs: list-sprint: reason=board-token-command-failed (board.token_command failed or printed no token)" >&2
+      return 1
+    }
+    _GH_XPORT=curl _GH_TOKEN="$_TALOS_TOKEN"
+  fi
   while :; do
     _page=$((_page + 1))
     if [ "$_page" -gt "$_max" ]; then
@@ -9730,6 +9748,9 @@ open(out, "w").write(json.dumps({"refUpdates": [{"name": "refs/heads/" + branch,
 # (python3 is already a hard dependency of this adapter). A single newline in a
 # paragraph stays a <br> on all three (GitHub renders it so, and Talos's spec
 # fields are line-oriented); _az_comments_html_to_md turns it back into a newline.
+# All three render the same HTML for the same body: pandoc emits no heading ids
+# and no <input> task boxes, and a task box at the start of a list item becomes
+# ☐ (unticked) or ☑ (ticked) on every path, whichever converter the host has.
 _md_to_html() {
   local md="$1"
   [ -z "$md" ] && { printf ''; return 0; }
@@ -9737,15 +9758,29 @@ _md_to_html() {
   case "$(printf '%s' "$md" | sed -e 's/^[[:space:]]*//')" in
     '<'*) printf '%s' "$md"; return 0 ;;
   esac
-  if command -v pandoc >/dev/null 2>&1; then
-    printf '%s' "$md" | pandoc -f gfm+hard_line_breaks -t html 2>/dev/null && return 0
-  fi
   python3 -I - "$md" <<'PYEOF'
-import sys, html, re
+import sys, html, re, shutil, subprocess
 src = sys.argv[1]
+
+def boxes(h):
+    # pandoc/markdown leave a task box as text: a leading [ ]/[x]/[X] in an <li>
+    # (or in its first <p>) becomes the fallback's box; any other [ ] stays.
+    return re.sub(r'(<li>(?:\s*<p>)?)\[( |x|X)\]\s*',
+                  lambda m: m.group(1) + ('☐ ' if m.group(2) == ' ' else '☑ '), h)
+
+if shutil.which('pandoc'):
+    try:
+        r = subprocess.run(['pandoc', '-f', 'gfm+hard_line_breaks-gfm_auto_identifiers-task_lists', '-t', 'html'],
+                           input=src.encode('utf-8', 'surrogateescape'),
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        r = None
+    if r is not None and r.returncode == 0:  # non-zero: fall through to the next converter
+        sys.stdout.write(boxes(r.stdout.decode('utf-8', 'replace')))
+        sys.exit(0)
 try:
     import markdown  # best fidelity when the lib is installed
-    sys.stdout.write(markdown.markdown(src, extensions=['tables', 'fenced_code', 'sane_lists', 'nl2br']))
+    sys.stdout.write(boxes(markdown.markdown(src, extensions=['tables', 'fenced_code', 'sane_lists', 'nl2br'])))
     sys.exit(0)
 except Exception:
     pass
