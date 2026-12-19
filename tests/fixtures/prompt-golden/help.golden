@@ -221,5 +221,27 @@ verbs:
                                      answers username=x-access-token and the
                                      command's token for the provider host only;
                                      store and erase are ignored
+  github-app create [--name <name>]  a GitHub App for the agents (github only,
+                                     #1591): GitHub's manifest flow from a one-shot
+                                     127.0.0.1 page; name <login>-agents, no
+                                     webhook; the key goes to the macOS Keychain
+                                     or a mode-0600 file under TALOS_HOME and is
+                                     never printed; prints the install URL
+  github-app token [--repo owner/name]
+                                     an installation token for that repository
+                                     (default the checkout's): the token line,
+                                     then its expiry in epoch seconds, the
+                                     format vcs.token_command reads
+  github-app protect [--repo owner/name | --all] [--yes]
+                                     as you: a default-branch ruleset (pull
+                                     requests only, merge.required_checks, no
+                                     force-push or deletion, no bypass actors),
+                                     printed and written only on a yes answer
+  github-app doctor                  mints a token, prints the bot login and the
+                                     repository count, checks a ruleset write as
+                                     the app answers 403, and whether
+                                     vcs.token_command, markers.trusted_authors
+                                     and issues.assignee are set for the bot;
+                                     exit 1 when a check fails
   help                              this text
 exit=0
