@@ -127,7 +127,7 @@ case_output() {
       *) args+=("$a") ;;
     esac
   done
-  bash "$talos" prompt "${args[@]}" > "$ARGV_OUT" 2> "$ARGV_ERR"
+  bash "$talos" prompt ${args[@]+"${args[@]}"} > "$ARGV_OUT" 2> "$ARGV_ERR"
   local rc=$? pf
   unset GATE_PRD_RC GATE_PRD_OUT
   pf="$(sed -n 's/^prompt_file=//p' "$ARGV_OUT")"
