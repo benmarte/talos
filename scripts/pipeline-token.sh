@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # pipeline-token.sh -- vcs.token_command (#1590): a short-lived token from a
-# command, for pipeline-vcs.sh calls, stage sessions and `talos.sh git-credential`.
+# command, for pipeline-vcs.sh calls, stage sessions and `talos.sh git-credential`;
+# board.token_command (#1593): the same, for board calls only.
 #
 # Source this file (it defines functions, runs nothing). The caller has cfg().
 #
@@ -40,12 +41,13 @@ _talos_token_file() {
   printf '%s/%s.token' "$_d" "$(printf '%s\n%s' "$1" "$(_talos_token_repo)" | cksum | awk '{ print $1 "-" $2 }')"
 }
 
-# _talos_token_get -- the token in _TALOS_TOKEN. Rc 0: a token; 1: the command
-# failed or printed none; 2: vcs.token_command is unset.
+# _talos_token_get [<key>] -- the token of the command config key <key>
+# (default vcs.token_command) in _TALOS_TOKEN. Rc 0: a token; 1: the command
+# failed or printed none; 2: the key is unset.
 _talos_token_get() {
   local _cmd _f _now _out _tok="" _exp="" _at=""
   _TALOS_TOKEN=""
-  _cmd="$(cfg vcs.token_command)"
+  _cmd="$(cfg "${1:-vcs.token_command}")"
   [ -n "$_cmd" ] || return 2
   _now="${TALOS_NOW:-$(date +%s)}"
   _f="$(_talos_token_file "$_cmd")" || _f=""
@@ -72,11 +74,12 @@ _talos_token_get() {
   _TALOS_TOKEN="$_tok"
 }
 
-# _talos_token_export -- with the key set, export GH_TOKEN, GITHUB_TOKEN and the
-# variable vcs.token_env names as the token. Rc as _talos_token_get.
+# _talos_token_export [<key>] -- with the key (default vcs.token_command) set,
+# export GH_TOKEN, GITHUB_TOKEN and the variable vcs.token_env names as its
+# token. Rc as _talos_token_get.
 _talos_token_export() {
   local _rc _env
-  _talos_token_get; _rc=$?
+  _talos_token_get "${1:-vcs.token_command}"; _rc=$?
   [ "$_rc" -eq 0 ] || return "$_rc"
   GH_TOKEN="$_TALOS_TOKEN" GITHUB_TOKEN="$_TALOS_TOKEN"
   export GH_TOKEN GITHUB_TOKEN
@@ -132,10 +135,14 @@ _talos_token_stage_env() {
   GIT_CONFIG_COUNT=$((_n + 1)); export GIT_CONFIG_COUNT
 }
 
-# _talos_token_forget -- remove the cache file of the configured command.
+# _talos_token_forget -- remove the cache files of the configured commands
+# (vcs.token_command and board.token_command).
 _talos_token_forget() {
-  local _cmd _f
-  _cmd="$(cfg vcs.token_command)"
-  [ -n "$_cmd" ] || return 0
-  _f="$(_talos_token_file "$_cmd")" && rm -f "$_f"
+  local _k _cmd _f
+  for _k in vcs.token_command board.token_command; do
+    _cmd="$(cfg "$_k")"
+    [ -n "$_cmd" ] || continue
+    _f="$(_talos_token_file "$_cmd")" && rm -f "$_f"
+  done
+  return 0
 }
