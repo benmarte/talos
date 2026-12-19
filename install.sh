@@ -630,9 +630,10 @@ install_global_oracles() {
 }
 
 # ── Claude adapter ────────────────────────────────────────────────────────────
-# Role profiles, in install order (--global copies each to ~/.talos/agents/ and,
-# with the Claude adapter, to the Claude agents dir).
-TALOS_AGENT_ROLES="validator pm developer qa reviewer security adversarial docs planner"
+# Role profiles: the stage roles and the scorer judge, in install order (--global
+# copies each to ~/.talos/agents/ and, with the Claude adapter, to the Claude
+# agents dir). retro's profile is templates/prompts/retro.md (ships with templates/).
+TALOS_AGENT_ROLES="validator pm developer qa reviewer security adversarial docs planner scorer"
 
 # agent_source <role> -- the profile source: $SRC/agents first, then $SRC/.claude/agents.
 agent_source() {
