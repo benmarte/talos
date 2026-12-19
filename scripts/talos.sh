@@ -93,13 +93,15 @@
 #                                 | provider-queued | provider-dropped | enqueue-failed
 #            verdict=block      reason=forbidden-files | closing-keyword | pr-body-checklist | siblings-capped
 #                                 | roles-decision-mismatch | merge-queue-disabled
-#                                 | merge-queue-unsupported
+#                                 | merge-queue-unsupported | queue-left-twice
 #            Under merge.queue: talos (#929) a PR that passes every gate is not
 #            merged: it is recorded in its `talos:queue` marker comment (see
 #            queue below) and waits with reason=queued; a corrupt trusted
 #            marker or a failed write waits with reason=queue-state-unverified.
 #            A PR the batch runner ejected at its current head (#931) is
-#            redispatch reason=queue-ejected, with nothing written.
+#            redispatch reason=queue-ejected, with nothing written. One that
+#            left the queue twice at the same head and base (a merge conflict or
+#            a failed apply, #1601) is block reason=queue-left-twice.
 #            Under merge.queue: github (#932) it is not merged either: it goes
 #            into GitHub's merge queue through `pipeline-vcs.sh enqueue-pr` and
 #            waits with reason=provider-queued; enqueue-pr gets --sha <the
