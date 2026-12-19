@@ -173,4 +173,21 @@ assert_eq "1|1|0|1" "$(grep -cx 'conflict=57 action=developer' <<< "$OUT")|$(jou
 assert_contains "$(qc 57)" 'merge conflict in `b57.txt` on `main`' "AC3 57's comment names only the path that conflicts on main"
 q_cfg squash
 
+# ── #1601 AC1-AC3: a second leave at the same head and base goes to the owner ─
+Q_LIST=""; rm -f "$STUB_DIR/journal"; q_pr 36 66 a36.txt; H36="$(cat "$STUB_DIR/pr-head.36")"
+q_left() { git config core.hooksPath "$SANDBOX/hk"; tq run >/dev/null; git config --unset core.hooksPath; gate_ok 36 66; }
+q_left
+assert_eq "1|1" "$(grep -c '^reason=queued$' <<< "$OUT")|$(qc 36 | grep -c "^queue: base=main head=$H36 eligible=[0-9TZ:-]* left=1$")" \
+  "AC1 one leave at a head: gate merge queues it again and the marker counts one departure"
+rm -f "$STUB_DIR/bodies"; q_left
+assert_eq "verdict=block|1|1|0" "$(sed -n 1p <<< "$OUT")|$(grep -c '^reason=queue-left-twice$' <<< "$OUT")|$(journal | grep -c '^vcs label-pr 36 --add pipeline:blocked')|$(qc 36 | grep -c '^queue: base=')" \
+  "AC2 a second leave at the same head and base blocks the PR instead of queueing it"
+assert_eq "1" "$(grep -A3 '^\[comment-pr 36 ' "$STUB_DIR/bodies" | grep "$H36" | grep '`main`' | grep -c 'apply failed')" \
+  "AC2 the owner comment names the head and base and the leave reason"
+sg checkout -q feat/issue-66-q; printf 'fix\n' >> "$SEED/a36.txt"; sg commit -q -am fix; sg push -q origin feat/issue-66-q
+H36="$(sg rev-parse HEAD)"; printf '%s' "$H36" > "$STUB_DIR/pr-head.36"; sg checkout -q main
+gate_ok 36 66
+assert_eq "1|1" "$(grep -c '^reason=queued$' <<< "$OUT")|$(qc 36 | grep -c "^queue: base=main head=$H36 eligible=[0-9TZ:-]*$")" \
+  "AC3 a new head resets the count: gate merge queues the PR again"
+
 finish
