@@ -13429,6 +13429,8 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
 # updated_at, else createdAt, as parsed UTC instants, a tie going to the later
 # one in read-comments order; when any trusted marker's time is missing or
 # unparseable, the last one in read-comments order is the state (#1553, #1566).
+# That rule (STAMP, written(), newest()) has one copy, scripts/pipeline_queue_order.py,
+# shared with _TALOS_QUEUE_PY (#1574); 3 when it cannot be read.
 # 10 when it is not. 11 when such a comment
 # exists and no author can be trusted (the login lookup was refused and
 # markers.trusted_authors is not set). Any other status is a failed read: the
@@ -13446,26 +13448,16 @@ _vcs_pa_login() {
 }
 _vcs_queue_ejected_at() {
   case "$1" in *talos:queue*) ;; *) return 10 ;; esac
+  local _qe_order=""
+  # The written-last rule is scripts/pipeline_queue_order.py's, read as text (a
+  # builtin read, no fork); without it there is no answer, never an inline copy.
+  if [ -r "$SCRIPT_DIR/pipeline_queue_order.py" ]; then
+    IFS= read -r -d '' _qe_order < "$SCRIPT_DIR/pipeline_queue_order.py" || true
+  fi
+  [ -n "$_qe_order" ] || return 3
   (
     _vi_trust_load _vcs_pa_login
-    printf '%s' "$1" | python3 -I -c "$(_vcs_shared_trust_py)"'
-import re
-from datetime import datetime
-STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?(Z|[+-][0-9]{2}:?[0-9]{2})?\Z")
-def written(c):
-    for k in ("updatedAt", "updated_at", "createdAt"):
-        v = c.get(k)
-        if isinstance(v, str) and v:
-            m = STAMP.match(v.strip())
-            if not m:
-                return None
-            z = (m.group(3) or "Z").replace("Z", "+0000").replace(":", "")
-            try:
-                t = datetime.strptime(m.group(1) + z, "%Y-%m-%dT%H:%M:%S%z")
-            except ValueError:
-                return None
-            return int(t.timestamp()) * 10**6 + int(((m.group(2) or "") + "000000")[:6])
-    return None
+    printf '%s' "$1" | python3 -I -c "$(_vcs_shared_trust_py)$_qe_order"'
 verify, trusted = load_trust()
 enforced = author_check_enforced(verify, trusted)
 queue = [c for c in json.load(sys.stdin).get("comments", [])
@@ -13474,13 +13466,8 @@ if queue and enforced and not trusted:
     sys.exit(11)
 marks = [(written(c), c) for c in queue
          if not enforced or (c.get("author") or {}).get("login") in trusted]
-found = None
-if marks:
-    if any(at is None for at, _ in marks):
-        pick = marks[-1][1]
-    else:
-        pick = max(enumerate(marks), key=lambda im: (im[1][0], im[0]))[1][1]
-    found = strip_footer(pick["body"]).replace("\r\n", "\n")
+pick = newest(marks)
+found = None if pick is None else strip_footer(pick["body"]).replace("\r\n", "\n")
 above = (found or "").split("\n```")[0].split("\n")
 data = [l.strip() for l in above if l.strip().startswith("queue:")]
 ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"(?: left=[0-9]+)?\Z", data[0])
