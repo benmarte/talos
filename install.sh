@@ -8,7 +8,12 @@
 #   refs/*.md read on demand) to ~/.talos/ (the playbooks to ~/.talos/skills/). When the Claude adapter runs (see
 #   --harness below) it also copies the role profiles to ~/.claude/agents/, so
 #   Claude Code's native subagent discovery finds the current profiles instead
-#   of a stale plugin copy, and registers this checkout as the `talos` Claude
+#   of a stale plugin copy (#1616: each copy ends with the line
+#   <!-- talos:agent -->; a file there without it is the user's own and is
+#   skipped with a notice unless --force is typed, except a copy from before the
+#   marker that is identical to the pre-run ~/.talos/agents/<role>.md, which is
+#   updated and marked; a symlink is left alone; a project's own profile goes in
+#   <repo>/.claude/agents/<role>.md), and registers this checkout as the `talos` Claude
 #   Code plugin so the commands are /talos:pipeline and /talos:setup, the same
 #   as after `/plugin marketplace add benmarte/talos`.
 #   Registration is `claude plugin marketplace add <this checkout>` (a local
@@ -39,8 +44,8 @@
 #   a Talos script or config name). A skill there that is not Talos's is never
 #   overwritten or deleted, and a symlink on the path is skipped.
 #   A single update (git pull + install.sh --global) reaches every repo and harness.
-#   Re-runs overwrite existing ~/.talos/ and ~/.claude/ files by default.
-#   Pass --no-overwrite to skip.
+#   Re-runs overwrite existing ~/.talos/ files, and the ~/.claude/agents/ copies
+#   Talos wrote, by default. Pass --no-overwrite to skip.
 #   --with-browser (either mode, #1095) also runs `install-browser chromium` of the
 #   @playwright/mcp version pinned in templates/mcp/playwright.json, for repos
 #   that set qa.browser: playwright; off by default, a failure is a notice.
@@ -987,7 +992,7 @@ claude_agent_legacy_scan() {
 # existing file, as install_file does; a user's own file is skipped with a line
 # naming --force and the repo override.
 install_claude_agent() {
-  local src="$1" dest="$2" role="$3" tmp
+  local src="$1" dest="$2" role="$3" tmp mode
   if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -f "$dest" ]; }; then
     echo "  notice: $(printable "$dest") is a symlink or not a regular file; left untouched."
     return 0
@@ -1003,13 +1008,15 @@ install_claude_agent() {
       return 0
     fi
   fi
-  tmp="$(mktemp "${TMPDIR:-/tmp}/talos-agent.XXXXXX")" || return 1
-  if ! { cat "$src" && { [ -z "$(tail -c 1 "$src")" ] || echo; } && printf '%s\n' "$CLAUDE_AGENT_MARKER"; } > "$tmp" \
-     || ! copy_atomic "$tmp" "$dest"; then
+  # As copy_atomic: write beside the destination, then rename over it.
+  mkdir -p "$(dirname "$dest")" || return 1
+  tmp="$(mktemp "$(dirname "$dest")/.install-file.XXXXXX")" || return 1
+  mode=$(( 0666 & ~$(umask) ))
+  if ! { { cat "$src" && { [ -z "$(tail -c 1 "$src")" ] || echo; } && printf '%s\n' "$CLAUDE_AGENT_MARKER"; } > "$tmp" \
+         && chmod "$(printf '%o' "$mode")" "$tmp" && mv -f "$tmp" "$dest"; }; then
     rm -f "$tmp"
     return 1
   fi
-  rm -f "$tmp"
   echo "  installed: $(printable "$dest")"
 }
 

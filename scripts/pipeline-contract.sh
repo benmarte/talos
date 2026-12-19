@@ -151,6 +151,7 @@ TALOS_MARKERS=(
   talos:queue
   talos:spec
   talos:test-audit
+  talos:agent            # last line of a Claude agents dir copy install.sh wrote (#1616)
 )
 
 # ── Branch prefixes ────────────────────────────────────────────────────────
