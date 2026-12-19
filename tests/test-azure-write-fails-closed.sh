@@ -5,6 +5,7 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox
 use_stubs
+unset PIPELINE_RUN_ID XDG_RUNTIME_DIR  # close-issue reads the board; no run cache
 
 VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
 cat > talos.pipeline.json <<'EOF'
@@ -55,6 +56,39 @@ assert_eq removed "$(tmp_state)" "AC2 the temp file is removed"
 run writer close-issue 5 "**hello**"
 assert_not_contains "$log" "[work-item] [update]" "AC2 close-issue leaves the work item open"
 
+# #1629: close-issue stops at its first failed write. The tags give a later tag
+# patch something to strip.
+export STUB_AZURE_WORKITEM_TAGS="bug; pipeline:qa"
+
+STUB_AZURE_WI_POST_FAIL=1 run none close-issue 5 "merged"
+assert_eq 1 "$rc" "AC2 close-issue exits non-zero when the comment POST is refused"
+assert_not_contains "$log" "[work-item] [update]" "AC2 a refused comment leaves the work item open"
+
+cp talos.pipeline.json talos.pipeline.json.bak
+cat > talos.pipeline.json <<'EOF'
+{"vcs": {"provider": "azure", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme"}}}
+EOF
+run none close-issue 5 "merged"
+assert_eq 1 "$rc" "AC3 close-issue exits non-zero with no project configured"
+assert_not_contains "$log" "[work-item] [update]" "AC3 no project leaves the work item open"
+mv talos.pipeline.json.bak talos.pipeline.json
+
+STUB_AZURE_WI_UPDATE_FAIL=1 run none close-issue 5 "merged"
+assert_eq 1 "$rc" "AC4 close-issue exits non-zero when the state update fails"
+assert_not_contains "$log" "System.Tags" "AC4 a failed state update neither reads nor patches the tags"
+
+run none close-issue 5 "merged"
+assert_eq 0 "$rc" "AC5 close-issue exits 0 when both writes succeed"
+assert_contains "$log" "[work-item] [update] [--id] [5] [--state] [Done]" "AC5 the work item moves to the done state"
+assert_contains "$(printf '%s\n' "$log" | grep '^AZ BODY:')" '"value": "bug"' "AC5 the pipeline:* tags are stripped"
+unset STUB_AZURE_WORKITEM_TAGS
+
+# Agile/CMMI: with board.azure_states.done unset the state is the team board's.
+STUB_AZURE_PROJECT='{"defaultTeam": {"id": "t1"}}' \
+STUB_AZURE_BACKLOGS='{"value": [{"name": "Backlog items", "type": "requirement"}]}' \
+STUB_AZURE_BOARD_COLUMNS='{"value": [{"name": "Done", "stateMappings": {"Product Backlog Item": "Closed"}}]}' \
+  run none close-issue 5 "merged"
+assert_contains "$log" "[--state] [Closed]" "close-issue takes the done state from the team board's Done column"
 printf '# a heading\n' > body.md
 run convert create-issue "A title" body.md
 assert_eq 1 "$rc" "AC3 create-issue exits non-zero when the conversion fails"

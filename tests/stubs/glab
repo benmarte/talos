@@ -608,7 +608,12 @@ print(json.dumps(d))
     fi ;;
   "issue note "*)
     # glab issue note <n> --message <body>: prints the note's URL.
-    shift 2; _note_post issue_notes "$1" "$(_msg_of "$@")"; exit 0 ;;
+    # STUB_GITLAB_ISSUE_NOTE_FAIL=1 fails the post (#1629).
+    if [ "${STUB_GITLAB_ISSUE_NOTE_FAIL:-}" = "1" ]; then
+      echo "ERROR: 500 Internal Server Error" >&2
+      exit 1
+    fi
+    shift 2;_note_post issue_notes "$1" "$(_msg_of "$@")"; exit 0 ;;
   "mr note "*)
     # STUB_GITLAB_NOTE_POST_FAIL=1 fails the post (#763).
     if [ "${STUB_GITLAB_NOTE_POST_FAIL:-}" = "1" ]; then

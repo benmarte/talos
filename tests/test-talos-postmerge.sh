@@ -234,11 +234,13 @@ rm -f "$STUB_DIR/journal"
 pm 9 42 --heal
 assert_contains "$OUT" "recorded=yes" "retry: the marker is still seen"
 assert_contains "$OUT" "warn reason=close-failed issue=42" "retry: a failing close warns again"
+assert_eq "0" "$(called status)" "retry: an issue that failed to close is not moved to Done (on Azure the heal would lose it)"
 set_stub close-issue 0
 rm -f "$STUB_DIR/journal"
 pm 9 42 --heal
 assert_contains "$(journal)" "vcs close-issue 42 closed by PR #9" "retry: the heal calls close-issue again with the marker present"
 assert_not_contains "$OUT" "close-failed" "retry: and it goes through"
+assert_eq "1" "$(called status)" "retry: the closed issue moves to Done"
 assert_eq "0" "$(called comment-issue)" "retry: the comment is still not repeated"
 # Another PR's marker does not count.
 python3 -I -c 'import json, sys; print(json.dumps({"comments": [{"author": {"login": "bot"}, "body": sys.stdin.read().replace("pr=9", "pr=8")}]}))' <<< "$POSTED" > "$SANDBOX/c.json"
@@ -353,9 +355,16 @@ set_stub events.cost.md 0 "body"
 set_stub upsert-pr-comment 1 "" "boom"
 pm 9 42
 assert_eq "0" "$RC" "non-fatal: every item failing still exits 0"
-for r in comment-failed close-failed board-failed worktree-remove-failed notify-failed spend-upsert-failed; do
+for r in comment-failed close-failed worktree-remove-failed notify-failed spend-upsert-failed; do
   assert_contains "$OUT" "warn reason=$r issue=42" "non-fatal: warn reason=$r"
 done
+assert_eq "2" "$(printf '%s\n' "$OUT" | grep -c 'reason=notify-failed')" "close failed: no issue-closed notice"
+assert_contains "$(journal)" "closing #42 failed, issue stays open" "close failed: the orchestrator notice says so"
+assert_not_contains "$(journal)" "post_stage issue-closed" "close failed: no issue-closed event"
+set_stub close-issue 0
+rm -f "$STUB_DIR/journal"
+pm 9 42
+assert_contains "$OUT" "warn reason=board-failed issue=42" "non-fatal: warn reason=board-failed"
 assert_eq "3" "$(printf '%s\n' "$OUT" | grep -c 'reason=notify-failed')" "non-fatal: each failed notice warns"
 assert_eq "2" "$(called hooks)" "non-fatal: the events fire after the failures"
 assert_out "non-fatal" "$PM_FIRST"
