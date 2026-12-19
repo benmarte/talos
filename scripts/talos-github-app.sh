@@ -205,10 +205,14 @@ print(e)' "$_GHA_TMP/resp" > "$_GHA_TMP/mint.out" 2>/dev/null
 
 # The local page of `create`: serves an auto-submitting form that posts the
 # manifest (stdin, plus redirect_url) to GitHub, takes GitHub's redirect back
-# with the code (its state checked), prints the code. Ten minutes at most.
+# with the code (its state checked), prints the code. Ten minutes at most. The
+# form sits under a random path and is served once, and any request whose Host
+# is not 127.0.0.1:<port> is refused, so neither another local user nor a
+# DNS-rebinding page can read the state and send its own code.
 _GHA_FLOW_PY='import html, http.server, json, os, secrets, sys, time, urllib.parse, webbrowser
 manifest = json.load(sys.stdin)
 state = secrets.token_urlsafe(24)
+start = "/" + secrets.token_urlsafe(16) + "/"
 result = {}
 page = []
 
@@ -227,8 +231,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
-        if u.path == "/":
-            self.send(200, page[0])
+        if self.headers.get("Host") != "127.0.0.1:%d" % port:
+            self.send(400, "")
+        elif u.path == start and page:
+            self.send(200, page.pop())
+        elif u.path == start:
+            self.send(410, "<p>This page was already opened.</p>")
         elif u.path == "/callback":
             q = urllib.parse.parse_qs(u.query)
             if q.get("state", [""])[0] != state or not q.get("code"):
@@ -249,7 +257,7 @@ page.append(
     "<button type=\"submit\">Create the GitHub App on GitHub</button></form>"
     "<script>document.getElementById(\"f\").submit()</script>"
     % (html.escape(action), html.escape(json.dumps(manifest))))
-url = "http://127.0.0.1:%d/" % port
+url = "http://127.0.0.1:%d%s" % (port, start)
 sys.stderr.write("github-app: open %s in a browser signed in to GitHub (waiting up to 10 minutes)\n" % url)
 if sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
     try:
@@ -360,6 +368,13 @@ _gha_token() {
 # failed or unreadable read returns 1, so protect never drops existing checks.
 _gha_required_checks() {
   if [ "$1" = "$(_gha_repo_default)" ]; then
+    # --has exits 3 when a config file could not be parsed, where cfg would
+    # answer "no checks" and the ruleset would lose them.
+    bash "$SCRIPT_DIR/pipeline-config.sh" --has merge.required_checks >/dev/null 2>&1
+    if [ $? -eq 3 ]; then
+      printf 'github-app: the Talos config of %s could not be parsed\n' "$1" >&2
+      return 1
+    fi
     cfg merge.required_checks
     return 0
   fi
