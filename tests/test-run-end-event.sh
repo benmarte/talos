@@ -150,6 +150,28 @@ assert_eq "1" "$(run_ends)" "AC6 only the final image of a continued run writes 
 L="$(grep '"event": "run_end"' "$LOG" 2>/dev/null | tail -n 1)"
 assert_eq "iterations-exhausted" "$(field "$L" reason)" "AC6 the event is the final image's"
 
+# ── #1611 AC5: retro.every_merges runs the retro as the run ends ─────────────
+LAST="$SANDBOX/.git/talos/retro-last.json"
+merges() { rm -f "$LOG" "$LAST"; printf '{"event": "merged", "role": "orchestrator", "issue": %s, "pr": %s, "ts": "2026-12-01T10:00:00Z"}\n' 1 11 2 12 > "$LOG"; }
+cfg_retro() { printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "dashboard": {"autostart": false}%s}\n' "$1" > "$PIPELINE_CONFIG"; }
+ds_run() { OUT="$(bash "$DS/talos.sh" run --max-iterations 3 2>"$SANDBOX/err" </dev/null)"; RC=$?; }
+merges
+ds_run
+assert_eq "0:stop reason=iterations-exhausted max=2" "$RC:$OUT" "AC5 key unset: output and exit code unchanged"
+assert_not_contains "$(cat "$SANDBOX/err")" "retro" "AC5 key unset: no retro line"
+assert_file_absent "$LAST" "AC5 key unset: no retro-last.json"
+cfg_retro ', "retro": {"every_merges": 2}'
+merges
+ds_run
+assert_eq "0:stop reason=iterations-exhausted max=2" "$RC:$OUT" "AC5 key set: the run's stdout and exit code are unchanged"
+assert_contains "$(cat "$LAST" 2>/dev/null)" '"merged": 2' "AC5 the run ran the retro once enough merges are in the log"
+# count the calls: a run that continues by exec has one end, so one call
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\necho out\nexit 3\n' "$SANDBOX/retro.calls" > "$DS/pipeline-retro.sh"
+OUT="$(CONTINUE=1 bash "$DS/talos.sh" run --max-iterations 3 2>"$SANDBOX/err" </dev/null)"; RC=$?
+assert_eq "every-merges" "$(cat "$SANDBOX/retro.calls" 2>/dev/null)" "AC5 a run that continues by exec runs it only at its real end"
+assert_eq "0:stop reason=iterations-exhausted max=2" "$RC:${OUT#$'\n'}" "AC5 a failing retro leaves stdout and the exit code alone"
+cfg_retro ''
+
 # ── AC7: the map ────────────────────────────────────────────────────────────
 STATE="$SANDBOX/.git/talos"
 MAP="$HOME/.talos/maps/acme-widget.html"

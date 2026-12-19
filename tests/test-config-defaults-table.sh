@@ -50,7 +50,7 @@ limits.max_total_dispatches limits.same_area_rounds limits.max_retries limits.to
 spend.comment pr.draft pr.ready_gate ci.parallel_with_qa ci.known_flakes markers.trusted_authors markers.verify_authors
 hooks.pre_dispatch hooks.post_stage hooks.timeout_s observers events.enabled events.path map.enabled
 dashboard.autostart dashboard.port dashboard.remote dashboard.remote.port dashboard.remote.team dashboard.remote.aud
-dashboard.remote.emails dashboard.remote.certs_url run.lanes_dir run.max_lanes run.on_wait retro.propose tests.e2e_journeys
+dashboard.remote.emails dashboard.remote.certs_url run.lanes_dir run.max_lanes run.on_wait retro.propose retro.every_merges tests.e2e_journeys
 tests.budget.max_test_to_prod_ratio tests.budget.free_test_lines tests.budget.forbid_ticket_named_files tests.budget.forbid_ticket_named_funcs
 tests.budget.browser_specs_only_for_journeys tests.budget.override_label"
 
@@ -91,6 +91,16 @@ assert_eq "caller" "$(bash "$CFG_SH" verify.qa_mode caller)" "verify.qa_mode: th
 assert_eq "New Committed Committed Done" "$(for _s in ready in_progress in_review done; do printf '%s ' "$(bash "$CFG_SH" board.azure_states.$_s)"; done | sed 's/ $//')" \
   "board.azure_states.<state> falls back to the table for the four states with a default"
 assert_eq "" "$(bash "$CFG_SH" board.azure_states.blocked)" "board.azure_states.blocked has no default"
+
+# ── AC7 retro.every_merges: repo-scope int, no default (unset is off) ─────────
+_row="$( . "$DEFAULTS_SH"; _talos_defaults_row retro.every_merges; printf '%s|%s|%s' "$_TD_TYPE" "$_TD_DEFAULT" "$_TD_DERIVED" )"
+assert_eq "int||-" "$_row" "AC7 retro.every_merges is an int with no default"
+mkdir -p "$SANDBOX/th7" || exit 1
+printf '{"retro": {"every_merges": 3}}\n' > "$SANDBOX/th7/talos.pipeline.json"
+assert_eq "SENT" "$(TALOS_HOME="$SANDBOX/th7" bash "$CFG_SH" retro.every_merges SENT 2>/dev/null)" \
+  "AC7 retro.every_merges in the user-level file is dropped, as retro.propose is"
+assert_contains "$(TALOS_HOME="$SANDBOX/th7" bash "$CFG_SH" retro.every_merges 2>&1)" "retro.every_merges" \
+  "AC7 and the note names it"
 
 # ── (h) pr.draft: no second copy of #435's resolver ──────────────────────────
 _row="$( . "$DEFAULTS_SH"; _talos_defaults_row pr.draft; printf '%s|%s' "$_TD_DERIVED" "$_TD_DEFAULT" )"
