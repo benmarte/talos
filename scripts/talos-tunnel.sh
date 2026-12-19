@@ -192,11 +192,17 @@ def main():
                       "http://127.0.0.1:%s" % port, "http://localhost:%s" % port)
                   else "no-catch-all" if "hostname" in last or last.get("service") != "http_status:404" else "ok")
         print(reason)
-    elif mode == "drop":
-        path, host = args
+    elif mode in ("drop", "forget"):
+        # drop takes the hostname's rule out but keeps the header, the only
+        # record of the tunnel left, until forget: a remove that fails after
+        # drop can then be run again.
+        path, name, host = args
         lines = read(path).splitlines()
-        gone = {i for rule in spans(lines) if fields([lines[j] for j in rule]).get("hostname") == host for i in rule}
+        gone = {i for rule in spans(lines) if fields([lines[j] for j in rule]).get("hostname") == host
+                for i in rule} if mode == "drop" else set()
         keep = [l for i, l in enumerate(lines) if i not in gone and not HEADER.match(l)]
+        if mode == "drop":
+            keep.insert(0, "# talos.sh tunnel setup: %s %s" % (name, host))
         save.write_all([("config", path, ("\n".join(keep) + "\n").encode("utf-8"))], {"config": 0o644})
     return 0
 
@@ -329,15 +335,15 @@ _verify() {
 }
 
 _remove() {
-  local _r _port="" _name="" _host="" _rc=0
+  local _r _port="" _name="" _host="" _rc=0 _id _gone=0
   [ "$#" -eq 0 ] || _usage
   command -v python3 >/dev/null 2>&1 || { _say "python3 not found"; exit 1; }
   _r="$(_py remote "$USER_FILE" 2>/dev/null)" && _port="${_r%% *}"
   _r="$(_py ident "$CFG" "${_port:-0}" 2>/dev/null)" && { _name="${_r%% *}"; _host="${_r#* }"; }
   if [ -n "$_host" ]; then
     _backup "$CFG" || exit 1
-    _py drop "$CFG" "$_host" || exit 1
-    _say "removed the $_host rule from $CFG"
+    _py drop "$CFG" "$_name" "$_host" || exit 1
+    _say "$CFG no longer holds the $_host rule"
   else
     _say "no rule of talos.sh tunnel setup in $CFG"
   fi
@@ -348,14 +354,16 @@ _remove() {
     *) exit 1 ;;
   esac
   if [ -n "$_name" ] && command -v cloudflared >/dev/null 2>&1; then
-    if cloudflared tunnel delete "$_name" </dev/null; then _say "deleted tunnel $_name"
+    if cloudflared tunnel delete "$_name" </dev/null; then _gone=1; _say "deleted tunnel $_name"
+    elif _id="$(_py tunnel-id "$_name")" && [ -z "$_id" ]; then _gone=1; _say "tunnel $_name is already deleted"
     else
       _rc=1
-      _say "cloudflared tunnel delete $_name failed: stop the cloudflared service first, then run it again"
+      _say "cloudflared tunnel delete $_name failed: stop the cloudflared service, then run talos.sh tunnel remove again"
     fi
   elif [ -n "$_name" ]; then
-    _rc=1; _say "cloudflared is not on PATH: run cloudflared tunnel delete $_name yourself"
+    _rc=1; _say "cloudflared is not on PATH: install it, then run talos.sh tunnel remove again"
   fi
+  if [ "$_gone" -eq 1 ]; then _py forget "$CFG" "$_name" "$_host" || _rc=1; fi
   printf 'Left to delete by hand:\n'
   printf '  the DNS record %s (Cloudflare dashboard > DNS)\n' "${_host:-of the tunnel}"
   printf '  the Access application (Zero Trust > Access > Applications)\n'
