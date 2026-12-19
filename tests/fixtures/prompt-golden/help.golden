@@ -109,6 +109,13 @@ verbs:
   ui --stop                          asks the running dashboard to exit and
                                      writes <TALOS_HOME>/ui.stopped: `ui: stopped`,
                                      or `ui: not running` with none (exit 0)
+  ui --install-service               opt-in: a launchd agent (macOS) or a
+                                     systemd --user unit that runs
+                                     `ui --no-open --service` at login and
+                                     after a crash; prints the unit path, or
+                                     `ui: no service manager found` (exit 1)
+  ui --uninstall-service             stops, unloads and deletes that unit, or
+                                     `ui: no service installed` (exit 0)
   state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
