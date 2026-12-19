@@ -18,8 +18,6 @@ install_talos
 
 AGENT="$HOME/.talos/scripts/pipeline-agent.sh"
 SCRIPTS="$(cd "$HOME/.talos/scripts" && pwd)"
-# install.sh copies no scorer.md; a checkout or plugin has it beside scripts/.
-cp "$TALOS_ROOT/agents/scorer.md" "$HOME/.talos/agents/" || exit 1
 # The stage cwd is a project dir beside the install, never a parent of it (a real
 # ~/.talos is outside the repo).
 mkdir -p "$SANDBOX/proj" && cd "$SANDBOX/proj" || exit 1
@@ -223,6 +221,8 @@ reads_only() {  # <label>: $ARGV allows Read Glob Grep and no Bash rule
   done
 }
 run_role scorer
+assert_not_contains "$STDERR" "role definition not found" "AC2 scorer finds its installed role profile"
+assert_contains "$LOG_ALL" "CLAUDE ARGS" "AC2 scorer invokes the claude runner"
 reads_only "AC4 scorer"
 TALOS_ROLE_PROFILE="$TALOS_ROOT/templates/prompts/retro.md" run_role retro
 reads_only "AC5 retro"
