@@ -256,6 +256,12 @@ for role in qa docs; do
   marks "queued,2026-11-01T00:00:00Z,2026-12-31T25:00:00Z" "queued,2026-11-02T00:00:00Z,2026-11-06T00:00:00Z" "ejected,$FIRST"
   pa "$role"; refused AC4 "$role" "post-approval $role: B unparseable, A latest, C earliest (ejected): read order, C refuses"
   assert_contains "$(cat "$ERR")" "the merge queue ejected this head" "AC4 post-approval $role: one unparseable stamp puts all three on read order (ejected)"
+  # #1574: the rule now comes from scripts/pipeline_queue_order.py; equal instants
+  # (Z and .000Z) go to the later one in read order, both ways round.
+  marks "queued,2026-11-01T00:00:00Z,2026-11-05T00:00:00Z" "ejected,2026-11-02T00:00:00Z,2026-11-05T00:00:00.000Z"
+  pa "$role"; refused AC3 "$role" "shared written order: post-approval $role: equal instants and the ejected marker read last refuses"
+  marks "ejected,2026-11-01T00:00:00Z,2026-11-05T00:00:00Z" "queued,2026-11-02T00:00:00Z,2026-11-05T00:00:00.000Z"
+  pa "$role"; assert_eq "0" "$RC" "AC3 shared written order: post-approval $role: equal instants and the queued marker read last stamps"
 done
 unset STUB_COMMENT_STORE STUB_PR_LABELS_JSON STUB_PR_CHECKS
 
