@@ -52,6 +52,9 @@ assert_contains "$err" "could not build" "AC2 the failed writer is reported"
 assert_not_contains "$log" "[rest]" "AC2 no work-item comment is posted"
 assert_eq removed "$(tmp_state)" "AC2 the temp file is removed"
 
+run writer close-issue 5 "**hello**"
+assert_not_contains "$log" "[work-item] [update]" "AC2 close-issue leaves the work item open"
+
 printf '# a heading\n' > body.md
 run convert create-issue "A title" body.md
 assert_eq 1 "$rc" "AC3 create-issue exits non-zero when the conversion fails"
