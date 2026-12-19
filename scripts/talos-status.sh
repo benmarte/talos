@@ -85,6 +85,9 @@
 #          the segment the plain `dashboard: talos.sh ui` and starts nothing.
 #          With `dashboard.port` (#1296, global file) held by something else,
 #          the segment is `dashboard: port <N> busy` and nothing is started.
+#          While <TALOS_HOME>/ui.stopped exists (`talos.sh ui --stop` or the
+#          Fleet view's button wrote it, #1585) nothing is started either and
+#          the segment is `dashboard: stopped (talos.sh ui)`.
 #          It never links a page on disk: the link is only ever true because a
 #          server wrote the record it points at.
 #   board  board.url when it is an http(s) URL; else Azure DevOps
@@ -414,8 +417,9 @@ def start_dashboard():
     draw says `dashboard: starting`, the next one links the record the server
     writes. talos_ui_record.start() does the start, detached and one at a time
     behind <TALOS_HOME>/ui.start.lock. `talos.sh ui` keeps its own rule that a
-    second one points at the server already listening, and exits idle when
-    nobody looks at the page: Talos still runs no daemon.
+    second one points at the server already listening, and stays up until it
+    is stopped (#1585); a stop leaves <TALOS_HOME>/ui.stopped, and the caller
+    starts nothing while it exists.
 
     Nothing is started outside a checkout with its own talos.pipeline.json -- a
     global config alone draws the hint and registers nothing, so an unrelated
@@ -469,7 +473,8 @@ def link_parts():
     """The link suffix, "" when links are off. Never raises. The dashboard
     always has a segment: the link when a server recorded itself, a link to the
     saved address (or `starting`) when this draw started one, `port N busy`
-    when the pinned port is taken (#1296), and the command that starts one
+    when the pinned port is taken (#1296), `stopped` while the user's stop
+    marker stands (#1585), and the command that starts one
     where nothing is to be started (#1237, #1287, #1338)."""
     if os.environ.get("TALOS_STATUSLINE_LINKS") == "0":
         return ""
@@ -486,7 +491,9 @@ def link_parts():
     if not url:
         try:
             busy = pinned_port_busy()
-            if busy:
+            if importlib.import_module("talos_ui_record").stopped(home):  # #1585: the user's stop sticks
+                state = "dashboard: stopped (talos.sh ui)"
+            elif busy:
                 state = "dashboard: port %d busy" % busy
             elif start_dashboard():
                 state = "dashboard: starting"
