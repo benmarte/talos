@@ -10943,9 +10943,12 @@ print(json.dumps(d))
       local n="$1" body="$2"
       _azure_post_comment "$n" "$body" || return 1
       # #298: honour the process's terminal state (e.g. "Closed" on Agile/
-      # CMMI), same key and default pipeline-status.sh uses for "Done".
-      local done_state
-      done_state="$(cfg board.azure_states.done)"
+      # CMMI), resolved as pipeline-status.sh resolves "Done": the config key,
+      # else the team board's column, else the default. A dry run reads no board.
+      local done_state=""
+      [ "$DRY_RUN" = "true" ] \
+        || done_state="$(bash "$SCRIPT_DIR/pipeline-status.sh" --state-only "$n" Done)"
+      [ -n "$done_state" ] || done_state="$(cfg board.azure_states.done)"
       if [ "$DRY_RUN" = "true" ]; then
         echo "[dry-run] az boards work-item update --id $n --state $done_state $ORG_ARG"
       else

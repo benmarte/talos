@@ -5,6 +5,7 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox
 use_stubs
+unset PIPELINE_RUN_ID XDG_RUNTIME_DIR  # close-issue reads the board; no run cache
 
 VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
 cat > talos.pipeline.json <<'EOF'
@@ -83,10 +84,11 @@ assert_contains "$(printf '%s\n' "$log" | grep '^AZ BODY:')" '"value": "bug"' "A
 unset STUB_AZURE_WORKITEM_TAGS
 
 # Agile/CMMI: with board.azure_states.done unset the state is the team board's.
+STUB_AZURE_PROJECT='{"defaultTeam": {"id": "t1"}}' \
+STUB_AZURE_BACKLOGS='{"value": [{"name": "Backlog items", "type": "requirement"}]}' \
 STUB_AZURE_BOARD_COLUMNS='{"value": [{"name": "Done", "stateMappings": {"Product Backlog Item": "Closed"}}]}' \
   run none close-issue 5 "merged"
 assert_contains "$log" "[--state] [Closed]" "close-issue takes the done state from the team board's Done column"
-
 printf '# a heading\n' > body.md
 run convert create-issue "A title" body.md
 assert_eq 1 "$rc" "AC3 create-issue exits non-zero when the conversion fails"

@@ -6,6 +6,7 @@
 # Examples:
 #   pipeline-status.sh 42 "In progress"
 #   pipeline-status.sh --dry-run 42 "Done"
+#   pipeline-status.sh --state-only 42 "Done"   # Azure: print the State, write nothing
 #
 # Status names must match the configured display names in talos.pipeline.json
 # (e.g. "Ready", "In progress", "In review", "Done", "Blocked").
@@ -316,10 +317,12 @@ except Exception:
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 DRY_RUN=false
+STATE_ONLY=false
 POSITIONAL=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=true ;;
+    --state-only) STATE_ONLY=true ;;
     *) POSITIONAL+=("$arg") ;;
   esac
 done
@@ -339,7 +342,8 @@ fi
 # an existing assignee and never fails; its output goes to stderr so this
 # script's stdout contract ("#N → status", talos:board-unverified) is
 # unchanged. issues.assignee: none skips it without spawning anything.
-if [ "$(printf '%s' "$STATUS" | tr '[:upper:]' '[:lower:]')" = "in progress" ] \
+if [ "$STATE_ONLY" = "false" ] \
+    && [ "$(printf '%s' "$STATUS" | tr '[:upper:]' '[:lower:]')" = "in progress" ] \
     && [ "$(cfg vcs.provider)" != "file" ] \
     && [ "$(cfg issues.assignee | tr '[:upper:]' '[:lower:]')" != "none" ]; then
   _claim_flags=()
@@ -349,7 +353,7 @@ fi
 
 # ── Board enabled? ────────────────────────────────────────────────────────────
 BOARD_ENABLED="$(cfg board.enabled)"
-if [ "$BOARD_ENABLED" = "false" ]; then
+if [ "$BOARD_ENABLED" = "false" ] && [ "$STATE_ONLY" = "false" ]; then
   echo "board disabled; skipping status update for #$ISSUE" >&2
   exit 0
 fi
@@ -548,6 +552,8 @@ _az_warn_collisions() {
 }
 
 PROVIDER="$(cfg vcs.provider)"
+# No other provider has a work-item State to print; nothing below may write.
+if [ "$STATE_ONLY" = "true" ] && [ "$PROVIDER" != "azure" ]; then exit 0; fi
 if [ "$PROVIDER" = "azure" ]; then
   AZ_KEY=""
   case "$(printf '%s' "$STATUS" | tr '[:upper:]' '[:lower:]')" in
@@ -568,6 +574,8 @@ if [ "$PROVIDER" = "azure" ]; then
       echo "warn reason=board-column-unresolved status=$AZ_KEY (no board column matched; set board.azure_columns.$AZ_KEY)" >&2
     fi
   fi
+  # --state-only: the State a move would set (close-issue asks), nothing written.
+  if [ "$STATE_ONLY" = "true" ]; then printf '%s\n' "$AZ_STATE"; exit 0; fi
   if [ -z "$AZ_STATE" ]; then
     echo "#$ISSUE → $STATUS (no ADO state mapping; leaving work-item state unchanged)" >&2
     exit 0
