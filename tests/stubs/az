@@ -376,6 +376,8 @@ print(json.dumps({'id': 5, 'fields': fields}))
     fi
     exit 0 ;;
   "boards work-item update "*"-o none"|"boards work-item update "*"--output none")
+    # STUB_AZURE_WI_UPDATE_FAIL=1 (#1629) makes the update fail.
+    [ "${STUB_AZURE_WI_UPDATE_FAIL:-}" = "1" ] && _stub_fail "TF401320: Rule Error for field State."
     exit 0 ;;  # -o none / --output none print nothing, as the real az does
   "boards work-item update "*)
     printf '{"id":1}\n' ;;
