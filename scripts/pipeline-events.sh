@@ -1135,28 +1135,28 @@ if skipped:
 PYEOF
 }
 
-# cmd_retro SINCE JSON_MODE AFTER MERGES -- where this repository's runs lose
-# time (#1403). For pipeline-retro.sh's comparison (#1611): AFTER keeps only the
-# events whose full `ts` is later than it, and MERGES=1 prints this repository's
-# merged runs, oldest first, as a JSON array of {"ts", "issue", "pr"} instead of
-# the report.
+# cmd_retro SINCE JSON_MODE AFTER UNTIL MERGES -- where this repository's runs
+# lose time (#1403). For pipeline-retro.sh's comparison (#1611): AFTER keeps only
+# the events whose full `ts` is later than it, UNTIL those not later than it, and
+# MERGES=1 prints this repository's merged runs, oldest first, as a JSON array of
+# {"ts", "issue", "pr"} instead of the report.
 # Reads the events log and nothing else: no write, no provider call. The counting
 # is talos_events', shared with the scoreboard. Nothing from the log is printed
 # but counts, issue numbers and names that pass a fixed list or shape.
 cmd_retro() {
-  local since="$1" json_mode="$2" after="$3" merges="$4"
+  local since="$1" json_mode="$2" after="$3" until_ts="$4" merges="$5"
   local log_path
   log_path="$(_events_log_path)" || {
     echo "pipeline-events: could not resolve the events log path (not a git repo?)" >&2
     return 1
   }
 
-  python3 -I -B - "$log_path" "$since" "$json_mode" "$(_talos_repo)" "$SCRIPT_DIR" "$after" "$merges" <<'PYEOF'
+  python3 -I -B - "$log_path" "$since" "$json_mode" "$(_talos_repo)" "$SCRIPT_DIR" "$after" "$until_ts" "$merges" <<'PYEOF'
 import json
 import re
 import sys
 
-log_path, since, json_mode, this_repo, scripts_dir, after, merges = sys.argv[1:8]
+log_path, since, json_mode, this_repo, scripts_dir, after, until, merges = sys.argv[1:9]
 sys.path.insert(0, scripts_dir)
 import talos_events
 from talos_events import number, text_key
@@ -1193,8 +1193,8 @@ if this_repo:
 def in_window(rec):
     ts = rec.get("ts")
     if not isinstance(ts, str):
-        return not (since or after)
-    return (not since or ts[:10] >= since) and (not after or ts > after)
+        return not (since or after or until)
+    return (not since or ts[:10] >= since) and (not after or ts > after) and (not until or ts <= until)
 
 
 def issue_no(v):
@@ -1569,17 +1569,18 @@ case "$VERB" in
     ;;
   retro)
     shift
-    since="" json_mode="0" after="" merges="0"
+    since="" json_mode="0" after="" until_ts="" merges="0"
     while [ $# -gt 0 ]; do
       case "$1" in
         --since) _need_value "$1" $#; _need_date "$1" "$2"; since="$2"; shift 2 ;;
         --json) json_mode="1"; shift ;;
         --after) _need_value "$1" $#; after="$2"; shift 2 ;;
+        --until) _need_value "$1" $#; until_ts="$2"; shift 2 ;;
         --merges) merges="1"; shift ;;
         *) echo "pipeline-events: unknown option '$1'" >&2; _usage; exit 2 ;;
       esac
     done
-    cmd_retro "$since" "$json_mode" "$after" "$merges"
+    cmd_retro "$since" "$json_mode" "$after" "$until_ts" "$merges"
     ;;
   import-usage)
     shift

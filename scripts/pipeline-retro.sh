@@ -58,9 +58,10 @@
 # `compare` (no model; `talos.sh retro` runs it after the report when the ledger
 # exists) prints one `retro-compare:` line per ledger proposal not compared yet.
 # A proposal lands with its issue's first `merged` event and is due once 10 other
-# PRs merged after that. Its recorded value is then compared with the same figure
-# over the events later than the landing: better, worse or no difference (within
-# 10%). A count is compared per merged PR. A better stands only when reverts plus
+# PRs merged after that. The figure over the up-to-10 merges just before the
+# landing is then compared with the same figure over the events later than it:
+# better, worse or no difference (within 10%). The ledger's `value` is filing
+# context, not compared. A count is compared per merged PR. A better stands only when reverts plus
 # fix-forwards per PR did not rise (the one provider read). Worse files a revert
 # proposal, which a person approves or closes. Each comparison appends
 # {"compared", "result", "before", "after", "revert_issue", "ts"} to the ledger.
@@ -140,9 +141,11 @@ import json, os, subprocess, sys
 tmp, ledger, scripts_dir = sys.argv[1:4]
 sys.path.insert(0, scripts_dir)
 import talos_events
-from talos_events import num, number
+from talos_events import num
 
-AFTER = 10   # other PRs merged after the landing before a proposal is due
+# other PRs merged after the landing before a proposal is due, and the most
+# counted before it
+COMPARE_AFTER = 10
 BAND = 0.1   # a change within this share of the value before is no difference
 
 records = list(talos_events.read_events(ledger))
@@ -180,10 +183,10 @@ def around(landing):
 
 
 def rose(before, after, first):
-    """Whether reverts plus fix-forwards per PR of the AFTER PRs merged after the
-    landing are above those of the up-to-AFTER merged just before it; None when
-    the provider could not be read."""
-    before, after = before[-AFTER:], after[:AFTER]
+    """Whether reverts plus fix-forwards per PR of the COMPARE_AFTER PRs merged
+    after the landing are above those of the up-to-COMPARE_AFTER merged just
+    before it; None when the provider could not be read."""
+    before, after = before[-COMPARE_AFTER:], after[:COMPARE_AFTER]
     known = set(before + after)
     since = min(first[p] for p in known)[:10]
     lists = [read("pipeline-vcs.sh", verb, "--since", since)
@@ -208,6 +211,12 @@ def value_of(report, figure):
         if figure.startswith(name + ".") and report.get(name):
             return 0
     return None
+
+
+def counted(figure, *window):
+    """(figure value, merged count) of the retro report over one window."""
+    report = read("pipeline-events.sh", "retro", "--json", *window) or {}
+    return value_of(report, figure), value_of(report, "merged")
 
 
 def clean(v):
@@ -242,24 +251,28 @@ for rec in todo:
         emit(name + ": pending (not landed)")
         continue
     before_prs, after_prs, first = around(landing)
-    if len(after_prs) < AFTER:
-        emit("%s: pending (%d/%d merges since it landed)" % (name, len(after_prs), AFTER))
+    if len(after_prs) < COMPARE_AFTER:
+        emit("%s: pending (%d/%d merges since it landed)" % (name, len(after_prs), COMPARE_AFTER))
         continue
     higher = figure.startswith("gates.") and figure.endswith(".first_pass_rate")
     per_pr = not (higher or figure == "fix_rounds_per_merged_pr")
-    value, merged = number(rec.get("value")), number(rec.get("merged"))
     why = ("merged is not compared" if figure == "merged"
-           else "no value recorded" if value is None
-           else "no merged count recorded" if per_pr and not merged else None)
+           else "no Talos merge before it landed" if not before_prs else None)
     if why is None:
-        report = read("pipeline-events.sh", "retro", "--json", "--after", landing["ts"]) or {}
-        now, now_merged = value_of(report, rec["figure"]), value_of(report, "merged")
-        if now is None or (per_pr and not now_merged):
+        # Later than the 10th merge before the landing (the whole log with
+        # fewer), up to the landing itself.
+        floor = first[before_prs[-COMPARE_AFTER]] if len(before_prs) >= COMPARE_AFTER else None
+        was, was_merged = counted(rec["figure"], *(["--after", floor] if floor else []),
+                                  "--until", landing["ts"])
+        now, now_merged = counted(rec["figure"], "--after", landing["ts"])
+        if was is None or (per_pr and not was_merged):
+            why = "unrecorded before it landed"
+        elif now is None or (per_pr and not now_merged):
             why = "unrecorded since it landed"
     if why:
         emit("%s: not comparable (%s)" % (name, why))
         continue
-    before, after = (value / merged, now / now_merged) if per_pr else (value, now)
+    before, after = (was / was_merged, now / now_merged) if per_pr else (was, now)
     if abs(after - before) <= BAND * abs(before) + 1e-9:
         result = "no difference"
     else:
