@@ -46,7 +46,7 @@ cat > "$REC_PANDOC/pandoc" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" > "$SHIM_PANDOC_ARGS"
 cat >/dev/null
-printf '<p>from pandoc</p>'
+printf '%s' "${SHIM_PANDOC_OUT:-<p>from pandoc</p>}"
 EOF
 chmod +x "$REC_PANDOC/pandoc"
 # No markdown module: the built-in fallback runs.
@@ -77,8 +77,21 @@ unset SHIM_PY_LOG
 export SHIM_PANDOC_ARGS="$SANDBOX/pandoc.args"
 out="$( PATH="$REC_PANDOC:$PATH"; . "$SANDBOX/md_to_html.sh"; _md_to_html $'a\nb' )"
 assert_eq "<p>from pandoc</p>" "$out" "AC2 the pandoc path is used when pandoc is on PATH"
-assert_eq "-f gfm+hard_line_breaks -t html" "$(cat "$SHIM_PANDOC_ARGS" 2>/dev/null)" \
-  "AC2 pandoc is called with -f gfm+hard_line_breaks"
+assert_eq "-f gfm+hard_line_breaks-gfm_auto_identifiers-task_lists -t html" "$(cat "$SHIM_PANDOC_ARGS" 2>/dev/null)" \
+  "AC1 pandoc is called with hard line breaks and no heading ids or task-list inputs"
+
+# ── AC2/AC4: a leading [ ]/[x] in an <li> becomes a box on pandoc and markdown ─
+CANNED='<ul><li>[ ] T1</li><li><p>[x] T2</p></li><li>[X] T3</li></ul>'
+BOXED='<ul><li>☐ T1</li><li><p>☑ T2</p></li><li>☑ T3</li></ul>'
+out="$( PATH="$REC_PANDOC:$PATH"; export SHIM_PANDOC_OUT="$CANNED"; . "$SANDBOX/md_to_html.sh"; _md_to_html x )"
+assert_eq "$BOXED" "$out" "AC2 the pandoc path turns a leading [ ] or [x] or [X] in an <li> into a box"
+out="$( PATH="$SHIM_PY:$NO_PANDOC:$PATH"
+  export SHIM_PY_PRE="import sys, types; m = types.ModuleType('markdown'); m.markdown = lambda s, **k: '$CANNED'; sys.modules['markdown'] = m"
+  . "$SANDBOX/md_to_html.sh"; _md_to_html x )"
+assert_eq "$BOXED" "$out" "AC2 the python-markdown path turns a leading [ ] or [x] or [X] in an <li> into a box"
+KEEP='<p>[ ] not a task</p><ul><li>see [x] here</li></ul>'
+out="$( PATH="$REC_PANDOC:$PATH"; export SHIM_PANDOC_OUT="$KEEP"; . "$SANDBOX/md_to_html.sh"; _md_to_html x )"
+assert_eq "$KEEP" "$out" "AC4 a box marker that does not start an <li> is left alone"
 
 # ── AC3: the reader turns every <br> form into one newline ───────────────────
 _c() {  # $1=id $2=html text $3=createdDate
