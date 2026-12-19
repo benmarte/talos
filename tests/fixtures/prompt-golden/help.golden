@@ -116,6 +116,22 @@ verbs:
                                      `ui: no service manager found` (exit 1)
   ui --uninstall-service             stops, unloads and deletes that unit, or
                                      `ui: no service installed` (exit 0)
+  tunnel setup <hostname> --team <T> --aud <A> --email <E> [--email ...] [--port N]
+                                     the Cloudflare Tunnel in front of
+                                     dashboard.remote: logs in, creates and
+                                     routes talos-<first label>, writes
+                                     ~/.cloudflared/config.yml (the old one kept
+                                     as config.yml.bak-<stamp>) and sets
+                                     dashboard.remote in the user file; without
+                                     cloudflared exit 1, without --aud the Zero
+                                     Trust steps and exit 2
+  tunnel verify                      `verify <public|remote-jwt|remote-write|
+                                     ingress> ok|FAIL <reason>`, exit 1 on a FAIL
+  tunnel remove                      drops the hostname rule (with a backup) and
+                                     dashboard.remote, deletes the tunnel, lists
+                                     what is left to delete by hand
+  doctor                             this machine's checks: `tunnel verify` when
+                                     dashboard.remote is set; doctor: ok|FAIL
   state [--summary]                  the normalised run state as one state=<JSON>
                                      line (pipeline-status-file.sh collect:
                                      same reads, same shape, no writes);
