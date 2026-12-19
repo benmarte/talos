@@ -278,13 +278,30 @@ assert_contains "$out" "System.Tags=pipeline:ready" "azure create-issue maps --l
 # GitHub-flavored markdown (e.g. planner sub-issues) must be converted or it
 # shows raw '#'/'**'/'- [ ]' text on the board.
 printf '# Heading\n\nSome **bold** and `code`.\n\n- [ ] T1 do a thing\n- [x] T2 done\n\n| ID | Task |\n| --- | --- |\n| T1 | seed |\n' > "$SANDBOX/md.txt"
-out="$(bash "$VCS" --dry-run create-issue "MD" "$SANDBOX/md.txt" --label pipeline:ready 2>&1)"
-assert_contains "$out" "<h1>Heading</h1>" "azure create-issue converts markdown headings to HTML"
-assert_contains "$out" "<strong>bold</strong>" "azure create-issue converts bold to HTML"
-assert_contains "$out" "<code>code</code>" "azure create-issue converts inline code to HTML"
-assert_contains "$out" "<table" "azure create-issue converts GFM tables to HTML"
-assert_contains "$out" "☐ T1" "azure create-issue renders unchecked task boxes"
-assert_contains "$out" "☑ T2" "azure create-issue renders checked task boxes"
+md_asserts() {  # $1=converter -- the same HTML whichever converter the host has
+  out="$(bash "$VCS" --dry-run create-issue "MD" "$SANDBOX/md.txt" --label pipeline:ready 2>&1)"
+  assert_contains "$out" "<h1>Heading</h1>" "AC3 azure create-issue converts markdown headings to HTML ($1)"
+  assert_contains "$out" "<strong>bold</strong>" "AC3 azure create-issue converts bold to HTML ($1)"
+  assert_contains "$out" "<code>code</code>" "AC3 azure create-issue converts inline code to HTML ($1)"
+  assert_contains "$out" "<table" "AC3 azure create-issue converts GFM tables to HTML ($1)"
+  assert_contains "$out" "☐ T1" "AC3 azure create-issue renders unchecked task boxes ($1)"
+  assert_contains "$out" "☑ T2" "AC3 azure create-issue renders checked task boxes ($1)"
+}
+# Pin the built-in fallback: a pandoc that exits 127 and no markdown module for
+# the `python3 -I -` call (the shims of tests/test-azure-wi-line-breaks.sh).
+MD_PIN="$SANDBOX/md-pin"; mkdir -p "$MD_PIN"; _real_py="$(command -v python3)"
+printf '#!/bin/bash\nexit 127\n' > "$MD_PIN/pandoc"
+cat > "$MD_PIN/python3" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = "-I" ] && [ "\${2:-}" = "-" ]; then
+  script="\$(cat)"; shift 2
+  exec "$_real_py" -I -c "import sys; sys.modules['markdown'] = None"\$'\n'"\$script" "\$@"
+fi
+exec "$_real_py" "\$@"
+EOF
+chmod +x "$MD_PIN/pandoc" "$MD_PIN/python3"
+_saved_path="$PATH"; PATH="$MD_PIN:$PATH"; md_asserts fallback; PATH="$_saved_path"
+if command -v pandoc >/dev/null 2>&1; then md_asserts pandoc; fi
 
 # Already-HTML bodies pass through untouched (not double-escaped).
 printf '<h1>Already HTML</h1>\n<p>keep</p>' > "$SANDBOX/html.txt"
