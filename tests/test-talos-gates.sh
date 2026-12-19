@@ -82,6 +82,11 @@ wf_faults() {
   grep -Eq '^[[:space:]]*if:[[:space:]]*github\.event\.pull_request\.head\.repo\.full_name[[:space:]]*==[[:space:]]*github\.repository[[:space:]]*$' <<<"$t" || echo posts-for-forks
   awk '/state=pending/ && !p {p=NR} /git[[:space:]]+fetch/ && !f {f=NR} END {exit !(p && f && p < f)}' <<<"$t" || echo late-pending
   grep -Eq '^[[:space:]]*if:[[:space:]]*failure\(\)' <<<"$t" || echo no-failure-post
+  # A job's check run is named by its name: (else its id); one named talos-gates
+  # that ends skipped would satisfy a required talos-gates status.
+  awk '/^jobs:/ {j=1; next} j && /^[^ ]/ {j=0} j && /^  [^ ].*:$/ {if (id != "") print (nm != "" ? nm : id); id=$1; sub(/:$/, "", id); nm=""}
+    j && /^    name:/ {nm=$0; sub(/^    name:[[:space:]]*/, "", nm); gsub(/["\047]|[[:space:]]+$/, "", nm)}
+    END {if (id != "") print (nm != "" ? nm : id)}' <<<"$t" | grep -qx 'talos-gates' && echo check-run-named-context
 }
 assert_eq "" "$(wf_faults "$WF")" "AC5 the workflow: pull_request_target only, no PR head checkout, statuses write only, context talos-gates"
 FIX="$SANDBOX/wf.yml"
@@ -89,7 +94,8 @@ for bad in 's/pull_request_target:/pull_request:/' 's/statuses: write/statuses: 
   's/contents: read/contents: write/' 's/context=talos-gates/context=x/' \
   's|persist-credentials: false|ref: ${{ github.event.pull_request.head.sha }}|' \
   's/full_name == github.repository/full_name != github.repository/' \
-  's/state=pending/state=success/' 's/if: failure()/if: success()/'; do
+  's/state=pending/state=success/' 's/if: failure()/if: success()/' \
+  '/^    name: talos-gates judge$/d' 's/name: talos-gates judge/name: talos-gates/'; do
   sed "$bad" "$WF" > "$FIX"
   [ -n "$(wf_faults "$FIX")" ] && pass "AC5 control: $bad is caught" || fail "AC5 control: $bad is caught" "no fault"
 done
