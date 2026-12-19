@@ -1,0 +1,99 @@
+# talos-gates (#1589): a commit status that says whether a PR to main holds every
+# Talos stage approval at its head. scripts/pipeline-gates.sh gives the answer
+# (`check-approval-sha --require-roles --stale-list`, plus `blocked` for
+# pipeline:blocked); this job posts it as the `talos-gates` status on the PR's
+# head sha. Once the owner adds `talos-gates` to the required checks of the main
+# ruleset, GitHub refuses to merge a PR that skipped a stage, whoever merges it.
+# Require the commit-status context `talos-gates`, not this job's check run
+# (`talos-gates judge`), which a fork PR leaves skipped.
+#
+# Safety: pull_request_target runs this file and scripts/ as they are on the
+# default branch, never the PR's copy, so a PR cannot change the gate that judges
+# it, and no PR code runs with this job's token. The PR head is fetched as objects
+# only (the base-merge rule diffs it against origin/main with local git); it is
+# never checked out. The token can read and post statuses, nothing else.
+#
+# Inside Actions the login lookup is refused, so approval markers count only from
+# markers.trusted_authors in talos.pipeline.json; an empty list fails closed.
+#
+# Fail closed: the first step replaces any earlier status on the head with
+# `pending`, and a run that fails after it posts `failure`, so a run that dies
+# (a failed fetch, a timeout, a failed POST) never leaves an older `success`.
+# Fork PRs post nothing: a fork can push an approved PR's head commit, and a
+# status is per commit, so judging the fork would overwrite the approved PR's.
+
+name: talos-gates
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
+    branches: [main]
+
+# One judgement per PR at a time: a newer event (a push, a label) supersedes an
+# older run, and the newest run posts the status for the head it was given.
+concurrency:
+  group: talos-gates-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  statuses: write
+
+jobs:
+  talos-gates:
+    # The check run must not be named talos-gates: a skipped check run counts as
+    # passing, and GitHub matches a required check against check runs and
+    # statuses by name, so a fork PR's skipped run would satisfy the status.
+    name: talos-gates judge
+    # Same-repo PRs only; a fork PR (or one whose fork is gone) skips the job.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Mark the head pending until this run judges it
+        run: >-
+          gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}"
+          -f state=pending -f context=talos-gates
+          -f description="judging the stage approvals" -f target_url="$RUN_URL" >/dev/null
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          # Full history: the base-merge rule needs the merge base of the PR and main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the PR head and the base (objects only, never checked out)
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: >-
+          git fetch --no-tags origin
+          "+refs/heads/${BASE}:refs/remotes/origin/${BASE}"
+          "+refs/pull/${PR}/head:refs/remotes/pull/${PR}/head"
+      - name: Judge the stage approvals and post the talos-gates status
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          line="$(bash scripts/pipeline-gates.sh "$PR" --head "$HEAD_SHA" | tail -n 1)" || true
+          echo "${line:-talos-gates: no answer}"
+          if [ "$line" = "talos-gates: ok" ]; then
+            state=success desc="every stage approval is current"
+          else
+            state=failure desc="${line#talos-gates: fail }"
+            [ -n "$line" ] || desc=unreadable
+          fi
+          gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}" \
+            -f state="$state" -f context=talos-gates \
+            -f description="${desc:0:140}" -f target_url="$RUN_URL" >/dev/null
+      - name: Post failure when the run failed before its verdict
+        if: failure()
+        run: >-
+          gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}"
+          -f state=failure -f context=talos-gates
+          -f description="the talos-gates run failed; re-run it" -f target_url="$RUN_URL" >/dev/null

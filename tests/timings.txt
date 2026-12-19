@@ -460,6 +460,7 @@
 122 test-talos-done.sh
 78 test-talos-env.sh
 65 test-talos-gate.sh
+29 test-talos-gates.sh
 8 test-talos-lease-renew.sh
 4 test-talos-lease.sh
 61 test-talos-next.sh
@@ -482,6 +483,7 @@
 67 test-threat-spec-1088.sh
 1 test-timing-guard.sh
 5 test-title-cache-886.sh
+7 test-token-command.sh
 3 test-trust-empty-login.sh
 10 test-ui-autostart-status.sh
 12 test-ui-cog-icon-rem-type.sh
