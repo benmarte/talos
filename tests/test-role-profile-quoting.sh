@@ -278,6 +278,7 @@ TALOS_q7Rz2mKd9XwP
 # bash 3.2 cannot parse that apostrophe in a heredoc inside "$( )" (#1630).
 _t="$(PIPELINE_CONFIG=/dev/null bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" --dry-run create-pr fix/x - "$SANDBOX/pr.body" 2>/dev/null < "$SANDBOX/pr.title")"
 assert_contains "$_t" "title=the provider's \$(touch pwned) title draft=" "AC8 create-pr - takes the title from stdin as data"
+assert_eq "no" "$([ -e pwned ] || [ -e "$SANDBOX/pwned" ] && echo yes || echo no)" "AC8 the title is never run: no pwned file"
 fi
 
 # ── Zero files and a path with a space cannot pass vacuously (#342) ──────────
