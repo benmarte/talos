@@ -185,7 +185,7 @@ compare() {
   local names=() n ok=1
   while [ "$1" != "--" ]; do names+=("$1"); shift; done
   shift
-  for n in "${names[@]}"; do
+  for n in ${names[@]+"${names[@]}"}; do
     if [ -n "${TALOS_REGEN_FIXTURES:-}" ]; then cp "$OUTD/$n.out" "$GOLD/$n.out"; continue; fi
     if [ "$(cat "$OUTD/$n.out")" != "$(cat "$GOLD/$n.out" 2>/dev/null)" ]; then
       ok=0

@@ -146,7 +146,7 @@ while IFS='|' read -r name args; do
       P_DELTA) a+=("$SANDBOX/p-delta.txt") ;; *) a+=("$w") ;;
     esac
   done
-  (cd "$OUTSIDE" && bash "$TALOS" prompt "${a[@]}" > "$SANDBOX/p.out" 2> "$SANDBOX/p.err"); RC=$?
+  (cd "$OUTSIDE" && bash "$TALOS" prompt ${a[@]+"${a[@]}"} > "$SANDBOX/p.out" 2> "$SANDBOX/p.err"); RC=$?
   PF="$(sed -n 's/^prompt_file=//p' "$SANDBOX/p.out")"
   TXT=""
   [ "$RC" -ne 0 ] || [ -z "$PF" ] || { TXT="$(cat "$PF")"; rm -f "${PF:?}"; }
