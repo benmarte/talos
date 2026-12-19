@@ -407,6 +407,9 @@
 #         upserted PR comment per role (marker `followups-<role>`), or go in that
 #         issue with roles.followup_issues. A failed write is
 #         `warn reason=followup-failed` and changes neither the exit status nor `next=`.
+#         A new findings issue carries issues.findings_label (#1581); a labelled
+#         create that made nothing is `warn reason=findings-label-failed pr=<pr>`
+#         and the issue is filed again without the label.
 #         Any role may also end BLOCKED (#580): board Blocked, pipeline:blocked on the issue and
 #         the PR, next=stop. `run` reads it from a final message whose first line is `BLOCKED: <why>`.
 #         `done pm` (no verdict) checks the spec just posted (#594): one `view-issue
@@ -439,12 +442,12 @@
 #         issue <N>'s latest spec (#1230), whatever comments.enabled says; a stamp
 #         that cannot be written is `warn reason=spec-stamp-failed issue=<N> pr=<M>`.
 #         `done` never calls `gate fix-round` and never merges.
-# done-reasons: usage unknown-role verdict-invalid file-unreadable summary-empty draft-pr-failed label-failed scripts-missing python-missing scratch-unavailable config-unreadable board-failed notify-failed model-invalid spend-upsert-failed lease-release-failed spec-check-unread comment-failed followup-failed spec-stamp-failed
+# done-reasons: usage unknown-role verdict-invalid file-unreadable summary-empty draft-pr-failed label-failed scripts-missing python-missing scratch-unavailable config-unreadable board-failed notify-failed model-invalid spend-upsert-failed lease-release-failed spec-check-unread comment-failed followup-failed spec-stamp-failed findings-label-failed
 #   stop: usage unknown-role verdict-invalid file-unreadable summary-empty draft-pr-failed label-failed
 #         scripts-missing python-missing scratch-unavailable config-unreadable
 #         (exit 2 for usage, unknown-role, verdict-invalid; else 1)
 #   warn: board-failed notify-failed model-invalid spend-upsert-failed lease-release-failed
-#         spec-check-unread comment-failed followup-failed spec-stamp-failed
+#         spec-check-unread comment-failed followup-failed spec-stamp-failed findings-label-failed
 #
 # state   `state=<JSON>`: the normalised run state of pipeline-status-file.sh
 #         `collect` (read verbs only). {"prs", "pr_total", "ignored", "blocked",
@@ -538,10 +541,11 @@
 #         A dispatch or merge answer with execution.orchestrator: llm outside `run`
 #         whose lease has no live holder process (TALOS_LEASE_PID unset or dead,
 #         see Lease) carries `warn reason=lease-holder-unset` beside the answer.
-# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved config-invalid
+# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved config-invalid identity-refused
 #   stop: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts
 #         max-total-dispatches budget-exceeded record-failed context-budget duplicate-pr
-#         threat-unresolved config-invalid
+#         threat-unresolved config-invalid identity-refused (#1592: `fix=issues.assignee`,
+#         the current-user lookup was refused under issues.assignee self)
 #         (exit 2 for usage; exit 0 for context-budget and duplicate-pr; else 1)
 #   warn: context-unknown lease-holder-unset
 #   wait: draft ci human-merge spec-stamp-unread blocked owner lease none dependency batched cap unassigned
@@ -633,7 +637,7 @@
 #         holds it, read the assignees back, and give it up if a lower login also
 #         claimed it: `claim=taken|owned owner=<me>` | `claim=lost owner=<login>` |
 #         `claim=unclaimed reason=not-assignable` | `claim=off reason=<disabled|
-#         assignee-none|identity-unresolved>`.
+#         assignee-none|identity-unresolved|identity-refused>`.
 #
 # run     The deterministic orchestrator: loop `next`, act, call `done`. Prompts come
 #         from `prompt` and go through `pipeline-agent.sh <role> -` on stdin. The
@@ -826,11 +830,12 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
-#         config-base-unfetchable config-base-mismatch (#1219: before any stage) (exit 1; 2 for usage),
+#         config-base-unfetchable config-base-mismatch (#1219: before any stage)
+#         identity-refused (#1592: `fix=issues.assignee`, before any stage) (exit 1; 2 for usage),
 #         and with exit 0 stop-requested iterations-exhausted stage-blocked
 #         qa-fail-unchanged-head spec-unusable fix-round-unchanged-head
 #         checkout-return-failed same-verdict-same-head qa-flaky issue-closed (#1057: the
@@ -1218,7 +1223,7 @@ _talos_help_text() {
                                      owner=<me> | claim=lost owner=<login> |
                                      claim=unclaimed reason=not-assignable |
                                      claim=off reason=<disabled|assignee-none|
-                                     identity-unresolved>
+                                     identity-unresolved|identity-refused>
   run [--issue <N>] [--max-iterations <n>]
                                      the deterministic orchestrator (the default:
                                      the playbook starts it once): loops `next`, dispatches
@@ -7584,7 +7589,7 @@ print(len(fresh))
 # anyone can open an issue with the title. A failure is a warn, never a stop; a
 # failed lookup (identity included) files nothing.
 _talos_followup() {
-  local _role="$1" _pr="$2" _n="$3" _sum="$4" _d="$_CFG_CACHE_DIR" _c _t _e _u
+  local _role="$1" _pr="$2" _n="$3" _sum="$4" _d="$_CFG_CACHE_DIR" _c _t _e _u _fl
   local _kinds=(pre-existing)
   if [ "$(cfg roles.followup_issues | tr '[:upper:]' '[:lower:]')" = true ]; then
     _kinds+=(follow-up)
@@ -7609,7 +7614,17 @@ _talos_followup() {
   [ "$_RC" -eq 0 ] && _e="$(python3 -I -c "$_TALOS_FOLLOWUP_FIND_PY" "$_t" "$_d/followup.old" "$_u" <<< "$_OUT" 2> /dev/null)" \
     || { _talos_warn followup-lookup-failed "pr=$_pr role=$_role"; return 0; }
   if [ -z "$_e" ]; then
-    _talos_cap _vcs create-issue "$_t" "$_d/followup.body"
+    # Filed with issues.findings_label so the router passes it over (#1581). A
+    # labelled create that made nothing (say the label is missing) is retried
+    # once without it: a findings issue is never lost.
+    _fl="$(cfg issues.findings_label)"
+    if [ -n "$_fl" ]; then
+      _talos_cap _vcs create-issue "$_t" "$_d/followup.body" --label "$_fl"
+      [ "$_RC" -eq 0 ] || [ -n "${_OUT//[[:space:]]/}" ] || _talos_warn findings-label-failed "pr=$_pr"
+    fi
+    if [ -z "$_fl" ] || { [ "$_RC" -ne 0 ] && [ -z "${_OUT//[[:space:]]/}" ]; }; then
+      _talos_cap _vcs create-issue "$_t" "$_d/followup.body"
+    fi
     [ "$_RC" -eq 0 ] || _talos_warn followup-failed "issue=$_n"
     return 0
   fi
@@ -7805,6 +7820,17 @@ else:
         print("tie\t" + low + "\t" + mine)
 '
 
+# _talos_claim_identity_check (#1592): resolve the claim identity; when the
+# `current-user` lookup was refused under issues.assignee self with no
+# identity.name (a bot token: an Actions GITHUB_TOKEN, a GitHub App token),
+# stop with the fix named, `stop reason=identity-refused fix=issues.assignee`,
+# instead of routing every operator's issues. A lookup that is not possible
+# (file mode) is not refused: claiming stays off as before.
+_talos_claim_identity_check() {
+  talos_claim_resolve
+  [ "${TALOS_CLAIM_STATE:-}" != "off:identity-refused" ] || _talos_stop "identity-refused fix=issues.assignee"
+}
+
 # _talos_claim_one <issue>: claim the issue for this operator. Sets
 # _CLAIM_RESULT (off|owned|taken|lost|unclaimed|unreadable|release-failed),
 # _CLAIM_OWNER (the login holding it, or the reason for `off`). Writes only
@@ -7853,7 +7879,7 @@ _talos_claim_one() {
 
 # claim <issue>: the verb. One line: claim=taken|owned owner=<me>,
 # claim=lost owner=<login>, claim=unclaimed reason=not-assignable, or
-# claim=off reason=<disabled|assignee-none|identity-unresolved>; stop
+# claim=off reason=<disabled|assignee-none|identity-unresolved|identity-refused>; stop
 # reason=claim-unreadable|claim-release-failed (exit 1) when the assignees
 # cannot be read or a lost tie cannot be released.
 _talos_claim() {
@@ -7953,6 +7979,7 @@ _talos_next() {
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh
   # The flow (#1354) is judged before any read or dispatch: one reason line.
   _talos_flow_check || _talos_stop "$_TALOS_FLOW_STOP"
+  _talos_claim_identity_check
   _TALOS_RL_MODE=next
   # The repo-wide, slow-changing reads (#1208): this pass asks pipeline-vcs.sh to
   # reuse the assignee map, the needs-owner listing and the base branch's
@@ -8002,7 +8029,8 @@ _talos_next() {
     case "$(cfg roles.validator | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="validator," ;; esac
     case "$(cfg roles.planner | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}planner," ;; esac
     case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="${_roles}pm," ;; esac
-    _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" | paste -sd, -)"
+    # A findings issue (issues.findings_label, #1581) is parked like a skip label.
+    _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" "$(cfg issues.findings_label)" | sed '/^$/d' | paste -sd, -)"
     _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" issue-side "$_CFG_CACHE_DIR/state.json" \
             --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
             --issue "$_issue" --roles "$_roles" --label-filter "$(cfg issues.label_filter)" \
@@ -9413,8 +9441,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # #1134: this checkout's run, for `run --stop --now`: "<pid> <pgid>".
   _talos_run_pidfile write
   # The claim identity (#560), resolved once for the whole run: every `next`,
-  # collect and claim below inherits it through TALOS_CLAIM_STATE.
-  talos_claim_resolve
+  # collect and claim below inherits it through TALOS_CLAIM_STATE. A refused
+  # lookup under `self` stops here (#1592).
+  _talos_claim_identity_check
   # The collected state is read once per state inside this run (#554).
   TALOS_COLLECT_CACHE="$_CFG_CACHE_DIR/collect.cache"; export TALOS_COLLECT_CACHE
   # The repo-wide, slow-changing reads (#1208): every `next`, collect and

@@ -31,6 +31,10 @@
           "type": "string",
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "commit_author": {
+          "type": "string",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
         "azure": {
           "type": "object",
           "properties": {
@@ -550,6 +554,11 @@
             "wontfix"
           ],
           "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
+        "findings_label": {
+          "type": "string",
+          "default": "talos:findings",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
         "max_parallel": {
           "type": "integer",

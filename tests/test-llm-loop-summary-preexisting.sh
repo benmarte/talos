@@ -7,7 +7,7 @@
 # (always).**` bullet must describe that file as carrying them verbatim too,
 # or a driver trims them away and nothing is filed. The two refs must also
 # stay inside the byte ceilings they already have (8000 for llm-loop.md is
-# test-code-driven-default.sh's AC9, 7340 for llm-loop-stages.md is #1272's).
+# test-code-driven-default.sh's AC9, 7505 for llm-loop-stages.md is #1272's 7340 + 165 for #1581).
 #
 # It reads the two docs files; it runs no Talos verb.
 set -u
@@ -16,7 +16,7 @@ set -u
 LOOP_MD="$TALOS_ROOT/skills/pipeline/refs/llm-loop.md"
 STAGES_MD="$TALOS_ROOT/skills/pipeline/refs/llm-loop-stages.md"
 LOOP_MAX_BYTES=8000   # test-code-driven-default.sh AC9's ceiling
-STAGES_MAX_BYTES=7340 # main's 7240 at #1272 + 100 (test-llm-loop-followup-rule.sh)
+STAGES_MAX_BYTES=7505 # main's 7240 at #1272 + 100, + 165 for the findings-label rule (#1581; test-llm-loop-followup-rule.sh)
 OLD_SENTENCE='The file holds the 2-3 line summary as data.'
 
 # _check_loop <file>: exit 0 when the file meets AC1, 1 (with the offending

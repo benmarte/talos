@@ -102,6 +102,7 @@ repo	str		derived	-	repo
 vcs.provider	enum	github	-	-	repo
 vcs.repo	str		derived	PIPELINE_REPO	repo
 vcs.token_env	str		-	-	any
+vcs.commit_author	str		-	-	any
 vcs.azure.org_url	str		-	-	repo
 vcs.azure.project	str		-	-	repo
 vcs.azure.work_item_type	str	Product Backlog Item	-	-	repo
@@ -184,6 +185,7 @@ merge.queue_precheck	str		-	-	repo
 merge.queue_precheck_timeout_s	int	300	-	-	any
 issues.label_filter	str	pipeline:ready	-	PIPELINE_LABEL_FILTER	repo
 issues.skip_labels	list	pipeline:blocked\nwontfix	-	-	repo
+issues.findings_label	str	talos:findings	-	-	any
 issues.max_parallel	int	1	-	-	any
 issues.assignee	str	self	-	-	any
 issues.claim	bool	true	-	-	any

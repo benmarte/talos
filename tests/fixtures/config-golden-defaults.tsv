@@ -72,6 +72,7 @@ hooks.timeout_s	30	table	pipeline-hooks.sh
 identity.name		empty	pipeline-cfg-cache.sh,pipeline-vcs.sh
 issues.assignee	self	table	pipeline-status.sh,pipeline-vcs.sh
 issues.claim	true	table	pipeline-status-file.sh,talos.sh
+issues.findings_label	talos:findings	table	talos.sh (#1581, new)
 issues.label_filter	pipeline:ready	table	docs
 issues.max_parallel	1	table	pipeline-isolation.sh
 issues.prefer_current_sprint	false	table	pipeline-status-file.sh (#1136, new)
@@ -150,6 +151,7 @@ vcs.azure.area_path		empty	pipeline-vcs.sh
 vcs.azure.org_url		empty	bootstrap-board.sh,pipeline-status.sh,pipeline-vcs.sh
 vcs.azure.project		empty	bootstrap-board.sh,pipeline-vcs.sh
 vcs.azure.work_item_type	Product Backlog Item	table	bootstrap-board.sh,pipeline-vcs.sh
+vcs.commit_author		empty	pipeline-agent.sh
 vcs.file.source.path	plan.md	table	pipeline-vcs.sh
 vcs.provider	github	table	bootstrap-board.sh,setup/SKILL.md,pipeline-status.sh,pipeline-vcs.sh
 vcs.repo		empty	pipeline-board-shared.sh,pipeline-hooks.sh,pipeline-status.sh,pipeline-vcs.sh
