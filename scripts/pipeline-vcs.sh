@@ -10940,7 +10940,7 @@ print(json.dumps(d))
       ;;
     close-issue)
       local n="$1" body="$2"
-      _azure_post_comment "$n" "$body"
+      _azure_post_comment "$n" "$body" || return 1
       # #298: honour the process's terminal state (e.g. "Closed" on Agile/
       # CMMI), same key and default pipeline-status.sh uses for "Done".
       local done_state
