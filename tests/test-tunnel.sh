@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# talos.sh tunnel setup|verify|remove and talos.sh doctor: the Cloudflare Tunnel
+# to dashboard.remote. Offline: cloudflared and curl are stubs first on PATH that
+# only log and answer from env, HOME and TALOS_HOME are the sandbox's.
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+
+TALOS="$TALOS_ROOT/scripts/talos.sh"
+STUB="$SANDBOX/stub"; NONE="$SANDBOX/no-cloudflared"
+export TALOS_HOME="$SANDBOX/th" CF_LOG="$SANDBOX/cf.log" CF_LIST="$SANDBOX/cf-list.json"
+UF="$TALOS_HOME/talos.pipeline.json"; CFD="$HOME/.cloudflared"; CFG="$CFD/config.yml"
+mkdir -p "$STUB" "$NONE" "$TALOS_HOME" "$CFD" || exit 1
+cat > "$STUB/cloudflared" <<'TALOS_cfStubR7kQ2mWx9v'
+#!/bin/sh
+echo "cloudflared $*" >> "$CF_LOG"
+case "$1 $2" in
+  "tunnel login") : > "$HOME/.cloudflared/cert.pem" ;;
+  "tunnel list") cat "$CF_LIST" 2>/dev/null || echo '[]' ;;
+  "tunnel delete") exit "${FAKE_DELETE:-0}" ;;
+  "tunnel create") printf '[{"id": "0f1e2d3c-aaaa-bbbb-cccc-111122223333", "name": "%s"}]\n' "$3" > "$CF_LIST" ;;
+esac
+TALOS_cfStubR7kQ2mWx9v
+cat > "$STUB/curl" <<'TALOS_curlStubP4nZ8sLe3h'
+#!/bin/sh
+m=GET; u=""
+for a; do case "$a" in POST) m=POST ;; http*) u="$a" ;; esac; done
+case "$m $u" in
+  "GET https://"*) printf '%s' "$FAKE_PUBLIC" ;;
+  "GET http://127.0.0.1:7411/") printf '%s ' "$FAKE_JWT" ;;
+  "POST http://127.0.0.1:7411/save") printf '%s ' "$FAKE_WRITE" ;;
+  *) printf '000 ' ;;
+esac
+TALOS_curlStubP4nZ8sLe3h
+chmod +x "$STUB/cloudflared" "$STUB/curl" || exit 1
+IFS=: read -ra _dirs <<< "$PATH"
+for d in "${_dirs[@]}"; do ln -s "$d"/* "$NONE"/ 2>/dev/null; done
+rm -f "$NONE/cloudflared"; ln -sf "$STUB/curl" "$NONE/curl"
+export PATH="$STUB:$PATH" FAKE_JWT=403 FAKE_WRITE=404 FAKE_PUBLIC="302 https://acme.cloudflareaccess.com/cdn-cgi/access/login/dash.example.com"
+
+# tun [VAR=value...] <talos.sh args...>: OUT and RC.
+tun() {
+  local e=()
+  while [[ "${1:-}" == *=* ]]; do e+=("$1"); shift; done
+  OUT="$(cd "$SANDBOX" && env ${e[@]+"${e[@]}"} bash "$TALOS" "$@" 2>&1 </dev/null)"; RC=$?
+}
+SETUP=(tunnel setup dash.example.com --team acme --email owner@example.com)
+remote_of() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])).get("dashboard", {}); print(json.dumps([d.get("port"), d.get("remote")]))' "$UF" 2>&1; }
+
+# ── AC2: no cloudflared exits 1 with an install line; no --aud exits 2 ───────
+tun PATH="$NONE" "${SETUP[@]}" --aud AUD1
+assert_eq_ctx 1 "$RC" "AC2 setup with no cloudflared on PATH exits 1" "$OUT"
+assert_contains "$OUT" "brew install cloudflared" "AC2 it prints the Homebrew install line"
+tun "${SETUP[@]}"
+assert_eq_ctx 2 "$RC" "AC2 setup without --aud exits 2" "$OUT"
+assert_eq "absent absent" "$( [ -e "$CFG" ] && echo there || echo absent) $( [ -e "$UF" ] && echo there || echo absent)" "AC2 without --aud it writes neither config.yml nor the user file"
+
+# ── AC1: setup writes config.yml with a backup and dashboard.remote ──────────
+printf 'old: true\n' > "$CFG"
+tun "${SETUP[@]}" --aud AUD1
+assert_eq_ctx 0 "$RC" "AC1 setup with a fake cloudflared exits 0" "$OUT"
+C="$(cat "$CFG" 2>/dev/null)"
+for want in "hostname: dash.example.com" "service: http://127.0.0.1:7411" "required: true" "teamName: acme" "- AUD1" \
+            "credentials-file: $CFD/0f1e2d3c-aaaa-bbbb-cccc-111122223333.json"; do
+  assert_contains "$C" "$want" "AC1 config.yml holds $want"
+done
+assert_eq "  - service: http_status:404" "$(tail -n 1 "$CFG")" "AC1 config.yml ends with the 404 catch-all rule"
+assert_eq "old: true" "$(cat "$CFD"/config.yml.bak-* 2>/dev/null)" "AC1 the earlier config.yml is kept as config.yml.bak-<stamp>"
+assert_eq '[7410, {"port": 7411, "team": "acme", "aud": "AUD1", "emails": ["owner@example.com"]}]' "$(remote_of)" \
+  "AC1 the user file gets dashboard.remote and dashboard.port"
+assert_contains "$(cat "$CF_LOG" 2>/dev/null)" "cloudflared tunnel route dns talos-dash dash.example.com" "AC1 it creates the tunnel talos-dash and routes the hostname"
+assert_contains "$OUT" "cloudflared service install" "AC1 it ends with the service install command to run"
+
+# ── AC3 / AC4: verify ────────────────────────────────────────────────────────
+tun FAKE_PUBLIC="200 " tunnel verify
+assert_eq_ctx 1 "$RC" "AC3 verify exits 1 when the public URL answers 200" "$OUT"
+assert_contains "$OUT" "verify public FAIL public-without-login" "AC3 it prints verify public FAIL public-without-login"
+tun tunnel verify
+assert_eq_ctx 0 "$RC" "AC4 verify exits 0 when every check holds" "$OUT"
+assert_eq "verify public ok|verify remote-jwt ok|verify remote-write ok|verify ingress ok" "$(printf '%s\n' "$OUT" | grep '^verify ' | paste -sd'|' -)" \
+  "AC4 verify prints ok for all four checks"
+tun FAKE_WRITE=403 tunnel verify
+assert_contains "$OUT" "verify remote-write ok" "AC4 a 403 to the remote POST is ok too (the JWT gate answers first)"
+tun FAKE_WRITE=200 tunnel verify
+assert_contains "$OUT" "verify remote-write FAIL" "AC4 a 2xx to the remote POST fails"
+
+# ── AC6: doctor reports the verify lines only when dashboard.remote is set ───
+tun doctor
+assert_contains "$OUT" "verify ingress ok" "AC6 doctor includes the verify lines when dashboard.remote is set"
+
+# ── AC5: remove drops the rule and dashboard.remote and deletes the tunnel ───
+tun FAKE_DELETE=1 tunnel remove
+assert_eq_ctx 1 "$RC" "AC5 remove exits 1 when the tunnel delete fails" "$OUT"
+: > "$CF_LOG"
+tun tunnel remove
+assert_eq_ctx 0 "$RC" "AC5 remove exits 0" "$OUT"
+assert_eq "[7410, null]" "$(remote_of)" "AC5 remove drops dashboard.remote from the user file"
+assert_not_contains "$(cat "$CFG" 2>/dev/null)" "dash.example.com" "AC5 remove drops the hostname rule from config.yml"
+assert_eq "3" "$(ls "$CFD"/config.yml.bak-* 2>/dev/null | wc -l | tr -d ' ')" "AC5 remove keeps a backup of config.yml"
+assert_contains "$(cat "$CF_LOG" 2>/dev/null)" "cloudflared tunnel delete talos-dash" "AC5 remove calls cloudflared tunnel delete"
+tun doctor
+assert_not_contains "$OUT" "verify " "AC6 doctor prints no verify line when dashboard.remote is unset"
+tun "${SETUP[@]}" --aud AUD1
+rm -f "$CF_LIST"
+tun FAKE_DELETE=1 tunnel remove
+assert_eq_ctx 0 "$RC" "AC5 remove exits 0 when the tunnel is already deleted" "$OUT"
+
+finish
