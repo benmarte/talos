@@ -41,7 +41,9 @@
 #                 variable of a "repo" key still applies (env is the last layer).
 #                 "user" when it is one choice per machine (#1296): honoured
 #                 from the global file's top level only, dropped with one note
-#                 from the repo file and from a projects.<slug> section.
+#                 from the repo file and from a projects.<slug> section. A
+#                 user-scoped "map" row (dashboard.remote, #1583) is dropped
+#                 whole, with one note; its leaf rows name its keys.
 #
 #   Example row:  limits.warn_at<TAB>float<TAB>0.8<TAB>-<TAB>-<TAB>any
 #
@@ -291,6 +293,12 @@ events.path	path	talos/events.jsonl	-	-	any
 map.enabled	bool	true	-	-	any
 dashboard.autostart	bool	true	-	-	any
 dashboard.port	int		-	-	user
+dashboard.remote	map		-	-	user
+dashboard.remote.port	int		-	-	user
+dashboard.remote.team	str		-	-	user
+dashboard.remote.aud	str		-	-	user
+dashboard.remote.emails	list		-	-	user
+dashboard.remote.certs_url	str		-	-	user
 run.lanes_dir	path		-	-	any
 run.max_lanes	int	4	-	-	any
 run.on_wait	enum	exit	-	-	any
