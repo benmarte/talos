@@ -1843,6 +1843,28 @@ print(json.dumps(d))
 " "$1"
 }
 
+# _azure_body_text: the list-issues array on stdin with each `body` (ADO's HTML
+# description, cut to _VCS_AZURE_SCAN_CAP) turned into text lines. Input that is
+# not a JSON array passes through unchanged.
+_azure_body_text() {
+  python3 -I -c '
+import html, json, re, sys
+raw = sys.stdin.read()
+cap = int(sys.argv[1])
+try:
+    d = json.loads(raw)
+    if isinstance(d, list):
+        for i in d:
+            if isinstance(i, dict) and isinstance(i.get("body"), str):
+                t = re.sub(r"<br\s*/?>|</(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|pre)>", "\n", i["body"][:cap], flags=re.I)
+                i["body"] = html.unescape(re.sub(r"<[^<>]*>", "", t))
+except Exception:
+    sys.stdout.write(raw)
+    sys.exit(0)
+print(json.dumps(d))
+' "${_VCS_AZURE_SCAN_CAP:-65536}"
+}
+
 # _json_array_len: like _json_array_count, but exits non-zero when stdin is
 # not a JSON array -- for callers where "unreadable" must not read as empty
 # (#319).
@@ -10602,22 +10624,16 @@ json.dump({"comments": out}, sys.stdout)
   # line of N "#", a space and the text (#1101), other block tags ->
   # newlines (runs collapsed), <pre> text kept as is, remaining tags dropped,
   # entities unescaped. A <!-- ... --> marker, raw or as &lt;!-- ... --&gt;, is
-  # kept verbatim. A newline inside an <li> is a wrap (pandoc), not a break.
-  # Every scan is linear: untrusted text, as _ado_description_text.
-  # A list on stdin is the list-issues rows (#1649): each string `body` is
-  # converted the same way, cut to <cap> characters when one is given.
-  # Non-zero with no stdout when stdin is neither JSON shape.
+  # kept verbatim. Every scan is linear: untrusted text, as _ado_description_text.
+  # Non-zero with no stdout when stdin is not that JSON.
   _az_comments_html_to_md() {
     python3 -I -c '
 import html, json, re, sys
 d = json.load(sys.stdin)
-cap = int(sys.argv[1]) if len(sys.argv) > 1 else None
 BLOCK = set("p div br li ul ol tr table blockquote pre".split())
 TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
 OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
 CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
-OPEN_LI = re.compile(r"<li(?![A-Za-z0-9])[^<>]*>", re.I)
-CLOSE_LI = re.compile(r"</li\s*>", re.I)
 
 def convert(src):
     if not isinstance(src, str):
@@ -10655,7 +10671,6 @@ def convert(src):
     src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: hold(html.unescape(o + mid + c)))
     src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE),
                 lambda o, mid, c: "\n" + hold(html.unescape(TAG.sub("", mid))) + "\n")
-    src = spans(src, rx(OPEN_LI), rx(CLOSE_LI), lambda o, mid, c: o + mid.replace("\n", " ") + c)
     src = re.sub(r">[ \t]*\n\s*<", "><", src)
     src = re.sub(r"(<li(?![A-Za-z0-9])[^<>]*>)\s*<p(?![A-Za-z0-9])[^<>]*>", r"\1", src, flags=re.I)
     def tag(m):
@@ -10692,15 +10707,10 @@ def convert(src):
         out = out.replace("\x01%d\x02" % i, held[i])
     return out
 
-if isinstance(d, list):
-    for i in d:
-        if isinstance(i, dict) and isinstance(i.get("body"), str):
-            i["body"] = convert(i["body"][:cap])
-else:
-    for c in d["comments"]:
-        c["body"] = convert(c.get("body"))
+for c in d["comments"]:
+    c["body"] = convert(c.get("body"))
 print(json.dumps(d))
-' "$@" 2>/dev/null
+' 2>/dev/null
   }
   # A markdown body on stdin as read-comments --work-item returns it once posted:
   # the writer, then the reader, so mark-needs-owner compares like with like.
@@ -10711,9 +10721,9 @@ print(json.dumps(d))
     _j="$(printf '%s' "$_h" | python3 -I -c '
 import html, json, sys
 b = sys.stdin.read()
-json.dump([{"body": html.unescape(b) if "&lt;!--" in b else b}], sys.stdout)')" || return 1
+json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" || return 1
     printf '%s' "$_j" | _az_comments_html_to_md \
-      | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)[0]["body"])'
+      | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])'
   }
   # PR <id> as `az repos pr show` prints it, with `labels` replaced by the PR
   # labels API's names as [{"name": ...}] (#702): `pr show` never carries labels
@@ -10946,13 +10956,9 @@ print(json.dumps(rows))
       local _azli_count
       _azli_count="$(printf '%s' "$_azli_out" | _json_array_count)"
       _list_cap_warn list-issues "$_azli_cap" "$_azli_count" "ADO flat-WIQL 20000-item server ceiling" "work items"
-      # The body is the work item's HTML description (#834): read it back as
-      # markdown, so `Batched into:` and `- ` lines are lines (#1649). Output
-      # that is not a JSON array passes through unchanged.
-      local _azli_rows
-      _azli_rows="$(printf '%s\n' "$_azli_out" | _azure_normalise issues)"
-      printf '%s' "$_azli_rows" | _az_comments_html_to_md "${_VCS_AZURE_SCAN_CAP:-65536}" \
-        || printf '%s\n' "$_azli_rows"
+      # The body is the work item's HTML description (#834): block ends become
+      # newlines and the other tags go, so a `Batched into:` line is a line.
+      printf '%s\n' "$_azli_out" | _azure_normalise issues | _azure_body_text
       ;;
     view-issue)
       # The work item plus its comments (#696), each body turned back from the
