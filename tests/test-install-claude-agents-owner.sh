@@ -8,6 +8,7 @@
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
+CFG="" # inst's second config: never one exported by the caller's shell
 
 MARK='<!-- talos:agent -->'
 STUB="$SANDBOX/claude-bin"; mkdir -p "$STUB"
@@ -76,7 +77,11 @@ CFG="$HOME/.claude-two"; mkdir -p "$CFG/agents" "$HOME/.talos/agents"
 cp "$TALOS_ROOT/agents/reviewer.md" "$HOME/.talos/agents/reviewer.md"
 OLD="$TALOS_ROOT/tests/fixtures/reviewer-shipped-old.md"
 cp "$OLD" "$CFG/agents/reviewer.md"
+# Run from a SHA-256 repository: its object format must not change the hash.
+git init -q --object-format=sha256 "$SANDBOX/sha256-repo" || exit 1
+pushd "$SANDBOX/sha256-repo" >/dev/null || exit 1
 inst
+popd >/dev/null || exit 1
 LABEL="AC1 second config: an older shipped reviewer.md becomes the source plus the marker"
 check marked reviewer "$CFG/agents/reviewer.md"
 LABEL="AC1 second config: installed: is printed for it"; check grep -qF "installed: $CFG/agents/reviewer.md" <<<"$OUT"
