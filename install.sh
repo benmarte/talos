@@ -11,9 +11,11 @@
 #   of a stale plugin copy (#1616: each copy ends with the line
 #   <!-- talos:agent -->; a file there without it is the user's own and is
 #   skipped with a notice unless --force is typed, except a copy from before the
-#   marker that is identical to the pre-run ~/.talos/agents/<role>.md, which is
-#   updated and marked; a symlink is left alone; a project's own profile goes in
-#   <repo>/.claude/agents/<role>.md), and registers this checkout as the `talos` Claude
+#   marker that is identical to the pre-run ~/.talos/agents/<role>.md or to any
+#   version of agents/<role>.md Talos has shipped (agents/shipped-hashes.txt,
+#   #1656), which is updated and marked; a symlink is left alone; a project's
+#   own profile goes in <repo>/.claude/agents/<role>.md), and registers this
+#   checkout as the `talos` Claude
 #   Code plugin so the commands are /talos:pipeline and /talos:setup, the same
 #   as after `/plugin marketplace add benmarte/talos`.
 #   Registration is `claude plugin marketplace add <this checkout>` (a local
@@ -970,12 +972,24 @@ install_statuslines() {
 # the copy Talos writes there ends with CLAUDE_AGENT_MARKER (the sources and
 # ~/.talos/agents/ stay unmarked: pipeline-agent.sh reads those as prompts). A
 # file is Talos's when it carries the marker, or when it is a copy from before
-# the marker: unmarked and identical to ~/.talos/agents/<role>.md as it was
-# before this run (one run wrote both from one source; a user edit makes them
-# differ). claude_agent_legacy_scan records those roles before the ~/.talos
-# Agents loop rewrites the copies it compares with.
+# the marker: unmarked and either identical to ~/.talos/agents/<role>.md as it
+# was before this run (one run wrote both from one source; a user edit makes
+# them differ), or identical to a version Talos has shipped (#1656: ~/.talos is
+# shared by every Claude config, so another config's run may have moved it on).
+# claude_agent_legacy_scan records the first kind before the ~/.talos Agents
+# loop rewrites the copies it compares with.
 CLAUDE_AGENT_MARKER='<!-- talos:agent -->'
 CLAUDE_AGENT_LEGACY=" "
+
+# claude_agent_shipped <file> <role> -- <file> is a version of the <role> profile
+# listed in agents/shipped-hashes.txt. No list or no git: not shipped.
+claude_agent_shipped() {
+  local hash
+  # GIT_DIR=/dev/null: the caller's repository may use SHA-256 object names.
+  hash="$(GIT_DIR=/dev/null git hash-object --no-filters --stdin < "$1" 2>/dev/null)" || return 1
+  grep -qxF "$2 ${hash:0:12}" "$SRC/agents/shipped-hashes.txt" 2>/dev/null
+}
+
 claude_agent_legacy_scan() {
   local agent dest old
   for agent in $TALOS_AGENT_ROLES; do
@@ -1003,7 +1017,7 @@ install_claude_agent() {
       return 0
     fi
     if ! grep -qxF "$CLAUDE_AGENT_MARKER" "$dest" && [ "$FORCE_GIVEN" = "false" ] \
-       && [[ "$CLAUDE_AGENT_LEGACY" != *" $role "* ]]; then
+       && [[ "$CLAUDE_AGENT_LEGACY" != *" $role "* ]] && ! claude_agent_shipped "$dest" "$role"; then
       echo "  skip (not written by Talos): $(printable "$dest")  (pass --force to replace it; for one repo, put your profile in <repo>/.claude/agents/$role.md)"
       return 0
     fi
