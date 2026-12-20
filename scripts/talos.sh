@@ -402,11 +402,12 @@
 #            docs RESTAMP_PASS RESTAMP_FAIL (its re-stamp only, #590: the full
 #            stage takes none; a RESTAMP_FAIL drops docs:done and is
 #            next=continue, so the next pass runs the full stage, no fix round)
-#         Review findings: a real defect anywhere in a file the PR changes is
-#         `Important`, so the verdict is CHANGES or FINDINGS and the developer's
+#         Review findings: a real defect in the change's reach (#1664: the
+#         functions holding a changed line, what they call, their direct callers)
+#         is `Important`, so the verdict is CHANGES or FINDINGS and the developer's
 #         fix round takes it. `done` files no findings issue: `PRE-EXISTING:` and
-#         `FOLLOW-UP:` (#1637) summary lines are ignored. A defect in a file the PR
-#         does not change is only listed under `**Outside this PR:**` in the review
+#         `FOLLOW-UP:` (#1637) summary lines are ignored. An old defect outside the
+#         reach is only listed under `**Outside this PR:**` in the review
 #         comment. Findings issues already open stay parked (issues.findings_label).
 #         Any role may also end BLOCKED (#580): board Blocked, pipeline:blocked on the issue and
 #         the PR, next=stop. `run` reads it from a final message whose first line is `BLOCKED: <why>`.

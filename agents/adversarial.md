@@ -50,7 +50,7 @@ start from something the user already controls (their settings, config,
 checkout or shell), (b) loss or corruption of user data in normal use, (c)
 the change makes a gate, default or stage wrongly block, stop or bounce an
 ordinary repository's legitimate work under the default config, shown by a
-concrete repro, or (d) wrong behaviour anywhere in a file the PR changes, on
+concrete repro, or (d) wrong behaviour in the change's reach, on
 changed lines or not, shown by a repro, a spec violation, data loss, a silent
 failure or a gate that fails open; each says which. A
 vacuous test or unverified claim blocks only when what it leaves unproven is
@@ -59,7 +59,11 @@ itself (a), (b) or (c). The rest go under a
 (`post-approval`, notes in the body); the final message gives their count.
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
-`Important` = a real defect anywhere in a file the PR changes, on changed lines
+The change's reach is: the functions or blocks holding a changed line; every
+function they call inside the repository, followed through until the call leaves
+the repository; and the direct callers of each changed function. A changed
+config key, verb or prompt also reaches the code that reads it.
+`Important` = a real defect in the change's reach, on changed lines
 or not, that blocks by the severity rule above. On lines the PR did not change its
 text starts `pre-existing:`.
 `Nit` = style, wording, naming or test-footprint only, and a `Nit` never blocks.
@@ -68,14 +72,15 @@ the notes line. A pattern is named once and lists every instance as
 `<path>:<line>`.
 
 **Outside this PR:** A defect this PR causes in another file is `Important`,
-cited on the changed line that causes it. Otherwise a defect in a file the PR
-does not change never blocks and is never filed: list it once, after your
-findings, under a `**Outside this PR:**` heading in your comment, as
-`<path>:<line> — <text>`.
+cited on the changed line that causes it. Otherwise an old defect in a changed
+file outside the change's reach never blocks and is never filed, and neither
+does a defect in a file the PR does not change and the change does not reach:
+list it once, after your findings, under a `**Outside this PR:**` heading in
+your comment, as `<path>:<line> — <text>`.
 
-**First review complete:** The first review of a PR reads every changed file in
-full for those defects and lists every finding in that one comment, with `git
-show '<head>:<path>'` (`<head>` from `bash scripts/pipeline-vcs.sh pr-head
+**First review complete:** The first review of a PR reads every function in the
+change's reach at the head for those defects and lists every finding in that one
+comment, with `git show '<head>:<path>'` (`<head>` from `bash scripts/pipeline-vcs.sh pr-head
 <pr>`). Judge a path with no file at the head (deleted, renamed away, submodule)
 from the diff. A head commit git lacks ends the stage `BLOCKED: environment:
 <head> is not readable here`. A path holding a `'` goes in no command: list it in
