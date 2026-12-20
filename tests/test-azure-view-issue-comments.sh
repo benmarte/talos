@@ -53,7 +53,8 @@ _p1="$(_page "$(_c 1 'first' a@acme.com)" "$(_c 2 'gone' d@acme.com true)" | sed
 _p2="$(_page "$(_c 3 '<p>third</p>' c@acme.com)")"
 out="$(STUB_AZURE_WI_COMMENTS_PAGE_first="$_p1" STUB_AZURE_WI_COMMENTS_PAGE_tok2="$_p2" bash "$VCS" view-issue 5 2>/dev/null)"; rc=$?
 assert_eq "0" "$rc" "AC1 view-issue exits 0"
-assert_eq "5|Fix login crash|Active|<div>desc</div>|bug,pipeline:dev" \
+assert_eq "5|Fix login crash|Active|desc
+|bug,pipeline:dev" \
   "$(printf '%s' "$out" | _field "'|'.join([str(d['number']), d['title'], d['state'], d['body'], ','.join(l['name'] for l in d['labels'])])")" \
   "AC1 view-issue keeps the normalised work item keys"
 assert_eq "first|a@acme.com|2026-10-15T00:00:01Z
@@ -65,6 +66,20 @@ assert_eq "[]" "$(printf '%s' "$out" | _field "d['comments']")" "AC1 a work item
 out="$(STUB_AZURE_WI_COMMENTS_PAGE_first="$_p1" STUB_AZURE_WI_COMMENTS_PAGE_tok2="$_p2" STUB_AZURE_WI_FAIL_TOKEN=tok2 bash "$VCS" view-issue 5 2>/dev/null)"; rc=$?
 assert_eq "1" "$rc" "AC1 view-issue exits 1 when a comments page fails"
 assert_eq "" "$out" "AC1 view-issue prints nothing when a comments page fails"
+
+# ── #1651: the description comes back as text lines, except under --spec ─────
+HTML='<p>intro<br>Batched into: #5</p><div><b>a &amp; b</b></div>'
+desc_body() {  # $1=python expr over d, then the view-issue flags
+  local expr="$1"; shift
+  STUB_AZURE_WORKITEM_JSON='{"id":5,"fields":{"System.Description":"'"$HTML"'"}}' \
+    STUB_AZURE_WI_COMMENTS='{"comments":[]}' bash "$VCS" view-issue 5 "$@" 2>/dev/null | _field "$expr"
+}
+TEXT='intro
+Batched into: #5
+a & b'
+assert_eq "$TEXT" "$(desc_body "d['body']")" "AC1 the HTML description reads back as text lines, tags dropped, entities unescaped"
+assert_eq "$TEXT" "$(desc_body "d['body']" --since-stage)" "AC2 --since-stage returns the same text body"
+assert_eq "'$HTML'" "$(desc_body "repr(d['body'])" --spec)" "AC3 --spec returns the stored HTML byte for byte"
 
 # ── AC2: a stored PM spec comes back as markdown ─────────────────────────────
 conv() {  # $1=html -> the converted body of the only comment
