@@ -42,13 +42,13 @@ for s in pipeline-notify.sh pipeline-hooks.sh pipeline-status.sh pipeline-events
 done
 
 export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
-# cfg <roles.designer true|false|-> [<pipeline object>]
+# cfg <roles.designer true|false|-> [<pipeline object>] [<roles.pm>]
 cfg() {
   local _d="" _p="${2:-}"
   [ -n "$_p" ] || _p='{}'
   [ "$1" = "-" ] || _d=", \"designer\": $1"
-  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "comments": {"enabled": false}, "issues": {"max_parallel": 4}, "roles": {"validator": true, "planner": false, "pm": true, "pm_skip_when_spec_present": false%s}, "pipeline": %s}' \
-    "$_d" "$_p" > "$PIPELINE_CONFIG"
+  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "comments": {"enabled": false}, "issues": {"max_parallel": 4}, "roles": {"validator": true, "planner": false, "pm": %s, "pm_skip_when_spec_present": false%s}, "pipeline": %s}' \
+    "${3:-true}" "$_d" "$_p" > "$PIPELINE_CONFIG"
 }
 RISK='{"risk_areas": ["auth/authz/MFA"]}'
 # open_state <prs JSON>
@@ -177,6 +177,17 @@ items.append(dict(id=9999, user=dict(login="x"), created_at="2026-12-01T00:00:00
 json.dump(items, open(sys.argv[1], "w"))' "$STUB_COMMENT_STORE" "$SPEC
 Revised by the owner."
 expect "$DESIGNER" "AC6 a changed PM spec comment dispatches the designer again"
+
+# With no PM to send it back to (off, out of the flow, or its condition not met),
+# a spec that was copied from the issue body is not spec-checked.
+FLOW_NO_PM='{"stages": ["validator", "designer", "developer", "reviewer", "qa"]}'
+for _off in "false|" "true|$FLOW_NO_PM" 'true|{"stage_when": {"pm": ["labels:needs-spec"]}}'; do
+  cfg true "${_off#*|}" "${_off%%|*}"
+  thread "**PM spec:**"$'\n\n'"Plain body."$'\n\n'"$DESIGN"
+  done_designer
+  assert_eq_ctx "0:0" "$RC:$(grep -cE 'spec_check=|talos:attempt stage=pm' <<<"$OUT$(cat "$STUB_COMMENT_STORE")")" \
+    "AC6 done designer sends nothing back to an absent PM ($_off)" "$OUT"
+done
 
 # ── AC7: the role profile is installed ───────────────────────────────────────
 H="$SANDBOX/home7"

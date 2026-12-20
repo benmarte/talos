@@ -162,6 +162,23 @@ mkdir -p "$STUB_AZURE_STATE_DIR"
 $MERMAID" >/dev/null 2>&1 )
 assert_contains "$(bash "$VCS" view-issue 5 --spec 2>/dev/null | _field "d['comments'][0]['body']")" "$MERMAID" \
   "a fenced mermaid block reads back as posted (fallback _md_to_html)"
+
+# post-design checks the section as the work item reads it back: a linked word
+# drops out of the heading there. A spec that already has its threat model keeps it.
+design() {  # $1=section -> posted with the built-in fallback converter
+  ( PATH="$SHIM_PY:$NO_PANDOC:$PATH"; export SHIM_PY_PRE="$NO_MARKDOWN"
+    printf '%s\n' "$1" | bash "$VCS" post-design 5 --body-file - >/dev/null 2>&1 )
+}
+spec_now() { bash "$VCS" view-issue 5 --spec 2>/dev/null | _field "d['comments'][0]['body']"; }
+design $'## Design\nkind: flow\n\n## Threat [model](https://example.com)\nNone.'
+assert_eq "1:**PM spec:** s" "$?:$(spec_now | head -n 1)" "post-design refuses a heading that reads back as ## Threat model"
+assert_not_contains "$(spec_now)" "## Threat model" "post-design posts nothing on that refusal"
+design $'## Design\nkind: flow\nDrawn.'
+assert_eq "0" "$?" "post-design posts a plain section on a work item"
+( PATH="$SHIM_PY:$NO_PANDOC:$PATH"; export SHIM_PY_PRE="$NO_MARKDOWN"
+  bash "$VCS" comment-issue 5 $'**PM spec:** s\n\n## Threat model\nNone.' >/dev/null 2>&1 )
+design $'## Design\nkind: flow\nDrawn.'
+assert_eq "0" "$?" "post-design posts on a spec that already holds a threat model"
 unset STUB_AZURE_STATE_DIR STUB_AZURE_POST_AUTHOR STUB_AZURE_WI_COMMENTS
 for _h in '<pre class="mermaid"><code>a\n    b</code></pre>' '<pre><code class="language-mermaid">a\n    b\n</code></pre>'; do
   assert_eq $'```mermaid\na\n    b\n```' "$(conv "$(printf '%b' "$_h")")" "a mermaid <pre> from pandoc or python-markdown reads back fenced"
