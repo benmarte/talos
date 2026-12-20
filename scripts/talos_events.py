@@ -136,23 +136,40 @@ def _earliest_days(entries, pr_of, known):
     return first
 
 
-def reverted_pr(commit):
-    """The PR a `Revert "... (#<pr>)"` commit reverts: the last #<n> inside the
-    quotes. What follows the closing quote (a squash-merged revert's own
-    `(#<pr>)`) is never read."""
-    subject = commit.get("subject")
-    if not isinstance(subject, str) or not subject.startswith('Revert "'):
-        return None
-    quoted = subject[len('Revert "'):]
-    end = quoted.rfind('"')
-    nums = re.findall(r"#(\d+)", quoted if end < 0 else quoted[:end])
-    return nums[-1] if nums else None
+def reverts(commits):
+    """Yield (commit, pr) for each `Revert "<title>"` commit in the list (newest
+    first). The PR is that of the listed `<title> (#<pr>)` subject nearest after
+    the revert, else nearest before it; with none listed, the last #<n> inside
+    the quotes, or None. What follows the closing quote (a squash-merged
+    revert's own `(#<pr>)`) is never read."""
+    subjects = [(c, c["subject"]) for c in commits
+                if isinstance(c, dict) and isinstance(c.get("subject"), str)]
+    titled = {}  # title -> [(position, pr)], in list order
+    for i, (_, subject) in enumerate(subjects):
+        m = re.fullmatch(r"(.*) \(#(\d+)\)", subject)
+        if m:
+            titled.setdefault(m.group(1), []).append((i, m.group(2)))
+    for i, (commit, subject) in enumerate(subjects):
+        if not subject.startswith('Revert "'):
+            continue
+        quoted = subject[len('Revert "'):]
+        end = quoted.rfind('"')
+        if end >= 0:
+            quoted = quoted[:end]
+        found = titled.get(quoted)
+        if found:
+            pr = next((n for j, n in found if j > i), found[-1][1])
+        else:
+            nums = re.findall(r"#(\d+)", quoted)
+            pr = nums[-1] if nums else None
+        yield commit, pr
 
 
 def reverted(commits, known):
     """{pr: day first reverted} for the PRs in `known`, from the default
     branch's commits ({"subject", "date"})."""
-    return _earliest_days(commits, reverted_pr, known)
+    return _earliest_days([dict(c, pr=pr) for c, pr in reverts(commits)],
+                          lambda e: e["pr"], known)
 
 
 def fixed_forward(regresses, known):

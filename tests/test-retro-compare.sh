@@ -136,6 +136,9 @@ assert_contains "$(compares)" "no difference (reverts or fix-forwards rose)" "AC
 provider '[{"subject": "Revert \"feat: x (#11)\"", "date": "2026-11-21"}]' '[{"regresses": 810, "date": "2026-11-09"}]'
 blocks
 assert_contains "$(compares)" "1.0 -> 0.2: better" "AC2 better stands when the rate is not above the one before landing"
+provider '[{"subject": "Revert \"feat: x\" (#25)", "date": "2026-11-21"}, {"subject": "feat: x (#11)", "date": "2026-11-11"}]' '[]'
+blocks
+assert_contains "$(compares)" "no difference (reverts or fix-forwards rose)" "AC4 a revert with no number inside its quotes counts against PR 11, whose subject is that title"
 rm -f "${FX:?}/list-regresses"
 blocks
 assert_contains "$(compares)" "unknown (reverts or fix-forwards unreadable)" "AC2 a failed provider read is unknown"
