@@ -80,6 +80,12 @@ a & b'
 assert_eq "$TEXT" "$(desc_body "d['body']")" "AC1 the HTML description reads back as text lines, tags dropped, entities unescaped"
 assert_eq "$TEXT" "$(desc_body "d['body']" --since-stage)" "AC2 --since-stage returns the same text body"
 assert_eq "'$HTML'" "$(desc_body "repr(d['body'])" --spec)" "AC3 --spec returns the stored HTML byte for byte"
+HTML='small one<div>Batched into: #5</div>a<br class="x">Depends on: #4'
+# The stored HTML carries quotes, so it is JSON-escaped for the stub.
+assert_eq 'small one
+Batched into: #5
+a
+Depends on: #4' "$(HTML="${HTML//\"/\\\"}" desc_body "d['body'].rstrip()")" "AC6 an opening block tag and a <br> with attributes each start a new line"
 
 # ── AC2: a stored PM spec comes back as markdown ─────────────────────────────
 conv() {  # $1=html -> the converted body of the only comment
