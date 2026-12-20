@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(events): a squash-merged revert (`Revert "feat: x (#11)" (#25)`) is now charged to the PR it reverts (11), not to its own PR number, in the scoreboard, the retro reverts guard and `pipeline-eval.sh candidates`.
 - feat(retro): once a `retro --propose` proposal has merged and 10 more merges have landed, `talos.sh retro` prints whether its figure got `better`, `worse` or `no difference` (better only when reverts and fix-forwards did not rise) and files a revert proposal for `worse`; `retro.every_merges: N` (off by default) makes `talos.sh run` do the retro every N merges.
 - fix(vcs): `close-issue` on GitLab and Azure DevOps now exits non-zero and leaves the issue open when its closing comment is not posted (refused, or no Azure project configured), and on Azure also when the state update fails, before any `pipeline:*` tag is stripped; Azure `close-issue` now takes the done state from the team board when `board.azure_states.done` is unset, and post-merge after a failed close leaves the board unmoved and sends no "issue closed" notice or event.
 - fix(macos): `talos.sh retro --propose` no longer stops with a syntax error under macOS bash 3.2 (`scripts/pipeline-retro.sh` did not parse); `tests/test-bash3-lint.sh` now runs `/bin/bash -n` on every shell file under `scripts/` and `tests/`.

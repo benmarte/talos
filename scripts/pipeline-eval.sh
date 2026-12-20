@@ -456,12 +456,9 @@ def cmd_candidates(argv):
         die(1, "candidates: list-regresses failed; nothing listed")
     reason = {}
     for c in commits:
-        subject = c.get("subject") if isinstance(c, dict) else None
-        if isinstance(subject, str) and subject.startswith('Revert "'):
-            # the reverted PR is the last #<n> of the subject that Talos merged
-            hit = [n for n in re.findall(r"#(\d+)", subject) if n in merged]
-            if hit:
-                reason[hit[-1]] = "revert"
+        pr = talos_events.reverted_pr(c) if isinstance(c, dict) else None
+        if pr in merged:
+            reason[pr] = "revert"
     for e in regresses:
         pr = str(e.get("regresses")) if isinstance(e, dict) else None
         if pr in merged:
