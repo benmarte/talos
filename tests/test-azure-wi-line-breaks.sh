@@ -180,6 +180,14 @@ post_spec $'**PM spec:** s `<!-- x -->`'
 design $'## Design\nkind: flow\n&#35;# Threat model\nNone.'
 assert_eq "1:**PM spec:** s \`<!-- x -->\`" "$?:$(spec_now | head -n 1)" "post-design refuses a heading that reads back as ## Threat model"
 assert_not_contains "$(spec_now)" "## Design" "post-design posts nothing on that refusal"
+# A carriage return inside a code block reads back as a real one (`&#13;`): the
+# read-back text is cleaned of them once, so the heading is counted and refused,
+# and `next` still sends the issue to the threat stage.
+post_spec $'**PM spec:** s\n\n- [ ] AC1 x (test)\n\n**Tests:** `tests/a.sh`'
+design $'## Design\nkind: flow\nSee `<!-- x -->` here.\n```text\n## Threat model&#13;\n```\nDrawn.'
+assert_eq "1" "$?" "CRLF a heading that reads back as ## Threat model plus a carriage return is refused"
+assert_not_contains "$(spec_now)" "## Design" "CRLF post-design posts nothing on that refusal"
+assert_contains "$(bash "$VCS" view-issue 5 --spec 2>/dev/null | python3 -I "$(dirname "$VCS")/pipeline-next.py" threat-key)" "spec-" "CRLF the threat stage still runs on the unchanged spec"
 post_spec '**PM spec:** s'
 design $'## Design\nkind: flow\nDrawn.'
 assert_eq "0" "$?" "post-design posts a plain section on a work item"
