@@ -12910,7 +12910,19 @@ sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"
       echo "pipeline-vcs: post-design: the section reads back with a threat model heading; only the threat stage writes one. Nothing posted." >&2
       exit 1
     fi
-    unset _tm_head _tm_spec_part _tm_read _tm_read_spec _tm_n_read _tm_n_spec _tm_ps
+    # The section's own heading must read back too: an unclosed `<!--` in the
+    # spec is closed by a `-->` in the design (a Mermaid arrow) and keeps the
+    # lines between as stored HTML, heading and checklist with them.
+    _tm_own="^[[:blank:]]*${_tm_heading}[[:blank:]]*\$"
+    _tm_o_read="$(LC_ALL=C grep -cE "$_tm_own" <<<"$_tm_read")" || [ "$?" -eq 1 ] \
+      || { echo "pipeline-vcs: post-design: could not count the section heading; nothing posted." >&2; exit 1; }
+    _tm_o_spec="$(LC_ALL=C grep -cE "$_tm_own" <<<"$_tm_read_spec")" || [ "$?" -eq 1 ] \
+      || { echo "pipeline-vcs: post-design: could not count the section heading; nothing posted." >&2; exit 1; }
+    if [ "$_tm_o_read" -le "$_tm_o_spec" ]; then
+      echo "pipeline-vcs: post-design: the section does not read back under the spec (an unclosed \`<!--\` in the spec?). Nothing posted." >&2
+      exit 1
+    fi
+    unset _tm_head _tm_own _tm_o_read _tm_o_spec _tm_spec_part _tm_read _tm_read_spec _tm_n_read _tm_n_spec _tm_ps
   fi
   _check_body_caps "$_tm_body"
   ARGS=("$_tm_n" "$_tm_body")
