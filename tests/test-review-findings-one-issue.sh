@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-review-findings-one-issue.sh -- review findings: one issue per PR across
-# roles, and FOLLOW-UP notes stay on the PR unless roles.followup_issues (#1498).
+# roles (#1498), and a FOLLOW-UP: line is no channel at all (#1637).
 # Stubs only: no GitHub read, no LLM call.
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -69,7 +69,8 @@ reset() {
 dn() {
   local r="$1" v="$2"; shift 2
   printf '%s\n' "$v: 1" '' "$@" > "$SANDBOX/summary.txt"
-  bash "$GS/talos.sh" done "$r" --issue 42 --pr 57 --verdict "$v" --summary-file "$SANDBOX/summary.txt" > /dev/null 2>&1
+  DOUT="$(bash "$GS/talos.sh" done "$r" --issue 42 --pr 57 --verdict "$v" --summary-file "$SANDBOX/summary.txt" 2> /dev/null)"
+  DRC=$?
 }
 filed() { cat "$STUB_DIR/titles" 2> /dev/null; }
 bullets() { cat "$STUB_DIR"/body "$STUB_DIR"/comment.* 2> /dev/null | grep '^- '; }
@@ -84,49 +85,44 @@ assert_eq "1" "$(bullets | grep -ic 'old one')" "AC1 a bullet the issue holds is
 assert_eq "- (reviewer, pre-existing) a.sh:1 — old one
 - (adversarial, pre-existing) b.sh:2 — old two" "$(bullets)" "AC2 every bullet names its role and kind"
 
-reset
-dn security FINDINGS 'FOLLOW-UP: c.sh:3 — note'
-assert_eq "" "$(filed)" "AC3 unset: FOLLOW-UP lines file no issue"
-assert_eq "57 followups-security" "$(cat "$STUB_DIR/upserts" 2> /dev/null)" "AC3 one PR comment is upserted"
-assert_contains "$(cat "$STUB_DIR/pr.followups-security" 2> /dev/null)" "- (security, follow-up) c.sh:3 — note" "AC3 the comment holds the note"
-
-# The verb is stubbed above, so ask the real one whether it takes each marker.
-for r in reviewer security adversarial; do
-  printf 'note\n' | bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" --dry-run \
-    upsert-pr-comment 57 --marker "followups-$r" --body-file - > /dev/null 2>&1
-  assert_eq "0" "$?" "AC3 pipeline-vcs.sh accepts marker followups-$r"
+# #1637: a FOLLOW-UP: line is plain text, whatever the old key says.
+for key in '' true; do
+  for rv in reviewer:APPROVED reviewer:CHANGES security:CLEAR security:FINDINGS adversarial:CLEAR adversarial:FINDINGS; do
+    reset $key
+    dn "${rv%%:*}" "${rv#*:}" 'FOLLOW-UP: c.sh:3 — note'
+    assert_eq "0 " "$DRC $(ls "$STUB_DIR")" "AC2 $rv key=${key:-unset}: no issue, issue comment or PR comment"
+  done
 done
 
-reset true
-dn reviewer CHANGES 'PRE-EXISTING: a.sh:1 — old one' 'FOLLOW-UP: c.sh:3 — note'
-dn security FINDINGS 'FOLLOW-UP: d.sh:4 — other note'
-assert_eq "Review findings from PR #57" "$(filed)" "AC4 true: no separate Follow-up issue"
-assert_eq "- (reviewer, pre-existing) a.sh:1 — old one
-- (reviewer, follow-up) c.sh:3 — note
-- (security, follow-up) d.sh:4 — other note" "$(bullets)" "AC4 FOLLOW-UP lines go into the findings issue tagged follow-up"
-assert_eq "" "$(cat "$STUB_DIR/upserts" 2> /dev/null)" "AC4 no PR comment"
+reset
+dn reviewer CHANGES '- [Important] c.sh:3 — an empty list returns the wrong value'
+assert_contains "$DOUT" "next=fix-round stage=reviewer" "AC5 an Important finding goes back to the developer"
+assert_eq "" "$(filed)" "AC5 no findings issue is filed for it"
 
 # #1501: the cut is on the text, so it does not depend on the role tag.
 long="$(printf '0123456789%.0s' {1..29})"
 cut="${long:0:269}"
-reset true
+reset
 dn reviewer CHANGES "PRE-EXISTING: $long"
 dn adversarial FINDINGS "PRE-EXISTING: $long"
 assert_eq "1" "$(bullets | grep -c '0123456789')" "AC1 a long line two roles report is one bullet"
 assert_eq "0" "$(comments)" "AC1 no comment is posted for it"
 
-reset true
-dn security FINDINGS "FOLLOW-UP: a$long"
+reset
+dn security FINDINGS "PRE-EXISTING: a$long"
 dn adversarial FINDINGS "PRE-EXISTING: b$long"
-assert_eq "- (security, follow-up) a$cut
+assert_eq "- (security, pre-existing) a$cut
 - (adversarial, pre-existing) b$cut" "$(bullets)" "AC2 the text is cut to 270 bytes whatever the tag"
 assert_eq "" "$(bullets | LC_ALL=C awk 'length > 300')" "AC2 no bullet is over 300 bytes"
 
-reset true
+reset
 dn adversarial FINDINGS 'PRE-EXISTING: e.sh:5 — short'
 assert_eq "- (adversarial, pre-existing) e.sh:5 — short" "$(bullets)" "AC3 a short line keeps its full text and tag"
 
 tab="$(printf '\t')"
-assert_eq "1" "$(grep -c "^roles\.followup_issues${tab}bool${tab}false${tab}" "$TALOS_ROOT/scripts/pipeline-defaults.sh")" "AC5 roles.followup_issues is a bool defaulting to false"
+assert_eq "0" "$(grep -c "^roles\.followup_issues${tab}" "$TALOS_ROOT/scripts/pipeline-defaults.sh")" "AC4 roles.followup_issues has no table row"
+reset true
+warn="$(bash "$TALOS_ROOT/scripts/pipeline-config.sh" vcs.provider 2>&1 > /dev/null)"
+assert_contains "$warn" "unknown config key 'roles.followup_issues'" "AC4 a config that still sets it is warned"
 
 finish

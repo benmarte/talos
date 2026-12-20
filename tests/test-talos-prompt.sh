@@ -148,6 +148,14 @@ $CASES
 EOF
 
 # ── (b) rendering rules ───────────────────────────────────────────────────────
+for role in security adversarial; do
+  reset_cfg
+  render "$role" --issue 468 --pr 77
+  assert_contains "$(body)" "wrong behaviour on the PR's own changed lines; note the rest as non-blocking." \
+    "AC3 $role: the Severity line blocks wrong behaviour on the PR's own lines (#1637)"
+  drop
+done
+
 reset_cfg
 render developer --issue 468 --draft
 text="$(body)"; drop
