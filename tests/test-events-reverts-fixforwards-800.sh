@@ -254,7 +254,20 @@ seed_github "$(arr \
   "$(ghc c4 'fix: Revert "x (#810)"' 2026-10-16T12:00:00Z)")" '[]'
 sb --json
 assert_eq '[["acme/widget", 1]]' "$(jget "$OUT" '[[r["repo"], r["reverts"]] for r in d["rows"] if r["reverts"]]')" \
-  "AC4 two quoted numbers give the last one (804); an unmerged PR, no number inside the quotes, and a subject not starting Revert \" count nothing"
+  "AC5 no listed subject matches the quoted title: two quoted numbers give the last one (804); an unmerged PR, no number inside the quotes, and a subject not starting Revert \" count nothing"
+# a quoted title is matched against the listed subjects; the original sits in W41, so the week is the revert's
+titled() {  # quoted title -> the [repo, week, reverts] rows
+  base_log
+  seed_github "$(arr \
+    "$(ghc c1 "Revert \"$1\" (#830)" 2026-10-16T09:00:00Z)" \
+    "$(ghc c2 "$1 (#804)" 2026-10-09T09:00:00Z)")" '[]'
+  sb --json
+  jget "$OUT" '[[r["repo"], r["week"], r["reverts"]] for r in d["rows"] if r["reverts"]]'
+}
+assert_eq '[["acme/widget", "2026-W42", 1]]' "$(titled 'feat: x')" \
+  "AC1 Revert \"feat: x\" is charged to PR 804, whose subject is that title"
+assert_eq '[["acme/widget", "2026-W42", 1]]' "$(titled 'feat: x (#799)')" \
+  "AC2 a title ending in an issue number is charged to PR 804, not issue 799"
 
 # ── AC7 ─────────────────────────────────────────────────────────────────────
 base_log

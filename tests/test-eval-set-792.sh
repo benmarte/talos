@@ -258,7 +258,9 @@ done > "$SANDBOX/.git/talos/events.jsonl"
 cat > "$FIX/commits" <<'JSON'
 [{"sha": "a", "subject": "Revert \"feat: x (#40)\" (#43)", "date": "2026-10-11"},
  {"sha": "b", "subject": "Revert \"feat: y (#11)\" (#44)", "date": "2026-10-11"},
- {"sha": "c", "subject": "feat: z (#99)", "date": "2026-10-11"}]
+ {"sha": "c", "subject": "feat: z (#99)", "date": "2026-10-11"},
+ {"sha": "d", "subject": "Revert \"feat: w\" (#45)", "date": "2026-10-11"},
+ {"sha": "e", "subject": "feat: w (#42)", "date": "2026-10-10"}]
 JSON
 cat > "$FIX/regresses" <<'JSON'
 [{"number": 50, "kind": "pr", "date": "2026-10-12", "regresses": 41},
@@ -271,7 +273,8 @@ assert_eq "0" "$RC" "AC12 candidates exits 0"
 assert_eq "list-default-commits --since 2026-10-10
 list-regresses --since 2026-10-10" "$(cat "$EVAL_VCS_LOG")" "AC12 both provider reads are bounded by the earliest merged day"
 assert_eq "40	revert
-41	fix-forward" "$OUT" "AC3 AC12 the squash-merged revert of 40 names 40, not its own PR 43; PRs in a case skipped, others ignored"
+41	fix-forward
+42	revert" "$OUT" "AC3 a revert with no number in its quotes lists 42, whose subject is that title; AC12 the squash-merged revert of 40 names 40, not its own PR 43; PRs in a case skipped, others ignored"
 mv "$FIX/regresses" "$FIX/regresses.keep"
 ev candidates
 assert_eq "1" "$RC" "AC12 a failed provider read exits 1"
