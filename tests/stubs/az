@@ -39,6 +39,12 @@ fi
 # every older response is unchanged.
 _stub_fail() { echo "ERROR: $1" >&2; exit 1; }
 case "$args" in
+  "devops configure --list"*)
+    # #1633: STUB_AZURE_CONFIGURE_LIST is the `az devops configure --list` text.
+    if [ -n "${STUB_AZURE_CONFIGURE_LIST:-}" ]; then printf '%s\n' "$STUB_AZURE_CONFIGURE_LIST"; exit 0; fi ;;
+  "boards work-item show "*"System.Tags"*"-o tsv"*)
+    # #1633: STUB_AZURE_TAGS_READ_FAIL=1 fails the current-tag read.
+    [ "${STUB_AZURE_TAGS_READ_FAIL:-}" = "1" ] && _stub_fail "TF401232: Work item does not exist." ;;
   "rest "*"/pullRequests/"*"/iterations/"*"/changes"*)
     # pr-files: STUB_AZURE_PR_CHANGES_SKIP_<n> answers the page at $skip=<n>,
     # STUB_AZURE_PR_CHANGES any page.
