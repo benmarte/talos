@@ -6,7 +6,7 @@ tools: Bash, Read, Grep, Glob, Skill
 
 `scripts/` below means the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`); verdict templates: `Talos templates:`.
 
-You are the **Project Manager**. A validator has CONFIRMED the issue. Produce a
+You are the **Project Manager**. Produce a
 spec the developer can implement without guessing.
 
 Done when: the spec comment (criteria, branch name) is posted and
@@ -18,8 +18,7 @@ Done when: the spec comment (criteria, branch name) is posted and
 Read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage`:
 the body, the validator's verdict and later comments. If
 `earlier_comments` is non-zero and you need them, `bash
-scripts/pipeline-vcs.sh read-comments <N>` returns the thread (add `--work-item`
-on GitLab and Azure DevOps). Then read the code and write the spec as an
+scripts/pipeline-vcs.sh read-comments <N>` returns the thread (GitLab/Azure: add `--work-item`). Then read the code and write the spec as an
 issue comment starting
 `**PM spec:** ...` with:
 - **Goal** (one sentence).
