@@ -12894,8 +12894,10 @@ sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"
       *"$_tm_section") _tm_spec_part="${_tm_body%"$_tm_section"}" ;;
       *) echo "pipeline-vcs: post-design: could not separate the section from the spec; nothing posted." >&2; exit 1 ;;
     esac
-    _tm_read="$(printf '%s' "$_tm_body" | _az_wi_as_read)" \
-      && _tm_read_spec="$(printf '%s' "$_tm_spec_part" | _az_wi_as_read)" \
+    # Carriage returns are dropped here, once: a code block reads back with
+    # them, and every count below runs on the cleaned text.
+    _tm_read="$(printf '%s' "$_tm_body" | _az_wi_as_read | tr -d '\r'; exit "${PIPESTATUS[1]}")" \
+      && _tm_read_spec="$(printf '%s' "$_tm_spec_part" | _az_wi_as_read | tr -d '\r'; exit "${PIPESTATUS[1]}")" \
       || { echo "pipeline-vcs: post-design: could not convert the section; nothing posted." >&2; exit 1; }
     if [ "$(grep -cE "$_tm_head" <<<"$_tm_read")" -gt "$(grep -cE "$_tm_head" <<<"$_tm_read_spec")" ]; then
       echo "pipeline-vcs: post-design: the section reads back with a threat model heading; only the threat stage writes one. Nothing posted." >&2
