@@ -260,6 +260,21 @@ findings_body "$SANDBOX/f.miss" reviewer "$SHA_MISSING"
 comments "owner1:$SANDBOX/f.miss"
 render_rr reviewer
 is_full "AC6 commit missing locally" commit-missing
+# #1652: a review reads whole files at the head, so the driver fetches it first.
+ORIGIN="$SANDBOX/origin.git"
+git init -q --bare "$ORIGIN"
+git clone -q "$REPO" "$SANDBOX/pusher"
+pg() { git -C "$SANDBOX/pusher" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+g remote add origin "$ORIGIN"
+for role in reviewer security adversarial; do
+  pg commit -q --allow-empty -m "remote-only $role"
+  new="$(pg rev-parse HEAD)"
+  pg push -q "$ORIGIN" HEAD:refs/pull/77/head
+  fixture
+  render "$role" --issue 468 --pr 77
+  assert_eq "0 commit" "$RC $(g cat-file -t "$new" 2>/dev/null)" "AC3 $role: the PR head is fetched before the review"
+done
+g remote remove origin
 fixture
 findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "mallory:$SANDBOX/f.a"

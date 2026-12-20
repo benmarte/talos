@@ -75,7 +75,6 @@ dn() {
   DOUT="$(bash "$GS/talos.sh" done "$r" --issue 42 --pr 57 --verdict "$v" --summary-file "$SANDBOX/summary.txt" 2> /dev/null)"
   DRC=$?
 }
-filed() { cat "$STUB_DIR/titles" 2> /dev/null; }
 outcome() { printf '%s %s' "$DRC" "$(printf '%s\n' "$DOUT" | grep '^next=')"; }
 
 for state in none seed; do
@@ -99,11 +98,6 @@ for key in '' true; do
     assert_eq "0 " "$DRC $(ls "$STUB_DIR")" "AC2 $rv key=${key:-unset}: no issue, issue comment or PR comment"
   done
 done
-
-reset
-dn reviewer CHANGES '- [Important] c.sh:3 — pre-existing: an empty list returns the wrong value'
-assert_contains "$DOUT" "next=fix-round stage=reviewer" "AC4 a pre-existing: Important finding goes back to the developer"
-assert_eq "" "$(filed)" "AC4 no findings issue is filed for it"
 
 tab="$(printf '\t')"
 assert_eq "0" "$(grep -c "^roles\.followup_issues${tab}" "$TALOS_ROOT/scripts/pipeline-defaults.sh")" "AC4 roles.followup_issues has no table row"

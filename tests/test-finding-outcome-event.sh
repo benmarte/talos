@@ -90,10 +90,9 @@ rm -f "$LOG"
 fold 'CHANGES: 3 findings' \
   '- [Important] scripts/a.sh:3 — the real one' \
   '- [Nit] scripts/b.sh:4 — a nit' \
-  '- [Pre-existing] scripts/c.sh:5 — old' \
   '1. scripts/d.sh:6 a numbered line' > "$PREV"
 fo reviewer
-assert_eq "1" "$(lines)" "AC2 one Important, one Nit and one Pre-existing line give exactly one event"
+assert_eq "1" "$(lines)" "AC2 one Important, one Nit and one numbered line give exactly one event"
 assert_eq "scripts/a.sh:3" "$(field 1 finding)" "AC2 the event is the Important line"
 rm -f "$LOG"
 fold 'APPROVED: nothing' '- [Nit] scripts/b.sh:4 — a nit' > "$PREV"

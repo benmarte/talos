@@ -23,6 +23,9 @@ for role in reviewer security adversarial; do
   assert_contains "$t" 'The first review of a PR reads every changed file in full' "AC3 $role: the first review reads whole files"
   assert_contains "$t" 'lists every finding in that one comment' "AC3 $role: and lists every finding at once"
   assert_contains "$t" 'starts its text `missed-earlier:`' "AC3 $role: a late finding on reviewed lines is marked"
+  assert_contains "$t" 'A defect this PR causes in another file is `Important`, cited on the changed line that causes it' "AC2 $role: breakage the PR causes elsewhere blocks"
+  assert_contains "$t" 'Judge a path with no file at the head (deleted, renamed away, submodule) from the diff' "AC3 $role: a deleted path does not stop the review"
+  assert_contains "$t" 'A head commit git lacks ends the stage `BLOCKED: environment:' "AC3 $role: a missing head is an environment fault"
 done
 
 for role in security adversarial; do
