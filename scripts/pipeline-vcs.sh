@@ -781,9 +781,11 @@
 #                                             stdin is exit 1, all before any call.
 #                                             Prints `edited pr=<n> body`. Journaled in the
 #                                             write log. --dry-run prints the planned call.
-#   mark-needs-owner <n> <text>              Park a pending owner decision on GitHub
+#   mark-needs-owner <n> <text> [--work-item] Park a pending owner decision
 #                    <n> --body-file <path|->  (#345, epic #333): post ONE comment on issue
-#                                             or PR <n> -- <text>, a blank line, then
+#                        [--work-item]        or PR <n> (gitlab/azure: the MR/PR, or with
+#                                             --work-item the issue / work item; github
+#                                             numbers both together) -- <text>, a blank line, then
 #                                             `<!-- talos:needs-owner -->` as the last
 #                                             line (no header; a text that already ends
 #                                             in that marker line is not marked twice) --
@@ -1852,7 +1854,9 @@ try:
     if isinstance(d, list):
         for i in d:
             if isinstance(i, dict) and isinstance(i.get("body"), str):
-                t = re.sub(r"<br\s*/?>|</(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|pre)>", "\n", i["body"][:cap], flags=re.I)
+                # A list item keeps its bullet: readers match `- ` lines (#1649).
+                t = re.sub(r"<li(?![A-Za-z0-9])[^<>]*>\s*(?:<p(?![A-Za-z0-9])[^<>]*>\s*)?", "\n- ", i["body"][:cap], flags=re.I)
+                t = re.sub(r"<br\s*/?>|</(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|pre)>", "\n", t, flags=re.I)
                 i["body"] = html.unescape(re.sub(r"<[^<>]*>", "", t))
 except Exception:
     sys.stdout.write(raw)
@@ -3277,7 +3281,11 @@ _vcs_shared_mark_needs_owner() {
     echo "pipeline-vcs: mark-needs-owner: the text is empty; nothing posted" >&2
     exit 1
   }
-  _mn_comments="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$_mn_n")" || {
+  # gitlab and azure number issues and MRs/PRs apart, so --work-item must reach
+  # the read too (#1649); github numbers them together.
+  local _mn_wi=()
+  case "$PROVIDER" in gitlab|azure) [ -z "$_TALOS_NEEDS_OWNER_WI" ] || _mn_wi=(--work-item) ;; esac
+  _mn_comments="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$_mn_n" ${_mn_wi[@]+"${_mn_wi[@]}"})" || {
     echo "pipeline-vcs: mark-needs-owner: could not read the comments of #$_mn_n; nothing posted" >&2
     exit 1
   }
@@ -8390,6 +8398,9 @@ EOF
   _gl_no_post_comment() { glab mr note "$1" --message "$2" $RARG; }
   _gl_no_label_add() { glab mr update "$1" --label "$_TALOS_NEEDS_OWNER_LABEL" $RARG; }
   _gl_no_label_remove() { glab mr update "$1" --unlabel "$_TALOS_NEEDS_OWNER_LABEL" $RARG; }
+  # The same two writes on issue <n> (mark-needs-owner --work-item, #1649).
+  _gl_no_post_issue_comment() { glab issue note "$1" --message "$2" $RARG; }
+  _gl_no_issue_label_add() { glab issue update "$1" --label "$_TALOS_NEEDS_OWNER_LABEL" $RARG; }
   # The open MRs carrying the label as the REST issues array list-needs-owner
   # collects: [{"number": <iid>, "state": "open", "labels": [{"name"}],
   # "pull_request": {}}]. Every page of the opened MRs filtered by the label,
@@ -9242,6 +9253,11 @@ open(out, "w").write(json.dumps(body))
       ;;
     mark-needs-owner)
       _gl_require_iid mark-needs-owner "${1:-}" || exit 1
+      if [ -n "$_TALOS_NEEDS_OWNER_WI" ]; then
+        [ "$DRY_RUN" = "true" ] && { echo "[dry-run] --work-item: glab api --paginate projects/$(_gl_api_project)/issues/$1/notes?per_page=100 (read-comments); unless the newest trusted marker note already has this body and is unanswered: glab issue note $1 --message <body>; glab issue update $1 --label $_TALOS_NEEDS_OWNER_LABEL"; return 0; }
+        _vcs_shared_mark_needs_owner "${1:-}" "${2-}" _gl_no_post_issue_comment _gl_no_issue_label_add _gl_current_user
+        return
+      fi
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api --paginate projects/$(_gl_api_project)/merge_requests/$1/notes?per_page=100 (read-comments); unless the newest trusted marker note already has this body and is unanswered: glab mr note $1 --message <body>; glab mr update $1 --label $_TALOS_NEEDS_OWNER_LABEL"; return 0; }
       _vcs_shared_mark_needs_owner "${1:-}" "${2-}" _gl_no_post_comment _gl_no_label_add _gl_current_user
       ;;
@@ -10465,6 +10481,10 @@ sys.stdout.write(json.load(open(sys.argv[1], encoding="utf-8"))["body"])
     rm -f "$_la_tf"
     return "$_la_rc"
   }
+  # The tag on work item <n> (mark-needs-owner --work-item, #1649).
+  _az_no_issue_label_add() {
+    bash "$SCRIPT_DIR/pipeline-vcs.sh" label-issue "$1" --add "$_TALOS_NEEDS_OWNER_LABEL" >/dev/null
+  }
   # Remove the label from PR <pr> by its id (ADO rejects ':' in a URL path, as
   # label-pr works around). A label the PR does not carry is not an error; any
   # failed read or delete is.
@@ -11565,6 +11585,11 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       _vcs_shared_evidence_prune azure _az_ev_list _az_ev_state _az_ev_newest _az_ev_remove || exit 1
       ;;
     mark-needs-owner)
+      if [ -n "$_TALOS_NEEDS_OWNER_WI" ]; then
+        [ "$DRY_RUN" = "true" ] && { echo "[dry-run] --work-item: az rest GET .../workItems/$1/comments (read-comments); unless the newest trusted marker comment already has this body and is unanswered: POST .../workItems/$1/comments; add the tag $_TALOS_NEEDS_OWNER_LABEL to work item $1"; return 0; }
+        _vcs_shared_mark_needs_owner "${1:-}" "${2-}" _azure_post_comment _az_no_issue_label_add _az_user_login
+        return
+      fi
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] az rest GET .../pullRequests/$1/threads (read-comments); unless the newest trusted marker comment already has this body and is unanswered: POST .../pullRequests/$1/threads; POST .../pullRequests/$1/labels ($_TALOS_NEEDS_OWNER_LABEL)"; return 0; }
       _vcs_shared_mark_needs_owner "${1:-}" "${2-}" _az_no_post_comment _az_no_label_add _az_user_login
       ;;
@@ -12803,6 +12828,12 @@ _TALOS_NO_COMMENT=""
 if [ "$VERB" = close-issue ] && [ "${#ARGS[@]}" -eq 2 ] && [ "${ARGS[1]}" = "--no-comment" ]; then
   ARGS=("${ARGS[0]}")
   _TALOS_NO_COMMENT=1
+fi
+# `mark-needs-owner <n> ... --work-item` (#1649): <n> is an issue, not an MR/PR.
+_TALOS_NEEDS_OWNER_WI=""
+if [ "$VERB" = mark-needs-owner ] && [ "${#ARGS[@]}" -ge 3 ] && [ "${ARGS[${#ARGS[@]}-1]}" = "--work-item" ]; then
+  ARGS=("${ARGS[@]:0:${#ARGS[@]}-1}")
+  _TALOS_NEEDS_OWNER_WI=1
 fi
 case "$VERB" in
   approve-pr|close-issue|mark-needs-owner)

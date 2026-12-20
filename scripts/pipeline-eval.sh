@@ -19,8 +19,8 @@
 #               `pipeline-vcs.sh list-default-commits` and `list-regresses`; a
 #               failed read exits 1.
 #   add         A person confirms a case: snapshots `pipeline-vcs.sh diff-pr N` and
-#               the spec (the newest `**PM spec:**` comment of issue I, else the
-#               issue body) into <state>/eval/cases/<role>-pr<N>.json. Exit 2 when
+#               the spec (`view-issue I --spec`: the newest PM spec of a trusted
+#               author, else the issue body) into <state>/eval/cases/<role>-pr<N>.json. Exit 2 when
 #               --bug names a path that is not in the diff, an option is missing
 #               or has no value, or the case id exists.
 #   list        One row per case: id, role, kind, bug location, confirmed_by.
@@ -56,9 +56,8 @@ state="$(_talos_state_dir)" || {
 }
 log_path="$(_events_log_path)" || log_path=""
 repo="$(_talos_repo)"
-provider="$(cfg vcs.provider)"
 
-python3 -I - "$state" "$log_path" "$SCRIPT_DIR" "$repo" "$provider" "$@" <<'PYEOF'
+python3 -I - "$state" "$log_path" "$SCRIPT_DIR" "$repo" "$@" <<'PYEOF'
 import datetime
 import json
 import os
@@ -68,8 +67,8 @@ import string
 import subprocess
 import sys
 
-state, log_path, script_dir, repo, provider = sys.argv[1:6]
-args = sys.argv[6:]
+state, log_path, script_dir, repo = sys.argv[1:5]
+args = sys.argv[5:]
 sys.dont_write_bytecode = True  # no __pycache__ in the install
 sys.path.insert(0, script_dir)
 import talos_events
@@ -83,7 +82,6 @@ USAGE = """Usage: pipeline-eval.sh candidates
        pipeline-eval.sh list
        pipeline-eval.sh run [--role R] [--max-cases N] [--tolerance N]
        pipeline-eval.sh compare [--role R] [A B]"""
-LEAD = "**PM spec:**"
 FINDING = re.compile(r"- \[Important\] (\S+):(\d+) — (.*)")
 
 
@@ -188,14 +186,6 @@ def load_cases():
     return cases
 
 
-def is_pm_spec(body):
-    lines = [l.strip() for l in (body or "").splitlines() if l.strip()]
-    if not lines:
-        return False
-    return lines[0].startswith(LEAD) or (
-        len(lines) > 1 and lines[0].startswith("**Agent:**") and lines[1].startswith(LEAD))
-
-
 def diff_paths(diff):
     paths = set()
     for line in diff.splitlines():
@@ -229,19 +219,12 @@ def cmd_add(argv):
         die(1, "could not read the diff of PR #%d" % pr)
     if bug is not None and bug["file"] not in diff_paths(diff):
         die(2, "%s is not in the diff of PR #%d" % (bug["file"], pr))
-    # gitlab and azure number MRs/PRs apart: a bare id there names the MR/PR (#1642).
-    wi = ["--work-item"] if provider in ("gitlab", "azure") else []
-    comments = vcs_json("read-comments", str(issue), *wi)
-    if not isinstance(comments, dict) or not isinstance(comments.get("comments"), list):
-        die(1, "could not read the comments of issue #%d" % issue)
-    specs = [c for c in comments["comments"] if isinstance(c, dict) and is_pm_spec(c.get("body"))]
-    if specs:
-        spec = max(enumerate(specs), key=lambda p: (str(p[1].get("createdAt") or ""), p[0]))[1]["body"]
-    else:
-        info = vcs_json("view-issue", str(issue))
-        if not isinstance(info, dict):
-            die(1, "could not read issue #%d" % issue)
-        spec = info.get("body") or ""
+    # The one spec pick (#1649): the newest PM spec of a trusted author, else the body.
+    info = vcs_json("view-issue", str(issue), "--spec")
+    if not isinstance(info, dict):
+        die(1, "could not read issue #%d" % issue)
+    found = info.get("comments")
+    spec = (found[-1].get("body") if found else info.get("body")) or ""
     case = {
         "id": case_id, "repo": repo, "pr": pr, "issue": issue, "role": role,
         "kind": "bug" if bug else "clean", "bug": bug, "confirmed_by": who,
