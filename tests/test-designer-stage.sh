@@ -200,4 +200,37 @@ else
   fail "AC7 agents/designer.md is installed to ~/.talos/agents/designer.md"
 fi
 
+# ── AC9: on Azure the posted comment is read back and compared ───────────────
+# The built-in HTML converter is pinned (no pandoc, no markdown module), so the
+# round trip is the same on every machine.
+SHIM="$SANDBOX/shim"; mkdir -p "$SHIM"
+printf '#!/bin/bash\nexit 127\n' > "$SHIM/pandoc"
+cat > "$SHIM/python3" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = "-I" ] && [ "\${2:-}" = "-" ]; then
+  s="\$(cat)"; shift 2
+  exec "$(command -v python3)" -I -c "import sys; sys.modules['markdown'] = None"\$'\n'"\$s" "\$@"
+fi
+exec "$(command -v python3)" "\$@"
+EOF
+chmod +x "$SHIM/pandoc" "$SHIM/python3"
+printf '{"vcs": {"provider": "azure", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme", "project": "proj"}}}' > "$PIPELINE_CONFIG"
+export STUB_AZURE_STATE_DIR="$SANDBOX/az-state" STUB_AZURE_POST_AUTHOR=x STUB_AZURE_WI_COMMENTS='{"comments":[]}'
+mkdir -p "$STUB_AZURE_STATE_DIR"
+az_posts() { grep -c . "$STUB_AZURE_STATE_DIR/wi_posts" || true; }
+az_vcs() { ( PATH="$SHIM:$PATH"; bash "$VCS" "$@" ); }
+az_design() { printf '%s\n' "$1" | az_vcs post-design 22 --body-file - > /dev/null 2>"$ERR"; RC=$?; }
+AZ_DESIGN=$'## Design\nkind: flow\n```mermaid\nflowchart TD\n    a --> b\n```\nDrawn.'
+az_vcs comment-issue 22 $'**PM spec:** s\n\n- [ ] AC1 x (test)\n\n**Tests:** `tests/a.sh`' > /dev/null 2>&1
+az_design "$AZ_DESIGN"
+assert_eq_ctx "0:2" "$RC:$(az_posts)" "AC9 a read-back identical to what was posted keeps the comment" "$(cat "$ERR")"
+az_vcs comment-issue 22 $'**PM spec:** s <!-- open\n\n- [ ] AC1 x (test)\n\n**Tests:** `tests/a.sh`' > /dev/null 2>&1
+az_design "$AZ_DESIGN"
+assert_eq "1:3" "$RC:$(az_posts)" "AC9 a spec whose unclosed <!-- changes the read-back leaves no new comment"
+assert_eq "1:true" "$(wc -l < "$ERR" | tr -d ' '):$(grep -qE 'line [0-9]+' "$ERR" && echo true)" "AC9 the refusal is one stderr line naming the first differing line"
+az_vcs comment-issue 22 '**PM spec:** s' > /dev/null 2>&1
+STUB_AZURE_WI_MANGLE_FROM="Drawn." STUB_AZURE_WI_MANGLE_TO="Drawn!" az_design "$AZ_DESIGN"
+assert_eq "1:4" "$RC:$(az_posts)" "AC9 any read-back that differs is refused, whatever the difference"
+assert_contains "$(cat "$ERR")" "line 7" "AC9 the refusal names the line that differs"
+
 finish
