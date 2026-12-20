@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# test-llm-loop-followup-rule.sh -- the LLM playbook files review findings the
-# way the code driver does (#1272). `talos.sh done` files only a review's
-# `PRE-EXISTING:` lines (copied into its --summary-file), into
-# one findings issue per PR (#785, #1498); a review's `**Non-blocking notes:**` stay in its
-# comment. skills/pipeline/refs/llm-loop-stages.md and docs/reference.md's
+# test-llm-loop-followup-rule.sh -- the LLM playbook files no issue from a
+# review, as the code driver does (#1272): a review's `**Non-blocking notes:**`
+# and `**Outside this PR:**` lines stay in its comment.
+# skills/pipeline/refs/llm-loop-stages.md and docs/reference.md's
 # `| reviewer, security |` row must say the same, and the playbook ref must not
 # grow past its budget.
 #
@@ -49,10 +48,9 @@ elif ac == "AC2":
         sys.stderr.write("no line names Non-blocking notes\n")
         sys.exit(1)
     for l in lines:
-        for need in ("PRE-EXISTING:", "summary", "one findings issue per PR"):
-            if need not in l:
-                sys.stderr.write("the Non-blocking notes line lacks %r\n" % need)
-                sys.exit(1)
+        if "**Outside this PR:**" not in l or "PRE-EXISTING:" in l or "one findings issue per PR" in l:
+            sys.stderr.write("the Non-blocking notes line still files findings or omits Outside this PR\n")
+            sys.exit(1)
 elif ac == "AC4":
     rows = [l for l in text.splitlines() if l.startswith("| reviewer, security |")]
     if len(rows) != 1:
@@ -80,7 +78,7 @@ _check AC1 "$STAGES_MD"
 assert_exit_code 0 "$?" "AC1 llm-loop-stages.md pairs no Non-blocking notes sentence with a follow-up issue or create-issue"
 
 _check AC2 "$STAGES_MD"
-assert_exit_code 0 "$?" "AC2 llm-loop-stages.md keeps Non-blocking notes in the comment; only PRE-EXISTING: lines in the done summary are filed, one findings issue per PR"
+assert_exit_code 0 "$?" "AC2 llm-loop-stages.md keeps Non-blocking notes and Outside this PR lines in the comment; no findings issue"
 
 size="$(wc -c < "$STAGES_MD" | tr -d ' ')"
 [ "$size" -le "$STAGES_MAX_BYTES" ]

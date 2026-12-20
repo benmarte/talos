@@ -58,3 +58,7 @@ test-human-paths-786.sh
 test-docs-662-release-gaps.sh
 test-docs-667-prose-audit.sh
 test-docs-729-azure-verbs.sh
+
+# #1652: `done` files no review findings issue; the filer and its playbook rule are gone
+test-preexisting-findings-dedupe.sh
+test-llm-loop-summary-preexisting.sh

@@ -50,20 +50,34 @@ start from something the user already controls (their settings, config,
 checkout or shell), (b) loss or corruption of user data in normal use, (c)
 the change makes a gate, default or stage wrongly block, stop or bounce an
 ordinary repository's legitimate work under the default config, shown by a
-concrete repro, or (d) wrong behaviour on the PR's own changed lines shown by a
-repro, a spec violation, data loss or a silent failure; each says which. A
+concrete repro, or (d) wrong behaviour anywhere in a file the PR changes, on
+changed lines or not, shown by a repro, a spec violation, data loss, a silent
+failure or a gate that fails open; each says which. A
 vacuous test or unverified claim blocks only when what it leaves unproven is
 itself (a), (b) or (c). The rest go under a
 `**Non-blocking notes:**` line in the same comment. Notes alone are CLEAR
 (`post-approval`, notes in the body); the final message gives their count.
 
-**Finding tags:** each finding is `- [Important|Nit|Pre-existing] <path>:<line> — <text>`.
-`Important` = a finding that blocks by the severity rule; `Nit` = style, wording,
-naming or test-footprint only; `Pre-existing` = the defect is on lines the PR did
-not change. Only `Important` findings block and
-count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. A
-pattern is named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (filed as one issue).
+**Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+`Important` = a real defect anywhere in a file the PR changes, on changed lines
+or not, that blocks by the severity rule above. On lines the PR did not change its
+text starts `pre-existing:`.
+`Nit` = style, wording, naming or test-footprint only, and a `Nit` never blocks.
+Only `Important` findings block and count in `FINDINGS: <n>`; `Nit` goes under
+the notes line. A pattern is named once and lists every instance as
+`<path>:<line>`.
+
+**Outside this PR:** a defect in a file the PR does not change never blocks and
+is never filed: list it once, after your findings, under a
+`**Outside this PR:**` heading in your comment, as `<path>:<line> — <text>`.
+
+**First review complete:** The first review of a PR reads every changed file in
+full for those defects and lists every finding in that one comment. Read a file
+with `git show '<head>:<path>'` (`<head>` from `bash scripts/pipeline-vcs.sh
+pr-head <pr>`). A file that command cannot read ends the stage
+`BLOCKED: <head> is not readable here`. Never put a path holding a `'` in a
+command. A later review that blocks on a defect in lines
+an earlier review of this PR already saw starts its text `missed-earlier:`.
 
 Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue
 <issue-n> --spec`. IMPORTANT: never run `git checkout`, `git switch`, or

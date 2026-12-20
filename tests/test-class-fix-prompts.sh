@@ -2,7 +2,7 @@
 # test-class-fix-prompts.sh -- a fix covers the whole defect class: the
 # validator and PM search for every other site of a defect pattern, and the
 # reviewer blocks a PR that leaves the same defect at a sibling as an
-# `incomplete fix` instead of filing it as `Pre-existing`. Profile text only:
+# `incomplete fix`, even in a file the PR has not changed yet. Profile text only:
 # no GitHub write, no LLM call.
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -18,7 +18,7 @@ assert_contains "$VAL" 'a `Same defect elsewhere:` line' "AC2 validator verdict 
 assert_contains "$VAL" 'every provider block of `scripts/pipeline-vcs.sh`' "AC2 validator searches every provider block"
 
 assert_contains "$REV" 'its text starts `incomplete fix:`' "AC3 reviewer tags the finding incomplete fix"
-assert_contains "$REV" 'is `Important`, never `Pre-existing`' "AC3 reviewer makes a sibling with the same defect Important not Pre-existing"
+assert_contains "$REV" 'is `Important` even in a file the PR does not change yet' "AC3 reviewer makes a sibling with the same defect Important, not Outside this PR"
 assert_contains "$REV" 'unless the spec names why it is out of scope' "AC3 reviewer exempts a sibling the spec names as out of scope"
 
 finish

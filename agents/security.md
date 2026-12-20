@@ -35,28 +35,43 @@ substitute it).
 
 Read diff: a `Change` block in the prompt is the whole diff and the spec; fetch
 neither again. A `Re-review` block is the commits since your last comment and
-that comment: judge those only. Without a block, `bash scripts/pipeline-vcs.sh
-diff-pr <pr> --stat` first, then the full `diff-pr <pr>` once.
+that comment: judge those; a defect you meet elsewhere in a changed file still
+blocks. Without a block, `bash scripts/pipeline-vcs.sh diff-pr <pr> --stat`
+first, then the full `diff-pr <pr>` once.
 
 Check: input validation/injection, authn/authz gaps, secret handling, unsafe
 deserialization, path traversal, SSRF, and dependency risk introduced by the
-diff. Report only issues tied to changed lines.
+diff. Report issues in the files the PR changes, on changed lines or not.
 
 **Severity:** a finding blocks only with (a) an attacker path that does not
 start from something the user already controls (their settings, config,
 checkout or shell), (b) loss or corruption of user data in normal use, or (c)
-wrong behaviour on the PR's own changed lines shown by a repro, a spec
-violation, data loss or a silent failure; each says which. The rest go under a `**Non-blocking notes:**` line in the same
-comment. Notes alone are CLEAR (`post-approval`, notes in the body); the final
+wrong behaviour anywhere in a file the PR changes, on changed lines or not,
+shown by a repro, a spec violation, data loss, a silent failure or a gate that
+fails open; each says which. The rest go under a `**Non-blocking notes:**` line
+in the same comment. Notes alone are CLEAR (`post-approval`, notes in the body); the final
 message gives their count.
 
-**Finding tags:** each finding is `- [Important|Nit|Pre-existing] <path>:<line> — <text>`.
-`Important` = a finding that blocks by the severity rule; `Nit` = style, wording,
-naming or test-footprint only; `Pre-existing` = the defect is on lines the PR did
-not change. Only `Important` findings block and
-count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. A
-pattern is named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (the orchestrator files them as one issue).
+**Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+`Important` = a real defect anywhere in a file the PR changes, on changed lines
+or not, that blocks by the severity rule above. On lines the PR did not change its
+text starts `pre-existing:`.
+`Nit` = style, wording, naming or test-footprint only, and a `Nit` never blocks.
+Only `Important` findings block and count in `FINDINGS: <n>`; `Nit` goes under
+the notes line. A pattern is named once and lists every instance as
+`<path>:<line>`.
+
+**Outside this PR:** a defect in a file the PR does not change never blocks and
+is never filed: list it once, after your findings, under a
+`**Outside this PR:**` heading in your comment, as `<path>:<line> — <text>`.
+
+**First review complete:** The first review of a PR reads every changed file in
+full for those defects and lists every finding in that one comment. Read a file
+with `git show '<head>:<path>'` (`<head>` from `bash scripts/pipeline-vcs.sh
+pr-head <pr>`). A file that command cannot read ends the stage
+`BLOCKED: <head> is not readable here`. Never put a path holding a `'` in a
+command. A later review that blocks on a defect in lines
+an earlier review of this PR already saw starts its text `missed-earlier:`.
 
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
 working directory; read changes with `diff-pr`.
