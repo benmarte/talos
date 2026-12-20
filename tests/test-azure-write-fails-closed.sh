@@ -81,6 +81,19 @@ run none close-issue 5 "merged"
 assert_eq 0 "$rc" "AC5 close-issue exits 0 when both writes succeed"
 assert_contains "$log" "[work-item] [update] [--id] [5] [--state] [Done]" "AC5 the work item moves to the done state"
 assert_contains "$(printf '%s\n' "$log" | grep '^AZ BODY:')" '"value": "bug"' "AC5 the pipeline:* tags are stripped"
+
+# #1633: a failed tag strip or tag read is a failed close, and a label edit never
+# patches from a tag set it could not read.
+STUB_AZURE_WI_PATCH_FAIL=1 run none close-issue 5 "merged"
+assert_eq 1 "$rc" "AC3 close-issue exits non-zero when the tag strip fails"
+assert_contains "$err" "pipeline-vcs: close-issue:" "AC3 the failed strip is reported"
+STUB_AZURE_TAGS_READ_FAIL=1 run none close-issue 5 "merged"
+assert_eq 1 "$rc" "AC3 close-issue exits non-zero when the tag read fails"
+assert_contains "$err" "pipeline-vcs: close-issue:" "AC3 the failed read is reported"
+assert_contains "$log" "[work-item] [update]" "AC3 the read fails after the State update"
+STUB_AZURE_TAGS_READ_FAIL=1 run none label-issue 5 --remove pipeline:qa
+assert_eq 1 "$rc" "AC4 label-issue exits non-zero when the current-tag read fails"
+assert_not_contains "$log" "[patch]" "AC4 no json-patch drops the other tags"
 unset STUB_AZURE_WORKITEM_TAGS
 
 # Agile/CMMI: with board.azure_states.done unset the state is the team board's.

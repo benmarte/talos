@@ -47,6 +47,15 @@ assert_contains "$log" "issue close 5" "gitlab close-issue closes the issue"
 STUB_GITLAB_ISSUE_NOTE_FAIL=1 bash "$VCS" close-issue 5 "resolved" >/dev/null 2>&1; rc=$?
 assert_eq 1 "$rc" "AC1 gitlab close-issue exits non-zero when the note is not posted"
 assert_not_contains "$(cat "$GH_LOG")" "issue close 5" "AC1 gitlab close-issue leaves the issue open when the note fails"
+# #1633: a retried close adds no second note; an issue's notes are readable.
+: > "$GH_LOG"
+bash "$VCS" close-issue 5 --no-comment >/dev/null 2>&1; rc=$?
+log="$(cat "$GH_LOG")"
+assert_eq 0 "$rc" "AC6 gitlab close-issue --no-comment exits 0"
+assert_contains "$log" "issue close 5" "AC6 gitlab close-issue --no-comment closes the issue"
+assert_not_contains "$log" "issue note" "AC6 gitlab close-issue --no-comment posts no note"
+out="$(bash "$VCS" --dry-run read-comments 5 --work-item 2>&1)"
+assert_contains "$out" "/issues/5/notes" "AC11 gitlab read-comments --work-item reads the issue's notes, where the marker is"
 
 # create-pr → glab mr create --head ... --target-branch ...
 : > "$GH_LOG"
@@ -221,6 +230,37 @@ log="$(cat "$GH_LOG")"
 assert_contains "$log" "[--state] [Done]" "#298 azure close-issue defaults the terminal state to Done"
 assert_not_contains "$(printf '%s\n' "$log" | grep '^AZ BODY:')" "/fields/System.Tags" \
   "#298 azure close-issue skips the tag patch when no pipeline:* tag is set"
+
+# #1633: the `az devops configure` project keeps its inner spaces (only the ends
+# are trimmed) and is percent-encoded in URL paths.
+cat > talos.pipeline.json <<'EOF'
+{"vcs": {"provider": "azure", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/testorg"}}}
+EOF
+export STUB_AZURE_CONFIGURE_LIST='project = My Project  ' STUB_CURRENT_USER=bot
+export STUB_AZURE_WI_COMMENTS='{"comments":[]}'
+_1633_url="https://dev.azure.com/testorg/My%20Project"
+: > "$GH_LOG"
+bash "$VCS" close-issue 5 "merged" >/dev/null 2>&1; rc=$?
+log="$(cat "$GH_LOG")"
+assert_eq 0 "$rc" "AC1 azure close-issue exits 0 with a spaced default project"
+assert_contains "$log" "$_1633_url/_apis/wit/workItems/5/comments" "AC1 the comment URL encodes the project"
+assert_not_contains "$log" "/MyProject/" "AC1 the space is not removed"
+out="$(bash "$VCS" record-attempt 5 developer 2>&1)"
+assert_contains "$out" "$_1633_url/_workitems/edit/5" "AC1 record-attempt prints the encoded web URL"
+: > "$GH_LOG"
+bash "$VCS" read-comments 5 --work-item >/dev/null 2>&1
+bash "$VCS" label-pr 7 --add qa:pass >/dev/null 2>&1
+log="$(cat "$GH_LOG")"
+assert_contains "$log" "$_1633_url/_apis/wit/workItems/5/comments" "AC2 the work-item comment read encodes the project"
+assert_contains "$log" "$_1633_url/_apis/git/repositories/widget/pullRequests/7/labels" "AC2 a Git REST verb encodes the project"
+: > "$GH_LOG"
+STUB_AZURE_WORKITEM_TAGS="bug; pipeline:qa" bash "$VCS" close-issue 5 --no-comment >/dev/null 2>&1; rc=$?
+log="$(cat "$GH_LOG")"
+assert_eq 0 "$rc" "AC6 azure close-issue --no-comment exits 0"
+assert_contains "$log" "[work-item] [update] [--id] [5] [--state] [Done]" "AC6 azure close-issue --no-comment sets the done State"
+assert_contains "$(printf '%s\n' "$log" | grep '^AZ BODY:')" '"value": "bug"' "AC6 azure close-issue --no-comment strips the pipeline:* tags"
+assert_not_contains "$log" "/comments" "AC6 azure close-issue --no-comment posts no comment"
+unset STUB_AZURE_CONFIGURE_LIST STUB_CURRENT_USER STUB_AZURE_WI_COMMENTS
 
 # Restore config without org_url for remaining tests
 cat > talos.pipeline.json <<'EOF'

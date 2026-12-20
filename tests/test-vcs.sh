@@ -32,6 +32,9 @@ assert_contains "$out" "POST repos/acme/widget/issues/9/comments" "comment-pr us
 
 out="$(bash "$VCS" --dry-run close-issue 5 "resolved")"
 assert_contains "$out" "PATCH repos/acme/widget/issues/5 state=closed" "close-issue closes after commenting"
+out="$(bash "$VCS" --dry-run close-issue 5 --no-comment)"
+assert_contains "$out" "PATCH repos/acme/widget/issues/5 state=closed" "AC5 close-issue --no-comment prints the state PATCH"
+assert_not_contains "$out" "/comments" "AC5 close-issue --no-comment prints no comments POST"
 
 # Real-run against the stub: verify gh receives the calls
 bash "$VCS" comment-issue 5 "findings body" >/dev/null 2>&1
@@ -861,6 +864,11 @@ assert_eq "$_449_cr_open" "$(bash "$VCS" list-issues)" "#449 file: a CRLF commen
 bash "$VCS" close-issue 3 "$(printf 'done\r- [ ] cr follow-up\r- [x] cr tick')" >/dev/null
 assert_eq "$_449_cr_before" "$(_449_cr_boxes)" "#449 file: a lone CR in a close-issue note adds no plan item"
 assert_contains "$(cat plan.md)" '- \[ ] cr follow-up' "#449 file: the close note's lone-CR line is kept, escaped"
+_1633_id="$(bash "$VCS" create-issue "Close without a note" "$SANDBOX/body.md")"
+_1633_notes="$(grep -c 'resolved:' plan.md)"
+bash "$VCS" close-issue "$_1633_id" --no-comment >/dev/null
+assert_contains "$(cat plan.md)" "- [x] Close without a note" "AC5 file: close-issue --no-comment ticks the box"
+assert_eq "$_1633_notes" "$(grep -c 'resolved:' plan.md)" "AC5 file: and appends no resolved: note"
 
 out="$(bash "$VCS" create-pr branch t body 2>&1)"; rc=$?
 assert_eq "0" "$rc" "file: create-pr is a safe no-op"

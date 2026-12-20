@@ -168,6 +168,7 @@
 #                                             [a-z0-9-]+. No provider call.
 #   close-issue <n> <body>                    Close issue with a comment
 #               <n> --body-file <path|->      ...or read the comment from a file / stdin
+#               <n> --no-comment              ...or close without a comment (a retry)
 #   label-issue <n> [--add <l>] [--remove <l>]  Add/remove labels
 #   check-epic-acceptance <n>                 Scan issue <n>'s body for unticked
 #                                             "- [ ] " checklist boxes. Exits 0
@@ -7040,8 +7041,15 @@ print(json.dumps({
     close-issue)
       local n="$1" body="${2:-resolved}"
       _gh_num "$verb" issue "$n"
-      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] POST $_GH_API/issues/$n/comments body=$body; PATCH $_GH_API/issues/$n state=closed"; return 0; }
-      _gh_post_comment "$n" "$body" >/dev/null
+      if [ "$DRY_RUN" = "true" ]; then
+        if [ -n "$_TALOS_NO_COMMENT" ]; then
+          echo "[dry-run] PATCH $_GH_API/issues/$n state=closed (--no-comment)"
+        else
+          echo "[dry-run] POST $_GH_API/issues/$n/comments body=$body; PATCH $_GH_API/issues/$n state=closed"
+        fi
+        return 0
+      fi
+      [ -n "$_TALOS_NO_COMMENT" ] || _gh_post_comment "$n" "$body" >/dev/null
       _gh_req PATCH "$_GH_API/issues/$n" '{"state":"closed"}' >/dev/null || exit 1
       echo "Closed issue #$n"
       ;;
@@ -8784,11 +8792,15 @@ print(json.dumps(d))
       _run glab issue note "$n" --message "$body" $RARG
       ;;
     close-issue)
-      local n="$1" body="$2"
+      local n="$1"
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] glab issue note $n --message <body> && glab issue close $n $RARG"
+        if [ -n "$_TALOS_NO_COMMENT" ]; then
+          echo "[dry-run] glab issue close $n $RARG (--no-comment)"
+        else
+          echo "[dry-run] glab issue note $n --message <body> && glab issue close $n $RARG"
+        fi
       else
-        glab issue note "$n" --message "$body" $RARG \
+        [ -n "$_TALOS_NO_COMMENT" ] || glab issue note "$n" --message "$2" $RARG \
           || { echo "pipeline-vcs: close-issue: comment on issue #$n was not posted; issue left open" >&2; return 1; }
         glab issue close "$n" $RARG
       fi
@@ -8903,17 +8915,19 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       ;;
     read-comments)
       # read-comments <iid> (#736): every note of the MR as {"comments": [...]},
-      # the shared reader behind post-approval's duplicate check. Fail-closed:
-      # nothing on stdout and exit 1 on any failure. An issue's notes are read
-      # by view-issue and read-attempt, so the id kind is the caller's.
-      local n="${1:-}"
+      # the shared reader behind post-approval's duplicate check. With
+      # --work-item (#1633, as azure) the id is an issue and its notes are read
+      # (post-merge's markers). Fail-closed: nothing on stdout and exit 1 on any
+      # failure.
+      local n="${1:-}" _rc_kind=merge_requests
+      [ "${2:-}" = "--work-item" ] && _rc_kind=issues
       [ -z "$n" ] && { echo "pipeline-vcs: read-comments: missing MR number" >&2; exit 1; }
       _gl_require_iid read-comments "$n" || exit 1
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] glab api --paginate projects/$(_gl_api_project)/merge_requests/$n/notes?per_page=100&order_by=created_at&sort=asc"
+        echo "[dry-run] glab api --paginate projects/$(_gl_api_project)/$_rc_kind/$n/notes?per_page=100&order_by=created_at&sort=asc"
         return 0
       fi
-      _gl_notes merge_requests "$n" || { echo "pipeline-vcs: read-comments: could not fetch MR !$n notes" >&2; exit 1; }
+      _gl_notes "$_rc_kind" "$n" || { echo "pipeline-vcs: read-comments: could not fetch the $_rc_kind #$n notes" >&2; exit 1; }
       ;;
     read-attempt)
       # read-attempt <issue> (#736): as github, from the issue's notes.
@@ -9531,6 +9545,22 @@ print(p.get("id") or "")
 #     az devops configure --defaults organization=<org_url> project=<project>
 #   Or set vcs.azure.org_url + vcs.azure.project in talos.pipeline.json
 # ─────────────────────────────────────────────────────────────────────────────
+# The ADO project name as `az` takes it: vcs.azure.project, else the `az devops
+# configure` default with only its ends trimmed (a name may hold spaces, #1633).
+# Returns non-zero when neither is set.
+_azure_project() {
+  local p="$AZURE_PROJECT"
+  [ -n "$p" ] || p="$(az devops configure --list 2>/dev/null \
+    | sed -n '/^project[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*$//;p;}')"
+  [ -n "$p" ] && printf '%s\n' "$p"
+}
+
+# The same name percent-encoded, for a URL path segment only.
+_azure_project_path() {
+  local p
+  p="$(_azure_project)" && _gh_urlenc "$p"
+}
+
 # Post a comment to an Azure DevOps work item. `az boards work-item comment add`
 # does not exist in the azure-devops extension, so use the REST comments endpoint
 # via `az rest` (needs an absolute org URL + project name). Prints nothing on
@@ -9542,9 +9572,9 @@ _azure_post_comment() {
   # Work-item comments render HTML (unlike PR threads) — convert markdown bodies.
   body="$(_md_to_html "$body")" \
     || { echo "pipeline-vcs: azure comment: could not convert the body to HTML; nothing posted" >&2; return 1; }
-  local base_org="$AZURE_ORG" proj="$AZURE_PROJECT"
+  local base_org="$AZURE_ORG" proj
   [ -z "$base_org" ] && base_org="$(az devops configure --list 2>/dev/null | awk -F'= *' '/^organization/{print $2}' | tr -d '[:space:]')"
-  [ -z "$proj" ]     && proj="$(az devops configure --list 2>/dev/null | awk -F'= *' '/^project/{print $2}' | tr -d '[:space:]')"
+  proj="$(_azure_project_path)"
   if [ -z "$base_org" ] || [ -z "$proj" ]; then
     echo "pipeline-vcs: azure comment needs an org URL + project — set vcs.azure.org_url and vcs.azure.project" >&2
     return 1
@@ -9580,11 +9610,10 @@ _azure_org() {
 # Returns non-zero if org/project/repo can't be resolved. Used by the PR verbs
 # that az has no command for (labels, comment threads) — reached via `az rest`.
 _azure_git_base() {
-  local base_org proj="$AZURE_PROJECT" repo="$AZURE_REPO"
-  [ -z "$proj" ]     && proj="$(az devops configure --list 2>/dev/null | awk -F'= *' '/^project/{print $2}' | tr -d '[:space:]')"
+  local base_org proj repo="$AZURE_REPO"
   [ -z "$repo" ] && return 1
   base_org="$(_azure_org)" || return 1
-  [ -z "$proj" ] && return 1
+  proj="$(_azure_project_path)" || return 1
   echo "$base_org/$proj/_apis/git/repositories/$repo"
 }
 ADO_RESOURCE="499b84ac-1321-427f-aa17-267ca6975798"  # Azure DevOps AAD app id (az rest --resource)
@@ -10513,8 +10542,7 @@ json.dump([{"number": int(p["pullRequestId"]), "state": "open", "labels": labels
   _az_wi_comments_obj() {
     local _wb _wp _url _page _tok="" _toks=" " _pages="" _i=0
     _wb="$(_azure_org)" || _wb=""
-    _wp="$AZURE_PROJECT"
-    [ -z "$_wp" ] && _wp="$(az devops configure --list 2>/dev/null | awk -F'= *' '/^project/{print $2}' | tr -d '[:space:]')"
+    _wp="$(_azure_project_path)" || _wp=""
     if [ -z "$_wb" ] || [ -z "$_wp" ]; then
       echo "pipeline-vcs: $VERB: needs org/project (vcs.azure.org_url, vcs.azure.project)" >&2
       return 1
@@ -10946,8 +10974,8 @@ print(json.dumps(d))
       _azure_post_comment "$1" "$2"
       ;;
     close-issue)
-      local n="$1" body="$2"
-      _azure_post_comment "$n" "$body" || return 1
+      local n="$1"
+      [ -n "$_TALOS_NO_COMMENT" ] || _azure_post_comment "$n" "$2" || return 1
       # #298: honour the process's terminal state (e.g. "Closed" on Agile/
       # CMMI), resolved as pipeline-status.sh resolves "Done": the config key,
       # else the team board's column, else the default. A dry run reads no board.
@@ -10956,6 +10984,7 @@ print(json.dumps(d))
         || done_state="$(bash "$SCRIPT_DIR/pipeline-status.sh" --state-only "$n" Done)"
       [ -n "$done_state" ] || done_state="$(cfg board.azure_states.done)"
       if [ "$DRY_RUN" = "true" ]; then
+        [ -z "$_TALOS_NO_COMMENT" ] || echo "[dry-run] close-issue $n: --no-comment, no comment posted"
         echo "[dry-run] az boards work-item update --id $n --state $done_state $ORG_ARG"
       else
         az boards work-item update --id "$n" --state "$done_state" $ORG_ARG --output none || return 1
@@ -10963,13 +10992,18 @@ print(json.dumps(d))
       # A Done work item stays "open" on the board with its tags, so strip
       # every pipeline:* tag or the next run treats it as in flight. Goes
       # through label-issue's json-patch replace (--fields only appends).
-      local tag stale_tags=()
+      local tags tag stale_tags=()
+      tags="$(az boards work-item show --id "$n" $ORG_ARG \
+        --query fields.\"System.Tags\" -o tsv 2>/dev/null)" \
+        || { echo "pipeline-vcs: close-issue: could not read the tags of work item #$n; pipeline:* tags not stripped" >&2; return 1; }
       while IFS= read -r tag; do
         tag="${tag#"${tag%%[![:space:]]*}"}"
         case "$tag" in pipeline:*) stale_tags+=(--remove "$tag") ;; esac
-      done < <(az boards work-item show --id "$n" $ORG_ARG \
-        --query fields.\"System.Tags\" -o tsv 2>/dev/null | tr ';' '\n')
-      [ ${#stale_tags[@]} -gt 0 ] && _azure label-issue "$n" "${stale_tags[@]}"
+      done < <(printf '%s\n' "$tags" | tr ';' '\n')
+      if [ ${#stale_tags[@]} -gt 0 ]; then
+        _azure label-issue "$n" "${stale_tags[@]}" \
+          || { echo "pipeline-vcs: close-issue: could not strip the pipeline:* tags of work item #$n" >&2; return 1; }
+      fi
       return 0
       ;;
     label-issue)
@@ -10995,7 +11029,8 @@ print(json.dumps(d))
       # Fetch current tags
       local current_tags
       current_tags="$(az boards work-item show --id "$n" $ORG_ARG \
-        --query fields.\"System.Tags\" -o tsv 2>/dev/null || echo "")"
+        --query fields.\"System.Tags\" -o tsv 2>/dev/null)" \
+        || { echo "pipeline-vcs: azure label-issue: could not read the tags of work item #$n; no tag changed" >&2; return 1; }
       python3 -I - "$n" "$current_tags" "$ADD_LABELS" "$REMOVE_LABELS" \
         "$DRY_RUN" "$base_org" <<'PYEOF'
 import json, os, subprocess, sys, tempfile
@@ -12180,7 +12215,7 @@ PYEOF
       ;;
     *)
       # Delegate to Python for all file-mutation verbs
-      FILE_PATH="$FILE_PATH" python3 -I - "$verb" $DRY_RUN_FLAG "$@" <<'PYEOF'
+      FILE_PATH="$FILE_PATH" NO_COMMENT="${_TALOS_NO_COMMENT:-}" python3 -I - "$verb" $DRY_RUN_FLAG "$@" <<'PYEOF'
 import sys, re, os, json, shutil, tempfile
 
 verb = sys.argv[1]
@@ -12376,12 +12411,13 @@ elif verb == 'close-issue':
     lines[item['line_idx']] = lines[item['line_idx']].replace('- [ ]', '- [x]', 1)
     # Append resolution note
     item_indent = len(lines[item['line_idx']]) - len(lines[item['line_idx']].lstrip())
-    note_lines = detail_lines_for(' ' * (item_indent + 2), f'resolved: {body}')
-    note_line = note_lines[0]
+    # --no-comment (#1633): tick the box, add no note.
+    note_lines = [] if os.environ.get('NO_COMMENT') else detail_lines_for(' ' * (item_indent + 2), f'resolved: {body}')
     insert_after = item['detail_lines'][-1][0] if item['detail_lines'] else item['line_idx']
     lines[insert_after + 1:insert_after + 1] = note_lines
     if dry_run:
-        print(f"[dry-run] would close item #{n} in {plan_path} and append: {note_line}")
+        appended = f" and append: {note_lines[0]}" if note_lines else " (--no-comment)"
+        print(f"[dry-run] would close item #{n} in {plan_path}{appended}")
     else:
         save_file('\n'.join(lines))
         print(f"Closed item #{n}")
@@ -12759,6 +12795,13 @@ fi
 # `<n> <body>` form is unchanged. The comment-issue / comment-pr block above is
 # not folded into this one: it interleaves the same caps with the placeholder
 # scan.
+# `close-issue <n> --no-comment` (#1633), a retried close: parsed here too, so
+# every provider sees _TALOS_NO_COMMENT and skips its comment step.
+_TALOS_NO_COMMENT=""
+if [ "$VERB" = close-issue ] && [ "${#ARGS[@]}" -eq 2 ] && [ "${ARGS[1]}" = "--no-comment" ]; then
+  ARGS=("${ARGS[0]}")
+  _TALOS_NO_COMMENT=1
+fi
 case "$VERB" in
   approve-pr|close-issue|mark-needs-owner)
     if [ "${#ARGS[@]}" -ge 3 ] && [ "${ARGS[1]}" = "--body-file" ]; then
