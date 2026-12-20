@@ -96,7 +96,7 @@ CFG=""
 # The list install.sh reads must hold every role profile as it is now.
 eval "$(grep '^TALOS_AGENT_ROLES=' "$TALOS_ROOT/install.sh")"
 for role in ${TALOS_AGENT_ROLES:?}; do
-  line="$role $(git hash-object --no-filters "$TALOS_ROOT/agents/$role.md" | cut -c1-12)"
+  line="$role $(GIT_DIR=/dev/null git hash-object --no-filters --stdin < "$TALOS_ROOT/agents/$role.md" | cut -c1-12)"
   LABEL="AC3 agents/shipped-hashes.txt has the line: $line"; check grep -qxF "$line" "$TALOS_ROOT/agents/shipped-hashes.txt"
 done
 

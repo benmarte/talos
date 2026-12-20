@@ -985,7 +985,8 @@ CLAUDE_AGENT_LEGACY=" "
 # listed in agents/shipped-hashes.txt. No list or no git: not shipped.
 claude_agent_shipped() {
   local hash
-  hash="$(git hash-object --no-filters -- "$1" 2>/dev/null)" || return 1
+  # GIT_DIR=/dev/null: the caller's repository may use SHA-256 object names.
+  hash="$(GIT_DIR=/dev/null git hash-object --no-filters --stdin < "$1" 2>/dev/null)" || return 1
   grep -qxF "$2 ${hash:0:12}" "$SRC/agents/shipped-hashes.txt" 2>/dev/null
 }
 
