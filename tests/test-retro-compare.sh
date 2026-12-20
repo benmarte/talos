@@ -127,6 +127,9 @@ provider '[{"subject": "Revert \"feat: x (#11)\"", "date": "2026-11-21"}]' '[]'
 blocks
 assert_eq "retro-compare: #100 gates.reviewer.blocks 1.0 -> 0.2: no difference (reverts or fix-forwards rose)" "$(compares)" "AC2 fewer blocks with more reverts is not better"
 assert_eq '["no difference", null]:0' "$(compared 100):$(creates)" "AC2 it is recorded, and nothing is filed"
+provider '[{"subject": "Revert \"feat: x (#11)\" (#25)", "date": "2026-11-21"}]' '[]'
+blocks
+assert_contains "$(compares)" "no difference (reverts or fix-forwards rose)" "AC2 a squash-merged revert of PR 11 counts against 11, not its own PR 25"
 provider '[]' '[{"regresses": 12, "date": "2026-11-21"}]'
 blocks
 assert_contains "$(compares)" "no difference (reverts or fix-forwards rose)" "AC2 fewer blocks with more fix-forwards is not better"

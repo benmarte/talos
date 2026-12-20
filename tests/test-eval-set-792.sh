@@ -252,7 +252,7 @@ ev compare --role reviewer 20261001T000000000000Z-reviewer.json 20261002T0000000
 assert_eq "0" "$RC" "AC11 two named runs"
 
 # ── AC12 ─────────────────────────────────────────────────────────────────────
-for pr in 11 12 40 41 42; do
+for pr in 11 12 40 41 42 43; do
   printf '{"event": "merged", "role": "orchestrator", "issue": 5, "pr": %s, "repo": "acme/widget", "ts": "2026-10-10T00:00:00Z"}\n' "$pr"
 done > "$SANDBOX/.git/talos/events.jsonl"
 cat > "$FIX/commits" <<'JSON'
@@ -271,7 +271,7 @@ assert_eq "0" "$RC" "AC12 candidates exits 0"
 assert_eq "list-default-commits --since 2026-10-10
 list-regresses --since 2026-10-10" "$(cat "$EVAL_VCS_LOG")" "AC12 both provider reads are bounded by the earliest merged day"
 assert_eq "40	revert
-41	fix-forward" "$OUT" "AC12 reverted and fixed-forward merged PRs, PRs in a case skipped, others ignored"
+41	fix-forward" "$OUT" "AC3 AC12 the squash-merged revert of 40 names 40, not its own PR 43; PRs in a case skipped, others ignored"
 mv "$FIX/regresses" "$FIX/regresses.keep"
 ev candidates
 assert_eq "1" "$RC" "AC12 a failed provider read exits 1"
