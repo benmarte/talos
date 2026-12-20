@@ -44,7 +44,8 @@ done
 export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
 # cfg <roles.designer true|false|-> [<pipeline object>]
 cfg() {
-  local _d="" _p="${2:-{\}}"
+  local _d="" _p="${2:-}"
+  [ -n "$_p" ] || _p='{}'
   [ "$1" = "-" ] || _d=", \"designer\": $1"
   printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "comments": {"enabled": false}, "issues": {"max_parallel": 4}, "roles": {"validator": true, "planner": false, "pm": true, "pm_skip_when_spec_present": false%s}, "pipeline": %s}' \
     "$_d" "$_p" > "$PIPELINE_CONFIG"

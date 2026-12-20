@@ -108,8 +108,9 @@
 #                                             shape, but comments is at most the one
 #                                             latest comment whose body starts with
 #                                             "**PM spec:**" (or has it right under
-#                                             the pm or threat stage header; #645,
-#                                             #1088). That prefix alone decides:
+#                                             the pm, threat or designer stage
+#                                             header; #645, #1088). That prefix
+#                                             alone decides:
 #                                             a spec that quotes a "<!-- talos:" marker
 #                                             is still the spec (#610). Every other
 #                                             comment (marker comments, "**Agent:**"
@@ -157,6 +158,8 @@
 #                                             apply to the combined comment. github,
 #                                             github-api, gitlab, azure; file mode
 #                                             exits 2.
+#   post-design <n> --body-file <path|->      (#1658) The same for the designer
+#                                             stage's `## Design` section.
 #   draft-append <name> --body-file -         (#1089) Append stdin to
 #                                             .talos/drafts/<name>.md in the
 #                                             checkout and print
@@ -2150,16 +2153,16 @@ json.dump({'comments': comments}, sys.stdout)
 
 # ── PM spec comment test (#645), shared by both filters below ────────────────
 # _vi_spec_headers prints the stage headers a spec comment may sit under, one a
-# line: comments.header with {role} replaced by pm, then by threat (empty lines
-# when the key is empty). Both stages post the spec, and their prompts once
-# handed them that header (#645, #1088), so a spec posted under it must be
-# found: a body is a spec when its first non-blank line starts "**PM spec:**",
+# line: comments.header with {role} replaced by pm, by threat, then by designer
+# (empty lines when the key is empty). Each of them posts the spec, and the pm
+# and threat prompts once handed them that header (#645, #1088), so a spec
+# posted under it must be found: a body is a spec when its first non-blank line starts "**PM spec:**",
 # or is exactly one of those headers and the next non-blank line starts
 # "**PM spec:**". Nothing else may come before the spec prefix.
 _vi_spec_headers() {
   local _h
   _h="$(cfg comments.header 2>/dev/null)" || _h=""
-  printf '%s\n%s' "${_h//\{role\}/pm}" "${_h//\{role\}/threat}"
+  printf '%s\n%s\n%s' "${_h//\{role\}/pm}" "${_h//\{role\}/threat}" "${_h//\{role\}/designer}"
 }
 # _vi_trust_load <resolver-cmd> [args...] (#847)
 #   Resolves the trust inputs exactly as each adapter's read-attempt does
@@ -2521,7 +2524,7 @@ _vcs_shared_contract_env() {
   if [ -f "${SCRIPT_DIR:-}/pipeline-contract.sh" ]; then
     . "$SCRIPT_DIR/pipeline-contract.sh"
   elif [ "${TALOS_ROLES+set}" != "set" ]; then
-    TALOS_ROLES=(developer qa reviewer security docs validator pm orchestrator planner threat)
+    TALOS_ROLES=(developer qa reviewer security docs validator pm orchestrator planner threat designer)
     TALOS_APPROVAL_ROLES=(qa reviewer security docs)
     TALOS_APPROVAL_LABELS=("qa:pass|" "review:approved|" "security:approved|" "docs:done|")
   fi
@@ -3695,7 +3698,7 @@ _vcs_attempt_message() {
     return 0
   fi
 
-  case "$stage" in pm | threat) spec="The spec for this issue" ;; esac
+  case "$stage" in pm | threat | designer) spec="The spec for this issue" ;; esac
   where="Read the newest comments on this issue, fix what they name,"
   if [ "$total" -ge "$max_total" ]; then
     sent="The $stage stage failed"
@@ -3705,10 +3708,13 @@ _vcs_attempt_message() {
     sent="The $stage stage failed $count times"
     [ -z "$spec" ] || sent="$spec still can't be used after $count tries"
     printf '**%s, %s** %s %s %s' "$sent" "$stopped" "$at_stage" "$where" "$resume"
-  elif [ "$stage" = threat ]; then
-    # Nothing is dispatched again on the same spec: `next` stops threat-unresolved.
-    printf "**%s can't be used yet (try %s of %s).** It has no threat model, so Talos waits for the spec to change. Add a %s## Threat model%s section to the spec, then run Talos again." \
-      "$spec" "$count" "$max_count" "$bt" "$bt"
+  elif [ "$stage" = threat ] || [ "$stage" = designer ]; then
+    # Nothing is dispatched again on the same spec: `next` stops
+    # threat-unresolved or design-unresolved.
+    local missing="threat model" heading="## Threat model"
+    [ "$stage" != designer ] || { missing="design"; heading="## Design"; }
+    printf "**%s can't be used yet (try %s of %s).** It has no %s, so Talos waits for the spec to change. Add a %s%s%s section to the spec, then run Talos again." \
+      "$spec" "$count" "$max_count" "$missing" "$bt" "$heading" "$bt"
   elif [ -n "$spec" ]; then
     printf "**%s can't be used yet (try %s of %s).** Talos is asking for a new one, %s" "$spec" "$count" "$max_count" "$quiet"
   else
@@ -12776,18 +12782,20 @@ sys.exit(4 if len(raw) > int(sys.argv[2]) else 0)
 # the one `view-issue --spec` keeps, from its "**PM spec:**" line (a stage header
 # above it is left out), unchanged but for its line endings: CRLF and lone CR
 # become LF in it and in the section (#1099). The combined body then goes through
-# the provider's own comment-issue.
-if [ "$VERB" = "post-threat-model" ]; then
+# the provider's own comment-issue. post-design (#1658) is the same verb for the
+# designer stage's `## Design` section.
+if [ "$VERB" = "post-threat-model" ] || [ "$VERB" = "post-design" ]; then
+  case "$VERB" in post-design) _tm_heading="## Design" ;; *) _tm_heading="## Threat model" ;; esac
   _tm_n="${ARGS[0]-}"
   case "$_tm_n" in ''|*[!0-9]*) _tm_n="" ;; esac
   if [ -z "$_tm_n" ] || [ "${#ARGS[@]}" -ne 3 ] || [ "${ARGS[1]}" != "--body-file" ]; then
-    echo "pipeline-vcs: post-threat-model: Usage: post-threat-model <n> --body-file <path|->" >&2
+    echo "pipeline-vcs: $VERB: Usage: $VERB <n> --body-file <path|->" >&2
     exit 2
   fi
   case "$PROVIDER" in
     github|github-api|gitlab|azure) ;;
     *)
-      echo "pipeline-vcs: post-threat-model: not implemented for provider '$PROVIDER'" >&2
+      echo "pipeline-vcs: $VERB: not implemented for provider '$PROVIDER'" >&2
       exit 2
       ;;
   esac
@@ -12795,15 +12803,15 @@ if [ "$VERB" = "post-threat-model" ]; then
     _read_stdin_body
     _tm_section="$_TALOS_STDIN_BODY"
   else
-    _tm_section="$(cat "${ARGS[2]}")" || { echo "pipeline-vcs: post-threat-model --body-file: cannot read '${ARGS[2]}'" >&2; exit 1; }
+    _tm_section="$(cat "${ARGS[2]}")" || { echo "pipeline-vcs: $VERB --body-file: cannot read '${ARGS[2]}'" >&2; exit 1; }
   fi
   _tm_section="$(printf '%s' "$_tm_section" | python3 -I -c '
 import sys
 sys.stdout.buffer.write(sys.stdin.buffer.read().replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
-')" || { echo "pipeline-vcs: post-threat-model: could not read the section; nothing posted." >&2; exit 1; }
-  # The line `talos.sh next` looks for (THREAT_MODEL_RE in pipeline-next.py).
-  if ! grep -qE '^[[:blank:]]*## Threat model[[:blank:]]*$' <<<"$_tm_section"; then
-    echo "pipeline-vcs: post-threat-model: the body has no \`## Threat model\` line; nothing posted." >&2
+')" || { echo "pipeline-vcs: $VERB: could not read the section; nothing posted." >&2; exit 1; }
+  # The line `talos.sh next` looks for (THREAT_MODEL_RE, DESIGN_RE in pipeline-next.py).
+  if ! grep -qE "^[[:blank:]]*${_tm_heading}[[:blank:]]*\$" <<<"$_tm_section"; then
+    echo "pipeline-vcs: $VERB: the body has no \`$_tm_heading\` line; nothing posted." >&2
     exit 1
   fi
   if [ "$DRY_RUN" = "true" ]; then
@@ -12811,7 +12819,7 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().replace(b"\r\n", b"\n").replace(
     exit 0
   fi
   _tm_spec="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_tm_n" --spec ${REPO:+--repo "$REPO"})" \
-    || { echo "pipeline-vcs: post-threat-model: could not read the spec of issue #$_tm_n; nothing posted." >&2; exit 1; }
+    || { echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2; exit 1; }
   # Both texts go on stdin: either may exceed Linux's single-argument limit.
   _tm_rc=0
   _tm_body="$(printf '%s\n%s' "$_tm_spec" "$_tm_section" | python3 -I -c '
@@ -12831,16 +12839,16 @@ gap ="" if spec.endswith("\n\n") else "\n" if spec.endswith("\n") else "\n\n"
 sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"))
 ')" || _tm_rc=$?
   if [ "$_tm_rc" -eq 3 ]; then
-    echo "pipeline-vcs: post-threat-model: issue #$_tm_n has no PM spec comment; nothing posted." >&2
+    echo "pipeline-vcs: $VERB: issue #$_tm_n has no PM spec comment; nothing posted." >&2
     exit 1
   elif [ "$_tm_rc" -ne 0 ]; then
-    echo "pipeline-vcs: post-threat-model: could not read the spec of issue #$_tm_n; nothing posted." >&2
+    echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2
     exit 1
   fi
   _check_body_caps "$_tm_body"
   ARGS=("$_tm_n" "$_tm_body")
   VERB=comment-issue
-  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc
+  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading
 fi
 
 # approve-pr / close-issue / mark-needs-owner take free text too (a reviewer
@@ -14608,7 +14616,7 @@ _vcs_flow_load() {
   [ -n "$_VCS_FLOW_OUT" ] && return 0
   _VCS_FLOW_OUT="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow 2>/dev/null)"
   case "$_VCS_FLOW_OUT" in *stages=*) ;; *)
-    _VCS_FLOW_OUT="stages=validator,planner,pm,threat,developer,qa,docs,reviewer,security,adversarial" ;; esac
+    _VCS_FLOW_OUT="stages=validator,planner,pm,designer,threat,developer,qa,docs,reviewer,security,adversarial" ;; esac
 }
 
 # _vcs_stage_in_flow <stage>: is the stage part of the effective flow (#1354)?

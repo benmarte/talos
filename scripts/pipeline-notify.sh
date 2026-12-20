@@ -307,7 +307,7 @@ ICONS = {'merged': '✅', 'pr-opened': '🔀', 'blocked': '🛑', 'issue-closed'
 ROLES = {'validator': ('🔎', 'Validator'), 'pm': ('📝', 'PM'), 'developer': ('🛠', 'Developer'),
          'qa': ('🧪', 'QA'), 'reviewer': ('👀', 'Reviewer'), 'security': ('🔐', 'Security'),
          'docs': ('📚', 'Docs'), 'documentation': ('📚', 'Docs'), 'planner': ('🗺', 'Planner'),
-         'adversarial': ('😈', 'Adversarial')}
+         'adversarial': ('😈', 'Adversarial'), 'designer': ('🎨', 'Designer')}
 ACTIONS = {'pr-opened': 'PR opened', 'merged': 'merged', 'blocked': 'blocked',
            'issue-closed': 'issue closed', 'dispatched': 'dispatched', 'info': 'info',
            'pm': 'spec posted', 'docs': 'docs updated', 'documentation': 'docs updated'}
@@ -319,7 +319,7 @@ COLORS = {'merged': GREEN, 'issue-closed': GREEN, 'qa': GREEN, 'blocked': RED,
 VERDICTS = ('RESTAMP_PASS', 'RESTAMP_FAIL', 'CONFIRMED', 'APPROVED', 'FINDINGS', 'CHANGES',
             'BLOCKED', 'MERGED', 'CLOSED', 'CLEAR', 'PASS', 'FAIL', 'DONE')
 STAGES = ('validator', 'pm', 'developer', 'qa', 'reviewer', 'security', 'docs', 'planner',
-          'adversarial', 'orchestrator')
+          'adversarial', 'designer', 'orchestrator')
 
 # ── Context ──────────────────────────────────────────────────────────────────
 icon = ICONS.get(event, 'ℹ️')

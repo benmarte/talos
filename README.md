@@ -186,4 +186,4 @@ An unknown profile name stops the run instead of silently using another one. Whe
 - [The bench suite](docs/reference.md#the-bench-suite): `talos.sh bench --suite <file>` replays a suite's tasks at pinned commits under each configuration in throwaway worktrees and prints one comparison table, so a profile, prompt or routing change is measured on the same task; it is on demand only and touches neither the queue nor the events log.
 - [Scorers](docs/reference.md#scorers): an independent LLM judge grades a completed stage against a `scorers/<slug>/` rubric, advisory only (`talos.sh score <issue> [--role R] [--scorer S]`); a scored run logs one `scorer` event and `cost --summary` prints the mean score per stage profile.
 - [CHANGELOG.md](CHANGELOG.md): one line per change.
-- [skills/pipeline/SKILL.md](skills/pipeline/SKILL.md): the orchestrator playbook; [agents/](agents/): the nine stage role profiles and the scorer judge.
+- [skills/pipeline/SKILL.md](skills/pipeline/SKILL.md): the orchestrator playbook; [agents/](agents/): the ten stage role profiles and the scorer judge.

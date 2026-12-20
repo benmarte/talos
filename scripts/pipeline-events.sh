@@ -1164,7 +1164,7 @@ from talos_events import number, text_key
 GATES = ("reviewer", "security", "adversarial", "qa")
 PASSES = ("APPROVED", "CLEAR", "PASS", "RESTAMP_PASS")
 BLOCKS = ("CHANGES", "FINDINGS", "FAIL", "RESTAMP_FAIL")
-STAGES = ("validator", "pm", "planner", "developer", "qa", "reviewer", "security", "docs", "adversarial")
+STAGES = ("validator", "pm", "planner", "designer", "developer", "qa", "reviewer", "security", "docs", "adversarial")
 REASON = re.compile(r"[a-z][a-z0-9-]{0,39}")
 MODEL = re.compile(r"[A-Za-z0-9._:/\[\]-]{1,64}")
 TOP = 5

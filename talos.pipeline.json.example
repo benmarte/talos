@@ -195,6 +195,7 @@
     "adversarial": false,
     "docs": true,
     "planner": false,
+    "designer": false,
     "fix_on_first_findings": false
   },
 

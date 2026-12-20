@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True  # no __pycache__ in the install
 sys.path.insert(0, HERE)
 import talos_events
-ROLES = ("validator", "pm", "planner", "developer", "qa", "reviewer", "security", "docs", "adversarial")
+ROLES = ("validator", "pm", "planner", "designer", "developer", "qa", "reviewer", "security", "docs", "adversarial")
 NAME = re.compile(r"agent-([A-Za-z0-9_-]+)\.jsonl")
 SLUG = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+")
 ISSUE_FORMS = re.compile(r"\(#(\d{1,9})\)|\bissue\s+#(\d{1,9})|\bcloses\s+#(\d{1,9})", re.I)
