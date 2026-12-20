@@ -114,6 +114,18 @@ run mark-needs-owner 12 "Merge now or wait?"
 assert_eq "0" "$RC" "mark: a PR number exits 0"
 assert_contains "$(cat "$GH_LOG")" "issues/12/labels" "mark: a PR number is labelled through the issues route"
 
+# #1649 AC5: --work-item is accepted; github numbers issues and PRs together.
+printf 'Which split?' > "$SANDBOX/wi.txt"
+for form in text file; do
+  reset
+  cp "$SANDBOX/wi.txt" "$SANDBOX/wi-$form.txt"
+  if [ "$form" = file ]; then run mark-needs-owner 7 --body-file "$SANDBOX/wi-$form.txt" --work-item
+  else run mark-needs-owner 7 "Which split?" --work-item; fi
+  assert_eq "0|marked n=7 comment=posted" "$RC|$OUT" "AC5 (#1649) $form --work-item is accepted"
+  assert_eq "1|1" "$(grep -c -- 'issues/7/comments payload=' "$GH_LOG")|$(grep -c -- 'issues/7/labels payload=' "$GH_LOG")" \
+    "AC5 (#1649) $form --work-item posts the same comment and label on #7"
+done
+
 # --body-file <path>
 reset
 printf 'From a file\nsecond line\n' > "$SANDBOX/q.txt"

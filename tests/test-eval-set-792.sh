@@ -4,7 +4,7 @@
 # spec's criterion id (AC1 ...).
 #   AC1  add: the case file, for a --bug and a --clean case
 #   AC2  add: exit 2 and nothing written on a bad call
-#   AC3  add: the spec snapshot is the newest **PM spec:** comment, else the issue body
+#   AC3  add: the spec snapshot is the one `view-issue --spec` picks, else the issue body
 #   AC4  list
 #   AC5  run: the stage prompt, and no provider call
 #   AC6  the matching rule and --tolerance
@@ -41,7 +41,7 @@ cat > "$SD/pipeline-vcs.sh" <<'STUB'
 echo "$*" >> "$EVAL_VCS_LOG"
 case "$1" in
   diff-pr) cat "$EVAL_FIX/diff.$2" ;;
-  view-issue) cat "$EVAL_FIX/issue.$2" ;;
+  view-issue) [ "${3:-}" = --spec ] && cat "$EVAL_FIX/spec.$2" ;;
   read-comments) cat "$EVAL_FIX/comments.$2" ;;
   list-default-commits) cat "$EVAL_FIX/commits" ;;
   list-regresses) cat "$EVAL_FIX/regresses" ;;
@@ -68,21 +68,15 @@ jget() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); prin
 vcs_calls() { if [ -f "$EVAL_VCS_LOG" ]; then wc -l < "$EVAL_VCS_LOG" | tr -d ' '; else echo 0; fi; }
 nfiles() { ls "$1" 2>/dev/null | wc -l | tr -d ' '; }
 
-# fixtures: PR 11 changes a.py and b.py, PR 12 only c.py; issue 5 has PM spec
-# comments (the newer wins), issue 6 has none.
+# fixtures: PR 11 changes a.py and b.py, PR 12 only c.py; issue 5 has a trusted
+# PM spec and an outsider's newer one in read-comments, issue 6 has none.
 printf 'diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-x\n+y\n' > "$FIX/diff.11"
 printf 'diff --git a/c.py b/c.py\n--- a/c.py\n+++ b/c.py\n@@ -1 +1 @@\n-x\n+y\n' > "$FIX/diff.12"
 cp "$FIX/diff.11" "$FIX/diff.13"; cp "$FIX/diff.12" "$FIX/diff.14"; cp "$FIX/diff.11" "$FIX/diff.15"
-printf '{"title": "t", "body": "ISSUE BODY 5", "labels": [], "comments": []}\n' > "$FIX/issue.5"
-printf '{"title": "t", "body": "ISSUE BODY 6", "labels": [], "comments": []}\n' > "$FIX/issue.6"
-cat > "$FIX/comments.5" <<'JSON'
-{"comments": [
- {"body": "**PM spec:** OLD SPEC", "createdAt": "2026-10-01T00:00:00Z"},
- {"body": "chatter", "createdAt": "2026-10-03T00:00:00Z"},
- {"body": "**PM spec:** NEW SPEC", "createdAt": "2026-10-02T00:00:00Z"}
-]}
-JSON
-printf '{"comments": [{"body": "chatter", "createdAt": "2026-10-03T00:00:00Z"}]}\n' > "$FIX/comments.6"
+printf '{"body": "ISSUE BODY 5", "comments": [{"body": "**PM spec:** NEW SPEC"}]}\n' > "$FIX/spec.5"
+printf '{"body": "ISSUE BODY 6", "comments": []}\n' > "$FIX/spec.6"
+printf '{"comments": [{"body": "**PM spec:** OUTSIDER SPEC", "createdAt": "2026-10-04T00:00:00Z"}]}\n' > "$FIX/comments.5"
+printf '{"comments": []}\n' > "$FIX/comments.6"
 
 # ── AC1 ──────────────────────────────────────────────────────────────────────
 ev add --pr 11 --issue 5 --role reviewer --bug a.py:10 --confirmed-by ben
@@ -98,7 +92,7 @@ assert_eq "0" "$RC" "AC1 add --clean exits 0"
 assert_eq '["clean", null]' "$(jget "$CASES/security-pr12.json" '[d["kind"], d["bug"]]')" "AC1 clean case has bug null"
 
 # ── AC3 ──────────────────────────────────────────────────────────────────────
-assert_eq '"**PM spec:** NEW SPEC"' "$(jget "$C" 'd["spec"]')" "AC3 newest PM spec comment"
+assert_eq '"**PM spec:** NEW SPEC"' "$(jget "$C" 'd["spec"]')" "AC2 (#1649) the trusted spec, never an outsider's newer one"
 assert_eq '"ISSUE BODY 6"' "$(jget "$CASES/security-pr12.json" 'd["spec"]')" "AC3 no PM spec comment: the issue body"
 
 # ── AC2 ──────────────────────────────────────────────────────────────────────
@@ -280,18 +274,6 @@ ev candidates
 assert_eq "1" "$RC" "AC12 a failed provider read exits 1"
 assert_contains "$ERR" "list-regresses" "AC12 the failed read is named on stderr"
 mv "$FIX/regresses.keep" "$FIX/regresses"
-
-# ── #1642 ────────────────────────────────────────────────────────────────────
-# gitlab and azure number MRs/PRs apart, so the issue's comments need --work-item.
-for p in gitlab azure github; do
-  printf '{"vcs": {"provider": "%s", "repo": "acme/widget"}}\n' "$p" > "$PIPELINE_CONFIG"
-  rm -f "$CASES/security-pr11.json"
-  : > "$EVAL_VCS_LOG"
-  ev add --pr 11 --issue 5 --role security --clean --confirmed-by ben
-  want='read-comments 5 --work-item'; [ "$p" != github ] || want='read-comments 5'
-  assert_eq "0|$want" "$RC|$(grep '^read-comments' "$EVAL_VCS_LOG")" "AC3 $p: the PM spec is read from the issue"
-done
-rm -f "$CASES/security-pr11.json"
 
 # ── AC13 ─────────────────────────────────────────────────────────────────────
 refs="$(grep -rl 'pipeline-eval' "$TALOS_ROOT/scripts/talos.sh" "$TALOS_ROOT/scripts/pipeline-hooks.sh" "$TALOS_ROOT/skills" 2>/dev/null | wc -l | tr -d ' ')"
