@@ -307,6 +307,9 @@ print(json.dumps(d))
     # check-epic-acceptance: STUB_AZURE_WORKITEM_JSON is the raw response;
     # STUB_AZURE_WORKITEM_DESCRIPTION(_FILE) sets fields.System.Description.
     [ "${STUB_AZURE_WORKITEM_SHOW_FAIL:-}" = "1" ] && _stub_fail "TF401232: Work item does not exist."
+    # STUB_AZURE_WORKITEM_JSON_<id> answers that one id (#1651).
+    _wi_var="STUB_AZURE_WORKITEM_JSON_$(_as_id "$@")"
+    if [ -n "${!_wi_var:-}" ]; then printf '%s\n' "${!_wi_var}"; exit 0; fi
     if [ -n "${STUB_AZURE_WORKITEM_JSON:-}" ]; then printf '%s\n' "$STUB_AZURE_WORKITEM_JSON"; exit 0; fi
     if [ -n "${STUB_AZURE_WORKITEM_DESCRIPTION:-}${STUB_AZURE_WORKITEM_DESCRIPTION_FILE:-}" ]; then
       python3 -I -c "

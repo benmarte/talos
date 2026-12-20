@@ -1813,7 +1813,8 @@ class Router:
                 raise Stop('unsupported-verb:view-issue')
             return True
         try:
-            return json.loads(out).get('state') != 'closed'
+            # Azure answers its stored state: Closed, Done or Removed (#1651).
+            return str(json.loads(out).get('state')).lower() not in ('closed', 'done', 'removed')
         except ValueError:
             return True
 
