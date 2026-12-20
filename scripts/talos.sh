@@ -9150,13 +9150,27 @@ _talos_lane_claim() {
 # markers .talos-lane-home and .talos-lane-auto -- then claim it. Capped by
 # run.max_lanes (default 4): when that many dirs under the root already carry
 # .talos-lane-auto, create nothing and fail (rc 1), so the caller answers
-# no-free-lane. The fetch of the base branch is best effort; the worktree is made
-# at the local origin/<base_branch>, and creation fails (never a detached HEAD at
-# the driver's own commit) when that ref does not resolve. rc 0 with the new lane
-# in _TALOS_LANE_DIR.
+# no-free-lane. One creator at a time per lanes root (#1643): two `git worktree
+# add` on one path both fail, so a second driver waits, then counts the first
+# one's lane. rc 0 with the new lane in _TALOS_LANE_DIR.
 _talos_lane_create() {
-  local _root="$1" _top="$2" _max _n _c _d _repo _base _path _out
+  local _root="$1" _top="$2" _lock _rc
   [ -n "$_root" ] && [ -n "$_top" ] || return 1
+  mkdir -p "$_root" 2>/dev/null && [ -w "$_root" ] || return 1
+  _lock="$_root/.talos-lane-create"
+  _lock_acquire "$_lock" 300 || return 1
+  _talos_lane_add "$_root" "$_top"
+  _rc=$?
+  _lock_release "$_lock"
+  return "$_rc"
+}
+
+# _talos_lane_add <lanes-root> <top>: the creation itself, under the lock. The
+# fetch of the base branch is best effort; the worktree is made at the local
+# origin/<base_branch>, and creation fails (never a detached HEAD at the driver's
+# own commit) when that ref does not resolve.
+_talos_lane_add() {
+  local _root="$1" _top="$2" _max _n _c _d _repo _base _path _out=""
   _max="$(bash "$SCRIPT_DIR/pipeline-config.sh" run.max_lanes)" || _max=""
   case "$_max" in '' | *[!0-9]*) _max=4 ;; esac
   _c=0
@@ -9176,14 +9190,16 @@ _talos_lane_create() {
     _n=$((_n + 1)); _path="$_root/$_repo-lane-$_n"
     git -C "$_top" worktree add --detach "$_path" "refs/remotes/origin/$_base" >/dev/null 2>&1 || return 1
   fi
-  # The auto marker before the home marker a scanner looks for, so a driver that
-  # finds this home always sees it is an auto lane.
-  if ! { : > "$_path/.talos-lane-auto" && : > "$_path/.talos-lane-home"; } 2>/dev/null; then
+  # The auto marker, then the claim, then the home marker a scanner looks for:
+  # a driver that finds this home sees an auto lane that is already claimed.
+  # A failed claim leaves the directory: another driver may have taken it first.
+  if : 2>/dev/null > "$_path/.talos-lane-auto"; then
+    _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_path" "" "$_top")" || _out=""
+  fi
+  if ! { [ -f "$_path/.talos-lane-auto" ] && : > "$_path/.talos-lane-home"; } 2>/dev/null; then
     git -C "$_top" worktree remove --force "$_path" >/dev/null 2>&1 || :
     return 1
   fi
-  # A failed claim leaves the directory: another driver may have taken it first.
-  _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_path" "" "$_top")" || return 1
   [ -n "$_out" ] && [ -d "$_out" ] || return 1
   _TALOS_LANE_DIR="$_out"
 }
@@ -9582,6 +9598,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # know the lane (#1309): acted on sooner, it would leave the lane behind.
   local _sig=""
   if [ -n "$_lane" ]; then
+    # Lane creation locks (#1643). Sourced first: pipeline-lock.sh sets an EXIT
+    # trap of its own, and the lane's must be the one in place.
+    . "$SCRIPT_DIR/pipeline-lock.sh"
     trap '_talos_lane_end' EXIT
     trap '_sig=143' TERM
     trap '_sig=130' INT
