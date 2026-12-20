@@ -78,6 +78,9 @@ comments() { ls "$STUB_DIR" 2> /dev/null | grep -c '^comment\.'; }
 
 reset
 dn reviewer CHANGES 'PRE-EXISTING: a.sh:1 — old one'
+# #1637 AC6 names these two in its (covered:) marker, so they sit in a Tests: file.
+assert_eq "1" "$(filed | grep -c .)" "AC5 one issue is filed"
+assert_eq "Review findings from PR #57" "$(filed)" "AC5 the title names the PR"
 dn adversarial FINDINGS 'PRE-EXISTING: A.sh:1  —  Old one' 'PRE-EXISTING: b.sh:2 — old two'
 assert_eq "Review findings from PR #57" "$(filed)" "AC1 two roles make one issue for the PR"
 assert_eq "1" "$(comments)" "AC1 the second role's new bullets arrive as one comment"
