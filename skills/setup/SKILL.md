@@ -631,7 +631,7 @@ Control labels (created by bootstrap-labels.sh in Step 8):
   skip-qa   — bypasses the QA, reviewer, security, and docs gates for this issue
               (CI checks and forbidden-files protection are ALWAYS enforced)
   pipeline:needs-owner — parked waiting on your decision; reply on the issue or PR and the next run clears it
-              (never clears pipeline:blocked)
+              (never clears pipeline:blocked; on a GitLab or Azure DevOps issue, remove it yourself)
   talos:findings — a findings issue (such as one an earlier version filed); the queue skips it until you remove it
 
 Next steps:

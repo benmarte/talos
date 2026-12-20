@@ -10022,7 +10022,7 @@ _talos_run_plan_block() {
   _out="$(bash "$SCRIPT_DIR"/talos.sh done planner --issue "$_n" --verdict BLOCKED --summary-file "$_d/plan-summary" 2>"$_d/err")" \
     || _talos_relay planner "$(cat "$_d/err")"
   _talos_run_warns "$_out"
-  _vcs mark-needs-owner "$_n" --body-file "$_d/plan-question" > /dev/null 2>"$_d/err" \
+  _vcs mark-needs-owner "$_n" --body-file "$_d/plan-question" --work-item > /dev/null 2>"$_d/err" \
     || { _talos_relay planner "$(cat "$_d/err")"; _talos_warn comment-failed "issue=$_n"; }
   _talos_relay blocked "BLOCKED: $2"
   _talos_run_map stage
