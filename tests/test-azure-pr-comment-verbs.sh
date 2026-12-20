@@ -159,6 +159,12 @@ assert_eq "0|marked n=9 comment=posted" "$rc|$(printf '%s\n' "$out" | tail -1)" 
 assert_eq "1|1|1|0" "$(_count '\[get\].*workItems/9/comments')|$(_count '\[post\].*workItems/9/comments')|$(_count '\[patch\].*workitems/9?')|$(_count 'pullRequests/9')" \
   "AC4 (#1649) reads and posts work item 9's comments, one tag write, no PR call"
 assert_contains "$(grep 'System.Tags' "$GH_LOG")" "pipeline:needs-owner" "AC4 (#1649) the tag added is pipeline:needs-owner"
+# The work item stores HTML; asking the same two-paragraph question again posts nothing.
+printf 'First paragraph about <name>.\n\nSecond paragraph: `A` or B?\n' > q2
+: > "$GH_LOG"; mkdir wi-state
+out="$(for _ in 1 2; do STUB_AZURE_STATE_DIR="$PWD/wi-state" bash "$VCS" mark-needs-owner 9 --body-file q2 --work-item 2>&1 | tail -1; done)"
+assert_eq "marked n=9 comment=posted|marked n=9 comment=existing|1" "$(printf '%s' "$out" | tr '\n' '|')|$(_count '\[post\].*workItems/9/comments')" \
+  "AC4 (#1649) a repeated work-item question is posted once"
 
 # ── AC9 - AC11: list-needs-owner ──────────────────────────────────────────────
 PRS='[{"pullRequestId":9,"status":"active"},{"pullRequestId":10,"status":"active"}]'
