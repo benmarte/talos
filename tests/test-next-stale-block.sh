@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# test-next-stale-block.sh -- a block verdict on an older head re-runs that review
+# instead of starting a fix round (#1673).
+#   AC1  a PR labelled pipeline:blocked whose newest adversarial verdict is FINDINGS on
+#        head A, current head B, a fix-round attempt recorded on A: `next --issue`
+#        answers dispatch of the stale review stage, and no attempt is recorded
+#   AC2  the same PR with the FINDINGS verdict on the current head B: `next` still
+#        waits on the block and the run still takes the developer fix round
+#   AC3  a review dispatch that exits agent-failed, relaunched, records no attempt
+# AC4 is prose (docs/reference.md, CHANGELOG.md).
+# The fixture is tests/talos-run-sections.sh: the real collect, `next` and `run` over
+# stubbed vcs verbs and agent. No network, no LLM call.
+set -u
+. "$(dirname "$0")/helpers.sh"
+TALOS_RUN_PART=1673 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
+
+# A tree of its own (scripts/ beside templates/) for the real collect, as
+# tests/test-conflict-draft-no-qa-1258.sh builds it.
+GC="$SANDBOX/gct/scripts"
+mkdir -p "$GC"
+ln -s "$SANDBOX/templates" "$SANDBOX/gct/templates"
+cp "$GS"/* "$GC/"
+cp "$TALOS_ROOT/scripts/pipeline-status-file.sh" "$GC/"
+
+HEAD_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+HEAD_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+APPROVED='{"name": "review:approved"}, {"name": "security:approved"}'
+BLOCKED='{"name": "pipeline:blocked"}'
+jc() { journal | grep -c -E "$1"; }
+
+# fixture <head> <labels>: PR 12 of issue 9 at <head> with <labels>, reviewer,
+# security and adversarial on, the real collect.
+fixture() {
+  reset_stubs
+  LEASE_RESET
+  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "base_branch": "main", "issues": {"max_parallel": 1}, "roles": {"qa": false, "docs": false, "reviewer": true, "security": true, "adversarial": true}, "comments": {"enabled": true, "header": "**Agent:** {role} (talos)"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
+    > "$SANDBOX/talos.pipeline.json"
+  export LIST_PRS="[{\"number\":12,\"title\":\"t\",\"headRefName\":\"fix/issue-9-x\",\"baseRefName\":\"main\",\"isCrossRepository\":false,\"isDraft\":false,\"headRefOid\":\"$1\",\"labels\":[$2]}]"
+  export LIST_ISSUES="[{\"number\":9,\"title\":\"t\",\"labels\":[$BLOCKED],\"body\":\"\"}]"
+  printf '%s' "$1" > "$STUB_DIR/pr-head.12"
+  printf '{"number": 9, "title": "t", "labels": [%s], "body": "body", "state": "open"}' "$BLOCKED" > "$STUB_DIR/view-issue.9"
+  printf '{"number": 12, "headRefName": "fix/issue-9-x", "baseRefName": "main", "labels": [%s], "state": "open"}' "$2" > "$STUB_DIR/view-pr.12"
+}
+# comments <verdict-head>: the PR thread. The adversarial FINDINGS comment, and
+# the reviewer's approval marker for head B either after it (the FINDINGS is on A)
+# or before it (the FINDINGS is on B).
+comments() {
+  python3 -I -c 'import json, sys
+finding = {"author": {"login": "bot"}, "body": "**Agent:** adversarial (talos)\n\n**Adversarial:** FINDINGS — scripts/x.sh:12 asserts nothing."}
+approval = {"author": {"login": "bot"}, "body": "**Agent:** reviewer (talos)\n\n**Review:** APPROVED\n\n<!-- talos:approval sha=" + sys.argv[2] + " role=reviewer -->"}
+order = [finding, approval] if sys.argv[1] == "A" else [approval, finding]
+print(json.dumps({"comments": order}))' "$1" "$HEAD_B" > "$STUB_DIR/read-comments.12"
+}
+# attempt <sha>: the issue's newest attempt marker, a fix round gated on <sha>.
+attempt() { printf 'stage=adversarial count=1 total=3 key=adversarial-%s\n' "$1" > "$STUB_DIR/read-attempt.9"; }
+nx() { OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" next --issue 9 </dev/null 2>"$ERR")"; }
+run_issue() { OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; RC=$?; }
+
+# ── AC1: the FINDINGS is on A, a round has run since, the head is B ──────────
+fixture "$HEAD_B" "$APPROVED, $BLOCKED"
+comments A
+attempt "$HEAD_A"
+nx
+assert_eq "action=dispatch stage=adversarial pr=12 issue=9" "$(grep -E '^(action|stop)' <<<"$OUT")" \
+  "AC1 a block verdict on an older head, a round since: next dispatches the stale review stage" "$(cat "$ERR")"
+assert_eq "0" "$(jc 'record-attempt')" "AC1 next records no attempt"
+
+# A verdict with no round since it is still a block (the head never moved).
+attempt "$HEAD_B"
+nx
+assert_eq "action=wait reason=blocked" "$(grep -E '^(action|stop)' <<<"$OUT")" \
+  "AC1 control: the newest attempt is on the current head, so the block stands" "$(cat "$ERR")"
+
+# ── AC2: the FINDINGS is on the current head B ───────────────────────────────
+fixture "$HEAD_B" "$APPROVED, $BLOCKED"
+comments B
+attempt "$HEAD_A"
+nx
+assert_eq "action=wait reason=blocked" "$(grep -E '^(action|stop)' <<<"$OUT")" \
+  "AC2 a block verdict on the current head: next still waits on the block" "$(cat "$ERR")"
+assert_eq "0" "$(jc 'record-attempt')" "AC2 next records no attempt"
+printf 'https://github.com/acme/widget/pull/12\nfixed it\n' > "$STUB_DIR/message.developer"
+run_issue
+assert_eq "1" "$(jc 'record-attempt 9 adversarial --pr 12')" "AC2 the run takes the fix round: the attempt is recorded once"
+assert_eq "1" "$(jc '^agent developer$')" "AC2 the developer is dispatched"
+
+# ── AC3: a review dispatch that fails records no attempt, before or after a relaunch ─
+fixture "$HEAD_B" "$APPROVED, $BLOCKED"
+comments A
+attempt "$HEAD_A"
+printf 1 > "$STUB_DIR/agrc"
+run_issue
+assert_eq "1" "$(jc '^agent adversarial$')" "AC3 the run dispatches the adversarial review once" "$(cat "$ERR")"
+assert_contains "$OUT" "reason=dispatch-failed" "AC3 the failed dispatch stops the run dispatch-failed"
+assert_eq "0" "$(jc 'record-attempt')" "AC3 the failed review dispatch records no attempt"
+assert_eq "1" "$(jc 'label-pr 12 --remove pipeline:blocked')" "AC3 the stale block label left the PR when its review was dispatched"
+assert_eq "1" "$(jc 'label-issue 9 --remove pipeline:blocked')" "AC3 and the issue"
+# The relaunch: the labels are gone, so the same review is dispatched again.
+fixture "$HEAD_B" "$APPROVED"
+export LIST_ISSUES='[{"number":9,"title":"t","labels":[],"body":""}]'
+printf '{"number": 9, "title": "t", "labels": [], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.9"
+comments A
+attempt "$HEAD_A"
+printf 1 > "$STUB_DIR/agrc"
+run_issue
+assert_eq "1" "$(jc '^agent adversarial$')" "AC3 the relaunch dispatches the review again" "$(cat "$ERR")"
+assert_eq "0" "$(jc 'record-attempt')" "AC3 the relaunch records no attempt: the total= does not move"
+assert_eq "0" "$(jc '^agent developer$')" "AC3 no developer round starts"
+
+finish
