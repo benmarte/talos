@@ -26,6 +26,11 @@ assert_eq "New" "$(_field "$out" 'd[0]["state"]')" "AC1 list-issues adds state"
 assert_eq "pipeline:ready,bug,p1" "$(_field "$out" '",".join(l["name"] for l in d[0]["labels"])')" "AC1 list-issues splits System.Tags into labels, trimmed, empties dropped"
 assert_eq "[]" "$(_field "$out" 'd[1]["labels"]')" "AC1 list-issues gives an untagged row empty labels"
 assert_eq "327 Add login" "$(_field "$out" 'str(d[0]["id"]) + " " + d[0]["fields"]["System.Title"]')" "AC1 list-issues keeps the raw id and fields"
+# An HTML list keeps its bullets, so _talos_followup sees a findings issue's lines.
+export STUB_AZURE_WORKITEM_LIST='[{"id":329,"fields":{"System.Title":"Findings","System.Description":"<ul><li>(reviewer, pre-existing) a.sh:1 \u2014 x</li><li class=\"c\"><p>b</p></li></ul>"}}]'
+out="$(bash "$VCS" list-issues 2>/dev/null)"
+assert_eq "- (reviewer, pre-existing) a.sh:1 — x|- b" \
+  "$(_field "$out" '"|".join(l for l in d[0]["body"].split("\n") if l.strip())')" "AC1 (#1649) list-issues turns each <li> into a '- ' line"
 unset STUB_AZURE_WORKITEM_LIST
 
 # ── AC2 view-issue ───────────────────────────────────────────────────────────

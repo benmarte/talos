@@ -144,6 +144,19 @@ out="$(STUB_GITLAB_NOTE_POST_FAIL=1 bash "$VCS" mark-needs-owner 9 "Which option
 assert_eq "1" "$rc" "AC6 a failed post exits 1"
 assert_eq "0" "$(_count '^GLAB mr update ')" "AC6 a failed post adds no label"
 
+# ── #1649 AC3: --work-item parks the question on issue #9, not MR !9 ──────────
+printf 'Which epic split?' > "$FIX/q"
+for form in positional file; do
+  _fresh
+  if [ "$form" = file ]; then out="$(bash "$VCS" mark-needs-owner 9 --body-file "$FIX/q" --work-item 2>&1)"; rc=$?
+  else out="$(bash "$VCS" mark-needs-owner 9 "Which epic split?" --work-item 2>&1)"; rc=$?; fi
+  assert_eq "0|marked n=9 comment=posted" "$rc|$(printf '%s\n' "$out" | tail -1)" "AC3 (#1649) $form --work-item exits 0 and reports the post"
+  assert_eq "1|1|1|0" "$(_count "^GLAB api --paginate $PROJ/issues/9/notes")|$(_count '^GLAB issue note 9 ')|$(_count "^GLAB issue update 9 --label $LABEL")|$(_count '^GLAB mr ')" \
+    "AC3 (#1649) $form reads issue 9's notes, posts and labels issue 9, makes no glab mr call"
+done
+out="$(bash "$VCS" mark-needs-owner 9 "Which epic split?" --work-item 2>&1)"
+assert_eq "marked n=9 comment=existing" "$(printf '%s\n' "$out" | tail -1)" "AC3 (#1649) the same unanswered question is not posted twice"
+
 # ── AC7: list-needs-owner ────────────────────────────────────────────────────
 _mr() {  # <iid> <label>... -- one raw MR
   python3 -I -c '

@@ -152,6 +152,14 @@ STUB_AZURE_POST_FAIL=1 STUB_AZURE_PR_THREADS="$EMPTY_THREADS" bash "$VCS" mark-n
 assert_eq "1" "$rc" "AC8 a failed thread post exits non-zero"
 assert_eq "0" "$(_label_posts)" "AC8 a failed thread post does not add the label"
 
+# #1649 AC4: --work-item parks the question on work item 9, not PR 9.
+: > "$GH_LOG"
+out="$(STUB_AZURE_WI_COMMENTS='{"comments":[]}' bash "$VCS" mark-needs-owner 9 --body-file q --work-item 2>&1)"; rc=$?
+assert_eq "0|marked n=9 comment=posted" "$rc|$(printf '%s\n' "$out" | tail -1)" "AC4 (#1649) --work-item exits 0 and reports the post"
+assert_eq "1|1|1|0" "$(_count '\[get\].*workItems/9/comments')|$(_count '\[post\].*workItems/9/comments')|$(_count '\[patch\].*workitems/9?')|$(_count 'pullRequests/9')" \
+  "AC4 (#1649) reads and posts work item 9's comments, one tag write, no PR call"
+assert_contains "$(grep 'System.Tags' "$GH_LOG")" "pipeline:needs-owner" "AC4 (#1649) the tag added is pipeline:needs-owner"
+
 # ── AC9 - AC11: list-needs-owner ──────────────────────────────────────────────
 PRS='[{"pullRequestId":9,"status":"active"},{"pullRequestId":10,"status":"active"}]'
 Q="$(printf 'Which approach: A or B?\n\n%s' "$NO_MARK")"
