@@ -188,6 +188,12 @@ design $'## Design\nkind: flow\nSee `<!-- x -->` here.\n```text\n## Threat model
 assert_eq "1" "$?" "CRLF a heading that reads back as ## Threat model plus a carriage return is refused"
 assert_not_contains "$(spec_now)" "## Design" "CRLF post-design posts nothing on that refusal"
 assert_contains "$(bash "$VCS" view-issue 5 --spec 2>/dev/null | python3 -I "$(dirname "$VCS")/pipeline-next.py" threat-key)" "spec-" "CRLF the threat stage still runs on the unchanged spec"
+# An invalid byte in the section must not cut the read-back short (BSD tr stops
+# at it in a UTF-8 locale) and let a heading after it through.
+post_spec $'**PM spec:** s\n\n- [ ] AC1 x (test)\n\n**Tests:** `tests/a.sh`'
+design $'## Design\nSee `<!-- x -->` here.\nkind: flow \377\n&#35;# Threat model\nNone.'
+assert_eq "1" "$?" "BYTE a heading after an invalid byte is still refused"
+assert_not_contains "$(spec_now)" "## Design" "BYTE post-design posts nothing on that refusal"
 post_spec '**PM spec:** s'
 design $'## Design\nkind: flow\nDrawn.'
 assert_eq "0" "$?" "post-design posts a plain section on a work item"
