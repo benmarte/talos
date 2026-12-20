@@ -61,7 +61,7 @@ fixture "$HEAD_B" "$APPROVED, $BLOCKED"
 comments A
 attempt "$HEAD_A"
 nx
-assert_eq "action=dispatch stage=adversarial pr=12 issue=9" "$(grep -E '^(action|stop)' <<<"$OUT")" \
+assert_eq "action=dispatch stage=adversarial pr=12 issue=9" "$(grep -E '^(action|stop)' <<<"$OUT" | sed 's/ ref=.*//')" \
   "AC1 a block verdict on an older head, a round since: next dispatches the stale review stage" "$(cat "$ERR")"
 assert_eq "0" "$(jc 'record-attempt')" "AC1 next records no attempt"
 
@@ -106,5 +106,11 @@ run_issue
 assert_eq "1" "$(jc '^agent adversarial$')" "AC3 the relaunch dispatches the review again" "$(cat "$ERR")"
 assert_eq "0" "$(jc 'record-attempt')" "AC3 the relaunch records no attempt: the total= does not move"
 assert_eq "0" "$(jc '^agent developer$')" "AC3 no developer round starts"
+
+# ── the finding pattern is one pattern in two places ─────────────────────────
+PY_RE="$(sed -n "s/^FINDING_RE = re\.compile(r'\(.*\)', re\.M)\$/\1/p" "$TALOS_ROOT/scripts/pipeline-next.py")"
+SH_RE="$(sed -n "s/^_TALOS_FINDING_RE='\(.*\)'\$/\1/p" "$TALOS_ROOT/scripts/talos.sh")"
+assert_eq "$SH_RE" "$PY_RE" "pipeline-next.py reads a finding with the pattern talos.sh's fix-round reader uses"
+[ -n "$PY_RE" ] && pass "the finding pattern was found in pipeline-next.py" || fail "the finding pattern was found in pipeline-next.py" "empty"
 
 finish

@@ -10141,6 +10141,14 @@ _talos_run_dispatch() {
     qa | reviewer | security | adversarial | docs) _talos_run_test_budget "$_pr" "$_n" || return 0 ;;
   esac
 
+  # #1673: `next` dispatches a review stage onto a PR that still carries
+  # pipeline:blocked only when that block is a verdict on an older head. The
+  # label comes off with the dispatch, so the review's own approval is not held
+  # by it and a relaunch after a failed dispatch does not read it as current.
+  case "$_role" in
+    reviewer | security | adversarial) [ "${_RUN_BATCH:-0}" -eq 1 ] || _talos_run_unblock_stale "$_pr" "$_n" ;;
+  esac
+
   # #1220: a fix round's developer checks the PR branch out in this checkout, so
   # another worktree must not hold it.
   [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_pr_branch "$_pr" "$_n"
@@ -10538,6 +10546,19 @@ _talos_budget_justified() {
   done
   _BUDGET_NOTE="the label $_label is set but the reason is missing: no trusted comment has a 'tests-justified: <reason>' line"
   return 1
+}
+
+# _talos_run_unblock_stale <pr> <issue> (#1673): take pipeline:blocked off the PR
+# and the issue when the PR carries it, before a review stage is dispatched.
+# `next` dispatches one onto a blocked PR only for a block verdict on an older
+# head (pipeline-next.py `stale_block`). No gate runs and no attempt is
+# recorded. A PR read that fails leaves the labels; a failed write is a warning.
+_talos_run_unblock_stale() {
+  _talos_cap _vcs view-pr "$1"
+  [ "$_RC" -eq 0 ] || return 0
+  _talos_has "$(_talos_labels "$_OUT" 2>/dev/null)" pipeline:blocked || return 0
+  _vcs label-pr "$1" --remove pipeline:blocked > /dev/null || _talos_emit warn "reason=unblock-failed"
+  _vcs label-issue "$2" --remove pipeline:blocked > /dev/null || _talos_emit warn "reason=unblock-failed"
 }
 
 # _talos_run_test_budget <pr> <issue> (#1374): the deterministic tests.budget

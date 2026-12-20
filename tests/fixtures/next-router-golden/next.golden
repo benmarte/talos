@@ -532,6 +532,7 @@ call: pr-head 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: check-approval-sha 13 --evidence-list
 call: pr-head 16
@@ -556,6 +557,7 @@ call: list-needs-owner --json
 call: pr-head 10
 call: check-approval-sha 10 --stale-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: pr-head 16
 call: check-approval-sha 16 --stale-list
@@ -569,6 +571,7 @@ call: pr-head 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: check-approval-sha 13 --evidence-list
 call: pr-head 16
@@ -584,6 +587,7 @@ call: pr-is-draft 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: pr-is-draft 13
 call: check-approval-sha 13 --evidence-list
@@ -600,6 +604,7 @@ call: list-needs-owner --json
 call: pr-head 10
 call: pr-is-draft 10
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: pr-is-draft 13
 call: pr-head 16
@@ -614,6 +619,7 @@ call: pr-head 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: check-approval-sha 13 --evidence-list
 call: pr-head 16
@@ -629,6 +635,7 @@ call: pr-head 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: check-approval-sha 13 --evidence-list
 call: pr-head 16
@@ -645,6 +652,7 @@ call: pr-head 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: check-approval-sha 13 --evidence-list
 call: pr-head 16
@@ -677,6 +685,7 @@ call: required-roles 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: required-roles 13
 call: check-approval-sha 13 --evidence-list
@@ -695,6 +704,7 @@ call: required-roles 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: required-roles 13
 call: check-approval-sha 13 --evidence-list
@@ -744,6 +754,7 @@ call: pr-head 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: check-approval-sha 13 --evidence-list
 call: pr-head 16
@@ -758,6 +769,7 @@ call: pr-head 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: check-approval-sha 13 --evidence-list
 call: pr-head 16
@@ -797,6 +809,7 @@ call: pr-head 10
 call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 call: pr-head 11
+call: read-attempt 4
 call: pr-head 13
 call: check-approval-sha 13 --evidence-list
 call: pr-head 16
