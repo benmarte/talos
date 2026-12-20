@@ -370,8 +370,8 @@ AT_REVIEW="$(prs '{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"reviewe
 world() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   rm -f "$SANDBOX/.git/talos-lease.ledger"
-  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"reviewer": true}, "pr": {"draft": false}, "comments": {"enabled": false}%s}' \
-    "${1:+, \"tests\": $1}" > "$PIPELINE_CONFIG"
+  printf '{"vcs": {"provider": "%s"}, "issues": {"max_parallel": 1}, "roles": {"reviewer": true}, "pr": {"draft": false}, "comments": {"enabled": false}%s}' \
+    "${VCS_P:-github}" "${1:+, \"tests\": $1}" > "$PIPELINE_CONFIG"
   printf 'bot\n' > "$STUB_DIR/current-user"
   printf '{"number":9,"title":"t","body":"- [ ] an item","labels":[{"name":"pipeline:dev"}],"state":"open","comments":[]}' > "$STUB_DIR/view-issue.9"
   printf '{"number":12,"labels":[]}' > "$STUB_DIR/view-pr.12"
@@ -439,6 +439,25 @@ printf '{"comments":[{"body":"tests-justified: trust me","author":{"login":"stra
 drv
 assert_eq "stop reason=test-budget pr=12 issue=9" "$(stop_line)" "AC5 an untrusted comment does not justify"
 assert_contains "$(cat "$ERR")" "reason is missing" "AC5 with the label and no comment the output says the reason is missing"
+
+# #1642: gitlab and azure number MRs/PRs apart, so only the issue leg takes --work-item.
+for p in gitlab azure github; do
+  VCS_P="$p" world "$BUDGET"
+  printf '{"number":12,"labels":[{"name":"tests:justified"}]}' > "$STUB_DIR/view-pr.12"
+  printf '{"comments":[{"body":"tests-justified: generated fixtures","author":{"login":"bot"}}]}' > "$STUB_DIR/read-comments.9"
+  flag=''
+  if [ "$p" != github ]; then
+    flag=' --work-item'
+    # without the flag the id names the MR/PR of that number, which has no justification
+    cat > "$STUB_DIR/hook.read-comments" <<'TALOS_Gv3Ns8Rk1Qp6'
+if [ "$2" = 9 ] && [ "${3:-}" != --work-item ]; then echo '{"comments":[]}'; exit 0; fi
+TALOS_Gv3Ns8Rk1Qp6
+  fi
+  drv
+  assert_eq "1|1" "$(count '^agent developer$')|$(count '^agent reviewer$')" "AC2 $p: a justification on the issue skips the gate"
+  assert_eq "vcs read-comments 12
+vcs read-comments 9$flag" "$(journal | grep -E '^vcs read-comments (12|9)( |$)' | sort -u)" "AC4 $p: the PR leg has no --work-item"
+done
 
 # AC65 the default limits are on: an unset budget still runs the gate, and a
 # small diff (under free_test_lines=100) goes on with no extra stage.

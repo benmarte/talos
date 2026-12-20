@@ -11207,13 +11207,15 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       # --work-item (#685) the id is a work item and its comments are read, all
       # pages (the reader behind read-attempt). Fail-closed: nothing on stdout
       # and exit 1 on any failure.
-      local n="${1:-}" _rc_wi=false
+      local n="${1:-}" _rc_wi=false _rc_cm
       [ "${2:-}" = "--work-item" ] && _rc_wi=true
       [ -z "$n" ] && { echo "pipeline-vcs: read-comments: missing PR number" >&2; exit 1; }
       _az_require_id read-comments "$n" || exit 1
       if [ "$_rc_wi" = "true" ]; then
         [ "$DRY_RUN" = "true" ] && { echo "[dry-run] az rest GET .../workItems/$n/comments (paginated)"; return 0; }
-        _az_wi_comments_obj "$n" || { echo "pipeline-vcs: read-comments: could not fetch work item #$n comments" >&2; exit 1; }
+        _rc_cm="$(_az_wi_comments_obj "$n")" || { echo "pipeline-vcs: read-comments: could not fetch work item #$n comments" >&2; exit 1; }
+        # Markdown, not the stored HTML: callers match lines (#1642).
+        printf '%s' "$_rc_cm" | _az_comments_html_to_md || { echo "pipeline-vcs: read-comments: could not read work item #$n comments" >&2; exit 1; }
         return 0
       fi
       if [ "$DRY_RUN" = "true" ]; then
