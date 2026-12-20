@@ -245,7 +245,7 @@ log="$(cat "$GH_LOG")"
 assert_eq 0 "$rc" "AC1 azure close-issue exits 0 with a spaced default project"
 assert_contains "$log" "$_1633_url/_apis/wit/workItems/5/comments" "AC1 the comment URL encodes the project"
 assert_not_contains "$log" "/MyProject/" "AC1 the space is not removed"
-out="$(bash "$VCS" record-attempt 5 developer 2>/dev/null)"
+out="$(bash "$VCS" record-attempt 5 developer 2>&1)"
 assert_contains "$out" "$_1633_url/_workitems/edit/5" "AC1 record-attempt prints the encoded web URL"
 : > "$GH_LOG"
 bash "$VCS" read-comments 5 --work-item >/dev/null 2>&1
