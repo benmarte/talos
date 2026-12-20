@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(review): wrong behaviour on a PR's own changed lines (a repro, a spec violation, data loss or a silent failure) is now a blocking `Important` finding for the reviewer, security and adversarial, so it goes back to the developer on the same PR instead of approving as a note; `FOLLOW-UP:` lines and `roles.followup_issues` are removed.
+- fix(vcs): on GitLab and Azure DevOps a findings issue's comments, a `tests-justified:` comment on an issue and the PM spec read by `pipeline-eval.sh add` now come from the issue, not from the MR/PR with the same number; on Azure DevOps `read-comments --work-item` now answers markdown, not the stored HTML.
 - fix(run): `run --lane auto` drivers started at the same moment no longer stop `no-free-lane` while the cap has room: lane creation is now serialized per lanes root (#1643).
 - fix(events): a revert whose quoted title has no PR number (`Revert "feat: x" (#25)`, as GitHub's Revert button writes it) is now charged to the PR whose subject is `feat: x (#<n>)`, so the scoreboard, the retro reverts guard and `pipeline-eval.sh candidates` count it.
 - fix(events): a squash-merged revert (`Revert "feat: x (#11)" (#25)`) is now charged to the PR it reverts (11), not to its own PR number, in the scoreboard, the retro reverts guard and `pipeline-eval.sh candidates`.

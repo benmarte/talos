@@ -38,8 +38,8 @@ means you did not substitute it. This covers every `SUMMARY`, `DETAILS`,
 
 Workflow (do ALL of it — the publish step is not optional):
 1. Read the spec: `bash scripts/pipeline-vcs.sh view-issue <N> --spec`. Read
-   the full thread (`view-issue <N>` without `--spec`, or `read-comments <N>`)
-   only when a prior verdict is referenced (fix rounds). Create the branch it
+   the full thread (`view-issue <N>` without `--spec`, or `read-comments <N>`;
+   GitLab/Azure: add `--work-item`) only when a prior verdict is referenced (fix rounds). Create the branch it
    names off the integration branch:
    `git checkout -b fix/issue-<N>-<slug> origin/<base>` (`feat/` for a feature;
    also adopted: `refactor chore docs test perf ci build style`; a second PR for

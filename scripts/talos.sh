@@ -1664,6 +1664,15 @@ _talos_isnum() { case "${1:-}" in '' | *[!0-9]*) return 1 ;; esac; }
 
 _vcs() { bash "$SCRIPT_DIR/pipeline-vcs.sh" "$@"; }
 
+# _talos_issue_comments <issue> (#1633, #1642): read the comments of an issue
+# number, _talos_cap style. gitlab and azure number MRs/PRs apart from issues: a
+# bare id there names the MR/PR, so an issue is read with --work-item.
+_talos_issue_comments() {
+  local _wi=""
+  case "$(cfg vcs.provider)" in gitlab | azure) _wi=--work-item ;; esac
+  _talos_cap _vcs read-comments "$1" ${_wi:+"$_wi"}
+}
+
 # _talos_stage_label <role|-> <issue> (board.stage_label, #873): the display-only
 # `talos:stage:<role>` marker on the issue, so the board card shows the stage.
 # A role adds its marker and removes every other one (the issue carries exactly
@@ -5162,11 +5171,7 @@ _talos_post_merge_run() {
   # unverifiable state never reaches it) and the board item always runs.
   _TALOS_TRUST_SOFT=1
   _talos_trust
-  # The markers are issue comments; gitlab and azure number PRs apart and read
-  # those only with --work-item (#1633).
-  local _wi=""
-  case "$(cfg vcs.provider)" in gitlab | azure) _wi=--work-item ;; esac
-  _talos_cap _vcs read-comments "$_n" ${_wi:+"$_wi"}
+  _talos_issue_comments "$_n"
   if [ "$_RC" -eq 0 ] && _cnt="$(_talos_count_marker "$_mk" "$_OUT")" && _talos_isnum "$_cnt" \
       && _pcnt="$(_talos_count_marker "$_pk" "$_OUT")" && _talos_isnum "$_pcnt"; then
     :
@@ -7749,7 +7754,7 @@ _talos_followup() {
     [ "$_RC" -eq 0 ] || _talos_warn followup-failed "issue=$_n"
     return 0
   fi
-  _talos_cap _vcs read-comments "$_e"
+  _talos_issue_comments "$_e"
   [ "$_RC" -eq 0 ] && _c="$(python3 -I -c "$_TALOS_FOLLOWUP_NEW_PY" "$_pr" "$_n" "$_d/followup.body" "$_d/followup.old" "$_d/followup.comment" "$_u" <<< "$_OUT" 2> /dev/null)" \
     || { _talos_warn followup-lookup-failed "pr=$_pr role=$_role"; return 0; }
   [ "$_c" != 0 ] || return 0
@@ -10625,7 +10630,7 @@ for c in json.load(sys.stdin).get("comments", []):
 # and a trusted comment on either has a tests-justified line. Otherwise 1, with
 # _BUDGET_NOTE saying the reason is missing when the label is there.
 _talos_budget_justified() {
-  local _pr="$1" _n="$2" _label _verb _num _has=0
+  local _pr="$1" _n="$2" _label _verb _leg _has=0
   _BUDGET_WHY=""; _BUDGET_NOTE=""
   _label="$(cfg tests.budget.override_label)"
   [ -n "$_label" ] || return 1
@@ -10636,8 +10641,8 @@ _talos_budget_justified() {
   done
   [ "$_has" -eq 1 ] || return 1
   _talos_trust
-  for _num in "$_pr" "$_n"; do
-    _talos_cap _vcs read-comments "$_num"
+  for _leg in pr issue; do
+    if [ "$_leg" = pr ]; then _talos_cap _vcs read-comments "$_pr"; else _talos_issue_comments "$_n"; fi
     [ "$_RC" -eq 0 ] || continue
     _BUDGET_WHY="$(python3 -I -c "$_TALOS_JUSTIFIED_PY" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)"
     [ -z "$_BUDGET_WHY" ] || return 0

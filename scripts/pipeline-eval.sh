@@ -56,8 +56,9 @@ state="$(_talos_state_dir)" || {
 }
 log_path="$(_events_log_path)" || log_path=""
 repo="$(_talos_repo)"
+provider="$(cfg vcs.provider)"
 
-python3 -I - "$state" "$log_path" "$SCRIPT_DIR" "$repo" "$@" <<'PYEOF'
+python3 -I - "$state" "$log_path" "$SCRIPT_DIR" "$repo" "$provider" "$@" <<'PYEOF'
 import datetime
 import json
 import os
@@ -67,8 +68,8 @@ import string
 import subprocess
 import sys
 
-state, log_path, script_dir, repo = sys.argv[1:5]
-args = sys.argv[5:]
+state, log_path, script_dir, repo, provider = sys.argv[1:6]
+args = sys.argv[6:]
 sys.dont_write_bytecode = True  # no __pycache__ in the install
 sys.path.insert(0, script_dir)
 import talos_events
@@ -228,7 +229,9 @@ def cmd_add(argv):
         die(1, "could not read the diff of PR #%d" % pr)
     if bug is not None and bug["file"] not in diff_paths(diff):
         die(2, "%s is not in the diff of PR #%d" % (bug["file"], pr))
-    comments = vcs_json("read-comments", str(issue))
+    # gitlab and azure number MRs/PRs apart: a bare id there names the MR/PR (#1642).
+    wi = ["--work-item"] if provider in ("gitlab", "azure") else []
+    comments = vcs_json("read-comments", str(issue), *wi)
     if not isinstance(comments, dict) or not isinstance(comments.get("comments"), list):
         die(1, "could not read the comments of issue #%d" % issue)
     specs = [c for c in comments["comments"] if isinstance(c, dict) and is_pm_spec(c.get("body"))]
