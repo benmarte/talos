@@ -3,7 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- fix(vcs): on Azure DevOps a findings issue's HTML bullets are read as `- ` lines, so they are not re-posted; `pipeline-eval.sh add` saves only a PM spec from a trusted author; and on GitLab and Azure DevOps the planner's owner question and `pipeline:needs-owner` land on the epic issue, not the same-numbered MR/PR (`mark-needs-owner --work-item`) (#1649).
+- fix(vcs): on Azure DevOps `list-issues` reads a work item's HTML description back as markdown (`- ` bullets, code spans, bold), so a findings issue's bullets are not re-posted; `pipeline-eval.sh add` saves only a PM spec from a trusted author; and on GitLab and Azure DevOps the planner's owner question and `pipeline:needs-owner` land on the epic issue, not the same-numbered MR/PR (`mark-needs-owner --work-item`) (#1649).
 - fix(review): wrong behaviour on a PR's own changed lines (a repro, a spec violation, data loss or a silent failure) is now a blocking `Important` finding for the reviewer, security and adversarial, so it goes back to the developer on the same PR instead of approving as a note; `FOLLOW-UP:` lines and `roles.followup_issues` are removed.
 - fix(vcs): on GitLab and Azure DevOps a findings issue's comments, a `tests-justified:` comment on an issue and the PM spec read by `pipeline-eval.sh add` now come from the issue, not from the MR/PR with the same number; on Azure DevOps `read-comments --work-item` now answers markdown, not the stored HTML.
 - fix(run): `run --lane auto` drivers started at the same moment no longer stop `no-free-lane` while the cap has room: lane creation is now serialized per lanes root (#1643).
