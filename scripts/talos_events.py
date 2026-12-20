@@ -136,19 +136,23 @@ def _earliest_days(entries, pr_of, known):
     return first
 
 
-def _reverted_pr(commit):
-    """The PR a `Revert "... (#<pr>)"` commit names: the last #<n> of its subject."""
+def reverted_pr(commit):
+    """The PR a `Revert "... (#<pr>)"` commit reverts: the last #<n> inside the
+    quotes. What follows the closing quote (a squash-merged revert's own
+    `(#<pr>)`) is never read."""
     subject = commit.get("subject")
     if not isinstance(subject, str) or not subject.startswith('Revert "'):
         return None
-    nums = re.findall(r"#(\d+)", subject)
+    quoted = subject[len('Revert "'):]
+    end = quoted.rfind('"')
+    nums = re.findall(r"#(\d+)", quoted if end < 0 else quoted[:end])
     return nums[-1] if nums else None
 
 
 def reverted(commits, known):
     """{pr: day first reverted} for the PRs in `known`, from the default
     branch's commits ({"subject", "date"})."""
-    return _earliest_days(commits, _reverted_pr, known)
+    return _earliest_days(commits, reverted_pr, known)
 
 
 def fixed_forward(regresses, known):

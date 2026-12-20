@@ -8,7 +8,7 @@
 #   AC3  list-regresses on github: only `**Regresses:** #<n>` lines
 #   AC4  list-regresses on gitlab and azure: the same shape
 #   AC5  the file provider and a read that hits its page cap exit 1
-#   AC6  a `Revert "..."` commit is a revert of the last #<n> that has a merged event
+#   AC6  a `Revert "..."` commit is a revert of the last #<n> inside its quotes
 #   AC7  a `**Regresses:**` line is a fix-forward, once per regressed PR
 #   AC8  the two new columns; the row's repo; --repo, --since; a revert-only week
 #   AC9  a failed read is unknown (? / null), never 0; the exit stays 0
@@ -231,15 +231,30 @@ sb --json
 assert_eq "0" "$RC" "AC6 exits 0 (stderr: $ERR)"
 assert_eq '[["acme/widget", "2026-W42", 1]]' "$(jget "$OUT" '[[r["repo"], r["week"], r["reverts"]] for r in d["rows"] if r["reverts"]]')" \
   "AC6 one revert of PR 804 in the week of the commit; a revert of a PR with no merged event, and subjects not starting Revert \", are not counted"
-# the last #<n> of the subject is the PR; the same PR reverted twice counts once, in the earliest week
+# the last #<n> inside the quotes is the PR; the same PR reverted twice counts once, in the earliest week
 base_log
 seed_github "$(arr \
   "$(ghc c1 'Revert "Revert \"feat\" (#804)" (#810)' 2026-10-21T09:00:00Z)" \
   "$(ghc c2 'Revert "feat: x (#799) (#804)"' 2026-10-22T09:00:00Z)" \
   "$(ghc c3 'Revert "feat: x (#799) (#804)"' 2026-10-16T09:00:00Z)")" '[]'
 sb --json
-assert_eq '[["acme/other", "2026-W43", 1], ["acme/widget", "2026-W42", 1]]' "$(jget "$OUT" '[[r["repo"], r["week"], r["reverts"]] for r in d["rows"] if r["reverts"]]')" \
-  "AC6 the last #<n> names the PR; a PR reverted twice counts once, in the week of the earliest revert"
+assert_eq '[["acme/widget", "2026-W42", 1]]' "$(jget "$OUT" '[[r["repo"], r["week"], r["reverts"]] for r in d["rows"] if r["reverts"]]')" \
+  "AC1 a squash-merged revert of a revert names 804, not its own PR 810; a PR reverted twice counts once, in the week of the earliest revert"
+# a squash-merged revert carries its own (#<pr>) after the closing quote; 804 and 810 are both merged
+base_log
+seed_github "$(arr "$(ghc c1 'Revert "feat: x (#804)" (#810)' 2026-10-16T09:00:00Z)")" '[]'
+sb --json
+assert_eq '[["acme/widget", 1]]' "$(jget "$OUT" '[[r["repo"], r["reverts"]] for r in d["rows"] if r["reverts"]]')" \
+  "AC1 Revert \"feat: x (#804)\" (#810) is a revert of 804 and not of 810"
+base_log
+seed_github "$(arr \
+  "$(ghc c1 'Revert "feat: x (#799) (#804)"' 2026-10-16T09:00:00Z)" \
+  "$(ghc c2 'Revert "feat: z (#900)" (#810)' 2026-10-16T10:00:00Z)" \
+  "$(ghc c3 'Revert "feat x" (#810)' 2026-10-16T11:00:00Z)" \
+  "$(ghc c4 'fix: Revert "x (#810)"' 2026-10-16T12:00:00Z)")" '[]'
+sb --json
+assert_eq '[["acme/widget", 1]]' "$(jget "$OUT" '[[r["repo"], r["reverts"]] for r in d["rows"] if r["reverts"]]')" \
+  "AC4 two quoted numbers give the last one (804); an unmerged PR, no number inside the quotes, and a subject not starting Revert \" count nothing"
 
 # ── AC7 ─────────────────────────────────────────────────────────────────────
 base_log
