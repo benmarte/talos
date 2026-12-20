@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(vcs): on Azure DevOps a link in a work item comment now reads back as `[text](url)` and table cells read back apart (`a | b`), so a spec re-posted by `post-design` is unchanged; `post-design` checks the whole body, under its spec, for a threat model heading.
 - fix(vcs): on Azure DevOps a code block that names its language (a `mermaid` diagram) now reads back from a work item as a fence, so a re-posted spec keeps its indentation.
 - feat(designer): an optional designer stage (`roles.designer`, default `false`) runs after the PM and before threat and the developer and adds a `## Design` section to the spec (Mermaid diagrams for CLI and backend changes) with the new `pipeline-vcs.sh post-design` verb. On Azure DevOps a work item's language-tagged code block now reads back fenced, so an open PR may see such a spec as changed once (#1658).
 - fix(install): `install.sh --global` now updates a pre-marker role copy that matches any shipped version of `agents/<role>.md`, so a second Claude config's copies no longer stay stale after another config's install refreshed `~/.talos` (#1656).

@@ -9938,6 +9938,7 @@ d = json.load(sys.stdin)
 BLOCK = set("p div br li ul ol tr table blockquote pre".split())
 TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
 OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
+HREF = re.compile(r"(?:^|\s)href\s*=\s*(\"[^\"]*\"|\x27[^\x27]*\x27|[^\s\"\x27<>=`]+)", re.I)
 CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
 CODE_TAG = re.compile(r"\s*<code(?![A-Za-z0-9])[^<>]*>", re.I)
 LANG = re.compile(r"\sclass=\"(?:sourceCode |language-)?([A-Za-z0-9_+-]+)\"")
@@ -9973,7 +9974,8 @@ def convert(src):
             m = pattern.search(s, i)
             return None if m is None else m.span()
         return find
-    src = re.sub(r"[\x01-\x04]", "", src)
+    src = re.sub(r"[\x01-\x05]", "", src)
+    links = []
     src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: hold(o + mid + c))
     src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: hold(html.unescape(o + mid + c)))
     def pre(o, mid, c):
@@ -10003,6 +10005,15 @@ def convert(src):
             return "`"
         if name == "li":
             return "\n" if closing else "\n- "
+        if name == "a":
+            if not closing:
+                h = HREF.search(attrs)
+                links.append(h.group(1).strip("\"\x27") if h else None)
+                return "[" if h else ""
+            url = links.pop() if links else None
+            return "" if url is None else "](" + url + ")"
+        if name in ("td", "th"):
+            return "" if closing else "\x05"
         if len(name) == 2 and name[0] == "h" and name[1] in "123456":
             return "\x04" if closing else "\x03" + name[1]
         return "\n" if name in BLOCK else ""
@@ -10011,6 +10022,7 @@ def convert(src):
         return "\n" + "#" * int(m.group(1)) + " " + words + "\n" if words else "\n"
     text = re.sub("\x03([1-6])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
     text = html.unescape(re.sub("\x03[1-6]|\x04", "\n", text))
+    text = re.sub("^\x05", "", text, flags=re.M).replace("\x05", " | ")
     text = text.replace("☐", "[ ] ").replace("☑", "[x] ").replace("☒", "[x] ")
     lines = []
     for line in text.split("\n"):
@@ -12841,16 +12853,6 @@ for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
     echo "pipeline-vcs: post-design: the section holds a threat model or HTML heading; only the threat stage writes one. Nothing posted." >&2
     exit 1
   fi
-  # A work item stores HTML, and reading it back can make that heading out of
-  # other text (`## Threat [model](url)` loses its link): check the read-back too.
-  if [ "$VERB" = "post-design" ] && [ "$PROVIDER" = "azure" ]; then
-    _tm_read="$(printf 'spec\n\n%s' "$_tm_section" | _az_wi_as_read)" \
-      || { echo "pipeline-vcs: post-design: could not convert the section; nothing posted." >&2; exit 1; }
-    if grep -qE '^[[:blank:]]*## Threat model[[:blank:]]*$' <<<"$_tm_read"; then
-      echo "pipeline-vcs: post-design: the section reads back with a threat model heading; only the threat stage writes one. Nothing posted." >&2
-      exit 1
-    fi
-  fi
   if [ "$DRY_RUN" = "true" ]; then
     echo "[dry-run] view-issue $_tm_n --spec; then comment-issue $_tm_n (the latest PM spec, a blank line, the section)"
     exit 0
@@ -12881,6 +12883,25 @@ sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"
   elif [ "$_tm_rc" -ne 0 ]; then
     echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2
     exit 1
+  fi
+  # A work item stores HTML, and reading it back can make a heading out of other
+  # text (`&#35;# Threat model`). On Azure the whole body is read back, under the
+  # spec it is posted with (an escaped `<!--` in the spec changes how every line
+  # reads), and may hold no more threat model headings than the spec alone.
+  if [ "$VERB" = "post-design" ] && [ "$PROVIDER" = "azure" ]; then
+    _tm_head='^[[:blank:]]*## Threat model[[:blank:]]*$'
+    case "$_tm_body" in
+      *"$_tm_section") _tm_spec_part="${_tm_body%"$_tm_section"}" ;;
+      *) echo "pipeline-vcs: post-design: could not separate the section from the spec; nothing posted." >&2; exit 1 ;;
+    esac
+    _tm_read="$(printf '%s' "$_tm_body" | _az_wi_as_read)" \
+      && _tm_read_spec="$(printf '%s' "$_tm_spec_part" | _az_wi_as_read)" \
+      || { echo "pipeline-vcs: post-design: could not convert the section; nothing posted." >&2; exit 1; }
+    if [ "$(grep -cE "$_tm_head" <<<"$_tm_read")" -gt "$(grep -cE "$_tm_head" <<<"$_tm_read_spec")" ]; then
+      echo "pipeline-vcs: post-design: the section reads back with a threat model heading; only the threat stage writes one. Nothing posted." >&2
+      exit 1
+    fi
+    unset _tm_head _tm_spec_part _tm_read _tm_read_spec
   fi
   _check_body_caps "$_tm_body"
   ARGS=("$_tm_n" "$_tm_body")
