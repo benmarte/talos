@@ -175,6 +175,11 @@ assert_eq "0" "$rc" "AC6 read-comments --work-item exits 0"
 assert_eq "2026-10-14T09:00:00Z,2026-10-14T12:00:00Z,2026-10-15T09:00:00Z" \
   "$(printf '%s' "$out" | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(",".join(c["createdAt"] for c in (d["comments"] if isinstance(d, dict) else d)))')" \
   "AC6 read-comments --work-item lists comments oldest first"
+# #1642: the PM spec, justification and findings readers match markdown lines
+out="$(STUB_AZURE_WI_COMMENTS="$(_page "$(_c 1 '<p><strong>PM spec:</strong> s</p><ul><li>item</li></ul>' 2026-10-15T09:00:00Z)")" bash "$VCS" read-comments 5 --work-item 2>/dev/null)"
+assert_eq '**PM spec:** s
+- item' "$(printf '%s' "$out" | _field "d['comments'][0]['body']")" \
+  "AC3 read-comments --work-item answers markdown, not the work item's HTML"
 unset STUB_AZURE_WI_COMMENTS
 
 finish
