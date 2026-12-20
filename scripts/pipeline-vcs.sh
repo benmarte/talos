@@ -9921,6 +9921,127 @@ sys.stdout.write('\n'.join(out))
 PYEOF
 }
 
+# {"comments": [...]} on stdin with every body turned from the HTML a work
+# item stores (_azure_post_comment's _md_to_html) back into the markdown the
+# spec readers match (#696): <strong>/<b> -> **x**, <em>/<i> -> *x*, <code>
+# -> `x`, <li> -> a "- " line (a checkbox -- [ ] / [x] text, U+2610/2611/2612
+# or <input type=checkbox> -- is kept as "[ ]" / "[x]"), <hN>text</hN> -> one
+# line of N "#", a space and the text (#1101), other block tags ->
+# newlines (runs collapsed), <pre> text kept as is, remaining tags dropped,
+# entities unescaped. A <!-- ... --> marker, raw or as &lt;!-- ... --&gt;, is
+# kept verbatim. Every scan is linear: untrusted text, as _ado_description_text.
+# Non-zero with no stdout when stdin is not that JSON.
+_az_comments_html_to_md() {
+  python3 -I -c '
+import html, json, re, sys
+d = json.load(sys.stdin)
+BLOCK = set("p div br li ul ol tr table blockquote pre".split())
+TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
+OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
+CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
+CODE_TAG = re.compile(r"\s*<code(?![A-Za-z0-9])[^<>]*>", re.I)
+LANG = re.compile(r"\sclass=\"(?:sourceCode |language-)?([A-Za-z0-9_+-]+)\"")
+
+def convert(src):
+    if not isinstance(src, str):
+        return ""
+    held = []
+    def hold(text):
+        held.append(text)
+        return "\x01%d\x02" % (len(held) - 1)
+    def spans(s, find_open, find_close, make):
+        out, i = [], 0
+        while True:
+            a = find_open(s, i)
+            if a is None:
+                break
+            b = find_close(s, a[1])
+            if b is None:
+                break
+            out.append(s[i:a[0]])
+            out.append(make(s[a[0]:a[1]], s[a[1]:b[0]], s[b[0]:b[1]]))
+            i = b[1]
+        out.append(s[i:])
+        return "".join(out)
+    def lit(token):
+        def find(s, i):
+            k = s.find(token, i)
+            return None if k < 0 else (k, k + len(token))
+        return find
+    def rx(pattern):
+        def find(s, i):
+            m = pattern.search(s, i)
+            return None if m is None else m.span()
+        return find
+    src = re.sub(r"[\x01-\x04]", "", src)
+    src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: hold(o + mid + c))
+    src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: hold(html.unescape(o + mid + c)))
+    def pre(o, mid, c):
+        body = html.unescape(TAG.sub("", mid))
+        # A block that names its language (mermaid, #1658) is a fence again, so
+        # a re-post keeps its indentation.
+        code = CODE_TAG.match(mid)
+        lang = LANG.search(o + (code.group(0) if code else ""))
+        if lang:
+            body = "```" + lang.group(1) + "\n" + body.strip("\n") + "\n```"
+        return "\n" + hold(body) + "\n"
+    src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE), pre)
+    src = re.sub(r">[ \t]*\n\s*<", "><", src)
+    src = re.sub(r"(<li(?![A-Za-z0-9])[^<>]*>)\s*<p(?![A-Za-z0-9])[^<>]*>", r"\1", src, flags=re.I)
+    def tag(m):
+        closing, name, attrs = m.group(1), m.group(2).lower(), m.group(3)
+        if name == "input":
+            if closing or not re.search(r"(?:^|\s)type\s*=\s*[\"\x27]?checkbox\b", attrs, re.I):
+                return ""
+            bare = re.sub(r"\"[^\"]*\"|\x27[^\x27]*\x27", "", attrs)
+            return "[x] " if re.search(r"(?:^|\s)checked(?=\s|=|/|$)", bare, re.I) else "[ ] "
+        if name in ("strong", "b"):
+            return "**"
+        if name in ("em", "i"):
+            return "*"
+        if name == "code":
+            return "`"
+        if name == "li":
+            return "\n" if closing else "\n- "
+        if len(name) == 2 and name[0] == "h" and name[1] in "123456":
+            return "\x04" if closing else "\x03" + name[1]
+        return "\n" if name in BLOCK else ""
+    def heading(m):
+        words = " ".join(m.group(2).split())
+        return "\n" + "#" * int(m.group(1)) + " " + words + "\n" if words else "\n"
+    text = re.sub("\x03([1-6])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
+    text = html.unescape(re.sub("\x03[1-6]|\x04", "\n", text))
+    text = text.replace("☐", "[ ] ").replace("☑", "[x] ").replace("☒", "[x] ")
+    lines = []
+    for line in text.split("\n"):
+        line = re.sub(r"^((?:- )?)\[([ xX])\]\s*", lambda m: m.group(1) + "[" + m.group(2) + "] ", line.strip()).rstrip()
+        if line:
+            lines.append(line)
+    out = "\n".join(lines)
+    for i in reversed(range(len(held))):
+        out = out.replace("\x01%d\x02" % i, held[i])
+    return out
+
+for c in d["comments"]:
+    c["body"] = convert(c.get("body"))
+print(json.dumps(d))
+' 2>/dev/null
+}
+# A markdown body on stdin as read-comments --work-item returns it once posted:
+# the writer, then the reader, so mark-needs-owner and post-design compare like
+# with like.
+_az_wi_as_read() {
+  local _h _j
+  _h="$(_md_to_html "$(cat)")" || return 1
+  # As _az_wi_comments_obj: an escaped marker means the whole body is unescaped.
+  _j="$(printf '%s' "$_h" | python3 -I -c '
+import html, json, sys
+b = sys.stdin.read()
+json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" || return 1
+  printf '%s' "$_j" | _az_comments_html_to_md \
+    | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])'
+}
+
 # Untrusted ADO text (work-item HTML, branch names) is cut to this many
 # characters before any regex runs over it (#304), as gitlab does.
 _VCS_AZURE_SCAN_CAP=65536
@@ -10627,125 +10748,6 @@ def when(c):
 out.sort(key=when)
 json.dump({"comments": out}, sys.stdout)
 ' 2>/dev/null
-  }
-  # {"comments": [...]} on stdin with every body turned from the HTML a work
-  # item stores (_azure_post_comment's _md_to_html) back into the markdown the
-  # spec readers match (#696): <strong>/<b> -> **x**, <em>/<i> -> *x*, <code>
-  # -> `x`, <li> -> a "- " line (a checkbox -- [ ] / [x] text, U+2610/2611/2612
-  # or <input type=checkbox> -- is kept as "[ ]" / "[x]"), <hN>text</hN> -> one
-  # line of N "#", a space and the text (#1101), other block tags ->
-  # newlines (runs collapsed), <pre> text kept as is, remaining tags dropped,
-  # entities unescaped. A <!-- ... --> marker, raw or as &lt;!-- ... --&gt;, is
-  # kept verbatim. Every scan is linear: untrusted text, as _ado_description_text.
-  # Non-zero with no stdout when stdin is not that JSON.
-  _az_comments_html_to_md() {
-    python3 -I -c '
-import html, json, re, sys
-d = json.load(sys.stdin)
-BLOCK = set("p div br li ul ol tr table blockquote pre".split())
-TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
-OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
-CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
-CODE_TAG = re.compile(r"\s*<code(?![A-Za-z0-9])[^<>]*>", re.I)
-LANG = re.compile(r"\sclass=\"(?:sourceCode |language-)?([A-Za-z0-9_+-]+)\"")
-
-def convert(src):
-    if not isinstance(src, str):
-        return ""
-    held = []
-    def hold(text):
-        held.append(text)
-        return "\x01%d\x02" % (len(held) - 1)
-    def spans(s, find_open, find_close, make):
-        out, i = [], 0
-        while True:
-            a = find_open(s, i)
-            if a is None:
-                break
-            b = find_close(s, a[1])
-            if b is None:
-                break
-            out.append(s[i:a[0]])
-            out.append(make(s[a[0]:a[1]], s[a[1]:b[0]], s[b[0]:b[1]]))
-            i = b[1]
-        out.append(s[i:])
-        return "".join(out)
-    def lit(token):
-        def find(s, i):
-            k = s.find(token, i)
-            return None if k < 0 else (k, k + len(token))
-        return find
-    def rx(pattern):
-        def find(s, i):
-            m = pattern.search(s, i)
-            return None if m is None else m.span()
-        return find
-    src = re.sub(r"[\x01-\x04]", "", src)
-    src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: hold(o + mid + c))
-    src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: hold(html.unescape(o + mid + c)))
-    def pre(o, mid, c):
-        body = html.unescape(TAG.sub("", mid))
-        # A block that names its language (mermaid, #1658) is a fence again, so
-        # a re-post keeps its indentation.
-        code = CODE_TAG.match(mid)
-        lang = LANG.search(o + (code.group(0) if code else ""))
-        if lang:
-            body = "```" + lang.group(1) + "\n" + body.strip("\n") + "\n```"
-        return "\n" + hold(body) + "\n"
-    src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE), pre)
-    src = re.sub(r">[ \t]*\n\s*<", "><", src)
-    src = re.sub(r"(<li(?![A-Za-z0-9])[^<>]*>)\s*<p(?![A-Za-z0-9])[^<>]*>", r"\1", src, flags=re.I)
-    def tag(m):
-        closing, name, attrs = m.group(1), m.group(2).lower(), m.group(3)
-        if name == "input":
-            if closing or not re.search(r"(?:^|\s)type\s*=\s*[\"\x27]?checkbox\b", attrs, re.I):
-                return ""
-            bare = re.sub(r"\"[^\"]*\"|\x27[^\x27]*\x27", "", attrs)
-            return "[x] " if re.search(r"(?:^|\s)checked(?=\s|=|/|$)", bare, re.I) else "[ ] "
-        if name in ("strong", "b"):
-            return "**"
-        if name in ("em", "i"):
-            return "*"
-        if name == "code":
-            return "`"
-        if name == "li":
-            return "\n" if closing else "\n- "
-        if len(name) == 2 and name[0] == "h" and name[1] in "123456":
-            return "\x04" if closing else "\x03" + name[1]
-        return "\n" if name in BLOCK else ""
-    def heading(m):
-        words = " ".join(m.group(2).split())
-        return "\n" + "#" * int(m.group(1)) + " " + words + "\n" if words else "\n"
-    text = re.sub("\x03([1-6])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
-    text = html.unescape(re.sub("\x03[1-6]|\x04", "\n", text))
-    text = text.replace("☐", "[ ] ").replace("☑", "[x] ").replace("☒", "[x] ")
-    lines = []
-    for line in text.split("\n"):
-        line = re.sub(r"^((?:- )?)\[([ xX])\]\s*", lambda m: m.group(1) + "[" + m.group(2) + "] ", line.strip()).rstrip()
-        if line:
-            lines.append(line)
-    out = "\n".join(lines)
-    for i in reversed(range(len(held))):
-        out = out.replace("\x01%d\x02" % i, held[i])
-    return out
-
-for c in d["comments"]:
-    c["body"] = convert(c.get("body"))
-print(json.dumps(d))
-' 2>/dev/null
-  }
-  # A markdown body on stdin as read-comments --work-item returns it once posted:
-  # the writer, then the reader, so mark-needs-owner compares like with like.
-  _az_wi_as_read() {
-    local _h _j
-    _h="$(_md_to_html "$(cat)")" || return 1
-    # As _az_wi_comments_obj: an escaped marker means the whole body is unescaped.
-    _j="$(printf '%s' "$_h" | python3 -I -c '
-import html, json, sys
-b = sys.stdin.read()
-json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" || return 1
-    printf '%s' "$_j" | _az_comments_html_to_md \
-      | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])'
   }
   # PR <id> as `az repos pr show` prints it, with `labels` replaced by the PR
   # labels API's names as [{"name": ...}] (#702): `pr show` never carries labels
@@ -12838,6 +12840,16 @@ for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
 '; then
     echo "pipeline-vcs: post-design: the section holds a threat model or HTML heading; only the threat stage writes one. Nothing posted." >&2
     exit 1
+  fi
+  # A work item stores HTML, and reading it back can make that heading out of
+  # other text (`## Threat [model](url)` loses its link): check the read-back too.
+  if [ "$VERB" = "post-design" ] && [ "$PROVIDER" = "azure" ]; then
+    _tm_read="$(printf 'spec\n\n%s' "$_tm_section" | _az_wi_as_read)" \
+      || { echo "pipeline-vcs: post-design: could not convert the section; nothing posted." >&2; exit 1; }
+    if grep -qE '^[[:blank:]]*## Threat model[[:blank:]]*$' <<<"$_tm_read"; then
+      echo "pipeline-vcs: post-design: the section reads back with a threat model heading; only the threat stage writes one. Nothing posted." >&2
+      exit 1
+    fi
   fi
   if [ "$DRY_RUN" = "true" ]; then
     echo "[dry-run] view-issue $_tm_n --spec; then comment-issue $_tm_n (the latest PM spec, a blank line, the section)"

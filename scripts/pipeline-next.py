@@ -2214,6 +2214,12 @@ def main(argv):
         stages, when, err = resolve_flow()
         if err:
             return flow_invalid(err)
+        if opts.get('stage'):
+            # talos.sh done threat|designer (#1658): would `next` run this issue-side
+            # stage? A `view-issue` document on stdin gives the labels. Exit 3: no.
+            doc = json.load(sys.stdin)
+            labels = set(x.get('name') for x in doc.get('labels') or [] if isinstance(x, dict))
+            return 0 if opts['stage'] in stages and stage_matches(opts['stage'], labels) else 3
         print('stages=' + ','.join(stages))
         for s in stages:
             if when.get(s):

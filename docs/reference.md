@@ -101,7 +101,9 @@ When the threat stage or the developer would be dispatched for an issue with no 
 
 The `designer` stage (`agents/designer.md`) decides the kind of the change. `flow` (CLI, backend, scripts, config) gets `kind: flow`, one or more `mermaid` blocks (flowchart, sequence or state diagram) and at most 5 lines of prose. `ui` (something a person sees in a browser or app) gets `kind: ui` and at most 5 lines of prose; HTML comps are not drawn yet. It sends only the `## Design` section, with `pipeline-vcs.sh post-design <N> --body-file -`, and Talos posts the latest spec, unchanged, with that section under it, as a new `**PM spec:**` comment, so the developer and QA read it. As with `post-threat-model`, the verb refuses when there is no PM spec comment (the issue body is the spec), and the stage then posts `**PM spec:**`, the body and its section itself with `comment-issue`. `agents.roles.designer.model` pins its model.
 
-`done designer` takes no verdict and runs the same `Tests:` line check as `done pm`. The stage runs once per spec: while the latest spec still has no `## Design` line after a run, a `designer` attempt keyed by that spec is recorded and `next` answers `stop reason=design-unresolved issue=<N>` (exit 1). Post a `**PM spec:**` comment with that section to go on, or a changed spec without it for one more run; the other rules are those of [the threat stage](#threat-model-before-the-build).
+On Azure DevOps the verb also checks the section as the work item reads it back.
+
+`done designer` takes no verdict and runs the same `Tests:` line check as `done pm`; with no PM to take a refusal (`roles.pm: false`, or the flow leaves `pm` out for this issue) the check is skipped, as it is for `done threat`. The stage runs once per spec: while the latest spec still has no `## Design` line after a run, a `designer` attempt keyed by that spec is recorded and `next` answers `stop reason=design-unresolved issue=<N>` (exit 1). Post a `**PM spec:**` comment with that section to go on, or a changed spec without it for one more run; the other rules are those of [the threat stage](#threat-model-before-the-build).
 
 ### Threat model before the build
 

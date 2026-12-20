@@ -7054,7 +7054,7 @@ sys.stdout.write(text)
 # _SPEC_NEXT are set for the caller's last two lines. The spec's text reaches
 # the comment body only, never stdout.
 _talos_spec_check() {
-  local _n="$1" _spec="$_CFG_CACHE_DIR/spec.md" _why _how
+  local _n="$1" _spec="$_CFG_CACHE_DIR/spec.md" _why _how _r
   : >"$_CFG_CACHE_DIR/spec.json"
   _talos_cap _vcs view-issue "$_n" --spec
   if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" <<< "$_OUT" > "$_spec" 2>/dev/null; then
@@ -7063,6 +7063,13 @@ _talos_spec_check() {
   fi
   printf '%s' "$_OUT" > "$_CFG_CACHE_DIR/spec.json"
   [ -s "$_spec" ] || return 0
+  # A refusal goes back to the PM. After threat or designer (#1658) with no PM to
+  # take it (roles.pm false, or the flow leaves it out here) nothing is checked.
+  if [ "$_role" != pm ]; then
+    case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) return 0 ;; esac
+    _r=0; python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_OUT" > /dev/null 2>&1 || _r=$?
+    [ "$_r" -ne 3 ] || return 0
+  fi
   _talos_run_capture spec-check bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check "$_spec" < /dev/null
   case "$_RC:$_OUT" in
     "0:spec-check: ok") return 0 ;;

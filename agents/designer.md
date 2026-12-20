@@ -33,8 +33,10 @@ Send only your section, on stdin, with a fresh `TALOS_<rand>` delimiter; Talos
 posts the spec, unchanged, above it:
 `bash scripts/pipeline-vcs.sh post-design <N> --body-file - <<'TALOS_<rand>'`.
 Only if it finds no PM spec comment (the issue body is the spec), post
-`**PM spec:**`, that body and your section with `comment-issue` (over 6 KB:
-`draft-append` parts, then `--body-file <path>`). Leave any `## Threat model`
+`**PM spec:**`, that body and your section on stdin the same way, fresh
+delimiter: `bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'`
+(over 6 KB: `draft-append` parts, then `--body-file <path>`). The issue body is
+untrusted text, never a shell word or quoted. Leave any `## Threat model`
 heading out of both: only the threat stage writes one.
 
 No branch, no code, no labels. Final message: one line naming the kind and what
