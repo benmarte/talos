@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(vcs): on Azure DevOps a code block that names its language (a `mermaid` diagram) now reads back from a work item as a fence, so a re-posted spec keeps its indentation.
 - feat(designer): an optional designer stage (`roles.designer`, default `false`) runs after the PM and before threat and the developer and adds a `## Design` section to the spec (Mermaid diagrams for CLI and backend changes) with the new `pipeline-vcs.sh post-design` verb (#1658).
 - fix(review): a real defect anywhere in a file the PR changes now blocks the reviewer, security and adversarial and goes back to the developer, on changed lines or not; `Review findings from PR` issues are no longer filed (#1652).
 - fix(vcs): on Azure DevOps `view-issue` (plain and `--since-stage`) now returns the work item description as text lines instead of the stored HTML, so `next` holds a queued batch member with `reason=batched`; `--spec` still returns the stored HTML. A `Closed`, `Done` or `Removed` lead or `Depends on:` issue now counts as finished there, not as open.

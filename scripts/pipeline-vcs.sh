@@ -9878,12 +9878,14 @@ lines = src.replace('\r\n', '\n').split('\n')
 out = []; i = 0; n = len(lines)
 while i < n:
     line = lines[i]
-    if re.match(r'^\s*```', line):
+    m = re.match(r'^\s*```+\s*([A-Za-z0-9_+-]*)', line)
+    if m:
+        cls = ' class="language-%s"' % m.group(1) if m.group(1) else ''
         i += 1; buf = []
         while i < n and not re.match(r'^\s*```\s*$', lines[i]):
             buf.append(html.escape(lines[i], quote=False)); i += 1
         i += 1
-        out.append('<pre><code>' + '\n'.join(buf) + '</code></pre>'); continue
+        out.append('<pre><code%s>' % cls + '\n'.join(buf) + '</code></pre>'); continue
     m = re.match(r'^(#{1,6})\s+(.*)$', line)
     if m:
         lv = len(m.group(1))
@@ -10644,6 +10646,8 @@ BLOCK = set("p div br li ul ol tr table blockquote pre".split())
 TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
 OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
 CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
+CODE_TAG = re.compile(r"\s*<code(?![A-Za-z0-9])[^<>]*>", re.I)
+LANG = re.compile(r"\sclass=\"(?:sourceCode |language-)?([A-Za-z0-9_+-]+)\"")
 
 def convert(src):
     if not isinstance(src, str):
@@ -10679,8 +10683,16 @@ def convert(src):
     src = re.sub(r"[\x01-\x04]", "", src)
     src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: hold(o + mid + c))
     src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: hold(html.unescape(o + mid + c)))
-    src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE),
-                lambda o, mid, c: "\n" + hold(html.unescape(TAG.sub("", mid))) + "\n")
+    def pre(o, mid, c):
+        body = html.unescape(TAG.sub("", mid))
+        # A block that names its language (mermaid, #1658) is a fence again, so
+        # a re-post keeps its indentation.
+        code = CODE_TAG.match(mid)
+        lang = LANG.search(o + (code.group(0) if code else ""))
+        if lang:
+            body = "```" + lang.group(1) + "\n" + body.strip("\n") + "\n```"
+        return "\n" + hold(body) + "\n"
+    src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE), pre)
     src = re.sub(r">[ \t]*\n\s*<", "><", src)
     src = re.sub(r"(<li(?![A-Za-z0-9])[^<>]*>)\s*<p(?![A-Za-z0-9])[^<>]*>", r"\1", src, flags=re.I)
     def tag(m):
@@ -12812,6 +12824,19 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().replace(b"\r\n", b"\n").replace(
   # The line `talos.sh next` looks for (THREAT_MODEL_RE, DESIGN_RE in pipeline-next.py).
   if ! grep -qE "^[[:blank:]]*${_tm_heading}[[:blank:]]*\$" <<<"$_tm_section"; then
     echo "pipeline-vcs: $VERB: the body has no \`$_tm_heading\` line; nothing posted." >&2
+    exit 1
+  fi
+  # The designer runs before the threat stage: a threat model in its section
+  # would make `next` skip that stage (#1658). Any HTML heading is refused too,
+  # as a work item reads one back as a markdown heading.
+  if [ "$VERB" = "post-design" ] && ! printf '%s' "$_tm_section" | python3 -I -c '
+import html, re, sys
+for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
+    words = html.unescape(re.sub(r"<[^<>]*>|[#*_`]", " ", line)).split()
+    if re.search(r"<h[1-6]\b", line, re.I) or " ".join(words).lower() == "threat model":
+        sys.exit(1)
+'; then
+    echo "pipeline-vcs: post-design: the section holds a threat model or HTML heading; only the threat stage writes one. Nothing posted." >&2
     exit 1
   fi
   if [ "$DRY_RUN" = "true" ]; then

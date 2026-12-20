@@ -93,6 +93,7 @@ TALOS_APPROVAL_LABELS=(
 TALOS_STAGE_MARKER_LABELS=(
   "talos:stage:validator|ededed|Display only: the issue's current Talos stage is validator"
   "talos:stage:pm|ededed|Display only: the issue's current Talos stage is pm"
+  "talos:stage:designer|ededed|Display only: the issue's current Talos stage is designer"
   "talos:stage:developer|ededed|Display only: the issue's current Talos stage is developer"
   "talos:stage:reviewer|ededed|Display only: the issue's current Talos stage is reviewer"
   "talos:stage:security|ededed|Display only: the issue's current Talos stage is security"

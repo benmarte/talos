@@ -34,7 +34,8 @@ posts the spec, unchanged, above it:
 `bash scripts/pipeline-vcs.sh post-design <N> --body-file - <<'TALOS_<rand>'`.
 Only if it finds no PM spec comment (the issue body is the spec), post
 `**PM spec:**`, that body and your section with `comment-issue` (over 6 KB:
-`draft-append` parts, then `--body-file <path>`).
+`draft-append` parts, then `--body-file <path>`). Leave any `## Threat model`
+heading out of both: only the threat stage writes one.
 
 No branch, no code, no labels. Final message: one line naming the kind and what
 you drew; an unreadable spec ends `BLOCKED: <why>`.
