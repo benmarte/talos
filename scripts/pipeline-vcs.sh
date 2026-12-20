@@ -1155,7 +1155,13 @@ if [ "$VERB" = "merge-pr" ] || [ "$VERB" = "rerun-ci" ] || [ "$VERB" = "enqueue-
     if [ "${ARGS[$_ms_i]}" = "--sha" ]; then
       _MERGE_SHA="${ARGS[$((_ms_i + 1))]-}"
       if ! [[ "$_MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-        echo "pipeline-vcs: $VERB: --sha needs a 40-character lowercase hex commit sha (got '$_MERGE_SHA'); nothing $(case "$VERB" in merge-pr) echo merged ;; enqueue-pr) echo queued ;; *) echo re-run ;; esac)" >&2
+        # A plain case, not one inside $( ): macOS bash 3.2 cannot parse that.
+        case "$VERB" in
+          merge-pr) _ms_word=merged ;;
+          enqueue-pr) _ms_word=queued ;;
+          *) _ms_word=re-run ;;
+        esac
+        echo "pipeline-vcs: $VERB: --sha needs a 40-character lowercase hex commit sha (got '$_MERGE_SHA'); nothing $_ms_word" >&2
         exit 1
       fi
       _ms_i=$((_ms_i + 2))
