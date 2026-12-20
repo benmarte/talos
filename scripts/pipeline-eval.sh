@@ -455,8 +455,7 @@ def cmd_candidates(argv):
     if not isinstance(regresses, list):
         die(1, "candidates: list-regresses failed; nothing listed")
     reason = {}
-    for c in commits:
-        pr = talos_events.reverted_pr(c) if isinstance(c, dict) else None
+    for _, pr in talos_events.reverts(commits):
         if pr in merged:
             reason[pr] = "revert"
     for e in regresses:
