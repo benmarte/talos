@@ -194,6 +194,13 @@ post_spec $'**PM spec:** s\n\n- [ ] AC1 x (test)\n\n**Tests:** `tests/a.sh`'
 design $'## Design\nSee `<!-- x -->` here.\nkind: flow \377\n&#35;# Threat model\nNone.'
 assert_eq "1" "$?" "BYTE a heading after an invalid byte is still refused"
 assert_not_contains "$(spec_now)" "## Design" "BYTE post-design posts nothing on that refusal"
+# An unclosed `<!--` in the spec is closed by the design's own `-->` (a Mermaid
+# arrow): the reader then keeps everything between them as stored HTML, so the
+# section would read back without its heading. That is refused, nothing posted.
+post_spec $'**PM spec:** s <!-- open\n\n- [ ] AC1 x (test)\n\n**Tests:** `tests/a.sh`'
+design $'## Design\nkind: flow\n```mermaid\nflowchart TD\n    a --> b\n```\nDrawn.'
+assert_eq "1" "$?" "OPEN a section that reads back without its heading is refused"
+assert_not_contains "$(spec_now)" "## Design" "OPEN post-design posts nothing on that refusal"
 post_spec '**PM spec:** s'
 design $'## Design\nkind: flow\nDrawn.'
 assert_eq "0" "$?" "post-design posts a plain section on a work item"
