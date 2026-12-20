@@ -134,6 +134,23 @@ github_leg gh
 logs_reset
 mp --dry-run merge-pr 9 --sha abc
 assert_eq "1" "$RC" "AC7 a bad --sha is refused before the --dry-run short-circuit"
+assert_eq "0|0" "$(grep -c . "$GH_LOG")|$(grep -c . "$CURL_LOG")" "AC2 --dry-run with a bad --sha makes no provider call"
+
+# AC1 (#1634): macOS /bin/bash is 3.2 (PATH `bash` may be 5), which parses a
+# command substitution inside double quotes only when the line runs.
+SYSBASH=/bin/bash
+[ -x "$SYSBASH" ] || SYSBASH=bash
+for row in "merge-pr 9|merged" "enqueue-pr 9|queued" "rerun-ci|re-run"; do
+  cmd="${row%%|*}" word="${row#*|}" verb="${row%%[ |]*}"
+  # shellcheck disable=SC2086  # $cmd is the verb and its PR number
+  "$SYSBASH" "$VCS" $cmd --sha abc >/dev/null 2>"$ERR"; RC=$?
+  err="$(cat "$ERR")"
+  assert_eq "1" "$RC" "AC1 $verb bad --sha exits 1 under /bin/bash"
+  assert_not_contains "$err" "syntax error" "AC1 $verb bad --sha prints no syntax error"
+  assert_contains "$err" "--sha needs a 40-character lowercase hex commit sha (got 'abc')" \
+    "AC1 $verb bad --sha names the value"
+  assert_eq "nothing $word" "nothing ${err##*nothing }" "AC1 $verb refusal ends 'nothing $word'"
+done
 
 # ── AC9: file provider ───────────────────────────────────────────────────────
 printf '{"vcs": {"provider": "file"}}\n' > talos.pipeline.json
