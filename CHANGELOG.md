@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(review): an old defect now blocks the reviewer, security and adversarial only in the code the change runs (the functions holding a changed line, what they call inside the repository, their direct callers, and the code reading a changed key, verb or prompt), and the first review reads all of it, so it finds everything in one pass; an old defect elsewhere is listed under `**Outside this PR:**`, never blocking or filed (#1664, refines #1652).
 - fix(install): `install.sh --global` now updates a pre-marker role copy that matches any shipped version of `agents/<role>.md`, so a second Claude config's copies no longer stay stale after another config's install refreshed `~/.talos` (#1656).
 - fix(review): a real defect anywhere in a file the PR changes now blocks the reviewer, security and adversarial and goes back to the developer, on changed lines or not; `Review findings from PR` issues are no longer filed (#1652).
 - fix(vcs): on Azure DevOps `view-issue` (plain and `--since-stage`) now returns the work item description as text lines instead of the stored HTML, so `next` holds a queued batch member with `reason=batched`; `--spec` still returns the stored HTML. A `Closed`, `Done` or `Removed` lead or `Depends on:` issue now counts as finished there, not as open.

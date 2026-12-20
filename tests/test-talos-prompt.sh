@@ -151,8 +151,8 @@ EOF
 for role in security adversarial; do
   reset_cfg
   render "$role" --issue 468 --pr 77
-  assert_contains "$(body)" "wrong behaviour anywhere in a file the PR changes; note the rest as non-blocking." \
-    "AC3 $role: the Severity line blocks wrong behaviour in a changed file"
+  assert_contains "$(body)" "wrong behaviour in the change's reach (the functions holding a changed line, what they call inside the repository, their direct callers, and code reading a changed key, verb or prompt); note the rest as non-blocking." \
+    "AC3 $role: the Severity line blocks wrong behaviour in the change's reach"
   drop
 done
 
