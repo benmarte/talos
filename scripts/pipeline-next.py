@@ -53,7 +53,7 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 stdin; prints the attempt key of its latest spec while that spec
                 has no `## Threat model` line, else an empty line.
     design-key  talos.sh done designer (#1658): the same for `## Design`.
-    spec-key   talos.sh done developer and next (#1230): a `view-issue --spec`
+    spec-key    talos.sh done developer and next (#1230): a `view-issue --spec`
                 document on stdin; prints `spec-` and the first 16 hex of the
                 sha256 of its latest spec comment (with none, of the issue body),
                 whatever the spec holds. Exit 1 on an unreadable document.

@@ -136,6 +136,7 @@ ci.known_flakes		table	pipeline-vcs.sh:cfg (#836, new)
 repo		empty	pipeline-hooks.sh
 review.guide	REVIEW.md	table	talos.sh
 roles.adversarial	false	table	pipeline-status-file.sh:_sf_role_on
+roles.designer	false	table	talos.sh
 roles.docs	true	table	pipeline-status-file.sh:_sf_role_on
 roles.docs_mode	auto	table	docs
 roles.fix_on_first_findings	false	table	pipeline-status-file.sh:_sf_role_on,talos.sh
