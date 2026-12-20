@@ -1839,9 +1839,9 @@ print(json.dumps(d))
 " "$1"
 }
 
-# _azure_body_text: the list-issues array on stdin with each `body` (ADO's HTML
-# description, cut to _VCS_AZURE_SCAN_CAP) turned into text lines. Input that is
-# not a JSON array passes through unchanged.
+# _azure_body_text: the list-issues array, or the one view-issue object, on
+# stdin with each `body` (ADO's HTML description, cut to _VCS_AZURE_SCAN_CAP)
+# turned into text lines. Input that is not JSON passes through unchanged.
 _azure_body_text() {
   python3 -I -c '
 import html, json, re, sys
@@ -1849,14 +1849,13 @@ raw = sys.stdin.read()
 cap = int(sys.argv[1])
 try:
     d = json.loads(raw)
-    if isinstance(d, list):
-        for i in d:
-            if isinstance(i, dict) and isinstance(i.get("body"), str):
-                t = re.sub(r"<br\s*/?>|</(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|pre)>", "\n", i["body"][:cap], flags=re.I)
-                i["body"] = html.unescape(re.sub(r"<[^<>]*>", "", t))
-except Exception:
+except ValueError:
     sys.stdout.write(raw)
     sys.exit(0)
+for i in d if isinstance(d, list) else [d]:
+    if isinstance(i, dict) and isinstance(i.get("body"), str):
+        t = re.sub(r"<br\s*/?>|</(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|pre)>", "\n", i["body"][:cap], flags=re.I)
+        i["body"] = html.unescape(re.sub(r"<[^<>]*>", "", t))
 print(json.dumps(d))
 ' "${_VCS_AZURE_SCAN_CAP:-65536}"
 }
@@ -10923,9 +10922,12 @@ print(json.dumps(rows))
       printf '%s\n' "$_azli_out" | _azure_normalise issues | _azure_body_text
       ;;
     view-issue)
-      # The work item plus its comments (#696), each body turned back from the
+      # The work item plus its comments (#696), each comment turned back from the
       # stored HTML into markdown; --spec and --since-stage filter them as on
-      # github. Fail closed (nothing on stdout) when a read fails.
+      # github. The description becomes text lines for the plain read and
+      # --since-stage, so a `Batched into:` line is a line (#1651); --spec keeps
+      # the stored HTML, so spec keys hashed from it do not move. Fail closed
+      # (nothing on stdout) when a read or a conversion fails.
       local _azvi_n="${1:-}" _azvi_spec=false _azvi_since=false _azvi_out _azvi_cm _azvi_meta
       shift
       for _vi_a in "$@"; do
@@ -10942,6 +10944,9 @@ print(json.dumps(rows))
       fi
       _azvi_out="$(az boards work-item show --id "$_azvi_n" $ORG_ARG --output json)" || exit 1
       _azvi_out="$(printf '%s\n' "$_azvi_out" | _azure_normalise issue)" || exit 1
+      if [ "$_azvi_spec" != "true" ]; then
+        _azvi_out="$(printf '%s\n' "$_azvi_out" | _azure_body_text)" || exit 1
+      fi
       _azvi_cm="$(_az_wi_comments_obj "$_azvi_n")" || { echo "pipeline-vcs: view-issue: could not fetch work item #$_azvi_n comments" >&2; exit 1; }
       _azvi_cm="$(printf '%s' "$_azvi_cm" | _az_comments_html_to_md)" || { echo "pipeline-vcs: view-issue: could not read work item #$_azvi_n comments" >&2; exit 1; }
       if [ "$_azvi_spec" = "true" ] || [ "$_azvi_since" = "true" ]; then
