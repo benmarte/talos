@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # install.sh --global writes <claude-dir>/agents/<role>.md only when the file is
 # absent or Talos wrote it: the <!-- talos:agent --> marker, or a copy from before
-# the marker that is identical to the pre-run ~/.talos/agents/<role>.md. A user's
-# own file is skipped unless --force is typed. Every run is in a throwaway HOME
-# with a stub claude; never the real home directory.
+# the marker that is identical to the pre-run ~/.talos/agents/<role>.md or to a
+# version listed in agents/shipped-hashes.txt. A user's own file is skipped unless
+# --force is typed. Every run is in a throwaway HOME with a stub claude; never the
+# real home directory.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
