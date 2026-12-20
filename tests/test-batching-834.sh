@@ -134,7 +134,7 @@ assert_eq "action=dispatch stage=validator issue=5" "$OUT" "AC2 a queued member 
 cat > talos.pipeline.json <<'EOF'
 {"vcs": {"provider": "azure", "repo": "myrepo", "azure": {"org_url": "https://dev.azure.com/testorg", "project": "myproj"}}}
 EOF
-az_walk() {  # [issue] -- the stub answers every id with this item, so the lead reads Active
+az_walk() {  # [issue] -- every id reads as this item unless the stub has one for that id
   OUT="$(STUB_AZURE_WORKITEM_JSON='{"id":6,"fields":{"System.State":"Active","System.Tags":"pipeline:ready","System.Description":"<p>small one</p><p>Batched into: #5<br></p>"}}' \
     STUB_AZURE_WI_COMMENTS='{"comments":[]}' python3 -I "$NEXT" issue-side "$SANDBOX/state.json" --vcs "$VCS" --issue "${1:-}" \
     --roles validator --label-filter pipeline:ready --skip-labels '' --max-parallel 4 --pm-skip false --leased '' 2>/dev/null)"
@@ -144,6 +144,10 @@ az_walk 6
 assert_eq "action=wait reason=batched" "$OUT" "AC4 azure: next --issue <member> waits on the HTML Batched into: line"
 az_walk
 assert_eq "action=wait reason=batched" "$OUT" "AC4 azure: the untargeted next waits reason=batched for the queued member"
+for s in Closed Done Removed; do
+  STUB_AZURE_WORKITEM_JSON_5="{\"id\":5,\"fields\":{\"System.State\":\"$s\"}}" az_walk 6
+  assert_eq "action=dispatch stage=validator issue=6" "$OUT" "AC4 azure: a lead in $s is finished, so the member is dispatched"
+done
 rm -f talos.pipeline.json
 
 # ── AC4: gate merge checks the closing keyword for the lead and each member ──
