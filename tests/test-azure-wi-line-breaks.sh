@@ -146,6 +146,27 @@ out="$(bash "$CRIT" spec-usable 5 2>&1)"; rc=$?
 assert_eq "0:spec-usable: ok" "$rc:$out" "AC4 spec-usable answers ok"
 unset STUB_AZURE_STATE_DIR STUB_AZURE_POST_AUTHOR STUB_AZURE_WI_COMMENTS
 
+# #1658: a designer's mermaid block keeps its fence and indentation.
+MERMAID='```mermaid
+flowchart TD
+    subgraph s
+        a --> b
+    end
+```'
+export STUB_AZURE_STATE_DIR="$SANDBOX/state-m" STUB_AZURE_POST_AUTHOR="bot@acme.com" STUB_AZURE_WI_COMMENTS='{"comments":[]}'
+mkdir -p "$STUB_AZURE_STATE_DIR"
+( PATH="$SHIM_PY:$NO_PANDOC:$PATH"; export SHIM_PY_PRE="$NO_MARKDOWN"
+  bash "$VCS" comment-issue 5 "**PM spec:** s
+
+## Design
+$MERMAID" >/dev/null 2>&1 )
+assert_contains "$(bash "$VCS" view-issue 5 --spec 2>/dev/null | _field "d['comments'][0]['body']")" "$MERMAID" \
+  "a fenced mermaid block reads back as posted (fallback _md_to_html)"
+unset STUB_AZURE_STATE_DIR STUB_AZURE_POST_AUTHOR STUB_AZURE_WI_COMMENTS
+for _h in '<pre class="mermaid"><code>a\n    b</code></pre>' '<pre><code class="language-mermaid">a\n    b\n</code></pre>'; do
+  assert_eq $'```mermaid\na\n    b\n```' "$(conv "$(printf '%b' "$_h")")" "a mermaid <pre> from pandoc or python-markdown reads back fenced"
+done
+
 # ── AC5/AC6: comments come back oldest first ─────────────────────────────────
 _old="$(_c 1 '<p><strong>PM spec:</strong> old spec</p>' 2026-10-14T09:00:00Z)"
 _new="$(_c 2 '<p><strong>PM spec:</strong> revised spec</p>' 2026-10-15T09:00:00Z)"

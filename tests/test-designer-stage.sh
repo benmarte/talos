@@ -144,6 +144,15 @@ assert_eq "1:1" "$RC:$(comment_count)" "AC5 with no PM spec comment it exits non
 thread "$SPEC"
 printf 'no section\n' | bash "$VCS" post-design 22 --body-file - > /dev/null 2>"$ERR"; RC=$?
 assert_eq "1:1" "$RC:$(comment_count)" "AC5 a body with no ## Design line posts nothing"
+# A threat model in the section would make `next` skip the threat stage.
+for _tm in '## Threat model' $'Threat model\n---' '## **Threat Model** ##' '<h2>Threats</h2>'; do
+  printf '%s\n\n%s\nNone.\n' "$DESIGN" "$_tm" | bash "$VCS" post-design 22 --body-file - > /dev/null 2>"$ERR"; RC=$?
+  assert_eq "1:1" "$RC:$(comment_count)" "AC5 a section with its own heading ($_tm) posts nothing"
+done
+
+# The LLM loop asks `next` after the PM, so it reaches the designer too.
+assert_contains "$(cat "$TALOS_ROOT/skills/pipeline/refs/llm-loop-stages.md")" 'prompt designer|threat' \
+  "AC2 the LLM loop's stage reference dispatches the designer"
 
 # ── AC6: one run per spec ────────────────────────────────────────────────────
 SUM="$SANDBOX/summary.txt"
