@@ -12895,15 +12895,22 @@ sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"
       *) echo "pipeline-vcs: post-design: could not separate the section from the spec; nothing posted." >&2; exit 1 ;;
     esac
     # Carriage returns are dropped here, once: a code block reads back with
-    # them, and every count below runs on the cleaned text.
-    _tm_read="$(printf '%s' "$_tm_body" | _az_wi_as_read | tr -d '\r'; exit "${PIPESTATUS[1]}")" \
-      && _tm_read_spec="$(printf '%s' "$_tm_spec_part" | _az_wi_as_read | tr -d '\r'; exit "${PIPESTATUS[1]}")" \
+    # them, and every count below runs on the cleaned text. Bytes, not
+    # characters (LC_ALL=C): an invalid byte must not cut the text short. A
+    # failure of the converter or of tr refuses the post.
+    _tm_read="$(printf '%s' "$_tm_body" | _az_wi_as_read | LC_ALL=C tr -d '\r'; _tm_ps=("${PIPESTATUS[@]}"); exit $(( _tm_ps[1] + _tm_ps[2] )))" \
+      && _tm_read_spec="$(printf '%s' "$_tm_spec_part" | _az_wi_as_read | LC_ALL=C tr -d '\r'; _tm_ps=("${PIPESTATUS[@]}"); exit $(( _tm_ps[1] + _tm_ps[2] )))" \
       || { echo "pipeline-vcs: post-design: could not convert the section; nothing posted." >&2; exit 1; }
-    if [ "$(grep -cE "$_tm_head" <<<"$_tm_read")" -gt "$(grep -cE "$_tm_head" <<<"$_tm_read_spec")" ]; then
+    # grep -c prints the count and exits 1 on a count of 0; only 2 is an error.
+    _tm_n_read="$(LC_ALL=C grep -cE "$_tm_head" <<<"$_tm_read")" || [ "$?" -eq 1 ] \
+      || { echo "pipeline-vcs: post-design: could not count the threat model headings; nothing posted." >&2; exit 1; }
+    _tm_n_spec="$(LC_ALL=C grep -cE "$_tm_head" <<<"$_tm_read_spec")" || [ "$?" -eq 1 ] \
+      || { echo "pipeline-vcs: post-design: could not count the threat model headings; nothing posted." >&2; exit 1; }
+    if [ "$_tm_n_read" -gt "$_tm_n_spec" ]; then
       echo "pipeline-vcs: post-design: the section reads back with a threat model heading; only the threat stage writes one. Nothing posted." >&2
       exit 1
     fi
-    unset _tm_head _tm_spec_part _tm_read _tm_read_spec
+    unset _tm_head _tm_spec_part _tm_read _tm_read_spec _tm_n_read _tm_n_spec _tm_ps
   fi
   _check_body_caps "$_tm_body"
   ARGS=("$_tm_n" "$_tm_body")
