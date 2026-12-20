@@ -195,6 +195,62 @@ printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
 rn --lane auto
 assert_contains "$(journal)" "next cwd=$LANES_R/$REPO-lane-4 claim=pid=" "AC6 run.max_lanes=0 behaves as 4: the fourth auto lane is created"
 
+# ── Two drivers started together create lanes one at a time (#1643) ──────────
+# The git shim holds each `worktree add` for 2 s; two that overlap both fail, as
+# real ones on one path do. Both runs then stay in `next` until released, so no
+# lane is retired while the other driver is still counting.
+mkdir -p "$SANDBOX/shim"
+cat > "$SANDBOX/shim/git" <<'TALOS_gitshimV6nRk2Wq'
+#!/usr/bin/env bash
+case " $* " in
+  *' worktree add '*)
+    : > "${STUB_DIR:?}/adding.$$"
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+      if [ "$(ls "$STUB_DIR" | grep -c '^adding\.')" -gt 1 ]; then
+        sleep 0.5; rm -f "$STUB_DIR/adding.$$"; exit 128
+      fi
+      sleep 0.1
+    done
+    "$REAL_GIT" "$@"; rc=$?; rm -f "$STUB_DIR/adding.$$"; exit "$rc" ;;
+esac
+exec "$REAL_GIT" "$@"
+TALOS_gitshimV6nRk2Wq
+chmod +x "$SANDBOX/shim/git"
+# both_settled: each driver is either in `next` in its lane or has ended.
+both_settled() {
+  [ "$(( $(journal | grep -c '^next ') + $(cat "$SANDBOX"/out.[ab] | grep -c 'no-free-lane') ))" -ge 2 ]
+}
+# two_drivers: start both, wait until both settled, note the lanes, release them.
+two_drivers() {
+  local _real _a _b
+  _real="$(command -v git)"
+  : > "$STUB_DIR/next.block"; rm -f "$STUB_DIR/release"
+  printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+  REAL_GIT="$_real" PATH="$SANDBOX/shim:$PATH" bash "$RUN" run --lane auto > "$SANDBOX/out.a" 2>/dev/null & _a=$!
+  REAL_GIT="$_real" PATH="$SANDBOX/shim:$PATH" bash "$RUN" run --lane auto > "$SANDBOX/out.b" 2>/dev/null & _b=$!
+  wait_for 40 both_settled
+  MARKED="$(cd "$LANES" && for _d in "$REPO"-lane-*; do
+    [ -f "$_d/.git" ] && [ -f "$_d/.talos-lane-home" ] && [ -f "$_d/.talos-lane-auto" ] && printf '%s ' "$_d"
+  done)"
+  WORKED="$(journal | sed -n 's|^next cwd=.*/\([^/ ]*\) claim=pid=.*|\1|p' | sort | tr '\n' ' ')"
+  : > "$STUB_DIR/release"
+  reap "$_a" 30; reap "$_b" 30
+  rm -f "$STUB_DIR/next.block" "$STUB_DIR/release"
+  OUTS="$(cat "$SANDBOX/out.a" "$SANDBOX/out.b")"
+}
+reset_lanes; lane_cfg 4
+two_drivers
+assert_eq "$REPO-lane-1 $REPO-lane-2 " "$MARKED" "AC1 two drivers started together leave two marked lane worktrees"
+assert_eq "$REPO-lane-1 $REPO-lane-2 " "$WORKED" "AC1 each driver claims and works in its own lane"
+assert_eq "0" "$(printf '%s\n' "$OUTS" | grep -c 'no-free-lane')" "AC1 neither driver prints no-free-lane"
+# One slot left under the cap: one driver gets it, the other waits.
+reset_lanes; lane_cfg 2
+add_lane 1 auto dirty > /dev/null
+two_drivers
+assert_eq "$REPO-lane-2 " "$WORKED" "AC2 with one slot left exactly one driver gets a lane"
+assert_eq "1" "$(printf '%s\n' "$OUTS" | grep -c '^stop action=wait reason=no-free-lane$')" "AC2 the other driver prints no-free-lane"
+assert_eq "$REPO-lane-1 $REPO-lane-2 " "$MARKED" "AC2 no third worktree is created"
+
 # ── AC7: a free hand-marked home is claimed before any auto lane is created ──
 reset_lanes; lane_cfg 4
 _hand="$(add_hand 1)"
