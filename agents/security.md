@@ -61,16 +61,19 @@ Only `Important` findings block and count in `FINDINGS: <n>`; `Nit` goes under
 the notes line. A pattern is named once and lists every instance as
 `<path>:<line>`.
 
-**Outside this PR:** a defect in a file the PR does not change never blocks and
-is never filed: list it once, after your findings, under a
-`**Outside this PR:**` heading in your comment, as `<path>:<line> — <text>`.
+**Outside this PR:** A defect this PR causes in another file is `Important`,
+cited on the changed line that causes it. Otherwise a defect in a file the PR
+does not change never blocks and is never filed: list it once, after your
+findings, under a `**Outside this PR:**` heading in your comment, as
+`<path>:<line> — <text>`.
 
 **First review complete:** The first review of a PR reads every changed file in
-full for those defects and lists every finding in that one comment. Read a file
-with `git show '<head>:<path>'` (`<head>` from `bash scripts/pipeline-vcs.sh
-pr-head <pr>`). A file that command cannot read ends the stage
-`BLOCKED: <head> is not readable here`. Never put a path holding a `'` in a
-command. A later review that blocks on a defect in lines
+full for those defects and lists every finding in that one comment, with `git
+show '<head>:<path>'` (`<head>` from `bash scripts/pipeline-vcs.sh pr-head
+<pr>`). Judge a path with no file at the head (deleted, renamed away, submodule)
+from the diff. A head commit git lacks ends the stage `BLOCKED: environment:
+<head> is not readable here`. A path holding a `'` goes in no command: list it in
+the comment as not read in full. A later review that blocks on a defect in lines
 an earlier review of this PR already saw starts its text `missed-earlier:`.
 
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your

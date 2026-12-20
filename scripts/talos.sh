@@ -6183,8 +6183,25 @@ _talos_prompt() {
     _OBS_CTX="$(bash "$SCRIPT_DIR/pipeline-observers.sh" context "$_role" "$_issue")"
   fi
 
+  case "$_role:$_shape" in
+    reviewer:first | security:first | adversarial:first) [ -z "$_pr" ] || _talos_fetch_pr_head "$_pr" ;;
+  esac
   _talos_prompt_role
   _talos_prompt_finish
+}
+
+# _talos_fetch_pr_head <pr> (#1652): a review stage reads whole files with `git
+# show <head>:<path>`, so a head this clone lacks is fetched here, with git
+# alone. Best effort: GitHub's PR ref, then GitLab's MR ref, then Azure's merge
+# ref (the head is its parent). A head that stays missing is the stage's own
+# environment stop.
+_talos_fetch_pr_head() {
+  local _ref
+  git remote get-url origin > /dev/null 2>&1 || return 0
+  for _ref in "refs/pull/$1/head" "refs/merge-requests/$1/head" "refs/pull/$1/merge"; do
+    GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags origin "$_ref" > /dev/null 2>&1 && return 0
+  done
+  return 0
 }
 
 # _talos_prompt_role: the values only one role's template carries. It reads
