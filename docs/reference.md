@@ -1552,7 +1552,7 @@ Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azu
 | `upsert-pr-comment` | yes | yes (merge requests) | yes | exception: no PRs |
 | `attach-files` | yes (commits to the `talos-evidence` branch) | yes (commits to the `talos-evidence` branch) | yes (pushes to the `talos-evidence` branch) | exception: no PRs |
 | `evidence-prune` | yes (one Git Data API commit) | yes (one commits call) | yes (one push) | exception: no PRs |
-| `mark-needs-owner` | yes | yes (merge requests) | yes | exception: local-only |
+| `mark-needs-owner` | yes | yes (merge requests; issues with `--work-item`) | yes (PRs; work items with `--work-item`) | exception: local-only |
 | `list-needs-owner` | yes | yes (merge requests) | yes | exception: local-only |
 | `record-attempt`, `read-attempt` | yes | yes | yes | exception: local-only (no comments) |
 | `read-comments` | yes | yes | yes | exception: local-only (no comments) |
