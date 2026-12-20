@@ -231,6 +231,46 @@ assert_eq "1:true" "$(wc -l < "$ERR" | tr -d ' '):$(grep -qE 'line [0-9]+' "$ERR
 az_vcs comment-issue 22 '**PM spec:** s' > /dev/null 2>&1
 STUB_AZURE_WI_MANGLE_FROM="Drawn." STUB_AZURE_WI_MANGLE_TO="Drawn!" az_design "$AZ_DESIGN"
 assert_eq "1:4" "$RC:$(az_posts)" "AC9 any read-back that differs is refused, whatever the difference"
-assert_contains "$(cat "$ERR")" "line 9: posted \"Drawn.\", read back \"Drawn!\"" "AC9 the refusal names the line that differs"
+assert_contains "$(cat "$ERR")" "posted \"Drawn.\", read back \"Drawn!\"" "AC9 the refusal names the line that differs"
+assert_contains "$(cat "$ERR")" "design: refused, this provider's comment round-trip changed the spec" "AC9 the refusal says the round trip changed the spec"
+
+# ── AC10: the design is a draft until it has been checked ────────────────────
+# The draft's first line is not `**PM spec:**`, so `view-issue --spec` does not
+# read it as the spec; only the edit after a clean read-back makes it one.
+spec22() { az_vcs view-issue 22 --spec 2>/dev/null | python3 -I -c 'import json,sys; c=json.load(sys.stdin)["comments"]; print(c[-1]["body"] if c else "")'; }
+drop_draft() { grep -v 'Design draft' "$STUB_AZURE_STATE_DIR/wi_posts" > "$STUB_AZURE_STATE_DIR/wi_posts.new"; mv "$STUB_AZURE_STATE_DIR/wi_posts.new" "$STUB_AZURE_STATE_DIR/wi_posts"; }
+N0="$(az_posts)"
+STUB_AZURE_WI_DELETE_FAIL=1 STUB_AZURE_WI_MANGLE_FROM="Drawn." STUB_AZURE_WI_MANGLE_TO="Drawn!" az_design "$AZ_DESIGN"
+assert_eq "1:$((N0 + 1))" "$RC:$(az_posts)" "AC10 a read-back that differs and a delete that fails exit non-zero and leave the draft"
+assert_contains "$(tail -n 1 "$STUB_AZURE_STATE_DIR/wi_posts")" '"text": "<p>Design draft' "AC10 the comment is posted as a draft, not as a PM spec"
+assert_eq "**PM spec:** s" "$(spec22 | head -n 1)" "AC10 the previous spec is still the latest after a failed delete"
+assert_not_contains "$(spec22)" "## Design" "AC10 the draft is not read as the spec after a failed delete"
+assert_contains "$(cat "$ERR")" "delete it by hand" "AC10 a failed delete is named on stderr"
+drop_draft
+STUB_AZURE_WI_PATCH_FAIL=1 az_design "$AZ_DESIGN"
+assert_eq "1:$N0" "$RC:$(az_posts)" "AC10 an edit that fails exits non-zero and deletes the draft"
+assert_eq "**PM spec:** s" "$(spec22 | head -n 1)" "AC10 the previous spec is still the latest after a failed edit"
+STUB_AZURE_WI_PATCH_FAIL=1 STUB_AZURE_WI_DELETE_FAIL=1 az_design "$AZ_DESIGN"
+assert_eq "1:$((N0 + 1))" "$RC:$(az_posts)" "AC10 an edit and a delete that both fail exit non-zero"
+assert_not_contains "$(spec22)" "## Design" "AC10 the draft is not read as the spec after both fail"
+drop_draft
+STUB_AZURE_WI_GET_FAIL=1 az_design "$AZ_DESIGN"
+assert_eq "1:$N0" "$RC:$(az_posts)" "AC10 a read-back that fails exits non-zero and deletes the draft"
+assert_eq "**PM spec:** s" "$(spec22 | head -n 1)" "AC10 the previous spec is still the latest after a failed read-back"
+az_design "$AZ_DESIGN"
+assert_eq_ctx "0:$((N0 + 1))" "$RC:$(az_posts)" "AC10 a clean read-back promotes the draft in place" "$(cat "$ERR")"
+assert_eq "**PM spec:** s" "$(spec22 | head -n 1)" "AC10 the promoted comment starts with the PM spec line"
+assert_contains "$(spec22)" "## Design" "AC10 the promoted comment holds the design"
+
+# The write journal: a comment may remain once the draft is posted, so a failover
+# does not rerun the designer. Every path that posts it writes `comment-issue`.
+export TALOS_WRITE_LOG="$SANDBOX/write.log"
+: > "$TALOS_WRITE_LOG"
+az_design "$AZ_DESIGN"
+assert_eq "comment-issue" "$(cat "$TALOS_WRITE_LOG")" "AC10 post-design on Azure journals comment-issue"
+: > "$TALOS_WRITE_LOG"
+STUB_AZURE_WI_DELETE_FAIL=1 STUB_AZURE_WI_MANGLE_FROM="Drawn." STUB_AZURE_WI_MANGLE_TO="Drawn!" az_design "$AZ_DESIGN"
+assert_eq "comment-issue" "$(cat "$TALOS_WRITE_LOG")" "AC10 a refusal whose draft could not be deleted is journalled too"
+unset TALOS_WRITE_LOG
 
 finish
