@@ -307,7 +307,7 @@
 #         <issue>`, run before the worktree removal: a checkout left on the merged
 #         issue's branch goes back to the base branch and is fast-forwarded, never
 #         forced; `failed` adds `warn reason=checkout-return-failed`.
-# post-merge-reasons: branch-left comments-unreadable trust-unverified comment-failed close-failed issue-state-unverified closing-unverified board-failed checkout-return-failed worktree-remove-failed notify-failed spend-upsert-failed siblings-unlisted lease-release-failed value-truncated
+# post-merge-reasons: branch-left comments-unreadable trust-unverified comment-failed close-failed close-label-failed issue-state-unverified closing-unverified board-failed checkout-return-failed worktree-remove-failed notify-failed spend-upsert-failed siblings-unlisted lease-release-failed value-truncated
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #   warn: all the others
 # sweep-reasons: issues-unlisted assignees-unlisted prs-unlisted find-pr-unverified find-pr-failed worktree-sweep-failed epic-close-failed epic-label-failed epic-comment-failed epic-acceptance-unsupported unblock-failed notify-failed
@@ -5137,10 +5137,11 @@ _TALOS_ISSUE_LIST=""
 # _talos_post_merge_run <pr> <issue> <heal 0|1> <ci-runs or empty> [known-open]:
 # the items, in order. Siblings (a merge, not a heal), the issue's state and,
 # for an open issue, whether the merged PR closes it (`pr-closes-issue`, #822),
-# the issue-closed comment, close-issue (only while the issue is open: the
-# github verb comments on every call), board Done, the checkout back on the
-# base (`checkout=`, #601), worktree remove, the notices, the merged and
-# issue-closed events and the spend block. A PR that is only "Part of #N"
+# the issue-closed comment, close-issue (only while the issue is open; with the
+# marker of an earlier run it is a retry, with --no-comment; a failed close
+# labels the issue pipeline:merged for the next sweep, #1633), board Done, the
+# checkout back on the base (`checkout=`, #601), worktree remove, the notices,
+# the merged and issue-closed events and the spend block. A PR that is only "Part of #N"
 # (mode part-of) leaves the issue open: a part-of comment instead of the
 # issue-closed one, no close-issue, board `In progress`, no issue-closed
 # notice or event. A closing that cannot be verified (mode unverified) changes
@@ -5157,11 +5158,15 @@ _talos_post_merge_run() {
   # The marker of an earlier run (a trusted author's) means the comment and
   # everything that tells someone it happened were done: skip those. close-issue
   # runs while the issue is still open (a close that failed after the marker was
-  # posted is retried by the next heal; the verb comments on every call, so a
-  # closed or unverifiable state never reaches it) and the board item always runs.
+  # posted is retried by the next heal, with no second comment; a closed or
+  # unverifiable state never reaches it) and the board item always runs.
   _TALOS_TRUST_SOFT=1
   _talos_trust
-  _talos_cap _vcs read-comments "$_n"
+  # The markers are issue comments; gitlab and azure number PRs apart and read
+  # those only with --work-item (#1633).
+  local _wi=""
+  case "$(cfg vcs.provider)" in gitlab | azure) _wi=--work-item ;; esac
+  _talos_cap _vcs read-comments "$_n" ${_wi:+"$_wi"}
   if [ "$_RC" -eq 0 ] && _cnt="$(_talos_count_marker "$_mk" "$_OUT")" && _talos_isnum "$_cnt" \
       && _pcnt="$(_talos_count_marker "$_pk" "$_OUT")" && _talos_isnum "$_pcnt"; then
     :
@@ -5197,8 +5202,17 @@ _talos_post_merge_run() {
       fi
       case "$_rc" in
         0)
-          _talos_run_capture close-issue _vcs close-issue "$_n" "closed by PR #$_pr"
-          [ "$_RC" -eq 0 ] || { _unclosed=1; _talos_warn close-failed "issue=$_n"; }
+          local _close="closed by PR #$_pr"
+          [ "$_rec" -eq 0 ] || _close=--no-comment
+          _talos_run_capture close-issue _vcs close-issue "$_n" "$_close"
+          if [ "$_RC" -ne 0 ]; then
+            _unclosed=1; _talos_warn close-failed "issue=$_n"
+            # The label is what brings the next sweep's heal back to the issue.
+            _talos_run_capture close-label _vcs label-issue "$_n" --add pipeline:merged
+          elif [ "$_rec" -eq 1 ]; then
+            _talos_run_capture close-label _vcs label-issue "$_n" --remove pipeline:merged
+          fi
+          [ "$_RC" -eq 0 ] || _talos_warn close-label-failed "issue=$_n"
           ;;
         1) : ;;
         *) _talos_warn issue-state-unverified "issue=$_n" ;;

@@ -67,6 +67,7 @@ TALOS_STAGE_LABELS=(
   "pipeline:approved|0e8a16|All stages passed — orchestrator merges when CI is green"
   "pipeline:blocked|b60205|Halted — a human needs to act (see comments)"
   "pipeline:needs-owner|d93f0b|Waiting on an owner decision — the marker comment holds the question"
+  "pipeline:merged|fbca04|Merged, but the issue close failed — the next sweep retries it"
   "pipeline:epic-decomposed|c5def5|Epic split into sub-issues — never routed to developer"
   "pipeline:epic-children-done|c5def5|All sub-issues closed but the epic's own acceptance boxes are still unticked — human review needed"
 )

@@ -235,13 +235,24 @@ pm 9 42 --heal
 assert_contains "$OUT" "recorded=yes" "retry: the marker is still seen"
 assert_contains "$OUT" "warn reason=close-failed issue=42" "retry: a failing close warns again"
 assert_eq "0" "$(called status)" "retry: an issue that failed to close is not moved to Done (on Azure the heal would lose it)"
+assert_contains "$(journal)" "vcs label-issue 42 --add pipeline:merged" "AC8 a failed close labels the issue pipeline:merged for the next sweep"
 set_stub close-issue 0
 rm -f "$STUB_DIR/journal"
 pm 9 42 --heal
-assert_contains "$(journal)" "vcs close-issue 42 closed by PR #9" "retry: the heal calls close-issue again with the marker present"
+assert_contains "$(journal)" "vcs close-issue 42 --no-comment" "AC7 retry: the heal calls close-issue again with the marker present, with no comment"
+assert_contains "$(journal)" "vcs label-issue 42 --remove pipeline:merged" "AC8 retry: the close that succeeds removes pipeline:merged"
 assert_not_contains "$OUT" "close-failed" "retry: and it goes through"
 assert_eq "1" "$(called status)" "retry: the closed issue moves to Done"
 assert_eq "0" "$(called comment-issue)" "retry: the comment is still not repeated"
+# The marker is an issue comment: gitlab and azure read those with --work-item.
+for _p in gitlab azure; do
+  cfg_json '{"vcs": {"provider": "'"$_p"'"}}'
+  rm -f "$STUB_DIR/journal"
+  pm 9 42 --heal
+  assert_contains "$(journal)" "vcs read-comments 42 --work-item" "AC7 $_p: the marker is read from the issue's comments"
+  assert_contains "$(journal)" "vcs close-issue 42 --no-comment" "AC7 $_p: and the retry closes with no comment"
+done
+cfg_json '{"vcs": {"provider": "github"}}'
 # Another PR's marker does not count.
 python3 -I -c 'import json, sys; print(json.dumps({"comments": [{"author": {"login": "bot"}, "body": sys.stdin.read().replace("pr=9", "pr=8")}]}))' <<< "$POSTED" > "$SANDBOX/c.json"
 set_stub read-comments 0 "$(cat "$SANDBOX/c.json")"
@@ -353,8 +364,11 @@ set_stub worktree 1 "" "boom"
 set_stub notify 1 "" "boom"
 set_stub events.cost.md 0 "body"
 set_stub upsert-pr-comment 1 "" "boom"
+set_stub label-issue 1 "" "boom"
 pm 9 42
 assert_eq "0" "$RC" "non-fatal: every item failing still exits 0"
+assert_contains "$OUT" "warn reason=close-label-failed issue=42" "AC8 a failed pipeline:merged add warns close-label-failed"
+assert_contains "$(journal)" "vcs close-issue 42 closed by PR #9" "AC7 a first run with no marker closes with the comment"
 for r in comment-failed close-failed worktree-remove-failed notify-failed spend-upsert-failed; do
   assert_contains "$OUT" "warn reason=$r issue=42" "non-fatal: warn reason=$r"
 done
@@ -512,6 +526,14 @@ rm -f "$STUB_DIR/journal"
 sw 1 2
 assert_eq "0" "$(called comment-issue)" "heal: a second sweep posts no second close comment"
 assert_eq "1" "$(called close-issue)" "heal: the issue is still open, so close-issue is retried with the marker present"
+assert_contains "$(journal)" "vcs close-issue 5 --no-comment" "AC7 heal: the sweep retry closes with no comment"
+# A failed close leaves only pipeline:merged: the next sweep still picks it up.
+reset_stubs
+set_stub list-issues 0 "[$(issue_json 5 pipeline:merged)]"
+set_stub find-pr 0 '{"number":31}'
+sw
+assert_contains "$(journal)" "vcs find-pr 5 merged" "AC9 an issue labelled only pipeline:merged is looked up"
+assert_contains "$OUT" "heal=5 pr=31" "AC9 and healed"
 # list-issues failing: the heal and the issue sweeps are skipped, the worktree sweep is not.
 reset_stubs; set_stub list-issues 1 "" "boom"
 sw 1
