@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(review): wrong behaviour on a PR's own changed lines (a repro, a spec violation, data loss or a silent failure) is now a blocking `Important` finding for the reviewer, security and adversarial, so it goes back to the developer on the same PR instead of approving as a note; `FOLLOW-UP:` lines and `roles.followup_issues` are removed.
+- fix(events): a revert whose quoted title has no PR number (`Revert "feat: x" (#25)`, as GitHub's Revert button writes it) is now charged to the PR whose subject is `feat: x (#<n>)`, so the scoreboard, the retro reverts guard and `pipeline-eval.sh candidates` count it.
 - fix(events): a squash-merged revert (`Revert "feat: x (#11)" (#25)`) is now charged to the PR it reverts (11), not to its own PR number, in the scoreboard, the retro reverts guard and `pipeline-eval.sh candidates`.
 - fix(vcs): a merged issue whose close failed gets `pipeline:merged` (run `bootstrap-labels.sh` to create it) and is retried by the next sweep with `close-issue --no-comment`, so no closing comment is repeated, on GitLab and Azure DevOps too (their markers are now read from the issue, not from a PR); Azure keeps the spaces of an `az devops configure` project name (percent-encoded in URLs), and `close-issue` and `label-issue` now exit non-zero when the tag read or strip fails.
 - fix(macos): a bad `--sha` on `merge-pr`, `enqueue-pr` or `rerun-ci` now prints one clean usage line under macOS bash 3.2 instead of a shell syntax error.
