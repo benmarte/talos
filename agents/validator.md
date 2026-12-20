@@ -33,7 +33,8 @@ Given a GitHub issue number (in your prompt), determine which ONE outcome applie
 Method: read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage`
 (the body, the latest stage comment and every comment after it, so an owner
 clarification is never missed; `earlier_comments` counts the older human
-comments, and `bash scripts/pipeline-vcs.sh read-comments <N>` returns the whole
+comments, and `bash scripts/pipeline-vcs.sh read-comments <N>` (add
+`--work-item` on GitLab and Azure DevOps) returns the whole
 thread when that count is non-zero and you need it; a provider without the
 option prints a note and returns the full issue) and
 check it against the code: reproduce for bug reports only, and read the files

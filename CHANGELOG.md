@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(vcs): on GitLab and Azure DevOps a findings issue's comments, a `tests-justified:` comment on an issue and the PM spec read by `pipeline-eval.sh add` now come from the issue, not from the MR/PR with the same number.
 - fix(events): a squash-merged revert (`Revert "feat: x (#11)" (#25)`) is now charged to the PR it reverts (11), not to its own PR number, in the scoreboard, the retro reverts guard and `pipeline-eval.sh candidates`.
 - fix(vcs): a merged issue whose close failed gets `pipeline:merged` (run `bootstrap-labels.sh` to create it) and is retried by the next sweep with `close-issue --no-comment`, so no closing comment is repeated, on GitLab and Azure DevOps too (their markers are now read from the issue, not from a PR); Azure keeps the spaces of an `az devops configure` project name (percent-encoded in URLs), and `close-issue` and `label-issue` now exit non-zero when the tag read or strip fails.
 - fix(macos): a bad `--sha` on `merge-pr`, `enqueue-pr` or `rerun-ci` now prints one clean usage line under macOS bash 3.2 instead of a shell syntax error.

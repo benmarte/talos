@@ -18,7 +18,8 @@ Done when: the spec comment (criteria, branch name) is posted and
 Read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage`:
 the body, the validator's verdict and later comments. If
 `earlier_comments` is non-zero and you need them, `bash
-scripts/pipeline-vcs.sh read-comments <N>` returns the thread. Then read the code and write the spec as an
+scripts/pipeline-vcs.sh read-comments <N>` returns the thread (add `--work-item`
+on GitLab and Azure DevOps). Then read the code and write the spec as an
 issue comment starting
 `**PM spec:** ...` with:
 - **Goal** (one sentence).
