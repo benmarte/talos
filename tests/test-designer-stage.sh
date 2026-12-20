@@ -231,6 +231,6 @@ assert_eq "1:true" "$(wc -l < "$ERR" | tr -d ' '):$(grep -qE 'line [0-9]+' "$ERR
 az_vcs comment-issue 22 '**PM spec:** s' > /dev/null 2>&1
 STUB_AZURE_WI_MANGLE_FROM="Drawn." STUB_AZURE_WI_MANGLE_TO="Drawn!" az_design "$AZ_DESIGN"
 assert_eq "1:4" "$RC:$(az_posts)" "AC9 any read-back that differs is refused, whatever the difference"
-assert_contains "$(cat "$ERR")" "line 7" "AC9 the refusal names the line that differs"
+assert_contains "$(cat "$ERR")" "line 9: posted \"Drawn.\", read back \"Drawn!\"" "AC9 the refusal names the line that differs"
 
 finish

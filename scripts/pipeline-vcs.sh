@@ -9619,9 +9619,10 @@ _azure_post_comment() {
   local tmp; tmp="$(mktemp)"
   python3 -I -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"text": sys.argv[2]}))' "$tmp" "$body" \
     || { rm -f "$tmp"; echo "pipeline-vcs: azure comment: could not build the request body; nothing posted" >&2; return 1; }
-  az rest --method post --url "$url" \
+  # The created comment (its id) is kept for post-design's read-back (#1658).
+  _AZ_POSTED="$(az rest --method post --url "$url" \
     --resource "499b84ac-1321-427f-aa17-267ca6975798" \
-    --headers "Content-Type=application/json" --body "@$tmp" >/dev/null
+    --headers "Content-Type=application/json" --body "@$tmp")"
   local rc=$?
   rm -f "$tmp"
   [ "$rc" -eq 0 ] && [ "${3:-}" = "--print-url" ] && echo "$base_org/$proj/_workitems/edit/$n"
@@ -10040,8 +10041,7 @@ print(json.dumps(d))
 ' 2>/dev/null
 }
 # A markdown body on stdin as read-comments --work-item returns it once posted:
-# the writer, then the reader, so mark-needs-owner and post-design compare like
-# with like.
+# the writer, then the reader, so mark-needs-owner compares like with like.
 _az_wi_as_read() {
   local _h _j
   _h="$(_md_to_html "$(cat)")" || return 1
@@ -10052,6 +10052,58 @@ b = sys.stdin.read()
 json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" || return 1
   printf '%s' "$_j" | _az_comments_html_to_md \
     | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])'
+}
+# post-design on a work item (#1658) checks its round trip instead of guarding
+# against inputs: the comment is posted, read back as every reader sees it, and
+# compared with the markdown that was posted (carriage returns stripped from
+# both). Any difference, or a read-back that fails, deletes the comment again.
+# _az_post_design_diff <comment url> <markdown>: prints nothing when the read-back
+# is identical, else one line naming the first line that differs (or the failure).
+_az_post_design_diff() {
+  local _raw _doc _back
+  _raw="$(az rest --method get --resource "$ADO_RESOURCE" --url "$1?api-version=7.1-preview.3")" \
+    || { echo "the comment could not be read back"; return 0; }
+  # As _az_wi_comments_obj: an escaped marker means the whole body is unescaped.
+  _doc="$(printf '%s' "$_raw" | python3 -I -c '
+import html, json, sys
+b = json.load(sys.stdin).get("text") or ""
+json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" \
+    || { echo "the comment read back is not readable"; return 0; }
+  _back="$(printf '%s' "$_doc" | _az_comments_html_to_md \
+    | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])')" \
+    || { echo "the comment read back could not be converted"; return 0; }
+  printf '%s\0%s' "$2" "$_back" | python3 -I -c '
+import json, sys
+a, b = [t.replace("\r", "") for t in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0")]
+# The reader leaves out blank lines (a paragraph and a heading read back
+# without one), so only the lines with text are compared.
+keep = lambda t: [(i + 1, l) for i, l in enumerate(t.split("\n")) if l.strip()]
+x, y = keep(a), keep(b)
+if [l for _, l in x] != [l for _, l in y]:
+    n = next((i for i in range(min(len(x), len(y))) if x[i][1] != y[i][1]), min(len(x), len(y)))
+    at = x[n][0] if n < len(x) else len(a.split("\n")) + 1
+    show = lambda l: json.dumps(l[n][1][:100] if n < len(l) else "")
+    print("it reads back differently at line %d: posted %s, read back %s" % (at, show(x), show(y)))
+' || echo "the read-back could not be compared"
+}
+# _az_post_design_verified <n> <markdown>: post, read back, keep or delete.
+_az_post_design_verified() {
+  local _n="$1" _base _proj _url _id _why
+  _base="$(_azure_org)" && _proj="$(_azure_project_path)" \
+    || { echo "pipeline-vcs: post-design: needs org/project (vcs.azure.org_url, vcs.azure.project)" >&2; return 1; }
+  _AZ_POSTED=""
+  _azure_post_comment "$_n" "$2" || return 1
+  _url="$_base/$_proj/_apis/wit/workItems/$_n/comments"
+  _id="$(printf '%s' "$_AZ_POSTED" | python3 -I -c 'import json,sys; print(int(json.load(sys.stdin)["id"]))' 2>/dev/null)" \
+    || { echo "pipeline-vcs: post-design: posted, but the reply names no comment to read back; check work item #$_n." >&2; return 1; }
+  _why="$(_az_post_design_diff "$_url/$_id" "$2")"
+  [ -n "$_why" ] || return 0
+  if az rest --method delete --resource "$ADO_RESOURCE" --url "$_url/$_id?api-version=7.1-preview.3" >/dev/null 2>&1; then
+    echo "pipeline-vcs: post-design: $_why; deleted it, nothing posted." >&2
+  else
+    echo "pipeline-vcs: post-design: $_why, and comment $_id on work item #$_n could not be deleted; delete it by hand." >&2
+  fi
+  return 1
 }
 
 # Untrusted ADO text (work-item HTML, branch names) is cut to this many
@@ -12884,47 +12936,15 @@ sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"
     echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2
     exit 1
   fi
-  # A work item stores HTML, and reading it back can make a heading out of other
-  # text (`&#35;# Threat model`). On Azure the whole body is read back, under the
-  # spec it is posted with (an escaped `<!--` in the spec changes how every line
-  # reads), and may hold no more threat model headings than the spec alone.
-  if [ "$VERB" = "post-design" ] && [ "$PROVIDER" = "azure" ]; then
-    _tm_head='^[[:blank:]]*## Threat model[[:blank:]]*$'
-    case "$_tm_body" in
-      *"$_tm_section") _tm_spec_part="${_tm_body%"$_tm_section"}" ;;
-      *) echo "pipeline-vcs: post-design: could not separate the section from the spec; nothing posted." >&2; exit 1 ;;
-    esac
-    # Carriage returns are dropped here, once: a code block reads back with
-    # them, and every count below runs on the cleaned text. Bytes, not
-    # characters (LC_ALL=C): an invalid byte must not cut the text short. A
-    # failure of the converter or of tr refuses the post.
-    _tm_read="$(printf '%s' "$_tm_body" | _az_wi_as_read | LC_ALL=C tr -d '\r'; _tm_ps=("${PIPESTATUS[@]}"); exit $(( _tm_ps[1] + _tm_ps[2] )))" \
-      && _tm_read_spec="$(printf '%s' "$_tm_spec_part" | _az_wi_as_read | LC_ALL=C tr -d '\r'; _tm_ps=("${PIPESTATUS[@]}"); exit $(( _tm_ps[1] + _tm_ps[2] )))" \
-      || { echo "pipeline-vcs: post-design: could not convert the section; nothing posted." >&2; exit 1; }
-    # grep -c prints the count and exits 1 on a count of 0; only 2 is an error.
-    _tm_n_read="$(LC_ALL=C grep -cE "$_tm_head" <<<"$_tm_read")" || [ "$?" -eq 1 ] \
-      || { echo "pipeline-vcs: post-design: could not count the threat model headings; nothing posted." >&2; exit 1; }
-    _tm_n_spec="$(LC_ALL=C grep -cE "$_tm_head" <<<"$_tm_read_spec")" || [ "$?" -eq 1 ] \
-      || { echo "pipeline-vcs: post-design: could not count the threat model headings; nothing posted." >&2; exit 1; }
-    if [ "$_tm_n_read" -gt "$_tm_n_spec" ]; then
-      echo "pipeline-vcs: post-design: the section reads back with a threat model heading; only the threat stage writes one. Nothing posted." >&2
-      exit 1
-    fi
-    # The section's own heading must read back too: an unclosed `<!--` in the
-    # spec is closed by a `-->` in the design (a Mermaid arrow) and keeps the
-    # lines between as stored HTML, heading and checklist with them.
-    _tm_own="^[[:blank:]]*${_tm_heading}[[:blank:]]*\$"
-    _tm_o_read="$(LC_ALL=C grep -cE "$_tm_own" <<<"$_tm_read")" || [ "$?" -eq 1 ] \
-      || { echo "pipeline-vcs: post-design: could not count the section heading; nothing posted." >&2; exit 1; }
-    _tm_o_spec="$(LC_ALL=C grep -cE "$_tm_own" <<<"$_tm_read_spec")" || [ "$?" -eq 1 ] \
-      || { echo "pipeline-vcs: post-design: could not count the section heading; nothing posted." >&2; exit 1; }
-    if [ "$_tm_o_read" -le "$_tm_o_spec" ]; then
-      echo "pipeline-vcs: post-design: the section does not read back under the spec (an unclosed \`<!--\` in the spec?). Nothing posted." >&2
-      exit 1
-    fi
-    unset _tm_head _tm_own _tm_o_read _tm_o_spec _tm_spec_part _tm_read _tm_read_spec _tm_n_read _tm_n_spec _tm_ps
-  fi
   _check_body_caps "$_tm_body"
+  # A work item stores HTML, and what it reads back can differ from the markdown
+  # (`&#35;# Threat model` becomes a heading, an unclosed `<!--` swallows the
+  # section). Rather than guard against inputs, the comment is read back and
+  # compared with what was posted; a difference deletes it (_az_post_design_verified).
+  if [ "$VERB" = "post-design" ] && [ "$PROVIDER" = "azure" ]; then
+    _az_post_design_verified "$_tm_n" "$_tm_body"
+    exit $?
+  fi
   ARGS=("$_tm_n" "$_tm_body")
   VERB=comment-issue
   unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading
