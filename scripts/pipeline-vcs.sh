@@ -1856,10 +1856,15 @@ try:
 except ValueError:
     sys.stdout.write(raw)
     sys.exit(0)
+block = r"(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|pre)"
 for i in d if isinstance(d, list) else [d]:
     if isinstance(i, dict) and isinstance(i.get("body"), str):
-        t = re.sub(r"<br\s*/?>|</(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|pre)>", "\n", i["body"][:cap], flags=re.I)
-        i["body"] = html.unescape(re.sub(r"<[^<>]*>", "", t))
+        t = re.sub(r"<br(?=[\s/>])[^<>]*>|</" + block + ">", "\n", i["body"][:cap], flags=re.I)
+        t = re.sub("<" + block + r"(?=[\s/>])[^<>]*>", "\x00", t, flags=re.I)
+        t = re.sub(r"<[^<>]*>", "", t)
+        # An opening block tag (\x00) breaks the line only if nothing has yet.
+        t = re.sub("\x00+", "\n", re.sub("(^|\n)\x00+", r"\1", t))
+        i["body"] = html.unescape(t)
 print(json.dumps(d))
 ' "${_VCS_AZURE_SCAN_CAP:-65536}"
 }
