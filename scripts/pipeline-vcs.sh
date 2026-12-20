@@ -10086,22 +10086,42 @@ if [l for _, l in x] != [l for _, l in y]:
     print("it reads back differently at line %d: posted %s, read back %s" % (at, show(x), show(y)))
 ' || echo "the read-back could not be compared"
 }
-# _az_post_design_verified <n> <markdown>: post, read back, keep or delete.
+# _az_post_design_verified <n> <markdown>: post a draft, read it back, promote it.
+# The draft's first line is not `**PM spec:**`, so no reader takes it for the spec
+# until it has been checked: a failure at any step (the post, the read-back, the
+# comparison, the edit, the delete) leaves the previous spec the latest one.
+# `comment-issue` is journalled once the draft exists, as a comment may remain.
 _az_post_design_verified() {
-  local _n="$1" _base _proj _url _id _why
+  local _n="$1" _base _proj _url _id _why _draft _html _tmp="" _jn=1
   _base="$(_azure_org)" && _proj="$(_azure_project_path)" \
     || { echo "pipeline-vcs: post-design: needs org/project (vcs.azure.org_url, vcs.azure.project)" >&2; return 1; }
+  # The adapter's retry wrapper, as _azure shadows `az` for its own verbs.
+  az() { _with_retry "$VERB" command az "$@"; }
+  { [ -n "${TALOS_WRITE_LOG:-}" ] && [ "$DRY_RUN" != "true" ]; } || _jn=0
+  _draft="Design draft, being checked (not a spec yet)."$'\n\n'"$2"
   _AZ_POSTED=""
-  _azure_post_comment "$_n" "$2" || return 1
+  _azure_post_comment "$_n" "$_draft" || return 1
+  [ "$_jn" -eq 0 ] || printf '%s\n' comment-issue >>"$TALOS_WRITE_LOG" 2>/dev/null || true
   _url="$_base/$_proj/_apis/wit/workItems/$_n/comments"
   _id="$(printf '%s' "$_AZ_POSTED" | python3 -I -c 'import json,sys; print(int(json.load(sys.stdin)["id"]))' 2>/dev/null)" \
-    || { echo "pipeline-vcs: post-design: posted, but the reply names no comment to read back; check work item #$_n." >&2; return 1; }
-  _why="$(_az_post_design_diff "$_url/$_id" "$2")"
-  [ -n "$_why" ] || return 0
-  if az rest --method delete --resource "$ADO_RESOURCE" --url "$_url/$_id?api-version=7.1-preview.3" >/dev/null 2>&1; then
-    echo "pipeline-vcs: post-design: $_why; deleted it, nothing posted." >&2
+    || { echo "pipeline-vcs: post-design: posted a draft, but the reply names no comment to check; it is not a spec; look for it on work item #$_n." >&2; return 1; }
+  _why="$(_az_post_design_diff "$_url/$_id" "$_draft")"
+  if [ -z "$_why" ]; then
+    # The edit replaces the draft's text with the checked markdown alone, so it now starts `**PM spec:**`.
+    _html="$(_md_to_html "$2")" && _tmp="$(mktemp)" && [ -n "$_tmp" ] \
+      && python3 -I -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"text": sys.argv[2]}))' "$_tmp" "$_html" \
+      && az rest --method patch --url "$_url/$_id?api-version=7.1-preview.3" --resource "$ADO_RESOURCE" \
+           --headers "Content-Type=application/json" --body "@$_tmp" >/dev/null 2>&1 \
+      && { rm -f "$_tmp"; return 0; }
+    [ -z "$_tmp" ] || rm -f "$_tmp"
+    _why="the draft could not be made the spec"
   else
-    echo "pipeline-vcs: post-design: $_why, and comment $_id on work item #$_n could not be deleted; delete it by hand." >&2
+    _why="design: refused, this provider's comment round-trip changed the spec ($_why)"
+  fi
+  if az rest --method delete --resource "$ADO_RESOURCE" --url "$_url/$_id?api-version=7.1-preview.3" >/dev/null 2>&1; then
+    echo "pipeline-vcs: post-design: $_why; deleted the draft, nothing posted." >&2
+  else
+    echo "pipeline-vcs: post-design: $_why; the draft (comment $_id on work item #$_n) is not a spec and could not be deleted; delete it by hand." >&2
   fi
   return 1
 }
