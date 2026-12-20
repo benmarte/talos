@@ -278,6 +278,18 @@ assert_eq "1" "$RC" "AC12 a failed provider read exits 1"
 assert_contains "$ERR" "list-regresses" "AC12 the failed read is named on stderr"
 mv "$FIX/regresses.keep" "$FIX/regresses"
 
+# ── #1642 ────────────────────────────────────────────────────────────────────
+# gitlab and azure number MRs/PRs apart, so the issue's comments need --work-item.
+for p in gitlab azure github; do
+  printf '{"vcs": {"provider": "%s", "repo": "acme/widget"}}\n' "$p" > "$PIPELINE_CONFIG"
+  rm -f "$CASES/security-pr11.json"
+  : > "$EVAL_VCS_LOG"
+  ev add --pr 11 --issue 5 --role security --clean --confirmed-by ben
+  want='read-comments 5 --work-item'; [ "$p" != github ] || want='read-comments 5'
+  assert_eq "0|$want" "$RC|$(grep '^read-comments' "$EVAL_VCS_LOG")" "AC3 $p: the PM spec is read from the issue"
+done
+rm -f "$CASES/security-pr11.json"
+
 # ── AC13 ─────────────────────────────────────────────────────────────────────
 refs="$(grep -rl 'pipeline-eval' "$TALOS_ROOT/scripts/talos.sh" "$TALOS_ROOT/scripts/pipeline-hooks.sh" "$TALOS_ROOT/skills" 2>/dev/null | wc -l | tr -d ' ')"
 assert_eq "0" "$refs" "AC13 talos.sh, pipeline-hooks.sh and skills/ never reference pipeline-eval.sh"

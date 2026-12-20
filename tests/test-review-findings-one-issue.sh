@@ -29,7 +29,9 @@ if [ "$n" = "notify" ] && [ "${3:-}" = "-" ]; then cat > /dev/null; fi
 case "$1" in
   current-user) echo owner1 ;;
   list-issues) python3 -I "$d/../list.py" "$d" issues ;;
-  read-comments) python3 -I "$d/../list.py" "$d" comments ;;
+  read-comments)
+    printf '%s\n' "$*" >> "$d/reads"
+    python3 -I "$d/../list.py" "$d" comments ;;
   create-issue)
     printf '%s\n' "$2" >> "$d/titles"
     printf '%s' "$2" > "$d/title"
@@ -63,7 +65,7 @@ reset() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   local roles=''
   [ -z "${1:-}" ] || roles=", \"roles\": {\"followup_issues\": $1}"
-  printf '{"vcs": {"provider": "github"}, "comments": {"enabled": false}%s}' "$roles" > "$PIPELINE_CONFIG"
+  printf '{"vcs": {"provider": "%s"}, "comments": {"enabled": false}%s}' "${VCS_P:-github}" "$roles" > "$PIPELINE_CONFIG"
 }
 # dn ROLE VERDICT LINE...: run `done` for issue 42 / PR 57 on those summary lines.
 dn() {
@@ -95,6 +97,15 @@ for r in reviewer security adversarial; do
   printf 'note\n' | bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" --dry-run \
     upsert-pr-comment 57 --marker "followups-$r" --body-file - > /dev/null 2>&1
   assert_eq "0" "$?" "AC3 pipeline-vcs.sh accepts marker followups-$r"
+done
+
+# #1642: gitlab and azure number MRs/PRs apart, so the issue needs --work-item.
+for p in gitlab azure github; do
+  VCS_P="$p" reset
+  dn reviewer CHANGES 'PRE-EXISTING: a.sh:1 — old one'
+  dn security FINDINGS 'PRE-EXISTING: b.sh:2 — old two'
+  want='read-comments 90 --work-item'; [ "$p" != github ] || want='read-comments 90'
+  assert_eq "$want" "$(grep ' 90' "$STUB_DIR/reads" 2> /dev/null)" "AC1 $p: the findings issue's comments are read from the issue"
 done
 
 reset true
