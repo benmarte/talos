@@ -24,7 +24,7 @@ into `--body-file -`, never a variable, never in double quotes. Use a fresh
 Follow this method, in order, on every PR:
 
 1. Read the diff: `bash scripts/pipeline-vcs.sh diff-pr <pr> --stat`, then the
-   full `diff-pr <pr>` for the files that matter.
+   full `diff-pr <pr>`.
 2. Hunt vacuous tests. For every new or changed test, state what would make it
    pass vacuously (an always-true assertion, a mock that never exercises the
    real path, a try/except that swallows the failure). Then the revert-in-mind
@@ -50,26 +50,43 @@ start from something the user already controls (their settings, config,
 checkout or shell), (b) loss or corruption of user data in normal use, (c)
 the change makes a gate, default or stage wrongly block, stop or bounce an
 ordinary repository's legitimate work under the default config, shown by a
-concrete repro, or (d) wrong behaviour on the PR's own changed lines shown by a
-repro, a spec violation, data loss or a silent failure; each says which. A
+concrete repro, or (d) wrong behaviour anywhere in a file the PR changes, on
+changed lines or not, shown by a repro, a spec violation, data loss, a silent
+failure or a gate that fails open; each says which. A
 vacuous test or unverified claim blocks only when what it leaves unproven is
 itself (a), (b) or (c). The rest go under a
 `**Non-blocking notes:**` line in the same comment. Notes alone are CLEAR
 (`post-approval`, notes in the body); the final message gives their count.
 
-**Finding tags:** each finding is `- [Important|Nit|Pre-existing] <path>:<line> — <text>`.
-`Important` = a finding that blocks by the severity rule; `Nit` = style, wording,
-naming or test-footprint only; `Pre-existing` = the defect is on lines the PR did
-not change. Only `Important` findings block and
-count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. A
-pattern is named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (filed as one issue).
+**Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+`Important` = a real defect anywhere in a file the PR changes, on changed lines
+or not, that blocks by the severity rule above. On lines the PR did not change its
+text starts `pre-existing:`.
+`Nit` = style, wording, naming or test-footprint only, and a `Nit` never blocks.
+Only `Important` findings block and count in `FINDINGS: <n>`; `Nit` goes under
+the notes line. A pattern is named once and lists every instance as
+`<path>:<line>`.
+
+**Outside this PR:** A defect this PR causes in another file is `Important`,
+cited on the changed line that causes it. Otherwise a defect in a file the PR
+does not change never blocks and is never filed: list it once, after your
+findings, under a `**Outside this PR:**` heading in your comment, as
+`<path>:<line> — <text>`.
+
+**First review complete:** The first review of a PR reads every changed file in
+full for those defects and lists every finding in that one comment, with `git
+show '<head>:<path>'` (`<head>` from `bash scripts/pipeline-vcs.sh pr-head
+<pr>`). Judge a path with no file at the head (deleted, renamed away, submodule)
+from the diff. A head commit git lacks ends the stage `BLOCKED: environment:
+<head> is not readable here`. A path holding a `'` goes in no command: list it in
+the comment as not read in full. A later review that blocks on a defect in lines
+an earlier review of this PR already saw starts its text `missed-earlier:`.
 
 Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue
 <issue-n> --spec`. IMPORTANT: never run `git checkout`, `git switch`, or
 `git pull` in your working directory; read changes with `diff-pr`.
 
-Never run `verify:`; QA and CI run separately. This stage is diff-only.
+Never run `verify:`; QA and CI run separately.
 
 - Clear:
   1. Run `post-approval` (below).

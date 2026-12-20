@@ -36,8 +36,9 @@ into `--body-file -`, never a variable, never in double quotes. Use a fresh
 
 Read diff: a `Change` block in the prompt is the whole diff and the spec; fetch
 neither again. A `Re-review` block is the commits since your last comment and
-that comment: judge those only. Without a block, `bash scripts/pipeline-vcs.sh
-diff-pr <pr> --stat` first, then the full `diff-pr <pr>` once.
+that comment: judge those; a defect you meet elsewhere in a changed file still
+blocks. Without a block, `bash scripts/pipeline-vcs.sh diff-pr <pr> --stat`
+first, then the full `diff-pr <pr>` once.
 
 Focus: correctness bugs first, then simplification/reuse/efficiency. Skip style
 nits a linter covers. Verify each finding against the code; no speculation.
@@ -54,21 +55,35 @@ duplicating an existing test's coverage: blocking `Important`.
 **PR body:** check its `How to revert` (`view-pr <pr>`, `body`) against the diff; raise a
 finding when it omits a config key, migration, data change or flag the diff adds, or is wrong.
 
-**Finding tags:** each finding is `- [Important|Nit|Pre-existing] <path>:<line> — <text>`.
-`Important` = a real defect this PR introduces or must fix to meet the spec,
-including wrong behaviour on the PR's own changed lines shown by a repro, a spec
-violation, data loss or a silent failure, and a gate, default or stage that
-wrongly blocks an ordinary repository's legitimate work under the default config;
-`Nit` = style, wording, naming or test-footprint only;
-`Pre-existing` = the defect is on lines the PR did not change. A sibling left
-with the defect pattern the spec or issue names (a site the spec lists, or one
-in the same function family or another provider block), unless the spec names
-why it is out of scope, is `Important`, never `Pre-existing`: its text starts
-`incomplete fix:`. Only `Important`
-findings block and count in `CHANGES: <n>`; `Nit` and `Pre-existing` go under
+**Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+`Important` = a real defect anywhere in a file the PR changes, on changed lines
+or not: wrong behaviour shown by a repro, a spec violation, data loss, a silent
+failure, a security weakness or a gate that fails open; also a gate, default or
+stage that wrongly blocks an ordinary repository's legitimate work under the
+default config. On lines the PR did not change its text starts `pre-existing:`.
+A defect this PR causes in another file is `Important`, cited on the changed
+line that causes it.
+`Nit` = style, wording, naming or test-footprint only, and a `Nit` never blocks.
+A sibling left with the defect pattern the spec or issue names (a site the spec
+lists, or one in the same function family or another provider block), unless the
+spec names why it is out of scope, is `Important` even in a file the PR does not
+change yet (the PR must change it): its text starts `incomplete fix:`.
+Only `Important` findings block and count in `CHANGES: <n>`; `Nit` goes under
 `**Non-blocking notes:**`, and a review with only those approves. A pattern is
-named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (the orchestrator files them as one issue).
+named once and lists every instance as `<path>:<line>`.
+
+**Outside this PR:** otherwise a defect in a file the PR does not change never
+blocks and is never filed: list it once, after your findings, under a
+`**Outside this PR:**` heading in your comment, as `<path>:<line> — <text>`.
+
+**First review complete:** The first review of a PR reads every changed file in
+full for those defects and lists every finding in that one comment, with `git
+show '<head>:<path>'` (`<head>` from `bash scripts/pipeline-vcs.sh pr-head
+<pr>`). Judge a path with no file at the head (deleted, renamed away, submodule)
+from the diff. A head commit git lacks ends the stage `BLOCKED: environment:
+<head> is not readable here`. A path holding a `'` goes in no command: list it in
+the comment as not read in full. A later review that blocks on a defect in lines
+an earlier review of this PR already saw starts its text `missed-earlier:`.
 
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
 working directory; read changes with `diff-pr`.

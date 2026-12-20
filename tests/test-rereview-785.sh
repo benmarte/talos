@@ -3,7 +3,7 @@
 #
 # On a fix round the reviewer and security prompts carry the delta since the
 # stage's last look (plus its previous comment) instead of the whole PR, and only
-# `Important` findings block; `Pre-existing` ones become one follow-up issue. By id:
+# `Important` findings block. By id:
 #   AC1  no marker (first review): the SPEC and DIFF sections of today, byte for byte
 #   AC2  newest stage comment is a findings comment: A..head on pr-files, the previous body
 #   AC3  newest stage comment is an approval marker: the same block
@@ -14,12 +14,8 @@
 #   AC8  no PR file changed since the sha: said so, no diff, still renders
 #   AC9  over TALOS_PROMPT_CHANGE_MAX_BYTES: the not-embedded line
 #   AC10 byte-identical under github, gitlab and azure
-#   AC11 the three profiles define the tags, the blocking rule, the pattern rule
-#        and the PRE-EXISTING line
-#   AC12 `done` files ONE follow-up issue of plain bullets
-#   AC13 no PRE-EXISTING line, or another role / verdict, files nothing
-#   AC14 the filing sanitises its bullets
-#   AC15 a failing create-issue is a warn, nothing else changes
+#   AC11 the three profiles define the tags, the blocking rule and the pattern rule
+#   AC17 the same-area check ignores notes and out-of-PR lines
 # Every test runs on stubs under make_sandbox: no GitHub read, no LLM call.
 set -u
 . "$(dirname "$0")/helpers.sh"
@@ -37,8 +33,7 @@ GOT="$SANDBOX/got"
 
 # ── fixture: a copied scripts dir with stubbed providers ──────────────────────
 # <key> is the verb of pipeline-vcs.sh; $STUB_DIR/<key>.<first-arg> (or <key>) is
-# the answer and <key>.<first-arg>.rc its exit status. create-issue also keeps
-# the title and body file it was given (create-issue.title.<n>, .body.<n>).
+# the answer and <key>.<first-arg>.rc its exit status.
 GS="$SANDBOX/gs"
 STUB_DIR="$SANDBOX/stub"
 export STUB_DIR
@@ -52,11 +47,6 @@ d="${STUB_DIR:?}"
 n="$(basename "$0" .sh)"; n="${n#pipeline-}"
 if [ "$n" = "vcs" ]; then key="$1"; else key="$n"; fi
 printf "%s %s\n" "$n" "$*" >> "$d/journal"
-if [ "$key" = "create-issue" ]; then
-  c="$(ls "$d" | grep -c "^create-issue.title\.")"
-  printf "%s" "$2" > "$d/create-issue.title.$((c + 1))"
-  cat "$3" > "$d/create-issue.body.$((c + 1))"
-fi
 if [ "$n" = "notify" ] && [ "${3:-}" = "-" ]; then cat > /dev/null; fi
 a1="${2:-}"
 if [ -f "$d/$key.$a1" ]; then cat "$d/$key.$a1"
@@ -180,7 +170,7 @@ is_delta() {
   assert_not_contains "$(journal)" "diff-pr" "$1: the whole diff is not read"
   assert_not_contains "$(journal)" "view-issue" "$1: the spec is not read"
   assert_contains "$c" "judge the new commits" "$1: the instruction to judge the new commits"
-  assert_contains "$c" "raise no finding on code you already passed" "$1: the instruction to leave passed code alone"
+  assert_contains "$c" 'on lines an earlier review already saw still blocks, its text starting `missed-earlier:`' "$1: a late defect still blocks, marked"
 }
 # is_full LABEL REASON: the whole-diff block, preceded by the one reason line.
 is_full() {
@@ -270,6 +260,21 @@ findings_body "$SANDBOX/f.miss" reviewer "$SHA_MISSING"
 comments "owner1:$SANDBOX/f.miss"
 render_rr reviewer
 is_full "AC6 commit missing locally" commit-missing
+# #1652: a review reads whole files at the head, so the driver fetches it first.
+ORIGIN="$SANDBOX/origin.git"
+git init -q --bare "$ORIGIN"
+git clone -q "$REPO" "$SANDBOX/pusher"
+pg() { git -C "$SANDBOX/pusher" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+g remote add origin "$ORIGIN"
+for role in reviewer security adversarial; do
+  pg commit -q --allow-empty -m "remote-only $role"
+  new="$(pg rev-parse HEAD)"
+  pg push -q "$ORIGIN" HEAD:refs/pull/77/head
+  fixture
+  render "$role" --issue 468 --pr 77
+  assert_eq "0 commit" "$RC $(g cat-file -t "$new" 2>/dev/null)" "AC3 $role: the PR head is fetched before the review"
+done
+g remote remove origin
 fixture
 findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "mallory:$SANDBOX/f.a"
@@ -351,121 +356,27 @@ done
 # ── AC11: the profiles define the tags ────────────────────────────────────────
 for role in reviewer security adversarial; do
   t="$(tr '\n' ' ' < "$TALOS_ROOT/agents/$role.md" | tr -s ' ')"
-  assert_contains "$t" '[Important|Nit|Pre-existing] <path>:<line> — <text>' "AC11 $role: the three tags in the finding line"
+  assert_contains "$t" '[Important|Nit] <path>:<line> — <text>' "AC11 $role: the two tags in the finding line"
   assert_contains "$t" 'Only `Important` findings block' "AC11 $role: only Important blocks"
   assert_contains "$t" 'lists every instance' "AC11 $role: a pattern names itself and lists every instance"
-  assert_contains "$t" 'PRE-EXISTING: <path>:<line> — <text>' "AC11 $role: the PRE-EXISTING line format"
-  assert_contains "$t" '`Pre-existing` = the defect is on lines the PR did not change' "AC11 $role: Pre-existing means lines the PR did not change"
-  assert_contains "$t" "wrong behaviour on the PR's own changed lines shown by a repro, a spec violation, data loss or a silent failure" "AC1 $role: wrong behaviour on the PR's own lines blocks (#1637)"
   assert_not_contains "$t" 'FOLLOW-UP:' "AC1 $role: no FOLLOW-UP line"
-  assert_contains "$t" '`Nit` = style, wording, naming or test-footprint only' "AC1 $role: what a Nit may be"
 done
 for role in reviewer security; do
   assert_contains "$(tr '\n' ' ' < "$TALOS_ROOT/agents/$role.md" | tr -s ' ')" 'Re-review' "AC11 $role: the profile knows the Re-review block"
 done
 
-# ── AC17: the same-area check ignores everything under **Non-blocking notes:** ──
+# ── AC17: the same-area check ignores notes and **Outside this PR:** lines ──────
 eval "$(sed -n "/^_TALOS_COMMENT_PY='/,/^'\$/p; /^_TALOS_AREA_PY=/,/^'\$/p" "$TALOS_ROOT/scripts/talos.sh")"
-notes_body() {  # FILE IMPORTANT-PATH NOTE-PATH: one Important finding, a Nit and a Pre-existing note
-  printf '**Agent:** reviewer (talos)\n\n**Review:** CHANGES — 1 finding\n\n- [Important] %s:1 — a real defect\n\n**Non-blocking notes:**\n- [Nit] %s:9 — naming\n- [Pre-existing] %s:3 — old\n' "$2" "$3" "$3" > "$1"
+notes_body() {  # FILE IMPORTANT-PATH NOTE-PATH: one Important finding, an outside line and a Nit
+  printf '**Agent:** reviewer (talos)\n\n**Review:** CHANGES — 1 finding\n\n- [Important] %s:1 — a real defect\n\n**Outside this PR:**\n%s:3 — elsewhere\n\n**Non-blocking notes:**\n- [Nit] %s:9 — naming\n' "$2" "$3" "$3" > "$1"
 }
 fixture
 notes_body "$SANDBOX/n.1" x.sh n.sh
 notes_body "$SANDBOX/n.2" y.sh n.sh
 comments "owner1:$SANDBOX/n.1" "owner1:$SANDBOX/n.2"
-assert_eq "" "$(python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" < "$STUB_DIR/read-comments.77")" "AC17 a file cited only as a Nit or Pre-existing note in two rounds asks nothing"
+assert_eq "" "$(python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" < "$STUB_DIR/read-comments.77")" "AC17 a file cited only outside the PR or as a Nit in two rounds asks nothing"
 notes_body "$SANDBOX/n.3" x.sh n.sh
 comments "owner1:$SANDBOX/n.1" "owner1:$SANDBOX/n.3"
 assert_eq "ask x.sh" "$(python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" < "$STUB_DIR/read-comments.77" | head -n 1)" "AC17 the Important finding's file, cited in two rounds, is the area"
-
-# ── fixture: `done` on a stubbed scripts dir ──────────────────────────────────
-DONE_GS="$SANDBOX/dgs"
-mkdir -p "$DONE_GS"
-cp "$TALOS_ROOT"/scripts/* "$DONE_GS/"
-for s in pipeline-vcs.sh pipeline-notify.sh pipeline-hooks.sh pipeline-status.sh pipeline-events.sh; do
-  printf '%s' "$STUB_BODY" > "$DONE_GS/$s"
-done
-DN="$DONE_GS/talos.sh"
-done_reset() {
-  rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
-  printf '[]' > "$STUB_DIR/list-issues"   # no open follow-up issue yet (#1045)
-  printf 'owner1\n' > "$STUB_DIR/current-user"   # the lookup matches this account's issues only
-  printf '{"vcs": {"provider": "github"}, "comments": {"enabled": false}}' > "$SANDBOX/talos.pipeline.json"
-}
-# dn ROLE VERDICT SUMMARYFILE: run `done` for issue 42 / PR 57.
-dn() { DOUT="$(bash "$DN" done "$1" --issue 42 --pr 57 --verdict "$2" --summary-file "$3" 2> "$ERR")"; DRC=$?; }
-issues_filed() { ls "$STUB_DIR" 2>/dev/null | grep -c '^create-issue\.title\.'; }
-SUM="$SANDBOX/summary.txt"
-two_lines() {
-  printf '%s\n' "$1" '' 'one finding in prose' \
-    'PRE-EXISTING: lib/a.sh:10 — old bug one' 'PRE-EXISTING: lib/b.sh:20 — old bug two' > "$SUM"
-}
-
-# ── AC12: one follow-up issue, plain bullets ──────────────────────────────────
-for rv in reviewer:CHANGES reviewer:APPROVED security:FINDINGS security:CLEAR adversarial:FINDINGS adversarial:CLEAR; do
-  role="${rv%%:*}"; v="${rv#*:}"
-  done_reset
-  two_lines "$v: 1"
-  dn "$role" "$v" "$SUM"
-  assert_eq "0" "$DRC" "AC12 $rv: done exits 0"
-  assert_eq "1" "$(issues_filed)" "AC12 $rv: exactly one create-issue"
-  assert_eq "Review findings from PR #57" "$(cat "$STUB_DIR/create-issue.title.1" 2>/dev/null)" "AC12 $rv: the title names the PR"
-  body="$(cat "$STUB_DIR/create-issue.body.1" 2>/dev/null)"
-  assert_contains "$body" "PR #57" "AC12 $rv: the body links the PR"
-  assert_contains "$body" "issue #42" "AC12 $rv: the body links the issue"
-  assert_contains "$body" "- ($role, pre-existing) lib/a.sh:10 — old bug one" "AC12 $rv: the first finding is a plain bullet"
-  assert_contains "$body" "- ($role, pre-existing) lib/b.sh:20 — old bug two" "AC12 $rv: the second finding is a plain bullet"
-  assert_not_contains "$body" "- [ ]" "AC12 $rv: no unchecked checkbox"
-  assert_not_contains "$body" "- [x]" "AC12 $rv: no checked checkbox"
-  assert_not_contains "$body" "one finding in prose" "AC12 $rv: only the PRE-EXISTING lines are filed"
-done
-
-# ── AC13: nothing to file, or no filing role ──────────────────────────────────
-done_reset
-printf 'CHANGES: 1\n\nno pre-existing lines here\n' > "$SUM"
-dn reviewer CHANGES "$SUM"
-assert_eq "0" "$(issues_filed)" "AC13: a summary with no PRE-EXISTING line files nothing"
-for rv in reviewer:RESTAMP_PASS reviewer:RESTAMP_FAIL security:RESTAMP_PASS security:RESTAMP_FAIL reviewer:BLOCKED security:BLOCKED adversarial:BLOCKED qa:PASS qa:FAIL docs:RESTAMP_PASS developer:BLOCKED; do
-  done_reset
-  two_lines "x"
-  dn "${rv%%:*}" "${rv#*:}" "$SUM"
-  assert_eq "0" "$(issues_filed)" "AC13 $rv: files nothing"
-done
-
-# ── AC14: the filing sanitises ────────────────────────────────────────────────
-done_reset
-{
-  printf 'CHANGES: 1\n'
-  printf 'PRE-EXISTING: x.sh:1 — multi\rline\tcontrol\033[31m text\n'
-  printf 'PRE-EXISTING: [ ] looks like a task\n'
-  printf 'PRE-EXISTING: [x] looks like a done task\n'
-  printf 'PRE-EXISTING: long.sh:2 — '; head -c 600 /dev/zero | tr '\0' 'z'; printf '\n'
-  for i in $(seq 1 30); do printf 'PRE-EXISTING: many.sh:%s — item %s\n' "$i" "$i"; done
-} > "$SUM"
-dn reviewer CHANGES "$SUM"
-body="$SANDBOX/body.14"
-cp "$STUB_DIR/create-issue.body.1" "$body"
-assert_eq "1" "$(issues_filed)" "AC14: one issue"
-assert_eq "20" "$(grep -c '^- ' "$body")" "AC14: at most 20 bullets"
-assert_eq "0" "$(grep -Ec '^- \[[ xX]\]' "$body")" "AC14: no bullet reads as a checkbox"
-assert_eq "0" "$(grep -c '[[:cntrl:]]' "$body" | tr -d ' ')" "AC14: no control character reaches the body"
-assert_contains "$(cat "$body")" "- (reviewer, pre-existing) x.sh:1 — multilinecontrol[31m text" "AC14: control characters are dropped, the rest of the line stays"
-assert_contains "$(cat "$body")" "looks like a task" "AC14: a leading [ ] keeps its words"
-assert_eq "0" "$(awk 'length($0) > 300' "$body" | wc -l | tr -d ' ')" "AC14: no line is over 300 characters"
-assert_eq "1" "$(grep -c '^- (reviewer, pre-existing) long.sh:2 — z' "$body")" "AC14: the over-long finding is cut, not dropped"
-
-# ── AC15: a failing create-issue is a warn ────────────────────────────────────
-done_reset
-two_lines "CHANGES: 1"
-dn reviewer CHANGES "$SUM"
-OK_OUT="$DOUT"; OK_RC="$DRC"
-done_reset
-two_lines "CHANGES: 1"
-printf 1 > "$STUB_DIR/create-issue.rc"
-dn reviewer CHANGES "$SUM"
-assert_eq "$OK_RC" "$DRC" "AC15: done exits as it does when the issue is filed"
-assert_contains "$DOUT" "warn reason=followup-failed" "AC15: a warn line names followup-failed"
-assert_eq "$(printf '%s\n' "$OK_OUT" | grep '^next=')" "$(printf '%s\n' "$DOUT" | grep '^next=')" "AC15: next= is unchanged"
-assert_eq "$(printf '%s\n' "$OK_OUT" | grep '^done=')" "$(printf '%s\n' "$DOUT" | grep '^done=')" "AC15: done=ok is unchanged"
 
 finish

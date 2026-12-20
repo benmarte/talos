@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(review): a real defect anywhere in a file the PR changes now blocks the reviewer, security and adversarial and goes back to the developer, on changed lines or not; `Review findings from PR` issues are no longer filed (#1652).
 - fix(vcs): on Azure DevOps `view-issue` (plain and `--since-stage`) now returns the work item description as text lines instead of the stored HTML, so `next` holds a queued batch member with `reason=batched`; `--spec` still returns the stored HTML. A `Closed`, `Done` or `Removed` lead or `Depends on:` issue now counts as finished there, not as open.
 - fix(vcs): `pipeline-eval.sh add` saves only a PM spec from a trusted author; and on GitLab and Azure DevOps the planner's owner question and `pipeline:needs-owner` land on the epic issue, not the same-numbered MR/PR (`mark-needs-owner --work-item`) (#1649).
 - fix(review): wrong behaviour on a PR's own changed lines (a repro, a spec violation, data loss or a silent failure) is now a blocking `Important` finding for the reviewer, security and adversarial, so it goes back to the developer on the same PR instead of approving as a note; `FOLLOW-UP:` lines and `roles.followup_issues` are removed.
