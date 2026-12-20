@@ -56,8 +56,10 @@ finding when it omits a config key, migration, data change or flag the diff adds
 
 **Finding tags:** each finding is `- [Important|Nit|Pre-existing] <path>:<line> — <text>`.
 `Important` = a real defect this PR introduces or must fix to meet the spec,
-including a gate, default or stage that wrongly blocks an ordinary repository's
-legitimate work under the default config;
+including wrong behaviour on the PR's own changed lines shown by a repro, a spec
+violation, data loss or a silent failure, and a gate, default or stage that
+wrongly blocks an ordinary repository's legitimate work under the default config;
+`Nit` = style, wording, naming or test-footprint only;
 `Pre-existing` = the defect is on lines the PR did not change. A sibling left
 with the defect pattern the spec or issue names (a site the spec lists, or one
 in the same function family or another provider block), unless the spec names
@@ -66,9 +68,7 @@ why it is out of scope, is `Important`, never `Pre-existing`: its text starts
 findings block and count in `CHANGES: <n>`; `Nit` and `Pre-existing` go under
 `**Non-blocking notes:**`, and a review with only those approves. A pattern is
 named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (the orchestrator files them as one issue). A non-blocking note on the PR's own
-lines showing wrong behaviour with a repro (not style) gets one
-`FOLLOW-UP: <path>:<line> — <text>` line (kept on PR).
+line per `Pre-existing` finding (the orchestrator files them as one issue).
 
 IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
 working directory; read changes with `diff-pr`.

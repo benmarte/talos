@@ -356,6 +356,9 @@ for role in reviewer security adversarial; do
   assert_contains "$t" 'lists every instance' "AC11 $role: a pattern names itself and lists every instance"
   assert_contains "$t" 'PRE-EXISTING: <path>:<line> — <text>' "AC11 $role: the PRE-EXISTING line format"
   assert_contains "$t" '`Pre-existing` = the defect is on lines the PR did not change' "AC11 $role: Pre-existing means lines the PR did not change"
+  assert_contains "$t" "wrong behaviour on the PR's own changed lines shown by a repro, a spec violation, data loss or a silent failure" "AC1 $role: wrong behaviour on the PR's own lines blocks (#1637)"
+  assert_not_contains "$t" 'FOLLOW-UP:' "AC1 $role: no FOLLOW-UP line"
+  assert_contains "$t" '`Nit` = style, wording, naming or test-footprint only' "AC1 $role: what a Nit may be"
 done
 for role in reviewer security; do
   assert_contains "$(tr '\n' ' ' < "$TALOS_ROOT/agents/$role.md" | tr -s ' ')" 'Re-review' "AC11 $role: the profile knows the Re-review block"
@@ -416,14 +419,6 @@ for rv in reviewer:CHANGES reviewer:APPROVED security:FINDINGS security:CLEAR ad
   assert_not_contains "$body" "- [x]" "AC12 $rv: no checked checkbox"
   assert_not_contains "$body" "one finding in prose" "AC12 $rv: only the PRE-EXISTING lines are filed"
 done
-
-# ── AC2 (#1433, #1498): pre-existing is filed, a follow-up note stays on the PR ─
-done_reset
-printf '%s\n' 'CHANGES: 1' 'PRE-EXISTING: lib/a.sh:10 — old bug' 'FOLLOW-UP: lib/b.sh:20 — new bug' > "$SUM"
-dn reviewer CHANGES "$SUM"
-assert_eq "1" "$(issues_filed)" "AC2: one issue"
-assert_not_contains "$(cat "$STUB_DIR/create-issue.body.1" 2>/dev/null)" "lib/b.sh:20" "AC2: the issue holds no follow-up note"
-assert_contains "$(cat "$STUB_DIR/journal")" "upsert-pr-comment 57 --marker followups-reviewer" "AC2: the note is a PR comment"
 
 # ── AC13: nothing to file, or no filing role ──────────────────────────────────
 done_reset

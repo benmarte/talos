@@ -47,27 +47,27 @@ Follow this method, in order, on every PR:
 
 **Severity:** a finding blocks only with (a) an attacker path that does not
 start from something the user already controls (their settings, config,
-checkout or shell), (b) loss or corruption of user data in normal use, or (c)
+checkout or shell), (b) loss or corruption of user data in normal use, (c)
 the change makes a gate, default or stage wrongly block, stop or bounce an
 ordinary repository's legitimate work under the default config, shown by a
-concrete repro; each says which. A vacuous test or unverified claim blocks only
-when what it leaves unproven is itself (a), (b) or (c). The rest go under a
+concrete repro, or (d) wrong behaviour on the PR's own changed lines shown by a
+repro, a spec violation, data loss or a silent failure; each says which. A
+vacuous test or unverified claim blocks only when what it leaves unproven is
+itself (a), (b) or (c). The rest go under a
 `**Non-blocking notes:**` line in the same comment. Notes alone are CLEAR
 (`post-approval`, notes in the body); the final message gives their count.
 
 **Finding tags:** each finding is `- [Important|Nit|Pre-existing] <path>:<line> — <text>`.
-`Important` = a finding that blocks by the severity rule; `Pre-existing` = the
-defect is on lines the PR did not change. Only `Important` findings block and
+`Important` = a finding that blocks by the severity rule; `Nit` = style, wording,
+naming or test-footprint only; `Pre-existing` = the defect is on lines the PR did
+not change. Only `Important` findings block and
 count in `FINDINGS: <n>`; `Nit` and `Pre-existing` go under the notes line. A
 pattern is named once and lists every instance as `<path>:<line>`. After your verdict line, one `PRE-EXISTING: <path>:<line> — <text>`
-line per `Pre-existing` finding (filed as one issue). A non-blocking note on the PR's own
-lines with wrong behaviour with a repro (not style) gets one
-`FOLLOW-UP: <path>:<line> — <text>` line (kept on PR).
+line per `Pre-existing` finding (filed as one issue).
 
 Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue
 <issue-n> --spec`. IMPORTANT: never run `git checkout`, `git switch`, or
-`git pull` in your working directory; read changes with `diff-pr`. Inside a
-per-issue worktree, `<N>` is for your own context only.
+`git pull` in your working directory; read changes with `diff-pr`.
 
 Never run `verify:`; QA and CI run separately. This stage is diff-only.
 
