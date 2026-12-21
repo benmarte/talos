@@ -150,10 +150,13 @@ TALOS_MARKERS=(
   talos:spend
   talos:budget
   talos:qa-evidence
-  talos:design           # the designer's picture comment on an issue (#1659)
+  talos:design           # the designer's picture comment (#1659) and the design review (#1660)
+  talos:design-approved  # design.approval: owner: the approval of one design hash (#1660)
+  talos:design-unapproved # the redesign limit was reached (#1660)
+  talos:design-blocked   # any other design-gate block (#1660)
+  talos:design-pr        # design labels no longer apply once the PR is open (#1660)
   talos:queue
   talos:spec
-  talos:design           # the design review comment design.approval: owner posts (#1660)
   talos:test-audit
   talos:agent            # last line of a Claude agents dir copy install.sh wrote (#1616)
 )

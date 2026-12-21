@@ -119,8 +119,11 @@ UNSUPPORTED_RE = re.compile(r'not implemented for provider|unknown verb')
 # A member of a batch (#834): one line naming its lead, the number not followed by a digit.
 BATCHED_RE = re.compile(r'^[ \t]*Batched into:[ \t]*#([0-9]+)(?![0-9])', re.M)
 THREAT_MODEL_RE = re.compile(r'^[ \t]*## Threat model[ \t]*\r?$', re.M)  # CRLF too (#1099)
-# The line that marks a spec the designer stage has been through (#1658).
+# The line that marks a spec the designer stage has been through (#1658), and a
+# level-2 heading, which ends its section (#1660).
 DESIGN_RE = re.compile(r'^[ \t]*## Design[ \t]*\r?$', re.M)
+HEADING2_RE = re.compile(r'^ {0,3}##[ \t]')
+FENCE_RE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
 # design.approval: owner (#1660): the owner approves a design with a label on the
 # issue. Talos reads no comment text to decide it.
 DESIGN_REVIEW_LABEL = 'design:review'
@@ -1323,17 +1326,66 @@ def spec_key(d):
     return 'spec-' + hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:16]
 
 
-def section_key(section_re, d):
-    """'' when the latest spec of a `view-issue --spec` document has the line of
-    a stage's section. Else the attempt key of the spec that lacks it,
-    spec_key's (#1088)."""
-    if section_re.search(latest_spec(d)):
+def spec_sections(text):
+    """`text` as blocks of lines, a new one at each level-2 heading outside a
+    fenced code block, line endings LF. The first block holds what precedes the
+    first heading."""
+    blocks, fence = [[]], ''
+    for line in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        m = FENCE_RE.match(line)
+        if fence:
+            if m and m.group(1).startswith(fence) and not m.group(2).strip():
+                fence = ''
+        elif m and not (m.group(1)[0] == '`' and '`' in m.group(2)):  # else inline code
+            fence = m.group(1)
+        elif HEADING2_RE.match(line) or DESIGN_RE.match(line):
+            blocks.append([])
+        blocks[-1].append(line)
+    return blocks
+
+
+def is_section(block, heading_re):
+    return bool(block) and bool(heading_re.match(block[0]))
+
+
+def design_section(text):
+    """The `## Design` section(s) of a spec, None with none (#1660)."""
+    found = [ln for b in spec_sections(text) if is_section(b, DESIGN_RE) for ln in b]
+    return '\n'.join(found) if found else None
+
+
+def design_hash(text):
+    """What an approval is bound to (#1660): the SHA-256 of the design section
+    with LF line endings, no trailing spaces and no outer blank lines; '' when
+    the spec has no design."""
+    section = design_section(text)
+    if section is None:
+        return ''
+    body = '\n'.join(ln.rstrip() for ln in section.split('\n')).strip('\n')
+    return hashlib.sha256(body.encode('utf-8', 'surrogatepass')).hexdigest()
+
+
+def without_design(text):
+    """A spec about to get a new design (#1660): with an old one, that section
+    and the threat model written for it come out; else `text` as it is."""
+    if design_section(text) is None:
+        return text
+    kept = [ln for b in spec_sections(text)
+            if not (is_section(b, DESIGN_RE) or is_section(b, THREAT_MODEL_RE)) for ln in b]
+    return '\n'.join(kept).rstrip('\n') + '\n'
+
+
+def section_key(has_section, d):
+    """'' when the latest spec of a `view-issue --spec` document has a stage's
+    section. Else the attempt key of the spec that lacks it, spec_key's
+    (#1088)."""
+    if has_section(latest_spec(d)):
         return ''
     return spec_key(d)
 
 
 # `talos.sh done <stage>` asks for the key of its own section by these modes.
-SECTION_MODES = {'threat-key': THREAT_MODEL_RE, 'design-key': DESIGN_RE}
+SECTION_MODES = {'threat-key': THREAT_MODEL_RE.search, 'design-key': design_section}
 
 
 PM_SPEC_LEAD = '**PM spec:**'
@@ -1551,7 +1603,7 @@ class Router:
         self.pm_on = 'pm' in roles
         self.designer_on = 'designer' in roles
         # design.approval: owner (#1660): the owner approves each design by label.
-        self.design_owner = self.designer_on and o.get('design-approval') == 'owner'
+        self.design_owner = o.get('design-approval') == 'owner'
         try:
             self.max_rounds = int(o.get('max-rounds') or 3)
         except ValueError:
@@ -1559,6 +1611,7 @@ class Router:
         self.design_waits = []  # the issues the walk passed over for their design review
         self.walking = False
         self.docs = {}  # n -> the view-issue document, read once per walk
+        self.specs = {}  # n -> the view-issue --spec document, likewise
         # The walk's state: the pick, the cap and the waits a candidate answered.
         self.inflight = []
         self.flight = set()
@@ -1591,9 +1644,10 @@ class Router:
     def say(self, name, **kw):
         self.say_line(action(name, **kw))
 
-    def run_vcs(self, *a):
+    def run_vcs(self, *a, **kw):
         try:
-            p = subprocess.run(['bash', self.o['vcs']] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            p = subprocess.run(['bash', self.o['vcs']] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               input=kw['body'].encode('utf-8') if 'body' in kw else None)
         except OSError:
             raise Stop('state-unavailable')
         if p.returncode == RATE_LIMITED:
@@ -1702,25 +1756,27 @@ class Router:
 
     def spec_document(self, n):
         """The `view-issue --spec` document of issue n; an unreadable issue is
-        never guessed."""
-        rc, out, err = self.run_vcs('view-issue', str(n), '--spec')
-        if rc != 0:
-            if UNSUPPORTED_RE.search(err):
+        never guessed. Under design.approval: owner it waits (#1660)."""
+        if n not in self.specs:
+            rc, out, err = self.run_vcs('view-issue', str(n), '--spec')
+            if rc != 0 and UNSUPPORTED_RE.search(err):
                 raise Stop('unsupported-verb:view-issue')
-            raise Stop('state-unavailable')
-        try:
-            d = json.loads(out)
-        except ValueError:
-            raise Stop('state-unavailable')
-        if not isinstance(d, dict):
-            raise Stop('state-unavailable')
-        return d
+            try:
+                d = json.loads(out) if rc == 0 else None
+            except ValueError:
+                d = None
+            if not isinstance(d, dict):
+                if self.design_owner:
+                    self.design_wait(n)
+                raise Stop('state-unavailable')
+            self.specs[n] = d
+        return self.specs[n]
 
     def needs_design(self, n):
         """Does issue n still need its design (#1658)? Its latest PM spec has no
         `## Design` line. A designer that already ran on this spec is never
         dispatched on it again: that stops design-unresolved."""
-        key = section_key(DESIGN_RE, self.spec_document(n))
+        key = section_key(design_section, self.spec_document(n))
         if not key:
             return False
         if self.stage_ran(n, 'designer', key):
@@ -1736,7 +1792,7 @@ class Router:
         if not self.risk_areas:
             return False
         d = self.spec_document(n)
-        key = section_key(THREAT_MODEL_RE, d)
+        key = section_key(THREAT_MODEL_RE.search, d)
         if not key:
             return False
         text = '\n'.join(x for x in (d.get('title'), d.get('body'), latest_spec(d)) if isinstance(x, str)).lower()
@@ -1747,66 +1803,110 @@ class Router:
         return True
 
     def design_gate(self, n, labels):
-        """design.approval: owner (#1660): a design waits for the owner's label on
-        the issue. `design:approved` takes `design:review` and itself off and routing
-        goes on; `design:changes` takes itself off and dispatches the designer again,
-        unless limits.max_fix_attempts change rounds are used up (`design-unapproved`);
-        `design:review` alone is a wait, which the untargeted walk passes over."""
+        """design.approval: owner (#1660): the threat stage and the developer run
+        only on a design whose hash an approval comment records. The answers are
+        labels on the issue (compared without case); `design:changes` wins, only a
+        new design clears it, and once the PR is open it is not read."""
         if not self.design_owner:
             return
-        if DESIGN_CHANGES_LABEL in labels:
-            if self.design_feedback(n)['round'] >= self.max_rounds:
-                raise Stop('design-unapproved issue=%d' % n)
-            # design:review goes back on (an owner may have swapped it for
-            # design:changes): a failed designer leaves the issue waiting, and
-            # design-review counts the round.
-            self.drop_labels(n, [DESIGN_CHANGES_LABEL], add=[DESIGN_REVIEW_LABEL])
-            self.say('dispatch', stage='designer', issue=n)
-        if DESIGN_APPROVED_LABEL in labels:
-            self.drop_labels(n, [l for l in (DESIGN_REVIEW_LABEL, DESIGN_APPROVED_LABEL) if l in labels])
+        s = self.design_state(n)
+        if not s['hash']:
             return
-        if DESIGN_REVIEW_LABEL not in labels:
-            # No design:* label: approved only when a review comment followed the
-            # design. Without one the designer ended after `post-design`, so the
-            # design goes up for review now instead of to the developer.
-            if self.design_feedback(n)['reviewed']:
-                return
-            rc, _, err = self.run_vcs('design-review', str(n))
-            if rc != 0:
-                if UNSUPPORTED_RE.search(err):
-                    raise Stop('unsupported-verb:design-review')
-                raise Stop('state-unavailable')
+        on = dict((l.lower(), l) for l in labels)
+        if DESIGN_CHANGES_LABEL in on and not self.has_open_pr(n):
+            if s['review'] and s['review'] != s['hash']:  # the new design is here
+                self.design_review(n)
+                self.design_wait(n)
+            if not (self.designer_on and self.stage_allowed('designer', labels)):
+                self.design_block(n, 'Design changes are requested but the designer is off: turn on `roles.designer` '
+                                  '(with stage conditions that match), or remove `design:changes` and add '
+                                  '`design:approved`. Then remove `pipeline:blocked`.')
+            if s['redesigns'] >= self.max_rounds + s['extra']:
+                self.design_block(n, 'The design has had %d redesigns without approval (`limits.max_fix_attempts`). '
+                                  'Remove `design:changes` and add `design:approved` to build the latest design, or '
+                                  'keep `design:changes` for one more redesign. Then remove `pipeline:blocked`.'
+                                  % s['redesigns'], 'talos:design-unapproved')
+            self.say('dispatch', stage='designer', issue=n)
+        answers = [on[l] for l in (DESIGN_REVIEW_LABEL, DESIGN_APPROVED_LABEL) if l in on]
+        if not s['approved'] and DESIGN_APPROVED_LABEL in on and s['review'] == s['hash']:
+            self.design_write(n, 'comment-issue', str(n), '--body-file', '-',
+                              body='The design of #%d is approved and will be built.\n\n'
+                                   '<!-- talos:design-approved sha=%s -->\n' % (n, s['hash']))
+            s['approved'] = True
+        if s['approved']:
+            if answers:
+                self.design_labels(n, remove=answers)
+            return
+        if DESIGN_APPROVED_LABEL in on or s['review'] != s['hash']:
+            self.design_review(n)  # the owner has not seen this design yet
+        elif DESIGN_REVIEW_LABEL not in on:
+            self.design_labels(n, add=[DESIGN_REVIEW_LABEL])  # no answer is not approval
+        self.design_wait(n)
+
+    def design_wait(self, n):
+        """Issue n waits for its design; the untargeted walk passes it over."""
         if self.walking:
             self.design_waits.append(n)
             raise Skipped()
         self.say('wait', reason='design-review', issue=n)
 
-    def design_feedback(self, n):
-        """`design-feedback` of issue n as {'round': int, 'reviewed': bool}; an
-        unreadable answer is never guessed."""
+    def design_block(self, n, why, marker='talos:design-blocked'):
+        """Block issue n alone, with one comment; the walk goes on."""
+        self.run_vcs('label-issue', str(n), '--add', BLOCKED_LABEL)
+        self.run_vcs('comment-issue', str(n), '--body-file', '-', body='%s\n\n<!-- %s -->\n' % (why, marker))
+        if self.walking:
+            self.needs_person = True
+            raise Skipped()
+        self.say('wait', reason='blocked')
+
+    def design_state(self, n):
+        """`design-feedback` of issue n. An unreadable answer makes it wait, and
+        so does a run that can trust no comment."""
         rc, out, err = self.run_vcs('design-feedback', str(n))
+        if rc != 0 and UNSUPPORTED_RE.search(err):
+            raise Stop('unsupported-verb:design-feedback')
+        try:
+            d = json.loads(out) if rc == 0 else None
+            if (all(isinstance(d[k], bool) for k in ('trusted', 'approved', 'noticed'))
+                    and all(isinstance(d[k], str) for k in ('hash', 'review'))
+                    and all(isinstance(d[k], int) for k in ('redesigns', 'extra')) and d['trusted']):
+                return d
+        except (ValueError, KeyError, TypeError):
+            pass
+        self.design_wait(n)
+
+    def design_write(self, n, *args, **kw):
+        """A write of the gate; a failed one blocks this issue only."""
+        rc, _, err = self.run_vcs(*args, **kw)
         if rc != 0:
             if UNSUPPORTED_RE.search(err):
-                raise Stop('unsupported-verb:design-feedback')
-            raise Stop('state-unavailable')
-        try:
-            d = json.loads(out)
-            rounds, reviewed = int(d['round']), d['reviewed']
-        except (ValueError, KeyError, TypeError):
-            raise Stop('state-unavailable')
-        if not isinstance(reviewed, bool):
-            raise Stop('state-unavailable')
-        return {'round': rounds, 'reviewed': reviewed}
+                raise Stop('unsupported-verb:%s' % args[0])
+            self.design_block(n, 'Talos could not write the design gate (`%s` failed). Remove `pipeline:blocked` '
+                              'to try again.' % args[0])
 
-    def drop_labels(self, n, names, add=()):
+    def design_review(self, n):
+        self.design_write(n, 'design-review', str(n))
+
+    def design_labels(self, n, add=(), remove=()):
         args = ['label-issue', str(n)]
         for name in add:
             args += ['--add', name]
-        for name in names:
+        for name in remove:
             args += ['--remove', name]
-        rc, _, _ = self.run_vcs(*args)
-        if rc != 0:
-            raise Stop('state-unavailable')
+        self.design_write(n, *args)
+
+    def design_notice(self, n):
+        """`design:changes` on an issue whose PR is open is too late (#1660): say
+        so once and change nothing else."""
+        if not self.has_open_pr(n):
+            return
+        labels, _ = self.view_issue(n)
+        if DESIGN_CHANGES_LABEL not in [l.lower() for l in labels]:
+            return
+        if not self.design_state(n)['noticed']:
+            self.run_vcs('comment-issue', str(n), '--body-file', '-',
+                         body='The PR is open, so design labels no longer apply: ask for changes in the PR review.'
+                              '\n\n<!-- talos:design-pr -->\n')
 
     def has_open_pr(self, n):
         return any(p.get('issue') == n for p in self.prs)
@@ -1822,11 +1922,14 @@ class Router:
             if not self.stage_allowed('developer', labels):
                 return
             self.fix_round_gate(n)
+            self.design_gate(n, labels)
         else:
             if self.designer_on and self.stage_allowed('designer', labels):
+                if self.design_owner:
+                    self.design_state(n)  # with nobody to trust, the spec reads empty: wait, not a redraw
                 if self.needs_design(n):
                     self.say('dispatch', stage='designer', issue=n)
-                self.design_gate(n, labels)
+            self.design_gate(n, labels)
             if self.stage_allowed('threat', labels) and self.needs_threat(n):
                 self.say('dispatch', stage='threat', issue=n)
         if self.stage_allowed('developer', labels):
@@ -2233,6 +2336,22 @@ def main(argv):
             return 1
         print(json.dumps({'tasks': tasks}))
         return 0
+    if mode == 'design-hash':  # (#1660) of a `view-issue --spec` document
+        print(design_hash(latest_spec(json.load(sys.stdin))))
+        return 0
+    if mode == 'design-cut':  # (#1660) a spec's text, ready for a new design
+        text = sys.stdin.buffer.read().decode('utf-8', 'surrogateescape')
+        sys.stdout.buffer.write(without_design(text).encode('utf-8', 'surrogateescape'))
+        return 0
+    if mode == 'design-notice' and len(argv) >= 2:  # (#1660) `talos.sh next`
+        with open(argv[1]) as f:
+            data = json.load(f)
+        o = opts_from(argv[2:])
+        try:
+            Router(data, o).design_notice(int(o['issue']))
+        except (Stop, KeyError, ValueError):
+            return 1
+        return 0
     if mode in SECTION_MODES:
         d = json.load(sys.stdin)
         print(section_key(SECTION_MODES[mode], d))
@@ -2325,7 +2444,7 @@ def main(argv):
             active = active_pr_stages(int(pr), labels, bool(opts.get('vcs')))
             print('active=' + (','.join(active) or '-'))
         return 0
-    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|design-key|spec-key|spec-markers|spec-marker-route|flow ...\n')
+    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|design-key|design-hash|design-cut|design-notice|spec-key|spec-markers|spec-marker-route|flow ...\n')
     return 2
 
 
