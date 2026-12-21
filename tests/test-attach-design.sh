@@ -9,6 +9,9 @@
 #   AC3 a symlink or a missing file exits 1 before any provider call; file exits 2
 #   AC6 renders-mermaid: 0 on github, github-api, gitlab; 1 on azure and file
 #   AC7 azure: one work-item comment with the marker and the PNG as an image
+#   AC8 design-write: stdin to .talos/design/<name>; `../` or a symlink exits 1
+#   AC10 attach-design takes files from .talos/design and .talos/design-shots only
+#   AC5 the render page configures Mermaid before it loads and reports only a drawn SVG
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
@@ -20,12 +23,17 @@ git config user.email "test@talos.invalid"
 git config user.name "talos-test"
 
 MARK='<!-- talos:design -->'
-EV="$SANDBOX/ev"
-mkdir -p "$EV" || exit 1
+# The designer's two folders (#1659): design-write fills DD, the browser server's
+# --output-dir is EV; attach-design takes files from those two only.
+DD="$SANDBOX/.talos/design"
+EV="$SANDBOX/.talos/design-shots"
+OUT="$SANDBOX/elsewhere"
+mkdir -p "$DD" "$EV" "$OUT" || exit 1
+printf '\211PNG\r\n\032\n\000\001outside' > "$OUT/x.png"
 printf '\211PNG\r\n\032\n\000\001binary-a' > "$EV/a.png"
 printf '\211PNG\r\n\032\n\000\001binary-b' > "$EV/b.png"
 printf '\211PNG\r\n\032\n\000\001flow-1' > "$EV/flow-1.png"
-printf '<!doctype html><title>mock</title>' > "$EV/mock.html"
+printf '<!doctype html><title>mock</title>' > "$DD/mock.html"
 ln -s a.png "$EV/link.png"
 export STUB_GH_FIXTURES=1
 
@@ -63,10 +71,10 @@ for LEG in gh curl; do
   export STUB_EVIDENCE_DIR="$EVD" STUB_COMMENT_STORE="$STORE" STUB_CURRENT_USER=owner
   printf '[]' > "$STORE"; : > "$CURL_LOG"; : > "$GH_LOG"
 
-  out="$(bash "$VCS" attach-design 7 "$EV/a.png" "$EV/mock.html" 2>"$SANDBOX/err")"; rc=$?
+  out="$(bash "$VCS" attach-design 7 "$EV/a.png" "$DD/mock.html" 2>"$SANDBOX/err")"; rc=$?
   assert_eq "0" "$rc" "AC1 [$LEG] attach-design exits 0"
   [ "$rc" -eq 0 ] && : || cat "$SANDBOX/err" >&2
-  assert_eq "yes" "$(put_check "$CURL_LOG" "$EV/a.png" "$EV/mock.html")" "AC1 [$LEG] both files are committed to talos-evidence at issue-7/design/<name>"
+  assert_eq "yes" "$(put_check "$CURL_LOG" "$EV/a.png" "$DD/mock.html")" "AC1 [$LEG] both files are committed to talos-evidence at issue-7/design/<name>"
   body="$(store_bodies "$STORE")"
   assert_eq "1" "$(printf '%s\n' "$body" | grep -c .)" "AC1 [$LEG] exactly one design comment is posted"
   assert_contains "$body" 'Design for #7' "AC1 [$LEG] the heading names the issue"
@@ -96,7 +104,7 @@ STUB_GITLAB_STATE_DIR="$(safe_mktemp_dir "${TMPDIR:-/tmp}/talos-gl-1659.XXXXXX")
 export STUB_GITLAB_STATE_DIR
 GL_NOTES="projects/acme%2Fwidget/issues/7/notes"
 : > "$GH_LOG"
-out="$(bash "$VCS" attach-design 7 "$EV/a.png" "$EV/mock.html" 2>"$SANDBOX/err")"; rc=$?
+out="$(bash "$VCS" attach-design 7 "$EV/a.png" "$DD/mock.html" 2>"$SANDBOX/err")"; rc=$?
 assert_eq "0" "$rc" "AC1 gitlab attach-design exits 0"
 assert_eq "https://gitlab.com/acme/widget/-/issues/7" "$(printf '%s\n' "$out" | head -n 1)" "AC1 gitlab: the first stdout line links the issue the note is on"
 assert_eq "1" "$(count_log "$GH_LOG" '^GLAB api --method POST projects/acme%2Fwidget/repository/commits')" "AC1 gitlab: both files are one commit"
@@ -123,6 +131,18 @@ no_calls "a symlink" 7 "$EV/link.png"
 no_calls "a symlink beside a good file" 7 "$EV/a.png" "$EV/link.png"
 no_calls "a missing file" 7 "$EV/nope.png"
 no_calls "a non-numeric issue" x7 "$EV/a.png"
+
+# ── AC10: only the designer's two folders ────────────────────────────────────
+no_calls "a file outside the designer's folders" 7 "$OUT/x.png"
+no_calls "a good file beside one outside" 7 "$EV/a.png" "$OUT/x.png"
+mkdir -p "$DD/sub" && cp "$EV/a.png" "$DD/sub/n.png"
+no_calls "a file in a subfolder of .talos/design" 7 "$DD/sub/n.png"
+rm -rf "$DD/sub"
+mkdir -p "$SANDBOX/real" && cp "$EV/a.png" "$SANDBOX/real/s.png"
+mv "$DD" "$SANDBOX/design-moved" && ln -s "$SANDBOX/real" "$DD"
+no_calls "a .talos/design that is a symlink" 7 "$DD/s.png"
+rm "$DD" && mv "$SANDBOX/design-moved" "$DD"
+
 printf '%s\n' '{"vcs": {"provider": "file"}}' > talos.pipeline.json
 out="$(bash "$VCS" attach-design 7 "$EV/a.png" 2>&1)"; rc=$?
 assert_eq "2" "$rc" "AC3 the file provider exits 2"
@@ -171,6 +191,28 @@ assert_eq "1" "$(printf '%s\n' "$C" | grep -c .)" "AC7 azure: the work item stil
 assert_contains "$C" 'a.png' "AC7 azure: the edited comment lists the new picture"
 assert_contains "$C" 'flow-1.png' "AC7 azure: the edited comment keeps the first picture"
 
+# ── AC8: design-write ────────────────────────────────────────────────────────
+cd "$SANDBOX" || exit 1
+out="$(printf '<p>x</p>' | bash "$VCS" design-write 7 new.html 2>"$SANDBOX/err")"; rc=$?
+assert_eq "0" "$rc" "AC8 design-write exits 0"
+assert_eq ".talos/design/new.html" "$out" "AC8 design-write prints the path"
+assert_eq "<p>x</p>" "$(cat "$DD/new.html" 2>/dev/null)" "AC8 design-write wrote stdin to .talos/design/<name>"
+out="$(printf 'x' | bash "$VCS" design-write 7 'my mock.html' 2>&1)"
+assert_eq ".talos/design/my-mock.html" "$out" "AC8 design-write sanitises the name"
+for bad in '../up.html' 'a/../../up.html' '/abs.html' 'sub/x.html'; do
+  out="$(printf 'x' | bash "$VCS" design-write 7 "$bad" 2>&1)"; rc=$?
+  assert_eq "1" "$rc" "AC8 design-write refuses the name '$bad'"
+done
+assert_file_absent "$SANDBOX/.talos/up.html" "AC8 '../up.html' wrote nothing above .talos/design"
+assert_file_absent "$DD/sub" "AC8 a name with a path separator made no folder"
+ln -s "$SANDBOX/victim.txt" "$DD/link.html"
+out="$(printf 'x' | bash "$VCS" design-write 7 link.html 2>&1)"; rc=$?
+assert_eq "1" "$rc" "AC8 design-write refuses a name that is a symlink"
+assert_file_absent "$SANDBOX/victim.txt" "AC8 the symlink's target was not written"
+out="$(printf 'x' | bash "$VCS" design-write x7 new.html 2>&1)"; rc=$?
+assert_eq "1" "$rc" "AC8 design-write refuses a non-numeric issue"
+rm -f "$DD/link.html"
+
 # ── AC5: design-kit puts the render page and the pinned Mermaid in .talos/design ──
 KIT="$SANDBOX/kit"; mkdir -p "$KIT/bin" || exit 1
 cat > "$KIT/bin/npm" <<'TALOS_NPM_kit1659Zq3'
@@ -186,6 +228,16 @@ assert_eq "0" "$rc" "AC5 design-kit exits 0"
 assert_eq ".talos/design" "$out" "AC5 design-kit prints the directory"
 assert_eq "$(cat "$TALOS_ROOT/templates/mermaid/render.html")" "$(cat .talos/design/render.html)" "AC5 design-kit copies this install's render page"
 assert_file_exists .talos/design/mermaid.min.js "AC5 design-kit puts the pinned Mermaid beside the page"
+PAGE="$(cat "$TALOS_ROOT/templates/mermaid/render.html")"
+# Mermaid draws every .mermaid node on `load` unless startOnLoad is off by then, so the
+# configuration comes before the fetch, and `yes` needs an <svg> in #diagram.
+assert_eq "yes" "$(python3 -I -c '
+import sys
+s = sys.stdin.read()
+i, f = s.find("startOnLoad: false"), s.find("fetch(")
+print("yes" if 0 <= i < f else "no")' <<< "$PAGE")" "AC5 the page turns startOnLoad off before it fetches the diagram source"
+assert_contains "$PAGE" "querySelector('svg')" "AC5 the page checks for a drawn SVG"
+assert_contains "$PAGE" "dataset.rendered = 'no'" "AC5 a page that drew nothing reports no"
 rm -rf .talos
 out="$(STUB_NPM_FAIL=1 PATH="$KIT/bin:$PATH" bash "$VCS" design-kit 2>&1)"; rc=$?
 assert_eq "1" "$rc" "AC5 design-kit exits 1 when npm cannot install Mermaid"
