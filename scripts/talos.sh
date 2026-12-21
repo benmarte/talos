@@ -2256,7 +2256,7 @@ _talos_owner_answered() {
   [ "$_a" != answered ] || _AREA_ANSWERED=1
 }
 
-# _talos_gate_review_first <stage> <pr> (#1673): a review role's finding is a
+# _talos_gate_review_first <stage> <pr> <issue> (#1673): a review role's finding is a
 # fix round, and the developer fixes what every needed review found on the PR's
 # current head. The needed roles are the reviewer, security and adversarial
 # roles this PR's flow routes (enabled, the flow's conditions on the PR's labels,
@@ -2271,7 +2271,7 @@ _talos_owner_answered() {
 # do comments off or no header (no review posts a marker then), as the
 # same-area check does.
 _talos_gate_review_first() {
-  local _stage="$1" _pr="$2" _head _labels _verdicts _r
+  local _stage="$1" _pr="$2" _n="$3" _head _labels _verdicts _r
   case "$_stage" in reviewer | security | adversarial) ;; *) return 0 ;; esac
   { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$(cfg comments.header)" ]; } || return 0
   _talos_cap _vcs pr-head "$_pr"
@@ -2289,21 +2289,44 @@ _talos_gate_review_first() {
     case ",${TALOS_GATE_REVIEWED:-}," in *",$_r,"*) continue ;; esac
     _talos_role_needed "$_r" "$_pr" "$_labels" || continue
     grep -qE "^verdict role=$_r kind=(approval|reviewed) sha=$_head\$" <<< "$_verdicts" && continue
+    # A PR at its attempt limit is halted on purpose: no review runs for it and
+    # the gate blocks as record-attempt would. check-attempt records nothing, so
+    # the top-up pass still records no attempt.
+    _talos_cap _vcs check-attempt "$_n"
+    [ "$_RC" -eq 0 ] || _talos_gate_attempt_refused "$_n" "$_pr" check-attempt
     _talos_emit stage "$_r"
     _talos_verdict review-first
   done
 }
 
+# _talos_gate_attempt_refused <issue> <pr> <verb>: the block a refused attempt
+# ends the gate with, from the refusing verb's stderr (_ERR): the labels, the
+# reason (max-total-dispatches, max-fix-attempts, record-failed) and the limit
+# that set it. Shared by record-attempt and the review top-up's check-attempt.
+_talos_gate_attempt_refused() {
+  local _r _by
+  _talos_block_labels "$1" "$2"
+  case "$_ERR" in
+    *max_total_dispatches*) _r=max-total-dispatches; _by="talos.pipeline.json:limits.max_total_dispatches (explicit)" ;;
+    *max_fix_attempts*) _r=max-fix-attempts; _by="talos.pipeline.json:limits.max_fix_attempts (explicit)" ;;
+    *) _r=record-failed; _by="scripts/pipeline-vcs.sh:$3 exited non-zero (interpreted)" ;;
+  esac
+  _talos_emit reason "$_r"
+  _talos_emit blocked_by "$_by"
+  _talos_verdict block
+}
+
 # gate fix-round <N> <stage> [--pr M]: the Step 3 intro, in its order. The
 # budget guard (exit 1 = exceeded), the review top-up (a review role's round on
-# a PR: a needed review with no verdict on the head runs first, #1673), the
+# a PR: a needed review with no verdict on the head runs first, unless the
+# attempt limit is already reached: check-attempt, then a block, #1673), the
 # same-area check (a review role's round on a PR), then record-attempt (with
 # --pr when a PR exists), then the unblock after a fix round is cleared to run.
 # A qa round on a PR named by TALOS_GATE_OWNER_PR clears pipeline:needs-owner
 # when its owner question (a qa-flaky stop's, #1242) has its reply.
 _talos_gate_fix_round() {
   [ "$#" -ge 2 ] || _talos_stop usage 2
-  local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _r _by _line _board _board_tn _AREA_ANSWERED=0
+  local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _line _board _board_tn _AREA_ANSWERED=0
   shift 2
   case "$#" in
     0) : ;;
@@ -2337,7 +2360,7 @@ _talos_gate_fix_round() {
   esac
 
   if [ -n "$_pr" ]; then
-    _talos_gate_review_first "$_stage" "$_pr"
+    _talos_gate_review_first "$_stage" "$_pr" "$_n"
     case "$_stage" in
       reviewer | security | adversarial) _talos_same_area "$_stage" "$_pr" ;;
       qa) [ "${TALOS_GATE_OWNER_PR:-}" != "$_pr" ] || _talos_owner_answered "$_stage" "$_pr" ;;
@@ -2350,17 +2373,7 @@ _talos_gate_fix_round() {
     _talos_emit count "${BASH_REMATCH[1]}"
     _talos_emit total "${BASH_REMATCH[2]}"
   fi
-  if [ "$_RC" -ne 0 ]; then
-    _talos_block_labels "$_n" "$_pr"
-    case "$_ERR" in
-      *max_total_dispatches*) _r=max-total-dispatches; _by="talos.pipeline.json:limits.max_total_dispatches (explicit)" ;;
-      *max_fix_attempts*) _r=max-fix-attempts; _by="talos.pipeline.json:limits.max_fix_attempts (explicit)" ;;
-      *) _r=record-failed; _by="scripts/pipeline-vcs.sh:record-attempt exited non-zero (interpreted)" ;;
-    esac
-    _talos_emit reason "$_r"
-    _talos_emit blocked_by "$_by"
-    _talos_verdict block
-  fi
+  [ "$_RC" -eq 0 ] || _talos_gate_attempt_refused "$_n" "$_pr" record-attempt
 
   # Only the orchestrator clears pipeline:blocked, right before the fix round.
   if [ -n "$_pr" ]; then
