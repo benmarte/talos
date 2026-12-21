@@ -3131,13 +3131,13 @@ if os.environ.get("TALOS_UPSERT_KEEP_FILES") and (mode or "| Proposed | Built |"
         cells, loose = {}, []
         for (built, n), (bang, url) in have.items():
             if bang:
-                cells.setdefault(width(n), {})["b" if built else "p"] = "![%s](%s)" % (n, url)
+                cells.setdefault(width(n), {}).setdefault("b" if built else "p", []).append("![%s](%s)" % (n, url))
             else:
                 loose.append("- [%s](%s)" % (n, url))
         keys = sorted(cells, key=lambda k: (0, -int(k)) if k.isdigit() else (1, k))
         rows = ["| Width | Proposed | Built |", "| --- | --- | --- |"]
         for k in keys:
-            rows.append("| %s | %s | %s |" % (k + " px" if k.isdigit() else k, cells[k].get("p", "-"), cells[k].get("b", "-")))
+            rows.append("| %s | %s | %s |" % (k + " px" if k.isdigit() else k, " ".join(cells[k].get("p", ["-"])), " ".join(cells[k].get("b", ["-"]))))
         pr = os.environ.get("TALOS_UPSERT_PR_REF") or (re.search(r"^Pull request: (.+)$", old, re.M) or [None, ""])[1]
         tail = [l for l in old.split("\n") if re.fullmatch(r"Built in PR #[0-9]+ \([0-9a-f]{8}\)", l)]
         miss = [l for l in new.split("\n") if ": not attached (" in l]
@@ -3239,7 +3239,7 @@ print("%s: not attached (%s)" % (name, reason))
 # is missing, or the one push was refused).
 _vcs_shared_attach_miss_all() {
   local _ma_name
-  for _ma_name in "${_ATT_NAMES[@]}"; do
+  for _ma_name in ${_ATT_NAMES[@]+"${_ATT_NAMES[@]}"}; do
     _vcs_shared_attach_miss "$1" "$_ma_name" "$2" "${3:-}"
   done
 }
@@ -6773,7 +6773,7 @@ _gh_attach_design() {
   local _ad_n="$1" _ad_i=0 _ad_f _ad_name _ad_manifest _ad_pl="" _ad_root=""
   shift
   if [ "$DRY_RUN" = "true" ]; then
-    echo "[dry-run] GET $_GH_API; GET $_GH_API/git/ref/heads/$_TALOS_EVIDENCE_BRANCH, else POST $_GH_API/git/refs from the default branch; for each file PUT $_GH_API/contents/issue-$_ad_n/design/<name> (branch $_TALOS_EVIDENCE_BRANCH, body from a file); then upsert-pr-comment's calls on issue $_ad_n for <!-- talos:design -->"
+    echo "[dry-run] GET $_GH_API; GET $_GH_API/git/ref/heads/$_TALOS_EVIDENCE_BRANCH, else POST $_GH_API/git/refs from the default branch; for each file PUT $_GH_API/contents/issue-$_ad_n/$_ATT_SUB/<name> (branch $_TALOS_EVIDENCE_BRANCH, body from a file); then upsert-pr-comment's calls on issue $_ad_n for <!-- talos:design -->"
     return 0
   fi
   _ad_manifest="$(mktemp)" && [ -n "$_ad_manifest" ] || { echo "pipeline-vcs: attach-design: could not create a temp file; nothing posted" >&2; exit 1; }
@@ -9425,7 +9425,7 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       # issue-<n>/design/<name> and ONE `talos:design` note on the ISSUE.
       local _ad_n="${1:-}" _ad_i=0 _ad_f _ad_name _ad_manifest
       _gl_require_iid attach-design "$_ad_n" || exit 1
-      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api projects/$(_gl_api_project) (default branch, web_url); glab api projects/$(_gl_api_project)/repository/branches/$_TALOS_EVIDENCE_BRANCH; glab api projects/$(_gl_api_project)/repository/tree?path=issue-$_ad_n/design&ref=$_TALOS_EVIDENCE_BRANCH; one glab api --method POST projects/$(_gl_api_project)/repository/commits --input <json file> (every file at issue-$_ad_n/design/<name>, create or update, base64; start_branch when the branch is absent); then glab api --paginate projects/$(_gl_api_project)/issues/$_ad_n/notes (newest own note ending in <!-- talos:design -->), and PUT .../issues/$_ad_n/notes/<note> or POST .../issues/$_ad_n/notes"; return 0; }
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api projects/$(_gl_api_project) (default branch, web_url); glab api projects/$(_gl_api_project)/repository/branches/$_TALOS_EVIDENCE_BRANCH; glab api projects/$(_gl_api_project)/repository/tree?path=issue-$_ad_n/$_ATT_SUB&ref=$_TALOS_EVIDENCE_BRANCH; one glab api --method POST projects/$(_gl_api_project)/repository/commits --input <json file> (every file at issue-$_ad_n/$_ATT_SUB/<name>, create or update, base64; start_branch when the branch is absent); then glab api --paginate projects/$(_gl_api_project)/issues/$_ad_n/notes (newest own note ending in <!-- talos:design -->), and PUT .../issues/$_ad_n/notes/<note> or POST .../issues/$_ad_n/notes"; return 0; }
       _ad_manifest="$(mktemp)" && [ -n "$_ad_manifest" ] || { echo "pipeline-vcs: attach-design: could not create a temp file; nothing posted" >&2; exit 1; }
       _talos_on_exit 'rm -f "'"$_ad_manifest"'"'
       shift
@@ -11950,15 +11950,15 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       # `talos:design` comment on the work item that a later round edits.
       local _ad_n="${1:-}" _ad_i=0 _ad_f _ad_name _ad_gb _ad_tok _ad_manifest _ad_why=""
       _az_require_id attach-design "$_ad_n" || exit 1
-      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] az account get-access-token --resource $ADO_RESOURCE; curl GET .../refs?filter=heads/$_TALOS_EVIDENCE_BRANCH, else GET the default branch's ref and POST .../refs; GET .../items?scopePath=/issue-$_ad_n/design; one curl POST .../pushes with every file at /issue-$_ad_n/design/<name> (add, or edit for a path already there; body from a file); then az rest GET .../workItems/$_ad_n/comments (newest own comment ending in <!-- talos:design -->), and PATCH .../workItems/$_ad_n/comments/<comment> or POST .../workItems/$_ad_n/comments"; return 0; }
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] az account get-access-token --resource $ADO_RESOURCE; curl GET .../refs?filter=heads/$_TALOS_EVIDENCE_BRANCH, else GET the default branch's ref and POST .../refs; GET .../items?scopePath=/issue-$_ad_n/$_ATT_SUB; one curl POST .../pushes with every file at /issue-$_ad_n/$_ATT_SUB/<name> (add, or edit for a path already there; body from a file); then az rest GET .../workItems/$_ad_n/comments (newest own comment ending in <!-- talos:design -->), and PATCH .../workItems/$_ad_n/comments/<comment> or POST .../workItems/$_ad_n/comments"; return 0; }
       _ad_gb="$(_azure_git_base)" || {
         echo "pipeline-vcs: attach-design: needs org/project/repo (vcs.azure.org_url, vcs.azure.project, vcs.repo)" >&2
         exit 1; }
       _ad_manifest="$(mktemp)" && [ -n "$_ad_manifest" ] || { echo "pipeline-vcs: attach-design: could not create a temp file; nothing posted" >&2; exit 1; }
       _talos_on_exit 'rm -f "'"$_ad_manifest"'"'
       _ad_tok="$(az account get-access-token --resource "$ADO_RESOURCE" --query accessToken --output tsv 2>/dev/null)"
-      [ -n "$_ad_tok" ] || _ad_why="could not get an Azure DevOps access token (az login?)"
-      if [ -z "$_ad_why" ]; then
+      [ -n "$_ad_tok" ] || [ -n "$_ATT_MERGED" ] || _ad_why="could not get an Azure DevOps access token (az login?)"
+      if [ -z "$_ad_why" ] && [ -z "$_ATT_MERGED" ]; then
         _AZ_STAGE="$(mktemp)" && [ -n "$_AZ_STAGE" ] || _ad_why="could not create a temp file"
       fi
       _ATT_HEADING="Design for #$_ad_n" _ATT_MARKER=design
@@ -13671,17 +13671,19 @@ if [ "$VERB" = "attach-files" ] || [ "$VERB" = "attach-design" ]; then
   # followed, must be exactly one of them, so a file outside, one nested in them and one
   # reached through a symlinked folder are all refused, before any call.
   if [ "$VERB" = "attach-design" ]; then
-    _af_bad="$(python3 -I -c '
+    _af_bad="$(TALOS_ATT_QA="${_ATT_BUILT:+1}" python3 -I -c '
 import os, sys
 root = os.path.realpath(os.getcwd())
 ok = {os.path.join(root, ".talos", "design"), os.path.join(root, ".talos", "design-shots")}
+if os.environ.get("TALOS_ATT_QA"):  # --built: the QA browser saves into .talos/qa-shots
+    ok.add(os.path.join(root, ".talos", "qa-shots"))
 for p in sys.argv[1:]:
     if os.path.realpath(os.path.dirname(os.path.abspath(p))) not in ok:
         print(p)
         break
 ' "${ARGS[@]:1}")" || _af_bad="?"
     if [ -n "$_af_bad" ]; then
-      echo "pipeline-vcs: $VERB: '$_af_bad' is not in .talos/design or .talos/design-shots; nothing uploaded" >&2
+      echo "pipeline-vcs: $VERB: '$_af_bad' is not in .talos/design or .talos/design-shots${_ATT_BUILT:+ or .talos/qa-shots}; nothing uploaded" >&2
       exit 1
     fi
     unset _af_bad
@@ -13699,6 +13701,17 @@ for p in sys.argv[2:]:
         n = n[2:]
     n = re.sub(r"[^A-Za-z0-9_.-]", "-", n)[-120:].lstrip(".-") or "file"
     stem, ext = os.path.splitext(n)
+    if sys.argv[1] == "attach-design" and not re.search(r"[0-9]{2,4}$", stem):
+        # (#1661) a screenshot taken without a name has no width in it: the table pairs
+        # Proposed and Built by width, so a PNG with none is named after its pixel width.
+        try:
+            with open(p, "rb") as fh:
+                h = fh.read(24)
+            if h[:8] == b"\x89PNG\r\n\x1a\n" and h[12:16] == b"IHDR":
+                stem = "%s-%d" % (stem, int.from_bytes(h[16:20], "big"))
+                n = stem + ext
+        except OSError:
+            pass
     k = 2
     while n.lower() in seen:
         n = "%s-%d%s" % (stem, k, ext)

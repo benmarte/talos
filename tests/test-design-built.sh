@@ -62,6 +62,25 @@ assert_not_contains "$row1280" "390.png" "AC1 the 1280 row holds no 390 image"
 assert_contains "$(cat "$CURL_LOG")" "issue-7/design/built/b-1280.png" "AC1 the built files go under issue-7/design/built/"
 assert_not_contains "$(cat "$CURL_LOG")" "issue-7/design/b-1280.png" "AC1 no built file lands beside the comp"
 
+#     A browser screenshot has no width in its name (`page-<time>Z.png`) and QA's land in
+#     .talos/qa-shots: the PNG's own width pairs them, and two at one width share a cell.
+QS="$SANDBOX/.talos/qa-shots"; mkdir -p "$QS" || exit 1
+mkpng() {  # <file> <width>: a PNG header with that pixel width
+  python3 -I -c 'import struct, sys; open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", int(sys.argv[2]), 800) + b"\x08\x06\0\0\0")' "$1" "$2"
+}
+mkpng "$EV/page-2026-12-21T18-00-00-001Z.png" 1280; mkpng "$EV/page-2026-12-21T18-00-00-002Z.png" 390
+mkpng "$QS/page-2026-12-21T18-05-00-001Z.png" 1280; mkpng "$QS/page-2026-12-21T18-05-00-002Z.png" 390
+mkpng "$QS/page-2026-12-21T18-05-00-003Z.png" 1280
+printf '[]' > "$STORE"
+bash "$VCS" attach-design 8 "$EV"/page-*.png >/dev/null 2>&1
+bash "$VCS" attach-design 8 --built "$QS"/page-*.png >/dev/null 2>"$SANDBOX/err"; rc=$?
+assert_eq "0" "$rc" "AC1 --built takes screenshots from .talos/qa-shots"
+body="$(design_bodies "$STORE")"
+row1280="$(printf '%s\n' "$body" | grep '^| 1280 px' || true)"
+assert_contains "$row1280" "18-00-00-001Z-1280.png" "AC1 an unnamed proposed screenshot is named after its width and sits in the 1280 row"
+assert_eq "2" "$(printf '%s' "$row1280" | grep -o '!\[page-2026-12-21T18-05-00-00[0-9]Z-1280.png' | wc -l | tr -d ' ')" "AC1 two built screenshots at one width both show in the 1280 row"
+assert_contains "$(printf '%s\n' "$body" | grep '^| 390 px')" "18-05-00-002Z-390.png" "AC1 the unnamed built 390 screenshot sits in the 390 row"
+
 # ── AC2, AC3: post-merge ─────────────────────────────────────────────────────
 # A scripts copy whose pipeline-vcs.sh is the real one for the three verbs the
 # design step uses and a journaling stub for every other call; every other script
