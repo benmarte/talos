@@ -1757,7 +1757,10 @@ class Router:
         if DESIGN_CHANGES_LABEL in labels:
             if self.design_feedback(n)['round'] >= self.max_rounds:
                 raise Stop('design-unapproved issue=%d' % n)
-            self.drop_labels(n, [DESIGN_CHANGES_LABEL])
+            # design:review goes back on (an owner may have swapped it for
+            # design:changes): a failed designer leaves the issue waiting, and
+            # design-review counts the round.
+            self.drop_labels(n, [DESIGN_CHANGES_LABEL], add=[DESIGN_REVIEW_LABEL])
             self.say('dispatch', stage='designer', issue=n)
         if DESIGN_APPROVED_LABEL in labels:
             self.drop_labels(n, [l for l in (DESIGN_REVIEW_LABEL, DESIGN_APPROVED_LABEL) if l in labels])
@@ -1795,8 +1798,10 @@ class Router:
             raise Stop('state-unavailable')
         return {'round': rounds, 'reviewed': reviewed}
 
-    def drop_labels(self, n, names):
+    def drop_labels(self, n, names, add=()):
         args = ['label-issue', str(n)]
+        for name in add:
+            args += ['--add', name]
         for name in names:
             args += ['--remove', name]
         rc, _, _ = self.run_vcs(*args)
