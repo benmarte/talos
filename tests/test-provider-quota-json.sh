@@ -9,6 +9,10 @@
 #        --output-format json and exiting 1 ends on the provider-quota wait
 #   AC5  a claude stage failing with unrecognised output keeps it in
 #        <git common dir>/talos/last-failed/<role>.out, named on dispatch-failed
+#   AC7  an invalid UTF-8 byte on a line before the limit message, under a UTF-8
+#        locale, still classifies as provider and still gives the reset seconds
+#        (red on macOS only: BSD tr/sed stop at the byte, GNU ones do not)
+#   AC8  a U+2028 inside a JSON result string does not split the object
 # AC6 is prose: docs/reference.md and CHANGELOG.
 # Harness: the stub vcs/hooks journal of tests/test-provider-quota-wait.sh with
 # the REAL scripts/pipeline-agent.sh and the stub tests/stubs/claude runner.
@@ -27,12 +31,28 @@ o = {"type": "result", "is_error": True}
 o[sys.argv[1]] = sys.argv[2] if sys.argv[1] == "result" else [sys.argv[2]]
 print(json.dumps(o))' "$1" "$2"
 }
+# jraw <result|errors> <text> -- the same object with the text kept raw (not
+# \u-escaped), as Node's JSON.stringify writes U+2028.
+jraw() {
+  python3 -I -c 'import json, sys
+o = {"type": "result", "is_error": True}
+o[sys.argv[1]] = sys.argv[2] if sys.argv[1] == "result" else [sys.argv[2]]
+sys.stdout.buffer.write((json.dumps(o, ensure_ascii=False) + "\n").encode("utf-8"))' "$1" "$2"
+}
 
 # ── AC1..AC3: the classifier reads the strings of a JSON result object ──────
 assert_contains "$(cls "$(jres result "$MSG")")" "provider" "AC1 a JSON result holding the usage-limit line is provider"
 assert_contains "$(cls "$(jres result "${MSG/You\'ve/You’ve}")")" "provider" "AC1 the same with a curly apostrophe"
 assert_contains "$(cls "$(jres errors "$MSG")")" "provider" "AC2 the line as the only string of errors[] is provider"
 assert_contains "$(cls "$(jres result 'I checked the limit of 3 retries and it holds.')")" "task" "AC3 prose that only mentions a limit stays task"
+
+# ── AC7 / AC8: one reader; no locale or byte value cuts it short ────────────
+LS=$'\xe2\x80\xa8'
+assert_contains "$(printf 'a\377b\n%s\n' "$MSG" | LC_ALL=en_US.UTF-8 bash "$AG" --classify claude 1 - 2>&1)" "provider" "AC7 a non-UTF-8 byte before the limit line still classifies provider"
+assert_contains "$(cls "$(jraw result "$MSG$LS")")" "provider" "AC8 a result holding the limit message then U+2028 is provider"
+assert_contains "$(cls "$(jraw result "I checked the limit of 3 retries${LS}and it holds.")")" "task" "AC8 prose with a U+2028 that mentions a limit stays task"
+assert_contains "$(cls "all good here${LS}$(jres errors "You have hit your limit.")")" "task" "AC8 prose before a U+2028 and an object is not read as the object"
+assert_contains "$(cls "$(jraw errors "$MSG$LS")")" "provider" "AC8 an errors-only object holding a raw U+2028 is provider"
 
 # ── AC4 / AC5: `talos.sh run` on the stub vcs journal ────────────────────────
 rm -rf "${SANDBOX:?}/.git"
@@ -74,14 +94,22 @@ rn() { OUT="$(bash "$GS/talos.sh" run --issue 9 --max-iterations 1 2>"$SANDBOX/e
 to11() { python3 -I -c 'import datetime
 n = datetime.datetime.now().astimezone(); t = n.replace(hour=23, minute=0, second=0, microsecond=0)
 print(int(((t if t > n else t + datetime.timedelta(days=1)) - n).total_seconds()))'; }
+wait11() { # <label>: the run just made ended on the wait for the seconds to 11pm
+  hi="$(to11)"
+  got="$(printf '%s\n' "$OUT" | sed -n 's/^stop action=wait reason=provider-quota retry_after_s=\([0-9]*\)$/\1/p')"
+  if [ -n "$got" ] && [ "$got" -le "$lo" ] && [ "$got" -ge "$((hi - 5))" ]; then pass "$1 run ends on the provider-quota wait for the seconds to 11pm ($got)"
+  else fail "$1 run ends on the provider-quota wait for the seconds to 11pm" "got '$got' want [$((hi - 5)), $lo]: $OUT $(cat "$SANDBOX/err")"; fi
+}
 lo="$(to11)"
 STUB_CLAUDE_STDOUT="$(jres result "$MSG")" rn
-hi="$(to11)"
-got="$(printf '%s\n' "$OUT" | sed -n 's/^stop action=wait reason=provider-quota retry_after_s=\([0-9]*\)$/\1/p')"
-if [ -n "$got" ] && [ "$got" -le "$lo" ] && [ "$got" -ge "$((hi - 5))" ]; then pass "AC4 run ends on the provider-quota wait for the seconds to 11pm ($got)"
-else fail "AC4 run ends on the provider-quota wait for the seconds to 11pm" "got '$got' want [$((hi - 5)), $lo]: $OUT $(cat "$SANDBOX/err")"; fi
+wait11 AC4
 assert_not_contains "$(cat "$STUB_DIR/journal")" "pipeline:blocked" "AC4 no pipeline:blocked is added"
 assert_not_contains "$(cat "$STUB_DIR/journal")" "record-attempt" "AC4 no attempt is recorded"
+
+# AC7 through a run: a non-UTF-8 byte on a stderr line before the limit message.
+lo="$(to11)"
+LC_ALL=en_US.UTF-8 STUB_CLAUDE_STDERR="$(printf 'a\377b\n%s' "$MSG")" STUB_CLAUDE_STDOUT="" rn
+wait11 AC7
 
 rm -rf "${PROJ:?}/.git/talos" "${PROJ:?}/.talos"
 STUB_CLAUDE_STDOUT="$(jres result 'the spec is unreadable')" rn
