@@ -77,12 +77,12 @@ budget() {  # role ceiling
 # in the PR; the history of each role's growth is in git log.
 budget developer 15750
 budget qa 12250
-budget reviewer 8250
-budget security 7750
+budget reviewer 8650
+budget security 8100
 budget pm 6500
 budget validator 4500
 budget docs 4750
-budget adversarial 7750
+budget adversarial 8200
 budget planner 3500
 
 finish
