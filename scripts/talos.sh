@@ -391,10 +391,10 @@
 #         #535, a PR that is still a draft is not converted), board status, the role relay,
 #         post_stage, the spend block, the lifecycle event; then the issue's lease
 #         is released. <role>: validator pm developer qa reviewer security adversarial
-#         docs planner threat. --pr is required for qa, reviewer, security, adversarial,
-#         PR_OPENED and a docs RESTAMP_*. The summary (--summary-file F, or `-`
-#         for stdin) never travels on argv.
-#         Verdicts per role (pm and threat take none; the table is _talos_done_verdicts):
+#         docs planner threat designer. --pr is required for qa, reviewer, security,
+#         adversarial, PR_OPENED and a docs RESTAMP_*. The summary (--summary-file F,
+#         or `-` for stdin) never travels on argv.
+#         Verdicts per role (pm, threat and designer take none; the table is _talos_done_verdicts):
 #            validator CONFIRMED ALREADY_FIXED DUPLICATE NEEDS_MORE_INFO SECURITY_THREAT
 #            developer PR_OPENED BLOCKED        qa PASS FAIL RESTAMP_PASS RESTAMP_FAIL
 #            reviewer APPROVED CHANGES RESTAMP_PASS RESTAMP_FAIL
@@ -430,6 +430,8 @@
 #         <N> threat` keyed by that spec, so `next` stops threat-unresolved
 #         instead of dispatching the stage again; a record that fails or meets a
 #         ceiling is pipeline:blocked on the issue, next=stop.
+#         `done designer` (#1658) does the same for the `## Design` section: the
+#         spec check, then `record-attempt <N> designer` while it is missing.
 #         Output: `done=ok` first, `spend=<line>`, `spec_check=<slug>` (a refused
 #         PM spec only), `next=` last:
 #            continue | stop | fix-round stage=<role> | batch | ci-pending
@@ -464,10 +466,12 @@
 # next    Exactly one action, first match wins. PR side, then the issue queue:
 #           action=dispatch stage=<role> pr=<M> issue=<N>   qa docs reviewer security adversarial
 #           action=merge pr=<M> issue=<N>                   run `gate merge <M> <N>`
-#           action=dispatch stage=<validator|planner|pm|threat|developer> issue=<N>
+#           action=dispatch stage=<validator|planner|pm|designer|threat|developer> issue=<N>
 #                       (threat, #837: instead of the developer, for an issue with no
 #                       open PR that names a pipeline.risk_areas entry in its title,
-#                       body or latest PM spec while the spec has no `## Threat model`)
+#                       body or latest PM spec while the spec has no `## Threat model`;
+#                       designer, #1658: before both, under roles.designer, while
+#                       that spec has no `## Design`)
 #           action=ask-owner issue=<N> question=<sanitised>
 #           action=wait reason=<draft|ci|human-merge|spec-stamp-unread|blocked|owner|lease|dependency|batched|cap|unassigned|rate-limited|provider-quota|identity-unavailable|none>
 #                       [retry_after_s=<s>]  (rate-limited, #1004: the provider's rate
@@ -527,6 +531,8 @@
 #           stop reason=threat-unresolved issue=<n>
 #         Post a `**PM spec:**` comment with that section to go on, or a changed
 #         spec without it for one more threat run.
+#         The designer stage has the same bound for `## Design` (#1658):
+#           stop reason=design-unresolved issue=<n>
 #         The stage flow (#1354, pipeline.stages and pipeline.stage_when) decides
 #         which stages may run, in what order and under which conditions; an
 #         invalid declaration stops before any read:
@@ -542,10 +548,10 @@
 #         A dispatch or merge answer with execution.orchestrator: llm outside `run`
 #         whose lease has no live holder process (TALOS_LEASE_PID unset or dead,
 #         see Lease) carries `warn reason=lease-holder-unset` beside the answer.
-# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved config-invalid identity-refused identity-unavailable
+# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved design-unresolved config-invalid identity-refused identity-unavailable
 #   stop: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts
 #         max-total-dispatches budget-exceeded record-failed context-budget duplicate-pr
-#         threat-unresolved config-invalid identity-refused (#1592: `fix=issues.assignee`,
+#         threat-unresolved design-unresolved config-invalid identity-refused (#1592: `fix=issues.assignee`,
 #         the current-user lookup was refused under issues.assignee self)
 #         (exit 2 for usage; exit 0 for context-budget and duplicate-pr; else 1)
 #   warn: context-unknown lease-holder-unset
@@ -931,7 +937,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)" || exit 1
 . "$SCRIPT_DIR/pipeline-paths.sh"
 
 # The roles `pipeline-agent.sh --resolve-all` lists, in the same order.
-_TALOS_ROLES="validator pm developer qa reviewer security adversarial docs planner threat"
+_TALOS_ROLES="validator pm developer qa reviewer security adversarial docs planner threat designer"
 
 # The Step 0 settings: VARIABLE, config key, kind (s = scalar, l = list). The
 # order is the order of the output. A key absent from every config layer prints
@@ -961,6 +967,7 @@ ROLE_REVIEWER	roles.reviewer	s
 ROLE_SECURITY	roles.security	s
 ROLE_DOCS	roles.docs	s
 ROLE_PLANNER	roles.planner	s
+ROLE_DESIGNER	roles.designer	s
 ROLE_ADVERSARIAL	roles.adversarial	s
 ROLE_PM_SKIP_WHEN_SPEC_PRESENT	roles.pm_skip_when_spec_present	s
 ROLE_DOCS_MODE	roles.docs_mode	s
@@ -1970,7 +1977,7 @@ _talos_stage_in_flow() {
   if [ -z "$_TALOS_FLOW_STAGES" ]; then
     _talos_flow_check > /dev/null 2>&1 || :
     _TALOS_FLOW_STAGES="$(printf '%s\n' "$_TALOS_FLOW" | sed -n 's/^stages=//p')"
-    [ -n "$_TALOS_FLOW_STAGES" ] || _TALOS_FLOW_STAGES="validator,planner,pm,threat,developer,qa,docs,reviewer,security,adversarial"
+    [ -n "$_TALOS_FLOW_STAGES" ] || _TALOS_FLOW_STAGES="validator,planner,pm,designer,threat,developer,qa,docs,reviewer,security,adversarial"
   fi
   case ",$_TALOS_FLOW_STAGES," in *",$1,"*) return 0 ;; esac
   return 1
@@ -7019,7 +7026,7 @@ _talos_evidence_verb() {
 # nothing when there is none; with the one argument `body` (#596), the issue
 # body of that answer instead of nothing. Exit 1 when the answer is not that JSON.
 # view-issue --spec has vetted the comment: a bare spec, or one under the pm or
-# threat stage header line (#645, #1088), as _QA_SPEC_PY reads it.
+# threat or designer stage header line (#645, #1088), as _QA_SPEC_PY reads it.
 _TALOS_PM_SPEC_PY='
 import json, sys
 try:
@@ -7048,7 +7055,7 @@ sys.stdout.write(text)
 # _SPEC_NEXT are set for the caller's last two lines. The spec's text reaches
 # the comment body only, never stdout.
 _talos_spec_check() {
-  local _n="$1" _spec="$_CFG_CACHE_DIR/spec.md" _why _how
+  local _n="$1" _spec="$_CFG_CACHE_DIR/spec.md" _why _how _r
   : >"$_CFG_CACHE_DIR/spec.json"
   _talos_cap _vcs view-issue "$_n" --spec
   if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" <<< "$_OUT" > "$_spec" 2>/dev/null; then
@@ -7057,6 +7064,13 @@ _talos_spec_check() {
   fi
   printf '%s' "$_OUT" > "$_CFG_CACHE_DIR/spec.json"
   [ -s "$_spec" ] || return 0
+  # A refusal goes back to the PM. After threat or designer (#1658) with no PM to
+  # take it (roles.pm false, or the flow leaves it out here) nothing is checked.
+  if [ "$_role" != pm ]; then
+    case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) return 0 ;; esac
+    _r=0; python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_OUT" > /dev/null 2>&1 || _r=$?
+    [ "$_r" -ne 3 ] || return 0
+  fi
   _talos_run_capture spec-check bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check "$_spec" < /dev/null
   case "$_RC:$_OUT" in
     "0:spec-check: ok") return 0 ;;
@@ -7106,19 +7120,21 @@ _talos_spec_check() {
     || _talos_warn comment-failed "issue=$_n"
 }
 
-# _talos_threat_record <issue> (#1088): the threat stage ran. While the latest
-# spec (the one _talos_spec_check just read; with no spec comment, the issue
-# body) still has no `## Threat model`, the run goes into the attempt record,
-# keyed by that spec: `next` then stops threat-unresolved instead of dispatching
-# the stage on it again, and a new spec has a new key. A record that was not
-# made (a failed write) or that met a ceiling blocks the issue and sets the
-# caller's _next=stop. An unread spec records nothing (spec-check-unread said so).
-_talos_threat_record() {
-  local _n="$1" _key
+# _talos_section_record <threat|designer> <issue> (#1088): that stage ran. While
+# the latest spec (the one _talos_spec_check just read; with no spec comment,
+# the issue body) still has no section of its own (`## Threat model`,
+# `## Design`), the run goes into the attempt record, keyed by that spec: `next`
+# then stops threat-unresolved (design-unresolved) instead of dispatching the
+# stage on it again, and a new spec has a new key. A record that was not made (a
+# failed write) or that met a ceiling blocks the issue and sets the caller's
+# _next=stop. An unread spec records nothing (spec-check-unread said so).
+_talos_section_record() {
+  local _stage="$1" _n="$2" _mode=threat-key _key
+  [ "$_stage" != designer ] || _mode=design-key
   [ -s "$_CFG_CACHE_DIR/spec.json" ] || return 0
-  _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" threat-key < "$_CFG_CACHE_DIR/spec.json" 2>/dev/null)" || _key=""
+  _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" "$_mode" < "$_CFG_CACHE_DIR/spec.json" 2>/dev/null)" || _key=""
   [ -n "$_key" ] || return 0
-  _talos_cap _vcs record-attempt "$_n" threat --idempotency-key "$_key"
+  _talos_cap _vcs record-attempt "$_n" "$_stage" --idempotency-key "$_key"
   [ "$_RC" -ne 0 ] || return 0
   _talos_block_labels "$_n" ""
   _next=stop
@@ -7511,11 +7527,12 @@ EOF
 
   # #594: a PM that posted a spec (no verdict; a BLOCKED PM posted none) has
   # its Tests: line checked, before the relay. So has the threat stage (#837),
-  # whose post-threat-model puts the spec up again with `## Threat model`.
-  case "$_role" in pm | threat) [ -n "$_v" ] || _talos_spec_check "$_n" ;; esac
-  # #1088: a threat run that left no `## Threat model` is recorded, so it is the
-  # only one on this spec. A refused spec goes back to the PM instead.
-  [ "$_role:$_v:$_SPEC_SLUG" != "threat::" ] || _talos_threat_record "$_n"
+  # whose post-threat-model puts the spec up again with `## Threat model`, and
+  # the designer (#1658), whose post-design does so with `## Design`.
+  case "$_role" in pm | threat | designer) [ -n "$_v" ] || _talos_spec_check "$_n" ;; esac
+  # #1088: a threat or designer run that left no section is recorded, so it is
+  # the only one on this spec. A refused spec goes back to the PM instead.
+  case "$_role:$_v:$_SPEC_SLUG" in threat:: | designer::) _talos_section_record "$_role" "$_n" ;; esac
 
   case "$_role:$_v" in
     *:BLOCKED) _col="Blocked"; _msg="$_role blocked"; _ev=blocked ;;
@@ -7533,19 +7550,6 @@ EOF
 
   # #580: BLOCKED (any role) halts the issue (and its PR) for a human: pipeline:blocked.
   [ "$_v" != BLOCKED ] || _talos_block_labels "$_n" "$_pr"
-  # #1673: the halt leaves a trace on the PR thread: `next` reads an older review
-  # finding as the block's cause only until a later halt says otherwise
-  # (pipeline-next.py BLOCKED_MARKER). The words are fixed, no summary text.
-  if [ "$_v" = BLOCKED ] && [ -n "$_pr" ] && [ "$(cfg comments.enabled)" = "true" ]; then
-    _BODY="A stage ended BLOCKED: the PR waits for a human."$'\n\n''<!-- talos:blocked -->'
-    # Fails closed: with no marker the older finding would read as the cause and
-    # the halt would be lifted without a human. pipeline:needs-owner keeps `next`
-    # waiting whatever the thread says; with neither written the run stops.
-    _talos_say comment-pr "$_pr" || {
-      _talos_warn comment-failed "issue=$_n"
-      _vcs label-pr "$_pr" --add pipeline:needs-owner > /dev/null || _talos_stop halt-unrecorded
-    }
-  fi
 
   if [ -n "$_col" ]; then
     _talos_run_capture board bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "$_col"
@@ -8067,6 +8071,7 @@ _talos_next() {
     case "$(cfg roles.validator | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="validator," ;; esac
     case "$(cfg roles.planner | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}planner," ;; esac
     case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="${_roles}pm," ;; esac
+    case "$(cfg roles.designer | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}designer," ;; esac
     # A findings issue (issues.findings_label, #1581) is parked like a skip label.
     _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" "$(cfg issues.findings_label)" | sed '/^$/d' | paste -sd, -)"
     _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" issue-side "$_CFG_CACHE_DIR/state.json" \
@@ -8655,7 +8660,7 @@ _run_verdict() {
   _line="${_line#"${_line%%[![:space:]]*}"}"
   case "$_line" in "BLOCKED:"*) printf BLOCKED; return 0 ;; esac
   case "$_role" in
-    pm | planner | threat)
+    pm | planner | threat | designer)
       printf none; return 0 ;;
     docs)
       # #590: only its delta re-stamp answers with a verdict word (read below).
@@ -10140,7 +10145,7 @@ _talos_run_dispatch() {
   _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_a")"
   case " $_TALOS_ROLES " in *" $_role "*) : ;; *) _role=""; _run_fail unknown-role ;; esac
   case "$_role" in
-    validator | planner | pm | threat | developer) [ -n "$_n" ] || _run_fail unknown-act ;;
+    validator | planner | pm | designer | threat | developer) [ -n "$_n" ] || _run_fail unknown-act ;;
     qa | reviewer | security | adversarial | docs) [ -n "$_pr" ] || _run_fail unknown-act ;;
   esac
 
@@ -10152,14 +10157,6 @@ _talos_run_dispatch() {
   # that sent it back ends this pass; the next one re-reads the state.
   case "$_role" in
     qa | reviewer | security | adversarial | docs) _talos_run_test_budget "$_pr" "$_n" || return 0 ;;
-  esac
-
-  # #1673: `next` dispatches a review stage onto a PR that still carries
-  # pipeline:blocked only when that block is a verdict on an older head. The
-  # label comes off with the dispatch, so the review's own approval is not held
-  # by it and a relaunch after a failed dispatch does not read it as current.
-  case "$_role" in
-    reviewer | security | adversarial) [ "${_RUN_BATCH:-0}" -eq 1 ] || _talos_run_unblock_stale "$_pr" "$_n" ;;
   esac
 
   # #1220: a fix round's developer checks the PR branch out in this checkout, so
@@ -10559,19 +10556,6 @@ _talos_budget_justified() {
   done
   _BUDGET_NOTE="the label $_label is set but the reason is missing: no trusted comment has a 'tests-justified: <reason>' line"
   return 1
-}
-
-# _talos_run_unblock_stale <pr> <issue> (#1673): take pipeline:blocked off the PR
-# and the issue when the PR carries it, before a review stage is dispatched.
-# `next` dispatches one onto a blocked PR only for a block verdict on an older
-# head (pipeline-next.py `stale_block`). No gate runs and no attempt is
-# recorded. A PR read that fails leaves the labels; a failed write is a warning.
-_talos_run_unblock_stale() {
-  _talos_cap _vcs view-pr "$1"
-  [ "$_RC" -eq 0 ] || return 0
-  _talos_has "$(_talos_labels "$_OUT" 2>/dev/null)" pipeline:blocked || return 0
-  _vcs label-pr "$1" --remove pipeline:blocked > /dev/null || _talos_emit warn "reason=unblock-failed"
-  _vcs label-issue "$2" --remove pipeline:blocked > /dev/null || _talos_emit warn "reason=unblock-failed"
 }
 
 # _talos_run_test_budget <pr> <issue> (#1374): the deterministic tests.budget
