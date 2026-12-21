@@ -156,6 +156,7 @@ TALOS_MARKERS=(
   talos:spec
   talos:test-audit
   talos:agent            # last line of a Claude agents dir copy install.sh wrote (#1616)
+  talos:killed           # a developer/docs stage killed by a signal was checkpointed (#1682)
 )
 
 # ── Branch prefixes ────────────────────────────────────────────────────────

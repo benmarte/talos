@@ -6,8 +6,8 @@ verbs:
                                      then, under ORCHESTRATOR=llm only, ref=<topic>
                                      for each playbook ref that applies to the run
   gate fix-round <N> <stage> [--pr M]  the checks before a developer fix round:
-                                     verdict=redispatch, verdict=block or
-                                     verdict=ask-owner
+                                     verdict=redispatch, verdict=block,
+                                     verdict=ask-owner or verdict=review-first
   gate merge <pr> <issue>            every Step 4 merge gate, one verdict:
       [--head <sha>]                 merge|handoff|redispatch|wait|block;
                                      --head is the head the merge/enqueue

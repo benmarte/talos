@@ -61,8 +61,10 @@ a = sys.argv[1:]
 print(json.dumps({"comments": [{"author": {"login": a[i]}, "body": a[i + 1]} for i in range(0, len(a), 2)]}))' "$@"
 }
 fr() { OUT="$(bash "$GATE" gate fix-round "$@" 2>"$ERR")"; RC=$?; }
-area() {  # <stage> <comments-json>: one gate run on PR 9
+area() {  # <stage> <comments-json>: one gate run on PR 9, every review role's verdict on its head
   set_stub read-comments 0 "$2"; set_stub record-attempt 0 "stage=$1 count=1 total=1"
+  set_stub pr-head 0 "$SHA_A"; set_stub view-pr 0 '{"labels":[]}'
+  set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$SHA_A"'\n' reviewer security adversarial)"
   : > "$STUB_DIR/journal"
   fr 42 "$1" --pr 9
 }
