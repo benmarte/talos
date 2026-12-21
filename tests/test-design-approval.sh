@@ -158,4 +158,36 @@ expect "1:stop reason=design-unapproved issue=22" "AC6 after max_fix_attempts un
 cfg owner 3
 expect "$DESIGNER" "AC6 below the ceiling the designer runs again"
 
+# ── the approval is of the design, and of nobody unattributed ───────────────
+cfg owner 2
+thread x "$(design a)"
+state '[]'
+nx
+add x "approved"
+add x "$(design a)"$'\n\n## Threat model\nnone'
+expect "$DEVELOPER" "AC3 a later spec that keeps the approved design does not ask again"
+assert_eq "4" "$(comment_count)" "AC3 and posts no second question"
+add x "$(design b)"
+nx
+add x "> approved"
+expect "$DESIGNER" "AC4 a quoted approved is change feedback, and an approved round is no unapproved one"
+OUT="$(STUB_CURRENT_USER="" bash "$GS/pipeline-vcs.sh" design-approval 22 2>&1)"; RC=$?
+assert_contains "$OUT" '"state": "none"' "AC5 with no trust set no reply approves"
+cfg Owner
+expect "1:stop reason=config-invalid detail=invalid-value:design.approval" "AC2 a design.approval value it cannot read stops"
+
+# ── a provider whose needs-owner listing names no issue (GitLab, Azure DevOps) ──
+CV="$SANDBOX/cv"; mkdir -p "$CV"
+cat > "$CV/pipeline-vcs.sh" <<'TALOS_stubvcsRk4ZnW8pQe2'
+#!/usr/bin/env bash
+[ -f "${STUB_DIR:?}/cv.$1.${2:-}.json" ] && cat "$STUB_DIR/cv.$1.${2:-}.json"
+exit 0
+TALOS_stubvcsRk4ZnW8pQe2
+printf '[{"number": 22, "labels": [{"name": "pipeline:dev"}, {"name": "pipeline:needs-owner"}]}]' > "$STUB_DIR/cv.list-issues..json"
+echo '[]' > "$STUB_DIR/cv.list-prs..json"; echo '[]' > "$STUB_DIR/cv.list-needs-owner.--json.json"
+inflight() { python3 -I "$GS/pipeline-next.py" collect --vcs "$CV/pipeline-vcs.sh" --talos-labels pipeline:dev,pipeline:needs-owner,pipeline:ready,pipeline:confirmed \
+  --branch-prefixes fix --base-branch main --roles "" "$@" 2>"$ERR" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["inflight"])'; }
+assert_eq_ctx "[22]" "$(inflight --design-approval owner)" "AC3 the label alone brings the issue back to the walk" "$(cat "$ERR")"
+assert_eq "[]" "$(inflight)" "AC1 with design.approval unset the walk is as before"
+
 finish

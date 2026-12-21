@@ -8100,6 +8100,8 @@ _talos_next() {
     case "$(cfg roles.planner | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}planner," ;; esac
     case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="${_roles}pm," ;; esac
     case "$(cfg roles.designer | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}designer," ;; esac
+    # design.approval (#1660) gates a build: a value it cannot read stops, never reads as `none`.
+    case "$(cfg design.approval)" in ''|none|owner) ;; *) _talos_stop "config-invalid detail=invalid-value:design.approval" ;; esac
     # A findings issue (issues.findings_label, #1581) is parked like a skip label.
     _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" "$(cfg issues.findings_label)" | sed '/^$/d' | paste -sd, -)"
     _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" issue-side "$_CFG_CACHE_DIR/state.json" \

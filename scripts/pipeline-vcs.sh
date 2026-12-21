@@ -165,8 +165,9 @@
 #   design-approval <n>                       (#1660) Where the owner's approval of the
 #                                             issue's design stands: one JSON line
 #                                             {"state": none|open|approved|feedback,
-#                                             "rounds": <k>, "reply": <text>}, from
-#                                             trusted authors' comments only. Read only;
+#                                             "rounds": <k>, "reply": <text>, "key": <id>},
+#                                             from trusted authors' comments only; exit 1
+#                                             when none can be trusted. Read only;
 #                                             github, github-api, gitlab, azure.
 #   draft-append <name> --body-file -         (#1089) Append stdin to
 #                                             .talos/drafts/<name>.md in the
@@ -13773,15 +13774,20 @@ _vcs_pa_login() {
 
 # design-approval <n> (#1660), a read: where the owner's approval of issue <n>'s
 # design stands, from the comments of trusted authors only. One JSON line:
-#   {"state": "none|open|approved|feedback", "rounds": <k>, "reply": "<text>"}
-# The design is the latest PM spec comment; its question is the newest owner
-# question (last line `<!-- talos:needs-owner -->`) after it whose first line
-# starts "Design approval needed". none: no question for this design yet. open:
-# no reply to it. A reply is a comment that is not empty and not a Talos one. The
-# newest reply decides: its first word `approved` (any case) is approved, any
-# other is feedback and `reply` is its text (at most 4000 characters). rounds is
-# the number of such questions in the thread. Runs on github, github-api, gitlab
-# and azure.
+#   {"state": "none|open|approved|feedback", "rounds": <k>, "reply": "<text>", "key": "<id>"}
+# The design is the `## Design` section of the latest PM spec comment; key is
+# the first 12 hex of its sha256 ("" with no design). Its question is the newest
+# owner question (last line `<!-- talos:needs-owner -->`) whose first line starts
+# "Design approval needed" and which carries `Design key: <key>`: the approval is
+# of that design, so a later spec that keeps the section (the threat model) does
+# not ask again, and a changed section does. none: no question for this design.
+# open: no reply to it. A reply is a comment that is not empty and not a Talos
+# one. The newest reply decides: its first word `approved` (any case; a quote
+# `>` does not count) is approved, any other is feedback and `reply` is its text
+# (at most 4000 characters). rounds is the number of design questions since the
+# last approved one. With the author check on and no trust set (no
+# markers.trusted_authors, no resolved identity) no reply can be attributed:
+# exit 1. Runs on github, github-api, gitlab and azure.
 if [ "$VERB" = "design-approval" ]; then
   _da_n="${ARGS[0]-}"
   case "$_da_n" in ''|*[!0-9]*) echo "pipeline-vcs: design-approval: Usage: design-approval <n>" >&2; exit 2 ;; esac
@@ -13801,8 +13807,13 @@ if [ "$VERB" = "design-approval" ]; then
   }
   (_vi_trust_load _vcs_pa_login; printf '%s' "$_da_comments" | python3 -I -c "$(_vcs_shared_trust_py)
 $_VI_PM_SPEC_PY"'
-import json, re, sys
+import hashlib, json, re, sys
 ASKED = re.compile(r"^<!--\s*talos:needs-owner\s*-->$")
+DESIGN = re.compile(r"(?ms)^[ \t]*## Design[ \t]*\r?$.*?(?=^[ \t]*## |\Z)")
+KEY = re.compile(r"^Design key: ([0-9a-f]{12})[ \t]*$", re.M)
+if verify_authors and not author_check_active:
+    # An approval opens the build: no reply counts when none can be attributed.
+    sys.exit("pipeline-vcs: design-approval: markers.trusted_authors is not set and no authenticated identity resolved -- no reply can be trusted, so no design is approved (set markers.trusted_authors)")
 try:
     cs = [c for c in json.load(sys.stdin)["comments"] if isinstance(c, dict) and isinstance(c.get("body"), str) and author_trusted(c)]
 except (ValueError, KeyError, TypeError):
@@ -13810,18 +13821,25 @@ except (ValueError, KeyError, TypeError):
 def asks(b):
     lines = [l.strip() for l in strip_footer(b).split("\n") if l.strip() and not l.strip().startswith("**Agent:**")]
     return bool(lines) and bool(ASKED.match(body_last_line(b).strip())) and lines[0].startswith("Design approval needed")
-specs = [i for i, c in enumerate(cs) if is_pm_spec(c, sys.argv[1])]
+specs = [c for c in cs if is_pm_spec(c, sys.argv[1])]
+m = DESIGN.search(specs[-1]["body"].replace("\r\n", "\n")) if specs else None
+key = hashlib.sha256(m.group(0).strip().encode("utf-8", "surrogatepass")).hexdigest()[:12] if m else ""
 questions = [i for i, c in enumerate(cs) if asks(c["body"])]
-at = max([i for i in questions if specs and i > specs[-1]] or [-1])
-state, reply = "none", ""
-if at >= 0:
-    replies = [c["body"] for c in cs[at + 1:] if c["body"].strip() and not is_talos_comment(c["body"])]
-    state = "open"
-    if replies:
-        first = re.match(r"\W*(\w+)", replies[-1])
-        state = "approved" if first and first.group(1).lower() == "approved" else "feedback"
-        reply = replies[-1].strip()[:4000]
-print(json.dumps({"state": state, "rounds": len(questions), "reply": reply}))
+def outcome(i, end):
+    replies = [c["body"] for c in cs[i + 1:end] if c["body"].strip() and not is_talos_comment(c["body"]) and not is_pm_spec(c, sys.argv[1])]
+    if not replies:
+        return "open", ""
+    first = re.match(r"[\s`*_]*(\w+)", replies[-1])
+    return ("approved" if first and first.group(1).lower() == "approved" else "feedback"), replies[-1].strip()[:4000]
+rounds = 0
+for k, i in enumerate(questions):
+    rounds = 0 if outcome(i, questions[k + 1] if k + 1 < len(questions) else len(cs))[0] == "approved" else rounds + 1
+def key_of(i):
+    found = KEY.search(cs[i]["body"])
+    return found.group(1) if found else ""
+mine = [i for i in questions if key and key_of(i) == key]
+state, reply = ("none", "") if not mine else outcome(mine[-1], len(cs))
+print(json.dumps({"state": state, "rounds": rounds, "reply": reply, "key": key}))
 ' "$(_vi_spec_headers)")
   exit $?
 fi

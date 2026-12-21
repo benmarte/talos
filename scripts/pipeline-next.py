@@ -1120,13 +1120,20 @@ def collect():
     blocked += [('issue', n) for n in issues if BLOCKED_LABEL in issues[n]]
     blocked.sort(key=lambda b: (b[1], b[0]))
     queued, held, inflight = issue_lists(issues, eligible)
-    # An issue whose design question has its reply is walked again (#1660): the
-    # gate reads the reply and clears the label.
-    pr_issues = set(issue for (_, _, issue) in eligible)
-    inflight = sorted(set(inflight) | set(
-        o['n'] for o in owners or [] if o['status'] == 'answered' and o['question'].startswith(DESIGN_ASK_LEAD)
-        and o['n'] in issues and o['n'] not in pr_issues and issues[o['n']] & INFLIGHT_LABELS
-        and BLOCKED_LABEL not in issues[o['n']]))
+    if opts.get('design-approval') == 'owner':
+        # With design.approval: owner (#1660) an issue whose design question has
+        # its reply is walked again: the gate reads the reply and clears the
+        # label. Where list-needs-owner lists no issues (GitLab, Azure DevOps)
+        # the label is all there is to go by, so an issue the listing does not
+        # name is walked too; the gate passes it over while its question is open.
+        pr_issues = set(issue for (_, _, issue) in eligible)
+        entries = dict((o['n'], o) for o in owners or [] if isinstance(o, dict) and 'n' in o)
+        inflight = sorted(set(inflight) | set(
+            n for n in issues
+            if NEEDS_OWNER_LABEL in issues[n] and issues[n] & INFLIGHT_LABELS and BLOCKED_LABEL not in issues[n]
+            and n not in pr_issues and n not in queued
+            and (n not in entries or (entries[n].get('status') == 'answered'
+                                      and str(entries[n].get('question')).startswith(DESIGN_ASK_LEAD)))))
     prs = read_prs(eligible, issues, ignored, capped, blocked, owners, queued,
                    dict((_num(i), i) for i in raw_prs if _num(i)))
     # The priority of each queued or in-flight issue that carries a p-label
@@ -1761,6 +1768,10 @@ class Router:
         here, the one write `next` makes. Then, and while it is open, the answer
         is `stop reason=design-approval`, which talos.sh turns into the
         ask-owner stop; the walk passes the issue over."""
+        # A spec with no `## Design` section (the issue body is the spec, or the
+        # designer is off for it) has no design to approve.
+        if not DESIGN_RE.search(latest_spec(self.spec_document(n))):
+            return
         rc, out, err = self.run_vcs('design-approval', str(n))
         if rc != 0:
             if UNSUPPORTED_RE.search(err):
@@ -1768,8 +1779,10 @@ class Router:
             raise Stop('state-unavailable')
         try:
             d = json.loads(out)
-            state, rounds = d['state'], int(d['rounds'])
+            state, rounds, key = d['state'], int(d['rounds']), str(d['key'])
         except (ValueError, KeyError, TypeError):
+            raise Stop('state-unavailable')
+        if not re.fullmatch(r'[0-9a-f]{12}', key):
             raise Stop('state-unavailable')
         if state in ('approved', 'feedback') and NEEDS_OWNER_LABEL in labels:
             rc, _, _ = self.run_vcs('label-issue', str(n), '--remove', NEEDS_OWNER_LABEL)
@@ -1785,8 +1798,8 @@ class Router:
             self.say('dispatch', stage='designer', issue=n)
         if state == 'none':
             text = ('%s for #%d. Reply `approved` to build it, or reply with the changes you want.\n\n'
-                    'The design is the `## Design` section of the latest `**PM spec:**` comment on this issue.\n'
-                    % (DESIGN_ASK_LEAD, n)).encode()
+                    'The design is the `## Design` section of the latest `**PM spec:**` comment on this issue.\n\n'
+                    'Design key: %s\n' % (DESIGN_ASK_LEAD, n, key)).encode()
             rc, _, _ = self.run_vcs('mark-needs-owner', str(n), '--body-file', '-', '--work-item', stdin=text)
             if rc != 0:
                 raise Stop('state-unavailable')
@@ -1939,6 +1952,12 @@ class Router:
         if n in self.qset:
             self.adopt(n)
         labels, body = self.view_issue(n)
+        # With design.approval: owner (#1660) a needs-owner label no listing
+        # names is a design question only when the spec has a design; any other
+        # is an owner decision this walk does not take.
+        if self.design_owner and NEEDS_OWNER_LABEL in labels and n not in self.by_owner \
+                and not DESIGN_RE.search(latest_spec(self.spec_document(n))):
+            self.say('wait', reason='owner')
         if self.batched(body):
             self.say('wait', reason='batched')
         # The developer leaves its issue with no pipeline label once the PR is
