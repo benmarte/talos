@@ -128,6 +128,7 @@ TALOS_MARKERS=(
   talos:observer-findings
   talos:qa-verdict
   talos:blocked-by
+  talos:blocked
   talos:ci-rerun
   talos:review-roles
   talos:forbidden-files-active

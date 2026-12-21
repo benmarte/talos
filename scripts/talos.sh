@@ -7533,6 +7533,13 @@ EOF
 
   # #580: BLOCKED (any role) halts the issue (and its PR) for a human: pipeline:blocked.
   [ "$_v" != BLOCKED ] || _talos_block_labels "$_n" "$_pr"
+  # #1673: the halt leaves a trace on the PR thread: `next` reads an older review
+  # finding as the block's cause only until a later halt says otherwise
+  # (pipeline-next.py BLOCKED_MARKER). The words are fixed, no summary text.
+  if [ "$_v" = BLOCKED ] && [ -n "$_pr" ] && [ "$(cfg comments.enabled)" = "true" ]; then
+    _BODY="A stage ended BLOCKED: the PR waits for a human."$'\n\n''<!-- talos:blocked -->'
+    _talos_say comment-pr "$_pr" || _talos_warn comment-failed "issue=$_n"
+  fi
 
   if [ -n "$_col" ]; then
     _talos_run_capture board bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "$_col"
