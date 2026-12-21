@@ -7538,7 +7538,13 @@ EOF
   # (pipeline-next.py BLOCKED_MARKER). The words are fixed, no summary text.
   if [ "$_v" = BLOCKED ] && [ -n "$_pr" ] && [ "$(cfg comments.enabled)" = "true" ]; then
     _BODY="A stage ended BLOCKED: the PR waits for a human."$'\n\n''<!-- talos:blocked -->'
-    _talos_say comment-pr "$_pr" || _talos_warn comment-failed "issue=$_n"
+    # Fails closed: with no marker the older finding would read as the cause and
+    # the halt would be lifted without a human. pipeline:needs-owner keeps `next`
+    # waiting whatever the thread says; with neither written the run stops.
+    _talos_say comment-pr "$_pr" || {
+      _talos_warn comment-failed "issue=$_n"
+      _vcs label-pr "$_pr" --add pipeline:needs-owner > /dev/null || _talos_stop halt-unrecorded
+    }
   fi
 
   if [ -n "$_col" ]; then

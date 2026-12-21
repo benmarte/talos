@@ -566,8 +566,8 @@ def stale_block(n, issue, head):
     else ''. That role's review runs again on `head`, as for a stale approval.
     A role comes back only when all hold: the issue's newest attempt marker names
     a fix round gated on another head; the newest blocking comment of the PR
-    thread (a review finding, a QA verdict that is not a pass, a Blocked note) is
-    a finding of a review role from a trusted author whose own
+    thread from a trusted author (a review finding, a QA verdict that is not a
+    pass, a Blocked note) is a finding of a review role whose own
     `talos:reviewed sha=` marker names another head. A finding with no marker, an
     untrusted author, an unreadable thread, no comment header and anything else
     is '': the block stands, and the run takes the fix round as it always did."""
@@ -589,25 +589,35 @@ def stale_block(n, issue, head):
         return ''
     newest = None
     halted = False
+    trust = {}
+
+    def trusted(c):
+        author = c.get('author')
+        login = author.get('login') if isinstance(author, dict) else None
+        if login not in trust:
+            trust[login] = trusted_author(login)
+        return trust[login]
+
+    # Only a trusted author's comment can be the block's cause or a halt, so an
+    # outsider's comment cannot hide the finding. A budget mark from anyone still
+    # stands: it only keeps the block.
     for c in comments:
         last = body_lines(c['body'])[-1].strip()
         if last == BUDGET_MARKER:
             return ''  # a second tests.budget block leaves no comment: the marker is the only trace
         if last == BLOCKED_MARKER:
-            halted = True
+            if trusted(c):
+                halted = True
             continue
         sm = stage.fullmatch(c['body'].lstrip().split('\n', 1)[0].strip())
-        if sm and (FINDING_RE.search(c['body']) or QA_FAIL_RE.search(c['body'])):
+        if sm and (FINDING_RE.search(c['body']) or QA_FAIL_RE.search(c['body'])) and trusted(c):
             newest = (sm.group(1), c)
             halted = False
     if halted or not newest or newest[0] not in REVIEW_ROLES:
         return ''
     role, c = newest
     rm = REVIEWED_MARKER_RE.match(body_lines(c['body'])[-1].strip())
-    if not rm or rm.group(1) == head:
-        return ''
-    author = c.get('author')
-    return role if trusted_author(author.get('login') if isinstance(author, dict) else None) else ''
+    return role if rm and rm.group(1) != head else ''
 
 
 def stale_approvals(n):
