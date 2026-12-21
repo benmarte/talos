@@ -268,6 +268,7 @@
 6 test-next-lease-gaps-1158.sh
 10 test-next-parked-prs-1166.sh
 6 test-next-pr-side-lease-1133.sh
+20 test-next-review-before-fix.sh
 13 test-next-router-golden.sh
 19 test-next.sh
 1 test-no-adversarial-wrapper.sh
@@ -431,6 +432,9 @@
 1 test-setup-draft-ci-check.sh
 2 test-setup-harness.sh
 0 test-setup-skill-default-branch-1201.sh
+2 test-shard-weights-ci-runs.sh
+2 test-shard-weights-new-file.sh
+2 test-shard-weights-squash-race.sh
 25 test-shard-weights.sh
 34 test-shared-events-reader.sh
 0 test-shared-helpers-dedupe.sh

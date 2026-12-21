@@ -116,7 +116,7 @@ stop_extra = {"usage", "unknown-verb", "scripts-missing", "python-missing", "scr
               "approval-sha-failed", "draft-unverified", "ci-unverified", "head-unresolved",
               "comments-unreadable", "handoff-label-failed", "trust-unverified", "draft-pr-failed"}
 warn_ok = {"ci-runs-unrecorded","budget-check-failed", "unblock-failed",
-           "comment-failed", "label-failed", "value-truncated", "area-check-failed", "board-failed"}
+           "comment-failed", "label-failed", "value-truncated", "area-check-failed", "review-check-failed", "board-failed"}
 kv = re.compile(r"([A-Za-z][A-Za-z0-9_.]*)=")
 sw = re.compile(r"(stop|warn) reason=([a-z:-]+)( key=[A-Za-z0-9_.-]+| issue=[0-9]+)?\Z")
 if lines[0].startswith("stop "):
@@ -827,8 +827,10 @@ ASKED="$Q_LINE1"$'\n\n'"$Q_LINE3"$'\n\n<!-- talos:needs-owner -->'
 REPLY="Use fixed paths only."
 # A GitHub quote-reply: the quoted finding carries the role header.
 QUOTE_REPLY=$'> **Agent:** security (talos)\n> High (a): scripts/x.sh:57: a symlink still passes.\n\nUse fixed paths only.'
-area() {  # <stage> <comments-json>: one gate run on PR 9
+area() {  # <stage> <comments-json>: one gate run on PR 9, every review role's verdict on the head
   set_stub read-comments 0 "$2"; set_stub record-attempt 0 "stage=$1 count=1 total=1"
+  set_stub pr-head 0 "$HEAD_SHA"; set_stub view-pr 0 "$(labels_json)"
+  set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$HEAD_SHA"'\n' reviewer security adversarial qa docs)"
   : > "$STUB_DIR/journal"; rm -f "$STUB_DIR/bodies"
   fr 42 "$1" --pr 9
 }
@@ -932,13 +934,13 @@ area security "$(comments_json bot "$SEC_X1" bot "$SEC_X2" bot "$ASKED")"
 assert_eq "verdict=ask-owner
 reason=design-decision
 stage=security" "$OUT" "AC5 an unanswered owner question: ask-owner, nothing else"
-assert_eq "current-user read-comments" "$(vcs_verbs)" "AC5 an unanswered owner question makes no write: no mark-needs-owner, no record-attempt, no label call"
+assert_eq "pr-head view-pr check-approval-sha current-user read-comments" "$(vcs_verbs)" "AC5 an unanswered owner question makes no write: no mark-needs-owner, no record-attempt, no label call"
 assert_gate "AC5 fix-round (unanswered)"
 area security "$(comments_json bot "$SEC_X1" bot "$SEC_X2" bot "$ASKED" bot "$SEC_Y" bot "")"
-assert_eq "current-user read-comments" "$(vcs_verbs)" "AC5 an agent comment and an empty comment do not answer the question"
+assert_eq "pr-head view-pr check-approval-sha current-user read-comments" "$(vcs_verbs)" "AC5 an agent comment and an empty comment do not answer the question"
 set_stub current-user 0 "bot"
 area security "$(comments_json bot "$SEC_X1" bot "$SEC_X2" bot "$ASKED" mallory "$REPLY")"
-assert_eq "current-user read-comments" "$(vcs_verbs)" "AC5 a reply by an author outside the trust set does not answer the question"
+assert_eq "pr-head view-pr check-approval-sha current-user read-comments" "$(vcs_verbs)" "AC5 a reply by an author outside the trust set does not answer the question"
 
 # AC6: an answered owner question resets the window.
 reset_stubs

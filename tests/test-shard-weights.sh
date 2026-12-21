@@ -6,7 +6,15 @@
 # test file with no entry there falls back to DEFAULT_WEIGHT, so the partition
 # can look balanced while one shard runs for minutes longer than its siblings
 # (and passes the 600 s foreground cap on verify.timeout_ms). Two guards:
-#   W1 every tests/test-*.sh has a numeric entry in tests/timings.txt;
+#   W1 every tests/test-*.sh has a numeric entry in tests/timings.txt, unless the
+#       file never had one: a file missing from the table passes with a note when
+#       no committed version of tests/timings.txt held its line (`git log -S`). It
+#       runs at the default weight until the weekly `timings` workflow adds its
+#       line (#1679). A file whose line was lost still fails, as does history that
+#       cannot be read (no git checkout, a shallow clone, no commit for the
+#       table). No base ref or commit tree is read, so a PR, a merge-queue
+#       candidate, the push to main, a local run and a table squash made while
+#       another PR's test file landed all answer alike;
 #   W2 the heaviest shard, by summed weight, stays under SHARD_WEIGHT_BOUND for
 #       the shard count that talos.pipeline.json verify.commands uses.
 # Refresh the table with `bash tests/update-timings.sh`; then set the bound to
@@ -27,22 +35,44 @@ SHARD_WEIGHT_BOUND=4100
 TIMINGS="$TALOS_ROOT/tests/timings.txt"
 REAL_RUN_TESTS="$TALOS_ROOT/tests/run-tests.sh"
 
-# ── W1: every test file has a numeric entry ──────────────────────────────────
+# ── W1: every test file has a numeric entry, unless it never had one ─────────
+# HISTORY_OK: a non-shallow git checkout with a commit for the table; without it
+# no file counts as new.
+HISTORY_OK=0
+if [ -e "$TALOS_ROOT/.git" ] \
+   && [ "$(git -C "$TALOS_ROOT" rev-parse --is-shallow-repository 2>/dev/null)" = false ] \
+   && [ -n "$(git -C "$TALOS_ROOT" log -1 --format=%H -- tests/timings.txt 2>/dev/null)" ]; then
+  HISTORY_OK=1
+fi
+# had_line NAME: some committed tests/timings.txt added or removed NAME's line
+# (a fixed string, not a regex). The whole history counts: no history
+# simplification and merge diffs searched, so a line a merge dropped is "had".
+had_line() {
+  [ -n "$(git -C "$TALOS_ROOT" log -1 --format=%H --full-history --diff-merges=separate -S" $1" -- tests/timings.txt 2>/dev/null)" ]
+}
+
 missing=""
+new_files=""
 count=0
 for f in "$TALOS_ROOT"/tests/test-*.sh; do
   [ -f "$f" ] || continue
   name="$(basename "$f")"
   count=$((count + 1))
   if ! awk -v n="$name" '$1 ~ /^[0-9]+$/ && $2 == n { found = 1 } END { exit !found }' "$TIMINGS"; then
-    missing="$missing $name"
+    if [ "$HISTORY_OK" = 1 ] && ! had_line "$name"; then
+      new_files="$new_files $name"
+    else
+      missing="$missing $name"
+    fi
   fi
 done
-if [ -z "$missing" ]; then
-  pass "W1 every one of the $count tests/test-*.sh has a numeric entry in tests/timings.txt"
-else
+if [ -n "$missing" ]; then
   fail "W1 every tests/test-*.sh has a numeric entry in tests/timings.txt" \
     "missing (run bash tests/update-timings.sh):$(printf '%s' "$missing" | cut -c1-400)"
+elif [ -n "$new_files" ]; then
+  pass "W1 new test file(s) at default weight until the weekly refit:$new_files"
+else
+  pass "W1 every one of the $count tests/test-*.sh has a numeric entry in tests/timings.txt"
 fi
 
 # ── AC7 (#738): the three routing e2e legs are in the table ──────────────────

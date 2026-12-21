@@ -37,7 +37,8 @@ export STUB_ISSUE_COMMENTS_JSON="$AT_CAP"
 
 CONFIG="$SANDBOX/talos.pipeline.json"
 config_cap() {  # <max_fix_attempts>
-  printf '{"limits": {"max_fix_attempts": %s, "max_total_dispatches": 8}}\n' "$1" > "$CONFIG"
+  # Comments off: no review posts a verdict marker, so the gate runs no review top-up (#1673).
+  printf '{"comments": {"enabled": false}, "limits": {"max_fix_attempts": %s, "max_total_dispatches": 8}}\n' "$1" > "$CONFIG"
 }
 
 POST_LOG="$SANDBOX/post_fn.log"

@@ -61,6 +61,12 @@
 #            verdict=redispatch  stage=<stage> count=<k> total=<t> [budget=<warn line>]
 #            verdict=block       reason=budget-exceeded|max-fix-attempts|
 #                                max-total-dispatches|record-failed, blocked_by=<text>
+#            verdict=review-first stage=<role> (#1673)  reviewer|security|adversarial
+#                                with --pr: <role>, a needed review other than <stage>, has
+#                                no verdict on the PR's current head (or a verdict on an
+#                                older one). No attempt is recorded and no label touched:
+#                                dispatch <role>, then run the gate again; TALOS_GATE_REVIEWED
+#                                (comma-separated roles) names those already dispatched
 #            verdict=ask-owner   reason=design-decision stage=<stage> [rounds=<k> area=<files>]
 #                                reviewer|security|adversarial with --pr: the stage's
 #                                newest limits.same_area_rounds findings comments cite
@@ -123,8 +129,8 @@
 #         unsupported-verb:<verb> draft-unverified ci-unverified head-unresolved
 #         comments-unreadable handoff-label-failed trust-unverified draft-pr-failed
 #   warn: ci-runs-unrecorded budget-check-failed
-#         area-check-failed unblock-failed comment-failed label-failed value-truncated
-#         board-failed
+#         area-check-failed review-check-failed unblock-failed comment-failed label-failed
+#         value-truncated board-failed
 #
 # queue list  The merge queue (#929, merge.queue: talos), read back from the
 #         provider: list-prs (base = base_branch), then pr-head and read-comments
@@ -1150,8 +1156,8 @@ _talos_help_text() {
                                      then, under ORCHESTRATOR=llm only, ref=<topic>
                                      for each playbook ref that applies to the run
   gate fix-round <N> <stage> [--pr M]  the checks before a developer fix round:
-                                     verdict=redispatch, verdict=block or
-                                     verdict=ask-owner
+                                     verdict=redispatch, verdict=block,
+                                     verdict=ask-owner or verdict=review-first
   gate merge <pr> <issue>            every Step 4 merge gate, one verdict:
       [--head <sha>]                 merge|handoff|redispatch|wait|block;
                                      --head is the head the merge/enqueue
@@ -2268,15 +2274,78 @@ _talos_owner_answered() {
   [ "$_a" != answered ] || _AREA_ANSWERED=1
 }
 
+# _talos_gate_review_first <stage> <pr> <issue> (#1673): a review role's finding is a
+# fix round, and the developer fixes what every needed review found on the PR's
+# current head. The needed roles are the reviewer, security and adversarial
+# roles this PR's flow routes (enabled, the flow's conditions on the PR's labels,
+# roles.required_when), less <stage> (its finding is why the round is here) and
+# less the roles TALOS_GATE_REVIEWED names (comma-separated: already dispatched
+# by this round, so a review that posts no marker cannot loop). A needed role
+# whose newest verdict (`check-approval-sha --verdict-list`: the last-line
+# talos:approval or talos:reviewed marker of a trusted author) is not on the
+# head, or that has none, ends the gate: `verdict=review-first stage=<role>`,
+# the first in review order, with no attempt recorded and no label touched.
+# A read that fails is `warn reason=review-check-failed` and the round runs; so
+# do comments off or no header (no review posts a marker then), as the
+# same-area check does.
+_talos_gate_review_first() {
+  local _stage="$1" _pr="$2" _n="$3" _head _labels _verdicts _r
+  case "$_stage" in reviewer | security | adversarial) ;; *) return 0 ;; esac
+  { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$(cfg comments.header)" ]; } || return 0
+  _talos_cap _vcs pr-head "$_pr"
+  { [ "$_RC" -eq 0 ] && [[ "$_OUT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; } || { _talos_emit warn "reason=review-check-failed"; return 0; }
+  _head="$_OUT"
+  _talos_cap _vcs view-pr "$_pr"
+  { [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT" 2> /dev/null)"; } || { _talos_emit warn "reason=review-check-failed"; return 0; }
+  _talos_cap _vcs check-approval-sha "$_pr" --verdict-list
+  { [ "$_RC" -eq 0 ] && grep -q '^verdict role=' <<< "$_OUT"; } || { _talos_emit warn "reason=review-check-failed"; return 0; }
+  _verdicts="$_OUT"
+  _RR_OK=0
+  ! _talos_rw_set || _talos_roles_decide "$_pr"
+  for _r in reviewer security adversarial; do
+    [ "$_r" != "$_stage" ] || continue
+    case ",${TALOS_GATE_REVIEWED:-}," in *",$_r,"*) continue ;; esac
+    _talos_role_needed "$_r" "$_pr" "$_labels" || continue
+    grep -qE "^verdict role=$_r kind=(approval|reviewed) sha=$_head\$" <<< "$_verdicts" && continue
+    # A PR at its attempt limit is halted on purpose: no review runs for it and
+    # the gate blocks as record-attempt would. check-attempt <stage> judges the
+    # attempt record-attempt will record for <stage> (count and total after it)
+    # and records nothing, so the top-up pass still records no attempt.
+    _talos_cap _vcs check-attempt "$_n" "$_stage" --pr "$_pr"
+    [ "$_RC" -eq 0 ] || _talos_gate_attempt_refused "$_n" "$_pr" check-attempt
+    _talos_emit stage "$_r"
+    _talos_verdict review-first
+  done
+}
+
+# _talos_gate_attempt_refused <issue> <pr> <verb>: the block a refused attempt
+# ends the gate with, from the refusing verb's stderr (_ERR): the labels, the
+# reason (max-total-dispatches, max-fix-attempts, record-failed) and the limit
+# that set it. Shared by record-attempt and the review top-up's check-attempt.
+_talos_gate_attempt_refused() {
+  local _r _by
+  _talos_block_labels "$1" "$2"
+  case "$_ERR" in
+    *max_total_dispatches*) _r=max-total-dispatches; _by="talos.pipeline.json:limits.max_total_dispatches (explicit)" ;;
+    *max_fix_attempts*) _r=max-fix-attempts; _by="talos.pipeline.json:limits.max_fix_attempts (explicit)" ;;
+    *) _r=record-failed; _by="scripts/pipeline-vcs.sh:$3 exited non-zero (interpreted)" ;;
+  esac
+  _talos_emit reason "$_r"
+  _talos_emit blocked_by "$_by"
+  _talos_verdict block
+}
+
 # gate fix-round <N> <stage> [--pr M]: the Step 3 intro, in its order. The
-# budget guard (exit 1 = exceeded), the same-area check (a review role's round
-# on a PR), then record-attempt (with --pr when a PR exists), then the unblock
-# after a fix round is cleared to run.
+# budget guard (exit 1 = exceeded), the review top-up (a review role's round on
+# a PR: a needed review with no verdict on the head runs first, unless the
+# attempt limit is already reached: check-attempt, then a block, #1673), the
+# same-area check (a review role's round on a PR), then record-attempt (with
+# --pr when a PR exists), then the unblock after a fix round is cleared to run.
 # A qa round on a PR named by TALOS_GATE_OWNER_PR clears pipeline:needs-owner
 # when its owner question (a qa-flaky stop's, #1242) has its reply.
 _talos_gate_fix_round() {
   [ "$#" -ge 2 ] || _talos_stop usage 2
-  local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _r _by _line _board _board_tn _AREA_ANSWERED=0
+  local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _line _board _board_tn _AREA_ANSWERED=0
   shift 2
   case "$#" in
     0) : ;;
@@ -2310,6 +2379,7 @@ _talos_gate_fix_round() {
   esac
 
   if [ -n "$_pr" ]; then
+    _talos_gate_review_first "$_stage" "$_pr" "$_n"
     case "$_stage" in
       reviewer | security | adversarial) _talos_same_area "$_stage" "$_pr" ;;
       qa) [ "${TALOS_GATE_OWNER_PR:-}" != "$_pr" ] || _talos_owner_answered "$_stage" "$_pr" ;;
@@ -2322,17 +2392,7 @@ _talos_gate_fix_round() {
     _talos_emit count "${BASH_REMATCH[1]}"
     _talos_emit total "${BASH_REMATCH[2]}"
   fi
-  if [ "$_RC" -ne 0 ]; then
-    _talos_block_labels "$_n" "$_pr"
-    case "$_ERR" in
-      *max_total_dispatches*) _r=max-total-dispatches; _by="talos.pipeline.json:limits.max_total_dispatches (explicit)" ;;
-      *max_fix_attempts*) _r=max-fix-attempts; _by="talos.pipeline.json:limits.max_fix_attempts (explicit)" ;;
-      *) _r=record-failed; _by="scripts/pipeline-vcs.sh:record-attempt exited non-zero (interpreted)" ;;
-    esac
-    _talos_emit reason "$_r"
-    _talos_emit blocked_by "$_by"
-    _talos_verdict block
-  fi
+  [ "$_RC" -eq 0 ] || _talos_gate_attempt_refused "$_n" "$_pr" record-attempt
 
   # Only the orchestrator clears pipeline:blocked, right before the fix round.
   if [ -n "$_pr" ]; then
@@ -9557,7 +9617,10 @@ _talos_run_replay() {
   local _RUN_CI_SHA="${_f[9]}" _RUN_RED="${_f[10]}"
   _RUN_FIX_STAGE="${_f[7]}" _RUN_FIX_HEAD="${_f[8]}"
   [ -s "$_prior" ] || _prior=""
-  if [ -n "$_batch" ]; then
+  if [ -n "$_batch" ] && [ -z "$_left" ]; then
+    # A review the fix-round gate asked for first (#1673); the lease is held.
+    _talos_run_review_round "$_pr" "$_n" "$_batch" "$_sum" 0
+  elif [ -n "$_batch" ]; then
     # $_left is role names, one word each.
     _talos_run_batch "$_pr" "$_n" "$_batch" "$_sum" 1 $_left
   elif [ "$_role:$_shape" != developer:fix-round ]; then
@@ -11136,37 +11199,64 @@ _talos_run_pr_branch() {
   esac
 }
 
-# _talos_run_fix_gate <issue> <stage> <pr> <head>: `gate fix-round` before a
-# developer fix round (the budget guard, the same-area check, the attempt
-# ceilings, the unblock right before the round). It returns on verdict=redispatch
-# only. A block or an ask-owner is the gate's answer, its writes done inside it:
-# the run ends clean with that line, `stop verdict=block reason=<why>` or `stop
-# verdict=ask-owner reason=design-decision stage=<stage> [rounds=<k>
-# area=<files>]`. Any other answer is `stop reason=state-unavailable`. The
-# round's stage and <head> are noted for a round the rate limit ends (#1189).
-# _RUN_OWNER_PR, the PR of an answered qa-flaky question's round (#1242), is
-# the gate's TALOS_GATE_OWNER_PR.
+# _talos_run_fix_gate <issue> <stage> <pr> <head> [<summary-file> [<lease 1|0>]]:
+# `gate fix-round` before a developer fix round (the budget guard, the review
+# top-up, the same-area check, the attempt ceilings, the unblock right before
+# the round). It returns on verdict=redispatch only. A block or an ask-owner is
+# the gate's answer, its writes done inside it: the run ends clean with that
+# line, `stop verdict=block reason=<why>` or `stop verdict=ask-owner
+# reason=design-decision stage=<stage> [rounds=<k> area=<files>]`. Any other
+# answer is `stop reason=state-unavailable`. The round's stage and <head> are
+# noted for a round the rate limit ends (#1189). _RUN_OWNER_PR, the PR of an
+# answered qa-flaky question's round (#1242), is the gate's TALOS_GATE_OWNER_PR.
+# `verdict=review-first stage=<role>` (#1673): a needed review has no verdict on
+# the head. The role is dispatched here, alone (_RUN_BATCH, as a draft review
+# batch does), its findings appended to <summary-file>, and the gate asked again
+# with the roles dispatched so far in TALOS_GATE_REVIEWED, so no role runs twice
+# in a round. No attempt is recorded by that pass. <lease> is 0 when the issue
+# is leased already (`next` leased it): the first review dispatch takes that
+# lease, `done` frees it, and _RUN_FIX_LEASE says 1 when the caller must lease
+# the developer's write itself.
 _RUN_OWNER_PR=""
 _RUN_FIX_STAGE=""
 _RUN_FIX_HEAD=""
+_RUN_FIX_LEASE=1
 _talos_run_fix_gate() {
-  local _r _why
+  local _r _why _done="" _held="${6:-1}"
   [ "$2" = docs ] || _talos_run_lane_guard "$1"
   _talos_run_pr_branch "$3" "$1"
   _RUN_FIX_STAGE="$2"
   _RUN_FIX_HEAD="$4"
-  _r="$(TALOS_GATE_OWNER_PR="$_RUN_OWNER_PR" bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"
-  _talos_relay gate-fix-round "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
-  case "$_r" in
-    verdict=redispatch*) _talos_run_warns "$_r"; return 0 ;;
-    verdict=block*)
-      _why="$(sed -n 's/^reason=//p' <<<"$_r" | head -n 1)"
-      _talos_emit stop "verdict=block${_why:+ reason=$_why}" ;;
-    verdict=ask-owner*)
-      _talos_emit stop "$(grep -E '^(verdict|reason|stage|rounds|area)=' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')" ;;
-    *) _talos_stop state-unavailable ;;
-  esac
-  _talos_end
+  while :; do
+    _r="$(TALOS_GATE_OWNER_PR="$_RUN_OWNER_PR" TALOS_GATE_REVIEWED="$_done" bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"
+    _talos_relay gate-fix-round "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
+    case "$_r" in
+      verdict=review-first*)
+        _why="$(sed -n 's/^stage=//p' <<<"$_r" | head -n 1)"
+        case "$_why" in reviewer | security | adversarial) ;; *) _talos_stop state-unavailable ;; esac
+        [ "$_held" -eq 0 ] || _talos_run_lease "$1"
+        # No roles left to run: should a usage limit end this review, the round
+        # starts over at its gate (#1681).
+        _RUN_BATCH=1 _RUN_BATCH_FIRST="$2" _RUN_BATCH_SUM="${5:-}" _RUN_BATCH_LEFT=""
+        _talos_run_dispatch "dispatch stage=$_why pr=$3 issue=$1"
+        _RUN_BATCH=0
+        _held=1
+        case "$_RUN_NEXT" in
+          batch | "fix-round stage="*)
+            [ -z "${5:-}" ] || { printf '\n'; _talos_role_findings "$_why" "$_CFG_CACHE_DIR/agent.out"; } | _talos_scratch "$5" -a || _talos_stop scratch-unavailable ;;
+        esac
+        _done="${_done:+$_done,}$_why" ;;
+      verdict=redispatch*) _talos_run_warns "$_r"; _RUN_FIX_LEASE="$_held"; return 0 ;;
+      verdict=block*)
+        _why="$(sed -n 's/^reason=//p' <<<"$_r" | head -n 1)"
+        _talos_emit stop "verdict=block${_why:+ reason=$_why}"
+        _talos_end ;;
+      verdict=ask-owner*)
+        _talos_emit stop "$(grep -E '^(verdict|reason|stage|rounds|area)=' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')"
+        _talos_end ;;
+      *) _talos_stop state-unavailable ;;
+    esac
+  done
 }
 
 # _talos_run_qa_spec_fault <pr> <issue> (#648, #678): the FAIL lines `qa-run`
@@ -11546,8 +11636,8 @@ _talos_run_review_round() {
   local _pr="$1" _n="$2" _role="$3" _sum="$4" _head
   _talos_pr_head "$_pr"
   _head="$_OUT"
-  _talos_run_fix_gate "$_n" "$_role" "$_pr" "$_head"
-  [ "$5" -eq 0 ] || _talos_run_lease "$_n"
+  _talos_run_fix_gate "$_n" "$_role" "$_pr" "$_head" "$_sum" "$5"
+  [ "$_RUN_FIX_LEASE" -eq 0 ] || _talos_run_lease "$_n"
   _talos_run_dispatch "dispatch stage=developer pr=$_pr issue=$_n" fix-round "$_sum"
   _talos_run_fix_unchanged "$_pr" "$_n" "$_head"
 }

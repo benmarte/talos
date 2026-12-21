@@ -28,10 +28,11 @@
 # by name so a refresh diffs cleanly. A file the log does not mention keeps its
 # current weight. Timings drift slowly; refresh when a shard's CI time visibly
 # outgrows its siblings. A file that is missing from the table (a new test) still
-# runs: it gets a fixed default weight, but
-# tests/test-shard-weights.sh fails until the file has its own entry, so a new
-# test file needs a line here: run this script and commit the result. The same
-# test caps the heaviest shard's summed weight (SHARD_WEIGHT_BOUND): after a
+# runs at a fixed default weight, and tests/test-shard-weights.sh passes it with
+# a note while no committed version of the table ever had its line; the weekly
+# timings workflow (--from-ci) writes its measured line and opens the refit PR
+# (#1679). A file that lost its line needs it back: run this script and commit. The
+# same test caps the heaviest shard's summed weight (SHARD_WEIGHT_BOUND): after a
 # refresh, set it to the new heaviest shard rounded up by about 10%.
 # A suite is too long for one foreground command (verify.timeout_ms 600000), so
 # time it per shard (`run-tests.sh --no-cache --quiet --timings --shard i/n`)

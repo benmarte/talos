@@ -2703,7 +2703,12 @@ _fo_unavailable() {  # <runner>: 0 when a FALLBACK runner cannot be started
     *) ! command -v "$1" >/dev/null 2>&1 ;;
   esac
 }
-_fo_checkpoint() {  # [--local]: commit and hand off, push nothing (#1681)
+# _fo_checkpoint [killed|--local]: a failover's checkpoint, or (`killed`, #1682)
+# the one of a stage whose agent a signal ended: same call, its own stderr lines.
+# `--local` (#1681): commit and hand off, push nothing.
+_fo_checkpoint() {
+  local _tag=failover
+  [ "${1:-}" != killed ] || { _tag=killed; shift; }
   [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
   # #1116: only the roles that edit files have work to save; any other role's
   # checkpoint could only commit what it left behind (QA screenshots).
@@ -2715,7 +2720,9 @@ _fo_checkpoint() {  # [--local]: commit and hand off, push nothing (#1681)
     _crc=127
   fi
   if [ "$_crc" -ne 0 ]; then
-    echo "talos:failover checkpoint-skipped role=$ROLE rc=$_crc (the files stay in the worktree)" >&2
+    echo "talos:$_tag checkpoint-skipped role=$ROLE rc=$_crc (the files stay in the worktree)" >&2
+  elif [ "$_tag" = killed ]; then
+    echo "talos:killed checkpoint role=$ROLE rc=$RC" >&2
   fi
   return 0
 }
@@ -2953,6 +2960,10 @@ if [ "${#CHAIN[@]}" -eq 0 ]; then
 else
   _run_chain
 fi
+# #1682: a developer or docs agent a signal killed (exit 128 + 1..31) saves its
+# work as a failover does, so the lane is clean and the issue's next run resumes
+# from the handoff. The stage's exit code is unchanged.
+case "$RC" in 129 | 13[0-9] | 14[0-9] | 15[0-9]) _fo_checkpoint killed ;; esac
 # #754: a stage that changed the pipeline's own config ends here, whatever the
 # runner exited with; the post_stage hook below still fires, verdict FAIL.
 if _guard_changed; then

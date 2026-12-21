@@ -136,6 +136,18 @@ assert_eq "reviewer security security developer" "$(agents)" "AC10 a batch resum
 assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "the-reviewer-1681" "AC10 the round keeps the findings from before the wait"
 assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "the-security-1681" "AC10 the round has the findings from after the wait"
 
+# AC10 and so does a review the fix-round gate asked for first (#1673): the
+# round keeps its stage and its findings.
+fx "$REV" "$END"
+printf 'verdict role=reviewer kind=reviewed sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' > "$STUB_DIR/check-approval-sha.12"
+say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong (the-reviewer-1681)'
+quota security.1; hook security.2 "$OK"; say security.2 'FINDINGS: 1\n1. work.txt:2 leak (the-security-1681)'
+hook developer.1 'cp "$d/agent.stdin" "$d/developer.prompt"; printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"'
+say developer.1 'pushed'
+run --issue 9 --max-iterations 2
+assert_eq "reviewer security security developer 1" "$(agents) $(count '^vcs record-attempt 9 reviewer --pr 12')" "AC10 a gate-asked review resumes the reviewer's round" "$(cat "$ERR")"
+assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "the-reviewer-1681" "AC10 that round keeps the findings from before the wait"
+
 # AC11 the lease is held, and renewed, for the whole wait.
 fx "$DEV" "$END"
 quota developer.1 8; hook developer.2 "$OK"; say developer.2 "$PR_URL"
