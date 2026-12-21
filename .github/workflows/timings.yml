@@ -1,12 +1,19 @@
 name: timings
 
-# Weekly drift check for tests/timings.txt (#971). The weights balance the 8 CI
-# shards (run-tests.sh --shard i/8); this refits them from the latest successful
-# `tests` push run on main and fails when the shards would run unevenly
-# ((max - min) / mean over 0.15). It opens no PR: a PR opened with the Actions
-# token does not trigger CI, and the job would need write permissions. The owner
-# refits from the uploaded artifact (tests/timings.txt.new) or with
-# `bash tests/update-timings.sh --from-ci`.
+# Weekly refit of tests/timings.txt (#971, #1679). The weights balance the 8 CI
+# shards (run-tests.sh --shard i/8). The job refits them from the latest
+# successful `tests` push run on main (`update-timings.sh --from-ci --check`,
+# which also writes a measured line for every test file missing from the table:
+# a new test file runs at the default weight until this job adds it), fails when
+# the shards would run unevenly ((max - min) / mean over 0.15), and, when the
+# table changed, opens or updates ONE pull request, `chore(tests): refit
+# tests/timings.txt`, from the branch talos/timings-refit. It never pushes to
+# main. A PR opened with the Actions token does not trigger CI: close and reopen
+# it (or push to it) to run the checks. When the PR cannot be created (the
+# repository setting "Allow GitHub Actions to create and approve pull requests"
+# is off, or the token lacks the scope) the job keeps the artifact
+# (tests/timings.txt.new) and the step summary and exits non-zero; refit by hand
+# from the artifact or with `bash tests/update-timings.sh --from-ci`.
 
 on:
   schedule:
@@ -15,7 +22,8 @@ on:
   workflow_dispatch: {}
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
   actions: read
 
 jobs:
@@ -44,8 +52,53 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$rc"
+      - name: Open or update the refit pull request
+        id: refit
+        # Runs after a drift failure too: the refit is still the table to merge.
+        if: ${{ !cancelled() && hashFiles('tests/timings.txt.new') != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp tests/timings.txt.new tests/timings.txt
+          if git diff --quiet -- tests/timings.txt; then
+            echo 'tests/timings.txt is unchanged; no pull request.'
+            exit 0
+          fi
+          branch=talos/timings-refit
+          title='chore(tests): refit tests/timings.txt'
+          fail() {
+            {
+              echo '### The timings refit pull request was not opened'
+              echo
+              echo "$1"
+              echo
+              echo 'The refit is in the `timings-refit` artifact (`tests/timings.txt.new`).'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "$1" >&2
+            exit 1
+          }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -B "$branch" || fail 'git checkout failed.'
+          git add tests/timings.txt
+          git commit -q -m "$title" || fail 'git commit failed.'
+          git push --force origin "$branch" || fail "git push to $branch failed."
+          existing="$(gh pr list --head "$branch" --base main --state open --json number --jq '.[0].number // empty')" \
+            || fail 'gh pr list failed.'
+          if [ -n "$existing" ]; then
+            echo "Updated pull request #$existing with the new table."
+            exit 0
+          fi
+          printf '%s\n' \
+            'Weekly refit of `tests/timings.txt` from the latest successful `tests` run on main (`bash tests/update-timings.sh --from-ci`).' \
+            'It adds a measured line for every test file the table lacked.' \
+            '' \
+            'A PR opened with the Actions token does not start CI: close and reopen it to run the checks.' \
+            > "$RUNNER_TEMP/refit-pr.body"
+          gh pr create --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/refit-pr.body" \
+            || fail 'gh pr create failed (the repository may not allow GitHub Actions to create pull requests).'
       - name: Upload the refit
-        if: failure() && steps.check.outcome == 'failure'
+        if: ${{ !cancelled() && (steps.check.outcome == 'failure' || steps.refit.outcome == 'failure') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: timings-refit

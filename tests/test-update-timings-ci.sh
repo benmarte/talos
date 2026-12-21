@@ -171,7 +171,8 @@ assert_contains "$OUT" "shard 8/8:" "AC4 --check without --shards partitions int
 assert_eq "0" "$(printf '%s\n' "$OUT" | grep -c 'shard 1/4:')" "AC4 --check without --shards no longer uses 4 shards"
 
 # ── AC5: the weekly workflow ─────────────────────────────────────────────────
-# workflow_perms_ok <file>: 0 when its permissions are exactly contents: read and actions: read.
+# workflow_perms_ok <file>: 0 when its permissions are exactly contents: write, pull-requests: write
+# and actions: read (the refit PR, #1679).
 workflow_perms_ok() {
   awk '
     /^[[:space:]]*permissions:[[:space:]]*$/ { inperm = 1; indent = match($0, /[^ ]/); np++; next }
@@ -181,7 +182,7 @@ workflow_perms_ok() {
       if (cur <= indent) { inperm = 0 }
       else { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); seen[$0] = 1; n++; next }
     }
-    END { exit !(np >= 1 && n == 2 * np && seen["contents: read"] && seen["actions: read"] && length(seen) == 2) }
+    END { exit !(np >= 1 && n == 3 * np && seen["contents: write"] && seen["pull-requests: write"] && seen["actions: read"] && length(seen) == 3) }
   ' "$1"
 }
 assert_file_exists "$WORKFLOW" "AC5 .github/workflows/timings.yml exists"
@@ -192,11 +193,12 @@ if [ -f "$WORKFLOW" ]; then
   assert_contains "$wf" "workflow_dispatch" "AC5 the workflow runs on workflow_dispatch"
   assert_contains "$wf" "update-timings.sh --from-ci --check" "AC5 the workflow runs update-timings.sh --from-ci --check"
   assert_contains "$wf" "upload-artifact" "AC5 on drift the refit is uploaded as an artifact"
-  assert_not_contains "$wf" "pull-requests: write" "AC5 the workflow opens no PR"
+  assert_contains "$wf" "talos/timings-refit" "AC5 the refit goes to the talos/timings-refit branch"
+  assert_not_contains "$wf" "origin main" "AC5 the workflow never pushes to main"
   if workflow_perms_ok "$WORKFLOW"; then
-    pass "AC5 permissions are exactly contents: read and actions: read"
+    pass "AC5 permissions are exactly contents: write, pull-requests: write and actions: read"
   else
-    fail "AC5 permissions are exactly contents: read and actions: read" "see $WORKFLOW"
+    fail "AC5 permissions are exactly contents: write, pull-requests: write and actions: read" "see $WORKFLOW"
   fi
   # Positive control: the permission check can fail.
   sed 's/actions: read/actions: write/' "$WORKFLOW" > "$SANDBOX/wf-widened.yml"

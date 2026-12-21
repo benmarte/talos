@@ -6,7 +6,13 @@
 # test file with no entry there falls back to DEFAULT_WEIGHT, so the partition
 # can look balanced while one shard runs for minutes longer than its siblings
 # (and passes the 600 s foreground cap on verify.timeout_ms). Two guards:
-#   W1 every tests/test-*.sh has a numeric entry in tests/timings.txt;
+#   W1 every tests/test-*.sh has a numeric entry in tests/timings.txt, unless the
+#       file is new: absent at the base ref (origin/main, or origin/$GITHUB_BASE_REF
+#       on a pull request; a CI pull request checkout without that ref uses HEAD^1,
+#       the merge commit's base parent). A new file passes with a note and runs at
+#       the default weight until the weekly `timings` workflow refits the table and
+#       opens its PR (#1679). A file the base ref has, or a base ref that cannot be
+#       read, still fails;
 #   W2 the heaviest shard, by summed weight, stays under SHARD_WEIGHT_BOUND for
 #       the shard count that talos.pipeline.json verify.commands uses.
 # Refresh the table with `bash tests/update-timings.sh`; then set the bound to
@@ -26,22 +32,43 @@ SHARD_WEIGHT_BOUND=3720
 TIMINGS="$TALOS_ROOT/tests/timings.txt"
 REAL_RUN_TESTS="$TALOS_ROOT/tests/run-tests.sh"
 
-# ── W1: every test file has a numeric entry ──────────────────────────────────
+# ── W1: every test file has a numeric entry, unless it is new at the base ref ─
+# BASE_FILES lists the base ref's tests/ files; empty when the base ref cannot be
+# read, and then no file counts as new.
+BASE_REF="origin/${GITHUB_BASE_REF:-main}"
+if ! git -C "$TALOS_ROOT" rev-parse --verify -q "${BASE_REF}^{commit}" >/dev/null 2>&1 \
+  && [ -n "${GITHUB_BASE_REF:-}" ] \
+  && git -C "$TALOS_ROOT" rev-parse --verify -q "HEAD^1^{commit}" >/dev/null 2>&1; then
+  BASE_REF="HEAD^1"   # a CI pull request checkout: the merge commit's base parent
+fi
+BASE_FILES=""
+if git -C "$TALOS_ROOT" rev-parse --verify -q "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+  BASE_FILES="$(git -C "$TALOS_ROOT" ls-tree --name-only "$BASE_REF" tests/ 2>/dev/null | sed 's|^tests/||')"
+fi
+base_has() { grep -qxF -- "$1" <<<"$BASE_FILES"; }
+
 missing=""
+new_files=""
 count=0
 for f in "$TALOS_ROOT"/tests/test-*.sh; do
   [ -f "$f" ] || continue
   name="$(basename "$f")"
   count=$((count + 1))
   if ! awk -v n="$name" '$1 ~ /^[0-9]+$/ && $2 == n { found = 1 } END { exit !found }' "$TIMINGS"; then
-    missing="$missing $name"
+    if [ -n "$BASE_FILES" ] && ! base_has "$name"; then
+      new_files="$new_files $name"
+    else
+      missing="$missing $name"
+    fi
   fi
 done
-if [ -z "$missing" ]; then
-  pass "W1 every one of the $count tests/test-*.sh has a numeric entry in tests/timings.txt"
-else
+if [ -n "$missing" ]; then
   fail "W1 every tests/test-*.sh has a numeric entry in tests/timings.txt" \
     "missing (run bash tests/update-timings.sh):$(printf '%s' "$missing" | cut -c1-400)"
+elif [ -n "$new_files" ]; then
+  pass "W1 new test file(s) at default weight until the weekly refit:$new_files"
+else
+  pass "W1 every one of the $count tests/test-*.sh has a numeric entry in tests/timings.txt"
 fi
 
 # ── AC7 (#738): the three routing e2e legs are in the table ──────────────────

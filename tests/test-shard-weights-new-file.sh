@@ -59,7 +59,7 @@ gitfx commit -q -m 'add test-new2.sh'
 run_w1
 assert_exit_code 1 "$RC" "AC2 a file the base ref has and the table lacks fails W1"
 assert_contains "$OUT" "test-lost.sh" "AC2 the failure names the file the base ref has"
-assert_not_contains "$(printf '%s\n' "$OUT" | grep 'missing (run')" "test-new" "AC2 a new file is not named among the missing ones"
+assert_not_contains "$(printf '%s\n' "$OUT" | grep 'missing (run')" "test-new2" "AC2 a new file is not named among the missing ones"
 
 # AC3: the base ref cannot be read -> a missing line fails as before.
 gitfx update-ref -d refs/remotes/origin/main
