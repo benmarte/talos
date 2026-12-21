@@ -74,12 +74,18 @@ assert_eq "agent reviewer agent developer agent developer" "$(journal | grep '^a
 assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "the-fix-round-1681" "AC1 the second developer round carries the findings"
 
 # AC2 a providers.json mark that is down at run start: sleep on it, then dispatch.
+# The `sleep` here lifts the mark at the first tick of the wait, so no clock races.
 fx "$VAL" "$VAL"
-mkdir -p "$SANDBOX/.talos"
+mkdir -p "$SANDBOX/.talos" "$SANDBOX/bin"
 python3 -I -c 'import datetime, json, sys
-u = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=6)
+u = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)
 json.dump({"claude": {"reason": "provider-quota", "down_until": u.strftime("%Y-%m-%dT%H:%M:%SZ")}}, open(sys.argv[1], "w"))' "$PROV"
-TALOS_RETRY_SLEEP_SCALE=0.2 rn --issue 9 --max-iterations 1 --wait-retry
+cat > "$SANDBOX/bin/sleep" <<'TALOS_sleepQ1681xWn5Vc'
+#!/bin/sh
+if grep -q '^wait-retry ' "${RUN_ERR:?}"; then rm -f "${PROV_FILE:?}"; fi
+TALOS_sleepQ1681xWn5Vc
+chmod +x "$SANDBOX/bin/sleep"
+PATH="$SANDBOX/bin:$PATH" RUN_ERR="$ERR" PROV_FILE="$PROV" TALOS_RETRY_SLEEP_SCALE=1 rn --issue 9 --max-iterations 1 --wait-retry
 assert_contains "$(cat "$ERR")" "reason=provider-quota" "AC2 the mark is slept on"
 assert_eq "1" "$(agents)" "AC2 the stage is dispatched once the mark has passed"
 assert_not_contains "$OUT" "reason=provider-quota" "AC2 the run does not end on the mark"
