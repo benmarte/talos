@@ -121,9 +121,11 @@ BATCHED_RE = re.compile(r'^[ \t]*Batched into:[ \t]*#([0-9]+)(?![0-9])', re.M)
 THREAT_MODEL_RE = re.compile(r'^[ \t]*## Threat model[ \t]*\r?$', re.M)  # CRLF too (#1099)
 # The line that marks a spec the designer stage has been through (#1658).
 DESIGN_RE = re.compile(r'^[ \t]*## Design[ \t]*\r?$', re.M)
-# The first line of the owner question design.approval asks (#1660); the
-# `design-approval` verb finds the question by it.
-DESIGN_ASK_LEAD = 'Design approval needed'
+# design.approval: owner (#1660): the owner approves a design with a label on the
+# issue. Talos reads no comment text to decide it.
+DESIGN_REVIEW_LABEL = 'design:review'
+DESIGN_APPROVED_LABEL = 'design:approved'
+DESIGN_CHANGES_LABEL = 'design:changes'
 APPROVALS = (('qa', 'qa:pass'), ('docs', 'docs:done'), ('reviewer', 'review:approved'),
              ('security', 'security:approved'), ('adversarial', 'adversarial:approved'))
 # The roles roles.required_when may skip (#835): qa and docs never are.
@@ -1120,20 +1122,6 @@ def collect():
     blocked += [('issue', n) for n in issues if BLOCKED_LABEL in issues[n]]
     blocked.sort(key=lambda b: (b[1], b[0]))
     queued, held, inflight = issue_lists(issues, eligible)
-    if opts.get('design-approval') == 'owner':
-        # With design.approval: owner (#1660) an issue whose design question has
-        # its reply is walked again: the gate reads the reply and clears the
-        # label. Where list-needs-owner lists no issues (GitLab, Azure DevOps)
-        # the label is all there is to go by, so an issue the listing does not
-        # name is walked too; the gate passes it over while its question is open.
-        pr_issues = set(issue for (_, _, issue) in eligible)
-        entries = dict((o['n'], o) for o in owners or [] if isinstance(o, dict) and 'n' in o)
-        inflight = sorted(set(inflight) | set(
-            n for n in issues
-            if NEEDS_OWNER_LABEL in issues[n] and issues[n] & INFLIGHT_LABELS and BLOCKED_LABEL not in issues[n]
-            and n not in pr_issues and n not in queued
-            and (n not in entries or (entries[n].get('status') == 'answered'
-                                      and str(entries[n].get('question')).startswith(DESIGN_ASK_LEAD)))))
     prs = read_prs(eligible, issues, ignored, capped, blocked, owners, queued,
                    dict((_num(i), i) for i in raw_prs if _num(i)))
     # The priority of each queued or in-flight issue that carries a p-label
@@ -1521,6 +1509,11 @@ class Passed(Exception):
     it raises Passed with the line, and the walk goes on (#601)."""
 
 
+class Skipped(Exception):
+    """An issue the untargeted walk passes over without ending it (#1660): one
+    waiting for its design review holds up no other issue, ready or in flight."""
+
+
 class Router:
     """The issue-side routing over one collect state. One method per decision
     stage: the owner gates (`owner_gate`, `ask_owner`), the fix-round gate, the
@@ -1557,12 +1550,13 @@ class Router:
         self.validator_on = 'validator' in roles
         self.pm_on = 'pm' in roles
         self.designer_on = 'designer' in roles
-        # design.approval: owner (#1660): the owner approves each design first.
+        # design.approval: owner (#1660): the owner approves each design by label.
         self.design_owner = self.designer_on and o.get('design-approval') == 'owner'
         try:
             self.max_rounds = int(o.get('max-rounds') or 3)
         except ValueError:
             self.max_rounds = 3
+        self.design_waits = []  # the issues the walk passed over for their design review
         self.walking = False
         self.docs = {}  # n -> the view-issue document, read once per walk
         # The walk's state: the pick, the cap and the waits a candidate answered.
@@ -1578,16 +1572,13 @@ class Router:
         numbers = set(p.get('n') for p in self.prs)
         issues = set(p.get('issue') for p in self.prs)
         self.owner_wait = any(n not in (numbers if kind == 'PR' else issues) for kind, n in (data.get('blocked') or [])) \
-            or any(n not in numbers | issues for n in self.by_owner if not self.design_question(n))
+            or any(n not in numbers | issues for n in self.by_owner)
         # The issues of parked PRs: the walk starts nothing on them.
         self.parked_issues = set(p.get('issue') for p in self.prs if p.get('owner') or p.get('stage') in PARKED_STAGES)
         self.cap = None
         self.dep_blocked = False
         self.batched_wait = False
         self.ready_wait = ''  # the wait a ready candidate's own routing answered: it ends the ready walk
-        # A ready issue held by the design question (#1660) is routed to its gate,
-        # which clears the label on approval; the generic hold would never.
-        self.held = set(n for n in self.held if not self.design_hold(n))
 
     # ── answers and reads ────────────────────────────────────────────────────
 
@@ -1600,10 +1591,9 @@ class Router:
     def say(self, name, **kw):
         self.say_line(action(name, **kw))
 
-    def run_vcs(self, *a, **kw):
+    def run_vcs(self, *a):
         try:
-            p = subprocess.run(['bash', self.o['vcs']] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               input=kw.get('stdin'))
+            p = subprocess.run(['bash', self.o['vcs']] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError:
             raise Stop('state-unavailable')
         if p.returncode == RATE_LIMITED:
@@ -1647,21 +1637,6 @@ class Router:
 
     # ── the owner ────────────────────────────────────────────────────────────
 
-    def design_question(self, n):
-        """Is the owner question of issue n the design approval (#1660)? Its
-        gate (`design_gate`) answers it, not the generic ask-owner."""
-        e = self.by_owner.get(n)
-        return self.design_owner and bool(e) and str(e.get('question')).startswith(DESIGN_ASK_LEAD)
-
-    def design_hold(self, n):
-        """Is the hold on issue n the design approval? Its question says so; with
-        no listing entry (GitLab, Azure DevOps) a spec with a design does."""
-        if not self.design_owner:
-            return False
-        if n in self.by_owner:
-            return self.design_question(n)
-        return bool(DESIGN_RE.search(latest_spec(self.spec_document(n))))
-
     def ask_owner(self, n):
         e = self.by_owner.get(n)
         q = e['question'] if e and isinstance(e.get('question'), str) else ''
@@ -1676,7 +1651,7 @@ class Router:
         # An issue nobody is assigned to (#949) is never routed, nor claimed here.
         if n in self.unassigned:
             self.say('wait', reason='unassigned', hint='claim:%d' % n)
-        if n in self.held or (n in self.by_owner and not self.design_question(n)):
+        if n in self.held or n in self.by_owner:
             self.ask_owner(n)
         # The issue's open pipeline PR is the PR side's, as in the unpinned
         # next: an owner-flagged one waits, the others are resumed at their
@@ -1772,57 +1747,43 @@ class Router:
         return True
 
     def design_gate(self, n, labels):
-        """design.approval: owner (#1660): a designed spec waits for the owner.
-        The `design-approval` verb says where it stands. Approved: the label
-        comes off and routing goes on. Feedback: the designer runs again, up to
-        limits.max_fix_attempts designs (`design-unapproved`) and never twice on
-        one rejected spec (`design-unresolved`). No question yet: it is asked
-        here, the one write `next` makes. Then, and while it is open, the answer
-        is `stop reason=design-approval`, which talos.sh turns into the
-        ask-owner stop; the walk passes the issue over."""
-        # A spec with no `## Design` section (the issue body is the spec, or the
-        # designer is off for it) has no design to approve.
-        if not DESIGN_RE.search(latest_spec(self.spec_document(n))):
+        """design.approval: owner (#1660): a design waits for the owner's label on
+        the issue. `design:approved` takes `design:review` and itself off and routing
+        goes on; `design:changes` takes itself off and dispatches the designer again,
+        unless limits.max_fix_attempts change rounds are used up (`design-unapproved`);
+        `design:review` alone is a wait, which the untargeted walk passes over."""
+        if not self.design_owner:
             return
-        rc, out, err = self.run_vcs('design-approval', str(n))
-        if rc != 0:
-            if UNSUPPORTED_RE.search(err):
-                raise Stop('unsupported-verb:design-approval')
-            raise Stop('state-unavailable')
-        try:
-            d = json.loads(out)
-            state, rounds, key = d['state'], int(d['rounds']), str(d['key'])
-        except (ValueError, KeyError, TypeError):
-            raise Stop('state-unavailable')
-        if not re.fullmatch(r'[0-9a-f]{12}', key):
-            raise Stop('state-unavailable')
-        # Another owner question came after the design's: the label may be its,
-        # and no listing says which (GitLab, Azure DevOps). It is not removed on
-        # the design's word, and the design waits with it.
-        if d.get('other') is True and state in ('approved', 'feedback') and NEEDS_OWNER_LABEL in labels:
-            raise Stop('design-approval issue=%d' % n)
-        if state in ('approved', 'feedback') and NEEDS_OWNER_LABEL in labels:
-            rc, _, _ = self.run_vcs('label-issue', str(n), '--remove', NEEDS_OWNER_LABEL)
+        if DESIGN_CHANGES_LABEL in labels:
+            rc, out, err = self.run_vcs('design-feedback', str(n))
             if rc != 0:
+                if UNSUPPORTED_RE.search(err):
+                    raise Stop('unsupported-verb:design-feedback')
                 raise Stop('state-unavailable')
-        if state == 'approved':
-            return
-        if state == 'feedback':
+            try:
+                rounds = int(json.loads(out)['round'])
+            except (ValueError, KeyError, TypeError):
+                raise Stop('state-unavailable')
             if rounds >= self.max_rounds:
                 raise Stop('design-unapproved issue=%d' % n)
-            if self.stage_ran(n, 'designer', spec_key(self.spec_document(n))):
-                raise Stop('design-unresolved issue=%d' % n)
+            self.drop_labels(n, [DESIGN_CHANGES_LABEL])
             self.say('dispatch', stage='designer', issue=n)
-        if state == 'none':
-            text = ('%s for #%d. Reply `approved` to build it, or reply with the changes you want.\n\n'
-                    'The design is the `## Design` section of the latest `**PM spec:**` comment on this issue.\n\n'
-                    'Design key: %s\n' % (DESIGN_ASK_LEAD, n, key)).encode()
-            rc, _, _ = self.run_vcs('mark-needs-owner', str(n), '--body-file', '-', '--work-item', stdin=text)
-            if rc != 0:
-                raise Stop('state-unavailable')
-        if self.walking:
-            self.say('wait', reason='owner')
-        raise Stop('design-approval issue=%d' % n)
+        if DESIGN_APPROVED_LABEL in labels:
+            self.drop_labels(n, [l for l in (DESIGN_REVIEW_LABEL, DESIGN_APPROVED_LABEL) if l in labels])
+            return
+        if DESIGN_REVIEW_LABEL in labels:
+            if self.walking:
+                self.design_waits.append(n)
+                raise Skipped()
+            self.say('wait', reason='design-review', issue=n)
+
+    def drop_labels(self, n, names):
+        args = ['label-issue', str(n)]
+        for name in names:
+            args += ['--remove', name]
+        rc, _, _ = self.run_vcs(*args)
+        if rc != 0:
+            raise Stop('state-unavailable')
 
     def has_open_pr(self, n):
         return any(p.get('issue') == n for p in self.prs)
@@ -1842,8 +1803,7 @@ class Router:
             if self.designer_on and self.stage_allowed('designer', labels):
                 if self.needs_design(n):
                     self.say('dispatch', stage='designer', issue=n)
-                if self.design_owner:
-                    self.design_gate(n, labels)
+                self.design_gate(n, labels)
             if self.stage_allowed('threat', labels) and self.needs_threat(n):
                 self.say('dispatch', stage='threat', issue=n)
         if self.stage_allowed('developer', labels):
@@ -1969,12 +1929,6 @@ class Router:
         if n in self.qset:
             self.adopt(n)
         labels, body = self.view_issue(n)
-        # With design.approval: owner (#1660) a needs-owner label no listing
-        # names is a design question only when the spec has a design; any other
-        # is an owner decision this walk does not take.
-        if self.design_owner and NEEDS_OWNER_LABEL in labels and n not in self.by_owner \
-                and not DESIGN_RE.search(latest_spec(self.spec_document(n))):
-            self.say('wait', reason='owner')
         if self.batched(body):
             self.say('wait', reason='batched')
         # The developer leaves its issue with no pipeline label once the PR is
@@ -2069,6 +2023,8 @@ class Router:
         except Passed as e:
             if n not in self.flight:
                 self.ready_wait = e.args[0]
+        except Skipped:
+            pass
 
     def walk(self):
         """The pick (#471, AC1; #601): the in-flight and the ready issues in one order
@@ -2083,12 +2039,20 @@ class Router:
             self.visit(n)
         self.walking = False
 
+    def idle(self):
+        """The wait with nothing to start: a person's answer, else a design review
+        (#1660), else nothing."""
+        if self.needs_person:
+            self.say('wait', reason='owner')
+        if self.design_waits:
+            self.say('wait', reason='design-review', issue=min(self.design_waits))
+        self.say('wait', reason='none')
+
     def finish(self):
-        idle = 'owner' if self.needs_person else 'none'
         if self.owner_wait:
             self.say('wait', reason='owner')
         if not self.ready:
-            self.say('wait', reason=idle)
+            self.idle()
         if self.cap is not None and self.cap <= 0:
             self.say_line(cap_wait(self.leased))
         if self.ready_wait:
@@ -2097,7 +2061,7 @@ class Router:
             self.say('wait', reason='batched')
         if self.dep_blocked:
             self.say('wait', reason='dependency')
-        self.say('wait', reason=idle)
+        self.idle()
 
     def run(self):
         target = self.o.get('issue', '')

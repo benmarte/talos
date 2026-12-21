@@ -246,13 +246,8 @@ if [ -z "$_sf_scope" ] && { [ "$prefer" = "true" ] || [ "${TALOS_SPRINT_CALLER:-
   sprint="yes"
 fi
 
-# design.approval: owner (#1660) counts only with the designer role on.
-design_owner=""
-if _sf_role_on roles.designer && [ "$(cfg design.approval)" = "owner" ]; then design_owner="owner"; fi
-
 python3 -I "$SCRIPT_DIR/pipeline-next.py" collect \
   ${_sf_scope:+--issue "$_sf_scope"} \
-  ${design_owner:+--design-approval "$design_owner"} \
   ${sprint:+--sprint "$sprint" --prefer-sprint "$prefer"} \
   --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --roles "$roles" --me "$me" \
   --merge-auto "$auto" --required-checks "$checks" --pr-draft "$draft" --ready-gate "$ready_gate" --queue-ci "$queue_ci" --fix-on-first-findings "$fix_first" --required-when "$required_when" \

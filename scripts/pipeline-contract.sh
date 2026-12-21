@@ -152,6 +152,7 @@ TALOS_MARKERS=(
   talos:qa-evidence
   talos:queue
   talos:spec
+  talos:design           # the design review comment design.approval: owner posts (#1660)
   talos:test-audit
   talos:agent            # last line of a Claude agents dir copy install.sh wrote (#1616)
 )

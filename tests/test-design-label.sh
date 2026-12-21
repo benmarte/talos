@@ -92,7 +92,7 @@ assert_eq "2" "$(comment_count)" "AC8 one comment is posted"
 assert_contains "$(last_comment)" "design:approved" "AC8 the comment names design:approved"
 assert_contains "$(last_comment)" "design:changes" "AC8 the comment names design:changes"
 assert_contains "$(last_comment)" "<!-- talos:design round=1 -->" "AC8 the comment carries the talos:design marker"
-assert_eq_ctx "3" "$(grep -c 'repos/acme/widget/labels payload=.*design:\(review\|approved\|changes\)' "$GH_LOG" || true)" "AC8 the three labels are created" "$(cat "$GH_LOG")"
+assert_eq_ctx "3" "$(grep -c 'repos/acme/widget/labels payload=.*design:\(review\|approved\|changes\)' "$GH_LOG" || true)" "AC8 the three labels are created" "$(cat "$GH_LOG" "$ERR")"
 labels design:review
 expect "$WAIT" "AC8 next --issue answers wait reason=design-review"
 assert_eq_ctx "0" "$(grep -c 'issues/22/labels' "$GH_LOG" || true)" "AC8 and writes no label" "$(cat "$GH_LOG")"
