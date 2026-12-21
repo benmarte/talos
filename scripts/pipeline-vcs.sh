@@ -610,6 +610,14 @@
 #                                             post-approval writes for the current
 #                                             head) or missing. Exit 0; a failed read
 #                                             exits 1 with no evidence line.
+#   check-approval-sha <n> --verdict-list     (#1673) One line per contract approval role:
+#                                             `verdict role=<r> kind=<k> [sha=<sha>]`, k =
+#                                             approval (the role's newest talos:approval
+#                                             marker), reviewed (its newest talos:reviewed
+#                                             findings marker; the role is the comment's
+#                                             `**Agent:** <role>` first line) or none. The
+#                                             last-line markers and trusted-author rule of
+#                                             the verb below; no label is read. Exit 0.
 #   check-approval-sha <n> [--stale-list] [--head <sha>]
 #                                             Exit 1 if any approval label was earned
 #                                             against a non-current head SHA (stale
@@ -3901,6 +3909,9 @@ VALID_ROLES = set(APPROVAL_LABELS.values())
 
 # Strict extractor: marker must be a syntactically valid talos:approval HTML comment.
 MARKER_RE = re.compile(r'<!--\s*talos:approval\s+sha=([0-9a-f]+)\s+role=(\S+?)\s*-->')
+# A findings comment's last line (#1673): its role is the comment's own Agent header line.
+REVIEWED_RE = re.compile(r'<!--\s*talos:reviewed\s+sha=([0-9a-f]+)\s*-->')
+AGENT_RE = re.compile(r'\*\*Agent:\*\*\s+([a-z0-9_-]+)')
 
 # Author trust set (#187): _vcs_shared_trust_py, the same definition
 # read-attempt and the needs-owner reader use (see there for the rationale).
@@ -3927,7 +3938,7 @@ present = {label: role for label, role in APPROVAL_LABELS.items() if label in la
 # line, valid role, trusted author when the trust set resolved): its sha and
 # that last line, or (None, None). Shared by the stale check and the evidence
 # mode (#521).
-def find_marker(role):
+def find_marker(role, verdicts=False):
     global fail_open_warned
     found = (None, None)
     for c in reversed(raw_comments):
@@ -3941,9 +3952,15 @@ def find_marker(role):
         last_line = body_last_line(body)
 
         m = MARKER_RE.match(last_line)
-        if not m:
-            continue  # marker not on last line
-        marker_role = m.group(2)
+        if m:
+            marker_role = m.group(2)
+        else:
+            # --verdict-list (#1673): a talos:reviewed last line is the findings verdict of the header's role.
+            m = REVIEWED_RE.match(last_line) if verdicts else None
+            h = AGENT_RE.match(body.lstrip().split('\n', 1)[0]) if m else None
+            if not h:
+                continue  # marker not on last line
+            marker_role = h.group(1)
         if marker_role not in VALID_ROLES:
             # Unknown role value -- log and skip so the gate falls through to
             # the existing STALE path (fail-closed). Issue #128.
@@ -4011,6 +4028,19 @@ if os.environ.get('EVIDENCE_LIST') == 'true':
             _, line = find_marker(role)
             state = 'lost' if line == f'<!-- talos:approval sha={head} role={role} -->' else 'missing'
         print(f'evidence role={role} label={label} state={state}')
+    if rejected_authors_seen:
+        print('talos:marker-authors-rejected authors=' + ','.join(rejected_authors_seen), file=sys.stderr)
+    sys.exit(0)
+
+# --verdict-list (#1673): one line per contract approval role, in contract order:
+# verdict role=<r> kind=approval|reviewed|none sha=<sha>, the role's newest last-line
+# marker under the rules above, a talos:approval one or a talos:reviewed one
+# (kind=reviewed: the role's findings). No label is read.
+if os.environ.get('EVIDENCE_LIST') == 'verdict':
+    for role in APPROVAL_LABELS.values():
+        sha, line = find_marker(role, True)
+        kind = 'none' if not sha else ('reviewed' if line.startswith('<!-- talos:reviewed') else 'approval')
+        print(f'verdict role={role} kind={kind}' + (f' sha={sha}' if sha else ''))
     if rejected_authors_seen:
         print('talos:marker-authors-rejected authors=' + ','.join(rejected_authors_seen), file=sys.stderr)
     sys.exit(0)
@@ -4460,8 +4490,8 @@ _vcs_shared_check_approval_run() {
   if [ "$marker_rc" -eq 1 ]; then
     exit 1
   fi
-  # --evidence-list (#521): the per-role evidence lines are the whole answer.
-  if [ "$evidence_flag" = "true" ]; then
+  # --evidence-list (#521), --verdict-list (#1673): the per-role lines are the whole answer.
+  if [ "$evidence_flag" != "false" ]; then
     printf '%s\n' "$marker_out"
     exit 0
   fi
@@ -4505,6 +4535,7 @@ _vcs_shared_check_approval() {
     case "$1" in
       --stale-list) stale_list_flag="true"; shift ;;
       --evidence-list) evidence_flag="true"; shift ;;
+      --verdict-list) evidence_flag="verdict"; shift ;;
       --head)
         head_override="${2:-}"
         [[ "$head_override" =~ ^[0-9a-f]{40}$ ]] || {
@@ -15300,8 +15331,8 @@ sys.stdout.write(out)
 _vcs_require_roles() {
   local _n="${ARGS[0]:-}" _a _out _rc _ev _en _rr _sk="" _line _role _label _state _seen=0 _miss=0 _lbl
   for _a in "${ARGS[@]}"; do
-    if [ "$_a" = "--evidence-list" ]; then
-      echo "pipeline-vcs: usage: check-approval-sha <n> --require-roles [--stale-list] (not with --evidence-list)" >&2
+    if [ "$_a" = "--evidence-list" ] || [ "$_a" = "--verdict-list" ]; then
+      echo "pipeline-vcs: usage: check-approval-sha <n> --require-roles [--stale-list] (not with --evidence-list or --verdict-list)" >&2
       exit 2
     fi
   done

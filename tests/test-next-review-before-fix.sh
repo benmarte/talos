@@ -32,7 +32,7 @@ jc() { journal | grep -c -E "$1"; }
 LEG="$SANDBOX/leg"; mkdir -p "$LEG"
 printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trusted_authors": ["bot"]}}\n' > "$LEG/talos.pipeline.json"
 cat > "$STUB_DIR/hook.check-approval-sha" <<TALOS_hookQ7xK2mWn9R
-cd "$LEG" && PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_PR_HEAD_SHA="\$(cat "\$STUB_DIR/pr-head.12")" STUB_PR_COMMENTS_JSON="\$(cat "$LEG/comments.json")" STUB_PR_LABELS_JSON='[]' bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
+cd "$LEG" && PIPELINE_CONFIG="$LEG/talos.pipeline.json" PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_PR_HEAD_SHA="\$(cat "\$STUB_DIR/pr-head.12")" STUB_PR_COMMENTS_JSON="\$(cat "$LEG/comments.json")" STUB_PR_LABELS_JSON='[]' bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
 exit \$?
 TALOS_hookQ7xK2mWn9R
 
@@ -63,8 +63,8 @@ thread() {
   printf '[%s]' "$(paste -sd, -)" > "$LEG/comments.json"
   printf '{"comments": %s}' "$(cat "$LEG/comments.json")" > "$STUB_DIR/read-comments.12"
 }
-nx() { OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" next --issue 9 </dev/null 2>"$ERR")"; grep -E '^(action|stop)' <<<"$OUT"; }
-run_issue() { OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; }
+nx() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" next --issue 9 </dev/null 2>"$ERR")"; grep -E '^(action|stop)' <<<"$OUT" | sed 's/ ref=.*//'; }
+run_issue() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; }
 DISPATCH="action=dispatch stage=adversarial pr=12 issue=9"
 
 # ── AC1: security FINDINGS on B, adversarial FINDINGS on the older head A ──────

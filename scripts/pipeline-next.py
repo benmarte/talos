@@ -113,6 +113,7 @@ BRANCH_TAIL = r'/issue-([0-9]{1,9})(?:-|\Z)'
 SHA_RE = re.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 CAP_RE = re.compile(r'result capped at')
 STALE_RE = re.compile(r'^stale role=([a-z]+) label=')
+VERDICT_RE = re.compile(r'^verdict role=([a-z]+) kind=(approval|reviewed|none)(?: sha=([0-9a-f]+))?$')
 EVIDENCE_LOST_RE = re.compile(r'^evidence role=([a-z]+) label=\S+ state=lost$')
 UNSUPPORTED_RE = re.compile(r'not implemented for provider|unknown verb')
 # The line that marks a spec the design-mode security pass has been through (#837).
@@ -510,6 +511,31 @@ def conflicting(n):
         return False
     rc, _, _ = vcs('pr-mergeable', str(n))
     return rc == 1
+
+
+def review_before_fix(n, labels, enabled, head):
+    """#1673: the review role a blocked PR must still hear from before its
+    developer fix round, else ''. The needed roles are the enabled review roles
+    this PR is routed for (the flow's conditions, roles.required_when). Only a
+    PR where a needed role's newest verdict is a finding is on its way to a fix
+    round; then the first needed role, in review order, with no verdict or one on
+    another head than `head` is the stage, and no attempt is recorded for it.
+    The verdicts are `check-approval-sha --verdict-list`, the approval-marker
+    reader. A PR waiting on the owner is routed as before. A failed read dies."""
+    if NEEDS_OWNER_LABEL in labels:
+        return ''
+    if opts.get('required-when') == 'yes' and enabled & REVIEW_ROLES:
+        enabled = required_enabled(n, head, enabled)
+    needed = [r for r in approval_order() if r in REVIEW_ROLES and r in enabled and stage_matches(r, labels, n)]
+    if not needed:
+        return ''
+    rc, out, err = vcs('check-approval-sha', str(n), '--verdict-list')
+    if rc != 0:
+        read_failed('check-approval-sha', err, 'check-approval-sha --verdict-list failed for PR #%d (rc=%d)' % (n, rc))
+    verdicts = dict((m.group(1), (m.group(2), m.group(3))) for m in map(VERDICT_RE.match, out.splitlines()) if m)
+    if not any(verdicts.get(r, ('none',))[0] == 'reviewed' for r in needed):
+        return ''
+    return next((r for r in needed if verdicts.get(r, ('none', None))[1] != head), '')
 
 
 def next_stage(n, labels, issue_labels, enabled):
@@ -986,6 +1012,8 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         if by_diff and enabled & REVIEW_ROLES and not ({BLOCKED_LABEL} & (labels | issue_labels)):
             pr_enabled = required_enabled(n, head, enabled)
         stage = next_stage(n, labels, issue_labels, pr_enabled)
+        if stage == 'blocked':
+            stage = review_before_fix(n, labels | issue_labels, enabled, head) or stage
         prs.append({'n': n, 'issue': issue, 'head': head,
                     'owner': NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels,
                     'stage': stage})

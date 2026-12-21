@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(next): a blocked PR whose review finding is waiting for a fix round first gets the review of every needed role (reviewer, security, adversarial) that has no verdict on the current head, with no attempt recorded, so a late review no longer costs an extra developer round; `check-approval-sha --verdict-list` reads each role's newest verdict marker (#1673).
 - fix(vcs): on Azure DevOps a link in a work item comment now reads back as `[text](url)` and table cells read back apart (`a | b`), so a spec re-posted by `post-design` is unchanged; on Azure DevOps `post-design` posts its comment as a draft that is not read as the spec, reads it back and compares it with what it posted, and only then makes it the spec; on any failure the previous spec stays the latest, the draft is deleted and it exits non-zero naming the first differing line.
 - fix(vcs): on Azure DevOps a code block that names its language (a `mermaid` diagram) now reads back from a work item as a fence, so a re-posted spec keeps its indentation.
 - feat(designer): an optional designer stage (`roles.designer`, default `false`) runs after the PM and before threat and the developer and adds a `## Design` section to the spec (Mermaid diagrams for CLI and backend changes) with the new `pipeline-vcs.sh post-design` verb. On Azure DevOps a work item's language-tagged code block now reads back fenced, so an open PR may see such a spec as changed once (#1658).
