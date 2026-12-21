@@ -171,8 +171,49 @@ add x "$(design b)"
 nx
 add x "> approved"
 expect "$DESIGNER" "AC4 a quoted approved is change feedback, and an approved round is no unapproved one"
-OUT="$(STUB_CURRENT_USER="" bash "$GS/pipeline-vcs.sh" design-approval 22 2>&1)"; RC=$?
-assert_contains "$OUT" '"state": "none"' "AC5 with no trust set no reply approves"
+cfg owner
+# The author check on, no markers.trusted_authors and no identity that resolves:
+# no reply can be attributed, so none approves.
+# GitLab's `api user` answering an empty username is that case.
+printf '{"vcs": {"provider": "gitlab", "repo": "acme/widget"}, "comments": {"enabled": false}, "markers": {"verify_authors": true}, "roles": {"designer": true}, "design": {"approval": "owner"}}' > "$SANDBOX/noauth.json"
+export STUB_GITLAB_ISSUE_NOTES='[]'
+OUT="$(PIPELINE_CONFIG="$SANDBOX/noauth.json" STUB_CURRENT_USER="" bash "$GS/pipeline-vcs.sh" design-approval 22 2>&1)"; RC=$?
+assert_eq_ctx "1" "$RC" "AC5 with no trust set and no identity design-approval exits 1" "$OUT"
+assert_contains "$OUT" "no design is approved" "AC5 and says no reply can be trusted"
+OUT="$(PIPELINE_CONFIG="$SANDBOX/noauth.json" bash "$GS/pipeline-vcs.sh" design-approval 22 2>&1)"; RC=$?
+assert_eq_ctx "0" "$RC" "AC5 with a resolved identity the same read answers" "$OUT"
+
+# ── the label is the design's: another owner question is not answered by it ──
+thread x "$(design a)"
+export STUB_ISSUE_LABELS_JSON='[{"name": "pipeline:dev"}]'
+state '[]'
+nx
+add x "approved"
+add x $'Should the old tokens be revoked too?\n\n<!-- talos:needs-owner -->'
+export STUB_ISSUE_LABELS_JSON="$LABELED"
+expect "$STOP" "AC3 an approved design with a newer open owner question is not released"
+assert_eq "0" "$(cleared)" "AC3 the label of that question stays"
+add x "make the button blue"
+expect "$STOP" "AC4 a reply to the other question is not feedback on the design"
+assert_eq "0" "$(cleared)" "AC4 and the label stays"
+
+# ── a ready issue is not held while its design is asked about ───────────────
+thread x "$(design a)"
+READY='[{"name": "pipeline:ready"}]'
+export STUB_ISSUE_LABELS_JSON="$READY"
+printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [22], "held": [], "owners": [], "capped": []}' > "$STUB_DIR/collect.json"
+nx
+export STUB_ISSUE_LABELS_JSON='[{"name": "pipeline:ready"}, {"name": "pipeline:needs-owner"}]'
+held_state() { printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [22], "held": [22], "owners": [{"n": 22, "status": "%s", "question": "Design approval needed for #22."}], "capped": []}' "$1" > "$STUB_DIR/collect.json"; }
+held_state unanswered
+expect "$STOP" "AC2 a ready issue whose design is asked about stops for the design"
+OUT="$(bash "$TN" next 2>"$ERR")"; RC=$?
+assert_not_contains "$OUT" "action=ask-owner" "AC2 the untargeted next does not ask the generic owner question"
+add x "approved"
+held_state answered
+expect "$DEVELOPER" "AC3 the approved design of a ready issue dispatches the developer"
+assert_eq "1" "$(cleared)" "AC3 and pipeline:needs-owner comes off"
+state '[]'
 cfg Owner
 expect "1:stop reason=config-invalid detail=invalid-value:design.approval" "AC2 a design.approval value it cannot read stops"
 
