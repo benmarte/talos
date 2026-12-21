@@ -317,6 +317,7 @@
 48 test-prompt-cache-ttl.sh
 82 test-prompt-embed-change.sh
 0 test-prompt-rules.sh
+15 test-provider-quota-json.sh
 21 test-provider-quota-wait.sh
 15 test-providers.sh
 16 test-python-safe-path.sh
