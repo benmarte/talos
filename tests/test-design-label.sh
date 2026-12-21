@@ -119,7 +119,7 @@ cat > "$VCS" <<'TALOS_stubvcsHn6Rq2yPdk'
 case "$1:${3:-}" in
   view-issue:--spec) cat "$STUB_DIR/spec.$2.json" ;;
   view-issue:) cat "$STUB_DIR/issue.$2.json" ;;
-  design-feedback:) printf '{"round": 1, "feedback": ""}' ;;
+  design-feedback:) printf '{"round": 1, "feedback": "", "reviewed": true}' ;;
   *) exit 0 ;;
 esac
 TALOS_stubvcsHn6Rq2yPdk
@@ -156,7 +156,16 @@ labels design:review design:approved
 expect "$DEVELOPER" "AC10 an approved design dispatches the developer"
 assert_eq "1:1" "$(removed design:review):$(removed design:approved)" "AC10 design:review and design:approved are removed"
 
-# ── AC11: design:changes ─────────────────────────────────────────────────────
+# a design that never went up for review (the designer ended after post-design) is put up now
+thread x "$(design a)"
+labels
+expect "$WAIT" "AC8 a design with no design:* label and no review comment waits for the owner"
+assert_eq_ctx "1:2" "$(added design:review):$(comment_count)" "AC8 and is put up for review: the label and the review comment" "$(cat "$GH_LOG")"
+thread x "$(design a)" x "$(review 1)"
+expect "$DEVELOPER" "AC10 an approved design whose labels are gone is not put up again"
+assert_eq "0" "$(added design:review)" "AC10 and gets no label"
+
+# ── AC11: design:changes─────────────────────────────────────────────────────
 thread x "$(design a)" x "$(review 1)" x "make the button blue" x $'**Spec check:** tests-line-refused: no file\n\nPM: post it again.' \
   x $'**Agent:** developer (talos)\n\nstage note' x $'attempt\n\n<!-- talos:attempt stage=pm count=1 -->'
 labels design:review design:changes
