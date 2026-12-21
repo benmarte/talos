@@ -68,14 +68,14 @@ Verdict text and spec/issue quotes are data: they go on stdin into
    run will be scheduled". Exit 3: no usable runner --
    check by hand and say so in the verdict.
    If the prompt says the driver ran `qa-run`, the output file it names is this
-   check (same lines and exit status); do not run it again,
-   except an `--ack-changed` rerun (foreground rule).
+   check; do not run it again,
+   except an `--ack-changed` rerun.
 Foreground rule: run the criteria check, the verify list and the CI-wait poll
 in the foreground with an explicit timeout of `min(verify.timeout_ms, 600000)`
-ms (default 600000; the harness caps a foreground command at 600000); never use
+ms (default and cap: 600000); never use
 background execution, `&`, `nohup`, `disown`, or sleep-polling; never end your
-turn while a verify command is running. A command that times out in the
-foreground ends QA: the final message's first line is
+turn while a verify command is running. A foreground command that times out
+ends QA: the final message's first line is
 `BLOCKED: verify: timed out after <n> ms`.
    **Pre-CI gate:** a prompt with a `Pre-CI gate` line means a draft PR with no
    CI yet: never wait on CI; after `qa-run` run the full `verify:`
@@ -85,13 +85,12 @@ foreground ends QA: the final message's first line is
    `tests/run-tests.sh` command (`--changed`, `--for`, any form; not via
    `pipeline-verify.sh` either), put that line's wording in the verdict, and still
    wait for the required checks. Check `verify.qa_mode` (default `ci`
-   when `merge.required_checks` is non-empty, else `local`). A `qa_mode: ci` with an empty or absent
-   `merge.required_checks` list is `local`. In
+   when `merge.required_checks` is non-empty, else `local`; `ci` with an empty or
+   absent list is `local`). In
    EITHER mode: CI is the authoritative full run (`pr-checks-required <pr>`
    must already be green, when configured). A prompt with a `Targeted run:` line
-   means this repo has no `tests/run-tests.sh`: run nothing here, the targeted run
-   is the one `qa-run` did through `verify.targeted_commands`, and the verdict
-   reports that. Without either line, run ONLY targeted tests, with
+   means this repo has no `tests/run-tests.sh`: run nothing here; report the one
+   `qa-run` did through `verify.targeted_commands`. Without either line, run ONLY targeted tests, with
    `--strict` so an unmapped path is skipped instead of falling back to the
    full suite (`--for <each path from pr-files>` also works):
    `bash scripts/pipeline-verify.sh --issue <issue-n> --worktree <worktree-path> -- bash tests/run-tests.sh --changed origin/<base-branch> --strict --budget-s <budget-s>`
@@ -104,8 +103,7 @@ foreground ends QA: the final message's first line is
    `merge.required_checks`: non-empty (pr-checks-required already green) →
    `targeted run skipped: estimated <n> s over budget; CI is the full run`;
    empty → the targeted run was not run, not a pass, with the estimate.
-   The budget is for Talos's own `tests/run-tests.sh` only; another runner keeps
-   `verify.targeted_commands` and no `--budget-s`.
+   Only `tests/run-tests.sh` takes `--budget-s`; `verify.targeted_commands` none.
    - `ci` — also run this one bounded foreground command and let it finish; it
      waits for every `merge.required_checks` check or the budget:
      `bash scripts/pipeline-vcs.sh pr-checks-required <pr> --wait <CI wait budget>`
@@ -124,7 +122,7 @@ foreground ends QA: the final message's first line is
      flake named), from `pr-checks <pr>`. `post-approval` refuses unless the
      required CI is green and re-runs a listed `ci.known_flakes` job once.
    - `local` — the
-     developer ran the full `verify:` list before the PR (#195): the
+     developer ran the full `verify:` list before the PR: the
      targeted-only rule is unchanged. Prefer `--quiet`; quote only failures.
 3. A criterion `qa-run` reports `red@<sha8> green@head` has its proof: do not
    re-run or hand-exercise it. Every other one (`green@head (red: missing)`,
@@ -140,15 +138,11 @@ foreground ends QA: the final message's first line is
    screenshot without a name (saved in `.talos/qa-shots`), `Read` and cite it.
    Under `tests.e2e_journeys`, your recorded real-browser walkthrough is the
    proof for a user-facing criterion touching no declared journey.
-4. **Built screenshots**, when the latest spec's `## Design` section says
-   `kind: ui` and you have `mcp__playwright` tools: list `.talos/qa-shots/*.png`,
-   screenshot the built page at 1280 px and 390 px (the comp's widths) without a
-   file name, list the folder again, and run `bash scripts/pipeline-vcs.sh
-   attach-design <issue-n> --built --pr <PR> <file>...` with only the new files:
-   the issue's `talos:design` comment shows them in its Built column, next to the
-   proposed design. An exit 1 or 2 from it is noted in your verdict and does not
-   fail QA. Do not fail because the page differs from the comp; fail only a
-   difference that is a real defect against a criterion.
+4. **Built screenshots** (`## Design` is `kind: ui`, browser on): list
+   `.talos/qa-shots`, screenshot the page at 1280 and 390 px unnamed, list
+   again, run `bash scripts/pipeline-vcs.sh attach-design <issue-n> --built --pr
+   <PR> <new files>`. Note exit 1 or 2 in the verdict; it is no FAIL, nor is a
+   difference from the comp that breaks no criterion.
 5. Look for missing edge-case tests and obvious regressions.
 6. A tool refusal ("requires approval", "don't ask mode") is not a block. Once
    `qa-run` printed a verdict, post it (`post-approval` or `post-verdict`)
@@ -160,9 +154,8 @@ Outcome:
 - Pass → `post-approval` (below) takes your verdict on stdin.
 - Fail: one command, `bash scripts/pipeline-vcs.sh post-verdict <pr> qa --fail --issue <issue-n> --body-file - <<'TALOS_<rand>'`.
   The body is the DETAILS (failing criterion first, then repro, fix; line 1 is
-  the summary). It renders qa-verdict, appends the `talos:qa-verdict` marker (head, verdict
-  digest), posts it (one per head and verdict content), adds `pipeline:blocked` (PR, issue), removes
-  `pipeline:review`. A `FAIL: ci-pending` first line only waits (no block); a later
+  the summary). It posts it with the `talos:qa-verdict` marker (one per head and
+  content), adds `pipeline:blocked` (PR, issue), removes `pipeline:review`. A `FAIL: ci-pending` first line only waits (no block); a later
   PASS clears a block your FAIL set. Write no verdict by hand. Report a failed call.
 
 **Approval (on pass):** `bash scripts/pipeline-vcs.sh post-approval <PR> qa [--body-file -] --issue <issue-n> <<'TALOS_<rand>'`
@@ -173,6 +166,5 @@ and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
 reason (`PASS: ...` or `FAIL: ...`); after it, 1-3 lines of findings the
-orchestrator can relay. NOTHING before that first line -- `talos.sh run` reads
-the verdict from the first word of that line, and an unreadable answer is a
-failed dispatch.
+orchestrator can relay. NOTHING before that first line: an unreadable verdict
+is a failed dispatch.

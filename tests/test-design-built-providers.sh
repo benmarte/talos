@@ -110,7 +110,7 @@ for args in "$DS/a-1280.png" "--built $QS/b-1280.png" "--merged 5 01234567"; do
   assert_eq_ctx "2" "$RC" "AC5 [file] attach-design ${args%% *} exits 2" "$OUT"
 done
 
-# ── AC6, AC7: a --built call replaces the Built column ───────────────────────
+# ── AC6, AC17: a --built call replaces the Built column ──────────────────────
 use_prov github-api
 design 7 "$DS/a-1280.png" "$DS/a-390.png"
 design 7 --built "$QS/b-1280.png" "$QS/b-390.png"
@@ -122,8 +122,8 @@ assert_not_contains "$BODY" "b-390.png" "AC6 the first call's 390 image is gone"
 assert_contains "$(cell 1280 1)" "a-1280.png" "AC6 the Proposed column is kept"
 STUB_EVIDENCE_PUT_FAIL=b-1280 design 7 --built "$QS/b-1280.png" "$QS/b-390.png"
 bodies 7
-assert_contains "$(cell 1280 2)" "b-1280.png: not attached (" "AC7 a failed upload shows 'not attached' in the 1280 Built cell"
-assert_not_contains "$(cell 1280 2)" "![" "AC7 no earlier image stays in that cell"
+assert_contains "$(cell 1280 2)" "b-1280.png: not attached (" "AC17 a failed upload shows 'not attached' in the 1280 Built cell"
+assert_not_contains "$(cell 1280 2)" "![" "AC17 no earlier image stays in that cell"
 
 # ── AC8: azure, designer -> --built -> designer ──────────────────────────────
 use_prov azure

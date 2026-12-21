@@ -6878,8 +6878,9 @@ open(out, "w").write(json.dumps(body))
 
 # _gh_attach_design <issue> <file>... -- attach-design (#1659): the files go to
 # issue-<n>/design/<name> on the evidence branch and ONE `talos:design` comment on
-# the issue lists them (the files of earlier rounds stay listed). As attach-files,
-# a file or a step that fails is a `not attached` line and the comment is posted.
+# the issue lists them (a call replaces its own column's earlier files). As
+# attach-files, a file or a step that fails is a `not attached` line and the
+# comment is posted.
 _gh_attach_design() {
   local _ad_n="$1" _ad_i=0 _ad_f _ad_name _ad_manifest _ad_pl="" _ad_root=""
   shift
