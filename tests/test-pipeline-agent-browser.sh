@@ -69,6 +69,17 @@ run_role designer
 hasnt "--mcp-config" "AC4 designer: no MCP config with qa.browser: off"
 hasnt "mcp__playwright" "AC4 designer: no browser tools with qa.browser: off"
 
+# The designer writes only under .talos/ and may serve it; qa gets neither rule.
+for cfg_json in "$ON" '{}'; do
+  set_cfg "$cfg_json"
+  run_role designer
+  has "Write(.talos/**)" "AC4 designer $cfg_json: Write is allowed under .talos/ only"
+  has "Bash(python3 -m http.server:*)" "AC4 designer $cfg_json: the local mock server is allowed"
+  hasnt "Write" "AC4 designer $cfg_json: no bare Write"
+done
+run_role qa
+hasnt "Bash(python3 -m http.server:*)" "AC4 qa: no mock server rule"
+
 # ── AC4 ──────────────────────────────────────────────────────────────────────
 set_cfg "$ON"
 printf '{"mcpServers": {"playwright": {"command": "npx", "args": ["my-server"]}}}\n' > .mcp.json

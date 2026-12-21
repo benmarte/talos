@@ -96,8 +96,9 @@ STUB_GITLAB_STATE_DIR="$(safe_mktemp_dir "${TMPDIR:-/tmp}/talos-gl-1659.XXXXXX")
 export STUB_GITLAB_STATE_DIR
 GL_NOTES="projects/acme%2Fwidget/issues/7/notes"
 : > "$GH_LOG"
-bash "$VCS" attach-design 7 "$EV/a.png" "$EV/mock.html" >/dev/null 2>"$SANDBOX/err"; rc=$?
+out="$(bash "$VCS" attach-design 7 "$EV/a.png" "$EV/mock.html" 2>"$SANDBOX/err")"; rc=$?
 assert_eq "0" "$rc" "AC1 gitlab attach-design exits 0"
+assert_eq "https://gitlab.com/acme/widget/-/issues/7" "$(printf '%s\n' "$out" | head -n 1)" "AC1 gitlab: the first stdout line links the issue the note is on"
 assert_eq "1" "$(count_log "$GH_LOG" '^GLAB api --method POST projects/acme%2Fwidget/repository/commits')" "AC1 gitlab: both files are one commit"
 assert_contains "$(grep '^GLAB BODY: ' "$GH_LOG" | head -n 1)" 'Design for #7' "AC1 gitlab: the note has the design heading"
 assert_eq "1" "$(count_log "$GH_LOG" "^GLAB api --method POST $GL_NOTES")" "AC1 gitlab: exactly one note is posted on the issue"
@@ -149,6 +150,7 @@ export STUB_AZURE_STATE_DIR STUB_AZURE_GIT_DIR
 : > "$GH_LOG"; : > "$CURL_LOG"; : > "$CURL_ARGV_LOG"; : > "$STUB_AZURE_GIT_LOG"
 out="$(bash "$VCS" attach-design 7 "$EV/flow-1.png" 2>"$SANDBOX/err")"; rc=$?
 assert_eq "0" "$rc" "AC7 azure attach-design exits 0"
+assert_eq "https://dev.azure.com/acme/proj/_workitems/edit/7" "$(printf '%s\n' "$out" | head -n 1)" "AC7 azure: the first stdout line links the work item the comment is on"
 [ "$rc" -eq 0 ] || cat "$SANDBOX/err" >&2
 assert_eq "1" "$(count_log "$STUB_AZURE_GIT_LOG" '^PUSH')" "AC7 the file is one push to the evidence branch"
 assert_contains "$(cat "$STUB_AZURE_GIT_LOG")" '/issue-7/design/flow-1.png' "AC7 the push names issue-7/design/flow-1.png"
@@ -168,5 +170,25 @@ C="$(cat "$STUB_AZURE_STATE_DIR/wi_posts")"
 assert_eq "1" "$(printf '%s\n' "$C" | grep -c .)" "AC7 azure: the work item still has one design comment"
 assert_contains "$C" 'a.png' "AC7 azure: the edited comment lists the new picture"
 assert_contains "$C" 'flow-1.png' "AC7 azure: the edited comment keeps the first picture"
+
+# ── AC5: design-kit puts the render page and the pinned Mermaid in .talos/design ──
+KIT="$SANDBOX/kit"; mkdir -p "$KIT/bin" || exit 1
+cat > "$KIT/bin/npm" <<'TALOS_NPM_kit1659Zq3'
+#!/usr/bin/env bash
+[ "${STUB_NPM_FAIL:-}" = 1 ] && { echo "npm ERR! offline" >&2; exit 1; }
+[ "$1 $2 $3" = "install --no-save --prefix" ] && [ "$5" = "mermaid@11.4.1" ] || exit 9
+mkdir -p "$4/node_modules/mermaid/dist" && echo "/* mermaid */" > "$4/node_modules/mermaid/dist/mermaid.min.js"
+TALOS_NPM_kit1659Zq3
+chmod +x "$KIT/bin/npm"
+cd "$KIT" || exit 1
+out="$(PATH="$KIT/bin:$PATH" bash "$VCS" design-kit 2>"$SANDBOX/err")"; rc=$?
+assert_eq "0" "$rc" "AC5 design-kit exits 0"
+assert_eq ".talos/design" "$out" "AC5 design-kit prints the directory"
+assert_eq "$(cat "$TALOS_ROOT/templates/mermaid/render.html")" "$(cat .talos/design/render.html)" "AC5 design-kit copies this install's render page"
+assert_file_exists .talos/design/mermaid.min.js "AC5 design-kit puts the pinned Mermaid beside the page"
+rm -rf .talos
+out="$(STUB_NPM_FAIL=1 PATH="$KIT/bin:$PATH" bash "$VCS" design-kit 2>&1)"; rc=$?
+assert_eq "1" "$rc" "AC5 design-kit exits 1 when npm cannot install Mermaid"
+assert_contains "$out" "design-kit: npm could not install" "AC5 design-kit says why"
 
 finish

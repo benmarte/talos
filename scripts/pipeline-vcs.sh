@@ -755,6 +755,12 @@
 #   renders-mermaid                           (#1659) Exit 0 on github, github-api and gitlab
 #                                             (a fenced mermaid block is drawn there), 1 on
 #                                             azure and file. No provider call.
+#   design-kit                                (#1659) Prepare .talos/design for the designer's
+#                                             diagram pictures: this install's
+#                                             templates/mermaid/render.html and the pinned
+#                                             mermaid@11.4.1 (npm, once) as mermaid.min.js.
+#                                             Prints the directory; exit 1 says why. No
+#                                             provider call.
 #   evidence-prune [--merged] [--older-than <days>] [--list]
 #                                             Remove the pr-<n>/ folders of finished PRs from
 #                                             the `talos-evidence` branch in ONE commit (#817;
@@ -3132,6 +3138,9 @@ except Exception:
 ' 2>/dev/null)"
     [ -n "$_uc_resp" ] && _uc_url="$_uc_resp"
   fi
+  # GitLab and Azure DevOps answer a comment with no html_url: attach-design's caller
+  # still gets a link, to the issue the comment is on (_ATT_URL_FALLBACK).
+  [ -n "${_uc_url:-}" ] || _uc_url="${_ATT_URL_FALLBACK:-}"
   [ -n "${_uc_url:-}" ] && printf '%s\n' "$_uc_url"
   printf 'upserted pr=%s comment=%s\n' "$_uc_n" "$_uc_state"
 }
@@ -3183,7 +3192,7 @@ _vcs_shared_attach_miss_all() {
 #   `attach-design` (#1659) sets _ATT_HEADING (`Design for #<n>`) and _ATT_MARKER
 #   (`design`) first, and the comment is on an issue (<pr> is its number).
 _TALOS_ATTACH_BODY_FILE=""
-_ATT_HEADING="" _ATT_MARKER=""
+_ATT_HEADING="" _ATT_MARKER="" _ATT_URL_FALLBACK=""
 _vcs_shared_attach_post() {
   local _ap_pr="$1" _ap_sha8="$2" _ap_manifest="$3" _ap_md _ap_mark="${_ATT_MARKER:-qa-evidence}"; shift 3
   _TALOS_ATTACH_BODY_FILE="$(mktemp)" && [ -n "$_TALOS_ATTACH_BODY_FILE" ] || {
@@ -9356,6 +9365,7 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
         echo "pipeline-vcs: attach-design: could not store the files on $_TALOS_EVIDENCE_BRANCH; listed as not attached" >&2
         _vcs_shared_attach_miss_all "$_ad_manifest" "$_AF_WHY"
       fi
+      _ATT_URL_FALLBACK="${_AF_ROOT:+$_AF_ROOT/-/issues/$_ad_n}"
       _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _gl_upc_read _gl_upc_write _gl_current_user
       ;;
     evidence-prune)
@@ -11894,6 +11904,7 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
         _vcs_shared_attach_miss_all "$_ad_manifest" "$_AZ_WHY" "$_AZ_ST"
       fi
       rm -f "${_AZ_STAGE:?}"
+      _ATT_URL_FALLBACK="${_ad_gb%%/_apis/*}/_workitems/edit/$_ad_n"
       _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _az_wi_upc_read _az_wi_upc_write _az_user_login
       ;;
     evidence-prune)
@@ -13033,6 +13044,24 @@ case "$VERB" in
       github | github-api | gitlab) exit 0 ;;
       *) exit 1 ;;
     esac
+    ;;
+  design-kit)
+    # (#1659) The designer's local diagram page, in .talos/design (gitignored): this
+    # install's render page (found from the scripts dir, so a repo with its own
+    # templates/ dir does not hide it) and the pinned Mermaid, which npm fetches once;
+    # the page itself takes nothing from the network. Exit 1 says why on stderr.
+    _dk_dir=".talos/design" _dk_src="$SCRIPT_DIR/../templates/mermaid/render.html"
+    [ -f "$_dk_src" ] || { echo "pipeline-vcs: design-kit: this install has no templates/mermaid/render.html; reinstall Talos" >&2; exit 1; }
+    mkdir -p "$_dk_dir" && cp "$_dk_src" "$_dk_dir/render.html" \
+      || { echo "pipeline-vcs: design-kit: could not write $_dk_dir" >&2; exit 1; }
+    if [ ! -f "$_dk_dir/mermaid.min.js" ]; then
+      npm install --no-save --prefix "$_dk_dir/vendor" mermaid@11.4.1 >"$_dk_dir/npm.log" 2>&1 \
+        || { echo "pipeline-vcs: design-kit: npm could not install mermaid@11.4.1 (see $_dk_dir/npm.log)" >&2; exit 1; }
+      cp "$_dk_dir/vendor/node_modules/mermaid/dist/mermaid.min.js" "$_dk_dir/mermaid.min.js" \
+        || { echo "pipeline-vcs: design-kit: mermaid@11.4.1 has no dist/mermaid.min.js" >&2; exit 1; }
+    fi
+    echo "$_dk_dir"
+    exit 0
     ;;
   mark-needs-owner|list-needs-owner|upsert-pr-comment|attach-files|attach-design|evidence-prune|list-merged-prs)
     if [ "$PROVIDER" != "github" ] && [ "$PROVIDER" != "github-api" ] && [ "$PROVIDER" != "gitlab" ] && [ "$PROVIDER" != "azure" ]; then

@@ -2297,6 +2297,9 @@ _claude_perm_build() {
   case "$ROLE" in
     developer) _rules+=(Edit Write "Bash(git:*)") ;;
     docs) _rules+=(Edit Write) ;;
+    # The designer (#1659) writes only under .talos/ (the mock, the diagram sources, a
+    # section over 6 KB) and serves .talos/design over local HTTP for its browser.
+    designer) _rules+=("Write(.talos/**)" "Bash(python3 -m http.server:*)") ;;
   esac
   case "$ROLE" in
     developer | qa | validator)

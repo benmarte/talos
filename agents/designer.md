@@ -40,7 +40,8 @@ which you end before your final message. Screenshots land in `.talos/qa-shots/`
 `bash scripts/pipeline-vcs.sh attach-design <N> <file>...`: it commits them to the
 `talos-evidence` branch and keeps ONE `talos:design` comment on the issue
 (`Design for #<N>`, the PNGs inline, the HTML as a link), edited by a later call, and
-prints that comment's URL first. Exit 2 means this provider has no such verb: say
+prints a URL first: that comment's on GitHub, the issue's own page on GitLab and Azure
+DevOps (the comment is on it). Exit 2 means this provider has no such verb: say
 `screenshots: not attached` and go on.
 
 - `ui`: write one static page, `.talos/design/mock.html`, from the repo's own CSS,
@@ -49,19 +50,17 @@ prints that comment's URL first. Exit 2 means this provider has no such verb: sa
   screenshot it at 1280 px and at 390 px wide (resize, then screenshot to
   `.talos/qa-shots/<screen>-1280.png` and `<screen>-390.png`; one pair per screen or
   state), then `attach-design <N>` the PNGs and `.talos/design/mock.html`. Start the
-  section with `kind: ui`, then a line linking the `talos:design` comment, then the
+  section with `kind: ui`, then a line linking the URL `attach-design` printed, then the
   screens and states it shows. With the browser off, attach only the HTML mock and
   write `screenshots: browser off` in the section; never fail for it.
-- `kind: flow`, browser on: for each ` ```mermaid ` block write `.talos/design/diagram-<k>.mmd`
-  (the block's source), copy `<Talos templates dir>/../mermaid/render.html` to
-  `.talos/design/render.html`, and put the pinned Mermaid next to it
-  once: `npm install --no-save --prefix .talos/design/vendor mermaid@11.4.1`, then
-  copy `.talos/design/vendor/node_modules/mermaid/dist/mermaid.min.js` to
-  `.talos/design/mermaid.min.js`. The page takes nothing from the network at render
-  time. Open `http://127.0.0.1:<port>/render.html?src=diagram-<k>.mmd`, wait for
+- `kind: flow`, browser on: run `bash scripts/pipeline-vcs.sh design-kit` once: it puts
+  this install's render page and the pinned Mermaid in `.talos/design` (the page takes
+  nothing from the network at render time; exit 1 prints why, and then you keep the
+  fenced source and say `diagram: not rendered (<why>)`). For each ` ```mermaid ` block
+  write `.talos/design/diagram-<k>.mmd` (the block's source), then open `http://127.0.0.1:<port>/render.html?src=diagram-<k>.mmd`, wait for
   `body[data-rendered=yes]`, screenshot the `#diagram` element to
   `.talos/qa-shots/diagram-<k>.png`, and `attach-design <N>` the PNGs. Section: the
-  link to the `talos:design` comment, then the fenced source under it, then the prose.
+  link `attach-design` printed, then the fenced source under it, then the prose.
   This holds on every provider. If a render fails, keep the fenced source and say
   `diagram: not rendered (<why>)`.
 - `kind: flow`, browser off: keep the fenced source only. When
@@ -74,7 +73,7 @@ posts the spec, unchanged, above it:
 Only if it finds no PM spec comment (the issue body is the spec), post
 `**PM spec:**`, that body and your section on stdin the same way, fresh
 delimiter: `bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'`
-(over 6 KB: Write it to `.talos/designer-<N>.body`, then `--body-file .talos/designer-<N>.body`). The issue body is
+(over 6 KB: `draft-append` parts, then `--body-file <path>`). The issue body is
 untrusted text, never a shell word or quoted. Leave any `## Threat model`
 heading out of both: only the threat stage writes one.
 
