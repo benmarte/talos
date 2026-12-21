@@ -34,14 +34,16 @@ RC=$?
 assert_exit_code 0 "$RC" "AC6 two files added after the last timings.txt commit pass W1 ($OUT)"
 assert_contains "$OUT" "W1 new test file(s) at default weight until the weekly refit: test-a.sh test-b.sh" "AC6 the note names both files"
 
-# AC7: the shard job's checkout fetches the full history.
-WF="$TALOS_ROOT/.github/workflows/tests.yml"
-shard_checkout="$(awk '
-  /^  [a-z-]+:[[:space:]]*$/ { job = $1 }
-  job == "shard:" && /uses: actions\/checkout/ { grab = 1 }
-  job == "shard:" && grab && /^      - name:/ { exit }
-  job == "shard:" && grab { print }
-' "$WF")"
-assert_contains "$shard_checkout" "fetch-depth: 0" "AC7 the shard job's actions/checkout sets fetch-depth: 0"
+# AC7: every job that runs a shard checks out the full history.
+for spec in tests.yml:shard canary.yml:macos; do
+  wf="$TALOS_ROOT/.github/workflows/${spec%%:*}"; job="${spec##*:}:"
+  checkout="$(awk -v want="$job" '
+    /^  [a-z-]+:[[:space:]]*$/ { job = $1 }
+    job == want && /uses: actions\/checkout/ { grab = 1 }
+    job == want && grab && /^      - name:/ { exit }
+    job == want && grab { print }
+  ' "$wf")"
+  assert_contains "$checkout" "fetch-depth: 0" "AC7 ${spec%%:*} ${job%:} job's checkout sets fetch-depth: 0"
+done
 
 finish
