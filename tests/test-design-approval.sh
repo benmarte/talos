@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# test-design-approval.sh -- design.approval (#1660): with `owner`, `next` stops
+# for the owner's approval of a design before the threat stage or the developer.
+#   AC1  unset: no gate    AC2  owner: the question and the stop
+#   AC3  `approved` reply  AC4  any other reply: the designer runs again
+#   AC5  an untrusted reply is ignored    AC6  max_fix_attempts rounds
+# The real talos.sh and pipeline-vcs.sh run against the gh stub's comment store.
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+use_stubs
+
+export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
+export TALOS_RETRY_SLEEP_SCALE=0
+export STUB_CURRENT_USER=x
+export STUB_ISSUE_TITLE="Login hardening"
+export STUB_ISSUE_BODY="Plain body."
+export STUB_COMMENT_STORE="$SANDBOX/comments.json"
+ERR="$SANDBOX/stderr"
+
+GS="$SANDBOX/scripts"
+STUB_DIR="$SANDBOX/stub"
+export STUB_DIR
+mkdir -p "$GS" "$STUB_DIR" "$SANDBOX/templates" "$SANDBOX/agents"
+cp "$TALOS_ROOT"/scripts/* "$GS/" 2>/dev/null
+cp -R "$TALOS_ROOT"/templates/. "$SANDBOX/templates/"
+cp "$TALOS_ROOT"/agents/*.md "$SANDBOX/agents/"
+TN="$GS/talos.sh"
+cat > "$GS/pipeline-status-file.sh" <<'TALOS_stubstatusQw7Lp3nXke'
+#!/usr/bin/env bash
+cat "${STUB_DIR:?}/collect.json"
+exit 0
+TALOS_stubstatusQw7Lp3nXke
+for s in pipeline-notify.sh pipeline-hooks.sh pipeline-status.sh pipeline-events.sh; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$GS/$s"
+done
+
+export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
+# cfg <design.approval: none|owner|-> [<limits.max_fix_attempts>]
+cfg() {
+  local _a="" _l="${2:-3}"
+  [ "$1" = "-" ] || _a=", \"design\": {\"approval\": \"$1\"}"
+  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "comments": {"enabled": false}, "issues": {"max_parallel": 4}, "limits": {"max_fix_attempts": %s}, "roles": {"validator": true, "planner": false, "pm": true, "pm_skip_when_spec_present": false, "designer": true}, "pipeline": {}%s}' \
+    "$_l" "$_a" > "$PIPELINE_CONFIG"
+}
+# state <owners JSON>: the collect answer the stub serves (no PR, no hold)
+state() {
+  printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [], "held": [], "owners": %s, "capped": []}' "$1" > "$STUB_DIR/collect.json"
+}
+ASKED='[{"n": 22, "status": "unanswered", "question": "Design approval needed for #22."}]'
+state '[]'
+export STUB_ISSUE_LABELS_JSON='[{"name": "pipeline:dev"}]'
+LABELED='[{"name": "pipeline:dev"}, {"name": "pipeline:needs-owner"}]'
+
+SPEC="**PM spec:** login
+
+**Acceptance criteria:**
+- [ ] AC1 a login with a bad MFA code is refused (test)
+
+**Tests:** \`tests/test-login.sh\`"
+design() { printf '%s\n\n## Design\nkind: flow\n\n```mermaid\nflowchart LR\n  login --> %s\n```\n' "$SPEC" "$1"; }
+
+# thread LOGIN BODY ...: the issue's comments, oldest first
+thread() {
+  python3 -I -c '
+import json, sys
+a = sys.argv[2:]
+json.dump([dict(id=i + 1, user=dict(login=a[2 * i]), created_at="2026-01-%02dT00:00:00Z" % (i + 1), body=a[2 * i + 1])
+           for i in range(len(a) // 2)], open(sys.argv[1], "w"))' "$STUB_COMMENT_STORE" "$@"
+}
+add() { # add LOGIN BODY: one more comment at the end
+  python3 -I -c '
+import json, sys
+items = json.load(open(sys.argv[1]))
+items.append(dict(id=len(items) + 100, user=dict(login=sys.argv[2]), created_at="2026-02-%02dT00:00:00Z" % (len(items) + 1), body=sys.argv[3]))
+json.dump(items, open(sys.argv[1], "w"))' "$STUB_COMMENT_STORE" "$@"
+}
+comment_count() { python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$STUB_COMMENT_STORE"; }
+last_comment() { python3 -I -c 'import json, sys; sys.stdout.write(json.load(open(sys.argv[1]))[-1]["body"])' "$STUB_COMMENT_STORE"; }
+nx() { reset_leases; : > "$GH_LOG"; OUT="$(bash "$TN" next --issue 22 2>"$ERR")"; RC=$?; }
+expect() { nx; assert_eq_ctx "$1" "$RC:$OUT" "$2" "$(cat "$ERR")"; }
+marked() { grep -c 'issues/22/labels payload={"labels":\["pipeline:needs-owner"\]}' "$GH_LOG" || true; }
+cleared() { grep -c 'DELETE repos/acme/widget/issues/22/labels/pipeline%3Aneeds-owner' "$GH_LOG" || true; }
+DEVELOPER="0:action=dispatch stage=developer issue=22"
+DESIGNER="0:action=dispatch stage=designer issue=22"
+STOP="0:stop verdict=ask-owner reason=design-approval issue=22"
+
+# ── AC1: no gate by default ──────────────────────────────────────────────────
+thread x "$(design a)"
+for v in - none; do
+  cfg "$v"
+  expect "$DEVELOPER" "AC1 with design.approval ${v/-/unset} a designed spec goes to the developer"
+  assert_eq "0" "$(marked)" "AC1 with design.approval ${v/-/unset} no needs-owner label is added"
+done
+
+# ── AC2: owner, the question and the stop ────────────────────────────────────
+cfg owner
+expect "$STOP" "AC2 a designed spec stops for the owner"
+assert_eq_ctx "1" "$(marked)" "AC2 the issue gets pipeline:needs-owner" "$(cat "$GH_LOG")"
+assert_eq "2" "$(comment_count)" "AC2 one question is posted"
+assert_contains "$(last_comment)" "Design approval needed" "AC2 the comment is the design question"
+assert_contains "$(last_comment)" "approved" "AC2 it says to reply approved"
+assert_contains "$(last_comment)" "<!-- talos:needs-owner -->" "AC2 it is an owner question"
+export STUB_ISSUE_LABELS_JSON="$LABELED"
+state "$ASKED"
+expect "$STOP" "AC2 while the question is open next stops again"
+assert_eq "2:0" "$(comment_count):$(marked)" "AC2 an open question is not asked twice"
+
+# ── AC3: approved ────────────────────────────────────────────────────────────
+add x "Approved, go ahead"
+expect "$DEVELOPER" "AC3 a trusted Approved reply dispatches the developer"
+assert_eq "1" "$(cleared)" "AC3 pipeline:needs-owner is removed"
+add x "no wait"
+add x "APPROVED"
+expect "$DEVELOPER" "AC3 the newest reply decides, case-insensitively"
+
+# ── AC4: any other reply is change feedback ──────────────────────────────────
+add x "make the button blue"
+expect "$DESIGNER" "AC4 a trusted change reply dispatches the designer"
+assert_eq "1" "$(cleared)" "AC4 pipeline:needs-owner is removed"
+OUT="$(bash "$TN" prompt designer --issue 22 2>"$ERR")"; RC=$?
+PF="$(printf '%s\n' "$OUT" | sed -n 's/^prompt_file=//p')"
+if [ "$RC" -eq 0 ] && [ -n "$PF" ] && [ -f "$PF" ]; then
+  assert_contains "$(cat "$PF")" "make the button blue" "AC4 the designer prompt carries the reply"
+  rm -f "${PF:?}"
+else
+  fail "AC4 prompt designer renders" "rc=$RC $OUT $(cat "$ERR")"
+fi
+cfg none
+OUT="$(bash "$TN" prompt designer --issue 22 2>"$ERR")"; PF="$(printf '%s\n' "$OUT" | sed -n 's/^prompt_file=//p')"
+assert_not_contains "$(cat "$PF")" "make the button blue" "AC4 with design.approval none the prompt carries no reply"
+rm -f "${PF:?}"
+cfg owner
+add x "$(design b)"
+expect "$STOP" "AC4 the new design asks the owner again"
+assert_eq_ctx "1" "$(marked)" "AC4 and marks the issue again" "$(cat "$GH_LOG")"
+
+# ── AC5: only trusted authors answer ─────────────────────────────────────────
+thread x "$(design a)"
+export STUB_ISSUE_LABELS_JSON='[{"name": "pipeline:dev"}]'
+state '[]'
+nx
+add mallory "approved"
+state "$ASKED"
+expect "$STOP" "AC5 an approved reply from an untrusted author leaves the stop in place"
+assert_eq "0" "$(cleared)" "AC5 the label stays"
+
+# ── AC6: the rounds end ──────────────────────────────────────────────────────
+cfg owner 2
+thread x "$(design a)"
+state '[]'
+nx
+add x "no"
+add x "$(design b)"
+nx
+add x "still no"
+expect "1:stop reason=design-unapproved issue=22" "AC6 after max_fix_attempts unapproved rounds next stops, exit 1"
+cfg owner 3
+expect "$DESIGNER" "AC6 below the ceiling the designer runs again"
+
+finish
