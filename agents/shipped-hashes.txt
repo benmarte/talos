@@ -333,3 +333,5 @@ planner edba7d64af18
 scorer 193026b1f8b5
 designer 261ed4c2ab33
 designer 1988646d7767
+developer effab30546d3
+qa 2204c9b6dd95

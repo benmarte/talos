@@ -752,7 +752,16 @@
 #                                             note), azure (a work-item comment); file exits 2
 #                                             `not implemented for provider 'file'`. Files are
 #                                             checked as attach-files does (exit 1, no call).
-#   renders-mermaid                           (#1659) Exit 0 on github, github-api and gitlab
+#   attach-design <issue> --built [--pr <n>] <file>...   (#1661) The files are the built page,
+#                                             stored at issue-<n>/design/built/<name>; the
+#                                             comment becomes a Proposed / Built table, one
+#                                             row per width (the number before the extension),
+#                                             with a `Pull request:` line when --pr is given.
+#   attach-design <issue> --merged <pr> <sha8> [--section-file <file>]   (#1661) No file:
+#                                             adds one `Built in PR #<pr> (<sha8>)` line to
+#                                             the comment (nothing when it has it), posting the
+#                                             comment with the section first when there is none.
+#   renders-mermaid                          (#1659) Exit 0 on github, github-api and gitlab
 #                                             (a fenced mermaid block is drawn there), 1 on
 #                                             azure and file. No provider call.
 #   design-copy <issue> <repo path>           (#1659) Copy one stylesheet, font or image of the repo
@@ -3071,7 +3080,7 @@ _vcs_shared_upsert_pr_comment() {
     echo "pipeline-vcs: upsert-pr-comment: could not read the comments of #$_uc_n; nothing posted" >&2
     exit 1
   }
-  _uc_found="$(printf '%s' "$_uc_raw" | TALOS_UPSERT_KEEP_FILES="${_ATT_MARKER:+1}" python3 -I -c "$(_vcs_shared_trust_py)"'
+  _uc_found="$(printf '%s' "$_uc_raw" | TALOS_UPSERT_KEEP_FILES="${_ATT_MARKER:+1}" TALOS_UPSERT_DESIGN="${_ATT_BUILT:+built}${_ATT_MERGED:+merged}" TALOS_UPSERT_PR_REF="${_ATT_PR_REF:-}" TALOS_UPSERT_MERGED_LINE="${_ATT_MERGED_LINE:-}" python3 -I -c "$(_vcs_shared_trust_py)"'
 import json, os, re, sys
 user, marker, path = sys.argv[1:4]
 try:
@@ -3092,6 +3101,49 @@ for c in items:
     body = norm(c.get("body"))
     if login.lower() == user.lower() and body_last_line(body) == marker:
         hit = c
+# attach-design --built / --merged (#1661): the comment shows Proposed next to Built.
+mode = os.environ.get("TALOS_UPSERT_DESIGN", "")
+old = norm(hit.get("body")) if hit else ""
+rendered = False
+if os.environ.get("TALOS_UPSERT_KEEP_FILES") and (mode or "| Proposed | Built |" in old):
+    rendered = True
+    if mode == "merged":
+        # One `Built in PR #<pr> (<sha8>)` line; a comment that has it is left alone.
+        line = os.environ["TALOS_UPSERT_MERGED_LINE"]
+        if hit:
+            if line in old.split("\n"):
+                new = old
+            else:
+                new = (old[:old.rindex(marker)] if marker in old else old).rstrip("\n") + "\n\n" + line + "\n\n" + marker
+    else:
+        ent = re.compile(r"(!?)\[([^\]]*)\]\(([^)\s]*)\)")
+        def entries(text):
+            out = {}
+            for m in ent.finditer(text):
+                if "/design/" in m.group(3):
+                    out[("/design/built/" in m.group(3), m.group(2))] = (m.group(1), m.group(3))
+            return out
+        have = entries(old)
+        have.update(entries(new))
+        def width(n):
+            m = re.search(r"([0-9]{2,4})(?=\.[A-Za-z0-9]+$)", n)
+            return m.group(1) if m else n
+        cells, loose = {}, []
+        for (built, n), (bang, url) in have.items():
+            if bang:
+                cells.setdefault(width(n), {})["b" if built else "p"] = "![%s](%s)" % (n, url)
+            else:
+                loose.append("- [%s](%s)" % (n, url))
+        keys = sorted(cells, key=lambda k: (0, -int(k)) if k.isdigit() else (1, k))
+        rows = ["| Width | Proposed | Built |", "| --- | --- | --- |"]
+        for k in keys:
+            rows.append("| %s | %s | %s |" % (k + " px" if k.isdigit() else k, cells[k].get("p", "-"), cells[k].get("b", "-")))
+        pr = os.environ.get("TALOS_UPSERT_PR_REF") or (re.search(r"^Pull request: (.+)$", old, re.M) or [None, ""])[1]
+        tail = [l for l in old.split("\n") if re.fullmatch(r"Built in PR #[0-9]+ \([0-9a-f]{8}\)", l)]
+        miss = [l for l in new.split("\n") if ": not attached (" in l]
+        blocks = [[new.split("\n")[0]], rows if keys else [], loose, ["Pull request: " + pr] if pr else [], tail, miss, [marker]]
+        new = "\n\n".join("\n".join(b) for b in blocks if b)
+    open(path, "w", encoding="utf-8").write(new)
 if hit is None:
     print("created")
 else:
@@ -3099,7 +3151,7 @@ else:
     hid = str(hit["id"])
     if not re.fullmatch(r"[0-9]+(/[0-9]+){0,2}", hid):
         sys.exit("the marker comment has no usable id")
-    if os.environ.get("TALOS_UPSERT_KEEP_FILES"):
+    if os.environ.get("TALOS_UPSERT_KEEP_FILES") and not rendered:
         # attach-design (#1659): the files an earlier round listed stay in the comment,
         # ahead of this round'\''s; a file listed again is this round'\''s.
         entry = re.compile(r"^(?:- )?!?\[([^\]]*)\]\([^)\s]*\)$")
@@ -3204,6 +3256,8 @@ _vcs_shared_attach_miss_all() {
 #   (`design`) first, and the comment is on an issue (<pr> is its number).
 _TALOS_ATTACH_BODY_FILE=""
 _ATT_HEADING="" _ATT_MARKER="" _ATT_URL_FALLBACK=""
+# attach-design --built / --merged (#1661), set by the argument check below.
+_ATT_BUILT="" _ATT_MERGED="" _ATT_MERGED_LINE="" _ATT_SECTION_FILE="" _ATT_PR_REF="" _ATT_SUB="design"
 _vcs_shared_attach_post() {
   local _ap_pr="$1" _ap_sha8="$2" _ap_manifest="$3" _ap_md _ap_mark="${_ATT_MARKER:-qa-evidence}"; shift 3
   _TALOS_ATTACH_BODY_FILE="$(mktemp)" && [ -n "$_TALOS_ATTACH_BODY_FILE" ] || {
@@ -3220,6 +3274,11 @@ _vcs_shared_attach_post() {
         *) printf '\n- %s\n' "$_ap_md" ;;
       esac
     done < "$_ap_manifest"
+    # attach-design --merged (#1661): the spec's design section, then the one line.
+    if [ -n "${_ATT_MERGED:-}" ]; then
+      [ ! -s "${_ATT_SECTION_FILE:-/dev/null}" ] || printf '\n%s\n' "$(cat "$_ATT_SECTION_FILE")"
+      printf '\n%s\n' "$_ATT_MERGED_LINE"
+    fi
     printf '\n<!-- talos:%s -->' "$_ap_mark"
   } > "$_TALOS_ATTACH_BODY_FILE"
   _check_body_caps "$(cat "$_TALOS_ATTACH_BODY_FILE")"
@@ -6719,6 +6778,11 @@ _gh_attach_design() {
   fi
   _ad_manifest="$(mktemp)" && [ -n "$_ad_manifest" ] || { echo "pipeline-vcs: attach-design: could not create a temp file; nothing posted" >&2; exit 1; }
   _talos_on_exit 'rm -f "'"$_ad_manifest"'"'
+  if [ -n "$_ATT_MERGED" ]; then  # --merged (#1661): no file, only the comment
+    _ATT_HEADING="Design for #$_ad_n" _ATT_MARKER=design
+    _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _gh_upc_read _gh_upc_write _gh_user_login
+    return
+  fi
   _AF_WHY=""
   _gh_attach_prepare || :
   _ad_root="$_AF_ROOT"
@@ -6733,7 +6797,7 @@ _gh_attach_design() {
   for _ad_f in "$@"; do
     _ad_name="${_ATT_NAMES[$_ad_i]}"
     _ad_i=$((_ad_i + 1))
-    _gh_attach_put "$_ad_f" "$_ad_name" "issue-$_ad_n/design/$_ad_name" "Design for #$_ad_n: $_ad_name" "$_ad_root" "$_ad_manifest" "$_ad_pl"
+    _gh_attach_put "$_ad_f" "$_ad_name" "issue-$_ad_n/$_ATT_SUB/$_ad_name" "Design for #$_ad_n: $_ad_name" "$_ad_root" "$_ad_manifest" "$_ad_pl"
   done
   rm -f "${_ad_pl:?}"
   _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _gh_upc_read _gh_upc_write _gh_user_login
@@ -9366,11 +9430,13 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       _talos_on_exit 'rm -f "'"$_ad_manifest"'"'
       shift
       _ATT_HEADING="Design for #$_ad_n" _ATT_MARKER=design _GL_UPC_KIND=issues
-      if _gl_attach_commit "issue-$_ad_n/design" "Design for #$_ad_n" "$@"; then
+      if [ -n "$_ATT_MERGED" ]; then  # --merged (#1661): no file, only the comment
+        _AF_ROOT=""
+      elif _gl_attach_commit "issue-$_ad_n/$_ATT_SUB" "Design for #$_ad_n" "$@"; then
         for _ad_f in "$@"; do
           _ad_name="${_ATT_NAMES[$_ad_i]}"
           _ad_i=$((_ad_i + 1))
-          _vcs_shared_attach_md "$_ad_name" "$_AF_ROOT/-/raw/$_TALOS_EVIDENCE_BRANCH/issue-$_ad_n/design/$_ad_name" >> "$_ad_manifest"
+          _vcs_shared_attach_md "$_ad_name" "$_AF_ROOT/-/raw/$_TALOS_EVIDENCE_BRANCH/issue-$_ad_n/$_ATT_SUB/$_ad_name" >> "$_ad_manifest"
         done
       else
         echo "pipeline-vcs: attach-design: could not store the files on $_TALOS_EVIDENCE_BRANCH; listed as not attached" >&2
@@ -11904,11 +11970,13 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       fi
       shift
       _AZ_TOK="$_ad_tok"
-      if _az_ev_store "$_ad_gb" "issue-$_ad_n/design" "Design for #$_ad_n" "$@"; then
+      if [ -n "$_ATT_MERGED" ]; then  # --merged (#1661): no file, only the comment
+        :
+      elif _az_ev_store "$_ad_gb" "issue-$_ad_n/$_ATT_SUB" "Design for #$_ad_n" "$@"; then
         for _ad_f in "$@"; do
           _ad_name="${_ATT_NAMES[$_ad_i]}"
           _ad_i=$((_ad_i + 1))
-          _vcs_shared_attach_md "$_ad_name" "$_ad_gb/items?path=/issue-$_ad_n/design/$_ad_name&versionDescriptor.version=$_TALOS_EVIDENCE_BRANCH&versionDescriptor.versionType=branch"'&$format=octetStream&api-version=7.1' >> "$_ad_manifest"
+          _vcs_shared_attach_md "$_ad_name" "$_ad_gb/items?path=/issue-$_ad_n/$_ATT_SUB/$_ad_name&versionDescriptor.version=$_TALOS_EVIDENCE_BRANCH&versionDescriptor.versionType=branch"'&$format=octetStream&api-version=7.1' >> "$_ad_manifest"
         done
       else
         echo "pipeline-vcs: attach-design: could not store the files on $_TALOS_EVIDENCE_BRANCH (HTTP ${_AZ_ST:-none}); listed as not attached" >&2
@@ -13543,13 +13611,45 @@ if [ "$VERB" = "attach-files" ] || [ "$VERB" = "attach-design" ]; then
   _af_target=pr
   [ "$VERB" = "attach-files" ] || _af_target=issue
   _af_usage="Usage: $VERB <$_af_target> <file>..."
+  [ "$VERB" != "attach-design" ] || _af_usage="Usage: attach-design <issue> [--built [--pr <n>]] <file>... | attach-design <issue> --merged <pr> <sha8> [--section-file <file>]"
   case "${ARGS[0]-}" in
     ''|*[!0-9]*)
       echo "pipeline-vcs: $VERB: <$_af_target> must be a number (got '${ARGS[0]-}'); $_af_usage" >&2
       exit 1
       ;;
   esac
-  if [ "${#ARGS[@]}" -lt 2 ]; then
+  # (#1661) `--built [--pr <n>] <file>...`: the files are the built page, stored under
+  # design/built/ beside the comp; `--merged <pr> <sha8> [--section-file <file>]` takes
+  # no file: it adds the one `Built in PR #<pr> (<sha8>)` line (and, when the issue has
+  # no design comment yet, the spec's design section) to the comment.
+  if [ "$VERB" = "attach-design" ] && [ "${ARGS[1]-}" = "--built" ]; then
+    _ATT_BUILT=1 _ATT_SUB="design/built"
+    _af_n="${ARGS[0]}"
+    ARGS=("$_af_n" "${ARGS[@]:2}")
+    if [ "${ARGS[1]-}" = "--pr" ]; then
+      case "${ARGS[2]-}" in ''|*[!0-9]*) echo "pipeline-vcs: $VERB: --pr needs a number; $_af_usage" >&2; exit 1 ;; esac
+      case "$PROVIDER" in gitlab|azure) _ATT_PR_REF="!${ARGS[2]}" ;; *) _ATT_PR_REF="#${ARGS[2]}" ;; esac
+      ARGS=("$_af_n" "${ARGS[@]:3}")
+    fi
+  elif [ "$VERB" = "attach-design" ] && [ "${ARGS[1]-}" = "--merged" ]; then
+    case "${ARGS[2]-}:${ARGS[3]-}" in
+      [0-9]*:[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) : ;;
+      *) echo "pipeline-vcs: $VERB: --merged needs a PR number and an 8-character sha; $_af_usage" >&2; exit 1 ;;
+    esac
+    case "${ARGS[2]}" in *[!0-9]*) echo "pipeline-vcs: $VERB: --merged needs a PR number; $_af_usage" >&2; exit 1 ;; esac
+    _ATT_MERGED="${ARGS[2]}"
+    _ATT_MERGED_LINE="Built in PR #${ARGS[2]} (${ARGS[3]})"
+    if [ "${ARGS[4]-}" = "--section-file" ]; then
+      [ -f "${ARGS[5]-}" ] || { echo "pipeline-vcs: $VERB: --section-file '${ARGS[5]-}' is not a file; $_af_usage" >&2; exit 1; }
+      _ATT_SECTION_FILE="${ARGS[5]}"
+      [ "${#ARGS[@]}" -eq 6 ] || { echo "pipeline-vcs: $VERB: stray argument after --section-file; $_af_usage" >&2; exit 1; }
+    elif [ "${#ARGS[@]}" -ne 4 ]; then
+      echo "pipeline-vcs: $VERB: stray argument after the sha; $_af_usage" >&2
+      exit 1
+    fi
+    ARGS=("${ARGS[0]}")
+  fi
+  if [ "${#ARGS[@]}" -lt 2 ] && [ -z "$_ATT_MERGED" ]; then
     echo "pipeline-vcs: $VERB: at least one file is required; $_af_usage" >&2
     exit 1
   fi
@@ -13587,7 +13687,7 @@ for p in sys.argv[1:]:
     unset _af_bad
   fi
   while IFS= read -r _af_f; do
-    _ATT_NAMES+=("$_af_f")
+    [ -n "$_ATT_MERGED" ] || _ATT_NAMES+=("$_af_f")
   done <<EOF
 $(python3 -I -c '
 import os, re, sys

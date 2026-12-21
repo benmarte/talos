@@ -24,7 +24,7 @@ mkdir -p "$DD" "$EV" || exit 1
 for f in a-1280 a-390 b-1280 b-390; do printf '\211PNG\r\n\032\n\000\001%s' "$f" > "$EV/$f.png"; done
 export STUB_GH_FIXTURES=1
 
-github_leg curl
+github_leg curl ', "roles": {"designer": true}'
 EVD="$SANDBOX/evid"; STORE="$SANDBOX/store.json"
 mkdir -p "$EVD" || exit 1
 export STUB_EVIDENCE_DIR="$EVD" STUB_COMMENT_STORE="$STORE" STUB_CURRENT_USER=owner

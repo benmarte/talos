@@ -140,6 +140,14 @@ foreground ends QA: the final message's first line is
    screenshot without a name (saved in `.talos/qa-shots`), `Read` and cite it.
    Under `tests.e2e_journeys`, your recorded real-browser walkthrough is the
    proof for a user-facing criterion touching no declared journey.
+   **Built screenshots:** when the latest spec's `## Design` section says
+   `kind: ui` and you have `mcp__playwright` tools, screenshot the built page at
+   1280 px and 390 px (the comp's widths) and give each file a name ending in the
+   width (`built-1280.png`, `built-390.png`). Then run `bash scripts/pipeline-vcs.sh
+   attach-design <issue-n> --built --pr <PR> <file>...` (files from
+   `.talos/design-shots`): the issue's `talos:design` comment becomes a Proposed /
+   Built table. Do not fail because the page differs from the comp; fail only a
+   difference that is a real defect against a criterion.
 4. Look for missing edge-case tests and obvious regressions.
 5. A tool refusal ("requires approval", "don't ask mode") is not a block. Once
    `qa-run` printed a verdict, post it (`post-approval` or `post-verdict`)

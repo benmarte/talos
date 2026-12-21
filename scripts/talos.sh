@@ -4967,6 +4967,49 @@ for n, names, b in items:
 
 _PM_ISSUE=""
 
+# The `## Design` section of a spec on stdin (up to the next `## ` heading) when it
+# says `kind: flow`, nothing otherwise; lines holding a `<!-- talos:` marker are
+# dropped, so the section can never end or fake a Talos comment (#1661).
+_TALOS_DESIGN_SECTION_PY='
+import re, sys
+text = sys.stdin.read()
+m = re.search(r"^## Design[ \t]*$", text, re.M)
+if m:
+    rest = text[m.end():]
+    n = re.search(r"^## ", rest, re.M)
+    sec = (rest[:n.start()] if n else rest).strip()
+    if re.search(r"^[ \t]*kind:[ \t]*flow[ \t]*$", sec, re.M):
+        sys.stdout.write("\n".join(l for l in sec.split("\n") if "<!-- talos:" not in l) + "\n")
+'
+
+# _talos_design_built <pr> <issue> (#1661): a merged PR whose issue spec has a
+# `kind: flow` design leaves one `Built in PR #<pr> (<sha8>)` line in the issue's
+# `talos:design` comment (posted with the spec's section when the issue has none).
+# No `## Design` section, or `kind: ui` (QA adds its screenshots), changes nothing.
+# A repeat run finds the line and writes nothing. Non-fatal: a warn on a failed read or post.
+_talos_design_built() {
+  local _pr="$1" _n="$2" _sec="$_CFG_CACHE_DIR/design-section.md" _sha
+  # Only a repo with the designer stage on has a spec with a design: no extra read otherwise.
+  _talos_cfg_is roles.designer true || return 0
+  : > "$_sec"
+  _talos_cap _vcs view-issue "$_n" --spec
+  if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" <<< "$_OUT" 2>/dev/null > "$_CFG_CACHE_DIR/design-spec.md"; then
+    _talos_warn comments-unreadable "issue=$_n"
+    return 0
+  fi
+  python3 -I -c "$_TALOS_DESIGN_SECTION_PY" < "$_CFG_CACHE_DIR/design-spec.md" > "$_sec" 2>/dev/null || :
+  [ -s "$_sec" ] || return 0
+  _talos_cap _vcs pr-head "$_pr"
+  _sha="${_OUT:0:8}"
+  if [ "$_RC" -ne 0 ] || ! [[ "$_sha" =~ ^[0-9a-f]{8}$ ]]; then
+    _talos_warn comment-failed "issue=$_n"
+    return 0
+  fi
+  _talos_cap _vcs attach-design "$_n" --merged "$_pr" "$_sha" --section-file "$_sec"
+  [ "$_RC" -eq 0 ] || _talos_warn comment-failed "issue=$_n"
+  return 0
+}
+
 # _talos_warn <reason> [key=value]: a non-fatal item that did not go through.
 _talos_warn() { _talos_emit warn "reason=$1${2:+ $2}"; }
 
@@ -5234,6 +5277,7 @@ _talos_post_merge_run() {
       ;;
   esac
   _talos_emit recorded "$([ "$_rec" -eq 1 ] && echo yes || echo no)"
+  _talos_design_built "$_pr" "$_n"
 
   # A failed close (#1629) is not Done: on Azure the board move is the State, and
   # a Done item drops out of list-issues, so no heal would retry it.

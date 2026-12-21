@@ -146,7 +146,9 @@ Workflow (do ALL of it — the publish step is not optional):
    commands run and their result, one line each: red, green, any e2e;
    no pasted output), `How to revert` ("revert the squash commit", or the extra
    steps a revert needs: a config key to unset, a migration, a data change, a
-   flag to turn off; the two together under about ten lines) and the closing
+   flag to turn off; the two together under about ten lines), a `Design:` line
+   linking the issue's `talos:design` comment when `read-comments <N>` shows one
+   (its `html_url`; leave the line out when there is none) and the closing
    line (`Closes #<N>`, or `Part of #<N>` for all but the last PR on
    multi-PR issues; a batch lead also closes each member:
    `pipeline-vcs.sh batch-members <N>`). A regression fix gets `**Regresses:** #<pr>` on its own
@@ -176,6 +178,8 @@ Workflow (do ALL of it — the publish step is not optional):
    - <command> — <result>
 
    How to revert: <revert the squash commit | the extra steps>
+
+   Design: <link to the issue's `talos:design` comment>
 
    Closes #<N>
    ```
