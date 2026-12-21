@@ -164,6 +164,16 @@ assert_eq_ctx "1:2" "$(added design:review):$(comment_count)" "AC8 and is put up
 thread x "$(design a)" x "$(review 1)"
 expect "$DEVELOPER" "AC10 an approved design whose labels are gone is not put up again"
 assert_eq "0" "$(added design:review)" "AC10 and gets no label"
+# the spec the threat stage posts after the approval keeps the same design: nothing goes up again
+thread x "$(design a)" x "$(review 1)" x "$(design a)
+
+## Threat model
+- a bad MFA code is refused"
+expect "$DEVELOPER" "AC10 a later spec that keeps the approved design is not put up for review again"
+assert_eq_ctx "0:3" "$(added design:review):$(comment_count)" "AC10 and gets no label and no comment" "$(cat "$GH_LOG")"
+# a later spec with another design is a design nobody reviewed
+thread x "$(design a)" x "$(review 1)" x "$(design b)"
+expect "$WAIT" "AC10 a later spec with a changed design is put up for review"
 
 # ── AC11: design:changes─────────────────────────────────────────────────────
 thread x "$(design a)" x "$(review 1)" x "make the button blue" x $'**Spec check:** tests-line-refused: no file\n\nPM: post it again.' \
