@@ -123,7 +123,7 @@ e" "$(conv '<h1>a</h1><p>b</p>c<br>d<br/>e')" "AC4 block tags become newlines"
 assert_eq "x *em* y **st** z \`co\` w" "$(conv '<p>x <em>em</em> y <strong>st</strong> z <code>co</code> w</p>')" "AC4 <em> <strong> <code> become markdown"
 assert_eq 'if (a < b && c > d) { "q" '"'s'"' }' "$(conv '<pre><code>if (a &lt; b &amp;&amp; c &gt; d) { &quot;q&quot; &#39;s&#39; }</code></pre>')" \
   "AC4 <pre><code> keeps its text, entities unescaped"
-assert_eq "keep this" "$(conv '<span style="x">keep</span> <a href="http://u">this</a>')" "AC4 remaining tags are dropped"
+assert_eq "keep this [too](http://u)" "$(conv '<span style="x">keep</span> <u>this</u> <a href="http://u">too</a>')" "AC4 remaining tags are dropped, a link is kept"
 assert_eq '& < > " '"'" "$(conv '<p>&amp; &lt; &gt; &quot; &#39;</p>')" "AC4 entities are unescaped"
 
 # ── AC5: attempt marker survives raw or HTML-escaped ─────────────────────────

@@ -146,6 +146,79 @@ out="$(bash "$CRIT" spec-usable 5 2>&1)"; rc=$?
 assert_eq "0:spec-usable: ok" "$rc:$out" "AC4 spec-usable answers ok"
 unset STUB_AZURE_STATE_DIR STUB_AZURE_POST_AUTHOR STUB_AZURE_WI_COMMENTS
 
+# #1658: a designer's mermaid block keeps its fence and indentation.
+MERMAID='```mermaid
+flowchart TD
+    subgraph s
+        a --> b
+    end
+```'
+export STUB_AZURE_STATE_DIR="$SANDBOX/state-m" STUB_AZURE_POST_AUTHOR="bot@acme.com" STUB_AZURE_WI_COMMENTS='{"comments":[]}'
+mkdir -p "$STUB_AZURE_STATE_DIR"
+( PATH="$SHIM_PY:$NO_PANDOC:$PATH"; export SHIM_PY_PRE="$NO_MARKDOWN"
+  bash "$VCS" comment-issue 5 "**PM spec:** s
+
+## Design
+$MERMAID" >/dev/null 2>&1 )
+assert_contains "$(bash "$VCS" view-issue 5 --spec 2>/dev/null | _field "d['comments'][0]['body']")" "$MERMAID" \
+  "a fenced mermaid block reads back as posted (fallback _md_to_html)"
+
+# post-design checks the section as the work item reads it back: a linked word
+# drops out of the heading there. A spec that already has its threat model keeps it.
+design() {  # $1=section -> posted with the built-in fallback converter
+  ( PATH="$SHIM_PY:$NO_PANDOC:$PATH"; export SHIM_PY_PRE="$NO_MARKDOWN"
+    printf '%s\n' "$1" | bash "$VCS" post-design 5 --body-file - >/dev/null 2>&1 )
+}
+spec_now() { bash "$VCS" view-issue 5 --spec 2>/dev/null | _field "d['comments'][0]['body']"; }
+post_spec() {  # $1=the spec comment, posted with the built-in fallback converter
+  ( PATH="$SHIM_PY:$NO_PANDOC:$PATH"; export SHIM_PY_PRE="$NO_MARKDOWN"
+    bash "$VCS" comment-issue 5 "$1" >/dev/null 2>&1 )
+}
+# A spec that names an HTML comment makes the reader unescape every line of the
+# comment: the check runs on the section under that spec, not on its own.
+post_spec $'**PM spec:** s `<!-- x -->`'
+design $'## Design\nkind: flow\n&#35;# Threat model\nNone.'
+assert_eq "1:**PM spec:** s \`<!-- x -->\`" "$?:$(spec_now | head -n 1)" "post-design refuses a heading that reads back as ## Threat model"
+assert_not_contains "$(spec_now)" "## Design" "post-design posts nothing on that refusal"
+# A carriage return inside a code block reads back as a real one (`&#13;`): the
+# read-back text is cleaned of them once, so the heading is counted and refused,
+# and `next` still sends the issue to the threat stage.
+post_spec $'**PM spec:** s\n\n- [ ] AC1 x (test)\n\n**Tests:** `tests/a.sh`'
+design $'## Design\nkind: flow\nSee `<!-- x -->` here.\n```text\n## Threat model&#13;\n```\nDrawn.'
+assert_eq "1" "$?" "CRLF a heading that reads back as ## Threat model plus a carriage return is refused"
+assert_not_contains "$(spec_now)" "## Design" "CRLF post-design posts nothing on that refusal"
+assert_contains "$(bash "$VCS" view-issue 5 --spec 2>/dev/null | python3 -I "$(dirname "$VCS")/pipeline-next.py" threat-key)" "spec-" "CRLF the threat stage still runs on the unchanged spec"
+# An invalid byte in the section must not cut the read-back short (BSD tr stops
+# at it in a UTF-8 locale) and let a heading after it through.
+post_spec $'**PM spec:** s\n\n- [ ] AC1 x (test)\n\n**Tests:** `tests/a.sh`'
+design $'## Design\nSee `<!-- x -->` here.\nkind: flow \377\n&#35;# Threat model\nNone.'
+assert_eq "1" "$?" "BYTE a heading after an invalid byte is still refused"
+assert_not_contains "$(spec_now)" "## Design" "BYTE post-design posts nothing on that refusal"
+# An unclosed `<!--` in the spec is closed by the design's own `-->` (a Mermaid
+# arrow): the reader then keeps everything between them as stored HTML, so the
+# section would read back without its heading. That is refused, nothing posted.
+post_spec $'**PM spec:** s <!-- open\n\n- [ ] AC1 x (test)\n\n**Tests:** `tests/a.sh`'
+design $'## Design\nkind: flow\n```mermaid\nflowchart TD\n    a --> b\n```\nDrawn.'
+assert_eq "1" "$?" "OPEN a section that reads back without its heading is refused"
+assert_not_contains "$(spec_now)" "## Design" "OPEN post-design posts nothing on that refusal"
+post_spec '**PM spec:** s'
+design $'## Design\nkind: flow\nDrawn.'
+assert_eq "0" "$?" "post-design posts a plain section on a work item"
+( PATH="$SHIM_PY:$NO_PANDOC:$PATH"; export SHIM_PY_PRE="$NO_MARKDOWN"
+  bash "$VCS" comment-issue 5 $'**PM spec:** s\n\n## Threat model\nNone.' >/dev/null 2>&1 )
+design $'## Design\nkind: flow\nDrawn.'
+assert_eq "0" "$?" "post-design posts on a spec that already holds a threat model"
+unset STUB_AZURE_STATE_DIR STUB_AZURE_POST_AUTHOR STUB_AZURE_WI_COMMENTS
+for _h in '<pre class="mermaid"><code>a\n    b</code></pre>' '<pre><code class="language-mermaid">a\n    b\n</code></pre>'; do
+  assert_eq $'```mermaid\na\n    b\n```' "$(conv "$(printf '%b' "$_h")")" "a mermaid <pre> from pandoc or python-markdown reads back fenced"
+done
+# A spec read back keeps its links and its table cells apart (post-design rewrites it).
+assert_eq "see [the docs](https://example.com/a?b=1&c=2) now" \
+  "$(conv '<p>see <a href="https://example.com/a?b=1&amp;c=2">the docs</a> now</p>')" "a link reads back as [text](url)"
+assert_eq "a bare anchor" "$(conv '<p>a <a name="x">bare</a> anchor</p>')" "an anchor with no href keeps its text only"
+assert_eq $'h1 | h2\nempty | 1' \
+  "$(conv '<table><thead><tr><th>h1</th><th>h2</th></tr></thead><tbody><tr><td>empty</td><td>1</td></tr></tbody></table>')" "table cells read back apart"
+
 # ── AC5/AC6: comments come back oldest first ─────────────────────────────────
 _old="$(_c 1 '<p><strong>PM spec:</strong> old spec</p>' 2026-10-14T09:00:00Z)"
 _new="$(_c 2 '<p><strong>PM spec:</strong> revised spec</p>' 2026-10-15T09:00:00Z)"

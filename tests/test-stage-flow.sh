@@ -23,7 +23,7 @@ NEXT="$TALOS_ROOT/scripts/pipeline-next.py"
 TALOS="$TALOS_ROOT/scripts/talos.sh"
 VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
 SHA="0123456789abcdef0123456789abcdef01234567"
-DEFAULT_FLOW="stages=validator,planner,pm,threat,developer,qa,docs,reviewer,security,adversarial"
+DEFAULT_FLOW="stages=validator,planner,pm,designer,threat,developer,qa,docs,reviewer,security,adversarial"
 
 cfg() { printf '%s\n' "$1" > talos.pipeline.json; }
 flow_out() { python3 -I "$NEXT" flow 2>&1; }

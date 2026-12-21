@@ -1903,7 +1903,7 @@ def _validate_budget(key, value):
 # observers (#1341): a list of objects, each an external collector the driver
 # runs around a stage (scripts/pipeline-observers.sh). An entry that cannot be
 # run is dropped with one stderr line naming its key; the rest still load.
-_OBS_ROLES = ("validator", "pm", "planner", "threat", "developer", "reviewer",
+_OBS_ROLES = ("validator", "pm", "planner", "designer", "threat", "developer", "reviewer",
               "security", "adversarial", "qa", "docs")
 
 def _validate_observers(key, value):

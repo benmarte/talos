@@ -52,6 +52,7 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
     threat-key  talos.sh done threat (#1088): a `view-issue --spec` document on
                 stdin; prints the attempt key of its latest spec while that spec
                 has no `## Threat model` line, else an empty line.
+    design-key  talos.sh done designer (#1658): the same for `## Design`.
     spec-key    talos.sh done developer and next (#1230): a `view-issue --spec`
                 document on stdin; prints `spec-` and the first 16 hex of the
                 sha256 of its latest spec comment (with none, of the issue body),
@@ -118,6 +119,8 @@ UNSUPPORTED_RE = re.compile(r'not implemented for provider|unknown verb')
 # A member of a batch (#834): one line naming its lead, the number not followed by a digit.
 BATCHED_RE = re.compile(r'^[ \t]*Batched into:[ \t]*#([0-9]+)(?![0-9])', re.M)
 THREAT_MODEL_RE = re.compile(r'^[ \t]*## Threat model[ \t]*\r?$', re.M)  # CRLF too (#1099)
+# The line that marks a spec the designer stage has been through (#1658).
+DESIGN_RE = re.compile(r'^[ \t]*## Design[ \t]*\r?$', re.M)
 APPROVALS = (('qa', 'qa:pass'), ('docs', 'docs:done'), ('reviewer', 'review:approved'),
              ('security', 'security:approved'), ('adversarial', 'adversarial:approved'))
 # The roles roles.required_when may skip (#835): qa and docs never are.
@@ -134,9 +137,9 @@ PARKED_STAGES = frozenset(('blocked', 'unverified', 'ci', 'human-merge'))
 # what order and under which conditions. Transitions stay code-evaluated (a
 # verdict routes; the flow never says how). With no declaration the flow is
 # today's order, so a repo that sets nothing routes exactly as before.
-FLOW_DEFAULT = ('validator', 'planner', 'pm', 'threat', 'developer',
+FLOW_DEFAULT = ('validator', 'planner', 'pm', 'designer', 'threat', 'developer',
                 'qa', 'docs', 'reviewer', 'security', 'adversarial')
-ISSUE_STAGES = ('validator', 'planner', 'pm', 'threat', 'developer')
+ISSUE_STAGES = ('validator', 'planner', 'pm', 'designer', 'threat', 'developer')
 PR_STAGES = ('qa', 'docs', 'reviewer', 'security', 'adversarial')
 # The gate names a stage list may never hold (the "stage after the merge gate" case).
 GATE_NAMES = frozenset(('merge', 'ready', 'ci', 'human-merge', 'blocked', 'unverified'))
@@ -1315,13 +1318,17 @@ def spec_key(d):
     return 'spec-' + hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:16]
 
 
-def threat_key(d):
-    """'' when the latest spec of a `view-issue --spec` document has its
-    `## Threat model` line. Else the attempt key of the spec that lacks it,
+def section_key(section_re, d):
+    """'' when the latest spec of a `view-issue --spec` document has the line of
+    a stage's section. Else the attempt key of the spec that lacks it,
     spec_key's (#1088)."""
-    if THREAT_MODEL_RE.search(latest_spec(d)):
+    if section_re.search(latest_spec(d)):
         return ''
     return spec_key(d)
+
+
+# `talos.sh done <stage>` asks for the key of its own section by these modes.
+SECTION_MODES = {'threat-key': THREAT_MODEL_RE, 'design-key': DESIGN_RE}
 
 
 PM_SPEC_LEAD = '**PM spec:**'
@@ -1532,6 +1539,7 @@ class Router:
         self.planner_on = 'planner' in roles
         self.validator_on = 'validator' in roles
         self.pm_on = 'pm' in roles
+        self.designer_on = 'designer' in roles
         self.walking = False
         self.docs = {}  # n -> the view-issue document, read once per walk
         # The walk's state: the pick, the cap and the waits a candidate answered.
@@ -1638,7 +1646,7 @@ class Router:
         if waiting:
             self.say('wait', reason='owner')
 
-    # ── the fix round and the threat stage ───────────────────────────────────
+    # ── the fix round and the spec stages ────────────────────────────────────
 
     def fix_round_gate(self, n):
         """The gate fix-round composition (#471, AC6), read-only: the budget guard
@@ -1665,25 +1673,19 @@ class Router:
             raise Stop('max-fix-attempts')
         raise Stop('record-failed')
 
-    def threat_ran(self, n, key):
-        """Is the latest attempt record of issue n the threat stage's run on the
-        spec of this key (#1088)? `done threat` writes it."""
+    def stage_ran(self, n, stage, key):
+        """Is the latest attempt record of issue n this stage's run on the spec
+        of this key (#1088)? `done <stage>` writes it."""
         rc, out, err = self.run_vcs('read-attempt', str(n))
         if rc != 0:
             if UNSUPPORTED_RE.search(err):
                 raise Stop('unsupported-verb:read-attempt')
             raise Stop('state-unavailable')
-        return re.search(r'^stage=threat count=[0-9]+ total=[0-9]+ key=%s$' % re.escape(key), out, re.M) is not None
+        return re.search(r'^stage=%s count=[0-9]+ total=[0-9]+ key=%s$' % (stage, re.escape(key)), out, re.M) is not None
 
-    def needs_threat(self, n):
-        """Does issue n still need its design-mode security pass (#837)? Its
-        title, body or latest PM spec names a risk area and that spec has no
-        `## Threat model` line yet. One `view-issue --spec` read, only with
-        areas configured; an unreadable issue is never guessed. A stage that
-        already ran on this spec is never dispatched on it again (#1088): that
-        stops threat-unresolved."""
-        if not self.risk_areas:
-            return False
+    def spec_document(self, n):
+        """The `view-issue --spec` document of issue n; an unreadable issue is
+        never guessed."""
         rc, out, err = self.run_vcs('view-issue', str(n), '--spec')
         if rc != 0:
             if UNSUPPORTED_RE.search(err):
@@ -1695,13 +1697,35 @@ class Router:
             raise Stop('state-unavailable')
         if not isinstance(d, dict):
             raise Stop('state-unavailable')
-        key = threat_key(d)
+        return d
+
+    def needs_design(self, n):
+        """Does issue n still need its design (#1658)? Its latest PM spec has no
+        `## Design` line. A designer that already ran on this spec is never
+        dispatched on it again: that stops design-unresolved."""
+        key = section_key(DESIGN_RE, self.spec_document(n))
+        if not key:
+            return False
+        if self.stage_ran(n, 'designer', key):
+            raise Stop('design-unresolved issue=%d' % n)
+        return True
+
+    def needs_threat(self, n):
+        """Does issue n still need its design-mode security pass (#837)? Its
+        title, body or latest PM spec names a risk area and that spec has no
+        `## Threat model` line yet. One `view-issue --spec` read, only with
+        areas configured. A stage that already ran on this spec is never
+        dispatched on it again (#1088): that stops threat-unresolved."""
+        if not self.risk_areas:
+            return False
+        d = self.spec_document(n)
+        key = section_key(THREAT_MODEL_RE, d)
         if not key:
             return False
         text = '\n'.join(x for x in (d.get('title'), d.get('body'), latest_spec(d)) if isinstance(x, str)).lower()
         if not any(a in text for a in self.risk_areas):
             return False
-        if self.threat_ran(n, key):
+        if self.stage_ran(n, 'threat', key):
             raise Stop('threat-unresolved issue=%d' % n)
         return True
 
@@ -1711,15 +1735,19 @@ class Router:
     def developer_route(self, n, labels):
         # A developer dispatch for an issue that already has an open PR is a fix
         # round: compose the gate outcome first, never dispatch past a ceiling.
-        # Without a PR, a spec that touches a risk area goes through the threat
-        # stage first (#837). The flow (#1354) may leave either stage out, or a
-        # condition may not match: routing then goes on to the next stage.
+        # Without a PR, a spec with no design goes to the designer first (#1658,
+        # roles.designer), then one that touches a risk area to the threat stage
+        # (#837). The flow (#1354) may leave any of them out, or a condition may
+        # not match: routing then goes on to the next stage.
         if self.has_open_pr(n):
             if not self.stage_allowed('developer', labels):
                 return
             self.fix_round_gate(n)
-        elif self.stage_allowed('threat', labels) and self.needs_threat(n):
-            self.say('dispatch', stage='threat', issue=n)
+        else:
+            if self.designer_on and self.stage_allowed('designer', labels) and self.needs_design(n):
+                self.say('dispatch', stage='designer', issue=n)
+            if self.stage_allowed('threat', labels) and self.needs_threat(n):
+                self.say('dispatch', stage='threat', issue=n)
         if self.stage_allowed('developer', labels):
             self.say('dispatch', stage='developer', issue=n)
 
@@ -2114,9 +2142,9 @@ def main(argv):
             return 1
         print(json.dumps({'tasks': tasks}))
         return 0
-    if mode == 'threat-key':
+    if mode in SECTION_MODES:
         d = json.load(sys.stdin)
-        print(threat_key(d))
+        print(section_key(SECTION_MODES[mode], d))
         return 0
     if mode == 'spec-key':
         try:
@@ -2186,6 +2214,12 @@ def main(argv):
         stages, when, err = resolve_flow()
         if err:
             return flow_invalid(err)
+        if opts.get('stage'):
+            # talos.sh done threat|designer (#1658): would `next` run this issue-side
+            # stage? A `view-issue` document on stdin gives the labels. Exit 3: no.
+            doc = json.load(sys.stdin)
+            labels = set(x.get('name') for x in doc.get('labels') or [] if isinstance(x, dict))
+            return 0 if opts['stage'] in stages and stage_matches(opts['stage'], labels) else 3
         print('stages=' + ','.join(stages))
         for s in stages:
             if when.get(s):
@@ -2200,7 +2234,7 @@ def main(argv):
             active = active_pr_stages(int(pr), labels, bool(opts.get('vcs')))
             print('active=' + (','.join(active) or '-'))
         return 0
-    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|spec-key|spec-markers|spec-marker-route|flow ...\n')
+    sys.stderr.write('usage: pipeline-next.py collect|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|design-key|spec-key|spec-markers|spec-marker-route|flow ...\n')
     return 2
 
 

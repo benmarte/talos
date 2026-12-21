@@ -217,6 +217,43 @@ print(json.dumps(d))
   "rest --method delete "*"/pullRequests/"*"/labels/"*)
     # list-needs-owner --clear-answered (#709): STUB_AZURE_LABEL_DELETE_FAIL=1 fails the delete.
     [ "${STUB_AZURE_LABEL_DELETE_FAIL:-}" = "1" ] && _stub_fail "TF401027: You need the Git 'PullRequestContribute' permission." ;;
+  "rest --method get "*"/workItems/"*"/comments/"*|"rest --method delete "*"/workItems/"*"/comments/"*|"rest --method patch "*"/workItems/"*"/comments/"*)
+    # One work-item comment by id (#1658): the nth POSTed body is id 900+n (the
+    # list arm below numbers them the same way). get answers it as stored, with
+    # STUB_AZURE_WI_MANGLE_FROM replaced by STUB_AZURE_WI_MANGLE_TO when set (a
+    # read-back that changes the text); delete drops it; patch replaces its text
+    # with the --body @file's. STUB_AZURE_WI_DELETE_FAIL=1 / STUB_AZURE_WI_PATCH_FAIL=1
+    # fail the delete / the edit; STUB_AZURE_WI_GET_FAIL=1 fails the read.
+    case "$args" in
+      "rest --method delete "*) [ "${STUB_AZURE_WI_DELETE_FAIL:-}" = "1" ] && _stub_fail "TF401027: You need the Work Item 'Edit' permission." ;;
+      "rest --method patch "*) [ "${STUB_AZURE_WI_PATCH_FAIL:-}" = "1" ] && _stub_fail "TF401027: You need the Work Item 'Edit' permission." ;;
+      *) [ "${STUB_AZURE_WI_GET_FAIL:-}" = "1" ] && _stub_fail "TF401232: Comment does not exist." ;;
+    esac
+    _pf=""; for _a in "$@"; do case "$_a" in @*) _pf="${_a#@}" ;; esac; done
+    _cid="${args#*/comments/}"; _cid="${_cid%%[!0-9]*}"
+    PFILE="$_pf" ID="$_cid" POSTS="${STUB_AZURE_STATE_DIR:-/nonexistent}/wi_posts" ACT="${args#rest --method }" python3 -I -c '
+import json, os, sys
+try:
+    lines = [l for l in open(os.environ["POSTS"]) if l.strip()]
+except OSError:
+    lines = []
+i = int(os.environ["ID"]) - 900
+if not 0 <= i < len(lines):
+    sys.exit(1)
+if os.environ["ACT"].startswith("delete"):
+    del lines[i]
+    open(os.environ["POSTS"], "w").write("".join(lines))
+elif os.environ["ACT"].startswith("patch"):
+    lines[i] = json.dumps({"text": json.load(open(os.environ["PFILE"]))["text"]}) + "\n"
+    open(os.environ["POSTS"], "w").write("".join(lines))
+    print(json.dumps({"id": i + 900}))
+else:
+    text = json.loads(lines[i])["text"]
+    if os.environ.get("STUB_AZURE_WI_MANGLE_FROM"):
+        text = text.replace(os.environ["STUB_AZURE_WI_MANGLE_FROM"], os.environ.get("STUB_AZURE_WI_MANGLE_TO", ""))
+    print(json.dumps({"id": i + 900, "text": text}))
+' || _stub_fail "TF401232: Comment does not exist."
+    exit 0 ;;
   "rest --method get "*"/workItems/"*"/comments"*)
     # Attempt verbs (#685): work-item comments. STUB_AZURE_WI_COMMENTS_PAGE_<tok>
     # is the raw REST body ({"comments": [...], "continuationToken": ...}) for
@@ -255,6 +292,8 @@ print(json.dumps(d))
     [ "${STUB_AZURE_WI_POST_FAIL:-}" = "1" ] && _stub_fail "TF401027: You need the Work Item 'Edit' permission."
     # Attempt verbs (#685): with STUB_AZURE_STATE_DIR set, record the write.
     if [ -n "${STUB_AZURE_STATE_DIR:-}" ]; then
+      # The new comment's id (#1658), numbered as the list arm above does.
+      _new_id=$((900 + $( (cat "$STUB_AZURE_STATE_DIR/wi_posts" 2>/dev/null || true) | grep -c . || true)))
       for _a in "$@"; do
         case "$_a" in
           @*) [ -f "${_a#@}" ] || continue
@@ -262,7 +301,7 @@ print(json.dumps(d))
               { cat "${_a#@}"; printf '\n'; } >> "$STUB_AZURE_STATE_DIR/wi_posts" ;;
         esac
       done
-      printf '{}\n'; exit 0
+      printf '{"id": %s}\n' "$_new_id"; exit 0
     fi ;;
   "rest --method get "*"/_apis/projects/"*"/teams?"*)
     # Board column resolution (#732): the project's teams. STUB_AZURE_TEAMS is

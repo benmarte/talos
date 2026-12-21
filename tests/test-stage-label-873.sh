@@ -65,13 +65,13 @@ assert_contains "$(cat "$TALOS_ROOT/docs/reference.md")" '| `board.stage_label` 
   "AC1 the generated config table in docs/reference.md has the row"
 
 # ── AC2 the contract ───────────────────────────────────────────────────────────
-ROLES8="validator pm developer reviewer security adversarial docs qa"
+ROLES9="validator pm designer developer reviewer security adversarial docs qa"
 (
   . "$TALOS_ROOT/scripts/pipeline-contract.sh"
   [ -n "${TALOS_STAGE_MARKER_LABELS+x}" ] || { echo "AC2 no TALOS_STAGE_MARKER_LABELS in pipeline-contract.sh" >&2; exit 1; }
   entries=("${TALOS_STAGE_MARKER_LABELS[@]}")
-  [ "${#entries[@]}" -eq 8 ] || { echo "AC2 want 8 entries, got ${#entries[@]}" >&2; exit 1; }
-  for r in $ROLES8; do
+  [ "${#entries[@]}" -eq 9 ] || { echo "AC2 want 9 entries, got ${#entries[@]}" >&2; exit 1; }
+  for r in $ROLES9; do
     found=0
     for e in "${entries[@]}"; do [ "${e%%|*}" = "talos:stage:$r" ] && found=1; done
     [ "$found" -eq 1 ] || { echo "AC2 missing talos:stage:$r" >&2; exit 1; }
@@ -81,16 +81,16 @@ ROLES8="validator pm developer reviewer security adversarial docs qa"
     case "${e%%|*}" in talos:stage:*) echo "AC2 routing array holds ${e%%|*}" >&2; exit 1 ;; esac
   done
 )
-assert_eq "0" "$?" "AC2 eight marker labels in their own array, within limits, outside TALOS_STAGE_LABELS/TALOS_APPROVAL_LABELS"
+assert_eq "0" "$?" "AC2 nine marker labels in their own array, within limits, outside TALOS_STAGE_LABELS/TALOS_APPROVAL_LABELS"
 : > "$GH_LOG"
 bash "$TALOS_ROOT/scripts/bootstrap-labels.sh" acme/widget >"$SANDBOX/bl.out" 2>&1
-for r in $ROLES8; do
+for r in $ROLES9; do
   assert_contains "$(cat "$SANDBOX/bl.out" "$GH_LOG")" "talos:stage:$r" "AC2 bootstrap-labels creates talos:stage:$r"
 done
 
 # ── AC3 one marker per stage start, on the issue only ──────────────────────────
 cfg_on
-for r in $ROLES8; do
+for r in $ROLES9; do
   : > "$GH_LOG"
   case "$r" in reviewer | security | adversarial | docs | qa) set -- --pr "$PR" ;; *) set -- ;; esac
   prompt_run "$r" "$@"
