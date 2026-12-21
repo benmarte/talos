@@ -2267,10 +2267,13 @@ _talos_owner_answered() {
 # talos:approval or talos:reviewed marker of a trusted author) is not on the
 # head, or that has none, ends the gate: `verdict=review-first stage=<role>`,
 # the first in review order, with no attempt recorded and no label touched.
-# A read that fails is `warn reason=review-check-failed` and the round runs.
+# A read that fails is `warn reason=review-check-failed` and the round runs; so
+# do comments off or no header (no review posts a marker then), as the
+# same-area check does.
 _talos_gate_review_first() {
   local _stage="$1" _pr="$2" _head _labels _verdicts _r
   case "$_stage" in reviewer | security | adversarial) ;; *) return 0 ;; esac
+  { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$(cfg comments.header)" ]; } || return 0
   _talos_cap _vcs pr-head "$_pr"
   { [ "$_RC" -eq 0 ] && [[ "$_OUT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; } || { _talos_emit warn "reason=review-check-failed"; return 0; }
   _head="$_OUT"

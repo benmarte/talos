@@ -130,4 +130,17 @@ assert_eq "1" "$(jc '^agent adversarial$')" "AC6 the run dispatches the adversar
 assert_contains "$OUT" "reason=dispatch-failed" "AC6 the failed dispatch stops the run dispatch-failed"
 assert_eq "0" "$(jc 'record-attempt')" "AC6 the failed review dispatch records no attempt"
 
+# ── comments off or no header: no marker can exist, so the gate runs no review top-up ─
+# The gate itself: a draft review batch reaches it with comments off.
+gate() { (cd "$SANDBOX" && bash "$GC/talos.sh" gate fix-round 9 security --pr 12 </dev/null 2>"$ERR"); }
+fixture ""
+{ cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; } | thread
+assert_contains "$(gate)" "verdict=review-first" "AC1 comments on: the gate sends the missing review first" "$(cat "$ERR")"
+for CFGEDIT in 's/"enabled": true/"enabled": false/' 's/"header": "[^"]*"/"header": ""/'; do
+  fixture ""
+  { cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; } | thread
+  sed -i.bak "$CFGEDIT" "$SANDBOX/talos.pipeline.json"
+  assert_not_contains "$(gate)" "review-first" "AC3 comments off or no header ($CFGEDIT): no review top-up" "$(cat "$ERR")"
+done
+
 finish
