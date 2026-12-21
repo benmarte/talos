@@ -53,6 +53,10 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 stdin; prints the attempt key of its latest spec while that spec
                 has no `## Threat model` line, else an empty line.
     design-key  talos.sh done designer (#1658): the same for `## Design`.
+    design-hash, design-cut, design-notice
+                design.approval: owner (#1660): the hash of a `view-issue
+                --spec` document's design; a spec's text on stdin without its old
+                design; the one "too late" comment on an issue whose PR is open.
     spec-key    talos.sh done developer and next (#1230): a `view-issue --spec`
                 document on stdin; prints `spec-` and the first 16 hex of the
                 sha256 of its latest spec comment (with none, of the issue body),
@@ -1612,6 +1616,7 @@ class Router:
         self.walking = False
         self.docs = {}  # n -> the view-issue document, read once per walk
         self.specs = {}  # n -> the view-issue --spec document, likewise
+        self.states = {}  # n -> where its design stands (design-feedback)
         # The walk's state: the pick, the cap and the waits a candidate answered.
         self.inflight = []
         self.flight = set()
@@ -1861,7 +1866,10 @@ class Router:
 
     def design_state(self, n):
         """`design-feedback` of issue n. An unreadable answer makes it wait, and
-        so does a run that can trust no comment."""
+        so does a run that can trust no comment. Read once per pass: every write of
+        the gate is followed by an answer."""
+        if n in self.states:
+            return self.states[n]
         rc, out, err = self.run_vcs('design-feedback', str(n))
         if rc != 0 and UNSUPPORTED_RE.search(err):
             raise Stop('unsupported-verb:design-feedback')
@@ -1870,6 +1878,7 @@ class Router:
             if (all(isinstance(d[k], bool) for k in ('trusted', 'approved', 'noticed'))
                     and all(isinstance(d[k], str) for k in ('hash', 'review'))
                     and all(isinstance(d[k], int) for k in ('redesigns', 'extra')) and d['trusted']):
+                self.states[n] = d
                 return d
         except (ValueError, KeyError, TypeError):
             pass
@@ -2204,7 +2213,8 @@ class Router:
 
 def issue_side(data, o):
     """Options o (--name value): vcs budget issue roles label-filter skip-labels
-    max-parallel pm-skip risk-areas leased. Read verbs only, unbounded (no deadline)."""
+    max-parallel pm-skip risk-areas design-approval max-rounds leased. Writes only
+    under design.approval: owner; unbounded (no deadline)."""
     Router(data, o).run()
 
 
