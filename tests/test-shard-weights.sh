@@ -7,12 +7,14 @@
 # can look balanced while one shard runs for minutes longer than its siblings
 # (and passes the 600 s foreground cap on verify.timeout_ms). Two guards:
 #   W1 every tests/test-*.sh has a numeric entry in tests/timings.txt, unless the
-#       file is new: absent at the base ref (origin/main, or origin/$GITHUB_BASE_REF
-#       on a pull request; a CI pull request checkout without that ref uses HEAD^1,
-#       the merge commit's base parent). A new file passes with a note and runs at
-#       the default weight until the weekly `timings` workflow refits the table and
-#       opens its PR (#1679). A file the base ref has, or a base ref that cannot be
-#       read, still fails;
+#       file is new: absent at the last commit that changed tests/timings.txt
+#       (`git log -1 -- tests/timings.txt`). A new file passes with a note and runs
+#       at the default weight until the weekly `timings` workflow adds its measured
+#       line and opens the refit PR (#1679). A file that commit had, or history
+#       that cannot be read (not a git checkout, or a shallow clone with no commit
+#       for tests/timings.txt), still fails. Only the checkout's own history is
+#       read, never a base ref, so a PR, a merge-queue candidate holding several
+#       PRs, the push to main and a local run all answer alike;
 #   W2 the heaviest shard, by summed weight, stays under SHARD_WEIGHT_BOUND for
 #       the shard count that talos.pipeline.json verify.commands uses.
 # Refresh the table with `bash tests/update-timings.sh`; then set the bound to
@@ -32,18 +34,15 @@ SHARD_WEIGHT_BOUND=3720
 TIMINGS="$TALOS_ROOT/tests/timings.txt"
 REAL_RUN_TESTS="$TALOS_ROOT/tests/run-tests.sh"
 
-# ── W1: every test file has a numeric entry, unless it is new at the base ref ─
-# BASE_FILES lists the base ref's tests/ files; empty when the base ref cannot be
-# read, and then no file counts as new.
-BASE_REF="origin/${GITHUB_BASE_REF:-main}"
-if ! git -C "$TALOS_ROOT" rev-parse --verify -q "${BASE_REF}^{commit}" >/dev/null 2>&1 \
-  && [ -n "${GITHUB_BASE_REF:-}" ] \
-  && git -C "$TALOS_ROOT" rev-parse --verify -q "HEAD^1^{commit}" >/dev/null 2>&1; then
-  BASE_REF="HEAD^1"   # a CI pull request checkout: the merge commit's base parent
-fi
+# ── W1: every test file has a numeric entry, unless it is new since the last refit ─
+# BASE_FILES lists tests/ at the last commit that changed tests/timings.txt; empty
+# when that commit cannot be found, and then no file counts as new.
 BASE_FILES=""
-if git -C "$TALOS_ROOT" rev-parse --verify -q "${BASE_REF}^{commit}" >/dev/null 2>&1; then
-  BASE_FILES="$(git -C "$TALOS_ROOT" ls-tree --name-only "$BASE_REF" tests/ 2>/dev/null | sed 's|^tests/||')"
+if [ -e "$TALOS_ROOT/.git" ]; then
+  REFIT_COMMIT="$(git -C "$TALOS_ROOT" log -1 --format=%H -- tests/timings.txt 2>/dev/null)"
+  if [ -n "$REFIT_COMMIT" ]; then
+    BASE_FILES="$(git -C "$TALOS_ROOT" ls-tree --name-only "$REFIT_COMMIT" tests/ 2>/dev/null | sed 's|^tests/||')"
+  fi
 fi
 base_has() { grep -qxF -- "$1" <<<"$BASE_FILES"; }
 

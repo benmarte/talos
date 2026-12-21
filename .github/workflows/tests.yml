@@ -121,9 +121,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # A PR checks out the merge commit; depth 2 holds its first parent,
-          # HEAD^1, the base the PR is diffed against (#972).
-          fetch-depth: 2
+          # Full history: a PR's merge commit needs its first parent, HEAD^1, the
+          # base the PR is diffed against (#972), and test-shard-weights.sh W1 reads
+          # `git log -1 -- tests/timings.txt` to tell a new test file from one the
+          # table lost (#1679); a shallow clone has no such commit.
+          fetch-depth: 0
       - name: Install actionlint (pinned version, checksum verified)
         run: |
           base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"

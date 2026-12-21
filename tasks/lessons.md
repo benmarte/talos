@@ -247,7 +247,7 @@ Three ideas taken from an agent-fleet guide (done-in-one-line per stage, per-rol
 ## 2026-11-15: a Linux-limit test that only ran on macOS
 
 - **A test for a Linux-only limit must run on Linux before it is called verified.** For #920 (E2BIG past 128 KiB) I wrote `tests/test-view-issue-large-comments.sh` with a python3 shim that applies the limit, saw it pass on macOS and fail against main, and pushed it. On CI the fixture writer itself passed the 140 KB string as an argument to python and hit the real E2BIG, so the test failed. Run such tests in `docker run --rm -v <repo>:/repo:ro -w /repo python:3-slim bash tests/<file>` before pushing, and build large fixtures inside the interpreter, never via argv.
-- **A new test file needs no `tests/timings.txt` line** (#1679): `test-shard-weights.sh` W1 passes a file absent at the base ref with a note and it runs at the default weight until the weekly `timings` workflow's refit PR adds the line. A file the base ref already has and the table lacks still fails W1.
+- **A new test file needs no `tests/timings.txt` line** (#1679): `test-shard-weights.sh` W1 passes a file added after the last commit that changed `tests/timings.txt` with a note and it runs at the default weight until the weekly `timings` workflow's refit PR adds the line. A file that commit already had and the table lacks still fails W1.
 - **Approve a fork PR's CI runs only after reading every changed file**, and check no workflow file is in `gh pr diff <n> --name-only`.
 
 ## 2026-12-09: #1288 fix round — guard sweeps must cover the whole list

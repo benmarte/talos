@@ -29,9 +29,9 @@
 # current weight. Timings drift slowly; refresh when a shard's CI time visibly
 # outgrows its siblings. A file that is missing from the table (a new test) still
 # runs at a fixed default weight, and tests/test-shard-weights.sh passes it with
-# a note while the file is new at the base ref; the weekly timings workflow
-# (--from-ci) writes its measured line and opens the refit PR (#1679). A file the
-# base ref already has needs its line: run this script and commit the result. The
+# a note while the file is newer than the last commit that changed the table; the
+# weekly timings workflow (--from-ci) writes its measured line and opens the refit
+# PR (#1679). An older file needs its line: run this script and commit the result. The
 # same test caps the heaviest shard's summed weight (SHARD_WEIGHT_BOUND): after a
 # refresh, set it to the new heaviest shard rounded up by about 10%.
 # A suite is too long for one foreground command (verify.timeout_ms 600000), so
