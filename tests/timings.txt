@@ -16,6 +16,7 @@
 101 test-assign-pr-775.sh
 4 test-assignee-trim.sh
 17 test-assignee-verbs.sh
+30 test-attach-design.sh
 38 test-attach-files-776.sh
 51 test-attach-nonfatal-811.sh
 62 test-attempt-counting.sh
@@ -137,6 +138,7 @@
 12 test-dashboard-live-update.sh
 25 test-dashboard-port-setting.sh
 40 test-dashboard-redesign.sh
+15 test-design-copy.sh
 5 test-design-reply-fix-round.sh
 20 test-designer-stage.sh
 96 test-dev-checklist-831.sh
@@ -316,6 +318,7 @@
 48 test-prompt-cache-ttl.sh
 82 test-prompt-embed-change.sh
 0 test-prompt-rules.sh
+15 test-provider-quota-json.sh
 21 test-provider-quota-wait.sh
 15 test-providers.sh
 16 test-python-safe-path.sh

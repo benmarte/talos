@@ -141,8 +141,8 @@
 #                       dontAsk | plan; unset (default) passes no --permission-mode.
 #                       Role-first like the list. An explicit opt-in: see the risk note in
 #                       docs/reference.md (issue text is untrusted input).
-#   qa.browser          (#1095) off (default) | playwright: the claude runner's qa and
-#                       developer stages get --mcp-config
+#   qa.browser          (#1095) off (default) | playwright: the claude runner's qa,
+#                       developer and designer (#1659) stages get --mcp-config
 #                       <talos>/templates/mcp/playwright.json (unless the repo's
 #                       .mcp.json defines `playwright`) and the mcp__playwright rule.
 #   agents.capture_usage  (#420) bool, default true. Records each attempt's token
@@ -1152,20 +1152,28 @@ fi
 # credit-balance shape is NOT captured from a real run for that pool (the plan's
 # monthly API credits); if the real text differs, an exhausted pool stays `task`
 # and the stage fails as it does today, it never switches silently.
+# _cls_window <file>...: the text the classifier and _quota_reset_s read: the
+# last 20 lines (at most 64 KB) of each file, then (#1677) the strings Claude
+# Code meant to show from each line of it that is a JSON object (or an array of
+# objects) with "type":"result": its `result` string and each string of its
+# `errors` array, one per line with newlines folded to spaces, so a line-anchored
+# pattern is anchored to the start of that string and nowhere else. One Python
+# reader (pipeline-window.py): bytes decoded with errors="replace", lines split on
+# "\n" only, so no locale and no byte value cuts the read short.
+_cls_window() {
+  python3 -I "$SCRIPT_DIR/pipeline-window.py" window "$@" 2>/dev/null || :
+}
+
 CLASS="" CLASS_DETAIL=""
 _classify_exit() {
-  local _runner="$1" _rc="$2" _f _txt=""
+  local _runner="$1" _rc="$2" _txt=""
   shift 2
   CLASS="task"; CLASS_DETAIL=""
   case "$_rc" in
     0) CLASS="ok"; return 0 ;;
     75) CLASS="provider"; CLASS_DETAIL="exit75"; return 0 ;;
   esac
-  for _f in "$@"; do
-    [ -r "$_f" ] || continue
-    _txt="$_txt$(tail -n 20 "$_f" 2>/dev/null | tail -c 65536 | tr -d '\000')
-"
-  done
+  _txt="$(_cls_window "$@")"
   _cls_has() { LC_ALL=C grep -Eq "$1" <<<"$_txt"; }
   # #540: a stage that hit agents.stage_timeout_s (rc 124 AND the reason line
   # _tmo prints) is a task failure whatever else the runner printed before it
@@ -1209,13 +1217,7 @@ _classify_exit() {
 # them inside _run_stage); the end-of-script quota block reads the global.
 _QUOTA_RESET_S=""
 _quota_reset_s() {
-  local _f _txt=""
-  for _f in "$@"; do
-    [ -r "$_f" ] || continue
-    _txt="$_txt$(tail -n 20 "$_f" 2>/dev/null | tail -c 65536 | tr -d '\000')
-"
-  done
-  printf '%s\n' "$_txt" | python3 -I -c '
+  _cls_window "$@" | python3 -I -c '
 import datetime, re, sys
 m = re.search(r"(?i)\bresets\s+(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap])m\b", sys.stdin.read())
 if not m:
@@ -1228,6 +1230,25 @@ t = now.replace(hour=h, minute=mi, second=0, microsecond=0)
 if t <= now: t += datetime.timedelta(days=1)
 print(min(86400, max(1, int((t - now).total_seconds()))))
 ' 2>/dev/null || printf '900'
+}
+
+# _keep_failed <runner> <err-file> <out-file> (#1677): a claude attempt that
+# ended `task` with a non-zero exit keeps the last 64 KB of its stderr and stdout
+# (and, for a JSON-mode attempt, the raw object) in <git common dir>/talos/
+# last-failed/<role>.out, overwritten each time and never committed, and names
+# the path on stderr for `talos.sh run` to quote. Best effort: it never fails a stage.
+_keep_failed() {
+  local _cd _d _f
+  [ "$1" = claude ] && [ "${RC:-0}" -ne 0 ] && [ "$CLASS" = task ] || return 0
+  _cd="$(git rev-parse --git-common-dir 2>/dev/null)" && [ -n "$_cd" ] || return 0
+  case "$_cd" in /*) : ;; *) _cd="$(cd "$_cd" 2>/dev/null && pwd)" || return 0 ;; esac
+  _d="$_cd/talos/last-failed"; _f="$_d/$ROLE.out"
+  ( umask 077
+    mkdir -p "$_d" || exit 1
+    { printf '== stderr ==\n'; tail -c 65536 "$2"; printf '\n== stdout ==\n'; tail -c 65536 "$3"
+      [ -z "$_FAIL_RAW" ] || printf '\n== raw claude output ==\n%s\n' "$_FAIL_RAW"
+    } >"$_f.$$" 2>/dev/null && mv "$_f.$$" "$_f" ) 2>/dev/null || return 0
+  echo "pipeline-agent: last-failed=$_f" >&2
 }
 
 # ── Provider down-tracking (#418) ─────────────────────────────────────────────
@@ -1919,7 +1940,11 @@ _usage_load() {
 }
 # _usage_finish_claude <raw-stdout-file>: print the message text (or, when the
 # output is not a usable result object, the raw stdout) and load the usage.
+_FAIL_RAW=""
 _usage_finish_claude() {
+  # #1677: a failed attempt's raw object is kept for _keep_failed (last 64 KB).
+  _FAIL_RAW=""
+  [ "${RC:-0}" -eq 0 ] || _FAIL_RAW="$(python3 -I "$SCRIPT_DIR/pipeline-window.py" tail "$1" 2>/dev/null)"
   if _usage_py claude "$1" "$_UDIR/usage.kv" >"$_UDIR/text"; then
     cat "$_UDIR/text"
     _usage_load "$_UDIR/usage.kv"
@@ -2172,12 +2197,12 @@ EOF
 
 # ── Browser (#1095) ───────────────────────────────────────────────────────────
 # `--setting-sources project` loads no user-level MCP server, so a stage has no
-# browser of its own. With qa.browser: playwright the qa and developer stages get
+# browser of its own. With qa.browser: playwright the qa, developer and designer (#1659) stages get
 # Talos's pinned config (templates/mcp/playwright.json) and the mcp__playwright
 # rule. A repo whose .mcp.json defines `playwright` keeps its own server: the
 # rule only, no second server.
 _cp_browser_wanted() {
-  case "$ROLE" in developer | qa) ;; *) return 1 ;; esac
+  case "$ROLE" in developer | qa | designer) ;; *) return 1 ;; esac
   [ "$(cfg qa.browser)" = playwright ]
 }
 # _cp_repo_playwright: the stage cwd's or the repo root's .mcp.json defines it.
@@ -2195,12 +2220,14 @@ sys.exit(0 if "playwright" in json.load(open(sys.argv[1]))["mcpServers"] else 1)
 # --mcp-config takes several values: another flag, or the `--` before the prompt,
 # always follows it in the dispatch.
 _cp_browser_config() {
-  local _f
+  local _f _n=playwright.json
   ! _cp_repo_playwright || return 0
-  if _f="$(cd "$SCRIPT_DIR/../templates/mcp" 2>/dev/null && pwd)/playwright.json" && [ -f "$_f" ]; then
+  # The designer's screenshots go to .talos/design-shots, as QA's go to .talos/qa-shots (#1659).
+  [ "$ROLE" != designer ] || _n=playwright-design.json
+  if _f="$(cd "$SCRIPT_DIR/../templates/mcp" 2>/dev/null && pwd)/$_n" && [ -f "$_f" ]; then
     _CP_ARGS+=(--mcp-config "$_f")
   else
-    _cp_warn "qa.browser is playwright but this install has no templates/mcp/playwright.json; reinstall Talos"
+    _cp_warn "qa.browser is playwright but this install has no templates/mcp/$_n; reinstall Talos"
   fi
 }
 
@@ -2297,6 +2324,12 @@ _claude_perm_build() {
   case "$ROLE" in
     developer) _rules+=(Edit Write "Bash(git:*)") ;;
     docs) _rules+=(Edit Write) ;;
+    # The designer (#1659) has no Write or Edit rule, not even a path-scoped one (Claude
+    # Code matches no write against `Write(path)`): it saves files as QA does, through
+    # `pipeline-vcs.sh design-write` and the browser server's --output-dir. It serves
+    # .talos/design for its browser with `pipeline-vcs.sh design-serve <port>`, which the
+    # pipeline-vcs.sh rule above already allows. It gets no python3 rule: http.server keeps the
+    # last of a repeated --directory, so a rule that lets words follow serves any folder.
   esac
   case "$ROLE" in
     developer | qa | validator)
@@ -2696,14 +2729,16 @@ _run_stage() {
   local _snap _wl_ok=true
   _CR_POOL="" _CR_CLASSIFIED=""
   [ "$1" != "claude" ] || _cr_load
-  if [ "$1" != "claude" ] || [ -z "$_CR_KEY" ]; then
+  # #1677: a claude stage with no chain is buffered and classified too, key or
+  # not, so a quota exit waits for the reset (a chain classifies its own attempts).
+  if [ "$1" != "claude" ] || { [ -z "$_CR_KEY" ] && [ "${#CHAIN[@]}" -gt 0 ]; }; then
     _run_runner "$1"
     return
   fi
   # A chain exports its own write journal; without one the stage gets its own.
   _CR_WL=""
   _CR_OUT="$(mktemp "${TMPDIR:-/tmp}/talos-cr-out.XXXXXX")" && _CR_ERR="$(mktemp "${TMPDIR:-/tmp}/talos-cr-err.XXXXXX")" \
-    && { [ "${#CHAIN[@]}" -gt 0 ] || _CR_WL="$(mktemp "${TMPDIR:-/tmp}/talos-cr-wr.XXXXXX")"; } || {
+    && { [ "${#CHAIN[@]}" -gt 0 ] || [ -z "$_CR_KEY" ] || _CR_WL="$(mktemp "${TMPDIR:-/tmp}/talos-cr-wr.XXXXXX")"; } || {
     echo "pipeline-agent: API credits: cannot create temp files (mktemp)" >&2
     RC=1; return
   }
@@ -2720,16 +2755,17 @@ _run_stage() {
   fi
   # `local` ends the stage's own journal with the stage, so no hook inherits it.
   [ -z "$_CR_WL" ] || local -x TALOS_WRITE_LOG="$_CR_WL"
-  : >"$TALOS_WRITE_LOG" 2>/dev/null || _wl_ok=false
+  [ -z "$_CR_KEY" ] || : >"$TALOS_WRITE_LOG" 2>/dev/null || _wl_ok=false
   _snap="$(git for-each-ref refs/remotes 2>/dev/null)"
-  _CR_POOL=api _CR_CLASSIFIED=1
+  _CR_CLASSIFIED=1
+  [ -z "$_CR_KEY" ] || _CR_POOL=api
   _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR"
   _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
   if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ]; then
     _QUOTA_RESET_S="$(_quota_reset_s "$_CR_ERR" "$_CR_OUT")"
   fi
   cat "$_CR_ERR" >&2
-  if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ]; then
+  if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ] && [ -n "$_CR_KEY" ]; then
     if _fo_wrote claude "$_wl_ok" "$_snap"; then
       RC=69 CLASS="refused" CLASS_DETAIL=""
       : >"$_CR_OUT"
@@ -2747,6 +2783,7 @@ _run_stage() {
       cat "$_CR_ERR" >&2
     fi
   fi
+  _keep_failed claude "$_CR_ERR" "$_CR_OUT"
   cat "$_CR_OUT"
   rm -f "$_CR_OUT" "$_CR_ERR" ${_CR_WL:+"$_CR_WL"}
 }
@@ -2820,7 +2857,10 @@ _run_chain() {
     # The classifier reads what _run_runner printed: for claude in JSON mode that
     # is the extracted message text, so its line-anchored patterns still match.
     # (#616: an attempt with API credits on was already classified by _run_stage.)
-    [ -n "$_CR_CLASSIFIED" ] || _classify_exit "$_E_RUNNER" "$RC" "$_FO_ERR" "$_FO_OUT"
+    if [ -z "$_CR_CLASSIFIED" ]; then
+      _classify_exit "$_E_RUNNER" "$RC" "$_FO_ERR" "$_FO_OUT"
+      _keep_failed "$_E_RUNNER" "$_FO_ERR" "$_FO_OUT"
+    fi
     # #1207: remember what this quota attempt's message named, while its
     # buffered output still exists (a credits attempt was classified inside
     # _run_stage, whose own files are gone; _FO_ERR/_FO_OUT carry the same
