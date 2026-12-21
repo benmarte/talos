@@ -480,7 +480,8 @@
 #                       same wait with exit 0. provider-quota, #1207: every Claude pool
 #                       is out of quota; retry_after_s is the seconds to its reset; run
 #                       ends on it with exit 0, before it dispatches when the mark is
-#                       still down. identity-unavailable, #1605: the current-user lookup
+#                       still down (run --wait-retry sleeps on it instead, #1681).
+#                       identity-unavailable, #1605: the current-user lookup
 #                       failed transiently under issues.assignee self; retry_after_s=60,
 #                       before any read; run ends on the same wait with exit 0)
 #           The draft wait is key-carrying: action=wait reason=draft pr=<M> issue=<N>
@@ -816,9 +817,13 @@
 #         doubling to 900, reset by a pass that dispatches or merges, with one
 #         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
 #         --stop` ends the sleep within a second. `next`'s waits are retried,
-#         and the driver's own base-synced and ci-pending (#1491); its other
-#         waits (provider-quota, identity-unavailable, its own rate limit, lease), ask-owner, block
-#         and failure ends stay ends.
+#         and the driver's own base-synced and ci-pending (#1491) and
+#         provider-quota (#1681: the one before a dispatch while the providers.json
+#         mark is down and the one after a stage hit the limit; the lease is
+#         released, the run sleeps its retry_after_s and goes on in a new image of
+#         itself, and the stage is dispatched again in its checkout as it left
+#         it, no attempt recorded); its other waits (identity-unavailable, its own
+#         rate limit, lease), ask-owner, block and failure ends stay ends.
 #         The other ends: `stop reason=iterations-exhausted max=<n>` (the pass
 #         cap, exit 0), `stop reason=stage-blocked role=<role>` (a stage ended
 #         `BLOCKED:`, exit 0), `stop reason=provider-failed rc=<75|69>
@@ -9225,20 +9230,24 @@ _talos_run_wait_retry() {
   done
 }
 
-# _talos_run_driver_wait <reason> <issue> <stop line> (#1491): the run's end on
-# one of the driver's own waits. Under --wait-retry a base-synced or ci-pending
-# one is not the end: the lease is released, the run sleeps with the backoff of a
-# `next` wait and goes on in a new image of this script (_talos_run_continue),
-# since the wait may sit deep inside a pass. That pass is not counted. Reads the
-# loop's _iter, _max and _issue.
+# _talos_run_driver_wait <reason> <issue> <stop line> [<retry_after_s> [<passes>]]
+# (#1491): the run's end on one of the driver's own waits. Under --wait-retry a
+# base-synced, ci-pending or provider-quota (#1681) one is not the end: the lease
+# is released (none when <issue> is empty), the run sleeps with the backoff of a
+# `next` wait (a provider-quota wait sleeps its retry_after_s) and goes on in a
+# new image of this script (_talos_run_continue), since the wait may sit deep
+# inside a pass. That pass is not counted (<passes> replaces the loop's
+# _iter - 1 for a wait before the loop's first increment), and the next pass
+# routes the stage that hit the limit again, in the checkout as it left it.
+# Reads the loop's _iter, _max and _issue.
 _talos_run_driver_wait() {
   case "${_RUN_ON_WAIT:-}:$1" in
-    retry:base-synced | retry:ci-pending)
-      _talos_lease_release "$2"
+    retry:base-synced | retry:ci-pending | retry:provider-quota)
+      [ -z "$2" ] || _talos_lease_release "$2"
       _RUN_WR_N="$_RUN_WR_PREV"
-      _talos_run_wait_retry "action=wait reason=$1"
+      _talos_run_wait_retry "action=wait reason=$1${4:+ retry_after_s=$4}"
       TALOS_RUN_WR_N="$$:$_RUN_WR_N"; export TALOS_RUN_WR_N
-      _talos_run_continue "$_max" "$((_iter - 1))" "$_issue" ;;
+      _talos_run_continue "$_max" "${5:-$((_iter - 1))}" "$_issue" ;;
   esac
   _talos_emit stop "$3"
   _talos_end
@@ -9639,9 +9648,8 @@ for ent in data.values():
         break
 ' "$_pq_file" 2>/dev/null)"
     if [ -n "$_pq_s" ]; then
-      _talos_emit stop "action=wait reason=provider-quota retry_after_s=$_pq_s"
-      _talos_flush
-      exit 0
+      # Under --wait-retry the run sleeps on the mark and goes on (#1681).
+      _talos_run_driver_wait provider-quota "" "action=wait reason=provider-quota retry_after_s=$_pq_s" "$_pq_s" "$_iter"
     fi
   fi
 
@@ -10287,9 +10295,8 @@ _talos_run_dispatch() {
     # 75/69 keeps the provider-failed stop below.
     _pq="$(sed -n '$s/^pipeline-agent: provider-quota-exhausted retry_after_s=\([0-9]\{1,\}\)$/\1/p' "$_CFG_CACHE_DIR/agent.err" 2>/dev/null)"
     if [ -n "$_pq" ]; then
-      _talos_emit stop "action=wait reason=provider-quota retry_after_s=$_pq"
-      _talos_flush
-      exit 0
+      # Under --wait-retry the run sleeps and dispatches the stage again (#1681).
+      _talos_run_driver_wait provider-quota "$_n" "action=wait reason=provider-quota retry_after_s=$_pq" "$_pq"
     fi
     case "$_AG_RC" in
       75 | 69)
