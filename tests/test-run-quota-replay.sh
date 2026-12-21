@@ -189,7 +189,7 @@ cfg_json '{"vcs": {"provider": "github"}, "agents": {"runner": "codex", "fallbac
 printf 'p' | TALOS_WAIT_RETRY=1 TALOS_ISSUE=9 STUB_CODEX_EXIT=75 STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDOUT="You've hit your limit" \
   STUB_CLAUDE_HOOK='printf "three\n" >> work.txt' bash "$TALOS_ROOT/scripts/pipeline-agent.sh" developer - >/dev/null 2>"$ERR"
 assert_eq "wip(#9): checkpoint" "$(git log -1 --format=%s)" "AC6 the last failover checkpoint is committed" "$(cat "$ERR")"
-assert_eq "" "$(remote_head)" "AC6 and not pushed"
+assert_eq "$(git rev-parse HEAD~1)" "$(remote_head)" "AC6 and not pushed"
 
 # AC15 run --stop ends the wait; the same lane is claimed again afterwards.
 fx "$DEV" "$DEV" "$END"; : > "$SANDBOX/.talos-lane-home"
