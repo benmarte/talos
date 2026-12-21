@@ -12,22 +12,17 @@ mkdir -p "$FX/tests" "$FX/scripts"
 cp "$TALOS_ROOT/tests/test-shard-weights.sh" "$TALOS_ROOT/tests/helpers.sh" "$FX/tests/"
 cp "$TALOS_ROOT/scripts/pipeline-paths.sh" "$FX/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$FX/tests/run-tests.sh"
-cat > "$FX/talos.pipeline.json" <<'TALOS_Qm4Zr8Wd1NxKe'
-{"verify": {"commands": ["bash tests/run-tests.sh --quiet --shard 1/2"]}}
-TALOS_Qm4Zr8Wd1NxKe
+printf '%s\n' '{"verify": {"commands": ["bash tests/run-tests.sh --quiet --shard 1/2"]}}' > "$FX/talos.pipeline.json"
 printf '2 test-shard-weights.sh\n' > "$FX/tests/timings.txt"
 for p in github azure gitlab; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$FX/tests/test-routing-e2e-$p.sh"
   printf '1 test-routing-e2e-%s.sh\n' "$p" >> "$FX/tests/timings.txt"
 done
 gitfx() { git -C "$FX" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
-gitfx init -q -b main
-gitfx add -A
-gitfx commit -q -m 'refit timings.txt'
+gitfx init -q -b main; gitfx add -A; gitfx commit -q -m 'refit timings.txt'
 for f in test-a.sh test-b.sh; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$FX/tests/$f"
-  gitfx add -A
-  gitfx commit -q -m "add $f"
+  gitfx add -A; gitfx commit -q -m "add $f"
 done
 OUT="$(cd "$FX" && env -u TALOS_ROOT -u GITHUB_BASE_REF -u GITHUB_EVENT_NAME bash tests/test-shard-weights.sh 2>&1)"
 RC=$?
