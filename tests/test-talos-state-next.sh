@@ -189,7 +189,7 @@ assert_eq "stop reason=usage" "$OUT" "summary: an extra argument is usage"
 # pipeline-status-file.sh runs it; the stage-of-PR tests stay in
 # tests/test-collect.sh (#550: the collect JSON, the stage table).
 assert_file_exists "$TALOS_ROOT/scripts/pipeline-next.py" "AC2: pipeline-next.py exists"
-grep -q "def next_stage(n, labels, issue_labels, enabled):" "$TALOS_ROOT/scripts/pipeline-next.py"
+grep -q "def next_stage(n, labels, issue_labels, enabled, issue=None, head=''):" "$TALOS_ROOT/scripts/pipeline-next.py"
 assert_eq "0" "$?" "AC2: the module defines next_stage"
 grep -q "pipeline-next.py" "$TALOS_ROOT/scripts/pipeline-status-file.sh"
 assert_eq "0" "$?" "AC2: pipeline-status-file.sh runs the module"

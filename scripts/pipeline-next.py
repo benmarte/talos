@@ -513,46 +513,73 @@ def conflicting(n):
 # _TALOS_FINDING_RE in talos.sh, the one the fix-round reader takes (a guard
 # test holds the two equal).
 FINDING_RE = re.compile(r'^(?:\*\*(?:[^*\n]+:\*\*\s+(?:CHANGES|FINDINGS|(?i:changes needed))\b|[^*\n]+:\s+(?:CHANGES|FINDINGS|(?i:changes needed))\b|Blocked\*\*\s+—)|#{1,6}\s+[^*\n]+:\s+(?:CHANGES|FINDINGS|(?i:changes needed))\b|(?:CHANGES|FINDINGS):[ \t]*0*[1-9])', re.M)
-APPROVAL_MARKER_RE = re.compile(r'<!--\s*talos:approval\s+sha=([0-9a-f]+)\s+role=\S+?\s*-->\Z')
+REVIEWED_MARKER_RE = re.compile(r'<!--\s*talos:reviewed\s+sha=([0-9a-f]{40}|[0-9a-f]{64})\s*-->\Z')
+# A comment that blocks the PR besides a review finding: a QA verdict that is not a pass.
+QA_FAIL_RE = re.compile(r'^\*\*QA:\*\*\s+(?:FAIL|BLOCKED)\b', re.M)
 ATTEMPT_KEY_RE = re.compile(r'\bkey=[A-Za-z0-9._]+-([0-9a-f]{40}|[0-9a-f]{64})$')
 
 
+def trusted_author(login):
+    """Is `login` a trusted comment author (markers.verify_authors,
+    markers.trusted_authors and the authenticated user, as read-attempt reads
+    them)? With the check off every author counts; with it on and no login
+    known, none does."""
+    if cfg_read('markers.verify_authors').strip().lower() in ('false', '0', 'no', 'off'):
+        return True
+    raw = cfg_read('markers.trusted_authors').strip()
+    try:
+        listed = json.loads(raw) if raw else []
+        if not isinstance(listed, list):
+            raise ValueError('not a list')
+    except ValueError:
+        listed = raw.splitlines()
+    trusted = set(str(x).strip() for x in listed if str(x).strip())
+    rc, out, _ = vcs('current-user', optional=True)
+    if rc == 0 and out.strip():
+        trusted.add(out.strip().splitlines()[0].strip())
+    return bool(login) and login in trusted
+
+
 def stale_block(n, issue, head):
-    """#1673: is the block on PR `n` a review verdict on a head older than `head`,
-    that a developer round has run past? Then it holds nothing: the review stage
-    that has no approval on `head` runs again, as for a stale approval. True only
-    when all hold: the PR's newest review verdict with a finding is followed in
-    its thread by an approval marker for `head`, and the issue's newest attempt
-    marker names a fix round gated on another head. A parked owner question, an
-    unreadable thread, no comment header and anything else is False: the block
-    stands, and the run takes the fix round as it always did. The thread is read
-    with no author check: a forged marker only sends a review to run again."""
+    """#1673: the review role whose finding set the block on PR `n`, when that
+    finding is on a head older than `head` and a developer round has run since;
+    else ''. That role's review runs again on `head`, as for a stale approval.
+    A role comes back only when all hold: the issue's newest attempt marker names
+    a fix round gated on another head; the newest blocking comment of the PR
+    thread (a review finding, a QA verdict that is not a pass, a Blocked note) is
+    a finding of a review role from a trusted author whose own
+    `talos:reviewed sha=` marker names another head. A finding with no marker, an
+    untrusted author, an unreadable thread, no comment header and anything else
+    is '': the block stands, and the run takes the fix round as it always did."""
     if cfg_read('comments.enabled').strip() != 'true':
-        return False
+        return ''
     header = cfg_read('comments.header').strip()
     if '{role}' not in header:
-        return False
+        return ''
     pre, post = header.split('{role}', 1)
-    stage = re.compile(re.escape(pre) + '(' + '|'.join(sorted(REVIEW_ROLES)) + ')' + re.escape(post))
+    stage = re.compile(re.escape(pre) + '([A-Za-z0-9_-]+)' + re.escape(post))
     rc, out, _ = vcs('read-attempt', str(issue))
     m = ATTEMPT_KEY_RE.search(out.strip().splitlines()[-1]) if rc == 0 and out.strip() else None
     if not m or m.group(1) == head:
-        return False
+        return ''
     rc, out, _ = vcs('read-comments', str(n))
     try:
-        bodies = [c['body'] for c in json.loads(out)['comments'] if isinstance(c.get('body'), str)] if rc == 0 else []
+        comments = [c for c in json.loads(out)['comments'] if isinstance(c.get('body'), str)] if rc == 0 else []
     except (ValueError, KeyError, TypeError, AttributeError):
-        return False
-    verdict = [i for i, b in enumerate(bodies)
-               if stage.fullmatch(b.lstrip().split('\n', 1)[0].strip()) and FINDING_RE.search(b)]
-    if not verdict:
-        return False
-    for b in bodies[verdict[-1] + 1:]:
-        lines = b.rstrip().split('\n')
-        am = APPROVAL_MARKER_RE.match(lines[-1].strip())
-        if am and am.group(1) == head:
-            return True
-    return False
+        return ''
+    newest = None
+    for c in comments:
+        sm = stage.fullmatch(c['body'].lstrip().split('\n', 1)[0].strip())
+        if sm and (FINDING_RE.search(c['body']) or QA_FAIL_RE.search(c['body'])):
+            newest = (sm.group(1), c)
+    if not newest or newest[0] not in REVIEW_ROLES:
+        return ''
+    role, c = newest
+    rm = REVIEWED_MARKER_RE.match(c['body'].rstrip().split('\n')[-1].strip())
+    if not rm or rm.group(1) == head:
+        return ''
+    author = c.get('author')
+    return role if trusted_author(author.get('login') if isinstance(author, dict) else None) else ''
 
 
 def next_stage(n, labels, issue_labels, enabled, issue=None, head=''):
@@ -561,13 +588,21 @@ def next_stage(n, labels, issue_labels, enabled, issue=None, head=''):
     lost (#521), means that role.
     A draft state the list-prs payload gave (`listed_draft`, #1038) is a boolean:
     no pr-is-draft read is made for it.
-    A block verdict on an older head (`stale_block`, #1673) is no block.
+    A block that is one review role's finding on an older head (`stale_block`,
+    #1673) dispatches that role's review instead.
     Fails closed (die) on a failed check-approval-sha read."""
     if BLOCKED_LABEL in labels or BLOCKED_LABEL in issue_labels:
-        if NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels \
-                or issue is None or not stale_block(n, issue, head):
+        if NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels or issue is None:
             return 'blocked'
-        labels, issue_labels = labels - {BLOCKED_LABEL}, issue_labels - {BLOCKED_LABEL}
+        role = stale_block(n, issue, head)
+        if role and opts.get('required-when') == 'yes' and enabled & REVIEW_ROLES:
+            enabled = required_enabled(n, head, enabled)
+        # Only the finding's own review role runs: its dispatch is what takes the
+        # label off. A role whose approval label is on the PR has reviewed this
+        # head already, so the block is something else and stands.
+        if role and role in enabled and stage_matches(role, labels, n) and APPROVAL_LABEL[role] not in labels:
+            return role
+        return 'blocked'
     draft = False
     if opts.get('pr-draft') == 'true':
         if isinstance(listed_draft.get(n), bool):
