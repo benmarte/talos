@@ -2290,9 +2290,10 @@ _talos_gate_review_first() {
     _talos_role_needed "$_r" "$_pr" "$_labels" || continue
     grep -qE "^verdict role=$_r kind=(approval|reviewed) sha=$_head\$" <<< "$_verdicts" && continue
     # A PR at its attempt limit is halted on purpose: no review runs for it and
-    # the gate blocks as record-attempt would. check-attempt records nothing, so
-    # the top-up pass still records no attempt.
-    _talos_cap _vcs check-attempt "$_n"
+    # the gate blocks as record-attempt would. check-attempt <stage> judges the
+    # attempt record-attempt will record for <stage> (count and total after it)
+    # and records nothing, so the top-up pass still records no attempt.
+    _talos_cap _vcs check-attempt "$_n" "$_stage" --pr "$_pr"
     [ "$_RC" -eq 0 ] || _talos_gate_attempt_refused "$_n" "$_pr" check-attempt
     _talos_emit stage "$_r"
     _talos_verdict review-first

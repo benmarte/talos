@@ -894,10 +894,13 @@
 #                                             provider exits 2 (`not implemented for
 #                                             provider`) and the collect lists the whole
 #                                             label as before.
-#   check-attempt <issue-n>                   Exit 1 (and print reason) when EITHER
+#   check-attempt <issue-n> [<stage> [--pr <pr-n>]]  Exit 1 (and print reason) when EITHER
 #                                             ceiling is already reached for the issue;
 #                                             exit 0 otherwise. Does NOT record a new
 #                                             attempt — use record-attempt for that.
+#                                             With <stage>, judges the attempt that
+#                                             `record-attempt <issue-n> <stage> [--pr <pr-n>]`
+#                                             would record next.
 #   assert-sync                               Assert the working tree is clean AND level
 #                                             with origin/<base_branch>. Exits 0 (no
 #                                             output) on success. Exits 1 with a message
@@ -4581,13 +4584,34 @@ _vcs_shared_read_attempt_run() {
   printf '%s' "$issue_data" | _vcs_shared_read_attempt
 }
 
-# _vcs_shared_check_attempt <issue-n> <read-fn>
+# _vcs_shared_check_attempt <issue-n> <read-fn> [<stage> [--pr <pr-n>]]
 #   The whole body of every provider's check-attempt once its id check and
 #   --dry-run are done: <read-fn> <issue-n> prints the verb's read-attempt
 #   answer. Exit 1 (with the reason) when either ceiling is already reached;
-#   records nothing.
+#   records nothing. With <stage> it judges the attempt `record-attempt <stage>`
+#   would record next (the count continues at the newest marker's own stage and
+#   starts at 1 at any other; the total goes up by one), so a gate can refuse
+#   before spending work that record-attempt would then refuse. With --pr too,
+#   a newest marker already keyed `<stage>-<head sha>` is a replay: record-attempt
+#   counts nothing for it, so the counts stay as recorded.
 _vcs_shared_check_attempt() {
-  local n="$1" read_fn="$2" max_stage max_total state rc
+  local n="$1" read_fn="$2" want_stage="${3:-}" pr_n="" pr_key="" pr_sha max_stage max_total state rc
+  if [ "$#" -gt 3 ]; then
+    if [ "$#" -eq 5 ] && [ "$4" = "--pr" ]; then pr_n="$5"; else
+      echo "pipeline-vcs: check-attempt: usage: check-attempt <issue-n> [<stage> [--pr <pr-n>]]" >&2
+      exit 1
+    fi
+  fi
+  case "$want_stage" in
+    *[!A-Za-z0-9._-]*) echo "pipeline-vcs: check-attempt: stage may only use letters, digits, '.', '_' and '-', got '$want_stage'" >&2; exit 1 ;;
+  esac
+  if [ -n "$pr_n" ]; then
+    pr_sha="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head "$pr_n" ${REPO:+--repo "$REPO"} 2>/dev/null)" || pr_sha=""
+    case "$pr_sha" in
+      *[!0-9a-f]* | "") echo "pipeline-vcs: check-attempt: could not resolve head SHA for PR #$pr_n" >&2; exit 1 ;;
+    esac
+    pr_key="${want_stage}-${pr_sha}"
+  fi
   max_stage="$(cfg limits.max_fix_attempts)"
   max_total="$(cfg limits.max_total_dispatches)"
   state="$("$read_fn" "$n" 2>&1)"
@@ -4605,6 +4629,17 @@ _vcs_shared_check_attempt() {
   cur_stage="$(printf '%s' "$state" | sed 's/stage=\([^ ]*\).*/\1/')"
   cur_count="$(printf '%s' "$state" | sed 's/.*count=\([0-9]*\).*/\1/')"
   cur_total="$(printf '%s' "$state" | sed 's/.*total=\([0-9]*\).*/\1/')"
+  if [ -n "$want_stage" ]; then
+    local cur_key
+    cur_key="$(printf '%s' "$state" | sed -n 's/.*key=\([^ ]*\).*/\1/p')"
+    if [ -n "$pr_key" ] && [ "$cur_stage" = "$want_stage" ] && [ "$cur_key" = "$pr_key" ]; then
+      :  # a replay of a recorded head: counted already
+    else
+      if [ "$cur_stage" = "$want_stage" ]; then cur_count=$(( cur_count + 1 )); else cur_count=1; fi
+      cur_total=$(( cur_total + 1 ))
+    fi
+    cur_stage="$want_stage"
+  fi
   if ! _vcs_shared_attempt_blocked "check-attempt" "$cur_count" "$cur_total" "$max_stage" "$max_total" "$cur_stage"; then
     exit 1
   fi
@@ -8114,7 +8149,7 @@ print(s)' || { echo "pipeline-vcs: pr-state: PR #$n has no readable state" >&2; 
       local n="${1:-}"
       [ -z "$n" ] && { echo "pipeline-vcs: check-attempt: missing issue number" >&2; exit 1; }
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-attempt $n: compare current attempt state against configured ceilings"; return 0; }
-      _vcs_shared_check_attempt "$n" _gh_read_attempt
+      _vcs_shared_check_attempt "$n" _gh_read_attempt "${@:2}"
       ;;
 
     record-attempt)
@@ -9003,7 +9038,7 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       [ -z "$n" ] && { echo "pipeline-vcs: check-attempt: missing issue number" >&2; exit 1; }
       _gl_require_iid check-attempt "$n" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-attempt $n: compare current attempt state against configured ceilings"; return 0; }
-      _vcs_shared_check_attempt "$n" _gl_read_attempt
+      _vcs_shared_check_attempt "$n" _gl_read_attempt "${@:2}"
       ;;
     record-attempt)
       # record-attempt <issue> <stage> [--pr <mr> | --idempotency-key <token>]
@@ -11424,7 +11459,7 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       [ -z "$n" ] && { echo "pipeline-vcs: check-attempt: missing issue number" >&2; exit 1; }
       _az_require_id check-attempt "$n" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-attempt $n: compare current attempt state against configured ceilings"; return 0; }
-      _vcs_shared_check_attempt "$n" _az_read_attempt
+      _vcs_shared_check_attempt "$n" _az_read_attempt "${@:2}"
       ;;
     record-attempt)
       # record-attempt <work-item-id> <stage> [--pr <pr-n> | --idempotency-key <token>]

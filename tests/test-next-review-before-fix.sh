@@ -162,7 +162,7 @@ printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trus
 attempts_at() {
   printf '[{"id": 1, "user": {"login": "bot"}, "body": "x\\n<!-- talos:attempt stage=%s count=3 total=4 -->"}]' "$1" > "$LEG/attempts.json"
   cat > "$STUB_DIR/hook.check-attempt" <<TALOS_hookB4nT8vLq2Z
-cd "$LEG" && PIPELINE_CONFIG="$LEG/talos.pipeline.json" PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_CURRENT_USER=bot STUB_GH_COMMENTS_RAW="\$(cat "$LEG/attempts.json")" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
+cd "$LEG" && PIPELINE_CONFIG="$LEG/talos.pipeline.json" PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_CURRENT_USER=bot STUB_PR_HEAD_SHA="$HEAD_B" STUB_GH_COMMENTS_RAW="\$(cat "$LEG/attempts.json")" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
 exit \$?
 TALOS_hookB4nT8vLq2Z
 }
@@ -172,5 +172,8 @@ attempts_at qa
 assert_contains "$(gate)" "verdict=review-first" "AC5 the count is at another stage (qa at its cap): the review top-up runs" "$(cat "$ERR")"
 attempts_at security
 assert_contains "$(gate)" "reason=max-fix-attempts" "AC5 the count is at this stage (security at its cap): the gate blocks" "$(cat "$ERR")"
+# One short of the cap: the attempt record-attempt would record next is the capped one, so no review runs.
+printf '[{"id": 1, "user": {"login": "bot"}, "body": "x\\n<!-- talos:attempt stage=security count=2 total=3 -->"}]' > "$LEG/attempts.json"
+assert_contains "$(gate)" "reason=max-fix-attempts" "AC5 the next attempt at this stage reaches the cap: the gate blocks, no review runs" "$(cat "$ERR")"
 
 finish
