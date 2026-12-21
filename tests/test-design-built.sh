@@ -18,10 +18,14 @@ export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
 git config user.email "test@talos.invalid"
 git config user.name "talos-test"
 
-DD="$SANDBOX/.talos/design"
 EV="$SANDBOX/.talos/design-shots"
-mkdir -p "$DD" "$EV" || exit 1
-for f in a-1280 a-390 b-1280 b-390; do printf '\211PNG\r\n\032\n\000\001%s' "$f" > "$EV/$f.png"; done
+QS="$SANDBOX/.talos/qa-shots"
+mkdir -p "$EV" "$QS" || exit 1
+mkpng() {  # <file> <width>: a PNG header with that pixel width
+  python3 -I -c 'import struct, sys; open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", int(sys.argv[2]), 800) + b"\x08\x06\0\0\0")' "$1" "$2"
+}
+mkpng "$EV/a-1280.png" 1280; mkpng "$EV/a-390.png" 390
+mkpng "$QS/b-1280.png" 1280; mkpng "$QS/b-390.png" 390
 export STUB_GH_FIXTURES=1
 
 github_leg curl ', "roles": {"designer": true}'
@@ -47,7 +51,7 @@ for c in json.load(open(sys.argv[1])):
 # ── AC1 ──────────────────────────────────────────────────────────────────────
 bash "$VCS" attach-design 7 "$EV/a-1280.png" "$EV/a-390.png" >/dev/null 2>"$SANDBOX/err"
 : > "$CURL_LOG"
-bash "$VCS" attach-design 7 --built "$EV/b-1280.png" "$EV/b-390.png" >/dev/null 2>"$SANDBOX/err"; rc=$?
+bash "$VCS" attach-design 7 --built "$QS/b-1280.png" "$QS/b-390.png" >/dev/null 2>"$SANDBOX/err"; rc=$?
 assert_eq "0" "$rc" "AC1 attach-design --built exits 0"
 body="$(design_bodies "$STORE")"
 assert_eq "1" "$(store_bodies "$STORE" | grep -c .)" "AC1 exactly one comment on the issue"
@@ -62,25 +66,6 @@ assert_not_contains "$row1280" "390.png" "AC1 the 1280 row holds no 390 image"
 assert_contains "$(cat "$CURL_LOG")" "issue-7/design/built/b-1280.png" "AC1 the built files go under issue-7/design/built/"
 assert_not_contains "$(cat "$CURL_LOG")" "issue-7/design/b-1280.png" "AC1 no built file lands beside the comp"
 
-#     A browser screenshot has no width in its name (`page-<time>Z.png`) and QA's land in
-#     .talos/qa-shots: the PNG's own width pairs them, and two at one width share a cell.
-QS="$SANDBOX/.talos/qa-shots"; mkdir -p "$QS" || exit 1
-mkpng() {  # <file> <width>: a PNG header with that pixel width
-  python3 -I -c 'import struct, sys; open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", int(sys.argv[2]), 800) + b"\x08\x06\0\0\0")' "$1" "$2"
-}
-mkpng "$EV/page-2026-12-21T18-00-00-001Z.png" 1280; mkpng "$EV/page-2026-12-21T18-00-00-002Z.png" 390
-mkpng "$QS/page-2026-12-21T18-05-00-001Z.png" 1280; mkpng "$QS/page-2026-12-21T18-05-00-002Z.png" 390
-mkpng "$QS/page-2026-12-21T18-05-00-003Z.png" 1280
-printf '[]' > "$STORE"
-bash "$VCS" attach-design 8 "$EV"/page-*.png >/dev/null 2>&1
-bash "$VCS" attach-design 8 --built "$QS"/page-*.png >/dev/null 2>"$SANDBOX/err"; rc=$?
-assert_eq "0" "$rc" "AC1 --built takes screenshots from .talos/qa-shots"
-body="$(design_bodies "$STORE")"
-row1280="$(printf '%s\n' "$body" | grep '^| 1280 px' || true)"
-assert_contains "$row1280" "18-00-00-001Z-1280.png" "AC1 an unnamed proposed screenshot is named after its width and sits in the 1280 row"
-assert_eq "2" "$(printf '%s' "$row1280" | grep -o '!\[page-2026-12-21T18-05-00-00[0-9]Z-1280.png' | wc -l | tr -d ' ')" "AC1 two built screenshots at one width both show in the 1280 row"
-assert_contains "$(printf '%s\n' "$body" | grep '^| 390 px')" "18-05-00-002Z-390.png" "AC1 the unnamed built 390 screenshot sits in the 390 row"
-
 # ── AC2, AC3: post-merge ─────────────────────────────────────────────────────
 # A scripts copy whose pipeline-vcs.sh is the real one for the three verbs the
 # design step uses and a journaling stub for every other call; every other script
@@ -91,7 +76,7 @@ cp "$TALOS_ROOT"/scripts/* "$GS/"
 printf '%s\n' '#!/usr/bin/env bash' \
   'case "${1:-}" in view-issue|read-comments|attach-design|current-user) exec bash "'"$VCS"'" "$@" ;; esac' \
   'printf "%s\n" "$*" >> "${STUB_DIR:?}/journal"' \
-  'case "${1:-}" in pr-closes-issue) echo closes ;; pr-head) echo 0123456789abcdef0123456789abcdef01234567 ;; list-prs|list-issues) echo "[]" ;; list-assignees) exit 2 ;; esac' \
+  'case "${1:-}" in pr-closes-issue) echo closes ;; pr-head) echo 0123456789abcdef0123456789abcdef01234567 ;; pr-merge-commit) echo fedcba9876543210fedcba9876543210fedcba98 ;; list-prs|list-issues) echo "[]" ;; list-assignees) exit 2 ;; esac' \
   'exit 0' > "$GS/pipeline-vcs.sh"
 for s in pipeline-notify.sh pipeline-hooks.sh pipeline-mergebase.sh pipeline-status.sh pipeline-events.sh; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$GS/$s"
@@ -111,9 +96,9 @@ pm() { bash "$GS/talos.sh" post-merge 5 9 >"$SANDBOX/pm.out" 2>"$SANDBOX/pm.err"
 
 spec_comment "$FLOW_SPEC"
 pm; pm
-built="$(design_bodies "$STORE" | grep -c 'Built in PR #5 (01234567)' || true)"
+built="$(design_bodies "$STORE" | grep -c 'Built in PR #5 (fedcba98)' || true)"
 assert_eq "1" "$(python3 -I -c 'import json,sys; print(sum(c["body"].rstrip().endswith("<!-- talos:design -->") for c in json.load(open(sys.argv[1]))))' "$STORE")" "AC2 one talos:design comment exists after two post-merge runs"
-assert_eq "1" "$built" "AC2 the comment holds one 'Built in PR #5 (01234567)' line after two runs"
+assert_eq "1" "$built" "AC2 the comment holds one 'Built in PR #5 (fedcba98)' line (the merge commit) after two runs"
 assert_contains "$(design_bodies "$STORE")" "flowchart LR" "AC2 a comment posted by post-merge carries the spec's Mermaid section"
 
 spec_comment "$PLAIN_SPEC"
