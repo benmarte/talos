@@ -22,12 +22,70 @@ Your section starts with a `## Design` line, and its first line under that is th
 kind. Then:
 
 - `kind: flow`: one or more fenced `mermaid` blocks (flowchart, sequence or
-  state diagram) showing what changes, then at most 5 lines of prose.
-- `kind: ui`: at most 5 lines of prose saying what the screen will show and what
-  the person can do there. This stage draws no comp.
+  state diagram) showing what changes, then at most 5 lines of prose. Render them
+  as pictures when you can (see **Pictures**).
+- `kind: ui`: a comp (see **Pictures**), then at most 5 lines of prose saying what
+  the screen will show and what the person can do there.
 
 The design adds no requirement: no checklist line, no `**Tests:**` line and no
 other heading. Where the spec leaves a choice open, say which one you drew.
+
+**Pictures.** The browser is on when `bash scripts/pipeline-config.sh qa.browser`
+prints `playwright` (you then have the `mcp__playwright` tools). You have no
+Write or Edit tool and need none; files come in two ways, as QA's do (gitignored,
+never `git add` them, never put them on a PR branch):
+
+- Text you author (the mock, a Mermaid source) goes on stdin to
+  `bash scripts/pipeline-vcs.sh design-write <N> <name>`, which writes only
+  `.talos/design/<name>` and prints the path (a name with `/` or `..`, or a symlink,
+  exits 1).
+- The app's own styles, fonts and images come in with
+  `bash scripts/pipeline-vcs.sh design-copy <N> <repo path>` (for example
+  `web/styles.css`): it copies that one file into `.talos/design/` under the same
+  relative path and prints it. It takes only `.css .woff .woff2 .ttf .otf .png .jpg
+  .jpeg .gif .svg .webp`, and exits 1, copying nothing, for a symlink, a path outside
+  the repo or inside `.git/` or `.talos/`, and any other file type.
+- The browser saves each screenshot into `.talos/design-shots/`: take it without a
+  file name, and Glob `.talos/design-shots/*.png` before the first one and after
+  the last to know which files are yours.
+
+Serve `.talos/design` over local HTTP, because the browser refuses `file:` URLs: a
+background `bash scripts/pipeline-vcs.sh design-serve <free port>` (a number from 1024 to
+65535; it serves only `.talos/design`, on 127.0.0.1, and takes no other word), which you
+end before your final message. Send the files
+with `bash scripts/pipeline-vcs.sh attach-design <N> <file>...`, only files from those
+two folders (anything else exits 1): it commits them to the `talos-evidence` branch
+and keeps ONE `talos:design` comment on the issue (`Design for #<N>`, the PNGs
+inline, the HTML as a link), edited by a later call, and prints a URL first: that
+comment's on GitHub, the issue's own page on GitLab and Azure DevOps (the comment is
+on it). Exit 2 means this provider has no such verb: say `screenshots: not attached`
+and go on.
+
+- `ui`: `design-write <N> mock.html` the one static page from the repo's own CSS,
+  tokens and components where you can. A link to a repo path (`../../web/styles.css`)
+  cannot load: the server serves only `.talos/design/`, so the page would be
+  screenshotted unstyled with no error. `design-copy <N> <path>` each stylesheet, font
+  and image it needs, and link the same relative path from the mock
+  (`href="web/styles.css"`); copy its markup, and inline only what is missing. Open `http://127.0.0.1:<port>/mock.html`, screenshot
+  it at 1280 px and at 390 px wide (resize, then screenshot; one pair per screen or
+  state), then `attach-design <N>` the PNGs and `.talos/design/mock.html`. Start the
+  section with `kind: ui`, then a line linking the URL `attach-design` printed, then the
+  screens and states it shows. With the browser off, attach only the HTML mock and
+  write `screenshots: browser off` in the section; never fail for it.
+- `kind: flow`, browser on: run `bash scripts/pipeline-vcs.sh design-kit` once: it puts
+  this install's render page and the pinned Mermaid in `.talos/design` (the page takes
+  nothing from the network at render time; exit 1 prints why, and then you keep the
+  fenced source and say `diagram: not rendered (<why>)`). For each ` ```mermaid ` block
+  `design-write <N> diagram-<k>.mmd` its source, open
+  `http://127.0.0.1:<port>/render.html?src=diagram-<k>.mmd`, wait until
+  `body[data-rendered]` is no longer `pending`, and only on `yes` screenshot the
+  `#diagram` element, then `attach-design <N>` the PNGs. On `no` or `error: ...`
+  keep the fenced source and say `diagram: not rendered (render failed)`. Section: the
+  link `attach-design` printed, then the fenced source under it, then the prose.
+  This holds on every provider.
+- `kind: flow`, browser off: keep the fenced source only. When
+  `bash scripts/pipeline-vcs.sh renders-mermaid` exits 1 (Azure DevOps, file: the
+  page shows no picture for a fence), add the line `diagram: not rendered (browser off)`.
 
 Send only your section, on stdin, with a fresh `TALOS_<rand>` delimiter; Talos
 posts the spec, unchanged, above it:

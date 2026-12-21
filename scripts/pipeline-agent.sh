@@ -141,8 +141,8 @@
 #                       dontAsk | plan; unset (default) passes no --permission-mode.
 #                       Role-first like the list. An explicit opt-in: see the risk note in
 #                       docs/reference.md (issue text is untrusted input).
-#   qa.browser          (#1095) off (default) | playwright: the claude runner's qa and
-#                       developer stages get --mcp-config
+#   qa.browser          (#1095) off (default) | playwright: the claude runner's qa,
+#                       developer and designer (#1659) stages get --mcp-config
 #                       <talos>/templates/mcp/playwright.json (unless the repo's
 #                       .mcp.json defines `playwright`) and the mcp__playwright rule.
 #   agents.capture_usage  (#420) bool, default true. Records each attempt's token
@@ -2197,12 +2197,12 @@ EOF
 
 # ── Browser (#1095) ───────────────────────────────────────────────────────────
 # `--setting-sources project` loads no user-level MCP server, so a stage has no
-# browser of its own. With qa.browser: playwright the qa and developer stages get
+# browser of its own. With qa.browser: playwright the qa, developer and designer (#1659) stages get
 # Talos's pinned config (templates/mcp/playwright.json) and the mcp__playwright
 # rule. A repo whose .mcp.json defines `playwright` keeps its own server: the
 # rule only, no second server.
 _cp_browser_wanted() {
-  case "$ROLE" in developer | qa) ;; *) return 1 ;; esac
+  case "$ROLE" in developer | qa | designer) ;; *) return 1 ;; esac
   [ "$(cfg qa.browser)" = playwright ]
 }
 # _cp_repo_playwright: the stage cwd's or the repo root's .mcp.json defines it.
@@ -2220,12 +2220,14 @@ sys.exit(0 if "playwright" in json.load(open(sys.argv[1]))["mcpServers"] else 1)
 # --mcp-config takes several values: another flag, or the `--` before the prompt,
 # always follows it in the dispatch.
 _cp_browser_config() {
-  local _f
+  local _f _n=playwright.json
   ! _cp_repo_playwright || return 0
-  if _f="$(cd "$SCRIPT_DIR/../templates/mcp" 2>/dev/null && pwd)/playwright.json" && [ -f "$_f" ]; then
+  # The designer's screenshots go to .talos/design-shots, as QA's go to .talos/qa-shots (#1659).
+  [ "$ROLE" != designer ] || _n=playwright-design.json
+  if _f="$(cd "$SCRIPT_DIR/../templates/mcp" 2>/dev/null && pwd)/$_n" && [ -f "$_f" ]; then
     _CP_ARGS+=(--mcp-config "$_f")
   else
-    _cp_warn "qa.browser is playwright but this install has no templates/mcp/playwright.json; reinstall Talos"
+    _cp_warn "qa.browser is playwright but this install has no templates/mcp/$_n; reinstall Talos"
   fi
 }
 
@@ -2322,6 +2324,12 @@ _claude_perm_build() {
   case "$ROLE" in
     developer) _rules+=(Edit Write "Bash(git:*)") ;;
     docs) _rules+=(Edit Write) ;;
+    # The designer (#1659) has no Write or Edit rule, not even a path-scoped one (Claude
+    # Code matches no write against `Write(path)`): it saves files as QA does, through
+    # `pipeline-vcs.sh design-write` and the browser server's --output-dir. It serves
+    # .talos/design for its browser with `pipeline-vcs.sh design-serve <port>`, which the
+    # pipeline-vcs.sh rule above already allows. It gets no python3 rule: http.server keeps the
+    # last of a repeated --directory, so a rule that lets words follow serves any folder.
   esac
   case "$ROLE" in
     developer | qa | validator)
