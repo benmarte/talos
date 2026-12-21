@@ -170,9 +170,10 @@
 #                                             last line is `<!-- talos:design round=<k> -->`.
 #                                             github, github-api, gitlab, azure.
 #   design-feedback <n>                       (#1660) One JSON line {"round": <k>,
-#                                             "feedback": <text>}: the round of the newest
-#                                             design review comment and the trusted
-#                                             comments after it that are not Talos's own.
+#                                             "feedback": <text>, "reviewed": <bool>}: the round
+#                                             of the newest design review comment, the trusted
+#                                             comments after it that are not Talos's own, and
+#                                             whether that comment follows the newest PM spec.
 #                                             Read only; github, github-api, gitlab, azure.
 #   draft-append <name> --body-file -         (#1089) Append stdin to
 #                                             .talos/drafts/<name>.md in the
@@ -13778,7 +13779,9 @@ _vcs_pa_login() {
 }
 
 # design-feedback <n> (#1660), a read: where issue <n>'s design review stands. One
-# JSON line, {"round": <k>, "feedback": "<text>"}. round is the number in the last
+# JSON line, {"round": <k>, "feedback": "<text>", "reviewed": <bool>}. reviewed is
+# true when a design review comment follows the newest PM spec comment (a designer
+# that ended after post-design left none, so its design is not yet up). round is the number in the last
 # line `<!-- talos:design round=<k> -->` of the newest design review comment (0 with
 # none): the designs posted since the last approved one. feedback is what the
 # owner wrote after that comment: every comment of a trusted author that is not
@@ -13821,7 +13824,8 @@ def talos_own(c):
 reviews = [(i, int(REVIEW.match(body_last_line(c["body"])).group(1))) for i, c in enumerate(cs) if REVIEW.match(body_last_line(c["body"]))]
 at, rnd = reviews[-1] if reviews else (-1, 0)
 text = "\n\n".join(c["body"].strip() for c in cs[at + 1:] if c["body"].strip() and not talos_own(c)) if reviews else ""
-print(json.dumps({"round": rnd, "feedback": text[-8000:]}))
+spec_at = max([i for i, c in enumerate(cs) if is_pm_spec(c, sys.argv[1])], default=-1)
+print(json.dumps({"round": rnd, "feedback": text[-8000:], "reviewed": at > spec_at}))
 ' "$(_vi_spec_headers)" "$_df_header")
   exit $?
 fi

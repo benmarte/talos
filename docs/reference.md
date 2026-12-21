@@ -118,7 +118,7 @@ After `done designer` posts a spec with a `## Design` section, `pipeline-vcs.sh 
 
 Only people who can edit the issue's labels can answer, so no author check is made on a label; a label on the PR has no effect, only the issue's count. Approval is not asked again for a design that has been approved: later specs that keep the section, such as the one the threat stage posts, put nothing up for review. A design posted before `design.approval` was turned on is built as before.
 
-After `limits.max_fix_attempts` change rounds (the round of the newest review comment reaches the limit when `design:changes` is added; the count starts again after each approval) `next` answers `stop reason=design-unapproved issue=<N>` (exit 1) and removes no label; approve the design or reword the issue to go on. `pipeline-vcs.sh design-feedback <N>` prints the round and the owner's comments as one JSON line, `{"round": <k>, "feedback": "<text>"}`.
+After `limits.max_fix_attempts` change rounds (the round of the newest review comment reaches the limit when `design:changes` is added; the count starts again after each approval) `next` answers `stop reason=design-unapproved issue=<N>` (exit 1) and removes no label; approve the design or reword the issue to go on. `pipeline-vcs.sh design-feedback <N>` prints the round and the owner's comments as one JSON line, `{"round": <k>, "feedback": "<text>", "reviewed": <bool>}`; `reviewed` is false while no review comment follows the newest PM spec. A designed spec that carries no `design:*` label and is not reviewed (the designer ended after `post-design`) is put up for review by `next` itself, with `design-review`, and waits.
 
 ### Threat model before the build
 

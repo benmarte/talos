@@ -1755,27 +1755,45 @@ class Router:
         if not self.design_owner:
             return
         if DESIGN_CHANGES_LABEL in labels:
-            rc, out, err = self.run_vcs('design-feedback', str(n))
-            if rc != 0:
-                if UNSUPPORTED_RE.search(err):
-                    raise Stop('unsupported-verb:design-feedback')
-                raise Stop('state-unavailable')
-            try:
-                rounds = int(json.loads(out)['round'])
-            except (ValueError, KeyError, TypeError):
-                raise Stop('state-unavailable')
-            if rounds >= self.max_rounds:
+            if self.design_feedback(n)['round'] >= self.max_rounds:
                 raise Stop('design-unapproved issue=%d' % n)
             self.drop_labels(n, [DESIGN_CHANGES_LABEL])
             self.say('dispatch', stage='designer', issue=n)
         if DESIGN_APPROVED_LABEL in labels:
             self.drop_labels(n, [l for l in (DESIGN_REVIEW_LABEL, DESIGN_APPROVED_LABEL) if l in labels])
             return
-        if DESIGN_REVIEW_LABEL in labels:
-            if self.walking:
-                self.design_waits.append(n)
-                raise Skipped()
-            self.say('wait', reason='design-review', issue=n)
+        if DESIGN_REVIEW_LABEL not in labels:
+            # No design:* label: approved only when a review comment followed the
+            # design. Without one the designer ended after `post-design`, so the
+            # design goes up for review now instead of to the developer.
+            if self.design_feedback(n)['reviewed']:
+                return
+            rc, _, err = self.run_vcs('design-review', str(n))
+            if rc != 0:
+                if UNSUPPORTED_RE.search(err):
+                    raise Stop('unsupported-verb:design-review')
+                raise Stop('state-unavailable')
+        if self.walking:
+            self.design_waits.append(n)
+            raise Skipped()
+        self.say('wait', reason='design-review', issue=n)
+
+    def design_feedback(self, n):
+        """`design-feedback` of issue n as {'round': int, 'reviewed': bool}; an
+        unreadable answer is never guessed."""
+        rc, out, err = self.run_vcs('design-feedback', str(n))
+        if rc != 0:
+            if UNSUPPORTED_RE.search(err):
+                raise Stop('unsupported-verb:design-feedback')
+            raise Stop('state-unavailable')
+        try:
+            d = json.loads(out)
+            rounds, reviewed = int(d['round']), d['reviewed']
+        except (ValueError, KeyError, TypeError):
+            raise Stop('state-unavailable')
+        if not isinstance(reviewed, bool):
+            raise Stop('state-unavailable')
+        return {'round': rounds, 'reviewed': reviewed}
 
     def drop_labels(self, n, names):
         args = ['label-issue', str(n)]

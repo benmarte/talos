@@ -534,7 +534,9 @@
 #         The designer stage has the same bound for `## Design` (#1658):
 #           stop reason=design-unresolved issue=<n>
 #         With design.approval: owner (#1660) `done designer` adds design:review to
-#         the issue and a design waits for the owner's label: while only that one is
+#         the issue (so does `next` for a design with no design:* label and no review
+#         comment after it: the designer ended early) and a design waits for the
+#         owner's label: while only that one is
 #         on the issue, `next --issue` answers
 #           action=wait reason=design-review issue=<n>
 #         and the untargeted walk passes the issue over. design:approved takes both
