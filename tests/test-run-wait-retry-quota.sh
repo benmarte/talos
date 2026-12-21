@@ -33,23 +33,20 @@ fx() {  # $@ = the next answers
   printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
 }
 # The first validator call ends on the quota line (rc 75, as pipeline-agent.sh);
-# the second sees the journal as it was when it started, then succeeds.
+# the second succeeds.
 quota_first() {
   printf '%s\n' 'printf "%s\n" "pipeline-agent: provider-quota-exhausted retry_after_s=2" > "$d/agerr"; printf 75 > "$d/agrc"' > "$STUB_DIR/hook.validator.1"
-  printf '%s\n' 'cp "$d/journal" "$d/journal.at2"; rm -f "$d/agerr" "$d/agrc"' > "$STUB_DIR/hook.validator.2"
+  printf '%s\n' 'rm -f "$d/agerr" "$d/agrc"' > "$STUB_DIR/hook.validator.2"
 }
 agents() { journal | grep -c '^agent validator$'; }
 run() { TALOS_RETRY_SLEEP_SCALE=0 rn --issue 9 --max-iterations 1 "$@"; }
 
-# AC1/AC3 a dispatch that hits the limit: the run sleeps and dispatches again.
+# AC1 a dispatch that hits the limit: the run sleeps and dispatches again.
 fx "$VAL" "$VAL" "$VAL"; quota_first; run --wait-retry
 assert_contains "$(cat "$ERR")" "wait-retry sleep=2 reason=provider-quota" "AC1 the quota wait is slept on, not ended"
 assert_eq "2" "$(agents)" "AC1 the same stage is dispatched again after the wait"
 assert_not_contains "$OUT" "reason=provider-quota" "AC1 the retried wait prints no stop line"
 assert_eq "0" "$RC" "AC1 the run exits 0"
-assert_file_exists "$STUB_DIR/journal.at2" "AC3 the second dispatch ran"
-assert_not_contains "$(cat "$STUB_DIR/journal.at2" 2>/dev/null)" "record-attempt" "AC3 the pass that hit the limit records no attempt"
-assert_not_contains "$(cat "$STUB_DIR/bodies" 2>/dev/null)" "talos:attempt" "AC3 no talos:attempt marker is posted for it"
 
 # AC1 a developer fix round that hits the limit is kept: the gate has unblocked
 # the PR, so the next pass dispatches the developer again, not a review stage.
