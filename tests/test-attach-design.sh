@@ -217,14 +217,44 @@ assert_file_absent "$SANDBOX/victim.txt" "AC8 the symlink's target was not writt
 out="$(printf 'x' | bash "$VCS" design-write x7 new.html 2>&1)"; rc=$?
 assert_eq "1" "$rc" "AC8 design-write refuses a non-numeric issue"
 rm -f "$DD/link.html"
+out="$(printf 'x' | bash "$VCS" --dry-run design-write 7 dry.html 2>&1)"; rc=$?
+assert_eq "0" "$rc" "AC8 design-write --dry-run exits 0"
+assert_file_absent "$DD/dry.html" "AC8 design-write --dry-run writes nothing"
+
+# ── AC11: design-serve is the designer's only way to serve .talos/design ─────
+# The permission rule is the verb, so the verb fixes the host and the folder and takes one
+# port; a repeated --directory or --bind cannot reach it (http.server keeps the last).
+SRV="$SANDBOX/srv"; mkdir -p "$SRV/bin" || exit 1
+cat > "$SRV/bin/python3" <<'TALOS_PY_serve1659Kx9'
+#!/usr/bin/env bash
+case "$*" in *http.server*) echo "python3 $*" > "$SERVE_LOG" ;; *) exec /usr/bin/env -i PATH="$REAL_PATH" python3 "$@" ;; esac
+TALOS_PY_serve1659Kx9
+chmod +x "$SRV/bin/python3"
+export SERVE_LOG="$SRV/argv" REAL_PATH="$PATH"
+out="$(PATH="$SRV/bin:$PATH" bash "$VCS" design-serve 8765 2>&1)"; rc=$?
+assert_eq "0" "$rc" "AC11 design-serve 8765 exits 0"
+assert_eq "python3 -m http.server 8765 --bind 127.0.0.1 --directory .talos/design" "$(cat "$SERVE_LOG" 2>/dev/null)" "AC11 design-serve serves .talos/design on loopback, the port in front"
+for bad in "" "80" "99999" "87a5" "--directory"; do
+  rm -f "$SERVE_LOG"
+  out="$(PATH="$SRV/bin:$PATH" bash "$VCS" design-serve $bad 2>&1)"; rc=$?
+  assert_eq "1" "$rc" "AC11 design-serve refuses the port '$bad'"
+  assert_file_absent "$SERVE_LOG" "AC11 design-serve '$bad' started no server"
+done
+rm -f "$SERVE_LOG"
+out="$(PATH="$SRV/bin:$PATH" bash "$VCS" design-serve 8765 --directory / --bind 0.0.0.0 2>&1)"; rc=$?
+assert_eq "1" "$rc" "AC11 design-serve refuses extra words"
+assert_file_absent "$SERVE_LOG" "AC11 extra words started no server"
+out="$(PATH="$SRV/bin:$PATH" bash "$VCS" --dry-run design-serve 8765 2>&1)"; rc=$?
+assert_eq "0" "$rc" "AC11 design-serve --dry-run exits 0"
+assert_file_absent "$SERVE_LOG" "AC11 design-serve --dry-run started no server"
 
 # ── AC5: design-kit puts the render page and the pinned Mermaid in .talos/design ──
 KIT="$SANDBOX/kit"; mkdir -p "$KIT/bin" || exit 1
 cat > "$KIT/bin/npm" <<'TALOS_NPM_kit1659Zq3'
 #!/usr/bin/env bash
 [ "${STUB_NPM_FAIL:-}" = 1 ] && { echo "npm ERR! offline" >&2; exit 1; }
-[ "$1 $2 $3" = "install --no-save --prefix" ] && [ "$5" = "mermaid@11.4.1" ] || exit 9
-mkdir -p "$4/node_modules/mermaid/dist" && echo "/* mermaid */" > "$4/node_modules/mermaid/dist/mermaid.min.js"
+[ "$1 $2 $3 $4" = "install --no-save --ignore-scripts --prefix" ] && [ "$6" = "mermaid@11.4.1" ] || exit 9
+mkdir -p "$5/node_modules/mermaid/dist" && echo "/* mermaid */" > "$5/node_modules/mermaid/dist/mermaid.min.js"
 TALOS_NPM_kit1659Zq3
 chmod +x "$KIT/bin/npm"
 cd "$KIT" || exit 1
@@ -247,5 +277,9 @@ rm -rf .talos
 out="$(STUB_NPM_FAIL=1 PATH="$KIT/bin:$PATH" bash "$VCS" design-kit 2>&1)"; rc=$?
 assert_eq "1" "$rc" "AC5 design-kit exits 1 when npm cannot install Mermaid"
 assert_contains "$out" "design-kit: npm could not install" "AC5 design-kit says why"
+rm -rf .talos
+out="$(PATH="$KIT/bin:$PATH" bash "$VCS" --dry-run design-kit 2>&1)"; rc=$?
+assert_eq "0" "$rc" "AC5 design-kit --dry-run exits 0"
+assert_file_absent .talos "AC5 design-kit --dry-run writes nothing"
 
 finish

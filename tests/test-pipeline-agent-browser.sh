@@ -74,8 +74,9 @@ hasnt "mcp__playwright" "AC4 designer: no browser tools with qa.browser: off"
 
 # ── AC9 (#1659): the designer saves files the way QA does ───────────────────
 # No Write or Edit rule of any form: its files come from `design-write` on stdin and
-# from the browser server's --output-dir. It may serve .talos/design; qa gets no such rule.
-SERVE="Bash(python3 -m http.server --bind 127.0.0.1 --directory .talos/design:*)"
+# from the browser server's --output-dir. It serves .talos/design through `design-serve`
+# (a rule on pipeline-vcs.sh it already has), never a python3 rule: http.server keeps the
+# last of a repeated --directory, so any rule ending in `:*` would serve the filesystem.
 for cfg_json in "$ON" '{}'; do
   set_cfg "$cfg_json"
   run_role designer
@@ -85,10 +86,8 @@ for cfg_json in "$ON" '{}'; do
     assert_not_contains "$ALLOWED" "[$t]" "AC9 designer $cfg_json: no bare $t rule"
     assert_not_contains "$ALLOWED" "[$t(" "AC9 designer $cfg_json: no path-scoped $t rule"
   done
-  has "$SERVE" "AC9 designer $cfg_json: only the loopback mock server on .talos/design is allowed"
+  assert_not_contains "$ALLOWED" "python3" "AC9 designer $cfg_json: no python3 rule, so no mock server of its own choosing"
 done
-run_role qa
-hasnt "$SERVE" "AC9 qa: no mock server rule"
 outdir() { python3 -I -c '
 import json, sys
 a = json.load(open(sys.argv[1]))["mcpServers"]["playwright"]["args"]

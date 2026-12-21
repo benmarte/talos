@@ -2302,8 +2302,9 @@ _claude_perm_build() {
     # The designer (#1659) has no Write or Edit rule, not even a path-scoped one (Claude
     # Code matches no write against `Write(path)`): it saves files as QA does, through
     # `pipeline-vcs.sh design-write` and the browser server's --output-dir. It serves
-    # .talos/design over loopback HTTP for its browser (the port is the last word).
-    designer) _rules+=("Bash(python3 -m http.server --bind 127.0.0.1 --directory .talos/design:*)") ;;
+    # .talos/design for its browser with `pipeline-vcs.sh design-serve <port>`, which the
+    # pipeline-vcs.sh rule above already allows. It gets no python3 rule: http.server keeps the
+    # last of a repeated --directory, so a rule that lets words follow serves any folder.
   esac
   case "$ROLE" in
     developer | qa | validator)

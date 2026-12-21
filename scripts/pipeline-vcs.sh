@@ -755,6 +755,10 @@
 #   renders-mermaid                           (#1659) Exit 0 on github, github-api and gitlab
 #                                             (a fenced mermaid block is drawn there), 1 on
 #                                             azure and file. No provider call.
+#   design-serve <port>                       (#1659) Serve .talos/design on 127.0.0.1:<port> in the
+#                                             foreground (python3 http.server; host and folder
+#                                             fixed, one port 1024-65535, else exit 1). The
+#                                             designer's only server rule. No provider call.
 #   design-kit                                (#1659) Prepare .talos/design for the designer's
 #                                             diagram pictures: this install's
 #                                             templates/mermaid/render.html and the pinned
@@ -13052,10 +13056,14 @@ case "$VERB" in
     # the page itself takes nothing from the network. Exit 1 says why on stderr.
     _dk_dir=".talos/design" _dk_src="$SCRIPT_DIR/../templates/mermaid/render.html"
     [ -f "$_dk_src" ] || { echo "pipeline-vcs: design-kit: this install has no templates/mermaid/render.html; reinstall Talos" >&2; exit 1; }
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] fill $_dk_dir with render.html and mermaid.min.js (npm install --ignore-scripts mermaid@11.4.1)"
+      exit 0
+    fi
     mkdir -p "$_dk_dir" && cp "$_dk_src" "$_dk_dir/render.html" \
       || { echo "pipeline-vcs: design-kit: could not write $_dk_dir" >&2; exit 1; }
     if [ ! -f "$_dk_dir/mermaid.min.js" ]; then
-      npm install --no-save --prefix "$_dk_dir/vendor" mermaid@11.4.1 >"$_dk_dir/npm.log" 2>&1 \
+      npm install --no-save --ignore-scripts --prefix "$_dk_dir/vendor" mermaid@11.4.1 >"$_dk_dir/npm.log" 2>&1 \
         || { echo "pipeline-vcs: design-kit: npm could not install mermaid@11.4.1 (see $_dk_dir/npm.log)" >&2; exit 1; }
       cp "$_dk_dir/vendor/node_modules/mermaid/dist/mermaid.min.js" "$_dk_dir/mermaid.min.js" \
         || { echo "pipeline-vcs: design-kit: mermaid@11.4.1 has no dist/mermaid.min.js" >&2; exit 1; }
@@ -13085,10 +13093,37 @@ case "$VERB" in
       echo "pipeline-vcs: design-write: .talos, $_dw_dir or '$_dw_clean' is a symlink; nothing written" >&2
       exit 1
     fi
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] write stdin to $_dw_dir/$_dw_clean"
+      exit 0
+    fi
     [ -d "$_dw_dir" ] || mkdir -p "$_dw_dir" 2>/dev/null || { echo "pipeline-vcs: design-write: could not create $_dw_dir" >&2; exit 1; }
     cat > "$_dw_dir/$_dw_clean" || { echo "pipeline-vcs: design-write: could not write $_dw_dir/$_dw_clean" >&2; exit 1; }
     echo "$_dw_dir/$_dw_clean"
     exit 0
+    ;;
+  design-serve)
+    # (#1659) design-serve <port>: serve .talos/design on 127.0.0.1 for the designer's browser,
+    # in the foreground (the designer backgrounds it and ends it before its final message).
+    # The designer's permission rule is this verb, not a `python3 -m http.server ...:*` rule:
+    # http.server keeps the last of a repeated --directory or --bind, so a rule that lets words
+    # follow would let it serve any folder to the network. Here the host and the folder are
+    # fixed, and exactly one port from 1024 to 65535 is taken. No provider call.
+    _ds_port="${ARGS[0]-}"
+    case "$_ds_port" in
+      '' | *[!0-9]*) echo "pipeline-vcs: design-serve: exactly one port from 1024 to 65535 is required (got '${ARGS[*]-}'); Usage: design-serve <port>" >&2; exit 1 ;;
+    esac
+    if [ "${#ARGS[@]}" -ne 1 ] || [ "${#_ds_port}" -gt 5 ] || [ "$_ds_port" -lt 1024 ] || [ "$_ds_port" -gt 65535 ]; then
+      echo "pipeline-vcs: design-serve: exactly one port from 1024 to 65535 is required (got '${ARGS[*]-}'); Usage: design-serve <port>" >&2
+      exit 1
+    fi
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] python3 -m http.server $_ds_port --bind 127.0.0.1 --directory .talos/design"
+      exit 0
+    fi
+    [ -d .talos/design ] && [ ! -L .talos ] && [ ! -L .talos/design ] \
+      || { echo "pipeline-vcs: design-serve: .talos/design is missing or a symlink; nothing served" >&2; exit 1; }
+    exec python3 -m http.server "$_ds_port" --bind 127.0.0.1 --directory .talos/design
     ;;
   mark-needs-owner|list-needs-owner|upsert-pr-comment|attach-files|attach-design|evidence-prune|list-merged-prs)
     if [ "$PROVIDER" != "github" ] && [ "$PROVIDER" != "github-api" ] && [ "$PROVIDER" != "gitlab" ] && [ "$PROVIDER" != "azure" ]; then

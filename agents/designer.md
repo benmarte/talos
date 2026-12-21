@@ -44,8 +44,9 @@ never `git add` them, never put them on a PR branch):
   the last to know which files are yours.
 
 Serve `.talos/design` over local HTTP, because the browser refuses `file:` URLs: a
-background `python3 -m http.server --bind 127.0.0.1 --directory .talos/design <free port>`
-(exactly that word order), which you end before your final message. Send the files
+background `bash scripts/pipeline-vcs.sh design-serve <free port>` (a number from 1024 to
+65535; it serves only `.talos/design`, on 127.0.0.1, and takes no other word), which you
+end before your final message. Send the files
 with `bash scripts/pipeline-vcs.sh attach-design <N> <file>...`, only files from those
 two folders (anything else exits 1): it commits them to the `talos-evidence` branch
 and keeps ONE `talos:design` comment on the issue (`Design for #<N>`, the PNGs
