@@ -39,6 +39,12 @@ never `git add` them, never put them on a PR branch):
   `bash scripts/pipeline-vcs.sh design-write <N> <name>`, which writes only
   `.talos/design/<name>` and prints the path (a name with `/` or `..`, or a symlink,
   exits 1).
+- The app's own styles, fonts and images come in with
+  `bash scripts/pipeline-vcs.sh design-copy <N> <repo path>` (for example
+  `web/styles.css`): it copies that one file into `.talos/design/` under the same
+  relative path and prints it. It takes only `.css .woff .woff2 .ttf .otf .png .jpg
+  .jpeg .gif .svg .webp`, and exits 1, copying nothing, for a symlink, a path outside
+  the repo or inside `.git/` or `.talos/`, and any other file type.
 - The browser saves each screenshot into `.talos/design-shots/`: take it without a
   file name, and Glob `.talos/design-shots/*.png` before the first one and after
   the last to know which files are yours.
@@ -56,8 +62,11 @@ on it). Exit 2 means this provider has no such verb: say `screenshots: not attac
 and go on.
 
 - `ui`: `design-write <N> mock.html` the one static page from the repo's own CSS,
-  tokens and components where you can (link its stylesheet, copy its markup;
-  inline only what is missing). Open `http://127.0.0.1:<port>/mock.html`, screenshot
+  tokens and components where you can. A link to a repo path (`../../web/styles.css`)
+  cannot load: the server serves only `.talos/design/`, so the page would be
+  screenshotted unstyled with no error. `design-copy <N> <path>` each stylesheet, font
+  and image it needs, and link the same relative path from the mock
+  (`href="web/styles.css"`); copy its markup, and inline only what is missing. Open `http://127.0.0.1:<port>/mock.html`, screenshot
   it at 1280 px and at 390 px wide (resize, then screenshot; one pair per screen or
   state), then `attach-design <N>` the PNGs and `.talos/design/mock.html`. Start the
   section with `kind: ui`, then a line linking the URL `attach-design` printed, then the

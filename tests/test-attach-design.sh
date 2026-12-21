@@ -221,7 +221,7 @@ out="$(printf 'x' | bash "$VCS" --dry-run design-write 7 dry.html 2>&1)"; rc=$?
 assert_eq "0" "$rc" "AC8 design-write --dry-run exits 0"
 assert_file_absent "$DD/dry.html" "AC8 design-write --dry-run writes nothing"
 
-# ── AC11: design-serve is the designer's only way to serve .talos/design ─────
+# ── design-serve is the designer's only way to serve .talos/design ─────
 # The permission rule is the verb, so the verb fixes the host and the folder and takes one
 # port; a repeated --directory or --bind cannot reach it (http.server keeps the last).
 SRV="$SANDBOX/srv"; mkdir -p "$SRV/bin" || exit 1
@@ -232,21 +232,21 @@ TALOS_PY_serve1659Kx9
 chmod +x "$SRV/bin/python3"
 export SERVE_LOG="$SRV/argv" REAL_PATH="$PATH"
 out="$(PATH="$SRV/bin:$PATH" bash "$VCS" design-serve 8765 2>&1)"; rc=$?
-assert_eq "0" "$rc" "AC11 design-serve 8765 exits 0"
-assert_eq "python3 -m http.server 8765 --bind 127.0.0.1 --directory .talos/design" "$(cat "$SERVE_LOG" 2>/dev/null)" "AC11 design-serve serves .talos/design on loopback, the port in front"
+assert_eq "0" "$rc" "design-serve 8765 exits 0"
+assert_eq "python3 -m http.server 8765 --bind 127.0.0.1 --directory .talos/design" "$(cat "$SERVE_LOG" 2>/dev/null)" "design-serve serves .talos/design on loopback, the port in front"
 for bad in "" "80" "99999" "87a5" "--directory"; do
   rm -f "$SERVE_LOG"
   out="$(PATH="$SRV/bin:$PATH" bash "$VCS" design-serve $bad 2>&1)"; rc=$?
-  assert_eq "1" "$rc" "AC11 design-serve refuses the port '$bad'"
-  assert_file_absent "$SERVE_LOG" "AC11 design-serve '$bad' started no server"
+  assert_eq "1" "$rc" "design-serve refuses the port '$bad'"
+  assert_file_absent "$SERVE_LOG" "design-serve '$bad' started no server"
 done
 rm -f "$SERVE_LOG"
 out="$(PATH="$SRV/bin:$PATH" bash "$VCS" design-serve 8765 --directory / --bind 0.0.0.0 2>&1)"; rc=$?
-assert_eq "1" "$rc" "AC11 design-serve refuses extra words"
-assert_file_absent "$SERVE_LOG" "AC11 extra words started no server"
+assert_eq "1" "$rc" "design-serve refuses extra words"
+assert_file_absent "$SERVE_LOG" "design-serve extra words started no server"
 out="$(PATH="$SRV/bin:$PATH" bash "$VCS" --dry-run design-serve 8765 2>&1)"; rc=$?
-assert_eq "0" "$rc" "AC11 design-serve --dry-run exits 0"
-assert_file_absent "$SERVE_LOG" "AC11 design-serve --dry-run started no server"
+assert_eq "0" "$rc" "design-serve --dry-run exits 0"
+assert_file_absent "$SERVE_LOG" "design-serve --dry-run started no server"
 
 # ── AC5: design-kit puts the render page and the pinned Mermaid in .talos/design ──
 KIT="$SANDBOX/kit"; mkdir -p "$KIT/bin" || exit 1

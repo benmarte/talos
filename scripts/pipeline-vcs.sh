@@ -755,6 +755,13 @@
 #   renders-mermaid                           (#1659) Exit 0 on github, github-api and gitlab
 #                                             (a fenced mermaid block is drawn there), 1 on
 #                                             azure and file. No provider call.
+#   design-copy <issue> <repo path>           (#1659) Copy one stylesheet, font or image of the repo
+#                                             into .talos/design under the same relative path, so
+#                                             the mock links the app's own styles (the design
+#                                             server serves only that folder). Prints the copied
+#                                             path; exit 1, nothing written, for a symlink, a
+#                                             path outside the repo or in .git/ or .talos/, and
+#                                             any other file type. No provider call.
 #   design-serve <port>                       (#1659) Serve .talos/design on 127.0.0.1:<port> in the
 #                                             foreground (python3 http.server; host and folder
 #                                             fixed, one port 1024-65535, else exit 1). The
@@ -13100,6 +13107,64 @@ case "$VERB" in
     [ -d "$_dw_dir" ] || mkdir -p "$_dw_dir" 2>/dev/null || { echo "pipeline-vcs: design-write: could not create $_dw_dir" >&2; exit 1; }
     cat > "$_dw_dir/$_dw_clean" || { echo "pipeline-vcs: design-write: could not write $_dw_dir/$_dw_clean" >&2; exit 1; }
     echo "$_dw_dir/$_dw_clean"
+    exit 0
+    ;;
+  design-copy)
+    # (#1659) design-copy <issue> <repo path>: copy ONE stylesheet, font or image of the repo
+    # into .talos/design under the same relative path, so the designer's mock links its
+    # own styles by a path the design server can serve (it serves only .talos/design; a
+    # link to a repo path cannot load). Refuses, with nothing written: a path that is
+    # absolute, holds `..`, `.git` or `.talos`, or has a character outside A-Za-z0-9_./@+-;
+    # an extension outside .css .woff .woff2 .ttf .otf .png .jpg .jpeg .gif .svg .webp; a
+    # missing file; a symlink (the file, a folder above it, or a folder it lands in under
+    # .talos/design). Prints the copied path. No provider call.
+    _dc_n="${ARGS[0]-}" _dc_rel="${ARGS[1]-}" _dc_dir=".talos/design"
+    case "$_dc_n" in
+      '' | *[!0-9]*) echo "pipeline-vcs: design-copy: <issue> must be a number (got '$_dc_n'); Usage: design-copy <issue> <repo path>" >&2; exit 1 ;;
+    esac
+    [ "${#ARGS[@]}" -eq 2 ] && [ -n "$_dc_rel" ] \
+      || { echo "pipeline-vcs: design-copy: exactly one repo path is required; Usage: design-copy <issue> <repo path>" >&2; exit 1; }
+    _dc_rel="${_dc_rel#./}"
+    case "$_dc_rel" in
+      /* | *[!A-Za-z0-9_./@+-]* | */ | *//* | ../* | */../* | */.. | .. | .git | .git/* | */.git | */.git/* | .talos | .talos/* | */.talos | */.talos/*)
+        echo "pipeline-vcs: design-copy: '$_dc_rel' is not a plain path inside the repo (no .., .git or .talos); nothing copied" >&2
+        exit 1 ;;
+    esac
+    case "$(printf '%s' "$_dc_rel" | tr 'A-Z' 'a-z')" in
+      *.css | *.woff | *.woff2 | *.ttf | *.otf | *.png | *.jpg | *.jpeg | *.gif | *.svg | *.webp) ;;
+      *) echo "pipeline-vcs: design-copy: '$_dc_rel' is not a stylesheet, font or image (.css .woff .woff2 .ttf .otf .png .jpg .jpeg .gif .svg .webp); nothing copied" >&2
+         exit 1 ;;
+    esac
+    # No symlink anywhere on the way: the source file, its folders (the lexical path and
+    # its realpath must agree), and .talos, .talos/design and the folders under it that
+    # the copy lands in.
+    _dc_bad="$(python3 -I -c '
+import os, sys
+root, rel = os.getcwd(), sys.argv[1]
+src = os.path.join(root, rel)
+if os.path.islink(src) or not os.path.isfile(src):
+    print("the source is missing, is not a regular file or is a symlink")
+elif os.path.realpath(src) != os.path.join(os.path.realpath(root), rel):
+    print("a folder above the source is a symlink")
+else:
+    cur = root
+    for part in [".talos", "design"] + os.path.dirname(rel).split("/"):
+        cur = os.path.join(cur, part) if part else cur
+        if os.path.islink(cur):
+            print("the design folder, or a folder in it, is a symlink")
+            break
+' "$_dc_rel")" || _dc_bad="the path could not be checked"
+    if [ -n "$_dc_bad" ]; then
+      echo "pipeline-vcs: design-copy: '$_dc_rel': $_dc_bad; nothing copied" >&2
+      exit 1
+    fi
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] copy $_dc_rel to $_dc_dir/$_dc_rel"
+      exit 0
+    fi
+    mkdir -p "$_dc_dir/$(dirname "$_dc_rel")" && cp "$_dc_rel" "$_dc_dir/$_dc_rel" \
+      || { echo "pipeline-vcs: design-copy: could not copy $_dc_rel to $_dc_dir/$_dc_rel" >&2; exit 1; }
+    echo "$_dc_dir/$_dc_rel"
     exit 0
     ;;
   design-serve)
