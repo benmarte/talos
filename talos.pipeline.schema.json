@@ -750,7 +750,7 @@
         "approval": {
           "type": "string",
           "default": "none",
-          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+          "description": "Any config layer: a value in the user file overrides the repo's talos.pipeline.json."
         }
       },
       "patternProperties": {

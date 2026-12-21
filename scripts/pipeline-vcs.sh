@@ -13831,7 +13831,8 @@ def design_of(i):
 # Reviewed: a review comment follows the newest spec, or the newest spec keeps the
 # design the review was about (the spec the threat stage posts after an approval).
 spec_at = specs[-1] if specs else -1
-same = spec_at > at >= 0 and design_of(spec_at) is not None and any(i < at and design_of(i) == design_of(spec_at) for i in specs)
+before = [i for i in specs if i < at]
+same = spec_at > at >= 0 and design_of(spec_at) is not None and bool(before) and design_of(before[-1]) == design_of(spec_at)
 print(json.dumps({"round": rnd, "feedback": text[-8000:], "reviewed": at > spec_at or same}))
 ' "$(_vi_spec_headers)" "$_df_header")
   exit $?
