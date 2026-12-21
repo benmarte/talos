@@ -2,10 +2,7 @@
 # test-shard-weights-new-file.sh -- a test file that never had a line in any
 # version of tests/timings.txt passes W1 of tests/test-shard-weights.sh at the
 # default weight; a file whose line was lost still needs it (#1679).
-#
-# The fixture is a tiny git repo holding the real test-shard-weights.sh, its
-# helpers and update-timings.sh, with no remote. run-tests.sh is a stub that
-# lists no shard members (W2 is not under test here).
+# The fixture is a tiny git repo with no remote; run-tests.sh is a stub (no W2).
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox

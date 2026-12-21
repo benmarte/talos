@@ -8,16 +8,13 @@
 # (and passes the 600 s foreground cap on verify.timeout_ms). Two guards:
 #   W1 every tests/test-*.sh has a numeric entry in tests/timings.txt, unless the
 #       file never had one: a file missing from the table passes with a note when
-#       no committed version of tests/timings.txt ever held its line (read from
-#       the table's own history, `git log -S`). It runs at the default weight until
-#       the weekly `timings` workflow adds its measured line and opens the refit
-#       PR (#1679). A file whose line was lost (an earlier version had it) still
-#       fails, and so does history that cannot be read (not a git checkout, a
-#       shallow clone, or no commit for tests/timings.txt). Only the history of
-#       tests/timings.txt is read, never a base ref or a commit's tree, so a PR,
-#       a merge-queue candidate holding several PRs, the push to main, a local
-#       run, and a squash of the table made while another PR's test file landed
-#       all answer alike;
+#       no committed version of tests/timings.txt held its line (`git log -S`). It
+#       runs at the default weight until the weekly `timings` workflow adds its
+#       line (#1679). A file whose line was lost still fails, as does history that
+#       cannot be read (no git checkout, a shallow clone, no commit for the
+#       table). No base ref or commit tree is read, so a PR, a merge-queue
+#       candidate, the push to main, a local run and a table squash made while
+#       another PR's test file landed all answer alike;
 #   W2 the heaviest shard, by summed weight, stays under SHARD_WEIGHT_BOUND for
 #       the shard count that talos.pipeline.json verify.commands uses.
 # Refresh the table with `bash tests/update-timings.sh`; then set the bound to
@@ -38,9 +35,8 @@ TIMINGS="$TALOS_ROOT/tests/timings.txt"
 REAL_RUN_TESTS="$TALOS_ROOT/tests/run-tests.sh"
 
 # ── W1: every test file has a numeric entry, unless it never had one ─────────
-# HISTORY_OK is 1 when the history of tests/timings.txt can be read: a git
-# checkout that is not shallow and has a commit for the table. Without it no file
-# counts as new.
+# HISTORY_OK: a non-shallow git checkout with a commit for the table; without it
+# no file counts as new.
 HISTORY_OK=0
 if [ -e "$TALOS_ROOT/.git" ] \
    && [ "$(git -C "$TALOS_ROOT" rev-parse --is-shallow-repository 2>/dev/null)" = false ] \

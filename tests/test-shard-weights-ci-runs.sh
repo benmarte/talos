@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# test-shard-weights-ci-runs.sh -- W1 of tests/test-shard-weights.sh reads only
-# the checkout's own history, so it answers the same on a merge-queue candidate
-# that holds several PRs, on the push to main and on a local run; and the shard
-# job fetches the full history that rule reads (#1679).
+# test-shard-weights-ci-runs.sh -- W1 answers alike on a merge-queue candidate, the
+# push to main and a local run, and the shard job fetches the history it reads (#1679).
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox

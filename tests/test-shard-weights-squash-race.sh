@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# test-shard-weights-squash-race.sh -- W1 of tests/test-shard-weights.sh does not
-# fail a test file merged while a change to tests/timings.txt was open: the
-# squash commit's tree holds the file, but the table never had its line (#1679).
+# test-shard-weights-squash-race.sh -- W1 passes a test file merged while a change
+# to tests/timings.txt was open: the squash tree holds it, the table never did (#1679).
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox
