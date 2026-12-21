@@ -20,8 +20,10 @@ set -u
 # heaviest shard (3376) of the table with both tests/test-role-profile.sh
 # (#1214) and tests/test-one-dashboard-ui-link.sh (#1237) listed; the refit of
 # CI run 46533454052 (#1125) weighed 3059 and the files added since had used up
-# that headroom, so any new test file trips W2.
-SHARD_WEIGHT_BOUND=3720
+# that headroom, so any new test file trips W2. Re-set to about 10% over the
+# heaviest shard (3722) once tests/test-design-approval.sh and
+# tests/test-design-label.sh (#1660) were listed.
+SHARD_WEIGHT_BOUND=4100
 
 TIMINGS="$TALOS_ROOT/tests/timings.txt"
 REAL_RUN_TESTS="$TALOS_ROOT/tests/run-tests.sh"
