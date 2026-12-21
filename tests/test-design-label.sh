@@ -213,6 +213,9 @@ expect "$DEVELOPER" "AC12 a design approved after one change round is not stoppe
 cfg owner 3
 labels design:review design:changes
 expect "$DESIGNER" "AC12 below the ceiling the designer runs again"
+labels design:changes
+expect "$DESIGNER" "AC12 a swapped label (design:review removed) dispatches the designer"
+assert_eq "1" "$(added design:review)" "AC12 and puts design:review back, so a failed designer leaves the issue waiting and the round counts"
 thread x "$(design a)" x "$(review 1)" x "no" x "$(design b)" x "$(review 1)"
 cfg owner 2
 expect "$DESIGNER" "AC12 an approved round does not count: the round marker starts again at 1"
