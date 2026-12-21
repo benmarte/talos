@@ -88,6 +88,26 @@ for LEG in gh curl; do
   assert_eq "1" "$(printf '%s' "$body" | grep -o 'a\.png?raw' | wc -l | tr -d ' ')" "AC2 [$LEG] an earlier file is listed once"
 done
 
+# ── gitlab: one commit, one note on the ISSUE, edited by the next round ──────
+git remote set-url origin git@gitlab.com:acme/widget.git
+printf '%s\n' '{"vcs": {"provider": "gitlab", "repo": "acme/widget"}}' > talos.pipeline.json
+export STUB_CURRENT_USER="bot" STUB_GITLAB_POST_AUTHOR="bot"
+STUB_GITLAB_STATE_DIR="$(safe_mktemp_dir "${TMPDIR:-/tmp}/talos-gl-1659.XXXXXX")" || exit 1
+export STUB_GITLAB_STATE_DIR
+GL_NOTES="projects/acme%2Fwidget/issues/7/notes"
+: > "$GH_LOG"
+bash "$VCS" attach-design 7 "$EV/a.png" "$EV/mock.html" >/dev/null 2>"$SANDBOX/err"; rc=$?
+assert_eq "0" "$rc" "AC1 gitlab attach-design exits 0"
+assert_eq "1" "$(count_log "$GH_LOG" '^GLAB api --method POST projects/acme%2Fwidget/repository/commits')" "AC1 gitlab: both files are one commit"
+assert_contains "$(grep '^GLAB BODY: ' "$GH_LOG" | head -n 1)" 'Design for #7' "AC1 gitlab: the note has the design heading"
+assert_eq "1" "$(count_log "$GH_LOG" "^GLAB api --method POST $GL_NOTES")" "AC1 gitlab: exactly one note is posted on the issue"
+: > "$GH_LOG"
+bash "$VCS" attach-design 7 "$EV/b.png" >/dev/null 2>"$SANDBOX/err"; rc=$?
+assert_eq "0" "$rc" "AC2 gitlab: a second attach-design exits 0"
+assert_eq "0" "$(count_log "$GH_LOG" "^GLAB api --method POST $GL_NOTES")" "AC2 gitlab: no second note is posted"
+assert_eq "1" "$(count_log "$GH_LOG" "^GLAB api --method PUT $GL_NOTES/")" "AC2 gitlab: the design note is edited"
+assert_contains "$(grep '^GLAB BODY: ' "$GH_LOG" | tail -n 1)" 'issue-7/design/a.png' "AC2 gitlab: the edited note keeps the earlier picture"
+
 # ── AC3: refused before any provider call ────────────────────────────────────
 no_calls() {  # <label> <args...>: exit 1, and not one request or CLI call
   local _l="$1"; shift
@@ -115,7 +135,7 @@ for P in github github-api gitlab azure file; do
   case "$P" in azure|file) want=1 ;; *) want=0 ;; esac
   assert_eq "$want" "$rc" "AC6 renders-mermaid on $P exits $want"
 done
-assert_eq "0" "$(wc -c < "$GH_LOG" | tr -d ' ')$(wc -c < "$CURL_LOG" | tr -d ' ')" "AC6 renders-mermaid makes no provider call"
+assert_eq "0" "$(cat "$GH_LOG" "$CURL_LOG" | wc -c | tr -d ' ')" "AC6 renders-mermaid makes no provider call"
 
 # ── AC7: azure ───────────────────────────────────────────────────────────────
 cat > talos.pipeline.json <<'EOF'
@@ -137,5 +157,16 @@ C="$(grep '^AZ BODY: ' "$GH_LOG" | head -n 1)"
 assert_contains "$C" 'talos:design' "AC7 the comment carries the talos:design marker"
 assert_contains "$C" '<img' "AC7 flow-1.png is shown as an image"
 assert_contains "$C" 'flow-1.png' "AC7 the image is flow-1.png"
+
+# A second round edits that work-item comment and keeps the first picture.
+: > "$GH_LOG"
+out="$(bash "$VCS" attach-design 7 "$EV/a.png" 2>"$SANDBOX/err")"; rc=$?
+assert_eq "0" "$rc" "AC7 azure: a second attach-design exits 0"
+assert_eq "0" "$(count_log "$GH_LOG" '^AZ ARGS: \[rest\] \[--method\] \[post\].*workItems/7/comments')" "AC7 azure: a second attach-design posts no second comment"
+assert_eq "1" "$(count_log "$GH_LOG" '^AZ ARGS: \[rest\] \[--method\] \[patch\].*workItems/7/comments/900')" "AC7 azure: a second attach-design edits the design comment"
+C="$(cat "$STUB_AZURE_STATE_DIR/wi_posts")"
+assert_eq "1" "$(printf '%s\n' "$C" | grep -c .)" "AC7 azure: the work item still has one design comment"
+assert_contains "$C" 'a.png' "AC7 azure: the edited comment lists the new picture"
+assert_contains "$C" 'flow-1.png' "AC7 azure: the edited comment keeps the first picture"
 
 finish

@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- The designer's local Mermaid page (#1659). It draws the diagram named by ?src=<name>.mmd
+     (a file beside this page) with ./mermaid.min.js and takes nothing from the network:
+     the script is the pinned mermaid@11.4.1 the designer put next to it (see agents/designer.md). -->
+<meta charset="utf-8">
+<title>mermaid render</title>
+<body style="margin:0;padding:16px;background:#fff;display:inline-block">
+<pre class="mermaid" id="diagram"></pre>
+<script src="mermaid.min.js"></script>
+<script>
+  // Only a plain file name beside this page is read.
+  const src = new URLSearchParams(location.search).get('src') || '';
+  if (/^[A-Za-z0-9_.-]+\.mmd$/.test(src)) {
+    fetch(src).then(r => r.text()).then(text => {
+      document.getElementById('diagram').textContent = text;
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+      return mermaid.run({ nodes: [document.getElementById('diagram')] });
+    }).then(() => { document.body.dataset.rendered = 'yes'; })
+      .catch(e => { document.body.dataset.rendered = 'error: ' + e; });
+  }
+</script>
+</body>

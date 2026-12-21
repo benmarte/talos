@@ -141,8 +141,8 @@
 #                       dontAsk | plan; unset (default) passes no --permission-mode.
 #                       Role-first like the list. An explicit opt-in: see the risk note in
 #                       docs/reference.md (issue text is untrusted input).
-#   qa.browser          (#1095) off (default) | playwright: the claude runner's qa and
-#                       developer stages get --mcp-config
+#   qa.browser          (#1095) off (default) | playwright: the claude runner's qa,
+#                       developer and designer (#1659) stages get --mcp-config
 #                       <talos>/templates/mcp/playwright.json (unless the repo's
 #                       .mcp.json defines `playwright`) and the mcp__playwright rule.
 #   agents.capture_usage  (#420) bool, default true. Records each attempt's token
@@ -2172,12 +2172,12 @@ EOF
 
 # ── Browser (#1095) ───────────────────────────────────────────────────────────
 # `--setting-sources project` loads no user-level MCP server, so a stage has no
-# browser of its own. With qa.browser: playwright the qa and developer stages get
+# browser of its own. With qa.browser: playwright the qa, developer and designer (#1659) stages get
 # Talos's pinned config (templates/mcp/playwright.json) and the mcp__playwright
 # rule. A repo whose .mcp.json defines `playwright` keeps its own server: the
 # rule only, no second server.
 _cp_browser_wanted() {
-  case "$ROLE" in developer | qa) ;; *) return 1 ;; esac
+  case "$ROLE" in developer | qa | designer) ;; *) return 1 ;; esac
   [ "$(cfg qa.browser)" = playwright ]
 }
 # _cp_repo_playwright: the stage cwd's or the repo root's .mcp.json defines it.
