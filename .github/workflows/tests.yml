@@ -123,8 +123,8 @@ jobs:
         with:
           # Full history: a PR's merge commit needs its first parent, HEAD^1, the
           # base the PR is diffed against (#972), and test-shard-weights.sh W1 reads
-          # `git log -1 -- tests/timings.txt` to tell a new test file from one the
-          # table lost (#1679); a shallow clone has no such commit.
+          # the history of tests/timings.txt (`git log -S`) to tell a new test file
+          # from one whose line the table lost (#1679); a shallow clone has none.
           fetch-depth: 0
       - name: Install actionlint (pinned version, checksum verified)
         run: |

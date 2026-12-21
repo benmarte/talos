@@ -7,14 +7,17 @@
 # can look balanced while one shard runs for minutes longer than its siblings
 # (and passes the 600 s foreground cap on verify.timeout_ms). Two guards:
 #   W1 every tests/test-*.sh has a numeric entry in tests/timings.txt, unless the
-#       file is new: absent at the last commit that changed tests/timings.txt
-#       (`git log -1 -- tests/timings.txt`). A new file passes with a note and runs
-#       at the default weight until the weekly `timings` workflow adds its measured
-#       line and opens the refit PR (#1679). A file that commit had, or history
-#       that cannot be read (not a git checkout, or a shallow clone with no commit
-#       for tests/timings.txt), still fails. Only the checkout's own history is
-#       read, never a base ref, so a PR, a merge-queue candidate holding several
-#       PRs, the push to main and a local run all answer alike;
+#       file never had one: a file missing from the table passes with a note when
+#       no committed version of tests/timings.txt ever held its line (read from
+#       the table's own history, `git log -S`). It runs at the default weight until
+#       the weekly `timings` workflow adds its measured line and opens the refit
+#       PR (#1679). A file whose line was lost (an earlier version had it) still
+#       fails, and so does history that cannot be read (not a git checkout, a
+#       shallow clone, or no commit for tests/timings.txt). Only the history of
+#       tests/timings.txt is read, never a base ref or a commit's tree, so a PR,
+#       a merge-queue candidate holding several PRs, the push to main, a local
+#       run, and a squash of the table made while another PR's test file landed
+#       all answer alike;
 #   W2 the heaviest shard, by summed weight, stays under SHARD_WEIGHT_BOUND for
 #       the shard count that talos.pipeline.json verify.commands uses.
 # Refresh the table with `bash tests/update-timings.sh`; then set the bound to
@@ -34,17 +37,21 @@ SHARD_WEIGHT_BOUND=3720
 TIMINGS="$TALOS_ROOT/tests/timings.txt"
 REAL_RUN_TESTS="$TALOS_ROOT/tests/run-tests.sh"
 
-# ── W1: every test file has a numeric entry, unless it is new since the last refit ─
-# BASE_FILES lists tests/ at the last commit that changed tests/timings.txt; empty
-# when that commit cannot be found, and then no file counts as new.
-BASE_FILES=""
-if [ -e "$TALOS_ROOT/.git" ]; then
-  REFIT_COMMIT="$(git -C "$TALOS_ROOT" log -1 --format=%H -- tests/timings.txt 2>/dev/null)"
-  if [ -n "$REFIT_COMMIT" ]; then
-    BASE_FILES="$(git -C "$TALOS_ROOT" ls-tree --name-only "$REFIT_COMMIT" tests/ 2>/dev/null | sed 's|^tests/||')"
-  fi
+# ── W1: every test file has a numeric entry, unless it never had one ─────────
+# HISTORY_OK is 1 when the history of tests/timings.txt can be read: a git
+# checkout that is not shallow and has a commit for the table. Without it no file
+# counts as new.
+HISTORY_OK=0
+if [ -e "$TALOS_ROOT/.git" ] \
+   && [ "$(git -C "$TALOS_ROOT" rev-parse --is-shallow-repository 2>/dev/null)" = false ] \
+   && [ -n "$(git -C "$TALOS_ROOT" log -1 --format=%H -- tests/timings.txt 2>/dev/null)" ]; then
+  HISTORY_OK=1
 fi
-base_has() { grep -qxF -- "$1" <<<"$BASE_FILES"; }
+# had_line NAME: some committed tests/timings.txt added or removed NAME's line
+# (a fixed string, not a regex).
+had_line() {
+  [ -n "$(git -C "$TALOS_ROOT" log -1 --format=%H -S" $1" -- tests/timings.txt 2>/dev/null)" ]
+}
 
 missing=""
 new_files=""
@@ -54,7 +61,7 @@ for f in "$TALOS_ROOT"/tests/test-*.sh; do
   name="$(basename "$f")"
   count=$((count + 1))
   if ! awk -v n="$name" '$1 ~ /^[0-9]+$/ && $2 == n { found = 1 } END { exit !found }' "$TIMINGS"; then
-    if [ -n "$BASE_FILES" ] && ! base_has "$name"; then
+    if [ "$HISTORY_OK" = 1 ] && ! had_line "$name"; then
       new_files="$new_files $name"
     else
       missing="$missing $name"

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# test-shard-weights-new-file.sh -- a test file added after the last commit that
-# changed tests/timings.txt, with no line there, passes W1 of
-# tests/test-shard-weights.sh at the default weight; a file that commit already
-# had still needs its line (#1679).
+# test-shard-weights-new-file.sh -- a test file that never had a line in any
+# version of tests/timings.txt passes W1 of tests/test-shard-weights.sh at the
+# default weight; a file whose line was lost still needs it (#1679).
 #
 # The fixture is a tiny git repo holding the real test-shard-weights.sh, its
 # helpers and update-timings.sh, with no remote. run-tests.sh is a stub that
@@ -30,7 +29,7 @@ done
 gitfx() { git -C "$FX" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
 gitfx init -q -b main
 gitfx add -A
-gitfx commit -q -m 'base: tests and timings.txt'    # the last commit that changes timings.txt, for now
+gitfx commit -q -m 'base: tests and timings.txt'
 
 # run_w1: run the fixture's test-shard-weights.sh; sets OUT and RC.
 run_w1() {
@@ -38,7 +37,7 @@ run_w1() {
   RC=$?
 }
 
-# A new test file (added after the last timings.txt commit) with no line.
+# A new test file that never had a line.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$FX/tests/test-new.sh"
 gitfx add -A
 gitfx commit -q -m 'add test-new.sh'
@@ -47,18 +46,19 @@ run_w1
 assert_exit_code 0 "$RC" "AC1 a new test file without a line passes W1 ($OUT)"
 assert_contains "$OUT" "W1 new test file(s) at default weight until the weekly refit: test-new.sh" "AC1 W1 names the new file and the weekly refit"
 
-# A file the last timings.txt commit already had, with no line, still fails W1.
+# A file whose line an earlier timings.txt held and a later commit removed still fails W1.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$FX/tests/test-lost.sh"
-printf '1 test-ghost.sh\n' >> "$FX/tests/timings.txt"   # a refit that left test-lost.sh out
+printf '4 test-lost.sh\n' >> "$FX/tests/timings.txt"
 gitfx add -A
-gitfx commit -q -m 'refit timings.txt, test-lost.sh without a line'
-printf '#!/usr/bin/env bash\nexit 0\n' > "$FX/tests/test-new2.sh"
+gitfx commit -q -m 'add test-lost.sh with its line'
+grep -v 'test-lost.sh' "$FX/tests/timings.txt" > "$SANDBOX/timings.new"
+cp "$SANDBOX/timings.new" "$FX/tests/timings.txt"
 gitfx add -A
-gitfx commit -q -m 'add test-new2.sh'
+gitfx commit -q -m 'a refit that dropped the test-lost.sh line'
 run_w1
-assert_exit_code 1 "$RC" "AC2 a file the last timings.txt commit has and the table lacks fails W1"
-assert_contains "$OUT" "test-lost.sh" "AC2 the failure names the file the last timings.txt commit has"
-assert_not_contains "$(printf '%s\n' "$OUT" | grep 'missing (run')" "test-new2" "AC2 a new file is not named among the missing ones"
+assert_exit_code 1 "$RC" "AC2 a file whose line an earlier version had and the table lacks fails W1"
+assert_contains "$OUT" "test-lost.sh" "AC2 the failure names the file that lost its line"
+assert_not_contains "$(printf '%s\n' "$OUT" | grep 'missing (run')" "test-new.sh" "AC2 a file that never had a line is not named among the missing ones"
 
 # AC3: the history cannot be read (not a git checkout) -> a missing line fails as before.
 rm -rf "$FX/.git"
