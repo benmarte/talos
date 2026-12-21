@@ -1157,31 +1157,11 @@ fi
 # Code meant to show from each line of it that is a JSON object (or an array of
 # objects) with "type":"result": its `result` string and each string of its
 # `errors` array, one per line with newlines folded to spaces, so a line-anchored
-# pattern is anchored to the start of that string and nowhere else.
+# pattern is anchored to the start of that string and nowhere else. One Python
+# reader (pipeline-window.py): bytes decoded with errors="replace", lines split on
+# "\n" only, so no locale and no byte value cuts the read short.
 _cls_window() {
-  local _f _w
-  for _f in "$@"; do
-    [ -r "$_f" ] || continue
-    _w="$(tail -n 20 "$_f" 2>/dev/null | tail -c 65536 | tr -d '\000')"
-    printf '%s\n' "$_w"
-    case "$_w" in
-      *'"result"'*) printf '%s\n' "$_w" | python3 -I -c '
-import json, sys
-for line in sys.stdin.buffer.read().decode("utf-8", "replace").splitlines():
-    try:
-        obj = json.loads(line)
-    except ValueError:
-        continue
-    for o in obj if isinstance(obj, list) else [obj]:
-        if not isinstance(o, dict) or o.get("type") != "result":
-            continue
-        errs = o.get("errors")
-        for v in [o.get("result")] + (errs if isinstance(errs, list) else []):
-            if isinstance(v, str):
-                sys.stdout.buffer.write(" ".join(v.split("\n")).encode("utf-8", "replace") + b"\n")
-' 2>/dev/null || : ;;
-    esac
-  done
+  python3 -I "$SCRIPT_DIR/pipeline-window.py" window "$@" 2>/dev/null || :
 }
 
 CLASS="" CLASS_DETAIL=""
@@ -1964,7 +1944,7 @@ _FAIL_RAW=""
 _usage_finish_claude() {
   # #1677: a failed attempt's raw object is kept for _keep_failed (last 64 KB).
   _FAIL_RAW=""
-  [ "${RC:-0}" -eq 0 ] || _FAIL_RAW="$(tail -c 65536 "$1" 2>/dev/null | tr -d '\000')"
+  [ "${RC:-0}" -eq 0 ] || _FAIL_RAW="$(python3 -I "$SCRIPT_DIR/pipeline-window.py" tail "$1" 2>/dev/null)"
   if _usage_py claude "$1" "$_UDIR/usage.kv" >"$_UDIR/text"; then
     cat "$_UDIR/text"
     _usage_load "$_UDIR/usage.kv"

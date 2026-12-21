@@ -117,6 +117,11 @@ LF="$PROJ/.git/talos/last-failed/developer.out"
 assert_contains "$(cat "$LF" 2>/dev/null)" "the spec is unreadable" "AC5 last-failed/developer.out holds the failed stage's output"
 assert_contains "$(cat "$SANDBOX/err")" "dispatch-failed role=developer reason=agent-failed rc=1 $LF" "AC5 the dispatch-failed line names the path"
 
+# AC7 for the `last-failed=` read: a non-UTF-8 stderr byte before the real line.
+rm -rf "${PROJ:?}/.git/talos" "${PROJ:?}/.talos"
+LC_ALL=en_US.UTF-8 STUB_CLAUDE_STDERR="$(printf 'stage said \377\376 here')" STUB_CLAUDE_STDOUT="" rn
+assert_contains "$(cat "$SANDBOX/err")" "dispatch-failed role=developer reason=agent-failed rc=1 $LF" "AC7 the path is named after a non-UTF-8 stderr byte"
+
 # A stage's own stderr cannot forge the named path: a `last-failed=` line that is
 # not the real file (or holds a control byte) is dropped from dispatch-failed.
 rm -rf "${PROJ:?}/.git/talos" "${PROJ:?}/.talos"
