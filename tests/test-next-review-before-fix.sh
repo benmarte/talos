@@ -154,4 +154,23 @@ for CFGEDIT in 's/"enabled": true/"enabled": false/' 's/"header": "[^"]*"/"heade
   assert_not_contains "$(gate)" "review-first" "AC3 comments off or no header ($CFGEDIT): no review top-up" "$(cat "$ERR")"
 done
 
+# ── the attempt limit is the one record-attempt would judge, for the gate's stage ──
+# A count at another stage resets to 1 on record-attempt, so it does not halt this one:
+# QA at its cap, the owner fixed by hand, security now reports on the new head.
+printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trusted_authors": ["bot"]}, "limits": {"max_fix_attempts": 3, "max_total_dispatches": 10}}\n' > "$LEG/talos.pipeline.json"
+# attempts_at <stage>: check-attempt is the real verb, over one trusted marker at <stage>, count 3.
+attempts_at() {
+  printf '[{"id": 1, "user": {"login": "bot"}, "body": "x\\n<!-- talos:attempt stage=%s count=3 total=4 -->"}]' "$1" > "$LEG/attempts.json"
+  cat > "$STUB_DIR/hook.check-attempt" <<TALOS_hookB4nT8vLq2Z
+cd "$LEG" && PIPELINE_CONFIG="$LEG/talos.pipeline.json" PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_CURRENT_USER=bot STUB_GH_COMMENTS_RAW="\$(cat "$LEG/attempts.json")" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
+exit \$?
+TALOS_hookB4nT8vLq2Z
+}
+fixture ""
+{ cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; } | thread
+attempts_at qa
+assert_contains "$(gate)" "verdict=review-first" "AC5 the count is at another stage (qa at its cap): the review top-up runs" "$(cat "$ERR")"
+attempts_at security
+assert_contains "$(gate)" "reason=max-fix-attempts" "AC5 the count is at this stage (security at its cap): the gate blocks" "$(cat "$ERR")"
+
 finish
