@@ -108,8 +108,9 @@
 #                                             shape, but comments is at most the one
 #                                             latest comment whose body starts with
 #                                             "**PM spec:**" (or has it right under
-#                                             the pm or threat stage header; #645,
-#                                             #1088). That prefix alone decides:
+#                                             the pm, threat or designer stage
+#                                             header; #645, #1088). That prefix
+#                                             alone decides:
 #                                             a spec that quotes a "<!-- talos:" marker
 #                                             is still the spec (#610). Every other
 #                                             comment (marker comments, "**Agent:**"
@@ -157,6 +158,8 @@
 #                                             apply to the combined comment. github,
 #                                             github-api, gitlab, azure; file mode
 #                                             exits 2.
+#   post-design <n> --body-file <path|->      (#1658) The same for the designer
+#                                             stage's `## Design` section.
 #   draft-append <name> --body-file -         (#1089) Append stdin to
 #                                             .talos/drafts/<name>.md in the
 #                                             checkout and print
@@ -2150,16 +2153,16 @@ json.dump({'comments': comments}, sys.stdout)
 
 # ── PM spec comment test (#645), shared by both filters below ────────────────
 # _vi_spec_headers prints the stage headers a spec comment may sit under, one a
-# line: comments.header with {role} replaced by pm, then by threat (empty lines
-# when the key is empty). Both stages post the spec, and their prompts once
-# handed them that header (#645, #1088), so a spec posted under it must be
-# found: a body is a spec when its first non-blank line starts "**PM spec:**",
+# line: comments.header with {role} replaced by pm, by threat, then by designer
+# (empty lines when the key is empty). Each of them posts the spec, and the pm
+# and threat prompts once handed them that header (#645, #1088), so a spec
+# posted under it must be found: a body is a spec when its first non-blank line starts "**PM spec:**",
 # or is exactly one of those headers and the next non-blank line starts
 # "**PM spec:**". Nothing else may come before the spec prefix.
 _vi_spec_headers() {
   local _h
   _h="$(cfg comments.header 2>/dev/null)" || _h=""
-  printf '%s\n%s' "${_h//\{role\}/pm}" "${_h//\{role\}/threat}"
+  printf '%s\n%s\n%s' "${_h//\{role\}/pm}" "${_h//\{role\}/threat}" "${_h//\{role\}/designer}"
 }
 # _vi_trust_load <resolver-cmd> [args...] (#847)
 #   Resolves the trust inputs exactly as each adapter's read-attempt does
@@ -2521,7 +2524,7 @@ _vcs_shared_contract_env() {
   if [ -f "${SCRIPT_DIR:-}/pipeline-contract.sh" ]; then
     . "$SCRIPT_DIR/pipeline-contract.sh"
   elif [ "${TALOS_ROLES+set}" != "set" ]; then
-    TALOS_ROLES=(developer qa reviewer security docs validator pm orchestrator planner threat)
+    TALOS_ROLES=(developer qa reviewer security docs validator pm orchestrator planner threat designer)
     TALOS_APPROVAL_ROLES=(qa reviewer security docs)
     TALOS_APPROVAL_LABELS=("qa:pass|" "review:approved|" "security:approved|" "docs:done|")
   fi
@@ -3695,7 +3698,7 @@ _vcs_attempt_message() {
     return 0
   fi
 
-  case "$stage" in pm | threat) spec="The spec for this issue" ;; esac
+  case "$stage" in pm | threat | designer) spec="The spec for this issue" ;; esac
   where="Read the newest comments on this issue, fix what they name,"
   if [ "$total" -ge "$max_total" ]; then
     sent="The $stage stage failed"
@@ -3705,10 +3708,13 @@ _vcs_attempt_message() {
     sent="The $stage stage failed $count times"
     [ -z "$spec" ] || sent="$spec still can't be used after $count tries"
     printf '**%s, %s** %s %s %s' "$sent" "$stopped" "$at_stage" "$where" "$resume"
-  elif [ "$stage" = threat ]; then
-    # Nothing is dispatched again on the same spec: `next` stops threat-unresolved.
-    printf "**%s can't be used yet (try %s of %s).** It has no threat model, so Talos waits for the spec to change. Add a %s## Threat model%s section to the spec, then run Talos again." \
-      "$spec" "$count" "$max_count" "$bt" "$bt"
+  elif [ "$stage" = threat ] || [ "$stage" = designer ]; then
+    # Nothing is dispatched again on the same spec: `next` stops
+    # threat-unresolved or design-unresolved.
+    local missing="threat model" heading="## Threat model"
+    [ "$stage" != designer ] || { missing="design"; heading="## Design"; }
+    printf "**%s can't be used yet (try %s of %s).** It has no %s, so Talos waits for the spec to change. Add a %s%s%s section to the spec, then run Talos again." \
+      "$spec" "$count" "$max_count" "$missing" "$bt" "$heading" "$bt"
   elif [ -n "$spec" ]; then
     printf "**%s can't be used yet (try %s of %s).** Talos is asking for a new one, %s" "$spec" "$count" "$max_count" "$quiet"
   else
@@ -9613,9 +9619,10 @@ _azure_post_comment() {
   local tmp; tmp="$(mktemp)"
   python3 -I -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"text": sys.argv[2]}))' "$tmp" "$body" \
     || { rm -f "$tmp"; echo "pipeline-vcs: azure comment: could not build the request body; nothing posted" >&2; return 1; }
-  az rest --method post --url "$url" \
+  # The created comment (its id) is kept for post-design's read-back (#1658).
+  _AZ_POSTED="$(az rest --method post --url "$url" \
     --resource "499b84ac-1321-427f-aa17-267ca6975798" \
-    --headers "Content-Type=application/json" --body "@$tmp" >/dev/null
+    --headers "Content-Type=application/json" --body "@$tmp")"
   local rc=$?
   rm -f "$tmp"
   [ "$rc" -eq 0 ] && [ "${3:-}" = "--print-url" ] && echo "$base_org/$proj/_workitems/edit/$n"
@@ -9872,12 +9879,14 @@ lines = src.replace('\r\n', '\n').split('\n')
 out = []; i = 0; n = len(lines)
 while i < n:
     line = lines[i]
-    if re.match(r'^\s*```', line):
+    m = re.match(r'^\s*```+\s*([A-Za-z0-9_+-]*)', line)
+    if m:
+        cls = ' class="language-%s"' % m.group(1) if m.group(1) else ''
         i += 1; buf = []
         while i < n and not re.match(r'^\s*```\s*$', lines[i]):
             buf.append(html.escape(lines[i], quote=False)); i += 1
         i += 1
-        out.append('<pre><code>' + '\n'.join(buf) + '</code></pre>'); continue
+        out.append('<pre><code%s>' % cls + '\n'.join(buf) + '</code></pre>'); continue
     m = re.match(r'^(#{1,6})\s+(.*)$', line)
     if m:
         lv = len(m.group(1))
@@ -9911,6 +9920,210 @@ while i < n:
     out.append('<p>' + '<br>'.join(inline(b.strip()) for b in buf) + '</p>')
 sys.stdout.write('\n'.join(out))
 PYEOF
+}
+
+# {"comments": [...]} on stdin with every body turned from the HTML a work
+# item stores (_azure_post_comment's _md_to_html) back into the markdown the
+# spec readers match (#696): <strong>/<b> -> **x**, <em>/<i> -> *x*, <code>
+# -> `x`, <li> -> a "- " line (a checkbox -- [ ] / [x] text, U+2610/2611/2612
+# or <input type=checkbox> -- is kept as "[ ]" / "[x]"), <hN>text</hN> -> one
+# line of N "#", a space and the text (#1101), other block tags ->
+# newlines (runs collapsed), <pre> text kept as is, remaining tags dropped,
+# entities unescaped. A <!-- ... --> marker, raw or as &lt;!-- ... --&gt;, is
+# kept verbatim. Every scan is linear: untrusted text, as _ado_description_text.
+# Non-zero with no stdout when stdin is not that JSON.
+_az_comments_html_to_md() {
+  python3 -I -c '
+import html, json, re, sys
+d = json.load(sys.stdin)
+BLOCK = set("p div br li ul ol tr table blockquote pre".split())
+TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
+OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
+HREF = re.compile(r"(?:^|\s)href\s*=\s*(\"[^\"]*\"|\x27[^\x27]*\x27|[^\s\"\x27<>=`]+)", re.I)
+CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
+CODE_TAG = re.compile(r"\s*<code(?![A-Za-z0-9])[^<>]*>", re.I)
+LANG = re.compile(r"\sclass=\"(?:sourceCode |language-)?([A-Za-z0-9_+-]+)\"")
+
+def convert(src):
+    if not isinstance(src, str):
+        return ""
+    held = []
+    def hold(text):
+        held.append(text)
+        return "\x01%d\x02" % (len(held) - 1)
+    def spans(s, find_open, find_close, make):
+        out, i = [], 0
+        while True:
+            a = find_open(s, i)
+            if a is None:
+                break
+            b = find_close(s, a[1])
+            if b is None:
+                break
+            out.append(s[i:a[0]])
+            out.append(make(s[a[0]:a[1]], s[a[1]:b[0]], s[b[0]:b[1]]))
+            i = b[1]
+        out.append(s[i:])
+        return "".join(out)
+    def lit(token):
+        def find(s, i):
+            k = s.find(token, i)
+            return None if k < 0 else (k, k + len(token))
+        return find
+    def rx(pattern):
+        def find(s, i):
+            m = pattern.search(s, i)
+            return None if m is None else m.span()
+        return find
+    src = re.sub(r"[\x01-\x05]", "", src)
+    links = []
+    src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: hold(o + mid + c))
+    src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: hold(html.unescape(o + mid + c)))
+    def pre(o, mid, c):
+        body = html.unescape(TAG.sub("", mid))
+        # A block that names its language (mermaid, #1658) is a fence again, so
+        # a re-post keeps its indentation.
+        code = CODE_TAG.match(mid)
+        lang = LANG.search(o + (code.group(0) if code else ""))
+        if lang:
+            body = "```" + lang.group(1) + "\n" + body.strip("\n") + "\n```"
+        return "\n" + hold(body) + "\n"
+    src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE), pre)
+    src = re.sub(r">[ \t]*\n\s*<", "><", src)
+    src = re.sub(r"(<li(?![A-Za-z0-9])[^<>]*>)\s*<p(?![A-Za-z0-9])[^<>]*>", r"\1", src, flags=re.I)
+    def tag(m):
+        closing, name, attrs = m.group(1), m.group(2).lower(), m.group(3)
+        if name == "input":
+            if closing or not re.search(r"(?:^|\s)type\s*=\s*[\"\x27]?checkbox\b", attrs, re.I):
+                return ""
+            bare = re.sub(r"\"[^\"]*\"|\x27[^\x27]*\x27", "", attrs)
+            return "[x] " if re.search(r"(?:^|\s)checked(?=\s|=|/|$)", bare, re.I) else "[ ] "
+        if name in ("strong", "b"):
+            return "**"
+        if name in ("em", "i"):
+            return "*"
+        if name == "code":
+            return "`"
+        if name == "li":
+            return "\n" if closing else "\n- "
+        if name == "a":
+            if not closing:
+                h = HREF.search(attrs)
+                links.append(h.group(1).strip("\"\x27") if h else None)
+                return "[" if h else ""
+            url = links.pop() if links else None
+            return "" if url is None else "](" + url + ")"
+        if name in ("td", "th"):
+            return "" if closing else "\x05"
+        if len(name) == 2 and name[0] == "h" and name[1] in "123456":
+            return "\x04" if closing else "\x03" + name[1]
+        return "\n" if name in BLOCK else ""
+    def heading(m):
+        words = " ".join(m.group(2).split())
+        return "\n" + "#" * int(m.group(1)) + " " + words + "\n" if words else "\n"
+    text = re.sub("\x03([1-6])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
+    text = html.unescape(re.sub("\x03[1-6]|\x04", "\n", text))
+    text = re.sub("^\x05", "", text, flags=re.M).replace("\x05", " | ")
+    text = text.replace("☐", "[ ] ").replace("☑", "[x] ").replace("☒", "[x] ")
+    lines = []
+    for line in text.split("\n"):
+        line = re.sub(r"^((?:- )?)\[([ xX])\]\s*", lambda m: m.group(1) + "[" + m.group(2) + "] ", line.strip()).rstrip()
+        if line:
+            lines.append(line)
+    out = "\n".join(lines)
+    for i in reversed(range(len(held))):
+        out = out.replace("\x01%d\x02" % i, held[i])
+    return out
+
+for c in d["comments"]:
+    c["body"] = convert(c.get("body"))
+print(json.dumps(d))
+' 2>/dev/null
+}
+# A markdown body on stdin as read-comments --work-item returns it once posted:
+# the writer, then the reader, so mark-needs-owner compares like with like.
+_az_wi_as_read() {
+  local _h _j
+  _h="$(_md_to_html "$(cat)")" || return 1
+  # As _az_wi_comments_obj: an escaped marker means the whole body is unescaped.
+  _j="$(printf '%s' "$_h" | python3 -I -c '
+import html, json, sys
+b = sys.stdin.read()
+json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" || return 1
+  printf '%s' "$_j" | _az_comments_html_to_md \
+    | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])'
+}
+# post-design on a work item (#1658) checks its round trip instead of guarding
+# against inputs: the comment is posted, read back as every reader sees it, and
+# compared with the markdown that was posted (carriage returns stripped from
+# both). Any difference, or a read-back that fails, deletes the comment again.
+# _az_post_design_diff <comment url> <markdown>: prints nothing when the read-back
+# is identical, else one line naming the first line that differs (or the failure).
+_az_post_design_diff() {
+  local _raw _doc _back
+  _raw="$(az rest --method get --resource "$ADO_RESOURCE" --url "$1?api-version=7.1-preview.3")" \
+    || { echo "the comment could not be read back"; return 0; }
+  # As _az_wi_comments_obj: an escaped marker means the whole body is unescaped.
+  _doc="$(printf '%s' "$_raw" | python3 -I -c '
+import html, json, sys
+b = json.load(sys.stdin).get("text") or ""
+json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" \
+    || { echo "the comment read back is not readable"; return 0; }
+  _back="$(printf '%s' "$_doc" | _az_comments_html_to_md \
+    | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])')" \
+    || { echo "the comment read back could not be converted"; return 0; }
+  printf '%s\0%s' "$2" "$_back" | python3 -I -c '
+import json, sys
+a, b = [t.replace("\r", "") for t in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0")]
+# The reader leaves out blank lines (a paragraph and a heading read back
+# without one), so only the lines with text are compared.
+keep = lambda t: [(i + 1, l) for i, l in enumerate(t.split("\n")) if l.strip()]
+x, y = keep(a), keep(b)
+if [l for _, l in x] != [l for _, l in y]:
+    n = next((i for i in range(min(len(x), len(y))) if x[i][1] != y[i][1]), min(len(x), len(y)))
+    at = x[n][0] if n < len(x) else len(a.split("\n")) + 1
+    show = lambda l: json.dumps(l[n][1][:100] if n < len(l) else "")
+    print("it reads back differently at line %d: posted %s, read back %s" % (at, show(x), show(y)))
+' || echo "the read-back could not be compared"
+}
+# _az_post_design_verified <n> <markdown>: post a draft, read it back, promote it.
+# The draft's first line is not `**PM spec:**`, so no reader takes it for the spec
+# until it has been checked: a failure at any step (the post, the read-back, the
+# comparison, the edit, the delete) leaves the previous spec the latest one.
+# `comment-issue` is journalled once the draft exists, as a comment may remain.
+_az_post_design_verified() {
+  local _n="$1" _base _proj _url _id _why _draft _html _tmp="" _jn=1
+  _base="$(_azure_org)" && _proj="$(_azure_project_path)" \
+    || { echo "pipeline-vcs: post-design: needs org/project (vcs.azure.org_url, vcs.azure.project)" >&2; return 1; }
+  # The adapter's retry wrapper, as _azure shadows `az` for its own verbs.
+  az() { _with_retry "$VERB" command az "$@"; }
+  { [ -n "${TALOS_WRITE_LOG:-}" ] && [ "$DRY_RUN" != "true" ]; } || _jn=0
+  _draft="Design draft, being checked (not a spec yet)."$'\n\n'"$2"
+  _AZ_POSTED=""
+  _azure_post_comment "$_n" "$_draft" || return 1
+  [ "$_jn" -eq 0 ] || printf '%s\n' comment-issue >>"$TALOS_WRITE_LOG" 2>/dev/null || true
+  _url="$_base/$_proj/_apis/wit/workItems/$_n/comments"
+  _id="$(printf '%s' "$_AZ_POSTED" | python3 -I -c 'import json,sys; print(int(json.load(sys.stdin)["id"]))' 2>/dev/null)" \
+    || { echo "pipeline-vcs: post-design: posted a draft, but the reply names no comment to check; it is not a spec; look for it on work item #$_n." >&2; return 1; }
+  _why="$(_az_post_design_diff "$_url/$_id" "$_draft")"
+  if [ -z "$_why" ]; then
+    # The edit replaces the draft's text with the checked markdown alone, so it now starts `**PM spec:**`.
+    _html="$(_md_to_html "$2")" && _tmp="$(mktemp)" && [ -n "$_tmp" ] \
+      && python3 -I -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"text": sys.argv[2]}))' "$_tmp" "$_html" \
+      && az rest --method patch --url "$_url/$_id?api-version=7.1-preview.3" --resource "$ADO_RESOURCE" \
+           --headers "Content-Type=application/json" --body "@$_tmp" >/dev/null 2>&1 \
+      && { rm -f "$_tmp"; return 0; }
+    [ -z "$_tmp" ] || rm -f "$_tmp"
+    _why="the draft could not be made the spec"
+  else
+    _why="design: refused, this provider's comment round-trip changed the spec ($_why)"
+  fi
+  if az rest --method delete --resource "$ADO_RESOURCE" --url "$_url/$_id?api-version=7.1-preview.3" >/dev/null 2>&1; then
+    echo "pipeline-vcs: post-design: $_why; deleted the draft, nothing posted." >&2
+  else
+    echo "pipeline-vcs: post-design: $_why; the draft (comment $_id on work item #$_n) is not a spec and could not be deleted; delete it by hand." >&2
+  fi
+  return 1
 }
 
 # Untrusted ADO text (work-item HTML, branch names) is cut to this many
@@ -10619,115 +10832,6 @@ def when(c):
 out.sort(key=when)
 json.dump({"comments": out}, sys.stdout)
 ' 2>/dev/null
-  }
-  # {"comments": [...]} on stdin with every body turned from the HTML a work
-  # item stores (_azure_post_comment's _md_to_html) back into the markdown the
-  # spec readers match (#696): <strong>/<b> -> **x**, <em>/<i> -> *x*, <code>
-  # -> `x`, <li> -> a "- " line (a checkbox -- [ ] / [x] text, U+2610/2611/2612
-  # or <input type=checkbox> -- is kept as "[ ]" / "[x]"), <hN>text</hN> -> one
-  # line of N "#", a space and the text (#1101), other block tags ->
-  # newlines (runs collapsed), <pre> text kept as is, remaining tags dropped,
-  # entities unescaped. A <!-- ... --> marker, raw or as &lt;!-- ... --&gt;, is
-  # kept verbatim. Every scan is linear: untrusted text, as _ado_description_text.
-  # Non-zero with no stdout when stdin is not that JSON.
-  _az_comments_html_to_md() {
-    python3 -I -c '
-import html, json, re, sys
-d = json.load(sys.stdin)
-BLOCK = set("p div br li ul ol tr table blockquote pre".split())
-TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
-OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
-CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
-
-def convert(src):
-    if not isinstance(src, str):
-        return ""
-    held = []
-    def hold(text):
-        held.append(text)
-        return "\x01%d\x02" % (len(held) - 1)
-    def spans(s, find_open, find_close, make):
-        out, i = [], 0
-        while True:
-            a = find_open(s, i)
-            if a is None:
-                break
-            b = find_close(s, a[1])
-            if b is None:
-                break
-            out.append(s[i:a[0]])
-            out.append(make(s[a[0]:a[1]], s[a[1]:b[0]], s[b[0]:b[1]]))
-            i = b[1]
-        out.append(s[i:])
-        return "".join(out)
-    def lit(token):
-        def find(s, i):
-            k = s.find(token, i)
-            return None if k < 0 else (k, k + len(token))
-        return find
-    def rx(pattern):
-        def find(s, i):
-            m = pattern.search(s, i)
-            return None if m is None else m.span()
-        return find
-    src = re.sub(r"[\x01-\x04]", "", src)
-    src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: hold(o + mid + c))
-    src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: hold(html.unescape(o + mid + c)))
-    src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE),
-                lambda o, mid, c: "\n" + hold(html.unescape(TAG.sub("", mid))) + "\n")
-    src = re.sub(r">[ \t]*\n\s*<", "><", src)
-    src = re.sub(r"(<li(?![A-Za-z0-9])[^<>]*>)\s*<p(?![A-Za-z0-9])[^<>]*>", r"\1", src, flags=re.I)
-    def tag(m):
-        closing, name, attrs = m.group(1), m.group(2).lower(), m.group(3)
-        if name == "input":
-            if closing or not re.search(r"(?:^|\s)type\s*=\s*[\"\x27]?checkbox\b", attrs, re.I):
-                return ""
-            bare = re.sub(r"\"[^\"]*\"|\x27[^\x27]*\x27", "", attrs)
-            return "[x] " if re.search(r"(?:^|\s)checked(?=\s|=|/|$)", bare, re.I) else "[ ] "
-        if name in ("strong", "b"):
-            return "**"
-        if name in ("em", "i"):
-            return "*"
-        if name == "code":
-            return "`"
-        if name == "li":
-            return "\n" if closing else "\n- "
-        if len(name) == 2 and name[0] == "h" and name[1] in "123456":
-            return "\x04" if closing else "\x03" + name[1]
-        return "\n" if name in BLOCK else ""
-    def heading(m):
-        words = " ".join(m.group(2).split())
-        return "\n" + "#" * int(m.group(1)) + " " + words + "\n" if words else "\n"
-    text = re.sub("\x03([1-6])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
-    text = html.unescape(re.sub("\x03[1-6]|\x04", "\n", text))
-    text = text.replace("☐", "[ ] ").replace("☑", "[x] ").replace("☒", "[x] ")
-    lines = []
-    for line in text.split("\n"):
-        line = re.sub(r"^((?:- )?)\[([ xX])\]\s*", lambda m: m.group(1) + "[" + m.group(2) + "] ", line.strip()).rstrip()
-        if line:
-            lines.append(line)
-    out = "\n".join(lines)
-    for i in reversed(range(len(held))):
-        out = out.replace("\x01%d\x02" % i, held[i])
-    return out
-
-for c in d["comments"]:
-    c["body"] = convert(c.get("body"))
-print(json.dumps(d))
-' 2>/dev/null
-  }
-  # A markdown body on stdin as read-comments --work-item returns it once posted:
-  # the writer, then the reader, so mark-needs-owner compares like with like.
-  _az_wi_as_read() {
-    local _h _j
-    _h="$(_md_to_html "$(cat)")" || return 1
-    # As _az_wi_comments_obj: an escaped marker means the whole body is unescaped.
-    _j="$(printf '%s' "$_h" | python3 -I -c '
-import html, json, sys
-b = sys.stdin.read()
-json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" || return 1
-    printf '%s' "$_j" | _az_comments_html_to_md \
-      | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])'
   }
   # PR <id> as `az repos pr show` prints it, with `labels` replaced by the PR
   # labels API's names as [{"name": ...}] (#702): `pr show` never carries labels
@@ -12776,18 +12880,20 @@ sys.exit(4 if len(raw) > int(sys.argv[2]) else 0)
 # the one `view-issue --spec` keeps, from its "**PM spec:**" line (a stage header
 # above it is left out), unchanged but for its line endings: CRLF and lone CR
 # become LF in it and in the section (#1099). The combined body then goes through
-# the provider's own comment-issue.
-if [ "$VERB" = "post-threat-model" ]; then
+# the provider's own comment-issue. post-design (#1658) is the same verb for the
+# designer stage's `## Design` section.
+if [ "$VERB" = "post-threat-model" ] || [ "$VERB" = "post-design" ]; then
+  case "$VERB" in post-design) _tm_heading="## Design" ;; *) _tm_heading="## Threat model" ;; esac
   _tm_n="${ARGS[0]-}"
   case "$_tm_n" in ''|*[!0-9]*) _tm_n="" ;; esac
   if [ -z "$_tm_n" ] || [ "${#ARGS[@]}" -ne 3 ] || [ "${ARGS[1]}" != "--body-file" ]; then
-    echo "pipeline-vcs: post-threat-model: Usage: post-threat-model <n> --body-file <path|->" >&2
+    echo "pipeline-vcs: $VERB: Usage: $VERB <n> --body-file <path|->" >&2
     exit 2
   fi
   case "$PROVIDER" in
     github|github-api|gitlab|azure) ;;
     *)
-      echo "pipeline-vcs: post-threat-model: not implemented for provider '$PROVIDER'" >&2
+      echo "pipeline-vcs: $VERB: not implemented for provider '$PROVIDER'" >&2
       exit 2
       ;;
   esac
@@ -12795,15 +12901,28 @@ if [ "$VERB" = "post-threat-model" ]; then
     _read_stdin_body
     _tm_section="$_TALOS_STDIN_BODY"
   else
-    _tm_section="$(cat "${ARGS[2]}")" || { echo "pipeline-vcs: post-threat-model --body-file: cannot read '${ARGS[2]}'" >&2; exit 1; }
+    _tm_section="$(cat "${ARGS[2]}")" || { echo "pipeline-vcs: $VERB --body-file: cannot read '${ARGS[2]}'" >&2; exit 1; }
   fi
   _tm_section="$(printf '%s' "$_tm_section" | python3 -I -c '
 import sys
 sys.stdout.buffer.write(sys.stdin.buffer.read().replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
-')" || { echo "pipeline-vcs: post-threat-model: could not read the section; nothing posted." >&2; exit 1; }
-  # The line `talos.sh next` looks for (THREAT_MODEL_RE in pipeline-next.py).
-  if ! grep -qE '^[[:blank:]]*## Threat model[[:blank:]]*$' <<<"$_tm_section"; then
-    echo "pipeline-vcs: post-threat-model: the body has no \`## Threat model\` line; nothing posted." >&2
+')" || { echo "pipeline-vcs: $VERB: could not read the section; nothing posted." >&2; exit 1; }
+  # The line `talos.sh next` looks for (THREAT_MODEL_RE, DESIGN_RE in pipeline-next.py).
+  if ! grep -qE "^[[:blank:]]*${_tm_heading}[[:blank:]]*\$" <<<"$_tm_section"; then
+    echo "pipeline-vcs: $VERB: the body has no \`$_tm_heading\` line; nothing posted." >&2
+    exit 1
+  fi
+  # The designer runs before the threat stage: a threat model in its section
+  # would make `next` skip that stage (#1658). Any HTML heading is refused too,
+  # as a work item reads one back as a markdown heading.
+  if [ "$VERB" = "post-design" ] && ! printf '%s' "$_tm_section" | python3 -I -c '
+import html, re, sys
+for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
+    words = html.unescape(re.sub(r"<[^<>]*>|[#*_`]", " ", line)).split()
+    if re.search(r"<h[1-6]\b", line, re.I) or " ".join(words).lower() == "threat model":
+        sys.exit(1)
+'; then
+    echo "pipeline-vcs: post-design: the section holds a threat model or HTML heading; only the threat stage writes one. Nothing posted." >&2
     exit 1
   fi
   if [ "$DRY_RUN" = "true" ]; then
@@ -12811,7 +12930,7 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().replace(b"\r\n", b"\n").replace(
     exit 0
   fi
   _tm_spec="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_tm_n" --spec ${REPO:+--repo "$REPO"})" \
-    || { echo "pipeline-vcs: post-threat-model: could not read the spec of issue #$_tm_n; nothing posted." >&2; exit 1; }
+    || { echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2; exit 1; }
   # Both texts go on stdin: either may exceed Linux's single-argument limit.
   _tm_rc=0
   _tm_body="$(printf '%s\n%s' "$_tm_spec" "$_tm_section" | python3 -I -c '
@@ -12831,16 +12950,24 @@ gap ="" if spec.endswith("\n\n") else "\n" if spec.endswith("\n") else "\n\n"
 sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"))
 ')" || _tm_rc=$?
   if [ "$_tm_rc" -eq 3 ]; then
-    echo "pipeline-vcs: post-threat-model: issue #$_tm_n has no PM spec comment; nothing posted." >&2
+    echo "pipeline-vcs: $VERB: issue #$_tm_n has no PM spec comment; nothing posted." >&2
     exit 1
   elif [ "$_tm_rc" -ne 0 ]; then
-    echo "pipeline-vcs: post-threat-model: could not read the spec of issue #$_tm_n; nothing posted." >&2
+    echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2
     exit 1
   fi
   _check_body_caps "$_tm_body"
+  # A work item stores HTML, and what it reads back can differ from the markdown
+  # (`&#35;# Threat model` becomes a heading, an unclosed `<!--` swallows the
+  # section). Rather than guard against inputs, the comment is read back and
+  # compared with what was posted; a difference deletes it (_az_post_design_verified).
+  if [ "$VERB" = "post-design" ] && [ "$PROVIDER" = "azure" ]; then
+    _az_post_design_verified "$_tm_n" "$_tm_body"
+    exit $?
+  fi
   ARGS=("$_tm_n" "$_tm_body")
   VERB=comment-issue
-  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc
+  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading
 fi
 
 # approve-pr / close-issue / mark-needs-owner take free text too (a reviewer
@@ -14608,7 +14735,7 @@ _vcs_flow_load() {
   [ -n "$_VCS_FLOW_OUT" ] && return 0
   _VCS_FLOW_OUT="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow 2>/dev/null)"
   case "$_VCS_FLOW_OUT" in *stages=*) ;; *)
-    _VCS_FLOW_OUT="stages=validator,planner,pm,threat,developer,qa,docs,reviewer,security,adversarial" ;; esac
+    _VCS_FLOW_OUT="stages=validator,planner,pm,designer,threat,developer,qa,docs,reviewer,security,adversarial" ;; esac
 }
 
 # _vcs_stage_in_flow <stage>: is the stage part of the effective flow (#1354)?

@@ -38,7 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The built-in flow, used when a project declares none (pipeline-next.py's
 # FLOW_DEFAULT, kept in step by the "no declaration draws the default" test).
-DEFAULT_FLOW = ("validator", "planner", "pm", "threat", "developer",
+DEFAULT_FLOW = ("validator", "planner", "pm", "designer", "threat", "developer",
                 "qa", "docs", "reviewer", "security", "adversarial")
 FIX_VERDICTS = frozenset(("CHANGES", "FINDINGS", "RESTAMP_FAIL"))
 BLOCK_VERDICTS = frozenset(("BLOCKED", "FAIL", "NEEDS_MORE_INFO", "SECURITY_THREAT"))
@@ -495,11 +495,11 @@ class Project:
 # ── the deck ────────────────────────────────────────────────────────────────
 
 # The canvas's short stage names; a stage a project adds keeps its own name.
-STAGE_NAMES = {"validator": "Validate", "planner": "Plan", "pm": "Spec", "threat": "Threat",
+STAGE_NAMES = {"validator": "Validate", "planner": "Plan", "pm": "Spec", "designer": "Design", "threat": "Threat",
                "developer": "Build", "qa": "QA", "docs": "Docs", "reviewer": "Review",
                "security": "Security", "adversarial": "Adversarial"}
 # The colour each stage's lane card wears (a c-<tone> class, see MC_CSS).
-STAGE_TONES = {"validator": "mint", "planner": "blue", "pm": "violet", "threat": "rose",
+STAGE_TONES = {"validator": "mint", "planner": "blue", "pm": "violet", "designer": "cyan", "threat": "rose",
                "developer": "cyan", "qa": "blue", "docs": "mint", "reviewer": "violet",
                "security": "violet", "adversarial": "rose"}
 GATE_LEGEND = (("pass", "PASS · APPROVED · CLEAR"), ("fix-round", "CHANGES · FINDINGS (fix round)"),

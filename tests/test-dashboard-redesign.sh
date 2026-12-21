@@ -453,7 +453,7 @@ assert_eq "What runs in this project" "$(q "$PROJ" summary title)" "AC3 the summ
 assert_eq "$PROFILE profile, on $MODEL" "$(q "$PROJ" summary heading)" \
   "AC3 the heading names the profile and model --show reports"
 # The roles whose resolved model or runner differ from agents.model / agents.runner.
-( cd "$REPO" && bash "$AGENT_SH" --resolve-roles validator pm developer qa reviewer security adversarial docs planner ) \
+( cd "$REPO" && bash "$AGENT_SH" --resolve-roles validator pm developer qa reviewer security adversarial docs planner designer ) \
   > "$BOX/roles.bin" 2>/dev/null
 WANT_DIFF="$(python3 -I - "$BOX/roles.bin" "$MODEL" "$RUNNER" <<'PY'
 import re, sys
@@ -471,7 +471,7 @@ assert_eq "adversarial" "$WANT_DIFF" "AC3 fixture: --resolve-roles has exactly o
 assert_eq "$WANT_DIFF" "$(q "$PROJ" summary differs)" "AC3 the sentence names every role that differs and no other"
 assert_contains "$(q "$PROJ" summary where)" "your user file for this project" \
   "AC3 the sentence says where the profile was chosen"
-assert_eq "8 / 9" "$(q "$PROJ" summary tile stages)" "AC3 the stages-on tile"
+assert_eq "8 / 10" "$(q "$PROJ" summary tile stages)" "AC3 the stages-on tile"
 assert_eq "200000" "$(q "$PROJ" summary tile context)" "AC3 the context window tile"
 assert_eq "trunk" "$(q "$PROJ" summary tile base)" "AC3 the base branch tile"
 cp "$PFILE" "$BOX/pfile.keep"
@@ -499,8 +499,8 @@ assert_not_contains "$(q "$BOX/unresolved.html" summary sentence)" "runs on" \
 rm -f "$BOX/resolve.mode"
 
 # ── AC4: the Stages table ────────────────────────────────────────────────────
-assert_eq "validator pm developer qa reviewer security adversarial docs planner" "$PASSED_ROLES" \
-  "AC4 fixture: the render passed the nine roles to --resolve-roles"
+assert_eq "validator pm developer qa reviewer security adversarial docs planner designer" "$PASSED_ROLES" \
+  "AC4 fixture: the render passed the ten roles to --resolve-roles"
 assert_eq "$PASSED_ROLES" "$(q "$PROJ" stages roles)" "AC4 one Stages row per role the render passes to --resolve-roles"
 assert_eq "Stage|On|Model|Runner|Effort|Timeout" "$(q "$PROJ" stages head)" "AC4 the Stages columns"
 assert_eq "" "$(q "$PROJ" stages switches | awk '$2 != 1')" "AC4 every row's On cell is one role=switch checkbox"

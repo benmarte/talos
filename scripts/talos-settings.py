@@ -109,7 +109,7 @@ GATE_KEYS = ("merge.forbidden_files", "merge.required_checks", "merge.auto")
 # a string over the mapping, so it gets no row and no section.
 STRUCTURAL_ROWS = ("projects.*", "dashboard.remote")
 ROLES = ("validator", "pm", "developer", "qa", "reviewer", "security",
-         "adversarial", "docs", "planner")
+         "adversarial", "docs", "planner", "designer")
 # The Stages table's one-line description of each role (#1239).
 ROLE_TEXT = {"validator": "Checks the issue is clear enough to build",
              "pm": "Writes the spec and its acceptance criteria",
@@ -119,7 +119,8 @@ ROLE_TEXT = {"validator": "Checks the issue is clear enough to build",
              "security": "Reviews the diff for security problems",
              "adversarial": "Tries to break the change",
              "docs": "Updates the docs the change touches",
-             "planner": "Splits an epic into issues"}
+             "planner": "Splits an epic into issues",
+             "designer": "Draws what the issue will build"}
 # The Stages columns after On: (column, heading, the role key's name). Model,
 # runner and effort are what --resolve-roles answers; timeout follows the chain.
 STAGE_COLUMNS = (("model", "Model", "model"), ("runner", "Runner", "runner"),

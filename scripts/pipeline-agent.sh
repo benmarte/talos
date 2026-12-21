@@ -874,7 +874,7 @@ fi
 # a frontmatter `model:` line: that line applies whenever the config resolves
 # empty, so it defeats "the config is the only place a model is set".
 if [ "${1:-}" = "--resolve-all" ]; then
-  _ALL_ROLES="validator pm developer qa reviewer security adversarial docs planner threat"
+  _ALL_ROLES="validator pm developer qa reviewer security adversarial docs planner threat designer"
   # key<TAB>value<TAB>layer for every agents.* key (#442); one python3 spawn.
   # "repo" is the project file; a key set by neither file (default, env) has no
   # origin to show here, so it stays empty.

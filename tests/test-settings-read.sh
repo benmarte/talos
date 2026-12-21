@@ -199,8 +199,8 @@ assert_eq "" "$(grep -Fx -f "$SANDBOX/want.repo" "$SANDBOX/global.keys")" "AC3 n
 assert_eq "yes" "$([ -s "$SANDBOX/want.any" ] && [ -s "$SANDBOX/want.repo" ] && echo yes)" "AC3 the table yielded keys of both scopes"
 
 # ── AC4: the Agents table ────────────────────────────────────────────────────
-assert_eq "validator pm developer qa reviewer security adversarial docs planner" \
-  "$(q "$G" roles | tr '\n' ' ' | sed 's/ $//')" "AC4 the Agents table has the 9 roles as rows"
+assert_eq "validator pm developer qa reviewer security adversarial docs planner designer" \
+  "$(q "$G" roles | tr '\n' ' ' | sed 's/ $//')" "AC4 the Agents table has the 10 roles as rows"
 # The source label names the layer that holds the value (#1238): a profile layer
 # reads "global (profile p1)", a plain layer reads the file it lives in.
 assert_eq "opus|global (profile p1)" "$(q "$G" cell pm model)" "AC4 the pm model cell shows opus from profile p1"

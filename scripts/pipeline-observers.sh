@@ -44,7 +44,7 @@ for _dep in pipeline-cfg-cache.sh pipeline-paths.sh pipeline-bounded.sh; do
 done
 
 # The roles a stage can have, and the only stage names `stages` may hold.
-_OBS_ROLES="validator pm planner developer reviewer security adversarial qa docs threat"
+_OBS_ROLES="validator pm planner developer reviewer security adversarial qa docs threat designer"
 
 _obs_usage() {
   echo "Usage: pipeline-observers.sh start <role> <issue> [--pr N] [--worktree PATH] [--base BRANCH] [--lane L]" >&2

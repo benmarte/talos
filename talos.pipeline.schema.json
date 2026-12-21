@@ -717,6 +717,11 @@
           "default": false,
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
+        "designer": {
+          "type": "boolean",
+          "default": false,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
         "fix_on_first_findings": {
           "type": "boolean",
           "default": false,

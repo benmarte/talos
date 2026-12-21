@@ -628,7 +628,7 @@ assert_eq "v-0" "$(q "$FLEET" project-clean acme/old)" "AC3 each project card sh
 # ── AC4: the live pipeline draws the resolved flow, then Merge ──────────────
 assert_eq "validator pm developer qa reviewer merge" "$(q "$DASH" flow)" \
   "AC4 the declared flow omits threat and puts qa before reviewer"
-DEFAULT_FLOW="validator planner pm threat developer qa docs reviewer security adversarial merge"
+DEFAULT_FLOW="validator planner pm designer threat developer qa docs reviewer security adversarial merge"
 assert_eq "$DEFAULT_FLOW" "$(q "$DASH_OLD" flow)" "AC4 no declared flow draws the built-in default order"
 
 # ── AC5: a conditional stage ────────────────────────────────────────────────

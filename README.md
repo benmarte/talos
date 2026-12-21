@@ -30,6 +30,8 @@ An issue moves by label: `pipeline:ready` (you queue it), validator, PM spec, de
 
 The order is a repo's own choice: `pipeline.stages` lists the stages in sequence and `pipeline.stage_when.<stage>` gives per-stage conditions (`labels:<label>`, `diff_touches:<glob>`) that must all match, so a stage can be dropped or skipped entirely. With neither key set, the order above is the default and routing is unchanged. Details: [The stage flow](docs/reference.md#the-stage-flow).
 
+To see what will be built before it is built, set `roles.designer: true` (default `false`): a `designer` stage after the PM spec adds a `## Design` section to it, with Mermaid diagrams for CLI and backend changes and a few lines of prose for UI changes. Details: [Design before the build](docs/reference.md#design-before-the-build).
+
 For specs that touch risky ground, list the areas in `pipeline.risk_areas` (for example `["tenant data", "auth/authz/MFA", "credentials", "isolation", "migrations", "egress", "approval/go-live gates"]`; empty by default, which switches this off). An issue whose title, body or spec names one gets a `threat` stage between the PM spec and the developer: the security agent reads the spec, not code, and appends a `## Threat model` section of `(test)` criteria that the developer proves with tests and QA maps like the PM's. Details: [Threat model before the build](docs/reference.md#threat-model-before-the-build).
 
 ## Install
@@ -186,4 +188,4 @@ An unknown profile name stops the run instead of silently using another one. Whe
 - [The bench suite](docs/reference.md#the-bench-suite): `talos.sh bench --suite <file>` replays a suite's tasks at pinned commits under each configuration in throwaway worktrees and prints one comparison table, so a profile, prompt or routing change is measured on the same task; it is on demand only and touches neither the queue nor the events log.
 - [Scorers](docs/reference.md#scorers): an independent LLM judge grades a completed stage against a `scorers/<slug>/` rubric, advisory only (`talos.sh score <issue> [--role R] [--scorer S]`); a scored run logs one `scorer` event and `cost --summary` prints the mean score per stage profile.
 - [CHANGELOG.md](CHANGELOG.md): one line per change.
-- [skills/pipeline/SKILL.md](skills/pipeline/SKILL.md): the orchestrator playbook; [agents/](agents/): the nine stage role profiles and the scorer judge.
+- [skills/pipeline/SKILL.md](skills/pipeline/SKILL.md): the orchestrator playbook; [agents/](agents/): the ten stage role profiles and the scorer judge.
