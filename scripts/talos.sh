@@ -10295,6 +10295,10 @@ _talos_run_dispatch() {
     # 75/69 keeps the provider-failed stop below.
     _pq="$(sed -n '$s/^pipeline-agent: provider-quota-exhausted retry_after_s=\([0-9]\{1,\}\)$/\1/p' "$_CFG_CACHE_DIR/agent.err" 2>/dev/null)"
     if [ -n "$_pq" ]; then
+      # A developer fix round the limit ends has had its gate (the attempt is
+      # recorded, the PR unblocked): it is kept, as for the rate limit below, so
+      # the next pass dispatches it again, not a review stage (#1681).
+      [ "$_role" != developer ] || [ "$_shape" != fix-round ] || _talos_run_fix_keep "$_pr" "$_prior"
       # Under --wait-retry the run sleeps and dispatches the stage again (#1681).
       _talos_run_driver_wait provider-quota "$_n" "action=wait reason=provider-quota retry_after_s=$_pq" "$_pq"
     fi
