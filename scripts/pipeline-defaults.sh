@@ -213,7 +213,7 @@ roles.docs	bool	true	-	-	any
 roles.docs_mode	enum	auto	-	-	any
 roles.planner	bool	false	-	-	any
 roles.designer	bool	false	-	-	any
-design.approval	enum	none	-	-	repo
+design.approval	enum	none	-	-	any
 roles.fix_on_first_findings	bool	false	-	-	any
 roles.required_when.*	list		-	-	repo
 qa.unverifiable	enum	note	-	-	repo

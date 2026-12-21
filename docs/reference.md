@@ -107,7 +107,7 @@ On Azure DevOps the verb also checks the section as the work item reads it back.
 
 #### Owner approval of the design
 
-`design.approval` (`none` | `owner`, default `none`, repo file only) decides whether a design needs the owner's approval before the threat stage or the developer. With `none` nothing changes. With `owner` the owner answers with a label on the issue; Talos reads no comment text to decide an approval, so a reply such as `approved` means nothing. A value other than `none` or `owner` stops `next` with `config-invalid detail=invalid-value:design.approval`.
+`design.approval` (`none` | `owner`, default `none`) decides whether a design needs the owner's approval before the threat stage or the developer. With `none` nothing changes. With `owner` the owner answers with a label on the issue; Talos reads no comment text to decide an approval, so a reply such as `approved` means nothing. A value other than `none` or `owner` stops `next` with `config-invalid detail=invalid-value:design.approval`.
 
 After `done designer` posts a spec with a `## Design` section, `pipeline-vcs.sh design-review <N>` creates the labels `design:review`, `design:approved` and `design:changes` where the repository lacks them (a work item's tags need no creating), adds `design:review` to the issue and posts one comment that names the two answers; its last line is `<!-- talos:design round=<k> -->`, `k` counting the designs since the last approved one. A design that cannot be put up for review blocks the issue instead of being built. The review is posted when the spec cannot be read, or the spec check refuses it and sends it back to the PM, too: `next` reads a design with no `design:*` label as approved, so this write is the gate. An issue with `design:review` and neither answer is waiting:
 
@@ -1040,7 +1040,7 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 
 | Key | Type | Default | Env override | Scope |
 |---|---|---|---|---|
-| `design.approval` | enum | `none` | - | repo |
+| `design.approval` | enum | `none` | - | any |
 
 #### qa.*
 
