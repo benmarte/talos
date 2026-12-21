@@ -413,11 +413,11 @@ print(name, len(body))
     esac
     printf '{"alt":"%s","url":"/uploads/0123abcd/%s","full_path":"/-/project/1/uploads/0123abcd/%s","markdown":"%s[%s](/uploads/0123abcd/%s)"}\n' "$_un" "$_un" "$_un" "$_bang" "$_un" "$_un"
     exit 0 ;;
-  "api --method POST projects/"*"/merge_requests/"*"/notes"*)
+  "api --method POST projects/"*"/merge_requests/"*"/notes"*|"api --method POST projects/"*"/issues/"*"/notes"*)
     # upsert-pr-comment's create (#763): the --input file is {"body": ...}. It
     # is logged to GH_LOG as `GLAB BODY: ...` and, with STUB_GITLAB_STATE_DIR
-    # set, recorded as an MR note. STUB_GITLAB_NOTE_WRITE_FAIL=1 or
-    # STUB_GITLAB_API_FAIL=1 fails the write.
+    # set, recorded as an MR note (an issue note for .../issues/<n>/notes, #1659).
+    # STUB_GITLAB_NOTE_WRITE_FAIL=1 or STUB_GITLAB_API_FAIL=1 fails the write.
     if [ "${STUB_GITLAB_NOTE_WRITE_FAIL:-}" = "1" ] || [ "${STUB_GITLAB_API_FAIL:-}" = "1" ]; then
       echo "ERROR: 500 Internal Server Error" >&2
       exit 1
@@ -428,11 +428,15 @@ print(name, len(body))
       _p="$_a"
     done
     if [ -n "${GH_LOG:-}" ] && [ -f "$_in" ]; then { printf 'GLAB BODY: '; cat "$_in"; printf '\n'; } >> "$GH_LOG"; fi
-    _pn="${args#*/merge_requests/}"; _pn="${_pn%%/*}"
-    [ -f "$_in" ] && _note_post mr_notes "$_pn" "$(python3 -I -c 'import json, sys; sys.stdout.write(json.load(open(sys.argv[1]))["body"])' "$_in")" >/dev/null
+    case "$args" in
+      *"/issues/"*) _nk=issue_notes; _pn="${args#*/issues/}" ;;
+      *) _nk=mr_notes; _pn="${args#*/merge_requests/}" ;;
+    esac
+    _pn="${_pn%%/*}"
+    [ -f "$_in" ] && _note_post "$_nk" "$_pn" "$(python3 -I -c 'import json, sys; sys.stdout.write(json.load(open(sys.argv[1]))["body"])' "$_in")" >/dev/null
     printf '{}\n'
     exit 0 ;;
-  "api --method PUT projects/"*"/merge_requests/"*"/notes/"*)
+  "api --method PUT projects/"*"/merge_requests/"*"/notes/"*|"api --method PUT projects/"*"/issues/"*"/notes/"*)
     # upsert-pr-comment's rewrite (#763): replaces that note's body in the
     # state dir (a canned note has no file, so only the log shows the write).
     if [ "${STUB_GITLAB_NOTE_WRITE_FAIL:-}" = "1" ] || [ "${STUB_GITLAB_API_FAIL:-}" = "1" ]; then
@@ -445,10 +449,14 @@ print(name, len(body))
       _p="$_a"
     done
     if [ -n "${GH_LOG:-}" ] && [ -f "$_in" ]; then { printf 'GLAB BODY: '; cat "$_in"; printf '\n'; } >> "$GH_LOG"; fi
-    _pn="${args#*/merge_requests/}"; _pn="${_pn%%/*}"
+    case "$args" in
+      *"/issues/"*) _nk=issue_notes; _pn="${args#*/issues/}" ;;
+      *) _nk=mr_notes; _pn="${args#*/merge_requests/}" ;;
+    esac
+    _pn="${_pn%%/*}"
     _pid="${args##*/notes/}"; _pid="${_pid%% *}"
-    if [ -n "${STUB_GITLAB_STATE_DIR:-}" ] && [ -f "$_in" ] && [ -s "$STUB_GITLAB_STATE_DIR/mr_notes_$_pn" ]; then
-      NID="$_pid" IN="$_in" F="$STUB_GITLAB_STATE_DIR/mr_notes_$_pn" python3 -I -c '
+    if [ -n "${STUB_GITLAB_STATE_DIR:-}" ] && [ -f "$_in" ] && [ -s "$STUB_GITLAB_STATE_DIR/${_nk}_$_pn" ]; then
+      NID="$_pid" IN="$_in" F="$STUB_GITLAB_STATE_DIR/${_nk}_$_pn" python3 -I -c '
 import json, os
 body = json.load(open(os.environ["IN"]))["body"]
 rows = [json.loads(l) for l in open(os.environ["F"]) if l.strip()]

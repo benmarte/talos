@@ -236,6 +236,7 @@ azure rate-limit PARITY-EXCEPTION: GitHub's quota only (#1004), exits 2 before a
 azure user-id PARITY-EXCEPTION: GitHub noreply addresses only (#1592); unknown verb, so vcs.commit_author adds no trailer
 file assign-issue PARITY-EXCEPTION: local-only by design
 file assign-pr PARITY-EXCEPTION: local-only by design (no PRs)
+file attach-design PARITY-EXCEPTION: local-only by design (no issue comments to attach to)
 file attach-files PARITY-EXCEPTION: local-only by design (no PRs)
 file cancel-pr-runs PARITY-EXCEPTION: local-only by design (no PRs, no queue)
 file cancel-ref-runs PARITY-EXCEPTION: local-only by design (no PRs, no queue)
