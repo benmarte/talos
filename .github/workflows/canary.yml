@@ -54,6 +54,10 @@ jobs:
       ACTIONLINT_VERSION: '1.7.12'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Full history: test-shard-weights.sh W1 reads tests/timings.txt's history
+          # (`git log -S`) to tell a new test file from one the table lost (#1679).
+          fetch-depth: 0
       # The darwin asset for the runner's architecture, checked against the release's
       # own checksums file. shell: bash adds pipefail, so a tarball the checksums
       # file does not list fails the step.
