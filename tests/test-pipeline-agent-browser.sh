@@ -79,9 +79,11 @@ SERVE="Bash(python3 -m http.server --bind 127.0.0.1 --directory .talos/design:*)
 for cfg_json in "$ON" '{}'; do
   set_cfg "$cfg_json"
   run_role designer
+  ALLOWED="${ARGV%%\[--disallowedTools\]*}"   # the deny list names Write(path) too
+  assert_contains "$ALLOWED" "[--allowedTools]" "AC9 designer $cfg_json: the allow list was found"
   for t in Write Edit MultiEdit NotebookEdit; do
-    hasnt "$t" "AC9 designer $cfg_json: no bare $t rule"
-    assert_not_contains "$ARGV" "[$t(" "AC9 designer $cfg_json: no path-scoped $t rule"
+    assert_not_contains "$ALLOWED" "[$t]" "AC9 designer $cfg_json: no bare $t rule"
+    assert_not_contains "$ALLOWED" "[$t(" "AC9 designer $cfg_json: no path-scoped $t rule"
   done
   has "$SERVE" "AC9 designer $cfg_json: only the loopback mock server on .talos/design is allowed"
 done

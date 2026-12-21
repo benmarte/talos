@@ -122,9 +122,9 @@ no_calls() {  # <label> <args...>: exit 1, and not one request or CLI call
   local _l="$1"; shift
   : > "$GH_LOG"; : > "$CURL_LOG"
   out="$(bash "$VCS" attach-design "$@" 2>&1)"; rc=$?
-  assert_eq "1" "$rc" "AC3 $_l: exit 1"
-  assert_eq "0" "$(wc -c < "$GH_LOG" | tr -d ' ')" "AC3 $_l: no gh/glab/az call"
-  assert_eq "0" "$(wc -c < "$CURL_LOG" | tr -d ' ')" "AC3 $_l: no curl call"
+  assert_eq "1" "$rc" "${NC_AC:-AC3} $_l: exit 1"
+  assert_eq "0" "$(wc -c < "$GH_LOG" | tr -d ' ')" "${NC_AC:-AC3} $_l: no gh/glab/az call"
+  assert_eq "0" "$(wc -c < "$CURL_LOG" | tr -d ' ')" "${NC_AC:-AC3} $_l: no curl call"
 }
 github_leg gh
 no_calls "a symlink" 7 "$EV/link.png"
@@ -133,15 +133,20 @@ no_calls "a missing file" 7 "$EV/nope.png"
 no_calls "a non-numeric issue" x7 "$EV/a.png"
 
 # ── AC10: only the designer's two folders ────────────────────────────────────
+out="$(bash "$VCS" attach-design 7 "$OUT/x.png" 2>&1)"; rc=$?
+assert_eq "1" "$rc" "AC10 attach-design refuses a file outside .talos/design and .talos/design-shots"
+assert_contains "$out" ".talos/design-shots" "AC10 the refusal names the two folders"
+NC_AC=AC10
 no_calls "a file outside the designer's folders" 7 "$OUT/x.png"
 no_calls "a good file beside one outside" 7 "$EV/a.png" "$OUT/x.png"
 mkdir -p "$DD/sub" && cp "$EV/a.png" "$DD/sub/n.png"
 no_calls "a file in a subfolder of .talos/design" 7 "$DD/sub/n.png"
-rm -rf "$DD/sub"
+rm -rf "${DD:?}/sub"
 mkdir -p "$SANDBOX/real" && cp "$EV/a.png" "$SANDBOX/real/s.png"
 mv "$DD" "$SANDBOX/design-moved" && ln -s "$SANDBOX/real" "$DD"
 no_calls "a .talos/design that is a symlink" 7 "$DD/s.png"
 rm "$DD" && mv "$SANDBOX/design-moved" "$DD"
+NC_AC=AC3
 
 printf '%s\n' '{"vcs": {"provider": "file"}}' > talos.pipeline.json
 out="$(bash "$VCS" attach-design 7 "$EV/a.png" 2>&1)"; rc=$?
@@ -237,7 +242,7 @@ s = sys.stdin.read()
 i, f = s.find("startOnLoad: false"), s.find("fetch(")
 print("yes" if 0 <= i < f else "no")' <<< "$PAGE")" "AC5 the page turns startOnLoad off before it fetches the diagram source"
 assert_contains "$PAGE" "querySelector('svg')" "AC5 the page checks for a drawn SVG"
-assert_contains "$PAGE" "dataset.rendered = 'no'" "AC5 a page that drew nothing reports no"
+assert_contains "$PAGE" "? 'yes' : 'no'" "AC5 a page that drew nothing reports no"
 rm -rf .talos
 out="$(STUB_NPM_FAIL=1 PATH="$KIT/bin:$PATH" bash "$VCS" design-kit 2>&1)"; rc=$?
 assert_eq "1" "$rc" "AC5 design-kit exits 1 when npm cannot install Mermaid"

@@ -13063,6 +13063,33 @@ case "$VERB" in
     echo "$_dk_dir"
     exit 0
     ;;
+  design-write)
+    # (#1659) design-write <issue> <name>: stdin to .talos/design/<name>, the way the browser
+    # server saves a screenshot into its --output-dir: the designer stage has no Write or
+    # Edit rule. Writes nowhere else: a name with a path separator or `..`, a symlink (the
+    # name, .talos or .talos/design) and a number that is not an issue all exit 1 with
+    # nothing written. Prints the path. No provider call.
+    _dw_n="${ARGS[0]-}" _dw_name="${ARGS[1]-}" _dw_dir=".talos/design"
+    case "$_dw_n" in
+      '' | *[!0-9]*) echo "pipeline-vcs: design-write: <issue> must be a number (got '$_dw_n'); Usage: design-write <issue> <name>" >&2; exit 1 ;;
+    esac
+    [ "${#ARGS[@]}" -eq 2 ] && [ -n "$_dw_name" ] \
+      || { echo "pipeline-vcs: design-write: exactly one name is required; Usage: design-write <issue> <name>" >&2; exit 1; }
+    case "$_dw_name" in
+      */* | *\\* | *..*) echo "pipeline-vcs: design-write: '$_dw_name' is not a plain file name; nothing written" >&2; exit 1 ;;
+    esac
+    _dw_clean="$(printf '%s' "$_dw_name" | LC_ALL=C sed 's/[^A-Za-z0-9_.-]/-/g; s/^[.-]*//')"
+    [ -n "$_dw_clean" ] || { echo "pipeline-vcs: design-write: '$_dw_name' has no usable name; nothing written" >&2; exit 1; }
+    _dw_clean="${_dw_clean:0:120}"
+    if [ -L .talos ] || [ -L "$_dw_dir" ] || [ -L "$_dw_dir/$_dw_clean" ]; then
+      echo "pipeline-vcs: design-write: .talos, $_dw_dir or '$_dw_clean' is a symlink; nothing written" >&2
+      exit 1
+    fi
+    [ -d "$_dw_dir" ] || mkdir -p "$_dw_dir" 2>/dev/null || { echo "pipeline-vcs: design-write: could not create $_dw_dir" >&2; exit 1; }
+    cat > "$_dw_dir/$_dw_clean" || { echo "pipeline-vcs: design-write: could not write $_dw_dir/$_dw_clean" >&2; exit 1; }
+    echo "$_dw_dir/$_dw_clean"
+    exit 0
+    ;;
   mark-needs-owner|list-needs-owner|upsert-pr-comment|attach-files|attach-design|evidence-prune|list-merged-prs)
     if [ "$PROVIDER" != "github" ] && [ "$PROVIDER" != "github-api" ] && [ "$PROVIDER" != "gitlab" ] && [ "$PROVIDER" != "azure" ]; then
       echo "pipeline-vcs: $VERB: not implemented for provider '$PROVIDER'" >&2
@@ -13438,14 +13465,36 @@ if [ "$VERB" = "attach-files" ] || [ "$VERB" = "attach-design" ]; then
       exit 1
     fi
   done
+  # attach-design takes files from the designer's two folders only (.talos/design, which
+  # design-write fills, and .talos/design-shots, the browser server's --output-dir), the
+  # way qa-run hands its e2e artifacts to attach-files: the parent folder, symlinks
+  # followed, must be exactly one of them, so a file outside, one nested in them and one
+  # reached through a symlinked folder are all refused, before any call.
+  if [ "$VERB" = "attach-design" ]; then
+    _af_bad="$(python3 -I -c '
+import os, sys
+root = os.path.realpath(os.getcwd())
+ok = {os.path.join(root, ".talos", "design"), os.path.join(root, ".talos", "design-shots")}
+for p in sys.argv[1:]:
+    if os.path.realpath(os.path.dirname(os.path.abspath(p))) not in ok:
+        print(p)
+        break
+' "${ARGS[@]:1}")" || _af_bad="?"
+    if [ -n "$_af_bad" ]; then
+      echo "pipeline-vcs: $VERB: '$_af_bad' is not in .talos/design or .talos/design-shots; nothing uploaded" >&2
+      exit 1
+    fi
+    unset _af_bad
+  fi
   while IFS= read -r _af_f; do
     _ATT_NAMES+=("$_af_f")
   done <<EOF
 $(python3 -I -c '
 import os, re, sys
 seen, out = set(), []
-for p in sys.argv[1:]:
-    n = os.path.basename(p) if os.path.isabs(p) else p
+for p in sys.argv[2:]:
+    # attach-design: the folder was checked above, the name is the file name alone
+    n = os.path.basename(p) if os.path.isabs(p) or sys.argv[1] == "attach-design" else p
     while n.startswith("./"):
         n = n[2:]
     n = re.sub(r"[^A-Za-z0-9_.-]", "-", n)[-120:].lstrip(".-") or "file"
@@ -13457,7 +13506,7 @@ for p in sys.argv[1:]:
     seen.add(n.lower())
     out.append(n)
 print("\n".join(out))
-' "${ARGS[@]:1}")
+' "$VERB" "${ARGS[@]:1}")
 EOF
   unset _af_usage _af_f
 fi

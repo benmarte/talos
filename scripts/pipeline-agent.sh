@@ -2195,12 +2195,14 @@ sys.exit(0 if "playwright" in json.load(open(sys.argv[1]))["mcpServers"] else 1)
 # --mcp-config takes several values: another flag, or the `--` before the prompt,
 # always follows it in the dispatch.
 _cp_browser_config() {
-  local _f
+  local _f _n=playwright.json
   ! _cp_repo_playwright || return 0
-  if _f="$(cd "$SCRIPT_DIR/../templates/mcp" 2>/dev/null && pwd)/playwright.json" && [ -f "$_f" ]; then
+  # The designer's screenshots go to .talos/design-shots, as QA's go to .talos/qa-shots (#1659).
+  [ "$ROLE" != designer ] || _n=playwright-design.json
+  if _f="$(cd "$SCRIPT_DIR/../templates/mcp" 2>/dev/null && pwd)/$_n" && [ -f "$_f" ]; then
     _CP_ARGS+=(--mcp-config "$_f")
   else
-    _cp_warn "qa.browser is playwright but this install has no templates/mcp/playwright.json; reinstall Talos"
+    _cp_warn "qa.browser is playwright but this install has no templates/mcp/$_n; reinstall Talos"
   fi
 }
 
@@ -2297,9 +2299,11 @@ _claude_perm_build() {
   case "$ROLE" in
     developer) _rules+=(Edit Write "Bash(git:*)") ;;
     docs) _rules+=(Edit Write) ;;
-    # The designer (#1659) writes only under .talos/ (the mock, the diagram sources, a
-    # section over 6 KB) and serves .talos/design over local HTTP for its browser.
-    designer) _rules+=("Write(.talos/**)" "Bash(python3 -m http.server:*)") ;;
+    # The designer (#1659) has no Write or Edit rule, not even a path-scoped one (Claude
+    # Code matches no write against `Write(path)`): it saves files as QA does, through
+    # `pipeline-vcs.sh design-write` and the browser server's --output-dir. It serves
+    # .talos/design over loopback HTTP for its browser (the port is the last word).
+    designer) _rules+=("Bash(python3 -m http.server --bind 127.0.0.1 --directory .talos/design:*)") ;;
   esac
   case "$ROLE" in
     developer | qa | validator)
