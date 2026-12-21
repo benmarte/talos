@@ -13824,8 +13824,15 @@ def talos_own(c):
 reviews = [(i, int(REVIEW.match(body_last_line(c["body"])).group(1))) for i, c in enumerate(cs) if REVIEW.match(body_last_line(c["body"]))]
 at, rnd = reviews[-1] if reviews else (-1, 0)
 text = "\n\n".join(c["body"].strip() for c in cs[at + 1:] if c["body"].strip() and not talos_own(c)) if reviews else ""
-spec_at = max([i for i, c in enumerate(cs) if is_pm_spec(c, sys.argv[1])], default=-1)
-print(json.dumps({"round": rnd, "feedback": text[-8000:], "reviewed": at > spec_at}))
+specs = [i for i, c in enumerate(cs) if is_pm_spec(c, sys.argv[1])]
+def design_of(i):
+    m = re.search(r"(?ms)^[ \t]*## Design[ \t]*$(.*?)(?=^[ \t]*## |\Z)", cs[i]["body"].replace("\r\n", "\n"))
+    return m.group(1).strip() if m else None
+# Reviewed: a review comment follows the newest spec, or the newest spec keeps the
+# design the review was about (the spec the threat stage posts after an approval).
+spec_at = specs[-1] if specs else -1
+same = spec_at > at >= 0 and design_of(spec_at) is not None and any(i < at and design_of(i) == design_of(spec_at) for i in specs)
+print(json.dumps({"round": rnd, "feedback": text[-8000:], "reviewed": at > spec_at or same}))
 ' "$(_vi_spec_headers)" "$_df_header")
   exit $?
 fi
