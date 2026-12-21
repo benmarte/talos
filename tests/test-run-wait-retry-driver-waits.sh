@@ -85,10 +85,6 @@ fx "$MERGE"; gate_says block forbidden-files; run --wait-retry
 assert_eq "stop verdict=block reason=forbidden-files" "$OUT" "AC4 a block verdict still ends the driver"
 fx "$MERGE"; gate_says wait approvals-missing; run --wait-retry
 assert_eq "stop verdict=wait reason=approvals-missing" "$OUT" "AC4 another gate wait still ends the driver"
-fx "$MERGE"; mkdir -p "$SANDBOX/.talos"
-printf '{"a": {"reason": "provider-quota", "down_until": "2999-01-01T00:00:00Z"}}' > "$SANDBOX/.talos/providers.json"
-run --wait-retry
-assert_contains "$OUT" "stop action=wait reason=provider-quota" "AC4 the provider-quota wait still ends the driver"
-assert_not_contains "$(cat "$ERR")" "wait-retry" "AC4 and is not retried"
+# (The provider-quota wait is retried too since #1681: tests/test-run-wait-retry-quota.sh.)
 
 finish
