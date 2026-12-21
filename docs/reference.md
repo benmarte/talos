@@ -109,7 +109,7 @@ On Azure DevOps the verb also checks the section as the work item reads it back.
 
 `design.approval` (`none` | `owner`, default `none`, repo file only) decides whether a design needs the owner's approval before the threat stage or the developer. With `none` nothing changes. With `owner`, once the latest spec has its `## Design` section `next` posts an owner question (the first line is `Design approval needed for #<N>.`, then how to reply) with `pipeline:needs-owner`, answers `stop verdict=ask-owner reason=design-approval issue=<N>` (exit 0) and dispatches nothing while the question is open. `talos.sh run` ends clean on that stop; the untargeted walk passes the issue over.
 
-Only comments of trusted authors count (`markers.trusted_authors` and the authenticated user, as for every marker). The newest reply decides:
+Only comments of trusted authors count (`markers.trusted_authors` and the authenticated user, as for every marker). A reply counts for the design only until the next owner question on the issue; while one follows the design's and the issue carries `pipeline:needs-owner`, the label is not removed and `next` keeps waiting. The newest reply decides:
 
 - its first word is `approved`, in any case (`Approved, go ahead`): `next` removes `pipeline:needs-owner` and dispatches the threat stage or the developer.
 - any other reply is a change request: `next` removes the label and dispatches the designer, whose prompt carries the reply as data. `post-design` puts the new section in place of the old one in the posted spec, and that new spec asks the owner again.

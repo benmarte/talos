@@ -13774,7 +13774,9 @@ _vcs_pa_login() {
 
 # design-approval <n> (#1660), a read: where the owner's approval of issue <n>'s
 # design stands, from the comments of trusted authors only. One JSON line:
-#   {"state": "none|open|approved|feedback", "rounds": <k>, "reply": "<text>", "key": "<id>"}
+#   {"state": "none|open|approved|feedback", "rounds": <k>, "reply": "<text>", "key": "<id>", "other": <bool>}
+# other: a later owner question (any) follows the design's; replies after it are
+# not read as the design's, and a needs-owner label may be that question's.
 # The design is the `## Design` section of the latest PM spec comment; key is
 # the first 12 hex of its sha256 ("" with no design). Its question is the newest
 # owner question (last line `<!-- talos:needs-owner -->`) whose first line starts
@@ -13838,8 +13840,11 @@ def key_of(i):
     found = KEY.search(cs[i]["body"])
     return found.group(1) if found else ""
 mine = [i for i in questions if key and key_of(i) == key]
-state, reply = ("none", "") if not mine else outcome(mine[-1], len(cs))
-print(json.dumps({"state": state, "rounds": rounds, "reply": reply, "key": key}))
+# A reply belongs to the design only up to the next owner question: a later one
+# is another decision (its label, its answer), whatever it says.
+later = next((j for j in range(mine[-1] + 1, len(cs)) if ASKED.match(body_last_line(cs[j]["body"]).strip())), None) if mine else None
+state, reply = ("none", "") if not mine else outcome(mine[-1], len(cs) if later is None else later)
+print(json.dumps({"state": state, "rounds": rounds, "reply": reply, "key": key, "other": later is not None}))
 ' "$(_vi_spec_headers)")
   exit $?
 fi

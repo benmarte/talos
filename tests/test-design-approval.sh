@@ -199,6 +199,8 @@ assert_eq "0" "$(cleared)" "AC4 and the label stays"
 
 # ── a ready issue is not held while its design is asked about ───────────────
 thread x "$(design a)"
+cfg owner
+sed -i.bak 's/"validator": true/"validator": false/; s/"pm": true/"pm": false/' "$PIPELINE_CONFIG"
 READY='[{"name": "pipeline:ready"}]'
 export STUB_ISSUE_LABELS_JSON="$READY"
 printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [22], "held": [], "owners": [], "capped": []}' > "$STUB_DIR/collect.json"

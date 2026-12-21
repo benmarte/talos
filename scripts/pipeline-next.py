@@ -1585,6 +1585,9 @@ class Router:
         self.dep_blocked = False
         self.batched_wait = False
         self.ready_wait = ''  # the wait a ready candidate's own routing answered: it ends the ready walk
+        # A ready issue held by the design question (#1660) is routed to its gate,
+        # which clears the label on approval; the generic hold would never.
+        self.held = set(n for n in self.held if not self.design_hold(n))
 
     # ── answers and reads ────────────────────────────────────────────────────
 
@@ -1649,6 +1652,15 @@ class Router:
         gate (`design_gate`) answers it, not the generic ask-owner."""
         e = self.by_owner.get(n)
         return self.design_owner and bool(e) and str(e.get('question')).startswith(DESIGN_ASK_LEAD)
+
+    def design_hold(self, n):
+        """Is the hold on issue n the design approval? Its question says so; with
+        no listing entry (GitLab, Azure DevOps) a spec with a design does."""
+        if not self.design_owner:
+            return False
+        if n in self.by_owner:
+            return self.design_question(n)
+        return bool(DESIGN_RE.search(latest_spec(self.spec_document(n))))
 
     def ask_owner(self, n):
         e = self.by_owner.get(n)
@@ -1784,6 +1796,11 @@ class Router:
             raise Stop('state-unavailable')
         if not re.fullmatch(r'[0-9a-f]{12}', key):
             raise Stop('state-unavailable')
+        # Another owner question came after the design's: the label may be its,
+        # and no listing says which (GitLab, Azure DevOps). It is not removed on
+        # the design's word, and the design waits with it.
+        if d.get('other') is True and state in ('approved', 'feedback') and NEEDS_OWNER_LABEL in labels:
+            raise Stop('design-approval issue=%d' % n)
         if state in ('approved', 'feedback') and NEEDS_OWNER_LABEL in labels:
             rc, _, _ = self.run_vcs('label-issue', str(n), '--remove', NEEDS_OWNER_LABEL)
             if rc != 0:
