@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# test-attach-design.sh -- `pipeline-vcs.sh attach-design <issue> <file>...` and
+# `renders-mermaid` (#1659): the designer's comp and diagram images are committed
+# to the talos-evidence branch at issue-<n>/design/<name> and shown in ONE
+# `talos:design` comment on the issue. Offline: the az, glab, gh and curl stubs.
+#   AC1 github: both files are committed, one comment with the marker, the PNG
+#       inline and the HTML as a link
+#   AC2 a second attach-design edits that comment and keeps the earlier files
+#   AC3 a symlink or a missing file exits 1 before any provider call; file exits 2
+#   AC6 renders-mermaid: 0 on github, github-api, gitlab; 1 on azure and file
+#   AC7 azure: one work-item comment with the marker and the PNG as an image
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+use_stubs
+
+VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
+export TALOS_RETRY_SLEEP_SCALE=0
+git config user.email "test@talos.invalid"
+git config user.name "talos-test"
+
+MARK='<!-- talos:design -->'
+EV="$SANDBOX/ev"
+mkdir -p "$EV" || exit 1
+printf '\211PNG\r\n\032\n\000\001binary-a' > "$EV/a.png"
+printf '\211PNG\r\n\032\n\000\001binary-b' > "$EV/b.png"
+printf '\211PNG\r\n\032\n\000\001flow-1' > "$EV/flow-1.png"
+printf '<!doctype html><title>mock</title>' > "$EV/mock.html"
+ln -s a.png "$EV/link.png"
+export STUB_GH_FIXTURES=1
+
+count_log() { local _n; _n="$(grep -cE -- "$2" "$1" || true)"; printf '%s' "${_n:-0}"; }
+store_bodies() {  # the comment store's bodies, one JSON string per line
+  python3 -I -c '
+import json, sys
+for c in json.load(open(sys.argv[1])):
+    print(json.dumps(c["body"]))' "$1"
+}
+put_check() {  # <log> <file>...: every PUT carried its file at issue-7/design/<name> on the evidence branch
+  python3 -I - "$@" <<'TALOS_PY_ad1659Kq7w'
+import base64, json, sys
+log, files = sys.argv[1], sys.argv[2:]
+puts = []
+for line in open(log):
+    f = line.rstrip("\n").split("\t")
+    if len(f) >= 4 and f[3] == "PUT":
+        puts.append((f[0], json.loads(f[1])))
+ok = len(puts) == len(files)
+for (url, body), path in zip(puts, files):
+    ok = ok and url.endswith("/contents/issue-7/design/" + path.rsplit("/", 1)[1])
+    ok = ok and body.get("branch") == "talos-evidence"
+    ok = ok and base64.b64decode(body["content"]) == open(path, "rb").read()
+print("yes" if ok else "no")
+TALOS_PY_ad1659Kq7w
+}
+
+# ── AC1 + AC2 (github, both transports) ──────────────────────────────────────
+RAW='https://github.com/acme/widget/blob/talos-evidence/issue-7/design'
+for LEG in gh curl; do
+  github_leg "$LEG"
+  EVD="$SANDBOX/evid-$LEG"; STORE="$SANDBOX/store-$LEG.json"
+  mkdir -p "$EVD" || exit 1
+  export STUB_EVIDENCE_DIR="$EVD" STUB_COMMENT_STORE="$STORE" STUB_CURRENT_USER=owner
+  printf '[]' > "$STORE"; : > "$CURL_LOG"; : > "$GH_LOG"
+
+  out="$(bash "$VCS" attach-design 7 "$EV/a.png" "$EV/mock.html" 2>"$SANDBOX/err")"; rc=$?
+  assert_eq "0" "$rc" "AC1 [$LEG] attach-design exits 0"
+  [ "$rc" -eq 0 ] && : || cat "$SANDBOX/err" >&2
+  assert_eq "yes" "$(put_check "$CURL_LOG" "$EV/a.png" "$EV/mock.html")" "AC1 [$LEG] both files are committed to talos-evidence at issue-7/design/<name>"
+  body="$(store_bodies "$STORE")"
+  assert_eq "1" "$(printf '%s\n' "$body" | grep -c .)" "AC1 [$LEG] exactly one design comment is posted"
+  assert_contains "$body" 'Design for #7' "AC1 [$LEG] the heading names the issue"
+  assert_contains "$body" "![a.png]($RAW/a.png?raw=true)" "AC1 [$LEG] the PNG is inline"
+  assert_contains "$body" "[mock.html]($RAW/mock.html?raw=true)" "AC1 [$LEG] the HTML mock is a link"
+  assert_not_contains "$body" '![mock.html]' "AC1 [$LEG] the HTML mock is not an inline image"
+  assert_contains "$body" "$MARK\"" "AC1 [$LEG] the comment ends with the talos:design marker"
+
+  : > "$CURL_LOG"
+  out="$(bash "$VCS" attach-design 7 "$EV/b.png" 2>"$SANDBOX/err")"; rc=$?
+  assert_eq "0" "$rc" "AC2 [$LEG] a second attach-design exits 0"
+  body="$(store_bodies "$STORE")"
+  assert_eq "1" "$(printf '%s\n' "$body" | grep -c .)" "AC2 [$LEG] still exactly one design comment"
+  assert_eq "1" "$(awk -F'\t' '$4=="PATCH"' "$CURL_LOG" | wc -l | tr -d ' ')" "AC2 [$LEG] the existing comment is PATCHed"
+  assert_eq "0" "$(awk -F'\t' '$4=="POST" && $1 ~ /\/comments$/' "$CURL_LOG" | wc -l | tr -d ' ')" "AC2 [$LEG] no second comment is POSTed"
+  assert_contains "$body" "![b.png]($RAW/b.png?raw=true)" "AC2 [$LEG] the new PNG is listed"
+  assert_contains "$body" "![a.png]($RAW/a.png?raw=true)" "AC2 [$LEG] the earlier PNG stays listed"
+  assert_contains "$body" "[mock.html]($RAW/mock.html?raw=true)" "AC2 [$LEG] the earlier mock stays listed"
+  assert_eq "1" "$(printf '%s' "$body" | grep -o 'a\.png?raw' | wc -l | tr -d ' ')" "AC2 [$LEG] an earlier file is listed once"
+done
+
+# ── AC3: refused before any provider call ────────────────────────────────────
+no_calls() {  # <label> <args...>: exit 1, and not one request or CLI call
+  local _l="$1"; shift
+  : > "$GH_LOG"; : > "$CURL_LOG"
+  out="$(bash "$VCS" attach-design "$@" 2>&1)"; rc=$?
+  assert_eq "1" "$rc" "AC3 $_l: exit 1"
+  assert_eq "0" "$(wc -c < "$GH_LOG" | tr -d ' ')" "AC3 $_l: no gh/glab/az call"
+  assert_eq "0" "$(wc -c < "$CURL_LOG" | tr -d ' ')" "AC3 $_l: no curl call"
+}
+github_leg gh
+no_calls "a symlink" 7 "$EV/link.png"
+no_calls "a symlink beside a good file" 7 "$EV/a.png" "$EV/link.png"
+no_calls "a missing file" 7 "$EV/nope.png"
+no_calls "a non-numeric issue" x7 "$EV/a.png"
+printf '%s\n' '{"vcs": {"provider": "file"}}' > talos.pipeline.json
+out="$(bash "$VCS" attach-design 7 "$EV/a.png" 2>&1)"; rc=$?
+assert_eq "2" "$rc" "AC3 the file provider exits 2"
+assert_contains "$out" "not implemented for provider 'file'" "AC3 the file provider says not implemented"
+
+# ── AC6: renders-mermaid ─────────────────────────────────────────────────────
+: > "$GH_LOG"; : > "$CURL_LOG"
+for P in github github-api gitlab azure file; do
+  printf '{"vcs": {"provider": "%s", "repo": "acme/widget"}}\n' "$P" > talos.pipeline.json
+  bash "$VCS" renders-mermaid >/dev/null 2>&1; rc=$?
+  case "$P" in azure|file) want=1 ;; *) want=0 ;; esac
+  assert_eq "$want" "$rc" "AC6 renders-mermaid on $P exits $want"
+done
+assert_eq "0" "$(wc -c < "$GH_LOG" | tr -d ' ')$(wc -c < "$CURL_LOG" | tr -d ' ')" "AC6 renders-mermaid makes no provider call"
+
+# ── AC7: azure ───────────────────────────────────────────────────────────────
+cat > talos.pipeline.json <<'EOF'
+{"vcs": {"provider": "azure", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme", "project": "proj"}}}
+EOF
+export STUB_CURRENT_USER="bot@acme.com" STUB_AZURE_POST_AUTHOR="bot@acme.com"
+export CURL_ARGV_LOG="$SANDBOX/curl.argv.log" STUB_AZURE_GIT_LOG="$SANDBOX/az-git.log"
+STUB_AZURE_STATE_DIR="$(safe_mktemp_dir "${TMPDIR:-/tmp}/talos-az-1659.XXXXXX")" || exit 1
+STUB_AZURE_GIT_DIR="$(safe_mktemp_dir "${TMPDIR:-/tmp}/talos-azg-1659.XXXXXX")" || exit 1
+export STUB_AZURE_STATE_DIR STUB_AZURE_GIT_DIR
+: > "$GH_LOG"; : > "$CURL_LOG"; : > "$CURL_ARGV_LOG"; : > "$STUB_AZURE_GIT_LOG"
+out="$(bash "$VCS" attach-design 7 "$EV/flow-1.png" 2>"$SANDBOX/err")"; rc=$?
+assert_eq "0" "$rc" "AC7 azure attach-design exits 0"
+[ "$rc" -eq 0 ] || cat "$SANDBOX/err" >&2
+assert_eq "1" "$(count_log "$STUB_AZURE_GIT_LOG" '^PUSH')" "AC7 the file is one push to the evidence branch"
+assert_contains "$(cat "$STUB_AZURE_GIT_LOG")" '/issue-7/design/flow-1.png' "AC7 the push names issue-7/design/flow-1.png"
+assert_eq "1" "$(count_log "$GH_LOG" '^AZ ARGS: \[rest\] \[--method\] \[post\].*workItems/7/comments')" "AC7 exactly one work-item comment is posted"
+C="$(grep '^AZ BODY: ' "$GH_LOG" | head -n 1)"
+assert_contains "$C" 'talos:design' "AC7 the comment carries the talos:design marker"
+assert_contains "$C" '<img' "AC7 flow-1.png is shown as an image"
+assert_contains "$C" 'flow-1.png' "AC7 the image is flow-1.png"
+
+finish

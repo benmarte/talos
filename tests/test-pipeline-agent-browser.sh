@@ -59,6 +59,16 @@ set_cfg '{"qa": {"browser": "playwright"}, "agents": {"runner_args": "--dangerou
 run_role qa
 has "$MCP" "AC3 the browser is configured when runner_args owns the permissions"
 
+# ── AC4 (designer, #1659) ────────────────────────────────────────────────────
+set_cfg "$ON"
+run_role designer
+assert_contains "$ARGV" "[--mcp-config] [$MCP] [--" "AC4 designer: --mcp-config names the shipped config with qa.browser: playwright"
+has "mcp__playwright" "AC4 designer: mcp__playwright is allowed with qa.browser: playwright"
+set_cfg '{"qa": {"browser": "off"}}'
+run_role designer
+hasnt "--mcp-config" "AC4 designer: no MCP config with qa.browser: off"
+hasnt "mcp__playwright" "AC4 designer: no browser tools with qa.browser: off"
+
 # ── AC4 ──────────────────────────────────────────────────────────────────────
 set_cfg "$ON"
 printf '{"mcpServers": {"playwright": {"command": "npx", "args": ["my-server"]}}}\n' > .mcp.json
