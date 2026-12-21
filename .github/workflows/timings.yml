@@ -9,7 +9,8 @@ name: timings
 # table changed, opens or updates ONE pull request, `chore(tests): refit
 # tests/timings.txt`, from the branch talos/timings-refit. It never pushes to
 # main. A PR opened with the Actions token does not trigger CI: close and reopen
-# it (or push to it) to run the checks. When the PR cannot be created (the
+# it to run the checks (the branch is rebuilt from main and force-pushed each
+# week, so commits pushed to it are overwritten). When the PR cannot be created (the
 # repository setting "Allow GitHub Actions to create and approve pull requests"
 # is off, or the token lacks the scope) the job keeps the artifact
 # (tests/timings.txt.new) and the step summary and exits non-zero; refit by hand

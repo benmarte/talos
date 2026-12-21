@@ -195,6 +195,7 @@ if [ -f "$WORKFLOW" ]; then
   assert_contains "$wf" "upload-artifact" "AC5 on drift the refit is uploaded as an artifact"
   assert_contains "$wf" "talos/timings-refit" "AC5 the refit goes to the talos/timings-refit branch"
   assert_not_contains "$wf" "origin main" "AC5 the workflow never pushes to main"
+  assert_not_contains "$wf" ":main" "AC5 the workflow never pushes a ref to main"
   if workflow_perms_ok "$WORKFLOW"; then
     pass "AC5 permissions are exactly contents: write, pull-requests: write and actions: read"
   else

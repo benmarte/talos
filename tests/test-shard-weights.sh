@@ -44,9 +44,10 @@ if [ -e "$TALOS_ROOT/.git" ] \
   HISTORY_OK=1
 fi
 # had_line NAME: some committed tests/timings.txt added or removed NAME's line
-# (a fixed string, not a regex).
+# (a fixed string, not a regex). The whole history counts: no history
+# simplification and merge diffs searched, so a line a merge dropped is "had".
 had_line() {
-  [ -n "$(git -C "$TALOS_ROOT" log -1 --format=%H -S" $1" -- tests/timings.txt 2>/dev/null)" ]
+  [ -n "$(git -C "$TALOS_ROOT" log -1 --format=%H --full-history --diff-merges=separate -S" $1" -- tests/timings.txt 2>/dev/null)" ]
 }
 
 missing=""
