@@ -7143,6 +7143,19 @@ _talos_spec_check() {
     || _talos_warn comment-failed "issue=$_n"
 }
 
+# _talos_design_review <issue> (#1660): design.approval: owner puts the design
+# the designer just posted up for the owner's label. `next` reads a design with
+# no design:* label as approved, so this write is the only gate: one that cannot
+# be made blocks the issue and sets the caller's _next and _SPEC_NEXT to stop.
+_talos_design_review() {
+  [ "$(cfg design.approval)" = owner ] || return 0
+  _talos_cap _vcs design-review "$1"
+  [ "$_RC" -ne 0 ] || return 0
+  _talos_block_labels "$1" ""
+  _next=stop
+  _SPEC_NEXT=stop
+}
+
 # _talos_section_record <threat|designer> <issue> (#1088): that stage ran. While
 # the latest spec (the one _talos_spec_check just read; with no spec comment,
 # the issue body) still has no section of its own (`## Threat model`,
@@ -7150,20 +7163,17 @@ _talos_spec_check() {
 # then stops threat-unresolved (design-unresolved) instead of dispatching the
 # stage on it again, and a new spec has a new key. A record that was not made (a
 # failed write) or that met a ceiling blocks the issue and sets the caller's
-# _next=stop. An unread spec records nothing (spec-check-unread said so).
+# _next=stop. An unread spec records nothing (spec-check-unread said so), but
+# the designer's design still goes up for review (_talos_design_review).
 _talos_section_record() {
-  local _stage="$1" _n="$2" _mode=threat-key _key
+  local _stage="$1" _n="$2" _mode=threat-key _key=""
   [ "$_stage" != designer ] || _mode=design-key
-  [ -s "$_CFG_CACHE_DIR/spec.json" ] || return 0
-  _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" "$_mode" < "$_CFG_CACHE_DIR/spec.json" 2>/dev/null)" || _key=""
+  if [ -s "$_CFG_CACHE_DIR/spec.json" ]; then
+    _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" "$_mode" < "$_CFG_CACHE_DIR/spec.json" 2>/dev/null)" || _key=""
+  fi
   if [ -z "$_key" ]; then
-    # The spec has its section. design.approval: owner (#1660): the design waits
-    # for the owner's label; one that cannot be put up for review is not built.
-    { [ "$_stage" = designer ] && [ "$(cfg design.approval)" = owner ]; } || return 0
-    _talos_cap _vcs design-review "$_n"
-    [ "$_RC" -eq 0 ] && return 0
-    _talos_block_labels "$_n" ""
-    _next=stop
+    # The spec has its section, or could not be read.
+    [ "$_stage" != designer ] || _talos_design_review "$_n"
     return 0
   fi
   _talos_cap _vcs record-attempt "$_n" "$_stage" --idempotency-key "$_key"
@@ -7564,7 +7574,11 @@ EOF
   case "$_role" in pm | threat | designer) [ -n "$_v" ] || _talos_spec_check "$_n" ;; esac
   # #1088: a threat or designer run that left no section is recorded, so it is
   # the only one on this spec. A refused spec goes back to the PM instead.
-  case "$_role:$_v:$_SPEC_SLUG" in threat:: | designer::) _talos_section_record "$_role" "$_n" ;; esac
+  case "$_role:$_v:$_SPEC_SLUG" in
+    threat:: | designer::) _talos_section_record "$_role" "$_n" ;;
+    # A refused design goes back to the PM, which keeps its section: put it up now.
+    designer::?*) _talos_design_review "$_n" ;;
+  esac
 
   case "$_role:$_v" in
     *:BLOCKED) _col="Blocked"; _msg="$_role blocked"; _ev=blocked ;;

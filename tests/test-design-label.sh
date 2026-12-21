@@ -96,6 +96,14 @@ assert_eq_ctx "3" "$(grep -c 'repos/acme/widget/labels payload=.*design:\(review
 labels design:review
 expect "$WAIT" "AC8 next --issue answers wait reason=design-review"
 assert_eq_ctx "0" "$(grep -c 'issues/22/labels' "$GH_LOG" || true)" "AC8 and writes no label" "$(cat "$GH_LOG")"
+cfg owner
+export STUB_ISSUE_LABELS_JSON="$LABELS_DEV"
+thread x "$(design a | sed '/^\*\*Tests:\*\*/d')"
+done_designer
+assert_eq_ctx "0:1" "$RC:$(added design:review)" "AC8 a design whose spec the spec check refuses still goes up for review" "$(cat "$GH_LOG" "$ERR")"
+thread x "$(design a)"
+STUB_GH_API_FAIL=comments done_designer
+assert_eq_ctx "0:0:1" "$RC:$(added design:review):$(added pipeline:blocked)" "AC8 a spec that cannot be read blocks the issue instead of letting the build start" "$(cat "$GH_LOG" "$ERR")"
 cfg none
 export STUB_ISSUE_LABELS_JSON="$LABELS_DEV"
 thread x "$(design a)"
