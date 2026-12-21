@@ -757,6 +757,36 @@
 #                                             posted and the verb exits 0 (#811). Only a
 #                                             failure to post the comment itself is non-zero.
 #                                             --dry-run prints the planned calls, exit 0.
+#   attach-design <issue> <file>...           (#1659) attach-files for the designer: the files
+#                                             go to the `talos-evidence` branch at
+#                                             issue-<n>/design/<name> and ONE `talos:design`
+#                                             comment on the ISSUE (a `Design for #<n>`
+#                                             heading, images inline, the rest as links) is
+#                                             created or edited, keeping the files an earlier
+#                                             call listed. github, github-api, gitlab (an issue
+#                                             note), azure (a work-item comment); file exits 2
+#                                             `not implemented for provider 'file'`. Files are
+#                                             checked as attach-files does (exit 1, no call).
+#   renders-mermaid                           (#1659) Exit 0 on github, github-api and gitlab
+#                                             (a fenced mermaid block is drawn there), 1 on
+#                                             azure and file. No provider call.
+#   design-copy <issue> <repo path>           (#1659) Copy one stylesheet, font or image of the repo
+#                                             into .talos/design under the same relative path, so
+#                                             the mock links the app's own styles (the design
+#                                             server serves only that folder). Prints the copied
+#                                             path; exit 1, nothing written, for a symlink, a
+#                                             path outside the repo or in .git/ or .talos/, and
+#                                             any other file type. No provider call.
+#   design-serve <port>                       (#1659) Serve .talos/design on 127.0.0.1:<port> in the
+#                                             foreground (python3 http.server; host and folder
+#                                             fixed, one port 1024-65535, else exit 1). The
+#                                             designer's only server rule. No provider call.
+#   design-kit                                (#1659) Prepare .talos/design for the designer's
+#                                             diagram pictures: this install's
+#                                             templates/mermaid/render.html and the pinned
+#                                             mermaid@11.4.1 (npm, once) as mermaid.min.js.
+#                                             Prints the directory; exit 1 says why. No
+#                                             provider call.
 #   evidence-prune [--merged] [--older-than <days>] [--list]
 #                                             Remove the pr-<n>/ folders of finished PRs from
 #                                             the `talos-evidence` branch in ONE commit (#817;
@@ -3056,8 +3086,8 @@ _vcs_shared_upsert_pr_comment() {
     echo "pipeline-vcs: upsert-pr-comment: could not read the comments of #$_uc_n; nothing posted" >&2
     exit 1
   }
-  _uc_found="$(printf '%s' "$_uc_raw" | python3 -I -c "$(_vcs_shared_trust_py)"'
-import json, re, sys
+  _uc_found="$(printf '%s' "$_uc_raw" | TALOS_UPSERT_KEEP_FILES="${_ATT_MARKER:+1}" python3 -I -c "$(_vcs_shared_trust_py)"'
+import json, os, re, sys
 user, marker, path = sys.argv[1:4]
 try:
     items = json.load(sys.stdin)
@@ -3084,6 +3114,17 @@ else:
     hid = str(hit["id"])
     if not re.fullmatch(r"[0-9]+(/[0-9]+){0,2}", hid):
         sys.exit("the marker comment has no usable id")
+    if os.environ.get("TALOS_UPSERT_KEEP_FILES"):
+        # attach-design (#1659): the files an earlier round listed stay in the comment,
+        # ahead of this round'\''s; a file listed again is this round'\''s.
+        entry = re.compile(r"^(?:- )?!?\[([^\]]*)\]\([^)\s]*\)$")
+        lines = new.split("\n")
+        have = {m.group(1) for m in map(entry.match, lines) if m}
+        kept = [l for l in norm(hit.get("body")).split("\n") for m in [entry.match(l)] if m and m.group(1) not in have]
+        if kept:
+            at = next((i for i, l in enumerate(lines) if entry.match(l)), len(lines) - 1)
+            new = "\n".join(lines[:at] + [x for k in kept for x in (k, "")] + lines[at:])
+            open(path, "w", encoding="utf-8").write(new)
     print("unchanged" if norm(hit.get("body")) == new else "updated",
           hid, hit.get("html_url") or "", sep="\t")
 ' "$_uc_user" "$_uc_marker" "$_uc_file")" || {
@@ -3123,6 +3164,9 @@ except Exception:
 ' 2>/dev/null)"
     [ -n "$_uc_resp" ] && _uc_url="$_uc_resp"
   fi
+  # GitLab and Azure DevOps answer a comment with no html_url: attach-design's caller
+  # still gets a link, to the issue the comment is on (_ATT_URL_FALLBACK).
+  [ -n "${_uc_url:-}" ] || _uc_url="${_ATT_URL_FALLBACK:-}"
   [ -n "${_uc_url:-}" ] && printf '%s\n' "$_uc_url"
   printf 'upserted pr=%s comment=%s\n' "$_uc_n" "$_uc_state"
 }
@@ -3171,16 +3215,19 @@ _vcs_shared_attach_miss_all() {
 #   `QA evidence for <sha8>` heading, images
 #   inline, the rest as list items, then the marker) and hands it to
 #   _vcs_shared_upsert_pr_comment, so a later round edits the same comment.
+#   `attach-design` (#1659) sets _ATT_HEADING (`Design for #<n>`) and _ATT_MARKER
+#   (`design`) first, and the comment is on an issue (<pr> is its number).
 _TALOS_ATTACH_BODY_FILE=""
+_ATT_HEADING="" _ATT_MARKER="" _ATT_URL_FALLBACK=""
 _vcs_shared_attach_post() {
-  local _ap_pr="$1" _ap_sha8="$2" _ap_manifest="$3" _ap_md; shift 3
+  local _ap_pr="$1" _ap_sha8="$2" _ap_manifest="$3" _ap_md _ap_mark="${_ATT_MARKER:-qa-evidence}"; shift 3
   _TALOS_ATTACH_BODY_FILE="$(mktemp)" && [ -n "$_TALOS_ATTACH_BODY_FILE" ] || {
-    echo "pipeline-vcs: attach-files: could not create a temp file; nothing posted" >&2
+    echo "pipeline-vcs: $VERB: could not create a temp file; nothing posted" >&2
     exit 1
   }
   _talos_on_exit 'rm -f "$_TALOS_ATTACH_BODY_FILE"'
   {
-    printf '### QA evidence for %s\n' "$_ap_sha8"
+    printf '### %s\n' "${_ATT_HEADING:-QA evidence for $_ap_sha8}"
     while IFS= read -r _ap_md; do
       [ -n "$_ap_md" ] || continue
       case "$_ap_md" in
@@ -3188,10 +3235,10 @@ _vcs_shared_attach_post() {
         *) printf '\n- %s\n' "$_ap_md" ;;
       esac
     done < "$_ap_manifest"
-    printf '\n<!-- talos:qa-evidence -->'
+    printf '\n<!-- talos:%s -->' "$_ap_mark"
   } > "$_TALOS_ATTACH_BODY_FILE"
   _check_body_caps "$(cat "$_TALOS_ATTACH_BODY_FILE")"
-  _vcs_shared_upsert_pr_comment "$_ap_pr" qa-evidence "$_TALOS_ATTACH_BODY_FILE" "$@"
+  _vcs_shared_upsert_pr_comment "$_ap_pr" "$_ap_mark" "$_TALOS_ATTACH_BODY_FILE" "$@"
 }
 
 # evidence-prune (#817), once for the three providers. Each provider hands in four
@@ -6638,33 +6685,73 @@ _gh_attach_files() {
   for _af_f in "$@"; do
     _af_name="${_ATT_NAMES[$_af_i]}"
     _af_i=$((_af_i + 1))
-    _af_path="pr-$_af_pr/$_af_sha8/$_af_name"
-    # A file already at that path (a retried round at the same head) needs its blob sha.
-    _af_old="$(_gh_try GET "$_GH_API/contents/$_af_path?ref=$_TALOS_EVIDENCE_BRANCH" 2>/dev/null | _gh_field sha)" || _af_old=""
-    # The JSON is staged in a file that reaches the transport on stdin: a video is
-    # far over the 128 KiB a single argument can carry.
-    if python3 -I -c '
+    _gh_attach_put "$_af_f" "$_af_name" "pr-$_af_pr/$_af_sha8/$_af_name" "QA evidence for PR #$_af_pr at $_af_sha8: $_af_name" "$_af_root" "$_af_manifest" "$_af_pl"
+  done
+  rm -f "${_af_pl:?}"
+  _vcs_shared_attach_post "$_af_pr" "$_af_sha8" "$_af_manifest" _gh_upc_read _gh_upc_write _gh_user_login
+}
+
+# _gh_attach_put <file> <name> <path> <commit message> <repo url> <manifest> <payload file>
+#   One file committed to the evidence branch at <path> (contents API): its markdown
+#   line, or its `not attached` line, is added to <manifest>.
+_gh_attach_put() {
+  local _ap_old
+  # A file already at that path (a retried round at the same head) needs its blob sha.
+  _ap_old="$(_gh_try GET "$_GH_API/contents/$3?ref=$_TALOS_EVIDENCE_BRANCH" 2>/dev/null | _gh_field sha)" || _ap_old=""
+  # The JSON is staged in a file that reaches the transport on stdin: a video is
+  # far over the 128 KiB a single argument can carry.
+  if python3 -I -c '
 import base64, json, sys
 path, msg, branch, old, out = sys.argv[1:6]
 body = {"message": msg, "branch": branch, "content": base64.b64encode(open(path, "rb").read()).decode("ascii")}
 if old:
     body["sha"] = old
 open(out, "w").write(json.dumps(body))
-' "$_af_f" "QA evidence for PR #$_af_pr at $_af_sha8: $_af_name" "$_TALOS_EVIDENCE_BRANCH" "$_af_old" "$_af_pl"; then
-      # Not in a command substitution: _GH_STATUS and _GH_ERR_BODY must survive the call.
-      _GH_STATUS=""; _GH_ERR_BODY=""
-      if _with_retry "$VERB" _gh_once PUT "$_GH_API/contents/$_af_path" "$_GH_JSON" "$_af_pl" >/dev/null; then
-        _vcs_shared_attach_md "$_af_name" "$_af_root/blob/$_TALOS_EVIDENCE_BRANCH/$_af_path?raw=true" >> "$_af_manifest"
-      else
-        echo "pipeline-vcs: attach-files: could not upload '$_af_name'; listed as not attached" >&2
-        _vcs_shared_attach_miss "$_af_manifest" "$_af_name" "$(printf '%s' "$_GH_ERR_BODY" | _gh_field message 2>/dev/null)" "$_GH_STATUS"
-      fi
+' "$1" "$4" "$_TALOS_EVIDENCE_BRANCH" "$_ap_old" "$7"; then
+    # Not in a command substitution: _GH_STATUS and _GH_ERR_BODY must survive the call.
+    _GH_STATUS=""; _GH_ERR_BODY=""
+    if _with_retry "$VERB" _gh_once PUT "$_GH_API/contents/$3" "$_GH_JSON" "$7" >/dev/null; then
+      _vcs_shared_attach_md "$2" "$5/blob/$_TALOS_EVIDENCE_BRANCH/$3?raw=true" >> "$6"
     else
-      _vcs_shared_attach_miss "$_af_manifest" "$_af_name" "could not read the file"
+      echo "pipeline-vcs: $VERB: could not upload '$2'; listed as not attached" >&2
+      _vcs_shared_attach_miss "$6" "$2" "$(printf '%s' "$_GH_ERR_BODY" | _gh_field message 2>/dev/null)" "$_GH_STATUS"
     fi
+  else
+    _vcs_shared_attach_miss "$6" "$2" "could not read the file"
+  fi
+}
+
+# _gh_attach_design <issue> <file>... -- attach-design (#1659): the files go to
+# issue-<n>/design/<name> on the evidence branch and ONE `talos:design` comment on
+# the issue lists them (the files of earlier rounds stay listed). As attach-files,
+# a file or a step that fails is a `not attached` line and the comment is posted.
+_gh_attach_design() {
+  local _ad_n="$1" _ad_i=0 _ad_f _ad_name _ad_manifest _ad_pl="" _ad_root=""
+  shift
+  if [ "$DRY_RUN" = "true" ]; then
+    echo "[dry-run] GET $_GH_API; GET $_GH_API/git/ref/heads/$_TALOS_EVIDENCE_BRANCH, else POST $_GH_API/git/refs from the default branch; for each file PUT $_GH_API/contents/issue-$_ad_n/design/<name> (branch $_TALOS_EVIDENCE_BRANCH, body from a file); then upsert-pr-comment's calls on issue $_ad_n for <!-- talos:design -->"
+    return 0
+  fi
+  _ad_manifest="$(mktemp)" && [ -n "$_ad_manifest" ] || { echo "pipeline-vcs: attach-design: could not create a temp file; nothing posted" >&2; exit 1; }
+  _talos_on_exit 'rm -f "'"$_ad_manifest"'"'
+  _AF_WHY=""
+  _gh_attach_prepare || :
+  _ad_root="$_AF_ROOT"
+  [ -n "$_AF_WHY" ] || { _ad_pl="$(mktemp)" && [ -n "$_ad_pl" ] || _AF_WHY="could not create a temp file"; }
+  _ATT_HEADING="Design for #$_ad_n" _ATT_MARKER=design
+  if [ -n "$_AF_WHY" ]; then
+    echo "pipeline-vcs: attach-design: $_AF_WHY; no file attached" >&2
+    _vcs_shared_attach_miss_all "$_ad_manifest" "$_AF_WHY"
+    _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _gh_upc_read _gh_upc_write _gh_user_login
+    return
+  fi
+  for _ad_f in "$@"; do
+    _ad_name="${_ATT_NAMES[$_ad_i]}"
+    _ad_i=$((_ad_i + 1))
+    _gh_attach_put "$_ad_f" "$_ad_name" "issue-$_ad_n/design/$_ad_name" "Design for #$_ad_n: $_ad_name" "$_ad_root" "$_ad_manifest" "$_ad_pl"
   done
-  rm -f "${_af_pl:?}"
-  _vcs_shared_attach_post "$_af_pr" "$_af_sha8" "$_af_manifest" _gh_upc_read _gh_upc_write _gh_user_login
+  rm -f "${_ad_pl:?}"
+  _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _gh_upc_read _gh_upc_write _gh_user_login
 }
 
 # evidence-prune on GitHub (#817): the callbacks of _vcs_shared_evidence_prune. The
@@ -6855,6 +6942,9 @@ _github() {
       ;;
     attach-files)
       _gh_attach_files "$@"
+      ;;
+    attach-design)
+      _gh_attach_design "$@"
       ;;
     evidence-prune)
       # evidence-prune [--merged] [--older-than <days>] [--list] (#817): the pr-<n>/
@@ -8393,9 +8483,11 @@ for a in json.load(sys.stdin).get('assignees') or []:
   # MR <n>'s notes as the REST comments array _vcs_shared_upsert_pr_comment
   # reads, oldest first: [{"id": "<n>/<note id>", "user": {"login"}, "body"}].
   # Non-zero with no stdout on any fetch or parse failure.
+  # attach-design (#1659) sets _GL_UPC_KIND=issues: its note is on the issue.
+  _GL_UPC_KIND=merge_requests
   _gl_upc_read() {
     local _raw
-    _raw="$(_gl_notes merge_requests "$1")" || return 1
+    _raw="$(_gl_notes "$_GL_UPC_KIND" "$1")" || return 1
     printf '%s' "$_raw" | python3 -I -c '
 import json, sys
 print(json.dumps([{"id": "%s/%s" % (sys.argv[1], c["id"]), "user": {"login": c["author"]["login"]}, "body": c["body"]}
@@ -8421,8 +8513,73 @@ EOF
       *) return 1 ;;
     esac
     case "$_uw_n$_uw_note" in ''|*[!0-9]*) return 1 ;; esac
-    glab api --method "$_uw_method" "projects/$(_gl_api_project)/merge_requests/$_uw_n/$_uw_path" \
+    glab api --method "$_uw_method" "projects/$(_gl_api_project)/$_GL_UPC_KIND/$_uw_n/$_uw_path" \
       --input "$3" --header 'Content-Type: application/json'
+  }
+  # _gl_attach_commit <dir> <commit message> <file>... -- the files (_ATT_NAMES, in
+  # order) as ONE commit on the evidence branch at <dir>/<name> through the
+  # repository commits API (glab api sends --input as the body, so the JSON is built
+  # in a file). A branch that does not exist is created by `start_branch`, which
+  # GitLab refuses for one that does; a path already on the branch is `update`, a
+  # new one `create`. Sets _AF_ROOT (the project's web URL); on a failure returns 1
+  # with the reason in _AF_WHY.
+  _gl_attach_commit() {
+    local _ac_dir="$1" _ac_msg="$2" _ac_i=0 _ac_f _ac_body _ac_err _ac_resp _ac_proj _ac_def _ac_start="" _ac_ex="" _ac_pairs=()
+    shift 2
+    _AF_WHY="" _AF_ROOT=""
+    _ac_body="$(mktemp)" && [ -n "$_ac_body" ] || { echo "pipeline-vcs: $VERB: could not create a temp file; nothing posted" >&2; exit 1; }
+    _ac_err="$(mktemp)" && [ -n "$_ac_err" ] || { rm -f "${_ac_body:?}"; echo "pipeline-vcs: $VERB: could not create a temp file; nothing posted" >&2; exit 1; }
+    _ac_proj="$(_gl_api_project)"
+    _ac_resp="$(glab api "projects/$_ac_proj" 2>"$_ac_err")" || { _AF_WHY="$(cat "$_ac_err")"; [ -n "$_AF_WHY" ] || _AF_WHY="could not read the project"; }
+    if [ -z "$_AF_WHY" ]; then
+      _ac_def="$(printf '%s' "$_ac_resp" | _gh_field default_branch 2>/dev/null)"
+      _AF_ROOT="$(printf '%s' "$_ac_resp" | _gh_field web_url 2>/dev/null)"
+      [ -n "$_ac_def" ] && [ -n "$_AF_ROOT" ] || _AF_WHY="could not read the project's default branch and URL"
+    fi
+    if [ -z "$_AF_WHY" ]; then
+      # An absent branch starts from the default branch; the tree of an existing
+      # one says which of the paths are already there.
+      if ! glab api "projects/$_ac_proj/repository/branches/$(_gh_urlenc "$_TALOS_EVIDENCE_BRANCH" /)" >/dev/null 2>&1; then
+        _ac_start="$_ac_def"
+      else
+        _ac_ex="$(glab api "projects/$_ac_proj/repository/tree?path=$_ac_dir&ref=$_TALOS_EVIDENCE_BRANCH&per_page=100" 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    print("\n".join(i.get("path") or "" for i in json.load(sys.stdin)))
+except Exception:
+    print("")' 2>/dev/null)" || _ac_ex=""
+      fi
+      for _ac_f in "$@"; do
+        _ac_pairs+=("$_ac_dir/${_ATT_NAMES[$_ac_i]}" "$_ac_f")
+        _ac_i=$((_ac_i + 1))
+      done
+      python3 -I -c '
+import base64, json, sys
+out, branch, start, msg, existing = sys.argv[1:6]
+have = set(existing.split("\n"))
+rest = sys.argv[6:]
+body = {"branch": branch, "commit_message": msg,
+        "actions": [{"action": "update" if path in have else "create", "file_path": path, "encoding": "base64",
+                     "content": base64.b64encode(open(f, "rb").read()).decode("ascii")}
+                    for path, f in zip(rest[::2], rest[1::2])]}
+if start:
+    body["start_branch"] = start
+open(out, "w").write(json.dumps(body))
+' "$_ac_body" "$_TALOS_EVIDENCE_BRANCH" "$_ac_start" "$_ac_msg" "$_ac_ex" "${_ac_pairs[@]}" \
+        || _AF_WHY="could not read the files"
+    fi
+    if [ -z "$_AF_WHY" ]; then
+      : > "$_ac_err"
+      if ! glab api --method POST "projects/$_ac_proj/repository/commits" --input "$_ac_body" \
+        --header 'Content-Type: application/json' >/dev/null 2>"$_ac_err"; then
+        # glab's own error is the reason; with none, a plain statement.
+        cat "$_ac_err" >&2
+        _AF_WHY="$(cat "$_ac_err")"
+        [ -n "$_AF_WHY" ] || _AF_WHY="the commit was refused"
+      fi
+    fi
+    rm -f "${_ac_body:?}" "${_ac_err:?}"
+    [ -z "$_AF_WHY" ]
   }
   # <mr> <body>: mark-needs-owner's question, as a new MR note.
   _gl_no_post_comment() { glab mr note "$1" --message "$2" $RARG; }
@@ -9180,8 +9337,7 @@ if first.startswith("removed this merge request from the merge train"):
       # branch that does not exist is created by `start_branch`, which GitLab refuses
       # for one that does; a path already on the branch is `update`, a new one
       # `create`. The note links each file by its -/raw/ URL on the branch.
-      local _af_pr="${1:-}" _af_sha _af_sha8 _af_i=0 _af_f _af_name _af_body _af_resp _af_manifest _af_err _af_why
-      local _af_proj _af_def _af_web _af_start _af_ex _af_pairs=()
+      local _af_pr="${1:-}" _af_sha _af_sha8 _af_i=0 _af_f _af_name _af_manifest
       _gl_require_iid attach-files "$_af_pr" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab mr view $_af_pr --output json (head sha); glab api projects/$(_gl_api_project) (default branch, web_url); glab api projects/$(_gl_api_project)/repository/branches/$_TALOS_EVIDENCE_BRANCH; glab api projects/$(_gl_api_project)/repository/tree?path=pr-$_af_pr/<sha8>&ref=$_TALOS_EVIDENCE_BRANCH; one glab api --method POST projects/$(_gl_api_project)/repository/commits --input <json file> (every file at pr-$_af_pr/<sha8>/<name>, create or update, base64; start_branch when the branch is absent); then upsert-pr-comment's calls for <!-- talos:qa-evidence -->"; return 0; }
       _af_sha="$(glab mr view "$_af_pr" --output json $RARG 2>/dev/null | python3 -I -c "
@@ -9202,74 +9358,41 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
         return
       fi
       _af_sha8="${_af_sha:0:8}"
-      _af_body="$(mktemp)" && [ -n "$_af_body" ] || { echo "pipeline-vcs: attach-files: could not create a temp file; nothing posted" >&2; exit 1; }
-      _af_err="$(mktemp)" && [ -n "$_af_err" ] || { rm -f "${_af_body:?}"; echo "pipeline-vcs: attach-files: could not create a temp file; nothing posted" >&2; exit 1; }
       shift
-      _af_proj="$(_gl_api_project)"
-      _af_why=""
-      _af_resp="$(glab api "projects/$_af_proj" 2>"$_af_err")" || { _af_why="$(cat "$_af_err")"; [ -n "$_af_why" ] || _af_why="could not read the project"; }
-      if [ -z "$_af_why" ]; then
-        _af_def="$(printf '%s' "$_af_resp" | _gh_field default_branch 2>/dev/null)"
-        _af_web="$(printf '%s' "$_af_resp" | _gh_field web_url 2>/dev/null)"
-        [ -n "$_af_def" ] && [ -n "$_af_web" ] || _af_why="could not read the project's default branch and URL"
-      fi
-      if [ -z "$_af_why" ]; then
-        # An absent branch starts from the default branch; the tree of an existing
-        # one says which of the paths are already there.
-        _af_start=""
-        _af_ex=""
-        if ! glab api "projects/$_af_proj/repository/branches/$(_gh_urlenc "$_TALOS_EVIDENCE_BRANCH" /)" >/dev/null 2>&1; then
-          _af_start="$_af_def"
-        else
-          _af_ex="$(glab api "projects/$_af_proj/repository/tree?path=pr-$_af_pr/$_af_sha8&ref=$_TALOS_EVIDENCE_BRANCH&per_page=100" 2>/dev/null | python3 -I -c '
-import json, sys
-try:
-    print("\n".join(i.get("path") or "" for i in json.load(sys.stdin)))
-except Exception:
-    print("")' 2>/dev/null)" || _af_ex=""
-        fi
-        for _af_f in "$@"; do
-          _af_pairs+=("pr-$_af_pr/$_af_sha8/${_ATT_NAMES[$_af_i]}" "$_af_f")
-          _af_i=$((_af_i + 1))
-        done
-        python3 -I -c '
-import base64, json, sys
-out, branch, start, msg, existing = sys.argv[1:6]
-have = set(existing.split("\n"))
-rest = sys.argv[6:]
-body = {"branch": branch, "commit_message": msg,
-        "actions": [{"action": "update" if path in have else "create", "file_path": path, "encoding": "base64",
-                     "content": base64.b64encode(open(f, "rb").read()).decode("ascii")}
-                    for path, f in zip(rest[::2], rest[1::2])]}
-if start:
-    body["start_branch"] = start
-open(out, "w").write(json.dumps(body))
-' "$_af_body" "$_TALOS_EVIDENCE_BRANCH" "$_af_start" "QA evidence for PR #$_af_pr at $_af_sha8" "$_af_ex" "${_af_pairs[@]}" \
-          || _af_why="could not read the files"
-      fi
-      if [ -z "$_af_why" ]; then
-        : > "$_af_err"
-        if ! glab api --method POST "projects/$_af_proj/repository/commits" --input "$_af_body" \
-          --header 'Content-Type: application/json' >/dev/null 2>"$_af_err"; then
-          # glab's own error is the reason; with none, a plain statement.
-          cat "$_af_err" >&2
-          _af_why="$(cat "$_af_err")"
-          [ -n "$_af_why" ] || _af_why="the commit was refused"
-        fi
-      fi
-      if [ -z "$_af_why" ]; then
-        _af_i=0
+      if _gl_attach_commit "pr-$_af_pr/$_af_sha8" "QA evidence for PR #$_af_pr at $_af_sha8" "$@"; then
         for _af_f in "$@"; do
           _af_name="${_ATT_NAMES[$_af_i]}"
           _af_i=$((_af_i + 1))
-          _vcs_shared_attach_md "$_af_name" "$_af_web/-/raw/$_TALOS_EVIDENCE_BRANCH/pr-$_af_pr/$_af_sha8/$_af_name" >> "$_af_manifest"
+          _vcs_shared_attach_md "$_af_name" "$_AF_ROOT/-/raw/$_TALOS_EVIDENCE_BRANCH/pr-$_af_pr/$_af_sha8/$_af_name" >> "$_af_manifest"
         done
       else
         echo "pipeline-vcs: attach-files: could not store the files on $_TALOS_EVIDENCE_BRANCH; listed as not attached" >&2
-        _vcs_shared_attach_miss_all "$_af_manifest" "$_af_why"
+        _vcs_shared_attach_miss_all "$_af_manifest" "$_AF_WHY"
       fi
-      rm -f "${_af_body:?}" "${_af_err:?}"
       _vcs_shared_attach_post "$_af_pr" "$_af_sha8" "$_af_manifest" _gl_upc_read _gl_upc_write _gl_current_user
+      ;;
+    attach-design)
+      # attach-design <issue> <file>... (#1659): as attach-files, with the files at
+      # issue-<n>/design/<name> and ONE `talos:design` note on the ISSUE.
+      local _ad_n="${1:-}" _ad_i=0 _ad_f _ad_name _ad_manifest
+      _gl_require_iid attach-design "$_ad_n" || exit 1
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api projects/$(_gl_api_project) (default branch, web_url); glab api projects/$(_gl_api_project)/repository/branches/$_TALOS_EVIDENCE_BRANCH; glab api projects/$(_gl_api_project)/repository/tree?path=issue-$_ad_n/design&ref=$_TALOS_EVIDENCE_BRANCH; one glab api --method POST projects/$(_gl_api_project)/repository/commits --input <json file> (every file at issue-$_ad_n/design/<name>, create or update, base64; start_branch when the branch is absent); then glab api --paginate projects/$(_gl_api_project)/issues/$_ad_n/notes (newest own note ending in <!-- talos:design -->), and PUT .../issues/$_ad_n/notes/<note> or POST .../issues/$_ad_n/notes"; return 0; }
+      _ad_manifest="$(mktemp)" && [ -n "$_ad_manifest" ] || { echo "pipeline-vcs: attach-design: could not create a temp file; nothing posted" >&2; exit 1; }
+      _talos_on_exit 'rm -f "'"$_ad_manifest"'"'
+      shift
+      _ATT_HEADING="Design for #$_ad_n" _ATT_MARKER=design _GL_UPC_KIND=issues
+      if _gl_attach_commit "issue-$_ad_n/design" "Design for #$_ad_n" "$@"; then
+        for _ad_f in "$@"; do
+          _ad_name="${_ATT_NAMES[$_ad_i]}"
+          _ad_i=$((_ad_i + 1))
+          _vcs_shared_attach_md "$_ad_name" "$_AF_ROOT/-/raw/$_TALOS_EVIDENCE_BRANCH/issue-$_ad_n/design/$_ad_name" >> "$_ad_manifest"
+        done
+      else
+        echo "pipeline-vcs: attach-design: could not store the files on $_TALOS_EVIDENCE_BRANCH; listed as not attached" >&2
+        _vcs_shared_attach_miss_all "$_ad_manifest" "$_AF_WHY"
+      fi
+      _ATT_URL_FALLBACK="${_AF_ROOT:+$_AF_ROOT/-/issues/$_ad_n}"
+      _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _gl_upc_read _gl_upc_write _gl_current_user
       ;;
     evidence-prune)
       # evidence-prune [--merged] [--older-than <days>] [--list] (#817): the pr-<n>/
@@ -9710,14 +9833,15 @@ for r in json.load(sys.stdin).get("value") or []:
         break' "$1" 2>/dev/null)" || _AZ_OID=""
 }
 
-# _az_ev_store <git-base> <pr> <sha8> <file>... -- commits the files (_ATT_NAMES, in
-# order) to the evidence branch at pr-<pr>/<sha8>/<name> in ONE push, creating the
+# _az_ev_store <git-base> <dir> <commit message> <file>... -- commits the files
+# (_ATT_NAMES, in order) to the evidence branch at <dir>/<name> (pr-<pr>/<sha8>, or
+# issue-<n>/design, #1659) in ONE push, creating the
 # branch from the default branch's head when it is absent. A path already on the
 # branch (a retried round at the same head) goes in as `edit`, a new one as `add`.
 # _AZ_STAGE is a scratch file. Returns 1 with _AZ_ST (empty for a failure that is
 # not an HTTP answer) and _AZ_WHY set when a step is refused.
 _az_ev_store() {
-  local _es_pr="$2" _es_sha8="$3" _es_def _es_bad _es_ex _es_i=0 _es_pairs=() _es_f
+  local _es_dir="$2" _es_msg="$3" _es_def _es_bad _es_ex _es_i=0 _es_pairs=() _es_f
   _AZ_GB="$1"
   shift 3
   _AZ_ST=""
@@ -9749,12 +9873,12 @@ if v.get("success") is False:
     fi
   fi
   _es_ex=""
-  _az_ev_req GET "$_AZ_GB/items?scopePath=/pr-$_es_pr/$_es_sha8&recursionLevel=OneLevel&versionDescriptor.version=$_TALOS_EVIDENCE_BRANCH&versionDescriptor.versionType=branch&api-version=7.1" \
+  _az_ev_req GET "$_AZ_GB/items?scopePath=/$_es_dir&recursionLevel=OneLevel&versionDescriptor.version=$_TALOS_EVIDENCE_BRANCH&versionDescriptor.versionType=branch&api-version=7.1" \
     && _es_ex="$(printf '%s' "$_AZ_RESP" | python3 -I -c '
 import json, sys
 print("\n".join(i.get("path") or "" for i in json.load(sys.stdin).get("value") or []))' 2>/dev/null)" || _es_ex=""
   for _es_f in "$@"; do
-    _es_pairs+=("/pr-$_es_pr/$_es_sha8/${_ATT_NAMES[$_es_i]}" "$_es_f")
+    _es_pairs+=("/$_es_dir/${_ATT_NAMES[$_es_i]}" "$_es_f")
     _es_i=$((_es_i + 1))
   done
   python3 -I -c '
@@ -9767,7 +9891,7 @@ changes = [{"changeType": "edit" if path in have else "add", "item": {"path": pa
            for path, f in zip(rest[::2], rest[1::2])]
 open(out, "w").write(json.dumps({"refUpdates": [{"name": "refs/heads/" + branch, "oldObjectId": old}],
                                  "commits": [{"comment": msg, "changes": changes}]}))
-' "$_AZ_STAGE" "$_TALOS_EVIDENCE_BRANCH" "$_AZ_OID" "QA evidence for PR #$_es_pr at $_es_sha8" "$_es_ex" "${_es_pairs[@]}" \
+' "$_AZ_STAGE" "$_TALOS_EVIDENCE_BRANCH" "$_AZ_OID" "$_es_msg" "$_es_ex" "${_es_pairs[@]}" \
     || { _AZ_WHY="could not read the files"; return 1; }
   _az_ev_req POST "$_AZ_GB/pushes?api-version=7.1" "$_AZ_STAGE" || { _az_ev_refused; return 1; }
 }
@@ -9876,6 +10000,7 @@ def inline(text):
     def stash(m):
         codes.append(m.group(1)); return "\x00%d\x00" % (len(codes) - 1)
     text = re.sub(r'`([^`]+)`', stash, text)
+    text = re.sub(r'!\[([^\]]*)\]\(([^)\s]+)\)', r'<img src="\2" alt="\1">', text)
     text = re.sub(r'\[([^\]]+)\]\(([^)\s]+)\)', r'<a href="\2">\1</a>', text)
     text = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', text)
     text = re.sub(r'(?<!\*)\*([^*]+)\*(?!\*)', r'<em>\1</em>', text)
@@ -9955,6 +10080,8 @@ BLOCK = set("p div br li ul ol tr table blockquote pre".split())
 TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
 OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
 HREF = re.compile(r"(?:^|\s)href\s*=\s*(\"[^\"]*\"|\x27[^\x27]*\x27|[^\s\"\x27<>=`]+)", re.I)
+SRC = re.compile(r"(?:^|\s)src\s*=\s*(\"[^\"]*\"|\x27[^\x27]*\x27|[^\s\"\x27<>=`]+)", re.I)
+ALT = re.compile(r"(?:^|\s)alt\s*=\s*(\"[^\"]*\"|\x27[^\x27]*\x27|[^\s\"\x27<>=`]+)", re.I)
 CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
 CODE_TAG = re.compile(r"\s*<code(?![A-Za-z0-9])[^<>]*>", re.I)
 LANG = re.compile(r"\sclass=\"(?:sourceCode |language-)?([A-Za-z0-9_+-]+)\"")
@@ -10021,6 +10148,10 @@ def convert(src):
             return "`"
         if name == "li":
             return "\n" if closing else "\n- "
+        if name == "img":
+            # An image (attach-design, #1659) reads back as the markdown that made it.
+            s, a = SRC.search(attrs), ALT.search(attrs)
+            return "" if closing or not s else "![%s](%s)" % (a.group(1).strip("\"\x27") if a else "", s.group(1).strip("\"\x27"))
         if name == "a":
             if not closing:
                 h = HREF.search(attrs)
@@ -10696,6 +10827,48 @@ sys.stdout.write(json.load(open(sys.argv[1], encoding="utf-8"))["body"])
 ' "$3")" || return 1
     printf '%s' "$_uw_body" | _az_comment_send "$_uw_kind" "$_uw_url"
   }
+  # The same two calls on a WORK ITEM's comments, for attach-design (#1659): its
+  # `talos:design` comment is on the issue. _az_wi_upc_read answers the array
+  # _vcs_shared_upsert_pr_comment reads, with each body turned back into markdown
+  # and the id as `<work item>/<comment>`; _az_wi_upc_write takes the same
+  # GitHub-shaped requests (`POST issues/<n>/comments`, `PATCH issues/comments/<n>/<c>`).
+  _az_wi_upc_read() {
+    local _raw
+    _raw="$(TALOS_WI_COMMENT_IDS=1 _az_wi_comments_obj "$1")" || return 1
+    printf '%s' "$_raw" | _az_comments_html_to_md | python3 -I -c '
+import json, sys
+print(json.dumps([{"id": "%s/%s" % (sys.argv[1], c["id"]), "user": {"login": c["author"]["login"]}, "body": c["body"]}
+                  for c in json.load(sys.stdin)["comments"]]))
+' "$1" 2>/dev/null
+  }
+  _az_wi_upc_write() {
+    local _ww_n="" _ww_c="" _ww_body _ww_html _ww_tf _ww_base _ww_proj _ww_rc
+    case "$1 $2" in
+      "POST issues/"*"/comments") _ww_n="${2#issues/}"; _ww_n="${_ww_n%/comments}" ;;
+      "PATCH issues/comments/"*)
+        IFS=/ read -r _ww_n _ww_c <<EOF
+${2#issues/comments/}
+EOF
+        ;;
+      *) return 1 ;;
+    esac
+    case "$_ww_n$_ww_c" in ''|*[!0-9]*) return 1 ;; esac
+    _ww_body="$(python3 -I -c '
+import json, sys
+sys.stdout.write(json.load(open(sys.argv[1], encoding="utf-8"))["body"])
+' "$3")" || return 1
+    [ -n "$_ww_c" ] || { _azure_post_comment "$_ww_n" "$_ww_body"; return; }
+    # An edit: the comment's text is the converted markdown, as _azure_post_comment sends it.
+    _ww_html="$(_md_to_html "$_ww_body")" || return 1
+    _ww_base="$(_azure_org)" && _ww_proj="$(_azure_project_path)" || return 1
+    _ww_tf="$(mktemp)" && [ -n "$_ww_tf" ] || return 1
+    python3 -I -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"text": sys.argv[2]}))' "$_ww_tf" "$_ww_html" || { rm -f "$_ww_tf"; return 1; }
+    az rest --method patch --url "$_ww_base/$_ww_proj/_apis/wit/workItems/$_ww_n/comments/$_ww_c?api-version=7.1-preview.3" \
+      --resource "$ADO_RESOURCE" --headers "Content-Type=application/json" --body "@$_ww_tf" >/dev/null
+    _ww_rc=$?
+    rm -f "$_ww_tf"
+    return "$_ww_rc"
+  }
   # <pr> <body>: mark-needs-owner's question, as a new thread.
   _az_no_post_comment() {
     local _np_gb
@@ -10809,7 +10982,7 @@ json.dump([{"number": int(p["pullRequestId"]), "state": "open", "labels": labels
       [ -n "$_tok" ] && _url="$_url&continuationToken=$_tok"
       _page="$(az rest --method get --resource "$ADO_RESOURCE" --url "$_url")" || return 1
       _page="$(printf '%s' "$_page" | python3 -I -c '
-import html, json, sys, urllib.parse
+import html, json, os, sys, urllib.parse
 d = json.load(sys.stdin)
 out = []
 for c in d["comments"]:
@@ -10821,6 +10994,9 @@ for c in d["comments"]:
         body = html.unescape(body)
     out.append({"author": {"login": a.get("uniqueName") or ""}, "body": body,
                 "createdAt": c.get("createdDate") or c.get("modifiedDate") or ""})
+    # _az_wi_upc_read (#1659) asks for the comment id; no other reader does.
+    if os.environ.get("TALOS_WI_COMMENT_IDS"):
+        out[-1]["id"] = c.get("id")
 print(urllib.parse.quote(d.get("continuationToken") or "", safe=""))
 print(json.dumps(out))
 ' 2>/dev/null)" || return 1
@@ -11704,7 +11880,7 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       fi
       shift
       _AZ_TOK="$_af_tok"
-      if _az_ev_store "$_af_gb" "$_af_pr" "$_af_sha8" "$@"; then
+      if _az_ev_store "$_af_gb" "pr-$_af_pr/$_af_sha8" "QA evidence for PR #$_af_pr at $_af_sha8" "$@"; then
         for _af_f in "$@"; do
           _af_name="${_ATT_NAMES[$_af_i]}"
           _af_i=$((_af_i + 1))
@@ -11716,6 +11892,46 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       fi
       rm -f "${_AZ_STAGE:?}"
       _vcs_shared_attach_post "$_af_pr" "$_af_sha8" "$_af_manifest" _az_upc_read _az_upc_write _az_user_login
+      ;;
+    attach-design)
+      # attach-design <work item> <file>... (#1659): as attach-files, with the files at
+      # /issue-<n>/design/<name> on the evidence branch (one push), listed in ONE
+      # `talos:design` comment on the work item that a later round edits.
+      local _ad_n="${1:-}" _ad_i=0 _ad_f _ad_name _ad_gb _ad_tok _ad_manifest _ad_why=""
+      _az_require_id attach-design "$_ad_n" || exit 1
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] az account get-access-token --resource $ADO_RESOURCE; curl GET .../refs?filter=heads/$_TALOS_EVIDENCE_BRANCH, else GET the default branch's ref and POST .../refs; GET .../items?scopePath=/issue-$_ad_n/design; one curl POST .../pushes with every file at /issue-$_ad_n/design/<name> (add, or edit for a path already there; body from a file); then az rest GET .../workItems/$_ad_n/comments (newest own comment ending in <!-- talos:design -->), and PATCH .../workItems/$_ad_n/comments/<comment> or POST .../workItems/$_ad_n/comments"; return 0; }
+      _ad_gb="$(_azure_git_base)" || {
+        echo "pipeline-vcs: attach-design: needs org/project/repo (vcs.azure.org_url, vcs.azure.project, vcs.repo)" >&2
+        exit 1; }
+      _ad_manifest="$(mktemp)" && [ -n "$_ad_manifest" ] || { echo "pipeline-vcs: attach-design: could not create a temp file; nothing posted" >&2; exit 1; }
+      _talos_on_exit 'rm -f "'"$_ad_manifest"'"'
+      _ad_tok="$(az account get-access-token --resource "$ADO_RESOURCE" --query accessToken --output tsv 2>/dev/null)"
+      [ -n "$_ad_tok" ] || _ad_why="could not get an Azure DevOps access token (az login?)"
+      if [ -z "$_ad_why" ]; then
+        _AZ_STAGE="$(mktemp)" && [ -n "$_AZ_STAGE" ] || _ad_why="could not create a temp file"
+      fi
+      _ATT_HEADING="Design for #$_ad_n" _ATT_MARKER=design
+      if [ -n "$_ad_why" ]; then
+        echo "pipeline-vcs: attach-design: $_ad_why; no file attached" >&2
+        _vcs_shared_attach_miss_all "$_ad_manifest" "$_ad_why"
+        _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _az_wi_upc_read _az_wi_upc_write _az_user_login
+        return
+      fi
+      shift
+      _AZ_TOK="$_ad_tok"
+      if _az_ev_store "$_ad_gb" "issue-$_ad_n/design" "Design for #$_ad_n" "$@"; then
+        for _ad_f in "$@"; do
+          _ad_name="${_ATT_NAMES[$_ad_i]}"
+          _ad_i=$((_ad_i + 1))
+          _vcs_shared_attach_md "$_ad_name" "$_ad_gb/items?path=/issue-$_ad_n/design/$_ad_name&versionDescriptor.version=$_TALOS_EVIDENCE_BRANCH&versionDescriptor.versionType=branch"'&$format=octetStream&api-version=7.1' >> "$_ad_manifest"
+        done
+      else
+        echo "pipeline-vcs: attach-design: could not store the files on $_TALOS_EVIDENCE_BRANCH (HTTP ${_AZ_ST:-none}); listed as not attached" >&2
+        _vcs_shared_attach_miss_all "$_ad_manifest" "$_AZ_WHY" "$_AZ_ST"
+      fi
+      rm -f "${_AZ_STAGE:?}"
+      _ATT_URL_FALLBACK="${_ad_gb%%/_apis/*}/_workitems/edit/$_ad_n"
+      _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _az_wi_upc_read _az_wi_upc_write _az_user_login
       ;;
     evidence-prune)
       # evidence-prune [--merged] [--older-than <days>] [--list] (#817): the pr-<n>/
@@ -12844,7 +13060,152 @@ fi
 # stdin or a file, so a caller reads it as "unsupported, skip" and not as the
 # exit 1 of a failed call.
 case "$VERB" in
-  mark-needs-owner|list-needs-owner|upsert-pr-comment|attach-files|evidence-prune|list-merged-prs)
+  renders-mermaid)
+    # (#1659) Does the provider draw a fenced mermaid block as a picture itself?
+    # GitHub and GitLab do; Azure DevOps and the file mode do not, so there the
+    # owner sees a picture only if the designer rendered one (and `diagram: not
+    # rendered (browser off)` says why when it could not). Answers from the
+    # provider name alone, with no provider call.
+    case "$PROVIDER" in
+      github | github-api | gitlab) exit 0 ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  design-kit)
+    # (#1659) The designer's local diagram page, in .talos/design (gitignored): this
+    # install's render page (found from the scripts dir, so a repo with its own
+    # templates/ dir does not hide it) and the pinned Mermaid, which npm fetches once;
+    # the page itself takes nothing from the network. Exit 1 says why on stderr.
+    _dk_dir=".talos/design" _dk_src="$SCRIPT_DIR/../templates/mermaid/render.html"
+    [ -f "$_dk_src" ] || { echo "pipeline-vcs: design-kit: this install has no templates/mermaid/render.html; reinstall Talos" >&2; exit 1; }
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] fill $_dk_dir with render.html and mermaid.min.js (npm install --ignore-scripts mermaid@11.4.1)"
+      exit 0
+    fi
+    mkdir -p "$_dk_dir" && cp "$_dk_src" "$_dk_dir/render.html" \
+      || { echo "pipeline-vcs: design-kit: could not write $_dk_dir" >&2; exit 1; }
+    if [ ! -f "$_dk_dir/mermaid.min.js" ]; then
+      npm install --no-save --ignore-scripts --prefix "$_dk_dir/vendor" mermaid@11.4.1 >"$_dk_dir/npm.log" 2>&1 \
+        || { echo "pipeline-vcs: design-kit: npm could not install mermaid@11.4.1 (see $_dk_dir/npm.log)" >&2; exit 1; }
+      cp "$_dk_dir/vendor/node_modules/mermaid/dist/mermaid.min.js" "$_dk_dir/mermaid.min.js" \
+        || { echo "pipeline-vcs: design-kit: mermaid@11.4.1 has no dist/mermaid.min.js" >&2; exit 1; }
+    fi
+    echo "$_dk_dir"
+    exit 0
+    ;;
+  design-write)
+    # (#1659) design-write <issue> <name>: stdin to .talos/design/<name>, the way the browser
+    # server saves a screenshot into its --output-dir: the designer stage has no Write or
+    # Edit rule. Writes nowhere else: a name with a path separator or `..`, a symlink (the
+    # name, .talos or .talos/design) and a number that is not an issue all exit 1 with
+    # nothing written. Prints the path. No provider call.
+    _dw_n="${ARGS[0]-}" _dw_name="${ARGS[1]-}" _dw_dir=".talos/design"
+    case "$_dw_n" in
+      '' | *[!0-9]*) echo "pipeline-vcs: design-write: <issue> must be a number (got '$_dw_n'); Usage: design-write <issue> <name>" >&2; exit 1 ;;
+    esac
+    [ "${#ARGS[@]}" -eq 2 ] && [ -n "$_dw_name" ] \
+      || { echo "pipeline-vcs: design-write: exactly one name is required; Usage: design-write <issue> <name>" >&2; exit 1; }
+    case "$_dw_name" in
+      */* | *\\* | *..*) echo "pipeline-vcs: design-write: '$_dw_name' is not a plain file name; nothing written" >&2; exit 1 ;;
+    esac
+    _dw_clean="$(printf '%s' "$_dw_name" | LC_ALL=C sed 's/[^A-Za-z0-9_.-]/-/g; s/^[.-]*//')"
+    [ -n "$_dw_clean" ] || { echo "pipeline-vcs: design-write: '$_dw_name' has no usable name; nothing written" >&2; exit 1; }
+    _dw_clean="${_dw_clean:0:120}"
+    if [ -L .talos ] || [ -L "$_dw_dir" ] || [ -L "$_dw_dir/$_dw_clean" ]; then
+      echo "pipeline-vcs: design-write: .talos, $_dw_dir or '$_dw_clean' is a symlink; nothing written" >&2
+      exit 1
+    fi
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] write stdin to $_dw_dir/$_dw_clean"
+      exit 0
+    fi
+    [ -d "$_dw_dir" ] || mkdir -p "$_dw_dir" 2>/dev/null || { echo "pipeline-vcs: design-write: could not create $_dw_dir" >&2; exit 1; }
+    cat > "$_dw_dir/$_dw_clean" || { echo "pipeline-vcs: design-write: could not write $_dw_dir/$_dw_clean" >&2; exit 1; }
+    echo "$_dw_dir/$_dw_clean"
+    exit 0
+    ;;
+  design-copy)
+    # (#1659) design-copy <issue> <repo path>: copy ONE stylesheet, font or image of the repo
+    # into .talos/design under the same relative path, so the designer's mock links its
+    # own styles by a path the design server can serve (it serves only .talos/design; a
+    # link to a repo path cannot load). Refuses, with nothing written: a path that is
+    # absolute, holds `..`, `.git` or `.talos`, or has a character outside A-Za-z0-9_./@+-;
+    # an extension outside .css .woff .woff2 .ttf .otf .png .jpg .jpeg .gif .svg .webp; a
+    # missing file; a symlink (the file, a folder above it, or a folder it lands in under
+    # .talos/design). Prints the copied path. No provider call.
+    _dc_n="${ARGS[0]-}" _dc_rel="${ARGS[1]-}" _dc_dir=".talos/design"
+    case "$_dc_n" in
+      '' | *[!0-9]*) echo "pipeline-vcs: design-copy: <issue> must be a number (got '$_dc_n'); Usage: design-copy <issue> <repo path>" >&2; exit 1 ;;
+    esac
+    [ "${#ARGS[@]}" -eq 2 ] && [ -n "$_dc_rel" ] \
+      || { echo "pipeline-vcs: design-copy: exactly one repo path is required; Usage: design-copy <issue> <repo path>" >&2; exit 1; }
+    _dc_rel="${_dc_rel#./}"
+    case "$_dc_rel" in
+      /* | *[!A-Za-z0-9_./@+-]* | */ | *//* | ../* | */../* | */.. | .. | .git | .git/* | */.git | */.git/* | .talos | .talos/* | */.talos | */.talos/*)
+        echo "pipeline-vcs: design-copy: '$_dc_rel' is not a plain path inside the repo (no .., .git or .talos); nothing copied" >&2
+        exit 1 ;;
+    esac
+    case "$(printf '%s' "$_dc_rel" | tr 'A-Z' 'a-z')" in
+      *.css | *.woff | *.woff2 | *.ttf | *.otf | *.png | *.jpg | *.jpeg | *.gif | *.svg | *.webp) ;;
+      *) echo "pipeline-vcs: design-copy: '$_dc_rel' is not a stylesheet, font or image (.css .woff .woff2 .ttf .otf .png .jpg .jpeg .gif .svg .webp); nothing copied" >&2
+         exit 1 ;;
+    esac
+    # No symlink anywhere on the way: the source file, its folders (the lexical path and
+    # its realpath must agree), and .talos, .talos/design and the folders under it that
+    # the copy lands in.
+    _dc_bad="$(python3 -I -c '
+import os, sys
+root, rel = os.getcwd(), sys.argv[1]
+src = os.path.join(root, rel)
+if os.path.islink(src) or not os.path.isfile(src):
+    print("the source is missing, is not a regular file or is a symlink")
+elif os.path.realpath(src) != os.path.join(os.path.realpath(root), rel):
+    print("a folder above the source is a symlink")
+else:
+    cur = root
+    for part in [".talos", "design"] + os.path.dirname(rel).split("/"):
+        cur = os.path.join(cur, part) if part else cur
+        if os.path.islink(cur):
+            print("the design folder, or a folder in it, is a symlink")
+            break
+' "$_dc_rel")" || _dc_bad="the path could not be checked"
+    if [ -n "$_dc_bad" ]; then
+      echo "pipeline-vcs: design-copy: '$_dc_rel': $_dc_bad; nothing copied" >&2
+      exit 1
+    fi
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] copy $_dc_rel to $_dc_dir/$_dc_rel"
+      exit 0
+    fi
+    mkdir -p "$_dc_dir/$(dirname "$_dc_rel")" && cp "$_dc_rel" "$_dc_dir/$_dc_rel" \
+      || { echo "pipeline-vcs: design-copy: could not copy $_dc_rel to $_dc_dir/$_dc_rel" >&2; exit 1; }
+    echo "$_dc_dir/$_dc_rel"
+    exit 0
+    ;;
+  design-serve)
+    # (#1659) design-serve <port>: serve .talos/design on 127.0.0.1 for the designer's browser,
+    # in the foreground (the designer backgrounds it and ends it before its final message).
+    # The designer's permission rule is this verb, not a `python3 -m http.server ...:*` rule:
+    # http.server keeps the last of a repeated --directory or --bind, so a rule that lets words
+    # follow would let it serve any folder to the network. Here the host and the folder are
+    # fixed, and exactly one port from 1024 to 65535 is taken. No provider call.
+    _ds_port="${ARGS[0]-}"
+    case "$_ds_port" in
+      '' | *[!0-9]*) echo "pipeline-vcs: design-serve: exactly one port from 1024 to 65535 is required (got '${ARGS[*]-}'); Usage: design-serve <port>" >&2; exit 1 ;;
+    esac
+    if [ "${#ARGS[@]}" -ne 1 ] || [ "${#_ds_port}" -gt 5 ] || [ "$_ds_port" -lt 1024 ] || [ "$_ds_port" -gt 65535 ]; then
+      echo "pipeline-vcs: design-serve: exactly one port from 1024 to 65535 is required (got '${ARGS[*]-}'); Usage: design-serve <port>" >&2
+      exit 1
+    fi
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] python3 -m http.server $_ds_port --bind 127.0.0.1 --directory .talos/design"
+      exit 0
+    fi
+    [ -d .talos/design ] && [ ! -L .talos ] && [ ! -L .talos/design ] \
+      || { echo "pipeline-vcs: design-serve: .talos/design is missing or a symlink; nothing served" >&2; exit 1; }
+    exec python3 -m http.server "$_ds_port" --bind 127.0.0.1 --directory .talos/design
+    ;;
+  mark-needs-owner|list-needs-owner|upsert-pr-comment|attach-files|attach-design|evidence-prune|list-merged-prs)
     if [ "$PROVIDER" != "github" ] && [ "$PROVIDER" != "github-api" ] && [ "$PROVIDER" != "gitlab" ] && [ "$PROVIDER" != "azure" ]; then
       echo "pipeline-vcs: $VERB: not implemented for provider '$PROVIDER'" >&2
       exit 2
@@ -13196,38 +13557,64 @@ fi
 # is dropped) and a name already taken (compared without case) gets `-2`, `-3` ...
 # before its extension. The adapters upload and post the comment.
 _ATT_NAMES=()
-if [ "$VERB" = "attach-files" ]; then
-  _af_usage="Usage: attach-files <pr> <file>..."
+#
+# attach-design <issue> <file>... (#1659) is checked the same way, for its <issue>.
+if [ "$VERB" = "attach-files" ] || [ "$VERB" = "attach-design" ]; then
+  _af_target=pr
+  [ "$VERB" = "attach-files" ] || _af_target=issue
+  _af_usage="Usage: $VERB <$_af_target> <file>..."
   case "${ARGS[0]-}" in
     ''|*[!0-9]*)
-      echo "pipeline-vcs: attach-files: <pr> must be a number (got '${ARGS[0]-}'); $_af_usage" >&2
+      echo "pipeline-vcs: $VERB: <$_af_target> must be a number (got '${ARGS[0]-}'); $_af_usage" >&2
       exit 1
       ;;
   esac
   if [ "${#ARGS[@]}" -lt 2 ]; then
-    echo "pipeline-vcs: attach-files: at least one file is required; $_af_usage" >&2
+    echo "pipeline-vcs: $VERB: at least one file is required; $_af_usage" >&2
     exit 1
   fi
   for _af_f in "${ARGS[@]:1}"; do
     if [ -L "$_af_f" ]; then
-      echo "pipeline-vcs: attach-files: '$_af_f' is a symlink; nothing uploaded" >&2
+      echo "pipeline-vcs: $VERB: '$_af_f' is a symlink; nothing uploaded" >&2
       exit 1
     elif [ ! -e "$_af_f" ]; then
-      echo "pipeline-vcs: attach-files: '$_af_f' does not exist; nothing uploaded" >&2
+      echo "pipeline-vcs: $VERB: '$_af_f' does not exist; nothing uploaded" >&2
       exit 1
     elif [ ! -f "$_af_f" ]; then
-      echo "pipeline-vcs: attach-files: '$_af_f' is not a regular file; nothing uploaded" >&2
+      echo "pipeline-vcs: $VERB: '$_af_f' is not a regular file; nothing uploaded" >&2
       exit 1
     fi
   done
+  # attach-design takes files from the designer's two folders only (.talos/design, which
+  # design-write fills, and .talos/design-shots, the browser server's --output-dir), the
+  # way qa-run hands its e2e artifacts to attach-files: the parent folder, symlinks
+  # followed, must be exactly one of them, so a file outside, one nested in them and one
+  # reached through a symlinked folder are all refused, before any call.
+  if [ "$VERB" = "attach-design" ]; then
+    _af_bad="$(python3 -I -c '
+import os, sys
+root = os.path.realpath(os.getcwd())
+ok = {os.path.join(root, ".talos", "design"), os.path.join(root, ".talos", "design-shots")}
+for p in sys.argv[1:]:
+    if os.path.realpath(os.path.dirname(os.path.abspath(p))) not in ok:
+        print(p)
+        break
+' "${ARGS[@]:1}")" || _af_bad="?"
+    if [ -n "$_af_bad" ]; then
+      echo "pipeline-vcs: $VERB: '$_af_bad' is not in .talos/design or .talos/design-shots; nothing uploaded" >&2
+      exit 1
+    fi
+    unset _af_bad
+  fi
   while IFS= read -r _af_f; do
     _ATT_NAMES+=("$_af_f")
   done <<EOF
 $(python3 -I -c '
 import os, re, sys
 seen, out = set(), []
-for p in sys.argv[1:]:
-    n = os.path.basename(p) if os.path.isabs(p) else p
+for p in sys.argv[2:]:
+    # attach-design: the folder was checked above, the name is the file name alone
+    n = os.path.basename(p) if os.path.isabs(p) or sys.argv[1] == "attach-design" else p
     while n.startswith("./"):
         n = n[2:]
     n = re.sub(r"[^A-Za-z0-9_.-]", "-", n)[-120:].lstrip(".-") or "file"
@@ -13239,7 +13626,7 @@ for p in sys.argv[1:]:
     seen.add(n.lower())
     out.append(n)
 print("\n".join(out))
-' "${ARGS[@]:1}")
+' "$VERB" "${ARGS[@]:1}")
 EOF
   unset _af_usage _af_f
 fi

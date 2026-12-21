@@ -16,6 +16,7 @@
 101 test-assign-pr-775.sh
 4 test-assignee-trim.sh
 17 test-assignee-verbs.sh
+30 test-attach-design.sh
 38 test-attach-files-776.sh
 51 test-attach-nonfatal-811.sh
 62 test-attempt-counting.sh
@@ -138,6 +139,7 @@
 25 test-dashboard-port-setting.sh
 40 test-dashboard-redesign.sh
 4 test-design-approval.sh
+15 test-design-copy.sh
 30 test-design-label.sh
 5 test-design-reply-fix-round.sh
 20 test-designer-stage.sh
@@ -429,6 +431,9 @@
 1 test-setup-draft-ci-check.sh
 2 test-setup-harness.sh
 0 test-setup-skill-default-branch-1201.sh
+2 test-shard-weights-ci-runs.sh
+2 test-shard-weights-new-file.sh
+2 test-shard-weights-squash-race.sh
 25 test-shard-weights.sh
 34 test-shared-events-reader.sh
 0 test-shared-helpers-dedupe.sh

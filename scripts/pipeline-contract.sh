@@ -150,6 +150,7 @@ TALOS_MARKERS=(
   talos:spend
   talos:budget
   talos:qa-evidence
+  talos:design           # the designer's picture comment on an issue (#1659)
   talos:queue
   talos:spec
   talos:design           # the design review comment design.approval: owner posts (#1660)
