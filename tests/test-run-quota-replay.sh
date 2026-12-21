@@ -72,6 +72,7 @@ fx() {  # $@ = the next answers
   printf '{"number": 7, "title": "u", "labels": [{"name": "pipeline:ready"}], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.7"
   printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr.12"
   printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
+  printf 'open\n' > "$STUB_DIR/pr-state.12"
 }
 hook() { printf '%s\n' "$2" >> "$STUB_DIR/hook.$1"; }  # $1 = <role>.<n> ; $2 = shell
 say() { printf '%b\n' "$2" > "$STUB_DIR/message.$1"; }  # $1 = <role>.<n>
@@ -159,14 +160,83 @@ assert_contains "$(cat "$STUB_DIR/second" 2>/dev/null)" "action=wait reason=leas
 # AC12 a block added during the wait: one pass, then a named stop, work kept.
 fx "$REV" 'action=wait reason=blocked' "$END"
 say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
-hook developer.1 "$WORK"; quota developer.1
-printf '%s\n' 'printf "{\"labels\": [{\"name\": \"pipeline:blocked\"}], \"state\": \"open\"}" > "$d/view-pr.12"' > "$STUB_DIR/probe"
+hook developer.1 "$WORK"; quota developer.1; hook developer.2 "$OK"
+printf '%s\n' 'printf "open\npipeline:blocked\n" > "$d/pr-state.12"' > "$STUB_DIR/probe"
 SCALE=0.01 run --issue 9
 assert_contains "$OUT" "stop reason=quota-resume-stale issue=9" "AC12 the run stops quota-resume-stale" "$(cat "$ERR")"
 assert_eq "1" "$RC" "AC12 the stop exits 1"
 assert_eq "2" "$(count '^next')" "AC12 it takes one next pass after the wait"
 assert_eq "reviewer developer" "$(agents)" "AC12 nothing is dispatched after the block"
 assert_eq "wip(#9): checkpoint" "$(git log -1 --format=%s "$BR")" "AC12 the checkpoint commit is still on the local branch"
+
+# AC12 the state and the block labels are read from the PR on every provider.
+pstate() {  # $1 = provider
+  printf '{"vcs": {"provider": "%s", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme", "project": "proj"}}}' \
+    "$1" > "$SANDBOX/pstate.json"
+  PIPELINE_CONFIG="$SANDBOX/pstate.json" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" pr-state 9 --labels 2>/dev/null | tr '\n' ' '
+}
+assert_eq "open pipeline:blocked " "$(STUB_GITLAB_MR_VIEW='{"iid":9,"state":"opened","labels":["pipeline:blocked"]}' pstate gitlab)" \
+  "AC12 gitlab: an open MR and its block label"
+assert_eq "closed " "$(STUB_GITLAB_MR_VIEW='{"iid":9,"state":"closed","labels":[]}' pstate gitlab)" "AC12 gitlab: a closed MR"
+_lb='{"value":[{"name":"pipeline:needs-owner"}]}'
+for _case in active:open abandoned:closed completed:merged; do
+  assert_eq "${_case#*:} pipeline:needs-owner " \
+    "$(STUB_AZURE_PR_9='{"pullRequestId":9,"status":"'"${_case%%:*}"'"}' STUB_AZURE_PR_LABELS="$_lb" pstate azure)" \
+    "AC12 azure: a ${_case%%:*} PR and its block label"
+done
+assert_eq "" "$(STUB_AZURE_PR_LABELS_FAIL=1 pstate azure)" "AC12 azure: unread labels are not read as no labels"
+
+# AC9 one failed provider read, before or after the wait, keeps the replay.
+_fail='printf 1 > "$d/pr-state.12.rc"'
+_heal='rm -f "$d/pr-state.12.rc"'
+for _case in before after; do
+  fx "$REV" "$END"
+  say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
+  hook developer.1 'printf cccccccccccccccccccccccccccccccccccccccc > "$d/pr-head.12"'; quota developer.1
+  hook developer.2 "$OK"; hook developer.2 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"'
+  say developer.2 'pushed'
+  if [ "$_case" = before ]; then
+    hook developer.1 "$_fail"; printf '%s\n' "$_heal" > "$STUB_DIR/probe"
+  else
+    # Set at the first tick of the limit's wait, healed two ticks later.
+    printf '%s\n' "$_fail; echo '$_heal' > \"\$d/probe\"; echo 2 > \"\$d/probe.at\"" > "$STUB_DIR/probe"
+  fi
+  SCALE=0.001 run --issue 9 --max-iterations 2
+  assert_contains "$(cat "$ERR")" "reason=quota-resume-unread" "AC9 ($_case) the failed read is retried"
+  assert_eq "reviewer developer developer" "$(agents)" "AC9 ($_case) the developer is still replayed" "$(cat "$ERR")"
+done
+# AC9 a state that stays unreadable is a named stop, never a "changed" one.
+fx "$REV" "$END"
+say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
+hook developer.1 "$_fail"; quota developer.1; hook developer.2 "$OK"
+run --issue 9 --max-iterations 2
+assert_contains "$OUT" "stop reason=quota-resume-unread issue=9" "AC9 the run stops quota-resume-unread" "$(cat "$ERR")"
+assert_eq "5 1" "$(grep -c '^wait-retry .*reason=quota-resume-unread' "$ERR") $RC" "AC9 after five bounded retries, exit 1"
+assert_eq "reviewer developer" "$(agents)" "AC9 no other stage runs on the half-done round"
+
+# AC11 a lease another run took during the wait is left alone.
+fx "$DEV" 'action=wait reason=lease' "$END"
+quota developer.1; hook developer.2 "$OK"
+printf '%s\n' 'n="$(date +%s)"; printf "issue=9 held=%s expires=%s pid=%s\n" "$n" "$((n + 1800))" '"$$"' > '"$LEASE" > "$STUB_DIR/probe"
+SCALE=0.001 run --issue 9
+assert_eq "1" "$(grep -c "^issue=9 .* pid=$$\$" "$LEASE")" "AC11 the other run's lease survives" "$(cat "$ERR")"
+
+# AC7 a PR-opened developer that left work: nothing may be tested or merged over it.
+fx "$DEV" "$END"
+hook developer.1 "$WORK"; hook developer.1 'printf "{\"number\": 12}\n" > "$d/find-pr.9"'; quota developer.1
+run --issue 9 --max-iterations 1
+assert_contains "$OUT" "stop reason=quota-work-unpushed issue=9 pr=12" "AC7 unpushed work is a named stop" "$(cat "$ERR")"
+assert_eq "1" "$(count 'hooks post_stage developer.* --verdict PR_OPENED')" "AC7 the PR-opened record is still written"
+assert_eq "wip(#9): checkpoint|$(git rev-parse "$BR~1")" "$(git log -1 --format=%s "$BR")|$(remote_head)" \
+  "AC7 the work is committed and the remote head is unchanged"
+# AC12 and QA never runs over it after a replay was given up.
+fx "$REV" 'action=dispatch stage=qa pr=12 issue=9' "$END"
+say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
+hook developer.1 "$WORK"; quota developer.1; hook developer.2 "$OK"
+printf '%s\n' 'printf cccccccccccccccccccccccccccccccccccccccc > "$d/pr-head.12"; rm -f "$d/agerr" "$d/agrc"' > "$STUB_DIR/probe"
+SCALE=0.01 run --issue 9
+assert_contains "$OUT" "stop reason=quota-work-unpushed issue=9" "AC12 QA over unpushed work stops the run" "$(cat "$ERR")"
+assert_eq "reviewer developer" "$(agents)" "AC12 QA is not run"
 
 # AC13 another issue is never dispatched over unpushed work, dirty or committed.
 for _case in ":" "git commit -qam held"; do

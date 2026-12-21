@@ -56,6 +56,7 @@ cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles"
 draft_collect reviewer
 printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr.12"
 printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
+printf 'open\n' > "$STUB_DIR/pr-state.12"
 printf 'CHANGES: 1 findings\n1. scripts/x.sh:12 asserts nothing (the-fix-round-1681)\n' > "$STUB_DIR/message.reviewer.1"
 cp "$STUB_DIR/message.reviewer.1" "$STUB_DIR/message.reviewer.2"
 printf '%s\n' 'printf "%s\n" "pipeline-agent: provider-quota-exhausted retry_after_s=2" > "$d/agerr"; printf 75 > "$d/agrc"' > "$STUB_DIR/hook.developer.1"
