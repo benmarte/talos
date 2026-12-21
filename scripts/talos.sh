@@ -10306,7 +10306,13 @@ _talos_run_dispatch() {
         _talos_end 1 ;;
       *)
         # #1677: where pipeline-agent kept the failed claude stage's output.
+        # The stage's own stderr shares agent.err, so only a real file at the
+        # path pipeline-agent writes, with no control byte, is quoted.
         _w="$(sed -n 's/^pipeline-agent: last-failed=//p' "$_CFG_CACHE_DIR/agent.err" | tail -n 1)"
+        case "$_w" in
+          */talos/last-failed/"$_role".out) [ -f "$_w" ] && [ "$_w" = "$(printf '%s' "$_w" | LC_ALL=C tr -d '\000-\037\177')" ] || _w="" ;;
+          *) _w="" ;;
+        esac
         _run_fail agent-failed "rc=$_AG_RC${_w:+ $_w}" ;;
     esac
   fi
