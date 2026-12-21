@@ -270,6 +270,7 @@
 6 test-next-lease-gaps-1158.sh
 10 test-next-parked-prs-1166.sh
 6 test-next-pr-side-lease-1133.sh
+20 test-next-review-before-fix.sh
 13 test-next-router-golden.sh
 19 test-next.sh
 1 test-no-adversarial-wrapper.sh

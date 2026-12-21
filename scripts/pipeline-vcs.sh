@@ -628,6 +628,14 @@
 #                                             post-approval writes for the current
 #                                             head) or missing. Exit 0; a failed read
 #                                             exits 1 with no evidence line.
+#   check-approval-sha <n> --verdict-list     (#1673) One line per contract approval role:
+#                                             `verdict role=<r> kind=<k> [sha=<sha>]`, k =
+#                                             approval (the role's newest talos:approval
+#                                             marker), reviewed (its newest talos:reviewed
+#                                             findings marker; the role is the comment's
+#                                             `**Agent:** <role>` first line) or none. The
+#                                             last-line markers and trusted-author rule of
+#                                             the verb below; no label is read. Exit 0.
 #   check-approval-sha <n> [--stale-list] [--head <sha>]
 #                                             Exit 1 if any approval label was earned
 #                                             against a non-current head SHA (stale
@@ -934,10 +942,13 @@
 #                                             provider exits 2 (`not implemented for
 #                                             provider`) and the collect lists the whole
 #                                             label as before.
-#   check-attempt <issue-n>                   Exit 1 (and print reason) when EITHER
+#   check-attempt <issue-n> [<stage> [--pr <pr-n>]]  Exit 1 (and print reason) when EITHER
 #                                             ceiling is already reached for the issue;
 #                                             exit 0 otherwise. Does NOT record a new
 #                                             attempt — use record-attempt for that.
+#                                             With <stage>, judges the attempt that
+#                                             `record-attempt <issue-n> <stage> [--pr <pr-n>]`
+#                                             would record next.
 #   assert-sync                               Assert the working tree is clean AND level
 #                                             with origin/<base_branch>. Exits 0 (no
 #                                             output) on success. Exits 1 with a message
@@ -3966,6 +3977,11 @@ VALID_ROLES = set(APPROVAL_LABELS.values())
 
 # Strict extractor: marker must be a syntactically valid talos:approval HTML comment.
 MARKER_RE = re.compile(r'<!--\s*talos:approval\s+sha=([0-9a-f]+)\s+role=(\S+?)\s*-->')
+# A findings comment's last line (#1673): its role is the comment's own Agent header line.
+REVIEWED_RE = re.compile(r'<!--\s*talos:reviewed\s+sha=([0-9a-f]{40}|[0-9a-f]{64})\s*-->')
+# The header is comments.header, as the other readers of a stage's comment take it.
+_pre, _, _post = (os.environ.get('TALOS_COMMENT_HEADER') or '**Agent:** {role} (talos)').partition('{role}')
+AGENT_RE = re.compile(re.escape(_pre.strip()) + r'\s*([a-z0-9_-]+)\s*' + re.escape(_post.strip()))
 
 # Author trust set (#187): _vcs_shared_trust_py, the same definition
 # read-attempt and the needs-owner reader use (see there for the rationale).
@@ -3992,7 +4008,7 @@ present = {label: role for label, role in APPROVAL_LABELS.items() if label in la
 # line, valid role, trusted author when the trust set resolved): its sha and
 # that last line, or (None, None). Shared by the stale check and the evidence
 # mode (#521).
-def find_marker(role):
+def find_marker(role, verdicts=False):
     global fail_open_warned
     found = (None, None)
     for c in reversed(raw_comments):
@@ -4006,9 +4022,15 @@ def find_marker(role):
         last_line = body_last_line(body)
 
         m = MARKER_RE.match(last_line)
-        if not m:
-            continue  # marker not on last line
-        marker_role = m.group(2)
+        if m:
+            marker_role = m.group(2)
+        else:
+            # --verdict-list (#1673): a talos:reviewed last line is the findings verdict of the header's role.
+            m = REVIEWED_RE.match(last_line) if verdicts else None
+            h = AGENT_RE.fullmatch(body.lstrip().split('\n', 1)[0].strip()) if m else None
+            if not h:
+                continue  # marker not on last line
+            marker_role = h.group(1)
         if marker_role not in VALID_ROLES:
             # Unknown role value -- log and skip so the gate falls through to
             # the existing STALE path (fail-closed). Issue #128.
@@ -4076,6 +4098,19 @@ if os.environ.get('EVIDENCE_LIST') == 'true':
             _, line = find_marker(role)
             state = 'lost' if line == f'<!-- talos:approval sha={head} role={role} -->' else 'missing'
         print(f'evidence role={role} label={label} state={state}')
+    if rejected_authors_seen:
+        print('talos:marker-authors-rejected authors=' + ','.join(rejected_authors_seen), file=sys.stderr)
+    sys.exit(0)
+
+# --verdict-list (#1673): one line per contract approval role, in contract order:
+# verdict role=<r> kind=approval|reviewed|none sha=<sha>, the role's newest last-line
+# marker under the rules above, a talos:approval one or a talos:reviewed one
+# (kind=reviewed: the role's findings). No label is read.
+if os.environ.get('EVIDENCE_LIST') == 'verdict':
+    for role in APPROVAL_LABELS.values():
+        sha, line = find_marker(role, True)
+        kind = 'none' if not sha else ('reviewed' if REVIEWED_RE.match(line) else 'approval')
+        print(f'verdict role={role} kind={kind}' + (f' sha={sha}' if sha else ''))
     if rejected_authors_seen:
         print('talos:marker-authors-rejected authors=' + ','.join(rejected_authors_seen), file=sys.stderr)
     sys.exit(0)
@@ -4520,13 +4555,13 @@ _vcs_shared_check_approval_run() {
   verify_authors_cas="$(cfg markers.verify_authors)"
   _vcs_shared_reader_identity "$verify_authors_cas" "$@"
   local marker_out marker_rc marker_json
-  marker_out="$(printf '%s' "$pr_data" | TRUSTED_AUTHORS="$trusted_authors_cas" VERIFY_AUTHORS="$verify_authors_cas" CURRENT_USER="$_RID_USER" CURRENT_USER_REFUSED="$_RID_REFUSED" TALOS_CFG="$_TALOS_CFG" EVIDENCE_LIST="$evidence_flag" _vcs_shared_check_approval_marker)"
+  marker_out="$(printf '%s' "$pr_data" | TRUSTED_AUTHORS="$trusted_authors_cas" VERIFY_AUTHORS="$verify_authors_cas" CURRENT_USER="$_RID_USER" CURRENT_USER_REFUSED="$_RID_REFUSED" TALOS_CFG="$_TALOS_CFG" EVIDENCE_LIST="$evidence_flag" TALOS_COMMENT_HEADER="$(cfg comments.header 2>/dev/null)" _vcs_shared_check_approval_marker)"
   marker_rc=$?
   if [ "$marker_rc" -eq 1 ]; then
     exit 1
   fi
-  # --evidence-list (#521): the per-role evidence lines are the whole answer.
-  if [ "$evidence_flag" = "true" ]; then
+  # --evidence-list (#521), --verdict-list (#1673): the per-role lines are the whole answer.
+  if [ "$evidence_flag" != "false" ]; then
     printf '%s\n' "$marker_out"
     exit 0
   fi
@@ -4570,6 +4605,7 @@ _vcs_shared_check_approval() {
     case "$1" in
       --stale-list) stale_list_flag="true"; shift ;;
       --evidence-list) evidence_flag="true"; shift ;;
+      --verdict-list) evidence_flag="verdict"; shift ;;
       --head)
         head_override="${2:-}"
         [[ "$head_override" =~ ^[0-9a-f]{40}$ ]] || {
@@ -4613,13 +4649,34 @@ _vcs_shared_read_attempt_run() {
   printf '%s' "$issue_data" | _vcs_shared_read_attempt
 }
 
-# _vcs_shared_check_attempt <issue-n> <read-fn>
+# _vcs_shared_check_attempt <issue-n> <read-fn> [<stage> [--pr <pr-n>]]
 #   The whole body of every provider's check-attempt once its id check and
 #   --dry-run are done: <read-fn> <issue-n> prints the verb's read-attempt
 #   answer. Exit 1 (with the reason) when either ceiling is already reached;
-#   records nothing.
+#   records nothing. With <stage> it judges the attempt `record-attempt <stage>`
+#   would record next (the count continues at the newest marker's own stage and
+#   starts at 1 at any other; the total goes up by one), so a gate can refuse
+#   before spending work that record-attempt would then refuse. With --pr too,
+#   a newest marker already keyed `<stage>-<head sha>` is a replay: record-attempt
+#   counts nothing for it, so the counts stay as recorded.
 _vcs_shared_check_attempt() {
-  local n="$1" read_fn="$2" max_stage max_total state rc
+  local n="$1" read_fn="$2" want_stage="${3:-}" pr_n="" pr_key="" pr_sha max_stage max_total state rc
+  if [ "$#" -gt 3 ]; then
+    if [ "$#" -eq 5 ] && [ "$4" = "--pr" ]; then pr_n="$5"; else
+      echo "pipeline-vcs: check-attempt: usage: check-attempt <issue-n> [<stage> [--pr <pr-n>]]" >&2
+      exit 1
+    fi
+  fi
+  case "$want_stage" in
+    *[!A-Za-z0-9._-]*) echo "pipeline-vcs: check-attempt: stage may only use letters, digits, '.', '_' and '-', got '$want_stage'" >&2; exit 1 ;;
+  esac
+  if [ -n "$pr_n" ]; then
+    pr_sha="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head "$pr_n" ${REPO:+--repo "$REPO"} 2>/dev/null)" || pr_sha=""
+    case "$pr_sha" in
+      *[!0-9a-f]* | "") echo "pipeline-vcs: check-attempt: could not resolve head SHA for PR #$pr_n" >&2; exit 1 ;;
+    esac
+    pr_key="${want_stage}-${pr_sha}"
+  fi
   max_stage="$(cfg limits.max_fix_attempts)"
   max_total="$(cfg limits.max_total_dispatches)"
   state="$("$read_fn" "$n" 2>&1)"
@@ -4637,6 +4694,17 @@ _vcs_shared_check_attempt() {
   cur_stage="$(printf '%s' "$state" | sed 's/stage=\([^ ]*\).*/\1/')"
   cur_count="$(printf '%s' "$state" | sed 's/.*count=\([0-9]*\).*/\1/')"
   cur_total="$(printf '%s' "$state" | sed 's/.*total=\([0-9]*\).*/\1/')"
+  if [ -n "$want_stage" ]; then
+    local cur_key
+    cur_key="$(printf '%s' "$state" | sed -n 's/.*key=\([^ ]*\).*/\1/p')"
+    if [ -n "$pr_key" ] && [ "$cur_stage" = "$want_stage" ] && [ "$cur_key" = "$pr_key" ]; then
+      :  # a replay of a recorded head: counted already
+    else
+      if [ "$cur_stage" = "$want_stage" ]; then cur_count=$(( cur_count + 1 )); else cur_count=1; fi
+      cur_total=$(( cur_total + 1 ))
+    fi
+    cur_stage="$want_stage"
+  fi
   if ! _vcs_shared_attempt_blocked "check-attempt" "$cur_count" "$cur_total" "$max_stage" "$max_total" "$cur_stage"; then
     exit 1
   fi
@@ -8189,7 +8257,7 @@ print(s)' || { echo "pipeline-vcs: pr-state: PR #$n has no readable state" >&2; 
       local n="${1:-}"
       [ -z "$n" ] && { echo "pipeline-vcs: check-attempt: missing issue number" >&2; exit 1; }
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-attempt $n: compare current attempt state against configured ceilings"; return 0; }
-      _vcs_shared_check_attempt "$n" _gh_read_attempt
+      _vcs_shared_check_attempt "$n" _gh_read_attempt "${@:2}"
       ;;
 
     record-attempt)
@@ -9145,7 +9213,7 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       [ -z "$n" ] && { echo "pipeline-vcs: check-attempt: missing issue number" >&2; exit 1; }
       _gl_require_iid check-attempt "$n" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-attempt $n: compare current attempt state against configured ceilings"; return 0; }
-      _vcs_shared_check_attempt "$n" _gl_read_attempt
+      _vcs_shared_check_attempt "$n" _gl_read_attempt "${@:2}"
       ;;
     record-attempt)
       # record-attempt <issue> <stage> [--pr <mr> | --idempotency-key <token>]
@@ -11585,7 +11653,7 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       [ -z "$n" ] && { echo "pipeline-vcs: check-attempt: missing issue number" >&2; exit 1; }
       _az_require_id check-attempt "$n" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-attempt $n: compare current attempt state against configured ceilings"; return 0; }
-      _vcs_shared_check_attempt "$n" _az_read_attempt
+      _vcs_shared_check_attempt "$n" _az_read_attempt "${@:2}"
       ;;
     record-attempt)
       # record-attempt <work-item-id> <stage> [--pr <pr-n> | --idempotency-key <token>]
@@ -15863,8 +15931,8 @@ sys.stdout.write(out)
 _vcs_require_roles() {
   local _n="${ARGS[0]:-}" _a _out _rc _ev _en _rr _sk="" _line _role _label _state _seen=0 _miss=0 _lbl
   for _a in "${ARGS[@]}"; do
-    if [ "$_a" = "--evidence-list" ]; then
-      echo "pipeline-vcs: usage: check-approval-sha <n> --require-roles [--stale-list] (not with --evidence-list)" >&2
+    if [ "$_a" = "--evidence-list" ] || [ "$_a" = "--verdict-list" ]; then
+      echo "pipeline-vcs: usage: check-approval-sha <n> --require-roles [--stale-list] (not with --evidence-list or --verdict-list)" >&2
       exit 2
     fi
   done

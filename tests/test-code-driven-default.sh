@@ -139,8 +139,8 @@ want.append(("stop action=wait reason=lease retry_after_s=30", "relay"))
 want.append(("stop action=wait reason=ci pr=7 issue=3", "relay"))
 want.append(("stop action=ask-owner issue=3 question=which of the two layouts?", "ask-owner"))
 for v in verdicts:
-    if v == "merge":
-        continue  # the run merges and goes on: not an end state
+    if v in ("merge", "review-first"):
+        continue  # the run merges, or runs the review and asks the gate again: not an end state
     elif v == "handoff":
         want.append(("stop verdict=handoff", "relay"))
     elif v == "wait":
