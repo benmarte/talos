@@ -80,7 +80,7 @@ last_comment() { python3 -I -c 'import json, sys; sys.stdout.write(json.load(ope
 nx() { reset_leases; : > "$GH_LOG"; OUT="$(bash "$TN" next --issue 22 2>"$ERR")"; RC=$?; }
 expect() { nx; assert_eq_ctx "$1" "$RC:$OUT" "$2" "$(cat "$ERR")"; }
 marked() { grep -c 'issues/22/labels payload={"labels":\["pipeline:needs-owner"\]}' "$GH_LOG" || true; }
-cleared() { grep -c 'DELETE repos/acme/widget/issues/22/labels/pipeline%3Aneeds-owner' "$GH_LOG" || true; }
+cleared() { grep -c -- '-X DELETE .*issues/22/labels/pipeline%3Aneeds-owner' "$GH_LOG" || true; }
 DEVELOPER="0:action=dispatch stage=developer issue=22"
 DESIGNER="0:action=dispatch stage=designer issue=22"
 STOP="0:stop verdict=ask-owner reason=design-approval issue=22"

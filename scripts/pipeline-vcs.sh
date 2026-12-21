@@ -159,7 +159,15 @@
 #                                             github-api, gitlab, azure; file mode
 #                                             exits 2.
 #   post-design <n> --body-file <path|->      (#1658) The same for the designer
-#                                             stage's `## Design` section.
+#                                             stage's `## Design` section. A spec that
+#                                             already has one gets the new section in
+#                                             its place (#1660).
+#   design-approval <n>                       (#1660) Where the owner's approval of the
+#                                             issue's design stands: one JSON line
+#                                             {"state": none|open|approved|feedback,
+#                                             "rounds": <k>, "reply": <text>}, from
+#                                             trusted authors' comments only. Read only;
+#                                             github, github-api, gitlab, azure.
 #   draft-append <name> --body-file -         (#1089) Append stdin to
 #                                             .talos/drafts/<name>.md in the
 #                                             checkout and print
@@ -12934,7 +12942,7 @@ for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
   # Both texts go on stdin: either may exceed Linux's single-argument limit.
   _tm_rc=0
   _tm_body="$(printf '%s\n%s' "$_tm_spec" "$_tm_section" | python3 -I -c '
-import json, sys
+import json, re, sys
 data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").lstrip()
 doc, end = json.JSONDecoder().raw_decode(data)
 section = data[end:]
@@ -12946,9 +12954,14 @@ at = body.find("**PM spec:**") if isinstance(body, str) else -1
 if at < 0:
     sys.exit(3)
 spec = body[at:].replace("\r\n", "\n").replace("\r", "\n")
+if sys.argv[1] == "## Design":
+    # A new design replaces the one the owner asked to change (#1660).
+    spec, cut = re.subn(r"(?ms)^[ \t]*## Design[ \t]*$.*?(?=^[ \t]*## |\Z)", "", spec)
+    if cut:
+        spec = spec.rstrip("\n") + "\n"
 gap ="" if spec.endswith("\n\n") else "\n" if spec.endswith("\n") else "\n\n"
 sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"))
-')" || _tm_rc=$?
+' "$_tm_heading")" || _tm_rc=$?
   if [ "$_tm_rc" -eq 3 ]; then
     echo "pipeline-vcs: $VERB: issue #$_tm_n has no PM spec comment; nothing posted." >&2
     exit 1
@@ -13757,6 +13770,61 @@ _vcs_pa_login() {
   printf '%s\n' "$_o"
   return "$_rc"
 }
+
+# design-approval <n> (#1660), a read: where the owner's approval of issue <n>'s
+# design stands, from the comments of trusted authors only. One JSON line:
+#   {"state": "none|open|approved|feedback", "rounds": <k>, "reply": "<text>"}
+# The design is the latest PM spec comment; its question is the newest owner
+# question (last line `<!-- talos:needs-owner -->`) after it whose first line
+# starts "Design approval needed". none: no question for this design yet. open:
+# no reply to it. A reply is a comment that is not empty and not a Talos one. The
+# newest reply decides: its first word `approved` (any case) is approved, any
+# other is feedback and `reply` is its text (at most 4000 characters). rounds is
+# the number of such questions in the thread. Runs on github, github-api, gitlab
+# and azure.
+if [ "$VERB" = "design-approval" ]; then
+  _da_n="${ARGS[0]-}"
+  case "$_da_n" in ''|*[!0-9]*) echo "pipeline-vcs: design-approval: Usage: design-approval <n>" >&2; exit 2 ;; esac
+  case "$PROVIDER" in
+    github|github-api|gitlab|azure) ;;
+    *) echo "pipeline-vcs: design-approval: not implemented for provider '$PROVIDER'" >&2; exit 2 ;;
+  esac
+  if [ "$DRY_RUN" = "true" ]; then
+    echo "[dry-run] design-approval: read-comments $_da_n; the state of the newest design question"
+    exit 0
+  fi
+  _da_wi=()
+  case "$PROVIDER" in gitlab|azure) _da_wi=(--work-item) ;; esac
+  _da_comments="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$_da_n" ${_da_wi[@]+"${_da_wi[@]}"} ${REPO:+--repo "$REPO"})" || {
+    echo "pipeline-vcs: design-approval: could not read the comments of #$_da_n" >&2
+    exit 1
+  }
+  (_vi_trust_load _vcs_pa_login; printf '%s' "$_da_comments" | python3 -I -c "$(_vcs_shared_trust_py)
+$_VI_PM_SPEC_PY"'
+import json, re, sys
+ASKED = re.compile(r"^<!--\s*talos:needs-owner\s*-->$")
+try:
+    cs = [c for c in json.load(sys.stdin)["comments"] if isinstance(c, dict) and isinstance(c.get("body"), str) and author_trusted(c)]
+except (ValueError, KeyError, TypeError):
+    sys.exit("pipeline-vcs: design-approval: the comments are not readable")
+def asks(b):
+    lines = [l.strip() for l in strip_footer(b).split("\n") if l.strip() and not l.strip().startswith("**Agent:**")]
+    return bool(lines) and bool(ASKED.match(body_last_line(b).strip())) and lines[0].startswith("Design approval needed")
+specs = [i for i, c in enumerate(cs) if is_pm_spec(c, sys.argv[1])]
+questions = [i for i, c in enumerate(cs) if asks(c["body"])]
+at = max([i for i in questions if specs and i > specs[-1]] or [-1])
+state, reply = "none", ""
+if at >= 0:
+    replies = [c["body"] for c in cs[at + 1:] if c["body"].strip() and not is_talos_comment(c["body"])]
+    state = "open"
+    if replies:
+        first = re.match(r"\W*(\w+)", replies[-1])
+        state = "approved" if first and first.group(1).lower() == "approved" else "feedback"
+        reply = replies[-1].strip()[:4000]
+print(json.dumps({"state": state, "rounds": len(questions), "reply": reply}))
+' "$(_vi_spec_headers)")
+  exit $?
+fi
 _vcs_queue_ejected_at() {
   case "$1" in *talos:queue*) ;; *) return 10 ;; esac
   local _qe_order=""

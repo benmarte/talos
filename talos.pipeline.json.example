@@ -199,6 +199,10 @@
     "fix_on_first_findings": false
   },
 
+  "design": {
+    "approval": "none"
+  },
+
   "docs": {
     "paths": ["README.md", "docs/*", "scripts/pipeline-defaults.sh"]
   },

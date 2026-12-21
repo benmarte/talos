@@ -121,6 +121,9 @@ BATCHED_RE = re.compile(r'^[ \t]*Batched into:[ \t]*#([0-9]+)(?![0-9])', re.M)
 THREAT_MODEL_RE = re.compile(r'^[ \t]*## Threat model[ \t]*\r?$', re.M)  # CRLF too (#1099)
 # The line that marks a spec the designer stage has been through (#1658).
 DESIGN_RE = re.compile(r'^[ \t]*## Design[ \t]*\r?$', re.M)
+# The first line of the owner question design.approval asks (#1660); the
+# `design-approval` verb finds the question by it.
+DESIGN_ASK_LEAD = 'Design approval needed'
 APPROVALS = (('qa', 'qa:pass'), ('docs', 'docs:done'), ('reviewer', 'review:approved'),
              ('security', 'security:approved'), ('adversarial', 'adversarial:approved'))
 # The roles roles.required_when may skip (#835): qa and docs never are.
@@ -1117,6 +1120,13 @@ def collect():
     blocked += [('issue', n) for n in issues if BLOCKED_LABEL in issues[n]]
     blocked.sort(key=lambda b: (b[1], b[0]))
     queued, held, inflight = issue_lists(issues, eligible)
+    # An issue whose design question has its reply is walked again (#1660): the
+    # gate reads the reply and clears the label.
+    pr_issues = set(issue for (_, _, issue) in eligible)
+    inflight = sorted(set(inflight) | set(
+        o['n'] for o in owners or [] if o['status'] == 'answered' and o['question'].startswith(DESIGN_ASK_LEAD)
+        and o['n'] in issues and o['n'] not in pr_issues and issues[o['n']] & INFLIGHT_LABELS
+        and BLOCKED_LABEL not in issues[o['n']]))
     prs = read_prs(eligible, issues, ignored, capped, blocked, owners, queued,
                    dict((_num(i), i) for i in raw_prs if _num(i)))
     # The priority of each queued or in-flight issue that carries a p-label
@@ -1540,6 +1550,12 @@ class Router:
         self.validator_on = 'validator' in roles
         self.pm_on = 'pm' in roles
         self.designer_on = 'designer' in roles
+        # design.approval: owner (#1660): the owner approves each design first.
+        self.design_owner = self.designer_on and o.get('design-approval') == 'owner'
+        try:
+            self.max_rounds = int(o.get('max-rounds') or 3)
+        except ValueError:
+            self.max_rounds = 3
         self.walking = False
         self.docs = {}  # n -> the view-issue document, read once per walk
         # The walk's state: the pick, the cap and the waits a candidate answered.
@@ -1555,7 +1571,7 @@ class Router:
         numbers = set(p.get('n') for p in self.prs)
         issues = set(p.get('issue') for p in self.prs)
         self.owner_wait = any(n not in (numbers if kind == 'PR' else issues) for kind, n in (data.get('blocked') or [])) \
-            or any(n not in numbers | issues for n in self.by_owner)
+            or any(n not in numbers | issues for n in self.by_owner if not self.design_question(n))
         # The issues of parked PRs: the walk starts nothing on them.
         self.parked_issues = set(p.get('issue') for p in self.prs if p.get('owner') or p.get('stage') in PARKED_STAGES)
         self.cap = None
@@ -1574,9 +1590,10 @@ class Router:
     def say(self, name, **kw):
         self.say_line(action(name, **kw))
 
-    def run_vcs(self, *a):
+    def run_vcs(self, *a, **kw):
         try:
-            p = subprocess.run(['bash', self.o['vcs']] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            p = subprocess.run(['bash', self.o['vcs']] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               input=kw.get('stdin'))
         except OSError:
             raise Stop('state-unavailable')
         if p.returncode == RATE_LIMITED:
@@ -1620,6 +1637,12 @@ class Router:
 
     # ── the owner ────────────────────────────────────────────────────────────
 
+    def design_question(self, n):
+        """Is the owner question of issue n the design approval (#1660)? Its
+        gate (`design_gate`) answers it, not the generic ask-owner."""
+        e = self.by_owner.get(n)
+        return self.design_owner and bool(e) and str(e.get('question')).startswith(DESIGN_ASK_LEAD)
+
     def ask_owner(self, n):
         e = self.by_owner.get(n)
         q = e['question'] if e and isinstance(e.get('question'), str) else ''
@@ -1634,7 +1657,7 @@ class Router:
         # An issue nobody is assigned to (#949) is never routed, nor claimed here.
         if n in self.unassigned:
             self.say('wait', reason='unassigned', hint='claim:%d' % n)
-        if n in self.held or n in self.by_owner:
+        if n in self.held or (n in self.by_owner and not self.design_question(n)):
             self.ask_owner(n)
         # The issue's open pipeline PR is the PR side's, as in the unpinned
         # next: an owner-flagged one waits, the others are resumed at their
@@ -1729,6 +1752,48 @@ class Router:
             raise Stop('threat-unresolved issue=%d' % n)
         return True
 
+    def design_gate(self, n, labels):
+        """design.approval: owner (#1660): a designed spec waits for the owner.
+        The `design-approval` verb says where it stands. Approved: the label
+        comes off and routing goes on. Feedback: the designer runs again, up to
+        limits.max_fix_attempts designs (`design-unapproved`) and never twice on
+        one rejected spec (`design-unresolved`). No question yet: it is asked
+        here, the one write `next` makes. Then, and while it is open, the answer
+        is `stop reason=design-approval`, which talos.sh turns into the
+        ask-owner stop; the walk passes the issue over."""
+        rc, out, err = self.run_vcs('design-approval', str(n))
+        if rc != 0:
+            if UNSUPPORTED_RE.search(err):
+                raise Stop('unsupported-verb:design-approval')
+            raise Stop('state-unavailable')
+        try:
+            d = json.loads(out)
+            state, rounds = d['state'], int(d['rounds'])
+        except (ValueError, KeyError, TypeError):
+            raise Stop('state-unavailable')
+        if state in ('approved', 'feedback') and NEEDS_OWNER_LABEL in labels:
+            rc, _, _ = self.run_vcs('label-issue', str(n), '--remove', NEEDS_OWNER_LABEL)
+            if rc != 0:
+                raise Stop('state-unavailable')
+        if state == 'approved':
+            return
+        if state == 'feedback':
+            if rounds >= self.max_rounds:
+                raise Stop('design-unapproved issue=%d' % n)
+            if self.stage_ran(n, 'designer', spec_key(self.spec_document(n))):
+                raise Stop('design-unresolved issue=%d' % n)
+            self.say('dispatch', stage='designer', issue=n)
+        if state == 'none':
+            text = ('%s for #%d. Reply `approved` to build it, or reply with the changes you want.\n\n'
+                    'The design is the `## Design` section of the latest `**PM spec:**` comment on this issue.\n'
+                    % (DESIGN_ASK_LEAD, n)).encode()
+            rc, _, _ = self.run_vcs('mark-needs-owner', str(n), '--body-file', '-', '--work-item', stdin=text)
+            if rc != 0:
+                raise Stop('state-unavailable')
+        if self.walking:
+            self.say('wait', reason='owner')
+        raise Stop('design-approval issue=%d' % n)
+
     def has_open_pr(self, n):
         return any(p.get('issue') == n for p in self.prs)
 
@@ -1744,8 +1809,11 @@ class Router:
                 return
             self.fix_round_gate(n)
         else:
-            if self.designer_on and self.stage_allowed('designer', labels) and self.needs_design(n):
-                self.say('dispatch', stage='designer', issue=n)
+            if self.designer_on and self.stage_allowed('designer', labels):
+                if self.needs_design(n):
+                    self.say('dispatch', stage='designer', issue=n)
+                if self.design_owner:
+                    self.design_gate(n, labels)
             if self.stage_allowed('threat', labels) and self.needs_threat(n):
                 self.say('dispatch', stage='threat', issue=n)
         if self.stage_allowed('developer', labels):

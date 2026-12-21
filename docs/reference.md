@@ -105,6 +105,17 @@ On Azure DevOps the verb also checks the section as the work item reads it back.
 
 `done designer` takes no verdict and runs the same `Tests:` line check as `done pm`; with no PM to take a refusal (`roles.pm: false`, or the flow leaves `pm` out for this issue) the check is skipped, as it is for `done threat`. The stage runs once per spec: while the latest spec still has no `## Design` line after a run, a `designer` attempt keyed by that spec is recorded and `next` answers `stop reason=design-unresolved issue=<N>` (exit 1). Post a `**PM spec:**` comment with that section to go on, or a changed spec without it for one more run; the other rules are those of [the threat stage](#threat-model-before-the-build).
 
+#### Owner approval of the design
+
+`design.approval` (`none` | `owner`, default `none`, repo file only) decides whether a design needs the owner's approval before the threat stage or the developer. With `none` nothing changes. With `owner`, once the latest spec has its `## Design` section `next` posts an owner question (the first line is `Design approval needed for #<N>.`, then how to reply) with `pipeline:needs-owner`, answers `stop verdict=ask-owner reason=design-approval issue=<N>` (exit 0) and dispatches nothing while the question is open. `talos.sh run` ends clean on that stop; the untargeted walk passes the issue over.
+
+Only comments of trusted authors count (`markers.trusted_authors` and the authenticated user, as for every marker). The newest reply decides:
+
+- its first word is `approved`, in any case (`Approved, go ahead`): `next` removes `pipeline:needs-owner` and dispatches the threat stage or the developer.
+- any other reply is a change request: `next` removes the label and dispatches the designer, whose prompt carries the reply as data. `post-design` puts the new section in place of the old one in the posted spec, and that new spec asks the owner again.
+
+After `limits.max_fix_attempts` designs without approval `next` answers `stop reason=design-unapproved issue=<N>` (exit 1); approve or reword the issue to go on. A designer that leaves a rejected spec as it was is recorded like one that left no section, and `next` answers `design-unresolved`. `pipeline-vcs.sh design-approval <N>` prints where an issue stands as one JSON line, `{"state": "none|open|approved|feedback", "rounds": <k>, "reply": "<text>"}`.
+
 ### Threat model before the build
 
 Design gaps found in review (races, bypass paths, what an approval is bound to, crash behaviour) cost several fix rounds once the code exists. `pipeline.risk_areas` lists the areas where that is worth a pass on the spec first; it is a list in the repo's own config file, empty by default, and an empty list switches the stage off:
@@ -1021,6 +1032,12 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `roles.fix_on_first_findings` | bool | `false` | - | any |
 | `roles.required_when.*` | list | - | - | repo |
 
+#### design.*
+
+| Key | Type | Default | Env override | Scope |
+|---|---|---|---|---|
+| `design.approval` | enum | `none` | - | repo |
+
 #### qa.*
 
 | Key | Type | Default | Env override | Scope |
@@ -1579,6 +1596,7 @@ Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azu
 | `comment-pr`, `pr-head`, `pr-head-ref`, `check-approval-sha` | yes | yes | yes | exception: no PRs |
 | `post-threat-model` | yes | yes | yes | exception: exits 2 |
 | `post-design` | yes | yes | yes | exception: exits 2 |
+| `design-approval` | yes | yes | yes | exception: exits 2 |
 | `pr-state` | yes (`open`, `closed` or `merged`; `talos.sh run` reads it before a dispatch) | exception: not implemented | exception: not implemented | exception: no PRs |
 | `ci-failure-excerpt` | yes (once a required check is red, the failing lines, or the log tail, of each failed job, read with `gh run view --log-failed`) | answers `ci-failure-excerpt: unavailable (...)`, exit 0 | answers `ci-failure-excerpt: unavailable (...)`, exit 0 | answers `ci-failure-excerpt: unavailable (...)`, exit 0 |
 | `enqueue-pr` | yes (GitHub's merge queue) | yes (the MR joins its target branch's merge train, #1466; exit 3 when the project has no merge trains, 4 when the train dropped the MR at its head) | exception: exits 2 (no merge queue) | exception: exits 2 (local-only) |
@@ -3008,6 +3026,8 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `worktree-unavailable role=developer pr=<M> why=<why> path=<p>` | Before a developer fix round, PR M's head branch is checked out in another worktree that Talos may not remove (`pipeline-worktree.sh free-pr-branch`): `dirty` or `status-failed` (uncommitted work, or git could not read it), `unpushed` (a commit origin's branch lacks, or the fetch failed), `lane-home`, `main-worktree`, `leased` (issue N's lease is held by another live run, or the holder is a live run's checkout), `nested` (another worktree lies under `<p>`) or `remove-failed`. Nothing was dispatched, recorded or labelled. Commit and push or discard the work in `<p>`, or wait for the other run, then `pipeline-worktree.sh remove <N>` (or `git worktree remove <p>`) and run again. |
 | `threat-unresolved issue=<N>` | The threat stage already ran on the issue's current spec and the latest spec still has no `## Threat model`; nothing was dispatched. Post a `**PM spec:**` comment with that section (or a changed spec without it for one more run), then run again; see [Threat model before the build](#threat-model-before-the-build). |
 | `design-unresolved issue=<N>` | The designer already ran on the issue's current spec and the latest spec still has no `## Design`; nothing was dispatched. Post a `**PM spec:**` comment with that section (or a changed spec without it for one more run), then run again; see [Design before the build](#design-before-the-build). |
+| `design-unapproved issue=<N>` | `design.approval: owner`, and `limits.max_fix_attempts` designs in a row got change requests instead of `approved`; nothing was dispatched. Approve the latest design (reply `approved` to its question) or change the issue, then run again; see [Owner approval of the design](#owner-approval-of-the-design). |
+| `verdict=ask-owner reason=design-approval issue=<N>` | `design.approval: owner`, and the issue's design waits for the owner's `approved` (exit 0; `next` posted the question and `pipeline:needs-owner` the first time). Reply on the issue; see [Owner approval of the design](#owner-approval-of-the-design). |
 | `stop-requested` | `talos.sh run --stop` was called; the stage that was running finished first, or a CI or merge-queue wait was cut short (#1134). Run again to go on. |
 | `queue-lock-lost` | (`queue run`, `merge.queue_lock: remote`) another machine took the expired queue lock while this pass waited; nothing merged. The next pass takes the lock again (#1140). |
 | `merged pr=<M> reason=checkout-return-failed`, `queue ... checkout=failed ... reason=checkout-return-failed` | The PR merged, but the checkout could not be put back on the base branch (a tracked change on the issue branch, a refused switch, a pull that is not a fast-forward; stderr names which). Nothing was forced. Fix the checkout by hand, then run again. |
