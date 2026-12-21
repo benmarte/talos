@@ -509,6 +509,10 @@
 #                                             failed yet but one is in progress
 #                                             (ask again); 1 for no failed run.
 #   pr-head <n>                               Print the current head SHA for a PR
+#   pr-merge-commit <n>                       (#1661) Print the commit a merged PR became on
+#                                             its base branch (squash or merge commit); exit 1
+#                                             when not merged or unreadable. github, github-api,
+#                                             gitlab, azure.
 #   pr-head-ref <n>                           Print the PR's head branch name (#607).
 #                                             Exits 1 with nothing on stdout when it
 #                                             cannot be read. github, github-api,
@@ -753,14 +757,19 @@
 #                                             `not implemented for provider 'file'`. Files are
 #                                             checked as attach-files does (exit 1, no call).
 #   attach-design <issue> --built [--pr <n>] <file>...   (#1661) The files are the built page,
-#                                             stored at issue-<n>/design/built/<name>; the
-#                                             comment becomes a Proposed / Built table, one
-#                                             row per width (the number before the extension),
-#                                             with a `Pull request:` line when --pr is given.
+#                                             PNGs from .talos/qa-shots, stored at
+#                                             issue-<n>/design/built/<name>; they replace the
+#                                             earlier Built files and the comment becomes a
+#                                             Proposed / Built table, one row per PNG pixel
+#                                             width, with a `Pull request:` line when --pr is
+#                                             given. (A call without --built replaces the
+#                                             Proposed files.)
 #   attach-design <issue> --merged <pr> <sha8> [--section-file <file>]   (#1661) No file:
-#                                             adds one `Built in PR #<pr> (<sha8>)` line to
+#                                             adds one `Built in PR <ref> (<sha8>)` line to
 #                                             the comment (nothing when it has it), posting the
-#                                             comment with the section first when there is none.
+#                                             comment with the section when there is none.
+#                                             <ref> is #<pr> on GitHub, !<pr> on GitLab and
+#                                             Azure DevOps.
 #   renders-mermaid                          (#1659) Exit 0 on github, github-api and gitlab
 #                                             (a fenced mermaid block is drawn there), 1 on
 #                                             azure and file. No provider call.
@@ -3067,7 +3076,9 @@ _vcs_shared_trust_env() {
 _vcs_shared_upsert_pr_comment() {
   local _uc_n="$1" _uc_name="$2" _uc_file="$3" _uc_read="$4" _uc_write="$5"; shift 5
   local _uc_marker="<!-- talos:$_uc_name -->" _uc_user _uc_raw _uc_found
-  local _uc_state _uc_id _uc_url _uc_resp _uc_method _uc_path
+  local _uc_state _uc_id _uc_url _uc_resp _uc_method _uc_path _uc_design=""
+  # attach-design (its marker is `design`): the body is rendered from the state.
+  [ -z "${_ATT_MARKER:-}" ] || { _uc_design=plain; [ -z "$_ATT_BUILT" ] || _uc_design=built; [ -z "$_ATT_MERGED" ] || _uc_design=merged; }
   # The login must be one we made: fail-closed, so a lookup that fails or prints
   # something that is not a GitHub login (`gh api --jq` prints the raw error JSON
   # to stdout when the request is refused: an Actions GITHUB_TOKEN, a GitHub App
@@ -3080,7 +3091,8 @@ _vcs_shared_upsert_pr_comment() {
     echo "pipeline-vcs: upsert-pr-comment: could not read the comments of #$_uc_n; nothing posted" >&2
     exit 1
   }
-  _uc_found="$(printf '%s' "$_uc_raw" | TALOS_UPSERT_KEEP_FILES="${_ATT_MARKER:+1}" TALOS_UPSERT_DESIGN="${_ATT_BUILT:+built}${_ATT_MERGED:+merged}" TALOS_UPSERT_PR_REF="${_ATT_PR_REF:-}" TALOS_UPSERT_MERGED_LINE="${_ATT_MERGED_LINE:-}" python3 -I -c "$(_vcs_shared_trust_py)"'
+  _uc_found="$(printf '%s' "$_uc_raw" | TALOS_DESIGN_MODE="$_uc_design" TALOS_DESIGN_WIDTHS="${_ATT_WIDTHS:-}" TALOS_DESIGN_PR="${_ATT_PR_REF:-}" TALOS_DESIGN_LINE="${_ATT_MERGED_LINE:-}" TALOS_DESIGN_SECTION_FILE="${_ATT_SECTION_FILE:-}" python3 -I -c "$(_vcs_shared_trust_py)
+$(_vcs_design_py)"'
 import json, os, re, sys
 user, marker, path = sys.argv[1:4]
 try:
@@ -3101,48 +3113,9 @@ for c in items:
     body = norm(c.get("body"))
     if login.lower() == user.lower() and body_last_line(body) == marker:
         hit = c
-# attach-design --built / --merged (#1661): the comment shows Proposed next to Built.
-mode = os.environ.get("TALOS_UPSERT_DESIGN", "")
-old = norm(hit.get("body")) if hit else ""
-rendered = False
-if os.environ.get("TALOS_UPSERT_KEEP_FILES") and (mode or "| Proposed | Built |" in old):
-    rendered = True
-    if mode == "merged":
-        # One `Built in PR #<pr> (<sha8>)` line; a comment that has it is left alone.
-        line = os.environ["TALOS_UPSERT_MERGED_LINE"]
-        if hit:
-            if line in old.split("\n"):
-                new = old
-            else:
-                new = (old[:old.rindex(marker)] if marker in old else old).rstrip("\n") + "\n\n" + line + "\n\n" + marker
-    else:
-        ent = re.compile(r"(!?)\[([^\]]*)\]\(([^)\s]*)\)")
-        def entries(text):
-            out = {}
-            for m in ent.finditer(text):
-                if "/design/" in m.group(3):
-                    out[("/design/built/" in m.group(3), m.group(2))] = (m.group(1), m.group(3))
-            return out
-        have = entries(old)
-        have.update(entries(new))
-        def width(n):
-            m = re.search(r"([0-9]{2,4})(?=\.[A-Za-z0-9]+$)", n)
-            return m.group(1) if m else n
-        cells, loose = {}, []
-        for (built, n), (bang, url) in have.items():
-            if bang:
-                cells.setdefault(width(n), {}).setdefault("b" if built else "p", []).append("![%s](%s)" % (n, url))
-            else:
-                loose.append("- [%s](%s)" % (n, url))
-        keys = sorted(cells, key=lambda k: (0, -int(k)) if k.isdigit() else (1, k))
-        rows = ["| Width | Proposed | Built |", "| --- | --- | --- |"]
-        for k in keys:
-            rows.append("| %s | %s | %s |" % (k + " px" if k.isdigit() else k, " ".join(cells[k].get("p", ["-"])), " ".join(cells[k].get("b", ["-"]))))
-        pr = os.environ.get("TALOS_UPSERT_PR_REF") or (re.search(r"^Pull request: (.+)$", old, re.M) or [None, ""])[1]
-        tail = [l for l in old.split("\n") if re.fullmatch(r"Built in PR #[0-9]+ \([0-9a-f]{8}\)", l)]
-        miss = [l for l in new.split("\n") if ": not attached (" in l]
-        blocks = [[new.split("\n")[0]], rows if keys else [], loose, ["Pull request: " + pr] if pr else [], tail, miss, [marker]]
-        new = "\n\n".join("\n".join(b) for b in blocks if b)
+mode, same = os.environ.get("TALOS_DESIGN_MODE", ""), False
+if mode:
+    new, same = design_update(norm(hit.get("body")) if hit else None, new, marker, mode)
     open(path, "w", encoding="utf-8").write(new)
 if hit is None:
     print("created")
@@ -3151,18 +3124,7 @@ else:
     hid = str(hit["id"])
     if not re.fullmatch(r"[0-9]+(/[0-9]+){0,2}", hid):
         sys.exit("the marker comment has no usable id")
-    if os.environ.get("TALOS_UPSERT_KEEP_FILES") and not rendered:
-        # attach-design (#1659): the files an earlier round listed stay in the comment,
-        # ahead of this round'\''s; a file listed again is this round'\''s.
-        entry = re.compile(r"^(?:- )?!?\[([^\]]*)\]\([^)\s]*\)$")
-        lines = new.split("\n")
-        have = {m.group(1) for m in map(entry.match, lines) if m}
-        kept = [l for l in norm(hit.get("body")).split("\n") for m in [entry.match(l)] if m and m.group(1) not in have]
-        if kept:
-            at = next((i for i, l in enumerate(lines) if entry.match(l)), len(lines) - 1)
-            new = "\n".join(lines[:at] + [x for k in kept for x in (k, "")] + lines[at:])
-            open(path, "w", encoding="utf-8").write(new)
-    print("unchanged" if norm(hit.get("body")) == new else "updated",
+    print("unchanged" if same or norm(hit.get("body")) == new else "updated",
           hid, hit.get("html_url") or "", sep="\t")
 ' "$_uc_user" "$_uc_marker" "$_uc_file")" || {
     echo "pipeline-vcs: upsert-pr-comment: could not parse the comments of #$_uc_n; nothing posted" >&2
@@ -3172,6 +3134,7 @@ else:
 $_uc_found
 EOF
   if [ "$_uc_state" != "unchanged" ]; then
+    [ -z "$_uc_design" ] || _check_body_caps "$(cat "$_uc_file")"
     # JSON for the body, staged in a file the writer redirects to stdin: never argv.
     _TALOS_UPSERT_PAYLOAD_FILE="$(mktemp)"
     _talos_on_exit 'rm -f "$_TALOS_UPSERT_PAYLOAD_FILE"'
@@ -3274,15 +3237,95 @@ _vcs_shared_attach_post() {
         *) printf '\n- %s\n' "$_ap_md" ;;
       esac
     done < "$_ap_manifest"
-    # attach-design --merged (#1661): the spec's design section, then the one line.
-    if [ -n "${_ATT_MERGED:-}" ]; then
-      [ ! -s "${_ATT_SECTION_FILE:-/dev/null}" ] || printf '\n%s\n' "$(cat "$_ATT_SECTION_FILE")"
-      printf '\n%s\n' "$_ATT_MERGED_LINE"
-    fi
     printf '\n<!-- talos:%s -->' "$_ap_mark"
   } > "$_TALOS_ATTACH_BODY_FILE"
-  _check_body_caps "$(cat "$_TALOS_ATTACH_BODY_FILE")"
+  # attach-design's body is rendered from the comment's state by the upsert, which
+  # checks the size of what it rendered.
+  [ -n "${_ATT_MARKER:-}" ] || _check_body_caps "$(cat "$_TALOS_ATTACH_BODY_FILE")"
   _vcs_shared_upsert_pr_comment "$_ap_pr" "$_ap_mark" "$_TALOS_ATTACH_BODY_FILE" "$@"
+}
+
+# The one renderer of the `talos:design` comment (#1659, #1661). The comment is
+# Talos's: its whole state rides in one hidden `talos:design-state` comment (JSON,
+# compressed), and every write renders the visible text from that state, so no
+# provider's read-back of the text is parsed (Azure DevOps turns it into HTML and
+# back) and a call keeps every part it does not own:
+#   p  Proposed entries (a designer call replaces them)
+#   b  Built entries (a --built call replaces them)
+#   s  the spec's design section (--merged, when the issue had no comment)
+#   pr the `Pull request:` reference (--built --pr)
+#   m  the `Built in PR` lines (--merged)
+# An entry: n name, u url, i image, w pixel width of a PNG, x why it is not attached.
+_vcs_design_py() {
+  cat <<'TALOS_PY_Dz6mKp3WqR8t'
+import base64, re, zlib
+
+_DESIGN_STATE = re.compile(r"<!-- talos:design-state ([A-Za-z0-9+/=]+) -->")
+_DESIGN_FILE = re.compile(r"^(?:- )?(!?)\[([^\]]*)\]\(([^)\s]*)\)$")
+_DESIGN_MISS = re.compile(r"^(?:- )?([A-Za-z0-9_.-]+): (not attached \(.*\))$")
+
+def design_entries(text, widths):
+    out = []
+    for line in text.split("\n"):
+        f, miss = _DESIGN_FILE.match(line), _DESIGN_MISS.match(line)
+        if f:
+            out.append({"n": f.group(2), "u": f.group(3), "i": bool(f.group(1)), "w": widths.get(f.group(2)), "x": ""})
+        elif miss:
+            out.append({"n": miss.group(1), "u": "", "i": False, "w": widths.get(miss.group(1)), "x": miss.group(2)})
+    return out
+
+def design_item(e):
+    if e["x"]:
+        return "%s: %s" % (e["n"], e["x"])
+    return "%s[%s](%s)" % ("!" if e["i"] else "", e["n"], e["u"])
+
+def design_render(st, heading, marker):
+    blocks = [heading]
+    if st["s"]:
+        blocks.append(st["s"])
+    rest = st["p"]
+    if st["b"]:
+        rows = ["| Width | Proposed | Built |", "| --- | --- | --- |"]
+        for w in sorted({e["w"] for e in st["p"] + st["b"] if e["w"]}, reverse=True):
+            cells = [" ".join(design_item(e) for e in st[k] if e["w"] == w).replace("|", "/") or "-" for k in ("p", "b")]
+            rows.append("| %d px | %s | %s |" % (w, cells[0], cells[1]))
+        blocks.append("\n".join(rows))
+        rest = [e for e in st["p"] if not e["w"]]
+    blocks += [design_item(e) if e["i"] else "- " + design_item(e) for e in rest]
+    if st["pr"]:
+        blocks.append("Pull request: " + st["pr"])
+    blocks += st["m"]
+    packed = base64.b64encode(zlib.compress(json.dumps(st, sort_keys=True).encode("utf-8"), 9))
+    blocks += ["<!-- talos:design-state %s -->" % packed.decode("ascii"), marker]
+    return "\n\n".join(blocks)
+
+def design_update(old, new, marker, mode):
+    """The comment after this call and whether it says what <old> says (None: no comment yet)."""
+    widths = {}
+    for line in os.environ.get("TALOS_DESIGN_WIDTHS", "").split("\n"):
+        name, _, w = line.partition("\t")
+        if w:
+            widths[name] = int(w)
+    st, found = {"p": [], "b": [], "s": "", "pr": "", "m": []}, _DESIGN_STATE.findall(old or "")
+    if found:
+        st = json.loads(zlib.decompress(base64.b64decode(found[-1])).decode("utf-8"))
+    elif old is not None:
+        st["p"] = design_entries(old, {})  # a comment with no state: its files were proposed
+    before = json.dumps(st, sort_keys=True)
+    if mode == "merged":
+        path = os.environ.get("TALOS_DESIGN_SECTION_FILE", "")
+        if old is None and path:
+            st["s"] = open(path, encoding="utf-8", errors="replace").read().strip()
+        if os.environ["TALOS_DESIGN_LINE"] not in st["m"]:
+            st["m"].append(os.environ["TALOS_DESIGN_LINE"])
+    elif mode == "built":
+        st["b"] = design_entries(new, widths)
+        st["pr"] = os.environ.get("TALOS_DESIGN_PR") or st["pr"]
+    else:
+        st["p"] = design_entries(new, widths)
+    same = bool(found) and json.dumps(st, sort_keys=True) == before
+    return design_render(st, new.split("\n")[0], marker), same
+TALOS_PY_Dz6mKp3WqR8t
 }
 
 # evidence-prune (#817), once for the three providers. Each provider hands in four
@@ -7962,6 +8005,19 @@ json.dump([dict(p, headRefName=(p.get('head') or {}).get('ref', '')) for p in pr
       [ -z "$sha" ] && { echo "pipeline-vcs: pr-head: could not resolve head SHA for PR #$n" >&2; exit 1; }
       printf '%s\n' "$sha"
       ;;
+    pr-merge-commit)
+      # pr-merge-commit <n> (#1661): the commit a merged PR became on its base branch
+      # (the squash or merge commit), read fresh; exit 1 for a PR not merged.
+      local n="${1:-}" sha
+      _gh_num "$verb" PR "$n"
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$n (.merge_commit_sha)"; return 0; }
+      sha="$(_gh_req GET "$_GH_API/pulls/$n" | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+print((d.get("merged_at") and d.get("merge_commit_sha")) or "")' 2>/dev/null)" || sha=""
+      [ -z "$sha" ] && { echo "pipeline-vcs: pr-merge-commit: could not resolve the merge commit of PR #$n" >&2; exit 1; }
+      printf '%s\n' "$sha"
+      ;;
     pr-head-ref)
       # pr-head-ref <n> -- print the PR's head branch name (fail-closed: exits 1 if unresolvable)
       local n="${1:-}" ref
@@ -9159,6 +9215,20 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
 " 2>/dev/null)"
       [ -z "$_ph_sha" ] && { echo "pipeline-vcs: pr-head: could not resolve head SHA for MR !$n" >&2; exit 1; }
       printf '%s\n' "$_ph_sha"
+      ;;
+    pr-merge-commit)
+      # pr-merge-commit <iid> (#1661), same contract as github: a squash or merge
+      # commit, else (fast-forward) the MR's head, which is then on the target branch.
+      local n="${1:-}" _pm_sha
+      _gl_require_iid pr-merge-commit "$n" || exit 1
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab mr view $n --output json $RARG  # .merge_commit_sha, .squash_commit_sha, .sha"; return 0; }
+      _pm_sha="$(glab mr view "$n" --output json $RARG 2>/dev/null | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+if d.get("state") == "merged":
+    print((d.get("merge_commit_sha") or d.get("squash_commit_sha") or d.get("sha") or "").lower())' 2>/dev/null)" || _pm_sha=""
+      [ -z "$_pm_sha" ] && { echo "pipeline-vcs: pr-merge-commit: could not resolve the merge commit of MR !$n" >&2; exit 1; }
+      printf '%s\n' "$_pm_sha"
       ;;
     read-comments)
       # read-comments <iid> (#736): every note of the MR as {"comments": [...]},
@@ -11595,6 +11665,20 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       [ -z "$_ph_sha" ] && { echo "pipeline-vcs: pr-head: could not resolve head SHA for PR #$n" >&2; exit 1; }
       printf '%s\n' "$_ph_sha"
       ;;
+    pr-merge-commit)
+      # pr-merge-commit <id> (#1661), same contract as github: a completed PR's
+      # lastMergeCommit (the squash or merge commit on the target branch).
+      local n="${1:-}" _pm_sha
+      _az_require_id pr-merge-commit "$n" || exit 1
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] az repos pr show --id $n $ORG_ARG --output json  # .lastMergeCommit.commitId"; return 0; }
+      _pm_sha="$(az repos pr show --id "$n" $ORG_ARG --output json 2>/dev/null | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+if d.get("status") == "completed":
+    print(((d.get("lastMergeCommit") or {}).get("commitId") or "").lower())' 2>/dev/null)" || _pm_sha=""
+      [ -z "$_pm_sha" ] && { echo "pipeline-vcs: pr-merge-commit: could not resolve the merge commit of PR #$n" >&2; exit 1; }
+      printf '%s\n' "$_pm_sha"
+      ;;
     read-comments)
       # read-comments <pr-id> (#684): every thread comment as {"comments": [...]},
       # the shared reader behind post-approval's duplicate check. With
@@ -11982,7 +12066,7 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
         echo "pipeline-vcs: attach-design: could not store the files on $_TALOS_EVIDENCE_BRANCH (HTTP ${_AZ_ST:-none}); listed as not attached" >&2
         _vcs_shared_attach_miss_all "$_ad_manifest" "$_AZ_WHY" "$_AZ_ST"
       fi
-      rm -f "${_AZ_STAGE:?}"
+      [ -z "$_AZ_STAGE" ] || rm -f "$_AZ_STAGE"  # --merged stages nothing
       _ATT_URL_FALLBACK="${_ad_gb%%/_apis/*}/_workitems/edit/$_ad_n"
       _vcs_shared_attach_post "$_ad_n" "" "$_ad_manifest" _az_wi_upc_read _az_wi_upc_write _az_user_login
       ;;
@@ -13605,6 +13689,7 @@ fi
 # is dropped) and a name already taken (compared without case) gets `-2`, `-3` ...
 # before its extension. The adapters upload and post the comment.
 _ATT_NAMES=()
+_ATT_WIDTHS=""
 #
 # attach-design <issue> <file>... (#1659) is checked the same way, for its <issue>.
 if [ "$VERB" = "attach-files" ] || [ "$VERB" = "attach-design" ]; then
@@ -13620,15 +13705,17 @@ if [ "$VERB" = "attach-files" ] || [ "$VERB" = "attach-design" ]; then
   esac
   # (#1661) `--built [--pr <n>] <file>...`: the files are the built page, stored under
   # design/built/ beside the comp; `--merged <pr> <sha8> [--section-file <file>]` takes
-  # no file: it adds the one `Built in PR #<pr> (<sha8>)` line (and, when the issue has
+  # no file: it adds the one `Built in PR <ref> (<sha8>)` line (and, when the issue has
   # no design comment yet, the spec's design section) to the comment.
+  # <ref> is the provider's own: `#<n>` on GitHub, `!<n>` on GitLab and Azure DevOps.
+  _att_pr_ref() { case "$PROVIDER" in gitlab|azure) printf '!%s' "$1" ;; *) printf '#%s' "$1" ;; esac; }
   if [ "$VERB" = "attach-design" ] && [ "${ARGS[1]-}" = "--built" ]; then
     _ATT_BUILT=1 _ATT_SUB="design/built"
     _af_n="${ARGS[0]}"
     ARGS=("$_af_n" "${ARGS[@]:2}")
     if [ "${ARGS[1]-}" = "--pr" ]; then
       case "${ARGS[2]-}" in ''|*[!0-9]*) echo "pipeline-vcs: $VERB: --pr needs a number; $_af_usage" >&2; exit 1 ;; esac
-      case "$PROVIDER" in gitlab|azure) _ATT_PR_REF="!${ARGS[2]}" ;; *) _ATT_PR_REF="#${ARGS[2]}" ;; esac
+      _ATT_PR_REF="$(_att_pr_ref "${ARGS[2]}")"
       ARGS=("$_af_n" "${ARGS[@]:3}")
     fi
   elif [ "$VERB" = "attach-design" ] && [ "${ARGS[1]-}" = "--merged" ]; then
@@ -13638,7 +13725,7 @@ if [ "$VERB" = "attach-files" ] || [ "$VERB" = "attach-design" ]; then
     esac
     case "${ARGS[2]}" in *[!0-9]*) echo "pipeline-vcs: $VERB: --merged needs a PR number; $_af_usage" >&2; exit 1 ;; esac
     _ATT_MERGED="${ARGS[2]}"
-    _ATT_MERGED_LINE="Built in PR #${ARGS[2]} (${ARGS[3]})"
+    _ATT_MERGED_LINE="Built in PR $(_att_pr_ref "${ARGS[2]}") (${ARGS[3]})"
     if [ "${ARGS[4]-}" = "--section-file" ]; then
       [ -f "${ARGS[5]-}" ] || { echo "pipeline-vcs: $VERB: --section-file '${ARGS[5]-}' is not a file; $_af_usage" >&2; exit 1; }
       _ATT_SECTION_FILE="${ARGS[5]}"
@@ -13665,31 +13752,42 @@ if [ "$VERB" = "attach-files" ] || [ "$VERB" = "attach-design" ]; then
       exit 1
     fi
   done
-  # attach-design takes files from the designer's two folders only (.talos/design, which
-  # design-write fills, and .talos/design-shots, the browser server's --output-dir), the
-  # way qa-run hands its e2e artifacts to attach-files: the parent folder, symlinks
-  # followed, must be exactly one of them, so a file outside, one nested in them and one
-  # reached through a symlinked folder are all refused, before any call.
+  # attach-design takes files from fixed folders only, the way qa-run hands its e2e
+  # artifacts to attach-files: the designer's two (.talos/design, which design-write
+  # fills, and .talos/design-shots, the browser server's --output-dir), or with --built
+  # QA's (.talos/qa-shots), and then only PNGs (a row is the image's pixel width). The
+  # parent folder, symlinks followed, must be exactly one of them, so a file outside,
+  # one nested in them and one reached through a symlinked folder are all refused,
+  # before any call.
   if [ "$VERB" = "attach-design" ]; then
-    _af_bad="$(TALOS_ATT_QA="${_ATT_BUILT:+1}" python3 -I -c '
+    _af_bad="$(TALOS_ATT_BUILT="$_ATT_BUILT" python3 -I -c '
 import os, sys
 root = os.path.realpath(os.getcwd())
-ok = {os.path.join(root, ".talos", "design"), os.path.join(root, ".talos", "design-shots")}
-if os.environ.get("TALOS_ATT_QA"):  # --built: the QA browser saves into .talos/qa-shots
-    ok.add(os.path.join(root, ".talos", "qa-shots"))
+built = bool(os.environ.get("TALOS_ATT_BUILT"))
+names = ["qa-shots"] if built else ["design", "design-shots"]
+ok = {os.path.join(root, ".talos", n) for n in names}
 for p in sys.argv[1:]:
     if os.path.realpath(os.path.dirname(os.path.abspath(p))) not in ok:
-        print(p)
+        print("%s: not in %s" % (p, " or ".join(".talos/" + n for n in names)))
         break
-' "${ARGS[@]:1}")" || _af_bad="?"
+    if built:
+        with open(p, "rb") as fh:
+            h = fh.read(24)
+        if h[:8] != b"\x89PNG\r\n\x1a\n" or h[12:16] != b"IHDR":
+            print("%s: not a PNG file" % p)
+            break
+' "${ARGS[@]:1}")" || _af_bad="the files could not be checked"
     if [ -n "$_af_bad" ]; then
-      echo "pipeline-vcs: $VERB: '$_af_bad' is not in .talos/design or .talos/design-shots${_ATT_BUILT:+ or .talos/qa-shots}; nothing uploaded" >&2
+      echo "pipeline-vcs: $VERB: $_af_bad; nothing uploaded" >&2
       exit 1
     fi
     unset _af_bad
   fi
-  while IFS= read -r _af_f; do
-    [ -n "$_ATT_MERGED" ] || _ATT_NAMES+=("$_af_f")
+  # One line per file: <upload name><tab><pixel width of a PNG, else empty>.
+  while IFS=$'\t' read -r _af_f _af_w; do
+    [ -z "$_ATT_MERGED" ] || continue
+    _ATT_NAMES+=("$_af_f")
+    _ATT_WIDTHS="$_ATT_WIDTHS$_af_f"$'\t'"$_af_w"$'\n'
   done <<EOF
 $(python3 -I -c '
 import os, re, sys
@@ -13701,27 +13799,22 @@ for p in sys.argv[2:]:
         n = n[2:]
     n = re.sub(r"[^A-Za-z0-9_.-]", "-", n)[-120:].lstrip(".-") or "file"
     stem, ext = os.path.splitext(n)
-    if sys.argv[1] == "attach-design" and not re.search(r"[0-9]{2,4}$", stem):
-        # (#1661) a screenshot taken without a name has no width in it: the table pairs
-        # Proposed and Built by width, so a PNG with none is named after its pixel width.
-        try:
-            with open(p, "rb") as fh:
-                h = fh.read(24)
-            if h[:8] == b"\x89PNG\r\n\x1a\n" and h[12:16] == b"IHDR":
-                stem = "%s-%d" % (stem, int.from_bytes(h[16:20], "big"))
-                n = stem + ext
-        except OSError:
-            pass
     k = 2
     while n.lower() in seen:
         n = "%s-%d%s" % (stem, k, ext)
         k += 1
     seen.add(n.lower())
-    out.append(n)
+    w = ""
+    if sys.argv[1] == "attach-design":
+        with open(p, "rb") as fh:
+            h = fh.read(24)
+        if h[:8] == b"\x89PNG\r\n\x1a\n" and h[12:16] == b"IHDR":
+            w = str(int.from_bytes(h[16:20], "big"))
+    out.append(n + "\t" + w)
 print("\n".join(out))
 ' "$VERB" "${ARGS[@]:1}")
 EOF
-  unset _af_usage _af_f
+  unset _af_usage _af_f _af_w
 fi
 
 # evidence-prune [--merged] [--older-than <days>] [--list] (#817). The flags are read

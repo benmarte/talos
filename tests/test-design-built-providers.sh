@@ -31,7 +31,7 @@ printf 'kind: flow\n\n```mermaid\nflowchart LR\n  a --> b\n```\n' > "$STATE/sect
 PROV=""
 use_prov() {  # <provider>: config, identity and an empty comment store
   PROV="$1"
-  rm -rf "${STATE:?}/$PROV" && mkdir -p "$STATE/$PROV/gl" || exit 1
+  rm -rf "${STATE:?}/${PROV:?}" && mkdir -p "$STATE/$PROV/gl" || exit 1
   git remote set-url origin git@github.com:acme/widget.git
   case "$PROV" in
     github|github-api)

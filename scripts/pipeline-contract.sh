@@ -151,6 +151,7 @@ TALOS_MARKERS=(
   talos:budget
   talos:qa-evidence
   talos:design           # the designer's picture comment on an issue (#1659)
+  talos:design-state     # that comment's hidden state, the renderer's input (#1661)
   talos:queue
   talos:spec
   talos:test-audit

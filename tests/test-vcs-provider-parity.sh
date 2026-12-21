@@ -254,6 +254,7 @@ file mark-needs-owner PARITY-EXCEPTION: local-only by design
 file pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only
 file pr-head PARITY-EXCEPTION: local-only by design (no PRs)
 file pr-head-ref PARITY-EXCEPTION: local-only by design (no PRs)
+file pr-merge-commit PARITY-EXCEPTION: local-only by design (no PRs)
 file pr-state PARITY-EXCEPTION: local-only by design (no PRs)
 file rate-limit PARITY-EXCEPTION: GitHub's quota only (#1004), exits 2 before any call
 file read-attempt PARITY-EXCEPTION: local-only by design (no comments)
