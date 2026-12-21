@@ -429,6 +429,9 @@
 1 test-setup-draft-ci-check.sh
 2 test-setup-harness.sh
 0 test-setup-skill-default-branch-1201.sh
+2 test-shard-weights-ci-runs.sh
+2 test-shard-weights-new-file.sh
+2 test-shard-weights-squash-race.sh
 25 test-shard-weights.sh
 34 test-shared-events-reader.sh
 0 test-shared-helpers-dedupe.sh
