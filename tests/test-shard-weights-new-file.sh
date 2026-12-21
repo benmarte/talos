@@ -58,7 +58,7 @@ assert_contains "$OUT" "test-lost.sh" "AC2 the failure names the file that lost 
 assert_not_contains "$(printf '%s\n' "$OUT" | grep 'missing (run')" "test-new.sh" "AC2 a file that never had a line is not named among the missing ones"
 
 # AC3: the history cannot be read (not a git checkout) -> a missing line fails as before.
-rm -rf "$FX/.git"
+rm -rf "${FX:?}/.git"
 run_w1
 assert_exit_code 1 "$RC" "AC3 unreadable history fails W1 for a missing line"
 assert_contains "$OUT" "test-new.sh" "AC3 the failure names the new file when the history is unreadable"
