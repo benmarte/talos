@@ -120,6 +120,17 @@ fixture ', {"name": "pipeline:needs-owner"}'
 assert_eq "action=wait reason=owner" "$(nx)" "AC5 a PR waiting on the owner: next answers as before" "$(cat "$ERR")"
 run_issue
 assert_eq "0" "$(jc '^agent |record-attempt')" "AC5 and the run dispatches no review" "$(cat "$ERR")"
+# the same halted PR, its finding on the current head and a review still missing: the attempt
+# limit is checked before any review runs, and the run blocks as record-attempt would
+for LIMIT in max_fix_attempts max_total_dispatches; do
+  fixture ""
+  { cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; } | thread
+  printf 'pipeline-vcs: check-attempt: BLOCKED — %s reached\n' "$LIMIT" > "$STUB_DIR/check-attempt.err"
+  printf 1 > "$STUB_DIR/check-attempt.rc"
+  run_issue
+  assert_eq "0" "$(jc '^agent |record-attempt')" "AC5 $LIMIT reached: no review runs and no attempt is recorded" "$(cat "$ERR")"
+  assert_contains "$OUT" "reason=$(printf '%s' "$LIMIT" | tr _ -)" "AC5 $LIMIT reached: the run stops on that reason"
+done
 
 # ── AC6: a review dispatch that exits agent-failed records no attempt ───────────
 fixture ""
