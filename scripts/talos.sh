@@ -835,7 +835,13 @@
 #         its gate, a review batch from the interrupted role; no attempt, not
 #         counted). The replay needs the issue and PR open, the same PR head and
 #         spec, no new blocked/needs-owner label, the same checkout path and HEAD
-#         and its own lease; else one `next --issue <N>` pass, and `stop
+#         and its own lease (another run's is never released). State that cannot
+#         be read is read again, five times from 30 s doubling, then `stop
+#         reason=quota-resume-unread issue=<N>` (exit 1). A developer whose PR
+#         is open while the checkout still holds work: `stop
+#         reason=quota-work-unpushed issue=<N> pr=<M>` (exit 1), and so before a
+#         QA stage over such work once a replay was given up. Else one
+#         `next --issue <N>` pass, and `stop
 #         reason=quota-resume-stale issue=<N>` (exit 1, nothing discarded) when
 #         that dispatches nothing for <N> while the checkout holds its work. Under
 #         --wait-retry no stage of <M> but docs starts in a checkout on issue
@@ -877,11 +883,12 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable lane-holds-other-issue quota-resume-stale
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable lane-holds-other-issue quota-resume-stale quota-resume-unread quota-work-unpushed
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
-#         lane-holds-other-issue quota-resume-stale (#1681: --wait-retry only)
+#         lane-holds-other-issue quota-resume-stale quota-resume-unread
+#         quota-work-unpushed (#1681: --wait-retry only)
 #         config-base-unfetchable config-base-mismatch (#1219: before any stage)
 #         identity-refused (#1592: `fix=issues.assignee`, before any stage) (exit 1; 2 for usage),
 #         `stop action=wait reason=identity-unavailable retry_after_s=60` (#1605: a failed
@@ -9337,6 +9344,9 @@ _talos_run_driver_wait() {
 # (<state dir>/resume-<pid>.json), keeps the issue's lease, sleeps in its own
 # process and execs itself once; the new image replays the recorded dispatch when
 # the state it was made from still holds, else takes one `next --issue` pass.
+# State that cannot be read is never an answer: it is asked again, then the run
+# stops quota-resume-unread.
+_RUN_HELD=""         # the issue whose replay was given up: no QA over its unpushed work
 _RUN_QN=0            # consecutive waits on a reset that could not be read
 _RUN_RESUME_FILE=""  # the record of the wait this image is sleeping on
 _TALOS_KEEP_LEASE="" # set for the exec of a replay: the lease crosses it
@@ -9385,17 +9395,19 @@ _talos_run_keep_lease() {
   _talos_lease renew "$1" >/dev/null 2>&1 || _talos_lease acquire "$1" >/dev/null 2>&1 || :
 }
 
-# _talos_run_quota_sleep <seconds> <issue or empty>: sleep in this process for
-# <seconds>, then for as long as the providers.json mark is still down, in ticks
-# of TALOS_RETRY_SLEEP_SCALE seconds. Every tick honours `run --stop`; the
-# lease of <issue> is renewed at half its TTL.
+# _talos_run_quota_sleep <seconds> <issue or empty> [<reason> <attempt>]: sleep
+# in this process for <seconds>, then (provider-quota, the default reason) for as
+# long as the providers.json mark is still down, in ticks of
+# TALOS_RETRY_SLEEP_SCALE seconds. Every tick honours `run --stop`; the lease of
+# <issue> is renewed at half its TTL.
 _talos_run_quota_sleep() {
-  local _s="$1" _n="$2" _t _last _scale="${TALOS_RETRY_SLEEP_SCALE:-1}" _ivl="${TALOS_LEASE_RENEW_S:-}"
+  local _s="$1" _n="$2" _why="${3:-provider-quota}" _att="${4:-}" _t _last _scale="${TALOS_RETRY_SLEEP_SCALE:-1}" _ivl="${TALOS_LEASE_RENEW_S:-}"
   [[ "$_scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _scale=1
   case "$_ivl" in
     '' | *[!0-9]*) _ivl="$(_talos_lease_ttl_s)"; _ivl=$((${_ivl:-1800} / 2)) ;;
   esac
-  echo "wait-retry sleep=$_s reason=provider-quota attempt=$((_RUN_QN > 1 ? _RUN_QN : 1))" >&2
+  [ -n "$_att" ] || _att=$((_RUN_QN > 1 ? _RUN_QN : 1))
+  echo "wait-retry sleep=$_s reason=$_why attempt=$_att" >&2
   [ -z "$_n" ] || _talos_run_keep_lease "$_n"
   _last=$SECONDS
   while [ "$_s" -gt 0 ]; do
@@ -9409,7 +9421,8 @@ _talos_run_quota_sleep() {
       [ "$_scale" = 0 ] || sleep "$_scale"
       _t=$((_t + 1))
     done
-    _s="$(_talos_run_mark_left)"
+    _s=0
+    [ "$_why" != provider-quota ] || _s="$(_talos_run_mark_left)"
     _s="${_s:-0}"
   done
   _talos_run_stop_check
@@ -9417,10 +9430,12 @@ _talos_run_quota_sleep() {
 
 # _talos_run_holder <dir>: <K> when the checkout at <dir> is on issue K's branch
 # and holds work that exists nowhere else (tracked changes, or commits that are
-# not on origin); nothing otherwise. A git read that fails counts as holding.
+# not on origin); nothing otherwise. A git read that fails counts as holding
+# (<K> is `unknown` when not even the branch can be read).
 _talos_run_holder() {
   local _b _o _k
-  _b="$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null)" || return 0
+  # Exit 1 is a detached HEAD: no issue's branch.
+  _b="$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null)" || { [ $? -eq 1 ] || printf unknown; return 0; }
   [[ "$_b" =~ ^($TALOS_BRANCH_PREFIX_ALT)/issue-([0-9]+)- ]] || return 0
   _k="${BASH_REMATCH[2]}"
   if _o="$(git -C "$1" status --porcelain --untracked-files=no 2>/dev/null)" && [ -z "$_o" ] \
@@ -9430,53 +9445,87 @@ _talos_run_holder() {
   printf '%s' "$_k"
 }
 
-# _talos_run_lane_guard <issue>: under --wait-retry no stage of <issue> starts in
-# a checkout that holds another issue's work.
+# _talos_run_lane_guard <issue> [<role> <pr>]: under --wait-retry no stage of
+# <issue> starts in a checkout that holds another issue's work, and once a replay
+# was given up no QA stage runs over work the PR does not hold.
 _talos_run_lane_guard() {
   local _k
   [ "${_RUN_ON_WAIT:-}" = retry ] || return 0
   _k="$(_talos_run_holder .)"
-  [ -n "$_k" ] && [ "$_k" != "$1" ] || return 0
-  _talos_emit stop "reason=lane-holds-other-issue issue=$1 holder=$_k"
+  [ -n "$_k" ] || return 0
+  if [ "$_k" != "$1" ]; then
+    _talos_emit stop "reason=lane-holds-other-issue issue=$1 holder=$_k"
+  elif [ "${2:-}" = qa ] && [ "$_RUN_HELD" = "$1" ]; then
+    _talos_emit stop "reason=quota-work-unpushed issue=$1 pr=$3"
+  else
+    return 0
+  fi
+  _talos_end 1
+}
+
+# _talos_run_state_read <issue> <cmd>...: a read a replay depends on. Status 2
+# ("could not be read") is not an answer: the read is made again after 30 s,
+# doubling, or after a rate limit's reset. Five retries, then 2 stands.
+_talos_run_state_read() {
+  local _sn="$1" _rc _i=0 _w _TALOS_RL_MODE=""   # a rate limit is waited out here
+  shift
+  while :; do
+    _rc=0 _RC=0
+    "$@" || _rc=$?
+    [ "$_rc" -eq 2 ] && [ "$_i" -lt 5 ] || return "$_rc"
+    _w=$((30 << _i))
+    _i=$((_i + 1))
+    [ "$_RC" -ne 7 ] || _w="$(_talos_rl_retry_s "$_ERR")"
+    _talos_run_quota_sleep "$_w" "$_sn" quota-resume-unread "$_i"
+  done
+}
+
+# _talos_run_quota_unread <issue>: the state stayed unreadable. Nothing is
+# discarded: the checkpoint, the kept round and the record stay.
+_talos_run_quota_unread() {
+  _talos_emit stop "reason=quota-resume-unread issue=$1"
   _talos_end 1
 }
 
 # _talos_run_quota_state <issue> <pr or empty> <dir>: what a replay depends on,
 # read now, in _QS_HEAD (the PR's head), _QS_ILABELS / _QS_PLABELS (the
 # pipeline:blocked / pipeline:needs-owner labels), _QS_KEY (the spec), _QS_TOP
-# and _QS_DIRHEAD (the checkout). Non-zero when the issue or the PR is not open,
-# or anything cannot be read.
+# and _QS_DIRHEAD (the checkout). 1: the issue or the PR is not open, or the
+# checkout is gone. 2: a provider read failed, so nothing is known.
 _talos_run_quota_state() {
-  local _n="$1" _pr="$2" _py='import json, sys
-d = json.load(sys.stdin)
-if str(d.get("state") or "").lower() in ("closed", "merged", "done"):
+  local _n="$1" _pr="$2" _rc=0 _py='import json, sys
+try:
+    d = json.load(sys.stdin)
+    state = str(d["state"]).lower()
+    names = [l["name"] if isinstance(l, dict) else l for l in d["labels"]]
+except Exception:
+    sys.exit(2)
+if state in ("closed", "merged", "done"):
     sys.exit(1)
-for l in d.get("labels") or []:
-    n = l.get("name") if isinstance(l, dict) else l
-    if n in ("pipeline:blocked", "pipeline:needs-owner"):
-        print(n)'
+print("\n".join(n for n in names if n in ("pipeline:blocked", "pipeline:needs-owner")))'
   _QS_HEAD="" _QS_PLABELS=""
   _talos_cap _vcs view-issue "$_n"
-  [ "$_RC" -eq 0 ] && _QS_ILABELS="$(python3 -I -c "$_py" <<< "$_OUT" 2>/dev/null)" || return 1
+  [ "$_RC" -eq 0 ] || return 2
+  _QS_ILABELS="$(python3 -I -c "$_py" <<< "$_OUT" 2>/dev/null)" || _rc=$?
+  [ "$_rc" -eq 0 ] || { [ "$_rc" -eq 1 ] && return 1; return 2; }
   if [ -n "$_pr" ]; then
-    # pr-state is GitHub only; a provider without it judges by the issue alone.
-    _talos_cap _vcs pr-state "$_pr"
-    if [ "$_RC" -eq 0 ]; then
-      case "${_OUT%%$'\n'*}" in closed | merged) return 1 ;; esac
-    else
-      grep -Eq 'not implemented for provider|unknown verb' <<<"$_ERR" || return 1
-    fi
-    _talos_cap _vcs view-pr "$_pr"
-    [ "$_RC" -eq 0 ] || return 1
-    # GitLab answers text here: no labels then, as for the other label reads.
-    _QS_PLABELS="$(python3 -I -c "$_py" <<< "$_OUT" 2>/dev/null)" || _QS_PLABELS=""
+    _talos_cap _vcs pr-state "$_pr" --labels
+    [ "$_RC" -eq 0 ] || return 2
+    case "${_OUT%%$'\n'*}" in open) ;; closed | merged) return 1 ;; *) return 2 ;; esac
+    _QS_PLABELS="$(grep -xE 'pipeline:(blocked|needs-owner)' <<<"$_OUT" || :)"
     _talos_cap _vcs pr-head "$_pr"
-    [ "$_RC" -eq 0 ] && _QS_HEAD="${_OUT%%$'\n'*}" && [ -n "$_QS_HEAD" ] || return 1
+    [ "$_RC" -eq 0 ] && _QS_HEAD="${_OUT%%$'\n'*}" && [ -n "$_QS_HEAD" ] || return 2
   fi
   _talos_cap _vcs view-issue "$_n" --spec
-  [ "$_RC" -eq 0 ] && _QS_KEY="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" || return 1
+  [ "$_RC" -eq 0 ] && _QS_KEY="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" || return 2
   _QS_TOP="$(git -C "$3" rev-parse --show-toplevel 2>/dev/null)" || return 1
   _QS_DIRHEAD="$(git -C "$3" rev-parse HEAD 2>/dev/null)" || return 1
+}
+
+# _talos_run_quota_new_pr: the PR the interrupted developer opened, in the
+# caller's _np (reads _n and _o0); 2 when the list cannot be read.
+_talos_run_quota_new_pr() {
+  _np="$(_run_new_pr "$_n" "$_o0")" || return 2
 }
 
 # The resume record (argv: write|read, the record, the prior summary file, the
@@ -9523,7 +9572,7 @@ _talos_run_quota_checkpoint() {
 # Reads _talos_run_dispatch's locals (_a _role _n _pr _shape _prior _cwd _qawt
 # _o0 _o0ok) and the loop's _iter, _max and _issue.
 _talos_run_quota_stage() {
-  local _s="$1" _k=1 _np="" _dir="." _head="" _dirhead="" _top="" _il="" _pl="" _key="" _batch="" _left="" _sumf=""
+  local _s="$1" _k=1 _rc=0 _np="" _dir="." _head="" _dirhead="" _top="" _il="" _pl="" _key="" _batch="" _left="" _sumf=""
   if grep -qx 'pipeline-agent: note reason=quota-reset-unread' "$_CFG_CACHE_DIR/agent.err"; then
     _RUN_QN=$((_RUN_QN + 1))
     _s=900
@@ -9541,19 +9590,23 @@ _talos_run_quota_stage() {
   # A first-round developer whose PR is open did the work (as in the #1189
   # rate-limit branch): it is recorded and not replayed.
   if [ "$_role" = developer ] && [ -z "$_pr" ]; then
-    if [ "$_o0ok" -eq 1 ] && _np="$(_run_new_pr "$_n" "$_o0")"; then
-      if [ -n "$_np" ]; then
-        # A stage the limit ended may have no final message: the summary is ours.
-        printf 'PR #%s is open; the provider usage limit ended the stage before its report.\n' "$_np" \
-          | _talos_scratch "$_CFG_CACHE_DIR/quota-opened" || _talos_stop scratch-unavailable
-        _talos_run_record_pr_opened "$_np" "$_n" "$_CFG_CACHE_DIR/quota-opened"
-        _talos_run_red_check "$_np" "$_n"
-        _talos_run_quota_sleep "$_s" ""
-        _talos_run_continue "$_max" "$_iter" "$_issue"
+    _talos_run_state_read "$_n" _talos_run_quota_new_pr || _talos_run_quota_unread "$_n"
+    if [ -n "$_np" ] && [ "$_o0ok" -eq 1 ]; then
+      # A stage the limit ended may have no final message: the summary is ours.
+      printf 'PR #%s is open; the provider usage limit ended the stage before its report.\n' "$_np" \
+        | _talos_scratch "$_CFG_CACHE_DIR/quota-opened" || _talos_stop scratch-unavailable
+      _talos_run_record_pr_opened "$_np" "$_n" "$_CFG_CACHE_DIR/quota-opened"
+      _talos_run_red_check "$_np" "$_n"
+      # Work the PR does not hold would be tested by QA and left out of the merge.
+      if [ -n "$(_talos_run_holder "$_dir")" ]; then
+        _talos_emit stop "reason=quota-work-unpushed issue=$_n pr=$_np"
+        _talos_end 1
       fi
-    else
-      # Nothing proves there is no PR: no replay, `next` reads the state.
-      _np=unproven
+      _talos_run_quota_sleep "$_s" ""
+      _talos_run_continue "$_max" "$_iter" "$_issue"
+    elif [ -n "$_np" ]; then
+      # A PR is open and the list from before the stage was unread: it may be
+      # this stage's. No replay, `next` reads the state.
       _talos_warn rate-wait-pr-unproven "issue=$_n"
     fi
   fi
@@ -9562,10 +9615,13 @@ _talos_run_quota_stage() {
       reviewer | security | adversarial) _batch="$_RUN_BATCH_FIRST" _left="$_RUN_BATCH_LEFT" _sumf="$_RUN_BATCH_SUM" ;;
     esac
   fi
-  if _talos_run_quota_state "$_n" "$_pr" "$_dir"; then
-    _head="$_QS_HEAD" _il="$_QS_ILABELS" _pl="$_QS_PLABELS" _key="$_QS_KEY" _top="$_QS_TOP" _dirhead="$_QS_DIRHEAD"
+  # An empty _dirhead never replays: a PR unproven, or the issue or PR not open.
+  if [ -z "$_np" ]; then
+    _talos_run_state_read "$_n" _talos_run_quota_state "$_n" "$_pr" "$_dir" || _rc=$?
+    [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
+    [ "$_rc" -ne 0 ] \
+      || _head="$_QS_HEAD" _il="$_QS_ILABELS" _pl="$_QS_PLABELS" _key="$_QS_KEY" _top="$_QS_TOP" _dirhead="$_QS_DIRHEAD"
   fi
-  [ "$_np" != unproven ] || _dirhead=""   # an empty one never replays
   _RUN_RESUME_FILE="$(_talos_state_dir)/resume-$$.json"
   python3 -I -c "$_TALOS_RESUME_PY" write "$_RUN_RESUME_FILE" "$_prior" "$_sumf" \
     "$_role" "$_n" "$_pr" "$_a" "$2" "$_batch" "$_left" "$_RUN_FIX_STAGE" "$_RUN_FIX_HEAD" \
@@ -9581,32 +9637,45 @@ _talos_run_quota_stage() {
 # state still holds is replayed, outside the pass count; any other sets
 # _RUN_STALE, and the loop takes one `next --issue <issue>` pass for it.
 _talos_run_resume() {
-  local _n="$1" _file="$2" _v _f=() _prior="$_CFG_CACHE_DIR/resume.prior" _sum="$_CFG_CACHE_DIR/review-fail.summary"
+  local _n="$1" _file="$2" _rc=1 _v _f=() _prior="$_CFG_CACHE_DIR/resume.prior" _sum="$_CFG_CACHE_DIR/review-fail.summary"
   while IFS= read -r -d '' _v; do _f+=("$_v"); done \
     < <(python3 -I -c "$_TALOS_RESUME_PY" read "$_file" "$_prior" "$_sum" 2>/dev/null)
-  rm -f "${_file:?}"
-  if [ "${#_f[@]}" -eq 17 ] && _talos_run_resume_holds; then
+  if [ "${#_f[@]}" -eq 17 ]; then
+    _rc=0
+    _talos_run_state_read "$_n" _talos_run_resume_holds || _rc=$?
+    [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
+  fi
+  rm -f "${_file:?}"           # only once it is known to hold or not
+  if [ "$_rc" -eq 0 ]; then
     _talos_run_replay
     return 0
   fi
-  _talos_lease_release "$_n"   # `next` takes it again
-  _RUN_STALE="$_n"
+  # `next` takes the lease again. Another run's is left to that run.
+  ! _talos_lease_mine "$_n" || _talos_lease_release "$_n"
+  _RUN_STALE="$_n" _RUN_HELD="$_n"
   [ "${#_f[@]}" -ne 17 ] || _RUN_STALE_DIR="${_f[12]}"
   _iter=$((_iter - 1))         # it stands in for the pass that was interrupted
 }
 
+# _talos_lease_mine <issue>: this process holds <issue>'s lease. 2: the ledger
+# cannot be read.
+_talos_lease_mine() {
+  _talos_lease_scan "$(_talos_lease_file)" "$1" "$(_talos_now)" || return 2
+  [ "$(_talos_lease_line_pid "$_LS_BEST")" = "$$" ]
+}
+
 # _talos_run_resume_holds: nothing the record (_f, in KEYS order) was made from
-# has changed, and this run still holds the lease.
+# has changed, and this run still holds the lease. 2: not all of it can be read.
 _talos_run_resume_holds() {
   local _role="${_f[0]}" _pr="${_f[2]}" _dir="." _l
   [ "$_role" != docs ] || _dir="${_f[12]}"
-  [ -n "${_f[13]}" ] && _talos_run_quota_state "$_n" "$_pr" "$_dir" || return 1
+  [ -n "${_f[13]}" ] || return 1
+  _talos_run_quota_state "$_n" "$_pr" "$_dir" || return $?
   [ "$_QS_HEAD" = "${_f[11]}" ] && [ "$_QS_TOP" = "${_f[12]}" ] && [ "$_QS_DIRHEAD" = "${_f[13]}" ] \
     && [ "$_QS_KEY" = "${_f[16]}" ] || return 1
   for _l in $_QS_ILABELS; do grep -qx "$_l" <<< "${_f[14]}" || return 1; done
   for _l in $_QS_PLABELS; do grep -qx "$_l" <<< "${_f[15]}" || return 1; done
-  _talos_lease_scan "$(_talos_lease_file)" "$_n" "$(_talos_now)" \
-    && [ "$(_talos_lease_line_pid "$_LS_BEST")" = "$$" ]
+  _talos_lease_mine "$_n"
 }
 
 # _talos_run_replay: the recorded dispatch (_f) again, then what its caller would
@@ -10341,8 +10410,8 @@ _talos_run_warns() {
 # reads merged, ends the run -- `stop reason=issue-closed issue=<n>`, exit 0 --
 # with the lease released and nothing dispatched, recorded or labelled. A read
 # that fails warns once (`pre-dispatch-unread`) and the dispatch goes on, as it
-# did before; an answer that is not parseable counts as open, and a provider
-# without `pr-state` is not warned about.
+# did before; an answer that is not parseable counts as open, and file mode,
+# which has no `pr-state`, is not warned about.
 _talos_run_issue_gone() {
   local _n="$1" _pr="$2" _gone=0 _st _warned=0
   [ -n "$_n" ] || return 0
@@ -10549,7 +10618,7 @@ _talos_run_dispatch() {
   esac
 
   # #1681: docs works in a worktree of its own PR's branch, every other stage here.
-  [ "$_role" = docs ] || _talos_run_lane_guard "$_n"
+  [ "$_role" = docs ] || _talos_run_lane_guard "$_n" "$_role" "$_pr"
 
   # #1057: the state `next` routed from may be stale (another lane's merge queue
   # can merge this PR and close the issue mid-run), so it is read again here.
@@ -11223,7 +11292,7 @@ _RUN_FIX_HEAD=""
 _RUN_FIX_LEASE=1
 _talos_run_fix_gate() {
   local _r _why _done="" _held="${6:-1}"
-  [ "$2" = docs ] || _talos_run_lane_guard "$1"
+  _talos_run_lane_guard "$1"
   _talos_run_pr_branch "$3" "$1"
   _RUN_FIX_STAGE="$2"
   _RUN_FIX_HEAD="$4"

@@ -514,12 +514,13 @@
 #                                             cannot be read. github, github-api,
 #                                             gitlab, azure; file mode has no PR
 #                                             (exit 1).
-#   pr-state <n>                              Print `open`, `closed` or `merged` for the
+#   pr-state <n> [--labels]                   Print `open`, `closed` or `merged` for the
 #                                             PR (#1057: `talos.sh run` asks before a
-#                                             dispatch). Exits 1 with nothing on stdout
-#                                             when it cannot be read. github only; the
-#                                             other providers answer "not implemented
-#                                             for provider".
+#                                             dispatch), then with --labels one label
+#                                             name a line (#1681). Exits 1 with nothing
+#                                             on stdout when either cannot be read.
+#                                             github, github-api, gitlab, azure; file
+#                                             mode has no PR.
 #   pr-mergeable <n>                          Print MERGEABLE / CONFLICTING / UNKNOWN
 #                                             for the PR's mergeability with its base
 #                                             (#214). Exit 0/1/2 respectively. UNKNOWN
@@ -1392,6 +1393,25 @@ _vcs_require_pr_id() {
   _vcs_pr_id_numeric "$2" && return 0
   echo "pipeline-vcs: $1: PR id must be numeric (got '${2:-}')" >&2
   exit 1
+}
+
+# _vcs_shared_pr_state <n> [--labels] (#1681): `pr-state` for every provider, the
+# PR's JSON on stdin. Prints open, closed or merged, then with --labels one label
+# name a line. Exit 1, nothing printed, when either cannot be read.
+_vcs_shared_pr_state() {
+  python3 -I -c '
+import json, sys
+STATES = {"open": "open", "opened": "open", "active": "open", "closed": "closed",
+          "abandoned": "closed", "merged": "merged", "completed": "merged"}
+try:
+    d = json.load(sys.stdin)
+    out = ["merged" if d.get("merged_at") else STATES[d.get("state") or d.get("status")]]
+    if sys.argv[1] == "--labels":
+        out += [l["name"] if isinstance(l, dict) else l for l in d["labels"]]
+    print("\n".join(out))
+except Exception:
+    sys.exit(1)
+' "${2:-}" || { echo "pipeline-vcs: pr-state: PR #$1 has no readable state" >&2; exit 1; }
 }
 
 # _vcs_shared_pr_is_draft <n> <json-field> <dry-run-text> <fetch-fn>
@@ -8173,18 +8193,12 @@ sys.exit(3 if users and len(sys.argv) < 3 else 1)' "$@"
       esac
       ;;
     pr-state)
-      # pr-state <n> (#1057): open, closed or merged, from the one pulls/<n> read.
+      # pr-state <n> [--labels] (#1057, #1681): from the one pulls/<n> read.
       local n="${1:-}" _ps_pr
       _gh_num "$verb" PR "$n"
-      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$n (.state, .merged_at)"; return 0; }
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$n (.state, .merged_at, .labels)"; return 0; }
       _ps_pr="$(_gh_req GET "$_GH_API/pulls/$n")" || exit 1
-      printf '%s' "$_ps_pr" | python3 -I -c '
-import json, sys
-d = json.load(sys.stdin)
-s = "merged" if d.get("merged_at") else d.get("state")
-if s not in ("open", "closed", "merged"):
-    sys.exit(1)
-print(s)' || { echo "pipeline-vcs: pr-state: PR #$n has no readable state" >&2; exit 1; }
+      printf '%s' "$_ps_pr" | _vcs_shared_pr_state "$n" "${2:-}"
       ;;
     pr-mergeable)
       # pr-mergeable <n> (#214): REST `mergeable` is true/false/null (null = not
@@ -9122,6 +9136,17 @@ print(json.dumps(d))
       ;;
     view-pr)
       _run glab mr view "$1" $RARG
+      ;;
+    pr-state)
+      # pr-state <iid> [--labels] (#1681): same contract as github.
+      local n="${1:-}" _ps_mr
+      _gl_require_iid pr-state "$n" || exit 1
+      if [ "$DRY_RUN" = "true" ]; then
+        echo "[dry-run] glab mr view $n --output json $RARG  # .state, .labels"
+        return 0
+      fi
+      _ps_mr="$(glab mr view "$n" --output json $RARG)" || exit 1
+      printf '%s' "$_ps_mr" | _vcs_shared_pr_state "$n" "${2:-}"
       ;;
     pr-head-ref)
       # pr-head-ref <iid> (#607) -- the MR's source branch, same contract as
@@ -11554,6 +11579,22 @@ PYEOF
         _az_pr_with_labels "$1" || exit 1
         echo
       fi
+      ;;
+    pr-state)
+      # pr-state <id> [--labels] (#1681): same contract as github. The labels are
+      # a second read (`pr show` has none), made only when asked.
+      local n="${1:-}" _ps_pr
+      _az_require_id pr-state "$n" || exit 1
+      if [ "$DRY_RUN" = "true" ]; then
+        echo "[dry-run] az repos pr show --id $n $ORG_ARG --output json  # .status, labels API"
+        return 0
+      fi
+      if [ "${2:-}" = "--labels" ]; then
+        _ps_pr="$(_az_pr_with_labels "$n")" || exit 1
+      else
+        _ps_pr="$(az repos pr show --id "$n" $ORG_ARG --output json)" || exit 1
+      fi
+      printf '%s' "$_ps_pr" | _vcs_shared_pr_state "$n" "${2:-}"
       ;;
     pr-head-ref)
       # pr-head-ref <id> (#607) -- the PR's source branch without refs/heads/,
