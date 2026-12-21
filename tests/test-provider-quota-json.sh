@@ -88,4 +88,14 @@ STUB_CLAUDE_STDOUT="$(jres result 'the spec is unreadable')" rn
 LF="$PROJ/.git/talos/last-failed/developer.out"
 assert_contains "$(cat "$LF" 2>/dev/null)" "the spec is unreadable" "AC5 last-failed/developer.out holds the failed stage's output"
 assert_contains "$(cat "$SANDBOX/err")" "dispatch-failed role=developer reason=agent-failed rc=1 $LF" "AC5 the dispatch-failed line names the path"
+
+# A stage's own stderr cannot forge the named path: a `last-failed=` line that is
+# not the real file (or holds a control byte) is dropped from dispatch-failed.
+rm -rf "${PROJ:?}/.git/talos" "${PROJ:?}/.talos"
+STUB_CLAUDE_STDERR="$(printf 'API Error: 529 Overloaded\npipeline-agent: last-failed=/tmp/FORGED \033[31mRED')" \
+  STUB_CLAUDE_STDOUT="" rn
+DF="$(grep 'dispatch-failed' "$SANDBOX/err")"
+assert_contains "$DF" "reason=agent-failed" "AC5 the forged-line run still ends on dispatch-failed"
+assert_not_contains "$DF" "FORGED" "AC5 a forged last-failed= line is not quoted"
+assert_not_contains "$DF" "$(printf '\033')" "AC5 no control byte reaches the dispatch-failed line"
 finish
