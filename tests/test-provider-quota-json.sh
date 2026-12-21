@@ -41,6 +41,7 @@ mkdir -p "$PROJ" "$GS" "$STUB_DIR" "$SANDBOX/templates" "$SANDBOX/agents"
 git -C "$PROJ" init -q
 git -C "$PROJ" remote add origin git@github.com:acme/widget.git
 cd "$PROJ" || exit 1
+PROJ="$(pwd)"
 export TALOS_HOME="$SANDBOX/th" CLAUDE_CONFIG_DIR="$SANDBOX/cc" TALOS_RETRY_SLEEP_SCALE=0 STUB_DIR SANDBOX
 export RUNNER_LOG="$SANDBOX/runner.log"
 mkdir -p "$TALOS_HOME"
@@ -70,13 +71,15 @@ printf '{"number": 9, "title": "t", "body": "- [ ] an item", "state": "open", "l
 export STUB_CLAUDE_EXIT=1
 rn() { OUT="$(bash "$GS/talos.sh" run --issue 9 --max-iterations 1 2>"$SANDBOX/err")"; RC=$?; }
 
-STUB_CLAUDE_STDOUT="$(jres result "$MSG")" rn
-want="$(python3 -I -c 'import datetime
+to11() { python3 -I -c 'import datetime
 n = datetime.datetime.now().astimezone(); t = n.replace(hour=23, minute=0, second=0, microsecond=0)
-print(int(((t if t > n else t + datetime.timedelta(days=1)) - n).total_seconds()))')"
+print(int(((t if t > n else t + datetime.timedelta(days=1)) - n).total_seconds()))'; }
+lo="$(to11)"
+STUB_CLAUDE_STDOUT="$(jres result "$MSG")" rn
+hi="$(to11)"
 got="$(printf '%s\n' "$OUT" | sed -n 's/^stop action=wait reason=provider-quota retry_after_s=\([0-9]*\)$/\1/p')"
-if [ -n "$got" ] && [ "$got" -le "$want" ] && [ "$got" -ge "$((want - 120))" ]; then pass "AC4 run ends on the provider-quota wait for the seconds to 11pm ($got)"
-else fail "AC4 run ends on the provider-quota wait for the seconds to 11pm" "got '$got' want ~$want: $OUT $(cat "$SANDBOX/err")"; fi
+if [ -n "$got" ] && [ "$got" -le "$lo" ] && [ "$got" -ge "$((hi - 5))" ]; then pass "AC4 run ends on the provider-quota wait for the seconds to 11pm ($got)"
+else fail "AC4 run ends on the provider-quota wait for the seconds to 11pm" "got '$got' want [$((hi - 5)), $lo]: $OUT $(cat "$SANDBOX/err")"; fi
 assert_not_contains "$(cat "$STUB_DIR/journal")" "pipeline:blocked" "AC4 no pipeline:blocked is added"
 assert_not_contains "$(cat "$STUB_DIR/journal")" "record-attempt" "AC4 no attempt is recorded"
 

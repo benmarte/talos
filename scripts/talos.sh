@@ -10305,7 +10305,9 @@ _talos_run_dispatch() {
         _talos_emit stop "reason=config-mutated role=$_role file=$_w"
         _talos_end 1 ;;
       *)
-        _run_fail agent-failed "rc=$_AG_RC" ;;
+        # #1677: where pipeline-agent kept the failed claude stage's output.
+        _w="$(sed -n 's/^pipeline-agent: last-failed=//p' "$_CFG_CACHE_DIR/agent.err" | tail -n 1)"
+        _run_fail agent-failed "rc=$_AG_RC${_w:+ $_w}" ;;
     esac
   fi
 
