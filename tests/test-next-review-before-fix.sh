@@ -150,7 +150,7 @@ assert_contains "$(gate)" "verdict=review-first" "AC1 comments on: the gate send
 for CFGEDIT in 's/"enabled": true/"enabled": false/' 's/"header": "[^"]*"/"header": ""/'; do
   fixture ""
   { cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; } | thread
-  sed -i.bak "$CFGEDIT" "$SANDBOX/talos.pipeline.json"
+  sed "$CFGEDIT" "$SANDBOX/talos.pipeline.json" > "$SANDBOX/talos.pipeline.json.new" && mv "$SANDBOX/talos.pipeline.json.new" "$SANDBOX/talos.pipeline.json"
   assert_not_contains "$(gate)" "review-first" "AC3 comments off or no header ($CFGEDIT): no review top-up" "$(cat "$ERR")"
 done
 

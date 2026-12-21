@@ -1580,7 +1580,7 @@ Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azu
 | `evidence-prune` | yes (one Git Data API commit) | yes (one commits call) | yes (one push) | exception: no PRs |
 | `mark-needs-owner` | yes | yes (merge requests; issues with `--work-item`) | yes (PRs; work items with `--work-item`) | exception: local-only |
 | `list-needs-owner` | yes | yes (merge requests) | yes | exception: local-only |
-| `record-attempt`, `read-attempt` | yes | yes | yes | exception: local-only (no comments) |
+| `record-attempt`, `read-attempt`, `check-attempt` | yes | yes | yes | exception: local-only (no comments) |
 | `read-comments` | yes | yes | yes | exception: local-only (no comments) |
 | `assign-issue` | yes | yes | yes | exception: local-only |
 | `assign-pr` | yes | yes (merge requests) | yes (no-op: a pull request has no assignee, its creator is the account user) | exception: local-only |
