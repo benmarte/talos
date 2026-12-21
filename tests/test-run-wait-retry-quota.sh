@@ -51,6 +51,31 @@ assert_file_exists "$STUB_DIR/journal.at2" "AC3 the second dispatch ran"
 assert_not_contains "$(cat "$STUB_DIR/journal.at2" 2>/dev/null)" "record-attempt" "AC3 the pass that hit the limit records no attempt"
 assert_not_contains "$(cat "$STUB_DIR/bodies" 2>/dev/null)" "talos:attempt" "AC3 no talos:attempt marker is posted for it"
 
+# AC1 a developer fix round that hits the limit is kept: the gate has unblocked
+# the PR, so the next pass dispatches the developer again, not a review stage.
+REV='action=dispatch stage=reviewer pr=12 issue=9'
+fx "$REV" "$REV" "stop reason=end-of-script"
+cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": false, "qa": true, "docs": true, "reviewer": true, "security": false}, "pr": {"draft": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
+draft_collect reviewer
+printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr.12"
+printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
+printf 'CHANGES: 1 findings\n1. scripts/x.sh:12 asserts nothing (the-fix-round-1681)\n' > "$STUB_DIR/message.reviewer.1"
+cp "$STUB_DIR/message.reviewer.1" "$STUB_DIR/message.reviewer.2"
+printf '%s\n' 'printf "%s\n" "pipeline-agent: provider-quota-exhausted retry_after_s=2" > "$d/agerr"; printf 75 > "$d/agrc"' > "$STUB_DIR/hook.developer.1"
+printf '%s\n' 'rm -f "$d/agerr" "$d/agrc"; cp "$d/agent.stdin" "$d/developer.prompt"' > "$STUB_DIR/hook.developer.2"
+printf 'pushed\n' > "$STUB_DIR/message.developer"
+git -C "$SANDBOX" symbolic-ref -q --short HEAD > "$STUB_DIR/pr-head-ref.12"
+cat > "$GS/pipeline-worktree.sh" <<'TALOS_wtstubQ1681xRm4Lp'
+#!/usr/bin/env bash
+[ "$1" = pr-worktree ] && printf '%s\n' "${SANDBOX:?}"
+[ "$1" != handoff ] || exit 1
+exit 0
+TALOS_wtstubQ1681xRm4Lp
+export SANDBOX
+run --wait-retry
+assert_eq "agent reviewer agent developer agent developer" "$(journal | grep '^agent ' | tr '\n' ' ' | sed 's/ $//')" "AC1 a fix round that hit the limit dispatches the developer again, no review stage" "$(cat "$ERR")"
+assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "the-fix-round-1681" "AC1 the second developer round carries the findings"
+
 # AC2 a providers.json mark that is down at run start: sleep on it, then dispatch.
 fx "$VAL" "$VAL"
 mkdir -p "$SANDBOX/.talos"
