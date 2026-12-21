@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # test-next-review-before-fix.sh -- every needed review runs on the current head
-# before a fix round starts (#1673).
+# before a developer fix round starts (#1673). The check is in `gate fix-round`,
+# the one place a fix round starts; `next` routes a blocked PR as it always did.
 #   AC1  blocked PR, security FINDINGS on head B, adversarial FINDINGS on an older head A:
-#        `next --issue` dispatches adversarial and records no attempt
-#   AC2  the same PR, adversarial has no verdict at all: the same answer
-#   AC3  every needed role has a verdict on B, one FINDINGS: the fix round, as today
+#        the run dispatches adversarial before any attempt is recorded, and the fix
+#        round's briefing holds both roles' findings
+#   AC2  the same PR, adversarial has no verdict at all: the same order
+#   AC3  every needed role has a verdict on B, one FINDINGS: the fix round, no review
 #   AC4  an adversarial `talos:reviewed sha=B` from an untrusted author is no verdict on B
-#   AC5  pipeline:needs-owner on the PR: answered as today, no review dispatched
+#   AC5  a PR halted with a finding on an older head, or waiting on the owner: not restarted
 #   AC6  a review dispatch that exits agent-failed records no attempt
 # AC7 is prose (docs/reference.md, CHANGELOG.md).
-# The fixture is tests/talos-run-sections.sh: the real collect, `next` and `run` over
-# stubbed vcs verbs and agent. `check-approval-sha` is the REAL reader (gh stub), so the
-# verdict markers and the trusted-author rule are the shipped ones.
+# The fixture is tests/talos-run-sections.sh: the real collect, `next`, `gate` and `run`
+# over stubbed vcs verbs and agent. `check-approval-sha` is the REAL reader (gh stub), so
+# the verdict markers and the trusted-author rule are the shipped ones.
 set -u
 . "$(dirname "$0")/helpers.sh"
 TALOS_RUN_PART=1673 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
@@ -50,6 +52,9 @@ fixture() {
   printf '{"number": 9, "title": "t", "labels": [%s], "body": "body", "state": "open"}' "$BLOCKED" > "$STUB_DIR/view-issue.9"
   printf '{"number": 12, "headRefName": "fix/issue-9-x", "baseRefName": "main", "labels": [%s%s], "state": "open"}' "$BLOCKED" "$1" > "$STUB_DIR/view-pr.12"
   printf 'stage=security count=1 total=3 key=security-%s\n' "$HEAD_A" > "$STUB_DIR/read-attempt.9"
+  printf 'https://github.com/acme/widget/pull/12\nfixed it\n' > "$STUB_DIR/message.developer"
+  printf 'FINDINGS: 1 blocking (the-late-adversarial-finding)\n' > "$STUB_DIR/message.adversarial"
+  printf 'cp "$d/agent.stdin" "$d/developer.prompt"\n' > "$STUB_DIR/hook.developer.1"
 }
 # cm <role> <ok|findings> <sha> [author]: one thread comment, as the stage posts it.
 cm() {
@@ -59,46 +64,62 @@ m = "<!-- talos:approval sha=%s role=%s -->" % (s, r) if k == "ok" else "<!-- ta
 v = "APPROVED" if k == "ok" else "FINDINGS — 1 blocking: x"
 print(json.dumps({"author": {"login": sys.argv[4] if len(sys.argv) > 4 else "bot"}, "body": "**Agent:** %s (talos)\n\n**%s:** %s\n\n%s" % (r, r.title(), v, m)}))' "$@"
 }
+# A stage comment that is not a review: it ends the findings before it.
+other() { python3 -I -c 'import json, sys; print(json.dumps({"author": {"login": "bot"}, "body": "**Agent:** %s (talos)\n\n%s" % (sys.argv[1], sys.argv[2])}))' "$@"; }
 thread() {
   printf '[%s]' "$(paste -sd, -)" > "$LEG/comments.json"
   printf '{"comments": %s}' "$(cat "$LEG/comments.json")" > "$STUB_DIR/read-comments.12"
 }
 nx() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" next --issue 9 </dev/null 2>"$ERR")"; grep -E '^(action|stop)' <<<"$OUT" | sed 's/ ref=.*//'; }
 run_issue() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; }
-DISPATCH="action=dispatch stage=adversarial pr=12 issue=9"
+order() { grep -oE '^agent [a-z]+$|record-attempt 9 [a-z]+ --pr 12' "$STUB_DIR/journal" | sed 's/^vcs //' | tr '\n' '>' | sed 's/>$//'; }
+ADV_FIRST="agent adversarial>record-attempt 9 security --pr 12>agent developer"
 
 # ── AC1: security FINDINGS on B, adversarial FINDINGS on the older head A ──────
 fixture ""
-{ cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; cm adversarial findings "$HEAD_A"; } | thread
-assert_eq "$DISPATCH" "$(nx)" "AC1 adversarial's newest verdict is on an older head: next dispatches adversarial" "$(cat "$ERR")"
-assert_eq "0" "$(jc 'record-attempt')" "AC1 next records no attempt"
+{ cm adversarial findings "$HEAD_A"; other developer "fixed the first findings"; cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; } | thread
+run_issue
+assert_eq "$ADV_FIRST" "$(order)" "AC1 adversarial reviews head B before the attempt is recorded and the developer runs" "$(cat "$ERR")"
+assert_eq "1" "$(jc 'record-attempt')" "AC1 the review pass records no attempt: one is recorded, for the round" "$(cat "$ERR")"
+PROMPT="$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)"
+assert_contains "$PROMPT" "security findings:" "AC1 the fix round's briefing holds security's finding" "$(cat "$ERR")"
+assert_contains "$PROMPT" "the-late-adversarial-finding" "AC1 and the finding of the review that ran late"
+assert_eq "action=wait reason=blocked" "$(nx)" "AC1 next routes the blocked PR as it always did"
 
 # ── AC2: adversarial has no verdict at all ──────────────────────────────────────
+fixture ""
 { cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; } | thread
-assert_eq "$DISPATCH" "$(nx)" "AC2 no adversarial verdict: next dispatches adversarial" "$(cat "$ERR")"
-assert_eq "0" "$(jc 'record-attempt')" "AC2 next records no attempt"
+run_issue
+assert_eq "$ADV_FIRST" "$(order)" "AC2 no adversarial verdict: the same order" "$(cat "$ERR")"
 
 # ── AC3: every needed role has a verdict on B, one FINDINGS: the fix round ──────
+fixture ""
 { cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; cm adversarial ok "$HEAD_B"; } | thread
-assert_eq "action=wait reason=blocked" "$(nx)" "AC3 every verdict is on the head: next answers the block, as before" "$(cat "$ERR")"
-printf 'https://github.com/acme/widget/pull/12\nfixed it\n' > "$STUB_DIR/message.developer"
 run_issue
-assert_eq "1" "$(jc 'record-attempt 9 security --pr 12')" "AC3 the run takes the fix round: the attempt is recorded once" "$(cat "$ERR")"
-assert_eq "1" "$(jc '^agent developer$')" "AC3 the developer is dispatched" "$(cat "$ERR")"
+assert_eq "record-attempt 9 security --pr 12>agent developer" "$(order)" "AC3 no review runs: the attempt, then the developer" "$(cat "$ERR")"
+assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "security findings:" "AC3 the briefing holds the finding" "$(cat "$ERR")"
 
-# ── AC4: a talos:reviewed marker from an author outside the trusted set ─────────
+# ── AC4: a verdict from an author outside the trusted set is none ───────────────
 fixture ""
 { cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; cm adversarial ok "$HEAD_B" mallory; } | thread
-assert_eq "$DISPATCH" "$(nx)" "AC4 an untrusted author's marker is no verdict: next dispatches adversarial" "$(cat "$ERR")"
-{ cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; cm adversarial findings "$HEAD_B" mallory; } | thread
-assert_eq "$DISPATCH" "$(nx)" "AC4 nor is a talos:reviewed marker from that author" "$(cat "$ERR")"
-
-# ── AC5: pipeline:needs-owner holds the PR as it does today ─────────────────────
-fixture ', {"name": "pipeline:needs-owner"}'
-{ cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; } | thread
-assert_eq "0" "$(nx | grep -c 'action=dispatch')" "AC5 a PR waiting on the owner dispatches no review" "$(cat "$ERR")"
 run_issue
-assert_eq "0" "$(jc '^agent ')" "AC5 and no agent runs" "$(cat "$ERR")"
+assert_eq "$ADV_FIRST" "$(order)" "AC4 an untrusted author's approval marker is no verdict on B" "$(cat "$ERR")"
+fixture ""
+{ cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; cm adversarial findings "$HEAD_B" mallory; } | thread
+run_issue
+assert_eq "$ADV_FIRST" "$(order)" "AC4 nor is a talos:reviewed marker from that author" "$(cat "$ERR")"
+
+# ── AC5: a halted PR, a PR waiting on the owner: routed as on main, no review ───
+fixture ""
+{ cm reviewer ok "$HEAD_A"; cm security findings "$HEAD_A"; other qa "FAIL: the suite broke"; } | thread
+assert_eq "action=wait reason=blocked" "$(nx)" "AC5 a halted PR whose finding is on an older head: next answers the block" "$(cat "$ERR")"
+run_issue
+assert_eq "0" "$(jc '^agent |record-attempt')" "AC5 and the run dispatches no review and records no attempt" "$(cat "$ERR")"
+fixture ', {"name": "pipeline:needs-owner"}'
+{ cm reviewer ok "$HEAD_A"; cm security findings "$HEAD_A"; } | thread
+assert_eq "action=wait reason=owner" "$(nx)" "AC5 a PR waiting on the owner: next answers as before" "$(cat "$ERR")"
+run_issue
+assert_eq "0" "$(jc '^agent |record-attempt')" "AC5 and the run dispatches no review" "$(cat "$ERR")"
 
 # ── AC6: a review dispatch that exits agent-failed records no attempt ───────────
 fixture ""
