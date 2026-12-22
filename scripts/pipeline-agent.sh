@@ -125,8 +125,8 @@
 #       agents.provider_down_s seconds.
 #   --down-rows
 #       (#539) one name<TAB>down_until<TAB>reason line per runner currently down,
-#       from the same providers.json reader; pipeline-config.sh uses it to skip
-#       a profile whose runner is down.
+#       from providers.json. With --profiles, return profile-specific and
+#       runner-wide marks for pipeline-config.sh instead of bare-runner marks.
 #
 # Config keys (talos.pipeline.json via pipeline-config.sh):
 #   agents.runner       claude (default) | pi | codex | gemini | antigravity | custom
@@ -230,9 +230,9 @@
 #   agents.roles.<role>.fallback  per-role override, role-first like runner.
 #   agents.provider_down_s        seconds a provider stays marked down in
 #                       .talos/providers.json (60-86400, default 900).
-#                       Unset fallback = no chain: output, stderr and exit code
-#                       are exactly the runner's, and providers.json is never
-#                       touched. With a chain, stdout is buffered per attempt
+#                       Automatic marks are specific to the profile and runner;
+#                       --mark-down applies across profiles. Without a chain only
+#                       quota can trigger a retry. Stdout is buffered per attempt
 #                       and only the final attempt's reaches the caller.
 #   Exit codes with a chain: 75 from any runner is a provider error
 #   (EX_TEMPFAIL, the contract for a custom runner_cmd); 69 (EX_UNAVAILABLE)
@@ -243,7 +243,8 @@
 #   runner that ran down as `provider-quota` until the reset the quota
 #   message names (`resets <H|H:MM><am|pm>`, else 900 s) and ends with one
 #   stderr line `pipeline-agent: provider-quota-exhausted retry_after_s=<s>`;
-#   `talos.sh run` turns that into a wait, not a stop.
+#   `talos.sh run` turns that into a wait, not a stop. A write-guard refusal
+#   always ends the stage instead, including when no fallback was configured.
 #   agents.stage_timeout_s        (#540) wall-clock bound in seconds (integer
 #                       60-86400) on each runner attempt; unset (the default) =
 #                       no timeout and no behaviour change.
@@ -728,7 +729,7 @@ _fallback_chain() {
   _active="$(cfg_src profile)"
   while IFS= read -r _e; do
     [ -n "$_e" ] || continue
-    if [ "$_e" = "$_primary" ]; then
+    if [ "$_e" = "$_primary" ] && [ -z "$(cfg_prof "$_e" usable)" ]; then
       echo "pipeline-agent: agents.fallback lists the primary runner '$_primary' (role=$_role) -- dropped" >&2
     elif [ -n "$_active" ] && [ "$_e" = "$_active" ]; then
       echo "pipeline-agent: agents.fallback lists the active profile '$_active' (role=$_role) -- dropped" >&2
@@ -1252,7 +1253,7 @@ _keep_failed() {
 }
 
 # ── Provider down-tracking (#418) ─────────────────────────────────────────────
-# .talos/providers.json: {"<runner>": {"down_until", "reason", "since"}}, in the
+# .talos/providers.json: {key: {"down_until", "reason", "since"}}, in the
 # repository's common git directory's parent (like pipeline-events.sh path), so a
 # worktree and the main checkout share it. Bookkeeping never blocks a stage: a
 # missing repo, an unreadable or corrupt file reads as "nothing is down" with one
@@ -1279,14 +1280,16 @@ _prov_path() {
 # tests/test-runner-failover.sh pins it to TALOS_RUNNERS.
 _RUNNER_IDS="claude pi codex gemini antigravity custom"
 
-# _prov_down <file> [rows]: one runner name per line for every unexpired entry;
-# with `rows`, name<TAB>down_until<TAB>reason (reason cut to [A-Za-z0-9:._-]{0,60})
-# for --down-rows, the one reader pipeline-config.sh asks (#539).
+# Automatic marks apply to one connection: profile:<name>:<runner>, or
+# bare:<runner> (stored under the original runner key with scope=bare).
+# Unscoped runner keys from --mark-down and older installs apply to both.
+# _prov_down <file> [rows|profiles]: internal keys for the chain, or the
+# name<TAB>down_until<TAB>reason rows for bare runners or profile selection.
 _prov_down() {
   [ -f "$1" ] || return 0
   python3 -I - "$1" "$_RUNNER_IDS" "${2:-}" <<'PYEOF'
-import datetime, json, sys
-path = sys.argv[1]
+import datetime, json, re, sys
+path, mode = sys.argv[1], sys.argv[3]
 try:
     with open(path) as f:
         data = json.load(f)
@@ -1302,16 +1305,27 @@ for name, ent in data.items():
         until = datetime.datetime.strptime(ent["down_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
     except Exception:
         continue
-    if name in known and until > now:
-        if len(sys.argv) > 3 and sys.argv[3] == "rows":
-            why = "".join(c if c.isascii() and (c.isalnum() or c in ":._-") else "_" for c in str(ent.get("reason", "")))[:60]
-            print("%s\t%s\t%s" % (name, ent["down_until"], why))
-        else:
-            print(name)
+    if until <= now:
+        continue
+    if name in known:
+        if ent.get("scope") == "bare":
+            if mode == "profiles":
+                continue
+            if not mode:
+                name = "bare:" + name
+    else:
+        profile = re.fullmatch(r"profile:[A-Za-z0-9][A-Za-z0-9_-]{0,31}:([a-z]+)", name)
+        if mode == "rows" or not profile or profile[1] not in known:
+            continue
+    if mode:
+        why = "".join(c if c.isascii() and (c.isalnum() or c in ":._-") else "_" for c in str(ent.get("reason", "")))[:60]
+        print("%s\t%s\t%s" % (name, ent["down_until"], why))
+    else:
+        print(name)
 PYEOF
 }
 
-# _prov_write <file> <runner> <reason> <seconds>: read-modify-write; expired
+# _prov_write <file> <key> <reason> <seconds>: read-modify-write; expired
 # entries are pruned. Run under with_lock by _prov_mark_down.
 _prov_write() {
   python3 -I - "$1" "$2" "$3" "$4" <<'PYEOF'
@@ -1335,11 +1349,15 @@ for name, ent in data.items():
     except Exception:
         pass
 reason = "".join(c for c in reason if 32 <= ord(c) != 127)[:200]
-keep[runner] = {
+mark = {
     "down_until": (now + datetime.timedelta(seconds=int(secs))).strftime(fmt),
     "reason": reason,
     "since": now.strftime(fmt),
 }
+if runner.startswith("bare:"):
+    runner = runner[5:]
+    mark["scope"] = "bare"
+keep[runner] = mark
 tmp = "%s.tmp.%d" % (path, os.getpid())
 with open(tmp, "w") as f:
     json.dump(keep, f, indent=1, sort_keys=True)
@@ -1348,7 +1366,7 @@ os.replace(tmp, path)
 PYEOF
 }
 
-# _prov_mark_down <runner> <class:detail> [secs]: record the runner as down.
+# _prov_mark_down <key> <class:detail> [secs]: record the connection as down.
 # [secs] overrides agents.provider_down_s (#1207: a provider-quota mark lives
 # until the parsed reset time, not the generic TTL); unchanged when absent.
 _prov_mark_down() {
@@ -1427,7 +1445,7 @@ if [ "${1:-}" = "--down-rows" ]; then
     fi
     exit "$_DR_RC"
   }
-  _prov_down "$_DR_FILE" rows
+  if [ "${2:-}" = --profiles ]; then _prov_down "$_DR_FILE" profiles; else _prov_down "$_DR_FILE" rows; fi
   exit
 fi
 
@@ -2383,15 +2401,13 @@ EOF
 # An inherited export of a name the key passes through would export the key:
 # _CR_KEY, and the globals pipeline-secrets.sh parses the file into.
 unset _CR_KEY _TS_VAL _TS_V _TS_K
-_CR_KEY="" _CR_POOL="" _CR_LOADED=""
+_CR_POOL=""
 _cr_load() {
-  [ -z "$_CR_LOADED" ] || return 0
-  _CR_LOADED=1
-  # #1214: a role that borrows another profile's connection borrows the answer
-  # to "who pays for it" with it — claude_api_credits has no per-role key, so
-  # the referenced profile's resolved value decides, not the active one's.
-  if [ -n "${_ROLE_REF:-}" ]; then
-    [ "$(cfg_prof "$_ROLE_REF" claude_api_credits)" = "true" ] || return 0
+  # #1214: the profile providing this connection decides who pays. A second
+  # Claude profile may be a different endpoint; never reuse the first key.
+  local _profile="${_E_PROFILE:-$_ROLE_REF}"
+  if [ -n "$_profile" ]; then
+    [ "$(cfg_prof "$_profile" claude_api_credits)" = "true" ] || return 0
   else
     [ "$(cfg agents.claude_api_credits)" = "true" ] || return 0
   fi
@@ -2602,6 +2618,8 @@ esac
 # role profiles forbid it). Any other writer to refs/remotes (a parallel
 # `git fetch`) reads as a push: the failover is refused, never forced.
 _FO_FINAL="" _FO_PRIMARY="$RUNNER" _FO_CMD="" _FO_MODEL_NOW="" _FO_MODEL_SET=""
+_FO_PROFILE="${_ROLE_REF:-$(cfg_src profile)}"
+if [ -n "$_FO_PROFILE" ]; then _FO_HEALTH="profile:$_FO_PROFILE:$RUNNER"; else _FO_HEALTH="bare:$RUNNER"; fi
 _fo_event() {  # <from> <to> <reason>
   [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
   bash "$SCRIPT_DIR/pipeline-hooks.sh" post_stage failover orchestrator "$TALOS_ISSUE_NUMBER" \
@@ -2615,7 +2633,7 @@ _fo_switch() {
 # (a name that is both is the profile). _fo_entry <entry> sets _E_PROFILE (empty
 # for a bare runner) and _E_RUNNER (the runner id the attempt runs on: the
 # profile's, role override first).
-_E_PROFILE="" _E_RUNNER=""
+_E_PROFILE="" _E_RUNNER="" _E_HEALTH=""
 _pf_role() {  # <profile> <key>: profile.<p>.roles.<ROLE>.<key>, else profile.<p>.<key>
   local _v
   _v="$(cfg_prof "$1" "roles.$ROLE.$2")"
@@ -2623,10 +2641,16 @@ _pf_role() {  # <profile> <key>: profile.<p>.roles.<ROLE>.<key>, else profile.<p
   printf '%s' "$_v"
 }
 _fo_entry() {
-  _E_PROFILE=""; _E_RUNNER="$1"
-  if [ -n "$(cfg_prof "$1" usable)" ]; then
+  _E_PROFILE=""; _E_RUNNER="${1:-$RUNNER}"
+  if [ -z "$1" ]; then
+    # Empty entry = primary, even when a fallback profile has the runner's name.
+    _E_HEALTH="$_FO_HEALTH"
+  elif [ -n "$(cfg_prof "$1" usable)" ]; then
     _E_PROFILE="$1"
     _E_RUNNER="$(_pf_role "$1" runner)"
+    _E_HEALTH="profile:$_E_PROFILE:$_E_RUNNER"
+  else
+    _E_HEALTH="bare:$_E_RUNNER"
   fi
 }
 # _fo_skip <entry>: for a profile entry, why it cannot be attempted here (the
@@ -2695,27 +2719,29 @@ _fo_checkpoint() {
   return 0
 }
 # _fo_wrote <runner> <journal emptied: true|false> <refs/remotes before>: the
-# write guard above, for the attempt that just ended. 0, with the one
-# talos:failover-refused line on stderr, when it wrote or cannot be shown not to
-# have; 1 when it wrote nothing.
+# write guard above. A refusal overrides the provider classification too:
+# leaving provider:quota here would tell the driver to rerun the stage later.
 _fo_wrote() {
-  local _verbs
+  local _verbs _reason
   # Fail closed: a journal that could not be emptied, was deleted, or cannot be
   # read means "unknown", never "no writes" -- no rerun.
   if [ "$2" != true ] || [ ! -f "$TALOS_WRITE_LOG" ] || ! _verbs="$(sort -u "$TALOS_WRITE_LOG" 2>/dev/null)"; then
-    echo "talos:failover-refused role=$ROLE runner=$1 reason=write-log-unreadable" >&2
-    return 0
+    _reason=write-log-unreadable
+  else
+    _verbs="$(paste -sd, - <<<"$_verbs")"
+    if [ "$3" != "$(git for-each-ref refs/remotes 2>/dev/null)" ]; then
+      _verbs="${_verbs:+$_verbs,}push"
+    fi
+    [ -n "$_verbs" ] || return 1
+    _reason="wrote:$_verbs"
   fi
-  _verbs="$(paste -sd, - <<<"$_verbs")"
-  if [ "$3" != "$(git for-each-ref refs/remotes 2>/dev/null)" ]; then
-    _verbs="${_verbs:+$_verbs,}push"
-  fi
-  [ -n "$_verbs" ] || return 1
-  echo "talos:failover-refused role=$ROLE runner=$1 reason=wrote:$_verbs" >&2
+  RC=69 CLASS=refused CLASS_DETAIL=""
+  echo "talos:failover-refused role=$ROLE runner=$1 reason=$_reason" >&2
 }
 
-# _run_stage <runner> (#616): _run_runner, with the API credits switch around a
-# built-in claude attempt. Credits off or another runner: exactly _run_runner.
+# _run_stage <runner> [chain journal emptied] (#616): _run_runner, with the API credits switch around a
+# built-in claude attempt. Without a chain, guard even a single Claude pool:
+# a quota wait is itself a request to retry.
 # Credits on: the attempt runs with the key, buffered like a chain attempt so it
 # can be classified. Only a `provider` / `quota` exit (the pool is exhausted)
 # that wrote nothing is rerun, once, on the plan login: same prompt, same
@@ -2731,7 +2757,7 @@ _fo_wrote() {
 # rerun leaves CLASS=refused, which no chain fails over on.
 _CR_OUT="" _CR_ERR="" _CR_WL="" _CR_TRAP="" _CR_CLASSIFIED=""
 _run_stage() {
-  local _snap _wl_ok=true
+  local _snap _wl_ok="${2:-true}" _CR_KEY=""
   _CR_POOL="" _CR_CLASSIFIED=""
   [ "$1" != "claude" ] || _cr_load
   # #1677: a claude stage with no chain is buffered and classified too, key or
@@ -2743,8 +2769,8 @@ _run_stage() {
   # A chain exports its own write journal; without one the stage gets its own.
   _CR_WL=""
   _CR_OUT="$(mktemp "${TMPDIR:-/tmp}/talos-cr-out.XXXXXX")" && _CR_ERR="$(mktemp "${TMPDIR:-/tmp}/talos-cr-err.XXXXXX")" \
-    && { [ "${#CHAIN[@]}" -gt 0 ] || [ -z "$_CR_KEY" ] || _CR_WL="$(mktemp "${TMPDIR:-/tmp}/talos-cr-wr.XXXXXX")"; } || {
-    echo "pipeline-agent: API credits: cannot create temp files (mktemp)" >&2
+    && { [ "${#CHAIN[@]}" -gt 0 ] || _CR_WL="$(mktemp "${TMPDIR:-/tmp}/talos-cr-wr.XXXXXX")"; } || {
+    echo "pipeline-agent: claude: cannot create temp files (mktemp)" >&2
     RC=1; return
   }
   if [ -z "$_CR_TRAP" ]; then
@@ -2760,44 +2786,34 @@ _run_stage() {
   fi
   # `local` ends the stage's own journal with the stage, so no hook inherits it.
   [ -z "$_CR_WL" ] || local -x TALOS_WRITE_LOG="$_CR_WL"
-  [ -z "$_CR_KEY" ] || : >"$TALOS_WRITE_LOG" 2>/dev/null || _wl_ok=false
   _snap="$(git for-each-ref refs/remotes 2>/dev/null)"
   _CR_CLASSIFIED=1
   [ -z "$_CR_KEY" ] || _CR_POOL=api
   _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR"
   _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
-  if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ]; then
+  cat "$_CR_ERR" >&2
+  if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ] && [ -n "$_CR_KEY" ] && ! _fo_wrote claude "$_wl_ok" "$_snap"; then
+    _usage_marker claude
+    _fo_switch claude:api claude:plan "provider:quota"
+    _attempt_flush
+    _CR_POOL=plan
+    _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR"
+    _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
+    cat "$_CR_ERR" >&2
+  fi
+  # The chain guards its own final attempt. Only the last pool's reset applies.
+  if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ] && { [ -z "$_CR_WL" ] || ! _fo_wrote claude "$_wl_ok" "$_snap"; }; then
     _QUOTA_RESET_S="$(_quota_reset_s "$_CR_ERR" "$_CR_OUT")"
   fi
-  cat "$_CR_ERR" >&2
-  if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ] && [ -n "$_CR_KEY" ]; then
-    if _fo_wrote claude "$_wl_ok" "$_snap"; then
-      RC=69 CLASS="refused" CLASS_DETAIL=""
-      : >"$_CR_OUT"
-    else
-      _usage_marker claude
-      _fo_switch claude:api claude:plan "provider:quota"
-      _attempt_flush
-      _CR_POOL=plan
-      _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR"
-      _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
-      # The rerun's own message wins: it is the pool that ends exhausted.
-      if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ]; then
-        _QUOTA_RESET_S="$(_quota_reset_s "$_CR_ERR" "$_CR_OUT")"
-      fi
-      cat "$_CR_ERR" >&2
-    fi
-  fi
   _keep_failed claude "$_CR_ERR" "$_CR_OUT"
-  cat "$_CR_OUT"
+  [ "$CLASS" = refused ] || cat "$_CR_OUT"
   rm -f "$_CR_OUT" "$_CR_ERR" ${_CR_WL:+"$_CR_WL"}
 }
 
 _run_chain() {
-  local _order _cands=() _down _r _i _n _nxt _snap _why _reasons="" _chain_txt _wl_ok _skip _prun
-  _order=("$RUNNER" "${CHAIN[@]}")
+  local _cands=() _down _r _i _n _nxt _snap _why _reasons="" _chain_txt _wl_ok _skip
   _FO_TMO0="$_STAGE_TMO"; _FO_EFFORT0="$TALOS_EFFORT"
-  _chain_txt="$(printf '%s,' "${_order[@]}")"; _chain_txt="${_chain_txt%,}"
+  _chain_txt="$(printf '%s,' "$RUNNER" "${CHAIN[@]}")"; _chain_txt="${_chain_txt%,}"
   _FO_OUT="$(mktemp "${TMPDIR:-/tmp}/talos-fo-out.XXXXXX")" && _FO_ERR="$(mktemp "${TMPDIR:-/tmp}/talos-fo-err.XXXXXX")" \
     && TALOS_WRITE_LOG="$(mktemp "${TMPDIR:-/tmp}/talos-fo-wr.XXXXXX")" || {
     echo "pipeline-agent: failover: cannot create temp files (mktemp)" >&2
@@ -2811,17 +2827,16 @@ _run_chain() {
   fi
   _FO_PROV="$(_prov_path)" || { echo "pipeline-agent: [warn] not in a git repository -- provider down-tracking unavailable" >&2; _FO_PROV=""; }
   _down="$(_prov_down "$_FO_PROV")"
-  for _r in "${_order[@]}"; do
-    _prun="$_r"
-    if [ "$_r" != "$_FO_PRIMARY" ]; then _fo_entry "$_r"; _prun="$_E_RUNNER"; fi
-    if grep -Fxq -- "$_prun" <<<"$_down"; then
-      _reasons="$_reasons $_r:down-cached"
+  for _r in "" "${CHAIN[@]}"; do
+    _fo_entry "$_r"
+    if [ -n "$_down" ] && grep -Fxq -e "$_E_RUNNER" -e "$_E_HEALTH" <<<"$_down"; then
+      _reasons="$_reasons ${_r:-$RUNNER}:down-cached"
     else
       _cands+=("$_r")
     fi
   done
   _n="${#_cands[@]}"
-  if [ "$_n" -gt 0 ] && [ "${_cands[0]}" != "$RUNNER" ]; then
+  if [ "$_n" -gt 0 ] && [ -n "${_cands[0]}" ]; then
     _fo_switch "$RUNNER" "${_cands[0]}" "down-cached"
   fi
   _i=0
@@ -2829,10 +2844,10 @@ _run_chain() {
     _r="${_cands[$_i]}"
     _nxt=""; [ $((_i + 1)) -lt "$_n" ] && _nxt="${_cands[$((_i + 1))]}"
     _i=$((_i + 1))
-    if [ "$_r" = "$_FO_PRIMARY" ]; then
-      _E_PROFILE=""; _E_RUNNER="$RUNNER"
+    _fo_entry "$_r"
+    if [ -z "$_r" ]; then
+      _r="$RUNNER"
     else
-      _fo_entry "$_r"
       _skip=""
       if [ -n "$_E_PROFILE" ]; then
         _skip="$(_fo_skip "$_r")"
@@ -2855,23 +2870,16 @@ _run_chain() {
     _wl_ok=true
     : >"$TALOS_WRITE_LOG" 2>/dev/null || _wl_ok=false
     _snap="$(git for-each-ref refs/remotes 2>/dev/null)"
-    _FO_FINAL="$_E_RUNNER"
+    _FO_FINAL="$_E_RUNNER" _FO_HEALTH="$_E_HEALTH"
     _attempt_flush
     _FO_MODEL_SET=1
-    _run_stage "$_E_RUNNER" >"$_FO_OUT" 2>"$_FO_ERR"
+    _run_stage "$_E_RUNNER" "$_wl_ok" >"$_FO_OUT" 2>"$_FO_ERR"
     # The classifier reads what _run_runner printed: for claude in JSON mode that
     # is the extracted message text, so its line-anchored patterns still match.
     # (#616: an attempt with API credits on was already classified by _run_stage.)
     if [ -z "$_CR_CLASSIFIED" ]; then
       _classify_exit "$_E_RUNNER" "$RC" "$_FO_ERR" "$_FO_OUT"
       _keep_failed "$_E_RUNNER" "$_FO_ERR" "$_FO_OUT"
-    fi
-    # #1207: remember what this quota attempt's message named, while its
-    # buffered output still exists (a credits attempt was classified inside
-    # _run_stage, whose own files are gone; _FO_ERR/_FO_OUT carry the same
-    # text, so the last quota attempt in the chain wins).
-    if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ]; then
-      _QUOTA_RESET_S="$(_quota_reset_s "$_FO_ERR" "$_FO_OUT")"
     fi
     cat "$_FO_ERR" >&2
     _usage_marker "$_E_RUNNER"
@@ -2880,10 +2888,10 @@ _run_chain() {
       return
     fi
     _why="provider:$CLASS_DETAIL"
-    _prov_mark_down "$_E_RUNNER" "$_why"
-    if _fo_wrote "$_r" "$_wl_ok" "$_snap"; then
-      RC=69
-      return
+    _prov_mark_down "$_FO_HEALTH" "$_why"
+    if _fo_wrote "$_r" "$_wl_ok" "$_snap"; then return; fi
+    if [ "$CLASS_DETAIL" = quota ] && [ -z "$_CR_CLASSIFIED" ]; then
+      _QUOTA_RESET_S="$(_quota_reset_s "$_FO_ERR" "$_FO_OUT")"
     fi
     _reasons="$_reasons $_r:$_why"
     _fo_checkpoint
@@ -3017,7 +3025,7 @@ fi
 # 78 config-mutated stop is not a quota ending, whatever was classified.
 if [ "$RC" -ne 0 ] && [ "$RC" -ne 78 ] && [ "$CLASS" = "provider" ] && [ "$CLASS_DETAIL" = "quota" ]; then
   _PQ_S="${_QUOTA_RESET_S:-900}"
-  _prov_mark_down "${_FO_FINAL:-$_FO_PRIMARY}" "provider-quota" "$_PQ_S"
+  _prov_mark_down "$_FO_HEALTH" "provider-quota" "$_PQ_S"
   echo "pipeline-agent: provider-quota-exhausted retry_after_s=$_PQ_S" >&2
 fi
 exit "$RC"

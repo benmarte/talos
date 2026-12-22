@@ -483,6 +483,42 @@ mark_down claude 600 provider:quota >/dev/null
 mark_down pi 600 provider:overloaded >/dev/null
 assert_eq "ollama" "$(dump_get sources.profile)" "down: a down fallback is passed over for the next usable profile"
 assert_eq "2" "$(dump_get sources.profile_skipped | awk 'END { print NR }')" "down: both passed-over profiles are listed"
+# Two profiles using one CLI have independent health, both in the chain and
+# at the next config load. A manual runner-wide mark still covers both.
+reset
+set_cfg "{\"agents\": {\"profile\": \"first\", \"fallback\": [\"second\", \"pi\"], \"profiles\": {
+  \"first\": {\"runner\": \"custom\", \"runner_cmd\": \"exit 75\"},
+  \"second\": {\"runner\": \"custom\", \"runner_cmd\": \"$CUSTOM\", \"model\": \"healthy\"},
+  \"pi\": {\"runner\": \"pi\"}}}}"
+OUT="$(bash "$AGENT" developer t 2>"$ERR")"
+assert_eq custom-ok "$OUT" "down: a second profile on the same runner can recover the stage"
+assert_eq second "$(dump_get sources.profile)" "down: only the failed profile is skipped at the next config load"
+assert_eq "" "$(bash "$AGENT" --down-rows)" "down: a profile failure does not advertise a runner outage"
+bash "$AGENT" --mark-down custom provider:429
+assert_eq pi "$(dump_get sources.profile)" "down: a manual runner mark skips both profiles"
+
+# Bare-runner failures also leave profiles on that runner usable. A fallback
+# named like the primary runner is still a profile, not a duplicate primary.
+reset
+set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"exit 75\", \"fallback\": [\"custom\", \"pi\"],
+  \"profiles\": {\"custom\": {\"runner_cmd\": \"$CUSTOM\", \"model\": \"healthy\"}}}}"
+for pass_n in 1 2; do
+  OUT="$(bash "$AGENT" developer t 2>"$ERR")"
+  assert_eq custom-ok "$OUT" "down: independent fallback survives the bare runner outage (pass $pass_n)"
+done
+assert_contains "$(cat "$ERR")" "reason=down-cached" "down: only the bare primary was skipped on the second pass"
+
+# A failed *fallback* must not poison a sibling on the next dispatch either.
+reset
+set_cfg "{\"agents\": {\"fallback\": [\"broken\", \"healthy\"], \"profiles\": {
+  \"broken\": {\"runner\": \"custom\", \"runner_cmd\": \"exit 75\"},
+  \"healthy\": {\"runner\": \"custom\", \"runner_cmd\": \"$CUSTOM\"}}}}"
+OUT="$(STUB_CLAUDE_EXIT=75 bash "$AGENT" developer t 2>"$ERR")"
+assert_eq custom-ok "$OUT" "down: the healthy fallback recovers after its sibling fails"
+OUT="$(bash "$AGENT" developer t 2>"$ERR")"
+assert_eq custom-ok "$OUT" "down: the healthy fallback still runs from a warm cache"
+assert_contains "$(cat "$ERR")" "from=claude to=healthy reason=down-cached" "down: both failed connections are skipped"
+
 # No profile configured and no harness: providers.json is never read.
 reset
 set_cfg "$CFG_PLAIN"

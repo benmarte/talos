@@ -200,6 +200,15 @@ for pair in "post_stage hook:$POST_ENV" "fallback runner:$CODEX_ENV" "plan-login
   check_not "AC2 inherited exports: the value is not in the environment of the $what" has_key "$f"
 done
 
+# The fallback can also be Claude, but on a different connection.
+fresh
+set_cfg '{"agents": {"claude_api_credits": true, "fallback": ["gateway"],
+  "profiles": {"gateway": {"runner": "claude", "claude_api_credits": false}}}}'
+export CR_FAIL=keyed CR_FAIL_RC=75
+stage
+assert_eq "file unset" "$(key_state 1) $(key_state 2)" "AC2 an independent Claude fallback never inherits the primary credits key"
+assert_eq 0 "$RC" "AC2 the unkeyed fallback completes the stage"
+
 # ═══ AC3: only the user-level file is a source ══════════════════════════════
 fresh
 set_cfg "$ON"
@@ -357,7 +366,9 @@ assert_eq "" "$(bash "$CONFIG" --dump 2>&1 >/dev/null)" "AC7 no unknown-key warn
 snapshot() {
   mkdir -p "$1"
   cp "$RUNNER_LOG" "$1/argv"
-  grep -v '^_=' "$CR_ENVS/1.env" | LC_ALL=C sort > "$1/env"
+  # Even with credits off a quota wait can retry the stage, so Claude gets
+  # a private journal. Compare its presence and path, not mktemp's suffix.
+  grep -v '^_=' "$CR_ENVS/1.env" | sed '/^TALOS_WRITE_LOG=/s/talos-cr-wr\.......$/talos-cr-wr.XXXXXX/' | LC_ALL=C sort > "$1/env"
   cp "$OUT_F" "$1/out"; cp "$ERR_F" "$1/err"; printf '%s\n' "$RC" > "$1/rc"
   sed 's/"ts": "[^"]*"//' "$EVENTS" > "$1/events"
 }

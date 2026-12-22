@@ -565,7 +565,7 @@ def _drop_secret_shaped(obj, what):
 #             a non-empty runner_cmd). The candidates [profile, ...fallback
 #             entries that name a profile] are walked in order and the first
 #             usable one is active; each one passed over is listed with one
-#             reason. A profile whose runner is marked down in providers.json
+#             reason. A profile whose connection or whole runner is marked down
 #             (until its down_until) is passed over too: `provider-down
 #             until=<ts> reason=<class:detail>`. None usable, or an unknown name, stops the load: one
 #             stderr reason line and exit 4 (not 3, so cfg() can tell a profile
@@ -657,8 +657,8 @@ def _profile_state(eff):
         reason = "runner-custom-has-no-runner_cmd" if runner == "custom" else "runner-%s-not-on-path" % safe
     return mode, runner, cli, reason
 
-def _down_runners():
-    # {runner: (down_until, reason)} for the runners currently marked down. The
+def _down_connections():
+    # {runner or profile:<name>:<runner>: (down_until, reason)}. The
     # one providers.json reader is pipeline-agent.sh's (--down-rows, the failover
     # chain's own), so no second parser lives here: an unreadable or corrupt file
     # reads as nothing down, with that reader's one warning on stderr.
@@ -666,7 +666,7 @@ def _down_runners():
     if not _AGENT_SH or not os.path.isfile(_AGENT_SH):
         return {}
     try:
-        res = subprocess.run(["bash", _AGENT_SH, "--down-rows"], stdout=subprocess.PIPE,
+        res = subprocess.run(["bash", _AGENT_SH, "--down-rows", "--profiles"], stdout=subprocess.PIPE,
                              stdin=subprocess.DEVNULL, timeout=20)
     except Exception:
         res = None
@@ -853,18 +853,20 @@ def _apply_profile(merged):
                            if isinstance(e, str) and e in resolved and e != requested]
     skipped = []
     active = ""
-    # A runner marked down in .talos/providers.json (#418) makes its profile
-    # unusable while the mark lasts. Only worth asking when there is another
+    # A profile failure affects just its connection; explicit runner marks
+    # apply to every profile. Only worth asking when there is another
     # candidate to fall to; if every harness-usable candidate is down the first
     # one is used anyway (the mark is advisory, and a stopped run is worse).
-    down = _down_runners() if len(cands) > 1 else {}
+    down = _down_connections() if len(cands) > 1 else {}
     held = []
     for c in cands:
+        runner = states[c][1]
+        mark = down.get(runner) or down.get("profile:%s:%s" % (c, runner))
         if states[c][3]:
             skipped.append((c, states[c][3]))
-        elif states[c][1] in down:
+        elif mark:
             held.append(c)
-            skipped.append((c, "provider-down until=%s reason=%s" % down[states[c][1]]))
+            skipped.append((c, "provider-down until=%s reason=%s" % mark))
         else:
             active = c
             break

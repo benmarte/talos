@@ -262,4 +262,29 @@ assert_eq "1" "$RC" "AC7 exit 1: an exhausted chain is still a failed run" "$(ca
 assert_eq "stop reason=provider-failed rc=69 role=developer" "$(stop_line)" "AC7 a non-quota chain exhaustion still ends provider-failed" "$(printf '%s\n' "$OUT" | head -n 20)"
 assert_not_contains "$OUT" "reason=provider-quota" "AC7 a non-quota exhaustion is not a quota wait"
 
+# A quota wait retries the stage too. An already-written stage must stop,
+# whether the write happened before failover or on the very last pool.
+for shape in single primary fallback plan; do
+  case "$shape" in
+    single)   fixture '"claude_api_credits": false' ;;
+    primary)  fixture '"fallback": ["pi"]' ;;
+    fallback) fixture '"runner": "pi", "fallback": ["claude"]'; export STUB_PI_EXIT=75 ;;
+    plan)     fixture ;;
+  esac
+  export STUB_CLAUDE_STDERR="$QUOTA_MSG" STUB_CLAUDE_EXIT=1
+  export STUB_CLAUDE_HOOK='echo comment-issue >> "$TALOS_WRITE_LOG"'
+  if [ "$shape" = plan ]; then
+    export STUB_CLAUDE_HOOK='[ -n "${ANTHROPIC_API_KEY:-}" ] || echo comment-issue >> "$TALOS_WRITE_LOG"'
+  fi
+  rn
+  assert_eq "1" "$RC" "$shape: quota after a write fails the run" "$(cat "$ERR")"
+  assert_eq "stop reason=provider-failed rc=69 role=developer" "$(stop_line)" "$shape: no quota wait after a write"
+  assert_contains "$(cat "$ERR")" "talos:failover-refused role=developer runner=claude reason=wrote:comment-issue" "$shape: the driver reports the refusal"
+  assert_not_contains "$(prov_row)" "provider-quota" "$shape: no quota wait on the next run"
+  assert_not_contains "$(journal)" "record-attempt" "$shape: refusal is not a verdict"
+  if [ "$shape" = primary ]; then
+    assert_eq 0 "$(grep -c '^PI ARGS' "$RUNNER_LOG")" "primary: the fallback did not run"
+  fi
+done
+
 finish
