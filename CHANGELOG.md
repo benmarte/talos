@@ -3,6 +3,8 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(bench): export paired measurements and report cost per success including failed trials. Count usage across retries.
+- feat(quality): review local outcomes weekly or at sprint end in Mission Control. Model grading and user timers are separate opt-ins.
 - fix(merge): recheck issue and PR holds separately, serialize local landings and resume interrupted cleanup instead of repeating a merge. Verify queue landings against the tested tree.
 - feat(events): replay judgment writes separately from decisions, including docs re-stamps. Compare two snapshots with `effectiveness --baseline`.
 - perf(ci): share one revision-checked PR test plan across shards. Queue and main builds retain full coverage.

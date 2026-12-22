@@ -237,6 +237,13 @@ verbs:
                                      files=<m>`; no branch or nothing to remove
                                      exits 0 with a message; a refused read or
                                      write exits 1 with the provider's status
+  quality run [--days N] [--dry-run]
+  quality schedule [--weekday fri | --anchor YYYY-MM-DD --every-days N]
+                   [--at HH:MM] [--install]
+  quality due | status | disable    review local outcomes weekly or per sprint;
+                                     run and schedule accept --scorer S --role R
+                                     [--limit N] for optional paid judgments.
+                                     No models or provider calls by default
   score <issue> [--role R] [--scorer S]
                                      run the sampled LLM-as-judge scorers of
                                      scorers/<slug>/ (rubric.md + scorer.json):
@@ -250,7 +257,8 @@ verbs:
                                      --scorer every scorer grading that role
                                      runs. Appends one advisory `scorer` event;
                                      never blocks a merge
-  bench --suite <file>              replay a suite's tasks at pinned commits
+  bench --suite <file> [--measurements <new.jsonl>]
+                                     replay a suite's tasks at pinned commits
                                      under each configuration in throwaway
                                      worktrees and print one tab-separated
                                      comparison table (configuration, task,

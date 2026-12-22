@@ -26,6 +26,7 @@
 #        pipeline-hooks.sh finding_outcome <role> <issue> --pr N --prev-file F --now-file F [--reply-file F]
 #        pipeline-hooks.sh score_event <issue> --pr N --scorer S --label L --score X
 #          [--pass-score P] [--model M] [--runner R] [--stage-profile P] [--rationale R] [--sha S]
+#          [--stage R --quality-batch 32hex [--judge-usage < agent-stderr]]
 #
 # run_end appends one `run_end` event when a `talos.sh run` ends (talos.sh's run
 # exit hook calls it with the stop line as printed). The line's verdict=,
@@ -869,13 +870,15 @@ hand_note() {
   done
   # python3 reads the body straight from stdin, so it never passes through a
   # shell word or an environment variable; json.dumps keeps the line one line.
-  _events_append "$(TALOS_HN_KIND="$kind" TALOS_HN_ISSUE="$issue" TALOS_HN_PR="$pr" TALOS_HN_ROLE="$role" python3 -I -c '
+  _events_append "$(TALOS_HN_KIND="$kind" TALOS_HN_ISSUE="$issue" TALOS_HN_PR="$pr" TALOS_HN_ROLE="$role" \
+    TALOS_HN_REPO="$(_talos_repo)" python3 -I -c '
 import datetime, json, os, sys
 e = os.environ
 text = sys.stdin.buffer.read(4096).decode("utf-8", "replace")
 body = text.encode("utf-8")[:500].decode("utf-8", "ignore")
 note = {
     "event": "hand_note", "role": "orchestrator", "kind": e["TALOS_HN_KIND"],
+    "repo": e["TALOS_HN_REPO"],
     "issue": int(e["TALOS_HN_ISSUE"]) if e["TALOS_HN_ISSUE"] else None,
     "pr": int(e["TALOS_HN_PR"]) if e["TALOS_HN_PR"] else None,
     "body": body or None,
@@ -960,6 +963,7 @@ finding_outcome() {
   done
   [ -n "$pr" ] && [ -n "$prev" ] && [ -n "$now" ] || { _hooks_usage; exit 2; }
   out="$(TALOS_FO_ROLE="$role" TALOS_FO_ISSUE="$issue" TALOS_FO_PR="$pr" \
+    TALOS_FO_REPO="$(_talos_repo)" \
     TALOS_FO_PREV="$prev" TALOS_FO_NOW="$now" TALOS_FO_REPLY="$reply" TALOS_FO_SCRIPTS="$SCRIPT_DIR" python3 -I -c '
 import datetime, json, os, re, sys
 e = os.environ
@@ -995,6 +999,7 @@ for path, cit, text in prev:
         outcome = "unclassified" if path in cited else "fixed"
     print(json.dumps({
         "event": "finding_outcome", "role": "orchestrator", "stage": e["TALOS_FO_ROLE"],
+        "repo": e["TALOS_FO_REPO"],
         "issue": int(e["TALOS_FO_ISSUE"]), "pr": int(e["TALOS_FO_PR"]),
         "finding": cit, "text": text[:200], "outcome": outcome, "note": note or None,
         "cause": cause, "ts": ts,
@@ -1009,12 +1014,14 @@ for path, cit, text in prev:
 # score_event ISSUE --pr N --scorer S --label L --score X [--pass-score P] [--model M]
 #               [--runner R] [--stage-profile P] [--rationale R] [--sha S]: see the header.
 score_event() {
+  local stage="" quality_batch="" judge_usage=""
   local issue="${1:-}" pr="" scorer="" label="" score="" pass_score="" model="" runner="" stage_profile="" rationale="" sha=""
   case "$issue" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
-      --pr|--scorer|--label|--score|--pass-score|--model|--runner|--stage-profile|--rationale|--sha)
+      --judge-usage) judge_usage=1; shift ;;
+      --pr|--scorer|--label|--score|--pass-score|--model|--runner|--stage-profile|--rationale|--sha|--stage|--quality-batch)
         _hooks_need_value "$1" $#
         case "$1" in
           --pr)            case "$2" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac; pr="$2" ;;
@@ -1025,6 +1032,8 @@ score_event() {
           --model)         model="$2" ;;
           --runner)        runner="$2" ;;
           --stage-profile) stage_profile="$2" ;;
+          --stage)         [[ "$2" =~ ^[a-z][a-z0-9_-]*$ ]] || exit 2; stage="$2" ;;
+          --quality-batch) [[ "$2" =~ ^[0-9a-fA-F]{32}$ ]] || exit 2; quality_batch="$2" ;;
           --rationale)     rationale="$2" ;;
           --sha)           sha="$2" ;;
         esac
@@ -1033,15 +1042,20 @@ score_event() {
     esac
   done
   [ -n "$pr" ] && [ -n "$scorer" ] && [ -n "$label" ] && [ -n "$score" ] || { _hooks_usage; exit 2; }
+  if [ -n "$stage$quality_batch$judge_usage" ]; then
+    [ -n "$stage" ] && [ -n "$quality_batch" ] && [[ "$issue" =~ ^[1-9][0-9]*$ && "$pr" =~ ^[1-9][0-9]*$ ]] || exit 2
+    stage_profile="${stage_profile:-unknown}"
+  fi
   local json
   # The score and the threshold are numbers in 0..1: anything else is a usage
   # error (exit 2), never a half-written event.
   json="$(TALOS_SE_ISSUE="$issue" TALOS_SE_PR="$pr" TALOS_SE_SCORER="$scorer" \
     TALOS_SE_LABEL="$label" TALOS_SE_SCORE="$score" TALOS_SE_PASS_SCORE="$pass_score" \
     TALOS_SE_MODEL="$model" TALOS_SE_RUNNER="$runner" TALOS_SE_STAGE_PROFILE="$stage_profile" \
+    TALOS_SE_STAGE="$stage" TALOS_SE_BATCH="$quality_batch" TALOS_SE_USAGE="$judge_usage" \
     TALOS_SE_RATIONALE="$rationale" TALOS_SE_SHA="$sha" TALOS_SE_REPO="$(_talos_repo)" \
     python3 -I -c '
-import datetime, json, os, sys
+import datetime, json, os, re, sys
 e = os.environ
 def unit(name, required):
     raw = (e[name] or "").strip()
@@ -1059,7 +1073,7 @@ def unit(name, required):
 score = unit("TALOS_SE_SCORE", True)
 pass_score = unit("TALOS_SE_PASS_SCORE", False)
 rationale = " ".join(e["TALOS_SE_RATIONALE"].split())[:200]
-print(json.dumps({
+event = {
     "event": "scorer", "role": "orchestrator", "issue": int(e["TALOS_SE_ISSUE"]),
     "pr": int(e["TALOS_SE_PR"]), "repo": e["TALOS_SE_REPO"], "sha": e["TALOS_SE_SHA"] or None,
     "verdict": e["TALOS_SE_LABEL"], "summary": rationale, "details": "",
@@ -1069,12 +1083,39 @@ print(json.dumps({
     "pass": pass_score is not None and score >= pass_score,
     "stage_profile": e["TALOS_SE_STAGE_PROFILE"] or "none",
     "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-}))
+}
+if e["TALOS_SE_BATCH"]:
+    event.update(stage=e["TALOS_SE_STAGE"], quality_batch=e["TALOS_SE_BATCH"])
+if e["TALOS_SE_USAGE"]:
+    # One trusted-format marker per attempt. Never include diagnostics or
+    # silently count unreported usage as zero, including on failover.
+    keys = ("tokens", "input", "output", "cache_write", "cache_read")
+    marker = re.compile(r"talos:usage runner=([a-z]+)" + "".join(
+        " " + k + r"=(null|[0-9]{1,15})" for k in keys))
+    attempts = []
+    for line in sys.stdin:
+        match = marker.fullmatch(line.rstrip("\r\n"))
+        if match:
+            runner, *counts = match.groups()
+            attempts.append(counts)
+    if attempts:
+        if runner != event["runner"]:
+            event.update(runner=runner, model=None)
+        for key, values in zip(keys, zip(*attempts)):
+            if "null" not in values:
+                event["judge_" + key + ("" if key == "tokens" else "_tokens")] = sum(map(int, values))
+print(json.dumps(event))
 ')" || { _hooks_usage; exit 2; }
   _events_append "$json"
 }
 
 VERB="${1:-}"
+if [ "${TALOS_ROLE:-}" = scorer ] && [ "${TALOS_RESULT_READONLY:-}" = 1 ] &&
+   [[ "${TALOS_QUALITY_BATCH:-}" =~ ^[a-fA-F0-9]{32}$ ]]; then
+  # The scheduled judge has one dedicated score receipt. It is not a stage
+  # dispatch and must not trigger project hooks or stage usage accounting.
+  case "$VERB" in pre_dispatch|post_stage) exit 0 ;; esac
+fi
 case "$VERB" in
   stage_start)
     shift

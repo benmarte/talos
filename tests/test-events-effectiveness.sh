@@ -172,6 +172,8 @@ assert g['completions'] == 1 and g['tokens'] == 3 and g['duration_s_p95'] == 1
 assert g['confirmed_defects'] is None and g['retries'] is None
 w = r['comparison']['workloads']
 assert (w['baseline_unmatched_inputs'], w['candidate_unmatched_inputs']) == (5,4)
+assert w['trials']['baseline'] == dict(attempted=21, failed=0, tokens=210, unmetered=0, tokens_per_success=10)
+assert w['trials']['candidate'] == dict(attempted=21, failed=1, tokens=None, unmetered=1, tokens_per_success=None)
 a, b = w['baseline'], w['candidate']
 assert a['completions'] == b['completions'] == 20
 assert (a['duration_s_p50'], b['duration_s_p95']) == (10.5,38)
@@ -190,6 +192,32 @@ for group in json.loads(sys.argv[1])['comparison'].values():
     assert group['baseline']['completions'] == 0 and group['baseline']['tokens'] is None
 PY
 assert_eq 0 "$?" 'identical observations cannot count as independent measurements'
+
+# A candidate that burns most of its tokens failing one input isn't cheaper.
+python3 -I - <<'PY'
+import json
+for name in ('old', 'new', 'all-fail'):
+    with open(name, 'w') as f:
+        for i in (1,2):
+            passed = name == 'old' or (name == 'new' and i == 1)
+            print(json.dumps(dict(event='workload_complete', repo='acme/widget', run_id=name,
+                                  workload_digest=str(i)*64, environment_digest='b'*64, policy_digest='c'*64,
+                                  verdict='PASS' if passed else 'FAIL', tokens=5 if passed else 95)), file=f)
+PY
+for side in new all-fail; do
+  out="$(bash ./pipeline-events.sh effectiveness --file "$side" --baseline old --json)"
+  python3 -I - "$out" "$side" <<'PY'
+import json, sys
+w = json.loads(sys.argv[1])['comparison']['workloads']
+b = w['trials']['candidate']
+assert b['attempted'] == 2 and w['trials']['baseline']['tokens_per_success'] == 5
+if sys.argv[2] == 'new':
+    assert b['failed'] == 1 and b['tokens_per_success'] == 100 and w['candidate']['tokens_per_completion'] == 5
+else:
+    assert b['failed'] == 2 and b['tokens'] == 190 and b['tokens_per_success'] is None
+PY
+  assert_eq 0 "$?" "$side: failed work counts against cost per success without becoming a completion"
+done
 
 # Same input and policy on both sides. The first trial is complete; no
 # contradictory, interrupted or repeated evidence can become a cheap success.

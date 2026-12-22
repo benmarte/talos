@@ -13,7 +13,7 @@
 #   AC7 the Gate verdicts cells follow the verdict mapping, and a conditional
 #       stage with no run is skipped
 #   AC8 observer findings badge the stage node and the issue's lane card
-#   AC9 Quality's average and per-stage rows; the empty state with no scorer
+#   AC9 Quality's report window, advisory scores and empty state
 #   AC10 is prose (the harness has no layout engine): the responsive rules are read
 #       from the stylesheet instead
 #   AC11 the Settings profile cards equal the loader's merged profile names
@@ -547,6 +547,12 @@ reg = {
 json.dump(reg, open(path, "w"), indent=1)
 PY
 
+mkdir -p "$STATE/quality" || exit 1
+cat > "$STATE/quality/latest.json" <<'JSON'
+{"version":1,"repo":"acme/widget","period_end":"2026-12-05T16:00:00+00:00","merged":7,"scores":1,
+ "judging":{"recorded":1,"skipped":2,"failed":3},"detail":"private-report-text"}
+JSON
+
 FLEET="$BOX/fleet.html"
 PROJ="$BOX/project.html"
 GLOB="$BOX/global.html"
@@ -659,6 +665,23 @@ assert_eq "0.700" "$(q "$DASH" quality avg)" "AC9 the gauge averages the scorer 
 assert_eq "qa=0.800 reviewer=0.600" "$(q "$DASH" quality rows)" "AC9 one row per stage with its average"
 assert_eq "scores" "$(q "$DASH_OLD" quality empty)" "AC9 with no scorer events the empty state shows"
 assert_contains "$(q "$DASH_OLD" quality text)" "No scores yet" "AC9 the empty state's text"
+assert_contains "$(q "$DASH_OLD" quality text)" "talos.sh quality run" "AC9 suggest a report before the first score"
+QUALITY="$(q "$DASH" quality text)"
+assert_contains "$QUALITY" "Window ending 2026-12-05" "AC9 the report date is the window end, not today"
+assert_contains "$QUALITY" "7 merged · 1 score" "AC9 report counts are independent of log totals"
+assert_contains "$QUALITY" "1 recorded · 2 skipped · 3 failed" "AC9 disclose incomplete judging"
+assert_contains "$QUALITY" "2 advisory scores · 3 stage runs" "AC9 the gauge describes the event log"
+assert_not_contains "$(cat "$DASH")" "private-report-text" "AC9 free text in reports stays private"
+assert_not_contains "$(q "$FLEET" quality text)" "Latest report" "AC9 a project report is not a fleet report"
+mkdir -p "$OLD/.git/talos/quality" || exit 1
+printf '%s\n' '{"version":1,"repo":"acme/old","period_end":"2026-12-06T00:00:00+00:00","merged":4,"scores":0}' \
+  > "$OLD/.git/talos/quality/latest.json"
+render_map "$OLD" acme/old ""
+QUALITY="$(q "$DASH_OLD" quality text)"
+assert_contains "$QUALITY" "4 merged · 0 scores" "AC9 a report needs no model scores"
+assert_not_contains "$QUALITY" "Judging" "AC9 no judging results are invented"
+assert_not_contains "$QUALITY" "quality run" "AC9 no first-run hint once a report exists"
+assert_eq "" "$(q "$DASH_OLD" quality avg)" "AC9 no gauge without scores"
 
 # ── AC10 is prose: the responsive rules are read from the stylesheet ───────
 assert_contains "$(cat "$BOX/style.css")" "@media (max-width:700px)" "AC10 the narrow layout stacks the pipeline and KPI tiles"
@@ -1029,6 +1052,9 @@ cases = {
     "block-twice": lambda: sorted(j.open_blocks(changes + [start("developer")] + changes)),
     "cells": lambda: len(cells(m.VERDICT_CELLS + 6)),
     "scores": lambda: [one["score"] for one in scored(float("nan"))],
+    "quality-reports": lambda: quality_reports(),
+    "quality-repeat": lambda: deck([(3, {"event": "stage_complete", "role": "qa", "issue": 1})] +
+                                   [(2, {"event": "scorer", "stage": "qa", "issue": 1, "score": 0.8})] * 2).quality_html(),
     "rounds-qa": lambda: j.fix_attempts([opened, qa_fail, blocked("QA failed in PR #2"), opened, ev("qa", "PASS")])[0],
     "rounds-batch": lambda: j.fix_attempts([opened, ev("reviewer", "CHANGES"), ev("adversarial", "FINDINGS"), opened])[0],
     "rounds-ci": lambda: j.fix_attempts([opened, qa_fail, ev("qa", "PASS")])[0],
@@ -1106,6 +1132,33 @@ def linked_skill():
         os.symlink(os.path.join(root, "skills", "one", "SKILL.md"), link)
     m.run_lines = lambda argv, cwd, env=None: ["skill=one scope=repo path=x"]
     return m.skill_rows(root, home, ["qa"])[0]["shadowed"]
+
+
+def quality_reports():
+    one = deck([])
+    folder = os.path.join(one.projects[0].state, "quality")
+    os.mkdir(folder)
+    path = os.path.join(folder, "latest.json")
+    good = dict(version=1, repo="a/b", period_end="2026-12-05T23:38:12.025631-05:00", merged=9, scores=0)
+    with open(path, "w") as f:
+        json.dump(good, f)
+    assert 'datetime="2026-12-05T23:38:12.025631-05:00">2026-12-05</time>' in one.quality_html()
+    leaked = []
+    for change in (dict(version=True), dict(repo="other/b"), dict(period_end="2026-12-05<script>"),
+                   dict(period_end="2026-12-05T23:38:12"), dict(merged=-1), dict(scores=True),
+                   dict(scores=2**63), dict(judging=[]),
+                   dict(judging={"failed": "secret"}), dict(extra="x" * 100000)):
+        with open(path, "w") as f:
+            json.dump(dict(good, **change), f)
+        if "Latest report" in one.quality_html():
+            leaked.append(next(iter(change)))
+    with open(path, "w") as f:
+        json.dump(good, f)
+    os.rename(path, path + ".other")
+    os.symlink(path + ".other", path)
+    if "Latest report" in one.quality_html():
+        leaked.append("link")
+    return leaked
 
 
 def scorer_slugs():
@@ -1191,6 +1244,10 @@ assert_eq "Fix attempts 2 / 3 #1: at QA / in all" "$(derived attempts)" "AC5 the
 assert_eq "Fix rounds · 7d — per merged PR" "$(derived no-merge)" "AC5 with nothing merged the rounds per PR are unknown, not 0.0"
 assert_contains "$(derived no-lane-run)" "a run is going without a lane" "AC3 a run with no lane record is not idle"
 assert_eq "[0.5]" "$(derived huge-score)" "AC9 a score outside 0 to 1 is left out"
+assert_eq "[]" "$(derived quality-reports)" "AC9 ignore foreign, invalid, oversized and linked reports"
+REPEATED="$(derived quality-repeat)"
+assert_contains "$REPEATED" "2 advisory scores · 1 stage run" "AC9 two scorers can grade one run"
+assert_not_contains "$REPEATED" "%" "AC9 score counts do not imply a sampling rate"
 assert_eq "ask-owner" "$(derived run-end)" "AC3 the ticker says how a run ended"
 assert_eq "14" "$(derived cells)" "AC7 a stage with more verdicts shows its last 14"
 assert_eq "['pass', 'pass']" "$(derived fleet-passes)" \

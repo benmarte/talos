@@ -408,7 +408,7 @@ def _workload(group, rec):
             or verdict not in ("PASS", "FAIL") or not all(matches(DIGEST, rec.get(k)) for k in fields)):
         raise ValueError
     key = (repo.lower(), *(rec[k] for k in fields))
-    _save(group, key, run, rec if verdict == "PASS" else None)
+    _save(group, key, run, rec)
 
 
 def _ids(values):
@@ -465,16 +465,47 @@ def _efficiency(rows):
     return result
 
 
-def _comparison(before, after):
+def _trial_summary():
+    return dict(attempted=0, failed=0, tokens=None, unmetered=0, tokens_per_success=None)
+
+
+def _trial_cost(summary, row):
+    # Losing an expensive task must not look like an efficiency improvement.
+    summary["attempted"] += 1
+    summary["failed"] += row["verdict"] == "FAIL"
+    tokens = count(row.get("tokens"))
+    if tokens is None or tokens >= 2**63:
+        summary["unmetered"] += 1
+        summary["tokens"] = None
+    elif not summary["unmetered"]:
+        summary["tokens"] = (summary["tokens"] or 0) + tokens
+
+
+def _comparison(before, after, *, workloads=False):
     left, right = [], []
+    if workloads:
+        trials = {"baseline": _trial_summary(), "candidate": _trial_summary()}
     for key, base in before.items():
         candidate = after.get(key)
-        if base and candidate and base[0] != candidate[0]:
-            left.append(base[1])
-            right.append(candidate[1])
-    return {"baseline": _efficiency(left), "candidate": _efficiency(right),
-            "baseline_unmatched_inputs": len(before) - len(left),
-            "candidate_unmatched_inputs": len(after) - len(right)}
+        if not base or not candidate or base[0] == candidate[0]:
+            continue
+        if workloads:
+            _trial_cost(trials["baseline"], base[1])
+            _trial_cost(trials["candidate"], candidate[1])
+            if base[1]["verdict"] != "PASS" or candidate[1]["verdict"] != "PASS":
+                continue
+        left.append(base[1])
+        right.append(candidate[1])
+    result = {"baseline": _efficiency(left), "candidate": _efficiency(right),
+              "baseline_unmatched_inputs": len(before) - len(left),
+              "candidate_unmatched_inputs": len(after) - len(right)}
+    if workloads:
+        for summary in trials.values():
+            successes = summary["attempted"] - summary["failed"]
+            if successes and summary["tokens"] is not None:
+                summary["tokens_per_success"] = summary["tokens"] / successes
+        result["trials"] = trials
+    return result
 
 
 def snapshot(path):
@@ -511,6 +542,8 @@ Only supply adjudicated, complete inventories: confirmed_defects is an object
 mapping the same gate roles in every trial to stable ID arrays; escaped_defects and regressions
 are ID arrays. Use [] for known none, omit unknown evidence. IDs: [A-Za-z0-9._:-]{1,100}.
 Reports show matched totals, median and nearest-rank p95. Incomplete metrics are null.
+workloads.trials also counts independent pairs with FAIL results. tokens_per_success
+includes failed attempts in the numerator; missing usage or no successes gives null.
 Gates and whole workloads are separate samples; never add their costs.""")
         return
     def invalid():
@@ -538,7 +571,8 @@ Gates and whole workloads are separate samples; never add their costs.""")
             with snapshot(opts["--baseline"]) as f:
                 baseline = report(talos_events.iter_events(f, stats=baseline_stats), {}, before)
             data["baseline_coverage"] = dict(baseline["coverage"], skipped_lines=baseline_stats["skipped"])
-            data["comparison"] = {key: _comparison(before[key], after[key]) for key in before}
+            data["comparison"] = {key: _comparison(before[key], after[key], workloads=key == "workloads")
+                                  for key in before}
     except (OSError, ValueError, RecursionError):
         sys.exit("pipeline-events: effectiveness: unreadable snapshot or invalid evidence")
     data["coverage"]["skipped_lines"] = stats["skipped"]

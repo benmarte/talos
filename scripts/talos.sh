@@ -1417,6 +1417,13 @@ _talos_help_text() {
                                      files=<m>`; no branch or nothing to remove
                                      exits 0 with a message; a refused read or
                                      write exits 1 with the provider's status
+  quality run [--days N] [--dry-run]
+  quality schedule [--weekday fri | --anchor YYYY-MM-DD --every-days N]
+                   [--at HH:MM] [--install]
+  quality due | status | disable    review local outcomes weekly or per sprint;
+                                     run and schedule accept --scorer S --role R
+                                     [--limit N] for optional paid judgments.
+                                     No models or provider calls by default
   score <issue> [--role R] [--scorer S]
                                      run the sampled LLM-as-judge scorers of
                                      scorers/<slug>/ (rubric.md + scorer.json):
@@ -1430,7 +1437,8 @@ _talos_help_text() {
                                      --scorer every scorer grading that role
                                      runs. Appends one advisory `scorer` event;
                                      never blocks a merge
-  bench --suite <file>              replay a suite's tasks at pinned commits
+  bench --suite <file> [--measurements <new.jsonl>]
+                                     replay a suite's tasks at pinned commits
                                      under each configuration in throwaway
                                      worktrees and print one tab-separated
                                      comparison table (configuration, task,
@@ -5998,6 +6006,22 @@ _talos_summary() {
     fi
   fi
   _talos_flush
+}
+
+# User schedules are machine-local, never controlled by a project's settings.
+_talos_quality() {
+  local _ep _log _state
+  case "${1:-}" in
+    status|disable|-h|--help|"") python3 -I "$SCRIPT_DIR/talos_quality.py" "$@"; return $? ;;
+  esac
+  _talos_prepare quality pipeline-config.sh pipeline-cfg-cache.sh talos_quality.py talos_quality_report.py \
+    talos_quality_service.py talos_events.py talos_outcomes.py
+  _ep="$(cfg events.path)"
+  case "$_ep" in /*) ;; *) ! _events_path_leaves_common "$_ep" || _talos_stop config-unreadable ;; esac
+  _log="$(_events_log_path)" && _state="$(_talos_state_dir)" || _talos_stop state-unavailable
+  TALOS_QUALITY_STATE="$_state" TALOS_QUALITY_LOG="$_log" TALOS_QUALITY_REPO="$(_talos_repo)" \
+    TALOS_QUALITY_ENABLED="$(cfg events.enabled)" TALOS_QUALITY_CONFIG="$_CFG_CACHE_FILE" \
+    python3 -I "$SCRIPT_DIR/talos_quality.py" "$@"
 }
 
 # score <issue> [--role R] [--scorer S]: sampled LLM-as-judge scorers (#1352).
@@ -13008,6 +13032,7 @@ case "$verb" in
   lease) _talos_lease_verb "$@" ;;
   queue) _talos_queue_verb "$@" ;;
   evidence) _talos_evidence_verb "$@" ;;
+  quality) _talos_quality "$@" ;;
   score) _talos_score "$@" ;;
   bench) _talos_bench "$@" ;;
   git-credential) _talos_git_credential "$@" ;;

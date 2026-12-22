@@ -47,6 +47,7 @@ for K in spec-revised approval-posted unblocked relabelled code-pushed; do
   assert_eq "1" "$(lines)" "AC1 $K appends exactly one line"
   L="$(tail -n 1 "$LOG" 2>/dev/null)"
   assert_eq "hand_note" "$(field "$L" event)" "AC1 $K event is hand_note"
+  assert_eq "acme/widget" "$(field "$L" repo)" "AC1 $K intervention can be attributed in a shared log"
   assert_eq "orchestrator" "$(field "$L" role)" "AC1 $K role is orchestrator"
   assert_eq "$K" "$(field "$L" kind)" "AC1 $K kind"
   assert_eq "5" "$(field "$L" issue)" "AC1 $K issue"

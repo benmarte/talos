@@ -156,4 +156,106 @@ bash "$HOOKS" post_stage developer developer 7 --verdict PASS --tokens 100 --sum
 OUT="$(bash "$EVENTS" cost --summary --issue 7 2>/dev/null)"
 assert_not_contains "$OUT" "Scores:" "AC4 no scorer event adds no Scores line"
 
+# Scheduled scoring: an open PR, a different merge of this issue, and a
+# merge that only mentions the issue must never substitute for PR 12.
+batch=0123456789abcdef0123456789abcdef
+export STUB_PR_LIST='[
+  {"number":9,"state":"OPEN","headRefName":"feat/issue-1352-open","body":"Closes #1352"},
+  {"number":10,"state":"MERGED","headRefName":"feat/issue-1352-other","body":"Closes #1352"},
+  {"number":11,"state":"MERGED","headRefName":"feat/unrelated","body":"Depends on #1352"},
+  {"number":12,"state":"MERGED","headRefName":"feat/target","body":"Fixes #1352"}]'
+export STUB_GH_PR_RAW=$'diff --git a/example b/example\n--- a/example\n+++ b/example\n@@ -1 +1 @@\n-before\n+after'
+cat > "$PIPELINE_CONFIG" <<'JSON'
+{"vcs":{"provider":"github","repo":"acme/widget"},
+ "agents":{"profiles":{"stage-a":{"model":"stage-model"},"judge-b":{"model":"judge-model-b"}}},
+ "hooks":{"pre_dispatch":"echo pre >> hook.log","post_stage":"echo post >> hook.log"}}
+JSON
+scheduled() { run_score 1352 --pr "${1:-12}" --role "${2:-developer}" --scorer "${3:-judge-basic}" --batch-id "$batch"; }
+no_judge() {
+  assert_eq "0" "$rc" "$2 is an advisory skip"
+  assert_eq "score: skipped reason=$1" "$out" "$2 prints only a reason"
+  assert_eq "" "$(cat "$RUNNER_LOG")" "$2 makes no judge call"
+  assert_eq "0" "$(scorer_events)" "$2 has no receipt"
+}
+rm -f "$LOG"
+run_score 1352 --role developer --pr 12 --scorer judge-basic
+assert_eq "2" "$rc" "a PR requires a batch id"
+run_score 1352 --role developer --batch-id "$batch" --scorer judge-basic
+assert_eq "2" "$rc" "a batch requires a PR"
+run_score 1352 --pr 12 --batch-id "$batch" --scorer judge-basic
+assert_eq "2" "$rc" "a batch requires an explicit role"
+run_score 1352 --pr 12 --batch-id "$batch" --role developer
+assert_eq "2" "$rc" "a batch cannot expand to every scorer"
+run_score 1352 --pr 12 --batch-id short --role developer --scorer judge-basic
+assert_eq "2" "$rc" "a malformed batch id is rejected"
+scheduled '12x'
+assert_eq "2" "$rc" "a nonnumeric PR is rejected"
+scheduled 0
+assert_eq "2" "$rc" "a nonpositive PR is rejected"
+run_score 0 --pr 12 --batch-id "$batch" --role developer --scorer judge-basic
+assert_eq "2" "$rc" "a nonpositive issue is rejected"
+scheduled 12 qa
+no_judge role-mismatch "an explicit scorer for the wrong role"
+scheduled 12 developer sample-zero
+no_judge sample "a sampled-out scheduled judge"
+scorer invalid '{"roles":["qa,developer"],"labels":{"good":1},"pass_score":1,"sample":100,"judge_profile":"judge-b"}'
+scheduled 12 developer invalid
+no_judge scorer-invalid "a malformed role list"
+scheduled 9
+no_judge not-merged "an open PR when another PR merged"
+scheduled 11
+no_judge not-merged "a mere issue mention"
+STUB_ISSUE_COMMENTS_JSON='[]' scheduled
+no_judge no-spec "an issue body without a PM spec"
+STUB_ISSUE_COMMENTS_JSON='[{"body":"**PM spec:**\n "}]' scheduled
+no_judge no-spec "an empty PM spec"
+STUB_GH_PR_RAW='' scheduled
+no_judge no-diff "an absent diff"
+STUB_GH_PR_RAW=$'diff --git a/example b/example\n--- a/example\n+++ b/example\n@@ -1 +1 @@\n-before' scheduled
+no_judge no-diff "a malformed diff"
+
+# A valid issue handoff for a *different* branch still cannot identify PR 12.
+mkdir -p .git/talos/handoff
+head="$(git commit-tree "$(git mktree </dev/null)" -m fixture)"
+git update-ref refs/heads/feat/issue-1352-open "$head"
+printf '{"v":1,"issue":1352,"branch":"feat/issue-1352-open","head":"%s","stage":"developer","criteria_done":[],"criteria_remaining":[],"decisions":[],"next_step":"OTHER-HANDOFF","ts":"2026-01-01T00:00:00Z"}\n' "$head" > .git/talos/handoff/1352.json
+assert_contains "$(bash "$TALOS_ROOT/scripts/pipeline-worktree.sh" handoff 1352)" "OTHER-HANDOFF" "fixture handoff is valid"
+export STUB_CLAUDE_HOOK='printf "%s:%s:%s:%s:%s" "${TALOS_RESULT_READONLY:-}" "${TALOS_ISSUE:-}" "${TALOS_PR:-}" "${TALOS_RUN_STARTED:-}" "${TALOS_ISSUE_NUMBER:-}" > judge.env'
+export STUB_CLAUDE_JSON_FILE="$SANDBOX/answer.json"
+printf '%s\n' '{"result":"SCORE: good | private rationale","usage":{"input_tokens":12,"output_tokens":3,"cache_creation_input_tokens":4,"cache_read_input_tokens":76}}' > "$STUB_CLAUDE_JSON_FILE"
+: > "$GH_LOG"
+TALOS_ISSUE=999 TALOS_PR=999 TALOS_RUN_STARTED=yes TALOS_PROFILE=stage-a scheduled
+assert_eq "0" "$rc" "scheduled scoring exits successfully"
+assert_eq "score: judge-basic label=good score=0.75 pass=true" "$out" "only the score protocol is printed"
+assert_eq "1::::" "$(cat judge.env)" "the scheduled judge is read-only and detached from the live stage"
+assert_contains "$(cat "$GH_LOG")" "/pulls/12" "the selected PR supplies the diff"
+assert_contains "$(cat "$RUNNER_LOG")" "+after" "the judge receives the patch"
+assert_not_contains "$(cat "$RUNNER_LOG")" "OTHER-HANDOFF" "no unrelated issue handoff is graded"
+assert_file_absent "$SANDBOX/hook.log" "scheduled scoring runs neither stage hook"
+assert_eq "1" "$(grep -c . "$LOG")" "no stage event charges the judge a second time"
+L="$(last_scorer)"
+assert_eq "12" "$(field "$L" pr)" "the receipt binds the requested PR, not the first merge"
+assert_eq "1352" "$(field "$L" issue)" "the receipt binds the requested issue"
+assert_eq "developer" "$(field "$L" stage)" "the receipt binds the graded role"
+assert_eq "orchestrator" "$(field "$L" role)" "the receipt is not a stage run"
+assert_eq "$batch" "$(field "$L" quality_batch)" "the batch id survives unchanged"
+assert_eq "unknown" "$(field "$L" stage_profile)" "an inherited profile cannot describe historical work"
+assert_eq "null" "$(field "$L" tokens)" "judge usage is not charged to a stage"
+assert_eq "19" "$(field "$L" judge_tokens)" "non-cache-read judge tokens"
+assert_eq "12" "$(field "$L" judge_input_tokens)" "judge input"
+assert_eq "3" "$(field "$L" judge_output_tokens)" "judge output"
+assert_eq "4" "$(field "$L" judge_cache_write_tokens)" "judge cache writes"
+assert_eq "76" "$(field "$L" judge_cache_read_tokens)" "judge cache reads"
+unset STUB_CLAUDE_JSON_FILE STUB_CLAUDE_HOOK
+rm -f "$LOG"
+judge 'SCORE: weak | private rationale'
+scheduled
+assert_eq "score: judge-basic label=weak score=0.25 pass=false" "$out" "an unmetered judge can still score"
+assert_eq "<absent>" "$(field "$(last_scorer)" judge_tokens)" "an unmetered judge is not a zero-token judge"
+rm -f "$LOG"
+judge $'SCORE: weak | first\nSCORE: excellent | second'
+scheduled
+assert_eq "score: skipped reason=judge-answer-malformed" "$out" "contradictory verdicts are rejected"
+assert_eq "0" "$(scorer_events)" "ambiguous judge answers have no receipt"
+
 finish

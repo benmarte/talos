@@ -15,6 +15,9 @@
 # runs on that profile, independently of the stage's own.
 #
 # Usage: pipeline-score.sh <issue> [--role R] [--scorer S]
+#        pipeline-score.sh <issue> --pr N --role R --scorer S --batch-id 32hex
+# The second form grades exactly one merged PR, with a PM spec and a git
+# diff. Issue handoffs lack a PR identity, so they are never used here.
 #
 #   <issue>   the issue whose stage is graded. The PR is the first
 #             `pipeline-vcs.sh find-pr <issue> all` result, the spec
@@ -46,15 +49,15 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-SLUG_RE='^[a-z][a-z0-9-]*$'
-
 _usage() {
   echo "Usage: pipeline-score.sh <issue> [--role R] [--scorer S]" >&2
+  echo "       pipeline-score.sh <issue> --pr N --role R --scorer S --batch-id 32hex" >&2
   exit 2
 }
 
 _skip() { printf 'score: skipped reason=%s\n' "$1"; }
 _skip_invalid() {
+  if [ -n "$batch_id" ]; then _skip scorer-invalid; return; fi
   # The detail may quote config text: control characters never reach the terminal.
   printf 'score: skipped reason=scorer-invalid (%s)\n' \
     "$(printf '%s' "${1:-}" | LC_ALL=C tr '\000-\037\177' '?')"
@@ -67,13 +70,30 @@ shift
 case "$issue" in ''|*[!0-9]*) _usage ;; esac
 role=""
 scorer=""
+pr=""
+batch_id=""
 while [ "$#" -gt 0 ]; do
+  [ "$#" -ge 2 ] && [ -n "$2" ] || _usage
   case "$1" in
-    --role)   [ "$#" -ge 2 ] || _usage; role="$2"; shift 2 ;;
-    --scorer) [ "$#" -ge 2 ] || _usage; scorer="$2"; shift 2 ;;
+    --role)     [ -z "$role" ] || _usage; role="$2" ;;
+    --scorer)   [ -z "$scorer" ] || _usage; scorer="$2" ;;
+    --pr)       [ -z "$pr" ] || _usage; pr="$2" ;;
+    --batch-id) [ -z "$batch_id" ] || _usage; batch_id="$2" ;;
     *) _usage ;;
   esac
+  shift 2
 done
+if [ -n "$pr$batch_id" ]; then
+  [[ "$issue" =~ ^[1-9][0-9]*$ && "$pr" =~ ^[1-9][0-9]*$ &&
+     "$role" =~ ^[a-z][a-z0-9_-]*$ && "$batch_id" =~ ^[a-fA-F0-9]{32}$ ]] &&
+    [ -n "$scorer" ] || _usage
+  # A scheduled judge is not a continuation of the invoking pipeline stage.
+  unset TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_PR TALOS_ROLE TALOS_ROLE_PROFILE TALOS_SHAPE \
+    TALOS_RUN_STARTED TALOS_RUN_PID TALOS_RUN_SAVES PIPELINE_RUN_ID TALOS_DISPATCH_ID \
+    TALOS_DISPATCH_SHA TALOS_RESULT_CONTEXT TALOS_WRITE_LOG
+  export TALOS_RESULT_READONLY=1
+  set -o pipefail
+fi
 
 # The scorers live beside the checkout's config, so a worktree's own copy is
 # read; outside a git tree, the current directory.
@@ -82,7 +102,10 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || root=""
 
 # The stage handoff: its `stage` is the default role, and its summary is one of
 # the graded sections. An absent or invalid handoff is empty, never a skip.
-handoff="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" handoff "$issue" 2>/dev/null)" || handoff=""
+handoff=""
+if [ -z "$batch_id" ]; then
+  handoff="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" handoff "$issue" 2>/dev/null)" || handoff=""
+fi
 if [ -z "$role" ] && [ -n "$handoff" ]; then
   role="$(printf '%s' "$handoff" | python3 -I -c '
 import json, sys
@@ -116,13 +139,21 @@ if [ -z "$role" ] && [ -z "$scorer" ]; then
   exit 0
 fi
 
-# _scorer_meta <dir> -> one TAB-separated line
-#   roles_csv  sample  merged_only  judge_profile  pass_score
+# Snapshot the rubric and label map once; never re-read them after the judge.
+# First line: roles_csv  sample  merged_only  judge_profile  pass_score  labels
+# (TAB-separated). The remaining lines are the rubric.
 # or nothing with one reason on stderr: the config or the rubric is invalid.
 _read_scorer() {
   python3 -I -c '
-import json, os, sys
-d = sys.argv[1]
+import json, os, re, sys
+d, scheduled = sys.argv[1:]
+if scheduled:
+    if os.path.islink(os.path.dirname(d)) or os.path.islink(d):
+        sys.exit("linked scorer directory")
+    for name in ("scorer.json", "rubric.md"):
+        path = os.path.join(d, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            sys.exit("not a regular scorer file")
 try:
     with open(os.path.join(d, "scorer.json"), encoding="utf-8") as fh:
         cfg = json.load(fh)
@@ -133,12 +164,14 @@ except ValueError:
 if not isinstance(cfg, dict):
     sys.exit("scorer.json is not an object")
 roles = cfg.get("roles")
-if not isinstance(roles, list) or not roles or not all(isinstance(r, str) and r for r in roles):
+if not isinstance(roles, list) or not roles or not all(isinstance(r, str) and re.fullmatch(r"[a-z][a-z0-9_-]*", r) for r in roles):
     sys.exit("roles must be a non-empty list of names")
 labels = cfg.get("labels")
 if not isinstance(labels, dict) or not labels:
     sys.exit("labels must be a non-empty object")
 for k, v in labels.items():
+    if scheduled and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]*", k):
+        sys.exit("invalid label")
     if not isinstance(k, str) or not k or isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
         sys.exit("every label needs a score in 0..1")
 ps = cfg.get("pass_score")
@@ -151,17 +184,18 @@ mo = cfg.get("merged_only", False)
 if not isinstance(mo, bool):
     sys.exit("merged_only must be a boolean")
 jp = cfg.get("judge_profile")
-if not isinstance(jp, str) or not jp:
+if not isinstance(jp, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", jp):
     sys.exit("judge_profile must name a profile")
 try:
     with open(os.path.join(d, "rubric.md"), encoding="utf-8") as fh:
         rubric = fh.read()
 except OSError:
     sys.exit("rubric.md unreadable")
-if not rubric.strip():
+if not rubric.strip() or "\0" in rubric:
     sys.exit("rubric.md is empty")
-print("\t".join([",".join(roles), str(sample), "true" if mo else "false", jp, repr(float(ps))]))
-' "$1"
+print("\t".join([",".join(roles), str(sample), "true" if mo else "false", jp, repr(float(ps)), json.dumps(labels)]))
+print(rubric)
+' "$1" "$batch_id"
 }
 
 # _pr_number <find-pr output> -> the first result's number, nothing when none.
@@ -181,16 +215,50 @@ for line in sys.stdin:
     break'
 }
 
+# find-pr emits one normalized object per association. Consume the entire
+# response: a failed provider or malformed stream cannot prove a merge.
+_merged_pr() {
+  python3 -I -c '
+import json, sys
+found = False
+for line in sys.stdin:
+    row = json.loads(line)
+    if not isinstance(row, dict) or row.get("state") != "MERGED" or type(row.get("number")) is not int or row["number"] < 1:
+        sys.exit(1)
+    found |= str(row["number"]) == sys.argv[1]
+sys.exit(0 if found else 1)' "$pr" 2>/dev/null
+}
+
+# view-issue --spec performs author and header selection. An issue body
+# without a PM comment, or a bare spec marker, is not a stage contract.
+_scheduled_spec() {
+  python3 -I -c '
+import json, sys
+doc = json.load(sys.stdin)
+comments = doc.get("comments")
+if not isinstance(comments, list) or len(comments) != 1:
+    sys.exit(1)
+body = comments[0]["body"]
+lines = [s.strip() for s in body.splitlines() if s.strip()]
+if "\0" in body or not any(s.startswith("**PM spec:**") for s in lines[:2]) or not body.partition("**PM spec:**")[2].strip():
+    sys.exit(1)
+print(body)' 2>/dev/null
+}
+
 # _bound_diff -> stdin bounded to 200000 bytes on a character edge, with a
 # truncation note when it was cut.
 _bound_diff() {
   python3 -I -c '
-import sys
+import codecs, sys
 MAX = 200000
 data = sys.stdin.buffer.read(MAX + 1)
+if sys.argv[1]:
+    if b"\0" in data or not data.startswith(b"diff --git "):
+        sys.exit(1)
+    codecs.getincrementaldecoder("utf-8")().decode(data[:MAX], final=len(data) <= MAX)
 if len(data) > MAX:
     data = data[:MAX].decode("utf-8", "ignore").encode("utf-8") + b"\n[diff truncated at 200000 bytes]\n"
-sys.stdout.buffer.write(data)'
+sys.stdout.buffer.write(data)' "$batch_id"
 }
 
 # _stage_profile -> the active profile from the loader, "none" when there is
@@ -204,23 +272,24 @@ _stage_profile() {
   printf '%s' "$_p"
 }
 
-# _last_score_line -> stdin's last SCORE line as `label<TAB>rationale`, exit 1
-# when there is none or it holds no label before the `|`.
+# Look up the answer against the same label map that went into the prompt.
 _last_score_line() {
   python3 -I -c '
-import sys
-line = None
-for ln in sys.stdin.read().splitlines():
-    if ln.startswith("SCORE:"):
-        line = ln
-if line is None:
+import json, sys
+labels = json.loads(sys.stdin.readline())
+lines = sys.stdin.read().rstrip().splitlines()
+scores = [line for line in lines if line.startswith("SCORE:")]
+if not scores or (sys.argv[2] and (len(scores) != 1 or scores[0] != lines[-1])):
     sys.exit(1)
-label, sep, why = line[len("SCORE:"):].partition("|")
+label, sep, why = scores[-1][len("SCORE:"):].partition("|")
 label = label.strip()
-if not sep or not label or any(ord(c) < 32 or ord(c) == 127 for c in label):
+if not sep or label not in labels or any(ord(c) < 32 or ord(c) == 127 for c in label):
     sys.exit(1)
 why = "".join(" " if c.isspace() else c for c in why if c.isprintable() or c.isspace())
-print(label + "\t" + " ".join(why.split())[:200])'
+if sys.argv[2] and not why.strip():
+    sys.exit(1)
+score = labels[label]
+print(label, score, "true" if score >= float(sys.argv[1]) else "false", " ".join(why.split())[:200], sep="\t")' "$s_pass" "$batch_id"
 }
 
 # _section <name> <text>: one data block, between the token-delimited lines.
@@ -228,29 +297,23 @@ _section() {
   printf '## %s\nBEGIN_DATA_%s\n%s\nEND_DATA_%s\n\n' "$1" "$token" "$2" "$token"
 }
 
-stage_profile="$(_stage_profile)"
+stage_profile=unknown
+[ -n "$batch_id" ] || stage_profile="$(_stage_profile)"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/talos-score.XXXXXX" 2>/dev/null)" || { _skip judge-failed; exit 0; }
+trap 'rm -rf "$scratch"' EXIT
 for slug in "${slugs[@]}"; do
   dir="$root/scorers/$slug"
   if ! meta="$(_read_scorer "$dir" 2>&1)"; then
     _skip_invalid "$(printf '%s' "$meta" | head -n 1)"
     continue
   fi
-  IFS="$(printf '\t')" read -r s_roles s_sample s_merged s_judge s_pass <<EOF
-$meta
-EOF
+  IFS=$'\t' read -r s_roles s_sample s_merged s_judge s_pass labels_text <<< "${meta%%$'\n'*}"
+  rubric_text="${meta#*$'\n'}"
 
-  # The role filter: a scorer grades only the roles it names. An explicit
-  # --scorer is the caller's choice and runs whatever the role. A role with
-  # any other character cannot equal a scorer's role name, so it is read as a
-  # non-match instead of as a case pattern.
-  if [ -z "$scorer" ]; then
-    case "$role" in
-      ''|*[!a-z0-9_-]*) continue ;;
-    esac
-    case ",$s_roles," in
-      *",$role,"*) : ;;
-      *) continue ;;
-    esac
+  # An explicit slug selects a rubric; it cannot override its role list.
+  if [ -n "$role" ] && { ! [[ "$role" =~ ^[a-z][a-z0-9_-]*$ ]] || [[ ",$s_roles," != *",$role,"* ]]; }; then
+    [ -z "$scorer" ] || _skip role-mismatch
+    continue
   fi
 
   # Sampling: 0 never, 100 always, 1..99 on a uniform draw below the rate.
@@ -262,15 +325,28 @@ EOF
     [ "$((RANDOM % 100))" -lt "$s_sample" ] || { _skip sample; continue; }
   fi
 
-  pr="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" find-pr "$issue" all 2>/dev/null | _pr_number)" || pr=""
-  if [ -z "$pr" ]; then
-    _skip no-pr
-    continue
-  fi
-
-  if [ "$s_merged" = true ]; then
-    merged="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" find-pr "$issue" merged 2>/dev/null)" || merged=""
-    [ -n "$merged" ] || { _skip not-merged; continue; }
+  if [ -n "$batch_id" ]; then
+    bash "$SCRIPT_DIR/pipeline-vcs.sh" find-pr "$issue" merged 2>/dev/null | _merged_pr ||
+      { _skip not-merged; continue; }
+    spec_text="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$issue" --spec 2>/dev/null | _scheduled_spec)" ||
+      { _skip no-spec; continue; }
+    # Check the complete patch before cutting it for the prompt. --numstat
+    # parses without applying; a failed fetch with partial stdout is a skip.
+    if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" diff-pr "$pr" --git >"$scratch/diff" 2>/dev/null ||
+       ! git apply --numstat <"$scratch/diff" >/dev/null 2>&1 ||
+       ! diff_text="$(_bound_diff <"$scratch/diff" 2>/dev/null)"; then
+      _skip no-diff
+      continue
+    fi
+  else
+    pr="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" find-pr "$issue" all 2>/dev/null | _pr_number)" || pr=""
+    [ -n "$pr" ] || { _skip no-pr; continue; }
+    if [ "$s_merged" = true ]; then
+      merged="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" find-pr "$issue" merged 2>/dev/null)" || merged=""
+      [ -n "$merged" ] || { _skip not-merged; continue; }
+    fi
+    spec_text="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$issue" --spec 2>/dev/null)" || spec_text=""
+    diff_text="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" diff-pr "$pr" 2>/dev/null | _bound_diff)" || diff_text=""
   fi
 
   # The judge's own profile, resolved independently of the stage's: its model
@@ -282,17 +358,6 @@ EOF
   fi
   judge_model="$(printf '%s' "$resolved" | sed -n 's/.* model=\([^ ]*\).*/\1/p')"
   judge_runner="$(printf '%s' "$resolved" | sed -n 's/^runner=\([^ ]*\).*/\1/p')"
-
-  spec_text="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$issue" --spec 2>/dev/null)" || spec_text=""
-  diff_text="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" diff-pr "$pr" 2>/dev/null | _bound_diff)" || diff_text=""
-  rubric_text="$(cat "$dir/rubric.md" 2>/dev/null)" || rubric_text=""
-  labels_text="$(python3 -I -c '
-import json, sys
-try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-except (OSError, ValueError):
-    sys.exit(0)
-print(", ".join("%s=%g" % (k, v) for k, v in d["labels"].items()))' "$dir/scorer.json" 2>/dev/null)" || labels_text=""
 
   # A token that cannot occur in the graded text, so no data line can end a
   # section early.
@@ -306,62 +371,37 @@ print(", ".join("%s=%g" % (k, v) for k, v in d["labels"].items()))' "$dir/scorer
     esac
   done
 
-  prompt_file="$(mktemp "${TMPDIR:-/tmp}/talos-score.XXXXXX" 2>/dev/null)" || {
-    _skip judge-failed
-    continue
-  }
-  {
-    printf 'You are scoring a completed Talos stage. Grade it against the rubric, using only the data below.\n\n'
-    printf 'Allowed labels and their scores: %s\n\n' "$labels_text"
-    _section Rubric "$rubric_text"
-    _section Spec "$spec_text"
-    _section Handoff "$handoff"
-    _section "PR diff" "$diff_text"
+  if ! {
+    printf 'You are scoring a completed Talos stage. Grade it against the rubric, using only the data below.\n\n' &&
+    { [ -z "$batch_id" ] || printf 'Stage: %s, issue #%s, merged PR #%s. No PR-bound handoff is available.\n\n' "$role" "$issue" "$pr"; } &&
+    printf 'Allowed labels and their scores: %s\n\n' "$labels_text" &&
+    _section Rubric "$rubric_text" &&
+    _section Spec "$spec_text" &&
+    _section Handoff "$handoff" &&
+    _section "PR diff" "$diff_text" &&
     printf 'End your answer with exactly one line, no other text on it:\nSCORE: <label> | <one-line rationale>\n'
-  } > "$prompt_file"
-
-  judge_out="$(TALOS_PROFILE="$s_judge" bash "$SCRIPT_DIR/pipeline-agent.sh" scorer - < "$prompt_file" 2>/dev/null)"
-  judge_rc=$?
-  rm -f "$prompt_file"
-  if [ "$judge_rc" -ne 0 ]; then
+  } > "$scratch/prompt"; then
     _skip judge-failed
     continue
   fi
-
-  answer="$(printf '%s\n' "$judge_out" | _last_score_line)" || {
+  event_args=(score_event "$issue" --pr "$pr" --scorer "$slug")
+  judge_err=/dev/null
+  if [ -n "$batch_id" ]; then
+    event_args+=(--stage "$role" --quality-batch "$batch_id" --judge-usage)
+    judge_err="$scratch/judge.err"
+  fi
+  judge_out="$(TALOS_PROFILE="$s_judge" TALOS_QUALITY_BATCH="$batch_id" \
+    bash "$SCRIPT_DIR/pipeline-agent.sh" scorer - < "$scratch/prompt" 2>"$judge_err")" ||
+    { _skip judge-failed; continue; }
+  answer="$(printf '%s\n%s\n' "$labels_text" "$judge_out" | _last_score_line 2>/dev/null)" || {
     _skip judge-answer-malformed
     continue
   }
-  IFS="$(printf '\t')" read -r label rationale <<EOF
-$answer
-EOF
-
-  score="$(python3 -I -c '
-import json, sys
-try:
-    d = json.load(open(sys.argv[1], encoding="utf-8"))
-except (OSError, ValueError):
-    sys.exit(1)
-v = d.get("labels", {}).get(sys.argv[2])
-if v is None:
-    sys.exit(1)
-print(v)' "$dir/scorer.json" "$label" 2>/dev/null)" || {
-    _skip judge-answer-malformed
-    continue
-  }
-
-  passed="$(python3 -I -c '
-import sys
-try:
-    s, p = float(sys.argv[1]), float(sys.argv[2])
-except ValueError:
-    sys.exit(1)
-print("true" if s >= p else "false")' "$score" "$s_pass")" || passed=false
-
-  bash "$SCRIPT_DIR/pipeline-hooks.sh" score_event "$issue" --pr "$pr" --scorer "$slug" \
+  IFS=$'\t' read -r label score passed rationale <<< "$answer"
+  bash "$SCRIPT_DIR/pipeline-hooks.sh" "${event_args[@]}" \
     --label "$label" --score "$score" --pass-score "$s_pass" --model "$judge_model" \
     --runner "$judge_runner" --stage-profile "$stage_profile" --rationale "$rationale" \
-    >/dev/null 2>&1 || true
+    < "$judge_err" >/dev/null 2>&1 || { _skip judge-failed; continue; }
   printf 'score: %s label=%s score=%s pass=%s\n' "$slug" "$label" "$score" "$passed"
 done
 exit 0

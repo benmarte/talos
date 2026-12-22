@@ -9,7 +9,7 @@ hand instead of scraping prose.
 
 It only reads what Talos already writes:
   events.jsonl, state.json, the lane records, the map registry,
-  pipeline-config.sh --show, the observer result files.
+  pipeline-config.sh --show, the observer result files, quality/latest.json.
 
 No new data is collected here: the helpers below sum, group and average the
 records the run already produced. A panel tied to an unmerged feature (#1341,
@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import threading
 import time
@@ -395,6 +396,52 @@ def observer_last(results):
     return {name: ("%s \u00b7 #%d %s" % ("%d finding%s" % (count, "" if count == 1 else "s") if count else "clean",
                                          issue, role), "amber" if count else "mint")
             for name, (_mtime, count, issue, role) in newest.items()}
+
+
+def _quality_report(project):
+    """Only the latest report's window and counts, never free text or paths."""
+    try:
+        folder = os.open(os.path.join(project.state, "quality"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open("latest.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        finally:
+            os.close(folder)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 64 * 1024:
+                return ""
+            raw = os.read(fd, info.st_size + 1)
+        finally:
+            os.close(fd)
+        if len(raw) != info.st_size:
+            return ""
+        report = json.loads(raw.decode("utf-8"))
+        if (not isinstance(report, dict) or not num(report.get("version")) or report["version"] != 1
+                or report.get("repo") != project.slug):
+            return ""
+        end = report.get("period_end")
+        if not isinstance(end, str):
+            return ""
+        when = datetime.fromisoformat(end)
+        if when.tzinfo is None or when.isoformat() != end:
+            return ""
+    except (OSError, ValueError, RecursionError):
+        return ""
+
+    merged, scores = report.get("merged"), report.get("scores")
+    judging = report.get("judging", {})
+    if not isinstance(judging, dict):
+        return ""
+    recorded, skipped, failed = (judging.get(k, 0) for k in ("recorded", "skipped", "failed"))
+    if not all(num(v) and 0 <= v <= 2**31 - 1 for v in (merged, scores, recorded, skipped, failed)):
+        return ""
+    results = ["%d %s" % (n, label) for n, label in
+               ((recorded, "recorded"), (skipped, "skipped"), (failed, "failed")) if n]
+    return ('<div class="mc-report" data-merged="%d" data-scores="%d"><b>Latest report</b>'
+            '<p class="mc-note">Window ending <time datetime="%s">%s</time></p>'
+            '<p>%d merged · %s</p>%s</div>'
+            % (merged, scores, end, when.date().isoformat(), merged, plural(scores, "score"),
+               '<p class="mc-note">Judging · %s</p>' % " · ".join(results) if results else ""))
 
 
 def judge_score(event):
@@ -1175,13 +1222,17 @@ class Deck:
                          % ("".join(rows), legend), cls="mc-panel wide")
 
     def quality_html(self):
+        report = _quality_report(self.projects[0]) if self.only and self.projects else ""
         scores = self.scores()
+        counts = ('<p class="mc-foot">Event log · %s · %s</p>'
+                  % (plural(len(scores), "advisory score"), plural(self.runs, "stage run")))
         if not scores:
-            return self.part("quality", '<h2>Quality</h2><svg class="mc-noscore" width="150" height="150" '
-                             'viewBox="0 0 150 150" aria-hidden="true"><circle class="mc-spin" cx="75" cy="75" r="64" '
-                             'stroke-width="10" stroke-dasharray="4 10"/><circle cx="75" cy="75" r="44" stroke-width="2"/>'
-                             '</svg><p class="mc-empty" data-empty="scores">No scores yet</p><p class="mc-sub">No scorer '
-                             'is configured here, or none has sampled a stage yet.</p>', cls="mc-panel narrow hollow")
+            if report:
+                return self.part("quality", self.head("Quality") + report + counts, cls="mc-panel narrow")
+            hint = ('Run <code>talos.sh quality run</code> for a report. Model scoring is optional.'
+                    if self.only else 'No project has recorded an advisory score yet.')
+            return self.part("quality", self.head("Quality") + '<p class="mc-empty" data-empty="scores">No scores yet</p>'
+                             '<p class="mc-sub">%s</p>' % hint + counts, cls="mc-panel narrow hollow")
         groups = []
         for by in ("stage", "profile", "model"):
             found = {}
@@ -1201,14 +1252,11 @@ class Deck:
         marks = sorted({float(one["pass_score"]) for one in self.scorers().values()
                         if isinstance(one.get("pass_score"), (int, float)) and not isinstance(one["pass_score"], bool)})
         passing = "of 1" if not marks else "pass " + " to ".join("%.2f" % m for m in dict.fromkeys((marks[0], marks[-1])))
-        runs = self.runs
-        sampled = "%d%% of stages sampled" % min(100, round(100.0 * len(scores) / runs)) if runs else plural(len(scores), "score")
         return self.part("quality", '<div class="mc-head"><h2>Quality</h2><nav class="mc-segs" aria-label="Group scores by">%s'
-                         '</nav></div><div class="mc-quality"><div class="mc-gauge-big" data-score="%.3f">%s'
-                         '<p><b>%.2f</b><span>%s</span></p></div><div class="mc-score-groups">%s</div></div>'
-                         '<p class="mc-foot">scorer events · %s · advisory, never gates</p>'
-                         % (tabs, avg, ring_svg(132, 56, 10, 100 * avg, "Average judge score %.2f of 1" % avg),
-                            avg, esc(passing), "".join(groups), sampled), cls="mc-panel narrow c-cyan")
+                         '</nav></div>%s<div class="mc-quality"><div class="mc-gauge-big" data-score="%.3f">%s'
+                         '<p><b>%.2f</b><span>%s</span></p></div><div class="mc-score-groups">%s</div></div>%s'
+                         % (tabs, report, avg, ring_svg(132, 56, 10, 100 * avg, "Average judge score %.2f of 1" % avg),
+                            avg, esc(passing), "".join(groups), counts), cls="mc-panel narrow c-cyan")
 
     def projects_html(self):
         cards = {}
@@ -1844,8 +1892,8 @@ MC_CSS = (
     ".mc-score-groups{flex:1;min-width:150px}.mc-scores{gap:8px}.mc-scores.standing{display:grid}"
     ".mc-scores li{display:grid;grid-template-columns:minmax(70px,1fr) 1.2fr 36px;align-items:center;gap:8px;font:500 0.75rem var(--mono)}.mc-scores i{height:6px}.mc-scores span{overflow-wrap:anywhere}"
     ".mc-scores b{text-align:right;color:var(--c,inherit)}"
-    ".mc-noscore{display:block;margin:12px auto 8px;fill:none;stroke:var(--mc-track)}.mc-sec-quality.hollow{text-align:center}.mc-sec-quality.hollow h2{text-align:left}"
-    ".mc-sec-quality.hollow .mc-empty{font:600 1rem var(--disp);color:var(--ink)}.mc-sec-quality.hollow .mc-sub{margin:6px auto 0;max-width:240px}"
+    ".mc-report{display:grid;gap:6px;padding:14px 16px;border-radius:12px;background:var(--panel-2);font-size:0.9375rem;overflow-wrap:anywhere}"
+    ".mc-report+.mc-quality{margin-top:16px}.mc-sec-quality.hollow .mc-empty{font:600 1rem var(--disp);color:var(--ink)}"
     # Projects
     ".mc-projects{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px}"
     ".mc-project{display:flex;flex-direction:column;gap:16px;min-width:0;padding:20px;border-radius:18px;background:var(--panel);border:1px solid var(--line)}"

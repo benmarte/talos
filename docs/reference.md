@@ -867,7 +867,7 @@ The Fleet view (`/`), a project's Dashboard (`/map/<file>`) and its Settings pag
 | `throughput` | merged per day as bars, with 7D / 14D / 30D fragment chips (14D by default) | `events.jsonl` `merged` events |
 | `tokens` | 7-day token sum per role, and the share served from cache | `events.jsonl` `tokens` and `cache_read_tokens` |
 | `gates` | one row per flow stage: the last 14 verdict cells (pass, fix round, blocked, observer failed it, skipped, no run) and the pass rate | `events.jsonl` verdicts |
-| `quality` | a radial gauge of the average judge score with the passing score, chips by stage/profile/model, `N% of stages sampled · advisory, never gates`, or "No scores yet" | `scorer` events (#1352) |
+| `quality` | advisory judge scores and stage runs (a stage can have multiple scores), plus the latest local [quality report](#quality-reviews) for a single project. No gauge without scores. | `scorer` events and local report |
 | `projects` (fleet only) | one card per registered project: state pill, merged/in flight/needs/tokens, merged-with-no-fix-round bar, provider and profile pills, Dashboard/Settings/run/… actions | the map registry, `events.jsonl`, `state.json` |
 | `add-project` (fleet only) | the path box, Browse…, Add and the nearby suggestions | the map registry |
 | `config-files` (fleet only) | each unlinked config file with its Link to select | `<TALOS_HOME>/*.pipeline.json` |
@@ -2974,7 +2974,11 @@ A suite is a JSON object:
 
 An unknown or missing key, an empty list, a duplicate configuration name or task id, a malformed `base`, an unreadable suite or prompt file, or an unknown `stage` prints one `bench: <reason>` line on stderr and exits 2, creating no worktree.
 
-For every configuration x task, in configuration order then task order, `bench` creates a detached worktree of this repository at `<git common dir>/talos/bench/<run-id>/<configuration>/<task>` checked out at the task's `base`, runs `pipeline-agent.sh <stage> -` in it with the prompt on stdin (and `TALOS_PROFILE` when the configuration names a profile), runs `verify` with `bash -c` when the stage exits 0, and records `cost` (the token count of the stage's last numeric `talos:usage ... tokens=<n>` line, `n/a` when none) and `time_s` (whole seconds in the stage and verify). A worktree that cannot be created (an unknown SHA, a locked path) is one `error=base-sha` row and the remaining rows still run. The suite never claims a lease, takes a lane, writes an event, changes a label or touches the operator's checkout; every worktree and the run directory are removed on exit, including after a failure or interrupt, then `git worktree prune` runs.
+For every configuration x task, in configuration order then task order, `bench` creates a detached worktree of this repository at `<git common dir>/talos/bench/<run-id>/<configuration>/<task>` checked out at the task's `base`, runs `pipeline-agent.sh <stage> -` in it with the prompt on stdin (and `TALOS_PROFILE` when the configuration names a profile), runs `verify` with `bash -c` when the stage exits 0, and records `cost` (tokens across all reported attempts, `n/a` for incomplete usage) and `time_s` (whole seconds in the stage and verify). A worktree that cannot be created (an unknown SHA, a locked path) is one `error=base-sha` row and the remaining rows still run. The suite never claims a lease, takes a lane, writes to the events log or changes a label; every worktree and the run directory are removed on exit, including after a failure or interrupt, then `git worktree prune` runs.
+
+To compare independent runs, pass `--measurements /private/path/new.jsonl` with **one configuration per suite**. Set `TALOS_VERIFY_ENV_ID` to the same pinned toolchain and dependency identity on each side. Use a fresh destination outside Git metadata and a checkout with a clear origin. Keep the stage, prompt, task ID (including trial slot), base, platform and verification command identical. These are real runs: use a disposable project with scoped credentials, not a live queue. No verification, a failed stage or a failed check means `FAIL`, not a cheaper success.
+
+Compare the two files with [`effectiveness --baseline`](#replay-a-recorded-run). `comparison.workloads.trials` includes paired failures, unlike the matched-completion timings. `tokens_per_success` charges all paired attempts to the successes on that side; no successes or incomplete usage yields `null`. Ambiguous duplicates, reused run IDs and different inputs are not pairs. Review unmatched coverage before interpreting any improvement. An exported row alone does not establish defect yield or provider-call counts.
 
 The output is only the table on stdout, tab-separated, header first:
 
@@ -2983,6 +2987,28 @@ configuration	task	outcome	cost	time_s
 ```
 
 `outcome` is `tests=pass`, `tests=fail`, `stage=ok`, `stage=fail` or `error=base-sha`. The exit status is 0 when the suite is valid and every row was attempted (a failed row is still a result), 1 when the repository state cannot be read, and 2 for usage or an invalid suite.
+
+### Quality reviews
+
+Run in the checkout to review. No schedule, host service or model is enabled by default.
+
+```sh
+talos.sh quality run --days 14 --dry-run
+talos.sh quality run
+talos.sh quality schedule --weekday fri --at 17:00 --install
+# Alternatively, every other Friday starting at a sprint boundary:
+talos.sh quality schedule --anchor 2027-01-08 --every-days 14 --at 16:30 --install
+talos.sh quality status
+talos.sh quality disable
+```
+
+`run` reviews the last seven days by default. `--dry-run` previews without saving or dispatching. The saved JSON report and `latest.json` live under `quality/` in the project's Git-common Talos state, not the checkout. The report counts local events belonging to the project. A zero score count means no grades, **not** poor quality. Missing usage is not zero cost. Review waits, retry spend, manual interventions, review findings and missing coverage before proposing a change. A judge's opinion or a disappearing finding is not an independently confirmed defect. Compare matched tasks with unchanged protections and check for escapes before adopting a policy.
+
+`schedule` stores a checkout-specific plan under `$TALOS_HOME/quality/` (default `~/.talos/quality/`), outside the repository. Without `--install`, invoke `talos.sh quality due` in that checkout from your own scheduler. With `--install`, a launchd or systemd **user** timer wakes daily and checks whether a report is due. Keep the checkout and the Talos installation available to the service user. On macOS the background process needs permission to read the project directory. `status` reports on-disk installation, not successful execution. `disable` removes the plan and timer, not past reports.
+
+The weekly default is Friday at 17:00 local time, starting at the next occurrence. An anchor names the first sprint **end**. Windows include their start and exclude their end. After downtime only the latest due period runs, even with an old anchor. Periods are 1–365 calendar days. Reports never post comments or edit gates.
+
+**Optional, costs model and provider calls.** On a trusted checkout with a configured [scorer](#scorers), add `--scorer fit --role developer --limit 3` to `run` or `schedule`. Preview with `run --dry-run` first. This selects at most three distinct recent merged issue/PR pairs by default (maximum 20), skips known grades and prior attempts, honors the rubric sample, and checks the exact merged PR and spec before dispatch. A selection limit is not a dollar cap. Changed rubric or resolved configuration requires scheduling again. New grade receipts are counted under `judging` separately from the window just closed; their score and available usage enter the next window. A missing receipt or failed judge stops the batch with a nonzero exit; inspect the report before retrying manually. A crash does not authorize an automatic paid retry. No unattended model calls should be enabled on an untrusted or frequently switched checkout.
 
 ### Scorers
 
@@ -2999,7 +3025,7 @@ Scorers grade a completed stage with an independent LLM judge. They are advisory
 - `merged_only` (default false): run only when `find-pr <issue> merged` names a PR; otherwise skip with `reason=not-merged`.
 - `judge_profile`: an existing `agents.profiles` entry. The judge runs on it, independently of the profile the graded stage ran under, so it can be a different model.
 
-`talos.sh score <issue> [--role R] [--scorer S]` is the only entry point (it is not wired into a default `post_stage` hook). `--role` defaults to the `stage` of the issue's handoff; without `--scorer` every scorer whose `roles` contains the role runs, in slug order. The PR is the first `find-pr <issue> all` result (none: `score: skipped reason=no-pr`), the diff `diff-pr <pr>` bounded to 200000 bytes with a truncation note, the spec `view-issue <issue> --spec`, and the handoff `pipeline-worktree.sh handoff <issue>` when valid (absent: an empty section, not a skip). The judge is `TALOS_PROFILE=<judge_profile> pipeline-agent.sh scorer -` (`agents/scorer.md`, which `install.sh --global` copies to `~/.talos/agents/` and the Claude agents dir like the stage roles), given the rubric, spec, handoff and diff as data between `BEGIN_DATA_<token>` / `END_DATA_<token>` lines (the token is random and cannot occur in the text) and told to end with exactly one line `SCORE: <label> | <one-line rationale>`; the last such line is read and the rationale collapsed to one line and cut to 200 characters.
+`talos.sh score <issue> [--role R] [--scorer S]` grades one issue manually. It is not a default `post_stage` hook. `--role` defaults to the `stage` of the issue's handoff; without `--scorer` every scorer whose `roles` contains the role runs, in slug order. The PR is the first `find-pr <issue> all` result (none: `score: skipped reason=no-pr`), the diff `diff-pr <pr>` bounded to 200000 bytes with a truncation note, the spec `view-issue <issue> --spec`, and the handoff `pipeline-worktree.sh handoff <issue>` when valid (absent: an empty section, not a skip). The judge is `TALOS_PROFILE=<judge_profile> pipeline-agent.sh scorer -` (`agents/scorer.md`, which `install.sh --global` copies to `~/.talos/agents/` and the Claude agents dir like the stage roles), given the rubric, spec, handoff and diff as data between `BEGIN_DATA_<token>` / `END_DATA_<token>` lines (the token is random and cannot occur in the text) and told to end with exactly one line `SCORE: <label> | <one-line rationale>`; the last such line is read and the rationale collapsed to one line and cut to 200 characters.
 
 A run prints one `score: <slug> label=<label> score=<score> pass=<true|false>` line. A missing, unreadable or invalid `scorer.json` or `rubric.md` prints `score: skipped reason=scorer-invalid (<detail>)`; a missing `SCORE` line, an unknown label or a non-numeric or out-of-range score prints `score: skipped reason=judge-answer-malformed`, and a failed judge process `score: skipped reason=judge-failed`. Every skip records nothing and exits 0: a malformed scorer or judge answer never fails the issue.
 
