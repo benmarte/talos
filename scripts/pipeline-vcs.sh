@@ -440,7 +440,9 @@
 #                                             every enabled role. Exit 0 whenever it
 #                                             decided; a caller that gets another exit
 #                                             or an unparsable line requires every role.
-#   check-pr-body <n>                         Exit 0 when the PR body has a `Positive
+#   forbidden-files-judge                     Print which of the NUL-terminated paths on
+#                                             stdin check-pr-files would refuse (#1681).
+#   check-pr-body <n>                        Exit 0 when the PR body has a `Positive
 #                                             controls:` section and an `AC to test
 #                                             map:` section, each with text; exit 1
 #                                             with one stderr line per missing one

@@ -221,11 +221,11 @@ agree() {
   done <<< "$AGREE"
   (cd "$w" && bash "$WT" checkpoint "$n" </dev/null >/dev/null 2>"$SANDBOX/err")
   got="$(git -C "$ORIGIN" ls-tree -r --name-only "refs/heads/fix/issue-$n-allow" | grep -vxE 'base.txt|.gitignore|talos.pipeline.json' | sed 's/.*/[&]/' | tr -d '\n')"
-  assert_eq "$3" "$got" "AC33 allow $2: what checkpoint pushes" "$(cat "$SANDBOX/err")"
+  assert_eq "$3" "$got" "AC34 allow$2: what checkpoint pushes" "$(cat "$SANDBOX/err")"
   case "$2" in
-    *'"*"'* | *'.env.*'*) assert_eq "" "$gate" "AC33 allow $2: the gate refuses every PR" ;;
+    *'"*"'* | *'.env.*'*) assert_eq "" "$gate" "AC34 allow$2: the gate refuses every PR" ;;
     *) assert_eq "$(sed 's/.*/[&]/' <<< "$AGREE" | grep -vE 'local|pem|env \]' | sort | tr -d '\n')" "$(sed 's/\]/]\
-/g' <<< "$gate" | sort | tr -d '\n')" "AC33 allow $2: the gate lets the same files through" ;;
+/g' <<< "$gate" | sort | tr -d '\n')" "AC34 allow$2: the gate lets the same files through" ;;
   esac
   bash "$WT" remove "$n" >/dev/null
 }

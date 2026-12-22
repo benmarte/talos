@@ -9850,6 +9850,8 @@ _talos_run_quota_unread() {
 # now, in _QS_HEAD (the PR's head), _QS_ILABELS / _QS_PLABELS (the
 # pipeline:blocked / pipeline:needs-owner labels) and _QS_KEY (the spec). 1: the
 # issue or the PR is not open. 2: a provider read failed, so nothing is known.
+# The states of an issue that is no longer open (Azure DevOps: Done, Removed).
+_TALOS_GONE_STATES=" closed merged done removed "
 _talos_run_quota_state() {
   local _n="$1" _pr="$2" _rc=0 _py='import json, sys
 try:
@@ -9858,13 +9860,13 @@ try:
     names = [l["name"] if isinstance(l, dict) else l for l in d["labels"]]
 except Exception:
     sys.exit(2)
-if state in ("closed", "merged", "done"):
+if state in sys.argv[1].split():
     sys.exit(1)
 print("\n".join(n for n in names if n in ("pipeline:blocked", "pipeline:needs-owner")))'
   _QS_HEAD="" _QS_PLABELS=""
   _talos_cap _vcs view-issue "$_n"
   [ "$_RC" -eq 0 ] || return 2
-  _QS_ILABELS="$(python3 -I -c "$_py" <<< "$_OUT" 2>/dev/null)" || _rc=$?
+  _QS_ILABELS="$(python3 -I -c "$_py" "$_TALOS_GONE_STATES" <<< "$_OUT" 2>/dev/null)" || _rc=$?
   [ "$_rc" -eq 0 ] || { [ "$_rc" -eq 1 ] && return 1; return 2; }
   if [ -n "$_pr" ]; then
     _talos_cap _vcs pr-state "$_pr" --labels
@@ -10773,7 +10775,7 @@ _talos_run_warns() {
 
 # _talos_run_issue_gone <issue> <pr or empty> (#1057): the check right before a
 # stage is dispatched. The issue is read once (`view-issue`) and the PR, when the
-# dispatch names one, once (`pr-state`). An issue that reads closed, or a PR that
+# dispatch names one, once (`pr-state`). An issue no longer open, or a PR that
 # reads merged, ends the run -- `stop reason=issue-closed issue=<n>`, exit 0 --
 # with the lease released and nothing dispatched, recorded or labelled. A read
 # that fails warns once (`pre-dispatch-unread`) and the dispatch goes on, as it
@@ -10793,7 +10795,7 @@ try:
 except ValueError:
     s = None
 print(s.lower() if isinstance(s, str) else "")' <<<"$_OUT" 2>/dev/null)"
-    case "$_st" in closed | done) _gone=1 ;; esac
+    case "$_TALOS_GONE_STATES" in *" $_st "*) _gone=1 ;; esac
   fi
   if [ "$_gone" -eq 0 ] && [ -n "$_pr" ]; then
     _talos_cap _vcs pr-state "$_pr"

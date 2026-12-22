@@ -205,7 +205,7 @@ state() {  # $1 = the PR's stage ; $2 = the blocked list ; prints the collect
 }
 # blocks <collect entries>: a probe, the owner blocks during the wait.
 blocks() { printf "printf 'open\npipeline:blocked\n' > \"\$d/pr-state.12\"; printf '%%s' '%s' > \"\$d/collect.json\"\n" "$(state blocked "$1")"; }
-lifted() { count 'label-\(pr\|issue\) .*--remove pipeline:blocked'; }
+lifted() { journal | grep -Ec 'label-(pr|issue) .*--remove pipeline:blocked'; }
 for _case in 'the PR:["PR", 12]' 'the issue:["issue", 9]'; do
   fx "$REV" "$WAIT" "$END"; state reviewer "" > "$STUB_DIR/collect.json"; printf '%s' "$FINDING" > "$STUB_DIR/read-comments.12"
   say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
