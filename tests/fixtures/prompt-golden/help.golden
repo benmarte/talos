@@ -27,6 +27,8 @@ verbs:
                                      reason=no-docs-delta (stamped)
   post-merge <pr> <issue> [--ci-runs <n>] [--heal]
                                      what follows a merge, in order, once
+  post-merge <pr> <issue> --record   the same for a leftover merge record of <pr>,
+                                     as `run` does at its start
   post-merge <pr> <issue> --handoff [--details-file F]
                                      the human-merge hand-off comment and relay
   sweep [<issue-id>...]              Step 1: heal merged-but-open issues,

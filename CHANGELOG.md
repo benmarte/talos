@@ -3,7 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- fix(run): one `talos.sh run --stop` now ends every live run of the clone and a run started later ignores it, `run --stop --now` from a checkout with no run of its own lists the live runs (`live pid=<p> path=<dir>`; `stop=none` and exit 1 when there is none), and `run` records at its start a merged PR that never got its `post-merge` while its issue is still open (`heal=<n> pr=<m>`; an already recorded or reopened issue, the checkout and the worktrees are left alone) (#1696).
+- fix(run): one `talos.sh run --stop` now ends every live run of the clone and a run started later ignores it, `run --stop --now` from a checkout with no run of its own lists the live runs (`live pid=<p> path=<dir>`; `stop=none` and exit 1 when there is none), and a merge record written before `merge-pr` lets the next `run` finish a merge that never got its `post-merge` (`heal=<n> pr=<m>`; without a record it touches nothing, and no record means no merge: `merge-record-failed`); `pr-state` now works on gitlab and azure (#1696).
 
 ## [0.28.0] - 2026-12-22
 - fix(tunnel): on macOS `talos.sh tunnel setup` now prints the commands that leave a working cloudflared service (the bare `cloudflared service install` writes a launch agent that exits and restarts in a loop), and `tunnel verify` and `doctor` get a `connected` check that fails when the tunnel has no connection (#1698).

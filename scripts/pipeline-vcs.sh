@@ -521,9 +521,9 @@
 #   pr-state <n>                              Print `open`, `closed` or `merged` for the
 #                                             PR (#1057: `talos.sh run` asks before a
 #                                             dispatch). Exits 1 with nothing on stdout
-#                                             when it cannot be read. github only; the
-#                                             other providers answer "not implemented
-#                                             for provider".
+#                                             when it cannot be read. github,
+#                                             github-api, gitlab, azure; file mode
+#                                             has no PR.
 #   pr-mergeable <n>                          Print MERGEABLE / CONFLICTING / UNKNOWN
 #                                             for the PR's mergeability with its base
 #                                             (#214). Exit 0/1/2 respectively. UNKNOWN
@@ -9285,6 +9285,18 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       [ -z "$_ph_sha" ] && { echo "pipeline-vcs: pr-head: could not resolve head SHA for MR !$n" >&2; exit 1; }
       printf '%s\n' "$_ph_sha"
       ;;
+    pr-state)
+      # pr-state <iid> (#1696): as github, from the MR's state (locked = merging).
+      local n="${1:-}" _ps_state
+      _gl_require_iid pr-state "$n" || exit 1
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab mr view $n --output json $RARG  # .state"; return 0; }
+      _ps_state="$(glab mr view "$n" --output json $RARG 2>/dev/null | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+print({"merged": "merged", "closed": "closed", "opened": "open", "locked": "open"}.get(d.get("state"), ""))' 2>/dev/null)" || _ps_state=""
+      [ -z "$_ps_state" ] && { echo "pipeline-vcs: pr-state: MR !$n has no readable state" >&2; exit 1; }
+      printf '%s\n' "$_ps_state"
+      ;;
     pr-merge-commit)
       # pr-merge-commit <iid> (#1661), same contract as github: a squash or merge
       # commit, else (fast-forward) the MR's head, which is then on the target branch.
@@ -11733,6 +11745,18 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
 " 2>/dev/null)"
       [ -z "$_ph_sha" ] && { echo "pipeline-vcs: pr-head: could not resolve head SHA for PR #$n" >&2; exit 1; }
       printf '%s\n' "$_ph_sha"
+      ;;
+    pr-state)
+      # pr-state <id> (#1696): as github, from the PR's status.
+      local n="${1:-}" _ps_state
+      _az_require_id pr-state "$n" || exit 1
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] az repos pr show --id $n $ORG_ARG --output json  # .status"; return 0; }
+      _ps_state="$(az repos pr show --id "$n" $ORG_ARG --output json 2>/dev/null | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+print({"completed": "merged", "abandoned": "closed", "active": "open"}.get(d.get("status"), ""))' 2>/dev/null)" || _ps_state=""
+      [ -z "$_ps_state" ] && { echo "pipeline-vcs: pr-state: PR #$n has no readable state" >&2; exit 1; }
+      printf '%s\n' "$_ps_state"
       ;;
     pr-merge-commit)
       # pr-merge-commit <id> (#1661), same contract as github: a completed PR's
