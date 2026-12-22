@@ -29,6 +29,9 @@ record's token in X-Talos-Token), the Fleet view's Turn off button (a form
 POST /shutdown with the cookie and this server's Origin), or SIGINT/SIGTERM.
 A stop writes <TALOS_HOME>/ui.stopped, which keeps the status line autostart
 and a `--service` start from starting it again until a plain `talos.sh ui`.
+A request that runs over its limit (60 s, a POST 120 s; #1705) ends the process
+with exit 1, so that the service manager starts it again: a request can block
+for good on a file, a lock or a child process.
 The one request that writes a config file is POST /save
 (talos_settings_save.py; the checks and moves of talos_settings_raw.py write
 nothing); the project list is the map's registry, changed only through
@@ -1812,6 +1815,36 @@ def render(scope, path, query):
     return None
 
 
+def stuck_at(thread):
+    """The innermost line of Talos's own code on that thread, as file:line."""
+    frame = sys._current_frames().get(thread)
+    while frame and os.path.dirname(os.path.abspath(frame.f_code.co_filename)) != HERE:
+        frame = frame.f_back
+    return "%s:%d" % (os.path.basename(frame.f_code.co_filename), frame.f_lineno) if frame else "an unknown line"
+
+
+def end_if_stuck(server, record_path):
+    """A request over its limit ends the process (#1705), whatever it waits
+    for: one line, then exit 1 with no wait for that thread or for a lock it
+    holds. The service manager starts the server again."""
+    now = time.monotonic()
+    with server.flight_lock:
+        late = [(began, thread, kind) for thread, (began, kind) in server.in_flight.items()
+                if began is not None and now - began > server.limits[kind]]
+    if not late:
+        return
+    _, thread, kind = min(late)
+    line = "settings: a %s request ran over %d s, stuck at %s: exiting, %s\n" % (
+        kind, server.limits[kind], stuck_at(thread),
+        "the service manager starts it again" if server.service else "start it again with: talos.sh ui")
+    os.write(2, line.encode())  # no buffer and no lock a stuck thread could hold
+    # The record may sit on the disk that stopped answering: a short wait only.
+    clearing = threading.Thread(target=talos_ui_record.clear, args=(record_path, os.getpid()), daemon=True)
+    clearing.start()
+    clearing.join(1)
+    os._exit(1)  # a normal exit would wait for what the stuck thread holds
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
@@ -1855,7 +1888,17 @@ class Handler(BaseHTTPRequestHandler):
         length = self.headers.get("Content-Length", "")
         if not re.match(r"[0-9]{1,9}\Z", length) or int(length) > MAX_BODY:
             return None
-        return self.rfile.read(int(length))
+        self.clock(False)  # a slow client is not a stuck server
+        raw = self.rfile.read(int(length))
+        self.clock()
+        return raw
+
+    def clock(self, running=True):
+        """Notes when the server's own work on this request began (#1705);
+        None while the client's bytes are awaited."""
+        with self.server.flight_lock:
+            self.server.in_flight[threading.get_ident()] = (
+                time.monotonic() if running else None, "save" if self.command == "POST" else "page")
 
     def turn_away(self, status, text, headers=()):
         self.body()  # read first: closing on unread bytes can reset the client
@@ -1952,13 +1995,12 @@ class Handler(BaseHTTPRequestHandler):
         # the idle window, and a server busy answering must not close as idle.
         # The finally counts an error or a dropped connection out too, and the
         # idle window runs from when the request ended.
-        with self.server.flight_lock:
-            self.server.in_flight += 1
+        self.clock()
         try:
             return self.route()
         finally:
             with self.server.flight_lock:
-                self.server.in_flight -= 1
+                del self.server.in_flight[threading.get_ident()]
                 self.server.last_request = time.monotonic()
 
     def remote_route(self):
@@ -2247,8 +2289,6 @@ def main():
         if not outside.gate.openssl:
             sys.stderr.write("settings: remote: openssl not found\n")
         outside.scope, outside.home, outside.token, outside.timeout = scope, home, "", 0.2
-        outside.flight_lock = threading.Lock()
-        outside.in_flight, outside.last_request = 0, time.monotonic()
     # A published URL carries port and token together, so the saved token rides
     # only with the port it was published on. If the saved port was taken and we
     # landed on a free one, whatever used to answer the old URL must not be able
@@ -2258,8 +2298,15 @@ def main():
         server.token = secrets.token_hex(32)
     server.save_lock = threading.Lock()
     server.flight_lock = threading.Lock()  # guards in_flight and last_request
-    server.in_flight = 0
+    server.in_flight = {}  # thread -> (when its request began, "page" or "save")
     server.timeout = 0.2
+    if outside:  # one table for both sockets: the limit below reads it
+        outside.flight_lock, outside.in_flight = server.flight_lock, server.in_flight
+    # A request's time limit (#1705); a save may run `talos.sh map` for 60 s.
+    limit = os.environ.get("TALOS_SETTINGS_LIMIT_S", "")
+    limit = int(limit) if re.match(r"[1-9][0-9]{0,8}\Z", limit) else 60
+    server.limits = {"page": limit, "save": 2 * limit}
+    server.service = args.service
     # Bound and tokened: now the record can name this server. A home we cannot
     # write costs the reuse check and the status line link, not the dashboard.
     try:
@@ -2298,8 +2345,9 @@ def main():
     while not closing:
         for key, _ in listening.select(server.timeout):
             key.fileobj.handle_request()
+        end_if_stuck(server, record_path)
         with server.flight_lock:  # idle: nothing in flight, and none ended lately
-            quiet = idle and server.in_flight == 0 and time.monotonic() - server.last_request >= idle
+            quiet = idle and not server.in_flight and time.monotonic() - server.last_request >= idle
         if quiet:
             closing.append("idle")
     listening.close()
@@ -2309,8 +2357,9 @@ def main():
     # Stop naming this server only if the record is still ours: one a newer
     # server wrote is theirs to remove.
     talos_ui_record.clear(record_path, os.getpid())
-    with server.save_lock:  # a save in flight finishes first
-        print("settings: closed reason=%s" % closing[0], flush=True)
+    while not server.save_lock.acquire(timeout=server.timeout):  # a save in flight finishes first
+        end_if_stuck(server, record_path)
+    print("settings: closed reason=%s" % closing[0], flush=True)
 
 
 if __name__ == "__main__":

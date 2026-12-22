@@ -749,6 +749,18 @@ To check runs from a phone, put the dashboard behind a [Cloudflare Tunnel](https
 - **`talos.sh doctor`** runs this machine's checks. For now that is `tunnel verify`, run when `dashboard.remote` is set and reported line for line; unset, it prints `doctor: tunnel skipped (dashboard.remote is not set)`; a value the server would refuse prints its `tunnel: dashboard.remote...` line and fails. It ends with `doctor: ok`, or `doctor: FAIL` and exit 1. It takes no arguments (usage, exit 2).
 - **What survives a reinstall, and why.** Everything `setup` writes lives outside the install: `~/.cloudflared/` belongs to cloudflared, and the user-level file is yours, so `install.sh --global`, a Talos update and a reinstall leave both as they are. The cloudflared service you install belongs to cloudflared too, not to Talos, so the tunnel keeps running across a Talos update, and the dashboard reads `dashboard.remote` and opens the remote port again at its next start. On Linux the service runs from the copy that `sudo cloudflared service install` made in `/etc/cloudflared/`, so after `config.yml` changes (a second `setup`, or `remove`) copy it there again and restart the service; on macOS the launch agent reads `~/.cloudflared/` when it starts, so restart it.
 
+### A request that never ends
+
+Opening a file can block for good, and one such file used to hang every page while the process stayed up, so nothing restarted it (#1705). The server now notes when each request began. When one has run longer than its limit, 60 seconds for a page and 120 for a POST (a save, an add or a link, which may run `talos.sh map` for 60), it writes one line to stderr, removes its `ui.json` record and exits 1, and the [service manager](#keeping-the-dashboard-up) starts it again. It does not matter what the request waits for: a file, a folder, a lock or a child process. The time a client takes to send its body is not counted. The line names the kind of request (`page`, or `save` for a POST) and the line of code the stuck thread was at, never a token, a query string or file contents:
+
+```
+settings: a page request ran over 60 s, stuck at <file>.py:<line>: exiting, the service manager starts it again
+```
+
+A server you started by hand (`talos.sh ui`) ends the line with `start it again with: talos.sh ui` and stays down until you do. While the cause lasts, a page that needs the blocked file still fails, after the limit instead of never, and stuck requests do not pile up; under the service, the dashboard works again by itself once the cause is gone. The service manager also ends a child process the stuck request started; after a start by hand that child may stay until its file answers. Start-up is not covered: a dashboard started while a file it reads at start does not answer may not come up until it does. `TALOS_SETTINGS_LIMIT_S` sets the page limit in seconds (a POST gets twice that).
+
+On **macOS** the usual cause is a pending privacy permission request: the system holds every open of a protected folder (Desktop, Documents, Downloads, a network or removable volume) until someone answers the prompt for the Python process that runs the dashboard. Answer it on the machine's screen, or allow it under System Settings > Privacy & Security. Elsewhere, look for a network volume that went away or a named pipe in place of a file.
+
 ### What the server keeps
 
 Most of a page load is asking the config loader and the role resolver, so a page asks only for what it shows and the server keeps the answers (#1414).
