@@ -58,8 +58,8 @@ assert_contains "$OUT" "talos:saved-work state=saved ref=refs/talos/wip/9/develo
 assert_eq "detached||$(git rev-parse origin/main)" "$(where)|$(git status --porcelain)|$(git rev-parse HEAD)" "save: the checkout is clean, at the base, on no branch"
 assert_eq "" "$(git for-each-ref "refs/heads/$BR")" "save: the local issue branch is gone"
 assert_eq "pr" "$(git -C "$P/o.git" log -1 --format=%s "$BR")" "save: the remote branch has not moved"
-cd "$P/m"; git worktree remove "$P/l1"; git reflog expire --expire=now --all; git gc -q --prune=now
-cd "$P/l2"; restore developer
+cd "$P/m" || exit 1; git worktree remove "$P/l1"; git reflog expire --expire=now --all; git gc -q --prune=now
+cd "$P/l2" || exit 1; restore developer
 assert_eq_ctx "0" "$RC" "restore: exit 0" "$(cat "$SANDBOX/err")"
 assert_contains "$OUT" "talos:saved-work state=restored commit=" "restore: says the work is back"
 assert_eq "$BR|$HEAD0" "$(where)|$(git rev-parse HEAD)" "restore: the same branch and local commit"
@@ -69,13 +69,13 @@ assert_eq "|0" "$(git diff --cached --name-only --diff-filter=ad)|$(refs)" "rest
 assert_eq "origin/$BR" "$(git rev-parse --abbrev-ref '@{u}')" "restore: the branch tracks origin again"
 
 # ── AC25: a merge with conflicts in progress ─────────────────────────────────
-new merge; cd "$P/m"; printf 'a\nMAIN\nc\n' > f; echo n > mainonly; git add -A; git commit -qm m2; git push -q origin main; M2="$(git rev-parse HEAD)"
-cd "$P/l1"; git checkout -q "$BR"; printf 'a\nPR\nc\npr\n' > f; git commit -qam pr2; git push -q origin "$BR"
+new merge; cd "$P/m" || exit 1; printf 'a\nMAIN\nc\n' > f; echo n > mainonly; git add -A; git commit -qm m2; git push -q origin main; M2="$(git rev-parse HEAD)"
+cd "$P/l1" || exit 1; git checkout -q "$BR"; printf 'a\nPR\nc\npr\n' > f; git commit -qam pr2; git push -q origin "$BR"
 git merge origin/main >/dev/null 2>&1
 assert_contains "$(tracked)" "UU f" "AC25 setup: the merge stopped on a conflict"
 save developer
 assert_eq "0||" "$RC|$(git rev-parse -q --verify MERGE_HEAD)|$(tracked)" "AC25 the merge is saved and none is left in the checkout"
-cd "$P/l2"; restore developer
+cd "$P/l2" || exit 1; restore developer
 assert_eq "$M2" "$(git rev-parse -q --verify MERGE_HEAD)" "AC25 the merge parent is back in the other worktree"
 assert_contains "$OUT" " merge=$M2" "AC25 the answer names the merge"
 assert_contains "$(git diff --check)" "f:2: leftover conflict marker" "AC25 git diff --check finds the conflict"
@@ -116,16 +116,16 @@ refused() {
 }
 new env; git checkout -q "$BR"; echo e >> f; echo S=2 > .env; refused "a tracked secret file was edited"
 git checkout -q .env; : > "$SANDBOX/no-patterns"; refused "the forbidden-files list cannot be read"; rm "$SANDBOX/no-patterns"
-new nopat; cd "$P/m"; echo M > f; git commit -qam m2; git push -q origin main; cd "$P/l1"; git checkout -q "$BR"; git merge origin/main >/dev/null 2>&1
+new nopat; cd "$P/m" || exit 1; echo M > f; git commit -qam m2; git push -q origin main; cd "$P/l1" || exit 1; git checkout -q "$BR"; git merge origin/main >/dev/null 2>&1
 : > "$SANDBOX/no-patterns"; refused "the same with a merge in progress"; rm "$SANDBOX/no-patterns"
-new rebase; cd "$P/m"; echo M > f; git commit -qam m2; git push -q origin main; cd "$P/l1"; git checkout -q "$BR"; git rebase origin/main >/dev/null 2>&1
+new rebase; cd "$P/m" || exit 1; echo M > f; git commit -qam m2; git push -q origin main; cd "$P/l1" || exit 1; git checkout -q "$BR"; git rebase origin/main >/dev/null 2>&1
 refused "a rebase is in progress"
 new other; echo e >> f; refused "a tracked edit on no issue branch"
 new detached; echo e >> f; git commit -qam lost; refused "a commit on no branch at all"
 new lock; git checkout -q "$BR"; echo e >> f; : > "$(git rev-parse --git-path index.lock)"; refused "another git holds the index"
 # The base brings a file that an unsaved one on disk would be overwritten by.
-new collide; cd "$P/m"; echo theirs > id_rsa; git add id_rsa; git commit -qm k; git push -q origin main
-cd "$P/l1"; git checkout -q "$BR"; echo mine > id_rsa; echo e >> f; echo n > new
+new collide; cd "$P/m" || exit 1; echo theirs > id_rsa; git add id_rsa; git commit -qm k; git push -q origin main
+cd "$P/l1" || exit 1; git checkout -q "$BR"; echo mine > id_rsa; echo e >> f; echo n > new
 save developer
 assert_eq "1 $BR mine e 0" "$RC $(where) $(cat id_rsa) $(tail -n 1 f) $(refs)" "a checkout git refuses to leave: the work is put back, no ref"
 assert_eq "new" "$(git diff --name-only --diff-filter=A)" "a checkout git refuses to leave: new files are there too"
@@ -141,9 +141,9 @@ new nothing; git checkout -q "$BR"; save developer
 assert_eq "0 talos:saved-work state=nothing $BR 0" "$RC $OUT $(where) $(refs)" "nothing to save: nothing is done"
 
 # ── First round, never pushed; docs in its own worktree ──────────────────────
-new first; git checkout -q -b fix/issue-9-new; echo e >> f; git commit -qam c1; echo g >> f; save developer; cd "$P/l2"; restore developer
+new first; git checkout -q -b fix/issue-9-new; echo e >> f; git commit -qam c1; echo g >> f; save developer; cd "$P/l2" || exit 1; restore developer
 assert_eq "fix/issue-9-new c1 f" "$(where) $(git log -1 --format=%s) $(git diff --name-only)" "a branch that was never pushed comes back with its commit"
-new docs; git worktree add -q "$P/d" "$BR" 2>/dev/null; cd "$P/d"; echo doc >> README.md; echo n > NEW.md; git add README.md; git commit -qm 'docs: not pushed'
+new docs; git worktree add -q "$P/d" "$BR" 2>/dev/null; cd "$P/d" || exit 1; echo doc >> README.md; echo n > NEW.md; git add README.md; git commit -qm 'docs: not pushed'
 save docs
 assert_eq "0 $BR $(git rev-parse "origin/$BR") " "$RC $(where) $(git rev-parse HEAD) $(git status --porcelain)" "docs: its worktree stays on the branch, clean, at the PR head"
 restore docs
@@ -159,11 +159,11 @@ kept() {
   assert_contains "$OUT" "talos:saved-work state=kept why=$1 ref=refs/talos/wip/9/developer commit=" "$2: the answer names the ref"
 }
 new moved; git checkout -q "$BR"; echo e >> f; save developer
-git clone -q -b "$BR" "$P/o.git" "$P/c"; (cd "$P/c"; echo o > other; git add other; git commit -qm other; git push -q)
-cd "$P/l2"; kept head-moved "the PR head moved"
-new dirty; git checkout -q "$BR"; echo e >> f; save developer; cd "$P/l2"; echo mine >> README.md; kept checkout-dirty "the checkout has edits"
+git clone -q -b "$BR" "$P/o.git" "$P/c"; (cd "$P/c" || exit 1; echo o > other; git add other; git commit -qm other; git push -q)
+cd "$P/l2" || exit 1; kept head-moved "the PR head moved"
+new dirty; git checkout -q "$BR"; echo e >> f; save developer; cd "$P/l2" || exit 1; echo mine >> README.md; kept checkout-dirty "the checkout has edits"
 new held; git checkout -q "$BR"; echo e >> f; save developer; git -C "$P/m" checkout -q "$BR"; kept branch-held "another worktree holds the branch"
-new ahead; git checkout -q "$BR"; echo e >> f; save developer; git -C "$P/m" checkout -q "$BR"; (cd "$P/m"; echo l > l; git add l; git commit -qm local; git checkout -q main); kept branch-ahead "the local branch has a commit of its own"
+new ahead; git checkout -q "$BR"; echo e >> f; save developer; git -C "$P/m" checkout -q "$BR"; (cd "$P/m" || exit 1; echo l > l; git add l; git commit -qm local; git checkout -q main); kept branch-ahead "the local branch has a commit of its own"
 new overwrite; git checkout -q "$BR"; echo n > new; save developer; echo mine > new; kept checkout-refused "an untracked file is in the way"
 assert_eq "mine" "$(cat new)" "an untracked file is in the way: it is not overwritten"
 new none; restore developer; assert_eq "0 talos:saved-work state=none" "$RC $OUT" "nothing saved: nothing is done"

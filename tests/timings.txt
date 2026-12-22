@@ -319,7 +319,7 @@
 82 test-prompt-embed-change.sh
 0 test-prompt-rules.sh
 15 test-provider-quota-json.sh
-21 test-provider-quota-wait.sh
+35 test-provider-quota-wait.sh
 15 test-providers.sh
 16 test-python-safe-path.sh
 52 test-qa-ci-pending-driver-wait.sh
@@ -394,7 +394,7 @@
 40 test-run-lane-claim.sh
 38 test-run-lane-lifecycle.sh
 20 test-run-queue-merged-continues.sh
-140 test-run-quota-replay.sh
+200 test-run-quota-replay.sh
 52 test-run-repeat-stamped-671.sh
 25 test-run-stop-now-1139.sh
 20 test-run-stop-waits-1134.sh

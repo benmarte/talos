@@ -10,6 +10,7 @@ Comment templates dir: {{COMMENTS_TMPL_DIR}}
 Comments enabled: {{COMMENTS_ENABLED}}
 
 Read diff: {{DOCS_DIFF_INSTRUCTION}}
+{{SAVED_WORK_LINE}}
 
 post-approval verifies its own stamp: do not re-read your comment or re-check labels.
 {{RATE_RULE}}

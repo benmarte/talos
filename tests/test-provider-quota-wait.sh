@@ -20,6 +20,7 @@
 # that issue's spec:
 #   AC28  a limit on one model marks no runner down
 #   AC29  `<window> limit reached` is a quota failure, `Retry limit reached` not
+#   AC30  a listed fallback that cannot start: nothing is pushed
 # Harness: `talos.sh run` driven on the stub vcs/hooks journal as
 # tests/test-stage-rate-limit-1189.sh does, but with the REAL
 # scripts/pipeline-agent.sh and the stub tests/stubs/claude runner as
@@ -288,5 +289,24 @@ fixture
 export STUB_CLAUDE_STDERR="Retry limit reached, so I stopped" STUB_CLAUDE_EXIT=1
 rn
 assert_contains "$OUT" "reason=dispatch-failed role=developer" "#1681 AC29 'Retry limit reached' is a task failure" "$(cat "$ERR")"
+
+# ── #1681 AC30: a fallback that is listed but cannot start ───────────────────
+# `custom` with no agents.runner_cmd. The real worktree script, and a remote that
+# takes a push.
+cp "$TALOS_ROOT/scripts/pipeline-worktree.sh" "$GS/"
+git init -q --bare "$SANDBOX/origin.git"
+git remote set-url origin "$SANDBOX/origin.git"
+printf '.talos/\ntalos.pipeline.json\n' >> .git/info/exclude
+git checkout -q -b main 2>/dev/null
+printf 'one\n' > work.txt; git add work.txt; git commit -qm init; git push -q origin main
+git branch fix/issue-9-x; git push -q origin fix/issue-9-x
+fixture '"claude_api_credits": false, "fallback": ["custom"]'
+printf '*.pem\n' > "$STUB_DIR/forbidden-files-patterns.out"
+export STUB_CLAUDE_STDERR="$QUOTA_MSG" STUB_CLAUDE_EXIT=1
+export STUB_CLAUDE_HOOK='git checkout -q fix/issue-9-x; printf "two\n" >> work.txt'
+rn
+assert_contains "$OUT" "stop action=wait reason=provider-quota" "#1681 AC30 the run ends on the wait" "$(cat "$ERR")"
+assert_eq "$(git rev-parse main)" "$(git -C "$SANDBOX/origin.git" rev-parse refs/heads/fix/issue-9-x)" "#1681 AC30 the remote branch head is unchanged" "$(cat "$ERR")"
+assert_eq "|refs/talos/wip/9/developer" "$(git status --porcelain)|$(git for-each-ref --format='%(refname)' refs/talos)" "#1681 AC30 the work is saved by the run"
 
 finish
