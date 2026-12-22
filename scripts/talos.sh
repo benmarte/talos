@@ -785,11 +785,17 @@
 #         whole command, the passes after a merge included (default 20; a long
 #         drain passes a larger number). The count crosses the exec in
 #         TALOS_RUN_PASSES=<pid>:<passes>, honoured only by the process it names.
-#         `run --stop` (no other argument) writes `run.stop` in the run-state
-#         directory (`<git common dir>/talos/`) and prints `stop=requested`; a run
-#         reads it at the top of every pass, before `next`, deletes it and ends
-#         with `stop reason=stop-requested` (exit 0), so the stage that was running
-#         finishes first. A run started fresh deletes a leftover request.
+#         `run --stop` (no other argument) writes one request holding its time to
+#         `run.stop` in the run-state directory (`<git common dir>/talos/`) and
+#         prints `stop=requested`. Every run of the clone that started before it
+#         reads it at its next check (the top of a pass, before `next`; a CI,
+#         queue or wait-retry wait) and ends with `stop reason=stop-requested`
+#         (exit 0), so the stage that was running finishes first. A run started
+#         later ignores it, and no run deletes it (#1696).
+#         Once at its start (not again after the exec of a merge) a run heals the
+#         issues whose PR merged without a `post-merge`, as `sweep` does
+#         (`sweep --heal-only`): `heal=<n> pr=<m>` lines, one issue with --issue,
+#         an issue another live run holds the lease of left to that run.
 #         `run --lane auto|<dir>` (#1217) first claims a lane home: `auto` takes
 #         the first free directory (sorted path) marked `.talos-lane-home` under
 #         `run.lanes_dir` (default: the parent of the repo top-level), plus the
@@ -856,7 +862,7 @@
 #         message as `findings.<pr>.<role>`, both in the run's scratch; that
 #         role's next APPROVED, CLEAR, CHANGES or FINDINGS (no RESTAMP_*) calls
 #         `pipeline-hooks.sh finding_outcome` with them, one event per finding.
-#         stdout carries `merged=pr=<M>`, `warn` lines and the end line; a
+#         stdout carries `merged=pr=<M>`, `heal=`, `warn` lines and the end line; a
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
@@ -1297,16 +1303,20 @@ _talos_help_text() {
                                      --max-iterations, default 20; a long drain
                                      passes a larger number). With --issue it ends
                                      after that issue's merge
-  run --stop                         ask a running `run` to stop after the stage
-                                     it is on, or within one poll of a CI or merge-
-                                     queue wait (#1134): stop=requested; that run
-                                     ends with stop reason=stop-requested
+  run --stop                         ask every live `run` of this clone to stop
+                                     after its stage, or within one poll of a CI or
+                                     merge-queue wait (#1134): stop=requested; each
+                                     ends with stop reason=stop-requested, and a
+                                     run started later ignores the request
   run --stop --now                   end this checkout's run at once (#1134): TERM,
                                      then KILL after TALOS_STOP_GRACE_S (10), to the
                                      run's process group only; leases released,
                                      run_end reason=aborted logged, files left as
-                                     they are: stop=aborted, stop=none (no live run)
-                                     or stop reason=not-this-repo (nothing signalled)
+                                     they are: stop=aborted or stop
+                                     reason=not-this-repo (nothing signalled). With
+                                     no run of this checkout's own: one `live
+                                     pid=<p> path=<dir>` line per live run, or
+                                     stop=none (exit 1)
   lease prune                        the maintenance verb for the lease ledger:
                                      removes every line no reader counts as a
                                      lease (expired, a dead holder past the

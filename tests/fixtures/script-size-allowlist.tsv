@@ -2,6 +2,6 @@ scripts/pipeline-agent.sh	3023
 scripts/pipeline-config.sh	2385
 scripts/pipeline-criteria.sh	3157
 scripts/pipeline-next.py	2242
-scripts/pipeline-vcs.sh	16149
+scripts/pipeline-vcs.sh	16159
 scripts/talos-settings.py	2317
-scripts/talos.sh	11977
+scripts/talos.sh	12043
