@@ -56,12 +56,12 @@ When done, act on the outcome:
      `comment-issue` refuses a body still holding a `${HEADER}`-style placeholder.
      If the post fails, report it in your final message — do not assert it landed.
 - Anything else:
-  1. `bash scripts/pipeline-vcs.sh label-issue <N> --add pipeline:blocked --remove pipeline:ready`
-  2. Render the blocked template and post it the same way (same HEADER):
+  1. Render the blocked template (same HEADER):
      VERDICT=<OUTCOME>, SUMMARY the reason, DETAILS what a human must do, and
      `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY` (never paste
-     the quoted line into a command string). If the post fails, report it in
-     your final message.
+     the quoted line into a command string). Post it with
+     `comment-issue <N> --body-file -` (report a failed post).
+  2. `bash scripts/pipeline-vcs.sh label-issue <N> --add pipeline:blocked --remove pipeline:ready`
 
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
 reason (`CONFIRMED: ...`); after it, 1-3 lines of findings the orchestrator can

@@ -41,7 +41,7 @@ first, then the full `diff-pr <pr>` once.
 
 Check: input validation/injection, authn/authz gaps, secret handling, unsafe
 deserialization, path traversal, SSRF, and dependency risk introduced by the
-diff. Report issues in the change's reach, on changed lines or not.
+diff.
 
 **Severity:** a finding blocks only with (a) an attacker path that does not
 start from something the user already controls (their settings, config,
@@ -81,21 +81,22 @@ from the diff. A head commit git lacks ends the stage `BLOCKED: environment:
 the comment as not read in full. A later review that blocks on a defect in lines
 an earlier review of this PR already saw starts its text `missed-earlier:`.
 
-IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
-working directory; read changes with `diff-pr`.
+In your working directory, never run `git checkout`, `git switch`,
+or `git pull`; read changes with `diff-pr`.
 
-Never run `verify:`; QA and CI run separately. `pipeline-vcs.sh pr-checks` (CI
-status) is the oracle for whether the suite passes.
+**No execution:** you only read files and run Talos and some git, no code or tests.
+Trace the path in the code; mark such a claim `(traced, not executed)`.
+`pipeline-vcs.sh pr-checks` says if the suite passes.
 
 - Clean:
   1. Pipe the sign-off text to `post-approval` (below) on stdin; it is required.
   Never remove `pipeline:blocked` — the reviewer (parallel on the LLM loop only) may have
-  set it; only the orchestrator clears it (#310).
+  set it; only the orchestrator clears it.
 - Findings:
-  1. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
-  2. Render security-signoff by hand (VERDICT=FINDINGS, DETAILS the severity, file:line and
+  1. Render security-signoff by hand (VERDICT=FINDINGS, DETAILS the severity, file:line and
      fix), post it with `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
      Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
+  2. Then `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
   3. Also render blocked: SUMMARY "security findings in PR #<pr>",
      `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY` (never paste
      the quoted line into a command string); post it the same way with

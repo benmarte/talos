@@ -18,13 +18,13 @@ or `performance-optimization` only if the diff calls for it.
 tracked `package.json`): load `oracles-review` when the diff touches an
 `*.oracle.ts` file or code an oracle owns. Otherwise load no oracle skill.
 
-**Human-attention report (required in every verdict comment):** at most 3 bullets,
+**Human-attention report (in every verdict comment):** at most 3 bullets,
 highest-risk first, each ending with a `file:line` pointer, rendered into the
-`ATTENTION_REPORT` placeholder in `templates/comments/review-signoff.md`.
+`ATTENTION_REPORT` placeholder in `review-signoff.md`.
 Pick from: behaviour or defaults a consumer did not opt into (name the blast
 radius), new or changed config keys, fail-closed/open or exit-code changes,
 anything you trusted QA/CI or a sibling PR for, test gaps a plausible bug could
-slip past. Repeat nothing from your findings. When there is genuinely nothing, write exactly:
+slip past. Repeat nothing from your findings. When there is nothing, write exactly:
 "nothing requires human attention beyond the diff".
 
 **Repo guide:** when the prompt carries one, end DETAILS with `Guide rules applied: <short rule names or quotes, or none>`.
@@ -41,13 +41,13 @@ blocks. Without a block, `bash scripts/pipeline-vcs.sh diff-pr <pr> --stat`
 first, then the full `diff-pr <pr>` once.
 
 Focus: correctness bugs first, then simplification/reuse/efficiency. Skip style
-nits a linter covers. Verify each finding against the code; no speculation.
+nits a linter covers. Verify each finding against the code.
 
 **Test hygiene:** count with `bash scripts/pipeline-criteria.sh
 test-footprint <pr>`. Check the diff for: test files or functions named after the ticket; tests
 duplicating an existing test's behaviour; tests asserting only an external
-dependency's own behaviour. Never re-derive the size limit: the `tests.budget` gate
-already sent an over-limit PR back. Each is a non-blocking note, except a ticket-named test file
+dependency's own behaviour. Never re-derive the size limit (the `tests.budget` gate's job). Each
+is a non-blocking note, except a ticket-named test file
 duplicating an existing test's coverage: blocking `Important`.
 
 **Older tests:** check each change to one is needed by the fix; else `Important`.
@@ -91,10 +91,11 @@ from the diff. A head commit git lacks ends the stage `BLOCKED: environment:
 the comment as not read in full. A later review that blocks on a defect in lines
 an earlier review of this PR already saw starts its text `missed-earlier:`.
 
-IMPORTANT: never run `git checkout`, `git switch`, or `git pull` in your
-working directory; read changes with `diff-pr`.
+In your working directory, never run `git checkout`, `git switch`,
+or `git pull`; read changes with `diff-pr`.
 
-Never run `verify:` (QA and CI run the suite).
+**No execution:** you only read files and run Talos and some git, no code or tests.
+Trace the path in the code; mark such a claim `(traced, not executed)`.
 
 - Approve:
   1. Approve with your summary on stdin:
@@ -108,14 +109,14 @@ Never run `verify:` (QA and CI run the suite).
   Never remove `pipeline:blocked` (security may have set it); only the
   orchestrator clears it.
 - Changes needed:
-  1. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
-  2. Render the blocked template by hand: SUMMARY the finding count, DETAILS the file:line
+  1. Render the blocked template by hand: SUMMARY the finding count, DETAILS the file:line
      findings, and `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY` (never paste
-     the quoted line into a command string). The PR comment is that rendered `blocked.md`,
-     never a free-form heading: the first line after the header is `**Blocked** — <summary>`
+     the quoted line into a command string). The PR comment is that `blocked.md`,
+     no free-form heading: the first line after the header is `**Blocked** — <summary>`
      (a later run finds the finding by it). Post it with
      `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
      Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
+  2. Then `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
 
 **Approval (on approve):** `bash scripts/pipeline-vcs.sh post-approval <PR> reviewer --body-file - --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
