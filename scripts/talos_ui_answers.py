@@ -165,7 +165,10 @@ class Answers:
                 else:
                     self.asking[question] = mine
         if mine is None:
-            return flight[1].result()
+            try:  # another request's call may end after this one's limit (#1705)
+                return flight[1].result(talos_mission_control.call_timeout())
+            except concurrent.futures.TimeoutError:
+                return None
         try:
             answer = self._run(argv, root, env)
             # Looked at again: a change made while the resolver ran is not kept.

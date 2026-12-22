@@ -221,7 +221,8 @@ def run_resolver(argv, cwd, env):
     a helper waiting for a terminal, or on a runner that never answers."""
     try:
         done = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=RESOLVER_TIMEOUT_S)
+                              capture_output=True, text=True,
+                              timeout=talos_mission_control.call_timeout(RESOLVER_TIMEOUT_S))
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.returncode, done.stdout, done.stderr
@@ -1896,9 +1897,11 @@ class Handler(BaseHTTPRequestHandler):
     def clock(self, running=True):
         """Notes when the server's own work on this request began (#1705);
         None while the client's bytes are awaited."""
+        now, kind = time.monotonic(), "save" if self.command == "POST" else "page"
+        # Helper calls end at three quarters of the limit: the rest draws the page.
+        talos_mission_control.DUE.at = now + 0.75 * self.server.limits[kind]
         with self.server.flight_lock:
-            self.server.in_flight[threading.get_ident()] = (
-                time.monotonic() if running else None, "save" if self.command == "POST" else "page")
+            self.server.in_flight[threading.get_ident()] = (now if running else None, kind)
 
     def turn_away(self, status, text, headers=()):
         self.body()  # read first: closing on unread bytes can reset the client
@@ -2300,13 +2303,13 @@ def main():
     server.flight_lock = threading.Lock()  # guards in_flight and last_request
     server.in_flight = {}  # thread -> (when its request began, "page" or "save")
     server.timeout = 0.2
-    if outside:  # one table for both sockets: the limit below reads it
-        outside.flight_lock, outside.in_flight = server.flight_lock, server.in_flight
     # A request's time limit (#1705); a save may run `talos.sh map` for 60 s.
     limit = os.environ.get("TALOS_SETTINGS_LIMIT_S", "")
     limit = int(limit) if re.match(r"[1-9][0-9]{0,8}\Z", limit) else 60
     server.limits = {"page": limit, "save": 2 * limit}
     server.service = args.service
+    if outside:  # one table and one set of limits for both sockets
+        outside.flight_lock, outside.in_flight, outside.limits = server.flight_lock, server.in_flight, server.limits
     # Bound and tokened: now the record can name this server. A home we cannot
     # write costs the reuse check and the status line link, not the dashboard.
     try:
@@ -2360,6 +2363,8 @@ def main():
     while not server.save_lock.acquire(timeout=server.timeout):  # a save in flight finishes first
         end_if_stuck(server, record_path)
     print("settings: closed reason=%s" % closing[0], flush=True)
+    sys.stderr.flush()
+    os._exit(0)  # a normal exit joins the page pool's threads, and one may be stuck (#1705)
 
 
 if __name__ == "__main__":

@@ -759,6 +759,8 @@ settings: a page request ran over 60 s, stuck at <file>.py:<line>: exiting, the 
 
 A server you started by hand (`talos.sh ui`) ends the line with `start it again with: talos.sh ui` and stays down until you do. While the cause lasts, a page that needs the blocked file still fails, after the limit instead of never, and stuck requests do not pile up; under the service, the dashboard works again by itself once the cause is gone. The service manager also ends a child process the stuck request started; after a start by hand that child may stay until its file answers. Start-up is not covered: a dashboard started while a file it reads at start does not answer may not come up until it does. `TALOS_SETTINGS_LIMIT_S` sets the page limit in seconds (a POST gets twice that).
 
+The config and role resolvers a page asks do not use up the limit: together they are given three quarters of it. One that does not answer in that time is cut off, what it would have said shows as unavailable, and the page is served without a restart.
+
 On **macOS** the usual cause is a pending privacy permission request: the system holds every open of a protected folder (Desktop, Documents, Downloads, a network or removable volume) until someone answers the prompt for the Python process that runs the dashboard. Answer it on the machine's screen, or allow it under System Settings > Privacy & Security. Elsewhere, look for a network volume that went away or a named pipe in place of a file.
 
 ### What the server keeps
