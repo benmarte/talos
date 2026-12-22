@@ -384,7 +384,7 @@ case "$args" in
     CUR="$_as_cur" python3 -I -c "
 import json, os
 cur = os.environ['CUR']
-fields = {'System.Title': 'Fix login crash', 'System.Tags': 'bug; ui'}
+fields = {'System.Title': 'Fix login crash', 'System.State': 'New', 'System.Tags': 'bug; ui'}
 if cur:
     fields['System.AssignedTo'] = {'displayName': cur, 'uniqueName': cur}
 print(json.dumps({'id': 5, 'fields': fields}))

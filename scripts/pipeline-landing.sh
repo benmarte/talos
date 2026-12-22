@@ -10,10 +10,24 @@ _landing_init() {
 }
 
 _landing_scope() {
-  local origin
+  local origin provider org project defaults
   origin="$(git remote get-url origin 2>/dev/null)" || return 1
-  printf '%s\0' "$origin" "$(_talos_base_branch)" "$(cfg vcs.provider)" "$(cfg vcs.repo)" \
-    "$(cfg vcs.tracker)" "$(cfg vcs.review)" | git hash-object --stdin
+  provider="$(cfg vcs.provider)"
+  set -- "$origin" "$(_talos_base_branch)" "$provider" "$(cfg vcs.repo)" "$(cfg vcs.tracker)" "$(cfg vcs.review)"
+  if [ "$provider" = azure ]; then
+    # Match the Azure adapter's REST target, including CLI defaults.
+    org="$(cfg vcs.azure.org_url)"
+    project="$(cfg vcs.azure.project)"
+    if [ -z "$org" ] || [ -z "$project" ]; then
+      defaults="$(az devops configure --list 2>/dev/null)" || return 1
+      [ -n "$org" ] || org="$(awk -F'= *' '/^organization/{print $2}' <<< "$defaults" | tr -d '[:space:]')"
+      [ -n "$project" ] || project="$(sed -n '/^project[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*$//;p;}' <<< "$defaults")"
+    fi
+    org="${org%/}"
+    [ -n "$org" ] && [ -n "$project" ] || return 1
+    set -- "$@" "$org" "$project"
+  fi
+  printf '%s\0' "$@" | git hash-object --stdin
 }
 
 _landing_begin() {
@@ -44,6 +58,28 @@ _landing_verify() {
   actual="$(git --no-replace-objects rev-parse --verify "$sha^{tree}")" && [ "$actual" = "$tree" ]
 }
 
+# post-merge deliberately exits zero on several recoverable failures. Do not
+# release the only recovery record until all reported checkouts and writes
+# succeeded, including batch members. Display and notification warnings alone
+# must not hold up a landing.
+_landing_finish() {
+  local line ok=""
+  [ "$1" -eq 0 ] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      checkout=returned|checkout=kept|checkout=synced) ok=1 ;;
+      checkout=*) return 1 ;;
+      "warn reason="*)
+        line="${line#warn reason=}"
+        case "${line%% *}" in
+          trust-unverified|comments-unreadable|comment-failed|close-failed|board-failed|\
+          closing-unverified|issue-state-unverified|worktree-remove-failed|batch-members-unreadable) return 1 ;;
+        esac ;;
+    esac
+  done <<< "$2"
+  [ "$ok" = 1 ] && rm -f "$_LAND_FILE"
+}
+
 _landing_recover() {
   local scope pr issue head tree ci extra live result args
   [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ] || return 0
@@ -58,12 +94,7 @@ _landing_recover() {
   args=(post-merge "$pr" "$issue" --heal)
   [ "$ci" = - ] || args+=(--ci-runs "$ci")
   result="$(TALOS_LANDING_RECOVERY=1 bash "$SCRIPT_DIR/talos.sh" "${args[@]}" </dev/null)" || return 1
-  grep -qxE 'checkout=(returned|kept|synced)' <<< "$result" && ! grep -qx 'checkout=failed' <<< "$result" || return 1
-  if grep -Eq '^warn reason=(comment-failed|close-failed|board-failed|closing-unverified|issue-state-unverified|worktree-remove-failed) ' <<< "$result"; then
-    printf '%s\n' "$result" >&2
-    return 1
-  fi
-  rm -f "$_LAND_FILE" || return 1
+  _landing_finish 0 "$result" || { printf '%s\n' "$result" >&2; return 1; }
   _talos_emit recovered "pr=$pr issue=$issue"
   _LAND_RECOVERED="$pr"
 }

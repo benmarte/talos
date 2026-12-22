@@ -164,6 +164,8 @@ reset_stubs() {
     9[0-9][0-9])
       printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr"
       printf '{"labels": [{"name":"skip-qa"}], "state": "open"}' > "$STUB_DIR/view-issue"
+      printf '{"comments":[]}' > "$STUB_DIR/read-comments"
+      printf 'closes' > "$STUB_DIR/pr-closes-issue"
       : > "$STUB_DIR/queue-fixture" ;;
   esac
   # #1405: the test-budget gate is on by default, so every run that reaches a
@@ -1201,6 +1203,9 @@ merge_fixture() {  # $1 = the PR's labels (JSON array members) ; $2 = extra top-
   LEASE_RESET
   draft_cfg '"timeout_ms": 600000, "ci_wait_s": 900' "${2:-}"
   draft_collect merge
+  printf 'bot' > "$STUB_DIR/current-user"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.9"
+  printf 'closes' > "$STUB_DIR/pr-closes-issue.12"
   printf '{"labels": [%s], "state": "open"}' "$1" > "$STUB_DIR/view-pr.12"
   # The head the run's merge arm reads before gate merge and binds merge-pr to (#941).
   printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"

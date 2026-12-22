@@ -7853,12 +7853,14 @@ print(json.dumps({"body": sys.stdin.read(), "event": "APPROVE"}))')" >/dev/null 
       _mp_pr="$(_gh_req GET "$_GH_API/pulls/$n")" || { [ -z "$_MERGE_GUARD" ] || exit 5; exit 1; }
       if [ -n "$_MERGE_GUARD" ]; then
         _vcs_landing_guard "$n" "$_mp_pr" || exit 5
-        # A known refusal can release the pending landing. A lost or malformed
-        # reply cannot: the request may already have succeeded.
+        # Only explicit rejections release the pending landing. Timeouts, 5xx
+        # and lost replies may hide a successful write. Recorded quota limits
+        # still take precedence via _vcs_rl_exit_hook (exit 7).
         local _mp_result
         _mp_result="$(
+          _GH_STATUS=""
           _gh_try PUT "$_GH_API/pulls/$n/merge" "$_mp_body" || {
-            if [ "$_GH_STATUS" = 409 ] || [ "$_GH_STATUS" = 405 ]; then exit 5; fi
+            [[ "$_GH_STATUS" =~ ^(400|401|403|404|405|406|409|410|412|413|415|422|423|428|429|451)$ ]] && exit 5
             exit 1
           }
         )" || exit $?
@@ -15876,6 +15878,11 @@ try:
         require(p["targetRefName"] == "refs/heads/" + base)
         if expected:
             require([r["objectId"] for r in tip["value"] if r["name"] == p["targetRefName"]] == [expected])
+        # Match the terminal states excluded by list-issues, including custom
+        # processes whose open states need not be named New or Active.
+        state = i["fields"]["System.State"]
+        require(isinstance(state, str) and state.strip() and
+                state.strip().casefold() not in ("closed", "done", "removed"))
         tags = i["fields"].get("System.Tags", "")
         i["labels"] = [t.strip() for t in tags.split(";") if t.strip()]
     else:

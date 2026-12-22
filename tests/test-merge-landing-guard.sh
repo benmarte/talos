@@ -46,7 +46,7 @@ assert_eq '5 1' "$rc $(grep -c '/pulls/9/merge' "$CURL_LOG")" 'provider CAS refu
 assert_contains "$(cat "$CURL_LOG")" "\"sha\": \"$head\"" 'write retains the full approved head condition'
 reset_trace "$pr" "$issue" '429:{}' '{"merged":true}'
 merge
-assert_eq '1 1' "$rc $(grep -c '/pulls/9/merge' "$CURL_LOG")" 'a throttled write cannot retry the stale gate'
+assert_eq '5 1' "$rc $(grep -c '/pulls/9/merge' "$CURL_LOG")" 'a throttled write cannot retry the stale gate'
 reset_trace "$pr" "$issue" '{"merged":false}'
 merge
 assert_eq 5 "$rc" 'declined merge in a success envelope is not a landing'
@@ -110,12 +110,44 @@ printf '%s\n' '{"vcs":{"provider":"azure","repo":"acme/widget","azure":{"org_url
 export STUB_AZURE_PR_9='{"pullRequestId":9,"status":"active","lastMergeSourceCommit":{"commitId":"'"$head"'"},"targetRefName":"refs/heads/main"}'
 export STUB_AZURE_PR_LABELS='{"value":[]}'
 reset_trace
-STUB_AZURE_WORKITEM_JSON='{"id":5,"fields":{"System.Tags":"bug; pipeline:blocked"}}' merge
+STUB_AZURE_WORKITEM_JSON='{"id":5,"fields":{"System.State":"Active","System.Tags":"bug; pipeline:blocked"}}' merge
 assert_eq '5 0' "$rc $(grep -c '\[patch\]' "$GH_LOG")" 'Azure work-item tags prevent a stale completion'
-export STUB_AZURE_WORKITEM_JSON='{"id":5,"fields":{"System.Title":"no tags"}}'
+for fields in '{}' '{"System.State":null}' '{"System.State":1}' '{"System.State":" "}' \
+              '{"System.State":"Closed"}' '{"System.State":"Done"}' '{"System.State":"Removed"}' \
+              '{"System.State":" closed "}'; do
+  reset_trace
+  STUB_AZURE_WORKITEM_JSON="{\"id\":5,\"fields\":$fields}" merge
+  assert_eq '5 0' "$rc $(grep -c '\[patch\]' "$GH_LOG")" "Azure refuses terminal or unreadable state: $fields"
+done
+STUB_AZURE_WORKITEM_SHOW_FAIL=1 merge
+assert_eq '5 0' "$rc $(grep -c '\[patch\]' "$GH_LOG")" 'Azure refuses a failed work-item read'
+reset_trace
+TALOS_MERGE_ISSUE_LABELS=$'bug\nui' STUB_AZURE_PR_PATCH_RESPONSE='{"pullRequestId":9,"status":"completed"}' merge
+assert_eq_ctx '0 1' "$rc $(grep -c '\[patch\]' "$GH_LOG")" 'Azure New work item with matching tags can land' "$(cat err)"
+reset_trace
+export STUB_AZURE_WORKITEM_JSON='{"id":5,"fields":{"System.State":"In Progress","System.Title":"no tags"}}'
 STUB_AZURE_PR_PATCH_RESPONSE='{"pullRequestId":9,"status":"active"}' merge
 assert_eq '6 1' "$rc $(grep -c '\[patch\]' "$GH_LOG")" 'an asynchronous Azure acknowledgement is not a confirmed landing'
 reset_trace
 STUB_AZURE_PR_PATCH_RESPONSE='{"pullRequestId":9,"status":"completed"}' merge
 assert_eq_ctx '0 1' "$rc $(grep -c "^AZ BODY: .*lastMergeSourceCommit.*$head" "$GH_LOG")" 'Azure completes a matching PR with its source commit condition' "$(cat err)"
+
+# A different Azure target must not inherit a pending landing for the same PR.
+scope() {
+  local SCRIPT_DIR="$TALOS_ROOT/scripts"
+  . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+  . "$SCRIPT_DIR/pipeline-landing.sh"
+  _talos_base_branch() { printf 'main\n'; }
+  _landing_scope
+}
+original="$(scope)" || exit 1
+printf '%s\n' '{"vcs":{"provider":"azure","repo":"acme/widget"}}' > talos.pipeline.json
+export STUB_AZURE_CONFIGURE_LIST=$'organization = https://dev.azure.com/acme/\nproject = demo'
+assert_eq "$original" "$(scope)" 'equivalent CLI defaults resolve to the same Azure target'
+for defaults in "${STUB_AZURE_CONFIGURE_LIST/acme/other}" "${STUB_AZURE_CONFIGURE_LIST/demo/demo two}"; do
+  changed="$(STUB_AZURE_CONFIGURE_LIST="$defaults" scope)" || exit 1
+  assert_not_contains "$changed" "$original" "changing Azure target invalidates recovery: $defaults"
+done
+(STUB_AZURE_CONFIGURE_LIST='project = demo' scope >/dev/null)
+assert_eq 1 "$?" 'missing Azure organization prevents recovery'
 finish

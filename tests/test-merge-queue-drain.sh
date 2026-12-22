@@ -180,6 +180,15 @@ stop_holder
 q_reset; q_pr 11 41 a11.txt x11
 printf '%s\n' '[ "$1" != merge-pr ] || { rm -f "$d/current-user"; printf 2 > "$d/current-user.rc"; }' > "$STUB_DIR/hook.merge-pr"
 qr
+assert_line "lost identity before cleanup preserves the confirmed merge" "merged=11 issue=41"
+assert_line "lost identity before cleanup requires recovery, not another landing" "reason=queue-state-unverified"
+assert_eq 0 "$(jc '^vcs comment-issue ')" "no closure comment while marker authors cannot be verified"
+
+# Losing identity after bookkeeping is different: the drain's own re-read
+# must still report the completed pass and stop before taking another one.
+q_reset; q_pr 11 41 a11.txt x11
+printf '%s\n' '[ "$1" != remove ] || { rm -f "$d/current-user"; printf 2 > "$d/current-user.rc"; }' > "$STUB_DIR/hook.worktree"
+qr
 assert_eq "verdict=merged" "$(line1)" "AC6 a trust stop after a merged pass prints verdict=merged first"
 assert_line "AC6 the merged pass's merged= line is kept" "merged=11 issue=41"
 assert_eq "stop reason=trust-unverified|1|1" "$(printf '%s\n' "$OUT" | tail -n 1)|$(verdicts)|$RC" \

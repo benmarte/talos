@@ -40,6 +40,20 @@ run_merge
 assert_contains "$OUT" 'recovery=unverified' 'unreadable comments cannot authorize a duplicate'
 assert_not_contains "$(journal)" 'vcs comment-issue' 'no repeat on unreadable marker state'
 rm "$STUB_DIR/read-comments.9.rc"
+for failed in 'exit 1' 'echo "{}"; exit 0' 'echo "[{}]"; exit 0'; do
+  printf '%s\n' "$failed" > "$STUB_DIR/hook.list-issues"
+  run_merge
+  assert_contains "$OUT" 'recovery=unverified' 'unreadable issue list cannot prove closure'
+done
+rm "$STUB_DIR/hook.list-issues"
+printf 1 > "$STUB_DIR/pr-closes-issue.12.rc"
+run_merge
+assert_contains "$OUT" 'recovery=unverified' 'unknown closing relationship leaves the intent pending'
+assert_not_contains "$(journal)" 'vcs comment-issue' 'no premature comment while closure is uncertain'
+assert_not_contains "$(journal)" 'status 9 Done' 'no premature Done transition'
+assert_not_contains "$(journal)" 'worktree remove 9' 'uncertain recovery preserves the worktree'
+assert_not_contains "$(journal)" 'hooks post_stage issue-closed' 'no false closure event'
+rm "$STUB_DIR/pr-closes-issue.12.rc"
 printf '{"comments":[{"author":{"login":"bot"},"body":"<!-- talos:issue-closed pr=12 -->"}]}' > "$STUB_DIR/read-comments.9"
 run_merge
 assert_contains "$OUT" 'recovered=pr=12 issue=9' 'confirmed landing resumes post-merge' "$(cat "$ERR")"
@@ -51,6 +65,25 @@ export LIST_ISSUES='[]'
 printf '{"state":"closed","labels":[],"number":9}' > "$STUB_DIR/view-issue.9"
 run_merge
 assert_eq 1 "$(journal | grep -c '^vcs close-issue 9 ')" 'completed journal cannot run twice'
+# The initial merge can get a valid acknowledgement but fail later. A
+# following invocation must finish cleanup, not try to merge the same PR.
+merge_fixture "$ALL_APPROVALS"
+draft_ready
+export LIST_ISSUES='[{"number":9}]'
+printf '%s' "$receipt" > "$STUB_DIR/pr-head.12"
+printf '%s' "$receipt" > "$STUB_DIR/pr-merge-commit.12"
+printf 'talos:checkout state=kept' > "$STUB_DIR/worktree.out"
+printf 1 > "$STUB_DIR/status.rc"
+run_merge
+assert_contains "$OUT" 'recovery=unverified' 'board failure keeps the acknowledged landing pending'
+rm "$STUB_DIR/status.rc"
+printf '{"comments":[{"author":{"login":"bot"},"body":"<!-- talos:issue-closed pr=12 -->"}]}' > "$STUB_DIR/read-comments.9"
+export LIST_ISSUES='[]'
+run_merge
+assert_contains "$OUT" 'recovered=pr=12 issue=9' 'next invocation retries incomplete cleanup'
+assert_eq 1 "$(journal | grep -c '^vcs merge-pr ')" 'a bookkeeping failure never repeats the merge'
+assert_eq 1 "$(journal | grep -c '^vcs comment-issue ')" 'a bookkeeping failure does not duplicate the comment'
+assert_eq 2 "$(journal | grep -c '^status 9 Done')" 'the failed board transition is retried'
 verify() { bash "$GS/pipeline-landing.sh" verify 12 "$1" 2>"$ERR"; }
 verify "$tree"; assert_eq 0 "$?" 'landed tree matches tested prefix' "$(cat "$ERR")"
 printf 'moved\n' > version; git commit -qam moved

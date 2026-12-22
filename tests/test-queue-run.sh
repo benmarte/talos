@@ -173,6 +173,12 @@ assert_eq "0" "$(grep -c '^checkout=' <<<"$OUT")" "a returned or kept checkout a
 q_reset; q_three; q_cfg ""; printf 'talos:checkout state=failed reason=dirty' > "$STUB_DIR/worktree.out"
 qr
 assert_line "a member whose post-merge could not return the checkout prints checkout=failed" "checkout=failed"
+assert_eq 11 "$(merged_prs)" "a failed checkout keeps the next queue member from landing"
+assert_line "a pending repair stops the drain" "reason=queue-state-unverified"
+q_reset; q_three; q_cfg ""; printf 1 > "$STUB_DIR/status.rc"
+qr
+assert_eq 11 "$(merged_prs)" "a board failure preserves the first receipt before another landing"
+assert_line "an acknowledged merge with failed cleanup is not reported as an all-clear" "reason=queue-state-unverified"
 
 # ── AC2: the two keys and their defaults ─────────────────────────────────────
 EMPTY="$SANDBOX/no-config"

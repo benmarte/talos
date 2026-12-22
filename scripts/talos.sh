@@ -4797,18 +4797,17 @@ _talos_queue_run() {
     _talos_queue_say "$_p" "$_base" "$_qh" "$(awk -v p="$_p" '$1 == p { print $3 }' <<< "$_rows")" merged.
     _talos_post_stage queue_merge orchestrator "$_n" --pr "$_p" --sha "$_qh" --duration-s "$((SECONDS - _t0))" \
       --batch-size "$_size" < /dev/null
-    _talos_run_capture post-merge bash "$SCRIPT_DIR/talos.sh" post-merge "$_p" "$_n" < /dev/null
+    TALOS_LANDING_RECOVERY=1 _talos_run_capture post-merge bash "$SCRIPT_DIR/talos.sh" post-merge "$_p" "$_n" < /dev/null
     grep '^saved_work=' <<<"$_OUT" >&2 || :
-    if [ "$_RC" -eq 0 ]; then
-      rm -f "$_LAND_FILE" || _talos_queue_end wait queue-state-unverified
-    else
-      _talos_warn post-merge-failed "pr=$_p"
-    fi
     # #1493: `run` must not go on in a checkout post-merge did not return.
     if _talos_has "$_OUT" checkout=failed || ! grep -qxE 'checkout=(returned|synced|kept)' <<<"$_OUT"; then
       _talos_emit checkout failed
     fi
     _talos_emit merged "$_p issue=$_n"
+    if ! _landing_finish "$_RC" "$_OUT"; then
+      _talos_warn post-merge-failed "pr=$_p"
+      _talos_queue_end wait queue-state-unverified
+    fi
     _done=merged
   done 3<<< "$_picked"
   _talos_queue_finish "$_done" "$_size" "$_rows" "$_behind"
@@ -5506,10 +5505,14 @@ _talos_siblings() {
 # or the file provider's `id`).
 _TALOS_OPEN_PY='
 import json, sys
-for i in json.load(sys.stdin):
-    n = i.get("number", i.get("id"))
-    if n is not None:
-        print(n)
+issues = json.load(sys.stdin)
+if not isinstance(issues, list):
+    sys.exit(1)
+for i in issues:
+    n = i.get("number", i.get("id")) if isinstance(i, dict) else None
+    if type(n) is not int or n <= 0:
+        sys.exit(1)
+    print(n)
 '
 
 # _talos_issue_open <issue>: 0 when the issue is open, 1 when it is not, 2 when
@@ -5595,8 +5598,11 @@ _talos_post_merge_run() {
     case "$_RC:$_OUT" in
       0:closes) _mode=closes ;;
       0:part-of) _mode=part-of ;;
-      *) _mode=unverified; _talos_warn closing-unverified "issue=$_n pr=$_pr" ;;
+      *) [ "${TALOS_LANDING_RECOVERY:-}" != 1 ] || _talos_stop closing-unverified
+         _mode=unverified; _talos_warn closing-unverified "issue=$_n pr=$_pr" ;;
     esac
+  elif [ "$_rc" -ne 1 ] && [ "${TALOS_LANDING_RECOVERY:-}" = 1 ]; then
+    _talos_stop issue-state-unverified
   fi
 
   case "$_mode" in
@@ -10790,17 +10796,21 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
               # or no line at all) ends the run here.
               _pm=(post-merge "$_pr" "$_n")
               [ -z "$_RUN_CI" ] || _pm+=(--ci-runs "$_RUN_CI")
-              _pm_out="$(bash "$SCRIPT_DIR"/talos.sh "${_pm[@]}" 2>"$_CFG_CACHE_DIR/err")"
+              _pm_out="$(TALOS_LANDING_RECOVERY=1 bash "$SCRIPT_DIR"/talos.sh "${_pm[@]}" 2>"$_CFG_CACHE_DIR/err")"
               _rc=$?
-              [ "$_rc" -ne 0 ] || rm -f "$_LAND_FILE" || _talos_stop "merge-failed recovery=unverified"
               grep '^saved_work=' <<<"$_pm_out" >&2 || :
               _co=failed
               for _w in returned synced kept; do
                 ! _talos_has "$_pm_out" "checkout=$_w" || _co="$_w"
               done
               { [ "$_rc" -eq 0 ] && [ "$_co" != failed ]; } || _talos_relay post-merge "$(cat "$_CFG_CACHE_DIR/err")"
-              if [ "$_co" = failed ]; then
-                _talos_emit stop "merged pr=$_pr reason=checkout-return-failed"
+              if ! _landing_finish "$_rc" "$_pm_out"; then
+                _talos_run_warns "$_pm_out"
+                if [ "$_rc" -eq 0 ] && [ "$_co" = failed ]; then
+                  _talos_emit stop "merged pr=$_pr reason=checkout-return-failed"
+                else
+                  _talos_emit stop "merged pr=$_pr reason=merge-failed recovery=unverified"
+                fi
                 _talos_end
               fi
               # A targeted run is done with its issue. An untargeted one goes
