@@ -101,6 +101,11 @@ p_break() {
 }
 flow AC72 gitlab 3 "ui,Design:Approved ui,\"design:approved\" \"Design:Changes\",ui"
 assert_eq "$A" "$(st hash)" "AC72 gitlab: the hash is the SHA-256 of the section, as on GitHub"
+# only the 409 status is a label that exists, not the number in an address
+for c in "1:409/labels: 403 {message: 403 Forbidden}" "0:1/labels: 409 {message: Conflict}"; do
+  OUT="$(STUB_GITLAB_LABEL_CREATE_ERR="POST https://gitlab.com/api/v4/projects/${c#*:}" bash "$VCS" design-labels 2>&1)"
+  assert_eq "${c%%:*}" "$?" "AC72 gitlab: design-labels on \`${c#*:}\`"
+done
 # GitLab runs a quick action in a posted text, so one that sets or removes a
 # design label is a stage's label write
 posts() { grep -cE '^GLAB (issue|mr) (note|create|update) ' "$GH_LOG" || true; }

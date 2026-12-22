@@ -459,6 +459,8 @@ for bad in $'## Extra\nmore' "$F"$'mermaid\nflowchart LR'; do
   OUT="$(printf '%s\n\n%s\n' "$(spec a)" "$bad" | TALOS_ROLE=designer bash "$VCS" comment-issue 22 --body-file - 2>&1)"
   assert_eq "1:0" "$?:$(comments 22)" "AC66 a designer's whole spec is held to the same rules (${bad%%$'\n'*})"
 done
+OUT="$(printf '%s\n\n%s\n## Design\n%s\n' "$SPEC" "$F" "$F" | TALOS_ROLE=designer bash "$VCS" comment-issue 22 --body-file - 2>&1)"
+assert_contains "$OUT" "inside a code fence" "AC66 a spec whose only \`## Design\` line is fenced is refused for that, not for a second heading"
 OUT="$(spec a | TALOS_ROLE=designer bash "$VCS" comment-issue 22 --body-file - 2>&1)"
 assert_eq "0:$A" "$?:$(st hash)" "AC66 and a good one is posted"
 

@@ -239,6 +239,12 @@ assert_eq "0:stop action=wait reason=design-review issue=22" "$RC:$(printf '%s\n
 printf '[{"n": 30, "issue": 24, "stage": "ready"}]' > "$FH/collect-prs.json"
 run_talos --max-iterations 1
 assert_eq_ctx "1" "$(grep -c '^agent qa issue=24$' "$FH/agent/journal")" "AC52 a design wait does not replace another PR's draft wait: the run does the draft step" "$OUT$(cat "$ERR")"
+# the PR waits that name no PR survive the walk too
+for st in ci blocked; do
+  printf '[{"n": 30, "issue": 24, "stage": "%s"}]' "$st" > "$FH/collect-prs.json"
+  run_talos --max-iterations 1
+  assert_eq_ctx "stop action=wait reason=$st" "$(printf '%s\n' "$OUT" | grep '^stop ')" "AC52 nor another PR's $st wait" "$OUT$(cat "$ERR")"
+done
 rm -f "$FH/collect-prs.json"
 labels 23
 

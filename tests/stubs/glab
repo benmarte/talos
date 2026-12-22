@@ -643,6 +643,9 @@ print(json.dumps(d))
       _mu_prev="$_mu_a"
     done
     exit 0 ;;
+  "label create "*)
+    # STUB_GITLAB_LABEL_CREATE_ERR: the create fails with that error (#1660).
+    [ -z "${STUB_GITLAB_LABEL_CREATE_ERR:-}" ] || { printf '%s\n' "$STUB_GITLAB_LABEL_CREATE_ERR" >&2; exit 1; } ;;
   "label list "*)
     # Used by bootstrap-board.sh (#266) to verify board-relied-on labels
     # exist. Override STUB_GITLAB_LABEL_LIST to simulate a repo missing one.
