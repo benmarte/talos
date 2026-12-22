@@ -381,6 +381,8 @@ def _start_read_phase():
     """Start a read phase's clock. collect's list reads and the per-PR reads are
     two phases, so one phase's deadline never uses up the other's."""
     global _deadline
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _stop_on_signal)
     _deadline = time.monotonic() + _read_deadline()
 
 
@@ -397,26 +399,15 @@ def _stop_on_signal(signum, _frame):
     sys.exit(128 + signum)
 
 
-def vcs(*args, optional=False):
-    """Run one read verb in its own session. The overall deadline and the
-    per-call timeout both END the run: a verb that timed out has no answer, and
-    must never read as `ready` (pr-is-draft exit 1) or `ci` (exit 1). An
-    `optional` read (#1136, the sprint) ends nothing: with no answer, a rate
-    limit included, it returns a failure for its caller to drop."""
-    def no_answer(msg, cause):
-        if not optional:
-            die(msg, '%s:%s' % (args[0], cause))
-        return 1, '', ''
-
+def _run_read(script, *args, capture=True):
+    """Bound the whole process group, including any provider CLI the script starts."""
+    global _running
     left = _deadline - time.monotonic()
     if left <= 0:
-        return no_answer('the GitHub read phase passed its %ds deadline' % _read_deadline(), 'deadline')
-    try:
-        p = subprocess.Popen(['bash', opts['vcs']] + list(args), stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    except OSError:
-        return no_answer('could not run the read verb %s' % args[0], 'failed')
-    global _running
+        raise subprocess.TimeoutExpired(args, 0)
+    stream = subprocess.PIPE if capture else subprocess.DEVNULL
+    p = subprocess.Popen(['bash', script, *args], stdin=subprocess.DEVNULL,
+                         stdout=stream, stderr=stream, start_new_session=True)
     _running = p
     try:
         out, err = p.communicate(timeout=min(CALL_TIMEOUT, left))
@@ -426,12 +417,30 @@ def vcs(*args, optional=False):
         except OSError:
             pass
         p.communicate()
-        return no_answer('the read verb %s timed out (read deadline %ds)' % (args[0], _read_deadline()), 'deadline')
+        raise
     finally:
         _running = None
-    if p.returncode == RATE_LIMITED and not optional:
-        rate_limited(err.decode('utf-8', 'replace'))
-    return p.returncode, out.decode('utf-8', 'replace'), err.decode('utf-8', 'replace')
+    return p.returncode, (out or b'').decode('utf-8', 'replace'), (err or b'').decode('utf-8', 'replace')
+
+
+def vcs(*args, optional=False):
+    """A timeout is never `ready` (pr-is-draft exit 1) or `ci` (exit 1).
+    Only optional reads may drop a missing answer, including a rate limit."""
+    try:
+        rc, out, err = _run_read(opts['vcs'], *args)
+    except subprocess.TimeoutExpired as e:
+        if not optional:
+            msg = ('the read verb %s timed out (read deadline %ds)' % (args[0], _read_deadline())
+                   if e.timeout else 'the GitHub read phase passed its %ds deadline' % _read_deadline())
+            die(msg, args[0] + ':deadline')
+        return 1, '', ''
+    except OSError:
+        if not optional:
+            die('could not run the read verb %s' % args[0], args[0] + ':failed')
+        return 1, '', ''
+    if rc == RATE_LIMITED and not optional:
+        rate_limited(err)
+    return rc, out, err
 
 
 _PR_FILES = {}
@@ -1083,8 +1092,6 @@ def sprint_items(text, repo, field):
 
 
 def collect():
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, _stop_on_signal)
     _start_read_phase()
     talos_labels = frozenset(x for x in opts.get('talos-labels', '').split(',') if x)
     if not talos_labels:
@@ -1131,6 +1138,12 @@ def collect():
         # Only the named issue's own PR was looked up: a reader that wants every
         # PR's stage must not take this state for the whole (#1038).
         state['scope'] = scope
+    elif len(prs) < len(eligible):
+        # A cached unscoped collect can answer --issue too. Keep every collision
+        # from the claim-filtered listing, without reading more PR heads or stages.
+        duplicates = duplicate_prs((issue, n) for n, _, issue in eligible)
+        if duplicates:
+            state['duplicate_prs'] = duplicates
     if claims.me:
         # Added only while claiming is on, so the unfiltered state is
         # byte-for-byte today's. `unassigned` (#949): open issues Talos would act
@@ -1150,17 +1163,23 @@ def collect():
 
 # ── pr-side: the PR-side half of `next` ──────────────────────────────────────
 
-def duplicate_stop(prs, issue=None):
-    """Stop (#1073) when one issue has more than one open pipeline PR: the lowest
-    such issue, or just `issue`. An operator chooses which PR stays; routing on
-    would open a third one. `prs=<a,b>` lists the PRs ascending."""
+def duplicate_prs(pairs):
+    """The issues with multiple distinct open pipeline PRs, in issue order."""
     by_issue = {}
-    for p in prs:
-        if isinstance(p, dict) and _num(p, 'n') and _num(p, 'issue'):
-            by_issue.setdefault(p['issue'], []).append(p['n'])
-    for n in sorted(by_issue if issue is None else [issue]):
-        if len(by_issue.get(n, [])) > 1:
-            raise Stop('duplicate-pr issue=%d prs=%s' % (n, ','.join(str(x) for x in sorted(by_issue[n]))))
+    for issue, pr in pairs:
+        by_issue.setdefault(issue, set()).add(pr)
+    return sorted((n, sorted(nums)) for n, nums in by_issue.items() if len(nums) > 1)
+
+
+def duplicate_stop(data, issue=None):
+    """Stop (#1073) on the lowest duplicate issue, or just the named one."""
+    duplicates = data.get('duplicate_prs')
+    if duplicates is None:
+        duplicates = duplicate_prs((p['issue'], p['n']) for p in data.get('prs') or []
+                                   if _num(p, 'n') and _num(p, 'issue'))
+    for n, nums in duplicates:
+        if issue is None or issue == n:
+            raise Stop('duplicate-pr issue=%d prs=%s' % (n, ','.join(map(str, nums))))
 
 
 def pr_pick(data, leased='', max_parallel=1):
@@ -1175,7 +1194,7 @@ def pr_pick(data, leased='', max_parallel=1):
     `wait reason=cap` too, unless its issue is one of the leased (#1158). The
     PRs are already ordered by the collect; the state is trusted, no PR text
     is."""
-    duplicate_stop(data['prs'])
+    duplicate_stop(data)
     answered = answered_owner_prs(data)
     prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
     busy = set(x for x in leased.split(',') if x)
@@ -1528,20 +1547,16 @@ class Router:
         roles = set(x for x in o.get('roles', '').split(',') if x)
         # The declared flow (#1354) owns this context's stages: a stage it leaves
         # out is not dispatched, whatever roles.<role> says.
-        self.issue_order = context_order('issue')
-        roles &= set(self.issue_order)
+        # The developer has no role toggle; risk_areas enables the threat pass.
+        self.issue_order = tuple(s for s in context_order('issue') if s in roles or s in ('developer', 'threat'))
         self.skip_labels = set(x for x in o.get('skip-labels', '').split(',') if x)
         self.label_filter = o.get('label-filter', READY_LABEL)
         self.leased = [x for x in o.get('leased', '').split(',') if x]
         self.pm_skip = o.get('pm-skip') == 'true'
         # pipeline.risk_areas (#837), one per line; an empty list switches the threat stage off.
         self.risk_areas = [a.strip().lower() for a in o.get('risk-areas', '').split('\n') if a.strip()]
-        self.planner_on = 'planner' in roles
-        self.validator_on = 'validator' in roles
-        self.pm_on = 'pm' in roles
-        self.designer_on = 'designer' in roles
         self.walking = False
-        self.docs = {}  # n -> the view-issue document, read once per walk
+        self.docs = {}  # (n, spec) -> a successful view-issue read, once per walk
         # The walk's state: the pick, the cap and the waits a candidate answered.
         self.inflight = []
         self.flight = set()
@@ -1553,9 +1568,9 @@ class Router:
         # when it is on no PR of the state and on no such PR's issue (#1166).
         self.needs_person = bool(self.blocked or owners or any(p.get('owner') or p.get('stage') == 'blocked' for p in self.prs))
         numbers = set(p.get('n') for p in self.prs)
-        issues = set(p.get('issue') for p in self.prs)
-        self.owner_wait = any(n not in (numbers if kind == 'PR' else issues) for kind, n in (data.get('blocked') or [])) \
-            or any(n not in numbers | issues for n in self.by_owner)
+        self.pr_issues = set(p.get('issue') for p in self.prs)
+        self.owner_wait = any(n not in (numbers if kind == 'PR' else self.pr_issues) for kind, n in (data.get('blocked') or [])) \
+            or any(n not in numbers | self.pr_issues for n in self.by_owner)
         # The issues of parked PRs: the walk starts nothing on them.
         self.parked_issues = set(p.get('issue') for p in self.prs if p.get('owner') or p.get('stage') in PARKED_STAGES)
         self.cap = None
@@ -1576,18 +1591,19 @@ class Router:
 
     def run_vcs(self, *a):
         try:
-            p = subprocess.run(['bash', self.o['vcs']] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            rc, out, err = _run_read(self.o['vcs'], *a)
         except OSError:
             raise Stop('state-unavailable')
-        if p.returncode == RATE_LIMITED:
-            # The answer is a wait: `stop reason=rate-limited reset=<epoch>`, which talos.sh
-            # next turns into `action=wait reason=rate-limited retry_after_s=<s>` (#1004).
-            raise Stop('rate-limited reset=%d' % rate_limit_reset(p.stderr.decode('utf-8', 'replace')))
-        return p.returncode, p.stdout.decode('utf-8', 'replace'), p.stderr.decode('utf-8', 'replace')
+        if rc == RATE_LIMITED:
+            # talos.sh next turns the stop into a retryable wait (#1004).
+            raise Stop('rate-limited reset=%d' % rate_limit_reset(err))
+        return rc, out, err
 
-    def view_issue(self, n):
-        if n not in self.docs:
-            rc, out, err = self.run_vcs('view-issue', str(n))
+    def document(self, n, spec=False):
+        key = (n, spec)
+        if key not in self.docs:
+            args = ('view-issue', str(n), '--spec') if spec else ('view-issue', str(n))
+            rc, out, err = self.run_vcs(*args)
             if rc != 0:
                 if UNSUPPORTED_RE.search(err):
                     raise Stop('unsupported-verb:view-issue')
@@ -1598,9 +1614,13 @@ class Router:
                 raise Stop('state-unavailable')
             if not isinstance(d, dict):
                 raise Stop('state-unavailable')
-            self.docs[n] = d
-        body = self.docs[n].get('body')
-        return _label_set(self.docs[n]), body if isinstance(body, str) else ''
+            self.docs[key] = d
+        return self.docs[key]
+
+    def view_issue(self, n):
+        d = self.document(n)
+        body = d.get('body')
+        return _label_set(d), body if isinstance(body, str) else ''
 
     def expected_files(self, n):
         """(files list, area labels) of issue n (#830): the list of the body,
@@ -1608,14 +1628,14 @@ class Router:
         preference never fails the walk)."""
         try:
             labels, body = self.view_issue(n)
-            files = files_list(body)
-            if not files:
-                rc, out, _ = self.run_vcs('view-issue', str(n), '--spec')
-                if rc == 0:
-                    for c in (json.loads(out).get('comments') or [])[-1:]:
-                        files = files_list(c.get('body') or '')
-        except (Stop, ValueError, AttributeError):
+        except Stop:
             return None
+        files = files_list(body)
+        if not files:
+            try:
+                files = files_list(latest_spec(self.document(n, spec=True)))
+            except Stop:
+                pass  # Area labels can still inform the ordering.
         return files, set(l for l in labels if l.startswith('area:'))
 
     # ── the owner ────────────────────────────────────────────────────────────
@@ -1654,11 +1674,10 @@ class Router:
         ceilings), in the verb order."""
         if self.o.get('budget'):
             try:
-                p = subprocess.run(['bash', self.o['budget'], 'check', '--issue', str(n)],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                rc, _, _ = _run_read(self.o['budget'], 'check', '--issue', str(n), capture=False)
             except OSError:
-                p = None
-            if p is not None and p.returncode == 1:
+                raise Stop('state-unavailable')
+            if rc == 1:
                 raise Stop('budget-exceeded')
         rc, _, err = self.run_vcs('check-attempt', str(n))
         if rc == 0:
@@ -1683,27 +1702,11 @@ class Router:
             raise Stop('state-unavailable')
         return re.search(r'^stage=%s count=[0-9]+ total=[0-9]+ key=%s$' % (stage, re.escape(key)), out, re.M) is not None
 
-    def spec_document(self, n):
-        """The `view-issue --spec` document of issue n; an unreadable issue is
-        never guessed."""
-        rc, out, err = self.run_vcs('view-issue', str(n), '--spec')
-        if rc != 0:
-            if UNSUPPORTED_RE.search(err):
-                raise Stop('unsupported-verb:view-issue')
-            raise Stop('state-unavailable')
-        try:
-            d = json.loads(out)
-        except ValueError:
-            raise Stop('state-unavailable')
-        if not isinstance(d, dict):
-            raise Stop('state-unavailable')
-        return d
-
     def needs_design(self, n):
         """Does issue n still need its design (#1658)? Its latest PM spec has no
         `## Design` line. A designer that already ran on this spec is never
         dispatched on it again: that stops design-unresolved."""
-        key = section_key(DESIGN_RE, self.spec_document(n))
+        key = section_key(DESIGN_RE, self.document(n, spec=True))
         if not key:
             return False
         if self.stage_ran(n, 'designer', key):
@@ -1718,7 +1721,7 @@ class Router:
         dispatched on it again (#1088): that stops threat-unresolved."""
         if not self.risk_areas:
             return False
-        d = self.spec_document(n)
+        d = self.document(n, spec=True)
         key = section_key(THREAT_MODEL_RE, d)
         if not key:
             return False
@@ -1729,93 +1732,57 @@ class Router:
             raise Stop('threat-unresolved issue=%d' % n)
         return True
 
-    def has_open_pr(self, n):
-        return any(p.get('issue') == n for p in self.prs)
-
-    def developer_route(self, n, labels):
-        # A developer dispatch for an issue that already has an open PR is a fix
-        # round: compose the gate outcome first, never dispatch past a ceiling.
-        # Without a PR, a spec with no design goes to the designer first (#1658,
-        # roles.designer), then one that touches a risk area to the threat stage
-        # (#837). The flow (#1354) may leave any of them out, or a condition may
-        # not match: routing then goes on to the next stage.
-        if self.has_open_pr(n):
-            if not self.stage_allowed('developer', labels):
-                return
-            self.fix_round_gate(n)
-        else:
-            if self.designer_on and self.stage_allowed('designer', labels) and self.needs_design(n):
-                self.say('dispatch', stage='designer', issue=n)
-            if self.stage_allowed('threat', labels) and self.needs_threat(n):
-                self.say('dispatch', stage='threat', issue=n)
-        if self.stage_allowed('developer', labels):
-            self.say('dispatch', stage='developer', issue=n)
-
     def spec_usable(self, n):
         """Can the developer use issue n's spec (#1130)? `spec-usable` of the
         pipeline-criteria.sh next to the vcs script; any exit but 0 is no, so the
         PM skip fails closed to the PM."""
         criteria = os.path.join(os.path.dirname(self.o['vcs']), 'pipeline-criteria.sh')
         try:
-            p = subprocess.run(['bash', criteria, 'spec-usable', str(n)], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
+            rc, _, _ = _run_read(criteria, 'spec-usable', str(n), capture=False)
         except OSError:
             return False
-        return p.returncode == 0
+        return rc == 0
 
     # ── the stage of one issue ───────────────────────────────────────────────
 
-    def route(self, n, labels, body):
-        # One stage per action, first match wins (#471, AC3).
+    def route(self, n, labels):
+        """Walk the declared order once. Labels decide which stages are still
+        eligible; conditions and role switches never advance labels themselves."""
         if BLOCKED_LABEL in labels:
             self.say('wait', reason='blocked')
-        if DEV_LABEL in labels:
-            self.developer_route(n, labels)
-        # With the validator off, a ready issue has no other exit: route it
-        # exactly as confirmed, without relabelling it (#1368). An issue whose
-        # PR is already open is the PR side's: re-routing it would spend a PM
-        # spec or a fix round on every walk while the ready label lingers.
-        if CONFIRMED_LABEL in labels or (READY_LABEL in labels and not self.validator_on and not self.has_open_pr(n)):
-            self.route_confirmed(n, labels, body)
-        if READY_LABEL in labels and self.validator_on and self.stage_allowed('validator', labels):
-            self.say('dispatch', stage='validator', issue=n)
-        # A named issue with no pipeline label at all: say which one starts it (#1136).
-        if not self.walking and not any(l.startswith('pipeline:') for l in labels):
-            self.say('wait', reason='none', hint='add-label:' + READY_LABEL)
-        self.say('wait', reason='none')
+        dev = DEV_LABEL in labels
+        confirmed = CONFIRMED_LABEL in labels
+        if not (dev or confirmed or READY_LABEL in labels):
+            if not self.walking and not any(l.startswith('pipeline:') for l in labels):
+                self.say('wait', reason='none', hint='add-label:' + READY_LABEL)
+            self.say('wait', reason='none')
 
-    def stage_allowed(self, stage, labels):
-        """The flow's say (#1354): the stage is in this context's flow and its
-        declared conditions match. A skipped stage records nothing -- no attempt
-        marker, no label, no dispatch -- and routing goes on with the next one."""
-        return stage in self.issue_order and stage_matches(stage, labels)
-
-    def route_confirmed(self, n, labels, body):
-        # Epic detection feeds routing (#471, #1407): only the `epic` label
-        # makes an issue an epic -- a person or a template decides, never a
-        # guess from the body's size (an ordinary spec has 4+ criteria). The
-        # sub-issue creation itself stays in the planner act/done path.
-        epic = 'epic' in labels
-        # The candidate stages, walked in the flow's order (#1354): a stage the
-        # flow leaves out, or whose conditions do not match, is skipped.
-        cands = []
-        if self.planner_on and epic:
-            cands.append('planner')
-        # A stage the flow leaves out, or whose conditions do not match, is not
-        # a candidate: its reads (has-spec) are not made either.
-        if self.pm_on and self.stage_allowed('pm', labels):
-            if self.pm_skip and self.spec_ready(n):
-                cands.append('developer')  # the PM hands a usable spec to the developer
-            else:
-                cands.append('pm')
-        cands.append('developer')
-        for stage in sorted(cands, key=lambda s: self.issue_order.index(s) if s in self.issue_order else len(self.issue_order)):
-            if not self.stage_allowed(stage, labels):
+        fix = n in self.pr_issues
+        for stage in self.issue_order:
+            # An open PR never goes back through the spec stages. A developer
+            # dispatch there is a fix round and must pass the attempt ceilings.
+            if fix and stage != 'developer':
                 continue
-            if stage == 'developer':
-                self.developer_route(n, labels)
-            else:
-                self.say('dispatch', stage=stage, issue=n)
+            if dev and stage in ('validator', 'planner', 'pm'):
+                continue
+            if confirmed and stage == 'validator':
+                continue
+            if not stage_matches(stage, labels):
+                continue
+            # A ready issue whose validator is off or skipped falls through
+            # exactly as confirmed (#1368). Only the epic label calls the planner.
+            if stage == 'planner' and 'epic' not in labels:
+                continue
+            if stage == 'pm' and self.pm_skip and self.spec_ready(n):
+                continue
+            if stage == 'designer' and not self.needs_design(n):
+                continue
+            if stage == 'threat' and not self.needs_threat(n):
+                continue
+            if fix:
+                self.fix_round_gate(n)
+            self.say('dispatch', stage=stage, issue=n)
+        self.say('wait', reason='none')
 
     def spec_ready(self, n):
         """roles.pm_skip_when_spec_present (#1130): has-spec, then spec-usable.
@@ -1866,7 +1833,6 @@ class Router:
 
     def route_named(self, n):
         """`next --issue <N>`, and each in-flight candidate of the untargeted walk."""
-        duplicate_stop(self.prs, n)
         self.owner_gate(n)
         if n in self.qset:
             self.adopt(n)
@@ -1884,7 +1850,7 @@ class Router:
         # queued issue routes by its own labels as today.
         if n not in self.qset and READY_LABEL in labels:
             self.say('wait', reason='none')
-        self.route(n, labels, body)
+        self.route(n, labels)
 
     # ── the walk ─────────────────────────────────────────────────────────────
 
@@ -1932,19 +1898,17 @@ class Router:
             return
         if self.label_filter != READY_LABEL and self.label_filter not in labels:
             return
+        # A lingering ready label must neither restart the issue nor hold the
+        # queue behind a PR the PR side already owns.
+        if n in self.pr_issues and DEV_LABEL not in labels:
+            return
         if self.batched(body):
             self.batched_wait = True
             return
-        if self.planner_on and self.dep_gated(body):
+        if 'planner' in self.issue_order and self.dep_gated(body):
             self.dep_blocked = True
             return
-        # The same open-PR rule as route(), but returning instead of answering a
-        # wait: the wait would hold the ready queue behind an issue the PR side
-        # already owns. A confirmed or developer label still routes below.
-        if (READY_LABEL in labels and CONFIRMED_LABEL not in labels and DEV_LABEL not in labels
-                and not self.validator_on and self.has_open_pr(n)):
-            return
-        self.route(n, labels, body)
+        self.route(n, labels)
 
     def visit(self, n):
         """An in-flight candidate is routed as `next --issue` routes it and none of
@@ -2002,7 +1966,9 @@ class Router:
                 n = int(target)
             except ValueError:
                 raise Stop('usage')
+            duplicate_stop(self.data, n)
             self.route_named(n)
+        duplicate_stop(self.data)
         self.pick()
         self.walk()
         self.finish()
@@ -2010,8 +1976,12 @@ class Router:
 
 def issue_side(data, o):
     """Options o (--name value): vcs budget issue roles label-filter skip-labels
-    max-parallel pm-skip risk-areas leased. Read verbs only, unbounded (no deadline)."""
-    Router(data, o).run()
+    max-parallel pm-skip risk-areas leased. One bounded phase for the walk."""
+    _start_read_phase()
+    try:
+        Router(data, o).run()
+    except subprocess.TimeoutExpired:
+        raise Stop('state-unavailable')
 
 
 # ── where: `state --summary` ─────────────────────────────────────────────────

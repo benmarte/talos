@@ -204,36 +204,68 @@ export AZ_LABELS_JSON='{"value":[{"name":"needs-review"}]}'
 OUT="$(bash "$VCS" required-roles 9 2>/dev/null)"
 assert_contains "$OUT" "roles=reviewer,adversarial" "azure control: with the label reviewer is required"
 
-# pm_route <pm-skip>: route_confirmed for issue 3 with roles pm,developer, over
-# the stub; prints the provider verbs it read and the dispatch it answered.
-pm_route() {
-  NEXT_PY="$NEXT" VCS_STUB="$STUB" PM_SKIP="$1" python3 -I - <<'PY'
-import contextlib, importlib.util, io, os, sys
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("pnext", os.environ["NEXT_PY"])
-m = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(m)
-m.opts = {"vcs": os.environ["VCS_STUB"]}
-calls = []
-r = m.Router({}, {"vcs": os.environ["VCS_STUB"], "roles": "pm,developer", "pm-skip": os.environ["PM_SKIP"]})
-r.run_vcs = lambda *a: (calls.append(" ".join(a)), (0, "", ""))[1]
-r.spec_usable = lambda n: True
-r.developer_route = lambda n, labels: r.say("dispatch", stage="developer", issue=n)
-buf = io.StringIO()
-with contextlib.redirect_stdout(buf):
-    try:
-        r.route_confirmed(3, set(), "")
-    except SystemExit:
-        pass
-print(",".join(calls) + "|" + buf.getvalue().strip())
-PY
+# Exercise the actual issue-side walk, including read costs for skipped stages.
+cat > "$SANDBOX/issue-vcs.sh" <<'TALOS_issueVcsXs8Rl9K'
+printf '%s\n' "$*" >> "${STUB_LOG:?}"
+case "$1" in
+  view-issue)
+    if [ "${3:-}" = --spec ]; then
+      printf '{"comments":[{"body":"%s"}]}\n' "${SPEC:-auth}"
+    else
+      printf '{"labels":%s}\n' "$ISSUE_LABELS"
+    fi ;;
+  has-spec) if [ -n "${SLOW:-}" ]; then sleep 2; exit 1; fi ;;
+  read-attempt) printf 'stage= count=0 total=0\n' ;;
+  *) exit 2 ;;
+esac
+TALOS_issueVcsXs8Rl9K
+printf 'exit 0\n' > "$SANDBOX/pipeline-criteria.sh"
+issue_route() {  # <labels json> [target issue]
+  : > "$STUB_LOG"
+  OUT="$(ISSUE_LABELS="$1" python3 -I "$NEXT" issue-side "$SANDBOX/issues.json" \
+    --vcs "$SANDBOX/issue-vcs.sh" --roles validator,planner,pm,designer --issue "${2:-}" \
+    --pm-skip true --risk-areas auth)"
+  RC=$?
 }
-cfg '{"pipeline": {"stage_when": {"pm": ["labels:epic"]}}}'
-assert_eq "|action=dispatch stage=developer issue=3" "$(pm_route true)" \
-  "a condition that skips pm: has-spec is not read, the developer is routed"
-cfg '{"pipeline": {}}'
-assert_eq "has-spec 3|action=dispatch stage=developer issue=3" "$(pm_route true)" \
-  "control: with no condition the PM reads has-spec before handing off"
+printf '{"queued":[3],"prs":[]}\n' > "$SANDBOX/issues.json"
+cfg '{"pipeline":{"stages":["pm","developer"],"stage_when":{"pm":["labels:epic"]}}}'
+issue_route '["pipeline:confirmed"]' 3
+assert_eq "action=dispatch stage=developer issue=3" "$OUT" "a condition that skips pm routes the developer"
+assert_not_contains "$(cat "$STUB_LOG")" "has-spec" "a condition that skips pm avoids the spec check"
+cfg '{"pipeline":{"stages":["pm","developer"]}}'
+issue_route '["pipeline:confirmed"]' 3
+assert_eq "action=dispatch stage=developer issue=3" "$OUT" "a usable spec skips pm"
+assert_contains "$(cat "$STUB_LOG")" "has-spec 3" "control: pm checked for a spec"
+
+cfg '{"pipeline":{"stage_when":{"validator":["labels:validate"]}}}'
+issue_route '["pipeline:ready","epic"]'
+assert_eq "action=dispatch stage=planner issue=3" "$OUT" "a skipped validator falls through to the planner"
+assert_eq "view-issue 3" "$(cat "$STUB_LOG")" "planning an epic does not probe later spec stages"
+issue_route '["pipeline:ready","epic","validate"]' 3
+assert_eq "action=dispatch stage=validator issue=3" "$OUT" "a matching validator still runs first"
+issue_route '["pipeline:ready"]' 3
+assert_eq "action=dispatch stage=designer issue=3" "$OUT" "a named ready issue falls through validator and PM skip"
+printf '{"queued":[3,4],"prs":[{"issue":3,"n":19,"stage":"qa"}]}\n' > "$SANDBOX/issues.json"
+issue_route '["pipeline:ready","epic"]'
+assert_eq "action=dispatch stage=planner issue=4" "$OUT" "a ready issue with an open PR leaves the lane free"
+printf '{"queued":[3],"prs":[]}\n' > "$SANDBOX/issues.json"
+cfg '{"pipeline":{"stages":["threat","designer","developer"]}}'
+issue_route '["pipeline:dev"]' 3
+assert_eq "action=dispatch stage=threat issue=3" "$OUT" "a declared threat pass precedes design"
+SPEC='## Threat model\n## Design' issue_route '["pipeline:dev"]' 3
+assert_eq "action=dispatch stage=developer issue=3" "$OUT" "completed spec stages fall through"
+assert_eq "1" "$(grep -c 'view-issue 3 --spec' "$STUB_LOG")" "designer and threat share the spec read"
+cfg '{"pipeline":{"stages":["designer","pm"]}}'
+issue_route '["pipeline:confirmed"]' 3
+assert_eq "action=dispatch stage=designer issue=3" "$OUT" "designer can run independently of developer"
+assert_not_contains "$(cat "$STUB_LOG")" "has-spec" "later PM checks are lazy"
+cfg '{"pipeline":{"stages":["developer","pm","designer","threat"]}}'
+issue_route '["pipeline:confirmed"]' 3
+assert_eq "action=dispatch stage=developer issue=3" "$OUT" "developer follows its declared position"
+assert_eq "view-issue 3" "$(cat "$STUB_LOG")" "a developer-first flow reads no later spec"
+cfg '{"pipeline":{"stages":["pm","developer"]}}'
+TALOS_STATUS_READ_DEADLINE=1 SLOW=1 issue_route '["pipeline:confirmed"]' 3
+assert_eq "1:stop reason=state-unavailable" "$RC:$OUT" "a timed-out has-spec never reads as no spec"
 
 # ── AC4: an invalid declaration stops with one reason line ─────────────────
 bad() {  # <json> <expected flow-invalid line>

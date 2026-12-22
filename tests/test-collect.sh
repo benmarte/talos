@@ -591,6 +591,27 @@ assert_eq '[["PR",152]]' "$(J "d['blocked']")" "cap-next: the blocked PR past th
 assert_eq "1" "$(grep -c -e ' --stale-list$' "$FX/calls.log")" "cost: only the merge-ready PR needed a stale read"
 assert_eq "37" "$(grep -c -e ' --evidence-list$' "$FX/calls.log")" "cost: one evidence read per looked-up PR that misses an approval (#521), none past the cap"
 
+# The PR lookup cap must not hide a duplicate. Issue 7 straddles the cap;
+# both PRs of issue 3 are beyond it. An unscoped cache may serve --issue too.
+fx_reset; add_issue 100 pipeline:ready
+for i in $(seq 100 141); do add_pr "$i" "fix/issue-$i-x" ""; done
+add_pr 99 fix/issue-7-x ""
+add_pr 142 feat/issue-7-y ""
+add_pr 143 fix/issue-3-x ""
+add_pr 144 feat/issue-3-y ""
+add_pr 145 fix/issue-3-fork "" true
+collect
+assert_not_contains "$(calls)" "pr-head 14" "duplicates beyond the cap cost no per-PR reads"
+printf '%s' "$OUT" > "$FX/state.json"
+NEXT="$SCR/pipeline-next.py"
+DUP="$(python3 -I "$NEXT" pr-side "$FX/state.json")"; RC=$?
+assert_eq "1:stop reason=duplicate-pr issue=3 prs=143,144" "$RC:$DUP" "lowest duplicate wins even if neither PR is shown"
+DUP="$(python3 -I "$NEXT" issue-side "$FX/state.json" --issue 7)"; RC=$?
+assert_eq "1:stop reason=duplicate-pr issue=7 prs=99,142" "$RC:$DUP" "named duplicate spans the cap"
+assert_eq "action=dispatch stage=qa pr=100 issue=100" \
+  "$(python3 -I "$NEXT" issue-side "$FX/state.json" --issue 100 --vcs "$SCR/pipeline-vcs.sh")" \
+  "unrelated duplicates do not block a named PR"
+
 # with no role enabled every PR qualifies as merge-ready: the extra lookups past
 # the cap are bounded by the number of PRs the cap shows (37), not by the PR count
 cfg_rf '"roles": {"qa": false, "docs": false, "reviewer": false, "security": false}'
