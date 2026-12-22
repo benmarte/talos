@@ -27,7 +27,7 @@ git -C "$REPO2" init -q || exit 1
 git -C "$REPO2" remote add origin git@github.com:acme/gadget.git || exit 1
 printf '{}\n' > "$REPO/talos.pipeline.json" || exit 1
 
-export TALOS_HOME="$GHOME" TALOS_SETTINGS_NO_OPEN=1
+export TALOS_HOME="$GHOME" TALOS_SETTINGS_NO_OPEN=1 TALOS_HERMES_ENV="$SANDBOX/hermes.env"
 unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE PIPELINE_CONFIG TALOS_SETTINGS_IDLE_S
 unset PIPELINE_REPO PIPELINE_PROJECT_NUMBER PIPELINE_BOARD_OWNER PIPELINE_STATUS_FIELD
 unset PIPELINE_SLACK_CHANNEL PIPELINE_DISCORD_CHANNEL PIPELINE_BUZZ_CHANNEL PIPELINE_BUZZ_RELAY
@@ -39,16 +39,20 @@ PIDS=""
 trap '_is_trap_owner && { [ -z "$PIDS" ] || kill $PIDS 2>/dev/null; }; _sandbox_cleanup' EXIT
 
 SRV_OUT="$SANDBOX/ui.out"
-: > "$SRV_OUT"
-( cd "$REPO" && exec bash "$TALOS" ui --no-open --port 0 ) > "$SRV_OUT" 2> "$SANDBOX/ui.err" &
-SRV_PID=$!
-PIDS="$SRV_PID"
 started() { grep -q '^ui=' "$SRV_OUT" || ! kill -0 "$SRV_PID" 2>/dev/null; }
-wait_until 20 started
-URL="$(sed -n 's/^ui=//p' "$SRV_OUT" | head -1)"
-_hostpart="${URL#*://}"
-BASE="http://${_hostpart%%/*}"
-TOKEN="${URL##*\?t=}"
+# serve <checkout>: a dashboard started in it, on a port of its own.
+serve() {
+  : > "$SRV_OUT"
+  ( cd "$1" && exec bash "$TALOS" ui --no-open --port 0 ) > "$SRV_OUT" 2> "$SANDBOX/ui.err" &
+  SRV_PID=$!
+  PIDS="$PIDS $SRV_PID"
+  wait_until 20 started
+  URL="$(sed -n 's/^ui=//p' "$SRV_OUT" | head -1)"
+  _hostpart="${URL#*://}"
+  BASE="http://${_hostpart%%/*}"
+  TOKEN="${URL##*\?t=}"
+}
+serve "$REPO"
 # get <path> <file>: the status of a page fetched with the session cookie, 000
 # when none came within 10 s.
 get() { curl -s --max-time 10 --noproxy '*' -o "$2" -w '%{http_code}' -b "talos_settings=$TOKEN" "$BASE$1"; }
@@ -102,20 +106,92 @@ mkdir -p "$REPO/.git/talos" && rm -f "$REPO/.git/talos/events.jsonl" && mkfifo "
 : > "$PAGE"
 assert_eq "200" "$(get / "$PAGE")" "AC1 the start page answers 200 within 10 s with a pipe as the events log"
 assert_contains "$(cat "$PAGE")" "acme/widget: $SILENT" "AC1 and names that project"
-for route in /project/acme/widget "/map/$(basename "$(sed -n 's/^map=//p' "$SANDBOX/map1.out")")"; do
+for route in /project/acme/widget "/json?project=acme/widget" "/agent/developer?project=acme/widget" \
+    /agent/developer "/map/$(basename "$(sed -n 's/^map=//p' "$SANDBOX/map1.out")")"; do
   : > "$PAGE"
   assert_eq "200" "$(get "$route" "$PAGE")" "AC1 $route of that project is still served"
   assert_contains "$(cat "$PAGE")" "acme/widget: $SILENT" "AC1 $route names it"
 done
 rm "$REPO/.git/talos/events.jsonl" || exit 1
 
-# Talos's own project list: no page can be built, and the answer says which file.
+# A configured events.path is known only once the config is read, as a page is drawn.
+n=0
+for route in / /project/acme/widget; do
+  n=$((n + 1))
+  mkfifo "$SANDBOX/custom$n.jsonl" || exit 1
+  printf '{"events": {"path": "%s"}}\n' "$SANDBOX/custom$n.jsonl" > "$REPO/talos.pipeline.json" || exit 1
+  : > "$PAGE"
+  assert_eq "200" "$(get "$route" "$PAGE")" "AC1 $route answers on the first load with a pipe as events.path"
+  assert_contains "$(cat "$PAGE")" "acme/widget: $SILENT" "AC1 $route names the project of that events.path"
+done
+printf '{}\n' > "$REPO/talos.pipeline.json" || exit 1
+
+# A folder to add that does not answer is refused, and holds no later write.
+ADD="$SANDBOX/fixture3"
+git init -q "$ADD" && mkfifo "$ADD/talos.pipeline.json" || exit 1
+added="$(curl -s --max-time 10 --noproxy '*' -b "talos_settings=$TOKEN" -H "Origin: $BASE" \
+  --data "$(printf '{"path": "%s"}' "$ADD")" "$BASE/add")"
+assert_contains "$added" "that folder did not answer" "AC2 adding a folder that does not answer is refused"
+
+# Talos's own files: no page can be built, and the answer says which file. It is
+# not a 200, which `tunnel verify` would read as a page served.
 INDEX="$GHOME/maps/index.json"
-mv "$INDEX" "$INDEX.kept" && mkfifo "$INDEX" || exit 1
-: > "$PAGE"
-assert_eq "200" "$(get / "$PAGE")" "AC1 the start page answers 200 with a pipe as the project list"
-assert_contains "$(cat "$PAGE")" "index.json</code> did not answer" "AC1 and names the file"
-rm "$INDEX" && mv "$INDEX.kept" "$INDEX" || exit 1
+for own in "$INDEX" "$GHOME/talos.pipeline.yml" "$TALOS_HERMES_ENV"; do
+  [ ! -e "$own" ] || mv "$own" "$own.kept" || exit 1
+  mkfifo "$own" || exit 1
+  : > "$PAGE"
+  assert_eq "503" "$(get / "$PAGE")" "AC1 the start page answers 503 with a pipe as ${own##*/}"
+  assert_contains "$(cat "$PAGE")" "${own##*/}</code> did not answer" "AC1 and names ${own##*/}"
+  rm "$own" || exit 1
+  [ ! -e "$own.kept" ] || mv "$own.kept" "$own" || exit 1
+done
+
+# What a pipe cannot show over HTTP, asked of the modules.
+mkdir -p "$SANDBOX/unit/home/maps" "$SANDBOX/unit/repo/.git" || exit 1
+unit="$(python3 -I -B - "$TALOS_ROOT/scripts" "$SANDBOX/unit" 2>&1 <<'TALOS_unitPy5Xc8Nw2Jd7q'
+import json, os, sys, threading, time, types
+sys.path.insert(0, sys.argv[1])
+import talos_settings_projects as projects
+import talos_ui_probe as probe
+top = sys.argv[2]
+home = os.path.join(top, "home")
+
+# several projects whose stat blocks too, as on a volume that went away
+probe.LIMIT_S = 0.3
+wanted = {}
+for n in range(6):
+    root = os.path.join(top, "gone%d" % n)
+    os.makedirs(root)
+    os.mkfifo(os.path.join(root, ".env"))
+    wanted["p%d" % n] = (root, [])
+probe.projects(wanted)
+probe._identity = lambda path: threading.Event().wait()
+began = time.monotonic()
+found = probe.projects(wanted)
+took = time.monotonic() - began
+print("limit ok" if len(found) == 6 and took < 1.0 else "limit: %d blocked in %.1f s" % (len(found), took))
+
+# the config file of a silent project stays its own
+theirs, spare = os.path.join(home, "widget.pipeline.json"), os.path.join(home, "spare.pipeline.json")
+for path in (theirs, spare):
+    open(path, "w").close()
+entries = {"acme/widget": {"root": os.path.join(top, "repo"), "config": theirs}}
+with open(os.path.join(home, "maps", "index.json"), "w") as f:
+    json.dump(entries, f)
+probe.begin(lambda: frozenset({"acme/widget"}))
+user = os.path.join(home, "talos.pipeline.json")
+print("unlinked", [os.path.basename(p) for p in projects.unlinked(user, entries)])
+body = json.dumps(dict(slug="acme/widget", file=spare)).encode()
+try:
+    projects.post_link(types.SimpleNamespace(links={}), user, body)
+    print("link accepted")
+except projects.Refused:
+    print("link refused")
+TALOS_unitPy5Xc8Nw2Jd7q
+)"
+assert_contains "$unit" "limit ok" "AC1 six blocked projects cost one limit on a later request, not one each"
+assert_contains "$unit" "unlinked ['spare.pipeline.json']" "AC1 a silent project's config file is not offered as unlinked"
+assert_contains "$unit" "link refused" "AC1 a file is not linked to a project that did not answer"
 
 # ── AC5: tunnel verify asks the dashboard for a page ─────────────────────────
 STUB="$SANDBOX/stub"; TH2="$SANDBOX/th2"; CFD="$HOME/.cloudflared"
@@ -155,6 +231,12 @@ tun verify
 assert_contains "$OUT" "verify page ok" "AC5 verify passes the page check when the dashboard serves a page"
 assert_eq_ctx 0 "$RC" "AC5 and exits 0" "$OUT"
 
+# The same dashboard when it can build no page.
+mv "$INDEX" "$INDEX.kept" && mkfifo "$INDEX" || exit 1
+tun verify
+assert_contains "$OUT" "verify page FAIL unexpected-503" "AC5 verify fails the page check when no page can be built"
+rm "$INDEX" && mv "$INDEX.kept" "$INDEX" || exit 1
+
 # A dashboard that accepts and never answers.
 PORT_FILE="$SANDBOX/hung.port"
 python3 -I -c '
@@ -177,5 +259,14 @@ chmod 600 "$TH2/ui.json" || exit 1
 tun verify
 assert_eq_ctx 1 "$RC" "AC5 verify exits 1 when the dashboard accepts and sends no page" "$OUT"
 assert_contains "$OUT" "verify page FAIL no-answer: restart the dashboard service" "AC5 it says to restart the service"
+
+# Started in a linked worktree, the fleet still reads the main checkout.
+git -C "$REPO" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init || exit 1
+git -C "$REPO" worktree add -q "$SANDBOX/linked" -b linked || exit 1
+mkdir -p "$REPO/scorers/x" && mkfifo "$REPO/scorers/x/scorer.json" || exit 1
+serve "$SANDBOX/linked"
+: > "$PAGE"
+assert_eq "200" "$(get / "$PAGE")" "AC1 a dashboard of a linked worktree answers with a pipe in the main checkout"
+assert_contains "$(cat "$PAGE")" "acme/widget: $SILENT" "AC1 and names that project"
 
 finish
