@@ -253,6 +253,20 @@ for _wait in 'a runner out of quota' 'a wait of next'; do
   done
 done
 
+# AC36 an issue that is no longer open gets no replay, and no dispatch at all.
+is_state() { printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:ready"}], "body": "body", "state": "%s"}' "$1"; }
+for _st in closed done Removed; do
+  fx "$REV" "$END"
+  say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
+  hook developer.1 "$WORK"; quota developer.1; hook developer.2 "$OK"
+  printf '%s\n' "printf '%s' '$(is_state "$_st")' > \"\$d/view-issue.9\"" > "$STUB_DIR/probe"
+  SCALE=0.01 run --issue 9 --max-iterations 2
+  assert_eq "reviewer developer" "$(agents)" "AC36 the issue reads $_st after the wait: no agent is dispatched" "$(cat "$ERR")"
+done
+fx "$DEV" "$END"; is_state Removed > "$STUB_DIR/view-issue.9"
+rn --issue 9 --max-iterations 1
+assert_eq "stop reason=issue-closed issue=9 |" "$(grep '^stop ' <<<"$OUT" | head -n 1) |$(agents)" "AC36 the check before a dispatch knows Removed too" "$(cat "$ERR")"
+
 # AC19 the state and the block labels are read from the PR on every provider.
 pstate() {  # $1 = provider
   printf '{"vcs": {"provider": "%s", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme", "project": "proj"}}}' \
