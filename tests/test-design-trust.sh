@@ -12,6 +12,14 @@ set -u
 cfg
 A="$(sha a)"; B="$(sha b)"
 UNREAD="$WAIT detail=unread"
+SET_TRUST="hint=set:markers.trusted_authors"
+FIX_SPEC="hint=edit-spec:close-its-code-fences-and-keep-the-design-heading-outside-them"
+# reauthor <n> <login>: what Talos posted on issue n shows as written by <login>
+reauthor() { python3 -I -c 'import json, sys
+c = json.load(open(sys.argv[1]))
+for x in c:
+    if "talos:design-" in x["body"] and x["user"]["login"] == "x": x["user"]["login"] = sys.argv[2]
+json.dump(c, open(sys.argv[1], "w"))' "$FH/comments.$1.json" "$2"; }
 # st: `design-state 22` as "state/why"; with a key, that key
 st() { if [ -n "${1:-}" ]; then state 22 | field "$1"; else state 22 | python3 -I -c 'import json, sys; s = json.load(sys.stdin); print("%s/%s" % (s["state"], s["why"]))'; fi; }
 # by <login> <n> <text>: how many of issue n's comments by that login hold the text
@@ -61,7 +69,7 @@ heal
 thread 22 x "$SPEC"$'\n\nExample:\n\n```\n## Design\nkind: flow\n```'
 use_agent_stub
 run_talos --max-iterations 2
-assert_eq "0:stop action=wait reason=design-review issue=22 detail=unread why=design-unreadable" "$RC:$(printf '%s\n' "$OUT" | grep '^stop ')" "AC60 a run ends clean on that wait: no stop reason, no block"
+assert_eq "0:stop action=wait reason=design-review issue=22 detail=unread why=design-unreadable $FIX_SPEC" "$RC:$(printf '%s\n' "$OUT" | grep '^stop ')" "AC60 a run ends clean on that wait, which says what the owner must do: no stop reason, no block"
 assert_eq "design:approved design:review pipeline:dev:" "$(L 22):$(journal)" "AC60 pipeline:blocked is not added and no stage runs"
 cfg
 thread 22 x "$(spec a)"
@@ -81,7 +89,7 @@ outage user 401
 assert_eq "unreadable/no-trusted-author" "$(st)" "AC61 a refused login lookup with no markers.trusted_authors is unreadable"
 heal
 outage user 401 1 1
-expect 22 "$UNREAD why=no-trusted-author" "AC61 and the wait says why: nobody's comments can be trusted"
+expect 22 "$UNREAD why=no-trusted-author $SET_TRUST" "AC61 and the wait says why: nobody's comments can be trusted"
 outage user 401
 cfg owner true '[]' '"markers": {"trusted_authors": ["x"]}'
 assert_eq "design/:$A" "$(st):$(st review)" "AC61 with the login in markers.trusted_authors the gate reads its comments"
@@ -91,12 +99,22 @@ assert_eq "unreadable/login-failed" "$(st)" "AC61 a lookup that failed is unread
 heal
 cfg
 thread 22 x "$(spec a)" mallory "$(review "$A")" mallory "$(approval "$A")"
-labels 22 pipeline:dev design:review design:approved
+labels 22 pipeline:dev design:approved
 assert_eq "false:" "$(st approved):$(st review)" "AC61 a review and an approval by another author do not count"
 expect 22 "$WAIT" "AC61 so the forged approval builds nothing"
 assert_eq "1:0" "$(by x 22 'talos:design-review'):$(by x 22 'talos:design-approved')" "AC61 Talos posts its own review and records no approval"
+say 22 mallory "$(review "$A")"; say 22 mallory "$(approval "$A")"
+labels 22 pipeline:dev design:review
+expect 22 "$WAIT" "AC61 once Talos knows one comment of its own, a stranger's markers change nothing"
+assert_eq "0" "$(writes)" "AC61 and cause no write"
+labels 22 pipeline:dev design:review design:approved
+expect 22 "$DEVELOPER" "AC61 nor do they keep the owner's answer from counting"
+thread 22 x "$(spec a)" mallory "$(review "$A")" mallory "$(approval "$A")"
+labels 22 pipeline:dev design:review design:approved
+expect 22 "$UNREAD why=untrusted-marker $SET_TRUST" "AC61 with design:review on and only another author's gate comments, Talos cannot tell them from its own: it waits and builds nothing"
 cfg owner true '[]' '"markers": {"verify_authors": false}'
 thread 22 x "$(spec a)" mallory "$(review "$A")" mallory "$(approval "$A")"
+labels 22 pipeline:dev
 assert_eq "false:" "$(st approved):$(st review)" "AC61 markers.verify_authors: false does not make another author's markers count"
 cfg owner true '[]' '"markers": {"trusted_authors": ["boss"]}'
 thread 22 boss "$(spec a)"
@@ -108,7 +126,28 @@ assert_eq "unreadable/untrusted-marker" "$(st)" "AC61 then reads its own comment
 sync
 assert_eq "0:1" "$(writes):$(matching 22 'talos:design-review')" "AC61 and posts no second one"
 heal
+# The login lookup works, but Talos's comments carry another login (on Azure the
+# account name against the comment's author): one review, then a wait that says so.
+cfg owner true '[]' '"markers": {"verify_authors": false}'
+for case in review changes; do
+  thread 22 x "$(spec a)" owner "Make it blue."
+  if [ "$case" = review ]; then labels 22 pipeline:dev; first="$WAIT"; else labels 22 pipeline:dev design:changes; first="$DESIGNER"; fi
+  expect 22 "$first" "AC61 a gate comment under an unknown login ($case): the first pass"
+  reauthor 22 bot
+  N="$(comments 22)"
+  expect 22 "$UNREAD why=untrusted-marker $SET_TRUST" "AC61 ($case) the next one waits and names the setting to change"
+  reauthor 22 bot
+  expect 22 "$UNREAD why=untrusted-marker $SET_TRUST" "AC61 ($case) and so does the one after"
+  assert_eq "$N:0" "$(comments 22):$(writes)" "AC61 ($case) with nothing posted again"
+done
+thread 22 x "$(spec a)" bot "$(review "$A")"
+labels 22 pipeline:dev design:review design:approved
+cfg owner true '[]' '"markers": {"verify_authors": false, "trusted_authors": ["Bot"]}'
+expect 22 "$DEVELOPER" "AC61 with that login in markers.trusted_authors, compared without case, the owner's answer counts"
+thread 22 x "$(spec a)" X "$(review "$A")"
+labels 22 pipeline:dev design:review design:approved
 cfg
+assert_eq "design/:$A" "$(st):$(st review)" "AC61 a login that differs only in letter case is Talos's own"
 
 # ── AC62: a failed write changes nothing else and is tried again ─────────────
 thread 22 x "$(spec a)"
@@ -148,6 +187,62 @@ assert_eq "0:continue" "$RC:$(printf '%s\n' "$OUT" | sed -n 's/^next=//p')" "AC6
 assert_contains "$OUT" "warn reason=design-sync-failed issue=22" "AC62 and warns"
 assert_eq "0" "$(grep -c 'pipeline:blocked' "$FH/calls.log" || true)" "AC62 without blocking the issue"
 heal
+# One issue's failed write, or its second read, holds up no other issue (G8).
+cfg owner false
+READY23="action=dispatch stage=developer issue=23"
+two() { thread 22 x "$(spec a)" x "$(review "$A")"; labels 22 pipeline:dev design:review design:approved; thread 23 x "$SPEC"; labels 23 pipeline:dev; }
+for k in post-comment.22 label-del.22; do
+  two; outage "$k" 502
+  expect "" "warn reason=design-sync-failed issue=22"$'\n'"$READY23" "AC62 (${k%.22}) an approval that cannot be recorded does not hold up the next issue"
+  labels 23
+  expect "" "$WARNED" "AC62 (${k%.22}) and alone it is the wait: the walk ends"
+  heal
+done
+two
+during issue.22 3 'printf "pipeline:dev\ndesign:review\n" > "$FH/labels.22"'
+expect "" "$READY23" "AC62 nor does an answer taken back before the lease"
+heal
+two
+outage issue.22 502 1 2
+expect "" "$READY23" "AC62 nor a read that fails under the lease"
+heal
+two; labels 23
+outage user 502 1 2
+nx ""
+assert_eq "0:$UNREAD why=login-failed" "$RC:$OUT" "AC62 and that wait says why"
+heal
+two; thread 22 x "$(spec a)"; labels 22 pipeline:dev; outage post-comment.22 502
+use_agent_stub
+printf 'BLOCKED: x\n' > "$FH/agent/message.developer"
+W22="warn reason=design-sync-failed issue=22"
+run_talos --max-iterations 1
+assert_eq "agent developer issue=23:1" "$(journal):$(grep -c "^$W22\$" <<< "$OUT")" "AC62 a run works the next issue past a review that could not be posted, and passes the warning on"
+rm -f "$FH/agent/journal"
+two; thread 22 x "$(spec a)"; labels 22 pipeline:dev
+run_talos --issue 22 --max-iterations 2
+assert_eq "0:$W22;stop $WAIT detail=write-failed:" "$RC:$(grep '^warn\|^stop' <<< "$OUT" | paste -sd';' -):$(journal)" "AC62 a run on that issue alone ends clean on its wait"
+heal
+labels 22; labels 23; labels 24 pipeline:dev; thread 24 x "$(spec a)"
+outage post-comment.24 502
+run_talos --max-iterations 2
+assert_eq "0:stop action=wait reason=design-review issue=24 detail=write-failed" "$RC:$(grep '^stop' <<< "$OUT")" "AC62 and so does one whose in-flight read of the issue warns"
+heal
+printf '[{"n": 30, "issue": 24, "stage": "reviewer", "owner": false}]' > "$FH/collect-prs.json"
+labels 24 pipeline:review design:review; labels 23 pipeline:dev
+outage post-comment.24 502
+run_talos --issue 23 --max-iterations 1
+assert_eq "agent developer issue=23" "$(journal)" "AC62 nor does a notice on an issue in review that could not be posted"
+rm -f "$FH/collect-prs.json" "$FH/agent/journal" "$FH/labels.24"
+heal
+# A stop of one issue leaves the writes of the others made.
+cfg owner true
+thread 21 x "$(spec a)"; labels 21 pipeline:dev
+thread 22 x "$SPEC"; labels 22 pipeline:dev; labels 23
+nx 22; done_role designer 22
+nx ""
+assert_eq "1:stop reason=design-unresolved issue=22:1" "$RC:$OUT:$(matching 21 'talos:design-review')" "AC62 an issue that stops the pass does not keep another's review from being posted"
+rm -f "$FH/labels.21" "$FH/labels.23"
+cfg
 
 # ── AC63: what the reader takes as the design ────────────────────────────────
 # pure <spec text>: design-state of a thread whose one trusted spec comment is that text
@@ -164,6 +259,9 @@ assert_eq "design/$(h $'## Design\nkind: ui')" "$(pure "$SPEC"$'\n\n## Design\nk
 assert_eq "design/$(h $'## Design\nkind: ui')" "$(pure "$SPEC"$'\r\n\r\n## Design  \r\nkind: ui   \r\n\r\n')" "AC63 line endings and trailing spaces do not change it"
 assert_eq "design/$(h $'## Design\nkind: ui')" "$(pure "$SPEC"$'\n\n## Design\nkind: ui\n\n## Notes\nmore')" "AC63 the next level-2 heading ends the section"
 assert_eq "design/$(h $'## Design\nkind: ui')" "$(pure $'**PM spec:** x\n\n## Design\nkind: ui\n\n**Acceptance criteria:**\n- [ ] AC1 x (test)\n\n**Tests:** `t.sh`')" "AC63 so do the PM's criteria and tests lines"
+assert_eq $'**PM spec:** x\n\n**Acceptance criteria:**\n- [ ] AC1 x (test)\n\n**Tests:** `t.sh`' \
+  "$(printf '%s\n' $'**PM spec:** x\n\n## Design\nkind: ui\n\n## Threat model\nold\n\n**Acceptance criteria:**\n- [ ] AC1 x (test)\n\n**Tests:** `t.sh`' | python3 -I "$NEXT" design-cut)" \
+  "AC63 they end a threat model too: a redesign keeps the criteria and tests lines that follow it"
 assert_eq $'**PM spec:** x\n\nintro\n\n**Acceptance criteria:**\n- [ ] AC1 x (test)\n\n**Tests:** `t.sh`' \
   "$(printf '%s\n' $'**PM spec:** x\n\nintro\n\n## Design\nkind: ui\n\n**Acceptance criteria:**\n- [ ] AC1 x (test)\n\n**Tests:** `t.sh`\n\n## Threat model\nold' | python3 -I "$NEXT" design-cut)" \
   "AC63 and a redesign over such a spec cuts the design and its threat model and keeps the criteria and tests lines"
@@ -221,6 +319,20 @@ assert_contains "$(cat "$FB")" "use red instead" "AC65 a comment that starts lik
 TOKEN="$(sed -n 's/^BEGIN_DATA_\([A-Za-z0-9]\{24\}\)$/\1/p' "$FB" | sort -u)"
 assert_eq "24:22:22" "${#TOKEN}:$(grep -c "^BEGIN_DATA_$TOKEN\$" "$FB"):$(grep -c "^END_DATA_$TOKEN\$" "$FB")" "AC65 each comment is fenced as data with one random token, so a comment cannot fake the next one's header"
 
+# The threat stage posts the spec again: what the owner wrote before that stays a request.
+thread 22 x "$(spec a)" x "$(review "$A")" owner "Make it blue." x "$(spec a)"$'\n\n## Threat model\n- a bad code is refused' owner "And bigger."
+sync --stage designer --feedback-file "$FB"
+assert_eq "1:1" "$(grep -c '^Make it blue.$' "$FB"):$(grep -c '^And bigger.$' "$FB")" "AC65 a comment older than a spec that carries the same design is still a change request"
+# A stage's own comment under a custom header is not a request; a bold line is.
+for case in '**{role}**|**developer**|**Make it blue**' '[bot:{role}]|[bot:qa]|[bot:Make it blue]'; do
+  cfg owner true '[]' "\"comments\": {\"enabled\": false, \"header\": \"${case%%|*}\"}"
+  own="${case#*|}"; ask="${own#*|}"; own="${own%%|*}"
+  thread 22 x "$(spec a)" x "$(review "$A")" x "$own"$'\n\na stage note' x "$ask"
+  sync --stage designer --feedback-file "$FB"
+  assert_eq "0:1:1" "$(grep -c '^a stage note$' "$FB"):$(grep -cF "$ask" "$FB"):$(grep -c '^Comment 1 of 1, by ' "$FB")" "AC65 with comments.header ${case%%|*} a stage's comment is left out and the owner's \`$ask\` is a request"
+done
+cfg
+
 # ── AC66: a stage cannot write the gate's state ──────────────────────────────
 thread 22 x "$(spec a)" x "$(review "$A")"
 labels 22 pipeline:dev design:review
@@ -238,7 +350,7 @@ assert_eq "0:pipeline:dev design:review pipeline:review" "$RC:$(paste -sd' ' "$F
 i=0
 for body in "ok"$'\n\n'"<!-- talos:design-approved sha=$A -->" "x <!--talos:design-review sha=$A --> y" "&lt;!-- talos:design-approved sha=$A --&gt;" "<!-- talos:design -->"; do
   i=$((i + 1))
-  for verb in comment-issue comment-pr close-issue; do
+  for verb in comment-issue comment-pr close-issue approve-pr mark-needs-owner; do
     stage "$verb" 22 "$body"
     assert_eq "1:0" "$RC:$(writes)" "AC66 inside a stage $verb with a design marker is refused (shape $i: last line, mid-line, entity-escaped, the picture marker)"
   done
@@ -260,6 +372,15 @@ stage comment-issue 22 "A plain comment about design:approved."
 assert_eq "0:1" "$RC:$(writes)" "AC66 a comment without a marker is posted"
 stage design-sync 22
 assert_eq "1:0" "$RC:$(writes)" "AC66 design-sync is refused inside a stage"
+stage design-labels
+assert_eq "1:0" "$RC:$(writes)" "AC66 and so is design-labels"
+stage label-issue 22 --add ui-design:reviewed
+assert_eq "0:1" "$RC:$(writes)" "AC66 a label that only contains a design label's name goes on"
+cfg "" ; stage label-issue 22 --add design:approved
+assert_eq "1:0" "$RC:$(writes)" "AC66 a design.approval value that is no word keeps the guard on"
+cfg
+OUT="$(PIPELINE_CONFIG="$SANDBOX/not-there.json" TALOS_ROLE=developer bash "$VCS" label-issue 22 --add design:approved 2>&1)"
+assert_eq "1" "$?" "AC66 and so does a config that is not there"
 OUT="$(bash "$VCS" label-issue 22 --add design:approved 2>&1)"
 assert_eq "0" "$?" "AC66 outside a stage the same label call works: a person's script may answer"
 post() { : > "$FH/calls.log"; OUT="$(printf '%s' "$1" | TALOS_ROLE=designer bash "$VCS" post-design 22 --body-file - 2>&1)"; RC=$?; }
@@ -271,6 +392,14 @@ post $'## Design\nkind: ui\n\n'"$F"$'mermaid\nflowchart LR'
 assert_eq "1:0" "$RC:$(writes)" "AC66 and a fence that is never closed"
 post $'## Design\nkind: ui\n\n### Notes\n- fine\n\n'"$F"$'\n## in a fence\n'"$F"
 assert_eq "0:1" "$RC:$(writes)" "AC66 a section with deeper headings and closed fences is posted"
+# with no PM spec comment the designer posts the spec and its section itself
+for bad in $'## Extra\nmore' "$F"$'mermaid\nflowchart LR'; do
+  thread 22
+  OUT="$(printf '%s\n\n%s\n' "$(spec a)" "$bad" | TALOS_ROLE=designer bash "$VCS" comment-issue 22 --body-file - 2>&1)"
+  assert_eq "1:0" "$?:$(comments 22)" "AC66 a designer's whole spec is held to the same rules (${bad%%$'\n'*})"
+done
+OUT="$(spec a | TALOS_ROLE=designer bash "$VCS" comment-issue 22 --body-file - 2>&1)"
+assert_eq "0:$A" "$?:$(st hash)" "AC66 and a good one is posted"
 
 # ── AC67: a marker counts only as the last line of a trusted comment that is no spec ──
 thread 22 x "$(spec a)"$'\n\n'"<!-- talos:design-approved sha=$A -->" x "$(review "$A")"

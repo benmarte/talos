@@ -61,8 +61,9 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 gate's one write step, run under the issue's lease; prints
                 `verdict=go` or `verdict=wait detail=<d>`. design-cut: a spec on
                 stdin, printed without its old design and threat model.
-                design-check: a designer's section on stdin; exit 1 and one
-                reason line when `post-design` must refuse it.
+                design-check [--spec]: a designer's section (with --spec, a
+                whole spec that ends in it) on stdin; exit 1 and one reason line
+                when it must not be posted.
     spec-key    talos.sh done developer and next (#1230): a `view-issue --spec`
                 document on stdin; prints `spec-` and the first 16 hex of the
                 sha256 of its latest spec comment (with none, of the issue body),
@@ -1154,10 +1155,11 @@ def collect():
              'blocked': blocked, 'queued': queued, 'held': held,
              'inflight': inflight, 'owners': owners, 'capped': capped,
              'priority': priority}
-    # design.approval: owner (#1660): the issues that carry a design label, so
-    # `next` can tell the owner of one whose PR is open that the gate is off.
+    # design.approval: owner (#1660), and only then: the issues that carry a
+    # design label, so `next` can tell the owner of one whose PR is open that the
+    # gate is off.
     design = sorted(n for n in every_issue if any(l.lower() in DESIGN_LABELS for l in every_issue[n]))
-    if design:
+    if design and opts.get('design-approval') == 'owner':
         state['design'] = design
     if scope is not None:
         # Only the named issue's own PR was looked up: a reader that wants every
@@ -1373,9 +1375,9 @@ SECTION_MODES = {'threat-key': THREAT_MODEL_RE, 'design-key': DESIGN_RE}
 def spec_blocks(text):
     """`text` as [kind, lines] blocks, line endings LF. A block starts at a
     level-2 heading outside a fenced code block: 'design' at a `## Design` line,
-    'threat' at `## Threat model`, else 'other'; a design block also ends at an
-    `**Acceptance criteria:**` or `**Tests:**` line. The second value says a
-    fence is still open at the end."""
+    'threat' at `## Threat model`, else 'other'; a design or threat block also
+    ends at an `**Acceptance criteria:**` or `**Tests:**` line. The second value
+    says a fence is still open at the end."""
     blocks, fence = [['other', []]], ''
     for line in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
         m = FENCE_RE.match(line)
@@ -1388,7 +1390,7 @@ def spec_blocks(text):
             blocks.append(['design', []])
         elif THREAT_MODEL_RE.match(line):
             blocks.append(['threat', []])
-        elif HEADING2_RE.match(line) or (blocks[-1][0] == 'design' and SPEC_LEAD_RE.match(line)):
+        elif HEADING2_RE.match(line) or (blocks[-1][0] != 'other' and SPEC_LEAD_RE.match(line)):
             blocks.append(['other', []])
         blocks[-1][1].append(line)
     return blocks, bool(fence)
@@ -1428,13 +1430,21 @@ def without_design(text):
     return '\n'.join(kept).rstrip('\n') + '\n'
 
 
-def design_section_fault(section):
+def design_section_fault(section, whole_spec=False):
     """Why `post-design` refuses a designer's section, '' when it may be posted:
     every line of it must be inside what an approval's hash covers, and no line
-    may read as one of Talos's own markers."""
+    may read as one of Talos's own markers. With `whole_spec` the text is a spec
+    that ends in the section (or has none, which is no fault)."""
+    blocks, open_fence = spec_blocks(section)
+    if whole_spec:
+        if not DESIGN_RE.search(section):
+            return ''
+        while len(blocks) > 1 and blocks[0][0] != 'design':
+            blocks = blocks[1:]
+        section = '\n'.join(ln for _, lines in blocks for ln in lines)
+        blocks = [['other', []]] + blocks
     if re.search(r'<!--\s*talos:', section):
         return 'a `<!-- talos:` marker line'
-    blocks, open_fence = spec_blocks(section)
     if open_fence:
         return 'a code fence that is never closed'
     if len(blocks) != 2 or blocks[1][0] != 'design' or any(ln.strip() for ln in blocks[0][1]):
@@ -1446,24 +1456,47 @@ def design_unreadable(why):
     return {'state': 'unreadable', 'why': why}
 
 
+# What a person must do about an unreadable state, on the wait line; the others
+# (a failed read or login lookup, a rate limit) pass by themselves.
+DESIGN_HINTS = {'no-trusted-author': 'set:markers.trusted_authors', 'untrusted-marker': 'set:markers.trusted_authors',
+                'design-unreadable': 'edit-spec:close-its-code-fences-and-keep-the-design-heading-outside-them'}
+
+
+def design_wait(s, detail):
+    """The fields of a design wait beside its issue: `detail` and, for an
+    unreadable state, `why` and what to do about it (`hint`)."""
+    kw = {'detail': detail} if detail else {}
+    if s['state'] == 'unreadable' and re.match(r'^[a-z-]+$', s['why']):
+        kw['why'] = s['why']
+        if s['why'] in DESIGN_HINTS:
+            kw['hint'] = DESIGN_HINTS[s['why']]
+    return kw
+
+
 def design_state(doc):
     """The one snapshot of an issue's design gate, from a `view-issue --spec
     --thread` document (the issue, every comment with its author, and the login
     Talos runs as, read once). Three outcomes:
       unreadable  the document is not whole, the login lookup failed, nobody can
-                  be trusted, a `## Design` line cannot be delimited, or (with
-                  no login resolved) a comment Talos cannot attribute carries a
-                  gate marker. `why` names which. It only ever makes the issue
-                  wait.
+                  be trusted, a `## Design` line cannot be delimited, or Talos
+                  does not know its own gate comments (`untrusted-marker`,
+                  below). `why` names which. It only ever makes the issue wait.
       no-design   the spec has no `## Design` line.
       design      the state of hash `hash`.
     The spec is what `view-issue --spec` gives the developer: the newest spec
-    comment that filter trusts, else the issue body. A gate marker counts only
-    as the last line of a comment by a trusted author that is not itself a spec."""
+    comment that filter trusts, else the issue body (`gate_body`, where the
+    provider stores it as HTML). A gate marker counts only as the last line of a
+    comment by a trusted author that is not itself a spec.
+
+    Talos puts `design:review` on before its first gate comment on an issue
+    (design_plan). So with that label on, no gate marker by a trusted author and
+    one by somebody else, that comment is Talos's own under a login it does not
+    know: it waits rather than post again on every pass. Once one gate comment is
+    by a trusted author, nobody else's marker means anything."""
     try:
-        thread, identity, body = doc['thread'], doc['identity'], doc.get('body') or ''
+        thread, identity, body = doc['thread'], doc['identity'], doc.get('gate_body', doc.get('body') or '')
         names = [l['name'] for l in doc.get('labels') or []]
-        whole = isinstance(body, str) and all(isinstance(x, str) for x in names) and all(
+        whole = isinstance(body, (str, type(None))) and all(isinstance(x, str) for x in names) and all(
             isinstance(c['body'], str) and isinstance(c['last'], str) and isinstance(c['login'], str)
             and all(isinstance(c[k], bool) for k in ('trusted', 'spec', 'lead')) for c in thread)
     except (KeyError, TypeError, AttributeError):
@@ -1474,11 +1507,13 @@ def design_state(doc):
         return design_unreadable('login-failed')
     if not doc.get('trust'):
         return design_unreadable('no-trusted-author')
-    if identity != 'ok' and any(DESIGN_MARK_RE.match(c['last']) for c in thread if not c['trusted']):
-        return design_unreadable('untrusted-marker')
     specs = [i for i, c in enumerate(thread) if c['spec']]
+    gate = [(c['trusted'], m.group(1)) for c in thread if not c['spec'] for m in [DESIGN_MARK_RE.match(c['last'])] if m]
+    known = any(trusted for trusted, _ in gate)
+    if gate and not known and any(x.lower() == DESIGN_REVIEW_LABEL for x in names):
+        return design_unreadable('untrusted-marker')
     text = thread[specs[-1]]['body'] if specs else body
-    kind, section = design_read(text)
+    kind, section = design_read(text) if text is not None else ('unreadable', '')
     if kind == 'unreadable':
         return design_unreadable('design-unreadable')
 
@@ -1499,13 +1534,18 @@ def design_state(doc):
     reviews, approvals = shas('review'), shas('approved')
     at, ok = approvals[-1] if approvals else (-1, '')
     seen = reviews[-1][0] if reviews else -1
-    dispatched = [sha for i, sha in shas('dispatch') if i > seen]
+    dispatched = [(i, sha) for i, sha in shas('dispatch') if i > seen]
 
-    # Feedback: every comment after the one that posted this design that is not
-    # Talos's own (a trusted author's spec, marker comment or stage note).
-    start = specs[-1] if specs else -1
-    for i in reversed(specs[:-1]):
-        if kind != 'design' or design_read(thread[i]['body']) != (kind, section):
+    # Feedback: every comment after the one that posted the design a change
+    # request is about that is not Talos's own (a trusted author's spec, marker
+    # comment or stage note). That design is the one the designer was last sent
+    # out on, while `done designer` has not finished that request, else the
+    # current one; a spec that posts the same design again starts nothing new.
+    about = [i for i in specs if not dispatched or i < dispatched[-1][0]]
+    start = about[-1] if about else -1
+    was = design_read(thread[start]['body']) if about else ('none', '')
+    for i in reversed(about[:-1]):
+        if was[0] != 'design' or design_read(thread[i]['body']) != was:
             break
         start = i
     feedback = [(i, c) for i, c in enumerate(thread) if i > start and c['body'].strip() and not (
@@ -1519,16 +1559,16 @@ def design_state(doc):
     spec = thread[specs[-1]] if specs else {}
     return {
         'state': 'design' if kind == 'design' else 'no-design', 'why': '', 'hash': digest,
-        'key': 'spec-' + hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:16],
+        'key': spec_key(doc), 'known': known,
         'where': 'comment' if specs else 'body', 'author': spec.get('login', ''), 'url': spec.get('url', ''),
         'pictures': bool(files), 'review': reviews[-1][1] if reviews else '',
         'approved': bool(digest) and ok == digest and all(sha == digest for i, sha in reviews if i > at),
         'labels': labels, 'changes': DESIGN_CHANGES_LABEL in labels,
-        'dispatched': dispatched[-1] if dispatched else '',
+        'dispatched': dispatched[-1][1] if dispatched else '',
         'feedback': [{'author': c['login'], 'trusted': c['trusted'], 'body': c['body']}
                      for _, c in feedback] if DESIGN_CHANGES_LABEL in labels else [],
         'stalled': any(k == 'unchanged' and i > newest for i, k in notes),
-        'notes': sorted(set(k for _, k in notes)), 'noticed': any(kind_ == 'pr' for _, kind_, _f in marks)}
+        'notes': sorted(set(k for _, k in notes)), 'noticed': any(kind_ == 'pr' and trusted == known for trusted, kind_ in gate)}
 
 
 def design_state_valid(s):
@@ -1538,7 +1578,7 @@ def design_state_valid(s):
             return isinstance(s['why'], str)
         return (s['state'] in ('design', 'no-design')
                 and all(isinstance(s[k], str) for k in ('hash', 'key', 'review', 'dispatched', 'where', 'author', 'url'))
-                and all(isinstance(s[k], bool) for k in ('approved', 'changes', 'stalled', 'noticed', 'pictures'))
+                and all(isinstance(s[k], bool) for k in ('approved', 'changes', 'stalled', 'noticed', 'pictures', 'known'))
                 and bool(re.match(r'^[0-9a-f]{64}$', s['hash'])) == (s['state'] == 'design')
                 and all(k in DESIGN_LABELS and v and all(isinstance(x, str) for x in v) for k, v in s['labels'].items())
                 and all(isinstance(f['author'], str) and isinstance(f['body'], str) and isinstance(f['trusted'], bool)
@@ -1565,8 +1605,14 @@ def design_plan(s, n, designer=True, mode='next'):
     def comment(text, marker):
         return ('comment', '%s\n\n<!-- talos:%s -->\n' % (text, marker))
 
+    def shown(step):
+        # `design:review` is on before Talos's first gate comment, whichever that
+        # is: design_state tells a comment it cannot attribute by it.
+        return [step] if s['known'] or DESIGN_REVIEW_LABEL in on else [
+            ('create-labels',), ('labels', [DESIGN_REVIEW_LABEL], []), step]
+
     def note(kind, text):
-        return [] if kind in s['notes'] else [comment(text, 'design-note kind=%s sha=%s' % (kind, sha))]
+        return [] if kind in s['notes'] else shown(comment(text, 'design-note kind=%s sha=%s' % (kind, sha)))
 
     def review(off, again):
         # The answers to an older design come off before the review is posted and
@@ -1613,9 +1659,9 @@ def design_plan(s, n, designer=True, mode='next'):
             return 'wait', 'no-feedback', note(
                 'ask', '`design:changes` is on #%d but no comment says what to change. Write the changes in a '
                 'comment and the designer starts.' % n)
-        return 'designer', '', [comment(
+        return 'designer', '', shown(comment(
             'Design changes are requested for #%d: the designer redraws the design with the comments posted since '
-            'it.' % n, 'design-dispatch sha=%s' % sha)]
+            'it.' % n, 'design-dispatch sha=%s' % sha))
     if s['state'] == 'no-design':
         return 'first', '', []
     done = on.get(DESIGN_REVIEW_LABEL, []) + answers
@@ -1721,7 +1767,8 @@ def design_sync(n, o):
             return 1
     if not go and not detail:
         detail = 'pr-open' if mode == 'pr' else 'changed' if stage and answer != 'wait' else 'review'
-    print('verdict=go' if go else 'verdict=wait detail=%s' % detail)
+    print('verdict=go' if go else 'verdict=wait' + ''.join(
+        ' %s=%s' % kv for kv in design_wait(s, detail).items()))
     return 0
 
 
@@ -1941,7 +1988,15 @@ class Router:
         self.designer_on = 'designer' in roles
         # design.approval: owner (#1660). `none` leaves every route as it was.
         self.design_owner = o.get('design-approval') == 'owner'
-        self.design_waits = {}  # n -> the wait line of an issue passed over for its design
+        # n -> the wait line of an issue passed over for its design: by this walk, or
+        # by an earlier one of the same pass (--design-pending names them).
+        self.design_waits = {}
+        if self.design_owner and os.path.exists(o.get('design-pending', '')):
+            with open(o['design-pending']) as f:
+                for ln in f:
+                    n, _, _, line = ln.rstrip('\n').split(' ', 3)
+                    if line != '-':
+                        self.design_waits[int(n)] = line
         self.walking = False
         self.docs = {}  # n -> the view-issue document, read once per walk
         # The walk's state: the pick, the cap and the waits a candidate answered.
@@ -2137,7 +2192,11 @@ class Router:
         stage and the developer. One `design-state` read decides; an unreadable
         one makes this issue wait and nothing else. Nothing is written here: an
         issue whose state asks for a write is named in the --design-pending
-        file, and `talos.sh next` makes the write under the issue's lease."""
+        file, and `talos.sh next` makes the write under the issue's lease. An
+        issue that file already names as waiting is passed over with no read:
+        `next` walks again when the step under the lease turned a pick down."""
+        if self.walking and n in self.design_waits:
+            raise Skipped()
         rc, out, _ = self.run_vcs('design-state', str(n))
         try:
             s = json.loads(out) if rc == 0 else None
@@ -2147,12 +2206,9 @@ class Router:
             s = design_unreadable('read-failed')
         designer = self.designer_on and self.stage_allowed('designer', labels)
         answer, detail, steps = design_plan(s, n, designer)
-        self.design_pending(n, designer, answer == 'wait' and bool(steps))
+        line = action('wait', reason='design-review', issue=n, **design_wait(s, detail)) if answer == 'wait' else '-'
+        self.design_pending(n, designer, answer == 'wait' and bool(steps), line)
         if answer == 'wait':
-            kw = {'detail': detail} if detail else {}
-            if s['state'] == 'unreadable' and re.match(r'^[a-z-]+$', s['why']):
-                kw['why'] = s['why']
-            line = action('wait', reason='design-review', issue=n, **kw)
             if self.walking:
                 self.design_waits[n] = line
                 raise Skipped()
@@ -2162,14 +2218,14 @@ class Router:
         if answer == 'designer' or (answer == 'first' and designer):
             self.say('dispatch', stage='designer', issue=n)
 
-    def design_pending(self, n, designer, sync):
-        """Name issue n in the --design-pending file: `<n> <on|off> <sync|->`,
-        whether the designer may run on it and whether its wait asks for a
-        write (`design-sync`)."""
+    def design_pending(self, n, designer, sync, line):
+        """Name issue n in the --design-pending file: `<n> <on|off> <sync|->
+        <line>`, whether the designer may run on it, whether its wait asks for a
+        write (`design-sync`), and that wait's line (`-`: it does not wait)."""
         path = self.o.get('design-pending', '')
         if path:
             with open(path, 'a') as f:
-                f.write('%d %s %s\n' % (n, 'on' if designer else 'off', 'sync' if sync else '-'))
+                f.write('%d %s %s %s\n' % (n, 'on' if designer else 'off', 'sync' if sync else '-', line))
 
     def has_open_pr(self, n):
         return any(p.get('issue') == n for p in self.prs)
@@ -2622,7 +2678,7 @@ def main(argv):
         sys.stdout.buffer.write(without_design(text).encode('utf-8', 'surrogateescape'))
         return 0
     if mode == 'design-check':
-        fault = design_section_fault(sys.stdin.buffer.read().decode('utf-8', 'replace'))
+        fault = design_section_fault(sys.stdin.buffer.read().decode('utf-8', 'replace'), '--spec' in sys.argv[2:])
         if fault:
             print(fault)
         return 1 if fault else 0

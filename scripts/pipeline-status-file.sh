@@ -252,4 +252,5 @@ python3 -I "$SCRIPT_DIR/pipeline-next.py" collect \
   --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --roles "$roles" --me "$me" \
   --merge-auto "$auto" --required-checks "$checks" --pr-draft "$draft" --ready-gate "$ready_gate" --queue-ci "$queue_ci" --fix-on-first-findings "$fix_first" --required-when "$required_when" \
   --talos-labels "$talos_labels" --branch-prefixes "${TALOS_BRANCH_PREFIX_CSV:-}" --base-branch "$BASE_BRANCH" \
+  --design-approval "$(cfg design.approval)" \
   --meta "$SCRIPT_DIR/pipeline-meta.sh" --repo "$sf_repo" </dev/null

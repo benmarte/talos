@@ -2324,8 +2324,12 @@ def author_trusted(c):
 #             author is trusted, whether it is a spec comment as `comments`
 #             above reads one (`spec`), whether its first line is a stage's own
 #             (`lead`: `**PM spec:**`, `**Spec check:**`, `**Agent:**` or
-#             comments.header), its `body`, its last line (`last`, the cloud
-#             footer left out) and its `url`
+#             comments.header with one of Talos's role names), its `body`, its
+#             last line (`last`, the cloud footer left out) and its `url`. Logins
+#             are compared without case, as the providers compare them.
+#   gate_body the issue body as the gate reads it: `body`, but on Azure DevOps
+#             the stored HTML as markdown (_az_gate_body), null when it cannot be
+#             converted; `body` stays what the stages are given
 _vi_spec_filter() {
   local _vf_meta="$1" _vf_comments="$2" _vf_thread="" _vf_login="" _vf_rc=0; shift 2
   case " ${ARGS[*]-} " in *" --thread "*) _vf_thread=1 ;; esac
@@ -2351,6 +2355,7 @@ _vi_spec_filter() {
        [ "$_vf_rc" -eq 0 ] || CURRENT_USER_REFUSED=1
      fi
      THREAD_HEADER="$(cfg comments.header 2>/dev/null)" || THREAD_HEADER=""
+     _vcs_shared_contract_env
      export TRUSTED_AUTHORS VERIFY_AUTHORS CURRENT_USER CURRENT_USER_REFUSED TALOS_CFG THREAD_IDENTITY THREAD_LOGIN THREAD_HEADER
    else
      _vi_trust_load "$@"
@@ -2379,25 +2384,27 @@ if os.environ.get('THREAD_IDENTITY'):
     if not all(isinstance(c, dict) and isinstance(c.get('body'), str) for c in comments):
         sys.exit('pipeline-vcs: view-issue: a comment has no readable body')
     os.environ.update(VERIFY_AUTHORS='true', CURRENT_USER=os.environ.get('THREAD_LOGIN', ''))
-    strict = set(load_trust()[1])
+    strict = set(a.lower() for a in load_trust()[1])
     cfg_header = os.environ.get('THREAD_HEADER', '').strip()
     # comments.header counts only with text of its own: a bare {role} would
     # make every comment a stage's.
     header = None
     if cfg_header.replace('{role}', '').strip():
-        header = re.compile(re.escape(cfg_header).replace(re.escape('{role}'), '.+'))
+        roles = '|'.join(map(re.escape, os.environ.get('TALOS_CONTRACT_ROLES_ENV', '').split()))
+        header = re.compile(re.escape(cfg_header).replace(re.escape('{role}'), '(?:' + roles + ')'))
     def entry(c):
         a = c.get('author')
         login = a.get('login') if isinstance(a, dict) else ''
         login = login if isinstance(login, str) else ''
         first = next((l.strip() for l in c['body'].splitlines() if l.strip()), '')
         url = c.get('html_url') or c.get('url') or ''
-        return {'login': login, 'trusted': login in strict, 'spec': any(c is x for x in spec_comments),
+        return {'login': login, 'trusted': login.lower() in strict, 'spec': any(c is x for x in spec_comments),
                 'lead': first.startswith(('**PM spec:**', '**Spec check:**', '**Agent:**'))
                         or bool(header and header.fullmatch(first)),
                 'body': c['body'], 'last': body_last_line(c['body']),
                 'url': url if isinstance(url, str) and re.fullmatch(r'https://[^\s<>()\[\]\x60]{1,300}', url) else ''}
-    result.update(identity=os.environ['THREAD_IDENTITY'], trust=bool(strict), thread=[entry(c) for c in comments])
+    result.update(gate_body=meta.get('gate_body', result['body']), identity=os.environ['THREAD_IDENTITY'],
+                  trust=bool(strict), thread=[entry(c) for c in comments])
 print(json.dumps(result))
 " "$(_vi_spec_headers)")
 }
@@ -10357,11 +10364,14 @@ PYEOF
 # newlines (runs collapsed), <pre> text kept as is, remaining tags dropped,
 # entities unescaped. A <!-- ... --> marker, raw or as &lt;!-- ... --&gt;, is
 # kept verbatim. Every scan is linear: untrusted text, as _ado_description_text.
-# Non-zero with no stdout when stdin is not that JSON.
+# Non-zero with no stdout when stdin is not that JSON. With AZ_MD_FENCE=1 a
+# <pre> that names no language is a fence too, one longer than any run of
+# backticks in it.
 _az_comments_html_to_md() {
   python3 -I -c '
-import html, json, re, sys
+import html, json, os, re, sys
 d = json.load(sys.stdin)
+FENCE = os.environ.get("AZ_MD_FENCE") == "1"
 BLOCK = set("p div br li ul ol tr table blockquote pre".split())
 TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
 OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
@@ -10413,8 +10423,9 @@ def convert(src):
         # a re-post keeps its indentation.
         code = CODE_TAG.match(mid)
         lang = LANG.search(o + (code.group(0) if code else ""))
-        if lang:
-            body = "```" + lang.group(1) + "\n" + body.strip("\n") + "\n```"
+        if lang or FENCE:
+            ticks = "`" * max([3] + [len(t) + 1 for t in re.findall("`{3,}", body)]) if FENCE else "```"
+            body = ticks + (lang.group(1) if lang else "") + "\n" + body.strip("\n") + "\n" + ticks
         return "\n" + hold(body) + "\n"
     src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE), pre)
     src = re.sub(r">[ \t]*\n\s*<", "><", src)
@@ -10471,6 +10482,44 @@ for c in d["comments"]:
     c["body"] = convert(c.get("body"))
 print(json.dumps(d))
 ' 2>/dev/null
+}
+# A normalised work item on stdin (_azure_normalise): its description as the
+# markdown its owner wrote, a JSON string, for the design gate (#1660). A
+# `<h2>Design</h2>` is a `## Design` line, a code block stays a fence with its
+# text as it is, a no-break space is a space and a bold heading a plain one; a
+# description with no HTML block tag is markdown already.
+# `null` when it is not text or cannot be converted: never read as "no design".
+_az_gate_body() {
+  local _item _kind _md
+  _item="$(cat)"
+  _kind="$(printf '%s' "$_item" | python3 -I -c '
+import json, re, sys
+b = json.load(sys.stdin).get("body")
+if not isinstance(b, str):
+    sys.exit(1)
+print("html" if re.search(r"<(?:p|div|br|h[1-6]|ul|ol|li|pre|table|blockquote|span)(?=[\s/>])", b, re.I) else "text")' 2>/dev/null)"
+  case "$_kind" in
+    text) printf '%s' "$_item" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["body"]))'; return ;;
+    html) ;;
+    *) echo null; return ;;
+  esac
+  _md="$(printf '%s' "$_item" | python3 -I -c 'import json, sys; print(json.dumps({"comments": [{"body": json.load(sys.stdin)["body"]}]}))' \
+    | AZ_MD_FENCE=1 _az_comments_html_to_md)" && [ -n "$_md" ] || { echo null; return; }
+  printf '%s' "$_md" | python3 -I -c '
+import json, re, sys
+out, fence = [], ""
+for line in json.load(sys.stdin)["comments"][0]["body"].split("\n"):
+    m = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line)
+    if m and not fence:
+        fence = m.group(1)
+    elif m and m.group(1).startswith(fence) and not m.group(2).strip():
+        fence = ""
+    elif not fence:
+        line = line.replace("\xa0", " ").rstrip()
+        line = re.sub(r"^(#{1,6}) +(\*+)([^*]+)\2$", r"\1 \3", line)
+        line = re.sub(r"^(\*+)(#{1,6} +[^*]+)\1$", r"\2", line)
+    out.append(line)
+print(json.dumps("\n".join(out)))' 2>/dev/null || echo null
 }
 # A markdown body on stdin as read-comments --work-item returns it once posted:
 # the writer, then the reader, so mark-needs-owner compares like with like.
@@ -11550,7 +11599,8 @@ print(json.dumps(rows))
       # stored HTML into markdown; --spec and --since-stage filter them as on
       # github. The description becomes text lines for the plain read and
       # --since-stage, so a `Batched into:` line is a line (#1651); --spec keeps
-      # the stored HTML, so spec keys hashed from it do not move. Fail closed
+      # the stored HTML, so spec keys hashed from it do not move; --thread adds
+      # the markdown the design gate reads (#1660). Fail closed
       # (nothing on stdout) when a read or a conversion fails.
       local _azvi_n="${1:-}" _azvi_spec=false _azvi_since=false _azvi_out _azvi_cm _azvi_meta
       shift
@@ -11579,6 +11629,12 @@ import json, sys
 d = json.load(sys.stdin)
 print(json.dumps({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or []}))
 ")" || exit 1
+        case " $* " in *" --thread "*)
+          _azvi_meta="$(printf '%s\n%s\n' "$_azvi_meta" "$(printf '%s' "$_azvi_out" | _az_gate_body)" | python3 -I -c "
+import json, sys
+print(json.dumps(dict(json.loads(sys.stdin.readline()), gate_body=json.loads(sys.stdin.readline()))))
+")" || exit 1 ;;
+        esac
         if [ "$_azvi_spec" = "true" ]; then
           _vi_spec_filter "$_azvi_meta" "$_azvi_cm" _az_user_login
         else
@@ -13552,12 +13608,38 @@ sys.exit(4 if len(raw) > int(sys.argv[2]) else 0)
   esac
 }
 
-# Stages cannot write design state (#1660). Inside a stage (TALOS_ROLE, which
-# pipeline-agent.sh exports to every one) no verb adds or removes a design label
-# and no text a stage posts may carry a `<!-- talos:design` marker, wherever it
-# sits and however it is escaped: the design gate's comments and the three
-# labels are written by the orchestrator's design-sync and by people only.
-# _vcs_stage_guard_text <text>...: exit 1, nothing posted, when one carries it.
+# The stage guard (#1660), under design.approval: owner. Inside a stage
+# (TALOS_ROLE, which pipeline-agent.sh exports to every one) label-issue and
+# label-pr refuse the three design labels and the comment verbs refuse text with
+# a `<!-- talos:design` marker, wherever it sits and however it is escaped: in
+# this script only the orchestrator's design-sync writes them. It guards these
+# verbs and nothing else: a stage that reaches the provider another way (its own
+# CLI or token) is outside it. With `none` there is no gate and no guard.
+# _vcs_stage_guard_on: is the guard on? Yes for every value but `none`: an
+# invalid one, or none at all because the config file named is not there, keeps it
+# on (so it asks pipeline-config.sh, not cfg, which answers with the default then).
+# A malformed file reads as `none` here as for `next`, whose gate is then off.
+_vcs_stage_guard_on() {
+  [ -n "${TALOS_ROLE:-}" ] && [ "$(bash "$SCRIPT_DIR/pipeline-config.sh" design.approval 2>/dev/null)" != none ]
+}
+# _vcs_stage_guard_label <label argument>: does it name a design label? Whole
+# names, without case. A GitHub label is the argument as it is; GitLab splits one
+# at commas, and an Azure tag list at semicolons, commas and spaces.
+_vcs_stage_guard_label() {
+  local _gl="$1" _g
+  case "$PROVIDER" in
+    gitlab) _gl="$(printf '%s' "$_gl" | tr ',' '\n')" ;;
+    azure) _gl="$(printf '%s' "$_gl" | tr ',; \t' '\n\n\n\n')" ;;
+  esac
+  while IFS= read -r _g || [ -n "$_g" ]; do
+    _g="${_g#"${_g%%[![:space:]]*}"}"; _g="${_g%"${_g##*[![:space:]]}"}"
+    case "$(printf '%s' "$_g" | tr '[:upper:]' '[:lower:]')" in
+      design:review | design:approved | design:changes) return 0 ;;
+    esac
+  done <<< "$_gl"
+  return 1
+}
+# _vcs_stage_guard_text <text>...: exit 1, nothing posted, when one carries a marker.
 _TALOS_SPEC_BODY=""
 _vcs_stage_guard_text() {
   # Exit 0 only for text checked and clean: a check that cannot run refuses too.
@@ -13894,17 +13976,20 @@ if [ "$VERB" = "upsert-pr-comment" ]; then
   unset _uc_usage _uc_pr _uc_marker _uc_src _uc_have_marker _uc_have_src _uc_i _uc_known _uc_m _uc_body
 fi
 
-# The stage guard (#1660, _vcs_stage_guard_text above), once for every provider
-# and before any call. The bodies are final here: `--body-file` was read above.
-if [ -n "${TALOS_ROLE:-}" ]; then
+# The stage guard (#1660, above), once for every provider and before any call.
+# The bodies are final here: `--body-file` was read above.
+case "$VERB" in
+  label-issue|label-pr|upsert-pr-comment|comment-issue|comment-pr|close-issue|approve-pr|mark-needs-owner) _sg_on=1 ;;
+  *) _sg_on="" ;;
+esac
+if [ -n "$_sg_on" ] && _vcs_stage_guard_on; then
   case "$VERB" in
     label-issue|label-pr)
       for _sg_a in ${ARGS[@]+"${ARGS[@]}"}; do
-        case "$(printf '%s' "$_sg_a" | tr '[:upper:]' '[:lower:]')" in
-          *design:review*|*design:approved*|*design:changes*)
-            echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the design labels are the owner's answer; nothing changed." >&2
-            exit 1 ;;
-        esac
+        if _vcs_stage_guard_label "$_sg_a"; then
+          echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the design labels are the owner's answer; nothing changed." >&2
+          exit 1
+        fi
       done
       unset _sg_a ;;
     upsert-pr-comment)
@@ -13917,7 +14002,17 @@ if [ -n "${TALOS_ROLE:-}" ]; then
     comment-issue|comment-pr|close-issue|approve-pr|mark-needs-owner)
       [ -n "$_TALOS_SPEC_BODY" ] || _vcs_stage_guard_text ${ARGS[@]+"${ARGS[@]}"} ;;
   esac
+  # With no PM spec comment the designer posts the spec and its section itself
+  # (agents/designer.md): the section is held to post-design's rules.
+  if [ "$VERB:$TALOS_ROLE:$_TALOS_SPEC_BODY" = "comment-issue:designer:" ]; then
+    _sg_why="$(printf '%s' "${ARGS[1]-}" | python3 -I "$SCRIPT_DIR/pipeline-next.py" design-check --spec)" || {
+      echo "pipeline-vcs: comment-issue: the design in this spec holds ${_sg_why:-something that could not be checked}; nothing posted." >&2
+      exit 1
+    }
+    unset _sg_why
+  fi
 fi
+unset _sg_on
 
 # attach-files <pr> <file>... (#776). Every file is checked here, before any call
 # and for every provider: a regular file that is not a symlink, else exit 1 with

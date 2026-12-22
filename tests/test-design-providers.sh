@@ -41,7 +41,7 @@ flow() {
   assert_eq "unreadable read-failed" "$(st state why)" "$ac $p: a failed read is unreadable"
   p_labels pipeline:dev design:review design:approved
   sync --stage developer
-  assert_eq "0:verdict=wait detail=unread:0" "$RC:$OUT:$(p_writes)" "$ac $p: and design-sync then waits and writes nothing, design:approved or not"
+  assert_eq "0:verdict=wait detail=unread why=read-failed:0" "$RC:$OUT:$(p_writes)" "$ac $p: and design-sync then waits and writes nothing, design:approved or not"
   p_break read off
   p_break login on
   assert_eq "unreadable" "$(st state)" "$ac $p: a failed login lookup is unreadable"
@@ -63,6 +63,14 @@ flow() {
   before
   OUT="$(TALOS_ROLE=designer bash "$VCS" label-issue 22 --add design:approved 2>&1)"
   assert_eq "1:0" "$?:$(p_writes)" "$ac $p: inside a stage a design label is refused before any call"
+  for l in ${4:-}; do
+    before
+    OUT="$(TALOS_ROLE=designer bash "$VCS" label-issue 22 --add "${l//_/ }" 2>&1)"
+    assert_eq "1:0" "$?:$(p_writes)" "$ac $p: and so is \`${l//_/ }\`, which this provider splits into labels"
+  done
+  before
+  OUT="$(TALOS_ROLE=designer bash "$VCS" label-issue 22 --add ui-design:reviewed 2>&1)"
+  assert_eq "0" "$?" "$ac $p: a label that only contains such a name is not"
   before
   bash "$VCS" design-labels > /dev/null 2>"$ERR"
   assert_eq "0:$3" "$?:$(p_writes)" "$ac $p: design-labels makes $3 calls"
@@ -89,7 +97,7 @@ p_break() {
     write:on) export STUB_GITLAB_ISSUE_NOTE_FAIL=1 ;; write:off) unset STUB_GITLAB_ISSUE_NOTE_FAIL ;;
   esac
 }
-flow AC72 gitlab 3
+flow AC72 gitlab 3 "ui,Design:Approved"
 assert_eq "$A" "$(st hash)" "AC72 gitlab: the hash is the SHA-256 of the section, as on GitHub"
 
 # ── AC73: azure ──────────────────────────────────────────────────────────────
@@ -112,7 +120,7 @@ p_break() {
     write:on) export STUB_AZURE_WI_PATCH_FAIL=1 ;; write:off) unset STUB_AZURE_WI_PATCH_FAIL ;;
   esac
 }
-flow AC73 azure 0
+flow AC73 azure 0 "ui;Design:Approved ui_design:changes ui,design:review"
 # The labels are tags, and a tag write replaces the whole list: an owner's tag
 # lost to another writer's rewrite is a missing answer, which only waits.
 p_labels pipeline:dev design:review
@@ -121,6 +129,53 @@ sync
 p_labels pipeline:dev design:review
 sync --stage developer
 assert_eq "0:verdict=wait detail=review:0" "$RC:$OUT:$(p_count "talos:design-approved sha=$(st hash)")" "AC73 azure: with the owner's tag lost to another tag write the design waits: nothing is built unapproved"
+# The description is stored as HTML; the gate reads the markdown its owner wrote.
+cp "$PIPELINE_CONFIG" "$SANDBOX/az.json"
+az_body() { # <description JSON value>
+  STUB_AZURE_WORKITEM_JSON="$(python3 -I -c 'import json, sys
+print(json.dumps({"id": 22, "fields": {"System.Title": "Login hardening", "System.Description": json.loads(sys.argv[1]), "System.State": "Active", "System.Tags": sys.argv[2]}}))' "$1" "$STUB_AZURE_WORKITEM_TAGS")"
+  export STUB_AZURE_WORKITEM_JSON
+}
+q() { python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"; }
+hash_of() { printf '%s' "$1" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
+: > "$STUB_AZURE_STATE_DIR/wi_posts"
+p_labels pipeline:dev
+UI="$(hash_of $'## Design\nkind: ui')"
+for d in '<div>Login page.</div><h2>Design</h2><p>kind: ui</p>' '<div>Login page.</div><div>## Design</div><div>kind: ui</div>' \
+         '<p>Login page.</p><h2><b>Design</b></h2><p>kind:&nbsp;ui</p>' '<div>Login page.</div><div><b>## Design</b></div><div>kind: ui</div>' $'Login page.\n\n## Design\nkind: ui\n'; do
+  az_body "$(q "$d")"
+  assert_eq "design  body $UI" "$(st state why where hash)" "AC73 azure: the description $(q "$d") holds a design"
+done
+az_body "$(q '<div>Login page.</div><h2>Design</h2><p>kind: ui</p><pre><code>  a &lt;b&gt;
+## not a heading
+``` x
+</code></pre><p>after</p>')"
+assert_eq "design $(hash_of $'## Design\nkind: ui\n````\n  a <b>\n## not a heading\n``` x\n````\nafter')" "$(st state hash)" "AC73 azure: a code block in it stays a fence with its text as it is"
+az_body "$(q '<div>Login page.</div><div>No drawing.</div>')"
+assert_eq "no-design" "$(st state)" "AC73 azure: a description with no design has none"
+az_body 7
+assert_eq "unreadable" "$(st state)" "AC73 azure: a description that cannot be converted is unreadable, never no-design"
+az_body "$(q '<div>Login page.</div><h2>Design</h2><p>kind: ui</p>')"
+sed 's/"designer": true/"designer": false/' "$SANDBOX/az.json" > "$PIPELINE_CONFIG"
+printf 'pipeline:dev\n' > "$FH/labels.22"
+nx 22
+assert_eq "0:$WAIT:1" "$RC:$OUT:$(p_count "talos:design-review sha=$UI")" "AC73 azure: \`next\` puts that design up and does not dispatch the developer"
+D="$(bash "$VCS" view-issue 22 --spec | field body)"
+assert_eq '<div>Login page.</div><h2>Design</h2><p>kind: ui</p>' "$D" "AC73 azure: \`view-issue --spec\`, which the stages read, is what it was"
+# az names the account, the comments name their author: only case, then another login
+printf '%s' "$(sed 's/}$/, "markers": {"verify_authors": false}}/' "$PIPELINE_CONFIG")" > "$PIPELINE_CONFIG"
+export STUB_AZURE_POST_AUTHOR=X
+p_labels pipeline:dev design:review
+: > "$STUB_AZURE_STATE_DIR/wi_posts"
+bash "$VCS" comment-issue 22 "$(spec b)" > /dev/null 2>"$ERR"
+sync; sync
+assert_eq "0:verdict=wait detail=review:1" "$RC:$OUT:$(p_count 'talos:design-review')" "AC73 azure: an author that differs from the login only in case is Talos's own: one review"
+export STUB_AZURE_POST_AUTHOR=other@corp.com
+: > "$STUB_AZURE_STATE_DIR/wi_posts"
+bash "$VCS" comment-issue 22 "$(spec b)" > /dev/null 2>"$ERR"
+sync; sync; sync
+assert_eq "0:verdict=wait detail=unread why=untrusted-marker hint=set:markers.trusted_authors:1" "$RC:$OUT:$(p_count 'talos:design-review')" "AC73 azure: another login gets one review, then a wait that names markers.trusted_authors"
+export STUB_AZURE_POST_AUTHOR=x
 
 # ── AC74: github-api ─────────────────────────────────────────────────────────
 PROVIDER_UNDER_TEST=github-api cfg

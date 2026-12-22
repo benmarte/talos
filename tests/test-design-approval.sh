@@ -99,6 +99,12 @@ for v in - none; do
   cp "$PF" "$SANDBOX/prompt.$v" 2>/dev/null
   assert_eq "0:0" "$(grep -c '{{' "$PF"):$(grep -c 'owner approves' "$PF")" "AC41 $t: the designer's prompt has no placeholder left and no gate text"
   assert_eq "1" "$(grep -c '^Prior stage summary: .*[^ ]$' "$PF")" "AC41 $t: and its summary line ends where main's does"
+  thread 22 x "$SPEC"
+  for args in "label-issue 22 --add design:approved" "label-issue 22 --remove design:approved" "comment-issue 22 <!--talos:design-->"; do
+    : > "$FH/calls.log"
+    TALOS_ROLE=pm bash "$VCS" $args > /dev/null 2>"$ERR"
+    assert_eq "0:1" "$?:$(writes)" "AC41 $t: a stage's \`${args%% *}\` with a design label or marker goes through"
+  done
 done
 assert_eq "" "$(diff "$SANDBOX/prompt.-" "$SANDBOX/prompt.none" 2>&1)" "AC41 the prompt is the same with the key unset and with none"
 

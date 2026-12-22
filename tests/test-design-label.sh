@@ -90,11 +90,28 @@ thread 22 x "$(spec a)" owner "Make the button blue."
 labels 22 pipeline:dev design:changes
 expect 22 "$DESIGNER" "AC47 a change request on a design with no review yet dispatches the designer"; keep
 done_role designer 22; keep
-assert_eq "design:changes pipeline:dev:0" "$(L 22):$(matching 22 'talos:design-review')" "AC47 and an unchanged design then keeps the request: no review, no label change"
+assert_eq "design:changes design:review pipeline:dev:0" "$(L 22):$(matching 22 'talos:design-review')" "AC47 and an unchanged design then keeps the request, with no review (design:review went on with the gate's first comment)"
 thread 22 x "$(spec a)" x "$(review "$A")" owner "Make the button blue." x "$(dispatched "$A")" x "$(spec b)"
 labels 22 pipeline:dev design:review design:changes
 expect 22 "$DESIGNER" "AC47 a new spec that \`done designer\` never saw does not clear the request: the designer goes again"; keep
 assert_eq "design:changes design:review pipeline:dev" "$(L 22)" "AC47 and design:changes stays on"
+# prompt_of: the designer's prompt the last pass left
+prompt_of() { local p; p="$(bash "$TN" prompt designer --issue 22 2>"$ERR" | sed -n 's/^prompt_file=//p')"; cat "$p" 2>/dev/null; }
+assert_contains "$(prompt_of)" "Make the button blue." "AC47 with the request it was sent out on in its prompt, though a new design was posted since"
+forget
+thread 22 x "$(spec a)" x "$(review "$A")" owner "Make the button blue."
+labels 22 pipeline:dev design:review design:changes
+nx 22; keep
+section b | bash "$VCS" post-design 22 --body-file - > /dev/null 2>>"$ERR"
+outage comments.22 502
+done_role designer 22; keep
+heal
+say 22 owner "And round the corners."
+expect 22 "$DESIGNER" "AC47 a \`done designer\` that could not read leaves the request open: the designer goes again"; keep
+P="$(prompt_of)"
+assert_eq "1:1" "$(grep -c '^Make the button blue.$' <<< "$P"):$(grep -c '^And round the corners.$' <<< "$P")" "AC47 with the request it was sent out on and what was said since"
+done_role designer 22; keep
+assert_eq "design:review pipeline:dev:<!-- talos:design-review sha=$B -->" "$(L 22):$(last_comment 22 | tail -1)" "AC47 and when \`done designer\` can read, the new design is put up"
 
 # ── AC48: design:changes with no comment asks what to change ─────────────────
 thread 22 x "$(spec a)" x "$(review "$A")"
@@ -181,6 +198,14 @@ forget
 nx ""; keep
 assert_eq "1" "$(matching 22 'talos:design-pr')" "AC51 the untargeted pass gives the notice to an issue in review too"
 rm -f "$FH/collect-prs.json"
+# the real collect gives `next` those issues, and only under `owner`
+collected() { bash "$TALOS_ROOT/scripts/pipeline-status-file.sh" collect 2>"$ERR" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("design"))'; }
+labels 23 pipeline:dev; labels 24 pipeline:dev Design:Review
+assert_eq "[22, 24]" "$(collected)" "AC51 the state read lists the issues with a design label"
+cfg none
+assert_eq "None" "$(collected)" "AC51 and with \`none\` it lists none, as before the key"
+cfg
+rm -f "$FH/labels.23" "$FH/labels.24"
 
 # ── AC52: a waiting design holds up nothing else ─────────────────────────────
 forget

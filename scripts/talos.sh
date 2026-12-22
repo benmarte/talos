@@ -542,16 +542,18 @@
 #         With design.approval: owner (#1660) an issue with no open PR goes to the
 #         threat stage and the developer only once an approval comment records
 #         the hash of its design; until then
-#           action=wait reason=design-review issue=<n> [detail=<d>] [why=<slug>]
+#           action=wait reason=design-review issue=<n> [detail=<d>] [why=<slug>] [hint=<what to do>]
 #         and the untargeted walk passes the issue over, so it holds up no other.
 #         One read (`pipeline-vcs.sh design-state`) decides, and a read that
 #         fails is `detail=unread` with `why`: that issue waits, nothing is
 #         written and nothing else is decided from it. `next` itself only reads;
 #         what a state asks for (the review comment and `design:review`, the
 #         approval comment, a note) is written by `pipeline-vcs.sh design-sync`
-#         under the issue's lease, once per design, and a dispatch is answered
-#         only when a second read under the lease agrees (`detail=changed`
-#         otherwise). `design:changes` dispatches the designer with the comments
+#         under the issue's lease, once per design, whatever this pass answers,
+#         and a dispatch is answered only when a second read under the lease
+#         agrees (`detail=changed` otherwise); the untargeted pass then goes on
+#         to the next candidate. A failed write is `warn reason=design-sync-failed
+#         issue=<n>` before the answer. `design:changes` dispatches the designer with the comments
 #         posted since the design, and waits instead with `detail=no-feedback`
 #         (no comment says what to change), `detail=unchanged` (the designer
 #         changed nothing) or `detail=designer-off`. The gate never blocks an
@@ -575,13 +577,14 @@
 #         A dispatch or merge answer with execution.orchestrator: llm outside `run`
 #         whose lease has no live holder process (TALOS_LEASE_PID unset or dead,
 #         see Lease) carries `warn reason=lease-holder-unset` beside the answer.
-# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved design-unresolved config-invalid identity-refused identity-unavailable design-sync-failed
+# next-reasons: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts max-total-dispatches budget-exceeded record-failed context-budget context-unknown lease-holder-unset duplicate-pr threat-unresolved design-unresolved config-invalid identity-refused identity-unavailable design-sync-failed spec-stamp-failed
 #   stop: usage state-unavailable unsupported-verb:<provider-verb> max-fix-attempts
 #         max-total-dispatches budget-exceeded record-failed context-budget duplicate-pr
 #         threat-unresolved design-unresolved config-invalid identity-refused (#1592: `fix=issues.assignee`,
 #         the current-user lookup was refused under issues.assignee self)
 #         (exit 2 for usage; exit 0 for context-budget and duplicate-pr; else 1)
-#   warn: context-unknown lease-holder-unset design-sync-failed
+#   warn: context-unknown lease-holder-unset design-sync-failed spec-stamp-failed
+#         (lines beside the answer: read the `action=` or `stop` line, not the first)
 #   wait: draft ci human-merge spec-stamp-unread blocked owner lease none dependency batched cap unassigned design-review
 #         identity-unavailable (#1605: the current-user lookup failed transiently
 #         under issues.assignee self, retry_after_s=60, before any read)
@@ -7303,14 +7306,25 @@ _talos_design_sync_leased() {
   _talos_lease_release "$1"
 }
 
-# _talos_design_pending: the writes the waits of this pass ask for, from the
-# router's --design-pending file (`<issue> <on|off> <sync|->` a line).
+# _talos_design_pending: the writes the waits of this walk ask for, from the
+# router's --design-pending file (`<issue> <on|off> <sync|-> <wait line|->` a
+# line). Each is asked for once per pass, whatever the walk itself answered: a
+# stop on one issue does not keep another's review from being posted.
 _talos_design_pending() {
-  local _n _on _what
-  while read -r _n _on _what <&3; do
-    [ "$_what" = sync ] && _talos_isnum "$_n" || continue
-    _talos_design_sync_leased "$_n" --designer "$_on"
-  done 3< "$_CFG_CACHE_DIR/design.pending"
+  local _n _on _what _line _f="$_CFG_CACHE_DIR/design.pending"
+  : > "$_f.done"
+  while read -r _n _on _what _line <&3; do
+    if [ "$_what" = sync ] && _talos_isnum "$_n"; then
+      _RC=0
+      _talos_design_sync_leased "$_n" --designer "$_on"
+      if [ "$_RC" -ne 0 ]; then
+        [ "$_a" != "$_line" ] || _a="action=wait reason=design-review issue=$_n detail=write-failed"
+        _line="action=wait reason=design-review issue=$_n detail=write-failed"
+      fi
+    fi
+    printf '%s %s - %s\n' "$_n" "$_on" "$_line" >> "$_f.done"
+  done 3< "$_f"
+  mv "$_f.done" "$_f"
 }
 
 # _talos_design_pr_notice: once its PR is open the gate is off for an issue. One
@@ -7337,12 +7351,12 @@ print(" ".join(str(n) for n in s.get("design") or [] if isinstance(n, int) and n
 # _talos_design_commit <action line> <issue>: `next` chose a designer, threat or
 # developer dispatch from a read made before the lease. Under the lease the
 # state is read again and its writes made (the approval comment, the dispatch
-# record); 0 only when that read still allows the stage. Else _DESIGN_DETAIL
-# says why the issue waits. An issue the gate did not look at (its PR is open)
-# has no line in the pending file and goes on.
+# record); 0 only when that read still allows the stage. Else _DESIGN_LINE is
+# the issue's wait, also added to the pending file: the next walk of this pass
+# passes the issue over. An issue the gate did not look at (its PR is open) has
+# no line in that file and goes on.
 _talos_design_commit() {
-  local _stage _on _f=""
-  _DESIGN_DETAIL=""
+  local _stage _on _f="" _why="detail=write-failed"
   case "$1" in
     "action=dispatch stage=designer issue="* | "action=dispatch stage=threat issue="* | "action=dispatch stage=developer issue="*) ;;
     *) return 0 ;;
@@ -7350,18 +7364,20 @@ _talos_design_commit() {
   _on="$(awk -v n="$2" '$1 == n { v = $2 } END { print v }' "$_CFG_CACHE_DIR/design.pending" 2> /dev/null)"
   case "$_on" in on | off) ;; *) return 0 ;; esac
   _stage="${1#action=dispatch stage=}"; _stage="${_stage%% *}"
-  _DESIGN_DETAIL=write-failed
   if [ "$_stage" = designer ]; then
-    _f="$(_talos_design_feedback_file "$2")" || return 1
-    rm -f "$_f" 2> /dev/null
+    _f="$(_talos_design_feedback_file "$2")" && rm -f "$_f" 2> /dev/null
   fi
-  _talos_design_sync "$2" --stage "$_stage" --designer "$_on" ${_f:+--feedback-file "$_f"}
-  case "$_RC:$_OUT" in
-    0:verdict=go) _DESIGN_DETAIL=""; return 0 ;;
-    0:"verdict=wait detail="*)
-      _DESIGN_DETAIL="${_OUT#verdict=wait detail=}"
-      [[ "$_DESIGN_DETAIL" =~ ^[a-z-]+$ ]] || _DESIGN_DETAIL=unread ;;
-  esac
+  if [ "$_stage" != designer ] || [ -n "$_f" ]; then
+    _talos_design_sync "$2" --stage "$_stage" --designer "$_on" ${_f:+--feedback-file "$_f"}
+    case "$_RC:$_OUT" in
+      0:verdict=go) return 0 ;;
+      0:"verdict=wait "*)
+        _why="${_OUT#verdict=wait }"
+        [[ "$_why" =~ ^detail=[a-z-]+(\ why=[a-z-]+)?(\ hint=[a-z._:-]+)?$ ]] || _why="detail=unread" ;;
+    esac
+  fi
+  _DESIGN_LINE="action=wait reason=design-review issue=$2 $_why"
+  printf '%s %s - %s\n' "$2" "$_on" "$_DESIGN_LINE" >> "$_CFG_CACHE_DIR/design.pending"
   return 1
 }
 
@@ -8235,7 +8251,8 @@ sys.path.insert(0, sys.argv[1])
 n = importlib.import_module("pipeline-spend-format").session_context(sys.argv[2])
 print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev/null)"
   if ! _talos_isnum "$_size"; then
-    _talos_warn context-unknown
+    [ -n "${_TALOS_CTX_WARNED:-}" ] || _talos_warn context-unknown
+    _TALOS_CTX_WARNED=1   # once per pass: `next` may ask for a second pick (#1660)
     return 0
   fi
   [ "$_size" -ge "$_b" ] || return 0
@@ -8253,6 +8270,116 @@ print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev
   exit 0
 }
 
+# _talos_next_pick: `next`'s answer in _a, with the lease of its issue taken: the
+# issue-side half when _a is `issue-side`, then the routes and checks every answer
+# passes. A wait or an ask-owner is printed here and ends the verb. Non-zero: the
+# design gate turned the pick down under the lease (#1660), and _talos_next asks
+# again; the issue is in design.pending with its wait, so the walk passes it over.
+# Reads and sets _talos_next's locals.
+_talos_next_pick() {
+  local _roles="" _skip
+  if [ "$_a" = "issue-side" ]; then
+    # The issue-side half (#471): the routing options from the config, the
+    # leased issues (the max_parallel cap counts them and the walk passes them
+    # over, #601), then one program.
+    case "$(cfg roles.validator | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="validator," ;; esac
+    case "$(cfg roles.planner | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}planner," ;; esac
+    case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="${_roles}pm," ;; esac
+    case "$(cfg roles.designer | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}designer," ;; esac
+    # A findings issue (issues.findings_label, #1581) is parked like a skip label.
+    _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" "$(cfg issues.findings_label)" | sed '/^$/d' | paste -sd, -)"
+    _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" issue-side "$_CFG_CACHE_DIR/state.json" \
+            --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
+            --issue "$_target" --roles "$_roles" --label-filter "$(cfg issues.label_filter)" \
+            --skip-labels "$_skip" --max-parallel "$(cfg issues.max_parallel)" \
+            --pm-skip "$(printf '%s' "$(cfg roles.pm_skip_when_spec_present)" | tr '[:upper:]' '[:lower:]')" \
+            --risk-areas "$(cfg pipeline.risk_areas)" \
+            --design-approval "$_design" --design-pending "$_CFG_CACHE_DIR/design.pending" \
+            --leased "$_leased" 2>/dev/null)"
+    _r=$?
+    # #1660: the program above only read; what its design waits ask for is
+    # written here, before a stop of another issue ends the pass (a rate limit
+    # does end it: each of these writes would meet the same one).
+    case "$_design:$_a" in
+      owner:"stop reason=rate-limited "*) ;;
+      owner:*) _talos_design_pending ;;
+    esac
+    if [ "$_r" -ne 0 ]; then
+      case "$_a" in
+        "stop reason=rate-limited reset="*) _talos_rate_wait "rate-limited reset=${_a##*reset=}" ;;
+        "stop reason=duplicate-pr issue="*) _talos_stop "${_a#stop reason=}" 0 ;;
+        "stop reason="*) _talos_stop "${_a#stop reason=}" ;;
+        *) _talos_stop state-unavailable ;;
+      esac
+    fi
+  fi
+  # The issue side has nothing to dispatch: back to the passed-over PR: a leased
+  # one's lease acquire below answers `wait reason=lease`, a parked one (#1166)
+  # its own wait (`blocked`, `ci` or `human-merge`).
+  case "$_a" in "action=wait "*) _a="${_passed:-$_a}" ;; esac
+  # The draft wait takes no lease, but the draft order starts from it: on an
+  # issue another run holds, that order is the holder's (#1158).
+  if [ -z "$_target" ]; then
+    case "$_a" in
+      "action=wait reason=draft pr="*" issue="*)
+        _talos_lease check "${_a##*issue=}" > "$_CFG_CACHE_DIR/lease.line"
+        _r=$?
+        [ "$_r" -eq 0 ] || _a="$(_talos_lease_wait "$_r")" ;;
+    esac
+  fi
+  # A PR built from an older spec goes back to the developer before any review,
+  # QA or merge work on it (#1230); the rewritten dispatch is leased below.
+  _talos_spec_route
+  _talos_context_check "$_a"
+  case "$_a" in
+    "action=dispatch stage="*" pr="*" issue="*) : ;;
+    "action=dispatch stage="*" issue="*) : ;;
+    "action=merge pr="*" issue="*) : ;;
+    "action=ask-owner issue="*" question="*) _talos_emit_next "$_a"; _talos_end ;;
+    "action=wait reason="*) _talos_emit_next_wait "$_a$(_talos_next_ref "$_a")"; _talos_end ;;
+    *) _talos_stop state-unavailable ;;
+  esac
+
+  # The lease: acquire the target issue's before answering. Held by another
+  # run, or the lock not held: wait with the holder's remaining TTL (fail
+  # closed, never a takeover). A wait that exists only because of the age
+  # guard reports the seconds until the line is reclaimable, never the full
+  # remaining TTL (#522, AC5). A reclaim is announced exactly once on stderr
+  # (the `talos.sh run: dispatch-failed` convention, #522, AC6); stdout
+  # carries only the action line.
+  _issue="$(printf '%s\n' "$_a" | sed -n 's/.* issue=//p')"
+
+  # No claim here (#949): with claiming on, collect leaves out every issue nobody
+  # is assigned to (listed as `unassigned`; `next --issue N` on one answers
+  # `wait reason=unassigned`), so what reaches this point is the operator's own.
+  # `talos.sh claim <N>` is the explicit way to take an unassigned issue.
+  _talos_lease acquire "$_issue" > "$_CFG_CACHE_DIR/lease.line"
+  _r=$?
+  case "$_r" in
+    0)
+      if [ "${_TALOS_LEASE_RECLAIMED:-0}" -eq 1 ]; then
+        echo "talos.sh next: lease reclaimed from dead holder issue=$_issue" >&2
+      fi
+      : ;;
+    *)
+      _talos_emit_next_wait "$(_talos_lease_wait "$_r")"
+      _talos_end ;;
+  esac
+  # #1660: under the lease, the design gate is read once more before a stage it
+  # guards is dispatched. An answer that no longer holds is the wait of a named
+  # issue; the untargeted pass goes on to the next candidate (never twice to the
+  # same one, so it ends).
+  if [ "$_design" = owner ] && ! _talos_design_commit "$_a" "$_issue"; then
+    _talos_lease_release "$_issue"
+    case "$_target:$_turned " in
+      :*" $_issue "*) ;;
+      :*) _turned="$_turned $_issue"; return 1 ;;
+    esac
+    _talos_emit_next_wait "$_DESIGN_LINE"
+    _talos_end
+  fi
+}
+
 # next: one action from the state -- the PR-side half (#470), then the
 # issue-side half (#471) when no PR answered. The lease (#470, AC4) is
 # acquired for a dispatch/merge answer before it is printed, so two runs
@@ -8265,7 +8392,7 @@ print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev
 # leased (#1133), or that is parked (#1129, #1166), is passed over for the next PR
 # or the issue side. At the cap an unleased PR waits on it (#1158).
 _talos_next() {
-  local _issue="" _target _a _r _leased _passed="" _roles="" _skip _design
+  local _issue="" _target _a _r _leased _passed="" _turned="" _design
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --issue) _issue="${2:-}"; shift 2 ;;
@@ -8306,6 +8433,11 @@ _talos_next() {
     _talos_collect_put "$_OUT" "$_issue"
   fi
   printf '%s' "$_OUT" > "$_CFG_CACHE_DIR/state.json"
+  # #1660: before the routing, so that no stop of one issue keeps it from another.
+  if [ "$_design" = owner ]; then
+    _talos_design_pr_notice
+    : > "$_CFG_CACHE_DIR/design.pending"
+  fi
 
   # --issue <N> is the issue-side half alone (#471): the PR-side loop answers
   # the lowest PR of the whole state, which is not the named issue's answer.
@@ -8331,97 +8463,8 @@ _talos_next() {
   fi
   # Every PR was passed over (#1133, #1129): keep the lowest one's action.
   case "$_a" in "issue-side"$'\n'*) _passed="${_a#*$'\n'}"; _a="issue-side" ;; esac
-  if [ "$_a" = "issue-side" ]; then
-    # The issue-side half (#471): the routing options from the config, the
-    # leased issues (the max_parallel cap counts them and the walk passes them
-    # over, #601), then one program.
-    case "$(cfg roles.validator | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="validator," ;; esac
-    case "$(cfg roles.planner | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}planner," ;; esac
-    case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="${_roles}pm," ;; esac
-    case "$(cfg roles.designer | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}designer," ;; esac
-    # A findings issue (issues.findings_label, #1581) is parked like a skip label.
-    _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" "$(cfg issues.findings_label)" | sed '/^$/d' | paste -sd, -)"
-    [ "$_design" != owner ] || : > "$_CFG_CACHE_DIR/design.pending"
-    _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" issue-side "$_CFG_CACHE_DIR/state.json" \
-            --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
-            --issue "$_issue" --roles "$_roles" --label-filter "$(cfg issues.label_filter)" \
-            --skip-labels "$_skip" --max-parallel "$(cfg issues.max_parallel)" \
-            --pm-skip "$(printf '%s' "$(cfg roles.pm_skip_when_spec_present)" | tr '[:upper:]' '[:lower:]')" \
-            --risk-areas "$(cfg pipeline.risk_areas)" \
-            --design-approval "$_design" --design-pending "$_CFG_CACHE_DIR/design.pending" \
-            --leased "$_leased" 2>/dev/null)"
-    _r=$?
-    if [ "$_r" -ne 0 ]; then
-      case "$_a" in
-        "stop reason=rate-limited reset="*) _talos_rate_wait "rate-limited reset=${_a##*reset=}" ;;
-        "stop reason=duplicate-pr issue="*) _talos_stop "${_a#stop reason=}" 0 ;;
-        "stop reason="*) _talos_stop "${_a#stop reason=}" ;;
-        *) _talos_stop state-unavailable ;;
-      esac
-    fi
-    # #1660: the program above only read; what its design waits ask for is written here.
-    [ "$_design" != owner ] || _talos_design_pending
-  fi
-  # The issue side has nothing to dispatch: back to the passed-over PR: a leased
-  # one's lease acquire below answers `wait reason=lease`, a parked one (#1166)
-  # its own wait (`blocked`, `ci` or `human-merge`).
-  case "$_a" in "action=wait "*) _a="${_passed:-$_a}" ;; esac
-  # The draft wait takes no lease, but the draft order starts from it: on an
-  # issue another run holds, that order is the holder's (#1158).
-  if [ -z "$_target" ]; then
-    case "$_a" in
-      "action=wait reason=draft pr="*" issue="*)
-        _talos_lease check "${_a##*issue=}" > "$_CFG_CACHE_DIR/lease.line"
-        _r=$?
-        [ "$_r" -eq 0 ] || _a="$(_talos_lease_wait "$_r")" ;;
-    esac
-  fi
-  # A PR built from an older spec goes back to the developer before any review,
-  # QA or merge work on it (#1230); the rewritten dispatch is leased below.
-  _talos_spec_route
-  [ "$_design" != owner ] || _talos_design_pr_notice
-  _talos_context_check "$_a"
-  case "$_a" in
-    "action=dispatch stage="*" pr="*" issue="*) : ;;
-    "action=dispatch stage="*" issue="*) : ;;
-    "action=merge pr="*" issue="*) : ;;
-    "action=ask-owner issue="*" question="*) _talos_emit_next "$_a"; _talos_end ;;
-    "action=wait reason="*) _talos_emit_next_wait "$_a$(_talos_next_ref "$_a")"; _talos_end ;;
-    *) _talos_stop state-unavailable ;;
-  esac
-
-  # The lease: acquire the target issue's before answering. Held by another
-  # run, or the lock not held: wait with the holder's remaining TTL (fail
-  # closed, never a takeover). A wait that exists only because of the age
-  # guard reports the seconds until the line is reclaimable, never the full
-  # remaining TTL (#522, AC5). A reclaim is announced exactly once on stderr
-  # (the `talos.sh run: dispatch-failed` convention, #522, AC6); stdout
-  # carries only the action line.
-  _issue="$(printf '%s\n' "$_a" | sed -n 's/.* issue=//p')"
-
-  # No claim here (#949): with claiming on, collect leaves out every issue nobody
-  # is assigned to (listed as `unassigned`; `next --issue N` on one answers
-  # `wait reason=unassigned`), so what reaches this point is the operator's own.
-  # `talos.sh claim <N>` is the explicit way to take an unassigned issue.
-  _talos_lease acquire "$_issue" > "$_CFG_CACHE_DIR/lease.line"
-  _r=$?
-  case "$_r" in
-    0)
-      if [ "${_TALOS_LEASE_RECLAIMED:-0}" -eq 1 ]; then
-        echo "talos.sh next: lease reclaimed from dead holder issue=$_issue" >&2
-      fi
-      : ;;
-    *)
-      _talos_emit_next_wait "$(_talos_lease_wait "$_r")"
-      _talos_end ;;
-  esac
-  # #1660: under the lease, the design gate is read once more before a stage it
-  # guards is dispatched; an answer that no longer holds is that issue's wait.
-  if [ "$_design" = owner ] && ! _talos_design_commit "$_a" "$_issue"; then
-    _talos_lease_release "$_issue"
-    _talos_emit_next_wait "action=wait reason=design-review issue=$_issue detail=$_DESIGN_DETAIL"
-    _talos_end
-  fi
+  # #1660: a pick the design gate turned down under the lease is walked past.
+  while ! _talos_next_pick; do _a="issue-side"; done
   # #1402: the spec this QA is asked about, for `done qa` to stamp on a PASS.
   # Written under the lease, so no other `next` moves it while QA runs.
   case "$_SPEC_STATE:$_a" in
@@ -9471,6 +9514,23 @@ _talos_lane_cleanup() {
   git -C "$lane" checkout --detach "refs/remotes/origin/$_base" >/dev/null 2>&1 || :
 }
 
+# _talos_run_next <issue|"">: `next` [--issue <issue>], its answer in the pass
+# loop's _act. The one place the run reads that verb: a warning may stand beside
+# the answer (a design write or a spec stamp that failed, #1660), so the answer
+# is the output without its `warn` lines, and each different one is said once on
+# the run's own output. More than one other line is still no answer.
+_talos_run_next() {
+  local _l
+  _act="$(bash "$SCRIPT_DIR"/talos.sh next ${1:+--issue "$1"} 2>/dev/null)"
+  while IFS= read -r _l; do
+    [ -n "$_l" ] || continue
+    case "${_RUN_NEXT_WARNED:-}" in *"|$_l|"*) continue ;; esac
+    _RUN_NEXT_WARNED="${_RUN_NEXT_WARNED:-}|$_l|"
+    _talos_emit warn "${_l#warn }"
+  done <<< "$(grep '^warn reason=' <<< "$_act")"
+  _act="$(grep -v '^warn ' <<< "$_act")"
+}
+
 # _talos_run_wait_retry <wait line>: the sleep of `run --wait-retry` before the
 # pass loop asks `next` again. retry_after_s=<s> on the line is the sleep (at most
 # 900 s); else 60 s doubling per consecutive wait (_RUN_WR_N, reset by a pass that
@@ -9964,12 +10024,7 @@ for ent in data.values():
       _talos_end
     fi
     _iter=$((_iter + 1))
-    if [ -n "$_issue" ]; then
-      _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "$_issue" 2>/dev/null)"
-    else
-      _act="$(bash "$SCRIPT_DIR"/talos.sh next 2>/dev/null)"
-    fi
-    _rc=$?
+    _talos_run_next "$_issue"
     case "$_act" in
       "action=dispatch stage="*" issue="*) : ;;
       "action=dispatch stage="*" pr="*" issue="*) : ;;
@@ -9998,7 +10053,7 @@ for ent in data.values():
           _next_issue="${_inflight_list%% *}"
           _inflight_list="${_inflight_list#* }"
           [ "$_next_issue" = "$_inflight_list" ] && _inflight_list=""
-          _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "$_next_issue" 2>/dev/null)"
+          _talos_run_next "$_next_issue"
           case "$_act" in
             "action=dispatch stage="*" issue="*|"action=dispatch stage="*" pr="*" issue="*|"action=merge pr="*" issue="*)
               break ;;
