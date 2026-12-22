@@ -27,6 +27,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -43,6 +44,7 @@ BRIEF_CAP = 256 * 1024
 BRIEF_HEAD = 600
 HOOK_BUDGET_S = 1.5
 LOCK_WAIT_S = 1.0
+SEEN = object()
 
 
 def load_format():
@@ -81,23 +83,31 @@ def read_json(path):
         return None
 
 
-def read_transcript(path, fmt):
-    """What one subagent transcript says: brief (first user message), cwd, first and
-    last message time, model, tool_use count and the per-message-id usage. None when
-    the file is not a readable regular file."""
-    try:
-        st = os.stat(path)
-        if not os.path.isfile(path):
+def stamp(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def read_transcript(path, fmt, since, recorded):
+    """Stop at the first attributable usage of a recorded subagent. The log is
+    append-only: a later stream update cannot replace its one billable row.
+    Unseen agents need the entire, stable transcript for last-id-wins sums."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
             return None
-        f = open(path, "rb")
-    except OSError:
-        return None
-    out = {"brief": None, "cwd": None, "first": None, "last": None, "model": None, "tools": set(), "mtime": st.st_mtime}
-    anon = 0
-    with f:
+        out = {"brief": None, "cwd": None, "first": None, "last": None, "model": None, "tools": set(), "stamp": stamp(st)}
+        anon = 0
+        # For an oversized transcript only the formatter can say whether
+        # any usage survived its tail cap.
+        has_usage = False
+        probed = st.st_size > fmt.TRANSCRIPT_CAP
         for line in f:
             d = talos_events.parse_line(line)
             if d is None:
+                # The next write may complete a streamed message, including an
+                # update to an earlier id. Do not commit just the prefix.
+                if not line.endswith(b"\n") and line.strip():
+                    return None
                 continue
             ts = parse_ts(d.get("timestamp"))
             if ts:
@@ -112,6 +122,13 @@ def read_transcript(path, fmt):
                 t = text_of(msg.get("content"))
                 if t.strip():
                     out["brief"] = t[:BRIEF_CAP]
+            if not probed:
+                if isinstance(msg.get("usage"), dict) and b'"usage"' in line:
+                    has_usage = True
+                if has_usage and out["brief"] and (not since or (out["last"] and out["last"] >= since)):
+                    if recorded(out["brief"], out["cwd"]):
+                        return SEEN
+                    probed = True
             if msg.get("role") == "assistant":
                 if isinstance(msg.get("model"), str) and msg["model"] and not msg["model"].startswith("<"):
                     out["model"] = msg["model"]
@@ -123,6 +140,8 @@ def read_transcript(path, fmt):
         f.seek(0)
         seen = {}
         fmt.transcript_usage(f, seen, "", name=path)
+        if stamp(os.fstat(f.fileno())) != out["stamp"]:
+            return None
     out["usage"] = seen
     if out["last"] is None:
         out["last"] = datetime.datetime.fromtimestamp(st.st_mtime, datetime.timezone.utc)
@@ -193,9 +212,39 @@ class Log:
 
     def __init__(self, path):
         self.path = path
+        self.stamp = None
+        self.separator = b""
         self.issues, self.prs, self.agents = set(), {}, set()
-        for e in talos_events.read_events(path):
-            self.note(e)
+
+    def refresh(self):
+        """Index a log once per import, not once per append. Our own writes
+        advance the snapshot; external changes (including regrowth) invalidate it."""
+        try:
+            current = stamp(os.stat(self.path))
+        except FileNotFoundError:
+            current = None
+        if self.stamp == current:
+            return True
+        self.issues.clear()
+        self.prs.clear()
+        self.agents.clear()
+        self.separator = b""
+        if current is None:
+            self.stamp = None
+            return True
+        # Do not reuse a partial index if the read fails or the path changes.
+        self.stamp = ()
+        with open(self.path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                e = talos_events.parse_line(line)
+                if e:
+                    self.note(e)
+                if not line.endswith("\n"):
+                    self.separator = b"\n" if e is not None or not line.strip() else None
+            if stamp(os.fstat(f.fileno())) != current or stamp(os.stat(self.path)) != current:
+                return False
+        self.stamp = current
+        return True
 
     def note(self, e):
         n, pr = e.get("issue"), e.get("pr")
@@ -206,11 +255,10 @@ class Log:
         if e.get("event") == "usage" and isinstance(e.get("agent_id"), str):
             self.agents.add(e["agent_id"])
 
-    def append(self, event):
+    def append(self, event, source, source_stamp, resolve_issue):
         """Append `event` as one line unless the log already has a usage event for its
         agent_id; the check and the write are one step under an exclusive flock.
         True when written, False when seen, None when the log could not be written."""
-        raw = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o666)
@@ -226,24 +274,29 @@ class Log:
                     if time.monotonic() >= end:
                         return None
                     time.sleep(0.02)
-            os.lseek(fd, 0, os.SEEK_SET)
-            chunks = []
-            while True:
-                b = os.read(fd, 1 << 20)
-                if not b:
-                    break
-                chunks.append(b)
-            data = b"".join(chunks)
-            for line in data.splitlines():
-                if b'"agent_id"' in line and b'"usage"' in line:
-                    e = talos_events.parse_line(line)
-                    if e and e.get("event") == "usage" and e.get("agent_id") == event["agent_id"]:
-                        self.agents.add(event["agent_id"])
-                        return False
-            if data and not data.endswith(b"\n"):
-                raw = b"\n" + raw
-            os.write(fd, raw)
+            # Another importer may have won the lock, or a different log
+            # may now occupy this path. Never check one inode and write another.
+            previous = self.stamp
+            if not self.refresh() or self.stamp != stamp(os.fstat(fd)):
+                return None
+            if event["agent_id"] in self.agents:
+                return False
+            if self.separator is None or stamp(os.stat(source)) != source_stamp:
+                return None
+            if self.stamp != previous:
+                event["issue"], event["pr"] = resolve_issue()
+                if event["issue"] is None:
+                    return None
+            raw = self.separator + (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+            if os.write(fd, raw) != len(raw):
+                return None
+            after = os.fstat(fd)
+            if after.st_size == self.stamp[2] + len(raw):
+                self.stamp = stamp(after)
+                self.separator = b""
             return True
+        except OSError:
+            return None
         finally:
             os.close(fd)
 
@@ -260,6 +313,7 @@ class Importer:
                     self.cands[slug] = {"root": top, "config": None}
         self.rx = {s: re.compile(r"(?<![A-Za-z0-9._-])" + re.escape(s) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])") for s in self.cands}
         self.logs = {}
+        self.by_path = {}
         self.n = {"imported": 0, "skipped": 0, "no-repo": 0, "no-issue": 0, "seen": 0, "not-subagent": 0}
         self.tokens = 0
 
@@ -283,7 +337,10 @@ class Importer:
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=left)
             lines = p.stdout.decode("utf-8", "replace").splitlines()
             if p.returncode == 0 and lines and os.path.isabs(lines[0]):
-                log = Log(lines[0])
+                path = os.path.realpath(lines[0])
+                if path not in self.by_path:
+                    self.by_path[path] = Log(path)
+                log = self.by_path[path]
         except (OSError, subprocess.SubprocessError):
             pass
         self.logs[slug] = log
@@ -331,12 +388,22 @@ class Importer:
                 return log.prs[n], n
         return None, None
 
+    def recorded(self, aid, brief, cwd):
+        slug = self.repo_of(brief, cwd)
+        log = self.log_for(slug) if slug else None
+        return log is not None and log.refresh() and aid in log.agents
+
     def one(self, path):
         m = NAME.fullmatch(os.path.basename(path))
         if not m:
             return self.skip("not-subagent")
         aid = m.group(1)
-        t = read_transcript(path, self.fmt)
+        try:
+            t = read_transcript(path, self.fmt, self.since, lambda brief, cwd: self.recorded(aid, brief, cwd))
+        except OSError:
+            return self.skip()
+        if t is SEEN:
+            return self.skip("seen")
         if t is None or not t["usage"]:
             return self.skip()
         if self.since and t["last"] < self.since:
@@ -346,11 +413,20 @@ class Importer:
         if slug is None:
             return self.skip("no-repo")
         log = self.log_for(slug)
-        if log is None:
+        try:
+            if log is None or not log.refresh():
+                return self.skip()
+        except OSError:
             return self.skip()
         if aid in log.agents:
             return self.skip("seen")
-        issue, pr = self.issue_of(meta, t["brief"], log)
+        if log.separator is None:
+            return self.skip()
+
+        def resolve_issue():
+            return self.issue_of(meta, t["brief"], log)
+
+        issue, pr = resolve_issue()
         if issue is None:
             return self.skip("no-issue")
         sums = {}
@@ -368,15 +444,12 @@ class Importer:
             "agent_id": aid, "source": "transcript", "ts": t["last"].strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         if not self.dry:
-            wrote = log.append(event)
+            wrote = log.append(event, path, t["stamp"], resolve_issue)
             if wrote is None:
                 return self.skip()
             if wrote is False:
                 return self.skip("seen")
-        log.agents.add(aid)
-        log.issues.add(issue)
-        if pr is not None:
-            log.prs[pr] = issue
+        log.note(event)
         self.n["imported"] += 1
         self.tokens += tokens or 0
         return None

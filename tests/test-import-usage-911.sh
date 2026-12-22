@@ -341,4 +341,73 @@ if bad or us["cache_read_tokens"] is not None or us["pr"] is not None:
     print("values", bad, us.get("cache_read_tokens"), us["pr"]); sys.exit()
 print("ok")' "$PS" "$LOGE" 2>&1)" "AC13 the shared keys keep post_stage's order; integers are numbers and a missing figure is null"
 
+# An incomplete streaming update must not freeze the earlier figures forever.
+TAIL="$FX/tail"
+gen "$TAIL" tail talos:qa qa 'private-brief-xyz owner/repoG, issue #51' "$FX/elsewhere"
+SRC="$TAIL/subagents/agent-tail.jsonl"
+printf '{"type":"assistant","message":{"role":"assistant","id":"m2","usage":{"input_tokens":20,"output_tokens":' >> "$SRC"
+imp --session-dir "$TAIL"
+assert_eq "0" "$(usage_n "$LOGG")" "incomplete tail defers even a transcript with earlier usage"
+printf '99,"cache_creation_input_tokens":0,"cache_read_input_tokens":500}}}\n' >> "$SRC"
+imp --session-dir "$TAIL" --dry-run
+assert_contains "$OUT" "tokens=279" "completed stream supersedes earlier usage for m2"
+assert_eq "0" "$(usage_n "$LOGG")" "preview does not commit a cursor"
+imp --session-dir "$TAIL"
+assert_eq "1" "$(count "$LOGG" 'e.get("agent_id") == "tail" and e["tokens"] == 279')" "the complete amount imports once"
+assert_not_contains "$(cat "$LOGG")" "private-brief-xyz" "the log contains no brief"
+printf '{"message":{"id":"m3","role":"assistant","usage":{"output_tokens":5}}}\n' >> "$SRC"
+gen "$TAIL" next talos:qa qa 'owner/repoG, issue #52' "$FX/elsewhere"
+imp --session-dir "$TAIL"
+assert_eq "imported=1 skipped=1 (no-repo=0 no-issue=0 seen=1 not-subagent=0) tokens=210" "$OUT" "a new agent imports without rebilling a growing historical id"
+assert_eq "2" "$(usage_n "$LOGG")" "one immutable event per agent"
+
+# A missing or replaced log is authoritative, as are new rows from another writer.
+mv "$LOGG" "$LOGG.old"
+printf '{"event":"usage","agent_id":"tail","tokens":11}\n{"event":"usage","agent_id":"ne' > "$LOGG"
+imp --session-dir "$TAIL"
+assert_eq "1" "$(usage_n "$LOGG")" "import does not split a concurrent writer's partial JSON row"
+printf 'xt","tokens":12}\n' >> "$LOGG"
+imp --session-dir "$TAIL"
+assert_contains "$OUT" "seen=2" "rotated log contains both completed ids"
+: > "$LOGG"
+rm "$SRC"
+imp --session-dir "$TAIL"
+assert_eq "1" "$(usage_n "$LOGG")" "truncated log reimports only the remaining transcript"
+rm "$LOGG"
+( cd "$FX" && bash "$EV" import-usage --transcript "$TAIL/subagents/agent-next.jsonl" ) > "$FX/writer" &
+writer=$!
+hook "$(payload talos:qa next "$TAIL/subagents/agent-next.jsonl")"
+wait "$writer"
+assert_eq "1" "$(count "$LOGG" 'e.get("agent_id") == "next" and e["tokens"] == 210')" "hook and backfill racing after deletion record one usage"
+
+# Reuse a live importer, including the log snapshot, across external changes.
+if python3 -I -B - "$TALOS_ROOT/scripts/talos-usage.py" "$TAIL/subagents/agent-next.jsonl" "$LOGG" <<'PY'
+import json, runpy, sys
+from pathlib import Path
+usage, src, log = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+imp = runpy.run_path(usage)['Importer']([], None, False)
+row = log.read_bytes()
+imp.one(src)
+assert log.read_bytes() == row
+log.write_bytes(row.replace(b'"next"', b'"past"') + row.replace(b'"next"', b'"more"'))
+imp.one(src)
+assert [json.loads(line)['agent_id'] for line in log.read_bytes().splitlines()] == ['past', 'more', 'next']
+new = log.with_suffix('.new')
+new.write_bytes(row.replace(b'"next"', b'"else"'))
+new.replace(log)
+imp.one(src)
+assert log.read_bytes().endswith(row)
+log.unlink()
+imp.one(src)
+assert log.read_bytes() == row
+log.write_bytes(b'')
+imp.one(src)
+assert log.read_bytes() == row
+PY
+then
+  pass "an active batch notices regrowth, replacement, deletion and truncation"
+else
+  fail "an active batch notices regrowth, replacement, deletion and truncation"
+fi
+
 finish
