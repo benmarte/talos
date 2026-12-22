@@ -16,8 +16,9 @@
 #       hostname to it, write ~/.cloudflared/config.yml (an earlier one kept as
 #       config.yml.bak-<UTC stamp>), set dashboard.remote (port default 7411)
 #       and, when unset, dashboard.port (7410) in the user file.
-#   verify    one `verify <public|remote-jwt|remote-write|ingress|connected>
-#             ok|FAIL <reason>` line per check; exit 1 on any FAIL. remote-write
+#   verify    one `verify <public|remote-jwt|remote-write|page|ingress|connected>
+#             ok|FAIL <reason>` line per check; exit 1 on any FAIL. page asks the
+#             local dashboard for its start page within 20 s. remote-write
 #             passes on any non-2xx answer: the remote socket checks the Access
 #             JWT before the method and path, so an unauthenticated POST is 403.
 #             connected asks Cloudflare for the tunnel's connections: the edge
@@ -179,6 +180,10 @@ def main():
             info = None
         conns = (info.get("conns") or []) if isinstance(info, dict) else None
         print("unreadable" if not isinstance(conns, list) else "ok" if conns else "not-connected")
+    elif mode == "record":
+        live = talos_ui_record.read(talos_ui_record.path(args[0]))
+        if live:
+            print(live["port"], live["token"])
     elif mode == "launchd":
         # `cloudflared service install` leaves only the binary in ProgramArguments
         plist = "~/Library/LaunchAgents/com.cloudflare.cloudflared.plist"
@@ -358,6 +363,23 @@ _verify() {
     000|"") _line="FAIL not-listening" ;; 2??) _line="FAIL write-accepted" ;; *) _line=ok ;;
   esac
   printf 'verify remote-write %s\n' "$_line"; [ "$_line" = ok ] || _rc=1
+  # page: the dashboard serves one in time. A request refused at the gate reads
+  # no file, so the checks above pass while every page hangs (#1705). The token
+  # goes to curl on stdin, never in an argument.
+  _r="$(_py record "$TALOS_HOME_DIR")"
+  if [ -z "$_r" ]; then _line="FAIL not-running"
+  else
+    read -r _c _u <<< "$(printf 'header = "Cookie: talos_settings=%s"\n' "${_r#* }" \
+      | _code --noproxy '*' -K - "http://127.0.0.1:${_r%% *}/")"
+    case "$_c" in 200) _line=ok ;; 000|"") _line="FAIL no-answer" ;; *) _line="FAIL unexpected-$_c" ;; esac
+  fi
+  if [ "$_line" != ok ]; then
+    if [ "$(uname -s)" = Darwin ]; then _u="launchctl kickstart -k gui/$(id -u)/dev.talos.ui"
+    else _u="systemctl --user restart talos-ui.service"; fi
+    _line="$_line: restart the dashboard service ($_u)"
+    _rc=1
+  fi
+  printf 'verify page %s\n' "$_line"
   # ingress: access.required for the hostname, then the 404 catch-all.
   _line="$(_py ingress "$CFG" "${_host:-none}" "$_port" "$_team" "$_aud")" || _line=unreadable
   [ "$_line" = ok ] || _line="FAIL $_line"

@@ -30,6 +30,8 @@ case "$m $u" in
   "GET https://"*) printf '%s' "$FAKE_PUBLIC" ;;
   "GET http://127.0.0.1:7411/") printf '%s ' "$FAKE_JWT" ;;
   "POST http://127.0.0.1:7411/save") printf '%s ' "$FAKE_WRITE" ;;
+  "GET http://127.0.0.1:7410/") printf '200 ' ;;
+  "GET http://127.0.0.1:${REAL_PORT:-none}/") exec "$REAL_CURL" "$@" ;;
   *) printf '000 ' ;;
 esac
 TALOS_curlStubP4nZ8sLe3h
@@ -42,6 +44,8 @@ chmod +x "$STUB/cloudflared" "$STUB/curl" "$STUB/uname" || exit 1
 IFS=: read -ra _dirs <<< "$PATH"
 for d in "${_dirs[@]}"; do ln -s "$d"/* "$NONE"/ 2>/dev/null; done
 rm -f "$NONE/cloudflared"; ln -sf "$STUB/curl" "$NONE/curl"
+REAL_CURL="$(command -v curl)"
+export REAL_CURL
 export PATH="$STUB:$PATH" FAKE_JWT=403 FAKE_WRITE=404 FAKE_PUBLIC="302 https://acme.cloudflareaccess.com/cdn-cgi/access/login/dash.example.com"
 
 # tun [VAR=value...] <talos.sh args...>: OUT and RC.
@@ -78,14 +82,16 @@ assert_contains "$(cat "$CF_LOG" 2>/dev/null)" "cloudflared tunnel route dns tal
 assert_contains "$OUT" "cloudflared service install" "AC1 it ends with the service install command to run"
 
 # ── AC3 / AC4: verify ────────────────────────────────────────────────────────
+# the record of a running dashboard, for the page check (#1705)
+( umask 077 && printf '{"pid": %d, "port": 7410, "token": "0123456789abcdef0123456789abcdef"}\n' "$$" > "$TALOS_HOME/ui.json" ) || exit 1
 tun FAKE_PUBLIC="200 " tunnel verify
 assert_eq_ctx 1 "$RC" "AC3 verify exits 1 when the public URL answers 200" "$OUT"
 assert_contains "$OUT" "verify public FAIL public-without-login" "AC3 it prints verify public FAIL public-without-login"
 tun tunnel verify
 assert_eq_ctx 0 "$RC" "AC4 verify exits 0 when every check holds" "$OUT"
-FOUR="verify public ok|verify remote-jwt ok|verify remote-write ok|verify ingress ok"
+REST="verify public ok|verify remote-jwt ok|verify remote-write ok|verify page ok|verify ingress ok"
 verify_lines() { printf '%s\n' "$OUT" | grep '^verify ' | paste -sd'|' -; }
-assert_eq "$FOUR|verify connected ok" "$(verify_lines)" "AC3 verify prints ok for all five checks, connected last"
+assert_eq "$REST|verify connected ok" "$(verify_lines)" "AC3 verify prints ok for all six checks, connected last"
 assert_contains "$(cat "$CF_LOG")" "cloudflared tunnel info --output json 0f1e2d3c-aaaa-bbbb-cccc-111122223333" \
   "AC3 it asks about the tunnel config.yml names"
 tun FAKE_WRITE=403 tunnel verify
@@ -96,11 +102,11 @@ assert_contains "$OUT" "verify remote-write FAIL" "AC4 a 2xx to the remote POST 
 # ── connected: the tunnel has a connection at Cloudflare's edge (#1698) ──────
 for info in '{"conns": []}' '{"conns": null}' '{}'; do
   tun FAKE_INFO="$info" tunnel verify
-  assert_eq_ctx "1 $FOUR|verify connected FAIL not-connected" "$RC $(verify_lines)" "AC3 $info is not-connected, the other four ok" "$OUT"
+  assert_eq_ctx "1 $REST|verify connected FAIL not-connected" "$RC $(verify_lines)" "AC3 $info is not-connected, the other five ok" "$OUT"
 done
 for bad in FAKE_INFO_RC=1 "FAKE_INFO=no active connection" FAKE_INFO=; do
   tun "$bad" tunnel verify
-  assert_eq_ctx "1 $FOUR|verify connected FAIL unreadable" "$RC $(verify_lines)" "AC4 tunnel info with $bad is unreadable" "$OUT"
+  assert_eq_ctx "1 $REST|verify connected FAIL unreadable" "$RC $(verify_lines)" "AC4 tunnel info with $bad is unreadable" "$OUT"
 done
 cp "$CFG" "$SANDBOX/cfg.keep"; grep -v '^tunnel:' "$SANDBOX/cfg.keep" > "$CFG"
 tun tunnel verify
@@ -109,6 +115,41 @@ cp "$SANDBOX/cfg.keep" "$CFG"
 tun FAKE_INFO='{"conns": []}' doctor
 assert_eq_ctx "1 doctor: FAIL" "$RC $(printf '%s\n' "$OUT" | tail -n 1)" "AC5 doctor fails on a tunnel with no connection" "$OUT"
 assert_contains "$OUT" "verify connected FAIL not-connected" "AC5 doctor prints the not-connected line"
+
+# ── page: against real listeners (#1705 AC5) ─────────────────────────────────
+PIDS=""
+trap '_is_trap_owner && { [ -z "$PIDS" ] || { kill $PIDS; wait $PIDS; } 2>/dev/null; }; _sandbox_cleanup' EXIT
+port_of() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["port"])' "$1"; }
+cp -p "$TALOS_HOME/ui.json" "$SANDBOX/ui.fake"
+
+# A dashboard that serves: a real one, and its own record.
+TALOS_HOME="$SANDBOX/th-live" TALOS_SETTINGS_NO_OPEN=1 bash "$TALOS" ui --no-open --port 0 > "$SANDBOX/ui.out" 2>&1 </dev/null &
+PIDS=$!
+wait_until 30 test -s "$SANDBOX/th-live/ui.json"
+cp -p "$SANDBOX/th-live/ui.json" "$TALOS_HOME/ui.json"
+tun REAL_PORT="$(port_of "$TALOS_HOME/ui.json")" tunnel verify
+assert_contains "$OUT" "verify page ok" "AC5 (#1705) verify passes its page line when the dashboard serves a page"
+
+# One that accepts a connection and never answers.
+python3 -I -c 'import socket, sys
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(8)
+with open(sys.argv[1], "w") as f:
+    f.write("%d\n" % s.getsockname()[1])
+held = []
+while True:
+    held.append(s.accept())' "$SANDBOX/hung.port" &
+HUNG=$!
+PIDS="$PIDS $HUNG"
+wait_until 10 test -s "$SANDBOX/hung.port"
+( umask 077 && printf '{"pid": %d, "port": %d, "token": "0123456789abcdef0123456789abcdef"}\n' \
+    "$HUNG" "$(cat "$SANDBOX/hung.port")" > "$TALOS_HOME/ui.json" ) || exit 1
+tun FAKE_UNAME=Linux REAL_PORT="$(cat "$SANDBOX/hung.port")" tunnel verify
+assert_eq_ctx 1 "$RC" "AC5 (#1705) verify exits 1 when the dashboard accepts and sends no page" "$OUT"
+assert_contains "$OUT" "verify page FAIL no-answer: restart the dashboard service (systemctl --user restart talos-ui.service)" \
+  "AC5 (#1705) its page line gives the restart command"
+cp -p "$SANDBOX/ui.fake" "$TALOS_HOME/ui.json"
 
 # ── AC6: doctor reports the verify lines only when dashboard.remote is set ───
 tun doctor
