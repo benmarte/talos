@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - fix(ui): a dashboard request that never ends (a pending macOS privacy prompt, a network volume that went away, a named pipe) no longer leaves the dashboard hung: after 60 s for a page, 120 s for a POST, the server prints one line and exits with an error so the service manager starts it again; `talos.sh tunnel verify` gets a `page` check that fails, with the restart command, when the dashboard serves no page (#1705).
+- fix(run): one `talos.sh run --stop` now ends every live run of the clone and a run started later ignores it, and `run --stop --now` from a checkout with no run of its own lists the live runs (`live pid=<p> path=<dir>`; `stop=none` and exit 1 when there is none) (#1696).
 - chore(tests): the counts in `tests/fixtures/script-size-allowlist.tsv` are now multiples of 500 with headroom, so an ordinary change no longer edits the list and open PRs do not conflict over it; a PR that would pass a count raises it to the next multiple of 500 (#1704).
 - fix(queue): under `merge.queue: talos` a queued PR that gets `pipeline:blocked` or `pipeline:needs-owner` now leaves the queue with a comment before it is tested or merged, one unreadable `talos:queue` marker leaves out and names only its own PR, and a PR that still times out on its own after two candidate timeouts in a row is ejected like a failed check; `view-pr` on GitLab now prints JSON as on GitHub and Azure, so its labels can be read (#1694).
 
