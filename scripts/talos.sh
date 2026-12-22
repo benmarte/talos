@@ -401,7 +401,9 @@
 #         no usable sha the whole change follows one `Re-review: full diff
 #         (no-reviewed-sha|read-failed|not-ancestor|commit-missing)` line; over
 #         the cap the delta is the same `Change: not embedded (too-large)` line.
-# prompt-reasons: usage unknown-role unknown-shape shape-unsupported draft-unverified file-unreadable template-missing unknown-placeholder value-missing render-failed isolation-invalid scripts-missing python-missing scratch-unavailable config-unreadable
+#         QA, reviewer, security and adversarial pin the PR head before any
+#         evidence is read. A moved head requires a fresh dispatch, not a stamp.
+# prompt-reasons: usage unknown-role unknown-shape shape-unsupported draft-unverified head-unresolved head-moved file-unreadable template-missing unknown-placeholder value-missing render-failed isolation-invalid scripts-missing python-missing scratch-unavailable config-unreadable
 #   stop: all of them (exit 2 for usage, unknown-role, unknown-shape, shape-unsupported; else 1)
 #
 # done    End-of-stage bookkeeping: label/draft fixups on RESTAMP_FAIL or a draft qa
@@ -2017,6 +2019,8 @@ _TALOS_FLOW_ACTIVE=""
 _talos_stage_active() {
   _talos_stage_in_flow "$1" || return 1
   case "$1" in qa | docs | reviewer | security | adversarial) ;; *) return 0 ;; esac
+  # No condition on this stage: the stage list already answered the question.
+  case "$_TALOS_FLOW" in *"when=$1="*) ;; *) return 0 ;; esac
   if [ "$_TALOS_FLOW_ACTIVE_KEY" != "$2|$3" ]; then
     _TALOS_FLOW_ACTIVE_KEY="$2|$3"
     _TALOS_FLOW_ACTIVE="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --vcs "$SCRIPT_DIR/pipeline-vcs.sh" \
@@ -2033,11 +2037,12 @@ _talos_stage_active() {
 _talos_role_enabled() {
   _talos_stage_active "$1" "$2" "$3" || return 1
   case "$1" in
-    qa) cfg roles.qa ;;
-    reviewer) cfg roles.reviewer ;;
-    security) cfg roles.security ;;
-    adversarial) cfg roles.adversarial ;;
-    docs) cfg roles.docs ;;
+    qa) [ "$(cfg roles.qa)" = true ] ;;
+    reviewer) [ "$(cfg roles.reviewer)" = true ] ;;
+    security) [ "$(cfg roles.security)" = true ] ;;
+    adversarial) [ "$(cfg roles.adversarial)" = true ] ;;
+    docs) [ "$(cfg roles.docs)" = true ] ;;
+    *) return 1 ;;
   esac
 }
 
@@ -2078,7 +2083,7 @@ _talos_roles_decide() {
 # decision (when there is one) does not skip it. Only a review role the decision
 # lists as skipped and not as required is ever dropped.
 _talos_role_needed() {
-  [ "$(_talos_role_enabled "$1" "$2" "$3")" = "true" ] || return 1
+  _talos_role_enabled "$1" "$2" "$3" || return 1
   [ "${_RR_OK:-0}" -eq 1 ] || return 0
   case "$1" in reviewer | security | adversarial) ;; *) return 0 ;; esac
   case ",$_RR_ROLES," in *",$1,"*) return 0 ;; esac
@@ -3112,17 +3117,19 @@ _talos_qlock_push() {
   fi
 }
 # _talos_qlock_read: origin's lock sha in _QL_SHA (empty: free), its holder line in
-# _QL_WHO and its expiry (epoch s, 0 when unreadable: treated as expired) in _QL_EXP.
+# _QL_WHO and its expiry in _QL_EXP. A failed or ambiguous read is never an expiry.
 _talos_qlock_read() {
-  local _msg
-  _QL_SHA="" _QL_WHO="" _QL_EXP=0
-  _QL_SHA="$(git ls-remote origin "$_QR_RLOCK" 2>/dev/null | awk -v r="$_QR_RLOCK" '$2 == r { print $1 }')"
-  [ -n "$_QL_SHA" ] || return 0
-  git fetch -q --no-tags origin "+$_QR_RLOCK:refs/talos/seen/queue-lock" >/dev/null 2>&1 || return 0
-  _msg="$(git cat-file commit "$_QL_SHA" 2>/dev/null)" || return 0
-  _QL_WHO="$(sed -n 's/^holder=\([A-Za-z0-9@._-]*\)$/\1/p' <<< "$_msg" | head -n 1)"
-  _QL_EXP="$(sed -n 's/^expires=\([0-9]\{1,12\}\)$/\1/p' <<< "$_msg" | head -n 1)"
-  _talos_isnum "$_QL_EXP" || _QL_EXP=0
+  local _msg _ref
+  _QL_SHA="" _QL_WHO="" _QL_EXP=""
+  _ref="$(git ls-remote --refs origin "$_QR_RLOCK" 2>/dev/null)" || return 1
+  [ -n "$_ref" ] || return 0
+  _QL_SHA="${_ref%%$'\t'*}"
+  [ "$_ref" = "$_QL_SHA"$'\t'"$_QR_RLOCK" ] || return 1
+  git fetch -q --no-tags origin "+$_QR_RLOCK:refs/talos/seen/queue-lock" >/dev/null 2>&1 || return 1
+  _msg="$(git cat-file commit "$_QL_SHA" 2>/dev/null)" || return 1
+  _QL_WHO="$(sed -n 's/^holder=//p' <<< "$_msg")"
+  _QL_EXP="$(sed -n 's/^expires=//p' <<< "$_msg")"
+  [[ "$_QL_WHO" =~ ^[A-Za-z0-9@._-]+$ && "$_QL_EXP" =~ ^[1-9][0-9]{0,11}$ ]]
 }
 # _talos_qlock_acquire: 0 held (this pass's commit in _QR_RLOCK_SHA); 1 busy, with
 # `holder=` and `retry_after_s=` lines emitted. An expired lock is reclaimed by CAS
@@ -3132,7 +3139,7 @@ _talos_qlock_acquire() {
   for _i in 1 2 3; do
     _c="$(_talos_qlock_commit)" || return 1
     if _talos_qlock_push "$_c" ""; then _QR_RLOCK_SHA="$_c"; return 0; fi
-    _talos_qlock_read
+    _talos_qlock_read || _talos_queue_end wait queue-state-unverified
     [ -n "$_QL_SHA" ] || continue   # released between the push and the read
     _now="$(_talos_qlock_now)"
     if [ "$_QL_EXP" -le "$_now" ]; then
@@ -3473,8 +3480,10 @@ _talos_queue_labels() {
   [ "$_RC" -eq 0 ] && _l="$(_talos_labels "$_OUT" 2>/dev/null)" || return 1
   _talos_cap _vcs view-issue "$2"
   [ "$_RC" -eq 0 ] && _i="$(_talos_labels "$_OUT" 2>/dev/null)" || return 1
+  _QR_PR_LABELS="$_l"
+  _QR_ALL_LABELS="$_l"$'\n'"$_i"
   for _h in pipeline:blocked pipeline:needs-owner; do
-    ! _talos_has "$_l"$'\n'"$_i" "$_h" || { _QR_HOLD="$_h"; break; }
+    ! _talos_has "$_QR_ALL_LABELS" "$_h" || { _QR_HOLD="$_h"; break; }
   done
 }
 
@@ -3496,6 +3505,29 @@ _talos_queue_free() {
   _QR_SEEN="$_QR_SEEN$_p "
   _missing=1
   return 1
+}
+
+# Admission is not a permanent exemption. Use the last label read, and bind
+# any narrowed review decision and approval evidence to the actual landing head.
+_talos_queue_approvals() {
+  local _p="$1" _head="$2" _missing
+  _talos_has "$_QR_ALL_LABELS" skip-qa && return 0
+  _RR_OK=0
+  if _talos_rw_set; then
+    _talos_roles_decide "$_p"
+    [ "$_RR_HEAD" = "$_head" ] || _RR_OK=0
+  fi
+  _missing="$(_talos_gate_missing "$_p" "$_QR_PR_LABELS")"
+  if [ -n "$_missing" ]; then
+    _talos_emit pr "$_p"; _talos_emit missing "$_missing"
+    _talos_queue_end wait approvals-missing
+  fi
+  _talos_cap _vcs check-approval-sha "$_p" --stale-list --head "$_head"
+  case "$_RC" in
+    0) return 0 ;;
+    1) _talos_emit pr "$_p"; _talos_queue_end wait approvals-stale ;;
+    *) _talos_emit pr "$_p"; _talos_queue_end wait approvals-unverified ;;
+  esac
 }
 
 # _talos_queue_recheck <rows>: every row's head re-read (#1314) right before a cut
@@ -4149,7 +4181,7 @@ _talos_queue_prechecked() {
   done
 }
 
-# _talos_queue_sync <pr> <cut head> <eligible> (#1042), step 9 for a PR that only
+# _talos_queue_sync <pr> <cut head> <eligible> <base sha> (#1042), for a PR that only
 # applied to the candidate by a union merge: the earlier PRs of the batch are
 # merged, so its own branch no longer merges into the base. The mechanical sync
 # (pipeline-mergebase.sh, exit 0: only merge.union_paths conflicts) brings it
@@ -4166,7 +4198,8 @@ _talos_queue_prechecked() {
 # for its own CI), with `pr=<pr>`; nothing is merged for it.
 _talos_queue_sync() {
   local _p="$1" _qh="$2" _qe="$3" _x _reads=1
-  _talos_run_capture mergebase bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_p"
+  TALOS_SYNC_HEAD="$_qh" TALOS_SYNC_BASE="$4" \
+    _talos_run_capture mergebase bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_p"
   [ "$_RC" -eq 0 ] || { _talos_emit pr "$_p"; _talos_queue_end wait sync-failed; }
   # #1314: the commit our own push produced, never just any head that differs
   # from the cut head.
@@ -4307,7 +4340,7 @@ else:
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0="" _tci=0
   local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone="" _missing="" _qd=0 _cf=""
-  local _named=" " _held="" _behind="" _done=""
+  local _named=" " _held="" _behind="" _done="" _previous _expected_base
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -4656,7 +4689,7 @@ _talos_queue_run() {
   # 9. Merge in queue order; post-merge for each. Each head is read again right
   # before its merge-pr: a push while the PRs before it merged was never tested.
   # merge-pr is bound to the cut head (--sha, #941), so a later push fails it.
-  _synced="" _behind="" _done=ejected
+  _synced="" _behind="" _done=ejected _previous="" _expected_base="$_b"
   while read -r _p _qh _n <&3; do
     [ -n "$_p" ] || continue
     # #1694: a member held only now, by the read before its merge: the members
@@ -4665,6 +4698,13 @@ _talos_queue_run() {
     if ! { _talos_queue_head "$_p" && [ "$_QH" = "$_qh" ]; }; then
       _talos_emit pr "$_p"
       _talos_queue_end wait head-moved
+    fi
+    # A fresh tip by itself proves nothing: only the preceding PR's actual
+    # merge commit is an expected change from the candidate's original base.
+    if [ -n "$_previous" ]; then
+      _talos_cap _vcs pr-merge-commit "$_previous"
+      [ "$_RC" -eq 0 ] && [[ "$_OUT" =~ ^[0-9a-f]{40}$ ]] || _talos_queue_end wait queue-state-unverified
+      _expected_base="$_OUT"
     fi
     # #1042: a PR that applied to the candidate only by a union merge is synced
     # first and merges at its synced head, its eligible time kept.
@@ -4679,7 +4719,7 @@ _talos_queue_run() {
     case "$_QR_SYNC" in
       *" $_p "*)
         _qe="$(awk -v p="$_p" '$1 == p { print $3 }' <<< "$_rows")"
-        _talos_queue_sync "$_p" "$_qh" "$_qe"
+        _talos_queue_sync "$_p" "$_qh" "$_qe" "$_expected_base"
         _qh="$_QH"
         _synced=1 ;;
     esac
@@ -4702,11 +4742,16 @@ _talos_queue_run() {
     fi
     # #1694: the last label read, right before the merge.
     _talos_queue_free "$_p" "$_qh" "$_n" || { _held=1; continue; }
+    _talos_queue_approvals "$_p" "$_qh"
+    _talos_queue_stop_check
+    _talos_qlock_renew
+    [ "$(_talos_queue_origin_sha "$_base")" = "$_expected_base" ] || _talos_queue_end wait base-moved
     _talos_cap _vcs merge-pr "$_p" --sha "$_qh"
     if [ "$_RC" -ne 0 ]; then
       _talos_emit pr "$_p"
       _talos_queue_end block merge-failed
     fi
+    _previous="$_p"
     _QR_MERGED="$_QR_MERGED$_p "
     if [ "$_qd" -eq 1 ]; then
       _talos_cap _vcs cancel-pr-runs "$_p"
@@ -6314,7 +6359,7 @@ else:
 '
 
 # _talos_review_delta <role> <pr> (#785): what a review stage that already looked
-# at this PR has not seen. It reads `read-comments`, `pr-head` and `pr-files` and
+# at this PR has not seen. It uses the dispatch head, `read-comments`, `pr-files` and
 # the local git, nothing provider-specific. _RR is
 #   full:<reason>  no usable sha, so the whole change (reason: no-reviewed-sha,
 #                  read-failed, not-ancestor, commit-missing)
@@ -6338,9 +6383,7 @@ _talos_review_delta() {
     || { _RR=full:read-failed; return 0; }
   [ "$_RR_SHA" != none ] || return 0
   [[ "$_RR_SHA" =~ ^[0-9a-f]{40}$ ]] || { _RR=full:read-failed; return 0; }
-  _talos_cap _vcs pr-head "$_pr"
-  _RR_HEAD="$_OUT"
-  { [ "$_RC" -eq 0 ] && [[ "$_RR_HEAD" =~ ^[0-9a-f]{40}$ ]]; } || { _RR=full:read-failed; return 0; }
+  _RR_HEAD="$_judge_sha"
   _talos_cap _vcs pr-files "$_pr"
   [ "$_RC" -eq 0 ] || { _RR=full:read-failed; return 0; }
   while IFS= read -r _p; do
@@ -6409,7 +6452,7 @@ _talos_ci_excerpt() {
 #        [--qa-run-rc N] [--ci-sha SHA]
 _talos_prompt() {
   local _role="${1:-}" _issue="" _pr="" _shape=first _draft=0 _spec=pm _prior="" _title="" _body="" _ci="" _docs="" _rs="" _pre="" _wt="" _embed=0 _drv=0 _qrc="" _csha=""
-  local _f _h _tpl _base _td _OBS_CTX=""
+  local _f _h _tpl _base _td _OBS_CTX="" _judge_sha=""
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) : ;; *) _talos_stop unknown-role 2 ;; esac
   while [ "$#" -gt 0 ]; do
@@ -6461,6 +6504,20 @@ _talos_prompt() {
   done
 
   _talos_prepare prompt pipeline-config.sh pipeline-cfg-cache.sh pipeline-worktree.sh
+  # `run` pins before even a clamped QA pre-run. Inline dispatch starts here.
+  # Never take the first snapshot after reading a diff or running verification.
+  case "$_role" in
+    qa | reviewer | security | adversarial)
+      [ -n "$_pr" ] || _talos_stop value-missing
+      if [ -n "${TALOS_DISPATCH_ID:-}" ]; then
+        _judge_sha="${TALOS_DISPATCH_SHA:-}"
+        [[ "$TALOS_DISPATCH_ID" =~ ^[0-9-]{1,80}$ && "$_judge_sha" =~ ^[0-9a-f]{40}$ ]] || _talos_stop head-unresolved
+      else
+        _talos_pr_head "$_pr" sha
+        _judge_sha="$_OUT"
+        export TALOS_DISPATCH_SHA="$_judge_sha"
+      fi ;;
+  esac
   _PROMPT_VALS="$_CFG_CACHE_DIR/prompt.vals"
   : > "$_PROMPT_VALS" || _talos_stop scratch-unavailable
   _tpl="$SCRIPT_DIR/../templates/prompts"
@@ -6493,10 +6550,9 @@ _talos_prompt() {
   elif [ "$_shape" != fix-round ] || [ -n "$_prior" ]; then _talos_pv PRIOR_STAGE_SUMMARY none
   fi
 
-  # observers (#1341): Talos runs them around the stage, before the prompt is
-  # built; their context block is the previous finished stage's findings. A
-  # start failure under on_error=fail stops the dispatch here.
-  if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ]; then
+  # Inline prompt/done own the observer pair. For driver dispatches the
+  # runner owns it, including cleanup when the model exits without a verdict.
+  if [ -z "${TALOS_DISPATCH_ID:-}" ] && [ -f "$SCRIPT_DIR/pipeline-observers.sh" ]; then
     bash "$SCRIPT_DIR/pipeline-observers.sh" start "$_role" "$_issue" \
       ${_pr:+--pr "$_pr"} --worktree "${_wt:-$PWD}" --base "$_base" || _talos_stop observer-error
     _OBS_CTX="$(bash "$SCRIPT_DIR/pipeline-observers.sh" context "$_role" "$_issue")"
@@ -6506,7 +6562,26 @@ _talos_prompt() {
     reviewer:first | security:first | adversarial:first) [ -z "$_pr" ] || _talos_fetch_pr_head "$_pr" ;;
   esac
   _talos_prompt_role
+  # The provider addresses diff-pr and pr-files by number, not by SHA. Fence
+  # those reads (and any QA pre-run) before releasing the prompt to the agent.
+  if [ -n "$_judge_sha" ] && { [ "$_embed" -eq 1 ] || [ -n "$_qrc" ]; }; then
+    _talos_pr_head "$_pr" sha
+    [ "$_OUT" = "$_judge_sha" ] || _talos_stop head-moved
+  fi
   _talos_prompt_finish
+}
+
+# Publish the start time (#661) and input revision together across worktrees.
+# A runner must also present its own dispatch ID; a replacement is not its pin.
+_talos_judge_start() {
+  local _dir _tmp _path _now
+  _dir="$(_talos_state_dir)" || return 1
+  _dir="$_dir/stage-start"
+  _path="$_dir/$_role-pr$_pr"
+  [ ! -L "$_dir" ] && mkdir -p "$_dir" && [ ! -d "$_path" ] || return 1
+  _now="$(date +%s)" && _tmp="$(mktemp "$_dir/.start.XXXXXX")" || return 1
+  printf '%s %s %s\n' "$_now" "$_judge_sha" "${TALOS_DISPATCH_ID:--}" > "$_tmp" \
+    && mv -f "$_tmp" "$_path" || { rm -f "$_tmp"; return 1; }
 }
 
 # _talos_fetch_pr_head <pr> (#1652): a review stage reads whole files with `git
@@ -6585,9 +6660,11 @@ _talos_prompt_role() {
         _talos_pv DEV_TESTS_LINE ""
         _talos_pv FINAL_VERIFY_LINE "Final verification: the full \`verify\` list, once, before the final commit (\`verify.ci_covers: false\`: some of these commands do not run in CI). It replaces any \`verify.dev_tests\` set."
       elif [ -n "$_ck" ]; then
-        _talos_pv VERIFY_COMMANDS "none: CI is the full run (merge.required_checks)"
+        local _coverage="CI is the full run"
+        [ "$(cfg verify.ci_scope)" != changed ] || _coverage="PR CI runs selected tests; the merge queue runs the full suite"
+        _talos_pv VERIFY_COMMANDS "none: $_coverage (merge.required_checks)"
         _talos_pv DEV_TESTS_LINE ""
-        _talos_pv FINAL_VERIFY_LINE "Final verification: Tests: files only — CI is the full run (merge.required_checks). Before the final push run only the spec's \`Tests:\` files (through \`verify.targeted_commands\` where that applies) and each guard test by its file; run neither the full \`verify\` list nor the \`verify.dev_tests\` set."$'\n'"$_g"
+        _talos_pv FINAL_VERIFY_LINE "Final verification: Tests: files only — $_coverage (merge.required_checks). Before the final push run only the spec's \`Tests:\` files (through \`verify.targeted_commands\` where that applies) and each guard test by its file; run neither the full \`verify\` list nor the \`verify.dev_tests\` set."$'\n'"$_g"
       else
         _talos_pv VERIFY_COMMANDS "${_v:-none}"
         _talos_pv FINAL_VERIFY_LINE ""
@@ -6706,7 +6783,7 @@ post-approval stamps the head SHA you verified (the PR head, not a stale checkou
         if [ "$_v" = parallel ]; then
           _talos_pf QA_RULE "$_tpl/_qa-ci-parallel.md"
           _r="$(cfg ci.known_flakes | paste -sd, - | sed 's/,/, /g')"
-          _talos_pv QA_CI_STEP "CI wait, after every local check above is done (CI has been running the full suite since the PR was marked ready): one bounded foreground command, run once.
+          _talos_pv QA_CI_STEP "CI wait, after every local check above is done: one bounded foreground command, run once.
   bash $SCRIPT_DIR/pipeline-vcs.sh pr-checks-required ${_pr}${_cb:+ --wait $_cb}
 Exit 0: every required check is green. Any other exit is a FAIL (a red job: name it; still pending at the budget: fail closed). Do not wait on CI earlier.
 Put a \`CI per-job results\` table in the verdict, read from \`bash $SCRIPT_DIR/pipeline-vcs.sh pr-checks ${_pr}\`: job, result, and a known flake named as one${_r:+ (known flakes: $_r)}.
@@ -6870,6 +6947,10 @@ _talos_prompt_finish() {
     [ -L "$_r/.talos" ] || { rm -f "$_v" 2>/dev/null; [ ! -e "$_v" ] && [ ! -L "$_v" ]; } \
       || { rm -f "${_pf:?}"; _talos_stop scratch-unavailable; }
   fi
+  if [ -n "$_judge_sha" ] && ! _talos_judge_start; then
+    rm -f "${_pf:?}"
+    _talos_stop scratch-unavailable
+  fi
   # #550: the dispatch marker. Rendering the prompt is the one step both the
   # playbook and `talos.sh run` take for every dispatched stage; the status line
   # reads the event to show the stage as running. Best effort, silent.
@@ -6877,14 +6958,6 @@ _talos_prompt_finish() {
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" stage_start "$_role" "$_issue" ${_pr:+--pr "$_pr"} >/dev/null 2>&1 || :
   # #873: the issue's display-only stage marker moves with the stage (opt-in).
   _talos_stage_label "$_role" "$_issue"
-  # #661: the stage start, so post-approval can refuse a review body older than it.
-  case "$_role" in
-    reviewer | security)
-      _ss_dir="$(_talos_state_dir 2>/dev/null)/stage-start"
-      if [ -n "$_pr" ]; then _ss_key="pr$_pr"; else _ss_key="issue$_issue"; fi
-      { mkdir -p "$_ss_dir" && date +%s > "$_ss_dir/$_role-$_ss_key"; } 2>/dev/null || :
-      ;;
-  esac
   _talos_emit prompt_file "$_pf"
   _talos_flush
 }
@@ -7772,7 +7845,7 @@ _talos_done() {
   # verdict (qa, reviewer, security, adversarial) or refuses the completion.
   _obs_reason=""
   _obs_section=""
-  if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ]; then
+  if [ -z "${TALOS_DISPATCH_ID:-}" ] && [ -f "$SCRIPT_DIR/pipeline-observers.sh" ]; then
     _obs_out="$(bash "$SCRIPT_DIR/pipeline-observers.sh" finish "$_role" "$_n" \
       ${_pr:+--pr "$_pr"} --verdict "$_v" 2>/dev/null)"
     while IFS= read -r _obs_line; do
@@ -7874,7 +7947,7 @@ EOF
     _talos_warn model-invalid "issue=$_n"
     _model=""
   fi
-  _talos_post_stage "$_role" "$_role" "$_n" ${_pr:+--pr "$_pr"} ${_sha:+--sha "$_sha"} ${_v:+--verdict "$_v"} \
+  TALOS_QA_CI_PENDING="$_cip" _talos_post_stage "$_role" "$_role" "$_n" ${_pr:+--pr "$_pr"} ${_sha:+--sha "$_sha"} ${_v:+--verdict "$_v"} \
     --summary-file "$_sum" ${_tok:+--tokens "$_tok"} ${_tu:+--tool-uses "$_tu"} ${_dur:+--duration-s "$_dur"} \
     ${_model:+--model "$_model"} < /dev/null
   # The spend block follows a role relay only: no new tokens after a lifecycle event.
@@ -9663,7 +9736,8 @@ _talos_run_continue() {
     _talos_emit stop "reason=scripts-missing"
     _talos_end 1
   fi
-  _talos_flush
+  # An empty pass has no records to sanitize or print before the next image.
+  [ ! -s "$_TALOS_OUT" ] || _talos_flush
   # #1491: the ci-pending marks live in the scratch directory the hooks remove.
   local _f _cip_prs=""
   for _f in "${_CFG_CACHE_DIR:-/nonexistent}"/qa-ci-pending.*; do
@@ -9925,7 +9999,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # an earlier-registered hook removes, releases the run's own leases (every
   # exit path), and then renders the map.
   _TALOS_EXIT_HOOKS=("_talos_run_end_hook" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
-  local _dispatched=0
   . "$SCRIPT_DIR/pipeline-contract.sh"
 
   # PR_DRAFT, once: every prompt under it takes --draft, and the developer
@@ -10043,10 +10116,8 @@ for ent in data.values():
     else
       _act="$(bash "$SCRIPT_DIR"/talos.sh next 2>/dev/null)"
     fi
-    _rc=$?
     case "$_act" in
       "action=dispatch stage="*" issue="*) : ;;
-      "action=dispatch stage="*" pr="*" issue="*) : ;;
       "action=merge pr="*" issue="*) : ;;
       "action=ask-owner"*)
         _talos_emit stop "$_act"; _talos_end ;;
@@ -10074,7 +10145,7 @@ for ent in data.values():
           [ "$_next_issue" = "$_inflight_list" ] && _inflight_list=""
           _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "$_next_issue" 2>/dev/null)"
           case "$_act" in
-            "action=dispatch stage="*" issue="*|"action=dispatch stage="*" pr="*" issue="*|"action=merge pr="*" issue="*)
+            "action=dispatch stage="*" issue="*|"action=merge pr="*" issue="*)
               break ;;
             "action=wait reason=rate-limited"*)
               if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue 2; fi
@@ -10491,6 +10562,9 @@ Closed again: ${_list:-none}"
 # second-dispatch flag: 1 when this call already re-dispatched an environment
 # block once, so the retry is at most one per stage.
 _talos_run_dispatch() {
+  # One identity per invocation, including nested retries. Function scope
+  # restores the outer receipt when a fix round or retry returns.
+  local -x TALOS_DISPATCH_ID="${_RUN_SINCE}-$$-${_iter:-0}-$RANDOM-$RANDOM"
   local _a="$1" _shape="${2:-}" _prior="${3:-}" _env_retry="${4:-0}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0 _pq
   _role="$(sed -n 's/.*stage=\([a-z-]*\).*/\1/p' <<<"$_a")"
   _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_a")"
@@ -10566,9 +10640,13 @@ _talos_run_dispatch() {
     _pargs+=(--worktree "$_qawt")
   fi
   # #1183: a stage that judges the PR takes its profile from the base, never from
-  # the checkout. A clamped QA's `qa-run` runs in there too.
+  # the checkout. Pin before that step: it also runs a clamped QA's `qa-run`.
+  local -x TALOS_DISPATCH_SHA=""
   case "$_role" in
-    reviewer | security | adversarial | qa) _talos_run_pin_profile "$_role" "$_pr" "$_n" "$_qawt" ;;
+    reviewer | security | adversarial | qa)
+      _talos_pr_head "$_pr" sha
+      TALOS_DISPATCH_SHA="$_OUT"
+      _talos_run_pin_profile "$_role" "$_pr" "$_n" "$_qawt" ;;
   esac
   [ -z "$_qrc" ] || _pargs+=(--qa-run-rc "$_qrc")
   # #1111: the developer runs there too, and its prompt says so.
@@ -11113,11 +11191,15 @@ _talos_run_approval_fresh() {
   local _l=""
   _talos_cap _vcs view-pr "$2"
   [ "$_RC" -ne 0 ] || _l="$(_talos_labels "$_OUT" 2>/dev/null)"
-  _talos_has "$_l" "$(_talos_label_of "$1")" || return 1
+  _talos_approval_labels_fresh "$1" "$2" "$_l"
+}
+
+_talos_approval_labels_fresh() {
+  _talos_has "$3" "$(_talos_label_of "$1")" || return 1
   _talos_cap _vcs check-approval-sha "$2" --stale-list
   # Exit 1 is both "stale approvals" (the stale lines) and a failed read.
   [ "$_RC" -ne 0 ] || return 0
-  grep -q '^stale role=' <<<"$_OUT" && ! grep -q "^stale role=$1 " <<<"$_OUT"
+  [ "$_RC" -eq 1 ] && grep -q '^stale role=' <<<"$_OUT" && ! grep -q "^stale role=$1 " <<<"$_OUT"
 }
 
 # _talos_run_pr_branch <pr> <issue> (#1220): the developer works in the driver's
@@ -12080,7 +12162,7 @@ for p in json.loads(sys.stdin.read()).get("prs") or []:
 # the next pass's existing merge arm runs (the gate reads ci_runs before the
 # write that deletes the head branch).
 _talos_run_draft_complete() {
-  local _pr="$1" _n="$2" _r _l _fresh
+  local _pr="$1" _n="$2" _l
   # #1374: ready-pr starts CI, so the budget is judged before it.
   _talos_run_test_budget "$_pr" "$_n" || return 0
   # The write is leased first: a held lease or an unavailable ledger/lock ends
@@ -12108,31 +12190,22 @@ _talos_run_draft_complete() {
     _talos_lease_release "$_n"
     return 0
   fi
-  # A fresh qa:pass (#689): a local QA recovery posts it at the head before the
-  # restart, so QA has nothing left to do here -- the same freshness read as
-  # _talos_run_repeat_check (label present, and the stale list not naming qa;
-  # a failed read is not fresh, QA runs).
-  _fresh=0
-  _talos_cap _vcs view-pr "$_pr"
-  _l=""
-  [ "$_RC" -ne 0 ] || _l="$(_talos_labels "$_OUT" 2>/dev/null)"
-  if _talos_has "$_l" "$(_talos_label_of qa)"; then
-    _talos_cap _vcs check-approval-sha "$_pr" --stale-list
-    if [ "$_RC" -eq 0 ]; then _fresh=1
-    elif grep -q '^stale role=' <<<"$_OUT" && ! grep -q '^stale role=qa ' <<<"$_OUT"; then _fresh=1
-    fi
-  fi
-  if [ "$_fresh" -eq 1 ]; then
-    _talos_collect_drop
+  # An omitted stage never runs. Missing labels cannot skip conditional QA;
+  # for unconditional QA an unreadable stamp means verify again, as before.
+  _talos_collect_drop
+  if ! _talos_stage_in_flow qa; then
     _talos_lease_release "$_n"
     return 0
   fi
-  # QA is the stage the resolver skips inside the draft window; the
-  # continuation checks the role itself, with the cfg idiom next's issue-side
-  # routing uses. qa off: no dispatch, back to the loop.
-  case "$(cfg roles.qa | tr '[:upper:]' '[:lower:]')" in
-    false) _talos_lease_release "$_n"; return 0 ;;
-  esac
+  _talos_cap _vcs view-pr "$_pr"
+  if [ "$_RC" -ne 0 ] || ! _l="$(_talos_labels "$_OUT" 2>/dev/null)"; then
+    case "$_TALOS_FLOW" in *"when=qa="*) _talos_stop state-unavailable ;; esac
+    _l=""
+  fi
+  if ! _talos_role_enabled qa "$_pr" "$_l" || _talos_approval_labels_fresh qa "$_pr" "$_l"; then
+    _talos_lease_release "$_n"
+    return 0
+  fi
   # A conflict with the base is synced mechanically before CI or QA is asked (#983).
   _talos_run_presync "$_pr" "$_n"
   # The CI wait, in code (#991): qa_mode ci only, and not under ci.parallel_with_qa.

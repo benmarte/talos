@@ -6810,7 +6810,7 @@ _gh_attach_prepare() {
 
 _gh_attach_files() {
   local _af_pr="$1" _af_sha _af_sha8 _af_root _af_i=0
-  local _af_f _af_name _af_path _af_old _af_pl _af_manifest
+  local _af_f _af_name _af_old _af_pl _af_manifest
   shift
   if [ "$DRY_RUN" = "true" ]; then
     echo "[dry-run] GET $_GH_API/pulls/$_af_pr (.head.sha); GET $_GH_API/git/ref/heads/$_TALOS_EVIDENCE_BRANCH, else POST $_GH_API/git/refs from the default branch; for each file PUT $_GH_API/contents/pr-$_af_pr/<sha8>/<name> (branch $_TALOS_EVIDENCE_BRANCH, body from a file); then upsert-pr-comment's calls for <!-- talos:qa-evidence -->"
@@ -14626,6 +14626,57 @@ sys.exit(11 if all(quiet(l) for l in rest + summary) else 0)
 # qa.unverifiable: `fail` or, for every other value, the default `note`.
 _qa_unverifiable() { if [ "$(cfg qa.unverifiable)" = fail ]; then echo fail; else echo note; fi; }
 
+# The prompt publishes one atomic receipt per judging role and PR. A `run`
+# carries its original ID and SHA through the runner: a superseding dispatch,
+# a different checkout with no receipt, or a stripped runner environment must
+# never silently turn the call into a manual approval. Inline prompts have no
+# runner ID. Only a standalone call with no dispatch may use the live head.
+_vcs_judgment() {
+  local _pr="$1" _role="$2" _sd _path _record _pattern
+  _judged_start=""; _judged_sha=""
+  if [ "${TALOS_ROLE:-$_role}" != "$_role" ] || [ "${TALOS_PR:-$_pr}" != "$_pr" ]; then
+    echo "pipeline-vcs: $VERB: $_role on PR #$_pr does not match the dispatched stage" >&2
+    return 1
+  fi
+  [ "$_role" != docs ] || return 0  # docs commits and pushes before stamping
+  . "$SCRIPT_DIR/pipeline-paths.sh"
+  _sd="$(_talos_state_dir 2>/dev/null)" || _sd=""
+  _path="$_sd/stage-start/$_role-pr$_pr"
+  if [ -z "$_sd" ] || { [ ! -e "$_path" ] && [ ! -L "$_path" ]; }; then
+    [ -z "${TALOS_ROLE:-}${TALOS_RUN_STARTED:-}${TALOS_DISPATCH_ID:-}${TALOS_DISPATCH_SHA:-}${TALOS_PR:-}" ] && return 0
+  elif [ ! -L "$_sd/stage-start" ] && [ -f "$_path" ] && [ ! -L "$_path" ] && _record="$(cat "$_path")"; then
+    _pattern='^([0-9]+) ([0-9a-f]{40}) ([0-9-]{1,80})$'
+    if [[ "$_record" =~ $_pattern ]]; then
+      _judged_start="${BASH_REMATCH[1]}"
+      _judged_sha="${BASH_REMATCH[2]}"
+      if [ "${BASH_REMATCH[3]}" = "${TALOS_DISPATCH_ID:--}" ] \
+        && { [ -z "${TALOS_DISPATCH_ID:-}${TALOS_DISPATCH_SHA:-}" ] || [ "${TALOS_DISPATCH_SHA:-}" = "$_judged_sha" ]; }; then
+        return 0
+      fi
+    fi
+  fi
+  echo "pipeline-vcs: $VERB: missing or mismatched $_role dispatch snapshot for PR #$_pr; dispatch again" >&2
+  return 1
+}
+
+# The provider read validates the dispatch revision; it never replaces it.
+_vcs_judged_head() {
+  local _live
+  _live="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head "$1" ${REPO:+--repo "$REPO"} 2>/dev/null)" || {
+    echo "pipeline-vcs: $VERB: could not resolve head SHA for PR #$1" >&2
+    return 1
+  }
+  if [[ ! "$_live" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "pipeline-vcs: $VERB: invalid SHA from pr-head: SHA must be 40 hex chars, got ${#_live}: '$_live'" >&2
+    return 1
+  fi
+  if [ -n "$_judged_sha" ] && [ "$_live" != "$_judged_sha" ]; then
+    echo "pipeline-vcs: $VERB: PR #$1 head moved since dispatch ($_judged_sha -> $_live); dispatch again" >&2
+    return 1
+  fi
+  printf '%s' "${_judged_sha:-$_live}"
+}
+
 # ── post-approval: atomic marker-post + label (#146) ─────────────────────────
 # github, github-api and azure (and gitlab, #736). For other providers, exit 1.
 #
@@ -14750,6 +14801,10 @@ if [ "$VERB" = "post-approval" ]; then
     exit 1
   fi
 
+  # Recovery can only restore an existing marker at the current head.
+  _judged_sha=""
+  [ "$_pa_recover" -eq 1 ] || _vcs_judgment "$_pa_n" "$_pa_role" || exit 1
+
   # (#661) reviewer and security approvals carry their review: a bare marker, or
   # a body file left over from an earlier run, would stamp the gate over no
   # review or another PR's. Not --recover-only (it posts nothing), not qa/docs.
@@ -14762,23 +14817,10 @@ if [ "$VERB" = "post-approval" ]; then
       echo "pipeline-vcs: post-approval: --body-file '$_pa_body_arg' is empty; the $_pa_role review text is required" >&2
       exit 1
     fi
-    # Stage start: epoch seconds that `talos.sh prompt` wrote to
-    # <state>/stage-start/<role>-pr<PR> (or -issue<N>). None recorded (manual
-    # use): no staleness check.
-    . "$SCRIPT_DIR/pipeline-paths.sh"
-    _pa_start=""
-    _pa_sd="$(_talos_state_dir 2>/dev/null)" || _pa_sd=""
-    if [ -n "$_pa_sd" ]; then
-      for _pa_sf in "$_pa_sd/stage-start/${_pa_role}-pr${_pa_n}" "$_pa_sd/stage-start/${_pa_role}-issue${_pa_issue:-0}"; do
-        [ -f "$_pa_sf" ] || continue
-        _pa_start="$(tr -dc '0-9' < "$_pa_sf")"
-        [ -n "$_pa_start" ] && break
-      done
-    fi
     # A stdin body is fresh by construction (#699).
-    if [ -n "$_pa_start" ] && [ "$_pa_body_stdin" -eq 0 ]; then
+    if [ -n "$_judged_start" ] && [ "$_pa_body_stdin" -eq 0 ]; then
       _pa_mtime="$(python3 -I -c 'import os,sys; print(int(os.path.getmtime(sys.argv[1])))' "$_pa_body_file")" || _pa_mtime=""
-      if [ -z "$_pa_mtime" ] || [ "$_pa_mtime" -lt "$_pa_start" ]; then
+      if [ -z "$_pa_mtime" ] || [ "$_pa_mtime" -lt "$_judged_start" ]; then
         echo "pipeline-vcs: post-approval: --body-file '$_pa_body_file' is stale (older than this $_pa_role stage's start); write a fresh review for this PR" >&2
         exit 1
       fi
@@ -14872,29 +14914,7 @@ if [ "$VERB" = "post-approval" ]; then
     return 1
   }
 
-  # Fetch head SHA from the PR head -- not from the local worktree.
-  # git rev-parse HEAD returns the agent's checkout, which may differ from the
-  # PR head after a push or rebase (#85). Same call as pr-head verb.
-  # Use 2>/dev/null so that any future warning on stderr does not corrupt the
-  # SHA variable; exit status alone signals failure.
-  _pa_sha="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head "$_pa_n" \
-    ${REPO:+--repo "$REPO"} 2>/dev/null)" || {
-    echo "pipeline-vcs: post-approval: could not resolve head SHA for PR #$_pa_n" >&2
-    exit 1
-  }
-  # Validate SHA: must be exactly 40 lowercase hex characters before it enters
-  # the marker. An internally derived value can still be wrong if the provider
-  # API returns unexpected data (PR #68 discipline).
-  case "$_pa_sha" in
-    *[!0-9a-f]*|"")
-      echo "pipeline-vcs: post-approval: invalid SHA from pr-head: '$_pa_sha'" >&2
-      exit 1
-      ;;
-  esac
-  if [ "${#_pa_sha}" -ne 40 ]; then
-    echo "pipeline-vcs: post-approval: SHA must be 40 hex chars, got ${#_pa_sha}: '$_pa_sha'" >&2
-    exit 1
-  fi
+  _pa_sha="$(_vcs_judged_head "$_pa_n")" || exit 1
 
   # (#836) CI in parallel with QA: the qa approval needs a green required CI at
   # this head. In every other mode, and for docs, a required check that is red at
@@ -15164,15 +15184,8 @@ if [ "$VERB" = "post-verdict" ]; then
     exit 0
   fi
 
-  # The marker SHA is the PR head, as post-approval reads it.
-  _pv_sha="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head "$_pv_n" ${REPO:+--repo "$REPO"} 2>/dev/null)" || {
-    echo "pipeline-vcs: post-verdict: could not resolve head SHA for PR #$_pv_n" >&2
-    exit 1
-  }
-  case "$_pv_sha" in
-    *[!0-9a-f]* | "") echo "pipeline-vcs: post-verdict: invalid SHA from pr-head: '$_pv_sha'" >&2; exit 1 ;;
-  esac
-  [ "${#_pv_sha}" -eq 40 ] || { echo "pipeline-vcs: post-verdict: SHA must be 40 hex chars, got ${#_pv_sha}: '$_pv_sha'" >&2; exit 1; }
+  _vcs_judgment "$_pv_n" "$_pv_role" || exit 1
+  _pv_sha="$(_vcs_judged_head "$_pv_n")" || exit 1
 
   # Render first (#1109): the marker's digest is taken over the rendered comment.
   _pv_tpl="$(cfg comments.templates_dir 2>/dev/null)/qa-verdict.md"

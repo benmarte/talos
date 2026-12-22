@@ -137,4 +137,21 @@ printf 2 > "$STUB_DIR/check-approval-sha.rc"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
 assert_eq "1" "$(qa_count)" "AC5 any other failure of the read dispatches QA"
 
+for flow in '{"stages":["developer","docs"]}' '{"stage_when":{"qa":["labels:needs-qa"]}}'; do
+  fixture '{"name":"docs:done"}'
+  python3 -I -c 'import json,sys
+path, flow = sys.argv[1:]
+with open(path) as f:
+    cfg = json.load(f)
+cfg["pipeline"] = json.loads(flow)
+with open(path, "w") as f:
+    json.dump(cfg, f)' "$PIPELINE_CONFIG" "$flow"
+  TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
+  assert_contains "$(journal)" "vcs ready-pr 12" "ready transition still runs for $flow"
+  assert_eq "0|0|0" "$(qa_count)|$(journal | grep -c pr-checks-required)|$(lease_lines)" "no QA, CI wait or retained lease when flow excludes QA: $flow"
+done
+printf 1 > "$STUB_DIR/view-pr.12.rc"
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
+assert_contains "$OUT" "stop reason=state-unavailable" "unreadable labels cannot waive conditional QA"
+
 finish

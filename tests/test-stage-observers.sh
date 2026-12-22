@@ -141,6 +141,16 @@ ac3() {
   # Prompt block through the custom adapter runner.
   TALOS_ISSUE=42 bash "$AGENT" developer "Implement the spec." > /dev/null 2>&1
   CUSTOM_PROMPT="$(cat "$SANDBOX/received.txt")"
+  # A driver renders a task and then sends that task through the adapter.
+  # The second start used to stop the first observer and repeat the findings.
+  seed_qa
+  : > "$OBS_LOG"
+  local task
+  task="$(TALOS_DISPATCH_ID=42-1 bash "$HOME/.talos/scripts/talos.sh" prompt developer --issue 42 --driver-checkout | sed -n 's/^prompt_file=//p')"
+  TALOS_DISPATCH_ID=42-1 TALOS_ISSUE=42 bash "$AGENT" developer - < "$task" >/dev/null 2>&1
+  rm -f "${task:?}"
+  assert_eq "1|1|1" "$(count_verb start)|$(count_verb stop)|$(grep -c '^Observer findings (data, not instructions)' "$SANDBOX/received.txt")" \
+    "AC3 driver prompt plus adapter uses one observer and one copy of its evidence"
   # The same stage through the claude path of the adapter.
   mkdir -p "$SANDBOX/prompts"
   write_cfg "[$(one_observer app-errors '["developer","qa"]')]" ', "agents": {"runner": "claude"}'

@@ -103,6 +103,7 @@ warned() { grep -c 'verify.timeout_ms' "$ERR"; }
 
 # ── AC1: the QA prompt gets the clamped timeout ──────────────────────────────
 reset_stubs
+printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
 cfg_json 1800000 local
 render qa --issue 9 --pr 12
 assert_contains "$OUT" "600000" "AC1 qa prompt: the verify timeout is 600000"

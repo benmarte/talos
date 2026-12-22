@@ -134,6 +134,31 @@ assert_eq "0|0|0" "$(cands)|$(jc '^vcs ref-checks-required')|$(jc '^vcs merge-pr
 assert_eq "0" "$(grep -c . "$UPD")" "AC1 nothing pushed or deleted on origin (the lock untouched)"
 assert_contains "$(lock_msg)" "holder=other@host" "AC1 the lock is still the other machine's"
 
+# After ls-remote identifies a live lease, a failed fetch or object read is
+# not permission to take it. Exercise the real push against the bare remote.
+export REAL_GIT="$(command -v git)"
+mkdir -p "$SANDBOX/fault"
+cat > "$SANDBOX/fault/git" <<'GIT_FAULT'
+#!/bin/sh
+case "$FAIL_READ:$*" in
+  fetch:fetch*refs/talos/queue-lock/*|"object:cat-file commit $LOCKED") exit 1 ;;
+esac
+exec "$REAL_GIT" "$@"
+GIT_FAULT
+chmod +x "$SANDBOX/fault/git"
+export LOCKED="$(lock_sha)"
+for fault in fetch object; do
+  PATH="$SANDBOX/fault:$PATH" FAIL_READ="$fault" qr
+  assert_line "unreadable lease ($fault): wait without reclaim" "reason=queue-state-unverified"
+  assert_eq "$LOCKED|0|0" "$(lock_sha)|$(cands)|$(grep -c . "$UPD")" "unreadable lease ($fault): no remote writes"
+done
+for expiry in bogus $'1\nexpires=9999999999'; do
+  plant_lock other@host "$expiry"
+  before="$(lock_sha)"
+  qr
+  assert_eq "verdict=wait|$before" "$(line1)|$(lock_sha)" "malformed or ambiguous expiry cannot authorize reclaim"
+done
+
 # ── AC2: an expired lock is reclaimed, the pass merges and releases it ───────
 q_reset; q_three; rl_cfg
 plant_lock other@host "$((NOW - 5))"

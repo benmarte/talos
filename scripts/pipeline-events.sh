@@ -1248,6 +1248,13 @@ firsts = {g: {} for g in GATES}
 for rec in records:
     role = rec.get("role")
     if role in GATES and rec.get("event") == role and rec.get("verdict") in PASSES + BLOCKS:
+        # A wait has a real token cost, but is neither a review nor a defect.
+        # Older events only carry the marker in the verdict line.
+        if role == "qa" and rec["verdict"] == "FAIL":
+            summary = rec.get("summary")
+            if rec.get("reason") == "ci-pending" or (
+                    isinstance(summary, str) and re.match(r"^\s*FAIL:\s+ci-pending(?:\s|$)", summary)):
+                continue
         issue, blocked, inside = issue_no(rec.get("issue")), rec.get("verdict") in BLOCKS, in_window(rec)
         if issue is not None:
             firsts[role].setdefault(issue, (blocked, inside))

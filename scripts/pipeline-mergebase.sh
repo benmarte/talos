@@ -406,12 +406,19 @@ if ! git fetch -q origin "$HEAD_REF" "$BASE_BRANCH" 2>/dev/null; then
   echo "pipeline-mergebase: git fetch origin $HEAD_REF $BASE_BRANCH failed" >&2
   exit 1
 fi
-if ! git rev-parse -q --verify "origin/$HEAD_REF" >/dev/null 2>&1; then
+if ! _MB_HEAD="$(git rev-parse -q --verify "refs/remotes/origin/$HEAD_REF" 2>/dev/null)"; then
   echo "pipeline-mergebase: origin/$HEAD_REF does not resolve after fetch" >&2
   exit 1
 fi
-if ! git rev-parse -q --verify "origin/$BASE_BRANCH" >/dev/null 2>&1; then
+if ! _MB_BASE="$(git rev-parse -q --verify "refs/remotes/origin/$BASE_BRANCH" 2>/dev/null)"; then
   echo "pipeline-mergebase: origin/$BASE_BRANCH does not resolve after fetch" >&2
+  exit 1
+fi
+
+# Queue sync must start at the tested revision, not a push that arrived
+# between the provider read and fetch. Keep both object IDs fixed throughout.
+if [ "${TALOS_SYNC_HEAD-$_MB_HEAD}" != "$_MB_HEAD" ] || [ "${TALOS_SYNC_BASE-$_MB_BASE}" != "$_MB_BASE" ]; then
+  echo "pipeline-mergebase: queue head or base moved before sync" >&2
   exit 1
 fi
 
@@ -604,13 +611,13 @@ if [ -z "$_MB_TMPDIR" ]; then
 fi
 
 if ! with_lock "$_MB_LOCK_RESOURCE" 10 -- \
-    git worktree add -q --detach "$_MB_TMPDIR" "origin/$HEAD_REF" >/dev/null 2>&1; then
+    git worktree add -q --detach "$_MB_TMPDIR" "$_MB_HEAD" >/dev/null 2>&1; then
   echo "pipeline-mergebase: could not create temp worktree for origin/$HEAD_REF" >&2
   exit 1
 fi
 
 git -C "$_MB_TMPDIR" -c user.email=talos@local -c user.name=talos-mergebase \
-  merge --no-commit --no-ff "origin/$BASE_BRANCH" >/dev/null 2>&1
+  merge --no-commit --no-ff "$_MB_BASE" >/dev/null 2>&1
 _MB_MERGE_RC=$?
 
 if [ "$_MB_MERGE_RC" -gt 1 ]; then
@@ -738,7 +745,8 @@ if ! git -C "$_MB_TMPDIR" -c user.email=talos@local -c user.name=talos-mergebase
   exit 1
 fi
 
-if ! git -C "$_MB_TMPDIR" push -q origin "HEAD:refs/heads/$HEAD_REF"; then
+if ! git -C "$_MB_TMPDIR" merge-base --is-ancestor "$_MB_HEAD" HEAD ||
+   ! git -C "$_MB_TMPDIR" push -q "--force-with-lease=refs/heads/$HEAD_REF:$_MB_HEAD" origin "HEAD:refs/heads/$HEAD_REF"; then
   echo "pipeline-mergebase: push to $HEAD_REF failed" >&2
   exit 1
 fi

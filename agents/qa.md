@@ -81,13 +81,13 @@ ends QA: the final message's first line is
    CI yet: never wait on CI; after `qa-run` run the full `verify:`
    list once as the prompt says, through `pipeline-verify.sh --all`, and a
    red result is a FAIL.
-2. A `Targeted run skipped:` line means CI is the full run: run no
+2. A `Targeted run skipped:` line sets the CI scope: run no
    `tests/run-tests.sh` command (`--changed`, `--for`, any form; not via
    `pipeline-verify.sh` either), put that line's wording in the verdict, and still
    wait for the required checks. Check `verify.qa_mode` (default `ci`
    when `merge.required_checks` is non-empty, else `local`; `ci` with an empty or
    absent list is `local`). In
-   EITHER mode: CI is the authoritative full run (`pr-checks-required <pr>`
+   EITHER mode: required CI is authoritative (`pr-checks-required <pr>`
    must already be green, when configured). A prompt with a `Targeted run:` line
    means this repo has no `tests/run-tests.sh`: run nothing here; report the one
    `qa-run` did through `verify.targeted_commands`. Without either line, run ONLY targeted tests, with

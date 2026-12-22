@@ -28,6 +28,7 @@ export TALOS_RETRY_SLEEP_SCALE=0
 # Hermetic: an operator env such as PIPELINE_REPO maps onto vcs.repo and leaks into
 # rendered prompts (a stub PR URL), so the goldens must never see it.
 unset PIPELINE_REPO
+export STUB_PR_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 # The sandbox repo has Talos's runner, so the qa prompt is the one the goldens pin.
 mkdir -p "$SANDBOX/tests"
 : > "$SANDBOX/tests/run-tests.sh"
@@ -69,7 +70,7 @@ rm -rf "${GATE_TREE:?}"
 mkdir -p "$GATE_TREE"
 cp -R "$TALOS_ROOT/scripts" "$GATE_TREE/scripts"
 cp -R "$TALOS_ROOT/templates" "$GATE_TREE/templates"
-printf '#!/usr/bin/env bash\n[ "${1:-}" = pr-is-draft ] || exit 0\nprintf "%%s" "${GATE_PRD_OUT:-}"\nexit "${GATE_PRD_RC:-2}"\n' > "$GATE_TREE/scripts/pipeline-vcs.sh"
+stub_prompt_vcs "$GATE_TREE/scripts/pipeline-vcs.sh"
 
 # The golden prompt cases: NAME | config | args. Every role in every shape it
 # supports (first, fix-round, restamp, pre-ci), under the configs that change its text.

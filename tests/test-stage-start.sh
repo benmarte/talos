@@ -10,6 +10,7 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
 use_stubs
+export STUB_PR_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 HOOKS="$TALOS_ROOT/scripts/pipeline-hooks.sh"
 EVENTS="$TALOS_ROOT/scripts/pipeline-events.sh"
@@ -59,6 +60,27 @@ assert_eq "2" "$RC" "no arguments is a usage error"
 bash "$HOOKS" stage_start 'dev;rm' 5 >/dev/null 2>&1; RC=$?
 assert_eq "2" "$RC" "a role that is not [a-z-] is a usage error"
 assert_eq "3" "$(lines)" "usage errors append nothing"
+
+# A wait and a later decision on the same PR can be attributed without
+# relying on adjacent lines, even if another attempt finishes in between.
+rm -f "$LOG"
+(
+  export PIPELINE_RUN_ID=run-21 TALOS_DISPATCH_ID=21-1 TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  bash "$HOOKS" stage_start qa 5 --pr 7
+  TALOS_DISPATCH_ID=21-2 bash "$HOOKS" post_stage stage_complete qa 5 --pr 7 --verdict PASS --tokens 42
+  bash "$HOOKS" post_stage stage_complete qa 5 --pr 7 --verdict PASS --tokens 17
+  TALOS_QA_CI_PENDING=1 bash "$HOOKS" post_stage qa qa 5 --pr 7 --verdict FAIL
+  bash "$HOOKS" run_end 'action=wait reason=ci-pending issue=5 pr=7'
+)
+joined="$(python3 -I -c '
+import json,sys
+events = [json.loads(line) for line in open(sys.argv[1])]
+assert all(e["run_id"] == "run-21" for e in events)
+start, other, complete, verdict, end = events
+assert start["input_sha"] == complete["sha"] == verdict["input_sha"] == "a"*40
+assert other["dispatch_id"] != start["dispatch_id"] == verdict["dispatch_id"]
+print(sum(e["tokens"] for e in events if e["event"] == "stage_complete" and e["dispatch_id"] == verdict["dispatch_id"]), verdict["reason"], end["reason"])' "$LOG")"
+assert_eq "17 ci-pending ci-pending" "$joined" "a wait is joined only to the matching runner attempt"
 
 # Reports ignore it: the cost figures do not change.
 rm -f "$LOG"

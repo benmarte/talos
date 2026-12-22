@@ -202,6 +202,8 @@ rm -f "$LOG"; : > "$GH_LOG"
 TALOS_ROLE= approve
 assert_eq "1" "$(notes)" "AC7 an empty TALOS_ROLE counts as no stage"
 rm -f "$LOG"; : > "$GH_LOG"
+mkdir -p .git/talos/stage-start
+printf '%s %s -\n' "$(date +%s)" "$STUB_SHA" > .git/talos/stage-start/qa-pr9
 TALOS_ROLE=qa approve; RC=$?
 assert_eq "0" "$RC" "AC7 post-approval still succeeds in a stage session"
 assert_eq "0" "$(notes)" "AC7 TALOS_ROLE set: none appended"

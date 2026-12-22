@@ -238,6 +238,22 @@ _hooks_timeout_s() { talos_pos_int "$(cfg hooks.timeout_s)" 30; }
 # _events_log_path and _events_path_leaves_common, the resolver of events.path
 # and its containment check, are pipeline-paths.sh's (sourced above).
 
+# Only driver-owned events have a dispatch identity. Keep the historical
+# payload shape for standalone callers and never forward arbitrary env text.
+_hooks_dispatch_context() {
+  TALOS_HOOK_RUN="" TALOS_HOOK_DISPATCH="" TALOS_HOOK_INPUT_SHA=""
+  if [[ "${PIPELINE_RUN_ID:-}" =~ ^[a-zA-Z0-9._:-]{1,100}$ ]]; then
+    TALOS_HOOK_RUN="$PIPELINE_RUN_ID"
+  fi
+  if [[ "${TALOS_DISPATCH_ID:-}" =~ ^[0-9-]{1,80}$ ]]; then
+    TALOS_HOOK_DISPATCH="$TALOS_DISPATCH_ID"
+    if [[ "${TALOS_DISPATCH_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
+      TALOS_HOOK_INPUT_SHA="$TALOS_DISPATCH_SHA"
+    fi
+  fi
+  export TALOS_HOOK_RUN TALOS_HOOK_DISPATCH TALOS_HOOK_INPUT_SHA
+}
+
 # _events_append <json_line> -- appends one JSON object, as a single line, to
 # the events log (see _events_log_path), when events.enabled (default true).
 # Best-effort only: any failure (disabled, unresolvable path, mkdir/write
@@ -592,6 +608,7 @@ post_stage() {
 
   # ── Build the stdin JSON via python3 json.dumps (never string-concat) ──────
   local stdin_json
+  _hooks_dispatch_context
   stdin_json="$(TALOS_HOOK_EVENT="$event" TALOS_HOOK_ROLE="$role" TALOS_HOOK_ISSUE="$issue" \
     TALOS_HOOK_PR="$pr" TALOS_HOOK_REPO="$repo" TALOS_HOOK_SHA="$sha" \
     TALOS_HOOK_VERDICT="$verdict" TALOS_HOOK_SUMMARY="$summary" TALOS_HOOK_DETAILS="$details" \
@@ -645,6 +662,16 @@ payload = {
     "tokens": _int_or_none(os.environ.get("TALOS_HOOK_TOKENS")),
     "tool_uses": _int_or_none(os.environ.get("TALOS_HOOK_TOOL_USES")),
 }
+if os.environ["TALOS_HOOK_RUN"]:
+    payload["run_id"] = os.environ["TALOS_HOOK_RUN"]
+if os.environ["TALOS_HOOK_DISPATCH"] and payload["event"] in ("stage_complete", payload["role"]):
+    payload["dispatch_id"] = os.environ["TALOS_HOOK_DISPATCH"]
+    if os.environ["TALOS_HOOK_INPUT_SHA"]:
+        payload["input_sha"] = os.environ["TALOS_HOOK_INPUT_SHA"]
+        if payload["event"] == "stage_complete":
+            payload["sha"] = payload["sha"] or payload["input_sha"]
+if payload["event"] == "qa" and payload["verdict"] == "FAIL" and os.environ.get("TALOS_QA_CI_PENDING") == "1":
+    payload["reason"] = "ci-pending"
 # #332: ci_runs only when supplied, so a payload without it is unchanged.
 _ci_runs = _int_or_none(os.environ.get("TALOS_HOOK_CI_RUNS"))
 if _ci_runs is not None:
@@ -701,14 +728,19 @@ stage_start() {
     case "${2:-}" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
     pr="$2"
   fi
+  _hooks_dispatch_context
   _events_append "$(TALOS_ST_STAGE="$role" TALOS_ST_ISSUE="$issue" TALOS_ST_PR="$pr" python3 -I -c '
 import datetime, json, os
 e = os.environ
-print(json.dumps({
+record = {
     "event": "stage_start", "role": "orchestrator", "stage": e["TALOS_ST_STAGE"],
     "issue": int(e["TALOS_ST_ISSUE"]), "pr": int(e["TALOS_ST_PR"]) if e["TALOS_ST_PR"] else None,
     "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-}))
+}
+for k, name in (("run_id", "TALOS_HOOK_RUN"), ("dispatch_id", "TALOS_HOOK_DISPATCH"), ("input_sha", "TALOS_HOOK_INPUT_SHA")):
+    if e[name]:
+        record[k] = e[name]
+print(json.dumps(record))
 ')"
   # #875: cache the issue's title for the project map, which makes no provider
   # call. Best effort: pipeline-meta.sh always exits 0 and a failed read is not
@@ -727,6 +759,7 @@ run_end() {
     case "${2:-}" in ''|*[!0-9]*) _hooks_usage; exit 2 ;; esac
     issue="$2"
   fi
+  _hooks_dispatch_context
   _events_append "$(TALOS_RE_LINE="$line" TALOS_RE_ISSUE="$issue" TALOS_RE_REPO="$(_talos_repo)" TALOS_RE_SCRIPTS="$SCRIPT_DIR" python3 -I -c '
 import datetime, json, os, sys
 e = os.environ
@@ -743,6 +776,7 @@ def text(k):
 issue = digits(words.get("issue")) or digits(e["TALOS_RE_ISSUE"])
 print(json.dumps({
     "event": "run_end", "role": "orchestrator", "stage": text("role"),
+    **({"run_id": e["TALOS_HOOK_RUN"]} if e["TALOS_HOOK_RUN"] else {}),
     "issue": issue, "pr": digits(words.get("pr")), "repo": e["TALOS_RE_REPO"] or None,
     "verdict": text("verdict"), "reason": text("reason"), "detail": text("detail"),
     "line": e["TALOS_RE_LINE"][:1024],

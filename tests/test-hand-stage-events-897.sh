@@ -94,6 +94,8 @@ done
 
 # ── AC4 ─────────────────────────────────────────────────────────────────────
 rm -f "$LOG"
+mkdir -p .git/talos/stage-start
+printf '%s %s -\n' "$(date +%s)" "$STUB_SHA" > .git/talos/stage-start/qa-pr12
 TALOS_ROLE=qa approve qa --issue 7 >/dev/null
 assert_eq "0" "$(count qa)" "AC4 TALOS_ROLE set: no role event"
 assert_eq "0" "$(count hand_note)" "AC4 TALOS_ROLE set: no hand_note, as before"

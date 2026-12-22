@@ -152,7 +152,8 @@ TREE="$SANDBOX/tree"
 mkdir -p "$TREE"
 cp -R "$TALOS_ROOT/scripts" "$TREE/scripts"
 cp -R "$TALOS_ROOT/templates" "$TREE/templates"
-printf '#!/usr/bin/env bash\n[ "${1:-}" = pr-is-draft ] || exit 0\nprintf ready\nexit 1\n' > "$TREE/scripts/pipeline-vcs.sh"
+export GATE_PRD_OUT=ready GATE_PRD_RC=1 STUB_PR_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+stub_prompt_vcs "$TREE/scripts/pipeline-vcs.sh"
 render_tree() { local o f; o="$(cd "$SANDBOX" && bash "$TREE/scripts/talos.sh" prompt qa --issue 9 --pr 12 --worktree "$SANDBOX/proj")"; f="${o#prompt_file=}"; if [ -f "$f" ]; then cat "$f"; rm -f "${f:?}"; else printf '%s\n' "$o"; fi; }
 printf '{"vcs":{"provider":"github"},"pr":{"draft":true},"verify":{"qa_mode":"ci","ci_wait_s":600},"merge":{"required_checks":["ci-complete"]}}' > "$SANDBOX/talos.pipeline.json"
 par="$(render_tree)"

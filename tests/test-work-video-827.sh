@@ -415,7 +415,7 @@ TREE="$SANDBOX/tree"
 mkdir -p "$TREE"
 cp -R "$TALOS_ROOT/scripts" "$TREE/scripts"
 cp -R "$TALOS_ROOT/templates" "$TREE/templates"
-printf '#!/usr/bin/env bash\n[ "${1:-}" = pr-is-draft ] || exit 0\nprintf "%%s" "${GATE_PRD_OUT:-}"\nexit "${GATE_PRD_RC:-2}"\n' > "$TREE/scripts/pipeline-vcs.sh"
+stub_prompt_vcs "$TREE/scripts/pipeline-vcs.sh"
 render_qa() {
   local pf
   bash "$1/scripts/talos.sh" prompt qa --issue 827 --pr 9 --worktree "$SANDBOX/wt" > "$P_OUT" 2> "$P_ERR"

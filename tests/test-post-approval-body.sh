@@ -58,7 +58,7 @@ done
 
 # AC4: stage start recorded now; the body is older, then refreshed.
 for r in reviewer security; do
-  printf '%s\n' "$(date +%s)" > "$STATE/stage-start/$r-pr9"
+  printf '%s %s -\n' "$(date +%s)" "$STUB_SHA" > "$STATE/stage-start/$r-pr9"
   printf 'old review\n' > "$SANDBOX/body.md"
   touch -t 202001010000 "$SANDBOX/body.md"
   run_pa "$r" --body-file "$SANDBOX/body.md"

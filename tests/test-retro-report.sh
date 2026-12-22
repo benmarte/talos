@@ -70,6 +70,8 @@ fixture() {
   ev "$NEW" security security 1 10 '{"verdict": "FINDINGS"}'
   ev "$NEW" security security 1 10 '{"verdict": "CLEAR"}'
   ev "$NEW" security security 2 11 '{"verdict": "CLEAR"}'
+  ev "$NEW" qa qa 1 10 '{"verdict":"FAIL", "reason":"ci-pending"}'
+  ev "$NEW" qa qa 1 10 '{"verdict":"FAIL", "summary":"FAIL: ci-pending build 11"}'
   ev "$NEW" qa qa 1 10 '{"verdict": "PASS"}'
   # a BLOCKED gate gave no review
   ev "$NEW" qa qa 2 11 '{"verdict": "BLOCKED"}'
@@ -95,6 +97,10 @@ assert_eq '{"value": 0.6667, "issues": [2]}' "$(jget 'd["gates"]["reviewer"]["fi
 assert_eq '[3, 1, 0.5, [1]]' "$(jget '[d["gates"]["security"][k]["value"] for k in ("reviews", "blocks", "first_pass_rate")] + [d["gates"]["security"]["first_pass_rate"]["issues"]]')" "AC1 security figures"
 assert_eq '[1, 0, 1.0]' "$(jget '[d["gates"]["qa"][k]["value"] for k in ("reviews", "blocks", "first_pass_rate")]')" "AC1 qa: BLOCKED is no review, no block is a real 0"
 assert_eq '[null, null, null]' "$(jget '[d["gates"]["adversarial"][k]["value"] for k in ("reviews", "blocks", "first_pass_rate")]')" "AC1 a gate with no verdict is null"
+ev "$NEW" qa qa 3 12 '{"verdict":"FAIL", "summary":"FAIL: ci-pending-logic is broken"}'
+retro --json
+assert_eq '[2, 1, 0.5]' "$(jget '[d["gates"]["qa"][k]["value"] for k in ("reviews", "blocks", "first_pass_rate")]')" "a defect mentioning ci-pending is still a block"
+fixture
 # the same log, the same counts as the scoreboard
 SB="$(TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$EVENTS" scoreboard --json 2>/dev/null)"
 assert_eq "2 2" "$(python3 -I -c 'import json, sys; r = json.loads(sys.argv[1])["rows"][0]; print(r["merged"], r["fix_rounds"])' "$SB")" "AC1 the scoreboard agrees"

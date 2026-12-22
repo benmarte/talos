@@ -184,6 +184,7 @@ vcs_fixture() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   base_cfg
   cp "$FIX/diff" "$STUB_DIR/diff-pr.77"
+  printf '%040d\n' 77 > "$STUB_DIR/pr-head.77"
   cp "$FIX/issue.json" "$STUB_DIR/view-issue.468"
   printf 'owner1\n' > "$STUB_DIR/current-user"
 }

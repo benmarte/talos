@@ -1333,6 +1333,8 @@ A `provider` exit is not counted as an attempt (`limits.max_fix_attempts`, `limi
 
 ### Every Claude pool out of quota
 
+The quota wait applies only if the attempt made no detected write. A write takes priority over a quota message: Talos refuses another attempt (exit 69), including a credits-to-plan retry. Inspect the working state before resuming. Automatic cooldowns distinguish named profiles from each other and from a bare runner; a manual runner mark still applies to all its profiles. The startup wait below remains repository-wide.
+
 When the claude chain ends on `provider` / `quota` and no other runner in it succeeds, the run waits instead of stopping (#1207). `pipeline-agent.sh` marks the runner that actually ran down in `providers.json` with reason `provider-quota` and makes its last stderr line `pipeline-agent: provider-quota-exhausted retry_after_s=<s>`; `talos.sh run` reads that line and ends with `stop action=wait reason=provider-quota retry_after_s=<s>` and exit 0. `done` does not run, so no `pipeline:blocked` label is written and no attempt is counted — the same shape as the rate-limited wait ([GitHub transport](#github-transport)). Both exhausted shapes are covered: a chain ending on a quota attempt (exit 69, formerly `provider-failed`) and the API-credits path with no chain, where the plan-login rerun is out of quota too (the attempt's own exit, formerly `dispatch-failed`). A non-quota 75 or 69 keeps the `provider-failed` stop above, and the `config-mutated` stop (78) is never a quota ending whatever it classified as.
 
 `<s>` is the seconds to the reset the quota message names: `resets <H|H:MM><am|pm>`, case-insensitive, read over the same last-20-lines window the classifier reads, taken as the next local occurrence of that clock time (tomorrow once it has passed today) and clamped to 1-86400. A message that names no reset, or names one that does not parse, gives 900. The `provider-quota` mark lives that long rather than `provider_down_s`, and its own expiry is what a later run reads.
@@ -2103,6 +2105,8 @@ By default every PR gets every enabled review role. `roles.required_when.<role>`
 
 ### Approvals bound to the head SHA
 
+Under `talos.sh run`, QA, reviewer, security and adversarial judgments are bound to the revision at dispatch, before verification and diff reads. If the PR moves, re-run the stage on its new head. A missing or superseded dispatch receipt cannot authorize a driver approval. Standalone manual posts do not prove what a human reviewed; do not overlap inline reviews of the same PR and role.
+
 An approval is a PR comment ending in `<!-- talos:approval sha=<40-hex head SHA> role=<role> -->` plus the role's label. `pipeline-vcs.sh post-approval <pr> <role> --body-file f [--issue n]` (`github`, `github-api` and `azure`) reads the head SHA itself, posts, labels and self-checks (`stamp ok`, or `stamp FAILED` and exit 1); it runs on `gitlab` too. `--body-file` is required for `reviewer` and `security` and optional for the other roles.
 
 For `reviewer` and `security`, `post-approval` refuses (exit 1, nothing posted) when:
@@ -2226,6 +2230,8 @@ With both set, a PR whose only conflicts are in files matching `merge.generated_
 Limits: the paths are plain globs (letters, digits and `._*?@+-/`); a path one side deleted is not resolvable; a conflict in any other file still leaves the PR out; and `pipeline-mergebase.sh --generated-list` prints the validated paths as one JSON array (`[]` unless both keys are set) and `--regenerate <dir> <pr>` is the queue's own call, neither is for manual use.
 
 #### Merge queue
+
+Queue admission does not permanently waive approvals. Immediately before landing each member the queue rechecks its labels, required approvals, remote lease and expected base. The only expected advance between members is the previous member's merge commit. An unreadable lease or merge receipt waits with `queue-state-unverified`; a changed base waits with `base-moved`. A mechanical sync refuses a moved source or base. These preflight checks are not a substitute for provider-side protection against another writer racing the final merge.
 
 With `merge.queue: talos`, `gate merge` runs every gate as before; where it would answer `verdict=merge`, it queues the PR instead and answers `verdict=wait reason=queued`. The batch runner, `talos.sh queue run` (below), merges from the queue. `merge.auto: false` still hands off first, and `off` or no key leave the gate as it was. `github` hands the PR to GitHub's own merge queue instead ([below](#mergequeue-github)). `native` picks the provider's own queue, a GitLab merge train included, and falls back to `talos` where there is none ([below](#mergequeue-native)).
 
@@ -2718,6 +2724,8 @@ Several observers may be configured: each runs in list order with its own id, st
 
 ### The events log
 
+Driver events can be joined by `run_id`. Within a run, match `stage_start`, `stage_complete` and the role verdict by `dispatch_id`, not by adjacency: retries and concurrent stages can interleave. For revision-bound judgments `input_sha` records what the agent received. A `stage_complete` verdict describes the runner exit, not the agent's decision. A QA wait for checks retains its usage and carries `reason: ci-pending`.
+
 Every `post_stage` payload is also appended as one JSON line to `<git common dir>/talos/events.jsonl`, whether or not `hooks.post_stage` is set. `events.enabled` (default true) turns it off; `events.path` is relative to the git common dir. It is shared by all worktrees and never inside a git tree. A relative path that leaves the common dir is refused. Appends are single writes, so parallel stages never interleave lines; a write failure is a stderr note only.
 
 `talos.sh prompt` also appends a `stage_start` line (role `orchestrator`, field `stage`) per dispatched stage. It runs no hook and no cost view counts it.
@@ -2779,7 +2787,7 @@ Output is oldest first, tab-separated (`ts`, `event`, `role`, `issue`, `pr`, `ve
 
 - **merged PRs:** merged runs, as the scoreboard counts them.
 - **fix rounds per merged PR:** each merged PR's `developer` events minus 1, averaged over the merged PRs. Unrecorded when none of them has a `developer` event.
-- **gates** (`reviewer`, `security`, `adversarial`, `qa`): **reviews** are the gate's verdicts, re-stamps included; **blocks** are the `CHANGES`, `FINDINGS`, `FAIL` and `RESTAMP_FAIL` ones; **first pass** is the share of issues the gate did not block on its first verdict. With `--since`, reviews and blocks count the verdicts from that date on, and first pass covers only the issues whose first verdict (read over the whole log) is from that date on. A `BLOCKED` verdict (the gate could not review) counts as neither. A QA `FAIL` recorded while CI was still pending counts as a block.
+- **gates** (`reviewer`, `security`, `adversarial`, `qa`): **reviews** are the gate's verdicts, re-stamps included; **blocks** are the `CHANGES`, `FINDINGS`, `FAIL` and `RESTAMP_FAIL` ones; **first pass** is the share of issues the gate did not block on its first verdict. With `--since`, reviews and blocks count the verdicts from that date on, and first pass covers only the issues whose first verdict (read over the whole log) is from that date on. `BLOCKED` (the gate could not review) and QA's `FAIL: ci-pending` (a wait) count as neither reviews nor blocks and do not consume the first verdict.
 - **stop reasons:** `run_end` events by `reason` (`none` for a run end without one).
 - **stages:** tokens and duration in seconds per stage and model, over every stage run, most tokens first. Cache reads are not in `tokens` ([Spend](#spend-1)).
 - **finding causes:** `finding_outcome` events (any outcome: every blocking finding cost a fix round) by the `cause` the developer's `FINDING` marker gave, most first, then by name. Only the six listed causes count; an event with no `cause` key, `null` or another value is not counted and never printed. `finding causes: unrecorded` when none counts.

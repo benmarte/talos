@@ -62,6 +62,9 @@ printf "%s %s\n" "$n" "$*" >> "$d/journal"
 # #601: hook.<key> is a shell snippet sourced here (hook.merge-pr, hook.worktree):
 # it moves the fixture state the way that call would, e.g. a merge closing the PR.
 if [ -f "$d/hook.$key" ]; then . "$d/hook.$key"; fi
+if [ "$key" = merge-pr ] && [ -f "$d/queue-fixture" ]; then
+  git ls-remote origin refs/heads/main | cut -f1 > "$d/pr-merge-commit.$2"
+fi
 # list-prs / list-issues / list-needs-owner: the reads of the collect. LIST_PRS
 # is the open-PR array (default empty); the issue list has canned answers.
 if [ "$key" = "list-prs" ]; then printf '%s' "${LIST_PRS:-[]}"; exit 0; fi
@@ -152,13 +155,13 @@ reset_stubs() {
     > "$STUB_DIR/collect.json"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:ready"}], "body": "body", "state": "open"}' \
     > "$STUB_DIR/view-issue.9"
-  # #1694: the queue parts re-read each member's PR and issue labels before a cut
-  # and a merge, so any other number answers unlabelled rather than unreadable.
+  # Queue fixtures without review data explicitly model exempt issues.
+  # Capture the merge result at merge time, before later writers move the base.
   case "$_SOURCED_PART" in
     9[0-9][0-9])
-      for _v in view-pr view-issue; do
-        printf '{"labels": [], "state": "open"}' > "$STUB_DIR/$_v"
-      done ;;
+      printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr"
+      printf '{"labels": [{"name":"skip-qa"}], "state": "open"}' > "$STUB_DIR/view-issue"
+      : > "$STUB_DIR/queue-fixture" ;;
   esac
   # #1405: the test-budget gate is on by default, so every run that reaches a
   # draft PR reads its head. A fixture that wants the head-unresolved stop

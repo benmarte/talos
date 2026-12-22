@@ -175,12 +175,12 @@ for o in data:
 '
 }
 
-# _obs_split <record>: sets _O_NAME _O_STAGES _O_START _O_COLLECT _O_STOP
+# _obs_split <record>: sets _O_NAME _O_START _O_COLLECT _O_STOP
 # _O_POLICY _O_ON_ERROR _O_TIMEOUT.
 _obs_split() {
   local _rest="$1"
   _O_NAME="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
-  _O_STAGES="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
+  _rest="${_rest#*$'\037'}"  # already filtered by stage
   _O_START="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
   _O_COLLECT="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
   _O_STOP="${_rest%%$'\037'*}"; _rest="${_rest#*$'\037'}"
@@ -466,8 +466,8 @@ TALOS_FINDINGS_PY
 _obs_env_lines() {
   local _f="$1" _name="$2" _accepted="$1.accepted"
   : > "$_accepted"
-  TALOS_OBS_NAME="$_name" python3 -I -c '
-import os, re, sys
+  python3 -I -c '
+import re, sys
 KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 ok = ignored = 0
 for line in sys.stdin.read(200000).splitlines():
@@ -812,7 +812,7 @@ _obs_finish() {
   _root="$(_obs_root 2>/dev/null)" || _root=""
   [ -n "$_root" ] || { echo "result=ok"; echo "section=-"; return 0; }
 
-  local _findings_json="[]" _last_dir="" _done_names=" " _tf
+  local _findings_json="[]" _done_names=" " _tf
   for _sf in "$_root/$_issue/$_role"/*.json; do
     [ -f "$_sf" ] || continue
     # The record is agent-writable: its filename is the safe identity (a glob

@@ -124,7 +124,7 @@ Workflow (do ALL of it — the publish step is not optional):
    by its file (`pipeline-verify.sh --guards` lists them) while iterating and
    once before the final commit, never the `verify:` list. Without the block
    the rules above hold (the full suite exactly once).
-   A `Final verification: Tests: files only — CI is the full run` line in the
+   A `Final verification: Tests: files only` line in the
    prompt overrides both: run only the spec's `Tests:` files and the listed
    guard tests, never the `verify` list or `verify.dev_tests`.
    In both modes: no verify runs after that final run. Never zero local runs. The

@@ -30,6 +30,7 @@ cp -R "$TALOS_ROOT/templates/prompts/." "$SANDBOX/templates/prompts/"
 cp -R "$TALOS_ROOT/templates/comments" "$SANDBOX/templates/" 2>/dev/null
 STUB_BODY='#!/usr/bin/env bash
 printf "%s %s\n" "$(basename "$0" .sh)" "$*" >> "${STUB_DIR:?}/journal"
+[ "$1" != pr-head ] || printf "%040d\n" 12
 exit 0
 '
 for s in pipeline-vcs.sh pipeline-notify.sh pipeline-hooks.sh pipeline-budget.sh pipeline-mergebase.sh pipeline-status.sh pipeline-events.sh; do

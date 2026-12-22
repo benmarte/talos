@@ -169,7 +169,7 @@ assert_contains "$(cat "$LAST" 2>/dev/null)" '"merged": 2' "AC5 the run ran the 
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\necho out\nexit 3\n' "$SANDBOX/retro.calls" > "$DS/pipeline-retro.sh"
 OUT="$(CONTINUE=1 bash "$DS/talos.sh" run --max-iterations 3 2>"$SANDBOX/err" </dev/null)"; RC=$?
 assert_eq "every-merges" "$(cat "$SANDBOX/retro.calls" 2>/dev/null)" "AC5 a run that continues by exec runs it only at its real end"
-assert_eq "0:stop reason=iterations-exhausted max=2" "$RC:${OUT#$'\n'}" "AC5 a failing retro leaves stdout and the exit code alone"
+assert_eq "0:stop reason=iterations-exhausted max=2" "$RC:$OUT" "AC5 a failing retro leaves stdout and the exit code alone"
 cfg_retro ''
 
 # ── AC7: the map ────────────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ TALOS="$TALOS_ROOT/scripts/talos.sh"
 export TMPDIR="$SANDBOX/tmp"; mkdir -p "$TMPDIR"
 export CLAUDE_CONFIG_DIR="$SANDBOX/cc" TALOS_RETRY_SLEEP_SCALE=0
 export STUB_REPO=acme/widget STUB_CURRENT_USER=bot
+export STUB_PR_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 N=42 PR=9
 
 cfg_on() { github_leg gh ',"board": {"stage_label": true, "enabled": false}'; }

@@ -69,7 +69,7 @@ refused "AC4 security /dev/stdin empty"
 
 # AC5: a stage start newer than any file time is recorded; a stdin body still posts.
 for r in reviewer security; do
-  printf '%s\n' "$(( $(date +%s) + 100000 ))" > "$STATE/stage-start/$r-pr9"
+  printf '%s %s -\n' "$(( $(date +%s) + 100000 ))" "$STUB_SHA" > "$STATE/stage-start/$r-pr9"
   run_pa "$r" --body-file /dev/stdin <<'TALOS_Zc9Kd3PxA7mU'
 fresh stdin body
 TALOS_Zc9Kd3PxA7mU

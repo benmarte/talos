@@ -227,7 +227,8 @@ make_sandbox() {
   # operator instead of for the test. A test that wants one sets it after
   # make_sandbox, as tests/test-context-window.sh does.
   unset TALOS_HOME CLAUDE_PLUGIN_ROOT CLAUDE_CONFIG_DIR TALOS_AGENTS_HOME XDG_RUNTIME_DIR \
-        TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_WORKTREE_PATH \
+        TALOS_ISSUE TALOS_ISSUE_NUMBER TALOS_ROLE TALOS_PR TALOS_WORKTREE_PATH \
+        TALOS_DISPATCH_ID TALOS_DISPATCH_SHA TALOS_RUN_STARTED \
         TALOS_CLAIM_STATE TALOS_COLLECT_CACHE TALOS_REPO_CACHE TALOS_RUN_PID TALOS_MODEL TALOS_RUNNER \
         TALOS_RUN_QUEUE_CI TALOS_RUN_QUEUE_CI_NOTE \
         TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS \
@@ -339,6 +340,18 @@ use_stubs() {
   export VERIFY_LOG="$SANDBOX/verify.log"   # one line per simulated `verify:` run (#195)
   : > "$GH_LOG"; : > "$CURL_LOG"; : > "$CURL_QUEUE"; : > "$CURL_LINK_QUEUE"
   : > "$NAK_LOG"; : > "$NAK_QUEUE"; : > "$NAK_ENV_LOG"; : > "$VERIFY_LOG"
+}
+
+# Judging prompts resolve the head before reading their inputs. Tests varying
+# the draft gate supply GATE_PRD_OUT and GATE_PRD_RC independently of that pin.
+stub_prompt_vcs() {
+  cat > "$1" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  pr-head) printf '%s\n' "${STUB_PR_HEAD_SHA:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
+  pr-is-draft) printf '%s' "${GATE_PRD_OUT:-}"; exit "${GATE_PRD_RC:-2}" ;;
+esac
+STUB
 }
 
 # reset_leases [<repo-dir>] — drop every lease for a sandbox repo (#1068). A `next`

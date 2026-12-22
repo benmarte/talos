@@ -285,7 +285,8 @@ printf 1 > "$STUB_DIR/pr-head.77.rc"
 findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "owner1:$SANDBOX/f.a"
 render_rr reviewer
-is_full "AC6 pr-head fails" read-failed
+assert_eq "1:stop reason=head-unresolved" "$RC:$(cat "$OUT")" "AC6 an unreadable dispatch head stops instead of judging an unpinned whole diff"
+assert_not_contains "$(journal)" "diff-pr" "AC6 an unpinned dispatch never requests the change"
 
 # ── AC7: security never takes the reviewer's sha ──────────────────────────────
 fixture
