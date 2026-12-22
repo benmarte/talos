@@ -8859,13 +8859,13 @@ json.dump([{"number": m.get("iid"),
             "body": m.get("description") or ""} for m in mrs], sys.stdout)
 '
   }
-  # `_gl_normalise <issues|issue|prs>` (#735): raw `glab ... --output json` on
+  # `_gl_normalise <issues|issue|prs|mr>` (#735): raw `glab ... --output json` on
   # stdin -> the same JSON with the keys pipeline-next.py reads added next to
   # the raw ones (which stay): number (from iid), title, state, body (from
   # description), labels[{name}] (glab prints plain strings); for MRs also
   # headRefName, baseRefName, isDraft and isCrossRepository (false only when
   # both project ids are present and equal: pipeline-next.py trusts `is False`).
-  # Output that is not the expected array (issue: object) is an error with
+  # Output that is not the expected array (issue, mr: object) is an error with
   # nothing on stdout.
   _gl_normalise() {
     python3 -I -c '
@@ -8896,14 +8896,14 @@ def pr(m):
 
 try:
     d = json.loads(sys.stdin.read())
-    if kind == "issue":
+    if kind in ("issue", "mr"):
         assert isinstance(d, dict)
-        d = item(d)
+        d = (item if kind == "issue" else pr)(d)
     else:
         assert isinstance(d, list) and all(isinstance(x, dict) for x in d)
         d = [(item if kind == "issues" else pr)(x) for x in d]
 except Exception:
-    sys.exit("pipeline-vcs: glab did not print the expected JSON " + ("object" if kind == "issue" else "array"))
+    sys.exit("pipeline-vcs: glab did not print the expected JSON " + ("object" if kind in ("issue", "mr") else "array"))
 print(json.dumps(d))
 ' "$1"
   }
@@ -9242,7 +9242,15 @@ print(json.dumps(d))
       _vcs_draft_unsupported pr-ci-runs gitlab
       ;;
     view-pr)
-      _run glab mr view "$1" $RARG
+      # JSON with labels[{name}] and headRefName, as on github and azure: the
+      # label readers (gate merge, the merge queue) parse it (#1694).
+      if [ "$DRY_RUN" = "true" ]; then
+        _run glab mr view "$1" --output json $RARG
+        return 0
+      fi
+      local _glvp_out
+      _glvp_out="$(glab mr view "$1" --output json $RARG)" || exit 1
+      printf '%s\n' "$_glvp_out" | _gl_normalise mr || exit 1
       ;;
     pr-head-ref)
       # pr-head-ref <iid> (#607) -- the MR's source branch, same contract as

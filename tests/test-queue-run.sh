@@ -432,7 +432,7 @@ assert_eq "1|queue: base=main timeouts=1" "$(grep -c "head=$NEWER" "$STUB_DIR/re
 q_two '"queue_timeout_s": 30'
 printf '%s\n' 'exit 5' > "$STUB_DIR/hook.ref-checks-required"
 qr
-assert_eq "verdict=wait|" "$(line1)|$(data_line 12)" "AC22 a failed lookup at the limit is no timeout"
+assert_eq "verdict=wait|queue: base=main" "$(line1)|$(data_line 12)" "AC22 a failed lookup at the limit is no timeout"
 
 q_two
 printf '%s\n' 'printf "{\"labels\": [{\"name\": \"pipeline:blocked\"}]}" > "$d/view-issue.42"' > "$STUB_DIR/hook.ref-checks-required"
