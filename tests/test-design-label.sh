@@ -1,292 +1,242 @@
 #!/usr/bin/env bash
 # test-design-label.sh -- design.approval: owner (#1660): the owner approves a
 # design with a label, and Talos records the approval against the design's hash.
-#   AC14-AC18 the record and the answers   AC19-AC20 the redesign limit
-#   AC21-AC23 designer off, feedback, a failed read   AC24-AC31 the edges
-# The real talos.sh and pipeline-vcs.sh run against the gh stub's comment store;
-# the untargeted walk (AC19, AC23) runs the router over a stub vcs script.
+#   AC42 the review   AC43 no answer   AC44 the approval   AC45 bound to the hash
+#   AC46-AC49 design:changes   AC50 no limit, no block   AC51 the PR is open
+#   AC52 the queue   AC53 the threat stage and a refused spec   AC54 the pictures
+# The failure cases are tests/test-design-trust.sh, the other providers
+# tests/test-design-providers.sh; the setup is tests/design-gate-lib.sh.
 set -u
 . "$(dirname "$0")/helpers.sh"
-make_sandbox || exit 1
-use_stubs
+. "$(dirname "$0")/design-gate-lib.sh"
+cfg
+A="$(sha a)"; B="$(sha b)"
+ALL="$SANDBOX/all-calls.log"   # every call of the whole suite, for AC50
+: > "$ALL"
+keep() { cat "$FH/calls.log" >> "$ALL"; }
+# designer_posts <word>: what the designer stage does, then `done designer`
+designer_posts() { section "$1" | bash "$VCS" post-design 22 --body-file - > /dev/null 2>>"$ERR"; done_role designer 22; keep; }
 
-export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
-export TALOS_RETRY_SLEEP_SCALE=0
-export STUB_CURRENT_USER=x
-export STUB_ISSUE_TITLE="Login hardening"
-export STUB_ISSUE_BODY="Plain body."
-export STUB_COMMENT_STORE="$SANDBOX/comments.json"
-ERR="$SANDBOX/stderr"
+# ── AC42: a new design is put up for the owner, once ─────────────────────────
+labels 22 pipeline:dev design:approved
+thread 22 x "$(spec a)"
+expect 22 "$WAIT" "AC42 a design with no review waits for the owner"; keep
+assert_eq "design:review pipeline:dev" "$(L 22)" "AC42 design:review goes on, and an answer given before the review comes off"
+assert_eq "2" "$(grep -c -- '-X DELETE .*issues/22/labels/design%3Aapproved$' "$FH/calls.log")" "AC42 the answer label is removed before and after the review is posted"
+assert_eq "3" "$(grep -c -- '-X POST .* repos/acme/widget/labels$' "$FH/calls.log")" "AC42 the three design labels are created"
+assert_eq "<!-- talos:design-review sha=$A -->" "$(last_comment 22 | tail -1)" "AC42 the review comment ends in the hash of the design"
+assert_contains "$(last_comment 22)" "the spec comment by \`x\` (https://github.com/acme/widget/issues/1#issuecomment-1)" "AC42 the review says which comment holds the design"
+expect 22 "$WAIT" "AC42 the next pass still waits"; keep
+assert_eq "0:2" "$(writes):$(comments 22)" "AC42 and writes nothing: one review per design"
 
-GS="$SANDBOX/scripts"
-STUB_DIR="$SANDBOX/stub"
-export STUB_DIR
-mkdir -p "$GS" "$STUB_DIR" "$SANDBOX/templates" "$SANDBOX/agents"
-cp "$TALOS_ROOT"/scripts/* "$GS/" 2>/dev/null
-cp -R "$TALOS_ROOT"/templates/. "$SANDBOX/templates/"
-cp "$TALOS_ROOT"/agents/*.md "$SANDBOX/agents/"
-TN="$GS/talos.sh"
-VCS="$GS/pipeline-vcs.sh"
-NEXT="$GS/pipeline-next.py"
-cat > "$GS/pipeline-status-file.sh" <<'TALOS_stubstatusLb4Tn8cWvx'
-#!/usr/bin/env bash
-cat "${STUB_DIR:?}/collect.json"
-exit 0
-TALOS_stubstatusLb4Tn8cWvx
-for s in pipeline-notify.sh pipeline-hooks.sh pipeline-status.sh pipeline-events.sh; do
-  printf '#!/usr/bin/env bash\nexit 0\n' > "$GS/$s"
+# ── AC43: no answer is not an approval ───────────────────────────────────────
+labels 22 pipeline:dev
+expect 22 "$WAIT" "AC43 with design:review taken off and no answer the issue still waits"; keep
+assert_eq "design:review pipeline:dev:2" "$(L 22):$(comments 22)" "AC43 design:review is put back, with no second comment"
+thread 22 x "$(spec a)" x "$(review "$A")" y "looks good to me, approved"
+labels 22 pipeline:dev design:review
+expect 22 "$WAIT" "AC43 a comment that says approved is not an approval"; keep
+assert_eq "0" "$(writes)" "AC43 and nothing is written"
+
+# ── AC44: design:approved records the approval of this hash ──────────────────
+thread 22 x "$(spec a)" x "$(review "$A")"
+labels 22 pipeline:dev design:review Design:Approved
+expect 22 "$DEVELOPER" "AC44 design:approved (compared without case) on the reviewed design goes to the developer"; keep
+assert_eq "<!-- talos:design-approved sha=$A -->" "$(last_comment 22 | tail -1)" "AC44 the approval is a comment bound to the hash"
+assert_eq "pipeline:dev" "$(L 22)" "AC44 design:review and design:approved come off"
+expect 22 "$DEVELOPER" "AC44 with the labels gone the approval comment still holds"; keep
+assert_eq "0:1" "$(writes):$(matching 22 'talos:design-approved')" "AC44 and it is written once"
+
+# ── AC45: the approval is of one hash ────────────────────────────────────────
+thread 22 x "$(spec a)" x "$(review "$A")" x "$(approval "$A")" x "$(spec b)"
+labels 22 pipeline:dev
+expect 22 "$WAIT" "AC45 a design that changed after its approval waits again"; keep
+assert_eq "<!-- talos:design-review sha=$B -->" "$(last_comment 22 | tail -1)" "AC45 and the new design is put up"
+thread 22 x "$(spec a)" x "$(review "$A")" x "$(spec b)"
+labels 22 pipeline:dev design:review design:approved
+expect 22 "$WAIT" "AC45 design:approved given to an older design does not approve the new one"; keep
+assert_eq "design:review pipeline:dev:0" "$(L 22):$(matching 22 'talos:design-approved')" "AC45 the stale label comes off and no approval is recorded"
+thread 22 x "$(spec a)" x "$(review "$A")" x "$(approval "$A")" x "$(spec b)" x "$(review "$B")" x "$(spec a)"
+labels 22 pipeline:dev
+expect 22 "$WAIT" "AC45 going back to a design approved before a later review needs a new approval"; keep
+
+# ── AC46: design:changes sends the designer out with the comments ────────────
+thread 22 x "$(spec a)" x "$(review "$A")" owner "Make the button blue."
+labels 22 pipeline:dev design:review design:approved design:changes
+expect 22 "$DESIGNER" "AC46 design:changes with a comment dispatches the designer (it wins over design:approved)"; keep
+assert_eq "<!-- talos:design-dispatch sha=$A -->" "$(last_comment 22 | tail -1)" "AC46 the hash the designer goes out on is recorded on the issue"
+assert_eq "0" "$(matching 22 'talos:design-approved')" "AC46 and no approval is recorded"
+PROMPT="$(bash "$TN" prompt designer --issue 22 2>"$ERR" | sed -n 's/^prompt_file=//p')"
+assert_contains "$(cat "$PROMPT")" "Comment 1 of 1, by \`owner\` (not an author Talos trusts):" "AC46 the prompt names the author of each comment and whether Talos trusts them"
+assert_contains "$(cat "$PROMPT")" "Make the button blue." "AC46 and carries the comment"
+expect 22 "$DESIGNER" "AC46 a second pass dispatches again"; keep
+assert_eq "0:1" "$(writes):$(matching 22 'talos:design-dispatch')" "AC46 and records nothing twice"
+
+# ── AC47: only `done designer` clears design:changes, on a new design ────────
+designer_posts b
+assert_eq "design:review pipeline:dev" "$(L 22)" "AC47 after a new design design:changes and design:approved come off and design:review is on"
+assert_eq "<!-- talos:design-review sha=$B -->" "$(last_comment 22 | tail -1)" "AC47 and the new design is put up"
+expect 22 "$WAIT" "AC47 which waits for the owner"; keep
+thread 22 x "$(spec a)" x "$(review "$A")" owner "Make the button blue." x "$(dispatched "$A")"
+labels 22 pipeline:dev design:review design:changes
+done_role designer 22; keep
+assert_eq "design:changes design:review pipeline:dev" "$(L 22)" "AC47 a designer that changed nothing leaves design:changes on"
+assert_contains "$(last_comment 22)" "changed nothing" "AC47 and one comment says so"
+expect 22 "$WAIT detail=unchanged" "AC47 the issue then waits, the designer is not sent again"; keep
+assert_eq "0" "$(writes)" "AC47 and nothing more is written"
+say 22 owner "Blue, as in #0000ff."
+expect 22 "$DESIGNER" "AC47 a new comment sends the designer out again"; keep
+thread 22 x "$(spec a)" owner "Make the button blue."
+labels 22 pipeline:dev design:changes
+expect 22 "$DESIGNER" "AC47 a change request on a design with no review yet dispatches the designer"; keep
+done_role designer 22; keep
+assert_eq "design:changes pipeline:dev:0" "$(L 22):$(matching 22 'talos:design-review')" "AC47 and an unchanged design then keeps the request: no review, no label change"
+thread 22 x "$(spec a)" x "$(review "$A")" owner "Make the button blue." x "$(dispatched "$A")" x "$(spec b)"
+labels 22 pipeline:dev design:review design:changes
+expect 22 "$DESIGNER" "AC47 a new spec that \`done designer\` never saw does not clear the request: the designer goes again"; keep
+assert_eq "design:changes design:review pipeline:dev" "$(L 22)" "AC47 and design:changes stays on"
+
+# ── AC48: design:changes with no comment asks what to change ─────────────────
+thread 22 x "$(spec a)" x "$(review "$A")"
+labels 22 pipeline:dev design:review design:changes
+expect 22 "$WAIT detail=no-feedback" "AC48 design:changes with no comment does not dispatch the designer"; keep
+assert_contains "$(last_comment 22)" "no comment says what to change" "AC48 one comment asks"
+expect 22 "$WAIT detail=no-feedback" "AC48 the next pass waits"; keep
+assert_eq "0:1" "$(writes):$(matching 22 'kind=ask')" "AC48 and asks once per design"
+say 22 owner "Use the blue from the brand page."
+expect 22 "$DESIGNER" "AC48 the owner's comment starts the designer"; keep
+
+# ── AC49: the designer is off ────────────────────────────────────────────────
+cfg owner false
+thread 22 x "$(spec a)" x "$(review "$A")" owner "Make the button blue."
+labels 22 pipeline:dev design:review design:changes
+expect 22 "$WAIT detail=designer-off" "AC49 design:changes with the designer off waits"; keep
+assert_contains "$(last_comment 22)" "the designer stage is off" "AC49 one comment says why"
+expect 22 "$WAIT detail=designer-off" "AC49 the next pass waits"; keep
+assert_eq "0:1" "$(writes):$(matching 22 'kind=designer-off')" "AC49 and says it once per design"
+labels 22 pipeline:dev design:review
+expect 22 "$WAIT" "AC49 with the designer off a design still needs its approval"; keep
+thread 22 x "$SPEC"
+labels 22 pipeline:dev
+expect 22 "$DEVELOPER" "AC49 and a spec with no design goes to the developer, as without the gate"; keep
+cfg
+
+# ── AC50: no redesign limit, and the gate never blocks ───────────────────────
+thread 22 x "$(spec r0)"
+labels 22 pipeline:dev
+nx 22; keep
+for i in 1 2 3 4 5 6; do
+  say 22 owner "Round $i: change it."
+  printf 'design:changes\n' >> "$FH/labels.22"
+  expect 22 "$DESIGNER" "AC50 redesign $i is dispatched when the owner asks for it"; keep
+  designer_posts "r$i"
+  expect 22 "$WAIT" "AC50 and design $i waits for the owner"; keep
 done
-# collect [<PR entries JSON>]: the state `next` reads
-collect() {
-  printf '{"prs": [%s], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [], "held": [], "owners": [], "capped": []}' "${1:-}" > "$STUB_DIR/collect.json"
-}
-collect
-PR30='{"n": 30, "issue": 22, "stage": "reviewer", "owner": false}'
+assert_eq "0" "$(grep -c 'pipeline:blocked\|pipeline%3Ablocked' "$ALL" || true)" "AC50 no case in this file adds pipeline:blocked"
+assert_eq "0:0" "$(matching 22 'talos:design-unapproved'):$(matching 22 'talos:design-blocked')" "AC50 and there is no limit comment"
 
-export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
-# cfg [<limits.max_fix_attempts>] [<roles.designer>] [<risk areas JSON>]
-cfg() {
-  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "comments": {"enabled": false}, "issues": {"max_parallel": 4}, "limits": {"max_fix_attempts": %s}, "design": {"approval": "owner"}, "roles": {"validator": true, "planner": false, "pm": true, "pm_skip_when_spec_present": false, "designer": %s}, "pipeline": {"risk_areas": %s}}' \
-    "${1:-3}" "${2:-true}" "${3:-[]}" > "$PIPELINE_CONFIG"
-}
-
-SPEC="**PM spec:** login
-
-**Acceptance criteria:**
-- [ ] AC1 a login with a bad MFA code is refused (test)
-
-**Tests:** \`tests/test-login.sh\`"
-# section <word>: a design section; its fence holds a `## ` line that ends nothing
-section() { printf '## Design\nkind: flow\n\n```mermaid\nflowchart LR\n## %s\n  login --> %s\n```\n\n### Notes\n- %s' "$1" "$1" "$1"; }
-spec() { printf '%s\n\n%s\n' "$SPEC" "$(section "$1")"; }
-# sha <word>: the hash of that section as the spec defines it, computed here
-sha() { section "$1" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'; }
-A="$(sha a)"; B="$(sha b)"; C="$(sha c)"
-review() { printf 'Design review needed for #22.\n\n<!-- talos:design round=%s sha=%s -->' "$1" "$2"; }
-approval() { printf 'Approved.\n\n<!-- talos:design-approved sha=%s -->' "$1"; }
-
-# thread LOGIN BODY ...: the issue's comments, oldest first
-thread() {
-  python3 -I -c '
-import json, sys
-a = sys.argv[2:]
-json.dump([dict(id=i + 1, user=dict(login=a[2 * i]), created_at="2026-01-01T%02d:00:00Z" % i, body=a[2 * i + 1])
-           for i in range(len(a) // 2)], open(sys.argv[1], "w"))' "$STUB_COMMENT_STORE" "$@"
-}
-# matching <text>: how many comments hold it
-matching() { python3 -I -c 'import json, sys; print(sum(sys.argv[2] in c["body"] for c in json.load(open(sys.argv[1]))))' "$STUB_COMMENT_STORE" "$1"; }
-last_comment() { python3 -I -c 'import json, sys; sys.stdout.write(json.load(open(sys.argv[1]))[-1]["body"])' "$STUB_COMMENT_STORE"; }
-# labels <label>...: the issue's labels, pipeline:dev and these
-labels() { local o="[{\"name\": \"pipeline:dev\"}"; for l in "$@"; do o="$o, {\"name\": \"$l\"}"; done; export STUB_ISSUE_LABELS_JSON="$o]"; }
-nx() { reset_leases; : > "$GH_LOG"; OUT="$(bash "$TN" next --issue 22 2>"$ERR")"; RC=$?; }
-expect() { nx; assert_eq_ctx "0:$1" "$RC:$OUT" "$2" "$(cat "$ERR")"; }
-SUM="$SANDBOX/summary.txt"
-printf 'design: done\n' > "$SUM"
-done_designer() { : > "$GH_LOG"; OUT="$(bash "$TN" done designer --issue 22 --summary-file "$SUM" 2>"$ERR" < /dev/null)"; RC=$?; }
-# removed/added <label>: how many times the issue's label was deleted or added
-removed() { grep -c -- "-X DELETE .*issues/22/labels/$(printf '%s' "$1" | sed 's/:/%3A/')\$" "$GH_LOG" || true; }
-added() { grep -c "issues/22/labels payload={\"labels\": \[[^]]*\"$1\"" "$GH_LOG" || true; }
-label_writes() { grep -c 'issues/22/labels' "$GH_LOG" || true; }
-DEVELOPER="action=dispatch stage=developer issue=22"
-DESIGNER="action=dispatch stage=designer issue=22"
-WAIT="action=wait reason=design-review issue=22"
-BLOCKED="action=wait reason=blocked"
+# ── AC51: with the PR open the gate is off ───────────────────────────────────
+printf '[{"n": 30, "issue": 22, "stage": "reviewer", "owner": false}]' > "$FH/collect-prs.json"
+thread 22 x "$(spec a)" x "$(review "$A")"
+labels 22 pipeline:dev design:review design:changes
+forget
+expect 22 "$DEVELOPER" "AC51 a pipeline:dev issue whose PR is open goes to the developer, unapproved design or not"; keep
+assert_eq "design:changes design:review pipeline:dev" "$(L 22)" "AC51 the design labels are left alone"
+assert_contains "$(last_comment 22)" "design labels no longer apply" "AC51 one comment says the labels no longer apply"
+assert_eq "<!-- talos:design-pr -->" "$(last_comment 22 | tail -1)" "AC51 under its own marker"
+expect 22 "$DEVELOPER" "AC51 the next pass answers the same"; keep
+assert_eq "0:1" "$(writes):$(matching 22 'talos:design-pr')" "AC51 and the notice is posted once per issue"
+CALLS="$(wc -l < "$FH/calls.log" | tr -d ' ')"
+cfg none
+nx 22
+assert_eq "$(wc -l < "$FH/calls.log" | tr -d ' ')" "$CALLS" "AC51 a pass after the notice makes the calls a pass without the gate makes"
 cfg
+forget
+expect 22 "$DEVELOPER" "AC51 another checkout answers the same"; keep
+assert_eq "0:1" "$(writes):$(matching 22 'talos:design-pr')" "AC51 and finds the notice there"
+thread 22 x "$(spec a)"
+labels 22 pipeline:dev
+forget
+expect 22 "$DEVELOPER" "AC51 without design labels the issue goes on"; keep
+assert_eq "0:1" "$(writes):$(comments 22)" "AC51 and gets no notice"
+labels 22
+thread 22 x "$(spec a)" x "$(review "$A")"
+printf 'design:changes\n' > "$FH/labels.22"
+forget
+nx ""; keep
+assert_eq "1" "$(matching 22 'talos:design-pr')" "AC51 the untargeted pass gives the notice to an issue in review too"
+rm -f "$FH/collect-prs.json"
 
-# ── AC14: an approval is a record of the design's hash ───────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")"
-labels design:review design:approved
-expect "$DEVELOPER" "AC14 an approved design dispatches the developer"
-assert_eq "1" "$(matching "<!-- talos:design-approved sha=$A -->")" "AC14 one approval comment carries the design's hash"
-assert_eq "1:1" "$(removed design:review):$(removed design:approved)" "AC14 design:review and design:approved are removed"
-labels
-expect "$DEVELOPER" "AC14 the record stands without any label"
-assert_eq "1:0" "$(matching talos:design-approved):$(label_writes)" "AC14 and nothing is written again"
-
-# ── AC15: no answer is not approval ──────────────────────────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")"
-labels
-expect "$WAIT" "AC15 design:review removed with no answer keeps the issue waiting"
-assert_eq "1:0" "$(added design:review):$(matching talos:design-approved)" "AC15 design:review is added back and nothing is approved"
-
-# ── AC16: design:approved does not reach a later design ──────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")" x "$(spec b)"
-labels design:review design:approved
-expect "$WAIT" "AC16 design:approved on an older review does not build the new design"
-assert_contains "$(last_comment)" "round=2 sha=$B" "AC16 a review of the new design is posted"
-assert_eq "1:0" "$(removed design:approved):$(matching talos:design-approved)" "AC16 design:approved is removed and nothing is approved"
-
-# ── AC17: design:changes wins and next never removes it ──────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")"
-labels design:review design:changes design:approved
-expect "$DESIGNER" "AC17 with both answers on the designer runs again"
-assert_eq "0" "$(label_writes)" "AC17 and next writes no label"
-expect "$DESIGNER" "AC17 a designer that posted nothing is dispatched again"
-
-# ── AC18: done designer after a change request ───────────────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")" x "make the button blue" x "$(spec b)"
-labels design:review design:changes design:approved
-done_designer
-assert_eq_ctx "0" "$RC" "AC18 done designer exits 0" "$(cat "$ERR")"
-assert_contains "$(last_comment)" "<!-- talos:design round=2 sha=$B -->" "AC18 the new design goes up as round 2"
-assert_eq_ctx "1:1:1" "$(removed design:changes):$(removed design:approved):$(added design:review)" "AC18 the answers come off and design:review goes on" "$(cat "$GH_LOG")"
-thread x "$(spec a)" x "$(review 1 "$A")"
-labels design:review design:changes
-done_designer
-assert_eq_ctx "1:1:0" "$(added pipeline:blocked):$(matching talos:design-blocked):$(removed design:changes)" "AC18 an unchanged design blocks the issue with one comment" "$(cat "$GH_LOG" "$ERR")"
-assert_eq "1" "$(matching 'talos:design round=')" "AC18 and posts no review"
-
-# ── AC19: N redesigns, then a per-issue block ────────────────────────────────
-cfg 2
-labels design:review design:changes
-thread x "$(spec a)" x "$(review 1 "$A")"
-expect "$DESIGNER" "AC19 the first redesign runs"
-thread x "$(spec a)" x "$(review 1 "$A")" x "$(spec b)" x "$(review 2 "$B")"
-expect "$DESIGNER" "AC19 the second redesign runs"
-thread x "$(spec a)" x "$(review 1 "$A")" x "$(spec b)" x "$(review 2 "$B")" x "$(spec c)" x "$(review 3 "$C")"
-expect "$BLOCKED" "AC19 a third change request blocks the issue"
-assert_eq "1:1:0" "$(added pipeline:blocked):$(matching '<!-- talos:design-unapproved -->'):$(removed design:changes)" "AC19 with one design-unapproved comment"
-expect "$DESIGNER" "AC19 with pipeline:blocked removed one more redesign runs"
-
-# ── AC20: the count restarts after an approval ───────────────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")" x "$(spec b)" x "$(review 2 "$B")" x "$(spec c)" x "$(review 3 "$C")" x "$(approval "$C")"
-labels design:changes
-expect "$DESIGNER" "AC20 after an approval a new design:changes dispatches the designer"
-
-# ── AC21: the gate does not depend on the designer ───────────────────────────
-cfg 3 false
-thread x "$(spec a)"
-labels
-expect "$WAIT" "AC21 with the designer off an unapproved design still waits"
-labels design:review design:changes
-expect "$BLOCKED" "AC21 design:changes with the designer off blocks the issue"
-assert_eq "1:1" "$(added pipeline:blocked):$(matching roles.designer)" "AC21 with one comment naming roles.designer"
+# ── AC52: a waiting design holds up nothing else ─────────────────────────────
+forget
+thread 22 x "$(spec a)" x "$(review "$A")"
+labels 22 pipeline:dev design:review
+thread 23 x "$SPEC"
+labels 23 pipeline:dev
+cfg owner false
+expect "" "action=dispatch stage=developer issue=23" "AC52 the walk passes the waiting issue over and dispatches the next one"; keep
+labels 23
+expect "" "$WAIT" "AC52 with nothing else to start the answer names the waiting issue"; keep
+thread 21 x "$(spec b)" x "$(review "$B")"
+labels 21 pipeline:dev design:review
+expect "" "action=wait reason=design-review issue=21" "AC52 of two waiting issues the lower one is named"; keep
+labels 21
+labels 23 pipeline:ready
+thread 23
 cfg
+use_agent_stub
+printf 'NEEDS_MORE_INFO: which login?\n' > "$FH/agent/message.validator"
+run_talos --max-iterations 2; keep
+assert_eq "agent validator issue=23" "$(journal)" "AC52 a run works the ready issue while the design waits"
+labels 23
+run_talos --max-iterations 2; keep
+assert_eq "0:stop action=wait reason=design-review issue=22" "$RC:$(printf '%s\n' "$OUT" | grep '^stop ')" "AC52 with only the design wait left the run ends clean"
+labels 23
 
-# ── AC22: feedback only on a change request ──────────────────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")" mallory "make the button blue" x $'**Spec check:** tests-line-refused: no file' \
-  x $'**Agent:** developer (talos)\n\nstage note' x $'attempt\n\n<!-- talos:attempt stage=pm count=1 -->'
-prompt_text() {
-  OUT="$(bash "$TN" prompt designer --issue 22 2>"$ERR")"
-  PF="$(printf '%s\n' "$OUT" | sed -n 's/^prompt_file=//p')"
-  TEXT=""
-  [ -n "$PF" ] && [ -f "$PF" ] && { TEXT="$(cat "$PF")"; rm -f "${PF:?}"; }
-}
-labels design:review design:changes
-prompt_text
-assert_contains "$TEXT" $'BEGIN_DATA_' "AC22 the designer prompt fences the feedback"
-assert_contains "$TEXT" "make the button blue" "AC22 and carries an outsider's comment"
-for _own in "Spec check:" "stage note" "talos:attempt" "Design review needed"; do
-  assert_not_contains "$TEXT" "$_own" "AC22 and none of Talos's own comments ($_own)"
-done
-labels design:review
-prompt_text
-assert_contains "$TEXT" "post-design" "AC22 without design:changes the prompt renders"
-assert_not_contains "$TEXT" "make the button blue" "AC22 and carries no comment after the review"
-
-# ── AC24: one review comment per design ──────────────────────────────────────
-thread x "$(spec a)"
-labels
-bash "$VCS" design-review 22 >"$ERR" 2>&1; bash "$VCS" design-review 22 >>"$ERR" 2>&1
-assert_eq_ctx "1" "$(matching "round=1 sha=$A")" "AC24 design-review twice posts one review comment" "$(cat "$ERR")"
-
-# ── AC25: labels without case ────────────────────────────────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")"
-labels design:review Design:Approved
-expect "$DEVELOPER" "AC25 Design:Approved is read as approval"
-assert_eq "1:1" "$(matching "talos:design-approved sha=$A"):$(removed Design:Approved)" "AC25 and is recorded and removed"
-
-# ── AC26: a refused design is not shown ──────────────────────────────────────
-thread x "$(spec a | sed '/^\*\*Tests:\*\*/d')"
-labels
-done_designer
-assert_eq_ctx "0:0:0" "$RC:$(matching 'talos:design round='):$(added design:review)" "AC26 a refused spec posts no review and gets no design:review" "$(cat "$ERR")"
-
-# ── AC27: a redesign redoes the threat model ─────────────────────────────────
-cfg 3 true '["login"]'
-thread x "$(spec a)"$'\n\n## Threat model\n- a bad MFA code is refused' x "$(review 1 "$A")" x "$(approval "$A")"
-labels design:changes
-expect "$DESIGNER" "AC27 design:changes after an approval dispatches the designer"
-section b | bash "$VCS" post-design 22 --body-file - >"$ERR" 2>&1
-assert_eq_ctx "0" "$(last_comment | grep -c 'Threat model\|login --> a\|## a$' || true)" "AC27 post-design leaves no threat model and nothing of the old design" "$(last_comment)"
-done_designer
-labels design:review design:approved
-expect "action=dispatch stage=threat issue=22" "AC27 next routes the threat stage before the developer"
+# ── AC53: the threat stage, and a spec the check refuses ─────────────────────
+cfg owner true '["login"]'
+thread 22 x "$(spec a)" x "$(review "$A")" x "$(approval "$A")"
+labels 22 pipeline:dev
+expect 22 "action=dispatch stage=threat issue=22" "AC53 an approved design in a risk area goes to the threat stage"; keep
+printf '## Threat model\n- a bad code is refused\n' | bash "$VCS" post-threat-model 22 --body-file - > /dev/null 2>>"$ERR"
+expect 22 "$DEVELOPER" "AC53 the spec the threat stage posts again keeps the approval"; keep
+thread 22 x "$(spec a)" x "$(review "$A")"
+labels 22 pipeline:dev design:review
+expect 22 "$WAIT" "AC53 an unapproved design does not reach the threat stage"; keep
+thread 22 x "$(spec a)"$'\n\n## Threat model\n- old' x "$(review "$A")" owner "Blue."
+labels 22 pipeline:dev design:review design:changes
+nx 22; keep
+section b | bash "$VCS" post-design 22 --body-file - > /dev/null 2>>"$ERR"
+assert_eq "1:0" "$(last_comment 22 | grep -c '^## Design$'):$(last_comment 22 | grep -c '^## Threat model$')" "AC53 a new design replaces the old one and the threat model written for it"
 cfg
+thread 22 x "$SPEC"
+labels 22 pipeline:dev
+printf '**PM spec:** login\n\nno criteria here\n\n%s\n' "$(section a)" | bash "$VCS" comment-issue 22 --body-file - > /dev/null 2>>"$ERR"
+done_role designer 22; keep
+assert_contains "$OUT" "spec_check=" "AC53 a designer's spec the check refuses goes back to the PM"
+assert_eq "0" "$(matching 22 'talos:design-review')" "AC53 and is not shown to the owner"
 
-# ── AC28: after the PR exists ────────────────────────────────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")" x "$(approval "$A")"
-export STUB_ISSUE_LABELS_JSON='[{"name": "design:changes"}]'
-collect "$PR30"
-nx; nx
-assert_eq_ctx "1" "$(matching 'design labels no longer apply')" "AC28 two passes post exactly one comment" "$OUT $(cat "$ERR")"
-assert_eq "0:0" "$(label_writes):$(matching 'round=2')" "AC28 and change nothing else"
-
-# ── AC30: a PR label has no effect ───────────────────────────────────────────
-thread x "$(spec a)" x "$(review 1 "$A")"
-labels design:review
-export STUB_PR_LABELS_JSON='[{"name": "design:approved"}]'
-expect "$WAIT" "AC30 design:approved on the PR leaves the issue waiting"
-assert_eq "0" "$(matching talos:design-approved)" "AC30 and records nothing"
-unset STUB_PR_LABELS_JSON
-collect
-
-# ── AC29: only trusted markers count ─────────────────────────────────────────
-thread x "$(spec a)" mallory "$(review 1 "$A")" mallory "$(approval "$A")"
-labels
-expect "$WAIT" "AC29 markers of an outsider do not count"
-assert_eq "2" "$(matching 'talos:design round=')" "AC29 Talos posts its own review"
-thread x "$(spec a)" x "$(review 1 "$A")"
-labels design:review design:approved
-cp "$PIPELINE_CONFIG" "$SANDBOX/cfg.keep"
-sed 's/"max_parallel": 4/"max_parallel": 4, "assignee": "none"/' "$SANDBOX/cfg.keep" > "$PIPELINE_CONFIG"
-STUB_CURRENT_USER="" nx
-assert_eq_ctx "0:$WAIT" "$RC:$OUT" "AC29 with nobody to trust an approved label waits" "$(cat "$ERR")"
-assert_eq "0:0" "$(matching talos:design-approved):$(label_writes)" "AC29 and writes nothing"
-cp "$SANDBOX/cfg.keep" "$PIPELINE_CONFIG"
-
-# ── AC31: the hash ignores line endings, not content ─────────────────────────
-crlf="$(spec a | python3 -I -c 'import sys; sys.stdout.write(sys.stdin.read().replace("\n", "  \r\n"))')"
-thread x "$(spec a)" x "$(review 1 "$A")" x "$(approval "$A")" x "$crlf"
-labels
-expect "$DEVELOPER" "AC31 CRLF and trailing spaces keep the approval"
-thread x "$(spec a)" x "$(review 1 "$A")" x "$(approval "$A")" x "$(spec a | sed 's/^- a$/- z/')"
-expect "$WAIT" "AC31 an edit below a ### heading needs a new review"
-
-# ── AC19, AC23: the walk goes on ─────────────────────────────────────────────
-STUBVCS="$SANDBOX/vcs.sh"
-cat > "$STUBVCS" <<'TALOS_stubvcsHn6Rq2yPdk'
-#!/usr/bin/env bash
-case "$1:${3:-}" in
-  view-issue:--spec) cat "$STUB_DIR/spec.$2.json" ;;
-  view-issue:) cat "$STUB_DIR/issue.$2.json" ;;
-  design-feedback:) cat "$STUB_DIR/design.$2.json" 2>/dev/null ;;
-  *) exit 0 ;;
-esac
-TALOS_stubvcsHn6Rq2yPdk
-# issue <n> <changes> <approved>: a ready issue with a design in that state
-issue() {
-  python3 -I -c '
-import json, sys
-n, spec, d, changes, approved = sys.argv[1:6]
-json.dump(dict(number=int(n), title="t", body="b", state="open", labels=[dict(name="pipeline:ready")] + ([dict(name="design:changes")] if changes == "1" else []), comments=[]), open("%s/issue.%s.json" % (d, n), "w"))
-json.dump(dict(title="t", body="b", labels=[], comments=[dict(body=spec)]), open("%s/spec.%s.json" % (d, n), "w"))
-json.dump(dict(trusted=True, hash="h", review="h", approved=approved == "1", redesigns=2, extra=0, next_round=3, noticed=False, changes=changes == "1", feedback=""), open("%s/design.%s.json" % (d, n), "w"))' "$1" "$(spec a)" "$STUB_DIR" "$2" "$3"
-}
-printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [22, 23], "held": [], "inflight": [], "owners": [], "capped": []}' > "$SANDBOX/state.json"
-route() { # <--issue value>
-  OUT="$(python3 -I "$NEXT" issue-side "$SANDBOX/state.json" --vcs "$STUBVCS" --issue "$1" --roles designer --label-filter pipeline:ready \
-    --skip-labels '' --max-parallel 4 --pm-skip false --design-approval owner --max-rounds 2 --leased '' 2>"$ERR")"; RC=$?
-}
-issue 22 1 0
-issue 23 0 1
-route ""
-assert_eq_ctx "0:action=dispatch stage=developer issue=23" "$RC:$OUT" "AC19 an issue at its limit does not end the untargeted walk" "$(cat "$ERR")"
-issue 22 0 0
-rm -f "${STUB_DIR:?}/design.22.json"
-route ""
-assert_eq_ctx "0:action=dispatch stage=developer issue=23" "$RC:$OUT" "AC23 a failed design read passes the issue over" "$(cat "$ERR")"
-route 22
-assert_eq_ctx "0:$WAIT" "$RC:$OUT" "AC23 and next --issue waits" "$(cat "$ERR")"
+# ── AC54: the hash covers the pictures ───────────────────────────────────────
+thread 22 x "$(spec a)"
+labels 22 pipeline:dev
+mkdir -p "$SANDBOX/.talos/design"
+printf 'one' > "$SANDBOX/.talos/design/mock.png"
+OUT="$(cd "$SANDBOX" && bash "$VCS" attach-design 22 .talos/design/mock.png 2>"$ERR")"
+D1="$(printf '%s\n' "$OUT" | sed -n 's/^Design files: sha256://p')"
+assert_eq "64" "${#D1}" "AC54 attach-design prints the digest of the files"
+assert_contains "$(last_comment 22)" "Design files: sha256:$D1" "AC54 and the picture comment carries it"
+assert_eq "$(sha a "$D1")" "$(state 22 | field hash)" "AC54 the design's hash covers the text and that digest"
+section a | bash "$VCS" post-design 22 --body-file - > /dev/null 2>>"$ERR"
+assert_eq "Design files: sha256:$D1" "$(last_comment 22 | tail -1)" "AC54 the section post-design posts carries the digest"
+thread 22 x "$(spec a)" x "$(sed -n '1,$p' <<< "### Design for #22"$'\n\n'"![mock.png](https://x/mock.png)"$'\n\n'"Design files: sha256:$D1"$'\n\n'"<!-- talos:design -->")" x "$(review "$(sha a "$D1")")" x "$(approval "$(sha a "$D1")")"
+expect 22 "$DEVELOPER" "AC54 a design approved with its pictures is built"; keep
+printf 'two' > "$SANDBOX/.talos/design/mock.png"
+(cd "$SANDBOX" && bash "$VCS" attach-design 22 .talos/design/mock.png > /dev/null 2>>"$ERR")
+expect 22 "$WAIT" "AC54 new pictures under the same text need a new approval"; keep
+assert_contains "$(last_comment 22)" "with the files attached to it" "AC54 and the new review says the files are part of it"
+cfg none
+OUT="$(cd "$SANDBOX" && bash "$VCS" attach-design 22 .talos/design/mock.png 2>"$ERR")"
+assert_not_contains "$OUT" "Design files:" "AC54 without the gate attach-design prints no digest"
+cfg
 
 finish
