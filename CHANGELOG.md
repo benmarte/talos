@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(queue): under `merge.queue: talos` a queued PR that gets `pipeline:blocked` or `pipeline:needs-owner` now leaves the queue with a comment before it is tested or merged, one unreadable `talos:queue` marker leaves out and names only its own PR, and a PR that still times out on its own after two candidate timeouts in a row is ejected like a failed check; `view-pr` on GitLab now prints JSON as on GitHub and Azure, so its labels can be read (#1694).
 
 ## [0.28.0] - 2026-12-22
 - fix(tunnel): on macOS `talos.sh tunnel setup` now prints the commands that leave a working cloudflared service (the bare `cloudflared service install` writes a launch agent that exits and restarts in a loop), and `tunnel verify` and `doctor` get a `connected` check that fails when the tunnel has no connection (#1698).

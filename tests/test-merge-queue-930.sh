@@ -381,13 +381,11 @@ assert_eq "feature/x main talos/queue-x talos/queue/develop-1" \
   "AC15 only the two main- branches are deleted"
 
 # ── AC16: an unreadable queue never cuts a candidate ─────────────────────────
-for c in list-prs pr-head read-comments corrupt; do
+for c in list-prs pr-head; do  # an unreadable marker leaves only its PR out (#1694)
   q_reset; q_three
   case "$c" in
     list-prs) printf 'exit 1\n' > "$STUB_DIR/hook.list-prs" ;;
     pr-head) printf 1 > "$STUB_DIR/pr-head.12.rc" ;;
-    read-comments) printf 1 > "$STUB_DIR/read-comments.12.rc" ;;
-    corrupt) comments_json "owner|**Merge queue:**\n\nno data here\n\n$MARK" > "$STUB_DIR/read-comments.12" ;;
   esac
   : > "$UPD"
   qr
