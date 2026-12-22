@@ -44,7 +44,11 @@ serve() {
   SRV_PID=$!
   PIDS="$PIDS $SRV_PID"
   wait_until 20 started
-  URL="$(sed -n 's/^ui=//p' "$SRV_OUT" | head -1)"
+  address "$(sed -n 's/^ui=//p' "$SRV_OUT" | head -1)"
+}
+# address <url>: where the requests of the cases below go.
+address() {
+  URL="$1"
   _hostpart="${URL#*://}"
   BASE="http://${_hostpart%%/*}"
   PORT="${BASE##*:}"
@@ -73,16 +77,20 @@ except OSError:
     pass' "$1.held"
   rm -f "$1.held"
 }
+# ends <label> <seconds> <status>: the server ends by itself, with that status.
+ends() {
+  if wait_until "$2" gone; then
+    wait "$SRV_PID"
+    assert_eq "$3" "$?" "$1"
+  else
+    fail "$1" "still running after $2 s"
+    stop
+  fi
+}
 # exited <label> <kind>: the server ends by itself with an error, after one line
 # that names the kind of request and the code line and holds no token.
 exited() {
-  if wait_until 30 gone; then
-    wait "$SRV_PID"
-    assert_eq "1" "$?" "$1: the server exits with an error"
-  else
-    fail "$1: the server exits with an error" "still running after 30 s"
-    stop
-  fi
+  ends "$1: the server exits with an error" 30 1
   LINE="$(grep 'request ran over' "$SRV_ERR")"
   assert_eq "1" "$(grep -c 'request ran over' "$SRV_ERR")" "$1: it prints one line"
   assert_contains "$LINE" "a $2 request ran over" "$1: the line names the kind of request"
@@ -175,16 +183,34 @@ get / > /dev/null &
 REQS=$!
 sleep 1
 kill -TERM "$SRV_PID"
-if wait_until 3 gone; then
-  wait "$SRV_PID"
-  assert_eq "0" "$?" "AC2 a stop ends the process while a page is stuck"
-else
-  fail "AC2 a stop ends the process while a page is stuck" "still running 3 s after SIGTERM"
-  stop
-fi
+ends "AC2 a stop ends the process while a page is stuck" 3 0
 release "$EVENTS" || exit 1
 wait $REQS
 rm -f "$EVENTS"
+
+# ── AC6: nobody reads the output any more ────────────────────────────────────
+# Each line the server still writes fails on a broken pipe: the exit does not.
+mkfifo "$SANDBOX/ui.pipe" || exit 1
+for how in limit stop; do
+  ( cd "$REPO" && exec bash "$TALOS" ui --no-open --port 0 ) > "$SANDBOX/ui.pipe" 2>&1 &
+  SRV_PID=$!
+  PIDS="$PIDS $SRV_PID"
+  address "$(grep -m1 '^ui=' "$SANDBOX/ui.pipe" | cut -c4-)"  # and the reader goes
+  mkfifo "$EVENTS" || exit 1
+  get / > /dev/null &
+  REQS=$!
+  if [ "$how" = limit ]; then
+    ends "AC6 output gone: a stuck page still ends the server with an error" 30 1
+  else
+    sleep 1
+    kill -TERM "$SRV_PID"
+    ends "AC6 output gone: a stop still ends the process" 3 0
+  fi
+  assert_eq "absent" "$([ -e "$GHOME/ui.json" ] && echo there || echo absent)" "AC6 ($how) and its record is removed"
+  release "$EVENTS" || exit 1
+  wait $REQS
+  rm -f "$EVENTS"
+done
 
 # ── AC1: helper calls that do not answer ─────────────────────────────────────
 # A `bash` that waits 3 s while the marker is there stands in for slow resolvers:
