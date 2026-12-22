@@ -1956,10 +1956,22 @@ def claude_split(obj):
     return out
 
 
+def sidecar_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("ambiguous sidecar")
+    return obj
+
+
 try:
+    # A valid JSON prefix is not a report. Never charge a partial file (or
+    # replace Claude's raw output with text extracted from only the prefix).
+    limit = 64 * 1024 * 1024 if mode == "claude" else 65536
     with open(src, "rb") as f:
-        raw = f.read(64 * 1024 * 1024 if mode == "claude" else 65536)
-    obj = json.loads(raw.decode("utf-8"))
+        raw = f.read(limit + 1)
+    if len(raw) > limit:
+        sys.exit(1)
+    obj = json.loads(raw.decode("utf-8"), object_pairs_hook=sidecar_object if mode == "sidecar" else None)
 except Exception:
     sys.exit(1)
 
@@ -2164,7 +2176,9 @@ while (!$reaped) {
 }
 alarm 0;
 if ($fired) {
-  print STDERR "pipeline-agent: reason=stage-timeout role=$role after_s=$secs\n";
+  # A killed runner may have left a partial stderr line. Keep the timeout
+  # marker anchored so a preceding provider error cannot trigger failover.
+  print STDERR "\npipeline-agent: reason=stage-timeout role=$role after_s=$secs\n";
   exit 124;
 }
 my %sigrc = (TERM => 143, INT => 130, HUP => 129);
@@ -2470,6 +2484,27 @@ _cr_env() {
 # in RC instead — the post-`esac` block below fires the hook, then exits
 # with RC so callers still see exactly the runner's own exit status.
 #
+# agy -p - means a literal dash. Check the combined byte length (including
+# role and context), and keep the exact argument for dispatch. A fallback
+# that cannot carry this prompt is not a startable checkpoint target.
+unset _AGY_PROMPT
+_AGY_REASON=unchecked
+_agy_prepare() {
+  local LC_ALL=C _bytes
+  if [ "$_AGY_REASON" = unchecked ]; then
+    _AGY_REASON=prompt-unreadable
+    _bytes="$(wc -c <"$_PROMPT_FILE")" || return 1
+    if [ "$_bytes" -gt 131071 ]; then
+      _AGY_REASON=prompt-too-large
+    elif IFS= read -r -d '' _AGY_PROMPT <"$_PROMPT_FILE"; then
+      _AGY_REASON=prompt-contains-nul
+    elif [ "${#_AGY_PROMPT}" -eq "$_bytes" ]; then
+      _AGY_REASON=""
+    fi
+  fi
+  [ -z "$_AGY_REASON" ]
+}
+
 # _run_runner <runner> (#418): the one place a runner is invoked, so the
 # failover loop below reruns exactly the same invocation (same built prompt,
 # every argv shape unchanged). Without a chain it is called once, inline.
@@ -2563,18 +2598,15 @@ case "$RUNNER" in
     RC=$?
     ;;
   antigravity)
-    # agy -p - sends a literal dash. Its streaming stdin mode would also
-    # change the output protocol. Bound text mode by Linux's argv limit.
-    local _agy_prompt=""
-    if [ "$(wc -c <"$_PROMPT_FILE")" -gt 131071 ]; then
-      echo "pipeline-agent: antigravity prompt exceeds 131071 bytes; use a stdin runner" >&2
+    if ! _agy_prepare; then
+      case "$_AGY_REASON" in
+        prompt-too-large) echo "pipeline-agent: antigravity prompt exceeds 131071 bytes; use a stdin runner" >&2 ;;
+        prompt-contains-nul) echo "pipeline-agent: antigravity cannot pass NUL in a prompt argument" >&2 ;;
+        *) echo "pipeline-agent: failed to read the stage prompt" >&2 ;;
+      esac
       RC=1; return
     fi
-    if LC_ALL=C IFS= read -r -d '' _agy_prompt <"$_PROMPT_FILE"; then
-      echo "pipeline-agent: antigravity cannot pass NUL in a prompt argument" >&2
-      RC=1; return
-    fi
-    _tmo agy ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} -p "$_agy_prompt"
+    _tmo agy ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} -p "$_AGY_PROMPT"
     RC=$?
     ;;
   pi)
@@ -2724,6 +2756,9 @@ _fo_prepare_fallback() {
   _skip=""
   [ -z "$_E_PROFILE" ] || _skip="$(_fo_skip "$1")"
   if [ -z "$_skip" ] && _fo_unavailable "$_E_RUNNER"; then _skip=unavailable; fi
+  if [ -z "$_skip" ] && [ "$_E_RUNNER" = antigravity ] && ! _agy_prepare; then
+    _skip="$_AGY_REASON"
+  fi
   [ -z "$_skip" ]
 }
 # _fo_startable <entry>...: 0 when one of these chain entries can be attempted.

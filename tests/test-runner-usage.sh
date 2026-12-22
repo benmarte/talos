@@ -297,6 +297,19 @@ assert_eq "null" "$(event_field stage_complete tool_uses)" "sidecar (tokens only
 sidecar "empty object" '{}' null
 sidecar "empty file" '' null
 sidecar "invalid JSON" '{tokens: 3' null
+sidecar "conflicting totals" '{"tokens": 87, "tokens": 0}' null
+# A complete, valid first 64 KiB followed by more data is not a zero-token
+# report. Strict admission must see the gap even after a metered success.
+reset
+set_cfg "{\"agents\":{\"runner\":\"custom\",\"runner_cmd\":\"sh $WRAP\"},\"limits\":{\"tokens_per_issue\":1000}}"
+SC_BODY="$(printf '%-65536s%s' '{"tokens":0}' '{"tokens":81}')" stage
+assert_eq "null" "$(event_field stage_complete tokens)" "sidecar: valid prefix of oversized report stays unknown"
+SC_BODY='{"tokens":7}' stage
+budget="$(TALOS_BUDGET_STRICT=1 bash "$BUDGET_SH" check --issue 7 --before-dispatch 2>/dev/null)"
+assert_eq "1" "$?" "strict: malformed usage still blocks after a metered success"
+assert_contains "$budget" "reason=usage-unrecorded" "strict: invalid sidecar is not free"
+assert_contains "$budget" "used=7 " "strict: known usage retained"
+assert_contains "$budget" "unrecorded=1" "strict: only the invalid sidecar is unknown"
 sidecar "negative" '{"tokens": -5}' null
 sidecar "float" '{"tokens": 1.5}' null
 sidecar "string" '{"tokens": "12"}' null

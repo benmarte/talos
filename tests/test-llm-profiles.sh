@@ -34,6 +34,7 @@ CUSTOM="$SANDBOX/ollama-agent.sh"
 cat > "$CUSTOM" <<'EOF'
 #!/usr/bin/env bash
 printf 'model=%s role=%s\n' "${TALOS_MODEL:-<unset>}" "${TALOS_ROLE:-}" >> "$MODEL_OUT"
+printf '%s\n' "${TALOS_CONTEXT_WINDOW-unset}" >> "$STUB_PROMPT_DIR/windows"
 cat >/dev/null
 [ -z "${STUB_CUSTOM_SLEEP:-}" ] || sleep "$STUB_CUSTOM_SLEEP"
 echo custom-ok
@@ -363,6 +364,32 @@ set_cfg "{\"agents\": {\"fallback\": [\"ollama\"], \"profiles\": {
 OUT="$(STUB_CLAUDE_EXIT=75 STUB_CUSTOM_SLEEP=20 TALOS_STAGE_TIMEOUT_DIVISOR=30 bash "$AGENT" developer "the task" 2>"$ERR")"; RC=$?
 assert_eq "124" "$RC" "fallback profile: the profile's stage_timeout_s kills a hung attempt (exit 124)"
 assert_contains "$(cat "$ERR")" "pipeline-agent: reason=stage-timeout role=developer after_s=2" "fallback profile: the timeout line carries the profile's bound"
+# A role-local timeout must remain terminal even with an unterminated
+# diagnostic after a provider-looking line.
+reset
+set_cfg '{"agents":{"runner":"codex","fallback":["bounded","pi"],"profiles":{
+  "bounded":{"runner":"claude","stage_timeout_s":600,"roles":{"developer":{"stage_timeout_s":60}}}}}}'
+OUT="$(STUB_CODEX_EXIT=75 TALOS_STAGE_TIMEOUT_DIVISOR=30 \
+  STUB_CLAUDE_HOOK='printf "API Error: 429 busy\npartial" >&2; sleep 5' \
+  bash "$AGENT" developer t 2>"$ERR")"; RC=$?
+assert_eq "124" "$RC" "fallback: role timeout overrides profile and never retries a partial provider message"
+assert_contains "$(cat "$ERR")" "reason=stage-timeout role=developer after_s=2" "fallback: role timeout bound applied"
+assert_eq "0" "$(runner_calls PI)" "fallback: timeout leaves the next runner untouched"
+
+# Each named connection supplies its own window. The final unset value must
+# not inherit either the primary's cap or the previous profile's role override.
+reset
+set_cfg "{\"agents\":{\"profile\":\"first\",\"fallback\":[\"second\",\"third\"],\"profiles\":{
+  \"first\":{\"runner\":\"custom\",\"runner_cmd\":\"$CUSTOM\",\"context_window\":32768},
+  \"second\":{\"runner\":\"custom\",\"runner_cmd\":\"$CUSTOM\",\"context_window\":65536,
+    \"roles\":{\"developer\":{\"context_window\":8192}}},
+  \"third\":{\"runner\":\"custom\",\"runner_cmd\":\"$CUSTOM\"}}}}"
+STUB_CUSTOM_EXIT=75 bash "$AGENT" developer t >/dev/null 2>"$ERR"
+assert_eq "69" "$?" "fallback: three independent custom profiles exhaust the chain"
+assert_eq "32768
+8192
+unset" "$(cat "$STUB_PROMPT_DIR/windows")" "fallback: context is role-first and never leaks across attempts"
+
 # A role override inside the profile beats the profile's model.
 reset
 export TALOS_ISSUE=5
