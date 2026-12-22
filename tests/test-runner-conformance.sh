@@ -94,6 +94,16 @@ for ID in $RUNNER_IDS; do
     fail "$ID: exact role and task bytes" "$(cmp "$SANDBOX/expected" "$got" 2>&1 | head -c 200)"
   fi
 done
+
+# A text-only CLI gets no truncated task and must not be invoked when the
+# combined role and task cannot fit its argument.
+printf '{"agents":{"runner":"antigravity"}}\n' > talos.pipeline.json
+rm -f "$SANDBOX/agy.prompt"
+head -c 131072 /dev/zero | tr '\0' x > "$SANDBOX/task"
+bash "$AGENT" developer - < "$SANDBOX/task" >/dev/null 2>"$SANDBOX/large.err"
+assert_eq "1" "$?" "antigravity: oversize prompt rejected"
+assert_contains "$(cat "$SANDBOX/large.err")" "use a stdin runner" "antigravity: diagnostic names the alternative"
+if [ -e "$SANDBOX/agy.prompt" ]; then fail "antigravity: oversized task reached the runner"; else pass "antigravity: oversized task not sent"; fi
 rm -f talos.pipeline.json
 
 # ── The runner list agrees with pipeline-agent.sh ───────────────────────────
