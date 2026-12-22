@@ -3,6 +3,10 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(merge): recheck issue and PR holds separately, serialize local landings and resume interrupted cleanup instead of repeating a merge. Verify queue landings against the tested tree.
+- feat(events): replay judgment writes separately from decisions, including docs re-stamps. Compare two snapshots with `effectiveness --baseline`.
+- perf(ci): share one revision-checked PR test plan across shards. Queue and main builds retain full coverage.
+- perf(review): bound docs patch filtering and avoid fetching a second diff for an unchanged review.
 - feat(review): `TALOS_STAGE_RESULTS=1` lets the driver validate evidence, wait for parallel CI and post judgments. Repeated findings can stop a fix loop. Verified diffs can be shared without sharing verdicts.
 - feat(routing): `TALOS_RESOURCE_SLOTS` limits admission by available capacity; `TALOS_RISK_ORDER=high-first` breaks ties without relaxing checks.
 - feat(providers): `pipeline-vcs.sh capabilities` reports compatibility before writes. Hosted reviews can use local SHA-bound CI evidence.

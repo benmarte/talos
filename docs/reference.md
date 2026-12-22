@@ -321,6 +321,14 @@ The landing page at <https://benmarte.github.io/talos/> lives on the orphan `sit
 
 Release checks cover the site. Before a release is tagged, check its feature list and screenshots against the release: every user-visible feature in the release is described, and each image still matches the page it shows. Fix gaps on `site`, taking screenshots from a neutral sandbox, since the repository is public.
 
+### Trying the refactor before release
+
+Use a disposable Git checkout and a separate `TALOS_HOME`. Stop active runs first. Keep your prior installer, configuration and project instructions. Do not run two versions against the same queue. Install the candidate with the same scope and harness as the current installation (`bash install.sh --global` for a global install). Restart sessions and the dashboard. Check `bash scripts/pipeline-vcs.sh capabilities` in the target project before granting credentials. It checks configuration, not authentication, permissions or live service behavior. Git is required. A different Git host is not a different source control system.
+
+Keep your existing checks and role requirements. Try driver-owned results, strict spend limits and capacity or risk ordering separately; none is required to migrate. Existing events remain readable but cannot supply missing execution evidence retroactively. Treat saved logs as private: summaries and earlier records can contain project data.
+
+To roll back, stop the candidate, [resolve pending landings](#recovering-an-interrupted-merge) first, then run the previous installer with the original flags and restart sessions and the dashboard. Retain the event history and any `refs/talos/wip/` recovery refs. Reinstalling software does not undo a provider write. Do not reset the base branch.
+
 ### Upgrading from v0.27.0
 
 v0.28.0 puts the dashboard on your phone behind a login (#1583, #1584), adds an optional designer stage (#1658, #1659, #1661), gives agents a GitHub App identity (#1613), and makes the merge queue faster and clearer (#1466, #1467, #1468). Re-run `bash install.sh --global` on every machine that runs Talos, restart the Claude Code sessions, and restart `talos.sh ui` if it is running.
@@ -1472,7 +1480,7 @@ Each attempt reports `tokens` (input + output + cache-creation, no cache reads; 
 talos:usage runner=<r> tokens=<N|null> input=<N|null> output=<N|null> cache_write=<N|null> cache_read=<N|null>
 ```
 
-A failed attempt with usage becomes a `stage_attempt` event carrying the same figures.
+In a driver dispatch, each failed launch before failover becomes a `stage_attempt`, even if its usage is unknown. `attempt_index` starts at 1. A runner skipped before launch consumes no index. `stage_complete` carries the final launch's usage and the duration of the whole dispatch. Replay reports `total_usage` across all launches and flags missing slots. It never assigns old, unindexed retries by proximity.
 
 - `claude`: `--output-format json` is added after `runner_args`; `modelUsage` is summed over all models, else top-level `usage`.
 - `custom`: a JSON sidecar at `$TALOS_USAGE_FILE`, every key optional: `{"tokens": 1234, "tool_uses": 7, "model": "qwen2.5-coder"}`.
@@ -2293,6 +2301,14 @@ With both set, a PR whose only conflicts are in files matching `merge.generated_
 
 Limits: the paths are plain globs (letters, digits and `._*?@+-/`); a path one side deleted is not resolvable; a conflict in any other file still leaves the PR out; and `pipeline-mergebase.sh --generated-list` prints the validated paths as one JSON array (`[]` unless both keys are set) and `--regenerate <dir> <pr>` is the queue's own call, neither is for manual use.
 
+#### Recovering an interrupted merge
+
+The driver and the Talos queue serialize landings for a base across worktrees of the same clone. They check the reviewed head and the two label sets separately at the write boundary. The queue also checks the base and verifies the landed commit's tree against the tested prefix. An issue label change cannot be hidden by an identical PR label. Keep branch protection enabled: another clone, a human or a host integration does not take the local lock. A head condition is not an atomic check on labels or the base.
+
+An uncertain write or failed cleanup leaves a private record under `<git common dir>/talos/landing-<base>` (non-filename characters in the base become `_`). The next `run` for that issue or `queue run` checks the repository, head, provider merge commit, reachability on the fetched base and, for queued merges, tested tree. Confirmed merges resume bookkeeping, not the merge request. An existing trusted closure comment suppresses a duplicate. A dirty checkout must be made safe before retrying. `recovered=pr=<N> issue=<M>` means the pending cleanup finished.
+
+On `merge-failed recovery=unverified` or `queue-state-unverified`, **do not blindly repeat the merge**. Restore access to the original host, issue and remote and check the PR's merge status, commit, target and issue state. If a different tree landed, reconcile the discrepancy on the host. If the provider proves no write took place and none is queued, stop competing runs and move only that base's pending record aside before starting a fresh review. Never delete a record merely because of its age.
+
 #### Merge queue
 
 Queue admission does not permanently waive approvals. Immediately before landing each member the queue rechecks its labels, required approvals, remote lease and expected base. The only expected advance between members is the previous member's merge commit. An unreadable lease or merge receipt waits with `queue-state-unverified`; a changed base waits with `base-moved`. A mechanical sync refuses a moved source or base. These preflight checks are not a substitute for provider-side protection against another writer racing the final merge.
@@ -2849,7 +2865,9 @@ Output is oldest first, tab-separated (`ts`, `event`, `role`, `issue`, `pr`, `ve
 
 #### Driver-owned review results
 
-`TALOS_STAGE_RESULTS=1` opts first-pass QA, reviewer, security and adversarial stages into a read-only judgment protocol. The runner returns a single JSON object with `version: 1`, `role`, `dispatch`, `head`, a role-specific `verdict`, one-line `summary` and nonempty `evidence` list. The prompt supplies the identifiers. Invalid responses never fall back to prose. The adapter refuses writes from the judgment runner; this is not a sandbox for arbitrary commands.
+`TALOS_STAGE_RESULTS=1` opts QA, reviewer, security, adversarial and docs re-stamp judgments into a read-only protocol in `run`. Full docs edits and development still need a write-capable runner. The runner returns one JSON object with `version: 1`, `role`, `dispatch`, `head`, a role-specific `verdict`, one-line `summary` and nonempty `evidence` list. The prompt supplies the identifiers. Re-stamps accept `RESTAMP_PASS`, `RESTAMP_FAIL` or `BLOCKED`, never a first-pass verdict. Invalid responses never fall back to prose. The adapter refuses writes from the judgment runner; this is not a sandbox for arbitrary commands.
+
+`stage_effect` records an attempted write (`started`) and its outcome (`applied` or `failed`) by dispatch, effect and result digest, without the comment body. A successful process is not a decision. A decision alone does not prove a write. An incomplete or failed effect can include partial writes: check the provider before acting. Retrying the same findings under the same author on the same revision can repair a missing block without posting a second identical report.
 
 The driver waits for parallel CI after local QA, rechecks the reviewed inputs and posts the verdict. A pending check cannot grant approval. Only the current invocation can retain its local result. Set `TALOS_VERIFY_ENV_ID` to a stable toolchain or deployment identifier in addition to the platform fingerprint. Events record base revision, spec key, policy and environment digests, and the decision separately from process success. Identical findings at different heads under the same conditions stop a fix loop. Reviewer and security prompts can share a verified, size-bounded provider diff during one run. Specs and judgments are never cached.
 
@@ -2863,6 +2881,14 @@ bash scripts/pipeline-events.sh replay --file events.jsonl --run-id run-21 --dis
 Replay reads the supplied snapshot offline. It separates process execution from the stage decision, lists missing evidence and shows recorded tokens for retries and CI waits. A repeated issue/role pair is not proof of waste. `?` or JSON `null` means unknown. Unjoined events and conflicts are reported separately. Supply both IDs if a dispatch ID occurs in more than one run. Replay does not re-evaluate policy, contact providers or repeat writes.
 
 `bash scripts/pipeline-events.sh effectiveness --file events.jsonl --json` compares recorded gate decisions for matching inputs. Supply `--commits commits.json` and `--regresses regresses.json` from the same repository's saved `list-default-commits` and `list-regresses` outputs to include regression signals. A citation, repeated block or revert is not a confirmed defect. Unsupported counts remain unknown.
+
+For a before/after comparison, use snapshots from the same repository:
+
+```bash
+bash scripts/pipeline-events.sh effectiveness --baseline baseline.jsonl --file candidate.jsonl --json
+```
+
+Gate comparisons require identical inputs and policy. Whole-workload comparisons use one `workload_complete` event per trial per side with separate run IDs, identical workload, environment and policy digests, and equivalent successful completion. Include retries in the totals. `effectiveness --help` lists the fields. Supply confirmed defect IDs per gate and escaped defects and regressions only after adjudication. Omit unknown metrics; `[]` means verified none. Do not add whole-workload costs to the gate costs they already include. Report unmatched inputs and failures alongside any timing comparison.
 
 #### Where runs lose time
 
