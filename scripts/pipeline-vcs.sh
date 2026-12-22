@@ -159,25 +159,34 @@
 #                                             github-api, gitlab, azure; file mode
 #                                             exits 2.
 #   post-design <n> --body-file <path|->      (#1658) The same for the designer
-#                                             stage's `## Design` section. A spec that
-#                                             already has one gets the new section in
-#                                             its place, and its threat model comes out
-#                                             (#1660).
-#   design-review <n>                         (#1660) design.approval: owner. Creates the
-#                                             design:review, design:approved and
-#                                             design:changes labels (a work item's tags
-#                                             need none), adds design:review (the other
-#                                             two come off) and posts one comment, whose
-#                                             last line is
-#                                             `<!-- talos:design round=<k> sha=<hash> -->`,
-#                                             unless the newest review already carries that
-#                                             hash. github, github-api, gitlab, azure.
-#   design-feedback <n>                       (#1660) One JSON line: the hash of the
-#                                             newest spec's design, the newest review,
-#                                             whether an approval records that hash, the
-#                                             redesign count and, with design:changes on,
-#                                             the change requests. Read only; github,
-#                                             github-api, gitlab, azure.
+#                                             stage's `## Design` section. With
+#                                             design.approval: owner (#1660) a spec that
+#                                             already has a design gets the new section in
+#                                             its place and its threat model comes out, and
+#                                             a section with a `<!-- talos:` marker, a second
+#                                             `## ` heading or an unclosed code fence is
+#                                             refused (exit 1, nothing posted).
+#   design-state <n>                          (#1660) design.approval: owner. One JSON
+#                                             line, the snapshot the design gate decides
+#                                             from: `unreadable` (with `why`), `no-design`,
+#                                             or `design` with its hash, whether an approval
+#                                             comment records it, the newest review, the
+#                                             design labels and, with design:changes on, the
+#                                             comments posted since the design. Read only and
+#                                             always exit 0; a read that fails is unreadable.
+#   design-sync <n> [--stage <s>] [--designer on|off] [--done] [--pr-open]
+#                                             (#1660) The gate's one write step, for the
+#                                             orchestrator under the issue's lease: reads
+#                                             design-state again and makes the writes it asks
+#                                             for (the review comment and `design:review`, the
+#                                             approval comment, a note), each only when the
+#                                             state lacks it. Prints `verdict=go` or
+#                                             `verdict=wait detail=<d>`; exit 1 when a write
+#                                             failed. Refused inside a stage.
+#   design-labels                             (#1660) Creates the design:review,
+#                                             design:approved and design:changes labels (a
+#                                             work item's tags need none).
+#                                             All three: github, github-api, gitlab, azure.
 #   draft-append <name> --body-file -         (#1089) Append stdin to
 #                                             .talos/drafts/<name>.md in the
 #                                             checkout and print
@@ -2285,16 +2294,52 @@ def author_trusted(c):
 # table), a stage verdict ("**Agent:**") and a plain human comment alike --
 # since the spec comment is the contract each stage implements against, not
 # the discussion around it.
+#
+# `view-issue <n> --spec --thread` (#1660, the design gate's one read) adds what
+# `design-state` decides from, out of the same two reads and one login lookup:
+#   identity  how the lookup of Talos's own login ended: ok, unavailable,
+#             refused or failed
+#   trust     whether any author is trusted: that login when the lookup is ok,
+#             and markers.trusted_authors (markers.verify_authors does not
+#             switch this off)
+#   thread    every comment, oldest first: its author (`login`), whether that
+#             author is trusted, whether it is a spec comment as `comments`
+#             above reads one (`spec`), whether its first line is a stage's own
+#             (`lead`: `**PM spec:**`, `**Spec check:**`, `**Agent:**` or
+#             comments.header), its `body`, its last line (`last`, the cloud
+#             footer left out) and its `url`
 _vi_spec_filter() {
-  local _vf_meta="$1" _vf_comments="$2"; shift 2
+  local _vf_meta="$1" _vf_comments="$2" _vf_thread="" _vf_login="" _vf_rc=0; shift 2
+  case " ${ARGS[*]-} " in *" --thread "*) _vf_thread=1 ;; esac
   # The comment payloads can exceed Linux's single-argument limit
   # (MAX_ARG_STRLEN, 128 KiB): issues with a large comment history hit
   # "Argument list too long" on the argv form, and every caller reads that as
   # state-unavailable. Feed the two JSON payloads on stdin instead, one line
   # each; the two spec headers stay the sole argv entry.
-  (_vi_trust_load "$@"; printf '%s\n%s\n' "$_vf_meta" "$_vf_comments" | python3 -I -c "$(_vcs_shared_trust_py)
+  (if [ -n "$_vf_thread" ]; then
+     # One lookup, whatever markers.verify_authors says; the spec filter below
+     # gets from it exactly what _vi_trust_load would have resolved.
+     TRUSTED_AUTHORS="$(cfg markers.trusted_authors)"
+     VERIFY_AUTHORS="$(cfg markers.verify_authors)"
+     _vf_login="$(_vcs_shared_current_user fail-open "$@")" || _vf_rc=$?
+     case "$_vf_rc" in
+       0) THREAD_IDENTITY=unavailable; [ -z "$_vf_login" ] || THREAD_IDENTITY=ok ;;
+       3) THREAD_IDENTITY=refused ;;
+       *) THREAD_IDENTITY=failed ;;
+     esac
+     THREAD_LOGIN="$_vf_login" CURRENT_USER="" CURRENT_USER_REFUSED="" TALOS_CFG="$_TALOS_CFG"
+     if [ "$VERIFY_AUTHORS" = "true" ]; then
+       CURRENT_USER="$_vf_login"
+       [ "$_vf_rc" -eq 0 ] || CURRENT_USER_REFUSED=1
+     fi
+     THREAD_HEADER="$(cfg comments.header 2>/dev/null)" || THREAD_HEADER=""
+     export TRUSTED_AUTHORS VERIFY_AUTHORS CURRENT_USER CURRENT_USER_REFUSED TALOS_CFG THREAD_IDENTITY THREAD_LOGIN THREAD_HEADER
+   else
+     _vi_trust_load "$@"
+   fi
+   printf '%s\n%s\n' "$_vf_meta" "$_vf_comments" | python3 -I -c "$(_vcs_shared_trust_py)
 $_VI_PM_SPEC_PY
-import json, sys
+import json, re, sys
 
 meta = json.loads(sys.stdin.readline())
 comments = json.loads(sys.stdin.readline()).get('comments', [])
@@ -2310,6 +2355,31 @@ result = {
     'labels': meta.get('labels', []),
     'comments': kept,
 }
+if os.environ.get('THREAD_IDENTITY'):
+    # A comment that is not an object with a text body is a failed read: no
+    # thread is printed, and design-state answers unreadable.
+    if not all(isinstance(c, dict) and isinstance(c.get('body'), str) for c in comments):
+        sys.exit('pipeline-vcs: view-issue: a comment has no readable body')
+    os.environ.update(VERIFY_AUTHORS='true', CURRENT_USER=os.environ.get('THREAD_LOGIN', ''))
+    strict = set(load_trust()[1])
+    cfg_header = os.environ.get('THREAD_HEADER', '').strip()
+    # comments.header counts only with text of its own: a bare {role} would
+    # make every comment a stage's.
+    header = None
+    if cfg_header.replace('{role}', '').strip():
+        header = re.compile(re.escape(cfg_header).replace(re.escape('{role}'), '.+'))
+    def entry(c):
+        a = c.get('author')
+        login = a.get('login') if isinstance(a, dict) else ''
+        login = login if isinstance(login, str) else ''
+        first = next((l.strip() for l in c['body'].splitlines() if l.strip()), '')
+        url = c.get('html_url') or c.get('url') or ''
+        return {'login': login, 'trusted': login in strict, 'spec': any(c is x for x in spec_comments),
+                'lead': first.startswith(('**PM spec:**', '**Spec check:**', '**Agent:**'))
+                        or bool(header and header.fullmatch(first)),
+                'body': c['body'], 'last': body_last_line(c['body']),
+                'url': url if isinstance(url, str) and re.fullmatch(r'https://[^\s<>()\[\]\x60]{1,300}', url) else ''}
+    result.update(identity=os.environ['THREAD_IDENTITY'], trust=bool(strict), thread=[entry(c) for c in comments])
 print(json.dumps(result))
 " "$(_vi_spec_headers)")
 }
@@ -3101,7 +3171,7 @@ _vcs_shared_upsert_pr_comment() {
     exit 1
   }
   _uc_found="$(printf '%s' "$_uc_raw" | TALOS_UPSERT_KEEP_FILES="${_ATT_MARKER:+1}" python3 -I -c "$(_vcs_shared_trust_py)"'
-import json, os, re, sys
+import hashlib, json, os, re, sys
 user, marker, path = sys.argv[1:4]
 try:
     items = json.load(sys.stdin)
@@ -3138,6 +3208,12 @@ else:
         if kept:
             at = next((i for i, l in enumerate(lines) if entry.match(l)), len(lines) - 1)
             new = "\n".join(lines[:at] + [x for k in kept for x in (k, "")] + lines[at:])
+            # The digest (#1660) of this run covers its own files only: with files
+            # kept from an earlier run it is chained onto that run'\''s digest.
+            digest = re.compile(r"^Design files: sha256:([0-9a-f]{64})$", re.M)
+            before = (digest.findall(norm(hit.get("body"))) or ["none"])[-1]
+            new = digest.sub(lambda m: "Design files: sha256:" + hashlib.sha256(
+                (before + "\n" + m.group(1)).encode()).hexdigest(), new)
             open(path, "w", encoding="utf-8").write(new)
     print("unchanged" if norm(hit.get("body")) == new else "updated",
           hid, hit.get("html_url") or "", sep="\t")
@@ -3249,10 +3325,13 @@ _vcs_shared_attach_post() {
         *) printf '\n- %s\n' "$_ap_md" ;;
       esac
     done < "$_ap_manifest"
+    [ -z "${_ATT_DIGEST:-}" ] || printf '\nDesign files: sha256:%s\n' "$_ATT_DIGEST"
     printf '\n<!-- talos:%s -->' "$_ap_mark"
   } > "$_TALOS_ATTACH_BODY_FILE"
   _check_body_caps "$(cat "$_TALOS_ATTACH_BODY_FILE")"
-  _vcs_shared_upsert_pr_comment "$_ap_pr" "$_ap_mark" "$_TALOS_ATTACH_BODY_FILE" "$@"
+  _vcs_shared_upsert_pr_comment "$_ap_pr" "$_ap_mark" "$_TALOS_ATTACH_BODY_FILE" "$@" || return
+  # attach-design, design.approval: owner (#1660): the digest the comment now carries.
+  [ -z "${_ATT_DIGEST:-}" ] || grep -E '^Design files: sha256:[0-9a-f]{64}$' "$_TALOS_ATTACH_BODY_FILE" || true
 }
 
 # evidence-prune (#817), once for the three providers. Each provider hands in four
@@ -13321,6 +13400,25 @@ sys.exit(4 if len(raw) > int(sys.argv[2]) else 0)
   esac
 }
 
+# Stages cannot write design state (#1660). Inside a stage (TALOS_ROLE, which
+# pipeline-agent.sh exports to every one) no verb adds or removes a design label
+# and no text a stage posts may carry a `<!-- talos:design` marker, wherever it
+# sits and however it is escaped: the design gate's comments and the three
+# labels are written by the orchestrator's design-sync and by people only.
+# _vcs_stage_guard_text <text>...: exit 1, nothing posted, when one carries it.
+_TALOS_SPEC_BODY=""
+_vcs_stage_guard_text() {
+  if printf '%s\n' "$@" | python3 -I -c '
+import html, re, sys
+t = sys.stdin.buffer.read().decode("utf-8", "replace")
+for _ in range(3):
+    t = html.unescape(t)
+sys.exit(0 if re.search(r"<!--\s*talos:design", t) else 1)'; then
+    echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text carries a \`<!-- talos:design\` marker, which only the orchestrator writes; nothing posted." >&2
+    exit 1
+  fi
+}
+
 # post-threat-model <n> --body-file <path|-> (#1089): the threat stage sends only
 # its `## Threat model` section and Talos posts the latest PM spec above it, so
 # the model never re-types a spec that does not fit one Bash command. The spec is
@@ -13372,16 +13470,28 @@ for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
     echo "pipeline-vcs: post-design: the section holds a threat model or HTML heading; only the threat stage writes one. Nothing posted." >&2
     exit 1
   fi
+  # design.approval: owner (#1660). What an approval's hash covers is the design
+  # section, so the designer's section must be one section, whole: a marker line,
+  # a second `## ` heading or a fence left open is refused. (No marker in a spec
+  # comment ever counts, so the threat stage's section needs no such check.)
+  _tm_owner=""
+  if [ "$VERB" = "post-design" ] && [ "$(cfg design.approval)" = "owner" ]; then
+    _tm_owner=1
+    _tm_why="$(printf '%s' "$_tm_section" | python3 -I "$SCRIPT_DIR/pipeline-next.py" design-check)" || {
+      echo "pipeline-vcs: post-design: the section holds ${_tm_why:-something that could not be checked}; nothing posted." >&2
+      exit 1
+    }
+  fi
   if [ "$DRY_RUN" = "true" ]; then
     echo "[dry-run] view-issue $_tm_n --spec; then comment-issue $_tm_n (the latest PM spec, a blank line, the section)"
     exit 0
   fi
-  _tm_spec="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_tm_n" --spec ${REPO:+--repo "$REPO"})" \
+  _tm_spec="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_tm_n" --spec ${_tm_owner:+--thread} ${REPO:+--repo "$REPO"})" \
     || { echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2; exit 1; }
   # Both texts go on stdin: either may exceed Linux's single-argument limit.
   _tm_rc=0
   _tm_body="$(printf '%s\n%s' "$_tm_spec" "$_tm_section" | python3 -I -c '
-import json, subprocess, sys
+import json, re, subprocess, sys
 data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").lstrip()
 doc, end = json.JSONDecoder().raw_decode(data)
 section = data[end:]
@@ -13393,13 +13503,20 @@ at = body.find("**PM spec:**") if isinstance(body, str) else -1
 if at < 0:
     sys.exit(3)
 spec = body[at:].replace("\r\n", "\n").replace("\r", "\n")
-if sys.argv[1] == "## Design":
-    # A new design replaces the old one, and the threat model written for it (#1660).
-    spec = subprocess.run([sys.executable, "-I", sys.argv[2], "design-cut"], check=True, stdout=subprocess.PIPE,
+if sys.argv[2]:
+    # design.approval: owner (#1660). A new design replaces the old one, and the
+    # threat model written for it; the section ends in the digest of the files
+    # attach-design recorded, so the design names the pictures it was drawn with.
+    spec = subprocess.run([sys.executable, "-I", sys.argv[1], "design-cut"], check=True, stdout=subprocess.PIPE,
                           input=spec.encode("utf-8", "surrogateescape")).stdout.decode("utf-8", "surrogateescape")
+    files = re.compile(r"^Design files: sha256:[0-9a-f]{64}[ \t]*$", re.M)
+    found = [m for c in doc.get("thread") or [] if c.get("trusted") and not c.get("spec")
+             and c.get("last") == "<!-- talos:design -->" for m in files.findall(c.get("body") or "")]
+    section = "\n".join(l for l in section.split("\n") if not files.match(l)).rstrip("\n")
+    section += "\n\n" + found[-1].strip() if found else ""
 gap ="" if spec.endswith("\n\n") else "\n" if spec.endswith("\n") else "\n\n"
 sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"))
-' "$_tm_heading" "$SCRIPT_DIR/pipeline-next.py")" || _tm_rc=$?
+' "$SCRIPT_DIR/pipeline-next.py" "$_tm_owner")" || _tm_rc=$?
   if [ "$_tm_rc" -eq 3 ]; then
     echo "pipeline-vcs: $VERB: issue #$_tm_n has no PM spec comment; nothing posted." >&2
     exit 1
@@ -13418,7 +13535,8 @@ sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"
   fi
   ARGS=("$_tm_n" "$_tm_body")
   VERB=comment-issue
-  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading
+  _TALOS_SPEC_BODY=1   # the spec above the section may quote a marker; the section was checked
+  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading _tm_owner _tm_why
 fi
 
 # approve-pr / close-issue / mark-needs-owner take free text too (a reviewer
@@ -13620,6 +13738,31 @@ if [ "$VERB" = "upsert-pr-comment" ]; then
   unset _uc_usage _uc_pr _uc_marker _uc_src _uc_have_marker _uc_have_src _uc_i _uc_known _uc_m _uc_body
 fi
 
+# The stage guard (#1660, _vcs_stage_guard_text above), once for every provider
+# and before any call. The bodies are final here: `--body-file` was read above.
+if [ -n "${TALOS_ROLE:-}" ]; then
+  case "$VERB" in
+    label-issue|label-pr)
+      for _sg_a in ${ARGS[@]+"${ARGS[@]}"}; do
+        case "$(printf '%s' "$_sg_a" | tr '[:upper:]' '[:lower:]')" in
+          *design:review*|*design:approved*|*design:changes*)
+            echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the design labels are the owner's answer; nothing changed." >&2
+            exit 1 ;;
+        esac
+      done
+      unset _sg_a ;;
+    upsert-pr-comment)
+      case "${ARGS[1]-}" in
+        design|design-*)
+          echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the talos:${ARGS[1]} comment is not a stage's to write; nothing posted." >&2
+          exit 1 ;;
+      esac
+      _vcs_stage_guard_text "$(cat "${ARGS[2]}")" ;;
+    comment-issue|comment-pr|close-issue|approve-pr|mark-needs-owner)
+      [ -n "$_TALOS_SPEC_BODY" ] || _vcs_stage_guard_text ${ARGS[@]+"${ARGS[@]}"} ;;
+  esac
+fi
+
 # attach-files <pr> <file>... (#776). Every file is checked here, before any call
 # and for every provider: a regular file that is not a symlink, else exit 1 with
 # nothing uploaded. _ATT_NAMES holds each file's upload name, in argument order:
@@ -13698,6 +13841,22 @@ for p in sys.argv[2:]:
 print("\n".join(out))
 ' "$VERB" "${ARGS[@]:1}")
 EOF
+  # design.approval: owner (#1660): the digest of this run's files, by upload name
+  # and content. It goes into the comment and into what an approval is bound to,
+  # so new pictures under an unchanged design text need a new approval.
+  _ATT_DIGEST=""
+  if [ "$VERB" = "attach-design" ] && [ "$(cfg design.approval)" = "owner" ]; then
+    _ATT_DIGEST="$(python3 -I -c '
+import hashlib, sys
+half = len(sys.argv[1:]) // 2
+lines = sorted("%s  %s\n" % (hashlib.sha256(open(p, "rb").read()).hexdigest(), n)
+               for p, n in zip(sys.argv[1:1 + half], sys.argv[1 + half:]))
+print(hashlib.sha256("".join(lines).encode()).hexdigest())
+' "${ARGS[@]:1}" "${_ATT_NAMES[@]}")" && [ "${#_ATT_DIGEST}" -eq 64 ] || {
+      echo "pipeline-vcs: attach-design: could not read the files; nothing uploaded" >&2
+      exit 1
+    }
+  fi
   unset _af_usage _af_f
 fi
 
@@ -14235,158 +14394,85 @@ _vcs_pa_login() {
   return "$_rc"
 }
 
-# design-feedback <n> (#1660), a read: where issue <n>'s design review stands. One
-# JSON line:
-#   trusted    false when neither Talos's login nor markers.trusted_authors can
-#              be resolved: then no comment counts
-#   hash       of the newest spec's `## Design` section (`pipeline-next.py
-#              design-hash` over `view-issue --spec`), "" with none
-#   review     the sha of the newest design review comment, "" with none
-#   approved   an approval comment records `hash`, and no later review is of
-#              another design
-#   redesigns  the designs reviewed since the newest approval comment that are
-#              redesigns (with no approval yet the first design is not one)
-#   extra      the design-unapproved comments since that approval
-#   next_round the round a review of `hash` is
-#   noticed    the "design labels no longer apply" comment exists
-#   labels     the issue's design:approved and design:changes labels as written
-#   changes    design:changes is on the issue (compared without case)
-#   feedback   only with changes: every comment after the newest review that is
-#              not Talos's own, from any author; over 8000 characters the oldest
-#              are cut
-# A marker counts only on a comment's last line and only from Talos's own login
-# or markers.trusted_authors (markers.verify_authors does not switch that off).
-# Runs on github, github-api, gitlab and azure.
-if [ "$VERB" = "design-feedback" ]; then
-  _df_n="${ARGS[0]-}"
-  case "$_df_n" in ''|*[!0-9]*) echo "pipeline-vcs: design-feedback: Usage: design-feedback <n>" >&2; exit 2 ;; esac
-  case "$PROVIDER" in
-    github|github-api|gitlab|azure) ;;
-    *) echo "pipeline-vcs: design-feedback: not implemented for provider '$PROVIDER'" >&2; exit 2 ;;
-  esac
-  if [ "$DRY_RUN" = "true" ]; then
-    echo "[dry-run] design-feedback: view-issue $_df_n --spec, read-comments $_df_n; where the design stands"
-    exit 0
+# ── design.approval: owner (#1660) ───────────────────────────────────────────
+# design-state <n>, a read: the one snapshot of issue <n>'s design gate, one JSON
+# line from `view-issue <n> --spec --thread` (the issue, its comments and Talos's
+# own login, each read once) through `pipeline-next.py design-state`. It always
+# exits 0 with a state: a read that fails, in part or whole, a rate limit, or a
+# login lookup that fails is `{"state": "unreadable", "why": "<slug>"}`, which
+# makes that issue wait and decides nothing else.
+# design-labels: create the three design labels where the provider has labels to
+# create (a work item's tags need none); a label that exists is left alone.
+# design-sync <n> [--stage <s>] [--designer on|off] [--done] [--pr-open]
+# [--feedback-file <f>]: the gate's one write step (pipeline-next.py design_sync),
+# for `talos.sh next` and `done designer` under the issue's lease. Refused inside
+# a stage (TALOS_ROLE): only the orchestrator and people write design state.
+# All three run on github, github-api, gitlab and azure; file mode exits 2.
+case "$VERB" in
+  design-state|design-labels|design-sync)
+    _ds_n="${ARGS[0]-}"
+    if [ "$VERB" != design-labels ]; then
+      case "$_ds_n" in ''|*[!0-9]*) echo "pipeline-vcs: $VERB: Usage: $VERB <n>" >&2; exit 2 ;; esac
+    fi
+    case "$PROVIDER" in
+      github|github-api|gitlab|azure) ;;
+      *) echo "pipeline-vcs: $VERB: not implemented for provider '$PROVIDER'" >&2; exit 2 ;;
+    esac
+    if [ "$VERB" != design-state ] && [ -n "${TALOS_ROLE:-}" ]; then
+      echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): only the orchestrator writes design state" >&2
+      exit 1
+    fi
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] $VERB ${_ds_n}: view-issue $_ds_n --spec --thread; then the label-issue and comment-issue calls the design state asks for"
+      exit 0
+    fi
+    ;;
+esac
+if [ "$VERB" = "design-state" ]; then
+  _ds_rc=0
+  _ds_doc="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_ds_n" --spec --thread ${REPO:+--repo "$REPO"})" || _ds_rc=$?
+  if [ "$_ds_rc" -eq 7 ]; then
+    echo '{"state": "unreadable", "why": "rate-limited"}'
+  elif [ "$_ds_rc" -ne 0 ]; then
+    echo '{"state": "unreadable", "why": "read-failed"}'
+  else
+    printf '%s' "$_ds_doc" | python3 -I "$SCRIPT_DIR/pipeline-next.py" design-state \
+      || echo '{"state": "unreadable", "why": "read-failed"}'
   fi
-  _df_wi=()
-  case "$PROVIDER" in gitlab|azure) _df_wi=(--work-item) ;; esac
-  _df_spec="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_df_n" --spec ${REPO:+--repo "$REPO"})" \
-    && _df_hash="$(printf '%s' "$_df_spec" | python3 -I "$SCRIPT_DIR/pipeline-next.py" design-hash)" \
-    && _df_comments="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$_df_n" ${_df_wi[@]+"${_df_wi[@]}"} ${REPO:+--repo "$REPO"})" || {
-    echo "pipeline-vcs: design-feedback: could not read the spec or the comments of #$_df_n" >&2
-    exit 1
-  }
-  _df_header="$(cfg comments.header 2>/dev/null)" || _df_header=""
-  _vcs_shared_reader_identity true _vcs_pa_login
-  # Both documents go on stdin: either may exceed Linux's single-argument limit.
-  printf '%s\n%s' "$_df_spec" "$_df_comments" \
-    | TRUSTED_AUTHORS="$(cfg markers.trusted_authors)" VERIFY_AUTHORS=true CURRENT_USER="$_RID_USER" \
-      CURRENT_USER_REFUSED="$_RID_REFUSED" TALOS_CFG="$_TALOS_CFG" \
-      python3 -I -c "$(_vcs_shared_trust_py)
-$_VI_PM_SPEC_PY"'
-import json, re, sys
-data = sys.stdin.read().lstrip()
-spec, end = json.JSONDecoder().raw_decode(data)
-try:
-    cs = [c for c in json.loads(data[end:])["comments"] if isinstance(c, dict) and isinstance(c.get("body"), str)]
-    names = [l["name"] for l in spec.get("labels") or []]
-except (ValueError, KeyError, TypeError):
-    sys.exit("pipeline-vcs: design-feedback: the comments are not readable")
-digest, header_cfg, hdrs = sys.argv[1:4]
-def login(c):
-    a = c.get("author")
-    return a.get("login") if isinstance(a, dict) else None
-def marked(pattern):
-    """(index, match) of each trusted comment whose last line is the marker."""
-    found = ((i, re.match(r"^<!--\s*talos:" + pattern + r"\s*-->$", body_last_line(c["body"])))
-             for i, c in enumerate(cs) if login(c) in effective_trusted)
-    return [(i, m) for i, m in found if m]
-reviews = [(i, m.group(1)) for i, m in marked(r"design\s+round=[0-9]{1,6}\s+sha=([0-9a-f]{64})")]
-approvals = [(i, m.group(1)) for i, m in marked(r"design-approved\s+sha=([0-9a-f]{64})")]
-at, ok = approvals[-1] if approvals else (-1, "")
-since = set(sha for i, sha in reviews if i > at)
-header = re.compile(re.escape(header_cfg).replace(re.escape("{role}"), ".+")) if header_cfg.strip() else None
-def talos_own(c):
-    b = c["body"]
-    first = next((l.strip() for l in b.splitlines() if l.strip()), "")
-    return is_talos_comment(b) or is_pm_spec(c, hdrs) or first.startswith("**Spec check:**") \
-        or bool(header and header.fullmatch(first))
-changes = any(n.lower() == "design:changes" for n in names)
-after = reviews[-1][0] if reviews else max([i for i, c in enumerate(cs) if is_pm_spec(c, hdrs)], default=-1)
-text = "\n\n".join(c["body"].strip() for c in cs[after + 1:]
-                   if c["body"].strip() and not talos_own(c)) if changes else ""
-print(json.dumps({
-    "trusted": bool(effective_trusted), "hash": digest, "review": reviews[-1][1] if reviews else "",
-    "approved": bool(digest) and ok == digest and since <= {digest},
-    "redesigns": max(0, len(since) - (0 if approvals else 1)),
-    "extra": len([i for i, _ in marked("design-unapproved") if i > at]),
-    "next_round": len(since | {digest}), "noticed": bool(marked("design-pr")),
-    "labels": [n for n in names if n.lower() in ("design:approved", "design:changes")],
-    "changes": changes, "feedback": text[-8000:]}))
-' "$_df_hash" "$_df_header" "$(_vi_spec_headers)"
-  exit $?
+  exit 0
 fi
-
-# design-review <n> (#1660), design.approval: owner: put the newest design up for
-# the owner. The three labels are created where the provider has labels to create
-# (a work item's tags need none), `design:review` goes on the issue,
-# `design:approved` and `design:changes` (answers to an older design) come off and
-# one comment says how to answer; its last line
-# `<!-- talos:design round=<k> sha=<hash> -->` is what an approval is checked
-# against. A design the newest review comment already carries gets the labels and
-# no second comment. The label goes on first: a failure after it leaves the issue
-# waiting, never built unreviewed. Runs on github, github-api, gitlab and azure.
-if [ "$VERB" = "design-review" ]; then
-  _dr_n="${ARGS[0]-}"
-  case "$_dr_n" in ''|*[!0-9]*) echo "pipeline-vcs: design-review: Usage: design-review <n>" >&2; exit 2 ;; esac
-  case "$PROVIDER" in
-    github|github-api|gitlab|azure) ;;
-    *) echo "pipeline-vcs: design-review: not implemented for provider '$PROVIDER'" >&2; exit 2 ;;
-  esac
-  if [ "$DRY_RUN" = "true" ]; then
-    echo "[dry-run] design-review $_dr_n: create the design:* labels, add design:review, comment-issue $_dr_n"
-    exit 0
-  fi
-  # The calls below take no --repo: label-issue would read it as a label name, and
-  # each resolves $REPO from the config as this one did.
-  _dr_self="$SCRIPT_DIR/pipeline-vcs.sh"
-  # One value a line: the hash, the newest review's sha, the next round, then the
-  # answer labels to take off.
-  _dr_state="$(bash "$_dr_self" design-feedback "$_dr_n" | python3 -I -c '
-import json, sys
-s = json.load(sys.stdin)
-if not s["hash"]:
-    sys.exit(1)
-print("\n".join([s["hash"], s["review"], str(s["next_round"])] + s["labels"]))')" \
-    || { echo "pipeline-vcs: design-review: could not read a design on #$_dr_n; nothing posted." >&2; exit 1; }
-  _dr_off=()
-  { IFS= read -r _dr_hash; IFS= read -r _dr_seen; IFS= read -r _dr_round
-    while IFS= read -r _dr_l; do [ -z "$_dr_l" ] || _dr_off+=(--remove "$_dr_l"); done
-  } <<<"$_dr_state"
-  for _dr_l in "design:review|fbca04|The design waits for the owner: add design:approved or design:changes" \
+if [ "$VERB" = "design-labels" ]; then
+  _dl_rc=0
+  for _dl_l in "design:review|fbca04|The design waits for the owner: add design:approved or design:changes" \
                "design:approved|0e8a16|The owner approves the design: Talos goes on to build it" \
                "design:changes|d93f0b|The owner wants the design changed: say what in a comment"; do
-    _dr_name="${_dr_l%%|*}"; _dr_rest="${_dr_l#*|}"; _dr_color="${_dr_rest%%|*}"; _dr_desc="${_dr_rest#*|}"
+    _dl_name="${_dl_l%%|*}"; _dl_rest="${_dl_l#*|}"; _dl_color="${_dl_rest%%|*}"; _dl_desc="${_dl_rest#*|}"
     case "$PROVIDER" in
       github|github-api)
-        # A label that exists answers 422: nothing to do.
         _gh_init
-        _gh_try POST "$_GH_API/labels" "$(python3 -I -c 'import json, sys; print(json.dumps({"name": sys.argv[1], "color": sys.argv[2], "description": sys.argv[3]}))' "$_dr_name" "$_dr_color" "$_dr_desc")" >/dev/null 2>&1 || true ;;
+        # Not in a command substitution: _GH_STATUS must survive the call. A label
+        # that exists answers 422: nothing to do.
+        _GH_STATUS=""
+        if ! _gh_try POST "$_GH_API/labels" "$(python3 -I -c 'import json, sys; print(json.dumps({"name": sys.argv[1], "color": sys.argv[2], "description": sys.argv[3]}))' "$_dl_name" "$_dl_color" "$_dl_desc")" >/dev/null 2>&1 \
+            && [ "$_GH_STATUS" != 422 ]; then
+          echo "pipeline-vcs: design-labels: could not create the label $_dl_name (HTTP ${_GH_STATUS:-none})" >&2
+          _dl_rc=1
+        fi ;;
       gitlab)
-        glab label create --name "$_dr_name" --color "#$_dr_color" --description "$_dr_desc" ${REPO:+-R "$REPO"} >/dev/null 2>&1 || true ;;
+        if ! _dl_err="$(glab label create --name "$_dl_name" --color "#$_dl_color" --description "$_dl_desc" ${REPO:+-R "$REPO"} 2>&1 >/dev/null)" \
+            && ! grep -qiE 'already (exists|been taken)|409' <<<"$_dl_err"; then
+          echo "pipeline-vcs: design-labels: could not create the label $_dl_name" >&2
+          _dl_rc=1
+        fi ;;
     esac
   done
-  bash "$_dr_self" label-issue "$_dr_n" --add design:review ${_dr_off[@]+"${_dr_off[@]}"} >/dev/null \
-    || { echo "pipeline-vcs: design-review: could not label issue #$_dr_n" >&2; exit 1; }
-  [ "$_dr_hash" != "$_dr_seen" ] || exit 0
-  printf '%s\n' "Design review needed for #$_dr_n. The design is the \`## Design\` section of the latest \`**PM spec:**\` comment on this issue." \
-    "" \
-    "Add the label \`design:approved\` to build this design, or add \`design:changes\` and write in a comment what to change. Talos reads the labels, not the comment text, to decide." \
-    "" \
-    "<!-- talos:design round=$_dr_round sha=$_dr_hash -->" \
-    | bash "$_dr_self" comment-issue "$_dr_n" --body-file - >/dev/null \
-    || { echo "pipeline-vcs: design-review: could not comment on issue #$_dr_n" >&2; exit 1; }
-  exit 0
+  exit "$_dl_rc"
+fi
+if [ "$VERB" = "design-sync" ]; then
+  # The calls it makes take no --repo: label-issue would read it as a label name,
+  # and each resolves $REPO from the config as this one did.
+  python3 -I "$SCRIPT_DIR/pipeline-next.py" design-sync "$_ds_n" --vcs "$SCRIPT_DIR/pipeline-vcs.sh" ${ARGS[@]+"${ARGS[@]:1}"}
+  exit $?
 fi
 _vcs_queue_ejected_at() {
   case "$1" in *talos:queue*) ;; *) return 10 ;; esac
