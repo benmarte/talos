@@ -2742,6 +2742,10 @@ _fo_checkpoint() {
   # #1116: only the roles that edit files have work to save; any other role's
   # checkpoint could only commit what it left behind (QA screenshots).
   case "$ROLE" in developer | docs) : ;; *) return 0 ;; esac
+  # #1681: restored work is never committed or pushed here (a checkpoint would
+  # commit conflict markers). The next runner finds it in the checkout, and
+  # `talos.sh run` saves it again if the stage fails.
+  [ "$_RUN_SAVES" != restored ] || return 0
   local _crc=0
   if [ -f "$SCRIPT_DIR/pipeline-worktree.sh" ]; then
     bash "$SCRIPT_DIR/pipeline-worktree.sh" checkpoint "$TALOS_ISSUE_NUMBER" >/dev/null 2>&1 || _crc=$?

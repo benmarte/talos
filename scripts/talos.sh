@@ -8944,10 +8944,14 @@ _run_agent() {
   # A background job ignores INT and QUIT and hands that to its children, and
   # bash cannot undo it (`trap - INT` is a no-op there): python3 resets them
   # before the exec, so Ctrl-C still ends the stage.
+  # #1681: the agent script is told that this run saves unfinished work, and
+  # whether the checkout holds work it restored.
+  local _saves=1
+  [ -z "$_RUN_BACK" ] || _saves=restored
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
-      TALOS_RUN_SAVES=1 \
+      TALOS_RUN_SAVES="$_saves" \
       exec python3 -I -c '
 import os, signal, sys
 for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
@@ -11409,7 +11413,11 @@ _talos_run_repeat_check() {
 _talos_run_approval_fresh() {
   local _l=""
   _talos_cap _vcs view-pr "$2"
-  [ "$_RC" -ne 0 ] || _l="$(_talos_labels "$_OUT" 2>/dev/null)"
+  if [ "$_RC" -eq 0 ] && ! _l="$(_talos_labels "$_OUT" 2>/dev/null)"; then
+    # GitLab's view-pr is text, not JSON; pr-state reads labels on every provider.
+    _talos_cap _vcs pr-state "$2" --labels
+    [ "$_RC" -ne 0 ] || _l="$_OUT"
+  fi
   _talos_has "$_l" "$(_talos_label_of "$1")" || return 1
   _talos_cap _vcs check-approval-sha "$2" --stale-list
   # Exit 1 is both "stale approvals" (the stale lines) and a failed read.

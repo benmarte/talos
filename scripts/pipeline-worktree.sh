@@ -179,7 +179,8 @@
 #                           [merge=<sha>]`, or
 #                           `state=kept why=<why> ref=<ref> commit=<sha>`, nothing
 #                           touched: head-moved (origin's branch is not part of the
-#                           saved history), checkout-dirty, branch-held (by another
+#                           saved history), origin-unread (origin could not be read,
+#                           so that is unknown), checkout-dirty, branch-held (by another
 #                           worktree), branch-ahead (the local branch has other
 #                           commits), checkout-refused. One
 #                           `state=kept why=older` line per renamed ref. Exit 1
@@ -1621,7 +1622,8 @@ _wt_save_body() {
   branch="$(git symbolic-ref -q --short HEAD)" || branch=""
   # A developer that has not made the issue's branch yet: its files are saved for
   # no branch. Commits another local branch holds stay there.
-  if [ "$role" != docs ] && ! [[ "$branch" =~ ^($TALOS_BRANCH_PREFIX_ALT)/issue-${n}- ]]; then
+  # The slug is optional, as for the collector (pipeline-next.py BRANCH_TAIL).
+  if [ "$role" != docs ] && ! [[ "$branch" =~ ^($TALOS_BRANCH_PREFIX_ALT)/issue-${n}(-|$) ]]; then
     branch="" held='--glob=refs/*'
   fi
   idx="$(git rev-parse --git-path index)"; tmp="$_CFG_CACHE_DIR/save.index"
@@ -1692,10 +1694,15 @@ _wt_restore_body() {
     branch="$(_wt_wip_field "$wip" Branch)"; at="$(git rev-parse "$wip^1")"
     if [ -n "$branch" ]; then
       org="refs/remotes/origin/$branch"
-      GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$branch:$org" 2>/dev/null || :
-      git rev-parse -q --verify "$org" >/dev/null || org=""
+      if ! GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$branch:$org" 2>/dev/null; then
+        # 2: origin has no such branch. Anything else leaves the head unknown, and
+        # an old tracking ref must not stand in for it.
+        r=0; GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null 2>&1 || r=$?
+        if [ "$r" -eq 2 ]; then org=""; else why=origin-unread; fi
+      fi
     fi
-    if [ -n "$org" ] && ! git merge-base --is-ancestor "$org" "$wip"; then why=head-moved
+    if [ -n "$why" ]; then :
+    elif [ -n "$org" ] && ! git merge-base --is-ancestor "$org" "$wip"; then why=head-moved
     elif ! git diff --quiet HEAD || [ -n "$(git rev-list -n 1 HEAD --not --glob='refs/*')" ]; then why=checkout-dirty
     elif [ -n "$branch" ] && _wt_base_held_elsewhere "$branch"; then why=branch-held
     elif [ -n "$branch" ] && git show-ref -q --verify "refs/heads/$branch" && [ -n "$(git rev-list -n 1 "refs/heads/$branch" --not "$wip")" ]; then why=branch-ahead
