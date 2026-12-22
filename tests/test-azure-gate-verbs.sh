@@ -324,7 +324,7 @@ assert_linear "linear scan: the 1 MB branch name took ${_secs}s (calibration ${_
 # ── pr-state (#1696): each PR status, and one that cannot be read ────────────
 while read -r _state _want; do
   out="$(STUB_AZURE_PR_9='{"pullRequestId":9,"status":"'"$_state"'"}' bash "$VCS" pr-state 9 2>/dev/null)"; rc=$?
-  assert_eq "$_want" "$rc:$out" "pr-state: a PR that is $_state"
+  assert_eq "$_want" "$rc:$out" "AC31 pr-state:a PR that is $_state"
 done <<'TALOS_prstates8Vm3Rk'
 active 0:open
 abandoned 0:closed
@@ -333,10 +333,10 @@ notSet 1:
 TALOS_prstates8Vm3Rk
 for _json in '{"pullRequestId":9}' 'not json'; do
   out="$(STUB_AZURE_PR_9="$_json" bash "$VCS" pr-state 9 2>/dev/null)"; rc=$?
-  assert_eq "1:" "$rc:$out" "pr-state: no status in the answer ($_json) exits 1 and prints nothing"
+  assert_eq "1:" "$rc:$out" "AC31 pr-state:no status in the answer ($_json) exits 1 and prints nothing"
 done
 out="$(STUB_AZURE_PR_SHOW_FAIL=1 bash "$VCS" pr-state 9 2>"$SANDBOX/err")"; rc=$?
-assert_eq "1:" "$rc:$out" "pr-state: a failed read exits 1 and prints nothing"
-assert_contains "$(cat "$SANDBOX/err")" "PR #9 has no readable state" "pr-state: and says so"
+assert_eq "1:" "$rc:$out" "AC31 pr-state:a failed read exits 1 and prints nothing"
+assert_contains "$(cat "$SANDBOX/err")" "PR #9 has no readable state" "AC31 pr-state:and says so"
 
 finish
