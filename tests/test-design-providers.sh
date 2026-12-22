@@ -14,10 +14,12 @@ A="$(sha a)"
 st() { state 22 | python3 -I -c 'import json, sys; s = json.load(sys.stdin); print(" ".join(str(s.get(k, "")) for k in sys.argv[1:]))' "$@"; }
 sync() { before; OUT="$(bash "$VCS" design-sync 22 "$@" 2>"$ERR")"; RC=$?; }
 # One provider's hooks: p_labels <label>... (what the next reads show), p_count
-# <text> (comments on the issue that hold it), p_writes (write calls since
+# <text> (comments on the issue that hold it; q_show prints a case's text on one
+# line), p_writes (write calls since
 # `before`), p_logged <text> (a write call that holds it), p_break
 # read|login|write on|off.
 p_logged() { grep -cF -- "$1" "$LOG" || true; }
+q_show() { python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"; }
 
 # flow <AC> <provider>: the same cases on that provider
 flow() {
@@ -97,8 +99,42 @@ p_break() {
     write:on) export STUB_GITLAB_ISSUE_NOTE_FAIL=1 ;; write:off) unset STUB_GITLAB_ISSUE_NOTE_FAIL ;;
   esac
 }
-flow AC72 gitlab 3 "ui,Design:Approved"
+flow AC72 gitlab 3 "ui,Design:Approved ui,\"design:approved\" \"Design:Changes\",ui"
 assert_eq "$A" "$(st hash)" "AC72 gitlab: the hash is the SHA-256 of the section, as on GitHub"
+# GitLab runs a quick action in a posted text, so one that sets or removes a
+# design label is a stage's label write
+posts() { grep -cE '^GLAB (issue|mr) (note|create|update) ' "$GH_LOG" || true; }
+refused() { # <text> <label> <verb and its arguments before the text...>
+  local text="$1" label="$2"
+  shift 2
+  before
+  OUT="$(TALOS_ROLE=developer bash "$VCS" "$@" "$text" 2>&1)"
+  assert_eq "1:0" "$?:$(posts)" "AC72 gitlab: $label"
+}
+for text in '/label ~design:approved' $'Done.\n/labels ~bug ~"Design:Approved"' '/label design:changes' '/unlabel ~design:review' \
+            '/remove_label ~"design:review"' '/unlabel' '/relabel ~bug' $'Done.\r\n  /LABEL ~design:approved' '/label ~1234'; do
+  refused "$text" "a stage's comment with $(q_show "$text") is refused" comment-issue 22
+done
+refused '/label ~design:approved' "so is one on the merge request" comment-pr 3
+refused '/label ~design:approved' "a close summary" close-issue 22
+printf 'Closes #22\n\n/label ~design:approved\n' > "$SANDBOX/body.md"
+refused "$SANDBOX/body.md" "a new PR's body" create-pr feat/x "title"
+refused "$SANDBOX/body.md" "a new issue's body" create-issue "title"
+before
+OUT="$(TALOS_ROLE=developer bash "$VCS" edit-pr-body 3 --body-file "$SANDBOX/body.md" 2>&1)"
+assert_eq "1:0" "$?:$(posts)" "AC72 gitlab: a PR body set again"
+bash "$VCS" comment-issue 22 "$SPEC"$'\n\n/label ~design:approved' > /dev/null 2>"$ERR"
+before
+OUT="$(section a | TALOS_ROLE=designer bash "$VCS" post-design 22 --body-file - 2>&1)"
+assert_eq "1:0" "$?:$(posts)" "AC72 gitlab: a spec posted again with the quick action in it"
+for text in '/label ~bug ~ui-design:reviewed' '/unlabel ~bug' 'Type /label ~design:approved to answer.' '/labelled the design:approved box'; do
+  before
+  OUT="$(TALOS_ROLE=developer bash "$VCS" comment-issue 22 "$text" 2>&1)"
+  assert_eq "0:1" "$?:$(posts)" "AC72 gitlab: $(q_show "$text") goes through"
+done
+before
+OUT="$(bash "$VCS" comment-issue 22 '/label ~design:approved' 2>&1)"
+assert_eq "0:1" "$?:$(posts)" "AC72 gitlab: outside a stage the quick action is the owner's answer"
 
 # ── AC73: azure ──────────────────────────────────────────────────────────────
 printf '{"vcs": {"provider": "azure", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme", "project": "proj"}}, "comments": {"enabled": false}, "design": {"approval": "owner"}, "roles": {"designer": true}}' > "$PIPELINE_CONFIG"
@@ -121,6 +157,16 @@ p_break() {
   esac
 }
 flow AC73 azure 0 "ui;Design:Approved ui_design:changes ui,design:review"
+for ws in $'\v' $'\f' $'\r' $'\t' $'\n'; do
+  for op in --add --remove; do
+    before
+    OUT="$(TALOS_ROLE=designer bash "$VCS" label-issue 22 "$op" "ui${ws}design:approved" 2>&1)"
+    assert_eq "1:0" "$?:$(p_writes)" "AC73 azure: a label argument joined with $(q_show "$ws") is refused ($op)"
+  done
+done
+before
+OUT="$(TALOS_ROLE=developer bash "$VCS" comment-issue 22 '/label ~design:approved' 2>&1)"
+assert_eq "0" "$?" "AC73 azure: a GitLab quick action is only text here"
 # The labels are tags, and a tag write replaces the whole list: an owner's tag
 # lost to another writer's rewrite is a missing answer, which only waits.
 p_labels pipeline:dev design:review

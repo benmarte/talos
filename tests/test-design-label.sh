@@ -234,6 +234,12 @@ assert_eq "agent validator issue=23" "$(journal)" "AC52 a run works the ready is
 labels 23
 run_talos --max-iterations 2; keep
 assert_eq "0:stop action=wait reason=design-review issue=22" "$RC:$(printf '%s\n' "$OUT" | grep '^stop ')" "AC52 with only the design wait left the run ends clean"
+# another issue's draft PR is ready for its next step: the in-flight walk meets
+# the design wait after the draft wait, and the draft step is still done
+printf '[{"n": 30, "issue": 24, "stage": "ready"}]' > "$FH/collect-prs.json"
+run_talos --max-iterations 1
+assert_eq "yes" "$(grep -q '^pr ready 30' "$FH/calls.log" && echo yes || echo no)" "AC52 a design wait does not replace another PR's draft wait: the run does the draft step"
+rm -f "$FH/collect-prs.json"
 labels 23
 
 # ── AC53: the threat stage, and a spec the check refuses ─────────────────────
