@@ -252,7 +252,7 @@ import sys
 
 sys.path.insert(0, sys.argv[1])
 import talos_events
-from talos_outcomes import DISPATCH, RUN, USAGE, VERDICTS, count, matches, record
+from talos_outcomes import DIGEST, DISPATCH, GATES, RUN, USAGE, VERDICTS, context_matches, count, matches, record
 
 
 def usage(status=2):
@@ -263,6 +263,7 @@ def usage(status=2):
         print("Order is the position among JSON objects. A repeat is another dispatch in this")
         print("selection for the same issue and role, not a measure of wasted work.")
         print("Tokens exclude cache reads. ? or null means unrecorded; skipped lines are file-wide.")
+        print("Only an applied receipt confirms a write. Failed or interrupted effects can be partial.")
     sys.exit(status)
 
 
@@ -300,6 +301,43 @@ def stop(rec):
             "issue": count(rec.get("issue")), "pr": count(rec.get("pr"))}
 
 
+EFFECTS = {"approval": ("PASS", "APPROVED", "CLEAR"), "qa-failure": ("FAIL",),
+           "findings": ("CHANGES", "FINDINGS"), "blocked": ("BLOCKED",),
+           "restamp": ("RESTAMP_PASS",), "restamp-failure": ("RESTAMP_FAIL",)}
+
+
+def replay_record(row, rec, event, pos):
+    if not context_matches(row, rec):
+        return False
+    if "result_version" in rec:
+        row["result_version"] = 1
+    receipt = event == "stage_effect"
+    if receipt:
+        stage, state = rec.get("stage"), rec.get("state")
+        if (rec.get("role") != "orchestrator" or stage not in GATES + ("docs",)
+                or not count(rec.get("issue")) or not count(rec.get("pr"))
+                or state not in ("started", "applied", "failed")):
+            return False
+        for key, value in (("role", stage), ("issue", rec["issue"]), ("pr", rec["pr"]), ("input_sha", rec.get("input_sha"))):
+            if row.setdefault(key, value) != value:
+                return False
+        # One attempt per dispatch. A lone terminal receipt is useful, but a
+        # duplicate, reversed or conflicting transition cannot be disambiguated.
+        if "effect_state" in row and (row["effect_state"] != "started" or state == "started"):
+            return False
+        row["effect_state"] = state
+        row["order"]["effect_" + state] = pos
+    elif not record(row, rec, event, pos):
+        return False
+    if receipt or (event in VERDICTS and ("effect" in rec or "result_digest" in rec)):
+        effect, digest = rec.get("effect"), rec.get("result_digest")
+        if ("result_version" not in rec or not isinstance(effect, str) or effect not in EFFECTS
+                or not matches(DIGEST, digest) or row.setdefault("effect", effect) != effect
+                or row.setdefault("result_digest", digest) != digest):
+            return False
+    return ("effect" not in row or "decision" not in row or row["decision"] in EFFECTS[row["effect"]])
+
+
 stats = {}
 coverage = {"unjoined": 0, "unjoined_tokens": None, "invalid_dispatches": 0}
 rows = {}
@@ -312,7 +350,7 @@ try:
         event = rec.get("event")
         if not isinstance(event, str):
             continue
-        if event not in ("stage_start", "stage_complete", "stage_attempt", "run_end") and event not in VERDICTS:
+        if event not in ("stage_start", "stage_complete", "stage_attempt", "stage_effect", "run_end") and event not in VERDICTS:
             continue
         if selected_run is not None and selected_run != rid:
             fail("ambiguous dispatch; specify --run-id as well")
@@ -334,7 +372,7 @@ try:
             continue
         if did not in rows:
             rows[did] = {"dispatch_id": did, "order": {}, "usage": {}, "wait": None}
-        if rows[did] is not None and not record(rows[did], rec, event, pos):
+        if rows[did] is not None and not replay_record(rows[did], rec, event, pos):
             rows[did] = None
             coverage["invalid_dispatches"] += 1
 except RecursionError:
@@ -362,6 +400,15 @@ for row in rows.values():
         gaps.append("input_sha")
     if row["usage"]["tokens"] is None:
         gaps.append("tokens")
+    # A legacy decision can name the planned effect without a write receipt.
+    # Neither the decision nor a successful process proves that it was applied.
+    if "effect" in row:
+        state = row.setdefault("effect_state", None)
+        row["effect_uncertain"] = state != "applied"
+        if "effect_started" not in row["order"]:
+            gaps.append("effect_started")
+        if state not in ("failed", "applied"):
+            gaps.append("effect_completion")
     if role not in roles:
         roles[role] = {"dispatches": 0, "repeat_dispatches": 0, "tokens": None, "repeat_tokens": None,
                        "unrecorded": 0, "waits": 0, "wait_tokens": None, "outcomes": collections.Counter()}
@@ -392,10 +439,14 @@ def show(value):
 
 
 for row in attempts:
-    print("%s %s issue=%s pr=%s input_sha=%s execution=%s decision=%s tokens=%s duration_s=%s gaps=%s" % (
+    effect = ""
+    if "effect" in row:
+        effect = " effect=%s state=%s uncertain=%s" % (
+            row["effect"], show(row["effect_state"]), "yes" if row["effect_uncertain"] else "no")
+    print("%s %s issue=%s pr=%s input_sha=%s execution=%s decision=%s tokens=%s duration_s=%s gaps=%s%s" % (
         row["dispatch_id"], row["role"], row["issue"], show(row["pr"]), show(row["input_sha"]),
         show(row["execution"]), row["wait"] or show(row["decision"]), show(row["usage"]["tokens"]),
-        show(row["usage"]["duration_s"]), ",".join(row["gaps"]) or "-"))
+        show(row["usage"]["duration_s"]), ",".join(row["gaps"]) or "-", effect))
 for role, g in roles.items():
     print("%s dispatches=%d repeat_dispatches=%d tokens=%s repeat_tokens=%s unrecorded=%d waits=%d wait_tokens=%s outcomes=%s" % (
         role, g["dispatches"], g["repeat_dispatches"], show(g["tokens"]), show(g["repeat_tokens"]),

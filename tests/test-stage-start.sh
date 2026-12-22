@@ -103,6 +103,58 @@ assert 'private-text' not in str(d)
 PY
 assert_eq "0" "$?" "immutable inputs join across stages; process success is not a passing decision"
 
+# Effect attempts are local, body-free receipts, not extra stage runs. Simulate
+# the docs re-stamp failure path: done removes the stale label after its decision.
+rm -f "$LOG"
+(
+  export PIPELINE_RUN_ID=run-21 TALOS_DISPATCH_ID=21-4 TALOS_DISPATCH_SHA="$STUB_PR_HEAD_SHA"
+  export TALOS_RESULT_CONTEXT="$(printf '%040d' 2):spec-1234567890abcdef:$(printf '%064d' 3):$(printf '%064d' 4)"
+  export TALOS_RESULT_DIGEST="$(printf '%064d' 5)" TALOS_RESULT_EFFECT=approval
+  export TALOS_HOOK_SUMMARY=PRIVATE TALOS_HOOK_DETAILS=PRIVATE
+  bash "$HOOKS" stage_start docs 5 --pr 7
+  bash "$HOOKS" post_stage stage_complete docs 5 --pr 7 --verdict PASS --tokens 42
+  printf '%s' "{\"hooks\":{\"post_stage\":\"touch $SANDBOX/effect-hook\"}}" > talos.pipeline.json
+  bash "$HOOKS" stage_effect docs 5 7 restamp-failure started <<< PRIVATE
+  rm -f talos.pipeline.json
+  TALOS_RESULT_EFFECT=restamp-failure bash "$HOOKS" post_stage docs docs 5 --pr 7 --verdict RESTAMP_FAIL
+  printf '%s' "{\"hooks\":{\"post_stage\":\"touch $SANDBOX/effect-hook\"}}" > talos.pipeline.json
+  bash "$HOOKS" stage_effect docs 5 7 restamp-failure applied
+  bash "$HOOKS" stage_effect docs 5 7 PRIVATE started
+  bash "$HOOKS" stage_effect docs 5 7 blocked PRIVATE
+  TALOS_RESULT_DIGEST=PRIVATE bash "$HOOKS" stage_effect docs 5 7 blocked failed
+  TALOS_RESULT_CONTEXT=PRIVATE bash "$HOOKS" stage_effect docs 5 7 restamp applied
+  TALOS_DISPATCH_ID='' bash "$HOOKS" stage_effect docs 5 7 blocked failed
+  printf '%s' '{"events":{"enabled":false}}' > talos.pipeline.json
+  bash "$HOOKS" stage_effect docs 5 7 restamp applied
+  rm -f talos.pipeline.json
+) > effect-out 2> effect-err
+assert_eq '' "$(cat effect-out)" "stage_effect is silent on stdout"
+assert_not_contains "$(cat effect-err "$LOG")" PRIVATE "bad receipts, stdin and hook environment stay private"
+assert_file_absent "$SANDBOX/effect-hook" "write receipts do not invoke post_stage"
+python3 -I - "$LOG" <<'PY'
+import json, sys
+start, run, attempted, decision, completed = map(json.loads, open(sys.argv[1]))
+for receipt, state in ((attempted, 'started'), (completed, 'applied')):
+    assert receipt['event'] == 'stage_effect' and receipt['state'] == state
+    assert receipt['role'] == 'orchestrator' and receipt['stage'] == 'docs'
+    assert receipt['effect'] == decision['effect'] == 'restamp-failure'
+    assert receipt['result_digest'] == decision['result_digest'] == '5'.zfill(64)
+    for key in ('run_id','dispatch_id','issue','pr','input_sha','result_version','base_sha',
+                'spec_key','policy_digest','environment_digest'):
+        assert receipt[key] == start[key] == run[key] == decision[key]
+    assert not {'summary','details','body','tokens','verdict'} & receipt.keys()
+PY
+assert_eq 0 "$?" "only complete, enabled receipts join the decision; argv takes precedence over stale effect"
+out="$(bash "$EVENTS" replay --file "$LOG" --run-id run-21 --json)"
+python3 -I -c '
+import json,sys
+row, = json.loads(sys.argv[1])["dispatches"]
+assert row["execution"] == "PASS" and row["decision"] == "RESTAMP_FAIL" and row["usage"]["tokens"] == 42
+assert row["effect_state"] == "applied" and not row["effect_uncertain"] and not row["gaps"]
+assert row["order"]["effect_started"] < row["order"]["decision"] < row["order"]["effect_applied"]
+' "$out"
+assert_eq 0 "$?" "replay joins a completed label removal after the docs decision"
+
 # Reports ignore it: the cost figures do not change.
 rm -f "$LOG"
 printf '{"event":"developer","role":"developer","issue":5,"pr":7,"verdict":"PR_OPENED","tokens":1000,"tool_uses":3,"duration_s":9,"ts":"2026-10-01T00:00:00Z"}\n' > "$LOG"

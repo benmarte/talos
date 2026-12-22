@@ -71,6 +71,14 @@ unset TALOS_DISPATCH_ID TALOS_DISPATCH_SHA TALOS_ROLE TALOS_PR
 STUB_PR_HEAD_SHA="$B" post post-approval 12 reviewer
 refused 'stripping runner identity does not turn a dispatch into a manual post'
 
+# A read-only docs re-stamp has no reason to sign a different head.
+export TALOS_ROLE=docs TALOS_RESULT_CONTEXT=structured TALOS_DISPATCH_ID=321 TALOS_DISPATCH_SHA="$A"
+printf '1 %s 321\n' "$A" > "$SANDBOX/.git/talos/stage-start/docs-pr12"
+STUB_PR_HEAD_SHA="$B" post post-approval 12 docs
+refused 'docs delta at A, pushed B'
+assert_contains "$OUT" 'head moved' 'the delta judgment uses the original docs head'
+unset TALOS_ROLE TALOS_RESULT_CONTEXT TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
+
 # Inline QA carries its own receipt in the rendered command. Both outcomes are
 # tied to the same input, and failures must not block a newer PR or issue.
 printf '%s' "$A" > "$STUB_DIR/pr-head.12"

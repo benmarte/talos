@@ -6522,8 +6522,8 @@ _talos_prompt() {
   [ -n "${TALOS_DISPATCH_ID:-}" ] || _talos_dispatch_budget "$_issue"
   # `run` pins before even a clamped QA pre-run. Inline dispatch starts here.
   # Never take the first snapshot after reading a diff or running verification.
-  case "$_role" in
-    qa | reviewer | security | adversarial)
+  case "$_role:${TALOS_RESULT_CONTEXT:-}" in
+    qa:* | reviewer:* | security:* | adversarial:* | docs:?*)
       [ -n "$_pr" ] || _talos_stop value-missing
       if [ -n "${TALOS_DISPATCH_ID:-}" ]; then
         _judge_sha="${TALOS_DISPATCH_SHA:-}"
@@ -6960,10 +6960,10 @@ _talos_prompt_finish() {
     esac
   fi
   if [ -n "${TALOS_RESULT_CONTEXT:-}" ]; then
-    _v="$(_talos_done_verdicts "$_role")"
+    _v="$(_talos_result_verdicts "$_role" "$_shape")"
     cat >> "$_pf" <<EOF || _talos_stop render-failed
 
-Driver result v1 overrides every posting and output instruction above. Read-only judgment: no provider writes, approval commands or CI polling. Return only one JSON object, no fences. Verdict: ${_v%% RESTAMP*} or BLOCKED. Supply concrete single-line evidence (criterion and observed result or file:line and finding); never include HTML markers.
+Driver result v1 overrides every posting and output instruction above. Read-only judgment: no provider writes, approval commands or CI polling. Return only one JSON object, no fences. Verdict: $_v or BLOCKED. Supply concrete single-line evidence (criterion and observed result or file:line and finding); never include HTML markers.
 {"version":1,"role":"$_role","dispatch":"$TALOS_DISPATCH_ID","head":"$_judge_sha","verdict":"...","summary":"...","evidence":["..."]}
 EOF
   fi
@@ -11187,8 +11187,15 @@ _talos_run_dispatch() {
   # #1183: a stage that judges the PR takes its profile from the base, never from
   # the checkout. Pin before that step: it also runs a clamped QA's `qa-run`.
   local -x TALOS_DISPATCH_SHA=""
-  case "$_role" in
-    reviewer | security | adversarial | qa)
+  case "$_role:$_shape:${TALOS_STAGE_RESULTS:-}" in
+    docs:restamp:1)
+      # docs-gate built a local delta before profile pinning. A later head
+      # cannot inherit a judgment on those earlier bytes.
+      TALOS_DISPATCH_SHA="$(sed -n '2s/^head_sha=//p' "$_drf")"
+      _talos_pr_head "$_pr" sha
+      [ "$_OUT" = "$TALOS_DISPATCH_SHA" ] || { rm -f "$_drf"; _run_fail head-moved; }
+      _talos_run_pin_profile "$_role" "$_pr" "$_n" "" ;;
+    reviewer:* | security:* | adversarial:* | qa:*)
       _talos_pr_head "$_pr" sha
       TALOS_DISPATCH_SHA="$_OUT"
       _talos_run_pin_profile "$_role" "$_pr" "$_n" "$_qawt" ;;
@@ -11211,6 +11218,10 @@ _talos_run_dispatch() {
       [ -z "$_drf" ] || rm -f "$_drf"
       _talos_emit stop "reason=worktree-unavailable role=docs"
       _talos_end 1
+    fi
+    if [ -n "$TALOS_RESULT_CONTEXT" ] && [ "$(git -C "$_cwd" rev-parse --verify HEAD)" != "$TALOS_DISPATCH_SHA" ]; then
+      rm -f "$_drf"
+      _run_fail head-moved
     fi
     _pargs+=(--worktree "$_cwd")
   fi
@@ -11431,7 +11442,17 @@ _talos_run_dispatch() {
   esac
   _dargs+=(--summary-file -)
   _dout="$(bash "$SCRIPT_DIR"/talos.sh "${_dargs[@]}" < "$_CFG_CACHE_DIR/agent.out" 2>"$_CFG_CACHE_DIR/err")"
+  _rc=$?
   _next="$(sed -n 's/^next=//p' <<<"$_dout" | head -n 1)"
+  case "$TALOS_RESULT_EFFECT" in
+    restamp-failure | blocked)
+      if [ "$_rc" = 0 ] && [ -n "$_next" ]; then
+        _talos_effect applied
+      else
+        _talos_effect failed
+        _run_fail decision-write
+      fi ;;
+  esac
   _talos_run_warns "$_dout"
   rm -f "${_f:?}"
   _talos_run_map stage
@@ -11691,7 +11712,7 @@ _talos_run_pin_profile() {
   local _role="$1" _pin="$_CFG_CACHE_DIR/$1-profile.md" _held
   _held="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --base-profile "$_role" "$(_talos_base_branch)" < /dev/null 2>"$_CFG_CACHE_DIR/err")" \
     || { _talos_relay base-profile "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"; _run_fail role-profile; }
-  if [ "${TALOS_STAGE_RESULTS:-}" = 1 ] && [ "${_shape:-}" != restamp ]; then
+  if [ "${TALOS_STAGE_RESULTS:-}" = 1 ]; then
     TALOS_RESULT_CONTEXT="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$3" "$(_talos_base_branch)" <<< "$_held")" \
       || _run_fail result-inputs
   fi
@@ -11724,8 +11745,27 @@ print(int(any(login(c) == user and lines(c["body"]) == report for c in comments)
   [ "$_OUT" = "$TALOS_DISPATCH_SHA" ] || return 1
   if [ "$_exists" != 1 ]; then
     _vcs comment-pr "$_pr" --body-file - < "$_body" >/dev/null || return 1
+    _talos_pr_head "$_pr" sha
+    [ "$_OUT" = "$TALOS_DISPATCH_SHA" ] || return 1
   fi
   _vcs label-pr "$_pr" --add pipeline:blocked --remove pipeline:review >/dev/null
+}
+
+# The prompt and validator must agree: a first pass cannot claim a re-stamp.
+_talos_result_verdicts() {
+  local all
+  if [ "$2" = restamp ]; then
+    printf '%s' 'RESTAMP_PASS RESTAMP_FAIL'
+  else
+    all="$(_talos_done_verdicts "$1")"
+    printf '%s' "${all%% RESTAMP*}"
+  fi
+}
+
+# Record intent before the write. An interrupted call has no terminal receipt.
+_talos_effect() {
+  bash "$SCRIPT_DIR/pipeline-hooks.sh" stage_effect "$_role" "$_n" "$_pr" "$TALOS_RESULT_EFFECT" "$1" \
+    </dev/null >/dev/null || _talos_warn effect-unrecorded "role=$_role pr=$_pr"
 }
 
 # The runner's exit status is not a verdict. Only the driver translates a
@@ -11733,7 +11773,7 @@ print(int(any(login(c) == user and lines(c["body"]) == report for c in comments)
 _talos_accept_result() {
   local _body="$_CFG_CACHE_DIR/judgment" _response _key _hdr _live _stamp _record _prev _old
   _hdr="$(cfg comments.header)"
-  _response="$(python3 -I "$SCRIPT_DIR/talos_result.py" validate "$_role" "$(_talos_done_verdicts "$_role")" \
+  _response="$(python3 -I "$SCRIPT_DIR/talos_result.py" validate "$_role" "$(_talos_result_verdicts "$_role" "$_shape")" \
       "$_CFG_CACHE_DIR/agent.out" "$_body" "${_hdr//\{role\}/$_role}")" || _run_fail invalid-result
   read -r _v TALOS_RESULT_DIGEST _key <<< "$_response"
   # Keep the independently attested local result in this invocation only.
@@ -11745,6 +11785,8 @@ _talos_accept_result() {
     if [ "${TALOS_QA_CI_RC:-}" = 1 ]; then
       printf 'FAIL: required CI failed at %s; local checks passed.\n' "$TALOS_DISPATCH_SHA" > "$_body" || _talos_stop scratch-unavailable
       _v=FAIL
+      TALOS_RESULT_DIGEST="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' < "$_body")" \
+        || _run_fail result-inputs
       # Local evidence says nothing about which CI check failed. Do not
       # infer a repeated defect from two successful local checks.
       _key=""
@@ -11758,18 +11800,27 @@ _talos_accept_result() {
   [ -f "$_stamp" ] && [ ! -L "$_stamp" ] && read -r _old _prev _record < "$_stamp" \
     && [ "$_prev:$_record" = "$TALOS_DISPATCH_SHA:$TALOS_DISPATCH_ID" ] || _run_fail result-replaced
   case "$_v" in
-    PASS | APPROVED | CLEAR)
-      _vcs post-approval "$_pr" "$_role" --issue "$_n" --body-file - < "$_body" >/dev/null || _run_fail approval-write
-      TALOS_RESULT_EFFECT=approval ;;
-    FAIL)
-      _vcs post-verdict "$_pr" qa --fail --issue "$_n" --body-file - < "$_body" >/dev/null || _run_fail verdict-write
-      TALOS_RESULT_EFFECT=qa-failure ;;
-    CHANGES | FINDINGS)
-      _talos_result_findings || _run_fail findings-write
-      TALOS_RESULT_EFFECT=findings ;;
+    PASS | APPROVED | CLEAR) TALOS_RESULT_EFFECT=approval ;;
+    FAIL) TALOS_RESULT_EFFECT=qa-failure ;;
+    CHANGES | FINDINGS) TALOS_RESULT_EFFECT=findings ;;
     BLOCKED) TALOS_RESULT_EFFECT=blocked ;;
+    RESTAMP_PASS) TALOS_RESULT_EFFECT=restamp ;;
+    RESTAMP_FAIL) TALOS_RESULT_EFFECT=restamp-failure ;;
     *) _run_fail invalid-result ;;
   esac
+  _talos_effect started
+  local failure=""
+  case "$TALOS_RESULT_EFFECT" in
+    approval | restamp)
+      _vcs post-approval "$_pr" "$_role" --issue "$_n" --body-file - < "$_body" >/dev/null || failure=approval-write ;;
+    qa-failure)
+      _vcs post-verdict "$_pr" qa --fail --issue "$_n" --body-file - < "$_body" >/dev/null || failure=verdict-write ;;
+    findings) _talos_result_findings || failure=findings-write ;;
+    # done owns the stale-label removal and the blocked transition.
+    restamp-failure | blocked) ;;
+  esac
+  if [ -n "$failure" ]; then _talos_effect failed; _run_fail "$failure"; fi
+  case "$TALOS_RESULT_EFFECT" in restamp-failure | blocked) ;; *) _talos_effect applied ;; esac
   mv -f "$_body" "$_CFG_CACHE_DIR/agent.out" || _talos_stop scratch-unavailable
   _record="$_CFG_CACHE_DIR/last-failure.$_pr.$_role"
   case "$_v" in

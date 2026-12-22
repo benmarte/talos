@@ -35,6 +35,15 @@ run_one
 assert_eq 'qa,pr-checks-required,post-approval' "$(summary)" 'one local QA result survives a green CI wait' "$OUT $(cat "$ERR")"
 assert_not_contains "$(cat "$STUB_DIR/request")" 'pr-checks-required 12 --wait' 'QA receives no polling task'
 assert_contains "$(journal)" 'post_stage qa qa 9 --pr 12' 'driver records the accepted decision'
+assert_eq 'started,write,applied' "$(journal | awk '/^hooks stage_effect qa 9 12 approval /{print $7} /^vcs post-approval /{print "write"}' | paste -sd, -)" 'receipt brackets the provider write'
+fixture reviewer RESTAMP_PASS
+run_one
+assert_eq reviewer "$(summary)" 'a first pass cannot claim a delta approval'
+assert_not_contains "$(journal)" 'hooks stage_effect' 'invalid verdict creates no write receipts'
+fixture reviewer BLOCKED
+run_one
+assert_contains "$(journal)" 'stage_effect reviewer 9 12 blocked applied' 'accepted blocked judgment stops without approval'
+assert_not_contains "$(journal)" 'vcs post-approval' 'blocked never stamps'
 fixture qa PASS
 printf 2 > "$STUB_DIR/pr-checks-required.12.rc"
 run_one
@@ -85,10 +94,52 @@ HOOK
 run_one
 assert_contains "$(cat "$STUB_DIR/report")" "<!-- talos:reviewed sha=$A -->" 'driver signs the findings on the reviewed head'
 assert_contains "$(cat "$ERR")" 'findings-write' 'partial write does not look successful'
+assert_contains "$(journal)" 'stage_effect reviewer 9 12 findings failed' 'the interrupted label write cannot look applied'
+assert_not_contains "$(journal)" 'stage_effect reviewer 9 12 findings applied' 'no success receipt for a partial write'
 python3 -I -c 'import json,sys; print(json.dumps({"comments":[{"author":{"login":"bot"},"body":open(sys.argv[1]).read()}]}))' "$STUB_DIR/report" > "$STUB_DIR/read-comments.12"
 LEASE_RESET
 rm -f "$STUB_DIR/label-pr.12.rc"; : > "$STUB_DIR/journal"
 run_one
 assert_not_contains "$(journal)" 'vcs comment-pr 12' 'recovery does not post the same finding twice'
 assert_contains "$(journal)" 'label-pr 12 --add pipeline:blocked' 'recovery repairs the missing block'
+assert_contains "$(journal)" 'stage_effect reviewer 9 12 findings applied' 'a successful repair is independently recorded'
+
+fixture reviewer CHANGES
+printf 'printf %s > "$d/pr-head.12"\n' "$B" > "$STUB_DIR/hook.comment-pr"
+run_one
+assert_contains "$(journal)" 'stage_effect reviewer 9 12 findings failed' 'a push interrupts a multi-step write'
+assert_not_contains "$(journal)" 'label-pr 12 --add pipeline:blocked' 'never apply stale findings to the new head'
+
+# Use the real docs-gate over an actual local delta and isolate all provider writes.
+printf '%s' "$STUB_BODY" > "$GS/pipeline-worktree.sh"
+previous="$(git rev-parse HEAD)"
+printf 'one changed flag\n' > README.md
+git add README.md && git -c user.name=test -c user.email=test@example.invalid commit -qm 'update flag' || exit 1
+current="$(git rev-parse HEAD)"
+docs_judgment() {
+  fixture docs "$1"
+  printf 'README.md\n' > "$STUB_DIR/pr-files"
+  printf '{"labels":[{"name":"docs:done"}],"state":"open"}' > "$STUB_DIR/view-pr.12"
+  printf 'stale role=docs label=docs:done sha=%s\n' "$previous" > "$STUB_DIR/check-approval-sha"
+  printf 1 > "$STUB_DIR/check-approval-sha.rc"
+  printf '%s' "$current" > "$STUB_DIR/pr-head.12"
+  printf '%s' "$SANDBOX" > "$STUB_DIR/worktree.9"
+  case "$2" in
+    drift) printf 'echo %s > "$d/pr-head.12"\n' "$B" >> "$STUB_DIR/hook.docs.1" ;;
+    refused) printf 1 > "$STUB_DIR/label-pr.12.rc" ;;
+  esac
+  run_one
+}
+docs_judgment RESTAMP_PASS clean
+assert_contains "$(journal)" 'post-approval 12 docs' 'a bound docs delta can be re-stamped' "$OUT $(cat "$ERR")"
+assert_contains "$(journal)" 'stage_effect docs 9 12 restamp applied' 'the re-stamp has an effect receipt'
+docs_judgment RESTAMP_FAIL clean
+assert_contains "$(journal)" 'label-pr 12 --remove docs:done' 'a rejected delta strips the stale stamp'
+assert_contains "$(journal)" 'stage_effect docs 9 12 restamp-failure applied' 'record the completed stale-label removal'
+assert_not_contains "$(journal)" 'post-approval 12 docs' 'a rejected delta cannot stamp'
+docs_judgment RESTAMP_FAIL refused
+assert_contains "$(journal)" 'stage_effect docs 9 12 restamp-failure failed' 'a failed stale-label removal cannot look applied'
+docs_judgment RESTAMP_PASS drift
+assert_not_contains "$(journal)" 'post-approval 12 docs' 'a later push cannot inherit a docs judgment'
+assert_contains "$(cat "$ERR")" 'head-moved' 'the delta is pinned through posting'
 finish

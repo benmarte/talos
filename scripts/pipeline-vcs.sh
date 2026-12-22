@@ -14909,7 +14909,9 @@ _vcs_judgment() {
     echo "pipeline-vcs: $VERB: $_role on PR #$_pr does not match the dispatched stage" >&2
     return 1
   fi
-  [ "$_role" != docs ] || return 0  # docs commits and pushes before stamping
+  # A full docs stage commits before stamping; a read-only delta judgment
+  # must sign exactly the supplied head just like any other reviewer.
+  [ "$_role" != docs ] || [ -n "${TALOS_RESULT_CONTEXT:-}" ] || return 0
   . "$SCRIPT_DIR/pipeline-paths.sh"
   _sd="$(_talos_state_dir 2>/dev/null)" || _sd=""
   _path="$_sd/stage-start/$_role-pr$_pr"

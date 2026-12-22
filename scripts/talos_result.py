@@ -73,7 +73,7 @@ def validate(role, allowed, path, output, header):
             or result['dispatch'] != os.environ['TALOS_DISPATCH_ID'] or result['head'] != os.environ['TALOS_DISPATCH_SHA']):
         raise ValueError('identity')
     verdict = result['verdict']
-    if verdict not in allowed.split() + ['BLOCKED'] or verdict.startswith('RESTAMP_'):
+    if verdict not in allowed.split() + ['BLOCKED']:
         raise ValueError('verdict')
     summary = text(result['summary'])
     if summary.lower().startswith('ci-pending'):

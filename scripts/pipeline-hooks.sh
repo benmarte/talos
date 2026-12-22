@@ -19,6 +19,7 @@
 #          [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N]
 #          [--pool api|plan] [--batch-size N]
 #        pipeline-hooks.sh stage_start <role> <issue> [--pr N]
+#        pipeline-hooks.sh stage_effect <role> <issue> <pr> <effect> <state>
 #        pipeline-hooks.sh run_end <stop line> [--issue N]
 #        pipeline-hooks.sh hand_note <kind> [--issue N] [--pr M] [--role R] < body
 #        pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]
@@ -82,6 +83,11 @@
 # slug, a missing label, or a score that is not a number in 0..1 exits 2 and
 # appends nothing. Same only-appends, events.enabled / events.path and
 # never-block contract as stage_start.
+#
+# stage_effect records a structured judgment write, never its body or a hook
+# invocation. started is an attempt; failed can mean a partial write. Only
+# applied confirms completion. Without a complete dispatch and result identity
+# there is no attributable receipt. Same append-only contract as stage_start.
 #
 # stage_start (#550) appends one `stage_start` event to the events log when a
 # stage is dispatched (talos.sh prompt calls it), so the status line
@@ -256,7 +262,7 @@ _hooks_dispatch_context() {
     TALOS_HOOK_INPUTS="$TALOS_RESULT_CONTEXT"
     if [[ "${TALOS_RESULT_DIGEST:-}" =~ ^[a-f0-9]{64}$ ]]; then
       case "${TALOS_RESULT_EFFECT:-}" in
-        approval | qa-failure | findings | blocked)
+        approval | qa-failure | findings | blocked | restamp | restamp-failure)
           TALOS_HOOK_RESULT="$TALOS_RESULT_DIGEST"; TALOS_HOOK_EFFECT="$TALOS_RESULT_EFFECT" ;;
       esac
     fi
@@ -442,6 +448,7 @@ _HOOKS_SUMMARY_MAX=4096
 _hooks_usage() {
   echo "Usage: pipeline-hooks.sh pre_dispatch <role> <issue> [<pr>] [<worktree_path>] [files_hint...]" >&2
   echo "       pipeline-hooks.sh stage_start <role> <issue> [--pr N]" >&2
+  echo "       pipeline-hooks.sh stage_effect <role> <issue> <pr> <effect> <state>" >&2
   echo "       pipeline-hooks.sh run_end <stop line> [--issue N]" >&2
   echo "       pipeline-hooks.sh hand_note <kind> [--issue N] [--pr M] [--role R] < body" >&2
   echo "       pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]" >&2
@@ -747,11 +754,38 @@ stage_start() {
     pr="$2"
   fi
   _hooks_dispatch_context
-  _events_append "$(TALOS_ST_STAGE="$role" TALOS_ST_ISSUE="$issue" TALOS_ST_PR="$pr" python3 -I -c '
+  _hooks_stage_marker stage_start "$role" "$issue" "$pr"
+  # #875: cache the issue's title for the project map, which makes no provider
+  # call. Best effort: pipeline-meta.sh always exits 0 and a failed read is not
+  # kept; nothing it prints reaches stdout.
+  if [ -f "$SCRIPT_DIR/pipeline-meta.sh" ]; then
+    bash "$SCRIPT_DIR/pipeline-meta.sh" --repo "$(cfg vcs.repo)" issue-title "$issue" >/dev/null 2>&1 || true
+  fi
+}
+
+stage_effect() {
+  [ "$#" -eq 5 ] || { _hooks_usage; exit 2; }
+  case "$1" in reviewer | security | adversarial | qa | docs) ;; *) _hooks_usage; exit 2 ;; esac
+  [[ "$2" =~ ^[1-9][0-9]*$ && "$3" =~ ^[1-9][0-9]*$ ]] || { _hooks_usage; exit 2; }
+  case "$5" in started | applied | failed) ;; *) _hooks_usage; exit 2 ;; esac
+  # The driver may not have a decision yet. Use the explicit effect, not an
+  # inherited decision or the runner status.
+  local TALOS_RESULT_EFFECT="$4"
+  _hooks_dispatch_context
+  if [ -z "$TALOS_HOOK_RUN" ] || ! [[ "$TALOS_HOOK_DISPATCH" =~ ^[0-9]+(-[0-9]+)*$ ]] || [ -z "$TALOS_HOOK_RESULT" ]; then
+    echo "pipeline-hooks: invalid stage effect or incomplete result identity -- skipping" >&2
+    return 2
+  fi
+  _hooks_stage_marker stage_effect "$1" "$2" "$3" "$5"
+}
+
+_hooks_stage_marker() {
+  local json
+  json="$(TALOS_ST_EVENT="$1" TALOS_ST_STAGE="$2" TALOS_ST_ISSUE="$3" TALOS_ST_PR="$4" TALOS_ST_STATE="${5:-}" python3 -I -c '
 import datetime, json, os
 e = os.environ
 record = {
-    "event": "stage_start", "role": "orchestrator", "stage": e["TALOS_ST_STAGE"],
+    "event": e["TALOS_ST_EVENT"], "role": "orchestrator", "stage": e["TALOS_ST_STAGE"],
     "issue": int(e["TALOS_ST_ISSUE"]), "pr": int(e["TALOS_ST_PR"]) if e["TALOS_ST_PR"] else None,
     "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
@@ -762,14 +796,11 @@ if e["TALOS_HOOK_INPUTS"]:
     record["result_version"] = 1
     record.update(zip(("base_sha", "spec_key", "policy_digest", "environment_digest"),
                       e["TALOS_HOOK_INPUTS"].split(":")))
+if record["event"] == "stage_effect":
+    record.update(effect=e["TALOS_HOOK_EFFECT"], state=e["TALOS_ST_STATE"], result_digest=e["TALOS_HOOK_RESULT"])
 print(json.dumps(record))
-')"
-  # #875: cache the issue's title for the project map, which makes no provider
-  # call. Best effort: pipeline-meta.sh always exits 0 and a failed read is not
-  # kept; nothing it prints reaches stdout.
-  if [ -f "$SCRIPT_DIR/pipeline-meta.sh" ]; then
-    bash "$SCRIPT_DIR/pipeline-meta.sh" --repo "$(cfg vcs.repo)" issue-title "$issue" >/dev/null 2>&1 || true
-  fi
+')" || return 0
+  _events_append "$json"
 }
 
 # run_end STOP_LINE [--issue N]: see the header.
@@ -1039,6 +1070,10 @@ case "$VERB" in
   stage_start)
     shift
     stage_start "$@"
+    ;;
+  stage_effect)
+    shift
+    stage_effect "$@"
     ;;
   run_end)
     shift

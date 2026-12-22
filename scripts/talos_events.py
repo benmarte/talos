@@ -75,9 +75,9 @@ def iter_events(lines, *, since=None, issue=None, kinds=None, stats=None):
         yield rec
 
 
-# Events that are not a stage run: a dispatch marker (#550), a run's stop line, a
-# hand intervention, how a review finding ended, and a scorer's advisory grade.
-NOT_STAGE_RUNS = ("stage_start", "run_end", "hand_note", "finding_outcome", "scorer")
+# Dispatch and write markers, run stops, hand interventions, finding outcomes
+# and scorer grades are not additional stage runs.
+NOT_STAGE_RUNS = ("stage_start", "stage_effect", "run_end", "hand_note", "finding_outcome", "scorer")
 
 
 def text_key(v):

@@ -89,4 +89,70 @@ assert review["usage"]["tokens"] == 20 and review["execution"] is None and revie
 assert qa["wait"] == "ci-pending" and r["roles"]["qa"]["tokens"] is None
 ' "$out"
 assert_eq 0 "$?" 'conflicts quarantined, missing usage stays unknown, inline decision does not imply execution'
+
+# Same successful runner, distinct write outcomes. A truncated log may have
+# only a start or a completion; legacy decisions carry no receipt at all.
+python3 -I - > "$log" <<'PY'
+import json
+def emit(did, event, stage="reviewer", **changes):
+    row = dict(run_id="effects", dispatch_id=str(did), event=event, role=stage, issue=8, pr=9,
+               result_version=1, input_sha="a"*40, base_sha="b"*40, spec_key="spec-"+"c"*16,
+               policy_digest="d"*64, environment_digest="e"*64, details="PRIVATE")
+    if event in ("stage_start", "stage_effect"):
+        row.update(role="orchestrator", stage=stage)
+    if event not in ("stage_start", "stage_complete"):
+        row.update(result_digest="f"*64, effect="findings")
+    row.update(changes)
+    print(json.dumps(row))
+for i in range(1, 5):
+    emit(i, "stage_start")
+    emit(i, "stage_complete", verdict="PASS", tokens=10, duration_s=2)
+emit(1, "stage_effect", state="started")
+emit(2, "stage_effect", state="started", effect="approval")
+emit(3, "stage_effect", state="started")
+emit(2, "stage_effect", state="applied", effect="approval")
+emit(2, "reviewer", verdict="APPROVED", effect="approval")
+emit(1, "stage_effect", state="failed")
+emit(4, "reviewer", verdict="CHANGES")
+emit(5, "stage_effect", "qa", effect="qa-failure", state="applied")
+emit(6, "stage_effect", "docs", effect="restamp", state="started")
+emit(7, "stage_effect", "docs", effect="blocked", state="started")
+# A terminal receipt must not close a different attempt or leak untrusted text.
+for i, conflict in enumerate((dict(input_sha="0"*40), dict(base_sha="0"*40), dict(pr=10),
+        dict(spec_key="spec-"+"0"*16), dict(policy_digest="0"*64), dict(environment_digest="0"*64),
+        dict(effect="blocked"), dict(result_digest="0"*64), dict(state="started"), dict(state="PRIVATE"),
+        dict(effect="PRIVATE"), dict(result_version=True), dict(result_digest=[])), 10):
+    emit(i, "stage_effect", state="started")
+    emit(i, "stage_effect", **dict({"state":"applied"}, **conflict))
+emit(30, "stage_effect", state="failed")
+emit(30, "stage_effect", state="applied")
+emit(31, "stage_effect", state="applied")
+emit(31, "reviewer", verdict="APPROVED", effect="approval")
+PY
+out="$(replay --run-id effects --json 2>&1)"
+assert_not_contains "$out" PRIVATE 'untrusted receipt fields and details stay out of replay'
+python3 -I -c '
+import json,sys
+r = json.loads(sys.argv[1])
+assert r["coverage"]["invalid_dispatches"] == 15
+failed, applied, interrupted, legacy, orphan, docs, blocked = r["dispatches"]
+assert r["roles"]["reviewer"]["tokens"] == 40 and r["roles"]["reviewer"]["dispatches"] == 4
+assert failed["execution"] == "PASS" and failed["decision"] is None and failed["gaps"] == ["decision"]
+assert failed["effect"] == "findings" and failed["effect_state"] == "failed" and failed["effect_uncertain"]
+assert applied["decision"] == "APPROVED" and applied["effect_state"] == "applied" and not applied["effect_uncertain"]
+assert not applied["gaps"] and applied["order"]["effect_applied"] < failed["order"]["effect_failed"]
+assert applied["result_digest"] == "f"*64 and applied["base_sha"] == "b"*40 and applied["policy_digest"] == "d"*64
+assert interrupted["effect_state"] == "started" and interrupted["effect_uncertain"]
+assert set(interrupted["gaps"]) == {"decision", "effect_completion"}
+assert legacy["effect_state"] is None and legacy["effect_uncertain"]
+assert set(legacy["gaps"]) == {"effect_started", "effect_completion"}
+assert orphan["execution"] is orphan["decision"] is None and "effect_started" in orphan["gaps"]
+assert orphan["effect"] == "qa-failure" and orphan["effect_state"] == "applied"
+assert docs["effect"] == "restamp" and blocked["effect"] == "blocked"
+' "$out"
+assert_eq 0 "$?" 'failed, applied, interrupted and legacy writes remain distinct; identity conflicts quarantined'
+text="$(replay --run-id effects)"
+assert_contains "$text" 'effect=findings state=failed uncertain=yes' 'partial failure is explicit in plain text'
+assert_contains "$text" 'effect=findings state=started uncertain=yes' 'a start is not a completion'
+assert_not_contains "$text" PRIVATE 'text replay never echoes arbitrary state or body fields'
 finish
