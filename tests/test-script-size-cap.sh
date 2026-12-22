@@ -60,5 +60,7 @@ assert_contains "$out" "scripts/listed.sh: 2501 lines, cap 2500" "AC2 a listed s
 assert_not_contains "$out" "at-cap.sh" "AC2 an unlisted script of exactly 2,000 lines passes"
 out="$(size_check "$TALOS_ROOT" "$TALOS_ROOT/tests/fixtures/script-size-allowlist.tsv" 2>&1)"
 assert_eq_ctx "0" "$?" "AC2 the repository as it stands passes" "$out"
+out="$(awk -F '\t' '$2 % 500 != 0' "$TALOS_ROOT/tests/fixtures/script-size-allowlist.tsv")"
+assert_eq "" "$out" "AC1 each listed count is a multiple of 500"
 
 finish
