@@ -750,7 +750,7 @@
         "approval": {
           "type": "string",
           "default": "none",
-          "description": "Any config layer: a value in the user file overrides the repo's talos.pipeline.json."
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         }
       },
       "patternProperties": {
