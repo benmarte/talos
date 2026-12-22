@@ -281,3 +281,15 @@ Three ideas taken from an agent-fleet guide (done-in-one-line per stage, per-rol
 ## 2026-12-19 — Fill every lane, and say up front why an issue isn't running
 - Taking over the cloud run, I relaunched only the 3 in-flight issues and left lane 4 idle without saying why. Ben asked "why is there only 1 lane working? I thought I told you to use 4 lanes". The other open issues were parked (`talos:findings`), self-declared blocked (#1611) or held open by his call (#1383), but I hadn't told him, so he couldn't unblock them. A stale dirty lane home (lane-2) also took one of the `run.max_lanes` slots, so the 4th run stopped `no-free-lane`.
 - Rule: at launch, compare running lanes with MAX_PARALLEL. For every open issue not running, give a one-line reason in the same message. If parked issues could fill free lanes, ask the owner one question about them right away. Before launching `--lane auto` runs, clear or back up stale dirty lane homes: they count toward `run.max_lanes`.
+
+## 2026-12-20 — Read the label and comment history before filing a Talos bug
+- I filed #1673 ("a stale block starts a fix round") from the run log and one adversarial comment. The PR's label events showed that security had blocked on the current head, so the fix round was correct, and four developer rounds were spent on a bug that did not exist.
+- I also said "your usage limit was reached" without quoting the message. Ben had no idea what limit I meant.
+- Rule: before filing a routing bug, read `gh api repos/<o>/<r>/issues/<pr>/events` (label adds and removals) together with every review verdict and its `talos:reviewed sha=` in the window. Name the verdict that caused each step. Quote error messages word for word and say whose account or limit they are about.
+
+## 2026-12-21 — A CI rule in a spec must hold on every trigger the workflow has
+I specced #1679's "new test file" rule against the PR base ref. The talos `tests` workflow also runs the full suite on merge-queue candidates (`talos/queue/**`, which can hold several squashed PRs) and on the push to `main`, with a 2-commit checkout, where no base ref exists. All three reviewers blocked the PR on it, and the lane had to be stopped and the spec rewritten. Rule: before writing a spec that changes what a CI test checks, read the workflow's `on:` triggers and each job's checkout `fetch-depth`, and write one AC per trigger kind.
+
+## 2026-12-21: same-area review blocks mean a class bug, not a missing round (#1660)
+- Pattern: reviews blocked 7 times on #1660, each round a new way the design gate built an unapproved design; I kept offering "one more round / raise the cap".
+- Rule: after the second block in the same feature area, stop. Model the feature as a state machine (owner-mutable inputs, interrupted steps, config flips, providers), list every failure mode with a repro, find the minimal invariants, ask the owner the open questions, and ship one spec revision with a test per mode.
