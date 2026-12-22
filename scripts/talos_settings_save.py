@@ -43,6 +43,8 @@ import subprocess
 import tempfile
 import urllib.parse
 
+import talos_ui_probe
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOADER_TIMEOUT_S = 60
 WARN = "pipeline-config: [warn] "
@@ -584,6 +586,8 @@ def live_targets(global_path, project, everywhere=True):
         repos += registered(global_path)
     found = []
     for slug, root in repos:
+        if slug in talos_ui_probe.silent():
+            run_unknown("%s: its files did not answer" % slug)
         issue = live_run(talos_map, slug, root)
         if issue is not None:
             found.append((slug, issue))

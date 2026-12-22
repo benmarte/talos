@@ -93,6 +93,7 @@ from talos_settings_save import read_layer
 import talos_ui
 import talos_ui_answers
 import talos_ui_live
+import talos_ui_probe
 import talos_ui_record
 import talos_ui_remote
 
@@ -156,6 +157,9 @@ STOPPED_PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><tit
                 '</head><body><p>Dashboard turned off. Start it again with talos.sh ui.</p></body></html>')
 MASKED = talos_settings_save.MASKED
 CSP = "default-src 'self'; frame-ancestors 'none'"
+NO_ANSWER_PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10">'
+                  '<title>Talos dashboard</title></head><body><p><code>%s</code> did not answer, so no page can be '
+                  'built. This page asks again every 10 seconds.</p></body></html>')
 # The remote socket's GET paths (#1583), besides /map/<name>.html: the fleet
 # view, the live-update endpoints and the assets those pages load. Every other
 # path and every method but GET is 404 there.
@@ -1030,14 +1034,15 @@ class Config:
                 '<link rel="stylesheet" href="/style.css">%s<script src="/ui.js" defer></script>%s'
                 '<script src="/app.js" defer></script></head>'
                 '<body data-files="%s" data-gates="%s" data-project="%s"%s><header class="top" data-part="header">%s</header>'
-                '%s<ul id="messages"></ul>'
+                '%s%s<ul id="messages"></ul>'
                 '%s%s<div id="toast" role="status"></div></body></html>'
                 % (esc(title), talos_ui.ICON_LINK,
                    # first: it reads the page before another script changes it (#1415)
                    '<script src="/live.js" defer></script>' if stamp else "", talos_ui.MENU_SCRIPT,
                    esc(json.dumps(files)), esc(" ".join(GATE_KEYS)),
                    esc(self.project.slug if self.project else ""),
-                   ' data-stamp="%s"' % stamp if stamp else "", header, banners, body, bar))
+                   ' data-stamp="%s"' % stamp if stamp else "", header,
+                   '<div data-piece="unanswered">%s</div>' % notices() if stamp else notices(), banners, body, bar))
 
     def key_table(self, keys):
         head = ["Key", "Type", "In effect", "Source"] if self.project else ["Key", "Type", "Value", "Source"]
@@ -1703,6 +1708,33 @@ Scope = collections.namedtuple("Scope", "table server_project links")
 EVENTS_LOGS = {}
 
 
+def own_files():
+    """Talos's own files a page is built from, whichever project it shows."""
+    home = os.path.dirname(global_config_path())
+    return [global_config_path(), os.path.join(home, ".env"), os.path.join(maps_dir(), "index.json")]
+
+
+def unanswered(scope):
+    """The slugs of the projects whose files do not answer (#1705)."""
+    entries = talos_settings_projects.registry(global_config_path())[0]
+    wanted = {}
+    for slug, entry in entries.items():
+        one = talos_settings_projects.of_entry(slug, entry)
+        wanted[slug] = (one.root, [one.path])
+    own = scope.server_project
+    if own:
+        wanted[own.slug] = (own.root, [own.path])
+    for slug, (root, files) in wanted.items():
+        files += [path for path in (scope.links.get(slug), EVENTS_LOGS.get(root)) if path]
+    return talos_ui_probe.projects(wanted)
+
+
+def notices():
+    """One line per project left out of the page because its files did not answer."""
+    return "".join('<p class="banner" role="alert">%s: its files did not answer, so they are not shown. '
+                   'The next load asks again.</p>' % esc(slug) for slug in sorted(talos_ui_probe.silent()))
+
+
 def environments(scope, entries):
     """env_of(slug): the environment a project's config is asked in."""
     # A variable of this process that names one checkout's file, repository,
@@ -1731,10 +1763,11 @@ def live_stamp(scope, page):
         slugs = [slug for slug, entry in entries.items() if name and entry.get("file") == name]
         if not slugs:
             return None
-    env_of = environments(scope, entries)
+    env_of, silent = environments(scope, entries), talos_ui_probe.silent()
     return talos_ui_live.stamp(os.path.dirname(global_config_path()),
-                               [(slug, str(entries[slug].get("root") or ""), env_of(slug)) for slug in slugs],
-                               EVENTS_LOGS, HERE, sorted(scope.links.items()))
+                               [(slug, str(entries[slug].get("root") or ""), env_of(slug))
+                                for slug in slugs if slug not in silent],
+                               EVENTS_LOGS, HERE, (sorted(scope.links.items()), sorted(silent)))
 
 
 def dashboard_page(scope, name):
@@ -1743,7 +1776,7 @@ def dashboard_page(scope, name):
     entries = talos_settings_projects.registry(global_config_path())[0]
     slug = next((slug for slug, entry in entries.items() if entry.get("file") == name), None)
     root = str(entries[slug].get("root") or "") if slug else ""
-    if not root or not os.path.isdir(root):
+    if not root or slug in talos_ui_probe.silent() or not os.path.isdir(root):
         return None
     # Taken before the records are read: a change during the draw is asked for again.
     stamp = live_stamp(scope, "/map/" + urllib.parse.quote(name))
@@ -1771,7 +1804,7 @@ def fleet_page(scope, remote=False):
     deck = talos_mission_control.Deck(
         os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
         links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,
-        env_of=env_of, ask=ANSWERS.ask)
+        env_of=env_of, ask=ANSWERS.ask, silent=talos_ui_probe.silent())
     EVENTS_LOGS.update((one.root, one.log) for one in deck.projects)
     legacy = '<details class="mc-legacy" data-piece="legacy"><summary>Earlier fleet layout</summary>' + body + '</details>'
     body = deck.saved_fleet_parts() + legacy if remote else deck.fleet_parts(legacy + deck.turn_off_html())
@@ -1800,6 +1833,8 @@ def render(scope, path, query):
         project = talos_settings_projects.resolve(scope, entries, urllib.parse.unquote(path[len("/project/"):]))
         if project:
             return Config(scope.table, project).scope_page(scope, "/project/" + urllib.parse.quote(project.slug))
+        if urllib.parse.unquote(path[len("/project/"):]) in talos_ui_probe.silent():
+            return Config(scope.table, None).document("Talos settings", scope, "<main></main>", editable=False)
     if path.startswith("/agent/") and path[len("/agent/"):] in ROLES:
         project = own
         if query.get("scope") == ["global"]:
@@ -1910,13 +1945,26 @@ class Handler(BaseHTTPRequestHandler):
                              % type(error).__name__)
             text = None
         if text is None:
-            try:
+            def saved(step):
+                step(full)
                 with open(full, encoding="utf-8") as f:
-                    text = f.read()
+                    return f.read()
+            try:
+                answered, text = talos_ui_probe.call(("map", full), saved)
             except OSError:
                 return self.reply(404, "not found\n")
+            if not answered:
+                return self.unanswered_reply("/map/", full)
+            text = re.sub(r"<body[^>]*>", lambda body: body.group(0) + notices(), text, count=1)
         self.csp = MAP_CSP
         return self.reply(200, text, "text/html")
+
+    def unanswered_reply(self, path, name):
+        """One of Talos's own files did not answer: no page can be built, and
+        this one says so and asks again by itself."""
+        if path in ("/changed", "/picker", "/folders", "/save") or path in POSTS:
+            return self.turn_away(503, "%s: did not answer\n" % name)
+        return self.reply(200, NO_ANSWER_PAGE % esc(name), "text/html")
 
     def shut_down(self, page):
         """POST /shutdown (#1585): write ui.stopped, answer, then have the main
@@ -1970,6 +2018,10 @@ class Handler(BaseHTTPRequestHandler):
         path, _, raw = self.path.partition("?")
         if self.command != "GET" or not (path in REMOTE_PATHS or path.startswith("/map/")):
             return self.turn_away(404, "not found\n")
+        if path in ("/", "/changed") or path.startswith("/map/"):
+            stuck = talos_ui_probe.files(own_files())
+            if stuck:
+                return self.unanswered_reply(path, stuck)
         if path == "/":
             return self.reply(200, fleet_page(self.server.scope, remote=True), "text/html")
         if path.startswith("/map/"):
@@ -2004,6 +2056,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self):
         self.csp = CSP  # keep-alive reuses this instance: no leakage between routes
+        talos_ui_probe.begin(lambda: unanswered(self.server.scope))
         if self.server.gate:
             return self.remote_route()
         port = self.server.server_port
@@ -2027,7 +2080,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/shutdown" and not raw:
                 return self.shut_down(page=True)
             if (path == "/save" or path in POSTS) and not raw:
-                return self.change(path)
+                stuck = talos_ui_probe.files(own_files())
+                return self.unanswered_reply(path, stuck) if stuck else self.change(path)
         if "t" in query:
             allowed = all(self.matches(v) for v in query["t"])
         else:
@@ -2042,6 +2096,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(303, "", headers=[("Location", "/" + path.lstrip("/\\")), ("Set-Cookie", cookie)])
         if path in REMOTE_PATHS and path not in ("/", "/changed"):
             return self.static(path)
+        stuck = talos_ui_probe.files(own_files())
+        if stuck:
+            return self.unanswered_reply(path, stuck)
         if path == "/changed":
             return self.changed(query)
         if path == "/picker":
@@ -2053,7 +2110,10 @@ class Handler(BaseHTTPRequestHandler):
             # GET /folders?path=<dir> (#1298): one directory's folders, inside
             # home only. Reached from here, so it needs the cookie every other
             # path needs; the answer is JSON whatever went wrong.
-            status, listed = talos_settings_projects.folder_listing(query.get("path", [""])[0])
+            asked = query.get("path", [""])[0]
+            answered, found = talos_ui_probe.call(("folders", asked),
+                                                  lambda step: talos_settings_projects.folder_listing(asked))
+            status, listed = found if answered else (400, {"ok": False, "error": "that folder did not answer"})
             return self.reply(status, json.dumps(listed), "application/json")
         if path.startswith("/map/"):
             return self.serve_map(path)

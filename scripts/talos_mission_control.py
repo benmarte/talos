@@ -584,7 +584,7 @@ class Deck:
 
     def __init__(self, home, now, only=None, config_sh=None, next_py=None,
                  roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None, ask=None,
-                 live=True, saved=False):
+                 live=True, saved=False, silent=frozenset()):
         self.home, self.now, self.only, self.scope = home, now, only, scope
         self.saved = saved  # the page written to disk: no form, no control that needs the server (#1440)
         self.live = live  # a served page, whose times /live.js counts on (#1415)
@@ -594,7 +594,10 @@ class Deck:
         else:
             slugs = sorted(entries, key=lambda s: str(entries[s].get("updated") or ""), reverse=True)
         self.slugs, found, self.gone = slugs, [], []
+        self.silent = silent.intersection(slugs)  # their files did not answer (#1705): never read
         for slug in slugs:
+            if slug in self.silent:
+                continue
             root = str((entries.get(slug) or {}).get("root") or "")
             if roots and slug in roots:
                 root = roots[slug]
@@ -902,7 +905,7 @@ class Deck:
         else:
             root = ""
             title = '<h1 class="mc-title">Fleet</h1>'
-            line = "%s registered, newest first. %s" % (plural(len(self.projects) + len(self.gone), "project"), merge)
+            line = "%s registered, newest first. %s" % (plural(len(self.projects) + len(self.gone) + len(self.silent), "project"), merge)
             # The Dashboard has no Add a project panel, so its hero links none.
             add = "" if self.saved else '<a class="btn" href="#add" data-action="add-project">Add a project</a>'
         return self.part("hero", '<div><p class="mc-eyebrow">%s · MISSION CONTROL</p>%s<p class="mc-lead">%s</p></div>'
@@ -1237,6 +1240,12 @@ class Deck:
                            '<h3>%s</h3><small>its folder is gone</small></div><span class="mc-state"><i></i>Missing</span></header>'
                            '%s</article>' % (esc(slug), esc(owner), esc(name),
                                              "" if self.saved else "<footer>%s</footer>" % self.forget_menu(slug)))
+        for slug in self.silent:
+            owner, _, name = slug.rpartition("/")
+            cards[slug] = ('<article class="mc-project c-amber" data-project="%s" data-state="no-answer"><header><div>'
+                           '<small>%s</small><h3>%s</h3><small>its files did not answer</small></div>'
+                           '<span class="mc-state"><i></i>No answer</span></header></article>'
+                           % (esc(slug), esc(owner), esc(name)))
         return self.part("projects", self.head("Projects", "newest first · figures are the last 7 days")
                          + '<div class="mc-projects">%s</div>' % (
                              "".join(cards[slug] for slug in self.slugs if slug in cards) or '<p class="mc-empty">No project is registered yet. Add one below.</p>'),

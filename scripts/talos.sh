@@ -1254,7 +1254,7 @@ _talos_help_text() {
                                      dashboard.remote in the user file; without
                                      cloudflared exit 1, without --aud the Zero
                                      Trust steps and exit 2
-  tunnel verify                      `verify <public|remote-jwt|remote-write|
+  tunnel verify                      `verify <public|remote-jwt|remote-write|page|
                                      ingress|connected> ok|FAIL <reason>`, exit 1 on a FAIL
   tunnel remove                      drops the hostname rule (with a backup) and
                                      dashboard.remote, deletes the tunnel, lists
@@ -8708,6 +8708,7 @@ _talos_dashboard() {
     && [ -f "$SCRIPT_DIR/talos_ui_answers.py" ] && [ -f "$SCRIPT_DIR/talos-map.py" ] && [ -f "$SCRIPT_DIR/pipeline-defaults.sh" ] \
     && [ -f "$SCRIPT_DIR/talos_ui.py" ] && [ -f "$SCRIPT_DIR/talos_ui_live.py" ] && [ -f "$SCRIPT_DIR/talos_mission_control.py" ] \
     && [ -f "$SCRIPT_DIR/talos_ui_remote.py" ] && [ -f "$SCRIPT_DIR/talos_judge.py" ] && [ -f "$SCRIPT_DIR/talos_events.py" ] \
+    && [ -f "$SCRIPT_DIR/talos_ui_probe.py" ] \
     || _talos_stop scripts-missing
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
   export TALOS_PROFILE_RUNNER_OPTIONAL=1

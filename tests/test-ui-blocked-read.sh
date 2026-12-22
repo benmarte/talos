@@ -102,6 +102,11 @@ mkdir -p "$REPO/.git/talos" && rm -f "$REPO/.git/talos/events.jsonl" && mkfifo "
 : > "$PAGE"
 assert_eq "200" "$(get / "$PAGE")" "AC1 the start page answers 200 within 10 s with a pipe as the events log"
 assert_contains "$(cat "$PAGE")" "acme/widget: $SILENT" "AC1 and names that project"
+for route in /project/acme/widget "/map/$(basename "$(sed -n 's/^map=//p' "$SANDBOX/map1.out")")"; do
+  : > "$PAGE"
+  assert_eq "200" "$(get "$route" "$PAGE")" "AC1 $route of that project is still served"
+  assert_contains "$(cat "$PAGE")" "acme/widget: $SILENT" "AC1 $route names it"
+done
 rm "$REPO/.git/talos/events.jsonl" || exit 1
 
 # ── AC5: tunnel verify asks the dashboard for a page ─────────────────────────

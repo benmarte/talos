@@ -29,6 +29,7 @@ import urllib.parse
 
 import talos_settings_save
 import talos_ui
+import talos_ui_probe
 from talos_settings_save import Refused, bad
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -93,7 +94,10 @@ def of_entry(slug, entry):
 
 def resolve(scope, entries, slug):
     """The project a page or a save of slug means in this session, or None: the
-    server's own checkout or a registered one, with the file linked to it."""
+    server's own checkout or a registered one, with the file linked to it. None
+    too for a project whose files did not answer: nothing may read them."""
+    if slug in talos_ui_probe.silent():
+        return None
     own, entry = scope.server_project, entries.get(slug)
     if own and slug == own.slug:
         found = own
@@ -140,18 +144,19 @@ def badge(talos_map, slug, entry):
 
 def facts(scope, entries, talos_map, slug):
     entry = entries[slug]
-    gone = not present(entry)
+    silent = slug in talos_ui_probe.silent()  # then the registry's facts alone
+    gone = not silent and not present(entry)
     # The server's own pages honour its PIPELINE_CONFIG; the list shows the
     # registry's file, or the one linked in this session.
     path = scope.links.get(slug) or of_entry(slug, entry).path
-    keys, profile = (None, "") if gone else file_facts(path)
+    keys, profile = (None, "") if gone or silent else file_facts(path)
     return {"slug": slug, "root": text(entry, "root"), "provider": text(entry, "provider"),
-            "missing": gone, "path": path, "linked": slug in scope.links,
+            "missing": gone, "silent": silent, "path": path, "linked": slug in scope.links,
             "config": text(entry, "config"), "keys": keys, "profile": profile,
             "file": text(entry, "file"),
             "line": text(entry, "line"), "active": text(entry, "updated")[:10],
-            "badge": "folder missing" if gone else badge(talos_map, slug, entry),
-            "url": "" if gone else url_of(slug)}
+            "badge": "folder missing" if gone else "no answer" if silent else badge(talos_map, slug, entry),
+            "url": "" if gone or silent else url_of(slug)}
 
 
 def dashboard_url(one):
@@ -177,7 +182,7 @@ def picker(scope, global_path, query, fleet=False):
     rows = []
     for slug in found:
         one = facts(scope, entries, talos_map, slug)
-        detail = [one["provider"] or "-", keys_text(one["keys"])]
+        detail = [one["provider"] or "-", "files did not answer" if one["silent"] else keys_text(one["keys"])]
         if one["profile"]:
             detail.append("profile " + one["profile"])
         detail.append("last active " + (one["active"] or "-"))
@@ -340,8 +345,8 @@ def card_html(one, entry, now):
     if one["profile"]:
         pills.append('<span class="pill soft profile" title="agents.profile in the project file">%s</span>'
                      % esc(one["profile"]))
-    if one["missing"]:
-        pills.append(badge_html("folder missing").strip())
+    if one["missing"] or one["silent"]:
+        pills.append(badge_html(one["badge"]).strip())
     menu = ('<details class="menu"><summary title="more">⋯</summary><small>Removes this project from '
             "Talos's list only: no file and no config is deleted.</small>"
             '<button type="button" data-forget="%s">Remove from list</button></details>' % esc(one["slug"]))
@@ -395,7 +400,9 @@ def needs_html(entries, total):
 def unlinked(global_path, entries):
     """The <TALOS_HOME>/*.pipeline.json files that are no entry's config."""
     home = os.path.dirname(global_path)
-    taken = {os.path.realpath(text(e, "config")) for e in entries.values() if text(e, "config")}
+    silent = talos_ui_probe.silent()
+    taken = {os.path.realpath(text(e, "config")) for slug, e in entries.items()
+             if text(e, "config") and slug not in silent}
     try:
         names = sorted(os.listdir(home))
     except OSError:
@@ -406,7 +413,8 @@ def unlinked(global_path, entries):
 
 
 def unlinked_html(scope, global_path, entries):
-    targets = [(slug, slug) for slug in sorted(entries) if present(entries[slug])]
+    targets = [(slug, slug) for slug in sorted(entries)
+               if slug not in talos_ui_probe.silent() and present(entries[slug])]
     items = []
     for path in unlinked(global_path, entries):
         linked = ", ".join(slug for slug, file in sorted(scope.links.items()) if file == path)
@@ -534,6 +542,12 @@ def suggestions(global_path, limit=SCAN_LIMIT):
 
 
 def suggestions_html(global_path):
+    """suggestions_list(), or nothing when a folder under home did not answer."""
+    answered, built = talos_ui_probe.call(("suggestions", global_path), lambda step: suggestions_list(global_path))
+    return built if answered else ""
+
+
+def suggestions_list(global_path):
     """The add card's suggestions list (#1298), each row with its own Add
     button. Nothing at all when the scan found none: Browse… and the typed path
     still work, and an empty list would only say "slow disk"."""

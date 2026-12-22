@@ -30,6 +30,7 @@ case "$m $u" in
   "GET https://"*) printf '%s' "$FAKE_PUBLIC" ;;
   "GET http://127.0.0.1:7411/") printf '%s ' "$FAKE_JWT" ;;
   "POST http://127.0.0.1:7411/save") printf '%s ' "$FAKE_WRITE" ;;
+  "GET http://127.0.0.1:7410/") printf '200 ' ;;
   *) printf '000 ' ;;
 esac
 TALOS_curlStubP4nZ8sLe3h
@@ -78,14 +79,16 @@ assert_contains "$(cat "$CF_LOG" 2>/dev/null)" "cloudflared tunnel route dns tal
 assert_contains "$OUT" "cloudflared service install" "AC1 it ends with the service install command to run"
 
 # ── AC3 / AC4: verify ────────────────────────────────────────────────────────
+# the record of a running dashboard, for the page check (#1705)
+( umask 077 && printf '{"pid": %d, "port": 7410, "token": "0123456789abcdef0123456789abcdef"}\n' "$$" > "$TALOS_HOME/ui.json" ) || exit 1
 tun FAKE_PUBLIC="200 " tunnel verify
 assert_eq_ctx 1 "$RC" "AC3 verify exits 1 when the public URL answers 200" "$OUT"
 assert_contains "$OUT" "verify public FAIL public-without-login" "AC3 it prints verify public FAIL public-without-login"
 tun tunnel verify
 assert_eq_ctx 0 "$RC" "AC4 verify exits 0 when every check holds" "$OUT"
-FOUR="verify public ok|verify remote-jwt ok|verify remote-write ok|verify ingress ok"
+REST="verify public ok|verify remote-jwt ok|verify remote-write ok|verify page ok|verify ingress ok"
 verify_lines() { printf '%s\n' "$OUT" | grep '^verify ' | paste -sd'|' -; }
-assert_eq "$FOUR|verify connected ok" "$(verify_lines)" "AC3 verify prints ok for all five checks, connected last"
+assert_eq "$REST|verify connected ok" "$(verify_lines)" "AC3 verify prints ok for all six checks, connected last"
 assert_contains "$(cat "$CF_LOG")" "cloudflared tunnel info --output json 0f1e2d3c-aaaa-bbbb-cccc-111122223333" \
   "AC3 it asks about the tunnel config.yml names"
 tun FAKE_WRITE=403 tunnel verify
@@ -96,11 +99,11 @@ assert_contains "$OUT" "verify remote-write FAIL" "AC4 a 2xx to the remote POST 
 # ── connected: the tunnel has a connection at Cloudflare's edge (#1698) ──────
 for info in '{"conns": []}' '{"conns": null}' '{}'; do
   tun FAKE_INFO="$info" tunnel verify
-  assert_eq_ctx "1 $FOUR|verify connected FAIL not-connected" "$RC $(verify_lines)" "AC3 $info is not-connected, the other four ok" "$OUT"
+  assert_eq_ctx "1 $REST|verify connected FAIL not-connected" "$RC $(verify_lines)" "AC3 $info is not-connected, the other five ok" "$OUT"
 done
 for bad in FAKE_INFO_RC=1 "FAKE_INFO=no active connection" FAKE_INFO=; do
   tun "$bad" tunnel verify
-  assert_eq_ctx "1 $FOUR|verify connected FAIL unreadable" "$RC $(verify_lines)" "AC4 tunnel info with $bad is unreadable" "$OUT"
+  assert_eq_ctx "1 $REST|verify connected FAIL unreadable" "$RC $(verify_lines)" "AC4 tunnel info with $bad is unreadable" "$OUT"
 done
 cp "$CFG" "$SANDBOX/cfg.keep"; grep -v '^tunnel:' "$SANDBOX/cfg.keep" > "$CFG"
 tun tunnel verify
