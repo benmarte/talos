@@ -2919,11 +2919,13 @@ _run_chain() {
       return
     fi
     _why="provider:$CLASS_DETAIL"
-    if _fo_wrote "$_r" "$_wl_ok" "$_snap"; then return; fi
     if [ "$CLASS_DETAIL" = quota ] && [ -z "$_CR_CLASSIFIED" ]; then
       _QUOTA_RESET_S="$(_quota_reset_s "$_FO_ERR" "$_FO_OUT")"
     fi
+    # Record connection health even when the write guard forbids another
+    # attempt. The refusal clears CLASS, so it can never schedule a quota wait.
     [ "$CLASS_DETAIL" = quota ] && [ -n "$(_quota_model)" ] || _prov_mark_down "$_FO_HEALTH" "$_why"
+    if _fo_wrote "$_r" "$_wl_ok" "$_snap"; then return; fi
     _reasons="$_reasons $_r:$_why"
     # #1681: with no runner to take over, `talos.sh run` saves the work itself,
     # where its save covers the checkout.
