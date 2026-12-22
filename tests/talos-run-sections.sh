@@ -150,6 +150,9 @@ base_cfg() {
 _SOURCED_PART="${TALOS_RUN_PART:-}"
 reset_stubs() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
+  # Each case creates a new provider universe. Within a case the intent
+  # survives separate driver processes, including a lost acknowledgement.
+  rm -f "${SANDBOX:?}"/.git/talos/landing-*
   base_cfg
   printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [9], "held": [], "owners": [], "capped": []}' \
     > "$STUB_DIR/collect.json"

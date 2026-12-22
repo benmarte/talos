@@ -3489,6 +3489,7 @@ _talos_queue_labels() {
   _talos_cap _vcs view-issue "$2"
   [ "$_RC" -eq 0 ] && _i="$(_talos_labels "$_OUT" 2>/dev/null)" || return 1
   _QR_PR_LABELS="$_l"
+  _QR_ISSUE_LABELS="$_i"
   _QR_ALL_LABELS="$_l"$'\n'"$_i"
   for _h in pipeline:blocked pipeline:needs-owner; do
     ! _talos_has "$_QR_ALL_LABELS" "$_h" || { _QR_HOLD="$_h"; break; }
@@ -3569,10 +3570,9 @@ _talos_queue_recheck() {
   _QR_RECHECK="${_kept%$'\n'}"
 }
 
-# A mechanical sync must reproduce the tested prefix exactly. Record prefixes
-# only from the first sync onwards (a later member can also need a sync).
+# Both a mechanical sync and the provider's landed commit must reproduce
+# this exact tested prefix, including the final member of a batch.
 _talos_queue_save_tree() {
-  [ "$_QR_SYNC" != " " ] || return 0
   git -C "$_QR_WT" rev-parse --verify 'HEAD^{tree}' > "$_CFG_CACHE_DIR/cut-tree.$1" \
     || _talos_queue_end wait candidate-unverified
 }
@@ -4363,7 +4363,7 @@ else:
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0="" _tci=0
   local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone="" _missing="" _qd=0 _cf=""
-  local _named=" " _held="" _behind="" _done="" _previous _expected_base
+  local _named=" " _held="" _behind="" _done="" _previous _expected_base _tree
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -4454,10 +4454,11 @@ _talos_queue_run() {
   # step 1 never deletes a live runner's candidate. A dead holder's lock is
   # reclaimed; with a live holder the answer is queue-busy and nothing is touched.
   _QR_BASE="$_base"
-  _lock_acquire "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)/talos-queue-${_base//[!A-Za-z0-9._-]/_}" 0 2>/dev/null \
-    || _talos_queue_end wait queue-busy
+  . "$SCRIPT_DIR/pipeline-landing.sh" && _landing_init "$_base" || _talos_stop scratch-unavailable
+  _lock_acquire "$_LAND_LOCK" 0 2>/dev/null || _talos_queue_end wait queue-busy
   # #1140: then the remote lock, across machines; busy names the holder.
   [ -z "$_QR_RLOCK" ] || _talos_qlock_acquire || _talos_queue_end wait queue-busy
+  _landing_recover || _talos_queue_end wait queue-state-unverified
 
   # The drain (#981): steps 1-9 are one pass. A pass that merged or ejected goes
   # on to the next (_talos_queue_finish) while PRs that no batch of this
@@ -4769,9 +4770,22 @@ _talos_queue_run() {
     _talos_queue_stop_check
     _talos_qlock_renew
     [ "$(_talos_queue_origin_sha "$_base")" = "$_expected_base" ] || _talos_queue_end wait base-moved
-    _talos_cap _vcs merge-pr "$_p" --sha "$_qh"
+    read -r _tree < "$_CFG_CACHE_DIR/cut-tree.$_p" && [[ "$_tree" =~ ^[a-f0-9]{40}$ ]] \
+      || _talos_queue_end wait candidate-unverified
+    _landing_begin "$_p" "$_n" "$_qh" "$_tree" || _talos_queue_end wait queue-state-unverified
+    TALOS_MERGE_ISSUE="$_n" TALOS_MERGE_PR_LABELS="$_QR_PR_LABELS" TALOS_MERGE_ISSUE_LABELS="$_QR_ISSUE_LABELS" \
+      TALOS_MERGE_BASE_SHA="$_expected_base" TALOS_MERGE_TREE="$_tree" _TALOS_RL_MODE="" \
+      _talos_cap _vcs merge-pr "$_p" --sha "$_qh"
+    if [ "$_RC" -eq 7 ]; then
+      rm -f "$_LAND_FILE"
+      _talos_rate_wait "$_ERR"
+    fi
     if [ "$_RC" -ne 0 ]; then
       _talos_emit pr "$_p"
+      if [ "$_RC" -eq 5 ]; then
+        rm -f "$_LAND_FILE"
+        _talos_queue_end wait queue-state-unverified
+      fi
       _talos_queue_end block merge-failed
     fi
     _previous="$_p"
@@ -4785,7 +4799,11 @@ _talos_queue_run() {
       --batch-size "$_size" < /dev/null
     _talos_run_capture post-merge bash "$SCRIPT_DIR/talos.sh" post-merge "$_p" "$_n" < /dev/null
     grep '^saved_work=' <<<"$_OUT" >&2 || :
-    [ "$_RC" -eq 0 ] || _talos_warn post-merge-failed "pr=$_p"
+    if [ "$_RC" -eq 0 ]; then
+      rm -f "$_LAND_FILE" || _talos_queue_end wait queue-state-unverified
+    else
+      _talos_warn post-merge-failed "pr=$_p"
+    fi
     # #1493: `run` must not go on in a checkout post-merge did not return.
     if _talos_has "$_OUT" checkout=failed || ! grep -qxE 'checkout=(returned|synced|kept)' <<<"$_OUT"; then
       _talos_emit checkout failed
@@ -5170,6 +5188,11 @@ _talos_gate_merge() {
       _talos_emit warn "reason=ci-runs-unrecorded"
     fi
   fi
+  # Private, NUL-separated label snapshot for the immediate merge caller.
+  # Keep the public verdict unchanged, including for arbitrary label text.
+  if [ "${TALOS_LANDING_GATE:-}" = 1 ]; then
+    printf '%s\0%s\0' "$_prl" "$_isl" >&9 || _talos_stop scratch-unavailable
+  fi
   _talos_verdict merge
 }
 
@@ -5548,12 +5571,16 @@ _talos_post_merge_run() {
   # unverifiable state never reaches it) and the board item always runs.
   _TALOS_TRUST_SOFT=1
   _talos_trust
+  if [ "${TALOS_LANDING_RECOVERY:-}" = 1 ] && [ "$_TRUST_ON" = 1 ] && [ -z "$_TRUST_SET" ]; then
+    _talos_stop trust-unverified
+  fi
   _talos_issue_comments "$_n"
   local _comments=""
   if [ "$_RC" -eq 0 ] && _cnt="$(_talos_count_marker "$_mk" "$_OUT")" && _talos_isnum "$_cnt" \
       && _pcnt="$(_talos_count_marker "$_pk" "$_OUT")" && _talos_isnum "$_pcnt"; then
     _comments="$_OUT"
   else
+    [ "${TALOS_LANDING_RECOVERY:-}" != 1 ] || _talos_stop comments-unreadable
     _cnt=0; _pcnt=0
     _talos_warn comments-unreadable "issue=$_n"
   fi
@@ -10598,6 +10625,18 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   [ "$_fresh" -eq 0 ] || _TALOS_EXIT_HOOKS=("_talos_run_end_hook" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
   local _dispatched=0
   . "$SCRIPT_DIR/pipeline-contract.sh"
+  . "$SCRIPT_DIR/pipeline-landing.sh" || _talos_stop scripts-missing
+  local _LAND_FILE="" _LAND_LOCK="" _LAND_RECOVERED="" _land_prl _land_isl
+  if _landing_init "$(_talos_base_branch)" && { [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ]; }; then
+    . "$SCRIPT_DIR/pipeline-lock.sh"
+    _lock_acquire "$_LAND_LOCK" 0 || _talos_stop "merge-failed recovery=busy"
+    _landing_recover "$_issue" || _talos_stop "merge-failed recovery=unverified"
+    _lock_release "$_LAND_LOCK"
+    if [ -n "$_LAND_RECOVERED" ]; then
+      _talos_emit stop "merged pr=$_LAND_RECOVERED"
+      _talos_end
+    fi
+  fi
 
   # PR_DRAFT, once: every prompt under it takes --draft, and the developer
   # prompt's Required checks line already says none.
@@ -10795,7 +10834,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         # an unreviewed head.
         _talos_pr_head "$_pr" sha
         _head="$_OUT"
-        _r="$(bash "$SCRIPT_DIR"/talos.sh gate merge "$_pr" "$_n" --head "$_head" 2>/dev/null)"
+        _r="$(TALOS_LANDING_GATE=1 bash "$SCRIPT_DIR"/talos.sh gate merge "$_pr" "$_n" --head "$_head" \
+          9>"$_CFG_CACHE_DIR/landing-labels" 2>/dev/null)"
         # A merge-conflict redispatch (#850) is the developer's merge-base round,
         # and a queue-ejected one (#931) the developer's fix round for the check
         # that failed in the merge queue, not a stop; every other redispatch
@@ -10814,13 +10854,21 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         case "$_r" in
           "verdict=merge"*)
             _RUN_CI="$(sed -n 's/^ci_runs=//p' <<<"$_r" | head -n 1)"
-            _talos_emit merged pr="$_pr"
+            { IFS= read -r -d '' _land_prl && IFS= read -r -d '' _land_isl; } < "$_CFG_CACHE_DIR/landing-labels" \
+              || _talos_stop "merge-failed recovery=labels-unreadable"
+            . "$SCRIPT_DIR/pipeline-lock.sh"
+            [ -n "$_LAND_LOCK" ] && _lock_acquire "$_LAND_LOCK" 0 && _landing_begin "$_pr" "$_n" "$_head" - "$_RUN_CI" \
+              || _talos_stop "merge-failed recovery=busy"
             _mrc=0
-            _vcs merge-pr "$_pr" --sha "$_head" > /dev/null 2> "$_CFG_CACHE_DIR/merge-err" || _mrc=$?
+            TALOS_MERGE_ISSUE="$_n" TALOS_MERGE_PR_LABELS="$_land_prl" TALOS_MERGE_ISSUE_LABELS="$_land_isl" \
+              TALOS_MERGE_BASE_SHA="" TALOS_MERGE_TREE="" \
+              _vcs merge-pr "$_pr" --sha "$_head" > /dev/null 2> "$_CFG_CACHE_DIR/merge-err" || _mrc=$?
+            case "$_mrc" in 5|7) rm -f "$_LAND_FILE" ;; esac
             # A rate limit (exit 7, #1009) is a wait, not a failed merge: nothing
             # merged, and the next run reads the PR and gates it again.
             if [ "$_mrc" -eq 7 ]; then : > "$_TALOS_OUT"; _talos_rate_wait "$(cat "$_CFG_CACHE_DIR/merge-err")"; fi
             if [ "$_mrc" -eq 0 ]; then
+              _talos_emit merged pr="$_pr"
               # merge-pr says on stderr when the merge went through but the
               # head branch stayed: one warn per branch, for the run's end (#653).
               cat "$_CFG_CACHE_DIR/merge-err" >&2
@@ -10835,6 +10883,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
               [ -z "$_RUN_CI" ] || _pm+=(--ci-runs "$_RUN_CI")
               _pm_out="$(bash "$SCRIPT_DIR"/talos.sh "${_pm[@]}" 2>"$_CFG_CACHE_DIR/err")"
               _rc=$?
+              [ "$_rc" -ne 0 ] || rm -f "$_LAND_FILE" || _talos_stop "merge-failed recovery=unverified"
               grep '^saved_work=' <<<"$_pm_out" >&2 || :
               _co=failed
               for _w in returned synced kept; do

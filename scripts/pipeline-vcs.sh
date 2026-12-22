@@ -342,6 +342,12 @@
 #                                             az rest PATCH with lastMergeSourceCommit
 #                                             and the same completionOptions; file:
 #                                             ignored. Without it: unchanged.
+#                                             Driver snapshots (TALOS_MERGE_ISSUE,
+#                                             *_PR_LABELS, *_ISSUE_LABELS, and for
+#                                             a queue *_BASE_SHA and *_TREE) also
+#                                             require the guarded final read. Exit
+#                                             5: guard refused, no write; 6: landed
+#                                             but receipt unverified, never retry.
 #   rate-limit                               The core and graphql quota of GitHub's
 #                                             REST API (#1004): {"core": {"limit",
 #                                             "remaining", "reset"}, "graphql": {...}}.
@@ -1351,6 +1357,19 @@ if [ "$VERB" = "merge-pr" ] || [ "$VERB" = "rerun-ci" ] || [ "$VERB" = "enqueue-
   unset _ms_args _ms_i
 fi
 
+# Empty label sets are valid; a partial snapshot must never select the
+# unguarded CLI. The driver sends the two independent sets one name per line.
+_MERGE_GUARD=""
+if [ "$VERB" = merge-pr ] && [ -n "${TALOS_MERGE_ISSUE+x}${TALOS_MERGE_PR_LABELS+x}${TALOS_MERGE_ISSUE_LABELS+x}${TALOS_MERGE_BASE_SHA+x}${TALOS_MERGE_TREE+x}" ]; then
+  _MERGE_GUARD=1
+  if [ "$PROVIDER" = file ] || [ -z "$_MERGE_SHA" ] || ! [[ "${ARGS[0]-}" =~ ^[1-9][0-9]*$ && "${TALOS_MERGE_ISSUE-}" =~ ^[1-9][0-9]*$ ]] \
+    || [ "${TALOS_MERGE_PR_LABELS+x}${TALOS_MERGE_ISSUE_LABELS+x}" != xx ] \
+    || { [ -n "${TALOS_MERGE_BASE_SHA-}${TALOS_MERGE_TREE-}" ] && ! [[ "${TALOS_MERGE_BASE_SHA-}" =~ ^[0-9a-f]{40}$ && "${TALOS_MERGE_TREE-}" =~ ^[0-9a-f]{40}$ ]]; }; then
+    echo 'pipeline-vcs: merge-pr: invalid landing snapshot; nothing merged' >&2
+    exit 5
+  fi
+fi
+
 # draft-append <name> --body-file - (#1089): a long body goes to a file in
 # parts, each small enough for one Bash command. Local only, so it runs here,
 # before any provider read. The stages that use it hold no Write tool: the name
@@ -1790,6 +1809,8 @@ _with_retry() {
   local _wr_verb="$1"; shift
   local _wr_max _wr_scale _wr_attempt=0 _wr_wait _wr_out _wr_err _wr_rc _wr_err_text
   _wr_max="$(cfg limits.max_retries)"
+  # A delayed retry would replay the write without repeating the guard.
+  [ -z "${_MERGE_GUARD:-}" ] || _wr_max=0
   case "$_wr_max" in
     ''|*[!0-9]*)
       printf 'pipeline-vcs: limits.max_retries must be a non-negative integer, got %s; using default 5\n' \
@@ -7829,8 +7850,28 @@ print(json.dumps({"body": sys.stdin.read(), "event": "APPROVE"}))')" >/dev/null 
       # --sha (#941): GitHub refuses the merge (409) when the head is no longer it.
       _mp_body="{\"merge_method\": \"$_mm\"${_MERGE_SHA:+, \"sha\": \"$_MERGE_SHA\"}}"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$n; PUT $_GH_API/pulls/$n/merge merge_method=$_mm${_MERGE_SHA:+ sha=$_MERGE_SHA}; DELETE the head branch ref"; return 0; }
-      _mp_pr="$(_gh_req GET "$_GH_API/pulls/$n")" || exit 1
-      _gh_req PUT "$_GH_API/pulls/$n/merge" "$_mp_body" >/dev/null || exit 1
+      _mp_pr="$(_gh_req GET "$_GH_API/pulls/$n")" || { [ -z "$_MERGE_GUARD" ] || exit 5; exit 1; }
+      if [ -n "$_MERGE_GUARD" ]; then
+        _vcs_landing_guard "$n" "$_mp_pr" || exit 5
+        # A known refusal can release the pending landing. A lost or malformed
+        # reply cannot: the request may already have succeeded.
+        local _mp_result
+        _mp_result="$(
+          _gh_try PUT "$_GH_API/pulls/$n/merge" "$_mp_body" || {
+            if [ "$_GH_STATUS" = 409 ] || [ "$_GH_STATUS" = 405 ]; then exit 5; fi
+            exit 1
+          }
+        )" || exit $?
+        printf '%s' "$_mp_result" | python3 -I -c '
+import json, sys
+try:
+    merged = json.load(sys.stdin)["merged"]
+except (KeyError, TypeError, ValueError):
+    sys.exit("pipeline-vcs: merge-pr: unreadable merge response")
+sys.exit(0 if merged is True else 5 if merged is False else 1)' || exit $?
+      else
+        _gh_req PUT "$_GH_API/pulls/$n/merge" "$_mp_body" >/dev/null || exit 1
+      fi
       # --delete-branch: the merge endpoint does not delete it. A fork's branch is not ours to delete.
       _mp_ref="$(printf '%s' "$_mp_pr" | _gh_field head.ref)"
       _mp_same="$(printf '%s' "$_mp_pr" | python3 -I -c "
@@ -9580,7 +9621,12 @@ if d.get("state") == "merged":
       ;;
     merge-pr)
       # --sha (#941): glab merges only while the source branch HEAD is it.
-      _run glab mr merge "$1" ${_MERGE_SHA:+--sha "$_MERGE_SHA"} $RARG
+      if [ -n "$_MERGE_GUARD" ] && [ "$DRY_RUN" != true ]; then
+        _vcs_landing_guard "$1" || exit 5
+      fi
+      # glab defaults to deferred auto-merge while a pipeline runs. The
+      # landing lock and snapshot cannot authorize a later server-side write.
+      _run glab mr merge "$1" ${_MERGE_SHA:+--sha "$_MERGE_SHA"} ${_MERGE_GUARD:+--auto-merge=false} $RARG
       ;;
     enqueue-pr)
       # (#1466) the native merge queue on GitLab: the MR joins its target branch's
@@ -11370,7 +11416,10 @@ json.dump({"comments": out}, sys.stdout)
     printf '%s' "$_pr" | LABELS_JSON="$_lb" python3 -I -c '
 import json, os, sys
 pr = json.load(sys.stdin)
-pr["labels"] = [{"name": l["name"]} for l in json.loads(os.environ["LABELS_JSON"])["value"]]
+labels = json.loads(os.environ["LABELS_JSON"])["value"]
+if not isinstance(labels, list):
+    sys.exit(1)
+pr["labels"] = [{"name": l["name"]} for l in labels]
 json.dump(pr, sys.stdout)
 ' 2>/dev/null
   }
@@ -12125,10 +12174,28 @@ with open(path, "w") as f:
     json.dump({"status": "completed", "lastMergeSourceCommit": {"commitId": sha}, "completionOptions": opts}, f)
 ' "$_mp_tf" "$_MERGE_SHA" "$MERGE_METHOD" "$_mp_title" \
           || { rm -f "${_mp_tf:?}"; echo "pipeline-vcs: merge-pr: could not build the request body; nothing merged" >&2; exit 1; }
-        az rest --method patch --url "$_mp_url" --resource "$ADO_RESOURCE" \
-          --headers "Content-Type=application/json" --body "@$_mp_tf" >/dev/null \
+        if [ -n "$_MERGE_GUARD" ] && ! _vcs_landing_guard "$1"; then
+          rm -f "${_mp_tf:?}"
+          exit 5
+        fi
+        local _mp_result
+        _mp_result="$(az rest --method patch --url "$_mp_url" --resource "$ADO_RESOURCE" \
+          --headers "Content-Type=application/json" --body "@$_mp_tf" --output json)" \
           || { rm -f "${_mp_tf:?}"; echo "pipeline-vcs: merge-pr: az rest PATCH failed for PR $1 (head moved from $_MERGE_SHA?)" >&2; exit 1; }
         rm -f "${_mp_tf:?}"
+        # ADO can accept a completion request while the PR is still active.
+        # Do not run post-merge on an acknowledgement of queued work.
+        if [ -n "$_MERGE_GUARD" ] && ! printf '%s' "$_mp_result" | python3 -I -c '
+import json, sys
+try:
+    pr = json.load(sys.stdin)
+    sys.exit(0 if str(pr["pullRequestId"]) == sys.argv[1] and pr["status"] == "completed" else 1)
+except (KeyError, TypeError, ValueError):
+    sys.exit(1)' "$1"; then
+          _vcs_journal_write
+          echo "pipeline-vcs: merge-pr: PR $1 completion unverified; do not repeat the merge" >&2
+          exit 6
+        fi
         echo "Merged PR #$1"
       elif [ -n "$_mp_title" ]; then
         _run az repos pr update --id "$1" --status completed $_mp_args --merge-commit-message "$_mp_title" $ORG_ARG --output json
@@ -15710,6 +15777,118 @@ _vcs_required_roles() {
     python3 -I -c "$_VCS_REQUIRED_ROLES_PY"
 }
 
+# These APIs can condition a merge on the source commit, not on mutable labels
+# or the target tip. Serialize participating writers across linked worktrees,
+# from before the uncached reads through the conditional write and receipt.
+# This is not a lock on external users. Never use with_lock's unlocked timeout.
+_vcs_landing_lock() {
+  local dir
+  [ "$DRY_RUN" != true ] && [ "$PROVIDER" != file ] || return 0
+  case "$VERB" in
+    merge-pr|label-pr|label-issue) ;;
+    close-issue) [ "$PROVIDER" = azure ] || return 0 ;; # strips tags
+    mark-needs-owner)
+      # Azure work items delegate the actual write to a label-issue process.
+      if [ "$PROVIDER" = azure ] && [ -n "$_TALOS_NEEDS_OWNER_WI" ]; then return 0; fi ;;
+    list-needs-owner) case " ${ARGS[*]-} " in *" --clear-answered "*) ;; *) return 0 ;; esac ;;
+    *) return 0 ;;
+  esac
+  dir="$(git rev-parse --git-common-dir 2>/dev/null)" || dir=""
+  # Standalone CLI verbs can run outside git; a guarded landing never can.
+  if [ -z "$dir" ] && [ -z "$_MERGE_GUARD" ]; then return 0; fi
+  if [ -z "$dir" ] || ! _lock_acquire "$dir/talos-landing" 10 2>/dev/null; then
+    echo "pipeline-vcs: $VERB: landing lock unavailable; nothing written" >&2
+    exit 5
+  fi
+}
+
+# No view-* normalization here: a missing labels field must not become [].
+# Only GitHub permits different transports for the tracker and review host.
+_vcs_landing_guard() {
+  local n="$1" pr="${2-}" issue tip=null base="$BASE_BRANCH"
+  if [ -z "$base" ]; then
+    base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null)" || base=""
+    base="${base#refs/remotes/origin/}"
+    base="${base:-main}"
+  fi
+  case "$PROVIDER" in
+    github|github-api)
+      issue="$(
+        if [ "$PROVIDER" != "$_TRACKER" ]; then
+          PROVIDER="$_TRACKER"; _GH_API=""; _gh_init
+        fi
+        _gh_req GET "$_GH_API/issues/$TALOS_MERGE_ISSUE"
+      )" || return 1 ;;
+    gitlab)
+      pr="$(glab mr view "$n" --output json $RARG)" || return 1
+      issue="$(glab issue view "$TALOS_MERGE_ISSUE" --output json $RARG)" || return 1
+      # diff_refs.base_sha is the merge base, not today's branch tip.
+      if [ -n "${TALOS_MERGE_BASE_SHA-}" ]; then
+        tip="$(glab api "projects/$(_gl_api_project)/repository/branches/$(_gh_urlenc "$base")")" || return 1
+      fi ;;
+    azure)
+      pr="$(_az_pr_with_labels "$n")" || return 1
+      issue="$(az boards work-item show --id "$TALOS_MERGE_ISSUE" $ORG_ARG --output json)" || return 1
+      if [ -n "${TALOS_MERGE_BASE_SHA-}" ]; then
+        tip="$(az rest --method get --resource "$ADO_RESOURCE" \
+          --url "$_mp_gitbase/refs?filter=heads/$(_gh_urlenc "$base")&api-version=7.1")" || return 1
+      fi ;;
+    *) return 1 ;;
+  esac
+  # Raw bodies can exceed argv limits. NUL cannot occur in JSON text.
+  printf '%s\0%s\0%s' "$pr" "$issue" "$tip" | python3 -I -c '
+import json, os, sys
+
+provider, number, head, base = sys.argv[1:]
+expected = os.environ.get("TALOS_MERGE_BASE_SHA")
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+def labels(items, snapshot):
+    require(isinstance(items, list))
+    names = []
+    for item in items:
+        require(isinstance(item, dict) or provider == "gitlab" or
+                (provider == "azure" and snapshot == "TALOS_MERGE_ISSUE_LABELS"))
+        name = item["name"] if isinstance(item, dict) else item
+        require(isinstance(name, str) and name and not any(c in name for c in "\0\r\n"))
+        require(name not in ("pipeline:blocked", "pipeline:needs-owner"))
+        names.append(name)
+    saved = os.environ[snapshot]
+    require(sorted(names) == (sorted(saved.split("\n")) if saved else []))
+
+try:
+    p, i, tip = map(json.loads, sys.stdin.buffer.read().split(b"\0"))
+    if provider == "gitlab":
+        pid, iid = p["iid"], i["iid"]
+        require(p["state"] == i["state"] == "opened" and not p.get("draft"))
+        require((p.get("sha") or p["diff_refs"]["head_sha"]) == head)
+        require((p.get("target_branch") or p["targetBranch"]) == base)
+        if expected:
+            require(tip["name"] == base and tip["commit"]["id"] == expected)
+    elif provider == "azure":
+        pid, iid = p["pullRequestId"], i["id"]
+        require(p["status"] == "active" and not p.get("isDraft"))
+        require(p["lastMergeSourceCommit"]["commitId"] == head)
+        require(p["targetRefName"] == "refs/heads/" + base)
+        if expected:
+            require([r["objectId"] for r in tip["value"] if r["name"] == p["targetRefName"]] == [expected])
+        tags = i["fields"].get("System.Tags", "")
+        i["labels"] = [t.strip() for t in tags.split(";") if t.strip()]
+    else:
+        pid, iid = p["number"], i["number"]
+        require(p["state"] == i["state"] == "open" and "pull_request" not in i and not p.get("draft"))
+        require(p["head"]["sha"] == head and p["base"]["ref"] == base)
+        require(not expected or p["base"]["sha"] == expected)
+    require(str(pid) == number and str(iid) == os.environ["TALOS_MERGE_ISSUE"])
+    labels(p["labels"], "TALOS_MERGE_PR_LABELS")
+    labels(i["labels"], "TALOS_MERGE_ISSUE_LABELS")
+except (AttributeError, KeyError, TypeError, ValueError):
+    sys.exit("pipeline-vcs: merge-pr: stale or unreadable landing snapshot; nothing merged")
+' "$PROVIDER" "$n" "$_MERGE_SHA" "$base"
+}
+
 # ── Main dispatch ─────────────────────────────────────────────────────────────
 _vcs_dispatch_provider() {
   if [ "$_CI" = file ] && [ "$PROVIDER" != file ]; then
@@ -16197,6 +16376,7 @@ if [ "$VERB" = "list-issues" ] || [ "$VERB" = "list-needs-owner" ]; then
 fi
 
 _DISPATCH_RC=0
+_vcs_landing_lock
 case "$VERB" in
   batch-members) _vcs_batch_members ;;
   ci-failure-excerpt) _vcs_ci_failure_excerpt ;;
@@ -16215,6 +16395,15 @@ _DISPATCH_RC=$?
 # configured; a successful non-idempotent verb appends its name (no body) so a
 # provider failure after a write is never rerun on another runner. Unset: no-op.
 [ "$_DISPATCH_RC" -eq 0 ] && _vcs_journal_write
+
+# The write already happened. A failed tree comparison must not become an
+# ordinary merge failure or a retryable rate limit (even a cleanup DELETE).
+if [ "$_DISPATCH_RC" -eq 0 ] && [ "$DRY_RUN" != true ] && [ -n "$_MERGE_GUARD" ] && [ -n "${TALOS_MERGE_TREE-}" ]; then
+  _vcs_rl_clear
+  _landed_tree="$TALOS_MERGE_TREE"
+  unset TALOS_MERGE_TREE TALOS_MERGE_BASE_SHA TALOS_MERGE_ISSUE TALOS_MERGE_PR_LABELS TALOS_MERGE_ISSUE_LABELS
+  bash "$SCRIPT_DIR/pipeline-landing.sh" verify "${ARGS[0]}" "$_landed_tree" || exit 6
+fi
 
 # ── Post-dispatch: hand_note for a hand-removed pipeline:blocked ──────────────
 # A label-issue / label-pr that removed pipeline:blocked (see _vcs_hand_note for
