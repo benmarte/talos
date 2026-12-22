@@ -274,6 +274,26 @@ assert_eq "unreadable/design-unreadable" "$(pure "$SPEC"$'\n\n'"$F"$'\nnever clo
 assert_eq "unreadable/design-unreadable" "$(pure "$SPEC"$'\n\n## Design\nkind: ui\n\n'"$F"$'mermaid\nflowchart LR')" "AC63 and a design whose own fence is never closed"
 assert_eq "unreadable/design-unreadable" "$(pure "$SPEC"$'\n\n~~~~\n'"$F"$'\n~~~\n## Design\nkind: ui\n~~~~\n\n## Design\nreal')" "AC63 a fence closes only on its own marker, at least as long"
 assert_eq "design/$(h $'## Design\nkind: ui\n\n   '"$F"$'mermaid\n## x\n   '"$F")" "$(pure "$SPEC"$'\n\n## Design\nkind: ui\n\n   '"$F"$'mermaid\n## x\n   '"$F")" "AC63 a fence may be indented up to three spaces and carry a language"
+# Any line the page shows as part of the design is in the hash, or the design is
+# unreadable: an edit of the line `blue` is never the same design. What each case
+# has before that line holds a `## x` the page does not show as a heading.
+blue_red() { local b r; b="$(pure "$SPEC"$'\n\n## Design\n'"$1"$'\nblue')"; r="$(pure "$SPEC"$'\n\n## Design\n'"$1"$'\nred')"; if [ "$b" != "$r" ]; then echo changed; elif [ "$b" = unreadable/design-unreadable ]; then echo unreadable; else echo same; fi; }
+while IFS='|' read -r want name text; do
+  text="$(printf '%b' "${text//F/$F}")"
+  assert_eq "$want" "$(blue_red "$text")" "AC63 a \`## \` line in $name hides no line below it"
+done <<'TALOS_casesRt5Wq2'
+changed|a fence after a fence on a list line|- Fjs\n  code\n  F\n- next\n\nF\n## x\nF
+changed|a fence whose first closer is followed by a no-break space|F\na\nF\0302\0240\n## x\nF
+changed|a fence with a longer or another marker|FF\nF\n## x\nFF\n~~~\nF\n## x\n~~~
+changed|a list item|- step\n\n  ## x\n
+unreadable|an HTML comment|<!--\n## x\n-->
+unreadable|a raw HTML block|<div>\n## x\n</div>\n
+unreadable|a fence after a raw HTML block with a fence line|<pre>\nF\n</pre>\nF\n## x\nF
+unreadable|a `>>>` quote|>>>\n## x\n>>>
+TALOS_casesRt5Wq2
+for text in "- step"$'\n  1. run\n     '"${F}sh"$'\n     x\n     '"$F" $'<details>\n<summary>all</summary>\n\n'"$F"$'\n## x\n'"$F"$'\n\n</details>' $'<img src="https://x/a.png">\n\n<!-- note -->'; do
+  assert_eq "$(pure "$SPEC"$'\n\n## Design\n'"$text")" "$(pure "$SPEC"$'\n\n## Design\n'"$text"$'\n\n## Threat model\n- x')" "AC63 and well-formed lists and HTML stay readable, with a threat model after them (${text%%$'\n'*})"
+done
 
 # ── AC64: the spec is what the developer is given ────────────────────────────
 export STUB_ISSUE_BODY="$(spec b)"

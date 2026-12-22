@@ -136,8 +136,21 @@ DESIGN_RE = re.compile(r'^[ \t]*## Design[ \t]*\r?$', re.M)
 # does one of the PM's two bold leads; a code fence opens at 0 to 3 spaces of
 # indentation, as markdown reads it.
 HEADING2_RE = re.compile(r'^ {0,3}##[ \t]')
-FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
-SPEC_LEAD_RE = re.compile(r'^[ \t]*\*\*(?:Acceptance criteria|Tests):\*\*')
+ITEM = r' {0,3}(?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})'  # a list item's start, or items on one line
+FENCE_RE = re.compile(r'^(' + ITEM + r'*|[ \t]*)(`{3,}|~{3,})(.*)$')
+ITEM_RE, ITEMS_RE = re.compile(r'^' + ITEM), re.compile(r'^' + ITEM + '+')
+SPEC_LEAD_RE = re.compile(r'^ {0,3}\*\*(?:Acceptance criteria|Tests):\*\*')
+# What markdown shows as raw HTML (CommonMark's HTML blocks) or as GitLab's
+# `>>>` quote: a line that opens it, and what ends it (None: the next blank line).
+RAW_RES = [(re.compile(r'^' + ITEM + '*' + a, re.I), b and re.compile(b, re.I)) for a, b in (
+    (r'<(?:pre|script|style|textarea)(?=[\s>]|$)', r'</(?:pre|script|style|textarea)>'),
+    (r'<!--', r'-->'), (r'<\?', r'\?>'), (r'<!\[CDATA\[', r'\]\]>'), (r'<![a-z]', r'>'),
+    (r'>{3,}[ \t]*$', r'^ {0,3}>{3,}[ \t]*$'),
+    (r'</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt'
+     r'|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu'
+     r'|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr'
+     r'|track|ul)(?=[\s/>]|$)', None),
+    (r'</?[a-z][a-z0-9-]*(?:\s[^<>]*)?/?>[ \t]*$', None))]
 DESIGN_REVIEW_LABEL = 'design:review'
 DESIGN_APPROVED_LABEL = 'design:approved'
 DESIGN_CHANGES_LABEL = 'design:changes'
@@ -1376,24 +1389,66 @@ def spec_blocks(text):
     """`text` as [kind, lines] blocks, line endings LF. A block starts at a
     level-2 heading outside a fenced code block: 'design' at a `## Design` line,
     'threat' at `## Threat model`, else 'other'; a design or threat block also
-    ends at an `**Acceptance criteria:**` or `**Tests:**` line. The second value
-    says a fence is still open at the end."""
-    blocks, fence = [['other', []]], ''
+    ends at an `**Acceptance criteria:**` or `**Tests:**` line.
+
+    The second value says the end of a design cannot be told for certain, so that
+    some line the page shows as design might be left out of its hash: a fence or
+    raw HTML is still open at the end, a line that would end a section or open a
+    fence stands inside raw HTML (the page shows no heading there), or a fence
+    indented by a list the reader cannot see is closed or left at another
+    indentation. A fence on a list item's own line is read as markdown does: it
+    also ends at a line indented less than the item's text."""
+    blocks, unsure = [['other', []]], False
+    fence, item, lead, raw = '', 0, 0, ()  # raw: (what ends it,)
+    listed, blank = False, True
     for line in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        full = line.expandtabs(4)
+        indent = len(full) - len(full.lstrip(' '))
+        if item and line.strip() and indent < item:
+            fence, raw, item = '', (), 0
         m = FENCE_RE.match(line)
+        if m and indent > 3 and not listed:
+            m = None  # indented code
+        ends = bool(DESIGN_RE.match(line) or HEADING2_RE.match(line) or SPEC_LEAD_RE.match(line))
+        doubt = False
         if fence:
-            if m and m.group(1).startswith(fence) and not m.group(2).strip():
+            closes = re.match(r'[ \t]*(`+|~+)[ \t]*$', line)
+            closes = closes and closes.group(1).startswith(fence)
+            doubt = lead > 0 and bool(line.strip()) and (indent < lead or bool(closes) and indent != lead)
+            if closes and indent - max(item, lead) <= 3:
                 fence = ''
-        elif m and not (m.group(1)[0] == '`' and '`' in m.group(2)):  # else inline code
-            fence = m.group(1)
+        elif raw:
+            doubt = ends or bool(m) or indent < lead and bool(line.strip()) or not raw[0] and any(
+                end and opens.match(line) and not end.search(line) for opens, end in RAW_RES)
+            if raw[0].search(line) if raw[0] else not line.strip():
+                raw = ()
+        elif m and not (m.group(2)[0] == '`' and '`' in m.group(3)):  # else inline code
+            fence, before = m.group(2), m.group(1).expandtabs(4)
+            item = len(before) if before.strip() else 0
+            lead = len(before) if listed and not item else 0
         elif DESIGN_RE.match(line):
             blocks.append(['design', []])
-        elif THREAT_MODEL_RE.match(line):
+        elif HEADING2_RE.match(line) and listed and indent:
+            pass  # a heading inside a list item
+        elif ends and THREAT_MODEL_RE.match(line):
             blocks.append(['threat', []])
-        elif HEADING2_RE.match(line) or (blocks[-1][0] != 'other' and SPEC_LEAD_RE.match(line)):
+        elif HEADING2_RE.match(line) or (ends and blocks[-1][0] != 'other'):
             blocks.append(['other', []])
+        else:
+            for opens, end in RAW_RES:
+                o = opens.match(line)
+                if o:
+                    raw = () if end and end.search(line, o.end()) else (end,)
+                    before = ITEMS_RE.match(line)
+                    item = len(before.group().expandtabs(4)) if before else 0
+                    lead = indent if listed and not item else 0
+                    break
+        if line.strip() and (not fence and not raw or ITEM_RE.match(line)):
+            listed = bool(ITEM_RE.match(line)) or listed and (indent > 0 or not (blank or ends))
+        blank = not line.strip()
         blocks[-1][1].append(line)
-    return blocks, bool(fence)
+        unsure = unsure or doubt and blocks[-1][0] == 'design'
+    return blocks, unsure or blocks[-1][0] == 'design' and bool(fence or raw and raw[0])
 
 
 def design_read(text):
@@ -1401,14 +1456,17 @@ def design_read(text):
     rule `next` has always used. ('design', text) with LF line endings, no
     trailing spaces and no outer blank lines. ('unreadable', '') when a
     `## Design` line is one the section reader does not see as a heading (it sits
-    in a code fence) or the design has no end (a fence left open): such a spec
-    is never read as having no design."""
+    in a code fence or in raw HTML) or the design's end cannot be told
+    (spec_blocks), or `text` is None (the provider's HTML has no reading as
+    markdown): such a spec is never read as having no design."""
+    if text is None:
+        return 'unreadable', ''
     want = len(DESIGN_RE.findall(text))
     if not want:
         return 'none', ''
-    blocks, open_fence = spec_blocks(text)
+    blocks, unsure = spec_blocks(text)
     found = [lines for kind, lines in blocks if kind == 'design']
-    if len(found) != want or (open_fence and blocks[-1][0] == 'design'):
+    if len(found) != want or unsure:
         return 'unreadable', ''
     return 'design', '\n'.join(ln.rstrip() for lines in found for ln in lines).strip('\n')
 
@@ -1435,7 +1493,7 @@ def design_section_fault(section, whole_spec=False):
     every line of it must be inside what an approval's hash covers, and no line
     may read as one of Talos's own markers. With `whole_spec` the text is a spec
     that ends in the section (or has none, which is no fault)."""
-    blocks, open_fence = spec_blocks(section)
+    blocks, unsure = spec_blocks(section)
     if whole_spec:
         if not DESIGN_RE.search(section):
             return ''
@@ -1445,8 +1503,8 @@ def design_section_fault(section, whole_spec=False):
         blocks = [['other', []]] + blocks
     if re.search(r'<!--\s*talos:', section):
         return 'a `<!-- talos:` marker line'
-    if open_fence:
-        return 'a code fence that is never closed'
+    if unsure:
+        return 'a code fence that is never closed, or a heading or fence line inside raw HTML or a comment'
     if len(blocks) != 2 or blocks[1][0] != 'design' or any(ln.strip() for ln in blocks[0][1]):
         return 'a second `## ` heading, or an `**Acceptance criteria:**` or `**Tests:**` line (use `###` inside the section)'
     return ''
@@ -1497,7 +1555,7 @@ def design_state(doc):
         thread, identity, body = doc['thread'], doc['identity'], doc.get('gate_body', doc.get('body') or '')
         names = [l['name'] for l in doc.get('labels') or []]
         whole = isinstance(body, (str, type(None))) and all(isinstance(x, str) for x in names) and all(
-            isinstance(c['body'], str) and isinstance(c['last'], str) and isinstance(c['login'], str)
+            isinstance(c['body'], (str, type(None)) if c['spec'] else str) and isinstance(c['last'], str) and isinstance(c['login'], str)
             and all(isinstance(c[k], bool) for k in ('trusted', 'spec', 'lead')) for c in thread)
     except (KeyError, TypeError, AttributeError):
         whole = False
@@ -1513,7 +1571,7 @@ def design_state(doc):
     if gate and not known and any(x.lower() == DESIGN_REVIEW_LABEL for x in names):
         return design_unreadable('untrusted-marker')
     text = thread[specs[-1]]['body'] if specs else body
-    kind, section = design_read(text) if text is not None else ('unreadable', '')
+    kind, section = design_read(text)
     if kind == 'unreadable':
         return design_unreadable('design-unreadable')
 
@@ -1548,7 +1606,7 @@ def design_state(doc):
         if was[0] != 'design' or design_read(thread[i]['body']) != was:
             break
         start = i
-    feedback = [(i, c) for i, c in enumerate(thread) if i > start and c['body'].strip() and not (
+    feedback = [(i, c) for i, c in enumerate(thread) if i > start and (c['body'] or '').strip() and not (
         c['trusted'] and (c['spec'] or c['lead'] or TALOS_MARK_RE.match(c['last'])))]
     newest = feedback[-1][0] if feedback else -1
     notes = [(i, f.get('kind', '')) for i, kind_, f in marks if kind_ == 'note' and f.get('sha') == (digest or 'none')]

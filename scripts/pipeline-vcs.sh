@@ -2324,7 +2324,8 @@ def author_trusted(c):
 #             author is trusted, whether it is a spec comment as `comments`
 #             above reads one (`spec`), whether its first line is a stage's own
 #             (`lead`: `**PM spec:**`, `**Spec check:**`, `**Agent:**` or
-#             comments.header with one of Talos's role names), its `body`, its
+#             comments.header with one of Talos's role names), its `body` (a
+#             spec's as the gate reads it, null like `gate_body` below), its
 #             last line (`last`, the cloud footer left out) and its `url`. Logins
 #             are compared without case, as the providers compare them.
 #   gate_body the issue body as the gate reads it: `body`, but on Azure DevOps
@@ -2397,11 +2398,13 @@ if os.environ.get('THREAD_IDENTITY'):
         login = a.get('login') if isinstance(a, dict) else ''
         login = login if isinstance(login, str) else ''
         first = next((l.strip() for l in c['body'].splitlines() if l.strip()), '')
+        spec = any(c is x for x in spec_comments)
+        body = c.get('gate_body', c['body']) if spec else c['body']
         url = c.get('html_url') or c.get('url') or ''
-        return {'login': login, 'trusted': login.lower() in strict, 'spec': any(c is x for x in spec_comments),
+        return {'login': login, 'trusted': login.lower() in strict, 'spec': spec,
                 'lead': first.startswith(('**PM spec:**', '**Spec check:**', '**Agent:**'))
                         or bool(header and header.fullmatch(first)),
-                'body': c['body'], 'last': body_last_line(c['body']),
+                'body': body, 'last': body_last_line(c['body']),
                 'url': url if isinstance(url, str) and re.fullmatch(r'https://[^\s<>()\[\]\x60]{1,300}', url) else ''}
     result.update(gate_body=meta.get('gate_body', result['body']), identity=os.environ['THREAD_IDENTITY'],
                   trust=bool(strict), thread=[entry(c) for c in comments])
@@ -10253,16 +10256,21 @@ open(out, "w").write(json.dumps({"refUpdates": [{"name": "refs/heads/" + branch,
 # All three render the same HTML for the same body: pandoc emits no heading ids
 # and no <input> task boxes, and a task box at the start of a list item becomes
 # ☐ (unticked) or ☑ (ticked) on every path, whichever converter the host has.
+# Under design.approval: owner (#1660) the built-in converter reads a fence as
+# markdown does (`~~~` too, closed only by its own run): a block that ended early
+# would turn a line of a design's code into a heading.
 _md_to_html() {
-  local md="$1"
+  local md="$1" _fences=""
   [ -z "$md" ] && { printf ''; return 0; }
   # Already HTML? (first non-space char is '<') — pass through untouched.
   case "$(printf '%s' "$md" | sed -e 's/^[[:space:]]*//')" in
     '<'*) printf '%s' "$md"; return 0 ;;
   esac
-  python3 -I - "$md" <<'PYEOF'
+  [ "$(cfg design.approval 2>/dev/null)" != owner ] || _fences=1
+  python3 -I - "$md" "$_fences" <<'PYEOF'
 import sys, html, re, shutil, subprocess
 src = sys.argv[1]
+whole_fences = bool(sys.argv[2])
 
 def boxes(h):
     # pandoc/markdown leave a task box as text: a leading [ ]/[x]/[X] in an <li>
@@ -10313,10 +10321,16 @@ out = []; i = 0; n = len(lines)
 while i < n:
     line = lines[i]
     m = re.match(r'^\s*```+\s*([A-Za-z0-9_+-]*)', line)
+    close = r'^\s*```\s*$'
+    if whole_fences:
+        m = re.match(r'^\s*(?:`{3,}(?=[^`]*$)|~{3,})\s*([A-Za-z0-9_+-]*)', line)
+        if m:
+            run = re.match(r'\s*(`+|~+)', line).group(1)
+            close = r'^\s*%s{%d,}\s*$' % (run[0], len(run))
     if m:
         cls = ' class="language-%s"' % m.group(1) if m.group(1) else ''
         i += 1; buf = []
-        while i < n and not re.match(r'^\s*```\s*$', lines[i]):
+        while i < n and not re.match(close, lines[i]):
             buf.append(html.escape(lines[i], quote=False)); i += 1
         i += 1
         out.append('<pre><code%s>' % cls + '\n'.join(buf) + '</code></pre>'); continue
@@ -10364,14 +10378,30 @@ PYEOF
 # newlines (runs collapsed), <pre> text kept as is, remaining tags dropped,
 # entities unescaped. A <!-- ... --> marker, raw or as &lt;!-- ... --&gt;, is
 # kept verbatim. Every scan is linear: untrusted text, as _ado_description_text.
-# Non-zero with no stdout when stdin is not that JSON. With AZ_MD_FENCE=1 a
+# Non-zero with no stdout when stdin is not that JSON.
+# Two other readings, for the design gate alone (#1660). AZ_MD_READ=fences: a
 # <pre> that names no language is a fence too, one longer than any run of
-# backticks in it.
+# backticks in it. AZ_MD_READ=gate: that, from the text as stored (`raw`, where
+# the comment carries it), so that only what the page shows as a level-2 heading
+# or as a line of its own starts with `## `:
+#   - a line break in the HTML source is a space on the page: a `## ` line or a PM
+#     lead after one stays on the line before it (`## Design` does not: a
+#     description typed as markdown must never read as having no design)
+#   - a level-2 heading inside a quote, a list or a table is `###`, but `Design`
+#   - a comment is on lines of its own; a line that shows a tag is followed by a
+#     blank one, so it is not raw HTML to the reader
+#   - a no-break space is a space, and a bold heading a plain one
+#   - text with no HTML tag is markdown already; what is not text, and text where
+#     a fence typed as text is still open at a <pre>, is null
 _az_comments_html_to_md() {
   python3 -I -c '
 import html, json, os, re, sys
 d = json.load(sys.stdin)
-FENCE = os.environ.get("AZ_MD_FENCE") == "1"
+FENCE = os.environ.get("AZ_MD_READ", "")
+GATE = FENCE == "gate"
+NEST = set("blockquote ul ol table".split())
+HTML = re.compile(r"<(?:p|div|br|h[1-6]|ul|ol|li|pre|table|blockquote|span|strong|b|em|i|a|img|code)(?=[\s/>])", re.I)
+LEAD = re.compile(r"##[ \t]+(?!Design[ \t]*$)|\*\*(?:Acceptance criteria|Tests):\*\*")
 BLOCK = set("p div br li ul ol tr table blockquote pre".split())
 TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
 OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
@@ -10382,9 +10412,16 @@ CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
 CODE_TAG = re.compile(r"\s*<code(?![A-Za-z0-9])[^<>]*>", re.I)
 LANG = re.compile(r"\sclass=\"(?:sourceCode |language-)?([A-Za-z0-9_+-]+)\"")
 
+def tidy(line):
+    line = line.replace("\xa0", " ").rstrip()
+    line = re.sub(r"^(#{1,6}) +(\*+)([^*]+)\2$", r"\1 \3", line)
+    return re.sub(r"^(\*+)(#{1,6} +[^*]+)\1$", r"\2", line)
+
 def convert(src):
     if not isinstance(src, str):
-        return ""
+        return None if GATE else ""
+    if GATE and not HTML.search(src):
+        return src
     held = []
     def hold(text):
         held.append(text)
@@ -10413,25 +10450,32 @@ def convert(src):
             m = pattern.search(s, i)
             return None if m is None else m.span()
         return find
-    src = re.sub(r"[\x01-\x05]", "", src)
-    links = []
-    src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: hold(o + mid + c))
-    src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: hold(html.unescape(o + mid + c)))
+    src = re.sub(r"[\x01-\x05\x06\x1e]" if GATE else r"[\x01-\x05]", "", src)
+    links, nest = [], [0]
+    own = "\x06%s\x1e" if GATE else "%s"  # \x06: a line break; \x1e: one of the HTML source
+    src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: own % hold(o + mid + c))
+    src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: o + mid + c if GATE and "<" in mid
+                else own % hold(html.unescape(o + mid + c)))  # GATE: across tags it is text on the page
     def pre(o, mid, c):
         body = html.unescape(TAG.sub("", mid))
         # A block that names its language (mermaid, #1658) is a fence again, so
         # a re-post keeps its indentation.
         code = CODE_TAG.match(mid)
         lang = LANG.search(o + (code.group(0) if code else ""))
-        if lang or FENCE:
-            ticks = "`" * max([3] + [len(t) + 1 for t in re.findall("`{3,}", body)]) if FENCE else "```"
-            body = ticks + (lang.group(1) if lang else "") + "\n" + body.strip("\n") + "\n" + ticks
-        return "\n" + hold(body) + "\n"
+        if FENCE:  # its fence is chosen last (below), when all its text is known
+            body = (lang.group(1) if lang else "", re.sub("[\x06\x1e]", "", body).strip("\n"))
+        elif lang:
+            body = "```" + lang.group(1) + "\n" + body.strip("\n") + "\n```"
+        return ("\x06%s\x06" if GATE else "\n%s\n") % hold(body)
     src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE), pre)
     src = re.sub(r">[ \t]*\n\s*<", "><", src)
+    if GATE:
+        src = src.replace("\n", "\x1e").replace("\x06", "\n")
     src = re.sub(r"(<li(?![A-Za-z0-9])[^<>]*>)\s*<p(?![A-Za-z0-9])[^<>]*>", r"\1", src, flags=re.I)
     def tag(m):
         closing, name, attrs = m.group(1), m.group(2).lower(), m.group(3)
+        if name in NEST:
+            nest[0] = max(0, nest[0] + (-1 if closing else 1))
         if name == "input":
             if closing or not re.search(r"(?:^|\s)type\s*=\s*[\"\x27]?checkbox\b", attrs, re.I):
                 return ""
@@ -10459,67 +10503,73 @@ def convert(src):
         if name in ("td", "th"):
             return "" if closing else "\x05"
         if len(name) == 2 and name[0] == "h" and name[1] in "123456":
-            return "\x04" if closing else "\x03" + name[1]
+            return "\x04" if closing else "\x03" + ("7" if GATE and name == "h2" and nest[0] else name[1])
         return "\n" if name in BLOCK else ""
     def heading(m):
-        words = " ".join(m.group(2).split())
-        return "\n" + "#" * int(m.group(1)) + " " + words + "\n" if words else "\n"
-    text = re.sub("\x03([1-6])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
-    text = html.unescape(re.sub("\x03[1-6]|\x04", "\n", text))
+        words, level = " ".join(m.group(2).split()), int(m.group(1))
+        if GATE:
+            words = " ".join(re.sub("\x01[0-9]+\x02", " ", words).split())
+        if level == 7:
+            level = 2 if words.strip("* ") == "Design" else 3
+        return "\n" + "#" * level + " " + words + "\n" if words else "\n"
+    text = re.sub("\x03([1-7])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
+    text = html.unescape(re.sub("\x03[1-7]|\x04", "\n", text))
     text = re.sub("^\x05", "", text, flags=re.M).replace("\x05", " | ")
     text = text.replace("☐", "[ ] ").replace("☑", "[x] ").replace("☒", "[x] ")
     lines = []
+    if GATE:
+        out = []
+        for line in text.split("\n"):
+            first = True
+            for part in map(tidy, map(str.strip, line.split("\x1e"))):
+                if not first and LEAD.match(part):
+                    out[-1] += " " + part
+                elif part:
+                    out.append(part)
+                    first = False
+        text = "\n".join(out)
     for line in text.split("\n"):
         line = re.sub(r"^((?:- )?)\[([ xX])\]\s*", lambda m: m.group(1) + "[" + m.group(2) + "] ", line.strip()).rstrip()
         if line:
             lines.append(line)
+            if GATE and re.match(r"</?[A-Za-z]", line):
+                lines.append("")
     out = "\n".join(lines)
+    # A fence typed as text and still open at a <pre> would pair with the fence
+    # of that <pre>: the page shows no such block, so the text is not read.
+    fence, item = "", False
+    for line in lines if GATE else []:
+        if item and line:
+            fence, item = "", False
+        block = re.fullmatch("\x01([0-9]+)\x02", line)
+        if fence and block and isinstance(held[int(block.group(1))], tuple):
+            return None
+        m = re.match(r"((?:(?:[-*+]|\d{1,9}[.)])\s+)*)(`{3,}(?=[^`]*$)|~{3,})(.*)", line)
+        if not fence and m:
+            fence, item = m.group(2), bool(m.group(1))
+        elif fence and m and not m.group(1) and m.group(2).startswith(fence) and not m.group(3).strip():
+            fence = ""
+    for i, block in enumerate(held):
+        if isinstance(block, tuple):
+            body = re.sub("\x01([0-9]+)\x02", lambda m: held[int(m.group(1))], block[1])
+            ticks = "`" * max([3] + [len(t) + 1 for t in re.findall("`{3,}", body)])
+            held[i] = ticks + block[0] + "\n" + body + "\n" + ticks
     for i in reversed(range(len(held))):
         out = out.replace("\x01%d\x02" % i, held[i])
     return out
 
 for c in d["comments"]:
-    c["body"] = convert(c.get("body"))
+    c["body"] = convert(c["raw"] if GATE and "raw" in c else c.get("body"))
 print(json.dumps(d))
 ' 2>/dev/null
 }
-# A normalised work item on stdin (_azure_normalise): its description as the
-# markdown its owner wrote, a JSON string, for the design gate (#1660). A
-# `<h2>Design</h2>` is a `## Design` line, a code block stays a fence with its
-# text as it is, a no-break space is a space and a bold heading a plain one; a
-# description with no HTML block tag is markdown already.
-# `null` when it is not text or cannot be converted: never read as "no design".
+# {"body": <stored text>} on stdin (a normalised work item, say): that text as the
+# design gate reads it (AZ_MD_READ=gate above), a JSON string; `null` when it is
+# not text or cannot be converted, which is never read as "no design".
 _az_gate_body() {
-  local _item _kind _md
-  _item="$(cat)"
-  _kind="$(printf '%s' "$_item" | python3 -I -c '
-import json, re, sys
-b = json.load(sys.stdin).get("body")
-if not isinstance(b, str):
-    sys.exit(1)
-print("html" if re.search(r"<(?:p|div|br|h[1-6]|ul|ol|li|pre|table|blockquote|span)(?=[\s/>])", b, re.I) else "text")' 2>/dev/null)"
-  case "$_kind" in
-    text) printf '%s' "$_item" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["body"]))'; return ;;
-    html) ;;
-    *) echo null; return ;;
-  esac
-  _md="$(printf '%s' "$_item" | python3 -I -c 'import json, sys; print(json.dumps({"comments": [{"body": json.load(sys.stdin)["body"]}]}))' \
-    | AZ_MD_FENCE=1 _az_comments_html_to_md)" && [ -n "$_md" ] || { echo null; return; }
-  printf '%s' "$_md" | python3 -I -c '
-import json, re, sys
-out, fence = [], ""
-for line in json.load(sys.stdin)["comments"][0]["body"].split("\n"):
-    m = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line)
-    if m and not fence:
-        fence = m.group(1)
-    elif m and m.group(1).startswith(fence) and not m.group(2).strip():
-        fence = ""
-    elif not fence:
-        line = line.replace("\xa0", " ").rstrip()
-        line = re.sub(r"^(#{1,6}) +(\*+)([^*]+)\2$", r"\1 \3", line)
-        line = re.sub(r"^(\*+)(#{1,6} +[^*]+)\1$", r"\2", line)
-    out.append(line)
-print(json.dumps("\n".join(out)))' 2>/dev/null || echo null
+  python3 -I -c 'import json, sys; print(json.dumps({"comments": [{"body": json.load(sys.stdin).get("body")}]}))' 2>/dev/null \
+    | AZ_MD_READ=gate _az_comments_html_to_md \
+    | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["comments"][0]["body"]))' 2>/dev/null || echo null
 }
 # A markdown body on stdin as read-comments --work-item returns it once posted:
 # the writer, then the reader, so mark-needs-owner compares like with like.
@@ -10541,7 +10591,9 @@ json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, s
 # _az_post_design_diff <comment url> <markdown>: prints nothing when the read-back
 # is identical, else one line naming the first line that differs (or the failure).
 _az_post_design_diff() {
-  local _raw _doc _back
+  local _raw _doc _back _read=""
+  # Under design.approval: owner every code block is compared as a fence.
+  [ "$(cfg design.approval 2>/dev/null)" != owner ] || _read=fences
   _raw="$(az rest --method get --resource "$ADO_RESOURCE" --url "$1?api-version=7.1-preview.3")" \
     || { echo "the comment could not be read back"; return 0; }
   # As _az_wi_comments_obj: an escaped marker means the whole body is unescaped.
@@ -10550,7 +10602,7 @@ import html, json, sys
 b = json.load(sys.stdin).get("text") or ""
 json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" \
     || { echo "the comment read back is not readable"; return 0; }
-  _back="$(printf '%s' "$_doc" | _az_comments_html_to_md \
+  _back="$(printf '%s' "$_doc" | AZ_MD_READ="$_read" _az_comments_html_to_md \
     | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])')" \
     || { echo "the comment read back could not be converted"; return 0; }
   printf '%s\0%s' "$2" "$_back" | python3 -I -c '
@@ -11329,6 +11381,9 @@ for c in d["comments"]:
         body = html.unescape(body)
     out.append({"author": {"login": a.get("uniqueName") or ""}, "body": body,
                 "createdAt": c.get("createdDate") or c.get("modifiedDate") or ""})
+    # The design gate (view-issue --thread, #1660) reads the text as stored.
+    if os.environ.get("TALOS_WI_COMMENT_RAW"):
+        out[-1]["raw"] = c.get("text") or ""
     # _az_wi_upc_read (#1659) asks for the comment id; no other reader does.
     if os.environ.get("TALOS_WI_COMMENT_IDS"):
         out[-1]["id"] = c.get("id")
@@ -11600,14 +11655,15 @@ print(json.dumps(rows))
       # github. The description becomes text lines for the plain read and
       # --since-stage, so a `Batched into:` line is a line (#1651); --spec keeps
       # the stored HTML, so spec keys hashed from it do not move; --thread adds
-      # the markdown the design gate reads (#1660). Fail closed
+      # what the design gate reads of it and of each comment (#1660). Fail closed
       # (nothing on stdout) when a read or a conversion fails.
-      local _azvi_n="${1:-}" _azvi_spec=false _azvi_since=false _azvi_out _azvi_cm _azvi_meta
+      local _azvi_n="${1:-}" _azvi_spec=false _azvi_since=false _azvi_thread="" _azvi_gate _azvi_out _azvi_cm _azvi_meta
       shift
       for _vi_a in "$@"; do
         case "$_vi_a" in
           --spec) _azvi_spec=true ;;
           --since-stage) _azvi_since=true ;;
+          --thread) _azvi_thread=1 ;;
         esac
       done
       _az_require_id view-issue "$_azvi_n" || exit 1
@@ -11621,7 +11677,8 @@ print(json.dumps(rows))
       if [ "$_azvi_spec" != "true" ]; then
         _azvi_out="$(printf '%s\n' "$_azvi_out" | _azure_body_text)" || exit 1
       fi
-      _azvi_cm="$(_az_wi_comments_obj "$_azvi_n")" || { echo "pipeline-vcs: view-issue: could not fetch work item #$_azvi_n comments" >&2; exit 1; }
+      _azvi_cm="$(TALOS_WI_COMMENT_RAW="$_azvi_thread" _az_wi_comments_obj "$_azvi_n")" || { echo "pipeline-vcs: view-issue: could not fetch work item #$_azvi_n comments" >&2; exit 1; }
+      [ -z "$_azvi_thread" ] || _azvi_gate="$(printf '%s' "$_azvi_cm" | AZ_MD_READ=gate _az_comments_html_to_md)" || { echo "pipeline-vcs: view-issue: could not read work item #$_azvi_n comments" >&2; exit 1; }
       _azvi_cm="$(printf '%s' "$_azvi_cm" | _az_comments_html_to_md)" || { echo "pipeline-vcs: view-issue: could not read work item #$_azvi_n comments" >&2; exit 1; }
       if [ "$_azvi_spec" = "true" ] || [ "$_azvi_since" = "true" ]; then
         _azvi_meta="$(printf '%s' "$_azvi_out" | python3 -I -c "
@@ -11629,12 +11686,20 @@ import json, sys
 d = json.load(sys.stdin)
 print(json.dumps({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or []}))
 ")" || exit 1
-        case " $* " in *" --thread "*)
+        if [ -n "$_azvi_thread" ]; then
           _azvi_meta="$(printf '%s\n%s\n' "$_azvi_meta" "$(printf '%s' "$_azvi_out" | _az_gate_body)" | python3 -I -c "
 import json, sys
 print(json.dumps(dict(json.loads(sys.stdin.readline()), gate_body=json.loads(sys.stdin.readline()))))
-")" || exit 1 ;;
-        esac
+")" || exit 1
+          _azvi_cm="$(printf '%s\n%s\n' "$_azvi_cm" "$_azvi_gate" | python3 -I -c "
+import json, sys
+d, gate = json.loads(sys.stdin.readline()), json.loads(sys.stdin.readline())
+for c, g in zip(d['comments'], gate['comments']):
+    del c['raw']
+    c['gate_body'] = g['body']
+print(json.dumps(d))
+")" || exit 1
+        fi
         if [ "$_azvi_spec" = "true" ]; then
           _vi_spec_filter "$_azvi_meta" "$_azvi_cm" _az_user_login
         else
@@ -13712,9 +13777,11 @@ for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
   # section, so the designer's section must be one section, whole: a marker line,
   # a second `## ` heading or a fence left open is refused. (No marker in a spec
   # comment ever counts, so the threat stage's section needs no such check.)
+  # The spec both verbs post again is the one the gate read (`thread`), so a code
+  # block in it is still one and the hash of a design it carries does not move.
   _tm_owner=""
-  if [ "$VERB" = "post-design" ] && [ "$(cfg design.approval)" = "owner" ]; then
-    _tm_owner=1
+  [ "$(cfg design.approval)" != "owner" ] || _tm_owner="$VERB"
+  if [ "$_tm_owner" = "post-design" ]; then
     _tm_why="$(printf '%s' "$_tm_section" | python3 -I "$SCRIPT_DIR/pipeline-next.py" design-check)" || {
       echo "pipeline-vcs: post-design: the section holds ${_tm_why:-something that could not be checked}; nothing posted." >&2
       exit 1
@@ -13737,11 +13804,15 @@ if section.startswith("\n"):
     section = section[1:]
 comments = doc.get("comments")
 body = comments[-1].get("body") if comments else None
+if comments and sys.argv[2]:
+    body = [c["body"] for c in doc["thread"] if c["spec"]][-1]
+    if body is None:
+        sys.exit("pipeline-vcs: the code fences of the PM spec comment cannot be told apart (design-unreadable)")
 at = body.find("**PM spec:**") if isinstance(body, str) else -1
 if at < 0:
     sys.exit(3)
 spec = body[at:].replace("\r\n", "\n").replace("\r", "\n")
-if sys.argv[2]:
+if sys.argv[2] == "post-design":
     # design.approval: owner (#1660). A new design replaces the old one, and the
     # threat model written for it; the section ends in the digest of the files
     # attach-design recorded, so the design names the pictures it was drawn with.
@@ -14005,11 +14076,17 @@ if [ -n "$_sg_on" ] && _vcs_stage_guard_on; then
   # With no PM spec comment the designer posts the spec and its section itself
   # (agents/designer.md): the section is held to post-design's rules.
   if [ "$VERB:$TALOS_ROLE:$_TALOS_SPEC_BODY" = "comment-issue:designer:" ]; then
-    _sg_why="$(printf '%s' "${ARGS[1]-}" | python3 -I "$SCRIPT_DIR/pipeline-next.py" design-check --spec)" || {
+    _sg_a="${ARGS[1]-}"
+    # On Azure DevOps, as it reads once stored: that is what the owner is shown.
+    [ "$PROVIDER" != azure ] || _sg_a="$(_md_to_html "$_sg_a" \
+      | python3 -I -c 'import json, sys; print(json.dumps({"body": sys.stdin.read()}))' | _az_gate_body \
+      | python3 -I -c 'import json, sys; sys.stdout.write(json.load(sys.stdin))')" \
+      || { echo "pipeline-vcs: comment-issue: the spec could not be checked; nothing posted." >&2; exit 1; }
+    _sg_why="$(printf '%s' "$_sg_a" | python3 -I "$SCRIPT_DIR/pipeline-next.py" design-check --spec)" || {
       echo "pipeline-vcs: comment-issue: the design in this spec holds ${_sg_why:-something that could not be checked}; nothing posted." >&2
       exit 1
     }
-    unset _sg_why
+    unset _sg_why _sg_a
   fi
 fi
 unset _sg_on

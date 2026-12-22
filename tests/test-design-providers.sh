@@ -162,6 +162,54 @@ nx 22
 assert_eq "0:$WAIT:1" "$RC:$OUT:$(p_count "talos:design-review sha=$UI")" "AC73 azure: \`next\` puts that design up and does not dispatch the developer"
 D="$(bash "$VCS" view-issue 22 --spec | field body)"
 assert_eq '<div>Login page.</div><h2>Design</h2><p>kind: ui</p>' "$D" "AC73 azure: \`view-issue --spec\`, which the stages read, is what it was"
+# A spec comment is read the same way: a line of the design below a code block
+# with a `## ` line in it is approved with the rest.
+stored() { python3 -I -c 'import json, sys; print(json.dumps({"text": sys.argv[1]}))' "$1" >> "$STUB_AZURE_STATE_DIR/wi_posts"; }
+html_spec() { printf '<p><strong>PM spec:</strong> login</p><p><strong>Tests:</strong> <code>t.sh</code></p><h2>Design</h2><p>kind: flow</p>%s<p>a %s button</p>' "$1" "$2"; }
+cp "$SANDBOX/az.json" "$PIPELINE_CONFIG"
+i=0
+for block in $'<pre><code>a\n## x\n</code></pre>' $'<pre>~~~\n```\n## x</pre>' $'<p>see the heading\n## x in the page</p>' \
+             '<p>an &lt;h2&gt; tag</p><blockquote><h2>x</h2></blockquote>' $'<p>one <!-- a note --> ## x</p>'; do
+  i=$((i + 1))
+  : > "$STUB_AZURE_STATE_DIR/wi_posts"
+  stored "$(html_spec "$block" blue)"
+  p_labels pipeline:dev; sync
+  p_labels pipeline:dev design:review design:approved; sync --stage developer
+  assert_eq "0:verdict=go" "$RC:$OUT" "AC73 azure: a design in a spec comment is approved ($i)"
+  p_labels pipeline:dev
+  printf '## Threat model\n- a bad code is refused\n' | bash "$VCS" post-threat-model 22 --body-file - > /dev/null 2>"$ERR"
+  sync --stage developer
+  assert_eq "0:verdict=go" "$RC:$OUT" "AC73 azure: and still is when the threat stage has posted that spec again ($i)"
+  stored "$(html_spec "$block" red)"
+  sync --stage developer
+  assert_eq "0:verdict=wait detail=review:2" "$RC:$OUT:$(p_count 'talos:design-review')" "AC73 azure: an edit below its \`## x\` needs a new review ($i)"
+done
+# A fence typed as text around a code block: which lines it holds cannot be told.
+: > "$STUB_AZURE_STATE_DIR/wi_posts"
+stored "$(html_spec $'<p>```</p><pre>a\n## x\n</pre>' blue)"
+sync
+assert_eq "0:verdict=wait detail=unread why=design-unreadable" "$RC:${OUT%% hint=*}" "AC73 azure: a typed fence still open at a code block is unreadable, never a shorter design"
+stored "$(html_spec $'<p>```</p><p>b</p><p>```</p><pre>a\n## x\n</pre>' blue)"
+sync
+assert_contains "$OUT" "detail=review" "AC73 azure: a closed one is read, and the unreadable spec before it no longer matters"
+D="$(bash "$VCS" view-issue 22 --spec)"
+cfg_none="$(sed 's/"owner"/"none"/' "$PIPELINE_CONFIG")"; printf '%s' "$cfg_none" > "$SANDBOX/az-none.json"
+assert_eq "$D" "$(PIPELINE_CONFIG="$SANDBOX/az-none.json" bash "$VCS" view-issue 22 --spec)" "AC73 azure: \`view-issue --spec\` is the same with and without the gate"
+assert_not_contains "$D" "gate_body" "AC73 azure: and carries nothing of the gate's"
+# post-design: a plain and a nested code block are posted whole
+: > "$STUB_AZURE_STATE_DIR/wi_posts"
+bash "$VCS" comment-issue 22 "$SPEC" > /dev/null 2>"$ERR"
+FENCED=$'## Design\nkind: flow\n```\n## x\n```\n````\n```\n## y\n```\n````\nthe end'
+OUT="$(printf '%s' "$FENCED" | TALOS_ROLE=designer bash "$VCS" post-design 22 --body-file - 2>&1)"
+assert_eq "0:$(hash_of "$FENCED")" "$?:$(st hash)" "AC73 azure: \`post-design\` posts code blocks without a language, and all of them are in the hash"
+# with no PM spec comment the designer posts the spec: checked as it will read
+mkdir -p "$SANDBOX/pandoc"
+printf '#!/usr/bin/env bash\ncat > /dev/null\nprintf "<p><strong>PM spec:</strong></p><h2>Design</h2><p>kind: flow</p><h2>x</h2><p>a</p>"\n' > "$SANDBOX/pandoc/pandoc"
+chmod +x "$SANDBOX/pandoc/pandoc"
+: > "$STUB_AZURE_STATE_DIR/wi_posts"
+OUT="$(spec a | PATH="$SANDBOX/pandoc:$PATH" TALOS_ROLE=designer bash "$VCS" comment-issue 22 --body-file - 2>&1)"
+assert_eq "1:0" "$?:$(p_count 'PM spec')" "AC73 azure: a designer's whole spec that would be stored with a second heading is not posted"
+sed 's/"designer": true/"designer": false/' "$SANDBOX/az.json" > "$PIPELINE_CONFIG"
 # az names the account, the comments name their author: only case, then another login
 printf '%s' "$(sed 's/}$/, "markers": {"verify_authors": false}}/' "$PIPELINE_CONFIG")" > "$PIPELINE_CONFIG"
 export STUB_AZURE_POST_AUTHOR=X
