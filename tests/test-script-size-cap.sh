@@ -11,12 +11,14 @@ make_sandbox || exit 1
 size_check() {
   local root="$1" allow="$2" rc=0 f lines max
   while IFS= read -r f; do
+    f="${f#"$root"/}"
     lines="$(awk 'END { print NR }' "$root/$f")"
     max="$(awk -F '\t' -v p="$f" '$1 == p { print $2; exit }' "$allow")"
     [ "$lines" -le "${max:-2000}" ] && continue
     printf '%s: %s lines, cap %s\n' "$f" "$lines" "${max:-2000}"
     rc=1
-  done < <(cd "$root" && find scripts -type f \( -name '*.sh' -o -name '*.py' \) | LC_ALL=C sort)
+  # `<(find` also makes `pipeline-verify.sh --guards` list this file (#832).
+  done < <(find "$root/scripts" -type f \( -name '*.sh' -o -name '*.py' \) | LC_ALL=C sort)
   return "$rc"
 }
 
