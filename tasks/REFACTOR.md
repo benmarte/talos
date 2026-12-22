@@ -7,16 +7,25 @@ Keep the working CLI, deterministic driver, installed layouts, provider behavior
 ## Working agreement
 
 - Start each child from current `refactor/integration`. Use `refactor/NN-topic`; never branch from another unfinished topic. Target `refactor/integration` explicitly for merges and PRs, never the repository default. Batch related changes, not unrelated fixes.
-- No feature work, merge, release, automation or direct push to `main` during the refactor. The freeze is a working agreement, not a changed GitHub ruleset. Existing main-bound PRs #1676, #1683 and #1708 require reconciliation before cutover; do not automatically merge or close them.
+- No feature work, merge, release, automation or direct push to `main` from this program. The freeze is a working agreement, not a changed GitHub ruleset. Drafts [#1676](https://github.com/benmarte/talos/pull/1676) and [#1708](https://github.com/benmarte/talos/pull/1708) target main with automatic merge off. Reconcile rather than automatically merging, closing or retargeting them.
 - Do not run a Talos pipeline against this repo. Exercise individual contracts through isolated tests. Use disposable remotes and provider fixtures; reserve live credentials and destructive scenarios for an explicitly authorized test project.
 - Evidence for every check mark: commit on integration, targeted green checks, behavioral regression cases for failure modes. Record measured before/after values for optimizations, not extrapolations. Mark partial work as open. Roll back by reverting the affected topic on integration, not by resetting main.
 - At cutover compare `main` to the baseline, reconcile any drift, and require explicit owner approval for a single release PR. No automatic promotion.
 
 ## Delivery board
 
-**7 of 26 acceptance items closed. Not release-ready.** This counts checks, not effort. The first five engineering branches are integrated. No live-provider acceptance, matched workload benchmark or release qualification has run.
+**9 of 26 acceptance items closed. Not release-ready.** This counts checks, not effort. Ten engineering branches are integrated. No live-provider acceptance, matched workload benchmark or release qualification has run.
 
-**Next:** `refactor/07-dispatch-identity` (A3) — give inline stages an explicit per-attempt receipt, then race two reviews on one PR, reverse their completion order, and prove neither can sign the other's input. Follow with `refactor/08-landing` (A5) for the final provider write boundary. In parallel, `refactor/09-stage-policy` (B3) can unify the remaining policy readers without changing the CLI.
+**Main drift:** [#1683](https://github.com/benmarte/talos/pull/1683) merged on main outside the program at `72aec2e20c` after the branch point. Do not reset main. The quota/retry change overlaps the runner, worktree, VCS and driver. Keep the original comparison baseline.
+
+**Next branches** (start each at the then-current integration tip):
+
+1. `refactor/13-quota-reconciliation` (F3/A4): reconcile #1683 on a child. Exercise wait/retry, checkpoint and resume, provider quota after writes, and clean worktree recovery together. Never retry a write just because the quota reset.
+2. `refactor/14-landing-recovery` (A5): serialize the final write or require a provider condition. Race an issue-only label edit, terminate after a successful merge, and restore bookkeeping exactly once.
+3. `refactor/15-ci-selection` (B4) and `refactor/16-runtime-reads` (D1–D3): measure the same selection, tree, API and usage-import workloads before and after. Retain release coverage.
+4. `refactor/17-stage-receipts` (E1–E2): version and validate outputs before the driver owns writes. Bind reusable QA evidence to all inputs before eliminating repeat QA work (D4–D5).
+5. `refactor/18-capabilities` (C3–C4): prove mixed-provider operation and reject unsupported combinations before the first write. Then fault-inject the adapter traces (E3).
+6. `refactor/19-scheduling` (E4–E5): measure repeat costs, simulate risk routes and resource admission without relaxing checks. Schedule release qualification (F1–F3) only after those results are reviewed.
 
 Work in dependency order within each row. Independent rows can proceed concurrently. Codes stay stable as branches close.
 
@@ -24,7 +33,7 @@ Work in dependency order within each row. Independent rows can proceed concurren
 
 - [x] A1. Never reclaim an unreadable, malformed or ambiguous lease. Renew before each landing and abort on lost ownership.
 - [x] A2. Bind sync to tested head and base. Refuse concurrent branch movement, missing merge receipts, changed bases, revoked exemptions and stale approvals.
-- [ ] A3. Capture dispatch revision before verification and prompt rendering. Approval and blocking verdicts must never stamp a later revision, including overlapping dispatches.
+- [x] A3. Capture dispatch revision before verification and prompt rendering. Approval and blocking verdicts must never stamp a later revision, including overlapping dispatches.
 - [x] A4. Refuse fallback after writes even when the terminal classification was quota. Preserve recoverable state.
 - [ ] A5. Close residual check-to-merge races using provider-side conditions or explicit serialization. Prove tested and landed tree equivalence, interrupted-merge recovery and issue-only label invalidation.
 
@@ -32,7 +41,7 @@ Work in dependency order within each row. Independent rows can proceed concurren
 
 - [x] B1. `refactor/02-selection`: invalidate workflow-dependent cached tests; make failed diffs explicit, select shared coverage once and batch file searches.
 - [x] B2. `refactor/03-routing`: handle conditional validator fallthrough, declared order, duplicate PRs outside display bounds and blocked provider reads.
-- [ ] B3. Align draft completion, role configuration, required-when, conditions and the merge gate with a single executable policy. Test disabled, omitted, invalid and conditional stages across all entry points.
+- [x] B3. Align draft completion, role configuration, required-when, conditions and the merge gate with a single executable policy. Test disabled, omitted, invalid and conditional stages across all entry points.
 - [ ] B4. Report actual PR vs candidate CI scope. Map script and Python changes conservatively, share shard selection and remove redundant setup. Replace prose-only tests with behavior where appropriate. Retain full release coverage.
 
 ### C · Portability and surfaces
@@ -70,14 +79,19 @@ Work in dependency order within each row. Independent rows can proceed concurren
 |---|---|---|
 | Isolation | Integration branched from `0ed2148`; existing local edits and audit artifact excluded. Requested a graceful stop for existing clone-local runs. | Set up |
 | A1, A2 | `7a4260b9` — `queue-run` (129 assertions), `merge-queue-remote-lock-1140`, `mergebase`, candidate, union sync, sync-then-batch and status fixtures passed. | Closed at preflight; A5 still open |
-| A3 | `7a4260b9` — `post-approval-dispatch`, body, stdin and QA driver fixtures passed. Driver refuses moved heads and superseded receipts. Inline clients without IDs still share a role/PR receipt. | Partial |
+| A3 | `7a4260b9`, `134a91c1` — dispatch, body, stdin, hand-note, hand-stage, stage start, observers and both prompt suites passed. Reverse-order inline QA, moved-and-restored head, missing identity and superseded blocking verdicts tested. | Closed |
+| A5 | `f9a3878c` — `queue-run` (130), mergebase, union, generated file, candidate and sync-then-batch fixtures passed. Sync checks the tested prefix tree, not just parents. No claim of atomic provider writes. | Partial |
 | A4, C4 | `ccb89e25` — `provider-quota-wait` (46), `runner-failover` (274), `llm-profiles` (188), `api-credits` (230) passed. Automatic health is profile-specific; startup still honors repository-wide quota waits. | A4 closed; C4 partial |
 | B1 | `bd9e6273` — five selection/cache fixtures, 217 passing assertions, including overlapping mappings, failed discovery, strict mode and workflow invalidation. | Closed |
 | B2 | `56594a97` — `stage-flow`, `collect`, `talos-next` and `talos-state-next` passed, including duplicate detection beyond the visible list. | Closed |
-| B3, B4 | `7a4260b9` — draft completion, CI scope, prompt goldens, install ownership, QA profiles, CI parallelism and driver fixtures passed. Remaining work includes central policy evaluation and shared shard setup. | Partial |
+| B3 | `f9a3878c`, `41188046`, `4900ccad` — stage flow, required-when (144), require-roles, shared markers, draft QA, docs, gate, collect, routing goldens, state, driver, overlap and call-budget fixtures passed. The final approval check uses one label snapshot. | Closed |
+| B4 | `7a4260b9` — CI scope, prompt goldens, install ownership, QA profiles, CI parallelism and driver fixtures passed. Shared shard setup still open. | Partial |
 | C1 | `591dd851` — 218 provider fixture assertions plus GitHub, GitLab and Azure routing scenarios passed. No live calls. | Closed for fixtures |
 | C2 | `131e6f28` — settings and live update fixtures (69 + 9) passed. Chromium exercised delayed saves, recovery and reload for both editors. | Closed |
 | D1, D2 | `7a4260b9`, `131e6f28` — removed unused state and imports; a driver dispatch has one observer owner; Fleet shares its registry read. Observer and live-update fixtures passed. No end-to-end speed claim. | Partial |
 | D4, E2 | `7a4260b9` — `stage-start`, `hooks-post-stage`, `run-end-event`, `retro-report` and pending-CI fixtures passed. Events carry dispatch identity and pending waits no longer count as failed reviews. Evidence reuse and full input identity are open. | Partial |
+| D3 | `3fac2059` — event snapshot, live update, midnight and router golden passed. Two concurrent Fleet draws, three projects sharing one 512-row log: cold 1 open / 512 rows parsed, unchanged 0 / 0, append 1 / 1. Growth still reads the prefix to verify it. Usage import is separate. | Partial |
+| E2, E3 | `0a87af7b` — replay, log, spend report and shared reader passed. Replay separates runner success, verdicts and gaps in a snapshot. It does not reconstruct unrecorded inputs or re-run live policy. | Partial |
+| C4, E4 | `bc913b3d` — runner conformance, profiles, fallback, API credits, usage (197), strict budget (111), review findings, prompt, driver fix rounds and pending CI passed. Five stdin adapters carried 200 KiB tasks; Antigravity is argument-limited. Strict mode checks before dispatch, not mid-inference. Live harness behavior, retry caps and scheduling remain open. | Partial |
 
 The audit's seven-day window recorded 90.49M non-cache-read tokens, 55.1% on repeated issue/role pairs, and 31 CI-pending verdicts among 67 QA failures. These are historical observations, not estimates of recoverable waste. Re-estimate after A–C using measured throughput. No calendar estimate overrides a release gate.

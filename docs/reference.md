@@ -81,6 +81,8 @@ Transitions are code, never config: QA FAIL still starts a developer fix round a
 
 `talos.sh env` prints the effective flow as `STAGES=<comma-joined>` and its conditions as `STAGE_WHEN=<stage>=<cond>+<cond>,...` (`-` when none).
 
+`python3 -I scripts/pipeline-next.py flow` also prints `enabled=` for PR roles after switches. Add `--pr 12 --vcs scripts/pipeline-vcs.sh --labels 'bug,needs-docs'` to get `active=` after conditions. Lists are in declared order; `-` means none. Omit `--labels` for unknown labels (no conditional skips); use `--labels ''` for a known empty set. A disabled role in a saved dispatch requires fresh state. A review waiver must be a well-formed no-match for the head being judged. Missing, conflicting or stale decisions never excuse an approval.
+
 An invalid declaration stops before any dispatch or provider read, with one line `stop reason=config-invalid detail=<reason>:<stage>`. The reasons: `unknown-stage` (not one of the eleven), `not-a-stage` (a gate name such as `merge` or `ready`, or a condition on one), `cycle` (a stage named twice), `bad-condition` (a condition without `:`, an unknown kind, an empty or illegal value, or `diff_touches` on an issue-side stage). A `stage_when` entry for a stage outside the effective flow is `unknown-stage` too.
 
 ### Branch names and PR adoption
@@ -1247,7 +1249,7 @@ The mode decides who spawns a stage in the LLM loop (`execution.orchestrator: ll
 
 `agents.runner` is `claude` (default), `pi`, `codex`, `gemini`, `antigravity` or `custom`; `agents.runner_args` (a list, one value for all roles) adds arguments to the built-in ones.
 
-Invocations (the prompt is the last argument): `claude -p --setting-sources project [args]`, `pi -p [args]`, `codex exec [args]`, `gemini [args] -p`, `agy [args] -p`, and for `custom` `sh -c "$runner_cmd"` with the prompt on stdin. The prompt is the role body (frontmatter stripped), a `---` line, then the stage prompt. Per harness: [Install and setup](#install-and-setup). On the native path, a role whose runner is not `claude` goes through `pipeline-agent.sh`; the rest stays native.
+`claude -p --setting-sources project [args]`, `pi -p [args]`, `codex exec [args] -`, `gemini [args]` and `sh -c "$runner_cmd"` (custom) read the prompt on stdin. Antigravity uses `agy [args] -p "<prompt>"`; the prompt is visible in process arguments and must be at most 131071 bytes with no NUL. Choose a stdin runner for larger inputs. The prompt is the role body (frontmatter stripped), a `---` line, then the stage prompt. Per harness: [Install and setup](#install-and-setup). On the native path, a role whose runner is not `claude` goes through `pipeline-agent.sh`; the rest stays native.
 
 ### Per-role model, effort and runner
 
@@ -1319,7 +1321,7 @@ Shipped `agents/*.md` carry no `model:` line: the Talos config is the only place
 
 ### Runner fallback
 
-`agents.fallback` (also `agents.roles.<role>.fallback`, role first) is 1-5 distinct entries, each a runner or a profile name (a name that is both is the profile); `provider_down_s` is 60-86400. A bare runner uses its default model and no `runner_args`; a profile entry brings its own runner, `runner_cmd`, `runner_args`, model, effort and `stage_timeout_s`. Failover applies to the adapter path; when native Claude Code itself runs out, switch profile.
+`agents.fallback` (also `agents.roles.<role>.fallback`, role first) is 1-5 distinct entries, each a runner or a profile name (a name that is both is the profile); `provider_down_s` is 60-86400. A bare runner uses its default model and no `runner_args`; a profile entry brings its own runner, `runner_cmd`, `runner_args`, model, effort, context window and `stage_timeout_s`. A fallback profile without a usable custom command cannot borrow the primary profile's command. Failover applies to the adapter path; when native Claude Code itself runs out, switch profile.
 
 An attempt is `ok` (exit 0), `provider` (exit 75, or a line-anchored claude error in the last 20 lines: `API Error: 429|5xx|401`, `Credit balance is too low`, `usage limit reached`, `You've hit your ... limit`, a network error) or `task` (anything else, a bare `429` in prose, a timeout). Only the `hit your ... limit` line was captured from a real run; `codex`, `gemini`, `antigravity`, `pi` and `custom` classify by exit 75 only.
 
@@ -2167,6 +2169,8 @@ When the stamp is refused because a required check is red at the PR head, `docs-
 | Reason | Meaning and fix |
 |---|---|
 | `usage` | Missing or unknown argument (exit 2). Pass `<pr> --issue <N>`. |
+| `config-invalid` | Correct the stage declaration or role switches before retrying the docs gate. |
+| `state-unavailable` | The docs condition could not be evaluated. Check PR access and retry; no stamp was posted. |
 | `scripts-missing` | `talos.sh` could not read its scripts directory. Reinstall, then run again. |
 | `python-missing` | `python3` is not on `PATH`. Install it and run again. |
 | `scratch-unavailable` | A scratch file for the paths or the delta could not be written. Fix `TMPDIR` or free space, then run again. |
@@ -2785,6 +2789,15 @@ bash scripts/pipeline-hooks.sh finding_outcome <role> <issue> --pr N --prev-file
 
 Output is oldest first, tab-separated (`ts`, `event`, `role`, `issue`, `pr`, `verdict`, `summary`) or JSON lines. Malformed lines are skipped.
 
+#### Replay a recorded run
+
+```bash
+bash scripts/pipeline-events.sh replay --file events.jsonl --run-id run-21
+bash scripts/pipeline-events.sh replay --file events.jsonl --run-id run-21 --dispatch-id 21-1 --json
+```
+
+Replay reads the supplied snapshot offline. It separates process execution from the stage decision, lists missing evidence and shows recorded tokens for retries and CI waits. A repeated issue/role pair is not proof of waste. `?` or JSON `null` means unknown. Unjoined events and conflicts are reported separately. Supply both IDs if a dispatch ID occurs in more than one run. Replay does not re-evaluate policy, contact providers or repeat writes.
+
 #### Where runs lose time
 
 `talos.sh retro [--since YYYY-MM-DD] [--json]` reports, for this repository, where runs lose time. It reads the events log and nothing else: it writes no file, calls no provider and needs no runner CLI on `PATH`. The one exception: with a `retro-proposals.jsonl` ledger, the text report (never `--json`) is followed by the [comparison of landed proposals](#comparing-a-landed-proposal), which can read the provider, file a revert proposal and write the ledger. An event of another repository (a shared `events.path`) is left out. It counts merged runs, fix rounds and run ends with the scoreboard's code, so the two agree.
@@ -2950,14 +2963,16 @@ Where it shows: the `spend=` line after each stage; one comment per PR, edited i
 
 ### Budget guard
 
-Off unless `limits.tokens_per_issue` is a positive integer. `limits.warn_at` (default 0.8) sets the warn state. `gate fix-round` checks before each developer fix round (never a first pass, re-stamp or merge); only recorded tokens count, and cache reads never do (`used` is the `tokens` sum).
+Off unless `limits.tokens_per_issue` is a positive integer. `limits.warn_at` (default 0.8) sets the warn state. By default `gate fix-round` checks before each developer fix round. Only recorded tokens count, including failed attempts but excluding cache reads. An entirely unmetered history is unknown, not zero.
 
 ```bash
-bash scripts/pipeline-budget.sh check --issue N [--json]
+bash scripts/pipeline-budget.sh check --issue N [--before-dispatch] [--json]
 # talos:budget ok|warn|exceeded issue=N used=.. limit=.. effective=.. pct=.. unrecorded=..
 ```
 
-Exit 1 means exceeded (0 for ok, warn, unknown and guard off), so a `set -e` caller must capture the code. Exceeded sets `pipeline:blocked` on issue and PR and records `budget-blocked`. Each such event grants one more full limit: effective limit = limit x (1 + grants). Remove the label to continue, or raise the key.
+By default exit 1 means exceeded (0 for ok, warn, unknown and guard off). A known overage at `gate fix-round` sets `pipeline:blocked` and records `budget-blocked`. Each such event grants one more full limit: effective limit = limit x (1 + grants). Remove the label to continue, or raise the key.
+
+`TALOS_BUDGET_STRICT=1` also checks before each driver dispatch or inline prompt. Missing usage, unfinished attempts and unavailable logging now return exit 1 with `unknown`; they never grant another allowance. `--before-dispatch` allows a new issue with no history. Keep the log enabled, writable and intact: deleted history is indistinguishable from a new checkout. Checks occur between dispatches, not inside a model call or its fallback chain. This is not a provider billing cap.
 
 ### The status line
 
@@ -3070,6 +3085,8 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `spec-unusable issue=<N> pr=<M>` | QA failed or ended `BLOCKED: spec: <why>` on a spec it cannot use (unreadable, no criteria checklist, a refused or missing `Tests:` line, a `(test)`/`(same)` criterion about the test suite or the diff), which is no finding on the PR: no fix round ran; PR and issue are `pipeline:blocked`. It is also the stop for a QA `FAIL` whose `AC<n> FAIL` lines are all `vacuous` (the red commit is the branch's first, so no later commit can turn it red; the driver stops the same way when the lines carry the fallback red tree's `<mb8>+tests` label; a vacuous criterion beside a red-then-green one and no other FAIL is a `guard` line, not a stop), and for a repeated `vacuous` / `head=missing` `FAIL` at an unchanged spec (the first one gets one fix round, to move a test file onto the `Tests:` line). `bash scripts/pipeline-criteria.sh spec-usable <N>` prints the fault. Fix the `**PM spec:**` comment, remove the label and run again. |
 | `fix-round-unchanged-head pr=<M> issue=<N>` | The fix round after a reviewer, security or adversarial finding, a merge conflict or a merge-queue eject (`queue-ejected`) pushed nothing (an eject round whose PR is still ejected at that head ends `ci-still-red` instead, below); PR and issue are `pipeline:blocked`. Read the findings on the PR, fix or answer them, remove the label and run again. |
 | `verdict=block reason=<why>` | `gate fix-round` refused the round (`max-fix-attempts`, `max-total-dispatches`, `budget-exceeded`); PR and issue are `pipeline:blocked`. For one more round after `max-fix-attempts`, see [Retries and attempt counting](#retries-and-attempt-counting). |
+| `budget-unknown` | Strict mode cannot account for prior attempts. Restore logging and check missing usage before retrying. |
+| `budget-exceeded` | Strict mode stopped before dispatch. Review recorded spend and explicitly adjust `limits.tokens_per_issue` before continuing. |
 | `ci-still-red` (`verdict=ask-owner reason=ci-still-red pr=<M> issue=<N>`) | A developer fix round that red CI started (a merge-queue eject, a QA FAIL after the driver's CI wait answered red, or a `docs:done` stamp refused for a red required check) ended `BLOCKED` or pushed nothing while CI is still red at the unchanged head (the PR's `talos:queue` state is still `ejected` there, or `pr-checks-required` still answers `failed:`). PR and issue are `pipeline:blocked`. Read the failed job logs (`pipeline-vcs.sh ci-failure-excerpt <pr\|candidate sha>`), fix the failure, remove the label and run again. A green re-run of the checks is enough after a QA or docs round; a queue ejection clears only with a new commit. |
 | `verdict=ask-owner reason=design-decision stage=<role>` | The role blocked the same file in `limits.same_area_rounds` rounds running; the question is on the PR. Reply there, then run again. |
 | `iterations-exhausted` | The `--max-iterations` cap (default 20) was reached; it counts the passes of the whole command, the ones after a merge included. Run again, with a larger number for a long drain. |

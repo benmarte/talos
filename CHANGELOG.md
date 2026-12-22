@@ -3,6 +3,10 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(queue): refuse a branch sync that would publish a different tree from the tested candidate.
+- fix(review): inline reviews now carry per-attempt receipts. Stale waivers and disabled roles in saved state no longer authorize decisions.
+- feat(runners): send prompts on stdin except for bounded Antigravity text mode. Resolve fallback context independently. Set `TALOS_BUDGET_STRICT=1` to stop before another dispatch when usage is missing or exhausted.
+- feat(events): replay a saved run or dispatch offline with `pipeline-events.sh replay`. Shared dashboard refreshes no longer reparse an unchanged log.
 - fix(dashboard): settings editors lock while saving or moving settings, and keep the draft on failure. Fleet refreshes share a single registry read.
 - fix(providers): GitLab reads all issue and merge request pages. Azure PR queries require a repository and preserve spaces in project and repository names.
 - fix(routing): honor declared issue-stage order, continue past inactive validators, and detect duplicate PRs beyond the display limit.
