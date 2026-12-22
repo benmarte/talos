@@ -3,7 +3,6 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- fix(ui): one file that never answers (a pending macOS privacy prompt, a network volume that went away, a named pipe) no longer hangs the dashboard: after 3 seconds its project is left out of the page and named there, later requests start no other blocked read, and it returns by itself once the file answers; `talos.sh tunnel verify` gets a `page` check that fails, with the restart command, when the dashboard serves no page (#1705).
 - chore(tests): the counts in `tests/fixtures/script-size-allowlist.tsv` are now multiples of 500 with headroom, so an ordinary change no longer edits the list and open PRs do not conflict over it; a PR that would pass a count raises it to the next multiple of 500 (#1704).
 - fix(queue): under `merge.queue: talos` a queued PR that gets `pipeline:blocked` or `pipeline:needs-owner` now leaves the queue with a comment before it is tested or merged, one unreadable `talos:queue` marker leaves out and names only its own PR, and a PR that still times out on its own after two candidate timeouts in a row is ejected like a failed check; `view-pr` on GitLab now prints JSON as on GitHub and Azure, so its labels can be read (#1694).
 

@@ -29,13 +29,11 @@ import urllib.parse
 
 import talos_settings_save
 import talos_ui
-import talos_ui_probe
 from talos_settings_save import Refused, bad
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RECENT = 5
 MAP_TIMEOUT_S = 60
-GIT_TIMEOUT_S = 10  # a local git read: a POST holds the save lock while it runs (#1705)
 # A card whose state was last read longer ago than this is Stale (#1239).
 STALE_DAYS = 7
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -54,8 +52,8 @@ def esc(value):
 def git(directory, *args):
     try:
         done = subprocess.run(["git", "-C", directory] + list(args), stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired):
+                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    except OSError:
         return ""
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 
@@ -95,10 +93,7 @@ def of_entry(slug, entry):
 
 def resolve(scope, entries, slug):
     """The project a page or a save of slug means in this session, or None: the
-    server's own checkout or a registered one, with the file linked to it. None
-    too for a project whose files did not answer: nothing may read them."""
-    if slug in talos_ui_probe.silent():
-        return None
+    server's own checkout or a registered one, with the file linked to it."""
     own, entry = scope.server_project, entries.get(slug)
     if own and slug == own.slug:
         found = own
@@ -145,19 +140,18 @@ def badge(talos_map, slug, entry):
 
 def facts(scope, entries, talos_map, slug):
     entry = entries[slug]
-    silent = slug in talos_ui_probe.silent()  # then the registry's facts alone
-    gone = not silent and not present(entry)
+    gone = not present(entry)
     # The server's own pages honour its PIPELINE_CONFIG; the list shows the
     # registry's file, or the one linked in this session.
     path = scope.links.get(slug) or of_entry(slug, entry).path
-    keys, profile = (None, "") if gone or silent else file_facts(path)
+    keys, profile = (None, "") if gone else file_facts(path)
     return {"slug": slug, "root": text(entry, "root"), "provider": text(entry, "provider"),
-            "missing": gone, "silent": silent, "path": path, "linked": slug in scope.links,
+            "missing": gone, "path": path, "linked": slug in scope.links,
             "config": text(entry, "config"), "keys": keys, "profile": profile,
             "file": text(entry, "file"),
             "line": text(entry, "line"), "active": text(entry, "updated")[:10],
-            "badge": "folder missing" if gone else "no answer" if silent else badge(talos_map, slug, entry),
-            "url": "" if gone or silent else url_of(slug)}
+            "badge": "folder missing" if gone else badge(talos_map, slug, entry),
+            "url": "" if gone else url_of(slug)}
 
 
 def dashboard_url(one):
@@ -183,7 +177,7 @@ def picker(scope, global_path, query, fleet=False):
     rows = []
     for slug in found:
         one = facts(scope, entries, talos_map, slug)
-        detail = [one["provider"] or "-", "files did not answer" if one["silent"] else keys_text(one["keys"])]
+        detail = [one["provider"] or "-", keys_text(one["keys"])]
         if one["profile"]:
             detail.append("profile " + one["profile"])
         detail.append("last active " + (one["active"] or "-"))
@@ -346,8 +340,8 @@ def card_html(one, entry, now):
     if one["profile"]:
         pills.append('<span class="pill soft profile" title="agents.profile in the project file">%s</span>'
                      % esc(one["profile"]))
-    if one["missing"] or one["silent"]:
-        pills.append(badge_html(one["badge"]).strip())
+    if one["missing"]:
+        pills.append(badge_html("folder missing").strip())
     menu = ('<details class="menu"><summary title="more">⋯</summary><small>Removes this project from '
             "Talos's list only: no file and no config is deleted.</small>"
             '<button type="button" data-forget="%s">Remove from list</button></details>' % esc(one["slug"]))
@@ -401,22 +395,18 @@ def needs_html(entries, total):
 def unlinked(global_path, entries):
     """The <TALOS_HOME>/*.pipeline.json files that are no entry's config."""
     home = os.path.dirname(global_path)
-    silent = talos_ui_probe.silent()
-    # A silent project's file stays its own, by its name alone: nothing resolves it.
-    taken = {os.path.abspath(text(e, "config")) if slug in silent else os.path.realpath(text(e, "config"))
-             for slug, e in entries.items() if text(e, "config")}
+    taken = {os.path.realpath(text(e, "config")) for e in entries.values() if text(e, "config")}
     try:
         names = sorted(os.listdir(home))
     except OSError:
         return []
     paths = [os.path.join(home, n) for n in names if n.endswith(".pipeline.json")
              and not n.startswith(".") and n != os.path.basename(global_path)]
-    return [p for p in paths if os.path.isfile(p) and not taken & {os.path.abspath(p), os.path.realpath(p)}]
+    return [p for p in paths if os.path.isfile(p) and os.path.realpath(p) not in taken]
 
 
 def unlinked_html(scope, global_path, entries):
-    targets = [(slug, slug) for slug in sorted(entries)
-               if slug not in talos_ui_probe.silent() and present(entries[slug])]
+    targets = [(slug, slug) for slug in sorted(entries) if present(entries[slug])]
     items = []
     for path in unlinked(global_path, entries):
         linked = ", ".join(slug for slug, file in sorted(scope.links.items()) if file == path)
@@ -544,12 +534,6 @@ def suggestions(global_path, limit=SCAN_LIMIT):
 
 
 def suggestions_html(global_path):
-    """suggestions_list(), or nothing when a folder under home did not answer."""
-    answered, built = talos_ui_probe.call(("suggestions", global_path), lambda step: suggestions_list(global_path))
-    return built if answered else ""
-
-
-def suggestions_list(global_path):
     """The add card's suggestions list (#1298), each row with its own Add
     button. Nothing at all when the scan found none: Browse… and the typed path
     still work, and an empty list would only say "slow disk"."""
@@ -703,12 +687,6 @@ def request_field(raw, name):
     return value
 
 
-def refuse_silent(slug):
-    """A write to a project whose files did not answer says that, not "unknown"."""
-    if slug in talos_ui_probe.silent():
-        talos_settings_save.refuse(409, "no-answer", "%s: its files did not answer" % slug)
-
-
 def save_target(scope, global_path, raw):
     """The project a save writes: the body's "project", else the server's own."""
     try:
@@ -719,8 +697,6 @@ def save_target(scope, global_path, raw):
         if not scope.server_project:
             return None
         slug = scope.server_project.slug
-    if isinstance(slug, str):
-        refuse_silent(slug)
     project = resolve(scope, registry(global_path)[0], slug) if isinstance(slug, str) else None
     if project is None:
         talos_settings_save.refuse(409, "unknown-project", "that project is not in the list, reload")
@@ -728,11 +704,7 @@ def save_target(scope, global_path, raw):
 
 
 def post_add(scope, global_path, raw):
-    path = request_field(raw, "path")
-    # Asked before anything touches it: this request holds the save lock.
-    if os.path.isabs(path) and talos_ui_probe.projects({path: (path, [])}):
-        bad("that folder did not answer")
-    slug = add(global_path, path)
+    slug = add(global_path, request_field(raw, "path"))
     return {"ok": True, "slug": slug, "url": url_of(slug)}
 
 
@@ -755,7 +727,6 @@ def post_profile(scope, global_path, raw):
         talos_settings_save.refuse(400, "bad-request", "not a form request")
     slug = (form.get("project") or [""])[0]
     name = (form.get("profile") or [""])[0].strip()
-    refuse_silent(slug)
     project = resolve(scope, registry(global_path)[0], slug) if slug else None
     if project is None:
         talos_settings_save.refuse(409, "unknown-project", "that project is not in the list, reload")
@@ -768,7 +739,6 @@ def post_link(scope, global_path, raw):
     entries = readable(global_path)
     if path not in unlinked(global_path, entries):  # never an arbitrary path
         bad("not one of the files listed, reload")
-    refuse_silent(slug)
     if slug not in entries or not present(entries[slug]):
         bad("that project cannot be opened, reload")
     scope.links[slug] = path

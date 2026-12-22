@@ -31,7 +31,6 @@ from urllib.parse import quote
 
 import talos_events
 import talos_ui
-import talos_ui_probe
 from talos_judge import (Judge, PASS_VERDICTS, PR_GATES, in_week, is_blocked, is_verdict, parse_stage_timeouts, parse_ts, read_events,
                          read_json, read_snapshot)
 
@@ -182,13 +181,9 @@ def events_log(state, show):
     common dir `state` sits in, which it may not leave. With no `--show` answer
     it is the default."""
     path = (show.get("events.path") or ("talos/events.jsonl",))[0]
-    if path and not os.path.isabs(path):
-        path = "" if os.path.normpath(path).split(os.sep)[0] == os.pardir else os.path.join(os.path.dirname(state), path)
-    # The config's own path is asked each time it is resolved, never remembered:
-    # a config pointed elsewhere brings the project back (#1705).
-    if show and path and not talos_ui_probe.answers(path):
-        raise talos_ui_probe.Silent(path)
-    return path
+    if not path or os.path.isabs(path):
+        return path
+    return "" if os.path.normpath(path).split(os.sep)[0] == os.pardir else os.path.join(os.path.dirname(state), path)
 
 
 def titles_dir():
@@ -204,7 +199,7 @@ def title_of(titles, slug, n):
     key = re.sub(r"[^A-Za-z0-9_-]", "_", slug or "cwd")
     path = os.path.join(titles, "%s.issue.%d" % (key, n))
     try:
-        if talos_ui_probe.answers(path) and os.path.isfile(path) and not os.path.islink(path):
+        if os.path.isfile(path) and not os.path.islink(path):
             with open(path, errors="replace") as f:
                 first = f.read(300).splitlines()[0] if os.path.getsize(path) else ""
             # A GitHub error body that an older reader cached is not a title (#886).
@@ -589,7 +584,7 @@ class Deck:
 
     def __init__(self, home, now, only=None, config_sh=None, next_py=None,
                  roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None, ask=None,
-                 live=True, saved=False, silent=frozenset()):
+                 live=True, saved=False):
         self.home, self.now, self.only, self.scope = home, now, only, scope
         self.saved = saved  # the page written to disk: no form, no control that needs the server (#1440)
         self.live = live  # a served page, whose times /live.js counts on (#1415)
@@ -599,10 +594,7 @@ class Deck:
         else:
             slugs = sorted(entries, key=lambda s: str(entries[s].get("updated") or ""), reverse=True)
         self.slugs, found, self.gone = slugs, [], []
-        self.silent = silent.intersection(slugs)  # their files did not answer (#1705): never read
         for slug in slugs:
-            if slug in self.silent:
-                continue
             root = str((entries.get(slug) or {}).get("root") or "")
             if roots and slug in roots:
                 root = roots[slug]
@@ -612,19 +604,12 @@ class Deck:
                 self.gone.append(slug)
 
         def read(one):
-            try:
-                return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
-                               state=state if only else None, links=links, titles=titles,
-                               env=env_of(one[0]) if env_of else None, ask=ask)
-            except talos_ui_probe.Silent:
-                return one[0]
+            return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
+                           state=state if only else None, links=links, titles=titles,
+                           env=env_of(one[0]) if env_of else None, ask=ask)
         # Each project waits on its own config and role lookups: side by side.
         with ThreadPoolExecutor(max_workers=8) as pool:
-            answered = list(pool.map(read, found))
-        self.projects = [one for one in answered if not isinstance(one, str)]
-        for slug in (one for one in answered if isinstance(one, str)):
-            talos_ui_probe.mark(slug)  # in the request's own thread
-            self.silent |= {slug}
+            self.projects = list(pool.map(read, found))
         self.all_events = [(p, e) for p in self.projects for e in p.events]
         self.all_events.sort(key=lambda pe: str(pe[1].get("ts") or ""))
 
@@ -917,7 +902,7 @@ class Deck:
         else:
             root = ""
             title = '<h1 class="mc-title">Fleet</h1>'
-            line = "%s registered, newest first. %s" % (plural(len(self.projects) + len(self.gone) + len(self.silent), "project"), merge)
+            line = "%s registered, newest first. %s" % (plural(len(self.projects) + len(self.gone), "project"), merge)
             # The Dashboard has no Add a project panel, so its hero links none.
             add = "" if self.saved else '<a class="btn" href="#add" data-action="add-project">Add a project</a>'
         return self.part("hero", '<div><p class="mc-eyebrow">%s · MISSION CONTROL</p>%s<p class="mc-lead">%s</p></div>'
@@ -1252,12 +1237,6 @@ class Deck:
                            '<h3>%s</h3><small>its folder is gone</small></div><span class="mc-state"><i></i>Missing</span></header>'
                            '%s</article>' % (esc(slug), esc(owner), esc(name),
                                              "" if self.saved else "<footer>%s</footer>" % self.forget_menu(slug)))
-        for slug in self.silent:
-            owner, _, name = slug.rpartition("/")
-            cards[slug] = ('<article class="mc-project c-amber" data-project="%s" data-state="no-answer"><header><div>'
-                           '<small>%s</small><h3>%s</h3><small>its files did not answer</small></div>'
-                           '<span class="mc-state"><i></i>No answer</span></header></article>'
-                           % (esc(slug), esc(owner), esc(name)))
         return self.part("projects", self.head("Projects", "newest first · figures are the last 7 days")
                          + '<div class="mc-projects">%s</div>' % (
                              "".join(cards[slug] for slug in self.slugs if slug in cards) or '<p class="mc-empty">No project is registered yet. Add one below.</p>'),
