@@ -169,6 +169,10 @@
 #                           Both verbs check that first. `save` then answers
 #                           `state=unsupported why=submodule`, exit 0, and writes and
 #                           moves nothing; `restore` keeps a ref, why=submodule.
+#   save-covers             Read-only, no output: exit 0 when `save` covers the
+#                           current checkout, 1 when it does not or git could not
+#                           list it. pipeline-agent.sh asks before it leaves a
+#                           stage's work to the run.
 #   restore <issue-number> <developer|docs>
 #                           Put saved work back in the current checkout: the
 #                           branch, its local commits, the rest as uncommitted
@@ -1941,6 +1945,11 @@ case "$verb" in
     _wt_handoff_body "$@"
     ;;
 
+  save-covers)
+    [ "$#" -eq 0 ] || { echo "usage: pipeline-worktree.sh save-covers" >&2; exit 2; }
+    [ "$(_wt_wip_foreign)" = no ]
+    ;;
+
   save | restore)
     case "$#:${1:-}:${2:-}" in
       2:*[!0-9]*:* | 2::*) : ;;
@@ -1981,7 +1990,7 @@ case "$verb" in
     ;;
 
   *)
-    echo "usage: pipeline-worktree.sh <remove <n> | sweep [<open-id>...] | list | create <n> <branch> | tag <n> | checkpoint <n> [--local] [--runner R] [--model M] | handoff <n> | save <n> <developer|docs> | restore <n> <developer|docs> | to-base <n> | commit-docs <pr> -- <file>... | pr-worktree <n> <pr> | free-pr-branch <n> <pr> [--leased] | status>" >&2
+    echo "usage: pipeline-worktree.sh <remove <n> | sweep [<open-id>...] | list | create <n> <branch> | tag <n> | checkpoint <n> [--local] [--runner R] [--model M] | handoff <n> | save <n> <developer|docs> | save-covers | restore <n> <developer|docs> | to-base <n> | commit-docs <pr> -- <file>... | pr-worktree <n> <pr> | free-pr-branch <n> <pr> [--leased] | status>" >&2
     exit 2
     ;;
 esac

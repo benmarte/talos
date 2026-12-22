@@ -248,7 +248,8 @@
 #   reset=<read|unread>` and `pipeline-agent: provider-quota-exhausted
 #   retry_after_s=<s>`; `talos.sh run` turns them into a wait, not a stop. Under
 #   `talos.sh run` a quota end with no other runner that can start makes no
-#   checkpoint: the run saves the work itself (#1681).
+#   checkpoint: the run saves the work itself (#1681). A checkout the save does
+#   not cover (`pipeline-worktree.sh save-covers`) is checkpointed all the same.
 #   agents.stage_timeout_s        (#540) wall-clock bound in seconds (integer
 #                       60-86400) on each runner attempt; unset (the default) =
 #                       no timeout and no behaviour change.
@@ -2951,9 +2952,11 @@ _run_chain() {
       return
     fi
     _reasons="$_reasons $_r:$_why"
-    # #1681: with no runner to take over, `talos.sh run` saves the work itself.
+    # #1681: with no runner to take over, `talos.sh run` saves the work itself,
+    # where its save covers the checkout.
     if [ -z "$_RUN_SAVES" ] || [ "$CLASS_DETAIL" != quota ] \
-      || { [ "$_i" -lt "$_n" ] && _fo_startable "${_cands[@]:$_i}"; }; then
+      || { [ "$_i" -lt "$_n" ] && _fo_startable "${_cands[@]:$_i}"; } \
+      || ! bash "$SCRIPT_DIR/pipeline-worktree.sh" save-covers >/dev/null 2>&1; then
       _fo_checkpoint
     fi
     [ -z "$_nxt" ] || _fo_switch "$_r" "$_nxt" "$_why"
