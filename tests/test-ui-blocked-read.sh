@@ -190,27 +190,73 @@ rm -f "$EVENTS"
 
 # ── AC6: nobody reads the output any more ────────────────────────────────────
 # Each line the server still writes fails on a broken pipe: the exit does not.
+# A save writes such a line after the file, and POST /shutdown one for a
+# ui.stopped it cannot write (a directory stands there).
+save_body() {
+  python3 -I -c 'import hashlib, json, os, sys
+path = sys.argv[1]
+print(json.dumps({"files": [{"file": "global", "path": path,
+    "sha256": hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.exists(path) else "",
+    "changes": [{"op": "set", "key": "agents.roles.qa.stage_timeout_s", "value": 1800}]}]}))' "$GHOME/talos.pipeline.json"
+}
 mkfifo "$SANDBOX/ui.pipe" || exit 1
-for how in limit stop; do
+for how in limit signal shutdown; do
   ( cd "$REPO" && exec bash "$TALOS" ui --no-open --port 0 ) > "$SANDBOX/ui.pipe" 2>&1 &
   SRV_PID=$!
   PIDS="$PIDS $SRV_PID"
   address "$(grep -m1 '^ui=' "$SANDBOX/ui.pipe" | cut -c4-)"  # and the reader goes
+  [ "$how" != limit ] || assert_eq "200" "$(curl -s --max-time 30 --noproxy '*' -o /dev/null -w '%{http_code}' \
+    -b "talos_settings=$TOKEN" -H "Origin: $BASE" --data "$(save_body)" "$BASE/save")" \
+    "AC6 output gone: a save is still answered"
   mkfifo "$EVENTS" || exit 1
   get / > /dev/null &
   REQS=$!
-  if [ "$how" = limit ]; then
-    ends "AC6 output gone: a stuck page still ends the server with an error" 30 1
-  else
-    sleep 1
-    kill -TERM "$SRV_PID"
-    ends "AC6 output gone: a stop still ends the process" 3 0
-  fi
+  [ "$how" = limit ] || sleep 1
+  case "$how" in
+    limit) ends "AC6 output gone: a stuck page still ends the server with an error" 30 1 ;;
+    signal) kill -TERM "$SRV_PID"
+            ends "AC6 output gone: a stop still ends the process" 3 0 ;;
+    shutdown) mkdir "$GHOME/ui.stopped" || exit 1
+              assert_eq "200" "$(curl -s --max-time 10 --noproxy '*' -o /dev/null -w '%{http_code}' \
+                -H "X-Talos-Token: $TOKEN" --data "" "$BASE/shutdown")" "AC6 output gone: POST /shutdown is answered"
+              ends "AC6 output gone and no marker: POST /shutdown still ends the process" 5 0
+              rmdir "$GHOME/ui.stopped" ;;
+  esac
   assert_eq "absent" "$([ -e "$GHOME/ui.json" ] && echo there || echo absent)" "AC6 ($how) and its record is removed"
   release "$EVENTS" || exit 1
   wait $REQS
   rm -f "$EVENTS"
 done
+
+# ── AC6: the main loop itself fails while a page is stuck ────────────────────
+# A `python3` that runs the server with a `select` that fails once the marker is
+# there. 3 s is inside the page's limit: the error itself ends the process.
+mkdir -p "$SANDBOX/broken" || exit 1
+cat > "$SANDBOX/broken/loop.py" <<'PY'
+import os, runpy, selectors, sys
+marker, sys.argv = sys.argv[1], sys.argv[2:]
+real = selectors.DefaultSelector.select
+def select(self, timeout=None):
+    if os.path.exists(marker):
+        raise OSError("broken")
+    return real(self, timeout)
+selectors.DefaultSelector.select = select
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+printf '#!/bin/sh\ncase "$2" in *talos-settings.py) shift; set -- -I "%s" "%s" "$@" ;; esac\nexec "%s" "$@"\n' \
+  "$SANDBOX/broken/loop.py" "$SANDBOX/break-loop" "$(command -v python3)" > "$SANDBOX/broken/python3"
+chmod +x "$SANDBOX/broken/python3" || exit 1
+PATH="$SANDBOX/broken:$PATH" serve
+mkfifo "$EVENTS" || exit 1
+get / > /dev/null &
+REQS=$!
+sleep 1
+: > "$SANDBOX/break-loop"
+ends "AC6 a failed main loop ends the process with an error" 3 1
+assert_eq "absent" "$([ -e "$GHOME/ui.json" ] && echo there || echo absent)" "AC6 and its record is removed"
+release "$EVENTS" || exit 1
+wait $REQS
+rm -f "$EVENTS" "$SANDBOX/break-loop"
 
 # ── AC1: helper calls that do not answer ─────────────────────────────────────
 # A `bash` that waits 3 s while the marker is there stands in for slow resolvers:
