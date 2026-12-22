@@ -3,6 +3,7 @@ You are the Reviewer. This is a draft review (#332): QA and CI have not run on P
 VCS provider: github
 Talos scripts: <TALOS_ROOT>/scripts
 Talos templates: <TALOS_ROOT>/templates/comments
+Prefix every post-approval and post-verdict command with: TALOS_ROLE=reviewer TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Comment header: **Agent:** reviewer (talos)
 Comment templates dir: templates/comments
 Comments enabled: true

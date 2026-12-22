@@ -14596,8 +14596,8 @@ _qa_unverifiable() { if [ "$(cfg qa.unverifiable)" = fail ]; then echo fail; els
 # The prompt publishes one atomic receipt per judging role and PR. A `run`
 # carries its original ID and SHA through the runner: a superseding dispatch,
 # a different checkout with no receipt, or a stripped runner environment must
-# never silently turn the call into a manual approval. Inline prompts have no
-# runner ID. Only a standalone call with no dispatch may use the live head.
+# never silently turn the call into a manual approval. Inline prompts supply
+# the same pair. Only a standalone call with no dispatch may use the live head.
 _vcs_judgment() {
   local _pr="$1" _role="$2" _sd _path _record _pattern
   _judged_start=""; _judged_sha=""
@@ -14612,12 +14612,12 @@ _vcs_judgment() {
   if [ -z "$_sd" ] || { [ ! -e "$_path" ] && [ ! -L "$_path" ]; }; then
     [ -z "${TALOS_ROLE:-}${TALOS_RUN_STARTED:-}${TALOS_DISPATCH_ID:-}${TALOS_DISPATCH_SHA:-}${TALOS_PR:-}" ] && return 0
   elif [ ! -L "$_sd/stage-start" ] && [ -f "$_path" ] && [ ! -L "$_path" ] && _record="$(cat "$_path")"; then
-    _pattern='^([0-9]+) ([0-9a-f]{40}) ([0-9-]{1,80})$'
+    _pattern='^([0-9]+) ([0-9a-f]{40}) ([0-9][0-9-]{0,79})$'
     if [[ "$_record" =~ $_pattern ]]; then
       _judged_start="${BASH_REMATCH[1]}"
       _judged_sha="${BASH_REMATCH[2]}"
-      if [ "${BASH_REMATCH[3]}" = "${TALOS_DISPATCH_ID:--}" ] \
-        && { [ -z "${TALOS_DISPATCH_ID:-}${TALOS_DISPATCH_SHA:-}" ] || [ "${TALOS_DISPATCH_SHA:-}" = "$_judged_sha" ]; }; then
+      if [ "${BASH_REMATCH[3]}" = "${TALOS_DISPATCH_ID:-}" ] \
+        && [ "${TALOS_DISPATCH_SHA:-}" = "$_judged_sha" ]; then
         return 0
       fi
     fi

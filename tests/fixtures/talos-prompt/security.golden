@@ -3,6 +3,7 @@ You are the Security Analyst. QA passed PR #77 for issue #468.
 VCS provider: github
 Talos scripts: <TALOS_ROOT>/scripts
 Talos templates: <TALOS_ROOT>/templates/comments
+Prefix every post-approval and post-verdict command with: TALOS_ROLE=security TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Comment header: **Agent:** security (talos)
 Comment templates dir: templates/comments
 Comments enabled: true

@@ -4,6 +4,7 @@ You are the Reviewer, re-stamping PR #77 for issue #468. A developer fix round m
 VCS provider: github
 Talos scripts: <TALOS_ROOT>/scripts
 Talos templates: <SANDBOX>/templates/comments
+Prefix every post-approval and post-verdict command with: TALOS_ROLE=reviewer TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Comment header: **Agent:** reviewer (talos) — re-stamp
 Comment templates dir: templates/comments
 Comments enabled: true

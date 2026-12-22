@@ -203,13 +203,14 @@ TALOS_ROLE= approve
 assert_eq "1" "$(notes)" "AC7 an empty TALOS_ROLE counts as no stage"
 rm -f "$LOG"; : > "$GH_LOG"
 mkdir -p .git/talos/stage-start
-printf '%s %s -\n' "$(date +%s)" "$STUB_SHA" > .git/talos/stage-start/qa-pr9
-TALOS_ROLE=qa approve; RC=$?
+printf '%s %s 42\n' "$(date +%s)" "$STUB_SHA" > .git/talos/stage-start/qa-pr9
+TALOS_DISPATCH_ID=42 TALOS_DISPATCH_SHA="$STUB_SHA" TALOS_ROLE=qa approve; RC=$?
 assert_eq "0" "$RC" "AC7 post-approval still succeeds in a stage session"
 assert_eq "0" "$(notes)" "AC7 TALOS_ROLE set: none appended"
 assert_eq "$GH_PLAIN" "$(wc -l < "$GH_LOG" | tr -d ' ')" "AC7 the note costs no provider read"
 rm -f "$LOG"
-TALOS_RUN_STARTED=2026-10-18T00:00:00Z approve
+TALOS_DISPATCH_ID=42 TALOS_DISPATCH_SHA="$STUB_SHA" TALOS_RUN_STARTED=2026-10-18T00:00:00Z approve
+rm -f .git/talos/stage-start/qa-pr9
 assert_eq "0" "$(notes)" "AC7 TALOS_RUN_STARTED set: none appended"
 rm -f "$LOG"
 printf '[]' > "$CSTORE"

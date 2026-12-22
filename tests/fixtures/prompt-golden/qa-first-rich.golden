@@ -5,6 +5,7 @@ PR: 77
 VCS provider: github
 Talos scripts: <TALOS_ROOT>/scripts
 Talos templates: <TALOS_ROOT>/templates/comments
+Prefix every post-approval and post-verdict command with: TALOS_ROLE=qa TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Issue number: 468
 Worktree path: your working directory (git rev-parse --show-toplevel)
 Comment header: **Agent:** qa (talos)

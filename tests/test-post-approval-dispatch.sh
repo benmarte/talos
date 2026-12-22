@@ -18,7 +18,11 @@ printf 'printf %s > "$d/pr-head.12"\n' "$B" > "$STUB_DIR/hook.diff-pr"
 render() {
   local role="$1"; shift
   OUT="$(bash "$RUN" prompt "$role" --issue 9 --pr 12 "$@" 2>"$ERR")"; RC=$?
-  case "$OUT" in prompt_file=*) rm -f "${OUT#prompt_file=}" ;; esac
+  case "$OUT" in
+    prompt_file=*)
+      PIN="$(sed -n 's/^Prefix every post-approval and post-verdict command with: //p' "${OUT#prompt_file=}")"
+      rm -f "${OUT#prompt_file=}" ;;
+  esac
 }
 render reviewer --embed-change
 assert_eq '1:stop reason=head-moved' "$RC:$OUT" 'a change while reading the diff cancels dispatch'
@@ -67,11 +71,17 @@ unset TALOS_DISPATCH_ID TALOS_DISPATCH_SHA TALOS_ROLE TALOS_PR
 STUB_PR_HEAD_SHA="$B" post post-approval 12 reviewer
 refused 'stripping runner identity does not turn a dispatch into a manual post'
 
-# Inline QA uses its own receipt, even without a runner ID. Both outcomes are
+# Inline QA carries its own receipt in the rendered command. Both outcomes are
 # tied to the same input, and failures must not block a newer PR or issue.
 printf '%s' "$A" > "$STUB_DIR/pr-head.12"
 render qa
 assert_eq 0 "$RC" 'inline QA renders without a driver'
+assert_contains "$PIN" "TALOS_DISPATCH_SHA=$A" 'inline QA gets the revision it saw'
+first="$PIN"
+STUB_PR_HEAD_SHA="$A" post post-approval 12 qa
+refused 'missing inline identity at the current revision'
+read -r role_arg id_arg sha_arg <<< "$PIN"
+export "$role_arg" "$id_arg" "$sha_arg"
 STUB_PR_HEAD_SHA="$B" post post-verdict 12 qa --fail
 refused 'stale QA failure'
 STUB_PR_HEAD_SHA="$B" post post-approval 12 qa
@@ -81,4 +91,20 @@ refused 'known stage missing a receipt'
 STUB_PR_HEAD_SHA="$A" post post-verdict 12 qa --fail
 assert_eq 0 "$RC" 'unchanged inline QA verdict succeeds' "$OUT"
 assert_contains "$(cat "$STUB_COMMENT_STORE")" "talos:qa-verdict sha=$A digest=" 'verdict digest belongs to A'
+unset TALOS_ROLE TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
+printf '[]' > "$STUB_COMMENT_STORE"
+printf '%s' "$B" > "$STUB_DIR/pr-head.12"
+render qa
+read -r role_arg id_arg sha_arg <<< "$PIN"
+export "$role_arg" "$id_arg" "$sha_arg"
+STUB_PR_HEAD_SHA="$B" post post-approval 12 qa
+assert_eq 0 "$RC" 'newer inline QA can finish first' "$OUT"
+assert_contains "$(cat "$STUB_COMMENT_STORE")" "talos:approval sha=$B role=qa" 'newer QA stamps only B'
+printf '[]' > "$STUB_COMMENT_STORE"
+read -r role_arg id_arg sha_arg <<< "$first"
+export "$role_arg" "$id_arg" "$sha_arg"
+STUB_PR_HEAD_SHA="$B" post post-verdict 12 qa --fail
+refused 'late inline QA failure cannot replace newer approval'
+STUB_PR_HEAD_SHA="$A" post post-approval 12 qa
+refused 'superseded inline receipt stays stale even when the branch returns to A'
 finish

@@ -82,7 +82,7 @@ render() {
 }
 # body: the rendered text (the file is removed once read), with the random
 # token of the prior summary's delimiter lines (#1178) made symbolic.
-body() { sed -E 's/(BEGIN|END)_DATA_[A-Za-z0-9]{16,}/\1_DATA_<TOKEN>/g' "$PF"; }
+body() { sed -E 's/(BEGIN|END)_DATA_[A-Za-z0-9]{16,}/\1_DATA_<TOKEN>/g; s/ TALOS_DISPATCH_ID=[0-9-]+ / TALOS_DISPATCH_ID=<ID> /' "$PF"; }
 drop() { [ -z "$PF" ] || rm -f "${PF:?}"; PF=""; }
 
 # The golden cases: NAME | config (default|rich) | args.

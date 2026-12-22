@@ -2109,7 +2109,7 @@ By default every PR gets every enabled review role. `roles.required_when.<role>`
 
 ### Approvals bound to the head SHA
 
-Under `talos.sh run`, QA, reviewer, security and adversarial judgments are bound to the revision at dispatch, before verification and diff reads. If the PR moves, re-run the stage on its new head. A missing or superseded dispatch receipt cannot authorize a driver approval. Standalone manual posts do not prove what a human reviewed; do not overlap inline reviews of the same PR and role.
+QA, reviewer, security and adversarial judgments are bound to the revision at dispatch, before verification and diff reads. `talos.sh run` supplies the dispatch identity to the runner. For an inline prompt, prefix `post-approval` and `post-verdict` with the assignments printed in that prompt. A later dispatch of the same role on the same PR supersedes the earlier one, even if the branch returns to the earlier commit. A missing or superseded receipt cannot authorize a dispatched post. Re-run on the current head instead. Standalone manual posts without a dispatch do not prove what a human reviewed.
 
 An approval is a PR comment ending in `<!-- talos:approval sha=<40-hex head SHA> role=<role> -->` plus the role's label. `pipeline-vcs.sh post-approval <pr> <role> --body-file f [--issue n]` (`github`, `github-api` and `azure`) reads the head SHA itself, posts, labels and self-checks (`stamp ok`, or `stamp FAILED` and exit 1); it runs on `gitlab` too. `--body-file` is required for `reviewer` and `security` and optional for the other roles.
 

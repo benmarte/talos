@@ -6452,7 +6452,7 @@ _talos_ci_excerpt() {
 #        [--qa-run-rc N] [--ci-sha SHA]
 _talos_prompt() {
   local _role="${1:-}" _issue="" _pr="" _shape=first _draft=0 _spec=pm _prior="" _title="" _body="" _ci="" _docs="" _rs="" _pre="" _wt="" _embed=0 _drv=0 _qrc="" _csha=""
-  local _f _h _tpl _base _td _OBS_CTX="" _judge_sha=""
+  local _f _h _tpl _base _td _OBS_CTX="" _judge_sha="" _inline_id="" _pin=""
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) : ;; *) _talos_stop unknown-role 2 ;; esac
   while [ "$#" -gt 0 ]; do
@@ -6516,6 +6516,8 @@ _talos_prompt() {
         _talos_pr_head "$_pr" sha
         _judge_sha="$_OUT"
         export TALOS_DISPATCH_SHA="$_judge_sha"
+        _inline_id="$$-$RANDOM-$RANDOM"
+        _pin=$'\n'"Prefix every post-approval and post-verdict command with: TALOS_ROLE=$_role TALOS_DISPATCH_ID=$_inline_id TALOS_DISPATCH_SHA=$_judge_sha"
       fi ;;
   esac
   _PROMPT_VALS="$_CFG_CACHE_DIR/prompt.vals"
@@ -6535,7 +6537,7 @@ _talos_prompt() {
   _td="$(cfg comments.templates_dir)"
   { [ -n "$_td" ] && [ -d "$_td" ] && _td="$(cd "$_td" && pwd)"; } || _td="$(cd "$SCRIPT_DIR/../templates/comments" 2> /dev/null && pwd)" || _td="$SCRIPT_DIR/../templates/comments"
   _talos_pv TEMPLATES_DIR "$_td"
-  _talos_pv INSTALL_LINES "Talos scripts: $SCRIPT_DIR"$'\n'"Talos templates: $_td"
+  _talos_pv INSTALL_LINES "Talos scripts: $SCRIPT_DIR"$'\n'"Talos templates: $_td$_pin"
   _h="$(cfg comments.header)"
   _h="${_h//\{role\}/$_role}"
   [ "$_shape" != restamp ] || _h="$_h — re-stamp"
@@ -6572,7 +6574,7 @@ _talos_prompt() {
 }
 
 # Publish the start time (#661) and input revision together across worktrees.
-# A runner must also present its own dispatch ID; a replacement is not its pin.
+# Both inline and driver posts must present their original ID and SHA.
 _talos_judge_start() {
   local _dir _tmp _path _now
   _dir="$(_talos_state_dir)" || return 1
@@ -6580,7 +6582,7 @@ _talos_judge_start() {
   _path="$_dir/$_role-pr$_pr"
   [ ! -L "$_dir" ] && mkdir -p "$_dir" && [ ! -d "$_path" ] || return 1
   _now="$(date +%s)" && _tmp="$(mktemp "$_dir/.start.XXXXXX")" || return 1
-  printf '%s %s %s\n' "$_now" "$_judge_sha" "${TALOS_DISPATCH_ID:--}" > "$_tmp" \
+  printf '%s %s %s\n' "$_now" "$_judge_sha" "$TALOS_DISPATCH_ID" > "$_tmp" \
     && mv -f "$_tmp" "$_path" || { rm -f "$_tmp"; return 1; }
 }
 
@@ -6947,6 +6949,8 @@ _talos_prompt_finish() {
     [ -L "$_r/.talos" ] || { rm -f "$_v" 2>/dev/null; [ ! -e "$_v" ] && [ ! -L "$_v" ]; } \
       || { rm -f "${_pf:?}"; _talos_stop scratch-unavailable; }
   fi
+  # Set this after inline observer startup; an inherited ID means driver-owned.
+  [ -z "$_inline_id" ] || export TALOS_DISPATCH_ID="$_inline_id"
   if [ -n "$_judge_sha" ] && ! _talos_judge_start; then
     rm -f "${_pf:?}"
     _talos_stop scratch-unavailable
