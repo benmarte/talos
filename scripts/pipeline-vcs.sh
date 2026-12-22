@@ -11789,7 +11789,10 @@ print(json.dumps(d))
       current_tags="$(az boards work-item show --id "$n" $ORG_ARG \
         --query fields.\"System.Tags\" -o tsv 2>/dev/null)" \
         || { echo "pipeline-vcs: azure label-issue: could not read the tags of work item #$n; no tag changed" >&2; return 1; }
-      python3 -I - "$n" "$current_tags" "$ADD_LABELS" "$REMOVE_LABELS" \
+      local _add_words _rem_words
+      _add_words="$(_vcs_label_words "$ADD_LABELS")" && _rem_words="$(_vcs_label_words "$REMOVE_LABELS")" \
+        || { echo "pipeline-vcs: azure label-issue: could not split the labels of work item #$n; no tag changed" >&2; return 1; }
+      python3 -I - "$n" "$current_tags" "$_add_words" "$_rem_words" \
         "$DRY_RUN" "$base_org" <<'PYEOF'
 import json, os, subprocess, sys, tempfile
 n, cur, add_s, rem_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -13685,9 +13688,11 @@ sys.exit(4 if len(raw) > int(sys.argv[2]) else 0)
 # (TALOS_ROLE, which pipeline-agent.sh exports to every one) label-issue and
 # label-pr refuse the three design labels and the comment verbs refuse text with
 # a `<!-- talos:design` marker, wherever it sits and however it is escaped: in
-# this script only the orchestrator's design-sync writes them. It guards these
-# verbs and nothing else: a stage that reaches the provider another way (its own
-# CLI or token) is outside it. With `none` there is no gate and no guard.
+# this script only the orchestrator's design-sync writes them. GitLab runs the
+# quick actions in a posted text, so there a comment, spec or body with one that
+# sets or removes a design label is refused too. It guards these verbs and
+# nothing else: a stage that reaches the provider another way (its own CLI or
+# token) is outside it. With `none` there is no gate and no guard.
 # _vcs_stage_guard_on: is the guard on? Yes for every value but `none`: an
 # invalid one, or none at all because the config file named is not there, keeps it
 # on (so it asks pipeline-config.sh, not cfg, which answers with the default then).
@@ -13695,14 +13700,30 @@ sys.exit(4 if len(raw) > int(sys.argv[2]) else 0)
 _vcs_stage_guard_on() {
   [ -n "${TALOS_ROLE:-}" ] && [ "$(bash "$SCRIPT_DIR/pipeline-config.sh" design.approval 2>/dev/null)" != none ]
 }
+# _vcs_label_words <label argument>: its words, one a line, split at any white
+# space. The azure label-issue adapter and the stage guard both split with it, so
+# the guard reads every word the adapter writes.
+_vcs_label_words() {
+  python3 -I -c 'import os, sys; sys.stdout.buffer.write(os.fsencode("\n".join(sys.argv[1].split())))' "$1"
+}
 # _vcs_stage_guard_label <label argument>: does it name a design label? Whole
-# names, without case. A GitHub label is the argument as it is; GitLab splits one
-# at commas, and an Azure tag list at semicolons, commas and spaces.
+# names, without case. A GitHub label is the argument as it is. glab reads one as
+# CSV and GitLab splits each field at commas; an Azure tag list is split into
+# words, and by the service at semicolons and commas. A split that fails refuses.
 _vcs_stage_guard_label() {
   local _gl="$1" _g
   case "$PROVIDER" in
-    gitlab) _gl="$(printf '%s' "$_gl" | tr ',' '\n')" ;;
-    azure) _gl="$(printf '%s' "$_gl" | tr ',; \t' '\n\n\n\n')" ;;
+    gitlab) _gl="$(python3 -I -c '
+import csv, io, sys
+fields = [sys.argv[1]]
+try:
+    fields += [f for row in csv.reader(io.StringIO(sys.argv[1], newline="")) for f in row]
+except csv.Error:
+    pass  # glab sets nothing from such an argument
+print("\n".join(t for f in fields for t in f.split(",")))' "$_gl")" || return 0 ;;
+    azure)
+      _gl="$(_vcs_label_words "$_gl")" || return 0
+      _gl="$(tr ',;' '\n\n' <<< "$_gl")" ;;
   esac
   while IFS= read -r _g || [ -n "$_g" ]; do
     _g="${_g#"${_g%%[![:space:]]*}"}"; _g="${_g%"${_g##*[![:space:]]}"}"
@@ -13712,22 +13733,41 @@ _vcs_stage_guard_label() {
   done <<< "$_gl"
   return 1
 }
-# _vcs_stage_guard_text <text>...: exit 1, nothing posted, when one carries a marker.
+# _vcs_stage_guard_text <marker|""> <text>...: exit 1, nothing posted, when a text
+# carries a marker (not looked for with "": a spec posted again may quote one) or,
+# on GitLab, a quick action that sets or removes a design label.
 _TALOS_SPEC_BODY=""
 _vcs_stage_guard_text() {
+  local _gm="$1" _gq="" _grc=0
+  shift
+  [ "$PROVIDER" != gitlab ] || _gq=1
   # Exit 0 only for text checked and clean: a check that cannot run refuses too.
-  # The text is read as a provider may hand it back: entities unescaped, and
-  # once more with every tag taken out (Azure DevOps stores HTML).
-  if ! printf '%s\n' "$@" | python3 -I -c '
+  # A marker is read as a provider may hand it back: entities unescaped, and
+  # once more with every tag taken out (Azure DevOps stores HTML). A quick action
+  # is a line of the text as it is; `/relabel`, and `/unlabel` with no name, take
+  # every label off, and a label may be named by its number.
+  printf '%s\n' "$@" | python3 -I -c '
 import html, re, sys
-t = sys.stdin.buffer.read().decode("utf-8", "replace")
-for _ in range(3):
-    t = html.unescape(t)
-mark = re.compile(r"<!--\s*talos:design")
-sys.exit(1 if mark.search(t) or mark.search(re.sub(r"<(?!!--)[^<>]*>", "", t)) else 0)'; then
-    echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text carries a \`<!-- talos:design\` marker, which only the orchestrator writes, or could not be checked; nothing posted. To quote one, leave the \`<!--\` out." >&2
-    exit 1
-  fi
+raw = t = sys.stdin.buffer.read().decode("utf-8", "replace")
+if sys.argv[1]:
+    for _ in range(3):
+        t = html.unescape(t)
+    mark = re.compile(r"<!--\s*talos:design")
+    if mark.search(t) or mark.search(re.sub(r"<(?!!--)[^<>]*>", "", t)):
+        sys.exit(1)
+if sys.argv[2]:
+    name = re.compile(r"(?<![\w:-])design:(?:review|approved|changes)(?![\w:-])|~\d+(?![\w:-])", re.I)
+    start = r"(?:\A|(?<=[\r\n]))[^\S\r\n]*/(labels?|unlabel|remove_label|relabel)(?!\w)"
+    for m in re.finditer(start, raw, re.I):
+        command, args = m.group(1).lower(), raw[m.end():].split("\n", 1)[0]
+        if command == "relabel" or name.search(args) or command in ("unlabel", "remove_label") and not args.strip():
+            sys.exit(3)' "$_gm" "$_gq" || _grc=$?
+  case "$_grc" in
+    0) return 0 ;;
+    3) echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text holds a GitLab quick action that sets or removes a design label (\`/relabel\` and a bare \`/unlabel\` remove every one); nothing posted. To quote one, do not start a line with it." >&2 ;;
+    *) echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text carries a \`<!-- talos:design\` marker, which only the orchestrator writes, or could not be checked; nothing posted. To quote one, leave the \`<!--\` out." >&2 ;;
+  esac
+  exit 1
 }
 
 # post-threat-model <n> --body-file <path|-> (#1089): the threat stage sends only
@@ -14059,6 +14099,7 @@ fi
 # The bodies are final here: `--body-file` was read above.
 case "$VERB" in
   label-issue|label-pr|upsert-pr-comment|comment-issue|comment-pr|close-issue|approve-pr|mark-needs-owner) _sg_on=1 ;;
+  create-issue|create-pr|edit-pr-body) _sg_on=""; [ "$PROVIDER" != gitlab ] || _sg_on=1 ;;  # quick actions only
   *) _sg_on="" ;;
 esac
 if [ -n "$_sg_on" ] && _vcs_stage_guard_on; then
@@ -14077,9 +14118,20 @@ if [ -n "$_sg_on" ] && _vcs_stage_guard_on; then
           echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the talos:${ARGS[1]} comment is not a stage's to write; nothing posted." >&2
           exit 1 ;;
       esac
-      _vcs_stage_guard_text "$(cat "${ARGS[2]}")" ;;
+      _vcs_stage_guard_text marker "$(cat "${ARGS[2]}")" ;;
     comment-issue|comment-pr|close-issue|approve-pr|mark-needs-owner)
-      [ -n "$_TALOS_SPEC_BODY" ] || _vcs_stage_guard_text ${ARGS[@]+"${ARGS[@]}"} ;;
+      _sg_a=marker; [ -z "$_TALOS_SPEC_BODY" ] || _sg_a=""
+      _vcs_stage_guard_text "$_sg_a" ${ARGS[@]+"${ARGS[@]}"}
+      unset _sg_a ;;
+    edit-pr-body)
+      _vcs_stage_guard_text "" "${ARGS[1]-}" ;;
+    create-issue|create-pr)
+      _sg_a=1; [ "$VERB" = create-issue ] || _sg_a=2
+      # A body that is no plain file (a pipe) could not be read here and again below.
+      { [ -f "${ARGS[$_sg_a]-}" ] && _sg_a="$(cat "${ARGS[$_sg_a]}")"; } \
+        || { echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the body file could not be checked; nothing created." >&2; exit 1; }
+      _vcs_stage_guard_text "" "$_sg_a"
+      unset _sg_a ;;
   esac
   # With no PM spec comment the designer posts the spec and its section itself
   # (agents/designer.md): the section is held to post-design's rules.

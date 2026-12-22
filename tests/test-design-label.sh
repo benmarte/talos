@@ -238,7 +238,7 @@ assert_eq "0:stop action=wait reason=design-review issue=22" "$RC:$(printf '%s\n
 # the design wait after the draft wait, and the draft step is still done
 printf '[{"n": 30, "issue": 24, "stage": "ready"}]' > "$FH/collect-prs.json"
 run_talos --max-iterations 1
-assert_eq "yes" "$(grep -q '^pr ready 30' "$FH/calls.log" && echo yes || echo no)" "AC52 a design wait does not replace another PR's draft wait: the run does the draft step"
+assert_eq_ctx "1" "$(grep -c '^agent qa issue=24$' "$FH/agent/journal")" "AC52 a design wait does not replace another PR's draft wait: the run does the draft step" "$OUT$(cat "$ERR")"
 rm -f "$FH/collect-prs.json"
 labels 23
 

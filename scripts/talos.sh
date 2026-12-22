@@ -10251,8 +10251,13 @@ for ent in data.values():
             *) _talos_stop state-unavailable ;;
           esac
         done
-        # Of several waiting designs the run names the one `next` did, the lowest (#1660).
-        case "$_first:$_act" in "action=wait reason=design-review "*":action=wait reason=design-review "*) _act="$_first" ;; esac
+        # A design wait met on the way never replaces the wait of another issue's
+        # PR, whose draft step is still to do; of several waiting designs the run
+        # names the one `next` did, the lowest (#1660).
+        case "$_first:$_act" in
+          "action=wait reason=design-review "*":action=wait reason=design-review "* | \
+          "action=wait reason="*" pr="*":action=wait reason=design-review "*) _act="$_first" ;;
+        esac
         case "$_act" in
           "action=wait reason="*)
             # The draft-window continuation (#516): only the key-carrying shape
