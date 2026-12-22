@@ -220,11 +220,14 @@ expect "" "$WAIT" "AC52 with nothing else to start the answer names the waiting 
 thread 21 x "$(spec b)" x "$(review "$B")"
 labels 21 pipeline:dev design:review
 expect "" "action=wait reason=design-review issue=21" "AC52 of two waiting issues the lower one is named"; keep
+cfg
+use_agent_stub
+labels 23
+run_talos --max-iterations 2; keep
+assert_eq "0:stop action=wait reason=design-review issue=21" "$RC:$(printf '%s\n' "$OUT" | grep '^stop ')" "AC52 and a run ends on that one too"
 labels 21
 labels 23 pipeline:ready
 thread 23
-cfg
-use_agent_stub
 printf 'NEEDS_MORE_INFO: which login?\n' > "$FH/agent/message.validator"
 run_talos --max-iterations 2; keep
 assert_eq "agent validator issue=23" "$(journal)" "AC52 a run works the ready issue while the design waits"

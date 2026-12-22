@@ -9937,7 +9937,7 @@ _talos_run_base_absent() {
 # pass cap; an untargeted drained-queue wait first works the in-flight issues
 # (#519), and an untargeted merge is followed by the next pass (#601).
 _talos_run_loop() {
-  local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue
+  local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue _first
   local _fresh=1 _stopf _pm _pm_out _co _w _head _pq_cd _pq_file _pq_s
   # run --stop (#601): only the request, no pass. run --stop --now (#1134, from
   # #1139): this checkout's run, ended at once (_talos_run_stop_now).
@@ -10231,6 +10231,7 @@ for ent in data.values():
         # `gate merge` branch, there is no second (swallowing) one (#519
         # review, finding 4). An empty or drained list ends the run on the
         # last wait, clean; the ready queue is never re-walked.
+        _first="$_act"
         while [ -n "$_inflight_list" ]; do
           _next_issue="${_inflight_list%% *}"
           _inflight_list="${_inflight_list#* }"
@@ -10250,6 +10251,8 @@ for ent in data.values():
             *) _talos_stop state-unavailable ;;
           esac
         done
+        # Of several waiting designs the run names the one `next` did, the lowest (#1660).
+        case "$_first:$_act" in "action=wait reason=design-review "*":action=wait reason=design-review "*) _act="$_first" ;; esac
         case "$_act" in
           "action=wait reason="*)
             # The draft-window continuation (#516): only the key-carrying shape
