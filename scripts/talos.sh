@@ -301,7 +301,7 @@
 #         isolated from); queue_batch_timeout at a candidate-timeout under a
 #         derived limit (--sha, --duration-s the limit in force, --batch-size),
 #         so the next derived limit is that limit times the factor (#1478).
-# queue-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable trust-unverified queue-state-unverified no-candidate candidate-unverified candidate-timeout checks-unverified base-moved head-moved head-changed merge-failed merge-record-failed cleanup-failed post-merge-failed checks-read-failed queue-busy ready-pr-failed pr-run-cancel-failed precheck-timeout precheck-base-red queue-comment-failed
+# queue-reasons: usage scripts-missing python-missing scratch-unavailable config-unreadable trust-unverified queue-state-unverified no-candidate candidate-unverified candidate-timeout checks-unverified base-moved head-moved head-changed merge-failed cleanup-failed post-merge-failed checks-read-failed queue-busy ready-pr-failed pr-run-cancel-failed precheck-timeout precheck-base-red queue-comment-failed
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         trust-unverified (exit 2 for usage; else 1), and queue list's
 #         queue-state-unverified
@@ -324,11 +324,8 @@
 #         `checkout=` (the merge and the heal) is `pipeline-worktree.sh to-base
 #         <issue>`, run before the worktree removal: a checkout left on the merged
 #         issue's branch goes back to the base branch and is fast-forwarded, never
-#         forced; `failed` adds `warn reason=checkout-return-failed`. --record
-#         (#1696, `run` at its start) acts on the merge record of <pr> alone (see
-#         `run`): to-base there keeps a branch whose tip is neither on a remote
-#         nor the recorded head.
-# post-merge-reasons: branch-left comments-unreadable trust-unverified comment-failed close-failed close-label-failed issue-state-unverified closing-unverified board-failed checkout-return-failed worktree-remove-failed notify-failed spend-upsert-failed siblings-unlisted lease-release-failed lease-unavailable issue-unread pr-unread batch-members-unreadable value-truncated
+#         forced; `failed` adds `warn reason=checkout-return-failed`.
+# post-merge-reasons: branch-left comments-unreadable trust-unverified comment-failed close-failed close-label-failed issue-state-unverified closing-unverified board-failed checkout-return-failed worktree-remove-failed notify-failed spend-upsert-failed siblings-unlisted lease-release-failed value-truncated
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #   warn: all the others
 # sweep-reasons: issues-unlisted assignees-unlisted prs-unlisted find-pr-unverified find-pr-failed worktree-sweep-failed epic-close-failed epic-label-failed epic-comment-failed epic-acceptance-unsupported unblock-failed notify-failed
@@ -807,22 +804,6 @@
 #         queue or wait-retry wait) and ends with `stop reason=stop-requested`
 #         (exit 0), so the stage that was running finishes first. A run started
 #         later ignores it, and no run deletes it (#1696).
-#         Just before each `merge-pr` (here and in `queue run`) a merge record is
-#         written, `<git common dir>/talos/merging/pr-<pr>`: `<pr> <issue>
-#         <head> <pid> [<batch member>...]`. When it cannot be written nothing is
-#         merged (`stop reason=merge-record-failed`, exit 1; in the queue `block
-#         reason=merge-record-failed`). `post-merge` removes it only when every
-#         required step of the issue and its batch members is known to be done, so
-#         a failed, unread or killed step keeps it, as a failed `merge-pr` does.
-#         Once at its start (not again after the exec of a merge) a run finishes
-#         what the leftover records name (`post-merge <pr> <issue> --record`), with
-#         --issue only those naming that issue, and touches nothing without a record:
-#         a record of a live run, or of an issue another run holds the lease of,
-#         is left alone; a PR merged at the recorded head gets the post-merge
-#         items not done yet (`heal=<n> pr=<m>`), one open at that head keeps its record, one
-#         closed or at another head loses it; an issue labelled `pipeline:ready`
-#         is not closed, commented on or moved; an unreadable PR, issue or
-#         comment list changes nothing, with a `warn`, and keeps the record.
 #         `run --lane auto|<dir>` (#1217) first claims a lane home: `auto` takes
 #         the first free directory (sorted path) marked `.talos-lane-home` under
 #         `run.lanes_dir` (default: the parent of the repo top-level), plus the
@@ -889,15 +870,15 @@
 #         message as `findings.<pr>.<role>`, both in the run's scratch; that
 #         role's next APPROVED, CLEAR, CHANGES or FINDINGS (no RESTAMP_*) calls
 #         `pipeline-hooks.sh finding_outcome` with them, one event per finding.
-#         stdout carries `merged=pr=<M>`, `heal=`, `warn` lines and the end line; a
+#         stdout carries `merged=pr=<M>`, `warn` lines and the end line; a
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed merge-record-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
-#         merge-failed merge-record-failed provider-failed config-mutated
-#         worktree-unavailable config-base-unfetchable config-base-mismatch (#1219: before any stage)
+#         merge-failed provider-failed config-mutated worktree-unavailable
+#         config-base-unfetchable config-base-mismatch (#1219: before any stage)
 #         identity-refused (#1592: `fix=issues.assignee`, before any stage) (exit 1; 2 for usage),
 #         `stop action=wait reason=identity-unavailable retry_after_s=60` (#1605: a failed
 #         current-user lookup under issues.assignee self, before any stage; exit 0),
@@ -1192,8 +1173,6 @@ _talos_help_text() {
                                      reason=no-docs-delta (stamped)
   post-merge <pr> <issue> [--ci-runs <n>] [--heal]
                                      what follows a merge, in order, once
-  post-merge <pr> <issue> --record   the same for a leftover merge record of <pr>,
-                                     as `run` does at its start
   post-merge <pr> <issue> --handoff [--details-file F]
                                      the human-merge hand-off comment and relay
   sweep [<issue-id>...]              Step 1: heal merged-but-open issues,
@@ -2498,17 +2477,15 @@ _talos_gate_recover_stamps() {
 }
 
 # _talos_batch_members <lead> (#834): _MEMBERS is the lead's batch members, space-
-# separated (empty for none). Only a provider without the verb behaves as
-# unbatched; any other failure (3, a rate limit's 7, #1696) returns 1, empty, and
-# the caller must not treat it as "no members".
+# separated (empty for none). The verb exits 3 when it read and failed: that
+# returns 1, empty, and the caller must not treat it as "no members". Any other
+# failure (a provider without the verb) behaves as unbatched: no member, success.
 _talos_batch_members() {
   _MEMBERS=""
   _talos_cap _vcs batch-members "$1"
-  case "$_RC:$_ERR" in
-    0:*) _MEMBERS="$(grep -E '^[0-9]+$' <<< "$_OUT" | tr '\n' ' ')" ;;
-    *"unknown verb"* | *"not implemented for provider"*) : ;;
-    *) return 1 ;;
-  esac
+  [ "$_RC" -ne 3 ] || return 1
+  [ "$_RC" -eq 0 ] || return 0
+  _MEMBERS="$(grep -E '^[0-9]+$' <<< "$_OUT" | tr '\n' ' ')"
 }
 
 # _talos_closing_check <pr> <lead> <issue>: the gate's closing-keyword step for
@@ -4725,11 +4702,6 @@ _talos_queue_run() {
     fi
     # #1694: the last label read, right before the merge.
     _talos_queue_free "$_p" "$_qh" "$_n" || { _held=1; continue; }
-    # #1696: no record, no merge. Written after that read, so a held PR leaves none.
-    if ! _talos_merge_record_write "$_p" "$_n" "$_qh"; then
-      _talos_emit pr "$_p"
-      _talos_queue_end block merge-record-failed
-    fi
     _talos_cap _vcs merge-pr "$_p" --sha "$_qh"
     if [ "$_RC" -ne 0 ]; then
       _talos_emit pr "$_p"
@@ -5493,155 +5465,28 @@ _TALOS_ISSUE_LIST=""
 # neither the issue nor the board and records nothing, so a later heal does it.
 # A 5th argument of 1 says the caller just listed the issue as open (the sweep
 # heal).
-#
-# The merge record (#1696), `<state dir>/merging/pr-<pr>`. Its first line, written
-# just before a `merge-pr`: `<pr> <issue> <head> <pid> [<member>...]`. The
-# post-merge adds `<issue> <step>` lines: what must not happen twice (siblings,
-# comment, closed, told, told-closed), and `done` once every required step of that
-# issue is known to be done, or known not to apply. The record goes only when the
-# issue and every member are `done`, so a failure nobody thought of, an unread
-# answer or a killed process keeps it. A run finishes at its start only what a
-# leftover record names (`post-merge --record`); it never infers an interrupted
-# merge from an issue, which a reopened one would match.
-#   required, tried again by every run: the issue's state, whether the PR closes
-#     it, its comments, the comment, the close
-#   tried by at most 3 runs that got past those (`failed` lines): the board, the
-#     labels
-#   once, whatever comes of it: sibling sync, design line, notices, events, spend;
-#     noted before they are sent, so a kill loses one rather than repeating it
-# _PM_REC is the record this post-merge works from (empty: none, and nothing is
-# noted); _PM_HEAD is its head while a run finishes a leftover one.
-_PM_REC=""
-_PM_HEAD=""
-
-_talos_merge_records() {  # the directory of the records
-  local _d
-  _d="$(_talos_state_dir)" || return 1
-  printf '%s/merging' "$_d"
-}
-
-# _talos_merge_record_write <pr> <issue> <head>: 1 when it cannot be written, and
-# the caller then does not merge. Written beside and renamed.
-_talos_merge_record_write() {
-  local _d _MEMBERS
-  _talos_batch_members "$2" || return 1
-  _d="$(_talos_merge_records)" && mkdir -p "$_d" 2>/dev/null || return 1
-  { printf '%s %s %s %s %s\n' "$1" "$2" "$3" "$$" "${_MEMBERS% }" > "$_d/.pr-$1.$$" \
-    && mv "$_d/.pr-$1.$$" "$_d/pr-$1"; } 2>/dev/null
-}
-
-_talos_merge_record_finish() {  # removes the record when all its issues are done
-  local _i="" _m="" _x
-  [ -n "$_PM_REC" ] && read -r _ _i _ _ _m 2>/dev/null < "$_PM_REC" || return 0
-  for _x in "${_i:-?}" $_m; do
-    _talos_pm_noted "$_x" done || return 0
-  done
-  rm -f "$_PM_REC"
-}
-
-# _talos_pm_noted <issue> <step>, _talos_pm_note <issue> <step>: read and add a
-# step line (1 when it cannot be written). _talos_pm_once <issue> <step>: success
-# the first time only, and only with the line written.
-_talos_pm_noted() { [ -n "$_PM_REC" ] && grep -qx "$1 $2" "$_PM_REC" 2>/dev/null; }
-_talos_pm_note() {
-  [ -z "$_PM_REC" ] || { [ -f "$_PM_REC" ] && printf '%s %s\n' "$1" "$2" >> "$_PM_REC"; } 2>/dev/null
-}
-_talos_pm_once() { ! _talos_pm_noted "$1" "$2" && _talos_pm_note "$1" "$2"; }
-
-# _talos_merge_record_leftover <pr> <issue>: the record is there, names them, and
-# no other live run owns it (_PM_HEAD is then its head). One with this run's own
-# pid is left over too: a run looks only at its start.
-_talos_merge_record_leftover() {
-  local _rp="" _ri="" _head="" _pid=""
-  read -r _rp _ri _head _pid _ 2>/dev/null < "$_PM_REC" || return 1
-  [ "$_rp $_ri" = "$1 $2" ] || return 1
-  [ "$_pid" = "${TALOS_RUN_PID:-}" ] || ! _talos_run_alive "$_pid" || return 1
-  _PM_HEAD="$_head"
-}
-
-# A live `talos.sh run` (or `queue run`): a reused pid is not one.
-_talos_run_alive() {
-  _talos_isnum "$1" && kill -0 "$1" 2>/dev/null || return 1
-  case "$(ps -o command= -p "$1" 2>/dev/null)" in *talos*.sh*" run"*) return 0 ;; esac
-  return 1
-}
-
-# A checkout left on the merged issue's branch goes back to the base, fast-
-# forwarded, never forced (#601), before the issue's worktrees are removed.
-# to-base's one state line is the answer; anything else is a failed return.
-# From a record, to-base also keeps a branch with unpushed commits (#1696).
-_talos_post_merge_checkout() {  # <issue>
-  local _cr
-  _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" to-base "$1" ${_PM_HEAD:+--keep-unpushed "$_PM_HEAD"}
-  case "$_OUT" in
-    "talos:checkout state=returned" | "talos:checkout state=synced" | "talos:checkout state=kept")
-      _talos_emit checkout "${_OUT#talos:checkout state=}" ;;
-    *)
-      _talos_emit checkout failed
-      _cr="$(sed -n 's/^talos:checkout state=failed reason=\([a-z-]*\)$/\1/p' <<<"$_OUT" | head -n 1)"
-      _talos_warn checkout-return-failed "issue=$1 reason=${_cr:-no-state-line}" ;;
-  esac
-
-  _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" remove "$1"
-  [ "$_RC" -eq 0 ] || _talos_warn worktree-remove-failed "issue=$1"
-}
-
-# _talos_post_merge_comment <pr> <issue> <closes|part-of>: 1 when it did not go
-# out. With no comments.header nothing is ever posted, which is not a failure.
-_talos_post_merge_comment() {
-  if [ "$3" = part-of ]; then
-    _BODY="PR #$1 merged (part of #$2)"$'\n'"<!-- talos:part-of pr=$1 -->"
-    _talos_say comment-issue "$2" ${_PM_REC:+--allow-closed} && return 0
-  elif _talos_render issue-closed "#$2" "PR #$1" CLOSED "all stages passed" /dev/null; then
-    _BODY="$_BODY"$'\n'"<!-- talos:issue-closed pr=$1 -->"
-    _talos_say comment-issue "$2" --allow-closed && return 0
-  fi
-  _talos_warn comment-failed "issue=$2"
-  [ "$3" = closes ] && [ -z "$(cfg comments.header)" ]
-}
-
 _talos_post_merge_run() {
-  local _pr="$1" _n="$2" _heal="$3" _ci="$4" _known="${5:-0}" _rec=0 _cnt=0 _pcnt=0 _rc _mode=closes _unclosed=0
-  # _own: this record's comment is ours, so the notices are ours to send.
-  # _left: the board or a label failed.
-  local _own=1 _left=0 _comments="" _labels=""
+  local _pr="$1" _n="$2" _heal="$3" _ci="$4" _known="${5:-0}" _rec=0 _mk _pk _cnt _pcnt _rc _mode=closes _unclosed=0
   _PM_ISSUE="$_n"
-  if _talos_pm_noted "$_n" done; then _talos_post_merge_checkout "$_n"; return 0; fi
-  # From a record: an issue queued for work again is not closed, commented on or
-  # moved, and nothing changes before everything it takes has been read.
-  if [ -n "$_PM_HEAD" ]; then
-    _talos_cap _vcs view-issue "$_n"
-    if [ "$_RC" -ne 0 ] || ! _labels="$(_talos_labels "$_OUT" 2>/dev/null)"; then
-      _talos_warn issue-unread "issue=$_n pr=$_pr"
-      return 0
-    fi
-    if _talos_has "$_labels" pipeline:ready; then
-      _talos_post_merge_checkout "$_n"
-      _talos_pm_note "$_n" done
-      return 0
-    fi
-  elif [ "$_heal" -eq 0 ] && _talos_pm_once "$_n" siblings; then
-    _talos_siblings "$_n" "$_pr"
-  fi
+  _mk="<!-- talos:issue-closed pr=$_pr -->"
+  _pk="<!-- talos:part-of pr=$_pr -->"
+  [ "$_heal" -eq 1 ] || _talos_siblings "$_n" "$_pr"
 
   # The marker of an earlier run (a trusted author's) means the comment and
   # everything that tells someone it happened were done: skip those. close-issue
   # runs while the issue is still open (a close that failed after the marker was
   # posted is retried by the next heal, with no second comment; a closed or
   # unverifiable state never reaches it) and the board item always runs.
-  if _talos_pm_noted "$_n" comment; then
-    _rec=1
+  _TALOS_TRUST_SOFT=1
+  _talos_trust
+  _talos_issue_comments "$_n"
+  local _comments=""
+  if [ "$_RC" -eq 0 ] && _cnt="$(_talos_count_marker "$_mk" "$_OUT")" && _talos_isnum "$_cnt" \
+      && _pcnt="$(_talos_count_marker "$_pk" "$_OUT")" && _talos_isnum "$_pcnt"; then
+    _comments="$_OUT"
   else
-    _TALOS_TRUST_SOFT=1
-    _talos_trust
-    _talos_issue_comments "$_n"
-    if [ "$_RC" -eq 0 ] && _cnt="$(_talos_count_marker "<!-- talos:issue-closed pr=$_pr -->" "$_OUT")" && _talos_isnum "$_cnt" \
-        && _pcnt="$(_talos_count_marker "<!-- talos:part-of pr=$_pr -->" "$_OUT")" && _talos_isnum "$_pcnt"; then
-      _comments="$_OUT"
-    else
-      _cnt=0; _pcnt=0
-      _talos_warn comments-unreadable "issue=$_n"
-    fi
+    _cnt=0; _pcnt=0
+    _talos_warn comments-unreadable "issue=$_n"
   fi
 
   # The issue's state first, then (an open issue only) whether this PR closes
@@ -5657,121 +5502,91 @@ _talos_post_merge_run() {
       *) _mode=unverified; _talos_warn closing-unverified "issue=$_n pr=$_pr" ;;
     esac
   fi
-  if [ -n "$_PM_REC" ]; then
-    # Something unread: the next run does it. A leftover record needs a known
-    # marker author too, or its comment could be a repeat.
-    if [ "$_mode" = unverified ] || [ "$_rc" -eq 2 ] || { [ "$_rec" -eq 0 ] && [ -z "$_comments" ]; } \
-        || { [ "$_rec" -eq 0 ] && [ -n "$_PM_HEAD" ] && [ "$_TRUST_ON" -ne 0 ] && [ -z "$_TRUST_SET" ]; }; then
-      [ "$_rc" -ne 2 ] || _talos_warn issue-state-unverified "issue=$_n"
-      [ -n "$_PM_HEAD" ] || _talos_post_merge_checkout "$_n"
-      return 0
-    fi
-    # Closed by an earlier try and open now (only github's list says so):
-    # somebody reopened it.
-    if [ -n "$_PM_HEAD" ] && [ "$_rc" -eq 0 ] && [ -n "$_TALOS_ISSUE_LIST" ] && _talos_pm_noted "$_n" closed; then
-      _talos_post_merge_checkout "$_n"
-      _talos_pm_note "$_n" done
-      return 0
-    fi
-  fi
-  if [ -n "$_PM_HEAD" ]; then
-    _talos_emit heal "$_n pr=$_pr"
-    [ "$_heal" -eq 1 ] || ! _talos_pm_once "$_n" siblings || _talos_siblings "$_n" "$_pr"
-  fi
 
-  case "$_mode:$_cnt:$_pcnt" in
-    closes:0:* | part-of:*:0 | unverified:*) : ;;
-    *) _rec=1; _own=0 ;;
+  case "$_mode" in
+    closes)
+      [ "$_cnt" -eq 0 ] || _rec=1
+      if [ "$_rec" -eq 0 ]; then
+        if _talos_render issue-closed "#$_n" "PR #$_pr" CLOSED "all stages passed" /dev/null; then
+          _BODY="$_BODY"$'\n'"$_mk"
+          _talos_say comment-issue "$_n" --allow-closed || _talos_warn comment-failed "issue=$_n"
+        else
+          _talos_warn comment-failed "issue=$_n"
+        fi
+      fi
+      case "$_rc" in
+        0)
+          local _close="closed by PR #$_pr"
+          [ "$_rec" -eq 0 ] || _close=--no-comment
+          _talos_run_capture close-issue _vcs close-issue "$_n" "$_close"
+          if [ "$_RC" -ne 0 ]; then
+            _unclosed=1; _talos_warn close-failed "issue=$_n"
+            # The label is what brings the next sweep's heal back to the issue.
+            _talos_run_capture close-label _vcs label-issue "$_n" --add pipeline:merged
+          elif [ "$_rec" -eq 1 ]; then
+            _talos_run_capture close-label _vcs label-issue "$_n" --remove pipeline:merged
+          fi
+          [ "$_RC" -eq 0 ] || _talos_warn close-label-failed "issue=$_n"
+          ;;
+        1) : ;;
+        *) _talos_warn issue-state-unverified "issue=$_n" ;;
+      esac
+      ;;
+    part-of)
+      [ "$_pcnt" -eq 0 ] || _rec=1
+      if [ "$_rec" -eq 0 ]; then
+        _BODY="PR #$_pr merged (part of #$_n)"$'\n'"$_pk"
+        _talos_say comment-issue "$_n" || _talos_warn comment-failed "issue=$_n"
+      fi
+      ;;
   esac
-  if [ "$_rec" -eq 0 ] && [ "$_mode" != unverified ]; then
-    if _talos_post_merge_comment "$_pr" "$_n" "$_mode"; then
-      _talos_pm_note "$_n" comment
-    elif [ -n "$_PM_REC" ]; then
-      # Nothing is closed, moved or sent before the comment is there.
-      _talos_post_merge_checkout "$_n"
-      return 0
-    fi
-  fi
-  if [ "$_mode" = closes ]; then
-    if [ "$_rc" -eq 2 ]; then
-      _talos_warn issue-state-unverified "issue=$_n"
-    elif [ "$_rc" -eq 0 ] && ! _talos_pm_noted "$_n" closed; then
-      local _close="closed by PR #$_pr"
-      [ "$_rec" -eq 0 ] || _close=--no-comment
-      _talos_run_capture close-issue _vcs close-issue "$_n" "$_close"
-      if [ "$_RC" -ne 0 ]; then
-        _unclosed=1; _talos_warn close-failed "issue=$_n"
-        # The label is what brings the next sweep's heal back to the issue.
-        _talos_run_capture close-label _vcs label-issue "$_n" --add pipeline:merged
-        [ "$_RC" -eq 0 ] || _talos_warn close-label-failed "issue=$_n"
-      fi
-    fi
-    if [ "$_unclosed" -eq 0 ]; then
-      _talos_pm_once "$_n" closed || :
-      # That label comes off again: when a leftover record's issue has it, else
-      # after a close that was tried before.
-      if _talos_has "$_labels" pipeline:merged || { [ -z "$_PM_HEAD" ] && [ "$_rec:$_rc" = 1:0 ]; }; then
-        _talos_run_capture close-label _vcs label-issue "$_n" --remove pipeline:merged
-        [ "$_RC" -eq 0 ] || { _left=1; _talos_warn close-label-failed "issue=$_n"; }
-      fi
-    fi
-  fi
   _talos_emit recorded "$([ "$_rec" -eq 1 ] && echo yes || echo no)"
   # Only the run that records the merge (#1661): never a heal or a re-run.
   [ -z "$_TALOS_DESIGN_MERGE" ] || [ "$_rec" -ne 0 ] || [ "$_mode" = unverified ] \
     || [ -z "$_comments" ] || _talos_design_built "$_pr" "$_n" "$_comments"
 
   # A failed close (#1629) is not Done: on Azure the board move is the State, and
-  # a Done item drops out of list-issues, so no heal would retry it. The status
-  # script's talos:board-unverified line (exit 0) is a failed move too.
+  # a Done item drops out of list-issues, so no heal would retry it.
   case "$_mode:$_unclosed" in
     closes:0) _talos_run_capture board bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "Done" ;;
     part-of:*) _talos_run_capture board bash "$SCRIPT_DIR/pipeline-status.sh" "$_n" "In progress" ;;
-    *) _RC=0; _OUT="" ;;
+    *) _RC=0 ;;
   esac
-  case "$_RC:$_OUT" in
-    [!0]* | *talos:board-unverified*) _left=1; _talos_warn board-failed "issue=$_n" ;;
-  esac
+  [ "$_RC" -eq 0 ] || _talos_warn board-failed "issue=$_n"
   # #873: a closing merge ends the stage marker (a part-of merge leaves it for the next stage start).
-  _RC=0
   [ "$_mode" != closes ] || _talos_stage_label - "$_n"
-  [ "$_RC" -eq 0 ] || _left=1
 
-  _talos_post_merge_checkout "$_n"
-  [ "$_mode" != unverified ] || return 0
+  # A checkout left on the merged issue's branch goes back to the base, fast-
+  # forwarded, never forced (#601), before the issue's worktrees are removed.
+  # to-base's one state line is the answer; anything else is a failed return.
+  _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" to-base "$_n"
+  case "$_OUT" in
+    "talos:checkout state=returned" | "talos:checkout state=synced" | "talos:checkout state=kept")
+      _talos_emit checkout "${_OUT#talos:checkout state=}" ;;
+    *)
+      _talos_emit checkout failed
+      _cr="$(sed -n 's/^talos:checkout state=failed reason=\([a-z-]*\)$/\1/p' <<<"$_OUT" | head -n 1)"
+      _talos_warn checkout-return-failed "issue=$_n reason=${_cr:-no-state-line}" ;;
+  esac
 
-  # What tells someone, each once: the merge, and the close when it is done (by a
-  # later run, after a failed one here).
-  local _told=0 _closed=0
-  if [ "$_own" -eq 1 ]; then
-    ! _talos_pm_once "$_n" told || _told=1
-    if [ "$_mode:$_unclosed" = closes:0 ] && { [ "$_told" -eq 1 ] || _talos_pm_noted "$_n" told; }; then
-      ! _talos_pm_once "$_n" told-closed || _closed=1
-    fi
+  _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" remove "$_n"
+  [ "$_RC" -eq 0 ] || _talos_warn worktree-remove-failed "issue=$_n"
+
+  [ "$_rec" -eq 0 ] && [ "$_mode" != unverified ] || return 0
+  local _closed=0
+  [ "$_mode:$_unclosed" != closes:0 ] || _closed=1
+  if [ "$_closed" -eq 1 ]; then
+    _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, issue closed" "$_n"
+  elif [ "$_mode" = closes ]; then
+    _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, closing #$_n failed, issue stays open" "$_n"
+  else
+    _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, part of #$_n, issue stays open" "$_n"
   fi
-  if [ "$_told" -eq 1 ]; then
-    if [ "$_mode" = part-of ]; then
-      _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, part of #$_n, issue stays open" "$_n"
-    elif [ "$_unclosed" -eq 0 ]; then
-      _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, issue closed" "$_n"
-    else
-      _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, closing #$_n failed, issue stays open" "$_n"
-    fi
-    _talos_notify merged "#$_n" "PR #$_pr merged" "$_n"
-  fi
+  _talos_notify merged "#$_n" "PR #$_pr merged" "$_n"
   [ "$_closed" -eq 0 ] || _talos_notify issue-closed "#$_n" "issue resolved" "$_n"
-  [ "$_told" -eq 0 ] || _talos_post_stage merged orchestrator "$_n" --pr "$_pr" --summary "PR #$_pr merged" ${_ci:+--ci-runs "$_ci"}
+  _talos_post_stage merged orchestrator "$_n" --pr "$_pr" --summary "PR #$_pr merged" ${_ci:+--ci-runs "$_ci"}
   [ "$_closed" -eq 0 ] || _talos_post_stage issue-closed orchestrator "$_n" --pr "$_pr" --summary "issue resolved"
-  [ "$_told" -eq 0 ] || _talos_spend "$_n" "$_pr"
-
-  # The one place that says "done": the comment is there, the issue closed or
-  # known to stay open, and the board and labels right or failed in 3 runs.
-  [ -n "$_PM_REC" ] && [ "$_unclosed" -eq 0 ] || return 0
-  if [ "$_left" -eq 1 ]; then
-    _talos_pm_note "$_n" failed
-    [ "$(grep -cx "$_n failed" "$_PM_REC" 2>/dev/null)" -ge 3 ] 2>/dev/null || return 0
-  fi
-  _talos_pm_note "$_n" done
+  _talos_spend "$_n" "$_pr"
 }
 
 # _talos_post_merge_members <pr> <lead> <ci-runs or empty> (#834): the post-merge
@@ -5780,12 +5595,9 @@ _talos_post_merge_run() {
 # warns and the others still run. A member left open comes back in the sweep.
 _talos_post_merge_members() {
   local _pr="$1" _lead="$2" _ci="$3" _m _MEMBERS
-  # A merge record has them, read before the merge. Else the list this run already
-  # read (github: the issue-state read) answers it, so an unbatched merge makes no
-  # extra call; otherwise the one shared verb does.
-  if [ -n "$_PM_REC" ]; then
-    read -r _ _ _ _ _MEMBERS 2>/dev/null < "$_PM_REC" || _MEMBERS=""
-  elif [ -n "$_TALOS_ISSUE_LIST" ]; then
+  # The list this run already read (github: the issue-state read) answers it, so
+  # an unbatched merge makes no extra call; otherwise the one shared verb does.
+  if [ -n "$_TALOS_ISSUE_LIST" ]; then
     _MEMBERS="$(python3 -I -c "$_TALOS_MEMBERS_PY" "$_lead" <<< "$_TALOS_ISSUE_LIST" | tr '\n' ' ')" || _MEMBERS=""
   elif ! _talos_batch_members "$_lead"; then
     _talos_warn batch-members-unreadable "issue=$_lead"
@@ -5795,42 +5607,6 @@ _talos_post_merge_members() {
     _talos_post_merge_run "$_pr" "$_m" 1 "$_ci"
   done
   _PM_ISSUE="$_lead"
-}
-
-# post-merge <pr> <issue> --record (#1696): `run` at its start, for one leftover
-# record. A live run's record is left alone, and so is one whose issue another
-# run holds the lease of. The PR is read then: merged at the recorded head, the
-# items not done yet run (`heal=<n> pr=<m>` per issue); open at that head the
-# provider may still merge it, so the record stays; closed, or at another head,
-# it goes and nothing else changes; unreadable, it stays with a warning.
-_talos_post_merge_record() {
-  local _pr="$1" _n="$2" _state
-  _talos_merge_record_leftover "$_pr" "$_n" || return 0
-  _talos_lease acquire "$_n" >/dev/null 2>&1
-  case "$?" in
-    0) : ;;
-    1) return 0 ;;
-    *) _talos_warn lease-unavailable "issue=$_n"; return 0 ;;
-  esac
-  # Read again under the lease: the run that had it may have finished the PR, or
-  # another one be merging it.
-  if _talos_merge_record_leftover "$_pr" "$_n"; then
-    _talos_cap _vcs pr-state "$_pr"
-    _state="${_OUT%%$'\n'*}"
-    [ "$_RC" -eq 0 ] || _state=""
-    case "$_state" in open | closed | merged) _talos_queue_head "$_pr" || _state="" ;; *) _state="" ;; esac
-    if [ -z "$_state" ]; then
-      _talos_warn pr-unread "issue=$_n pr=$_pr"
-    elif [ "$_QH" != "$_PM_HEAD" ] || [ "$_state" = closed ]; then
-      rm -f "$_PM_REC"
-    elif [ "$_state" = merged ]; then
-      _TALOS_DESIGN_MERGE=1
-      _talos_post_merge_run "$_pr" "$_n" 0 ""
-      _talos_post_merge_members "$_pr" "$_n" ""
-      _talos_merge_record_finish
-    fi
-  fi
-  _talos_lease_release "$_n"
 }
 
 # _talos_handoff <pr> <issue> <details-file>: human-merge mode (merge.auto off).
@@ -5846,15 +5622,13 @@ _talos_handoff() {
   _talos_notify orchestrator "#$2" "all stages passed — PR #$1 ready for human merge" "$2"
 }
 
-# post-merge <pr> <issue> [--ci-runs <n>] [--heal] | --record |
-#     --handoff [--details-file F]
+# post-merge <pr> <issue> [--ci-runs <n>] [--heal] | --handoff [--details-file F]
 _talos_post_merge() {
   [ "$#" -ge 2 ] || _talos_stop usage 2
-  local _pr="$1" _n="$2" _ci="" _heal=0 _hand=0 _record=0 _det=/dev/null
+  local _pr="$1" _n="$2" _ci="" _heal=0 _hand=0 _det=/dev/null
   shift 2
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --record) _record=1; shift ;;
       --heal) _heal=1; shift ;;
       --handoff) _hand=1; shift ;;
       --ci-runs) [ "$#" -ge 2 ] || _talos_stop usage 2; _ci="$2"; shift 2 ;;
@@ -5872,20 +5646,14 @@ _talos_post_merge() {
                             pipeline-mergebase.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
   _TALOS_NOTE_KEY=post-merge
-  _PM_REC="$(_talos_merge_records)/pr-$_pr"
-  [ -f "$_PM_REC" ] || _PM_REC=""
   if [ "$_hand" -eq 1 ]; then
     _talos_emit post_merge handoff
     _talos_handoff "$_pr" "$_n" "$_det"
-  elif [ "$_record" -eq 1 ]; then
-    _talos_emit post_merge done
-    [ -z "$_PM_REC" ] || _talos_post_merge_record "$_pr" "$_n"
   else
     _talos_emit post_merge done
     [ "$_heal" -eq 1 ] || _TALOS_DESIGN_MERGE=1
     _talos_post_merge_run "$_pr" "$_n" "$_heal" "$_ci"
     _talos_post_merge_members "$_pr" "$_n" "$_ci"
-    _talos_merge_record_finish
     # The merge path is the run that held the issue's lease (`next` answered
     # action=merge): its work complete, free it (#470, AC4). A heal is another
     # run's bookkeeping and releases nothing.
@@ -9856,6 +9624,13 @@ _talos_run_stop_now() {
   printf 'stop=aborted pid=%s\n' "$_pid"
 }
 
+# A live `talos.sh run`: a reused pid is not one.
+_talos_run_alive() {
+  _talos_isnum "$1" && kill -0 "$1" 2>/dev/null || return 1
+  case "$(ps -o command= -p "$1" 2>/dev/null)" in *talos*.sh*" run"*) return 0 ;; esac
+  return 1
+}
+
 # _talos_run_live <runs dir> (#1696): one `live pid=<pid> path=<checkout>` line
 # per live run of the clone; none is `stop=none`, rc 1.
 _talos_run_live() {
@@ -10218,10 +9993,6 @@ for ent in data.values():
     fi
   fi
 
-  # #1696: a merge that never got its post-merge is finished now, once per run.
-  # A targeted run finishes its own issue only.
-  [ "$_fresh" -eq 0 ] || _talos_run_heal "$_issue"
-
   # The in-flight issues (mid-flight label states), from the collect's
   # `inflight`: read once, straight from `collect`'s stdout the way `next`
   # reads it -- `talos.sh state` passes the JSON through the sanitiser's
@@ -10383,8 +10154,6 @@ for ent in data.values():
         case "$_r" in
           "verdict=merge"*)
             _RUN_CI="$(sed -n 's/^ci_runs=//p' <<<"$_r" | head -n 1)"
-            # #1696: no record, no merge.
-            _talos_merge_record_write "$_pr" "$_n" "$_head" || _talos_stop merge-record-failed
             _talos_emit merged pr="$_pr"
             _mrc=0
             _vcs merge-pr "$_pr" --sha "$_head" > /dev/null 2> "$_CFG_CACHE_DIR/merge-err" || _mrc=$?
@@ -10495,29 +10264,6 @@ for ent in data.values():
   _talos_emit stop "reason=iterations-exhausted max=$_max"
   _talos_flush
   exit 0
-}
-
-# _talos_run_heal <issue or empty> (#1696): finish what each leftover merge record
-# names, or those naming <issue>, through `post-merge --record`, once at the
-# run's start. Its `heal=` and `warn` lines are the run's too.
-_talos_run_heal() {
-  local _d _f _pr _n _m _o _l
-  _d="$(_talos_merge_records 2>/dev/null)" || return 0
-  for _f in "$_d"/pr-*; do
-    [ -f "$_f" ] || continue
-    _pr="" _n="" _m=""
-    read -r _pr _n _ _ _m 2>/dev/null < "$_f" || :
-    if ! _talos_isnum "$_pr" || ! _talos_isnum "$_n"; then
-      _talos_warn merge-record-unreadable "pr=${_f##*/pr-}"
-      continue
-    fi
-    [ -z "$1" ] || case " $_n $_m " in *" $1 "*) ;; *) continue ;; esac
-    _o="$(bash "$SCRIPT_DIR"/talos.sh post-merge "$_pr" "$_n" --record)" || _talos_warn post-merge-failed "pr=$_pr"
-    while IFS= read -r _l; do
-      case "$_l" in "heal="*) _talos_emit heal "${_l#heal=}" ;; esac
-    done <<< "$_o"
-    _talos_run_warns "$_o"
-  done
 }
 
 # _talos_run_warns <text> (#653): the `warn reason=...` lines a sub-command

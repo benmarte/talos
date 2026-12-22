@@ -3,7 +3,8 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- fix(run): one `talos.sh run --stop` now ends every live run of the clone and a run started later ignores it, `run --stop --now` from a checkout with no run of its own lists the live runs (`live pid=<p> path=<dir>`; `stop=none` and exit 1 when there is none), and a merge record written before `merge-pr` lets the next `run` finish a merge that never got its `post-merge` (`heal=<n> pr=<m>`; the record goes only when every required step of the issue and its batch members is done, and each comment, notice and event goes out at most once; without a record it touches nothing, and no record means no merge: `merge-record-failed`); `pr-state` now works on gitlab and azure (#1696).
+- fix(run): one `talos.sh run --stop` now ends every live run of the clone and a run started later ignores it, and `run --stop --now` from a checkout with no run of its own lists the live runs (`live pid=<p> path=<dir>`; `stop=none` and exit 1 when there is none) (#1696).
+- chore(tests): the counts in `tests/fixtures/script-size-allowlist.tsv` are now multiples of 500 with headroom, so an ordinary change no longer edits the list and open PRs do not conflict over it; a PR that would pass a count raises it to the next multiple of 500 (#1704).
 - fix(queue): under `merge.queue: talos` a queued PR that gets `pipeline:blocked` or `pipeline:needs-owner` now leaves the queue with a comment before it is tested or merged, one unreadable `talos:queue` marker leaves out and names only its own PR, and a PR that still times out on its own after two candidate timeouts in a row is ejected like a failed check; `view-pr` on GitLab now prints JSON as on GitHub and Azure, so its labels can be read (#1694).
 
 ## [0.28.0] - 2026-12-22

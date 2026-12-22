@@ -231,6 +231,7 @@ azure base-protection PARITY-EXCEPTION: GitHub only (#1042), the merge queue rea
 azure enqueue-pr PARITY-EXCEPTION: GitHub merge queue (#932) and GitLab merge trains (#1466) only; no Azure equivalent, exits 2 before any call
 azure list-sprint PARITY-EXCEPTION: GitHub Projects only (#1136), exits 2 before any call; no sprint line, no reordering
 azure pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only
+azure pr-state PARITY-EXCEPTION: GitHub only (#1057), talos.sh run skips the PR read on an unsupported verb
 azure rate-limit PARITY-EXCEPTION: GitHub's quota only (#1004), exits 2 before any call
 azure user-id PARITY-EXCEPTION: GitHub noreply addresses only (#1592); unknown verb, so vcs.commit_author adds no trailer
 file assign-issue PARITY-EXCEPTION: local-only by design
@@ -267,6 +268,7 @@ gitlab cancel-ref-runs PARITY-EXCEPTION: GitHub only (#1138), exits 2 before any
 gitlab base-protection PARITY-EXCEPTION: GitHub only (#1042), the merge queue reads it on github and github-api only
 gitlab list-sprint PARITY-EXCEPTION: GitHub Projects only (#1136), exits 2 before any call; no sprint line, no reordering
 gitlab pr-behind PARITY-EXCEPTION: GitHub only (#1060), the merge gate calls it on github and github-api only
+gitlab pr-state PARITY-EXCEPTION: GitHub only (#1057), talos.sh run skips the PR read on an unsupported verb
 gitlab rate-limit PARITY-EXCEPTION: GitHub's quota only (#1004), exits 2 before any call
 gitlab user-id PARITY-EXCEPTION: GitHub noreply addresses only (#1592); unknown verb, so vcs.commit_author adds no trailer
 TABLE

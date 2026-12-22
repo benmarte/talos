@@ -139,8 +139,7 @@
 #   handoff <issue-number>  Print the validated handoff JSON; exit 1 with one
 #                           line when it is absent, invalid or stale. Read-only,
 #                           works from any directory of the repo.
-#   to-base <issue-number> [--keep-unpushed <merged-head>]
-#                           After issue <N>'s PR merged (#601): put the CURRENT
+#   to-base <issue-number>  After issue <N>'s PR merged (#601): put the CURRENT
 #                           checkout back on the base branch (`base_branch`,
 #                           else the default branch). One line on stdout,
 #                           `talos:checkout state=<state>`, exit 0:
@@ -160,10 +159,6 @@
 #                                       (nothing touched), a refused switch, a
 #                                       pull that is not a fast-forward (run
 #                                       once, never retried); stderr says more
-#                           --keep-unpushed (#1696, a merge finished later from
-#                           its record): a branch whose tip is neither on a
-#                           remote nor <merged-head> is kept (one stderr line),
-#                           and such a detached HEAD is left as it is (kept).
 #                           Never forced: no `checkout -f`, `reset`, `stash` or
 #                           `clean`. Exit 2 for a missing or non-numeric <N>.
 #                           Not under the repo-wide lock: the pull is a network
@@ -1473,20 +1468,11 @@ _wt_base_held_elsewhere() {
     END { exit found ? 0 : 1 }'
 }
 
-# _wt_unpushed <rev> <merged-head> -- success when <rev>'s commit is neither
-# <merged-head> nor on a remote; an unresolvable <rev> counts as unpushed.
-_wt_unpushed() {
-  local tip
-  tip="$(git rev-parse --verify --quiet "$1")" || return 0
-  [ "$tip" != "$2" ] && [ -z "$(git for-each-ref --contains "$tip" --format=x refs/remotes/ 2>/dev/null)" ]
-}
-
-# _wt_to_base_body <issue-number> [<merged-head>] -- the work of `to-base` (#601).
-# stdout is the one state line (git's own stdout goes to stderr); every path
-# exits 0, the state line is the answer. With <merged-head> (--keep-unpushed)
-# unpushed commits keep their branch.
+# _wt_to_base_body <issue-number> -- the work of `to-base` (#601). stdout is the
+# one state line (git's own stdout goes to stderr); every path exits 0, the
+# state line is the answer.
 _wt_to_base_body() {
-  local n="$1" keep="${2:-}" branch base
+  local n="$1" branch base
   branch="$(git symbolic-ref -q --short HEAD 2>/dev/null)" || branch=""
   base="$(_wt_configured_base_branch)"
   if [ -n "$base" ] && [ "$branch" = "$base" ]; then
@@ -1509,11 +1495,6 @@ _wt_to_base_body() {
   if ! git diff --quiet >&2 || ! git diff --cached --quiet >&2; then
     echo "pipeline-worktree: to-base: $from has changes to tracked files; checkout left as it is" >&2
     echo "talos:checkout state=failed reason=dirty"
-    exit 0
-  fi
-  if [ -n "$keep" ] && [ -z "$branch" ] && _wt_unpushed HEAD "$keep"; then
-    echo "pipeline-worktree: to-base: the detached HEAD has unpushed commits; checkout left as it is" >&2
-    echo "talos:checkout state=kept"
     exit 0
   fi
   # The base is checked out by another worktree (a lane home, #842): git
@@ -1542,12 +1523,8 @@ _wt_to_base_body() {
     fi
   fi
   # The PR is merged; a squash merge is not an ancestor, so `-d` would refuse.
-  if [ -n "$branch" ] && [ -n "$keep" ] && _wt_unpushed "refs/heads/$branch" "$keep"; then
-    echo "pipeline-worktree: to-base: $branch has unpushed commits; branch kept" >&2
-  elif [ -n "$branch" ]; then
-    git branch -D "$branch" >&2 \
-      || echo "pipeline-worktree: to-base: could not delete $branch (the next sweep removes it)" >&2
-  fi
+  [ -z "$branch" ] || git branch -D "$branch" >&2 \
+    || echo "pipeline-worktree: to-base: could not delete $branch (the next sweep removes it)" >&2
   echo "talos:checkout state=returned"
   exit 0
 }
@@ -1664,15 +1641,11 @@ case "$verb" in
     ;;
 
   to-base)
-    _wt_tb_usage="usage: pipeline-worktree.sh to-base <issue-number> [--keep-unpushed <merged-head>]"
     case "${1:-}" in
-      ''|*[!0-9]*) echo "$_wt_tb_usage" >&2; exit 2 ;;
+      ''|*[!0-9]*) echo "usage: pipeline-worktree.sh to-base <issue-number>" >&2; exit 2 ;;
     esac
-    case "$#:${2:-}" in
-      1:) _wt_to_base_body "$1" ;;
-      3:--keep-unpushed) _wt_to_base_body "$1" "$3" ;;
-      *) echo "$_wt_tb_usage" >&2; exit 2 ;;
-    esac
+    [ "$#" -eq 1 ] || { echo "usage: pipeline-worktree.sh to-base <issue-number>" >&2; exit 2; }
+    _wt_to_base_body "$1"
     ;;
 
   commit-docs)

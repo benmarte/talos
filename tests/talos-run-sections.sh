@@ -1198,8 +1198,6 @@ merge_fixture() {  # $1 = the PR's labels (JSON array members) ; $2 = extra top-
   printf '{"labels": [%s], "state": "open"}' "$1" > "$STUB_DIR/view-pr.12"
   # The head the run's merge arm reads before gate merge and binds merge-pr to (#941).
   printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
-  # post-merge finishes, and its record goes, only when the comments can be read (#1696).
-  printf '{"comments": []}' > "$STUB_DIR/read-comments.9"
 }
 ALL_APPROVALS='{"name": "qa:pass"}, {"name": "docs:done"}, {"name": "review:approved"}, {"name": "security:approved"}'
 if run_part 3; then
