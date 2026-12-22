@@ -56,7 +56,8 @@ end before your final message. Send the files
 with `bash scripts/pipeline-vcs.sh attach-design <N> <file>...`, only files from those
 two folders (anything else exits 1): it commits them to the `talos-evidence` branch
 and keeps ONE `talos:design` comment on the issue (`Design for #<N>`, the PNGs
-inline, the HTML as a link), edited by a later call, and prints a URL first: that
+inline, the HTML as a link), edited by a later call, whose files replace the earlier
+ones (so attach every file in one call), and prints a URL first: that
 comment's on GitHub, the issue's own page on GitLab and Azure DevOps (the comment is
 on it). Exit 2 means this provider has no such verb: say `screenshots: not attached`
 and go on.
@@ -79,7 +80,7 @@ and go on.
   `design-write <N> diagram-<k>.mmd` its source, open
   `http://127.0.0.1:<port>/render.html?src=diagram-<k>.mmd`, wait until
   `body[data-rendered]` is no longer `pending`, and only on `yes` screenshot the
-  `#diagram` element, then `attach-design <N>` the PNGs. On `no` or `error: ...`
+  `#diagram` element; after the last block, `attach-design <N>` all the PNGs. On `no` or `error: ...`
   keep the fenced source and say `diagram: not rendered (render failed)`. Section: the
   link `attach-design` printed, then the fenced source under it, then the prose.
   This holds on every provider.

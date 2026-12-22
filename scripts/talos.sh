@@ -5051,6 +5051,61 @@ for n, names, b in items:
 '
 
 _PM_ISSUE=""
+# 1 while `post-merge` records a merge (not --heal, not the sweep): the run that
+# adds the design comment's `Built in PR` line (#1661).
+_TALOS_DESIGN_MERGE=""
+
+# The `## Design` section (up to the next `## ` heading) of the newest PM spec in a
+# read-comments answer on stdin, when it says `kind: flow` (any case, with or
+# without backticks or bold), nothing otherwise. After _TALOS_COMMENT_PY; argv:
+# 1 or 0 for "only trusted authors count", the trusted logins one per line, then
+# the stage headers a spec may sit under. Lines holding a `<!-- talos:` marker
+# are dropped, so the section can never end or fake a Talos comment (#1661).
+_TALOS_DESIGN_SECTION_PY='
+import json, re, sys
+enforce, trusted, heads = sys.argv[1] == "1", set(sys.argv[2].splitlines()), [h.strip() for h in sys.argv[3:] if h.strip()]
+text = ""
+for c in json.load(sys.stdin).get("comments") or []:
+    body = (c.get("body") or "").replace("\r\n", "\n")
+    top = [l.strip() for l in body.split("\n") if l.strip()]
+    if top and top[0] in heads:
+        top = top[1:]
+    if top and top[0].startswith("**PM spec:**") and (not enforce or login(c) in trusted):
+        text = body
+m = re.search(r"^## Design[ \t]*$", text, re.M)
+if m:
+    rest = text[m.end():]
+    n = re.search(r"^## ", rest, re.M)
+    sec = (rest[:n.start()] if n else rest).strip()
+    if re.search(r"^[ \t]*kind[ \t]*:[ \t]*flow[ \t]*$", re.sub(r"[*`]", "", sec), re.M | re.I):
+        sys.stdout.write("\n".join(l for l in sec.split("\n") if "<!-- talos:" not in l) + "\n")
+'
+
+# _talos_design_built <pr> <issue> <read-comments json> (#1661): a merged PR whose
+# issue spec has a `kind: flow` design leaves one `Built in PR <ref> (<sha8>)` line
+# in the issue's `talos:design` comment (posted with the spec's section when the
+# issue has none); <sha8> is the commit the PR became on the base branch. No
+# `## Design` section, or `kind: ui` (QA adds its screenshots), changes nothing.
+# post-merge calls it only for a merge it records. Non-fatal: a warn on a failed
+# read or post.
+_talos_design_built() {
+  local _pr="$1" _n="$2" _sec="$_CFG_CACHE_DIR/design-section.md" _hdr _sha
+  # Only a repo with the designer stage on has a spec with a design.
+  _talos_cfg_is roles.designer true || return 0
+  _hdr="$(cfg comments.header)"
+  python3 -I -c "$_TALOS_COMMENT_PY$_TALOS_DESIGN_SECTION_PY" "$_TRUST_ON" "$_TRUST_SET" \
+    "${_hdr//\{role\}/pm}" "${_hdr//\{role\}/threat}" "${_hdr//\{role\}/designer}" <<< "$3" > "$_sec" 2>/dev/null || : > "$_sec"
+  [ -s "$_sec" ] || return 0
+  _talos_cap _vcs pr-merge-commit "$_pr"
+  _sha="${_OUT:0:8}"
+  if [ "$_RC" -ne 0 ] || ! [[ "$_sha" =~ ^[0-9a-f]{8}$ ]]; then
+    _talos_warn comment-failed "issue=$_n"
+    return 0
+  fi
+  _talos_cap _vcs attach-design "$_n" --merged "$_pr" "$_sha" --section-file "$_sec"
+  [ "$_RC" -eq 0 ] || _talos_warn comment-failed "issue=$_n"
+  return 0
+}
 
 # _talos_warn <reason> [key=value]: a non-fatal item that did not go through.
 _talos_warn() { _talos_emit warn "reason=$1${2:+ $2}"; }
@@ -5259,9 +5314,10 @@ _talos_post_merge_run() {
   _TALOS_TRUST_SOFT=1
   _talos_trust
   _talos_issue_comments "$_n"
+  local _comments=""
   if [ "$_RC" -eq 0 ] && _cnt="$(_talos_count_marker "$_mk" "$_OUT")" && _talos_isnum "$_cnt" \
       && _pcnt="$(_talos_count_marker "$_pk" "$_OUT")" && _talos_isnum "$_pcnt"; then
-    :
+    _comments="$_OUT"
   else
     _cnt=0; _pcnt=0
     _talos_warn comments-unreadable "issue=$_n"
@@ -5319,6 +5375,9 @@ _talos_post_merge_run() {
       ;;
   esac
   _talos_emit recorded "$([ "$_rec" -eq 1 ] && echo yes || echo no)"
+  # Only the run that records the merge (#1661): never a heal or a re-run.
+  [ -z "$_TALOS_DESIGN_MERGE" ] || [ "$_rec" -ne 0 ] || [ "$_mode" = unverified ] \
+    || [ -z "$_comments" ] || _talos_design_built "$_pr" "$_n" "$_comments"
 
   # A failed close (#1629) is not Done: on Azure the board move is the State, and
   # a Done item drops out of list-issues, so no heal would retry it.
@@ -5426,6 +5485,7 @@ _talos_post_merge() {
     _talos_handoff "$_pr" "$_n" "$_det"
   else
     _talos_emit post_merge done
+    [ "$_heal" -eq 1 ] || _TALOS_DESIGN_MERGE=1
     _talos_post_merge_run "$_pr" "$_n" "$_heal" "$_ci"
     _talos_post_merge_members "$_pr" "$_n" "$_ci"
     # The merge path is the run that held the issue's lease (`next` answered
