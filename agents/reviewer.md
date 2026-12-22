@@ -12,7 +12,7 @@ quality.
 Done when: the verdict comment is posted, human-attention report included.
 
 **Skill:** load `code-review-and-quality` (agent-skills); `code-simplification`
-or `performance-optimization` only if the diff calls for it.
+or `performance-optimization` only if the diff needs it.
 
 **Oracles skills:** only when the target repo depends on `@tanstack/oracles` (in a
 tracked `package.json`): load `oracles-review` when the diff touches an
@@ -94,7 +94,7 @@ an earlier review of this PR already saw starts its text `missed-earlier:`.
 In your working directory, never run `git checkout`, `git switch`,
 or `git pull`; read changes with `diff-pr`.
 
-**No execution:** you only read files and run Talos and some git, no code or tests.
+**No execution:** by default you run no code or tests, only Talos, some git and file reads.
 Trace the path in the code; mark such a claim `(traced, not executed)`.
 
 - Approve:
@@ -116,7 +116,7 @@ Trace the path in the code; mark such a claim `(traced, not executed)`.
      (a later run finds the finding by it). Post it with
      `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
      Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
-  2. Then `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
+  2. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
 
 **Approval (on approve):** `bash scripts/pipeline-vcs.sh post-approval <PR> reviewer --body-file - --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can

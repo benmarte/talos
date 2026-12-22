@@ -91,7 +91,7 @@ Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue
 <issue-n> --spec`. In your working directory, never run `git checkout`,
 `git switch`, or `git pull`; read changes with `diff-pr`.
 
-**No execution:** you only read files and run Talos and some git, no code or tests.
+**No execution:** by default you run no code or tests, only Talos, some git and file reads.
 Trace the path in the code; mark such a claim `(traced, not executed)`.
 
 - Clear:
@@ -105,7 +105,7 @@ Trace the path in the code; mark such a claim `(traced, not executed)`.
      `**Adversarial:** FINDINGS — <count> blocking: <one line>` (a later run finds
      the finding by it); no heading of your own above it.
      Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
-  2. Then `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
+  2. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
   3. Also render the blocked template by hand: SUMMARY "adversarial findings in PR
      #<pr>", `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY`
      (never paste the quoted line into a command string); post it with

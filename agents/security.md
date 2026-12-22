@@ -84,7 +84,7 @@ an earlier review of this PR already saw starts its text `missed-earlier:`.
 In your working directory, never run `git checkout`, `git switch`,
 or `git pull`; read changes with `diff-pr`.
 
-**No execution:** you only read files and run Talos and some git, no code or tests.
+**No execution:** by default you run no code or tests, only Talos, some git and file reads.
 Trace the path in the code; mark such a claim `(traced, not executed)`.
 `pipeline-vcs.sh pr-checks` says if the suite passes.
 
@@ -96,7 +96,7 @@ Trace the path in the code; mark such a claim `(traced, not executed)`.
   1. Render security-signoff by hand (VERDICT=FINDINGS, DETAILS the severity, file:line and
      fix), post it with `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
      Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
-  2. Then `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
+  2. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
   3. Also render blocked: SUMMARY "security findings in PR #<pr>",
      `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY` (never paste
      the quoted line into a command string); post it the same way with
