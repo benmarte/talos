@@ -138,8 +138,12 @@
 12 test-dashboard-live-update.sh
 25 test-dashboard-port-setting.sh
 40 test-dashboard-redesign.sh
+90 test-design-approval.sh
 15 test-design-copy.sh
+400 test-design-label.sh
+90 test-design-providers.sh
 5 test-design-reply-fix-round.sh
+250 test-design-trust.sh
 20 test-designer-stage.sh
 96 test-dev-checklist-831.sh
 6 test-dev-final-verify-951.sh

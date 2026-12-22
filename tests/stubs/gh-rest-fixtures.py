@@ -289,7 +289,7 @@ if method == "GET":
                 if isinstance(_it, dict) and _it.get("number") == _n:
                     _as = _it.get("assignees") or []
                     break
-        reply(200, {"number": _n, "state": E("STUB_ISSUE_STATE", "OPEN").lower(),
+        reply(200, {"number": _n, "node_id": "I_%d" % _n, "state": E("STUB_ISSUE_STATE", "OPEN").lower(),
                     "title": E("STUB_ISSUE_TITLE", "Fix login crash"),
                     "body": E("STUB_EPIC_BODY") or E("STUB_ISSUE_BODY", "stub body"),
                     "labels": jenv("STUB_ISSUE_LABELS_JSON", []), "assignees": _as,

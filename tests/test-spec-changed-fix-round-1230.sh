@@ -822,6 +822,12 @@ drv 1
 assert_eq_ctx "1" "$(journal | grep -c '^agent qa$')" "AC61 run dispatches QA for the old verdict" "$OUT $(cat "$ERR")"
 assert_eq "0" "$(journal | grep -c '^agent developer$')" "AC61 and no developer round"
 assert_contains "$(journal)" "vcs upsert-pr-comment 12 --marker spec" "AC61 and the run's QA pass moves the stamp"
+# A warning `next` prints beside that answer does not end the run (#1660).
+qa_fixture
+printf 'PASS: verified\n' > "$STUB_DIR/message.qa.1"
+mkdir "$SANDBOX/.git/talos-spec-qa.12"
+drv 1
+assert_eq_ctx "1:1" "$(journal | grep -c '^agent qa$'):$(printf '%s\n' "$OUT" | grep -c '^warn reason=spec-stamp-failed issue=9$')" "AC61 run dispatches that QA when next warns that it could not note the spec, and passes the warning on" "$OUT $(cat "$ERR")"
 # A draft PR that only awaits its merge (a conflict) is not passed over for ever.
 qa_fixture
 printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "reviewer": true}, "pr": {"draft": true}, "comments": {"enabled": false}, "merge": {"required_checks": ["ci"]}, "verify": {"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900}}' > "$PIPELINE_CONFIG"

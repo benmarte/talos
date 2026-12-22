@@ -255,6 +255,18 @@ else:
     print(json.dumps({"id": i + 900, "text": text}))
 ' || _stub_fail "TF401232: Comment does not exist."
     exit 0 ;;
+  "rest --method get "*"/workItems/"*"/updates"*)
+    # design-history (#1660): STUB_LABEL_EVENTS is a file with the work item's
+    # updates, one JSON array, served by the URL's $top and $skip (unset = none).
+    # STUB_LABEL_EVENTS_FAIL=1 fails the read, =<skip> only the page from there.
+    _up_skip="${args##*%24skip=}"; _up_skip="${_up_skip%%[!0-9]*}"
+    case "${STUB_LABEL_EVENTS_FAIL:-}" in 1|"$_up_skip") [ -z "${STUB_LABEL_EVENTS_FAIL:-}" ] || _stub_fail "TF401027: You need the Work Item 'Read' permission." ;; esac
+    _up_top="${args##*%24top=}"; _up_top="${_up_top%%[!0-9]*}"
+    python3 -I -c 'import json, sys
+rows = json.load(open(sys.argv[1])) if sys.argv[1] else []
+page = rows[int(sys.argv[2]):][:int(sys.argv[3])]
+print(json.dumps({"count": len(page), "value": page}))' "${STUB_LABEL_EVENTS:-}" "$_up_skip" "$_up_top"
+    exit 0 ;;
   "rest --method get "*"/workItems/"*"/comments"*)
     # Attempt verbs (#685): work-item comments. STUB_AZURE_WI_COMMENTS_PAGE_<tok>
     # is the raw REST body ({"comments": [...], "continuationToken": ...}) for
@@ -283,7 +295,7 @@ if not d.get("continuationToken"):
     for i, p in enumerate(posts):
         d["comments"].append({"id": 900 + i, "text": p["text"],
                               "createdBy": {"displayName": "Poster", "uniqueName": os.environ["AUTHOR"]},
-                              "createdDate": "2026-10-15T00:00:%02dZ" % i})
+                              "createdDate": p.get("stub_now") or "2026-10-15T00:00:%02dZ" % i})
 print(json.dumps(d))
 '
       exit 0
@@ -299,7 +311,9 @@ print(json.dumps(d))
         case "$_a" in
           @*) [ -f "${_a#@}" ] || continue
               if [ -n "${GH_LOG:-}" ]; then { printf 'AZ BODY: '; cat "${_a#@}"; printf '\n'; } >> "$GH_LOG"; fi
-              { cat "${_a#@}"; printf '\n'; } >> "$STUB_AZURE_STATE_DIR/wi_posts" ;;
+              [ -n "${STUB_CLOCK:-}" ] || { cat "${_a#@}"; printf '\n'; } >> "$STUB_AZURE_STATE_DIR/wi_posts"
+              [ -z "${STUB_CLOCK:-}" ] || STUB_NOW="$("$(dirname "$0")/stub-clock")" python3 -I -c 'import json, os, sys
+print(json.dumps(dict(json.load(open(sys.argv[1])), stub_now=os.environ["STUB_NOW"])))' "${_a#@}" >> "$STUB_AZURE_STATE_DIR/wi_posts" ;;
         esac
       done
       printf '{"id": %s}\n' "$_new_id"; exit 0

@@ -409,7 +409,7 @@ print(json.dumps([{'filename': p} for p in paths]))
       exit 1
     fi
     if [ -n "${STUB_COMMENT_STORE:-}" ] && [ -e "$STUB_COMMENT_STORE" ]; then
-      python3 -I -c "
+      STUB_NOW="$("$(dirname "$0")/stub-clock")" python3 -I -c "
 import json, os, sys
 store, op, target, pfile, user, repo = sys.argv[1:7]
 items = json.load(open(store)) if os.path.getsize(store) else []
@@ -418,13 +418,14 @@ if op == 'POST':
     n = target.split('/issues/')[1].split('/')[0]
     nid = max([c['id'] for c in items] + [5000]) + 1
     c = {'id': nid, 'user': {'login': user}, 'body': body,
-         'created_at': '2026-10-03T00:%02d:00Z' % (len(items) % 60),
+         'created_at': os.environ.get('STUB_NOW') or '2026-10-03T00:%02d:00Z' % (len(items) % 60),
          'html_url': 'https://github.com/%s/pull/%s#issuecomment-%d' % (repo, n, nid)}
     items.append(c)
 else:
     cid = int(target.rsplit('/', 1)[1])
     c = next(x for x in items if x['id'] == cid)
     c['body'] = body
+    c.update(updated_at=os.environ['STUB_NOW']) if os.environ.get('STUB_NOW') else None
 json.dump(items, open(store, 'w'))
 print(json.dumps(c))
 " "$STUB_COMMENT_STORE" "$3" "$4" "$_cw_payload" "${STUB_CURRENT_USER:-}" "$REPO"

@@ -68,6 +68,9 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 stdin; prints the attempt key of its latest spec while that spec
                 has no `## Threat model` line, else an empty line.
     design-key  talos.sh done designer (#1658): the same for `## Design`.
+    design-state, design-sync, design-cut, design-check
+                design.approval: owner (#1660), in pipeline-design.py, which is
+                loaded for these modes and for `next` with that key on.
     spec-key    talos.sh done developer and next (#1230): a `view-issue --spec`
                 document on stdin; prints `spec-` and the first 16 hex of the
                 sha256 of its latest spec comment (with none, of the issue body),
@@ -105,6 +108,7 @@ pr-side) or a `pipeline-status-file: <why>` line on stderr (collect).
 import datetime
 import fnmatch
 import hashlib
+import importlib.util
 import itertools
 import json
 import os
@@ -138,6 +142,11 @@ BATCHED_RE = re.compile(r'^[ \t]*Batched into:[ \t]*#([0-9]+)(?![0-9])', re.M)
 THREAT_MODEL_RE = re.compile(r'^[ \t]*## Threat model[ \t]*\r?$', re.M)  # CRLF too (#1099)
 # The line that marks a spec the designer stage has been through (#1658).
 DESIGN_RE = re.compile(r'^[ \t]*## Design[ \t]*\r?$', re.M)
+# The owner's answer to a design (#1660). Only pipeline-design.py reads a meaning in them.
+DESIGN_LABELS = ('design:review', 'design:approved', 'design:changes')
+# The issue stages design.approval: owner holds: none of them runs on a design
+# the owner has not approved, and a design comes before the other two.
+DESIGN_GATED = ('designer', 'threat', 'developer')
 APPROVALS = (('qa', 'qa:pass'), ('docs', 'docs:done'), ('reviewer', 'review:approved'),
              ('security', 'security:approved'), ('adversarial', 'adversarial:approved'))
 # The roles roles.required_when may skip (#835): qa and docs never are.
@@ -301,6 +310,18 @@ MAX_PR_LINES = 40    # bounds the per-PR reads: only the lowest-numbered PRs are
 MIN_BLOCK_LINES = 3  # ... and never fewer than this
 READ_DEADLINE = 120  # seconds for one read phase; CALL_TIMEOUT for one verb
 CALL_TIMEOUT = 180
+
+
+def design_module():
+    """pipeline-design.py (#1660) with this program as its `core`. Loaded only
+    when the gate is on or one of its modes is asked for."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pipeline-design.py')
+    spec = importlib.util.spec_from_file_location('pipeline_design', path)
+    mod = importlib.util.module_from_spec(spec)
+    mod.core = sys.modules[__name__]
+    sys.dont_write_bytecode = True  # no __pycache__ in an installed scripts directory
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class Stop(Exception):
@@ -572,7 +593,7 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
 
 def action(name, **kw):
     out = 'action=' + name
-    for k in ('stage', 'reason', 'held', 'pr', 'issue', 'retry_after_s', 'hint', 'question'):
+    for k in ('stage', 'reason', 'held', 'pr', 'issue', 'detail', 'why', 'retry_after_s', 'hint', 'question'):
         if k in kw:
             out += ' %s=%s' % (k, kw[k])
     return out
@@ -1150,6 +1171,12 @@ def collect():
              'blocked': blocked, 'queued': queued, 'held': held,
              'inflight': inflight, 'owners': owners, 'capped': capped,
              'priority': priority}
+    # design.approval: owner (#1660): the issues with an open PR that still carry a
+    # design label, so that their owner can be told the gate is off.
+    late = opts.get('design-approval') == 'owner' and sorted(
+        set(issue for _, _, issue in eligible) & set(n for n in every_issue if any(l.lower() in DESIGN_LABELS for l in every_issue[n])))
+    if late:
+        state['design'] = late
     if scope is not None:
         # Only the named issue's own PR was looked up: a reader that wants every
         # PR's stage must not take this state for the whole (#1038).
@@ -1580,6 +1607,17 @@ class Router:
         self.answered = answered_owner_prs(data)
         self.policy = flow()
         self.issue_order = self.policy.order(ISSUE_STAGES, o.get('roles'))
+        # design.approval: owner (#1660); None leaves every route as it was.
+        self.design = design_module() if o.get('design-approval') == 'owner' else None
+        self.design_turns = {}  # n -> design_turn's answer, one read per issue and walk
+        # n -> the wait line of an issue this pass passed over for its design. An
+        # earlier walk of the same pass may have left some (--design-pending).
+        self.design_waits = {}
+        if self.design and os.path.exists(o.get('design-pending', '')):
+            with open(o['design-pending']) as f:
+                for n, _, _, _, line in (ln.rstrip('\n').split(' ', 4) for ln in f):
+                    if line != '-':
+                        self.design_waits[int(n)] = line
         self.skip_labels = set(x for x in o.get('skip-labels', '').split(',') if x)
         self.label_filter = o.get('label-filter', READY_LABEL)
         self.leased = [x for x in o.get('leased', '').split(',') if x]
@@ -1790,6 +1828,39 @@ class Router:
             raise Stop('threat-unresolved issue=%d' % n)
         return True
 
+    def design_turn(self, n, labels):
+        """design.approval: owner (#1660), for an issue with no open PR: True when
+        the designer is next, False when the stage at hand may run, else the
+        issue's wait. The snapshot is read once. Nothing is written here: the
+        answer, the revision it rests on and whether it asks for a write go to the
+        --design-pending file, and `talos.sh next` acts on them under the issue's
+        lease. An issue that file already names as waiting is passed over unread."""
+        if n in self.design_waits:
+            self.say_line(self.design_waits[n])
+        if n not in self.design_turns:
+            def run(*args):
+                try:
+                    return _run_read(self.o['vcs'], *args)
+                except OSError as e:
+                    return 1, '', str(e)
+            s = self.design.read_state(n, run, self.o.get('design-approvers', ''))
+            designer = 'designer' in self.issue_order and self.policy.matches('designer', labels)
+            answer, detail, steps = self.design.design_plan(s, n, designer)
+            line = '-'
+            if answer == 'wait':
+                line = self.design_waits[n] = action(
+                    'wait', reason='design-review', issue=n, **self.design.wait_fields(s, detail))
+            if self.o.get('design-pending'):
+                with open(self.o['design-pending'], 'a') as f:
+                    f.write('%d %s %s %s %s\n' % (n, 'on' if designer else 'off', 'sync' if line != '-' and steps else '-',
+                                                 self.design.revision(answer, s), line))
+            if line != '-':
+                self.say_line(line)
+            if answer == 'first' and designer and self.stage_ran(n, 'designer', s['key']):
+                raise Stop('design-unresolved issue=%d' % n)
+            self.design_turns[n] = answer == 'designer' or answer == 'first' and designer
+        return self.design_turns[n]
+
     def spec_usable(self, n):
         """Can the developer use issue n's spec (#1130)? `spec-usable` of the
         pipeline-criteria.sh next to the vcs script; any exit but 0 is no, so the
@@ -1833,7 +1904,12 @@ class Router:
                 continue
             if stage == 'pm' and self.pm_skip and self.spec_ready(n):
                 continue
-            if stage == 'designer' and not self.needs_design(n):
+            if self.design and not fix and stage in DESIGN_GATED:
+                if self.design_turn(n, labels):
+                    stage = 'designer'
+                elif stage == 'designer':
+                    continue
+            elif stage == 'designer' and not self.needs_design(n):
                 continue
             if stage == 'threat' and not self.needs_threat(n):
                 continue
@@ -1997,7 +2073,8 @@ class Router:
                 return
             self.route_ready(n)
         except Passed as e:
-            if n not in self.flight:
+            # A design wait (#1660) holds up no other issue.
+            if n not in self.flight and n not in self.design_waits:
                 self.ready_wait = e.args[0]
 
     def walk(self):
@@ -2018,14 +2095,20 @@ class Router:
             self.visit(n)
         self.walking = False
 
+    def idle(self):
+        """Nothing to start: a person's answer, else the design the lowest
+        waiting issue is held by (#1660), else nothing."""
+        if self.design_waits and not self.needs_person:
+            self.say_line(self.design_waits[min(self.design_waits)])
+        self.say('wait', reason='owner' if self.needs_person else 'none')
+
     def finish(self):
-        idle = 'owner' if self.needs_person else 'none'
         if self.resume_deferred:
             self.say_line(_resource_wait(self.limit))
         if self.owner_wait:
             self.say('wait', reason='owner')
         if not self.ready:
-            self.say('wait', reason=idle)
+            self.idle()
         if self.cap is not None and self.cap <= 0:
             self.say_line(cap_wait(self.leased))
         if self.limit:
@@ -2036,7 +2119,7 @@ class Router:
             self.say('wait', reason='batched')
         if self.dep_blocked:
             self.say('wait', reason='dependency')
-        self.say('wait', reason=idle)
+        self.idle()
 
     def run(self):
         target = self.o.get('issue', '')
@@ -2237,6 +2320,8 @@ def main(argv):
         d = json.load(sys.stdin)
         print(section_key(SECTION_MODES[mode], d))
         return 0
+    if mode in ('design-state', 'design-sync', 'design-cut', 'design-check'):
+        return design_module().main(argv)
     if mode in ('spec-key', 'spec-stamp', 'spec-markers', 'spec-marker-route'):
         try:
             d = json.load(sys.stdin)
@@ -2276,7 +2361,7 @@ def main(argv):
             print('stop reason=' + str(e))
             return 1
         return 0
-    sys.stderr.write('usage: pipeline-next.py collect|next|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|design-key|spec-key|spec-stamp|spec-markers|spec-marker-route|flow ...\n')
+    sys.stderr.write('usage: pipeline-next.py collect|next|pr-side|issue-side|where|sweep-scope|sprint-items|plan-parse|threat-key|design-key|design-state|design-sync|design-cut|design-check|spec-key|spec-stamp|spec-markers|spec-marker-route|flow ...\n')
     return 2
 
 
