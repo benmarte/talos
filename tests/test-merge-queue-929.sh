@@ -298,12 +298,12 @@ reason=queue-state-unverified" "$OUT" "AC8 gate merge, $cn: verdict=wait reason=
   list_fixture
   set_stub read-comments.13 0 "$(comments_json "owner|$cb")"
   ql
-  assert_eq "stop reason=queue-state-unverified" "$OUT" "AC8 queue list, $cn: one lone stop line, no queued line"
-  assert_eq "1" "$RC" "AC8 queue list, $cn: exits 1"
+  assert_eq "0|12 11|skipped pr=13 reason=marker-unreadable" "$RC|$(sed -n 's/^queued pr=\([0-9]*\) .*/\1/p' <<< "$OUT" | paste -sd' ' -)|$(grep -v '^queued ' <<< "$OUT")" \
+    "AC8 queue list, $cn: only that PR is left out, and named (#1694)"
   i=$((i + 1))
 done
 list_fixture; set_stub read-comments.12 1 "" "boom"; ql
-assert_eq "stop reason=queue-state-unverified" "$OUT" "AC8 queue list: a failed read-comments is the same lone stop"
+assert_eq "skipped pr=12 reason=marker-unreadable" "$(grep -v '^queued ' <<< "$OUT")" "AC8 queue list: a failed read-comments leaves only that PR out (#1694)"
 list_fixture; set_stub pr-head.12 1 "" "boom"; ql
 assert_eq "stop reason=queue-state-unverified" "$OUT" "AC8 queue list: a failed pr-head is the same lone stop"
 list_fixture; set_stub list-prs 1 "" "boom"; ql
