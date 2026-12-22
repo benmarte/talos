@@ -64,7 +64,7 @@ assert_eq_ctx "0" "$RC" "restore: exit 0" "$(cat "$SANDBOX/err")"
 assert_contains "$OUT" "talos:saved-work state=restored commit=" "restore: says the work is back"
 assert_eq "$BR|$HEAD0" "$(where)|$(git rev-parse HEAD)" "restore: the same branch and local commit"
 assert_eq "A d/run.sh,D del,M f,A s" "$(git diff --name-status --no-renames | sort -k2 | tr '\t\n' ' ,' | sed 's/,$//')" "restore: edits, new files and deletions are uncommitted changes in git diff"
-assert_eq "x|yes" "$(cat d/run.sh)|$([ -x d/run.sh ] && echo yes)" "restore: contents and modes"
+assert_eq "x|exec" "$(cat d/run.sh)|$([ -x d/run.sh ] && echo exec)" "restore: contents and modes"
 assert_eq "|0" "$(git diff --cached --name-only --diff-filter=ad)|$(refs)" "restore: the index is clean and the ref is gone"
 assert_eq "origin/$BR" "$(git rev-parse --abbrev-ref '@{u}')" "restore: the branch tracks origin again"
 
