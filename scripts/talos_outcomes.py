@@ -24,6 +24,10 @@ VERDICTS = {
 }
 USAGE = ("tokens", "duration_s", "tool_uses", "input_tokens", "output_tokens",
          "cache_write_tokens", "cache_read_tokens")
+ADDITIVE = tuple(field for field in USAGE if field != "duration_s")
+EFFECTS = {"approval": ("PASS", "APPROVED", "CLEAR"), "qa-failure": ("FAIL",),
+           "findings": ("CHANGES", "FINDINGS"), "blocked": ("BLOCKED",),
+           "restamp": ("RESTAMP_PASS",), "restamp-failure": ("RESTAMP_FAIL",)}
 
 
 def matches(pattern, value):
@@ -36,41 +40,103 @@ def count(value):
 
 
 def record(row, rec, event, position):
-    # A developer may only learn the PR number at done. Two different
-    # non-null values, or a second record of one phase, make the join unsafe.
-    start = event == "stage_start"
-    role = rec.get("stage" if start else "role")
-    if not isinstance(role, str) or role not in VERDICTS:
+    """Join one identified dispatch event. A conflict quarantines the entire dispatch."""
+    marker = event in ("stage_start", "stage_effect")
+    role = rec.get("stage" if marker else "role")
+    if (not isinstance(role, str) or role not in VERDICTS or not context_matches(row, rec)
+            or (marker and rec.get("role") != "orchestrator")):
         return False
-    phase = "start" if start else "execution" if event == "stage_complete" else "decision"
-    if phase in row["order"] or (start and rec.get("role") != "orchestrator"):
-        return False
+    # A developer may only learn the PR number at done.
     issue, pr, sha = rec.get("issue"), rec.get("pr"), rec.get("input_sha")
     if not count(issue) or (pr is not None and not count(pr)) or (sha is not None and not matches(SHA, sha)):
         return False
     for field, value in (("role", role), ("issue", issue), ("pr", pr), ("input_sha", sha)):
         if value is not None and row.setdefault(field, value) != value:
             return False
+    order = row["order"]
     verdict = rec.get("verdict")
-    if phase == "execution":
-        if verdict not in ("PASS", "FAIL"):
+    if event == "stage_start":
+        if "start" in order or "attempts" in row or "attempt_index" in row:
             return False
-        row[phase] = verdict
-    elif phase == "decision":
-        if event != role or verdict not in VERDICTS[role] + ("BLOCKED",):
+        order["start"] = position
+        return True
+    if event in ("stage_attempt", "stage_complete"):
+        retry = event == "stage_attempt"
+        if "execution" in order or verdict not in ("PASS", "FAIL"):
             return False
-        row[phase] = verdict
+        if retry or "attempt_index" in rec or "attempts" in row:
+            index = count(rec.get("attempt_index"))
+            attempts = row.get("attempts")
+            if (not index or "decision" in order or "effect_state" in row
+                    or (attempts and index <= attempts[-1]["attempt_index"])):
+                return False
+            if retry:
+                if verdict != "FAIL":
+                    return False
+                usage = {field: count(rec.get(field)) for field in ADDITIVE}
+                row.setdefault("attempts", []).append(dict(attempt_index=index, order=position, usage=usage))
+                return True
+            row["attempt_index"] = index
+        phase = "execution"
+    elif event == "stage_effect":
+        state = rec.get("state")
+        # One write per dispatch. Retain a lone terminal receipt for replay,
+        # but never accept duplicate, reversed or conflicting transitions.
+        if (role not in GATES + ("docs",) or not pr or state not in ("started", "applied", "failed")
+                or ("effect_state" in row and (row["effect_state"] != "started" or state == "started"))):
+            return False
+        row["effect_state"] = state
+        order["effect_" + state] = position
+    else:
+        if event != role or "decision" in order or verdict not in VERDICTS[role] + ("BLOCKED",):
+            return False
+        phase = "decision"
         summary = rec.get("summary")
         if role == "qa" and verdict == "FAIL" and (rec.get("reason") == "ci-pending"
                 or (isinstance(summary, str) and re.match(r"^\s*FAIL:\s+ci-pending(?:\s|$)", summary))):
             row["wait"] = "ci-pending"
-    if not start:
+    if not marker:
+        row[phase] = verdict
+        order[phase] = position
+        # A decision may repeat final usage. It cannot fill a missing indexed
+        # measurement or introduce another charge for the same launch.
+        usage = row["usage"]
         for field in USAGE:
             value = count(rec.get(field))
-            if value is not None and row["usage"].setdefault(field, value) != value:
+            if value is None:
+                continue
+            if field in usage and usage[field] != value:
                 return False
-    row["order"][phase] = position
-    return True
+            if phase == "execution" or "attempt_index" not in row:
+                usage[field] = value
+    if event == "stage_effect" or (event == role and ("effect" in rec or "result_digest" in rec)):
+        effect, digest = rec.get("effect"), rec.get("result_digest")
+        if ("result_version" not in rec or not isinstance(effect, str) or effect not in EFFECTS
+                or not matches(DIGEST, digest) or row.setdefault("effect", effect) != effect
+                or row.setdefault("result_digest", digest) != digest):
+            return False
+    return "effect" not in row or "decision" not in row or row["decision"] in EFFECTS[row["effect"]]
+
+
+def total_usage(row):
+    """Final duration spans the dispatch; other metrics require every launch."""
+    final = row.get("attempt_index")
+    attempts = row.get("attempts", ())
+    totals = {field: row["usage"].get(field) for field in USAGE}
+    totals["retries"] = final - 1 if final else None
+    if final == 1 or (not attempts and final is None):
+        return totals
+    # Strictly increasing indices make length sufficient; never iterate up
+    # to an untrusted final index. A missing slot has no additive measurements.
+    if final != len(attempts) + 1:
+        for field in ADDITIVE:
+            totals[field] = None
+        return totals
+    for attempt in attempts:
+        for field, value in attempt["usage"].items():
+            if totals[field] is not None:
+                totals[field] = None if value is None else totals[field] + value
+    return totals
 
 
 REVIEWS = ("reviewer", "security", "adversarial")
@@ -87,6 +153,7 @@ def context_matches(row, rec):
         return True
     if count(rec.get("result_version")) != 1 or not matches(SHA, rec.get("input_sha")):
         return False
+    row["result_version"] = 1
     for field, pattern in CONTEXT.items():
         value = rec.get(field)
         if not matches(pattern, value) or row.setdefault(field, value) != value:
@@ -197,25 +264,49 @@ def compare(tasks, coverage):
     return pairs, repeated
 
 
-def summarize(rows, coverage):
+def _effect_complete(row):
+    # Historical decisions without any effect fields remain comparable.
+    # A declared write requires both receipts, bound to the same judgment.
+    order = row["order"]
+    return ("effect" not in row or
+            order.get("execution", 0) < order.get("effect_started", 0)
+            < order.get("effect_applied", 0) < order.get("decision", 0))
+
+
+def summarize(rows, coverage, retries, samples):
     tasks, roles = {}, {}
-    for row in rows.values():
+    for identity, row in rows.items():
         if row is None:
             continue
         role, decision = row["role"], row.get("decision")
         if role not in roles:
             roles[role] = dict(missing_decisions=0, runner_failures=0, waits=spend(), restamps=0, **spend())
         total = roles[role]
+        # Whole-log buckets remain disjoint: final launches in dispatches,
+        # failed retry launches (including historical unlinked ones) separately.
         tokens = row["usage"].get("tokens")
         charge(total, tokens)
+        for attempt in row.get("attempts", ()):
+            charge(retries[role], attempt["usage"]["tokens"])
         total["missing_decisions"] += "decision" not in row["order"]
         total["runner_failures"] += row.get("execution") == "FAIL"
         if row["wait"]:
             charge(total["waits"], tokens)
         total["restamps"] += decision in RESTAMP
-        if role not in GATES or decision in RESTAMP:
+        if role not in GATES:
             continue
-        reviewed = not row["wait"] and decision not in (None, "BLOCKED") and row.get("execution") != "FAIL"
+        reviewed = (not row["wait"] and decision not in (None, "BLOCKED") + RESTAMP
+                    and row.get("execution") != "FAIL" and _effect_complete(row))
+        metrics = total_usage(row)
+        if samples is not None and row.get("pr") and row.get("repo") and "policy_digest" in row:
+            key = tuple(row[k] for k in ("repo", "role", "issue", "pr", "input_sha", *CONTEXT))
+            # A real negative decision is completed work; runner success alone is not.
+            order = row["order"]
+            full = (reviewed and row.get("execution") == "PASS"
+                    and order.get("start", 0) < order["execution"] < order["decision"])
+            _save(samples["gates"], key, identity, metrics if full else None)
+        if decision in RESTAMP:
+            continue
         blocked = decision in BLOCKS
         total["full_blocks"] = total.get("full_blocks", 0) + (reviewed and blocked)
         total["full_passes"] = total.get("full_passes", 0) + (reviewed and not blocked)
@@ -228,7 +319,7 @@ def summarize(rows, coverage):
         if policy not in policies:
             policies[policy] = dict(first_block=None, blocks=0, passes=0, waits=0, **spend())
         group = policies[policy]
-        charge(group, tokens)
+        charge(group, metrics["tokens"])
         if row["wait"]:
             group["waits"] += 1
         elif reviewed:
@@ -241,7 +332,7 @@ def summarize(rows, coverage):
     return roles, pairs, repeated
 
 
-def report(events, opts):
+def report(events, opts, samples=None):
     rows, pr_events = {}, []
     retries = collections.defaultdict(spend)
     citations = collections.defaultdict(dict)
@@ -259,6 +350,9 @@ def report(events, opts):
         if not isinstance(event, str):
             continue
         issue, pr = count(rec.get("issue")), count(rec.get("pr"))
+        if event == "workload_complete" and samples is not None:
+            _workload(samples["workloads"], rec)
+            continue
         if event == "finding_outcome":
             stage, citation, outcome = rec.get("stage"), rec.get("finding"), rec.get("outcome")
             if (role != "orchestrator" or stage not in REVIEWS or outcome not in OUTCOMES
@@ -274,27 +368,113 @@ def report(events, opts):
             continue
         if pr and (event, role) in (("merged", "orchestrator"), ("developer", "developer")):
             pr_events.append({"event": event, "role": role, "issue": issue, "pr": pr})
-        if event == "stage_attempt" and isinstance(role, str) and role in VERDICTS and rec.get("verdict") == "FAIL":
-            charge(retries[role], count(rec.get("tokens")))
-            continue
-        if event not in ("stage_start", "stage_complete", "stage_attempt", "usage") and event not in VERDICTS:
+        if event not in ("stage_start", "stage_complete", "stage_attempt", "stage_effect", "usage") and event not in VERDICTS:
             continue
         run, did = rec.get("run_id"), rec.get("dispatch_id")
-        if (event in ("stage_attempt", "usage") or not matches(RUN, run)
-                or not matches(DISPATCH, did) or len(did) > 80):
-            charge(coverage["unjoined"], count(rec.get("tokens")))
+        if (event == "usage" or not matches(RUN, run) or not matches(DISPATCH, did) or len(did) > 80
+                or (event == "stage_attempt" and "attempt_index" not in rec)):
+            if event == "stage_attempt" and isinstance(role, str) and role in VERDICTS and rec.get("verdict") == "FAIL":
+                charge(retries[role], count(rec.get("tokens")))
+            elif event != "stage_effect":
+                charge(coverage["unjoined"], count(rec.get("tokens")))
             continue
         key = run, did
         if key not in rows:
             rows[key] = {"order": {}, "usage": {}, "wait": None}
         row = rows[key]
-        if row is not None and not (record(row, rec, event, pos) and context_matches(row, rec)):
+        if row is not None and not record(row, rec, event, pos):
             rows[key] = None
             coverage["invalid_dispatches"] += 1
-    roles, matched, repeated = summarize(rows, coverage)
+        elif samples is not None and row is not None and name and name.strip():
+            row["repo"] = repo
+    roles, matched, repeated = summarize(rows, coverage, retries, samples)
     return {"dispatches": roles, "retry_attempts": retries, "matched_inputs": matched,
             "repeated_signals": repeated, "pr_findings": findings(citations, outcomes),
             "merged": merged_report(pr_events, opts), "coverage": coverage}
+
+
+def _save(group, key, run, metrics):
+    # Repeated inputs are ambiguous, not independent completions. Never take
+    # the fastest, first or last attempt. Explicit trial slots belong in the digest.
+    group[key] = (run, metrics) if key not in group and metrics is not None else None
+
+
+def _workload(group, rec):
+    # One saved end-to-end measurement, including retries. Never combine these
+    # with per-gate usage or infer them from unlinked attempts/PR citations.
+    fields = ("workload_digest", "environment_digest", "policy_digest")
+    repo, run, verdict = rec.get("repo"), rec.get("run_id"), rec.get("verdict")
+    if (not isinstance(repo, str) or not repo.strip() or not matches(RUN, run)
+            or verdict not in ("PASS", "FAIL") or not all(matches(DIGEST, rec.get(k)) for k in fields)):
+        raise ValueError
+    key = (repo.lower(), *(rec[k] for k in fields))
+    _save(group, key, run, rec if verdict == "PASS" else None)
+
+
+def _ids(values):
+    if not isinstance(values, list) or not all(matches(RUN, v) for v in values):
+        raise ValueError
+    return set(values)
+
+
+def _quality(rows):
+    quality = dict(confirmed_defects=None, by_role=None, exclusive_by_role=None,
+                   escaped_defects=None, regressions=None)
+    if not rows:
+        return quality
+    for field in ("escaped_defects", "regressions"):
+        if all(r.get(field) is not None for r in rows):
+            quality[field] = len(set().union(*(_ids(r[field]) for r in rows)))
+    if not all(r.get("confirmed_defects") is not None for r in rows):
+        return quality
+    roles = collections.defaultdict(set)
+    for row in rows:
+        evidence = row["confirmed_defects"]
+        if not isinstance(evidence, dict) or any(role not in GATES for role in evidence):
+            raise ValueError
+        for role, ids in evidence.items():
+            roles[role].update(_ids(ids))
+    if not roles or any(roles.keys() != r["confirmed_defects"].keys() for r in rows):
+        return quality
+    owners = collections.Counter(v for ids in roles.values() for v in ids)
+    quality["confirmed_defects"] = len(owners)
+    quality["by_role"] = {role: len(ids) for role, ids in roles.items()}
+    quality["exclusive_by_role"] = {role: sum(owners[v] == 1 for v in ids) for role, ids in roles.items()}
+    return quality
+
+
+def _efficiency(rows):
+    # No partial sums divided by a full denominator. Scalar counts are
+    # nonnegative integers; fractional seconds are allowed for test timings.
+    result = dict(completions=len(rows), duration_s_p50=None, duration_s_p95=None, **_quality(rows))
+    for field in (*USAGE, "retries", "api_calls", "test_cpu_s", "test_elapsed_s", "subprocesses"):
+        values = []
+        for row in rows:
+            value = talos_events.number(row.get(field)) if field.endswith("_s") else count(row.get(field))
+            if value is None or value >= 2**63:
+                break
+            values.append(value)
+        total = sum(values) if rows and len(values) == len(rows) else None
+        result[field] = total
+        if field == "duration_s" and total is not None:
+            values.sort()
+            n = len(values)
+            result["duration_s_p50"] = (values[(n-1)//2] + values[n//2]) / 2
+            result["duration_s_p95"] = values[(95*n-1)//100]
+    result["tokens_per_completion"] = result["tokens"] / len(rows) if result["tokens"] is not None else None
+    return result
+
+
+def _comparison(before, after):
+    left, right = [], []
+    for key, base in before.items():
+        candidate = after.get(key)
+        if base and candidate and base[0] != candidate[0]:
+            left.append(base[1])
+            right.append(candidate[1])
+    return {"baseline": _efficiency(left), "candidate": _efficiency(right),
+            "baseline_unmatched_inputs": len(before) - len(left),
+            "candidate_unmatched_inputs": len(after) - len(right)}
 
 
 def snapshot(path):
@@ -305,13 +485,33 @@ def snapshot(path):
 
 
 def main(args):
-    usage = "Usage: pipeline-events.sh effectiveness --file F [--commits F] [--regresses F] [--json]"
+    usage = "Usage: pipeline-events.sh effectiveness --file F [--baseline F] [--commits F] [--regresses F] [--json]"
     if args == ["--help"]:
         print(usage)
         print("One repository only: events JSONL and optional saved list-default-commits and list-regresses arrays.")
         print("Pairs compare first full decisions on identical issue/PR/head/base/spec/environment, one policy per role.")
-        print("Costs include repeats and waits, exclude cache reads. Retry attempts have no dispatch identity.")
+        print("Matched costs include repeats, waits and indexed retries; token totals exclude cache reads.")
+        print("Whole-log dispatches show final usage; retry_attempts counts retries separately, including unlinked ones.")
         print("PR citations and escape signals are not matched defects. null means unknown.")
+        print("""--baseline compares two saved JSONL files (--file is candidate). Gate pairs require
+one successful execution and full decision per repo/role/input/policy on both sides.
+A judgment declaring an effect needs matching started and applied receipts before its decision.
+Join failed stage_attempt launches to stage_complete by run_id, dispatch_id and positive
+attempt_index (from 1). Missing launch slots make additive costs unknown. Duration is
+the final cumulative duration_s, never summed over launches. Historical decisions
+without effect fields remain comparable; unindexed retries stay outside gate costs.
+For whole trials, save one workload_complete event per input per side:
+  repo, run_id (different per side), verdict PASS or FAIL, workload_digest
+  (inputs + trial slot), environment_digest, policy_digest (required verification).
+Digests are lowercase SHA-256 hex. PASS must mean equivalent work completed.
+Optional totals including retries: duration_s, tokens (excluding cache reads),
+input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, retries,
+tool_uses, api_calls, subprocesses, test_cpu_s, test_elapsed_s.
+Only supply adjudicated, complete inventories: confirmed_defects is an object
+mapping the same gate roles in every trial to stable ID arrays; escaped_defects and regressions
+are ID arrays. Use [] for known none, omit unknown evidence. IDs: [A-Za-z0-9._:-]{1,100}.
+Reports show matched totals, median and nearest-rank p95. Incomplete metrics are null.
+Gates and whole workloads are separate samples; never add their costs.""")
         return
     def invalid():
         print(usage, file=sys.stderr)
@@ -320,17 +520,25 @@ def main(args):
     opts = {}
     args = iter(args)
     for key in args:
-        if key in opts or key not in ("--file", "--commits", "--regresses", "--json"):
+        if key in opts or key not in ("--file", "--baseline", "--commits", "--regresses", "--json"):
             invalid()
         opts[key] = True if key == "--json" else next(args, "")
         if not opts[key] or (key != "--json" and opts[key].startswith("--")):
             invalid()
     if "--file" not in opts:
         invalid()
-    stats = {}
+    stats = {"skipped": 0}
+    after = {"gates": {}, "workloads": {}} if "--baseline" in opts else None
     try:
         with snapshot(opts["--file"]) as f:
-            data = report(talos_events.iter_events(f, stats=stats), opts)
+            data = report(talos_events.iter_events(f, stats=stats), opts, after)
+        if after is not None:
+            before = {"gates": {}, "workloads": {}}
+            baseline_stats = {"skipped": 0}
+            with snapshot(opts["--baseline"]) as f:
+                baseline = report(talos_events.iter_events(f, stats=baseline_stats), {}, before)
+            data["baseline_coverage"] = dict(baseline["coverage"], skipped_lines=baseline_stats["skipped"])
+            data["comparison"] = {key: _comparison(before[key], after[key]) for key in before}
     except (OSError, ValueError, RecursionError):
         sys.exit("pipeline-events: effectiveness: unreadable snapshot or invalid evidence")
     data["coverage"]["skipped_lines"] = stats["skipped"]

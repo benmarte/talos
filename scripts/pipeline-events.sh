@@ -252,7 +252,7 @@ import sys
 
 sys.path.insert(0, sys.argv[1])
 import talos_events
-from talos_outcomes import DIGEST, DISPATCH, GATES, RUN, USAGE, VERDICTS, context_matches, count, matches, record
+from talos_outcomes import DISPATCH, RUN, USAGE, VERDICTS, count, matches, record, total_usage
 
 
 def usage(status=2):
@@ -263,6 +263,8 @@ def usage(status=2):
         print("Order is the position among JSON objects. A repeat is another dispatch in this")
         print("selection for the same issue and role, not a measure of wasted work.")
         print("Tokens exclude cache reads. ? or null means unrecorded; skipped lines are file-wide.")
+        print("Indexed retries appear under attempts. usage is final; total_usage includes retries.")
+        print("Duration covers the dispatch once. Role sums include only known dispatch totals.")
         print("Only an applied receipt confirms a write. Failed or interrupted effects can be partial.")
     sys.exit(status)
 
@@ -301,43 +303,6 @@ def stop(rec):
             "issue": count(rec.get("issue")), "pr": count(rec.get("pr"))}
 
 
-EFFECTS = {"approval": ("PASS", "APPROVED", "CLEAR"), "qa-failure": ("FAIL",),
-           "findings": ("CHANGES", "FINDINGS"), "blocked": ("BLOCKED",),
-           "restamp": ("RESTAMP_PASS",), "restamp-failure": ("RESTAMP_FAIL",)}
-
-
-def replay_record(row, rec, event, pos):
-    if not context_matches(row, rec):
-        return False
-    if "result_version" in rec:
-        row["result_version"] = 1
-    receipt = event == "stage_effect"
-    if receipt:
-        stage, state = rec.get("stage"), rec.get("state")
-        if (rec.get("role") != "orchestrator" or stage not in GATES + ("docs",)
-                or not count(rec.get("issue")) or not count(rec.get("pr"))
-                or state not in ("started", "applied", "failed")):
-            return False
-        for key, value in (("role", stage), ("issue", rec["issue"]), ("pr", rec["pr"]), ("input_sha", rec.get("input_sha"))):
-            if row.setdefault(key, value) != value:
-                return False
-        # One attempt per dispatch. A lone terminal receipt is useful, but a
-        # duplicate, reversed or conflicting transition cannot be disambiguated.
-        if "effect_state" in row and (row["effect_state"] != "started" or state == "started"):
-            return False
-        row["effect_state"] = state
-        row["order"]["effect_" + state] = pos
-    elif not record(row, rec, event, pos):
-        return False
-    if receipt or (event in VERDICTS and ("effect" in rec or "result_digest" in rec)):
-        effect, digest = rec.get("effect"), rec.get("result_digest")
-        if ("result_version" not in rec or not isinstance(effect, str) or effect not in EFFECTS
-                or not matches(DIGEST, digest) or row.setdefault("effect", effect) != effect
-                or row.setdefault("result_digest", digest) != digest):
-            return False
-    return ("effect" not in row or "decision" not in row or row["decision"] in EFFECTS[row["effect"]])
-
-
 stats = {}
 coverage = {"unjoined": 0, "unjoined_tokens": None, "invalid_dispatches": 0}
 rows = {}
@@ -364,7 +329,8 @@ try:
                 fail("ambiguous run end")
             end = stop(rec)
             continue
-        if event == "stage_attempt" or not matches(DISPATCH, did) or len(did) > 80:
+        if (not matches(DISPATCH, did) or len(did) > 80
+                or (event == "stage_attempt" and "attempt_index" not in rec)):
             coverage["unjoined"] += 1
             n = count(rec.get("tokens"))
             if n is not None:
@@ -372,7 +338,7 @@ try:
             continue
         if did not in rows:
             rows[did] = {"dispatch_id": did, "order": {}, "usage": {}, "wait": None}
-        if rows[did] is not None and not replay_record(rows[did], rec, event, pos):
+        if rows[did] is not None and not record(rows[did], rec, event, pos):
             rows[did] = None
             coverage["invalid_dispatches"] += 1
 except RecursionError:
@@ -382,11 +348,32 @@ if selected_run is None:
     fail("no matching records")
 coverage["skipped_lines"] = stats["skipped"]
 coverage["missing_run_end"] = None if dispatch else end is None
-seen, roles, attempts = set(), {}, []
+
+
+def attempt_gaps(row, gaps):
+    # Bound output by recorded rows, not by an untrusted attempt index.
+    expected = 1
+    for attempt in row.get("attempts", ()):
+        index = attempt["attempt_index"]
+        if index > expected:
+            gaps.append(missing_slots(expected, index))
+        if attempt["usage"].get("tokens") is None:
+            gaps.append("attempt_%d_tokens" % index)
+        expected = index + 1
+    final = row.get("attempt_index")
+    if final is not None and final > expected:
+        gaps.append(missing_slots(expected, final))
+
+
+def missing_slots(start, stop):
+    return "attempt_%d" % start if stop == start+1 else "attempts_%d-%d" % (start, stop-1)
+
+
+seen, roles, dispatches = set(), {}, []
 for row in rows.values():
     if row is None:
         continue
-    attempts.append(row)
+    dispatches.append(row)
     role = row["role"]
     key = (row["issue"], role)
     row["repeat"] = key in seen
@@ -398,7 +385,9 @@ for row in rows.values():
     gaps = row["gaps"] = [k for k in ("start", "execution", "decision") if k not in row["order"]]
     if role in ("qa", "reviewer", "security", "adversarial") and not row["input_sha"]:
         gaps.append("input_sha")
-    if row["usage"]["tokens"] is None:
+    attempt_gaps(row, gaps)
+    row["total_usage"] = total_usage(row)
+    if row["total_usage"]["tokens"] is None:
         gaps.append("tokens")
     # A legacy decision can name the planned effect without a write receipt.
     # Neither the decision nor a successful process proves that it was applied.
@@ -416,7 +405,7 @@ for row in rows.values():
     group["dispatches"] += 1
     group["repeat_dispatches"] += row["repeat"]
     group["waits"] += row["wait"] is not None
-    tokens = row["usage"]["tokens"]
+    tokens = row["total_usage"]["tokens"]
     if tokens is None:
         group["unrecorded"] += 1
     else:
@@ -429,7 +418,7 @@ for row in rows.values():
     group["outcomes"][outcome] += 1
 
 if opts.get("--json"):
-    print(json.dumps({"dispatches": attempts, "roles": roles, "run_end": end, "coverage": coverage},
+    print(json.dumps({"dispatches": dispatches, "roles": roles, "run_end": end, "coverage": coverage},
                      allow_nan=False))
     sys.exit(0)
 
@@ -438,15 +427,19 @@ def show(value):
     return "?" if value is None else value
 
 
-for row in attempts:
+for row in dispatches:
     effect = ""
     if "effect" in row:
         effect = " effect=%s state=%s uncertain=%s" % (
             row["effect"], show(row["effect_state"]), "yes" if row["effect_uncertain"] else "no")
     print("%s %s issue=%s pr=%s input_sha=%s execution=%s decision=%s tokens=%s duration_s=%s gaps=%s%s" % (
         row["dispatch_id"], row["role"], row["issue"], show(row["pr"]), show(row["input_sha"]),
-        show(row["execution"]), row["wait"] or show(row["decision"]), show(row["usage"]["tokens"]),
-        show(row["usage"]["duration_s"]), ",".join(row["gaps"]) or "-", effect))
+        show(row["execution"]), row["wait"] or show(row["decision"]), show(row["total_usage"]["tokens"]),
+        show(row["total_usage"]["duration_s"]), ",".join(row["gaps"]) or "-", effect))
+    for attempt in row.get("attempts", ()):
+        print("  attempt=%d retry=FAIL tokens=%s" % (attempt["attempt_index"], show(attempt["usage"].get("tokens"))))
+    if row.get("attempt_index") is not None:
+        print("  attempt=%d final=%s tokens=%s" % (row["attempt_index"], row["execution"], show(row["usage"]["tokens"])))
 for role, g in roles.items():
     print("%s dispatches=%d repeat_dispatches=%d tokens=%s repeat_tokens=%s unrecorded=%d waits=%d wait_tokens=%s outcomes=%s" % (
         role, g["dispatches"], g["repeat_dispatches"], show(g["tokens"]), show(g["repeat_tokens"]),

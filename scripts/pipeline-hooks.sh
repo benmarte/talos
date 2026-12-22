@@ -17,7 +17,7 @@
 #          [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N]
 #          [--ci-runs N] [--model M] [--runner R] [--effort E]
 #          [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N]
-#          [--pool api|plan] [--batch-size N]
+#          [--pool api|plan] [--batch-size N] [--attempt-index N]
 #        pipeline-hooks.sh stage_start <role> <issue> [--pr N]
 #        pipeline-hooks.sh stage_effect <role> <issue> <pr> <effect> <state>
 #        pipeline-hooks.sh run_end <stop line> [--issue N]
@@ -150,6 +150,8 @@
 # pr/sha/verdict/model/runner are null when the caller did not supply them
 # (or they can't be resolved); attempt/duration_s/tokens/tool_uses are null
 # unless the caller passes --attempt/--duration-s/--tokens/--tool-uses (#202).
+# --attempt-index N numbers actual runner launches within a driver dispatch.
+# It is separate from --attempt, which describes a stage retry round.
 # --tokens and --tool-uses are validated as non-negative integers -- an
 # invalid or missing value is null in the payload, with one stderr note for
 # an invalid (non-empty, non-numeric) value. Schema field order is stable:
@@ -454,7 +456,7 @@ _hooks_usage() {
   echo "       pipeline-hooks.sh hand_event <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--once]" >&2
   echo "       pipeline-hooks.sh finding_outcome <role> <issue> --pr N --prev-file F --now-file F [--reply-file F]" >&2
   echo "       pipeline-hooks.sh score_event <issue> --pr N --scorer S --label L --score X [--pass-score P] [--model M] [--runner R] [--stage-profile P] [--rationale R] [--sha S]" >&2
-  echo "       pipeline-hooks.sh post_stage <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--summary \"...\" | --summary - | --summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R] [--effort E] [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N] [--pool api|plan] [--batch-size N]" >&2
+  echo "       pipeline-hooks.sh post_stage <event> <role> <issue> [--pr N] [--sha S] [--verdict V] [--summary \"...\" | --summary - | --summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N] [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R] [--effort E] [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N] [--pool api|plan] [--batch-size N] [--attempt-index N]" >&2
 }
 
 # _hooks_need_value OPTION ARGC -- exit 2 with usage when a value-taking
@@ -471,7 +473,7 @@ _hooks_need_value() {
 #            [--summary-file F] [--details-file F] [--attempt stage:count:total] [--duration-s N]
 #            [--tokens N] [--tool-uses N] [--ci-runs N] [--model M] [--runner R]
 #            [--input-tokens N] [--output-tokens N] [--cache-write-tokens N] [--cache-read-tokens N]
-#            [--pool api|plan] [--batch-size N] [--effort E]
+#            [--pool api|plan] [--batch-size N] [--effort E] [--attempt-index N]
 # --runner R (#418): the runner the stage actually ran on. pipeline-agent.sh
 # passes it only for a stage that ran on a failover-chain runner; the event's
 # runner is then R and its model is null (a fallback runner uses its own
@@ -486,10 +488,10 @@ post_stage() {
   local pr="" sha="" verdict="" summary="" details_file="" attempt="" duration_s="" tokens="" tool_uses="" ci_runs="" model_arg="" runner_arg=""
   local summary_file="" summary_stdin=0
   local input_tokens="" output_tokens="" cache_write_tokens="" cache_read_tokens="" pool="" batch_size="" ci_gate=""
-  local effort="" effort_set=""
+  local effort="" effort_set="" attempt_index=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --pr|--sha|--verdict|--summary|--summary-file|--details-file|--attempt|--duration-s|--tokens|--tool-uses|--ci-runs|--model|--runner|--input-tokens|--output-tokens|--cache-write-tokens|--cache-read-tokens|--pool|--batch-size|--ci|--effort)
+      --pr|--sha|--verdict|--summary|--summary-file|--details-file|--attempt|--attempt-index|--duration-s|--tokens|--tool-uses|--ci-runs|--model|--runner|--input-tokens|--output-tokens|--cache-write-tokens|--cache-read-tokens|--pool|--batch-size|--ci|--effort)
         # A value flag as the last argument used to loop forever (`shift 2`
         # with one argument left shifts nothing): exit 2 with usage instead.
         _hooks_need_value "$1" $#
@@ -508,6 +510,7 @@ post_stage() {
       --summary-file) summary_file="$2"; summary=""; summary_stdin=0; shift 2 ;;
       --details-file) details_file="$2"; shift 2 ;;
       --attempt) attempt="$2"; shift 2 ;;
+      --attempt-index) attempt_index="$2"; shift 2 ;;
       --duration-s) duration_s="$2"; shift 2 ;;
       --tokens) tokens="$2"; shift 2 ;;
       --tool-uses) tool_uses="$2"; shift 2 ;;
@@ -627,7 +630,11 @@ post_stage() {
   # ── Build the stdin JSON via python3 json.dumps (never string-concat) ──────
   local stdin_json
   _hooks_dispatch_context
+  if [ -z "$TALOS_HOOK_RUN" ] || [ -z "$TALOS_HOOK_DISPATCH" ] || ! [[ "$attempt_index" =~ ^[1-9][0-9]{0,14}$ ]]; then
+    attempt_index=""
+  fi
   stdin_json="$(TALOS_HOOK_EVENT="$event" TALOS_HOOK_ROLE="$role" TALOS_HOOK_ISSUE="$issue" \
+    TALOS_HOOK_ATTEMPT_INDEX="$attempt_index" \
     TALOS_HOOK_PR="$pr" TALOS_HOOK_REPO="$repo" TALOS_HOOK_SHA="$sha" \
     TALOS_HOOK_VERDICT="$verdict" TALOS_HOOK_SUMMARY="$summary" TALOS_HOOK_DETAILS="$details" \
     TALOS_HOOK_ATTEMPT_STAGE="$attempt_stage" TALOS_HOOK_ATTEMPT_COUNT="$attempt_count" \
@@ -682,11 +689,13 @@ payload = {
 }
 if os.environ["TALOS_HOOK_RUN"]:
     payload["run_id"] = os.environ["TALOS_HOOK_RUN"]
-if os.environ["TALOS_HOOK_DISPATCH"] and payload["event"] in ("stage_complete", payload["role"]):
+if payload["event"] in ("stage_attempt", "stage_complete") and os.environ["TALOS_HOOK_ATTEMPT_INDEX"]:
+    payload["attempt_index"] = int(os.environ["TALOS_HOOK_ATTEMPT_INDEX"])
+if os.environ["TALOS_HOOK_DISPATCH"] and (payload["event"] in ("stage_complete", payload["role"]) or "attempt_index" in payload):
     payload["dispatch_id"] = os.environ["TALOS_HOOK_DISPATCH"]
     if os.environ["TALOS_HOOK_INPUT_SHA"]:
         payload["input_sha"] = os.environ["TALOS_HOOK_INPUT_SHA"]
-        if payload["event"] == "stage_complete":
+        if payload["event"] in ("stage_attempt", "stage_complete"):
             payload["sha"] = payload["sha"] or payload["input_sha"]
     if os.environ["TALOS_HOOK_INPUTS"]:
         payload["result_version"] = 1

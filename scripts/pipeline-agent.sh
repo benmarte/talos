@@ -1838,6 +1838,9 @@ _attempt_settings() {
 #            antigravity and pi have no committed, verified capture).
 # Each attempt gets a fresh mktemp -d (_UDIR), removed when the attempt ends and
 # again on exit, so one attempt's sidecar is never read as the next one's.
+# Count runner calls, not chain entries: skipped runners do not consume a
+# slot, and switching Claude pools starts a new attempt on the same runner.
+_AT_INDEX=0
 _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_CFG_MODEL="" _AT_RUNNER="" _UDIR="" _UDIR_TRAP=""
 _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 _usage_end() {
@@ -2085,6 +2088,7 @@ _attempt_model() {
 # to an event's argv. With API credits on (#616), --pool names what paid for it.
 _usage_args() {
   local _m
+  [ -z "$_AT_RUNNER" ] || printf '%s\n%s\n' --attempt-index "$_AT_INDEX"
   [ -z "$_CR_POOL" ] || printf '%s\n%s\n' --pool "$_CR_POOL"
   [ -z "$_AT_TOKENS" ] || printf '%s\n%s\n' --tokens "$_AT_TOKENS"
   [ -z "$_AT_TOOLS" ] || printf '%s\n%s\n' --tool-uses "$_AT_TOOLS"
@@ -2099,12 +2103,13 @@ _usage_args() {
   # flushed.
   [ -z "$_AT_EFFORT" ] || printf '%s\n%s\n' --effort "$_AT_EFFORT"
 }
-# Record a failed attempt when another is about to start. Strict accounting
-# also needs explicit gaps. The final attempt is the stage_complete.
+# Record a failed attempt when another is about to start. Driver dispatches
+# and strict budgets need explicit gaps. The final attempt is stage_complete.
 _attempt_flush() {
   local _arg _args=()
   [ -n "$_AT_RUNNER" ] || return 0
-  [ -n "$_AT_TOKENS" ] || [ "${TALOS_BUDGET_STRICT:-}" = 1 ] || return 0
+  [ -n "$_AT_TOKENS" ] || [ "${TALOS_BUDGET_STRICT:-}" = 1 ] \
+    || { [ -n "${PIPELINE_RUN_ID:-}" ] && [ -n "${TALOS_DISPATCH_ID:-}" ]; } || return 0
   [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
   while IFS= read -r _arg; do
     [ -z "$_arg" ] || _args+=("$_arg")
@@ -2113,7 +2118,7 @@ $(_usage_args "$_AT_RUNNER")
 EOF
   bash "$SCRIPT_DIR/pipeline-hooks.sh" post_stage stage_attempt "$ROLE" "$TALOS_ISSUE_NUMBER" \
     ${_stage_pr:+--pr "$_stage_pr"} --verdict FAIL --runner "$_AT_RUNNER" --effort "" ${_args[@]+"${_args[@]}"} || true
-  _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
+  _AT_RUNNER="" _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 }
 # _usage_marker <runner>: one stderr line per attempt, so a caller that writes
 # its own event (talos run, #422) can see what was recorded. The four #604
@@ -2512,6 +2517,7 @@ RC=0
 _run_runner() {
 # (body not indented, to keep the #420 diff small; tests/test-runner-conformance.sh finds the dispatch arms by pattern)
 local RUNNER="$1"
+_AT_INDEX=$((_AT_INDEX + 1))
 _AT_TOKENS="" _AT_TOOLS="" _AT_MODEL="" _AT_EFFORT="" _AT_RUNNER="$RUNNER"
 _AT_IN="" _AT_OUT="" _AT_CW="" _AT_CR=""
 _AT_CFG_MODEL="$(_config_model "$RUNNER")"

@@ -118,4 +118,158 @@ assert_eq 2 "$?" 'duplicate file argument refused'
 printf '%s\n' '{"event":"merged","repo":"other","pr":12,"role":"orchestrator"}' >> "$log"
 report --json >/dev/null 2>&1
 assert_eq 1 "$?" 'never joins ambiguous issue and PR identities across repositories'
+python3 -I - <<'PY'
+import json
+for run in ('base', 'candidate'):
+    before = run == 'base'
+    with open(run, 'w') as f:
+        def save(**row):
+            print(json.dumps(dict(repo='PRIVATE', run_id=run, **row)), file=f)
+        for i in range(1, 7):
+            gate = dict(role='qa', issue=i, pr=9, input_sha='a'*40, base_sha='b'*40,
+                        dispatch_id=str(i), result_version=1, spec_key='spec-'+'c'*16,
+                        environment_digest='d'*64, policy_digest='e'*64)
+            if not before and i == 5:
+                gate['policy_digest'] = 'f'*64
+            save(**gate, event='stage_complete', verdict='FAIL' if i == 2 else 'PASS',
+                 tokens=3, duration_s=i)
+            if i != 3:
+                save(**gate, event='qa', verdict='RESTAMP_PASS' if i == 6 else 'FAIL',
+                     reason='ci-pending' if i == 4 else None, tokens=3)
+        for i in range(1, 26):
+            trial = dict(event='workload_complete', workload_digest='%064x' % i,
+                         policy_digest='c'*64, environment_digest='a'*64,
+                         verdict='PASS', tokens=10, input_tokens=2, output_tokens=3,
+                         cache_write_tokens=5, cache_read_tokens=0, retries=1,
+                         subprocesses=4, test_cpu_s=0.25, test_elapsed_s=0.5, api_calls=0,
+                         duration_s=i if before else i*2,
+                         confirmed_defects={'qa':['PRIVATE','PRIVATE'], 'reviewer':['PRIVATE','other']},
+                         regressions=['PRIVATE'], escaped_defects=[])
+            if not before:
+                if i == 1:
+                    trial.update(cache_read_tokens=None, tokens=None, regressions=None, api_calls=False)
+                if i == 21:
+                    trial['verdict'] = 'FAIL'
+                if i == 22:
+                    save(**trial)
+                if i == 23:
+                    trial['policy_digest'] = 'f'*64
+                if i == 24:
+                    trial['environment_digest'] = 'f'*64
+                if i == 25:
+                    continue
+            save(**trial)
+PY
+out="$(bash ./pipeline-events.sh effectiveness --file candidate --baseline base --json 2>&1)"
+assert_eq_ctx 0 "$?" 'compare valid snapshots with no skipped lines' "$out"
+assert_not_contains "$out" PRIVATE 'never disclose inventory IDs or repository'
+python3 -I - "$out" <<'PY'
+import json, sys
+r = json.loads(sys.argv[1])
+assert r['coverage']['skipped_lines'] == r['baseline_coverage']['skipped_lines'] == 0
+g = r['comparison']['gates']['candidate']
+assert g['completions'] == 1 and g['tokens'] == 3 and g['duration_s_p95'] == 1
+assert g['confirmed_defects'] is None and g['retries'] is None
+w = r['comparison']['workloads']
+assert (w['baseline_unmatched_inputs'], w['candidate_unmatched_inputs']) == (5,4)
+a, b = w['baseline'], w['candidate']
+assert a['completions'] == b['completions'] == 20
+assert (a['duration_s_p50'], b['duration_s_p95']) == (10.5,38)
+assert (a['tokens_per_completion'], a['input_tokens'], a['output_tokens']) == (10,40,60)
+assert a['cache_read_tokens'] == 0 and b['cache_write_tokens'] == 100
+assert all(b[k] is None for k in ('tokens_per_completion','tokens','cache_read_tokens','regressions','api_calls'))
+assert (a['test_cpu_s'],a['test_elapsed_s'],a['subprocesses'],a['retries'],a['api_calls']) == (5,10,80,20,0)
+assert (a['confirmed_defects'],a['regressions'],a['escaped_defects']) == (2,1,0)
+assert a['by_role'] == {'qa':1,'reviewer':2} and a['exclusive_by_role'] == {'qa':0,'reviewer':1}
+PY
+assert_eq 0 "$?" 'compare only independent completed pairs and deduplicate adjudicated evidence'
+out="$(bash ./pipeline-events.sh effectiveness --file base --baseline base --json)"
+python3 -I - "$out" <<'PY'
+import json, sys
+for group in json.loads(sys.argv[1])['comparison'].values():
+    assert group['baseline']['completions'] == 0 and group['baseline']['tokens'] is None
+PY
+assert_eq 0 "$?" 'identical observations cannot count as independent measurements'
+
+# Same input and policy on both sides. The first trial is complete; no
+# contradictory, interrupted or repeated evidence can become a cheap success.
+python3 -I - <<'PY'
+import json
+
+for run in ('reference', 'indexed', 'unknown', 'gap'):
+    with open(run, 'w') as f:
+        for i in range(1, 9) if run in ('reference', 'indexed') else (1,):
+            def emit(event, **fields):
+                row = dict(repo='PRIVATE', run_id=run, dispatch_id=str(i), issue=i, pr=9,
+                           role='qa', input_sha='a'*40, result_version=1, base_sha='b'*40,
+                           spec_key='spec-'+'c'*16, environment_digest='d'*64, policy_digest='e'*64)
+                row.update(event=event, **fields)
+                print(json.dumps(row), file=f)
+
+            def receipt(state, **changes):
+                fields = dict(role='orchestrator', stage='qa', state=state, **judgment)
+                fields.update(changes)
+                emit('stage_effect', **fields)
+
+            judgment = dict(effect='approval', result_digest='f'*64)
+            final = dict(tokens=7, input_tokens=2, output_tokens=3, cache_write_tokens=2,
+                         cache_read_tokens=11, tool_uses=1, duration_s=9)
+            if run == 'reference' or i != 1:
+                final['attempt_index'] = 1
+            else:
+                # Even a legacy retry with the same run+dispatch is unlinked.
+                emit('stage_attempt', attempt=1, verdict='FAIL', tokens=999)
+                emit('stage_attempt', attempt=1, attempt_index=1, verdict='FAIL',
+                     tokens=None if run == 'unknown' else 6, input_tokens=3, output_tokens=2,
+                     cache_write_tokens=1, cache_read_tokens=4, tool_uses=2, duration_s=80)
+                final['attempt_index'] = 3 if run == 'gap' else 2
+                emit('security', role='security', dispatch_id='100', verdict='CLEAR', tokens=8)
+            if run == 'indexed' and i == 2:
+                for _ in range(2):
+                    emit('stage_attempt', attempt_index=1, verdict='FAIL', tokens=99)
+                final['attempt_index'] = 2
+            emit('stage_complete', verdict='PASS', **final)
+            if run != 'indexed' or i not in (5, 6):
+                receipt('started')
+            if run != 'indexed' or i not in (4, 5, 8):
+                if run == 'indexed' and i == 7:
+                    receipt('applied', result_digest='0'*64)
+                else:
+                    receipt('failed' if run == 'indexed' and i == 3 else 'applied')
+            emit('qa', verdict='PASS', tokens=7, **judgment)
+            if run == 'indexed' and i == 8:
+                receipt('applied')
+PY
+for trial in indexed unknown gap; do
+  out="$(bash ./pipeline-events.sh effectiveness --file "$trial" --baseline reference --json 2>&1)"
+  assert_eq_ctx 0 "$?" "$trial comparison remains offline" "$out"
+  python3 -I - "$trial" "$out" <<'PY'
+import json, sys
+trial, r = sys.argv[1], json.loads(sys.argv[2])
+gates = r['comparison']['gates']
+a, b = gates['baseline'], gates['candidate']
+assert a['completions'] == b['completions'] == 1
+assert a['tokens'] == 7 and a['retries'] == 0 and a['duration_s'] == 9
+assert b['duration_s'] == b['duration_s_p95'] == 9
+assert r['dispatches']['qa']['full_passes'] == 1
+assert r['retry_attempts']['qa']['events'] == 2
+assert r['coverage']['unjoined']['events'] == 0
+paired = r['matched_inputs']['qa/security']['roles']['qa']
+if trial == 'indexed':
+    assert r['coverage']['invalid_dispatches'] == 2
+    assert r['dispatches']['qa']['tokens'] == 42 and r['retry_attempts']['qa']['tokens'] == 1005
+    assert b['tokens'] == b['tokens_per_completion'] == paired['tokens'] == 13
+    assert (b['input_tokens'], b['output_tokens'], b['tool_uses'], b['retries']) == (5, 5, 3, 1)
+    assert (b['cache_write_tokens'], b['cache_read_tokens']) == (3, 15)
+else:
+    assert b['tokens'] is b['tokens_per_completion'] is paired['tokens'] is None
+    assert paired['unrecorded'] == 1
+    if trial == 'unknown':
+        assert b['input_tokens'] == 5 and b['tool_uses'] == 3 and b['retries'] == 1
+        assert r['retry_attempts']['qa']['unrecorded'] == 1
+    else:
+        assert b['input_tokens'] is b['tool_uses'] is b['cache_read_tokens'] is None
+PY
+  assert_eq 0 "$?" "$trial: join each launch once and require completed effects"
+done
 finish

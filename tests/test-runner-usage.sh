@@ -244,6 +244,8 @@ assert_eq '"codex"' "$(event_field stage_complete runner)" "failover: the stage_
 assert_eq "null" "$(event_field stage_complete tokens)" "failover: the fallback's tokens are null (codex exposes none)"
 assert_eq "null" "$(event_field stage_complete model)" "failover: a fallback runner's model is null"
 assert_eq "1" "$(event_count stage_complete)" "failover: exactly one stage_complete"
+assert_eq "null" "$(event_field stage_attempt attempt_index)" "standalone: retry is not assigned a dispatch slot"
+assert_eq "null" "$(event_field stage_complete attempt_index)" "standalone: completion is not assigned a dispatch slot"
 # the same 429 as TEXT classifies the same way (the extracted text equals text mode)
 reset
 export STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR='' STUB_CLAUDE_TEXT_FILE="$FIX/claude-429.txt"
@@ -265,6 +267,33 @@ TALOS_BUDGET_STRICT=1 stage
 assert_eq "1" "$(event_count stage_attempt)" "strict accounting preserves an unmetered retry"
 assert_eq "null" "$(event_field stage_attempt tokens)" "the unknown attempt is not a free attempt"
 assert_eq "1" "$(event_count stage_complete)" "strict accounting does not double-count the final runner"
+
+# A missing custom command skips a chain entry, not a launch. The second
+# dispatch then skips both down-cached runners and starts from slot one.
+reset
+set_cfg '{"agents":{"runner":"codex","fallback":["custom","claude","gemini"]}}'
+export STUB_CODEX_EXIT=75 STUB_CLAUDE_JSON_FILE="$FIX/claude-429.json" STUB_CLAUDE_EXIT=1
+PIPELINE_RUN_ID=run-7 TALOS_DISPATCH_ID=7-1 TALOS_BUDGET_STRICT=0 TALOS_STAGE_DURATION_S=41 TALOS_PR=12 stage
+assert_eq 0 "$RC" "driver: failover skips unavailable runner and reaches gemini"
+assert_contains "$(errtxt)" "reason=unavailable" "driver: custom was skipped"
+PIPELINE_RUN_ID=run-7 TALOS_DISPATCH_ID=7-2 TALOS_BUDGET_STRICT=0 TALOS_PR=12 stage
+assert_eq 0 "$RC" "driver: down-cached runners are skipped"
+python3 -I - "$EVLOG" <<'PY'
+import json, sys
+events = list(map(json.loads, open(sys.argv[1])))
+switches = [e for e in events if e['event'] == 'failover']
+assert switches and all('attempt_index' not in e and 'dispatch_id' not in e for e in switches)
+first, second, final, fresh = [e for e in events if e['event'] in ('stage_attempt', 'stage_complete')]
+assert all(e['run_id'] == 'run-7' and e['issue'] == 7 and e['pr'] == 12 for e in (first, second, final, fresh))
+assert [(e['dispatch_id'], e['attempt_index'], e['event'], e['runner'], e['verdict'], e['tokens'])
+        for e in (first, second, final, fresh)] == [
+    ('7-1', 1, 'stage_attempt', 'codex', 'FAIL', None),
+    ('7-1', 2, 'stage_attempt', 'claude', 'FAIL', 5),
+    ('7-1', 3, 'stage_complete', 'gemini', 'PASS', None),
+    ('7-2', 1, 'stage_complete', 'gemini', 'PASS', None)]
+assert first['duration_s'] is second['duration_s'] is None and final['duration_s'] == 41
+PY
+assert_eq 0 "$?" "driver: one receipt per launch, including unmetered retries, one cumulative duration"
 
 # ═══ 6. custom runner: the TALOS_USAGE_FILE sidecar ═════════════════════════
 WRAP="$SANDBOX/sidecar-runner.sh"

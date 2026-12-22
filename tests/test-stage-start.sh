@@ -88,20 +88,41 @@ rm -f "$LOG"
   digest="$(printf '%064d' 1)"
   export TALOS_RESULT_CONTEXT="$STUB_PR_HEAD_SHA:spec-1234567890abcdef:$digest:$digest"
   bash "$HOOKS" stage_start reviewer 5 --pr 7
-  bash "$HOOKS" post_stage stage_complete reviewer 5 --pr 7 --verdict PASS --tokens 42
+  bash "$HOOKS" post_stage stage_attempt reviewer 5 --pr 7 --verdict FAIL --attempt-index 1 --attempt reviewer:2:3
+  bash "$HOOKS" post_stage stage_complete reviewer 5 --pr 7 --verdict PASS --tokens 42 --attempt-index 2
   TALOS_RESULT_DIGEST="$digest" TALOS_RESULT_EFFECT=findings bash "$HOOKS" post_stage reviewer reviewer 5 --pr 7 --verdict CHANGES
   TALOS_RESULT_CONTEXT=private-text bash "$HOOKS" stage_start reviewer 5 --pr 7
 )
 python3 -I - "$LOG" <<'PY'
 import json, sys
-a, b, c, d = map(json.loads, open(sys.argv[1]))
+a, retry, b, c, d = map(json.loads, open(sys.argv[1]))
 for key in ('base_sha','spec_key','policy_digest','environment_digest'):
-    assert a[key] == b[key] == c[key] and key not in d
+    assert a[key] == retry[key] == b[key] == c[key] and key not in d
+assert retry['sha'] == retry['input_sha'] == b['sha'] == a['input_sha']
+assert retry['attempt_index'] == 1 and b['attempt_index'] == 2
+assert retry['attempt'] == {'stage': 'reviewer', 'count': 2, 'total': 3}
+assert 'attempt_index' not in c and 'effect' not in retry
 assert b['verdict'] == 'PASS' and 'effect' not in b
 assert c['verdict'] == 'CHANGES' and c['effect'] == 'findings' and len(c['result_digest']) == 64
 assert 'private-text' not in str(d)
 PY
 assert_eq "0" "$?" "immutable inputs join across stages; process success is not a passing decision"
+
+rm -f "$LOG"
+(
+  export PIPELINE_RUN_ID=run-21 TALOS_DISPATCH_ID=21-3
+  bash "$HOOKS" post_stage stage_attempt qa 5 --verdict FAIL --attempt qa:1:3
+  bash "$HOOKS" post_stage stage_attempt qa 5 --verdict FAIL --attempt-index 0
+  PIPELINE_RUN_ID='' bash "$HOOKS" post_stage stage_attempt qa 5 --verdict FAIL --attempt-index 1
+  TALOS_DISPATCH_ID=invalid bash "$HOOKS" post_stage stage_attempt qa 5 --verdict FAIL --attempt-index 1
+)
+python3 -I - "$LOG" <<'PY'
+import json, sys
+events = list(map(json.loads, open(sys.argv[1])))
+assert len(events) == 4
+assert all('attempt_index' not in e and 'dispatch_id' not in e for e in events)
+PY
+assert_eq 0 "$?" "legacy rounds, invalid slots and incomplete identities cannot identify a retry"
 
 # Effect attempts are local, body-free receipts, not extra stage runs. Simulate
 # the docs re-stamp failure path: done removes the stale label after its decision.
