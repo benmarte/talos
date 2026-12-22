@@ -1285,7 +1285,7 @@ _talos_help_text() {
                                      cloudflared exit 1, without --aud the Zero
                                      Trust steps and exit 2
   tunnel verify                      `verify <public|remote-jwt|remote-write|
-                                     ingress> ok|FAIL <reason>`, exit 1 on a FAIL
+                                     ingress|connected> ok|FAIL <reason>`, exit 1 on a FAIL
   tunnel remove                      drops the hostname rule (with a backup) and
                                      dashboard.remote, deletes the tunnel, lists
                                      what is left to delete by hand
