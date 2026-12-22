@@ -408,6 +408,40 @@ assert_eq "11 12|11" "$(cand_prs)|$(merged_prs)" "AC22 then one candidate per PR
 assert_line "AC22 the one that times out alone is ejected" "ejected=12 issue=42"
 assert_contains "$(upsert_body 12)" "Failing check: candidate timeout" "AC22 its comment says the checks never finished"
 
+has12='git -C "$Q_ORIGIN" ls-tree --name-only "$2" | grep -qx a12.txt'
+red='printf "unit-tests\tfail\t1m\thttps://ci.example/1\n"; exit 1'
+q_two '"queue_timeout_s": 30'
+printf '%s\n' "$has12 && { $red; }" > "$STUB_DIR/hook.ref-checks-required"
+printf 2 > "$STUB_DIR/rerun-ci.rc"
+qr; qr
+assert_eq "queue: base=main timeouts=2" "$(data_line 12)" "AC22 a timeout after a red answer counts, and the next red keeps it"
+qr
+assert_eq "11 12|11" "$(cand_prs)|$(merged_prs)" "AC22 red with a re-run that never starts: one candidate per PR"
+assert_line "AC22 and the one that times out alone is ejected" "ejected=12 issue=42"
+q_two '"queue_timeout_s": 30, "queue_retry": 0'
+printf '%s\n' "$has12 && { $red; }" 'exit 2' > "$STUB_DIR/hook.ref-checks-required"
+qr
+assert_eq "queue: base=main timeouts=1" "$(data_line 11)" "AC22 a timeout in the bisection counts"
+q_two '"queue_timeout_s": 30'
+NEWER=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+comments_json "owner|$(qbody main "$NEWER" 2026-11-02T00:00:00Z)" > "$STUB_DIR/newer"
+printf '%s\n' 'cp "$d/newer" "$d/read-comments.12"; exit 2' > "$STUB_DIR/hook.ref-checks-required"
+qr
+assert_eq "1|queue: base=main timeouts=1" "$(grep -c "head=$NEWER" "$STUB_DIR/read-comments.12")|$(data_line 11)" \
+  "AC22 the count never overwrites a marker for a newer head"
+q_two '"queue_timeout_s": 30'
+printf '%s\n' 'exit 5' > "$STUB_DIR/hook.ref-checks-required"
+qr
+assert_eq "verdict=wait|" "$(line1)|$(data_line 12)" "AC22 a failed lookup at the limit is no timeout"
+
+q_two
+printf '%s\n' 'printf "{\"labels\": [{\"name\": \"pipeline:blocked\"}]}" > "$d/view-issue.42"' > "$STUB_DIR/hook.ref-checks-required"
+qr
+assert_eq "11,12 11|11" "$(cand_prs)|$(merged_prs)" "AC20 a later member held while the candidate ran: nothing merges from it, the rest is cut again"
+q_two '"queue_batch": 1, "queue_parallel": 2'; held view-pr.12 pipeline:blocked
+qr
+assert_eq "0|11" "$(grep -c '^speculative=' <<<"$OUT")|$(merged_prs)" "AC20 a held member is not cut into a speculative candidate"
+
 # AC20: with the label gone, `gate merge` queues the held PR again at that head.
 reset_stubs; LEASE_RESET
 merge_fixture "$ALL_APPROVALS" ', "base_branch": "main", "merge": {"queue": "talos", "required_checks": ["unit-tests"]}'
@@ -418,5 +452,14 @@ printf '%s' "$H12" > "$STUB_DIR/pr-head.12"
 comments_json "owner|$HELD_BODY" > "$STUB_DIR/read-comments.12"
 OUT="$(bash "$GQ/talos.sh" gate merge 12 9 </dev/null 2>"$ERR")"
 assert_eq "verdict=wait|reason=queued" "$(printf '%s\n' "$OUT" | grep -E '^(verdict|reason)=' | paste -sd'|' -)" "AC20 gate merge queues it again, no developer round"
+
+# AC20: the label read needs JSON on GitLab too.
+use_stubs
+printf '{"vcs": {"provider": "gitlab"}}' > "$SANDBOX/talos.pipeline.json"
+OUT="$(STUB_GITLAB_MR_VIEW='{"iid":7,"labels":["pipeline:blocked"],"source_branch":"fix/issue-42-x"}' \
+  bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" view-pr 7 2>"$ERR")"
+assert_eq "pipeline:blocked|fix/issue-42-x|1" \
+  "$(python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["labels"][0]["name"], d["headRefName"], sep="|")' <<<"$OUT" 2>/dev/null)|$(grep -c '^GLAB mr view 7 --output json' "$GH_LOG")" \
+  "AC20 gitlab view-pr is JSON with label objects and the head branch"
 
 finish
