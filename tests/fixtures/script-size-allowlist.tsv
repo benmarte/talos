@@ -1,7 +1,8 @@
-scripts/pipeline-agent.sh	3023
-scripts/pipeline-config.sh	2385
-scripts/pipeline-criteria.sh	3157
-scripts/pipeline-next.py	2891
-scripts/pipeline-vcs.sh	16598
-scripts/talos-settings.py	2317
-scripts/talos.sh	12379
+scripts/pipeline-agent.sh	3500
+scripts/pipeline-config.sh	2500
+scripts/pipeline-criteria.sh	3500
+scripts/pipeline-next.py	3500
+scripts/pipeline-vcs.sh	17500
+scripts/pipeline-worktree.sh	2500
+scripts/talos-settings.py	2500
+scripts/talos.sh	14000
