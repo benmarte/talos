@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# A dashboard request that never ends restarts the service (#1705). A named pipe
+# with no writer stands in for any open() that never returns (a pending macOS
+# privacy prompt, a network volume that went away): the server exits with an
+# error, and the service manager starts it again.
+#
+# Sandboxed: TALOS_HOME and the fixture repos live inside $SANDBOX. The limits
+# are 5 s for a page and 10 s for a save (TALOS_SETTINGS_LIMIT_S).
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+
+TALOS="$TALOS_ROOT/scripts/talos.sh"
+GHOME="$SANDBOX/talos-home"
+REPO="$SANDBOX/fixture"
+ADD="$SANDBOX/fixture2"
+mkdir -p "$GHOME" "$REPO" "$ADD" || exit 1
+git -C "$REPO" init -q || exit 1
+git -C "$REPO" remote add origin git@github.com:acme/widget.git || exit 1
+git -C "$ADD" init -q || exit 1
+git -C "$ADD" remote add origin git@github.com:acme/gadget.git || exit 1
+
+export TALOS_HOME="$GHOME" TALOS_SETTINGS_NO_OPEN=1 TALOS_HERMES_ENV="$SANDBOX/hermes.env"
+export TALOS_SETTINGS_LIMIT_S=5
+unset TALOS_PROFILE TALOS_HARNESS CLAUDECODE PIPELINE_CONFIG TALOS_SETTINGS_IDLE_S
+unset PIPELINE_REPO PIPELINE_PROJECT_NUMBER PIPELINE_BOARD_OWNER PIPELINE_STATUS_FIELD
+unset PIPELINE_SLACK_CHANNEL PIPELINE_DISCORD_CHANNEL PIPELINE_BUZZ_CHANNEL PIPELINE_BUZZ_RELAY
+
+( cd "$REPO" && bash "$TALOS" map ) > "$SANDBOX/map.out" 2>&1 || exit 1
+# The page opens the events log as it is: a pipe there blocks the request.
+EVENTS="$REPO/.git/talos/events.jsonl"
+mkdir -p "${EVENTS%/*}" || exit 1
+
+PIDS=""
+trap '_is_trap_owner && { [ -z "$PIDS" ] || kill -9 $PIDS 2>/dev/null; }; _sandbox_cleanup' EXIT
+
+SRV_OUT="$SANDBOX/ui.out"; SRV_ERR="$SANDBOX/ui.err"
+gone() { ! kill -0 "$SRV_PID" 2>/dev/null; }
+started() { grep -q '^ui=' "$SRV_OUT" || gone; }
+# serve [--service]: a dashboard on a port of its own.
+serve() {
+  : > "$SRV_OUT"
+  ( cd "$REPO" && exec bash "$TALOS" ui --no-open --port 0 "$@" ) > "$SRV_OUT" 2> "$SRV_ERR" &
+  SRV_PID=$!
+  PIDS="$PIDS $SRV_PID"
+  wait_until 20 started
+  URL="$(sed -n 's/^ui=//p' "$SRV_OUT" | head -1)"
+  _hostpart="${URL#*://}"
+  BASE="http://${_hostpart%%/*}"
+  PORT="${BASE##*:}"
+  TOKEN="${URL##*\?t=}"
+}
+# A server that does not end is killed: a failing case must not hang the file.
+stop() {
+  kill "$SRV_PID" 2>/dev/null
+  wait_until 5 gone || kill -9 "$SRV_PID" 2>/dev/null
+  wait "$SRV_PID" 2>/dev/null
+}
+# get <path> / add <folder>: the status of the answer, 000 when there was none.
+get() { curl -s --max-time 30 --noproxy '*' -o /dev/null -w '%{http_code}' -b "talos_settings=$TOKEN" "$BASE$1"; }
+add() {
+  curl -s --max-time 30 --noproxy '*' -o /dev/null -w '%{http_code}' -b "talos_settings=$TOKEN" \
+    -H "Origin: $BASE" --data "$(printf '{"path": "%s"}' "$1")" "$BASE/add"
+}
+# release <pipe>: a normal file takes its place, and whoever waits on it reads
+# the end of the pipe.
+release() {
+  mv "$1" "$1.held" && : > "$1" || return 1
+  python3 -I -c 'import os, sys
+try:
+    os.close(os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK))
+except OSError:
+    pass' "$1.held"
+  rm -f "$1.held"
+}
+# exited <label> <kind>: the server ends by itself with an error, after one line
+# that names the kind of request and the code line and holds no token.
+exited() {
+  if wait_until 30 gone; then
+    wait "$SRV_PID"
+    assert_eq "1" "$?" "$1: the server exits with an error"
+  else
+    fail "$1: the server exits with an error" "still running after 30 s"
+    stop
+  fi
+  LINE="$(grep 'request ran over' "$SRV_ERR")"
+  assert_eq "1" "$(grep -c 'request ran over' "$SRV_ERR")" "$1: it prints one line"
+  assert_contains "$LINE" "a $2 request ran over" "$1: the line names the kind of request"
+  if printf '%s\n' "$LINE" | grep -qE 'stuck at talos[A-Za-z_-]*\.py:[0-9]+'; then
+    pass "$1: and the code line"
+  else
+    fail "$1: and the code line" "line: $LINE"
+  fi
+  assert_not_contains "$(cat "$SRV_ERR")" "$TOKEN" "$1: and holds no token"
+}
+
+# ── AC1: within the limit nothing changes ────────────────────────────────────
+serve
+mkfifo "$EVENTS" || exit 1
+get / > "$SANDBOX/slow.code" &
+SLOW=$!
+# A client that takes longer than the limit to send its body: that is its own
+# pace, not a request the server is stuck on.
+python3 -I -c 'import socket, sys, time
+port, token = int(sys.argv[1]), sys.argv[2]
+s = socket.create_connection(("127.0.0.1", port), timeout=30)
+s.sendall(("PUT / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nCookie: talos_settings=%s\r\n"
+           "Content-Length: 2\r\n\r\n{" % (port, token)).encode())
+time.sleep(7)
+s.sendall(b"}")
+print(s.recv(100).split()[1].decode())' "$PORT" "$TOKEN" > "$SANDBOX/body.code" 2>&1 &
+BODY=$!
+sleep 1
+release "$EVENTS" || exit 1
+wait "$SLOW" "$BODY"
+assert_eq "200" "$(cat "$SANDBOX/slow.code")" "AC1 a request that waited and got its file is answered"
+assert_eq "405" "$(cat "$SANDBOX/body.code")" "AC1 a client slow to send its body is answered"
+assert_eq "200" "$(get /)" "AC1 and the server still serves, past the limit"
+assert_not_contains "$(cat "$SRV_ERR")" "request ran over" "AC1 with no line about it"
+
+# ── AC1: a request that never ends ───────────────────────────────────────────
+rm -f "$EVENTS" && mkfifo "$EVENTS" || exit 1
+assert_eq "000" "$(get /)" "AC1 the stuck request gets no page"
+exited "AC1 a stuck page" page
+assert_contains "$LINE" "start it again with: talos.sh ui" "AC1 a server started by hand says how to start it again"
+assert_eq "absent" "$([ -e "$GHOME/ui.json" ] && echo there || echo absent)" "AC1 and removes its record"
+
+# ── AC3: started again with the pipe gone ────────────────────────────────────
+rm -f "$EVENTS"
+serve
+assert_eq "200" "$(get /)" "AC3 started again after the pipe is gone, the server serves the page"
+stop
+
+# ── AC2: many stuck requests, under the service manager ──────────────────────
+serve --service
+mkfifo "$EVENTS" || exit 1
+REQS=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  get / > /dev/null &
+  REQS="$REQS $!"
+done
+exited "AC2 20 stuck requests" page
+assert_contains "$LINE" "the service manager starts it again" "AC2 a service says the manager restarts it"
+wait $REQS
+rm -f "$EVENTS"
+
+# ── AC2: the stuck request holds the save lock ───────────────────────────────
+# Adding a checkout runs `talos.sh map` under the lock, and that reads every
+# project's events log; a second save waits for the lock. `stopping`: a stop
+# arrives meanwhile, and the close must not wait for that lock for ever.
+for how in running stopping; do
+  serve
+  mkfifo "$EVENTS" || exit 1
+  : > "$SANDBOX/add.code"
+  add "$ADD" > "$SANDBOX/add.code" &
+  REQS=$!
+  sleep 1
+  add "$ADD" > /dev/null &
+  REQS="$REQS $!"
+  sleep 6
+  assert_eq "running, unanswered" "$(gone && echo gone || echo running), $(grep -q . "$SANDBOX/add.code" && echo "answered $(cat "$SANDBOX/add.code")" || echo unanswered)" \
+    "AC2 ($how) a save has longer than a page"
+  [ "$how" = running ] || kill -TERM "$SRV_PID"
+  exited "AC2 ($how) a stuck save holding the lock" save
+  release "$EVENTS" || exit 1
+  wait $REQS
+  rm -f "$EVENTS"
+done
+
+finish
