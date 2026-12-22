@@ -140,9 +140,9 @@ export STUB_COMMENT_STORE="$SANDBOX/cs.json"
 ejected() {  # ejected <head> [<author>]: a talos:queue ejected comment in the comment store
   python3 -I -c '
 import json, sys
-body = "**Merge queue:** ejected\n\nqueue: ejected base=main head=%s\nFailing check: unit (fail)\n\n<!-- talos:queue -->" % sys.argv[1]
+body = "**Merge queue:** ejected\n\nqueue: ejected base=main head=%s\n%s\n\n<!-- talos:queue -->" % (sys.argv[1], sys.argv[3])
 print(json.dumps([{"id": 1, "created_at": "2026-12-01T00:00:00Z", "body": body, "user": {"login": sys.argv[2]}}]))' \
-    "$1" "${2:-bot}" > "$STUB_COMMENT_STORE"
+    "$1" "${2:-bot}" "${3:-Failing check: unit (fail)}" > "$STUB_COMMENT_STORE"
 }
 no_comments() { printf '[]' > "$STUB_COMMENT_STORE"; }
 pa() {  # pa <role> [args...]: post-approval; sets OUT (stdout), RC; GH_LOG holds this call's requests
@@ -177,6 +177,11 @@ gates() {  # gates <id> <role>
 }
 gates "AC9" qa
 gates "AC10" docs
+# A PR that left the queue for a label (#1694) has no ejected head: it is stamped.
+config '["unit"]'; checks "unit:800:8:pass"
+ejected "$SHA" bot 'State: ejected. Reason: held by `pipeline:blocked`. Remove the label.'
+pa qa
+assert_eq "0" "$RC" "post-approval: a head held by a label is not an ejected head"
 # A queue state that cannot be judged refuses too: never read as "not ejected".
 unjudged() {  # unjudged <id> <role>
   local _id="$1" _role="$2"

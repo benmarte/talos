@@ -143,6 +143,8 @@ base_cfg() {
   printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}%s}' \
     "${1:-}" > "$SANDBOX/talos.pipeline.json"
 }
+# The part this file was sourced for, kept: `VAR=x .` drops TALOS_RUN_PART on return.
+_SOURCED_PART="${TALOS_RUN_PART:-}"
 reset_stubs() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   base_cfg
@@ -150,6 +152,14 @@ reset_stubs() {
     > "$STUB_DIR/collect.json"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:ready"}], "body": "body", "state": "open"}' \
     > "$STUB_DIR/view-issue.9"
+  # #1694: the queue parts re-read each member's PR and issue labels before a cut
+  # and a merge, so any other number answers unlabelled rather than unreadable.
+  case "$_SOURCED_PART" in
+    9[0-9][0-9])
+      for _v in view-pr view-issue; do
+        printf '{"labels": [], "state": "open"}' > "$STUB_DIR/$_v"
+      done ;;
+  esac
   # #1405: the test-budget gate is on by default, so every run that reaches a
   # draft PR reads its head. A fixture that wants the head-unresolved stop
   # deletes this or answers pr-head.<pr> with its own value.

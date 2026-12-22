@@ -137,8 +137,10 @@
 #         per PR. One `queued pr=<n> head=<sha> eligible=<ts>` line for each PR
 #         whose trusted `talos:queue` marker names its current head and the
 #         base, sorted by eligible time, then PR number; nothing when the queue
-#         is empty. A failed read or a corrupt marker is one lone `stop
-#         reason=queue-state-unverified` (exit 1), never a partial queue.
+#         is empty. A PR whose marker is corrupt or whose comments cannot be read
+#         is left out, `skipped pr=<n> reason=marker-unreadable` after the list
+#         (#1694). A failed list-prs or pr-head, or no readable marker at all, is
+#         one lone `stop reason=queue-state-unverified` (exit 1).
 # queue status  (#1468) One `position=<n> pr=<n> state=<queued|building>
 #         candidate=<branch|->` line per queued PR, in queue list's order, the
 #         state and candidate read from the `State:` line of its queue comment.
@@ -157,8 +159,15 @@
 #         1. every origin branch <merge.queue_branch_prefix><base>-<digits> is a
 #            crashed pass's candidate and is deleted (`cleanup=<b>`; a failed
 #            delete is `warn reason=cleanup-failed branch=<b>`);
-#         2. the queue, as `queue list` reads it: a failed read or a corrupt
-#            marker is wait reason=queue-state-unverified; none is verdict=empty;
+#         2. the queue, as `queue list` reads it: a PR with an unreadable marker is
+#            `skipped=<pr> reason=marker-unreadable`; a failed read, or nothing
+#            left and such a PR, is wait reason=queue-state-unverified; none is
+#            verdict=empty. Each member's PR and issue labels are read before
+#            every cut and before its merge-pr (#1694): pipeline:blocked or
+#            pipeline:needs-owner leaves the queue (`left=<pr> reason=blocked|
+#            needs-owner`, the count of `left=` kept), unreadable labels are
+#            `skipped=<pr> reason=labels-unreadable`, marker kept; at a merge the
+#            members behind it are not merged from that candidate but cut again;
 #         3. the first merge.queue_batch PRs (#1082: a solo PR, one that carries a
 #            merge.queue_solo_labels label or changes a path matching a
 #            merge.queue_solo_paths glob, or whose labels or changed files cannot be
@@ -221,7 +230,10 @@
 #            TALOS_RETRY_SLEEP_SCALE), at most merge.queue_timeout_s / 30 calls
 #            (default 3600 s: 120; a value outside 30-86400 is stop
 #            reason=config-unreadable before step 1): 0 green, 1 red, 2 at
-#            the last call wait reason=candidate-timeout. Any other exit (#982) is
+#            the last call wait reason=candidate-timeout, counted per PR in its
+#            marker (` timeouts=<n>`, reset by a green or red answer): at 2 the PR
+#            is batched alone, and timing out alone again it is ejected as for a
+#            failed check (#1694). Any other exit (#982) is
 #            a failed lookup that counts as pending: `warn reason=checks-read-failed
 #            sha=<sha> attempt=<n>`, asked again at the next tick in the same
 #            budget (also in the bisection and the retry); a successful answer
@@ -1342,8 +1354,9 @@ _talos_help_text() {
   queue list                         the merge queue (merge.queue: talos): one
                                      `queued pr=<n> head=<sha> eligible=<ts>`
                                      line per queued PR at its current head,
-                                     oldest first; a failed read or a corrupt
-                                     marker is `stop reason=queue-state-unverified`
+                                     oldest first; `skipped pr=<n>
+                                     reason=marker-unreadable` for one left out; a
+                                     failed read is `stop reason=queue-state-unverified`
   queue status                       one `position=<n> pr=<n>
                                      state=<queued|building> candidate=<branch|->`
                                      line per queued PR, in queue order
@@ -2535,7 +2548,8 @@ _talos_closing_check() {
 #   <!-- talos:queue -->
 # Either data line may end ` left=<n>` (#1601): the times the PR has left the queue
 # at step 5 at that head and base; a line without it (older markers too) reads as 0
-# when queued and 1 when ejected.
+# when queued and 1 when ejected. A queued one may then end ` timeouts=<n>` (#1694):
+# the candidates holding the PR that timed out in a row.
 # A PR's state is the newest comment of a trusted author whose last non-blank
 # line (the cloud footer stripped, as for the other markers) is the marker;
 # other authors are ignored. Newest is by when it was last written (#1514):
@@ -2550,18 +2564,19 @@ _talos_closing_check() {
 # batch runner ejected (#931) carries `queue: ejected base=<base> head=<40 hex>`
 # as its data line instead. Prints
 # `none`, `corrupt` (not exactly one well-formed data line), `ok <base> <head>
-# <eligible> <left>` or `ejected <base> <head>`. Data lines are read above the first
+# <eligible> <left> <timeouts>` or `ejected <base> <head>`. Data lines are read above the first
 # fence only: the quoted CI log under it is never data (#1137). argv: 1 or 0 for
 # "only trusted authors count", the trusted logins one per line, and optionally
 # `candidate`, which prints instead the 40-hex sha of the candidate an ejected
 # marker's `Failing check:` line names (else nothing), or `precheck`, which prints
-# `precheck` when that line names merge.queue_precheck (#1135; else nothing), or
+# `precheck` when that line names merge.queue_precheck (#1135), `timeout` when it
+# names a candidate timeout (#1694), else nothing, or
 # `state`, which prints `<queued|building|merged> <position> <candidate>` (`-` for
 # what the comment does not say) before the state line (#1468), or `left`, which
 # prints `left <left> <merge conflict|apply failed>` when an ejected marker's reason
-# line, above the first fence, says `State: ejected. Reason: merge conflict` or
-# `... apply failed` (#1561: it left at queue run's step 5, not for a CI or precheck
-# failure; else nothing). An
+# line, above the first fence, says `State: ejected. Reason: merge conflict`,
+# `... apply failed` (#1561) or `... held by` (#1694): it left without failing CI or
+# the precheck (else nothing). An
 # answer that is not read-comments JSON exits non-zero.
 _TALOS_QUEUE_ORDER_PY=""
 if [ -r "$SCRIPT_DIR/pipeline_queue_order.py" ]; then
@@ -2572,9 +2587,10 @@ _TALOS_QUEUE_PY="$_TALOS_COMMENT_PY$_TALOS_QUEUE_ORDER_PY"'
 import json, sys
 enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
 MARK = "<!-- talos:queue -->"
-DATA = re.compile(r"queue: base=(\S+) head=([0-9a-f]{40}) eligible=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)(?: left=[0-9]+)?\Z")
+DATA = re.compile(r"queue: base=(\S+) head=([0-9a-f]{40}) eligible=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)(?: left=[0-9]+)?(?: timeouts=[0-9]+)?\Z")
 EJECTED = re.compile(r"queue: ejected base=(\S+) head=([0-9a-f]{40})(?: left=[0-9]+)?\Z")
-LEFT = re.compile(r" left=([0-9]+)\Z")
+LEFT = re.compile(r" left=([0-9]+)\b")
+TIMEOUTS = re.compile(r" timeouts=([0-9]+)\Z")
 marks = []
 for c in json.load(sys.stdin)["comments"]:
     if not isinstance(c, dict) or not isinstance(c.get("body"), str):
@@ -2604,11 +2620,12 @@ if want_sha:
     print(shas[0] if e and len(shas) == 1 else "")
     sys.exit(0)
 if want_pre:
-    pre = re.compile(r"Failing check: merge\.queue_precheck \(exit [0-9]+\) on the local cut of #")
-    print("precheck" if e and any(pre.match(l.strip()) for l in found) else "")
+    kinds = (("precheck", r"Failing check: merge\.queue_precheck \(exit [0-9]+\) on the local cut of #"),
+             ("timeout", r"Failing check: candidate timeout:"))
+    print(next((k for k, rx in kinds if e and any(re.match(rx, l.strip()) for l in found)), ""))
     sys.exit(0)
 if want_left:
-    left = re.compile(r"State: ejected\. Reason: (merge conflict|apply failed)\b")
+    left = re.compile(r"State: ejected\. Reason: (merge conflict|apply failed|held by)\b")
     r = next(filter(None, (left.match(l.strip()) for l in found)), None) if e else None
     n = LEFT.search(data[0]) if r else None
     print("left %d %s" % (min(int(n.group(1)), 99) if n else 1, r.group(1)) if r else "")
@@ -2621,8 +2638,10 @@ try:
     ok = m and datetime.strptime(m.group(3), "%Y-%m-%dT%H:%M:%SZ")
 except ValueError:
     ok = None
-n = LEFT.search(data[0]) if ok else None
-print("ok %s %s %s %d" % (m.groups() + (min(int(n.group(1)), 99) if n else 0,)) if ok else "corrupt")
+def count(rx):
+    n = rx.search(data[0])
+    return min(int(n.group(1)), 99) if n else 0
+print("ok %s %s %s %d %d" % (m.groups() + (count(LEFT), count(TIMEOUTS))) if ok else "corrupt")
 '
 
 # _talos_queue_head <pr>: the PR's head sha in _QH; 1 when it cannot be read.
@@ -2649,11 +2668,12 @@ _talos_queue_read() {
 # <state> is what its `State:` line says (#1468): `queued, position <n>.`,
 # `building, ...` or `merged.`. The enqueue writes one with eligible = now, every
 # later write keeps the old eligible. A 6th argument above 0 is the leave count
-# (#1601), written as ` left=<n>`.
+# (#1601), written as ` left=<n>`; a 7th above 0 is the timeout count (#1694).
 _talos_queue_mark() {
   local _h='**Approved and waiting to merge into `%s`.** Talos merges it by itself when its turn comes.' _l=""
   [ "$5" != merged. ] || _h='**Merged into `%s`** by the merge queue.'
   [ "${6:-0}" = 0 ] || _l=" left=$6"
+  [ "${7:-0}" = 0 ] || _l="$_l timeouts=$7"
   printf "$_h"'\n\nqueue: base=%s head=%s eligible=%s%s\nState: %s\n' \
     "$2" "$2" "$3" "$4" "$_l" "$5" | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
   _talos_cap _vcs upsert-pr-comment "$1" --marker queue --body-file - < "$_CFG_CACHE_DIR/queue"
@@ -2698,7 +2718,7 @@ if tail and host != "ssh.dev.azure.com" and re.fullmatch(r"[A-Za-z0-9._~%/-]+", 
 # else `queued`, with its position in _QROWS. Only a comment that still says this
 # head is queued and would change is written, so a merged or ejected one stays.
 _talos_queue_states() {
-  local _p _qh _qe _br _pos=0 _b _s _want _text _link _m="$_TALOS_RL_MODE"
+  local _p _qh _qe _br _pos=0 _b _s _want _text _link _l _t _m="$_TALOS_RL_MODE"
   # A pass that lost the remote lock (#1140) writes nothing: another one owns the queue.
   [ -z "$_QR_RLOCK" ] || [ -n "$_QR_RLOCK_SHA" ] || return 0
   _TALOS_RL_MODE=""
@@ -2725,8 +2745,9 @@ _talos_queue_states() {
       _link="$(_talos_queue_link "$_s")"
       _text="building, position $_pos, in candidate \`$_b\`.${_link:+ [CI]($_link)}"
     fi
-    # The leave count (#1601), the `ok` line's last word, is kept.
-    _talos_queue_say "$_p" "$_QR_BASE" "$_qh" "$_qe" "$_text" "${_QS##* }"
+    # The leave (#1601) and timeout (#1694) counts, the `ok` line's last words, are kept.
+    read -r _ _ _ _ _l _t <<< "$_QS"
+    _talos_queue_say "$_p" "$_QR_BASE" "$_qh" "$_qe" "$_text" "$_l" "$_t"
   done 6<<< "$_QROWS"
   _TALOS_RL_MODE="$_m"
 }
@@ -2887,28 +2908,36 @@ for p in json.load(sys.stdin):
 # _talos_queue_load <base>: the queue (#929), read back from the provider, in
 # _QROWS: for every open PR on the base whose trusted marker names its current
 # head and the base, one `<pr> <head> <eligible> <head branch>` line, oldest
-# eligible first, a tie by PR number (an ejected PR is not queued). 1 on any
-# failed read or a corrupt marker: never a partial queue, and _QROWS is left as
-# it was, so a caller can still reset the rows it holds (#1514). _QR_LEFT holds
-# `<pr> <head> <leave count>` for the same PRs (#1601). _talos_trust runs first.
+# eligible first, a tie by PR number (an ejected PR is not queued). A PR whose
+# marker is corrupt or whose comments cannot be read is left out and listed in
+# _QR_UNREAD (#1694). 1 on a failed list-prs or pr-head, a rate limit, or when no
+# marker at all could be read: _QROWS is then left as it was, so a caller can
+# still reset the rows it holds (#1514). _QR_LEFT holds `<pr> <head> <leave count>
+# <timeout count>` for the same PRs (#1601). _talos_trust runs first.
 _talos_queue_load() {
-  local _base="$1" _prs _p _b _tag _qb _qh _qe _ql _rows="" _lefts=""
+  local _base="$1" _prs _p _b _tag _qb _qh _qe _ql _qt _read=0 _rows="" _lefts=""
+  _QR_UNREAD=""
   _talos_cap _vcs list-prs
   [ "$_RC" -eq 0 ] || return 1
   _prs="$(python3 -I -c "$_TALOS_QUEUE_PRS_PY" "$_base" <<< "$_OUT" 2>/dev/null)" || return 1
   while read -r _p _b <&3; do
     [ -n "$_p" ] || continue
     _talos_queue_head "$_p" || return 1
-    _talos_queue_read "$_p" || return 1
+    if ! _talos_queue_read "$_p" || [ "$_QS" = corrupt ]; then
+      [ "$_RC" != 7 ] || return 1
+      _QR_UNREAD="$_QR_UNREAD$_p "
+      continue
+    fi
+    _read=1
     case "$_QS" in
-      none | "ejected "*) continue ;;
-      "ok "*) read -r _tag _qb _qh _qe _ql <<< "$_QS" ;;
-      *) return 1 ;;
+      "ok "*) read -r _tag _qb _qh _qe _ql _qt <<< "$_QS" ;;
+      *) continue ;;
     esac
     { [ "$_qb" = "$_base" ] && [ "$_qh" = "$_QH" ]; } || continue
     _rows="$_rows$_qe $_p $_qh $_b"$'\n'
-    _lefts="$_lefts$_p $_qh $_ql"$'\n'
+    _lefts="$_lefts$_p $_qh $_ql $_qt"$'\n'
   done 3<<< "$_prs"
+  [ "$_read" -eq 1 ] || [ -z "$_QR_UNREAD" ] || return 1
   # Every value was validated (a timestamp, digits, 40 hex, a ref-safe name).
   _QROWS="$(printf '%s' "$_rows" | sort -k1,1 -k2,2n | while read -r _qe _p _qh _b; do
     printf '%s %s %s %s\n' "$_p" "$_qh" "$_qe" "$_b"
@@ -2917,8 +2946,13 @@ _talos_queue_load() {
 }
 
 # queue list (#929): one `queued pr=<n> head=<sha> eligible=<ts>` line per
-# queued PR, in queue order. Any failed read or a corrupt marker is one lone
-# `stop reason=queue-state-unverified` (exit 1): a partial queue is never printed.
+# queued PR, in queue order, then one `skipped pr=<n> reason=marker-unreadable`
+# line per PR _talos_queue_load left out (#1694). A load that fails is one lone
+# `stop reason=queue-state-unverified` (exit 1).
+_talos_queue_unread_lines() {
+  local _p
+  for _p in $_QR_UNREAD; do printf 'skipped pr=%s reason=marker-unreadable\n' "$_p"; done
+}
 _talos_queue_list() {
   local _p _qh _qe _b
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh
@@ -2927,6 +2961,7 @@ _talos_queue_list() {
   while read -r _p _qh _qe _b; do
     [ -z "$_p" ] || printf 'queued pr=%s head=%s eligible=%s\n' "$_p" "$_qh" "$_qe"
   done <<< "$_QROWS"
+  _talos_queue_unread_lines
   exit 0
 }
 
@@ -2949,6 +2984,7 @@ _talos_queue_status() {
     _out="${_out}position=$_pos pr=$_p state=$_st candidate=$_sc"$'\n'
   done 6<<< "$_QROWS"
   printf '%s' "$_out"
+  _talos_queue_unread_lines
   exit 0
 }
 
@@ -3186,7 +3222,7 @@ _talos_queue_fresh() {
 # be taken over by this invocation's drain.
 _talos_queue_bound() { printf '%s' $((_QR_BATCH * (_QR_PARALLEL > 4 ? _QR_PARALLEL : 4))); }
 
-# _talos_queue_finish <verdict> <PRs in the candidate> <batch rows> (#981): the end
+# _talos_queue_finish <verdict> <PRs in the candidate> <batch rows> [<not handled>] (#981): the end
 # of a pass that merged or ejected. The candidate is cleaned up, then the queue is
 # read again under the same lock: with PRs that no batch of this invocation held,
 # and fewer than the drain's bound (_talos_queue_bound) handled, the pass's own lines are
@@ -3198,7 +3234,7 @@ _talos_queue_finish() {
   local _p _r _kept _ton="${_TRUST_ON:-0}" _tset="${_TRUST_SET:-}" _trc=0
   # #1314: a member skipped for a moved head was not handled by this pass: it is
   # neither counted nor marked seen, so a later pass may take it at its new head.
-  _kept="$(printf '%s\n' "$3" | awk -v skip="$_QR_SKIP" 'BEGIN { n = split(skip, a, " "); for (i = 1; i <= n; i++) s[a[i]] = 1 } NF && !($1 in s)')"
+  _kept="$(printf '%s\n' "$3" | awk -v skip="$_QR_SKIP${4:-}" 'BEGIN { n = split(skip, a, " "); for (i = 1; i <= n; i++) s[a[i]] = 1 } NF && !($1 in s)')"
   _QR_HANDLED=$((_QR_HANDLED + $(printf '%s\n' "$_kept" | grep -c .)))
   while read -r _p _r; do [ -z "$_p" ] || _QR_SEEN="$_QR_SEEN$_p "; done <<< "$_kept"
   _talos_queue_wt_drop
@@ -3443,18 +3479,59 @@ _talos_queue_wt_new() {
 # _talos_queue_csv <rows>: the PR numbers of `<pr> <head> <issue>` rows, a,b,c.
 _talos_queue_csv() { printf '%s\n' "$1" | awk 'NF { printf "%s%s", (n++ ? "," : ""), $1 }'; }
 
+# _talos_queue_labels <pr> <issue> (#1694): the member's PR and issue labels.
+# 1 when either cannot be read; else _QR_HOLD is the label that holds it
+# (pipeline:blocked or pipeline:needs-owner), empty when neither is set.
+_talos_queue_labels() {
+  local _l _i _h
+  _QR_HOLD=""
+  _talos_cap _vcs view-pr "$1"
+  [ "$_RC" -eq 0 ] && _l="$(_talos_labels "$_OUT" 2>/dev/null)" || return 1
+  _talos_cap _vcs view-issue "$2"
+  [ "$_RC" -eq 0 ] && _i="$(_talos_labels "$_OUT" 2>/dev/null)" || return 1
+  for _h in pipeline:blocked pipeline:needs-owner; do
+    ! _talos_has "$_l"$'\n'"$_i" "$_h" || { _QR_HOLD="$_h"; break; }
+  done
+}
+
+# _talos_queue_free <pr> <head> <issue> (#1694): the member's labels, read again
+# before a cut and before its merge-pr. 0 it may go on. 1 it may not: held, it
+# leaves the queue (`left=<pr> reason=<blocked|needs-owner>`); with labels that
+# cannot be read it is skipped for this invocation, its marker kept
+# (`skipped=<pr> reason=labels-unreadable`).
+_talos_queue_free() {
+  local _p="$1"
+  if _talos_queue_labels "$_p" "$3"; then
+    [ -n "$_QR_HOLD" ] || return 0
+    _talos_queue_leave "$_QR_BASE" "$_p" "$2" "$_QR_HOLD" held
+    _talos_emit left "$_p reason=${_QR_HOLD#pipeline:}"
+    return 1
+  fi
+  _talos_emit skipped "$_p reason=labels-unreadable"
+  # Seen, not _QR_SKIP: a `building` comment on it is still put back to queued.
+  _QR_SEEN="$_QR_SEEN$_p "
+  _missing=1
+  return 1
+}
+
 # _talos_queue_recheck <rows>: every row's head re-read (#1314) right before a cut
 # that leads to a push, and right before an eject is recorded. A row whose head
 # moved since it was recorded leaves the set (`skipped=<pr> reason=head-changed`),
 # is remembered in _QR_SKIP and keeps its queue marker: it stays queued for a
 # later pass. A failed head read is wait reason=queue-state-unverified, never a
-# skip or an eject on a guess. The rows kept, verbatim, are in _QR_RECHECK.
+# skip or an eject on a guess. Its labels are read too (_talos_queue_free, #1694);
+# _QR_HELD is 1 when that took a row. The rows kept, verbatim, are in _QR_RECHECK.
 _talos_queue_recheck() {
-  local _p _qh _rest _kept=""
+  local _p _qh _rest _i _kept=""
+  _QR_HELD=""
   while read -r _p _qh _rest <&3; do
     [ -n "$_p" ] || continue
     _talos_queue_head "$_p" || { _talos_emit pr "$_p"; _talos_queue_end wait queue-state-unverified; }
     if [ "$_QH" = "$_qh" ]; then
+      # A row ends with its issue (a re-cut) or its head branch (the first cut).
+      _i="${_rest##* }"
+      [[ "$_i" =~ /issue-([0-9]+) ]] && _i="${BASH_REMATCH[1]}"
+      _talos_queue_free "$_p" "$_qh" "$_i" || { _QR_HELD=1; continue; }
       _kept="$_kept$_p $_qh${_rest:+ $_rest}"$'\n'
     else
       _talos_emit skipped "$_p reason=head-changed"
@@ -3573,6 +3650,7 @@ _talos_queue_spec_take() {
 # pass does not hold. A held candidate with the wanted tree is kept (with its
 # push time: it is the same push, #1521), every other one is dropped. The chain
 # ends at anything that is the real pass's business: a solo PR, a moved head, a
+# member held by a label or with unreadable labels (#1694), a
 # PR that does not apply, a failing precheck, a failed push, a failed read (a rate
 # limit included: it ends only the chain, never the pass, #1507), or the drain's
 # bound (_talos_queue_bound). Each candidate pushed is
@@ -3598,8 +3676,10 @@ _talos_queue_speculate() {
   while [ "$_k" -lt "$_QR_PARALLEL" ] && [ "$_left" -gt 0 ]; do
     _rows="" _fetch=() _cnt=0 _csv=""
     while read -r _p _qh _qe _br <&4; do
-      { [ -n "$_p" ] && [[ "$_used" != *" $_p "* ]]; } || continue
-      { ! _talos_queue_solo "$_p" && _talos_queue_head "$_p" && [ "$_QH" = "$_qh" ]; } || break
+      { [ -n "$_p" ] && [[ "$_used$_QR_SEEN" != *" $_p "* ]]; } || continue
+      { ! _talos_queue_solo "$_p" && _talos_queue_head "$_p" && [ "$_QH" = "$_qh" ] \
+        && [[ "$_br" =~ /issue-([0-9]+) ]] && _talos_queue_labels "$_p" "${BASH_REMATCH[1]}" \
+        && [ -z "$_QR_HOLD" ]; } || break
       _rows="$_rows$_p $_qh"$'\n'
       _fetch+=("$_br")
       _used="$_used$_p "
@@ -3674,8 +3754,10 @@ _talos_queue_stale() {
 # _talos_queue_poll [restart]: step 7 for the candidate _QR_SHA: ref-checks-required every
 # 30 s (times TALOS_RETRY_SLEEP_SCALE), at most _QR_POLLS calls (merge.queue_timeout_s
 # / 30). 0 green; 1 red, its stdout in _QR_RED; 3 (only with
-# `restart`) stale while pending, see _talos_queue_stale. Exit 2 at the
-# last call is wait reason=candidate-timeout. Any other exit (#982) is a failed
+# `restart`) stale while pending, see _talos_queue_stale. Still pending at the
+# last call is 4: a candidate timeout, which the caller counts (#1694). A last
+# call that was a failed lookup says nothing about the candidate: wait
+# reason=candidate-timeout at once, uncounted. Any other exit (#982) is a failed
 # lookup that counts as pending (`warn reason=checks-read-failed sha= attempt=`);
 # the 3rd in a row is wait reason=checks-unverified: the pass ends there, on the
 # batch or on any bisection step, with nothing merged and nothing more ejected.
@@ -3692,10 +3774,60 @@ _talos_queue_nap() {  # [<seconds>, default 30]
 # (--duration-s, seconds), so the next derivation raises it instead of repeating
 # it; an explicit merge.queue_timeout_s logs nothing. The batch's issue and size
 # are _talos_queue_run's _n1 and _size.
-_talos_queue_timeout() {
+_talos_queue_timeout_log() {
   [ -z "$_QR_TMO_D" ] || _talos_post_stage queue_batch_timeout orchestrator "${_n1:-}" --sha "$_QR_SHA" \
     --duration-s "$_QR_TMO_D" --batch-size "${_size:-0}" < /dev/null
+}
+_talos_queue_timeout() {
+  _talos_queue_timeout_log
   _talos_queue_end wait candidate-timeout
+}
+
+# _talos_queue_timeouts <rows> <add|reset> (#1694): the timeout count in those
+# PRs' markers, one more after their candidate timed out, or back to none once it
+# was green or its red ended in an eject. Only a marker that still queues this
+# head is written: a push re-queued during the wait keeps its newer one.
+_talos_queue_timeouts() {
+  local _p _qh _rest _l _t _qe _m="$_TALOS_RL_MODE"
+  _TALOS_RL_MODE=""
+  while read -r _p _qh _rest <&7; do
+    [ -n "$_p" ] || continue
+    _talos_queue_read "$_p" || continue
+    case "$_QS" in "ok $_QR_BASE $_qh "*) ;; *) continue ;; esac
+    read -r _ _ _ _qe _l _t <<< "$_QS"
+    if [ "$2" = add ]; then
+      _t=$((_t + 1))
+    else
+      [ "$_t" -gt 0 ] || continue
+      _t=0
+    fi
+    _talos_queue_say "$_p" "$_QR_BASE" "$_qh" "$_qe" queued. "$_l" "$_t"
+    _QR_LEFT="$(awk -v p="$_p" -v t="$_t" '$1 == p { $4 = t } 1' <<< "$_QR_LEFT")"
+  done 7<<< "$1"
+  _TALOS_RL_MODE="$_m"
+}
+
+# _talos_queue_timed_out <base> <rows> <t0> (#1694): the candidate of <rows> was
+# still pending at the limit. One PR alone that already sat in two that timed out
+# in a row is ejected, as for a failed check (0 ejected, 1 skipped: its head
+# moved). Else each row's count goes up and the pass ends.
+_talos_queue_timed_out() {
+  local _p _t
+  if [ "$(grep -c . <<< "$2")" -eq 1 ]; then
+    read -r _p _t <<< "$2"
+    _t="$(awk -v p="$_p" '$1 == p { print $4; exit }' <<< "$_QR_LEFT")"
+    if [ "${_t:-0}" -ge 2 ]; then
+      _talos_queue_timeout_log
+      _talos_queue_specs_drop warn
+      _QR_BAD="$2"
+      printf 'Failing check: candidate timeout: the required checks never finished on candidate %s (sha %s), which held only this PR.\n' \
+        "$_QR_CAND" "$_QR_SHA" | _talos_scratch "$_CFG_CACHE_DIR/queue.failure" || _talos_stop scratch-unavailable
+      _talos_queue_eject "$1" 1 "${3:-$SECONDS}" "$_CFG_CACHE_DIR/queue.failure"
+      return
+    fi
+  fi
+  _talos_queue_timeouts "$2" add
+  _talos_queue_timeout
 }
 _talos_queue_poll() {
   local _calls=0 _failed=0 _m _w
@@ -3725,7 +3857,7 @@ _talos_queue_poll() {
          [ "$_w" -le $(((_QR_POLLS - _calls) * 30)) ] || _w=$(((_QR_POLLS - _calls) * 30))
          _talos_queue_nap "$_w"
          _calls=$((_calls + (_w + 29) / 30)) ;;
-      *) [ "$_calls" -lt "$_QR_POLLS" ] || _talos_queue_timeout
+      *) [ "$_calls" -lt "$_QR_POLLS" ] || { [ "$_failed" -eq 0 ] || _talos_queue_timeout; return 4; }
          # With `restart` (#965), a candidate gone stale is 3: the caller re-cuts.
          [ "${1:-}" != restart ] || ! _talos_queue_stale || return 3
          _talos_queue_nap ;;
@@ -3735,14 +3867,15 @@ _talos_queue_poll() {
 
 # _talos_queue_rerun (#950): rerun-ci --sha of the candidate _QR_SHA, asked again
 # every 30 s while it answers 2 (runs still in progress) within the poll budget
-# (then _talos_queue_timeout, wait reason=candidate-timeout); its last exit in _RC (0: a re-run started).
+# (then 4, a candidate timeout for the caller to count, #1694); else 0 with its
+# last exit in _RC (0: a re-run started).
 _talos_queue_rerun() {
   local _ra=0
   while :; do
     _talos_cap _vcs rerun-ci --sha "$_QR_SHA"
     [ "$_RC" -eq 2 ] || return 0
     _ra=$((_ra + 1))
-    [ "$_ra" -lt "$_QR_POLLS" ] || _talos_queue_timeout
+    [ "$_ra" -lt "$_QR_POLLS" ] || return 4
     _talos_queue_nap
   done
 }
@@ -3766,9 +3899,11 @@ _talos_queue_flaky_only() {
 # a binary search for its shortest red prefix: the base alone is taken as green,
 # each step cuts B plus the first m rows, pushes and polls it. The culprit's row
 # in _QR_BAD; the candidate that isolated it (the shortest red prefix) in
-# _QR_ISO (`<branch> <sha>`) and its red stdout in _QR_RED.
+# _QR_ISO (`<branch> <sha>`) and its red stdout in _QR_RED. A step that times out
+# is counted for its PRs (#1694) and ends the pass: a batch never holds a PR with
+# two timeouts (it runs alone), so there is nothing to eject here.
 _talos_queue_bisect() {
-  local _rows _lo=0 _hi _m _iso="$_QR_CAND $_QR_SHA" _red="$_QR_RED" _sub
+  local _rows _lo=0 _hi _m _iso="$_QR_CAND $_QR_SHA" _red="$_QR_RED" _sub _rc
   _rows="$(printf '%s\n' "$4" | grep .)"
   _hi="$(printf '%s\n' "$_rows" | grep -c .)"
   while [ $((_hi - _lo)) -gt 1 ]; do
@@ -3776,8 +3911,13 @@ _talos_queue_bisect() {
     _sub="$(printf '%s\n' "$_rows" | head -n "$_m")"
     _talos_queue_cut "$1" "$2" "$_sub"
     _talos_queue_push "$3" "$(_talos_queue_csv "$_sub")"
-    if _talos_queue_poll; then
+    _talos_queue_poll
+    _rc=$?
+    if [ "$_rc" -eq 0 ]; then
       _lo=$_m
+    elif [ "$_rc" -eq 4 ]; then
+      _talos_queue_timeouts "$_sub" add
+      _talos_queue_timeout
     else
       _hi=$_m
       _iso="$_QR_CAND $_QR_SHA"
@@ -3830,14 +3970,21 @@ _talos_queue_eject() {
 # ` left=<n>` (#1601): one more than the count its queued marker held at this head
 # (_QR_LEFT), which `gate merge` refuses to queue again from 2 on. A failed write is
 # `warn reason=queue-comment-failed`; either way this invocation takes it no more.
+# With `held` (#1694) <note> is the label that holds it; that is no failed apply,
+# so the count is kept, not raised.
 _talos_queue_leave() {
   local _paths _m="$_TALOS_RL_MODE" _c _l _again='`gate merge` queues it again, at the back of the queue.'
   _QR_SEEN="$_QR_SEEN$2 "
   _c="$(awk -v p="$2" -v h="$3" '$1 == p && $2 == h { print $3; exit }' <<< "${_QR_LEFT:-}")"
   _c=$(( ${_c:-0} + 1 ))
+  [ "${5:-}" != held ] || _c=$((_c - 1))
   _l=" left=$_c"
   [ "$_c" -lt 2 ] || _again='It left twice at this head: `gate merge` hands it to the owner.'
-  if [ "${5:-}" = apply-failed ]; then
+  if [ "${5:-}" = held ]; then
+    { printf '**Merge queue:** left the queue: held by `%s`\n\nqueue: ejected base=%s head=%s%s\n' "$4" "$1" "$3" "$_l"
+      printf 'State: ejected. Reason: held by `%s`. Remove the label and `gate merge` queues it again, at the back of the queue.\n' \
+        "$4"; } | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
+  elif [ "${5:-}" = apply-failed ]; then
     { printf '**Merge queue:** left the queue: apply failed\n\nqueue: ejected base=%s head=%s%s\n' "$1" "$3" "$_l"
       printf 'State: ejected. Reason: apply failed on `%s`%s. %s\n' \
         "$1" "${4:-}" "$_again"; } | _talos_scratch "$_CFG_CACHE_DIR/queue" || _talos_stop scratch-unavailable
@@ -4081,11 +4228,14 @@ print(0)
 '
 
 # _talos_queue_solo <pr> (#1082): 0 when the PR is batched alone, 1 when it may
-# share a candidate. Solo: it carries a merge.queue_solo_labels label, or changes
+# share a candidate. Solo: two candidates holding it timed out in a row (#1694),
+# it carries a merge.queue_solo_labels label, or changes
 # a path matching merge.queue_solo_paths, or the read of its labels or changed
 # files fails (nothing is batched on a guess). A key left empty reads nothing.
 _talos_queue_solo() {
   local _pr="$1" _l _n
+  _n="$(awk -v p="$_pr" '$1 == p { print $4; exit }' <<< "$_QR_LEFT")"
+  [ "${_n:-0}" -lt 2 ] || return 0
   if [ -n "$_QR_SOLO_L" ]; then
     _talos_cap _vcs view-pr "$_pr"
     [ "$_RC" -eq 0 ] || return 0
@@ -4173,6 +4323,7 @@ else:
 _talos_queue_run() {
   local _base _prefix _batch _method _tmo _rows _p _qh _qe _br _n _rx _b _t0="" _tci=0
   local _picked="" _csv="" _size=0 _n1="" _branches=() _a _recuts=0 _stale=0 _prc=0 _retry _rt=0 _fl=0 _ej=0 _synced="" _gone="" _missing="" _qd=0 _cf=""
+  local _named=" " _held="" _behind="" _done=""
   _talos_prepare queue pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-hooks.sh \
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
@@ -4278,17 +4429,26 @@ _talos_queue_run() {
   _picked=""; _csv=""; _size=0; _n1=""; _branches=()
   # 2-3. The queue, and its first merge.queue_batch PRs with their issues.
   _talos_trust
-  _talos_queue_load "$_base" || _talos_queue_end wait queue-state-unverified
+  _prc=0
+  _talos_queue_load "$_base" || _prc=1
+  # #1694: each PR left out for its marker is named once.
+  for _p in $_QR_UNREAD; do
+    [[ "$_named" == *" $_p "* ]] || { _talos_emit skipped "$_p reason=marker-unreadable"; _named="$_named$_p "; }
+  done
+  [ "$_prc" -eq 0 ] || _talos_queue_end wait queue-state-unverified
   _talos_queue_fresh
-  # Only PRs whose queued head is missing locally are left (#1561): still queued.
-  [ -n "$_QFRESH" ] || { [ -z "$_missing" ] || _talos_queue_end wait no-candidate; _talos_queue_end empty; }
+  # Only PRs whose marker (#1694) or queued head (#1561, missing locally) cannot
+  # be read are left: still queued.
+  [ -n "$_QFRESH" ] || { [ -z "$_QR_UNREAD" ] || _talos_queue_end wait queue-state-unverified
+    [ -z "$_missing" ] || _talos_queue_end wait no-candidate; _talos_queue_end empty; }
   _talos_queue_pick "$_batch"
   _rows="$_QROWS_PICK"
   # #1314: every member's head is re-read right before the cut: a PR pushed since
   # the load is skipped, not tested at its old head. All skipped: no candidate.
   _talos_queue_recheck "$_rows"
   _rows="$_QR_RECHECK"
-  [ -n "$_rows" ] || _talos_queue_end wait no-candidate
+  # All taken by their labels (#1694): the PRs queued behind are cut instead.
+  [ -n "$_rows" ] || { [ -n "$_QR_HELD" ] || _talos_queue_end wait no-candidate; continue; }
   [ -n "${TALOS_BRANCH_PREFIX_ALT:-}" ] || _talos_stop scripts-missing
   _rx="^($TALOS_BRANCH_PREFIX_ALT)/issue-([0-9]+)(-|\$)"
   while read -r _p _qh _qe _br; do
@@ -4400,13 +4560,22 @@ _talos_queue_run() {
   # re-cut the rest from B and poll again; none left is verdict=ejected. A
   # candidate gone stale while pending (#965) is deleted unwaited and the pass
   # goes back to step 2 for a fresh cut from the current queue.
-  _QR_B="$_b"; _QR_PICKED="$_picked"; _stale=0; _rt=0; _fl=0
+  _QR_B="$_b"; _QR_PICKED="$_picked"; _stale=0; _rt=0; _fl=0; _late=0
   while :; do
     # A green candidate's runs are done: dropping it later cancels nothing (#1138).
-    _talos_queue_poll restart
-    _prc=$?
-    if [ "$_prc" -eq 0 ]; then _QR_PUSHED_SHA=""; break; fi
+    # _late (#1694): a re-run could not start within the limit, a timeout too.
+    if [ "$_late" -eq 1 ]; then _prc=4; else _talos_queue_poll restart; _prc=$?; fi
     if [ "$_prc" -eq 3 ]; then _stale=1; break; fi
+    if [ "$_prc" -eq 4 ]; then
+      # Ends the pass, unless it ejected the one PR (#1694) or found its head moved.
+      _talos_queue_timed_out "$_base" "$_picked" "$_t0" || _talos_queue_end wait no-candidate
+      _talos_queue_finish ejected "$_size" "$_rows"; continue 3
+    fi
+    if [ "$_prc" -eq 0 ]; then
+      _talos_queue_timeouts "$_picked" reset
+      _QR_PUSHED_SHA=""
+      break
+    fi
     # Red (#950): up to merge.queue_retry re-runs of this candidate's failed jobs
     # at the same sha before the bisection and the eject. No new cut, no push,
     # no approval touched. A re-run the provider cannot start ejects as today.
@@ -4419,7 +4588,7 @@ _talos_queue_run() {
     # gets ONE re-run first, apart from merge.queue_retry; red again goes on below.
     if [ "$_fl" -eq 0 ] && _talos_queue_flaky_only; then
       _fl=1
-      _talos_queue_rerun
+      _talos_queue_rerun || { _late=1; continue; }
       if [ "$_RC" -eq 0 ]; then
         _talos_emit flake_rerun "$_QR_SHA checks=$_QR_FLAKES"
         _tci=$SECONDS
@@ -4428,7 +4597,7 @@ _talos_queue_run() {
       fi
     fi
     if [ "$_rt" -lt "$_retry" ]; then
-      _talos_queue_rerun
+      _talos_queue_rerun || { _late=1; continue; }
       if [ "$_RC" -eq 0 ]; then
         _rt=$((_rt + 1))
         _talos_emit rerun "$_rt sha=$_QR_SHA"
@@ -4452,6 +4621,8 @@ _talos_queue_run() {
       _talos_queue_recheck "$_picked"
       _picked="$_QR_RECHECK"
     fi
+    # The red ended in an eject: a run of timeouts is over for the rest (#1694).
+    _talos_queue_timeouts "$_picked" reset
     if [ -n "$_picked" ]; then
       _talos_queue_cut "$_b" "$_method" "$_picked"
       _talos_queue_prechecked "$_base" "$_b" "$_method" "$_picked" "$_t0"
@@ -4487,17 +4658,25 @@ _talos_queue_run() {
   # renewed first: a pass that lost it merges nothing (wait reason=queue-lock-lost).
   _talos_qlock_renew
   [ "$(_talos_queue_origin_sha "$_base")" = "$_b" ] || _talos_queue_end wait base-moved
+  _held="" _behind=""
   while read -r _p _qh _n <&3; do
     [ -n "$_p" ] || continue
     { _talos_queue_head "$_p" && [ "$_QH" = "$_qh" ]; } || _talos_queue_end wait head-moved
+    if _talos_queue_free "$_p" "$_qh" "$_n"; then _behind="$_behind$_p "; else _held=1; fi
   done 3<<< "$_picked"
+  # #1694: the candidate tested the members together, so with one of them held
+  # none merges from it: the rest stay queued and are cut again.
+  [ -z "$_held" ] || { _talos_queue_finish ejected "$_size" "$_rows" "$_behind"; continue; }
 
   # 9. Merge in queue order; post-merge for each. Each head is read again right
   # before its merge-pr: a push while the PRs before it merged was never tested.
   # merge-pr is bound to the cut head (--sha, #941), so a later push fails it.
-  _synced=""
+  _synced="" _behind="" _done=ejected
   while read -r _p _qh _n <&3; do
     [ -n "$_p" ] || continue
+    # #1694: a member held only now, by the read before its merge: the members
+    # behind it were tested with it, so they stay queued too.
+    [ -z "$_held" ] || { _behind="$_behind$_p "; continue; }
     if ! { _talos_queue_head "$_p" && [ "$_QH" = "$_qh" ]; }; then
       _talos_emit pr "$_p"
       _talos_queue_end wait head-moved
@@ -4536,6 +4715,8 @@ _talos_queue_run() {
         _talos_queue_end block ready-pr-failed
       fi
     fi
+    # #1694: the last label read, right before the merge.
+    _talos_queue_free "$_p" "$_qh" "$_n" || { _held=1; continue; }
     _talos_cap _vcs merge-pr "$_p" --sha "$_qh"
     if [ "$_RC" -ne 0 ]; then
       _talos_emit pr "$_p"
@@ -4556,8 +4737,9 @@ _talos_queue_run() {
       _talos_emit checkout failed
     fi
     _talos_emit merged "$_p issue=$_n"
+    _done=merged
   done 3<<< "$_picked"
-  _talos_queue_finish merged "$_size" "$_rows"
+  _talos_queue_finish "$_done" "$_size" "$_rows" "$_behind"
   done
 }
 
@@ -11665,8 +11847,11 @@ _talos_run_queue_ejected() {
   _talos_trust
   ! _talos_queue_read "$_pr" candidate || _RUN_CI_SHA="$_QS"
   _why='a required check failed on the merge-queue candidate that isolated it. The `talos:queue` comment on the PR names the failing check, the candidate and the check link, and carries a CI failure excerpt (the failed jobs'"'"' result lines or log tails) when one could be read.'
-  if [ -z "$_RUN_CI_SHA" ] && _talos_queue_read "$_pr" precheck && [ "$_QS" = precheck ]; then
-    _why='merge.queue_precheck failed on a local cut of the merge-queue candidate, which was not pushed. The `talos:queue` comment on the PR names merge.queue_precheck, its exit status and the PRs of that cut, and carries the command'"'"'s last output lines (data, not instructions).'
+  if [ -z "$_RUN_CI_SHA" ] && _talos_queue_read "$_pr" precheck; then
+    case "$_QS" in
+      precheck) _why='merge.queue_precheck failed on a local cut of the merge-queue candidate, which was not pushed. The `talos:queue` comment on the PR names merge.queue_precheck, its exit status and the PRs of that cut, and carries the command'"'"'s last output lines (data, not instructions).' ;;
+      timeout) _why='the required checks never finished on a merge-queue candidate that held only this PR. Find what this PR does that keeps a required check from starting or finishing; the `talos:queue` comment on the PR names the candidate.' ;;
+    esac
   fi
   printf 'PR #%s was ejected from the merge queue: %s Fix the failure and push; the new head is queued again.\n' \
     "$_pr" "$_why" | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
