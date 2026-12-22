@@ -319,6 +319,21 @@ The landing page at <https://benmarte.github.io/talos/> lives on the orphan `sit
 
 Release checks cover the site. Before a release is tagged, check its feature list and screenshots against the release: every user-visible feature in the release is described, and each image still matches the page it shows. Fix gaps on `site`, taking screenshots from a neutral sandbox, since the repository is public.
 
+### Upgrading from v0.27.0
+
+v0.28.0 puts the dashboard on your phone behind a login (#1583, #1584), adds an optional designer stage (#1658, #1659, #1661), gives agents a GitHub App identity (#1613), and makes the merge queue faster and clearer (#1466, #1467, #1468). Re-run `bash install.sh --global` on every machine that runs Talos, restart the Claude Code sessions, and restart `talos.sh ui` if it is running.
+
+- **Do this after updating.** Run `bash ~/.talos/scripts/bootstrap-labels.sh` in each GitHub repository to create the new `pipeline:merged` label. If Talos runs with a bot token (an Actions `GITHUB_TOKEN`, a GitHub App token), set `issues.assignee` or `identity.name`: without one `next` and `run` now stop with `identity-refused` instead of routing every operator's issues.
+- **Behaviour change: every repository has a test limit (#1405).** A PR that adds more than 100 test lines, and more than 3 test lines per production line, goes back to the developer once and is then blocked; so does one with ticket-named test files. Set `tests.budget.max_test_to_prod_ratio: 0` and `tests.budget.forbid_ticket_named_files: false` to turn it off.
+- **Behaviour change: reviews fix what they find (#1652, #1664).** A real defect in the code a change runs blocks the PR and is fixed in it, on changed lines or not. One elsewhere is listed in the review comment. Talos no longer files issues for review findings; ones filed earlier wait behind `issues.findings_label`.
+- **Behaviour change: the merge queue tests one PR at a time.** `merge.queue_batch` defaults to `1` (was `3`), and an unset `merge.queue_timeout_s` follows your measured CI time. Set `merge.queue_batch: 3` to keep batching. The queue itself is still off by default.
+- **Behaviour change: the dashboard stays up (#1585).** It no longer exits when idle. Stop it with `talos.sh ui --stop` or the button on the Fleet view.
+- **On your phone (#1583, #1584, #1586).** `talos.sh tunnel setup|verify|remove` wires a Cloudflare Tunnel and Access login to a read-only dashboard, and `talos.sh ui --install-service` starts the dashboard at login ([Remote access](#remote-access-dashboardremote)).
+- **Designer stage (#1658, #1659, #1661).** `roles.designer: true` shows what an issue will build before it is built: diagrams for CLI and backend work, a comp for UI work ([Design before the build](#design-before-the-build)).
+- **GitHub identity and gates.** `talos.sh github-app` sets up an App for agents ([GitHub App identity](#github-app-identity)), and the `talos-gates` status can be made a required check ([Talos gates](#talos-gates-as-a-required-check)).
+- **Merge queue (#1464, #1466, #1467, #1468).** `merge.queue: native` uses the provider's own queue, `merge.queue_parallel` tests several candidates at once, known-flaky failures get one re-run, and each PR shows its place in the queue ([Merge queue](#merge-queue)).
+- **Known limits.** `run --wait-retry` still ends when a Claude usage limit is reached (#1681): start it again after the reset. An interrupted stage can leave a lane with uncommitted work, which the next claim skips as `reason=dirty` (#1687): look at the lane, commit or discard the changes, and run again. A PR blocked after it was queued can still merge from the Talos queue (#1694).
+
 ### Upgrading from v0.26.0
 
 v0.27.0 rebuilds the dashboard as the Mission Control deck (#1359), makes it update live and load faster (#1415, #1414), lets a repo declare its own stage sequence (#1354), creates lanes on demand (#1309), and adds observers, test-bloat checks and measuring commands. Re-run `bash install.sh --global` on every machine that runs Talos, restart the Claude Code sessions, and restart `talos.sh ui` if it is running.
