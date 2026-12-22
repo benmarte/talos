@@ -179,6 +179,22 @@ assert_eq "1 $BR mine e 0" "$RC $(where) $(cat id_rsa) $(tail -n 1 f) $(refs)" "
 assert_eq "new" "$(git diff --name-only --diff-filter=A)" "a checkout git refuses to leave: new files are there too"
 half collide2 "" "$DENIED"; rm n; git rm -q --cached id_rsa; echo mine > id_rsa; before="$(git status --porcelain)"; refused "the same with a merge in progress"
 assert_contains "$before" "UU f" "the same with a merge in progress: it still has its conflict"
+# A switch moves a submodule's entry and never its checkout.
+git config --global protocol.file.allow always
+repo() { git init -q "$1"; (cd "$1" || exit 1; echo 1 > a; git add a; git commit -qm 1); }
+repo "$SANDBOX/lib"
+# sub <name>: $P/l1 on an issue branch whose base holds the submodule lib.
+sub() {
+  new "$1"; cd "$P/m" || exit 1; git submodule add -q "$SANDBOX/lib" lib; git commit -qm lib; git push -q origin main
+  cd "$P/l1" || exit 1; git checkout -q -b fix/issue-9-sub origin/main; git submodule update -q --init
+}
+bump() { (cd lib || exit 1; echo 2 > a; git commit -qam 2); }
+sub sub-moved; bump; echo e >> f; refused "AC25 the stage moved a submodule"
+assert_contains "$(cat "$SANDBOX/err")" "would not move: lib" "AC25 the refusal names the submodule"
+sub sub-bumped; bump; git commit -qam bump; refused "AC25 the stage committed a submodule bump"
+sub sub-nested; repo nest; echo e >> f; refused "AC25 a nested repository, whose files no commit would hold"
+sub sub-still; echo e >> f; save developer
+assert_eq_ctx "0 " "$RC $(git status --porcelain)" "AC25 a submodule the stage left alone: saved, the checkout is clean" "$(cat "$SANDBOX/err")"
 
 # ── Before the issue's branch is made ────────────────────────────────────────
 # early <label> <shell>: work on no issue branch is saved and comes back.
