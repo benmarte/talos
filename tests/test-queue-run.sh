@@ -354,4 +354,69 @@ assert_eq "1" "$(jc '^agent developer$')" "AC12 the queue-ejected round dispatch
 assert_eq "0" "$(jc "^vcs ci-failure-excerpt $CAND")" "AC12 no CI excerpt is asked for a sha under a precheck eject marker"
 assert_not_contains "$PROMPT" "candidate tail: never read" "AC12 the prompt carries no candidate excerpt"
 
+# ── #1694: a held member, an unreadable marker, a candidate that times out ───
+# The provider's upsert, so a later pass reads what an earlier one wrote.
+q_two() {  # [extra merge members]: PRs 11 and 12 queued, no precheck
+  q_reset; q_pr 11 41 a11.txt x11; q_pr 12 42 a12.txt x12; q_cfg "" "${1:-}"
+  cat > "$STUB_DIR/hook.upsert-pr-comment" <<'TALOS_upsGn5Tx2Wq8Lc'
+python3 -I -c '
+import json, sys
+body = sys.stdin.read().rstrip("\n") + "\n\n<!-- talos:queue -->"
+with open(sys.argv[1] + "/read-comments." + sys.argv[2], "w") as f:
+    json.dump({"comments": [{"author": {"login": "owner"}, "body": body}]}, f)
+with open(sys.argv[1] + "/bodies", "a") as f:
+    f.write("[upsert-pr-comment %s --marker queue --body-file -]\n%s\n" % (sys.argv[2], body))
+' "$d" "$2"
+echo "upserted pr=$2 comment=updated"
+exit 0
+TALOS_upsGn5Tx2Wq8Lc
+}
+held() { printf '{"labels": [{"name": "%s"}], "state": "open"}' "$2" > "$STUB_DIR/$1"; }
+data_line() { upsert_body "$1" | grep '^queue: ' | tail -n 1 | sed 's/ head=.* eligible=[^ ]*//'; }
+
+q_two; held view-pr.12 pipeline:blocked
+qr
+assert_eq "verdict=merged|11|11" "$(line1)|$(cand_prs)|$(merged_prs)" "AC20 a member blocked after it was queued is not tested or merged, the other is"
+assert_line "AC20 left=12 reason=blocked" "left=12 reason=blocked"
+assert_contains "$(upsert_body 12)" 'held by `pipeline:blocked`' "AC20 it leaves with a comment naming the label"
+HELD_BODY="$(upsert_body 12)"
+q_two
+printf '%s\n' 'printf "{\"labels\": [{\"name\": \"pipeline:needs-owner\"}]}" > "$d/view-issue.41"' > "$STUB_DIR/hook.ref-checks-required"
+qr
+assert_eq "11,12 12|12" "$(cand_prs)|$(merged_prs)" "AC20 an issue held while the candidate ran: not merged, the rest is cut again and merges"
+assert_line "AC20 left=11 reason=needs-owner" "left=11 reason=needs-owner"
+q_two; printf 1 > "$STUB_DIR/view-issue.42.rc"
+qr
+assert_eq "verdict=merged|11|0" "$(line1)|$(merged_prs)|$(jc '^vcs upsert-pr-comment 12 ')" "AC20 unreadable labels stop that merge, not the queue; its marker stays"
+assert_line "AC20 skipped=12 reason=labels-unreadable" "skipped=12 reason=labels-unreadable"
+
+q_two; comments_json "owner|**Merge queue:**\n\nno data here\n\n$MARK" > "$STUB_DIR/read-comments.12"
+OUT="$(bash "$GQ/talos.sh" queue list </dev/null 2>"$ERR")"
+assert_contains "$OUT" "skipped pr=12 reason=marker-unreadable" "AC21 queue list names the corrupt marker"
+assert_contains "$OUT" "queued pr=11 " "AC21 queue list still lists the other PR"
+qr
+assert_eq "verdict=merged|11" "$(line1)|$(merged_prs)" "AC21 with one corrupt marker the other PR still merges"
+assert_line "AC21 the output names the corrupt one" "skipped=12 reason=marker-unreadable"
+
+q_two '"queue_timeout_s": 30'
+printf '%s\n' 'git -C "$Q_ORIGIN" ls-tree --name-only "$2" | grep -qx a12.txt && exit 2' > "$STUB_DIR/hook.ref-checks-required"
+qr; FIRST="$(line1)|$(cand_prs)"; qr
+assert_eq "verdict=wait|11,12 verdict=wait|11,12" "$FIRST $(line1)|$(cand_prs)" "AC22 two passes time out on the batch of two"
+assert_eq "queue: base=main timeouts=2" "$(data_line 12)" "AC22 the marker counts the timeouts in a row"
+qr
+assert_eq "11 12|11" "$(cand_prs)|$(merged_prs)" "AC22 then one candidate per PR, and the other merges"
+assert_line "AC22 the one that times out alone is ejected" "ejected=12 issue=42"
+assert_contains "$(upsert_body 12)" "Failing check: candidate timeout" "AC22 its comment says the checks never finished"
+
+# AC20: with the label gone, `gate merge` queues the held PR again at that head.
+reset_stubs; LEASE_RESET
+merge_fixture "$ALL_APPROVALS" ', "base_branch": "main", "merge": {"queue": "talos", "required_checks": ["unit-tests"]}'
+draft_ready
+printf 'owner' > "$STUB_DIR/current-user"
+H12="$(printf '%s\n' "$HELD_BODY" | sed -n 's/^queue: ejected base=main head=\([0-9a-f]*\) .*/\1/p')"
+printf '%s' "$H12" > "$STUB_DIR/pr-head.12"
+comments_json "owner|$HELD_BODY" > "$STUB_DIR/read-comments.12"
+OUT="$(bash "$GQ/talos.sh" gate merge 12 9 </dev/null 2>"$ERR")"
+assert_eq "verdict=wait|reason=queued" "$(printf '%s\n' "$OUT" | grep -E '^(verdict|reason)=' | paste -sd'|' -)" "AC20 gate merge queues it again, no developer round"
+
 finish

@@ -150,6 +150,11 @@ reset_stubs() {
     > "$STUB_DIR/collect.json"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:ready"}], "body": "body", "state": "open"}' \
     > "$STUB_DIR/view-issue.9"
+  # #1694: the queue parts re-read each member's issue labels before a cut and a
+  # merge, so any other issue answers unlabelled rather than unreadable.
+  case "${TALOS_RUN_PART:-}" in
+    9[0-9][0-9]) printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-issue" ;;
+  esac
   # #1405: the test-budget gate is on by default, so every run that reaches a
   # draft PR reads its head. A fixture that wants the head-unresolved stop
   # deletes this or answers pr-head.<pr> with its own value.
