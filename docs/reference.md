@@ -113,6 +113,40 @@ On Azure DevOps the verb also checks the section as the work item reads it back.
 
 `done designer` takes no verdict and runs the same `Tests:` line check as `done pm`; with no PM to take a refusal (`roles.pm: false`, or the flow leaves `pm` out for this issue) the check is skipped, as it is for `done threat`. The stage runs once per spec: while the latest spec still has no `## Design` line after a run, a `designer` attempt keyed by that spec is recorded and `next` answers `stop reason=design-unresolved issue=<N>` (exit 1). Post a `**PM spec:**` comment with that section to go on, or a changed spec without it for one more run; the other rules are those of [the threat stage](#threat-model-before-the-build).
 
+#### How an approval is authenticated
+
+An agent must not be able to approve its own design. Labels on an issue and comments can both be written by Talos, so neither proves anything about who decided. Every provider keeps its own history of label changes with the authenticated account that made each one and the server's time, and nobody can write an entry as somebody else. That history is the only thing that authorizes a build. Talos's comments and labels explain the state to a reader and authorize nothing.
+
+**Who may approve.** `design.approvers` lists the accounts. It is a list of its own because `markers.trusted_authors` names the accounts agents post as, which is the opposite. An account counts as an approver only when it is on the list, is a person's (GitHub marks app and bot accounts) and is not the account Talos runs as.
+
+**What is bound.** Each check covers one project (`vcs.repo`), one issue, the current review and the exact design:
+
+1. The design has a hash over its text and its attached files.
+2. The current review is the comment Talos posted for that hash, with no later review of another hash.
+3. What the reviewer could see is what was hashed: the spec comment (or the issue description) and the picture comment were last edited no later than the review comment was.
+4. The newest approver decision in the label history is `design:approved` added after the review, not later removed or followed by `design:changes`. Entries by the account Talos runs as are ignored.
+
+A change to the design changes the hash, an edit of the review or of the spec breaks rule 3, and an approval given before the review breaks rule 4. In each case the design goes up for review again.
+
+**Where each fact comes from.**
+
+| Provider | Label history (who, when) | Edits of a design in the description |
+|---|---|---|
+| `github`, `github-api` | `GET issues/<n>/events`: `labeled` and `unlabeled` with `actor.login`, `actor.type` and `created_at`; an entry made through a GitHub App on somebody's behalf (`performed_via_github_app`) is not a person's | GraphQL `lastEditedAt` |
+| `gitlab` | `GET issues/<iid>/resource_label_events`: `user.username`, `action`, `label.name`, `created_at` | the system notes of the issue |
+| `azure` | `GET workItems/<id>/updates`: `revisedBy.uniqueName`, the old and new `System.Tags`, `System.ChangedDate`; an entry whose `System.AuthorizedAs` is another account was written on somebody's behalf and is not a person's | the same updates (`System.Description`) |
+| `file` | none, so `owner` is refused | |
+
+**Why there is no local receipt.** Agents and the orchestrator run as the same operating system user, so an agent could write any file the orchestrator can. A receipt would prove less than the provider's history. The history also needs no copying: any machine, a fresh checkout and a retry after a crash read the same entries and reach the same answer. The `talos:design-approved` comment is a note for readers.
+
+**What you must set up.** Talos and the approver must be different accounts on the provider. Give Talos its own with `vcs.token_command` (a GitHub App, a GitLab project access token, an Azure DevOps service principal; see [Short-lived tokens](#short-lived-tokens)). When both use one account the history cannot tell them apart, so Talos approves nothing: the issue waits with `why=approver-is-talos hint=set:vcs.token_command`. With no approver listed it waits with `why=approver-unset hint=set:design.approvers`.
+
+**What this does not cover.**
+
+- A separate account is only as separate as its credentials. An agent runs as your operating system user, and one that ignores its instructions could look for your own stored login on the same machine and act as you. Talos hands agents only their own token, but it is no sandbox. Run Talos under another user, in a container or on a machine without your login when that matters.
+- Talos's account must not be an administrator. A GitLab token with `sudo`, or an Azure DevOps account with `Bypass rules on work item updates`, can write history as somebody else. On GitLab, an account that may rename project labels can rename one you added to `design:approved`, and the history shows the new name.
+- The approval covers the design section and its files, not the rest of the spec.
+
 ### Threat model before the build
 
 Design gaps found in review (races, bypass paths, what an approval is bound to, crash behaviour) cost several fix rounds once the code exists. `pipeline.risk_areas` lists the areas where that is worth a pass on the spec first; it is a list in the repo's own config file, empty by default, and an empty list switches the stage off:
