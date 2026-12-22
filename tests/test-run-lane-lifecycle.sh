@@ -453,4 +453,55 @@ printf 'fix/h\n' > "$STUB_DIR/pr-head-ref.7"
 _free="$(cd "$SANDBOX" && bash "$GS/pipeline-worktree.sh" free-pr-branch 9 7 2>/dev/null)"
 assert_contains "$_free" "state=free" "AC11 free-pr-branch answers state=free for the branch the detached hand home held"
 
+# ── #1696: one `run --stop` reaches every live run; a later run goes on ──────
+# live_run <name>: a lane run sleeping on a wait; its pid in PID.
+live_run() {
+  TALOS_RETRY_SLEEP_SCALE=1 bash "$RUN" run --lane auto --wait-retry > "$SANDBOX/out.$1" 2> "$SANDBOX/err.$1" & PID=$!
+  wait_for 40 grep -q 'wait-retry sleep=' "$SANDBOX/err.$1"
+}
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
+live_run one; _one=$PID
+live_run two; _two=$PID
+rn --stop
+reap "$_one" 15; reap "$_two" 15
+assert_eq "stop reason=stop-requested|stop reason=stop-requested" \
+  "$(tail -n 1 "$SANDBOX/out.one")|$(tail -n 1 "$SANDBOX/out.two")" "AC20 one run --stop ends both live runs"
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+rn --lane auto
+assert_eq "stop action=wait reason=none" "$OUT" "AC20 a run started after the request goes on"
+
+# `run --stop --now` where no run is: the live lane is listed, nothing signalled.
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
+live_run three; _three=$PID
+rn --stop --now
+assert_contains "$OUT" "live pid=$_three path=$LANES_R/$REPO-lane-1" "AC21 run --stop --now names the live lane"
+assert_eq "0||yes" "$RC|$(cat "$ERR")|$(kill -0 "$_three" 2>/dev/null && echo yes)" "AC21 no shell error, and the lane runs on"
+rn --stop
+reap "$_three" 15
+rn --stop --now
+assert_eq "1|stop=none|" "$RC|$OUT|$(cat "$ERR")" "AC21 with no live run: stop=none, exit 1"
+
+# ── #1696: a merge that never got its post-merge is finished at the next start ─
+reset_lanes; lane_cfg 4
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+printf '{"number": 12}\n' > "$STUB_DIR/find-pr.9"
+printf 'closes' > "$STUB_DIR/pr-closes-issue"
+printf '{"comments": []}' > "$STUB_DIR/read-comments"
+printf '[ ! -f "$d/closed" ] || LIST_ISSUES="[]"\n' > "$STUB_DIR/hook.list-issues"
+printf ': > "$d/closed"\n' > "$STUB_DIR/hook.close-issue"
+export LIST_ISSUES='[{"number": 9, "labels": [{"name": "pipeline:review"}], "body": "b"}]'
+# Held by a live run (the one that merged, still at it): left to that run.
+printf 'issue=9 held=%s expires=%s pid=%s\n' "$(date +%s)" "$(($(date +%s) + 600))" "$$" > "$LEASE"
+rn
+assert_not_contains "$OUT|$(journal)" "close-issue" "AC22 an issue another live run holds is not finished twice"
+LEASE_RESET
+rn
+assert_contains "$OUT" "heal=9 pr=12" "AC22 the next run finishes the merged issue at its start"
+rn
+assert_not_contains "$OUT" "heal=" "AC22 a later run does not finish it again"
+assert_eq "1" "$(journal | grep -c '^vcs close-issue 9 ')" "AC22 the issue is finished once"
+unset LIST_ISSUES
+
 finish
