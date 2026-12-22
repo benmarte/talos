@@ -392,6 +392,12 @@ qr
 assert_eq "verdict=wait||reason=approvals-stale" "$(line1)|$(merged_prs)|$(grep '^reason=' <<< "$OUT")" "stale evidence cannot authorize a merge even with all approval labels"
 
 q_two
+printf '{"labels":[{"name":"qa:pass"}]}' > "$STUB_DIR/view-pr.11"
+printf 1 > "$STUB_DIR/check-approval-sha.11.rc"
+qr
+assert_eq "verdict=wait||reason=approvals-stale" "$(line1)|$(merged_prs)|$(grep '^reason=' <<< "$OUT")" "skip-qa cannot waive stale approval evidence"
+
+q_two
 printf 1 > "$STUB_DIR/pr-merge-commit.11.rc"
 qr
 assert_eq "verdict=wait|11|reason=queue-state-unverified" "$(line1)|$(merged_prs)|$(grep '^reason=' <<< "$OUT")" "a missing merge receipt does not authorize the next member"

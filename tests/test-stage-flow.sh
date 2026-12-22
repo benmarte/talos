@@ -23,7 +23,8 @@ NEXT="$TALOS_ROOT/scripts/pipeline-next.py"
 TALOS="$TALOS_ROOT/scripts/talos.sh"
 VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
 SHA="0123456789abcdef0123456789abcdef01234567"
-DEFAULT_FLOW="stages=validator,planner,pm,designer,threat,developer,qa,docs,reviewer,security,adversarial"
+DEFAULT_FLOW="stages=validator,planner,pm,designer,threat,developer,qa,docs,reviewer,security,adversarial
+enabled=qa,docs,reviewer,security"
 
 cfg() { printf '%s\n' "$1" > talos.pipeline.json; }
 flow_out() { python3 -I "$NEXT" flow 2>&1; }
@@ -66,13 +67,14 @@ PY
 }
 
 # ── AC1: no declaration, today's order ──────────────────────────────────────
+assert_eq "$DEFAULT_FLOW" "$(flow_out)" "a checkout without a config gets the table's approval roles"
 cfg '{"vcs": {"provider": "github"}}'
 assert_eq "$DEFAULT_FLOW" "$(flow_out)" "AC1 no pipeline.stages: the default flow is today's order"
 assert_eq "qa" "$(next_stage '' 'qa,docs,reviewer,security,adversarial')" "AC1 no declaration: qa is routed first, as before"
 
 # ── AC2: a declared order is honored, an omitted stage is never dispatched ──
 cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"]}}'
-assert_eq "stages=validator,pm,developer,docs,reviewer,qa" "$(flow_out)" "AC2 the declared order is the flow"
+assert_eq $'stages=validator,pm,developer,docs,reviewer,qa\nenabled=docs,reviewer,qa' "$(flow_out)" "AC2 declared order also applies to approval roles"
 assert_eq "docs" "$(next_stage '' 'qa,docs,reviewer')" "AC2 docs declared before reviewer is routed first"
 # Positive control: the same labels under the default order answer qa, so the
 # assertion above is not vacuous.
@@ -157,6 +159,21 @@ cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer"
 flow_active() { STUB_FILES="$1" python3 -I "$NEXT" flow --vcs "$STUB" --pr 7 --labels '' 2>&1 | sed -n 's/^active=//p'; }
 assert_eq "reviewer,qa" "$(flow_active src/app.ts)" "flow --pr: a diff_touches-skipped stage is not active"
 assert_eq "docs,reviewer,qa" "$(flow_active docs/guide.md)" "flow --pr control: a matching diff keeps docs active"
+
+cfg '{"pipeline":{"stages":["qa","docs","adversarial"],"stage_when":{"docs":["diff_touches:docs/**"],"adversarial":["labels:review"]}},"roles":{"qa":false,"docs":false,"adversarial":true}}'
+: > "$STUB_LOG"
+assert_eq "-" "$(flow_active docs/guide.md)" "known empty labels can leave no active approvals"
+assert_eq "" "$(cat "$STUB_LOG")" "an off role never reads the diff"
+assert_contains "$(python3 -I "$NEXT" flow --pr 7)" "active=adversarial" "unknown labels cannot skip a required review"
+assert_contains "$(python3 -I "$NEXT" flow --pr 7 --labels review)" "active=adversarial" "an enabled opt-in role honors a matching condition"
+cfg '{"pipeline":{"stages":["docs"],"stage_when":{"docs":["diff_touches:docs/**","labels:docs"]}}}'
+assert_contains "$(python3 -I "$NEXT" flow --pr 7 --labels docs)" "active=docs" "without a diff source a matching labels predicate retains docs"
+assert_eq "-" "$(flow_active docs/guide.md)" "a false label predicate skips even a matching diff"
+assert_eq "" "$(cat "$STUB_LOG")" "a false label predicate avoids the diff read"
+cfg '{"pipeline":{"stages":["developer","docs"]},"roles":{"docs":false}}'
+assert_eq $'stages=developer,docs\nenabled=-' "$(flow_out)" "disabled and omitted roles leave an explicit empty set"
+assert_eq "ready" "$(next_stage '' 'qa' true qa-local)" "omitted QA cannot return through the local draft gate"
+assert_eq "merge" "$(FIX_ON_FIRST=1 next_stage '' 'qa')" "omitted QA cannot return through the QA-last walk"
 
 # ── a labels condition is honoured on every provider ────────────────────────
 # required-roles must skip the same stage `next` skips whatever the provider:
@@ -267,11 +284,29 @@ cfg '{"pipeline":{"stages":["pm","developer"]}}'
 TALOS_STATUS_READ_DEADLINE=1 SLOW=1 issue_route '["pipeline:confirmed"]' 3
 assert_eq "1:stop reason=state-unavailable" "$RC:$OUT" "a timed-out has-spec never reads as no spec"
 
+cfg '{"pipeline":{"stages":["pm","developer"],"stage_when":{"pm":["labels:spec"]}}}'
+python3 -I "$NEXT" flow --stage pm <<< '{"labels":["spec"]}'
+assert_eq 0 "$?" "the issue stage probe accepts provider string labels"
+python3 -I "$NEXT" flow --stage pm <<< '{"labels":[]}'
+assert_eq 3 "$?" "the issue stage probe skips only a known label mismatch"
+cfg '{"roles":{"pm":false}}'
+python3 -I "$NEXT" flow --stage pm <<< '{"labels":[]}'
+assert_eq 3 "$?" "an issue stage probe honors the PM toggle"
+ISSUE_LABELS='["pipeline:confirmed"]' python3 -I "$NEXT" issue-side "$SANDBOX/issues.json" \
+  --issue 3 --vcs "$SANDBOX/issue-vcs.sh" > "$SANDBOX/issue.out"
+assert_eq "action=dispatch stage=developer issue=3" "$(cat "$SANDBOX/issue.out")" "issue routing honors the same PM toggle"
+
 # ── AC4: an invalid declaration stops with one reason line ─────────────────
 bad() {  # <json> <expected flow-invalid line>
   cfg "$1"
   assert_eq "$2" "$(flow_out)" "AC4 $2"
 }
+bad '{"pipeline":{"stages":"qa"}}' "flow-invalid reason=unknown-stage stage=-"
+bad '{"pipeline":{"stages":["qa","","docs"]}}' "flow-invalid reason=unknown-stage stage=-"
+bad '{"pipeline":{"stages":["qa\nsecurity"]}}' "flow-invalid reason=unknown-stage stage=-"
+bad '{"pipeline":{"stage_when":{"qa":"labels:x"}}}' "flow-invalid reason=bad-condition stage=qa"
+bad '{"roles":{"qa":"unknown"}}' "flow-invalid reason=bad-condition stage=qa"
+bad '{"pipeline":' "flow-invalid reason=bad-condition stage=-"
 bad '{"pipeline": {"stages": ["validator", "merge"]}}' "flow-invalid reason=not-a-stage stage=merge"
 bad '{"pipeline": {"stages": ["validator", "nope"]}}' "flow-invalid reason=unknown-stage stage=nope"
 bad '{"pipeline": {"stages": ["validator", "qa", "qa"]}}' "flow-invalid reason=cycle stage=qa"
@@ -310,6 +345,19 @@ in_process() {  # <mode> <state> <roles>: one in-process mode into OUT, ERR and 
   RC=$?
   ERR="$(cat "$SANDBOX/err")"
 }
+cfg '{}'
+in_process issue-side "$SANDBOX/state.json" pm,pm
+assert_eq "1:flow-invalid reason=cycle stage=pm:" "$RC:$ERR:$OUT" "duplicate input roles cannot dispatch"
+OUT="$(python3 -I "$NEXT" collect --vcs "$STUB" --roles unrecognized 2>"$SANDBOX/err")"; RC=$?
+ERR="$(cat "$SANDBOX/err")"
+assert_eq "1:flow-invalid reason=unknown-stage stage=unrecognized:" "$RC:$ERR:$OUT" "unknown input roles cannot read provider state"
+cfg '{"roles":{"qa":false}}'
+in_process pr-side "$SANDBOX/pr-state.json" qa
+assert_eq "1:stop reason=state-unavailable" "$RC:$OUT" "a saved PR stage cannot dispatch after its role is turned off"
+cfg '{"pipeline":{"stages":["reviewer"]}}'
+in_process pr-side "$SANDBOX/pr-state.json" qa
+assert_eq "1:stop reason=state-unavailable" "$RC:$OUT" "a saved PR stage cannot dispatch after its omission"
+
 cfg '{"pipeline": {"stages": ["validator", "merge"]}}'
 in_process issue-side "$SANDBOX/state.json" pm,developer
 assert_eq "1" "$RC" "AC1 issue-side exits 1 on an invalid declaration"
@@ -337,7 +385,7 @@ assert_eq "flow-invalid reason=not-a-stage stage=merge" "$(flow_out)" "AC3 the f
 cfg '{"pipeline": {"stage_when": {"pm": ["diff_touches:src/**"]}}}'
 assert_eq "flow-invalid reason=bad-condition stage=pm" "$(flow_out)" "AC3 the flow mode reports the same bad condition"
 cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"]}}'
-assert_eq "stages=validator,pm,developer,docs,reviewer,qa" "$(flow_out)" "AC3 the flow mode still resolves a valid declaration"
+assert_eq $'stages=validator,pm,developer,docs,reviewer,qa\nenabled=docs,reviewer,qa' "$(flow_out)" "AC3 the flow mode still resolves a valid declaration"
 in_process issue-side "$SANDBOX/state.json" pm,developer
 assert_eq "0" "$RC" "AC3 issue-side still runs a valid declaration"
 in_process pr-side "$SANDBOX/pr-state.json" qa

@@ -81,6 +81,9 @@ for pair in "$base $base" "$cut $cut"; do
   out="$(TALOS_SYNC_HEAD="${pair% *}" TALOS_SYNC_BASE="${pair#* }" STUB_PR_HEAD_REF_NAME=pr-50 bash "$MB" 50 2>&1)"; rc=$?
   assert_eq "1|$cut" "$rc|$(git -C "$UPSTREAM" rev-parse pr-50)" "mergebase: stale queue input $pair refuses sync without pushing"
 done
+out="$(TALOS_SYNC_HEAD="$cut" TALOS_SYNC_BASE="$base" TALOS_SYNC_TREE="$(git rev-parse "$base^{tree}")" STUB_PR_HEAD_REF_NAME=pr-50 bash "$MB" 50 2>&1)"; rc=$?
+assert_eq "1|$cut" "$rc|$(git -C "$UPSTREAM" rev-parse pr-50)" "mergebase: a different tree cannot reach the provider"
+assert_contains "$out" "differs from the tested candidate prefix" "mergebase: mismatch reports the reason"
 out="$(TALOS_SYNC_HEAD="$cut" TALOS_SYNC_BASE="$base" STUB_PR_HEAD_REF_NAME="pr-50" bash "$MB" 50 2>&1)"; rc=$?
 assert_eq "0" "$rc" "mergebase: exits 0 for a CHANGELOG-only conflict"
 assert_contains "$out" "pushed" "mergebase: reports success"

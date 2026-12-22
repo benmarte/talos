@@ -14,6 +14,9 @@
 #                                           `untrusted:<d>` refused by the trust
 #                                           check, `noslug:<d>` no slug; a
 #                                           failed read exits non-zero (#1348)
+#          pipeline-config.sh --stage-policy
+#                                           typed flow and role switches for
+#                                           pipeline-next.py, in one snapshot
 #          pipeline-config.sh --show [--origin-only] [--profiles] [KEY-PREFIX]
 #                                           every key with its value and the
 #                                           layer that decided it (see below)
@@ -2239,6 +2242,35 @@ fi
 # Every read verb below (KEY, --show, --dump, --has) refuses a dirty config
 # set: one stderr line per layer problem, exit 3, before any value resolves.
 _cfg_gate || exit 3
+
+# The ordinary dump flattens maps and lists for shell consumers. The stage
+# resolver must distinguish an absent declaration from a malformed one, and
+# must see the role defaults from the same table as cfg().
+if [ "${1:-}" = "--stage-policy" ]; then
+  python3 -I -c '
+import json, sys
+exec(sys.argv[4])
+_, _, cfg = load_layers(sys.argv[1], sys.argv[2])
+if _LOAD_ERRORS or not sys.argv[3]:
+    sys.exit(3)
+pipeline = cfg.get("pipeline", {})
+roles = cfg.get("roles", {})
+if not isinstance(pipeline, dict) or not isinstance(roles, dict):
+    sys.exit(3)
+switches = {}
+for row in sys.argv[3].splitlines():
+    cols = row.split("\t")
+    if len(cols) == 6 and cols[0].startswith("roles.") and cols[1] == "bool":
+        role = cols[0][6:]
+        value = roles.get(role)
+        switches[role] = cols[2] if value is None else value
+print(json.dumps({"stages": pipeline.get("stages", []),
+                  "when": pipeline.get("stage_when", {}),
+                  "roles": switches,
+                  "required_when": roles.get("required_when") not in (None, {})}))
+' "$(_locate_project_cfg)" "$(_locate_user_cfg)" "${_TALOS_DEFAULTS_TSV:-}" "$(_cfg_loader_src)"
+  exit $?
+fi
 
 if [ "${1:-}" = "--show" ]; then
   shift

@@ -61,13 +61,13 @@ BOTH='verdict=merged: sync11 merge11 sync12 merge12 '
 
 q_reset; q_pr 11 CHANGELOG; q_pr 12 CHANGELOG; main_entry; qr
 assert_eq "$BOTH" "$GOT" "AC1 two union-applied members: each is synced before its merge"
-# 2026-12-16: PR 11 predates a base entry, PR 12 does not. PR 12 applies plainly
-# to the cut, but not to the base that PR 11's synced head leaves (other line order).
+# PR 11 predates a base entry, PR 12 does not. Keeping the tested union order
+# means PR 12 now applies plainly to the landed tree, as it did to the cut.
 q_reset; q_pr 11 CHANGELOG; main_entry; q_pr 12 CHANGELOG; qr
-assert_eq "$BOTH" "$GOT" "AC1 a member that stops merging after an earlier sync is synced too"
+assert_eq 'verdict=merged: sync11 merge11 merge12 ' "$GOT" "AC1 no extra sync when a tested union preserves the clean application of PR 12"
 q_reset; q_pr 11 a.txt; q_pr 12 CHANGELOG; main_entry; qr
 assert_eq 'verdict=merged: merge11 sync12 merge12 ' "$GOT" "AC2 first applies plainly: only the second is synced"
-q_reset; q_pr 11 CHANGELOG; main_entry; q_pr 12 CHANGELOG; q_pr 13 c.txt
+q_reset; q_pr 11 CHANGELOG; q_pr 12 CHANGELOG; main_entry; q_pr 13 c.txt
 : > "$STUB_DIR/mergebase.fail.12"; qr
 assert_eq 'verdict=wait: sync11 merge11 sync12 ' "$GOT" "AC3 a failed sync: wait, the members after it are not merged"
 assert_eq "reason=sync-failed pr=12" "$(printf '%s\n' "$OUT" | grep -E '^(reason|pr)=' | sort -r | tr '\n' ' ' | sed 's/ $//')" "AC3 reason and pr"

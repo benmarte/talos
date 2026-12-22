@@ -675,9 +675,10 @@ for c in conflicts:
     exit 3
   fi
 
-  # Resolve each conflicting path with `git merge-file --union` -- ours (the
-  # PR branch, since the worktree is checked out at origin/$HEAD_REF) first,
-  # so the union keeps the PR's own entry ahead of the base's.
+  # A standalone sync keeps the PR first. Queue cuts applied the PR to the
+  # candidate, so their union must keep the candidate (the new base) first.
+  _mb_first=ours _mb_second=theirs
+  if [ -n "${TALOS_SYNC_TREE:-}" ]; then _mb_first=theirs _mb_second=ours; fi
   _MB_RESOLVE_TMP="$(mktemp -d)"
   _mb_regen=0
   while IFS=$'\t' read -r _mb_kind _mb_path; do
@@ -690,7 +691,7 @@ for c in conflicts:
     git -C "$_MB_TMPDIR" show ":1:$_mb_path" > "$_MB_RESOLVE_TMP/base" 2>/dev/null || : > "$_MB_RESOLVE_TMP/base"
     git -C "$_MB_TMPDIR" show ":2:$_mb_path" > "$_MB_RESOLVE_TMP/ours" 2>/dev/null || : > "$_MB_RESOLVE_TMP/ours"
     git -C "$_MB_TMPDIR" show ":3:$_mb_path" > "$_MB_RESOLVE_TMP/theirs" 2>/dev/null || : > "$_MB_RESOLVE_TMP/theirs"
-    if ! git merge-file --union -p "$_MB_RESOLVE_TMP/ours" "$_MB_RESOLVE_TMP/base" "$_MB_RESOLVE_TMP/theirs" \
+    if ! git merge-file --union -p "$_MB_RESOLVE_TMP/$_mb_first" "$_MB_RESOLVE_TMP/base" "$_MB_RESOLVE_TMP/$_mb_second" \
         > "$_MB_TMPDIR/$_mb_path" 2>/dev/null; then
       echo "pipeline-mergebase: git merge-file --union failed for $_mb_path" >&2
       rm -rf "$_MB_RESOLVE_TMP"
@@ -745,6 +746,12 @@ if ! git -C "$_MB_TMPDIR" -c user.email=talos@local -c user.name=talos-mergebase
   exit 1
 fi
 
+# Compare the committed tree, not the index: a generator or commit hook can
+# change it. Never push a resolution different from the one CI exercised.
+if [ -n "${TALOS_SYNC_TREE:-}" ] && [ "$(git -C "$_MB_TMPDIR" rev-parse 'HEAD^{tree}')" != "$TALOS_SYNC_TREE" ]; then
+  echo "pipeline-mergebase: synced tree differs from the tested candidate prefix" >&2
+  exit 1
+fi
 if ! git -C "$_MB_TMPDIR" merge-base --is-ancestor "$_MB_HEAD" HEAD ||
    ! git -C "$_MB_TMPDIR" push -q "--force-with-lease=refs/heads/$HEAD_REF:$_MB_HEAD" origin "HEAD:refs/heads/$HEAD_REF"; then
   echo "pipeline-mergebase: push to $HEAD_REF failed" >&2

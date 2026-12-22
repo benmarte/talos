@@ -68,6 +68,9 @@ rq3() {  # <changed file>: qa, reviewer and docs fresh, security absent
 rq3 docs/guide.md
 assert_exit_code 0 "$RC" "AC3 no glob matched: the skipped security role is not required"
 assert_eq "" "$(missing)" "AC3 no glob matched: nothing named"
+MARKER_SHA="$OLD" STUB_PR_FILES=docs/guide.md rq "$RT" "qa reviewer docs" --require-roles --head "$OLD"
+assert_exit_code 1 "$RC" "AC3 a no-match for the provider's new head cannot waive review of the pinned old head"
+assert_eq "security" "$(missing)" "AC3 the old head still requires security"
 rq3 internal/auth/x.go
 assert_exit_code 1 "$RC" "AC3 a glob matched: security is required and absent"
 assert_eq "security" "$(missing)" "AC3 a glob matched: security is named"

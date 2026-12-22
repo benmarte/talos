@@ -1982,7 +1982,7 @@ _TALOS_FLOW_STOP=""
 _talos_flow_check() {
   local _out _r _s
   _TALOS_FLOW=""; _TALOS_FLOW_STOP=""
-  if _out="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow 2>&1)"; then
+  if _out="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow "$@" 2>&1)"; then
     _TALOS_FLOW="$_out"
     return 0
   fi
@@ -1996,54 +1996,14 @@ _talos_flow_check() {
   return 1
 }
 
-# _talos_stage_in_flow <stage>: is the stage part of the effective flow? An
-# omitted stage is never dispatched, whatever roles.<role> says. The answer is
-# cached for this process; an unreadable resolver keeps today's order.
-_TALOS_FLOW_STAGES=""
-_talos_stage_in_flow() {
-  if [ -z "$_TALOS_FLOW_STAGES" ]; then
-    _talos_flow_check > /dev/null 2>&1 || :
-    _TALOS_FLOW_STAGES="$(printf '%s\n' "$_TALOS_FLOW" | sed -n 's/^stages=//p')"
-    [ -n "$_TALOS_FLOW_STAGES" ] || _TALOS_FLOW_STAGES="validator,planner,pm,designer,threat,developer,qa,docs,reviewer,security,adversarial"
-  fi
-  case ",$_TALOS_FLOW_STAGES," in *",$1,"*) return 0 ;; esac
-  return 1
-}
-
-# _talos_stage_active <stage> <pr> <labels>: is the stage in the flow and, for a
-# PR-side stage, do its declared conditions match for that PR (#1354)? Same
-# answer `next` routes by, so the merge gate never requires a stage routing
-# skips. Cached per PR; an unreadable resolver keeps the flow's stages.
-_TALOS_FLOW_ACTIVE_KEY=""
-_TALOS_FLOW_ACTIVE=""
-_talos_stage_active() {
-  _talos_stage_in_flow "$1" || return 1
-  case "$1" in qa | docs | reviewer | security | adversarial) ;; *) return 0 ;; esac
-  # No condition on this stage: the stage list already answered the question.
-  case "$_TALOS_FLOW" in *"when=$1="*) ;; *) return 0 ;; esac
-  if [ "$_TALOS_FLOW_ACTIVE_KEY" != "$2|$3" ]; then
-    _TALOS_FLOW_ACTIVE_KEY="$2|$3"
-    _TALOS_FLOW_ACTIVE="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --vcs "$SCRIPT_DIR/pipeline-vcs.sh" \
-      --pr "$2" --labels "$3" 2>/dev/null | sed -n 's/^active=//p')"
-    [ -n "$_TALOS_FLOW_ACTIVE" ] || _TALOS_FLOW_ACTIVE="$_TALOS_FLOW_STAGES"
-  fi
-  case ",$_TALOS_FLOW_ACTIVE," in *",$1,"*) return 0 ;; esac
-  return 1
-}
-
-# _talos_role_enabled <role> <pr> <labels>: roles.<role> of an approval role
-# (literal keys, so the config-key guard can see every one), and the stage is in
-# the flow with its conditions matching (#1354).
-_talos_role_enabled() {
-  _talos_stage_active "$1" "$2" "$3" || return 1
-  case "$1" in
-    qa) [ "$(cfg roles.qa)" = true ] ;;
-    reviewer) [ "$(cfg roles.reviewer)" = true ] ;;
-    security) [ "$(cfg roles.security)" = true ] ;;
-    adversarial) [ "$(cfg roles.adversarial)" = true ] ;;
-    docs) [ "$(cfg roles.docs)" = true ] ;;
-    *) return 1 ;;
-  esac
+# Resolve once per label snapshot, not once per stage or once per PR number:
+# the same PR can have different labels or changed paths on a later pass.
+_talos_active_approvals() {
+  local _args=(--vcs "$SCRIPT_DIR/pipeline-vcs.sh" --pr "$1")
+  [ "$#" -lt 2 ] || _args+=(--labels "$2")
+  _talos_flow_check "${_args[@]}" || return 1
+  _TALOS_FLOW_ACTIVE="${_TALOS_FLOW##*$'\n'active=}"
+  [[ "$_TALOS_FLOW_ACTIVE" =~ ^(-|[a-z]+(,[a-z]+)*)$ ]]
 }
 
 # ── roles.required_when (#835) ───────────────────────────────────────────────
@@ -2069,24 +2029,14 @@ _talos_roles_decide() {
   _RR_OK=0; _RR_HEAD=""; _RR_ROLES=""; _RR_SKIPPED=""; _RR_REASON=""; _RR_MATCHED=""; _RR_COUNT=""
   _talos_cap _vcs required-roles "$1"
   [ "$_RC" -eq 0 ] || return 0
-  case "$_OUT" in *$'\n'*) return 0 ;; esac
-  [[ "$_OUT" =~ ^required-roles\ head=([0-9a-f]{40}|[0-9a-f]{64}|-)\ roles=([a-z,-]+)\ skipped=([a-z,-]+)\ reason=([a-z-]+)\ matched=(.*)\ matched_count=([0-9]+)$ ]] || return 0
-  # An unreadable head (`head=-`) cannot be bound to a record: fail closed like
-  # pipeline-next.py, so every enabled role is required.
-  [ "${BASH_REMATCH[1]}" != "-" ] || return 0
-  _RR_HEAD="${BASH_REMATCH[1]}"; _RR_ROLES="${BASH_REMATCH[2]}"; _RR_SKIPPED="${BASH_REMATCH[3]}"
-  _RR_REASON="${BASH_REMATCH[4]}"; _RR_MATCHED="${BASH_REMATCH[5]}"; _RR_COUNT="${BASH_REMATCH[6]}"
+  talos_review_decision "$_OUT" "${2:-}" || return 0
   _RR_OK=1
 }
 
-# _talos_role_needed <role> <pr> <labels>: the role is enabled and the last
-# decision (when there is one) does not skip it. Only a review role the decision
-# lists as skipped and not as required is ever dropped.
+# Only a verified no-match waiver can narrow the policy's active set.
 _talos_role_needed() {
-  _talos_role_enabled "$1" "$2" "$3" || return 1
+  case ",$_TALOS_FLOW_ACTIVE," in *",$1,"*) ;; *) return 1 ;; esac
   [ "${_RR_OK:-0}" -eq 1 ] || return 0
-  case "$1" in reviewer | security | adversarial) ;; *) return 0 ;; esac
-  case ",$_RR_ROLES," in *",$1,"*) return 0 ;; esac
   case ",$_RR_SKIPPED," in *",$1,"*) return 1 ;; esac
   return 0
 }
@@ -2120,8 +2070,8 @@ if found:
 _talos_roles_record() {
   local _pr="$1" _prev _ph _pq _ps _pre _r _was _body _p _list="" _bt='`' _sq="'"
   _RR_MISMATCH=""
-  _talos_roles_decide "$_pr"
-  { [ "$_RR_OK" -eq 1 ] && [ "$_RR_HEAD" != "-" ]; } || return 0
+  _talos_roles_decide "$_pr" "${2:-}"
+  [ "$_RR_OK" -eq 1 ] || return 0
   _was="${_TALOS_TRUST_SOFT:-}"
   _TALOS_TRUST_SOFT=1; _talos_trust; _TALOS_TRUST_SOFT="$_was"
   _talos_cap _vcs read-comments "$_pr"
@@ -2307,11 +2257,12 @@ _talos_gate_review_first() {
   { [ "$_RC" -eq 0 ] && grep -q '^verdict role=' <<< "$_OUT"; } || { _talos_emit warn "reason=review-check-failed"; return 0; }
   _verdicts="$_OUT"
   _RR_OK=0
-  ! _talos_rw_set || _talos_roles_decide "$_pr"
+  ! _talos_rw_set || _talos_roles_decide "$_pr" "$_head"
+  _talos_active_approvals "$_pr" "$_labels" || _talos_stop state-unavailable
   for _r in reviewer security adversarial; do
     [ "$_r" != "$_stage" ] || continue
     case ",${TALOS_GATE_REVIEWED:-}," in *",$_r,"*) continue ;; esac
-    _talos_role_needed "$_r" "$_pr" "$_labels" || continue
+    _talos_role_needed "$_r" || continue
     grep -qE "^verdict role=$_r kind=(approval|reviewed) sha=$_head\$" <<< "$_verdicts" && continue
     # A PR at its attempt limit is halted on purpose: no review runs for it and
     # the gate blocks as record-attempt would. check-attempt <stage> judges the
@@ -2365,7 +2316,8 @@ _talos_gate_fix_round() {
   done
   [ "$_ok" -eq 0 ] || _talos_stop usage 2
   _talos_prepare gate-fix-round pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh \
-                                pipeline-budget.sh pipeline-hooks.sh pipeline-status.sh
+                                pipeline-budget.sh pipeline-hooks.sh pipeline-status.sh pipeline-contract.sh
+  . "$SCRIPT_DIR/pipeline-contract.sh"
   _TALOS_RL_MODE=verdict
 
   # Exit 1 (exceeded) is the signal, so it is captured and never aborts.
@@ -2439,11 +2391,12 @@ _talos_gate_block() {
 # are not on the PR, comma-separated, in contract order.
 _talos_gate_missing() {
   local _i=0 _role _label _m=""
+  _talos_active_approvals "$1" "$2" || return 1
   while [ "$_i" -lt "${#TALOS_APPROVAL_ROLES[@]}" ]; do
     _role="${TALOS_APPROVAL_ROLES[$_i]}"
     _label="${TALOS_APPROVAL_LABELS[$_i]%%|*}"
     _i=$((_i + 1))
-    _talos_role_needed "$_role" "$1" "$2" || continue
+    _talos_role_needed "$_role" || continue
     _talos_has "$2" "$_label" || _m="${_m:+$_m,}$_label"
   done
   printf '%s' "$_m"
@@ -3511,20 +3464,24 @@ _talos_queue_free() {
 # any narrowed review decision and approval evidence to the actual landing head.
 _talos_queue_approvals() {
   local _p="$1" _head="$2" _missing
-  _talos_has "$_QR_ALL_LABELS" skip-qa && return 0
-  _RR_OK=0
-  if _talos_rw_set; then
-    _talos_roles_decide "$_p"
-    [ "$_RR_HEAD" = "$_head" ] || _RR_OK=0
-  fi
-  _missing="$(_talos_gate_missing "$_p" "$_QR_PR_LABELS")"
-  if [ -n "$_missing" ]; then
-    _talos_emit pr "$_p"; _talos_emit missing "$_missing"
-    _talos_queue_end wait approvals-missing
+  # skip-qa waives absent labels only, never evidence for a present label.
+  if ! _talos_has "$_QR_ALL_LABELS" skip-qa; then
+    _RR_OK=0
+    if _talos_rw_set; then
+      _talos_roles_decide "$_p" "$_head"
+    fi
+    _missing="$(_talos_gate_missing "$_p" "$_QR_PR_LABELS")" || _talos_queue_end wait approvals-unverified
+    if [ -n "$_missing" ]; then
+      _talos_emit pr "$_p"; _talos_emit missing "$_missing"
+      _talos_queue_end wait approvals-missing
+    fi
+  elif [ -z "$_QR_PR_LABELS" ]; then
+    return 0
   fi
   _talos_cap _vcs check-approval-sha "$_p" --stale-list --head "$_head"
   case "$_RC" in
     0) return 0 ;;
+    3) _talos_has "$_QR_ALL_LABELS" skip-qa && return 0; _talos_queue_end wait approvals-unverified ;;
     1) _talos_emit pr "$_p"; _talos_queue_end wait approvals-stale ;;
     *) _talos_emit pr "$_p"; _talos_queue_end wait approvals-unverified ;;
   esac
@@ -3557,6 +3514,14 @@ _talos_queue_recheck() {
   _QR_RECHECK="${_kept%$'\n'}"
 }
 
+# A mechanical sync must reproduce the tested prefix exactly. Record prefixes
+# only from the first sync onwards (a later member can also need a sync).
+_talos_queue_save_tree() {
+  [ "$_QR_SYNC" != " " ] || return 0
+  git -C "$_QR_WT" rev-parse --verify 'HEAD^{tree}' > "$_CFG_CACHE_DIR/cut-tree.$1" \
+    || _talos_queue_end wait candidate-unverified
+}
+
 # _talos_queue_cut <base sha> <method> <rows>: the cut of a sub-candidate or of
 # the rest after an eject (#931): base sha B, then each row's queued head in
 # order. A row that does not apply (or a worktree that cannot be made) is wait
@@ -3567,6 +3532,7 @@ _talos_queue_cut() {
   while read -r _p _qh _n <&3; do
     [ -n "$_p" ] || continue
     _talos_queue_apply "$2" "$1" "$_qh" "$_p" || _talos_queue_end wait candidate-unverified
+    _talos_queue_save_tree "$_p"
   done 3<<< "$3"
 }
 
@@ -4197,8 +4163,10 @@ _talos_queue_prechecked() {
 # its own. Every failure is `wait` (the PR stays as it was, or leaves the queue
 # for its own CI), with `pr=<pr>`; nothing is merged for it.
 _talos_queue_sync() {
-  local _p="$1" _qh="$2" _qe="$3" _x _reads=1
-  TALOS_SYNC_HEAD="$_qh" TALOS_SYNC_BASE="$4" \
+  local _p="$1" _qh="$2" _qe="$3" _x _reads=1 _tree
+  read -r _tree < "$_CFG_CACHE_DIR/cut-tree.$_p" && [[ "$_tree" =~ ^[0-9a-f]{40}$ ]] \
+    || _talos_queue_end wait candidate-unverified
+  TALOS_SYNC_HEAD="$_qh" TALOS_SYNC_BASE="$4" TALOS_SYNC_TREE="$_tree" \
     _talos_run_capture mergebase bash "$SCRIPT_DIR/pipeline-mergebase.sh" "$_p"
   [ "$_RC" -eq 0 ] || { _talos_emit pr "$_p"; _talos_queue_end wait sync-failed; }
   # #1314: the commit our own push produced, never just any head that differs
@@ -4499,6 +4467,7 @@ _talos_queue_run() {
       fi
     fi
     if _talos_queue_apply "$_method" "$_b" "$_qh" "$_p"; then
+      _talos_queue_save_tree "$_p"
       _picked="$_picked$_p $_qh $_n"$'\n'
       _csv="$_csv${_csv:+,}$_p"
       _size=$((_size + 1))
@@ -4708,9 +4677,8 @@ _talos_queue_run() {
     fi
     # #1042: a PR that applied to the candidate only by a union merge is synced
     # first and merges at its synced head, its eligible time kept.
-    # #1492: a sync can order lines differently than the cut did, so once one has
-    # landed, a PR that applied plainly may no longer merge into the real base:
-    # it is synced too (also when that cannot be told: the fetch or an old git).
+    # A later member may need a sync against the actual merge history, too.
+    # It must meet the same tested-tree check as the first one.
     if [ -n "$_synced" ] \
       && ! { git fetch -q origin "+refs/heads/$_base:refs/remotes/origin/$_base" \
         && git merge-tree --write-tree "refs/remotes/origin/$_base" "$_qh"; } >/dev/null 2>&1; then
@@ -4884,7 +4852,7 @@ _talos_gate_merge() {
   # clear is enough). A resolver that fails leaves every enabled role required.
   _RR_OK=0
   if _talos_rw_set; then
-    _talos_roles_record "$_pr"
+    _talos_roles_record "$_pr" "$_qhead"
     if [ -n "${_RR_MISMATCH:-}" ]; then
       _talos_gate_block roles-decision-mismatch "$_pr" "$_n" \
         "Review roles decision mismatch: the decision recorded for head ${_RR_HEAD} skips ${_RR_MISMATCH}, but the merge gate's own check requires ${_RR_ROLES} (reason: ${_RR_REASON}). The current decision is recorded above; clear pipeline:blocked to continue, with the roles run if they are needed." \
@@ -4892,7 +4860,7 @@ _talos_gate_merge() {
     fi
   fi
   if ! _talos_has "$_all" skip-qa; then
-    _missing="$(_talos_gate_missing "$_pr" "$_prl")"
+    _missing="$(_talos_gate_missing "$_pr" "$_prl")" || _talos_stop state-unavailable
     if [ -n "$_missing" ]; then
       _talos_gate_recover_stamps "$_pr" "$_missing"
       if [ -n "$_RECOVERED" ]; then
@@ -4901,7 +4869,7 @@ _talos_gate_merge() {
         _talos_cap _vcs view-pr "$_pr"
         [ "$_RC" -eq 0 ] || _talos_stop view-failed
         _prl="$(_talos_labels "$_OUT")" || _talos_stop labels-unreadable
-        _missing="$(_talos_gate_missing "$_pr" "$_prl")"
+        _missing="$(_talos_gate_missing "$_pr" "$_prl")" || _talos_stop state-unavailable
       fi
     fi
     # #1258: a draft whose only missing approval is QA's has not had its QA run
@@ -7455,9 +7423,8 @@ _talos_spec_check() {
   # A refusal goes back to the PM. After threat or designer (#1658) with no PM to
   # take it (roles.pm false, or the flow leaves it out here) nothing is checked.
   if [ "$_role" != pm ]; then
-    case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) return 0 ;; esac
     _r=0; python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_OUT" > /dev/null 2>&1 || _r=$?
-    [ "$_r" -ne 3 ] || return 0
+    case "$_r" in 0) ;; 3) return 0 ;; *) _talos_stop state-unavailable ;; esac
   fi
   _talos_run_capture spec-check bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check "$_spec" < /dev/null
   case "$_RC:$_OUT" in
@@ -8076,8 +8043,18 @@ _talos_docs_gate() {
   . "$SCRIPT_DIR/pipeline-contract.sh"
   _TALOS_NOTE_KEY=docs-gate
 
-  case "$(cfg roles.docs | tr '[:upper:]' '[:lower:]')" in
-    false) _talos_emit docs "skip reason=role-off"; _talos_flush; return 0 ;;
+  local _labels
+  _talos_flow_check || _talos_stop "$_TALOS_FLOW_STOP"
+  _TALOS_FLOW_ACTIVE="${_TALOS_FLOW##*$'\n'enabled=}"
+  case "$_TALOS_FLOW" in
+    *$'\n'when=docs=*)
+      _talos_cap _vcs view-pr "$_pr"
+      [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT")" || _talos_stop state-unavailable
+      _talos_active_approvals "$_pr" "$_labels" || _talos_stop state-unavailable ;;
+  esac
+  case ",$_TALOS_FLOW_ACTIVE," in
+    *,docs,*) ;;
+    *) _talos_emit docs "skip reason=role-off"; _talos_flush; return 0 ;;
   esac
   case "$(cfg roles.docs_mode | tr '[:upper:]' '[:lower:]')" in
     always) _talos_emit docs "dispatch reason=always"; _talos_flush; return 0 ;;
@@ -8395,7 +8372,7 @@ print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev
 # leased (#1133), or that is parked (#1129, #1166), is passed over for the next PR
 # or the issue side. At the cap an unleased PR waits on it (#1158).
 _talos_next() {
-  local _issue="" _target _a _r _leased _passed="" _roles="" _skip
+  local _issue="" _target _a _r _leased _passed="" _skip
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --issue) _issue="${2:-}"; shift 2 ;;
@@ -8456,15 +8433,11 @@ _talos_next() {
     # The issue-side half (#471): the routing options from the config, the
     # leased issues (the max_parallel cap counts them and the walk passes them
     # over, #601), then one program.
-    case "$(cfg roles.validator | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="validator," ;; esac
-    case "$(cfg roles.planner | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}planner," ;; esac
-    case "$(cfg roles.pm | tr '[:upper:]' '[:lower:]')" in false) ;; *) _roles="${_roles}pm," ;; esac
-    case "$(cfg roles.designer | tr '[:upper:]' '[:lower:]')" in true) _roles="${_roles}designer," ;; esac
     # A findings issue (issues.findings_label, #1581) is parked like a skip label.
     _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" "$(cfg issues.findings_label)" | sed '/^$/d' | paste -sd, -)"
     _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" issue-side "$_CFG_CACHE_DIR/state.json" \
             --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
-            --issue "$_issue" --roles "$_roles" --label-filter "$(cfg issues.label_filter)" \
+            --issue "$_issue" --label-filter "$(cfg issues.label_filter)" \
             --skip-labels "$_skip" --max-parallel "$(cfg issues.max_parallel)" \
             --pm-skip "$(printf '%s' "$(cfg roles.pm_skip_when_spec_present)" | tr '[:upper:]' '[:lower:]')" \
             --risk-areas "$(cfg pipeline.risk_areas)" \
@@ -11611,12 +11584,19 @@ _talos_run_review_fail() {
   if [ "$_mode" = batch ]; then
     # #835: a review role the decision skips is not part of the batch.
     _RR_OK=0
-    ! _talos_rw_set || _talos_roles_decide "$_pr"
+    if _talos_rw_set; then
+      _talos_pr_head "$_pr" sha
+      _talos_roles_decide "$_pr" "$_OUT"
+    fi
     _talos_cap _vcs view-pr "$_pr"
-    [ "$_RC" -ne 0 ] || _labels="$(_talos_labels "$_OUT" 2>/dev/null)"
+    if [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT" 2>/dev/null)"; then
+      _talos_active_approvals "$_pr" "$_labels" || _talos_stop state-unavailable
+    else
+      _talos_active_approvals "$_pr" || _talos_stop state-unavailable
+    fi
     for _r in reviewer security adversarial; do
       if [ "$_r" = "$_role" ]; then _after=1; continue; fi
-      [ "$_after" -eq 1 ] && _talos_role_needed "$_r" "$_pr" "$_labels" || continue
+      [ "$_after" -eq 1 ] && _talos_role_needed "$_r" || continue
       if _talos_has "$_labels" "$(_talos_label_of "$_r")"; then
         # The stale list, read once, for the first role that has its label.
         # Exit 1 is both "stale approvals" (the stale lines) and a failed read.
@@ -12197,16 +12177,15 @@ _talos_run_draft_complete() {
   # An omitted stage never runs. Missing labels cannot skip conditional QA;
   # for unconditional QA an unreadable stamp means verify again, as before.
   _talos_collect_drop
-  if ! _talos_stage_in_flow qa; then
-    _talos_lease_release "$_n"
-    return 0
-  fi
   _talos_cap _vcs view-pr "$_pr"
-  if [ "$_RC" -ne 0 ] || ! _l="$(_talos_labels "$_OUT" 2>/dev/null)"; then
-    case "$_TALOS_FLOW" in *"when=qa="*) _talos_stop state-unavailable ;; esac
+  if [ "$_RC" -eq 0 ] && _l="$(_talos_labels "$_OUT" 2>/dev/null)"; then
+    _talos_active_approvals "$_pr" "$_l" || _talos_stop state-unavailable
+  else
+    _talos_active_approvals "$_pr" || _talos_stop state-unavailable
+    case "$_TALOS_FLOW" in *$'\n'when=qa=*) _talos_stop state-unavailable ;; esac
     _l=""
   fi
-  if ! _talos_role_enabled qa "$_pr" "$_l" || _talos_approval_labels_fresh qa "$_pr" "$_l"; then
+  if [[ ",$_TALOS_FLOW_ACTIVE," != *,qa,* ]] || _talos_approval_labels_fresh qa "$_pr" "$_l"; then
     _talos_lease_release "$_n"
     return 0
   fi

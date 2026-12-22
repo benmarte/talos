@@ -157,8 +157,10 @@ q_reset
 q_pr 11 41 CHANGELOG.md '- pr11 entry'
 q_pr 12 42 CHANGELOG.md '- pr12 entry'
 OLD12="$(origin_head 42)"
+printf '%s\n' 'git -C "$Q_ORIGIN" rev-parse "$2^{tree}" > "$d/tested-tree"' > "$STUB_DIR/hook.ref-checks-required"
 qr
 assert_eq "verdict=merged" "$(line1)" "AC1 two CHANGELOG-adding PRs: verdict=merged"
+assert_eq "$(cat "$STUB_DIR/tested-tree")" "$(git -C "$ORIGIN" rev-parse 'main^{tree}')" "AC1 landed tree equals the exact candidate tested by CI"
 assert_eq "11,12" "$(first_cand)" "AC1 both PRs are in the one candidate"
 assert_eq "1" "$(jc '^vcs ref-checks-required')" "AC1 one candidate, one check call"
 assert_eq "0" "$(jc '^vcs pr-checks-required')" "AC1 no PR has its own CI wait"

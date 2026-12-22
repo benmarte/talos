@@ -128,6 +128,14 @@ dg 7 --issue 3
 assert_contains "$OUT" "docs=skip reason=role-off" "roles.docs false: skip, even with docs_mode always"
 assert_not_contains "$(journal)" "post-approval" "roles.docs false: no stamp (the stage is off, not done)"
 assert_not_contains "$(journal)" "pr-files" "roles.docs false: nothing fetched"
+for decl in '{"stages":["developer","reviewer"]}' '{"stage_when":{"docs":["labels:docs-requested"]}}'; do
+  reset 'README.md'
+  cfg_json "{\"pipeline\":$decl,\"roles\":{\"docs\":true,\"docs_mode\":\"always\"}}"
+  printf '{"labels":[]}' > "$STUB_DIR/view-pr.out"
+  dg 7 --issue 3
+  assert_eq "docs=skip reason=role-off" "$OUT" "inactive docs cannot be re-enabled by docs_mode: $decl"
+  assert_not_contains "$(journal)" "post-approval" "inactive docs cannot stamp a PR"
+done
 
 # ── (d) the skip stamp ───────────────────────────────────────────────────────
 reset $'scripts/talos.sh\nCHANGELOG.md'

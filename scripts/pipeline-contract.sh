@@ -52,6 +52,27 @@ TALOS_COMMANDS=(pipeline setup)
 # comment below).
 TALOS_APPROVAL_ROLES=(qa reviewer security adversarial docs)
 
+# Parse one required-roles answer. A waiver is only a disjoint, well-formed
+# no-match decision at the revision being judged. Callers ignore all fields
+# on failure, leaving every enabled approval required.
+talos_review_decision() {
+  local _list _name _seen=","
+  case "$1" in *$'\n'*) return 1 ;; esac
+  [[ "$1" =~ ^required-roles\ head=([0-9a-f]{40}|[0-9a-f]{64})\ roles=([a-z,-]+)\ skipped=([a-z,-]+)\ reason=([a-z-]+)\ matched=(.*)\ matched_count=([0-9]+)$ ]] || return 1
+  _RR_HEAD="${BASH_REMATCH[1]}"; _RR_ROLES="${BASH_REMATCH[2]}"; _RR_SKIPPED="${BASH_REMATCH[3]}"
+  _RR_REASON="${BASH_REMATCH[4]}"; _RR_MATCHED="${BASH_REMATCH[5]}"; _RR_COUNT="${BASH_REMATCH[6]}"
+  [ -z "${2:-}" ] || [ "$_RR_HEAD" = "$2" ] || return 1
+  [ "$_RR_SKIPPED" = - ] || [ "$_RR_REASON:$_RR_MATCHED:$_RR_COUNT" = no-match:-:0 ] || return 1
+  for _list in "$_RR_ROLES" "$_RR_SKIPPED"; do
+    case "$_list" in -) continue ;; ,* | *, | *,,*) return 1 ;; esac
+    for _name in ${_list//,/ }; do
+      case "$_name" in reviewer | security | adversarial) ;; *) return 1 ;; esac
+      case "$_seen" in *",$_name,"*) return 1 ;; esac
+      _seen="$_seen$_name,"
+    done
+  done
+}
+
 # ── Labels ─────────────────────────────────────────────────────────────────
 # Format: "name|color|description" (pipe-delimited -- label names contain
 # ':', so a pipe is the field separator). This is the shape

@@ -6,7 +6,7 @@
 #   AC1  required-roles: no match -> the roles with an entry are skipped
 #   AC2  required-roles: any match (root-level cases included) -> every role
 #   AC3  required-roles: every fail-closed input names its reason
-#   AC4  no key: `next` makes no required-roles call, --required-when no
+#   AC4  no key: `next` makes no required-roles call
 #   AC5  pipeline-next.py routes by the decision
 #   AC6  gate merge waits only on the roles the decision requires
 #   AC7  the decision is recorded once per head and decision
@@ -157,16 +157,10 @@ assert_eq "10=security" "$(stage_of "$APPROVED")" "AC4 no key: a PR without secu
 assert_eq "" "$(cat "$FX/rr.log" 2>/dev/null)" "AC4 no key: next makes no required-roles call"
 assert_eq "10=merge" "$(stage_of "$APPROVED,security:approved,adversarial:approved")" "AC4 no key: every approval present -> merge"
 assert_eq "" "$(cat "$FX/rr.log" 2>/dev/null)" "AC4 no key, all approved: still no required-roles call"
-# --required-when no|yes reaches pipeline-next.py: a stand-in for it records its argv.
-mv "$SCR/pipeline-next.py" "$SCR/pipeline-next.py.real"
-printf 'import sys\nopen(%s, "w").write(" ".join(sys.argv[1:]))\nprint("{}")\n' "'$FX/next.argv'" > "$SCR/pipeline-next.py"
-bash "$SCR/pipeline-status-file.sh" collect > /dev/null 2>&1
-assert_contains "$(cat "$FX/next.argv")" "--required-when no" "AC4 no key: the status file reports --required-when no"
-set_cfg "\"required_when\": {\"security\": [\"internal/auth/**\"]}"
-bash "$SCR/pipeline-status-file.sh" collect > /dev/null 2>&1
-assert_contains "$(cat "$FX/next.argv")" "--required-when yes" "AC4 key set: the status file reports --required-when yes"
-assert_contains "$(cat "$FX/next.argv")" "--roles qa,docs,reviewer,security,adversarial" "AC4 --roles is still every enabled role (qa and docs are never gated)"
-mv "$SCR/pipeline-next.py.real" "$SCR/pipeline-next.py"
+set_cfg '"security":false'
+assert_eq "10=adversarial" "$(stage_of "$APPROVED")" "AC4 an opt-in role still runs after a disabled review"
+assert_eq "10=qa" "$(stage_of 'docs:done,review:approved')" "AC4 QA remains required"
+assert_eq "10=docs" "$(stage_of 'qa:pass,review:approved')" "AC4 docs remains required"
 
 # AC5: the key set; the PR carries qa:pass, review:approved, docs:done, no security label.
 set_cfg "\"required_when\": {\"security\": [\"internal/auth/**\"], \"adversarial\": [\"internal/auth/**\"]}"
@@ -179,6 +173,14 @@ echo 1 > "$FX/rr.rc"
 assert_eq "10=security" "$(stage_of "$APPROVED")" "AC5 the verb fails: every enabled role is required (security)"
 echo 0 > "$FX/rr.rc"; printf 'not a decision\n' > "$FX/rr.out"
 assert_eq "10=security" "$(stage_of "$APPROVED")" "AC5 an unparsable line: every enabled role is required (security)"
+printf '%s\n' "${NOMATCH_LINE/$SHA/$OTHER}" > "$FX/rr.out"
+assert_eq "10=security" "$(stage_of "$APPROVED")" "AC5 a decision for another head cannot waive a review"
+printf '%s\n' "${NOMATCH_LINE/skipped=security/skipped=unknown,security}" > "$FX/rr.out"
+assert_eq "10=security" "$(stage_of "$APPROVED")" "AC5 a malformed role list cannot waive a review"
+printf '%s\n' "${NOMATCH_LINE/reason=no-match/reason=files-unreadable}" > "$FX/rr.out"
+assert_eq "10=security" "$(stage_of "$APPROVED")" "AC5 an unreadable diff cannot authorize skips"
+printf '%s\n' "${NOMATCH_LINE/skipped=security/skipped=security,security}" > "$FX/rr.out"
+assert_eq "10=security" "$(stage_of "$APPROVED")" "AC5 a duplicate decision role cannot waive a review"
 printf '%s\n' "$NOMATCH_LINE" > "$FX/rr.out"
 assert_eq "10=reviewer" "$(stage_of "qa:pass,docs:done")" "AC5 non-matching diff: a role with no entry (reviewer) is still routed"
 assert_eq "" "$(cat "$FX/writes.log" 2>/dev/null)" "AC5 collect made no write"
@@ -252,6 +254,12 @@ gate_reset; set_stub required-roles 0 "required-roles head=- roles=reviewer skip
 gm
 assert_eq "wait" "$(gline verdict)" "AC6 an unreadable head (head=-): wait, every enabled role is required"
 assert_contains "$(gline missing)" "security:approved" "AC6 an unreadable head (head=-): missing names the security label"
+for malformed in "${DEC_NO/$SHA/$OTHER}" "${DEC_NO/no-match/files-unreadable}" "${DEC_NO/skipped=security/skipped=reviewer,security}" "${DEC_NO/skipped=security/skipped=security,security}" "${DEC_NO/skipped=security/skipped=unknown,security}"; do
+  gate_reset; set_stub required-roles 0 "$malformed"
+  gm
+  assert_eq "wait|security:approved,adversarial:approved" "$(gline verdict)|$(gline missing)" "invalid or stale waiver cannot narrow the gate: $malformed"
+  assert_eq "0" "$(called comment-pr)" "invalid waiver is not posted"
+done
 # AC4 on the gate: without the key nothing is called or posted.
 gate_reset; printf '{"roles": {"adversarial": true}}' > "$SANDBOX/talos.pipeline.json"
 gm
@@ -276,6 +284,7 @@ gate_reset; set_stub required-roles 0 "$DEC_NO"; set_stub read-comments 0 "$(rec
 gm
 assert_eq "0" "$(called comment-pr)" "AC7 the same head and decision again: nothing is posted"
 gate_reset; set_stub required-roles 0 "required-roles head=$OTHER roles=reviewer skipped=security,adversarial reason=no-match matched=- matched_count=0"
+set_stub pr-head 0 "$OTHER"
 set_stub read-comments 0 "$(rec_comment "$SHA" reviewer security,adversarial no-match)"
 gm
 assert_eq "1" "$(called comment-pr)" "AC7 a new head posts a new comment"
