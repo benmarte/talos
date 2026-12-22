@@ -1825,11 +1825,23 @@ def stuck_at(thread):
 
 
 def attempt(step, *args):
-    """One step on the way out (#1705), in a thread of its own with a short
-    wait: a step that fails or never returns does not hold up the next one."""
+    """One step that may not decide what follows it (#1705), in a thread of its
+    own with a short wait: a step that fails or never returns is left there."""
     thread = threading.Thread(target=step, args=args, daemon=True)
     thread.start()
     thread.join(1)
+
+
+def leave(record_path, code, say):
+    """The one way out (#1705), for a stuck request, a stop and a failed main
+    loop: the line, the flush and the record are attempts, and os._exit follows
+    whatever they do. A normal exit would wait for what a stuck thread holds."""
+    try:
+        attempt(say)
+        attempt(sys.stderr.flush)
+        attempt(talos_ui_record.clear, record_path, os.getpid())
+    finally:
+        os._exit(code)
 
 
 def end_if_stuck(server, record_path):
@@ -1849,11 +1861,7 @@ def end_if_stuck(server, record_path):
         os.write(2, ("settings: a %s request ran over %d s, stuck at %s: exiting, %s\n" % (
             kind, server.limits[kind], stuck_at(thread), again)).encode())
 
-    try:
-        attempt(tell)
-        attempt(talos_ui_record.clear, record_path, os.getpid())
-    finally:
-        os._exit(1)  # a normal exit would wait for what the stuck thread holds
+    leave(record_path, 1, tell)
 
 
 def watch(server, record_path):
@@ -1951,8 +1959,8 @@ class Handler(BaseHTTPRequestHandler):
                                        "errors": [{"key": None, "message": message}]}
             if isinstance(result, talos_settings_save.Reply):  # /profile's 303
                 return self.reply(result.status, result.text, headers=result.headers)
-            for entry in result.get("saved", ()):
-                print("settings: saved file=%s keys=%d" % (entry["file"], entry["keys"]), flush=True)
+            for entry in result.get("saved", ()):  # a lost log line loses no answer
+                attempt(lambda: print("settings: saved file=%s keys=%d" % (entry["file"], entry["keys"]), flush=True))
         return self.reply(status, json.dumps(result), "application/json")
 
     def serve_map(self, path):
@@ -1970,8 +1978,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             text = dashboard_page(self.server.scope, name)
         except Exception as error:  # the type only: a message may echo a value
-            sys.stderr.write("settings: the dashboard could not be drawn (%s): the saved page is served\n"
-                             % type(error).__name__)
+            attempt(sys.stderr.write, "settings: the dashboard could not be drawn (%s): the saved page is served\n"
+                    % type(error).__name__)
             text = None
         if text is None:
             try:
@@ -1986,16 +1994,21 @@ class Handler(BaseHTTPRequestHandler):
         """POST /shutdown (#1585): write ui.stopped, answer, then have the main
         loop close the server (`settings: closed reason=stopped`). `page` is
         the button's form post, answered with a page; the CLI gets plain text."""
-        self.body()
-        try:
-            talos_ui_record.mark_stopped(self.server.home)
-        except OSError as error:
-            sys.stderr.write("settings: no ui.stopped marker (%s)\n" % type(error).__name__)
-        if page:
-            self.reply(200, STOPPED_PAGE, "text/html")
-        else:
-            self.reply(200, "stopped\n")
-        self.server.closing.append("stopped")
+        def mark():
+            try:
+                talos_ui_record.mark_stopped(self.server.home)
+            except OSError as error:
+                sys.stderr.write("settings: no ui.stopped marker (%s)\n" % type(error).__name__)
+
+        try:  # no step before the stop decides whether it happens (#1705)
+            self.body()
+            attempt(mark)
+            if page:
+                self.reply(200, STOPPED_PAGE, "text/html")
+            else:
+                self.reply(200, "stopped\n")
+        finally:
+            self.server.closing.append("stopped")
 
     def reply(self, status, text, kind="text/plain", headers=()):
         if self.server.gate and kind == "text/html":
@@ -2364,26 +2377,26 @@ def main():
     listening = selectors.DefaultSelector()
     for one in (server, outside) if outside else (server,):
         listening.register(one, selectors.EVENT_READ)
-    while not closing:
-        for key, _ in listening.select(server.timeout):
-            key.fileobj.handle_request()
-        with server.flight_lock:  # idle: nothing in flight, and none ended lately
-            quiet = idle and not server.in_flight and time.monotonic() - server.last_request >= idle
-        if quiet:
-            closing.append("idle")
-    listening.close()
-    if outside:
-        outside.server_close()
-    server.server_close()
-    # Stop naming this server only if the record is still ours: one a newer
-    # server wrote is theirs to remove.
-    attempt(talos_ui_record.clear, record_path, os.getpid())
-    server.save_lock.acquire()  # a save in flight finishes first, or reaches its limit
     try:
-        attempt(lambda: print("settings: closed reason=%s" % closing[0], flush=True))
-        attempt(sys.stderr.flush)
-    finally:
-        os._exit(0)  # a normal exit joins the page pool's threads, and one may be stuck (#1705)
+        while not closing:
+            for key, _ in listening.select(server.timeout):
+                key.fileobj.handle_request()
+            with server.flight_lock:  # idle: nothing in flight, and none ended lately
+                quiet = idle and not server.in_flight and time.monotonic() - server.last_request >= idle
+            if quiet:
+                closing.append("idle")
+        listening.close()
+        if outside:
+            outside.server_close()
+        server.server_close()
+        # Stop naming this server now, not after a save: `ui --stop` waits for
+        # it. Only if the record is still ours.
+        attempt(talos_ui_record.clear, record_path, os.getpid())
+        server.save_lock.acquire()  # a save in flight finishes first, or reaches its limit
+    except BaseException as error:  # a normal exit joins the page pool's threads, and one may be stuck
+        leave(record_path, 1, lambda: os.write(2, ("settings: the server failed (%s): exiting\n"
+                                                   % type(error).__name__).encode()))
+    leave(record_path, 0, lambda: print("settings: closed reason=%s" % closing[0], flush=True))
 
 
 if __name__ == "__main__":

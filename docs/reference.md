@@ -757,7 +757,7 @@ Opening a file can block for good, and one such file used to hang every page whi
 settings: a page request ran over 60 s, stuck at <file>.py:<line>: exiting, the service manager starts it again
 ```
 
-The exit depends on nothing before it: writing the line and removing the record get one second each, so a closed pipe, a full disk or a log on a volume that stopped answering does not keep the process alive. A stop (`talos.sh ui --stop` or a signal) ends the same way, after a save in progress finishes or reaches its limit.
+The exit depends on nothing before it: writing the line and removing the record get one second each, so a closed pipe, a full disk or a log on a volume that stopped answering does not keep the process alive. A stop (`talos.sh ui --stop`, the Turn off button or a signal) ends the same way, after a save in progress finishes or reaches its limit, and an error in the server's main loop ends it at once with exit 1. No other log line decides anything either: a save is answered when its line cannot be written.
 
 A server you started by hand (`talos.sh ui`) ends the line with `start it again with: talos.sh ui` and stays down until you do. While the cause lasts, a page that needs the blocked file still fails, after the limit instead of never, and stuck requests do not pile up; under the service, the dashboard works again by itself once the cause is gone. The service manager also ends a child process the stuck request started; after a start by hand that child may stay until its file answers. Start-up is not covered: a dashboard started while a file it reads at start does not answer may not come up until it does. `TALOS_SETTINGS_LIMIT_S` sets the page limit in seconds (a POST gets twice that).
 
