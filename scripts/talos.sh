@@ -9575,27 +9575,24 @@ _talos_proc_cwd() {
 }
 
 # _talos_run_stop_now (#1134, from #1139): `run --stop --now`, a scoped hard stop of
-# this checkout's run. It signals only a live `talos.sh run` whose checkout has this
-# repo's git common dir (else `stop reason=not-this-repo`, nothing signalled): TERM
-# to the run's process group, KILL after TALOS_STOP_GRACE_S (default 10) seconds,
-# the run alone when it does not lead its group. The checkout's files are left as
-# they are; the run's leases are released, `run_end reason=aborted` is logged, and
-# `stop=aborted` printed. A checkout with no live run of its own signals nothing
-# and lists the other live ones (_talos_run_live). Never `pkill`.
+# this checkout's run. It signals only the run its pid file names (_talos_run_of):
+# TERM to the run's process group, KILL after TALOS_STOP_GRACE_S (default 10)
+# seconds, the run alone when it does not lead its group. The checkout's files are
+# left as they are; the run's leases are released, `run_end reason=aborted` is
+# logged, and `stop=aborted` printed. A checkout with no run of its own signals
+# nothing and lists the live ones (_talos_run_live); with none, a pid file naming
+# some other run is `stop reason=not-this-repo`. Never `pkill`.
 _talos_run_stop_now() {
-  local _f _pid="" _pgid="" _cmd _cwd _ours _theirs _grace _t _issue="" _lane
+  local _f _pid="" _pgid="" _grace _t _issue="" _lane
   _f="$(_talos_run_pidfile path)" || _talos_stop scratch-unavailable
   [ ! -f "$_f" ] || read -r _pid _pgid 2>/dev/null < "$_f" || :
-  _talos_isnum "${_pid:-}" && kill -0 "$_pid" 2>/dev/null \
-    || { rm -f "$_f"; _talos_run_live "${_f%/*}"; return $?; }
-  _cmd="$(ps -o command= -p "$_pid" 2>/dev/null)"
-  _cwd="$(_talos_proc_cwd "$_pid")"
-  _ours="$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)" 2>/dev/null && pwd -P)"
-  _theirs="$( { [ -n "$_cwd" ] && cd "$_cwd" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P; } || true)"
-  case "$_cmd" in *talos.sh*" run"*) ;; *) _theirs="" ;; esac
-  if [ -z "$_ours" ] || [ "$_theirs" != "$_ours" ]; then
-    printf 'stop reason=not-this-repo pid=%s\n' "$_pid"
-    return 0
+  if ! _talos_run_of "$_pid" "$_f"; then
+    # A pid that is dead or no run at all leaves a stale file; a run's is kept.
+    _talos_run_alive "$_pid" || { rm -f "$_f"; _pid=""; }
+    ! _talos_run_live "${_f%/*}" || return 0
+    [ -z "$_pid" ] || { printf 'stop reason=not-this-repo pid=%s\n' "$_pid"; return 0; }
+    printf 'stop=none\n'
+    return 1
   fi
   _grace="${TALOS_STOP_GRACE_S:-10}"
   _talos_isnum "$_grace" || _grace=10
@@ -9631,18 +9628,27 @@ _talos_run_alive() {
   return 1
 }
 
+# _talos_run_of <pid> <pidfile> (#1696): 0 the pid is a live run of the checkout
+# that pid file belongs to, so of this clone: its working directory keys to it.
+_talos_run_of() {
+  local _cwd
+  _talos_run_alive "$1" || return 1
+  _cwd="$(_talos_proc_cwd "$1")"
+  [ -n "$_cwd" ] && [ "$(cd "$_cwd" 2>/dev/null && _talos_run_pidfile path)" = "$2" ]
+}
+
 # _talos_run_live <runs dir> (#1696): one `live pid=<pid> path=<checkout>` line
-# per live run of the clone; none is `stop=none`, rc 1.
+# per live run of the clone; rc 1 when there is none.
 _talos_run_live() {
   local _f _pid _n=0
   for _f in "$1"/*.pid; do
     _pid=""
     [ ! -f "$_f" ] || read -r _pid _ 2>/dev/null < "$_f" || :
-    _talos_run_alive "$_pid" || continue
+    _talos_run_of "$_pid" "$_f" || continue
     printf 'live pid=%s path=%s\n' "$_pid" "$(_talos_proc_cwd "$_pid" | tr -d '[:cntrl:]')"
     _n=1
   done
-  [ "$_n" -eq 1 ] || { printf 'stop=none\n'; return 1; }
+  [ "$_n" -eq 1 ]
 }
 
 # _talos_run_continue <max> <passes> (#601): the pass after a merge runs in a new
