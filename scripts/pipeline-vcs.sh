@@ -15691,12 +15691,22 @@ _vcs_pr_checks_required_dispatch() {
     [ "$_left" -lt "$_step" ] && _step=$_left
     # #1134: a `talos.sh run --stop` request (TALOS_STOP_FILE, set by the run's CI
     # wait) ends the wait at once as still pending (2); the run then stops.
-    if [ -n "${TALOS_STOP_FILE:-}" ] && [ -e "$TALOS_STOP_FILE" ]; then _rc=2; break; fi
+    if _vcs_stop_requested; then _rc=2; break; fi
     sleep "$(awk -v s="$_step" -v k="$_scale" 'BEGIN { print s * k }')"
     _slept=$((_slept + _step))
-    if [ -n "${TALOS_STOP_FILE:-}" ] && [ -e "$TALOS_STOP_FILE" ]; then _rc=2; break; fi
+    if _vcs_stop_requested; then _rc=2; break; fi
   done
   return "$_rc"
+}
+
+# A request in TALOS_STOP_FILE, and with TALOS_STOP_SINCE (the run's start, ns)
+# only one written after it (#1696).
+_vcs_stop_requested() {
+  local _t=""
+  [ -n "${TALOS_STOP_FILE:-}" ] && [ -e "$TALOS_STOP_FILE" ] || return 1
+  [ -n "${TALOS_STOP_SINCE:-}" ] || return 0
+  read -r _t 2>/dev/null < "$TALOS_STOP_FILE" || :
+  [[ "$_t" =~ ^[0-9]{1,19}$ ]] && [ "$_t" -gt "$TALOS_STOP_SINCE" ]
 }
 
 # ref-checks-required <sha|branch> (#928): the checks that need no provider call
