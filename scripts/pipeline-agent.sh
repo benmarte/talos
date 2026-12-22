@@ -242,11 +242,13 @@
 #   `quota` (#1207: every Claude pool out of quota) additionally marks the
 #   runner that ran down as `provider-quota` until the reset the quota
 #   message names (`resets <H|H:MM><am|pm>` or `resets <Mon> <D> at
-#   <H|H:MM><am|pm> (<zone>)`, else 900 s, said by a `reason=quota-reset-unread`
-#   note) and ends with one stderr line `pipeline-agent: provider-quota-exhausted
-#   retry_after_s=<s>`; `talos.sh run` turns that into a wait, not a stop. Under
-#   `run --wait-retry` the checkpoint left with no runner to take over is not
-#   pushed (#1681).
+#   <H|H:MM><am|pm>`, each with an optional `(<zone>)`; else 900 s). A limit
+#   that names one model (#1681) marks no runner down. It ends with two stderr
+#   lines, `pipeline-agent: note reason=quota-limit runner=<r> [model=<m>]
+#   reset=<read|unread>` and `pipeline-agent: provider-quota-exhausted
+#   retry_after_s=<s>`; `talos.sh run` turns them into a wait, not a stop. Under
+#   `talos.sh run` a quota end with no other runner that can start makes no
+#   checkpoint: the run saves the work itself (#1681).
 #   agents.stage_timeout_s        (#540) wall-clock bound in seconds (integer
 #                       60-86400) on each runner attempt; unset (the default) =
 #                       no timeout and no behaviour change.
@@ -1167,6 +1169,8 @@ _cls_window() {
   python3 -I "$SCRIPT_DIR/pipeline-window.py" window "$@" 2>/dev/null || :
 }
 
+# The model names a Claude limit message can carry.
+_CLAUDE_MODELS='([Ff]able|[Hh]aiku|[Oo]pus|[Ss]onnet)'
 CLASS="" CLASS_DETAIL=""
 _classify_exit() {
   local _runner="$1" _rc="$2" _txt=""
@@ -1192,7 +1196,10 @@ _classify_exit() {
       # prints (#540): straight or curly apostrophe, 0-4 words before "limit",
       # which must end the line or be followed by " ·" or "." -- so a sentence
       # that merely starts that way ("...your limit of 3 retries") stays `task`.
+      # `<window> limit reached` (#1681) is one too, for the windows Claude has and
+      # its model names only: "Retry limit reached" in a report stays `task`.
       if _cls_has '^(API Error: [0-9]{3} .*)?([Cc]redit balance is too low|(Claude AI )?[Uu]sage limit reached)' \
+         || _cls_has "^([Cc]laude )?(5-hour|[Dd]aily|[Ww]eekly|[Mm]onthly|[Ss]ession|[Uu]sage|$_CLAUDE_MODELS( [0-9.]+)?) limit reached" \
          || _cls_has "^You('ve|’ve| have) hit your ([A-Za-z-]+ ){0,4}limit( ·|\\.|\$)"; then
         CLASS="provider"; CLASS_DETAIL="quota"
       elif _cls_has '^(API Error: 401( |$)|Invalid API key|API Error: .*authentication_error)'; then
@@ -1211,13 +1218,15 @@ _classify_exit() {
 }
 
 # _quota_reset_s <file>... (#1207): the seconds a provider-quota failure is
-# worth waiting. A claude quota message may name its reset (case-insensitive),
-# read over the last 20 lines (at most 64 KB) of each file -- the same window
-# _classify_exit reads: `resets <H|H:MM><am|pm>` is the next local occurrence of
-# that clock time (tomorrow when it has passed today), clamped 1..86400;
-# `resets <Mon> <D> at <H|H:MM><am|pm>` (#1681, with an optional `(<zone>)`,
-# local time without one) is that date, at most 31 days ahead. No match, or no
-# parse: `900 unread`. TALOS_NOW (epoch seconds) fixes the clock in tests.
+# worth waiting, and what the message said: `<secs> <read|unread> [<model>]`. The
+# reset it names (case-insensitive) is read over the last 20 lines (at most
+# 64 KB) of each file -- the same window _classify_exit reads: `resets
+# <H|H:MM><am|pm>` is the next occurrence of that clock time (tomorrow when it
+# has passed today), clamped 1..86400; `resets <Mon> <D> at <H|H:MM><am|pm>`
+# (#1681) is that date, at most 31 days ahead. Both are in the `(<zone>)` that
+# follows, else in local time. No match, no parse or an unknown zone: `900
+# unread`. <model> is the one model the limit is on. TALOS_NOW (epoch seconds)
+# fixes the clock in tests.
 # Callers set _QUOTA_RESET_S from it while the attempt's output files still
 # exist (the credits path removes them inside _run_stage); the end-of-script
 # quota block reads the global.
@@ -1225,42 +1234,43 @@ _QUOTA_RESET_S=""
 _quota_reset_s() {
   _cls_window "$@" | python3 -I -c '
 import datetime, os, re, sys
+text = sys.stdin.read()
+m = re.search(r"(?m)^(?:You(?:\x27ve|\u2019ve| have) hit your (?:[A-Za-z-]+ ){0,3}?|(?:[Cc]laude )?)" + sys.argv[1] + r"( [0-9.]+| [A-Za-z-]+){0,2} limit\b", text)
+model = " " + m.group(1).lower() if m else ""
 MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
-m = re.search(r"(?i)\bresets\s+(?:(%s)[a-z]*\.?\s+(\d{1,2})\s+at\s+)?(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap])m\b(?:\s*\(([A-Za-z0-9_+/-]+)\))?" % "|".join(MONTHS), sys.stdin.read())
-def unread():
-    print("900 unread"); sys.exit(0)
+def done(secs, how):
+    print("%d %s%s" % (secs, how, model)); sys.exit(0)
+m = re.search(r"(?i)\bresets\s+(?:(%s)[a-z]*\.?\s+(\d{1,2})\s+at\s+)?(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap])m\b(?:\s*\(([A-Za-z0-9_+/-]+)\))?" % "|".join(MONTHS), text)
 if not m:
-    unread()
+    done(900, "unread")
 mon, day, h, mi, ap, zone = m.groups()
-h = int(h) % 12 + (12 if ap.lower() == "p" else 0)
-mi = int(mi or 0)
 fixed = os.environ.get("TALOS_NOW", "")
 now = datetime.datetime.fromtimestamp(float(fixed)) if fixed.isdigit() else datetime.datetime.now()
-now = now.astimezone()
-if not mon:
-    t = now.replace(hour=h, minute=mi, second=0, microsecond=0)
-    if t <= now: t += datetime.timedelta(days=1)
-    print(min(86400, max(1, int((t - now).total_seconds())))); sys.exit(0)
-tz = None
-if zone:
-    try:
-        import zoneinfo
-        tz = zoneinfo.ZoneInfo(zone)
-    except Exception:
-        pass
 try:
-    t = datetime.datetime((now.astimezone(tz) if tz else now).year, MONTHS.index(mon.lower()) + 1, int(day), h, mi, tzinfo=tz)
-    # A date far behind is next year (December naming January).
-    if now.timestamp() - t.timestamp() > 180 * 86400:
-        t = t.replace(year=t.year + 1)
-except ValueError:
-    unread()
+    now = now.astimezone()
+    if zone:
+        import zoneinfo
+        now = now.astimezone(zoneinfo.ZoneInfo(zone))
+    t = now.replace(hour=int(h) % 12 + (12 if ap.lower() == "p" else 0), minute=int(mi or 0), second=0, microsecond=0)
+    if mon:
+        t = t.replace(month=MONTHS.index(mon.lower()) + 1, day=int(day))
+        # A date far behind is next year (December naming January).
+        if now - t > datetime.timedelta(days=180):
+            t = t.replace(year=t.year + 1)
+    elif t <= now:
+        t += datetime.timedelta(days=1)
+except Exception:
+    done(900, "unread")
 s = int(t.timestamp() - now.timestamp())
-if s < 1 or s > 31 * 86400:
-    unread()
-print(s)
-' 2>/dev/null || printf '900 unread'
+if not mon:
+    s = min(86400, max(1, s))
+elif s < 1 or s > 31 * 86400:
+    done(900, "unread")
+done(s, "read")
+' "$_CLAUDE_MODELS" 2>/dev/null || printf '900 unread'
 }
+# _quota_model: the model the last quota message was about, or nothing.
+_quota_model() { local _m="${_QUOTA_RESET_S#* }"; case "$_m" in *' '*) printf '%s' "${_m#* }" ;; esac; }
 
 # _keep_failed <runner> <err-file> <out-file> (#1677): a claude attempt that
 # ended `task` with a non-zero exit keeps the last 64 KB of its stderr and stdout
@@ -2703,19 +2713,31 @@ _fo_unavailable() {  # <runner>: 0 when a FALLBACK runner cannot be started
     *) ! command -v "$1" >/dev/null 2>&1 ;;
   esac
 }
-# _fo_checkpoint [killed|--local]: a failover's checkpoint, or (`killed`, #1682)
-# the one of a stage whose agent a signal ended: same call, its own stderr lines.
-# `--local` (#1681): commit and hand off, push nothing.
+# _fo_startable <entry>...: 0 when one of these chain entries can be attempted.
+# A subshell: _fo_entry's globals stay those of the attempt that just ended.
+_fo_startable() (
+  for _r in "$@"; do
+    _fo_entry "$_r"
+    if [ -n "$_E_PROFILE" ]; then
+      [ -n "$(_fo_skip "$_r")" ] || exit 0
+    else
+      _FO_CMD=""
+      _fo_unavailable "$_r" || exit 0
+    fi
+  done
+  exit 1
+)
+# _fo_checkpoint [killed]: a failover's checkpoint, or (`killed`, #1682) the one
+# of a stage whose agent a signal ended: same call, its own stderr lines.
 _fo_checkpoint() {
-  local _tag=failover
-  [ "${1:-}" != killed ] || { _tag=killed; shift; }
+  local _tag="${1:-failover}"
   [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
   # #1116: only the roles that edit files have work to save; any other role's
   # checkpoint could only commit what it left behind (QA screenshots).
   case "$ROLE" in developer | docs) : ;; *) return 0 ;; esac
   local _crc=0
   if [ -f "$SCRIPT_DIR/pipeline-worktree.sh" ]; then
-    bash "$SCRIPT_DIR/pipeline-worktree.sh" checkpoint "$TALOS_ISSUE_NUMBER" "$@" >/dev/null 2>&1 || _crc=$?
+    bash "$SCRIPT_DIR/pipeline-worktree.sh" checkpoint "$TALOS_ISSUE_NUMBER" >/dev/null 2>&1 || _crc=$?
   else
     _crc=127
   fi
@@ -2912,17 +2934,15 @@ _run_chain() {
       return
     fi
     _why="provider:$CLASS_DETAIL"
-    _prov_mark_down "$_E_RUNNER" "$_why"
+    [ "$CLASS_DETAIL" = quota ] && [ -n "$(_quota_model)" ] || _prov_mark_down "$_E_RUNNER" "$_why"
     if _fo_wrote "$_r" "$_wl_ok" "$_snap"; then
       RC=69
       return
     fi
     _reasons="$_reasons $_r:$_why"
-    # #1681: under `run --wait-retry` the run replays this stage after the reset,
-    # so with no runner left to take over, the checkpoint stays unpushed.
-    if [ -n "$_WAIT_RETRY" ] && [ -z "$_nxt" ] && [ "$CLASS_DETAIL" = quota ]; then
-      _fo_checkpoint --local
-    else
+    # #1681: with no runner to take over, `talos.sh run` saves the work itself.
+    if [ -z "$_RUN_SAVES" ] || [ "$CLASS_DETAIL" != quota ] \
+      || { [ "$_i" -lt "$_n" ] && _fo_startable "${_cands[@]:$_i}"; }; then
       _fo_checkpoint
     fi
     [ -z "$_nxt" ] || _fo_switch "$_r" "$_nxt" "$_why"
@@ -2931,10 +2951,9 @@ _run_chain() {
   RC=69
 }
 
-# #1681: set by `talos.sh run --wait-retry` for its own dispatch; no stage
-# inherits it.
-_WAIT_RETRY="${TALOS_WAIT_RETRY:-}"
-unset TALOS_WAIT_RETRY
+# #1681: `talos.sh run` sets it for its own dispatch; no stage inherits it.
+_RUN_SAVES="${TALOS_RUN_SAVES:-}"
+unset TALOS_RUN_SAVES
 
 CHAIN=()
 while IFS= read -r _fb_entry; do
@@ -3059,11 +3078,12 @@ fi
 # time). The runner that ran, the same one the stage_complete event names. The
 # 78 config-mutated stop is not a quota ending, whatever was classified.
 if [ "$RC" -ne 0 ] && [ "$RC" -ne 78 ] && [ "$CLASS" = "provider" ] && [ "$CLASS_DETAIL" = "quota" ]; then
-  _PQ_S="${_QUOTA_RESET_S:-900 unread}"
-  # #1681: an unread reset is named, so `run --wait-retry` backs off.
-  [ "$_PQ_S" = "${_PQ_S% unread}" ] || echo "pipeline-agent: note reason=quota-reset-unread" >&2
-  _PQ_S="${_PQ_S% unread}"
-  _prov_mark_down "${_FO_FINAL:-$_FO_PRIMARY}" "provider-quota" "$_PQ_S"
+  _PQ_R="${_FO_FINAL:-$_FO_PRIMARY}"
+  _PQ_M="$(_quota_model)"
+  read -r _PQ_S _PQ_HOW _ <<<"${_QUOTA_RESET_S:-900 unread}"
+  # #1681: a limit on one model says nothing about the runner's other models.
+  [ -n "$_PQ_M" ] || _prov_mark_down "$_PQ_R" "provider-quota" "$_PQ_S"
+  echo "pipeline-agent: note reason=quota-limit runner=$_PQ_R${_PQ_M:+ model=$_PQ_M} reset=$_PQ_HOW" >&2
   echo "pipeline-agent: provider-quota-exhausted retry_after_s=$_PQ_S" >&2
 fi
 exit "$RC"

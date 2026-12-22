@@ -16,7 +16,10 @@
 #   AC6  a non-quota task failure still ends dispatch-failed, exit 1
 #   AC7  a chain exhaustion that is not quota still ends provider-failed, exit 1
 # AC8 is prose: docs/reference.md describes the wait next to the rate-limited
-# row of the run end-state table.
+# row of the run end-state table. The #1681 blocks at the end carry the ids of
+# that issue's spec:
+#   AC28  a limit on one model marks no runner down
+#   AC29  `<window> limit reached` is a quota failure, `Retry limit reached` not
 # Harness: `talos.sh run` driven on the stub vcs/hooks journal as
 # tests/test-stage-rate-limit-1189.sh does, but with the REAL
 # scripts/pipeline-agent.sh and the stub tests/stubs/claude runner as
@@ -261,5 +264,29 @@ rn
 assert_eq "1" "$RC" "AC7 exit 1: an exhausted chain is still a failed run" "$(cat "$ERR")"
 assert_eq "stop reason=provider-failed rc=69 role=developer" "$(stop_line)" "AC7 a non-quota chain exhaustion still ends provider-failed" "$(printf '%s\n' "$OUT" | head -n 20)"
 assert_not_contains "$OUT" "reason=provider-quota" "AC7 a non-quota exhaustion is not a quota wait"
+
+# ── #1681 AC28: a limit on one model leaves the runner's other models usable ─
+_reset="$(LC_ALL=C python3 -I -c 'import datetime; t = datetime.datetime.now() + datetime.timedelta(days=2); print(t.strftime("%b ") + str(t.day))') at 11pm"
+fixture
+export STUB_CLAUDE_STDERR="You've hit your Opus limit · resets $_reset" STUB_CLAUDE_EXIT=1
+rn
+assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=" "#1681 AC28 the run that hit it waits" "$(cat "$ERR")"
+assert_eq "" "$(prov_row | cut -f1)" "#1681 AC28 a limit on one model leaves no claude row"
+fixture
+export STUB_CLAUDE_STDERR="You've hit your limit · resets $_reset" STUB_CLAUDE_EXIT=1
+rn
+assert_eq "provider-quota" "$(prov_row | cut -f1)" "#1681 AC28 the account-wide wording still does" "$(cat "$ERR")"
+
+# ── #1681 AC29: the wording an older CLI and other windows use ───────────────
+for _msg in "5-hour limit reached · resets $RESET_TIME" "Weekly limit reached"; do
+  fixture
+  export STUB_CLAUDE_STDERR="$_msg" STUB_CLAUDE_EXIT=1
+  rn
+  assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=" "#1681 AC29 '${_msg%% · *}' is the wait" "$(cat "$ERR")"
+done
+fixture
+export STUB_CLAUDE_STDERR="Retry limit reached, so I stopped" STUB_CLAUDE_EXIT=1
+rn
+assert_contains "$OUT" "reason=dispatch-failed role=developer" "#1681 AC29 'Retry limit reached' is a task failure" "$(cat "$ERR")"
 
 finish
