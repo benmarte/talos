@@ -1824,6 +1824,14 @@ def stuck_at(thread):
     return "%s:%d" % (os.path.basename(frame.f_code.co_filename), frame.f_lineno) if frame else "an unknown line"
 
 
+def attempt(step, *args):
+    """One step on the way out (#1705), in a thread of its own with a short
+    wait: a step that fails or never returns does not hold up the next one."""
+    thread = threading.Thread(target=step, args=args, daemon=True)
+    thread.start()
+    thread.join(1)
+
+
 def end_if_stuck(server, record_path):
     """A request over its limit ends the process (#1705), whatever it waits
     for: one line, then exit 1 with no wait for that thread or for a lock it
@@ -1835,15 +1843,25 @@ def end_if_stuck(server, record_path):
     if not late:
         return
     _, thread, kind = min(late)
-    line = "settings: a %s request ran over %d s, stuck at %s: exiting, %s\n" % (
-        kind, server.limits[kind], stuck_at(thread),
-        "the service manager starts it again" if server.service else "start it again with: talos.sh ui")
-    os.write(2, line.encode())  # no buffer and no lock a stuck thread could hold
-    # The record may sit on the disk that stopped answering: a short wait only.
-    clearing = threading.Thread(target=talos_ui_record.clear, args=(record_path, os.getpid()), daemon=True)
-    clearing.start()
-    clearing.join(1)
-    os._exit(1)  # a normal exit would wait for what the stuck thread holds
+
+    def tell():  # no buffer and no lock a stuck thread could hold
+        again = "the service manager starts it again" if server.service else "start it again with: talos.sh ui"
+        os.write(2, ("settings: a %s request ran over %d s, stuck at %s: exiting, %s\n" % (
+            kind, server.limits[kind], stuck_at(thread), again)).encode())
+
+    try:
+        attempt(tell)
+        attempt(talos_ui_record.clear, record_path, os.getpid())
+    finally:
+        os._exit(1)  # a normal exit would wait for what the stuck thread holds
+
+
+def watch(server, record_path):
+    """The limit has a thread of its own: nothing the main loop is held up by,
+    at a stop or while it serves, keeps a stuck server alive."""
+    while True:
+        time.sleep(server.timeout)
+        end_if_stuck(server, record_path)
 
 
 class Server(ThreadingHTTPServer):
@@ -2341,6 +2359,7 @@ def main():
     open_url(url, args.no_open)
 
     server.last_request = time.monotonic()
+    threading.Thread(target=watch, args=(server, record_path), daemon=True).start()
     # One loop for both sockets (#1583): each request on whichever is ready.
     listening = selectors.DefaultSelector()
     for one in (server, outside) if outside else (server,):
@@ -2348,7 +2367,6 @@ def main():
     while not closing:
         for key, _ in listening.select(server.timeout):
             key.fileobj.handle_request()
-        end_if_stuck(server, record_path)
         with server.flight_lock:  # idle: nothing in flight, and none ended lately
             quiet = idle and not server.in_flight and time.monotonic() - server.last_request >= idle
         if quiet:
@@ -2359,12 +2377,13 @@ def main():
     server.server_close()
     # Stop naming this server only if the record is still ours: one a newer
     # server wrote is theirs to remove.
-    talos_ui_record.clear(record_path, os.getpid())
-    while not server.save_lock.acquire(timeout=server.timeout):  # a save in flight finishes first
-        end_if_stuck(server, record_path)
-    print("settings: closed reason=%s" % closing[0], flush=True)
-    sys.stderr.flush()
-    os._exit(0)  # a normal exit joins the page pool's threads, and one may be stuck (#1705)
+    attempt(talos_ui_record.clear, record_path, os.getpid())
+    server.save_lock.acquire()  # a save in flight finishes first, or reaches its limit
+    try:
+        attempt(lambda: print("settings: closed reason=%s" % closing[0], flush=True))
+        attempt(sys.stderr.flush)
+    finally:
+        os._exit(0)  # a normal exit joins the page pool's threads, and one may be stuck (#1705)
 
 
 if __name__ == "__main__":
