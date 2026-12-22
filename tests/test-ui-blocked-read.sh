@@ -167,4 +167,37 @@ for how in running stopping; do
   rm -f "$EVENTS"
 done
 
+# ── AC2: a stop while a page is stuck ────────────────────────────────────────
+# The fleet page reads each project in a thread pool, which a normal exit joins.
+serve
+mkfifo "$EVENTS" || exit 1
+get / > /dev/null &
+REQS=$!
+sleep 1
+kill -TERM "$SRV_PID"
+if wait_until 3 gone; then
+  wait "$SRV_PID"
+  assert_eq "0" "$?" "AC2 a stop ends the process while a page is stuck"
+else
+  fail "AC2 a stop ends the process while a page is stuck" "still running 3 s after SIGTERM"
+  stop
+fi
+release "$EVENTS" || exit 1
+wait $REQS
+rm -f "$EVENTS"
+
+# ── AC1: helper calls that do not answer ─────────────────────────────────────
+# A `bash` that waits 3 s while the marker is there stands in for slow resolvers:
+# two calls, each inside the 5 s limit, together over it.
+mkdir -p "$SANDBOX/bin" || exit 1
+printf '#!/bin/sh\n[ ! -e "%s" ] || case "$*" in *--show*) sleep 3 ;; esac\nexec "%s" "$@"\n' \
+  "$SANDBOX/slow-helpers" "$(command -v bash)" > "$SANDBOX/bin/bash"
+chmod +x "$SANDBOX/bin/bash" || exit 1
+PATH="$SANDBOX/bin:$PATH" serve
+: > "$SANDBOX/slow-helpers"
+assert_eq "200" "$(get /)" "AC1 slow helper calls end inside the limit and the page is served"
+assert_not_contains "$(cat "$SRV_ERR")" "request ran over" "AC1 and nothing restarts"
+rm -f "$SANDBOX/slow-helpers"
+stop
+
 finish
