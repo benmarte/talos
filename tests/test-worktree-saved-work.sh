@@ -3,7 +3,8 @@
 # the unfinished work of a developer or docs stage goes to a private local ref,
 # refs/talos/wip/<N>/<role>, and comes back in any worktree of the clone.
 # Local bare origins, a stub provider; no real LLM, no network.
-#   AC25: a merge in progress comes back with its merge parent.
+#   AC25: a merge in progress comes back with its merge parent and its index, so
+#     finishing it gives the tree a merge that was never saved gives.
 #   AC26: a save runs no hook, and a second save keeps the first.
 #   AC27: post-merge removes the refs and names their commits.
 #   Also: nothing is moved unless all of it can be saved, and what cannot be
@@ -82,6 +83,46 @@ assert_contains "$(git diff --check)" "f:2: leftover conflict marker" "AC25 git 
 printf 'a\nBOTH\nc\npr\n' > f; git add -A; git commit -q --no-edit 2>/dev/null
 assert_eq "2" "$(git log -1 --format=%P | wc -w | tr -d ' ')" "AC25 finishing it gives a commit with two parents"
 
+# half <name> [<merge option>] [<shell>]: a half-done merge in $P/l1. The base
+# changed, added and deleted files (<shell>: more of them); f conflicts, README.md
+# has an edit of the stage's and `n` is its new file.
+DENIED='echo S=3 > .env; echo theirs > id_rsa'   # files no stage may touch
+half() {
+  new "$1"; cd "$P/m" || exit 1
+  printf 'a\nMAIN\nc\n' > f; echo n > mainonly; echo '{"base_branch":"main" }' > talos.pipeline.json; eval "${3:-}"
+  git rm -q del; git add -A; git commit -qm m2; git push -q origin main
+  cd "$P/l1" || exit 1; git checkout -q "$BR"; printf 'a\nPR\nc\npr\n' > f; git commit -qam pr2; git push -q origin "$BR"
+  git merge ${2:-} origin/main >/dev/null 2>&1; echo mine >> README.md; echo n > n
+}
+# done_ <message args>: the usual finish. Prints the commit's tree, its number of
+# parents, its message and what is still uncommitted.
+done_() {
+  printf 'a\nBOTH\nc\npr\n' > f; git add f; git commit -q "$@" >/dev/null 2>&1
+  echo "$(git rev-parse 'HEAD^{tree}') $(git log -1 --format='%P' | wc -w | tr -d ' ') $(git log -1 --format=%s) $(git diff --name-only --diff-filter=M | tr '\n' ' ')"
+}
+half control; want="$(done_ --no-edit)"
+half again; before="$(git status --porcelain --untracked-files=no)"; save developer
+assert_eq_ctx "0 " "$RC $(git status --porcelain)" "AC25 a merge that brings changes from the base is saved" "$(cat "$SANDBOX/err")"
+cd "$P/l2" || exit 1; restore developer
+assert_eq "$before
+ A n" "$(git status --porcelain | grep -v ' n$')
+$(git status --porcelain n)" "AC25 what git staged is staged again, the conflict is unresolved again, the new file is there"
+save developer; cd "$P/l1" || exit 1; restore developer
+assert_eq "$want" "$(done_ --no-edit)" "AC25 git add <file> and git commit give the tree of a merge that was never saved, also after a second save"
+half squash --squash; want="$(done_ -m squash)"
+half squash2 --squash; save developer; assert_contains "$OUT" "state=saved" "AC25 setup: a merge --squash is saved"; restore developer
+assert_eq "$want" "$(done_ -m squash)" "AC25 the same for a conflict without a merge parent (merge --squash)"
+half deny "" "$DENIED"; want="$(done_ --no-edit)"
+assert_eq "theirs S=3" "$(git show HEAD:id_rsa) $(git show HEAD:.env)" "AC25 setup: the merge brings files of the forbidden patterns"
+half deny2 "" "$DENIED"; save developer
+assert_eq_ctx "0 " "$RC $(git status --porcelain)" "AC25 a merge whose base has files of the forbidden patterns is saved" "$(cat "$SANDBOX/err")"
+restore developer; assert_eq "$want" "$(done_ --no-edit)" "AC25 and finishing it gives the same tree"
+half own "" "$DENIED"; echo mine > id_rsa; before="$(tracked)"; save developer
+assert_eq "1 $before 0" "$RC $(tracked | grep -v ' n$') $(refs)" "AC25 a base file of a forbidden pattern that the stage edited is not saved"
+# `checkpoint` leaves the same files out, so its merge commit would revert them.
+half point "" "$DENIED"; printf 'a\nBOTH\nc\npr\n' > f; git add f; bash "$WT" checkpoint 9 --local < /dev/null > /dev/null 2>&1
+assert_eq "2 theirs S=3" "$(git log -1 --format=%P | wc -w | tr -d ' ') $(git show HEAD:id_rsa) $(git show HEAD:.env)" "a checkpoint of a merge keeps the base's files too"
+
 # ── AC26: no hook, no signature; a second save keeps the first ───────────────
 new hooks
 for h in pre-commit post-checkout reference-transaction; do printf '#!/bin/sh\nexit 1\n' > "$P/m/.git/hooks/$h"; chmod +x "$P/m/.git/hooks/$h"; done
@@ -120,8 +161,13 @@ new nopat; cd "$P/m" || exit 1; echo M > f; git commit -qam m2; git push -q orig
 : > "$SANDBOX/no-patterns"; refused "the same with a merge in progress"; rm "$SANDBOX/no-patterns"
 new rebase; cd "$P/m" || exit 1; echo M > f; git commit -qam m2; git push -q origin main; cd "$P/l1" || exit 1; git checkout -q "$BR"; git rebase origin/main >/dev/null 2>&1
 refused "a rebase is in progress"
-new other; echo e >> f; refused "a tracked edit on no issue branch"
-new detached; echo e >> f; git commit -qam lost; refused "a commit on no branch at all"
+for v in cherry-pick revert; do
+  new "$v"; git checkout -q "$BR"; echo 1 > two; git add two; git commit -qm two; echo 2 > two; git commit -qam three; echo 3 > two; git commit -qam four
+  git "$v" HEAD~1 >/dev/null 2>&1; assert_contains "$(tracked)" "UU two" "setup: the $v stopped on a conflict"
+  refused "a $v is in progress"
+  git "$v" --abort; git "$v" HEAD~1 HEAD~2 >/dev/null 2>&1; echo r > two; git add two; git commit -qm r --allow-empty
+  echo e >> f; refused "a $v of several commits is in progress, between two of them"
+done
 new lock; git checkout -q "$BR"; echo e >> f; : > "$(git rev-parse --git-path index.lock)"; refused "another git holds the index"
 # The base brings a file that an unsaved one on disk would be overwritten by.
 new collide; cd "$P/m" || exit 1; echo theirs > id_rsa; git add id_rsa; git commit -qm k; git push -q origin main
@@ -129,6 +175,36 @@ cd "$P/l1" || exit 1; git checkout -q "$BR"; echo mine > id_rsa; echo e >> f; ec
 save developer
 assert_eq "1 $BR mine e 0" "$RC $(where) $(cat id_rsa) $(tail -n 1 f) $(refs)" "a checkout git refuses to leave: the work is put back, no ref"
 assert_eq "new" "$(git diff --name-only --diff-filter=A)" "a checkout git refuses to leave: new files are there too"
+half collide2 "" "$DENIED"; rm n; git rm -q --cached id_rsa; echo mine > id_rsa; before="$(git status --porcelain)"; refused "the same with a merge in progress"
+assert_contains "$before" "UU f" "the same with a merge in progress: it still has its conflict"
+
+# ── Before the issue's branch is made ────────────────────────────────────────
+# early <label> <shell>: work on no issue branch is saved and comes back.
+early() {
+  eval "$2"; local was; was="$(git rev-parse HEAD)"; save developer
+  assert_eq_ctx "0 detached $(git rev-parse origin/main) " "$RC $(where) $(git rev-parse HEAD) $(git status --porcelain)" "$1: saved, the checkout is clean" "$OUT $(cat "$SANDBOX/err")"
+  cd "$P/l2" || exit 1; restore developer
+  assert_eq "0 detached $was new" "$RC $(where) $(git rev-parse HEAD) $(cat new 2>/dev/null)" "$1: the new file is back, at the same commit"
+  assert_contains "$OUT" "state=restored commit=" "$1: the answer says so"
+  assert_contains "$OUT" " branch=none" "$1: and that no branch was made yet"
+}
+new early1; early "new files only" 'echo new > new'
+new early2; early "an edit, on the base branch" 'cd "$P/m" || exit 1; echo e >> f; echo new > new'
+assert_eq "f" "$(git diff --name-only --diff-filter=M)" "an edit, on the base branch: the edit is back"
+new early3; early "a commit on no branch at all" 'echo e >> f; git commit -qam lost; echo new > new'
+new early4; echo k > id_rsa; save developer
+assert_contains "$OUT|$(cat "$SANDBOX/err")" "save: not staging path: id_rsa" "a file that stays behind is named"
+
+# ── An edit git's index does not show by size and time ───────────────────────
+# g is edited in the second the index was written in, its size unchanged.
+for c in keep other; do
+  new "racy-$c"; git config core.trustctime false; git checkout -q "$BR"
+  [ "$c" = keep ] || { echo "$c" > del; git commit -qam c; git push -q origin "$BR"; }
+  touch -t 202601010101.01 del; git update-index -q --refresh; echo "$c" | tr a-z A-Z > del; touch -t 202601010101.01 del "$(git rev-parse --git-path index)"
+  assert_eq " M del" "$(git --no-optional-locks status --porcelain)" "setup: git sees the edit"
+  save developer
+  assert_eq "0 $(echo "$c" | tr a-z A-Z)" "$RC $(git show refs/talos/wip/9/developer:del 2>/dev/null)" "an edit of the same size in the second of the index write is saved ($c)"
+done
 
 # ── What is not saved stays on disk ──────────────────────────────────────────
 new disk; git checkout -q "$BR"; echo old > predates
@@ -149,6 +225,9 @@ assert_eq "0 $BR $(git rev-parse "origin/$BR") " "$RC $(where) $(git rev-parse H
 restore docs
 assert_eq "$(git rev-parse "origin/$BR") NEW.md README.md " "$(git rev-parse HEAD) $(git diff --name-only | sort | tr '\n' ' ')" "docs: an unpushed commit comes back as an uncommitted change, so the push is not skipped"
 git diff --cached --quiet; assert_eq "0" "$?" "docs: the index is clean, as commit-docs needs"
+new docs2; git push -q origin "$BR:my-pr"; git fetch -q origin; git checkout -q -b my-pr origin/my-pr; echo n > NEW.md; save docs
+assert_eq "0 my-pr " "$RC $(where) $(git status --porcelain)" "docs: a PR branch without the issue's name is saved the same way"
+restore docs; assert_eq "my-pr NEW.md" "$(where) $(git diff --name-only)" "docs: and restored on that branch"
 
 # ── What cannot be put back stays under its ref ──────────────────────────────
 # kept <why> <label>: the restore changes nothing and the ref stays.

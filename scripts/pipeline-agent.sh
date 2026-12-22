@@ -1222,7 +1222,10 @@ _classify_exit() {
 # reset it names (case-insensitive) is read over the last 20 lines (at most
 # 64 KB) of each file -- the same window _classify_exit reads: `resets
 # <H|H:MM><am|pm>` is the next occurrence of that clock time (tomorrow when it
-# has passed today), clamped 1..86400; `resets <Mon> <D> at <H|H:MM><am|pm>`
+# has passed today), clamped 1..86400, unless it passed in the last 2 hours: then
+# the message still names that reset, which is late, and it is unread (#1681).
+# 2 hours cover the retries of an unread reset at 0, 15 and 45 minutes and at
+# 1 h 45; a real reset 22 to 24 hours ahead costs only those. `resets <Mon> <D> at <H|H:MM><am|pm>`
 # (#1681) is that date, at most 31 days ahead. Both are in the `(<zone>)` that
 # follows, else in local time. No match, no parse or an unknown zone: `900
 # unread`. <model> is the one model the limit is on. TALOS_NOW (epoch seconds)
@@ -1257,8 +1260,12 @@ try:
         # A date far behind is next year (December naming January).
         if now - t > datetime.timedelta(days=180):
             t = t.replace(year=t.year + 1)
-    elif t <= now:
-        t += datetime.timedelta(days=1)
+    else:
+        day = datetime.timedelta(days=1)
+        if t <= now:
+            t += day
+        if now.timestamp() - (t - day).timestamp() <= 7200:
+            done(900, "unread")
 except Exception:
     done(900, "unread")
 s = int(t.timestamp() - now.timestamp())

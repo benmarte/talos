@@ -151,31 +151,37 @@
 #                           sees that ref; it is never pushed, so the work stays on
 #                           this machine. No hook runs, nothing is signed. Files
 #                           `checkpoint` would leave out (the stage-start baseline,
-#                           forbidden-files patterns) stay on disk. Then, for
+#                           forbidden-files patterns) stay on disk; a file that is
+#                           as the base committed it is not left out. Then, for
 #                           developer, the checkout is detached at origin/<base>
 #                           and the local issue branch deleted; for docs it stays
-#                           on its branch, at origin's head. An earlier save still
-#                           there is renamed <ref>-<sha8> first. One stdout line,
+#                           on its branch, at origin's head. A developer that has
+#                           not made the issue's branch yet is saved too. An earlier
+#                           save still there is renamed <ref>-<sha8> first. One stdout line,
 #                           exit 0: `talos:saved-work state=saved ref=<ref>
 #                           commit=<sha>` or `state=nothing` (nothing done). Exit 1
 #                           with one stderr line and the checkout as it was when a
 #                           tracked change cannot be saved: it matches a forbidden
-#                           pattern, sits on another branch, a rebase, cherry-pick
-#                           or revert is in progress, or git refuses.
+#                           pattern, a rebase, cherry-pick or revert is in progress
+#                           (finish or abort it), or git refuses.
 #   restore <issue-number> <developer|docs>
 #                           Put saved work back in the current checkout: the
 #                           branch, its local commits, the rest as uncommitted
 #                           changes (new files intent-to-add, so `git diff` shows
-#                           them) and the merge in progress, whose conflicts are
-#                           then only the markers in the files. For docs, local
-#                           commits come back as changes too. The ref is removed.
+#                           them) and the merge in progress with its index: what
+#                           git staged is staged, a conflict is unresolved, and
+#                           `git add <file>` and `git commit` finish it as if it had
+#                           never been saved. For docs, local commits come back as
+#                           changes too. Work saved before a branch was made comes
+#                           back on a detached HEAD. The ref is removed.
 #                           One stdout line, exit 0: `talos:saved-work state=none`,
-#                           `state=restored commit=<sha> [merge=<sha>]`, or
+#                           `state=restored commit=<sha> branch=<name|none>
+#                           [merge=<sha>]`, or
 #                           `state=kept why=<why> ref=<ref> commit=<sha>`, nothing
 #                           touched: head-moved (origin's branch is not part of the
 #                           saved history), checkout-dirty, branch-held (by another
 #                           worktree), branch-ahead (the local branch has other
-#                           commits), checkout-refused, no-branch. One
+#                           commits), checkout-refused. One
 #                           `state=kept why=older` line per renamed ref. Exit 1
 #                           when git failed half-way; the ref is still there.
 #                           Both verbs: 2 usage.
@@ -1355,9 +1361,12 @@ _wt_forbidden_patterns() {
 
 # Unstage every staged path under .talos/ or .claude/worktrees/ (Talos-internal,
 # never work) or matching a forbidden-files pattern (check-pr-files rule: case-insensitive
-# fnmatch on basename or path), naming each on stderr.
+# fnmatch on basename or path), naming each on stderr. A path that is exactly as
+# origin/<base> has it, or as the commit of <base> being merged has it, is the
+# base's and stays staged: unstaging it would make the merge revert it (#1681).
 _wt_unstage_forbidden() {
-  local pats p
+  local pats p base
+  local -a bases=()
   if ! pats="$(_wt_forbidden_patterns)"; then
     # Fail closed: nothing may be committed or pushed without the deny list.
     # (read-tree, not reset: reset would also end a merge in progress.)
@@ -1365,16 +1374,27 @@ _wt_unstage_forbidden() {
     echo "pipeline-worktree: ${_WT_VERB:-checkpoint}: could not resolve the forbidden-files patterns -- nothing staged" >&2
     exit 1
   fi
+  base="refs/remotes/origin/$(_wt_configured_base_branch)"
+  if git rev-parse -q --verify "$base^{commit}" >/dev/null; then
+    bases=("$base")
+    while IFS= read -r p; do
+      ! git merge-base --is-ancestor "$p" "$base" 2>/dev/null || bases+=("$p")
+    done < <(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null)
+  fi
   while IFS= read -r -d '' p; do
     GIT_LITERAL_PATHSPECS=1 git reset -q HEAD -- "$p" 2>/dev/null || GIT_LITERAL_PATHSPECS=1 git rm -q --cached -- "$p" 2>/dev/null
     echo "pipeline-worktree: ${_WT_VERB:-checkpoint}: not staging path: $p (forbidden-file pattern or Talos-internal)" >&2
   done < <(git diff --cached --name-only --no-renames -z | PATTERNS="$pats" python3 -I -c '
-import fnmatch, os, sys
+import fnmatch, os, subprocess, sys
 pats = [p.strip() for p in os.environ["PATTERNS"].splitlines() if p.strip()]
-for path in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0"):
-    if path and (path.startswith((".talos/", ".claude/worktrees/")) or any(fnmatch.fnmatchcase(os.path.basename(path).lower(), p.lower()) or fnmatch.fnmatchcase(path.lower(), p.lower()) for p in pats)):
-        sys.stdout.buffer.write(path.encode("utf-8", "surrogateescape") + b"\0")
-')
+hits = [path.encode("utf-8", "surrogateescape") for path in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0")
+        if path and (path.startswith((".talos/", ".claude/worktrees/")) or any(fnmatch.fnmatchcase(os.path.basename(path).lower(), p.lower()) or fnmatch.fnmatchcase(path.lower(), p.lower()) for p in pats))]
+for base in sys.argv[1:] if hits else []:
+    d = subprocess.run(["git", "diff", "--cached", "--name-only", "--no-renames", "-z", base], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    if d.returncode == 0:
+        hits = [p for p in hits if p in d.stdout.split(b"\0")]
+sys.stdout.buffer.write(b"".join(p + b"\0" for p in hits))
+' ${bases[@]+"${bases[@]}"})
 }
 
 # Lock-guarded handoff write; the commit and the push stay outside it (a push
@@ -1506,25 +1526,84 @@ _wt_handoff_body() {
 # ── #1681: unfinished work under a private ref ───────────────────────────────
 # One commit under refs/talos/wip/<N>/<role>: its tree is the checkout as the
 # stage left it, its first parent the stage's HEAD, further parents a merge in
-# progress. Every worktree of the clone sees it, nothing pushes it.
+# progress. Every worktree of the clone sees it, nothing pushes it. Two lines of
+# its message: `Talos-Branch:` the issue branch it was on (empty: on none), and
+# `Talos-Index:` its last parent, a commit that holds the index of a merge or of
+# unresolved files, one directory per stage (0 to 3), with MERGE_MSG as message.
 
 # Git for these verbs: no hook of the repository runs.
 _wt_wip_git() { git -c core.hooksPath=/dev/null "$@"; }
+_wt_wip_field() { git log -1 --format=%B "$1" | sed -n "s/^Talos-$2: //p" | head -n 1; }
 
-# _wt_wip_unpack <commit> <branch> <at>: the checkout, detached at <commit> and
-# clean, becomes <branch> at <at> with the rest as uncommitted changes. Only the
-# index and refs change, no file does. New files are intent-to-add, so `git diff`
-# shows them.
+# Index entries (`ls-files -s -z`) to entries of that tree, and (`ls-tree -r -z`)
+# back, as `update-index -z --index-info` reads them. pack leaves out the paths
+# named in <file>.
+_WT_STAGES_PY='
+import re, sys
+skip = set(open(sys.argv[2], "rb").read().split(b"\0")) if sys.argv[1] == "pack" else ()
+for r in sys.stdin.buffer.read().split(b"\0")[:-1]:
+    if r.split(b"\t", 1)[1] in skip:
+        continue
+    r = re.sub(rb"^(\d+ \w+) (\d)\t", rb"\1 0\t\2/", r) if sys.argv[1] == "pack" else re.sub(rb"^(\d+) \w+ (\w+)\t(\d)/", rb"\1 \2 \3\t", r)
+    sys.stdout.buffer.write(r + b"\0")
+'
+
+# _wt_wip_stages: the commit for `Talos-Index:`, from the index GIT_INDEX_FILE
+# names. Intent-to-add entries are new files, not staged content: left out.
+_wt_wip_stages() (
+  set -o pipefail
+  t="$_CFG_CACHE_DIR/stages"; rm -f "$t.index"
+  git diff --name-only --no-renames --diff-filter=A -z > "$t.new" \
+    && git ls-files -s -z | python3 -I -c "$_WT_STAGES_PY" pack "$t.new" | GIT_INDEX_FILE="$t.index" git update-index -z --index-info \
+    && tree="$(GIT_INDEX_FILE="$t.index" git write-tree)" \
+    && { cat "$(git rev-parse --git-path MERGE_MSG)" 2>/dev/null || :; } | _wt_wip_commit "$tree"
+)
+
+# _wt_wip_commit <tree> [-p <parent>]...: a commit with the message on stdin. Not
+# `git commit`: no hook, no signature, no identity needed, no branch moves.
+_wt_wip_commit() {
+  GIT_AUTHOR_NAME=talos GIT_AUTHOR_EMAIL=talos@localhost GIT_COMMITTER_NAME=talos GIT_COMMITTER_EMAIL=talos@localhost \
+    git commit-tree "$@"
+}
+
+# _wt_wip_index <file>: <file> becomes the checkout's index, under git's own lock.
+_wt_wip_index() {
+  local idx; idx="$(git rev-parse --git-path index)"
+  (set -C; cat "$1" > "$idx.lock") 2>/dev/null && mv "$idx.lock" "$idx"
+}
+
+# _wt_wip_unpack <commit> <branch or empty> <at>: the checkout, detached at
+# <commit> and clean, is at <at> again, on <branch>, with the rest as uncommitted
+# changes. Only the index and refs change, no file does. New files are
+# intent-to-add, so `git diff` shows them. A merge gets its own index back, so
+# what git staged from the base stays staged and a conflict stays unresolved.
 _wt_wip_unpack() {
-  local wip="$1" branch="$2" at="$3" parents
-  _wt_wip_git update-ref "refs/heads/$branch" "$at" \
-    && _wt_wip_git symbolic-ref HEAD "refs/heads/$branch" \
-    && _wt_wip_git reset -q -N HEAD || return 1
-  parents="$(git rev-list --parents -n 1 "$wip" | tr ' ' '\n' | sed 1,2d)"
-  [ -z "$parents" ] && return 0
-  # After the reset: a mixed reset ends the merge.
-  printf "Merge commit '%s' into %s\n" "$(printf '%s' "$parents" | head -n 1)" "$branch" > "$(git rev-parse --git-path MERGE_MSG)" \
-    && printf '%s\n' "$parents" > "$(git rev-parse --git-path MERGE_HEAD)"
+  local wip="$1" branch="$2" at="$3" stages t="$_CFG_CACHE_DIR/unpack" parents
+  if [ -n "$branch" ]; then
+    _wt_wip_git update-ref "refs/heads/$branch" "$at" && _wt_wip_git symbolic-ref HEAD "refs/heads/$branch"
+  else
+    _wt_wip_git update-ref --no-deref HEAD "$at"
+  fi || return 1
+  stages="$(_wt_wip_field "$wip" Index)"
+  [ -n "$stages" ] || { _wt_wip_git reset -q -N HEAD; return; }
+  rm -f "$t"
+  (
+    set -o pipefail
+    export GIT_INDEX_FILE="$t"
+    git ls-tree -r -z "$stages" | python3 -I -c "$_WT_STAGES_PY" unpack | git update-index -z --index-info || exit 1
+    git diff-index --cached --name-only --no-renames --diff-filter=D -z "$wip" > "$t.new" || exit 1
+    [ ! -s "$t.new" ] || git --literal-pathspecs add -f -N --pathspec-from-file="$t.new" --pathspec-file-nul || exit 1
+    git update-index -q --refresh >/dev/null || :
+  ) && _wt_wip_index "$t" || return 1
+  git log -1 --format=%B "$stages" > "$t.msg"
+  [ -z "$(cat "$t.msg")" ] || cat "$t.msg" > "$(git rev-parse --git-path MERGE_MSG)" || return 1
+  parents="$(_wt_wip_merge "$wip")"
+  [ -z "$parents" ] || printf '%s\n' "$parents" > "$(git rev-parse --git-path MERGE_HEAD)"
+}
+
+# _wt_wip_merge <commit>: the commits its merge in progress was merging, one a line.
+_wt_wip_merge() {
+  git rev-list --parents -n 1 "$1" | tr ' ' '\n' | sed 1,2d | grep -vxF "$(_wt_wip_field "$1" Index)"
 }
 
 # _wt_save_body <issue> <developer|docs> -- the work of `save`. The checkout is
@@ -1532,47 +1611,51 @@ _wt_wip_unpack() {
 # not written, so every refusal leaves it as it was.
 _wt_save_no() { echo "pipeline-worktree: save: $* -- nothing moved" >&2; exit 1; }
 _wt_save_body() {
-  local n="$1" role="$2" top hdir branch at idx tmp to tree wip ref old m
+  local n="$1" role="$2" top hdir branch at idx tmp to tree wip ref old m held=--remotes=origin stages=""
   local -a parents
   top="$(git rev-parse --show-toplevel 2>/dev/null)" && cd "$top" && hdir="$(_wt_handoff_dir)" || _wt_save_no "not inside a git worktree"
   at="$(git rev-parse -q --verify 'HEAD^{commit}')" || _wt_save_no "HEAD is not a commit"
-  for m in rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD; do
+  for m in rebase-merge rebase-apply sequencer CHERRY_PICK_HEAD REVERT_HEAD; do
     [ ! -e "$(git rev-parse --git-path "$m")" ] || _wt_save_no "a rebase, cherry-pick or revert is in progress ($m)"
   done
   branch="$(git symbolic-ref -q --short HEAD)" || branch=""
-  if ! [[ "$branch" =~ ^($TALOS_BRANCH_PREFIX_ALT)/issue-${n}- ]]; then
-    git diff --quiet HEAD && [ -z "$(git rev-list -n 1 HEAD --not --glob='refs/*')" ] \
-      || _wt_save_no "there is work on '${branch:-a detached HEAD}', which is not a branch of issue $n"
-    echo "talos:saved-work state=nothing"; exit 0
+  # A developer that has not made the issue's branch yet: its files are saved for
+  # no branch. Commits another local branch holds stay there.
+  if [ "$role" != docs ] && ! [[ "$branch" =~ ^($TALOS_BRANCH_PREFIX_ALT)/issue-${n}- ]]; then
+    branch="" held='--glob=refs/*'
   fi
   idx="$(git rev-parse --git-path index)"; tmp="$_CFG_CACHE_DIR/save.index"
   [ ! -e "$idx.lock" ] || _wt_save_no "$idx.lock exists"
-  cp "$idx" "$tmp" || _wt_save_no "cannot copy the index"
+  # Git compares a file's content, not only its size and times, when the index is
+  # no newer than the file. The copy is made older than every file, so an edit in
+  # the second of the last index write is seen whatever `cp` did to the time.
+  { cp "$idx" "$tmp" && touch -t 200001010000 "$tmp"; } || _wt_save_no "cannot copy the index"
   _WT_VERB=save
   export GIT_INDEX_FILE="$tmp"
+  parents=(-p "$at")
+  m="$(git rev-parse --git-path MERGE_HEAD)"
+  if [ -f "$m" ] || [ -n "$(git ls-files -u)" ]; then
+    stages="$(_wt_wip_stages)" || _wt_save_no "git could not write the commit"
+    [ ! -f "$m" ] || while IFS= read -r m; do parents+=(-p "$m"); done < "$m"
+    parents+=(-p "$stages")
+  fi
   _wt_stage_changes "$hdir/$n.baseline" "$top" || _wt_save_no "git add failed"
   _wt_unstage_forbidden
   git diff --quiet || _wt_save_no "a change to a tracked file cannot be saved"
-  parents=(-p "$at")
-  m="$(git rev-parse --git-path MERGE_HEAD)"
-  if [ -f "$m" ]; then
-    while IFS= read -r m; do parents+=(-p "$m"); done < "$m"
-  elif git diff --cached --quiet && [ -z "$(git rev-list -n 1 HEAD --not --remotes=origin)" ]; then
+  if [ -z "$stages" ] && git diff --cached --quiet && [ -z "$(git rev-list -n 1 HEAD --not "$held")" ]; then
     echo "talos:saved-work state=nothing"; exit 0
   fi
   # Where the checkout goes: known before anything is written.
   if [ "$role" = docs ]; then
+    [ -n "$branch" ] || _wt_save_no "there is docs work on a detached HEAD"
     GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null || :
     to="$branch"
   else
     to="$(_wt_configured_base_branch)"
   fi
   git rev-parse -q --verify "refs/remotes/origin/$to^{commit}" >/dev/null || _wt_save_no "origin/$to is unknown"
-  # Not `git commit`: no hook, no signature, no identity needed, and the branch
-  # does not move.
-  tree="$(git write-tree)" && wip="$(printf 'wip(#%s): unfinished %s work\n\nTalos-Branch: %s\n' "$n" "$role" "$branch" \
-    | GIT_AUTHOR_NAME=talos GIT_AUTHOR_EMAIL=talos@localhost GIT_COMMITTER_NAME=talos GIT_COMMITTER_EMAIL=talos@localhost \
-      git commit-tree "$tree" "${parents[@]}")" || _wt_save_no "git could not write the commit"
+  tree="$(git write-tree)" && wip="$(printf 'wip(#%s): unfinished %s work\n\nTalos-Branch: %s\n%s' "$n" "$role" "$branch" "${stages:+Talos-Index: $stages
+}" | _wt_wip_commit "$tree" "${parents[@]}")" || _wt_save_no "git could not write the commit"
   unset GIT_INDEX_FILE
   # An earlier save that was never restored gets a name of its own first.
   ref="refs/talos/wip/$n/$role"
@@ -1581,8 +1664,8 @@ _wt_save_body() {
   _wt_wip_git update-ref "$ref" "$wip" "$old" && [ "$(git rev-parse -q --verify "$ref^{tree}")" = "$tree" ] \
     || _wt_save_no "git update-ref failed"
   # The work is safe: the index and then HEAD become that commit, no file changes.
-  if ! { (set -C; cat "$tmp" > "$idx.lock") 2>/dev/null && mv "$idx.lock" "$idx" && _wt_wip_git checkout -q --detach "$wip"; }; then
-    _wt_save_no "could not leave $branch (the work is also in $ref)"
+  if ! { _wt_wip_index "$tmp" && _wt_wip_git checkout -q --detach "$wip"; }; then
+    _wt_save_no "could not leave ${branch:-the checkout} (the work is also in $ref)"
   fi
   if [ "$role" = docs ]; then
     _wt_wip_git checkout -q --no-track -B "$branch" "refs/remotes/origin/$to"
@@ -1590,31 +1673,32 @@ _wt_save_body() {
     _wt_wip_git checkout -q --detach "refs/remotes/origin/$to"
   fi || {
     # An untracked file is in the way of the target: put the work back.
-    _wt_wip_unpack "$wip" "$branch" "$at" || _wt_save_no "could not go back to $branch (the work is in $ref)"
+    _wt_wip_unpack "$wip" "$branch" "$at" || _wt_save_no "could not go back to ${branch:-$at} (the work is in $ref)"
     if [ -n "$old" ]; then _wt_wip_git update-ref "$ref" "$old"; else _wt_wip_git update-ref -d "$ref" "$wip"; fi
     _wt_save_no "git refused to check out origin/$to"
   }
-  [ "$role" = docs ] || _wt_wip_git branch -q -D "$branch" >&2 || :
+  [ "$role" = docs ] || [ -z "$branch" ] || _wt_wip_git branch -q -D "$branch" >&2 || :
   echo "talos:saved-work state=saved ref=$ref commit=$wip"
   exit 0
 }
 
 # _wt_restore_body <issue> <developer|docs> -- the work of `restore`.
 _wt_restore_body() {
-  local n="$1" role="$2" ref wip branch org at merge why="" r
+  local n="$1" role="$2" ref wip branch org="" at merge why="" r
   ref="refs/talos/wip/$n/$role"
   if ! wip="$(git rev-parse -q --verify "$ref^{commit}")"; then
     echo "talos:saved-work state=none"
   else
-    branch="$(git log -1 --format=%B "$wip" | sed -n 's/^Talos-Branch: //p' | head -n 1)"
-    org="refs/remotes/origin/$branch"; at="$(git rev-parse "$wip^1")"
-    GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$branch:$org" 2>/dev/null || :
-    git rev-parse -q --verify "$org" >/dev/null || org=""
-    if ! [[ "$branch" =~ ^($TALOS_BRANCH_PREFIX_ALT)/issue-${n}- ]]; then why=no-branch
-    elif [ -n "$org" ] && ! git merge-base --is-ancestor "$org" "$wip"; then why=head-moved
+    branch="$(_wt_wip_field "$wip" Branch)"; at="$(git rev-parse "$wip^1")"
+    if [ -n "$branch" ]; then
+      org="refs/remotes/origin/$branch"
+      GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$branch:$org" 2>/dev/null || :
+      git rev-parse -q --verify "$org" >/dev/null || org=""
+    fi
+    if [ -n "$org" ] && ! git merge-base --is-ancestor "$org" "$wip"; then why=head-moved
     elif ! git diff --quiet HEAD || [ -n "$(git rev-list -n 1 HEAD --not --glob='refs/*')" ]; then why=checkout-dirty
-    elif _wt_base_held_elsewhere "$branch"; then why=branch-held
-    elif git show-ref -q --verify "refs/heads/$branch" && [ -n "$(git rev-list -n 1 "refs/heads/$branch" --not "$wip")" ]; then why=branch-ahead
+    elif [ -n "$branch" ] && _wt_base_held_elsewhere "$branch"; then why=branch-held
+    elif [ -n "$branch" ] && git show-ref -q --verify "refs/heads/$branch" && [ -n "$(git rev-list -n 1 "refs/heads/$branch" --not "$wip")" ]; then why=branch-ahead
     elif ! _wt_wip_git checkout -q --detach "$wip"; then why=checkout-refused
     fi
     if [ -n "$why" ]; then
@@ -1623,13 +1707,13 @@ _wt_restore_body() {
       # Docs skips its push on a clean tree, so its own commits come back as
       # changes too.
       [ "$role" != docs ] || [ -z "$org" ] || at="$org"
-      _wt_wip_unpack "$wip" "$branch" "$at" || { echo "pipeline-worktree: restore: could not go back to $branch (the work is in $ref)" >&2; exit 1; }
+      _wt_wip_unpack "$wip" "$branch" "$at" || { echo "pipeline-worktree: restore: could not go back to ${branch:-$at} (the work is in $ref)" >&2; exit 1; }
       [ -z "$org" ] || _wt_wip_git branch -q --set-upstream-to="origin/$branch" "$branch" >/dev/null 2>&1 || :
       # What is untracked now predates the stage that starts.
       _talos_write_baseline "$n" || :
+      merge="$(_wt_wip_merge "$wip" | head -n 1)"
       _wt_wip_git update-ref -d "$ref" "$wip"
-      merge="$(git rev-parse -q --verify "$wip^2")" || merge=""
-      echo "talos:saved-work state=restored commit=$wip${merge:+ merge=$merge}"
+      echo "talos:saved-work state=restored commit=$wip branch=${branch:-none}${merge:+ merge=$merge}"
     fi
   fi
   for r in $(git for-each-ref --format='%(refname)' "$ref-*"); do

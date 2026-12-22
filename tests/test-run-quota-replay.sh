@@ -11,6 +11,16 @@ set -u
 TALOS_RUN_PART=0 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
 exec < /dev/null
 
+# A stage that hits the limit on every call would be replayed for ever: the 13th
+# agent call of a case ends the run (exit 64), so a broken run fails its asserts.
+mv "$GS/pipeline-agent.sh" "$GS/agent-stub.sh"
+cat > "$GS/pipeline-agent.sh" <<'TALOS_boundQr81wKc5Js'
+#!/usr/bin/env bash
+if [ "$1" != --base-profile ] && [ "$(grep -c '^agent ' "${STUB_DIR:?}/journal")" -ge 12 ]; then
+  echo "agent stub: more than 12 agent calls" >&2; exit 64
+fi
+exec bash "$(dirname "$0")/agent-stub.sh" "$@"
+TALOS_boundQr81wKc5Js
 mv "$GS/talos.sh" "$GS/talos-real.sh"
 cat > "$GS/talos.sh" <<'TALOS_wrapQr81mWz4Kd9'
 #!/usr/bin/env bash
@@ -184,6 +194,53 @@ assert_eq "reviewer developer" "$(agents)" "AC19 no agent is dispatched after th
 assert_eq "$REF" "$(refs)" "AC19 the saved work is still there when the run ends"
 assert_eq "0" "$(grep -c '^issue=9 ' "$LEASE")" "AC19 the lease is not left behind"
 
+# AC19 with the answers `next` really gives then: the blocked wait does not send
+# the PR to the fix round (#639), whose gate would lift the owner's label.
+WAIT='action=wait reason=blocked'
+FINDING='{"comments": [{"author": {"login": "bot"}, "body": "**Agent:** reviewer (talos)\n\n**Review:** CHANGES — work.txt:1 wrong."}]}'
+state() {  # $1 = the PR's stage ; $2 = the blocked list ; prints the collect
+  printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[%s],"queued":[],"held":[],"owners":[],"capped":[]}' "$1" "$2"
+}
+# blocks <collect entries>: a probe, the owner blocks during the wait.
+blocks() { printf "printf 'open\npipeline:blocked\n' > \"\$d/pr-state.12\"; printf '%%s' '%s' > \"\$d/collect.json\"\n" "$(state blocked "$1")"; }
+lifted() { count 'label-\(pr\|issue\) .*--remove pipeline:blocked'; }
+for _case in 'the PR:["PR", 12]' 'the issue:["issue", 9]'; do
+  fx "$REV" "$WAIT" "$END"; state reviewer "" > "$STUB_DIR/collect.json"; printf '%s' "$FINDING" > "$STUB_DIR/read-comments.12"
+  say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
+  hook developer.1 "$WORK"; quota developer.1; hook developer.2 "$OK"
+  blocks "${_case#*:}" > "$STUB_DIR/probe"
+  SCALE=0.01 run --issue 9 --max-iterations 3
+  assert_eq "reviewer developer 2 $REF" "$(agents) $(lifted) $(refs)" "AC19 the owner blocks ${_case%%:*}: no fix round, the label stays (2: the gate before the wait), the work is kept" "$(cat "$ERR")"
+done
+# AC19 a block set while the developer ran, before the limit, holds too.
+fx "$REV" "$WAIT" "$END"; state blocked '["PR", 12]' > "$STUB_DIR/collect.json"; printf '%s' "$FINDING" > "$STUB_DIR/read-comments.12"
+say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
+hook developer.1 'printf "open\npipeline:blocked\n" > "$d/pr-state.12"'; quota developer.1; hook developer.2 "$OK"
+run --issue 9 --max-iterations 3
+assert_eq "reviewer developer 2" "$(agents) $(lifted)" "AC19 a block set while the developer ran holds after the wait" "$(cat "$ERR")"
+
+# AC19 / #639: a run that waits before its first stage takes on the block it saw
+# before the wait, not one that appeared during it.
+mark() {  # a runner that is out of quota for an hour; the probe ends the wait
+  mkdir -p .talos
+  python3 -I -c 'import datetime, json
+u = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=3000)
+json.dump({"claude": {"reason": "provider-quota", "down_until": u.strftime("%Y-%m-%dT%H:%M:%SZ")}}, open(".talos/providers.json", "w"))'
+  printf '%s\n' 'rm -f .talos/providers.json' >> "$STUB_DIR/probe"
+}
+for _wait in 'a runner out of quota' 'a wait of next'; do
+  for _seen in before during; do
+    fx "$WAIT" "$END"; printf '%s' "$FINDING" > "$STUB_DIR/read-comments.12"
+    [ "$_wait" != 'a wait of next' ] || printf '%s\n' 'action=wait reason=cap retry_after_s=3' "$WAIT" "$END" > "$STUB_DIR/next.seq"
+    if [ "$_seen" = before ]; then state blocked '["PR", 12]' > "$STUB_DIR/collect.json"; _want="developer 2"
+    else state qa "" > "$STUB_DIR/collect.json"; blocks '["PR", 12]' > "$STUB_DIR/probe"; _want=" 0"; fi
+    [ "$_wait" = 'a wait of next' ] || mark
+    hook developer.1 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"'; say developer.1 'pushed'
+    SCALE=0.01 run --issue 9 --max-iterations 1
+    assert_eq "$_want" "$(agents) $(lifted)" "AC19 the run starts on $_wait, the block came $_seen it" "$(cat "$ERR")"
+  done
+done
+
 # AC19 the state and the block labels are read from the PR on every provider.
 pstate() {  # $1 = provider
   printf '{"vcs": {"provider": "%s", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme", "project": "proj"}}}' \
@@ -340,13 +397,20 @@ assert_eq "7" "$(grep -c '^wait-retry .* reset=unread$' "$ERR")" "AC14 the wait 
 # AC14 the dated reset form, read on a fixed clock by the real agent script.
 fx "$END"
 _at="$(python3 -I -c 'import datetime; print(int(datetime.datetime(2026, 12, 25, 4, 0, tzinfo=datetime.timezone.utc).timestamp()))')"
-agent() { printf 'p' | TALOS_NOW=$((_at - 200000)) STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDOUT="$1" bash "$TALOS_ROOT/scripts/pipeline-agent.sh" developer - 2>&1 >/dev/null; }
+agent() { printf 'p' | TALOS_NOW=$((_at + ${AT:--200000})) STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDOUT="$1" bash "$TALOS_ROOT/scripts/pipeline-agent.sh" developer - 2>&1 >/dev/null; }
 assert_contains "$(agent "You've hit your limit · resets Dec 24 at 11pm (America/New_York)")" "provider-quota-exhausted retry_after_s=200000" \
   "AC14 the wait ends at the dated reset time"
 assert_contains "$(agent "You've hit your limit · resets 11pm (America/New_York)")" "provider-quota-exhausted retry_after_s=$((200000 - 2 * 86400))" \
   "AC14 a clock time is read in the zone it names"
 assert_contains "$(TZ=Asia/Tokyo agent "You've hit your limit · resets 11pm (America/New_York)")" "provider-quota-exhausted retry_after_s=$((200000 - 2 * 86400))" \
   "AC14 whatever the machine's own zone is"
+# AC14 a clock time that passed in the last 2 hours is that reset, late, not tomorrow's.
+for _case in "-1:1:read" "0:900:unread" "1:900:unread" "3700:900:unread" "7200:900:unread" "7201:79199:read"; do
+  _s="${_case#*:}"
+  assert_eq "reset=${_s#*:} retry_after_s=${_s%:*}" \
+    "$(AT="${_case%%:*}" agent "You've hit your limit · resets 11pm (America/New_York)" | sed -n -e 's/^pipeline-agent: note reason=quota-limit .*\(reset=.*\)/\1/p' -e 's/^pipeline-agent: provider-quota-exhausted //p' | tr '\n' ' ' | sed 's/ $//')" \
+    "AC14 resets 11pm, read ${_case%%:*} s after 11pm (midnight is at 3600)"
+done
 assert_contains "$(agent "You've hit your limit · resets 11pm (Mars/Olympus)")" "provider-quota-exhausted retry_after_s=900" "AC14 an unknown zone is an unread reset"
 _out="$(agent "You've hit your limit")"
 assert_contains "$_out" "note reason=quota-limit runner=claude reset=unread" "AC14 an unread reset is named"
@@ -375,4 +439,50 @@ mv "$SANDBOX/templates/prompts/developer.md" "$SANDBOX/developer.md.off"
 rn --issue 9 --max-iterations 1
 mv "$SANDBOX/developer.md.off" "$SANDBOX/templates/prompts/developer.md"
 assert_eq "developer $REF |" "$(agents) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC17 a prompt that cannot be rendered: no stage, the work saved again" "$(cat "$ERR")"
+
+# AC17 and so does one whose agent fails, whatever it exits with; only a stage
+# that changed the config leaves its checkout to the operator.
+for _case in 69:provider-failed 75:provider-failed 1:dispatch-failed 70:dispatch-failed 78:config-mutated; do
+  fx "$DEV" "$DEV" "$END"
+  hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
+  hook developer.2 'printf "pipeline-agent: ended\n" > "$d/agerr"; printf '"${_case%%:*}"' > "$d/agrc"'; hook developer.2 "$SEEN"
+  rn --issue 9 --max-iterations 1
+  assert_contains "$OUT" "reason=${_case#*:}" "AC17 the agent ends ${_case%%:*}: the run stops as before" "$(cat "$ERR")"
+  _want="$BACK $REF |"; [ "${_case%%:*}" != 78 ] || _want="$BACK  M|A|$BR"
+  assert_eq "$_want" "$(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain | sed 's/^ *\([A-Z]\) .*/\1/' | sort -r | tr '\n' '|' | sed 's/|$//')|$(git symbolic-ref -q --short HEAD)" \
+    "AC17 the agent ends ${_case%%:*}: $([ "${_case%%:*}" = 78 ] && echo 'the checkout is left as it is' || echo 'the work is saved again, the checkout is clean')" "$(cat "$ERR")"
+done
+# AC17 and when it cannot be saved again, the run says where it is.
+fx "$DEV" "$DEV" "$END"
+hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
+hook developer.2 'printf "secret\n" >> key.pem; printf "pipeline-agent: ended\n" > "$d/agerr"; printf 1 > "$d/agrc"'
+rn --issue 9 --max-iterations 1
+assert_eq "path=$(pwd)|1|three secret|" "$(sed -n 's/^talos.sh run: work-unsaved issue=9 //p' "$ERR")|$(grep -c 'key.pem' "$ERR")|$(tail -n 1 work.txt) $(tail -n 1 key.pem)|$(refs)" \
+  "AC17 work that cannot be saved again stays, named once with its path" "$OUT $(cat "$ERR")"
+# AC17 and one that `run --stop --now` ends: a TERM to the run's own process group.
+fx "$DEV" "$DEV" "$END"
+hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
+hook developer.2 "$OK"; hook developer.2 "$SEEN"
+hook developer.2 '[ "$(ps -o pgid= -p "$$" | tr -d " ")" != "$TALOS_RUN_PID" ] || { echo TERM >> "$d/journal"; kill -TERM -- "-$TALOS_RUN_PID"; sleep 20; }'
+rn --issue 9 --max-iterations 1
+assert_eq "1 $BACK $REF |" "$(count '^TERM$') $(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC17 the run is ended while the stage works: the work is saved again" "$(cat "$ERR")"
+# AC17 and one the provider's rate limit stops between the restore and the agent.
+fx "$REV" "$REV" "$END"
+say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
+hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
+rm -f "$STUB_DIR/agerr" "$STUB_DIR/agrc"
+printf 'pipeline-vcs: rate-limited provider=github retry_after_s=60\n' > "$STUB_DIR/assign-pr.12.err"; printf 7 > "$STUB_DIR/assign-pr.12.rc"
+rn --issue 9 --max-iterations 1
+assert_contains "$OUT" "reason=rate-limited" "AC17 setup: the rate limit ends the run before the agent" "$(cat "$ERR")"
+assert_eq "reviewer developer $REF " "$(agents) $(refs) $(git status --porcelain)" "AC17 the work is saved again then too" "$(cat "$ERR")"
+
+# Files written before the issue's branch is made are saved and come back.
+fx "$DEV" "$DEV" "$END"
+hook developer.1 'printf "new\n" > new.txt'; quota developer.1
+hook developer.2 "$OK"; hook developer.2 "$SEEN"; hook developer.2 'cp "$d/agent.stdin" "$d/developer.prompt"'; say developer.2 "$PR_URL"
+printf '%s\n' 'git status --porcelain > "$d/during"' > "$STUB_DIR/probe"
+SCALE=0.01 run --issue 9 --max-iterations 1
+assert_eq "" "$(cat "$STUB_DIR/during")" "AC16 a new file from before the branch does not stay in the checkout" "$(cat "$ERR")"
+assert_eq "|init|new.txt |one|new" "$(cat "$STUB_DIR/seen" 2>/dev/null)" "AC16 it is back for the next developer"
+assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "on no issue branch yet" "AC16 whose prompt says that no branch was made"
 finish

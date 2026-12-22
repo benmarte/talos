@@ -827,20 +827,27 @@
 #         doubling to 900, reset by a pass that dispatches or merges, with one
 #         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
 #         --stop` ends the sleep within a second. `next`'s waits are retried,
-#         and the driver's own base-synced and ci-pending (#1491); its other waits
-#         (identity-unavailable, its own rate limit, lease), ask-owner, block and
-#         failure ends stay ends.
+#         and the driver's own base-synced and ci-pending (#1491). A pipeline:blocked
+#         that appears while a `run --issue <N>` sleeps or a developer stage works is
+#         a person's and holds: only one that was there before the first sleep or
+#         stage goes to the fix round (#639); one set during a review batch is taken
+#         for the batch's own. Its other waits (identity-unavailable, its own rate
+#         limit, lease), ask-owner, block and failure ends stay ends.
 #         A usage limit (#1681). When one ends a developer or docs stage, the run
 #         first saves what the PR does not hold -- local commits, edits, new files,
-#         a merge in progress -- with `pipeline-worktree.sh save`: one local commit
-#         under refs/talos/wip/<N>/<role>, never pushed, so on this machine only.
+#         a merge in progress with its index -- with `pipeline-worktree.sh save`:
+#         one local commit under refs/talos/wip/<N>/<role>, never pushed, so on this
+#         machine only.
 #         The checkout is then clean, with --wait-retry and without. Right before
 #         the next prompt of that role for issue <N>, in any run or lane of this
 #         clone, `restore` puts it back and the prompt says so; when it cannot (the
 #         PR head moved, say) the stage starts from the PR head and the prompt names
-#         the commit. post-merge removes the ref. Work that cannot be saved (a
-#         forbidden file was edited, a rebase is in progress) stays in place: `stop
-#         reason=work-unsaved issue=<N> path=<checkout>`, exit 1.
+#         the commit. If the run then ends before the stage has exited 0, the work is
+#         saved again (not after `config-mutated`, nor when the run is killed with a
+#         signal it cannot catch). post-merge removes the ref. Work that cannot be
+#         saved (a forbidden file was edited, a rebase, cherry-pick or revert is in
+#         progress) stays in place: `stop reason=work-unsaved issue=<N>
+#         path=<checkout>`, exit 1.
 #         --wait-retry then waits in this process, as it does before a dispatch
 #         while a runner's provider-quota row in providers.json is unexpired: one
 #         line `wait-retry sleep=<s> reason=provider-quota attempt=<n> runner=<r>
@@ -8761,6 +8768,7 @@ os.replace(tmp, path)' "$1" "$_sd" "$_wt" "${2:-}" "${3:-0}" "${TALOS_RUN_PID:-}
 # lease, on any exit path.
 _talos_run_end_hook() {
   local _end=""
+  _talos_run_give_back   # before the lease goes: the next run may start the stage
   if [ -z "${_TALOS_RUN_CONTINUES:-}" ] && [ -n "${_TALOS_OUT:-}" ]; then
     _end="$(python3 -I -c '
 import sys
@@ -9364,8 +9372,46 @@ _talos_lane_cleanup() {
 # 1) and a `run --stop` request ends the run within one tick.
 _RUN_WR_N=0
 _RUN_WR_PREV=0   # the count before this pass's `next` answer reset it (#1491)
+
+# The blocks of the run's issue that a previous run may have left, which this one
+# may take to the fix round (#639): `any` until the run sleeps or dispatches,
+# then the ones it saw before its first sleep, and none after a dispatch. A block
+# that appears later is a person's, and holds (#1681).
+_RUN_BLOCKS=any
+
+# _talos_run_blocks <issue>: the issue's open PR at stage blocked in _BL_PR (or
+# empty) and the pipeline:blocked labels on that PR and the issue in _BL, one a
+# line. 1: the state cannot be read.
+_talos_run_blocks() {
+  local _st
+  _BL_PR="" _BL=""
+  if ! _st="$(_talos_collect_get "$1")"; then
+    _talos_collect_live collect "$1"
+    [ "$_RC" -eq 0 ] || return 1
+    _st="$_OUT"
+  fi
+  _BL="$(python3 -I -c 'import json, sys
+d, n = json.loads(sys.stdin.read()), int(sys.argv[1])
+prs = [["PR", p["n"]] for p in d.get("prs") or [] if isinstance(p, dict) and p.get("issue") == n
+       and p.get("stage") == "blocked" and isinstance(p.get("n"), int)][:1]
+print(*(prs[0][1:] if prs else [""]))
+for b in [b for b in prs + [["issue", n]] if b in (d.get("blocked") or [])] or prs:
+    print(*b)' "$1" <<< "$_st" 2>/dev/null)" || return 1
+  _BL_PR="${_BL%%$'\n'*}"
+  case "$_BL" in *$'\n'*) _BL="${_BL#*$'\n'}" ;; *) _BL="" ;; esac
+}
+
+# _talos_run_blocks_note: before a sleep, what blocks the issue now. A state that
+# cannot be read counts as no block: one found after the sleep then holds.
+_talos_run_blocks_note() {
+  local _TALOS_RL_MODE=""   # a rate limit is no reason to end the run here
+  [ -n "${_issue:-}" ] && [ "$_RUN_BLOCKS" = any ] || return 0
+  _talos_run_blocks "$_issue" || _BL=""
+  _RUN_BLOCKS="$_BL"
+}
 _talos_run_wait_retry() {
   local _r _s _t=0 _k=1 _scale="${TALOS_RETRY_SLEEP_SCALE:-1}"
+  _talos_run_blocks_note
   _r="$(sed -n 's/^action=wait reason=\([a-z0-9-]*\).*/\1/p' <<<"$1")"
   _s="$(sed -n 's/.* retry_after_s=\([0-9]*\).*/\1/p' <<<"$1")"
   _RUN_WR_N=$((_RUN_WR_N + 1))
@@ -9383,6 +9429,7 @@ _talos_run_wait_retry() {
     sleep "$_scale"
     _t=$((_t + 1))
   done
+  _talos_collect_drop   # what was read before the sleep is not the state now
 }
 
 # _talos_run_stop_check: a `run --stop` request ends the run here.
@@ -9425,6 +9472,7 @@ _talos_run_driver_wait() {
 _RUN_QN=0            # consecutive waits on a reset that could not be read
 _TALOS_KEEP_LEASE="" # set for the exec of a replay: the lease crosses it
 _RUN_BATCH_FIRST="" _RUN_BATCH_SUM="" _RUN_BATCH_LEFT=""  # the review batch being run
+_RUN_BACK=""         # `<issue> <role> <dir>`: saved work is back in <dir>, its stage has not finished
 
 # _talos_run_unsaved <issue> <dir>: the end of a run whose checkout holds work
 # that could not be taken out of it or put back whole.
@@ -9443,21 +9491,33 @@ _talos_run_save() {
   [ "$_rc" -eq 0 ]
 }
 
+# _talos_run_give_back: a run that ends while _RUN_BACK is set saves that work
+# again: the prompt, a provider read or the agent failed. Called by the exit
+# hook, so every such ending is covered, a signal the run can catch included.
+_talos_run_give_back() {
+  local _n _role _dir
+  [ -n "$_RUN_BACK" ] || return 0
+  read -r _n _role _dir <<<"$_RUN_BACK"
+  _RUN_BACK=""
+  _talos_run_save "$_n" "$_role" "$_dir" || echo "talos.sh run: work-unsaved issue=$_n path=$_dir" >&2
+}
+
 # _talos_run_restore <issue> <role> <dir>: saved work comes back into <dir>. What
 # the stage's prompt says about it goes to <scratch>/saved-work (empty: nothing
-# was saved); the caller's _back is 1 when the checkout holds it again.
+# was saved); _RUN_BACK is set when the checkout holds it again.
 _talos_run_restore() {
   local _o _l _c _rc=0
   _o="$(cd "$3" && bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
   _talos_relay restore "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   [ "$_rc" -eq 0 ] || _talos_run_unsaved "$1" "$3"
-  case "$_o" in "talos:saved-work state=restored "*) _back=1 ;; esac
+  case "$_o" in "talos:saved-work state=restored "*) _RUN_BACK="$1 $2 $(cd "$3" && pwd)" ;; esac
   while IFS= read -r _l; do
     _c="$(sed -n 's/.* commit=\([0-9a-f]*\).*/\1/p' <<<"$_l")"
     case "$_l" in
       "talos:saved-work state=restored "*)
         printf 'The unfinished work of an earlier %s stage, which a usage limit ended, is back in this checkout: its branch, local commits and uncommitted changes (`git status`, `git diff`). Continue from it; do not reset it or start over.' "$2"
-        case "$_l" in *" merge="*) printf ' A merge is in progress: `git diff --check` finds the conflict markers left in the files.' ;; esac
+        case "$_l" in *" branch=none"*) printf ' It was on no issue branch yet, and HEAD is detached: make or check out the branch before you commit.' ;; esac
+        case "$_l" in *" merge="*) printf ' A merge is in progress: `git status` lists the files still in conflict.' ;; esac
         printf '\n' ;;
       "talos:saved-work state=kept "*)
         printf 'Unfinished work of an earlier %s stage is not in this checkout (%s). It is in the local commit %s (%s): `git diff %s^1 %s` shows its uncommitted part, `git log %s^1` its commits. Take what is still useful.\n' \
@@ -9564,7 +9624,9 @@ print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds
 _talos_run_mark_wait() {
   local _m
   while _m="$(_talos_run_mark_left)"; [ -n "$_m" ]; do
+    _talos_run_blocks_note
     _talos_run_quota_sleep "${_m%% *}" "$1" "${_m#* }"
+    _talos_collect_drop
   done
 }
 
@@ -9671,6 +9733,7 @@ else:
 _talos_run_quota_stage() {
   local _s="$1" _k=1 _rc=0 _np="" _unsaved="" _batch="" _left="" _sumf="" _q _r _m _file="" _to
   rm -f "${_f:?}"
+  _RUN_BACK=""
   case "$_role" in developer | docs) _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _unsaved=1 ;; esac
   [ "$_role" != qa ] || _talos_run_verify_teardown "$_n" "$_qawt"
   # The round's gate has run: kept, so that no later run counts it again.
@@ -9717,6 +9780,8 @@ _talos_run_quota_stage() {
       reviewer | security | adversarial) _batch="$_RUN_BATCH_FIRST" _left="$_RUN_BATCH_LEFT" _sumf="$_RUN_BATCH_SUM" ;;
     esac
   fi
+  # A block in the record is a batch's own finding; a developer stage starts with
+  # none, so one that is there now is a person's.
   if [ -z "$_np" ] && { [ "$_role" = developer ] || [ -n "$_batch" ]; }; then
     _talos_run_state_read "$_n" _talos_run_quota_state "$_n" "$_pr" || _rc=$?
     [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
@@ -9724,7 +9789,7 @@ _talos_run_quota_stage() {
       _file="$_CFG_CACHE_DIR/resume.json"
       python3 -I -c "$_TALOS_RESUME_PY" write "$_file" "$_prior" "$_sumf" \
         "$_role" "$_n" "$_pr" "$_a" "$2" "$_batch" "$_left" "$_RUN_FIX_STAGE" "$_RUN_FIX_HEAD" \
-        "${_RUN_CI_SHA:-}" "${_RUN_RED:-}" "$_QS_HEAD" "$_QS_ILABELS" "$_QS_PLABELS" "$_QS_KEY" \
+        "${_RUN_CI_SHA:-}" "${_RUN_RED:-}" "$_QS_HEAD" "${_batch:+$_QS_ILABELS}" "${_batch:+$_QS_PLABELS}" "$_QS_KEY" \
         || { _file=""; _talos_warn resume-unwritten "issue=$_n"; }
     fi
   fi
@@ -10105,6 +10170,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # #1681: an image that goes on after an exec may hold a lease: its end hook is
   # in place at once, and the resume record is where every exit removes it.
   if [ "$_fresh" -eq 0 ]; then
+    _RUN_BLOCKS=""
     _TALOS_EXIT_HOOKS=("_talos_run_end_hook" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
   fi
   [ -z "$_resume" ] || mv -f "$_resume" "$_CFG_CACHE_DIR/resume.json" 2>/dev/null || :
@@ -10320,13 +10386,14 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                 case "$_n" in ''|*[!0-9]*) _talos_stop state-unavailable ;; esac
                 # A kept fix round goes before anything is marked ready (#1189).
                 _RUN_WR_PREV=$_RUN_WR_N; _RUN_WR_N=0
+                _RUN_BLOCKS=""
                 ! _talos_run_fix_resume "$_act" 1 || continue
                 _talos_run_draft_complete "$_pr" "$_n"
                 continue ;;
               "action=wait reason=blocked"*)
                 # A PR the last run left blocked by a review finding (#639): a
                 # run on its issue takes it to the fix round.
-                if [ -n "$_issue" ] && _talos_run_blocked_pr "$_issue"; then _RUN_WR_N=0; continue; fi ;;
+                if [ -n "$_issue" ] && _talos_run_blocked_pr "$_issue"; then _RUN_WR_N=0; _RUN_BLOCKS=""; continue; fi ;;
             esac
             if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue; fi
             _talos_emit stop "$_act"
@@ -10341,6 +10408,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
       *) _talos_stop state-unavailable ;;
     esac
     _RUN_ACT="${_act#action=}"
+    _RUN_BLOCKS=""   # routable, so nothing blocks it now
     _RUN_WR_PREV=$_RUN_WR_N
     _RUN_WR_N=0   # a pass that dispatches or merges resets the wait-retry backoff (#1217)
     # A fix round the rate limit ended goes before the stage `next` names for
@@ -10813,9 +10881,8 @@ _talos_run_dispatch() {
   fi
   [ "$_RUN_DRAFT" -eq 1 ] && _pargs+=(--draft)
   # #1681: work a usage limit left unfinished comes back, for the stage that owns
-  # it alone (a re-stamp edits nothing). Last, so nothing can stop the stage in
-  # between; if it does not start all the same, the work is saved again.
-  local _back=0
+  # it alone (a re-stamp edits nothing). If the run ends before the stage has
+  # finished, the exit hook saves it again (_talos_run_give_back).
   case "$_role:$_shape" in
     *:restamp) : ;;
     developer:* | docs:*)
@@ -10829,7 +10896,6 @@ _talos_run_dispatch() {
   [ -z "$_drf" ] || rm -f "$_drf"
   if [ "$_rc" -ne 0 ] || [ ! -s "$_f" ] || [ ! -f "$_f" ]; then
     _talos_relay prompt "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
-    [ "$_back" -eq 0 ] || _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _talos_run_unsaved "$_n" "${_cwd:-.}"
     _run_fail prompt-render
   fi
 
@@ -10874,14 +10940,14 @@ _talos_run_dispatch() {
       75 | 69)
         # The provider contract (#418): failover exhausted. A stop, never a
         # verdict; the state did not advance, so the run is not clean: exit 1.
-        # No runner may have started at all (#1681): restored work goes back.
-        [ "$_back" -eq 0 ] || _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _talos_run_unsaved "$_n" "${_cwd:-.}"
         _talos_emit stop "reason=provider-failed rc=$_AG_RC role=$_role"
         _talos_end 1 ;;
       78)
         # #754: the stage changed a resolved config file (pipeline-agent.sh named
         # it on stderr). A stop, never a verdict; nothing is recorded. file= is the
         # path only: the line's trailing digests stay out of the event (#1348).
+        # The checkout stays as the stage left it, for the operator to look at.
+        _RUN_BACK=""
         _w="$(sed -n 's/^pipeline-agent: reason=config-mutated role=[^ ]* file=\([^ ]*\).*/\1/p' "$_CFG_CACHE_DIR/agent.err" | head -n 1)"
         _talos_emit stop "reason=config-mutated role=$_role file=$_w"
         _talos_end 1 ;;
@@ -10898,6 +10964,7 @@ _talos_run_dispatch() {
     esac
   fi
   _RUN_QN=0   # the back-off counts successive usage limits only (#1681)
+  _RUN_BACK=""
 
   # 3. The verdict from the final message (AC2), never guessed.
   if ! _v="$(_run_verdict "$_role" "$_CFG_CACHE_DIR/agent.out" "$_shape")"; then
@@ -12098,20 +12165,15 @@ _talos_run_qa_rerun() {
 
 # _talos_run_blocked_pr <issue> (#639): `next --issue` answered the blocked wait.
 # The issue's open PR that the collect names at stage blocked, if it holds a
-# review finding, goes to the fix round. Returns 1 when there is none.
+# review finding, goes to the fix round. Returns 1 when there is none, or when a
+# block is not one a previous run left (_RUN_BLOCKS): the round lifts them all.
 _talos_run_blocked_pr() {
-  local _st _pr
-  if ! _st="$(_talos_collect_get "$1")"; then
-    _talos_collect_live collect "$1"
-    [ "$_RC" -eq 0 ] || return 1
-    _st="$_OUT"
+  local _l
+  _talos_run_blocks "$1" && [ -n "$_BL_PR" ] || return 1
+  if [ "$_RUN_BLOCKS" != any ]; then
+    while IFS= read -r _l; do _talos_has "$_RUN_BLOCKS" "$_l" || return 1; done <<<"$_BL"
   fi
-  _pr="$(python3 -I -c 'import json, sys
-for p in json.loads(sys.stdin.read()).get("prs") or []:
-    if isinstance(p, dict) and p.get("issue") == int(sys.argv[1]) and p.get("stage") == "blocked" and isinstance(p.get("n"), int):
-        print(p["n"]); break' "$1" <<< "$_st" 2>/dev/null)" || return 1
-  [ -n "$_pr" ] || return 1
-  _talos_run_blocked_fix "$_pr" "$1" blocked 1
+  _talos_run_blocked_fix "$_BL_PR" "$1" blocked 1
 }
 
 # _talos_run_lease <issue>: lease the write (next's dispatch shape): a held
