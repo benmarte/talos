@@ -109,9 +109,13 @@ vcs.azure.area_path
 vcs.azure.org_url
 vcs.azure.project
 vcs.azure.work_item_type
+vcs.ci
 vcs.file.source.path
 vcs.provider
 vcs.repo
+vcs.review
+vcs.source
+vcs.tracker
 verify
 verify.ci_covers
 verify.ci_scope

@@ -14,6 +14,7 @@
 #                                           `untrusted:<d>` refused by the trust
 #                                           check, `noslug:<d>` no slug; a
 #                                           failed read exits non-zero (#1348)
+#          pipeline-config.sh --vcs-policy  typed adapter selections for pipeline-vcs.sh
 #          pipeline-config.sh --stage-policy
 #                                           typed flow and role switches for
 #                                           pipeline-next.py, in one snapshot
@@ -388,6 +389,38 @@ import sys
 # Which file layers failed to parse ("project" / "user"): --has reads it so a
 # parse error is not mistaken for "the key is absent" (#440).
 _LOAD_ERRORS = []
+_VCS_KEYS = ("provider", "source", "tracker", "review", "ci")
+_VCS_DROPPED = False
+
+def _vcs_policy(cfg, runners=None):
+    # Keep the types until validation; a list or control character cannot
+    # become a valid provider through the ordinary shell dump flattening.
+    vcs = cfg.get("vcs", {})
+    if "project" in _LOAD_ERRORS:
+        return "malformed"
+    if (_VCS_DROPPED or not isinstance(vcs, dict)
+            or any("vcs." + k in cfg for k in _VCS_KEYS)):
+        return "unreadable"
+    providers = ("github", "github-api", "gitlab", "azure", "file")
+    host = vcs.get("provider", "github")
+    review = vcs.get("review", host)
+    values = (host, vcs.get("source", "git"), vcs.get("tracker", host),
+              review, vcs.get("ci", review))
+    safe = [v if v in (("git",) if k == "source" else providers) else "invalid"
+            for k, v in zip(_VCS_KEYS, values)]
+    checks = cfg.get("merge", {})
+    checks = checks.get("required_checks") if isinstance(checks, dict) else None
+    has_checks = isinstance(checks, list) and checks and all(
+        isinstance(c, str) and c.strip() and not re.search(r"[\x00-\x1f]", c) for c in checks)
+    if runners is None:
+        return " ".join(safe + ["checks" if has_checks else "none"])
+    agents = cfg.get("agents", {})
+    runner = agents.get("runner", "claude")
+    if runner not in runners:
+        runner = "invalid"
+    model = ("configured" if agents.get("model") else
+             "inherited" if agents.get("model_from") else "runner-default")
+    return " ".join(safe + ["checks" if has_checks else "none", runner, model])
 
 def _is_note(leaf):
     # Prose, never config: a leaf named _note or _note_<key> (#853), or exactly
@@ -505,6 +538,9 @@ def _drop_secret_shaped(obj, what):
     memo = {}
     active = set()
     def drop(where, why):
+        global _VCS_DROPPED
+        if where == "vcs" or where in ("vcs." + k for k in _VCS_KEYS):
+            _VCS_DROPPED = True
         _warn("%s: key %s %s -- ignoring it" % (what, repr(where)[:80], why))
         return _GONE, 0
     def walk(node, where, depth):
@@ -1173,7 +1209,9 @@ def load_layers(project_path, user_path, env=True):
     project = {}
     if project_path:
         try:
-            project = _parse_cfg_file(project_path) or {}
+            project = _parse_cfg_file(project_path)
+            if not isinstance(project, dict):
+                _LOAD_ERRORS.append("project")
         except Exception:
             # Unparseable project config: treated as absent (the warning is
             # emitted once in-process by pipeline-vcs.sh at startup). Every
@@ -2135,6 +2173,8 @@ def _dump(env_keys, secrets_path):
     _dump_pair("sources.global", sys.argv[3])
     _dump_pair("sources.env_keys", env_keys)
     _dump_pair("sources.secrets_path", secrets_path)
+    if os.environ.get("_TALOS_VCS_POLICY") == "1":
+        _dump_pair("sources.vcs_policy", _vcs_policy(cfg))
 
     # Profile-aware runs only (#539; see the profile block in the shared loader):
     # the harness, the active profile and where it came from, the profiles passed
@@ -2243,6 +2283,17 @@ fi
 # set: one stderr line per layer problem, exit 3, before any value resolves.
 _cfg_gate || exit 3
 
+if [ "${1:-}" = "--vcs-policy" ]; then
+  . "$_CFG_SELF_DIR/pipeline-contract.sh" || exit 3
+  python3 -I -c '
+import sys
+exec(sys.argv[3])
+_, _, cfg = load_layers(sys.argv[1], sys.argv[2])
+print(_vcs_policy(cfg, sys.argv[4:]))
+' "$(_locate_project_cfg)" "$(_locate_user_cfg)" "$(_cfg_loader_src)" "${TALOS_RUNNERS[@]%%|*}"
+  exit $?
+fi
+
 # The ordinary dump flattens maps and lists for shell consumers. The stage
 # resolver must distinguish an absent declaration from a malformed one, and
 # must see the role defaults from the same table as cfg().
@@ -2331,6 +2382,9 @@ if [ "${1:-}" = "--dump" ]; then
     printf 'sources.global\0%s\0' ""
     printf 'sources.env_keys\0%s\0' "$_DENV_KEYS"
     printf 'sources.secrets_path\0%s\0' "$_DSECRETS"
+    if [ "${_TALOS_VCS_POLICY:-}" = 1 ]; then
+      printf 'sources.vcs_policy\0%s\0' "github git github github github none"
+    fi
     _talos_env_dump
     exit 0
   fi

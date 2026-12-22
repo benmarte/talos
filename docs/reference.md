@@ -890,6 +890,10 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | Key | Type | Default | Env override | Scope |
 |---|---|---|---|---|
 | `vcs.provider` | enum | `github` | - | repo |
+| `vcs.source` | enum | `git` | - | repo |
+| `vcs.tracker` | enum | derived | - | repo |
+| `vcs.review` | enum | derived | - | repo |
+| `vcs.ci` | enum | derived | - | repo |
 | `vcs.repo` | str | derived | `PIPELINE_REPO` | repo |
 | `vcs.token_env` | str | - | - | any |
 | `vcs.token_command` | str | - | - | any |

@@ -8,6 +8,8 @@
 # Usage: pipeline-vcs.sh [--dry-run] <verb> [args...]
 #
 # Verbs:
+#   capabilities                             Offline adapter plan as JSON. Exit
+#                                            2 for an incompatible config.
 #   list-issues                               List open issues / work items
 #               [--no-body]                   github, github-api: leave `body` out of
 #                                             every item (number, title, labels
@@ -1130,6 +1132,128 @@ fi
 # undefined; nothing here needs its own copy of that fallback.
 [ -f "$SCRIPT_DIR/pipeline-contract.sh" ] && . "$SCRIPT_DIR/pipeline-contract.sh"
 
+DRY_RUN=false
+ALLOW_CLOSED=false
+VERB=""
+ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=true ;;
+    --allow-closed) ALLOW_CLOSED=true ;;
+    *)
+      [ -z "$VERB" ] && VERB="$arg" || ARGS+=("$arg")
+      ;;
+  esac
+done
+
+if [ -z "$VERB" ]; then
+  echo "Usage: pipeline-vcs.sh [--dry-run] <verb> [args...]" >&2
+  exit 1
+fi
+
+# A structured judgment runner can inspect a change, not publish its own
+# decision. Default deny, including local mutations (checkout, draft-append),
+# mixed read/write verbs (list-needs-owner --clear-answered) and future verbs.
+# File-mode issue reads that assign IDs are excluded below, once resolved.
+_VCS_READ=false
+case "$VERB" in
+  capabilities|resolve-repo|slug-for|current-user|user-id|issue-assignees|list-assignees|list-sprint|\
+  list-issues|view-issue|has-spec|check-epic-acceptance|read-comments|read-attempt|check-attempt|\
+  list-prs|view-pr|diff-pr|pr-files|pr-head|pr-head-ref|pr-merge-commit|pr-state|pr-behind|\
+  pr-is-draft|pr-mergeable|pr-closes-issue|check-approval-sha|check-pr-body|check-pr-files|\
+  check-closing-keyword|find-pr|base-protection|required-roles|pr-ci-runs|pr-checks|\
+  pr-checks-required|ref-checks-required|ci-failure-excerpt|rate-limit|list-default-commits|\
+  list-regresses|list-merged-prs) _VCS_READ=true ;;
+esac
+if [ "${TALOS_RESULT_READONLY:-}" = 1 ] && [ "$_VCS_READ" != true ]; then
+  echo 'pipeline-vcs: reason=result-readonly' >&2
+  exit 2
+fi
+
+# GitHub and github-api name two transports for one namespace. No other
+# hosted adapters share issue numbers, closing keywords or PR ids.
+_vcs_same_host() {
+  [ "$1" = "$2" ] || [ "$1:$2" = github:github-api ] || [ "$1:$2" = github-api:github ]
+}
+
+_vcs_plan() {
+  local policy checks
+  if [ "$VERB" = capabilities ]; then
+    policy="$("$SCRIPT_DIR/pipeline-config.sh" --vcs-policy 2>/dev/null)" || policy=""
+  else
+    # Resolve against the same typed config snapshot as credentials and repo.
+    policy="$(_TALOS_VCS_POLICY=1 cfg sources.vcs_policy)"
+    # Preserve the legacy malformed-file fallback for non-mutating reads
+    # only, never for invalid typed selections or for a capability report.
+    if [ "$_VCS_READ" = true ] && { [ -z "$policy" ] || [ "$policy" = malformed ]; }; then
+      policy="github git github github github none"
+    fi
+  fi
+  read -r _HOST _SOURCE _TRACKER _REVIEW _CI checks _RUNNER _MODEL <<< "$policy"
+  _PROBLEM=""
+  if [ -z "$checks" ]; then
+    _PROBLEM=config-unreadable
+  elif [ "$_SOURCE" != git ]; then
+    _PROBLEM=unsupported-source
+  elif [ "$_HOST" = invalid ]; then
+    _PROBLEM=unsupported-host
+  elif ! _vcs_same_host "$_HOST" "$_TRACKER"; then
+    _PROBLEM=incompatible-tracker
+  elif ! _vcs_same_host "$_HOST" "$_REVIEW"; then
+    _PROBLEM=incompatible-review
+  elif [ "$_CI" = file ] && [ "$_HOST" != file ]; then
+    [ "$checks" = checks ] || _PROBLEM=file-ci-requires-checks
+  elif ! _vcs_same_host "$_HOST" "$_CI"; then
+    _PROBLEM=incompatible-ci
+  fi
+  if [ "$VERB" = capabilities ]; then
+    local ok=true cancel=false conditional=false hosted=false
+    [ -z "$_PROBLEM" ] || ok=false
+    case "$_CI" in github|github-api) cancel=true ;; esac
+    case "$_REVIEW" in github|github-api|gitlab|azure) conditional=true; hosted=true ;; esac
+    if [ "$_HOST" = file ]; then _HOST=none; _REVIEW=none; fi
+    if [ "$_PROBLEM" = config-unreadable ]; then _HOST=""; fi
+    # Only allowlisted identifiers, booleans and fixed reason codes reach JSON.
+    printf '{"compatible":%s,"reason":"%s","source":"%s","host":"%s","tracker":"%s","review":"%s","ci":"%s","runner":"%s","model":"%s","hosted_review":%s,"conditional_merge":%s,"cancel_runs":%s}\n' \
+      "$ok" "$_PROBLEM" "$_SOURCE" "$_HOST" "$_TRACKER" "$_REVIEW" "$_CI" "$_RUNNER" "$_MODEL" "$hosted" "$conditional" "$cancel"
+    [ "$ok" = true ] && exit 0
+    exit 2
+  fi
+  if [ -n "$_PROBLEM" ]; then
+    echo "pipeline-vcs: $VERB: reason=$_PROBLEM" >&2
+    [ "$VERB" != ref-checks-required ] || exit 3
+    case "$VERB" in pr-is-draft|pr-ci-runs|ready-pr|draft-pr|pr-closes-issue|create-pr) exit 2 ;; esac
+    [ "$_PROBLEM" != unsupported-host ] || exit 1
+    exit 2
+  fi
+  if [ "${TALOS_RESULT_READONLY:-}" = 1 ] && [ "$_TRACKER" = file ]; then
+    case "$VERB" in list-issues|view-issue) echo 'pipeline-vcs: reason=result-readonly' >&2; exit 2 ;; esac
+  fi
+  PROVIDER="$_REVIEW"
+  case "$VERB" in
+    list-issues|view-issue|comment-issue|label-issue|close-issue|create-issue|assign-issue|\
+    issue-assignees|unassign-issue|list-assignees|list-sprint|has-spec|check-epic-acceptance|\
+    read-attempt|check-attempt|record-attempt|post-threat-model|post-design|batch-members)
+      PROVIDER="$_TRACKER" ;;
+    read-comments|mark-needs-owner)
+      if [ "${#ARGS[@]}" -gt 1 ] && [ "${ARGS[${#ARGS[@]}-1]}" = --work-item ]; then PROVIDER="$_TRACKER"; fi ;;
+    pr-checks|pr-checks-required|ref-checks-required|ci-failure-excerpt|pr-ci-runs|rerun-ci|cancel-pr-runs|cancel-ref-runs)
+      PROVIDER="$_CI"
+      if [ "$_CI" = file ] && [ "$_HOST" != file ]; then
+        case "$VERB" in
+          pr-checks|pr-checks-required) PROVIDER="$_REVIEW" ;; # resolve the PR head
+          ref-checks-required) ;;
+          rerun-ci)
+            # Exit 2 means a run is still in progress: the queue would poll.
+            echo "pipeline-vcs: rerun-ci: not supported by file CI" >&2; exit 1 ;;
+          *) echo "pipeline-vcs: $VERB: not supported by file CI" >&2; exit 2 ;;
+        esac
+      fi ;;
+  esac
+}
+
+if [ "$VERB" = capabilities ]; then _vcs_plan; fi
+
 # ── Resolve config path for Python blocks (#116) ─────────────────────────────
 # Mirrors the canonical project config in pipeline-config.sh (#526); passed as
 # TALOS_CFG env var to Python blocks that need to detect config-parse failures.
@@ -1169,25 +1293,8 @@ _CFG_PARSE_CHECK
   fi
 fi
 
-# ── Arg parsing ───────────────────────────────────────────────────────────────
-DRY_RUN=false
-ALLOW_CLOSED=false
-VERB=""
-ARGS=()
-for arg in "$@"; do
-  case "$arg" in
-    --dry-run) DRY_RUN=true ;;
-    --allow-closed) ALLOW_CLOSED=true ;;
-    *)
-      [ -z "$VERB" ] && VERB="$arg" || ARGS+=("$arg")
-      ;;
-  esac
-done
 
-if [ -z "$VERB" ]; then
-  echo "Usage: pipeline-vcs.sh [--dry-run] <verb> [args...]" >&2
-  exit 1
-fi
+_vcs_plan
 
 # create-pr --draft (#332): a flag after the three positionals. Pulled out of
 # ARGS here so every adapter sees the same positionals; _PR_DRAFT carries it.
@@ -1295,7 +1402,6 @@ if [ "$VERB" = "draft-append" ]; then
 fi
 
 # ── Config ────────────────────────────────────────────────────────────────────
-PROVIDER="$(cfg vcs.provider)"
 REPO="$(cfg vcs.repo)"
 BASE_BRANCH="$(cfg base_branch)"
 MERGE_METHOD="$(cfg merge.method)"
@@ -1307,7 +1413,7 @@ FILE_PATH="$(cfg vcs.file.source.path)"
 # GITHUB_TOKEN and the vcs.token_env variable carry the command's (cached)
 # token, so gh prefers it to its stored login; a command that fails stops the
 # verb here, never falling back to that login. --dry-run makes no call.
-if [ "$DRY_RUN" != "true" ] && [ -n "$(cfg vcs.token_command)" ]; then
+if [ "$DRY_RUN" != "true" ] && [ -n "$(cfg vcs.token_command)" ] && ! { [ "$_HOST" != file ] && [ "$PROVIDER" = file ]; }; then
   if [ ! -f "$SCRIPT_DIR/pipeline-token.sh" ]; then
     echo "talos: pipeline-token.sh missing; reinstall Talos" >&2
     exit 1
@@ -12654,6 +12760,70 @@ for req in sys.argv[1].splitlines():
 #            (indented lines are the detail block)
 #   IDs are auto-assigned on first list-issues call.
 # ─────────────────────────────────────────────────────────────────────────────
+# Read one complete SHA-bound status table. A duplicate check cannot turn a
+# failure into a pass by appending a second row. Never follow a link into a
+# checkout or print arbitrary file contents on a parse failure.
+_vcs_file_checks() {
+  local dir
+  dir="$(git rev-parse --git-common-dir 2>/dev/null)" || _vcs_ref_fail "could not read the git directory"
+  python3 -I - "$dir/talos-checks" "$1" <<'PY'
+import os, stat, sys
+states = ("pass", "fail", "pending", "skipping", "cancel")
+seen = set()
+try:
+    directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(sys.argv[2] + ".tsv", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+                 dir_fd=directory)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise OSError()
+    with os.fdopen(fd, encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            cols = line.rstrip("\n").split("\t")
+            if (len(cols) != 4 or not cols[0].strip() or cols[1] not in states
+                    or cols[0] in seen or "\0" in line):
+                raise ValueError()
+            seen.add(cols[0])
+            print(line, end="")
+except FileNotFoundError:
+    pass  # no evidence yet
+except (OSError, ValueError) as e:
+    why = "parse" if isinstance(e, ValueError) else "read"
+    print("pipeline-vcs: ref-checks-required: could not %s check evidence" % why, file=sys.stderr)
+    sys.exit(3)
+PY
+}
+
+# A hosted PR with file CI uses only the review adapter's head lookup.
+# Fence the evidence read with fresh, uncached head reads, including on
+# each --wait poll. Never substitute a branch tip or a hosted CI result.
+_vcs_file_pr_checks() {
+  local sha after table rc TALOS_PASS_CACHE=""
+  _vcs_pr_id_numeric "${ARGS[0]-}" || return 2
+  if [ "$DRY_RUN" = true ]; then
+    echo "[dry-run] pr-head ${ARGS[0]}; read talos-checks/<head>.tsv; recheck pr-head"
+    return 0
+  fi
+  sha="$(VERB=pr-head _vcs_dispatch_provider)" && _vcs_ref_is_sha "$sha" || return 2
+  table="$(_vcs_file_checks "$sha")" || return 2
+  after="$(VERB=pr-head _vcs_dispatch_provider)" && [ "$sha" = "$after" ] || {
+    echo 'pipeline-vcs: PR head changed or unreadable; checks unverified' >&2
+    return 2
+  }
+  if [ "$VERB" = pr-checks-required ]; then
+    _vcs_ref_checks_judge "$(cfg merge.required_checks)" "$table" >/dev/null
+    rc=$?
+    return $((rc - _VCS_REF_JUDGED))
+  fi
+  [ -n "$table" ] || return 8
+  printf '%s\n' "$table"
+  printf '%s\n' "$table" | awk -F'\t' '
+    $2 == "fail" || $2 == "cancel" { failed=1 }
+    $2 == "pending" || $2 == "skipping" { pending=1 }
+    END { exit failed ? 1 : (pending ? 8 : 0) }'
+}
+
 _file() {
   local verb="$1"; shift
 
@@ -12725,28 +12895,13 @@ _file() {
       # check (name TAB pass|fail|pending|skipping|cancel TAB elapsed TAB url);
       # nothing in Talos writes it yet. No file: every check is missing (exit 2).
       # An unreadable file or a malformed line exits 3 (_vcs_ref_fail).
-      local _frk_ref="${1:-}" _frk_required _frk_sha _frk_dir _frk_file _frk_raw _frk_tbl=""
+      local _frk_ref="${1:-}" _frk_required _frk_sha _frk_tbl
       _vcs_ref_valid "$_frk_ref" || _vcs_ref_fail "not a sha or a valid branch name"
       _frk_required="$(cfg merge.required_checks)"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] git rev-parse --verify <ref>^{commit}; read <git-common-dir>/talos-checks/<sha>.tsv; evaluate against merge.required_checks"; return 0; }
       _frk_sha="$(git rev-parse --verify --quiet "$_frk_ref^{commit}" 2>/dev/null)" || _vcs_ref_fail "could not resolve $_frk_ref"
       _vcs_ref_is_sha "$_frk_sha" || _vcs_ref_fail "could not resolve $_frk_ref (not a 40-character sha)"
-      _frk_dir="$(git rev-parse --git-common-dir 2>/dev/null)" || _vcs_ref_fail "could not read the git directory"
-      _frk_file="$_frk_dir/talos-checks/$_frk_sha.tsv"
-      if [ -e "$_frk_file" ] || [ -L "$_frk_file" ]; then
-        _frk_raw="$(cat -- "$_frk_file" 2>/dev/null)" || _vcs_ref_fail "could not read $_frk_file"
-        _frk_tbl="$(printf '%s\n' "$_frk_raw" | python3 -I -c '
-import sys
-STATES = ("pass", "fail", "pending", "skipping", "cancel")
-for line in sys.stdin.read().splitlines():
-    if not line.strip():
-        continue
-    cols = line.split("\t")
-    if len(cols) != 4 or not cols[0].strip() or cols[1] not in STATES:
-        sys.exit(1)
-    print(line)
-' 2>/dev/null)" || _vcs_ref_fail "could not parse $_frk_file (a malformed line)"
-      fi
+      _frk_tbl="$(_vcs_file_checks "$_frk_sha")" || return 3
       _vcs_ref_checks_judge "$_frk_required" "$_frk_tbl"
       ;;
     pr-mergeable)
@@ -15491,6 +15646,9 @@ _vcs_required_roles() {
 
 # ── Main dispatch ─────────────────────────────────────────────────────────────
 _vcs_dispatch_provider() {
+  if [ "$_CI" = file ] && [ "$PROVIDER" != file ]; then
+    case "$VERB" in pr-checks|pr-checks-required) _vcs_file_pr_checks; return ;; esac
+  fi
   case "$PROVIDER" in
     github|github-api) _github "$VERB" "${ARGS[@]+"${ARGS[@]}"}" ;;
     gitlab)     _gitlab     "$VERB" "${ARGS[@]+"${ARGS[@]}"}" ;;

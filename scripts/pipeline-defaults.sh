@@ -102,6 +102,10 @@ IFS= read -r -d '' _TALOS_DEFAULTS_RAW <<'TALOS_Qz7vK2mXr9Lp' || true
 base_branch	str		derived	PIPELINE_BASE_BRANCH	repo
 repo	str		derived	-	repo
 vcs.provider	enum	github	-	-	repo
+vcs.source	enum	git	-	-	repo
+vcs.tracker	enum		derived	-	repo
+vcs.review	enum		derived	-	repo
+vcs.ci	enum		derived	-	repo
 vcs.repo	str		derived	PIPELINE_REPO	repo
 vcs.token_env	str		-	-	any
 vcs.token_command	str		-	-	any
