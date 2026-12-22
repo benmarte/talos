@@ -71,7 +71,10 @@ case "${1:-}" in
     printf '%s\n' "$line"
     exit 0 ;;
   gate) printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
-  post-merge) printf 'checkout=returned\n'; exit 0 ;;
+  # The merge path's post-merge is stubbed; a leftover record's is the real one.
+  post-merge) case "$*" in *--record*) ;; *)
+    rm -f "$(git rev-parse --git-common-dir)/talos/merging/pr-$2"
+    printf 'checkout=returned\n'; exit 0 ;; esac ;;
   run)
     printf 'run pid=%s args=%s claim=%s\n' "$$" "$*" "$(cat .talos-lane-claim 2>/dev/null)" >> "$d/runs" ;;
 esac
@@ -483,63 +486,164 @@ reap "$_three" 15
 rn --stop --now
 assert_eq "1|stop=none|" "$RC|$OUT|$(cat "$ERR")" "AC21 with no live run: stop=none, exit 1"
 
-# ── #1696: a merge that never got its post-merge is finished at the next start ─
-reset_lanes; lane_cfg 4
-printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
-printf '{"number": 12}\n' > "$STUB_DIR/find-pr.9"
-printf 'closes' > "$STUB_DIR/pr-closes-issue"
-printf '{"comments": []}' > "$STUB_DIR/read-comments"
-# The marker authors are known: who wrote a record decides whether it counts.
+# ── #1696: a merge that never got its post-merge is finished from its record ──
+reset_lanes; reset_stubs
+# The marker authors are known: who wrote a comment decides whether it counts.
 trusted_cfg() {
-  cfg_json '{"vcs": {"provider": "github"}, "markers": {"trusted_authors": ["bot"]}, "issues": {"max_parallel": 1}, "base_branch": "main", "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
+  cfg_json '{"vcs": {"provider": "github"}, "markers": {"trusted_authors": ["bot"]}, "issues": {"max_parallel": 1}, "base_branch": "main", "run": {"lanes_dir": "'"$LANES"'"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
 }
 trusted_cfg
-printf '[ ! -f "$d/closed" ] || LIST_ISSUES="[]"\n' > "$STUB_DIR/hook.list-issues"
-printf ': > "$d/closed"\n' > "$STUB_DIR/hook.close-issue"
-export LIST_ISSUES='[{"number": 9, "labels": [{"name": "pipeline:review"}], "body": "b"}]'
-# Held by a live run (the one that merged, still at it): left to that run.
-printf 'issue=9 held=%s expires=%s pid=%s\n' "$(date +%s)" "$(($(date +%s) + 600))" "$$" > "$LEASE"
-rn
-assert_not_contains "$OUT|$(journal)" "close-issue" "AC22 an issue another live run holds is not finished twice"
-LEASE_RESET
-rn
-assert_contains "$OUT" "heal=9 pr=12" "AC22 the next run finishes the merged issue at its start"
-rn
-assert_not_contains "$OUT" "heal=" "AC22 a later run does not finish it again"
-assert_eq "1" "$(journal | grep -c '^vcs close-issue 9 ')" "AC22 the issue is finished once"
+printf '%s' "$STUB_BODY" > "$GS/pipeline-status.sh"   # board moves are journalled
+git -C "$SANDBOX" config branch.main.remote .
+git -C "$SANDBOX" config branch.main.merge refs/heads/main
+REC="$SANDBOX/.git/talos/merging/pr-12"
+SHA="$(cat "$STUB_DIR/pr-head")"
+sleep 0 & DEAD=$!; wait "$DEAD"
+record_file() { mkdir -p "${REC%/*}"; printf '12 9 %s %s %s\n' "$SHA" "${1:-$DEAD}" "${2:-}" > "$REC"; }
+rec_state() { [ -f "$REC" ] && echo kept || echo gone; }
+# issue9 <label>: issue 9 is open with that label.
+issue9() {
+  export LIST_ISSUES='[{"number": 9, "labels": [{"name": "'"$1"'"}], "body": "b"}]'
+  printf '{"number": 9, "labels": [{"name": "%s"}], "body": "b", "state": "open"}' "$1" > "$STUB_DIR/view-issue.9"
+}
+no_comments() { printf '{"comments": []}' > "$STUB_DIR/read-comments"; }
+heal_run() { LEASE_RESET; rm -f "$STUB_DIR/journal"; rn "$@"; }
+# What a run did to issue 9: its heal= line, a comment, a close, a board move.
+healed() { printf '%s\n' "$OUT" "$(journal)" | grep -oE '^heal=9|comment-issue 9|close-issue 9|^status 9 [A-Za-z ]+' | tr '\n' ' '; }
+FINISHED="heal=9 comment-issue 9 close-issue 9 status 9 Done "
+issue9 pipeline:review; no_comments
+printf 'merged\n' > "$STUB_DIR/pr-state.12"
+printf 'closes' > "$STUB_DIR/pr-closes-issue"
 
-# The issue stays open in every case below. record <marker words>: the comments.
-rm -f "$STUB_DIR/hook.list-issues" "$STUB_DIR/hook.close-issue"
-record() { printf '{"comments": [{"author": {"login": "bot"}, "body": "<!-- talos:%s pr=12 -->"}]}' "$1" > "$STUB_DIR/read-comments"; }
-heal_run() { LEASE_RESET; rm -f "$STUB_DIR/journal"; rn; }
-# What the heal did: its heal= line, a close, a comment.
-healed() { printf '%s\n' "$OUT" "$(journal)" | grep -oE '^heal=9|close-issue 9|comment-issue 9' | tr '\n' ' '; }
-for _rec in issue-closed part-of; do
-  record "$_rec"; heal_run
-  assert_eq "" "$(healed)" "AC22 a merge already recorded ($_rec) on an open issue is left alone"
+# AC22: the run is killed inside merge-pr; its record is all it leaves.
+printf 'action=merge pr=12 issue=9\n' > "$STUB_DIR/next.seq"
+printf 'read -r _ _ _ _p _ < "$(git rev-parse --git-common-dir)/talos/merging/pr-12" && kill -9 "$_p"\n' > "$STUB_DIR/hook.merge-pr"
+git -C "$SANDBOX" checkout -q -b fix/issue-9-a
+git -C "$SANDBOX" update-ref refs/remotes/origin/fix/issue-9-a HEAD
+heal_run
+assert_eq "137|12 9 $SHA|" "$RC|$(cut -d' ' -f1-3 "$REC" 2>/dev/null)|$(healed)" "AC22 a run killed after merge-pr leaves its record"
+rm -f "$STUB_DIR/hook.merge-pr" "$STUB_DIR/next.count"
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+heal_run
+assert_eq "$FINISHED|gone" "$(healed)|$(rec_state)" "AC22 the next run finishes the issue and removes the record"
+assert_eq "main|" "$(git -C "$SANDBOX" symbolic-ref -q --short HEAD)|$(git -C "$SANDBOX" for-each-ref refs/heads/fix/issue-9-a)" \
+  "AC22 the checkout is back on the base, the pushed branch gone"
+heal_run
+assert_eq "" "$(healed)" "AC22 the run after it does nothing"
+record_file; export LIST_ISSUES="[]"; heal_run
+assert_eq "heal=9 comment-issue 9 status 9 Done |gone" "$(healed)|$(rec_state)" "AC22 the provider had already closed the issue"
+# A batch: --issue picks the records that name it, the member is finished too.
+issue9 pipeline:review; record_file "$DEAD" 10
+printf '{"number": 10, "labels": [], "body": "b", "state": "open"}' > "$STUB_DIR/view-issue.10"
+heal_run --issue 5
+assert_eq "|kept" "$(healed)|$(rec_state)" "AC22 run --issue leaves the records that do not name it"
+heal_run --issue 10
+assert_eq "heal=9 pr=12|heal=10 pr=12|gone" "$(grep '^heal=' <<< "$OUT" | tr '\n' '|')$(rec_state)" "AC22 run --issue <member> finishes the batch"
+
+# AC24: without a record nothing is inferred from the issue.
+printf '{"number": 12}\n' > "$STUB_DIR/find-pr.9"
+for _label in pipeline:review pipeline:ready pipeline:merged; do
+  issue9 "$_label"
+  for _com in none issue-closed; do
+    no_comments
+    [ "$_com" = none ] || printf '{"comments": [{"author": {"login": "bot"}, "body": "<!-- talos:issue-closed pr=12 -->"}]}' > "$STUB_DIR/read-comments"
+    heal_run
+    assert_eq "" "$(healed)" "AC24 no record ($_label, comment: $_com): not closed, commented on or moved"
+  done
 done
-printf '{"comments": []}' > "$STUB_DIR/read-comments"
-lane_cfg 4; heal_run
-assert_eq "|1" "$(healed)|$(grep -c 'reason=trust-unverified issue=9' <<< "$OUT")" "AC22 no known marker author: nothing changes, one warning"
-trusted_cfg
-printf '1' > "$STUB_DIR/read-comments.rc"
-heal_run
-assert_eq "|1" "$(healed)|$(grep -c 'reason=comments-unreadable issue=9' <<< "$OUT")" "AC22 unreadable comments: nothing changes, one warning"
-rm -f "$STUB_DIR/read-comments.rc"
-# A "Part of" merge whose later list-issues reads fail is still "Part of".
+no_comments
+
+# AC25: with a record.
+issue9 pipeline:ready; record_file; heal_run
+assert_eq "|gone" "$(healed)|$(rec_state)" "AC25 pipeline:ready: not closed, commented on or moved; the record goes"
+issue9 pipeline:review
+# unread <stub> <warn reason> <what>: nothing changes, one warning, the record stays.
+unread() {
+  printf '1' > "$STUB_DIR/$1.rc"; record_file; heal_run
+  assert_eq "|kept|1" "$(healed)|$(rec_state)|$(grep -c "reason=$2 issue=9" <<< "$OUT")" "AC25 $3 that cannot be read changes nothing"
+  rm -f "$STUB_DIR/$1.rc"
+}
+unread pr-state pr-unread "a PR"
+unread view-issue issue-unread "an issue"
+unread read-comments comments-unreadable "a comment list"
 printf 'part-of' > "$STUB_DIR/pr-closes-issue"
-printf '[ ! -f "$d/listed" ] || exit 1\n: > "$d/listed"\n' > "$STUB_DIR/hook.list-issues"
-git -C "$SANDBOX" checkout -q -b fix/issue-9-b
-git -C "$SANDBOX" commit -q --allow-empty -m "unpushed second round"
-heal_run
-assert_eq "heal=9 comment-issue 9 " "$(healed)" "AC22 a failed second state read never closes a Part-of issue"
-assert_eq "fix/issue-9-b" "$(git -C "$SANDBOX" symbolic-ref -q --short HEAD)" "AC22 the heal at run start keeps a branch with unpushed commits"
-git -C "$SANDBOX" checkout -q main
+printf 'exit 1\n' > "$STUB_DIR/hook.list-issues"
+record_file; heal_run
+assert_eq "|kept" "$(healed)|$(rec_state)" "AC25 an issue state that cannot be read never closes a Part-of issue"
 rm -f "$STUB_DIR/hook.list-issues"
 printf 'closes' > "$STUB_DIR/pr-closes-issue"
-export LIST_ISSUES='[{"number": 9, "labels": [{"name": "pipeline:merged"}], "body": "b"}]'
-record issue-closed; heal_run
-assert_contains "$(journal)" "vcs close-issue 9 --no-comment" "AC22 a failed close (pipeline:merged) is retried"
-unset LIST_ISSUES
+lane_cfg 4; record_file; heal_run
+assert_eq "|kept|1" "$(healed)|$(rec_state)|$(grep -c 'reason=trust-unverified issue=9' <<< "$OUT")" "AC25 no known marker author: nothing changes"
+trusted_cfg
+# The PR's state and head decide.
+while read -r _state _head _want; do
+  printf '%s\n' "$_state" > "$STUB_DIR/pr-state.12"
+  printf '%s' "$_head" > "$STUB_DIR/pr-head.12"
+  record_file; heal_run
+  assert_eq "|$_want" "$(healed)|$(rec_state)" "AC25 PR $_state at $_head: record $_want, the issue untouched"
+done <<TALOS_recstates7Hq2Lp9Xv4
+open $SHA kept
+closed $SHA gone
+merged bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb gone
+TALOS_recstates7Hq2Lp9Xv4
+printf 'merged\n' > "$STUB_DIR/pr-state.12"
+rm -f "$STUB_DIR/pr-head.12"
+# Another run holds the lease: left to it.
+record_file; LEASE_RESET; rm -f "$STUB_DIR/journal"
+printf 'issue=9 held=%s expires=%s pid=%s\n' "$(date +%s)" "$(($(date +%s) + 600))" "$$" > "$LEASE"
+rn
+assert_eq "|kept" "$(healed)|$(rec_state)" "AC25 a record of a leased issue is left alone"
+# A record of a live run is its own to finish.
+rm -f "$REC" "$STUB_DIR/next.count"; lane_cfg 4
+printf 'action=wait reason=cap\n' > "$STUB_DIR/next.seq"
+live_run four; _four=$PID
+trusted_cfg; printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+record_file "$_four"; heal_run
+assert_eq "|kept" "$(healed)|$(rec_state)" "AC25 a record of a live run is left alone"
+rn --stop
+reap "$_four" 15
+
+# AC26: a branch with an unpushed commit is kept.
+git -C "$SANDBOX" checkout -q -b fix/issue-9-b
+git -C "$SANDBOX" commit -q --allow-empty -m "unpushed second round"
+record_file; heal_run
+assert_eq "main|kept" \
+  "$(git -C "$SANDBOX" symbolic-ref -q --short HEAD)|$(git -C "$SANDBOX" rev-parse -q --verify fix/issue-9-b >/dev/null && echo kept)" \
+  "AC26 the checkout returns to the base, the unpushed branch stays"
+
+# AC27: the record cannot be written: no merge-pr, in `run` and in `queue run`.
+# unwritable <on|off>: a file where the records' directory goes.
+unwritable() {
+  rm -rf "${SANDBOX:?}/.git/talos/merging"
+  [ "$1" = off ] || : > "$SANDBOX/.git/talos/merging"
+}
+unwritable on
+printf 'action=merge pr=12 issue=9\n' > "$STUB_DIR/next.seq"
+heal_run
+assert_eq "1|stop reason=merge-record-failed|0" "$RC|$OUT|$(journal | grep -c '^vcs merge-pr ')" "AC27 run: no record, no merge"
+# One queued PR for `queue run`, on a bare origin.
+git init -q --bare "$SANDBOX/origin.git"
+git -C "$SANDBOX" remote set-url origin "$SANDBOX/origin.git"
+git -C "$SANDBOX" checkout -q -b feat/issue-9-q main
+git -C "$SANDBOX" commit -q --allow-empty -m queued
+QHEAD="$(git -C "$SANDBOX" rev-parse HEAD)"
+git -C "$SANDBOX" push -q origin main feat/issue-9-q
+git -C "$SANDBOX" checkout -q main
+printf '%s' "$QHEAD" > "$STUB_DIR/pr-head.12"
+printf '{"comments": [{"author": {"login": "bot"}, "body": "queue: base=main head=%s eligible=2026-11-01T00:00:01Z\\n\\n<!-- talos:queue -->"}]}' \
+  "$QHEAD" > "$STUB_DIR/read-comments.12"
+printf '{"number": 12, "headRefName": "feat/issue-9-q", "baseRefName": "main", "labels": [], "state": "open"}' > "$STUB_DIR/view-pr.12"
+export LIST_PRS='[{"number": 12, "baseRefName": "main", "headRefName": "feat/issue-9-q", "isCrossRepository": false}]'
+cfg_json '{"vcs": {"provider": "github"}, "markers": {"trusted_authors": ["bot"]}, "base_branch": "main", "merge": {"queue": "talos", "queue_batch": 1, "queue_retry": 0, "queue_timeout_s": 30, "method": "squash"}}'
+queue_run() { rm -f "$STUB_DIR/journal"; OUT="$(TALOS_RETRY_SLEEP_SCALE=0 bash "$RUN" queue run < /dev/null 2>"$ERR")"; }
+queue_run
+assert_eq "verdict=block|1|0" "$(head -n 1 <<< "$OUT")|$(grep -c '^reason=merge-record-failed' <<< "$OUT")|$(journal | grep -c '^vcs merge-pr ')" \
+  "AC27 queue run: no record, no merge"
+unwritable off
+printf 'cp "$(git rev-parse --git-common-dir)/talos/merging/pr-12" "$d/record.seen"\n' > "$STUB_DIR/hook.merge-pr"
+queue_run
+assert_eq "1|12 9 $QHEAD" "$(journal | grep -c '^vcs merge-pr ')|$(cut -d' ' -f1-3 "$STUB_DIR/record.seen" 2>/dev/null)" \
+  "AC27 control: the same queue pass writes the record and merges"
+unset LIST_ISSUES LIST_PRS
 
 finish
