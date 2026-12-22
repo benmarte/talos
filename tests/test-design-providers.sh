@@ -53,6 +53,8 @@ flow() {
   p_labels pipeline:dev
   sync --stage developer
   assert_eq "0:verdict=go:0:True" "$RC:$OUT:$(p_writes):$(st approved)" "$ac $p: the approval comment holds without the labels, and nothing more is written"
+  printf '## Threat model\n- a bad code is refused\n' | bash "$VCS" post-threat-model 22 --body-file - > /dev/null 2>"$ERR"
+  assert_eq "0:$h:True" "$?:$(st hash approved | tr ' ' ':')" "$ac $p: the spec the threat stage posts again reads back with the same hash, still approved"
   bash "$VCS" comment-issue 22 "Make the button blue." > /dev/null 2>"$ERR"
   p_labels pipeline:dev design:changes
   sync --stage designer --feedback-file "$SANDBOX/fb.$p"

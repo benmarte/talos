@@ -80,7 +80,7 @@ expect 22 "$WAIT" "AC47 which waits for the owner"; keep
 thread 22 x "$(spec a)" x "$(review "$A")" owner "Make the button blue." x "$(dispatched "$A")"
 labels 22 pipeline:dev design:review design:changes
 done_role designer 22; keep
-assert_eq "design:changes design:review pipeline:dev" "$(L 22)" "AC47 a designer that changed nothing leaves design:changes on"
+assert_eq "0:continue:design:changes design:review pipeline:dev" "$RC:$(printf '%s\n' "$OUT" | sed -n 's/^next=//p'):$(L 22)" "AC47 a designer that changed nothing leaves design:changes on, and the run goes on"
 assert_contains "$(last_comment 22)" "changed nothing" "AC47 and one comment says so"
 expect 22 "$WAIT detail=unchanged" "AC47 the issue then waits, the designer is not sent again"; keep
 assert_eq "0" "$(writes)" "AC47 and nothing more is written"
@@ -116,6 +116,16 @@ expect 22 "$WAIT detail=designer-off" "AC49 the next pass waits"; keep
 assert_eq "0:1" "$(writes):$(matching 22 'kind=designer-off')" "AC49 and says it once per design"
 labels 22 pipeline:dev design:review
 expect 22 "$WAIT" "AC49 with the designer off a design still needs its approval"; keep
+thread 22 x "$SPEC" owner "Where is the design?"
+labels 22 pipeline:dev design:review design:changes
+expect 22 "$WAIT detail=designer-off" "AC49 design:changes on a spec that has no design waits too, the designer being off"; keep
+assert_eq "<!-- talos:design-note kind=designer-off sha=none -->" "$(last_comment 22 | tail -1)" "AC49 with the same comment"
+cfg
+expect 22 "$DESIGNER" "AC49 and with the designer on it is sent out"; keep
+assert_eq "<!-- talos:design-dispatch sha=none -->" "$(last_comment 22 | tail -1)" "AC49 recorded as going out on no design"
+designer_posts a
+assert_eq "design:review pipeline:dev:<!-- talos:design-review sha=$A -->" "$(L 22):$(last_comment 22 | tail -1)" "AC49 the design it then posts is put up and design:changes comes off"
+cfg owner false
 thread 22 x "$SPEC"
 labels 22 pipeline:dev
 expect 22 "$DEVELOPER" "AC49 and a spec with no design goes to the developer, as without the gate"; keep
@@ -132,7 +142,7 @@ for i in 1 2 3 4 5 6; do
   designer_posts "r$i"
   expect 22 "$WAIT" "AC50 and design $i waits for the owner"; keep
 done
-assert_eq "0" "$(grep -c 'pipeline:blocked\|pipeline%3Ablocked' "$ALL" || true)" "AC50 no case in this file adds pipeline:blocked"
+assert_eq "0" "$(grep -cE 'pipeline(:|%3A)blocked' "$ALL" || true)" "AC50 no case in this file adds pipeline:blocked"
 assert_eq "0:0" "$(matching 22 'talos:design-unapproved'):$(matching 22 'talos:design-blocked')" "AC50 and there is no limit comment"
 
 # ── AC51: with the PR open the gate is off ───────────────────────────────────
@@ -221,17 +231,17 @@ thread 22 x "$(spec a)"
 labels 22 pipeline:dev
 mkdir -p "$SANDBOX/.talos/design"
 printf 'one' > "$SANDBOX/.talos/design/mock.png"
-OUT="$(cd "$SANDBOX" && bash "$VCS" attach-design 22 .talos/design/mock.png 2>"$ERR")"
+OUT="$(cd "$SANDBOX" && TALOS_ROLE=designer bash "$VCS" attach-design 22 .talos/design/mock.png 2>"$ERR")"
 D1="$(printf '%s\n' "$OUT" | sed -n 's/^Design files: sha256://p')"
-assert_eq "64" "${#D1}" "AC54 attach-design prints the digest of the files"
+assert_eq "64" "${#D1}" "AC54 attach-design, run by the designer stage, prints the digest of the files"
 assert_contains "$(last_comment 22)" "Design files: sha256:$D1" "AC54 and the picture comment carries it"
 assert_eq "$(sha a "$D1")" "$(state 22 | field hash)" "AC54 the design's hash covers the text and that digest"
-section a | bash "$VCS" post-design 22 --body-file - > /dev/null 2>>"$ERR"
+section a | TALOS_ROLE=designer bash "$VCS" post-design 22 --body-file - > /dev/null 2>>"$ERR"
 assert_eq "Design files: sha256:$D1" "$(last_comment 22 | tail -1)" "AC54 the section post-design posts carries the digest"
 thread 22 x "$(spec a)" x "$(sed -n '1,$p' <<< "### Design for #22"$'\n\n'"![mock.png](https://x/mock.png)"$'\n\n'"Design files: sha256:$D1"$'\n\n'"<!-- talos:design -->")" x "$(review "$(sha a "$D1")")" x "$(approval "$(sha a "$D1")")"
 expect 22 "$DEVELOPER" "AC54 a design approved with its pictures is built"; keep
 printf 'two' > "$SANDBOX/.talos/design/mock.png"
-(cd "$SANDBOX" && bash "$VCS" attach-design 22 .talos/design/mock.png > /dev/null 2>>"$ERR")
+(cd "$SANDBOX" && TALOS_ROLE=designer bash "$VCS" attach-design 22 .talos/design/mock.png > /dev/null 2>>"$ERR")
 expect 22 "$WAIT" "AC54 new pictures under the same text need a new approval"; keep
 assert_contains "$(last_comment 22)" "with the files attached to it" "AC54 and the new review says the files are part of it"
 cfg none
