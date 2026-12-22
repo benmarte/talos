@@ -30,8 +30,8 @@ set -u
 # CI run 46533454052 (#1125) weighed 3059 and the files added since had used up
 # that headroom, so any new test file trips W2. Refit to about 10% over the
 # heaviest shard (3725) once tests/test-design-copy.sh (#1659) was listed;
-# tests/test-design-approval.sh and tests/test-design-label.sh (#1660) fit
-# under the same bound.
+# the four tests/test-design-{approval,label,trust,providers}.sh files (#1660)
+# fit under the same bound.
 SHARD_WEIGHT_BOUND=4100
 
 TIMINGS="$TALOS_ROOT/tests/timings.txt"

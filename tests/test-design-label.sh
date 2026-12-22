@@ -130,6 +130,11 @@ thread 22 x "$SPEC"
 labels 22 pipeline:dev
 expect 22 "$DEVELOPER" "AC49 and a spec with no design goes to the developer, as without the gate"; keep
 cfg
+expect 22 "$DESIGNER" "AC49 with the designer on a spec with no design goes to the designer first"; keep
+assert_eq "0" "$(writes)" "AC49 with nothing written: no design, nothing to review"
+done_role designer 22; keep
+nx 22; keep
+assert_eq "1:stop reason=design-unresolved issue=22" "$RC:$OUT" "AC49 and a designer that leaves no design stops the issue, as without the gate"
 
 # ── AC50: no redesign limit, and the gate never blocks ───────────────────────
 thread 22 x "$(spec r0)"

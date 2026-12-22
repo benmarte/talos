@@ -164,6 +164,9 @@ assert_eq "design/$(h $'## Design\nkind: ui')" "$(pure "$SPEC"$'\n\n## Design\nk
 assert_eq "design/$(h $'## Design\nkind: ui')" "$(pure "$SPEC"$'\r\n\r\n## Design  \r\nkind: ui   \r\n\r\n')" "AC63 line endings and trailing spaces do not change it"
 assert_eq "design/$(h $'## Design\nkind: ui')" "$(pure "$SPEC"$'\n\n## Design\nkind: ui\n\n## Notes\nmore')" "AC63 the next level-2 heading ends the section"
 assert_eq "design/$(h $'## Design\nkind: ui')" "$(pure $'**PM spec:** x\n\n## Design\nkind: ui\n\n**Acceptance criteria:**\n- [ ] AC1 x (test)\n\n**Tests:** `t.sh`')" "AC63 so do the PM's criteria and tests lines"
+assert_eq $'**PM spec:** x\n\nintro\n\n**Acceptance criteria:**\n- [ ] AC1 x (test)\n\n**Tests:** `t.sh`' \
+  "$(printf '%s\n' $'**PM spec:** x\n\nintro\n\n## Design\nkind: ui\n\n**Acceptance criteria:**\n- [ ] AC1 x (test)\n\n**Tests:** `t.sh`\n\n## Threat model\nold' | python3 -I "$NEXT" design-cut)" \
+  "AC63 and a redesign over such a spec cuts the design and its threat model and keeps the criteria and tests lines"
 assert_eq "design/$(h $'## Design\nkind: ui\n\n'"$F"$'\n## not a heading\n'"$F"$'\n### Notes\n- x')" "$(pure "$SPEC"$'\n\n## Design\nkind: ui\n\n'"$F"$'\n## not a heading\n'"$F"$'\n### Notes\n- x')" "AC63 a \`## \` line inside a closed fence ends nothing"
 assert_eq "design/$(h $'## Design\nkind: ui\n\n## Design\nsecond')" "$(pure "$SPEC"$'\n\n## Design\nkind: ui\n\n## Design\nsecond')" "AC63 two design sections are both hashed"
 assert_eq "design/$(h $'## Design\nkind: ui')" "$(pure $'**PM spec:** x\n\nSample output:\n\n    '"$F"$'\n    $ talos login\n\n## Design\nkind: ui')" "AC63 a fence marker indented four spaces is not a fence: the design under it is found"

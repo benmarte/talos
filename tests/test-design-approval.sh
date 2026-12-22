@@ -5,7 +5,8 @@
 #   AC40 `next` answers as origin/main did, for a fixed list of specs
 #   AC41 so do `post-design`, `done designer` and the designer's prompt
 # The expected answers of AC40 and AC41 were recorded from origin/main at 64c0ac15
-# with these same fixtures; they are not computed by the code under test.
+# with these same fixtures (4ea63d59, the base, changed none of the code that
+# gives them); they are not computed by the code under test.
 set -u
 . "$(dirname "$0")/helpers.sh"
 . "$(dirname "$0")/design-gate-lib.sh"

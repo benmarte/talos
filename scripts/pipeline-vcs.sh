@@ -13570,7 +13570,7 @@ for _ in range(3):
     t = html.unescape(t)
 mark = re.compile(r"<!--\s*talos:design")
 sys.exit(1 if mark.search(t) or mark.search(re.sub(r"<(?!!--)[^<>]*>", "", t)) else 0)'; then
-    echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text carries a \`<!-- talos:design\` marker, which only the orchestrator writes, or could not be checked; nothing posted." >&2
+    echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text carries a \`<!-- talos:design\` marker, which only the orchestrator writes, or could not be checked; nothing posted. To quote one, leave the \`<!--\` out." >&2
     exit 1
   fi
 }
