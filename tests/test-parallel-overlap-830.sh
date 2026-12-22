@@ -185,6 +185,12 @@ issue 3 "pipeline:ready,p2" "$(files scripts/b.sh)"
 state "2,3" "1" '{"2": 0, "3": 2}'
 walk 4 "1"
 assert_eq "action=dispatch stage=validator issue=2" "$OUT" "AC7 a better priority is dispatched before a non-overlapping worse one"
+assert_eq 'view-issue 2' "$(cat "$STUB_DIR/calls.log")" "no overlap reads for an untied priority"
+rm -f "$STUB_DIR/calls.log"
+state "2,3" "1"
+walk 4 -
+assert_eq "action=dispatch stage=developer issue=1" "$OUT" "an in-flight resume precedes a ready tie"
+assert_eq 'view-issue 1' "$(cat "$STUB_DIR/calls.log")" "resuming never ranks an unreached tie"
 reset
 issue 2 "pipeline:ready" "$(files scripts/a.sh)"
 issue 3 "pipeline:ready" "$(files scripts/b.sh)"

@@ -30,7 +30,7 @@ cfg() { printf '%s\n' "$1" > talos.pipeline.json; }
 flow_out() { python3 -I "$NEXT" flow 2>&1; }
 
 # The read-verb stub of the routing harness: pr-files answers STUB_FILES (one
-# path per line, exit STUB_FILES_RC), every other verb answers nothing, exit 0.
+# path per line, exit STUB_FILES_RC); list verbs supply one PR for collect.
 # Each call is logged, so a test can show a skipped stage recorded nothing.
 STUB="$SANDBOX/vcs-stub.sh"
 export STUB_LOG="$SANDBOX/vcs.log"
@@ -38,6 +38,9 @@ cat > "$STUB" <<'TALOS_stubvcsQm7Vx2Kd9'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${STUB_LOG:?}"
 case "$1" in
+  list-prs) printf '[{"number":7,"headRefOid":"%s","headRefName":"fix/issue-3","baseRefName":"main","isCrossRepository":false,"labels":%s}]\n' \
+    '0123456789abcdef0123456789abcdef01234567' "$PR_LABELS" ;;
+  list-issues|list-needs-owner) printf '[]\n' ;;
   pr-files) [ "${STUB_FILES_RC:-0}" = 0 ] || exit "${STUB_FILES_RC}"; printf '%s\n' "${STUB_FILES:-}" ;;
 esac
 exit 0
@@ -111,6 +114,22 @@ assert_eq "docs" "$(STUB_FILES=docs/guide.md next_stage '' 'qa,docs,reviewer')" 
   "AC3 diff_touches matches: docs is routed"
 assert_eq "docs" "$(STUB_FILES=src/app.ts STUB_FILES_RC=1 next_stage '' 'qa,docs,reviewer')" \
   "AC3 a failed pr-files read never skips the stage"
+cfg '{"pipeline":{"stages":["docs","reviewer"],"stage_when":{"docs":["diff_touches:docs/**"],"reviewer":["diff_touches:src/**"]}}}'
+: > "$STUB_LOG"
+OUT="$(python3 -I -B - "$NEXT" "$STUB" <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("pnext", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.opts = {"vcs": sys.argv[2]}
+m._start_read_phase()
+for path in ("docs/readme.md", "src/app.ts"):
+    os.environ["STUB_FILES"] = path
+    print(m.next_stage(7, set(), set(), {"docs", "reviewer"}))
+PY
+)"
+assert_eq $'docs\nreviewer' "$OUT" "a new decision on the same PR sees its changed diff"
+assert_eq '2' "$(grep -c '^pr-files 7$' "$STUB_LOG")" "the two conditions share one diff per decision"
 cfg '{"pipeline": {"stages": ["validator", "pm", "developer", "docs", "reviewer", "qa"],
                    "stage_when": {"reviewer": ["labels:needs-review"]}}}'
 assert_eq "reviewer" "$(next_stage 'docs:done,needs-review' 'docs,reviewer')" \
@@ -170,6 +189,16 @@ cfg '{"pipeline":{"stages":["docs"],"stage_when":{"docs":["diff_touches:docs/**"
 assert_contains "$(python3 -I "$NEXT" flow --pr 7 --labels docs)" "active=docs" "without a diff source a matching labels predicate retains docs"
 assert_eq "-" "$(flow_active docs/guide.md)" "a false label predicate skips even a matching diff"
 assert_eq "" "$(cat "$STUB_LOG")" "a false label predicate avoids the diff read"
+cfg '{"pipeline":{"stages":["reviewer"],"stage_when":{"reviewer":["labels:needs-review"]}},"roles":{"required_when":{"reviewer":["src/**"]}}}'
+review_stage() {
+  : > "$STUB_LOG"
+  PR_LABELS="$1" python3 -I "$NEXT" collect --vcs "$STUB" --talos-labels pipeline:ready \
+    --branch-prefixes fix --base-branch main --merge-auto true | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["prs"][0]["stage"])'
+}
+assert_eq merge "$(review_stage '[]')" "no applicable review needs a waiver"
+assert_not_contains "$(cat "$STUB_LOG")" 'required-roles' "a label-excluded review needs no waiver read"
+assert_eq reviewer "$(review_stage '["needs-review"]')" "a changed label makes review applicable on the same PR"
+assert_contains "$(cat "$STUB_LOG")" 'required-roles 7' "an applicable review still checks for a waiver"
 cfg '{"pipeline":{"stages":["developer","docs"]},"roles":{"docs":false}}'
 assert_eq $'stages=developer,docs\nenabled=-' "$(flow_out)" "disabled and omitted roles leave an explicit empty set"
 assert_eq "ready" "$(next_stage '' 'qa' true qa-local)" "omitted QA cannot return through the local draft gate"
@@ -354,6 +383,8 @@ assert_eq "1:flow-invalid reason=unknown-stage stage=unrecognized:" "$RC:$ERR:$O
 cfg '{"roles":{"qa":false}}'
 in_process pr-side "$SANDBOX/pr-state.json" qa
 assert_eq "1:stop reason=state-unavailable" "$RC:$OUT" "a saved PR stage cannot dispatch after its role is turned off"
+in_process next "$SANDBOX/pr-state.json" validator
+assert_eq "1:stop reason=state-unavailable" "$RC:$OUT" "a combined walk rejects the stale role before falling through to issues"
 cfg '{"pipeline":{"stages":["reviewer"]}}'
 in_process pr-side "$SANDBOX/pr-state.json" qa
 assert_eq "1:stop reason=state-unavailable" "$RC:$OUT" "a saved PR stage cannot dispatch after its omission"

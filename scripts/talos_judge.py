@@ -131,7 +131,8 @@ def read_snapshot(path):
     """The state.json snapshot, with the shapes the pages iterate: `run` a
     mapping, `collect` a mapping of lists. Anything else reads as not there."""
     snap = read_json(path, {})
-    snap = dict(snap) if isinstance(snap, dict) else {}
+    if not isinstance(snap, dict):
+        return {}
     if not isinstance(snap.get("run"), dict):
         snap.pop("run", None)
     if "collect" in snap:
@@ -306,15 +307,21 @@ def open_blocks(events, listed=None, since=None):
 
     # Lanes write the log side by side: what came before the state read is told
     # by its time, not by its place in the file.
-    late = [bool(since) and (parse_ts(e.get("ts")) or since) >= since for e in events]
-    pending = listed is not None
-    for after, e in [(False, e) for e, yes in zip(events, late) if not yes] + [(True, e) for e, yes in zip(events, late) if yes]:
+    def in_order():
+        late = []
+        for e in events:
+            if since and (parse_ts(e.get("ts")) or since) >= since:
+                late.append(e)
+            else:
+                yield e
+        if listed is not None:
+            read_state()
+        yield from late
+
+    for e in in_order():
         issue, kind = e.get("issue"), e.get("event")
         if not num(issue):
             continue
-        if pending and after:
-            pending = False
-            read_state()
         if kind in ("blocked", "budget-blocked"):
             if failed.get(issue) != "closed":
                 held, stage = out.get(issue), failed.pop(issue, None)
@@ -337,9 +344,10 @@ def open_blocks(events, listed=None, since=None):
                 out.pop(issue, None)
             elif stage == "developer" or by.get(issue) in (None, stage):
                 out.pop(issue, None)
-    if pending:
-        read_state()
     return out
+
+
+_Activity = namedtuple("_Activity", "starts stalled running")
 
 
 class Judge:
@@ -360,6 +368,8 @@ class Judge:
         self.col_ts = parse_ts(snap.get("collect_ts")) if self.col else None
         self.lanes, self.lanes_seen, self.lane_issues = read_lanes(lanes_dir, now)
         self.live_issues = {ln["issue"] for ln in self.lanes}
+        self._activity = {}
+        self._attempts = {}
 
     def read_merges(self):
         """by_issue, merged, elsewhere, orphans and pr_of. Merges the provider reported
@@ -368,10 +378,21 @@ class Judge:
         WEEK days is a "merged elsewhere" row, keyed by its issue or, with none
         known, by its PR."""
         by_issue = self.by_issue = {}
+        pr_of = self.pr_of = {}
+        merged = self.merged = set()
+        local_prs = set()
         for e in self.events:
-            by_issue.setdefault(e["issue"], []).append(e)
-        merged = self.merged = {n for n, evs in by_issue.items() if any(e.get("event") == "merged" for e in evs)}
-        local_prs = {e["pr"] for evs in by_issue.values() for e in evs if e.get("event") == "merged" and num(e.get("pr"))}
+            n = e["issue"]
+            if n not in by_issue:
+                by_issue[n] = []
+            by_issue[n].append(e)
+            pr = num(e.get("pr"))
+            if pr:
+                pr_of[n] = pr
+            if e.get("event") == "merged":
+                merged.add(n)
+                if pr:
+                    local_prs.add(pr)
         elsewhere, orphans = self.elsewhere, self.orphans = {}, {}
         snap = self.snap
         for p in snap.get("merged_remote") if isinstance(snap.get("merged_remote"), list) else []:
@@ -385,11 +406,6 @@ class Judge:
             else:
                 orphans[p["number"]] = row
         merged |= set(elsewhere)
-        pr_of = self.pr_of = {}
-        for n, evs in by_issue.items():
-            for e in evs:
-                if num(e.get("pr")):
-                    pr_of[n] = e["pr"]
         for p in self.col.get("prs") or []:
             if isinstance(p, dict) and num(p.get("issue")) and num(p.get("n")):
                 pr_of[p["issue"]] = p["n"]
@@ -400,8 +416,8 @@ class Judge:
         """The collect's queued, in-flight and blocked issues, and those with an open PR."""
         col = self.col
         self.queued = [n for n in col.get("queued") or [] if num(n)]
-        self.inflight = [n for n in col.get("inflight") or [] if num(n)]
-        self.pr_issues = [p.get("issue") for p in col.get("prs") or [] if isinstance(p, dict) and num(p.get("issue"))]
+        self.inflight = {n for n in col.get("inflight") or [] if num(n)}
+        self.pr_issues = {p["issue"] for p in col.get("prs") or [] if isinstance(p, dict) and num(p.get("issue"))}
         self.blocked = set()
         for item in col.get("blocked") or []:
             if isinstance(item, list) and len(item) == 2 and num(item[1]):
@@ -411,54 +427,45 @@ class Judge:
         self.pr_stage = {p["issue"]: p.get("stage") for p in col.get("prs") or []
                          if isinstance(p, dict) and num(p.get("issue")) and isinstance(p.get("stage"), str)}
 
-    def open_stage(self, evs, past_blocked=False):
-        """(stage, start ts) of the issue's latest `stage_start` while it is open
-        (no `stage_complete` and no role event of its own for that stage after
-        it, no `blocked` after it unless `past_blocked`), else None."""
-        start = next((i for i in range(len(evs) - 1, -1, -1) if evs[i].get("event") == "stage_start"), -1)
-        if start < 0:
-            return None
-        stage = evs[start].get("stage")
-        if open_starts(evs).get(stage, (-1,))[0] != start:
-            return None
-        if any((e.get("event") == "blocked" and not past_blocked)
-               or (e.get("event") == "stage_complete" and e.get("role") == stage)
-               for e in evs[start + 1:]):
-            return None
-        return stage, parse_ts(evs[start].get("ts"))
+    def _stage_activity(self, n, evs):
+        if n not in self._activity:
+            self._activity[n] = self._read_activity(n, evs)
+        return self._activity[n]
+
+    def _read_activity(self, n, evs):
+        """Stage bars show every open start; only the latest can keep an issue
+        in flight. A block stops the latter but does not hide a stalled fix
+        round. A lane vouches for its own pid."""
+        starts = open_starts(evs)
+        if not starts:
+            return _Activity(starts, None, False)
+        i = next(i for i in range(len(evs) - 1, -1, -1) if evs[i].get("event") == "stage_start")
+        stage = evs[i].get("stage")
+        if starts.get(stage, (-1,))[0] != i:
+            return _Activity(starts, None, False)
+        blocked = False
+        for j in range(i + 1, len(evs)):
+            event = evs[j]
+            if event.get("event") == "stage_complete" and event.get("role") == stage:
+                return _Activity(starts, None, False)
+            if event.get("event") == "blocked":
+                blocked = True
+        if n in self.lane_issues:
+            return _Activity(starts, None, not blocked and n in self.live_issues)
+        began = parse_ts(evs[i].get("ts"))
+        if began:
+            limit = self.timeouts.get(stage) or self.timeouts.get("default") or STAGE_TIMEOUT_S
+            if (self.now - began).total_seconds() > limit:
+                return _Activity({}, (stage, began), False)
+            if (self.col_ts and began < self.col_ts) or (self.run_end and began < self.run_end):
+                return _Activity(starts, None, False)
+        return _Activity(starts, None, not blocked)
 
     def stalled_since(self, n, evs):
-        """(stage, start) of an open stage that no lane record vouches for and
-        that is older than its stage timeout (the role's, else the global one,
-        else 6 h), or None. A lane record is its own word: the agent's wrapper
-        ends it. A `blocked` after the start does not close it here: a fix round
-        records one and the start is still unfinished (display only; whether the
-        issue is running is `stage_running`)."""
-        op = self.open_stage(evs, past_blocked=True)
-        if not op or n in self.lane_issues or not op[1]:
-            return None
-        limit = self.timeouts.get(op[0]) or self.timeouts.get("default") or STAGE_TIMEOUT_S
-        return op if (self.now - op[1]).total_seconds() > limit else None
+        return self._stage_activity(n, evs).stalled
 
     def running_now(self, n, evs):
-        """The one rule every row and stage bar reads for what is running now:
-        the open starts, none of them once the latest start is stalled."""
-        return {} if self.stalled_since(n, evs) else open_starts(evs)
-
-    def stage_running(self, n, evs):
-        """A stage is going only while its latest `stage_start` is open and
-        something vouches for it: its lane record when it has one (live by the
-        `run_going` rule), else a start younger than its stage timeout, newer
-        than the collect and than the last run's end (no collect: the start
-        counts)."""
-        op = self.open_stage(evs)
-        if not op:
-            return False
-        if n in self.lane_issues:
-            return n in self.live_issues
-        began = op[1]
-        return not began or not (self.stalled_since(n, evs) or (self.col_ts and began < self.col_ts)
-                                 or (self.run_end and began < self.run_end))
+        return self._stage_activity(n, evs).starts
 
     def judge_events(self):
         """The collect is a read at col_ts and the log goes on after it (`done` writes
@@ -475,7 +482,7 @@ class Judge:
             rounds[n] = self.attempts(n)[0]
             if n in merged:
                 continue
-            if self.stage_running(n, evs):
+            if self._stage_activity(n, evs).running:
                 running.add(n)
             if any(not col or (col_ts and (parse_ts(e.get("ts")) or col_ts) >= col_ts) for e in evs):
                 moved.add(n)
@@ -490,7 +497,7 @@ class Judge:
         # live label. It stays only while the collect lists it (the lists that name
         # an issue: `capped` names verbs), a live lane works it, or a stage runs.
         if col:
-            listed = set(self.queued) | set(self.inflight) | set(self.pr_issues) | blocked | set(self.asks) | self.held
+            listed = set(self.queued) | self.inflight | self.pr_issues | blocked | self.held
             moved &= listed | running | self.live_issues
 
     def merges(self):
@@ -527,9 +534,11 @@ class Judge:
 
     def attempts(self, n):
         """fix_attempts() of an issue, the round its developer is in included."""
-        evs = self.by_issue.get(n, [])
-        return fix_attempts(evs, any(ln["issue"] == n and ln.get("role") == "developer" for ln in self.lanes)
-                            or "developer" in self.running_now(n, evs))
+        if n not in self._attempts:
+            evs = self.by_issue.get(n, ())
+            building = any(ln["issue"] == n and ln.get("role") == "developer" for ln in self.lanes)
+            self._attempts[n] = fix_attempts(evs, building or "developer" in self.running_now(n, evs))
+        return self._attempts[n]
 
     def judge(self):
         """Read the records into the state of each issue, and the issues the page shows."""
@@ -540,18 +549,16 @@ class Judge:
         for n in self.merged:
             if in_week(self.merged_at(n), self.now):
                 self.recent.add(n)
-        self.shown = sorted(set(self.queued) | set(self.inflight) | set(self.pr_issues) | self.blocked
+        self.shown = sorted(set(self.queued) | self.inflight | self.pr_issues | self.blocked
                             | self.recent | self.moved | self.running)
         # The run state: the pill and the page header.
-        self.counts = {"Done": 0, "In progress": 0, "Stuck": 0, "Not started": 0}
+        self.by_state = {"Done": [], "In progress": [], "Stuck": [], "Not started": []}
         for n in self.shown:
-            self.counts[self.state(n)] += 1
+            self.by_state[self.state(n)].append(n)
+        self.counts = {s: len(issues) for s, issues in self.by_state.items()}
         self.counts["Done"] += len(self.orphans)
-        self.by_state = {s: [n for n in self.shown if self.state(n) == s] for s in self.counts}
-        self.waiting = []
-        for n in self.queued:
-            if self.state(n) == "Not started" and n not in self.waiting:
-                self.waiting.append(n)
+        waiting = set(self.by_state["Not started"])
+        self.waiting = list(dict.fromkeys(n for n in self.queued if n in waiting))
 
     def state(self, n):
         if n in self.merged:

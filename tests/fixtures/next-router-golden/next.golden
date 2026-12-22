@@ -8,12 +8,7 @@ out: action=wait reason=none
 ## ready-queue-priority-order
 rc=0
 out: action=dispatch stage=validator issue=3
-call: view-issue 8
-call: view-issue 8 --spec
-call: view-issue 4
-call: view-issue 4 --spec
 call: view-issue 3
-call: view-issue 3 --spec
 ## ready-queue-p-order-no-inflight
 rc=0
 out: action=dispatch stage=validator issue=4
@@ -338,7 +333,6 @@ out: action=wait reason=batched
 call: view-issue 6
 call: view-issue 5
 call: view-issue 7
-call: view-issue 5
 ## walk-blocked-candidate-ends-ready-walk
 rc=0
 out: action=wait reason=blocked

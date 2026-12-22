@@ -7638,16 +7638,16 @@ _talos_section_record() {
 # tell a marker-only revision from a change to build; both are best effort -- with no marker read the stamp keeps the pre-#1402
 # single-key shape and `next` routes every spec change to the developer.
 _talos_spec_stamp() {
-  local _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}"
+  local _stamp _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}"
   if [ -z "$_doc" ]; then
     _talos_cap _vcs view-issue "$1" --spec
     [ "$_RC" -eq 0 ] || return 1
     _doc="$_OUT"
   fi
-  _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_doc" 2>/dev/null)" || return 1
+  _stamp="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-stamp <<< "$_doc" 2>/dev/null)" || return 1
+  read -r _key _mk _mt <<< "$_stamp"
   [[ "$_key" =~ ^spec-[0-9a-f]{16}$ ]] || return 1
   _body="$(printf '**Built from the current spec of issue #%s.** If the spec changes, Talos updates this PR to match.\n\nspec: key=%s\n' "$1" "$_key")"
-  read -r _mk _mt <<< "$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-markers <<< "$_doc" 2>/dev/null)"
   # Each field is read as a whole line; $(...) ate the newline before these.
   [[ "$_mk" =~ ^specm-[0-9a-f]{16}$ ]] \
     && _body="$_body"$'\n'"$(printf 'spec: markers=%s\nspec: tests=%s' "$_mk" "$_mt")"
@@ -8501,7 +8501,7 @@ print("" if n is None else n)' "$SCRIPT_DIR" "${TALOS_TRANSCRIPT_PATH:-}" 2>/dev
 # leased (#1133), or that is parked (#1129, #1166), is passed over for the next PR
 # or the issue side. At the cap an unleased PR waits on it (#1158).
 _talos_next() {
-  local _issue="" _target _a _r _leased _passed="" _skip
+  local _issue="" _target _a _r _leased _skip
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --issue) _issue="${2:-}"; shift 2 ;;
@@ -8534,57 +8534,26 @@ _talos_next() {
   fi
   printf '%s' "$_OUT" > "$_CFG_CACHE_DIR/state.json"
 
-  # --issue <N> is the issue-side half alone (#471): the PR-side loop answers
-  # the lowest PR of the whole state, which is not the named issue's answer.
-  # Adoption of the named issue's own open PR (#582) lives in that program.
-  # Both halves get the issues other runs hold a lease of and the cap they count
-  # against: below it the PR side passes their PRs (#1133) and parked ones
-  # (#1129, #1166) over.
+  # One policy and lease snapshot for both walks. A pin bypasses the PR
+  # walk; otherwise a parked PR answers only when no issue can start.
   _leased="$(_talos_lease_live_issues)"
-  if [ -n "$_issue" ]; then
-    _a="issue-side"
-  else
-    _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" pr-side "$_CFG_CACHE_DIR/state.json" \
-            --leased "$_leased" --max-parallel "$(cfg issues.max_parallel)" 2>/dev/null)"
-    _r=$?
-    if [ "$_r" -ne 0 ]; then
-      # The one non-guessing exit: an unknown stage.
-      case "$_a" in
-        "stop reason=unsupported-verb:"*) _talos_stop "${_a#stop reason=}" ;;
-        "stop reason=duplicate-pr issue="*) _talos_stop "${_a#stop reason=}" 0 ;;
-        *) _talos_stop state-unavailable ;;
-      esac
-    fi
+  _skip="$(cfg issues.skip_labels),$(cfg issues.findings_label)"
+  _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" next "$_CFG_CACHE_DIR/state.json" \
+          --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
+          --issue "$_issue" --label-filter "$(cfg issues.label_filter)" \
+          --skip-labels "${_skip//$'\n'/,}" --max-parallel "$(cfg issues.max_parallel)" \
+          --pm-skip "$(cfg roles.pm_skip_when_spec_present)" \
+          --risk-areas "$(cfg pipeline.risk_areas)" \
+          --leased "$_leased" 2>/dev/null)"
+  _r=$?
+  if [ "$_r" -ne 0 ]; then
+    case "$_a" in
+      "stop reason=rate-limited reset="*) _talos_rate_wait "rate-limited reset=${_a##*reset=}" ;;
+      "stop reason=duplicate-pr issue="*) _talos_stop "${_a#stop reason=}" 0 ;;
+      "stop reason="*) _talos_stop "${_a#stop reason=}" ;;
+      *) _talos_stop state-unavailable ;;
+    esac
   fi
-  # Every PR was passed over (#1133, #1129): keep the lowest one's action.
-  case "$_a" in "issue-side"$'\n'*) _passed="${_a#*$'\n'}"; _a="issue-side" ;; esac
-  if [ "$_a" = "issue-side" ]; then
-    # The issue-side half (#471): the routing options from the config, the
-    # leased issues (the max_parallel cap counts them and the walk passes them
-    # over, #601), then one program.
-    # A findings issue (issues.findings_label, #1581) is parked like a skip label.
-    _skip="$(printf '%s\n' "$(cfg issues.skip_labels)" "$(cfg issues.findings_label)" | sed '/^$/d' | paste -sd, -)"
-    _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" issue-side "$_CFG_CACHE_DIR/state.json" \
-            --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
-            --issue "$_issue" --label-filter "$(cfg issues.label_filter)" \
-            --skip-labels "$_skip" --max-parallel "$(cfg issues.max_parallel)" \
-            --pm-skip "$(printf '%s' "$(cfg roles.pm_skip_when_spec_present)" | tr '[:upper:]' '[:lower:]')" \
-            --risk-areas "$(cfg pipeline.risk_areas)" \
-            --leased "$_leased" 2>/dev/null)"
-    _r=$?
-    if [ "$_r" -ne 0 ]; then
-      case "$_a" in
-        "stop reason=rate-limited reset="*) _talos_rate_wait "rate-limited reset=${_a##*reset=}" ;;
-        "stop reason=duplicate-pr issue="*) _talos_stop "${_a#stop reason=}" 0 ;;
-        "stop reason="*) _talos_stop "${_a#stop reason=}" ;;
-        *) _talos_stop state-unavailable ;;
-      esac
-    fi
-  fi
-  # The issue side has nothing to dispatch: back to the passed-over PR: a leased
-  # one's lease acquire below answers `wait reason=lease`, a parked one (#1166)
-  # its own wait (`blocked`, `ci` or `human-merge`).
-  case "$_a" in "action=wait "*) _a="${_passed:-$_a}" ;; esac
   # The draft wait takes no lease, but the draft order starts from it: on an
   # issue another run holds, that order is the holder's (#1158).
   if [ -z "$_target" ]; then
