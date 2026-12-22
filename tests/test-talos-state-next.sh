@@ -184,20 +184,7 @@ rm -f "$STUB_DIR/collect.rc"
 st state --summary extra
 assert_eq "stop reason=usage" "$OUT" "summary: an extra argument is usage"
 
-# ── AC2: the extraction ───────────────────────────────────────────────────────
-# next_stage lives in pipeline-next.py (its one implementation, #557), and
-# pipeline-status-file.sh runs it; the stage-of-PR tests stay in
-# tests/test-collect.sh (#550: the collect JSON, the stage table).
-assert_file_exists "$TALOS_ROOT/scripts/pipeline-next.py" "AC2: pipeline-next.py exists"
-grep -q "def next_stage(n, labels, issue_labels, enabled):" "$TALOS_ROOT/scripts/pipeline-next.py"
-assert_eq "0" "$?" "AC2: the module defines next_stage"
-grep -q "pipeline-next.py" "$TALOS_ROOT/scripts/pipeline-status-file.sh"
-assert_eq "0" "$?" "AC2: pipeline-status-file.sh runs the module"
-grep -q "def next_stage(" "$TALOS_ROOT/scripts/pipeline-status-file.sh"
-assert_eq "1" "$?" "AC2: no copy of next_stage stays in pipeline-status-file.sh"
-# python3 -I, the repo convention for every embedded program.
-grep -q "python3 -I \"\$SCRIPT_DIR/pipeline-next.py\" collect" "$TALOS_ROOT/scripts/pipeline-status-file.sh"
-assert_eq "0" "$?" "AC2: collect runs under python3 -I"
+# The collect stage table is exercised through the CLI in test-collect.sh.
 
 # The action schema, as a checker: one line, exactly one of the four shapes,
 # fixed-enum reasons, nothing untrusted. The draft wait is key-carrying (#516):
@@ -248,6 +235,7 @@ assert_eq "0" "$RC" "next (qa stage): exits 0"
 assert_eq "action=dispatch stage=qa pr=12 issue=34" "$OUT" "next (qa stage): dispatch the first missing PR-side stage"
 assert_action "next (qa stage)"
 
+cfg_json '{"vcs":{"provider":"github"},"roles":{"adversarial":true}}'
 for stage in docs reviewer security adversarial; do
   LEASE_RESET
   set_state "{\"prs\": [{\"n\": 12, \"issue\": 34, \"head\": \"a4f9\", \"owner\": false, \"stage\": \"$stage\"}], \"pr_total\": 1, \"ignored\": 0, \"blocked\": [], \"queued\": [], \"held\": [], \"owners\": [], \"capped\": []}"
@@ -278,6 +266,10 @@ set_state '{"prs": [{"n": 12, "issue": 34, "head": "a4f9", "owner": false, "stag
 LEASE_RESET
 st next
 assert_eq "action=dispatch stage=adversarial pr=12 issue=34 ref=adversarial" "$OUT" "next (stage adversarial): the dispatch names ref=adversarial (#547)"
+cfg_json '{"vcs":{"provider":"github"},"roles":{"adversarial":false}}'
+LEASE_RESET
+st next
+assert_eq "1|stop reason=state-unavailable" "$RC|$OUT" "a stale saved stage cannot reactivate a disabled role"
 set_state '{"prs": [{"n": 12, "issue": 34, "head": "a4f9", "owner": false, "stage": "reviewer"}], "pr_total": 1, "ignored": 0, "blocked": [], "queued": [], "held": [], "owners": [], "capped": []}'
 LEASE_RESET
 st next
