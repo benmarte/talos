@@ -6579,9 +6579,13 @@ _talos_prompt() {
   # Inline prompt/done own the observer pair. For driver dispatches the
   # runner owns it, including cleanup when the model exits without a verdict.
   if [ -z "${TALOS_DISPATCH_ID:-}" ] && [ -f "$SCRIPT_DIR/pipeline-observers.sh" ]; then
-    bash "$SCRIPT_DIR/pipeline-observers.sh" start "$_role" "$_issue" \
-      ${_pr:+--pr "$_pr"} --worktree "${_wt:-$PWD}" --base "$_base" || _talos_stop observer-error
-    _OBS_CTX="$(bash "$SCRIPT_DIR/pipeline-observers.sh" context "$_role" "$_issue")"
+    # Share this prompt's config, but keep observer exports and exits local.
+    _OBS_CTX="$(
+      . "$SCRIPT_DIR/pipeline-observers.sh" || exit 1
+      _obs_start "$_role" "$_issue" ${_pr:+--pr "$_pr"} \
+        --worktree "${_wt:-$PWD}" --base "$_base" || exit 1
+      _obs_context "$_role" "$_issue"
+    )" || _talos_stop observer-error
   fi
 
   case "$_role:$_shape" in

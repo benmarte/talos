@@ -34,10 +34,18 @@
 #
 # A start failure under on_error=fail exits 10 (the stage is not dispatched).
 # Exit 2 is a usage error, 7 a rate limit carried from pipeline-vcs.sh.
-set -u
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-for _dep in pipeline-cfg-cache.sh pipeline-paths.sh pipeline-bounded.sh; do
+# Inline prompt sources this in a subshell with its config snapshot and paths
+# already loaded. Don't reset its EXIT hooks or resolve a second config.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  set -u
+  SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+  _OBS_CALLER_PID="$PPID"
+  _obs_deps=(pipeline-cfg-cache.sh pipeline-paths.sh pipeline-bounded.sh)
+else
+  _OBS_CALLER_PID="$$"
+  _obs_deps=(pipeline-bounded.sh)
+fi
+for _dep in "${_obs_deps[@]}"; do
   if [ -f "$SCRIPT_DIR/$_dep" ]; then . "$SCRIPT_DIR/$_dep"; else
     echo "talos: $_dep missing; reinstall Talos" >&2; exit 1
   fi
@@ -609,8 +617,8 @@ _obs_stage_pid() {
     kill -0 "$_p" 2>/dev/null || continue
     printf '%s' "$_p"; return 0
   done
-  _p="$(ps -o pgid= -p "$PPID" 2>/dev/null | tr -d '[:space:]')"
-  case "$_p" in ''|*[!0-9]*) printf '%s' "$PPID" ;; *) printf '%s' "$_p" ;; esac
+  _p="$(ps -o pgid= -p "$_OBS_CALLER_PID" 2>/dev/null | tr -d '[:space:]')"
+  case "$_p" in ''|*[!0-9]*) printf '%s' "$_OBS_CALLER_PID" ;; *) printf '%s' "$_p" ;; esac
 }
 
 # _obs_stage_alive <pid>: 0 while the process -- or the process group it leads
@@ -1140,6 +1148,8 @@ _obs_stop() {
     [ -z "$_wt" ] || _obs_rebuild_env "$_wt"
   done
 }
+
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 VERB="${1:-}"
 case "$VERB" in
