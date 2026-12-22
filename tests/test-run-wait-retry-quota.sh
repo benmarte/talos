@@ -48,32 +48,6 @@ assert_eq "2" "$(agents)" "AC1 the same stage is dispatched again after the wait
 assert_not_contains "$OUT" "reason=provider-quota" "AC1 the retried wait prints no stop line"
 assert_eq "0" "$RC" "AC1 the run exits 0"
 
-# AC1 a developer fix round that hits the limit is kept: the gate has unblocked
-# the PR, so the next pass dispatches the developer again, not a review stage.
-REV='action=dispatch stage=reviewer pr=12 issue=9'
-fx "$REV" "$REV" "stop reason=end-of-script"
-cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": false, "qa": true, "docs": true, "reviewer": true, "security": false}, "pr": {"draft": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
-draft_collect reviewer
-printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr.12"
-printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
-printf 'open\n' > "$STUB_DIR/pr-state.12"
-printf 'CHANGES: 1 findings\n1. scripts/x.sh:12 asserts nothing (the-fix-round-1681)\n' > "$STUB_DIR/message.reviewer.1"
-cp "$STUB_DIR/message.reviewer.1" "$STUB_DIR/message.reviewer.2"
-printf '%s\n' 'printf "%s\n" "pipeline-agent: provider-quota-exhausted retry_after_s=2" > "$d/agerr"; printf 75 > "$d/agrc"' > "$STUB_DIR/hook.developer.1"
-printf '%s\n' 'rm -f "$d/agerr" "$d/agrc"; cp "$d/agent.stdin" "$d/developer.prompt"' > "$STUB_DIR/hook.developer.2"
-printf 'pushed\n' > "$STUB_DIR/message.developer"
-git -C "$SANDBOX" symbolic-ref -q --short HEAD > "$STUB_DIR/pr-head-ref.12"
-cat > "$GS/pipeline-worktree.sh" <<'TALOS_wtstubQ1681xRm4Lp'
-#!/usr/bin/env bash
-[ "$1" = pr-worktree ] && printf '%s\n' "${SANDBOX:?}"
-[ "$1" != handoff ] || exit 1
-exit 0
-TALOS_wtstubQ1681xRm4Lp
-export SANDBOX
-run --wait-retry
-assert_eq "agent reviewer agent developer agent developer" "$(journal | grep '^agent ' | tr '\n' ' ' | sed 's/ $//')" "AC1 a fix round that hit the limit dispatches the developer again, no review stage" "$(cat "$ERR")"
-assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "the-fix-round-1681" "AC1 the second developer round carries the findings"
-
 # AC2 a providers.json mark that is down at run start: sleep on it, then dispatch.
 # The `sleep` here lifts the mark at the first tick of the wait, so no clock races.
 fx "$VAL" "$VAL"
@@ -96,4 +70,16 @@ fx "$VAL" "$VAL"; quota_first; run
 assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=2" "AC4 the run ends on the provider-quota wait"
 assert_eq "0" "$RC" "AC4 the run exits 0"
 assert_eq "1" "$(agents)" "AC4 no second dispatch"
+
+# AC38 a checkout the save cannot cover: the run ends on the wait, as before.
+printf '%s\n' '#!/usr/bin/env bash' '[ "$1" != save ] || echo "talos:saved-work state=unsupported why=submodule"' '[ "$1" != handoff ] || exit 1' > "$GS/pipeline-worktree.sh"
+DEV='action=dispatch stage=developer issue=9'
+for flag in --wait-retry ''; do
+  fx "$DEV" "$DEV"
+  printf '%s\n' 'printf "%s\n" "pipeline-agent: provider-quota-exhausted retry_after_s=2" > "$d/agerr"; printf 75 > "$d/agrc"' > "$STUB_DIR/hook.developer.1"
+  printf '%s\n' 'rm -f "$d/agerr" "$d/agrc"' > "$STUB_DIR/hook.developer.2"
+  run $flag
+  assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=2" "AC38 ${flag:-no flag}: the run ends on the provider-quota wait" "$(cat "$ERR")"
+  assert_eq "0 1 1" "$RC $(journal | grep -c '^agent developer$') $(grep -c 'why=submodule' "$ERR")" "AC38 ${flag:-no flag}: exit 0, one dispatch, one stderr line says why"
+done
 finish

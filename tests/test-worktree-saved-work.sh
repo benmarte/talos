@@ -179,22 +179,34 @@ assert_eq "1 $BR mine e 0" "$RC $(where) $(cat id_rsa) $(tail -n 1 f) $(refs)" "
 assert_eq "new" "$(git diff --name-only --diff-filter=A)" "a checkout git refuses to leave: new files are there too"
 half collide2 "" "$DENIED"; rm n; git rm -q --cached id_rsa; echo mine > id_rsa; before="$(git status --porcelain)"; refused "the same with a merge in progress"
 assert_contains "$before" "UU f" "the same with a merge in progress: it still has its conflict"
-# A switch moves a submodule's entry and never its checkout.
+# ── AC37: a checkout with a repository of its own inside is not covered ──────
+# Git keeps its files elsewhere, so one commit here cannot hold them.
 git config --global protocol.file.allow always
 repo() { git init -q "$1"; (cd "$1" || exit 1; echo 1 > a; git add a; git commit -qm 1); }
 repo "$SANDBOX/lib"
-# sub <name>: $P/l1 on an issue branch whose base holds the submodule lib.
+# sub <name> [<git submodule update args>]: $P/l1 on an issue branch whose base
+# holds the submodule lib.
 sub() {
   new "$1"; cd "$P/m" || exit 1; git submodule add -q "$SANDBOX/lib" lib; git commit -qm lib; git push -q origin main
-  cd "$P/l1" || exit 1; git checkout -q -b fix/issue-9-sub origin/main; git submodule update -q --init
+  cd "$P/l1" || exit 1; git checkout -q -b fix/issue-9-sub origin/main; [ -z "${2:-}" ] || git submodule update -q "$2"
 }
-bump() { (cd lib || exit 1; echo 2 > a; git commit -qam 2); }
-sub sub-moved; bump; echo e >> f; refused "AC25 the stage moved a submodule"
-assert_contains "$(cat "$SANDBOX/err")" "would not move: lib" "AC25 the refusal names the submodule"
-sub sub-bumped; bump; git commit -qam bump; refused "AC25 the stage committed a submodule bump"
-sub sub-nested; repo nest; echo e >> f; refused "AC25 a nested repository, whose files no commit would hold"
-sub sub-still; echo e >> f; save developer
-assert_eq_ctx "0 " "$RC $(git status --porcelain)" "AC25 a submodule the stage left alone: saved, the checkout is clean" "$(cat "$SANDBOX/err")"
+# unsupported <label>: the save says so, moves nothing and writes no ref.
+unsupported() {
+  local before; before="$(where) $(git rev-parse HEAD) $(git status --porcelain)"
+  save developer
+  assert_eq_ctx "0 talos:saved-work state=unsupported why=submodule $before 0" "$RC $OUT $(where) $(git rev-parse HEAD) $(git status --porcelain) $(refs)" "AC37 $1" "$(cat "$SANDBOX/err")"
+}
+sub sub-still --init; unsupported "a checked-out submodule that did not change"
+sub sub-edited --init; echo n > lib/new; echo e >> f; unsupported "a new file inside a submodule"
+sub sub-moved --init; (cd lib || exit 1; echo 2 > a; git commit -qam 2); git commit -qam bump; unsupported "a committed submodule bump"
+new nested; git checkout -q "$BR"; repo nest; echo e >> f; unsupported "a nested repository"
+new kept-sub; git checkout -q "$BR"; echo e >> f; save developer; cd "$P/l2" || exit 1; repo nest
+before="$(where) $(git rev-parse HEAD) $(git status --porcelain)"; restore developer
+assert_eq "0 $before 1" "$RC $(where) $(git rev-parse HEAD) $(git status --porcelain) $(refs)" "AC37 restore: the checkout is untouched, the ref stays"
+assert_contains "$OUT" "talos:saved-work state=kept why=submodule ref=refs/talos/wip/9/developer commit=" "AC37 restore: the answer names the reason and the ref"
+sub sub-off; echo 'nest/' >> "$(git rev-parse --git-path info/exclude)"; repo nest; echo e >> f
+save developer; assert_contains "$OUT" "state=saved" "AC37 a submodule that is not checked out, an ignored repository: saved"
+restore developer; assert_contains "$OUT" "state=restored" "AC37 and restored"
 
 # ── Before the issue's branch is made ────────────────────────────────────────
 # early <label> <shell>: work on no issue branch is saved and comes back.
