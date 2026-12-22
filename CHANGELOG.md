@@ -3,6 +3,10 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(review): `TALOS_STAGE_RESULTS=1` lets the driver validate evidence, wait for parallel CI and post judgments. Repeated findings can stop a fix loop. Verified diffs can be shared without sharing verdicts.
+- feat(routing): `TALOS_RESOURCE_SLOTS` limits admission by available capacity; `TALOS_RISK_ORDER=high-first` breaks ties without relaxing checks.
+- feat(providers): `pipeline-vcs.sh capabilities` reports compatibility before writes. Hosted reviews can use local SHA-bound CI evidence.
+- feat(events): compare matched decisions with `pipeline-events.sh effectiveness`. Usage import skips previously accounted transcripts after attribution.
 - fix(queue): refuse a branch sync that would publish a different tree from the tested candidate.
 - fix(review): inline reviews now carry per-attempt receipts. Stale waivers and disabled roles in saved state no longer authorize decisions.
 - feat(runners): send prompts on stdin except for bounded Antigravity text mode. Resolve fallback context independently. Set `TALOS_BUDGET_STRICT=1` to stop before another dispatch when usage is missing or exhausted.

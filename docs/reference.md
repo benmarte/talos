@@ -1481,6 +1481,8 @@ Every VCS call goes through [`scripts/pipeline-vcs.sh`](../scripts/pipeline-vcs.
 
 ### Providers and prerequisites
 
+`bash scripts/pipeline-vcs.sh capabilities` reports the configured source, host, issue tracker, review, CI, runner, model selection mode and supported operations as JSON without logging in. Exit 2 means the selection is incompatible; exit 0 is not an authentication test. `vcs.source` supports `git`. `vcs.tracker` and `vcs.review` default to `vcs.provider`; `vcs.ci` defaults to review. GitHub CLI and API transports can differ. Unrelated tracker and review hosts cannot safely share issue numbers. Hosted review can use `vcs.ci: file` with nonempty `merge.required_checks` and SHA-bound `<git-common-dir>/talos-checks/<sha>.tsv` evidence, not hosted reruns or cancellation.
+
 | `vcs.provider` | Needs | Auth and setup |
 |---|---|---|
 | `github` (default) | `gh`, or no CLI | `gh auth login`, or export `GITHUB_TOKEN` / `GH_TOKEN` |
@@ -1856,6 +1858,8 @@ Under `talos.sh run` the developer, QA, reviewer and security run in the driver'
 - `pipeline-worktree.sh status` prints worktree, dirty and branch counts and the size of `.talos/worktrees` (plus any legacy `.claude/worktrees` still being reclaimed). `list` adds `pipeline-worktree: WARNING: <N> stale worktrees exceed threshold <T>` when more than `execution.worktree_warn_threshold` are stale; the run summary relays it. The threshold changes the warning only.
 
 ### Parallel runs and locking
+
+`TALOS_RESOURCE_SLOTS='{"provider":2,"inference":1,"cpu":1,"memory":1,"ci":0}'` supplies free issue slots after current load. Omitted resources are unrestricted. A zero can return `action=wait reason=cap hint=resource:ci` without a lease; invalid input stops with `state-unavailable`. Supply a fresh snapshot on each invocation. It does not reserve capacity across processes or prevent the initial collection reads. `TALOS_RISK_ORDER=high-first` promotes migrations and `pipeline.risk_areas` matches only among otherwise tied ready issues, never removing required reviews. To inspect reasons offline from saved state where possible, pass `--explain true` to the `pipeline-next.py` routing command; issue routing can still require provider reads.
 
 `issues.max_parallel` caps the issues being worked on at once: `talos.sh next` counts the leases other runs hold, and nothing else (a parked PR and its issue do not count, #1166), and answers `action=wait reason=cap held=<n,...>` at the cap, naming the leased issues, ascending. While a profile that sets `agents.profiles.<name>.max_parallel` (#1316) is active, the effective cap is the smaller of the resolved value and that profile's cap — a ceiling only, never a floor; see [Profiles](#profiles). The value is honoured as given (default 1; `4` holds up to four issues at once, the third leased issue still leaves room for a fourth and the fourth lease answers `wait reason=cap`). Without `--issue`, and while the leases are below the cap, `next` passes over open PRs whose issue another run holds a lease on (they still count toward the cap) and takes the next PR, else the issue side; it then answers `wait reason=lease` only when every PR candidate is leased and the issue side has nothing to dispatch, with the lowest leased PR's `retry_after_s` (a leased PR whose own stage is a wait answers that wait, except at stage `ready`: the draft order would start from its draft wait, so a leased PR there answers `wait reason=lease`, #1158). A leased ready issue is passed over for a free one too: it is routed only when no free candidate answers, and the answer is then `wait reason=lease`. A parked PR (blocked, `ci` or a handed-off `human-merge`, with no owner reply) is passed over the same way (#1129, #1166); when the lowest passed-over PR is a parked one the fallback answer is its own wait (`reason=blocked`, `ci` or `human-merge`). Once the leases fill the cap no PR is passed over: if another run leases the lowest PR's issue the answer is `wait reason=lease`; if not, a dispatch or merge of that PR is `wait reason=cap`, and so is its draft wait at stage `ready` (the draft order would lease the issue and go on to QA), so no further issue's PR stage starts; the `ci`, `human-merge` and `blocked` waits keep their answer (a `human-merge` wait that a changed spec would turn into a developer or QA dispatch is `wait reason=cap`). Under `execution.isolation: branch` a value above 1 is refused.
 
@@ -2793,6 +2797,12 @@ bash scripts/pipeline-hooks.sh finding_outcome <role> <issue> --pr N --prev-file
 
 Output is oldest first, tab-separated (`ts`, `event`, `role`, `issue`, `pr`, `verdict`, `summary`) or JSON lines. Malformed lines are skipped.
 
+#### Driver-owned review results
+
+`TALOS_STAGE_RESULTS=1` opts first-pass QA, reviewer, security and adversarial stages into a read-only judgment protocol. The runner returns a single JSON object with `version: 1`, `role`, `dispatch`, `head`, a role-specific `verdict`, one-line `summary` and nonempty `evidence` list. The prompt supplies the identifiers. Invalid responses never fall back to prose. The adapter refuses writes from the judgment runner; this is not a sandbox for arbitrary commands.
+
+The driver waits for parallel CI after local QA, rechecks the reviewed inputs and posts the verdict. A pending check cannot grant approval. Only the current invocation can retain its local result. Set `TALOS_VERIFY_ENV_ID` to a stable toolchain or deployment identifier in addition to the platform fingerprint. Events record base revision, spec key, policy and environment digests, and the decision separately from process success. Identical findings at different heads under the same conditions stop a fix loop. Reviewer and security prompts can share a verified, size-bounded provider diff during one run. Specs and judgments are never cached.
+
 #### Replay a recorded run
 
 ```bash
@@ -2801,6 +2811,8 @@ bash scripts/pipeline-events.sh replay --file events.jsonl --run-id run-21 --dis
 ```
 
 Replay reads the supplied snapshot offline. It separates process execution from the stage decision, lists missing evidence and shows recorded tokens for retries and CI waits. A repeated issue/role pair is not proof of waste. `?` or JSON `null` means unknown. Unjoined events and conflicts are reported separately. Supply both IDs if a dispatch ID occurs in more than one run. Replay does not re-evaluate policy, contact providers or repeat writes.
+
+`bash scripts/pipeline-events.sh effectiveness --file events.jsonl --json` compares recorded gate decisions for matching inputs. Supply `--commits commits.json` and `--regresses regresses.json` from the same repository's saved `list-default-commits` and `list-regresses` outputs to include regression signals. A citation, repeated block or revert is not a confirmed defect. Unsupported counts remain unknown.
 
 #### Where runs lose time
 

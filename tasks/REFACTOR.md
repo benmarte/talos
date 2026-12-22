@@ -14,18 +14,18 @@ Keep the working CLI, deterministic driver, installed layouts, provider behavior
 
 ## Delivery board
 
-**9 of 26 acceptance items closed. Not release-ready.** This counts checks, not effort. Ten engineering branches are integrated. No live-provider acceptance, matched workload benchmark or release qualification has run.
+**13 of 26 acceptance items closed. Not release-ready.** Fourteen engineering branches are integrated. This counts checks, not effort. The 6–10 week planning range still includes live providers, matched workloads and release qualification. New policies are opt-in, not assumed safe to enable everywhere.
 
 **Main drift:** [#1683](https://github.com/benmarte/talos/pull/1683) merged on main outside the program at `72aec2e20c` after the branch point. Do not reset main. The quota/retry change overlaps the runner, worktree, VCS and driver. Keep the original comparison baseline.
 
 **Next branches** (start each at the then-current integration tip):
 
-1. `refactor/13-quota-reconciliation` (F3/A4): reconcile #1683 on a child. Exercise wait/retry, checkpoint and resume, provider quota after writes, and clean worktree recovery together. Never retry a write just because the quota reset.
-2. `refactor/14-landing-recovery` (A5): serialize the final write or require a provider condition. Race an issue-only label edit, terminate after a successful merge, and restore bookkeeping exactly once.
-3. `refactor/15-ci-selection` (B4) and `refactor/16-runtime-reads` (D1–D3): measure the same selection, tree, API and usage-import workloads before and after. Retain release coverage.
-4. `refactor/17-stage-receipts` (E1–E2): version and validate outputs before the driver owns writes. Bind reusable QA evidence to all inputs before eliminating repeat QA work (D4–D5).
-5. `refactor/18-capabilities` (C3–C4): prove mixed-provider operation and reject unsupported combinations before the first write. Then fault-inject the adapter traces (E3).
-6. `refactor/19-scheduling` (E4–E5): measure repeat costs, simulate risk routes and resource admission without relaxing checks. Schedule release qualification (F1–F3) only after those results are reviewed.
+1. `refactor/18-quota-reconciliation` (F3/A4): reconcile #1683 on a child. Exercise wait/retry, checkpoint and resume, quota after writes and clean worktree recovery together.
+2. `refactor/19-landing-recovery` (A5): serialize the final write or require a provider condition. Race an issue-only label edit, terminate after a successful merge and restore bookkeeping exactly once.
+3. `refactor/20-ci-selection` (B4) and `refactor/21-runtime-reads` (D1–D2, D5): measure equivalent selection, tree, API and rendered context workloads before and after. Retain full release coverage.
+4. `refactor/22-receipt-coverage` (E1–E2): broaden the opt-in judgment protocol beyond first-shape PR judgments; qualify interrupted writes and incomplete side-effect records.
+5. `refactor/23-portability` (C3–C4): qualify the live provider and harness matrix; retain explicit refusals for unrelated issue namespaces and unsupported source controls.
+6. `refactor/24-matched-workloads` (E5, F1–F3): compare actual throughput and confirmed findings before changing any defaults. Rehearse recovery and rollback before requesting release approval.
 
 Work in dependency order within each row. Independent rows can proceed concurrently. Codes stay stable as branches close.
 
@@ -55,16 +55,16 @@ Work in dependency order within each row. Independent rows can proceed concurren
 
 - [ ] D1. Remove dead shell state and unreachable alternatives, consolidate duplicate freshness and marker parsing. Preserve public and dynamic dispatch contracts.
 - [ ] D2. Batch tree comparisons per revision pair; share role resolution and provider reads per snapshot. Check dispatch capacity before overlap analysis. Give observers one owner. Measure subprocess and provider counts.
-- [ ] D3. Use one dashboard event snapshot; incrementally import appended usage. Check rotations, truncation, concurrent writers and idle refresh.
-- [ ] D4. Treat CI pending as a wait, not a quality failure. Retain independently attested QA evidence only while head, base, spec, policy, environment and relevant inputs match. No model dispatch just to poll CI.
+- [x] D3. Use one dashboard event snapshot; incrementally import appended usage. Check rotations, truncation, concurrent writers and idle refresh.
+- [x] D4. Treat CI pending as a wait, not a quality failure. Retain independently attested QA evidence only while head, base, spec, policy, environment and relevant inputs match. No model dispatch just to poll CI.
 - [ ] D5. Build bounded impact evidence once. Supply stage-specific deltas and on-demand detail, measure rendered context and tool output. Never reuse a judgment as independent evidence.
 
 ### E · Deterministic engine and diagnostics
 
 - [ ] E1. Version stage results; validate roles, verdicts, evidence and immutable inputs. Move comments, labels and approval writes into the driver, idempotent across interruption.
 - [ ] E2. Record immutable run, attempt, issue, PR, head, base, spec and policy identity with verdict, duration, usage and side effects. Separate process success from acceptance. Redact secrets.
-- [ ] E3. Explain and replay saved decisions offline without writes. Add capability reports and fault-injected adapter traces that reproduce stale reads, missing evidence and write interruptions.
-- [ ] E4. Budget the full issue. Detect non-convergence, bound retries and offer actionable escalation. Schedule against provider, inference, CPU, memory, CI and overlapping files, not just lane counts.
+- [x] E3. Explain and replay saved decisions offline without writes. Add capability reports and fault-injected adapter traces that reproduce stale reads, missing evidence and write interruptions.
+- [x] E4. Budget the full issue. Detect non-convergence, bound retries and offer actionable escalation. Schedule against provider, inference, CPU, memory, CI and overlapping files, not just lane counts.
 - [ ] E5. Pilot content-addressed evidence reuse and deterministic risk routing. Compare unique confirmed defects per role, escaped defects, retries and cost on matched tasks before relaxing any optional checks. Mandatory protections remain mandatory.
 
 ### F · Release qualification
@@ -92,6 +92,11 @@ Work in dependency order within each row. Independent rows can proceed concurren
 | D4, E2 | `7a4260b9` — `stage-start`, `hooks-post-stage`, `run-end-event`, `retro-report` and pending-CI fixtures passed. Events carry dispatch identity and pending waits no longer count as failed reviews. Evidence reuse and full input identity are open. | Partial |
 | D3 | `3fac2059` — event snapshot, live update, midnight and router golden passed. Two concurrent Fleet draws, three projects sharing one 512-row log: cold 1 open / 512 rows parsed, unchanged 0 / 0, append 1 / 1. Growth still reads the prefix to verify it. Usage import is separate. | Partial |
 | E2, E3 | `0a87af7b` — replay, log, spend report and shared reader passed. Replay separates runner success, verdicts and gaps in a snapshot. It does not reconstruct unrecorded inputs or re-run live policy. | Partial |
-| C4, E4 | `bc913b3d` — runner conformance, profiles, fallback, API credits, usage (197), strict budget (111), review findings, prompt, driver fix rounds and pending CI passed. Five stdin adapters carried 200 KiB tasks; Antigravity is argument-limited. Strict mode checks before dispatch, not mid-inference. Live harness behavior, retry caps and scheduling remain open. | Partial |
+| C4, E4 | `bc913b3d` — runner conformance, profiles, fallback, API credits, usage (197), strict budget (111), review findings, prompt, driver fix rounds and pending CI passed. Five stdin adapters carried 200 KiB tasks; Antigravity is argument-limited. Strict mode checks before dispatch, not mid-inference. Live harness behavior remains open. | Partial |
+| D3 | `5aa46510` — import-usage (70). Eight 65-row transcripts, 128 events: idle transcript parses 1,032 → 16; one new agent 1,161 → 145. One immutable usage row per completed agent; no retroactive corrections. | Closed |
+| D4, E1–E2 | `070f1025` — structured result and hook fixtures passed. Parallel green CI uses one QA dispatch instead of two on the pending case; red CI routes to a fix; pending stops without a stamp. Tested head, spec and policy drift, invalid outputs and interrupted finding writes. | D4 closed for opt-in driver; E1–E2 partial |
+| C3, E3 | `c7bceda1`, `0a87af7b` — 88 capability assertions, parity, cancellation, auth, interrupted writes, stale reads and offline replay passed. Git is still required; incompatible issue namespaces are refused. | E3 closed for recorded decisions; C3 partial |
+| E4, E5 | `eec03f1e`, `070f1025`, `bc913b3d` — risk/overlap, capacity, leases, strict spend and repeated findings across different revisions passed. Supplied slots are snapshots, not atomic reservations. `2043f410` adds matched-input reporting, not live defect attribution. | E4 closed for opt-in admission; E5 partial |
+| D5, E5 | `a8368590`, `ab5bc5b1` — 41 diff-cache checks plus prompt and GitHub transport parity. A warm hit reads PR metadata, not a second patch. Tampered, oversized or unverified data never becomes reusable evidence. | Partial |
 
 The audit's seven-day window recorded 90.49M non-cache-read tokens, 55.1% on repeated issue/role pairs, and 31 CI-pending verdicts among 67 QA failures. These are historical observations, not estimates of recoverable waste. Re-estimate after A–C using measured throughput. No calendar estimate overrides a release gate.
