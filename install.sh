@@ -5,7 +5,10 @@
 #   bash install.sh --global [--keep-marketplace]
 #   Writes scripts, agents, templates and the playbooks (skills/<command>/SKILL.md,
 #   one per entry of TALOS_COMMANDS in scripts/pipeline-contract.sh, each with its
-#   refs/*.md read on demand) to ~/.talos/ (the playbooks to ~/.talos/skills/). When the Claude adapter runs (see
+#   refs/*.md read on demand) to ~/.talos/ (the playbooks to ~/.talos/skills/).
+#   Scripts are every scripts/*.sh and *.py, plus every *.sh and *.py at any
+#   depth under scripts/lib/ (kept at the same relative path, not made
+#   executable: they are sourced or imported). When the Claude adapter runs (see
 #   --harness below) it also copies the role profiles to ~/.claude/agents/, so
 #   Claude Code's native subagent discovery finds the current profiles instead
 #   of a stale plugin copy (#1616: each copy ends with the line
@@ -52,8 +55,8 @@
 #   @playwright/mcp version pinned in templates/mcp/playwright.json, for repos
 #   that set qa.browser: playwright; off by default, a failure is a notice.
 #   Stale files (#579): each run writes ~/.talos/.install-manifest, one path per
-#   line relative to ~/.talos, for every file it ships under scripts/,
-#   templates/, skills/<command>/refs/ and buzz-plugin/ (the Buzz plugin, #902:
+#   line relative to ~/.talos, for every file it ships under scripts/ (lib/
+#   included), templates/, skills/<command>/refs/ and buzz-plugin/ (the Buzz plugin, #902:
 #   buzz-plugin/*.js and manifest.template.json from the source, written with
 #   __TALOS_HOME__ replaced by the absolute TALOS_HOME; the template becomes
 #   manifest.json; --global only, a per-repo install never copies it). The next
@@ -1194,6 +1197,16 @@ if [ "$GLOBAL" = "true" ]; then
     install_file "$script_src" "$TALOS_HOME_DIR/scripts/$(basename "$script_src")"
     ship "scripts/$(basename "$script_src")"
   done
+  # scripts/lib/ (#1665): every *.sh and *.py at any depth, at the same relative
+  # path. No chmod: a lib file is sourced or imported, not run.
+  if [ -d "$SRC/scripts/lib" ]; then
+    while IFS= read -r -d '' script_src; do
+      [ -f "$script_src" ] || continue
+      script="${script_src#"$SRC"/}"
+      install_file "$script_src" "$TALOS_HOME_DIR/$script"
+      ship "$script"
+    done < <(find "$SRC/scripts/lib" \( -name '*.sh' -o -name '*.py' \) -print0)
+  fi
   # An installed dashboard unit (talos.sh ui --install-service, #1586) restarts
   # onto the scripts just copied; skipped while ui.stopped exists, and a unit is
   # never installed here.
