@@ -5,7 +5,7 @@
 # `talos:design` comment on the issue. Offline: the az, glab, gh and curl stubs.
 #   AC1 github: both files are committed, one comment with the marker, the PNG
 #       inline and the HTML as a link
-#   AC2 a second attach-design edits that comment and keeps the earlier files
+#   AC2 a second attach-design edits that comment; its files replace the earlier ones (#1661)
 #   AC3 a symlink or a missing file exits 1 before any provider call; file exits 2
 #   AC6 renders-mermaid: 0 on github, github-api, gitlab; 1 on azure and file
 #   AC7 azure: one work-item comment with the marker and the PNG as an image
@@ -91,9 +91,8 @@ for LEG in gh curl; do
   assert_eq "1" "$(awk -F'\t' '$4=="PATCH"' "$CURL_LOG" | wc -l | tr -d ' ')" "AC2 [$LEG] the existing comment is PATCHed"
   assert_eq "0" "$(awk -F'\t' '$4=="POST" && $1 ~ /\/comments$/' "$CURL_LOG" | wc -l | tr -d ' ')" "AC2 [$LEG] no second comment is POSTed"
   assert_contains "$body" "![b.png]($RAW/b.png?raw=true)" "AC2 [$LEG] the new PNG is listed"
-  assert_contains "$body" "![a.png]($RAW/a.png?raw=true)" "AC2 [$LEG] the earlier PNG stays listed"
-  assert_contains "$body" "[mock.html]($RAW/mock.html?raw=true)" "AC2 [$LEG] the earlier mock stays listed"
-  assert_eq "1" "$(printf '%s' "$body" | grep -o 'a\.png?raw' | wc -l | tr -d ' ')" "AC2 [$LEG] an earlier file is listed once"
+  assert_not_contains "$body" "a.png?raw" "AC2 [$LEG] the call replaced the earlier PNG (#1661)"
+  assert_not_contains "$body" "mock.html?raw" "AC2 [$LEG] the call replaced the earlier mock"
 done
 
 # ── gitlab: one commit, one note on the ISSUE, edited by the next round ──────
@@ -115,7 +114,7 @@ bash "$VCS" attach-design 7 "$EV/b.png" >/dev/null 2>"$SANDBOX/err"; rc=$?
 assert_eq "0" "$rc" "AC2 gitlab: a second attach-design exits 0"
 assert_eq "0" "$(count_log "$GH_LOG" "^GLAB api --method POST $GL_NOTES")" "AC2 gitlab: no second note is posted"
 assert_eq "1" "$(count_log "$GH_LOG" "^GLAB api --method PUT $GL_NOTES/")" "AC2 gitlab: the design note is edited"
-assert_contains "$(grep '^GLAB BODY: ' "$GH_LOG" | tail -n 1)" 'issue-7/design/a.png' "AC2 gitlab: the edited note keeps the earlier picture"
+assert_not_contains "$(grep '^GLAB BODY: ' "$GH_LOG" | tail -n 1)" 'issue-7/design/a.png' "AC2 gitlab: the edited note holds this call's files only"
 
 # ── AC3: refused before any provider call ────────────────────────────────────
 no_calls() {  # <label> <args...>: exit 1, and not one request or CLI call
@@ -194,7 +193,7 @@ assert_eq "1" "$(count_log "$GH_LOG" '^AZ ARGS: \[rest\] \[--method\] \[patch\].
 C="$(cat "$STUB_AZURE_STATE_DIR/wi_posts")"
 assert_eq "1" "$(printf '%s\n' "$C" | grep -c .)" "AC7 azure: the work item still has one design comment"
 assert_contains "$C" 'a.png' "AC7 azure: the edited comment lists the new picture"
-assert_contains "$C" 'flow-1.png' "AC7 azure: the edited comment keeps the first picture"
+assert_not_contains "$C" 'flow-1.png' "AC7 azure: the edited comment holds this call's files only"
 
 # ── AC8: design-write ────────────────────────────────────────────────────────
 cd "$SANDBOX" || exit 1

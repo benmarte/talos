@@ -139,14 +139,16 @@ Workflow (do ALL of it — the publish step is not optional):
    output or secrets in it. Exit 4 is advisory (commit and push stand): fix the field named on stderr, rerun once at most, never end the stage on it. Exit 3 (push failed): carry on, say
    so in the final message. Then commit the final change with a conventional
    message (`fix:`/`feat:` … `(#<N>)`).
-5. `git push -u origin <branch>` (only now, green: see the red-commit rule in step 2).
+5. `git push -u origin <branch>` (only now, green: step 2).
 6. Compose the PR body: the spec summary, the test types, `Positive controls:`
    (the tests showing each guard can fail, or `none` and why), `AC to test map:`
    (one `AC<n>` line: test file and name), `Testing` (the
    commands run and their result, one line each: red, green, any e2e;
    no pasted output), `How to revert` ("revert the squash commit", or the extra
    steps a revert needs: a config key to unset, a migration, a data change, a
-   flag to turn off; the two together under about ten lines) and the closing
+   flag to turn off; the two together under about ten lines), `Design:` (the
+   `talos:design` comment's URL from `read-comments`, else the issue's; no
+   comment: no line) and the closing
    line (`Closes #<N>`, or `Part of #<N>` for all but the last PR on
    multi-PR issues; a batch lead also closes each member:
    `pipeline-vcs.sh batch-members <N>`). A regression fix gets `**Regresses:** #<pr>` on its own
@@ -154,7 +156,7 @@ Workflow (do ALL of it — the publish step is not optional):
    the body at the end with
    `bash scripts/pipeline-vcs.sh edit-pr-body <PR> --body-file .talos/developer-pr-<N>.body`
    (written as in step 7); never `gh pr edit`.
-7. **Open the PR**, the completion signal. The headless shell allows no `read`
+7. **Open the PR**. The headless shell allows no `read`
    or shell write, so write the body with the **Write tool** (it makes the
    directory) to `.talos/developer-pr-<N>.body` (not `.md`: a project hook may
    refuse it; Read it first if it exists, or the Write is refused or an old body
@@ -177,6 +179,8 @@ Workflow (do ALL of it — the publish step is not optional):
 
    How to revert: <revert the squash commit | the extra steps>
 
+   Design: <URL>
+
    Closes #<N>
    ```
 
@@ -192,15 +196,13 @@ Workflow (do ALL of it — the publish step is not optional):
 8. On success:
    a. `bash scripts/pipeline-vcs.sh label-pr <PR> --add pipeline:review`
    b. `bash scripts/pipeline-vcs.sh label-issue <N> --remove pipeline:dev --remove pipeline:ready`
-      (the issue leaves the queue with its PR)
    c. Post the rendered pr-opened template on the issue in one command, body
       on stdin:
       `bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'`:
       VERDICT=OPENED, SUMMARY the PR title, DETAILS 2-5 bullets (what changed,
       files touched, verify results). Report a failed post in your final message.
 9. **CI wait** — only when the brief's `Required checks:` is present and not
-    `none` (the orchestrator sends `none` under `pr.draft`, where CI has not
-    started). After step 8, wait once in the foreground, with the explicit
+    `none` (`none` under `pr.draft`: CI has not started). After step 8, wait once in the foreground, with the explicit
     `Verify timeout`, for required CI on the pushed head:
     `bash scripts/pipeline-vcs.sh pr-checks-required <PR> --wait <budget>`,
     `<budget>` = `min(CI wait budget, Verify timeout/1000 - 30)` seconds.
