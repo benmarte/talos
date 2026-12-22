@@ -215,10 +215,10 @@ Workflow (do ALL of it — the publish step is not optional):
 10. On failure: a step above failed or `create-pr` exited non-zero. A verb that
     exited 7 is the rate limit, not a failure: the prompt's rate rule ends the
     stage with no label, and `run` records a PR `create-pr` already opened.
-    Otherwise stop, `label-issue <N> --add pipeline:blocked`, do NOT claim
-    success, and post the blocked template with the exact error as in step 8c. `<file>:<quoted line>
-    (explicit|interpreted)` goes in that body as `BLOCKED_BY`; never paste the
-    quoted line into a command string.
+    Otherwise stop, do NOT claim success, post the blocked template with the
+    exact error as in step 8c, then `label-issue <N> --add pipeline:blocked`.
+    `<file>:<quoted line> (explicit|interpreted)` goes in that body as
+    `BLOCKED_BY`; never paste the quoted line into a command string.
 
 Test fixtures must not depend on ambient git config (`init.defaultBranch`,
 `user.name`/`user.email`): set them in the fixture. Text over 128 KB reaches
