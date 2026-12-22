@@ -31,6 +31,7 @@ from urllib.parse import quote
 
 import talos_events
 import talos_ui
+import talos_ui_probe
 from talos_judge import (Judge, PASS_VERDICTS, PR_GATES, in_week, is_blocked, is_verdict, parse_stage_timeouts, parse_ts, read_events,
                          read_json, read_snapshot)
 
@@ -181,9 +182,13 @@ def events_log(state, show):
     common dir `state` sits in, which it may not leave. With no `--show` answer
     it is the default."""
     path = (show.get("events.path") or ("talos/events.jsonl",))[0]
-    if not path or os.path.isabs(path):
-        return path
-    return "" if os.path.normpath(path).split(os.sep)[0] == os.pardir else os.path.join(os.path.dirname(state), path)
+    if path and not os.path.isabs(path):
+        path = "" if os.path.normpath(path).split(os.sep)[0] == os.pardir else os.path.join(os.path.dirname(state), path)
+    # The config's own path is asked each time it is resolved, never remembered:
+    # a config pointed elsewhere brings the project back (#1705).
+    if show and path and not talos_ui_probe.answers(path):
+        raise talos_ui_probe.Silent(path)
+    return path
 
 
 def titles_dir():
@@ -199,7 +204,7 @@ def title_of(titles, slug, n):
     key = re.sub(r"[^A-Za-z0-9_-]", "_", slug or "cwd")
     path = os.path.join(titles, "%s.issue.%d" % (key, n))
     try:
-        if os.path.isfile(path) and not os.path.islink(path):
+        if talos_ui_probe.answers(path) and os.path.isfile(path) and not os.path.islink(path):
             with open(path, errors="replace") as f:
                 first = f.read(300).splitlines()[0] if os.path.getsize(path) else ""
             # A GitHub error body that an older reader cached is not a title (#886).
@@ -607,12 +612,19 @@ class Deck:
                 self.gone.append(slug)
 
         def read(one):
-            return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
-                           state=state if only else None, links=links, titles=titles,
-                           env=env_of(one[0]) if env_of else None, ask=ask)
+            try:
+                return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
+                               state=state if only else None, links=links, titles=titles,
+                               env=env_of(one[0]) if env_of else None, ask=ask)
+            except talos_ui_probe.Silent:
+                return one[0]
         # Each project waits on its own config and role lookups: side by side.
         with ThreadPoolExecutor(max_workers=8) as pool:
-            self.projects = list(pool.map(read, found))
+            answered = list(pool.map(read, found))
+        self.projects = [one for one in answered if not isinstance(one, str)]
+        for slug in (one for one in answered if isinstance(one, str)):
+            talos_ui_probe.mark(slug)  # in the request's own thread
+            self.silent |= {slug}
         self.all_events = [(p, e) for p in self.projects for e in p.events]
         self.all_events.sort(key=lambda pe: str(pe[1].get("ts") or ""))
 

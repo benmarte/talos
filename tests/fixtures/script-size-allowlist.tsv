@@ -6,3 +6,4 @@ scripts/pipeline-vcs.sh	17500
 scripts/pipeline-worktree.sh	2500
 scripts/talos-settings.py	2500
 scripts/talos.sh	14000
+scripts/talos_mission_control.py	2500

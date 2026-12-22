@@ -125,6 +125,9 @@ for route in / /project/acme/widget; do
   assert_contains "$(cat "$PAGE")" "acme/widget: $SILENT" "AC1 $route names the project of that events.path"
 done
 printf '{}\n' > "$REPO/talos.pipeline.json" || exit 1
+: > "$PAGE"
+assert_eq "200" "$(get / "$PAGE")" "AC3 the start page answers once events.path points elsewhere"
+assert_not_contains "$(cat "$PAGE")" "$SILENT" "AC3 and the project returns, though the old path is still a pipe"
 
 # A folder to add that does not answer is refused, and holds no later write.
 ADD="$SANDBOX/fixture3"
@@ -263,8 +266,10 @@ assert_contains "$OUT" "verify page FAIL no-answer: restart the dashboard servic
 # Started in a linked worktree, the fleet still reads the main checkout.
 git -C "$REPO" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init || exit 1
 git -C "$REPO" worktree add -q "$SANDBOX/linked" -b linked || exit 1
-mkdir -p "$REPO/scorers/x" && mkfifo "$REPO/scorers/x/scorer.json" || exit 1
+# `talos.sh ui` reuses a running dashboard, so the first one goes first.
+kill "$SRV_PID" && wait "$SRV_PID" 2>/dev/null
 serve "$SANDBOX/linked"
+mkdir -p "$REPO/scorers/x" && mkfifo "$REPO/scorers/x/scorer.json" || exit 1
 : > "$PAGE"
 assert_eq "200" "$(get / "$PAGE")" "AC1 a dashboard of a linked worktree answers with a pipe in the main checkout"
 assert_contains "$(cat "$PAGE")" "acme/widget: $SILENT" "AC1 and names that project"

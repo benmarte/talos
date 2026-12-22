@@ -35,6 +35,7 @@ from talos_settings_save import Refused, bad
 HERE = os.path.dirname(os.path.abspath(__file__))
 RECENT = 5
 MAP_TIMEOUT_S = 60
+GIT_TIMEOUT_S = 10  # a local git read: a POST holds the save lock while it runs (#1705)
 # A card whose state was last read longer ago than this is Stale (#1239).
 STALE_DAYS = 7
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -53,8 +54,8 @@ def esc(value):
 def git(directory, *args):
     try:
         done = subprocess.run(["git", "-C", directory] + list(args), stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-    except OSError:
+                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
         return ""
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 
@@ -401,15 +402,16 @@ def unlinked(global_path, entries):
     """The <TALOS_HOME>/*.pipeline.json files that are no entry's config."""
     home = os.path.dirname(global_path)
     silent = talos_ui_probe.silent()
-    taken = {os.path.realpath(text(e, "config")) for slug, e in entries.items()
-             if text(e, "config") and slug not in silent}
+    # A silent project's file stays its own, by its name alone: nothing resolves it.
+    taken = {os.path.abspath(text(e, "config")) if slug in silent else os.path.realpath(text(e, "config"))
+             for slug, e in entries.items() if text(e, "config")}
     try:
         names = sorted(os.listdir(home))
     except OSError:
         return []
     paths = [os.path.join(home, n) for n in names if n.endswith(".pipeline.json")
              and not n.startswith(".") and n != os.path.basename(global_path)]
-    return [p for p in paths if os.path.isfile(p) and os.path.realpath(p) not in taken]
+    return [p for p in paths if os.path.isfile(p) and not taken & {os.path.abspath(p), os.path.realpath(p)}]
 
 
 def unlinked_html(scope, global_path, entries):
@@ -701,6 +703,12 @@ def request_field(raw, name):
     return value
 
 
+def refuse_silent(slug):
+    """A write to a project whose files did not answer says that, not "unknown"."""
+    if slug in talos_ui_probe.silent():
+        talos_settings_save.refuse(409, "no-answer", "%s: its files did not answer" % slug)
+
+
 def save_target(scope, global_path, raw):
     """The project a save writes: the body's "project", else the server's own."""
     try:
@@ -711,6 +719,8 @@ def save_target(scope, global_path, raw):
         if not scope.server_project:
             return None
         slug = scope.server_project.slug
+    if isinstance(slug, str):
+        refuse_silent(slug)
     project = resolve(scope, registry(global_path)[0], slug) if isinstance(slug, str) else None
     if project is None:
         talos_settings_save.refuse(409, "unknown-project", "that project is not in the list, reload")
@@ -718,7 +728,11 @@ def save_target(scope, global_path, raw):
 
 
 def post_add(scope, global_path, raw):
-    slug = add(global_path, request_field(raw, "path"))
+    path = request_field(raw, "path")
+    # Asked before anything touches it: this request holds the save lock.
+    if os.path.isabs(path) and talos_ui_probe.projects({path: (path, [])}):
+        bad("that folder did not answer")
+    slug = add(global_path, path)
     return {"ok": True, "slug": slug, "url": url_of(slug)}
 
 
@@ -741,6 +755,7 @@ def post_profile(scope, global_path, raw):
         talos_settings_save.refuse(400, "bad-request", "not a form request")
     slug = (form.get("project") or [""])[0]
     name = (form.get("profile") or [""])[0].strip()
+    refuse_silent(slug)
     project = resolve(scope, registry(global_path)[0], slug) if slug else None
     if project is None:
         talos_settings_save.refuse(409, "unknown-project", "that project is not in the list, reload")
@@ -753,6 +768,7 @@ def post_link(scope, global_path, raw):
     entries = readable(global_path)
     if path not in unlinked(global_path, entries):  # never an arbitrary path
         bad("not one of the files listed, reload")
+    refuse_silent(slug)
     if slug not in entries or not present(entries[slug]):
         bad("that project cannot be opened, reload")
     scope.links[slug] = path

@@ -5,16 +5,14 @@ that went away, a named pipe. So before a request reads a project, the files it
 reads are opened here on a daemon thread; a project with one that does not answer
 within LIMIT_S is left out of that request and named on the page. A blocked read
 keeps its one thread: later requests start no other while it is still blocked.
-Stdlib only.
+A path the config names (events.path) is asked where it is resolved, answers().
+Stdlib only, and nothing of Talos at import: the modules that read ask it.
 """
 
 import os
 import stat
 import threading
 import time
-
-import talos_mission_control
-import talos_ui_answers
 
 LIMIT_S = 3.0  # how long one file or folder may take to answer
 MAX_BLOCKED = 4  # threads one question may leave blocked, its path replaced each time
@@ -23,6 +21,11 @@ _lock = threading.Lock()
 _jobs = {}  # key: the job still going
 _replaced = {}  # key: older jobs, blocked on what is no longer at their path
 _request = threading.local()
+_serving = False  # begin() was called: this process is the server
+
+
+class Silent(OSError):
+    """A file a project's page needs did not answer."""
 
 
 def _identity(path):
@@ -80,34 +83,41 @@ class _Job:
         return True
 
 
-def _start(key, fn):
-    """The job that answers key: the one still going, else a new one."""
+def _going(key, fn):
+    """The job still going for key, else a new one."""
     with _lock:
         job = _jobs.get(key)
         if job is None:
             job = _jobs[key] = _Job(key, fn)
-            return job
-    if not job.blocked() or job.path is None:
         return job
-    # Another file at the path, or none, is worth asking again. Asked on a thread
-    # too: the stat of a volume that went away blocks like its open.
-    path = job.path
-    answered, now = call(("stat", path), lambda step: _identity(path))
-    if not answered or now == job.opened:
-        return job
-    with _lock:
-        if _jobs.get(key) is job:
-            held = [one for one in _replaced.get(key, ()) if not one.done.is_set()]
-            if len(held) < MAX_BLOCKED - 1:
-                _replaced[key] = held + [job]
-                _jobs[key] = _Job(key, fn)
-        return _jobs.get(key, job)
+
+
+def _start(asked):
+    """The job that answers each (key, fn) of asked."""
+    jobs = [_going(key, fn) for key, fn in asked]
+    # Another file at a blocked path, or none, is worth asking again. Asked on
+    # threads too (the stat of a volume that went away blocks like its open), and
+    # all before the first is waited for: together they cost one LIMIT_S.
+    looks = [(n, job, _going(("stat", job.path), lambda step, path=job.path: _identity(path)))
+             for n, job in enumerate(jobs) if job.blocked() and job.path is not None]
+    for n, job, look in looks:
+        if not look.answered() or look.value == job.opened:
+            continue
+        key, fn = asked[n]
+        with _lock:
+            if _jobs.get(key) is job:
+                held = [one for one in _replaced.get(key, ()) if not one.done.is_set()]
+                if len(held) < MAX_BLOCKED - 1:
+                    _replaced[key] = held + [job]
+                    _jobs[key] = _Job(key, fn)
+            jobs[n] = _jobs.get(key, job)
+    return jobs
 
 
 def call(key, fn):
     """(True, fn(step)), or (False, None) when it did not answer in LIMIT_S.
     Callers that ask the same key at once share one thread."""
-    job = _start(key, fn)
+    job = _start([(key, fn)])[0]
     if not job.answered():
         return False, None
     if job.error:
@@ -133,6 +143,10 @@ def _tree(step, folder):
 
 def _checkout(step, root, files):
     """What a page reads of the checkout at root, besides files."""
+    # imported here: both of these read files, and so ask this module
+    import talos_mission_control
+    import talos_ui_answers
+
     dotgit = os.path.join(root, ".git")
     for path in [root, dotgit, *files, *(os.path.join(root, name)
                                           for name in talos_ui_answers.CONFIG_NAMES + (".env",))]:
@@ -148,19 +162,27 @@ def _checkout(step, root, files):
     step(os.path.join(gitdir, "HEAD"))
     state = talos_mission_control.git_state_dir(root)
     for path in (os.path.join(os.path.dirname(os.path.dirname(state)), ".talos", "providers.json"),
-                 os.path.join(state, "events.jsonl"), os.path.join(state, "state.json")):
+                 os.path.join(state, "events.jsonl"), os.path.join(state, "state.json"),
+                 os.path.join(os.path.dirname(state), "config")):
         step(path)
     for folder in (os.path.join(state, "lanes"), os.path.join(state, "observers"), os.path.join(root, "scorers")):
         _tree(step, folder)
 
 
 def projects(wanted):
-    """The slugs of wanted, {slug: (root, [files])}, whose files did not answer.
+    """The keys of wanted, {key: (root, [files])}, whose files did not answer.
     Asked side by side: several of them cost one LIMIT_S, not one each."""
-    jobs = {slug: _start(("checkout", root, tuple(files)),
-                         lambda step, root=root, files=files: _checkout(step, root, files))
-            for slug, (root, files) in wanted.items() if root}
-    return frozenset(slug for slug, job in jobs.items() if not job.answered())
+    keys = [key for key, (root, _) in wanted.items() if root]
+    jobs = _start([(("checkout", root, tuple(files)),
+                    lambda step, root=root, files=files: _checkout(step, root, files))
+                   for root, files in (wanted[key] for key in keys)])
+    return frozenset(key for key, job in zip(keys, jobs) if not job.answered())
+
+
+def answers(path):
+    """Whether the file or folder at path answers within LIMIT_S; always True
+    outside the server."""
+    return not _serving or call(("file", path), lambda step: step(path))[0]
 
 
 def files(paths):
@@ -168,13 +190,20 @@ def files(paths):
     def walk(step):
         for path in paths:
             step(path)
-    job = _start(("files",) + tuple(paths), walk)
+    job = _start([(("files",) + tuple(paths), walk)])[0]
     return None if job.answered() else job.path
 
 
 def begin(find):
     """This thread's next request: find() answers silent() once, when asked."""
+    global _serving
+    _serving = True
     _request.find, _request.found = find, None
+
+
+def mark(slug):
+    """A read of this request found slug silent after silent() was asked."""
+    _request.found = silent() | {slug}
 
 
 def silent():

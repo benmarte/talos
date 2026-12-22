@@ -1467,7 +1467,12 @@ class Config:
         flow, when, problem = list(talos_mission_control.DEFAULT_FLOW), {}, ""
         if root and os.path.isdir(root):
             flow, when, problem = talos_mission_control.flow_of(shown)
-        rec = talos_mission_control.records(root, shown) if root else {"events": [], "judge": None, "observer_last": {}}
+        rec = {"events": [], "judge": None, "observer_last": {}}
+        if root:
+            try:
+                rec = talos_mission_control.records(root, shown)
+            except talos_ui_probe.Silent:  # named on the page, like any silent project
+                talos_ui_probe.mark(slug)
 
         def value(key):
             found = shown.get(key)
@@ -1711,22 +1716,25 @@ EVENTS_LOGS = {}
 def own_files():
     """Talos's own files a page is built from, whichever project it shows."""
     home = os.path.dirname(global_config_path())
-    return [global_config_path(), os.path.join(home, ".env"), os.path.join(maps_dir(), "index.json")]
+    hermes = os.environ.get("TALOS_HERMES_ENV", os.path.join(os.path.expanduser("~"), ".hermes", ".env"))
+    return ([global_config_path()]
+            + [os.path.join(home, name) for name in talos_ui_answers.CONFIG_NAMES + (".env",)]
+            + [hermes, os.path.join(maps_dir(), "index.json")])
 
 
 def unanswered(scope):
     """The slugs of the projects whose files do not answer (#1705)."""
     entries = talos_settings_projects.registry(global_config_path())[0]
+    found = [talos_settings_projects.of_entry(slug, entry) for slug, entry in entries.items()]
+    # Both checkouts of the server's own project: started in a linked worktree,
+    # the fleet still reads the registered main one.
+    if scope.server_project:
+        found.append(scope.server_project)
     wanted = {}
-    for slug, entry in entries.items():
-        one = talos_settings_projects.of_entry(slug, entry)
-        wanted[slug] = (one.root, [one.path])
-    own = scope.server_project
-    if own:
-        wanted[own.slug] = (own.root, [own.path])
-    for slug, (root, files) in wanted.items():
-        files += [path for path in (scope.links.get(slug), EVENTS_LOGS.get(root)) if path]
-    return talos_ui_probe.projects(wanted)
+    for one in found:
+        files = wanted.setdefault((one.slug, one.root), (one.root, []))[1]
+        files += [path for path in (one.path, scope.links.get(one.slug)) if path and path not in files]
+    return frozenset(slug for slug, _ in talos_ui_probe.projects(wanted))
 
 
 def notices():
@@ -1764,10 +1772,13 @@ def live_stamp(scope, page):
         if not slugs:
             return None
     env_of, silent = environments(scope, entries), talos_ui_probe.silent()
-    return talos_ui_live.stamp(os.path.dirname(global_config_path()),
-                               [(slug, str(entries[slug].get("root") or ""), env_of(slug))
-                                for slug in slugs if slug not in silent],
-                               EVENTS_LOGS, HERE, (sorted(scope.links.items()), sorted(silent)))
+    projects = [(slug, str(entries[slug].get("root") or ""), env_of(slug))
+                for slug in slugs if slug not in silent]
+    # A log drawn from before may have stopped answering: even its stat would block.
+    logs = {root: EVENTS_LOGS[root] for _, root, _ in projects
+            if root in EVENTS_LOGS and talos_ui_probe.answers(EVENTS_LOGS[root])}
+    return talos_ui_live.stamp(os.path.dirname(global_config_path()), projects, logs, HERE,
+                               (sorted(scope.links.items()), sorted(silent)))
 
 
 def dashboard_page(scope, name):
@@ -1782,8 +1793,12 @@ def dashboard_page(scope, name):
     stamp = live_stamp(scope, "/map/" + urllib.parse.quote(name))
     env = environments(scope, entries)(slug)
     env["TALOS_PROFILE_RUNNER_OPTIONAL"] = "1"  # as `talos.sh map` draws it (#907)
-    text, projects = talos_settings_save.load_map().served_page(
-        slug, root, os.path.dirname(global_config_path()), env, ANSWERS.ask, stamp)
+    try:
+        text, projects = talos_settings_save.load_map().served_page(
+            slug, root, os.path.dirname(global_config_path()), env, ANSWERS.ask, stamp)
+    except talos_ui_probe.Silent:  # the saved page is shown, and says why
+        talos_ui_probe.mark(slug)
+        return None
     EVENTS_LOGS.update((one.root, one.log) for one in projects)
     return text
 
@@ -1816,6 +1831,16 @@ def render(scope, path, query):
     """The page for a path, or None for an unknown one."""
     entries = talos_settings_projects.registry(global_config_path())[0]
     own = scope.server_project
+    # A page of one project whose files did not answer says so, and shows no
+    # other layer's values in its place.
+    asked = None
+    if path.startswith("/project/"):
+        asked = urllib.parse.unquote(path[len("/project/"):])
+    elif path == "/json" and query.get("file") != ["global"] or (
+            path.startswith("/agent/") and path[len("/agent/"):] in ROLES and query.get("scope") != ["global"]):
+        asked = query["project"][0] if "project" in query else own and own.slug
+    if asked and asked in talos_ui_probe.silent():
+        return Config(scope.table, None).document("Talos settings", scope, "<main></main>", editable=False)
     if own:
         own = talos_settings_projects.resolve(scope, entries, own.slug)
     if path == "/":
@@ -1833,8 +1858,6 @@ def render(scope, path, query):
         project = talos_settings_projects.resolve(scope, entries, urllib.parse.unquote(path[len("/project/"):]))
         if project:
             return Config(scope.table, project).scope_page(scope, "/project/" + urllib.parse.quote(project.slug))
-        if urllib.parse.unquote(path[len("/project/"):]) in talos_ui_probe.silent():
-            return Config(scope.table, None).document("Talos settings", scope, "<main></main>", editable=False)
     if path.startswith("/agent/") and path[len("/agent/"):] in ROLES:
         project = own
         if query.get("scope") == ["global"]:
@@ -1964,7 +1987,8 @@ class Handler(BaseHTTPRequestHandler):
         this one says so and asks again by itself."""
         if path in ("/changed", "/picker", "/folders", "/save") or path in POSTS:
             return self.turn_away(503, "%s: did not answer\n" % name)
-        return self.reply(200, NO_ANSWER_PAGE % esc(name), "text/html")
+        # 503, not 200: `tunnel verify` asks for this page and must not read it as served.
+        return self.reply(503, NO_ANSWER_PAGE % esc(name), "text/html")
 
     def shut_down(self, page):
         """POST /shutdown (#1585): write ui.stopped, answer, then have the main
