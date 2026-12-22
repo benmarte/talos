@@ -189,6 +189,21 @@ assert_contains "$out_g" "base ref 'no-such-ref-xyz' not found" "G: prints a fai
 assert_contains "$out_g" "PASS  tests/test-r.sh" "G: falls back to running test-r.sh"
 assert_contains "$out_g" "PASS  tests/test-s.sh" "G: falls back to running test-s.sh"
 
+out="$(bash "$FDG/tests/run-tests.sh" --strict --changed no-such-ref-xyz --list 2>&1)"; rc=$?
+assert_exit_code 3 "$rc" "G: strict missing base selects nothing"
+assert_not_contains "$out" "test-r.sh" "G: strict missing base never lists the suite"
+
+# An unrelated root commit resolves, but the three-dot diff has no merge base.
+# A valid local edit must not make the incomplete discovery look successful.
+unrelated="$(git -C "$FDG" commit-tree 'HEAD^{tree}' -m unrelated)"
+printf '# changed\n' >> "$FDG/tests/test-r.sh"
+out="$(bash "$FDG/tests/run-tests.sh" --changed "$unrelated" --list 2>/dev/null)"; rc=$?
+assert_exit_code 0 "$rc" "G: failed diff falls back to the full suite"
+assert_eq $'test-r.sh\ntest-s.sh' "$out" "G: failed diff does not select only local edits"
+out="$(bash "$FDG/tests/run-tests.sh" --strict --changed "$unrelated" --list 2>&1)"; rc=$?
+assert_exit_code 3 "$rc" "G: strict failed diff discards incomplete discovery"
+assert_contains "$out" "no targeted tests selected" "G: strict failed diff reports no selection"
+
 # ── Test H: --for composes with --quiet (already exercised above) and -j ─────
 # Named mutation: ignore -j / drop the JOBS override once --for is active --
 # covered by re-running A's fixture with an explicit -j and confirming the
@@ -359,5 +374,15 @@ out_o="$(bash "$FDA/tests/run-tests.sh" --no-cache --for scripts/pipeline-worktr
 assert_exit_code 0 "$rc_o" "O: exits 0"
 assert_contains "$out_o" "SELECTED: test-worktree.sh" "O: same selection as without --strict"
 assert_contains "$out_o" "RESULT: all 1 test file(s) passed" "O: same RESULT as without --strict"
+
+# Repeated and overlapping matches do not require a *new* test per path.
+write_stub "$FDA" "test-worktree.sh" $'# pipeline-shared.py and bootstrap-shared.sh\nexit 0'
+out="$(bash "$FDA/tests/run-tests.sh" --list --for scripts/pipeline-worktree.sh \
+  scripts/pipeline-worktree.sh scripts/pipeline-shared.py scripts/bootstrap-shared.sh 2>/dev/null)"; rc=$?
+assert_exit_code 0 "$rc" "P: overlapping mappings succeed"
+assert_eq "test-worktree.sh" "$out" "P: shared coverage runs once without unrelated tests"
+
+out="$(bash "$FDA/tests/run-tests.sh" --strict --for --list 2>&1)"; rc=$?
+assert_exit_code 3 "$rc" "Q: empty --for cannot trigger the full suite under --strict"
 
 finish

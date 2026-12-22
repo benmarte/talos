@@ -107,7 +107,8 @@
 #   --changed [<ref>]  derive --for's paths from
 #                       `git diff --name-only <ref>...HEAD` plus uncommitted
 #                       and untracked changes. <ref> defaults to origin/main;
-#                       an unresolvable ref falls back to the full suite.
+#                       an unresolvable ref or failed discovery falls back to
+#                       the full suite (under --strict, skip --changed instead).
 #   --strict           modifies --for/--changed: a path that would otherwise
 #                       fall back to the full suite (no convention mapping,
 #                       or a scripts/pipeline-<name>.sh with zero matches) is
@@ -194,6 +195,7 @@ TIMINGS=0
 NO_CACHE=0
 REPEAT=1
 FOR_PATHS=()
+TARGETED_ACTIVE=0
 CHANGED_MODE=0
 CHANGED_BASE_REF=""
 STRICT=0
@@ -229,6 +231,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --for)
+      TARGETED_ACTIVE=1
       # Accepts both the documented repeated form (--for a --for b) and a
       # single --for followed by multiple bare paths (--for a b c) -- several
       # prompt templates elsewhere in this repo (skills/pipeline/SKILL.md's
@@ -275,6 +278,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --changed)
+      TARGETED_ACTIVE=1
       CHANGED_MODE=1
       shift
       # Optional base-ref: consume the next token only if it isn't another
@@ -383,7 +387,6 @@ _sha256_file() {
 # reads or asserts against that path. Re-run that grep before adding
 # anything here.
 #   tasks/**             -- internal planning notes; zero references
-#   .github/**           -- CI workflow config; zero references
 #   .gitignore           -- tests that mention ".gitignore" (test-assert-sync*)
 #                            write and check their OWN fixture .gitignore in
 #                            a sandbox; none reads the repo's real .gitignore
@@ -391,7 +394,7 @@ compute_deps_hash() {
   [ -z "$_HASH_TOOL" ] && { printf '' | _sha256; return; }
   git -C "$TALOS_ROOT" ls-files -z 2>/dev/null | while IFS= read -r -d '' _dep; do
     case "$_dep" in
-      tasks/*|.github/*|.gitignore) continue ;;
+      tasks/*|.gitignore) continue ;;
     esac
     printf '%s %s\n' "$_dep" "$(_sha256_file "$TALOS_ROOT/$_dep")"
   done | LC_ALL=C sort | _sha256
@@ -449,16 +452,18 @@ fi
 # base ref but not here fails the run, unless tests/retired-tests.txt names it
 # (#550). Prints and exits 1 when files are missing; returns 0 otherwise.
 count_check() {
-  local ran="$1" _entry _fname MISSING_FILES="" EXPECTED_COUNT=0
+  local ran="$1" _entry _fname MISSING_FILES="" EXPECTED_COUNT=0 retired=""
+  if [ -f "$TALOS_ROOT/tests/retired-tests.txt" ]; then
+    retired=$'\n'"$(< "$TALOS_ROOT/tests/retired-tests.txt")"$'\n'
+  fi
   while IFS= read -r _entry; do
     [ -z "$_entry" ] && continue
-    _fname="$(basename "$_entry")"
+    _fname="${_entry##*/}"
     EXPECTED_COUNT=$((EXPECTED_COUNT + 1))
     # tests/retired-tests.txt (#550): a file removed on purpose is named there,
     # one basename per line (# comments and blank lines ignored), so deleting
     # a test is a reviewable change instead of a silent shortfall.
-    if [ -f "$TALOS_ROOT/tests/retired-tests.txt" ] \
-       && grep -qxF "$_fname" "$TALOS_ROOT/tests/retired-tests.txt"; then
+    if [[ "$retired" == *$'\n'"$_fname"$'\n'* ]]; then
       EXPECTED_COUNT=$((EXPECTED_COUNT - 1))
       continue
     fi
@@ -495,7 +500,6 @@ fi
 # every loop. See the usage comment at the top of this file for the rule
 # table. Composes with every other flag (--quiet, -j, --no-cache, --repeat)
 # unchanged -- this section only decides which files land in ALL_FILES below.
-TARGETED_ACTIVE=0
 FULL_SUITE=0
 SELECTED_SET=()
 # The base ref --changed diffs against; _map_changed_path also asks it whether
@@ -503,17 +507,27 @@ SELECTED_SET=()
 _changed_ref="${CHANGED_BASE_REF:-origin/main}"
 
 if [ "$CHANGED_MODE" -eq 1 ]; then
+  _change_error=""
   if ! git -C "$TALOS_ROOT" rev-parse --verify -q "${_changed_ref}^{commit}" >/dev/null 2>&1; then
-    echo "run-tests.sh: --changed: base ref '$_changed_ref' not found; falling back to full suite" >&2
-    FULL_SUITE=1
+    _change_error="base ref '$_changed_ref' not found"
+  elif ! _changed_raw="$(
+    set -o pipefail
+    {
+      git -C "$TALOS_ROOT" diff --name-only "${_changed_ref}...HEAD" -- &&
+      git -C "$TALOS_ROOT" diff --name-only HEAD -- &&
+      git -C "$TALOS_ROOT" ls-files --others --exclude-standard
+    } | LC_ALL=C sort -u
+  )"; then
+    _change_error="failed to discover changed paths against '$_changed_ref'"
+  fi
+  if [ -n "$_change_error" ]; then
+    if [ "$STRICT" -eq 1 ]; then
+      echo "run-tests.sh: --changed: $_change_error (skipped)" >&2
+    else
+      echo "run-tests.sh: --changed: $_change_error; falling back to full suite" >&2
+      FULL_SUITE=1
+    fi
   else
-    _changed_raw="$(
-      {
-        git -C "$TALOS_ROOT" diff --name-only "${_changed_ref}...HEAD" 2>/dev/null
-        git -C "$TALOS_ROOT" diff --name-only HEAD 2>/dev/null
-        git -C "$TALOS_ROOT" ls-files --others --exclude-standard 2>/dev/null
-      } | LC_ALL=C sort -u
-    )"
     while IFS= read -r _cp; do
       [ -z "$_cp" ] && continue
       FOR_PATHS+=("$_cp")
@@ -523,15 +537,13 @@ EOF
   fi
 fi
 
-if [ "${#FOR_PATHS[@]}" -gt 0 ] || [ "$CHANGED_MODE" -eq 1 ]; then
-  TARGETED_ACTIVE=1
-fi
-
 # _add_selected NAME -- append a test file basename to SELECTED_SET, deduped.
 # ("${arr[@]}" on an empty array errors under `set -u` in bash 3.2/macOS, so
 # every array expansion here is guarded by a ${#arr[@]} count check first.)
 _add_selected() {
   local f="$1" e
+  # Coverage belongs to the current path, even if another path added f first.
+  PATH_MATCHED=1
   if [ "${#SELECTED_SET[@]}" -gt 0 ]; then
     for e in "${SELECTED_SET[@]}"; do
       [ "$e" = "$f" ] && return 0
@@ -540,24 +552,19 @@ _add_selected() {
   SELECTED_SET+=("$f")
 }
 
-# _add_glob_matches PATTERN -- append every tests/<PATTERN> match's basename.
-_add_glob_matches() {
-  local pat="$1" f
-  for f in "$TALOS_ROOT"/tests/$pat; do
-    [ -f "$f" ] || continue
-    _add_selected "$(basename "$f")"
-  done
-}
-
 # _add_referencing NEEDLE -- append every tests/test-*.sh whose contents
 # mention NEEDLE as a fixed string (e.g. "agents/" or "pipeline-vcs.sh"),
 # found via grep -lF over the whole suite.
 _add_referencing() {
-  local needle="$1" f
-  for f in "$TALOS_ROOT"/tests/test-*.sh; do
-    [ -f "$f" ] || continue
-    grep -qF -- "$needle" "$f" 2>/dev/null && _add_selected "$(basename "$f")"
-  done
+  local matches f
+  matches="$(grep -lF -- "$1" "$TALOS_ROOT"/tests/test-*.sh)"
+  if [ "$?" -gt 1 ]; then
+    _fail_open "could not search tests for '$1'"
+    return
+  fi
+  while IFS= read -r f; do
+    [ -n "$f" ] && _add_selected "${f##*/}"
+  done <<< "$matches"
 }
 
 # _map_changed_path PATH -- the convention table from the usage comment.
@@ -573,13 +580,13 @@ _fail_open() {  # $1=message (no trailing punctuation)
   fi
 }
 _map_changed_path() {
-  local p="$1" base name before
+  local p="$1" base name f PATH_MATCHED=0
   case "$p" in
     tests/stubs/*|tests/helpers.sh|tests/run-tests.sh|talos.pipeline.*|.github/*|hooks/*|install.sh)
       _fail_open "no test mapping for '$p'"
       ;;
     tests/test-*.sh)
-      _add_selected "$(basename "$p")"
+      _add_selected "${p##*/}"
       # A NEW test needs its tests/timings.txt line, which test-shard-weights.sh
       # (W1) checks (#860). Only a base ref that resolves can say a file is new:
       # CI's shard checkout has no origin/main, and there every --for path would
@@ -592,19 +599,14 @@ _map_changed_path() {
     tests/timings.txt)
       _add_selected "test-shard-weights.sh"
       ;;
-    scripts/pipeline-*.sh|scripts/pipeline-*.py)
-      base="$(basename "$p")"
+    scripts/pipeline-*.sh|scripts/pipeline-*.py|scripts/bootstrap-*.sh)
+      base="${p##*/}"
       name="${base#pipeline-}"
-      name="${name%.*}"
-      before="${#SELECTED_SET[@]}"
-      _add_glob_matches "test-${name}*.sh"
+      for f in "$TALOS_ROOT"/tests/test-"${name%.*}"*.sh; do
+        [ -f "$f" ] && _add_selected "${f##*/}"
+      done
       _add_referencing "$base"
-      # Convention + referencing rules matched nothing for this path (e.g.
-      # no tests/test-<name>*.sh exists and no test file names the script):
-      # an empty mapping must never pass through as an empty selection, so
-      # fail open to the full suite -- same fail-safe as an unmapped path
-      # below (or, under --strict, skip instead -- see _fail_open).
-      if [ "${#SELECTED_SET[@]}" -eq "$before" ]; then
+      if [ "$PATH_MATCHED" -eq 0 ]; then
         _fail_open "no tests map to '$p'"
       fi
       ;;
@@ -612,26 +614,9 @@ _map_changed_path() {
       # Not a scripts/pipeline-*.sh name (#385): its one test file by name.
       _add_selected "test-talos-status-line.sh"
       ;;
-    scripts/bootstrap-*.sh)
-      # Same convention as scripts/pipeline-*.sh above, just a different
-      # prefix (#266: scripts/bootstrap-board.sh -> test-bootstrap-board*.sh).
-      base="$(basename "$p")"
-      name="${base#bootstrap-}"
-      name="${name%.sh}"
-      before="${#SELECTED_SET[@]}"
-      _add_glob_matches "test-bootstrap-${name}*.sh"
-      _add_referencing "$base"
-      if [ "${#SELECTED_SET[@]}" -eq "$before" ]; then
-        _fail_open "no tests map to '$p'"
-      fi
-      ;;
     agents/*.md|skills/*|templates/*)
       _add_selected "test-agent-skill-refs.sh"
-      case "$p" in
-        agents/*) _add_referencing "agents/" ;;
-        skills/*) _add_referencing "skills/" ;;
-        templates/*) _add_referencing "templates/" ;;
-      esac
+      _add_referencing "${p%%/*}/"
       ;;
     *.md)
       # Any other Markdown path (docs/**, CHANGELOG.md, README.md ...) selects
@@ -698,7 +683,7 @@ if [ "$TARGETED_ACTIVE" -eq 1 ] && [ "$FULL_SUITE" -eq 0 ]; then
 else
   for t in "$TALOS_ROOT"/tests/test-*.sh; do
     [ -f "$t" ] || continue
-    name="$(basename "$t")"
+    name="${t##*/}"
     [ -n "$PATTERN" ] && case "$name" in *"$PATTERN"*) ;; *) continue ;; esac
     ALL_FILES+=("$t")
   done
@@ -728,7 +713,7 @@ DEFAULT_WEIGHT=8
 timings_weights() {
   local f
   for f in "$TALOS_ROOT"/tests/test-*.sh; do
-    [ -f "$f" ] && basename "$f"
+    [ -f "$f" ] && printf '%s\n' "${f##*/}"
   done | LC_ALL=C sort | awk -v tf="$TALOS_ROOT/tests/timings.txt" -v dflt="$DEFAULT_WEIGHT" '
     BEGIN {
       while ((getline line < tf) > 0) {
@@ -763,7 +748,7 @@ $(shard_members "$SHARD_I" "$SHARD_N")
   if [ "${#ALL_FILES[@]}" -gt 0 ]; then
     for t in "${ALL_FILES[@]}"; do
       _nm="
-$(basename "$t")
+${t##*/}
 "
       case "$_shard_set" in
         *"$_nm"*) _in_shard+=("$t") ;;
@@ -787,7 +772,7 @@ fi
 if [ -n "$BUDGET_S" ]; then
   _est=0
   if [ "${#ALL_FILES[@]}" -gt 0 ]; then
-    _sel_names="$(for t in "${ALL_FILES[@]}"; do basename "$t"; done | tr '\n' ' ')"
+    _sel_names="$(printf '%s ' "${ALL_FILES[@]##*/}")"
     _est="$(timings_weights | awk -v jobs="$JOBS" -v sel="$_sel_names" '
       BEGIN { n = split(sel, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
       ($2 in want) { sum += $1; if ($1 > max) max = $1 }
@@ -804,7 +789,7 @@ fi
 
 if [ "$LIST_ONLY" -eq 1 ]; then
   if [ "${#ALL_FILES[@]}" -gt 0 ]; then
-    for t in "${ALL_FILES[@]}"; do basename "$t"; done
+    printf '%s\n' "${ALL_FILES[@]##*/}"
   fi
   exit 0
 fi
@@ -816,8 +801,11 @@ SERIAL_FILES=()
 # whenever a selection (PATTERN, or now --for/--changed) legitimately
 # matches zero files, not just via misuse.
 if [ "${#ALL_FILES[@]}" -gt 0 ]; then
+  _serial="$(grep -El '^# SERIAL[[:space:]]*$' "${ALL_FILES[@]}")"
+  [ "$?" -le 1 ] || exit 1
+  _serial=$'\n'"$_serial"$'\n'
   for t in "${ALL_FILES[@]}"; do
-    if grep -Eq '^# SERIAL[[:space:]]*$' "$t" 2>/dev/null; then
+    if [[ "$_serial" == *$'\n'"$t"$'\n'* ]]; then
       SERIAL_FILES+=("$t")
     else
       PARALLEL_FILES+=("$t")
@@ -888,7 +876,7 @@ run_parallel_batch() {
   sched_file="$RUN_TMP/sched.txt"
   k=0
   while [ "$k" -lt "$PARALLEL_COUNT" ]; do
-    printf '%s %s\n' "$k" "$(basename "${COMBINED[$k]}")"
+    printf '%s %s\n' "$k" "${COMBINED[$k]##*/}"
     k=$((k + 1))
   done | awk -v tf="$TALOS_ROOT/tests/timings.txt" '
     BEGIN {
@@ -947,7 +935,7 @@ while [ "$_repeat_iter" -le "$REPEAT" ]; do
   i=0
   while [ "$i" -lt "$TOTAL_COUNT" ]; do
     t="${COMBINED[$i]}"
-    name="$(basename "$t")"
+    name="${t##*/}"
     status="$(cat "$RUN_TMP/$i.status" 2>/dev/null || echo RAN)"
     rc="$(cat "$RUN_TMP/$i.exit" 2>/dev/null || echo 1)"
     log="$RUN_TMP/$i.log"
