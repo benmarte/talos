@@ -163,9 +163,12 @@
 #                           with one stderr line and the checkout as it was when a
 #                           tracked change cannot be saved: it matches a forbidden
 #                           pattern, a rebase, cherry-pick or revert is in progress
-#                           (finish or abort it), a submodule or nested repository
-#                           differs from where the checkout goes (a switch does not
-#                           move it), or git refuses.
+#                           (finish or abort it), or git refuses.
+#                           Not covered: a checkout with a checked-out submodule or
+#                           a nested repository (git keeps their files elsewhere).
+#                           Both verbs check that first. `save` then answers
+#                           `state=unsupported why=submodule`, exit 0, and writes and
+#                           moves nothing; `restore` keeps a ref, why=submodule.
 #   restore <issue-number> <developer|docs>
 #                           Put saved work back in the current checkout: the
 #                           branch, its local commits, the rest as uncommitted
@@ -184,7 +187,7 @@
 #                           saved history), origin-unread (origin could not be read,
 #                           so that is unknown), checkout-dirty, branch-held (by another
 #                           worktree), branch-ahead (the local branch has other
-#                           commits), checkout-refused. One
+#                           commits), checkout-refused, submodule (above). One
 #                           `state=kept why=older` line per renamed ref. Exit 1
 #                           when git failed half-way; the ref is still there.
 #                           Both verbs: 2 usage.
@@ -1606,14 +1609,35 @@ _wt_wip_merge() {
   git rev-list --parents -n 1 "$1" | tr ' ' '\n' | sed 1,2d | grep -vxF "$(_wt_wip_field "$1" Index)"
 }
 
+# _wt_wip_foreign: `yes` when a repository of its own is inside this checkout: a
+# checked-out submodule (an entry of kind 160000 with a .git), or an untracked,
+# not ignored directory that is one (listed with a final slash). Git keeps its
+# files elsewhere, so one commit here cannot hold them. `no`: none. Nothing: git
+# could not list them.
+_wt_wip_foreign() (
+  cd "$(git rev-parse --show-toplevel)" && python3 -I -c '
+import os, subprocess
+def ls(*args):
+    return subprocess.run(("git", "ls-files", "-z") + args, check=True, stdout=subprocess.PIPE).stdout.split(b"\0")[:-1]
+links = [r.split(b"\t", 1)[1] for r in ls("-s") if r.startswith(b"160000 ")]
+found = any(os.path.lexists(os.path.join(p, b".git")) for p in links) or any(p.endswith(b"/") for p in ls("--others", "--exclude-standard"))
+print("yes" if found else "no")
+'
+)
+
 # _wt_save_body <issue> <developer|docs> -- the work of `save`. The checkout is
 # left only after the ref holds all of it; until then its own index and HEAD are
 # not written, so every refusal leaves it as it was.
 _wt_save_no() { echo "pipeline-worktree: save: $* -- nothing moved" >&2; exit 1; }
 _wt_save_body() {
-  local n="$1" role="$2" top hdir branch at idx tmp to tree wip ref old m p held=--remotes=origin stages=""
+  local n="$1" role="$2" top hdir branch at idx tmp to tree wip ref old m held=--remotes=origin stages=""
   local -a parents
   top="$(git rev-parse --show-toplevel 2>/dev/null)" && cd "$top" && hdir="$(_wt_handoff_dir)" || _wt_save_no "not inside a git worktree"
+  case "$(_wt_wip_foreign)" in
+    yes) echo "talos:saved-work state=unsupported why=submodule"; exit 0 ;;
+    no) ;;
+    *) _wt_save_no "git could not list the checkout" ;;
+  esac
   at="$(git rev-parse -q --verify 'HEAD^{commit}')" || _wt_save_no "HEAD is not a commit"
   for m in rebase-merge rebase-apply sequencer CHERRY_PICK_HEAD REVERT_HEAD; do
     [ ! -e "$(git rev-parse --git-path "$m")" ] || _wt_save_no "a rebase, cherry-pick or revert is in progress ($m)"
@@ -1656,16 +1680,6 @@ _wt_save_body() {
   fi
   git rev-parse -q --verify "refs/remotes/origin/$to^{commit}" >/dev/null || _wt_save_no "origin/$to is unknown"
   tree="$(git write-tree)" || _wt_save_no "git could not write the commit"
-  # A switch moves a submodule's or nested repository's entry, never its
-  # directory: one that differs would stay changed, its files in no commit.
-  git diff-tree -r -z --no-renames --ignore-submodules=none "refs/remotes/origin/$to" "$tree" > "$tmp.links" \
-    || _wt_save_no "git diff-tree failed"
-  while IFS= read -r -d '' m && IFS= read -r -d '' p; do
-    case "$m" in
-      :160000\ * | :??????\ 160000\ *)
-        [ ! -e "$p/.git" ] || _wt_save_no "a submodule or nested repository differs from origin/$to and the switch would not move: ${p//[![:print:]]/?}" ;;
-    esac
-  done < "$tmp.links"
   wip="$(printf 'wip(#%s): unfinished %s work\n\nTalos-Branch: %s\n%s' "$n" "$role" "$branch" "${stages:+Talos-Index: $stages
 }" | _wt_wip_commit "$tree" "${parents[@]}")" || _wt_save_no "git could not write the commit"
   unset GIT_INDEX_FILE
@@ -1702,7 +1716,12 @@ _wt_restore_body() {
     echo "talos:saved-work state=none"
   else
     branch="$(_wt_wip_field "$wip" Branch)"; at="$(git rev-parse "$wip^1")"
-    if [ -n "$branch" ]; then
+    case "$(_wt_wip_foreign)" in
+      yes) why=submodule ;;
+      no) ;;
+      *) echo "pipeline-worktree: restore: git could not list the checkout (the work is in $ref)" >&2; exit 1 ;;
+    esac
+    if [ -z "$why" ] && [ -n "$branch" ]; then
       org="refs/remotes/origin/$branch"
       if ! GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$branch:$org" 2>/dev/null; then
         # 2: origin has no such branch. Anything else leaves the head unknown, and

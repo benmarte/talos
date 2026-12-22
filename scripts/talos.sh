@@ -860,6 +860,10 @@
 #         saved (a forbidden file was edited, a rebase, cherry-pick or revert is in
 #         progress) stays in place: `stop reason=work-unsaved issue=<N>
 #         path=<checkout>`, exit 1.
+#         Not covered: a checkout with a checked-out submodule or a nested
+#         repository. Nothing is saved or moved there; a developer or docs stage
+#         the limit ended leaves its work in the checkout, one line says why, and
+#         the run ends on the provider-quota wait, exit 0, --wait-retry too.
 #         --wait-retry then waits in this process, as it does before a dispatch
 #         while a runner's provider-quota row in providers.json is unexpired: one
 #         line `wait-retry sleep=<s> reason=provider-quota attempt=<n> runner=<r>
@@ -9660,6 +9664,7 @@ _RUN_QN=0            # consecutive waits on a reset that could not be read
 _TALOS_KEEP_LEASE="" # set for the exec of a replay: the lease crosses it
 _RUN_BATCH_FIRST="" _RUN_BATCH_SUM="" _RUN_BATCH_LEFT=""  # the review batch being run
 _RUN_BACK=""         # `<issue> <role> <dir>`: saved work is back in <dir>, its stage has not finished
+_RUN_UNSUPPORTED=""  # set when a save answers state=unsupported: the work stayed
 
 # _talos_run_unsaved <issue> <dir>: the end of a run whose checkout holds work
 # that could not be taken out of it or put back whole.
@@ -9669,12 +9674,17 @@ _talos_run_unsaved() {
 }
 
 # _talos_run_save <issue> <role> <dir>: the unfinished work in <dir> goes to its
-# ref. 1: it could not, and the checkout is as it was.
+# ref. 1: it could not, and the checkout is as it was. A checkout the save does
+# not cover keeps the work too: 0, one line says why, _RUN_UNSUPPORTED is set.
 _talos_run_save() {
   local _o _rc=0
   _o="$(cd "$3" && bash "$SCRIPT_DIR/pipeline-worktree.sh" save "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
   _talos_relay save "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   grep '^talos:saved-work state=saved ' <<<"$_o" >&2 || :
+  case "$_o" in "talos:saved-work state=unsupported "*)
+    _RUN_UNSUPPORTED=1
+    echo "talos.sh run: work not saved issue=$1 why=submodule path=$(cd "$3" && pwd) -- a checked-out submodule or nested repository is not covered, the work stays in the checkout" >&2 ;;
+  esac
   [ "$_rc" -eq 0 ]
 }
 
@@ -9927,7 +9937,7 @@ else:
 _talos_run_quota_stage() {
   local _s="$1" _k=1 _rc=0 _np="" _unsaved="" _batch="" _left="" _sumf="" _q _r _m _file="" _to
   rm -f "${_f:?}"
-  _RUN_BACK="" _RUN_READ_S=0
+  _RUN_BACK="" _RUN_READ_S=0 _RUN_UNSUPPORTED=""
   case "$_role" in developer | docs) _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _unsaved=1 ;; esac
   [ "$_role" != qa ] || _talos_run_verify_teardown "$_n" "$_qawt"
   # The round's gate has run: kept, so that no later run counts it again.
@@ -9948,7 +9958,8 @@ _talos_run_quota_stage() {
     fi
   fi
   [ -z "$_unsaved" ] || _talos_run_unsaved "$_n" "${_cwd:-.}"
-  if [ "${_RUN_ON_WAIT:-}" != retry ]; then
+  # Work the save does not cover stays where it is: no wait, no replay over it.
+  if [ "${_RUN_ON_WAIT:-}" != retry ] || [ -n "$_RUN_UNSUPPORTED" ]; then
     _talos_emit stop "action=wait reason=provider-quota retry_after_s=$_s"
     _talos_flush
     exit 0
