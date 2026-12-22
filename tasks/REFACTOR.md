@@ -14,7 +14,7 @@ Keep the working CLI, deterministic driver, installed layouts, provider behavior
 
 ## Delivery board
 
-**22 of 26 acceptance items closed. Not release-ready.** Twenty-five engineering branches integrated. Count acceptance criteria, not effort. The remaining four require external evidence or a release decision. Keep the new policies opt-in.
+**22 of 26 acceptance items closed. Not release-ready.** Count acceptance criteria, not branches or effort. The remaining four require external evidence or a release decision. Keep the new policies opt-in. A historical log review is not a trial.
 
 **Main drift:** [#1683](https://github.com/benmarte/talos/pull/1683) (`72aec2e20c`) and [#1708](https://github.com/benmarte/talos/pull/1708) (`ac0c802e83`) landed outside this program. Both changes are reconciled on integration. Keep `0ed214839f` as the original benchmark, not the deployment target.
 
@@ -22,7 +22,7 @@ Keep the working CLI, deterministic driver, installed layouts, provider behavior
 
 1. **F1:** Name disposable GitHub, GitLab and Azure projects with scoped permissions, supported runner versions and a spending cap. Exercise real pagination, auth expiry, cancellation, conditional writes, lost acknowledgements, provider cleanup and actual inference including Pi inline. Verify live plugins separately. Never use this repository as the test project.
 2. **E5 / F2:** Save paired trials of equivalent work including failures and retries. Pin the toolchain, required checks, input and trial slot. Independently adjudicate defects per role, escapes and regressions. Run the [offline comparison](../docs/reference.md#replay-a-recorded-run); include missing coverage. Do not drop protections or claim model savings from CLI timings.
-3. **F3:** [#1676](https://github.com/benmarte/talos/pull/1676) (`7657a0e1`) remains a draft against main, auto-merge off. A merge preview against `a35923fe` conflicts in `CHANGELOG.md`, `scripts/pipeline-next.py` and `scripts/talos.sh`. If approved for inclusion, port its owner gate onto the shared stage resolver and lease-aware routing on a child. Recheck design trust, provider labels, spec changes and prompt reasons; do not resurrect a second stage policy. Otherwise explicitly exclude it from cutover.
+3. **F3:** Exclude draft [#1676](https://github.com/benmarte/talos/pull/1676) (`7657a0e1`) from this release. Its gate expects the removed `designer_on` and `stage_allowed` and passes flags via the old `issue-side` path, not unified `next`. Do not resolve the textual conflicts by taking its router. A later port needs the shared stage policy, lease-aware routing, label and approval invalidation tests. If main incorporates it first, stop and requalify.
 4. Fetch the then-current main, reconcile new drift on a child, review the full integration diff, run release CI and follow [migration and rollback](../docs/reference.md#trying-the-refactor-before-release). Only after owner approval open one release PR. No direct main update.
 
 ### A · Trust and recovery — `refactor/01-safety`
@@ -69,6 +69,17 @@ Keep the working CLI, deterministic driver, installed layouts, provider behavior
 - [ ] F2. Compare matched workloads against the baseline. Record median and tail latency, tokens per comparable completion, cache writes/reads, subprocesses, API calls, test CPU and elapsed time, unique defects and regressions. No claim of savings from removing verification.
 - [ ] F3. Resolve existing PR overlap, review the integration diff, publish migration notes and obtain release approval. No promotion from integration before this gate.
 
+## Required pilot before promotion
+
+Wait until the active downstream project work is complete. Leave the installed plugin, its backing checkout and the working project's queue alone. No scheduled jobs or live judging during offline qualification.
+
+- [ ] Freeze the downstream pilot revision and a representative task set with independently verified outcomes. Use a disposable copy, separate `TALOS_HOME`, scoped provider permissions and an approved spending limit. Never run both versions on a live queue.
+- [ ] Rehearse the installed version against the candidate with identical inputs, check requirements and environment. Include a multi-commit change, a substantive review correction, CI waiting, a retry, cancellation and interrupted recovery. Save independent [measurements](../docs/reference.md#the-bench-suite). Use the same capture method on both sides; do not compare a new instrumented run to old partial logs.
+- [ ] Inspect failed and unmatched trials first. Reject double writes, lost work, weaker verification, identity drift and new escapes. Record adjudicated defects **by role** and costs including failed attempts. Absence of judge scores or calls is unknown coverage, not a win. Recheck rollback, private data handling and the dashboard under the actual service account.
+- [ ] Collect owner sign-off on pilot findings and the remaining host/harness matrix before even opening a release PR. Keep private logs and customer identifiers out of this tracker.
+
+The [quality review](../docs/reference.md#quality-reviews) is a source of hypotheses, not approval. Start with `quality run --dry-run`. Confirm the cause, propose one change on a child branch, replay fixed tasks and check the next sprint for regressions. Never train on the judge's own output as ground truth.
+
 ## Evidence ledger
 
 | Work | Evidence | Status |
@@ -103,6 +114,7 @@ Keep the working CLI, deterministic driver, installed layouts, provider behavior
 | C3, C4 | `c7bceda1`, `12745633`, `16ac4bb7` — capabilities (88), six headless runners (37), profiles (193), failover (274), timeout (64), API credits (230). Mixed GitHub transports and hosted review with local CI; Git required, unrelated namespaces refused. Five stdin runners carried 200 KiB. Antigravity accepted 131,071 bytes, rejected oversize/NUL. | Closed for offline contracts; live checks F1 |
 | E1, E2 | `2ca68ff8`, `282a77ad` — stage results (40), approval dispatch (44), stage start (41), runner usage (211), replay (28), hooks, spend and retro passed. Opt-in judgments include docs re-stamps; edit-capable stages remain distinct. Repaired a partial comment/label write and refused a mid-write push. Failed or missing receipts are not proof of success. | Closed for driver judgments |
 | E5, F2 | `282a77ad` — effectiveness (21) checks matching, indexed retries, partial costs, ambiguous samples and adjudicated IDs. No measured real-model spend, unique defect yield or escape rate yet. | Open |
+| E5, F1, F2 | Local reports now separate CI waits, available costs, retries, review signals and optional advisory grading. Offline historical preflight found duplicate merges, unscoped records and no comparable judge or dispatch pairs. Bench export and paired failure costs support a prospective pilot; they cannot reconstruct the missing observations. | Open for independent pilot |
 | F1 | macOS arm64 Bash 3.2/Python 3.9 and Ubuntu 24.04 arm64 Bash 5.2/Python 3.12. Eight installer selections, global/project install, upgrade from v0.28.0 and frozen baseline and reinstall rollback. 163 sampled hashes/modes restored, configs and user scripts preserved. Direct custom stdin, fallback and timeout exercised. At `a35923fe`, 579 assertions across 11 Linux fixtures with network disabled, including landing, results, usage and replay. | Open for live qualification |
 | F2 | Ten alternating matched trials per local workload vs `0ed21483`, macOS. Median / nearest-rank p95 wall ms: flow 525.7 / 546.7 → 161.3 / 168.6 at `49193bef`; validator prompt 994 / 1,354 → 826 / 1,150 at `a35923fe`. CPU ms: flow 496.7 / 513.9 → 150.4 / 158.3; prompt 861 / 1,166 → 707 / 990. PATH launches 9 → 3 and 62 → 51 respectively, one stub read each. Same active stages, extra enabled-stage field; exact normalized 840-byte prompt. At n=10 p95 is the maximum. | Open for matched completions |
 
