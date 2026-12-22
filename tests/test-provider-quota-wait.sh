@@ -322,4 +322,15 @@ for _case in 'killed:' 'a failed chain:"pi"'; do
   assert_eq "|refs/talos/wip/9/developer two" "$(git status --porcelain)|$(git for-each-ref --format='%(refname)' refs/talos) $(git show refs/talos/wip/9/developer:work.txt | tail -n 1)" "AC32 $_how: it is under the ref again, the checkout is clean" "$(cat "$ERR")"
 done
 
+# ── #1681 AC38: a checkout the save cannot cover, no fallback that can start ──
+# The run stores nothing there, so the checkpoint pushes the work, as before.
+git update-ref -d refs/talos/wip/9/developer
+git init -q nest; git -C nest -c user.name=t -c user.email=t@t commit -q --allow-empty -m nest
+fixture '"claude_api_credits": false, "fallback": ["custom"]'
+export STUB_CLAUDE_STDERR="$QUOTA_MSG" STUB_CLAUDE_EXIT=1
+export STUB_CLAUDE_HOOK='git checkout -q fix/issue-9-x; printf "two\n" >> work.txt'
+rn
+assert_contains "$OUT" "stop action=wait reason=provider-quota" "AC38 nested repository: the run ends on the wait" "$(cat "$ERR")"
+assert_eq "two|" "$(git -C "$SANDBOX/origin.git" show refs/heads/fix/issue-9-x:work.txt | tail -n 1)|$(git for-each-ref --format='%(refname)' refs/talos)" "AC38 nested repository: the work is pushed by the checkpoint" "$(cat "$ERR")"
+
 finish
