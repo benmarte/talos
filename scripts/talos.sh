@@ -876,7 +876,7 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable budget-unknown budget-exceeded
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable budget-unknown budget-exceeded non-converging
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
@@ -6770,7 +6770,10 @@ post-approval stamps the head SHA you verified (the PR head, not a stale checkou
         _talos_pv REQUIRED_CHECKS_LINE "$(_talos_prompt_checks)"
         _talos_pv QA_CI_WAIT_LINE "CI wait budget: ${_cb:-none (pass no --wait)}${_cb:+ seconds}"
         _talos_pv QA_GATE_STEP ""
-        if [ "$_v" = parallel ]; then
+        if [ -n "${TALOS_RESULT_CONTEXT:-}" ] && [ "$(cfg verify.qa_mode)" = ci ]; then
+          _talos_pv QA_CI_WAIT_LINE ""
+          _talos_pv QA_RULE "Judge local evidence only. The driver owns CI, waiting and posting. Do not poll CI, comment or label."
+        elif [ "$_v" = parallel ]; then
           _talos_pf QA_RULE "$_tpl/_qa-ci-parallel.md"
           _r="$(cfg ci.known_flakes | paste -sd, - | sed 's/,/, /g')"
           _talos_pv QA_CI_STEP "CI wait, after every local check above is done: one bounded foreground command, run once.
@@ -6917,6 +6920,14 @@ _talos_prompt_finish() {
       template-missing | file-unreadable | unknown-placeholder | value-missing | render-failed) _talos_stop "$_r" ;;
       *) _talos_stop render-failed ;;
     esac
+  fi
+  if [ -n "${TALOS_RESULT_CONTEXT:-}" ]; then
+    _v="$(_talos_done_verdicts "$_role")"
+    cat >> "$_pf" <<EOF || _talos_stop render-failed
+
+Driver result v1 overrides every posting and output instruction above. Read-only judgment: no provider writes, approval commands or CI polling. Return only one JSON object, no fences. Verdict: ${_v%% RESTAMP*} or BLOCKED. Supply concrete single-line evidence (criterion and observed result or file:line and finding); never include HTML markers.
+{"version":1,"role":"$_role","dispatch":"$TALOS_DISPATCH_ID","head":"$_judge_sha","verdict":"...","summary":"...","evidence":["..."]}
+EOF
   fi
   # The observers context goes on top of the hooks preamble (#1341).
   if [ -n "$_OBS_CTX" ]; then
@@ -9156,6 +9167,7 @@ _run_agent() {
   # before the exec, so Ctrl-C still ends the stage.
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
+    [ -z "${TALOS_RESULT_CONTEXT:-}" ] || export TALOS_RESULT_READONLY=1
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
       exec python3 -I -c '
 import os, signal, sys
@@ -9959,6 +9971,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     [ -z "$_sig" ] || exit "$_sig"
   fi
   _talos_run_base_config
+  if [ -n "$(cfg vcs.source)$(cfg vcs.tracker)$(cfg vcs.review)$(cfg vcs.ci)" ]; then
+    _vcs capabilities >/dev/null || _talos_stop config-invalid
+  fi
   # #517: self-ignore the deliberately in-tree .talos/ files (per-worktree
   # .talos/env, providers.json) via info/exclude before
   # the first stage dispatch -- never via a tracked .gitignore commit.
@@ -10562,6 +10577,8 @@ _talos_run_dispatch() {
   # One identity per invocation, including nested retries. Function scope
   # restores the outer receipt when a fix round or retry returns.
   local -x TALOS_DISPATCH_ID="${_RUN_SINCE}-$$-${_iter:-0}-$RANDOM-$RANDOM"
+  local -x TALOS_RESULT_CONTEXT="" TALOS_RESULT_DIGEST="" TALOS_RESULT_EFFECT=""
+  local _nonconverging=0
   local _a="$1" _shape="${2:-}" _prior="${3:-}" _env_retry="${4:-0}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0 _pq
   _role="$(sed -n 's/.*stage=\([a-z-]*\).*/\1/p' <<<"$_a")"
   _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_a")"
@@ -10746,7 +10763,9 @@ _talos_run_dispatch() {
   fi
 
   # 3. The verdict from the final message (AC2), never guessed.
-  if ! _v="$(_run_verdict "$_role" "$_CFG_CACHE_DIR/agent.out" "$_shape")"; then
+  if [ -n "$TALOS_RESULT_CONTEXT" ]; then
+    _talos_accept_result
+  elif ! _v="$(_run_verdict "$_role" "$_CFG_CACHE_DIR/agent.out" "$_shape")"; then
     # #708: no verdict word at all, from a stage that stamps its approval: the
     # stamp on the PR is the record. Only approval is read so; never prose.
     case "$_role" in reviewer) _v=APPROVED ;; security | adversarial) _v=CLEAR ;; *) _v="" ;; esac
@@ -10899,6 +10918,10 @@ _talos_run_dispatch() {
   fi
   # #798: before the repeat check, so a repeat stop does not skip the record.
   _talos_run_finding_outcome "$_role" "$_pr" "$_n" "$_v"
+  if [ "$_nonconverging" = 1 ]; then
+    _talos_emit stop "reason=non-converging role=$_role pr=$_pr issue=$_n"
+    _talos_end
+  fi
   # #640: a review-side stage that ends the same way at the same head as its
   # last dispatch on this PR would only be dispatched again: the run stops.
   case "$_role:$_next" in
@@ -11128,12 +11151,95 @@ _talos_run_pin_profile() {
   local _role="$1" _pin="$_CFG_CACHE_DIR/$1-profile.md" _held
   _held="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --base-profile "$_role" "$(_talos_base_branch)" < /dev/null 2>"$_CFG_CACHE_DIR/err")" \
     || { _talos_relay base-profile "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"; _run_fail role-profile; }
+  if [ "${TALOS_STAGE_RESULTS:-}" = 1 ] && [ "${_shape:-}" != restamp ]; then
+    TALOS_RESULT_CONTEXT="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$3" "$(_talos_base_branch)" <<< "$_held")" \
+      || _run_fail result-inputs
+  fi
   # #1131: a clamped QA stage cannot sit through a long qa-run, so it runs here.
   if [ "$_role" = qa ] && _talos_verify_clamped qa; then
     _talos_run_qa_prerun "$2" "$3" "$4"
   fi
   { rm -f "$_pin" && printf '%s\n' "$_held" > "$_pin"; } || _talos_stop scratch-unavailable
   _qprof="$_pin"
+}
+
+# A findings comment must precede its block. A retry after only the comment
+# succeeded repairs labels without duplicating that author's exact report.
+_talos_result_findings() {
+  local _login _exists
+  _login="$(_vcs current-user)" && [ -n "$_login" ] || return 1
+  _talos_cap _vcs read-comments "$_pr"
+  [ "$_RC" = 0 ] || return 1
+  _exists="$(python3 -I -c "$_TALOS_COMMENT_PY"'
+import json, sys
+user, path = sys.argv[1:]
+with open(path, encoding="utf-8") as f:
+    report = lines(f.read())
+comments = json.load(sys.stdin)["comments"]
+if not isinstance(comments, list):
+    sys.exit(1)
+print(int(any(login(c) == user and lines(c["body"]) == report for c in comments)))
+' "$_login" "$_body" <<< "$_OUT")" || return 1
+  _talos_pr_head "$_pr" sha
+  [ "$_OUT" = "$TALOS_DISPATCH_SHA" ] || return 1
+  if [ "$_exists" != 1 ]; then
+    _vcs comment-pr "$_pr" --body-file - < "$_body" >/dev/null || return 1
+  fi
+  _vcs label-pr "$_pr" --add pipeline:blocked --remove pipeline:review >/dev/null
+}
+
+# The runner's exit status is not a verdict. Only the driver translates a
+# bound, validated response into a write. Never fall back to parsing prose.
+_talos_accept_result() {
+  local _body="$_CFG_CACHE_DIR/judgment" _response _key _hdr _live _stamp _record _prev _old
+  _hdr="$(cfg comments.header)"
+  _response="$(python3 -I "$SCRIPT_DIR/talos_result.py" validate "$_role" "$(_talos_done_verdicts "$_role")" \
+      "$_CFG_CACHE_DIR/agent.out" "$_body" "${_hdr//\{role\}/$_role}")" || _run_fail invalid-result
+  read -r _v TALOS_RESULT_DIGEST _key <<< "$_response"
+  # Keep the independently attested local result in this invocation only.
+  # Pending stops without a write. Red CI cannot be turned into an approval.
+  if [ "$_role:$_v" = qa:PASS ] && [ "${_RUN_QCI:-0}" -eq 0 ] && [ "$(cfg verify.qa_mode)" = ci ]; then
+    if [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel)" = true ]; then
+      _talos_run_ci_wait_now "$_pr" "$_n"
+    fi
+    if [ "${TALOS_QA_CI_RC:-}" = 1 ]; then
+      printf 'FAIL: required CI failed at %s; local checks passed.\n' "$TALOS_DISPATCH_SHA" > "$_body" || _talos_stop scratch-unavailable
+      _v=FAIL
+      # Local evidence says nothing about which CI check failed. Do not
+      # infer a repeated defect from two successful local checks.
+      _key=""
+    fi
+  fi
+  _live="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$_n" "$(_talos_base_branch)" < "$_qprof")" || _run_fail result-inputs
+  [ "$_live" = "$TALOS_RESULT_CONTEXT" ] || _run_fail result-inputs-changed
+  _talos_pr_head "$_pr" sha
+  [ "$_OUT" = "$TALOS_DISPATCH_SHA" ] || _run_fail head-moved
+  _stamp="$(_talos_state_dir)/stage-start/$_role-pr$_pr" || _run_fail result-replaced
+  [ -f "$_stamp" ] && [ ! -L "$_stamp" ] && read -r _old _prev _record < "$_stamp" \
+    && [ "$_prev:$_record" = "$TALOS_DISPATCH_SHA:$TALOS_DISPATCH_ID" ] || _run_fail result-replaced
+  case "$_v" in
+    PASS | APPROVED | CLEAR)
+      _vcs post-approval "$_pr" "$_role" --issue "$_n" --body-file - < "$_body" >/dev/null || _run_fail approval-write
+      TALOS_RESULT_EFFECT=approval ;;
+    FAIL)
+      _vcs post-verdict "$_pr" qa --fail --issue "$_n" --body-file - < "$_body" >/dev/null || _run_fail verdict-write
+      TALOS_RESULT_EFFECT=qa-failure ;;
+    CHANGES | FINDINGS)
+      _talos_result_findings || _run_fail findings-write
+      TALOS_RESULT_EFFECT=findings ;;
+    BLOCKED) TALOS_RESULT_EFFECT=blocked ;;
+    *) _run_fail invalid-result ;;
+  esac
+  mv -f "$_body" "$_CFG_CACHE_DIR/agent.out" || _talos_stop scratch-unavailable
+  _record="$_CFG_CACHE_DIR/last-failure.$_pr.$_role"
+  case "$_v" in
+    CHANGES | FINDINGS | FAIL)
+      if [ -n "$_key" ] && [ -f "$_record" ] && read -r _old _prev < "$_record" && [ "$_old" != "$TALOS_DISPATCH_SHA" ] && [ "$_prev" = "$_key" ]; then
+        _nonconverging=1
+      fi
+      printf '%s %s\n' "$TALOS_DISPATCH_SHA" "$_key" > "$_record" || _talos_stop scratch-unavailable ;;
+    *) rm -f "$_record" ;;
+  esac
 }
 
 # _talos_run_finding_outcome <role> <pr> <issue> <verdict> (#798): the data for
@@ -11516,7 +11622,7 @@ _talos_run_qa_fail() {
   _talos_run_qa_environment "$_pr" "$_n"
   _talos_run_qa_flaky "$_pr" "$_n"
   _talos_run_qa_spec_fault "$_pr" "$_n"
-  _talos_run_qa_comment "$_pr" "$_n"
+  [ "${TALOS_RESULT_EFFECT:-}" = qa-failure ] || _talos_run_qa_comment "$_pr" "$_n"
   _f="$_CFG_CACHE_DIR/qa-fail-head.$_pr"
   _talos_pr_head "$_pr"
   _head="$_OUT"

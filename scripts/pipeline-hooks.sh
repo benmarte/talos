@@ -251,6 +251,17 @@ _hooks_dispatch_context() {
       TALOS_HOOK_INPUT_SHA="$TALOS_DISPATCH_SHA"
     fi
   fi
+  TALOS_HOOK_INPUTS="" TALOS_HOOK_RESULT="" TALOS_HOOK_EFFECT=""
+  if [ -n "$TALOS_HOOK_INPUT_SHA" ] && [[ "${TALOS_RESULT_CONTEXT:-}" =~ ^[a-f0-9]{40}:spec-[a-f0-9]{16}:[a-f0-9]{64}:[a-f0-9]{64}$ ]]; then
+    TALOS_HOOK_INPUTS="$TALOS_RESULT_CONTEXT"
+    if [[ "${TALOS_RESULT_DIGEST:-}" =~ ^[a-f0-9]{64}$ ]]; then
+      case "${TALOS_RESULT_EFFECT:-}" in
+        approval | qa-failure | findings | blocked)
+          TALOS_HOOK_RESULT="$TALOS_RESULT_DIGEST"; TALOS_HOOK_EFFECT="$TALOS_RESULT_EFFECT" ;;
+      esac
+    fi
+  fi
+  export TALOS_HOOK_INPUTS TALOS_HOOK_RESULT TALOS_HOOK_EFFECT
   export TALOS_HOOK_RUN TALOS_HOOK_DISPATCH TALOS_HOOK_INPUT_SHA
 }
 
@@ -670,6 +681,13 @@ if os.environ["TALOS_HOOK_DISPATCH"] and payload["event"] in ("stage_complete", 
         payload["input_sha"] = os.environ["TALOS_HOOK_INPUT_SHA"]
         if payload["event"] == "stage_complete":
             payload["sha"] = payload["sha"] or payload["input_sha"]
+    if os.environ["TALOS_HOOK_INPUTS"]:
+        payload["result_version"] = 1
+        payload.update(zip(("base_sha", "spec_key", "policy_digest", "environment_digest"),
+                           os.environ["TALOS_HOOK_INPUTS"].split(":")))
+        if payload["event"] == payload["role"] and os.environ["TALOS_HOOK_RESULT"]:
+            payload["result_digest"] = os.environ["TALOS_HOOK_RESULT"]
+            payload["effect"] = os.environ["TALOS_HOOK_EFFECT"]
 if payload["event"] == "qa" and payload["verdict"] == "FAIL" and os.environ.get("TALOS_QA_CI_PENDING") == "1":
     payload["reason"] = "ci-pending"
 # #332: ci_runs only when supplied, so a payload without it is unchanged.
@@ -740,6 +758,10 @@ record = {
 for k, name in (("run_id", "TALOS_HOOK_RUN"), ("dispatch_id", "TALOS_HOOK_DISPATCH"), ("input_sha", "TALOS_HOOK_INPUT_SHA")):
     if e[name]:
         record[k] = e[name]
+if e["TALOS_HOOK_INPUTS"]:
+    record["result_version"] = 1
+    record.update(zip(("base_sha", "spec_key", "policy_digest", "environment_digest"),
+                      e["TALOS_HOOK_INPUTS"].split(":")))
 print(json.dumps(record))
 ')"
   # #875: cache the issue's title for the project map, which makes no provider

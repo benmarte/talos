@@ -82,6 +82,27 @@ assert other["dispatch_id"] != start["dispatch_id"] == verdict["dispatch_id"]
 print(sum(e["tokens"] for e in events if e["event"] == "stage_complete" and e["dispatch_id"] == verdict["dispatch_id"]), verdict["reason"], end["reason"])' "$LOG")"
 assert_eq "17 ci-pending ci-pending" "$joined" "a wait is joined only to the matching runner attempt"
 
+rm -f "$LOG"
+(
+  export PIPELINE_RUN_ID=run-21 TALOS_DISPATCH_ID=21-3 TALOS_DISPATCH_SHA="$STUB_PR_HEAD_SHA"
+  digest="$(printf '%064d' 1)"
+  export TALOS_RESULT_CONTEXT="$STUB_PR_HEAD_SHA:spec-1234567890abcdef:$digest:$digest"
+  bash "$HOOKS" stage_start reviewer 5 --pr 7
+  bash "$HOOKS" post_stage stage_complete reviewer 5 --pr 7 --verdict PASS --tokens 42
+  TALOS_RESULT_DIGEST="$digest" TALOS_RESULT_EFFECT=findings bash "$HOOKS" post_stage reviewer reviewer 5 --pr 7 --verdict CHANGES
+  TALOS_RESULT_CONTEXT=private-text bash "$HOOKS" stage_start reviewer 5 --pr 7
+)
+python3 -I - "$LOG" <<'PY'
+import json, sys
+a, b, c, d = map(json.loads, open(sys.argv[1]))
+for key in ('base_sha','spec_key','policy_digest','environment_digest'):
+    assert a[key] == b[key] == c[key] and key not in d
+assert b['verdict'] == 'PASS' and 'effect' not in b
+assert c['verdict'] == 'CHANGES' and c['effect'] == 'findings' and len(c['result_digest']) == 64
+assert 'private-text' not in str(d)
+PY
+assert_eq "0" "$?" "immutable inputs join across stages; process success is not a passing decision"
+
 # Reports ignore it: the cost figures do not change.
 rm -f "$LOG"
 printf '{"event":"developer","role":"developer","issue":5,"pr":7,"verdict":"PR_OPENED","tokens":1000,"tool_uses":3,"duration_s":9,"ts":"2026-10-01T00:00:00Z"}\n' > "$LOG"
