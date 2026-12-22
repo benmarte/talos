@@ -109,6 +109,14 @@ for route in /project/acme/widget "/map/$(basename "$(sed -n 's/^map=//p' "$SAND
 done
 rm "$REPO/.git/talos/events.jsonl" || exit 1
 
+# Talos's own project list: no page can be built, and the answer says which file.
+INDEX="$GHOME/maps/index.json"
+mv "$INDEX" "$INDEX.kept" && mkfifo "$INDEX" || exit 1
+: > "$PAGE"
+assert_eq "200" "$(get / "$PAGE")" "AC1 the start page answers 200 with a pipe as the project list"
+assert_contains "$(cat "$PAGE")" "index.json</code> did not answer" "AC1 and names the file"
+rm "$INDEX" && mv "$INDEX.kept" "$INDEX" || exit 1
+
 # ── AC5: tunnel verify asks the dashboard for a page ─────────────────────────
 STUB="$SANDBOX/stub"; TH2="$SANDBOX/th2"; CFD="$HOME/.cloudflared"
 mkdir -p "$STUB" "$TH2" "$CFD" || exit 1
