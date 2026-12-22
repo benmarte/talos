@@ -467,6 +467,8 @@
 #                                             every enabled role. Exit 0 whenever it
 #                                             decided; a caller that gets another exit
 #                                             or an unparsable line requires every role.
+#   forbidden-files-judge                     Print which of the NUL-terminated paths on
+#                                             stdin check-pr-files would refuse (#1681).
 #   check-pr-body <n>                         Exit 0 when the PR body has a `Positive
 #                                             controls:` section and an `AC to test
 #                                             map:` section, each with text; exit 1
@@ -545,12 +547,13 @@
 #                                             cannot be read. github, github-api,
 #                                             gitlab, azure; file mode has no PR
 #                                             (exit 1).
-#   pr-state <n>                              Print `open`, `closed` or `merged` for the
+#   pr-state <n> [--labels]                   Print `open`, `closed` or `merged` for the
 #                                             PR (#1057: `talos.sh run` asks before a
-#                                             dispatch). Exits 1 with nothing on stdout
-#                                             when it cannot be read. github only; the
-#                                             other providers answer "not implemented
-#                                             for provider".
+#                                             dispatch), then with --labels one label
+#                                             name a line (#1681). Exits 1 with nothing
+#                                             on stdout when either cannot be read.
+#                                             github, github-api, gitlab, azure; file
+#                                             mode has no PR.
 #   pr-mergeable <n>                          Print MERGEABLE / CONFLICTING / UNKNOWN
 #                                             for the PR's mergeability with its base
 #                                             (#214). Exit 0/1/2 respectively. UNKNOWN
@@ -1437,6 +1440,25 @@ _vcs_require_pr_id() {
   _vcs_pr_id_numeric "$2" && return 0
   echo "pipeline-vcs: $1: PR id must be numeric (got '${2:-}')" >&2
   exit 1
+}
+
+# _vcs_shared_pr_state <n> [--labels] (#1681): `pr-state` for every provider, the
+# PR's JSON on stdin. Prints open, closed or merged, then with --labels one label
+# name a line. Exit 1, nothing printed, when either cannot be read.
+_vcs_shared_pr_state() {
+  python3 -I -c '
+import json, sys
+STATES = {"open": "open", "opened": "open", "active": "open", "closed": "closed",
+          "abandoned": "closed", "merged": "merged", "completed": "merged"}
+try:
+    d = json.load(sys.stdin)
+    out = ["merged" if d.get("merged_at") else STATES[d.get("state") or d.get("status")]]
+    if sys.argv[1] == "--labels":
+        out += [l["name"] if isinstance(l, dict) else l for l in d["labels"]]
+    print("\n".join(out))
+except Exception:
+    sys.exit(1)
+' "${2:-}" || { echo "pipeline-vcs: pr-state: PR #$1 has no readable state" >&2; exit 1; }
 }
 
 # _vcs_shared_pr_is_draft <n> <json-field> <dry-run-text> <fetch-fn>
@@ -4955,9 +4977,8 @@ _vcs_is_github() {
 #   merge.forbidden_files default list -- factored out of
 #   _vcs_shared_check_pr_files so pipeline-mergebase.sh's merge.union_paths
 #   cross-check (exposed via the forbidden-files-patterns verb below) reuses
-#   the SAME list rather than hand-duplicating it. pipeline-worktree.sh's
-#   checkpoint reads it through the forbidden-files-patterns verb too (#436),
-#   so there is exactly one definition.
+#   the SAME list rather than hand-duplicating it, so there is exactly one
+#   definition.
 #   env:    CONFIGURED -- merge.forbidden_files config value (raw string).
 #           REPLACE    -- merge.forbidden_files_replace config value.
 #   stdout: the effective forbidden-files patterns, one per line -- built-in
@@ -5072,6 +5093,110 @@ sys.exit(1 if missing else 0)
 '
 }
 
+# _vcs_shared_forbidden_judge <gate|paths> -- the ONE rule that says whether a
+# changed path is forbidden: for check-pr-files (`gate`) and, through the
+# forbidden-files-judge verb, for what pipeline-worktree.sh commits, pushes or
+# saves (`paths`, #1681).
+#   env:    PATTERNS -- the deny patterns (_vcs_shared_forbidden_patterns).
+#           ALLOW    -- merge.forbidden_files_allow config value.
+#   gate:   newline-separated paths on stdin, a verdict for people on stdout;
+#           exit 1 for a forbidden path or an allow list that is refused.
+#   paths:  NUL-terminated paths on stdin; on stdout `judged=<how many>` and then
+#           the forbidden ones, NUL-terminated too. An allow list that is refused
+#           is named on stderr and allows nothing. Exit 1 without deny patterns.
+# A path is stripped of outer blanks, and one that holds line breaks is forbidden
+# when any of its lines is, as the gate reads its list.
+#
+# merge.forbidden_files_allow -- explicit exclusions, checked BEFORE the deny
+# patterns. Added 2026-08-22: the default `.env.*` correctly guards real dotenv
+# files but over-matches a committed `.env.example` template, which is the file
+# developers copy to `.env` before `docker compose up`. Without an allow list the
+# only way to permit the template is to drop `.env.*` entirely and lose protection
+# for `.env.local`, `.env.production`, etc.
+# Semantic allow-list validation: reject any entry that would exempt a canary path
+# derived from the active deny patterns. Character-stripping is whack-a-mole --
+# entries like *[!x]* or [a-z]* bypass a strip-* check; matching canaries with the
+# SAME fnmatch rule the gate uses is the only complete fix. Fail closed: any
+# validation error or unexpected exception must exit non-zero.
+_vcs_shared_forbidden_judge() {
+  python3 -I -c '
+import fnmatch, os, re, sys
+
+mode = sys.argv[1]
+patterns = [p.strip() for p in os.environ["PATTERNS"].splitlines() if p.strip()]
+allow    = [a.strip() for a in os.environ.get("ALLOW", "").splitlines() if a.strip()]
+if mode == "paths" and not patterns:
+    sys.exit("pipeline-vcs: forbidden-files-judge: no deny pattern is configured")
+
+def matches(path, globs):
+    # Case-insensitive (#436): .ENV and Credentials.JSON are as secret as the lowercase forms.
+    base = os.path.basename(path).lower()
+    return any(fnmatch.fnmatchcase(base, g.lower()) or fnmatch.fnmatchcase(path.lower(), g.lower()) for g in globs)
+
+def pat_to_literal(pat):
+    # Replace bracket expressions ([abc], [!abc]) then remaining glob chars with x
+    # so the result is a plain filename that the deny pattern was written to match.
+    s = re.sub(r"\[[^\]]*\]", "x", pat)
+    return s.replace("*", "x").replace("?", "x")
+
+# Build canary paths from the active deny patterns so the check stays correct if
+# defaults change. Three forms per pattern:
+#   root      -- bare filename         catches bare globs like * and [a-z]*
+#   nested    -- sub/dir/<name>        catches */* and **/*
+#   prefixed  -- config/<name>         catches config/* (path check, not basename)
+# Build canaries from ALL deny patterns -- wildcard and literal alike. Three
+# forms per pattern (root, sub/dir/, config/) test allow globs along all path
+# dimensions. Canaries from a LITERAL deny pattern carry a src_literal tag so
+# that an allow entry which is an EXACT string match for that pattern is still
+# permitted as a deliberate operator override (e.g. allowing ".env" when ".env"
+# is a deny pattern). A wildcard allow entry (e.g. "*.env" or "?env") that
+# happens to match a literal-pattern canary is REJECTED -- it is not an explicit
+# operator decision.
+canaries = []  # list of (canary_path, src_literal_or_None)
+for pat in patterns:
+    # A literal deny pattern (no glob chars) IS its canary.
+    src = None if re.search(r"[*?\[\]]", pat) else pat
+    lit = src or pat_to_literal(pat)
+    if lit:
+        canaries += [(lit, src), ("sub/dir/" + lit, src), ("config/" + lit, src)]
+
+# #64 fix: when canary generation yields an empty set (all-literal deny list),
+# fall back to built-in canaries so the validator is never vacuous.
+# An empty canary set must NEVER mean every allow entry is permitted.
+if not canaries:
+    canaries = [(d + n, None) for n in ("x.env", "x.pem") for d in ("", "sub/dir/", "config/")]
+
+errors = []
+for entry in allow:
+    for canary, src in canaries:
+        # Exact literal override: the operator deliberately listed the guarded filename.
+        if (src is None or entry != src) and matches(canary, [entry]):
+            errors.append("pipeline-vcs: ERROR: merge.forbidden_files_allow entry \x27%s\x27 would exempt \x27%s\x27 \u2014 rejected" % (entry, canary))
+            break  # one error per entry is sufficient
+if errors:
+    sys.stderr.buffer.write(("\n".join(errors) + "\n").encode("utf-8", "surrogateescape"))
+    if mode == "gate":
+        sys.exit(1)
+    allow = []
+
+def forbidden(path):
+    lines = [l.strip() for l in re.split(r"[\r\n]", path)]
+    return any(l and not matches(l, allow) and matches(l, patterns) for l in lines)
+
+text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+paths = [p for p in text.split("\0" if mode == "paths" else "\n") if p]
+bad = [p for p in paths if forbidden(p)]
+if mode == "paths":
+    out = "".join(p + "\0" for p in ["judged=%d" % len(paths)] + bad)
+elif bad:
+    out = "FORBIDDEN FILES in PR \u2014 human review required before merge:\n" + "".join("  %s\n" % p.strip() for p in bad)
+else:
+    out = "no forbidden files [%s patterns: defaults=%s]\n" % (os.environ.get("PAT_COUNT", "0"), os.environ.get("DEFAULTS_ACTIVE", "in-force"))
+sys.stdout.buffer.write(out.encode("utf-8", "surrogateescape"))
+sys.exit(1 if bad and mode == "gate" else 0)
+' "$1"
+}
+
 _vcs_shared_check_pr_files() {
   local _patterns _defaults_active
   _patterns="$(_vcs_shared_forbidden_patterns)"
@@ -5091,106 +5216,7 @@ _vcs_shared_check_pr_files() {
   printf 'talos:forbidden-files-active patterns=%d defaults=%s\n' "$_pat_count" "$_defaults_active"
   [ "$_defaults_active" = "replaced" ] && \
     printf 'talos:forbidden-files-defaults-replaced patterns=%d\n' "$_pat_count"
-  # merge.forbidden_files_allow — explicit exclusions, checked BEFORE the deny
-  # patterns. Added 2026-08-22: the default `.env.*` correctly guards real dotenv
-  # files but over-matches a committed `.env.example` template, which is the file
-  # developers copy to `.env` before `docker compose up`. Without an allow list the
-  # only way to permit the template is to drop `.env.*` entirely and lose protection
-  # for `.env.local`, `.env.production`, etc.
-  # Semantic allow-list validation: reject any entry that would exempt a canary path
-  # derived from the active deny patterns. Character-stripping is whack-a-mole —
-  # entries like *[!x]* or [a-z]* bypass a strip-* check; matching canaries with the
-  # SAME fnmatch rule the gate uses is the only complete fix. Fail closed: any
-  # validation error or unexpected exception must exit non-zero.
-  if [ -n "$ALLOW" ]; then
-    PATTERNS="$_patterns" ALLOW="$ALLOW" python3 -I -c "
-import fnmatch, os, re, sys
-
-patterns = [p.strip() for p in os.environ['PATTERNS'].splitlines() if p.strip()]
-allow    = [a.strip() for a in os.environ.get('ALLOW','').splitlines() if a.strip()]
-
-def pat_to_literal(pat):
-    # Replace bracket expressions ([abc], [!abc]) then remaining glob chars with 'x'
-    # so the result is a plain filename that the deny pattern was written to match.
-    s = re.sub(r'\\[[^\\]]*\\]', 'x', pat)
-    return s.replace('*', 'x').replace('?', 'x')
-
-# Build canary paths from the active deny patterns so the check stays correct if
-# defaults change. Three forms per pattern:
-#   root      — bare filename         catches bare globs like * and [a-z]*
-#   nested    — sub/dir/<name>        catches */* and **/*
-#   prefixed  — config/<name>         catches config/* (path check, not basename)
-# Build canaries from ALL deny patterns — wildcard and literal alike. Three
-# forms per pattern (root, sub/dir/, config/) test allow globs along all path
-# dimensions. Canaries from a LITERAL deny pattern carry a src_literal tag so
-# that an allow entry which is an EXACT string match for that pattern is still
-# permitted as a deliberate operator override (e.g. allowing '.env' when '.env'
-# is a deny pattern). A wildcard allow entry (e.g. '*.env' or '?env') that
-# happens to match a literal-pattern canary is REJECTED — it is not an explicit
-# operator decision.
-canaries = []  # list of (canary_path, src_literal_or_None)
-for pat in patterns:
-    if not re.search(r'[*?\[\]]', pat):
-        # Literal deny pattern: canary IS the pattern (no glob chars to expand).
-        # Tag with src_literal so exact-match overrides remain permitted.
-        canaries.append((pat, pat))
-        canaries.append(('sub/dir/' + pat, pat))
-        canaries.append(('config/' + pat, pat))
-    else:
-        lit = pat_to_literal(pat)
-        if not lit:
-            continue
-        canaries.append((lit, None))
-        canaries.append(('sub/dir/' + lit, None))
-        canaries.append(('config/' + lit, None))
-
-# #64 fix: when canary generation yields an empty set (all-literal deny list),
-# fall back to built-in canaries so the validator is never vacuous.
-# An empty canary set must NEVER mean every allow entry is permitted.
-if not canaries:
-    canaries = [('x.env', None), ('sub/dir/x.env', None), ('config/x.env', None),
-                ('x.pem', None), ('sub/dir/x.pem', None), ('config/x.pem', None)]
-
-errors = []
-for entry in allow:
-    for canary, src_literal in canaries:
-        # Exact literal override: the operator deliberately listed the guarded filename.
-        if src_literal is not None and entry == src_literal:
-            continue
-        base = os.path.basename(canary)
-        if fnmatch.fnmatchcase(base.lower(), entry.lower()) or fnmatch.fnmatchcase(canary.lower(), entry.lower()):
-            errors.append(
-                'pipeline-vcs: ERROR: merge.forbidden_files_allow entry \'' + entry +
-                '\' would exempt \'' + canary + '\' — rejected'
-            )
-            break  # one error per entry is sufficient
-if errors:
-    for e in errors:
-        print(e, file=sys.stderr)
-    sys.exit(1)
-" || return 1  # Fail closed: validation error or unexpected exception must block, not pass
-  fi
-  PATTERNS="$_patterns" ALLOW="$ALLOW" PAT_COUNT="$_pat_count" DEFAULTS_ACTIVE="$_defaults_active" python3 -I -c "
-import fnmatch, os, sys
-patterns = [p.strip() for p in os.environ['PATTERNS'].splitlines() if p.strip()]
-allow = [a.strip() for a in os.environ.get('ALLOW','').splitlines() if a.strip()]
-pat_count = os.environ.get('PAT_COUNT', '0')
-defaults_active = os.environ.get('DEFAULTS_ACTIVE', 'in-force')
-bad = []
-for path in (l.strip() for l in sys.stdin if l.strip()):
-    base = os.path.basename(path)
-    # Case-insensitive (#436): .ENV and Credentials.JSON are as secret as the lowercase forms.
-    base_l, path_l = base.lower(), path.lower()
-    if any(fnmatch.fnmatchcase(base_l, a.lower()) or fnmatch.fnmatchcase(path_l, a.lower()) for a in allow):
-        continue
-    if any(fnmatch.fnmatchcase(base_l, p.lower()) or fnmatch.fnmatchcase(path_l, p.lower()) for p in patterns):
-        bad.append(path)
-if bad:
-    print('FORBIDDEN FILES in PR — human review required before merge:')
-    for p in bad: print(f'  {p}')
-    sys.exit(1)
-print(f'no forbidden files [{pat_count} patterns: defaults={defaults_active}]')
-"
+  PATTERNS="$_patterns" PAT_COUNT="$_pat_count" DEFAULTS_ACTIVE="$_defaults_active" _vcs_shared_forbidden_judge gate
 }
 
 # GitLab flavor (#303) shared by _vcs_shared_check_closing_keyword,
@@ -8400,18 +8426,12 @@ sys.exit(3 if users and len(sys.argv) < 3 else 1)' "$@"
       esac
       ;;
     pr-state)
-      # pr-state <n> (#1057): open, closed or merged, from the one pulls/<n> read.
+      # pr-state <n> [--labels] (#1057, #1681): from the one pulls/<n> read.
       local n="${1:-}" _ps_pr
       _gh_num "$verb" PR "$n"
-      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$n (.state, .merged_at)"; return 0; }
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$n (.state, .merged_at, .labels)"; return 0; }
       _ps_pr="$(_gh_req GET "$_GH_API/pulls/$n")" || exit 1
-      printf '%s' "$_ps_pr" | python3 -I -c '
-import json, sys
-d = json.load(sys.stdin)
-s = "merged" if d.get("merged_at") else d.get("state")
-if s not in ("open", "closed", "merged"):
-    sys.exit(1)
-print(s)' || { echo "pipeline-vcs: pr-state: PR #$n has no readable state" >&2; exit 1; }
+      printf '%s' "$_ps_pr" | _vcs_shared_pr_state "$n" "${2:-}"
       ;;
     pr-mergeable)
       # pr-mergeable <n> (#214): REST `mergeable` is true/false/null (null = not
@@ -9357,6 +9377,17 @@ print(json.dumps(d))
       local _glvp_out
       _glvp_out="$(glab mr view "$1" --output json $RARG)" || exit 1
       printf '%s\n' "$_glvp_out" | _gl_normalise mr || exit 1
+      ;;
+    pr-state)
+      # pr-state <iid> [--labels] (#1681): same contract as github.
+      local n="${1:-}" _ps_mr
+      _gl_require_iid pr-state "$n" || exit 1
+      if [ "$DRY_RUN" = "true" ]; then
+        echo "[dry-run] glab mr view $n --output json $RARG  # .state, .labels"
+        return 0
+      fi
+      _ps_mr="$(glab mr view "$n" --output json $RARG)" || exit 1
+      printf '%s' "$_ps_mr" | _vcs_shared_pr_state "$n" "${2:-}"
       ;;
     pr-head-ref)
       # pr-head-ref <iid> (#607) -- the MR's source branch, same contract as
@@ -11919,6 +11950,22 @@ PYEOF
         _az_pr_with_labels "$1" || exit 1
         echo
       fi
+      ;;
+    pr-state)
+      # pr-state <id> [--labels] (#1681): same contract as github. The labels are
+      # a second read (`pr show` has none), made only when asked.
+      local n="${1:-}" _ps_pr
+      _az_require_id pr-state "$n" || exit 1
+      if [ "$DRY_RUN" = "true" ]; then
+        echo "[dry-run] az repos pr show --id $n $ORG_ARG --output json  # .status, labels API"
+        return 0
+      fi
+      if [ "${2:-}" = "--labels" ]; then
+        _ps_pr="$(_az_pr_with_labels "$n")" || exit 1
+      else
+        _ps_pr="$(az repos pr show --id "$n" $ORG_ARG --output json)" || exit 1
+      fi
+      printf '%s' "$_ps_pr" | _vcs_shared_pr_state "$n" "${2:-}"
       ;;
     pr-head-ref)
       # pr-head-ref <id> (#607) -- the PR's source branch without refs/heads/,
@@ -14495,6 +14542,22 @@ if [ "$VERB" = "forbidden-files-patterns" ]; then
   CONFIGURED="$(cfg merge.forbidden_files)" REPLACE="$(cfg merge.forbidden_files_replace)" \
     _vcs_shared_forbidden_patterns
   exit 0
+fi
+
+# ── forbidden-files-judge: which of these paths check-pr-files refuses (#1681) ─
+# Provider-agnostic too: NUL-terminated paths on stdin, `judged=<count>` and the
+# forbidden ones on stdout, NUL-terminated (_vcs_shared_forbidden_judge).
+# pipeline-worktree.sh asks it before it commits, pushes or saves.
+if [ "$VERB" = "forbidden-files-judge" ]; then
+  if [ "$DRY_RUN" = "true" ]; then
+    echo "[dry-run] forbidden-files-judge: print the paths on stdin that check-pr-files would refuse"
+    exit 0
+  fi
+  export CONFIGURED REPLACE ALLOW PATTERNS
+  CONFIGURED="$(cfg merge.forbidden_files)" REPLACE="$(cfg merge.forbidden_files_replace)" ALLOW="$(cfg merge.forbidden_files_allow)"
+  PATTERNS="$(_vcs_shared_forbidden_patterns)"
+  _vcs_shared_forbidden_judge paths
+  exit $?
 fi
 
 # _vcs_hand_note KIND [--issue N] [--pr M] -- records a hand_note event (see

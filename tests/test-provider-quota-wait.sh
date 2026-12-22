@@ -16,7 +16,11 @@
 #   AC6  a non-quota task failure still ends dispatch-failed, exit 1
 #   AC7  a chain exhaustion that is not quota still ends provider-failed, exit 1
 # AC8 is prose: docs/reference.md describes the wait next to the rate-limited
-# row of the run end-state table.
+# row of the run end-state table. The #1681 blocks at the end carry the ids of
+# that issue's spec:
+#   AC28  a limit on one model marks no runner down
+#   AC29  `<window> limit reached` is a quota failure, `Retry limit reached` not
+#   AC30  a listed fallback that cannot start: nothing is pushed
 # Harness: `talos.sh run` driven on the stub vcs/hooks journal as
 # tests/test-stage-rate-limit-1189.sh does, but with the REAL
 # scripts/pipeline-agent.sh and the stub tests/stubs/claude runner as
@@ -261,5 +265,72 @@ rn
 assert_eq "1" "$RC" "AC7 exit 1: an exhausted chain is still a failed run" "$(cat "$ERR")"
 assert_eq "stop reason=provider-failed rc=69 role=developer" "$(stop_line)" "AC7 a non-quota chain exhaustion still ends provider-failed" "$(printf '%s\n' "$OUT" | head -n 20)"
 assert_not_contains "$OUT" "reason=provider-quota" "AC7 a non-quota exhaustion is not a quota wait"
+
+# ── #1681 AC28: a limit on one model leaves the runner's other models usable ─
+_reset="$(LC_ALL=C python3 -I -c 'import datetime; t = datetime.datetime.now() + datetime.timedelta(days=2); print(t.strftime("%b ") + str(t.day))') at 11pm"
+fixture
+export STUB_CLAUDE_STDERR="You've hit your Opus limit · resets $_reset" STUB_CLAUDE_EXIT=1
+rn
+assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=" "AC28 the run that hit it waits" "$(cat "$ERR")"
+assert_eq "" "$(prov_row | cut -f1)" "AC28 a limit on one model leaves no claude row"
+fixture
+export STUB_CLAUDE_STDERR="You've hit your limit · resets $_reset" STUB_CLAUDE_EXIT=1
+rn
+assert_eq "provider-quota" "$(prov_row | cut -f1)" "AC28 the account-wide wording still does" "$(cat "$ERR")"
+
+# ── #1681 AC29: the wording an older CLI and other windows use ───────────────
+for _msg in "5-hour limit reached · resets $RESET_TIME" "Weekly limit reached"; do
+  fixture
+  export STUB_CLAUDE_STDERR="$_msg" STUB_CLAUDE_EXIT=1
+  rn
+  assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=" "AC29 '${_msg%% · *}' is the wait" "$(cat "$ERR")"
+done
+fixture
+export STUB_CLAUDE_STDERR="Retry limit reached, so I stopped" STUB_CLAUDE_EXIT=1
+rn
+assert_contains "$OUT" "reason=dispatch-failed role=developer" "AC29 'Retry limit reached' is a task failure" "$(cat "$ERR")"
+
+# ── #1681 AC30: a fallback that is listed but cannot start ───────────────────
+# `custom` with no agents.runner_cmd. The real worktree script, and a remote that
+# takes a push.
+cp "$TALOS_ROOT/scripts/pipeline-worktree.sh" "$GS/"
+{ printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != forbidden-files-judge ] || exec bash '$TALOS_ROOT/scripts/pipeline-vcs.sh' \"\$@\""; cat "$SANDBOX/stub-body"; } > "$GS/pipeline-vcs.sh"
+git init -q --bare "$SANDBOX/origin.git"
+git remote set-url origin "$SANDBOX/origin.git"
+printf '.talos/\ntalos.pipeline.json\n' >> .git/info/exclude
+git checkout -q -b main 2>/dev/null
+printf 'one\n' > work.txt; git add work.txt; git commit -qm init; git push -q origin main
+git branch fix/issue-9-x; git push -q origin fix/issue-9-x
+fixture '"claude_api_credits": false, "fallback": ["custom"]'
+export STUB_CLAUDE_STDERR="$QUOTA_MSG" STUB_CLAUDE_EXIT=1
+export STUB_CLAUDE_HOOK='git checkout -q fix/issue-9-x; printf "two\n" >> work.txt'
+rn
+assert_contains "$OUT" "stop action=wait reason=provider-quota" "AC30 the run ends on the wait" "$(cat "$ERR")"
+assert_eq "$(git rev-parse main)" "$(git -C "$SANDBOX/origin.git" rev-parse refs/heads/fix/issue-9-x)" "AC30 the remote branch head is unchanged" "$(cat "$ERR")"
+assert_eq "|refs/talos/wip/9/developer" "$(git status --porcelain)|$(git for-each-ref --format='%(refname)' refs/talos)" "AC30 the work is saved by the run"
+
+# ── #1681 AC32: restored work is never committed or pushed by the agent script ─
+# The next developer gets that work back; its agent is killed, or its chain ends
+# on a provider error that is no usage limit.
+for _case in 'killed:' 'a failed chain:"pi"'; do
+  _how="${_case%%:*}"
+  fixture '"claude_api_credits": false, "fallback": ['"${_case#*:}"']'
+  if [ "$_how" = killed ]; then export STUB_CLAUDE_HOOK='kill -TERM $$'
+  else export STUB_CLAUDE_EXIT=75 STUB_PI_EXIT=75; fi
+  rn
+  assert_eq "$(git rev-parse main)" "$(git -C "$SANDBOX/origin.git" rev-parse refs/heads/fix/issue-9-x)" "AC32 $_how: the restored work is not pushed" "$(cat "$ERR")"
+  assert_eq "|refs/talos/wip/9/developer two" "$(git status --porcelain)|$(git for-each-ref --format='%(refname)' refs/talos) $(git show refs/talos/wip/9/developer:work.txt | tail -n 1)" "AC32 $_how: it is under the ref again, the checkout is clean" "$(cat "$ERR")"
+done
+
+# ── #1681 AC38: a checkout the save cannot cover, no fallback that can start ──
+# The run stores nothing there, so the checkpoint pushes the work, as before.
+git update-ref -d refs/talos/wip/9/developer
+git init -q nest; git -C nest -c user.name=t -c user.email=t@t commit -q --allow-empty -m nest
+fixture '"claude_api_credits": false, "fallback": ["custom"]'
+export STUB_CLAUDE_STDERR="$QUOTA_MSG" STUB_CLAUDE_EXIT=1
+export STUB_CLAUDE_HOOK='git checkout -q fix/issue-9-x; printf "two\n" >> work.txt'
+rn
+assert_contains "$OUT" "stop action=wait reason=provider-quota" "AC38 nested repository: the run ends on the wait" "$(cat "$ERR")"
+assert_eq "two|" "$(git -C "$SANDBOX/origin.git" show refs/heads/fix/issue-9-x:work.txt | tail -n 1)|$(git for-each-ref --format='%(refname)' refs/talos)" "AC38 nested repository: the work is pushed by the checkpoint" "$(cat "$ERR")"
 
 finish

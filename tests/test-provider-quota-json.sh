@@ -91,24 +91,21 @@ printf '{"number": 9, "title": "t", "body": "- [ ] an item", "state": "open", "l
 export STUB_CLAUDE_EXIT=1
 rn() { OUT="$(bash "$GS/talos.sh" run --issue 9 --max-iterations 1 2>"$SANDBOX/err")"; RC=$?; }
 
-to11() { python3 -I -c 'import datetime
-n = datetime.datetime.now().astimezone(); t = n.replace(hour=23, minute=0, second=0, microsecond=0)
-print(int(((t if t > n else t + datetime.timedelta(days=1)) - n).total_seconds()))'; }
+# The runs read the message at noon in New York (17:00 UTC), 11 hours before its
+# reset, whatever the time and the zone of the machine.
+NOON="$(python3 -I -c 'import datetime; print(int(datetime.datetime(2026, 12, 24, 17, 0, tzinfo=datetime.timezone.utc).timestamp()))')"
 wait11() { # <label>: the run just made ended on the wait for the seconds to 11pm
-  hi="$(to11)"
-  got="$(printf '%s\n' "$OUT" | sed -n 's/^stop action=wait reason=provider-quota retry_after_s=\([0-9]*\)$/\1/p')"
-  if [ -n "$got" ] && [ "$got" -le "$lo" ] && [ "$got" -ge "$((hi - 5))" ]; then pass "$1 run ends on the provider-quota wait for the seconds to 11pm ($got)"
-  else fail "$1 run ends on the provider-quota wait for the seconds to 11pm" "got '$got' want [$((hi - 5)), $lo]: $OUT $(cat "$SANDBOX/err")"; fi
+  assert_eq "39600" "$(printf '%s\n' "$OUT" | sed -n 's/^stop action=wait reason=provider-quota retry_after_s=\([0-9]*\)$/\1/p')" \
+    "$1 run ends on the provider-quota wait for the seconds to 11pm" "$OUT $(cat "$SANDBOX/err")"
 }
-lo="$(to11)"
-STUB_CLAUDE_STDOUT="$(jres result "$MSG")" rn
+TALOS_NOW="$NOON" STUB_CLAUDE_STDOUT="$(jres result "$MSG")" rn
 wait11 AC4
 assert_not_contains "$(cat "$STUB_DIR/journal")" "pipeline:blocked" "AC4 no pipeline:blocked is added"
 assert_not_contains "$(cat "$STUB_DIR/journal")" "record-attempt" "AC4 no attempt is recorded"
 
 # AC7 through a run: a non-UTF-8 byte on a stderr line before the limit message.
-lo="$(to11)"
-LC_ALL=en_US.UTF-8 STUB_CLAUDE_STDERR="$(printf 'a\377b\n%s' "$MSG")" STUB_CLAUDE_STDOUT="" rn
+rm -rf "${PROJ:?}/.git/talos" "${PROJ:?}/.talos"   # the first run's mark
+TALOS_NOW="$NOON" LC_ALL=en_US.UTF-8 STUB_CLAUDE_STDERR="$(printf 'a\377b\n%s' "$MSG")" STUB_CLAUDE_STDOUT="" rn
 wait11 AC7
 
 rm -rf "${PROJ:?}/.git/talos" "${PROJ:?}/.talos"
