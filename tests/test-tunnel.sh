@@ -18,6 +18,7 @@ case "$1 $2" in
   "tunnel login") : > "$HOME/.cloudflared/cert.pem" ;;
   "tunnel list") cat "$CF_LIST" 2>/dev/null || echo '[]' ;;
   "tunnel delete") exit "${FAKE_DELETE:-0}" ;;
+  "tunnel info") d='{"conns": [{"id": "c1"}]}'; printf '%s' "${FAKE_INFO-$d}"; exit "${FAKE_INFO_RC:-0}" ;;
   "tunnel create") printf '[{"id": "0f1e2d3c-aaaa-bbbb-cccc-111122223333", "name": "%s"}]\n' "$3" > "$CF_LIST" ;;
 esac
 TALOS_cfStubR7kQ2mWx9v
@@ -32,7 +33,12 @@ case "$m $u" in
   *) printf '000 ' ;;
 esac
 TALOS_curlStubP4nZ8sLe3h
-chmod +x "$STUB/cloudflared" "$STUB/curl" || exit 1
+cat > "$STUB/uname" <<'TALOS_unameStubB6tY1cVn4q'
+#!/bin/sh
+[ -n "${FAKE_UNAME:-}" ] && { echo "$FAKE_UNAME"; exit 0; }
+exec /usr/bin/uname "$@"
+TALOS_unameStubB6tY1cVn4q
+chmod +x "$STUB/cloudflared" "$STUB/curl" "$STUB/uname" || exit 1
 IFS=: read -ra _dirs <<< "$PATH"
 for d in "${_dirs[@]}"; do ln -s "$d"/* "$NONE"/ 2>/dev/null; done
 rm -f "$NONE/cloudflared"; ln -sf "$STUB/curl" "$NONE/curl"
@@ -77,12 +83,32 @@ assert_eq_ctx 1 "$RC" "AC3 verify exits 1 when the public URL answers 200" "$OUT
 assert_contains "$OUT" "verify public FAIL public-without-login" "AC3 it prints verify public FAIL public-without-login"
 tun tunnel verify
 assert_eq_ctx 0 "$RC" "AC4 verify exits 0 when every check holds" "$OUT"
-assert_eq "verify public ok|verify remote-jwt ok|verify remote-write ok|verify ingress ok" "$(printf '%s\n' "$OUT" | grep '^verify ' | paste -sd'|' -)" \
-  "AC4 verify prints ok for all four checks"
+FOUR="verify public ok|verify remote-jwt ok|verify remote-write ok|verify ingress ok"
+verify_lines() { printf '%s\n' "$OUT" | grep '^verify ' | paste -sd'|' -; }
+assert_eq "$FOUR|verify connected ok" "$(verify_lines)" "AC3 verify prints ok for all five checks, connected last"
+assert_contains "$(cat "$CF_LOG")" "cloudflared tunnel info --output json 0f1e2d3c-aaaa-bbbb-cccc-111122223333" \
+  "AC3 it asks about the tunnel config.yml names"
 tun FAKE_WRITE=403 tunnel verify
 assert_contains "$OUT" "verify remote-write ok" "AC4 a 403 to the remote POST is ok too (the JWT gate answers first)"
 tun FAKE_WRITE=200 tunnel verify
 assert_contains "$OUT" "verify remote-write FAIL" "AC4 a 2xx to the remote POST fails"
+
+# ── connected: the tunnel has a connection at Cloudflare's edge (#1698) ──────
+for info in '{"conns": []}' '{"conns": null}' '{}'; do
+  tun FAKE_INFO="$info" tunnel verify
+  assert_eq_ctx "1 $FOUR|verify connected FAIL not-connected" "$RC $(verify_lines)" "AC3 $info is not-connected, the other four ok" "$OUT"
+done
+for bad in FAKE_INFO_RC=1 "FAKE_INFO=no active connection" FAKE_INFO=; do
+  tun "$bad" tunnel verify
+  assert_eq_ctx "1 $FOUR|verify connected FAIL unreadable" "$RC $(verify_lines)" "AC4 tunnel info with $bad is unreadable" "$OUT"
+done
+cp "$CFG" "$SANDBOX/cfg.keep"; grep -v '^tunnel:' "$SANDBOX/cfg.keep" > "$CFG"
+tun tunnel verify
+assert_contains "$OUT" "verify connected FAIL no-tunnel" "AC3 a config.yml with no tunnel is no-tunnel"
+cp "$SANDBOX/cfg.keep" "$CFG"
+tun FAKE_INFO='{"conns": []}' doctor
+assert_eq_ctx "1 doctor: FAIL" "$RC $(printf '%s\n' "$OUT" | tail -n 1)" "AC5 doctor fails on a tunnel with no connection" "$OUT"
+assert_contains "$OUT" "verify connected FAIL not-connected" "AC5 doctor prints the not-connected line"
 
 # ── AC6: doctor reports the verify lines only when dashboard.remote is set ───
 tun doctor
@@ -104,5 +130,17 @@ tun "${SETUP[@]}" --aud AUD1
 rm -f "$CF_LIST"
 tun FAKE_DELETE=1 tunnel remove
 assert_eq_ctx 0 "$RC" "AC5 remove exits 0 when the tunnel is already deleted" "$OUT"
+
+# ── the service commands setup ends with, per OS (#1698) ────────────────────
+service_lines() { printf '%s\n' "$OUT" | grep -E 'sudo cloudflared|cloudflared service|plutil|launchctl'; }
+PLIST="~/Library/LaunchAgents/com.cloudflare.cloudflared.plist"
+ARGS="[\"$STUB/cloudflared\", \"tunnel\", \"--no-autoupdate\", \"run\"]"
+tun FAKE_UNAME=Darwin "${SETUP[@]}" --aud AUD1
+assert_eq_ctx "  cloudflared service install
+  plutil -replace ProgramArguments -json '$ARGS' $PLIST
+  launchctl bootout gui/$(id -u)/com.cloudflare.cloudflared
+  launchctl bootstrap gui/$(id -u) $PLIST" "$(service_lines)" "AC1 on macOS setup prints the four commands in order, no sudo line" "$OUT"
+tun FAKE_UNAME=Linux "${SETUP[@]}" --aud AUD1
+assert_eq_ctx "  sudo cloudflared service install" "$(service_lines)" "AC2 elsewhere setup prints only the sudo install line" "$OUT"
 
 finish
