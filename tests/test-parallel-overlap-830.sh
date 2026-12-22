@@ -80,6 +80,17 @@ assert_eq "action=wait reason=cap held=1,2,3,4" "$OUT" "AC1 max-parallel 4 answe
 walk - "1"
 assert_eq "action=wait reason=cap held=1" "$OUT" "AC1 max-parallel unset answers wait reason=cap at one lease"
 
+reset
+state "2,3" "1"
+walk 1 "1"
+assert_eq "action=wait reason=cap held=1" "$OUT" "a full lane never starts new work"
+assert_eq "" "$(cat "$STUB_DIR/calls.log" 2>/dev/null)" "no provider reads to rank undispatchable issues"
+issue 4 "pipeline:confirmed" ""
+state "2,3" "1,4"
+walk 1 "1"
+assert_eq "action=dispatch stage=developer issue=4" "$OUT" "a full ready queue still resumes an unleased in-flight issue"
+assert_eq "view-issue 4" "$(cat "$STUB_DIR/calls.log")" "resumption reads only that issue"
+
 # ── AC2: a files list that overlaps an in-flight issue is demoted ─────────────
 reset
 issue 1 "pipeline:dev" "$(files scripts/a.sh)"
