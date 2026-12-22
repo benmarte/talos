@@ -120,8 +120,8 @@
 #                           it works in a worktree and in the orchestrator's own
 #                           checkout, and can never commit on main. Stages with
 #                           `git add -A` (never .talos/ or .claude/worktrees/)
-#                           and unstages paths matching the check-pr-files
-#                           default patterns plus merge.forbidden_files. With a
+#                           and unstages every path check-pr-files would refuse
+#                           (merge.forbidden_files and _allow included). With a
 #                           stage-start baseline for this checkout (#1116:
 #                           <handoff dir>/<N>.baseline, written by
 #                           pipeline-agent.sh), it stages tracked changes and
@@ -276,7 +276,7 @@
 #                           not main, master or the base branch; when the index
 #                           already has staged changes; when a <file> is a
 #                           directory, a symlink, ignored, outside the checkout
-#                           or matches a forbidden-files pattern (a deleted
+#                           or one check-pr-files would refuse (a deleted
 #                           tracked file is fine); and when TALOS_ROLE names a
 #                           role other than docs. The commit message is stdin
 #                           (`docs: update docs (#<pr>)` when empty); the repo's
@@ -1349,32 +1349,15 @@ except (OSError, ValueError):
 '
 }
 
-# The effective forbidden-files patterns (#436): ONE definition, owned by
-# `pipeline-vcs.sh forbidden-files-patterns` (built-in defaults unioned with
-# merge.forbidden_files, honouring merge.forbidden_files_replace). Fails closed:
-# empty output or a failing verb returns 1 so checkpoint never pushes unfiltered.
-_wt_forbidden_patterns() {
-  local pats
-  pats="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" forbidden-files-patterns 2>/dev/null)" || return 1
-  [ -n "$(printf '%s' "$pats" | tr -d '[:space:]')" ] || return 1
-  printf '%s\n' "$pats"
-}
-
 # Unstage every staged path under .talos/ or .claude/worktrees/ (Talos-internal,
-# never work) or matching a forbidden-files pattern (check-pr-files rule: case-insensitive
-# fnmatch on basename or path), naming each on stderr. A path that is exactly as
+# never work) and every one the PR gate would refuse, naming each on stderr. The
+# rule is check-pr-files' own, merge.forbidden_files_allow included: the paths go
+# to `pipeline-vcs.sh forbidden-files-judge` (#1681). A path that is exactly as
 # origin/<base> has it, or as the commit of <base> being merged has it, is the
 # base's and stays staged: unstaging it would make the merge revert it (#1681).
 _wt_unstage_forbidden() {
-  local pats p base
+  local p base f="$_CFG_CACHE_DIR/forbidden" rc=0
   local -a bases=()
-  if ! pats="$(_wt_forbidden_patterns)"; then
-    # Fail closed: nothing may be committed or pushed without the deny list.
-    # (read-tree, not reset: reset would also end a merge in progress.)
-    git read-tree HEAD 2>/dev/null || true
-    echo "pipeline-worktree: ${_WT_VERB:-checkpoint}: could not resolve the forbidden-files patterns -- nothing staged" >&2
-    exit 1
-  fi
   base="refs/remotes/origin/$(_wt_configured_base_branch)"
   if git rev-parse -q --verify "$base^{commit}" >/dev/null; then
     bases=("$base")
@@ -1382,20 +1365,34 @@ _wt_unstage_forbidden() {
       ! git merge-base --is-ancestor "$p" "$base" 2>/dev/null || bases+=("$p")
     done < <(cat "$(git rev-parse --git-path MERGE_HEAD)" 2>/dev/null)
   fi
-  while IFS= read -r -d '' p; do
-    GIT_LITERAL_PATHSPECS=1 git reset -q HEAD -- "$p" 2>/dev/null || GIT_LITERAL_PATHSPECS=1 git rm -q --cached -- "$p" 2>/dev/null
-    echo "pipeline-worktree: ${_WT_VERB:-checkpoint}: not staging path: $p (forbidden-file pattern or Talos-internal)" >&2
-  done < <(git diff --cached --name-only --no-renames -z | PATTERNS="$pats" python3 -I -c '
-import fnmatch, os, subprocess, sys
-pats = [p.strip() for p in os.environ["PATTERNS"].splitlines() if p.strip()]
-hits = [path.encode("utf-8", "surrogateescape") for path in sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\0")
-        if path and (path.startswith((".talos/", ".claude/worktrees/")) or any(fnmatch.fnmatchcase(os.path.basename(path).lower(), p.lower()) or fnmatch.fnmatchcase(path.lower(), p.lower()) for p in pats))]
-for base in sys.argv[1:] if hits else []:
+  : > "$f.err"
+  git diff --cached --name-only --no-renames -z > "$f.staged" \
+    && bash "$SCRIPT_DIR/pipeline-vcs.sh" forbidden-files-judge < "$f.staged" > "$f.judged" 2> "$f.err" \
+    && python3 -I -c '
+import subprocess, sys
+staged, judged = ([p for p in open(f, "rb").read().split(b"\0") if p] for f in sys.argv[1:3])
+if judged[:1] != [b"judged=%d" % len(staged)]:
+    sys.exit(1)   # not the answer to this question
+bad = set(judged[1:])
+hits = [p for p in staged if p in bad or p.startswith((b".talos/", b".claude/worktrees/"))]
+for base in sys.argv[3:] if hits else []:
     d = subprocess.run(["git", "diff", "--cached", "--name-only", "--no-renames", "-z", base], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     if d.returncode == 0:
         hits = [p for p in hits if p in d.stdout.split(b"\0")]
 sys.stdout.buffer.write(b"".join(p + b"\0" for p in hits))
-' ${bases[@]+"${bases[@]}"})
+' "$f.staged" "$f.judged" ${bases[@]+"${bases[@]}"} > "$f" || rc=1
+  grep '^pipeline-vcs: ERROR: merge.forbidden_files_allow ' "$f.err" >&2 || :
+  if [ "$rc" -ne 0 ]; then
+    # Fail closed: nothing may be committed or pushed without the rule.
+    # (read-tree, not reset: reset would also end a merge in progress.)
+    git read-tree HEAD 2>/dev/null || true
+    echo "pipeline-worktree: ${_WT_VERB:-checkpoint}: could not resolve the forbidden-files patterns -- nothing staged" >&2
+    exit 1
+  fi
+  while IFS= read -r -d '' p; do
+    GIT_LITERAL_PATHSPECS=1 git reset -q HEAD -- "$p" 2>/dev/null || GIT_LITERAL_PATHSPECS=1 git rm -q --cached -- "$p" 2>/dev/null
+    echo "pipeline-worktree: ${_WT_VERB:-checkpoint}: not staging path: $p (forbidden-file pattern or Talos-internal)" >&2
+  done < "$f"
 }
 
 # Lock-guarded handoff write; the commit and the push stay outside it (a push

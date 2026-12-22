@@ -130,6 +130,24 @@ done
 assert_eq "none" "$(origin_ref "$BR")" "AC1 no refused call pushed anything"
 rm -f local.ignored .env docs/link.md
 
+# merge.forbidden_files_allow: an over-broad list allows nothing (#1681).
+echo E=1 > .env.example; printf 'KEY=1\n' > .env
+for allow in '["*"]' '[".env.example", "*"]'; do
+  github_leg gh ',"merge": {"forbidden_files_allow": '"$allow"'}'
+  for p in .env .env.example; do
+    docs_commit "" 9 -- docs/guide.md "$p"
+    assert_eq "1" "$RC" "AC33 allow $allow: $p is refused"
+    untouched "AC33 allow $allow: $p"
+  done
+done
+github_leg gh ',"merge": {"forbidden_files_allow": [".env.example"]}'
+docs_commit "" 9 -- docs/guide.md .env
+assert_eq "1" "$RC" "AC33 allow .env.example: .env is refused"
+untouched "AC33 allow .env.example: .env"
+docs_commit "docs: example (#42)" 9 -- .env.example
+assert_eq "0 .env.example" "$RC $(git show --name-only --format= HEAD)" "AC33 allow .env.example: it is committed" "$(cat "$ERR")"
+git reset -q --hard "$HEAD_BEFORE" 2>/dev/null; git push -q origin ":$BR"; printf 'edited\n' >> docs/guide.md; rm -f .env .env.example
+
 # Something already staged is not this stage's edit: refused, and left as it was.
 printf 'changed\n' >> src.txt
 git add src.txt

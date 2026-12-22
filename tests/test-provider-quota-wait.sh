@@ -294,6 +294,7 @@ assert_contains "$OUT" "reason=dispatch-failed role=developer" "AC29 'Retry limi
 # `custom` with no agents.runner_cmd. The real worktree script, and a remote that
 # takes a push.
 cp "$TALOS_ROOT/scripts/pipeline-worktree.sh" "$GS/"
+{ printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != forbidden-files-judge ] || exec bash '$TALOS_ROOT/scripts/pipeline-vcs.sh' \"\$@\""; cat "$SANDBOX/stub-body"; } > "$GS/pipeline-vcs.sh"
 git init -q --bare "$SANDBOX/origin.git"
 git remote set-url origin "$SANDBOX/origin.git"
 printf '.talos/\ntalos.pipeline.json\n' >> .git/info/exclude
@@ -301,7 +302,6 @@ git checkout -q -b main 2>/dev/null
 printf 'one\n' > work.txt; git add work.txt; git commit -qm init; git push -q origin main
 git branch fix/issue-9-x; git push -q origin fix/issue-9-x
 fixture '"claude_api_credits": false, "fallback": ["custom"]'
-printf '*.pem\n' > "$STUB_DIR/forbidden-files-patterns.out"
 export STUB_CLAUDE_STDERR="$QUOTA_MSG" STUB_CLAUDE_EXIT=1
 export STUB_CLAUDE_HOOK='git checkout -q fix/issue-9-x; printf "two\n" >> work.txt'
 rn
@@ -315,7 +315,6 @@ assert_eq "|refs/talos/wip/9/developer" "$(git status --porcelain)|$(git for-eac
 for _case in 'killed:' 'a failed chain:"pi"'; do
   _how="${_case%%:*}"
   fixture '"claude_api_credits": false, "fallback": ['"${_case#*:}"']'
-  printf '*.pem\n' > "$STUB_DIR/forbidden-files-patterns.out"
   if [ "$_how" = killed ]; then export STUB_CLAUDE_HOOK='kill -TERM $$'
   else export STUB_CLAUDE_EXIT=75 STUB_PI_EXIT=75; fi
   rn

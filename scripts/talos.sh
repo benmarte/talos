@@ -9063,13 +9063,14 @@ _run_rate_marker() {
   } | grep -m 1 .
 }
 
-# _run_open_prs <issue> (#656): the numbers of the issue's open PRs, one per line,
-# from `find-pr <issue> open` (one JSON object per line). Non-zero when the list
+# _run_open_prs <issue> [<list>] (#656): the numbers of the issue's open PRs, one per
+# line, from `find-pr <issue> open` (one JSON object per line; <list> is its
+# answer when the caller has read it). Non-zero when the list
 # is unreadable: a non-zero exit (2, not implemented, included) or a line
 # without a PR number.
 _run_open_prs() {
-  local _out
-  _out="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" find-pr "$1" open 2>/dev/null)" || return 1
+  local _out="${2:-}"
+  [ $# -gt 1 ] || _out="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" find-pr "$1" open 2>/dev/null)" || return 1
   python3 -I -c 'import json, sys
 for l in sys.stdin:
     if l.strip():
@@ -9079,13 +9080,13 @@ for l in sys.stdin:
         print(n)' <<< "$_out" 2>/dev/null
 }
 
-# _run_new_pr <issue> <before>: the lowest of the issue's open PRs that is not in
+# _run_new_pr <issue> <before> [<list>]: the lowest of the issue's open PRs that is not in
 # <before> (the numbers read before the stage ran, space-separated); empty when
 # the list holds no new PR. Non-zero when the list is unreadable, which is not
 # the same answer: nothing can then be proven new (#656, #1189).
 _run_new_pr() {
   local _o1
-  _o1="$(_run_open_prs "$1")" || return 1
+  _o1="$(_run_open_prs "$1" "${@:3}")" || return 1
   python3 -I -c 'import sys
 old = set(sys.argv[1].split())
 new = [int(x) for x in sys.argv[2].split() if x not in old]
@@ -9129,7 +9130,7 @@ _run_agent() {
   # #1681: the agent script is told that this run saves unfinished work, and
   # whether the checkout holds work it restored.
   local _saves=1
-  [ -z "$_RUN_BACK" ] || _saves=restored
+  [ -z "${_RUN_BACK:-}" ] || _saves=restored
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
@@ -9819,7 +9820,9 @@ _talos_run_mark_wait() {
 # _talos_run_state_read <issue or empty> <cmd>...: a read that decides how the run
 # goes on. Status 2 ("could not be read") is not an answer: under --wait-retry the
 # read is made again after 30 s, doubling, or after a rate limit's reset, with
-# <issue>'s lease renewed. Five retries, then 2 stands.
+# <issue>'s lease renewed. Five retries, then 2 stands. _RUN_READ_S adds up what
+# was slept here.
+_RUN_READ_S=0
 _talos_run_state_read() {
   local _sn="$1" _rc _i=0 _w _TALOS_RL_MODE=""   # a rate limit is waited out here
   shift
@@ -9830,6 +9833,7 @@ _talos_run_state_read() {
     _w=$((30 << _i))
     _i=$((_i + 1))
     [ "$_RC" -ne 7 ] || _w="$(_talos_rl_retry_s "$_ERR")"
+    _RUN_READ_S=$((_RUN_READ_S + _w))
     echo "wait-retry sleep=$_w reason=quota-resume-unread attempt=$_i" >&2
     _talos_run_ticks "$_w" "$_sn"
   done
@@ -9882,9 +9886,11 @@ _talos_run_collect() {
 }
 
 # _talos_run_quota_new_pr: the PR the interrupted developer opened, in the
-# caller's _np (reads _n and _o0); 2 when the list cannot be read.
+# caller's _np (reads _n and _o0); 2 when the list cannot be read. The list is
+# read here, not in a subshell, so that a rate limit reaches the caller in _RC.
 _talos_run_quota_new_pr() {
-  _np="$(_run_new_pr "$_n" "$_o0")" || return 2
+  _talos_cap _vcs find-pr "$_n" open
+  [ "$_RC" -eq 0 ] && _np="$(_run_new_pr "$_n" "$_o0" "$_OUT")" || return 2
 }
 
 # The resume record (argv: write|read, the record, the prior summary file, the
@@ -9919,7 +9925,7 @@ else:
 _talos_run_quota_stage() {
   local _s="$1" _k=1 _rc=0 _np="" _unsaved="" _batch="" _left="" _sumf="" _q _r _m _file="" _to
   rm -f "${_f:?}"
-  _RUN_BACK=""
+  _RUN_BACK="" _RUN_READ_S=0
   case "$_role" in developer | docs) _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _unsaved=1 ;; esac
   [ "$_role" != qa ] || _talos_run_verify_teardown "$_n" "$_qawt"
   # The round's gate has run: kept, so that no later run counts it again.
@@ -9981,6 +9987,9 @@ _talos_run_quota_stage() {
   fi
   # `done` freed the lease of a recorded PR: another lane may take it on.
   if [ -n "$_np" ] && [ "$_o0ok" -eq 1 ]; then _k=""; else _k="$_n"; fi
+  # <retry_after_s> counts from the end of the stage, so what the reads above
+  # slept is part of it.
+  _s=$((_s - _RUN_READ_S)); [ "$_s" -ge 1 ] || _s=1
   _talos_run_quota_sleep "$_s" "$_k" "${_r:-unknown}" "$_m"
   # Scratch goes with the exec, so the record crosses it in the state directory.
   if [ -n "$_file" ]; then
@@ -11595,11 +11604,7 @@ _talos_run_repeat_check() {
 _talos_run_approval_fresh() {
   local _l=""
   _talos_cap _vcs view-pr "$2"
-  if [ "$_RC" -eq 0 ] && ! _l="$(_talos_labels "$_OUT" 2>/dev/null)"; then
-    # GitLab's view-pr is text, not JSON; pr-state reads labels on every provider.
-    _talos_cap _vcs pr-state "$2" --labels
-    [ "$_RC" -ne 0 ] || _l="$_OUT"
-  fi
+  [ "$_RC" -ne 0 ] || _l="$(_talos_labels "$_OUT" 2>/dev/null)"
   _talos_has "$_l" "$(_talos_label_of "$1")" || return 1
   _talos_cap _vcs check-approval-sha "$2" --stale-list
   # Exit 1 is both "stale approvals" (the stale lines) and a failed read.

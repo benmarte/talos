@@ -15,27 +15,29 @@ make_sandbox || exit 1
 
 SCRIPTS="$SANDBOX/scripts"; WT="$SCRIPTS/pipeline-worktree.sh"
 cp -R "$TALOS_ROOT/scripts" "$SCRIPTS" || exit 1
-# The provider: only the forbidden-files list is asked of it here.
+# The provider: only the forbidden-files rule is asked of it here, and the real
+# script answers that from the checkout's config.
 cat > "$SCRIPTS/pipeline-vcs.sh" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
-  forbidden-files-patterns) [ ! -e "$SANDBOX/no-patterns" ] || exit 1; printf '.env\nid_rsa\n' ;;
+  forbidden-files-*) [ ! -e "$SANDBOX/no-patterns" ] || exit 1; exec bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "$@" ;;
   read-comments) echo '{"comments":[]}' ;;
   *) echo '{}' ;;
 esac
 STUB
-export SANDBOX GIT_CONFIG_NOSYSTEM=1
+export SANDBOX TALOS_ROOT GIT_CONFIG_NOSYSTEM=1
 git config --global user.name t; git config --global user.email t@example.com
 BR=fix/issue-9-x
 
 # new <name>: a clone $P/m with branch $BR pushed, and two detached worktrees.
+# $ALLOW: the repo's merge.forbidden_files_allow, as JSON.
 new() {
   P="$SANDBOX/$1"; mkdir -p "$P"
   git init -q --bare "$P/o.git"; git -C "$P/o.git" symbolic-ref HEAD refs/heads/main
   git clone -q "$P/o.git" "$P/m" 2>/dev/null; cd "$P/m" || exit 1
   git symbolic-ref HEAD refs/heads/main
-  printf '{"base_branch":"main"}\n' > talos.pipeline.json
-  printf 'a\nb\nc\n' > f; echo keep > del; echo S=1 > .env; echo readme > README.md
+  printf '{"base_branch":"main","vcs":{"provider":"github"},"merge":{"forbidden_files_allow":%s}}\n' "${ALLOW:-[]}" > talos.pipeline.json
+  printf 'a\nb\nc\n' > f; echo keep > del; echo S=1 > .env; echo E=1 > .env.example; echo readme > README.md
   git add -A; git commit -qm base; git push -q origin main
   git checkout -q -b "$BR"; echo pr >> f; git commit -qam pr; git push -q -u origin "$BR"
   git checkout -q main
@@ -254,6 +256,24 @@ save developer
 assert_eq "0 detached " "$RC $(where) $(git for-each-ref refs/heads/fix/issue-9)" "AC16 a branch with no slug is the issue's: saved, and the local branch is gone"
 restore developer
 assert_eq "fix/issue-9 unpushed" "$(where) $(git log -1 --format=%s)" "AC16 and it comes back with its unpushed commit"
+
+# ── merge.forbidden_files_allow: judged as the PR gate judges it ─────────────
+ALLOW='[".env.example"]'
+new allowed; git checkout -q "$BR"; echo E=2 > .env.example; mkdir d; echo E=3 > d/.env.example; echo k > d/x.pem
+save developer
+assert_eq "0 E=2 E=3 ?? d/" "$RC $(git show refs/talos/wip/9/developer:.env.example) $(git show refs/talos/wip/9/developer:d/.env.example) $(git status --porcelain)" "AC33 an allowed file is saved, edited or new" "$OUT $(cat "$SANDBOX/err")"
+assert_eq "x.pem" "$(ls -A d)" "AC33 a new file that is not allowed stays on disk, and only that one"
+restore developer
+assert_eq "$BR E=2 E=3" "$(where) $(cat .env.example) $(cat d/.env.example)" "AC33 and it comes back"
+new allowed2; git checkout -q "$BR"; echo S=2 > .env; refused "the allow list does not name the edited file"
+# One entry that is too broad: the gate refuses the whole list, so nothing is allowed.
+for ALLOW in '["*"]' '[".env.example", "*"]' '[".env.*"]'; do
+  new "broad-${#ALLOW}"; git checkout -q "$BR"; echo e >> f; echo S=2 > .env.local; save developer
+  assert_eq "0 0 S=2" "$RC $(git ls-tree -r --name-only refs/talos/wip/9/developer | grep -c 'env.local') $(cat .env.local)" "AC33 allow $ALLOW: a real .env file is not saved" "$(cat "$SANDBOX/err")"
+  assert_contains "$(cat "$SANDBOX/err")" "merge.forbidden_files_allow entry" "AC33 allow $ALLOW: the refused entry is named"
+  new "broad2-${#ALLOW}"; git checkout -q "$BR"; echo E=2 > .env.example; refused "allow $ALLOW and .env.example is edited"
+done
+ALLOW=
 
 for a in "save" "save x developer" "save 9 qa" "restore 9" "restore 9 developer extra"; do
   bash "$WT" $a >/dev/null 2>&1; assert_eq "2" "$?" "usage: $a"

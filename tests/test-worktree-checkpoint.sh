@@ -202,6 +202,37 @@ while IFS= read -r f; do
 done <<< "$OK_PATHS"
 bash "$WT" remove 36 >/dev/null
 
+# ── #1681: merge.forbidden_files_allow is judged by checkpoint and the gate alike ──
+# agree <n> <allow JSON> <expected committed>: a worktree with the files below;
+# what checkpoint commits is what the gate lets through, for the same config.
+AGREE=".env.example
+sub/.ENV.Example
+.env.local
+up/key.pem
+.env 
+plain.txt"
+agree() {
+  local w f n="$1" gate="" got
+  w="$(new_wt "$n" allow)"
+  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "merge": {"forbidden_files_allow": %s}}\n' "$2" > "$w/talos.pipeline.json"
+  while IFS= read -r f; do mkdir -p "$w/$(dirname "$f")"; echo x > "$w/$f"; done <<< "$AGREE"
+  while IFS= read -r f; do
+    ! (cd "$w" && STUB_PR_FILES="$f" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" check-pr-files 9 >/dev/null 2>&1) || gate="$gate[$f]"
+  done <<< "$AGREE"
+  (cd "$w" && bash "$WT" checkpoint "$n" </dev/null >/dev/null 2>"$SANDBOX/err")
+  got="$(git -C "$ORIGIN" ls-tree -r --name-only "refs/heads/fix/issue-$n-allow" | grep -vxE 'base.txt|.gitignore|talos.pipeline.json' | sed 's/.*/[&]/' | tr -d '\n')"
+  assert_eq "$3" "$got" "AC33 allow $2: what checkpoint pushes" "$(cat "$SANDBOX/err")"
+  case "$2" in
+    *'"*"'* | *'.env.*'*) assert_eq "" "$gate" "AC33 allow $2: the gate refuses every PR" ;;
+    *) assert_eq "$(sed 's/.*/[&]/' <<< "$AGREE" | grep -vE 'local|pem|env \]' | sort | tr -d '\n')" "$(sed 's/\]/]\
+/g' <<< "$gate" | sort | tr -d '\n')" "AC33 allow $2: the gate lets the same files through" ;;
+  esac
+  bash "$WT" remove "$n" >/dev/null
+}
+agree 51 '[".env.example"]' '[.env.example][plain.txt][sub/.ENV.Example]'
+agree 52 '["*"]' '[plain.txt]'
+agree 53 '[".env.example", ".env.*"]' '[plain.txt]'
+
 # ── #436: an empty pattern list fails checkpoint closed (nothing staged, committed or pushed) ──
 # A copy of scripts/ whose pipeline-vcs.sh prints no patterns stands in for a broken verb.
 STUB_SCRIPTS="$SANDBOX/scripts-no-patterns"

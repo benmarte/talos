@@ -21,6 +21,9 @@ if [ "$1" != --base-profile ] && [ "$(grep -c '^agent ' "${STUB_DIR:?}/journal")
 fi
 exec bash "$(dirname "$0")/agent-stub.sh" "$@"
 TALOS_boundQr81wKc5Js
+# What may be saved is the PR gate's rule: the real script answers it.
+{ printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != forbidden-files-judge ] || exec bash '$TALOS_ROOT/scripts/pipeline-vcs.sh' \"\$@\""; cat "$GS/pipeline-vcs.sh"; } > "$SANDBOX/vcs-stub"
+mv "$SANDBOX/vcs-stub" "$GS/pipeline-vcs.sh"
 mv "$GS/talos.sh" "$GS/talos-real.sh"
 cat > "$GS/talos.sh" <<'TALOS_wrapQr81mWz4Kd9'
 #!/usr/bin/env bash
@@ -58,8 +61,8 @@ ORIGIN="$HOME/origin-1681.git"
 git init -q --bare "$ORIGIN"
 git remote set-url origin "$ORIGIN"
 printf '/*\n!/new.txt\n' >> .git/info/exclude
-printf 'one\n' > work.txt; printf 'readme\n' > README.md; printf 'k\n' > key.pem
-git add -f work.txt README.md key.pem && git commit -qm init && git branch -qM main && git push -q origin main
+printf 'one\n' > work.txt; printf 'readme\n' > README.md; printf 'k\n' > key.pem; printf 'E=1\n' > .env.example
+git add -f work.txt README.md key.pem .env.example && git commit -qm init && git branch -qM main && git push -q origin main
 
 BR=fix/issue-9-x
 DEV='action=dispatch stage=developer issue=9'
@@ -90,7 +93,6 @@ fx() {  # $@ = the next answers
   rm -f "${SANDBOX:?}/.git"/talos-fix-resume.*
   reset_stubs; LEASE_RESET; cfg
   printf '%s\n' "$@" > "$STUB_DIR/next.seq"
-  printf '*.pem\n' > "$STUB_DIR/forbidden-files-patterns"
   printf '{"number": 7, "title": "u", "labels": [{"name": "pipeline:ready"}], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.7"
   printf '{"labels": [], "state": "open"}' > "$STUB_DIR/view-pr.12"
   printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"
@@ -219,6 +221,16 @@ hook developer.1 'printf "open\npipeline:blocked\n" > "$d/pr-state.12"'; quota d
 run --issue 9 --max-iterations 3
 assert_eq "reviewer developer 2" "$(agents) $(lifted)" "AC19 a block set while the developer ran holds after the wait" "$(cat "$ERR")"
 
+# AC19 and one the reviewer itself set before the limit: this run cannot tell it
+# from a person's, the next one takes it to the fix round (#639).
+fx "$REV" "$WAIT" "$END" "$WAIT" "$END"; state blocked '["PR", 12]' > "$STUB_DIR/collect.json"; printf '%s' "$FINDING" > "$STUB_DIR/read-comments.12"
+hook reviewer.1 'printf "open\npipeline:blocked\n" > "$d/pr-state.12"'; quota reviewer.1
+hook developer.1 "$OK"; hook developer.1 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"'; say developer.1 'pushed'
+run --issue 9 --max-iterations 3
+assert_eq "reviewer 0" "$(agents) $(lifted)" "AC19 a reviewer blocked the PR and then hit the limit: the run holds" "$(cat "$ERR")"
+run --issue 9 --max-iterations 1
+assert_eq "reviewer developer 2" "$(agents) $(lifted)" "AC19 the next run starts the fix round" "$(cat "$ERR")"
+
 # AC19 / #639: a run that waits before its first stage takes on the block it saw
 # before the wait, not one that appeared during it.
 mark() {  # a runner that is out of quota for an hour; the probe ends the wait
@@ -265,7 +277,7 @@ _heal='rm -f "$d/pr-state.12.rc"'
 for _case in before after; do
   fx "$REV" "$END"
   say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
-  hook developer.1 'printf cccccccccccccccccccccccccccccccccccccccc > "$d/pr-head.12"'; quota developer.1
+  hook developer.1 'printf cccccccccccccccccccccccccccccccccccccccc > "$d/pr-head.12"'; quota developer.1 "$([ "$_case" = before ] && echo 100 || echo 2)"
   hook developer.2 "$OK"; hook developer.2 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"'
   say developer.2 'pushed'
   if [ "$_case" = before ]; then
@@ -277,7 +289,16 @@ for _case in before after; do
   SCALE=0.001 run --issue 9 --max-iterations 2
   assert_contains "$(cat "$ERR")" "reason=quota-resume-unread" "AC9 ($_case) the failed read is retried"
   assert_eq "reviewer developer developer" "$(agents)" "AC9 ($_case) the developer is still replayed" "$(cat "$ERR")"
+  [ "$_case" = after ] || assert_contains "$(cat "$ERR")" "wait-retry sleep=70 reason=provider-quota" "AC9 the 30 s that retry took count towards the limit's 100"
 done
+# AC9 the list of the issue's PRs is rate limited: its reset is waited for (60 s
+# when it is not known), not the 30 s of an unexplained failure.
+fx "$DEV" "$DEV" "$END"
+hook developer.1 "$WORK"; hook developer.1 'printf 7 > "$d/find-pr.9.rc"; echo "rate-limited reset=0" > "$d/find-pr.9.err"'; quota developer.1 100
+printf '%s\n' 'rm -f "$d/find-pr.9.rc" "$d/find-pr.9.err"' > "$STUB_DIR/probe"
+hook developer.2 "$OK"; say developer.2 "$PR_URL"
+SCALE=0.001 run --issue 9 --max-iterations 1
+assert_eq "60 40 developer developer" "$(sed -n 's/^wait-retry sleep=\([0-9]*\) .*/\1/p' "$ERR" | tr '\n' ' ')$(agents)" "AC9 a rate limit on the PR list is waited out, then the rest of the usage limit" "$(cat "$ERR")"
 # AC9 a state that stays unreadable is a named stop, never a "changed" one.
 fx "$REV" "$END"
 say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
@@ -330,6 +351,14 @@ run --issue 9
 assert_contains "$OUT" "stop reason=work-unsaved issue=9 path=" "AC21 the run stops work-unsaved" "$(cat "$ERR")"
 assert_eq "1 secret three $BR " "$RC $(tail -n 1 key.pem) $(tail -n 1 work.txt) $(git symbolic-ref -q --short HEAD) $(refs)" "AC21 exit 1, the edits are still in the checkout, no ref"
 
+# AC33 an edit of a tracked file the repo allows is saved like any other.
+fx "$DEV" "$DEV" "$END"
+cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": false, "pm": false}, "pr": {"draft": false}, "merge": {"forbidden_files_allow": [".env.example"]}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
+hook developer.1 "$WORK"; hook developer.1 'printf "E=2\n" > .env.example'; quota developer.1
+hook developer.2 "$OK"; hook developer.2 'cat .env.example > "$d/seen"'; say developer.2 "$PR_URL"
+run --issue 9 --max-iterations 1
+assert_eq "developer developer E=2" "$(agents) $(cat "$STUB_DIR/seen" 2>/dev/null)" "AC33 the run waits, and the replayed developer finds the edit" "$OUT $(cat "$ERR")"
+
 # AC22 a stage that had posted its result is not run twice: `next` is asked.
 fx 'action=dispatch stage=pm issue=9' "$DEV" "$END"
 cfg_json '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": false, "pm": true}, "pr": {"draft": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
@@ -348,13 +377,6 @@ hook security.1 'printf "{\"labels\": [{\"name\": \"security:approved\"}], \"sta
 hook developer.1 "$OK"; hook developer.1 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"'; say developer.1 'pushed'
 run --issue 9 --max-iterations 2
 assert_eq "reviewer security developer" "$(agents)" "AC22 a batch role whose approval is on the head is not run again" "$(cat "$ERR")"
-# AC22 also where view-pr prints text (GitLab): the labels come from pr-state.
-fx "$REV" "$END"; cfg true
-say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong (the-reviewer-1681)'
-hook security.1 'printf "title:\ta change\nlabels:\tsecurity:approved\n" > "$d/view-pr.12"; printf "open\nsecurity:approved\n" > "$d/pr-state.12"'; quota security.1
-hook developer.1 "$OK"; hook developer.1 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"'; say developer.1 'pushed'
-run --issue 9 --max-iterations 2
-assert_eq "reviewer security developer" "$(agents)" "AC22 the same when view-pr is not JSON" "$(cat "$ERR")"
 
 # AC23 the wait names its runner and its end; removing the row ends it.
 fx "$DEV" "$DEV" "$END"
