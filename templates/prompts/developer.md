@@ -17,6 +17,7 @@ Targeted iteration: {{VERIFY_TARGETED}}
 Prior stage summary: {{PRIOR_STAGE_SUMMARY}}
 {{FIX_ROUND_LINES}}
 {{HANDOFF_LINE}}
+{{SAVED_WORK_LINE}}
 Run verify commands through `pipeline-verify.sh`, which exports the identity
 itself (never export TALOS_ISSUE_NUMBER / TALOS_WORKTREE_PATH by hand):
   bash {{SCRIPTS_DIR}}/pipeline-verify.sh --issue {{ISSUE}}{{VERIFY_WORKTREE_FLAG}} -- <cmd...>
