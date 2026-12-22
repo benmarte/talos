@@ -3,14 +3,13 @@
 #   AC1/AC2  a Markdown path selects the test files whose contents name it
 #   AC3      hooks/ and install.sh are fail-safe (full suite) paths
 #   AC4      a shard whose slice of the selection is empty passes
-#   AC5      tests.yml: PR shards run --changed HEAD^1, push events the full suite
+#   AC5      PRs share a selection; candidates run the full suite
 #   AC6      the other --for mapping rules are unchanged
 # MEASUREMENT DISCIPLINE: out=$(cmd); rc=$? -- never pipe.
 set -u
 . "$(dirname "$0")/helpers.sh"
 
 REAL_RUN_TESTS="$TALOS_ROOT/tests/run-tests.sh"
-WORKFLOW="$TALOS_ROOT/.github/workflows/tests.yml"
 make_sandbox
 
 # list_for ARGS... -- stdout in $out, stderr in $err, status in $rc.
@@ -104,17 +103,63 @@ out="$(bash "$FD/tests/run-tests.sh" --no-cache --quiet --changed HEAD~1 --shard
 assert_exit_code 0 "$rc" "AC4 a PR whose changes select nothing passes its shard"
 assert_contains "$out" "no tests in this shard" "AC4 an empty selection reports no tests in this shard"
 
-# ── AC5: tests.yml ───────────────────────────────────────────────────────────
-wf="$(grep -v '^[[:space:]]*#' "$WORKFLOW")"
-pr_run="$(printf '%s\n' "$wf" | grep 'run-tests.sh.*--changed')"
-assert_contains "$pr_run" "--changed HEAD^1" "AC5 tests.yml: the PR shard step runs --changed HEAD^1"
-assert_contains "$pr_run" "--shard" "AC5 tests.yml: the PR shard step passes --shard"
-assert_contains "$pr_run" "--timings" "AC5 tests.yml: the PR shard step passes --timings"
-assert_contains "$wf" "fetch-depth: 2" "AC5 tests.yml: the shard checkout fetches depth 2 so HEAD^1 resolves"
-push_run="$(printf '%s\n' "$wf" | grep 'run-tests.sh' | grep -v -e '--changed' -e '--count-only')"
-assert_contains "$push_run" "--shard" "AC5 tests.yml: a full-suite shard step remains for push events"
-assert_contains "$wf" "if: github.event_name == 'pull_request'" "AC5 tests.yml: the --changed step is gated on pull_request"
-assert_contains "$wf" "if: github.event_name != 'pull_request'" "AC5 tests.yml: the full-suite step is gated on the other events"
+# AC5: consume the plan on workers with only the checked-out revision. The
+# names must match --changed + --shard, even with more shards than tests.
+slice() {
+  python3 -I -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" <<< "$plan"
+}
+runner="$FD/tests/run-tests.sh"
+plan="$(bash "$runner" --ci-plan 4 --changed "$BASE" 2>"$SANDBOX/plan.log")"; rc=$?
+assert_exit_code 0 "$rc" "AC5 plan a PR from its base"
+assert_contains "$(<"$SANDBOX/plan.log")" "CI scope: changed, 1 of 2" "AC5 the plan reports actual PR coverage"
+for i in 1 2 3 4; do
+  value="$(slice "$i/4")"
+  expected="$(bash "$runner" --list --changed "$BASE" --shard "$i/4" 2>/dev/null)"
+  out="$(bash "$runner" --list --ci-slice "$value" --shard "$i/4" 2>/dev/null)"; rc=$?
+  assert_exit_code 0 "$rc" "AC5 worker accepts slice $i/4"
+  assert_eq "$expected" "$out" "AC5 shared slice $i/4 equals direct selection"
+done
+value="$(slice 1/4)"
+out="$(bash "$runner" --quiet --ci-slice "$value" --shard 1/4 2>&1)"; rc=$?
+assert_exit_code 0 "$rc" "AC5 run planned shard"
+assert_contains "$out" "PASS  tests/test-named.sh" "AC5 worker runs its planned test"
+assert_not_contains "$out" "test-other.sh" "AC5 worker runs nothing else"
+
+plan="$(bash "$runner" --ci-plan 4 --changed HEAD^1 2>"$SANDBOX/plan.log")"
+assert_contains "$(<"$SANDBOX/plan.log")" "CI scope: changed, 0 of 2" "AC5 unmapped Markdown is an explicit empty selection"
+out="$(bash "$runner" --ci-slice "$(slice 1/4)" --shard 1/4 2>&1)"; rc=$?
+assert_exit_code 0 "$rc" "AC5 empty selection passes"
+assert_contains "$out" "no tests in this shard" "AC5 empty selection runs nothing"
+
+for mode in push missing-base; do
+  if [ "$mode" = push ]; then
+    plan="$(bash "$runner" --ci-plan 4 2>"$SANDBOX/plan.log")"
+    scope=full
+  else
+    plan="$(bash "$runner" --ci-plan 4 --changed no-such-base 2>"$SANDBOX/plan.log")"
+    scope="full (fallback)"
+  fi
+  assert_contains "$(<"$SANDBOX/plan.log")" "CI scope: $scope, 2 of 2" "AC5 $mode reports full coverage"
+  for i in 1 2 3 4; do
+    expected="$(bash "$runner" --list --shard "$i/4" 2>/dev/null)"
+    out="$(bash "$runner" --list --ci-slice "$(slice "$i/4")" --shard "$i/4" 2>/dev/null)"
+    assert_eq "$expected" "$out" "AC5 $mode shard $i/4 covers its entire partition"
+  done
+done
+
+# Missing job output is different from an explicit empty slice. No path,
+# option, stale revision or shell payload is accepted as a test basename.
+sha="$(git -C "$FD" rev-parse HEAD)"
+for bad in "" "$(slice 2/4)" "$BASE 1/4 1 test-named.sh" "$sha 1/4 2 test-named.sh" \
+  "$sha 1/4 1 --no-cache" "$sha 1/4 1 ../tests/test-other.sh" "$sha 1/4 1 test-absent.sh" \
+  "$sha 1/4 2 test-named.sh test-named.sh" "$sha 1/4 1 test-*.sh" "$value"$'\n'cmd; do
+  bash "$runner" --list --shard 1/4 --ci-slice "$bad" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 0 ]; then fail "AC5 invalid slice accepted" "$bad"; else pass "AC5 invalid slice rejected"; fi
+done
+printf 'exit 0\n' > "$FD/tests/test-bad"$'\n'"output.sh"
+out="$(bash "$runner" --ci-plan 4 2>/dev/null)"; rc=$?
+assert_exit_code 1 "$rc" "AC5 unsafe names cannot inject a job output"
+assert_eq "" "$out" "AC5 no partial plan on failure"
 
 # ── AC6: every other --for rule is unchanged ─────────────────────────────────
 expected6="$( (cd "$TALOS_ROOT/tests" && { ls test-next*.sh 2>/dev/null; grep -lF -- 'pipeline-next.py' test-*.sh; }) | LC_ALL=C sort -u)"

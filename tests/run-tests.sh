@@ -24,6 +24,9 @@
 #               slice is empty prints `no tests in this shard` and exits 0.
 #               The base-ref count
 #               check is skipped in a shard (run it once with --count-only).
+#   --ci-plan N  emit one revision-bound JSON plan for N shards; no tests run.
+#   --ci-slice VALUE  with --shard i/n, use that shard's value from the plan
+#               instead of rediscovering changes. An absent plan is an error.
 #   --count-only  run only the base-ref count check (missing test files vs
 #               tests/retired-tests.txt) and exit; an unresolvable base ref is
 #               an error here, not a skip (#556).
@@ -63,15 +66,11 @@
 #                       single --for also accepts multiple bare paths
 #                       (--for a b c) -- both forms are equivalent. Convention
 #                       (nothing else runs unless a rule below adds it):
-#                         scripts/pipeline-<name>.sh -> tests/test-<name>*.sh
-#                                                        plus any test file
-#                                                        whose contents
-#                                                        reference the
-#                                                        script's basename
-#                                                        (a fixed-string
-#                                                        grep -l over
-#                                                        tests/test-*.sh)
-#                         scripts/talos-status.sh    -> tests/test-talos-status-line.sh
+#                         scripts/*.sh, scripts/*.py -> namesake tests (also
+#                                                        without pipeline- or
+#                                                        talos-), basename and
+#                                                        Python module references,
+#                                                        including direct importers
 #                         tests/test-*.sh            -> itself, plus
 #                                                        tests/test-shard-weights.sh
 #                                                        when the file is new
@@ -94,8 +93,8 @@
 #                       Fail-safe (full suite, one-line stderr note):
 #                         tests/stubs/*, tests/helpers.sh, tests/run-tests.sh,
 #                         talos.pipeline.*, .github/**, hooks/**, install.sh,
-#                         any path matching no
-#                         rule above, or a scripts/pipeline-<name>.sh whose
+#                         scripts/talos.sh, any path matching no
+#                         rule above, or a script whose
 #                         convention + referencing rules match zero files
 #                         (e.g. no tests/test-<name>*.sh exists and no test
 #                         file names the script). An empty selection is
@@ -111,7 +110,7 @@
 #                       the full suite (under --strict, skip --changed instead).
 #   --strict           modifies --for/--changed: a path that would otherwise
 #                       fall back to the full suite (no convention mapping,
-#                       or a scripts/pipeline-<name>.sh with zero matches) is
+#                       or a script with zero matches) is
 #                       instead skipped -- printed to stderr as
 #                       `run-tests.sh: --for: no test mapping for '<p>'
 #                       (skipped)` -- and the full suite never runs. Paths
@@ -202,6 +201,8 @@ STRICT=0
 SHARD_I=""
 SHARD_N=""
 COUNT_ONLY=0
+CI_PLAN=""
+CI_SLICE=""
 LIST_ONLY=0
 BUDGET_S=""
 while [ $# -gt 0 ]; do
@@ -262,6 +263,20 @@ while [ $# -gt 0 ]; do
       fi
       shift 2
       ;;
+    --ci-plan)
+      case "${2:-}" in
+        ''|*[!0-9]*|0*|????*) echo "run-tests.sh: --ci-plan needs a shard count (1-999)" >&2; exit 2 ;;
+      esac
+      CI_PLAN="$2"
+      NO_CACHE=1
+      shift 2
+      ;;
+    --ci-slice)
+      [ -n "${2:-}" ] || { echo "run-tests.sh: missing CI slice" >&2; exit 2; }
+      CI_SLICE="$2"
+      NO_CACHE=1
+      shift 2
+      ;;
     --count-only)
       COUNT_ONLY=1
       shift
@@ -296,6 +311,24 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+if [ -n "$CI_SLICE" ] && { [ -z "$SHARD_N" ] || [ "$TARGETED_ACTIVE" = 1 ] || [ -n "$PATTERN" ] || [ "$COUNT_ONLY" = 1 ]; }; then
+  echo "run-tests.sh: --ci-slice requires --shard without other selectors" >&2
+  exit 2
+fi
+if [ -n "$CI_PLAN" ]; then
+  if [ -n "$SHARD_N$PATTERN$BUDGET_S" ] || [ "$COUNT_ONLY" = 1 ] || [ "$LIST_ONLY" = 1 ] || [ "$STRICT" = 1 ]; then
+    echo "run-tests.sh: --ci-plan accepts --changed or --for, not other filters" >&2
+    exit 2
+  fi
+  # Only plain test basenames may cross the job boundary. Check the entire
+  # inventory before grep, sorting or the line-oriented shard partition.
+  for t in "$TALOS_ROOT"/tests/test-*.sh; do
+    case "${t##*/}" in
+      *[!A-Za-z0-9_.-]*) echo "run-tests.sh: unsafe CI test basename" >&2; exit 1 ;;
+    esac
+    [ -f "$t" ] && [ ! -L "$t" ] || { echo "run-tests.sh: expected a regular CI test file" >&2; exit 1; }
+  done
+fi
 if [ "${TALOS_TEST_QUIET:-0}" = "1" ]; then
   QUIET=1
 fi
@@ -418,34 +451,31 @@ cache_key_for() {
 }
 
 # ── Resolve base ref (default-on) ────────────────────────────────────────────
-if [ -n "$BASE_REF_OVERRIDE" ]; then
-  RESOLVED_BASE="$BASE_REF_OVERRIDE"
-else
-  _raw_base="$(git -C "$TALOS_ROOT" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
-  if [ -n "$_raw_base" ]; then
-    RESOLVED_BASE="origin/$_raw_base"
-  else
-    RESOLVED_BASE="origin/main"
-  fi
-fi
-
-# ── Part B: base-currency warning (warn only, never hard-fail) ────────────────
-_behind_count="$(git -C "$TALOS_ROOT" rev-list --count "HEAD..${RESOLVED_BASE}" 2>/dev/null || true)"
-if [ -n "$_behind_count" ] && [ "$_behind_count" -gt 0 ] 2>/dev/null; then
-  echo "WARN: branch is $_behind_count commit(s) behind $RESOLVED_BASE; main may have advanced:" >&2
-  git -C "$TALOS_ROOT" log --oneline "HEAD..${RESOLVED_BASE}" 2>/dev/null | sed 's/^/  /' >&2
-fi
-
-# ── Part A: build expected file list from base ref ───────────────────────────
-# Fail-open: if ref is unresolvable (no remote, detached checkout, fork),
-# skip the count check so local development is not broken.
-SKIP_COUNT_CHECK=0
+# CI checks the base once, not again while planning and on each worker.
+SKIP_COUNT_CHECK=1
 EXPECTED_FILES=""
-if _raw="$(git -C "$TALOS_ROOT" ls-tree --name-only "$RESOLVED_BASE" tests/ 2>/dev/null)"; then
-  EXPECTED_FILES="$(printf '%s\n' "$_raw" | grep 'test-.*\.sh$' || true)"
-else
-  echo "WARNING: could not resolve $RESOLVED_BASE for expected count; skipping count check" >&2
-  SKIP_COUNT_CHECK=1
+if [ "$COUNT_ONLY" = 1 ] || [ -z "$SHARD_N$CI_PLAN" ]; then
+  if [ -n "$BASE_REF_OVERRIDE" ]; then
+    RESOLVED_BASE="$BASE_REF_OVERRIDE"
+  else
+    _raw_base="$(git -C "$TALOS_ROOT" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|.*/||')"
+    RESOLVED_BASE="origin/${_raw_base:-main}"
+  fi
+
+  # Base currency is a warning, not a failure.
+  _behind_count="$(git -C "$TALOS_ROOT" rev-list --count "HEAD..${RESOLVED_BASE}" 2>/dev/null || true)"
+  if [ -n "$_behind_count" ] && [ "$_behind_count" -gt 0 ] 2>/dev/null; then
+    echo "WARN: branch is $_behind_count commit(s) behind $RESOLVED_BASE; main may have advanced:" >&2
+    git -C "$TALOS_ROOT" log --oneline "HEAD..${RESOLVED_BASE}" 2>/dev/null | sed 's/^/  /' >&2
+  fi
+
+  # A missing base skips the count check locally but fails --count-only below.
+  if _raw="$(git -C "$TALOS_ROOT" ls-tree --name-only "$RESOLVED_BASE" tests/ 2>/dev/null)"; then
+    EXPECTED_FILES="$(printf '%s\n' "$_raw" | grep 'test-.*\.sh$' || true)"
+    SKIP_COUNT_CHECK=0
+  else
+    echo "WARNING: could not resolve $RESOLVED_BASE for expected count; skipping count check" >&2
+  fi
 fi
 
 # count_check RAN -- the base-ref count check: a test file that exists on the
@@ -508,13 +538,14 @@ _changed_ref="${CHANGED_BASE_REF:-origin/main}"
 
 if [ "$CHANGED_MODE" -eq 1 ]; then
   _change_error=""
-  if ! git -C "$TALOS_ROOT" rev-parse --verify -q "${_changed_ref}^{commit}" >/dev/null 2>&1; then
+  if [[ "$_changed_ref" == -* ]] || ! git -C "$TALOS_ROOT" rev-parse --verify -q "${_changed_ref}^{commit}" >/dev/null 2>&1; then
     _change_error="base ref '$_changed_ref' not found"
   elif ! _changed_raw="$(
     set -o pipefail
     {
-      git -C "$TALOS_ROOT" diff --name-only "${_changed_ref}...HEAD" -- &&
-      git -C "$TALOS_ROOT" diff --name-only HEAD -- &&
+      # A rename must select coverage for the removed path too.
+      git -C "$TALOS_ROOT" diff --no-renames --name-only "${_changed_ref}...HEAD" -- &&
+      git -C "$TALOS_ROOT" diff --no-renames --name-only HEAD -- &&
       git -C "$TALOS_ROOT" ls-files --others --exclude-standard
     } | LC_ALL=C sort -u
   )"; then
@@ -567,6 +598,51 @@ _add_referencing() {
   done <<< "$matches"
 }
 
+_script_namesakes() {
+  local name="${1//_/-}" f
+  while :; do
+    for f in "$TALOS_ROOT"/tests/test-"$name"*.sh; do
+      [ -f "$f" ] && _add_selected "${f##*/}"
+    done
+    case "$name" in
+      pipeline-*|talos-*) name="${name#*-}" ;;
+      *) break ;;
+    esac
+  done
+}
+
+# A module can be tested through its consumer without any test naming the
+# module. Search for imports as text, never by executing a changed script.
+_script_tests() {
+  local base="$1" stem="${1%.*}" f consumers needles="$1"
+  _script_namesakes "$stem"
+  if [[ "$base" == *.py && "$stem" != *-* ]]; then
+    needles="$stem"
+    local modules=()
+    for f in "$TALOS_ROOT"/scripts/*.py; do
+      [ -e "$f" ] || continue
+      if [ -L "$f" ] || [ ! -f "$f" ]; then
+        _fail_open "cannot safely search for importers of '$base'"
+        return
+      fi
+      modules+=("$f")
+    done
+    if [ "${#modules[@]}" -gt 0 ]; then
+      consumers="$(grep -lF -- "$stem" "${modules[@]}")"
+      if [ "$?" -gt 1 ]; then
+        _fail_open "could not search for importers of '$base'"
+        return
+      fi
+      while IFS= read -r f; do
+        [ -n "$f" ] && [ "${f##*/}" != "$base" ] || continue
+        f="${f##*/}"
+        _script_namesakes "${f%.py}"
+        needles="$needles"$'\n'"${f%.py}"
+      done <<< "$consumers"
+    fi
+  fi
+  _add_referencing "$needles"
+}
 # _map_changed_path PATH -- the convention table from the usage comment.
 # _fail_open LABEL -- shared by every branch below that would otherwise force
 # the full suite: under --strict, skip the path (print a "(skipped)" note,
@@ -580,7 +656,7 @@ _fail_open() {  # $1=message (no trailing punctuation)
   fi
 }
 _map_changed_path() {
-  local p="$1" base name f PATH_MATCHED=0
+  local p="$1" PATH_MATCHED=0
   case "$p" in
     tests/stubs/*|tests/helpers.sh|tests/run-tests.sh|talos.pipeline.*|.github/*|hooks/*|install.sh)
       _fail_open "no test mapping for '$p'"
@@ -599,20 +675,14 @@ _map_changed_path() {
     tests/timings.txt)
       _add_selected "test-shard-weights.sh"
       ;;
-    scripts/pipeline-*.sh|scripts/pipeline-*.py|scripts/bootstrap-*.sh)
-      base="${p##*/}"
-      name="${base#pipeline-}"
-      for f in "$TALOS_ROOT"/tests/test-"${name%.*}"*.sh; do
-        [ -f "$f" ] && _add_selected "${f##*/}"
-      done
-      _add_referencing "$base"
-      if [ "$PATH_MATCHED" -eq 0 ]; then
+    scripts/talos.sh|scripts/*/*)
+      _fail_open "no test mapping for '$p'"
+      ;;
+    scripts/*.sh|scripts/*.py)
+      _script_tests "${p##*/}"
+      if [ "$PATH_MATCHED" -eq 0 ] && [ "$FULL_SUITE" -eq 0 ]; then
         _fail_open "no tests map to '$p'"
       fi
-      ;;
-    scripts/talos-status.sh)
-      # Not a scripts/pipeline-*.sh name (#385): its one test file by name.
-      _add_selected "test-talos-status-line.sh"
       ;;
     agents/*.md|skills/*|templates/*)
       _add_selected "test-agent-skill-refs.sh"
@@ -634,7 +704,33 @@ if [ "$TARGETED_ACTIVE" -eq 1 ] && [ "$FULL_SUITE" -eq 0 ] && [ "${#FOR_PATHS[@]
   for _fp in "${FOR_PATHS[@]}"; do
     [ -z "$_fp" ] && continue
     _map_changed_path "$_fp"
+    [ "$FULL_SUITE" -eq 0 ] || break
   done
+fi
+
+# A slice is data, never extra CLI arguments. Check the revision, shard,
+# cardinality and each basename before constructing any executable path.
+if [ -n "$CI_SLICE" ]; then
+  _invalid_slice() { echo "run-tests.sh: invalid CI slice for this checkout and shard" >&2; exit 1; }
+  [[ "$CI_SLICE" != *$'\n'* ]] || _invalid_slice
+  read -r _head _shard _count _names <<< "$CI_SLICE"
+  _here="$(git -C "$TALOS_ROOT" rev-parse --verify HEAD)" || _invalid_slice
+  [ "$_head" = "$_here" ] && [ "$_shard" = "$SHARD_I/$SHARD_N" ] || _invalid_slice
+  read -r -a SELECTED_SET <<< "$_names"
+  [ "$_count" = "${#SELECTED_SET[@]}" ] || _invalid_slice
+  if [ "$_count" != 0 ]; then
+    _seen=$'\n'
+    for name in "${SELECTED_SET[@]}"; do
+      [[ "$_seen" != *$'\n'"$name"$'\n'* ]] || _invalid_slice
+      _seen="$_seen$name"$'\n'
+      case "$name" in
+        *[!A-Za-z0-9_.-]*) _invalid_slice ;;
+        test-*.sh) [ -f "$TALOS_ROOT/tests/$name" ] && [ ! -L "$TALOS_ROOT/tests/$name" ] || _invalid_slice ;;
+        *) _invalid_slice ;;
+      esac
+    done
+  fi
+  TARGETED_ACTIVE=1
 fi
 
 if [ "$TARGETED_ACTIVE" -eq 1 ]; then
@@ -676,9 +772,10 @@ if [ "$TARGETED_ACTIVE" -eq 1 ] && [ "$FULL_SUITE" -eq 0 ]; then
     done
   fi
   # Stable, deterministic order regardless of mapping-rule visitation order.
-  if [ "${#ALL_FILES[@]}" -gt 1 ]; then
-    IFS=$'\n' ALL_FILES=($(printf '%s\n' "${ALL_FILES[@]}" | LC_ALL=C sort))
-    unset IFS
+  if [ "${#ALL_FILES[@]}" -gt 1 ] && [ -z "$CI_SLICE" ]; then
+    _sorted="$(printf '%s\n' "${ALL_FILES[@]}" | LC_ALL=C sort)" || exit 1
+    ALL_FILES=()
+    while IFS= read -r t; do ALL_FILES+=("$t"); done <<< "$_sorted"
   fi
 else
   for t in "$TALOS_ROOT"/tests/test-*.sh; do
@@ -698,7 +795,7 @@ fi
 # step below reports it and passes); a non-empty selection whose files do not
 # exist is still the mapping bug this refuses.
 if [ "$TARGETED_ACTIVE" -eq 1 ] && [ "$FULL_SUITE" -eq 0 ] && [ "${#ALL_FILES[@]}" -eq 0 ] \
-   && { [ -z "$SHARD_N" ] || [ "${#SELECTED_SET[@]}" -gt 0 ]; }; then
+   && { [ -z "$SHARD_N$CI_PLAN" ] || [ "${#SELECTED_SET[@]}" -gt 0 ]; }; then
   echo "run-tests.sh: --for/--changed selected 0 test file(s) to run -- refusing to report a pass; check the mapping in _map_changed_path (a selected name may not exist under tests/)" >&2
   exit 1
 fi
@@ -728,7 +825,7 @@ timings_weights() {
 # shard_members I N -- the basenames in shard I of N, one per line. Greedy
 # longest-processing-time: heaviest file first (ties by name) to the currently
 # least-loaded shard (ties to the lowest index). Pure function of the file set
-# and tests/timings.txt, so every shard computes the same partition.
+# and tests/timings.txt. I=0 emits every assignment for the shared plan.
 shard_members() {
   timings_weights | LC_ALL=C sort -k1,1nr -k2,2 | awk -v n="$2" -v want="$1" '
     BEGIN { for (i = 1; i <= n; i++) load[i] = 0 }
@@ -736,11 +833,45 @@ shard_members() {
       best = 1
       for (i = 2; i <= n; i++) if (load[i] < load[best]) best = i
       load[best] += $1
-      if (best == want) print $2
+      if (want == 0) print $2, best
+      else if (best == want) print $2
     }' | LC_ALL=C sort
 }
 
-if [ -n "$SHARD_N" ]; then
+if [ -n "$CI_PLAN" ]; then
+  # Partition the entire suite exactly as --shard does, then intersect it
+  # with the selection. Empty slices have explicit headers, not blank values.
+  set -o pipefail
+  _head="$(git -C "$TALOS_ROOT" rev-parse --verify HEAD)" || exit 1
+  _scope=full
+  if [ "$TARGETED_ACTIVE" = 1 ]; then
+    if [ "$FULL_SUITE" = 1 ]; then _scope="full (fallback)"; else _scope=changed; fi
+  fi
+  {
+    if [ "${#ALL_FILES[@]}" -gt 0 ]; then printf '%s\n' "${ALL_FILES[@]##*/}"; fi
+    shard_members 0 "$CI_PLAN"
+  } | awk -v n="$CI_PLAN" -v sha="$_head" -v expected="${#ALL_FILES[@]}" -v scope="$_scope" '
+    NF == 1 { selected[$1] = 1; next }
+    {
+      total++
+      if ($1 in selected) {
+        files[$2] = files[$2] " " $1
+        count[$2]++
+        found++
+      }
+    }
+    END {
+      if (!total || found + 0 != expected) exit 1
+      printf "CI scope: %s, %d of %d test files across %d shards\n", scope, expected, total, n > "/dev/stderr"
+      printf "{"
+      for (i = 1; i <= n; i++)
+        printf "%s\"%d/%d\":\"%s %d/%d %d%s\"", (i > 1 ? "," : ""), i, n, sha, i, n, count[i], files[i]
+      print "}"
+    }'
+  exit $?
+fi
+
+if [ -n "$SHARD_N" ] && [ -z "$CI_SLICE" ]; then
   _shard_set="
 $(shard_members "$SHARD_I" "$SHARD_N")
 "
@@ -757,6 +888,8 @@ ${t##*/}
   fi
   ALL_FILES=()
   [ "${#_in_shard[@]}" -gt 0 ] && ALL_FILES=("${_in_shard[@]}")
+fi
+if [ -n "$SHARD_N" ]; then
   echo "SHARD $SHARD_I/$SHARD_N: ${#ALL_FILES[@]} test file(s)" >&2
   # A slice with no file passes: a small selection spread over n shards leaves
   # some empty, and that must not be red (#972).

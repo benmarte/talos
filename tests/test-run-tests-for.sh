@@ -385,4 +385,29 @@ assert_eq "test-worktree.sh" "$out" "P: shared coverage runs once without unrela
 out="$(bash "$FDA/tests/run-tests.sh" --strict --for --list 2>&1)"; rc=$?
 assert_exit_code 3 "$rc" "Q: empty --for cannot trigger the full suite under --strict"
 
+# R: test names, basename references and Python imports are independent
+# signals. Neither a shared importer nor an unmapped file can be dropped.
+FDR="$SANDBOX/r"
+build_changed_fixture "$FDR"
+mkdir -p "$FDR/scripts"
+write_stub "$FDR" test-read-data.sh "exit 0"
+write_stub "$FDR" test-shell.sh "# talos-read-data.sh"
+write_stub "$FDR" test-module.sh "# from talos_read_data import read"
+write_stub "$FDR" test-view.sh "# import project_view"
+write_stub "$FDR" test-project-view.sh "exit 0"
+write_stub "$FDR" test-unrelated.sh "exit 0"
+printf 'import talos_read_data\n' > "$FDR/scripts/project_view.py"
+printf 'raise RuntimeError("do not import changed files")\n' > "$FDR/scripts/talos_read_data.py"
+printf 'exit 0\n' > "$FDR/scripts/talos-read-data.sh"
+commit_fixture "$FDR" base
+run_r() { bash "$FDR/tests/run-tests.sh" --list "$@" 2>/dev/null; }
+assert_eq $'test-read-data.sh\ntest-shell.sh' "$(run_r --for scripts/talos-read-data.sh)" "R: non-pipeline shell script selects by name and reference"
+assert_eq $'test-module.sh\ntest-project-view.sh\ntest-read-data.sh\ntest-view.sh' "$(run_r --for scripts/talos_read_data.py)" "R: Python selects by name, module and importer"
+assert_eq "$(run_r)" "$(run_r --for scripts/talos_read_data.py scripts/unknown.py)" "R: unmapped Python keeps full fallback"
+assert_eq "$(run_r)" "$(run_r --for scripts/talos.sh)" "R: central dispatcher retains full coverage"
+assert_eq "test-shell.sh" "$(run_r --strict --for scripts/unknown.sh tests/test-shell.sh)" "R: strict unmapped script keeps only mapped siblings"
+git -C "$FDR" mv scripts/talos-read-data.sh scripts/new.md
+commit_fixture "$FDR" rename
+assert_eq $'test-read-data.sh\ntest-shell.sh' "$(run_r --changed HEAD^1)" "R: a rename preserves tests of the old path"
+
 finish

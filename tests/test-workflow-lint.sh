@@ -17,8 +17,7 @@
 
 # The shellcheck codes actionlint ignores, as one regex (actionlint -ignore).
 # SC2016 (info: "expressions don't expand in single quotes") is used on purpose
-# by timings.yml. Keep this in step with the `-ignore` in tests.yml's
-# workflow-lint job (AC4 checks it).
+# by timings.yml. The workflow-lint job runs this script directly.
 LINT_IGNORE='SC2016'
 
 # resolve_actionlint -- 0: actionlint is on PATH. 1: it is not and CI is unset
@@ -70,8 +69,13 @@ assert_eq "2" "$ci_rc" "AC3 with CI=true and no actionlint the probe fails inste
 assert_not_contains "$ci_out" "skip:" "AC3 with CI=true it does not print a skip: line"
 
 # ── AC1 / AC2: the lint itself (needs actionlint). ──
-resolve_actionlint; probe_rc=$?
-case "$probe_rc" in
+# A Linux shard depends on the required lint job running this exact test
+# on the same SHA. The canary and every other CI invocation still require it.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${TALOS_WORKFLOW_LINT_RESULT:-}" = success ]; then
+  echo "AC1/AC2 already covered by the required workflow-lint job"
+else
+  resolve_actionlint; probe_rc=$?
+  case "$probe_rc" in
   0)
     FIX="$(safe_mktemp_dir "${TMPDIR:-/tmp}/talos-wflint-fix.XXXXXX")" || exit 1
     trap 'rm -rf "${EMPTY_PATH_DIR:?}" "${FIX:?}"' EXIT
@@ -101,7 +105,8 @@ TALOS_WFLINT_FIXTURE_Q7
     fail "AC1 actionlint is on PATH under CI (the lint cannot be skipped there)"
     fail "AC2 actionlint is on PATH under CI (the lint cannot be skipped there)"
     ;;
-esac
+  esac
+fi
 
 # ── AC4: tests.yml has a `workflow-lint` job with a pinned, checksummed actionlint,
 #        and the required `test` job needs it. ──
@@ -115,17 +120,14 @@ case "$version" in
   *) fail "AC4 the workflow-lint job pins an actionlint version" "ACTIONLINT_VERSION line: ${version_line:-<none>}" ;;
 esac
 shard_job="$(job_block "$WORKFLOW" shard)"
-assert_contains "$shard_job" "ACTIONLINT_VERSION: '$version'" "AC4 the shard job installs the same pinned actionlint (the test fails under CI without it)"
-assert_contains "$shard_job" "sha256sum -c" "AC4 the shard job's actionlint install checks the checksum"
+assert_contains "$shard_job" 'needs.workflow-lint.result' "AC4 shards receive the required lint result"
+assert_not_contains "$shard_job" 'releases/download/' "AC4 shards do not reinstall actionlint"
 assert_not_contains "$(printf '%s' "$lint_job" | tr '[:upper:]' '[:lower:]' | sed 's/ubuntu-latest//g')" "latest" "AC4 the workflow-lint job never names 'latest'"
 case "$lint_job" in
   *sha256sum*-c*|*shasum*-c*) pass "AC4 the workflow-lint job checks the download's checksum" ;;
   *) fail "AC4 the workflow-lint job checks the download's checksum" "no sha256sum -c / shasum -c in the job" ;;
 esac
-assert_contains "$lint_job" "-ignore" "AC4 the workflow-lint job uses actionlint's own -ignore for shellcheck info codes"
-assert_contains "$lint_job" "-ignore '$LINT_IGNORE'" "AC4 the -ignore regex matches the one this test uses ($LINT_IGNORE)"
-assert_contains "$lint_job" ".github/workflows/*.yml" "AC4 the workflow-lint job lints .github/workflows/*.yml"
-assert_contains "$lint_job" "templates/ci/*.yml" "AC4 the workflow-lint job lints templates/ci/*.yml"
+assert_contains "$lint_job" "run: bash tests/test-workflow-lint.sh" "AC4 the required job runs the lint and its regression fixture"
 needs_line="$(printf '%s\n' "$test_job" | grep -E '^    needs:' | head -1)"
 assert_contains "$needs_line" "workflow-lint" "AC4 the test job needs workflow-lint"
 assert_contains "$test_job" "name: test (ubuntu-latest)" "AC4 the required check name test (ubuntu-latest) is unchanged"
