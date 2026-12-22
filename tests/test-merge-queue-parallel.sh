@@ -167,7 +167,7 @@ assert_contains "$OUT" "reason=precheck-timeout" "AC2 the PR that times out at t
 # ── AC5: a stop during the chain build deletes the candidates already pushed ──
 STOPF="$(git rev-parse --git-common-dir)/talos/run.stop"
 rm -f "$STOPF"
-q_reset; q_cfg ', "queue_parallel": 3, "queue_precheck": "test ! -f a13.txt || { d=$(git rev-parse --git-common-dir)/talos; mkdir -p $d; : > $d/run.stop; }"'
+q_reset; q_cfg ', "queue_parallel": 3, "queue_precheck": "test ! -f a13.txt || { d=$(git rev-parse --git-common-dir)/talos; mkdir -p $d; echo 9000000000000000000 > $d/run.stop; }"'
 q_three; checks_hook
 qr
 rm -f "$STOPF"

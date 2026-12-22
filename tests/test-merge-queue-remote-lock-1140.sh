@@ -224,7 +224,7 @@ grep -q '^warn reason=candidate-run-cancel-failed' <<< "$OUT" || printf '%s\n' "
 
 # ── #1134: a stop request inside the candidate wait ends the pass, no merge ──
 q_reset; q_three
-printf '%s\n' ': > "$(git rev-parse --git-common-dir)/talos/run.stop"; exit 2' > "$STUB_DIR/hook.ref-checks-required"
+printf '%s\n' 'echo 9000000000000000000 > "$(git rev-parse --git-common-dir)/talos/run.stop"; exit 2' > "$STUB_DIR/hook.ref-checks-required"
 mkdir -p "$(git rev-parse --git-common-dir)/talos"
 qr
 assert_eq "verdict=wait" "$(line1)" "1134 a stop request during the wait: verdict=wait"

@@ -1664,15 +1664,15 @@ assert_contains "$(journal)" "hooks post_stage validator validator 9 --verdict C
 assert_eq "1" "$(journal | grep -c '^agent validator$')" "AC14 (#601): no stage starts after the request"
 assert_eq "1" "$(journal | grep -c '^status-file collect$')" "AC14 (#601): the request is read before next (no second state read)"
 assert_eq "" "$(cat "$LEASE" 2>/dev/null)" "AC14 (#601): the stopped pass took no lease"
-assert_file_absent "$STOPF" "AC14 (#601): the run deletes the request it honoured"
-# A run started fresh deletes a leftover request before its first pass.
+assert_file_exists "$STOPF" "AC14 (#1696): the run leaves the request for the other runs"
+# A run started fresh ignores a leftover request.
 reset_stubs; LEASE_RESET; rm -f "$STOPF"
 printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
 rn --stop
 TALOS_LEASE_TTL_S=1 TALOS_NOW=17600 rn --max-iterations 1
 assert_not_contains "$OUT" "stop-requested" "AC14 (#601): a fresh run is not stopped by a leftover request"
 assert_eq "1" "$(journal | grep -c '^agent validator$')" "AC14 (#601): a fresh run runs its first pass past a leftover request"
-assert_file_absent "$STOPF" "AC14 (#601): a fresh run deletes the leftover request"
+assert_file_exists "$STOPF" "AC14 (#1696): a fresh run leaves the leftover request"
 # The first pass after a merge's exec reads the request too (the continuation
 # is not a fresh start): written while post-merge returns the checkout.
 drain_fixture returned
@@ -1686,7 +1686,7 @@ assert_eq "0" "$RC" "AC14 (#601): a stop requested during the merge pass exits 0
 assert_eq "merged=pr=12
 stop reason=stop-requested" "$OUT" "AC14 (#601): the first pass after a merge's exec honours the request"
 assert_not_contains "$(journal)" "agent validator" "AC14 (#601): no stage starts after a merge when a stop was requested"
-assert_file_absent "$STOPF" "AC14 (#601): the continuation deletes the request it honoured"
+assert_file_exists "$STOPF" "AC14 (#1696): the continuation leaves the request"
 
 # ── (n) the docs delta re-stamp (#590) ───────────────────────────────────────
 # `docs-gate` answers `shape=restamp restamp-file=<F>` when docs:done is on the
