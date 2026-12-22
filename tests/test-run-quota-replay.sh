@@ -246,6 +246,7 @@ pstate() {  # $1 = provider
   printf '{"vcs": {"provider": "%s", "repo": "widget", "azure": {"org_url": "https://dev.azure.com/acme", "project": "proj"}}}' \
     "$1" > "$SANDBOX/pstate.json"
   PIPELINE_CONFIG="$SANDBOX/pstate.json" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" pr-state 9 --labels 2>/dev/null | tr '\n' ' '
+  return "${PIPESTATUS[0]}"
 }
 assert_eq "open pipeline:blocked " "$(STUB_GITLAB_MR_VIEW='{"iid":9,"state":"opened","labels":["pipeline:blocked"]}' pstate gitlab)" \
   "AC19 gitlab: an open MR and its block label"
@@ -256,7 +257,7 @@ for _case in active:open abandoned:closed completed:merged; do
     "$(STUB_AZURE_PR_9='{"pullRequestId":9,"status":"'"${_case%%:*}"'"}' STUB_AZURE_PR_LABELS="$_lb" pstate azure)" \
     "AC19 azure: a ${_case%%:*} PR and its block label"
 done
-assert_eq "" "$(STUB_AZURE_PR_LABELS_FAIL=1 pstate azure)" "AC19 azure: unread labels are not read as no labels"
+_got="$(STUB_AZURE_PR_LABELS_FAIL=1 pstate azure)"; assert_eq "1 " "$? $_got" "AC19 azure: unread labels are not read as no labels"
 
 # AC9 one failed provider read, before or after the wait, keeps the replay.
 _fail='printf 1 > "$d/pr-state.12.rc"'
@@ -347,6 +348,13 @@ hook security.1 'printf "{\"labels\": [{\"name\": \"security:approved\"}], \"sta
 hook developer.1 "$OK"; hook developer.1 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"'; say developer.1 'pushed'
 run --issue 9 --max-iterations 2
 assert_eq "reviewer security developer" "$(agents)" "AC22 a batch role whose approval is on the head is not run again" "$(cat "$ERR")"
+# AC22 also where view-pr prints text (GitLab): the labels come from pr-state.
+fx "$REV" "$END"; cfg true
+say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong (the-reviewer-1681)'
+hook security.1 'printf "title:\ta change\nlabels:\tsecurity:approved\n" > "$d/view-pr.12"; printf "open\nsecurity:approved\n" > "$d/pr-state.12"'; quota security.1
+hook developer.1 "$OK"; hook developer.1 'printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"'; say developer.1 'pushed'
+run --issue 9 --max-iterations 2
+assert_eq "reviewer security developer" "$(agents)" "AC22 the same when view-pr is not JSON" "$(cat "$ERR")"
 
 # AC23 the wait names its runner and its end; removing the row ends it.
 fx "$DEV" "$DEV" "$END"
@@ -430,51 +438,51 @@ assert_eq "developer developer" "$(agents)" "AC17 the later run dispatches the d
 assert_eq "$BACK" "$(cat "$STUB_DIR/seen" 2>/dev/null)" "AC17 on the saved work, in the other worktree"
 git worktree remove --force "$HOME/lane-1681"
 
-# AC17 a stage that does not start gives the work back: the ref is there again.
+# AC32 a stage that does not start gives the work back: the ref is there again.
 fx "$DEV" "$DEV" "$END"
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
-assert_eq "0 $REF" "$RC $(refs)" "AC17 without --wait-retry the work is saved and the run ends on the wait" "$OUT $(cat "$ERR")"
-assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=2" "AC17 on the same line as before"
+assert_eq "0 $REF" "$RC $(refs)" "AC32 without --wait-retry the work is saved and the run ends on the wait" "$OUT $(cat "$ERR")"
+assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=2" "AC32 on the same line as before"
 mv "$SANDBOX/templates/prompts/developer.md" "$SANDBOX/developer.md.off"
 rn --issue 9 --max-iterations 1
 mv "$SANDBOX/developer.md.off" "$SANDBOX/templates/prompts/developer.md"
-assert_eq "developer $REF |" "$(agents) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC17 a prompt that cannot be rendered: no stage, the work saved again" "$(cat "$ERR")"
+assert_eq "developer $REF |" "$(agents) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC32 a prompt that cannot be rendered: no stage, the work saved again" "$(cat "$ERR")"
 
-# AC17 and so does one whose agent fails, whatever it exits with; only a stage
+# AC32 and so does one whose agent fails, whatever it exits with; only a stage
 # that changed the config leaves its checkout to the operator.
 for _case in 69:provider-failed 75:provider-failed 1:dispatch-failed 70:dispatch-failed 78:config-mutated; do
   fx "$DEV" "$DEV" "$END"
   hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
   hook developer.2 'printf "pipeline-agent: ended\n" > "$d/agerr"; printf '"${_case%%:*}"' > "$d/agrc"'; hook developer.2 "$SEEN"
   rn --issue 9 --max-iterations 1
-  assert_contains "$OUT" "reason=${_case#*:}" "AC17 the agent ends ${_case%%:*}: the run stops as before" "$(cat "$ERR")"
+  assert_contains "$OUT" "reason=${_case#*:}" "AC32 the agent ends ${_case%%:*}: the run stops as before" "$(cat "$ERR")"
   _want="$BACK $REF |"; [ "${_case%%:*}" != 78 ] || _want="$BACK  M|A|$BR"
   assert_eq "$_want" "$(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain | sed 's/^ *\([A-Z]\) .*/\1/' | sort -r | tr '\n' '|' | sed 's/|$//')|$(git symbolic-ref -q --short HEAD)" \
-    "AC17 the agent ends ${_case%%:*}: $([ "${_case%%:*}" = 78 ] && echo 'the checkout is left as it is' || echo 'the work is saved again, the checkout is clean')" "$(cat "$ERR")"
+    "AC32 the agent ends ${_case%%:*}: $([ "${_case%%:*}" = 78 ] && echo 'the checkout is left as it is' || echo 'the work is saved again, the checkout is clean')" "$(cat "$ERR")"
 done
-# AC17 and when it cannot be saved again, the run says where it is.
+# AC32 and when it cannot be saved again, the run says where it is.
 fx "$DEV" "$DEV" "$END"
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
 hook developer.2 'printf "secret\n" >> key.pem; printf "pipeline-agent: ended\n" > "$d/agerr"; printf 1 > "$d/agrc"'
 rn --issue 9 --max-iterations 1
 assert_eq "path=$(pwd)|1|three secret|" "$(sed -n 's/^talos.sh run: work-unsaved issue=9 //p' "$ERR")|$(grep -c 'key.pem' "$ERR")|$(tail -n 1 work.txt) $(tail -n 1 key.pem)|$(refs)" \
-  "AC17 work that cannot be saved again stays, named once with its path" "$OUT $(cat "$ERR")"
-# AC17 and one that `run --stop --now` ends: a TERM to the run's own process group.
+  "AC32 work that cannot be saved again stays, named once with its path" "$OUT $(cat "$ERR")"
+# AC32 and one that `run --stop --now` ends: a TERM to the run's own process group.
 fx "$DEV" "$DEV" "$END"
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
 hook developer.2 "$OK"; hook developer.2 "$SEEN"
 hook developer.2 '[ "$(ps -o pgid= -p "$$" | tr -d " ")" != "$TALOS_RUN_PID" ] || { echo TERM >> "$d/journal"; kill -TERM -- "-$TALOS_RUN_PID"; sleep 20; }'
 rn --issue 9 --max-iterations 1
-assert_eq "1 $BACK $REF |" "$(count '^TERM$') $(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC17 the run is ended while the stage works: the work is saved again" "$(cat "$ERR")"
-# AC17 and one the provider's rate limit stops between the restore and the agent.
+assert_eq "1 $BACK $REF |" "$(count '^TERM$') $(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC32 the run is ended while the stage works: the work is saved again" "$(cat "$ERR")"
+# AC32 and one the provider's rate limit stops between the restore and the agent.
 fx "$REV" "$REV" "$END"
 say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'
 hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
 rm -f "$STUB_DIR/agerr" "$STUB_DIR/agrc"
 printf 'pipeline-vcs: rate-limited provider=github retry_after_s=60\n' > "$STUB_DIR/assign-pr.12.err"; printf 7 > "$STUB_DIR/assign-pr.12.rc"
 rn --issue 9 --max-iterations 1
-assert_contains "$OUT" "reason=rate-limited" "AC17 setup: the rate limit ends the run before the agent" "$(cat "$ERR")"
-assert_eq "reviewer developer $REF " "$(agents) $(refs) $(git status --porcelain)" "AC17 the work is saved again then too" "$(cat "$ERR")"
+assert_contains "$OUT" "reason=rate-limited" "AC32 setup: the rate limit ends the run before the agent" "$(cat "$ERR")"
+assert_eq "reviewer developer $REF " "$(agents) $(refs) $(git status --porcelain)" "AC32 the work is saved again then too" "$(cat "$ERR")"
 
 # Files written before the issue's branch is made are saved and come back.
 fx "$DEV" "$DEV" "$END"

@@ -188,10 +188,10 @@ early() {
   assert_contains "$OUT" "state=restored commit=" "$1: the answer says so"
   assert_contains "$OUT" " branch=none" "$1: and that no branch was made yet"
 }
-new early1; early "new files only" 'echo new > new'
-new early2; early "an edit, on the base branch" 'cd "$P/m" || exit 1; echo e >> f; echo new > new'
-assert_eq "f" "$(git diff --name-only --diff-filter=M)" "an edit, on the base branch: the edit is back"
-new early3; early "a commit on no branch at all" 'echo e >> f; git commit -qam lost; echo new > new'
+new early1; early "AC31 new files only" 'echo new > new'
+new early2; early "AC31 an edit, on the base branch" 'cd "$P/m" || exit 1; echo e >> f; echo new > new'
+assert_eq "f" "$(git diff --name-only --diff-filter=M)" "AC31 an edit, on the base branch: the edit is back"
+new early3; early "AC31 a commit on no branch at all" 'echo e >> f; git commit -qam lost; echo new > new'
 new early4; echo k > id_rsa; save developer
 assert_contains "$OUT|$(cat "$SANDBOX/err")" "save: not staging path: id_rsa" "a file that stays behind is named"
 
@@ -203,7 +203,7 @@ for c in keep other; do
   touch -t 202601010101.01 del; git update-index -q --refresh; echo "$c" | tr a-z A-Z > del; touch -t 202601010101.01 del "$(git rev-parse --git-path index)"
   assert_eq " M del" "$(git --no-optional-locks status --porcelain)" "setup: git sees the edit"
   save developer
-  assert_eq "0 $(echo "$c" | tr a-z A-Z)" "$RC $(git show refs/talos/wip/9/developer:del 2>/dev/null)" "an edit of the same size in the second of the index write is saved ($c)"
+  assert_eq "0 $(echo "$c" | tr a-z A-Z)" "$RC $(git show refs/talos/wip/9/developer:del 2>/dev/null)" "AC31 an edit of the same size in the second of the index write is saved ($c)"
 done
 
 # ── What is not saved stays on disk ──────────────────────────────────────────
@@ -246,6 +246,14 @@ new ahead; git checkout -q "$BR"; echo e >> f; save developer; git -C "$P/m" che
 new overwrite; git checkout -q "$BR"; echo n > new; save developer; echo mine > new; kept checkout-refused "an untracked file is in the way"
 assert_eq "mine" "$(cat new)" "an untracked file is in the way: it is not overwritten"
 new none; restore developer; assert_eq "0 talos:saved-work state=none" "$RC $OUT" "nothing saved: nothing is done"
+new unread; git checkout -q "$BR"; echo e >> f; save developer; mv "$P/o.git" "$P/o.off"; cd "$P/l2" || exit 1
+kept origin-unread "AC18 origin cannot be read, so the head may have moved"
+# The collector routes a branch with no slug too.
+new slugless; git push -q origin "$BR:fix/issue-9"; git fetch -q origin; git checkout -q -b fix/issue-9 origin/fix/issue-9; echo e >> f; git commit -qam unpushed
+save developer
+assert_eq "0 detached " "$RC $(where) $(git for-each-ref refs/heads/fix/issue-9)" "AC16 a branch with no slug is the issue's: saved, and the local branch is gone"
+restore developer
+assert_eq "fix/issue-9 unpushed" "$(where) $(git log -1 --format=%s)" "AC16 and it comes back with its unpushed commit"
 
 for a in "save" "save x developer" "save 9 qa" "restore 9" "restore 9 developer extra"; do
   bash "$WT" $a >/dev/null 2>&1; assert_eq "2" "$?" "usage: $a"

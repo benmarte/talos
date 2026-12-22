@@ -271,24 +271,24 @@ _reset="$(LC_ALL=C python3 -I -c 'import datetime; t = datetime.datetime.now() +
 fixture
 export STUB_CLAUDE_STDERR="You've hit your Opus limit · resets $_reset" STUB_CLAUDE_EXIT=1
 rn
-assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=" "#1681 AC28 the run that hit it waits" "$(cat "$ERR")"
-assert_eq "" "$(prov_row | cut -f1)" "#1681 AC28 a limit on one model leaves no claude row"
+assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=" "AC28 the run that hit it waits" "$(cat "$ERR")"
+assert_eq "" "$(prov_row | cut -f1)" "AC28 a limit on one model leaves no claude row"
 fixture
 export STUB_CLAUDE_STDERR="You've hit your limit · resets $_reset" STUB_CLAUDE_EXIT=1
 rn
-assert_eq "provider-quota" "$(prov_row | cut -f1)" "#1681 AC28 the account-wide wording still does" "$(cat "$ERR")"
+assert_eq "provider-quota" "$(prov_row | cut -f1)" "AC28 the account-wide wording still does" "$(cat "$ERR")"
 
 # ── #1681 AC29: the wording an older CLI and other windows use ───────────────
 for _msg in "5-hour limit reached · resets $RESET_TIME" "Weekly limit reached"; do
   fixture
   export STUB_CLAUDE_STDERR="$_msg" STUB_CLAUDE_EXIT=1
   rn
-  assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=" "#1681 AC29 '${_msg%% · *}' is the wait" "$(cat "$ERR")"
+  assert_contains "$OUT" "stop action=wait reason=provider-quota retry_after_s=" "AC29 '${_msg%% · *}' is the wait" "$(cat "$ERR")"
 done
 fixture
 export STUB_CLAUDE_STDERR="Retry limit reached, so I stopped" STUB_CLAUDE_EXIT=1
 rn
-assert_contains "$OUT" "reason=dispatch-failed role=developer" "#1681 AC29 'Retry limit reached' is a task failure" "$(cat "$ERR")"
+assert_contains "$OUT" "reason=dispatch-failed role=developer" "AC29 'Retry limit reached' is a task failure" "$(cat "$ERR")"
 
 # ── #1681 AC30: a fallback that is listed but cannot start ───────────────────
 # `custom` with no agents.runner_cmd. The real worktree script, and a remote that
@@ -305,8 +305,22 @@ printf '*.pem\n' > "$STUB_DIR/forbidden-files-patterns.out"
 export STUB_CLAUDE_STDERR="$QUOTA_MSG" STUB_CLAUDE_EXIT=1
 export STUB_CLAUDE_HOOK='git checkout -q fix/issue-9-x; printf "two\n" >> work.txt'
 rn
-assert_contains "$OUT" "stop action=wait reason=provider-quota" "#1681 AC30 the run ends on the wait" "$(cat "$ERR")"
-assert_eq "$(git rev-parse main)" "$(git -C "$SANDBOX/origin.git" rev-parse refs/heads/fix/issue-9-x)" "#1681 AC30 the remote branch head is unchanged" "$(cat "$ERR")"
-assert_eq "|refs/talos/wip/9/developer" "$(git status --porcelain)|$(git for-each-ref --format='%(refname)' refs/talos)" "#1681 AC30 the work is saved by the run"
+assert_contains "$OUT" "stop action=wait reason=provider-quota" "AC30 the run ends on the wait" "$(cat "$ERR")"
+assert_eq "$(git rev-parse main)" "$(git -C "$SANDBOX/origin.git" rev-parse refs/heads/fix/issue-9-x)" "AC30 the remote branch head is unchanged" "$(cat "$ERR")"
+assert_eq "|refs/talos/wip/9/developer" "$(git status --porcelain)|$(git for-each-ref --format='%(refname)' refs/talos)" "AC30 the work is saved by the run"
+
+# ── #1681 AC32: restored work is never committed or pushed by the agent script ─
+# The next developer gets that work back; its agent is killed, or its chain ends
+# on a provider error that is no usage limit.
+for _case in 'killed:' 'a failed chain:"pi"'; do
+  _how="${_case%%:*}"
+  fixture '"claude_api_credits": false, "fallback": ['"${_case#*:}"']'
+  printf '*.pem\n' > "$STUB_DIR/forbidden-files-patterns.out"
+  if [ "$_how" = killed ]; then export STUB_CLAUDE_HOOK='kill -TERM $$'
+  else export STUB_CLAUDE_EXIT=75 STUB_PI_EXIT=75; fi
+  rn
+  assert_eq "$(git rev-parse main)" "$(git -C "$SANDBOX/origin.git" rev-parse refs/heads/fix/issue-9-x)" "AC32 $_how: the restored work is not pushed" "$(cat "$ERR")"
+  assert_eq "|refs/talos/wip/9/developer two" "$(git status --porcelain)|$(git for-each-ref --format='%(refname)' refs/talos) $(git show refs/talos/wip/9/developer:work.txt | tail -n 1)" "AC32 $_how: it is under the ref again, the checkout is clean" "$(cat "$ERR")"
+done
 
 finish
