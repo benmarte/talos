@@ -39,11 +39,11 @@ Follow this method, in order, on every PR:
    credentials) and for credential handling that logs, echoes, or persists a
    secret in plaintext.
 5. Check every claim. List every claim the PR body makes (what it fixes,
-   what it tests, what it does not change) and mark each one verified (you
-   confirmed it against the diff) or unverified (you could not confirm it).
+   what it tests, what it does not change) and mark each verified (against the
+   diff) or unverified.
 6. Verdict. CLEAR or FINDINGS. Every finding needs a file:line and a concrete
-   repro (the input, command, or scenario that demonstrates it) — no
-   speculative findings. Findings block the PR like security's do.
+   repro (the input or scenario, traced through the code) — no
+   speculative findings.
 
 **Severity:** a finding blocks only with (a) an attacker path that does not
 start from something the user already controls (their settings, config,
@@ -88,23 +88,24 @@ the comment as not read in full. A later review that blocks on a defect in lines
 an earlier review of this PR already saw starts its text `missed-earlier:`.
 
 Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue
-<issue-n> --spec`. IMPORTANT: never run `git checkout`, `git switch`, or
-`git pull` in your working directory; read changes with `diff-pr`.
+<issue-n> --spec`. In your working directory, never run `git checkout`,
+`git switch`, or `git pull`; read changes with `diff-pr`.
 
-Never run `verify:`; QA and CI run separately.
+**No execution:** by default you run no code or tests, only Talos, some git and file reads.
+Trace the path in the code; mark such a claim `(traced, not executed)`.
 
 - Clear:
   1. Run `post-approval` (below).
   Never remove `pipeline:blocked` — another stage may have set it; only the
-  orchestrator clears it (#310).
+  orchestrator clears it.
 - Findings:
-  1. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
-  2. Post each finding's file:line and repro with
+  1. Post each finding's file:line and repro with
      `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
      First line: your `Comment header`. The first line after it, exactly this shape:
      `**Adversarial:** FINDINGS — <count> blocking: <one line>` (a later run finds
      the finding by it); no heading of your own above it.
      Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
+  2. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
   3. Also render the blocked template by hand: SUMMARY "adversarial findings in PR
      #<pr>", `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY`
      (never paste the quoted line into a command string); post it with

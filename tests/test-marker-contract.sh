@@ -191,4 +191,27 @@ for _role in reviewer security qa docs adversarial; do
         "repo-level .claude/agents/$_role.md == shipped agents/$_role.md Rules block (byte-identical after normalisation)"
 done
 
+# ── The finding is posted before the blocking label (#1690) ──────────────────
+# A stage stopped between the two commands must not leave a blocked PR or issue
+# with no finding. Read from each profile's blocking step only: the profiles
+# name the same verbs elsewhere.
+for _spec in 'reviewer|- Changes needed:|comment-pr <pr> --body-file' \
+             'security|- Findings:|comment-pr <pr> --body-file' \
+             'adversarial|- Findings:|comment-pr <pr> --body-file' \
+             'validator|- Anything else:|comment-issue <N> --body-file' \
+             'developer|10. On failure:|post the blocked template'; do
+    IFS='|' read -r _role _start _post <<< "$_spec"
+    _text="$(awk -v start="$_start" 'index($0, start) == 1 { f = 1 } /^$/ { f = 0 } f' \
+        "$AGENTS_DIR/$_role.md" | tr '\n' ' ')"
+    _before_post="${_text%%"$_post"*}"
+    _before_label="${_text%%--add pipeline:blocked*}"
+    if [ "$_before_post" != "$_text" ] && [ "$_before_label" != "$_text" ] \
+       && [ "${#_before_post}" -lt "${#_before_label}" ]; then
+        pass "AC1 $_role: the finding is posted before pipeline:blocked is added"
+    else
+        fail "AC1 $_role: the finding is posted before pipeline:blocked is added" \
+             "post at ${#_before_post}, label at ${#_before_label} of ${#_text}"
+    fi
+done
+
 finish
