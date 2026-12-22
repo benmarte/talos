@@ -89,6 +89,47 @@ else
     "fleet=$F1/$F2/$F3 dashboard=$D1/$D2/$D3 started: $(head -c 300 <<<"$STARTED")"
 fi
 
+# One snapshot for the whole Fleet; writes to shared and per-checkout inputs
+# must still be visible on the very next poll.
+if TALOS_HOME="$SANDBOX/poll" python3 -I -B - "$TALOS_ROOT/scripts/talos-settings.py" <<'PY'
+import importlib.util, json, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("settings", sys.argv[1])
+settings = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(settings)
+home = Path(os.environ["TALOS_HOME"])
+index = home / "maps" / "index.json"
+index.parent.mkdir(parents=True)
+roots = [home / name for name in ("alpha", "beta", "gamma")]
+for root in roots:
+    (root / ".git").mkdir(parents=True)
+index.write_text(json.dumps({root.name: {"root": str(root)} for root in roots}))
+shared = home / "talos.pipeline.json"
+shared.write_text("{}")
+reads = []
+def audit(event, args):
+    if event == "open" and args[0] in (str(index), str(shared)):
+        reads.append(args[0])
+sys.addaudithook(audit)
+def poll():
+    reads.clear()
+    result = settings.live_stamp(settings.Scope([], None, {}), "/")
+    assert reads.count(str(index)) == reads.count(str(shared)) == 1, reads
+    return result
+first = poll()
+assert first == poll()
+shared.write_text('{"agents":{"model":"shared"}}')
+second = poll()
+assert first != second
+(roots[-1] / "talos.pipeline.json").write_text('{"agents":{"model":"local"}}')
+assert second != poll()
+PY
+then
+  pass "AC7 each Fleet poll reads the registry and shared config once and sees every checkout"
+else
+  fail "AC7 each Fleet poll reads the registry and shared config once and sees every checkout"
+fi
+
 # ── AC1-AC6: the served script under node ────────────────────────────────────
 if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 18 ]; then
   echo "  skip  AC1-AC6: node >= 18 is not on PATH"

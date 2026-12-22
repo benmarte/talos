@@ -56,17 +56,21 @@ def file_of(path):
     return stat_of(path), None if data is None else hashlib.sha256(data).digest()
 
 
-def projects_of(path):
+def projects_of(path, entries):
     """The map index's slugs and roots, all a resolver reads of it: a run rewrites
-    the rest at every stage."""
-    data = read(path)
-    if data is None:
-        return None
-    try:
-        return tuple(sorted((slug, os.path.realpath(str(entry.get("root"))) if isinstance(entry, dict) else "")
-                            for slug, entry in json.loads(data).items()))
-    except (ValueError, AttributeError):
-        return hashlib.sha256(data).digest()
+    the rest at every stage. A live poll already read the index to choose projects."""
+    if entries is None:
+        data = read(path)
+        if data is None:
+            return None
+        try:
+            entries = json.loads(data)
+        except ValueError:
+            return hashlib.sha256(data).digest()
+        if not isinstance(entries, dict):
+            return hashlib.sha256(data).digest()
+    return tuple(sorted((slug, os.path.realpath(str(entry.get("root"))) if isinstance(entry, dict) else "")
+                        for slug, entry in entries.items()))
 
 
 def marks_of(path):
@@ -97,14 +101,25 @@ def checkout_of(folder):
     return top, gitdir, os.path.dirname(talos_mission_control.git_state_dir(top))
 
 
-def stamp(root, env, scripts):
-    """Everything an answer asked in root under env was read from, as a value that
-    compares equal while none of it changed; None when that cannot be told."""
-    if any(env.get(name) for name in GIT_ELSEWHERE):
-        return None
+def shared_stamp(env, scripts, entries=None):
+    """Resolver inputs shared by all projects in a dashboard poll."""
     home = env.get("TALOS_HOME") or os.path.join(env.get("HOME", ""), ".talos")
     hermes = env.get("TALOS_HERMES_ENV", os.path.join(env.get("HOME", ""), ".hermes", ".env"))
     files = [os.path.join(home, name) for name in CONFIG_NAMES + (".env",)] + [hermes]
+    try:
+        return (tuple(shutil.which(name, path=env.get("PATH")) for name in RUNNER_CLIS),
+                tuple((name, stat_of(os.path.join(scripts, name))) for name in sorted(os.listdir(scripts))),
+                tuple("folder" if os.path.isdir(path) else file_of(path) for path in files),
+                projects_of(os.path.join(home, "maps", "index.json"), entries))
+    except (OSError, ValueError):
+        return None
+
+
+def project_stamp(root, env):
+    """Only the inputs specific to this checkout and its config pointer."""
+    if any(env.get(name) for name in GIT_ELSEWHERE):
+        return None
+    files = []
     try:
         repo = checkout_of(root) if root else None
         # The folder asked in and its checkout's top, one and the same for most.
@@ -117,13 +132,20 @@ def stamp(root, env, scripts):
             top, gitdir, common = repo
             files += [os.path.join(top, ".git"), os.path.join(gitdir, "HEAD"), os.path.join(gitdir, "commondir")]
             marks = marks_of(os.path.join(os.path.dirname(common), ".talos", "providers.json"))
-        return (tuple(shutil.which(name, path=env.get("PATH")) for name in RUNNER_CLIS),
-                tuple((name, stat_of(os.path.join(scripts, name))) for name in sorted(os.listdir(scripts))),
-                # A directory's own times move at every git command: its content is named above.
-                tuple("folder" if os.path.isdir(path) else file_of(path) for path in files),
-                projects_of(os.path.join(home, "maps", "index.json")), marks)
+        # A directory's own times move at every git command: its content is named above.
+        return tuple("folder" if os.path.isdir(path) else file_of(path) for path in files), marks
     except (OSError, ValueError):
         return None
+
+
+def stamp(root, env, scripts):
+    """A resolver answer is reusable only when both sets of inputs are known.
+    Unlike one poll, each cache check needs a fresh read, even after a resolver ran."""
+    project = project_stamp(root, env)
+    if project is None:
+        return None
+    shared = shared_stamp(env, scripts)
+    return None if shared is None else (shared, project)
 
 
 def whole(argv, answer):

@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(dashboard): settings editors lock while saving or moving settings, and keep the draft on failure. Fleet refreshes share a single registry read.
 - fix(providers): GitLab reads all issue and merge request pages. Azure PR queries require a repository and preserve spaces in project and repository names.
 - fix(routing): honor declared issue-stage order, continue past inactive validators, and detect duplicate PRs beyond the display limit.
 - fix(tests): workflow changes invalidate cached results. Strict selection no longer expands a failed diff into a full run, and overlapping matches count as coverage.

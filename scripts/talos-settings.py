@@ -72,7 +72,6 @@ import signal
 import socketserver
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -85,7 +84,6 @@ sys.path.insert(0, HERE)
 import talos_settings_projects
 import talos_settings_raw
 import talos_settings_save
-import talos_events
 import talos_mission_control
 from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
@@ -1732,8 +1730,8 @@ def live_stamp(scope, page):
         if not slugs:
             return None
     env_of = environments(scope, entries)
-    return talos_ui_live.stamp(os.path.dirname(global_config_path()),
-                               [(slug, str(entries[slug].get("root") or ""), env_of(slug)) for slug in slugs],
+    return talos_ui_live.stamp(os.path.dirname(global_config_path()), entries,
+                               ((slug, str(entries[slug].get("root") or ""), env_of(slug)) for slug in slugs),
                                EVENTS_LOGS, HERE, sorted(scope.links.items()))
 
 

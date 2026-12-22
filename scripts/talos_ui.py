@@ -97,10 +97,6 @@ TOKENS_DARK = (
     "--mc-bar:#2a3a55;--mc-pass:#2bc78e;--mc-rail:#ffb547;--mc-failbg:#3a1020;--mc-shade:rgba(0,0,0,.8);"
     "color-scheme:dark;" + FONT)
 
-# The dark block, wrapped for each page's mechanism.
-def dark_rules(selector):
-    return ":root%s{%s}" % (selector, TOKENS_DARK)
-
 # The light tokens are the bare :root; each page composes its own dark rules
 # (the map adds fragment targets, since it has no scripts).
 BASE = (

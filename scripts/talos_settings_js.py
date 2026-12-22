@@ -41,6 +41,7 @@ const rawEntry = (where, text) => ({
   ...where, key: "(raw JSON)", change: { op: "replace", text }, before: "(file)", after: "(edited)" });
 let behind = false;  // the raw editor's text lacks pending changes of its file
 let errors = 0;  // of the last check of the draft
+let busy = "";  // a save or move owns the draft until the server answers
 let asked = 0;
 let timer;
 let known = new Map();  // path -> {file, path, sha256, project}, as the last check named them
@@ -293,10 +294,10 @@ function savedAs(entry) {
 function render() {
   if (!$("#save")) return;  // the Projects page edits no key
   const count = draft.size;
-  $("#save").textContent = errors ? "Save · fix " + errors + " error(s) first" : "Save";
+  $("#save").textContent = busy || (errors ? "Save · fix " + errors + " error(s) first" : "Save");
   const live = $("#savebar") && $("#savebar").dataset.live === "true";
-  $("#save").disabled = live || !count || !!errors || !!$(".invalid");
-  $("#discard").disabled = !count && !$(".invalid");
+  $("#save").disabled = !!busy || live || !count || !!errors || !!$(".invalid");
+  $("#discard").disabled = !!busy || (!count && !$(".invalid"));
   const list = $("#show-pending");
   if (list) list.hidden = !count;
   $("#pending").hidden = !count || (!!list && list.getAttribute("aria-expanded") !== "true");
@@ -719,7 +720,16 @@ function fix(problem) {
       change: { op: "rename", key: problem.key, to: problem.suggestion } });
 }
 
+// Keep navigation and all draft editors (including drag handles and the raw
+// editor) inert, without changing which controls are disabled by their own rules.
+function draftBusy(message) {
+  busy = message;
+  for (const region of $$("header.top, main")) region.inert = !!busy;
+  render();
+}
+
 async function move(key, slug) {
+  if (busy) return;
   const sending = Array.from(known.values()).filter(
     (f) => f.file === "global" || f.project === slug).map((f) => f.path);
   for (const entry of draft.values()) {
@@ -730,8 +740,10 @@ async function move(key, slug) {
     const where = entries[0] || known.get(path);
     return asSent({ ...where, changes: entries.map((e) => e.change) });
   }) };
+  draftBusy("Moving…");
   const result = await post("/json/move", body);
   if (!result.ok) {
+    draftBusy("");
     $("#status").textContent = said(result);
     return;
   }
@@ -749,7 +761,7 @@ async function move(key, slug) {
   }
   keep();
   recheck(0);
-  render();
+  draftBusy("");
 }
 
 function problemRow(one) {
@@ -880,17 +892,21 @@ const why = (result) => /^(run-|other-file)/.test(result.reason) ? result.errors
 
 // One POST for the whole draft: the server writes all of it or none of it.
 async function save() {
+  if (busy) return;
   const saves = requests(null);
-  $("#save").disabled = true;
+  draftBusy("Saving…");
   const result = await post("/save", saves.length === 1 ? saves[0] : { saves });
   if (!result.ok) {
+    draftBusy("");
     report(result);
     $("#status").textContent = why(result);
-    render();
     return;
   }
-  for (const body of saves) for (const one of body.files) drop(one.path);
-  keep();
+  // No outstanding check may write this draft back during the reload.
+  asked += 1;
+  clearTimeout(timer);
+  draft.clear();
+  sessionStorage.removeItem(STORE);
   sessionStorage.setItem("talos-saved", JSON.stringify(result));
   location.reload();
 }
