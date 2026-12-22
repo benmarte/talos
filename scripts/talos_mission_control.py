@@ -24,6 +24,8 @@ import os
 import re
 import shlex
 import subprocess
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
@@ -52,6 +54,19 @@ RECENT_DAYS = 30
 VERDICT_CELLS = 14
 # agents.roles.<role>.effort is an enum, not a number: the meter lights 1-4 bars.
 EFFORT_BARS = {"low": 1, "medium": 2, "high": 3, "max": 4}
+
+
+# When the helper calls of this thread's request must have ended (#1705): the
+# server sets DUE.at; unset everywhere else.
+DUE = threading.local()
+
+
+def call_timeout(most=60):
+    """The timeout of one helper call: `most`, cut to what is left before DUE.at.
+    A page's calls together then end inside its limit, and one that hangs costs
+    the page a few cells, not the server."""
+    due = getattr(DUE, "at", None)
+    return most if due is None else max(0, min(most, due - time.monotonic()))
 
 
 def esc(value):
@@ -216,7 +231,7 @@ def registry(home):
 def run_lines(argv, cwd, env=None):
     try:
         done = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=call_timeout())
     except (OSError, subprocess.TimeoutExpired):
         return []
     if done.returncode:
@@ -595,8 +610,10 @@ class Deck:
 
         if page is None and snapshots is None:
             snapshots = {}
+        due = getattr(DUE, "at", None)
 
         def read(one):
+            DUE.at = due  # the pool's thread works for this request
             return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
                            state=state if only else None, links=links, titles=titles,
                            env=env_of(one[0]) if env_of else None, ask=ask, page=page, snapshots=snapshots)

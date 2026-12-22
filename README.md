@@ -152,7 +152,7 @@ Details are in [docs/reference.md](docs/reference.md#project-map).
    bash ~/.talos/scripts/talos.sh tunnel verify
    ```
 
-   Every line should say `ok`: the public address meets the login page, the remote port refuses a request without a login, no write is accepted, the tunnel's rules are strict, and the tunnel is connected. `talos.sh doctor` runs the same check.
+   Every line should say `ok`: the public address meets the login page, the remote port refuses a request without a login, no write is accepted, the dashboard serves a page in time, the tunnel's rules are strict, and the tunnel is connected. `talos.sh doctor` runs the same check.
 
 The address answers only while this machine is on and awake (on macOS, also logged in). `talos.sh tunnel remove` undoes the setup and lists what is left to delete in Cloudflare. Details: [Remote access](docs/reference.md#remote-access-dashboardremote) and [`talos.sh tunnel`](docs/reference.md#talossh-tunnel).
 

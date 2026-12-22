@@ -1310,7 +1310,7 @@ _talos_help_text() {
                                      dashboard.remote in the user file; without
                                      cloudflared exit 1, without --aud the Zero
                                      Trust steps and exit 2
-  tunnel verify                      `verify <public|remote-jwt|remote-write|
+  tunnel verify                      `verify <public|remote-jwt|remote-write|page|
                                      ingress|connected> ok|FAIL <reason>`, exit 1 on a FAIL
   tunnel remove                      drops the hostname rule (with a backup) and
                                      dashboard.remote, deletes the tunnel, lists
