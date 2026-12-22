@@ -489,6 +489,11 @@ printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
 printf '{"number": 12}\n' > "$STUB_DIR/find-pr.9"
 printf 'closes' > "$STUB_DIR/pr-closes-issue"
 printf '{"comments": []}' > "$STUB_DIR/read-comments"
+# The marker authors are known: who wrote a record decides whether it counts.
+trusted_cfg() {
+  cfg_json '{"vcs": {"provider": "github"}, "markers": {"trusted_authors": ["bot"]}, "issues": {"max_parallel": 1}, "base_branch": "main", "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}'
+}
+trusted_cfg
 printf '[ ! -f "$d/closed" ] || LIST_ISSUES="[]"\n' > "$STUB_DIR/hook.list-issues"
 printf ': > "$d/closed"\n' > "$STUB_DIR/hook.close-issue"
 export LIST_ISSUES='[{"number": 9, "labels": [{"name": "pipeline:review"}], "body": "b"}]'
@@ -502,6 +507,39 @@ assert_contains "$OUT" "heal=9 pr=12" "AC22 the next run finishes the merged iss
 rn
 assert_not_contains "$OUT" "heal=" "AC22 a later run does not finish it again"
 assert_eq "1" "$(journal | grep -c '^vcs close-issue 9 ')" "AC22 the issue is finished once"
+
+# The issue stays open in every case below. record <marker words>: the comments.
+rm -f "$STUB_DIR/hook.list-issues" "$STUB_DIR/hook.close-issue"
+record() { printf '{"comments": [{"author": {"login": "bot"}, "body": "<!-- talos:%s pr=12 -->"}]}' "$1" > "$STUB_DIR/read-comments"; }
+heal_run() { LEASE_RESET; rm -f "$STUB_DIR/journal"; rn; }
+# What the heal did: its heal= line, a close, a board move, a comment.
+healed() { printf '%s\n' "$OUT" "$(journal)" | grep -oE '^heal=9|close-issue 9|^status 9|comment-issue 9' | tr '\n' ' '; }
+for _rec in issue-closed part-of; do
+  record "$_rec"; heal_run
+  assert_eq "" "$(healed)" "AC22 a merge already recorded ($_rec) on an open issue is left alone"
+done
+printf '{"comments": []}' > "$STUB_DIR/read-comments"
+lane_cfg 4; heal_run
+assert_eq "|1" "$(healed)|$(grep -c 'reason=trust-unverified issue=9' <<< "$OUT")" "AC22 no known marker author: nothing changes, one warning"
+trusted_cfg
+printf '1' > "$STUB_DIR/read-comments.rc"
+heal_run
+assert_eq "|1" "$(healed)|$(grep -c 'reason=comments-unreadable issue=9' <<< "$OUT")" "AC22 unreadable comments: nothing changes, one warning"
+rm -f "$STUB_DIR/read-comments.rc"
+# A "Part of" merge whose later list-issues reads fail is still "Part of".
+printf 'part-of' > "$STUB_DIR/pr-closes-issue"
+printf '[ ! -f "$d/listed" ] || exit 1\n: > "$d/listed"\n' > "$STUB_DIR/hook.list-issues"
+git -C "$SANDBOX" checkout -q -b fix/issue-9-b
+git -C "$SANDBOX" commit -q --allow-empty -m "unpushed second round"
+heal_run
+assert_eq "heal=9 comment-issue 9 status 9 " "$(healed)" "AC22 a failed second state read never closes a Part-of issue"
+assert_eq "fix/issue-9-b" "$(git -C "$SANDBOX" symbolic-ref -q --short HEAD)" "AC22 the heal at run start keeps a branch with unpushed commits"
+git -C "$SANDBOX" checkout -q main
+rm -f "$STUB_DIR/hook.list-issues"
+printf 'closes' > "$STUB_DIR/pr-closes-issue"
+export LIST_ISSUES='[{"number": 9, "labels": [{"name": "pipeline:merged"}], "body": "b"}]'
+record issue-closed; heal_run
+assert_contains "$(journal)" "vcs close-issue 9 --no-comment" "AC22 a failed close (pipeline:merged) is retried"
 unset LIST_ISSUES
 
 finish
