@@ -3,6 +3,9 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(providers): GitLab reads all issue and merge request pages. Azure PR queries require a repository and preserve spaces in project and repository names.
+- fix(routing): honor declared issue-stage order, continue past inactive validators, and detect duplicate PRs beyond the display limit.
+- fix(tests): workflow changes invalidate cached results. Strict selection no longer expands a failed diff into a full run, and overlapping matches count as coverage.
 - fix(review): driver judgments are pinned before QA or diff reads. A push during review now requires a new judgment, not an approval on the newer revision.
 - fix(run): draft completion respects conditional and omitted QA. A provider limit after a write no longer authorizes a retry, and an automatic cooldown for one profile need not disable healthy profiles using the same runner.
 - fix(verification): the developer and QA briefs distinguish change-selected CI from full coverage. Driver dispatches now collect observer context once.

@@ -8492,6 +8492,24 @@ open(out, "w").write(json.dumps({"branch": branch, "commit_message": "Prune QA e
 # ─────────────────────────────────────────────────────────────────────────────
 # GITLAB ADAPTER  (best-effort — requires glab authenticated)
 # ─────────────────────────────────────────────────────────────────────────────
+# `glab api --paginate` emits adjacent arrays. Unlike the object-capable
+# _vcs_paginate_merge, these endpoints must reject a non-array on *any* page.
+IFS= read -r -d '' _GL_PAGES_PY <<'TALOS_gL9dS4tV2nWq' || true
+import json, sys
+def pages(text):
+    dec, idx, out = json.JSONDecoder(), 0, []
+    while True:
+        while idx < len(text) and text[idx].isspace():
+            idx += 1
+        if idx >= len(text):
+            if not out:
+                sys.exit("pipeline-vcs: empty GitLab response")
+            return out
+        page, idx = dec.raw_decode(text, idx)
+        if not isinstance(page, list):
+            sys.exit("pipeline-vcs: expected a GitLab array")
+        out.append(page)
+TALOS_gL9dS4tV2nWq
 # The gitlab check reads of pr-checks-required (#737) and ref-checks-required
 # (#928), one script; argv[1] is the mode:
 #   mr          stdin: the MR. "<head pipeline id> TAB <status|stale>", or "none"
@@ -8503,22 +8521,12 @@ open(out, "w").write(json.dumps({"branch": branch, "commit_message": "Prune QA e
 # GitLab statuses: success passes; failed, canceled, canceling and anything
 # unknown fail; the rest below are pending. Any parse failure exits 1.
 IFS= read -r -d '' _GL_CHECKS_PY <<'TALOS_mW3nR8pXq2Lk' || true
-import json, sys
 STATUS = {"success": "pass", "failed": "fail", "canceled": "fail", "canceling": "fail"}
 for s in ("created", "waiting_for_resource", "preparing", "pending", "running",
           "scheduled", "manual", "skipped"):
     STATUS[s] = "pending"
 def status_of(raw):
     return STATUS.get(raw, "fail") if isinstance(raw, str) else "fail"
-def pages(text):
-    dec, idx, out = json.JSONDecoder(), 0, []
-    while True:
-        while idx < len(text) and text[idx].isspace():
-            idx += 1
-        if idx >= len(text):
-            return out
-        page, idx = dec.raw_decode(text, idx)
-        out.append(page)
 def fmt(s):
     h, rest = divmod(s, 3600)
     m, sec = divmod(rest, 60)
@@ -8552,12 +8560,7 @@ if sys.argv[1] == "pipelines":
     sys.exit(0)
 required = [l.strip() for l in sys.argv[2].splitlines() if l.strip()]
 best = {}
-data = pages(sys.stdin.read())
-if not data:
-    sys.exit(1)
-for page in data:
-    if not isinstance(page, list):
-        sys.exit(1)
+for page in pages(sys.stdin.read()):
     for job in page:
         jid = job.get("id")
         jid = jid if isinstance(jid, int) else -1
@@ -8575,6 +8578,8 @@ for name in required:
     url = job.get("web_url") if isinstance(job.get("web_url"), str) else ""
     print("\t".join([name, status_of(job.get("status")), fmt(secs), " ".join(url.split())]))
 TALOS_mW3nR8pXq2Lk
+_GL_CHECKS_PY="$_GL_PAGES_PY
+$_GL_CHECKS_PY"
 
 _gitlab() {
   if ! command -v glab >/dev/null 2>&1; then
@@ -8845,14 +8850,27 @@ print(host.lower() + "\t" + path)
   # the verb's body, and what check-attempt reads in-process.
   _gl_issue_notes() { _gl_notes issues "$1"; }
   _gl_read_attempt() { _vcs_shared_read_attempt_run "$1" _gl_issue_notes _gl_current_user; }
+  # Buffer the CLI result before parsing: a failed later request can still
+  # leave a complete, valid first page on stdout. Never route a partial list.
+  _gl_records() {
+    local _raw
+    _raw="$(glab api --paginate "$1")" || return 1
+    printf '%s' "$_raw" | python3 -I -c "$_GL_PAGES_PY"'
+try:
+    records = [r for page in pages(sys.stdin.read()) for r in page]
+except ValueError:
+    sys.exit("pipeline-vcs: unreadable GitLab page")
+if any(not isinstance(r, dict) or type(r.get("iid")) is not int for r in records):
+    sys.exit("pipeline-vcs: missing GitLab iid")
+print(json.dumps(records))'
+  }
   # glab MR list JSON on stdin -> the shared {number,state,title,
   # headRefName,body} PR shape (find-pr, check-closing-keyword).
   _gl_mrs_to_prs() {
     python3 -I -c '
 import json, sys
-try: mrs = json.load(sys.stdin)
-except Exception: mrs = []
-json.dump([{"number": m.get("iid"),
+mrs = json.load(sys.stdin)
+json.dump([{"number": m["iid"],
             "state": {"opened": "OPEN", "merged": "MERGED"}.get(m.get("state", ""), "CLOSED"),
             "title": m.get("title", ""),
             "headRefName": m.get("source_branch") or m.get("sourceBranch") or "",
@@ -9045,15 +9063,27 @@ print(json.dumps(out))
     unassign-issue)
       _vcs_shared_unassign_issue "${1:-}" "${2:-}" _gl_assignees_get _gl_assignee_remove || exit 1
       ;;
-    list-assignees)
-      # Capped at glab's per-page ceiling, like list-issues (#560).
-      if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] glab issue list --state opened --per-page 100 --output json $RARG (assignees per issue)"
-        return 0
-      fi
-      local _la_raw
-      _la_raw="$(glab issue list --state opened --per-page 100 --output json $RARG)" || exit 1
-      printf '%s' "$_la_raw" | _vcs_shared_assignee_map gitlab || exit 1
+    list-assignees|list-issues|list-prs|find-pr)
+      # `--state opened` is not a glab list flag. Use the project REST
+      # endpoints so the state filter applies to every page, including find-pr.
+      local _resource=issues _state=opened _ep _records
+      case "$verb" in
+        list-prs) _resource=merge_requests ;;
+        find-pr)
+          _resource=merge_requests
+          case "${2:-open}" in merged|closed|all) _state="$2" ;; esac ;;
+      esac
+      _ep="projects/$(_gl_api_project)/$_resource?state=$_state&per_page=100"
+      [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api --paginate $_ep"; return 0; }
+      _records="$(_gl_records "$_ep")" || exit 1
+      case "$verb" in
+        list-assignees) printf '%s' "$_records" | _vcs_shared_assignee_map gitlab ;;
+        list-issues) printf '%s' "$_records" | _gl_normalise issues ;;
+        list-prs) printf '%s' "$_records" | _gl_normalise prs ;;
+        find-pr)
+          printf '%s' "$_records" | _gl_mrs_to_prs | \
+            _vcs_shared_find_pr "$1" "${2:-open}" "$(_gl_repo_path)" gitlab "$(_gl_repo_host)" ;;
+      esac
       ;;
     list-default-commits)
       # The scoreboard's revert read (#800): the base branch's commits, newest
@@ -9096,24 +9126,6 @@ print(json.dumps(out))
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] glab api --paginate $_glmp_ep"; return 0; }
       _glmp_raw="$(glab api --paginate "$_glmp_ep")" || exit 1
       printf '%s' "$_glmp_raw" | _vcs_paginate_merge | _vcs_merged_prs_shape gitlab "$_glmp_since" "$(_gl_repo_path)" || exit 1
-      ;;
-    list-issues)
-      # glab's default page size is well under 100; --per-page raises it to
-      # GitLab's own per-page ceiling. glab has no built-in "fetch every
-      # page" flag, so unlike github/github-api this stays capped — warn
-      # loudly naming the cap whenever a result lands exactly on it, so
-      # truncation is never silent (#171).
-      local _gli_cap=100
-      if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] glab issue list --state opened --per-page $_gli_cap --output json $RARG $*"
-        return 0
-      fi
-      local _gli_out
-      _gli_out="$(glab issue list --state opened --per-page "$_gli_cap" --output json $RARG "$@")" || exit 1
-      local _gli_count
-      _gli_count="$(printf '%s' "$_gli_out" | _json_array_count)"
-      _list_cap_warn list-issues "$_gli_cap" "$_gli_count" "glab --per-page ceiling" issues
-      printf '%s\n' "$_gli_out" | _gl_normalise issues || exit 1
       ;;
     view-issue)
       # The issue plus its notes (#735), normalised like the azure adapter's;
@@ -9358,21 +9370,6 @@ if d.get("state") == "merged":
       _gl_require_iid check-approval-sha "$n" || exit 1
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] check-approval-sha $n: verify all approval labels match current head SHA"; return 0; }
       _vcs_shared_check_approval "$n" _gl_marker_data _gl_current_user -- "${@:2}"
-      ;;
-    list-prs)
-      # Same reasoning as list-issues above: raise the page size and warn
-      # loudly if a result lands exactly on the cap (#171).
-      local _glp_cap=100
-      if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] glab mr list --state opened --per-page $_glp_cap --output json $RARG"
-        return 0
-      fi
-      local _glp_out
-      _glp_out="$(glab mr list --state opened --per-page "$_glp_cap" --output json $RARG)" || exit 1
-      local _glp_count
-      _glp_count="$(printf '%s' "$_glp_out" | _json_array_count)"
-      _list_cap_warn list-prs "$_glp_cap" "$_glp_count" "glab --per-page ceiling" PRs
-      printf '%s\n' "$_glp_out" | _gl_normalise prs || exit 1
       ;;
     diff-pr)
       local _dp_stat=false _dp_json _dp_n="$1"
@@ -9655,28 +9652,6 @@ print(d.get('merge_status') or d.get('detailed_merge_status') or '')
           ;;
       esac
       ;;
-    find-pr)
-      # find-pr <issue-n> [open|merged|closed|all] (#298). glab selects the
-      # state with a flag (default = opened); normalise GitLab MR fields to
-      # the shared {number,state,title,headRefName,body} shape and reuse the
-      # github matcher, so `merged` counts only the branch convention or a
-      # closing keyword -- GitLab uses the same Closes #N syntax.
-      local n="$1" state="${2:-open}" _glfp_flag=""
-      case "$state" in
-        merged) _glfp_flag="--merged" ;;
-        closed) _glfp_flag="--closed" ;;
-        all)    _glfp_flag="--all" ;;
-      esac
-      if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] glab mr list $_glfp_flag --per-page 100 --output json $RARG | filter issue-$n / #$n"
-        return 0
-      fi
-      local _glfp_out
-      _glfp_out="$(glab mr list $_glfp_flag --per-page 100 --output json $RARG)" || {
-        echo "pipeline-vcs: find-pr: glab mr list failed" >&2; exit 1; }
-      _list_cap_warn find-pr 100 "$(printf '%s' "$_glfp_out" | _json_array_count)" "glab --per-page ceiling" MRs
-      printf '%s' "$_glfp_out" | _gl_mrs_to_prs | _vcs_shared_find_pr "$n" "$state" "$(_gl_repo_path)" gitlab "$(_gl_repo_host)"
-      ;;
     pr-files)
       # pr-files <iid> (#303) -- same contract as github: one changed path
       # per line; a failed or empty fetch exits 1 with no stdout.
@@ -9726,7 +9701,7 @@ sys.stdout.write(json.load(sys.stdin).get('description') or '')
       [ -z "$pr_ref" ]  && { echo "pipeline-vcs: check-closing-keyword: missing MR ref"       >&2; exit 1; }
       [ -z "$issue_n" ] && { echo "pipeline-vcs: check-closing-keyword: missing issue number" >&2; exit 1; }
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] check-closing-keyword $pr_ref $issue_n: glab mr view (description), then glab mr list --output json"
+        echo "[dry-run] check-closing-keyword $pr_ref $issue_n: glab mr view (description), then glab api --paginate projects/$(_gl_api_project)/merge_requests?state=opened&per_page=100"
         return 0
       fi
       # The bare project path scopes the reference forms, never a URL.
@@ -9748,9 +9723,8 @@ sys.stdout.write(json.load(sys.stdin).get('description') or '')
       # Non-zero on failure.
       _gl_fetch_closing_siblings() {
         local _out
-        _out="$(glab api --paginate "projects/$(_gl_api_project)/merge_requests?state=opened&per_page=100")" || return 1
-        [ -n "$_out" ] || return 1
-        printf '%s' "$_out" | _vcs_paginate_merge | _gl_mrs_to_prs
+        _out="$(_gl_records "projects/$(_gl_api_project)/merge_requests?state=opened&per_page=100")" || return 1
+        printf '%s' "$_out" | _gl_mrs_to_prs
       }
       printf '%s' "$_glck_body" | REPO="$_glck_repo" \
         _vcs_shared_check_closing_keyword "$issue_n" "$_glck_number" "$pr_ref" _gl_fetch_closing_siblings gitlab "$(_gl_repo_host)"
@@ -10653,9 +10627,17 @@ _azure() {
   # effort, revisit if a real sample becomes available.
   az() { _with_retry "$VERB" command az "$@"; }
 
-  local ORG_ARG="" PROJ_ARG=""
-  [ -n "$AZURE_ORG" ]     && ORG_ARG="--org $AZURE_ORG"
-  [ -n "$AZURE_PROJECT" ] && PROJ_ARG="--project $AZURE_PROJECT"
+  local ORG_ARG="" _az_project_args=()
+  [ -n "$AZURE_ORG" ] && ORG_ARG="--org $AZURE_ORG"
+  [ -n "$AZURE_ORG" ] && _az_project_args+=(--org "$AZURE_ORG")
+  [ -n "$AZURE_PROJECT" ] && _az_project_args+=(--project "$AZURE_PROJECT")
+  local _az_repo_args=(${_az_project_args[@]+"${_az_project_args[@]}"} --repository "$AZURE_REPO")
+
+  # Without --repository, az lists PRs in *every* repository of the project.
+  _az_pr_page() {
+    [ -n "$AZURE_REPO" ] || { echo "pipeline-vcs: $VERB: cannot resolve Azure repository; set vcs.repo" >&2; return 1; }
+    az repos pr list "$@" "${_az_repo_args[@]}" --output json
+  }
 
   # Provider calls for _vcs_shared_assign_issue (#299). ADO has a single
   # System.AssignedTo; print both its uniqueName and displayName so the
@@ -10856,15 +10838,37 @@ for c in d["changeEntries"]:
     done
     printf '%s' "$_paths"
   }
+  # Read through the first short page, probing once past ten full pages
+  # (#319). Only the sibling gate can use a partial list to prove a blocker.
+  _az_pr_pages() {
+    local _page _len _raw="" _top=1000 _max=10 _skip=0 _capped=0
+    while :; do
+      _page="$(_az_pr_page --status "$1" --top "$_top" --skip "$_skip")" || return 1
+      _len="$(printf '%s' "$_page" | _json_array_len)" || return 1
+      _raw+="$_page"
+      [ "$_len" -eq "$_top" ] || break
+      _skip=$((_skip + _top))
+      [ "$_skip" -lt "$((_top * _max))" ] && continue
+      _page="$(_az_pr_page --status "$1" --top 1 --skip "$_skip")" || return 1
+      _len="$(printf '%s' "$_page" | _json_array_len)" || return 1
+      if [ "$_len" -gt 0 ]; then
+        if [ "${2:-}" != siblings ]; then
+          echo "pipeline-vcs: $VERB: Azure PR list exceeds $_skip records; a partial list is not printed" >&2
+          return 1
+        fi
+        _capped="$_VCS_SIBLINGS_CAPPED"
+      fi
+      break
+    done
+    printf '%s' "$_raw" | _vcs_paginate_merge || return 1
+    return "$_capped"
+  }
+
   # Active sibling PRs of PR <self> for work item <n> (#304): PRs linked to
   # the work item plus PRs on an issue-<n> branch, space-separated, <self>
-  # excluded. Returns non-zero on any fetch or parse failure, and
-  # $_VCS_SIBLINGS_CAPPED (with the siblings it did see) when the active-PR
-  # list is still full after _max pages and a probe finds more (#319).
+  # excluded. Preserve the capped status alongside any proven siblings.
   _az_closing_siblings() {
-    local _self="$1" _n="$2" _wi _ids _id _pr _linked="" _active _ra=""
-    local _page _len _raw="" _top=1000 _max=10 _pages=0 _capped=0
-    [ -n "$AZURE_REPO" ] && _ra="--repository $AZURE_REPO"
+    local _self="$1" _n="$2" _wi _ids _id _pr _linked="" _active _rc=0
     _wi="$(az boards work-item show --id "$_n" --expand relations $ORG_ARG --output json)" || return 1
     _ids="$(printf '%s' "$_wi" | _az_linked_pr_ids)" || return 1
     for _id in $_ids; do
@@ -10872,24 +10876,8 @@ for c in d["changeEntries"]:
       _pr="$(az repos pr show --id "$_id" $ORG_ARG --output json)" || return 1
       _linked="${_linked:+$_linked,}$_pr"
     done
-    # Every --top/--skip page until a short one (#319: one --top 1000 call
-    # missed a sibling past the first 1000). After _max full pages, one
-    # --top 1 probe tells a capped list from one that is exactly full.
-    while :; do
-      _page="$(az repos pr list --status active --top "$_top" --skip "$((_pages * _top))" \
-        $ORG_ARG $PROJ_ARG $_ra --output json)" || return 1
-      _raw="$_raw$_page"
-      _pages=$((_pages + 1))
-      _len="$(printf '%s' "$_page" | _json_array_len)" || return 1
-      [ "$_len" = "$_top" ] && [ "$_pages" -lt "$_max" ] || break
-    done
-    if [ "$_len" = "$_top" ]; then
-      _page="$(az repos pr list --status active --top 1 --skip "$((_pages * _top))" \
-        $ORG_ARG $PROJ_ARG $_ra --output json)" || return 1
-      _len="$(printf '%s' "$_page" | _json_array_len)" || return 1
-      [ "$_len" = 0 ] || _capped=1
-    fi
-    _active="$(printf '%s' "$_raw" | _vcs_paginate_merge 2>/dev/null)" || return 1
+    _active="$(_az_pr_pages active siblings)" || _rc=$?
+    [ "$_rc" = 0 ] || [ "$_rc" = "$_VCS_SIBLINGS_CAPPED" ] || return 1
     printf '[[%s],%s]' "$_linked" "$_active" | python3 -I -c '
 import json, re, sys
 me, n, cap = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -10900,7 +10888,7 @@ ids |= {int(p["pullRequestId"]) for p in active if branch.search((p.get("sourceR
 ids.discard(int(me))
 print(" ".join(str(i) for i in sorted(ids)))
 ' "$_self" "$_n" "$_VCS_AZURE_SCAN_CAP" 2>/dev/null || return 1
-    [ "$_capped" = 0 ] || return "$_VCS_SIBLINGS_CAPPED"
+    return "$_rc"
   }
   # PR <id>'s threads as ADO answers them: GET .../pullRequests/{id}/threads
   # (api-version 7.1-preview.1), every thread in one response. Non-zero with
@@ -11119,25 +11107,13 @@ for l in json.load(sys.stdin)["value"]:
   # The active PRs as the REST issues array list-needs-owner collects:
   # [{"number", "state": "open", "labels": [{"name"}], "pull_request": {}}].
   # Every `az repos pr list` page, then one labels GET per PR (a PR list carries
-  # no labels, #702). Non-zero with nothing printed when any read fails or the
-  # list is still full after _max pages, so a listing is never a short one.
+  # no labels, #702). Don't fetch labels until the whole PR list is available.
   _az_no_items() {
-    local _ni_gb _ni_top=1000 _ni_max=10 _ni_pages=0 _ni_raw="" _ni_page _ni_len
-    local _ni_ra="" _ni_active _ni_ids _ni_id _ni_lb _ni_lbs=""
+    local _ni_gb _ni_active _ni_ids _ni_id _ni_lb _ni_lbs=""
     _ni_gb="$(_azure_git_base)" || {
       echo "pipeline-vcs: $VERB: needs org/project/repo (vcs.azure.org_url, vcs.azure.project, vcs.repo)" >&2
       return 1; }
-    [ -n "$AZURE_REPO" ] && _ni_ra="--repository $AZURE_REPO"
-    while :; do
-      _ni_page="$(az repos pr list --status active --top "$_ni_top" --skip "$((_ni_pages * _ni_top))" \
-        $ORG_ARG $PROJ_ARG $_ni_ra --output json)" || return 1
-      _ni_raw="$_ni_raw$_ni_page"
-      _ni_pages=$((_ni_pages + 1))
-      _ni_len="$(printf '%s' "$_ni_page" | _json_array_len)" || return 1
-      [ "$_ni_len" = "$_ni_top" ] || break
-      [ "$_ni_pages" -lt "$_ni_max" ] || return 1
-    done
-    _ni_active="$(printf '%s' "$_ni_raw" | _vcs_paginate_merge 2>/dev/null | tr -d '\n')" || return 1
+    _ni_active="$(_az_pr_pages active)" || return 1
     _ni_ids="$(printf '%s' "$_ni_active" | python3 -I -c '
 import json, sys
 print(" ".join(str(int(p["pullRequestId"])) for p in json.load(sys.stdin)))
@@ -11293,11 +11269,11 @@ json.dump({"headRefOid": sha,
       ;;
     list-assignees)
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] az boards query $ORG_ARG $PROJ_ARG --wiql \"SELECT [System.Id], [System.AssignedTo] FROM WorkItems ...\" --output json"
+        echo "[dry-run] az boards query ${_az_project_args[*]-} --wiql \"SELECT [System.Id], [System.AssignedTo] FROM WorkItems ...\" --output json"
         return 0
       fi
       local _la_raw
-      _la_raw="$(az boards query $ORG_ARG $PROJ_ARG \
+      _la_raw="$(az boards query ${_az_project_args[@]+"${_az_project_args[@]}"} \
         --wiql "SELECT [System.Id], [System.AssignedTo] FROM WorkItems WHERE [System.State] NOT IN ('Closed', 'Done', 'Removed') ORDER BY [System.ChangedDate] DESC" \
         --output json)" || exit 1
       printf '%s' "$_la_raw" | _vcs_shared_assignee_map azure || exit 1
@@ -11341,10 +11317,10 @@ json.dump({"headRefOid": sha,
       _azr_where="[System.Id] > 0"
       [ -n "$_azr_since" ] && _azr_where="[System.CreatedDate] >= '${_azr_since}'"
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] az boards query $ORG_ARG $PROJ_ARG --wiql \"SELECT [System.Id], [System.Description], [System.CreatedDate] FROM WorkItems WHERE $_azr_where\" --output json; az repos pr list --status all --top 100 --skip <n> $ORG_ARG $PROJ_ARG --output json (up to $_VCS_READ_MAX_PAGES pages) | the **Regresses:** lines"
+        echo "[dry-run] az boards query ${_az_project_args[*]-} --wiql \"SELECT [System.Id], [System.Description], [System.CreatedDate] FROM WorkItems WHERE $_azr_where\" --output json; az repos pr list --status all --top 100 --skip <n> ${_az_repo_args[*]} --output json (up to $_VCS_READ_MAX_PAGES pages) | the **Regresses:** lines"
         return 0
       fi
-      _azr_wi="$(az boards query $ORG_ARG $PROJ_ARG \
+      _azr_wi="$(az boards query ${_az_project_args[@]+"${_az_project_args[@]}"} \
         --wiql "SELECT [System.Id], [System.Description], [System.CreatedDate] FROM WorkItems WHERE $_azr_where ORDER BY [System.CreatedDate] DESC" \
         --output json)" || exit 1
       _azr_wic="$(printf '%s' "$_azr_wi" | _json_array_len)" || { echo "pipeline-vcs: $verb: unreadable work item list" >&2; exit 1; }
@@ -11353,7 +11329,7 @@ json.dump({"headRefOid": sha,
         exit 1
       fi
       while :; do
-        _azr_page="$(az repos pr list --status all --top 100 --skip "$_azr_skip" $ORG_ARG $PROJ_ARG --output json)" || exit 1
+        _azr_page="$(_az_pr_page --status all --top 100 --skip "$_azr_skip")" || exit 1
         _azr_stat="$(printf '%s' "$_azr_page" | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -11380,16 +11356,14 @@ print(len(d), min((p.get("creationDate") or "")[:10] for p in d) if d else "")
       # 30 days before --since (a PR open longer than that is not read). A PR whose
       # branch and text name no issue takes its first linked work item. Reaching
       # the page cap is a failed read.
-      local _azmp_since _azmp_page _azmp_stat _azmp_all="" _azmp_pages=0 _azmp_skip=0 _azmp_extra="" _azmp_list _azmp_n _azmp_w _azmp_links=""
+      local _azmp_since _azmp_page _azmp_stat _azmp_all="" _azmp_pages=0 _azmp_skip=0 _azmp_list _azmp_n _azmp_w _azmp_links=""
       _azmp_since="$(_vcs_read_since "$verb" "$@")" || exit 1
-      [ -n "$AZURE_REPO" ] && _azmp_extra="--repository $AZURE_REPO"
-      [ -n "$BASE_BRANCH" ] && _azmp_extra="$_azmp_extra --target-branch $BASE_BRANCH"
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] az repos pr list --status completed --top 100 --skip <n> $ORG_ARG $PROJ_ARG $_azmp_extra --output json (up to $_VCS_READ_MAX_PAGES pages); az repos pr work-item list --id <n> for a PR that names no issue"
+        echo "[dry-run] az repos pr list --status completed --top 100 --skip <n> ${BASE_BRANCH:+--target-branch $BASE_BRANCH} ${_az_repo_args[*]} --output json (up to $_VCS_READ_MAX_PAGES pages); az repos pr work-item list --id <n> for a PR that names no issue"
         return 0
       fi
       while :; do
-        _azmp_page="$(az repos pr list --status completed --top 100 --skip "$_azmp_skip" $ORG_ARG $PROJ_ARG $_azmp_extra --output json)" || exit 1
+        _azmp_page="$(_az_pr_page --status completed --top 100 --skip "$_azmp_skip" ${BASE_BRANCH:+--target-branch "$BASE_BRANCH"})" || exit 1
         _azmp_stat="$(printf '%s' "$_azmp_page" | python3 -I -c '
 import datetime, json, sys
 d = json.load(sys.stdin)
@@ -11443,11 +11417,11 @@ print(json.dumps(rows))
       # it, since more work items may exist beyond what we can fetch this way.
       local _azli_cap=20000
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] az boards query $ORG_ARG $PROJ_ARG --wiql \"SELECT [System.Id], ... FROM WorkItems ...\" --output json"
+        echo "[dry-run] az boards query ${_az_project_args[*]-} --wiql \"SELECT [System.Id], ... FROM WorkItems ...\" --output json"
         return 0
       fi
       local _azli_out
-      _azli_out="$(az boards query $ORG_ARG $PROJ_ARG \
+      _azli_out="$(az boards query ${_az_project_args[@]+"${_az_project_args[@]}"} \
         --wiql "SELECT [System.Id], [System.Title], [System.State], [System.Tags], [System.Description], [System.CreatedBy] FROM WorkItems WHERE [System.State] NOT IN ('Closed', 'Done', 'Removed') ORDER BY [System.ChangedDate] DESC" \
         --output json)" || exit 1
       local _azli_count
@@ -11629,8 +11603,7 @@ PYEOF
           || { echo "pipeline-vcs: azure create-issue: could not convert the body to HTML; nothing created" >&2; return 1; }
       fi
       local ci_args=(boards work-item create --title "$title" --type "$wtype")
-      [ -n "$AZURE_ORG" ]     && ci_args+=(--org "$AZURE_ORG")
-      [ -n "$AZURE_PROJECT" ] && ci_args+=(--project "$AZURE_PROJECT")
+      ci_args+=(${_az_project_args[@]+"${_az_project_args[@]}"})
       [ -n "$ci_area" ]       && ci_args+=(--area "$ci_area")
       [ -n "$ci_desc" ]       && ci_args+=(--description "$ci_desc")
       [ -n "$ci_tags" ]       && ci_args+=(--fields "System.Tags=$ci_tags")
@@ -11652,10 +11625,6 @@ PYEOF
       # which refuses an absent or unreadable path and an `@<file>` body (#1194).
       local branch="$1" title="$2"
       [ -z "$BASE_BRANCH" ] && BASE_BRANCH="main"
-      # `az repos pr create` requires --repository. AZURE_REPO comes from vcs.repo
-      # (or git-remote auto-detect); pass it only when set so az emits its own
-      # clear error rather than us fabricating a repo name.
-      local repo_arg=""; [ -n "$AZURE_REPO" ] && repo_arg="--repository $AZURE_REPO"
       # #298: link the work item named by the issue-<N> branch convention and
       # transition it on completion. ADO ignores `Closes #N` on a squash
       # merge, so this link is the native close path when a human merges.
@@ -11669,7 +11638,7 @@ PYEOF
       _run az repos pr create \
         --source-branch "$branch" --target-branch "$BASE_BRANCH" \
         --title "$title" --description "$_az_pr_body" \
-        $wi_args $squash_args $ORG_ARG $PROJ_ARG $repo_arg --output json $draft_args
+        $wi_args $squash_args "${_az_repo_args[@]}" --output json $draft_args
       ;;
     ready-pr|draft-pr)
       # (#332) `az repos pr update --draft false|true`.
@@ -11824,18 +11793,12 @@ if d.get("status") == "completed":
       _vcs_shared_check_approval "$n" _az_marker_data _az_user_login -- "${@:2}"
       ;;
     list-prs)
-      # PAGINATION (#171): `az repos pr list --top` exists (unlike `az boards
-      # query`), so use it and warn loudly if a result lands exactly on it.
-      local _azlp_cap=1000
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] az repos pr list --status active --top $_azlp_cap $ORG_ARG $PROJ_ARG --output json"
+        echo "[dry-run] az repos pr list --status active --top 1000 --skip <n> ${_az_repo_args[*]} --output json"
         return 0
       fi
       local _azlp_out
-      _azlp_out="$(az repos pr list --status active --top "$_azlp_cap" $ORG_ARG $PROJ_ARG --output json)" || exit 1
-      local _azlp_count
-      _azlp_count="$(printf '%s' "$_azlp_out" | _json_array_count)"
-      _list_cap_warn list-prs "$_azlp_cap" "$_azlp_count" "az repos pr list --top ceiling" PRs
+      _azlp_out="$(_az_pr_pages active)" || exit 1
       printf '%s\n' "$_azlp_out" | _azure_normalise prs
       ;;
     diff-pr)
@@ -12172,7 +12135,7 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
       ;;
     list-needs-owner)
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] az repos pr list --status active (paginated); az rest GET .../pullRequests/<id>/labels per PR; read-comments per labelled PR"
+        echo "[dry-run] az repos pr list --status active ${_az_repo_args[*]} (paginated); az rest GET .../pullRequests/<id>/labels per PR; read-comments per labelled PR"
         case " $* " in
           *" --clear-answered "*) echo "[dry-run] for each answered PR: az rest DELETE .../pullRequests/<n>/labels/<id of $_TALOS_NEEDS_OWNER_LABEL>" ;;
         esac
@@ -12220,9 +12183,8 @@ print(((d.get('lastMergeSourceCommit') or {}).get('commitId') or '').lower())
         all)    az_status="all" ;;
         *)      az_status="active" ;;
       esac
-      local repo_arg=""; [ -n "$AZURE_REPO" ] && repo_arg="--repository $AZURE_REPO"
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] az boards work-item show --id $n --expand relations $ORG_ARG | az repos pr show --id <linked>; else az repos pr list --status $az_status | filter issue-$n"
+        echo "[dry-run] az boards work-item show --id $n --expand relations $ORG_ARG | az repos pr show --id <linked>; else az repos pr list --status $az_status ${_az_repo_args[*]} | filter issue-$n"
         return 0
       fi
       # Normalise an ADO PR object to the shared {number,state,title,
@@ -12244,27 +12206,32 @@ def norm(p):
         _azfp_pr="$(az repos pr show --id "$_azfp_id" $ORG_ARG --output json 2>/dev/null)" || continue
         [ -n "$_azfp_pr" ] && _azfp_linked="${_azfp_linked:+$_azfp_linked,}$_azfp_pr"
       done
-      _azfp_linked="$(printf '[%s]' "$_azfp_linked" | STATE="$state" python3 -I -c "$_azfp_norm"'
-import os
-want = {"open": "OPEN", "merged": "MERGED", "closed": "CLOSED"}.get(os.environ["STATE"])
-try: prs = json.load(sys.stdin)
-except Exception: prs = []
-for p in map(norm, prs):
+      # Work item links can cross repositories. `pr show --id` has no
+      # --repository switch, so verify the target before adopting a linked PR.
+      if [ -n "$_azfp_linked" ]; then
+        _azfp_linked="$(printf '[%s]' "$_azfp_linked" | python3 -I -c "$_azfp_norm"'
+state, repo, project = sys.argv[1:]
+def matches(value, obj):
+    return value and any(value.casefold() == (obj.get(k) or "").casefold() for k in ("id", "name"))
+want = {"open": "OPEN", "merged": "MERGED", "closed": "CLOSED"}.get(state)
+for raw in json.load(sys.stdin):
+    target = raw.get("repository") or {}
+    if not matches(repo, target) or (project and not matches(project, target.get("project") or {})):
+        continue
+    p = norm(raw)
     if want is None or p["state"] == want:
         print(json.dumps({k: p[k] for k in ("number", "state", "title", "headRefName")}))
-')"
+' "$state" "$AZURE_REPO" "$(_azure_project)")" || exit 1
+      fi
       if [ -n "$_azfp_linked" ]; then
         printf '%s\n' "$_azfp_linked"
         return 0
       fi
       local _azfp_list
-      _azfp_list="$(az repos pr list --status "$az_status" --top 1000 $ORG_ARG $PROJ_ARG $repo_arg --output json)" || {
+      _azfp_list="$(_az_pr_pages "$az_status")" || {
         echo "pipeline-vcs: find-pr: az repos pr list failed" >&2; exit 1; }
-      _list_cap_warn find-pr 1000 "$(printf '%s' "$_azfp_list" | _json_array_count)" "az repos pr list --top ceiling" PRs
       printf '%s' "$_azfp_list" | python3 -I -c "$_azfp_norm"'
-try: prs = json.load(sys.stdin)
-except Exception: prs = []
-json.dump([norm(p) for p in prs], sys.stdout)
+json.dump([norm(p) for p in json.load(sys.stdin)], sys.stdout)
 ' | _vcs_shared_find_pr "$n" "$state"
       ;;
     pr-files)
@@ -12318,7 +12285,7 @@ sys.stdout.write(json.load(sys.stdin).get('description') or '')
       _az_require_id check-closing-keyword "$pr_ref" || exit 1
       _az_require_id check-closing-keyword "$issue_n" || exit 1
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] check-closing-keyword $pr_ref $issue_n: az repos pr work-item list, then work item $issue_n's linked PRs and az repos pr list --status active"
+        echo "[dry-run] check-closing-keyword $pr_ref $issue_n: az repos pr work-item list, then work item $issue_n's linked PRs and az repos pr list --status active ${_az_repo_args[*]}"
         return 0
       fi
       local _azck_linked

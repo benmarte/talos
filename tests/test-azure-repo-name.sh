@@ -97,4 +97,31 @@ write_cfg "agmd/terrasow" with-org
 STUB_AZURE_STATE_DIR="$STATE" STUB_AZURE_POST_FAIL=1 bash "$VCS" comment-pr 9 "hello" >/dev/null 2>&1; rc=$?
 assert_eq "1" "$rc" "AC7 comment-pr exits non-zero when the REST POST fails"
 
+# The ADO project and repository are independent argv elements, not words.
+cat > talos.pipeline.json <<'EOF'
+{"vcs":{"provider":"azure","repo":"Team Project/Source Repo","azure":{"org_url":"https://dev.azure.com/acme","project":"Team Project"}}}
+EOF
+out="$(STUB_AZURE_WORKITEM_RELATIONS="$(_rel 7 8 9)" \
+  STUB_AZURE_PR_7='{"pullRequestId":7,"status":"active","repository":{"name":"Other","project":{"name":"Team Project"}}}' \
+  STUB_AZURE_PR_8='{"pullRequestId":8,"status":"active","repository":{"name":"Source Repo","project":{"name":"Other"}}}' \
+  STUB_AZURE_PR_9='{"pullRequestId":9,"status":"active","repository":{"name":"Source Repo","project":{"name":"Team Project"}}}' \
+  bash "$VCS" find-pr 42 2>&1)"
+assert_eq '9' "$(printf '%s' "$out" | python3 -I -c 'import json,sys; print(*[json.loads(s)["number"] for s in sys.stdin])')" \
+  "find-pr adopts only links in this project and repository"
+for cmd in list-prs 'find-pr 42' 'check-closing-keyword 9 42' list-regresses list-merged-prs list-needs-owner 'create-pr fix/tag title body.md' list-issues list-assignees; do
+  : > "$GH_LOG"
+  STUB_AZURE_WORKITEM_LIST='[{"id":42,"fields":{"System.CreatedDate":"2026-10-17T08:00:00Z","System.Description":"<p>Team Project</p>"}}]' \
+    STUB_AZURE_PR_WORKITEMS='[{"id":42}]' STUB_AZURE_WORKITEM_RELATIONS='[]' STUB_AZURE_PR_LIST='[]' \
+    bash "$VCS" $cmd >/dev/null 2>"$SANDBOX/err"; rc=$?
+  assert_eq_ctx 0 "$rc" "spaced project: $cmd succeeds" "$(cat "$SANDBOX/err")"
+  case "$cmd" in
+    list-issues|list-assignees|list-regresses)
+      assert_contains "$(grep -F '[boards] [query]' "$GH_LOG")" '[--project] [Team Project]' "$cmd keeps the WIQL project intact" ;;
+  esac
+  case "$cmd" in
+    list-issues|list-assignees) ;;
+    *) assert_contains "$(grep -F '[repos] [pr]' "$GH_LOG")" '[--project] [Team Project] [--repository] [Source Repo]' "$cmd scopes the PR operation to the configured repository" ;;
+  esac
+done
+
 finish

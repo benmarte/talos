@@ -252,6 +252,17 @@ print(json.dumps(d))
     fi
     printf '%s\n' "${STUB_GITLAB_COMMITS:-[]}"
     exit 0 ;;
+  "api --paginate projects/"*"/issues?state=opened&per_page=100")
+    if [ "${STUB_GITLAB_API_FAIL:-}" = 1 ]; then
+      echo "ERROR: 500 Internal Server Error" >&2
+      exit 1
+    fi
+    if [ -n "${STUB_GITLAB_ISSUE_LIST:-}" ]; then
+      printf '%s\n' "$STUB_GITLAB_ISSUE_LIST"
+    else
+      printf '[{"iid":5,"title":"Fix login crash","state":"opened"}]\n'
+    fi
+    exit 0 ;;
   "api --paginate projects/"*"/issues?"*)
     # list-regresses (#800): the issues here, the merge requests below.
     if [ "${STUB_GITLAB_REGRESS_ISSUES_FAIL:-}" = "1" ] || [ "${STUB_GITLAB_API_FAIL:-}" = "1" ]; then
@@ -294,9 +305,8 @@ print(json.dumps(d))
     _notes_posted mr_notes "$args"
     exit 0 ;;
   "api --paginate projects/"*"/merge_requests?"*)
-    # check-closing-keyword's sibling list (#319): STUB_GITLAB_MR_PAGES is
-    # the raw output, pages back-to-back as `glab api --paginate` prints
-    # them; otherwise STUB_GITLAB_MR_LIST (or the `mr list` default) is the
+    # STUB_GITLAB_MR_PAGES is the raw output, pages back-to-back as `glab
+    # api --paginate` prints them; otherwise STUB_GITLAB_MR_LIST is the
     # single page. STUB_GITLAB_MR_LIST_FAIL=1 or STUB_GITLAB_API_FAIL=1 fails it.
     if [ "${STUB_GITLAB_MR_LIST_FAIL:-}" = "1" ] || [ "${STUB_GITLAB_API_FAIL:-}" = "1" ]; then
       echo "ERROR: 500 Internal Server Error" >&2
@@ -558,25 +568,6 @@ open(os.environ["F"], "w").write("".join(json.dumps(r) + "\n" for r in rows))
     # GET /user; a subset of the documented response (#305).
     printf '{"id":1,"username":"%s","name":"Operator","state":"active","locked":false,"web_url":"https://gitlab.com/%s"}\n' \
       "${STUB_CURRENT_USER:-}" "${STUB_CURRENT_USER:-}" ;;
-  "issue list "*)
-    # Override STUB_GITLAB_ISSUE_LIST to simulate a capped/large result set (#171).
-    if [ -n "${STUB_GITLAB_ISSUE_LIST:-}" ]; then
-      printf '%s\n' "$STUB_GITLAB_ISSUE_LIST"
-    else
-      printf '[{"iid":5,"title":"Fix login crash","state":"opened"}]\n'
-    fi ;;
-  "mr list "*)
-    # Override STUB_GITLAB_MR_LIST to simulate a capped/large result set (#171).
-    # STUB_GITLAB_MR_LIST_FAIL=1 fails the call (#303).
-    if [ "${STUB_GITLAB_MR_LIST_FAIL:-}" = "1" ]; then
-      echo "ERROR: 500 Internal Server Error" >&2
-      exit 1
-    fi
-    if [ -n "${STUB_GITLAB_MR_LIST:-}" ]; then
-      printf '%s\n' "$STUB_GITLAB_MR_LIST"
-    else
-      printf '[{"iid":7,"title":"fix: guard","state":"opened","sourceBranch":"fix/issue-42-guard"}]\n'
-    fi ;;
   "mr view "*)
     # check-closing-keyword (#303): STUB_GITLAB_MR_VIEW overrides the MR JSON,
     # STUB_GITLAB_MR_VIEW_FAIL=1 fails the fetch.

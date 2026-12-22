@@ -71,19 +71,25 @@ for _bad in 'not json at all' '{"message":"401 Unauthorized"}'; do
 done
 unset STUB_GITLAB_ISSUE_LIST STUB_GITLAB_MR_LIST
 
-# ── AC5 cap warning kept ─────────────────────────────────────────────────────
-_gen() { python3 -I -c "
-import json, sys
-n = int(sys.argv[1])
-print(json.dumps([{'iid': i, 'title': 't', 'state': 'opened', 'source_branch': 'b'} for i in range(1, n + 1)]))" "$1"; }
-err="$(STUB_GITLAB_ISSUE_LIST="$(_gen 100)" bash "$VCS" list-issues 2>&1 >/dev/null)"
-assert_contains "$err" "WARNING result capped at 100" "AC5 list-issues warns when the result is exactly 100 items"
-err="$(STUB_GITLAB_ISSUE_LIST="$(_gen 99)" bash "$VCS" list-issues 2>&1 >/dev/null)"
-assert_not_contains "$err" "WARNING result capped" "AC5 list-issues does not warn under 100 items"
-err="$(STUB_GITLAB_MR_LIST="$(_gen 100)" bash "$VCS" list-prs 2>&1 >/dev/null)"
-assert_contains "$err" "WARNING result capped at 100" "AC5 list-prs warns when the result is exactly 100 items"
-err="$(STUB_GITLAB_MR_LIST="$(_gen 99)" bash "$VCS" list-prs 2>&1 >/dev/null)"
-assert_not_contains "$err" "WARNING result capped" "AC5 list-prs does not warn under 100 items"
+# A short second page carries the only assignment and branch match.
+page="$(python3 -I -c 'import json; print(json.dumps([{"iid": i} for i in range(1, 101)]))')"
+export STUB_GITLAB_ISSUE_LIST="$page"'[{"iid":101,"assignees":[{"username":"owner"}]}]'
+export STUB_GITLAB_MR_PAGES="$page"'[{"iid":102,"source_branch":"fix/issue-101-x","state":"opened"}]'
+out="$(bash "$VCS" list-issues --no-body 2>&1)"
+assert_eq '1 101' "$(_field "$out" 'str(d[0]["number"])+" "+str(d[100]["number"])')" "AC5 both issue pages in order"
+out="$(bash "$VCS" list-assignees 2>&1)"
+assert_eq "owner" "$(_field "$out" 'd["101"][0]')" "AC5 assignee from page two"
+out="$(bash "$VCS" list-prs 2>&1)"
+assert_eq "fix/issue-101-x" "$(_field "$out" 'd[100]["headRefName"]')" "AC5 normalized page two MR"
+out="$(bash "$VCS" find-pr 101 2>&1)"
+assert_eq "102" "$(_field "$out" 'd["number"]')" "AC5 find-pr sees the issue branch on page two"
+unset STUB_GITLAB_ISSUE_LIST STUB_GITLAB_MR_PAGES
+for command in list-issues list-assignees list-prs 'find-pr 101'; do
+  out="$(STUB_GITLAB_ISSUE_LIST="$page"'{"error":"bad page"}' STUB_GITLAB_MR_PAGES="$page"'[{' \
+    bash "$VCS" $command 2>/dev/null)"; rc=$?
+  assert_eq 1 "$rc" "$command rejects a bad later page"
+  assert_eq "" "$out" "$command returns no partial results"
+done
 
 # ── AC6 pipeline-next.py collect routes gitlab work ──────────────────────────
 export STUB_GITLAB_ISSUE_LIST='[{"iid":5,"title":"Add login","state":"opened","labels":["pipeline:ready"]}]'
@@ -151,9 +157,9 @@ unset STUB_GITLAB_ISSUE_VIEW STUB_GITLAB_ISSUE_NOTES
 # ── AC11 dry-run ─────────────────────────────────────────────────────────────
 : > "$GH_LOG"
 out="$(bash "$VCS" --dry-run list-issues 2>&1)"
-assert_contains "$out" "glab issue list --state opened --per-page 100 --output json" "AC11 --dry-run list-issues prints the --output json command"
+assert_contains "$out" "glab api --paginate projects/acme%2Fwidget/issues?state=opened" "AC11 --dry-run list-issues shows the paginated project issues request"
 out="$(bash "$VCS" --dry-run list-prs 2>&1)"
-assert_contains "$out" "glab mr list --state opened --per-page 100 --output json" "AC11 --dry-run list-prs prints the --output json command"
+assert_contains "$out" "glab api --paginate projects/acme%2Fwidget/merge_requests?state=opened" "AC11 --dry-run list-prs shows the paginated project MR request"
 out="$(bash "$VCS" --dry-run view-issue 42 2>&1)"
 assert_contains "$out" "glab issue view 42 --output json" "AC11 --dry-run view-issue prints the issue command"
 assert_contains "$out" "issues/42/notes" "AC11 --dry-run view-issue prints the notes command"
