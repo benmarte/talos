@@ -312,7 +312,8 @@
 #         `checkout=` (the merge and the heal) is `pipeline-worktree.sh to-base
 #         <issue>`, run before the worktree removal: a checkout left on the merged
 #         issue's branch goes back to the base branch and is fast-forwarded, never
-#         forced; `failed` adds `warn reason=checkout-return-failed`.
+#         forced; `failed` adds `warn reason=checkout-return-failed`. The heal at a
+#         run's start (`sweep --heal-only`) touches no checkout or worktree.
 # post-merge-reasons: branch-left comments-unreadable trust-unverified comment-failed close-failed close-label-failed issue-state-unverified closing-unverified board-failed checkout-return-failed worktree-remove-failed notify-failed spend-upsert-failed siblings-unlisted lease-release-failed value-truncated
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #   warn: all the others
@@ -793,9 +794,12 @@
 #         (exit 0), so the stage that was running finishes first. A run started
 #         later ignores it, and no run deletes it (#1696).
 #         Once at its start (not again after the exec of a merge) a run heals the
-#         issues whose PR merged without a `post-merge`, as `sweep` does
+#         open issues whose PR merged without a `post-merge`, as `sweep` does
 #         (`sweep --heal-only`): `heal=<n> pr=<m>` lines, one issue with --issue,
-#         an issue another live run holds the lease of left to that run.
+#         an issue another live run holds the lease of left to that run. Healed:
+#         a merge with no record of that PR, or an issue labelled
+#         `pipeline:merged`; never a checkout or worktree; with unreadable
+#         comments or no known marker author the issue is left alone.
 #         `run --lane auto|<dir>` (#1217) first claims a lane home: `auto` takes
 #         the first free directory (sorted path) marked `.talos-lane-home` under
 #         `run.lanes_dir` (default: the parent of the repo top-level), plus the
@@ -5286,7 +5290,37 @@ _TALOS_ISSUE_LIST=""
 # notice or event. A closing that cannot be verified (mode unverified) changes
 # neither the issue nor the board and records nothing, so a later heal does it.
 # A 5th argument of 1 says the caller just listed the issue as open (the sweep
-# heal).
+# heal). Under _PM_ONCE (the heal at a run's start, #1696) the checkout and the
+# worktrees are left to `sweep`: they may hold a later round's unpushed commits.
+_PM_ONCE=""
+_TALOS_MERGED_PY='
+import json, sys
+for i in json.load(sys.stdin):
+    if i.get("number") == int(sys.argv[1]):
+        names = [l.get("name") if isinstance(l, dict) else l for l in i.get("labels") or []]
+        sys.exit(0 if "pipeline:merged" in names else 1)
+sys.exit(1)
+'
+# _talos_heal_due <pr> <issue> (#1696): under _PM_ONCE, 0 only for a merge with
+# no record (neither marker of this PR), or an issue labelled pipeline:merged (a
+# failed close, #1633). A recorded issue that is open may be open on purpose
+# (reopened, or "Part of"). Unreadable comments or no known marker author: 1.
+_talos_heal_due() {
+  local _cnt
+  [ -n "$_PM_ONCE" ] || return 0
+  _PM_ISSUE="$2"
+  _TALOS_TRUST_SOFT=1
+  _talos_trust
+  [ "$_TRUST_ON" -eq 0 ] || [ -n "$_TRUST_SET" ] || return 1
+  _talos_issue_comments "$2"
+  if [ "$_RC" -ne 0 ] || ! _cnt="$(_talos_count_marker "<!-- talos:issue-closed pr=$1 -->" "$_OUT" "<!-- talos:part-of pr=$1 -->")" \
+      || ! _talos_isnum "$_cnt"; then
+    _talos_warn comments-unreadable "issue=$2"
+    return 1
+  fi
+  [ "$_cnt" -eq 0 ] || python3 -I -c "$_TALOS_MERGED_PY" "$2" <<< "$_TALOS_ISSUE_LIST"
+}
+
 _talos_post_merge_run() {
   local _pr="$1" _n="$2" _heal="$3" _ci="$4" _known="${5:-0}" _rec=0 _mk _pk _cnt _pcnt _rc _mode=closes _unclosed=0
   _PM_ISSUE="$_n"
@@ -5381,18 +5415,20 @@ _talos_post_merge_run() {
   # A checkout left on the merged issue's branch goes back to the base, fast-
   # forwarded, never forced (#601), before the issue's worktrees are removed.
   # to-base's one state line is the answer; anything else is a failed return.
-  _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" to-base "$_n"
-  case "$_OUT" in
-    "talos:checkout state=returned" | "talos:checkout state=synced" | "talos:checkout state=kept")
-      _talos_emit checkout "${_OUT#talos:checkout state=}" ;;
-    *)
-      _talos_emit checkout failed
-      _cr="$(sed -n 's/^talos:checkout state=failed reason=\([a-z-]*\)$/\1/p' <<<"$_OUT" | head -n 1)"
-      _talos_warn checkout-return-failed "issue=$_n reason=${_cr:-no-state-line}" ;;
-  esac
+  if [ -z "$_PM_ONCE" ]; then
+    _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" to-base "$_n"
+    case "$_OUT" in
+      "talos:checkout state=returned" | "talos:checkout state=synced" | "talos:checkout state=kept")
+        _talos_emit checkout "${_OUT#talos:checkout state=}" ;;
+      *)
+        _talos_emit checkout failed
+        _cr="$(sed -n 's/^talos:checkout state=failed reason=\([a-z-]*\)$/\1/p' <<<"$_OUT" | head -n 1)"
+        _talos_warn checkout-return-failed "issue=$_n reason=${_cr:-no-state-line}" ;;
+    esac
 
-  _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" remove "$_n"
-  [ "$_RC" -eq 0 ] || _talos_warn worktree-remove-failed "issue=$_n"
+    _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" remove "$_n"
+    [ "$_RC" -eq 0 ] || _talos_warn worktree-remove-failed "issue=$_n"
+  fi
 
   [ "$_rec" -eq 0 ] && [ "$_mode" != unverified ] || return 0
   local _closed=0
@@ -5426,7 +5462,9 @@ _talos_post_merge_members() {
     return 0
   fi
   for _m in $_MEMBERS; do
-    _talos_post_merge_run "$_pr" "$_m" 1 "$_ci"
+    _talos_heal_due "$_pr" "$_m" || continue
+    # Under _PM_ONCE the members come from the open list: known open.
+    _talos_post_merge_run "$_pr" "$_m" 1 "$_ci" "${_PM_ONCE:-0}"
   done
   _PM_ISSUE="$_lead"
 }
@@ -5522,8 +5560,8 @@ _talos_sweep_scope() {
 # (#1696), for that issue or all; one a live run holds the lease of is its to do.
 _talos_sweep() {
   local _SCOPE="-" _issues="" _pr_issues _k _n _lead _pr _prs="" _list="" _healed="" _bi="" _bp="" _ki=0 _kp=0 _plan _s _i _b _e _carried _was
-  local _only=0 _known=1
-  [ "${1:-}" != --heal-only ] || { _only=1; _known=0; shift; }
+  local _only=0
+  [ "${1:-}" != --heal-only ] || { _only=1; _PM_ONCE=1; shift; }
   _talos_ids "$@"
   _talos_prepare sweep pipeline-vcs.sh pipeline-config.sh pipeline-cfg-cache.sh pipeline-contract.sh \
                        pipeline-status.sh pipeline-next.py \
@@ -5572,9 +5610,11 @@ _talos_sweep() {
       continue
     fi
     [ "$_only" -eq 0 ] || _talos_lease acquire "$_n" >/dev/null 2>&1 || continue
+    # Read under the lease: a run that just recorded it is seen.
+    _talos_heal_due "$_pr" "$_n" || { _talos_lease_release "$_n"; continue; }
     _healed="${_healed:+$_healed,}$_n"
     _talos_emit heal "$_n pr=$_pr"
-    _talos_post_merge_run "$_pr" "$_n" 1 "" "$_known"
+    _talos_post_merge_run "$_pr" "$_n" 1 "" 1
     [ "$_k" = member ] || _talos_post_merge_members "$_pr" "$_n" ""
     [ "$_only" -eq 0 ] || _talos_lease_release "$_n"
   done 3<<< "$_list"

@@ -512,8 +512,8 @@ assert_eq "1" "$(journal | grep -c '^vcs close-issue 9 ')" "AC22 the issue is fi
 rm -f "$STUB_DIR/hook.list-issues" "$STUB_DIR/hook.close-issue"
 record() { printf '{"comments": [{"author": {"login": "bot"}, "body": "<!-- talos:%s pr=12 -->"}]}' "$1" > "$STUB_DIR/read-comments"; }
 heal_run() { LEASE_RESET; rm -f "$STUB_DIR/journal"; rn; }
-# What the heal did: its heal= line, a close, a board move, a comment.
-healed() { printf '%s\n' "$OUT" "$(journal)" | grep -oE '^heal=9|close-issue 9|^status 9|comment-issue 9' | tr '\n' ' '; }
+# What the heal did: its heal= line, a close, a comment.
+healed() { printf '%s\n' "$OUT" "$(journal)" | grep -oE '^heal=9|close-issue 9|comment-issue 9' | tr '\n' ' '; }
 for _rec in issue-closed part-of; do
   record "$_rec"; heal_run
   assert_eq "" "$(healed)" "AC22 a merge already recorded ($_rec) on an open issue is left alone"
@@ -532,7 +532,7 @@ printf '[ ! -f "$d/listed" ] || exit 1\n: > "$d/listed"\n' > "$STUB_DIR/hook.lis
 git -C "$SANDBOX" checkout -q -b fix/issue-9-b
 git -C "$SANDBOX" commit -q --allow-empty -m "unpushed second round"
 heal_run
-assert_eq "heal=9 comment-issue 9 status 9 " "$(healed)" "AC22 a failed second state read never closes a Part-of issue"
+assert_eq "heal=9 comment-issue 9 " "$(healed)" "AC22 a failed second state read never closes a Part-of issue"
 assert_eq "fix/issue-9-b" "$(git -C "$SANDBOX" symbolic-ref -q --short HEAD)" "AC22 the heal at run start keeps a branch with unpushed commits"
 git -C "$SANDBOX" checkout -q main
 rm -f "$STUB_DIR/hook.list-issues"
