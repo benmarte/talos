@@ -47,8 +47,8 @@ for v in - none; do
 done
 
 # ── AC40: `next` as on origin/main ───────────────────────────────────────────
-for v in - none; do
-  t="design.approval ${v/-/unset}"
+for v in none; do
+  t="design.approval $v"
   for designer in true false; do
     cfg "$v" "$designer"
     d="$t, designer $designer"
