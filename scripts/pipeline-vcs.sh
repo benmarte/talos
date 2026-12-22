@@ -13560,13 +13560,17 @@ sys.exit(4 if len(raw) > int(sys.argv[2]) else 0)
 # _vcs_stage_guard_text <text>...: exit 1, nothing posted, when one carries it.
 _TALOS_SPEC_BODY=""
 _vcs_stage_guard_text() {
-  if printf '%s\n' "$@" | python3 -I -c '
+  # Exit 0 only for text checked and clean: a check that cannot run refuses too.
+  # The text is read as a provider may hand it back: entities unescaped, and
+  # once more with every tag taken out (Azure DevOps stores HTML).
+  if ! printf '%s\n' "$@" | python3 -I -c '
 import html, re, sys
 t = sys.stdin.buffer.read().decode("utf-8", "replace")
 for _ in range(3):
     t = html.unescape(t)
-sys.exit(0 if re.search(r"<!--\s*talos:design", t) else 1)'; then
-    echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text carries a \`<!-- talos:design\` marker, which only the orchestrator writes; nothing posted." >&2
+mark = re.compile(r"<!--\s*talos:design")
+sys.exit(1 if mark.search(t) or mark.search(re.sub(r"<(?!!--)[^<>]*>", "", t)) else 0)'; then
+    echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text carries a \`<!-- talos:design\` marker, which only the orchestrator writes, or could not be checked; nothing posted." >&2
     exit 1
   fi
 }
@@ -14657,10 +14661,11 @@ if [ "$VERB" = "design-labels" ]; then
       github|github-api)
         _gh_init
         # Not in a command substitution: _GH_STATUS must survive the call. A label
-        # that exists answers 422: nothing to do.
+        # that exists answers 422: nothing to do. So does one a token may use but
+        # not create (the read finds it).
         _GH_STATUS=""
         if ! _gh_try POST "$_GH_API/labels" "$(python3 -I -c 'import json, sys; print(json.dumps({"name": sys.argv[1], "color": sys.argv[2], "description": sys.argv[3]}))' "$_dl_name" "$_dl_color" "$_dl_desc")" >/dev/null 2>&1 \
-            && [ "$_GH_STATUS" != 422 ]; then
+            && [ "$_GH_STATUS" != 422 ] && ! _gh_try GET "$_GH_API/labels/${_dl_name/:/%3A}" >/dev/null 2>&1; then
           echo "pipeline-vcs: design-labels: could not create the label $_dl_name (HTTP ${_GH_STATUS:-none})" >&2
           _dl_rc=1
         fi ;;

@@ -10,7 +10,7 @@
 #   $FH/fail/<key>          a failure switch: file holds "<status>[rl] [<count> [<skip>]]"
 #                           (fail <count> calls after letting <skip> pass; no count = always);
 #                           keys: user, issue.<n>, comments.<n>, post-comment.<n>,
-#                           label-add.<n>, label-del.<n>, labels-create
+#                           label-add.<n>, label-del.<n>, labels-create, labels-read
 #   $FH/do/<key>.<k>        a script sourced at the k-th call of <key> (counts in $FH/count.<key>)
 #   $FH/calls.log           every call
 FH="${FH:?}"
@@ -57,6 +57,8 @@ if [ "${1:-}" = api ] && [ "${2:-}" = "-i" ]; then
   case "$m $p" in
     "GET user") fail user || : ;;
     "POST repos/"*"/labels") case "$p" in */issues/*) ;; *) fail labels-create || : ;; esac ;;
+    "GET repos/"*"/labels/"*) # the labels exist unless the switch says otherwise
+      fail labels-read || { printf 'HTTP/2.0 200 OK\nX-Stub: 1\r\n\r\n{"name": "a label"}\n'; exit 0; } ;;
   esac
   if [[ "$p" =~ /issues/([0-9]+)$ ]] && [ "$m" = GET ]; then
     n="${BASH_REMATCH[1]}"
