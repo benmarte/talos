@@ -10,9 +10,13 @@ runs a command or touches the network. Stdlib only.
 """
 
 import functools
+import hashlib
+import io
 import json
 import os
 import re
+import threading
+from collections import OrderedDict, namedtuple
 from datetime import datetime, timedelta, timezone
 
 import talos_events
@@ -40,11 +44,87 @@ def read_json(path, default):
         return default
 
 
-def read_events(path):
-    """The events log as dicts, oldest first. Every field a page reads is a
-    word or a number, so one that holds a list or a mapping reads as absent:
-    one bad line must not blank the page."""
-    return [{k: v for k, v in one.items() if not isinstance(v, (dict, list))} for one in talos_events.read_events(path)]
+# A served dashboard outlives any checkout. Bound retention by both log bytes
+# and row count (many tiny objects can occupy far more than their source).
+_LOG_BYTES = 64 * 1024 * 1024
+_Log = namedtuple("_Log", "stamp digest events")
+_logs = OrderedDict()
+_logs_lock = threading.Lock()
+_read_locks = [threading.Lock() for _ in range(32)]
+
+
+def _stamp(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _page_events(lines):
+    # The pages read scalar fields only. A malformed list or mapping reads as
+    # absent rather than breaking a lookup or a whole page.
+    return tuple({k: v for k, v in one.items() if not isinstance(v, (dict, list))}
+                 for one in talos_events.iter_events(lines))
+
+
+def _load_events(path):
+    stamp = _stamp(os.stat(path))
+    with _logs_lock:
+        old = _logs.get(path)
+        if old and stamp == old.stamp:
+            _logs.move_to_end(path)
+            return old.events
+    with open(path, "rb") as f:
+        # Anchor the read to the opened inode and its current EOF. An append
+        # after this point belongs to the next render, not half of this one.
+        st = os.fstat(f.fileno())
+        if st.st_size > _LOG_BYTES:
+            return _page_events(io.TextIOWrapper(f, encoding="utf-8", errors="replace"))
+        data = f.read(st.st_size)
+    stamp = _stamp(st)
+    offset, prefix = 0, ()
+    # Growth alone is not evidence of append: copytruncate can regrow beyond
+    # the old EOF between polls. Verify the entire prefix before reusing it.
+    # A final line lacking a newline can still change meaning, so reparse it.
+    if old and old.digest and stamp[:2] == old.stamp[:2] and len(data) > old.stamp[2]:
+        size = old.stamp[2]
+        digest = hashlib.sha256(memoryview(data)[:size])
+        if digest.digest() == old.digest:
+            offset, prefix = size, old.events
+            digest.update(memoryview(data)[size:])
+    if not offset:
+        digest = hashlib.sha256(data)
+    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace") as lines:
+        lines.seek(offset)
+        events = prefix + _page_events(lines)
+    if len(data) == st.st_size:
+        with _logs_lock:
+            _logs[path] = _Log(stamp, digest.digest() if data.endswith(b"\n") else None, events)
+            _logs.move_to_end(path)
+            while len(_logs) > 32 or sum(max(log.stamp[2], len(log.events) * 512)
+                                         for log in _logs.values()) > _LOG_BYTES:
+                _logs.popitem(last=False)
+    return events
+
+
+def read_events(path, snapshots=None):
+    """One read-only sequence per log per draw, including projects sharing a
+    log. Separate draws may reuse parsed records but never the clock or Judge."""
+    if not path:
+        return ()
+    path = os.fspath(path)
+    if not os.path.isabs(path):
+        path = os.path.join(os.getcwd(), path)
+    # Serialize simultaneous reads of the same log, not the whole fleet.
+    with _read_locks[hash(path) % len(_read_locks)]:
+        if snapshots is not None and path in snapshots:
+            return snapshots[path]
+        try:
+            events = _load_events(path)
+        except OSError:
+            with _logs_lock:
+                _logs.pop(path, None)
+            events = ()
+        if snapshots is not None:
+            snapshots[path] = events
+        return events
 
 
 def read_snapshot(path):

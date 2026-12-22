@@ -106,21 +106,28 @@ for root in roots:
 index.write_text(json.dumps({root.name: {"root": str(root)} for root in roots}))
 shared = home / "talos.pipeline.json"
 shared.write_text("{}")
+log = roots[0] / ".git" / "talos" / "events.jsonl"
+log.parent.mkdir()
+log.write_text('{"event":"run_end"}\n')
 reads = []
 def audit(event, args):
-    if event == "open" and args[0] in (str(index), str(shared)):
-        reads.append(args[0])
+    # macOS TMPDIR can end in '/', leaving a double separator in the open path.
+    if event == "open" and isinstance(args[0], str):
+        reads.append(Path(args[0]))
 sys.addaudithook(audit)
 def poll():
     reads.clear()
     result = settings.live_stamp(settings.Scope([], None, {}), "/")
-    assert reads.count(str(index)) == reads.count(str(shared)) == 1, reads
+    assert reads.count(index) == reads.count(shared) == 1 and log not in reads, reads
     return result
 first = poll()
 assert first == poll()
+log.write_text("")
+truncated = poll()
+assert first != truncated
 shared.write_text('{"agents":{"model":"shared"}}')
 second = poll()
-assert first != second
+assert truncated != second
 (roots[-1] / "talos.pipeline.json").write_text('{"agents":{"model":"local"}}')
 assert second != poll()
 PY

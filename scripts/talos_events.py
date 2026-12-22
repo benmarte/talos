@@ -49,25 +49,30 @@ def read_events(path, *, since=None, issue=None, kinds=None, stats=None):
         stats.setdefault("skipped", 0)
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                rec = parse_line(line)
-                if rec is None:
-                    if stats is not None:
-                        stats["skipped"] += 1
-                    continue
-                if since is not None:
-                    ts = rec.get("ts")
-                    if not isinstance(ts, str) or ts < since:
-                        continue
-                if issue is not None and str(rec.get("issue")) != str(issue):
-                    continue
-                if kinds is not None and rec.get("event") not in kinds:
-                    continue
-                yield rec
+            yield from iter_events(f, since=since, issue=issue, kinds=kinds, stats=stats)
     except OSError:
         return
+
+
+def iter_events(lines, *, since=None, issue=None, kinds=None, stats=None):
+    """The same reader for an already open text stream or snapshot."""
+    for line in lines:
+        if not line.strip():
+            continue
+        rec = parse_line(line)
+        if rec is None:
+            if stats is not None:
+                stats["skipped"] = stats.get("skipped", 0) + 1
+            continue
+        if since is not None:
+            ts = rec.get("ts")
+            if not isinstance(ts, str) or ts < since:
+                continue
+        if issue is not None and str(rec.get("issue")) != str(issue):
+            continue
+        if kinds is not None and rec.get("event") not in kinds:
+            continue
+        yield rec
 
 
 # Events that are not a stage run: a dispatch marker (#550), a run's stop line, a

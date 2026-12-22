@@ -224,11 +224,13 @@ def run_lines(argv, cwd, env=None):
     return done.stdout.decode("utf-8", "replace").splitlines()
 
 
-def show_map(root, config_sh=None, env=None, ask=None):
+def show_map(root, config_sh=None, env=None, ask=None, profiles=False):
     """`pipeline-config.sh --show`'s every line as {key: (value, layer)}: the
     default layer kept, so a panel can show a default and name it. `ask(argv,
     root, env)` is the server's kept answer (talos_ui_answers.py)."""
     argv = ["bash", config_sh or os.path.join(HERE, "pipeline-config.sh"), "--show"]
+    if profiles:
+        argv.append("--profiles")
     if ask:
         done = ask(argv, root, dict(os.environ if env is None else env))
         lines = done[1].splitlines() if done and done[0] == 0 else []
@@ -304,11 +306,6 @@ def as_int(value, default=0):
 
 # ── what the event log says ──────────────────────────────────────────────────
 
-
-
-
-
-
 def observer_failures(events):
     """The indexes of the gate verdicts an observer turned from a pass into a
     fail. `talos.sh done` writes the failing verdict under the gate's own
@@ -330,13 +327,6 @@ def observer_failures(events):
 
 
 # ── one project's records ────────────────────────────────────────────────────
-
-# A run entry or lane record untouched for this long is an ended run: a live
-# run writes at every pass and stage, and no stage takes this long.
-
-
-
-
 
 def observer_results(state):
     """{(issue, role, observer): (mtime, finding count)} under
@@ -429,15 +419,17 @@ class Project:
     environment the config is asked in, None for this process's own."""
 
     def __init__(self, slug, root, now, config_sh=None, next_py=None, events=None, state=None, links=None, titles=None, env=None,
-                 ask=None):
+                 ask=None, page=None, snapshots=None):
         self.slug, self.root, self.now = slug, root, now
         self.state = state or git_state_dir(root)
-        self.show = show_map(root, config_sh, env, ask)
+        self.show = page.show if page is not None and page.show is not None else show_map(root, config_sh, env, ask)
         self.log = events_log(self.state, self.show) if events is None else events
-        self.events = read_events(self.log)
+        # Judge.events is issue-only. The deck also needs run_end, scores and
+        # token usage with no issue, from the very same point in the log.
+        self.events = page.log_events if page is not None else read_events(self.log, snapshots)
         self.observer_failed = {id(self.events[i]) for i in observer_failures(self.events)}
         self.stages, self.when, _ = flow_of(self.show, next_py)
-        self.judge = judged(self.state, self.events, self.show, now)
+        self.judge = page if page is not None else judged(self.state, self.events, self.show, now)
         self.lanes, self.places = self.judge.lanes, self.judge.places()
         self.observers = observer_results(self.state)
         self.links = links(self) if links else None
@@ -481,8 +473,7 @@ class Project:
     def issue_tokens(self, issue):
         """The tokens the issue's finished stages recorded. The stage running
         now has no event yet: it reports its tokens when it ends."""
-        return sum(e["tokens"] for e in self.events
-                   if num(e.get("issue")) and int(e["issue"]) == issue and num(e.get("tokens")))
+        return sum(e["tokens"] for e in self.judge.by_issue.get(issue, ()) if num(e.get("tokens")))
 
     def observer_pairs(self, issue=None, role=None):
         """[(observer, finding count)] of the results for an issue, or for the
@@ -583,7 +574,7 @@ class Deck:
 
     def __init__(self, home, now, only=None, config_sh=None, next_py=None,
                  roots=None, events=None, state=None, links=None, titles=None, scope=None, env_of=None, ask=None,
-                 live=True, saved=False):
+                 live=True, saved=False, page=None, snapshots=None):
         self.home, self.now, self.only, self.scope = home, now, only, scope
         self.saved = saved  # the page written to disk: no form, no control that needs the server (#1440)
         self.live = live  # a served page, whose times /live.js counts on (#1415)
@@ -602,15 +593,21 @@ class Deck:
             elif not only:
                 self.gone.append(slug)
 
+        if page is None and snapshots is None:
+            snapshots = {}
+
         def read(one):
             return Project(one[0], one[1], now, config_sh, next_py, events=events if only else None,
                            state=state if only else None, links=links, titles=titles,
-                           env=env_of(one[0]) if env_of else None, ask=ask)
-        # Each project waits on its own config and role lookups: side by side.
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            self.projects = list(pool.map(read, found))
+                           env=env_of(one[0]) if env_of else None, ask=ask, page=page, snapshots=snapshots)
+        if len(found) < 2:
+            self.projects = [read(one) for one in found]
+        else:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                self.projects = list(pool.map(read, found))
         self.all_events = [(p, e) for p in self.projects for e in p.events]
         self.all_events.sort(key=lambda pe: str(pe[1].get("ts") or ""))
+        self._totals()
 
     # ── common facts ────────────────────────────────────────────────────────
     def lanes(self):
@@ -664,12 +661,6 @@ class Deck:
         """[(project, when, issue or None)] of every merge the records know."""
         return [(p, ts, n) for p in self.projects for ts, n in p.judge.merges()]
 
-    def events(self, name=None, since=None):
-        out = [e for _, e in self.all_events if (name is None or e.get("event") == name)]
-        if since is not None:
-            out = [e for e in out if (parse_ts(e.get("ts")) or datetime.min.replace(tzinfo=timezone.utc)) >= since]
-        return out
-
     # ── aggregates (AC3) ────────────────────────────────────────────────────
     def days(self, count=RECENT_DAYS):
         today = self.now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -682,47 +673,49 @@ class Deck:
                 found[ts.date().isoformat()] += 1
         return found
 
-    def tokens_by_day(self, count=RECENT_DAYS):
-        found = {d: 0 for d in self.days(count)}
-        for _, e in self.all_events:
-            tokens = e.get("tokens")
+    def _totals(self):
+        """One pass for the charts and every project card, not one fleet scan
+        per card. Recompute calendar windows even when the log hasn't changed."""
+        self.daily, self.by_role, self.durations = {}, {}, {}
+        self.cached = self.runs = 0
+        for p in self.projects:
+            p.last, p.week_tokens = None, 0
+        for p, e in self.all_events:
+            self.runs += e.get("event") == "stage_complete"
             ts = parse_ts(e.get("ts"))
-            if num(tokens) and ts and ts.date().isoformat() in found:
-                found[ts.date().isoformat()] += tokens
-        return found
+            if not ts:
+                continue
+            if not p.last or ts > p.last:
+                p.last = ts
+            tokens = e.get("tokens")
+            if num(tokens):
+                day = ts.date().isoformat()
+                self.daily[day] = self.daily.get(day, 0) + tokens
+            if not in_week(ts, self.now):
+                continue
+            if num(e.get("cache_read_tokens")):
+                self.cached += e["cache_read_tokens"]
+            role = str(e.get("role") or e.get("stage") or "?")
+            if num(tokens):
+                p.week_tokens += tokens
+                self.by_role[role] = self.by_role.get(role, 0) + tokens
+            if num(e.get("duration_s")):
+                count, total = self.durations.get(role, (0, 0))
+                self.durations[role] = count + 1, total + e["duration_s"]
 
-    def last_week(self):
-        """[(project, event)] of the last seven days, the daily bars' own window."""
-        return [(p, e) for p, e in self.all_events if in_week(parse_ts(e.get("ts")), self.now)]
+    def tokens_by_day(self, count=RECENT_DAYS):
+        return {day: self.daily.get(day, 0) for day in self.days(count)}
 
     def tokens_by_role(self):
-        found = {}
-        for _, e in self.last_week():
-            if num(e.get("tokens")):
-                role = str(e.get("role") or e.get("stage") or "?")
-                found[role] = found.get(role, 0) + e["tokens"]
-        return dict(sorted(found.items(), key=lambda kv: (-kv[1], kv[0])))
+        return dict(sorted(self.by_role.items(), key=lambda kv: (-kv[1], kv[0])))
 
     def cache_share(self):
-        """Cache reads as a share of every input token the week recorded: the
-        stage tokens (fresh input + output + cache write) plus cache reads."""
-        cached = served = 0
-        for _, e in self.last_week():
-            if num(e.get("cache_read_tokens")):
-                cached += e["cache_read_tokens"]
-            if num(e.get("tokens")):
-                served += e["tokens"]
-        total = served + cached
-        return int(round(100.0 * cached / total)) if total else 0
+        """Cache reads as a share of the week's stage tokens plus cache reads."""
+        total = sum(self.by_role.values()) + self.cached
+        return int(round(100.0 * self.cached / total)) if total else 0
 
     def avg_duration(self):
-        sums = {}
-        for _, e in self.last_week():
-            if num(e.get("duration_s")):
-                role = str(e.get("role") or e.get("stage") or "?")
-                count, total = sums.get(role, (0, 0))
-                sums[role] = (count + 1, total + e["duration_s"])
-        return {role: int(round(total / float(count))) for role, (count, total) in sorted(sums.items())}
+        return {role: int(round(total / float(count))) for role, (count, total) in sorted(self.durations.items())}
 
     def merged_rounds(self, project=None):
         """{(slug, issue): its fix rounds} of the issues merged in the last
@@ -1191,7 +1184,7 @@ class Deck:
         marks = sorted({float(one["pass_score"]) for one in self.scorers().values()
                         if isinstance(one.get("pass_score"), (int, float)) and not isinstance(one["pass_score"], bool)})
         passing = "of 1" if not marks else "pass " + " to ".join("%.2f" % m for m in dict.fromkeys((marks[0], marks[-1])))
-        runs = len(self.events("stage_complete"))
+        runs = self.runs
         sampled = "%d%% of stages sampled" % min(100, round(100.0 * len(scores) / runs)) if runs else plural(len(scores), "score")
         return self.part("quality", '<div class="mc-head"><h2>Quality</h2><nav class="mc-segs" aria-label="Group scores by">%s'
                          '</nav></div><div class="mc-quality"><div class="mc-gauge-big" data-score="%.3f">%s'
@@ -1207,13 +1200,12 @@ class Deck:
             read = parse_ts(entry.get("state_read"))
             state, tone = ("Running", "cyan") if p.running() else (
                 ("Stale", "amber") if read and self.now - read > timedelta(days=7) else ("Idle", "dim"))
-            week = [e for _, e in self.last_week() if _ is p]
             needs = len(p.judge.by_state["Stuck"])
             owner, _, name = p.slug.rpartition("/")
-            last = max((ts for ts in (parse_ts(e.get("ts")) for e in p.events) if ts), default=None)
+            last = p.last
             figures = (("Merged", str(sum(1 for ts, _ in p.judge.merges() if in_week(ts, self.now))), ""),
                        ("Flight", str(len(p.in_flight())), ""), ("Needs", str(needs), ' class="c-amber"' if needs else ""),
-                       ("Tokens", short_count(sum(e["tokens"] for e in week if num(e.get("tokens")))), ""))
+                       ("Tokens", short_count(p.week_tokens), ""))
             share, merged = self.merged_no_fix_share(p), figures[0][1] != "0"
             fname = str(entry.get("file") or "")
             links = ('<a class="btn" href="/map/%s">Dashboard</a>' % esc(quote(fname, safe="")) if fname else "") + \

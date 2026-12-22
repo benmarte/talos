@@ -295,8 +295,10 @@ class MapPage(Judge):
         self.profile = str(getattr(a, "profile", "") or "").strip()
         self.profiles = [one for one in str(getattr(a, "profiles", "") or "").split(",") if one]
         # A page the dashboard builds on request (#1415); the saved file is not one.
-        self.live, self.env, self.ask = False, None, None
-        self.read_records(read_events(a.events), read_snapshot(a.state), os.path.join(os.path.dirname(a.state), "lanes"),
+        self.live, self.show = False, None
+        self.snapshots = {}
+        self.log_events = () if a.missing_titles else read_events(a.events, self.snapshots)
+        self.read_records(self.log_events, read_snapshot(a.state), os.path.join(os.path.dirname(a.state), "lanes"),
                           parse_stage_timeouts(a.stage_timeouts), now)
         snap = self.snap
         # Priority tiers, from the snapshot's own map. The collect's covers the
@@ -331,7 +333,7 @@ class MapPage(Judge):
 
     # ── the header and the tiles ─────────────────────────────────────────────
 
-    def header_html(self):
+    def header_html(self, deck):
         now, run, lanes = self.now, self.run, self.lanes
         self.going = self.run_is_going()
         if self.going:
@@ -351,10 +353,8 @@ class MapPage(Judge):
         # Order (#1339): brand, project switcher, title, run pill, tabs and the
         # profile control on the left; the updated meta and the theme switch
         # (last) on the right, where .meta's auto margin pushes them.
-        deck = getattr(self, "deck", None)
         mark = talos_mission_control.mark
-        lanes_chip = talos_mission_control.lanes_piece(
-            len(deck.lanes()) if deck else len(lanes), deck.max_lanes() if deck else 4)
+        lanes_chip = talos_mission_control.lanes_piece(len(deck.lanes()), deck.max_lanes())
         # The literal <header> stays: the page's tests read the header block by
         # it. The contents wrapper is display:contents, so the flex layout of
         # header{...} is unchanged.
@@ -742,23 +742,23 @@ class MapPage(Judge):
     def render(self):
         """The page body: header, the Mission Control deck (#1359), note, tiles,
         next step, the main column and the aside."""
-        self.deck = talos_mission_control.Deck(
+        deck = talos_mission_control.Deck(
             self.a.home, self.now, only=self.slug,
             roots={self.slug: self.a.root or self.a.repo or os.getcwd()},
             events=self.a.events, state=os.path.dirname(self.a.state),
             config_sh=os.path.join(self.a.scripts, "pipeline-config.sh") if self.a.scripts else None,
             links=lambda p: self.links, titles=self.a.titles or "",
-            env_of=(lambda slug: self.env) if self.env is not None else None, ask=self.ask, live=self.live)
-        header, note = self.header_html(), self.note_html()
+            page=self, live=self.live)
+        header, note = self.header_html(deck), self.note_html()
         column = "".join(self.part("map-" + name, section()) for name, section in (
             ("needs", self.needs_section), ("flight", self.flight_section), ("queue", self.queue_section),
             ("merged", self.merged_section)))
         nxt_bar = self.next_bar()
         aside = self.aside_html()
         tiles = self.tiles_html()  # after the aside: it reads the spend the aside computed
-        return "".join([header, self.deck.dashboard_parts(), '<div class="mc-below">',
+        return "".join([header, deck.dashboard_parts(), '<div class="mc-below">',
                         self.part("map-note", note), self.part("map-tiles", tiles), self.part("map-next", nxt_bar),
-                        '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div></div>"])
+                        '<div class="grid"><main>', column, "</main><aside>", aside, "</aside></div></div>"]), deck.projects
 
     def facts(self):
         """What a card, or a redraw from outside the checkout, needs (#903): the
@@ -820,13 +820,13 @@ def publish(page, body, facts):
             write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
         drop_legacy_index(maps)
     if locked:
-        save_fleet(a, maps, now)
+        save_fleet(a, maps, now, page.snapshots)
     else:
         sys.stderr.write("talos-map: registry busy, not updated (no lock within %d s)\n" % LOCK_WAIT_S)
     print("map=" + path)
 
 
-def save_fleet(a, maps, now):
+def save_fleet(a, maps, now, snapshots):
     """<maps>/fleet.html (#1440): the fleet view `/` of `talos.sh ui` in saved
     form, from the same Deck, for the Buzz plugin to frame. It is a map page in
     kind (the CSP meta, no script, a reload) without the forms. A failure here
@@ -835,7 +835,7 @@ def save_fleet(a, maps, now):
         scripts = a.scripts or os.path.dirname(os.path.abspath(__file__))
         deck = talos_mission_control.Deck(
             a.home, now, config_sh=os.path.join(scripts, "pipeline-config.sh"),
-            links=lambda p: links_of(p.root, p.cfg), live=False, saved=True)
+            links=lambda p: links_of(p.root, p.cfg), live=False, saved=True, snapshots=snapshots)
         write(os.path.join(maps, "fleet.html"), doc("Talos projects", scrub(deck.saved_fleet_parts()), refresh=True))
     except Exception as error:  # the map itself is already written
         sys.stderr.write("talos-map: fleet page not written (%s)\n" % type(error).__name__)
@@ -864,7 +864,7 @@ def main(argv):
             print(n)
         return 0
     page.judge()
-    body = page.render()
+    body, _ = page.render()
     publish(page, body, page.facts())
     return 0
 
@@ -910,7 +910,7 @@ def forget(a):
         del reg[slug]
         write(reg_path, json.dumps(reg, indent=1, sort_keys=True))
         drop_legacy_index(maps)
-    save_fleet(a, maps, clock())
+    save_fleet(a, maps, clock(), snapshots={})
     print("forgot=" + slug)
     return 0
 
@@ -984,9 +984,8 @@ def served_page(slug, root, home, env, ask, stamp):
     them. The config answers come from `ask(argv, root, env)`, the server's kept
     ones. Nothing is written to the registry or the saved page."""
     scripts = os.path.dirname(os.path.abspath(__file__))
-    done = ask(["bash", os.path.join(scripts, "pipeline-config.sh"), "--show", "--profiles"], root, env)
-    fields = (line.split("\t") for line in (done[1].splitlines() if done and done[0] == 0 else []))
-    show = {one[0]: one[1] for one in fields if len(one) == 3}
+    shown = talos_mission_control.show_map(root, env=env, ask=ask, profiles=True)
+    show = {key: value for key, (value, _) in shown.items()}
     try:
         remote = subprocess.run(["git", "-C", root, "remote", "get-url", "origin"], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=10).stdout.strip()
@@ -1000,15 +999,15 @@ def served_page(slug, root, home, env, ask, stamp):
         "%s=%s" % (role, show.get("agents.roles.%s.stage_timeout_s" % role, ""))
         for role in talos_mission_control.DEFAULT_FLOW]
     a = argparse.Namespace(
-        events=talos_mission_control.events_log(state, {k: (v, "") for k, v in show.items()}),
+        events=talos_mission_control.events_log(state, shown), missing_titles=False,
         state=os.path.join(state, "state.json"), home=home, root=root, repo="", config="", scripts=scripts,
         titles=talos_mission_control.titles_dir(), stage_timeouts=",".join(timeouts),
         profile=show.get("agents.profile", ""), profiles=show.get("sources.profiles", ""))
     page = MapPage(a, slug, title_key, links, provider, talos_mission_control.now_utc())
-    page.live, page.env, page.ask = True, env, ask
+    page.live, page.show = True, shown
     page.judge()
-    body = page.render()
-    return doc("Talos map: " + slug, scrub(body), stamp=stamp), page.deck.projects
+    body, projects = page.render()
+    return doc("Talos map: " + slug, scrub(body), stamp=stamp), projects
 
 
 if __name__ == "__main__":
