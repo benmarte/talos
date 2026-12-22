@@ -8629,7 +8629,7 @@ _talos_next() {
   case "$_design:$(cfg vcs.provider)" in
     none:*) ;;
     owner:file) _talos_stop "config-invalid detail=unsupported-provider:design.approval" ;;
-    owner:*) ;;
+    owner:*) [ -f "$SCRIPT_DIR/pipeline-design.py" ] || _talos_stop scripts-missing ;;
     *) _talos_stop "config-invalid detail=invalid-value:design.approval" ;;
   esac
   _talos_claim_identity_check next

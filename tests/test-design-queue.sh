@@ -110,7 +110,7 @@ both "$WAIT" "a flow that declares the threat stage first does not run it on an 
 labels 22 pipeline:dev design:review design:changes; say 22 owner "Blue."
 both "$DESIGNER" "nor on one with changes requested: the designer goes first"
 thread 22 x "$(spec a)" x "$(review "$A")"
-labels 22 pipeline:dev; approved 22
+labels 22 pipeline:dev; approved 22; say 22 x "$(approval "$A")"
 both "action=dispatch stage=threat issue=22" "an approved one goes on in the declared order"
 thread 22 x "$SPEC"; labels 22 pipeline:dev
 both "$DESIGNER" "a spec with no design is designed before its threat model"

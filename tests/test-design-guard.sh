@@ -102,6 +102,10 @@ PROVIDER_UNDER_TEST=file cfg owner
 nx 22
 assert_eq "1:stop reason=config-invalid detail=unsupported-provider:design.approval" "$RC:$OUT" "AC69 owner on the file provider, which has no comments or labels, stops with a reason"
 cfg
+mv "$GS/pipeline-design.py" "$SANDBOX/away.py"
+nx 22
+assert_eq "1:stop reason=scripts-missing" "$RC:$OUT" "AC69 an install without the gate's own script stops, it does not go on without the gate"
+mv "$SANDBOX/away.py" "$GS/pipeline-design.py"
 
 # ── AC70: what a waiting issue costs ─────────────────────────────────────────
 rm -f "$FH/events.22.json"   # the cases above filled more than one page

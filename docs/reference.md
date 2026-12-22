@@ -124,7 +124,7 @@ Setup:
 ```
 
 1. List who may approve in `design.approvers` (the login on GitHub and GitLab, the account name, usually an email address, on Azure DevOps).
-2. Give Talos an account of its own (`vcs.token_command`). An approver who shares Talos's account cannot approve; see [How an approval is authenticated](#how-an-approval-is-authenticated).
+2. Give Talos an account of its own (`vcs.token_command`). An approver who shares Talos's account cannot approve; see [How an approval is authenticated](#how-an-approval-is-authenticated). A GitHub App cannot look up its own login, so also list it (`<app>[bot]`) in `markers.trusted_authors`.
 3. When a design is ready Talos adds `design:review` and one comment. Add `design:approved` to build it, or `design:changes` and a comment that says what to change.
 
 To switch the gate off set `design.approval` to `none`: the next pass goes on as if the labels were not there. Both keys may be set in any config layer, and a value in the user file (`projects.<owner/repo>.design`) overrides the repo's `talos.pipeline.json`. An empty string or any value but the two stops `next` with `config-invalid detail=invalid-value:design.approval`; `owner` with the `file` provider, which has no labels or comments, stops it with `config-invalid detail=unsupported-provider:design.approval`.
