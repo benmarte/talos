@@ -951,6 +951,11 @@
 #         scratch-unavailable config-unreadable (exit 2 for usage; else 1)
 set -u
 
+# Only the prompt-rendering process and its evidence reader receive the
+# per-run cache key. Do not forward it to a provider, hook, or runner.
+unset _talos_change_key
+_talos_change_key="${TALOS_CHANGE_KEY:-}"
+unset TALOS_CHANGE_KEY
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)" || exit 1
 
 # The canonical run-state resolvers (#517): _talos_state_dir (the out-of-tree
@@ -6166,6 +6171,13 @@ def paths_of(section):
     return found
 cap = os.environ.get("TALOS_PROMPT_CHANGE_MAX_BYTES", "")
 cap = int(cap) if re.fullmatch("[0-9]+", cap) and int(cap) > 0 else 60000
+if not paths_path:
+    size = os.stat(diff_path).st_size
+    spec_size = os.stat(spec_path).st_size if spec_path else 0
+    if (not size and len(sys.argv) < 6) or (spec_path and not spec_size):
+        stop("fetch-failed")
+    if size + spec_size > cap:
+        stop("too-large")
 diff = read(diff_path)
 spec = read(spec_path) if spec_path else None
 if paths_path:
@@ -6204,8 +6216,16 @@ stop("ok")
 _talos_prompt_change() {
   local _role="$1" _n="$2" _pr="$3" _paths="$4" _d="$_CFG_CACHE_DIR" _spec="" _rc
   _CHANGE=fetch-failed
-  _vcs diff-pr "$_pr" > "$_d/change.diff" 2> "$_d/err"
-  _rc=$?
+  _rc=2
+  if [ -n "${TALOS_RESULT_CONTEXT:-}" ] && [ -n "$_talos_change_key" ]; then
+    TALOS_CHANGE_KEY="$_talos_change_key" python3 -I "$SCRIPT_DIR/change_evidence.py" \
+      "$_pr" "$(cfg vcs.review)" "$(cfg vcs.provider)" "$(cfg vcs.repo)" "$_paths" "$_d/change.diff" 2>"$_d/err"
+    _rc=$?
+  fi
+  if [ "$_rc" -eq 2 ]; then
+    _vcs diff-pr "$_pr" > "$_d/change.diff" 2> "$_d/err"
+    _rc=$?
+  fi
   _talos_relay diff-pr "$(cat "$_d/err")"
   [ "$_rc" -eq 0 ] || return 0
   if [ "$_role" != docs ]; then
@@ -9971,8 +9991,13 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     [ -z "$_sig" ] || exit "$_sig"
   fi
   _talos_run_base_config
-  if [ -n "$(cfg vcs.source)$(cfg vcs.tracker)$(cfg vcs.review)$(cfg vcs.ci)" ]; then
-    _vcs capabilities >/dev/null || _talos_stop config-invalid
+  case "$(cfg vcs.source):$(cfg vcs.tracker):$(cfg vcs.review):$(cfg vcs.ci)" in
+    git::: | :::) ;;
+    *) _vcs capabilities >/dev/null || _talos_stop config-invalid ;;
+  esac
+  _talos_change_key=""
+  if [ "${TALOS_STAGE_RESULTS:-}" = 1 ]; then
+    _talos_change_key="$(python3 -I -c 'import secrets; print(secrets.token_hex(32))')" || _talos_stop scratch-unavailable
   fi
   # #517: self-ignore the deliberately in-tree .talos/ files (per-worktree
   # .talos/env, providers.json) via info/exclude before
@@ -10685,7 +10710,8 @@ _talos_run_dispatch() {
     _pargs+=(--worktree "$_cwd")
   fi
   [ "$_RUN_DRAFT" -eq 1 ] && _pargs+=(--draft)
-  _f="$(bash "$SCRIPT_DIR"/talos.sh "${_pargs[@]}" 2>"$_CFG_CACHE_DIR/err" | sed -n 's/^prompt_file=//p')"
+  _f="$(TALOS_CHANGE_KEY="${TALOS_RESULT_CONTEXT:+$_talos_change_key}" TALOS_CHANGE_CACHE="$_CFG_CACHE_DIR/change-cache" \
+        bash "$SCRIPT_DIR"/talos.sh "${_pargs[@]}" 2>"$_CFG_CACHE_DIR/err" | sed -n 's/^prompt_file=//p')"
   _rc=$?
   # The prompt carries the paths (or the delta), so the file is spent either way.
   [ -z "$_dpf" ] || rm -f "$_dpf"

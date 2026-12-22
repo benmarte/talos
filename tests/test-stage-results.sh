@@ -23,6 +23,7 @@ fixture() {
   printf '%s' "$2" > "$STUB_DIR/answer"
   cat > "$STUB_DIR/hook.$1.1" <<'HOOK'
 [ "${TALOS_RESULT_READONLY:-}" = 1 ] || exit 8
+[ -z "${TALOS_CHANGE_KEY:-}" ] || exit 9
 cp "$d/agent.stdin" "$d/request"
 printf '{"version":1,"role":"%s","dispatch":"%s","head":"%s","verdict":"%s","summary":"checked the parser","evidence":["src/app:2 AC1 observed the expected status"]}\n' "$role" "$TALOS_DISPATCH_ID" "$TALOS_DISPATCH_SHA" "$(cat "$d/answer")"
 HOOK

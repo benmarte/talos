@@ -153,10 +153,10 @@ parity "create-issue" create-issue "feat: x" "$SANDBOX/body.md" --label pipeline
 assert_contains "$(req_of)" '"labels": ["pipeline:ready"]' "create-issue: labels in the payload"
 
 # ── pull requests: reads ──────────────────────────────────────────────────────
-Q="$(printf '%s\n' "$PR9")"
+Q="$(printf '%s\n' "$PR9" | sed 's/\"base\":{\"ref\"/\"base\":{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ref\"/')"
 parity "view-pr" view-pr 9
-json_is "view-pr: number, title, headRefName, labels, url, body" \
-  '{"number":9,"title":"fix: x","headRefName":"fix/issue-42-guard","labels":[{"name":"pipeline:review"}],"url":"https://github.com/acme/widget/pull/9","body":"Closes #42"}'
+json_is "view-pr: include the exact source and target revisions and repository" \
+  '{"number":9,"title":"fix: x","headRefName":"fix/issue-42-guard","headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"main","baseRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRepo":"acme/widget","labels":[{"name":"pipeline:review"}],"url":"https://github.com/acme/widget/pull/9","body":"Closes #42"}'
 
 Q="$(printf '%s\n' '[{"number":9}]' "$PR9")"
 parity "view-pr by branch" view-pr fix/issue-42-guard

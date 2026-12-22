@@ -7646,8 +7646,11 @@ print(count)
       printf '%s' "$_vp_pr" | python3 -I -c "
 import json, sys
 d = json.load(sys.stdin)
+head, base = d.get('head') or {}, d.get('base') or {}
 print(json.dumps({'number': d.get('number'), 'title': d.get('title', ''),
-                  'headRefName': (d.get('head') or {}).get('ref', ''),
+                  'headRefName': head.get('ref', ''), 'headRefOid': head.get('sha', ''),
+                  'baseRefName': base.get('ref', ''), 'baseRefOid': base.get('sha', ''),
+                  'baseRepo': (base.get('repo') or {}).get('full_name', ''),
                   'labels': [{'name': l['name']} for l in d.get('labels', [])],
                   'url': d.get('html_url', ''), 'body': d.get('body') or ''}))
 "
