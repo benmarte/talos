@@ -16,10 +16,12 @@
 #       hostname to it, write ~/.cloudflared/config.yml (an earlier one kept as
 #       config.yml.bak-<UTC stamp>), set dashboard.remote (port default 7411)
 #       and, when unset, dashboard.port (7410) in the user file.
-#   verify    one `verify <public|remote-jwt|remote-write|ingress> ok|FAIL
-#             <reason>` line per check; exit 1 on any FAIL. remote-write passes
-#             on any non-2xx answer: the remote socket checks the Access JWT
-#             before the method and path, so an unauthenticated POST is 403.
+#   verify    one `verify <public|remote-jwt|remote-write|ingress|connected>
+#             ok|FAIL <reason>` line per check; exit 1 on any FAIL. remote-write
+#             passes on any non-2xx answer: the remote socket checks the Access
+#             JWT before the method and path, so an unauthenticated POST is 403.
+#             connected asks Cloudflare for the tunnel's connections: the edge
+#             serves the Access login whether or not the tunnel is up.
 #   remove    drop the hostname's rule from config.yml (with a backup) and
 #             dashboard.remote from the user file, delete the tunnel setup
 #             created, print what is left to delete by hand.
@@ -43,7 +45,7 @@ _usage() {
 # _py <mode> [args...]: the Python half (stdlib, the settings modules).
 _py() {
   python3 -I - "$SCRIPT_DIR" "$@" <<'TALOS_tunnelPyK3x9Lm2QvRw'
-import json, os, re, subprocess, sys
+import json, os, re, shlex, subprocess, sys
 sys.dont_write_bytecode = True  # no __pycache__ in the install
 sys.path.insert(0, sys.argv[1])
 import talos_settings_save as save
@@ -162,6 +164,29 @@ def main():
         for t in tunnels:
             if isinstance(t, dict) and t.get("name") == args[0] and t.get("id"):
                 print(t["id"])
+    elif mode == "connected":
+        found = re.search(r"^tunnel:[ \t]*([^#\n]*)", read(args[0]), re.M)
+        tunnel = found.group(1).strip().strip("'\"") if found else ""
+        if not tunnel:
+            print("no-tunnel")
+            return 0
+        try:
+            done = subprocess.run(["cloudflared", "tunnel", "info", "--output", "json", tunnel],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=30)
+            info = json.loads(done.stdout.decode("utf-8")) if done.returncode == 0 else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            info = None
+        conns = (info.get("conns") or []) if isinstance(info, dict) else None
+        print("unreadable" if not isinstance(conns, list) else "ok" if conns else "not-connected")
+    elif mode == "launchd":
+        # `cloudflared service install` leaves only the binary in ProgramArguments
+        plist = "~/Library/LaunchAgents/com.cloudflare.cloudflared.plist"
+        argv = json.dumps([args[0], "tunnel", "--no-autoupdate", "run"])
+        print("  cloudflared service install\n"
+              "  plutil -replace ProgramArguments -json %s %s\n"
+              "  launchctl bootout gui/%d/com.cloudflare.cloudflared\n"
+              "  launchctl bootstrap gui/%d %s" % (shlex.quote(argv), plist, os.getuid(), os.getuid(), plist))
     elif mode == "config":
         path, tid, name, host, port, team, aud = args
         creds = os.path.join(os.path.dirname(path), tid + ".json")
@@ -230,7 +255,7 @@ _backup() {
 }
 
 _setup() {
-  local _host="" _team="" _aud="" _port=7411 _emails="" _ne=0 _name _id
+  local _host="" _team="" _aud="" _port=7411 _emails="" _ne=0 _name _id _bin
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --team) [ "$#" -ge 2 ] || _usage; _team="$2"; shift 2 ;;
@@ -280,7 +305,13 @@ _setup() {
   _py set "$USER_FILE" "$_host" "$_port" "$_team" "$_aud" $_emails || exit 1
   _say "wrote $CFG (tunnel $_name, $_host to 127.0.0.1:$_port behind Access) and dashboard.remote in $USER_FILE"
   printf 'Next, run these yourself (Talos never runs sudo):\n'
-  printf '  sudo cloudflared service install    (Linux; on macOS: cloudflared service install)\n'
+  if [ "$(uname -s)" = Darwin ]; then
+    _bin="$(command -v cloudflared)"
+    case "$_bin" in /*) ;; *) _bin="$PWD/$_bin" ;; esac
+    _py launchd "$_bin" || exit 1
+  else
+    printf '  sudo cloudflared service install\n'
+  fi
   printf '  talos.sh ui --stop, then talos.sh ui (or restart its service) so the dashboard opens port %s\n' "$_port"
   printf '  talos.sh tunnel verify\n'
 }
@@ -331,6 +362,10 @@ _verify() {
   _line="$(_py ingress "$CFG" "${_host:-none}" "$_port" "$_team" "$_aud")" || _line=unreadable
   [ "$_line" = ok ] || _line="FAIL $_line"
   printf 'verify ingress %s\n' "$_line"; [ "$_line" = ok ] || _rc=1
+  # connected: at least one connection from this tunnel to Cloudflare.
+  _line="$(_py connected "$CFG")" || _line=unreadable
+  [ "$_line" = ok ] || _line="FAIL $_line"
+  printf 'verify connected %s\n' "$_line"; [ "$_line" = ok ] || _rc=1
   return "$_rc"
 }
 
