@@ -14905,7 +14905,7 @@ if [ "$VERB" = "design-labels" ]; then
         fi ;;
       gitlab)
         if ! _dl_err="$(glab label create --name "$_dl_name" --color "#$_dl_color" --description "$_dl_desc" ${REPO:+-R "$REPO"} 2>&1 >/dev/null)" \
-            && ! grep -qiE 'already (exists|been taken)|409' <<<"$_dl_err"; then
+            && ! grep -qiE 'already (exists|been taken)|(:|HTTP) 409([^0-9]|$)' <<<"$_dl_err"; then
           echo "pipeline-vcs: design-labels: could not create the label $_dl_name" >&2
           _dl_rc=1
         fi ;;

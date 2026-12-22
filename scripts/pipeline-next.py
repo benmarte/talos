@@ -1507,7 +1507,9 @@ def design_section_fault(section, whole_spec=False):
     if whole_spec:
         if not DESIGN_RE.search(section):
             return ''
-        while len(blocks) > 1 and blocks[0][0] != 'design':
+        if not any(kind == 'design' for kind, _ in blocks):
+            return 'a `## Design` line only inside a code fence or raw HTML, where it is no heading (reword that line)'
+        while blocks[0][0] != 'design':
             blocks = blocks[1:]
         section = '\n'.join(ln for _, lines in blocks for ln in lines)
         blocks = [['other', []]] + blocks

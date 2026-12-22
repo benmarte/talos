@@ -10307,7 +10307,9 @@ for ent in data.values():
         # names the one `next` did, the lowest (#1660).
         case "$_first:$_act" in
           "action=wait reason=design-review "*":action=wait reason=design-review "* | \
-          "action=wait reason="*" pr="*":action=wait reason=design-review "*) _act="$_first" ;;
+          "action=wait reason="*" pr="*":action=wait reason=design-review "* | \
+          "action=wait reason=ci:action=wait reason=design-review "* | \
+          "action=wait reason=blocked:action=wait reason=design-review "*) _act="$_first" ;;
         esac
         case "$_act" in
           "action=wait reason="*)
