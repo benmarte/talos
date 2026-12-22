@@ -821,11 +821,13 @@
 #         whole command, the passes after a merge included (default 20; a long
 #         drain passes a larger number). The count crosses the exec in
 #         TALOS_RUN_PASSES=<pid>:<passes>, honoured only by the process it names.
-#         `run --stop` (no other argument) writes `run.stop` in the run-state
-#         directory (`<git common dir>/talos/`) and prints `stop=requested`; a run
-#         reads it at the top of every pass, before `next`, deletes it and ends
-#         with `stop reason=stop-requested` (exit 0), so the stage that was running
-#         finishes first. A run started fresh deletes a leftover request.
+#         `run --stop` (no other argument) writes one request holding its time to
+#         `run.stop` in the run-state directory (`<git common dir>/talos/`) and
+#         prints `stop=requested`. Every run of the clone that started before it
+#         reads it at its next check (the top of a pass, before `next`; a CI,
+#         queue or wait-retry wait) and ends with `stop reason=stop-requested`
+#         (exit 0), so the stage that was running finishes first. A run started
+#         later ignores it, and no run deletes it (#1696).
 #         `run --lane auto|<dir>` (#1217) first claims a lane home: `auto` takes
 #         the first free directory (sorted path) marked `.talos-lane-home` under
 #         `run.lanes_dir` (default: the parent of the repo top-level), plus the
@@ -1333,16 +1335,20 @@ _talos_help_text() {
                                      --max-iterations, default 20; a long drain
                                      passes a larger number). With --issue it ends
                                      after that issue's merge
-  run --stop                         ask a running `run` to stop after the stage
-                                     it is on, or within one poll of a CI or merge-
-                                     queue wait (#1134): stop=requested; that run
-                                     ends with stop reason=stop-requested
+  run --stop                         ask every live `run` of this clone to stop
+                                     after its stage, or within one poll of a CI or
+                                     merge-queue wait (#1134): stop=requested; each
+                                     ends with stop reason=stop-requested, and a
+                                     run started later ignores the request
   run --stop --now                   end this checkout's run at once (#1134): TERM,
                                      then KILL after TALOS_STOP_GRACE_S (10), to the
                                      run's process group only; leases released,
                                      run_end reason=aborted logged, files left as
-                                     they are: stop=aborted, stop=none (no live run)
-                                     or stop reason=not-this-repo (nothing signalled)
+                                     they are: stop=aborted or stop
+                                     reason=not-this-repo (nothing signalled). With
+                                     no run of this checkout's own: one `live
+                                     pid=<p> path=<dir>` line per live run, or
+                                     stop=none (exit 1)
   lease prune                        the maintenance verb for the lease ledger:
                                      removes every line no reader counts as a
                                      lease (expired, a dead holder past the
@@ -3195,8 +3201,10 @@ _talos_qlock_release() {
 _talos_queue_stop_check() {
   local _f
   _f="$(_talos_run_stop_file 2>/dev/null)" || return 0
-  [ ! -e "$_f" ] || _talos_queue_end wait stop-requested
+  ! _talos_stop_pending "$_f" "$_QR_SINCE" || _talos_queue_end wait stop-requested
 }
+# The pass's start (#1696): the run's when `run` called it, else its own.
+_QR_SINCE=0
 
 _talos_queue_exit_hook() { _talos_queue_wt_drop; _talos_queue_drop; _talos_queue_specs_drop; _talos_qlock_release; }
 
@@ -4328,6 +4336,7 @@ _talos_queue_run() {
                        pipeline-mergebase.sh pipeline-lock.sh pipeline-contract.sh pipeline-draft-check.sh
   . "$SCRIPT_DIR/pipeline-contract.sh"
   _TALOS_RL_MODE=queue
+  _QR_SINCE="${TALOS_STOP_SINCE:-$(_talos_now_ns)}"
   _talos_queue_mode
   [ "$_QM" = talos ] || _talos_verdict off
   # merge.queue_ci (#1081), once, before anything is cut: AC6's flow (pr) calls neither verb.
@@ -9327,6 +9336,16 @@ _talos_run_stop_file() {
   printf '%s/run.stop' "$_d"
 }
 
+# The stop request holds its time, in ns (#1696). A run obeys one written after
+# it started and no run deletes it, so one request reaches every live run.
+_talos_now_ns() { python3 -I -c 'import time; print(time.time_ns())'; }
+_talos_stop_pending() {  # <file> <since-ns>: 0 the request is newer
+  local _t=""
+  [ -n "$1" ] && [ -f "$1" ] || return 1
+  read -r _t 2>/dev/null < "$1" || :
+  _talos_isnum "$_t" && [ "$_t" -gt "$2" ]
+}
+
 # _talos_run_pidfile <write|clear|path> (#1134, from #1139): this checkout's run,
 # <state dir>/runs/<key>.pid holding "<pid> <pgid>", <key> the first 12 hex of the
 # sha1 of the worktree's top-level path (as the lane record). Written once the run
@@ -9721,6 +9740,7 @@ _talos_run_next() {
 # 1) and a `run --stop` request ends the run within one tick.
 _RUN_WR_N=0
 _RUN_WR_PREV=0   # the count before this pass's `next` answer reset it (#1491)
+_RUN_SINCE=0     # the run's start, ns: an older stop request is not for it (#1696)
 _talos_run_wait_retry() {
   local _r _s _t=0 _k=1 _scale="${TALOS_RETRY_SLEEP_SCALE:-1}"
   _r="$(sed -n 's/^action=wait reason=\([a-z0-9-]*\).*/\1/p' <<<"$1")"
@@ -9736,8 +9756,7 @@ _talos_run_wait_retry() {
   [[ "$_scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _scale=1
   echo "wait-retry sleep=$_s reason=${_r:-unknown} attempt=$_RUN_WR_N" >&2
   while [ "$_t" -lt "$_s" ]; do
-    if [ -n "$_stopf" ] && [ -e "$_stopf" ]; then
-      rm -f "$_stopf"
+    if _talos_stop_pending "$_stopf" "$_RUN_SINCE"; then
       _talos_emit stop "reason=stop-requested"
       _talos_end
     fi
@@ -9775,25 +9794,24 @@ _talos_proc_cwd() {
 }
 
 # _talos_run_stop_now (#1134, from #1139): `run --stop --now`, a scoped hard stop of
-# this checkout's run. It signals only a live `talos.sh run` whose checkout has this
-# repo's git common dir (else `stop reason=not-this-repo`, nothing signalled): TERM
-# to the run's process group, KILL after TALOS_STOP_GRACE_S (default 10) seconds,
-# the run alone when it does not lead its group. The checkout's files are left as
-# they are; the run's leases are released, `run_end reason=aborted` is logged, and
-# `stop=aborted` printed. No live run: `stop=none`. Never `pkill`.
+# this checkout's run. It signals only the run its pid file names (_talos_run_of):
+# TERM to the run's process group, KILL after TALOS_STOP_GRACE_S (default 10)
+# seconds, the run alone when it does not lead its group. The checkout's files are
+# left as they are; the run's leases are released, `run_end reason=aborted` is
+# logged, and `stop=aborted` printed. A checkout with no run of its own signals
+# nothing and lists the live ones (_talos_run_live); with none, a pid file naming
+# some other run is `stop reason=not-this-repo`. Never `pkill`.
 _talos_run_stop_now() {
-  local _f _pid _pgid _cmd _cwd _ours _theirs _grace _t _issue="" _lane
+  local _f _pid="" _pgid="" _grace _t _issue="" _lane
   _f="$(_talos_run_pidfile path)" || _talos_stop scratch-unavailable
-  read -r _pid _pgid < "$_f" 2>/dev/null || { printf 'stop=none\n'; return 0; }
-  _talos_isnum "${_pid:-}" && kill -0 "$_pid" 2>/dev/null || { rm -f "$_f"; printf 'stop=none\n'; return 0; }
-  _cmd="$(ps -o command= -p "$_pid" 2>/dev/null)"
-  _cwd="$(_talos_proc_cwd "$_pid")"
-  _ours="$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo .git)" 2>/dev/null && pwd -P)"
-  _theirs="$( { [ -n "$_cwd" ] && cd "$_cwd" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P; } || true)"
-  case "$_cmd" in *talos.sh*" run"*) ;; *) _theirs="" ;; esac
-  if [ -z "$_ours" ] || [ "$_theirs" != "$_ours" ]; then
-    printf 'stop reason=not-this-repo pid=%s\n' "$_pid"
-    return 0
+  [ ! -f "$_f" ] || read -r _pid _pgid 2>/dev/null < "$_f" || :
+  if ! _talos_run_of "$_pid" "$_f"; then
+    # A pid that is dead or no run at all leaves a stale file; a run's is kept.
+    _talos_run_alive "$_pid" || { rm -f "$_f"; _pid=""; }
+    ! _talos_run_live "${_f%/*}" || return 0
+    [ -z "$_pid" ] || { printf 'stop reason=not-this-repo pid=%s\n' "$_pid"; return 0; }
+    printf 'stop=none\n'
+    return 1
   fi
   _grace="${TALOS_STOP_GRACE_S:-10}"
   _talos_isnum "$_grace" || _grace=10
@@ -9822,6 +9840,36 @@ _talos_run_stop_now() {
   printf 'stop=aborted pid=%s\n' "$_pid"
 }
 
+# A live `talos.sh run`: a reused pid is not one.
+_talos_run_alive() {
+  _talos_isnum "$1" && kill -0 "$1" 2>/dev/null || return 1
+  case "$(ps -o command= -p "$1" 2>/dev/null)" in *talos*.sh*" run"*) return 0 ;; esac
+  return 1
+}
+
+# _talos_run_of <pid> <pidfile> (#1696): 0 the pid is a live run of the checkout
+# that pid file belongs to, so of this clone: its working directory keys to it.
+_talos_run_of() {
+  local _cwd
+  _talos_run_alive "$1" || return 1
+  _cwd="$(_talos_proc_cwd "$1")"
+  [ -n "$_cwd" ] && [ "$(cd "$_cwd" 2>/dev/null && _talos_run_pidfile path)" = "$2" ]
+}
+
+# _talos_run_live <runs dir> (#1696): one `live pid=<pid> path=<checkout>` line
+# per live run of the clone; rc 1 when there is none.
+_talos_run_live() {
+  local _f _pid _n=0
+  for _f in "$1"/*.pid; do
+    _pid=""
+    [ ! -f "$_f" ] || read -r _pid _ 2>/dev/null < "$_f" || :
+    _talos_run_of "$_pid" "$_f" || continue
+    printf 'live pid=%s path=%s\n' "$_pid" "$(_talos_proc_cwd "$_pid" | tr -d '[:cntrl:]')"
+    _n=1
+  done
+  [ "$_n" -eq 1 ]
+}
+
 # _talos_run_continue <max> <passes> (#601): the pass after a merge runs in a new
 # image of this script. When Talos works on itself the merge just changed the
 # scripts on disk, and the functions loaded here are the old ones; the exec
@@ -9845,6 +9893,7 @@ _talos_run_continue() {
   _talos_run_exit_hooks
   trap - EXIT
   TALOS_RUN_PASSES="$$:$2"; export TALOS_RUN_PASSES
+  TALOS_RUN_SINCE="$$:$_RUN_SINCE"; export TALOS_RUN_SINCE
   [ -z "${_TALOS_LANE_DIR:-}" ] || { TALOS_RUN_LANE_DIR="$$:$_TALOS_LANE_DIR"; export TALOS_RUN_LANE_DIR; }
   [ "${_RUN_ON_WAIT:-}" != retry ] || { TALOS_RUN_ON_WAIT="$$:retry"; export TALOS_RUN_ON_WAIT; }
   exec bash "$SCRIPT_DIR/talos.sh" run --max-iterations "$1" ${3:+--issue "$3"}
@@ -9947,10 +9996,12 @@ _talos_run_loop() {
     . "$SCRIPT_DIR/pipeline-token.sh" && _talos_token_forget
     case "$#:${2:-}" in
       1:) ;;
-      2:--now) _talos_run_stop_now; return 0 ;;
+      2:--now) _talos_run_stop_now; return $? ;;
       *) _talos_stop usage 2 ;;
     esac
-    _stopf="$(_talos_run_stop_file)" && : > "$_stopf" || _talos_stop scratch-unavailable
+    # Written beside and renamed: a run never reads half a request.
+    _stopf="$(_talos_run_stop_file)" && _talos_now_ns > "$_stopf.$$" && mv "$_stopf.$$" "$_stopf" \
+      || _talos_stop scratch-unavailable
     printf 'stop=requested\n'
     return 0
   fi
@@ -9992,6 +10043,9 @@ _talos_run_loop() {
   local _cip_prs=""
   case "${TALOS_RUN_CIP:-}" in "$$:"*) _cip_prs="${TALOS_RUN_CIP#*:}" ;; esac
   unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT TALOS_RUN_WR_N TALOS_RUN_CIP
+  # #1696: the run's start, kept across the exec after a merge.
+  case "${TALOS_RUN_SINCE:-}" in "$$:"*) _RUN_SINCE="${TALOS_RUN_SINCE#*:}" ;; *) _RUN_SINCE="" ;; esac
+  unset TALOS_RUN_SINCE
   # #1134 (from #1139): each run is the leader of its own process group, so
   # `run --stop --now` signals this run's driver and its stage children (claude,
   # pi and theirs) and nothing else on the host. setpgid, not setsid: the run
@@ -10009,6 +10063,7 @@ except OSError:
 os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]+"${_argv[@]}"}
   fi
   unset TALOS_RUN_PGROUP_DONE
+  _talos_isnum "$_RUN_SINCE" || _RUN_SINCE="$(_talos_now_ns)"
   # #1217: `--lane auto|<dir>` claims a lane home before anything else runs, and
   # the run works there. The claim names this pid, which the exec after a merge
   # keeps, so the new image adopts its own claim. No free home ends the run on a
@@ -10029,10 +10084,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     fi
     cd "$_TALOS_LANE_DIR" || exit 1
   fi
-  # A stop request left over from before this run is not for it; the pass after
-  # a merge's exec is the same run and keeps it.
   _stopf="$(_talos_run_stop_file 2>/dev/null)" || _stopf=""
-  [ "$_fresh" -eq 0 ] || [ -z "$_stopf" ] || rm -f "$_stopf"
   # #1219: an inherited PIPELINE_CONFIG equal to an inherited TALOS_RUN_BASE_CONFIG
   # is this run's own base copy from before the exec after a merge (its scratch
   # is gone), not an operator pointer: the base is read again below.
@@ -10200,8 +10252,7 @@ for ent in data.values():
     # A stop request (`run --stop`, #601) is honoured at the top of a pass, before
     # `next` reads the state or takes a lease: the stage that was running when
     # it was written has finished, its `done` included.
-    if [ -n "$_stopf" ] && [ -e "$_stopf" ]; then
-      rm -f "$_stopf"
+    if _talos_stop_pending "$_stopf" "$_RUN_SINCE"; then
       _talos_emit stop "reason=stop-requested"
       _talos_end
     fi
@@ -10380,11 +10431,10 @@ for ent in data.values():
             # of the answer. A PR queued under merge.queue: talos (#930) gets
             # one batch-runner pass first, and its answer is the stop line.
             if [ "${_r%%$'\n'*}" = "verdict=wait" ] && grep -qx 'reason=queued' <<<"$_r"; then
-              _r="$(bash "$SCRIPT_DIR"/talos.sh queue run < /dev/null)"
+              _r="$(TALOS_STOP_SINCE="$_RUN_SINCE" bash "$SCRIPT_DIR"/talos.sh queue run < /dev/null)"
               # #1134: the pass stopped at a `run --stop` request inside its candidate
-              # wait; the run takes the request and ends as at the top of a pass.
+              # wait; the run ends on it as at the top of a pass.
               if grep -qx 'reason=stop-requested' <<<"$_r"; then
-                [ -z "$_stopf" ] || rm -f "$_stopf"
                 _talos_emit stop "reason=stop-requested"
                 _talos_end
               fi
@@ -12143,11 +12193,10 @@ _talos_run_ci_wait_now() {
   # appears; the run then ends `stop reason=stop-requested`, the lease released.
   local _sf
   _sf="$(_talos_run_stop_file 2>/dev/null)" || _sf=""
-  export TALOS_STOP_FILE="$_sf"
+  export TALOS_STOP_FILE="$_sf" TALOS_STOP_SINCE="$_RUN_SINCE"
   _talos_cap _vcs pr-checks-required "$_pr" ${_args[@]+"${_args[@]}"}
-  unset TALOS_STOP_FILE
-  if [ "$_RC" -eq 2 ] && [ -n "$_sf" ] && [ -e "$_sf" ]; then
-    rm -f "$_sf"
+  unset TALOS_STOP_FILE TALOS_STOP_SINCE
+  if [ "$_RC" -eq 2 ] && _talos_stop_pending "$_sf" "$_RUN_SINCE"; then
     _talos_lease_release "$_n"
     _talos_emit stop "reason=stop-requested"
     _talos_end
