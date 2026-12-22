@@ -143,6 +143,7 @@ q_reset; three db/migrations/001.sql
 q_cfg talos ', "queue_batch": 3'
 qr
 assert_eq "11,12,13" "$(cand_prs)" "AC4 no solo keys: three queued PRs share one candidate"
-assert_eq "0|" "$(jc '^vcs (pr-files|view-pr) ')|$(solos)" "AC4 no solo key: no extra provider read, no solo= line"
+# view-pr is read for the holding labels (#1694), so only the files read counts.
+assert_eq "0|" "$(jc '^vcs pr-files ')|$(solos)" "AC4 no solo key: no changed-files read, no solo= line"
 
 finish

@@ -206,8 +206,9 @@ verbs:
   queue list                         the merge queue (merge.queue: talos): one
                                      `queued pr=<n> head=<sha> eligible=<ts>`
                                      line per queued PR at its current head,
-                                     oldest first; a failed read or a corrupt
-                                     marker is `stop reason=queue-state-unverified`
+                                     oldest first; `skipped pr=<n>
+                                     reason=marker-unreadable` for one left out; a
+                                     failed read is `stop reason=queue-state-unverified`
   queue status                       one `position=<n> pr=<n>
                                      state=<queued|building> candidate=<branch|->`
                                      line per queued PR, in queue order

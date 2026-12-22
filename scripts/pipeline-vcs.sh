@@ -8873,13 +8873,13 @@ json.dump([{"number": m.get("iid"),
             "body": m.get("description") or ""} for m in mrs], sys.stdout)
 '
   }
-  # `_gl_normalise <issues|issue|prs>` (#735): raw `glab ... --output json` on
+  # `_gl_normalise <issues|issue|prs|mr>` (#735): raw `glab ... --output json` on
   # stdin -> the same JSON with the keys pipeline-next.py reads added next to
   # the raw ones (which stay): number (from iid), title, state, body (from
   # description), labels[{name}] (glab prints plain strings); for MRs also
   # headRefName, baseRefName, isDraft and isCrossRepository (false only when
   # both project ids are present and equal: pipeline-next.py trusts `is False`).
-  # Output that is not the expected array (issue: object) is an error with
+  # Output that is not the expected array (issue, mr: object) is an error with
   # nothing on stdout.
   _gl_normalise() {
     python3 -I -c '
@@ -8910,14 +8910,14 @@ def pr(m):
 
 try:
     d = json.loads(sys.stdin.read())
-    if kind == "issue":
+    if kind in ("issue", "mr"):
         assert isinstance(d, dict)
-        d = item(d)
+        d = (item if kind == "issue" else pr)(d)
     else:
         assert isinstance(d, list) and all(isinstance(x, dict) for x in d)
         d = [(item if kind == "issues" else pr)(x) for x in d]
 except Exception:
-    sys.exit("pipeline-vcs: glab did not print the expected JSON " + ("object" if kind == "issue" else "array"))
+    sys.exit("pipeline-vcs: glab did not print the expected JSON " + ("object" if kind in ("issue", "mr") else "array"))
 print(json.dumps(d))
 ' "$1"
   }
@@ -9256,7 +9256,15 @@ print(json.dumps(d))
       _vcs_draft_unsupported pr-ci-runs gitlab
       ;;
     view-pr)
-      _run glab mr view "$1" $RARG
+      # JSON with labels[{name}] and headRefName, as on github and azure: the
+      # label readers (gate merge, the merge queue) parse it (#1694).
+      if [ "$DRY_RUN" = "true" ]; then
+        _run glab mr view "$1" --output json $RARG
+        return 0
+      fi
+      local _glvp_out
+      _glvp_out="$(glab mr view "$1" --output json $RARG)" || exit 1
+      printf '%s\n' "$_glvp_out" | _gl_normalise mr || exit 1
       ;;
     pr-state)
       # pr-state <iid> [--labels] (#1681): same contract as github.
@@ -14452,7 +14460,9 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
 # comment names the marker. (#1223) With a third argument `candidate`, an
 # ejected state also prints the 40-hex sha of the one `Failing check: ... on
 # candidate <branch> at <sha>: <url>` line above the first fence (none, or more
-# than one, is 10), as _TALOS_QUEUE_PY's `candidate` reads it.
+# than one, is 10), as _TALOS_QUEUE_PY's `candidate` reads it. A PR that left the
+# queue for a label (#1694, `State: ejected. Reason: held by`) is not ejected: its
+# head never failed, and an approval there is what unblocks it.
 _vcs_pa_login() {
   local _o _rc=0
   _o="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user ${REPO:+--repo "$REPO"} 2>/dev/null)" || _rc=$?
@@ -14485,6 +14495,7 @@ found = None if pick is None else strip_footer(pick["body"]).replace("\r\n", "\n
 above = (found or "").split("\n```")[0].split("\n")
 data = [l.strip() for l in above if l.strip().startswith("queue:")]
 ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"(?: left=[0-9]+)?\Z", data[0])
+ok = ok and not any(l.strip().startswith("State: ejected. Reason: held by ") for l in above)
 if ok and sys.argv[2:] == ["candidate"]:
     cand = re.compile(r"Failing check: .* on candidate \S+ at ([0-9a-f]{40}):(?: \S*)?\Z")
     shas = [m.group(1) for m in (cand.match(l.strip()) for l in above) if m]

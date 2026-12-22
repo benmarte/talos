@@ -190,7 +190,8 @@ position=2 pr=12 state=queued candidate=-" "$RC|$OUT" "AC3 queued PRs, no candid
 assert_eq "0" "$(jc '^vcs upsert-pr-comment ')" "AC3 queue status writes nothing"
 printf '1' > "$STUB_DIR/read-comments.11.rc"
 qs
-assert_eq "1|stop reason=queue-state-unverified" "$RC|$OUT" "AC3 a failed read prints no partial queue"
+assert_eq "0|position=1 pr=12 state=queued candidate=-|skipped pr=11 reason=marker-unreadable" "$RC|$(paste -sd'|' - <<< "$OUT")" \
+  "AC3 a PR whose comments cannot be read is left out and named, the rest listed (#1694)"
 
 # ── AC4 (#1514): a failed end-of-pass reload still resets what was built ─────
 q_reset; q_cfg ', "queue_parallel": 2'; q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; q_pr 13 43 a13.txt
