@@ -705,7 +705,7 @@ To check runs from a phone, put the dashboard behind a [Cloudflare Tunnel](https
 
 ### `talos.sh tunnel`
 
-`talos.sh tunnel` wires a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) to [`dashboard.remote`](#remote-access-dashboardremote) in one command and proves it is locked down in another (#1584). Done by hand it is about a dozen steps, and one wrong step (no `access.required`, no catch-all rule) leaves a dashboard public with no login. Like `map` it dispatches no stage and needs no runner CLI. It calls only `cloudflared` and `curl`, writes only under `~/.cloudflared/` and the user-level file (`<TALOS_HOME>/talos.pipeline.json`), and never runs `sudo`: what needs it is printed for you to run.
+`talos.sh tunnel` wires a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) to [`dashboard.remote`](#remote-access-dashboardremote) in one command and proves it is locked down and connected in another (#1584, #1698). Done by hand it is about a dozen steps, and one wrong step (no `access.required`, no catch-all rule) leaves a dashboard public with no login. Like `map` it dispatches no stage and needs no runner CLI. It calls only `cloudflared` and `curl`, writes only under `~/.cloudflared/` and the user-level file (`<TALOS_HOME>/talos.pipeline.json`), and never runs `sudo`: what needs it is printed for you to run.
 
 - **`talos.sh tunnel setup <hostname> --team <T> --aud <A> --email <E> [--email ...] [--port N]`**
   - Without `cloudflared` on `PATH` it prints the Homebrew and apt install lines and exits 1.
