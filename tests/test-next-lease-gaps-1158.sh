@@ -14,7 +14,7 @@ make_sandbox || exit 1
 use_stubs
 
 export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
-unset TALOS_RUN_PID TALOS_LEASE_PID
+unset TALOS_RUN_PID TALOS_LEASE_PID TALOS_RESOURCE_SLOTS TALOS_RISK_ORDER
 ERR="$SANDBOX/stderr"
 
 GS="$SANDBOX/gs"
@@ -70,7 +70,7 @@ lines_for() {  # $1 = issue: how many ledger lines it has
   grep -c "^issue=$1 " "$LEASE"
 }
 reset() { rm -f "$STUB_DIR"/*.json "$LEASE"; }
-nx() { OUT="$(TALOS_NOW=$NOW bash "$GS/talos.sh" next 2>"$ERR")"; }
+nx() { OUT="$(TALOS_NOW=$NOW bash "$GS/talos.sh" next "$@" 2>"$ERR")"; }
 # The action line alone: a dispatch may carry a `warn` line beside it.
 action() { grep -E '^(action|stop)' <<<"$OUT"; }
 check() { assert_eq_ctx "$1" "$(action)" "$2" "$(cat "$ERR")"; }
@@ -169,5 +169,41 @@ lease 8 900
 lease 9 900
 nx
 check "action=wait reason=human-merge pr=70 issue=7" "AC9 a wait stage is kept at a full cap"
+
+# Resource waits survive the shell action contract and acquire no lease,
+# including named work and PR-side answers that can turn into a fix round.
+reset; cfg 1
+issue 5
+open_state "" 5
+lease 8 900
+nx --issue 5
+check "action=wait reason=cap held=8" "pinning a new issue cannot exceed admission capacity"
+export TALOS_RESOURCE_SLOTS='{"inference":0}'
+reset; cfg 2
+issue 5
+open_state "" 5
+nx
+check "action=wait reason=cap hint=resource:inference" "no fresh issue when inference is unavailable"
+nx --issue 5
+check "action=wait reason=cap hint=resource:inference" "a pin cannot bypass exhausted resources"
+assert_eq "0" "$(lines_for 5)" "neither resource wait took a lease"
+for stage in qa ready merge human-merge; do
+  open_state "$(pr 70 7 "$stage")"
+  nx
+  check "action=wait reason=cap hint=resource:inference" "a $stage PR cannot start work without inference"
+done
+open_state "$(pr 70 7 qa)" 7
+nx --issue 7
+check "action=wait reason=cap hint=resource:inference" "named PR adoption is subject to admission"
+assert_eq "0" "$(lines_for 7)" "no PR wait took a lease"
+open_state "$(pr 70 7 ci)"
+nx
+check "action=wait reason=ci" "existing passive waits are not work"
+TALOS_RESOURCE_SLOTS='{"cpu":false}' nx
+check "stop reason=state-unavailable" "invalid capacity is never treated as unrestricted"
+export TALOS_RESOURCE_SLOTS='{"inference":1}'
+open_state "$(pr 70 7 qa)"
+nx
+check "action=dispatch stage=qa pr=70 issue=7" "with restored capacity the same mandatory QA stage runs"
 
 finish

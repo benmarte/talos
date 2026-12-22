@@ -45,6 +45,15 @@ caller's cwd and environment off sys.path). The callers are thin wrappers:
                 second line.
     issue-side  talos.sh next: the issue-side answer (queue walk, routing,
                 adoption of a queued issue's PR) from a state file plus options.
+                Both sides accept --explain true for scheduling reasons on stderr.
+                TALOS_RESOURCE_SLOTS is an optional nonempty JSON object, e.g.
+                {"provider":2,"inference":1,"cpu":1,"memory":1,"ci":0}.
+                Values are nonnegative integer free issue slots AFTER existing
+                load; omitted resources are unconstrained. Refresh per decision:
+                this is not a reservation or a probe. CI alone need not hold up
+                pre-developer stages of an issue already in flight.
+                TALOS_RISK_ORDER=high-first breaks ready ties using migration
+                paths and --risk-areas matches in expected paths or area labels.
     where       talos.sh state --summary: the three `where` lines.
     sprint-items  pipeline-vcs.sh list-sprint (#1136): the board's ProjectV2
                 items pages (one GraphQL response after another) on stdin,
@@ -92,6 +101,7 @@ pr-side) or a `pipeline-status-file: <why>` line on stderr (collect).
 import datetime
 import fnmatch
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -564,9 +574,56 @@ def action(name, **kw):
     return out
 
 
+def _explain(message):
+    if opts.get('explain') == 'true':
+        print('schedule ' + message, file=sys.stderr)
+
+
+_RESOURCES = ('provider', 'inference', 'cpu', 'memory', 'ci')
+
+
+def _resource_limit():
+    """First exhausted resource, in fixed precedence, for one scheduling decision."""
+    raw = os.environ.get('TALOS_RESOURCE_SLOTS')
+    if raw is None:
+        return None
+
+    def unique(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError
+        return values
+
+    try:
+        slots = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(slots, dict) or not slots or any(
+                k not in _RESOURCES or type(v) is not int or v < 0 for k, v in slots.items()):
+            raise ValueError
+    except (ValueError, RecursionError):
+        _explain('resources=invalid')
+        raise Stop('state-unavailable') from None
+    limit = next((k for k in _RESOURCES if slots.get(k) == 0), None)
+    _explain('resources=' + (limit or 'available'))
+    return limit
+
+
+def _resource_wait(limit):
+    return action('wait', reason='cap', hint='resource:' + limit)
+
+
+def _admit_pr(line, limit):
+    # Even a merge or hand-off can become a developer dispatch on a changed
+    # spec in talos.sh. Do not offer one without capacity for that work.
+    if limit and line.startswith(('action=dispatch ', 'action=merge ', 'action=wait reason=draft ',
+                                  'action=wait reason=human-merge ')):
+        return _resource_wait(limit)
+    return line
+
+
 def cap_wait(leased):
     """The wait of a full issues.max_parallel: `held` names the leased issues
     that fill it, ascending (#1166)."""
+    _explain('lanes=full')
     held = ','.join(str(n) for n in sorted(set(int(x) for x in leased if x.isdigit())))
     return action('wait', reason='cap', **({'held': held} if held else {}))
 
@@ -611,7 +668,7 @@ def answered_action(pr):
     return action('dispatch', stage='developer', pr=pr['n'], issue=pr['issue'])
 
 
-def pick_order(data, inflight, ready, overlapping=()):
+def pick_order(data, inflight, ready, overlapping=(), busy=(), risk=None):
     """The one order of the issue side (#601): priority, then in-flight before
     ready, then the issue number. The priority is the collect's `priority`
     object (0, 1 or 2); an issue it does not list, or lists with anything else,
@@ -620,7 +677,8 @@ def pick_order(data, inflight, ready, overlapping=()):
     so a state without the object still walks the queue as collected. The ready
     issues in `overlapping` (#830) follow the others of their priority. With the
     collect's `sprint.prefer` (#1136) the current sprint's issues come before
-    all others, in this same order among themselves."""
+    all others, in this same order among themselves. A leased ready issue is
+    always a fallback. Only otherwise tied ready issues use the risk signal."""
     sprint = data.get('sprint')
     current = set(sprint.get('current') or []) if isinstance(sprint, dict) and sprint.get('prefer') is True else set()
     prio = data.get('priority')
@@ -632,11 +690,19 @@ def pick_order(data, inflight, ready, overlapping=()):
         p = prio.get(str(n))
         return p if isinstance(p, int) and not isinstance(p, bool) and 0 <= p <= 2 else 3
 
-    def key(n):
-        order = (rank(n), 0, 0, n) if n in flight else (rank(n), 1, n in overlapping, pos[n])
-        return (n not in current,) + order
+    def group(n):
+        return (n not in flight and n in busy, n not in current, rank(n), n not in flight, n in overlapping)
 
-    return sorted(flight | set(ready), key=key)
+    ordered = sorted(flight | set(ready), key=lambda n: (group(n), n if n in flight else pos[n]))
+    if risk is None:
+        yield from ordered
+        return
+    # Don't fetch files for a lower priority if a higher one can start.
+    for _, candidates in itertools.groupby(ordered, key=group):
+        tied = list(candidates)
+        if len(tied) > 1 and tied[0] not in flight:
+            tied.sort(key=risk, reverse=True)
+        yield from tied
 
 
 # ── collect ──────────────────────────────────────────────────────────────────
@@ -1181,7 +1247,11 @@ def pr_side(data, leased='', max_parallel=1):
     """pr_pick as `next` prints it: the action, else the sentinel `issue-side`;
     with every PR passed over, their lowest action on a second line under it."""
     _, act, passed = pr_pick(data, leased, max_parallel, flow())
-    return 'issue-side\n' + act if passed else act
+    limit = _resource_limit()
+    admitted = _admit_pr(act, limit)
+    if limit == 'ci' and admitted != act and data.get('inflight'):
+        passed = True  # A pre-developer resume may still run.
+    return 'issue-side\n' + admitted if passed else admitted
 
 
 # ── expected files and overlap (#830) ────────────────────────────────────────
@@ -1508,6 +1578,10 @@ class Router:
         self.pm_skip = o.get('pm-skip') == 'true'
         # pipeline.risk_areas (#837), one per line; an empty list switches the threat stage off.
         self.risk_areas = [a.strip().lower() for a in o.get('risk-areas', '').split('\n') if a.strip()]
+        self.limit = _resource_limit()
+        self.resume_deferred = False
+        self.high_first = os.environ.get('TALOS_RISK_ORDER') == 'high-first'
+        self.signals = {}  # reuse the overlap walk's file extraction
         self.walking = False
         self.docs = {}  # (n, spec) -> a successful view-issue read, once per walk
         # The walk's state: the pick, the cap and the waits a candidate answered.
@@ -1591,6 +1665,29 @@ class Router:
                 pass  # Area labels can still inform the ordering.
         return files, set(l for l in labels if l.startswith('area:'))
 
+    def risk_signal(self, expected):
+        """A preference only: never a stage condition, approval or waiver."""
+        if expected is None:
+            return 'unknown'
+        files, areas = expected
+        if any(_is_migration(path) for path in files):
+            return 'migration'
+        if self.risk_areas:
+            for path in files:
+                path = path.lower()
+                if any(a in path for a in self.risk_areas):
+                    return 'path'
+            for label in areas:
+                area = label.partition(':')[2].lower()
+                if any(a in area for a in self.risk_areas):
+                    return 'area'
+        return 'none'
+
+    def high_risk(self, n):
+        signal = self.signals.get(n) or self.risk_signal(self.expected_files(n))
+        _explain('issue=%d risk=%s' % (n, signal))
+        return signal not in ('none', 'unknown')
+
     # ── the owner ────────────────────────────────────────────────────────────
 
     def ask_owner(self, n):
@@ -1615,7 +1712,7 @@ class Router:
         waiting = [p for p in self.prs if p.get('issue') == n and p.get('owner')]
         replied = [p for p in waiting if p['n'] in self.answered]
         if replied:
-            self.say_line(answered_action(min(replied, key=lambda p: p['n'])))
+            self.say_line(_admit_pr(answered_action(min(replied, key=lambda p: p['n'])), self.limit))
         if waiting:
             self.say('wait', reason='owner')
 
@@ -1734,6 +1831,13 @@ class Router:
                 continue
             if stage == 'threat' and not self.needs_threat(n):
                 continue
+            if self.limit:
+                # Only CI can be exhausted here, and only on a resume. The
+                # developer may push a branch or open a PR, triggering CI.
+                if stage == 'developer':
+                    self.resume_deferred = True
+                    self.say_line(_resource_wait(self.limit))
+                _explain('issue=%d resume=pre-developer' % n)
             if fix:
                 self.fix_round_gate(n)
             self.say('dispatch', stage=stage, issue=n)
@@ -1782,7 +1886,8 @@ class Router:
         at the PR blocking stage (the stage the collect already computed for it)."""
         mine = sorted((p for p in self.prs if p.get('issue') == n and not p.get('owner')), key=lambda p: p['n'])
         if mine:
-            self.say_line(stage_action(mine[0].get('stage'), mine[0]['n'], n, self.policy))
+            line = stage_action(mine[0].get('stage'), mine[0]['n'], n, self.policy)
+            self.say_line(_admit_pr(line, self.limit))
 
     # ── the named issue ──────────────────────────────────────────────────────
 
@@ -1791,6 +1896,11 @@ class Router:
         self.owner_gate(n)
         if n in self.qset:
             self.adopt(n)
+            if str(n) not in self.leased and self.capacity() <= 0:
+                self.say_line(cap_wait(self.leased))
+        if self.limit and (self.limit != 'ci' or n in self.qset or n in self.pr_issues):
+            self.adopt(n)
+            self.say_line(_resource_wait(self.limit))
         labels, body = self.view_issue(n)
         if self.batched(body):
             self.say('wait', reason='batched')
@@ -1833,8 +1943,11 @@ class Router:
             theirs_files = [e for e in (self.expected_files(m) for m in sorted(busy_now)) if e]
             for n in self.ready:
                 mine = self.expected_files(n)
+                if self.high_first:
+                    self.signals[n] = self.risk_signal(mine)
                 if mine and any(issues_overlap(mine, t) for t in theirs_files):
                     self.overlapping.add(n)
+                    _explain('issue=%d overlap=demoted' % n)
 
     def capacity(self):
         """The cap: max-parallel less the leases other runs hold; read once."""
@@ -1891,23 +2004,30 @@ class Router:
         ready queue alone gives (`finish`)."""
         # The cap and owner wait constrain new work, not an in-flight resume.
         # When nothing can start, don't read bodies and specs just to rank it.
-        ready = self.ready if self.ready and not self.owner_wait and self.capacity() > 0 else ()
+        ready = self.ready if self.ready and not self.owner_wait and self.capacity() > 0 and not self.limit else ()
+        if self.limit and self.limit != 'ci':
+            self.resume_deferred = bool(self.flight - self.busy)
+            return
         if ready:
             self.demote_overlapping()
         self.walking = True
-        order = pick_order(self.data, self.inflight, ready, self.overlapping)
-        for n in sorted(order, key=lambda n: n in self.busy and n not in self.flight):
+        risk = self.high_risk if self.high_first and len(ready) > 1 else None
+        for n in pick_order(self.data, self.inflight, ready, self.overlapping, self.busy, risk):
             self.visit(n)
         self.walking = False
 
     def finish(self):
         idle = 'owner' if self.needs_person else 'none'
+        if self.resume_deferred:
+            self.say_line(_resource_wait(self.limit))
         if self.owner_wait:
             self.say('wait', reason='owner')
         if not self.ready:
             self.say('wait', reason=idle)
         if self.cap is not None and self.cap <= 0:
             self.say_line(cap_wait(self.leased))
+        if self.limit:
+            self.say_line(_resource_wait(self.limit))
         if self.ready_wait:
             self.say_line(self.ready_wait)
         if self.batched_wait:
@@ -1980,7 +2100,7 @@ def where(data):
     print('waiting: ' + ('; '.join(waiting) if waiting else 'nothing'))
     a = dict(w.split('=', 1) for w in act.split()[1:] if '=' in w)
     # The issue untargeted `next` works first (#601): one order over both lists.
-    order = pick_order(data, inflight, [num(n) for n in data.get('queued') or [] if n not in held])
+    first_issue = next(pick_order(data, inflight, [num(n) for n in data.get('queued') or [] if n not in held]), None)
     word = lambda s: s if re.fullmatch(r'[a-z-]{1,20}', s) else '?'
     login = lambda s: s if isinstance(s, str) and re.fullmatch(r'[A-Za-z0-9._@+\[\]-]{1,64}', s) else '?'
     if act.startswith('action=dispatch') and first:
@@ -1989,8 +2109,8 @@ def where(data):
         nxt = 'merge PR #%d (#%d)' % (num(first.get('n')), num(first.get('issue')))
     elif act.startswith('action=wait') and first:
         nxt = 'wait (%s) on PR #%d (#%d)' % (word(a.get('reason', '')), num(first.get('n')), num(first.get('issue')))
-    elif order:
-        nxt = ('continue issue #%d' if order[0] in inflight else 'start issue #%d') % order[0]
+    elif first_issue is not None:
+        nxt = ('continue issue #%d' if first_issue in inflight else 'start issue #%d') % first_issue
     elif held or owners:
         nxt = 'waiting on the owner'
     else:
@@ -2088,6 +2208,8 @@ def main(argv):
         args = argv[2:] if mode in ('pr-side', 'issue-side') else argv[1:]
         opts = opts_from(args)
         if len(args) != 2 * len(opts) or any(not key.startswith('--') for key in args[::2]):
+            return 2
+        if 'explain' in opts and (mode not in ('pr-side', 'issue-side') or opts['explain'] not in ('true', 'false')):
             return 2
         try:
             flow()
