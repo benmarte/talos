@@ -478,9 +478,24 @@ live_run three; _three=$PID
 rn --stop --now
 assert_contains "$OUT" "live pid=$_three path=$LANES_R/$REPO-lane-1" "AC21 run --stop --now names the live lane"
 assert_eq "0||yes" "$RC|$(cat "$ERR")|$(kill -0 "$_three" 2>/dev/null && echo yes)" "AC21 no shell error, and the lane runs on"
+# Left pid files with reused pids: this checkout's now names an unrelated
+# process, another names a second repo's run. Neither is a run of this clone.
+_other="$(mktemp -d "${TMPDIR:-/tmp}/talos-other.XXXXXX")"
+git -C "$_other" init -q
+printf 'while [ -e go ]; do sleep 0.1; done\n' > "$_other/talos.sh"
+: > "$_other/go"
+( cd "$_other" && exec bash "$_other/talos.sh" run ) & _foreign=$!
+sleep 30 & _stranger=$!
+_key="$(printf '%s' "$(git -C "$SANDBOX" rev-parse --show-toplevel)" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])')"
+printf '%s %s\n' "$_stranger" "$_stranger" > "$SANDBOX/.git/talos/runs/$_key.pid"
+printf '%s %s\n' "$_foreign" "$_foreign" > "$SANDBOX/.git/talos/runs/000000000000.pid"
+rn --stop --now
+assert_eq "0|live pid=$_three path=$LANES_R/$REPO-lane-1" "$RC|$OUT" "AC21 a reused pid is neither listed nor in the way"
 rn --stop
 reap "$_three" 15
 rn --stop --now
 assert_eq "1|stop=none|" "$RC|$OUT|$(cat "$ERR")" "AC21 with no live run: stop=none, exit 1"
+rm "${_other:?}/go"; kill "$_stranger"; wait "$_foreign" "$_stranger" 2>/dev/null
+rm -rf "${_other:?}"
 
 finish
