@@ -3,6 +3,9 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+
+## [0.28.0] - 2026-12-22
+- fix(tunnel): on macOS `talos.sh tunnel setup` now prints the commands that leave a working cloudflared service (the bare `cloudflared service install` writes a launch agent that exits and restarts in a loop), and `tunnel verify` and `doctor` get a `connected` check that fails when the tunnel has no connection (#1698).
 - fix(agents): the reviewer, security, adversarial, validator and developer profiles now post the finding before they add `pipeline:blocked`, so a stage stopped between the two leaves no blocked PR or issue without a finding, and the three review profiles say their session cannot run code or tests and mark a claim they only traced `(traced, not executed)` (#1690).
 - refactor(scripts): `install.sh --global` now ships `scripts/lib/` (every `*.sh` and `*.py` at any depth, pruned like other scripts), and `tests/test-script-size-cap.sh` fails on a script over 2,000 lines that `tests/fixtures/script-size-allowlist.tsv` does not list, or over its listed count; nothing moves yet (#1665, script split 1).
 - feat(designer): the issue's `talos:design` comment now shows what was proposed next to what was built (#1661): for a `ui` change QA screenshots the built page at 1280 px and 390 px and `pipeline-vcs.sh attach-design <issue> --built [--pr <n>] <file>...` turns the comment into a Proposed / Built table, one row per pixel width (PNGs from `.talos/qa-shots`, stored at `issue-<n>/design/built/`); after the merge `talos.sh post-merge` adds one `Built in PR <ref> (<merge commit>)` line for a `kind: flow` design (posting the comment with the spec's Mermaid section when there is none), only with `roles.designer` on; the developer's PR body gains a `Design:` line; new verb `pr-merge-commit <n>`. A later `attach-design` call now replaces the files of its column instead of adding to the earlier ones.
