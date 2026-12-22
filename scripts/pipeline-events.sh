@@ -17,6 +17,7 @@
 #        pipeline-events.sh scoreboard [--since YYYY-MM-DD] [--repo NAME] [--json]
 #        pipeline-events.sh retro [--since YYYY-MM-DD] [--json]
 #        pipeline-events.sh replay --file F (--run-id ID | --dispatch-id ID) [--json]
+#        pipeline-events.sh effectiveness --file F [--commits F] [--regresses F] [--json]
 #        pipeline-events.sh import-usage (--transcript F... | --session-dir D... | --projects-dir D...)
 #                                        [--since DATE] [--repo owner/name] [--dry-run]
 #
@@ -196,6 +197,11 @@
 #          not necessarily redundant work. Missing usage is never a known zero.
 #          No match or ambiguous identity exits 1, bad arguments exit 2.
 #
+#   effectiveness Compares review gates on matched inputs in a single-repo
+#          snapshot. Optional saved scoreboard exports supply PR-level escape
+#          signals. No provider reads; outcomes without revision identity stay
+#          separate. See effectiveness --help.
+#
 #   import-usage (#911) records the token usage of hand-driven stage subagents: a
 #          repository driven from a Claude Code coordinator session dispatches
 #          talos:developer, talos:qa and so on as subagents, which `talos.sh run`
@@ -231,31 +237,22 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Run before sourcing the config cache (which creates a temporary directory).
 # No checkout, current policy, transcript, provider or hook participates.
+if [ "${1:-}" = effectiveness ]; then
+  shift
+  exec python3 -I -B "$SCRIPT_DIR/talos_outcomes.py" "$@"
+fi
+
 if [ "${1:-}" = replay ]; then
   shift
   exec python3 -I -B -c '
 import collections
 import json
 import os
-import re
 import sys
 
 sys.path.insert(0, sys.argv[1])
 import talos_events
-
-RUN = re.compile(r"[a-zA-Z0-9._:-]{1,100}")
-DISPATCH = re.compile(r"[0-9]+(?:-[0-9]+)*")
-SHA = re.compile(r"[a-f0-9]{40}")
-RESTAMP = ("RESTAMP_PASS", "RESTAMP_FAIL")
-VERDICTS = {
-    "validator": ("CONFIRMED", "ALREADY_FIXED", "DUPLICATE", "NEEDS_MORE_INFO", "SECURITY_THREAT"),
-    "developer": ("PR_OPENED",), "qa": ("PASS", "FAIL") + RESTAMP,
-    "reviewer": ("APPROVED", "CHANGES") + RESTAMP,
-    "security": ("CLEAR", "FINDINGS") + RESTAMP, "adversarial": ("CLEAR", "FINDINGS") + RESTAMP,
-    "docs": (None,) + RESTAMP, "pm": (None,), "planner": (None,), "designer": (None,), "threat": (None,),
-}
-USAGE = ("tokens", "duration_s", "tool_uses", "input_tokens", "output_tokens",
-         "cache_write_tokens", "cache_read_tokens")
+from talos_outcomes import DISPATCH, RUN, USAGE, VERDICTS, count, matches, record
 
 
 def usage(status=2):
@@ -271,10 +268,6 @@ def usage(status=2):
 
 def fail(message):
     sys.exit("pipeline-events: replay: " + message)
-
-
-def matches(pattern, value):
-    return isinstance(value, str) and pattern.fullmatch(value)
 
 
 if sys.argv[2:] == ["--help"]:
@@ -295,11 +288,6 @@ if not os.path.isfile(path):
     fail("a readable JSONL file is required")
 
 
-def count(value):
-    n = talos_events.num(value)
-    return n if n is not None and 0 <= n < 2**63 else None
-
-
 def stop(rec):
     # The stop line and detail are arbitrary text. Only project known codes.
     reasons = ("ci-pending", "ci-failed", "rate-limited", "usage-limit", "queued", "human-merge",
@@ -310,44 +298,6 @@ def stop(rec):
     return {"reason": reason if reason in reasons + (None,) else "other",
             "verdict": verdict if verdict in verdicts + (None,) else "other",
             "issue": count(rec.get("issue")), "pr": count(rec.get("pr"))}
-
-
-def record(row, rec, event, position):
-    # A developer may only learn the PR number at done. Two different
-    # non-null values, or a second record of one phase, make the join unsafe.
-    start = event == "stage_start"
-    role = rec.get("stage" if start else "role")
-    if not isinstance(role, str) or role not in VERDICTS:
-        return False
-    phase = "start" if start else "execution" if event == "stage_complete" else "decision"
-    if phase in row["order"] or (start and rec.get("role") != "orchestrator"):
-        return False
-    issue, pr, sha = rec.get("issue"), rec.get("pr"), rec.get("input_sha")
-    if not count(issue) or (pr is not None and not count(pr)) or (sha is not None and not matches(SHA, sha)):
-        return False
-    for field, value in (("role", role), ("issue", issue), ("pr", pr), ("input_sha", sha)):
-        if value is not None and row.setdefault(field, value) != value:
-            return False
-    verdict = rec.get("verdict")
-    if phase == "execution":
-        if verdict not in ("PASS", "FAIL"):
-            return False
-        row[phase] = verdict
-    elif phase == "decision":
-        if event != role or verdict not in VERDICTS[role] + ("BLOCKED",):
-            return False
-        row[phase] = verdict
-        summary = rec.get("summary")
-        if role == "qa" and verdict == "FAIL" and (rec.get("reason") == "ci-pending"
-                or (isinstance(summary, str) and re.match(r"^\s*FAIL:\s+ci-pending(?:\s|$)", summary))):
-            row["wait"] = "ci-pending"
-    if not start:
-        for field in USAGE:
-            value = count(rec.get(field))
-            if value is not None and row["usage"].setdefault(field, value) != value:
-                return False
-    row["order"][phase] = position
-    return True
 
 
 stats = {}
@@ -1644,6 +1594,7 @@ _usage() {
   echo "       pipeline-events.sh note --issue N [--pr M] --kind <spec-revised|approval-posted|unblocked|relabelled|code-pushed> [--body-file F|-]" >&2
   echo "       pipeline-events.sh scoreboard [--since YYYY-MM-DD] [--repo NAME] [--json]" >&2
   echo "       pipeline-events.sh retro [--since YYYY-MM-DD] [--json]" >&2
+  echo "       pipeline-events.sh effectiveness --file F [--commits F] [--regresses F] [--json]" >&2
   echo "       pipeline-events.sh import-usage (--transcript F... | --session-dir D... | --projects-dir D...) [--since DATE] [--repo owner/name] [--dry-run]" >&2
 }
 

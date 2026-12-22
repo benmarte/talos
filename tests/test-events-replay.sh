@@ -7,7 +7,7 @@ _SANDBOX_OWNER="${BASHPID:-$$}"
 trap _sandbox_cleanup EXIT
 cd "$SANDBOX" || exit 1
 # An offline copy has neither checkout nor config, hooks, or any provider adapter.
-cp "$TALOS_ROOT/scripts/pipeline-events.sh" "$TALOS_ROOT/scripts/talos_events.py" . || exit 1
+cp "$TALOS_ROOT/scripts/"{pipeline-events.sh,talos_events.py,talos_outcomes.py} . || exit 1
 log='captured events.jsonl'
 cat > "$log" <<'EOF'
 {"event":"stage_start","run_id":"run-a","dispatch_id":"2-1","role":"orchestrator","stage":"qa","issue":8,"pr":9,"input_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
