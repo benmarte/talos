@@ -15,7 +15,6 @@ set -u
 make_sandbox
 use_stubs
 
-VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh"
 MB="$TALOS_ROOT/scripts/pipeline-mergebase.sh"
 
 git config user.email "test@talos.invalid"
@@ -214,6 +213,44 @@ assert_contains "$commit_msg" "README.md" "mergebase: commit message names the R
 cat > talos.pipeline.json <<'EOF'
 {"vcs": {"provider": "github", "repo": "acme/widget"}, "base_branch": "main"}
 EOF
+
+# Multiple conflicts in one snapshot: missing stages must not inherit a
+# preceding blob, and names need literal, lossless staging.
+weird=$'notes [one]\tline\nmore.txt'
+git fetch -q origin main
+echo 'pr add' > "$weird"
+echo 'pr update' >> CHANGELOG.md
+git rm -q notes.txt
+git --literal-pathspecs add -- "$weird" CHANGELOG.md
+pr57="$(git commit-tree "$(git write-tree)" -p HEAD -m 'pr: mixed changes')"
+git push -q origin "$pr57:refs/heads/pr-57"
+git --literal-pathspecs restore --staged --worktree -- CHANGELOG.md notes.txt "$weird"
+echo 'base add' > "$weird"
+echo 'base update' >> CHANGELOG.md
+echo 'base keeps notes' > notes.txt
+git --literal-pathspecs add -- "$weird" CHANGELOG.md notes.txt
+git commit -qm 'base: mixed changes'
+git push -q origin main
+out="$(STUB_PR_HEAD_REF_NAME=pr-57 bash "$MB" 57 --union-paths 'CHANGELOG.md,notes*.txt' 2>&1)"; rc=$?
+assert_eq_ctx "0" "$rc" "mergebase: modify/modify, add/add and delete/modify resolve together" "$out"
+assert_eq $'pr add\nbase add' "$(git -C "$UPSTREAM" show "pr-57:$weird")" "mergebase: literal multiline path retains both sides of add/add"
+assert_eq 'base keeps notes' "$(git -C "$UPSTREAM" show pr-57:notes.txt)" "mergebase: deleted PR side cannot reuse the preceding file's content"
+assert_eq "$(git -C "$UPSTREAM" rev-parse pr-57)" "$(printf '%s\n' "$out" | sed -n 's/^head=//p')" "mergebase: receipt names the exact pushed commit"
+
+# A marker left in any member invalidates the whole batch.
+echo '<<<<<<< unresolved' >> CHANGELOG.md
+echo 'pr notes' >> notes.txt
+git add CHANGELOG.md notes.txt
+pr58="$(git commit-tree "$(git write-tree)" -p HEAD -m 'pr: markers')"
+git push -q origin "$pr58:refs/heads/pr-58"
+git restore --staged --worktree -- CHANGELOG.md notes.txt
+echo 'base update' >> CHANGELOG.md
+echo 'base notes' >> notes.txt
+git commit -aqm 'base: update both'
+git push -q origin main
+out="$(STUB_PR_HEAD_REF_NAME=pr-58 bash "$MB" 58 --union-paths 'CHANGELOG.md,notes.txt' 2>&1)"; rc=$?
+assert_eq "1|$pr58" "$rc|$(git -C "$UPSTREAM" rev-parse pr-58)" "mergebase: a leftover marker aborts the entire batch without pushing"
+assert_contains "$out" "still has conflict markers" "mergebase: reports incomplete resolution"
 
 # ── (d) hard-coded non-unionable prefix rejected even via override ─────────
 out="$(bash "$MB" 51 --union-paths 'scripts/**' 2>&1)"; rc=$?
