@@ -16,6 +16,7 @@
 #        pipeline-events.sh note --issue N [--pr M] --kind K [--body-file F|-]
 #        pipeline-events.sh scoreboard [--since YYYY-MM-DD] [--repo NAME] [--json]
 #        pipeline-events.sh retro [--since YYYY-MM-DD] [--json]
+#        pipeline-events.sh replay --file F (--run-id ID | --dispatch-id ID) [--json]
 #        pipeline-events.sh import-usage (--transcript F... | --session-dir D... | --projects-dir D...)
 #                                        [--since DATE] [--repo owner/name] [--dry-run]
 #
@@ -189,6 +190,12 @@
 #          `finding_causes` with --json) counts blocking findings by the
 #          `cause` field of their finding_outcome events.
 #
+#   replay Reads only an explicit JSONL snapshot, in file order. Supply both
+#          selectors to disambiguate a dispatch ID reused across runs. A repeat
+#          is another dispatch for the same issue and role in the selection,
+#          not necessarily redundant work. Missing usage is never a known zero.
+#          No match or ambiguous identity exits 1, bad arguments exit 2.
+#
 #   import-usage (#911) records the token usage of hand-driven stage subagents: a
 #          repository driven from a Claude Code coordinator session dispatches
 #          talos:developer, talos:qa and so on as subagents, which `talos.sh run`
@@ -221,6 +228,234 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Run before sourcing the config cache (which creates a temporary directory).
+# No checkout, current policy, transcript, provider or hook participates.
+if [ "${1:-}" = replay ]; then
+  shift
+  exec python3 -I -B -c '
+import collections
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import talos_events
+
+RUN = re.compile(r"[a-zA-Z0-9._:-]{1,100}")
+DISPATCH = re.compile(r"[0-9]+(?:-[0-9]+)*")
+SHA = re.compile(r"[a-f0-9]{40}")
+RESTAMP = ("RESTAMP_PASS", "RESTAMP_FAIL")
+VERDICTS = {
+    "validator": ("CONFIRMED", "ALREADY_FIXED", "DUPLICATE", "NEEDS_MORE_INFO", "SECURITY_THREAT"),
+    "developer": ("PR_OPENED",), "qa": ("PASS", "FAIL") + RESTAMP,
+    "reviewer": ("APPROVED", "CHANGES") + RESTAMP,
+    "security": ("CLEAR", "FINDINGS") + RESTAMP, "adversarial": ("CLEAR", "FINDINGS") + RESTAMP,
+    "docs": (None,) + RESTAMP, "pm": (None,), "planner": (None,), "designer": (None,), "threat": (None,),
+}
+USAGE = ("tokens", "duration_s", "tool_uses", "input_tokens", "output_tokens",
+         "cache_write_tokens", "cache_read_tokens")
+
+
+def usage(status=2):
+    print("Usage: pipeline-events.sh replay --file F (--run-id ID | --dispatch-id ID) [--json]",
+          file=sys.stderr if status else sys.stdout)
+    if not status:
+        print("Use both IDs to disambiguate a dispatch. Only records with both IDs join.")
+        print("Order is the position among JSON objects. A repeat is another dispatch in this")
+        print("selection for the same issue and role, not a measure of wasted work.")
+        print("Tokens exclude cache reads. ? or null means unrecorded; skipped lines are file-wide.")
+    sys.exit(status)
+
+
+def fail(message):
+    sys.exit("pipeline-events: replay: " + message)
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value)
+
+
+if sys.argv[2:] == ["--help"]:
+    usage(0)
+args = iter(sys.argv[2:])
+opts = {}
+for key in args:
+    if key in opts or key not in ("--json", "--file", "--run-id", "--dispatch-id"):
+        usage()
+    opts[key] = True if key == "--json" else next(args, "")
+    if not opts[key] or (key != "--json" and opts[key].startswith("--")):
+        usage()
+run, dispatch, path = (opts.get(k) for k in ("--run-id", "--dispatch-id", "--file"))
+if (not path or not (run or dispatch) or (run and not matches(RUN, run))
+        or (dispatch and (len(dispatch) > 80 or not matches(DISPATCH, dispatch)))):
+    usage()
+if not os.path.isfile(path):
+    fail("a readable JSONL file is required")
+
+
+def count(value):
+    n = talos_events.num(value)
+    return n if n is not None and 0 <= n < 2**63 else None
+
+
+def stop(rec):
+    # The stop line and detail are arbitrary text. Only project known codes.
+    reasons = ("ci-pending", "ci-failed", "rate-limited", "usage-limit", "queued", "human-merge",
+               "none", "drained", "aborted", "iterations-exhausted", "stage-blocked", "qa-fail",
+               "stale-approvals", "approvals-missing", "blocked-label", "budget-exceeded")
+    verdicts = ("merged", "wait", "block", "redispatch", "handoff")
+    reason, verdict = rec.get("reason"), rec.get("verdict")
+    return {"reason": reason if reason in reasons + (None,) else "other",
+            "verdict": verdict if verdict in verdicts + (None,) else "other",
+            "issue": count(rec.get("issue")), "pr": count(rec.get("pr"))}
+
+
+def record(row, rec, event, position):
+    # A developer may only learn the PR number at done. Two different
+    # non-null values, or a second record of one phase, make the join unsafe.
+    start = event == "stage_start"
+    role = rec.get("stage" if start else "role")
+    if not isinstance(role, str) or role not in VERDICTS:
+        return False
+    phase = "start" if start else "execution" if event == "stage_complete" else "decision"
+    if phase in row["order"] or (start and rec.get("role") != "orchestrator"):
+        return False
+    issue, pr, sha = rec.get("issue"), rec.get("pr"), rec.get("input_sha")
+    if not count(issue) or (pr is not None and not count(pr)) or (sha is not None and not matches(SHA, sha)):
+        return False
+    for field, value in (("role", role), ("issue", issue), ("pr", pr), ("input_sha", sha)):
+        if value is not None and row.setdefault(field, value) != value:
+            return False
+    verdict = rec.get("verdict")
+    if phase == "execution":
+        if verdict not in ("PASS", "FAIL"):
+            return False
+        row[phase] = verdict
+    elif phase == "decision":
+        if event != role or verdict not in VERDICTS[role] + ("BLOCKED",):
+            return False
+        row[phase] = verdict
+        summary = rec.get("summary")
+        if role == "qa" and verdict == "FAIL" and (rec.get("reason") == "ci-pending"
+                or (isinstance(summary, str) and re.match(r"^\s*FAIL:\s+ci-pending(?:\s|$)", summary))):
+            row["wait"] = "ci-pending"
+    if not start:
+        for field in USAGE:
+            value = count(rec.get(field))
+            if value is not None and row["usage"].setdefault(field, value) != value:
+                return False
+    row["order"][phase] = position
+    return True
+
+
+stats = {}
+coverage = {"unjoined": 0, "unjoined_tokens": None, "invalid_dispatches": 0}
+rows = {}
+repo = selected_run = end = None
+try:
+    for pos, rec in enumerate(talos_events.read_events(path, stats=stats), 1):
+        rid, did = rec.get("run_id"), rec.get("dispatch_id")
+        if (run and run != rid) or (dispatch and dispatch != did) or not matches(RUN, rid):
+            continue
+        event = rec.get("event")
+        if not isinstance(event, str):
+            continue
+        if event not in ("stage_start", "stage_complete", "stage_attempt", "run_end") and event not in VERDICTS:
+            continue
+        if selected_run is not None and selected_run != rid:
+            fail("ambiguous dispatch; specify --run-id as well")
+        selected_run = rid
+        if rec.get("repo"):
+            if not isinstance(rec["repo"], str) or (repo and repo != rec["repo"].lower()):
+                fail("ambiguous repository")
+            repo = rec["repo"].lower()
+        if event == "run_end":
+            if end is not None or did is not None or rec.get("role") != "orchestrator":
+                fail("ambiguous run end")
+            end = stop(rec)
+            continue
+        if event == "stage_attempt" or not matches(DISPATCH, did) or len(did) > 80:
+            coverage["unjoined"] += 1
+            n = count(rec.get("tokens"))
+            if n is not None:
+                coverage["unjoined_tokens"] = (coverage["unjoined_tokens"] or 0) + n
+            continue
+        if did not in rows:
+            rows[did] = {"dispatch_id": did, "order": {}, "usage": {}, "wait": None}
+        if rows[did] is not None and not record(rows[did], rec, event, pos):
+            rows[did] = None
+            coverage["invalid_dispatches"] += 1
+except RecursionError:
+    fail("excessive JSON nesting")
+
+if selected_run is None:
+    fail("no matching records")
+coverage["skipped_lines"] = stats["skipped"]
+coverage["missing_run_end"] = None if dispatch else end is None
+seen, roles, attempts = set(), {}, []
+for row in rows.values():
+    if row is None:
+        continue
+    attempts.append(row)
+    role = row["role"]
+    key = (row["issue"], role)
+    row["repeat"] = key in seen
+    seen.add(key)
+    for field in ("pr", "input_sha", "execution", "decision"):
+        row.setdefault(field, None)
+    for field in USAGE:
+        row["usage"].setdefault(field, None)
+    gaps = row["gaps"] = [k for k in ("start", "execution", "decision") if k not in row["order"]]
+    if role in ("qa", "reviewer", "security", "adversarial") and not row["input_sha"]:
+        gaps.append("input_sha")
+    if row["usage"]["tokens"] is None:
+        gaps.append("tokens")
+    if role not in roles:
+        roles[role] = {"dispatches": 0, "repeat_dispatches": 0, "tokens": None, "repeat_tokens": None,
+                       "unrecorded": 0, "waits": 0, "wait_tokens": None, "outcomes": collections.Counter()}
+    group = roles[role]
+    group["dispatches"] += 1
+    group["repeat_dispatches"] += row["repeat"]
+    group["waits"] += row["wait"] is not None
+    tokens = row["usage"]["tokens"]
+    if tokens is None:
+        group["unrecorded"] += 1
+    else:
+        group["tokens"] = (group["tokens"] or 0) + tokens
+        if row["repeat"]:
+            group["repeat_tokens"] = (group["repeat_tokens"] or 0) + tokens
+        if row["wait"]:
+            group["wait_tokens"] = (group["wait_tokens"] or 0) + tokens
+    outcome = row["wait"] or row["decision"] or ("missing" if "decision" in gaps else "no-verdict")
+    group["outcomes"][outcome] += 1
+
+if opts.get("--json"):
+    print(json.dumps({"dispatches": attempts, "roles": roles, "run_end": end, "coverage": coverage},
+                     allow_nan=False))
+    sys.exit(0)
+
+
+def show(value):
+    return "?" if value is None else value
+
+
+for row in attempts:
+    print("%s %s issue=%s pr=%s input_sha=%s execution=%s decision=%s tokens=%s duration_s=%s gaps=%s" % (
+        row["dispatch_id"], row["role"], row["issue"], show(row["pr"]), show(row["input_sha"]),
+        show(row["execution"]), row["wait"] or show(row["decision"]), show(row["usage"]["tokens"]),
+        show(row["usage"]["duration_s"]), ",".join(row["gaps"]) or "-"))
+for role, g in roles.items():
+    print("%s dispatches=%d repeat_dispatches=%d tokens=%s repeat_tokens=%s unrecorded=%d waits=%d wait_tokens=%s outcomes=%s" % (
+        role, g["dispatches"], g["repeat_dispatches"], show(g["tokens"]), show(g["repeat_tokens"]),
+        g["unrecorded"], g["waits"], show(g["wait_tokens"]), json.dumps(g["outcomes"])))
+if not dispatch:
+    print("run_end: " + (json.dumps(end) if end else "missing"))
+print("coverage: " + json.dumps(coverage))
+' "$SCRIPT_DIR" "$@"
+fi
+
 if [ -f "$SCRIPT_DIR/pipeline-cfg-cache.sh" ]; then
   . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
 else
