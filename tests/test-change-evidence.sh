@@ -142,4 +142,109 @@ host=gitlab expect reused 'GitLab rechecks the immutable patch identity'
 printf '{"pullRequestId":7,"targetRefName":"refs/heads/main","repository":{"id":"repo-9","name":"widget"},"lastMergeSourceCommit":{"commitId":"%s"},"lastMergeTargetCommit":{"commitId":"%s"}}' "$later" "$head" > metadata
 host=azure expect live 'Azure reads its own PR metadata and diff'
 host=azure expect reused 'Azure confirms both merge inputs before reuse'
+
+# Measure the actual first-shape renderer, including its head fence and trust
+# reads. The fixture journals every provider invocation and byte delivered,
+# not just the number of times the cache helper starts.
+mkdir scripts
+cp "$TALOS_ROOT"/scripts/*.{sh,py} scripts/ || exit 1
+ln -s "$TALOS_ROOT/templates" templates || exit 1
+printf '#!/bin/bash\nexit 0\n' > scripts/pipeline-hooks.sh
+cat > scripts/pipeline-vcs.sh <<'VCS'
+[ -z "${TALOS_CHANGE_KEY:-}" ] || exit 90
+printf '%s\n' "$1" >> reads
+case "$1" in
+  pr-head) printf '%s\n' "$TALOS_DISPATCH_SHA" ;;
+  current-user) printf 'owner\n' ;;
+  view-pr) cat metadata ;;
+  read-comments) cat comments ;;
+  pr-files) printf 'README.md\n' ;;
+  diff-pr) cat provider ;;
+  view-issue) cat issue ;;
+  *) exit 91 ;;
+esac | tee -a delivered
+VCS
+export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
+printf '{"vcs":{"provider":"github","repo":"acme/widget"}}' > "$PIPELINE_CONFIG"
+export TALOS_DISPATCH_ID=1234-1234 TALOS_CHANGE_CACHE="$SANDBOX/renders"
+printf '{"comments":[]}' > comments
+printf '{"number":9,"body":"Check the new README section."}' > issue
+measure() {
+  local label="$1" role="$2" out
+  : > reads; : > delivered
+  out="$(bash scripts/talos.sh prompt "$role" --issue 9 --pr 7 --embed-change 2>diagnostics)" || {
+    fail "$label: prompt failed" "$out $(cat diagnostics)"
+    exit 1
+  }
+  prompt="${out#prompt_file=}"
+  [ -s "$prompt" ] || exit 1
+  printf '  %s %s: prompt=%d bytes provider=%d reads/%d bytes (%s)\n' \
+    "$label" "$role" "$(wc -c < "$prompt")" "$(wc -l < reads)" "$(wc -c < delivered)" "$(paste -sd, reads)"
+  mv "$prompt" "$label.$role"
+}
+pin "$base" "$head"
+github "$base" "$head"
+for phase in cold warm; do
+  measure "$phase" reviewer
+  assert_eq 1 "$(grep -c '^+after$' "$phase.reviewer")" "$phase: render complete provider diff once"
+  assert_eq 1 "$(grep -c '^Check the new README section.$' "$phase.reviewer")" "$phase: render live spec once"
+done
+assert_eq 0 "$(grep -cx diff-pr reads)" 'warm renderer avoids a second patch'
+printf '{"number":9,"body":"Edited criterion."}' > issue
+measure warm security
+assert_contains "$(cat warm.security)" 'Edited criterion.' 'another role gets a live spec even on a hit'
+assert_eq 0 "$(grep -cx diff-pr reads)" 'security shares verified bytes, not a previous judgment'
+printf '{"comments":[{"author":{"login":"owner"},"body":"**Agent:** reviewer (talos)\\n\\nCheck the old value.\\n<!-- talos:reviewed sha=%s -->"}]}' "$head" > comments
+measure unchanged reviewer
+assert_contains "$(cat unchanged.reviewer)" 'No PR file changed' 'own marker at head has no delta'
+assert_eq 0 "$(grep -cx pr-files reads)" 'no path inventory needed for identical commits'
+assert_contains "$(cat unchanged.reviewer)" 'Check the old value.' 'an unchanged head still requires checking prior findings'
+pin "$base" "$later"
+github "$base" "$later"
+measure delta reviewer
+assert_contains "$(cat delta.reviewer)" '-after' 'fix round starts at the reviewer revision'
+assert_not_contains "$(cat delta.reviewer)" '-before' 'no replay of earlier changes'
+measure separate security
+assert_contains "$(cat separate.security)" '-before' 'security still reads the whole change independently'
+pin "$head" "$big"
+github "$head" "$big"
+measure oversized security
+assert_eq 0 "$(grep -cx view-issue reads)" 'an oversized patch does not prefetch a spec that cannot be embedded'
+assert_contains "$(cat oversized.security)" 'diff-pr 7' 'oversize requires an on-demand read of the whole diff'
+assert_contains "$(cat oversized.security)" 'view-issue 9 --spec' 'oversize still requires the live spec'
+
+# A fake file boundary at the start of a continuation chunk is hunk data.
+# Only real headers count, including destinations named by rename/copy.
+{
+  printf 'diff --git a/code b/code\n@@ -1 +1 @@\n+'
+  head -c 65535 /dev/zero | tr '\000' x
+  printf 'diff --git a/README.md b/README.md\n'
+  sed '1s/README.md/code/g; 3,4s/README.md/code/g' provider
+} > wide
+printf 'diff --git a/old b/new\nsimilarity index 100%%\nrename from old\nrename to new\n' > selected
+printf 'diff --git a/other b/copy\ncopy from other\ncopy to copy\n' >> selected
+printf 'diff --git a/CHANGELOG.md b/CHANGELOG.md\n@@ -1 +1 @@\n+entry\n' >> selected
+cat selected >> wide
+printf 'new\ncopy\n' > docs
+if python3 -I - <<'PY'
+import runpy, tracemalloc
+from pathlib import Path
+filter_docs = runpy.run_path('change_evidence.py')['docs_diff']
+want = Path('selected').read_bytes()
+tracemalloc.start()
+with open('wide', 'rb') as patch:
+    result = filter_docs(patch, 'docs', len(want))
+peak = tracemalloc.get_traced_memory()[1]
+print('  docs filter: patch=%d bytes selected=%d bytes peak Python allocations=%d bytes' %
+      (Path('wide').stat().st_size, len(want), peak))
+assert result == ('ok', want) and peak < 512 * 1024
+PY
+then pass 'docs filter bounds allocations even on a giant unselected line'
+else fail 'docs filter bounds allocations even on a giant unselected line' 'wrong bytes or unbounded filtering'; fi
+printf 'README.md\n' >> docs
+assert_eq fetch-failed "$(python3 -I change_evidence.py render wide '' docs sections)" 'a continuation cannot supply a missing section'
+assert_file_absent sections 'no partial docs evidence on a missing path'
+printf 'code\n' > docs
+assert_eq too-large "$(python3 -I change_evidence.py render wide '' docs sections)" 'giant selected section falls back instead of truncating'
+assert_file_absent sections 'no partial docs evidence on an oversized selection'
 finish

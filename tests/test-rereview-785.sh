@@ -338,9 +338,22 @@ assert_eq "0" "$(has_sections "$PF")" "AC9: no section of the data"
 assert_not_contains "$(cat "$PF")" "fix-needle" "AC9: no part of the delta"
 assert_not_contains "$(journal)" "diff-pr" "AC9: a re-review over the cap never reads the whole diff"
 assert_contains "$(journal)" "vcs pr-files 77" "AC9: the re-review path was taken (the PR files were read)"
+digest="$(sed -n 's/.*change_evidence.py previous \([0-9a-f]*\)`.*/\1/p' "$PF")"
+assert_contains "$(cat "$PF")" 'read-comments 77' 'AC9: oversize still requires checking every previous finding'
+sed 's/prev-finding-needle/forged-needle/' "$SANDBOX/f.a" > "$SANDBOX/forged"
+comments "owner1:$SANDBOX/f.a" "mallory:$SANDBOX/forged"
+python3 -I "$GS/change_evidence.py" previous "$digest" < "$STUB_DIR/read-comments.77" > "$GOT"
+same_bytes "$SANDBOX/f.a" "$GOT" 'AC9: on-demand lookup selects the exact trusted body, not a copied marker'
+comments "mallory:$SANDBOX/forged"
+python3 -I "$GS/change_evidence.py" previous "$digest" < "$STUB_DIR/read-comments.77" > "$GOT"
+assert_eq "1:" "$?:$(cat "$GOT")" 'AC9: a removed or edited trusted comment fails closed'
 
 # ── AC10: the same prompt on all three providers ──────────────────────────────
-norm() { sed -e 's/^\(VCS provider:\) .*/\1 P/' -e 's/[A-Za-z0-9]\{24\}/TOKEN/' "$1"; }
+norm() {
+  sed -E -e 's/^(VCS provider:) .*/\1 P/' \
+    -e '/^Prefix every post-approval /s/TALOS_DISPATCH_ID=[0-9-]+/TALOS_DISPATCH_ID=ID/' \
+    -e '/^----- (BEGIN|END) /s/ [A-Za-z0-9]{24} -----$/ TOKEN -----/' "$1"
+}
 for role in reviewer security; do
   for p in github gitlab azure; do
     fixture "$p"

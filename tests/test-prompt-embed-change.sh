@@ -404,6 +404,8 @@ vcs_fixture
 cat "$FIX/s1" "$FIX/s4" > "$STUB_DIR/diff-pr.77"
 render docs --issue 468 --pr 77 --embed-change --docs-paths-file "$F_DOCS"
 docs_fell_back "AC8 docs, no section of a listed path in the diff" "$SANDBOX/docs-plain-paths"
+TALOS_PROMPT_CHANGE_MAX_BYTES=8 render docs --issue 468 --pr 77 --embed-change --docs-paths-file "$F_DOCS"
+same_bytes "$SANDBOX/docs-plain" "$PF" "AC8 docs: an oversized paths list falls back to the full diff on demand"
 
 # ── AC9: the flag anywhere else is a usage error ──────────────────────────────
 # The control first: where the flag belongs it renders, so the refusals below
