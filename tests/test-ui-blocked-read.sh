@@ -86,7 +86,7 @@ exited() {
   LINE="$(grep 'request ran over' "$SRV_ERR")"
   assert_eq "1" "$(grep -c 'request ran over' "$SRV_ERR")" "$1: it prints one line"
   assert_contains "$LINE" "a $2 request ran over" "$1: the line names the kind of request"
-  if printf '%s\n' "$LINE" | grep -qE 'stuck at talos[A-Za-z_-]*\.py:[0-9]+'; then
+  if grep -qE 'stuck at talos[A-Za-z_-]*\.py:[0-9]+' <<<"$LINE"; then
     pass "$1: and the code line"
   else
     fail "$1: and the code line" "line: $LINE"
