@@ -193,14 +193,15 @@ done
 
 # ── The finding is posted before the blocking label (#1690) ──────────────────
 # A stage stopped between the two commands must not leave a blocked PR or issue
-# with no finding. Read from each profile's blocking bullet only: the profiles
+# with no finding. Read from each profile's blocking step only: the profiles
 # name the same verbs elsewhere.
-for _spec in 'reviewer|Changes needed|comment-pr <pr> --body-file' \
-             'security|Findings|comment-pr <pr> --body-file' \
-             'adversarial|Findings|comment-pr <pr> --body-file' \
-             'validator|Anything else|comment-issue <N> --body-file'; do
-    IFS='|' read -r _role _bullet _post <<< "$_spec"
-    _text="$(awk -v start="- $_bullet:" '$0 == start { f = 1 } /^$/ { f = 0 } f' \
+for _spec in 'reviewer|- Changes needed:|comment-pr <pr> --body-file' \
+             'security|- Findings:|comment-pr <pr> --body-file' \
+             'adversarial|- Findings:|comment-pr <pr> --body-file' \
+             'validator|- Anything else:|comment-issue <N> --body-file' \
+             'developer|10. On failure:|post the blocked template'; do
+    IFS='|' read -r _role _start _post <<< "$_spec"
+    _text="$(awk -v start="$_start" 'index($0, start) == 1 { f = 1 } /^$/ { f = 0 } f' \
         "$AGENTS_DIR/$_role.md" | tr '\n' ' ')"
     _before_post="${_text%%"$_post"*}"
     _before_label="${_text%%--add pipeline:blocked*}"
