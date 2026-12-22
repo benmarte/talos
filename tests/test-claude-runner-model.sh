@@ -52,7 +52,7 @@ for _mode in json plain; do
   run '{"agents": {"capture_usage": '"$_cap"', "roles": {"developer": {"model": "opus"}}}}'
   assert_contains "$ARGV" "[--model] [opus]" "AC1 role model is passed ($_mode)"
   case "$ARGV" in
-    *"[--model] [opus]"*"[--] ["*) pass "AC1 --model comes before -- ($_mode)" ;;
+    *"[--model] [opus]"*"[--]") pass "AC1 --model comes before -- ($_mode)" ;;
     *) fail "AC1 --model comes before -- ($_mode)" "$ARGV" ;;
   esac
   run '{"agents": {"capture_usage": '"$_cap"', "model": "sonnet"}}'

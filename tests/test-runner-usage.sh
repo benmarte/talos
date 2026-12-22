@@ -258,6 +258,13 @@ set_cfg '{"agents": {"fallback": ["codex"]}}'
 stage
 assert_eq "0" "$(event_count stage_attempt)" "failover: a failed attempt without usage adds no event"
 assert_eq "1" "$(event_count stage_complete)" "failover: still one stage_complete"
+reset
+export STUB_CLAUDE_EXIT=75 STUB_CLAUDE_JSON_FILE="$BAD/text.out"
+set_cfg '{"agents":{"fallback":["codex"]},"limits":{"tokens_per_issue":1000}}'
+TALOS_BUDGET_STRICT=1 stage
+assert_eq "1" "$(event_count stage_attempt)" "strict accounting preserves an unmetered retry"
+assert_eq "null" "$(event_field stage_attempt tokens)" "the unknown attempt is not a free attempt"
+assert_eq "1" "$(event_count stage_complete)" "strict accounting does not double-count the final runner"
 
 # ═══ 6. custom runner: the TALOS_USAGE_FILE sidecar ═════════════════════════
 WRAP="$SANDBOX/sidecar-runner.sh"
@@ -356,7 +363,8 @@ STUB_CLAUDE_JSON_FILE="$BAD/text.out" stage qa
 BEFORE="$(bash "$EVENTS_SH" cost --issue 7 --json 2>/dev/null)"
 assert_eq "1" "$(printf '%s' "$BEFORE" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["total"]["unrecorded"])')" "cost: an unparseable adapter run is unrecorded"
 BUD_BEFORE="$(bash "$BUDGET_SH" check --issue 7 2>/dev/null)"
-assert_contains "$BUD_BEFORE" "used=0 " "budget: nothing used before"
+assert_contains "$BUD_BEFORE" "reason=usage-unrecorded" "budget: an unparseable run has no known total"
+assert_not_contains "$BUD_BEFORE" "used=0 " "budget: missing usage is not zero"
 stage developer
 AFTER="$(bash "$EVENTS_SH" cost --issue 7 --json 2>/dev/null)"
 assert_eq "1" "$(printf '%s' "$AFTER" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["total"]["unrecorded"])')" "cost: the recorded run adds no unrecorded row"

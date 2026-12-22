@@ -221,8 +221,8 @@
 #                       An entry may instead name a PROFILE (#539,
 #                       agents.profiles.<name>; a name that is both wins as the
 #                       profile): the attempt then runs that profile's resolved
-#                       runner, runner_cmd, runner_args, model, effort and
-#                       stage_timeout_s (role override first, then the
+#                       runner, runner_cmd, runner_args, model, effort,
+#                       context_window and stage_timeout_s (role override first, then the
 #                       profile's own value, then base agents.*), and TALOS_MODEL
 #                       names the model. A profile whose mode this harness cannot
 #                       provide, or whose runner CLI is missing, is skipped with
@@ -321,7 +321,7 @@
 # Runner invocations:
 #   claude       claude -p --setting-sources project [args] [--model <m>]
 #                  [--effort <level>] [--output-format json] [permission flags]
-#                  -- <prompt>
+#                  -- < <prompt-file>
 #                (#668, #1132: --model / --effort only when one resolves and
 #                 [args] does not already carry that flag.)
 #                (the --output-format json capture flag is agents.capture_usage, #420)
@@ -347,11 +347,11 @@
 #                 in the environment, or env.ANTHROPIC_BASE_URL in the last
 #                 --settings JSON of runner_args) with no window resolved prints
 #                 one `talos: notice:` line naming agents.context_window.)
-#   pi           pi -p [args] <prompt>     # pi print mode, one-shot headless stage
-#   codex        codex exec [args] <prompt>
-#   gemini       gemini [args] -p <prompt>
+#   pi           pi -p [args] < <prompt-file>
+#   codex        codex exec [args] - < <prompt-file>
+#   gemini       gemini [args] < <prompt-file>  # non-TTY headless mode
 #   antigravity  agy [args] -p <prompt>
-#                # invocation per Antigravity CLI docs (2026-03)
+#                # text print mode requires argv (max 131071 bytes)
 #   custom       prompt written to a temp file, then
 #                sh -c "$runner_cmd" < <prompt-file>   (not a pipe -- #208)
 #
@@ -557,10 +557,10 @@ _ra_model() {
 # lists, or the first one agents.model_match (a Python regex, re.search)
 # matches. A concrete model, or an explicit --model in the claude runner's
 # runner_args, fetches nothing. _MF_ID is the resolved id ("" = none), which
-# _stage_model hands out in place of auto/empty. _MF_OUT is the answer for the
+# _attempt_settings uses in place of auto/empty. _MF_OUT is the answer for the
 # last URL and pattern fetched, `ok <id>` or `err <why>`; _MF_KEYS/_MF_OUTS cache
 # one answer per distinct URL and pattern for this process.
-_MF_ID="" _MF_OUT="" _MF_WHY=""
+_MF_ID="" _MF_OUT="" _MF_WHY="" _E_PROFILE=""
 _MF_KEYS=() _MF_OUTS=()
 # _mf_any: 0 when the config sets a model_from anywhere -- agents.model_from
 # (the active profile's, folded in) or any profile's -- else 1, decided once per
@@ -593,7 +593,7 @@ _mf_any() {
 _mf_cfg() {
   _mf_any || return 0
   local _ref
-  _ref="$(cfg "agents.roles.$1.profile")"
+  _ref="${_E_PROFILE:-$(cfg "agents.roles.$1.profile")}"
   case "$2" in
     url)   if [ -n "$_ref" ]; then cfg_prof "$_ref" model_from; else cfg agents.model_from; fi ;;
     match) if [ -n "$_ref" ]; then cfg_prof "$_ref" model_match; else cfg agents.model_match; fi ;;
@@ -726,7 +726,8 @@ _resolve_fallback() {
 # each dropped entry once on stderr.
 _fallback_chain() {
   local _role="$1" _primary="$2" _e _active=""
-  _active="$(cfg_src profile)"
+  _active="$(cfg "agents.roles.$_role.profile")"
+  [ -n "$_active" ] || _active="$(cfg_src profile)"
   while IFS= read -r _e; do
     [ -n "$_e" ] || continue
     if [ "$_e" = "$_primary" ] && [ -z "$(cfg_prof "$_e" usable)" ]; then
@@ -1450,6 +1451,7 @@ if [ "${1:-}" = "--down-rows" ]; then
 fi
 
 ROLE="${1:-}"
+unset TASK ROLE_BODY _HOOK_CONTEXT _OBS_CONTEXT
 TASK="${2:-}"
 # Export TALOS_ROLE so runner_cmd (runner=custom) can route by role.
 # ROLE is kept as the local variable used for role-file lookup below.
@@ -1614,20 +1616,15 @@ _stage_model() {
     [ -n "$_m" ] || _m="$(cfg agents.restamp_model)"
   fi
   [ -n "$_m" ] || _m="$(_resolve_model "$ROLE")"
-  # #1216: once agents.model_from resolved at stage start, auto (or none) is
-  # the gateway's id wherever the stage model is used.
-  if [ -n "$_MF_ID" ]; then
-    case "$_m" in "" | auto) _m="$_MF_ID" ;; esac
-  fi
   printf '%s' "$_m"
 }
-_export_model "$(_stage_model)"
+_PRIMARY_MODEL="$(_stage_model)"
+_export_model "$_PRIMARY_MODEL"
 
 if [ -z "$ROLE" ] || [ -z "$TASK" ]; then
   echo "Usage: pipeline-agent.sh <role> <task-prompt|->" >&2
   exit 2
 fi
-[ "$TASK" = "-" ] && TASK="$(cat)"
 
 # ── Locate the role definition ────────────────────────────────────────────────
 # _resolve_role_profile (above) holds the order, shared with --resolve-profile:
@@ -1649,28 +1646,18 @@ fi
 unset TALOS_ROLE_PROFILE
 
 # Strip YAML frontmatter (--- ... --- at the top) — Claude Code metadata only.
-ROLE_BODY="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$ROLE_FILE")"
-
-PROMPT="$ROLE_BODY
-
----
-
-$TASK"
+ROLE_BODY="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$ROLE_FILE")" || exit 1
 
 # observers (#1341): Talos, never the agent, runs the stage's observers. start
 # goes before the prompt is built (a start failure under on_error=fail stops the
 # stage here), context adds the previous finished stage's findings to it.
 if [ -f "$SCRIPT_DIR/pipeline-observers.sh" ] && [ -n "$TALOS_ISSUE_NUMBER" ]; then
   if ! bash "$SCRIPT_DIR/pipeline-observers.sh" start "$ROLE" "$TALOS_ISSUE_NUMBER" \
-       ${_stage_pr:+--pr "$_stage_pr"} --worktree "$TALOS_WORKTREE_PATH" --base "$(cfg base_branch)"; then
+       ${_stage_pr:+--pr "$_stage_pr"} --worktree "$TALOS_WORKTREE_PATH" --base "$(cfg base_branch)" </dev/null; then
     echo "pipeline-agent: reason=observer-error role=$ROLE" >&2
     exit 10
   fi
-  _OBS_CONTEXT="$(bash "$SCRIPT_DIR/pipeline-observers.sh" context "$ROLE" "$TALOS_ISSUE_NUMBER")"
-  if [ -n "$_OBS_CONTEXT" ]; then
-    PROMPT="$_OBS_CONTEXT
-$PROMPT"
-  fi
+  _OBS_CONTEXT="$(bash "$SCRIPT_DIR/pipeline-observers.sh" context "$ROLE" "$TALOS_ISSUE_NUMBER" </dev/null)"
 fi
 
 # hooks.pre_dispatch (#181): run the configured command (if any) and prepend
@@ -1690,11 +1677,7 @@ if [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ]; then
   fi
   _HOOK_CONTEXT="$(bash "$SCRIPT_DIR/pipeline-hooks.sh" pre_dispatch \
     "$ROLE" "$TALOS_ISSUE_NUMBER" "" "$TALOS_WORKTREE_PATH" \
-    ${_HOOK_FILES_HINT[@]+"${_HOOK_FILES_HINT[@]}"})"
-  if [ -n "$_HOOK_CONTEXT" ]; then
-    PROMPT="$_HOOK_CONTEXT
-$PROMPT"
-  fi
+    ${_HOOK_FILES_HINT[@]+"${_HOOK_FILES_HINT[@]}"} </dev/null)"
 fi
 
 # ── Runner selection (role-first; #167) ───────────────────────────────────────
@@ -1728,6 +1711,27 @@ if [ -n "$_ROLE_REF" ] && [ "$(cfg_prof "$_ROLE_REF" usable)" = "no" ]; then
 fi
 echo "talos:runner role=$ROLE runner=$RUNNER" >&2
 
+# Write once, reopen on every attempt. Streaming the task directly preserves
+# trailing newlines and avoids both exec's argv limit and a pipe writer getting
+# EPIPE when the child exits early (#208). A failed write must not run a prefix.
+_PROMPT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/talos-prompt.XXXXXX")" && [ -n "$_PROMPT_DIR" ] || {
+  echo "pipeline-agent: $RUNNER runner: failed to create a temp directory for the prompt (mktemp -d)" >&2
+  exit 1
+}
+_talos_on_exit 'rm -rf "$_PROMPT_DIR"'
+_PROMPT_FILE="$_PROMPT_DIR/prompt"
+_write_prompt() {
+  if [ -n "${_HOOK_CONTEXT:-}" ]; then printf '%s\n' "$_HOOK_CONTEXT" || return 1; fi
+  if [ -n "${_OBS_CONTEXT:-}" ]; then printf '%s\n' "$_OBS_CONTEXT" || return 1; fi
+  printf '%s\n\n---\n\n' "$ROLE_BODY" || return 1
+  if [ "$TASK" = - ]; then cat; else printf '%s' "$TASK"; fi
+}
+(umask 077 && _write_prompt >"$_PROMPT_FILE") || {
+  echo "pipeline-agent: failed to write the stage prompt" >&2
+  exit 1
+}
+unset TASK ROLE_BODY _HOOK_CONTEXT _OBS_CONTEXT
+
 # agents.runner_args comes back newline-separated (list) — build an array. A
 # redirected role takes the referenced profile's list whole (#1214): there is no
 # per-role runner_args key to merge, and the gateway settings belong to whoever
@@ -1744,30 +1748,25 @@ done <<EOF
 $_RUNNER_ARGS_SRC
 EOF
 
-# ── Model from a gateway (#1216) ─────────────────────────────────────────────
-# Before any runner starts: with agents.model_from set and a stage model of auto
-# or none, read the gateway's model list now. A failure stops the stage here,
-# exit 4, no runner invoked -- never a fallback to another model.
-if _mf_wanted "$ROLE" "$RUNNER" "$(_stage_model)"; then
-  if ! _mf_resolve "$ROLE"; then
-    echo "pipeline-agent: reason=model-resolve-failed role=$ROLE url=$(_mf_cfg "$ROLE" url | LC_ALL=C tr -d '\000-\037\177') why=$_MF_WHY" >&2
-    exit 4
+# Resolve only the selected connection, after switching arguments and before
+# either Claude pool. A cached-down primary must not contact its gateway.
+_WINDOW_NOTICE=""
+_attempt_settings() {
+  _MF_ID=""
+  if { [ -n "$_E_PROFILE" ] || [ "$1" = "$_FO_PRIMARY" ]; } && _mf_wanted "$ROLE" "$1" "$_FO_MODEL_NOW"; then
+    if ! _mf_resolve "$ROLE"; then
+      echo "pipeline-agent: reason=model-resolve-failed role=$ROLE url=$(_mf_cfg "$ROLE" url | LC_ALL=C tr -d '\000-\037\177') why=$_MF_WHY" >&2
+      exit 4
+    fi
+    _FO_MODEL_NOW="$_MF_ID"
   fi
-  _export_model "$(_stage_model)"
-fi
-
-# ── Context-window gateway notice (#1225) ───────────────────────────────────
-# A claude stage behind a non-Anthropic endpoint (a local gateway) inherits a
-# window Claude Code cannot size, so it never auto-compacts and a long stage
-# overflows the context. One stderr notice per invocation — before the attempt
-# loop, so a failover rerun does not repeat it — names the fix. Silent when a
-# window resolves (agents.context_window, or the operator's own exported
-# CLAUDE_CODE_AUTO_COMPACT_WINDOW: the cap is already in place), on a
-# non-claude runner, or without a gateway. The stage runs either way.
-if [ "$RUNNER" = claude ] && [ -z "$_CTX_WINDOW" ] \
-   && [ -z "${CLAUDE_CODE_AUTO_COMPACT_WINDOW+x}" ] && _claude_gateway; then
-  printf 'talos: notice: claude stage routes to a non-Anthropic endpoint with no agents.context_window set -- long stages will not auto-compact; set agents.context_window (tokens) to cap the window\n' >&2
-fi
+  _export_model "$_FO_MODEL_NOW"
+  if [ "$1" = claude ] && [ -z "$_WINDOW_NOTICE$_CTX_WINDOW" ] \
+      && [ -z "${CLAUDE_CODE_AUTO_COMPACT_WINDOW+x}" ] && _claude_gateway; then
+    _WINDOW_NOTICE=1
+    printf 'talos: notice: claude stage routes to a non-Anthropic endpoint with no agents.context_window set -- long stages will not auto-compact; set agents.context_window (tokens) to cap the window\n' >&2
+  fi
+}
 
 # ── Usage capture (#420) ──────────────────────────────────────────────────────
 # One attempt = one _run_runner call. Its usage lands in _AT_TOKENS / _AT_TOOLS /
@@ -2007,16 +2006,7 @@ _claude_effort() {
 _config_model() {
   local _m=""
   [ "$1" != claude ] || _m="$(_ra_model)"
-  if [ -n "$_m" ]; then
-    :
-  elif [ -n "$_FO_MODEL_SET" ]; then
-    # A chain attempt (#539): the model it was started with (the config model
-    # for the primary, the profile's for a profile entry, none for a bare runner).
-    _m="$_FO_MODEL_NOW"
-  elif [ "$1" = "$_FO_PRIMARY" ]; then
-    _m="$(_stage_model)"
-  fi
-  printf '%s' "$_m"
+  printf '%s' "${_m:-$_FO_MODEL_NOW}"
 }
 # _attempt_model <runner>: the model for this attempt's event: the config model
 # the attempt recorded when it started (when it passes the event's charset; with
@@ -2049,12 +2039,12 @@ _usage_args() {
   # flushed.
   [ -z "$_AT_EFFORT" ] || printf '%s\n%s\n' --effort "$_AT_EFFORT"
 }
-# _attempt_flush: a failed attempt that reported usage, once another attempt is
-# about to start, gets its own stage_attempt event under its own runner so cost
-# totals stay true. The last attempt is never flushed: it is the stage_complete.
+# Record a failed attempt when another is about to start. Strict accounting
+# also needs explicit gaps. The final attempt is the stage_complete.
 _attempt_flush() {
   local _arg _args=()
-  [ -n "$_AT_TOKENS" ] && [ -n "$_AT_RUNNER" ] || return 0
+  [ -n "$_AT_RUNNER" ] || return 0
+  [ -n "$_AT_TOKENS" ] || [ "${TALOS_BUDGET_STRICT:-}" = 1 ] || return 0
   [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
   while IFS= read -r _arg; do
     [ -z "$_arg" ] || _args+=("$_arg")
@@ -2447,12 +2437,8 @@ _AT_CFG_MODEL="$(_config_model "$RUNNER")"
 # it. Scoped to this attempt by `local`; a failover entry with its own model
 # (or none) gets none of them.
 if [ -n "$_MF_ID" ]; then
-  local _mf_am="$_FO_MODEL_NOW"
-  [ -n "$_FO_MODEL_SET" ] || _mf_am="$(_stage_model)"
-  if [ "$_mf_am" = "$_MF_ID" ]; then
-    local -x ANTHROPIC_MODEL="$_MF_ID" ANTHROPIC_DEFAULT_OPUS_MODEL="$_MF_ID" \
-      ANTHROPIC_DEFAULT_SONNET_MODEL="$_MF_ID" ANTHROPIC_DEFAULT_HAIKU_MODEL="$_MF_ID"
-  fi
+  local -x ANTHROPIC_MODEL="$_MF_ID" ANTHROPIC_DEFAULT_OPUS_MODEL="$_MF_ID" \
+    ANTHROPIC_DEFAULT_SONNET_MODEL="$_MF_ID" ANTHROPIC_DEFAULT_HAIKU_MODEL="$_MF_ID"
 fi
 case "$RUNNER" in
   claude)
@@ -2480,7 +2466,6 @@ case "$RUNNER" in
     # already names one or the value would not pass _export_model's check.
     _CM_ARGS=()
     _cm="$_FO_MODEL_NOW"
-    [ -n "$_FO_MODEL_SET" ] || _cm="$(_stage_model)"
     if [ -z "$(_ra_model)" ] && [ -n "$_cm" ]; then
       case "$_cm" in
         *[[:cntrl:][:space:]]*) ;;
@@ -2510,69 +2495,52 @@ case "$RUNNER" in
       _claude_perm_build
       _cr_env _tmo claude -p --setting-sources project \
         ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} ${_CM_ARGS[@]+"${_CM_ARGS[@]}"} --output-format json \
-        ${_CP_ARGS[@]+"${_CP_ARGS[@]}"} -- "$PROMPT" >"$_UDIR/raw"
+        ${_CP_ARGS[@]+"${_CP_ARGS[@]}"} -- <"$_PROMPT_FILE" >"$_UDIR/raw"
       RC=$?
       _usage_finish_claude "$_UDIR/raw"
     else
       _claude_perm_build
       _cr_env _tmo claude -p --setting-sources project \
         ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} ${_CM_ARGS[@]+"${_CM_ARGS[@]}"} \
-        ${_CP_ARGS[@]+"${_CP_ARGS[@]}"} -- "$PROMPT"
+        ${_CP_ARGS[@]+"${_CP_ARGS[@]}"} -- <"$_PROMPT_FILE"
       RC=$?
     fi
     ;;
   codex)
-    _tmo codex exec ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} "$PROMPT"
+    _tmo codex exec ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} - <"$_PROMPT_FILE"
     RC=$?
     ;;
   gemini)
-    _tmo gemini ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} -p "$PROMPT"
+    _tmo gemini ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} <"$_PROMPT_FILE"
     RC=$?
     ;;
   antigravity)
-    # invocation per Antigravity CLI docs (2026-03)
-    _tmo agy ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} -p "$PROMPT"
+    # agy -p - sends a literal dash. Its streaming stdin mode would also
+    # change the output protocol. Bound text mode by Linux's argv limit.
+    local _agy_prompt=""
+    if [ "$(wc -c <"$_PROMPT_FILE")" -gt 131071 ]; then
+      echo "pipeline-agent: antigravity prompt exceeds 131071 bytes; use a stdin runner" >&2
+      RC=1; return
+    fi
+    if LC_ALL=C IFS= read -r -d '' _agy_prompt <"$_PROMPT_FILE"; then
+      echo "pipeline-agent: antigravity cannot pass NUL in a prompt argument" >&2
+      RC=1; return
+    fi
+    _tmo agy ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} -p "$_agy_prompt"
     RC=$?
     ;;
   pi)
     # pi print mode — one-shot headless stage (inline mode is the pi default;
     # this case exists for callers that want a single headless stage).
-    _tmo pi -p ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} "$PROMPT"
+    _tmo pi -p ${RUNNER_ARGS[@]+"${RUNNER_ARGS[@]}"} <"$_PROMPT_FILE"
     RC=$?
     ;;
   custom)
-    RUNNER_CMD="${_FO_CMD:-$(_resolve_runner_cmd "$ROLE")}"
+    local RUNNER_CMD="$_FO_CMD"
+    [ -n "$_E_PROFILE" ] || RUNNER_CMD="$(_resolve_runner_cmd "$ROLE")"
     if [ -z "$RUNNER_CMD" ]; then
       echo "pipeline-agent: agents.runner=custom requires agents.runner_cmd (role=$ROLE)" >&2
       exit 1
-    fi
-    # Feed the prompt via a temp file, not a pipe (#208): piping through
-    # `printf | sh -c` puts printf on the writer end, and a runner_cmd that
-    # exits without reading all of stdin (or simply loses the race on a
-    # loaded host) sends printf a SIGPIPE/EPIPE. Under `set -o pipefail`
-    # that turns into a spurious pipeline-agent.sh exit 1 even though the
-    # runner itself exited 0. Writing to a file first removes the writer
-    # process entirely, so there is nothing to receive EPIPE.
-    # Fail closed if mktemp -d fails (#215 review): an empty _PROMPT_DIR
-    # would otherwise make _PROMPT_FILE the literal path "/prompt", writing
-    # the prompt (which may contain issue-thread text) to a fixed path on a
-    # root CI container, with the EXIT trap's `rm -rf "$_PROMPT_DIR"` a
-    # no-op since _PROMPT_DIR was never set. Mirrors the guard pattern in
-    # pipeline-cfg-cache.sh: `mktemp -d ... || VAR=""` gated by `[ -n "$VAR" ]`.
-    # (#418: created once; a failover rerun reuses the same prompt file.)
-    if [ -z "${_PROMPT_FILE:-}" ]; then
-      _PROMPT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/talos-prompt.XXXXXX" 2>/dev/null)" || _PROMPT_DIR=""
-      if [ -z "$_PROMPT_DIR" ]; then
-        echo "pipeline-agent: custom runner: failed to create a temp directory for the prompt (mktemp -d)" >&2
-        exit 1
-      fi
-      _PROMPT_FILE="$_PROMPT_DIR/prompt"
-      (umask 077 && printf '%s' "$PROMPT" >"$_PROMPT_FILE")
-      if command -v _talos_on_exit >/dev/null 2>&1; then
-        _talos_on_exit 'rm -rf "$_PROMPT_DIR"'
-      else
-        trap 'rm -rf "$_PROMPT_DIR"' EXIT
-      fi
     fi
     # #420: the usage sidecar (see the header). A fresh directory per attempt;
     # an inherited TALOS_USAGE_FILE never reaches the runner.
@@ -2617,7 +2585,7 @@ esac
 # GAP: a runner that calls raw `gh` instead of pipeline-vcs.sh is not seen (the
 # role profiles forbid it). Any other writer to refs/remotes (a parallel
 # `git fetch`) reads as a push: the failover is refused, never forced.
-_FO_FINAL="" _FO_PRIMARY="$RUNNER" _FO_CMD="" _FO_MODEL_NOW="" _FO_MODEL_SET=""
+_FO_FINAL="" _FO_PRIMARY="$RUNNER" _FO_CMD="" _FO_MODEL_NOW="$_PRIMARY_MODEL"
 _FO_PROFILE="${_ROLE_REF:-$(cfg_src profile)}"
 if [ -n "$_FO_PROFILE" ]; then _FO_HEALTH="profile:$_FO_PROFILE:$RUNNER"; else _FO_HEALTH="bare:$RUNNER"; fi
 _fo_event() {  # <from> <to> <reason>
@@ -2633,7 +2601,7 @@ _fo_switch() {
 # (a name that is both is the profile). _fo_entry <entry> sets _E_PROFILE (empty
 # for a bare runner) and _E_RUNNER (the runner id the attempt runs on: the
 # profile's, role override first).
-_E_PROFILE="" _E_RUNNER="" _E_HEALTH=""
+_E_RUNNER="" _E_HEALTH=""
 _pf_role() {  # <profile> <key>: profile.<p>.roles.<ROLE>.<key>, else profile.<p>.<key>
   local _v
   _v="$(cfg_prof "$1" "roles.$ROLE.$2")"
@@ -2665,10 +2633,10 @@ _fo_skip() {
 # reach the next attempt.
 _fo_apply_entry() {
   local _a
-  _FO_CMD=""
   _FO_MODEL_NOW=""
   TALOS_EFFORT="$_FO_EFFORT0"
   _STAGE_TMO="$_FO_TMO0"
+  _CTX_WINDOW="$_FO_WINDOW0"
   if [ -n "$_E_PROFILE" ]; then
     RUNNER_ARGS=()
     while IFS= read -r _a; do
@@ -2676,8 +2644,8 @@ _fo_apply_entry() {
     done <<EOF
 $(cfg_prof "$_E_PROFILE" runner_args)
 EOF
-    _FO_CMD="$(_pf_role "$_E_PROFILE" runner_cmd)"
     _FO_MODEL_NOW="$(_pf_role "$_E_PROFILE" model)"
+    _CTX_WINDOW="$(_pf_role "$_E_PROFILE" context_window)"
     TALOS_EFFORT="$(_pf_role "$_E_PROFILE" effort)"
     _STAGE_TMO="$(_stage_timeout_norm "$(_pf_role "$_E_PROFILE" stage_timeout_s)")"
     if [ -n "$_STAGE_TMO" ] && ! command -v perl >/dev/null 2>&1; then
@@ -2685,14 +2653,19 @@ EOF
       _STAGE_TMO=""
     fi
   elif [ "$_E_RUNNER" = "$_FO_PRIMARY" ]; then
-    _FO_MODEL_NOW="$(_stage_model)"
+    _FO_MODEL_NOW="$_PRIMARY_MODEL"
   fi
   export TALOS_EFFORT
-  _export_model "$_FO_MODEL_NOW"
 }
 _fo_unavailable() {  # <runner>: 0 when a FALLBACK runner cannot be started
   case "$1" in
-    custom) [ -z "${_FO_CMD:-$(_resolve_runner_cmd "$ROLE")}" ] ;;
+    custom)
+      if [ -n "$_E_PROFILE" ]; then
+        _FO_CMD="$(_pf_role "$_E_PROFILE" runner_cmd)"
+        [ -z "$_FO_CMD" ]
+      else
+        [ -z "$(_resolve_runner_cmd "$ROLE")" ]
+      fi ;;
     antigravity) ! command -v agy >/dev/null 2>&1 ;;
     *) ! command -v "$1" >/dev/null 2>&1 ;;
   esac
@@ -2812,7 +2785,7 @@ _run_stage() {
 
 _run_chain() {
   local _cands=() _down _r _i _n _nxt _snap _why _reasons="" _chain_txt _wl_ok _skip
-  _FO_TMO0="$_STAGE_TMO"; _FO_EFFORT0="$TALOS_EFFORT"
+  local _FO_TMO0="$_STAGE_TMO" _FO_EFFORT0="$TALOS_EFFORT" _FO_WINDOW0="$_CTX_WINDOW"
   _chain_txt="$(printf '%s,' "$RUNNER" "${CHAIN[@]}")"; _chain_txt="${_chain_txt%,}"
   _FO_OUT="$(mktemp "${TMPDIR:-/tmp}/talos-fo-out.XXXXXX")" && _FO_ERR="$(mktemp "${TMPDIR:-/tmp}/talos-fo-err.XXXXXX")" \
     && TALOS_WRITE_LOG="$(mktemp "${TMPDIR:-/tmp}/talos-fo-wr.XXXXXX")" || {
@@ -2849,12 +2822,10 @@ _run_chain() {
       _r="$RUNNER"
     else
       _skip=""
-      if [ -n "$_E_PROFILE" ]; then
-        _skip="$(_fo_skip "$_r")"
-      else
-        _FO_CMD=""
-        _fo_unavailable "$_r" && _skip="unavailable"
-      fi
+      [ -z "$_E_PROFILE" ] || _skip="$(_fo_skip "$_r")"
+      # The profile's usability covers its default runner. A role can
+      # override that runner, but must never inherit the primary's command.
+      if [ -z "$_skip" ] && _fo_unavailable "$_E_RUNNER"; then _skip="unavailable"; fi
       if [ -n "$_skip" ]; then
         _reasons="$_reasons $_r:$_skip"
         _fo_switch "$_r" "${_nxt:-none}" "$_skip"
@@ -2863,16 +2834,12 @@ _run_chain() {
       RUNNER_ARGS=()
     fi
     _fo_apply_entry
-    if [ "$_E_RUNNER" = "custom" ] && [ -z "${_FO_CMD:-$(_resolve_runner_cmd "$ROLE")}" ]; then
-      echo "pipeline-agent: agents.runner=custom requires agents.runner_cmd (role=$ROLE)" >&2
-      exit 1
-    fi
     _wl_ok=true
     : >"$TALOS_WRITE_LOG" 2>/dev/null || _wl_ok=false
     _snap="$(git for-each-ref refs/remotes 2>/dev/null)"
     _FO_FINAL="$_E_RUNNER" _FO_HEALTH="$_E_HEALTH"
     _attempt_flush
-    _FO_MODEL_SET=1
+    _attempt_settings "$_E_RUNNER"
     _run_stage "$_E_RUNNER" "$_wl_ok" >"$_FO_OUT" 2>"$_FO_ERR"
     # The classifier reads what _run_runner printed: for claude in JSON mode that
     # is the extracted message text, so its line-anchored patterns still match.
@@ -2920,6 +2887,7 @@ _guard_pr=""
 [ "$ROLE" != qa ] || _guard_pr="$_stage_pr"
 _guard_record "$_guard_pr"
 if [ "${#CHAIN[@]}" -eq 0 ]; then
+  _attempt_settings "$RUNNER"
   _run_stage "$RUNNER"
   _usage_marker "$RUNNER"
 else

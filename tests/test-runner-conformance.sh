@@ -58,6 +58,7 @@ assert_same_ids() {
 ROLE_BODY="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$ROLE_FILE")"
 
 # ── Every runner gets the role body and the task ────────────────────────────
+export STUB_PROMPT_DIR="$SANDBOX"
 for ID in $RUNNER_IDS; do
   TOKEN="conformance-task-token-$ID-$$"
   ERRFILE="$SANDBOX/$ID.stderr"
@@ -69,26 +70,28 @@ for ID in $RUNNER_IDS; do
   else
     printf '{"agents": {"runner": "%s"}}\n' "$ID" > talos.pipeline.json
   fi
-  printf '%s\n' "$TOKEN" | bash "$AGENT" developer - >/dev/null 2>"$ERRFILE"
+  {
+    printf '%s\n' "$TOKEN"
+    if [ "$ID" != antigravity ]; then head -c 204800 /dev/zero | tr '\0' x; fi
+    printf '\r\n\n'
+  } > "$SANDBOX/task"
+  bash "$AGENT" developer - < "$SANDBOX/task" >/dev/null 2>"$ERRFILE"
   rc=$?
   assert_eq "0" "$rc" "$ID: pipeline-agent.sh developer - exits 0"
   assert_contains "$(cat "$ERRFILE")" "talos:runner role=developer runner=$ID" \
     "$ID: stderr announces the resolved runner"
 
-  if [ "$ID" = custom ]; then
-    # custom: the prompt reaches runner_cmd on stdin, byte for byte.
-    printf '%s\n\n---\n\n%s' "$ROLE_BODY" "$TOKEN" > "$SANDBOX/custom.expected"
-    if [ -f "$CUSTOM_OUT" ] && cmp -s "$SANDBOX/custom.expected" "$CUSTOM_OUT"; then
-      pass "custom: stdin equals <role body>, blank line, ---, blank line, <task>"
-    else
-      fail "custom: stdin equals <role body>, blank line, ---, blank line, <task>" \
-        "cmp: $(cmp "$SANDBOX/custom.expected" "$CUSTOM_OUT" 2>&1 | head -c 200)"
-    fi
+  { printf '%s\n\n---\n\n' "$ROLE_BODY"; cat "$SANDBOX/task"; } > "$SANDBOX/expected"
+  case "$ID" in
+    custom) got="$CUSTOM_OUT" ;;
+    antigravity) got="$SANDBOX/agy.prompt" ;;
+    *) got="$SANDBOX/$ID.prompt"
+       assert_not_contains "$(head -1 "$RUNNER_LOG")" "You are" "$ID: no role body in argv" ;;
+  esac
+  if cmp -s "$SANDBOX/expected" "$got"; then
+    pass "$ID: exact role and task bytes including trailing newlines"
   else
-    log="$(cat "$RUNNER_LOG")"
-    assert_contains "$log" 'You are the **Developer**' "$ID: runner receives the role body"
-    assert_contains "$log" "$TOKEN" "$ID: runner receives the task token"
-    assert_not_contains "$log" 'tools:' "$ID: runner prompt has no frontmatter"
+    fail "$ID: exact role and task bytes" "$(cmp "$SANDBOX/expected" "$got" 2>&1 | head -c 200)"
   fi
 done
 rm -f talos.pipeline.json

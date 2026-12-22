@@ -127,7 +127,7 @@
 #   stop: usage unknown-verb scripts-missing python-missing scratch-unavailable config-unreadable
 #         draft-resolve-failed view-failed labels-unreadable approval-sha-failed
 #         unsupported-verb:<verb> draft-unverified ci-unverified head-unresolved
-#         comments-unreadable handoff-label-failed trust-unverified draft-pr-failed
+#         comments-unreadable handoff-label-failed trust-unverified draft-pr-failed budget-unknown state-unavailable
 #   warn: ci-runs-unrecorded budget-check-failed
 #         area-check-failed review-check-failed unblock-failed comment-failed label-failed
 #         value-truncated board-failed
@@ -403,7 +403,7 @@
 #         the cap the delta is the same `Change: not embedded (too-large)` line.
 #         QA, reviewer, security and adversarial pin the PR head before any
 #         evidence is read. A moved head requires a fresh dispatch, not a stamp.
-# prompt-reasons: usage unknown-role unknown-shape shape-unsupported draft-unverified head-unresolved head-moved file-unreadable template-missing unknown-placeholder value-missing render-failed isolation-invalid scripts-missing python-missing scratch-unavailable config-unreadable
+# prompt-reasons: usage unknown-role unknown-shape shape-unsupported draft-unverified head-unresolved head-moved file-unreadable template-missing unknown-placeholder value-missing render-failed isolation-invalid scripts-missing python-missing scratch-unavailable config-unreadable budget-exceeded budget-unknown
 #   stop: all of them (exit 2 for usage, unknown-role, unknown-shape, shape-unsupported; else 1)
 #
 # done    End-of-stage bookkeeping: label/draft fixups on RESTAMP_FAIL or a draft qa
@@ -1972,9 +1972,8 @@ _talos_label_of() {
   return 1
 }
 
-# _talos_flow_check: resolve the stage flow (#1354) through its one resolver,
-# `pipeline-next.py flow`. Sets _TALOS_FLOW (the resolver's output: `stages=` and
-# one `when=<stage>=<cond>+<cond>` per conditioned stage) and returns 0. On an
+# _talos_flow_check: resolve stages, conditions and enabled roles, plus
+# active roles when called with a PR. On an
 # invalid declaration it sets _TALOS_FLOW_STOP to the stop line
 # (`config-invalid detail=<reason>:<stage>`) and returns 1.
 _TALOS_FLOW=""
@@ -2320,10 +2319,14 @@ _talos_gate_fix_round() {
   . "$SCRIPT_DIR/pipeline-contract.sh"
   _TALOS_RL_MODE=verdict
 
-  # Exit 1 (exceeded) is the signal, so it is captured and never aborts.
+  # An unknown strict reading is not an overage: never grant another
+  # allowance or mutate provider state when we cannot account for usage.
   # With limits.tokens_per_issue unset the check prints nothing and exits 0,
   # so the fix-round flow is unchanged.
   _bout="$(bash "$SCRIPT_DIR/pipeline-budget.sh" check --issue "$_n")" || _brc=$?
+  if [ "${TALOS_BUDGET_STRICT:-}" = 1 ] && [ "$_brc" -ne 0 ]; then
+    case "$_brc:$_bout" in "1:talos:budget exceeded "*) ;; *) _talos_stop budget-unknown ;; esac
+  fi
   case "$_brc" in
     0) case "$_bout" in "talos:budget warn "*) _talos_emit budget "$_bout" ;; esac ;;
     1)
@@ -6413,6 +6416,20 @@ _talos_ci_excerpt() {
   return 0
 }
 
+# The driver checks before preflight work. A prompt rendered outside the
+# driver is a dispatch too; check it before writing its start event.
+_talos_dispatch_budget() {
+  [ "${TALOS_BUDGET_STRICT:-}" = 1 ] || return 0
+  local _line _rc=0
+  _line="$(bash "$SCRIPT_DIR/pipeline-budget.sh" check --issue "$1" --before-dispatch)" || _rc=$?
+  [ "$_rc" -ne 0 ] || return 0
+  printf '%s\n' "$_line" >&2
+  case "$_rc:$_line" in
+    "1:talos:budget exceeded "*) _talos_stop budget-exceeded ;;
+    *) _talos_stop budget-unknown ;;
+  esac
+}
+
 # prompt <role> --issue <N> [--pr <M>] [--shape first|fix-round|restamp] [--draft]
 #        [--spec-source pm|issue-body] [--prior-file F] [--title-file F]
 #        [--body-file F] [--ci-failure-file F] [--docs-paths-file F] [--restamp-file F]
@@ -6472,6 +6489,7 @@ _talos_prompt() {
   done
 
   _talos_prepare prompt pipeline-config.sh pipeline-cfg-cache.sh pipeline-worktree.sh
+  [ -n "${TALOS_DISPATCH_ID:-}" ] || _talos_dispatch_budget "$_issue"
   # `run` pins before even a clamped QA pre-run. Inline dispatch starts here.
   # Never take the first snapshot after reading a diff or running verification.
   case "$_role" in
@@ -10555,6 +10573,7 @@ _talos_run_dispatch() {
   # #1057: the state `next` routed from may be stale (another lane's merge queue
   # can merge this PR and close the issue mid-run), so it is read again here.
   _talos_run_issue_gone "$_n" "$_pr"
+  _talos_dispatch_budget "$_n"
 
   # #1374: no PR-side stage starts while the PR is over tests.budget. A round
   # that sent it back ends this pass; the next one re-reads the state.

@@ -36,7 +36,7 @@ count_effort() { printf '%s\n' "$ARGV" | grep -o '\[--effort[^]]*\]' | wc -l | t
 # effort_before_prompt <level> <label>
 effort_before_prompt() {
   case "$ARGV" in
-    *"[--effort] [$1]"*"[--] ["*) pass "$2" ;;
+    *"[--effort] [$1]"*"[--]") pass "$2" ;;
     *) fail "$2" "$ARGV" ;;
   esac
 }

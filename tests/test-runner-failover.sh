@@ -513,8 +513,8 @@ reset
 set_cfg '{"agents": {"fallback": ["gemini", "pi", "antigravity"]}}'
 STUB_CLAUDE_EXIT=75 STUB_GEMINI_EXIT=75 STUB_PI_EXIT=75 stage
 assert_eq "0" "$RC" "argv shapes: the chain walks claude, gemini, pi, antigravity"
-assert_contains "$(grep '^GEMINI ARGS' "$RUNNER_LOG")" "[-p]" "argv shapes: gemini keeps -p <prompt>"
-assert_contains "$(grep '^PI ARGS' "$RUNNER_LOG")" "[-p]" "argv shapes: pi keeps -p <prompt>"
+assert_eq "GEMINI ARGS:" "$(grep '^GEMINI ARGS' "$RUNNER_LOG")" "argv shapes: gemini uses redirected stdin"
+assert_eq "PI ARGS: [-p]" "$(grep '^PI ARGS' "$RUNNER_LOG")" "argv shapes: pi keeps print mode with stdin"
 assert_contains "$(grep '^CLAUDE ARGS' "$RUNNER_LOG")" "[--setting-sources] [project]" "argv shapes: claude keeps --setting-sources project"
 for r in gemini pi agy; do
   cmp -s "$STUB_PROMPT_DIR/claude.prompt" "$STUB_PROMPT_DIR/$r.prompt" && pass "prompt identical across the chain ($r)" || fail "prompt identical across the chain ($r)"

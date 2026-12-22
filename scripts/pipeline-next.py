@@ -1627,11 +1627,13 @@ class Router:
         ceilings), in the verb order."""
         if self.o.get('budget'):
             try:
-                rc, _, _ = _run_read(self.o['budget'], 'check', '--issue', str(n), capture=False)
+                rc, result, _ = _run_read(self.o['budget'], 'check', '--issue', str(n))
             except OSError:
                 raise Stop('state-unavailable')
-            if rc == 1:
+            if rc == 1 and (result.startswith('talos:budget exceeded ') or os.environ.get('TALOS_BUDGET_STRICT') != '1'):
                 raise Stop('budget-exceeded')
+            if rc and os.environ.get('TALOS_BUDGET_STRICT') == '1':
+                raise Stop('state-unavailable')
         rc, _, err = self.run_vcs('check-attempt', str(n))
         if rc == 0:
             return

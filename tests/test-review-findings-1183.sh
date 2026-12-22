@@ -26,6 +26,7 @@ ERR="$SANDBOX/stderr"
 GS="$SANDBOX/gs"
 STUB_DIR="$SANDBOX/stub"
 export STUB_DIR
+export STUB_PROMPT_DIR="$STUB_DIR"
 mkdir -p "$GS" "$STUB_DIR" "$SANDBOX/templates" "$SANDBOX/agents"
 cp "$TALOS_ROOT"/scripts/* "$GS/" 2>/dev/null
 cp -R "$TALOS_ROOT/templates/prompts" "$SANDBOX/templates/"
@@ -73,7 +74,7 @@ cat > "$SANDBOX/claude-hook" <<'TALOS_claudehook1183Ty5Gd7Ws'
 d="${STUB_DIR:?}"
 cnt=1
 while [ -f "$d/prompt.${TALOS_ROLE:?}.$cnt" ]; do cnt=$((cnt + 1)); done
-printf '%s' "${@: -1}" > "$d/prompt.$TALOS_ROLE.$cnt"
+mv "$d/claude.prompt" "$d/prompt.$TALOS_ROLE.$cnt"
 printf 'agent %s\n' "$TALOS_ROLE" >> "$d/journal"
 if [ -f "$d/message.$TALOS_ROLE.$cnt" ]; then STUB_CLAUDE_STDOUT="$(cat "$d/message.$TALOS_ROLE.$cnt")"; fi
 if [ -f "$d/hook.$TALOS_ROLE.$cnt" ]; then . "$d/hook.$TALOS_ROLE.$cnt"; fi

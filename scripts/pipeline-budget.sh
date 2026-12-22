@@ -4,55 +4,20 @@
 # events log (<git common dir>/talos/events.jsonl by default, #517) and the
 # limits.* config keys.
 #
-# Usage: pipeline-budget.sh check --issue N [--json]
+# Usage: pipeline-budget.sh check --issue N [--before-dispatch] [--json]
 #
-#   check  Prints one line and exits:
-#            talos:budget <ok|warn|exceeded> issue=N used=<int> limit=<L> \
-#                         effective=<E> pct=<int> unrecorded=<K>
-#          or, when there is nothing to judge,
-#            talos:budget unknown issue=N reason=<no-events|events-unavailable|error>
-#          --json prints the same fields as one object ({"status": ..., "issue":
-#          ..., "used": ..., "limit": ..., "effective": ..., "pct": ...,
-#          "unrecorded": ...}; unknown carries "status", "issue", "reason").
+# With a positive limits.tokens_per_issue (up to 10^15), report the known
+# issue total and unrecorded attempts across all roles, PRs and runners.
+# Exit 1 at the effective limit (one additional limit per budget-blocked
+# grant), 0 below it or for unknown usage, 2 on usage errors. No limit:
+# silent exit 0 without opening the log.
 #
-# Exit codes: 0 ok / warn / unknown (and the guard being off), 1 exceeded,
-# 2 usage. Exit 1 IS the signal, so a `set -e` caller must capture it
-# (`out=$(... check --issue N) || rc=$?`, or use if/case) and never run the
-# call bare. This script itself uses `set -u` only, not `set -e`.
-#
-# Guard off: with limits.tokens_per_issue unset, 0 or invalid the script prints
-# nothing and exits 0 BEFORE touching the events log -- a complete no-op. A
-# value above 10^15 is out of range and treated as off, with one warning
-# (the arithmetic below is Python's, but a sane cap keeps the line readable and
-# the value meaningful as a token count).
-#
-# Numbers:
-#   used       tokens recorded for N, summed from `pipeline-events.sh cost
-#              --issue N --json` (a null token field counts as nothing).
-#   grants     the number of `budget-blocked` events for N (`pipeline-events.sh
-#              list --issue N --event budget-blocked --json`): the owner gives
-#              OK by removing pipeline:blocked and each earlier block grants one
-#              more full limit.
-#   effective  limit * (1 + grants).
-#   warn       used >= warn_at * effective (limits.warn_at, default 0.8,
-#              parsed numerically: it prints as 1.0 or 1e-05; outside
-#              0 < x <= 1 falls back to 0.8). exceeded: used >= effective.
-#   pct        floor(used * 100 / effective), an integer.
-#   unrecorded events for N whose tokens field is null, counted from the
-#              `cost` rows with role `orchestrator` excluded: the
-#              `budget-blocked` marker (role orchestrator, tokens null) is not a
-#              stage run, so it is neither an event nor unrecorded here. A
-#              `cost` row whose tokens value is negative or not an integer is
-#              never added to used; its events count as unrecorded instead.
-#   error      an internal failure (malformed data from the events tool, a
-#              Python crash) is reported as `talos:budget unknown ...
-#              reason=error` with exit 0. Python signals exceeded with exit 10,
-#              which is mapped to exit 1, so a crash can never read as exceeded.
-#
-# Missing data never blocks: no log, no events for N (a lone budget-blocked
-# marker is no events), or a failing/empty events tool all give `unknown` and
-# exit 0. Read-only: never writes the log, never calls pipeline-vcs.sh. The
-# log location is resolved by pipeline-events.sh, never here.
+# Set TALOS_BUDGET_STRICT=1 to also exit 1 on unknown/incomplete usage,
+# including a disabled or unavailable log. --before-dispatch permits the
+# first dispatch when there is no issue history; call BEFORE stage_start.
+# A missing attempt total is not zero. A partial total is a lower bound;
+# even without strict mode it still triggers warnings and the hard limit.
+# The guard is read-only. Capture exit 1 explicitly in set -e callers.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -64,25 +29,25 @@ else
 fi
 
 usage() {
-  echo "Usage: pipeline-budget.sh check --issue N [--json]" >&2
+  echo "Usage: pipeline-budget.sh check --issue N [--before-dispatch] [--json]" >&2
   exit 2
 }
 
 [ "${1:-}" = "check" ] || usage
 shift
-issue="" json_mode="0" have_issue=0
+issue="" json_mode="0" have_issue=0 before_dispatch=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --issue)
       [ $# -ge 2 ] || usage
       issue="$2"; have_issue=1; shift 2 ;;
+    --before-dispatch) before_dispatch=1; shift ;;
     --json) json_mode="1"; shift ;;
     *) usage ;;
   esac
 done
 [ "$have_issue" = 1 ] || usage
-# An empty or non-numeric N would make `cost` match every issue (or swallow the
-# next flag), so reject it before anything else runs.
+# Reject non-numeric issues, including a swallowed option.
 case "$issue" in
   ''|*[!0-9]*) echo "pipeline-budget: --issue must be a number -- got: '$issue'" >&2; exit 2 ;;
 esac
@@ -104,20 +69,27 @@ if [ "${#limit}" -gt 16 ] || { [ "${#limit}" -eq 16 ] && [ "$limit" != "10000000
 fi
 warn_at="$(cfg limits.warn_at)"
 
-# ── Read the events (read-only, through pipeline-events.sh) ─────────────────
-cost_out="" blocked_out="" tool_ok=1
-cost_out="$(bash "$SCRIPT_DIR/pipeline-events.sh" cost --issue "$issue" --json 2>/dev/null)" || tool_ok=0
-blocked_out="$(bash "$SCRIPT_DIR/pipeline-events.sh" list --issue "$issue" --event budget-blocked --json 2>/dev/null)" || tool_ok=0
+# Resolve once, then stream one snapshot through the shared event reader.
+# In strict mode require a target the hooks actually write to, not a stale
+# log left over from before events were disabled.
+strict=0 target=path
+if [ "${TALOS_BUDGET_STRICT:-}" = 1 ]; then
+  strict=1 target=usage-target
+fi
+log_path="$(bash "$SCRIPT_DIR/pipeline-events.sh" "$target" 2>/dev/null)" || log_path=""
 
-# The Python block exits 10 for exceeded, 0 for everything else it decides. An
-# uncaught exception also exits 1, so a crash is told apart from "exceeded" by
-# using a code Python never produces on its own.
-out="$(python3 -I - "$issue" "$limit" "$warn_at" "$json_mode" "$tool_ok" "$cost_out" "$blocked_out" <<'PYEOF'
+# Exit 10 distinguishes a policy stop from an interpreter failure.
+out="$(python3 -I -B - "$issue" "$limit" "$warn_at" "$json_mode" "$strict" "$before_dispatch" "$log_path" "$SCRIPT_DIR" <<'PYEOF'
 import json
+import os
 import sys
 from fractions import Fraction
 
-issue, limit, warn_at, json_mode, tool_ok, cost_out, blocked_out = sys.argv[1:8]
+issue, limit, warn_at, json_mode, strict, before, path, scripts_dir = sys.argv[1:]
+sys.path.insert(0, scripts_dir)
+import talos_events
+
+strict = strict == "1"
 issue = int(issue)
 limit = int(limit)
 
@@ -131,48 +103,68 @@ def emit(status, fields, rc):
     sys.exit(rc)
 
 
-def unknown(reason):
-    emit("unknown", [("reason", reason)], 0)
+def unknown(reason, fields=(), *, first=False):
+    emit("unknown", [("reason", reason), *fields], 10 if strict and not first else 0)
 
 
-if tool_ok != "1":
+if not path:
     unknown("events-unavailable")
+if os.path.lexists(path):
+    access = os.R_OK | os.W_OK if strict else os.R_OK
+    if not os.path.isfile(path) or not os.access(path, access):
+        unknown("events-unavailable")
+elif strict:
+    # A new checkout need not have a talos/ directory yet.
+    parent = os.path.dirname(os.path.abspath(path))
+    while not os.path.lexists(parent):
+        parent = os.path.dirname(parent)
+    if not os.path.isdir(parent) or not os.access(parent, os.W_OK | os.X_OK):
+        unknown("events-unavailable")
 
-try:
-    cost = json.loads(cost_out) if cost_out.strip() else None
-except ValueError:
-    cost = None
-rows = cost.get("rows") if isinstance(cost, dict) else None
-if not isinstance(rows, list):
-    unknown("no-events")
-
-used = 0
-events = 0
-unrecorded = 0
-for row in rows:
-    if not isinstance(row, dict):
-        continue
-    if row.get("role") == "orchestrator":
-        continue  # budget-blocked markers are not stage runs
-    row_events = int(row.get("events") or 0)
-    events += row_events
-    tokens = row.get("tokens")
-    if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
-        used += tokens
-        unrecorded += int(row.get("unrecorded") or 0)
-    else:
-        # Negative, non-finite or non-integer tokens cannot be trusted: never
-        # add them (a negative would lower the total), count the events of that row
-        # as unrecorded instead.
-        unrecorded += row_events
-if events == 0:
-    unknown("no-events")
-
-grants = 0
-for line in blocked_out.splitlines():
-    if line.strip():
+fold = talos_events.DoneFold()
+stats = {}
+used = None
+grants = unrecorded = 0
+pending = {}
+for rec in talos_events.read_events(path, issue=issue, stats=stats):
+    event = rec.get("event")
+    role = rec.get("role")
+    if event == "budget-blocked":
         grants += 1
+        continue
+    if strict and event == "stage_start":
+        # Legacy starts have no dispatch ID; a later completion can cover
+        # only one such start, even for two runs of the same role.
+        key = (rec.get("stage"), rec.get("dispatch_id"))
+        pending[key] = pending.get(key, 0) + 1
+    if event in talos_events.NOT_STAGE_RUNS or role == "orchestrator":
+        continue
+    if strict and event != "stage_attempt":
+        key = (role, rec.get("dispatch_id"))
+        if pending.get(key):
+            pending[key] -= 1
+    if fold.folds(rec):
+        continue
+    # stage_attempt (failed retries) and stage_complete (final attempt)
+    # each carry their own normalized total. Never add cache reads or infer
+    # a missing total from a partial split or the runner/model name.
+    tokens = talos_events.num(rec.get("tokens"))
+    if tokens is None or tokens < 0:
+        unrecorded += 1
+    else:
+        used = (used or 0) + tokens
+
+unrecorded += sum(pending.values())
+if strict and stats["skipped"]:
+    unknown("events-unavailable")
+if used is None:
+    if unrecorded:
+        unknown("usage-unrecorded", [("unrecorded", unrecorded)])
+    unknown("no-events", first=before == "1" and not grants)
+
 effective = limit * (1 + grants)
+fields = [("used", used), ("limit", limit), ("effective", effective),
+          ("pct", used * 100 // effective), ("unrecorded", unrecorded)]
 
 try:
     threshold = float(warn_at)
@@ -185,22 +177,23 @@ warn_line = Fraction(repr(threshold)) * effective
 
 if used >= effective:
     status, rc = "exceeded", 10
+elif strict and unrecorded:
+    unknown("usage-unrecorded", fields)
 elif used >= warn_line:
     status, rc = "warn", 0
 else:
     status, rc = "ok", 0
-emit(status, [("used", used), ("limit", limit), ("effective", effective),
-              ("pct", used * 100 // effective), ("unrecorded", unrecorded)], rc)
+emit(status, fields, rc)
 PYEOF
 )"
 rc=$?
 case "$rc" in
   0|10) printf '%s\n' "$out"; [ "$rc" -eq 10 ] && exit 1; exit 0 ;;
 esac
-# Anything else is a crash: say so on the same channel and never block.
+# Anything else is a crash: report it without claiming a known overage.
 if [ "$json_mode" = "1" ]; then
   printf '{"status": "unknown", "issue": %s, "reason": "error"}\n' "$issue"
 else
   printf 'talos:budget unknown issue=%s reason=error\n' "$issue"
 fi
-exit 0
+exit "$strict"

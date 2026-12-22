@@ -66,10 +66,11 @@ printf '%s' "$KEYV" > "$CR_KEY_COPY"
 # start: CR_WRITE (a write first), CR_SLEEP, then CR_FAIL_JSON or CR_FAIL_TEXT on
 # stdout and exit CR_FAIL_RC.
 export CR_ENVS="$SANDBOX/claude-envs"
+export STUB_PROMPT_DIR="$CR_ENVS"
 cat > "$SANDBOX/claude-hook.sh" <<'TALOS_HOOKq4Wn8Zt2Lx6B'
 _cr_n=$(( $(ls "$CR_ENVS" | grep -c '\.env$') + 1 ))
 env > "$CR_ENVS/$_cr_n.env"
-printf '%s' "${@: -1}" > "$CR_ENVS/$_cr_n.prompt"
+mv "$CR_ENVS/claude.prompt" "$CR_ENVS/$_cr_n.prompt"
 _cr_keyed=0
 if [ -n "${ANTHROPIC_API_KEY:-}" ] && [ "$ANTHROPIC_API_KEY" = "$(cat "$CR_KEY_COPY")" ]; then _cr_keyed=1; fi
 if [ "${CR_FAIL:-}" = "always" ] || { [ "${CR_FAIL:-}" = "keyed" ] && [ "$_cr_keyed" = 1 ]; }; then

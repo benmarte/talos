@@ -6,8 +6,13 @@
 } >> "${RUNNER_LOG:-/dev/null}"
 # Failover tests (#418), all default-off: STUB_CODEX_HOOK is eval'd (a stage
 # that writes before dying), _STDERR / _STDOUT replace the output, _EXIT is the
-# exit code, STUB_PROMPT_DIR keeps the last argv element (the prompt) per runner.
-[ -z "${STUB_PROMPT_DIR:-}" ] || printf '%s' "${@: -1}" > "$STUB_PROMPT_DIR/codex.prompt"
+# exit code, STUB_PROMPT_DIR keeps a byte-exact copy of stdin per runner.
+if [ -n "${STUB_PROMPT_DIR:-}" ]; then
+  tee "$STUB_PROMPT_DIR/codex.prompt" >> "${RUNNER_LOG:-/dev/null}"
+else
+  cat >> "${RUNNER_LOG:-/dev/null}"
+fi
+printf '\n' >> "${RUNNER_LOG:-/dev/null}"
 [ -z "${STUB_CODEX_HOOK:-}" ] || eval "$STUB_CODEX_HOOK"
 [ -z "${STUB_CODEX_STDERR:-}" ] || printf '%s\n' "$STUB_CODEX_STDERR" >&2
 echo "${STUB_CODEX_STDOUT:-codex-stub-ok}"

@@ -70,12 +70,9 @@ has "Edit(/$SCRIPTS/**)" "validator: Edit denied under the install dir (// absol
 has "Write(/$SCRIPTS/**)" "validator: Write denied under the install dir"
 hasnt "--permission-mode" "validator: no permission mode when unset"
 assert_not_contains "$ARGV" "--dangerously-skip-permissions" "validator: never skips permissions"
-# `--allowedTools` is variadic: the prompt must follow `--` or it is eaten as a rule.
-assert_contains "$ARGV" "[--] [" "validator: the prompt follows --"
-case "$LOG_ALL" in
-  *"the task text]") pass "validator: the prompt is the last argument" ;;
-  *) fail "validator: the prompt is the last argument" "$(printf '%s' "$LOG_ALL" | tail -c 100)" ;;
-esac
+# `--allowedTools` is variadic; stdin must never be parsed as a rule.
+assert_eq "[--]" "${ARGV##* }" "validator: -- terminates the option list"
+assert_contains "$LOG_ALL" "the task text" "validator: task reaches the runner"
 
 # ── per role ─────────────────────────────────────────────────────────────────
 run_role developer

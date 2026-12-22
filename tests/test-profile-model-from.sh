@@ -41,7 +41,8 @@ export TALOS_HOME="$TH"
 # A real stage runs this suite with some of these set: none may answer here.
 unset ANTHROPIC_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL \
       ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_BASE_URL MODEL_FROM_TOKEN PIPELINE_CONFIG \
-      TALOS_WRITE_LOG TALOS_STAGE_TIMEOUT_DIVISOR TALOS_PR TALOS_STAGE_DURATION_S TALOS_SHAPE
+      TALOS_WRITE_LOG TALOS_STAGE_TIMEOUT_DIVISOR TALOS_PR TALOS_STAGE_DURATION_S TALOS_SHAPE \
+      TALOS_CONTEXT_WINDOW CLAUDE_CODE_AUTO_COMPACT_WINDOW
 
 export RUNNER_LOG="$SANDBOX/runner.log"
 OUT_F="$SANDBOX/stage.out"
@@ -127,6 +128,32 @@ print(m)
 TALOS_PYevM4nQ8sZ1kTd
 }
 resolve_line() { bash "$AGENT" --resolve-roles "$1" 2>/dev/null | tr '\0' '\n' | sed -n 3p; }
+
+# A profile selected at runtime gets its own model, aliases and role window.
+fresh
+set_cfg '{"agents":{"runner":"codex","context_window":8192,"fallback":["backup"],
+  "profiles":{"backup":{"runner":"claude","model":"auto","model_from":"'"$BASE"'/two/v1/models",
+  "model_match":"^b","context_window":16384,"roles":{"developer":{"context_window":32768}}}}}}'
+STUB_CODEX_EXIT=75 stage
+assert_eq "0" "$RC" "fallback profile runs after provider failure"
+assert_contains "$ARGV" "[--model] [b-2]" "fallback resolves its own gateway and pattern"
+assert_eq "b-2" "$(env_val ANTHROPIC_MODEL)" "fallback gets its own gateway alias"
+assert_eq "32768" "$(env_val CLAUDE_CODE_AUTO_COMPACT_WINDOW)" "fallback uses its own role's context window"
+assert_eq "b-2" "$(event_model)" "fallback event records the resolved model"
+
+fresh
+set_cfg '{"agents":{"profile":"primary","fallback":["backup"],"profiles":{
+  "primary":{"runner":"codex","context_window":8192},
+  "backup":{"runner":"custom","runner_cmd":"printenv TALOS_CONTEXT_WINDOW > '"$CUSTOM_OUT"' || echo uncapped > '"$CUSTOM_OUT"'"}}}}'
+STUB_CODEX_EXIT=75 stage
+assert_eq "uncapped" "$(cat "$CUSTOM_OUT")" "a fallback without a window does not inherit the primary cap"
+
+fresh
+set_cfg '{"agents":{"profile":"primary","fallback":["backup","pi"],"profiles":{
+  "primary":{"runner":"codex","runner_cmd":"echo wrong-endpoint"},
+  "backup":{"runner":"claude","roles":{"developer":{"runner":"custom"}}}}}}'
+STUB_CODEX_EXIT=75 stage
+assert_eq "pi-stub-ok" "$(cat "$OUT_F")" "fallback role without its own custom command skips rather than invoking the primary endpoint"
 
 # ── AC1 / AC8: model auto resolves to the gateway's first id ───────────────
 fresh
