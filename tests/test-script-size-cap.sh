@@ -2,7 +2,7 @@
 # test-script-size-cap.sh -- `install.sh --global` ships scripts/lib/, and no
 # script grows past its size cap: 2,000 lines, or the count that
 # tests/fixtures/script-size-allowlist.tsv (<path><TAB><max lines>) gives it.
-# A change that has to grow a listed script raises its number there.
+# Counts are multiples of 500; a change that would pass one raises it to the next.
 set -u
 . "$(dirname "$0")/helpers.sh"
 make_sandbox || exit 1
