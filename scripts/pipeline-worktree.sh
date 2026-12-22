@@ -163,7 +163,9 @@
 #                           with one stderr line and the checkout as it was when a
 #                           tracked change cannot be saved: it matches a forbidden
 #                           pattern, a rebase, cherry-pick or revert is in progress
-#                           (finish or abort it), or git refuses.
+#                           (finish or abort it), a submodule or nested repository
+#                           differs from where the checkout goes (a switch does not
+#                           move it), or git refuses.
 #   restore <issue-number> <developer|docs>
 #                           Put saved work back in the current checkout: the
 #                           branch, its local commits, the rest as uncommitted
@@ -1609,7 +1611,7 @@ _wt_wip_merge() {
 # not written, so every refusal leaves it as it was.
 _wt_save_no() { echo "pipeline-worktree: save: $* -- nothing moved" >&2; exit 1; }
 _wt_save_body() {
-  local n="$1" role="$2" top hdir branch at idx tmp to tree wip ref old m held=--remotes=origin stages=""
+  local n="$1" role="$2" top hdir branch at idx tmp to tree wip ref old m p held=--remotes=origin stages=""
   local -a parents
   top="$(git rev-parse --show-toplevel 2>/dev/null)" && cd "$top" && hdir="$(_wt_handoff_dir)" || _wt_save_no "not inside a git worktree"
   at="$(git rev-parse -q --verify 'HEAD^{commit}')" || _wt_save_no "HEAD is not a commit"
@@ -1653,7 +1655,18 @@ _wt_save_body() {
     to="$(_wt_configured_base_branch)"
   fi
   git rev-parse -q --verify "refs/remotes/origin/$to^{commit}" >/dev/null || _wt_save_no "origin/$to is unknown"
-  tree="$(git write-tree)" && wip="$(printf 'wip(#%s): unfinished %s work\n\nTalos-Branch: %s\n%s' "$n" "$role" "$branch" "${stages:+Talos-Index: $stages
+  tree="$(git write-tree)" || _wt_save_no "git could not write the commit"
+  # A switch moves a submodule's or nested repository's entry, never its
+  # directory: one that differs would stay changed, its files in no commit.
+  git diff-tree -r -z --no-renames --ignore-submodules=none "refs/remotes/origin/$to" "$tree" > "$tmp.links" \
+    || _wt_save_no "git diff-tree failed"
+  while IFS= read -r -d '' m && IFS= read -r -d '' p; do
+    case "$m" in
+      :160000\ * | :??????\ 160000\ *)
+        [ ! -e "$p/.git" ] || _wt_save_no "a submodule or nested repository differs from origin/$to and the switch would not move: ${p//[![:print:]]/?}" ;;
+    esac
+  done < "$tmp.links"
+  wip="$(printf 'wip(#%s): unfinished %s work\n\nTalos-Branch: %s\n%s' "$n" "$role" "$branch" "${stages:+Talos-Index: $stages
 }" | _wt_wip_commit "$tree" "${parents[@]}")" || _wt_save_no "git could not write the commit"
   unset GIT_INDEX_FILE
   # An earlier save that was never restored gets a name of its own first.

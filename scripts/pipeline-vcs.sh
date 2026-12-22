@@ -442,7 +442,7 @@
 #                                             or an unparsable line requires every role.
 #   forbidden-files-judge                     Print which of the NUL-terminated paths on
 #                                             stdin check-pr-files would refuse (#1681).
-#   check-pr-body <n>                        Exit 0 when the PR body has a `Positive
+#   check-pr-body <n>                         Exit 0 when the PR body has a `Positive
 #                                             controls:` section and an `AC to test
 #                                             map:` section, each with text; exit 1
 #                                             with one stderr line per missing one
