@@ -541,6 +541,7 @@
 0 test-workflow-actions-pinned.sh
 15 test-workflow-lint.sh
 38 test-worktree-checkpoint.sh
+35 test-worktree-saved-work.sh
 17 test-worktree-commit-docs.sh
 1 test-worktree-to-base-842.sh
 45 test-worktree.sh

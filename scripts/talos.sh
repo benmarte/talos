@@ -306,7 +306,9 @@
 #         nothing and adds `warn reason=closing-unverified` (#822). Keys: `sibling=<pr> action=clean|mergebase|
 #         update-branch|developer|unverified`, `recorded=yes|no`,
 #         `checkout=returned|synced|kept|failed`, `spend=<line>`,
-#         `heal=<n> pr=<m>`, `worktree_sweep=<line>`, `blocked_issues=<K>`,
+#         `saved_work=removed ref=<ref> commit=<sha>` (#1681: unfinished work of the
+#         issue that no stage came back for; one line per ref, repeated by `run` on
+#         stderr), `heal=<n> pr=<m>`, `worktree_sweep=<line>`, `blocked_issues=<K>`,
 #         `blocked_prs=<J>`, `epic=<n> action=closed|pending|waiting`,
 #         `unblocked=<n>`, `worktree_warning=<line>`, `cost=<line>`.
 #         `checkout=` (the merge and the heal) is `pipeline-worktree.sh to-base
@@ -4551,6 +4553,7 @@ _talos_queue_run() {
     _talos_post_stage queue_merge orchestrator "$_n" --pr "$_p" --sha "$_qh" --duration-s "$((SECONDS - _t0))" \
       --batch-size "$_size" < /dev/null
     _talos_run_capture post-merge bash "$SCRIPT_DIR/talos.sh" post-merge "$_p" "$_n" < /dev/null
+    grep '^saved_work=' <<<"$_OUT" >&2 || :
     [ "$_RC" -eq 0 ] || _talos_warn post-merge-failed "pr=$_p"
     # #1493: `run` must not go on in a checkout post-merge did not return.
     if _talos_has "$_OUT" checkout=failed || ! grep -qxE 'checkout=(returned|synced|kept)' <<<"$_OUT"; then
@@ -5300,7 +5303,7 @@ _TALOS_ISSUE_LIST=""
 # A 5th argument of 1 says the caller just listed the issue as open (the sweep
 # heal).
 _talos_post_merge_run() {
-  local _pr="$1" _n="$2" _heal="$3" _ci="$4" _known="${5:-0}" _rec=0 _mk _pk _cnt _pcnt _rc _mode=closes _unclosed=0
+  local _pr="$1" _n="$2" _heal="$3" _ci="$4" _known="${5:-0}" _rec=0 _mk _pk _cnt _pcnt _rc _mode=closes _unclosed=0 _ln
   _PM_ISSUE="$_n"
   _mk="<!-- talos:issue-closed pr=$_pr -->"
   _pk="<!-- talos:part-of pr=$_pr -->"
@@ -5405,6 +5408,8 @@ _talos_post_merge_run() {
 
   _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" remove "$_n"
   [ "$_RC" -eq 0 ] || _talos_warn worktree-remove-failed "issue=$_n"
+  # #1681: unfinished work of the issue that no stage came back for.
+  while IFS= read -r _ln; do _talos_emit saved_work "${_ln#talos:saved-work state=}"; done < <(grep '^talos:saved-work ' <<<"$_OUT")
 
   [ "$_rec" -eq 0 ] && [ "$_mode" != unverified ] || return 0
   local _closed=0
@@ -10356,6 +10361,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
               [ -z "$_RUN_CI" ] || _pm+=(--ci-runs "$_RUN_CI")
               _pm_out="$(bash "$SCRIPT_DIR"/talos.sh "${_pm[@]}" 2>"$_CFG_CACHE_DIR/err")"
               _rc=$?
+              grep '^saved_work=' <<<"$_pm_out" >&2 || :
               _co=failed
               for _w in returned synced kept; do
                 ! _talos_has "$_pm_out" "checkout=$_w" || _co="$_w"
