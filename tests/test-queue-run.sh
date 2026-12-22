@@ -387,7 +387,7 @@ assert_eq "11,12 12|12" "$(cand_prs)|$(merged_prs)" "AC20 an issue held while th
 assert_line "AC20 left=11 reason=needs-owner" "left=11 reason=needs-owner"
 q_two; printf 1 > "$STUB_DIR/view-issue.42.rc"
 qr
-assert_eq "verdict=merged|11|0" "$(line1)|$(merged_prs)|$(jc '^vcs upsert-pr-comment 12 ')" "AC20 unreadable labels stop that merge, not the queue; its marker stays"
+assert_eq "verdict=merged|11|0" "$(line1)|$(merged_prs)|$(upsert_body 12 | grep -c '^queue: ejected')" "AC20 unreadable labels stop that merge, not the queue; the PR stays queued"
 assert_line "AC20 skipped=12 reason=labels-unreadable" "skipped=12 reason=labels-unreadable"
 
 q_two; comments_json "owner|**Merge queue:**\n\nno data here\n\n$MARK" > "$STUB_DIR/read-comments.12"

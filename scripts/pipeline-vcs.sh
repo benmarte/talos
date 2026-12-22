@@ -14411,7 +14411,9 @@ print(sum(1 for c in data.get('comments', []) if body_last_line(c.get('body', ''
 # comment names the marker. (#1223) With a third argument `candidate`, an
 # ejected state also prints the 40-hex sha of the one `Failing check: ... on
 # candidate <branch> at <sha>: <url>` line above the first fence (none, or more
-# than one, is 10), as _TALOS_QUEUE_PY's `candidate` reads it.
+# than one, is 10), as _TALOS_QUEUE_PY's `candidate` reads it. A PR that left the
+# queue for a label (#1694, `State: ejected. Reason: held by`) is not ejected: its
+# head never failed, and an approval there is what unblocks it.
 _vcs_pa_login() {
   local _o _rc=0
   _o="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" current-user ${REPO:+--repo "$REPO"} 2>/dev/null)" || _rc=$?
@@ -14444,6 +14446,7 @@ found = None if pick is None else strip_footer(pick["body"]).replace("\r\n", "\n
 above = (found or "").split("\n```")[0].split("\n")
 data = [l.strip() for l in above if l.strip().startswith("queue:")]
 ok = len(data) == 1 and re.match(r"queue: ejected base=\S+ head=" + sys.argv[1] + r"(?: left=[0-9]+)?\Z", data[0])
+ok = ok and not any(l.strip().startswith("State: ejected. Reason: held by ") for l in above)
 if ok and sys.argv[2:] == ["candidate"]:
     cand = re.compile(r"Failing check: .* on candidate \S+ at ([0-9a-f]{40}):(?: \S*)?\Z")
     shas = [m.group(1) for m in (cand.match(l.strip()) for l in above) if m]
