@@ -71,12 +71,15 @@ case "${1:-}" in
     printf '%s\n' "$line"
     exit 0 ;;
   gate) printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
-  # The merge path's post-merge is stubbed; a leftover record's is the real one.
-  post-merge) case "$*" in *--record*) ;; *)
-    rm -f "$(git rev-parse --git-common-dir)/talos/merging/pr-$2"
-    printf 'checkout=returned\n'; exit 0 ;; esac ;;
+  # The merge path's post-merge is stubbed unless real-post-merge exists; a
+  # leftover record's is the real one.
+  post-merge) printf '%s' "$$" > "$d/post-merge.pid"
+    case "$*" in *--record*) ;; *) [ -e "$d/real-post-merge" ] || {
+      rm -f "$(git rev-parse --git-common-dir)/talos/merging/pr-$2"
+      printf 'checkout=returned\n'; exit 0; } ;; esac ;;
   run)
-    printf 'run pid=%s args=%s claim=%s\n' "$$" "$*" "$(cat .talos-lane-claim 2>/dev/null)" >> "$d/runs" ;;
+    printf 'run pid=%s args=%s claim=%s\n' "$$" "$*" "$(cat .talos-lane-claim 2>/dev/null)" >> "$d/runs"
+    if [ -f "$d/hook.run" ]; then . "$d/hook.run"; fi ;;
 esac
 exec bash "$(dirname "$0")/talos-real.sh" "$@"
 TALOS_lanelifewrapQ9tRv4Xm
@@ -600,8 +603,25 @@ live_run four; _four=$PID
 trusted_cfg; printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
 record_file "$_four"; heal_run
 assert_eq "|kept" "$(healed)|$(rec_state)" "AC25 a record of a live run is left alone"
+# The record changes hands after its first read (`ps`, asked whether the first pid
+# is a run, gives it to the live one): it is read again under the lease.
+sleep 300 & _idle=$!
+mkdir -p "$SANDBOX/psbin"
+printf '#!/bin/sh\ncase "$*" in *" %s") printf "12 9 %s %s\\n" > "%s" ;; esac\nexec "%s" "$@"\n' \
+  "$_idle" "$SHA" "$_four" "$REC" "$(command -v ps)" > "$SANDBOX/psbin/ps"
+chmod +x "$SANDBOX/psbin/ps"
+record_file "$_idle"
+_path="$PATH"; PATH="$SANDBOX/psbin:$PATH"; heal_run; PATH="$_path"
+assert_eq "|kept|$_four" "$(healed)|$(rec_state)|$(cut -d' ' -f4 "$REC")" "AC25 a record a live run took over meanwhile is left alone"
+kill "$_idle"; wait "$_idle" 2>/dev/null
 rn --stop
 reap "$_four" 15
+
+# Its own pid (a container gives every run the same one): a leftover.
+printf 'mkdir -p "%s"; printf "12 9 %s %%s\\n" "$$" > "%s"\n' "${REC%/*}" "$SHA" "$REC" > "$STUB_DIR/hook.run"
+heal_run
+assert_eq "$FINISHED|gone" "$(healed)|$(rec_state)" "AC25 a record with the run's own pid is finished"
+rm -f "$STUB_DIR/hook.run"
 
 # AC26: a branch with an unpushed commit is kept.
 git -C "$SANDBOX" checkout -q -b fix/issue-9-b
@@ -610,6 +630,107 @@ record_file; heal_run
 assert_eq "main|kept" \
   "$(git -C "$SANDBOX" symbolic-ref -q --short HEAD)|$(git -C "$SANDBOX" rev-parse -q --verify fix/issue-9-b >/dev/null && echo kept)" \
   "AC26 the checkout returns to the base, the unpushed branch stays"
+
+# AC28, AC29: the real post-merge. The stubs keep state (a comment, a close and a
+# label stay) and write what went through to `sent`. fail.<call> is the exit code
+# of that call after merge-pr: once, or each time while `always` exists.
+git -C "$SANDBOX" checkout -q main
+cat > "$SANDBOX/stateful" <<'TALOS_stateful4Kd8Wn'
+if [ -e "$d/merged" ] && [ -f "$d/fail.$key" ]; then
+  _frc="$(cat "$d/fail.$key")"; [ -e "$d/always" ] || rm -f "$d/fail.$key"; exit "$_frc"
+fi
+case "$key" in
+  merge-pr) : > "$d/merged" ;;
+  list-issues) _c='['
+    while read -r _i; do printf '%s' "$_c"; cat "$d/view-issue.$_i"; _c=,; done < "$d/open"
+    [ "$_c" = , ] || printf '['
+    printf ']'; exit 0 ;;
+  comment-issue) printf 'comment %s\n' "$2" >> "$d/sent"
+    python3 -I -c 'import json, sys; print(json.dumps({"comments": [{"author": {"login": "bot"}, "body": open(sys.argv[1]).read()}]}))' "$4" > "$d/read-comments.$2" ;;
+  close-issue) printf 'close %s\n' "$2" >> "$d/sent"
+    grep -vx "$2" "$d/open" > "$d/open.new"; mv "$d/open.new" "$d/open" ;;
+  label-issue) case "$3" in --add) _l=review/pipeline:merged ;; *) _l=merged/pipeline:review ;; esac
+    sed "s/pipeline:$_l/" "$d/view-issue.$2" > "$d/vi.new"; mv "$d/vi.new" "$d/view-issue.$2" ;;
+  status) printf 'board %s %s\n' "$1" "$2" >> "$d/sent" ;;
+  notify) printf 'notice %s %s\n' "$1" "$2" >> "$d/sent" ;;
+  hooks) case "$2" in merged | issue-closed) printf 'event %s %s\n' "$2" "$4" >> "$d/sent" ;; esac ;;
+esac
+TALOS_stateful4Kd8Wn
+CALLS="list-issues read-comments pr-closes-issue comment-issue close-issue status"
+# pm_case <call>...: the next run merges PR 12 (issue 9, batch member 10), and
+# after the merge those calls fail.
+pm_case() {
+  local _c
+  reset_stubs; trusted_cfg; rm -f "$REC"
+  for _c in $CALLS merge-pr label-issue notify hooks pr-state view-issue; do cp "$SANDBOX/stateful" "$STUB_DIR/hook.$_c"; done
+  for _c in "$@"; do printf '7' > "$STUB_DIR/fail.$_c"; done
+  : > "$STUB_DIR/real-post-merge"; : > "$STUB_DIR/sent"
+  printf '9\n10\n' > "$STUB_DIR/open"; printf '10\n' > "$STUB_DIR/batch-members"
+  issue9 pipeline:review; no_comments
+  printf '{"number": 10, "labels": [{"name": "pipeline:review"}, {"name": "epic:7"}], "body": "Batched into: #9", "state": "open"}' > "$STUB_DIR/view-issue.10"
+  printf 'merged\n' > "$STUB_DIR/pr-state.12"; printf 'closes' > "$STUB_DIR/pr-closes-issue"
+  printf 'action=merge pr=12 issue=9\naction=wait reason=none\n' > "$STUB_DIR/next.seq"
+}
+sent() { sort "$STUB_DIR/sent"; }
+each_once() {  # every comment, close, board move, notice and event of both issues
+  local _i
+  for _i in 9 10; do
+    printf '%s\n' "comment $_i" "close $_i" "board $_i Done" "notice orchestrator #$_i" "notice merged #$_i" \
+      "notice issue-closed #$_i" "event merged $_i" "event issue-closed $_i"
+  done | sort
+}
+# after_merge: the post-merge of a merge that went through, without the run around
+# it; next_run: what a later run does with the record it left.
+after_merge() { record_file "$DEAD" 10; : > "$STUB_DIR/merged"; rm -f "$STUB_DIR/journal"; OUT="$(bash "$RUN" post-merge 12 9 2>"$ERR")"; }
+next_run() { LEASE_RESET; rm -f "$STUB_DIR/journal"; OUT="$(bash "$RUN" post-merge 12 9 --record 2>"$ERR")"; }
+# finish_runs: later runs until the record goes; _runs counts the post-merge too.
+finish_runs() { _runs=1; while [ -f "$REC" ] && [ "$_runs" -lt 15 ]; do next_run; _runs=$((_runs + 1)); done; }
+pm_case; heal_run
+assert_eq "gone|$(each_once)" "$(rec_state)|$(sent)" "AC28 nothing fails: the record goes at once"
+pm_case list-issues comment-issue; heal_run
+assert_eq "kept|stop action=wait reason=none" "$(rec_state)|$(tail -n 1 <<< "$OUT")" "AC28 calls fail once after the merge: the record stays, the run goes on"
+heal_run; heal_run
+assert_eq "gone|$(each_once)" "$(rec_state)|$(sent)" "AC28 the next runs finish both issues, everything exactly once"
+for _call in $CALLS; do
+  pm_case "$_call"; after_merge
+  assert_eq "kept|1" "$(rec_state)|$(grep -E '^checkout=' <<< "$OUT" | sort -u | grep -cE '=(kept|synced|returned)$')" "AC28 $_call fails once: the record stays, the checkout is returned"
+  next_run
+  assert_eq "gone|$(each_once)" "$(rec_state)|$(sent)" "AC28 $_call: the next run finishes both issues, everything exactly once"
+  assert_not_contains "$(cat "$STUB_DIR/view-issue.9")" "pipeline:merged" "AC28 $_call: no label of a failed close is left"
+done
+pm_case $CALLS pr-state view-issue label-issue; after_merge; finish_runs
+assert_eq "gone|$(each_once)" "$(rec_state)|$(sent)" "AC28 every call fails once: finished in the end, everything exactly once"
+assert_eq "" "$(find "$STUB_DIR" -name 'fail.*')" "AC28 control: each of those calls did fail"
+pm_case
+printf 'if [ ! -e "$d/killed" ]; then : > "$d/killed"; kill -9 "$(cat "$d/post-merge.pid")"; exit 1; fi\n' > "$STUB_DIR/hook.close-issue"
+cat "$SANDBOX/stateful" >> "$STUB_DIR/hook.close-issue"
+heal_run
+assert_eq "kept" "$(rec_state)" "AC28 a post-merge killed in its close leaves the record"
+heal_run
+assert_eq "gone|$(each_once)" "$(rec_state)|$(sent)" "AC28 a killed post-merge: the next run finishes, everything exactly once"
+# Steps that do not apply: "Part of" closes nothing, no comments.header no comment.
+pm_case; printf 'part-of' > "$STUB_DIR/pr-closes-issue"; after_merge
+assert_eq "gone|2|0" "$(rec_state)|$(grep -c '^comment ' "$STUB_DIR/sent")|$(grep -c 'close' "$STUB_DIR/sent")" "AC28 a Part-of merge is finished with its comment, nothing closed"
+pm_case; sed 's/"vcs"/"comments": {"header": ""}, "vcs"/' "$SANDBOX/talos.pipeline.json" > "$SANDBOX/cfg.new"; mv "$SANDBOX/cfg.new" "$SANDBOX/talos.pipeline.json"; after_merge
+assert_eq "gone|$(each_once | grep -v '^comment')" "$(rec_state)|$(sent)" "AC28 with no comments.header the rest is done, the record goes"
+# The status script says a move it could not make on stdout, with exit 0.
+pm_case; printf 'talos:board-unverified project=1\n' > "$STUB_DIR/status"; after_merge
+assert_eq "kept|1" "$(rec_state)|$(grep -c '^warn reason=board-failed issue=9' <<< "$OUT")" "AC28 an unverified board move keeps the record"
+# Closed by the first try, reopened by a person before the next run.
+pm_case status; after_merge
+printf '9\n' >> "$STUB_DIR/open"; next_run
+assert_eq "gone|1|0" "$(rec_state)|$(grep -c '^close 9$' "$STUB_DIR/sent")|$(grep -c '^board 9 ' "$STUB_DIR/sent")" \
+  "AC28 an issue reopened meanwhile is not closed or moved again"
+
+# AC29: a call that never works. A required one keeps the record, the board is
+# given up after three runs, a notice is tried once.
+pm_case comment-issue; : > "$STUB_DIR/always"; after_merge; next_run; next_run; next_run
+assert_eq "kept|" "$(rec_state)|$(sent)" "AC29 the comment never goes out: the record stays, nothing is closed, moved or sent"
+pm_case status; : > "$STUB_DIR/always"; after_merge; finish_runs
+assert_eq "3|$(each_once | grep -v '^board')" "$_runs|$(sent)" "AC29 the board never works: given up after three runs, the rest exactly once"
+pm_case notify; : > "$STUB_DIR/always"; after_merge
+assert_eq "gone|6" "$(rec_state)|$(journal | grep -c '^notify ')" "AC29 the notices never work: each is tried once and the record goes"
+reset_stubs; trusted_cfg; issue9 pipeline:review; no_comments
 
 # AC27: the record cannot be written: no merge-pr, in `run` and in `queue run`.
 # unwritable <on|off>: a file where the records' directory goes.
@@ -621,6 +742,12 @@ unwritable on
 printf 'action=merge pr=12 issue=9\n' > "$STUB_DIR/next.seq"
 heal_run
 assert_eq "1|stop reason=merge-record-failed|0" "$RC|$OUT|$(journal | grep -c '^vcs merge-pr ')" "AC27 run: no record, no merge"
+unwritable off
+printf '4' > "$STUB_DIR/batch-members.rc"; rm -f "$STUB_DIR/next.count"
+heal_run
+assert_eq "1|stop reason=merge-record-failed|0" "$RC|$OUT|$(journal | grep -c '^vcs merge-pr ')" "AC27 run: batch members that cannot be read, no merge"
+rm -f "$STUB_DIR/batch-members.rc"
+unwritable on
 # One queued PR for `queue run`, on a bare origin.
 git init -q --bare "$SANDBOX/origin.git"
 git -C "$SANDBOX" remote set-url origin "$SANDBOX/origin.git"

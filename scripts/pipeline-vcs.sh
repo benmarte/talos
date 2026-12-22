@@ -15951,8 +15951,8 @@ _vcs_ci_failure_excerpt() {
 # who can label can, so a stranger's issue cannot join a lead), ascending,
 # one per line. One read, `list-issues` of whichever provider is configured, so
 # every provider answers it the same way. Nothing on stdout and a non-zero exit
-# when the list cannot be read (exit 3: callers fail closed on it and on nothing
-# else, so a provider without the verb reads as unbatched); a lead with no member
+# when the list cannot be read (exit 3; callers fail closed on it, and only a
+# provider without the verb reads as unbatched); a lead with no member
 # is no output and exit 0.
 _vcs_batch_members() {
   local _bm_lead="${ARGS[0]:-}" _bm_list

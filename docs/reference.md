@@ -1877,20 +1877,30 @@ Several lanes (say `main` and an experiment branch) can share one remote. They n
 
 #### Merge record
 
-Just before each `merge-pr`, in `run` and in `queue run`, Talos writes `<git common dir>/talos/merging/pr-<pr>`: the PR, the issue, the head sha it merges, the pid of the run and the batch members (written beside and renamed). When it cannot be written, nothing is merged (`merge-record-failed`). `post-merge` removes it when it has finished that PR; a failed `merge-pr` keeps it, since the provider may have merged all the same.
+Just before each `merge-pr`, in `run` and in `queue run`, Talos writes `<git common dir>/talos/merging/pr-<pr>`: the PR, the issue, the head sha it merges, the pid of the run and the batch members (written beside and renamed). When it cannot be written, or the batch members cannot be read, nothing is merged (`merge-record-failed`). A failed `merge-pr` keeps it, since the provider may have merged all the same.
+
+`post-merge` adds one line to it per step (`<issue> <step>`) and removes it only when the issue and every batch member have a `done` line. That line is written in one place, after every required step is known to be done or known not to apply, so a failure, an unread answer or a killed process keeps the record and the next run carries on from it:
+
+| Step | When it fails |
+|---|---|
+| reading the issue's state, whether the PR closes it, and its comments; the comment; the close | Required. The record stays and every later run tries again. Until the comment is there nothing is closed, moved or sent (the checkout is still returned); with an empty `comments.header` there is no comment to wait for. |
+| the board, the labels | Tried by at most three runs that got past the required steps, then given up with the usual `warn`. |
+| the sibling sync, the design line, the notices, the events, the spend comment | Never tried again. Notices and events are noted in the record before they are sent, so each goes out at most once per merge; a process killed at that moment loses it. |
+
+A record that can never be finished (the issue was deleted, say) prints its `warn` line at each run's start; delete the file to end that. A `post-merge` without a record (the LLM loop, or by hand) does every step once and warns, as before.
 
 A run reads the records once at its start (with `--issue` only those naming that issue) and runs `post-merge <pr> <issue> --record` for each. Without a record it touches nothing: an open issue with a merged PR may have been reopened on purpose.
 
 | The record's state | What happens |
 |---|---|
-| its run is still alive, or another run holds the issue's lease | the record stays |
-| the PR merged at the recorded head | the post-merge items, also when the provider already closed the issue; `heal=<n> pr=<m>`; what is already there is not repeated; the record goes |
+| another run that is still alive wrote it, or holds the issue's lease | the record stays |
+| the PR merged at the recorded head | the post-merge steps not done yet, also when the provider already closed the issue; `heal=<n> pr=<m>`; the record goes when all are done |
 | the PR is open at that head | the record stays (the provider may still merge it) |
 | the PR closed without a merge, or is at another head | the record goes, nothing else changes |
-| the issue is labelled `pipeline:ready` | it is not closed, commented on or moved; the record goes |
+| the issue is labelled `pipeline:ready`, or (GitHub) is open again after Talos closed it | it is not closed, commented on or moved; the record goes |
 | the PR, the issue, its comments or the marker authors cannot be read | nothing changes, a `warn` line, the record stays |
 
-The checkout and the issue's worktree are cleaned up as after any merge, except that `to-base` keeps a branch whose tip is neither on a remote nor the recorded head. `sweep` still heals open issues whose PR merged, record or not.
+The checkout and the issue's worktree are cleaned up as after any merge, except that `to-base` keeps a branch whose tip is neither on a remote nor the recorded head. `sweep` still heals open issues whose PR merged, and leaves the records alone.
 
 | Key | Default | Meaning |
 |---|---|---|

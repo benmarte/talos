@@ -4,4 +4,4 @@ scripts/pipeline-criteria.sh	3157
 scripts/pipeline-next.py	2242
 scripts/pipeline-vcs.sh	16183
 scripts/talos-settings.py	2317
-scripts/talos.sh	12192
+scripts/talos.sh	12274

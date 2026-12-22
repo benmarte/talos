@@ -276,4 +276,23 @@ STUB_GITLAB_MR_API='{"iid":9,"head_pipeline":{"id":555}}' STUB_GITLAB_API_FAIL=1
   bash "$VCS" rerun-ci 9 >/dev/null 2>&1; rc=$?
 assert_eq "1" "$rc" "rerun-ci: an API failure exits non-zero, never a silent 0"
 
+# ── pr-state (#1696): each MR state, and one that cannot be read ─────────────
+while read -r _state _want; do
+  out="$(STUB_GITLAB_MR_VIEW='{"iid":9,"state":"'"$_state"'"}' bash "$VCS" pr-state 9 2>/dev/null)"; rc=$?
+  assert_eq "$_want" "$rc:$out" "pr-state: an MR that is $_state"
+done <<'TALOS_mrstates5Tq9Zc'
+opened 0:open
+locked 0:open
+closed 0:closed
+merged 0:merged
+unheard-of 1:
+TALOS_mrstates5Tq9Zc
+for _json in '{"iid":9}' 'not json'; do
+  out="$(STUB_GITLAB_MR_VIEW="$_json" bash "$VCS" pr-state 9 2>/dev/null)"; rc=$?
+  assert_eq "1:" "$rc:$out" "pr-state: no state in the answer ($_json) exits 1 and prints nothing"
+done
+out="$(STUB_GITLAB_MR_VIEW_FAIL=1 bash "$VCS" pr-state 9 2>"$SANDBOX/err")"; rc=$?
+assert_eq "1:" "$rc:$out" "pr-state: a failed read exits 1 and prints nothing"
+assert_contains "$(cat "$SANDBOX/err")" "MR !9 has no readable state" "pr-state: and says so"
+
 finish

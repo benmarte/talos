@@ -321,4 +321,22 @@ read -r rc _secs <<<"$(PATH="$SANDBOX/bigaz:$PATH" BIG_LIST="$SANDBOX/big-list.j
 assert_eq "0" "$rc" "linear scan: check-closing-keyword on a 1 MB branch name exits 0 (no sibling)"
 assert_linear "linear scan: the 1 MB branch name took ${_secs}s (calibration ${_cal}s)" "$_cal" "$_secs" 16
 
+# ── pr-state (#1696): each PR status, and one that cannot be read ────────────
+while read -r _state _want; do
+  out="$(STUB_AZURE_PR_9='{"pullRequestId":9,"status":"'"$_state"'"}' bash "$VCS" pr-state 9 2>/dev/null)"; rc=$?
+  assert_eq "$_want" "$rc:$out" "pr-state: a PR that is $_state"
+done <<'TALOS_prstates8Vm3Rk'
+active 0:open
+abandoned 0:closed
+completed 0:merged
+notSet 1:
+TALOS_prstates8Vm3Rk
+for _json in '{"pullRequestId":9}' 'not json'; do
+  out="$(STUB_AZURE_PR_9="$_json" bash "$VCS" pr-state 9 2>/dev/null)"; rc=$?
+  assert_eq "1:" "$rc:$out" "pr-state: no status in the answer ($_json) exits 1 and prints nothing"
+done
+out="$(STUB_AZURE_PR_SHOW_FAIL=1 bash "$VCS" pr-state 9 2>"$SANDBOX/err")"; rc=$?
+assert_eq "1:" "$rc:$out" "pr-state: a failed read exits 1 and prints nothing"
+assert_contains "$(cat "$SANDBOX/err")" "PR #9 has no readable state" "pr-state: and says so"
+
 finish
