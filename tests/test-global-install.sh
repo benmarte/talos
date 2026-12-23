@@ -277,9 +277,7 @@ assert_contains "$(cat "$winning_path")" "TOKEN-REPO-OVERRIDE" \
 assert_not_contains "$(cat "$T8_CLAUDE/agents/developer.md")" "TOKEN-REPO-OVERRIDE" \
   "the global ~/.claude/agents/developer.md written by --global is untouched by the repo-level override (#166)"
 # ── Test 9: --global scripts/templates match repo structurally (#276) ───────
-# Acceptance criteria: diff -rq between repo scripts/templates and the
-# installed ~/.talos/{scripts,templates} must be empty -- not a fixed name
-# list the installer can drift from again.
+# Compare the shipped trees, not a fixed name list the installer can drift from.
 T9_HOME="$SANDBOX/t9-home"
 T9_CLAUDE="$SANDBOX/t9-claude"
 mkdir -p "$T9_HOME" "$T9_CLAUDE"
@@ -290,7 +288,35 @@ HOME="$T9_HOME" CLAUDE_CONFIG_DIR="$T9_CLAUDE" \
 # runs; in a shard shared with this file it is not part of the install (#835).
 # Ignore generated Python bytecode, not source files or unexpected scripts.
 compare_scripts() {
-  diff -rq -x .vcs-hypothetical-catchall.sh.tmp -x __pycache__ -x '*.pyc' "$1" "$2"
+  python3 - "$1" "$2" <<'PY'
+import filecmp
+import os
+import sys
+
+def entries(root):
+    with os.scandir(root) as paths:
+        return {p.name: p for p in paths
+                if not (p.name == "__pycache__" and p.is_dir(follow_symlinks=False))
+                and not ((p.name.endswith(".pyc") or p.name == ".vcs-hypothetical-catchall.sh.tmp")
+                         and p.is_file(follow_symlinks=False))}
+
+def compare(left, right):
+    source, installed = entries(left), entries(right)
+    for name in sorted(source.keys() | installed.keys()):
+        if name not in installed or name not in source:
+            sys.exit(f"Only in {left if name in source else right}: {name}")
+        a, b = source[name], installed[name]
+        if a.is_dir(follow_symlinks=False) and b.is_dir(follow_symlinks=False):
+            compare(a.path, b.path)
+        elif not filecmp.cmp(a.path, b.path, shallow=False):
+            sys.exit(f"Files differ: {a.path} and {b.path}")
+
+try:
+    compare(*sys.argv[1:])
+except OSError as error:
+    print(error, file=sys.stderr)
+    sys.exit(2)
+PY
 }
 assert_scripts_match() {
   local scripts_diff
@@ -351,8 +377,8 @@ echo 'TALOS_COMMANDS+=(newcmd)' >> "$T10_SRC/scripts/pipeline-contract.sh"
 printf '#!/usr/bin/env bash\necho new\n' > "$T10_SRC/scripts/pipeline-newthing.sh"
 chmod +x "$T10_SRC/scripts/pipeline-newthing.sh"
 # Start clean regardless of which Python tests ran before this one.
-find "$T10_SRC/scripts" -type d -name __pycache__ -prune -exec rm -rf {} +
-find "$T10_SRC/scripts" -type f -name '*.pyc' -delete
+find "${T10_SRC:?}/scripts" -type d -name __pycache__ -prune -exec rm -rf {} + || exit 1
+find "${T10_SRC:?}/scripts" -type f -name '*.pyc' -delete || exit 1
 
 T10_HOME="$SANDBOX/t10-home"
 T10_CLAUDE="$SANDBOX/t10-claude"
@@ -392,7 +418,7 @@ assert_file_absent "$T10_DIRTY/.talos/scripts/probe.pyc" \
 
 mkdir "$T10_DIRTY/.talos/scripts/debug.pyc" || exit 1
 touch "$T10_DIRTY/.talos/scripts/debug.pyc/extra.sh" || exit 1
-compare_scripts "$T10_SRC/scripts" "$T10_DIRTY/.talos/scripts" >/dev/null
+compare_scripts "$T10_SRC/scripts" "$T10_DIRTY/.talos/scripts" 2>/dev/null
 assert_eq "1" "$?" "AC1 detects an extra installed script inside a .pyc directory"
 
 # ── Test 11: playbooks land under ~/.talos/skills; ~/.claude copies unchanged ─

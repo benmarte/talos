@@ -31,13 +31,13 @@ Name the stage requiring a fix (`developer qa reviewer security docs validator p
 
 **Designer, threat** (`roles.designer`, `pipeline.risk_areas`): on dispatch use `talos.sh prompt designer|threat --issue <N>` (threat: security profile), then `done designer|threat --issue <N> --summary-file .talos/summary.body` (no verdict; follow `next=` as for PM).
 
-**PM design review** (repo `roles.designer: true`, `design.approval: pm`, `roles.pm` required). For `action=dispatch stage=pm shape=design-review issue=<N>`, spawn PM with `talos.sh prompt pm --shape design-review --issue <N>`. Pipe its one-line summary unchanged to `talos.sh done pm --shape design-review --issue <N> --summary-file -`: `APPROVED <64hex>: rationale` or `CHANGES <64hex>: actionable feedback` with the prompt's digest, or `BLOCKED: reason`. No spec writing, human decision request or approval label. Stop if blocked; else ask `next`. Changes return to designer with feedback (two revisions, then block), never via developer fix-round gate. Develop only when `next` dispatches it.
+**PM design review** (repo `roles.designer: true`, `design.approval: pm`, `roles.pm` required). For `action=dispatch stage=pm shape=design-review issue=<N>`, spawn PM with `talos.sh prompt pm --shape design-review --issue <N>`. Pipe its one-line summary unchanged to `talos.sh done pm --shape design-review --issue <N> --summary-file -`. For `BLOCKED: reason` only, append `--verdict BLOCKED` and stop. Otherwise expect `APPROVED <64hex>: rationale` or `CHANGES <64hex>: actionable feedback` with the prompt's digest, then ask `next`. No spec writing, human decision request or approval label. Changes return to designer with feedback (two revisions, then block), never via developer fix-round gate. Develop only when `next` dispatches it.
 
 ### 3c. Developer (always runs)
 
 Runs with `pipeline:dev` and no open PR. Branch `fix/issue-<N>-<slug>` (`feat/` when the title starts with `feat`), `<slug>` = `bash scripts/pipeline-vcs.sh slug-for "$ISSUE_TITLE"`, the title from a heredoc (reporter-controlled).
 
-`ISOLATION=worktree`: spawn with `isolation: "worktree"`. For `branch`, use a plain subagent in the orchestrator checkout after `bash scripts/pipeline-vcs.sh assert-sync`; on failure set `pipeline:blocked`, post blocked.md with BLOCKED_BY="scripts/pipeline-vcs.sh assert-sync output (explicit)", next issue. Never dispatch into a dirty tree.
+`ISOLATION=worktree`: spawn with `isolation: "worktree"`. For `branch`, use a plain subagent in the orchestrator checkout after `bash scripts/pipeline-vcs.sh assert-sync`; on failure set `pipeline:blocked`, post the blocked template (`.talos/orchestrator-blocked.body`) with BLOCKED_BY="scripts/pipeline-vcs.sh assert-sync output (explicit)", next issue. Never dispatch into a dirty tree.
 
 `talos.sh prompt developer --issue <N> --prior-file .talos/prior.body`; fixes add `--shape fix-round --pr <PR>` (CI: `--ci-failure-file F`). It writes the isolation note and Checkpoint line on successful `pipeline-worktree.sh handoff <N>`. `PR_DRAFT = true`: `ref=draft-order`.
 
