@@ -339,7 +339,7 @@ LEASE_RESET
 nxi 31
 assert_eq "action=dispatch stage=planner issue=31 ref=planner" "$OUT" "AC4: the epic label routes the planner dispatch"
 # Not epic by >= 4 checklist items (the old rule, #1407): the PM is next.
-printf -- '- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n' > "$STUB_DIR/e.body"
+printf -- '- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\nTests: `tests/test-e.sh`\n' > "$STUB_DIR/e.body"
 issue 32 "pipeline:confirmed" "$STUB_DIR/e.body"
 LEASE_RESET
 nxi 32

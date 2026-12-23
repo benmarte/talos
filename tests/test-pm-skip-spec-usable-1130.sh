@@ -67,7 +67,7 @@ USABLE='## Acceptance criteria
 reset_stubs; cfg true
 issue "$EMPTY_TESTS"
 nxi
-assert_eq "action=dispatch stage=pm issue=22" "$OUT" "AC1 has-spec 0 with an empty Tests: line (spec-usable 4) dispatches the PM"
+assert_eq "action=dispatch stage=pm reason=spec-repair issue=22" "$OUT" "AC1 has-spec 0 with an empty Tests: line (spec-usable 4) dispatches the PM"
 SU="$(bash "$GS/pipeline-criteria.sh" spec-usable 22 2>/dev/null)"; SURC=$?
 assert_eq "4" "$SURC" "AC1 control: spec-usable refuses that body with exit 4" "$SU"
 
@@ -91,7 +91,7 @@ cat > "$GS/pipeline-criteria.sh" <<'TALOS_stubcritLp2xRf9Wm'
 printf 'criteria %s\n' "$*" >> "${STUB_DIR:?}/calls.log"
 exit "$(cat "${STUB_DIR:?}/criteria.rc" 2>/dev/null || echo 0)"
 TALOS_stubcritLp2xRf9Wm
-consulted() { grep -c '^criteria spec-usable 22$' "$STUB_DIR/calls.log" 2>/dev/null; }
+consulted() { grep -c '^criteria spec-usable 22\( \|$\)' "$STUB_DIR/calls.log" 2>/dev/null; }
 
 # ── AC2: any other spec-usable exit fails closed to the PM ───────────────────
 for code in 1 2 127; do

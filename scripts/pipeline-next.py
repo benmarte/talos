@@ -1821,9 +1821,9 @@ class Router:
         return True
 
     def spec_usable(self, n):
-        """Can the developer use issue n's spec (#1130)? `spec-usable` of the
-        pipeline-criteria.sh next to the vcs script; any exit but 0 is no, so the
-        PM skip fails closed to the PM."""
+        """Can the developer use issue n's spec (#1130)? The exit code of
+        `spec-usable` of the pipeline-criteria.sh next to the vcs script: any
+        but 0 is no, so the PM skip fails closed to the PM."""
         criteria = os.path.join(os.path.dirname(self.o['vcs']), 'pipeline-criteria.sh')
         try:
             args = []
@@ -1834,8 +1834,8 @@ class Router:
             if 'unreadable for issue #' in out:
                 raise Stop('state-unavailable')
         except OSError:
-            raise Stop('state-unavailable')
-        return rc == 0
+            return 1
+        return rc
 
     # ── the stage of one issue ───────────────────────────────────────────────
 
@@ -1915,11 +1915,11 @@ class Router:
             return False
         if 'qa' not in self.policy.enabled or not self.policy.matches('qa', self.view_issue(n)[0]):
             return True
-        usable = self.spec_usable(n)
-        if not usable and self.o.get('spec-dir'):
-            # The shell checks a PM dispatch's mapping only for a declined skip.
+        rc = self.spec_usable(n)
+        if rc == 4 and self.o.get('spec-dir'):
+            # An unusable spec (not a failed check) makes this PM run a repair.
             open(os.path.join(self.o['spec-dir'], 'declined-%d' % n), 'w').close()
-        return usable
+        return rc == 0
 
     # ── the gates of a candidate ─────────────────────────────────────────────
 

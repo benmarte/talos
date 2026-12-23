@@ -1118,7 +1118,8 @@ cmd_spec_check() {
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-spec-check.XXXXXX")" && [ -d "$tmp" ] \
       || { echo "pipeline-criteria: spec-check: no scratch directory" >&2; return 1; }
     case "$spec" in
-      --document) python3 -I -c "$_QA_SPEC_PY" > "$tmp/spec.md" || { rm -rf "${tmp:?}"; return 2; } ;;
+      # An empty body is a spec with no checklist, not a usage error.
+      --document) { python3 -I -c "$_QA_SPEC_PY" && echo; } > "$tmp/spec.md" || { rm -rf "${tmp:?}"; return 2; } ;;
       -) cat > "$tmp/spec.md" ;;
       *) cat "$spec" > "$tmp/spec.md" 2>/dev/null ;;
     esac

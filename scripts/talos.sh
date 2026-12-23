@@ -7767,12 +7767,20 @@ print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null
 # A decision owns its scratch directory. The PM skip, design check, PR stamp
 # and mapping gate must judge the same document, never a previous decision's.
 _talos_route_document() {
-  local _file="$_CFG_CACHE_DIR/issue-$1.json"
+  local _file="$_CFG_CACHE_DIR/issue-$1.json" _d="$_CFG_CACHE_DIR/route-pass" _pass="${TALOS_PASS_CACHE:-}" _me
   if [ "${_TALOS_RL_MODE:-}" = next ] && [ -f "$_file" ]; then
     _OUT="$(cat "$_file")" && [ -n "$_OUT" ]
     return
   fi
-  _talos_cap _vcs view-issue "$1" --spec
+  # The login collect already read vets the spec's authors: one /user per next.
+  if [ "${_TALOS_RL_MODE:-}" = next ]; then
+    _me="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("me") or "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null)"
+    case "$_me" in
+      '' | *[!A-Za-z0-9._@-]*) ;;
+      *) mkdir -p "$_d" && printf '%s' "$$" > "$_d/owner" && printf '%s\n' "$_me" > "$_d/user" && _pass="$_d" ;;
+    esac
+  fi
+  TALOS_PASS_CACHE="$_pass" _talos_cap _vcs view-issue "$1" --spec
   if [ "${_TALOS_RL_MODE:-}" = next ]; then
     # Cache a failed stamp read too: do not authorize a different snapshot.
     if [ "$_RC" -ne 0 ]; then : > "$_file"; return 1; fi
@@ -7815,7 +7823,8 @@ sys.exit(4)' "$_CFG_CACHE_DIR/state.json" "$_pr" || _r=$?
   fi
   _check="$(bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check --document <<< "$_doc")" || _r=$?
   case "$_r:$_check" in
-    "0:spec-check: ok") return 0 ;;
+    # With no checklist there is no criterion to map.
+    "0:spec-check: ok" | "1:spec-check: refused criteria-missing: "*) return 0 ;;
     "1:spec-check: refused "*) _slug="${_check#spec-check: refused }"; _slug="${_slug%%:*}" ;;
     *) _talos_stop state-unavailable ;;
   esac
@@ -7901,8 +7910,12 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
           fi ;;
       esac ;;
   esac
+  # An empty cached document is a spec read that failed: it was warned above and
+  # leaves the answer (#1230).
+  local _cached="$_CFG_CACHE_DIR/issue-$_n.json"
   case "$_a" in
-    "action=dispatch "* | "action=wait reason=draft "*) _talos_mapping_gate "$_n" "$_pr" ;;
+    "action=dispatch "* | "action=wait reason=draft "*)
+      { [ -f "$_cached" ] && [ ! -s "$_cached" ]; } || _talos_mapping_gate "$_n" "$_pr" ;;
   esac
   # A human-merge wait that now starts work obeys the cap as the draft wait
   # does (#1158): untargeted, no dispatch beyond the other runs' leases.
