@@ -173,6 +173,11 @@ TALOS_MARKERS=(
   talos:qa-evidence
   talos:design           # the designer's picture comment on an issue (#1659)
   talos:design-state     # that comment's hidden state, the renderer's input (#1661)
+  talos:design-review    # design.approval: owner (#1660): one design hash is up for the owner
+  talos:design-approved  # the approval of one design hash
+  talos:design-dispatch  # the hash a change request sent the designer out on
+  talos:design-note      # one of the gate's notes for a hash (designer off, nothing changed, no feedback)
+  talos:design-pr        # design labels no longer apply once the PR is open
   talos:queue
   talos:spec
   talos:test-audit

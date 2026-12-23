@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# stub-clock [<k>]: the next time of a test's fake provider (#1660), so that every
+# comment and label change of a test has its own, in the order they were made.
+# $STUB_CLOCK names a file that holds the minutes since 2026-01-01T00:00:00Z; the
+# clock moves on by <k> (default 1) and the first of those minutes is printed.
+# Without $STUB_CLOCK it prints nothing and a stub keeps its own fixed times.
+[ -n "${STUB_CLOCK:-}" ] || exit 0
+n="$(cat "$STUB_CLOCK" 2>/dev/null || echo 0)"
+echo $((n + ${1:-1})) > "$STUB_CLOCK"
+n=$((n + 1))
+printf '2026-01-%02dT%02d:%02d:00Z\n' $((1 + n / 1440)) $((n / 60 % 24)) $((n % 60))

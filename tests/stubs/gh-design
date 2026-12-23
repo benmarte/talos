@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# gh-design -- a stateful fake GitHub for the design gate tests (#1660), set up
+# by tests/design-gate-lib.sh. It sits in PATH as `gh` before tests/stubs/gh:
+# it keeps per-issue labels and comments in $FH, applies label writes, injects
+# failures, then lets that stub format the answer.
+#   $FH/labels.<n>          one label per line
+#   $FH/comments.<n>.json   the REST comment array (the stub's comment store)
+#   $FH/events.<n>.json     the REST event array: every label put on or taken off, by whom, when
+#   $FH/body.<n>            the issue body (default "Plain body.")
+#   $FH/edited              when that body was last edited (default: never)
+#   $FH/prs.json            gh-shaped open PR list (default [])
+#   $FH/fail/<key>          a failure switch: file holds "<status>[rl] [<count> [<skip>]]"
+#                           (fail <count> calls after letting <skip> pass; no count = always);
+#                           keys: user, issue.<n>, comments.<n>, events.<n>, graphql, post-comment.<n>,
+#                           label-add.<n>, label-del.<n>, labels-create, labels-read
+#   $FH/do/<key>.<k>        a script sourced at the k-th call of <key> (counts in $FH/count.<key>)
+#   $FH/calls.log           every call
+# A label write of Talos's is an event of the account it runs as. What a person
+# does on the web page is `gh --fh-label <n> <login> on|off <label>` (LABEL_TYPE=Bot
+# or LABEL_APP=1: not a person), which logs no call.
+FH="${FH:?}"
+REAL="${FH_REAL_GH:?}"
+# label <n> <login> on|off <label>: that label change and its event; no change, no event
+label() {
+  local at
+  [ -f "$FH/labels.$1" ] || : > "$FH/labels.$1"
+  if [ "$3" = on ]; then
+    ! grep -qixF -- "$4" "$FH/labels.$1" || return 0
+    printf '%s\n' "$4" >> "$FH/labels.$1"
+  else
+    grep -qixF -- "$4" "$FH/labels.$1" || return 0
+    { grep -vixF -- "$4" "$FH/labels.$1" || :; } > "$FH/labels.$1.tmp"
+    mv "$FH/labels.$1.tmp" "$FH/labels.$1"
+  fi
+  at="$("${REAL%/*}/stub-clock")"
+  python3 -I -c 'import json, os, sys
+f, who, on, name, at, kind, app = sys.argv[1:]
+e = json.load(open(f)) if os.path.exists(f) else []
+e.append({"id": len(e) + 1, "event": "labeled" if on == "on" else "unlabeled", "created_at": at, "label": {"name": name},
+          "actor": {"login": who, "type": kind}, "performed_via_github_app": {"slug": "an-app"} if app else None})
+json.dump(e, open(f, "w"))' "$FH/events.$1.json" "$2" "$3" "$4" "$at" "${LABEL_TYPE:-User}" "${LABEL_APP:-}"
+}
+if [ "${1:-}" = --fh-label ]; then
+  shift
+  label "$@"
+  exit 0
+fi
+printf '%s\n' "$*" >> "$FH/calls.log"
+fail() { # <key>: run the call's hook, then emit the failure if the switch is armed ("<status>[rl] [<count> [<skip>]]")
+  local f="$FH/fail/$1" st cnt skip k
+  # $FH/do/<key>.<k> is sourced at the k-th call of <key> since the counts were reset:
+  # a change made by somebody else between two reads of one pass.
+  k=$(( $(cat "$FH/count.$1" 2>/dev/null || echo 0) + 1 ))
+  printf '%s\n' "$k" > "$FH/count.$1"
+  [ ! -f "$FH/do/$1.$k" ] || . "$FH/do/$1.$k"
+  [ -f "$f" ] || return 1
+  read -r st cnt skip < "$f"
+  if [ -n "${skip:-}" ] && [ "$skip" -gt 0 ]; then
+    printf '%s %s %s\n' "$st" "$cnt" "$((skip - 1))" > "$f"
+    return 1
+  fi
+  if [ -n "${cnt:-}" ]; then
+    cnt=$((cnt - 1))
+    if [ "$cnt" -le 0 ]; then rm -f "$f"; else printf '%s %s 0\n' "$st" "$cnt" > "$f"; fi
+  fi
+  printf '%s FAIL %s\n' "$st" "$1" >> "$FH/calls.log"
+  case "$st" in
+    *rl) # a rate limit by the real signs, an hour to its reset
+      st="${st%rl}"
+      printf 'HTTP/2.0 %s Stub\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: %s\r\n\r\n{"message":"API rate limit exceeded"}\n' "$st" "$(( $(date +%s) + 3600 ))" ;;
+    *) printf 'HTTP/2.0 %s Stub\nX-Stub: 1\r\n\r\n{"message":"injected failure"}\n' "$st" ;;
+  esac
+  echo "gh: injected failure (HTTP $st)" >&2
+  exit 1
+}
+if [ "${1:-}" = api ] && [ "${2:-}" = "-i" ]; then
+  m=GET; in=""; p=""
+  a=("$@"); i=2
+  while [ "$i" -lt "${#a[@]}" ]; do
+    case "${a[$i]}" in
+      -X) m="${a[$((i+1))]}"; i=$((i+2)) ;;
+      -H) i=$((i+2)) ;;
+      --input) in="${a[$((i+1))]}"; i=$((i+2)) ;;
+      *) p="${a[$i]}"; i=$((i+1)) ;;
+    esac
+  done
+  case "$m $p" in
+    "GET user") fail user || : ;;
+    "POST repos/"*"/labels") case "$p" in */issues/*) ;; *) fail labels-create || : ;; esac ;;
+    "GET repos/"*"/labels/"*) # the labels exist unless the switch says otherwise
+      fail labels-read || { printf 'HTTP/2.0 200 OK\nX-Stub: 1\r\n\r\n{"name": "a label"}\n'; exit 0; } ;;
+  esac
+  if [[ "$p" =~ /issues/([0-9]+)$ ]] && [ "$m" = GET ]; then
+    n="${BASH_REMATCH[1]}"
+    fail "issue.$n" || :
+    export STUB_ISSUE_LABELS_JSON="$(python3 -I -c 'import json,sys,os
+f=sys.argv[1]
+print(json.dumps([{"name": l} for l in (open(f).read().split("\n") if os.path.exists(f) else []) if l]))' "$FH/labels.$n")"
+    [ ! -f "$FH/body.$n" ] || export STUB_ISSUE_BODY="$(cat "$FH/body.$n")"
+    [ ! -f "$FH/state.$n" ] || export STUB_ISSUE_STATE="$(cat "$FH/state.$n")"
+  elif [[ "$p" =~ /issues/comments/([0-9]+)$ ]]; then
+    # an edit of one comment: the store is the issue's that holds it
+    for f in "$FH"/comments.*.json; do
+      [ -f "$f" ] && grep -q "\"id\": ${BASH_REMATCH[1]}[,}]" "$f" || continue
+      export STUB_COMMENT_STORE="$f"
+      n="${f##*/comments.}"; fail "post-comment.${n%.json}" || :
+    done
+  elif [[ "$p" =~ /issues/([0-9]+)/comments ]]; then
+    n="${BASH_REMATCH[1]}"
+    [ -f "$FH/comments.$n.json" ] || printf '[]' > "$FH/comments.$n.json"
+    export STUB_COMMENT_STORE="$FH/comments.$n.json"
+    if [ "$m" = GET ]; then fail "comments.$n" || :; else fail "post-comment.$n" || :; fi
+  elif [[ "$p" =~ /issues/([0-9]+)/events ]]; then
+    n="${BASH_REMATCH[1]}"
+    fail "events.$n" || :
+    [ -f "$FH/events.$n.json" ] || printf '[]' > "$FH/events.$n.json"
+    export STUB_LABEL_EVENTS="$FH/events.$n.json"
+  elif [ "$p" = graphql ]; then
+    fail graphql || :
+    export STUB_LAST_EDITED="$(cat "$FH/edited" 2>/dev/null || echo null)"
+  elif [[ "$p" =~ /issues/([0-9]+)/labels$ ]] && [ "$m" = POST ]; then
+    n="${BASH_REMATCH[1]}"
+    fail "label-add.$n" || :
+    while IFS= read -r l; do label "$n" "${STUB_CURRENT_USER:-x}" on "$l"; done \
+      <<< "$(python3 -I -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["labels"]))' "$in")"
+  elif [[ "$p" =~ /issues/([0-9]+)/labels/(.+)$ ]] && [ "$m" = DELETE ]; then
+    n="${BASH_REMATCH[1]}"; l="${BASH_REMATCH[2]}"
+    fail "label-del.$n" || :
+    label "$n" "${STUB_CURRENT_USER:-x}" off "$(python3 -I -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1]))' "$l")"
+  elif [[ "$p" =~ /issues(\?.*)?$ ]] && [ "$m" = GET ]; then
+    export STUB_ISSUE_LIST="$(python3 -I -c 'import json,sys,os,glob,re
+out=[]
+for f in sorted(glob.glob(sys.argv[1]+"/labels.*")):
+    n=int(f.rsplit(".",1)[1])
+    st=sys.argv[1]+"/state.%d"%n
+    if os.path.exists(st) and open(st).read().strip().upper()!="OPEN": continue
+    out.append({"number":n,"title":"t%d"%n,"body":"b","labels":[{"name":l} for l in open(f).read().split("\n") if l],"user":{"login":"x"},"assignees":[{"login":"x"}]})
+print(json.dumps(out))' "$FH")"
+  elif [[ "$p" =~ /pulls(\?.*)?$ ]] && [ "$m" = GET ]; then
+    export STUB_PR_LIST="$(cat "$FH/prs.json" 2>/dev/null || printf '[]')"
+  fi
+fi
+exec "$REAL" "$@"

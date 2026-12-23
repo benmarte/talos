@@ -107,11 +107,97 @@ The `designer` stage (`agents/designer.md`) decides the kind of the change. `flo
 
 The comment's rules: each call replaces its own column (a designer call the Proposed files, a `--built` call the Built ones, so Built shows the latest round only, and a failed upload reads `not attached` in its own cell); every other part is kept. A table row is a PNG's pixel width, read from its header, never from its name; a Proposed file that is not a PNG is listed under the table. PR references are the provider's own (`#<n>` on GitHub, `!<n>` on GitLab and Azure DevOps), `<sha8>` is the merge or squash commit on the base branch (`pr-merge-commit`), and a comment over the provider's size cap exits 1 with nothing posted. The comment is Talos's: it is rendered from state kept in a hidden `talos:design-state` comment inside it, so text a person adds is not kept.
 
-Names are sanitised and made unique as `attach-files` does; a symlink, a missing file or a file outside the call's folders (`.talos/design` and `.talos/design-shots`, or `.talos/qa-shots` with `--built`) exits 1 before any call, and `file` exits 2. The render page reports `body[data-rendered]` as `yes` only when an SVG is in `#diagram`, else `no` or `error: ...`, and then the designer keeps the fenced source with `diagram: not rendered (render failed)`. Folders under `issue-<n>/` are not touched by `evidence-prune`. The designer sends only the `## Design` section, with `pipeline-vcs.sh post-design <N> --body-file -`, and Talos posts the latest spec, unchanged, with that section under it, as a new `**PM spec:**` comment, so the developer and QA read it. As with `post-threat-model`, the verb refuses when there is no PM spec comment (the issue body is the spec), and the stage then posts `**PM spec:**`, the body and its section itself with `comment-issue`. `agents.roles.designer.model` pins its model.
+Names are sanitised and made unique as `attach-files` does; a symlink, a missing file or a file outside the call's folders (`.talos/design` and `.talos/design-shots`, or `.talos/qa-shots` with `--built`) exits 1 before any call, and `file` exits 2. The render page reports `body[data-rendered]` as `yes` only when an SVG is in `#diagram`, else `no` or `error: ...`, and then the designer keeps the fenced source with `diagram: not rendered (render failed)`. Folders under `issue-<n>/` are not touched by `evidence-prune`. The designer sends only the `## Design` section, with `pipeline-vcs.sh post-design <N> --body-file -`, and Talos posts the latest spec, unchanged, with that section under it, as a new `**PM spec:**` comment, so the developer and QA read it (under `design.approval: owner` the new section replaces the old design and the threat model written for it, see [Owner approval of the design](#owner-approval-of-the-design)). As with `post-threat-model`, the verb refuses when there is no PM spec comment (the issue body is the spec), and the stage then posts `**PM spec:**`, the body and its section itself with `comment-issue`. `agents.roles.designer.model` pins its model.
 
 On Azure DevOps the verb also checks the section as the work item reads it back.
 
 `done designer` takes no verdict and runs the same `Tests:` line check as `done pm`; with no PM to take a refusal (`roles.pm: false`, or the flow leaves `pm` out for this issue) the check is skipped, as it is for `done threat`. The stage runs once per spec: while the latest spec still has no `## Design` line after a run, a `designer` attempt keyed by that spec is recorded and `next` answers `stop reason=design-unresolved issue=<N>` (exit 1). Post a `**PM spec:**` comment with that section to go on, or a changed spec without it for one more run; the other rules are those of [the threat stage](#threat-model-before-the-build).
+
+#### Owner approval of the design
+
+`design.approval` (`none` or `owner`, default `none`) decides whether a design needs an owner's approval before the threat stage or the developer. With `none` Talos behaves as it does without the key and makes no extra provider call.
+
+Setup:
+
+```json
+{"design": {"approval": "owner", "approvers": ["your-login"]}, "roles": {"designer": true}}
+```
+
+1. List who may approve in `design.approvers` (the login on GitHub and GitLab, the account name, usually an email address, on Azure DevOps).
+2. Give Talos an account of its own (`vcs.token_command`). An approver who shares Talos's account cannot approve; see [How an approval is authenticated](#how-an-approval-is-authenticated). A GitHub App cannot look up its own login, so also list it (`<app>[bot]`) in `markers.trusted_authors`.
+3. When a design is ready Talos adds `design:review` and one comment. Add `design:approved` to build it, or `design:changes` and a comment that says what to change.
+
+To switch the gate off set `design.approval` to `none`: the next pass goes on as if the labels were not there. Both keys may be set in any config layer, and a value in the user file (`projects.<owner/repo>.design`) overrides the repo's `talos.pipeline.json`. An empty string or any value but the two stops `next` with `config-invalid detail=invalid-value:design.approval`; `owner` with the `file` provider, which has no labels or comments, stops it with `config-invalid detail=unsupported-provider:design.approval`.
+
+The gate applies to an issue with no open PR, whether or not `roles.designer` or the stage conditions would run the designer now. A spec with no design goes to the designer first, or on to the developer when the designer is off. A design posted before the key was turned on goes up for review once.
+
+**What is approved.** The design is the `## Design` section of the spec the developer gets (the newest `**PM spec:**` comment by an author Talos trusts, else the issue description): from that heading to the next level-2 heading outside a code fence, an `**Acceptance criteria:**` or `**Tests:**` line, or the end. Its hash is the SHA-256 of that text (LF line endings, no trailing spaces, no outer blank lines) and of the designer's files: under `owner`, `attach-design` prints `Design files: sha256:<digest>`, and the picture comment and the section `post-design` posts carry that line. So any edit inside the section, or new pictures under the same text, needs a new approval; a spec posted again with the same section (the threat stage's, say) does not. Every line the page shows as part of the design is in the hash, or the design is `design-unreadable`. On Azure DevOps, which stores HTML, the gate reads the description and the spec comments as markdown, and `post-design` and `post-threat-model` post the spec again as the gate read it.
+
+**How it runs.** `next` routes from one snapshot per issue (`pipeline-vcs.sh design-state <N>`: the label history, the issue, its comments and Talos's own login, each read once) and writes nothing. `pipeline-vcs.sh design-sync <N>` makes the writes a snapshot asks for. `talos.sh next` and `done designer` run it under the issue's lease, where it reads the snapshot again: when the answer or the hash is no longer the one `next` decided on, it writes nothing and the issue waits (`detail=changed`). Each write is skipped when its result is already there, so a retry, a second lane or a crash half way leaves no duplicate. The comments it posts explain the state and keep it from asking twice; none of them approves.
+
+**Waiting.** `next --issue <N>` answers `action=wait reason=design-review issue=<N>` with more in `detail=`, `why=` and `hint=`. The untargeted `next` and `talos.sh run` pass the issue over and go on with the queue; with nothing else to start the answer is the wait of the lowest waiting issue, and a run ends with exit 0. Nothing is ever blocked by the gate and there is no limit on redesigns.
+
+| `detail=` | Meaning | What to do |
+|---|---|---|
+| none, `review` | Waits for the owner's answer | Add `design:approved` or `design:changes` |
+| `not-approved` | `design:approved` was added by somebody who is not an approver, or before the current review comment. Talos takes it off, with one comment | An approver adds it again |
+| `no-feedback` | `design:changes` is on and no comment says what to change | Write the comment; the designer starts |
+| `unchanged` | The designer changed nothing | Write another comment, or take `design:changes` off and add `design:approved` |
+| `designer-off` | Changes are requested and the designer does not run for this issue | Turn on `roles.designer`, or take `design:changes` off and add `design:approved` |
+| `changed` | The answer or the design changed between the read and the lease | Nothing: the next pass reads again |
+| `write-failed` | A write failed (`warn reason=design-sync-failed issue=<N>`) | Nothing: the next pass makes the writes that are missing |
+| `unread` | The state could not be read, so nothing was decided or written; `why=` says which part | See below |
+
+| `why=` | Cause | What to do |
+|---|---|---|
+| `read-failed`, `login-failed`, `rate-limited` | A read of the issue or its comments, or the lookup of Talos's login, failed or was cut short | Nothing: the next pass reads again |
+| `history-unread` | The label history (or the time of the description's last edit) could not be read | Nothing when it passes; else give Talos's token read access to issues |
+| `history-behind` | The history and the labels on the issue disagree: one is newer than the other, or the label has no history (it was set as the issue was created) | Nothing when it passes; else take `design:approved` off and add it again |
+| `approver-unset` | `design.approvers` is empty | List the approvers |
+| `approver-is-talos` | Every approver is the account Talos runs or posts as | Give Talos its own account (`vcs.token_command`) |
+| `no-trusted-author` | Talos's login cannot be resolved and `markers.trusted_authors` is empty | List the login Talos posts as there |
+| `untrusted-marker` | `design:review` is on and the only gate comments are by an author Talos does not trust, most likely itself under another login | List that login in `markers.trusted_authors`; if it is not Talos's, take `design:review` off |
+| `design-unreadable` | Where the design ends cannot be told: a `## Design` line inside a code fence or raw HTML, a fence or comment that is never closed | Edit the spec: close every fence and comment and keep the heading outside them |
+
+**Changes.** `design:changes` wins over `design:approved`. The designer's prompt carries every comment after the design it is sent out on, each fenced as data under a line that names its author and whether Talos trusts that author (an approver is trusted). Talos's own comments are left out. All of it is at most 64 KiB, because a runner gets the prompt as one argument and Linux refuses one of 128 KiB: trusted comments come first and get all but 8 KiB, the others share those, at most 2000 bytes each. The prompt says how many comments and bytes are missing, whose the trusted ones are, and which command reads the full text. Only `done designer`, on a design that did change, takes `design:changes` off and puts the new design up.
+
+**Once the PR is open** the gate is off. An issue that still carries a design label gets one comment that points to the PR review.
+
+**What a stage is kept from.** Under `owner`, inside a stage (`TALOS_ROLE` set), Talos's own verbs refuse the three design labels (also as `--label` of `create-issue` and `create-pr`, in each label the provider makes of one argument), text that carries a `<!-- talos:design` marker (on Azure DevOps also as the text reads back once stored; one that cannot be converted is refused), and, on GitLab, a line that starts with a quick action that sets, removes or copies a design label (`/label`, `/unlabel`, `/relabel`, `/copy_metadata`, `/board_move` and their other names). The check keeps labels and comments honest. It is not what protects the build: a stage that writes a label or a comment some other way still leaves an entry under its own account, which approves nothing.
+
+#### How an approval is authenticated
+
+An agent must not be able to approve its own design. Labels on an issue and comments can both be written by Talos, so neither proves anything about who decided. Every provider keeps its own history of label changes with the authenticated account that made each one and the server's time, and nobody can write an entry as somebody else. That history is the only thing that authorizes a build. Talos's comments and labels explain the state to a reader and authorize nothing.
+
+**Who may approve.** `design.approvers` lists the accounts. It is a list of its own because `markers.trusted_authors` names the accounts agents post as, which is the opposite. An account counts as an approver only when it is on the list, is a person's (GitHub marks app and bot accounts) and is not the account Talos runs as.
+
+**What is bound.** Each check covers one project (`vcs.repo`), one issue, the current review and the exact design:
+
+1. The design has a hash over its text and its attached files.
+2. The current review is the comment Talos posted for that hash, with no later review of another hash.
+3. What the reviewer could see is what was hashed: the spec comment (or the issue description) and the picture comment were last edited no later than the review comment was.
+4. The newest approver decision in the label history is `design:approved` added after the review, not later removed or followed by `design:changes`. Entries by the account Talos runs as are ignored.
+
+A change to the design changes the hash, an edit of the review or of the spec breaks rule 3, and an approval given before the review breaks rule 4. In each case the design goes up for review again.
+
+**Where each fact comes from.**
+
+| Provider | Label history (who, when) | Edits of a design in the description |
+|---|---|---|
+| `github`, `github-api` | `GET issues/<n>/events`: `labeled` and `unlabeled` with `actor.login`, `actor.type` and `created_at`; an entry made through a GitHub App on somebody's behalf (`performed_via_github_app`) is not a person's | GraphQL `lastEditedAt` |
+| `gitlab` | `GET issues/<iid>/resource_label_events`: `user.username`, `action`, `label.name`, `created_at` | the system notes of the issue |
+| `azure` | `GET workItems/<id>/updates`: `revisedBy.uniqueName`, the old and new `System.Tags`, `System.ChangedDate`; an entry whose `System.AuthorizedAs` is another account was written on somebody's behalf and is not a person's | the same updates (`System.Description`) |
+| `file` | none, so `owner` is refused | |
+
+**Why there is no local receipt.** Agents and the orchestrator run as the same operating system user, so an agent could write any file the orchestrator can. A receipt would prove less than the provider's history. The history also needs no copying: any machine, a fresh checkout and a retry after a crash read the same entries and reach the same answer. The `talos:design-approved` comment is a note for readers.
+
+**What you must set up.** Talos and the approver must be different accounts on the provider. Give Talos its own with `vcs.token_command` (a GitHub App, a GitLab project access token, an Azure DevOps service principal; see [Short-lived tokens](#short-lived-tokens)). When both use one account the history cannot tell them apart, so Talos approves nothing: the issue waits with `why=approver-is-talos hint=set:vcs.token_command`. With no approver listed it waits with `why=approver-unset hint=set:design.approvers`.
+
+**What this does not cover.**
+
+- A separate account is only as separate as its credentials. An agent runs as your operating system user, and one that ignores its instructions could look for your own stored login on the same machine and act as you. Talos hands agents only their own token, but it is no sandbox. Run Talos under another user, in a container or on a machine without your login when that matters.
+- Talos's account must not be an administrator. A GitLab token with `sudo`, or an Azure DevOps account with `Bypass rules on work item updates`, can write history as somebody else. On GitLab, an account that may rename project labels can rename one you added to `design:approved`, and the history shows the new name.
+- The approval covers the design section and its files, not the rest of the spec.
 
 ### Threat model before the build
 
@@ -200,6 +286,7 @@ Only a person does these:
 - Merge, when `merge.auto: false`: the PR gets `pipeline:approved` and a hand-off comment; the next `sweep` closes the issue.
 - Add `skip-qa`, which waives the approval labels only, never CI or the forbidden-files check.
 - Answer a `pipeline:needs-owner` question (`next` answers `ask-owner`).
+- Under `design.approval: owner`, approve a design (`design:approved`) or ask for changes (`design:changes` and a comment). See [Owner approval of the design](#owner-approval-of-the-design).
 - Decide the design when `gate fix-round` answers `ask-owner reason=design-decision`: reply on the PR under the `Design decision needed` comment; the next `gate fix-round` continues from the reply. See [Retries and attempt counting](#retries-and-attempt-counting).
 
 There is no switch that removes the CI gate: `gate merge` stops with `reason=ci-unverified` when `merge.required_checks` is empty (on `azure` the PR's blocking policy evaluations stand in, on `gitlab` the MR's head pipeline; see `pr-checks-required`).
@@ -1087,6 +1174,13 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `roles.fix_on_first_findings` | bool | `false` | - | any |
 | `roles.required_when.*` | list | - | - | repo |
 
+#### design.*
+
+| Key | Type | Default | Env override | Scope |
+|---|---|---|---|---|
+| `design.approval` | enum | `none` | - | any |
+| `design.approvers` | list | - | - | any |
+
 #### qa.*
 
 | Key | Type | Default | Env override | Scope |
@@ -1691,6 +1785,8 @@ Attempt counting (`record-attempt`, `check-attempt`, `read-attempt`; also on Azu
 | `pr-merge-commit` | yes (the commit a merged PR became on its base branch) | yes (merge, else squash commit, else the MR head) | yes (`lastMergeCommit`) | exception: no PRs |
 | `post-threat-model` | yes | yes | yes | exception: exits 2 |
 | `post-design` | yes | yes | yes | exception: exits 2 |
+| `design-state`, `design-history`, `design-sync` | yes | yes | yes | exception: exits 2 |
+| `design-labels` | yes | yes | yes (nothing to create: tags) | exception: exits 2 |
 | `pr-state` | yes (`open`, `closed` or `merged`, with `--labels` one label a line after it; `talos.sh run` reads it before a dispatch) | yes (merge requests) | yes (`abandoned` is `closed`, `completed` is `merged`) | exception: no PRs |
 | `ci-failure-excerpt` | yes (once a required check is red, the failing lines, or the log tail, of each failed job, read with `gh run view --log-failed`) | answers `ci-failure-excerpt: unavailable (...)`, exit 0 | answers `ci-failure-excerpt: unavailable (...)`, exit 0 | answers `ci-failure-excerpt: unavailable (...)`, exit 0 |
 | `enqueue-pr` | yes (GitHub's merge queue) | yes (the MR joins its target branch's merge train, #1466; exit 3 when the project has no merge trains, 4 when the train dropped the MR at its head) | exception: exits 2 (no merge queue) | exception: exits 2 (local-only) |
@@ -1723,6 +1819,9 @@ Chat mode: with no issues or plan file, describe the tasks to the orchestrator; 
 | `pipeline:blocked` | stages | Halted; a human must act and remove it |
 | `pipeline:merged` | orchestrator | Merged, but the issue close failed; the next sweep retries it |
 | `pipeline:needs-owner` | stages | Waiting on an owner decision |
+| `design:review` | Talos | The design waits for the owner (`design.approval: owner`; `design-labels` creates the three `design:*` labels, not `bootstrap-labels.sh`; see [Owner approval of the design](#owner-approval-of-the-design)) |
+| `design:approved` | you | Build this design |
+| `design:changes` | you | Redraw the design; say what to change in a comment |
 | `pipeline:epic-decomposed`, `pipeline:epic-children-done` | orchestrator | Epic split: the parent is an index no stage is dispatched onto, and the sweep closes it once its sub-issues are closed and its own `- [ ]` boxes are ticked / all sub-issues closed with boxes still unticked: a human reviews the epic |
 | `epic` | you | Marks an epic for the planner |
 | `spec:ready` | you | Body is already a spec; skips the PM when `pipeline-criteria.sh spec-usable` also passes |
@@ -3216,6 +3315,7 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `worktree-unavailable role=developer pr=<M> why=<why> path=<p>` | Before a developer fix round, PR M's head branch is checked out in another worktree that Talos may not remove (`pipeline-worktree.sh free-pr-branch`): `dirty` or `status-failed` (uncommitted work, or git could not read it), `unpushed` (a commit origin's branch lacks, or the fetch failed), `lane-home`, `main-worktree`, `leased` (issue N's lease is held by another live run, or the holder is a live run's checkout), `nested` (another worktree lies under `<p>`) or `remove-failed`. Nothing was dispatched, recorded or labelled. Commit and push or discard the work in `<p>`, or wait for the other run, then `pipeline-worktree.sh remove <N>` (or `git worktree remove <p>`) and run again. |
 | `threat-unresolved issue=<N>` | The threat stage already ran on the issue's current spec and the latest spec still has no `## Threat model`; nothing was dispatched. Post a `**PM spec:**` comment with that section (or a changed spec without it for one more run), then run again; see [Threat model before the build](#threat-model-before-the-build). |
 | `design-unresolved issue=<N>` | The designer already ran on the issue's current spec and the latest spec still has no `## Design`; nothing was dispatched. Post a `**PM spec:**` comment with that section (or a changed spec without it for one more run), then run again; see [Design before the build](#design-before-the-build). |
+| `wait reason=design-review issue=<N> [detail=<d>] [why=<w>] [hint=<h>]` | `design.approval: owner`, and no approver has approved the issue's current design, or (`detail=unread`) its state could not be read. Add `design:approved`, or `design:changes` and a comment; every `detail=` and `why=` is listed under [Owner approval of the design](#owner-approval-of-the-design). |
 | `stop-requested` | `talos.sh run --stop` was called; the stage that was running finished first, or a CI or merge-queue wait was cut short (#1134). Run again to go on. |
 | `queue-lock-lost` | (`queue run`, `merge.queue_lock: remote`) another machine took the expired queue lock while this pass waited; nothing merged. The next pass takes the lock again (#1140). |
 | `merged pr=<M> reason=checkout-return-failed`, `queue ... checkout=failed ... reason=checkout-return-failed` | The PR merged, but the checkout could not be put back on the base branch (a tracked change on the issue branch, a refused switch, a pull that is not a fast-forward; stderr names which). Nothing was forced. Fix the checkout by hand, then run again. |
@@ -3237,6 +3337,7 @@ Start with `bash scripts/pipeline-config.sh --show` (each key, its value and lay
 | `action=wait reason=identity-unavailable retry_after_s=60` | Not a stop: the `current-user` lookup failed transiently (exit 4: a 5xx, a rate limit, a timeout) under `issues.assignee: self` with no `identity.name`, so whose issues to route is unknown (#1605); nothing was read or dispatched and the run exits 0. Run again after 60 seconds; `identity.name` or a login in `issues.assignee` needs no lookup. See [Talos as a bot](#talos-as-a-bot). |
 | `identity-refused fix=issues.assignee` | The `current-user` lookup was refused (a bot token) under `issues.assignee: self` with no `identity.name`, so there is no login to claim under (#1592); nothing was read or dispatched. Set `issues.assignee` to the login whose issues the bot works on, or `identity.name`, then run again. See [Talos as a bot](#talos-as-a-bot). |
 | `config-invalid detail=<reason>:<stage>` | The declared stage flow (`pipeline.stages` / `pipeline.stage_when`) is invalid: `<reason>` is `unknown-stage`, `not-a-stage`, `cycle` or `bad-condition`, and `<stage>` names the stage at fault. Nothing was dispatched. `python3 scripts/pipeline-next.py flow` prints the same reason line and `talos.sh env` prints the flow it resolves; fix the declaration and run again. |
+| `config-invalid detail=<reason>:design.approval` | `next` cannot use `design.approval`: `invalid-value` is a value other than `none` or `owner` (an empty string too), `unsupported-provider` is `owner` with the `file` provider, which has no labels or comments. Fix the key and run again; see [Owner approval of the design](#owner-approval-of-the-design). |
 | `config-unreadable` | The pipeline config file could not be read or parsed. Fix the file (`talos.sh env` prints what it reads) and run again. |
 | `map-failed` | Updating the project map failed. It is a `warn` line: the first failure turns the map off for the rest of the run and the run goes on. Run the map verb by hand to see why. |
 | `verdict=wait reason=queued` | `merge.queue: talos`: every gate passed and the PR is in the merge queue (its `talos:queue` marker). `talos.sh run` then runs one `talos.sh queue run` (it drains the queue when this lane holds the runner lock) and prints `stop queue verdict=...`; after a last `verdict=merged` with no `stop ` line in the drain, a run without `--issue` continues; a drain that ended on a `stop reason=` line, or any other answer, ends it. `talos.sh queue list` shows the order, `talos.sh queue status` each PR's position and state. See [Merge queue](#merge-queue). |

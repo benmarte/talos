@@ -3,6 +3,8 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(designer): `design.approval: owner` (default `none`) holds each design for an owner's `design:approved` label before the threat stage or the developer. The provider's label history decides who approved and when, only accounts in the new `design.approvers` count, and a changed design needs a new approval; `design:changes` plus a comment sends the designer back (#1660).
+- fix(run): `talos.sh run` reads the answer of `next` past any `warn` line beside it and passes the warning on. A QA dispatch whose spec stamp could not be written no longer ends the run with `state-unavailable` (#1660).
 - feat(bench): export paired measurements and report cost per success including failed trials. Count usage across retries.
 - feat(quality): review local outcomes weekly or at sprint end in Mission Control. Model grading and user timers are separate opt-ins.
 - fix(merge): recheck issue and PR holds separately, serialize local landings and resume interrupted cleanup instead of repeating a merge. Verify queue landings against the tested tree.

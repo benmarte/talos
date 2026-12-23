@@ -268,6 +268,27 @@ elif [[ "$url" =~ /pullRequests/([0-9]+)/attachments/([^/?]+) ]]; then
     http_status=201
     resp="$(printf '{"id":"11111111-2222-3333-4444-555555555555","displayName":"%s","url":"%s"}' "$_at_name" "${url%%\?*}")"
   fi
+elif [ -n "${STUB_LABEL_EVENTS:-}" ] && [[ "$url" =~ /issues/[0-9]+/events\?per_page=100(\&page=([0-9]+))?$ ]]; then
+  # design-history (#1660): the file holds an issue's events, one JSON array,
+  # served 100 a page. STUB_LABEL_EVENTS_FAIL=<page> answers that page with
+  # STUB_LABEL_EVENTS_STATUS (default 500).
+  _le_page="${BASH_REMATCH[2]:-1}"
+  if [ "${STUB_LABEL_EVENTS_FAIL:-}" = "$_le_page" ]; then
+    http_status="${STUB_LABEL_EVENTS_STATUS:-500}"
+    resp='{"message":"Stub failure"}'
+  else
+    resp="$(python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))[100 * int(sys.argv[2]) - 100:][:100]))' "$STUB_LABEL_EVENTS" "$_le_page")"
+    [ "$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$STUB_LABEL_EVENTS")" -le $((_le_page * 100)) ] \
+      || link_next_fx="${url%%\&page=*}&page=$((_le_page + 1))"
+  fi
+elif [ -n "${STUB_LAST_EDITED:-}" ] && [[ "$url" == */graphql ]] && [[ "$payload" == *lastEditedAt* ]]; then
+  # design-history --body (#1660): the time of the issue's last edit, `null` for
+  # none, `fail` for an answer that does not say.
+  case "$STUB_LAST_EDITED" in
+    fail) resp='{"data":{"node":null}}' ;;
+    null) resp='{"data":{"node":{"lastEditedAt":null}}}' ;;
+    *) resp="{\"data\":{\"node\":{\"lastEditedAt\":\"$STUB_LAST_EDITED\"}}}" ;;
+  esac
 elif [ -n "${STUB_COMMENT_STORE:-}" ] && [ -e "$STUB_COMMENT_STORE" ] && { [[ "$url" =~ /issues/([0-9]+)/comments(\?.*)?$ ]] || [[ "$url" =~ /issues/comments/([0-9]+)$ ]]; }; then
   _cs_n="${BASH_REMATCH[1]}"
   if [ "$method" != "POST" ] && [ "$method" != "PATCH" ]; then
@@ -308,7 +329,7 @@ elif [ -n "${STUB_COMMENT_STORE:-}" ] && [ -e "$STUB_COMMENT_STORE" ] && { [[ "$
     if [ -z "$_cs_fail" ]; then
       _cs_payload="$(mktemp)" || exit 1
       printf '%s' "$payload" > "$_cs_payload"
-      resp="$(python3 -I -c "
+      resp="$(STUB_NOW="$("$(dirname "$0")/stub-clock")" python3 -I -c "
 import json, os, sys
 store, op, url, n, pfile, user = sys.argv[1:7]
 items = json.load(open(store)) if os.path.getsize(store) else []
@@ -316,12 +337,13 @@ body = json.load(open(pfile))['body']
 if op == 'POST':
     nid = max([c['id'] for c in items] + [5000]) + 1
     c = {'id': nid, 'user': {'login': user}, 'body': body,
-         'created_at': '2026-10-03T00:%02d:00Z' % (len(items) % 60),
+         'created_at': os.environ.get('STUB_NOW') or '2026-10-03T00:%02d:00Z' % (len(items) % 60),
          'html_url': 'https://github.com/acme/widget/pull/%s#issuecomment-%d' % (n, nid)}
     items.append(c)
 else:
     c = next(x for x in items if x['id'] == int(n))
     c['body'] = body
+    c.update(updated_at=os.environ['STUB_NOW']) if os.environ.get('STUB_NOW') else None
 json.dump(items, open(store, 'w'))
 print(json.dumps(c))
 " "$STUB_COMMENT_STORE" "$method" "$url" "$_cs_n" "$_cs_payload" "${STUB_CURRENT_USER:-}")"

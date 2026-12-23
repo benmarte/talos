@@ -161,7 +161,41 @@
 #                                             github-api, gitlab, azure; file mode
 #                                             exits 2.
 #   post-design <n> --body-file <path|->      (#1658) The same for the designer
-#                                             stage's `## Design` section.
+#                                             stage's `## Design` section. With
+#                                             design.approval: owner (#1660) a spec that
+#                                             already has a design gets the new section in
+#                                             its place and its threat model comes out, and
+#                                             a section with a `<!-- talos:` marker, a second
+#                                             `## ` heading or an unclosed code fence is
+#                                             refused (exit 1, nothing posted).
+#   design-state <n>                          (#1660) design.approval: owner. One JSON
+#                                             line, the snapshot the design gate decides
+#                                             from: `unreadable` (with `why`), `no-design`,
+#                                             or `design` with its hash, the current review,
+#                                             whether an approver's `design:approved` stands
+#                                             and, with design:changes on, the comments since
+#                                             the design. Read only, exit 0; a read that
+#                                             fails is unreadable.
+#   design-history <n> [--body]               (#1660) Who put the design labels on issue
+#                                             <n> or took them off, and when, from the
+#                                             provider's own history: {"events": [{"actor",
+#                                             "person", "label", "on", "at"}]}, oldest first.
+#                                             --body: {"body_edited": <time>|null}, the last
+#                                             edit of its description. Read only.
+#   design-sync <n> [--stage <s>] [--expect <answer>:<hash>] [--designer on|off] [--done] [--pr-open]
+#                                             (#1660) The gate's one write step, for the
+#                                             orchestrator under the issue's lease: reads
+#                                             design-state again and makes the writes it asks
+#                                             for (the review comment and `design:review`, a
+#                                             note, labels taken off), each only when the
+#                                             state lacks it, and none when the state is no
+#                                             longer the one --expect names. Prints
+#                                             `verdict=go` or `verdict=wait detail=<d>`; exit
+#                                             1 when a write failed. Refused inside a stage.
+#   design-labels                             (#1660) Creates the design:review,
+#                                             design:approved and design:changes labels (a
+#                                             work item's tags need none).
+#                                             All four: github, github-api, gitlab, azure.
 #   draft-append <name> --body-file -         (#1089) Append stdin to
 #                                             .talos/drafts/<name>.md in the
 #                                             checkout and print
@@ -2319,6 +2353,27 @@ print(json.dumps(items))
 "
 }
 
+# ── the design labels' history (design-history, #1660) ───────────────────────
+# _vcs_design_events <python> [--body]: stdin is the provider's rows, one JSON
+# array; <python> walks them (`rows`) and calls add(actor, person, label, on, at)
+# for each label change, whatever the label. Prints {"events": [...]} of the
+# design labels, or with --body {"body_edited": ...} from the `edited` it sets. A
+# row that is not what the provider documents, or a design label's change with no
+# time, is a failed read: exit 1, nothing on stdout.
+_vcs_design_events() {
+  python3 -I -c '
+import json, sys
+rows, events, edited = json.load(sys.stdin), [], None
+def add(actor, person, label, on, at):
+    if (label or "").lower() in ("design:review", "design:approved", "design:changes"):
+        if not isinstance(at, str) or not at:
+            sys.exit(1)
+        events.append({"actor": actor or "", "person": bool(person), "label": label, "on": on, "at": at})
+exec(sys.argv[1])
+print(json.dumps({"body_edited": edited} if "--body" in sys.argv else {"events": events}))' "$@" 2>/dev/null \
+    || { echo "pipeline-vcs: design-history: the provider answered no readable history" >&2; return 1; }
+}
+
 # ── REST comment normaliser (shared by read-comments, github and github-api,
 # #177 slice 5) ───────────────────────────────────────────────────────────
 # stdin: a raw REST comments array (GitHub's "user" field per comment).
@@ -2434,16 +2489,59 @@ def author_trusted(c):
 # table), a stage verdict ("**Agent:**") and a plain human comment alike --
 # since the spec comment is the contract each stage implements against, not
 # the discussion around it.
+#
+# `view-issue <n> --spec --thread` (#1660, the design gate's one read) adds what
+# `design-state` decides from, out of the same two reads and one login lookup:
+#   identity  how the lookup of Talos's own login ended: ok, unavailable,
+#             refused or failed; `login` is that login, '' unless ok
+#   trust     whether any author is trusted: that login when the lookup is ok,
+#             and markers.trusted_authors (markers.verify_authors does not
+#             switch this off)
+#   thread    every comment, oldest first: its author (`login`), whether that
+#             author is trusted, whether it is a spec comment as `comments`
+#             above reads one (`spec`), whether its first line is a stage's own
+#             (`lead`: `**PM spec:**`, `**Spec check:**`, `**Agent:**` or
+#             comments.header with one of Talos's role names), its `body` (a
+#             spec's as the gate reads it, null like `gate_body` below), its
+#             last line (`last`, the cloud footer left out), when it was posted and
+#             last edited (`created`, `updated`) and its `url`. Logins
+#             are compared without case, as the providers compare them.
+#   gate_body the issue body as the gate reads it: `body`, but on Azure DevOps
+#             the stored HTML as markdown (_az_gate_body), null when it cannot be
+#             converted; `body` stays what the stages are given
 _vi_spec_filter() {
-  local _vf_meta="$1" _vf_comments="$2"; shift 2
+  local _vf_meta="$1" _vf_comments="$2" _vf_thread="" _vf_login="" _vf_rc=0; shift 2
+  case " ${ARGS[*]-} " in *" --thread "*) _vf_thread=1 ;; esac
   # The comment payloads can exceed Linux's single-argument limit
   # (MAX_ARG_STRLEN, 128 KiB): issues with a large comment history hit
   # "Argument list too long" on the argv form, and every caller reads that as
   # state-unavailable. Feed the two JSON payloads on stdin instead, one line
   # each; the two spec headers stay the sole argv entry.
-  (_vi_trust_load "$@"; printf '%s\n%s\n' "$_vf_meta" "$_vf_comments" | python3 -I -c "$(_vcs_shared_trust_py)
+  (if [ -n "$_vf_thread" ]; then
+     # One lookup, whatever markers.verify_authors says; the spec filter below
+     # gets from it exactly what _vi_trust_load would have resolved.
+     TRUSTED_AUTHORS="$(cfg markers.trusted_authors)"
+     VERIFY_AUTHORS="$(cfg markers.verify_authors)"
+     _vf_login="$(_vcs_shared_current_user fail-open "$@")" || _vf_rc=$?
+     case "$_vf_rc" in
+       0) THREAD_IDENTITY=unavailable; [ -z "$_vf_login" ] || THREAD_IDENTITY=ok ;;
+       3) THREAD_IDENTITY=refused ;;
+       *) THREAD_IDENTITY=failed ;;
+     esac
+     THREAD_LOGIN="$_vf_login" CURRENT_USER="" CURRENT_USER_REFUSED="" TALOS_CFG="$_TALOS_CFG"
+     if [ "$VERIFY_AUTHORS" = "true" ]; then
+       CURRENT_USER="$_vf_login"
+       [ "$_vf_rc" -eq 0 ] || CURRENT_USER_REFUSED=1
+     fi
+     THREAD_HEADER="$(cfg comments.header 2>/dev/null)" || THREAD_HEADER=""
+     _vcs_shared_contract_env
+     export TRUSTED_AUTHORS VERIFY_AUTHORS CURRENT_USER CURRENT_USER_REFUSED TALOS_CFG THREAD_IDENTITY THREAD_LOGIN THREAD_HEADER
+   else
+     _vi_trust_load "$@"
+   fi
+   printf '%s\n%s\n' "$_vf_meta" "$_vf_comments" | python3 -I -c "$(_vcs_shared_trust_py)
 $_VI_PM_SPEC_PY
-import json, sys
+import json, re, sys
 
 meta = json.loads(sys.stdin.readline())
 comments = json.loads(sys.stdin.readline()).get('comments', [])
@@ -2459,6 +2557,37 @@ result = {
     'labels': meta.get('labels', []),
     'comments': kept,
 }
+if os.environ.get('THREAD_IDENTITY'):
+    # A comment that is not an object with a text body is a failed read: no
+    # thread is printed, and design-state answers unreadable.
+    if not all(isinstance(c, dict) and isinstance(c.get('body'), str) for c in comments):
+        sys.exit('pipeline-vcs: view-issue: a comment has no readable body')
+    os.environ.update(VERIFY_AUTHORS='true', CURRENT_USER=os.environ.get('THREAD_LOGIN', ''))
+    strict = set(a.lower() for a in load_trust()[1])
+    cfg_header = os.environ.get('THREAD_HEADER', '').strip()
+    # comments.header counts only with text of its own: a bare {role} would
+    # make every comment a stage's.
+    header = None
+    if cfg_header.replace('{role}', '').strip():
+        roles = '|'.join(map(re.escape, os.environ.get('TALOS_CONTRACT_ROLES_ENV', '').split()))
+        header = re.compile(re.escape(cfg_header).replace(re.escape('{role}'), '(?:' + roles + ')'))
+    def entry(c):
+        a = c.get('author')
+        login = a.get('login') if isinstance(a, dict) else ''
+        login = login if isinstance(login, str) else ''
+        first = next((l.strip() for l in c['body'].splitlines() if l.strip()), '')
+        spec = any(c is x for x in spec_comments)
+        body = c.get('gate_body', c['body']) if spec else c['body']
+        url = c.get('html_url') or c.get('url') or ''
+        return {'login': login, 'trusted': login.lower() in strict, 'spec': spec,
+                'lead': first.startswith(('**PM spec:**', '**Spec check:**', '**Agent:**'))
+                        or bool(header and header.fullmatch(first)),
+                'body': body, 'last': body_last_line(c['body']),
+                'created': c.get('createdAt') or '', 'updated': c.get('updatedAt') or c.get('edited') or '',
+                'url': url if isinstance(url, str) and re.fullmatch(r'https://[^\s<>()\[\]\x60]{1,300}', url) else ''}
+    result.update(gate_body=meta.get('gate_body', result['body']), identity=os.environ['THREAD_IDENTITY'],
+                  login=os.environ.get('THREAD_LOGIN', ''),
+                  trust=bool(strict), thread=[entry(c) for c in comments])
 print(json.dumps(result))
 " "$(_vi_spec_headers)")
 }
@@ -3251,7 +3380,7 @@ _vcs_shared_upsert_pr_comment() {
     echo "pipeline-vcs: upsert-pr-comment: could not read the comments of #$_uc_n; nothing posted" >&2
     exit 1
   }
-  _uc_found="$(printf '%s' "$_uc_raw" | TALOS_DESIGN_MODE="$_uc_design" TALOS_DESIGN_WIDTHS="${_ATT_WIDTHS:-}" TALOS_DESIGN_PR="${_ATT_PR_REF:-}" TALOS_DESIGN_LINE="${_ATT_MERGED_LINE:-}" TALOS_DESIGN_SECTION_FILE="${_ATT_SECTION_FILE:-}" python3 -I -c "$(_vcs_shared_trust_py)
+  _uc_found="$(printf '%s' "$_uc_raw" | TALOS_DESIGN_MODE="$_uc_design" TALOS_DESIGN_WIDTHS="${_ATT_WIDTHS:-}" TALOS_DESIGN_PR="${_ATT_PR_REF:-}" TALOS_DESIGN_LINE="${_ATT_MERGED_LINE:-}" TALOS_DESIGN_SECTION_FILE="${_ATT_SECTION_FILE:-}" TALOS_DESIGN_DIGEST="${_ATT_DIGEST:-}" python3 -I -c "$(_vcs_shared_trust_py)
 $(_vcs_design_py)"'
 import json, os, re, sys
 user, marker, path = sys.argv[1:4]
@@ -3402,7 +3531,9 @@ _vcs_shared_attach_post() {
   # attach-design's body is rendered from the comment's state by the upsert, which
   # checks the size of what it rendered.
   [ -n "${_ATT_MARKER:-}" ] || _check_body_caps "$(cat "$_TALOS_ATTACH_BODY_FILE")"
-  _vcs_shared_upsert_pr_comment "$_ap_pr" "$_ap_mark" "$_TALOS_ATTACH_BODY_FILE" "$@"
+  _vcs_shared_upsert_pr_comment "$_ap_pr" "$_ap_mark" "$_TALOS_ATTACH_BODY_FILE" "$@" || return
+  # attach-design, design.approval: owner (#1660): the digest the comment now carries.
+  [ -z "${_ATT_DIGEST:-}" ] || printf 'Design files: sha256:%s\n' "$_ATT_DIGEST"
 }
 
 # The one renderer of the `talos:design` comment (#1659, #1661). The comment is
@@ -3415,6 +3546,7 @@ _vcs_shared_attach_post() {
 #   s  the spec's design section (--merged, when the issue had no comment)
 #   pr the `Pull request:` reference (--built --pr)
 #   m  the `Built in PR` lines (--merged)
+#   d  the digest of the designer's files, under design.approval: owner (#1660)
 # An entry: n name, u url, i image, w pixel width of a PNG, x why it is not attached.
 _vcs_design_py() {
   cat <<'TALOS_PY_Dz6mKp3WqR8t'
@@ -3455,6 +3587,8 @@ def design_render(st, heading, marker):
     if st["pr"]:
         blocks.append("Pull request: " + st["pr"])
     blocks += st["m"]
+    if st.get("d"):
+        blocks.append("Design files: sha256:" + st["d"])
     packed = base64.b64encode(zlib.compress(json.dumps(st, sort_keys=True).encode("utf-8"), 9))
     blocks += ["<!-- talos:design-state %s -->" % packed.decode("ascii"), marker]
     return "\n\n".join(blocks)
@@ -3483,6 +3617,9 @@ def design_update(old, new, marker, mode):
         st["pr"] = os.environ.get("TALOS_DESIGN_PR") or st["pr"]
     else:
         st["p"] = design_entries(new, widths)
+        st.pop("d", None)
+        if os.environ.get("TALOS_DESIGN_DIGEST"):
+            st["d"] = os.environ["TALOS_DESIGN_DIGEST"]
     same = bool(found) and json.dumps(st, sort_keys=True) == before
     return design_render(st, new.split("\n")[0], marker), same
 TALOS_PY_Dz6mKp3WqR8t
@@ -7430,6 +7567,30 @@ if os.environ.get('NO_BODY') == '1':
 print(json.dumps(out))
 "
       ;;
+    design-history)
+      # The issue's own event log. An event a GitHub App made for somebody carries
+      # that person as its actor and the app in performed_via_github_app.
+      local _dh_n="$1" _dh_raw
+      if [ "${2:-}" = --body ]; then
+        _dh_raw="$(_gh_req GET "$_GH_API/issues/$_dh_n" | _gh_field node_id)" && [ -n "$_dh_raw" ] || exit 1
+        _dh_raw="$(_gh_req POST graphql "$(python3 -I -c '
+import json, sys
+print(json.dumps({"query": "query($id: ID!) { node(id: $id) { ... on Issue { lastEditedAt } } }",
+                  "variables": {"id": sys.argv[1]}}))' "$_dh_raw")")" || exit 1
+        printf '%s' "$_dh_raw" | python3 -I -c '
+import json, sys
+print(json.dumps({"body_edited": json.load(sys.stdin)["data"]["node"]["lastEditedAt"]}))' 2>/dev/null \
+          || { echo "pipeline-vcs: $verb: GitHub did not say when issue #$_dh_n was last edited" >&2; exit 1; }
+        return
+      fi
+      _dh_raw="$(_gh_pages "$_GH_API/issues/$_dh_n/events?per_page=100")" && [ -n "$_dh_raw" ] \
+        || { echo "pipeline-vcs: $verb: could not read the events of issue #$_dh_n" >&2; exit 1; }
+      printf '%s' "$_dh_raw" | _vcs_design_events '
+for e in rows:
+    if e["event"] in ("labeled", "unlabeled"):
+        a = e.get("actor") or {}
+        add(a.get("login"), a.get("type") == "User" and not e.get("performed_via_github_app"),
+            (e.get("label") or {}).get("name"), e["event"] == "labeled", e["created_at"])' ;;
     view-issue)
       local _vi_n="${1:-}" _vi_spec=false _vi_since=false _vi_issue _vi_comments _vi_meta
       shift
@@ -9315,6 +9476,29 @@ print(json.dumps(out))
       _glmp_raw="$(glab api --paginate "$_glmp_ep")" || exit 1
       printf '%s' "$_glmp_raw" | _vcs_paginate_merge | _vcs_merged_prs_shape gitlab "$_glmp_since" "$(_gl_repo_path)" || exit 1
       ;;
+    design-history)
+      # The issue's label events; a quick action in a note is its author's event.
+      # A description edit is a system note (_gl_notes leaves those out).
+      local _dh_n="$1" _dh_what=resource_label_events _dh_raw
+      [ "${2:-}" != --body ] || _dh_what=notes
+      _dh_raw="$(glab api --paginate "projects/$(_gl_api_project)/issues/$_dh_n/$_dh_what?per_page=100")" \
+        && _dh_raw="$(printf '%s' "$_dh_raw" | _vcs_paginate_merge)" \
+        || { echo "pipeline-vcs: $verb: could not read the $_dh_what of issue #$_dh_n" >&2; exit 1; }
+      if [ "$_dh_what" = notes ]; then
+        printf '%s' "$_dh_raw" | python3 -I -c '
+import json, sys
+notes = json.load(sys.stdin)
+at = [n["created_at"] for n in notes if n["id"] and n.get("system")
+      and (n.get("body") or "").startswith(("changed the description", "marked the "))]
+print(json.dumps({"body_edited": max(at) if at else None}))' 2>/dev/null \
+          || { echo "pipeline-vcs: $verb: could not read the notes of issue #$_dh_n" >&2; exit 1; }
+        return
+      fi
+      # An event of a label that was deleted since has no label.
+      printf '%s' "$_dh_raw" | _vcs_design_events '
+for e in rows:
+    if e["id"] and e["action"] in ("add", "remove") and e.get("label"):
+        add((e.get("user") or {}).get("username"), True, e["label"]["name"], e["action"] == "add", e["created_at"])' ;;
     view-issue)
       # The issue plus its notes (#735), normalised like the azure adapter's;
       # --spec and --since-stage filter the comments as on github. Fail closed
@@ -10336,16 +10520,21 @@ open(out, "w").write(json.dumps({"refUpdates": [{"name": "refs/heads/" + branch,
 # All three render the same HTML for the same body: pandoc emits no heading ids
 # and no <input> task boxes, and a task box at the start of a list item becomes
 # ☐ (unticked) or ☑ (ticked) on every path, whichever converter the host has.
+# Under design.approval: owner (#1660) the built-in converter reads a fence as
+# markdown does (`~~~` too, closed only by its own run): a block that ended early
+# would turn a line of a design's code into a heading.
 _md_to_html() {
-  local md="$1"
+  local md="$1" _fences=""
   [ -z "$md" ] && { printf ''; return 0; }
   # Already HTML? (first non-space char is '<') — pass through untouched.
   case "$(printf '%s' "$md" | sed -e 's/^[[:space:]]*//')" in
     '<'*) printf '%s' "$md"; return 0 ;;
   esac
-  python3 -I - "$md" <<'PYEOF'
+  [ "$(cfg design.approval 2>/dev/null)" != owner ] || _fences=1
+  python3 -I - "$md" "$_fences" <<'PYEOF'
 import sys, html, re, shutil, subprocess
 src = sys.argv[1]
+whole_fences = bool(sys.argv[2])
 
 def boxes(h):
     # pandoc/markdown leave a task box as text: a leading [ ]/[x]/[X] in an <li>
@@ -10396,10 +10585,16 @@ out = []; i = 0; n = len(lines)
 while i < n:
     line = lines[i]
     m = re.match(r'^\s*```+\s*([A-Za-z0-9_+-]*)', line)
+    close = r'^\s*```\s*$'
+    if whole_fences:
+        m = re.match(r'^\s*(?:`{3,}(?=[^`]*$)|~{3,})\s*([A-Za-z0-9_+-]*)', line)
+        if m:
+            run = re.match(r'\s*(`+|~+)', line).group(1)
+            close = r'^\s*%s{%d,}\s*$' % (run[0], len(run))
     if m:
         cls = ' class="language-%s"' % m.group(1) if m.group(1) else ''
         i += 1; buf = []
-        while i < n and not re.match(r'^\s*```\s*$', lines[i]):
+        while i < n and not re.match(close, lines[i]):
             buf.append(html.escape(lines[i], quote=False)); i += 1
         i += 1
         out.append('<pre><code%s>' % cls + '\n'.join(buf) + '</code></pre>'); continue
@@ -10448,10 +10643,29 @@ PYEOF
 # entities unescaped. A <!-- ... --> marker, raw or as &lt;!-- ... --&gt;, is
 # kept verbatim. Every scan is linear: untrusted text, as _ado_description_text.
 # Non-zero with no stdout when stdin is not that JSON.
+# Two other readings, for the design gate alone (#1660). AZ_MD_READ=fences: a
+# <pre> that names no language is a fence too, one longer than any run of
+# backticks in it. AZ_MD_READ=gate: that, from the text as stored (`raw`, where
+# the comment carries it), so that only what the page shows as a level-2 heading
+# or as a line of its own starts with `## `:
+#   - a line break in the HTML source is a space on the page: a `## ` line or a PM
+#     lead after one stays on the line before it (`## Design` does not: a
+#     description typed as markdown must never read as having no design)
+#   - a level-2 heading inside a quote, a list or a table is `###`, but `Design`
+#   - a comment is on lines of its own; a line that shows a tag is followed by a
+#     blank one, so it is not raw HTML to the reader
+#   - a no-break space is a space, and a bold heading a plain one
+#   - text with no HTML tag is markdown already; what is not text, and text where
+#     a fence typed as text is still open at a <pre>, is null
 _az_comments_html_to_md() {
   python3 -I -c '
-import html, json, re, sys
+import html, json, os, re, sys
 d = json.load(sys.stdin)
+FENCE = os.environ.get("AZ_MD_READ", "")
+GATE = FENCE == "gate"
+NEST = set("blockquote ul ol table".split())
+HTML = re.compile(r"<(?:p|div|br|h[1-6]|ul|ol|li|pre|table|blockquote|span|strong|b|em|i|a|img|code)(?=[\s/>])", re.I)
+LEAD = re.compile(r"##[ \t]+(?!Design[ \t]*$)|\*\*(?:Acceptance criteria|Tests):\*\*")
 BLOCK = set("p div br li ul ol tr table blockquote pre".split())
 TAG = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])([^<>]*)>")
 OPEN_PRE = re.compile(r"<pre(?![A-Za-z0-9])[^<>]*>", re.I)
@@ -10462,9 +10676,16 @@ CLOSE_PRE = re.compile(r"</pre\s*>", re.I)
 CODE_TAG = re.compile(r"\s*<code(?![A-Za-z0-9])[^<>]*>", re.I)
 LANG = re.compile(r"\sclass=\"(?:sourceCode |language-)?([A-Za-z0-9_+-]+)\"")
 
+def tidy(line):
+    line = line.replace("\xa0", " ").rstrip()
+    line = re.sub(r"^(#{1,6}) +(\*+)([^*]+)\2$", r"\1 \3", line)
+    return re.sub(r"^(\*+)(#{1,6} +[^*]+)\1$", r"\2", line)
+
 def convert(src):
     if not isinstance(src, str):
-        return ""
+        return None if GATE else ""
+    if GATE and not HTML.search(src):
+        return src
     held = []
     def hold(text):
         held.append(text)
@@ -10493,24 +10714,32 @@ def convert(src):
             m = pattern.search(s, i)
             return None if m is None else m.span()
         return find
-    src = re.sub(r"[\x01-\x05]", "", src)
-    links = []
-    src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: hold(o + mid + c))
-    src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: hold(html.unescape(o + mid + c)))
+    src = re.sub(r"[\x01-\x05\x06\x1e]" if GATE else r"[\x01-\x05]", "", src)
+    links, nest = [], [0]
+    own = "\x06%s\x1e" if GATE else "%s"  # \x06: a line break; \x1e: one of the HTML source
+    src = spans(src, lit("<!--"), lit("-->"), lambda o, mid, c: own % hold(o + mid + c))
+    src = spans(src, lit("&lt;!--"), lit("--&gt;"), lambda o, mid, c: o + mid + c if GATE and "<" in mid
+                else own % hold(html.unescape(o + mid + c)))  # GATE: across tags it is text on the page
     def pre(o, mid, c):
         body = html.unescape(TAG.sub("", mid))
         # A block that names its language (mermaid, #1658) is a fence again, so
         # a re-post keeps its indentation.
         code = CODE_TAG.match(mid)
         lang = LANG.search(o + (code.group(0) if code else ""))
-        if lang:
+        if FENCE:  # its fence is chosen last (below), when all its text is known
+            body = (lang.group(1) if lang else "", re.sub("[\x06\x1e]", "", body).strip("\n"))
+        elif lang:
             body = "```" + lang.group(1) + "\n" + body.strip("\n") + "\n```"
-        return "\n" + hold(body) + "\n"
+        return ("\x06%s\x06" if GATE else "\n%s\n") % hold(body)
     src = spans(src, rx(OPEN_PRE), rx(CLOSE_PRE), pre)
     src = re.sub(r">[ \t]*\n\s*<", "><", src)
+    if GATE:
+        src = src.replace("\n", "\x1e").replace("\x06", "\n")
     src = re.sub(r"(<li(?![A-Za-z0-9])[^<>]*>)\s*<p(?![A-Za-z0-9])[^<>]*>", r"\1", src, flags=re.I)
     def tag(m):
         closing, name, attrs = m.group(1), m.group(2).lower(), m.group(3)
+        if name in NEST:
+            nest[0] = max(0, nest[0] + (-1 if closing else 1))
         if name == "input":
             if closing or not re.search(r"(?:^|\s)type\s*=\s*[\"\x27]?checkbox\b", attrs, re.I):
                 return ""
@@ -10538,29 +10767,73 @@ def convert(src):
         if name in ("td", "th"):
             return "" if closing else "\x05"
         if len(name) == 2 and name[0] == "h" and name[1] in "123456":
-            return "\x04" if closing else "\x03" + name[1]
+            return "\x04" if closing else "\x03" + ("7" if GATE and name == "h2" and nest[0] else name[1])
         return "\n" if name in BLOCK else ""
     def heading(m):
-        words = " ".join(m.group(2).split())
-        return "\n" + "#" * int(m.group(1)) + " " + words + "\n" if words else "\n"
-    text = re.sub("\x03([1-6])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
-    text = html.unescape(re.sub("\x03[1-6]|\x04", "\n", text))
+        words, level = " ".join(m.group(2).split()), int(m.group(1))
+        if GATE:
+            words = " ".join(re.sub("\x01[0-9]+\x02", " ", words).split())
+        if level == 7:
+            level = 2 if words.strip("* ") == "Design" else 3
+        return "\n" + "#" * level + " " + words + "\n" if words else "\n"
+    text = re.sub("\x03([1-7])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
+    text = html.unescape(re.sub("\x03[1-7]|\x04", "\n", text))
     text = re.sub("^\x05", "", text, flags=re.M).replace("\x05", " | ")
     text = text.replace("☐", "[ ] ").replace("☑", "[x] ").replace("☒", "[x] ")
     lines = []
+    if GATE:
+        out = []
+        for line in text.split("\n"):
+            first = True
+            for part in map(tidy, map(str.strip, line.split("\x1e"))):
+                if not first and LEAD.match(part):
+                    out[-1] += " " + part
+                elif part:
+                    out.append(part)
+                    first = False
+        text = "\n".join(out)
     for line in text.split("\n"):
         line = re.sub(r"^((?:- )?)\[([ xX])\]\s*", lambda m: m.group(1) + "[" + m.group(2) + "] ", line.strip()).rstrip()
         if line:
             lines.append(line)
+            if GATE and re.match(r"</?[A-Za-z]", line):
+                lines.append("")
     out = "\n".join(lines)
+    # A fence typed as text and still open at a <pre> would pair with the fence
+    # of that <pre>: the page shows no such block, so the text is not read.
+    fence, item = "", False
+    for line in lines if GATE else []:
+        if item and line:
+            fence, item = "", False
+        block = re.fullmatch("\x01([0-9]+)\x02", line)
+        if fence and block and isinstance(held[int(block.group(1))], tuple):
+            return None
+        m = re.match(r"((?:(?:[-*+]|\d{1,9}[.)])\s+)*)(`{3,}(?=[^`]*$)|~{3,})(.*)", line)
+        if not fence and m:
+            fence, item = m.group(2), bool(m.group(1))
+        elif fence and m and not m.group(1) and m.group(2).startswith(fence) and not m.group(3).strip():
+            fence = ""
+    for i, block in enumerate(held):
+        if isinstance(block, tuple):
+            body = re.sub("\x01([0-9]+)\x02", lambda m: held[int(m.group(1))], block[1])
+            ticks = "`" * max([3] + [len(t) + 1 for t in re.findall("`{3,}", body)])
+            held[i] = ticks + block[0] + "\n" + body + "\n" + ticks
     for i in reversed(range(len(held))):
         out = out.replace("\x01%d\x02" % i, held[i])
     return out
 
 for c in d["comments"]:
-    c["body"] = convert(c.get("body"))
+    c["body"] = convert(c["raw"] if GATE and "raw" in c else c.get("body"))
 print(json.dumps(d))
 ' 2>/dev/null
+}
+# {"body": <stored text>} on stdin (a normalised work item, say): that text as the
+# design gate reads it (AZ_MD_READ=gate above), a JSON string; `null` when it is
+# not text or cannot be converted, which is never read as "no design".
+_az_gate_body() {
+  python3 -I -c 'import json, sys; print(json.dumps({"comments": [{"body": json.load(sys.stdin).get("body")}]}))' 2>/dev/null \
+    | AZ_MD_READ=gate _az_comments_html_to_md \
+    | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["comments"][0]["body"]))' 2>/dev/null || echo null
 }
 # A markdown body on stdin as read-comments --work-item returns it once posted:
 # the writer, then the reader, so mark-needs-owner compares like with like.
@@ -10582,7 +10855,9 @@ json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, s
 # _az_post_design_diff <comment url> <markdown>: prints nothing when the read-back
 # is identical, else one line naming the first line that differs (or the failure).
 _az_post_design_diff() {
-  local _raw _doc _back
+  local _raw _doc _back _read=""
+  # Under design.approval: owner every code block is compared as a fence.
+  [ "$(cfg design.approval 2>/dev/null)" != owner ] || _read=fences
   _raw="$(az rest --method get --resource "$ADO_RESOURCE" --url "$1?api-version=7.1-preview.3")" \
     || { echo "the comment could not be read back"; return 0; }
   # As _az_wi_comments_obj: an escaped marker means the whole body is unescaped.
@@ -10591,7 +10866,7 @@ import html, json, sys
 b = json.load(sys.stdin).get("text") or ""
 json.dump({"comments": [{"body": html.unescape(b) if "&lt;!--" in b else b}]}, sys.stdout)')" \
     || { echo "the comment read back is not readable"; return 0; }
-  _back="$(printf '%s' "$_doc" | _az_comments_html_to_md \
+  _back="$(printf '%s' "$_doc" | AZ_MD_READ="$_read" _az_comments_html_to_md \
     | python3 -I -c 'import json,sys; sys.stdout.write(json.load(sys.stdin)["comments"][0]["body"])')" \
     || { echo "the comment read back could not be converted"; return 0; }
   printf '%s\0%s' "$2" "$_back" | python3 -I -c '
@@ -11372,6 +11647,9 @@ for c in d["comments"]:
         body = html.unescape(body)
     out.append({"author": {"login": a.get("uniqueName") or ""}, "body": body,
                 "createdAt": c.get("createdDate") or c.get("modifiedDate") or ""})
+    # The design gate (view-issue --thread, #1660) reads the text as stored.
+    if os.environ.get("TALOS_WI_COMMENT_RAW"):
+        out[-1].update(raw=c.get("text") or "", edited=c.get("modifiedDate") or "")
     # _az_wi_upc_read (#1659) asks for the comment id; no other reader does.
     if os.environ.get("TALOS_WI_COMMENT_IDS"):
         out[-1]["id"] = c.get("id")
@@ -11638,19 +11916,56 @@ print(json.dumps(rows))
       # newlines and the other tags go, so a `Batched into:` line is a line.
       printf '%s\n' "$_azli_out" | _azure_normalise issues | _azure_body_text
       ;;
+    design-history)
+      # The work item's updates: who saved each one, and the tags and description
+      # it changed. revisedDate is no use as its time (the newest update answers
+      # 9999-01-01): System.ChangedDate is. With `bypass rules` an account can save
+      # as somebody else; System.AuthorizedAs, kept from the last update that
+      # changed it, then names the account that did.
+      local _dh_n="$1" _dh_org _dh_proj _dh_page _dh_all="" _dh_skip=0 _dh_got
+      _dh_org="$(_azure_org)" && _dh_proj="$(_azure_project_path)" \
+        || { echo "pipeline-vcs: $verb: needs org/project (vcs.azure.org_url, vcs.azure.project)" >&2; exit 1; }
+      while :; do
+        _dh_page="$(az rest --method get --resource "$ADO_RESOURCE" \
+          --url "$_dh_org/$_dh_proj/_apis/wit/workItems/$_dh_n/updates?api-version=7.1&%24top=200&%24skip=$_dh_skip")" \
+          && _dh_got="$(printf '%s' "$_dh_page" | python3 -I -c 'import json, sys; print(len(json.load(sys.stdin)["value"]))' 2>/dev/null)" \
+          || { echo "pipeline-vcs: $verb: could not read the updates of work item #$_dh_n" >&2; exit 1; }
+        _dh_all="$_dh_all$(printf '%s' "$_dh_page" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["value"]))')"$'\n'
+        [ "$_dh_got" -ge 200 ] || break
+        _dh_skip=$((_dh_skip + _dh_got))
+      done
+      printf '%s' "$_dh_all" | _vcs_paginate_merge | _vcs_design_events '
+def login(who):
+    return (who.get("uniqueName") or "") if isinstance(who, dict) else ""
+def tags(text):
+    return set(t.strip().lower() for t in (text or "").split(";") if t.strip())
+real = ""
+for u in rows:
+    f = u.get("fields") or {}
+    real = login((f.get("System.AuthorizedAs") or {}).get("newValue")) or real
+    who = login(u.get("revisedBy"))
+    at = (f.get("System.ChangedDate") or {}).get("newValue")
+    change = f.get("System.Tags") or {}
+    old, new = tags(change.get("oldValue")), tags(change.get("newValue"))
+    for t in sorted(old ^ new):
+        add(who, not real or real.lower() == who.lower(), t, t in new, at)
+    if "System.Description" in f and u["id"] > 1:
+        edited = at or sys.exit(1)' ${2:+"$2"} ;;
     view-issue)
       # The work item plus its comments (#696), each comment turned back from the
       # stored HTML into markdown; --spec and --since-stage filter them as on
       # github. The description becomes text lines for the plain read and
       # --since-stage, so a `Batched into:` line is a line (#1651); --spec keeps
-      # the stored HTML, so spec keys hashed from it do not move. Fail closed
+      # the stored HTML, so spec keys hashed from it do not move; --thread adds
+      # what the design gate reads of it and of each comment (#1660). Fail closed
       # (nothing on stdout) when a read or a conversion fails.
-      local _azvi_n="${1:-}" _azvi_spec=false _azvi_since=false _azvi_out _azvi_cm _azvi_meta
+      local _azvi_n="${1:-}" _azvi_spec=false _azvi_since=false _azvi_thread="" _azvi_gate _azvi_out _azvi_cm _azvi_meta
       shift
       for _vi_a in "$@"; do
         case "$_vi_a" in
           --spec) _azvi_spec=true ;;
           --since-stage) _azvi_since=true ;;
+          --thread) _azvi_thread=1 ;;
         esac
       done
       _az_require_id view-issue "$_azvi_n" || exit 1
@@ -11664,7 +11979,8 @@ print(json.dumps(rows))
       if [ "$_azvi_spec" != "true" ]; then
         _azvi_out="$(printf '%s\n' "$_azvi_out" | _azure_body_text)" || exit 1
       fi
-      _azvi_cm="$(_az_wi_comments_obj "$_azvi_n")" || { echo "pipeline-vcs: view-issue: could not fetch work item #$_azvi_n comments" >&2; exit 1; }
+      _azvi_cm="$(TALOS_WI_COMMENT_RAW="$_azvi_thread" _az_wi_comments_obj "$_azvi_n")" || { echo "pipeline-vcs: view-issue: could not fetch work item #$_azvi_n comments" >&2; exit 1; }
+      [ -z "$_azvi_thread" ] || _azvi_gate="$(printf '%s' "$_azvi_cm" | AZ_MD_READ=gate _az_comments_html_to_md)" || { echo "pipeline-vcs: view-issue: could not read work item #$_azvi_n comments" >&2; exit 1; }
       _azvi_cm="$(printf '%s' "$_azvi_cm" | _az_comments_html_to_md)" || { echo "pipeline-vcs: view-issue: could not read work item #$_azvi_n comments" >&2; exit 1; }
       if [ "$_azvi_spec" = "true" ] || [ "$_azvi_since" = "true" ]; then
         _azvi_meta="$(printf '%s' "$_azvi_out" | python3 -I -c "
@@ -11672,6 +11988,20 @@ import json, sys
 d = json.load(sys.stdin)
 print(json.dumps({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or []}))
 ")" || exit 1
+        if [ -n "$_azvi_thread" ]; then
+          _azvi_meta="$(printf '%s\n%s\n' "$_azvi_meta" "$(printf '%s' "$_azvi_out" | _az_gate_body)" | python3 -I -c "
+import json, sys
+print(json.dumps(dict(json.loads(sys.stdin.readline()), gate_body=json.loads(sys.stdin.readline()))))
+")" || exit 1
+          _azvi_cm="$(printf '%s\n%s\n' "$_azvi_cm" "$_azvi_gate" | python3 -I -c "
+import json, sys
+d, gate = json.loads(sys.stdin.readline()), json.loads(sys.stdin.readline())
+for c, g in zip(d['comments'], gate['comments']):
+    del c['raw']
+    c['gate_body'] = g['body']
+print(json.dumps(d))
+")" || exit 1
+        fi
         if [ "$_azvi_spec" = "true" ]; then
           _vi_spec_filter "$_azvi_meta" "$_azvi_cm" _az_user_login
         else
@@ -11753,7 +12083,10 @@ print(json.dumps(d))
       current_tags="$(az boards work-item show --id "$n" $ORG_ARG \
         --query fields.\"System.Tags\" -o tsv 2>/dev/null)" \
         || { echo "pipeline-vcs: azure label-issue: could not read the tags of work item #$n; no tag changed" >&2; return 1; }
-      python3 -I - "$n" "$current_tags" "$ADD_LABELS" "$REMOVE_LABELS" \
+      local _add_words _rem_words
+      _add_words="$(_vcs_label_words "$ADD_LABELS")" && _rem_words="$(_vcs_label_words "$REMOVE_LABELS")" \
+        || { echo "pipeline-vcs: azure label-issue: could not split the labels of work item #$n; no tag changed" >&2; return 1; }
+      python3 -I - "$n" "$current_tags" "$_add_words" "$_rem_words" \
         "$DRY_RUN" "$base_org" <<'PYEOF'
 import json, os, subprocess, sys, tempfile
 n, cur, add_s, rem_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -13721,6 +14054,109 @@ sys.exit(4 if len(raw) > int(sys.argv[2]) else 0)
   esac
 }
 
+# The stage guard (#1660), under design.approval: owner. Inside a stage
+# (TALOS_ROLE, which pipeline-agent.sh exports to every one) label-issue and
+# label-pr refuse the three design labels and the comment verbs refuse text with
+# a `<!-- talos:design` marker, wherever it sits and however it is escaped: in
+# this script only the orchestrator's design-sync writes them. GitLab runs the
+# quick actions in a posted text, so there a comment, spec or body with one that
+# sets, removes or copies a design label is refused too. This only keeps the
+# labels and comments honest: neither approves anything (approver_of in
+# pipeline-design.py), so a stage that reaches the provider another way gains no
+# build by it. With `none` there is no gate and no guard.
+# _vcs_stage_guard_on: is the guard on? Yes for every value but `none`: an
+# invalid one, or none at all because the config file named is not there, keeps it
+# on (so it asks pipeline-config.sh, not cfg, which answers with the default then).
+# A malformed file reads as `none` here as for `next`, whose gate is then off.
+_vcs_stage_guard_on() {
+  [ -n "${TALOS_ROLE:-}" ] && [ "$(bash "$SCRIPT_DIR/pipeline-config.sh" design.approval 2>/dev/null)" != none ]
+}
+# _vcs_label_words <label argument>: its words, one a line, split at any white
+# space. The azure label-issue adapter and the stage guard both split with it, so
+# the guard reads every word the adapter writes.
+_vcs_label_words() {
+  python3 -I -c 'import os, sys; sys.stdout.buffer.write(os.fsencode("\n".join(sys.argv[1].split())))' "$1"
+}
+# _vcs_stage_guard_label <label argument>: does it name a design label? Whole
+# names, without case. A GitHub label is the argument as it is. glab reads one as
+# CSV and GitLab splits each field at commas; an Azure tag list is split into
+# words, and by the service at semicolons and commas. A split that fails refuses.
+_vcs_stage_guard_label() {
+  local _gl="$1" _g
+  case "$PROVIDER" in
+    gitlab) _gl="$(python3 -I -c '
+import csv, io, sys
+fields = [sys.argv[1]]
+try:
+    fields += [f for row in csv.reader(io.StringIO(sys.argv[1], newline="")) for f in row]
+except csv.Error:
+    pass  # glab sets nothing from such an argument
+print("\n".join(t for f in fields for t in f.split(",")))' "$_gl")" || return 0 ;;
+    azure)
+      _gl="$(_vcs_label_words "$_gl")" || return 0
+      _gl="$(tr ',;' '\n\n' <<< "$_gl")" ;;
+  esac
+  while IFS= read -r _g || [ -n "$_g" ]; do
+    _g="${_g#"${_g%%[![:space:]]*}"}"; _g="${_g%"${_g##*[![:space:]]}"}"
+    case "$(printf '%s' "$_g" | tr '[:upper:]' '[:lower:]')" in
+      design:review | design:approved | design:changes) return 0 ;;
+    esac
+  done <<< "$_gl"
+  return 1
+}
+# _vcs_stage_guard_text <marker|""> <text>...: exit 1, nothing posted, when a text
+# carries a marker (not looked for with "": a spec posted again may quote one) or,
+# on GitLab, a quick action that sets, removes or copies a design label. On Azure
+# DevOps each text is also looked at as it will read back: which characters the
+# conversion to HTML and back drops depends on the converter that is installed.
+_TALOS_SPEC_BODY=""
+_vcs_stage_guard_text() {
+  local _gm="$1" _gq="" _grc=0
+  shift
+  [ "$PROVIDER" != gitlab ] || _gq=1
+  if [ -n "$_gm" ] && [ "$PROVIDER" = azure ]; then
+    local _gt _gback=()
+    for _gt in "$@"; do
+      _gt="$(printf '%s' "$_gt" | _az_wi_as_read)" || {
+        echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text could not be checked as Azure DevOps will show it; nothing posted." >&2
+        exit 1
+      }
+      _gback+=("$_gt")
+    done
+    set -- "$@" ${_gback[@]+"${_gback[@]}"}
+  fi
+  # Exit 0 only for text checked and clean: a check that cannot run refuses too.
+  # A marker is read as a provider may hand it back: entities unescaped, markdown
+  # backslashes and control characters gone, and once more with every tag taken
+  # out (Azure DevOps stores HTML). A quick action
+  # is a line of the text as it is; `/relabel`, and `/unlabel` with no name, take
+  # every label off, `/copy_metadata` brings another item's labels, and a label
+  # may be named by its number.
+  printf '%s\n' "$@" | python3 -I -c '
+import html, re, sys
+raw = t = sys.stdin.buffer.read().decode("utf-8", "replace")
+if sys.argv[1]:
+    for _ in range(3):
+        t = html.unescape(t)
+    t = re.sub(r"[\\\x00-\x08\x0e-\x1f\x7f]", "", t)
+    mark = re.compile(r"<!--\s*talos:design")
+    if mark.search(t) or mark.search(re.sub(r"<(?!!--)[^<>]*>", "", t)):
+        sys.exit(1)
+if sys.argv[2]:
+    name = re.compile(r"(?<![\w:-])design:(?:review|approved|changes)(?![\w:-])|~\d+(?![\w:-])", re.I)
+    start = r"(?:\A|(?<=[\r\n]))[^\S\r\n]*/(labels?|unlabel|remove_label|relabel|copy_metadata|board_move)(?!\w)"
+    for m in re.finditer(start, raw, re.I):
+        command, args = m.group(1).lower(), raw[m.end():].split("\n", 1)[0]
+        if command in ("relabel", "copy_metadata") or name.search(args) or command in ("unlabel", "remove_label") and not args.strip():
+            sys.exit(3)' "$_gm" "$_gq" || _grc=$?
+  case "$_grc" in
+    0) return 0 ;;
+    3) echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text holds a GitLab quick action that sets, removes or copies a design label (\`/relabel\` and a bare \`/unlabel\` remove every label, \`/copy_metadata\` copies them); nothing posted. To quote one, do not start a line with it." >&2 ;;
+    *) echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the text carries a \`<!-- talos:design\` marker, which only the orchestrator writes, or could not be checked; nothing posted. To quote one, leave the \`<!--\` out." >&2 ;;
+  esac
+  exit 1
+}
+
 # post-threat-model <n> --body-file <path|-> (#1089): the threat stage sends only
 # its `## Threat model` section and Talos posts the latest PM spec above it, so
 # the model never re-types a spec that does not fit one Bash command. The spec is
@@ -13772,16 +14208,30 @@ for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
     echo "pipeline-vcs: post-design: the section holds a threat model or HTML heading; only the threat stage writes one. Nothing posted." >&2
     exit 1
   fi
+  # design.approval: owner (#1660). What an approval's hash covers is the design
+  # section, so the designer's section must be one section, whole: a marker line,
+  # a second `## ` heading or a fence left open is refused. (No marker in a spec
+  # comment ever counts, so the threat stage's section needs no such check.)
+  # The spec both verbs post again is the one the gate read (`thread`), so a code
+  # block in it is still one and the hash of a design it carries does not move.
+  _tm_owner=""
+  [ "$(cfg design.approval)" != "owner" ] || _tm_owner="$VERB"
+  if [ "$_tm_owner" = "post-design" ]; then
+    _tm_why="$(printf '%s' "$_tm_section" | python3 -I "$SCRIPT_DIR/pipeline-next.py" design-check)" || {
+      echo "pipeline-vcs: post-design: the section holds ${_tm_why:-something that could not be checked}; nothing posted." >&2
+      exit 1
+    }
+  fi
   if [ "$DRY_RUN" = "true" ]; then
     echo "[dry-run] view-issue $_tm_n --spec; then comment-issue $_tm_n (the latest PM spec, a blank line, the section)"
     exit 0
   fi
-  _tm_spec="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_tm_n" --spec ${REPO:+--repo "$REPO"})" \
+  _tm_spec="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_tm_n" --spec ${_tm_owner:+--thread} ${REPO:+--repo "$REPO"})" \
     || { echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2; exit 1; }
   # Both texts go on stdin: either may exceed Linux's single-argument limit.
   _tm_rc=0
   _tm_body="$(printf '%s\n%s' "$_tm_spec" "$_tm_section" | python3 -I -c '
-import json, sys
+import json, re, subprocess, sys
 data = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").lstrip()
 doc, end = json.JSONDecoder().raw_decode(data)
 section = data[end:]
@@ -13789,13 +14239,28 @@ if section.startswith("\n"):
     section = section[1:]
 comments = doc.get("comments")
 body = comments[-1].get("body") if comments else None
+if comments and sys.argv[2]:
+    body = [c["body"] for c in doc["thread"] if c["spec"]][-1]
+    if body is None:
+        sys.exit("pipeline-vcs: the code fences of the PM spec comment cannot be told apart (design-unreadable)")
 at = body.find("**PM spec:**") if isinstance(body, str) else -1
 if at < 0:
     sys.exit(3)
 spec = body[at:].replace("\r\n", "\n").replace("\r", "\n")
+if sys.argv[2] == "post-design":
+    # design.approval: owner (#1660). A new design replaces the old one, and the
+    # threat model written for it; the section ends in the digest of the files
+    # attach-design recorded, so the design names the pictures it was drawn with.
+    spec = subprocess.run([sys.executable, "-I", sys.argv[1], "design-cut"], check=True, stdout=subprocess.PIPE,
+                          input=spec.encode("utf-8", "surrogateescape")).stdout.decode("utf-8", "surrogateescape")
+    files = re.compile(r"^Design files: sha256:[0-9a-f]{64}[ \t]*$", re.M)
+    found = [m for c in doc.get("thread") or [] if c.get("trusted") and not c.get("spec")
+             and c.get("last") == "<!-- talos:design -->" for m in files.findall(c.get("body") or "")]
+    section = "\n".join(l for l in section.split("\n") if not files.match(l)).rstrip("\n")
+    section += "\n\n" + found[-1].strip() if found else ""
 gap ="" if spec.endswith("\n\n") else "\n" if spec.endswith("\n") else "\n\n"
 sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"))
-')" || _tm_rc=$?
+' "$SCRIPT_DIR/pipeline-next.py" "$_tm_owner")" || _tm_rc=$?
   if [ "$_tm_rc" -eq 3 ]; then
     echo "pipeline-vcs: $VERB: issue #$_tm_n has no PM spec comment; nothing posted." >&2
     exit 1
@@ -13814,7 +14279,8 @@ sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"
   fi
   ARGS=("$_tm_n" "$_tm_body")
   VERB=comment-issue
-  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading
+  _TALOS_SPEC_BODY=1   # the spec above the section may quote a marker; the section was checked
+  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading _tm_owner _tm_why
 fi
 
 # approve-pr / close-issue / mark-needs-owner take free text too (a reviewer
@@ -14016,6 +14482,69 @@ if [ "$VERB" = "upsert-pr-comment" ]; then
   unset _uc_usage _uc_pr _uc_marker _uc_src _uc_have_marker _uc_have_src _uc_i _uc_known _uc_m _uc_body
 fi
 
+# The stage guard (#1660, above), once for every provider and before any call.
+# The bodies are final here: `--body-file` was read above.
+case "$VERB" in
+  label-issue|label-pr|upsert-pr-comment|comment-issue|comment-pr|close-issue|approve-pr|mark-needs-owner|create-issue|create-pr|edit-pr-body) _sg_on=1 ;;
+  *) _sg_on="" ;;
+esac
+if [ -n "$_sg_on" ] && _vcs_stage_guard_on; then
+  case "$VERB" in
+    label-issue|label-pr)
+      for _sg_a in ${ARGS[@]+"${ARGS[@]}"}; do
+        if _vcs_stage_guard_label "$_sg_a"; then
+          echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the design labels are the owner's answer; nothing changed." >&2
+          exit 1
+        fi
+      done
+      unset _sg_a ;;
+    upsert-pr-comment)
+      case "${ARGS[1]-}" in
+        design|design-*)
+          echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the talos:${ARGS[1]} comment is not a stage's to write; nothing posted." >&2
+          exit 1 ;;
+      esac
+      _vcs_stage_guard_text marker "$(cat "${ARGS[2]}")" ;;
+    comment-issue|comment-pr|close-issue|approve-pr|mark-needs-owner)
+      _sg_a=marker; [ -z "$_TALOS_SPEC_BODY" ] || _sg_a=""
+      _vcs_stage_guard_text "$_sg_a" ${ARGS[@]+"${ARGS[@]}"}
+      unset _sg_a ;;
+    edit-pr-body)
+      _vcs_stage_guard_text "" "${ARGS[1]-}" ;;
+    create-issue|create-pr)
+      _sg_b=""
+      for _sg_a in ${ARGS[@]+"${ARGS[@]}"}; do
+        if [ "$_sg_b" = --label ] && _vcs_stage_guard_label "$_sg_a"; then
+          echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the design labels are the owner's answer; nothing created." >&2
+          exit 1
+        fi
+        _sg_b="$_sg_a"
+      done
+      _sg_a=1; [ "$VERB" = create-issue ] || _sg_a=2
+      # A body that is no plain file (a pipe) could not be read here and again below.
+      { [ -f "${ARGS[$_sg_a]-}" ] && _sg_a="$(cat "${ARGS[$_sg_a]}")"; } \
+        || { echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): the body file could not be checked; nothing created." >&2; exit 1; }
+      _vcs_stage_guard_text "" "$_sg_a"
+      unset _sg_a _sg_b ;;
+  esac
+  # With no PM spec comment the designer posts the spec and its section itself
+  # (agents/designer.md): the section is held to post-design's rules.
+  if [ "$VERB:$TALOS_ROLE:$_TALOS_SPEC_BODY" = "comment-issue:designer:" ]; then
+    _sg_a="${ARGS[1]-}"
+    # On Azure DevOps, as it reads once stored: that is what the owner is shown.
+    [ "$PROVIDER" != azure ] || _sg_a="$(_md_to_html "$_sg_a" \
+      | python3 -I -c 'import json, sys; print(json.dumps({"body": sys.stdin.read()}))' | _az_gate_body \
+      | python3 -I -c 'import json, sys; sys.stdout.write(json.load(sys.stdin))')" \
+      || { echo "pipeline-vcs: comment-issue: the spec could not be checked; nothing posted." >&2; exit 1; }
+    _sg_why="$(printf '%s' "$_sg_a" | python3 -I "$SCRIPT_DIR/pipeline-next.py" design-check --spec)" || {
+      echo "pipeline-vcs: comment-issue: the design in this spec holds ${_sg_why:-something that could not be checked}; nothing posted." >&2
+      exit 1
+    }
+    unset _sg_why _sg_a
+  fi
+fi
+unset _sg_on
+
 # attach-files <pr> <file>... (#776). Every file is checked here, before any call
 # and for every provider: a regular file that is not a symlink, else exit 1 with
 # nothing uploaded. _ATT_NAMES holds each file's upload name, in argument order:
@@ -14148,6 +14677,22 @@ for p in sys.argv[2:]:
 print("\n".join(out))
 ' "$VERB" "${ARGS[@]:1}")
 EOF
+  # design.approval: owner (#1660): the digest of the designer's files, by upload name
+  # and content. It goes into the comment and into what an approval is bound to,
+  # so new pictures under an unchanged design text need a new approval.
+  _ATT_DIGEST=""
+  if [ "$VERB" = "attach-design" ] && [ -z "$_ATT_BUILT$_ATT_MERGED" ] && [ "$(cfg design.approval)" = "owner" ]; then
+    _ATT_DIGEST="$(python3 -I -c '
+import hashlib, sys
+half = len(sys.argv[1:]) // 2
+lines = sorted("%s  %s\n" % (hashlib.sha256(open(p, "rb").read()).hexdigest(), n)
+               for p, n in zip(sys.argv[1:1 + half], sys.argv[1 + half:]))
+print(hashlib.sha256("".join(lines).encode()).hexdigest())
+' "${ARGS[@]:1}" ${_ATT_NAMES[@]+"${_ATT_NAMES[@]}"})" && [ "${#_ATT_DIGEST}" -eq 64 ] || {
+      echo "pipeline-vcs: attach-design: could not read the files; nothing uploaded" >&2
+      exit 1
+    }
+  fi
   unset _af_usage _af_f _af_w
 fi
 
@@ -14702,6 +15247,76 @@ _vcs_pa_login() {
   printf '%s\n' "$_o"
   return "$_rc"
 }
+
+# ── design.approval: owner (#1660) ───────────────────────────────────────────
+# design-state <n>, a read: the one snapshot of issue <n>'s design gate, one JSON
+# line, from `design-history <n>` and `view-issue <n> --spec --thread` (the issue,
+# its comments and Talos's own login), each read once. It exits 0 with a state: a
+# read that fails, in part or whole, is `{"state": "unreadable", "why": "<slug>"}`,
+# which makes that issue wait and decides nothing else.
+# design-labels: create the three design labels where the provider has labels to
+# create (a work item's tags need none); a label that exists is left alone.
+# design-sync <n> ...: the gate's one write step (pipeline-design.py design_sync),
+# for `talos.sh next` and `done designer` under the issue's lease. Refused inside
+# a stage (TALOS_ROLE): only the orchestrator and people write design state.
+# design-history is each adapter's own read. All four run on github, github-api,
+# gitlab and azure; file mode exits 2.
+case "$VERB" in
+  design-state|design-labels|design-sync|design-history)
+    _ds_n="${ARGS[0]-}"
+    if [ "$VERB" != design-labels ]; then
+      case "$_ds_n" in ''|*[!0-9]*) echo "pipeline-vcs: $VERB: Usage: $VERB <n>" >&2; exit 2 ;; esac
+    fi
+    case "$PROVIDER" in
+      github|github-api|gitlab|azure) ;;
+      *) echo "pipeline-vcs: $VERB: not implemented for provider '$PROVIDER'" >&2; exit 2 ;;
+    esac
+    case "$VERB:${TALOS_ROLE:-}" in
+      design-sync:?*|design-labels:?*)
+        echo "pipeline-vcs: $VERB: refused inside a stage (TALOS_ROLE=$TALOS_ROLE): only the orchestrator writes design state" >&2
+        exit 1 ;;
+    esac
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "[dry-run] $VERB ${_ds_n}: design-history and view-issue --spec --thread; design-sync then makes the label-issue and comment-issue calls the design state asks for"
+      exit 0
+    fi
+    ;;
+esac
+if [ "$VERB" = "design-state" ] || [ "$VERB" = "design-sync" ]; then
+  # The calls these make take no --repo: label-issue would read it as a label name,
+  # and each resolves $REPO from the config as this one did.
+  python3 -I "$SCRIPT_DIR/pipeline-next.py" "$VERB" "$_ds_n" --vcs "$SCRIPT_DIR/pipeline-vcs.sh" \
+    --approvers "$(cfg design.approvers)" ${ARGS[@]+"${ARGS[@]:1}"}
+  exit $?
+fi
+if [ "$VERB" = "design-labels" ]; then
+  _dl_rc=0
+  for _dl_l in "design:review|fbca04|The design waits for the owner: add design:approved or design:changes" \
+               "design:approved|0e8a16|The owner approves the design: Talos goes on to build it" \
+               "design:changes|d93f0b|The owner wants the design changed: say what in a comment"; do
+    _dl_name="${_dl_l%%|*}"; _dl_rest="${_dl_l#*|}"; _dl_color="${_dl_rest%%|*}"; _dl_desc="${_dl_rest#*|}"
+    case "$PROVIDER" in
+      github|github-api)
+        _gh_init
+        # Not in a command substitution: _GH_STATUS must survive the call. A label
+        # that exists answers 422: nothing to do. So does one a token may use but
+        # not create (the read finds it).
+        _GH_STATUS=""
+        if ! _gh_try POST "$_GH_API/labels" "$(python3 -I -c 'import json, sys; print(json.dumps({"name": sys.argv[1], "color": sys.argv[2], "description": sys.argv[3]}))' "$_dl_name" "$_dl_color" "$_dl_desc")" >/dev/null 2>&1 \
+            && [ "$_GH_STATUS" != 422 ] && ! _gh_try GET "$_GH_API/labels/${_dl_name/:/%3A}" >/dev/null 2>&1; then
+          echo "pipeline-vcs: design-labels: could not create the label $_dl_name (HTTP ${_GH_STATUS:-none})" >&2
+          _dl_rc=1
+        fi ;;
+      gitlab)
+        if ! _dl_err="$(glab label create --name "$_dl_name" --color "#$_dl_color" --description "$_dl_desc" ${REPO:+-R "$REPO"} 2>&1 >/dev/null)" \
+            && ! grep -qiE 'already (exists|been taken)|(:|HTTP) 409([^0-9]|$)' <<<"$_dl_err"; then
+          echo "pipeline-vcs: design-labels: could not create the label $_dl_name" >&2
+          _dl_rc=1
+        fi ;;
+    esac
+  done
+  exit "$_dl_rc"
+fi
 _vcs_queue_ejected_at() {
   case "$1" in *talos:queue*) ;; *) return 10 ;; esac
   local _qe_order=""

@@ -105,12 +105,12 @@ _note_post() {  # <issue_notes|mr_notes> <n> <message>
   [ -n "${STUB_GITLAB_STATE_DIR:-}" ] || return 0
   local _f="$STUB_GITLAB_STATE_DIR/${1}_$2" _k
   _k=$(( $(wc -l < "$_f" 2>/dev/null || echo 0) + 1 ))
-  K="$_k" MSG="$3" AUTHOR="${STUB_GITLAB_POST_AUTHOR:-${STUB_CURRENT_USER:-}}" python3 -I -c '
+  STUB_NOW="$("$(dirname "$0")/stub-clock")" K="$_k" MSG="$3" AUTHOR="${STUB_GITLAB_POST_AUTHOR:-${STUB_CURRENT_USER:-}}" python3 -I -c '
 import json, os
 k = int(os.environ["K"])
 print(json.dumps({"id": k + 5000, "body": os.environ["MSG"], "system": False,
                   "author": {"username": os.environ["AUTHOR"]},
-                  "created_at": "2026-10-16T00:00:%02dZ" % k}))
+                  "created_at": os.environ["STUB_NOW"] or "2026-10-16T00:00:%02dZ" % k}))
 ' >> "$_f"
   case "$1" in
     issue_notes) printf 'https://gitlab.com/acme/widget/-/issues/%s#note_%s\n' "$2" "$_k" ;;
@@ -277,6 +277,17 @@ print(json.dumps(d))
       exit 1
     fi
     printf '%s\n' "${STUB_GITLAB_REGRESS_MRS:-[]}"
+    exit 0 ;;
+  "api --paginate projects/"*"/issues/"*"/resource_label_events"*)
+    # design-history (#1660): STUB_LABEL_EVENTS is a file with the raw output, pages
+    # back-to-back (unset = none). STUB_LABEL_EVENTS_FAIL=1 or STUB_GITLAB_API_FAIL=1
+    # fails it, after what the file holds, as a later page's error does.
+    [ -z "${STUB_LABEL_EVENTS:-}" ] || cat "$STUB_LABEL_EVENTS"
+    [ -n "${STUB_LABEL_EVENTS:-}" ] || printf '[]\n'
+    if [ "${STUB_LABEL_EVENTS_FAIL:-}" = "1" ] || [ "${STUB_GITLAB_API_FAIL:-}" = "1" ]; then
+      echo "ERROR: 500 Internal Server Error" >&2
+      exit 1
+    fi
     exit 0 ;;
   "api --paginate projects/"*"/issues/"*"/notes"*)
     # view-issue's notes (#735): STUB_GITLAB_ISSUE_NOTES is the raw output,
@@ -634,6 +645,9 @@ print(json.dumps(d))
       _mu_prev="$_mu_a"
     done
     exit 0 ;;
+  "label create "*)
+    # STUB_GITLAB_LABEL_CREATE_ERR: the create fails with that error (#1660).
+    [ -z "${STUB_GITLAB_LABEL_CREATE_ERR:-}" ] || { printf '%s\n' "$STUB_GITLAB_LABEL_CREATE_ERR" >&2; exit 1; } ;;
   "label list "*)
     # Used by bootstrap-board.sh (#266) to verify board-relied-on labels
     # exist. Override STUB_GITLAB_LABEL_LIST to simulate a repo missing one.

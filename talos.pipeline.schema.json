@@ -761,6 +761,24 @@
       },
       "additionalProperties": false
     },
+    "design": {
+      "type": "object",
+      "properties": {
+        "approval": {
+          "type": "string",
+          "default": "none",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "approvers": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
     "qa": {
       "type": "object",
       "properties": {
