@@ -9034,12 +9034,11 @@ with open(tmp, "w") as f:
 os.replace(tmp, path)' "$_sd/state.json" "$1" "${TALOS_RUN_STARTED:-}" "${2:-}" "${TALOS_RUN_PID:-}" "${3:-}" 2>/dev/null || true
 }
 
-# _talos_run_map_on: whether the run keeps the map: `map.enabled` (default
-# true) and no earlier failure in this run (_TALOS_MAP_OFF, set by the first).
+# Keep the lane and local snapshot current even if publishing the map fails.
 # `map --refresh` is an explicit command and writes either way (_TALOS_MAP_FORCE).
 _talos_run_map_on() {
   [ -n "${_TALOS_MAP_FORCE:-}" ] && return 0
-  [ -z "${_TALOS_MAP_OFF:-}" ] && [ "$(cfg map.enabled)" != "false" ]
+  [ "$(cfg map.enabled)" != "false" ]
 }
 
 # _talos_run_map <register|stage|end> [<end line>]: initial registration and
@@ -9048,13 +9047,14 @@ _talos_run_map_on() {
 # run's end line in the snapshot, unless the run goes on in a new image
 # (_talos_run_continue). The first failure is `warn reason=map-failed` (a warn
 # line during the run, one stderr line from the exit hook, the end line already
-# out) and turns the map off for the rest of the run: an unwritable TALOS_HOME
+# out) and stops rendering for the rest of the run: an unwritable TALOS_HOME
 # is one warn, not one per stage.
 _talos_run_map() {
   _talos_run_map_on || return 0
   if [ "$1" = end ] && [ -z "${_TALOS_RUN_CONTINUES:-}" ]; then
     _talos_run_snapshot end "${2:-}" < /dev/null
   fi
+  [ -z "${_TALOS_MAP_OFF:-}" ] || return 0
   local _opt=""
   [ "$1" != register ] || _opt=--if-unregistered
   if ! _talos_map_render ${_opt:+"$_opt"} > /dev/null 2>&1; then
