@@ -1783,7 +1783,7 @@ class Router:
         if 'pm' not in self.policy.enabled or 'pm' not in self.issue_order or not self.policy.matches('pm', labels):
             return 'blocked'
         from talos_design import review
-        state = review(self.document(n, spec=True))['state']
+        state = review(self.document(n, spec=True), self.o.get('base-branch'))['state']
         if state == 'approved':
             return None
         if state == 'review':

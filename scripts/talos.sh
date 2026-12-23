@@ -6976,15 +6976,17 @@ _talos_design_input() {
   fi
   [ "$_r" = 0 ] || return 1
   python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_OUT" || return 1
-  python3 -I "$SCRIPT_DIR/talos_design.py" "$@" <<< "$_OUT" > "$_CFG_CACHE_DIR/design-input"
+  python3 -I "$SCRIPT_DIR/talos_design.py" "$@" "$(_talos_base_branch)" <<< "$_OUT" > "$_CFG_CACHE_DIR/design-input"
 }
 
 # _talos_prompt_finish: the values every role shares, then the render. Like
 # _talos_prompt_role it reads _talos_prompt's locals.
 _talos_prompt_finish() {
   local _v _r _tpl="$_tpl" _pf
-  # #789: the repo's REVIEW.md / VERIFY.md; the other shapes' templates have no marker.
-  if [ "$_shape" = first ]; then
+  if [ "$_role" = designer ] || [ "$_shape" = design-review ]; then
+    python3 -I "$SCRIPT_DIR/talos_design.py" patterns "$_base" > "$_CFG_CACHE_DIR/ui-patterns" || _talos_stop render-failed
+    _talos_pf GUIDE_BLOCK "$_CFG_CACHE_DIR/ui-patterns"
+  elif [ "$_shape" = first ]; then
     case "$_role" in reviewer | security | adversarial | qa | developer) _talos_prompt_guide "$_role" "$_base" ;; esac
   else
     # The developer fix-round prompt shares developer.md and carries no checklist (#831).
@@ -7657,7 +7659,7 @@ _talos_spec_stamp() {
     [ "$_RC" -eq 0 ] || return 1
     _doc="$_OUT"
     if python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage designer <<< "$_doc"; then
-      _design="$(python3 -I "$SCRIPT_DIR/talos_design.py" stamp "$1" <<< "$_doc")" || return 1
+      _design="$(python3 -I "$SCRIPT_DIR/talos_design.py" stamp "$1" "$(_talos_base_branch)" <<< "$_doc")" || return 1
     else
       [ "$?" = 3 ] || return 1
     fi

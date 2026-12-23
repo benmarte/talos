@@ -13834,7 +13834,7 @@ if sys.argv[1] != "0":
     sys.path.insert(0, sys.argv[2])
     from talos_design import publish_design
     try:
-        updated = publish_design(doc, spec, section, sys.argv[3])
+        updated = publish_design(doc, spec, section, sys.argv[3], sys.argv[4])
     except ValueError as exc:
         sys.exit("pipeline-vcs: post-design: " + str(exc))
     if updated is None:
@@ -13843,7 +13843,7 @@ else:
     gap = "" if spec.endswith("\n\n") else "\n" if spec.endswith("\n") else "\n\n"
     updated = spec + gap + section
 sys.stdout.buffer.write(updated.encode("utf-8", "surrogateescape"))
-' "$_tm_review" "$SCRIPT_DIR" "$PROVIDER")" || _tm_rc=$?
+' "$_tm_review" "$SCRIPT_DIR" "$PROVIDER" "$BASE_BRANCH")" || _tm_rc=$?
   if [ "$_tm_rc" -eq 4 ]; then
     echo "post-design: unchanged proposal for #$_tm_n"
     exit 0

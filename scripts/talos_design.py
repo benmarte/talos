@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import sys
 import zlib
 
@@ -78,7 +79,62 @@ def upload_note(doc):
     return ''
 
 
-def publish_design(doc, spec, section, provider):
+def _git(*args):
+    return subprocess.run(['git', *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+
+
+def _systems(base):
+    """Inspect committed shadcn metadata, never the proposed mock or checkout overrides."""
+    if not base:
+        base = _git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').decode().strip()
+        base = base.split('/', 1)[-1] or 'main'
+    tree = _git('rev-parse', '--verify', 'refs/remotes/origin/' + base + '^{tree}').strip() or b'HEAD'
+    # Restrict the search to manifests, including shared packages in monorepos.
+    paths = _git('grep', '--no-textconv', '-zlF', 'ui.shadcn.com/schema.json', tree,
+                 '--', ':(glob)**/components.json')
+
+    def metadata(path):
+        raw = _git('cat-file', 'blob', tree + b':' + path)
+        if raw:
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    return obj
+            except (ValueError, UnicodeError):
+                pass
+        return {}
+
+    for entry in paths.split(b'\0'):
+        path = entry.partition(b':')[2]
+        if not path:
+            continue
+        config = metadata(path)
+        if config.get('$schema') != 'https://ui.shadcn.com/schema.json':
+            continue
+        package = metadata(path[:-len(b'components.json')] + b'package.json')
+        fields = {key: val for key, val in [('package', package.get('name')), ('style', config.get('style')),
+                                            ('icons', config.get('iconLibrary'))]
+                  if isinstance(val, str) and re.fullmatch(r'[@a-zA-Z0-9_./-]{1,128}', val)}
+        yield tree, dict(manifest=path.decode(errors='replace'), **fields)
+
+
+def _require_reference(design, base):
+    system = next(_systems(base), None)
+    if not system:
+        return
+    refs = re.findall(r'^Components: `([^`\r\n]+)`[ \t]+(\S[^\r\n]*)$', design, re.M)
+    if len(refs) == 1:
+        path, controls = refs[0]
+        if (re.search(r'\w', controls) and Path(path).suffix in ('.tsx', '.jsx', '.ts', '.js', '.vue', '.svelte', '.astro')
+                and not path.startswith('/') and not {'.', '..', ''}.intersection(path.split('/'))):
+            entry = _git('--literal-pathspecs', 'ls-tree', '-z', system[0], '--', path)
+            if entry.startswith(b'100') and entry.partition(b'\t')[2] == path.encode() + b'\0':
+                return
+    raise ValueError('shadcn UI needs one Components: `path/to/component.tsx` — controls and variants '
+                     'line citing an existing base-branch source file')
+
+
+def publish_design(doc, spec, section, provider, base):
     """Publish the spec and numbered proposal atomically in one issue comment.
 
     The live comparison is editable; these links must still show the original
@@ -90,6 +146,8 @@ def publish_design(doc, spec, section, provider):
     if VERSION.search(section):
         raise ValueError('Talos assigns the version')
     content = '\n'.join(lines[2:]).strip()
+    if lines[1] == 'kind: ui':
+        _require_reference(content, base)
     picture = upload_note(doc)
     if picture and (lines[1] == 'kind: ui' or 'https://' in content):
         for f in proposal(picture):
@@ -117,7 +175,7 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def review(doc):
+def review(doc, base_branch):
     """Read only the VCS adapter's trusted spec and trusted issue markers."""
     try:
         spec = (doc.get('comments') or [{}])[-1].get('body', '').replace('\r\n', '\n').strip()
@@ -168,6 +226,13 @@ def review(doc):
                 result.update(state=last[1].lower(), feedback=last[2], url=note.get('html_url') or note.get('url') or '')
                 if result['state'] == 'changes' and sum(m[1] == 'CHANGES' for m, _ in decisions) > 2:
                     return {'state': 'blocked', 'feedback': 'PM requested changes again after two revisions'}
+        if kind == 'kind: ui' and result['state'] in ('approved', 'review'):
+            try:
+                _require_reference(design, base_branch)
+            except ValueError as exc:
+                # Preserve the original approval as history, but require a new
+                # review before an older, unreferenced design can be used.
+                result.update(state='review', reference_error=str(exc))
         return result
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, zlib.error) as exc:
         return {'state': 'blocked', 'feedback': 'Cannot verify proposal: ' + str(exc)}
@@ -193,8 +258,14 @@ def render_files(files, local=False):
 
 def main(args):
     mode, issue = args[:2]
+    if mode == 'patterns':
+        systems = [info for _, info in _systems(issue)]
+        if systems:
+            print('Base-branch shadcn systems (UI only). Follow the target app’s imports, not generic defaults.')
+            print(data(json.dumps(systems, ensure_ascii=False)))
+        return 0
     doc = json.load(sys.stdin)
-    current = review(doc)
+    current = review(doc, args[-1])
     state = current['state']
     if mode == 'designer' and state in ('missing', 'changes'):
         print('PM approval required. Attach desktop (1280 px), mobile (390 px) and HTML for UI, or include fenced Mermaid for a flow. If unavailable, report BLOCKED.')
@@ -208,6 +279,8 @@ def main(args):
         sys.exit(current.get('feedback', 'No design to review'))
     sha = current['sha']
     if mode == 'prompt' and state == 'review':
+        if 'reference_error' in current:
+            print('Request CHANGES: ' + current['reference_error'])
         print('Revision: ' + sha)
         print(data('\n'.join([current['spec'], *render_files(current['files'], local=True)])))
         return 0
@@ -218,6 +291,8 @@ def main(args):
         if state == m[1].lower():
             return 0  # retry after a successful comment write
         if state == 'review':
+            if m[1] == 'APPROVED' and 'reference_error' in current:
+                sys.exit(current['reference_error'])
             print('PM design review: %s · Design%s\n\n%s' % (m[1], current['version'], m[3].strip()))
             print('\n<!-- talos:pm-design revision=%s spec=%s -->' % (sha, current['base']))
             if not current['version'] and m[1] == 'APPROVED':

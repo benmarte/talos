@@ -62,8 +62,17 @@ comment's on GitHub, the issue's own page on GitLab and Azure DevOps (the commen
 on it). Exit 2 means this provider has no such verb: say `screenshots: not attached`
 and go on.
 
-- `ui`: `design-write <N> mock.html` the one static page from the repo's own CSS,
-  tokens and components where you can. A link to a repo path (`../../web/styles.css`)
+- `ui`: Before drawing, trace the target screen's imports to the shared components,
+  variants and theme. Read applicable design guidance. For shadcn, use the local
+  `components.json`, workspace exports and actual customized sources, not a fresh
+  install or generic shadcn defaults. Match the surrounding layout, typography,
+  spacing, radii, icons, colors, focus, disabled and responsive states.
+  `design-write <N> mock.html` is a static comp, not a React runtime. Mirror the
+  components' rendered markup and resolved styles; raw Tailwind directives or
+  class names without compiled CSS do not count. Verify the result at both widths.
+  Cite the source and variants in the `Components:` line. If you cannot reproduce
+  an existing pattern, report `BLOCKED` rather than invent a substitute.
+  A link to a repo path (`../../web/styles.css`)
   cannot load: the server serves only `.talos/design/`, so the page would be
   screenshotted unstyled with no error. `design-copy <N> <path>` each stylesheet, font
   and image it needs, and link the same relative path from the mock
