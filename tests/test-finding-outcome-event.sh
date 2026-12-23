@@ -307,25 +307,24 @@ fo_fixture 'FINDING scripts/a.sh:3 intentional: kept on purpose' 'APPROVED: the 
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 2
 assert_eq "0" "$RC" "AC9 the run exits 0"
 assert_eq "1" "$(grep -c '^agent developer$' "$STUB_DIR/journal")" "AC9 the fixture ran one developer fix round"
-assert_eq "2" "$(lines)" "AC9 CHANGES, a fix round with a marker, then APPROVED: two events"
-assert_eq "intentional,fixed" "$(outcomes)" "AC9 the marked finding has the marker's outcome, the other fixed"
-assert_eq "kept on purpose" "$(field 1 note)" "AC9 the marker's reason is the note"
+assert_eq "unresolved,unresolved,unknown,unknown" "$(outcomes)" "AC9 neither developer claims nor silence resolve findings"
+assert_eq "<absent>" "$(field 1 note)" "AC9 private explanations stay out of history"
 assert_eq "reviewer" "$(field 1 stage)" "AC9 the stage is the reviewer"
 assert_eq "9" "$(field 1 issue)" "AC9 the issue is the run's"
 assert_eq "12" "$(field 1 pr)" "AC9 the pr is the run's"
 
 fo_fixture 'fixed both' 'APPROVED: the new head is fine'
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 1
-assert_eq "0" "$(lines)" "AC9 a first-round CHANGES alone appends no event"
+assert_eq "unresolved,unresolved" "$(outcomes)" "AC9 first-round findings survive restart"
 
 fo_fixture 'FINDING scripts/a.sh:3 fixed environment: a flaky runner' 'APPROVED: the new head is fine'
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 2
-assert_eq '"environment",null' "$(causes)" "AC3 talos.sh run records the developer marker's cause on the finding_outcome event"
+assert_eq 'environment' "$(field 3 cause)" "AC3 talos.sh run records the developer marker's cause on the finding_outcome event"
 
 for V in RESTAMP_PASS RESTAMP_FAIL; do
   fo_fixture 'fixed both' "$V: restamp"
   TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 2
-  assert_eq "0" "$(lines)" "AC9 a reviewer $V verdict after the first round appends no event"
+  assert_eq "unresolved,unresolved" "$(outcomes)" "AC9 a reviewer $V verdict after the first round appends no event"
 done
 
 finish

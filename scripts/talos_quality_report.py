@@ -1,5 +1,5 @@
 """Aggregate a repository's advisory quality evidence without retaining log text."""
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime
 import re
 
@@ -141,6 +141,89 @@ def _launch(rec, row, pending, coverage):
         row['missing_retry_events'] += index - previous - 1
 
 
+class _Convergence:
+    """Window costs include unsuccessful work. Discovery is reported, not recall."""
+
+    def __init__(self):
+        self.tasks = {}
+        self.reports = set()
+        self.launches = {}
+        self.developers = Counter()
+        self.legacy = 0
+        self.duplicates = Counter()
+
+    def finding(self, pair, rec):
+        stage, task, head = rec.get('stage'), rec.get('task'), rec.get('head')
+        if stage not in REVIEWS:
+            return
+        if not (isinstance(task, str) and re.fullmatch('[0-9a-f]{64}', task)
+                and isinstance(head, str) and re.fullmatch('[0-9a-f]{40}', head)):
+            self.legacy += 1
+            return
+        if rec.get('outcome') not in ('unresolved', 'duplicate'):
+            return
+        kind = rec.get('discovery')
+        if kind not in ('first', 'missed-earlier', 'introduced-by-fix', 'newly-in-scope', 'repeat'):
+            kind = 'unknown'
+        key = pair, task
+        self.reports.add((key, head, stage))
+        self.tasks.setdefault((key, stage), kind)
+        if rec.get('outcome') == 'duplicate':
+            self.duplicates[stage] += 1
+
+    def launch(self, role, rec):
+        row = self.launches.setdefault(role, Counter())
+        # The final duration covers the retries; their token charges do not.
+        if rec['event'] != 'stage_attempt':
+            duration = talos_events.number(rec.get('duration_s'))
+            row['missing_duration'] += duration is None
+            row['seconds'] += duration or 0
+
+    def summary(self, stages, merged):
+        successes = len({issue for issue, _ in merged})
+        roles = {}
+        unique = {}
+        for (key, role), kind in self.tasks.items():
+            roles.setdefault(role, Counter())[kind] += 1
+            if unique.setdefault(key, kind) != kind:
+                unique[key] = 'unknown'
+        totals = Counter(unique.values())
+        for role, n in self.duplicates.items():
+            roles[role]['duplicates'] = n
+        for role, cost in self.launches.items():
+            row = stages[role]
+            buckets = row['spend'], row['retry_spend']
+            cost['recorded_tokens'] = sum(b['tokens'] or 0 for b in buckets)
+            cost['missing_tokens'] = sum(b['unrecorded'] for b in buckets) + row['missing_retry_events']
+            if 'seconds' not in cost and row['retry_spend']['events']:
+                cost['missing_duration'] += 1
+            roles.setdefault(role, Counter()).update(cost)
+            totals.update(cost)
+        counts = Counter((key, head) for key, head, _ in self.reports)
+        totals['duplicates'] = sum(n - 1 for n in counts.values())
+        if self.developers:
+            totals['developer_rounds'] = sum(max(0, n - 1) for n in self.developers.values())
+            roles.setdefault('developer', Counter())['developer_rounds'] = totals['developer_rounds']
+
+        def metrics(row):
+            result = {k: row[k] for k in ('first', 'missed-earlier', 'introduced-by-fix',
+                      'newly-in-scope', 'repeat', 'unknown', 'missing_tokens', 'missing_duration')}
+            result['duplicates'] = row['duplicates']
+            result['tasks'] = sum(result[k] for k in ('first', 'missed-earlier', 'introduced-by-fix',
+                                                       'newly-in-scope', 'repeat', 'unknown'))
+            for name, missing in [('recorded_tokens', 'missing_tokens'), ('seconds', 'missing_duration'),
+                                  ('developer_rounds', None)]:
+                value = row.get(name)
+                result[name] = value if missing is None or not row[missing] or value else None
+                result[name + '_per_success'] = (round(value / successes, 3) if successes and
+                                                value is not None and not row[missing] else None)
+            return result
+
+        return dict(metrics(totals), roles={r: metrics(v) for r, v in roles.items()},
+                    successful_issues=successes, legacy_reports=self.legacy,
+                    reports=len(self.reports))
+
+
 def _recommendations(report):
     coverage, signals = report['coverage'], report['signals']
     rows = report['stages'].values()
@@ -192,6 +275,7 @@ def collect(path, repo, start, end, *, exclude=None):
                   judge_spend={field: spend() for field in _TOKEN_FIELDS})
     merged, scored = {}, set()
     pending = OrderedDict()
+    convergence = _Convergence()
     fold = talos_events.DoneFold()
     fold.pending = OrderedDict()
     for position, (ts, rec) in enumerate(_records(path, repo.lower(), start, end, coverage)):
@@ -213,6 +297,7 @@ def collect(path, repo, start, end, *, exclude=None):
         elif event == 'hand_note' and role == 'orchestrator':
             signals['hand_notes'] += 1
         elif event == 'finding_outcome' and role == 'orchestrator' and issue and pr:
+            convergence.finding(pair, rec)
             outcome, cause = rec.get('outcome'), rec.get('cause')
             if rec.get('stage') in REVIEWS and outcome in OUTCOMES:
                 outcomes = signals['finding_outcomes']
@@ -225,6 +310,8 @@ def collect(path, repo, start, end, *, exclude=None):
             row = _stage(stages, role)
             if event == role:
                 _decision(rec, row)
+                if role == 'developer' and pr and rec.get('source') != 'hand':
+                    convergence.developers[pair] += 1
                 # A structured decision can repeat the final launch's usage.
                 # Only the runner receipt contributes spend for these dispatches.
                 if rec.get('source') == 'hand' or (matches(RUN, rec.get('run_id')) and
@@ -237,9 +324,11 @@ def collect(path, repo, start, end, *, exclude=None):
                 if len(fold.pending) > _PENDING_LIMIT:
                     fold.pending.popitem(last=False)
             _launch(rec, row, pending, coverage)
+            convergence.launch(role, rec)
     coverage['unfinished_retry_sequences'] += len(pending)
     candidates = sorted(merged, key=merged.get, reverse=True)
     report['merged'] = len(candidates)
+    report['convergence'] = convergence.summary(stages, candidates)
     coverage['scored_merges'] = sum(pair in scored for pair in candidates)
     coverage['unscored_merges'] = len(candidates) - coverage['scored_merges']
     for row in stages.values():

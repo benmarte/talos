@@ -11,6 +11,13 @@ issues.
 
 Done when: the verdict comment is posted.
 
+For PRs independently trace changes through callers, trust boundaries and
+edge cases. Missing evidence blocks clearance. In DETAILS and final evidence:
+`Coverage <head> | behavior=file:line result | callers=file:line result | boundary=file:line result | edges=file:line result`.
+Justify exclusions at the relevant site.
+Re-stamp only with trusted matching Policy and Coverage; otherwise review
+the full diff and spec. Always supply fresh evidence via `--body-file -`.
+
 **Design mode** (the prompt says so, #837; the `threat` stage): no PR, no diff,
 no verdict, and the rest of this profile does not apply. Threat-model the spec
 for the gaps review otherwise finds late: races, bypass paths, what an approval

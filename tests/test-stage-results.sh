@@ -25,7 +25,7 @@ fixture() {
 [ "${TALOS_RESULT_READONLY:-}" = 1 ] || exit 8
 [ -z "${TALOS_CHANGE_KEY:-}" ] || exit 9
 cp "$d/agent.stdin" "$d/request"
-printf '{"version":1,"role":"%s","dispatch":"%s","head":"%s","verdict":"%s","summary":"checked the parser","evidence":["src/app:2 AC1 observed the expected status"]}\n' "$role" "$TALOS_DISPATCH_ID" "$TALOS_DISPATCH_SHA" "$(cat "$d/answer")"
+printf '{"version":1,"role":"%s","dispatch":"%s","head":"%s","verdict":"%s","summary":"checked the parser","evidence":["src/app:2 AC1 observed the expected status","Coverage %s | behavior=a:1 saves | callers=b:2 retries | boundary=c:3 bytes | edges=d:4 reload"]}\n' "$role" "$TALOS_DISPATCH_ID" "$TALOS_DISPATCH_SHA" "$(cat "$d/answer")" "$TALOS_DISPATCH_SHA"
 HOOK
 }
 run_one() { TALOS_NOW=12000 TALOS_LEASE_TTL_S=1800 rn --issue 9 --max-iterations 1; }

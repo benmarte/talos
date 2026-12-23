@@ -15282,6 +15282,13 @@ if [ "$VERB" = "post-approval" ]; then
   }
 
   _pa_sha="$(_vcs_judged_head "$_pa_n")" || exit 1
+  case "$_pa_role:$_pa_recover" in
+    reviewer:0 | security:0 | adversarial:0)
+      if [ -n "$_judged_sha" ] && ! python3 -I -B "$SCRIPT_DIR/talos_review.py" coverage "$_pa_body_file" "$_pa_sha"; then
+        echo "pipeline-vcs: post-approval: missing or stale review coverage" >&2
+        exit 1
+      fi ;;
+  esac
 
   # (#836) CI in parallel with QA: the qa approval needs a green required CI at
   # this head. In every other mode, and for docs, a required check that is red at

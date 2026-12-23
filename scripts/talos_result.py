@@ -82,6 +82,12 @@ def validate(role, allowed, path, output, header):
     if not isinstance(evidence, list) or not 1 <= len(evidence) <= 128:
         raise ValueError('evidence')
     details = '\n'.join(map(text, evidence))
+    if verdict in ('APPROVED', 'CLEAR', 'RESTAMP_PASS') and role in ('reviewer', 'security', 'adversarial'):
+        sys.path.insert(0, str(HERE))
+        sys.dont_write_bytecode = True
+        from talos_review import coverage
+        if not coverage(details, result['head']):
+            raise ValueError('missing review coverage')
     body = f'{verdict}: {summary}\n{details}\n'
     if verdict in ('CHANGES', 'FINDINGS'):
         if not header:
