@@ -8587,15 +8587,9 @@ _talos_next() {
   # One policy and lease snapshot for both walks. A pin bypasses the PR
   # walk; otherwise a parked PR answers only when no issue can start.
   _leased="$(_talos_lease_live_issues)"
+  _talos_record_handoffs "$_leased"
   _skip="$(cfg issues.skip_labels),$(cfg issues.findings_label)"
-  _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" next "$_CFG_CACHE_DIR/state.json" \
-          --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
-          --issue "$_issue" --label-filter "$(cfg issues.label_filter)" \
-          --base-branch "$(cfg base_branch)" \
-          --skip-labels "${_skip//$'\n'/,}" --max-parallel "$(cfg issues.max_parallel)" \
-          --pm-skip "$(cfg roles.pm_skip_when_spec_present)" \
-          --risk-areas "$(cfg pipeline.risk_areas)" \
-          --leased "$_leased" 2>/dev/null)"
+  _a="$(_talos_route)"
   _r=$?
   if [ "$_r" -ne 0 ]; then
     case "$_a" in
@@ -8605,6 +8599,7 @@ _talos_next() {
       *) _talos_stop state-unavailable ;;
     esac
   fi
+  _talos_admission_route
   # The draft wait takes no lease, but the draft order starts from it: on an
   # issue another run holds, that order is the holder's (#1158).
   if [ -z "$_target" ]; then
@@ -8668,6 +8663,73 @@ _talos_next() {
   fi
   _talos_emit_next "$_a$(_talos_next_ref "$_a")"
   _talos_flush
+}
+
+# _talos_route: one routing pass over state.json, on _talos_next's locals.
+_talos_route() {
+  python3 -I "$SCRIPT_DIR/pipeline-next.py" next "$_CFG_CACHE_DIR/state.json" \
+    --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
+    --issue "$_issue" --label-filter "$(cfg issues.label_filter)" \
+    --base-branch "$(cfg base_branch)" \
+    --skip-labels "${_skip//$'\n'/,}" --max-parallel "$(cfg issues.max_parallel)" \
+    --pm-skip "$(cfg roles.pm_skip_when_spec_present)" \
+    --risk-areas "$(cfg pipeline.risk_areas)" \
+    --leased "$_leased" 2>/dev/null
+}
+
+# _talos_record_handoffs <leased> (#1727): the evidence the throughput report
+# counts, written from the state just collected (pipeline-hooks.sh handoffs).
+# QA's own stage is evidence only where QA waits on CI.
+_talos_record_handoffs() {
+  local _qa=()
+  grep -Eq '"stage": *"(ready|ci|human-merge|merge|qa)"' "$_CFG_CACHE_DIR/state.json" 2>/dev/null || return 0
+  [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
+  if [ "$(cfg verify.qa_mode)" = ci ] && [ -n "$(cfg merge.required_checks)" ] \
+     && [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ready-gate 2>/dev/null)" != qa-local ] \
+     && [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>/dev/null)" != candidate ]; then
+    _qa=(--qa-after-ci)
+  fi
+  bash "$SCRIPT_DIR/pipeline-hooks.sh" handoffs "$_CFG_CACHE_DIR/state.json" \
+    --leased "$1" ${_qa[@]+"${_qa[@]}"} >/dev/null 2>&1 || :
+}
+
+# _talos_provider_pool <role> (#1727): rc 0 with _ADM_ARGS set to the admission
+# arguments of the role's provider pool; rc 1 with no admission.provider_slots
+# entry for its runner (the default: nothing is claimed).
+_ADM_ARGS=()
+_talos_provider_pool() {
+  local _list _r _n
+  _list="$(cfg admission.provider_slots)"
+  [ -n "$_list" ] || return 1
+  _r="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --resolve "$1" 2>/dev/null)" || return 1
+  _r="${_r#runner=}"; _r="${_r%% *}"
+  case "$_r" in '' | *[!A-Za-z0-9_-]*) return 1 ;; esac
+  _n="$(sed -n "s/^$_r=\([1-9][0-9]\{0,2\}\)\$/\1/p" <<< "$_list" | head -n 1)"
+  [ -n "$_n" ] || return 1
+  _ADM_ARGS=(--pool "provider-$_r" --slots "$_n" --mode "$(cfg admission.mode)")
+}
+
+# _talos_admission_route (#1727): a dispatch whose provider pool is full is
+# routed around, so it holds up no eligible sibling. With nothing else to
+# dispatch or merge the first answer stands and its stage waits for the slot
+# (_run_agent), so no issue starves.
+_talos_admission_route() {
+  local _first="$_a" _role _n _full=""
+  while :; do
+    case "$_a" in
+      "action=merge "*) return 0 ;;
+      "action=dispatch stage="*) : ;;
+      *) break ;;
+    esac
+    _role="${_a#action=dispatch stage=}"; _role="${_role%% *}"
+    _talos_provider_pool "$_role" || return 0
+    python3 -I "$SCRIPT_DIR/pipeline-admission.py" try "${_ADM_ARGS[@]}" >/dev/null 2>&1 && return 0
+    _n="${_a##* issue=}"; _n="${_n%% *}"
+    case ",$_full," in *",$_n,"*) break ;; esac
+    _full="${_full:+$_full,}$_n"
+    _a="$(TALOS_THROTTLED_ISSUES="$_full" _talos_route)" || break
+  done
+  _a="$_first"
 }
 
 # _talos_lease_wait <rc>: `next`'s wait line for a lease _talos_lease did not
@@ -9290,6 +9352,11 @@ _run_agent() {
   # whether the checkout holds work it restored.
   local _saves=1
   [ -z "${_RUN_BACK:-}" ] || _saves=restored
+  # #1727: with a pool for its runner the agent starts under a host-wide slot,
+  # waiting there when all are taken; the lease is renewed below meanwhile.
+  local _gate=()
+  ! _talos_provider_pool "$1" \
+    || _gate=(python3 -I "$SCRIPT_DIR/pipeline-admission.py" run "${_ADM_ARGS[@]}" --)
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
     if [ -n "${TALOS_RESULT_CONTEXT:-}" ] || [ "${8:-}" = design-review ]; then export TALOS_RESULT_READONLY=1; fi
@@ -9299,7 +9366,7 @@ _run_agent() {
 import os, signal, sys
 for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
     signal.signal(s, signal.SIG_DFL)
-os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
+os.execvp(sys.argv[1], sys.argv[1:])' ${_gate[@]+"${_gate[@]}"} bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
   ) < "$2" > "$3" 2>"$_CFG_CACHE_DIR/agent.err" &
   _apid=$!
   # A TERM or INT takes effect once the stage has ended, as with a foreground
@@ -9308,6 +9375,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" 
   trap '_sig=INT' INT
   trap '_sig=TERM' TERM
   _bound="$(_run_stage_bound "$1" 2>/dev/null)"
+  # A wait for a slot is not stage time, so it cannot use up the renewal bound.
+  [ "${#_gate[@]}" -eq 0 ] || _bound=""
   _ivl="${TALOS_LEASE_RENEW_S:-}"
   case "$_ivl" in
     ''|*[!0-9]*) _ivl="$(_talos_lease_ttl_s 2>/dev/null)"; _ivl=$((${_ivl:-1800} / 2)) ;;
@@ -11398,6 +11467,9 @@ _talos_run_dispatch() {
     # slept out, #1681) -- `done` does not run, so no label is written and no
     # attempt is counted. A non-quota 75/69 keeps the provider-failed stop below.
     _pq="$(sed -n '$s/^pipeline-agent: provider-quota-exhausted retry_after_s=\([0-9]\{1,\}\)$/\1/p' "$_CFG_CACHE_DIR/agent.err" 2>/dev/null)"
+    # #1727: quota exhaustion lowers the adaptive limit of the role's pool.
+    [ -z "$_pq" ] || ! _talos_provider_pool "$_role" \
+      || python3 -I "$SCRIPT_DIR/pipeline-admission.py" observe "${_ADM_ARGS[@]}" --sample pressured --hard >/dev/null 2>&1
     [ -z "$_pq" ] || _talos_run_quota_stage "$_pq" "${2:-}"
     case "$_AG_RC" in
       75 | 69)

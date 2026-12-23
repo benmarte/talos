@@ -1279,6 +1279,14 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `run.max_lanes` | int | `4` | - | any |
 | `run.on_wait` | enum | `exit` | - | any |
 
+#### admission.*
+
+| Key | Type | Default | Env override | Scope |
+|---|---|---|---|---|
+| `admission.mode` | enum | `static` | - | any |
+| `admission.verify_slots` | int | `0` | - | any |
+| `admission.provider_slots` | list | - | - | any |
+
 #### retro.*
 
 | Key | Type | Default | Env override | Scope |
@@ -1976,6 +1984,50 @@ Several lanes (say `main` and an experiment branch) can share one remote. They n
 | `run.lanes_dir` | empty | Where `run --lane auto` looks for marked lane homes; empty means the parent of the repo top-level |
 | `run.max_lanes` | `4` | Cap on auto lanes `run --lane auto` creates on demand under `run.lanes_dir`; a non-integer or below-1 value behaves as 4 |
 | `run.on_wait` | `exit` | `retry` makes every `run` behave as `run --wait-retry` |
+
+### Admission limits (opt-in)
+
+Lanes are capped by `issues.max_parallel`; these keys also cap what the lanes do at once on one machine. They are off by default and only ever hold work back: no key raises a ceiling, changes which runner or account a role uses, or touches gates, leases or the merge.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `admission.verify_slots` | `0` | Above 0, at most this many `pipeline-verify.sh` runs at once; `0` is no limit |
+| `admission.provider_slots` | empty | One `"<runner>=<n>"` entry per pool, e.g. `["claude=4", "codex=2"]`: at most `n` stage agents of that runner started by `talos.sh run` at once (the role's primary runner counts, not its fallback) |
+| `admission.mode` | `static` | `adaptive` lets a pool use fewer slots than configured under pressure |
+
+The slots are shared by every driver of the machine (`$TALOS_HOME/admission/`, or `TALOS_ADMISSION_DIR`), so set the same numbers for all of them, normally in the user config. A slot is a kernel file lock: a holder that dies frees it, and a waiter sleeps in the kernel instead of polling. A verify slot is held only while the verify command runs, never while CI runs. A wait for a verify slot counts against the caller's own command timeout.
+
+`next` passes over an issue whose next stage has no free provider slot and takes an eligible sibling. With nothing else to do it takes the issue anyway and the stage waits for its slot, so no issue starves.
+
+`adaptive`: a pool drops one slot, never below one, after 2 minutes of pressure, and gets one back after 4 minutes of headroom. Pressure for the verify pool is a 1-minute load average above 1.0 per CPU (headroom: below 0.75), sampled when a slot is claimed. A provider pool drops a slot when its quota is exhausted. A signal that cannot be read changes nothing. A run that meets an exhausted quota still ends on the `provider-quota` wait, as without these keys.
+
+### Throughput trial
+
+The measure is **issues that completed engineering per wall-clock hour**, not merges or busy lanes. `talos.sh next` writes an `engineering_handoff` event the first time it finds a PR's head needs nothing more than external CI, CI-dependent QA or the merge: every applicable approval is current, no run holds the issue, and no red check or conflict sends it back. A PR, a ready flag or a finished stage is not evidence. The merge gate runs later, so a block there that sends nothing back to the developer (forbidden files, for one) does not withdraw the handoff.
+
+```bash
+python3 -I scripts/talos_throughput.py report \
+  --since 2026-01-01T10:00:00Z --until 2026-01-01T14:00:00Z --as-of 2026-01-02T10:00:00Z \
+  --log "$(git rev-parse --git-common-dir)/talos/events.jsonl" --log ~/.talos/admission/log.jsonl
+```
+
+It prints one JSON object. Every `--log` must exist, so name the admission log only once something has waited. Each repository and issue counts once, at its first handoff; requeues, new heads, retries and merges add nothing. A later developer run, QA failure or review finding takes the issue out of its window's count until a new handoff; CI-pending, quota and environment failures do not. `--as-of` follows delivery past the window. `unknown` lists merges with no handoff evidence (for example work driven without `talos.sh`), and a figure with no evidence is `null`. A batched PR counts as its lead issue only.
+
+The events log holds no CI timestamps or backlog. To report them, append one line per issue to a log you pass with `--log`:
+
+```json
+{"ts":"2026-01-01T11:00:00Z","event":"ci_timing","repo":"owner/name","issue":7,"queued_at":"2026-01-01T10:10:00Z","started_at":"2026-01-01T10:15:00Z","completed_at":"2026-01-01T11:00:00Z"}
+{"ts":"2026-01-01T09:00:00Z","event":"trial_backlog","repo":"owner/name","issue":8,"eligible_since":"2026-01-01T09:00:00Z"}
+```
+
+**Comparing lane counts.** Do it on disposable repositories, with one variable per comparison:
+
+1. Note the current settings. Use an isolated `TALOS_HOME` for the trial and restore everything afterwards.
+2. Match tasks, base commit, profiles, gates and machine. Use one subscription provider, with no paid fallback.
+3. Run one merge queue per repository and base (`merge.queue_lock: remote`). Before any speculative batch, check that a moved head and a failed earlier candidate are both rejected.
+4. Lanes: 4 against 8, queue settings unchanged. Queue: `merge.queue_batch: 1`, `merge.queue_parallel: 1` against `3` and `2`, lane count unchanged.
+5. Alternate the order, repeat each arm, use the same window length, and record the peak number of lanes actually busy.
+6. Keep a change only if engineering throughput is higher by more than the run-to-run spread, with no worse first-pass yield, tokens or backlog. Otherwise leave the defaults.
 
 ### Multi-user claims
 

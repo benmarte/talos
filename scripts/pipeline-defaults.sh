@@ -307,6 +307,9 @@ dashboard.remote.certs_url	str		-	-	user
 run.lanes_dir	path		-	-	any
 run.max_lanes	int	4	-	-	any
 run.on_wait	enum	exit	-	-	any
+admission.mode	enum	static	-	-	any
+admission.verify_slots	int	0	-	-	any
+admission.provider_slots	list		-	-	any
 retro.propose	bool	false	-	-	repo
 retro.every_merges	int		-	-	repo
 TALOS_Qz7vK2mXr9Lp

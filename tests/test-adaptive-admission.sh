@@ -21,7 +21,8 @@ free() { adm try --pool "$1" --slots "${2:-1}" >/dev/null 2>&1 && printf free ||
 until_file() { local _i=0; while [ ! -e "$1" ] && [ "$_i" -lt 100 ]; do sleep 0.1; _i=$((_i + 1)); done; }
 # hold <pool> <tag>: a background holder that keeps the slot until $SANDBOX/<tag>.go.
 hold() {
-  adm run --pool "$1" --slots 1 -- bash -c ': > "$1.in"; while [ ! -e "$1.go" ]; do sleep 0.1; done' _ "$SANDBOX/$2" 2>/dev/null &
+  # python3 itself, not the adm function: $! must be the process that holds.
+  python3 -I "$ADM" run --pool "$1" --slots 1 -- bash -c ': > "$1.in"; while [ ! -e "$1.go" ]; do sleep 0.1; done' _ "$SANDBOX/$2" 2>/dev/null &
   HOLDER=$!
   until_file "$SANDBOX/$2.in"
 }
@@ -50,7 +51,7 @@ assert_eq "free" "$(free verify)" "AC64 a killed holder leaves no stale lease"
 touch "$SANDBOX/b.go"
 
 hold verify c
-adm run --pool verify --slots 1 -- touch "$SANDBOX/cancelled.ran" 2>/dev/null &
+python3 -I "$ADM" run --pool verify --slots 1 -- touch "$SANDBOX/cancelled.ran" 2>/dev/null &
 waiter=$!
 sleep 0.5; kill "$waiter"; wait "$waiter" 2>/dev/null
 adm run --pool verify --slots 1 -- touch "$SANDBOX/next.ran" 2>/dev/null &

@@ -73,6 +73,12 @@
 # Same only-appends, events.enabled / events.path and never-block contract as
 # stage_start.
 #
+# handoffs STATE_FILE [--leased CSV] [--qa-after-ci] (#1727) appends one
+# `engineering_handoff` event (role `orchestrator`) per PR of the collect state
+# whose head needs nothing more than CI, CI-dependent QA or the merge, once per
+# head (talos_throughput.py says which). The evidence the throughput report
+# counts; same only-appends and never-block contract as stage_start.
+#
 # score_event (#1352) appends one advisory `scorer` event from a sampled
 # LLM-as-judge run (scripts/pipeline-score.sh is its caller): role
 # `orchestrator` (no cost view counts it as a stage run), `scorer` (the rubric
@@ -813,6 +819,20 @@ print(json.dumps(record))
   _events_append "$json"
 }
 
+# handoffs STATE_FILE [--leased CSV] [--qa-after-ci]: see the header.
+handoffs() {
+  local state="${1:-}" log lines line
+  [ -n "$state" ] || { _hooks_usage; exit 2; }
+  shift
+  [ "$(cfg events.enabled)" != "false" ] || return 0
+  log="$(_events_log_path)" && [ -n "$log" ] || return 0
+  lines="$(python3 -I "$SCRIPT_DIR/talos_throughput.py" handoffs "$state" --log "$log" \
+    --repo "$(_talos_repo)" "$@")" || return 0
+  while IFS= read -r line; do
+    [ -z "$line" ] || _events_append "$line"
+  done <<< "$lines"
+}
+
 # run_end STOP_LINE [--issue N]: see the header.
 run_end() {
   local line="${1:-}" issue=""
@@ -1128,6 +1148,10 @@ case "$VERB" in
   run_end)
     shift
     run_end "$@"
+    ;;
+  handoffs)
+    shift
+    handoffs "$@"
     ;;
   hand_note)
     shift

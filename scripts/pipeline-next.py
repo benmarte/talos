@@ -379,6 +379,7 @@ def _label_set(item):
 
 opts = {}
 listed_draft = {}  # PR number -> the `isDraft` boolean its list-prs item carried (#1038)
+unsettled = set()  # PRs at the merge gate only because red CI or a conflict sends them back (#1727)
 _deadline = None
 _running = None  # the read verb's Popen, so a signal can stop it
 
@@ -499,6 +500,8 @@ def conflicting(n):
     if opts.get('merge-auto') != 'true':
         return False
     rc, _, _ = vcs('pr-mergeable', str(n))
+    if rc == 1:
+        unsettled.add(n)
     return rc == 1
 
 
@@ -567,6 +570,8 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
         red = rc == 1 and 'pr-checks-required: failed:' in err
         if rc != 0 and not red:
             return 'merge' if conflicting(n) else 'ci'
+        if red:
+            unsettled.add(n)
     return 'merge' if opts.get('merge-auto') == 'true' else 'human-merge'
 
 
@@ -1012,6 +1017,8 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         prs.append({'n': n, 'issue': issue, 'head': head,
                     'owner': NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels,
                     'stage': stage})
+        if n in unsettled:
+            prs[-1]['unsettled'] = True
         # With merge.auto off the `human-merge` wait is what runs the hand-off:
         # until then the PR waits on Talos, not on the human (#1166).
         if stage == 'human-merge' and APPROVED_LABEL not in labels:
@@ -1236,7 +1243,16 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
 
 
 def route_state(mode, data):
-    """Resolve both walks against the same policy, leases and resource slots."""
+    """Resolve both walks against the same policy, leases and resource slots.
+    TALOS_THROTTLED_ISSUES (comma-separated) names the issues whose next stage
+    has no free provider slot (#1727): both walks route as if they were not
+    there, so their siblings are not held up."""
+    throttled = set(os.environ.get('TALOS_THROTTLED_ISSUES', '').split(','))
+    if throttled != {''}:
+        data = dict(data,
+                    prs=[p for p in data.get('prs') or [] if str(p.get('issue')) not in throttled],
+                    inflight=[n for n in data.get('inflight') or [] if str(n) not in throttled],
+                    queued=[n for n in data.get('queued') or [] if str(n) not in throttled])
     fallback = ''
     if mode == 'pr-side' or (mode == 'next' and not opts.get('issue')):
         _, act, passed = pr_pick(data, opts.get('leased', ''), opts.get('max-parallel') or 1, flow())
