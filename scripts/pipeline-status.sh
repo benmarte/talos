@@ -239,17 +239,17 @@ except Exception:
     fi
     _after_clause=""
     [ -n "$_cursor" ] && _after_clause=" after:\\\"$_cursor\\\""
-    _raw="$(_gql "{\"query\":\"query{node(id:\\\"$_proj_id\\\"){...on ProjectV2{items(first:100$_after_clause){nodes{id content{...on Issue{number}}} pageInfo{hasNextPage endCursor}}}}}\"}")"
+    _raw="$(_gql "{\"query\":\"query{node(id:\\\"$_proj_id\\\"){...on ProjectV2{items(first:100$_after_clause){nodes{id content{...on Issue{url}}} pageInfo{hasNextPage endCursor}}}}}\"}")"
     _bail_on_gql_error "$_raw"
-    _page_data="$(printf '%s' "$_raw" | ISSUE_NUM="$_issue" python3 -I -c "
+    _page_data="$(printf '%s' "$_raw" | ISSUE_URL="$_issue_url" python3 -I -c "
 import json, sys, os
 try:
     d = json.load(sys.stdin)
-    n = int(os.environ['ISSUE_NUM'])
+    url = os.environ['ISSUE_URL'].casefold()
     items = d['data']['node']['items']
     found = ''
     for item in items.get('nodes', []):
-        if item and item.get('content', {}).get('number') == n:
+        if item and ((item.get('content') or {}).get('url') or '').casefold() == url:
             found = item['id']
             break
     page_info = items.get('pageInfo') or {}
@@ -887,7 +887,8 @@ except Exception:
 # where the old `item-list --limit 400` walked up to 400 board items. A lookup
 # that fails reads as "not on the board": item-add below is idempotent (it
 # returns the item that is already there).
-ITEM="$(printf '%s' "$FIELD_DATA" | ISSUE_NUM="$ISSUE" python3 -I -c "
+_board_need_repo
+ITEM="$(printf '%s' "$FIELD_DATA" | ISSUE_NUM="$REPO#$ISSUE" python3 -I -c "
 import sys, json, os
 try:
     print((json.load(sys.stdin).get('items') or {}).get(os.environ['ISSUE_NUM'], ''))
@@ -943,7 +944,7 @@ fi
 
 # Remember the issue's item for the next move of this run.
 if [ "$_ITEM_CACHED" = "0" ] && [ "$DRY_RUN" = "false" ]; then
-  FIELD_DATA="$(printf '%s' "$FIELD_DATA" | ISSUE_NUM="$ISSUE" ITEM_ID="$ITEM" python3 -I -c "
+  FIELD_DATA="$(printf '%s' "$FIELD_DATA" | ISSUE_NUM="$REPO#$ISSUE" ITEM_ID="$ITEM" python3 -I -c "
 import sys, json, os
 d = json.load(sys.stdin)
 d.setdefault('items', {})[os.environ['ISSUE_NUM']] = os.environ['ITEM_ID']

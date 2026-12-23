@@ -69,6 +69,14 @@ assert_eq "['body', 'comments', 'earlier_comments', 'labels', 'title']" "$keys" 
 assert_eq "1" "$(printf '%s' "$out" | earlier_of)" \
   "--since-stage: earlier_comments counts the human comments before the boundary (read-comments reads them)"
 
+brief="$(bash "$VCS" view-issue 548 --since-stage --brief)"
+assert_contains "$out" '"created_at"' "the full thread retains provider metadata"
+assert_not_contains "$brief" '"created_at"' "brief removes provider-only timestamps"
+assert_eq "$(python3 -I -c 'import json,sys; print([(c["author"]["login"],c["body"]) for c in json.load(sys.stdin)["comments"]])' <<<"$out")" \
+  "$(python3 -I -c 'import json,sys; print([(c["author"]["login"],c["body"]) for c in json.load(sys.stdin)["comments"]])' <<<"$brief")" \
+  "brief reads preserve the question, both replies, order and attribution"
+assert_eq "1" "$(printf '%s' "$brief" | earlier_of)" "brief reads still signal earlier replies"
+
 # ── the boundary is the LATEST stage comment (a PM spec after a validator verdict)
 export STUB_GH_COMMENTS_RAW="$(comments_json "$EARLY" "$VERDICT" "$REPLY" "$SPEC" "$LATER")"
 out="$(bash "$VCS" view-issue 548 --since-stage)"

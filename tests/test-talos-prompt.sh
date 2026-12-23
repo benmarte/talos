@@ -393,7 +393,7 @@ text="$(body)"; drop
 assert_contains "$text" "You are the Reviewer. This is a draft review (#332): QA and CI have not run on PR #8 for issue #4." "reviewer --draft: the draft-review wording"
 render adversarial --issue 4 --pr 8
 text="$(body)"; drop
-assert_contains "$text" "QA, review, and security passed PR #8 for issue #4." "adversarial: QA, review, and security passed"
+assert_contains "$text" "Independently review PR #8 for issue #4." "adversarial: no assumptions about other stages"
 render docs --issue 4 --pr 8
 text="$(body)"; drop
 assert_contains "$text" "You are Documentation. QA passed for PR #8 for issue #4." "docs: QA passed for"
@@ -403,11 +403,11 @@ assert_contains "$text" "Read diff: \`bash $TALOS_ROOT/scripts/pipeline-vcs.sh d
 
 render docs --issue 4 --pr 8 --docs-paths-file "$F_DOCS"
 text="$(body)"; drop
-assert_contains "$text" $'one per line, none if empty):\nREADME.md\ndocs/guide.md\nthen run `git diff origin/main...HEAD -- CHANGELOG.md`' "docs: the filtered path list and the CHANGELOG hunk instruction"
+assert_contains "$text" $'BEGIN_DATA_<TOKEN>\n"README.md"\n"docs/guide.md"\nEND_DATA_<TOKEN>\nthen run `git diff origin/main...HEAD -- CHANGELOG.md`' "docs: the filtered path list and the CHANGELOG hunk instruction"
 : > "$SANDBOX/empty.txt"
 render docs --issue 4 --pr 8 --docs-paths-file "$SANDBOX/empty.txt"
 text="$(body)"; drop
-assert_contains "$text" $'none if empty):\n\nthen run' "docs: an empty path list is passed as empty, not as the full diff"
+assert_contains "$text" $'BEGIN_DATA_<TOKEN>\n\nEND_DATA_<TOKEN>\nthen run' "docs: an empty path list is passed as empty, not as the full diff"
 
 # The handoff line follows the exit status of `pipeline-worktree.sh handoff <N>`.
 mk_tree t-handoff

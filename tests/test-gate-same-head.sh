@@ -62,9 +62,24 @@ print(json.dumps({"comments": [{"author": {"login": a[i]}, "body": a[i + 1]} for
 }
 fr() { OUT="$(bash "$GATE" gate fix-round "$@" 2>"$ERR")"; RC=$?; }
 area() {  # <stage> <comments-json>: one gate run on PR 9, every review role's verdict on its head
-  set_stub read-comments 0 "$2"; set_stub record-attempt 0 "stage=$1 count=1 total=1"
-  set_stub pr-head 0 "$SHA_A"; set_stub view-pr 0 '{"labels":[]}'
-  set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$SHA_A"'\n' reviewer security adversarial)"
+  local head
+  head="$(grep -oE 'reviewed sha=[a-f0-9]{40}' <<< "$2" | tail -1)"
+  head="${head##*=}"; head="${head:-$SHA_A}"
+  set_stub current-user 0 bot
+  set_stub view-issue 0 '{"labels":[]}'
+  set_stub read-attempt 0 'stage= count=0 total=0'
+  set_stub read-comments 0 "$(python3 -I -c 'import json,sys
+d=json.load(sys.stdin)
+for c in d["comments"]:
+    if c["author"]["login"]=="owner": c["author"]["login"]="bot"
+for r in ("security","adversarial"):
+    d["comments"].append({"author":{"login":"bot"},"body":"<!-- talos:approval sha=%s role=%s -->"%(sys.argv[1],r)})
+print(json.dumps(d))' "$head" <<< "$2")"
+  set_stub record-attempt 0 "stage=$1 count=1 total=1"
+  set_stub pr-head 0 "$head"; set_stub view-pr 0 '{"labels":[]}'
+  set_stub check-approval-sha 0 "verdict role=reviewer kind=reviewed sha=$head
+verdict role=security kind=approval sha=$head
+verdict role=adversarial kind=approval sha=$head"
   : > "$STUB_DIR/journal"
   fr 42 "$1" --pr 9
 }
@@ -132,5 +147,77 @@ assert_eq "$TODAY_OUT" "$OUT" "AC6 heads A, A, B collapse to two rounds: redispa
 area reviewer "$(comments_json bot "$REV_A1" bot "$REV_B2" bot "$REV_C2")"
 assert_eq "verdict=ask-owner" "$(printf '%s\n' "$OUT" | head -n 1)" "AC6 heads A, B, C are three rounds: ask-owner"
 assert_eq "3" "$(line_of "$OUT" rounds)" "AC6 heads A, B, C: rounds=3"
+
+# Only a trusted current-head re-review can request a bounded code correction.
+prev="$REV_1"$'\n- [Important] scripts/x.sh:12 — first defect\n- [Important] scripts/x.sh:14 — second defect\n'"$(mark "$SHA_A")"
+now="$REV_2"$'\nFix: code\n- [Important] scripts/x.sh:15 — second defect\n'"$(mark "$SHA_B")"
+progress() {
+  reset_stubs
+  [ -z "${config:-}" ] || cfg_json "$config"
+  set_stub current-user 0 bot
+  set_stub view-issue 0 "${issue:-$(printf '{"labels":[]}')}"
+  set_stub read-attempt 0 "stage=reviewer count=1 total=1 key=reviewer-${spent:-$SHA_A}"
+  set_stub pr-head 0 "$SHA_B"
+  set_stub view-pr 0 '{"labels":[]}'
+  set_stub check-approval-sha 0 "verdict role=reviewer kind=reviewed sha=$SHA_B
+verdict role=security kind=${security:-approval} sha=$SHA_B
+verdict role=adversarial kind=approval sha=$SHA_B"
+  set_stub record-attempt "${limit:-0}" 'stage=reviewer count=2 total=3' 'BLOCKED — reviewer consecutive attempts (3) >= max_fix_attempts (3)'
+  [ "${security:-approval}" = reviewed ] || set -- bot "<!-- talos:approval sha=$SHA_B role=security -->" "$@"
+  set_stub read-comments 0 "$(comments_json bot "<!-- talos:approval sha=$SHA_B role=adversarial -->" "$@")"
+  fr 42 reviewer --pr 9
+}
+progress bot "$prev" bot "$now"
+assert_eq redispatch "$(line_of "$OUT" verdict)" "Shrinking implementation defects use the next normal round" "$OUT $(cat "$ERR")"
+assert_eq implementation "$(line_of "$OUT" recovery)" "The gate identifies the recovery"
+assert_eq 1 "$(called record-attempt)" "The round consumes its normal attempt"
+assert_eq 0 "$(called mark-needs-owner)" "No owner question when corrections are unambiguous"
+progress bot "${prev//scripts\/x.sh/other.py}" bot "${prev/$SHA_A/$SHA_C}" bot "$now"
+assert_eq implementation "$(line_of "$OUT" recovery)" "AC1 a new area gets its own first shrinking window"
+spent=$SHA_B progress bot "$prev" bot "$now"
+assert_eq 0 "$(called record-attempt)" "AC2 restarting on a spent head cannot reuse recovery"
+issue='{"labels":["pipeline:needs-owner"]}' progress bot "$prev" bot "$now"
+assert_eq 0 "$(called record-attempt)" "AC2 an issue hold prevents recovery"
+withdrawn="${now/Fix: code/Owner decision required}"
+security_prev="${now/reviewer/security}"
+security=reviewed progress bot "$prev" bot "$now" bot "${security_prev/$SHA_B/$SHA_A}" bot "$security_prev"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "AC3 flat security findings veto shrinking review"
+progress bot "$prev" bot "$now" bot "${withdrawn/reviewer/security}"
+assert_eq 0 "$(called record-attempt)" "AC1 a later security objection invalidates approval"
+progress bot "$prev" bot "${now/$SHA_B/$SHA_A}"
+assert_eq 0 "$(called record-attempt)" "AC1 stale initiating review cannot charge a new head"
+issue='{"labels":["Pipeline:Needs-Owner"]}' progress bot "$now"
+assert_eq 0 "$(called record-attempt)" "AC2 an issue hold prevents ordinary fixes"
+spent=$SHA_B progress bot "$now"
+assert_eq 0 "$(called record-attempt)" "AC2 ordinary fixes cannot reuse a spent head"
+clock_prev="${prev//scripts\/x.sh/api.py}"
+clock_now="${now//scripts\/x.sh/ui.py}"
+progress bot "${clock_prev/defect/defect at 12:30}" bot "${clock_now/defect/defect at 12:30}"
+assert_eq redispatch "$(line_of "$OUT" verdict)" "AC4 timestamps are not shared files"
+security=reviewed progress bot "$prev" bot "$now" bot "${withdrawn/reviewer/security}"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "AC3 another blocking role must consent to code-only recovery"
+progress bot "$prev" bot "$now" bot "${withdrawn/ sha=/  sha=}"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "AC3 a superseding report withdraws consent"
+progress bot "$prev" bot "${now/second defect/also at other.py:8}"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "AC4 grouped findings introducing new paths do not show progress"
+progress bot "${prev//scripts\/x.sh/Makefile}" bot "${withdrawn//scripts\/x.sh/Makefile}"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "AC4 root file plateaus require a decision"
+limit=1 progress bot "$prev" bot "$now"
+assert_eq max-fix-attempts "$(line_of "$OUT" reason)" "Progress cannot buy an extra attempt"
+assert_eq 0 "$(journal | grep -c -- '--remove')" "The capped PR stays blocked"
+extra=$'second defect\n- [Important] scripts/x.sh:18 — another defect'
+for candidate in "${now/Fix: code/Owner input needed}" "${now/$SHA_B/$SHA_C}" "${now/second defect/$extra}"; do
+  progress bot "$prev" bot "$candidate"
+  assert_eq ask-owner "$(line_of "$OUT" verdict)" "Ambiguous, stale or flat findings still escalate" "$OUT"
+done
+progress bot "$prev" bot "${now/Fix: code/Owner input needed}" mallory "$now"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "An untrusted replacement cannot grant recovery"
+progress bot "$prev" bot "$now" bot "$ASKED"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "An unanswered question is never bypassed"
+assert_eq 0 "$(called record-attempt)" "Parked work spends no attempts"
+progress bot "${prev/$SHA_A/$SHA_C}" bot "$prev" bot "$now"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "Recovery is not granted again after the threshold"
+config='{"roles":{"reviewer":false}}' progress bot "$prev" bot "$now"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "A disabled role cannot authorize a retry"
 
 finish

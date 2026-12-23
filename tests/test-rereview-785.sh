@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # test-rereview-785.sh -- re-review of only the new commits, tagged findings (#785).
 #
-# On a fix round the reviewer and security prompts carry the delta since the
+# On a fix round the reviewer, security and adversarial prompts carry the delta since the
 # stage's last look (plus its previous comment) instead of the whole PR, and only
 # `Important` findings block. By id:
 #   AC1  no marker (first review): the SPEC and DIFF sections of today, byte for byte
-#   AC2  newest stage comment is a findings comment: A..head on pr-files, the previous body
+#   AC2  newest stage comment is a findings comment: A..head and the previous body
 #   AC3  newest stage comment is an approval marker: the same block
 #   AC4  findings and approval both: the newer in list order supplies the sha
-#   AC5  a base merge touching no pr-files adds nothing; a PR file does
+#   AC5  no change is lost when the provider inventory omits a path
 #   AC6  the whole-diff fallback and its `Re-review: full diff (<reason>)` line
 #   AC7  security takes only its own header / role=security comments
-#   AC8  no PR file changed since the sha: said so, no diff, still renders
+#   AC8  a partial file list cannot hide changes
 #   AC9  over TALOS_PROMPT_CHANGE_MAX_BYTES: the not-embedded line
 #   AC10 byte-identical under github, gitlab and azure
 #   AC11 the three profiles define the tags, the blocking rule and the pattern rule
@@ -84,21 +84,13 @@ g merge -q --no-ff -m "merge base" basebr
 HEAD_SHA="$(g rev-parse HEAD)"
 SHA_MISSING="1234567890123456789012345678901234567890"
 DELTA_WANT="$SANDBOX/delta.want"
-g --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color "$SHA_A..$HEAD_SHA" -- a.txt b.txt > "$DELTA_WANT"
+g diff --no-renames --no-ext-diff --no-textconv --no-color "$SHA_A..$HEAD_SHA" -- > "$DELTA_WANT"
 
 # ── fixture: the PR as the provider answers it ────────────────────────────────
 FIX="$SANDBOX/fix"
 mkdir -p "$FIX"
-cat > "$FIX/diff" <<'TALOS_diffW7pQ3nXc9Lm'
-diff --git a/a.txt b/a.txt
-index 1111111..2222222 100644
---- a/a.txt
-+++ b/a.txt
-@@ -1 +1,3 @@
- a1
-+a2
-+whole-diff-needle
-TALOS_diffW7pQ3nXc9Lm
+g update-ref refs/remotes/origin/main "$BASE_SHA"
+g diff "$BASE_SHA...$HEAD_SHA" -- > "$FIX/diff"
 cat > "$FIX/issue.json" <<'TALOS_issueK4vRb8TzYe'
 {"number": 9, "title": "t", "state": "open", "body": "the-body-needle", "labels": [], "comments": [{"body": "**PM spec:** the-spec-needle\n\n- [ ] AC1 x"}]}
 TALOS_issueK4vRb8TzYe
@@ -165,7 +157,6 @@ is_delta() {
   assert_eq "1" "$(count_line "$PF" "reviewed_sha=$2")" "$1: reviewed_sha= names the marker's sha"
   assert_eq "1" "$(count_line "$PF" "head_sha=$HEAD_SHA")" "$1: head_sha= names the PR head"
   assert_not_contains "$c" "Re-review: full diff" "$1: not the fallback"
-  assert_not_contains "$c" "whole-diff-needle" "$1: the whole diff is not embedded"
   assert_not_contains "$c" "the-spec-needle" "$1: the spec is not embedded"
   assert_not_contains "$(journal)" "diff-pr" "$1: the whole diff is not read"
   assert_not_contains "$(journal)" "view-issue" "$1: the spec is not read"
@@ -202,9 +193,8 @@ render_rr reviewer
 is_delta "AC2" "$SHA_A"
 assert_contains "$(cat "$PF")" "reviewer-prev-finding-needle" "AC2: the previous findings body is embedded"
 section DIFF "$PF" > "$GOT"
-same_bytes "$DELTA_WANT" "$GOT" "AC2: the DIFF section is A..head restricted to the PR files, byte for byte"
+same_bytes "$DELTA_WANT" "$GOT" "AC2: the DIFF section is A..head, byte for byte"
 assert_contains "$(journal)" "vcs read-comments 77" "AC2: the marker is read through read-comments"
-assert_contains "$(journal)" "vcs pr-files 77" "AC2: the PR files are read through pr-files"
 assert_contains "$(journal)" "vcs pr-head 77" "AC2: the head is read through pr-head"
 
 # ── AC3: the newest reviewer comment is an approval ───────────────────────────
@@ -214,7 +204,7 @@ comments "owner1:$SANDBOX/ap.a"
 render_rr reviewer
 is_delta "AC3" "$SHA_A"
 section DIFF "$PF" > "$GOT"
-same_bytes "$DELTA_WANT" "$GOT" "AC3: the DIFF section is A..head restricted to the PR files"
+same_bytes "$DELTA_WANT" "$GOT" "AC3: the DIFF section is A..head"
 
 # ── AC4: the newer of a findings comment and an approval supplies the sha ─────
 fixture
@@ -235,10 +225,7 @@ findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "owner1:$SANDBOX/f.a"
 render_rr reviewer
 assert_contains "$(section DIFF "$PF")" "fix-needle" "AC5: a file the PR changes shows its new lines"
-assert_not_contains "$(cat "$PF")" "o2-base-needle" "AC5: the base merge's file adds nothing to the delta"
-printf 'a.txt\nb.txt\nother.txt\n' > "$STUB_DIR/pr-files.77"
-render_rr reviewer
-assert_contains "$(section DIFF "$PF")" "o2-base-needle" "AC5: the same file, once the PR changes it, is in the delta"
+assert_contains "$(section DIFF "$PF")" "o2-base-needle" "AC5: a file missing from the current inventory is still reviewed"
 
 # ── AC6: the whole-diff fallback, one reason line each ────────────────────────
 fixture
@@ -309,6 +296,24 @@ fixture
 comments "owner1:$SANDBOX/f.sec" "owner1:$SANDBOX/ap.sec"
 render_rr reviewer
 is_full "AC7 a security marker never supplies the reviewer's sha" no-reviewed-sha
+fixture
+comments "owner1:$SANDBOX/f.rev" "owner1:$SANDBOX/ap.sec"
+render_rr adversarial
+is_full "AC7 neither review nor security supplies the adversarial sha" no-reviewed-sha
+fixture
+approval_body "$SANDBOX/ap.adv" adversarial "$HEAD_SHA"
+comments "owner1:$SANDBOX/ap.adv" "owner1:$SANDBOX/f.rev" "owner1:$SANDBOX/ap.sec"
+render_rr adversarial
+is_delta "AC7 unchanged adversarial head despite newer reviews by others" "$HEAD_SHA"
+assert_contains "$(section PREVIOUS "$PF")" "adversarial-approval-body-needle" "AC7 the unchanged review retains its own evidence"
+assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC7 empty delta is explicit"
+assert_not_contains "$(journal)" "pr-files" "AC7 identical commits require no path inventory"
+fixture
+printf '{"comments":{"header":"Shared"}}' > "$PIPELINE_CONFIG"
+printf 'Shared\n\n**Review:** CHANGES\n<!-- talos:reviewed sha=%s -->\n' "$SHA_A" > "$SANDBOX/shared"
+comments "owner1:$SANDBOX/shared"
+render_rr adversarial
+is_full "AC7 a shared header cannot identify the adversarial stage" no-reviewed-sha
 
 # ── AC8: no PR file changed since the sha ─────────────────────────────────────
 fixture
@@ -318,13 +323,7 @@ printf 'b.txt\n' > "$STUB_DIR/pr-files.77"
 render_rr reviewer
 assert_eq "0" "$RC" "AC8: the prompt renders (exit 0)"
 assert_eq "prompt_file=$PF" "$(cat "$OUT")" "AC8: stdout is the single prompt_file= line"
-assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: the prompt says so"
-assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: no DIFF section"
-assert_not_contains "$(cat "$PF")" "Re-review: full diff" "AC8: not the fallback"
-printf '' > "$STUB_DIR/pr-files.77"
-render_rr reviewer
-assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: an empty PR file list is no change, never the whole repo's diff"
-assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: an empty PR file list carries no DIFF section"
+assert_contains "$(section DIFF "$PF")" "fix-needle" "AC8: an incomplete PR inventory cannot hide a change"
 
 # ── AC9: over the cap, the not-embedded line ──────────────────────────────────
 fixture
@@ -333,11 +332,10 @@ comments "owner1:$SANDBOX/f.a"
 TALOS_PROMPT_CHANGE_MAX_BYTES=10 render_rr reviewer
 assert_eq "0" "$RC" "AC9: the prompt still renders (exit 0)"
 assert_eq "prompt_file=$PF" "$(cat "$OUT")" "AC9: stdout is the single prompt_file= line"
-assert_eq "1" "$(count_line "$PF" "Change: not embedded (too-large). Read it once: \`bash $(cd "$GS" && pwd)/pipeline-vcs.sh diff-pr 77\` and \`bash $(cd "$GS" && pwd)/pipeline-vcs.sh view-issue 468 --spec\`.")" "AC9: today's too-large line"
+assert_contains "$(cat "$PF")" "$SHA_A..$HEAD_SHA" "AC9: oversized evidence uses the pinned tree delta"
 assert_eq "0" "$(has_sections "$PF")" "AC9: no section of the data"
 assert_not_contains "$(cat "$PF")" "fix-needle" "AC9: no part of the delta"
 assert_not_contains "$(journal)" "diff-pr" "AC9: a re-review over the cap never reads the whole diff"
-assert_contains "$(journal)" "vcs pr-files 77" "AC9: the re-review path was taken (the PR files were read)"
 digest="$(sed -n 's/.*change_evidence.py previous \([0-9a-f]*\)`.*/\1/p' "$PF")"
 assert_contains "$(cat "$PF")" 'read-comments 77' 'AC9: oversize still requires checking every previous finding'
 sed 's/prev-finding-needle/forged-needle/' "$SANDBOX/f.a" > "$SANDBOX/forged"
@@ -373,10 +371,8 @@ for role in reviewer security adversarial; do
   assert_contains "$t" '[Important|Nit] <path>:<line> — <text>' "AC11 $role: the two tags in the finding line"
   assert_contains "$t" 'Only `Important` findings block' "AC11 $role: only Important blocks"
   assert_contains "$t" 'lists every instance' "AC11 $role: a pattern names itself and lists every instance"
+  assert_contains "$t" 'Re-review' "AC11 $role: the profile knows the Re-review block"
   assert_not_contains "$t" 'FOLLOW-UP:' "AC1 $role: no FOLLOW-UP line"
-done
-for role in reviewer security; do
-  assert_contains "$(tr '\n' ' ' < "$TALOS_ROOT/agents/$role.md" | tr -s ' ')" 'Re-review' "AC11 $role: the profile knows the Re-review block"
 done
 
 # ── AC17: the same-area check ignores notes and **Outside this PR:** lines ──────

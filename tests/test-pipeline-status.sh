@@ -56,7 +56,7 @@ print(json.dumps({'data': {'node': {'items': {
 PAGE2="$(python3 -c "
 import json
 items = [{'id': 'p2-%d' % i, 'content': {'number': 2000 + i}} for i in range(8)]
-items[3] = {'id': 'ITEM_245', 'content': {'number': 245}}
+items[3] = {'id': 'ITEM_245', 'content': {'url': 'https://github.com/acme/widget/issues/245'}}
 print(json.dumps({'data': {'node': {'items': {
     'nodes': items,
     'pageInfo': {'hasNextPage': False, 'endCursor': None}

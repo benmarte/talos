@@ -109,7 +109,12 @@ assert_contains "$review_prompt" "$components" 'The PM reviews the proposed comp
 assert_contains "$review_prompt" 'Verified local copy: .talos/design-shots/390.png' 'The PM can inspect the matching local mobile mock'
 assert_contains "$(cat "$STUB_COMMENT_STORE")" 'PM design review: APPROVED' 'The driver publishes the PM decision without an owner label'
 assert_eq 'action=dispatch stage=developer issue=9' "$(route)" 'Explicit agreement releases development'
-assert_contains "$(prompt developer)" "$components" 'The developer receives the approved component choices'
+developer_prompt="$(prompt developer)"
+assert_contains "$developer_prompt" "$components" 'The developer receives the approved component choices'
+for text in "$review_prompt" "$developer_prompt"; do
+  assert_eq 1 "$(grep -oE 'https?://[^ )]+-390\.png' <<<"$text" | wc -l | tr -d ' ')" 'One immutable mobile link per prompt'
+  assert_contains "$text" 'Verified local copy: .talos/design-shots/390.png' 'Local evidence remains available beside the link'
+done
 cp .talos/design-shots/*.png .talos/qa-shots/
 bash "$VCS" attach-design 9 --built --pr 11 .talos/qa-shots/*.png >/dev/null || exit 1
 assert_contains "$(cat "$STUB_COMMENT_STORE")" '| Width | Proposed | Built |' 'The comparison stays on the issue'

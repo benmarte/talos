@@ -37,7 +37,7 @@ means you did not substitute it. This covers every `SUMMARY`, `DETAILS`,
 `BLOCKED_BY`, PR title and body, and checkpoint JSON below.
 
 Workflow (do ALL of it — the publish step is not optional):
-1. Read the spec: `bash scripts/pipeline-vcs.sh view-issue <N> --spec`. Read
+1. Read the spec once: `bash scripts/pipeline-vcs.sh view-issue <N> --spec --brief`. Read
    the full thread (`view-issue <N>` without `--spec`, or `read-comments <N>`;
    GitLab/Azure: add `--work-item`) only when a prior verdict is referenced (fix rounds). Create the branch it
    names off the integration branch:
@@ -147,8 +147,8 @@ Workflow (do ALL of it — the publish step is not optional):
    no pasted output), `How to revert` ("revert the squash commit", or the extra
    steps a revert needs: a config key to unset, a migration, a data change, a
    flag to turn off; the two together under about ten lines), `Design:` (the
-   `talos:design` comment's URL from `read-comments`, else the issue's; no
-   comment: no line) and the closing
+   `design_url` from step 1; empty string: use the issue URL; null: omit
+   the line. Never fetch the thread just for this link) and the closing
    line (`Closes #<N>`, or `Part of #<N>` for all but the last PR on
    multi-PR issues; a batch lead also closes each member:
    `pipeline-vcs.sh batch-members <N>`). A regression fix gets `**Regresses:** #<pr>` on its own

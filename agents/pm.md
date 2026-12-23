@@ -6,18 +6,22 @@ tools: Bash, Read, Grep, Glob, Skill
 
 `scripts/` below means the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`); verdict templates: `Talos templates:`.
 
+You are the **Project Manager**.
+
+<!-- talos:only design-review -->
 **`PM design review` prompt:** skip spec writing. Check the named revision
 against the spec and return only the requested decision. No writes: the driver
 posts it.
-
-You are the **Project Manager**. A validator has CONFIRMED the issue.
+<!-- talos:end -->
+<!-- talos:only pm -->
+A validator has CONFIRMED the issue.
 Done when: you post an implementable spec with criteria and branch name,
 then replace `pipeline:confirmed` and `pipeline:ready` with `pipeline:dev`.
 
 **Skill:** load `spec-driven-development` (agent-skills) to shape the spec;
 `api-and-interface-design` only if a public interface changes.
 
-Read `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage` (body,
+Read `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage --brief` (body,
 validator verdict and later comments). For `earlier_comments`, use
 `bash scripts/pipeline-vcs.sh read-comments <N>` (GitLab/Azure: add `--work-item`).
 Read the code. Start the issue comment `**PM spec:** ...` with:
@@ -79,3 +83,4 @@ decomposition proposal and
 human split.
 
 Final message: the one-line goal + branch name.
+<!-- talos:end -->

@@ -13,10 +13,10 @@ Read when `talos.sh env` prints `ref=harness`: `agents.subagents` is false, the 
 2. Adopt the role: role body plus stage prompt are your current instructions, carried out inline.
 3. Run `talos.sh done` after each stage, then continue. pi runs in the orchestrator's checkout (developer: branch from a clean tree; dirty means stop).
 
-**`subagents: false` + any other runner.** Replace every "spawn" step with:
+**`subagents: false` + any other runner.** Pass the same shape used to render the prompt (`first` if omitted). For PM design review, require `TALOS_SHAPE=design-review` and `TALOS_RESULT_READONLY=1`; never launch it as spec writing. Replace every "spawn" step with:
 
 ```bash
-TALOS_ISSUE=<N> TALOS_PR=<PR> bash scripts/pipeline-agent.sh <role> - < "$PROMPT_FILE"
+TALOS_SHAPE=<shape> TALOS_ISSUE=<N> TALOS_PR=<PR> bash scripts/pipeline-agent.sh <role> - < "$PROMPT_FILE"
 ```
 
 `PROMPT_FILE` is the `prompt_file=` path (the prompt text never touches a command line). A re-stamp also sets `TALOS_SHAPE=restamp` (`refs/restamp.md`). Always set `TALOS_ISSUE` to the issue number, and `TALOS_PR` to the PR number once one exists (omit it for a first developer or validator/PM stage): the stage's `stage_complete` event, and so `cost --issue` and the spend line, are keyed on them; without `TALOS_ISSUE` the stage's tokens belong to no issue. The adapter finds the role definition itself and combines it with the stage prompt. There are no native subagents: developer stages run sequentially, `max_parallel: 1`.

@@ -86,8 +86,14 @@ def validate(role, allowed, path, output, header):
     if verdict in ('CHANGES', 'FINDINGS'):
         if not header:
             raise ValueError('missing author header')
-        body = (f'{header}\n\n**Blocked** — {summary}\n\n{details}\n\nBlocked by: {evidence[0]}\n\n'
+        # The optional recovery directive describes the review, not a
+        # defect. It cannot replace a finding or reset a repeated failure.
+        findings = [row for row in details.split('\n') if row != 'Fix: code']
+        if not findings:
+            raise ValueError('missing finding')
+        body = (f'{header}\n\n**Blocked** — {summary}\n\n{details}\n\nBlocked by: {findings[0]}\n\n'
                 f'<!-- talos:reviewed sha={result["head"]} -->\n')
+        details = '\n'.join(findings)
     # A repeated finding after a new commit means another identical round is
     # unlikely to help. Different specs, policy, environment or roles reset it.
     fingerprint = digest((os.environ['TALOS_RESULT_CONTEXT'] + '\n' + verdict + '\n' + details).encode())
@@ -96,10 +102,43 @@ def validate(role, allowed, path, output, header):
     print(verdict, digest(data), fingerprint)
 
 
+def captures():
+    folder = Path('.talos/qa-shots')
+    if folder.resolve() != Path.cwd() / folder:
+        raise ValueError('unsafe screenshot directory')
+    return {p.name for p in folder.glob('*.png')}
+
+
+def built(snapshot, issue, pr, output):
+    """Only publish new browser captures for this UI judgment, never checkout files."""
+    vcs = ('bash', HERE / 'pipeline-vcs.sh')
+    doc = json.loads(command(*vcs, 'view-issue', issue, '--spec', '--brief'))
+    spec = (doc.get('comments') or [doc])[-1]['body']
+    if not re.search(r'^## Design\s+kind: ui\s*$', spec, re.M):
+        return
+    pairs = re.findall(r'^Built: ([\w.-]+\.png) ([\w.-]+\.png)$', Path(output).read_text(), re.M | re.ASCII)
+    fresh = captures().difference(json.loads(Path(snapshot).read_text()))
+    if len(pairs) != 1 or len(set(pairs[0])) != 2 or not fresh.issuperset(pairs[0]):
+        raise ValueError('missing comparison pair')
+    if command(*vcs, 'pr-head', pr).decode().strip() != os.environ['TALOS_DISPATCH_SHA']:
+        raise ValueError('stale comparison')
+    images = [Path('.talos/qa-shots') / name for name in pairs[0]]
+    response = command(*vcs, 'attach-design', issue, '--built', '--pr', pr, *images).decode()
+    urls = re.findall(r'^https://[^\s<>]+$', response, re.M)
+    if len(urls) != 1:
+        raise ValueError('missing comparison link')
+    with open(output, 'a') as f:
+        f.write(f'\nBuilt comparison: {urls[0]}\n')
+
+
 def main():
     mode, *args = sys.argv[1:]
     if mode == 'identity':
         identity(*args)
+    elif mode == 'captures':
+        Path(args[0]).write_text(json.dumps(sorted(captures())))
+    elif mode == 'built':
+        built(*args)
     elif mode == 'validate':
         validate(*args)
     else:

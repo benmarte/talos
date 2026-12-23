@@ -1776,6 +1776,7 @@ _qa_keep_raw() {
   [ -n "$_QA_RAW_SRC" ] && [ -n "$_QA_RAW_DST" ] || return 0
   for f in head rerun regression red frozen; do [ ! -f "$_QA_RAW_SRC/$f.out" ] || n=$((n + 1)); done
   [ "$n" -gt 0 ] || return 0
+  [ ! -L "${_QA_RAW_DST%/*}" ] || return 1
   rm -rf "${_QA_RAW_DST:?}"
   mkdir -p "$_QA_RAW_DST" || return 0
   for f in head rerun regression red frozen; do
@@ -2357,6 +2358,7 @@ cmd_qa_run() {
   if type _talos_on_exit >/dev/null 2>&1; then _talos_on_exit "rm -rf \"$tmp\""; fi
   # The raw outputs of an earlier run of this PR are replaced (#751).
   _QA_RAW_SRC="$tmp"; _QA_RAW_DST="$top/.talos/qa-run-$pr"
+  [ ! -L "$top/.talos" ] || { echo 'qa-run: unsafe .talos directory' >&2; return 5; }
   rm -rf "${_QA_RAW_DST:?}"
   _QA_READY=(); _QA_TEARDOWN=(); _QA_ENV_FAIL=""
   _qa_art_init "$tmp" "$top" "$pr" "$vcs"
@@ -2401,9 +2403,16 @@ cmd_qa_run() {
       return $?
     fi
     echo "qa-run: PR #$pr's branch is held by another worktree; running detached at ${held_sha:0:8}"
+    # The structured driver still has to inspect this exact checkout.
+    [ -z "${TALOS_RESULT_CONTEXT:-}" ] || _QA_HOME=""
   fi
   local head head8
   head="$(git rev-parse HEAD 2>/dev/null)" || { _qa_fail "no HEAD after checkout"; return $?; }
+  if [ -n "${TALOS_RESULT_CONTEXT:-}" ] && [ "$head" != "${TALOS_DISPATCH_SHA:-}" ]; then
+    echo "qa-run: verdict BLOCKED checkout does not match the dispatched head"
+    return 5
+  fi
+  [ ! -L "$top/.talos" ] || { echo 'qa-run: unsafe .talos directory' >&2; return 5; }
   head8="${head:0:8}"
 
   # 4. The spec, its criteria table and its Tests: line, as data. A spec QA
@@ -2465,6 +2474,9 @@ EOF
     4) printf 'qa-run: verdict BLOCKED spec: %s\n' "$runner_why"; return 4 ;;
     3)
       echo "qa-run: no tests/run-tests.sh and no test command in verify:"
+      if [ -n "${TALOS_RESULT_CONTEXT:-}" ] && [ -n "${TALOS_QA_RESULTS:-}" ]; then
+        printf '%s\n' "$table" | awk '{print $1}' > "$TALOS_QA_RESULTS" || return 5
+      fi
       _qa_unverifiable_line "$n_prose"
       printf 'qa-run: verdict FAIL no usable test runner; hand-check the criteria and say so\n'
       return 3 ;;

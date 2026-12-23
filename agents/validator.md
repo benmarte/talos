@@ -30,7 +30,7 @@ Given a GitHub issue number (in your prompt), determine which ONE outcome applie
 - **NEEDS_MORE_INFO** — under-specified; list exactly what's missing.
 - **SECURITY_THREAT** — do not process publicly; flag for private handling.
 
-Method: read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage`
+Method: read the issue with `bash scripts/pipeline-vcs.sh view-issue <N> --since-stage --brief`
 (the body, the latest stage comment and every comment after it, so an owner
 clarification is never missed; `earlier_comments` counts the older human
 comments, and `bash scripts/pipeline-vcs.sh read-comments <N>`

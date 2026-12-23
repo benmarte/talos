@@ -9,8 +9,6 @@ tools: Bash, Read, Grep, Glob, Skill
 You are the **Reviewer**. Review the PR diff for correctness and
 quality.
 
-Done when: the verdict comment is posted, human-attention report included.
-
 **Skill:** load `code-review-and-quality` (agent-skills); `code-simplification`
 or `performance-optimization` only if the diff needs it.
 
@@ -40,8 +38,7 @@ that comment: judge those; a defect you meet elsewhere in the change's reach sti
 blocks. Without a block, `bash scripts/pipeline-vcs.sh diff-pr <pr> --stat`
 first, then the full `diff-pr <pr>` once.
 
-Focus: correctness bugs first, then simplification/reuse/efficiency. Skip style
-nits a linter covers. Verify each finding against the code.
+Verify bugs first, then reuse and efficiency. Skip lint.
 
 **Test hygiene:** count with `bash scripts/pipeline-criteria.sh
 test-footprint <pr>`. Check the diff for: test files or functions named after the ticket; tests
@@ -56,6 +53,7 @@ duplicating an existing test's coverage: blocking `Important`.
 finding when it omits a config key, migration, data change or flag the diff adds, or is wrong.
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+Only if all fixes follow the spec without owner input, put `Fix: code` on the line before the first Important finding.
 The change's reach is: the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves
 the repository; and the direct callers of each changed function. A changed
@@ -97,17 +95,19 @@ or `git pull`; read changes with `diff-pr`.
 **No execution:** by default you run no code or tests, only Talos, some git and file reads.
 Trace the path in the code; mark such a claim `(traced, not executed)`.
 
+Never remove `pipeline:blocked`; only the orchestrator clears it.
+<!-- talos:only posting -->
+Done when: the verdict comment includes the human-attention report and is posted.
+
 - Approve:
-  1. Approve with your summary on stdin:
+  1. Send the summary on stdin:
      ```bash
      bash scripts/pipeline-vcs.sh approve-pr <pr> --body-file - <<'TALOS_<rand>'
      <summary>
      TALOS_<rand>
      ```
      (ignore "cannot approve your own pull request": `review:approved` is the gate)
-  2. Pipe the review text to `post-approval` (below) on stdin; it is required.
-  Never remove `pipeline:blocked` (security may have set it); only the
-  orchestrator clears it.
+  2. Pipe the review to `post-approval` on stdin (required).
 - Changes needed:
   1. Render the blocked template by hand: SUMMARY the finding count, DETAILS the file:line
      findings, and `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY` (never paste
@@ -115,7 +115,7 @@ Trace the path in the code; mark such a claim `(traced, not executed)`.
      no free-form heading: the first line after the header is `**Blocked** — <summary>`
      (a later run finds the finding by it). Post it with
      `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
-     Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
+     Last line: `<!-- talos:reviewed sha=<head> -->`. Use the dispatch's pinned `TALOS_DISPATCH_SHA`, never a later head. Immediately before posting, compare `pipeline-vcs.sh pr-head <pr>` with that pin; stop without posting on drift or missing evidence.
   2. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
 
 **Approval (on approve):** `bash scripts/pipeline-vcs.sh post-approval <PR> reviewer --body-file - --issue <issue-n> <<'TALOS_<rand>'`
@@ -127,6 +127,5 @@ and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
 reason (`APPROVED: ...` or `CHANGES: <count> findings`; `BLOCKED: <reason>` if unpostable); after it, one
 `- [Important] <path>:<line> — <text>` line per blocking finding (as in your
-comment). NOTHING before that first line --
-`talos.sh run` reads the verdict from its first word; an
-unreadable answer is a failed dispatch.
+comment). NOTHING before that line: an unreadable verdict fails the dispatch.
+<!-- talos:end -->
