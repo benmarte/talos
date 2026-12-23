@@ -764,8 +764,6 @@ assert_contains "$(journal)" "hooks post_stage budget-blocked orchestrator 42 --
 reset_stubs; set_stub record-attempt 1 "stage=qa count=3 total=3" "pipeline-vcs: record-attempt: BLOCKED — qa consecutive attempts (3) >= max_fix_attempts (3)"
 fr 42 qa --pr 9
 assert_eq "verdict=block
-count=3
-total=3
 reason=max-fix-attempts
 issue=42
 pr=9

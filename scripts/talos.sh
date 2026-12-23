@@ -1209,7 +1209,8 @@ _talos_help_text() {
                                      per-role runner/model/effort as sanitised KEY=value lines,
                                      then, under ORCHESTRATOR=llm only, ref=<topic>
                                      for each playbook ref that applies to the run
-  gate fix-round <N> <stage> [--pr M]  the checks before a developer fix round:
+  gate fix-round <N> <stage> [--pr M [--conflict]]
+                                     the checks before a developer fix round:
                                      verdict=redispatch, verdict=block,
                                      verdict=ask-owner or verdict=review-first
   gate merge <pr> <issue>            every Step 4 merge gate, one verdict:
@@ -2454,12 +2455,13 @@ _talos_gate_fix_round() {
   fi
 
   _talos_cap _vcs record-attempt "$_n" "$_stage" ${_pr:+--pr "$_pr"} ${_conflict:+"$_conflict"}
+  # A refusal names its own count; a replay over a cap also prints the counts.
+  [ "$_RC" -eq 0 ] || _talos_gate_attempt_refused "$_n" "$_pr" record-attempt
   _line="$(grep '^stage=' <<< "$_OUT" | tail -n 1)"
   if [[ "$_line" =~ ^stage=[a-z]+\ (count|conflicts)=([0-9]+)\ total=([0-9]+)$ ]]; then
     _talos_emit "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
     _talos_emit total "${BASH_REMATCH[3]}"
   fi
-  [ "$_RC" -eq 0 ] || _talos_gate_attempt_refused "$_n" "$_pr" record-attempt
 
   # Only the orchestrator clears pipeline:blocked, right before the fix round.
   if [ -n "$_pr" ]; then
@@ -12091,7 +12093,8 @@ _talos_run_pr_branch() {
   esac
 }
 
-# _talos_run_fix_gate <issue> <stage> <pr> <head> [<summary-file> [<lease 1|0>]]:
+# _talos_run_fix_gate <issue> <stage> <pr> <head> [<summary-file> [<lease 1|0>
+# [--conflict]]]:
 # `gate fix-round` before a developer fix round (the budget guard, the review
 # top-up, the same-area check, the attempt ceilings, the unblock right before
 # the round). It returns on verdict=redispatch only. A block or an ask-owner is
@@ -12113,16 +12116,14 @@ _RUN_OWNER_PR=""
 _RUN_FIX_STAGE=""
 _RUN_FIX_HEAD=""
 _RUN_FIX_LEASE=1
-# `--conflict` while a merge-conflict round is gated (#1688); a kept round
-# (#1189) carries it in its stage.
-_RUN_CONFLICT=""
 _talos_run_fix_gate() {
-  local _r _why _done="" _held="${6:-1}"
+  local _r _why _done="" _held="${6:-1}" _conflict="${7:-}"
   _talos_run_pr_branch "$3" "$1"
-  _RUN_FIX_STAGE="$2${_RUN_CONFLICT:+ $_RUN_CONFLICT}"
+  # A kept conflict round (#1189) carries the flag in its stage.
+  _RUN_FIX_STAGE="$2${_conflict:+ $_conflict}"
   _RUN_FIX_HEAD="$4"
   while :; do
-    _r="$(TALOS_GATE_OWNER_PR="$_RUN_OWNER_PR" TALOS_GATE_REVIEWED="$_done" bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" ${_RUN_CONFLICT:+"$_RUN_CONFLICT"} 2>"$_CFG_CACHE_DIR/err")"
+    _r="$(TALOS_GATE_OWNER_PR="$_RUN_OWNER_PR" TALOS_GATE_REVIEWED="$_done" bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" ${_conflict:+"$_conflict"} 2>"$_CFG_CACHE_DIR/err")"
     _talos_relay gate-fix-round "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
     case "$_r" in
       verdict=review-first*)
@@ -12400,11 +12401,11 @@ _talos_run_qa_fail() {
     _talos_end
   fi
   printf '%s\n' "$_head" | _talos_scratch "$_f" || _talos_stop scratch-unavailable
-  # A PR that still conflicts (the pre-QA sync could not merge it) failed QA for
-  # that: the merge-base round, counted as one (#1688).
+  # A PR that still conflicts (the pre-QA sync could not merge it) failed QA:
+  # the merge-base round, counted as one (#1688), with QA's report beside it.
   _talos_cap _vcs pr-mergeable "$_pr"
   if [ "$_RC" -eq 1 ] && ! _talos_local_clean "$_pr"; then
-    _talos_run_merge_conflict "$_pr" "$_n" 1
+    _talos_run_merge_conflict "$_pr" "$_n" 1 "$_CFG_CACHE_DIR/agent.out"
     return 0
   fi
   _talos_run_fix_gate "$_n" qa "$_pr" "$_head"
@@ -12541,14 +12542,16 @@ _talos_run_batch() {
   _talos_run_review_round "$_pr" "$_n" "$_role" "$_sum" 1
 }
 
-# _talos_run_review_round <pr> <issue> <role> <summary-file> <lease 1|0>: the
-# gate and the developer's fix round with its backstop (above). <lease> is 0
-# when `next` already leased the issue for this dispatch.
+# _talos_run_review_round <pr> <issue> <role> <summary-file> <lease 1|0>
+# [--conflict]: the gate and the developer's fix round with its backstop
+# (above). <lease> is 0 when `next` already leased the issue for this dispatch.
+# --conflict is this round's alone: a round started inside its developer
+# dispatch (the test budget's) is not a conflict round (#1688).
 _talos_run_review_round() {
   local _pr="$1" _n="$2" _role="$3" _sum="$4" _head
   _talos_pr_head "$_pr"
   _head="$_OUT"
-  _talos_run_fix_gate "$_n" "$_role" "$_pr" "$_head" "$_sum" "$5"
+  _talos_run_fix_gate "$_n" "$_role" "$_pr" "$_head" "$_sum" "$5" "${6:-}"
   [ "$_RUN_FIX_LEASE" -eq 0 ] || _talos_run_lease "$_n"
   _talos_run_dispatch "dispatch stage=developer pr=$_pr issue=$_n" fix-round "$_sum"
   _talos_run_fix_unchanged "$_pr" "$_n" "$_head"
@@ -12597,7 +12600,7 @@ _talos_run_fix_drop() {
 # stage and head and so counts nothing new, then the developer -- and returns 0.
 # Otherwise 1; a head that moved is routed as usual and drops the round.
 _talos_run_fix_resume() {
-  local _pr _n _f _kept="" _stage="" _sum="$_CFG_CACHE_DIR/fix-resume.summary"
+  local _pr _n _f _kept="" _stage="" _conflict="" _sum="$_CFG_CACHE_DIR/fix-resume.summary"
   _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$1")"
   _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$1")"
   [ -n "$_pr" ] && [ -n "$_n" ] || return 1
@@ -12609,34 +12612,33 @@ _talos_run_fix_resume() {
     return 1
   fi
   tail -n +3 "$_f" | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
-  case "$_stage" in *" --conflict") _stage="${_stage% --conflict}" _RUN_CONFLICT=--conflict ;; esac
-  _talos_run_review_round "$_pr" "$_n" "$_stage" "$_sum" "$2"
-  _RUN_CONFLICT=""
+  case "$_stage" in *" --conflict") _stage="${_stage% --conflict}" _conflict=--conflict ;; esac
+  _talos_run_review_round "$_pr" "$_n" "$_stage" "$_sum" "$2" "$_conflict"
 }
 
-# _talos_run_merge_conflict <pr> <issue> [<lease 1|0>] (#850): the merge gate
-# answered `redispatch reason=merge-conflict`, or QA failed a conflicting PR
-# (#1688). The developer's merge-base round goes through
+# _talos_run_merge_conflict <pr> <issue> [<lease 1|0> [<QA's report file>]]
+# (#850): the merge gate answered `redispatch reason=merge-conflict`, or QA
+# failed a conflicting PR (#1688). The developer's merge-base round goes through
 # `_talos_run_review_round` (gate fix-round, the fix-round dispatch, the
 # unchanged-head backstop). <lease> is 0 (default) when `next` leased the issue
 # for the merge action, so the round takes no second lease. Its prior stage
-# summary says the PR
-# conflicts with the base and names the conflicting paths when conflict-files
-# can be read.
+# summary says the PR conflicts with the base, names the conflicting paths when
+# conflict-files can be read and, from QA, holds QA's report to fix as well.
 _talos_run_merge_conflict() {
-  local _pr="$1" _n="$2" _sum="$_CFG_CACHE_DIR/merge-conflict.summary" _paths="" _l
+  local _pr="$1" _n="$2" _qa="${4:-}" _sum="$_CFG_CACHE_DIR/merge-conflict.summary" _paths="" _l _do
   _talos_cap _vcs conflict-files "$_pr"
   [ "$_RC" -ne 0 ] || _paths="$_OUT"
+  _do='resolve the conflicts and push'
+  [ -z "$_qa" ] || _do='resolve the conflicts, fix what QA reported below and push'
   {
-    printf 'PR #%s conflicts with the base branch. Merge the base branch into the PR branch, resolve the conflicts and push.\n' "$_pr"
+    printf 'PR #%s conflicts with the base branch. Merge the base branch into the PR branch, %s.\n' "$_pr" "$_do"
     if [ -n "$_paths" ]; then
       printf '\nConflicting paths:\n'
       while IFS= read -r _l; do [ -z "$_l" ] || printf -- '- %s\n' "$_l"; done <<<"$_paths"
     fi
+    [ -z "$_qa" ] || { printf '\n'; _talos_role_findings qa "$_qa"; }
   } | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
-  _RUN_CONFLICT=--conflict
-  _talos_run_review_round "$_pr" "$_n" developer "$_sum" "${3:-0}"
-  _RUN_CONFLICT=""
+  _talos_run_review_round "$_pr" "$_n" developer "$_sum" "${3:-0}" --conflict
 }
 
 # _talos_run_spec_changed <pr> <issue> (#1230): `next` answered `dispatch
