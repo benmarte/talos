@@ -2776,10 +2776,8 @@ _fo_startable() (
   done
   exit 1
 )
-# _fo_checkpoint [killed]: a failover's checkpoint, or (`killed`, #1682) the one
-# of a stage whose agent a signal ended: same call, its own stderr lines.
+# _fo_checkpoint: a failover's checkpoint, pushed for the next runner.
 _fo_checkpoint() {
-  local _tag="${1:-failover}"
   [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
   # #1116: only the roles that edit files have work to save; any other role's
   # checkpoint could only commit what it left behind (QA screenshots).
@@ -2794,12 +2792,23 @@ _fo_checkpoint() {
   else
     _crc=127
   fi
-  if [ "$_crc" -ne 0 ]; then
-    echo "talos:$_tag checkpoint-skipped role=$ROLE rc=$_crc (the files stay in the worktree)" >&2
-  elif [ "$_tag" = killed ]; then
-    echo "talos:killed checkpoint role=$ROLE rc=$RC" >&2
-  fi
+  [ "$_crc" -eq 0 ] \
+    || echo "talos:failover checkpoint-skipped role=$ROLE rc=$_crc (the files stay in the worktree)" >&2
   return 0
+}
+# _killed_save <rc> (#1682, #1687): a developer or docs agent a signal killed
+# saves its work as #1681's save does, to a local ref that is never pushed. Under
+# `talos.sh run` (_RUN_SAVES) the run does that itself.
+_killed_save() {
+  [ -z "$_RUN_SAVES" ] && [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
+  case "$ROLE" in developer | docs) : ;; *) return 0 ;; esac
+  local _o _src=0
+  _o="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" save "$TALOS_ISSUE_NUMBER" "$ROLE" 2>/dev/null)" || _src=$?
+  case "$_src:$_o" in
+    0:"talos:saved-work state=saved "*) echo "talos:killed saved role=$ROLE rc=$1 ${_o#talos:saved-work state=saved }" >&2 ;;
+    0:"talos:saved-work state=nothing") : ;;
+    *) echo "talos:killed save-skipped role=$ROLE rc=$_src (the files stay in the worktree)" >&2 ;;
+  esac
 }
 # _fo_wrote <runner> <journal emptied: true|false> <refs/remotes before>: the
 # write guard above. A refusal overrides the provider classification too:
@@ -3010,12 +3019,9 @@ if [ "${#CHAIN[@]}" -eq 0 ]; then
 else
   _run_chain
 fi
-# #1682: a developer or docs agent a signal killed (exit 128 + 1..31) saves its
-# work as a failover does, so the lane is clean and the issue's next run resumes
-# from the handoff. The stage's exit code is unchanged.
-case "$RC" in 129 | 13[0-9] | 14[0-9] | 15[0-9]) _fo_checkpoint killed ;; esac
 # #754: a stage that changed the pipeline's own config ends here, whatever the
 # runner exited with; the post_stage hook below still fires, verdict FAIL.
+_AGENT_RC="$RC"
 if _guard_changed; then
   echo "pipeline-agent: reason=config-mutated role=$ROLE file=$_GUARD_MUTATED digests=$_GUARD_DIGESTS" >&2
   RC=78
@@ -3026,6 +3032,10 @@ elif [ -n "$_GUARD_ELSEWHERE" ]; then
   # #1317: only other projects' entries in the user-level file changed.
   echo "pipeline-agent: config-changed-elsewhere file=$_GUARD_ELSEWHERE" >&2
 fi
+# #1682: a developer or docs agent a signal killed (exit 128 + 1..31) saves its
+# work, so the lane is clean and the issue's next run resumes from it. The exit
+# code is unchanged. After the config guard: the save changes the checkout.
+case "$_AGENT_RC" in 129 | 13[0-9] | 14[0-9] | 15[0-9]) _killed_save "$_AGENT_RC" ;; esac
 # #1219: under the run's base copy the checkout's config is not read; one that
 # differs from the copy now (edited, or committed on the branch) applies only
 # once its PR merges, so it is a note, never a stop.

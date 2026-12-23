@@ -1637,6 +1637,10 @@ _wt_save_body() {
   local n="$1" role="$2" top hdir branch at idx tmp to tree wip ref old m held=--remotes=origin stages=""
   local -a parents
   top="$(git rev-parse --show-toplevel 2>/dev/null)" && cd "$top" && hdir="$(_wt_handoff_dir)" || _wt_save_no "not inside a git worktree"
+  # A lane home's markers and claim are not work (#1687): saving them would take
+  # them out of the home.
+  _talos_ignore_in_tree "$top"
+  _talos_ignore_in_tree "$top" .talos-lane-claim
   case "$(_wt_wip_foreign)" in
     yes) echo "talos:saved-work state=unsupported why=submodule"; exit 0 ;;
     no) ;;
