@@ -9824,7 +9824,8 @@ _talos_ci_init() {
   _sd="$(_talos_state_dir)" || return 0
   _origin="$(git remote get-url origin 2>/dev/null)" || _origin=""
   _scope="$(printf '%s\0' "$_origin" "$(_talos_base_branch)" "$(cfg vcs.provider)" "$(cfg vcs.repo)" \
-    "$(cfg vcs.review)" "$(cfg vcs.ci)" "$(cfg vcs.tracker)" | git hash-object --stdin)" || _talos_stop scratch-unavailable
+    "${PIPELINE_REPO:-}" "$(cfg vcs.review)" "$(cfg vcs.ci)" "$(cfg vcs.tracker)" \
+    "$(cfg vcs.azure.org_url)" "$(cfg vcs.azure.project)" | git hash-object --stdin)" || _talos_stop scratch-unavailable
   TALOS_CI_DIR="$_sd/ci-$_scope"
   mkdir -p "$TALOS_CI_DIR" || _talos_stop scratch-unavailable
   TALOS_CI_SKIP_QA=0
@@ -9860,8 +9861,9 @@ _talos_ci_retry() {
   if [ -n "$_home" ]; then
     # Another driver can be active here, or have retired an automatic home.
     # Never touch its checkout or exit hooks until our claim succeeds.
+    [ "${TALOS_RUN_AUTO_PID:-}" != "$$" ] || _home=auto
     until _talos_lane_claim "$_home"; do
-      [ -d "$_home" ] || { _talos_emit stop "action=wait reason=no-free-lane"; _talos_end; }
+      [ "$_home" = auto ] || [ -d "$_home" ] || { _talos_emit stop "action=wait reason=no-free-lane"; _talos_end; }
       _talos_run_wait_retry "action=wait reason=no-free-lane"
     done
     cd "$_TALOS_LANE_DIR" || _talos_stop state-unavailable
@@ -9878,7 +9880,8 @@ _talos_ci_park() {
   _talos_lane clear
   _talos_collect_drop
   _talos_run_stop_check
-  if [ -z "$_issue" ] && _talos_ci_clean; then
+  _talos_ci_clean || { _talos_emit stop "$_line"; _talos_end; }
+  if [ -z "$_issue" ]; then
     # Re-enter the normal walk, without charging a pass or carrying stage state.
     _talos_run_continue "$_max" "$((_iter - 1))"
   fi
@@ -10441,12 +10444,6 @@ _talos_run_continue() {
   fi
   # An empty pass has no records to sanitize or print before the next image.
   [ ! -s "$_TALOS_OUT" ] || _talos_flush
-  # #1491: the ci-pending marks live in the scratch directory the hooks remove.
-  local _f _cip_prs=""
-  for _f in "${_CFG_CACHE_DIR:-/nonexistent}"/qa-ci-pending.*; do
-    [ ! -f "$_f" ] || _cip_prs="$_cip_prs ${_f##*.}"
-  done
-  [ -z "$_cip_prs" ] || { TALOS_RUN_CIP="$$:$_cip_prs"; export TALOS_RUN_CIP; }
   _TALOS_RUN_CONTINUES=1   # the map's exit hook: this run has not ended (#614)
   _talos_run_exit_hooks
   trap - EXIT
@@ -10580,6 +10577,7 @@ _talos_run_loop() {
     esac
   done
   [ -z "$_lane" ] || [ "$_lane" = auto ] || [ -d "$_lane" ] || _talos_stop usage 2
+  if [ "$_lane" = auto ]; then TALOS_RUN_AUTO_PID="$$"; export TALOS_RUN_AUTO_PID; fi
   [ -z "$_issue" ] || _talos_isnum "$_issue" || _talos_stop usage 2
   _TALOS_RUN_ISSUE="$_issue"   # the run_end event's issue when the stop line names none
   [ -z "$_max" ] || _talos_isnum "$_max" || _talos_stop usage 2
@@ -10601,10 +10599,6 @@ _talos_run_loop() {
   case "${TALOS_RUN_WR_N:-}" in
     "$$:"*) _r="${TALOS_RUN_WR_N#*:}"; if _talos_isnum "$_r" && [ "${#_r}" -le 9 ]; then _RUN_WR_N="$_r"; fi ;;
   esac
-  # #1491: the PRs whose QA already ended ci-pending in this run; marked again
-  # below, once this image has its scratch directory.
-  local _cip_prs=""
-  case "${TALOS_RUN_CIP:-}" in "$$:"*) _cip_prs="${TALOS_RUN_CIP#*:}" ;; esac
   # #1681: the unread-reset count and the dispatch to replay cross it too.
   case "${TALOS_RUN_QN:-}" in
     "$$:"*) _r="${TALOS_RUN_QN#*:}"; if _talos_isnum "$_r" && [ "${#_r}" -le 9 ]; then _RUN_QN="$_r"; fi ;;
@@ -10615,7 +10609,7 @@ _talos_run_loop() {
       _resume_n="${_resume%%:*}" _resume="${_resume#*:}"
       _talos_isnum "$_resume_n" || _resume="" _resume_n="" ;;
   esac
-  unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT TALOS_RUN_WR_N TALOS_RUN_CIP TALOS_RUN_QN TALOS_RUN_RESUME
+  unset TALOS_RUN_LANE_DIR TALOS_RUN_ON_WAIT TALOS_RUN_WR_N TALOS_RUN_QN TALOS_RUN_RESUME
   # #1696: the run's start, kept across the exec after a merge.
   case "${TALOS_RUN_SINCE:-}" in "$$:"*) _RUN_SINCE="${TALOS_RUN_SINCE#*:}" ;; *) _RUN_SINCE="" ;; esac
   unset TALOS_RUN_SINCE
@@ -10677,9 +10671,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     _TALOS_EXIT_HOOKS=("_talos_run_end_hook" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
   fi
   [ -z "$_resume" ] || mv -f "$_resume" "$_CFG_CACHE_DIR/resume.json" 2>/dev/null || :
-  for _r in $_cip_prs; do
-    ! _talos_isnum "$_r" || : > "$_CFG_CACHE_DIR/qa-ci-pending.$_r" || _talos_stop scratch-unavailable
-  done
   # The lane's exit hook is in place (_talos_prepare): act on a TERM or INT now.
   if [ -n "$_TALOS_LANE_DIR" ]; then
     trap 'exit 143' TERM

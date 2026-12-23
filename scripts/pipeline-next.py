@@ -540,6 +540,7 @@ def ci_park(pr, issue, head, gate):
 
 
 def ci_route(data, summary=False, snapshot=None):
+    now = ci_now()
     for p in data.get('prs', []):
         if p.get('owner') or p.get('stage') not in ('qa', 'merge', 'ci', 'human-merge'):
             continue
@@ -548,14 +549,14 @@ def ci_route(data, summary=False, snapshot=None):
             continue
         if p['stage'] == 'qa' and os.environ.get('TALOS_CI_SKIP_QA') == '1':
             continue
-        if snapshot:
+        if snapshot and rec['due'] <= now:
             # Confirm this generation again after next acquires the lease.
             with open('%s.ci-%d' % (snapshot, p['n']), 'w') as f:
                 json.dump(rec, f)
         p['ci_due'] = rec['due']
-        if summary or rec['due'] > ci_now():
+        if summary or rec['due'] > now:
             p['stage'] = 'ci'
-            p['ci_seconds'] = max(0, ci_now() - rec['start'])
+            p['ci_seconds'] = max(0, now - rec['start'])
 
 
 def ci_action(p, policy):
@@ -2217,7 +2218,8 @@ def where(data):
 
     inflight = [num(n) for n in data.get('inflight') or []]
     ci = [p for p in prs if p.get('stage') == 'ci']
-    pr_part = ', '.join(some([(num(p.get('n')), num(p.get('issue')), stage(p)) for p in prs if p not in ci], 'PR #%d (#%d) at %s'))
+    pr_part = ', '.join(some([(num(p.get('n')), num(p.get('issue')), stage(p)) for p in prs
+                              if p.get('stage') != 'ci'], 'PR #%d (#%d) at %s'))
     issue_part = ('issue%s ' % ('s' if len(inflight) > 1 else '') + ', '.join(some(inflight, '#%d', 5))) if inflight else ''
     print('in flight: ' + ('; '.join(x for x in (pr_part, issue_part) if x) or 'nothing'))
     blocked = ['%s #%d' % ('PR' if k == 'PR' else 'issue', num(n)) for k, n in (data.get('blocked') or []) if isinstance(k, str)]
