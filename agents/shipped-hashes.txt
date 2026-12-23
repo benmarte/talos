@@ -345,3 +345,6 @@ validator 902c0c02dd5e
 developer 566be4c6b00f
 developer 163bbd98bf78
 qa 7c772fd7828d
+pm 06ba9099d38a
+qa 9567be2da7eb
+designer f0df1b391d3c
