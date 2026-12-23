@@ -15333,7 +15333,7 @@ if [ "$VERB" = "post-approval" ]; then
   # (#1687) A docs marker says the docs change is in this head, and a label
   # taken off later does not take the marker back. So none is posted from a
   # clone that still holds part of that change.
-  if [ "$_pa_role:$_pa_recover" = docs:0 ] && git rev-parse --git-dir >/dev/null 2>&1; then
+  if [ "$_pa_role:$_pa_recover" = docs:0 ]; then
     _pa_ref="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head-ref "$_pa_n" ${REPO:+--repo "$REPO"} 2>/dev/null)" && [ -n "$_pa_ref" ] || {
       echo "post-approval: docs refused: cannot read the head branch of PR #$_pa_n" >&2
       exit 1

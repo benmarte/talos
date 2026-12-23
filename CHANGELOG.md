@@ -3,7 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- fix(run): every developer or docs stage that ends without a verdict saves its work to a local ref, a dead run's dirty lane is saved and reused, `no-free-lane` says how to free each lane, and an unpushed docs change gets no docs approval and ends the run `docs-work-unpushed` (#1687).
+- fix(run): every developer or docs stage that ends without a verdict saves its work to a local ref, a dead run's dirty lane is saved and reused (not while any of its processes lives), work no stage came back for is kept under `refs/talos/kept/` when its issue merges, `no-free-lane` says how to free each lane, and an unpushed docs change gets no docs approval and ends the run `docs-work-unpushed` (#1687).
 - fix(qa-run): recognise pytest's `FAILED` lines, so a frozen run in which only older pytest cases fail passes and names them.
 - fix(pipeline): ignore Python bytecode when checking global installs, keep stage instructions under 8,000 bytes, stop on blocked PM design reviews and record the current pm, qa and designer profile hashes.
 - feat(bench): export paired measurements and report cost per success including failed trials. Count usage across retries.

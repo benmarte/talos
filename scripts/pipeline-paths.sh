@@ -115,6 +115,8 @@ _talos_saved_work_note() {
       "talos:saved-work state=kept "*)
         printf 'Unfinished work of an earlier %s stage is not in this checkout (%s). It is in the local commit %s (%s): `git diff %s^1 %s` shows its uncommitted part, `git log %s^1` its commits. Take what is still useful.\n' \
           "$1" "$(sed -n 's/.* why=\([a-z-]*\).*/\1/p' <<<"$_l")" "$_c" "$(sed -n 's/.* ref=\([^ ]*\).*/\1/p' <<<"$_l")" "$_c" "$_c" "$_c" ;;
+      # A config file `restore` left out: for the operator, not the agent.
+      "talos:saved-work state=held "*) : ;;
       *) continue ;;
     esac
     printf '%s\n' "$_l" >&2

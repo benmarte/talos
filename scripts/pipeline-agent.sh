@@ -1696,6 +1696,23 @@ unset TALOS_ROLE_PROFILE
 # Strip YAML frontmatter (--- ... --- at the top) — Claude Code metadata only.
 ROLE_BODY="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$ROLE_FILE")" || exit 1
 
+# #1687: outside `talos.sh run`, which restores by itself, what a killed agent's
+# save took out of the checkout comes back here, and the prompt says so. Before
+# the observers start, which a refusal here would leave open.
+_SAVED_NOTE=""
+if [ -z "${TALOS_RUN_SAVES:-}" ] && [ -n "$TALOS_ISSUE_NUMBER" ]; then
+  case "$ROLE" in
+    developer | docs)
+      if [ -n "$(git for-each-ref --count=1 "refs/talos/wip/$TALOS_ISSUE_NUMBER/$ROLE" "refs/talos/wip/$TALOS_ISSUE_NUMBER/$ROLE-*" 2>/dev/null)" ]; then
+        _o="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$TALOS_ISSUE_NUMBER" "$ROLE" </dev/null)" || {
+          echo "pipeline-agent: reason=work-unsaved role=$ROLE issue=$TALOS_ISSUE_NUMBER -- saved work could not be put back" >&2
+          exit 1
+        }
+        _SAVED_NOTE="$(_talos_saved_work_note "$ROLE" <<<"$_o")"
+      fi ;;
+  esac
+fi
+
 # observers (#1341): Talos, never the agent, runs the stage's observers. start
 # goes before the prompt is built (a start failure under on_error=fail stops the
 # stage here), context adds the previous finished stage's findings to it.
@@ -1758,22 +1775,6 @@ if [ -n "$_ROLE_REF" ] && [ "$(cfg_prof "$_ROLE_REF" usable)" = "no" ]; then
   exit 4
 fi
 echo "talos:runner role=$ROLE runner=$RUNNER" >&2
-
-# #1687: outside `talos.sh run`, which restores by itself, what a killed agent's
-# save took out of the checkout comes back here, and the prompt says so.
-_SAVED_NOTE=""
-if [ -z "${TALOS_RUN_SAVES:-}" ] && [ -n "$TALOS_ISSUE_NUMBER" ]; then
-  case "$ROLE" in
-    developer | docs)
-      if [ -n "$(git for-each-ref --count=1 "refs/talos/wip/$TALOS_ISSUE_NUMBER/$ROLE" "refs/talos/wip/$TALOS_ISSUE_NUMBER/$ROLE-*" 2>/dev/null)" ]; then
-        _o="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$TALOS_ISSUE_NUMBER" "$ROLE" </dev/null)" || {
-          echo "pipeline-agent: reason=work-unsaved role=$ROLE issue=$TALOS_ISSUE_NUMBER -- saved work could not be put back" >&2
-          exit 1
-        }
-        _SAVED_NOTE="$(_talos_saved_work_note "$ROLE" <<<"$_o")"
-      fi ;;
-  esac
-fi
 
 # Write once, reopen on every attempt. Streaming the task directly preserves
 # trailing newlines and avoids both exec's argv limit and a pipe writer getting
@@ -2793,6 +2794,18 @@ _fo_startable() (
   done
   exit 1
 )
+# _fo_restored (#1681, #1687): 0 while saved work that `restore` put back is in
+# this checkout. `restore` marks it; the mark holds while anything is uncommitted
+# or unpushed, or git cannot say, and is dropped here once neither is.
+_fo_restored() {
+  local _m _d
+  _m="$(git rev-parse --git-path talos-restored 2>/dev/null)" && [ -f "$_m" ] || return 1
+  _d="$(git status --porcelain --untracked-files=no 2>/dev/null)" \
+    && _d="$_d$(git rev-list -n 1 HEAD --not --remotes 2>/dev/null)" || return 0
+  [ -z "$_d" ] || return 0
+  rm -f "$_m"
+  return 1
+}
 # _fo_checkpoint [killed]: a failover's checkpoint, pushed for the next runner,
 # or (`killed`) the unpushed one of a killed stage the save does not cover.
 _fo_checkpoint() {
@@ -2804,7 +2817,7 @@ _fo_checkpoint() {
   # #1681: restored work is never committed or pushed here (a checkpoint would
   # commit conflict markers). The next runner finds it in the checkout, and
   # `talos.sh run` saves it again if the stage fails.
-  [ "$_RUN_SAVES" != restored ] || return 0
+  ! _fo_restored || return 0
   local _crc=0 _local=""
   [ "$_tag" != killed ] || _local=--local
   if [ -f "$SCRIPT_DIR/pipeline-worktree.sh" ]; then
@@ -3032,6 +3045,8 @@ EOF
 # The stage's wall time (#532): from the first attempt to the runner's exit,
 # recorded on stage_complete unless the caller supplies TALOS_STAGE_DURATION_S.
 _STAGE_T0=$SECONDS
+# #1687: a mark whose work is committed and pushed by now ends before the stage.
+_fo_restored || :
 # #1116: what is untracked now predates the stage; a checkpoint leaves it alone.
 if [ -n "$TALOS_ISSUE_NUMBER" ] && ! _talos_write_baseline "$TALOS_ISSUE_NUMBER"; then
   echo "pipeline-agent: [warn] could not record the stage-start baseline -- a checkpoint may commit untracked files that predate the stage (role=$ROLE)" >&2
