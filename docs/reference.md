@@ -2476,7 +2476,7 @@ State: ejected. Reason: apply failed on `<base_branch>`. `gate merge` queues it 
 | (line) | `marker-unreadable` | `skipped=<pr> reason=marker-unreadable`: the PR's marker is corrupt or its comments cannot be read; it is left out and the others go on (step 2) |
 | (line) | `labels-unreadable` | `skipped=<pr> reason=labels-unreadable`: the PR's or its issue's labels cannot be read; it is not cut or merged in this invocation, marker unchanged (step 2) |
 | (line) | `blocked`, `needs-owner` | `left=<pr> reason=<...>`: the member carries `pipeline:blocked` or `pipeline:needs-owner`; it left the queue with a comment (step 2) |
-| `wait` | `queue-busy` | another `queue run` holds this base branch's runner lock; nothing was cut, pushed or deleted; the holder's drain (step 10) merges the PR this lane queued |
+| `wait` | `queue-busy` | another `queue run` holds this base branch's runner lock; nothing was cut, pushed or deleted; the holder's drain (step 10) merges the PR this lane queued. Under `merge.queue_lock: remote` a drain also ends this way when another machine holds the lock ref between two passes for `merge.queue_timeout_s` in all; the earlier passes' answers stand (step 10) |
 | `wait` | `no-candidate` | no PR of the batch is left to cut (each was skipped for a moved head, or for a queued head missing locally) |
 | `wait` | `precheck-timeout` | a `merge.queue_precheck` run took longer than `merge.queue_precheck_timeout_s`; it was killed, and nothing was pushed or ejected for that run |
 | `wait` | `precheck-base-red` | `merge.queue_precheck` also fails on the base alone, so no PR is to blame; nothing was pushed, ejected or re-marked |
