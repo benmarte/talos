@@ -195,7 +195,8 @@ verbs:
                                      then KILL after TALOS_STOP_GRACE_S (10), to the
                                      run's process group only; leases released,
                                      run_end reason=aborted logged, files left as
-                                     they are: stop=aborted or stop
+                                     they are but a stage's unfinished work, which is
+                                     saved (#1687): stop=aborted or stop
                                      reason=not-this-repo (nothing signalled). With
                                      no run of this checkout's own: one `live
                                      pid=<p> path=<dir>` line per live run, or

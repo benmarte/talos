@@ -484,17 +484,16 @@ rn --issue 9 --max-iterations 1
 mv "$SANDBOX/developer.md.off" "$SANDBOX/templates/prompts/developer.md"
 assert_eq "developer $REF |" "$(agents) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC32 a prompt that cannot be rendered: no stage, the work saved again" "$(cat "$ERR")"
 
-# AC32 and so does one whose agent fails, whatever it exits with; only a stage
-# that changed the config leaves its checkout to the operator.
+# AC32 and so does one whose agent fails, whatever it exits with, a stage that
+# changed the config included (#1687).
 for _case in 69:provider-failed 75:provider-failed 1:dispatch-failed 70:dispatch-failed 78:config-mutated; do
   fx "$DEV" "$DEV" "$END"
   hook developer.1 "$WORK"; quota developer.1; rn --issue 9 --max-iterations 1
   hook developer.2 'printf "pipeline-agent: ended\n" > "$d/agerr"; printf '"${_case%%:*}"' > "$d/agrc"'; hook developer.2 "$SEEN"
   rn --issue 9 --max-iterations 1
   assert_contains "$OUT" "reason=${_case#*:}" "AC32 the agent ends ${_case%%:*}: the run stops as before" "$(cat "$ERR")"
-  _want="$BACK $REF |"; [ "${_case%%:*}" != 78 ] || _want="$BACK  M|A|$BR"
-  assert_eq "$_want" "$(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain | sed 's/^ *\([A-Z]\) .*/\1/' | sort -r | tr '\n' '|' | sed 's/|$//')|$(git symbolic-ref -q --short HEAD)" \
-    "AC32 the agent ends ${_case%%:*}: $([ "${_case%%:*}" = 78 ] && echo 'the checkout is left as it is' || echo 'the work is saved again, the checkout is clean')" "$(cat "$ERR")"
+  assert_eq "$BACK $REF |" "$(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain | sed 's/^ *\([A-Z]\) .*/\1/' | sort -r | tr '\n' '|' | sed 's/|$//')|$(git symbolic-ref -q --short HEAD)" \
+    "AC32 the agent ends ${_case%%:*}: the work is saved again, the checkout is clean" "$(cat "$ERR")"
 done
 # AC32 and when it cannot be saved again, the run says where it is.
 fx "$DEV" "$DEV" "$END"

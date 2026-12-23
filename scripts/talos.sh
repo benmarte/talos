@@ -858,12 +858,18 @@
 #         the next prompt of that role for issue <N>, in any run or lane of this
 #         clone, `restore` puts it back and the prompt says so; when it cannot (the
 #         PR head moved, say) the stage starts from the PR head and the prompt names
-#         the commit. If the run then ends before the stage has exited 0, the work is
-#         saved again (not after `config-mutated`, nor when the run is killed with a
-#         signal it cannot catch). post-merge removes the ref. Work that cannot be
-#         saved (a forbidden file was edited, a rebase, cherry-pick or revert is in
+#         the commit. post-merge removes the ref. Work that cannot be saved (a
+#         forbidden file was edited, a rebase, cherry-pick or revert is in
 #         progress) stays in place: `stop reason=work-unsaved issue=<N>
 #         path=<checkout>`, exit 1.
+#         The same save for every interrupted stage (#1687): a developer or docs
+#         stage that ends without a verdict (a crash, a timeout,
+#         `config-mutated`, a signal) is saved by the run's exit hook before the
+#         run stops as it did. A run that was killed too saves nothing: a later
+#         lane claim, or `run` in this checkout before its first dispatch, saves
+#         tracked changes left on an issue's branch under that issue. A docs
+#         worktree ahead of origin after the docs stage takes docs:done off the
+#         PR and ends `stop reason=docs-work-unpushed`.
 #         Not covered: a checkout with a checked-out submodule or a nested
 #         repository. Nothing is saved or moved there; a developer or docs stage
 #         the limit ended leaves its work in the checkout, one line says why, and
@@ -1375,7 +1381,8 @@ _talos_help_text() {
                                      then KILL after TALOS_STOP_GRACE_S (10), to the
                                      run's process group only; leases released,
                                      run_end reason=aborted logged, files left as
-                                     they are: stop=aborted or stop
+                                     they are but a stage's unfinished work, which is
+                                     saved (#1687): stop=aborted or stop
                                      reason=not-this-repo (nothing signalled). With
                                      no run of this checkout's own: one `live
                                      pid=<p> path=<dir>` line per live run, or
@@ -10327,7 +10334,8 @@ _talos_proc_cwd() {
 # this checkout's run. It signals only the run its pid file names (_talos_run_of):
 # TERM to the run's process group, KILL after TALOS_STOP_GRACE_S (default 10)
 # seconds, the run alone when it does not lead its group. The checkout's files are
-# left as they are; the run's leases are released, `run_end reason=aborted` is
+# left as they are (the run's own exit hook saves a developer or docs stage's
+# work, #1687); the run's leases are released, `run_end reason=aborted` is
 # logged, and `stop=aborted` printed. A checkout with no run of its own signals
 # nothing and lists the live ones (_talos_run_live); with none, a pid file naming
 # some other run is `stop reason=not-this-repo`. Never `pkill`.
