@@ -2354,7 +2354,11 @@ _claude_perm_build() {
   # The resolved config files are read-only to every role (#754), as is the scripts
   # dir; the checksum around the stage is what catches a Bash write.
   _guard_collect
-  for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
+  # The live file is not an input to a pinned stage, but agents must not
+  # receive Edit/Write access to the next run's settings either.
+  local _deny_files=("${_GUARD_FILES[@]}")
+  if [ -n "${TALOS_RUN_SETTINGS:-}" ]; then _deny_files+=("${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"); fi
+  for _f in "${_deny_files[@]}"; do
     [ -f "$_f" ] || continue
     _d="$(cd "${_f%/*}" 2>/dev/null && pwd -P)"
     _phys="${_d:+$_d/${_f##*/}}"

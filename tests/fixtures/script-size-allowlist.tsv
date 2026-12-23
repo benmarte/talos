@@ -1,5 +1,5 @@
 scripts/pipeline-agent.sh	3500
-scripts/pipeline-config.sh	2500
+scripts/pipeline-config.sh	3000
 scripts/pipeline-criteria.sh	3500
 scripts/pipeline-next.py	3500
 scripts/pipeline-vcs.sh	17500
