@@ -8338,6 +8338,7 @@ _talos_state() {
   _TALOS_RL_MODE=wait
   # The summary read asks the collect for the sprint too (#1136).
   [ "$_sum" -eq 0 ] || _caller=summary
+  _talos_ci_init
   TALOS_SPRINT_CALLER="$_caller" _talos_collect_live state
   [ "$_RC" -eq 0 ] || _talos_state_stop
   _json="$_OUT"
@@ -8566,6 +8567,7 @@ _talos_next() {
     *) _talos_stop "config-invalid detail=bad-condition:designer" ;;
   esac
   _talos_claim_identity_check next
+  _talos_ci_init
   _TALOS_RL_MODE=next
   # The repo-wide, slow-changing reads (#1208): this pass asks pipeline-vcs.sh to
   # reuse the assignee map, the needs-owner listing and the base branch's
@@ -8652,6 +8654,22 @@ _talos_next() {
     *)
       _talos_emit_next_wait "$(_talos_lease_wait "$_r")"
       _talos_end ;;
+  esac
+  # A slower worker may have collected the same due wait before another
+  # worker took the lease and finished. Never replay its stale selection.
+  case "$_a" in
+    "action=dispatch stage=qa pr="*|"action=merge pr="*)
+      local _selected="${_a#* pr=}" _snapshot
+      _selected="${_selected%% *}"
+      _snapshot="$_CFG_CACHE_DIR/state.json.ci-$_selected"
+      if [ -f "$_snapshot" ]; then
+        _talos_pr_head "$_selected" sha
+        if ! _talos_ci_record confirm "$_selected" "$_issue" "$_OUT" "$_snapshot"; then
+          _talos_lease_release "$_issue"
+          _talos_emit_next_wait "action=wait reason=ci-pending retry_after_s=1"
+          _talos_end
+        fi
+      fi ;;
   esac
   # #1402: the spec this QA is asked about, for `done qa` to stamp on a PASS.
   # Written under the lease, so no other `next` moves it while QA runs.
@@ -9123,8 +9141,10 @@ print(last)' "$_TALOS_OUT" 2>/dev/null)"
   # #1681: the lease of a replayed dispatch crosses the exec.
   [ -n "${_TALOS_KEEP_LEASE:-}" ] || _talos_lease_release_run_all
   # This run's lane record goes before the render, unless the run goes on by exec (#878).
-  [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_lane clear
-  [ -n "${_TALOS_RUN_CONTINUES:-}" ] || _talos_run_pidfile clear
+  if [ -z "${_TALOS_RUN_CONTINUES:-}${_RUN_YIELDED:-}" ]; then
+    _talos_lane clear
+    _talos_run_pidfile clear
+  fi
   # The run_end event, before the render so the map reads it. Best effort, silent.
   [ -z "$_end" ] || [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "$_end" ${_TALOS_RUN_ISSUE:+--issue "$_TALOS_RUN_ISSUE"} >/dev/null 2>&1 || :
@@ -9798,15 +9818,86 @@ _talos_run_stop_check() {
   _talos_end
 }
 
+_talos_ci_init() {
+  local _sd _scope _origin
+  unset TALOS_CI_DIR TALOS_CI_SKIP_QA
+  _sd="$(_talos_state_dir)" || return 0
+  _origin="$(git remote get-url origin 2>/dev/null)" || _origin=""
+  _scope="$(printf '%s\0' "$_origin" "$(_talos_base_branch)" "$(cfg vcs.provider)" "$(cfg vcs.repo)" \
+    "$(cfg vcs.review)" "$(cfg vcs.ci)" "$(cfg vcs.tracker)" | git hash-object --stdin)" || _talos_stop scratch-unavailable
+  TALOS_CI_DIR="$_sd/ci-$_scope"
+  mkdir -p "$TALOS_CI_DIR" || _talos_stop scratch-unavailable
+  TALOS_CI_SKIP_QA=0
+  if [ "$(cfg verify.qa_mode)" != ci ] || [ "${TALOS_RUN_QUEUE_CI:-}" = candidate ]; then TALOS_CI_SKIP_QA=1; fi
+  export TALOS_CI_DIR TALOS_CI_SKIP_QA
+}
+
+_talos_ci_record() {
+  python3 -I "$SCRIPT_DIR/pipeline-next.py" ci-wait "$@"
+}
+
+# Only a clean checkout can be handed to another issue. Never clean or reset
+# user work to make a slot available.
+_talos_ci_clean() {
+  local _s
+  _s="$(git --no-optional-locks status --porcelain --untracked-files=normal -- . \
+    ':(exclude).talos-lane-home' ':(exclude).talos-lane-auto' ':(exclude).talos-lane-claim')" && [ -z "$_s" ]
+}
+
+_talos_ci_retry() {
+  local _wait="$1" _home="${_TALOS_LANE_DIR:-}"
+  if [ -n "$_home" ]; then
+    _talos_ci_clean || { _talos_emit stop "$_wait"; _talos_end; }
+    _talos_lane clear
+    _talos_run_pidfile clear
+    _RUN_YIELDED=1
+    _talos_lane_release
+    _TALOS_LANE_DIR=""
+    cd "$_run_root" || _talos_stop state-unavailable
+  fi
+  _talos_run_wait_retry "$_wait"
+  _talos_run_stop_check
+  if [ -n "$_home" ]; then
+    # Another driver can be active here, or have retired an automatic home.
+    # Never touch its checkout or exit hooks until our claim succeeds.
+    until _talos_lane_claim "$_home"; do
+      [ -d "$_home" ] || { _talos_emit stop "action=wait reason=no-free-lane"; _talos_end; }
+      _talos_run_wait_retry "action=wait reason=no-free-lane"
+    done
+    cd "$_TALOS_LANE_DIR" || _talos_stop state-unavailable
+    _RUN_YIELDED=""
+    _talos_ci_clean || { _talos_emit stop "$_wait"; _talos_end; }
+  fi
+  _talos_run_continue "$_max" "$((_iter - 1))" "$_issue"
+}
+
+_talos_ci_park() {
+  local _pr="$1" _n="$2" _head="$3" _gate="$4" _line="$5"
+  _talos_ci_record park "$_pr" "$_n" "$_head" "$_gate" || _talos_stop scratch-unavailable
+  _talos_lease_release "$_n"
+  _talos_lane clear
+  _talos_collect_drop
+  _talos_run_stop_check
+  if [ -z "$_issue" ] && _talos_ci_clean; then
+    # Re-enter the normal walk, without charging a pass or carrying stage state.
+    _talos_run_continue "$_max" "$((_iter - 1))"
+  fi
+  if [ "${_RUN_ON_WAIT:-}" = retry ]; then
+    _talos_ci_retry "action=wait reason=ci-pending retry_after_s=60"
+  fi
+  _talos_emit stop "$_line"
+  _talos_end
+}
+
 # _talos_run_driver_wait <reason> <issue> <stop line> (#1491): the run's end on
-# one of the driver's own waits. Under --wait-retry a base-synced or ci-pending
+# one of the driver's own waits. Under --wait-retry a base-synced
 # one is not the end: the lease is released, the run sleeps with the backoff of a
 # `next` wait and goes on in a new image of this script (_talos_run_continue),
 # since the wait may sit deep inside a pass. That pass is not counted. Reads the
 # loop's _iter, _max and _issue.
 _talos_run_driver_wait() {
   case "${_RUN_ON_WAIT:-}:$1" in
-    retry:base-synced | retry:ci-pending)
+    retry:base-synced)
       _talos_lease_release "$2"
       _RUN_WR_N="$_RUN_WR_PREV"
       _talos_run_wait_retry "action=wait reason=$1"
@@ -10475,6 +10566,9 @@ _talos_run_loop() {
     return 0
   fi
   local _argv=("$@") _lane=""
+  local _run_root="$PWD"
+  case "${TALOS_RUN_ROOT:-}" in "$$:"?*) _run_root="${TALOS_RUN_ROOT#*:}" ;; esac
+  TALOS_RUN_ROOT="$$:$_run_root"; export TALOS_RUN_ROOT
   _RUN_ON_WAIT=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -10682,6 +10776,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   [ -z "$_r" ] || { TALOS_RUN_QUEUE_CI_NOTE="$_r"; export TALOS_RUN_QUEUE_CI_NOTE; }
   export TALOS_RUN_QUEUE_CI
   [ "$_RUN_QCI" -eq 0 ] || _RUN_GATE=1
+  _talos_ci_init
 
   # #1207: every Claude pool is out of quota: a run started inside the retry
   # window ends on the provider-quota wait before it dispatches -- no `next`,
@@ -10821,6 +10916,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                 # A PR the last run left blocked by a review finding (#639): a
                 # run on its issue takes it to the fix round.
                 if [ -n "$_issue" ] && _talos_run_blocked_pr "$_issue"; then _RUN_WR_N=0; _RUN_BLOCKS=""; continue; fi ;;
+              "action=wait reason=ci-pending"* | "action=wait reason=ci")
+                [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_ci_retry "$_act" ;;
             esac
             if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue; fi
             _talos_emit stop "$_act"
@@ -10962,7 +11059,12 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
             fi
             _w=""
             [ "${_r%%$'\n'*}" != "verdict=wait" ] || _w="$(sed -n 's/^reason=\([a-z0-9-]*\).*/\1/p' <<<"$_r" | head -n 1)"
-            _talos_run_driver_wait "$_w" "$_n" "$(grep -v '^warn ' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')" ;;
+            _r="$(grep -v '^warn ' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')"
+            [ "$_w" != ci-pending ] || _talos_ci_park "$_pr" "$_n" "$_head" merge "$_r"
+            if [ -f "$TALOS_CI_DIR/$_pr" ] && [ "$_w" = ci-rerun ]; then
+              _talos_ci_record clear "$_pr" "$_n" "$_head" || _talos_stop state-unavailable
+            fi
+            _talos_run_driver_wait "$_w" "$_n" "$_r" ;;
           *)
             _talos_stop state-unavailable ;;
         esac ;;
@@ -11043,7 +11145,7 @@ print(s.lower() if isinstance(s, str) else "")' <<<"$_OUT" 2>/dev/null)"
   if [ "$_gone" -eq 0 ] && [ -n "$_pr" ]; then
     _talos_cap _vcs pr-state "$_pr"
     if [ "$_RC" -eq 0 ]; then
-      [ "${_OUT%%$'\n'*}" != merged ] || _gone=1
+      case "${_OUT%%$'\n'*}" in merged|closed) _gone=1 ;; esac
     elif [ "$_warned" -eq 0 ] && ! grep -Eq 'not implemented for provider|unknown verb' <<<"$_ERR"; then
       _talos_warn pre-dispatch-unread "issue=$_n pr=$_pr"
     fi
@@ -11237,6 +11339,7 @@ _talos_run_dispatch() {
   # #1057: the state `next` routed from may be stale (another lane's merge queue
   # can merge this PR and close the issue mid-run), so it is read again here.
   _talos_run_issue_gone "$_n" "$_pr"
+  _talos_run_stop_check
   _talos_dispatch_budget "$_n"
 
   # #1374: no PR-side stage starts while the PR is over tests.budget. A round
@@ -11897,7 +12000,7 @@ _talos_accept_result() {
   # Pending stops without a write. Red CI cannot be turned into an approval.
   if [ "$_role:$_v" = qa:PASS ] && [ "${_RUN_QCI:-0}" -eq 0 ] && [ "$(cfg verify.qa_mode)" = ci ]; then
     if [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel)" = true ]; then
-      _talos_run_ci_wait_now "$_pr" "$_n"
+      _talos_run_ci_wait_now "$_pr" "$_n" qa-pending
     fi
     if [ "${TALOS_QA_CI_RC:-}" = 1 ]; then
       printf 'FAIL: required CI failed at %s; local checks passed.\n' "$TALOS_DISPATCH_SHA" > "$_body" || _talos_stop scratch-unavailable
@@ -12840,15 +12943,8 @@ _talos_run_presync() {
   _talos_run_driver_wait base-synced "$_n" "action=wait reason=base-synced pr=$_pr issue=$_n"
 }
 
-# _talos_run_ci_wait <pr> <issue> (#991): before QA is dispatched, under
-# verify.qa_mode: ci (and not ci.parallel_with_qa, #836: CI runs the full suite
-# while QA works), the driver waits for the PR's required checks in code, so no
-# LLM stage waits on a slow CI: one `pr-checks-required --wait verify.ci_wait_s`
-# (at most the verb's own 3600), no stage cap, and a `wait reason=ci` line.
-# Exit 0 (green) and exit 1 (a red check, which QA reports) return and QA is
-# dispatched; exit 2 at the budget ends the run with `wait reason=ci-pending`,
-# exit 0, no QA, no pipeline:blocked and no attempt, and the next run resumes.
-# The caller holds the issue's lease, which this releases when it ends the run.
+# Before QA, probe once under the issue lease. A parallel QA that already
+# reported pending must also go through this gate after a driver restart.
 _talos_run_ci_wait() {
   local _pr="$1" _n="$2" _par
   # #993: the QA prompt reads this to build the CI failure excerpt without a
@@ -12860,7 +12956,13 @@ _talos_run_ci_wait() {
   _par="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel 2>/dev/null)" || _par=false
   # #1491: a PR whose QA already ended ci-pending in this run is waited for
   # here too, so a retry does not dispatch QA into the same pending check.
-  [ "$_par" != true ] || [ -f "$_CFG_CACHE_DIR/qa-ci-pending.$_pr" ] || return 0
+  if [ "$_par" = true ] && [ ! -f "$_CFG_CACHE_DIR/qa-ci-pending.$_pr" ]; then
+    [ -f "$TALOS_CI_DIR/$_pr" ] || return 0
+    _talos_pr_head "$_pr" sha
+    local _rec
+    _rec="$(_talos_ci_record read "$_pr" "$_n" "$_OUT")" || _talos_stop state-unavailable
+    case "$_rec" in qa-pending\ *) : ;; *) return 0 ;; esac
+  fi
   # #1007: under the QA pre-CI gate (pr.ready_gate qa-local) QA runs on the draft
   # by design and CI skips a draft, so a wait here could only end ci-pending.
   # The PR is asked itself: once it is ready (post-gate) the wait applies.
@@ -12872,63 +12974,46 @@ _talos_run_ci_wait() {
       *) _talos_stop draft-unverified ;;
     esac
   fi
-  _talos_run_ci_wait_now "$_pr" "$_n"
+  if [ "$_par" = true ]; then
+    _talos_run_ci_wait_now "$_pr" "$_n" qa-pending
+  else
+    _talos_run_ci_wait_now "$_pr" "$_n"
+  fi
 }
 
-# _talos_run_ci_wait_now <pr> <issue>: the wait itself, whatever the mode (#1028
-# reuses it after a ci-pending QA FAIL, also under ci.parallel_with_qa). The
-# result is in TALOS_QA_CI_RC (0 green, 1 red); exit 2 ends the run as above.
 _talos_run_ci_wait_now() {
-  local _pr="$1" _n="$2" _w _args=()
-  _w="$(cfg verify.ci_wait_s)"
-  case "$_w" in '' | *[!0-9]*) ;; *)
-    _w=$((10#$_w))
-    [ "$_w" -le 3600 ] || _w=3600
-    [ "$_w" -le 0 ] || _args=(--wait "$_w") ;;
-  esac
+  local _pr="$1" _n="$2" _head _rc _err _gate="${3:-qa}"
+  _talos_run_stop_check
+  _talos_pr_head "$_pr" sha
+  _head="$_OUT"
   _talos_emit wait "reason=ci pr=$_pr issue=$_n"
-  # #1134: the wait polls the stop file between reads and answers 2 at once when it
-  # appears; the run then ends `stop reason=stop-requested`, the lease released.
-  local _sf
-  _sf="$(_talos_run_stop_file 2>/dev/null)" || _sf=""
-  export TALOS_STOP_FILE="$_sf" TALOS_STOP_SINCE="$_RUN_SINCE"
-  _talos_cap _vcs pr-checks-required "$_pr" ${_args[@]+"${_args[@]}"}
-  unset TALOS_STOP_FILE TALOS_STOP_SINCE
-  if [ "$_RC" -eq 2 ] && _talos_stop_pending "$_sf" "$_RUN_SINCE"; then
-    _talos_lease_release "$_n"
-    _talos_emit stop "reason=stop-requested"
-    _talos_end
-  fi
-  case "$_RC" in
-    0 | 1) export TALOS_QA_CI_RC="$_RC" ;;
+  _talos_cap _vcs pr-checks-required "$_pr"
+  _rc="$_RC" _err="$_ERR"
+  _talos_run_stop_check
+  case "$_rc" in
+    0) : ;;
+    1) case "$_err" in *"pr-checks-required: failed:"*) : ;; *) _talos_stop state-unavailable ;; esac ;;
     2)
-      _talos_lease_release "$_n"
-      _talos_run_driver_wait ci-pending "$_n" "action=wait reason=ci-pending pr=$_pr issue=$_n" ;;
+      [ ! -f "$_CFG_CACHE_DIR/qa-ci-pending.$_pr" ] || _gate=qa-pending
+      _talos_ci_park "$_pr" "$_n" "$_head" "$_gate" "action=wait reason=ci-pending pr=$_pr issue=$_n" ;;
     *) _talos_stop state-unavailable ;;
   esac
+  _talos_pr_head "$_pr" sha
+  [ "$_OUT" = "$_head" ] || _talos_stop head-unresolved
+  if [ -f "$TALOS_CI_DIR/$_pr" ]; then
+    _talos_ci_record clear "$_pr" "$_n" "$_head" || _talos_stop state-unavailable
+  fi
+  export TALOS_QA_CI_RC="$_rc"
 }
 
-# _talos_run_qa_ci_pending <pr> <issue> (#1028): QA ended `FAIL: ci-pending ...`,
-# a required check still pending at QA's own capped wait (under
-# ci.parallel_with_qa the driver does not wait before QA). That is a wait, not a
-# defect: `done --ci-pending` recorded nothing and answered next=ci-pending, no
-# developer round and no attempt follow. The driver waits for the required checks
-# itself, outside the stage cap (`_talos_run_ci_wait_now`: verify.ci_wait_s, at
-# most 3600; still pending at the budget ends the run `wait reason=ci-pending`,
-# the lease released), then dispatches QA again on the same head, which finds CI
-# finished: green passes, red takes the normal route (QA FAIL with the CI excerpt,
-# then the developer). A second ci-pending QA FAIL for the PR in this run ends the
-# run, under --wait-retry too, so a CI that keeps restarting cannot loop. `done` freed the
-# lease with the QA stage, so it is taken again for the wait.
 _talos_run_qa_ci_pending() {
   local _pr="$1" _n="$2" _f="$_CFG_CACHE_DIR/qa-ci-pending.$1"
+  _talos_run_lease "$_n"
   if [ -f "$_f" ]; then
-    _talos_lease_release "$_n"
-    _talos_emit stop "action=wait reason=ci-pending pr=$_pr issue=$_n"
-    _talos_end
+    _talos_pr_head "$_pr" sha
+    _talos_ci_park "$_pr" "$_n" "$_OUT" qa-pending "action=wait reason=ci-pending pr=$_pr issue=$_n"
   fi
   : > "$_f" || _talos_stop scratch-unavailable
-  _talos_run_lease "$_n"
   _talos_run_ci_wait_now "$_pr" "$_n"
   _talos_run_dispatch "dispatch stage=qa pr=$_pr issue=$_n"
   _talos_lease_release "$_n"

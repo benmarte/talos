@@ -103,6 +103,7 @@ pr-side) or a `pipeline-status-file: <why>` line on stderr (collect).
 """
 
 import datetime
+import fcntl
 import fnmatch
 import hashlib
 import itertools
@@ -502,7 +503,96 @@ def conflicting(n):
     return rc == 1
 
 
-def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=None):
+# A wait is a scheduling hint, never a verdict. The common git directory is
+# shared by worktrees; the scope also changes on a provider/base/origin switch.
+def ci_now():
+    return int(os.environ.get('TALOS_NOW') or time.time())
+
+
+def ci_path(pr):
+    return os.path.join(os.environ['TALOS_CI_DIR'], str(int(pr)))
+
+
+def ci_read(pr, issue, head):
+    if not os.environ.get('TALOS_CI_DIR'):
+        return None
+    try:
+        with open(ci_path(pr)) as f:
+            rec = json.load(f)
+    except FileNotFoundError:
+        return None
+    if (rec['issue'], rec['pr'], rec['head']) == (int(issue), int(pr), head):
+        return rec
+
+
+def ci_park(pr, issue, head, gate):
+    if not SHA_RE.fullmatch(head) or gate not in ('qa', 'qa-pending', 'merge'):
+        raise ValueError('invalid CI wait')
+    now = ci_now()
+    old = ci_read(pr, issue, head)
+    start = old['start'] if old and old['gate'] == gate else now
+    rec = dict(pr=int(pr), issue=int(issue), head=head, gate=gate, start=start, due=now + 60)
+    path = ci_path(pr)
+    tmp = '%s.%d.tmp' % (path, os.getpid())
+    with open(tmp, 'x') as f:
+        json.dump(rec, f)
+    os.replace(tmp, path)
+
+
+def ci_route(data, summary=False, snapshot=None):
+    for p in data.get('prs', []):
+        if p.get('owner') or p.get('stage') not in ('qa', 'merge', 'ci', 'human-merge'):
+            continue
+        rec = ci_read(p['n'], p['issue'], p.get('head'))
+        if not rec or (rec['gate'] == 'merge') != (p['stage'] != 'qa'):
+            continue
+        if p['stage'] == 'qa' and os.environ.get('TALOS_CI_SKIP_QA') == '1':
+            continue
+        if snapshot:
+            # Confirm this generation again after next acquires the lease.
+            with open('%s.ci-%d' % (snapshot, p['n']), 'w') as f:
+                json.dump(rec, f)
+        p['ci_due'] = rec['due']
+        if summary or rec['due'] > ci_now():
+            p['stage'] = 'ci'
+            p['ci_seconds'] = max(0, ci_now() - rec['start'])
+
+
+def ci_action(p, policy):
+    if p.get('stage') == 'ci' and 'ci_due' in p:
+        return action('wait', reason='ci-pending', pr=p['n'], issue=p['issue'],
+                      retry_after_s=max(1, p['ci_due'] - ci_now()))
+    return stage_action(p.get('stage'), p['n'], p['issue'], policy)
+
+
+def ci_merge_check(n, issue, head):
+    # Collect runs before lease acquisition. Serialize this one nonblocking
+    # probe per PR, not the whole collect or checks for unrelated PRs.
+    path = ci_path(n)
+    with open(path + '.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        rec = ci_read(n, issue, head)
+        if rec and rec['gate'] == 'merge':
+            if rec['due'] > ci_now():
+                return False
+            if opts.get('merge-auto') == 'true' and os.environ.get('TALOS_RUN_PID'):
+                # The leased gate owns the due read (and any red-check rerun).
+                return True
+        rc, _, err = vcs('pr-checks-required', str(n))
+        if rc == 2:
+            ci_park(n, issue, head, 'merge')
+            return False
+        if rc == 0 or (rc == 1 and 'pr-checks-required: failed:' in err):
+            if rec:
+                os.unlink(path)
+            return True
+        read_failed('pr-checks-required', err, 'unverified checks for PR #%d' % n)
+
+
+def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=None, identity=None):
     """First match wins: blocked, then the draft or default order, counting only
     enabled roles; an approval label that is stale, or missing and not just
     lost (#521), means that role.
@@ -558,7 +648,10 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
         if conflicting(n):
             return 'merge'
         return 'ready'
-    if opts.get('required-checks') == 'yes':
+    if opts.get('required-checks') == 'yes' and identity and os.environ.get('TALOS_CI_DIR'):
+        if not ci_merge_check(n, *identity):
+            return 'merge' if conflicting(n) else 'ci'
+    elif opts.get('required-checks') == 'yes':
         rc, _, err = vcs('pr-checks-required', str(n))
         # Only pending or missing (exit 2) waits. A red check (exit 1 with the
         # `failed:` line) goes on to the merge gate, whose step 6 re-runs CI
@@ -1008,7 +1101,7 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         head = pr_head(n, listed)
         issue_labels = issues.get(issue, set())
         stage = next_stage(n, labels, issue_labels, enabled, labels_known=labels_readable(listed),
-                           waiver_head=head if by_diff else None)
+                           waiver_head=head if by_diff else None, identity=(issue, head))
         prs.append({'n': n, 'issue': issue, 'head': head,
                     'owner': NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels,
                     'stage': stage})
@@ -1210,7 +1303,8 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
     is."""
     duplicate_stop(data)
     answered = answered_owner_prs(data)
-    prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
+    prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered),
+                 key=lambda p: (p.get('ci_due', float('inf')), p['n']))
     busy = set(x for x in leased.split(',') if x)
     room = len(busy) < int(max_parallel)
 
@@ -1226,7 +1320,7 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
     if not prs:
         return None, 'issue-side', False
     p = free or prs[0]
-    act = answered_action(p) if p['n'] in answered else stage_action(p.get('stage'), p['n'], p['issue'], policy)
+    act = answered_action(p) if p['n'] in answered else ci_action(p, policy)
     # A wait is kept, it starts nothing; the draft wait is not: the draft order
     # leases the issue and goes on to QA.
     starts = not act.startswith('action=wait') or act.startswith('action=wait reason=draft ')
@@ -1924,7 +2018,7 @@ class Router:
         at the PR blocking stage (the stage the collect already computed for it)."""
         mine = sorted((p for p in self.prs if p.get('issue') == n and not p.get('owner')), key=lambda p: p['n'])
         if mine:
-            line = stage_action(mine[0].get('stage'), mine[0]['n'], n, self.policy)
+            line = ci_action(mine[0], self.policy)
             self.say_line(_admit_pr(line, self.limit))
 
     # ── the named issue ──────────────────────────────────────────────────────
@@ -2122,13 +2216,16 @@ def where(data):
         return st if re.fullmatch(r'[a-z-]{1,20}', st) else 'unknown'
 
     inflight = [num(n) for n in data.get('inflight') or []]
-    pr_part = ', '.join(some([(num(p.get('n')), num(p.get('issue')), stage(p)) for p in prs], 'PR #%d (#%d) at %s'))
+    ci = [p for p in prs if p.get('stage') == 'ci']
+    pr_part = ', '.join(some([(num(p.get('n')), num(p.get('issue')), stage(p)) for p in prs if p not in ci], 'PR #%d (#%d) at %s'))
     issue_part = ('issue%s ' % ('s' if len(inflight) > 1 else '') + ', '.join(some(inflight, '#%d', 5))) if inflight else ''
     print('in flight: ' + ('; '.join(x for x in (pr_part, issue_part) if x) or 'nothing'))
     blocked = ['%s #%d' % ('PR' if k == 'PR' else 'issue', num(n)) for k, n in (data.get('blocked') or []) if isinstance(k, str)]
     held = [num(n) for n in data.get('held') or []]
     owners = sorted(set(held + [num(o.get('n')) for o in data.get('owners') or [] if isinstance(o, dict)]))
     waiting = (['blocked ' + ', '.join(some(blocked, '%s', 5))] if blocked else []) + (['owner ' + ', '.join(some(owners, '#%d', 5))] if owners else [])
+    waiting.extend('CI PR #%d (#%d)%s' % (num(p.get('n')), num(p.get('issue')),
+                   ' %ds' % num(p['ci_seconds']) if 'ci_seconds' in p else '') for p in ci[:4])
     print('waiting: ' + ('; '.join(waiting) if waiting else 'nothing'))
     a = dict(w.split('=', 1) for w in act.split()[1:] if '=' in w)
     # The issue untargeted `next` works first (#601): one order over both lists.
@@ -2254,6 +2351,21 @@ def main(argv):
                 opts['roles'] = checked_stages(opts['roles'].split(',') if opts['roles'] else [], allowed)
         except FlowInvalid as e:
             return flow_invalid((e.reason, e.stage))
+    if mode == 'ci-wait':
+        op, pr, issue, head = argv[1:5]
+        if op == 'park':
+            ci_park(pr, issue, head, argv[5])
+        else:
+            rec = ci_read(pr, issue, head)
+            if op == 'confirm':
+                with open(argv[5]) as f:
+                    expected = json.load(f)
+                return 0 if rec == expected and rec['due'] <= ci_now() else 1
+            if rec and op == 'clear':
+                os.unlink(ci_path(pr))
+            elif rec and op == 'read':
+                print(rec['gate'], rec['due'])
+        return 0
     if mode == 'collect':
         collect()
         return 0
@@ -2309,6 +2421,8 @@ def main(argv):
         with open(argv[1]) as f:
             data = json.load(f)
         try:
+            if os.environ.get('TALOS_CI_DIR'):
+                ci_route(data, mode == 'where', argv[1] if mode == 'next' else None)
             if routing:
                 route_state(mode, data)
             else:
