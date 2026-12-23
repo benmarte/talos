@@ -221,12 +221,13 @@ pin "$head" "$big"
 github "$head" "$big"
 measure oversized security
 assert_eq 0 "$(grep -cx view-issue reads)" 'an oversized patch does not prefetch a spec that cannot be embedded'
-assert_contains "$(cat oversized.security)" 'diff-pr 7' 'oversize requires an on-demand read of the whole diff'
+assert_contains "$(cat oversized.security)" "$head...$big" 'oversize requires the immutable whole diff'
 assert_contains "$(cat oversized.security)" 'view-issue 9 --spec' 'oversize still requires the live spec'
 measure oversized adversarial
 assert_eq 0 "$(grep -cx view-issue reads)" 'oversize adversarial review defers the spec'
 assert_contains "$(cat oversized.adversarial)" 'Change: not embedded (too-large)' 'adversarial never gets a partial change'
 assert_contains "$(cat oversized.adversarial)" 'read your previous adversarial comment' 'oversized deltas still require the exact prior findings'
+assert_contains "$(cat oversized.adversarial)" "$head..$big" 'the on-demand tree delta includes reverted files'
 assert_eq 0 "$(grep -cx diff-pr reads)" 'oversized delta does not prefetch the full patch'
 
 # A fake file boundary at the start of a continuation chunk is hunk data.

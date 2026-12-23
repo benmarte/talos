@@ -116,25 +116,19 @@ def built(snapshot, issue, pr, output):
     spec = (doc.get('comments') or [doc])[-1]['body']
     if not re.search(r'^## Design\s+kind: ui\s*$', spec, re.M):
         return
-    images = []
-    widths = set()
-    for name in sorted(captures().difference(json.loads(Path(snapshot).read_text()))):
-        path = Path('.talos/qa-shots') / name
-        if not re.fullmatch(r'[a-zA-Z0-9_.-]+\.png', name) or path.is_symlink() or not path.is_file():
-            continue
-        with path.open('rb') as f:
-            header = f.read(24)
-        width = int.from_bytes(header[16:20], 'big')
-        if header[:16] == b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' and width in (390, 1280):
-            widths.add(width)
-            images.append(path)
-    if len(widths) != 2 or command(*vcs, 'pr-head', pr).decode().strip() != os.environ['TALOS_DISPATCH_SHA']:
-        raise ValueError('missing or stale captures')
-    command(*vcs, 'attach-design', issue, '--built', '--pr', pr, *images)
-    url = doc.get('design_url')
-    if isinstance(url, str) and re.fullmatch(r'https://[^\s<>]+', url):
-        with open(output, 'a') as f:
-            f.write(f'\nBuilt comparison: {url}\n')
+    pairs = re.findall(r'^Built: ([\w.-]+\.png) ([\w.-]+\.png)$', Path(output).read_text(), re.M | re.ASCII)
+    fresh = captures().difference(json.loads(Path(snapshot).read_text()))
+    if len(pairs) != 1 or len(set(pairs[0])) != 2 or not fresh.issuperset(pairs[0]):
+        raise ValueError('missing comparison pair')
+    if command(*vcs, 'pr-head', pr).decode().strip() != os.environ['TALOS_DISPATCH_SHA']:
+        raise ValueError('stale comparison')
+    images = [Path('.talos/qa-shots') / name for name in pairs[0]]
+    response = command(*vcs, 'attach-design', issue, '--built', '--pr', pr, *images).decode()
+    urls = re.findall(r'^https://[^\s<>]+$', response, re.M)
+    if len(urls) != 1:
+        raise ValueError('missing comparison link')
+    with open(output, 'a') as f:
+        f.write(f'\nBuilt comparison: {urls[0]}\n')
 
 
 def main():

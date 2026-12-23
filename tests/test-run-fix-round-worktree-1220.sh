@@ -24,7 +24,7 @@ BR="fix/issue-9-held"
 HOLDER="$PSB/lane-4/.talos/worktrees/fix-issue-9"
 LANE2="$PSB/lane-2"
 
-git init -q --bare "$ORIGIN"
+git init -q -b main --bare "$ORIGIN"
 git clone -q "$ORIGIN" "$PSB/seed" 2>/dev/null
 (
   cd "$PSB/seed" || exit 1
@@ -64,6 +64,7 @@ hold() {
   unhold
   mkdir -p "${HOLDER%/*}"
   git -C "$DRV" worktree add -q --track -b "$BR" "$HOLDER" "origin/$BR" 2>/dev/null
+  printf '%s\n' "$BR" > "$(git -C "$HOLDER" rev-parse --absolute-git-dir)/talos-pr-branch"
 }
 listed() { git -C "$DRV" worktree list --porcelain | grep -c "^worktree $1\$"; }
 # verb [--in <dir>] [args...]: free-pr-branch 9 12 from <dir> (default the driver).
@@ -102,12 +103,15 @@ origin_push
 verb
 assert_eq "0" "$VRC" "AC2 a clean, pushed holder: exit 0" "$VOUT $(cat "$ERR")"
 assert_eq "talos:pr-branch state=freed path=$HOLDER" "$VOUT" "AC2 the one freed line names the path"
-assert_eq "0" "$(listed "$HOLDER")" "AC2 the holder is no longer a worktree"
-assert_file_absent "$HOLDER" "AC2 the holder's directory is gone"
-assert_eq "" "$(git -C "$DRV" branch --list "$BR")" "AC2 its local branch is deleted"
+assert_eq "1" "$(listed "$HOLDER")" "AC2 the holder is preserved"
+assert_eq "" "$(git -C "$HOLDER" symbolic-ref -q HEAD)" "AC2 the old checkout is detached"
 git -C "$DRV" checkout -q "$BR" 2>"$ERR"
 assert_eq "0" "$?" "AC2 git checkout of the branch then succeeds in the current checkout" "$(cat "$ERR")"
 assert_eq "$(origin_tip)" "$(git -C "$DRV" rev-parse HEAD)" "AC2 ...at origin's tip"
+hold
+rm "$(git -C "$HOLDER" rev-parse --absolute-git-dir)/talos-pr-branch"
+verb
+held AC2 unmanaged "a checkout without Talos ownership"
 
 # ── AC3: a dirty holder ──────────────────────────────────────────────────────
 hold
@@ -221,8 +225,8 @@ hold
 qa_red
 run1
 assert_eq "1" "$(devs)" "AC7 the developer is dispatched" "$OUT $(cat "$ERR")"
-assert_eq "0" "$(listed "$HOLDER")" "AC7 the stale worktree is gone"
-assert_file_absent "$HOLDER" "AC7 ...and its directory"
+assert_eq "1" "$(listed "$HOLDER")" "AC7 the stale worktree survives"
+assert_eq "" "$(git -C "$HOLDER" symbolic-ref -q HEAD)" "AC7 its checkout is detached"
 assert_eq "$DRV" "$(cat "$STUB_DIR/developer.cwd" 2>/dev/null)" "AC7 the developer runs in the driver's checkout"
 assert_eq "$BR" "$(git -C "$DRV" symbolic-ref -q --short HEAD)" "AC7 its hook checked the branch out there" "$(cat "$STUB_DIR/developer.git.err" 2>/dev/null)"
 assert_eq "$(git -C "$DRV" rev-parse HEAD)" "$(origin_tip)" "AC7 ...and pushed its commit to origin"

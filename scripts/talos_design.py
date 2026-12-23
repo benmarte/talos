@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -92,8 +93,11 @@ def _systems(base):
     if not tree:
         raise ValueError('design review requires the base tree for ' + base)
     # Restrict the search to manifests, including shared packages in monorepos.
-    paths = _git('grep', '--no-textconv', '-zlF', 'ui.shadcn.com/schema.json', tree,
-                 '--', ':(glob)**/components.json')
+    scan = subprocess.run(['git', 'grep', '--no-textconv', '-zlF', 'ui.shadcn.com/schema.json', tree,
+                           '--', ':(glob)**/components.json'], capture_output=True)
+    if scan.returncode not in (0, 1) or scan.stderr:
+        raise ValueError('cannot scan base design manifests')
+    paths = scan.stdout
 
     def metadata(path):
         raw = _git('cat-file', 'blob', tree + b':' + path)
@@ -111,6 +115,8 @@ def _systems(base):
         if not path:
             continue
         config = metadata(path)
+        if not config:
+            raise ValueError('cannot read base design manifest')
         if config.get('$schema') != 'https://ui.shadcn.com/schema.json':
             continue
         package = metadata(path[:-len(b'components.json')] + b'package.json')
@@ -213,7 +219,7 @@ def review(doc, base_branch):
             raise ValueError('the latest upload is not in the numbered proposal')
         sha = digest(spec + '\n' + json.dumps(files, sort_keys=True))
         source = doc['comments'][-1]
-        result = dict(state='review', sha=sha, base=base, feedback='', spec=spec, design=design, files=files,
+        result = dict(state='review', sha=sha, base=base, feedback='', spec=spec, design=design, kind=kind, files=files,
                       version=' v' + version[1] if version else '',
                       source=source.get('html_url') or source.get('url') or '')
         decisions = []
@@ -284,6 +290,8 @@ def main(args):
         sys.exit(current.get('feedback', 'No design to review'))
     sha = current['sha']
     if mode == 'prompt' and state == 'review':
+        if current['kind'] == 'kind: flow' and os.getenv('TALOS_FLOW_FILE'):
+            Path(os.environ['TALOS_FLOW_FILE']).touch()
         if 'reference_error' in current:
             print('Request CHANGES: ' + current['reference_error'])
         print('Revision: ' + sha)

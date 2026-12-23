@@ -6,7 +6,7 @@ TALOS_RUN_PART=0 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
 export TALOS_STAGE_RESULTS=1 TALOS_VERIFY_ENV_ID=local-test
 B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 origin="$SANDBOX/base.git"
-git init -q --bare "$origin" || exit 1
+git init -q -b main --bare "$origin" || exit 1
 git remote set-url origin "$origin" || exit 1
 git -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm base || exit 1
 git push -q origin HEAD:refs/heads/main || exit 1
@@ -64,10 +64,11 @@ assert_contains "$(cat "$ERR")" 'head-moved' 'the earlier result is rejected'
 fixture qa FAIL
 cp "$STUB_DIR/hook.qa.1" "$STUB_DIR/hook.qa.2"
 printf 'https://github.com/acme/widget/pull/12\nupdated the parser\n' > "$STUB_DIR/message.developer"
-printf 'printf %s > "$d/pr-head.12"\n' "$B" > "$STUB_DIR/hook.developer.1"
+printf '%s\n' 'git -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm fix && git rev-parse HEAD > "$d/pr-head.12"' > "$STUB_DIR/hook.developer.1"
 TALOS_NOW=12000 TALOS_LEASE_TTL_S=1800 rn --issue 9 --max-iterations 3
 assert_contains "$OUT" 'reason=non-converging role=qa' 'identical failure evidence across revisions stops another fix round'
 assert_eq '1' "$(journal | grep -c '^agent developer$')" 'the duplicate finding costs no second developer dispatch'
+A="$(git rev-parse HEAD)"
 fixture reviewer APPROVED
 printf '%s\n' 'printf "{}" > "$PIPELINE_CONFIG"' >> "$STUB_DIR/hook.reviewer.1"
 run_one

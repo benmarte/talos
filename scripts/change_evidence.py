@@ -325,9 +325,8 @@ def previous(digest):
 
 
 def fetch(pr, review, host, repo, paths, output):
-    # A declined snapshot (exit 2) is the only case that needs a live read.
-    # Preserve the caller's provider pass cache on that path, not on a hit.
-    pass_cache = os.getenv('TALOS_PASS_CACHE')
+    head = os.getenv('TALOS_DISPATCH_SHA', '')
+    base = os.getenv('TALOS_CHANGE_BASE', '')
     rc = main(pr, review, host, repo, paths, output, for_prompt=True)
     if rc == 3:
         print('too-large')
@@ -335,10 +334,14 @@ def fetch(pr, review, host, repo, paths, output):
     if rc == 2:
         if os.getenv('TALOS_RESULT_CONTEXT'):
             return 1
-        if pass_cache is not None:
-            os.environ['TALOS_PASS_CACHE'] = pass_cache
+        docs = os.getenv('TALOS_CHANGE_ROLE') == 'docs'
+        if not docs and not all(re.fullmatch('[0-9a-f]{40}', rev) for rev in (base, head)):
+            return 1
+        cmd = (['bash', VCS, 'diff-pr', pr] if docs else
+               ['git', '--no-replace-objects', 'diff', '--no-ext-diff', '--no-textconv',
+                '--no-color', base + '...' + head, '--'])
         with open(output, 'wb') as f:
-            rc = subprocess.call(['bash', VCS, 'diff-pr', pr], stdout=f, stdin=subprocess.DEVNULL)
+            rc = subprocess.call(cmd, stdout=f, stdin=subprocess.DEVNULL)
     if rc:
         return 1
     # The spec cannot bring an already oversized patch back under budget.
@@ -357,8 +360,10 @@ if __name__ == '__main__':
         data = read_manifest(sys.argv[2])
         if data is None or len(data) > prompt_cap():
             sys.exit(1)
-        for path in data.splitlines():
-            print(json.dumps(os.fsdecode(path)))
+        encoded = b''.join(json.dumps(os.fsdecode(path)).encode() + b'\n' for path in data.splitlines())
+        if len(encoded) > prompt_cap():
+            sys.exit(1)
+        sys.stdout.buffer.write(encoded)
     elif sys.argv[1] == 'fetch':
         sys.exit(fetch(*sys.argv[2:]))
     else:

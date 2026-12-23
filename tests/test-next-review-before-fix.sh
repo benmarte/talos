@@ -55,7 +55,9 @@ fixture() {
   printf 'https://github.com/acme/widget/pull/12\nfixed it\n' > "$STUB_DIR/message.developer"
   printf 'FINDINGS: 1 blocking (the-late-adversarial-finding)\n' > "$STUB_DIR/message.adversarial"
   printf 'cp "$d/agent.stdin" "$d/developer.prompt"\n' > "$STUB_DIR/hook.developer.1"
-  printf 'cp "%s/topped.json" "%s/comments.json"\n' "$LEG" "$LEG" > "$STUB_DIR/hook.adversarial.1"
+  printf bot > "$STUB_DIR/current-user"
+  printf '{"9":["bot"]}' > "$STUB_DIR/list-assignees"
+  printf 'cp "%s/topped.json" "%s/comments.json"\ncp "%s/thread.json" "$d/read-comments.12"\n' "$LEG" "$LEG" "$LEG" > "$STUB_DIR/hook.adversarial.1"
 }
 # cm <role> <ok|findings> <sha> [author]: one thread comment, as the stage posts it.
 cm() {
@@ -71,6 +73,7 @@ thread() {
   printf '[%s]' "$(paste -sd, -)" > "$LEG/comments.json"
   printf '{"comments": %s}' "$(cat "$LEG/comments.json")" > "$STUB_DIR/read-comments.12"
   printf '%s,%s]' "$(sed 's/]$//' "$LEG/comments.json")" "$(cm adversarial findings "$HEAD_B")" > "$LEG/topped.json"
+  printf '{"comments": %s}' "$(cat "$LEG/topped.json")" > "$LEG/thread.json"
 }
 nx() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" next --issue 9 </dev/null 2>"$ERR")"; grep -E '^(action|stop)' <<<"$OUT" | sed 's/ ref=.*//'; }
 run_issue() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; }
@@ -109,8 +112,6 @@ assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "security find
 # A code-only correction after verified progress keeps the ordinary briefing,
 # gates and attempt, and tells the developer why the work is back.
 fixture ""
-printf bot > "$STUB_DIR/current-user"
-printf '{"9":["bot"]}' > "$STUB_DIR/list-assignees"
 {
   cm reviewer ok "$HEAD_B"
   cm adversarial ok "$HEAD_B"

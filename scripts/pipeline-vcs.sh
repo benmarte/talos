@@ -2662,11 +2662,9 @@ KNOWN_STAGES = set(os.environ.get('TALOS_CONTRACT_ROLES_ENV', '').split())
 verify_authors, effective_trusted = load_trust()
 author_check_active = author_check_enforced(verify_authors, effective_trusted)
 warn_identity_refused('read-attempt', verify_authors, effective_trusted)
-if verify_authors and not effective_trusted and identity_refused():
+if verify_authors and not effective_trusted:
     sys.exit('pipeline-vcs: cannot establish attempt history without a trusted author')
-fail_open_warned = False
 rejected_authors_seen = []
-_config_parse_failed_ra = config_parse_failed()
 
 try:
     data = json.load(sys.stdin)
@@ -2679,10 +2677,10 @@ raw_comments = data.get('comments', [])
 reserved = os.getenv('TALOS_RECOVERY_HEAD')
 if reserved:
     for c in raw_comments:
-        if (c.get('author') or {}).get('login') not in effective_trusted:
+        if verify_authors and (c.get('author') or {}).get('login') not in effective_trusted:
             continue
         marker = MARKER_RE.fullmatch(body_last_line(c.get('body', '')))
-        if marker and (marker[4] or '').endswith('-' + reserved):
+        if marker and (marker[4] or '').endswith('-' + reserved) and marker[4] != os.getenv('TALOS_FIX_PENDING'):
             sys.exit('pipeline-vcs: recovery attempt already spent')
 
 # GitHub returns comments oldest-first; search newest-first for the last marker.
@@ -2710,27 +2708,6 @@ for c in reversed(raw_comments):
             if author not in rejected_authors_seen:
                 rejected_authors_seen.append(author)
             continue  # skip; keep searching older comments
-    elif verify_authors:
-        # No explicit list AND no resolved identity — fail open, once per
-        # invocation, exactly as an unset markers.trusted_authors always has.
-        if not fail_open_warned:
-            print('talos:marker-authors-unverified reader=read-attempt')
-            if _config_parse_failed_ra:
-                print(
-                    'pipeline-vcs: read-attempt: [warn] markers.trusted_authors not configured '
-                    '-- config file could not be parsed (see pipeline-config warning); '
-                    'any commenter\'s marker is accepted',
-                    file=sys.stderr,
-                )
-            else:
-                print(
-                    'pipeline-vcs: read-attempt: [warn] markers.trusted_authors not configured '
-                    '— author check skipped',
-                    file=sys.stderr,
-                )
-            fail_open_warned = True
-    # else: markers.verify_authors is explicitly false — silent fail-open,
-    # no warning (#187 opt-out).
 
     # Stage 2: the line IS marker-like; it must parse exactly or it is corrupt.
     # Corrupt markers NEVER fall through to zero — that would grant infinite retries.
@@ -2862,10 +2839,7 @@ def identity_refused():
     return os.environ.get('CURRENT_USER_REFUSED', '') == '1'
 
 def author_check_enforced(verify, trusted):
-    # True when the author check must run: a non-empty trust set, or a refused
-    # identity lookup -- that is not "no identity check configured", so it
-    # trusts markers.trusted_authors ONLY and an empty list rejects everything.
-    return verify and (bool(trusted) or identity_refused())
+    return verify
 
 def warn_identity_refused(reader, verify, trusted):
     if verify and not trusted and identity_refused():
@@ -2905,7 +2879,12 @@ def body_last_line(body):
     return strip_footer(body).rstrip().rsplit('\n', 1)[-1].strip()
 
 def is_talos_comment(body):
-    return body_last_line(body).startswith('<!-- talos:') or body.lstrip().startswith('**Agent:**')
+    import re
+    first = body.strip().split('\n', 1)[0].strip()
+    pre, sep, post = os.getenv('TALOS_COMMENT_HEADER', '').partition('{role}')
+    return (body_last_line(body).startswith('<!-- talos:') or first.startswith('**Agent:**')
+            or bool(sep and re.fullmatch(re.escape(pre.strip()) + r'\s*[a-z0-9_-]+\s*' + re.escape(post.strip()), first))
+            or bool(not sep and pre and first == pre.strip()))
 TALOS_PY_Vt4wQ9nHc2Rz
 }
 
@@ -3068,7 +3047,7 @@ _vcs_shared_reader_identity() {
     echo 'pipeline-vcs: transient current-user failure; cannot establish marker trust' >&2
     exit 4
   fi
-  [ "$_identity_rc" = 0 ] || _RID_REFUSED=1
+  { [ "$_identity_rc" = 0 ] && [ -n "$_RID_USER" ]; } || _RID_REFUSED=1
   return 0
 }
 
@@ -3683,7 +3662,7 @@ _vcs_shared_mark_needs_owner() {
   }
   _mn_verdict="$(printf '%s' "$_mn_comments" \
     | TRUSTED_AUTHORS="$_NO_TRUSTED" VERIFY_AUTHORS="$_NO_VERIFY" CURRENT_USER="$_NO_CURRENT" \
-      _vcs_needs_owner_py mark-check mark-needs-owner "$_mn_tmp")" || {
+      TALOS_COMMENT_HEADER="$(cfg comments.header)" _vcs_needs_owner_py mark-check mark-needs-owner "$_mn_tmp")" || {
     rm -f "$_mn_tmp"
     echo "pipeline-vcs: mark-needs-owner: could not check the existing comments of #$_mn_n; nothing posted" >&2
     exit 1
@@ -3725,7 +3704,7 @@ _vcs_shared_list_needs_owner() {
   _vcs_shared_trust_env "$_ln_user"
   _ln_records="$(printf '%s' "$_ln_raw" \
     | TRUSTED_AUTHORS="$_NO_TRUSTED" VERIFY_AUTHORS="$_NO_VERIFY" CURRENT_USER="$_NO_CURRENT" \
-      _vcs_needs_owner_py collect list-needs-owner "$SCRIPT_DIR/pipeline-vcs.sh" "$_TALOS_NEEDS_OWNER_LABEL")" || exit 1
+      TALOS_COMMENT_HEADER="$(cfg comments.header)" _vcs_needs_owner_py collect list-needs-owner "$SCRIPT_DIR/pipeline-vcs.sh" "$_TALOS_NEEDS_OWNER_LABEL")" || exit 1
   if [ "$_ln_json" = "true" ]; then
     printf '%s' "$_ln_records" | _vcs_needs_owner_py format list-needs-owner json || exit 1
   else
@@ -4292,9 +4271,7 @@ AGENT_RE = re.compile(re.escape(_pre.strip()) + r'\s*([a-z0-9_-]+)\s*' + re.esca
 verify_authors, effective_trusted = load_trust()
 author_check_active = author_check_enforced(verify_authors, effective_trusted)
 warn_identity_refused('check-approval-sha', verify_authors, effective_trusted)
-fail_open_warned = False
 rejected_authors_seen = []
-_config_parse_failed_cas = config_parse_failed()
 
 try:
     data = json.load(sys.stdin)
@@ -4320,7 +4297,6 @@ if active:
 # that last line, or (None, None). Shared by the stale check and the evidence
 # mode (#521).
 def find_marker(role, verdicts=False):
-    global fail_open_warned
     found = (None, None)
     for c in reversed(raw_comments):
         body   = c.get('body', '')
@@ -4362,28 +4338,6 @@ def find_marker(role, verdicts=False):
                 if author not in rejected_authors_seen:
                     rejected_authors_seen.append(author)
                 continue  # skip; keep searching older comments
-        elif verify_authors:
-            # No explicit list AND no resolved identity — fail open, once
-            # per invocation, exactly as an unset markers.trusted_authors
-            # always has.
-            if not fail_open_warned:
-                print('talos:marker-authors-unverified reader=check-approval-sha')
-                if _config_parse_failed_cas:
-                    print(
-                        'pipeline-vcs: check-approval-sha: [warn] markers.trusted_authors not configured '
-                        '-- config file could not be parsed (see pipeline-config warning); '
-                        'any commenter\'s marker is accepted',
-                        file=sys.stderr,
-                    )
-                else:
-                    print(
-                        'pipeline-vcs: check-approval-sha: [warn] markers.trusted_authors not configured '
-                        '— author check skipped',
-                        file=sys.stderr,
-                    )
-                fail_open_warned = True
-        # else: markers.verify_authors is explicitly false — silent
-        # fail-open, no warning (#187 opt-out).
 
         found = (m.group(1), last_line)
         break
@@ -7561,7 +7515,7 @@ print(json.dumps({
     'title': d.get('title', ''),
     'body': d.get('body') or '',
     'state': d.get('state', ''),
-    'labels': [{'name': l['name']} for l in d.get('labels', [])],
+    'labels': [{'name': l['name']} for l in d['labels']] if isinstance(d.get('labels'), list) else None,
     'comments': [dict(c, url=c.get('html_url', '')) for c in json.loads(head)['comments']]}))
 "
       ;;
@@ -7783,7 +7737,7 @@ print(json.dumps({'number': d.get('number'), 'title': d.get('title', ''),
                   'headRefName': head.get('ref', ''), 'headRefOid': head.get('sha', ''),
                   'baseRefName': base.get('ref', ''), 'baseRefOid': base.get('sha', ''),
                   'baseRepo': (base.get('repo') or {}).get('full_name', ''),
-                  'labels': [{'name': l['name']} for l in d.get('labels', [])],
+                  'labels': [{'name': l['name']} for l in d['labels']] if isinstance(d.get('labels'), list) else None,
                   'url': d.get('html_url', ''), 'body': d.get('body') or ''}))
 "
       ;;
@@ -9165,7 +9119,7 @@ import json, sys
 kind = sys.argv[1]
 
 def labels(raw):
-    return [l if isinstance(l, dict) else {"name": l} for l in (raw or [])]
+    return [l if isinstance(l, dict) else {"name": l} for l in raw] if isinstance(raw, list) else None
 
 def item(i):
     i["number"] = i.get("iid")
@@ -9212,10 +9166,8 @@ try:
     # _vcs_paginate_merge wraps an error object into a one-item list, so a
     # real note is told by its id.
     assert isinstance(notes, list) and all(isinstance(n, dict) and "id" in n for n in notes)
-    import os
-    review = os.environ.get("TALOS_DESIGN_REVIEW") == "1"
     out = [{"id": n.get("id"), "body": n.get("body") or "",
-            **({"url": n["url"]} if review and n.get("url") else {}),
+            **({"url": n.get("url") or n.get("web_url")} if n.get("url") or n.get("web_url") else {}),
             "author": {"login": (n.get("author") or {}).get("username", "")},
             "createdAt": n.get("created_at", ""), "updatedAt": n.get("updated_at", "")}
            for n in notes if not n.get("system")]
@@ -11459,8 +11411,8 @@ for c in d["comments"]:
                 "createdAt": c.get("createdDate") or c.get("modifiedDate") or ""})
     if os.environ.get("TALOS_DESIGN_REVIEW") == "1":
         out[-1]["updatedAt"] = c.get("modifiedDate") or ""
-        if c.get("url"):
-            out[-1]["url"] = c["url"]
+    if c.get("url"):
+        out[-1]["url"] = c["url"]
     # _az_wi_upc_read (#1659) asks for the comment id; no other reader does.
     if os.environ.get("TALOS_WI_COMMENT_IDS"):
         out[-1]["id"] = c.get("id")
@@ -14212,12 +14164,6 @@ for p in sys.argv[1:]:
     if os.path.realpath(os.path.dirname(os.path.abspath(p))) not in ok:
         print("%s: not in %s" % (p, " or ".join(".talos/" + n for n in names)))
         break
-    if built:
-        with open(p, "rb") as fh:
-            h = fh.read(24)
-        if h[:8] != b"\x89PNG\r\n\x1a\n" or h[12:16] != b"IHDR":
-            print("%s: not a PNG file" % p)
-            break
 ' "${ARGS[@]:1}")" || _af_bad="the files could not be checked"
     if [ -n "$_af_bad" ]; then
       echo "pipeline-vcs: $VERB: $_af_bad; nothing uploaded" >&2
@@ -14229,14 +14175,18 @@ for p in sys.argv[1:]:
   # bytes we hash in the private invocation cache, not the live design files
   # that the designer or browser may replace before a provider uploads them.
   _af_snapshot=""
-  if [ "$VERB" = attach-design ] && [ -z "$_ATT_BUILT$_ATT_MERGED" ]; then
+  if [ "$VERB" = attach-design ] && [ -z "$_ATT_MERGED" ]; then
     [ -n "$_CFG_CACHE_DIR" ] || { echo "pipeline-vcs: attach-design: no private cache; nothing uploaded" >&2; exit 1; }
     _af_snapshot="$_CFG_CACHE_DIR/proposal"
   fi
   # One line per file: <upload name><tab><pixel width of a PNG, else empty>.
-  _af_manifest="$(python3 -I -c '
-import os, re, sys
+  _af_manifest="$(TALOS_ATT_BUILT="$_ATT_BUILT" python3 -I -c '
+import os, re, sys, stat
 snapshot = sys.argv[2]
+built = bool(os.environ.get("TALOS_ATT_BUILT"))
+if built:
+    root = os.open(".talos", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    shots = os.open("qa-shots", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
 if snapshot:
     import hashlib
     os.mkdir(snapshot)
@@ -14258,14 +14208,24 @@ for p in sys.argv[3:]:
         if snapshot:
             digest = hashlib.sha256()
             tmp = os.path.join(snapshot, ".upload")
-            with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW), "rb") as src, open(tmp, "xb") as dst:
+            fd = os.open(os.path.basename(p) if built else p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=shots if built else None)
+            with os.fdopen(fd, "rb") as src, open(tmp, "xb") as dst:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    sys.exit("not a regular image")
                 h = src.read(24)
+                if built:
+                    if h[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+                        sys.exit("not a PNG file")
+                    if os.getenv("TALOS_RESULT_CONTEXT") and int.from_bytes(h[16:20], "big") != (1280, 390)[len(out)]:
+                        sys.exit("wrong comparison width")
                 digest.update(h)
                 dst.write(h)
                 for chunk in iter(lambda: src.read(1024 * 1024), b""):
                     digest.update(chunk)
                     dst.write(chunk)
-            n = digest.hexdigest() + "-" + n
+            if not built:
+                n = digest.hexdigest() + "-" + n
             os.rename(tmp, os.path.join(snapshot, n))
         else:
             with open(p, "rb") as fh:

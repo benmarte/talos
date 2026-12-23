@@ -1040,6 +1040,9 @@ _wt_create_body() {
   # .gitignore commit, so a stage's git add -A can never commit it.
   _talos_ignore_in_tree "$wt_path"
   _wt_write_env "$wt_path" "$n" || exit 1
+  local admin
+  admin="$(git -C "$wt_path" rev-parse --absolute-git-dir)" && [ -n "$admin" ] \
+    && printf '%s\n' "$branch" > "$admin/talos-pr-branch" || exit 1
   printf '%s\n' "$wt_path"
   exit 0
 }
@@ -1105,7 +1108,7 @@ EOF_WT
 _wt_free_pr_branch_no() { echo "pipeline-worktree: free-pr-branch: $*" >&2; exit 1; }
 _wt_free_pr_branch_held() { printf 'talos:pr-branch state=held why=%s path=%s\n' "$1" "$2"; exit 3; }
 _wt_free_pr_branch_body() {
-  local pr="$2" leased="$3" ref top line cur="" first="" main="" holder="" status_out sd key pid _rest ahead all="" wtp
+  local pr="$2" leased="$3" ref top line cur="" first="" main="" holder="" status_out sd key pid _rest all="" wtp
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || _wt_free_pr_branch_no "not inside a git repository"
   ref="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head-ref "$pr" 2>/dev/null)" || ref=""
   ref="$(printf '%s' "$ref" | head -n 1)"
@@ -1155,7 +1158,7 @@ EOF_WT
   done <<EOF_ALL
 $all
 EOF_ALL
-  case "$holder" in "$first/.talos/worktrees/"*) ;; *) _wt_free_pr_branch_held unmanaged "$holder" ;; esac
+  case "$holder" in */.talos/worktrees/*) ;; *) _wt_free_pr_branch_held unmanaged "$holder" ;; esac
   local admin
   admin="$(git -C "$holder" rev-parse --absolute-git-dir)" && [ -n "$admin" ] \
     && grep -qxF -e "$ref" "$admin/talos-pr-branch" || _wt_free_pr_branch_held unmanaged "$holder"
@@ -1166,9 +1169,11 @@ EOF_ALL
   # no such origin branch proves nothing pushed, so it counts as unpushed.
   GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$ref:refs/remotes/origin/$ref" 2>/dev/null \
     || _wt_free_pr_branch_held unpushed "$holder"
-  ahead="$(git rev-list --count "refs/remotes/origin/$ref..refs/heads/$ref" 2>/dev/null)" || ahead=""
-  [ "$ahead" = 0 ] || _wt_free_pr_branch_held unpushed "$holder"
+  local old tip
+  old="$(git rev-parse "refs/heads/$ref")" && tip="$(git rev-parse "refs/remotes/origin/$ref")" \
+    && git merge-base --is-ancestor "$old" "$tip" || _wt_free_pr_branch_held unpushed "$holder"
   git -C "$holder" switch --detach --quiet 2>/dev/null || _wt_free_pr_branch_held remove-failed "$holder"
+  git update-ref "refs/heads/$ref" "$tip" "$old" || _wt_free_pr_branch_held remove-failed "$holder"
   git worktree prune 2>/dev/null
   printf 'talos:pr-branch state=freed path=%s\n' "$holder"
   exit 0

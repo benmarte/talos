@@ -828,9 +828,23 @@ REPLY="Use fixed paths only."
 # A GitHub quote-reply: the quoted finding carries the role header.
 QUOTE_REPLY=$'> **Agent:** security (talos)\n> High (a): scripts/x.sh:57: a symlink still passes.\n\nUse fixed paths only.'
 area() {  # <stage> <comments-json>: one gate run on PR 9, every review role's verdict on the head
-  set_stub read-comments 0 "$2"; set_stub record-attempt 0 "stage=$1 count=1 total=1"
+  set_stub current-user 0 bot
+  set_stub read-attempt 0 'stage= count=0 total=0'
+  set_stub read-comments 0 "$(python3 -I -c 'import json,sys
+d=json.load(sys.stdin)
+stage,sha=sys.argv[1:]
+for c in d["comments"]:
+    if c["author"]["login"]=="owner": c["author"]["login"]="bot"
+for c in reversed(d["comments"]):
+    if c["author"]["login"]=="bot" and c["body"].startswith("**Agent:** "+stage):
+        c["body"]+="\n<!-- talos:reviewed sha=%s -->"%sha
+        break
+for r in ("reviewer","security","adversarial"):
+    if r!=stage: d["comments"].append({"author":{"login":"bot"},"body":"<!-- talos:approval sha=%s role=%s -->"%(sha,r)})
+print(json.dumps(d))' "$1" "$HEAD_SHA" <<< "$2")"
+  set_stub record-attempt 0 "stage=$1 count=1 total=1"
   set_stub pr-head 0 "$HEAD_SHA"; set_stub view-pr 0 "$(labels_json)"
-  set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$HEAD_SHA"'\n' reviewer security adversarial qa docs)"
+  set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$HEAD_SHA"'\n' reviewer security adversarial qa docs | sed "s/role=$1 kind=approval/role=$1 kind=reviewed/")"
   : > "$STUB_DIR/journal"; rm -f "$STUB_DIR/bodies"
   fr 42 "$1" --pr 9
 }
@@ -839,7 +853,11 @@ TODAY_OUT="verdict=redispatch
 count=1
 total=1
 stage=security"
-TODAY_CALLS="vcs record-attempt 42 security --pr 9
+TODAY_CALLS="vcs view-issue 42
+vcs view-pr 9
+vcs read-attempt 42
+vcs record-attempt 42 security --pr 9
+vcs pr-head 9
 vcs label-pr 9 --remove pipeline:blocked
 vcs label-issue 42 --remove pipeline:blocked
 status 42 In progress"
@@ -893,7 +911,7 @@ assert_eq "$TODAY_OUT" "$OUT" "AC2 the newest two findings comments decide: x, y
 reset_stubs
 area security "$(comments_json bot "$SEC_X1" bot "$REV_X1")"
 assert_eq "$TODAY_OUT" "$OUT" "AC3 a comment under another role's header is not counted"
-area security "$(comments_json bot "$SEC_X1" bot "$SEC_CLEAR")"
+area security "$(comments_json bot "$SEC_CLEAR" bot "$SEC_X1")"
 assert_eq "$TODAY_OUT" "$OUT" "AC3 a comment containing a talos marker (the role's approval) is not counted"
 area security "$(comments_json bot "$SEC_N1" bot "$SEC_N2")"
 assert_eq "$TODAY_OUT" "$OUT" "AC3 a citation below a Non-blocking notes line is not counted: two rounds on different files sharing a note file redispatch"
@@ -920,6 +938,7 @@ reason=design-decision
 stage=reviewer
 rounds=2
 area=scripts/x.sh" "$OUT" "AC4 two reviewer findings comments on one file: ask-owner"
+cfg_json '{"roles":{"adversarial":true}}'
 area adversarial "$(comments_json bot "$ADV_X1" bot "$ADV_X2")"
 assert_eq "verdict=ask-owner
 reason=design-decision
@@ -946,7 +965,11 @@ assert_eq "pr-head view-pr check-approval-sha current-user read-comments" "$(vcs
 reset_stubs
 area security "$(comments_json bot "$SEC_X1" bot "$SEC_X2" bot "$ASKED" owner "$REPLY")"
 assert_eq "$TODAY_OUT" "$OUT" "AC6 an answered owner question: same-file findings comments older than it do not count"
-assert_eq "vcs record-attempt 42 security --pr 9
+assert_eq "vcs view-issue 42
+vcs view-pr 9
+vcs read-attempt 42
+vcs record-attempt 42 security --pr 9
+vcs pr-head 9
 vcs label-pr 9 --remove pipeline:blocked
 vcs label-pr 9 --remove pipeline:needs-owner
 vcs label-issue 42 --remove pipeline:blocked
@@ -973,7 +996,8 @@ assert_eq "verdict=block:0" "$(printf '%s\n' "$OUT" | head -n 1):$(called read-c
 # An unavailable owner or review check cannot authorize another attempt.
 for verb in read-comments pr-head view-pr check-approval-sha malformed; do
   reset_stubs
-  set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$HEAD_SHA"'\n' reviewer security adversarial)"
+  set_stub current-user 0 bot
+  set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$HEAD_SHA"'\n' reviewer security adversarial | sed 's/security kind=approval/security kind=reviewed/')"
   if [ "$verb" = malformed ]; then set_stub read-comments 0 '{'; else set_stub "$verb" 1 "" "boom"; fi
   fr 42 security --pr 9
   assert_eq "stop reason=state-unavailable:0" "$OUT:$(called record-attempt)" "AC2 failed $verb stops before charging"

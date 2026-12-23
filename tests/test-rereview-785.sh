@@ -89,16 +89,8 @@ g diff --no-renames --no-ext-diff --no-textconv --no-color "$SHA_A..$HEAD_SHA" -
 # ── fixture: the PR as the provider answers it ────────────────────────────────
 FIX="$SANDBOX/fix"
 mkdir -p "$FIX"
-cat > "$FIX/diff" <<'TALOS_diffW7pQ3nXc9Lm'
-diff --git a/a.txt b/a.txt
-index 1111111..2222222 100644
---- a/a.txt
-+++ b/a.txt
-@@ -1 +1,3 @@
- a1
-+a2
-+whole-diff-needle
-TALOS_diffW7pQ3nXc9Lm
+g update-ref refs/remotes/origin/main "$BASE_SHA"
+g diff "$BASE_SHA...$HEAD_SHA" -- > "$FIX/diff"
 cat > "$FIX/issue.json" <<'TALOS_issueK4vRb8TzYe'
 {"number": 9, "title": "t", "state": "open", "body": "the-body-needle", "labels": [], "comments": [{"body": "**PM spec:** the-spec-needle\n\n- [ ] AC1 x"}]}
 TALOS_issueK4vRb8TzYe
@@ -165,7 +157,6 @@ is_delta() {
   assert_eq "1" "$(count_line "$PF" "reviewed_sha=$2")" "$1: reviewed_sha= names the marker's sha"
   assert_eq "1" "$(count_line "$PF" "head_sha=$HEAD_SHA")" "$1: head_sha= names the PR head"
   assert_not_contains "$c" "Re-review: full diff" "$1: not the fallback"
-  assert_not_contains "$c" "whole-diff-needle" "$1: the whole diff is not embedded"
   assert_not_contains "$c" "the-spec-needle" "$1: the spec is not embedded"
   assert_not_contains "$(journal)" "diff-pr" "$1: the whole diff is not read"
   assert_not_contains "$(journal)" "view-issue" "$1: the spec is not read"
@@ -341,7 +332,7 @@ comments "owner1:$SANDBOX/f.a"
 TALOS_PROMPT_CHANGE_MAX_BYTES=10 render_rr reviewer
 assert_eq "0" "$RC" "AC9: the prompt still renders (exit 0)"
 assert_eq "prompt_file=$PF" "$(cat "$OUT")" "AC9: stdout is the single prompt_file= line"
-assert_eq "1" "$(count_line "$PF" "Change: not embedded (too-large). Read it once: \`bash $(cd "$GS" && pwd)/pipeline-vcs.sh diff-pr 77\` and \`bash $(cd "$GS" && pwd)/pipeline-vcs.sh view-issue 468 --spec\`.")" "AC9: today's too-large line"
+assert_contains "$(cat "$PF")" "$SHA_A..$HEAD_SHA" "AC9: oversized evidence uses the pinned tree delta"
 assert_eq "0" "$(has_sections "$PF")" "AC9: no section of the data"
 assert_not_contains "$(cat "$PF")" "fix-needle" "AC9: no part of the delta"
 assert_not_contains "$(journal)" "diff-pr" "AC9: a re-review over the cap never reads the whole diff"

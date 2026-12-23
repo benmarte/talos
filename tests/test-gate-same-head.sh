@@ -62,9 +62,24 @@ print(json.dumps({"comments": [{"author": {"login": a[i]}, "body": a[i + 1]} for
 }
 fr() { OUT="$(bash "$GATE" gate fix-round "$@" 2>"$ERR")"; RC=$?; }
 area() {  # <stage> <comments-json>: one gate run on PR 9, every review role's verdict on its head
-  set_stub read-comments 0 "$2"; set_stub record-attempt 0 "stage=$1 count=1 total=1"
-  set_stub pr-head 0 "$SHA_A"; set_stub view-pr 0 '{"labels":[]}'
-  set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$SHA_A"'\n' reviewer security adversarial)"
+  local head
+  head="$(grep -oE 'reviewed sha=[a-f0-9]{40}' <<< "$2" | tail -1)"
+  head="${head##*=}"; head="${head:-$SHA_A}"
+  set_stub current-user 0 bot
+  set_stub view-issue 0 '{"labels":[]}'
+  set_stub read-attempt 0 'stage= count=0 total=0'
+  set_stub read-comments 0 "$(python3 -I -c 'import json,sys
+d=json.load(sys.stdin)
+for c in d["comments"]:
+    if c["author"]["login"]=="owner": c["author"]["login"]="bot"
+for r in ("security","adversarial"):
+    d["comments"].append({"author":{"login":"bot"},"body":"<!-- talos:approval sha=%s role=%s -->"%(sys.argv[1],r)})
+print(json.dumps(d))' "$head" <<< "$2")"
+  set_stub record-attempt 0 "stage=$1 count=1 total=1"
+  set_stub pr-head 0 "$head"; set_stub view-pr 0 '{"labels":[]}'
+  set_stub check-approval-sha 0 "verdict role=reviewer kind=reviewed sha=$head
+verdict role=security kind=approval sha=$head
+verdict role=adversarial kind=approval sha=$head"
   : > "$STUB_DIR/journal"
   fr 42 "$1" --pr 9
 }
@@ -148,7 +163,8 @@ progress() {
 verdict role=security kind=${security:-approval} sha=$SHA_B
 verdict role=adversarial kind=approval sha=$SHA_B"
   set_stub record-attempt "${limit:-0}" 'stage=reviewer count=2 total=3' 'BLOCKED — reviewer consecutive attempts (3) >= max_fix_attempts (3)'
-  set_stub read-comments 0 "$(comments_json "$@")"
+  [ "${security:-approval}" = reviewed ] || set -- bot "<!-- talos:approval sha=$SHA_B role=security -->" "$@"
+  set_stub read-comments 0 "$(comments_json bot "<!-- talos:approval sha=$SHA_B role=adversarial -->" "$@")"
   fr 42 reviewer --pr 9
 }
 progress bot "$prev" bot "$now"
