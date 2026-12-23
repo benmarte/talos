@@ -1,5 +1,5 @@
 """Head-bound evidence and conservative grouping of independent reviews."""
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -19,6 +19,9 @@ SITE = r'\S+:[1-9]\d*'
 IMPORTANT = re.compile(rf'- \[Important\] ({SITE}) — (.+)')
 KEY = re.compile(rf' \[cause=({SLUG}); fix=({SLUG}); test=({SLUG})\]$')
 BLOCK = re.compile(r'(reviewer|security|adversarial) findings:\nBEGIN_DATA_([A-Za-z0-9]{24})\n')
+FORMAT = ('Coverage {} | behavior=file:line result | callers=file:line result'
+          ' | boundary=file:line result | edges=file:line result')
+HISTORY_ROWS = 2000  # one PR's finding rows: about a hundred full judgments
 
 
 def coverage(body, head):
@@ -78,14 +81,16 @@ def digest(*parts):
 
 
 def history(path, repo, issue, pr):
-    # A truncated history is unknown, never a reason to close a finding.
+    """(this PR's rows, complete). Incomplete means unknown, never a first report.
+
+    The whole log is read, so other issues' events cannot push a finding out;
+    memory is bounded by the PR's own rows."""
+    rows, complete = deque(maxlen=HISTORY_ROWS), True
     try:
         with open(path, 'rb') as stream:
-            offset = max(0, stream.seek(0, 2) - 2**20)
-            stream.seek(offset)
-            if offset:
-                stream.readline(2**20)
-            for line in stream.read(2**20).splitlines():
+            while line := stream.readline(2**20):
+                if b'"finding_outcome"' not in line:
+                    continue
                 try:
                     row = talos_events.parse_line(line)
                 except RecursionError:
@@ -94,36 +99,56 @@ def history(path, repo, issue, pr):
                         and (row.get('repo'), row.get('issue'), row.get('pr')) == (repo, issue, pr)
                         and row.get('stage') in ROLES and re.fullmatch(SHA, str(row.get('head')))
                         and re.fullmatch('[a-f0-9]{64}', str(row.get('task')))):
-                    yield row
+                    complete = complete and len(rows) < HISTORY_ROWS
+                    rows.append(row)
+    except FileNotFoundError:
+        pass
     except OSError:
-        return
+        complete = False
+    return rows, complete
 
 
 def record(path, repo, issue, pr, role, head, lines, replies):
     """Advisory observations only. A verdict, tag or missing site proves no fix."""
     if not repo or role not in ROLES or not re.fullmatch(SHA, head):
         return
-    previous = {}
-    seen = set()
-    heads = set()
-    for row in history(path, repo, issue, pr):
+    previous, sites = {}, defaultdict(set)
+    elsewhere, heads = set(), set()
+    rows, complete = history(path, repo, issue, pr)
+    for row in rows:
         heads.add(row['head'])
         task = row['task']
-        if row['head'] == head:
-            seen.add(task)
-        if row['stage'] == role:
-            if row.get('outcome') in ('fixed', 'rejected'):
-                previous.pop(task, None)
-            elif row.get('outcome') in ('unknown', 'duplicate', 'unresolved'):
-                previous[task] = row
+        if row['stage'] != role:
+            if row['head'] == head:
+                elsewhere.add(task)
+        elif row.get('outcome') in ('fixed', 'rejected'):
+            previous.pop(task, None)
+            sites.pop(task, None)
+        elif row.get('outcome') in ('unknown', 'duplicate', 'unresolved'):
+            # A carried row has no discovery of its own: keep the report's.
+            previous[task] = dict(previous.get(task, {}), **row)
+            sites[task].add(str(row.get('site')))
     base = dict(event='finding_outcome', role='orchestrator', repo=repo, issue=issue, pr=pr,
                 head=head, stage=role, ts=datetime.now(timezone.utc).isoformat())
     scope = repo, issue, pr
-    marks = defaultdict(list)
+    marks = {}
     for line in replies:
-        mark = re.fullmatch(rf'FINDING ({SITE}) (fixed|wrong|intentional|not-worth-it) (\S+): .+', line)
-        if mark and mark[3] in talos_events.FINDING_CAUSES:
-            marks[digest(scope, mark[1])].append(mark[3])
+        mark = re.fullmatch(rf'FINDING ({SITE}) (fixed|wrong|intentional|not-worth-it)(?: (\S+))?:.*', line)
+        if mark:
+            cause = mark[3] if mark[3] in talos_events.FINDING_CAUSES else None
+            marks.setdefault(digest(scope, mark[1]), (mark[2], cause))
+
+    def answered(row, *cited):
+        """The developer's word and cause stay with the finding. Neither closes it."""
+        for site in cited:
+            if site in marks:
+                reply, cause = marks[site]
+                return dict(row, reply=reply, cause=cause or row.get('cause'))
+        return row
+
+    def kept(prior):
+        return {k: prior[k] for k in ('reply', 'cause') if prior.get(k)}
+
     resolutions = defaultdict(list)
     origins = defaultdict(list)
     for line in lines:
@@ -133,28 +158,38 @@ def record(path, repo, issue, pr, role, head, lines, replies):
         match = re.fullmatch(rf'Origin ({SLUG}) (missed-earlier|introduced-by-fix|newly-in-scope) ({SHA}) {SITE} \S.+', line)
         if match and match[3] in heads and match[3] != head:
             origins[digest(scope, match[1])].append(match[2])
-    current = set()
+    current, reported = set(), {}
     for line in lines:
         match = IMPORTANT.fullmatch(line)
         if not match:
             continue
         key = identity(match[2])
         task = digest(scope, key or (role, line))
+        site = digest(scope, match[1])
+        if task in reported:  # another site of the same finding
+            yield answered(dict(reported[task], site=site), site)
+            continue
         root = digest(scope, key[0]) if key else None
-        prior = previous.pop(task, None)
+        prior = previous.pop(task, {})
         discovery = 'unknown'
         if prior:
-            discovery = 'repeat'
+            # The same head again is a restart, not a finding that survived a fix.
+            discovery = 'repeat' if prior.get('opened') != head else prior.get('discovery', 'unknown')
         elif root and len(origins[root]) == 1:
             discovery = origins[root][0]
-        elif not heads - {head}:
+        elif complete and not heads - {head}:
             discovery = 'first'
-        opened = prior.get('opened') if prior else None
-        yield dict(base, task=task, root=root, site=digest(scope, match[1]), discovery=discovery,
-                   outcome='duplicate' if task in seen and key else 'unresolved',
-                   opened=opened if isinstance(opened, str) and re.fullmatch(SHA, opened) else head)
-        seen.add(task)
+        # Another role already reported it here; a restart keeps its first answer.
+        duplicate = (key and task in elsewhere
+                     and (prior.get('head'), prior.get('outcome')) != (head, 'unresolved'))
+        opened = prior.get('opened')
+        row = dict(base, task=task, root=root, site=site, discovery=discovery,
+                   outcome='duplicate' if duplicate else 'unresolved',
+                   opened=opened if isinstance(opened, str) and re.fullmatch(SHA, opened) else head,
+                   **kept(prior))
+        reported[task] = answered(row, site, *sorted(sites[task]))
         current.add(root)
+        yield reported[task]
     for task, prior in previous.items():
         root, opened, site = prior.get('root'), prior.get('opened'), prior.get('site')
         if not all(re.fullmatch('[a-f0-9]{64}', str(v)) for v in (site, task)) or not re.fullmatch(SHA, str(opened)):
@@ -165,17 +200,22 @@ def record(path, repo, issue, pr, role, head, lines, replies):
         if (root and root not in current and len(resolutions[root]) == 1 and
                 sum(r.get('root') == root for r in previous.values()) == 1):
             decision, source = resolutions[root][0]
-            if source == opened and source != head:
+            # The commit that raised a finding cannot hold its fix. Rejecting a
+            # false alarm needs no new commit.
+            if source == opened and (decision == 'rejected' or source != head):
                 outcome = decision
-        yield dict(base, task=task, root=root, opened=opened, site=site, outcome=outcome,
-                   cause=marks[site][0] if len(marks[site]) == 1 else None)
+        row = dict(base, task=task, root=root, opened=opened, site=site, outcome=outcome, **kept(prior))
+        yield answered(row, *sorted(sites[task]))
     if not current and not previous:
         yield dict(base, task=digest(scope, role, head, 'reviewed'), outcome='reviewed')
 
 
 if __name__ == '__main__':
     mode, path, head = sys.argv[1:]
-    body = Path(path).read_text(encoding='utf-8')
+    try:
+        body = Path(path).read_text(encoding='utf-8')
+    except OSError:
+        body = ''  # an approval with no body
     if mode == 'reuse':
         if not reusable(body, head):
             sys.exit(1)
@@ -186,4 +226,4 @@ if __name__ == '__main__':
             Path(path).write_text('\n'.join(s for s in body.splitlines() if s.startswith(keep)) + '\n',
                                   encoding='utf-8')
     elif mode != 'coverage' or not coverage(body, head):
-        sys.exit(1)
+        sys.exit('talos: the approval body (--body-file -) needs exactly one line:\n' + FORMAT.format(head))

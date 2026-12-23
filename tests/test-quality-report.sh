@@ -120,7 +120,8 @@ assert r['stages']['security']['spend']['tokens'] is None
 s = r['signals']
 assert s['confirmed_defects'] is None and s['escaped_defects'] is None
 assert (s['review_blocks'], s['runner_failures'], s['hand_notes']) == (2, 1, 1)
-assert s['finding_causes'] == {'spec-gap': 1} and s['finding_outcomes'] == {'fixed': 1, 'wrong': 1, 'unclassified': 1}
+assert s['finding_causes'] == {'spec-gap': 1}
+assert s['finding_outcomes'] == {'fixed': 1, 'wrong': 1, 'unclassified': 1, 'unresolved': 2}
 assert any('pending CI' in tip for tip in r['recommendations'])
 assert any('spec-gap' in tip for tip in r['recommendations'])
 PY

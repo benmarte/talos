@@ -27,7 +27,7 @@ def _timestamp(value):
         return None
 
 
-def _records(path, repo, start, end, coverage):
+def _records(path, repo, start, end, coverage, developer):
     # Bound even a corrupt unterminated line. Don't turn an unreadable file into
     # a successful empty review; a first run with no events file is normal.
     try:
@@ -57,6 +57,9 @@ def _records(path, repo, start, end, coverage):
             if ts is None or ts.tzinfo is None:
                 coverage['invalid_timestamps'] += 1
                 continue
+            # A PR's first developer run may predate the window.
+            if name and ts < end and rec.get('event') == rec.get('role') == 'developer':
+                developer(rec, start <= ts)
             if not start <= ts < end:
                 continue
             if not name:
@@ -110,6 +113,16 @@ def _decision(rec, row):
     row['manual_approvals'] += rec.get('source') == 'hand' and verdict not in BLOCKS
 
 
+def _signal(signals, outcome, cause):
+    if outcome not in OUTCOMES:
+        return
+    outcomes = signals['finding_outcomes']
+    outcomes[outcome] = outcomes.get(outcome, 0) + 1
+    if cause in talos_events.FINDING_CAUSES:
+        causes = signals['finding_causes']
+        causes[cause] = causes.get(cause, 0) + 1
+
+
 def _launch(rec, row, pending, coverage):
     # Costs of failed launches are separate from the final execution. An
     # attempt index is not evidence that the intervening slots reported usage.
@@ -146,11 +159,23 @@ class _Convergence:
 
     def __init__(self):
         self.tasks = {}
+        self.repeated = set()
         self.reports = set()
         self.launches = {}
+        self.started = set()
         self.developers = Counter()
         self.legacy = 0
         self.duplicates = set()
+
+    def developer(self, rec, inside):
+        """A PR's fix rounds are its developer runs after the first, over the
+        whole log; only those inside the window are counted."""
+        pair = count(rec.get('issue')), count(rec.get('pr'))
+        if not all(pair) or rec.get('source') == 'hand':
+            return
+        if inside:
+            self.developers[pair] += pair in self.started
+        self.started.add(pair)
 
     def finding(self, pair, rec):
         stage, task, head = rec.get('stage'), rec.get('task'), rec.get('head')
@@ -167,6 +192,8 @@ class _Convergence:
             kind = 'unknown'
         key = pair, task
         self.reports.add((key, head, stage))
+        if kind == 'repeat':  # it survived a fix round, whatever it was first
+            self.repeated.add((key, stage))
         self.tasks.setdefault((key, stage), kind)
         if rec.get('outcome') == 'duplicate':
             self.duplicates.add((key, head, stage))
@@ -182,12 +209,20 @@ class _Convergence:
     def summary(self, stages, merged):
         successes = len({issue for issue, _ in merged})
         roles = {}
-        unique = {}
+        kinds = {}
         for (key, role), kind in self.tasks.items():
-            roles.setdefault(role, Counter())[kind] += 1
-            if unique.setdefault(key, kind) != kind:
-                unique[key] = 'unknown'
-        totals = Counter(unique.values())
+            row = roles.setdefault(role, Counter())
+            row['tasks'] += 1
+            seen = kinds.setdefault(key, set())
+            if kind != 'repeat':
+                row[kind] += 1
+                seen.add(kind)
+        for _, role in self.repeated:
+            roles[role]['repeat'] += 1
+        totals = Counter(next(iter(seen)) if len(seen) == 1 else 'unknown'
+                         for seen in kinds.values() if seen)
+        totals['tasks'] = len(kinds)
+        totals['repeat'] = len({key for key, _ in self.repeated})
         for _, _, role in self.duplicates:
             roles[role]['duplicates'] += 1
         for role, cost in self.launches.items():
@@ -205,15 +240,14 @@ class _Convergence:
             if counts[key, head] == 1:
                 totals['duplicates'] += 1
         if self.developers:
-            totals['developer_rounds'] = sum(max(0, n - 1) for n in self.developers.values())
+            totals['developer_rounds'] = sum(self.developers.values())
             roles.setdefault('developer', Counter())['developer_rounds'] = totals['developer_rounds']
 
         def metrics(row):
             result = {k: row[k] for k in ('first', 'missed-earlier', 'introduced-by-fix',
                       'newly-in-scope', 'repeat', 'unknown', 'missing_tokens', 'missing_duration')}
             result['duplicates'] = row['duplicates']
-            result['tasks'] = sum(result[k] for k in ('first', 'missed-earlier', 'introduced-by-fix',
-                                                       'newly-in-scope', 'repeat', 'unknown'))
+            result['tasks'] = row['tasks']
             for name, missing in [('recorded_tokens', 'missing_tokens'), ('seconds', 'missing_duration'),
                                   ('developer_rounds', None)]:
                 value = row.get(name)
@@ -281,7 +315,9 @@ def collect(path, repo, start, end, *, exclude=None):
     convergence = _Convergence()
     fold = talos_events.DoneFold()
     fold.pending = OrderedDict()
-    for position, (ts, rec) in enumerate(_records(path, repo.lower(), start, end, coverage)):
+    states = {}  # the latest state and cause of each head-bound finding
+    records = _records(path, repo.lower(), start, end, coverage, convergence.developer)
+    for position, (ts, rec) in enumerate(records):
         event, role = rec.get('event'), rec.get('role')
         issue, pr = count(rec.get('issue')), count(rec.get('pr'))
         pair = issue, pr
@@ -301,20 +337,19 @@ def collect(path, repo, start, end, *, exclude=None):
             signals['hand_notes'] += 1
         elif event == 'finding_outcome' and role == 'orchestrator' and issue and pr:
             convergence.finding(pair, rec)
-            outcome, cause = rec.get('outcome'), rec.get('cause')
-            if rec.get('stage') in REVIEWS and outcome in OUTCOMES:
-                outcomes = signals['finding_outcomes']
-                outcomes[outcome] = outcomes.get(outcome, 0) + 1
-                if cause in talos_events.FINDING_CAUSES:
-                    causes = signals['finding_causes']
-                    causes[cause] = causes.get(cause, 0) + 1
+            stage, task = rec.get('stage'), rec.get('task')
+            if stage not in REVIEWS:
+                continue
+            state = talos_events.finding_state(rec), rec.get('cause')
+            if 'task' not in rec:
+                _signal(signals, *state)
+            elif rec.get('outcome') != 'reviewed' and isinstance(task, str):
+                states[pair, stage, task] = state
         elif (issue and (pr or rec.get('pr') is None) and isinstance(role, str) and role in VERDICTS
               and event in (role, 'stage_attempt', 'stage_complete', 'usage')):
             row = _stage(stages, role)
             if event == role:
                 _decision(rec, row)
-                if role == 'developer' and pr and rec.get('source') != 'hand':
-                    convergence.developers[pair] += 1
                 # A structured decision can repeat the final launch's usage.
                 # Only the runner receipt contributes spend for these dispatches.
                 if rec.get('source') == 'hand' or (matches(RUN, rec.get('run_id')) and
@@ -329,6 +364,8 @@ def collect(path, repo, start, end, *, exclude=None):
             _launch(rec, row, pending, coverage)
             convergence.launch(role, rec)
     coverage['unfinished_retry_sequences'] += len(pending)
+    for state in states.values():
+        _signal(signals, *state)
     candidates = sorted(merged, key=merged.get, reverse=True)
     report['merged'] = len(candidates)
     report['convergence'] = convergence.summary(stages, candidates)

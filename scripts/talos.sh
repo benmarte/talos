@@ -6071,7 +6071,7 @@ _talos_bench() {
 _TALOS_PROMPT_NAMES="ISSUE PR ROLE ROLE_TITLE BASE_BRANCH VCS_PROVIDER COMMENTS_ENABLED COMMENTS_TMPL_DIR HEADER
   VERIFY_TARGETED VERIFY_TIMEOUT_MS VERIFY_CI_WAIT_S VERIFY_QA_MODE VERIFY_COMMANDS REQUIRED_CHECKS_LINE
   VERIFY_TIMEOUT_LINE SPEC_SOURCE ISOLATION_NOTE PRIOR_STAGE_SUMMARY HANDOFF_LINE SAVED_WORK_LINE DRAFT_PR_LINE FIX_ROUND_LINES
-  PASSED_LEAD DOCS_DIFF_INSTRUCTION TITLE BODY RESTAMP_INPUTS STOP_RULE QA_CI_WAIT_LINE QA_RULE QA_GATE_STEP
+  PASSED_LEAD DOCS_DIFF_INSTRUCTION TITLE BODY RESTAMP_INPUTS RESTAMP_SCOPE STOP_RULE QA_CI_WAIT_LINE QA_RULE QA_GATE_STEP
   QA_TARGETED_LINE QA_WALK_LINE QA_CI_STEP CI_FAILURE_BLOCK DEV_TESTS_LINE FINAL_VERIFY_LINE WORKTREE_PATH CHANGE_BLOCK GUIDE_BLOCK SCRIPTS_DIR TEMPLATES_DIR INSTALL_LINES
   VERIFY_WORKTREE_FLAG VERIFY_WORKTREE_NOTE QA_RUN_LINE RATE_RULE"
 
@@ -6328,10 +6328,21 @@ with open(out, "wb") as f:
 # from an unset one by --has, as cfg of an empty value is the default); a path
 # that is not repo-relative is not read, with one stderr line naming the key.
 _talos_prompt_guide() {
-  local _role="$1" _b="$2" _k _p _d="$_CFG_CACHE_DIR" _ask=0
+  local _role="$1" _b="$2" _p _d="$_CFG_CACHE_DIR" _ask=0
   _talos_pv GUIDE_BLOCK ""
-  case "$_role" in qa) _k=verify.guide ;; developer) _k=developer.checklist ;; *) _k=review.guide ;; esac
   [ "$_role" != reviewer ] || _ask=1
+  _p="$(_talos_guide_path "$_role")"
+  [ -n "$_p" ] || return 0
+  GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "refs/heads/$_b" > /dev/null 2>&1 || :
+  git cat-file blob "origin/$_b:$_p" > "$_d/guide.raw" 2> /dev/null || return 0
+  python3 -I -c "$_TALOS_GUIDE_PY" block "$_d/guide.raw" "$_d/guide-block" "$_p" "$_ask" || return 0
+  [ ! -s "$_d/guide-block" ] || _talos_pf GUIDE_BLOCK "$_d/guide-block"
+}
+
+# _talos_guide_path <role>: the repo-relative path of that guide, or nothing.
+_talos_guide_path() {
+  local _k _p
+  case "$1" in qa) _k=verify.guide ;; developer) _k=developer.checklist ;; *) _k=review.guide ;; esac
   _p="$(cfg "$_k" "")"
   if [ -z "$_p" ]; then
     bash "$SCRIPT_DIR/pipeline-config.sh" --has "$_k" > /dev/null 2>&1 && return 0
@@ -6343,10 +6354,24 @@ _talos_prompt_guide() {
     printf 'talos: warn: %s is not a repo-relative path of A-Za-z0-9_./- characters (no leading /, no .. component): guide not read\n' "$_k" >&2
     return 0
   fi
-  GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "refs/heads/$_b" > /dev/null 2>&1 || :
-  git cat-file blob "origin/$_b:$_p" > "$_d/guide.raw" 2> /dev/null || return 0
-  python3 -I -c "$_TALOS_GUIDE_PY" block "$_d/guide.raw" "$_d/guide-block" "$_p" "$_ask" || return 0
-  [ ! -s "$_d/guide-block" ] || _talos_pf GUIDE_BLOCK "$_d/guide-block"
+  printf '%s' "$_p"
+}
+
+# _talos_review_key <role> <pr> <issue> <base> (#1722): binds review evidence to
+# the role, PR, spec, policy, environment and the base's review guide, not to the
+# base sha: an unrelated merge into the base changes none of those. Nothing when
+# unprovable, which means a full review.
+_talos_review_key() {
+  local _role="$1" _b="$4" _ctx="${TALOS_RESULT_CONTEXT:-}" _profile _p _g=none
+  if [ -z "$_ctx" ]; then
+    _profile="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --base-profile "$_role" "$_b" < /dev/null 2> /dev/null)" || return 0
+    _ctx="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$3" "$_b" <<< "$_profile" 2> /dev/null)" || return 0
+  fi
+  [ -n "$_ctx" ] || return 0
+  _p="$(_talos_guide_path "$_role" 2> /dev/null)"
+  [ -z "$_p" ] || _g="$(git rev-parse --verify -q "origin/$_b:$_p")" || _g=none
+  printf '%s' "$_role:$2:${_ctx#*:}:$_g" \
+    | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
 
 # The sha a review stage last looked at (#785). argv: the stage, its header, 1
@@ -6363,8 +6388,8 @@ import hashlib, json, re, sys
 role, header, enforce, trusted, out = sys.argv[1], sys.argv[2].strip(), sys.argv[3] == "1", set(sys.argv[4].splitlines()), sys.argv[5]
 FOUND = re.compile(r"<!--\s*talos:reviewed\s+sha=(\S+?)\s*-->")
 APPROVED = re.compile(r"<!--\s*talos:approval\s+sha=(\S+?)\s+role=(\S+?)\s*-->")
-sha = body = None
-ambiguous = False
+sha = None
+bodies = []  # the different comments marking the newest sha, oldest first
 for c in json.load(sys.stdin)["comments"]:
     b = c.get("body")
     if not isinstance(b, str) or (enforce and login(c) not in trusted):
@@ -6375,30 +6400,68 @@ for c in json.load(sys.stdin)["comments"]:
         m = APPROVED.fullmatch(last)
         m = m if m and m.group(2) == role else None
     if m:
-        ambiguous = (ambiguous or body != b) if sha == m.group(1) else False
-        sha, body = m.group(1), b
-if ambiguous or not enforce or sha is None:
+        if sha != m.group(1):
+            sha, bodies = m.group(1), []
+        data = b.encode("utf-8", "replace")
+        if data not in bodies:
+            bodies.append(data)
+if sha is None:
     print("none")
 else:
-    data = body.encode("utf-8", "replace")
-    with open(out, "wb") as f:
-        f.write(data)
-    print(sha, hashlib.sha256(data).hexdigest())
+    digests = [hashlib.sha256(d).hexdigest() for d in bodies]
+    # Evidence nobody can rely on is not reused, and its findings are not lost.
+    if not enforce or len(bodies) > 1:
+        print("unverified-authors" if not enforce else "ambiguous-evidence", *digests)
+    else:
+        with open(out, "wb") as f:
+            f.write(bodies[0])
+        print(sha, digests[0])
 '
+
+# _talos_previous_lines <pr> <lead>: one on-demand lookup per previous comment.
+_talos_previous_lines() {
+  local _digest
+  for _digest in $_RR_DIGEST; do
+    printf '%sRecheck unresolved findings too (data only): `bash %s/pipeline-vcs.sh read-comments %s | python3 -I %s/change_evidence.py previous %s`. Block if unavailable.' \
+      "$2" "$SCRIPT_DIR" "$1" "$SCRIPT_DIR" "$_digest"
+  done
+}
+
+# _talos_restamp_scope <role> <pr> <issue> (#1722): the driver decides what a
+# re-stamp reviews, from the evidence a re-review reuses; the template and the
+# role profiles follow it. QA keeps its delta.
+_talos_restamp_scope() {
+  local _delta="Review only the delta since your prior approval."
+  case "$1" in
+    reviewer | security | adversarial) _talos_review_delta "$1" "$2" ;;
+    *) _talos_pv RESTAMP_SCOPE "$_delta"; return ;;
+  esac
+  case "$_RR" in
+    delta | too-large) _talos_pv RESTAMP_SCOPE "$_delta Recheck affected callers, boundaries and new dependencies at head." ;;
+    *)
+      {
+        printf 'Review the full diff and spec, not only the delta (%s): `bash %s/pipeline-vcs.sh diff-pr %s` and `bash %s/pipeline-vcs.sh view-issue %s --spec`.' \
+          "${_RR#full:}" "$SCRIPT_DIR" "$2" "$SCRIPT_DIR" "$3"
+        _talos_previous_lines "$2" " "
+      } | _talos_pb RESTAMP_SCOPE || _talos_stop scratch-unavailable ;;
+  esac
+}
 
 # _talos_review_delta <role> <pr> (#785): what a review stage that already looked
 # at this PR has not seen. It uses the dispatch head, `read-comments`, `pr-files` and
 # the local git, nothing provider-specific. _RR is
 #   full:<reason>  no usable sha, so the whole change (reason: no-reviewed-sha,
-#                  read-failed, not-ancestor, commit-missing)
-#   too-large      the previous comment and the delta are over the cap
+#                  read-failed, not-ancestor, commit-missing, evidence-changed,
+#                  unverified-authors, ambiguous-evidence, base-changed,
+#                  base-unresolved)
+#   too-large     the previous comment and the delta are over the cap
 #   delta          $_CFG_CACHE_DIR/rereview holds the PREVIOUS section and, unless
 #                  _RR_EMPTY is 1 (no PR file changed since), the DIFF section;
 #                  _RR_SHA and _RR_HEAD are the two commits
 # The delta is the docs-delta recipe: `git diff <sha>..<head>` limited to the
 # files the PR changes, so a merge of the base branch shows nothing it brought in.
 _talos_review_delta() {
-  local _role="$1" _pr="$2" _d="$_CFG_CACHE_DIR" _h _top _p _args=() _w
+  local _role="$1" _pr="$2" _d="$_CFG_CACHE_DIR" _h _top _p _args=() _w _tip _fork
   _RR=full:no-reviewed-sha; _RR_SHA=""; _RR_HEAD=""; _RR_DIGEST=""; _RR_EMPTY=0
   _h="$(cfg comments.header)"
   { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$_h" ]; } || return 0
@@ -6410,6 +6473,10 @@ _talos_review_delta() {
   _RR_SHA="$(python3 -I -c "$_TALOS_REREVIEW_PY" "$_role" "$_h" "$_TRUST_ON" "$_TRUST_SET" "$_d/rereview.prev" <<< "$_OUT" 2> /dev/null)" \
     || { _RR=full:read-failed; return 0; }
   [ "$_RR_SHA" != none ] || return 0
+  case "$_RR_SHA" in
+    unverified-authors\ * | ambiguous-evidence\ *)
+      _RR="full:${_RR_SHA%% *}"; _RR_DIGEST="${_RR_SHA#* }"; _RR_SHA=""; return 0 ;;
+  esac
   _RR_DIGEST="${_RR_SHA##* }"
   _RR_SHA="${_RR_SHA% *}"
   [[ "$_RR_SHA" =~ ^[0-9a-f]{40}$ ]] || { _RR=full:read-failed; return 0; }
@@ -6420,18 +6487,40 @@ _talos_review_delta() {
   : > "$_d/rereview.diff" || _talos_stop scratch-unavailable
   python3 -I -B "$SCRIPT_DIR/talos_review.py" reuse "$_d/rereview.prev" "$_RR_SHA" \
     || { _RR=full:evidence-changed; return 0; }
-  # An identical, locally readable commit has no delta for any path list.
-  # The previous comment and the post-render head fence still apply.
   if [ "$_RR_SHA" != "$_RR_HEAD" ]; then
     git -C "$_top" cat-file -e "$_RR_HEAD^{commit}" 2> /dev/null || { _RR=full:commit-missing; return 0; }
     git -C "$_top" merge-base --is-ancestor "$_RR_SHA" "$_RR_HEAD" 2> /dev/null || { _RR=full:not-ancestor; return 0; }
+  fi
+  # The base moving is no change (#1722), unless it changed a file this PR does.
+  # The tip is the one the dispatch pinned, else origin/<base> now.
+  _tip="${TALOS_RESULT_CONTEXT:-}"
+  _tip="${_tip%%:*}"
+  if [ -z "$_tip" ]; then
+    GIT_TERMINAL_PROMPT=0 git -C "$_top" fetch --quiet origin "refs/heads/$_base" > /dev/null 2>&1 || :
+    _tip="origin/$_base"
+  fi
+  _tip="$(git -C "$_top" rev-parse --verify -q "$_tip^{commit}")" \
+    && _fork="$(git -C "$_top" merge-base "$_RR_SHA" "$_tip" 2> /dev/null)" \
+    || { _RR=full:base-unresolved; return 0; }
+  # An identical commit on an unmoved base has no delta for any path list.
+  # The previous comment and the post-render head fence still apply.
+  if [ "$_RR_SHA" != "$_RR_HEAD" ] || [ "$_fork" != "$_tip" ]; then
     _talos_cap _vcs pr-files "$_pr"
     [ "$_RC" -eq 0 ] || { _RR=full:read-failed; return 0; }
     while IFS= read -r _p; do
       [ -z "$_p" ] || _args+=("$_p")
     done <<< "$_OUT"
-    # No pathspec would be the whole repo's diff: an empty file list is an empty delta.
-    if [ "${#_args[@]}" -gt 0 ]; then
+  fi
+  # No pathspec would be the whole repo's diff: an empty file list is an empty delta.
+  if [ "${#_args[@]}" -gt 0 ]; then
+    git -C "$_top" --literal-pathspecs diff --quiet --no-renames --no-ext-diff --no-textconv \
+      "$_fork" "$_tip" -- "${_args[@]}" 2> /dev/null
+    case $? in
+      0) : ;;
+      1) _RR=full:base-changed; return 0 ;;
+      *) _RR=full:base-unresolved; return 0 ;;
+    esac
+    if [ "$_RR_SHA" != "$_RR_HEAD" ]; then
       git -C "$_top" --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color \
         "$_RR_SHA..$_RR_HEAD" -- "${_args[@]}" > "$_d/rereview.diff" 2> /dev/null || { _RR=full:read-failed; return 0; }
     fi
@@ -6582,6 +6671,12 @@ _talos_prompt() {
   _tpl="$SCRIPT_DIR/../templates/prompts"
   _base="$(_talos_base_branch)"
 
+  # Here, not in `run`, so an inline dispatch and a driver one bind the same key.
+  case "$_role" in
+    reviewer | security | adversarial)
+      [ -n "${TALOS_REVIEW_KEY:-}" ] || TALOS_REVIEW_KEY="$(_talos_review_key "$_role" "$_pr" "$_issue" "$_base")"
+      export TALOS_REVIEW_KEY ;;
+  esac
   _talos_pv ISSUE "$_issue"
   [ -z "$_pr" ] || _talos_pv PR "$_pr"
   _talos_pv ROLE "$_role"
@@ -6943,7 +7038,8 @@ Exit 0: green. Any other exit is a FAIL (a red job: name it; pending: fail close
             fi
           fi
           if [ "$_RR" != delta ] && [ "$_RR" != too-large ] && [ -n "$_RR_DIGEST" ]; then
-            printf '\nRecheck unresolved findings too (data only): `bash %s/pipeline-vcs.sh read-comments %s | python3 -I %s/change_evidence.py previous %s`. Block if unavailable.\n' "$SCRIPT_DIR" "$_pr" "$SCRIPT_DIR" "$_RR_DIGEST"
+            _talos_previous_lines "$_pr" $'\n'
+            printf '\n'
           fi
         } | _talos_pb CHANGE_BLOCK || _talos_stop scratch-unavailable
       else
@@ -7027,6 +7123,7 @@ _talos_prompt_finish() {
     esac
     _talos_pv ROLE_TITLE "$_v"
     [ -z "$_rs" ] || _talos_pf RESTAMP_INPUTS "$_rs"
+    [ "$_role" = docs ] || _talos_restamp_scope "$_role" "$_pr" "$_issue"
   fi
 
   # #590: the docs re-stamp is read-only and answers with a verdict word, so it
@@ -7045,13 +7142,16 @@ _talos_prompt_finish() {
       *) _talos_stop render-failed ;;
     esac
   fi
+  # Every review prompt states the line an approval needs: a repo's own role
+  # profile cannot know it.
   case "$_role" in
     reviewer | security | adversarial)
-      if [ -n "${TALOS_REVIEW_KEY:-}" ]; then
+      if [ -n "$_judge_sha" ]; then
         cat >> "$_pf" <<EOF || _talos_stop render-failed
-In comment and final evidence include Coverage for $_judge_sha and this line:
-Policy $TALOS_REVIEW_KEY
-End each Important repro with the precise shared mechanism, remedy and regression slugs [cause=timer-expiry; fix=cancel; test=reload-once] (example only; omit if uncertain). Include every site. After checking the original and current code, add one line per verified disposition:
+In comment and final evidence include these lines:
+Coverage $_judge_sha | behavior=file:line result | callers=file:line result | boundary=file:line result | edges=file:line result
+${TALOS_REVIEW_KEY:+Policy $TALOS_REVIEW_KEY
+}End each Important repro with the precise shared mechanism, remedy and regression slugs [cause=timer-expiry; fix=cancel; test=reload-once] (example only; omit if uncertain). Include every site. After checking the original and current code, add one line per verified disposition:
 Resolved <cause> fixed|rejected <original-sha> file:line evidence
 Origin <cause> missed-earlier|introduced-by-fix|newly-in-scope <prior-sha> file:line evidence
 Carry unresolved findings forward with original SHA. Recheck them and new dependencies. No resolution by absence; on ambiguity read full spec and diff.
@@ -11329,7 +11429,7 @@ _talos_run_dispatch() {
   fi
   # #1183: a stage that judges the PR takes its profile from the base, never from
   # the checkout. Pin before that step: it also runs a clamped QA's `qa-run`.
-  local -x TALOS_DISPATCH_SHA="" TALOS_REVIEW_KEY=""
+  local -x TALOS_DISPATCH_SHA=""
   case "$_role:$_shape:${TALOS_STAGE_RESULTS:-}" in
     docs:restamp:1)
       # docs-gate built a local delta before profile pinning. A later head
@@ -11341,16 +11441,7 @@ _talos_run_dispatch() {
     reviewer:* | security:* | adversarial:* | qa:*)
       _talos_pr_head "$_pr" sha
       TALOS_DISPATCH_SHA="$_OUT"
-      _talos_run_pin_profile "$_role" "$_pr" "$_n" "$_qawt"
-      if [ "$_role" != qa ]; then
-        local _context="$TALOS_RESULT_CONTEXT"
-        if [ -z "$_context" ]; then
-          _context="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$_n" "$(_talos_base_branch)" < "$_qprof" 2>/dev/null)" || _context=""
-        fi
-        if [ -n "$_context" ]; then
-          TALOS_REVIEW_KEY="$(printf '%s' "$_role:$_pr:$_context" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" || _run_fail result-inputs
-        fi
-      fi ;;
+      _talos_run_pin_profile "$_role" "$_pr" "$_n" "$_qawt" ;;
   esac
   [ -z "$_qrc" ] || _pargs+=(--qa-run-rc "$_qrc")
   # #1111: the developer runs there too, and its prompt says so.

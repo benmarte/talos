@@ -85,8 +85,11 @@ def validate(role, allowed, path, output, header):
     if verdict in ('APPROVED', 'CLEAR', 'RESTAMP_PASS') and role in ('reviewer', 'security', 'adversarial'):
         sys.path.insert(0, str(HERE))
         sys.dont_write_bytecode = True
-        from talos_review import coverage
+        from talos_review import coverage, FORMAT
         if not coverage(details, result['head']):
+            # The stage's own role profile may not state the line: say it here.
+            print('talos: approval evidence needs exactly one string:\n' + FORMAT.format(result['head']),
+                  file=sys.stderr)
             raise ValueError('missing review coverage')
     body = f'{verdict}: {summary}\n{details}\n'
     if verdict in ('CHANGES', 'FINDINGS'):
@@ -96,7 +99,10 @@ def validate(role, allowed, path, output, header):
                 f'<!-- talos:reviewed sha={result["head"]} -->\n')
     # A repeated finding after a new commit means another identical round is
     # unlikely to help. Different specs, policy, environment or roles reset it.
-    fingerprint = digest((os.environ['TALOS_RESULT_CONTEXT'] + '\n' + verdict + '\n' + details).encode())
+    # Lines that name a head differ every round, so they are no part of it.
+    findings = '\n'.join(line for line in map(text, evidence)
+                         if not line.startswith(('Coverage ', 'Policy ', 'Origin ', 'Resolved ')))
+    fingerprint = digest((os.environ['TALOS_RESULT_CONTEXT'] + '\n' + verdict + '\n' + findings).encode())
     data = body.encode()
     Path(output).write_bytes(data)
     print(verdict, digest(data), fingerprint)

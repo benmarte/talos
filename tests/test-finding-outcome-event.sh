@@ -102,7 +102,7 @@ read_json() {  # <events verb> <Python expression over d> [verb args]
   local verb="$1" expr="$2"; shift 2
   TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$EVENTS" "$verb" "$@" --json 2>/dev/null | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(json.dumps(eval(sys.argv[1])))' "$expr"
 }
-assert_eq '[0, {"wrong": 1}, null]' "$(read_json effectiveness '[d["coverage"]["invalid_findings"], d["findings"]["roles"].get("reviewer", {}).get("outcomes"), d["findings"]["roles"].get("security")]' --file "$LOG")" 'AC34 effectiveness reads head-bound rows'
+assert_eq '[0, {"wrong": 1}, null]' "$(read_json effectiveness '[d["coverage"]["invalid_findings"], d["pr_findings"]["roles"].get("reviewer", {}).get("outcomes"), d["pr_findings"]["roles"].get("security")]' --file "$LOG")" 'AC34 effectiveness reads head-bound rows'
 assert_eq '{"reviewer": {"wrong": 1}}' "$(read_json scoreboard 'd["rows"][0]["finding_outcomes"]')" 'AC34 the scoreboard reads head-bound rows'
 assert_eq '[["false-alarm", 1]]' "$(read_json retro '[[c["cause"], c["count"]] for c in d["finding_causes"] or []]')" 'AC34 the retro report counts a cause once per finding'
 assert_eq "1 wrong repeat" "$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import talos_events as t; v = list(t.finding_views(t.read_events(sys.argv[2], kinds={"finding_outcome"}))); print(len(v), t.finding_state(v[0]), v[0].get("discovery") or "repeat")' "$TALOS_ROOT/scripts" "$LOG" 2>&1)" 'AC34 the retro-propose input holds one row per finding'

@@ -362,18 +362,22 @@ base_commit() {  # <file>: a commit on the fork point that adds <file>
   g checkout -q pr
 }
 fixture
+# The identity reads the role profile of the install and the issue's own spec.
+cp -R "$TALOS_ROOT/agents" "$SANDBOX/"
+spec_is() { printf '{"number": 468, "body": "%s", "labels": [], "comments": []}' "$1" > "$STUB_DIR/view-issue.468"; }
+spec_is 'the spec'
 unrelated="$(base_commit unrelated.txt)"
 guided="$(base_commit REVIEW.md)"
 key1="$(key_at "$BASE_SHA")"
 assert_eq 64 "${#key1}" 'AC35 an inline prompt carries a review key'
 assert_eq "$key1" "$(key_at "$unrelated")" 'AC35 an unrelated merge into the base keeps the key'
 if [ "$key1" != "$(key_at "$guided")" ]; then pass 'AC35 a changed review guide changes the key'; else fail 'AC35 a changed review guide changes the key'; fi
-printf '{"number": 9, "body": "another spec", "labels": [], "comments": []}' > "$STUB_DIR/view-issue.468"
+spec_is 'another spec'
 if [ "$key1" != "$(key_at "$BASE_SHA")" ]; then pass 'AC35 a changed spec changes the key'; else fail 'AC35 a changed spec changes the key'; fi
 g remote remove origin
 base_at "$BASE_SHA"
 
-# ── AC7: security never takes the reviewer's sha──────────────────────────────
+# ── AC7: security never takes the reviewer's sha ─────────────────────────────
 fixture
 findings_body "$SANDBOX/f.rev" reviewer "$SHA_A"
 approval_body "$SANDBOX/ap.rev" reviewer "$SHA_A"
