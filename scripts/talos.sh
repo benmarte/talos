@@ -7824,7 +7824,7 @@ sys.exit(4)' "$_CFG_CACHE_DIR/state.json" "$_pr" || _r=$?
   _check="$(bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check --document <<< "$_doc")" || _r=$?
   case "$_r:$_check" in
     # With no checklist there is no criterion to map.
-    "0:spec-check: ok" | "1:spec-check: refused criteria-missing: "*) return 0 ;;
+    0:* | "1:spec-check: refused criteria-missing: "*) return 0 ;;
     "1:spec-check: refused "*) _slug="${_check#spec-check: refused }"; _slug="${_slug%%:*}" ;;
     *) _talos_stop state-unavailable ;;
   esac
