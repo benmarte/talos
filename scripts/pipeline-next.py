@@ -1834,7 +1834,7 @@ class Router:
             if 'unreadable for issue #' in out:
                 raise Stop('state-unavailable')
         except OSError:
-            return False
+            raise Stop('state-unavailable')
         return rc == 0
 
     # ── the stage of one issue ───────────────────────────────────────────────
@@ -1915,7 +1915,11 @@ class Router:
             return False
         if 'qa' not in self.policy.enabled or not self.policy.matches('qa', self.view_issue(n)[0]):
             return True
-        return self.spec_usable(n)
+        usable = self.spec_usable(n)
+        if not usable and self.o.get('spec-dir'):
+            # The shell checks a PM dispatch's mapping only for a declined skip.
+            open(os.path.join(self.o['spec-dir'], 'declined-%d' % n), 'w').close()
+        return usable
 
     # ── the gates of a candidate ─────────────────────────────────────────────
 

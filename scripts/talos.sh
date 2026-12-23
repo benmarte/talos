@@ -7564,19 +7564,25 @@ _talos_spec_check() {
   local _n="$1" _spec="$_CFG_CACHE_DIR/spec.md" _why _how _r
   : >"$_CFG_CACHE_DIR/spec.json"
   _talos_cap _vcs view-issue "$_n" --spec
-  if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" "${_repair:-}" <<< "$_OUT" > "$_spec" 2>/dev/null; then
+  if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" <<< "$_OUT" > "$_spec" 2>/dev/null; then
     _talos_warn spec-check-unread "issue=$_n"
     return 0
   fi
   printf '%s' "$_OUT" > "$_CFG_CACHE_DIR/spec.json"
-  [ -s "$_spec" ] || return 0
+  [ -s "$_spec" ] || [ "$_repair" = 1 ] || return 0
   # A refusal goes back to the PM. After threat or designer (#1658) with no PM to
   # take it (roles.pm false, or the flow leaves it out here) nothing is checked.
   if [ "$_role" != pm ]; then
     _r=0; python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_OUT" > /dev/null 2>&1 || _r=$?
     case "$_r" in 0) ;; 3) return 0 ;; *) _talos_stop state-unavailable ;; esac
   fi
-  _talos_run_capture spec-check bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check "$_spec" < /dev/null
+  # A correction that posted nothing must still count if the original body
+  # remains unusable. Use the exact same fallback as the routing decision.
+  if [ "$_repair" = 1 ]; then
+    _talos_run_capture spec-check bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check --document < "$_CFG_CACHE_DIR/spec.json"
+  else
+    _talos_run_capture spec-check bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check "$_spec" < /dev/null
+  fi
   case "$_RC:$_OUT" in
     "0:spec-check: ok") return 0 ;;
     "1:spec-check: refused tests-line-refused: "*) _SPEC_SLUG=tests-line-refused ;;
@@ -7762,26 +7768,44 @@ print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null
 # and mapping gate must judge the same document, never a previous decision's.
 _talos_route_document() {
   local _file="$_CFG_CACHE_DIR/issue-$1.json"
-  if [ -f "$_file" ]; then
-    _OUT="$(cat "$_file")" || return 1
-  else
-    _talos_cap _vcs view-issue "$1" --spec
-    [ "$_RC" -eq 0 ] || return 1
+  if [ "${_TALOS_RL_MODE:-}" = next ] && [ -f "$_file" ]; then
+    _OUT="$(cat "$_file")" && [ -n "$_OUT" ]
+    return
+  fi
+  _talos_cap _vcs view-issue "$1" --spec
+  if [ "${_TALOS_RL_MODE:-}" = next ]; then
+    # Cache a failed stamp read too: do not authorize a different snapshot.
+    if [ "$_RC" -ne 0 ]; then : > "$_file"; return 1; fi
     printf '%s' "$_OUT" > "$_file" || return 1
   fi
+  [ "$_RC" -eq 0 ]
 }
 
 # Only a parser refusal authorizes PM work. Keep issue text off the action
 # channel: run takes the diagnostic as data from next's stderr.
 _talos_mapping_gate() {
-  local _n="$1" _pr="$2" _doc _check _r=0 _slug
+  local _n="$1" _pr="$2" _doc _check _r=0 _slug _labels
   case ",${_TALOS_FLOW##*$'\n'enabled=}," in *,qa,*) ;; *) return 0 ;; esac
   if [[ "$_TALOS_FLOW" = *$'\nwhen=qa='* ]] && [ -n "$_pr" ]; then
-    if python3 -I -c 'import json,sys
-sys.exit(not any(p["n"] == int(sys.argv[2]) and p.get("qa_applicable") is False
-                 for p in json.load(open(sys.argv[1]))["prs"]))' "$_CFG_CACHE_DIR/state.json" "$_pr"; then
-      return 0
+    if [ "${_TALOS_RL_MODE:-}" = next ]; then
+      python3 -I -c 'import json,sys
+for p in json.load(open(sys.argv[1]))["prs"]:
+    if p["n"] == int(sys.argv[2]) and "qa_applicable" in p:
+        sys.exit(0 if p["qa_applicable"] else 3)
+sys.exit(4)' "$_CFG_CACHE_DIR/state.json" "$_pr" || _r=$?
+    else
+      _r=4
     fi
+    case "$_r" in
+      0) ;;
+      3) return 0 ;;
+      4) # A blocked resume or a snapshot predating conditional evidence.
+        _talos_cap _vcs view-pr "$_pr"
+        [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT")" || _talos_stop state-unavailable
+        _talos_active_approvals "$_pr" "$_labels" || _talos_stop state-unavailable
+        case ",$_TALOS_FLOW_ACTIVE," in *,qa,*) _r=0 ;; *) return 0 ;; esac ;;
+      *) _talos_stop state-unavailable ;;
+    esac
   fi
   _talos_route_document "$_n" || _talos_stop state-unavailable
   _doc="$_OUT"
@@ -7799,7 +7823,15 @@ sys.exit(not any(p["n"] == int(sys.argv[2]) and p.get("qa_applicable") is False
   _r=0
   python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_doc" >/dev/null || _r=$?
   case "$_r" in
-    0) _a="action=dispatch stage=pm reason=spec-repair${_pr:+ resume=$_pr} issue=$_n" ;;
+    0)
+      _talos_cap _vcs check-attempt "$_n"
+      case "$_RC:$_ERR" in
+        1:*max_total_dispatches* | 1:*"pm consecutive attempts"*)
+          _a="action=wait reason=spec-unusable fault=$_slug issue=$_n" ;;
+        0:* | 1:*max_fix_attempts*)
+          _a="action=dispatch stage=pm reason=spec-repair${_pr:+ resume=$_pr} issue=$_n" ;;
+        *) _talos_stop state-unavailable ;;
+      esac ;;
     3) _a="action=wait reason=spec-unusable fault=$_slug issue=$_n" ;;
     *) _talos_stop state-unavailable ;;
   esac
@@ -7839,8 +7871,8 @@ _talos_spec_route() {
       return ;;
     "action=dispatch stage=pm issue="*)
       _n="${_a##* issue=}"
-      # Only a declined PM skip has already read an effective spec.
-      [ ! -f "$_CFG_CACHE_DIR/issue-$_n.json" ] || _talos_mapping_gate "$_n" ""
+      # A first PM run is no repair: only a declined PM skip is checked.
+      [ ! -f "$_CFG_CACHE_DIR/declined-$_n" ] || _talos_mapping_gate "$_n" ""
       return ;;
     "action=dispatch stage=developer issue="*)
       _n="${_a##* issue=}"
@@ -7975,7 +8007,7 @@ _talos_spec_restamp() {
 #      [--tokens <n>] [--tool-uses <n>] [--duration-s <n>] [--model <m>] [--sha <sha>]
 _talos_done() {
   local _cip=0 _role="${1:-}" _n="" _pr="" _v="" _sf="" _draft=0 _tok="" _tu="" _dur="" _model="" _sha=""
-  local _design_review=0 _repair=""
+  local _design_review=0 _repair=0
   local _ok=1 _x _sum _col="" _msg="" _ev="" _fail=0 _label _next=continue _convert _SPEC_SLUG="" _SPEC_NEXT=""
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) _ok=0 ;; esac
@@ -7990,7 +8022,7 @@ _talos_done() {
       --shape)
         case "$_role:$2" in
           pm:design-review) _design_review=1 ;;
-          pm:spec-repair) _repair=body ;;
+          pm:spec-repair) _repair=1 ;;
           *) _talos_stop usage 2 ;;
         esac
         shift 2 ;;
@@ -8201,6 +8233,11 @@ EOF
   # moved ends the run: `next` would only ask QA again.
   if [ "$_role:$_v" = qa:PASS ]; then
     _talos_spec_restamp "$_n" "$_pr" || { _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"; _next=stop; }
+  fi
+  # The PM normally advances to dev. Return a corrected PR to adoption
+  # before releasing the lease; its stamp decides whether to build a delta.
+  if [ "$_repair" = 1 ] && [ -n "$_pr" ] && [ -z "$_SPEC_SLUG$_v" ] && [ -s "$_CFG_CACHE_DIR/spec.json" ]; then
+    _vcs label-issue "$_n" --remove pipeline:dev >/dev/null || _talos_stop label-failed
   fi
   # The stage's work is complete: free the issue's lease (#470, AC4) so the
   # next `next` run answers immediately, not after the TTL.
@@ -10837,15 +10874,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue; fi
         _talos_emit stop "$_act"; _talos_end ;;
       "action=wait reason=spec-unusable "*)
-        _n="${_act##* issue=}"
-        _talos_run_lease "$_n"
-        _talos_block_labels "$_n" ""
-        grep '^spec-check: refused ' "$_CFG_CACHE_DIR/next.err" > "$_CFG_CACHE_DIR/body" &&
-          _vcs comment-issue "$_n" --body-file "$_CFG_CACHE_DIR/body" >/dev/null || _talos_warn comment-failed "issue=$_n"
-        _talos_lease_release "$_n"
-        _talos_collect_drop
-        [ -n "$_issue" ] || continue
-        _talos_emit stop "${_act#action=wait }"; _talos_end ;;
+        _talos_run_park_spec "$_act"
+        continue ;;
       "action=wait reason="*)
         # The queue drained (or the issue is lease-held): work the in-flight
         # issues, one `next --issue` at a time, until one answers with an
@@ -10869,6 +10899,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
             "action=wait reason=rate-limited"*)
               if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue 2; fi
               _talos_emit stop "$_act"; _talos_end ;;
+            "action=wait reason=spec-unusable "*) _talos_run_park_spec "$_act"; continue 2 ;;
             "action=wait reason="*) continue ;;
             "action=ask-owner"*)
               _talos_emit stop "$_act"; _talos_end ;;
@@ -11367,8 +11398,10 @@ _talos_run_dispatch() {
   # 1. The prompt: the one renderer is `talos.sh prompt`.
   case "$_a" in
     "dispatch stage=pm reason=spec-repair "*)
-      _prior="$_CFG_CACHE_DIR/spec-repair.summary"
-      grep -m1 '^spec-check: refused ' "$_CFG_CACHE_DIR/next.err" > "$_prior" || _run_fail spec-unread ;;
+      if [ -z "$_prior" ]; then
+        _prior="$_CFG_CACHE_DIR/spec-repair.summary"
+        grep -m1 '^spec-check: refused ' "$_CFG_CACHE_DIR/next.err" > "$_prior" || _run_fail spec-unread
+      fi ;;
   esac
   case "$_a" in "dispatch stage=pm shape=design-review issue="*) _shape=design-review ;; esac
   local _pargs=(prompt "$_role" --issue "$_n")
@@ -11629,7 +11662,12 @@ _talos_run_dispatch() {
   # file on stdin: `done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file -`.
   _dargs=(done "$_role" --issue "$_n")
   [ "$_shape" != design-review ] || _dargs+=(--shape design-review)
-  case "$_a" in "dispatch stage=pm reason=spec-repair "*) _dargs+=(--shape spec-repair) ;; esac
+  case "$_a" in
+    "dispatch stage=pm reason=spec-repair resume="*)
+      _w="${_a#* resume=}"
+      _dargs+=(--shape spec-repair --pr "${_w%% *}") ;;
+    "dispatch stage=pm reason=spec-repair "*) _dargs+=(--shape spec-repair) ;;
+  esac
   [ -z "$_pr" ] || _dargs+=(--pr "$_pr")
   [ "$_RUN_DRAFT" -eq 1 ] && _dargs+=(--draft)
   # #1028: a QA FAIL that only says a required check was still pending is a wait.
@@ -11671,10 +11709,6 @@ _talos_run_dispatch() {
   # its answer from _RUN_NEXT.
   _RUN_NEXT="$_next"
   case "$_a:$_next" in
-    "dispatch stage=pm reason=spec-repair resume="*":continue")
-      # The PM normally advances to dev. Give an existing PR back to adoption
-      # instead; its stamp decides whether a delta round is necessary.
-      _vcs label-issue "$_n" --remove pipeline:dev >/dev/null || _talos_stop label-failed ;;
     "dispatch stage=pm reason=spec-repair "*":stop")
       if [ -z "$_issue" ] && grep -q '^spec_check=' <<< "$_dout"; then return 0; fi ;;
   esac
@@ -12557,6 +12591,7 @@ _talos_run_batch() {
   shift 5
   while [ "$#" -gt 0 ]; do
     _r="$1"
+    _talos_run_mapping "$_pr" "$_n" || return 0
     [ "$_held" -eq 1 ] || _talos_run_lease "$_n"
     _held=0
     # Recorded should a usage limit end this role (#1681).
@@ -12572,11 +12607,43 @@ _talos_run_batch() {
   _talos_run_review_round "$_pr" "$_n" "$_role" "$_sum" 1
 }
 
+_talos_run_park_spec() {
+  local _n="${1##* issue=}"
+  _talos_run_lease "$_n"
+  _talos_block_labels "$_n" ""
+  grep '^spec-check: refused ' "$_CFG_CACHE_DIR/next.err" > "$_CFG_CACHE_DIR/body" &&
+    _vcs comment-issue "$_n" --body-file "$_CFG_CACHE_DIR/body" >/dev/null || _talos_warn comment-failed "issue=$_n"
+  _talos_lease_release "$_n"
+  _talos_collect_drop
+  [ -z "$_issue" ] || { _talos_emit stop "${1#action=wait }"; _talos_end; }
+}
+
+# A blocked finding can enter a fix round without a dispatch from next. A
+# review batch can also outlive the spec it started with. Re-evaluate before
+# spending another attempt, not after the fix gate has recorded one.
+_talos_run_mapping() {
+  local _a="" _TALOS_FLOW _TALOS_FLOW_ACTIVE
+  _talos_flow_check || _talos_stop "$_TALOS_FLOW_STOP"
+  _talos_mapping_gate "$2" "$1" 2>"$_CFG_CACHE_DIR/next.err"
+  case "$_a" in
+    "") return 0 ;;
+    "action=dispatch stage=pm "*)
+      _talos_run_lease "$2"
+      _talos_run_dispatch "${_a#action=}"
+      _talos_collect_drop ;;
+    "action=wait reason=spec-unusable "*) _talos_run_park_spec "$_a" ;;
+  esac
+  return 1
+}
+
 # _talos_run_review_round <pr> <issue> <role> <summary-file> <lease 1|0>: the
 # gate and the developer's fix round with its backstop (above). <lease> is 0
 # when `next` already leased the issue for this dispatch.
 _talos_run_review_round() {
   local _pr="$1" _n="$2" _role="$3" _sum="$4" _head
+  if [ "$5" = 1 ] || [[ "${_RUN_ACT:-}" = "merge "* ]]; then
+    _talos_run_mapping "$_pr" "$_n" || return 0
+  fi
   _talos_pr_head "$_pr"
   _head="$_OUT"
   _talos_run_fix_gate "$_n" "$_role" "$_pr" "$_head" "$_sum" "$5"
