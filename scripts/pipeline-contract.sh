@@ -142,6 +142,9 @@ TALOS_MISC_LABELS=(
 # Namespaced subagent identifiers (`talos:<role>`) are NOT listed here --
 # see the TALOS_ROLES comment above.
 TALOS_MARKERS=(
+  # Role-profile scopes consumed by the adapter, not provider verdicts.
+  talos:only
+  talos:end
   talos:approval
   talos:attempt
   talos:needs-owner

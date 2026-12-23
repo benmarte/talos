@@ -250,13 +250,12 @@
 #                                       holds the branch, or the current
 #                                       checkout does; no git write
 #                             talos:pr-branch state=freed path=<p>  (exit 0)
-#                                       the holder was removed and its local
-#                                       branch deleted (it had no commit
-#                                       origin/<branch> lacks), or its record
+#                                       a Talos-owned PR holder was detached
+#                                       (ignored files stay in place), or its record
 #                                       named a missing directory and was pruned
 #                             talos:pr-branch state=held why=<why> path=<p>
 #                                       (exit 3) nothing touched. <why>:
-#                                       dirty (a `git status --porcelain`
+#                                       unmanaged, dirty (a `git status --porcelain`
 #                                       line), status-failed, unpushed (a
 #                                       commit origin/<branch> lacks, after a
 #                                       fetch; a failed fetch or no such origin
@@ -933,6 +932,26 @@ print(f'{int(f)}{units[i]}' if f == int(f) else f'{f:.1f}{units[i]}')
 "
 }
 
+# Open each directory without following links and replace only the directory
+# entry. A checkout cannot redirect this write through an env link or hardlink.
+_wt_write_env() {
+  python3 -I - "$1" "$2" <<'PY'
+import os, secrets, sys
+wt, issue = sys.argv[1:]
+root = os.open(wt, os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    os.mkdir(".talos", 0o700, dir_fd=root)
+except FileExistsError:
+    pass
+state = os.open(".talos", os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+temp = ".env-" + secrets.token_hex(12)
+fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=state)
+with os.fdopen(fd, "w") as f:
+    f.write(f"TALOS_ISSUE_NUMBER={issue}\nTALOS_WORKTREE_PATH={wt}\n")
+os.replace(temp, "env", src_dir_fd=state, dst_dir_fd=state)
+PY
+}
+
 # _wt_tag_body <issue-number> -- the actual work of `tag` (#240), run under
 # the same lock as remove/sweep/create for consistency (it only touches this
 # worktree's own .talos/env, so it can't race their git-common-dir mutations,
@@ -962,14 +981,7 @@ _wt_tag_body() {
   # :687) -- self-ignore it via info/exclude BEFORE the first write, never
   # via a tracked .gitignore commit.
   _talos_ignore_in_tree "$toplevel"
-  mkdir -p "$toplevel/.talos"
-  # Same plain KEY=value format as `create` writes (#186) -- parsed by the
-  # reader, never `source`d. Overwriting on every call is what makes this
-  # idempotent.
-  {
-    printf 'TALOS_ISSUE_NUMBER=%s\n' "$n"
-    printf 'TALOS_WORKTREE_PATH=%s\n' "$toplevel"
-  } > "$toplevel/.talos/env"
+  _wt_write_env "$toplevel" "$n" || exit 1
   echo "pipeline-worktree: tagged $toplevel for issue #$n"
   exit 0
 }
@@ -1027,16 +1039,7 @@ _wt_create_body() {
   # .talos/ via info/exclude BEFORE the first write, never via a tracked
   # .gitignore commit, so a stage's git add -A can never commit it.
   _talos_ignore_in_tree "$wt_path"
-  mkdir -p "$wt_path/.talos"
-  # Plain KEY=value lines, raw value, no shell quoting. This file is PARSED
-  # by pipeline-verify.sh's reader, never `source`d, so it is safe even when
-  # $wt_path contains spaces or shell metacharacters -- see the format note
-  # in that script's header comment. Keep both scripts' notion of this
-  # format in sync if it ever changes.
-  {
-    printf 'TALOS_ISSUE_NUMBER=%s\n' "$n"
-    printf 'TALOS_WORKTREE_PATH=%s\n' "$wt_path"
-  } > "$wt_path/.talos/env"
+  _wt_write_env "$wt_path" "$n" || exit 1
   printf '%s\n' "$wt_path"
   exit 0
 }
@@ -1064,7 +1067,12 @@ EOF_WT
   [ -n "$main" ] && [ -d "$main" ] || _wt_pr_worktree_no "not inside a git repository"
   slug="$(printf '%s' "$ref" | tr '/' '-')"
   wt="$main/.talos/worktrees/$slug"
-  [ ! -e "$wt" ] || _wt_pr_worktree_no "$wt exists and does not hold $ref"
+  # A previously detached checkout still owns its ignored files. Never
+  # overlay it or reuse its directory when the PR needs another docs pass.
+  if [ -e "$wt" ] || [ -L "$wt" ]; then
+    wt="$(mktemp -d "$wt.XXXXXXXX")" && [ -n "$wt" ] && [ -d "$wt" ] \
+      || _wt_pr_worktree_no "cannot allocate a new checkout for $ref"
+  fi
   GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$ref:refs/remotes/origin/$ref" 2>/dev/null \
     || _wt_pr_worktree_no "could not fetch $ref from origin"
   if git show-ref --verify -q "refs/heads/$ref"; then
@@ -1083,19 +1091,7 @@ EOF_WT
     _talos_ignore_in_tree "$main" '/.talos/worktrees/'
   fi
   _talos_ignore_in_tree "$wt"
-  python3 -I - "$wt" "$n" <<'PY' || _wt_pr_worktree_no "unsafe or unwritable worktree state"
-import os, sys
-wt, issue = sys.argv[1:]
-root = os.open(wt, os.O_DIRECTORY | os.O_NOFOLLOW)
-try:
-    os.mkdir(".talos", 0o700, dir_fd=root)
-except FileExistsError:
-    pass
-state = os.open(".talos", os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
-fd = os.open("env", os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=state)
-with os.fdopen(fd, "w") as f:
-    f.write(f"TALOS_ISSUE_NUMBER={issue}\nTALOS_WORKTREE_PATH={wt}\n")
-PY
+  _wt_write_env "$wt" "$n" || _wt_pr_worktree_no "unsafe or unwritable worktree state"
   local admin
   admin="$(git -C "$wt" rev-parse --absolute-git-dir)" && [ -n "$admin" ] \
     && printf '%s\n' "$ref" > "$admin/talos-pr-branch" || _wt_pr_worktree_no "cannot mark worktree"

@@ -4,13 +4,13 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 TALOS_RUN_PART=0 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
 export TALOS_STAGE_RESULTS=1 TALOS_VERIFY_ENV_ID=local-test
-A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 origin="$SANDBOX/base.git"
 git init -q --bare "$origin" || exit 1
 git remote set-url origin "$origin" || exit 1
 git -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm base || exit 1
 git push -q origin HEAD:refs/heads/main || exit 1
+A="$(git rev-parse HEAD)" || exit 1
 fixture() {
   reset_stubs; LEASE_RESET
   cfg_json '{"vcs":{"provider":"github"},"base_branch":"main","pr":{"draft":true},"merge":{"required_checks":["test"]},"ci":{"parallel_with_qa":true},"verify":{"qa_mode":"ci","ci_wait_s":900,"timeout_ms":600000}}'

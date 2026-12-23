@@ -375,7 +375,7 @@ for _p in github github-api; do
   verb_case "$_p" check-approval-sha '["mallory"]'
   assert_eq "0" "$VRC" "$_p check-approval-sha: refused /user, trusted_authors lists the author -> accepted"
   verb_case "$_p" read-attempt ""
-  assert_eq "0 stage= count=0 total=0" "$VRC $VOUT" "$_p read-attempt: refused /user, trusted_authors unset -> the forged attempt marker is not counted"
+  assert_eq "1:" "$VRC:$VOUT" "$_p read-attempt: refused /user without trusted authors cannot establish a budget"
   assert_contains "$VERR" "markers.trusted_authors is not set" "$_p read-attempt: ...and says why and how to fix"
   verb_case "$_p" read-attempt '["mallory"]'
   assert_eq "0 stage=qa count=2 total=5" "$VRC $VOUT" "$_p read-attempt: refused /user, trusted_authors lists the author -> counted"

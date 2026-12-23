@@ -2404,6 +2404,10 @@ cmd_qa_run() {
   fi
   local head head8
   head="$(git rev-parse HEAD 2>/dev/null)" || { _qa_fail "no HEAD after checkout"; return $?; }
+  if [ -n "${TALOS_RESULT_CONTEXT:-}" ] && [ "$head" != "${TALOS_DISPATCH_SHA:-}" ]; then
+    echo "qa-run: verdict BLOCKED checkout does not match the dispatched head"
+    return 5
+  fi
   head8="${head:0:8}"
 
   # 4. The spec, its criteria table and its Tests: line, as data. A spec QA

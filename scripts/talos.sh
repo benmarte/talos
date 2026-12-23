@@ -401,7 +401,7 @@
 #         `talos:approval role=<stage>`, newest by list order, trusted authors
 #         only) the change is the delta since that sha instead: `reviewed_sha=`,
 #         `head_sha=`, the stage's previous comment (PREVIOUS section) and the
-#         `git diff` of the sha to the head limited to the `pr-files` (DIFF
+#         `git diff` of both complete trees from that sha to the head (DIFF
 #         section); no spec. No PR file changed since: said so, no diff. With
 #         no usable sha the whole change follows one `Re-review: full diff
 #         (no-reviewed-sha|read-failed|not-ancestor|commit-missing)` line; over
@@ -1968,12 +1968,17 @@ def login(c):
 # The names of the labels in a view-pr / view-issue JSON object, one per line.
 _TALOS_LABELS_PY='
 import json, sys
-for l in json.load(sys.stdin).get("labels") or []:
+labels = json.load(sys.stdin).get("labels")
+if sys.argv[1] == "strict" and not isinstance(labels, list):
+    sys.exit(1)
+for l in labels or []:
     n = l.get("name") if isinstance(l, dict) else l
     if isinstance(n, str) and "\n" not in n:
         print(n)
+    elif sys.argv[1] == "strict":
+        sys.exit(1)
 '
-_talos_labels() { python3 -I -c "$_TALOS_LABELS_PY" <<< "$1"; }
+_talos_labels() { python3 -I -c "$_TALOS_LABELS_PY" "${2:-}" <<< "$1"; }
 
 # How many comments of a read-comments object hold the marker (argv: the marker,
 # 1 or 0 for "only trusted authors count", the trusted logins one per line, then
@@ -2351,8 +2356,8 @@ _talos_owner_answered() {
 # fix round, and the developer fixes what every needed review found on the PR's
 # current head. The needed roles are the reviewer, security and adversarial
 # roles this PR's flow routes (enabled, the flow's conditions on the PR's labels,
-# roles.required_when), less <stage> (its finding is why the round is here) and
-# a top-up must post a verdict or the gate stops instead of looping. A needed role
+# roles.required_when), less <stage> (its finding is why the round is here).
+# A top-up must post a verdict or the gate stops instead of looping. A needed role
 # whose newest verdict (`check-approval-sha --verdict-list`: the last-line
 # talos:approval or talos:reviewed marker of a trusted author) is not on the
 # head, or that has none, ends the gate: `verdict=review-first stage=<role>`,
@@ -2367,7 +2372,7 @@ _talos_gate_review_first() {
   _head="$_OUT"
   [ "${TALOS_GATE_HEAD:-$_head}" = "$_head" ] || _talos_stop head-moved
   _talos_cap _vcs view-pr "$_pr"
-  { [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT")"; } || _talos_stop state-unavailable
+  { [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT" strict)"; } || _talos_stop state-unavailable
   _talos_cap _vcs check-approval-sha "$_pr" --verdict-list
   { [ "$_RC" -eq 0 ] && grep -q '^verdict role=' <<< "$_OUT"; } || _talos_stop state-unavailable
   _verdicts="$_OUT"
@@ -2476,13 +2481,16 @@ _talos_gate_fix_round() {
   fi
 
   if [ "$_recover" = 1 ]; then
-    _talos_cap _vcs view-issue "$_n"
-    { [ "$_RC" = 0 ] && _issue_labels="$(_talos_labels "$_OUT")"; } || _talos_stop state-unavailable
-    if grep -qxF pipeline:needs-owner <<< "$_issue_labels"; then
-      _talos_emit reason design-decision
-      _talos_emit stage "$_stage"
-      _talos_verdict ask-owner
-    fi
+    local _object
+    for _object in issue pr; do
+      if [ "$_object" = issue ]; then _talos_cap _vcs view-issue "$_n"; else _talos_cap _vcs view-pr "$_pr"; fi
+      { [ "$_RC" = 0 ] && _issue_labels="$(_talos_labels "$_OUT" strict)"; } || _talos_stop state-unavailable
+      if grep -qxF pipeline:needs-owner <<< "$_issue_labels"; then
+        _talos_emit reason design-decision
+        _talos_emit stage "$_stage"
+        _talos_verdict ask-owner
+      fi
+    done
     _talos_cap _vcs read-attempt "$_n"
     { [ "$_RC" = 0 ] && grep -q '^stage=.* count=[0-9]* total=[0-9]*' <<< "$_OUT"; } || _talos_stop state-unavailable
     if grep -q " key=[a-z]*-$_recovery_head\$" <<< "$_OUT"; then
@@ -11943,6 +11951,8 @@ _talos_run_pin_profile() {
   # #1131: a clamped QA stage cannot sit through a long qa-run, so it runs here.
   if [ "$_role" = qa ] && { [ -n "$TALOS_RESULT_CONTEXT" ] || _talos_verify_clamped qa; }; then
     _talos_run_qa_prerun "$2" "$3" "$4"
+    _talos_pr_head "$2" sha
+    [ "$_OUT" = "$TALOS_DISPATCH_SHA" ] || _run_fail head-moved
   fi
   { rm -f "$_pin" && printf '%s\n' "$_held" > "$_pin"; } || _talos_stop scratch-unavailable
   _qprof="$_pin"
@@ -12000,6 +12010,9 @@ _talos_accept_result() {
   _response="$(python3 -I "$SCRIPT_DIR/talos_result.py" validate "$_role" "$(_talos_result_verdicts "$_role" "$_shape")" \
       "$_CFG_CACHE_DIR/agent.out" "$_body" "${_hdr//\{role\}/$_role}")" || _run_fail invalid-result
   read -r _v TALOS_RESULT_DIGEST _key <<< "$_response"
+  if [ "$_role:$_v" = qa:PASS ] && [ "$_qrc" != 0 ]; then
+    _run_fail qa-verification-failed
+  fi
   # Keep the independently attested local result in this invocation only.
   # Pending stops without a write. Red CI cannot be turned into an approval.
   if [ "$_role:$_v" = qa:PASS ] && [ "${_RUN_QCI:-0}" -eq 0 ] && [ "$(cfg verify.qa_mode)" = ci ]; then
@@ -12794,7 +12807,7 @@ cs = [c["body"] for c in json.load(sys.stdin)["comments"]
       if isinstance(c.get("body"), str) and (not enforce or login(c) in trusted)]
 asked = max([k for k, b in enumerate(cs) if ASKED.fullmatch(last_line(b))] or [-1])
 def answers():
-    return [b for b in cs[asked + 1:] if b.strip() and "<!-- talos:" not in b and not HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())]
+    return [b for b in cs[asked + 1:] if b.strip() and not last_line(b).startswith("<!-- talos:") and not HEAD.fullmatch(b.lstrip().split("\n", 1)[0].strip())]
 # A qa-flaky question (#1242): its flaky lines are the finding; a reply whose
 # first non-blank line has `re-run`/`rerun` as its first word (then end of line,
 # whitespace or punctuation) sends the PR back to QA, so `Rerunning ...` is a fix.

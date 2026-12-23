@@ -5,13 +5,13 @@
 # stage's last look (plus its previous comment) instead of the whole PR, and only
 # `Important` findings block. By id:
 #   AC1  no marker (first review): the SPEC and DIFF sections of today, byte for byte
-#   AC2  newest stage comment is a findings comment: A..head on pr-files, the previous body
+#   AC2  newest stage comment is a findings comment: A..head and the previous body
 #   AC3  newest stage comment is an approval marker: the same block
 #   AC4  findings and approval both: the newer in list order supplies the sha
-#   AC5  a base merge touching no pr-files adds nothing; a PR file does
+#   AC5  no change is lost when the provider inventory omits a path
 #   AC6  the whole-diff fallback and its `Re-review: full diff (<reason>)` line
 #   AC7  security takes only its own header / role=security comments
-#   AC8  no PR file changed since the sha: said so, no diff, still renders
+#   AC8  a partial file list cannot hide changes
 #   AC9  over TALOS_PROMPT_CHANGE_MAX_BYTES: the not-embedded line
 #   AC10 byte-identical under github, gitlab and azure
 #   AC11 the three profiles define the tags, the blocking rule and the pattern rule
