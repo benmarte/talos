@@ -20,6 +20,9 @@ for role in reviewer security adversarial; do
   assert_eq 0 "$?" "AC32 $role accepts head-bound evidence"
 done
 
+# A re-stamp posts an approval too, so its prompt must ask for the evidence.
+assert_contains "$(cat "$TALOS_ROOT/templates/prompts/restamp.md")" 'add `--body-file -`; the body carries this head'\''s `Coverage` line' 'AC32 a re-stamp is told to send its coverage'
+
 eval "$(sed -n "/^_TALOS_DATA_PY='/,/^'\$/p; /^_TALOS_PRIOR_PY=/,/^'\$/p" "$s/talos.sh")"
 for role in reviewer security adversarial; do
   printf '%s findings:\nBEGIN_DATA_abcdefghijklmnopqrstuvwx\n- [Important] %s:1 — repro reload %s [cause=timer-expiry; fix=cancel; test=reload-once]\nEND_DATA_abcdefghijklmnopqrstuvwx\n\n' "$role" "$role" "$role"
