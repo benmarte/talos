@@ -655,6 +655,7 @@
 #                                             sha=<marker sha>"; a role stale
 #                                             through a marker fault has no sha=
 #                                             (match the line by its prefix).
+#   check-approval-sha <n> --active-only      Check present labels only for active stages.
 #   check-approval-sha <n> --require-roles    (#848) Opt-in last gate for a merge script:
 #                                             the verb above, and in addition exit 1
 #                                             with one stdout line `missing role=<role>
@@ -4261,6 +4262,13 @@ raw_comments = data.get('comments', [])
 
 # Which approval labels are present?
 present = {label: role for label, role in APPROVAL_LABELS.items() if label in label_names}
+active = os.environ.get('TALOS_ACTIVE_APPROVALS')
+if active:
+    roles = set(active.split(','))
+    present = {label: role for label, role in present.items() if role in roles}
+    if not present:
+        print('check-approval-sha: no active approval labels present')
+        sys.exit(3)
 
 # The newest marker for a role under the gate's rules (last non-whitespace
 # line, valid role, trusted author when the trust set resolved): its sha and
@@ -4855,7 +4863,9 @@ _vcs_shared_check_approval_run() {
 #   comments and waivers are read as ever).
 _vcs_shared_check_approval() {
   local n="$1" marker_fn="$2"; shift 2
-  local stale_list_flag="false" evidence_flag="false" head_override="" pr_data _require=0
+  local stale_list_flag="false" evidence_flag="false" head_override="" pr_data _require=0 _active_only=0
+  local _VCS_ACTIVE _approval_head _approval_labels
+  local -x TALOS_ACTIVE_APPROVALS=""
   local -a _identity=()
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do _identity+=("$1"); shift; done
   [ "$#" -gt 0 ] && shift
@@ -4863,6 +4873,7 @@ _vcs_shared_check_approval() {
     case "$1" in
       --stale-list) stale_list_flag="true"; shift ;;
       --require-roles) _require=1; shift ;;
+      --active-only) _active_only=1; shift ;;
       --evidence-list) evidence_flag="true"; shift ;;
       --verdict-list) evidence_flag="verdict"; shift ;;
       --head)
@@ -4875,7 +4886,7 @@ _vcs_shared_check_approval() {
       *) shift ;;
     esac
   done
-  if [ "$_require" -eq 1 ] && [ "$evidence_flag" != false ]; then
+  if [ "$((_require + _active_only))" -gt 0 ] && [ "$evidence_flag" != false ]; then
     echo "pipeline-vcs: usage: check-approval-sha <n> --require-roles [--stale-list] (not with --evidence-list or --verdict-list)" >&2
     exit 2
   fi
@@ -4895,6 +4906,10 @@ json.dump(d, sys.stdout)')" || pr_data=""
       exit 1
     fi
   fi
+  if [ "$_require" -eq 1 ] || [ "$_active_only" -eq 1 ]; then
+    _vcs_approval_snapshot "$n" "$pr_data" || exit 1
+    TALOS_ACTIVE_APPROVALS="$_VCS_ACTIVE"
+  fi
   if [ "$_require" -eq 1 ]; then
     local _out _rc
     _out="$(_vcs_shared_check_approval_run "$pr_data" "$stale_list_flag" "$evidence_flag" \
@@ -4903,7 +4918,7 @@ json.dump(d, sys.stdout)')" || pr_data=""
       [ -z "$_out" ] || printf '%s\n' "$_out"
       exit "$_rc"
     fi
-    _vcs_require_roles "$n" "$pr_data"
+    _vcs_require_roles "$_approval_head" "$_approval_labels"
     exit $?
   fi
   _vcs_shared_check_approval_run "$pr_data" "$stale_list_flag" "$evidence_flag" \
@@ -16397,9 +16412,8 @@ sys.stdout.write(out)
 
 # Use the same label snapshot as the stale-marker check. Fetching the PR a
 # second time could credit a label that appeared after that check.
-_vcs_require_roles() {
-  local _n="$1" _pr_data="$2" _input _head _labels _policy _i _role _label _miss=0 _rr _sk=""
-  local _RR_HEAD _RR_ROLES _RR_SKIPPED _RR_REASON _RR_MATCHED _RR_COUNT _VCS_ACTIVE
+_vcs_approval_snapshot() {
+  local _n="$1" _pr_data="$2" _input _policy
   _input="$(python3 -I -c '
 import json, re, sys
 data = json.load(sys.stdin)
@@ -16413,12 +16427,17 @@ for label in data["labels"]:
         sys.exit(1)
     print(name)
 ' <<< "$_pr_data")" || { echo "pipeline-vcs: check-approval-sha: invalid approval snapshot" >&2; return 1; }
-  _head="${_input%%$'\n'*}"
-  _labels="${_input#"$_head"}"
+  _approval_head="${_input%%$'\n'*}"
+  _approval_labels="${_input#"$_approval_head"}"
   _policy="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --pr "$_n" --vcs "$SCRIPT_DIR/pipeline-vcs.sh" \
-    --labels "${_labels#$'\n'}")" || return 1
+    --labels "${_approval_labels#$'\n'}")" || return 1
   _VCS_ACTIVE="${_policy##*$'\n'active=}"
-  [[ "$_VCS_ACTIVE" =~ ^(-|[a-z]+(,[a-z]+)*)$ ]] || return 1
+  [[ "$_VCS_ACTIVE" =~ ^(-|[a-z]+(,[a-z]+)*)$ ]]
+}
+
+_vcs_require_roles() {
+  local _head="$1" _labels="$2" _i _role _label _miss=0 _rr _sk=""
+  local _RR_HEAD _RR_ROLES _RR_SKIPPED _RR_REASON _RR_MATCHED _RR_COUNT
   if _rr="$(_vcs_required_roles "$_VCS_ACTIVE")" && talos_review_decision "$_rr" "$_head"; then _sk="$_RR_SKIPPED"; fi
   for _i in "${!TALOS_APPROVAL_ROLES[@]}"; do
     _role="${TALOS_APPROVAL_ROLES[$_i]}"

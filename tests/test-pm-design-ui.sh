@@ -9,7 +9,7 @@ VCS="$GS/pipeline-vcs.sh"
 export STUB_CURRENT_USER=owner STUB_GH_FIXTURES=1 TALOS_RETRY_SLEEP_SCALE=0
 export STUB_ISSUE_LABELS_JSON='[{"name":"pipeline:dev"}]' STUB_ISSUE_TITLE='Search' STUB_ISSUE_BODY='Search the catalog'
 export STUB_EVIDENCE_DIR="$SANDBOX/evidence" STUB_COMMENT_STORE="$SANDBOX/comments.json"
-github_leg gh ',"issues":{"assignee":"none"},"roles":{"pm":true,"designer":true},"design":{"approval":"pm"},"comments":{"enabled":false}'
+github_leg gh ',"base_branch":"dev","issues":{"assignee":"none"},"roles":{"pm":true,"designer":true},"design":{"approval":"pm"},"comments":{"enabled":false}'
 mkdir -p "$STUB_EVIDENCE_DIR" .talos/design .talos/design-shots .talos/qa-shots
 # A feature-branch kit must not be able to rewrite its own design standard.
 git config user.name talos-test
@@ -20,10 +20,14 @@ manifest() {
   printf '{"name":"%s"}\n' "$2" > packages/ui/package.json
 }
 manifest radix-nova @acme/ui
+# The remote default has shadcn but not the component shipped on the configured base.
+git add packages/ui && git commit -qm 'Initialize UI package' &&
+  git push -q "$SANDBOX_ORIGIN_REPO" HEAD:refs/heads/main && git fetch -q origin main &&
+  git remote set-head origin main || exit 1
 printf '%s\n' 'export function Button() { return <button />; }' > packages/ui/src/button.tsx
 printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg"/>' > packages/ui/src/button.svg
 git add packages/ui && git commit -qm 'Add shared UI kit' &&
-  git push -q "$SANDBOX_ORIGIN_REPO" HEAD:refs/heads/main && git fetch -q origin main &&
+  git push -q "$SANDBOX_ORIGIN_REPO" HEAD:refs/heads/dev && git fetch -q origin dev &&
   git checkout -qb feature/search || exit 1
 manifest radix-decoy @decoy/ui
 printf '%s\n' 'export function Local() { return <button />; }' > packages/ui/src/local.tsx

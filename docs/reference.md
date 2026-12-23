@@ -2239,6 +2239,8 @@ Every stage prompt from `talos.sh prompt` carries `Talos scripts: <abs dir>` (th
 
 ### Stale approvals and the delta re-stamp
 
+Turning off a role does not require removing its old labels. Merge and queue checks (`--active-only`) and `--require-roles` ignore stale stamps from disabled, omitted or conditionally inactive stages. An unscoped `check-approval-sha --stale-list` still audits every present label. Explicit blocks and active review requirements still apply.
+
 If the PR's own files cannot be listed at the head or at the marker SHA (the three-dot `git diff` fails or raises), every stamp not at the head is stale (fail closed).
 
 A new commit stales an approval unless every file changed since the marker SHA matches `merge.approval_waiver_paths` (default `*.md`, `docs/**`, `CHANGELOG.md`, `*.example`). Never waivable: `scripts/`, `tests/`, `agents/`, `skills/`, `templates/prompts/`, runner dot-directories (`.claude/{agents,skills,commands,talos,rules,oracles}`, `.agents`, `.gemini`, `.pi`, `.codex`), `.agent/`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `REVIEW.md` and `VERIFY.md` at any depth, the paths named by `review.guide` and `verify.guide`, and the pipeline config files (`talos.pipeline.{yml,yaml,json}`, `.claude-pipeline.{yaml,json}`, `pipeline.{yaml,json}`); an entry that would waive them fails the gate.

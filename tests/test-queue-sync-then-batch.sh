@@ -355,7 +355,7 @@ qr
 NEW12="$(origin_head 42)"
 assert_eq "verdict=merged" "$(line1)" "AC4 (#1314) the pushed commit is accepted: verdict=merged"
 assert_eq "1" "$(reads_after_sync 12)" "AC4 (#1314) the head is read once after the sync (the approvals take that commit)"
-assert_eq "1" "$(jc "^vcs check-approval-sha 12 --head $NEW12\$")" "AC4 (#1314) check-approval-sha is invoked for the pushed commit"
+assert_eq "1" "$(jc "^vcs check-approval-sha 12 --head $NEW12 --active-only\$")" "AC4 (#1314) check-approval-sha is invoked for the pushed commit"
 assert_contains "$(marker_bodies 12)" "queue: base=main head=$NEW12 eligible=$(elig 2)" "AC4 (#1314) the marker is rebound to the pushed commit, eligible kept"
 assert_eq "$NEW12" "$(merge_sha 12)" "AC5 (#1314, same) a synced head equal to the pushed commit is marked and merged"
 

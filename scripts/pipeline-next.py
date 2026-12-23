@@ -530,7 +530,7 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
         if not draft or opts.get('ready-gate') == 'qa-local' or opts.get('queue-ci') == 'candidate':
             order.append('qa')
     stale = set()
-    if any(label in labels for _, label in APPROVALS):
+    if any(APPROVAL_LABEL[role] in labels for role in order):
         rc, out, err = vcs('check-approval-sha', str(n), '--stale-list')
         stale = set(m.group(1) for m in map(STALE_RE.match, out.splitlines()) if m)
         # exit 1 is both "stale approvals" (stale lines on stdout) and a failed read.

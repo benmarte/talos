@@ -3543,7 +3543,7 @@ _talos_queue_approvals() {
   elif [ -z "$_QR_PR_LABELS" ]; then
     return 0
   fi
-  _talos_cap _vcs check-approval-sha "$_p" --stale-list --head "$_head"
+  _talos_cap _vcs check-approval-sha "$_p" --stale-list --head "$_head" --active-only
   case "$_RC" in
     0) return 0 ;;
     3) _talos_has "$_QR_ALL_LABELS" skip-qa && return 0; _talos_queue_end wait approvals-unverified ;;
@@ -4246,7 +4246,7 @@ _talos_queue_sync() {
     _reads=$((_reads + 1))
     _talos_queue_nap 5
   done
-  _talos_cap _vcs check-approval-sha "$_p" --head "$_x"
+  _talos_cap _vcs check-approval-sha "$_p" --head "$_x" --active-only
   case "$_RC" in
     0 | 3) : ;;  # current, or no approval label at all (skip-qa)
     1) _talos_emit pr "$_p"; _talos_queue_end wait approvals-stale ;;
@@ -4976,7 +4976,7 @@ _talos_gate_merge() {
 
   # 2. Approval SHAs: strip the stale labels, say so on the PR, name the roles.
   # Judged against the bound head from step 0, never a fresh read (#1539).
-  _talos_cap _vcs check-approval-sha "$_pr" --stale-list --head "$_qhead"
+  _talos_cap _vcs check-approval-sha "$_pr" --stale-list --head "$_qhead" --active-only
   if [ "$_RC" -ne 0 ]; then
     while IFS= read -r _line; do
       case "$_line" in
@@ -8591,6 +8591,7 @@ _talos_next() {
   _a="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" next "$_CFG_CACHE_DIR/state.json" \
           --vcs "$SCRIPT_DIR/pipeline-vcs.sh" --budget "$SCRIPT_DIR/pipeline-budget.sh" \
           --issue "$_issue" --label-filter "$(cfg issues.label_filter)" \
+          --base-branch "$(cfg base_branch)" \
           --skip-labels "${_skip//$'\n'/,}" --max-parallel "$(cfg issues.max_parallel)" \
           --pm-skip "$(cfg roles.pm_skip_when_spec_present)" \
           --risk-areas "$(cfg pipeline.risk_areas)" \

@@ -203,6 +203,9 @@ cfg '{"pipeline":{"stages":["developer","docs"]},"roles":{"docs":false}}'
 assert_eq $'stages=developer,docs\nenabled=-' "$(flow_out)" "disabled and omitted roles leave an explicit empty set"
 assert_eq "ready" "$(next_stage '' 'qa' true qa-local)" "omitted QA cannot return through the local draft gate"
 assert_eq "merge" "$(FIX_ON_FIRST=1 next_stage '' 'qa')" "omitted QA cannot return through the QA-last walk"
+: > "$STUB_LOG"
+assert_eq "merge" "$(next_stage 'qa:pass,docs:done' '')" "old labels cannot reactivate omitted or disabled approvals"
+assert_eq "" "$(cat "$STUB_LOG")" "inactive approvals require no marker reads"
 
 # ── a labels condition is honoured on every provider ────────────────────────
 # required-roles must skip the same stage `next` skips whatever the provider:
@@ -324,6 +327,23 @@ assert_eq 3 "$?" "an issue stage probe honors the PM toggle"
 ISSUE_LABELS='["pipeline:confirmed"]' python3 -I "$NEXT" issue-side "$SANDBOX/issues.json" \
   --issue 3 --vcs "$SANDBOX/issue-vcs.sh" > "$SANDBOX/issue.out"
 assert_eq "action=dispatch stage=developer issue=3" "$(cat "$SANDBOX/issue.out")" "issue routing honors the same PM toggle"
+# For an epic with no existing spec, the first enabled role owns the next step.
+for mask in {0..15}; do
+  switches="" expected=developer bit=1
+  for role in validator planner pm designer; do
+    enabled=false
+    if ((mask & bit)); then
+      enabled=true
+      [ "$expected" != developer ] || expected="$role"
+    fi
+    switches="${switches:+$switches,}\"$role\":$enabled"
+    bit=$((bit * 2))
+  done
+  cfg "{\"roles\":{$switches}}"
+  ISSUE_LABELS='["pipeline:ready","epic"]' python3 -I "$NEXT" issue-side "$SANDBOX/issues.json" \
+    --issue 3 --vcs "$SANDBOX/issue-vcs.sh" --pm-skip false > "$SANDBOX/issue.out"
+  assert_eq "action=dispatch stage=$expected issue=3" "$(cat "$SANDBOX/issue.out")" "ready epic: $switches"
+done
 
 # ── AC4: an invalid declaration stops with one reason line ─────────────────
 bad() {  # <json> <expected flow-invalid line>

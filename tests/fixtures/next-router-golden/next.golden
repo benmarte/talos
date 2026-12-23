@@ -548,11 +548,9 @@ call: list-prs
 call: list-issues 
 call: list-needs-owner --json
 call: pr-head 10
-call: check-approval-sha 10 --stale-list
 call: pr-head 11
 call: pr-head 13
 call: pr-head 16
-call: check-approval-sha 16 --stale-list
 ## collect-capped
 rc=0
 out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": ["list-prs", "list-issues"], "priority": {"8": 0, "6": 1, "20": 2}}
@@ -1067,62 +1065,32 @@ call: list-prs
 call: list-issues 
 call: list-needs-owner --json
 call: pr-head 100
-call: check-approval-sha 100 --stale-list
 call: pr-head 101
-call: check-approval-sha 101 --stale-list
 call: pr-head 102
-call: check-approval-sha 102 --stale-list
 call: pr-head 103
-call: check-approval-sha 103 --stale-list
 call: pr-head 104
-call: check-approval-sha 104 --stale-list
 call: pr-head 105
-call: check-approval-sha 105 --stale-list
 call: pr-head 106
-call: check-approval-sha 106 --stale-list
 call: pr-head 107
-call: check-approval-sha 107 --stale-list
 call: pr-head 108
-call: check-approval-sha 108 --stale-list
 call: pr-head 109
-call: check-approval-sha 109 --stale-list
 call: pr-head 110
-call: check-approval-sha 110 --stale-list
 call: pr-head 111
-call: check-approval-sha 111 --stale-list
 call: pr-head 112
-call: check-approval-sha 112 --stale-list
 call: pr-head 113
-call: check-approval-sha 113 --stale-list
 call: pr-head 114
-call: check-approval-sha 114 --stale-list
 call: pr-head 115
-call: check-approval-sha 115 --stale-list
 call: pr-head 116
-call: check-approval-sha 116 --stale-list
 call: pr-head 117
-call: check-approval-sha 117 --stale-list
 call: pr-head 118
-call: check-approval-sha 118 --stale-list
 call: pr-head 119
-call: check-approval-sha 119 --stale-list
 call: pr-head 120
-call: check-approval-sha 120 --stale-list
 call: pr-head 121
-call: check-approval-sha 121 --stale-list
 call: pr-head 122
-call: check-approval-sha 122 --stale-list
 call: pr-head 123
-call: check-approval-sha 123 --stale-list
 call: pr-head 124
-call: check-approval-sha 124 --stale-list
 call: pr-head 125
-call: check-approval-sha 125 --stale-list
 call: pr-head 126
-call: check-approval-sha 126 --stale-list
 call: pr-head 127
-call: check-approval-sha 127 --stale-list
 call: pr-head 128
-call: check-approval-sha 128 --stale-list
 call: pr-head 129
-call: check-approval-sha 129 --stale-list

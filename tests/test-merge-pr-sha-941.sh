@@ -195,9 +195,9 @@ assert_eq "1" "$(journal | grep -c "^vcs merge-pr 12 --sha $HEAD_A\$")" \
 assert_eq "0" "$(journal | grep -c "merge-pr 12 --sha $HEAD_B")" "AC10 never the head pushed during the gate"
 # AC4 (#1539): the run hands the gate the head it read, so the gate's approval-SHA
 # check judges that same head -- the head pushed during the gate is never judged.
-assert_eq "1" "$(journal | grep -c "^vcs check-approval-sha 12 --stale-list --head $HEAD_A\$")" \
+assert_eq "1" "$(journal | grep -c "^vcs check-approval-sha 12 --stale-list --head $HEAD_A --active-only\$")" \
   "AC4 (#1539) the run merge arm passes its pre-gate head to the gate: step 2 judges --head <that head>"
-assert_eq "0" "$(journal | grep -c "^vcs check-approval-sha 12 --stale-list --head $HEAD_B\$")" \
+assert_eq "0" "$(journal | grep -c "^vcs check-approval-sha 12 --stale-list --head $HEAD_B --active-only\$")" \
   "AC4 (#1539) the head pushed during the gate is never what step 2 judged"
 first_head="$(journal | grep -n '^vcs pr-head 12$' | head -n 1 | cut -d: -f1)"
 first_gate="$(journal | grep -n '^vcs view-pr 12$' | head -n 1 | cut -d: -f1)"
