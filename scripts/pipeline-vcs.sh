@@ -9867,27 +9867,24 @@ print((d.get('sha') or (d.get('diff_refs') or {}).get('head_sha') or '').lower()
       _vcs_shared_list_needs_owner _gl_no_items _gl_no_label_remove _gl_current_user "$@"
       ;;
     pr-mergeable)
-      # pr-mergeable <n> (#214) — best-effort: `glab mr view --output json`
-      # exposes GitLab's own merge_status field (can_be_merged /
-      # cannot_be_merged / unchecked / checking / ...). Only the two
-      # conclusive values are trusted; anything else (including a fetch
-      # failure) is reported as UNKNOWN with a stderr note, same contract as
-      # the GitHub providers but without their lazy-computation retry loop
-      # (GitLab does not need one for this field).
-      local n="$1"
+      # glab mr view drops merge_status. For drafts the remaining detailed
+      # status only describes readiness, not whether the branches conflict.
+      local n="$1" _pm_json _pm_status _pm_path
+      _vcs_require_pr_id "$VERB" "$n"
+      _pm_path="projects/$(_gl_api_project)/merge_requests/$n"
       if [ "$DRY_RUN" = "true" ]; then
-        echo "[dry-run] glab mr view $n --output json $RARG  # .merge_status"
+        echo "[dry-run] glab api $_pm_path  # .merge_status"
         return 0
       fi
-      local _pm_json _pm_status
-      _pm_json="$(glab mr view "$n" --output json $RARG 2>/dev/null)"
+      _pm_json="$(glab api "$_pm_path" 2>/dev/null)" || _pm_json=""
       _pm_status="$(printf '%s' "$_pm_json" | python3 -I -c "
 import json, sys
 try:
     d = json.load(sys.stdin)
 except Exception:
     d = {}
-print(d.get('merge_status') or d.get('detailed_merge_status') or '')
+print('conflict' if d.get('has_conflicts') is True or d.get('detailed_merge_status') == 'conflict'
+      else d.get('merge_status') or d.get('detailed_merge_status') or '')
 " 2>/dev/null)"
       case "$_pm_status" in
         can_be_merged|mergeable)     echo MERGEABLE;   exit 0 ;;

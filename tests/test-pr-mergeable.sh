@@ -115,6 +115,18 @@ assert_eq "" "$log" "github-api: pr-mergeable --dry-run makes no curl call"
 unset GITHUB_TOKEN
 rm -f talos.pipeline.json
 
+printf '%s\n' '{"vcs":{"provider":"gitlab","repo":"acme/widget"}}' > talos.pipeline.json
+export STUB_GITLAB_MR_API='{"merge_status":"can_be_merged","detailed_merge_status":"draft_status","has_conflicts":false}'
+out="$(bash "$VCS" pr-mergeable 42)"
+assert_eq "0:MERGEABLE" "$?:$out" "GitLab draft with confirmed mergeability can enter QA"
+export STUB_GITLAB_MR_API='{"merge_status":"can_be_merged","detailed_merge_status":"draft_status","has_conflicts":true}'
+out="$(bash "$VCS" pr-mergeable 42)"
+assert_eq "1:CONFLICTING" "$?:$out" "GitLab conflict evidence takes precedence"
+export STUB_GITLAB_MR_API='{"detailed_merge_status":"draft_status","has_conflicts":false}'
+out="$(bash "$VCS" pr-mergeable 42 2>/dev/null)"
+assert_eq "2:UNKNOWN" "$?:$out" "draft status alone cannot prove mergeability"
+unset STUB_GITLAB_MR_API
+
 # ── file mode ──────────────────────────────────────────────────────────────────
 cat > talos.pipeline.json <<'EOF'
 {"vcs": {"provider": "file"}}
