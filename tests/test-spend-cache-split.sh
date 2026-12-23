@@ -157,7 +157,17 @@ SIDECAR="$SANDBOX/sidecar-runner.sh"
 printf '#!/bin/sh\ncat >/dev/null\nprintf "%%s" "${SC_BODY:-}" > "$TALOS_USAGE_FILE"\necho custom-ok\nexit "${SC_EXIT:-0}"\n' > "$SIDECAR"
 set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"sh $SIDECAR\"}}"
 SC_BODY='{"tokens": 1234, "tool_uses": 7}' stage
-assert_eq "talos:usage runner=custom tokens=1234 input=null output=null cache_write=null cache_read=null" "$(usage_marker custom)" "AC3 custom sidecar: tokens, and null for the four it cannot report"
+assert_eq "talos:usage runner=custom tokens=1234 input=null output=null cache_write=null cache_read=null" "$(usage_marker custom)" "AC3 legacy custom sidecar: tokens, and null for the four it did not report"
+SC_BODY='{"tokens":1234,"cache_read_tokens":99,"input_tokens":5}' stage
+assert_eq "5 <absent> <absent> 99" "$(ev_split stage_complete)" "AC3 partial custom split: only supplied fields are recorded"
+SC_BODY='{"tokens":1234,"input_tokens":true,"output_tokens":-1,"cache_write_tokens":1.5,"cache_read_tokens":"99"}' stage
+assert_eq "1234 <absent> <absent> <absent> <absent>" "$(ev_field stage_complete tokens) $(ev_split stage_complete)" "AC3 malformed custom split: invalid counts cannot change the total"
+SC_BODY='{"tokens":7,"input_tokens":2,"output_tokens":5,"cache_write_tokens":0,"cache_read_tokens":1000000000000000}' stage
+assert_eq "2 5 0 <absent>" "$(ev_split stage_complete)" "AC3 an oversized cache read drops only that count"
+SC_BODY='{"tokens":7,"input_tokens":2,"output_tokens":3,"cache_write_tokens":1,"cache_read_tokens":80}' stage
+assert_eq "7 <absent> <absent> <absent> 80" "$(ev_field stage_complete tokens) $(ev_split stage_complete)" "AC3 conflicting complete breakdown: keep the total and independent cache reads"
+SC_BODY='{"tokens":7,"input_tokens":5,"output_tokens":3}' stage
+assert_eq "7 <absent> <absent> <absent> <absent>" "$(ev_field stage_complete tokens) $(ev_split stage_complete)" "AC3 partial breakdown cannot exceed the total"
 reset
 export STUB_CLAUDE_JSON_FILE="$GEN/no-cache-read.json"
 stage
@@ -180,12 +190,16 @@ assert_eq "5 0 30 700" "$(ev_split stage_attempt)" "AC4 claude->codex: the stage
 assert_eq "<absent> <absent> <absent> <absent>" "$(ev_split stage_complete)" "AC4 claude->codex: nothing carries over into the final stage_complete"
 assert_eq "talos:usage runner=codex tokens=null input=null output=null cache_write=null cache_read=null" "$(usage_marker codex)" "AC4 claude->codex: the next attempt's marker starts from null"
 reset
-DOWN="$SANDBOX/provider-down.sh"
-printf '#!/bin/sh\ncat >/dev/null\nprintf "%%s" '"'"'{"tokens": 321}'"'"' > "$TALOS_USAGE_FILE"\nexit 75\n' > "$DOWN"
-set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"sh $DOWN\", \"fallback\": [\"claude\"]}}"
+set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"sh $SIDECAR\", \"effort\": \"high\", \"fallback\": [\"codex\"]}}"
+SC_BODY='{"tokens":321,"input_tokens":300,"output_tokens":20,"cache_write_tokens":1,"cache_read_tokens":900}' SC_EXIT=75 stage
+assert_eq "321 300 20 1 900" "$(ev_field stage_attempt tokens) $(ev_split stage_attempt)" "AC4 custom->codex: the failed sidecar attempt keeps its split"
+assert_eq '"high" null' "$(ev_field stage_attempt effort) $(ev_field stage_complete effort)" "AC4 only the custom attempt records the configured effort"
+assert_eq "<absent> <absent> <absent> <absent>" "$(ev_split stage_complete)" "AC4 custom->codex: the retry inherits no split"
+reset
+set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"sh $SIDECAR\", \"fallback\": [\"claude\"]}}"
 export STUB_CLAUDE_JSON_FILE="$FIX/claude-subagent.json" STUB_CLAUDE_TEXT_FILE="$FIX/claude-ok.txt"
-stage
-assert_eq "321 <absent> <absent> <absent> <absent>" "$(ev_field stage_attempt tokens) $(ev_split stage_attempt)" "AC4 custom->claude: the sidecar attempt has its tokens and none of the four keys"
+SC_BODY='{"output_tokens":20,"cache_read_tokens":900}' SC_EXIT=75 stage
+assert_eq "null <absent> 20 <absent> 900" "$(ev_field stage_attempt tokens) $(ev_split stage_attempt)" "AC4 custom->claude: partial usage survives a retry without inventing a total"
 assert_eq "52 310 2800 14900" "$(ev_split stage_complete)" "AC4 custom->claude: the stage_complete carries the final attempt's four fields"
 
 # ═══ AC5: post_stage flags ══════════════════════════════════════════════════
@@ -221,6 +235,13 @@ split = lambda r: [r.get(k, "<absent>") for k in ("input_tokens", "output_tokens
 old = lambda r: [r[k] for k in ("events", "tokens", "tool_uses", "duration_s", "unrecorded", "restamp")]
 print(json.dumps(eval(sys.argv[1])))' "$1"
 }
+reset
+set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"sh $SIDECAR\", \"effort\": \"low\", \"roles\": {\"developer\": {\"effort\": \"high\"}}}}"
+SC_BODY='{"tokens":321,"tool_uses":7,"model":"gpt-5","input_tokens":301,"output_tokens":20,"cache_write_tokens":0,"cache_read_tokens":900}' stage
+assert_eq "301 20 0 900" "$(ev_split stage_complete)" "AC6 custom sidecar: a reported zero is recorded"
+assert_eq '"gpt-5" "high"' "$(ev_field stage_complete model) $(ev_field stage_complete effort)" "AC6 custom sidecar: reported model and role effort"
+assert_eq "talos:usage runner=custom tokens=321 input=301 output=20 cache_write=0 cache_read=900" "$(usage_marker custom)" "AC6 custom sidecar: marker separates cache reads from tokens"
+assert_eq "[321, 7, 301, 20, 0, 900, 0]" "$(cost_json '[d["total"]["tokens"], d["total"]["tool_uses"]] + split(d["total"])')" "AC6 custom sidecar: cost --json reports the split without charging cache reads"
 mixed
 printf '{"event":"budget-blocked","role":"orchestrator","issue":7,"pr":null,"verdict":"BLOCKED","tokens":null,"tool_uses":null,"duration_s":null,"ts":"2026-10-03T00:00:00Z"}\n' >> "$LOG"
 ROW_KEYS='["issue", "role", "events", "tokens", "tool_uses", "duration_s", "unrecorded", "restamp", "input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens", "cache_unrecorded"]'
@@ -443,8 +464,8 @@ set_cfg '{"agents": {"runner": "codex"}}'
 stage qa
 assert_eq "null <absent> <absent> <absent> <absent>" "$(ev_field stage_complete tokens) $(ev_split stage_complete)" "AC14 a codex attempt: none of the four keys"
 set_cfg "{\"agents\": {\"runner\": \"custom\", \"runner_cmd\": \"sh $SIDECAR\"}}"
-SC_BODY='{"tokens": 1234, "tool_uses": 7, "cache_read_tokens": 99, "input_tokens": 5}' stage developer
-assert_eq "1234 <absent> <absent> <absent> <absent>" "$(ev_field stage_complete tokens) $(ev_split stage_complete)" "AC14 a custom runner's sidecar: tokens, none of the four keys (no new sidecar keys)"
+SC_BODY='{"tokens": 1234, "tool_uses": 7}' stage developer
+assert_eq "1234 <absent> <absent> <absent> <absent>" "$(ev_field stage_complete tokens) $(ev_split stage_complete)" "AC14 legacy custom sidecar: no split inferred from tokens"
 rm -f "$SANDBOX/talos.pipeline.json"
 # the call talos.sh done makes for a native subagent total
 bash "$HOOKS" post_stage reviewer reviewer 7 --pr 9 --verdict APPROVED --tokens 4000 --tool-uses 3 --duration-s 9 --model sonnet 2>/dev/null

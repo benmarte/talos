@@ -159,8 +159,8 @@
 #                       limits.tokens_per_issue budget. Every attempt of every
 #                       runner prints on stderr
 #                         talos:usage runner=<r> tokens=<N|null> input=<N|null> output=<N|null> cache_write=<N|null> cache_read=<N|null>
-#                       (null = not reported: codex, gemini, antigravity, pi and
-#                       the custom sidecar have no split).
+#                       (null = not reported: codex, gemini, antigravity and
+#                       pi have no split; custom runners may supply one).
 #   agents.claude_api_credits  (#616) bool, default false. A built-in claude stage
 #                       starts on the plan's monthly API credits: the key is
 #                       CLAUDE_API_CREDITS_KEY in ${TALOS_HOME:-~/.talos}/.env
@@ -299,12 +299,13 @@
 # TALOS_WORKTREE_PATH is the $PWD at the time pipeline-agent.sh was invoked.
 # TALOS_USAGE_FILE (#420) is the path of the usage sidecar for THIS attempt, in a
 # fresh mktemp -d directory that is removed when the attempt ends. A runner_cmd
-# may write ONE JSON object there: {"tokens": N, "tool_uses": N, "model": "..."},
-# every key optional. tokens/tool_uses must be integers 0..999999999999999 (no
-# booleans, floats, strings or negatives); model must match [A-Za-z0-9._:-]{1,100}.
-# Each field that is absent or invalid reads as null (never 0); a missing, empty
-# or unparseable file records no usage. Local models count: tokens are never
-# gated on a price.
+# may write ONE JSON object there with optional tokens, tool_uses, model,
+# input_tokens, output_tokens, cache_write_tokens and cache_read_tokens.
+# Counts must be integers 0..999999999999999 (no booleans, floats, strings or
+# negatives); model must match [A-Za-z0-9._:-]{1,100}. Missing or invalid counts
+# stay unknown, never 0. The explicit tokens total wins over a conflicting
+# input + output + cache write breakdown; cache reads are independent. A missing,
+# empty or unparseable file records no usage. Local models count regardless of price.
 # TALOS_EFFORT is the role's resolved agents.effort (#271, see the config-keys
 # block above) — empty string when neither agents.roles.<role>.effort nor
 # agents.effort is set. A runner_cmd maps it to its own CLI's effort/reasoning
@@ -1819,7 +1820,7 @@ _attempt_settings() {
 # ── Usage capture (#420) ──────────────────────────────────────────────────────
 # One attempt = one _run_runner call. Its usage lands in _AT_TOKENS / _AT_TOOLS /
 # _AT_MODEL (empty = unknown: the event then carries null, never 0, and no
-# --tokens flag is passed) and, for claude, in the #604 split _AT_IN / _AT_OUT /
+# --tokens flag is passed) and in the #604 split _AT_IN / _AT_OUT /
 # _AT_CW / _AT_CR (empty = that event key is left out). Sources, per runner:
 #   claude   `--output-format json` (agents.capture_usage): one result object; the
 #            message text is its `result`, printed as text mode would print it.
@@ -1833,7 +1834,7 @@ _attempt_settings() {
 #            on its own, so a figure that is missing or not a count in any model
 #            leaves out that one field and nothing else. tokens never includes
 #            the cache reads; they are only ever their own number.
-#   custom   the TALOS_USAGE_FILE sidecar (see the header): tokens, no split.
+#   custom   the TALOS_USAGE_FILE sidecar (see the header), including any split.
 #   other    nothing: no flag is added and tokens stay null (codex, gemini,
 #            antigravity and pi have no committed, verified capture).
 # Each attempt gets a fresh mktemp -d (_UDIR), removed when the attempt ends and
@@ -1873,7 +1874,7 @@ _usage_capture_wanted() {
   return 0
 }
 # _usage_py <claude|sidecar> <input-file> <kv-out-file>: the one parser. Writes
-# `tokens=` / `tool_uses=` / `model=` lines (and, for `claude`, the #604 split:
+# `tokens=` / `tool_uses=` / `model=` lines (and the #604 split:
 # `input_tokens=` / `output_tokens=` / `cache_write_tokens=` /
 # `cache_read_tokens=`) for the fields that validate to
 # <kv-out-file>; for `claude` it also prints the message text on stdout. Exit 1
@@ -1981,7 +1982,17 @@ except Exception:
 if mode == "sidecar":
     if not isinstance(obj, dict):
         sys.exit(1)
-    write_kv(count(obj.get("tokens")), count(obj.get("tool_uses")), obj.get("model"))
+    tokens = count(obj.get("tokens"))
+    split = {key: count(obj.get(key)) for key, _, _ in SPLIT}
+    if tokens is not None:
+        # A partial breakdown can account for less, but never more, than tokens.
+        billable = ("input_tokens", "output_tokens", "cache_write_tokens")
+        known = [split[k] for k in billable if split[k] is not None]
+        subtotal = sum(known)
+        if subtotal > tokens or (len(known) == len(billable) and subtotal != tokens):
+            for k in billable:
+                del split[k]
+    write_kv(tokens, count(obj.get("tool_uses")), obj.get("model"), split.items())
     sys.exit(0)
 
 if isinstance(obj, list):
@@ -2108,7 +2119,8 @@ _usage_args() {
 _attempt_flush() {
   local _arg _args=()
   [ -n "$_AT_RUNNER" ] || return 0
-  [ -n "$_AT_TOKENS" ] || [ "${TALOS_BUDGET_STRICT:-}" = 1 ] \
+  [ -n "$_AT_TOKENS" ] || { [ "$_AT_RUNNER" = custom ] && [ -n "$_AT_IN$_AT_OUT$_AT_CW$_AT_CR" ]; } \
+    || [ "${TALOS_BUDGET_STRICT:-}" = 1 ] \
     || { [ -n "${PIPELINE_RUN_ID:-}" ] && [ -n "${TALOS_DISPATCH_ID:-}" ]; } || return 0
   [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ] || return 0
   while IFS= read -r _arg; do
@@ -2628,6 +2640,8 @@ case "$RUNNER" in
       echo "pipeline-agent: agents.runner=custom requires agents.runner_cmd (role=$ROLE)" >&2
       exit 1
     fi
+    # Record the effort supplied to this command before a fallback changes it.
+    _AT_EFFORT="$TALOS_EFFORT"
     # #420: the usage sidecar (see the header). A fresh directory per attempt;
     # an inherited TALOS_USAGE_FILE never reaches the runner.
     unset TALOS_USAGE_FILE

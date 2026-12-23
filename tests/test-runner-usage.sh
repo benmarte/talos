@@ -366,9 +366,11 @@ case "$SIDE" in /*/usage.json) pass "sidecar: TALOS_USAGE_FILE is an absolute pa
 [ -e "$(dirname "$SIDE")" ] && fail "sidecar: its directory is removed after the stage" "$SIDE" || pass "sidecar: its directory is removed after the stage"
 # ...also when the runner fails
 reset; set_custom
-SC_BODY='{"tokens": 6}' SC_EXIT=9 stage
+SC_BODY='{"tokens":6,"input_tokens":2,"output_tokens":3,"cache_write_tokens":1,"cache_read_tokens":42}' SC_EXIT=9 stage
 assert_eq "9" "$RC" "sidecar (failing runner): exit code is the runner's"
 assert_eq "6" "$(event_field stage_complete tokens)" "sidecar (failing runner): usage still recorded"
+assert_eq '"FAIL" 42' "$(event_field stage_complete verdict) $(event_field stage_complete cache_read_tokens)" "sidecar (failing runner): cache reads remain on the failed stage"
+assert_contains "$(errtxt)" "talos:usage runner=custom tokens=6 input=2 output=3 cache_write=1 cache_read=42" "sidecar (failing runner): marker retains the split"
 SIDE="$(cat "$SC_PATHFILE")"
 [ -e "$(dirname "$SIDE")" ] && fail "sidecar (failing runner): its directory is removed" "$SIDE" || pass "sidecar (failing runner): its directory is removed"
 # an inherited TALOS_USAGE_FILE never reaches the runner

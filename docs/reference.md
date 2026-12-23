@@ -1500,7 +1500,7 @@ A stage whose final message starts with `BLOCKED: <reason>` is a blocked outcome
 
 ### Token usage on adapter runs
 
-Each attempt reports `tokens` (input + output + cache-creation, no cache reads; else `null`, never `0`) to the stage event, so `pipeline-events.sh cost` and `limits.tokens_per_issue` count it. The claude runner also reports the split: `input_tokens` (fresh, uncached), `output_tokens`, `cache_write_tokens` and `cache_read_tokens`, each summed over every model of the run and left out when the runner output has no valid figure for it. Cache reads are only ever that fourth number: `tokens` and the budget leave them out. Every attempt of every runner prints one line on stderr (`null` = not reported):
+Each attempt reports `tokens` (input + output + cache creation, no cache reads; `null` when unknown) to the stage event, so `pipeline-events.sh cost` and `limits.tokens_per_issue` count it. Claude and custom runners can also report `input_tokens` (fresh, uncached), `output_tokens`, `cache_write_tokens` and `cache_read_tokens`. Cache reads are only ever that fourth number: `tokens` and the budget leave them out. Every attempt prints one line on stderr (`null` = not reported):
 
 ```
 talos:usage runner=<r> tokens=<N|null> input=<N|null> output=<N|null> cache_write=<N|null> cache_read=<N|null>
@@ -1509,10 +1509,22 @@ talos:usage runner=<r> tokens=<N|null> input=<N|null> output=<N|null> cache_writ
 In a driver dispatch, each failed launch before failover becomes a `stage_attempt`, even if its usage is unknown. `attempt_index` starts at 1. A runner skipped before launch consumes no index. `stage_complete` carries the final launch's usage and the duration of the whole dispatch. Replay reports `total_usage` across all launches and flags missing slots. It never assigns old, unindexed retries by proximity.
 
 - `claude`: `--output-format json` is added after `runner_args`; `modelUsage` is summed over all models, else top-level `usage`.
-- `custom`: a JSON sidecar at `$TALOS_USAGE_FILE`, every key optional: `{"tokens": 1234, "tool_uses": 7, "model": "qwen2.5-coder"}`.
+- `custom`: a JSON sidecar at `$TALOS_USAGE_FILE`, every key optional: `{"tokens":1234,"input_tokens":1000,"output_tokens":234,"cache_write_tokens":0,"cache_read_tokens":500,"tool_uses":7,"model":"qwen2.5-coder"}`. Report the total explicitly. Talos omits components that contradict the total; cache reads remain independent.
 - `codex`, `gemini`, `antigravity`, `pi`: `null`.
 
 `agents.capture_usage: false`, or `--output-format` in `runner_args`, leaves the claude call untouched.
+
+For an OpenAI Codex subscription through `omp`, set these keys in your **user-level** profile (with `omp` signed in and Talos installed globally):
+
+```json
+{
+  "runner": "custom",
+  "model": "openai-codex/gpt-6.3-astra",
+  "runner_cmd": "exec python3 -I \"${TALOS_HOME:-$HOME/.talos}/scripts/talos-omp.py\""
+}
+```
+
+The adapter requires an `openai-codex/` model, removes API-key overrides and uses the role's effort (default `medium`). It counts completed assistant messages and tool starts in the `omp` JSON stream, not repeated turn summaries. Only the final answer becomes the verdict. A turn without usage leaves the affected totals unrecorded. The numbers cover what `omp` reports, not separate processes or a billing statement. A plain `omp -p` command without a sidecar cannot supply these numbers.
 
 ### Prompt cache lifetime
 
@@ -3069,9 +3081,9 @@ Scores: <stage_profile> avg=<0.xx> n=<k>
 
 ### Spend
 
-Talos records tokens, never a price. Sources: on the native path the orchestrator passes the completion notification's usage to `talos.sh done --tokens --tool-uses --duration-s [--model]`; on the adapter path `pipeline-agent.sh` records the claude runner's usage (`agents.capture_usage`, default true; input + output + cache creation, cache reads excluded) and a `custom` runner's sidecar file `$TALOS_USAGE_FILE` (`{"tokens":N,"tool_uses":N,"model":"..."}`, every key optional). Other runners report nothing. A missing figure is `unrecorded`, shown as such and never as 0; totals read `(+K unrecorded)`.
+Talos records tokens, never a price. On the native path the orchestrator passes the completion notification's usage to `talos.sh done --tokens --tool-uses --duration-s [--model]`. For adapter runs see [Token usage on adapter runs](#token-usage-on-adapter-runs). A missing figure is `unrecorded`, shown as such and never as 0; totals read `(+K unrecorded)`.
 
-`tokens` (and so every total and the budget) is fresh input + output + cache write. Cache reads are not in it: they are their own number, next to the total, on every surface below. Only the claude adapter runner records the split; codex, gemini, antigravity, pi, a sidecar and a native subagent total (`talos.sh done --tokens`) show the cache figures as `unrecorded`.
+`tokens` (and so every total and the budget) is fresh input + output + cache write. Cache reads appear separately next to the total. Native subagent totals (`talos.sh done --tokens`) and runners without a split show the cache figures as `unrecorded`.
 
 ```bash
 bash scripts/pipeline-events.sh cost [--issue N] [--pr M] [--json]   # per issue and role
