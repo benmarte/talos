@@ -293,23 +293,29 @@ import filecmp
 import os
 import sys
 
-def entries(root):
+def entries(root, prefix=""):
     with os.scandir(root) as paths:
-        return {p.name: p for p in paths
-                if not (p.name == "__pycache__" and p.is_dir(follow_symlinks=False))
-                and not ((p.name.endswith(".pyc") or p.name == ".vcs-hypothetical-catchall.sh.tmp")
-                         and p.is_file(follow_symlinks=False))}
+        for p in paths:
+            name = prefix + p.name
+            if p.is_dir(follow_symlinks=False):
+                # Cache directories can be absent, but their sources still count.
+                if p.name != "__pycache__":
+                    yield name, None
+                yield from entries(p.path, name + "/")
+            elif not (p.is_file(follow_symlinks=False) and
+                      (p.name.endswith(".pyc") or p.name == ".vcs-hypothetical-catchall.sh.tmp")):
+                yield name, p.path
 
 def compare(left, right):
-    source, installed = entries(left), entries(right)
+    source, installed = dict(entries(left)), dict(entries(right))
     for name in sorted(source.keys() | installed.keys()):
         if name not in installed or name not in source:
             sys.exit(f"Only in {left if name in source else right}: {name}")
         a, b = source[name], installed[name]
-        if a.is_dir(follow_symlinks=False) and b.is_dir(follow_symlinks=False):
-            compare(a.path, b.path)
-        elif not filecmp.cmp(a.path, b.path, shallow=False):
-            sys.exit(f"Files differ: {a.path} and {b.path}")
+        if a is None and b is None:
+            continue
+        if a is None or b is None or not filecmp.cmp(a, b, shallow=False):
+            sys.exit(f"Files differ: {left}/{name} and {right}/{name}")
 
 try:
     compare(*sys.argv[1:])
@@ -377,8 +383,8 @@ echo 'TALOS_COMMANDS+=(newcmd)' >> "$T10_SRC/scripts/pipeline-contract.sh"
 printf '#!/usr/bin/env bash\necho new\n' > "$T10_SRC/scripts/pipeline-newthing.sh"
 chmod +x "$T10_SRC/scripts/pipeline-newthing.sh"
 # Start clean regardless of which Python tests ran before this one.
-find "${T10_SRC:?}/scripts" -type d -name __pycache__ -prune -exec rm -rf {} + || exit 1
 find "${T10_SRC:?}/scripts" -type f -name '*.pyc' -delete || exit 1
+find "${T10_SRC:?}/scripts" -depth -type d -name __pycache__ -empty -delete || exit 1
 
 T10_HOME="$SANDBOX/t10-home"
 T10_CLAUDE="$SANDBOX/t10-claude"
