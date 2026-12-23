@@ -4,6 +4,7 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - feat(throughput): measure completed engineering per hour from recorded handoffs (`talos_throughput.py report`).
+- fix(queue): under `merge.queue_lock: remote`, a PR queued during a pass is no longer stranded: the holder releases the lock between passes, takes it again and drains the queue (#1732).
 - fix(run): a docs re-stamp that stamps the PR head but gives no verdict word counts as passed instead of stopping the run `verdict-unreadable`.
 - fix(qa-run): recognise pytest's `FAILED` lines, so a frozen run in which only older pytest cases fail passes and names them.
 - fix(pipeline): ignore Python bytecode when checking global installs, keep stage instructions under 8,000 bytes, stop on blocked PM design reviews and record the current pm, qa and designer profile hashes.
