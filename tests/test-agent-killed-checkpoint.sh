@@ -86,6 +86,23 @@ assert_eq "edited" "$(tail -n 1 "$SANDBOX/seen")" "AC10 the next stage starts wi
 assert_eq "fix/issue-50-x" "$(git symbolic-ref -q --short HEAD)" "AC10 and on the issue branch"
 assert_contains "$(cat "$RUNNER_LOG")" "is back in this checkout" "AC10 and its prompt says so"
 
+# ── AC10: restored work is marked while it is in the checkout ────────────────
+# A failover checkpoint never commits or pushes it, in the dispatch that restored
+# it or a later one (TALOS_RUN_SAVES=1: a run's environment retry).
+printf '{"agents": {"fallback": ["pi"]}}\n' > "$SANDBOX/fallback.json"
+for saves in "" 1; do
+  co="$SANDBOX/mark$saves"
+  new_checkout "$co" 55
+  cd "$co" || exit 1
+  run_stage 55 developer 'kill -TERM $$'
+  before="$(git rev-parse HEAD)"
+  [ -z "$saves" ] || bash "$TALOS_ROOT/scripts/pipeline-worktree.sh" restore 55 developer >/dev/null 2>&1
+  env PIPELINE_CONFIG="$SANDBOX/fallback.json" STUB_CLAUDE_EXIT=75 STUB_PI_EXIT=75 TALOS_RUN_SAVES="$saves" \
+    TALOS_ISSUE=55 bash "$AGENT" developer "the task" >/dev/null 2>"$ERR"
+  assert_eq "$before $before M src.txt" "$(git -C "$co.origin.git" rev-parse refs/heads/fix/issue-55-x) $(git rev-parse HEAD) $(dirty | tr -s ' ' | sed 's/^ //')" \
+    "AC10 restored work (run=${saves:-no}) is neither committed nor pushed by a failover" "$(cat "$ERR")"
+done
+
 # ── AC10: a checkout the save does not cover keeps a checkpoint, not pushed ──
 for saves in "" 1; do
   co="$SANDBOX/nested$saves"
@@ -118,6 +135,18 @@ assert_not_contains "$(cat "$GH_LOG")" "comments payload=" "AC13 no marker is po
 git push -q origin HEAD
 assert_not_contains "$(stamp)" "docs refused" "AC13 pushed: the stamp goes through"
 assert_contains "$(cat "$GH_LOG")" "comments payload=" "AC13 and its marker is posted"
+# A page never committed, and an edit outside *.md and docs/.
+mkdir -p docs; printf 'page\n' > docs/new-page.md
+assert_contains "$(stamp)" "docs refused" "AC13 a new page that was never committed: no stamp"
+assert_not_contains "$(TALOS_DOCS_SKIP=1 stamp)" "docs refused" "AC13 the gate's skip stamp answers for no stage's untracked files"
+bash -c '. "$1/scripts/pipeline-paths.sh" && _talos_write_baseline 70' _ "$TALOS_ROOT"
+assert_not_contains "$(stamp)" "docs refused" "AC13 a file that predates the stage does not count"
+printf 'edited\n' >> src.txt
+assert_contains "$(stamp)" "docs refused" "AC13 any uncommitted tracked change in the docs checkout: no stamp"
+git checkout -q src.txt; rm -r docs
+mkdir -p "$SANDBOX/norepo"; cd "$SANDBOX/norepo" || exit 1
+assert_contains "$(GIT_CEILING_DIRECTORIES="$SANDBOX" stamp)" "docs refused" "AC13 a checkout git cannot read: no stamp"
+cd "$co" || exit 1
 
 # ── the run fixture ──────────────────────────────────────────────────────────
 cd "$SANDBOX" || exit 1
@@ -135,6 +164,9 @@ case "${1:-}" in
     echo "$*" >> "$d/journal"
     cat "$d/next.line"
     exit 0 ;;
+  gate)
+    printf '%s\0%s\0' '' 'pipeline:ready' >&9 || exit 1
+    printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
 esac
 exec bash "$(dirname "$0")/talos-real.sh" "$@"
 TALOS_wrapHs4qLm8Vt2Rc
@@ -193,5 +225,45 @@ assert_eq "docs" "$(git show "$REF/docs:work.txt" 2>/dev/null | tail -n 1)" "AC1
 # A push that moves no tracking ref (a single-branch clone) is still a push.
 docs_run "; git push -q '$ORIGIN' HEAD:$BR"
 assert_not_contains "$OUT" "docs-work-unpushed" "AC13 a pushed commit with a stale tracking ref passes" "$(cat "$ERR")"
+# A new page beside the pushed commit is docs work that is not in the PR head.
+printf '!/new-page.md\n' >> .git/info/exclude   # the fixture ignores every new file
+docs_run "; git push -q '$ORIGIN' HEAD:$BR; printf 'page\n' > new-page.md"
+assert_contains "$OUT" "stop reason=docs-work-unpushed " "AC13 a page never committed stops the run" "$(cat "$ERR")"
+assert_eq "page" "$(git show "$REF/docs:new-page.md" 2>/dev/null)" "AC13 and the page is under the ref"
+sed -i.bak '/^!\/new-page.md$/d' .git/info/exclude
+
+# ── AC11: a person's edits outlive the merge of their issue ──────────────────
+rm -rf "${SANDBOX:?}/.talos"   # the last docs run's worktree holds the branch
+fx 'action=dispatch stage=reviewer pr=12 issue=9'
+printf '%040d\n' 12 > "$STUB_DIR/pr-head.12"
+git checkout -q -b "$BR"
+printf 'by hand\n' >> work.txt; printf 'notes\n' > notes.txt
+printf '!/notes.txt\n' >> .git/info/exclude
+rn --issue 9 --max-iterations 1
+assert_eq "by hand" "$(git show "$REF/developer:work.txt" 2>/dev/null | tail -n 1)" "AC11 a run that needs only reviews saves the hand edits" "$(cat "$ERR")"
+printf 'action=merge pr=12 issue=9\n' > "$STUB_DIR/next.line"
+git rev-parse main > "$STUB_DIR/pr-merge-commit.12"
+printf 'bot' > "$STUB_DIR/current-user"   # post-merge needs one trusted author
+printf 'closes' > "$STUB_DIR/pr-closes-issue.12"
+printf '{"comments":[]}' > "$STUB_DIR/read-comments.9"
+rn --issue 9 --max-iterations 1
+_kept="$(git for-each-ref --format='%(refname)' refs/talos/kept/9)"
+assert_contains "$(cat "$ERR")" "saved_work=kept why=unrestored ref=$_kept " "AC11 the merge names the ref it keeps" "$OUT $(cat "$ERR")"
+assert_contains "$(cat "$ERR")" "restore=git checkout -b talos-kept-9-" "AC11 and the command that brings the work back"
+assert_eq "by hand notes" "$(git show "$_kept:work.txt" 2>/dev/null | tail -n 1) $(git show "$_kept:notes.txt" 2>/dev/null)" \
+  "AC11 the edit and the untracked file are recoverable after the merge"
+sed -i.bak '/^!\/notes.txt$/d' .git/info/exclude
+
+# ── AC10: a changed config is never put back by itself ───────────────────────
+fx 'action=dispatch stage=developer issue=9'
+git add -f talos.pipeline.json && git commit -qm config && git push -q origin main
+committed="$(cat talos.pipeline.json)"
+STUB_CLAUDE_HOOK="$WORK; printf ' ' >> '$SANDBOX/talos.pipeline.json'" rn --issue 9 --max-iterations 1
+_stop="$(grep '^stop reason=config-mutated ' <<<"$OUT")"
+_kept="$(sed -n 's/.* ref=\(refs\/talos\/kept\/9\/developer-[0-9a-f]*\)$/\1/p' <<<"$_stop")"
+assert_contains "$_stop" "file=$SANDBOX/talos.pipeline.json ref=refs/talos/kept/9/developer-" "AC10 the stop names the file and the ref" "$OUT $(cat "$ERR")"
+STUB_CLAUDE_HOOK="cp '$SANDBOX/talos.pipeline.json' '$SANDBOX/.git/seen-config'; cp work.txt '$SANDBOX/.git/seen-work'" rn --issue 9 --max-iterations 1
+assert_eq "$committed|edit" "$(cat .git/seen-config)|$(tail -n 1 .git/seen-work)" "AC10 the second run gets the work back, not the changed config" "$(cat "$ERR")"
+assert_eq "$committed " "$(git show "$_kept:talos.pipeline.json" 2>/dev/null)" "AC10 the changed config stays in the kept ref"
 
 finish

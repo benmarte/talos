@@ -283,4 +283,79 @@ rn --issue 7
 assert_eq "unfinished" "$(saved "$SANDBOX")" "AC11 the driver's checkout: issue 9's work is under its ref" "$(cat "$ERR")"
 assert_eq "" "$(git -C "$SANDBOX" status --porcelain --untracked-files=no)" "AC11 the driver's checkout is clean"
 
+# ── #1687 AC11: in use is the run's whole process group, unknown is in use ────
+# orphan_group: a process group whose leader, the driver, is dead and whose
+# member, its agent, is alive. The group id is in GRP.
+orphan_group() {
+  set -m
+  bash -c 'sleep 60 >/dev/null 2>&1 & exit 0' & GRP=$!
+  set +m
+  wait "$GRP" 2>/dev/null
+}
+record_of() {  # <checkout>: its run record
+  printf '%s/.git/talos/runs/%s.pid' "$1" \
+    "$(printf '%s' "$(cd "$1" && pwd -P)" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])')"
+}
+record() { mkdir -p "$1/.git/talos/runs"; printf '%s\n' "$2" > "$(record_of "$1")"; }
+
+lanes_fixture 3
+# With no origin/main in the driver's repository, no lane can be created: the
+# run has these homes or none.
+_base="$(git -C "$SANDBOX" rev-parse refs/remotes/origin/main)"
+git -C "$SANDBOX" update-ref -d refs/remotes/origin/main
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$LANES/lane1" fix/issue-9-x
+orphan_group
+record "$LANES/lane1" "$GRP $GRP"
+record "$LANES/lane2" "$GRP $GRP"                 # clean, its agent not yet writing
+record "$LANES/lane3" "not a record"
+printf 'pid=%s host=%s started=2026-01-01T00:00:00Z\n' "$(dead_pid)" "$HOST" > "$LANES/lane1/.talos-lane-claim"
+rn --lane auto
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC11 a dead driver with a live agent holds its lane" "$(cat "$ERR")"
+for _i in 1 2; do
+  assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane "$_i") reason=claimed pgid=$GRP free=kill -TERM -- -$GRP" \
+    "AC11 lane$_i: the live group is named, with the command that frees it"
+done
+assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane 3) reason=claimed: its run record cannot be read free=rm " \
+  "AC11 a run record that cannot be read is in use"
+assert_eq "|fix/issue-9-x" "$(saved "$LANES/lane1")|$(git -C "$LANES/lane1" symbolic-ref -q --short HEAD)" "AC11 its work stays where it is"
+(cd "$LANES/lane1" && bash "$RUN" run --stop --now >/dev/null 2>&1)
+assert_file_exists "$(record_of "$LANES/lane1")" "AC11 run --stop --now keeps the record while the group lives"
+
+# The driver's own checkout: the same rule.
+reset_stubs; LEASE_RESET; base_cfg
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+git -C "$SANDBOX" update-ref refs/remotes/origin/main "$_base"
+git -C "$SANDBOX" checkout -qf -B fix/issue-9-y refs/remotes/origin/main
+git -C "$SANDBOX" update-ref -d refs/talos/wip/9/developer
+printf 'unfinished\n' > "$SANDBOX/tracked.txt"
+record "$SANDBOX" "$GRP $GRP"
+rn --issue 7
+assert_contains "$(cat "$ERR")" "work left in place issue=9 path=$(cd "$SANDBOX" && pwd) reason=claimed pgid=$GRP" \
+  "AC11 the driver's checkout: the live group is named" "$(cat "$ERR")"
+assert_eq "|unfinished" "$(saved "$SANDBOX")|$(cat "$SANDBOX/tracked.txt")" "AC11 and nothing is moved"
+kill -TERM -- "-$GRP" 2>/dev/null
+git -C "$SANDBOX" checkout -qf -
+
+# ── #1687 AC12: a submodule's edits are freed from inside the submodule ──────
+lanes_fixture 1
+git -C "$SANDBOX" update-ref -d refs/remotes/origin/main
+git init -q "$SANDBOX/lib"
+git -C "$SANDBOX/lib" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+printf 'lib\n' > "$SANDBOX/lib/a"
+git -C "$SANDBOX/lib" add a && git -C "$SANDBOX/lib" -c user.name=t -c user.email=t@t commit -qm a
+git -C "$LANES/lane1" -c protocol.file.allow=always submodule add -q "$SANDBOX/lib" vendor 2>/dev/null
+git -C "$LANES/lane1" commit -qm vendor
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+git -C "$LANES/lane1/vendor" config user.name t
+git -C "$LANES/lane1/vendor" config user.email t@t
+leave_dirty "$LANES/lane1" fix/issue-9-x
+printf 'edited\n' > "$LANES/lane1/vendor/a"
+rn --lane auto
+_free="$(sed -n "s|^no-free-lane path=$(lane 1) reason=unsaved: submodule free=||p" "$ERR")"
+assert_contains "$_free" "submodule foreach" "AC12 the command acts inside the submodule" "$(cat "$ERR")"
+bash -c "$_free" >/dev/null 2>&1
+assert_eq "0|" "$?|$(git -C "$LANES/lane1" status --porcelain --untracked-files=no)" "AC12 and it frees the lane"
+assert_contains "$(git -C "$LANES/lane1/vendor" stash show -p 2>/dev/null)" "+edited" "AC12 the submodule's edit is stashed, not discarded"
+
 finish

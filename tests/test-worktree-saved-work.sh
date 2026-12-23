@@ -6,7 +6,7 @@
 #   AC25: a merge in progress comes back with its merge parent and its index, so
 #     finishing it gives the tree a merge that was never saved gives.
 #   AC26: a save runs no hook, and a second save keeps the first.
-#   AC27: post-merge removes the refs and names their commits.
+#   AC27: post-merge keeps what was never restored (#1687) and names it.
 #   Also: nothing is moved unless all of it can be saved, and what cannot be
 #   put back stays under its ref.
 set -u
@@ -145,7 +145,7 @@ assert_contains "$OUT" "state=kept why=older ref=refs/talos/wip/9/developer-" "A
 new merged; git checkout -q "$BR"; echo one >> f; save developer; SHA="$(git rev-parse refs/talos/wip/9/developer)"
 git update-ref refs/talos/wip/90/developer HEAD
 out="$(cd "$P/m" && TALOS_HOME="$SANDBOX/th" bash "$SCRIPTS/talos.sh" post-merge 12 9 2>"$SANDBOX/err")"
-assert_eq_ctx "refs/talos/wip/90/developer" "$(git for-each-ref --format='%(refname)' refs/talos)" "AC27 post-merge removes the issue's refs, no other issue's" "$out $(cat "$SANDBOX/err")"
+assert_eq_ctx "refs/talos/kept/9/developer-${SHA:0:8} refs/talos/wip/90/developer" "$(git for-each-ref --format='%(refname)' refs/talos | tr '\n' ' ' | sed 's/ $//')" "AC27 post-merge keeps work no stage came back for under another name, no other issue's" "$out $(cat "$SANDBOX/err")"
 assert_eq "1" "$(printf '%s\n' "$out" | grep -c "$SHA")" "AC27 one line of its output names the commit"
 
 # ── Nothing is moved unless all of it can be saved ───────────────────────────

@@ -140,6 +140,9 @@ assert_contains "$OUT" "stop reason=worktree-unavailable role=docs" "AC9 a head 
 assert_eq "0" "$(agents docs)" "AC9 ...with no docs dispatch"
 
 # ── AC10: the same verdict at the same head twice ────────────────────────────
+# #1687: a docs stage that leaves a new file uncommitted is not done. This part
+# is about a repeated verdict, so the stub's file is ignored from here on.
+printf 'docs-edit.md\n' >> "$DRV/.git/info/exclude"
 reset docs
 rn --max-iterations 5
 assert_eq "2" "$(agents docs)" "AC10 docs: a second dispatch at the same head with the same verdict is the last" "$OUT $(cat "$ERR")"
