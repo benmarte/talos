@@ -1781,7 +1781,8 @@ class Router:
             if UNSUPPORTED_RE.search(err):
                 raise Stop('unsupported-verb:read-attempt')
             raise Stop('state-unavailable')
-        return re.search(r'^stage=%s count=[0-9]+ total=[0-9]+ key=%s$' % (stage, re.escape(key)), out, re.M) is not None
+        return re.search(r'^stage=%s count=[0-9]+ total=[0-9]+(?: conflicts=[0-9]+)? key=%s$'
+                         % (stage, re.escape(key)), out, re.M) is not None
 
     def needs_design(self, n):
         """Does issue n still need its design (#1658)? Its latest PM spec has no
