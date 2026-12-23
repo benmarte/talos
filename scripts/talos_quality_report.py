@@ -343,7 +343,7 @@ def collect(path, repo, start, end, *, exclude=None):
             state = talos_events.finding_state(rec), rec.get('cause')
             if 'task' not in rec:
                 _signal(signals, *state)
-            elif rec.get('outcome') != 'reviewed' and isinstance(task, str):
+            elif rec.get('outcome') not in talos_events.NOT_FINDINGS and isinstance(task, str):
                 states[pair, stage, task] = state
         elif (issue and (pr or rec.get('pr') is None) and isinstance(role, str) and role in VERDICTS
               and event in (role, 'stage_attempt', 'stage_complete', 'usage')):

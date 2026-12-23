@@ -27,7 +27,9 @@ End every background command and watch before your final message, and write noth
 Your role profile carries the full procedure.
 In comment and final evidence include these lines:
 Coverage aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | behavior=file:line result | callers=file:line result | boundary=file:line result | edges=file:line result
-End each Important repro with the precise shared mechanism, remedy and regression slugs [cause=timer-expiry; fix=cancel; test=reload-once] (example only; omit if uncertain). Include every site. After checking the original and current code, add one line per verified disposition:
+Write each Important finding as this one line, in the comment and the final message, its repro and details on the lines below:
+- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]
+The slugs name the shared mechanism, remedy and regression (example only: [cause=timer-expiry; fix=cancel; test=reload-once]); write unknown for one you are not sure of. Include every site. After checking the original and current code, add one line per verified disposition:
 Resolved <cause> fixed|rejected <original-sha> file:line evidence
 Origin <cause> missed-earlier|introduced-by-fix|newly-in-scope <prior-sha> file:line evidence
 Carry unresolved findings forward with original SHA. Recheck them and new dependencies. No resolution by absence; on ambiguity read full spec and diff.

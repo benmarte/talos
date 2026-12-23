@@ -15,9 +15,14 @@ import talos_events
 ROLES = ('reviewer', 'security', 'adversarial')
 SHA = r'[0-9a-f]{40}'
 SLUG = r'[a-z][a-z0-9-]{2,63}'
-SITE = r'\S+:[1-9]\d*'
-IMPORTANT = re.compile(rf'- \[Important\] ({SITE}) — (.+)')
-KEY = re.compile(rf' \[cause=({SLUG}); fix=({SLUG}); test=({SLUG})\]$')
+SITE = r'\S+:[1-9]\d*(?:-[1-9]\d*)?'  # a line or a line range
+# The one finding line: stated to every review stage, and read by `findings` alone.
+FINDING = '- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]'
+SHAPE = re.compile(rf'- \[Important\] ({SITE}) — (?:(?!\[cause=).)+ \[cause=({SLUG}); fix=({SLUG}); test=({SLUG})\]')
+ATTEMPT = re.compile(r'\s*(?:(?:[-*+]|\d+\.)\s+)?\**\[Important\]')  # meant as a finding
+UNSURE = {'unknown', 'uncertain', 'none'}  # such a slug groups nothing
+REPORTED = ('unresolved', 'duplicate')  # what a stage itself said at a head
+VERDICT = re.compile(r'\s*(APPROVED|CLEAR|CHANGES|FINDINGS):')
 BLOCK = re.compile(r'(reviewer|security|adversarial) findings:\nBEGIN_DATA_([A-Za-z0-9]{24})\n')
 FORMAT = ('Coverage {} | behavior=file:line result | callers=file:line result'
           ' | boundary=file:line result | edges=file:line result')
@@ -40,10 +45,26 @@ def reusable(body, head):
             [s for s in body.splitlines() if s.startswith('Policy ')] == ['Policy ' + key])
 
 
-def identity(text):
-    match = KEY.search(text)
-    if match and text.count('[cause=') == 1 and not set(match.groups()) & {'unknown', 'uncertain', 'none'}:
-        return match.groups()
+def findings(lines):
+    """([(site, line, slugs or None)], how many finding lines are not in the shape)."""
+    found, unread = [], 0
+    for line in lines:
+        line = line.rstrip()
+        match = SHAPE.fullmatch(line)
+        if match:
+            site, *slugs = match.groups()
+            found.append((site, line, None if UNSURE & set(slugs) else tuple(slugs)))
+        elif ATTEMPT.match(line):
+            unread += 1
+    return found, unread
+
+
+def blocking(lines):
+    """A stage's final message, or a driver body, that did not pass."""
+    for line in lines:
+        if match := VERDICT.match(line):
+            return match[1] in ('CHANGES', 'FINDINGS')
+    return any(line.startswith('**Blocked**') for line in lines)
 
 
 def brief(data):
@@ -57,13 +78,12 @@ def brief(data):
         stop = data.find(end, match.end())
         if stop < 0:
             return data
-        for line in data[match.end():stop].splitlines():
-            report = IMPORTANT.fullmatch(line)
-            if not report:
-                continue
-            site, text = report.groups()
-            key = identity(text) or len(tasks)
-            tasks.setdefault(key, []).append(f'{role} {site}')
+        found, unread = findings(data[match.end():stop].splitlines())
+        # One unreadable report and the batch goes on whole: an index would hide it.
+        if unread or not found:
+            return data
+        for site, _, key in found:
+            tasks.setdefault(key or len(tasks), []).append(f'{role} {site}')
         pos = stop + len(end)
         while data[pos:pos+1] == '\n':
             pos += 1
@@ -108,26 +128,36 @@ def history(path, repo, issue, pr):
     return rows, complete
 
 
-def record(path, repo, issue, pr, role, head, lines, replies):
-    """Advisory observations only. A verdict, tag or missing site proves no fix."""
+def when(ts):
+    try:
+        return datetime.fromisoformat(str(ts)).timestamp()
+    except ValueError:
+        return float('inf')  # never proven older than a reply
+
+
+def record(path, repo, issue, pr, role, head, lines, replies, replied=0.0):
+    """Advisory observations only. A verdict, tag or missing site proves no fix.
+    `replied` is when the developer wrote `replies`."""
     if not repo or role not in ROLES or not re.fullmatch(SHA, head):
         return
-    previous, sites = {}, defaultdict(set)
+    previous, recorded = {}, defaultdict(dict)  # task -> site -> first recorded
     elsewhere, heads = set(), set()
     rows, complete = history(path, repo, issue, pr)
     for row in rows:
         heads.add(row['head'])
         task = row['task']
+        # A report is what a stage said at that head. A carried row is not one.
+        report = row.get('outcome') in REPORTED
         if row['stage'] != role:
-            if row['head'] == head:
+            if report and row['head'] == head:
                 elsewhere.add(task)
         elif row.get('outcome') in ('fixed', 'rejected'):
             previous.pop(task, None)
-            sites.pop(task, None)
-        elif row.get('outcome') in ('unknown', 'duplicate', 'unresolved'):
+            recorded.pop(task, None)
+        elif report or row.get('outcome') == 'unknown':
             # A carried row has no discovery of its own: keep the report's.
             previous[task] = dict(previous.get(task, {}), **row)
-            sites[task].add(str(row.get('site')))
+            recorded[task].setdefault(str(row.get('site')), when(row.get('ts')))
     base = dict(event='finding_outcome', role='orchestrator', repo=repo, issue=issue, pr=pr,
                 head=head, stage=role, ts=datetime.now(timezone.utc).isoformat())
     scope = repo, issue, pr
@@ -138,10 +168,11 @@ def record(path, repo, issue, pr, role, head, lines, replies):
             cause = mark[3] if mark[3] in talos_events.FINDING_CAUSES else None
             marks.setdefault(digest(scope, mark[1]), (mark[2], cause))
 
-    def answered(row, *cited):
-        """The developer's word and cause stay with the finding. Neither closes it."""
-        for site in cited:
-            if site in marks:
+    def answered(row):
+        """The developer's word and cause answer a finding recorded before they
+        were written: a new finding at that site has neither. Neither closes it."""
+        for site, first in sorted(recorded.get(row['task'], {}).items()):
+            if site in marks and first <= replied:
                 reply, cause = marks[site]
                 return dict(row, reply=reply, cause=cause or row.get('cause'))
         return row
@@ -158,16 +189,16 @@ def record(path, repo, issue, pr, role, head, lines, replies):
         match = re.fullmatch(rf'Origin ({SLUG}) (missed-earlier|introduced-by-fix|newly-in-scope) ({SHA}) {SITE} \S.+', line)
         if match and match[3] in heads and match[3] != head:
             origins[digest(scope, match[1])].append(match[2])
+    found, unread = findings(lines)
+    unreadable = unread or (not found and blocking(lines))
+    if unreadable:  # first, so no cap on the rows can drop it
+        yield dict(base, task=digest(scope, role, head, 'unreadable'), outcome='unreadable')
     current, reported = set(), {}
-    for line in lines:
-        match = IMPORTANT.fullmatch(line)
-        if not match:
-            continue
-        key = identity(match[2])
+    for cited, line, key in found:
         task = digest(scope, key or (role, line))
-        site = digest(scope, match[1])
+        site = digest(scope, cited)
         if task in reported:  # another site of the same finding
-            yield answered(dict(reported[task], site=site), site)
+            yield dict(reported[task], site=site)
             continue
         root = digest(scope, key[0]) if key else None
         prior = previous.pop(task, {})
@@ -187,7 +218,7 @@ def record(path, repo, issue, pr, role, head, lines, replies):
                    outcome='duplicate' if duplicate else 'unresolved',
                    opened=opened if isinstance(opened, str) and re.fullmatch(SHA, opened) else head,
                    **kept(prior))
-        reported[task] = answered(row, site, *sorted(sites[task]))
+        reported[task] = answered(row)
         current.add(root)
         yield reported[task]
     for task, prior in previous.items():
@@ -205,12 +236,14 @@ def record(path, repo, issue, pr, role, head, lines, replies):
             if source == opened and (decision == 'rejected' or source != head):
                 outcome = decision
         row = dict(base, task=task, root=root, opened=opened, site=site, outcome=outcome, **kept(prior))
-        yield answered(row, *sorted(sites[task]))
-    if not current and not previous:
+        yield answered(row)
+    if not (found or previous or unreadable):
         yield dict(base, task=digest(scope, role, head, 'reviewed'), outcome='reviewed')
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['shape']:
+        sys.exit(print(FINDING))
     mode, path, head = sys.argv[1:]
     try:
         body = Path(path).read_text(encoding='utf-8')

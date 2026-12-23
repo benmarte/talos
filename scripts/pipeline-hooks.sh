@@ -984,9 +984,13 @@ def read(path):
 if e["TALOS_FO_HISTORY"]:
     from itertools import islice
     from talos_review import record
+    try:
+        replied = os.path.getmtime(e["TALOS_FO_REPLY"])
+    except OSError:
+        replied = 0.0
     rows = record(e["TALOS_FO_HISTORY"], e["TALOS_FO_REPO"], int(e["TALOS_FO_ISSUE"]),
                   int(e["TALOS_FO_PR"]), e["TALOS_FO_ROLE"], e["TALOS_DISPATCH_SHA"],
-                  read(e["TALOS_FO_NOW"]), read(e["TALOS_FO_REPLY"]))
+                  read(e["TALOS_FO_NOW"]), read(e["TALOS_FO_REPLY"]), replied)
     for row in islice(rows, 20):
         print(json.dumps(row))
     sys.exit(0)

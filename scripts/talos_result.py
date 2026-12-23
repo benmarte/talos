@@ -82,15 +82,20 @@ def validate(role, allowed, path, output, header):
     if not isinstance(evidence, list) or not 1 <= len(evidence) <= 128:
         raise ValueError('evidence')
     details = '\n'.join(map(text, evidence))
-    if verdict in ('APPROVED', 'CLEAR', 'RESTAMP_PASS') and role in ('reviewer', 'security', 'adversarial'):
+    if role in ('reviewer', 'security', 'adversarial'):
         sys.path.insert(0, str(HERE))
         sys.dont_write_bytecode = True
-        from talos_review import coverage, FORMAT
-        if not coverage(details, result['head']):
-            # The stage's own role profile may not state the line: say it here.
+        from talos_review import coverage, findings as read_findings, FINDING, FORMAT
+        # The stage's own role profile may not state these lines: say them here.
+        if verdict in ('APPROVED', 'CLEAR', 'RESTAMP_PASS') and not coverage(details, result['head']):
             print('talos: approval evidence needs exactly one string:\n' + FORMAT.format(result['head']),
                   file=sys.stderr)
             raise ValueError('missing review coverage')
+        if verdict in ('CHANGES', 'FINDINGS'):
+            found, unread = read_findings(details.splitlines())
+            if unread or not found:
+                print('talos: each finding needs one evidence string:\n' + FINDING, file=sys.stderr)
+                raise ValueError('unreadable findings')
     body = f'{verdict}: {summary}\n{details}\n'
     if verdict in ('CHANGES', 'FINDINGS'):
         if not header:

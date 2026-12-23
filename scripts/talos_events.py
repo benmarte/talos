@@ -112,17 +112,21 @@ def fix_rounds(runs, pr):
     return max(runs.get(pr, 0) - 1, 0)
 
 
+# A judgment's marker rows: nothing to report, or findings that could not be read.
+NOT_FINDINGS = ("reviewed", "unreadable")
+
+
 def finding_views(records):
     """The finding_outcome records as readers count them. A record naming a
     `finding` is itself an outcome. A head-bound one (#1722) is one state of a
-    `task`: the latest per stage counts, and `reviewed` is no finding."""
+    `task`: the latest per stage counts, and a marker row is no finding."""
     latest = {}
     for rec in records:
         if rec.get("event") != "finding_outcome":
             continue
         if "task" not in rec:
             yield rec
-        elif rec.get("outcome") != "reviewed":
+        elif rec.get("outcome") not in NOT_FINDINGS:
             latest[tuple(text_key(rec.get(k)) for k in ("repo", "issue", "pr", "stage", "task"))] = rec
     yield from latest.values()
 
