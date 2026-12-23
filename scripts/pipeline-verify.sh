@@ -76,6 +76,10 @@
 # changes nothing: git-tracked test files whose content walks the repo or parses
 # source. The developer prompt names them next to `verify.dev_tests`.
 #
+# With admission.verify_slots set (#1737), at most that many runs of this script,
+# `qa-run` and `red-check` go at once on the host; a run that gets no slot exits
+# 76 with nothing run (pipeline-admission.py).
+#
 # Always prints one line to stderr — "talos:verify issue=<N> worktree=<path>"
 # — so a transcript or log shows which identity a verify run actually used.
 #
@@ -98,6 +102,7 @@ _base=""
 _all=0
 _guards=0
 _cmd=()
+_argv=("$@")
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -263,7 +268,22 @@ fi
 
 echo "talos:verify issue=$_issue worktree=$_worktree" >&2
 
+# _admit (#1737): with admission.verify_slots set, this whole run holds one of
+# the host's verify slots: it re-runs itself under pipeline-admission.py, which
+# waits for one and exits 76 with nothing run when the wait is too long or
+# `run --stop` was asked. A nested verify does not claim again.
+_admit() {
+  local _slots
+  _slots="$(cfg admission.verify_slots)"
+  case "$_slots" in '' | 0 | *[!0-9]*) return 0 ;; esac
+  case " ${TALOS_ADMISSION_HELD:-} " in *" verify "*) return 0 ;; esac
+  # `exec` runs no EXIT hook, so the config cache goes now.
+  [ -z "${_CFG_CACHE_DIR:-}" ] || rm -rf "${_CFG_CACHE_DIR:?}"
+  exec python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --slots "$_slots" -- bash "$0" ${_argv[@]+"${_argv[@]}"}
+}
+
 if [ "${#_cmd[@]}" -gt 0 ]; then
+  _admit
   "${_cmd[@]}"
   exit $?
 fi
@@ -276,6 +296,7 @@ fi
 
 # No command given — run every verify: command from config, in order,
 # stopping at the first failure and propagating its exit code.
+_admit
 while IFS= read -r _line; do
   [ -n "$_line" ] || continue
   bash -c "$_line"

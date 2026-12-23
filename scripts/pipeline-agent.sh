@@ -2169,7 +2169,25 @@ sub stop_group {
   }
   kill 'KILL', -$pid;
 }
-$SIG{ALRM} = sub { return if $reaped; $fired = 1; stop_group(); };
+# A wait for a verify slot is not the stage's work (#1737): when the alarm fires,
+# the seconds pipeline-admission.py recorded since the last one are added.
+my $credited = 0;
+sub slot_waited {
+  my ($dir, $sum) = ($ENV{TALOS_ADMISSION_WAIT_DIR}, 0);
+  return 0 unless $dir && opendir(my $dh, $dir);
+  for my $name (grep { !/^\./ } readdir $dh) {
+    open(my $fh, '<', "$dir/$name") or next;
+    my $line = <$fh>;
+    $sum += $1 if defined $line && $line =~ /^(\d+) /;
+  }
+  return $sum;
+}
+$SIG{ALRM} = sub {
+  return if $reaped;
+  my $waited = slot_waited();
+  if ($waited > $credited) { alarm($waited - $credited); $credited = $waited; return; }
+  $fired = 1; stop_group();
+};
 for my $s (qw(TERM INT HUP)) {
   $SIG{$s} = sub { $sig = $_[0]; stop_group(); };
 }

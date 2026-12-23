@@ -37,8 +37,10 @@ hold() {
   wait_for test -f "$H/$1.in"
 }
 release() { : > "$H/$1.go"; wait "$2" 2>/dev/null; }
-# queued <file>: the waiter whose stderr is <file> is waiting.
+# queued <file>: the waiter whose stderr is <file> is waiting. waiting: a claim
+# of anyone is queued (its ticket).
 queued() { wait_for grep -q 'waiting for a verification slot' "$1"; }
+waiting() { ls "$TALOS_ADMISSION_DIR"/ticket.*; }
 
 slots1() { printf '{"admission": {"verify_slots": 1}}' > "$SANDBOX/talos.pipeline.json"; }
 
@@ -217,7 +219,7 @@ start() {
   : > "$SANDBOX/run.err"
   TALOS_LEASE_TTL_S=3 TALOS_LEASE_RENEW_S=1 bash "$GS/talos.sh" run --issue 9 > "$SANDBOX/run.out" 2> "$SANDBOX/run.err" &
   RUNPID=$!
-  wait_for grep -rq ' waiting$' "$TALOS_ADMISSION_DIR/waits"
+  wait_for waiting
 }
 expires() { sed -n 's/^issue=9 .*expires=\([0-9]*\).*/\1/p' "$LEASE" 2>/dev/null | head -n 1; }
 later() { [ "$(expires)" -gt "$(($1 + 3))" ]; }
@@ -240,7 +242,7 @@ hold s
 : > "$SANDBOX/run.err"
 bash "$GS/talos.sh" run --issue 9 > "$SANDBOX/run.out" 2> "$SANDBOX/run.err" &
 RUNPID=$!
-wait_for grep -rq ' waiting$' "$TALOS_ADMISSION_DIR/waits"
+wait_for waiting
 assert_eq "0" "$?" "AC5 the fix round's verification waits for the held slot" "$(cat "$SANDBOX/run.err")"
 bash "$GS/talos.sh" run --stop >/dev/null 2>&1
 wait "$RUNPID"

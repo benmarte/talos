@@ -843,7 +843,7 @@
 #         doubling to 900, reset by a pass that dispatches or merges, with one
 #         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
 #         --stop` ends the sleep within a second. `next`'s waits are retried,
-#         and the driver's own base-synced and ci-pending (#1491). A pipeline:blocked
+#         and the driver's own base-synced, ci-pending (#1491) and verify-slot (#1737). A pipeline:blocked
 #         that appears while a `run --issue <N>` sleeps or a developer stage works is
 #         a person's and holds: only one that was there before the first sleep or
 #         stage goes to the fix round (#639); one set during a review batch is taken
@@ -9261,6 +9261,92 @@ _run_stage_bound() {
   printf '%s' "$_t"
 }
 
+# ── run: waiting for a verify slot (#1737) ───────────────────────────────────
+# With admission.verify_slots set a verification may queue
+# (pipeline-admission.py). A wait is never part of the work: it costs no stage
+# timeout, keeps the lease, obeys `run --stop`, and one that gets no slot is a
+# retryable `wait reason=verify-slot`: no label, no attempt, no verdict.
+_talos_run_slots_on() {
+  case "$(cfg admission.verify_slots)" in '' | 0 | *[!0-9]*) return 1 ;; esac
+}
+
+# _talos_run_slot_begin: the waits from here on are recorded in a fresh directory.
+_talos_run_slot_begin() {
+  unset TALOS_ADMISSION_WAIT_DIR
+  _talos_run_slots_on || return 0
+  rm -rf "${_CFG_CACHE_DIR:?}/slot-wait"
+  mkdir -p "$_CFG_CACHE_DIR/slot-wait" || return 0
+  export TALOS_ADMISSION_WAIT_DIR="$_CFG_CACHE_DIR/slot-wait"
+}
+
+# _talos_run_slot_state: `<seconds waited> <state of the latest claim>` since then.
+_talos_run_slot_state() {
+  [ -n "${TALOS_ADMISSION_WAIT_DIR:-}" ] || { printf '0 none'; return 0; }
+  python3 -I "$SCRIPT_DIR/pipeline-admission.py" status "$TALOS_ADMISSION_WAIT_DIR"
+}
+
+# _talos_run_renew_while <pid> <issue> <stage bound-s or empty>: while the child
+# <pid> runs, this run's lease on <issue> is renewed every half TTL. Time queued
+# for a slot extends the bound. A failed renewal never stops the child.
+_talos_run_renew_while() {
+  local _ivl="${TALOS_LEASE_RENEW_S:-}" _last=$SECONDS _naps=0 _w _b
+  case "$_ivl" in
+    ''|*[!0-9]*) _ivl="$(_talos_lease_ttl_s 2>/dev/null)"; _ivl=$((${_ivl:-1800} / 2)) ;;
+  esac
+  [ "$_ivl" -ge 1 ] || _ivl=1
+  while kill -0 "$1" 2>/dev/null; do
+    # Short naps first, so a child that ends at once costs no whole second.
+    if [ "$_naps" -lt 10 ]; then sleep 0.1; _naps=$((_naps + 1)); else sleep 1; fi
+    if [ $((SECONDS - _last)) -ge "$_ivl" ]; then
+      _b="$3"
+      if _talos_isnum "$_b"; then _w="$(_talos_run_slot_state)"; _b=$((_b + ${_w%% *})); fi
+      _talos_lease renew "$2" "" "$_b" >/dev/null 2>&1
+      _last=$SECONDS
+    fi
+  done
+}
+
+# _talos_run_renewing <issue> <cmd>...: the driver's own verification, which may
+# queue: <cmd> as a child, the lease held and renewed until it ends.
+_talos_run_renewing() {
+  local _n="$1" _p _rc=0
+  shift
+  _talos_run_keep_lease "$_n"
+  python3 -I -c "$_TALOS_SIGDFL_PY" "$@" <&0 &
+  _p=$!
+  _talos_run_renew_while "$_p" "$_n" ""
+  wait "$_p" || _rc=$?
+  return "$_rc"
+}
+
+# _talos_run_slot_wait <issue>: the run's end on a wait that got no slot.
+_talos_run_slot_wait() {
+  _talos_run_stop_check
+  _talos_run_driver_wait verify-slot "$1" "action=wait reason=verify-slot retry_after_s=60"
+}
+
+# _talos_run_slot_ended <verdict> <final message file>: 0 when the stage's ending
+# is the wait's doing: its last claim got no slot, or it had queued and its
+# verify then ran out of the tool call's time.
+_talos_run_slot_ended() {
+  local _st _l
+  case "$1" in BLOCKED | FAIL) ;; *) return 1 ;; esac
+  _st="$(_talos_run_slot_state)"
+  case "${_st##* }" in timeout | stop | waiting) return 0 ;; esac
+  [ "${_st%% *}" != 0 ] || return 1
+  _l="$(grep -m 1 -v '^[[:space:]]*$' "$2" 2>/dev/null)"
+  case "$_l" in "BLOCKED: verify: timed out after "*) return 0 ;; esac
+  return 1
+}
+
+# A background job ignores INT and QUIT and hands that to its children, and bash
+# cannot undo it (`trap - INT` is a no-op there): python3 resets them first.
+_TALOS_SIGDFL_PY='
+import os, signal, sys
+for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
+    signal.signal(s, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])'
+
 # _run_agent <role> <prompt-file> <out-file> <issue> [<pr> [<cwd> [<qa-run-rc> [<shape> [<profile>]]]]]:
 # pipeline-agent.sh <role> - with the prompt file on stdin (never argv, AC6);
 # stdout to <out-file>, the exit status in _AG_RC, stderr relayed as note lines.
@@ -9278,14 +9364,13 @@ _run_stage_bound() {
 # override), so a long stage keeps its issue. There is no renewer process: a dead run renews nothing.
 _run_agent() {
   _AG_RC=0
-  local _apid _bound _ivl _last _naps=0 _sig="" _traps
+  local _apid _bound _sig="" _traps
+  _talos_run_slot_begin
   # <cwd> (#640): the docs stage runs in a worktree of the PR's head branch.
   # QA's `qa-run` leaves its per-criterion lines in TALOS_QA_RESULTS (#678). An
   # earlier file is removed, unless the driver's own qa-run just wrote it (<qa-run-rc>).
   [ "$1" != qa ] || [ -n "${7:-}" ] || rm -f "$_CFG_CACHE_DIR/qa-run.${5:-0}"
-  # A background job ignores INT and QUIT and hands that to its children, and
-  # bash cannot undo it (`trap - INT` is a no-op there): python3 resets them
-  # before the exec, so Ctrl-C still ends the stage.
+  # _TALOS_SIGDFL_PY, so Ctrl-C still ends the stage.
   # #1681: the agent script is told that this run saves unfinished work, and
   # whether the checkout holds work it restored.
   local _saves=1
@@ -9295,11 +9380,7 @@ _run_agent() {
     if [ -n "${TALOS_RESULT_CONTEXT:-}" ] || [ "${8:-}" = design-review ]; then export TALOS_RESULT_READONLY=1; fi
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
       TALOS_RUN_SAVES="$_saves" \
-      exec python3 -I -c '
-import os, signal, sys
-for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
-    signal.signal(s, signal.SIG_DFL)
-os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
+      exec python3 -I -c "$_TALOS_SIGDFL_PY" bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" -
   ) < "$2" > "$3" 2>"$_CFG_CACHE_DIR/agent.err" &
   _apid=$!
   # A TERM or INT takes effect once the stage has ended, as with a foreground
@@ -9308,24 +9389,10 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" 
   trap '_sig=INT' INT
   trap '_sig=TERM' TERM
   _bound="$(_run_stage_bound "$1" 2>/dev/null)"
-  _ivl="${TALOS_LEASE_RENEW_S:-}"
-  case "$_ivl" in
-    ''|*[!0-9]*) _ivl="$(_talos_lease_ttl_s 2>/dev/null)"; _ivl=$((${_ivl:-1800} / 2)) ;;
-  esac
-  [ "$_ivl" -ge 1 ] || _ivl=1
   # The lease may be much older than this wait (a clamped QA runs `qa-run`
   # first), so it is renewed now and then every interval.
   _talos_lease renew "$4" "" "$_bound" >/dev/null 2>&1
-  _last=$SECONDS
-  while kill -0 "$_apid" 2>/dev/null; do
-    # Short naps first, so a stage that ends at once costs no whole second.
-    if [ "$_naps" -lt 10 ]; then sleep 0.1; _naps=$((_naps + 1)); else sleep 1; fi
-    if [ $((SECONDS - _last)) -ge "$_ivl" ]; then
-      # A failed renewal never stops the stage.
-      _talos_lease renew "$4" "" "$_bound" >/dev/null 2>&1
-      _last=$SECONDS
-    fi
-  done
+  _talos_run_renew_while "$_apid" "$4" "$_bound"
   wait "$_apid" || _AG_RC=$?
   trap - INT TERM
   eval "$_traps"
@@ -9799,14 +9866,14 @@ _talos_run_stop_check() {
 }
 
 # _talos_run_driver_wait <reason> <issue> <stop line> (#1491): the run's end on
-# one of the driver's own waits. Under --wait-retry a base-synced or ci-pending
-# one is not the end: the lease is released, the run sleeps with the backoff of a
+# one of the driver's own waits. Under --wait-retry a base-synced, ci-pending or
+# verify-slot one is not the end: the lease is released, the run sleeps with the backoff of a
 # `next` wait and goes on in a new image of this script (_talos_run_continue),
 # since the wait may sit deep inside a pass. That pass is not counted. Reads the
 # loop's _iter, _max and _issue.
 _talos_run_driver_wait() {
   case "${_RUN_ON_WAIT:-}:$1" in
-    retry:base-synced | retry:ci-pending)
+    retry:base-synced | retry:ci-pending | retry:verify-slot)
       _talos_lease_release "$2"
       _RUN_WR_N="$_RUN_WR_PREV"
       _talos_run_wait_retry "action=wait reason=$1"
@@ -10564,6 +10631,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     cd "$_TALOS_LANE_DIR" || exit 1
   fi
   _stopf="$(_talos_run_stop_file 2>/dev/null)" || _stopf=""
+  # #1737: a queued verification obeys the same stop request.
+  export TALOS_ADMISSION_STOP="$_RUN_SINCE $_stopf"
   # #1219: an inherited PIPELINE_CONFIG equal to an inherited TALOS_RUN_BASE_CONFIG
   # is this run's own base copy from before the exec after a merge (its scratch
   # is gone), not an operator pointer: the base is read again below.
@@ -11210,6 +11279,18 @@ Closed again: ${_list:-none}"
   _talos_notify info "#$_n" "epic decomposed into $_count sub-issues" "$_n"
 }
 
+# _talos_run_unreported_pr: a first-round developer whose PR is already open did
+# the work (#1189), and a wait cost it only the report: its bookkeeping and red
+# check run first. Reads _talos_run_dispatch's locals.
+_talos_run_unreported_pr() {
+  local _np=""
+  [ "$_role" = developer ] && [ -z "$_pr" ] && [ "$_o0ok" -eq 1 ] || return 0
+  _np="$(_run_new_pr "$_n" "$_o0")" || { _talos_warn rate-wait-pr-unproven "issue=$_n"; return 0; }
+  [ -n "$_np" ] || return 0
+  _talos_run_record_pr_opened "$_np" "$_n" "$_CFG_CACHE_DIR/agent.out"
+  _talos_run_red_check "$_np" "$_n"
+}
+
 # _talos_run_dispatch <action-line> [<shape> [<prior-file>]]: one dispatched
 # stage, the four calls the playbook's act path used to spell out. The action
 # line's stage comes off a sanitised single line (`action=dispatch stage=<role>
@@ -11466,6 +11547,18 @@ _talos_run_dispatch() {
     esac
   fi
 
+  # #1737: a stage that got no verify slot, or whose verify ran out of time
+  # after queuing for one, judged nothing: the retryable wait, handled as the
+  # rate limit below is. A developer fix round is kept for the next run.
+  if _talos_run_slot_ended "$_v" "$_CFG_CACHE_DIR/agent.out"; then
+    _talos_relay blocked "$(grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | head -c 300)"
+    rm -f "${_f:?}"
+    [ "$_role" != developer ] || [ "$_shape" != fix-round ] || _talos_run_fix_keep "$_pr" "$_prior"
+    [ "$_role" != qa ] || _talos_run_verify_teardown "$_n" "$_qawt"
+    _talos_run_unreported_pr
+    _talos_run_slot_wait "$_n"
+  fi
+
   # #1189: a stage blocked only by the provider's rate limit is the #1004 wait:
   # `done` does not run, so no label is written and no attempt is counted, and
   # the next run dispatches the stage again. A developer fix round is kept for
@@ -11474,20 +11567,7 @@ _talos_run_dispatch() {
     _talos_relay blocked "$(grep -m 1 -v '^[[:space:]]*$' "$_CFG_CACHE_DIR/agent.out" 2>/dev/null | head -c 300)"
     rm -f "${_f:?}"
     [ "$_role" != developer ] || [ "$_shape" != fix-round ] || _talos_run_fix_keep "$_pr" "$_prior"
-    # A first-round developer whose PR is already open did the work: the limit
-    # cost it only the report. Its bookkeeping and the #747 red check run before
-    # the wait, or the issue keeps pipeline:dev and the next run dispatches a
-    # second developer on finished work, with the criteria kinds never checked.
-    # A PR list that cannot be read proves nothing new (#656): the wait alone.
-    _np=""
-    if [ "$_role" = developer ] && [ -z "$_pr" ] && [ "$_o0ok" -eq 1 ]; then
-      _np="$(_run_new_pr "$_n" "$_o0")" \
-        || { _np=""; _talos_warn rate-wait-pr-unproven "issue=$_n"; }
-    fi
-    if [ -n "$_np" ]; then
-      _talos_run_record_pr_opened "$_np" "$_n" "$_CFG_CACHE_DIR/agent.out"
-      _talos_run_red_check "$_np" "$_n"
-    fi
+    _talos_run_unreported_pr
     _talos_rate_wait "$_w"
   fi
   # #1540: a stage whose ending is an environment block (and not the rate
@@ -11761,7 +11841,8 @@ _talos_run_test_budget() {
 # one still runs. Output goes to the run's scratch, never to the driver's stdout.
 _talos_teardown_one() {
   cd "$1" || exit 1
-  exec bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$2" --worktree "$1" -- bash -c "$3"
+  # #1737: teardown is bounded and must run, so it never waits for a verify slot.
+  TALOS_ADMISSION_HELD=verify exec bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$2" --worktree "$1" -- bash -c "$3"
 }
 _talos_run_verify_teardown() {
   local _n="$1" _wt="$2" _c _s _cmds
@@ -11802,9 +11883,13 @@ _talos_run_qa_prerun() {
   _guard_collect
   _guard_record "$_pr"
   _qrc=0
+  local _run=(env "TALOS_QA_RESULTS=$_res" TALOS_ROLE=qa "TALOS_ISSUE=$_n" "TALOS_PR=$_pr"
+    bash "$SCRIPT_DIR/pipeline-criteria.sh" qa-run "$_n" "$_pr")
+  # #1737: it may queue for a verify slot: the lease is then kept meanwhile.
+  _talos_run_slot_begin
   ( cd "$_wt" || exit 70
-    TALOS_QA_RESULTS="$_res" TALOS_ROLE=qa TALOS_ISSUE="$_n" TALOS_PR="$_pr" \
-      exec bash "$SCRIPT_DIR/pipeline-criteria.sh" qa-run "$_n" "$_pr"
+    ! _talos_run_slots_on || { _talos_run_renewing "$_n" "${_run[@]}"; exit; }
+    exec "${_run[@]}"
   ) < /dev/null > "$_cap" 2>&1 || _qrc=$?
   if _guard_changed; then
     _talos_emit stop "reason=config-mutated role=qa file=$_GUARD_MUTATED"
@@ -11812,6 +11897,18 @@ _talos_run_qa_prerun() {
   fi
   { [ ! -L "$_wt/.talos" ] && mkdir -p "$_wt/.talos" && rm -f "$_out" && cp "$_cap" "$_out"; } \
     || _talos_stop scratch-unavailable
+  _talos_run_slots_on || return 0
+  [ "$_qrc" -ne 76 ] || _talos_run_slot_wait "$_n"
+  case "$(_talos_run_slot_state)" in "0 "*) return 0 ;; esac
+  # After a wait nothing read before it is trusted: a PR that moved, closed or
+  # was blocked meanwhile is routed again, not judged on the old reading.
+  local _rc=0
+  _talos_run_quota_state "$_n" "$_pr" || _rc=$?
+  [ "$_rc" -ne 2 ] || _talos_stop state-unavailable
+  [ "$_rc" -eq 1 ] || [ -n "$_QS_ILABELS$_QS_PLABELS" ] || [ "$_QS_HEAD" != "${TALOS_DISPATCH_SHA:-$_QS_HEAD}" ] || return 0
+  _talos_lease_release "$_n"
+  unset TALOS_ADMISSION_WAIT_DIR TALOS_DISPATCH_SHA
+  _talos_run_continue "$_max" "$((_iter - 1))" "$_issue"
 }
 
 # _talos_run_pin_profile <role> <pr> <issue> <checkout> (#1169, #1183): the role
@@ -12263,17 +12360,38 @@ _talos_run_record_pr_opened() {
 #     without `detail=`.
 #   anything else: the output is relayed and the run continues -- a red-check
 #     fault never blocks it.
+# With admission.verify_slots set (#1737) it queues for a slot, the lease
+# renewed, and a wait that gets none is made again.
 _talos_run_red_check() {
   local _pr="$1" _n="$2" _f="$_CFG_CACHE_DIR/red-check.$1" _head _lines
   [ ! -f "$_f" ] || return 0
   : > "$_f" || _talos_stop scratch-unavailable
-  _talos_cap _vcs pr-head "$_pr"
-  _head="${_OUT%%$'\n'*}"
-  if [ "$_RC" -ne 0 ] || [ -z "$_head" ]; then
-    _talos_relay red-check "pr-head unreadable for PR #$_pr; red-check skipped"
-    return 0
-  fi
-  _talos_run_capture red-check bash "$SCRIPT_DIR/pipeline-criteria.sh" red-check "$_n" "$_head" < /dev/null
+  # #1737: red-check may queue for a verify slot. A wait that gets none is made
+  # again (this gate is not skipped; `run --stop` ends it), and after any wait
+  # the issue and the head are read again.
+  while :; do
+    _talos_cap _vcs pr-head "$_pr"
+    _head="${_OUT%%$'\n'*}"
+    if [ "$_RC" -ne 0 ] || [ -z "$_head" ]; then
+      _talos_relay red-check "pr-head unreadable for PR #$_pr; red-check skipped"
+      return 0
+    fi
+    if ! _talos_run_slots_on; then
+      _talos_run_capture red-check bash "$SCRIPT_DIR/pipeline-criteria.sh" red-check "$_n" "$_head" < /dev/null
+      break
+    fi
+    _talos_run_slot_begin
+    _talos_run_capture red-check _talos_run_renewing "$_n" bash "$SCRIPT_DIR/pipeline-criteria.sh" red-check "$_n" "$_head" < /dev/null
+    _talos_lease check "$_n" >/dev/null 2>&1 && _talos_lease_release "$_n"
+    [ "$_RC" -ne 76 ] || { _talos_run_stop_check; continue; }
+    case "$(_talos_run_slot_state)" in "0 "*) break ;; esac
+    local _red_rc="$_RC" _red_out="$_OUT"
+    _talos_run_issue_gone "$_n" "$_pr"
+    _talos_cap _vcs pr-head "$_pr"
+    [ "$_RC" -ne 0 ] || [ "${_OUT%%$'\n'*}" = "$_head" ] || continue
+    _RC="$_red_rc" _OUT="$_red_out"
+    break
+  done
   _lines="$(head -n 24 <<<"$_OUT")"
   # Exit 1 is also the verb's own fault code: only a MISMATCH verdict line is a finding.
   { [ "$_RC" -ne 1 ] || grep -qE '^red-check: MISMATCH ' <<<"$_OUT"; } || _RC=fault
