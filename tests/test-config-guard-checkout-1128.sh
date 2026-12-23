@@ -215,4 +215,22 @@ assert_eq true "$(cat "$STUB_DIR/pm")" "AC2 pre-run reads the policy from run st
 pin="$(cat "$STUB_DIR/pin")"
 if [ -n "$pin" ] && [ ! -e "$pin" ]; then pass "AC4 driver cleans up its pin"; else fail "AC4 driver cleans up its pin" "missing or retained pin"; fi
 
+# Enter the driver's same-PID continuation after a change to the approval
+# default and a live edit. QA must still require security review.
+git checkout -q -f --detach "$RUN_START"
+sed 's/, "security": true//' "$REPO_CFG" > "$SANDBOX/resume-config"
+mv "$SANDBOX/resume-config" "$REPO_CFG"
+printf '{}\n' > "$USER_CFG"
+printf 'bash "$(dirname "$0")/pipeline-config.sh" roles.security > "$d/security"\n' > "$STUB_DIR/hook.prerun"
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=13000 bash -c '
+  dir="$(mktemp -d /tmp/talos-run.XXXXXXXX)" && [ -n "$dir" ] && [ -d "$dir" ] || exit 1
+  export TALOS_RUN_PID=$$ PIPELINE_RUN_ID=resume TALOS_RUN_PASSES="$$:1" TALOS_RUN_SETTINGS="$dir/settings"
+  TALOS_RUN_DIGEST="$(bash "$1/pipeline-config.sh" --pin-run "$TALOS_RUN_SETTINGS")" || exit 1
+  export TALOS_RUN_DIGEST
+  printf "{\"roles\":{\"security\":false}}\n" > "$2"
+  sed -i.bak "/^roles.security[[:space:]]/s/true/false/" "$1/pipeline-defaults.sh"
+  exec bash "$1/talos.sh" run --max-iterations 2
+' _ "$GS" "$USER_CFG" > /dev/null 2>"$ERR"
+assert_eq true "$(cat "$STUB_DIR/security")" "AC4 resumed driver retains the original security approval"
+
 finish

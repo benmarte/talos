@@ -129,6 +129,9 @@ stage "$BASE" "$(edited "$BASE" 'd["agents"]["profiles"]["p1"]["model"] = "m2"')
 stood "AC1 unused profile edited" 0
 stage "$BASE" "$EMPTY"
 stood "AC1 unused profile removed" 0
+ROLE_FB="$(edited "$BASE" 'd["agents"]["roles"] = {"qa":{"fallback":["p1"]}}')"
+stage "$ROLE_FB" "$(edited "$ROLE_FB" 'd["agents"]["profiles"]["p1"]["model"]="changed"')"
+stopped "AC3 QA fallback connection edited"
 
 # The registry picks the entry, so a stage that rewrites it is held to what the
 # checkout resolves after it, not only to the slug read before it.
@@ -273,22 +276,22 @@ map_here
   NEW='{"agents":{"model":"next"},"merge":{"auto":true},"roles":{"pm":false}}'
   stage "$OLD" "$NEW"
   assert_eq 0 "$RC" "AC2 live policy edits do not abort an already pinned stage"
-  (
-    export PIPELINE_RUN_ID=second TALOS_RUN_SETTINGS="$SANDBOX/run-b"
+  second="$(bash -c '
+    export PIPELINE_RUN_ID=second TALOS_RUN_PID=$$ TALOS_RUN_SETTINGS="$1/run-b"
     unset TALOS_RUN_DIGEST
-    TALOS_RUN_DIGEST="$(bash "$CFGSH" --pin-run "$TALOS_RUN_SETTINGS")"
+    TALOS_RUN_DIGEST="$(bash "$2" --pin-run "$TALOS_RUN_SETTINGS")" || exit 1
     export TALOS_RUN_DIGEST
-    printf '{}\n' > "$USER_CFG"
-    assert_eq next "$(bash "$CFGSH" agents.model)" "AC2 second run keeps its own model"
-  )
+    printf "{}\n" > "$3"
+    bash "$2" agents.model
+  ' _ "$SANDBOX" "$CFGSH" "$USER_CFG")"
+  assert_eq next "$second" "AC2 second run keeps its own model"
   for key in agents.profile agents.model agents.roles.qa.profile agents.profiles.borrow.model agents.profiles.backup.model roles.pm merge.auto base_branch; do
     bash "$CFGSH" "$key"; printf ' '
   done > "$SANDBOX/resolved"
   assert_eq 'work one borrow two three true false stable ' "$(cat "$SANDBOX/resolved")" "AC2 retry uses the original settings"
-  assert_eq false "$(bash "$CFGSH" merge.auto)" "AC4 same run resumes with approvals intact"
   PIPELINE_RUN_ID=other bash "$CFGSH" --dump >/dev/null
   assert_eq 4 "$?" "AC4 another run cannot adopt the pin"
-  git init -q "$SANDBOX/other-checkout"
+  git init -q -b main "$SANDBOX/other-checkout"
   (cd "$SANDBOX/other-checkout" && bash "$CFGSH" --dump >/dev/null)
   assert_eq 4 "$?" "AC4 another checkout cannot adopt the same run's pin"
   cp "$MAP_AA" "$MAP"
@@ -303,6 +306,10 @@ map_here
   rm -f "$TALOS_RUN_SETTINGS"
   bash "$CFGSH" --dump >/dev/null
   assert_eq 4 "$?" "AC4 missing pin stops resume"
+  printf 'bad registry\n' > "$MAP"
+  bash "$CFGSH" --pin-run "$SANDBOX/bad-pin" >/dev/null
+  assert_eq 4 "$?" "AC3 unreadable registry cannot seal a default policy"
+  map_here
   finish
 ) || fail "AC2-AC4 run settings" "pinning checks failed"
 finish
