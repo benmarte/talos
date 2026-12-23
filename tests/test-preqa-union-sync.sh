@@ -79,6 +79,18 @@ printf 0 > "$STUB_DIR/mergebase.rc"
 pq_run
 assert_eq "1" "$(pq_count '^agent qa$')" "AC3 a sync after which the PR still conflicts still dispatches QA"
 assert_not_contains "$OUT" "reason=base-synced" "AC3 and does not answer base-synced"
+
+# #1688: QA's FAIL on a PR that still conflicts is the merge-base round, not a QA round.
+pq_fixture
+printf 3 > "$STUB_DIR/mergebase.rc"
+: > "$STUB_DIR/message"
+printf 'FAIL: PR conflicts with base; no CI run will be scheduled\n' > "$STUB_DIR/message.qa"
+printf 'https://github.com/acme/widget/pull/12\n' > "$STUB_DIR/message.developer"
+printf '{"number": 9, "title": "t", "labels": [], "body": "- [ ] AC1 (prose: docs) x", "state": "open"}' > "$STUB_DIR/view-issue.9"
+pq_run
+assert_eq "1" "$(pq_count '^vcs record-attempt 9 developer --pr 12 --conflict$')" \
+  "AC10 a QA FAIL on a conflicting PR is gated as a conflict round"
+assert_eq "0" "$(pq_count 'record-attempt 9 qa')" "AC10 it is not counted as a qa round"
 # A mergeable PR is never synced.
 pq_fixture
 printf 0 > "$STUB_DIR/pr-mergeable.rc"; printf MERGEABLE > "$STUB_DIR/pr-mergeable.out"

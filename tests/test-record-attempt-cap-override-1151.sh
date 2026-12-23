@@ -165,6 +165,15 @@ for word in "#42" "#9" "3 of 3" "limits.max_fix_attempts" "to 4"; do
   assert_contains "$said" "$word" "AC13 the refusal comment names $word"
 done
 assert_eq "1" "$(grep -c sent "$NOTIFY_LOG")" "AC13 the refusal sends one notification"
+# `#9` is an issue or work item on GitLab and Azure DevOps: the PR is `!9` there.
+fn="$(sed -n '/^_talos_attempt_refused() {/,/^}/p' "$TALOS")"
+for p in gitlab:'!' azure:'!' github:'#'; do
+  got="$( eval "$fn"; cfg() { printf '%s' "${p%%:*}"; }; _vcs() { cat "$4"; }
+    _talos_warn() { :; }; SCRIPT_DIR="$SANDBOX/none" _CFG_CACHE_DIR="$SANDBOX"
+    _talos_attempt_refused 42 9 'BLOCKED qa attempts (3) >= max_fix_attempts (3)' 2>/dev/null
+    cat "$SANDBOX/body" )"
+  assert_contains "$got" "(PR ${p#*:}9)" "AC13 on ${p%%:*} the refusal comment writes the PR as ${p#*:}9"
+done
 cp "$STUB_COMMENT_STORE" "$SANDBOX/refused.json"
 cap_with_notify 4
 for head in 4 5; do  # the refused head, then a new one

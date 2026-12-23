@@ -189,7 +189,8 @@ set_stub record-attempt 1 "" "pipeline-vcs: record-attempt: max_fix_attempts (3)
 dn
 assert_eq "0" "$RC" "AC7 done pm at the ceiling: exit 0"
 assert_contains "$(jr)" "vcs label-issue 9 --add pipeline:blocked" "AC7 done pm at the ceiling: pipeline:blocked on the issue"
-assert_not_contains "$(jr)" "--add pipeline:confirmed" "AC7 done pm at the ceiling: no label rollback"
+assert_contains "$(jr)" "vcs label-issue 9 --add pipeline:confirmed --remove pipeline:dev" \
+  "AC7 done pm at the ceiling: back at pipeline:confirmed, so the next round allowed is the PM's (#1688)"
 assert_contains "$(jr)" "vcs comment-issue 9 --body-file F" "AC7 done pm at the ceiling: the comment is still posted"
 assert_contains "$(body | head -n 1)" "**Spec check:**" "AC7 done pm at the ceiling: it is the Spec check comment"
 assert_eq "next=stop" "$(printf '%s\n' "$OUT" | tail -n 1)" "AC7 done pm at the ceiling: ends next=stop"
