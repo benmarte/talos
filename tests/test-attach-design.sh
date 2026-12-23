@@ -46,7 +46,7 @@ for c in json.load(open(sys.argv[1])):
 }
 put_check() {  # <log> <file>...: every PUT carried its file at issue-7/design/<name> on the evidence branch
   python3 -I - "$@" <<'TALOS_PY_ad1659Kq7w'
-import base64, json, sys
+import base64, hashlib, json, sys
 log, files = sys.argv[1], sys.argv[2:]
 puts = []
 for line in open(log):
@@ -55,15 +55,24 @@ for line in open(log):
         puts.append((f[0], json.loads(f[1])))
 ok = len(puts) == len(files)
 for (url, body), path in zip(puts, files):
-    ok = ok and url.endswith("/contents/issue-7/design/" + path.rsplit("/", 1)[1])
+    data = open(path, "rb").read()
+    name = hashlib.sha256(data).hexdigest() + "-" + path.rsplit("/", 1)[1]
+    ok = ok and url.endswith("/contents/issue-7/design/" + name)
     ok = ok and body.get("branch") == "talos-evidence"
-    ok = ok and base64.b64decode(body["content"]) == open(path, "rb").read()
+    ok = ok and base64.b64decode(body["content"]) == data
 print("yes" if ok else "no")
 TALOS_PY_ad1659Kq7w
 }
 
 # ── AC1 + AC2 (github, both transports) ──────────────────────────────────────
 RAW='https://github.com/acme/widget/blob/talos-evidence/issue-7/design'
+proposal_name() {
+  python3 -I -c 'import hashlib, pathlib, sys; p = pathlib.Path(sys.argv[1]); print(hashlib.sha256(p.read_bytes()).hexdigest() + "-" + p.name)' "$1"
+}
+a="$(proposal_name "$EV/a.png")"
+b="$(proposal_name "$EV/b.png")"
+mock="$(proposal_name "$DD/mock.html")"
+flow="$(proposal_name "$EV/flow-1.png")"
 for LEG in gh curl; do
   github_leg "$LEG"
   EVD="$SANDBOX/evid-$LEG"; STORE="$SANDBOX/store-$LEG.json"
@@ -78,9 +87,9 @@ for LEG in gh curl; do
   body="$(store_bodies "$STORE")"
   assert_eq "1" "$(printf '%s\n' "$body" | grep -c .)" "AC1 [$LEG] exactly one design comment is posted"
   assert_contains "$body" 'Design for #7' "AC1 [$LEG] the heading names the issue"
-  assert_contains "$body" "![a.png]($RAW/a.png?raw=true)" "AC1 [$LEG] the PNG is inline"
-  assert_contains "$body" "[mock.html]($RAW/mock.html?raw=true)" "AC1 [$LEG] the HTML mock is a link"
-  assert_not_contains "$body" '![mock.html]' "AC1 [$LEG] the HTML mock is not an inline image"
+  assert_contains "$body" "![$a]($RAW/$a?raw=true)" "AC1 [$LEG] the PNG is inline"
+  assert_contains "$body" "[$mock]($RAW/$mock?raw=true)" "AC1 [$LEG] the HTML mock is a link"
+  assert_not_contains "$body" "![$mock]" "AC1 [$LEG] the HTML mock is not an inline image"
   assert_contains "$body" "$MARK\"" "AC1 [$LEG] the comment ends with the talos:design marker"
 
   : > "$CURL_LOG"
@@ -90,7 +99,7 @@ for LEG in gh curl; do
   assert_eq "1" "$(printf '%s\n' "$body" | grep -c .)" "AC2 [$LEG] still exactly one design comment"
   assert_eq "1" "$(awk -F'\t' '$4=="PATCH"' "$CURL_LOG" | wc -l | tr -d ' ')" "AC2 [$LEG] the existing comment is PATCHed"
   assert_eq "0" "$(awk -F'\t' '$4=="POST" && $1 ~ /\/comments$/' "$CURL_LOG" | wc -l | tr -d ' ')" "AC2 [$LEG] no second comment is POSTed"
-  assert_contains "$body" "![b.png]($RAW/b.png?raw=true)" "AC2 [$LEG] the new PNG is listed"
+  assert_contains "$body" "![$b]($RAW/$b?raw=true)" "AC2 [$LEG] the new PNG is listed"
   assert_not_contains "$body" "a.png?raw" "AC2 [$LEG] the call replaced the earlier PNG (#1661)"
   assert_not_contains "$body" "mock.html?raw" "AC2 [$LEG] the call replaced the earlier mock"
 done
@@ -114,7 +123,9 @@ bash "$VCS" attach-design 7 "$EV/b.png" >/dev/null 2>"$SANDBOX/err"; rc=$?
 assert_eq "0" "$rc" "AC2 gitlab: a second attach-design exits 0"
 assert_eq "0" "$(count_log "$GH_LOG" "^GLAB api --method POST $GL_NOTES")" "AC2 gitlab: no second note is posted"
 assert_eq "1" "$(count_log "$GH_LOG" "^GLAB api --method PUT $GL_NOTES/")" "AC2 gitlab: the design note is edited"
-assert_not_contains "$(grep '^GLAB BODY: ' "$GH_LOG" | tail -n 1)" 'issue-7/design/a.png' "AC2 gitlab: the edited note holds this call's files only"
+edited="$(grep '^GLAB BODY: ' "$GH_LOG" | tail -n 1)"
+assert_contains "$edited" "$b" "AC2 gitlab: the edited note links the new picture"
+assert_not_contains "$edited" "a.png" "AC2 gitlab: the edited note holds this call's files only"
 
 # ── AC3: refused before any provider call ────────────────────────────────────
 no_calls() {  # <label> <args...>: exit 1, and not one request or CLI call
@@ -177,14 +188,14 @@ assert_eq "0" "$rc" "AC7 azure attach-design exits 0"
 assert_eq "https://dev.azure.com/acme/proj/_workitems/edit/7" "$(printf '%s\n' "$out" | head -n 1)" "AC7 azure: the first stdout line links the work item the comment is on"
 [ "$rc" -eq 0 ] || cat "$SANDBOX/err" >&2
 assert_eq "1" "$(count_log "$STUB_AZURE_GIT_LOG" '^PUSH')" "AC7 the file is one push to the evidence branch"
-assert_contains "$(cat "$STUB_AZURE_GIT_LOG")" '/issue-7/design/flow-1.png' "AC7 the push names issue-7/design/flow-1.png"
+assert_contains "$(cat "$STUB_AZURE_GIT_LOG")" "/issue-7/design/$flow" "AC7 the push uses the content-addressed flow image"
 assert_eq "1" "$(count_log "$GH_LOG" '^AZ ARGS: \[rest\] \[--method\] \[post\].*workItems/7/comments')" "AC7 exactly one work-item comment is posted"
 C="$(grep '^AZ BODY: ' "$GH_LOG" | head -n 1)"
 assert_contains "$C" 'talos:design' "AC7 the comment carries the talos:design marker"
 assert_contains "$C" '<img' "AC7 flow-1.png is shown as an image"
-assert_contains "$C" 'flow-1.png' "AC7 the image is flow-1.png"
+assert_contains "$C" "$flow" "AC7 the image is the versioned flow-1.png"
 
-# A second round edits that work-item comment and keeps the first picture.
+# A second round replaces the picture in that work-item comment.
 : > "$GH_LOG"
 out="$(bash "$VCS" attach-design 7 "$EV/a.png" 2>"$SANDBOX/err")"; rc=$?
 assert_eq "0" "$rc" "AC7 azure: a second attach-design exits 0"
@@ -192,7 +203,7 @@ assert_eq "0" "$(count_log "$GH_LOG" '^AZ ARGS: \[rest\] \[--method\] \[post\].*
 assert_eq "1" "$(count_log "$GH_LOG" '^AZ ARGS: \[rest\] \[--method\] \[patch\].*workItems/7/comments/900')" "AC7 azure: a second attach-design edits the design comment"
 C="$(cat "$STUB_AZURE_STATE_DIR/wi_posts")"
 assert_eq "1" "$(printf '%s\n' "$C" | grep -c .)" "AC7 azure: the work item still has one design comment"
-assert_contains "$C" 'a.png' "AC7 azure: the edited comment lists the new picture"
+assert_contains "$C" "$a" "AC7 azure: the edited comment lists the new picture"
 assert_not_contains "$C" 'flow-1.png' "AC7 azure: the edited comment holds this call's files only"
 
 # ── AC8: design-write ────────────────────────────────────────────────────────

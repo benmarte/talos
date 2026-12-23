@@ -204,6 +204,11 @@
     "fix_on_first_findings": false
   },
 
+  "_note_design_approval": "design.approval (none | pm, repo only) defaults to none. For automatic PM review before development, set roles.designer to true and design.approval to pm, keep roles.pm true and enable qa.browser: playwright for UI screenshots. No human approval or approval label is needed.",
+  "design": {
+    "approval": "none"
+  },
+
   "docs": {
     "paths": ["README.md", "docs/*", "scripts/pipeline-defaults.sh"]
   },

@@ -761,6 +761,20 @@
       },
       "additionalProperties": false
     },
+    "design": {
+      "type": "object",
+      "properties": {
+        "approval": {
+          "type": "string",
+          "default": "none",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
     "qa": {
       "type": "object",
       "properties": {

@@ -219,6 +219,7 @@ roles.planner	bool	false	-	-	any
 roles.designer	bool	false	-	-	any
 roles.fix_on_first_findings	bool	false	-	-	any
 roles.required_when.*	list		-	-	repo
+design.approval	enum	none	-	-	repo
 qa.unverifiable	enum	note	-	-	repo
 qa.browser	enum	off	-	-	repo
 docs.paths	list	README.md\ndocs/*\nscripts/pipeline-defaults.sh	-	-	any

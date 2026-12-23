@@ -1234,7 +1234,7 @@ _talos_help_text() {
                                      epics, dependencies
   summary [<issue-id>...]            Step 5: worktree sweep and warning, cost
                                      table
-  prompt <role> --issue <N> [--pr <M>] [--shape first|fix-round|restamp] [--draft]
+  prompt <role> --issue <N> [--pr <M>] [--shape first|fix-round|restamp|design-review] [--draft]
                                      [--preamble-file F] [--worktree DIR]
                                      [--embed-change]
                                      render a stage prompt from
@@ -1246,6 +1246,7 @@ _talos_help_text() {
                                      the spec and the PR diff in it, up to
                                      TALOS_PROMPT_CHANGE_MAX_BYTES (60000)
   done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft] [--ci-pending]
+                                     [--shape design-review] (PM decision on a proposed design)
                                      end-of-stage bookkeeping: board, role relay,
                                      post_stage, spend block, lifecycle event
   map [--refresh|--forget <slug>]    the project map: map=<html> (local
@@ -6541,6 +6542,7 @@ _talos_prompt() {
   case "$_shape" in
     first) : ;;
     fix-round) [ "$_role" = developer ] || _talos_stop shape-unsupported 2 ;;
+    design-review) [ "$_role" = pm ] && [ -z "$_pr" ] || _talos_stop shape-unsupported 2 ;;
     restamp) case "$_role" in qa | reviewer | security | adversarial | docs) : ;; *) _talos_stop shape-unsupported 2 ;; esac ;;
     *) _talos_stop unknown-shape 2 ;;
   esac
@@ -6599,6 +6601,19 @@ _talos_prompt() {
   fi
 
   if [ -n "$_saved" ]; then _talos_pf SAVED_WORK_LINE "$_saved"; else _talos_pv SAVED_WORK_LINE ""; fi
+
+  # Recheck at actual dispatch, not just in next: quota replay and an
+  # environment retry can build a new prompt without another scheduling pass.
+  local _design_mode=""
+  case "$_role:$_shape:$_pr" in
+    pm:design-review:) _talos_design_enabled || _talos_stop shape-unsupported 2; _design_mode=prompt ;;
+    designer:first:) if _talos_design_enabled; then _design_mode=designer; fi ;;
+    developer:first: | threat:first:) if _talos_design_enabled; then _design_mode=developer; fi ;;
+  esac
+  if [ -n "$_design_mode" ]; then
+    _talos_design_input "$_design_mode" "$_issue" || _talos_stop render-failed
+    [ "$_design_mode" != prompt ] || _body="$_CFG_CACHE_DIR/design-input"
+  fi
 
   # Inline prompt/done own the observer pair. For driver dispatches the
   # runner owns it, including cleanup when the model exits without a verdict.
@@ -6944,6 +6959,26 @@ Exit 0: green. Any other exit is a FAIL (a red job: name it; pending: fail close
   esac
 }
 
+# Only a PM review may approve a design. The VCS adapter returns the current
+# spec, proposal and trusted decisions together, including on a resumed run.
+_talos_design_enabled() {
+  [ "$(cfg design.approval)" = pm ] && [ "$(cfg roles.designer)" = true ]
+}
+
+_talos_design_input() {
+  local _mode="$1" _id="$2" _r=0
+  TALOS_DESIGN_REVIEW=1 _talos_cap _vcs view-issue "$_id" --spec
+  [ "$_RC" = 0 ] || return 1
+  python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage designer <<< "$_OUT" || _r=$?
+  if [ "$_r" = 3 ] && [ "$_mode" = developer ]; then
+    : > "$_CFG_CACHE_DIR/design-input"
+    return
+  fi
+  [ "$_r" = 0 ] || return 1
+  python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_OUT" || return 1
+  python3 -I "$SCRIPT_DIR/talos_design.py" "$@" <<< "$_OUT" > "$_CFG_CACHE_DIR/design-input"
+}
+
 # _talos_prompt_finish: the values every role shares, then the render. Like
 # _talos_prompt_role it reads _talos_prompt's locals.
 _talos_prompt_finish() {
@@ -6981,6 +7016,7 @@ _talos_prompt_finish() {
   # #590: the docs re-stamp is read-only and answers with a verdict word, so it
   # has a template of its own.
   case "$_shape:$_role" in
+    design-review:pm) _tpl="$_tpl/pm-design-review.md" ;;
     restamp:docs) _tpl="$_tpl/restamp-docs.md" ;;
     restamp:*) _tpl="$_tpl/restamp.md" ;;
     *) _tpl="$_tpl/$_role.md" ;;
@@ -6992,6 +7028,9 @@ _talos_prompt_finish() {
       template-missing | file-unreadable | unknown-placeholder | value-missing | render-failed) _talos_stop "$_r" ;;
       *) _talos_stop render-failed ;;
     esac
+  fi
+  if [ -n "$_design_mode" ] && [ "$_design_mode" != prompt ] && [ -s "$_CFG_CACHE_DIR/design-input" ]; then
+    { printf '\n'; cat "$_CFG_CACHE_DIR/design-input"; } >> "$_pf" || _talos_stop render-failed
   fi
   if [ -n "${TALOS_RESULT_CONTEXT:-}" ]; then
     _v="$(_talos_result_verdicts "$_role" "$_shape")"
@@ -7612,8 +7651,17 @@ _talos_section_record() {
 # tell a marker-only revision from a change to build; both are best effort -- with no marker read the stamp keeps the pre-#1402
 # single-key shape and `next` routes every spec change to the developer.
 _talos_spec_stamp() {
-  local _stamp _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}"
-  if [ -z "$_doc" ]; then
+  local _stamp _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}" _design=""
+  if _talos_design_enabled; then
+    TALOS_DESIGN_REVIEW=1 _talos_cap _vcs view-issue "$1" --spec
+    [ "$_RC" -eq 0 ] || return 1
+    _doc="$_OUT"
+    if python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage designer <<< "$_doc"; then
+      _design="$(python3 -I "$SCRIPT_DIR/talos_design.py" stamp "$1" <<< "$_doc")" || return 1
+    else
+      [ "$?" = 3 ] || return 1
+    fi
+  elif [ -z "$_doc" ]; then
     _talos_cap _vcs view-issue "$1" --spec
     [ "$_RC" -eq 0 ] || return 1
     _doc="$_OUT"
@@ -7625,6 +7673,7 @@ _talos_spec_stamp() {
   # Each field is read as a whole line; $(...) ate the newline before these.
   [[ "$_mk" =~ ^specm-[0-9a-f]{16}$ ]] \
     && _body="$_body"$'\n'"$(printf 'spec: markers=%s\nspec: tests=%s' "$_mk" "$_mt")"
+  [ -z "$_design" ] || _body="$_body"$'\n\n'"$_design"
   printf '%s\n' "$_body" | _talos_scratch "$_f" || return 1
   _talos_cap _vcs upsert-pr-comment "$2" --marker spec --body-file "$_f"
   [ "$_RC" -eq 0 ]
@@ -7861,6 +7910,7 @@ _talos_spec_restamp() {
 #      [--tokens <n>] [--tool-uses <n>] [--duration-s <n>] [--model <m>] [--sha <sha>]
 _talos_done() {
   local _cip=0 _role="${1:-}" _n="" _pr="" _v="" _sf="" _draft=0 _tok="" _tu="" _dur="" _model="" _sha=""
+  local _design_review=0
   local _ok=1 _x _sum _col="" _msg="" _ev="" _fail=0 _label _next=continue _convert _SPEC_SLUG="" _SPEC_NEXT=""
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) _ok=0 ;; esac
@@ -7872,6 +7922,7 @@ _talos_done() {
       --pr) _pr="$2"; shift 2 ;;
       --verdict) _v="$2"; shift 2 ;;
       --summary-file) _sf="$2"; shift 2 ;;
+      --shape) [ "$_role:$2" = pm:design-review ] || _talos_stop usage 2; _design_review=1; shift 2 ;;
       --draft) _draft=1; shift ;;
       --ci-pending) _cip=1; shift ;;
       --tokens) _tok="$2"; shift 2 ;;
@@ -7954,6 +8005,23 @@ EOF
     esac
   fi
 
+  if [ "$_design_review" = 1 ]; then
+    [ -z "$_pr" ] && _talos_design_enabled || _talos_stop usage 2
+    if [ "$_v" != BLOCKED ]; then
+      _talos_design_input decide "$_n" "$_sum" || _talos_stop verdict-invalid
+      if [ -s "$_CFG_CACHE_DIR/design-input" ]; then
+        _talos_cap _vcs comment-issue "$_n" --body-file "$_CFG_CACHE_DIR/design-input"
+        [ "$_RC" = 0 ] || _talos_stop comment-failed
+      fi
+    fi
+  elif [ "$_role:$_v" = designer: ] && _talos_design_enabled; then
+    # A redesign that does not change the rejected proposal must not loop.
+    if ! _talos_design_input designer-done "$_n"; then
+      _v=BLOCKED
+      _fail=1
+    fi
+  fi
+
   # What a failing verdict must set right first, before anything is announced:
   # a stale approval is stripped (RESTAMP_FAIL), and under PR_DRAFT a failed QA
   # converts the PR back to a draft and drops qa:pass. Both are idempotent.
@@ -7987,7 +8055,7 @@ EOF
   # its Tests: line checked, before the relay. So has the threat stage (#837),
   # whose post-threat-model puts the spec up again with `## Threat model`, and
   # the designer (#1658), whose post-design does so with `## Design`.
-  case "$_role" in pm | threat | designer) [ -n "$_v" ] || _talos_spec_check "$_n" ;; esac
+  case "$_role" in pm | threat | designer) [ -n "$_v" ] || [ "$_design_review" = 1 ] || _talos_spec_check "$_n" ;; esac
   # #1088: a threat or designer run that left no section is recorded, so it is
   # the only one on this spec. A refused spec goes back to the PM instead.
   case "$_role:$_v:$_SPEC_SLUG" in threat:: | designer::) _talos_section_record "$_role" "$_n" ;; esac
@@ -8489,6 +8557,12 @@ _talos_next() {
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh
   # The flow (#1354) is judged before any read or dispatch: one reason line.
   _talos_flow_check || _talos_stop "$_TALOS_FLOW_STOP"
+  local -x TALOS_DESIGN_REVIEW=0
+  case "$(cfg design.approval)" in
+    pm) [ "$(cfg roles.designer)" = true ] && TALOS_DESIGN_REVIEW=1 ;;
+    none | "") : ;;
+    *) _talos_stop "config-invalid detail=bad-condition:designer" ;;
+  esac
   _talos_claim_identity_check next
   _TALOS_RL_MODE=next
   # The repo-wide, slow-changing reads (#1208): this pass asks pipeline-vcs.sh to
@@ -9215,7 +9289,7 @@ _run_agent() {
   [ -z "${_RUN_BACK:-}" ] || _saves=restored
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
-    [ -z "${TALOS_RESULT_CONTEXT:-}" ] || export TALOS_RESULT_READONLY=1
+    if [ -n "${TALOS_RESULT_CONTEXT:-}" ] || [ "${8:-}" = design-review ]; then export TALOS_RESULT_READONLY=1; fi
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
       TALOS_RUN_SAVES="$_saves" \
       exec python3 -I -c '
@@ -11206,6 +11280,7 @@ _talos_run_dispatch() {
   [ "$_role" != planner ] || _talos_run_plan_precheck "$_n"
 
   # 1. The prompt: the one renderer is `talos.sh prompt`.
+  case "$_a" in "dispatch stage=pm shape=design-review issue="*) _shape=design-review ;; esac
   local _pargs=(prompt "$_role" --issue "$_n")
   [ "$_role" != planner ] || _pargs+=(--title-file "$_CFG_CACHE_DIR/plan-epic.title" --body-file "$_CFG_CACHE_DIR/plan-epic.body")
   [ -z "$_pr" ] || _pargs+=(--pr "$_pr")
@@ -11463,6 +11538,7 @@ _talos_run_dispatch() {
   # 4. The bookkeeping is always `done`'s, the final message as the summary
   # file on stdin: `done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file -`.
   _dargs=(done "$_role" --issue "$_n")
+  [ "$_shape" != design-review ] || _dargs+=(--shape design-review)
   [ -z "$_pr" ] || _dargs+=(--pr "$_pr")
   [ "$_RUN_DRAFT" -eq 1 ] && _dargs+=(--draft)
   # #1028: a QA FAIL that only says a required check was still pending is a wait.

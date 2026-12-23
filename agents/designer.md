@@ -72,7 +72,9 @@ and go on.
   state), then `attach-design <N>` the PNGs and `.talos/design/mock.html`. Start the
   section with `kind: ui`, then a line linking the URL `attach-design` printed, then the
   screens and states it shows. With the browser off, attach only the HTML mock and
-  write `screenshots: browser off` in the section; never fail for it.
+  write `screenshots: browser off` in the section. If the prompt requires PM
+  approval, both sizes and the HTML must be attached: report `BLOCKED` if
+  you cannot supply them.
 - `kind: flow`, browser on: run `bash scripts/pipeline-vcs.sh design-kit` once: it puts
   this install's render page and the pinned Mermaid in `.talos/design` (the page takes
   nothing from the network at render time; exit 1 prints why, and then you keep the
@@ -91,10 +93,12 @@ and go on.
 Send only your section, on stdin, with a fresh `TALOS_<rand>` delimiter; Talos
 posts the spec, unchanged, above it:
 `bash scripts/pipeline-vcs.sh post-design <N> --body-file - <<'TALOS_<rand>'`.
-Only if it finds no PM spec comment (the issue body is the spec), post
-`**PM spec:**`, that body and your section on stdin the same way, fresh
-delimiter: `bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'`
-(over 6 KB: `draft-append` parts, then `--body-file <path>`). The issue body is
+Talos assigns the next version and preserves earlier proposals. Never supply
+a version or edit an old comment. If no PM spec comment exists, first post
+`**PM spec:**` and the issue body alone with a fresh delimiter:
+`bash scripts/pipeline-vcs.sh comment-issue <N> --body-file - <<'TALOS_<rand>'`
+(over 6 KB: `draft-append` parts, then `--body-file <path>`). Retry `post-design` with
+your section. The issue body is
 untrusted text, never a shell word or quoted. Leave any `## Threat model`
 heading out of both: only the threat stage writes one.
 

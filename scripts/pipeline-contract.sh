@@ -173,6 +173,7 @@ TALOS_MARKERS=(
   talos:qa-evidence
   talos:design           # the designer's picture comment on an issue (#1659)
   talos:design-state     # that comment's hidden state, the renderer's input (#1661)
+  talos:pm-design        # PM decision on one revision of the issue's proposal
   talos:queue
   talos:spec
   talos:test-audit

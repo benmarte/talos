@@ -572,7 +572,7 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
 
 def action(name, **kw):
     out = 'action=' + name
-    for k in ('stage', 'reason', 'held', 'pr', 'issue', 'retry_after_s', 'hint', 'question'):
+    for k in ('stage', 'shape', 'reason', 'held', 'pr', 'issue', 'retry_after_s', 'hint', 'question'):
         if k in kw:
             out += ' %s=%s' % (k, kw[k])
     return out
@@ -1340,6 +1340,7 @@ def issues_overlap(a, b):
 # ── issue-side: the issue-side half of `next` (#471) ─────────────────────────
 # Prints exactly one line:
 #   action=dispatch stage=<role> issue=<N>          the issue's one stage
+#   action=dispatch stage=pm shape=design-review issue=<N>   review the proposed design
 #   action=dispatch stage=<role> pr=<M> issue=<N>   adoption: a queued issue's
 #                                                   open PR, resumed at its
 #                                                   blocking stage
@@ -1584,6 +1585,11 @@ class Router:
         self.label_filter = o.get('label-filter', READY_LABEL)
         self.leased = [x for x in o.get('leased', '').split(',') if x]
         self.pm_skip = o.get('pm-skip', '').lower() == 'true'
+        self.review_design = 'designer' in self.issue_order and os.environ.get('TALOS_DESIGN_REVIEW') == '1'
+        if self.review_design:
+            # -I excludes the script directory. Import the helper only at the gate.
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        self.design_blocked = False
         # pipeline.risk_areas (#837), one per line; an empty list switches the threat stage off.
         self.risk_areas = [a.strip().lower() for a in o.get('risk-areas', '').split('\n') if a.strip()]
         self.limit = limit
@@ -1771,6 +1777,21 @@ class Router:
             raise Stop('design-unresolved issue=%d' % n)
         return True
 
+    def design_stage(self, n, labels):
+        """Only a PM approval clears this gate. Skipping spec authoring does
+        not skip review, and a Design heading alone cannot prove approval."""
+        if 'pm' not in self.policy.enabled or 'pm' not in self.issue_order or not self.policy.matches('pm', labels):
+            return 'blocked'
+        from talos_design import review
+        state = review(self.document(n, spec=True))['state']
+        if state == 'approved':
+            return None
+        if state == 'review':
+            return 'pm'
+        if state == 'changes' or (state == 'missing' and self.needs_design(n)):
+            return 'designer'
+        return 'blocked'
+
     def needs_threat(self, n):
         """Does issue n still need its design-mode security pass (#837)? Its
         title, body or latest PM spec names a risk area and that spec has no
@@ -1816,6 +1837,8 @@ class Router:
             self.say('wait', reason='none')
 
         fix = n in self.pr_issues
+        design_due = not fix and self.review_design and self.policy.matches('designer', labels)
+        design = None
         for stage in self.issue_order:
             # An open PR never goes back through the spec stages. A developer
             # dispatch there is a fix round and must pass the attempt ceilings.
@@ -1833,7 +1856,21 @@ class Router:
                 continue
             if stage == 'pm' and self.pm_skip and self.spec_ready(n):
                 continue
-            if stage == 'designer' and not self.needs_design(n):
+            # A custom order may put developer first. Resolve the gate once,
+            # at the first applicable design or implementation stage.
+            if design_due and stage in ('designer', 'developer'):
+                design_due = False
+                design = self.design_stage(n, labels)
+                if design == 'blocked':
+                    if self.walking:
+                        self.design_blocked = True
+                        return  # A blocked design holds only this issue.
+                    self.say('wait', reason='blocked')
+                if design:
+                    stage = design
+                elif stage == 'designer':
+                    continue
+            elif stage == 'designer' and not self.needs_design(n):
                 continue
             if stage == 'threat' and not self.needs_threat(n):
                 continue
@@ -1846,6 +1883,8 @@ class Router:
                 _explain('issue=%d resume=pre-developer' % n)
             if fix:
                 self.fix_round_gate(n)
+            if design == 'pm':
+                self.say('dispatch', stage='pm', shape='design-review', issue=n)
             self.say('dispatch', stage=stage, issue=n)
         self.say('wait', reason='none')
 
@@ -1992,7 +2031,7 @@ class Router:
             if n in self.flight:
                 if n in self.busy:
                     return
-                self.route_named(n)  # answers and exits, or raises Passed
+                return self.route_named(n)
             if self.ready_wait:
                 return
             self.route_ready(n)
@@ -2020,6 +2059,8 @@ class Router:
 
     def finish(self):
         idle = 'owner' if self.needs_person else 'none'
+        if self.design_blocked:
+            idle = 'blocked'
         if self.resume_deferred:
             self.say_line(_resource_wait(self.limit))
         if self.owner_wait:

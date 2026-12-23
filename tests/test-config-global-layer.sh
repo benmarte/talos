@@ -73,6 +73,7 @@ board.status_map.*
 board.statuses.*
 board.url
 ci.known_flakes
+design.approval
 developer.checklist
 issues.label_filter
 issues.skip_labels

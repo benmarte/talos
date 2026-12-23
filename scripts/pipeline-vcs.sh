@@ -161,7 +161,9 @@
 #                                             github-api, gitlab, azure; file mode
 #                                             exits 2.
 #   post-design <n> --body-file <path|->      (#1658) The same for the designer
-#                                             stage's `## Design` section.
+#                                             stage's `## Design` section. Each
+#                                             distinct proposal is a new numbered
+#                                             issue comment; an exact retry is a no-op.
 #   draft-append <name> --body-file -         (#1089) Append stdin to
 #                                             .talos/drafts/<name>.md in the
 #                                             checkout and print
@@ -1242,7 +1244,7 @@ _vcs_plan() {
   case "$VERB" in
     list-issues|view-issue|comment-issue|label-issue|close-issue|create-issue|assign-issue|\
     issue-assignees|unassign-issue|list-assignees|list-sprint|has-spec|check-epic-acceptance|\
-    read-attempt|check-attempt|record-attempt|post-threat-model|post-design|batch-members)
+    read-attempt|check-attempt|record-attempt|post-threat-model|post-design|attach-design|batch-members)
       PROVIDER="$_TRACKER" ;;
     read-comments|mark-needs-owner)
       if [ "${#ARGS[@]}" -gt 1 ] && [ "${ARGS[${#ARGS[@]}-1]}" = --work-item ]; then PROVIDER="$_TRACKER"; fi ;;
@@ -2372,7 +2374,7 @@ _vi_spec_headers() {
   _h="$(cfg comments.header 2>/dev/null)" || _h=""
   printf '%s\n%s\n%s' "${_h//\{role\}/pm}" "${_h//\{role\}/threat}" "${_h//\{role\}/designer}"
 }
-# _vi_trust_load <resolver-cmd> [args...] (#847)
+# _vi_trust_load [--strict] <resolver-cmd> [args...] (#847)
 #   Resolves the trust inputs exactly as each adapter's read-attempt does
 #   (markers.trusted_authors, markers.verify_authors, _vcs_shared_reader_identity
 #   with the adapter's own login resolver) into the environment the filters'
@@ -2380,7 +2382,12 @@ _vi_spec_headers() {
 #   CURRENT_USER_REFUSED, TALOS_CFG. Used on the --spec / --since-stage path only.
 _vi_trust_load() {
   TRUSTED_AUTHORS="$(cfg markers.trusted_authors)"
-  VERIFY_AUTHORS="$(cfg markers.verify_authors)"
+  if [ "$1" = --strict ]; then
+    VERIFY_AUTHORS=true
+    shift
+  else
+    VERIFY_AUTHORS="$(cfg markers.verify_authors)"
+  fi
   _vcs_shared_reader_identity "$VERIFY_AUTHORS" "$@"
   CURRENT_USER="$_RID_USER"
   CURRENT_USER_REFUSED="$_RID_REFUSED"
@@ -2436,6 +2443,10 @@ def author_trusted(c):
 # the discussion around it.
 _vi_spec_filter() {
   local _vf_meta="$1" _vf_comments="$2"; shift 2
+  # A design decision is an approval, even on repos that opt out of checking
+  # ordinary marker authors. Resolve identity and require membership for both
+  # the spec and its design history; never fall back to the discussion.
+  if [ "${TALOS_DESIGN_REVIEW:-}" = 1 ]; then set -- --strict "$@"; fi
   # The comment payloads can exceed Linux's single-argument limit
   # (MAX_ARG_STRLEN, 128 KiB): issues with a large comment history hit
   # "Argument list too long" on the argv form, and every caller reads that as
@@ -2450,6 +2461,9 @@ comments = json.loads(sys.stdin.readline()).get('comments', [])
 if not isinstance(comments, list):
     comments = []
 
+review = os.environ.get('TALOS_DESIGN_REVIEW') == '1'
+if review:
+    author_check_active = True
 spec_comments = [c for c in comments if is_pm_spec(c, sys.argv[1]) and author_trusted(c)]
 kept = [spec_comments[-1]] if spec_comments else []
 
@@ -2459,6 +2473,17 @@ result = {
     'labels': meta.get('labels', []),
     'comments': kept,
 }
+if review or os.environ.get('TALOS_DESIGN_REVIEW') == 'history':
+    import re
+    versions = (int(v) for c in spec_comments for v in re.findall(
+        r'^## Design\\s+kind: (?:flow|ui)\\s+Design v([1-9][0-9]{0,8})\\s*$', c['body'], re.M))
+    result['design_version'] = max(versions, default=0)
+    markers = ('<!-- talos:design -->', '<!-- talos:pm-design -->')
+    result['design_comments'] = [
+        c for c in comments if author_trusted(c)
+        and (c.get('body') or '').rstrip('\r\n').rsplit('\n', 1)[-1] in markers
+        and not is_pm_spec(c, sys.argv[1])
+    ]
 print(json.dumps(result))
 " "$(_vi_spec_headers)")
 }
@@ -7453,7 +7478,7 @@ print(json.dumps(out))
       fi
       _vi_issue="$(_gh_req GET "$_GH_API/issues/$_vi_n")" || exit 1
       if [ "$_vi_spec" = "true" ] || [ "$_vi_since" = "true" ]; then
-        _vi_comments="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$_vi_n" ${REPO:+--repo "$REPO"})" || exit 1
+        _vi_comments="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$_vi_n" --work-item ${REPO:+--repo "$REPO"})" || exit 1
         _vi_meta="$(printf '%s' "$_vi_issue" | python3 -I -c "
 import json, sys
 d = json.load(sys.stdin)
@@ -9127,7 +9152,10 @@ try:
     # _vcs_paginate_merge wraps an error object into a one-item list, so a
     # real note is told by its id.
     assert isinstance(notes, list) and all(isinstance(n, dict) and "id" in n for n in notes)
+    import os
+    review = os.environ.get("TALOS_DESIGN_REVIEW") == "1"
     out = [{"id": n.get("id"), "body": n.get("body") or "",
+            **({"url": n["url"]} if review and n.get("url") else {}),
             "author": {"login": (n.get("author") or {}).get("username", "")},
             "createdAt": n.get("created_at", ""), "updatedAt": n.get("updated_at", "")}
            for n in notes if not n.get("system")]
@@ -11372,6 +11400,10 @@ for c in d["comments"]:
         body = html.unescape(body)
     out.append({"author": {"login": a.get("uniqueName") or ""}, "body": body,
                 "createdAt": c.get("createdDate") or c.get("modifiedDate") or ""})
+    if os.environ.get("TALOS_DESIGN_REVIEW") == "1":
+        out[-1]["updatedAt"] = c.get("modifiedDate") or ""
+        if c.get("url"):
+            out[-1]["url"] = c["url"]
     # _az_wi_upc_read (#1659) asks for the comment id; no other reader does.
     if os.environ.get("TALOS_WI_COMMENT_IDS"):
         out[-1]["id"] = c.get("id")
@@ -13776,7 +13808,12 @@ for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
     echo "[dry-run] view-issue $_tm_n --spec; then comment-issue $_tm_n (the latest PM spec, a blank line, the section)"
     exit 0
   fi
-  _tm_spec="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_tm_n" --spec ${REPO:+--repo "$REPO"})" \
+  _tm_review=0
+  if [ "$VERB" = post-design ]; then
+    _tm_review=history
+    [ "$(cfg design.approval)" != pm ] || _tm_review=1
+  fi
+  _tm_spec="$(TALOS_DESIGN_REVIEW="$_tm_review" bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_tm_n" --spec ${REPO:+--repo "$REPO"})" \
     || { echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2; exit 1; }
   # Both texts go on stdin: either may exceed Linux's single-argument limit.
   _tm_rc=0
@@ -13793,10 +13830,24 @@ at = body.find("**PM spec:**") if isinstance(body, str) else -1
 if at < 0:
     sys.exit(3)
 spec = body[at:].replace("\r\n", "\n").replace("\r", "\n")
-gap ="" if spec.endswith("\n\n") else "\n" if spec.endswith("\n") else "\n\n"
-sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"))
-')" || _tm_rc=$?
-  if [ "$_tm_rc" -eq 3 ]; then
+if sys.argv[1] != "0":
+    sys.path.insert(0, sys.argv[2])
+    from talos_design import publish_design
+    try:
+        updated = publish_design(doc, spec, section, sys.argv[3])
+    except ValueError as exc:
+        sys.exit("pipeline-vcs: post-design: " + str(exc))
+    if updated is None:
+        sys.exit(4)
+else:
+    gap = "" if spec.endswith("\n\n") else "\n" if spec.endswith("\n") else "\n\n"
+    updated = spec + gap + section
+sys.stdout.buffer.write(updated.encode("utf-8", "surrogateescape"))
+' "$_tm_review" "$SCRIPT_DIR" "$PROVIDER")" || _tm_rc=$?
+  if [ "$_tm_rc" -eq 4 ]; then
+    echo "post-design: unchanged proposal for #$_tm_n"
+    exit 0
+  elif [ "$_tm_rc" -eq 3 ]; then
     echo "pipeline-vcs: $VERB: issue #$_tm_n has no PM spec comment; nothing posted." >&2
     exit 1
   elif [ "$_tm_rc" -ne 0 ]; then
@@ -13814,7 +13865,7 @@ sys.stdout.buffer.write((spec + gap + section).encode("utf-8", "surrogateescape"
   fi
   ARGS=("$_tm_n" "$_tm_body")
   VERB=comment-issue
-  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading
+  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading _tm_review
 fi
 
 # approve-pr / close-issue / mark-needs-owner take free text too (a reviewer
@@ -14117,16 +14168,23 @@ for p in sys.argv[1:]:
     fi
     unset _af_bad
   fi
+  # Every proposal keeps its own evidence across redesigns. Stage exactly the
+  # bytes we hash in the private invocation cache, not the live design files
+  # that the designer or browser may replace before a provider uploads them.
+  _af_snapshot=""
+  if [ "$VERB" = attach-design ] && [ -z "$_ATT_BUILT$_ATT_MERGED" ]; then
+    [ -n "$_CFG_CACHE_DIR" ] || { echo "pipeline-vcs: attach-design: no private cache; nothing uploaded" >&2; exit 1; }
+    _af_snapshot="$_CFG_CACHE_DIR/proposal"
+  fi
   # One line per file: <upload name><tab><pixel width of a PNG, else empty>.
-  while IFS=$'\t' read -r _af_f _af_w; do
-    [ -z "$_ATT_MERGED" ] || continue
-    _ATT_NAMES+=("$_af_f")
-    _ATT_WIDTHS="$_ATT_WIDTHS$_af_f"$'\t'"$_af_w"$'\n'
-  done <<EOF
-$(python3 -I -c '
+  _af_manifest="$(python3 -I -c '
 import os, re, sys
+snapshot = sys.argv[2]
+if snapshot:
+    import hashlib
+    os.mkdir(snapshot)
 seen, out = set(), []
-for p in sys.argv[2:]:
+for p in sys.argv[3:]:
     # attach-design: the folder was checked above, the name is the file name alone
     n = os.path.basename(p) if os.path.isabs(p) or sys.argv[1] == "attach-design" else p
     while n.startswith("./"):
@@ -14140,15 +14198,37 @@ for p in sys.argv[2:]:
     seen.add(n.lower())
     w = ""
     if sys.argv[1] == "attach-design":
-        with open(p, "rb") as fh:
-            h = fh.read(24)
+        if snapshot:
+            digest = hashlib.sha256()
+            tmp = os.path.join(snapshot, ".upload")
+            with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW), "rb") as src, open(tmp, "xb") as dst:
+                h = src.read(24)
+                digest.update(h)
+                dst.write(h)
+                for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                    dst.write(chunk)
+            n = digest.hexdigest() + "-" + n
+            os.rename(tmp, os.path.join(snapshot, n))
+        else:
+            with open(p, "rb") as fh:
+                h = fh.read(24)
         if h[:8] == b"\x89PNG\r\n\x1a\n" and h[12:16] == b"IHDR":
             w = str(int.from_bytes(h[16:20], "big"))
     out.append(n + "\t" + w)
 print("\n".join(out))
-' "$VERB" "${ARGS[@]:1}")
-EOF
-  unset _af_usage _af_f _af_w
+' "$VERB" "$_af_snapshot" "${ARGS[@]:1}")" || {
+    echo "pipeline-vcs: $VERB: could not prepare files; nothing uploaded" >&2
+    exit 1
+  }
+  if [ -n "$_af_snapshot" ]; then ARGS=("${ARGS[0]}"); fi
+  while IFS=$'\t' read -r _af_f _af_w; do
+    [ -z "$_ATT_MERGED" ] || continue
+    _ATT_NAMES+=("$_af_f")
+    _ATT_WIDTHS="$_ATT_WIDTHS$_af_f"$'\t'"$_af_w"$'\n'
+    if [ -n "$_af_snapshot" ]; then ARGS+=("$_af_snapshot/$_af_f"); fi
+  done <<< "$_af_manifest"
+  unset _af_usage _af_f _af_w _af_snapshot _af_manifest
 fi
 
 # evidence-prune [--merged] [--older-than <days>] [--list] (#817). The flags are read
