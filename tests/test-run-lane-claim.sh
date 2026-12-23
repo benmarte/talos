@@ -215,4 +215,53 @@ assert_contains "$_cont" "run pid=$PM args=run --max-iterations 3 claim=pid=$PM 
 assert_contains "$(journal | grep '^next ' | tail -n 1)" "claim=pid=$PM host=$HOST " "AC4 the pass after the merge works under the same claim"
 assert_file_absent "$LANES/lane1/.talos-lane-claim" "AC4 the claim is released when the continued run ends"
 
+# ── #1687 AC11/AC12: a lane a dead run left dirty ────────────────────────────
+# What may be saved is the PR gate's rule: the real script answers it.
+{ printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != forbidden-files-judge ] || exec bash '$TALOS_ROOT/scripts/pipeline-vcs.sh' \"\$@\""; cat "$GS/pipeline-vcs.sh"; } > "$SANDBOX/vcs-stub"
+mv "$SANDBOX/vcs-stub" "$GS/pipeline-vcs.sh"
+# leave_dirty <checkout> [<branch>]: an uncommitted tracked change, on <branch>.
+leave_dirty() {
+  [ -z "${2:-}" ] || git -C "$1" checkout -q -b "$2"
+  printf 'unfinished\n' > "$1/tracked.txt"
+}
+saved() { git -C "$1" show refs/talos/wip/9/developer:tracked.txt 2>/dev/null; }
+
+lanes_fixture 1
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$LANES/lane1" fix/issue-9-x
+printf 'pid=%s host=%s started=2026-01-01T00:00:00Z\n' "$(dead_pid)" "$HOST" > "$LANES/lane1/.talos-lane-claim"
+rn --lane auto --issue 7
+assert_contains "$(journal)" "next cwd=$(lane 1) " "AC11 the dirty lane of a dead run is claimed for issue 7" "$(cat "$ERR")"
+assert_eq "unfinished" "$(saved "$LANES/lane1")" "AC11 issue 9's work is under its ref"
+assert_contains "$(cat "$ERR")" "issue=9 ref=refs/talos/wip/9/developer" "AC11 one stderr line names the issue and the ref"
+assert_file_exists "$LANES/lane1/.talos-lane-home" "AC11 the lane keeps its marker"
+
+# AC12 nothing can be saved: one line per lane, then the stop.
+lanes_fixture 3
+leave_dirty "$LANES/lane1"
+leave_dirty "$LANES/lane2" fix/issue-9-x          # no origin/main: nowhere to go
+git -C "$LANES/lane3" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$LANES/lane3" fix/issue-9-x
+mkdir "$LANES/lane3/.git/rebase-merge"
+rn --lane auto
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC12 the run stops no-free-lane" "$(cat "$ERR")"
+for _case in "1|dirty|stash push" "2|unsaved: origin/main is unknown|stash push" \
+  "3|unsaved: a rebase, cherry-pick or revert is in progress (rebase-merge)|rebase --abort"; do
+  IFS='|' read -r _i _why _free <<<"$_case"
+  assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane "$_i") reason=$_why free=git -C $(lane "$_i") $_free" \
+    "AC12 lane$_i: its path, why it is not free and the command that frees it"
+done
+
+# AC11 the driver's own checkout, without --lane: saved before the first dispatch.
+reset_stubs; LEASE_RESET; base_cfg
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+printf '/*\n' >> "$SANDBOX/.git/info/exclude"
+printf 'x\n' > "$SANDBOX/tracked.txt"
+git -C "$SANDBOX" add -f tracked.txt && git -C "$SANDBOX" commit -qm tracked
+git -C "$SANDBOX" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$SANDBOX" fix/issue-9-x
+rn --issue 7
+assert_eq "unfinished" "$(saved "$SANDBOX")" "AC11 the driver's checkout: issue 9's work is under its ref" "$(cat "$ERR")"
+assert_eq "" "$(git -C "$SANDBOX" status --porcelain --untracked-files=no)" "AC11 the driver's checkout is clean"
+
 finish
