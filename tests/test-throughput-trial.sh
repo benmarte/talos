@@ -71,6 +71,19 @@ assert_eq "" "$(emit)" "AC61 the same head is handed off once"
 printf '{"ts":"2099-01-01T00:00:00Z","event":"stage_start","role":"orchestrator","stage":"developer","repo":"o/r","issue":8}\n' >> "$EMITTED"
 assert_eq "8" "$(emit | issues)" "AC61 after a developer re-run the handoff is evidenced again"
 
+# Work the routed stage does not show: the roles still open on the head.
+printf '{"prs":[%s,%s]}' "$(pr 20 ready '"open":["qa"]')" "$(pr 21 qa '"open":["qa","reviewer"]')" > "$STATE"
+assert_eq "" "$(emit | issues)" "AC61 QA that runs locally after ready is pending work, not a handoff"
+assert_eq "20" "$(emit --qa-after-ci | issues)" "AC61 QA ahead of open reviews is not a handoff"
+{
+  emit --qa-after-ci
+  printf '{"ts":"2099-01-01T00:00:00Z","event":"qa","role":"qa","verdict":"FAIL","repo":"o/r","issue":20}\n'
+} > "$SANDBOX/qafail.jsonl"
+again() { python3 -I "$TP" handoffs "$STATE" --log "$SANDBOX/qafail.jsonl" --repo o/r --qa-after-ci | issues; }
+assert_eq "" "$(again)" "AC61 a QA FAIL is not handed off again while QA is open on the same head"
+printf '{"prs":[%s]}' "$(pr 20 merge)" > "$STATE"
+assert_eq "20" "$(again)" "AC61 a passed QA on that head is evidence again"
+
 # The router marks a PR whose red CI or conflict still needs work.
 out="$(python3 -I - "$GS" <<'TALOS_routerprobeQm4tZx8Kd'
 import importlib, sys
@@ -90,9 +103,22 @@ m.opts = {"required-checks": "yes", "merge-auto": "true"}
 for n, checks, mergeable in ((1, 1, 0), (2, 0, 0), (3, 2, 1)):
     m.vcs = lambda verb, *a: (checks, "", "pr-checks-required: failed: ci") if verb == "pr-checks-required" else (mergeable, "", "")
     print(m.next_stage(n, set(), set(), set()), n in m.unsettled)
+
+
+class Roles(Policy):
+    def active_pr(self, *a):
+        return ["qa", "reviewer"]
+
+
+m.flow = lambda: Roles()
+m.vcs = lambda verb, *a: (0, "", "")
+for n, draft, labels in ((4, True, {"review:approved"}), (5, False, set())):
+    m.opts = {"pr-draft": "true"}
+    m.listed_draft[n] = draft
+    print(m.next_stage(n, labels, set(), {"qa", "reviewer"}), ",".join(m.open_roles[n]))
 TALOS_routerprobeQm4tZx8Kd
 )"
-assert_eq "$(printf 'merge True\nmerge False\nmerge True')" "$out" \
+assert_eq "$(printf 'merge True\nmerge False\nmerge True\nready qa\nqa qa,reviewer')" "$out" \
   "AC61 red CI and a conflict are marked unsettled, a green merge is not"
 
 # The driver writes the evidence while it routes.
@@ -129,6 +155,10 @@ ev 11:00 qa 4 '"role":"qa","verdict":"FAIL","reason":"ci-pending"'
 ev 11:01 run_end 4 '"role":"orchestrator","reason":"provider-quota"'
 start 11:50 5                                                    # unfinished
 ev 09:00 trial_backlog 6 '"eligible_since":"2026-01-01T09:00:00Z"'
+start 11:02 3; start 11:03 3                                   # one failure, a re-run, a replay
+ev 09:00 run_end 4 '"role":"orchestrator","reason":"provider-quota"'   # before the window
+ev 11:05 throttle_wait 0 '"role":"orchestrator","reason":"provider-quota"'
+ev 12:30 throttle_wait 0 '"role":"orchestrator","reason":"rate-limited"'
 ev 09:00 admission_wait 0 '"pool":"verify","waited_s":30'
 ev 11:00 admission_wait 0 '"pool":"verify","waited_s":30'
 R="$(report)"
@@ -137,14 +167,14 @@ assert_eq "4" "$(get "$R" engineering.first_handoffs)" "AC62 a repair is never a
 assert_eq "0.5" "$(get "$R" engineering.first_pass_yield)" "AC62 first-pass yield counts later failures"
 assert_eq '{"product_failures":2,"infrastructure_failures":2}' "$(get "$R" failures)" \
   "AC62 infrastructure failures are not product defects"
-assert_eq "1" "$(get "$R" rework.developer_reruns)" "AC62 rework counts developer re-runs"
+assert_eq "3" "$(get "$R" rework.developer_reruns)" "AC62 rework counts developer re-runs"
 assert_eq "300" "$(get "$R" ci.queue_s_p50)" "AC62 CI queue time"
 assert_eq "2700" "$(get "$R" ci.execution_s_p50)" "AC62 CI execution time"
 assert_eq "1800" "$(get "$R" ci.wait_after_handoff_s_p50)" "AC62 overlapping CI is not charged twice"
 assert_eq "1800" "$(get "$R" waits.merge_s_p50)" "AC62 a merge-only wait starts when CI ends"
 assert_eq "2400" "$(get "$R" cycle_time_s_p50)" "AC62 engineering cycle time runs to the first handoff"
 assert_eq '{"eligible":1,"oldest_age_s":10800}' "$(get "$R" backlog)" "AC62 eligible backlog and age"
-assert_eq "1" "$(get "$R" provider_throttling)" "AC62 provider throttling"
+assert_eq "2" "$(get "$R" provider_throttling)" "AC62 throttling in the window, slept-out waits included"
 assert_eq '{"admission_waits":1,"waited_s":30}' "$(get "$R" resource_pressure)" "AC62 resource pressure in the window"
 assert_eq "150.0" "$(get "$R" tokens_per_completed_issue)" "AC62 tokens per completed issue include rework"
 start 11:55 4 qa                                  # a stage that never reported
