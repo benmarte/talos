@@ -87,6 +87,9 @@ with path.open('w') as f:
     emit('qa', 'qa', verdict=[], source='hand')
     emit('stage_complete', ['PRIVATE'], tokens=900)
     dispatch = dict(run_id='PRIVATE', dispatch_id='1')
+    for stage in ('reviewer', 'security'):
+        emit('finding_outcome', stage=stage, outcome='unresolved', discovery='first',
+             head='a'*40, task='b'*64)
     emit('stage_attempt', 'reviewer', **dispatch, verdict='FAIL', attempt_index=1, tokens=11)
     emit('stage_complete', 'reviewer', **dispatch, verdict='PASS', attempt_index=3, tokens=13)
     emit('reviewer', 'reviewer', **dispatch, verdict='CHANGES', tokens=13)
@@ -123,4 +126,13 @@ assert any('spec-gap' in tip for tip in r['recommendations'])
 PY
 )"
 assert_eq_ctx 0 "$?" 'quality evidence isolates scoped merges, grades, launch gaps and manual signals' "$out"
+metrics="$(python3 -I -B -c '
+import sys, datetime
+sys.path.insert(0,sys.argv[1])
+from talos_quality_report import collect
+r,_=collect("review events.jsonl","private/project",*[datetime.datetime.fromisoformat(d+"T00:00:00-05:00") for d in ("2026-12-01","2026-12-08")])
+c=r.get("convergence",{})
+print(c.get("first"),c.get("duplicates"),c.get("successful_issues"),c.get("roles",{}).get("reviewer",{}).get("recorded_tokens"))
+' "$TALOS_ROOT/scripts")"
+assert_eq '1 1 3 24' "$metrics" 'AC36 deduplicate roles and merges; charge failed launches'
 finish

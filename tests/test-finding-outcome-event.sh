@@ -56,6 +56,21 @@ causes() { python3 -I -c 'import json, sys; print(",".join(json.dumps(json.loads
 fo() { local r="$1"; shift; bash "$HOOKS" finding_outcome "$r" 9 --pr 12 --prev-file "$PREV" --now-file "$NOW" "$@" 2>"$SANDBOX/err"; }
 fold() { printf '%s\n' "$@"; }
 
+: > "$PREV"
+printf '%s\n' '- [Important] private:1 — SECRET [cause=timer-expiry; fix=cancel; test=reload-once]' > "$NOW"
+a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+TALOS_DISPATCH_SHA="$a" fo reviewer
+TALOS_DISPATCH_SHA="$a" fo security
+printf 'APPROVED: clean\n' > "$NOW"
+TALOS_DISPATCH_SHA="$b" fo reviewer
+assert_eq 'unresolved,duplicate,unknown' "$(outcomes)" 'AC34 restart joins reports but disappearance is not a fix'
+assert_not_contains "$(cat "$LOG")" SECRET 'AC34 no report text in head history'
+printf 'Resolved timer-expiry fixed %s timer:7 reload now cancels\n' "$a" > "$NOW"
+TALOS_DISPATCH_SHA="$b" fo reviewer
+assert_eq fixed "$(field 4 outcome)" 'AC34 explicit recheck resolves the original head'
+rm -f "$LOG"
+
 # ── AC1 ─────────────────────────────────────────────────────────────────────
 fold 'CHANGES: 1 finding' '- [Important] scripts/a.sh:3 — a thing' > "$PREV"
 fold 'APPROVED: fine' > "$NOW"

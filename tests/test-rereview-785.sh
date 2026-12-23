@@ -119,12 +119,14 @@ fixture() {
   printf 'owner1\n' > "$STUB_DIR/current-user"
   printf '{"comments": []}' > "$STUB_DIR/read-comments.77"
 }
+export TALOS_REVIEW_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+receipt() { printf 'Policy %s\nCoverage %s | behavior=a:1 saves | callers=b:2 retries | boundary=c:3 bytes | edges=d:4 reload\n' "$TALOS_REVIEW_KEY" "$1"; }
 # findings_body FILE ROLE SHA / approval_body FILE ROLE SHA: a stage's comments.
 findings_body() {
-  printf '**Agent:** %s (talos)\n\n**Review:** CHANGES — 1 finding\n\n- [Important] a.txt:2 — %s-prev-finding-needle\n\n<!-- talos:reviewed sha=%s -->\n' "$2" "$2" "$3" > "$1"
+  printf '**Agent:** %s (talos)\n\n**Review:** CHANGES — 1 finding\n\n- [Important] a.txt:2 — %s-prev-finding-needle\n%s\n<!-- talos:reviewed sha=%s -->\n' "$2" "$2" "$(receipt "$3")" "$3" > "$1"
 }
 approval_body() {
-  printf '**Agent:** %s (talos)\n\n%s-approval-body-needle\n\n<!-- talos:approval sha=%s role=%s -->\n' "$2" "$2" "$3" "$2" > "$1"
+  printf '**Agent:** %s (talos)\n\n%s-approval-body-needle\n%s\n<!-- talos:approval sha=%s role=%s -->\n' "$2" "$2" "$(receipt "$3")" "$3" "$2" > "$1"
 }
 # comments LOGIN:BODYFILE...: read-comments 77, oldest first.
 comments() {
@@ -206,6 +208,11 @@ same_bytes "$DELTA_WANT" "$GOT" "AC2: the DIFF section is A..head restricted to 
 assert_contains "$(journal)" "vcs read-comments 77" "AC2: the marker is read through read-comments"
 assert_contains "$(journal)" "vcs pr-files 77" "AC2: the PR files are read through pr-files"
 assert_contains "$(journal)" "vcs pr-head 77" "AC2: the head is read through pr-head"
+
+TALOS_REVIEW_KEY=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb render_rr reviewer
+is_full 'AC35 changed spec or policy invalidates reuse' evidence-changed
+TALOS_REVIEW_KEY='' render_rr reviewer
+is_full 'AC35 missing identity invalidates reuse' evidence-changed
 
 # ── AC3: the newest reviewer comment is an approval ───────────────────────────
 fixture

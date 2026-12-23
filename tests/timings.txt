@@ -373,6 +373,7 @@
 8 test-retro-compare.sh
 12 test-retro-propose.sh
 4 test-retro-report.sh
+1 test-review-convergence.sh
 45 test-review-findings-1183.sh
 0 test-review-findings-block.sh
 10 test-review-findings-one-issue.sh
