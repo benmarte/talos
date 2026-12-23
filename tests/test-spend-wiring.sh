@@ -24,6 +24,10 @@ cat > scripts/pipeline-vcs.sh <<'STUB'
 # Recording stub: one call per line in vcs-calls.log, stdin body in vcs-body.txt.
 printf '%s\n' "$*" >> "$SPEND_STUB_DIR/vcs-calls.log"
 cat > "$SPEND_STUB_DIR/vcs-body.txt"
+if [ "$1" = view-issue ]; then
+  printf '{"number":%s,"body":"","comments":[]}\n' "$2"
+  exit 0
+fi
 echo "https://example.invalid/pull/9#issuecomment-1"
 echo "upserted pr=9 comment=created"
 exit "${SPEND_STUB_RC:-0}"

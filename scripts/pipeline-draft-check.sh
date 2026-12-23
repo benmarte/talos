@@ -296,13 +296,17 @@ EOF
 }
 
 # ── resolve ───────────────────────────────────────────────────────────────────
-_dc_cfg() { bash "$SCRIPT_DIR/pipeline-config.sh" "$1" 2>/dev/null | tr '[:upper:]' '[:lower:]'; }
+_dc_cfg() {
+  local value
+  value="$(bash "$SCRIPT_DIR/pipeline-config.sh" "$1" 2>/dev/null)" || return 3
+  printf '%s' "$value" | tr '[:upper:]' '[:lower:]'
+}
 
 _dc_resolve() {
   local key provider status
-  key="$(_dc_cfg pr.draft)"
+  key="$(_dc_cfg pr.draft)" || return 3
   case "$key" in true|false) ;; *) key="" ;; esac
-  provider="$(_dc_cfg vcs.provider)"
+  provider="$(_dc_cfg vcs.provider)" || return 3
   [ -n "$provider" ] || provider="github"
   [ "$key" = false ] && { echo false; return; }
   case "$provider" in
@@ -335,28 +339,24 @@ _dc_resolve() {
 # window exists (pr.draft resolves true) AND there is a QA stage to gate on.
 # This is the one place that decides it; the callers read it, none re-derive it.
 _dc_ready_gate() {
-  local key provider qa
-  key="$(_dc_cfg pr.ready_gate)"
+  local key provider qa draft
+  key="$(_dc_cfg pr.ready_gate)" || return 3
   case "$key" in
     ''|off) echo off; return ;;
     qa-local) ;;
     *) echo "pipeline: pr.ready_gate: unknown value, reading it as off (use qa-local or off)" >&2
        echo off; return ;;
   esac
-  if [ "$(_dc_resolve 2>/dev/null)" != true ]; then
-    provider="$(_dc_cfg vcs.provider)"
+  draft="$(_dc_resolve 2>/dev/null)" || return 3
+  if [ "$draft" != true ]; then
+    provider="$(_dc_cfg vcs.provider)" || return 3
     case "$provider" in
       github-api|file) echo "pipeline: pr.ready_gate ignored: provider $provider cannot open draft PRs" >&2 ;;
       *) echo "pipeline: pr.ready_gate ignored: pr.draft is off, so there is no draft window" >&2 ;;
     esac
     echo off; return
   fi
-  # roles.qa is a security key: it is read straight from the resolver, not through
-  # the fail-open _dc_cfg wrapper, and an unreadable config reads as off.
-  qa="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.qa)" || {
-    echo "pipeline: pr.ready_gate ignored: roles.qa could not be read" >&2
-    echo off; return
-  }
+  qa="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.qa)" || return 3
   if [ "$(printf '%s' "$qa" | tr '[:upper:]' '[:lower:]')" = false ]; then
     echo "pipeline: pr.ready_gate ignored: roles.qa is off, so there is no QA stage to gate on" >&2
     echo off; return
@@ -425,7 +425,7 @@ _dc_ci_parallel() {
 # cannot route one PR in two modes. Only `pr` or `candidate` is taken; anything
 # else, or no value (outside a run), resolves as below.
 _dc_queue_ci() {
-  local key q qa base out rc=0
+  local key q qa base out draft provider rc=0
   case "${TALOS_RUN_QUEUE_CI:-}" in
     candidate) echo candidate; return ;;
     pr)
@@ -435,37 +435,37 @@ _dc_queue_ci() {
       esac
       echo pr; return ;;
   esac
-  key="$(_dc_cfg merge.queue_ci)"
+  key="$(_dc_cfg merge.queue_ci)" || return 3
   case "$key" in
     candidate) ;;
     '' | pr) echo pr; return ;;
     *) echo "pipeline: merge.queue_ci: unknown value, reading it as pr (use pr or candidate)" >&2; echo pr; return ;;
   esac
-  q="$(_dc_cfg merge.queue)"
+  q="$(_dc_cfg merge.queue)" || return 3
   # merge.queue: native (#1466) is the Talos queue on a provider with no queue of its own.
   if [ "$q" = native ]; then
-    case "$(_dc_cfg vcs.provider)" in '' | github | github-api | gitlab) ;; *) q=talos ;; esac
+    provider="$(_dc_cfg vcs.provider)" || return 3
+    case "$provider" in '' | github | github-api | gitlab) ;; *) q=talos ;; esac
   fi
   if [ "$q" != talos ]; then
     echo "pipeline: merge.queue_ci ignored: merge.queue is not talos, so there is no Talos merge queue" >&2
     echo pr; return
   fi
-  if [ "$(_dc_resolve 2>/dev/null)" != true ]; then
+  draft="$(_dc_resolve 2>/dev/null)" || return 3
+  if [ "$draft" != true ]; then
     echo "pipeline: merge.queue_ci ignored: pr.draft is off, so there is no draft window" >&2
     echo pr; return
   fi
-  qa="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.qa)" || {
-    echo "pipeline: merge.queue_ci ignored: roles.qa could not be read" >&2
-    echo pr; return
-  }
+  qa="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.qa)" || return 3
   if [ "$(printf '%s' "$qa" | tr '[:upper:]' '[:lower:]')" = false ]; then
     echo "pipeline: merge.queue_ci ignored: roles.qa is off, so there is no QA stage" >&2
     echo pr; return
   fi
-  base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
+  base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)" || return 3
   [ -n "$base" ] || base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   [ -n "$base" ] || base=main
   out="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" base-protection "$base" 2>/dev/null </dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ] && [ -n "${TALOS_RUN_SETTINGS:-}" ]; then return 3; fi
   if { [ "$rc" -eq 0 ] && [ "$out" = open ]; } || [ "$out" = checks-bypass ]; then
     echo candidate; return
   fi
@@ -685,10 +685,10 @@ _dc_edit() {
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0   # sourced (the tests read _DC_PRED and _DC_VERIFY_PY)
 case "${1:-check}" in
   check)   _dc_check "${2:-}"; exit 0 ;;
-  resolve) _dc_resolve; exit 0 ;;
-  ready-gate) _dc_ready_gate; exit 0 ;;
+  resolve) _dc_resolve; exit $? ;;
+  ready-gate) _dc_ready_gate; exit $? ;;
   ci-parallel) _dc_ci_parallel; exit 0 ;;
-  queue-ci) _dc_queue_ci; exit 0 ;;
+  queue-ci) _dc_queue_ci; exit $? ;;
   edit)    shift; _dc_edit "$@"; exit $? ;;
   *) echo "usage: pipeline-draft-check.sh [check [<workflows-dir>] | resolve | ready-gate | ci-parallel | queue-ci | edit <file> [--write]]" >&2; echo unknown; exit 0 ;;
 esac

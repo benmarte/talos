@@ -1110,6 +1110,17 @@ print(json.dumps(event))
 }
 
 VERB="${1:-}"
+if [ "$VERB" = post_stage ] && [ "${TALOS_AUDIT_ONLY:-}" = 1 ]; then
+  # The dispatch guard rejected the inputs. Only append the failure event
+  # using the destination captured before dispatch; never invoke a hook.
+  cfg() {
+    case "$1" in
+      events.path) printf '%s' "$TALOS_AUDIT_PATH" ;;
+      events.enabled) printf '%s' "$TALOS_AUDIT_ENABLED" ;;
+      repo) printf '%s' "$TALOS_AUDIT_REPO" ;;
+    esac
+  }
+fi
 if [ "${TALOS_ROLE:-}" = scorer ] && [ "${TALOS_RESULT_READONLY:-}" = 1 ] &&
    [[ "${TALOS_QUALITY_BATCH:-}" =~ ^[a-fA-F0-9]{32}$ ]]; then
   # The scheduled judge has one dedicated score receipt. It is not a stage

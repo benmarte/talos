@@ -288,6 +288,13 @@ _guard_collect() {
   local _p _top _user=""
   _GUARD_FILES=() _GUARD_TOP="" _GUARD_REPO=""
   [ -z "${TALOS_HOME:-${HOME:+$HOME/.talos}}" ] || _user="${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"
+  # A run reads the sealed layers, not the live settings. --check-run also
+  # validates the live trust boundary and checkout slug, even without a map.
+  if [ -n "${TALOS_RUN_SETTINGS:-}" ]; then
+    _guard_add "$TALOS_RUN_SETTINGS"
+    [ -z "${TALOS_RUN_PROJECT:-}" ] || _guard_add "$TALOS_RUN_PROJECT"
+    _user=""
+  fi
   [ -z "$_user" ] || _guard_add "$_user"
   _GUARD_USER="$_user"
   _p="${PIPELINE_CONFIG:-talos.pipeline.json}"
@@ -352,7 +359,8 @@ _guard_record() {
     [[ ! "$_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || _GUARD_OLD+=$'\n'"$_sha"
   fi
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do _GUARD_BEFORE+=("$(_guard_sum "$_f")"); done
-  _GUARD_PROJECT="$(_guard_config --project-layer </dev/null)" || _GUARD_PROJECT=""
+  _GUARD_PROJECT=""
+  if [ -n "$_GUARD_USER" ]; then _GUARD_PROJECT="$(_guard_config --project-layer </dev/null)" || _GUARD_PROJECT=""; fi
   _guard_view
   _GUARD_VIEW="$_GUARD_NOW"
 }
@@ -400,6 +408,9 @@ _guard_changed() {
   _GUARD_MUTATED="" _GUARD_ELSEWHERE="" _GUARD_UNRESOLVED=""
   _guard_view
   _GUARD_DIGESTS="$(_guard_short "$_GUARD_VIEW")->$(_guard_short "$_GUARD_NOW")"
+  if [ -n "${TALOS_RUN_SETTINGS:-}" ] && ! _guard_config --check-run; then
+    _GUARD_MUTATED="$TALOS_RUN_SETTINGS"; return 0
+  fi
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
     if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then
       if [ "$_f" = "$_GUARD_USER" ] && [[ "$_GUARD_VIEW" == ok:* ]] && [ "$_GUARD_NOW" = "$_GUARD_VIEW" ]; then

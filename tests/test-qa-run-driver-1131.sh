@@ -169,9 +169,9 @@ fixture 2400000 '{}' 'PASS: verified'
 printf 'mkdir -p "%s" && printf "{}" > "%s"\n' "${USER_CFG%/*}" "$USER_CFG" > "$STUB_DIR/hook.prerun"
 printf '1\n' > "$STUB_DIR/prerun.rc"
 rn 1
-assert_eq "stop reason=config-mutated role=qa file=$USER_CFG" "$(stop_line)" "AC1 a user config created during the pre-run stops the run"
-assert_eq "1" "$RC" "AC1 ... with exit 1"
-assert_eq "0" "$(jcount '^agent qa$')" "AC1 ... and QA is not dispatched"
+assert_file_exists "$USER_CFG" "AC1 a personal config was created during the pre-run"
+assert_not_contains "$(stop_line)" "config-mutated" "AC1 the live personal file is not a pinned input"
+assert_eq "1" "$(jcount '^agent qa$')" "AC1 QA still judges the pre-run"
 rm -f "${USER_CFG:?}"
 
 # The repo's tracked config: the same rule, whether the checkout or a test wrote it.

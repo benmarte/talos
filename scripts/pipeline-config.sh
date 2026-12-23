@@ -578,6 +578,9 @@ def _drop_secret_shaped(obj, what):
         shape = secret_shape(node)
         if shape is None:
             return node, 1
+        # A pin must not promote a lower layer when an override was dropped.
+        if _PIN_SLUG is not None:
+            _run_invalid()
         _warn("%s: key %s holds %s; move the value to ~/.talos/.env and "
               "reference it as env:NAME -- ignoring it"
               % (what, repr(where)[:80], _SHAPE_LABELS.get(shape, "a secret")))
@@ -890,6 +893,8 @@ def _apply_profile(merged):
     fb = resolved[requested].get("fallback")
     cands = [requested] + [e for e in (fb if isinstance(fb, list) else [])
                            if isinstance(e, str) and e in resolved and e != requested]
+    if _RUN_ACTIVE and requested == _RUN_REQUESTED:
+        cands = [_RUN_ACTIVE]
     skipped = []
     active = ""
     # A profile failure affects just its connection; explicit runner marks
@@ -970,17 +975,19 @@ def _git_out(*args):
         return ""
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 
-def _checkout_slug(user_path):
+_PIN_SLUG = None
+
+def _checkout_slug(user_path, verified_root=None):
     # The registry's `owner/repo` key for the current checkout, or "". The same
     # root-to-slug mapping the settings page uses (talos_settings_projects): the
     # entry whose `root` is this checkout, a linked worktree counted as the
     # checkout it was cut from. Best effort: no registry, an unreadable one, no
     # git and no matching entry all mean "no such layer", never an error.
-    top = _git_out("rev-parse", "--show-toplevel")
+    top = verified_root or _git_out("rev-parse", "--show-toplevel")
     if not top:
         return ""
     main = os.path.realpath(top)
-    if not os.path.isdir(os.path.join(top, ".git")):
+    if not verified_root and not os.path.isdir(os.path.join(top, ".git")):
         # `.git` is a file: a linked worktree or a submodule. Only a common dir
         # that is `<checkout>/.git` names a parent checkout -- a submodule's git
         # dir sits under the superproject's, so a submodule stays itself.
@@ -996,11 +1003,21 @@ def _checkout_slug(user_path):
                 main = os.path.dirname(common)
     import json
     try:
-        with open(os.path.join(os.path.dirname(user_path), "maps", "index.json")) as f:
+        registry = os.path.join(os.path.dirname(user_path), "maps", "index.json")
+        with open(registry) as f:
             reg = json.load(f)
-    except Exception:
+        if not isinstance(reg, dict) or not all(
+                isinstance(entry, dict) and ("root" not in entry or
+                    isinstance(entry["root"], str) and os.path.isabs(entry["root"]))
+                for entry in reg.values()):
+            raise ValueError("registry")
+    except FileNotFoundError:
+        if verified_root and os.path.lexists(registry):
+            _run_invalid()
         return ""
-    if not isinstance(reg, dict):
+    except (OSError, ValueError, RecursionError):
+        if verified_root:
+            _run_invalid()
         return ""
     for slug in sorted(reg):  # sorted: two entries naming one root pick the same one
         entry = reg[slug]
@@ -1027,7 +1044,7 @@ def _take_projects_section(user, user_path, shown):
         _warn("user-level config %s: projects must be a mapping of \"owner/repo\" "
               "slugs -- ignoring it" % shown)
         return
-    slug = _checkout_slug(user_path)
+    slug = _checkout_slug(user_path) if _PIN_SLUG is None else _PIN_SLUG
     if not slug or slug not in section:
         return
     body = section[slug]
@@ -1202,10 +1219,7 @@ def _deep_merge(base, over):
             out[k] = v
     return out
 
-def load_layers(project_path, user_path, env=True):
-    # env=False: the file layers only (--has asks whether a config FILE sets a key).
-    global _USER_PROJECT, _USER_PROJECT_KEY
-    _USER_PROJECT, _USER_PROJECT_KEY = {}, ""
+def _file_layers(project_path, user_path):
     project = {}
     if project_path:
         try:
@@ -1229,7 +1243,25 @@ def load_layers(project_path, user_path, env=True):
     # key here names nothing and is dropped with it, so it cannot leak into the
     # resolved config or the dump.
     project.pop("projects", None)
-    user = _load_user_layer(user_path, project_path)
+    return project, _load_user_layer(user_path, project_path)
+
+_RUN_ACTIVE = _RUN_REQUESTED = ""
+_RUN_USER_SOURCE = None
+_RUN_PUBLISH = False
+
+def load_layers(project_path, user_path, env=True):
+    global _USER_PROJECT, _USER_PROJECT_KEY, _RUN_ACTIVE, _RUN_USER_SOURCE, _RUN_REQUESTED
+    global _RUN_PUBLISH
+    _USER_PROJECT, _USER_PROJECT_KEY = {}, ""
+    if os.environ.get("TALOS_RUN_DIGEST") or os.environ.get("TALOS_RUN_SETTINGS"):
+        pin = _read_run()
+        project, user, _USER_PROJECT = pin["layers"]
+        _USER_PROJECT_KEY, _RUN_ACTIVE = pin["project_key"], pin["active"]
+        _RUN_USER_SOURCE = pin["user_source"]
+        _RUN_REQUESTED = pin["requested"]
+        _RUN_PUBLISH = pin["publish"]
+    else:
+        project, user = _file_layers(project_path, user_path)
     # default < global < repo < projects[slug] < env (#1209): the user file's
     # section for this checkout sits above the repo file, and _apply_env below
     # still sits above everything.
@@ -1298,6 +1330,7 @@ EOF
   case "$_as" in *$'\n'*) _as="" ;; esac
   _as="${_as//\\/\\\\}"; _as="${_as//\"/\\\"}"
   printf '_CFG_TABLE = %s\n_HARNESS = ("%s", "%s")\n_AGENT_SH = "%s"\n%s\n%s\n%s' "$(_talos_scope_env_json)" "$_hn" "$_ho" "$_as" "${_TALOS_TRUST_LIB:-}" "$_CFG_SHAPES_PY" "$_CFG_LOADER_PY"
+  if [ -n "${_CFG_RUN_PY:-}" ]; then printf '\n%s' "$_CFG_RUN_PY"; fi
 }
 
 # ── Runner-failover validators (#418) ────────────────────────────────────────
@@ -2170,7 +2203,10 @@ def _dump(env_keys, secrets_path):
         out.write(b"\x00")
 
     _dump_pair("sources.project", sys.argv[2])
-    _dump_pair("sources.global", sys.argv[3])
+    if _RUN_USER_SOURCE is not None:
+        _dump_pair("sources.run_publish", "true" if _RUN_PUBLISH else "false")
+    # The first personal file created mid-run did not supply this policy.
+    _dump_pair("sources.global", sys.argv[3] if _RUN_USER_SOURCE is None else _RUN_USER_SOURCE)
     _dump_pair("sources.env_keys", env_keys)
     _dump_pair("sources.secrets_path", secrets_path)
     if os.environ.get("_TALOS_VCS_POLICY") == "1":
@@ -2231,8 +2267,8 @@ PYREAD
 # can be held at its pre-stage state, and prints `<ok|untrusted|noslug>:<digest>`
 # of what load_layers resolves from it and USER_FILE: trust check, drops, the slug
 # this checkout resolves from the map registry, the projects.<slug> section,
-# every profile. Environment, profile selection and providers.json are left out:
-# they change without a config file being edited. The slug is digested with the
+# and reachable profiles. Provider availability is not a file edit.
+# The slug is digested with the
 # config, not only used to pick the section (#1320): a registry write that
 # repoints the checkout at another existing entry, even one resolving the same
 # settings, or at a slug with no entry, is a change to what it resolves. The
@@ -2243,6 +2279,30 @@ PYREAD
 # judges one (pipeline-paths.sh _guard_view): only `ok` and `untrusted` are
 # final. Both reads come before the gate: a project file that is gone is the
 # guard's to judge, not a read error.
+_CFG_RUN_PY=""
+if [ -n "${TALOS_RUN_SETTINGS:-}${TALOS_RUN_DIGEST:-}" ] || [ "${1:-}" = --guard-digest ] || [ "${1:-}" = --pin-run ]; then
+  [ -r "$_CFG_SELF_DIR/pipeline-run-settings.py" ] || exit 4
+  read -r -d '' _CFG_RUN_PY < "$_CFG_SELF_DIR/pipeline-run-settings.py" || :
+fi
+if [ "${1:-}" = --check-run ]; then
+  python3 -I -c 'import sys; exec(sys.argv[1]); _read_run()' "$(_cfg_loader_src)" || exit 4
+  exit 0
+fi
+if [ "${1:-}" = --run-model ]; then
+  python3 -I -c 'import sys; exec(sys.argv[1]); print(_read_run()["models"].get(sys.stdin.read(), "err unpinned"))' \
+    "$(_cfg_loader_src)" || exit 4
+  exit 0
+fi
+if [ "${1:-}" = --pin-run ]; then
+  unset TALOS_RUN_SETTINGS TALOS_RUN_DIGEST
+  _cfg_gate || exit 4
+  _model_token=""
+  talos_user_secret_get _model_token MODEL_FROM_TOKEN || _model_token=""
+  printf '%s' "$_model_token" | python3 -I -c 'import sys; exec(sys.argv[1]); _pin_run(*sys.argv[2:])' \
+    "$(_cfg_loader_src)" "${2:?}" "$(_locate_project_cfg)" "$(_locate_user_cfg)" "$(_cfg_user_dir)/talos.pipeline.json" \
+    "$_TALOS_DEFAULTS_TSV" "${3:-}" || exit 4
+  exit 0
+fi
 if [ "${1:-}" = "--project-layer" ]; then
   _GPROJ="$(_locate_project_cfg)"
   [ -z "$_GPROJ" ] || cat -- "$_GPROJ"
@@ -2255,6 +2315,7 @@ exec(sys.argv[2])
 import hashlib, json
 user = sys.argv[1]
 merged = load_layers("/dev/stdin", user, env=False)[2]
+_profile_slice(merged)
 slug = _checkout_slug(user)
 # Three states, so the guard can tell a refused file from an unresolved one and
 # from a read that cannot be taken at all (#1348).
@@ -2281,7 +2342,7 @@ fi
 
 # Every read verb below (KEY, --show, --dump, --has) refuses a dirty config
 # set: one stderr line per layer problem, exit 3, before any value resolves.
-_cfg_gate || exit 3
+if [ -z "${TALOS_RUN_SETTINGS:-}${TALOS_RUN_DIGEST:-}" ]; then _cfg_gate || exit 3; fi
 
 if [ "${1:-}" = "--vcs-policy" ]; then
   . "$_CFG_SELF_DIR/pipeline-contract.sh" || exit 3
@@ -2377,7 +2438,7 @@ if [ "${1:-}" = "--dump" ]; then
   # header still answers "where is talos configured": both file paths empty,
   # the set env-override variables named, the secrets store named even when
   # absent.
-  if [ -z "$_DCFG" ] && [ -z "$_DUSER" ] && [ -z "${TALOS_PROFILE:-}" ] && [ -z "${TALOS_HARNESS:-}" ]; then
+  if [ -z "${TALOS_RUN_SETTINGS:-}${TALOS_RUN_DIGEST:-}$_DCFG$_DUSER${TALOS_PROFILE:-}${TALOS_HARNESS:-}" ]; then
     printf 'sources.project\0%s\0' ""
     printf 'sources.global\0%s\0' ""
     printf 'sources.env_keys\0%s\0' "$_DENV_KEYS"
@@ -2391,6 +2452,7 @@ if [ "${1:-}" = "--dump" ]; then
   python3 -I -c "$_CFG_READ_PY" dump "$_DCFG" "$_DUSER" "$(_talos_known_keys_json)" \
       "$(_cfg_loader_src)" "$_CFG_FALLBACK_PY" "$_CFG_INT_PY" "$_DENV_KEYS" "$_DSECRETS"
   _DRC=$?
+  if [ "$_DRC" -ne 0 ] && [ -n "${TALOS_RUN_SETTINGS:-}${TALOS_RUN_DIGEST:-}" ]; then exit 4; fi
   if [ "$_DRC" -eq 4 ]; then exit 4; fi
   [ "$_DRC" -eq 0 ] || echo "pipeline-config: [warn] reason=partial-read the config loader did not finish (exit $_DRC)" >&2
   # --dump --strict (#1147): a loader that crashed or was killed shows in the
@@ -2415,7 +2477,7 @@ if [ "${1:-}" = "--has" ]; then
   [ -n "$_HKEY" ] || exit 1
   _HPROJ="$(_locate_project_cfg)"
   _HUSER="$(_locate_user_cfg)"
-  if [ -z "$_HPROJ" ] && [ -z "$_HUSER" ]; then exit 1; fi
+  if [ -z "${TALOS_RUN_SETTINGS:-}${TALOS_RUN_DIGEST:-}$_HPROJ$_HUSER" ]; then exit 1; fi
   python3 -I - "$_HPROJ" "$_HKEY" "$_HUSER" "$(_cfg_loader_src)" <<'PYEOF'
 import sys
 exec(sys.argv[4])
@@ -2459,7 +2521,7 @@ CFG="$(_locate_project_cfg)"
 USER_CFG="$(_locate_user_cfg)"
 
 # No config present — return default
-if [ -z "$CFG" ] && [ -z "$USER_CFG" ] && [ -z "${TALOS_PROFILE:-}" ] && [ -z "${TALOS_HARNESS:-}" ]; then
+if [ -z "${TALOS_RUN_SETTINGS:-}${TALOS_RUN_DIGEST:-}$CFG$USER_CFG${TALOS_PROFILE:-}${TALOS_HARNESS:-}" ]; then
   # The key's env override (#441) still applies: pure shell, no python3 spawn.
   if _ENVV="$(_talos_env_value "$KEY")"; then printf '%s' "$_ENVV"; else
     [ -z "$_NODEFAULT" ] || _cfg_fail_closed

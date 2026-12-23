@@ -182,7 +182,7 @@ assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "the-reviewer-
 fx "$DEV" "$END"
 quota developer.1 8; hook developer.2 "$OK"; say developer.2 "$PR_URL"
 printf 7 > "$STUB_DIR/probe.at"
-printf '%s\n' 'env -u TALOS_RUN_PID bash "'"$GS"'/talos-real.sh" next --issue 9 > "$d/second" 2>/dev/null' > "$STUB_DIR/probe"
+printf '%s\n' 'env -u TALOS_RUN_PID -u TALOS_RUN_SETTINGS -u TALOS_RUN_DIGEST bash "'"$GS"'/talos-real.sh" next --issue 9 > "$d/second" 2>/dev/null' > "$STUB_DIR/probe"
 TALOS_LEASE_TTL_S=4 TALOS_LEASE_RENEW_S=1 SCALE=1 run --issue 9 --max-iterations 1
 assert_contains "$(cat "$STUB_DIR/second" 2>/dev/null)" "action=wait reason=lease" "AC11 a second lease acquire fails during the wait" "$(cat "$ERR")"
 
@@ -414,7 +414,7 @@ assert_eq "developer developer" "$(agents)" "AC23 the run goes on once the row i
 _t="$(grep -c . "$STUB_DIR/ticks")"
 if [ "$_t" -le 3 ]; then pass "AC23 within a few ticks of the removal"; else fail "AC23 within a few ticks of the removal" "ticks: $_t"; fi
 
-# AC24 the first read of the base config after the wait fails once.
+# AC24 a resumed run uses its pin without fetching the base config again.
 fx "$DEV" "$END"
 quota developer.1; hook developer.2 "$OK"; say developer.2 "$PR_URL"
 cat > "$SANDBOX/bin/git" <<'TALOS_gitQr81pLm5Tx'
@@ -426,7 +426,7 @@ chmod +x "$SANDBOX/bin/git"
 hook developer.1 ': > "$d/ls-remote.fail"'
 ( unset PIPELINE_CONFIG; run --issue 9 --max-iterations 1; printf '%s\n' "$OUT" > "$STUB_DIR/out" )
 rm -f "$SANDBOX/bin/git"
-assert_file_absent "$STUB_DIR/ls-remote.fail" "AC24 setup: the read failed once"
+assert_file_exists "$STUB_DIR/ls-remote.fail" "AC24 no new base lookup during replay"
 assert_eq "developer developer 1" "$(agents) $(count '^next')" "AC24 the stage is still replayed" "$(cat "$ERR" "$STUB_DIR/out")"
 assert_eq "" "$(find "$SANDBOX/.git/talos" -name 'resume-*')" "AC24 no resume record is left"
 

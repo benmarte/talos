@@ -122,8 +122,16 @@ stage "$NO_OWN" "$BASE"
 stopped "AC2 the project's own entry added"
 stage "$BASE" "$(edited "$BASE" 'd["roles"]["pm"] = False')"
 stopped "AC2 a top-level key edited"
+EMPTY="$(edited "$BASE" 'd["agents"]["profiles"] = {}')"
+stage "$EMPTY" "$BASE"
+stood "AC1 unused profile added" 0
 stage "$BASE" "$(edited "$BASE" 'd["agents"]["profiles"]["p1"]["model"] = "m2"')"
-stopped "AC2 a shared profile key edited"
+stood "AC1 unused profile edited" 0
+stage "$BASE" "$EMPTY"
+stood "AC1 unused profile removed" 0
+ROLE_FB="$(edited "$BASE" 'd["agents"]["roles"] = {"qa":{"fallback":["p1"]}}')"
+stage "$ROLE_FB" "$(edited "$ROLE_FB" 'd["agents"]["profiles"]["p1"]["model"]="changed"')"
+stopped "AC3 QA fallback connection edited"
 
 # The registry picks the entry, so a stage that rewrites it is held to what the
 # checkout resolves after it, not only to the slug read before it.
@@ -256,4 +264,52 @@ mutated_digests "AC6 a repoint at an entry with the same settings" ok ok
 STAGE_ALSO=":"
 map_here
 
+# Two overlapping runs with separate pins under the same home.
+(
+  export PIPELINE_RUN_ID=first TALOS_RUN_PID=$$
+  export TALOS_RUN_SETTINGS="$SANDBOX/run-a"
+  printf '{"base_branch":"stable"}\n' > "$SANDBOX/talos.pipeline.json"
+  OLD='{"roles":{"pm":true},"merge":{"auto":false},"agents":{"profile":"work","profiles":{"work":{"model":"one","roles":{"qa":{"profile":"borrow"}},"fallback":["backup"]},"borrow":{"model":"two"},"backup":{"model":"three"}}}}'
+  printf '%s\n' "$OLD" > "$USER_CFG"
+  export TALOS_RUN_DIGEST
+  TALOS_RUN_DIGEST="$(bash "$CFGSH" --pin-run "$TALOS_RUN_SETTINGS")"
+  NEW='{"agents":{"model":"next"},"merge":{"auto":true},"roles":{"pm":false}}'
+  stage "$OLD" "$NEW"
+  assert_eq 0 "$RC" "AC2 live policy edits do not abort an already pinned stage"
+  second="$(bash -c '
+    export PIPELINE_RUN_ID=second TALOS_RUN_PID=$$ TALOS_RUN_SETTINGS="$1/run-b"
+    unset TALOS_RUN_DIGEST
+    TALOS_RUN_DIGEST="$(bash "$2" --pin-run "$TALOS_RUN_SETTINGS")" || exit 1
+    export TALOS_RUN_DIGEST
+    printf "{}\n" > "$3"
+    bash "$2" agents.model
+  ' _ "$SANDBOX" "$CFGSH" "$USER_CFG")"
+  assert_eq next "$second" "AC2 second run keeps its own model"
+  for key in agents.profile agents.model agents.roles.qa.profile agents.profiles.borrow.model agents.profiles.backup.model roles.pm merge.auto base_branch; do
+    bash "$CFGSH" "$key"; printf ' '
+  done > "$SANDBOX/resolved"
+  assert_eq 'work one borrow two three true false stable ' "$(cat "$SANDBOX/resolved")" "AC2 retry uses the original settings"
+  PIPELINE_RUN_ID=other bash "$CFGSH" --dump >/dev/null
+  assert_eq 4 "$?" "AC4 another run cannot adopt the pin"
+  git init -q -b main "$SANDBOX/other-checkout"
+  (cd "$SANDBOX/other-checkout" && bash "$CFGSH" --dump >/dev/null)
+  assert_eq 4 "$?" "AC4 another checkout cannot adopt the same run's pin"
+  cp "$MAP_AA" "$MAP"
+  bash "$CFGSH" --dump >/dev/null
+  assert_eq 4 "$?" "AC3 a registry repoint invalidates the pin"
+  map_here
+  STAGE_ALSO="printf '{}' > '$TALOS_RUN_SETTINGS'"
+  stage "$NEW" "$NEW"
+  assert_eq 78 "$RC" "AC3 snapshot replacement stops the stage"
+  bash "$CFGSH" --dump >/dev/null
+  assert_eq 4 "$?" "AC3 corrupt snapshot cannot fall back to merge defaults"
+  rm -f "$TALOS_RUN_SETTINGS"
+  bash "$CFGSH" --dump >/dev/null
+  assert_eq 4 "$?" "AC4 missing pin stops resume"
+  printf 'bad registry\n' > "$MAP"
+  bash "$CFGSH" --pin-run "$SANDBOX/bad-pin" >/dev/null
+  assert_eq 4 "$?" "AC3 unreadable registry cannot seal a default policy"
+  map_here
+  finish
+) || fail "AC2-AC4 run settings" "pinning checks failed"
 finish

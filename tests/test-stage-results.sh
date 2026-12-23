@@ -74,6 +74,15 @@ run_one
 assert_eq reviewer "$(summary)" 'a changed policy invalidates the decision'
 assert_contains "$(cat "$ERR")" 'result-inputs-changed' 'the policy snapshot cannot drift'
 fixture reviewer APPROVED
+cat >> "$STUB_DIR/hook.reviewer.1" <<'HOOK'
+mkdir -p "$HOME/.talos"
+printf '{"agents":{"profiles":{"new":{"model":"later"}}}}\n' > "$HOME/.talos/talos.pipeline.json"
+HOOK
+run_one
+assert_file_exists "$HOME/.talos/talos.pipeline.json" 'the stage created the personal profile file'
+assert_eq 'reviewer,post-approval' "$(summary)" 'a new personal profile does not invalidate the pinned judgment' "$OUT $(cat "$ERR")"
+rm -f "$HOME/.talos/talos.pipeline.json"
+fixture reviewer APPROVED
 printf '%s\n' 'printf "{\"body\":\"a newer spec\"}" > "$d/view-issue.9"' >> "$STUB_DIR/hook.reviewer.1"
 run_one
 assert_eq reviewer "$(summary)" 'no write for a changed spec'

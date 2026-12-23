@@ -612,59 +612,6 @@ _mf_wanted() {
   case "$3" in "" | auto) ;; *) return 1 ;; esac
   [ "$2" != claude ] || [ -z "$(_ra_model)" ]
 }
-# The fetch: GET with a 5 s timeout, no proxy, no redirect followed, at most
-# 1 MB read. argv: url, pattern; the bearer token (or nothing) on stdin, so it
-# is never in argv. Prints `ok <id>` or `err <why>`.
-read -r -d '' _MF_PY <<'TALOS_PYmfQ3vX8kRz2Wd' || true
-import json, re, sys, urllib.error, urllib.request
-url, pat = sys.argv[1], sys.argv[2]
-tok = sys.stdin.read().strip()
-def done(s):
-    sys.stdout.write(s)
-    sys.exit(0)
-rx = None
-if pat:
-    try:
-        rx = re.compile(pat)
-    except re.error:
-        done("err bad-match")
-if not re.match(r"https?://", url, re.I):
-    done("err unreachable")
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):
-        return None
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
-req = urllib.request.Request(url, headers={"Accept": "application/json"})
-if tok:
-    req.add_header("Authorization", "Bearer " + tok)
-try:
-    resp = opener.open(req, timeout=5)
-    code = resp.getcode()
-    body = resp.read(1048577)
-except urllib.error.HTTPError as e:
-    done("err http-%d" % e.code)
-except Exception:
-    done("err unreachable")
-if not 200 <= code < 300:
-    done("err http-%d" % code)
-try:
-    if len(body) > 1048576:
-        raise ValueError("too large")
-    data = json.loads(body.decode("utf-8"))["data"]
-    if not isinstance(data, list):
-        raise ValueError("data")
-except Exception:
-    done("err bad-json")
-ids = [d["id"] for d in data if isinstance(d, dict) and isinstance(d.get("id"), str)
-       and d["id"] and not re.search(r"[\s\x00-\x1f\x7f-\x9f]", d["id"])]
-if not ids:
-    done("err empty")
-if rx is not None:
-    ids = [i for i in ids if rx.search(i)]
-    if not ids:
-        done("err no-match")
-done("ok " + ids[0])
-TALOS_PYmfQ3vX8kRz2Wd
 # _mf_fetch <role>: fill _MF_OUT for that role's URL and pattern, once per
 # distinct pair per process (call it outside $(...) for the cache to outlive
 # the call). The token is MODEL_FROM_TOKEN from the user-level .env only
@@ -677,12 +624,15 @@ _mf_fetch() {
   for _i in ${_MF_KEYS[@]+"${!_MF_KEYS[@]}"}; do
     if [ "${_MF_KEYS[$_i]}" = "$_key" ]; then _MF_OUT="${_MF_OUTS[$_i]}"; return 0; fi
   done
-  if [ -f "$SCRIPT_DIR/pipeline-secrets.sh" ]; then
-    # shellcheck source=pipeline-secrets.sh
-    . "$SCRIPT_DIR/pipeline-secrets.sh"
-    talos_user_secret_get _tok MODEL_FROM_TOKEN || _tok=""
+  if [ -n "${TALOS_RUN_SETTINGS:-}" ]; then
+    _MF_OUT="$(printf '%s' "$_key" | bash "$SCRIPT_DIR/pipeline-config.sh" --run-model)" || _MF_OUT=""
+  else
+    if [ -f "$SCRIPT_DIR/pipeline-secrets.sh" ]; then
+      . "$SCRIPT_DIR/pipeline-secrets.sh"
+      talos_user_secret_get _tok MODEL_FROM_TOKEN || _tok=""
+    fi
+    _MF_OUT="$(printf '%s' "$_tok" | python3 -I "$SCRIPT_DIR/pipeline-model-fetch.py" "$_url" "$_pat" 2>/dev/null)" || _MF_OUT=""
   fi
-  _MF_OUT="$(printf '%s' "$_tok" | python3 -I -c "$_MF_PY" "$_url" "$_pat" 2>/dev/null)" || _MF_OUT=""
   _tok=""
   case "$_MF_OUT" in "ok "?* | "err "?*) ;; *) _MF_OUT="err unreachable" ;; esac
   _MF_KEYS+=("$_key")
@@ -2354,7 +2304,11 @@ _claude_perm_build() {
   # The resolved config files are read-only to every role (#754), as is the scripts
   # dir; the checksum around the stage is what catches a Bash write.
   _guard_collect
-  for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
+  # The live file is not an input to a pinned stage, but agents must not
+  # receive Edit/Write access to the next run's settings either.
+  local _deny_files=("${_GUARD_FILES[@]}")
+  if [ -n "${TALOS_RUN_SETTINGS:-}" ]; then _deny_files+=("${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"); fi
+  for _f in "${_deny_files[@]}"; do
     [ -f "$_f" ] || continue
     _d="$(cd "${_f%/*}" 2>/dev/null && pwd -P)"
     _phys="${_d:+$_d/${_f##*/}}"
@@ -2876,9 +2830,11 @@ _run_stage() {
   _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
   cat "$_CR_ERR" >&2
   if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ] && [ -n "$_CR_KEY" ] && ! _fo_wrote claude "$_wl_ok" "$_snap"; then
+    if _guard_changed; then RC=78; return; fi
     _usage_marker claude
     _fo_switch claude:api claude:plan "provider:quota"
     _attempt_flush
+    if _guard_changed; then RC=78; return; fi
     _CR_POOL=plan
     _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR"
     _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
@@ -2944,6 +2900,7 @@ _run_chain() {
     _snap="$(git for-each-ref refs/remotes 2>/dev/null)"
     _FO_FINAL="$_E_RUNNER" _FO_HEALTH="$_E_HEALTH"
     _attempt_flush
+    if [ "$_AT_INDEX" -gt 0 ] && _guard_changed; then RC=78; return; fi
     _attempt_settings "$_E_RUNNER"
     _run_stage "$_E_RUNNER" "$_wl_ok" >"$_FO_OUT" 2>"$_FO_ERR"
     # The classifier reads what _run_runner printed: for claude in JSON mode that
@@ -2959,6 +2916,7 @@ _run_chain() {
       cat "$_FO_OUT"
       return
     fi
+    if [ "$RC" -eq 78 ] || _guard_changed; then RC=78; return; fi
     _why="provider:$CLASS_DETAIL"
     if [ "$CLASS_DETAIL" = quota ] && [ -z "$_CR_CLASSIFIED" ]; then
       _QUOTA_RESET_S="$(_quota_reset_s "$_FO_ERR" "$_FO_OUT")"
@@ -3003,6 +2961,12 @@ _guard_collect
 _guard_pr=""
 [ "$ROLE" != qa ] || _guard_pr="$_stage_pr"
 _guard_record "$_guard_pr"
+# Keep only the audit destination for a failure where reading policy again
+# would either terminate the recorder or run an untrusted post-stage command.
+_audit_enabled="$(cfg events.enabled)"
+_audit_path="$(cfg events.path)"
+_audit_repo="$(_talos_repo)"
+_stage_hook="$(cfg hooks.post_stage)"
 if [ "${#CHAIN[@]}" -eq 0 ]; then
   _attempt_settings "$RUNNER"
   _run_stage "$RUNNER"
@@ -3010,13 +2974,9 @@ if [ "${#CHAIN[@]}" -eq 0 ]; then
 else
   _run_chain
 fi
-# #1682: a developer or docs agent a signal killed (exit 128 + 1..31) saves its
-# work as a failover does, so the lane is clean and the issue's next run resumes
-# from the handoff. The stage's exit code is unchanged.
-case "$RC" in 129 | 13[0-9] | 14[0-9] | 15[0-9]) _fo_checkpoint killed ;; esac
 # #754: a stage that changed the pipeline's own config ends here, whatever the
 # runner exited with; the post_stage hook below still fires, verdict FAIL.
-if _guard_changed; then
+if [ -n "$_GUARD_MUTATED" ] || _guard_changed; then
   echo "pipeline-agent: reason=config-mutated role=$ROLE file=$_GUARD_MUTATED digests=$_GUARD_DIGESTS" >&2
   RC=78
 elif [ -n "$_GUARD_UNRESOLVED" ]; then
@@ -3026,6 +2986,8 @@ elif [ -n "$_GUARD_ELSEWHERE" ]; then
   # #1317: only other projects' entries in the user-level file changed.
   echo "pipeline-agent: config-changed-elsewhere file=$_GUARD_ELSEWHERE" >&2
 fi
+# Never checkpoint a killed runner until the mutation guard has accepted it.
+case "$RC" in 129 | 13[0-9] | 14[0-9] | 15[0-9]) _fo_checkpoint killed ;; esac
 # #1219: under the run's base copy the checkout's config is not read; one that
 # differs from the copy now (edited, or committed on the branch) applies only
 # once its PR merges, so it is a note, never a stop.
@@ -3095,7 +3057,16 @@ if [ -f "$SCRIPT_DIR/pipeline-hooks.sh" ]; then
   done <<EOF
 $(_usage_args "$_PS_RUNNER")
 EOF
-  bash "$SCRIPT_DIR/pipeline-hooks.sh" "${_POST_STAGE_ARGS[@]}"
+  if [ "$RC" -eq 78 ]; then
+    TALOS_AUDIT_ONLY=1 TALOS_AUDIT_PATH="$_audit_path" TALOS_AUDIT_ENABLED="$_audit_enabled" TALOS_AUDIT_REPO="$_audit_repo" \
+      bash "$SCRIPT_DIR/pipeline-hooks.sh" "${_POST_STAGE_ARGS[@]}"
+  else
+    bash "$SCRIPT_DIR/pipeline-hooks.sh" "${_POST_STAGE_ARGS[@]}"
+    if [ -n "$_stage_hook" ] && _guard_changed; then
+      echo "pipeline-agent: reason=config-mutated role=$ROLE file=$_GUARD_MUTATED digests=$_GUARD_DIGESTS" >&2
+      RC=78
+    fi
+  fi
 fi
 
 # #1207: the stage ended on the provider-quota classification -- every Claude

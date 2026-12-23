@@ -38,7 +38,8 @@ _talos_token_repo() {
 _talos_token_file() {
   local _d
   _d="$(_talos_token_dir)" || return 1
-  printf '%s/%s.token' "$_d" "$(printf '%s\n%s' "$1" "$(_talos_token_repo)" | cksum | awk '{ print $1 "-" $2 }')"
+  printf '%s/%s.%s.token' "$_d" "$(_talos_token_repo | cksum | awk '{print $1 "-" $2}')" \
+    "$(printf '%s' "$1" | cksum | awk '{print $1 "-" $2}')"
 }
 
 # _talos_token_get [<key>] -- the token of the command config key <key>
@@ -135,14 +136,11 @@ _talos_token_stage_env() {
   GIT_CONFIG_COUNT=$((_n + 1)); export GIT_CONFIG_COUNT
 }
 
-# _talos_token_forget -- remove the cache files of the configured commands
-# (vcs.token_command and board.token_command).
+# Invalidate every command for this repository, including a revoked one
+# that can no longer be discovered from the live settings.
 _talos_token_forget() {
-  local _k _cmd _f
-  for _k in vcs.token_command board.token_command; do
-    _cmd="$(cfg "$_k")"
-    [ -n "$_cmd" ] || continue
-    _f="$(_talos_token_file "$_cmd")" && rm -f "$_f"
-  done
-  return 0
+  local _dir _repo
+  _dir="$(_talos_token_dir)" || return 1
+  _repo="$(_talos_token_repo | cksum | awk '{print $1 "-" $2}')" || return 1
+  rm -f "${_dir:?}/${_repo:?}."*.token
 }

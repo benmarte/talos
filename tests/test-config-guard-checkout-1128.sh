@@ -198,6 +198,11 @@ spec = "**PM spec:** greeting\n\n**Acceptance criteria:**\n- [ ] AC1 `greet` pri
 print(json.dumps({"number": 9, "title": "t", "body": "- [ ] an item", "labels": [{"name": "pipeline:ready"}], "state": "open",
                   "comments": [{"body": spec}]}))' > "$STUB_DIR/view-issue.9"
 printf 'git checkout -q --detach %s\n' "$RUN_OTHER" > "$STUB_DIR/hook.prerun"
+cat >> "$STUB_DIR/hook.prerun" <<'TALOS_xQk58Zgmb3UeBv'
+printf '%s' "${TALOS_RUN_SETTINGS:-}" > "$d/pin"
+printf '{"roles":{"pm":false}}\n' > "$HOME/.talos/talos.pipeline.json"
+bash "$(dirname "$0")/pipeline-config.sh" roles.pm > "$d/pm"
+TALOS_xQk58Zgmb3UeBv
 
 OUT="$(TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GS/talos.sh" run --max-iterations 1 2>"$ERR")"
 journal="$(cat "$STUB_DIR/journal" 2>/dev/null)"
@@ -205,5 +210,28 @@ assert_contains "$journal" "criteria qa-run 9 12" "AC3 the driver ran qa-run bef
 assert_eq "$RUN_OTHER" "$(git rev-parse HEAD)" "AC3 the pre-run left HEAD at the other commit"
 assert_not_contains "$OUT" "stop reason=config-mutated" "AC3 the checkout is not a config mutation"
 assert_contains "$journal" "agent qa" "AC3 the QA agent is dispatched"
+
+assert_eq true "$(cat "$STUB_DIR/pm")" "AC2 pre-run reads the policy from run start"
+pin="$(cat "$STUB_DIR/pin")"
+if [ -n "$pin" ] && [ ! -e "$pin" ]; then pass "AC4 driver cleans up its pin"; else fail "AC4 driver cleans up its pin" "missing or retained pin"; fi
+
+# Enter the driver's same-PID continuation after a change to the approval
+# default and a live edit. QA must still require security review.
+git checkout -q -f --detach "$RUN_START"
+sed 's/, "security": true//' "$REPO_CFG" > "$SANDBOX/resume-config"
+mv "$SANDBOX/resume-config" "$REPO_CFG"
+printf '{}\n' > "$USER_CFG"
+printf 'bash "$(dirname "$0")/pipeline-config.sh" roles.security > "$d/security"\n' > "$STUB_DIR/hook.prerun"
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=13000 bash -c '
+  dir="$(mktemp -d "/tmp/talos-run.$$.XXXXXXXX")" || exit 1
+  [ -n "$dir" ] && [ -d "$dir" ] || exit 1
+  export TALOS_RUN_PID=$$ PIPELINE_RUN_ID=resume TALOS_RUN_PASSES="$$:1" TALOS_RUN_SETTINGS="$dir/settings"
+  TALOS_RUN_DIGEST="$(bash "$1/pipeline-config.sh" --pin-run "$TALOS_RUN_SETTINGS")" || exit 1
+  export TALOS_RUN_DIGEST
+  printf "{\"roles\":{\"security\":false}}\n" > "$2"
+  sed -i.bak "/^roles.security[[:space:]]/s/true/false/" "$1/pipeline-defaults.sh"
+  exec bash "$1/talos.sh" run --max-iterations 2
+' _ "$GS" "$USER_CFG" > /dev/null 2>"$ERR"
+assert_eq true "$(cat "$STUB_DIR/security")" "AC4 resumed driver retains the original security approval"
 
 finish
