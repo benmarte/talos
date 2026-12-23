@@ -1111,13 +1111,17 @@ cmd_spec_check() {
   # only), /dev/fd/N or a named pipe is spooled into a scratch file, so a PM that
   # cannot write a draft can pipe it in.
   case "$spec" in
-    -|/dev/stdin|/dev/fd/*|/proc/self/fd/*) spool=1 ;;
+    --document|-|/dev/stdin|/dev/fd/*|/proc/self/fd/*) spool=1 ;;
     *) if [ ! -f "$spec" ] && [ -r "$spec" ] && { [ -p "$spec" ] || [ -c "$spec" ]; }; then spool=1; fi ;;
   esac
   if [ -n "$spool" ]; then
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-spec-check.XXXXXX")" && [ -d "$tmp" ] \
       || { echo "pipeline-criteria: spec-check: no scratch directory" >&2; return 1; }
-    if [ "$spec" = "-" ]; then cat > "$tmp/spec.md"; else cat "$spec" > "$tmp/spec.md" 2>/dev/null; fi
+    case "$spec" in
+      --document) python3 -I -c "$_QA_SPEC_PY" > "$tmp/spec.md" || { rm -rf "${tmp:?}"; return 2; } ;;
+      -) cat > "$tmp/spec.md" ;;
+      *) cat "$spec" > "$tmp/spec.md" 2>/dev/null ;;
+    esac
     if [ ! -s "$tmp/spec.md" ]; then rm -rf "${tmp:?}"; usage; fi
     spec="$tmp/spec.md"
   fi
@@ -1240,7 +1244,8 @@ for ident, text in items:
 _spec_usable() {
   local issue="$1" spec="$2" n m members out rc
   table=""; paths=(); filters=(); refused=""; found=0; spec_why=""; suite_ids=""
-  if ! bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$issue" --spec 2>/dev/null | python3 -I -c "$_QA_SPEC_PY" > "$spec" || [ ! -s "$spec" ]; then
+  if ! { if [ -n "${3:-}" ]; then cat "$3"; else bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$issue" --spec 2>/dev/null; fi; } \
+      | python3 -I -c "$_QA_SPEC_PY" > "$spec" || [ ! -s "$spec" ]; then
     spec_why="unreadable for issue #$issue"; return 1
   fi
   table="$(cmd_ids "$spec" 2>/dev/null)" || { spec_why="no criteria checklist"; return 1; }
@@ -1272,11 +1277,11 @@ _spec_usable() {
 # spec-usable ISSUE (#610): one line; exit 4 for an unusable spec.
 cmd_spec_usable() {
   local issue="${1:-}" tmp table paths filters refused found spec_why suite_ids id
-  [ $# -eq 1 ] || usage
+  [ $# -eq 1 ] || [ $# -eq 2 ] || usage
   case "$issue" in ''|*[!0-9]*) usage ;; esac
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-spec-usable.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: spec-usable: no scratch directory" >&2; return 1; }
-  _spec_usable "$issue" "$tmp/spec.md"
+  _spec_usable "$issue" "$tmp/spec.md" "${2:-}"
   [ -n "$spec_why" ] || _spec_warnings "$issue" "$tmp/spec.md"
   rm -rf "${tmp:?}"
   if [ -n "$spec_why" ]; then

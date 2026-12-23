@@ -7031,6 +7031,12 @@ _talos_prompt_finish() {
       *) _talos_stop render-failed ;;
     esac
   fi
+  if [ "$_role" = pm ] && [ -s "$_CFG_CACHE_DIR/prompt.prior" ]; then
+    {
+      printf '\nCorrect only the Tests: mapping in the latest `view-issue --spec`. Preserve requirements, criterion IDs, kinds, branch and existing PR. Verify and prefer matching existing coverage; never invent tests or downgrade to prose. Post the complete corrected PM spec. Parser diagnostic: '
+      cat "$_CFG_CACHE_DIR/prompt.prior"
+    } >> "$_pf" || _talos_stop render-failed
+  fi
   if [ -n "$_design_mode" ] && [ "$_design_mode" != prompt ] && [ -s "$_CFG_CACHE_DIR/design-input" ]; then
     { printf '\n'; cat "$_CFG_CACHE_DIR/design-input"; } >> "$_pf" || _talos_stop render-failed
   fi
@@ -7558,7 +7564,7 @@ _talos_spec_check() {
   local _n="$1" _spec="$_CFG_CACHE_DIR/spec.md" _why _how _r
   : >"$_CFG_CACHE_DIR/spec.json"
   _talos_cap _vcs view-issue "$_n" --spec
-  if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" <<< "$_OUT" > "$_spec" 2>/dev/null; then
+  if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" "${_repair:-}" <<< "$_OUT" > "$_spec" 2>/dev/null; then
     _talos_warn spec-check-unread "issue=$_n"
     return 0
   fi
@@ -7752,6 +7758,53 @@ print(m if isinstance(m, str) else "")' "$_CFG_CACHE_DIR/state.json" 2>/dev/null
   [ "$_rc" -ne 3 ] || _TRUST_REFUSED=1
 }
 
+# A decision owns its scratch directory. The PM skip, design check, PR stamp
+# and mapping gate must judge the same document, never a previous decision's.
+_talos_route_document() {
+  local _file="$_CFG_CACHE_DIR/issue-$1.json"
+  if [ -f "$_file" ]; then
+    _OUT="$(cat "$_file")" || return 1
+  else
+    _talos_cap _vcs view-issue "$1" --spec
+    [ "$_RC" -eq 0 ] || return 1
+    printf '%s' "$_OUT" > "$_file" || return 1
+  fi
+}
+
+# Only a parser refusal authorizes PM work. Keep issue text off the action
+# channel: run takes the diagnostic as data from next's stderr.
+_talos_mapping_gate() {
+  local _n="$1" _pr="$2" _doc _check _r=0 _slug
+  case ",${_TALOS_FLOW##*$'\n'enabled=}," in *,qa,*) ;; *) return 0 ;; esac
+  if [[ "$_TALOS_FLOW" = *$'\nwhen=qa='* ]] && [ -n "$_pr" ]; then
+    if python3 -I -c 'import json,sys
+sys.exit(not any(p["n"] == int(sys.argv[2]) and p.get("qa_applicable") is False
+                 for p in json.load(open(sys.argv[1]))["prs"]))' "$_CFG_CACHE_DIR/state.json" "$_pr"; then
+      return 0
+    fi
+  fi
+  _talos_route_document "$_n" || _talos_stop state-unavailable
+  _doc="$_OUT"
+  if [[ "$_TALOS_FLOW" = *$'\nwhen=qa='* ]] && [ -z "$_pr" ]; then
+    python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage qa <<< "$_doc" >/dev/null || _r=$?
+    case "$_r" in 0) ;; 3) return 0 ;; *) _talos_stop state-unavailable ;; esac
+  fi
+  _check="$(bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check --document <<< "$_doc")" || _r=$?
+  case "$_r:$_check" in
+    "0:spec-check: ok") return 0 ;;
+    "1:spec-check: refused "*) _slug="${_check#spec-check: refused }"; _slug="${_slug%%:*}" ;;
+    *) _talos_stop state-unavailable ;;
+  esac
+  printf '%s\n' "$_check" >&2
+  _r=0
+  python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_doc" >/dev/null || _r=$?
+  case "$_r" in
+    0) _a="action=dispatch stage=pm reason=spec-repair${_pr:+ resume=$_pr} issue=$_n" ;;
+    3) _a="action=wait reason=spec-unusable fault=$_slug issue=$_n" ;;
+    *) _talos_stop state-unavailable ;;
+  esac
+}
+
 # _talos_spec_route (#1230): `next`'s answer in _a, rewritten to
 #   action=dispatch stage=developer reason=spec-changed pr=<M> issue=<N>
 # when it would start review, QA or merge work on PR <M> (a qa, docs, reviewer,
@@ -7780,12 +7833,22 @@ _talos_spec_route() {
     | "action=wait reason=draft pr="*" issue="* | "action=wait reason=human-merge pr="*" issue="*)
       _pr="$(sed -n 's/.* pr=\([0-9]*\) issue=.*/\1/p' <<< "$_a")"
       _n="${_a##* issue=}" ;;
+    "action=dispatch stage=developer pr="*" issue="*)
+      _pr="${_a#* pr=}"; _pr="${_pr%% *}"
+      _talos_mapping_gate "${_a##* issue=}" "$_pr"
+      return ;;
+    "action=dispatch stage=pm issue="*)
+      _n="${_a##* issue=}"
+      # Only a declined PM skip has already read an effective spec.
+      [ ! -f "$_CFG_CACHE_DIR/issue-$_n.json" ] || _talos_mapping_gate "$_n" ""
+      return ;;
     "action=dispatch stage=developer issue="*)
       _n="${_a##* issue=}"
       _talos_isnum "$_n" || return 0
       _pr="$(python3 -I -c 'import json, sys
 prs = [p.get("n") for p in json.load(open(sys.argv[1])).get("prs") or [] if isinstance(p, dict) and p.get("issue") == int(sys.argv[2])]
-print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE_DIR/state.json" "$_n" 2>/dev/null)" || return 0 ;;
+print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE_DIR/state.json" "$_n" 2>/dev/null)" || _talos_stop state-unavailable
+      if [ -z "$_pr" ]; then _talos_mapping_gate "$_n" ""; return; fi ;;
     *) return 0 ;;
   esac
   _talos_isnum "$_pr" && _talos_isnum "$_n" || return 0
@@ -7805,6 +7868,9 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
             _a="action=dispatch stage=qa pr=$_pr issue=$_n"
           fi ;;
       esac ;;
+  esac
+  case "$_a" in
+    "action=dispatch "* | "action=wait reason=draft "*) _talos_mapping_gate "$_n" "$_pr" ;;
   esac
   # A human-merge wait that now starts work obeys the cap as the draft wait
   # does (#1158): untargeted, no dispatch beyond the other runs' leases.
@@ -7862,10 +7928,7 @@ _talos_spec_state() {
   fi
   [ -n "$_stamp" ] || return 0
   read -r _SPEC_QA _stamp _stamp_mk _stamp_mt <<< "$_stamp"
-  _OUT="$(_vcs view-issue "$_n" --spec 2>"$_e")"
-  _RC=$?
-  [ "$_RC" -ne 7 ] || _talos_rate_wait "$(cat "$_e")"
-  if [ "$_RC" -ne 0 ] \
+  if ! _talos_route_document "$_n" \
      || ! _SPEC_KEY="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" \
      || [ -z "$_SPEC_KEY" ]; then
     _SPEC_STATE=unread
@@ -7912,7 +7975,7 @@ _talos_spec_restamp() {
 #      [--tokens <n>] [--tool-uses <n>] [--duration-s <n>] [--model <m>] [--sha <sha>]
 _talos_done() {
   local _cip=0 _role="${1:-}" _n="" _pr="" _v="" _sf="" _draft=0 _tok="" _tu="" _dur="" _model="" _sha=""
-  local _design_review=0
+  local _design_review=0 _repair=""
   local _ok=1 _x _sum _col="" _msg="" _ev="" _fail=0 _label _next=continue _convert _SPEC_SLUG="" _SPEC_NEXT=""
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) _ok=0 ;; esac
@@ -7924,7 +7987,13 @@ _talos_done() {
       --pr) _pr="$2"; shift 2 ;;
       --verdict) _v="$2"; shift 2 ;;
       --summary-file) _sf="$2"; shift 2 ;;
-      --shape) [ "$_role:$2" = pm:design-review ] || _talos_stop usage 2; _design_review=1; shift 2 ;;
+      --shape)
+        case "$_role:$2" in
+          pm:design-review) _design_review=1 ;;
+          pm:spec-repair) _repair=body ;;
+          *) _talos_stop usage 2 ;;
+        esac
+        shift 2 ;;
       --draft) _draft=1; shift ;;
       --ci-pending) _cip=1; shift ;;
       --tokens) _tok="$2"; shift 2 ;;
@@ -8593,7 +8662,7 @@ _talos_next() {
           --issue "$_issue" --label-filter "$(cfg issues.label_filter)" \
           --base-branch "$(cfg base_branch)" \
           --skip-labels "${_skip//$'\n'/,}" --max-parallel "$(cfg issues.max_parallel)" \
-          --pm-skip "$(cfg roles.pm_skip_when_spec_present)" \
+          --pm-skip "$(cfg roles.pm_skip_when_spec_present)" --spec-dir "$_CFG_CACHE_DIR" \
           --risk-areas "$(cfg pipeline.risk_areas)" \
           --leased "$_leased" 2>/dev/null)"
   _r=$?
@@ -10752,9 +10821,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_run_mark_wait ""
     _iter=$((_iter + 1))
     if [ -n "$_issue" ]; then
-      _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "$_issue" 2>/dev/null)"
+      _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "$_issue" 2>"$_CFG_CACHE_DIR/next.err")"
     else
-      _act="$(bash "$SCRIPT_DIR"/talos.sh next 2>/dev/null)"
+      _act="$(bash "$SCRIPT_DIR"/talos.sh next 2>"$_CFG_CACHE_DIR/next.err")"
     fi
     case "$_act" in
       "action=dispatch stage="*" issue="*) : ;;
@@ -10767,6 +10836,16 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         # retried pass is not counted.
         if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue; fi
         _talos_emit stop "$_act"; _talos_end ;;
+      "action=wait reason=spec-unusable "*)
+        _n="${_act##* issue=}"
+        _talos_run_lease "$_n"
+        _talos_block_labels "$_n" ""
+        grep '^spec-check: refused ' "$_CFG_CACHE_DIR/next.err" > "$_CFG_CACHE_DIR/body" &&
+          _vcs comment-issue "$_n" --body-file "$_CFG_CACHE_DIR/body" >/dev/null || _talos_warn comment-failed "issue=$_n"
+        _talos_lease_release "$_n"
+        _talos_collect_drop
+        [ -n "$_issue" ] || continue
+        _talos_emit stop "${_act#action=wait }"; _talos_end ;;
       "action=wait reason="*)
         # The queue drained (or the issue is lease-held): work the in-flight
         # issues, one `next --issue` at a time, until one answers with an
@@ -10783,7 +10862,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
           _next_issue="${_inflight_list%% *}"
           _inflight_list="${_inflight_list#* }"
           [ "$_next_issue" = "$_inflight_list" ] && _inflight_list=""
-          _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "$_next_issue" 2>/dev/null)"
+          _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "$_next_issue" 2>"$_CFG_CACHE_DIR/next.err")"
           case "$_act" in
             "action=dispatch stage="*" issue="*|"action=merge pr="*" issue="*)
               break ;;
@@ -10966,6 +11045,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
           *)
             _talos_stop state-unavailable ;;
         esac ;;
+      "dispatch stage=pm reason=spec-repair "*)
+        _talos_run_dispatch "$_RUN_ACT"
+        _talos_collect_drop ;;
       "dispatch stage=developer reason=spec-changed pr="*" issue="*)
         # The issue's spec changed after the PR was built (#1230): the developer's
         # delta round; `next` leased the issue already.
@@ -11283,6 +11365,11 @@ _talos_run_dispatch() {
   [ "$_role" != planner ] || _talos_run_plan_precheck "$_n"
 
   # 1. The prompt: the one renderer is `talos.sh prompt`.
+  case "$_a" in
+    "dispatch stage=pm reason=spec-repair "*)
+      _prior="$_CFG_CACHE_DIR/spec-repair.summary"
+      grep -m1 '^spec-check: refused ' "$_CFG_CACHE_DIR/next.err" > "$_prior" || _run_fail spec-unread ;;
+  esac
   case "$_a" in "dispatch stage=pm shape=design-review issue="*) _shape=design-review ;; esac
   local _pargs=(prompt "$_role" --issue "$_n")
   [ "$_role" != planner ] || _pargs+=(--title-file "$_CFG_CACHE_DIR/plan-epic.title" --body-file "$_CFG_CACHE_DIR/plan-epic.body")
@@ -11542,6 +11629,7 @@ _talos_run_dispatch() {
   # file on stdin: `done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file -`.
   _dargs=(done "$_role" --issue "$_n")
   [ "$_shape" != design-review ] || _dargs+=(--shape design-review)
+  case "$_a" in "dispatch stage=pm reason=spec-repair "*) _dargs+=(--shape spec-repair) ;; esac
   [ -z "$_pr" ] || _dargs+=(--pr "$_pr")
   [ "$_RUN_DRAFT" -eq 1 ] && _dargs+=(--draft)
   # #1028: a QA FAIL that only says a required check was still pending is a wait.
@@ -11582,6 +11670,14 @@ _talos_run_dispatch() {
   # role dispatched inside a batch starts no round of its own: the batch reads
   # its answer from _RUN_NEXT.
   _RUN_NEXT="$_next"
+  case "$_a:$_next" in
+    "dispatch stage=pm reason=spec-repair resume="*":continue")
+      # The PM normally advances to dev. Give an existing PR back to adoption
+      # instead; its stamp decides whether a delta round is necessary.
+      _vcs label-issue "$_n" --remove pipeline:dev >/dev/null || _talos_stop label-failed ;;
+    "dispatch stage=pm reason=spec-repair "*":stop")
+      if [ -z "$_issue" ] && grep -q '^spec_check=' <<< "$_dout"; then return 0; fi ;;
+  esac
   [ "$_role" != qa ] || [ "$_v" != PASS ] || rm -f "$_CFG_CACHE_DIR/qa-fail-head.$_pr"
   [ "$_role" != qa ] || [ "$_cip" -eq 1 ] || rm -f "$_CFG_CACHE_DIR/qa-ci-pending.$_pr"
   # #580: the reason a stage gave for BLOCKED, relayed (sanitised, one line) beside

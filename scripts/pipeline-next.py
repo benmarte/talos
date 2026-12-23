@@ -502,7 +502,7 @@ def conflicting(n):
     return rc == 1
 
 
-def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=None):
+def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=None, evidence=None):
     """First match wins: blocked, then the draft or default order, counting only
     enabled roles; an approval label that is stale, or missing and not just
     lost (#521), means that role.
@@ -523,6 +523,10 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
                 return 'unverified'
     policy = flow()
     order = policy.active_pr(enabled, labels if labels_known else None, n, waiver_head)
+    # Draft deferral is not a waiver. Keep the actual conditional decision
+    # before moving QA to the ready window.
+    if evidence is not None and policy.when.get('qa'):
+        evidence['qa_applicable'] = 'qa' in order
     # QA moves only within the declared, applicable stages. On a draft it is
     # last for the local/candidate gate, otherwise deferred until ready.
     if 'qa' in order and (draft or policy.qa_last or opts.get('fix-on-first-findings') == 'true'):
@@ -1007,9 +1011,10 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         listed = listing.get(n, {})
         head = pr_head(n, listed)
         issue_labels = issues.get(issue, set())
+        evidence = {}
         stage = next_stage(n, labels, issue_labels, enabled, labels_known=labels_readable(listed),
-                           waiver_head=head if by_diff else None)
-        prs.append({'n': n, 'issue': issue, 'head': head,
+                           waiver_head=head if by_diff else None, evidence=evidence)
+        prs.append({**evidence, 'n': n, 'issue': issue, 'head': head,
                     'owner': NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels,
                     'stage': stage})
         # With merge.auto off the `human-merge` wait is what runs the hand-off:
@@ -1658,6 +1663,10 @@ class Router:
                 if dependency:
                     return None
                 raise Stop('state-unavailable')
+            if spec and self.o.get('spec-dir'):
+                # Share only this decision's reads with the shell stamp gate.
+                with open(os.path.join(self.o['spec-dir'], 'issue-%d.json' % int(n)), 'w') as f:
+                    f.write(out)
             self.docs[key] = d
         return self.docs[key]
 
@@ -1817,7 +1826,13 @@ class Router:
         PM skip fails closed to the PM."""
         criteria = os.path.join(os.path.dirname(self.o['vcs']), 'pipeline-criteria.sh')
         try:
-            rc, _, _ = _run_read(criteria, 'spec-usable', str(n), capture=False)
+            args = []
+            if self.o.get('spec-dir'):
+                self.document(n, spec=True)
+                args.append(os.path.join(self.o['spec-dir'], 'issue-%d.json' % n))
+            rc, out, _ = _run_read(criteria, 'spec-usable', str(n), *args)
+            if 'unreadable for issue #' in out:
+                raise Stop('state-unavailable')
         except OSError:
             return False
         return rc == 0
@@ -1898,6 +1913,8 @@ class Router:
             if rc != 1:
                 raise Stop('state-unavailable')
             return False
+        if 'qa' not in self.policy.enabled or not self.policy.matches('qa', self.view_issue(n)[0]):
+            return True
         return self.spec_usable(n)
 
     # ── the gates of a candidate ─────────────────────────────────────────────
@@ -2199,8 +2216,8 @@ def show_flow():
         if len(opts) != 1:
             return 2
         stage = opts['stage']
-        checked_stages([stage], ISSUE_STAGES)
-        if stage not in policy.order(ISSUE_STAGES):
+        checked_stages([stage], ISSUE_STAGES + ('qa',))
+        if stage not in policy.enabled:
             return 3
         try:
             doc = json.load(sys.stdin)
