@@ -204,11 +204,11 @@ late_pr() {  # [extra merge members]: PR 12 shows up in the queue once PR 11's c
 }
 late_pr; : > "$UPD"
 qr
-assert_eq "11 12" "$(merged_prs)" "AC1 drain:the PR queued during the pass is merged by the same run"
-assert_eq "CDCD|" "$(lock_writes)|$(lock_sha)" "AC1 drain:the lock ref is released and taken again between the passes"
+assert_eq "11 12" "$(merged_prs)" "AC1 drain: the PR queued during the pass is merged by the same run"
+assert_eq "CDCD|" "$(lock_writes)|$(lock_sha)" "AC1 drain: the lock ref is released and taken again between the passes"
 q_reset; q_three; q_cfg talos ', "queue_batch": 1'
 qr
-assert_eq "11 12 13" "$(merged_prs)" "AC1 drain:control: the local lock drains all three"
+assert_eq "11 12 13" "$(merged_prs)" "AC1 drain: control: the local lock drains all three"
 
 # Another machine takes the lock right after the first pass released it.
 steal() {  # <other lock's lifetime, s> [<stop file written at the same moment>]
@@ -230,20 +230,25 @@ TALOS_posthook1732Vq7Nd2Kx
 }
 late_pr '"queue_timeout_s": 60'; steal 500
 qr
-assert_eq "verdict=merged verdict=wait " "$(grep '^verdict=' <<< "$OUT" | tr '\n' ' ')" "AC2 drain:the first pass's answer, then wait"
-assert_line "AC2 drain:reason=queue-busy at the limit" "reason=queue-busy"
-assert_eq "1|11|1" "$(cands)|$(merged_prs)|$(grep -c '^holder=other@host$' <<< "$OUT")" "AC2 drain:nothing cut or merged under the other lock"
-assert_contains "$(lock_msg)" "holder=other@host" "AC2 drain:the other machine's lock is left alone"
+assert_eq "verdict=merged verdict=wait " "$(grep '^verdict=' <<< "$OUT" | tr '\n' ' ')" "AC2 drain: the first pass's answer, then wait"
+assert_line "AC2 drain: reason=queue-busy at the limit" "reason=queue-busy"
+assert_eq "1|11|1" "$(cands)|$(merged_prs)|$(grep -c '^holder=other@host$' <<< "$OUT")" "AC2 drain: nothing cut or merged under the other lock"
+assert_contains "$(lock_msg)" "holder=other@host" "AC2 drain: the other machine's lock is left alone"
 late_pr; steal 2
 TALOS_RETRY_SLEEP_SCALE=1 qr
-assert_eq "11 12" "$(merged_prs)" "AC2 drain:once the other lock ends, inside the limit, the queued PR merges"
+assert_eq "11 12" "$(merged_prs)" "AC2 drain: once the other lock ends, inside the limit, the queued PR merges"
 
+# The other holder merged what was left: no second answer, so `run` still reads merged.
+late_pr; steal 0
+printf 'if [ -e %q ]; then [ ! -e "$d/reread" ] || LIST_PRS="[]"; : > "$d/reread"; fi\n' "$SANDBOX/stolen" >> "$STUB_DIR/hook.list-prs"
+qr
+assert_eq "verdict=merged 11" "$(grep '^verdict=' <<< "$OUT" | tr '\n' ' ')$(merged_prs)" "AC2 drain: a queue the other holder emptied leaves the last pass's verdict"
 late_pr; mkdir -p "$(git rev-parse --git-common-dir)/talos"
 STOPF="$(git rev-parse --path-format=absolute --git-common-dir)/talos/run.stop"
 steal 500 "$STOPF"
 qr
-assert_line "AC3 drain:a stop request between the passes: reason=stop-requested" "reason=stop-requested"
-assert_eq "1|11" "$(cands)|$(merged_prs)" "AC3 drain:no second candidate"
+assert_line "AC3 drain: a stop request between the passes: reason=stop-requested" "reason=stop-requested"
+assert_eq "1|11" "$(cands)|$(merged_prs)" "AC3 drain: no second candidate"
 rm -f "${STOPF:?}"
 
 # ── AC6: a real second machine (another clone) holds the lock meanwhile ──────
