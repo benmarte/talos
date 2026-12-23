@@ -11,9 +11,9 @@ merge. Nothing else (a PR, a ready flag, a stage exit) is proof.
 
 `handoffs` prints the new records for a collect state (pipeline-hooks.sh appends
 them); `report` prints one JSON object and writes nothing. Beside the events
-log, `report` reads the admission log (`admission_wait`) and two kinds of record
-an operator may supply: `ci_timing` (queued_at, started_at, completed_at) and
-`trial_backlog` (eligible_since), both with `repo` and `issue`.
+log's own records, `report` reads two kinds an operator may supply: `ci_timing`
+(queued_at, started_at, completed_at) and `trial_backlog` (eligible_since), both
+with `repo` and `issue`.
 """
 import argparse
 import collections
@@ -30,7 +30,7 @@ import talos_events  # noqa: E402
 EVIDENCE = ("ready", "ci", "human-merge", "merge")
 DEFECT_VERDICTS = {"qa": "FAIL", "reviewer": "CHANGES", "security": "FINDINGS", "adversarial": "FINDINGS"}
 THROTTLE = frozenset(("provider-quota", "rate-limited", "provider-failed"))
-INFRA = THROTTLE | {"ci-pending", "environment", "verify-timeout", "qa-flaky", "config-mutated"}
+INFRA = THROTTLE | {"environment", "verify-timeout", "qa-flaky", "config-mutated"}  # slow CI is no failure
 
 
 def stamp(value):
@@ -48,12 +48,6 @@ def defect(rec):
         return rec.get("stage") == "developer"
     return (event in DEFECT_VERDICTS and rec.get("verdict") == DEFECT_VERDICTS[event]
             and rec.get("reason") != "ci-pending")
-
-
-def infrastructure(rec):
-    if rec.get("event") == "run_end":
-        return rec.get("reason") in INFRA
-    return rec.get("event") == "qa" and rec.get("verdict") == "FAIL" and rec.get("reason") == "ci-pending"
 
 
 # ── handoffs: the evidence a routed state gives ──────────────────────────────
@@ -148,7 +142,7 @@ def follow(records):
         if row["handoff"] and defect(rec):
             row["product"] += row["valid"]
             row["valid"], row["failed"] = False, True
-        elif row["handoff"] and infrastructure(rec):
+        elif row["handoff"] and event == "run_end" and rec.get("reason") in INFRA:
             row["infra"] += 1
     return row
 
@@ -184,13 +178,15 @@ def report(paths, since, until, as_of):
         green = latest(row["handoff"], completed)
         qa.append(span(green, row["qa_pass"]))
         merge.append(span(latest(green, row["qa_pass"]), row["merged"]))
-    waits = [r for r in rows.values() if r["backlog"] is not None and r["handoff"] is None]
+    waits = [r for r in rows.values()
+             if r["backlog"] is not None and r["backlog"] < until and r["handoff"] is None]
     seen = any(r["backlog"] is not None for r in rows.values())
-    pressure = [rec for at, rec in loose if rec.get("event") == "admission_wait" and since <= at < until]
-    # A run that ends on a quota writes `run_end`; one that sleeps it out writes
-    # `throttle_wait`. Only those of the window are its throttling.
-    throttled = sum(rec.get("event") in ("run_end", "throttle_wait") and rec.get("reason") in THROTTLE
-                    for records in list(issues.values()) + [loose] for at, rec in records if since <= at < until)
+    # Only a run that ends on a limit records it; a slept-out wait leaves nothing,
+    # so no record is unknown (null), not zero.
+    stops = [rec for records in list(issues.values()) + [loose] for at, rec in records
+             if since <= at < until and rec.get("event") == "run_end"]
+    throttled = sum(rec.get("reason") in THROTTLE for rec in stops) or None
+    pressure = sum("hint=resource:" in str(rec.get("line")) for rec in stops) or None
     metered = done and all(not r["unmetered"] and r["completions"] and r["completions"] >= r["starts"]
                            for r in done.values())
     iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -214,8 +210,7 @@ def report(paths, since, until, as_of):
         "backlog": {"eligible": len(waits),
                     "oldest_age_s": int(max((until - r["backlog"] for r in waits), default=0))} if seen else None,
         "provider_throttling": throttled,
-        "resource_pressure": {"admission_waits": len(pressure),
-                              "waited_s": sum(talos_events.num(r.get("waited_s")) or 0 for r in pressure)},
+        "resource_pressure": pressure,
         "tokens_per_completed_issue": sum(r["tokens"] for r in done.values()) / len(done) if metered else None,
     }
 

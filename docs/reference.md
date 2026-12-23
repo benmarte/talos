@@ -1279,14 +1279,6 @@ Derived defaults: `base_branch` is the default branch as `origin/HEAD` names it 
 | `run.max_lanes` | int | `4` | - | any |
 | `run.on_wait` | enum | `exit` | - | any |
 
-#### admission.*
-
-| Key | Type | Default | Env override | Scope |
-|---|---|---|---|---|
-| `admission.mode` | enum | `static` | - | any |
-| `admission.verify_slots` | int | `0` | - | any |
-| `admission.provider_slots` | list | - | - | any |
-
 #### retro.*
 
 | Key | Type | Default | Env override | Scope |
@@ -1398,7 +1390,7 @@ A `provider` exit is not counted as an attempt (`limits.max_fix_attempts`, `limi
 
 ### Every Claude pool out of quota
 
-The quota wait applies only if the attempt made no detected write. A write takes priority over a quota message: Talos refuses another attempt (exit 69), including a credits-to-plan retry. Inspect the working state before resuming. Automatic cooldowns distinguish named profiles from each other and from a bare runner; a manual runner mark still applies to all its profiles. The startup wait below remains repository-wide. When the role has a pool in `admission.provider_slots`, a queue run first sets the role aside and goes on with other work instead of waiting or replaying ([Admission limits](#admission-limits-opt-in)).
+The quota wait applies only if the attempt made no detected write. A write takes priority over a quota message: Talos refuses another attempt (exit 69), including a credits-to-plan retry. Inspect the working state before resuming. Automatic cooldowns distinguish named profiles from each other and from a bare runner; a manual runner mark still applies to all its profiles. The startup wait below remains repository-wide.
 When the claude chain ends on `provider` / `quota` and no other runner in it succeeds, the run waits instead of stopping (#1207). `pipeline-agent.sh` marks the runner that actually ran down in `providers.json` with reason `provider-quota` and ends with two stderr lines, `pipeline-agent: note reason=quota-limit runner=<r> [model=<m>] reset=<read|unread>` and `pipeline-agent: provider-quota-exhausted retry_after_s=<s>`; `talos.sh run` reads the last one and ends with `stop action=wait reason=provider-quota retry_after_s=<s>` and exit 0. `done` does not run, so no `pipeline:blocked` label is written and no attempt is counted — the same shape as the rate-limited wait ([GitHub transport](#github-transport)). Both exhausted shapes are covered: a chain ending on a quota attempt (exit 69, formerly `provider-failed`) and the API-credits path with no chain, where the plan-login rerun is out of quota too (the attempt's own exit, formerly `dispatch-failed`). A usage limit is recognised at the start of a line only: `You've hit your ... limit`, or `<window> limit reached` where `<window>` is `5-hour`, `daily`, `weekly`, `monthly`, `session`, `usage` or a Claude model name (#1681); `Retry limit reached` in a report is a task failure. A limit that names one model (`You've hit your Opus limit`) marks no runner down, since the runner's other models still work. A non-quota 75 or 69 keeps the `provider-failed` stop above, and the `config-mutated` stop (78) is never a quota ending whatever it classified as.
 
 `<s>` is the seconds to the reset the quota message names, case-insensitive, read over the same last-20-lines window the classifier reads. `resets <H|H:MM><am|pm>` is the next occurrence of that clock time (tomorrow once it has passed today), clamped to 1-86400. A clock time that passed in the last 2 hours is that reset, late, and not tomorrow's: it counts as unread. `resets <Mon> <D> at <H|H:MM><am|pm>` (#1681) is that date, at most 31 days ahead. Both are read in the zone named in parentheses after them, else in local time. A message that names no reset, or one that does not parse, lies outside those bounds or names an unknown zone, gives 900 and `reset=unread`. The `provider-quota` mark lives `<s>` seconds rather than `provider_down_s`, and its own expiry is what a later run reads.
@@ -1424,7 +1416,7 @@ Work that cannot be saved whole is left where it is and the run ends `stop reaso
 
 #### Under `--wait-retry` the interrupted dispatch is replayed
 
-With `run --wait-retry` (or `run.on_wait: retry`), targeted or not, neither wait ends the run (#1681), except in a checkout the save does not cover (above). While a row is down the run sleeps in its own process and no pass dispatches. Each wait is one stderr line, `wait-retry sleep=<s> reason=provider-quota attempt=<n> runner=<r> until=<UTC time> [model=<m>] [reset=unread] [file=<path of providers.json>]`. It ends when that time has passed on the clock (also when the machine slept meanwhile), when the runner's row is removed from that file, or on `run --stop`. A limit on one model has no row, so only the run that hit it waits. With `admission.provider_slots` set, a row no longer pauses every pass (the sleep at the start of a run still applies), and a queue run sets a pooled role aside before any replay ([Admission limits](#admission-limits-opt-in)).
+With `run --wait-retry` (or `run.on_wait: retry`), targeted or not, neither wait ends the run (#1681), except in a checkout the save does not cover (above). While a row is down the run sleeps in its own process and no pass dispatches. Each wait is one stderr line, `wait-retry sleep=<s> reason=provider-quota attempt=<n> runner=<r> until=<UTC time> [model=<m>] [reset=unread] [file=<path of providers.json>]`. It ends when that time has passed on the clock (also when the machine slept meanwhile), when the runner's row is removed from that file, or on `run --stop`. A limit on one model has no row, so only the run that hit it waits.
 
 A first-round developer whose PR is already open counts as done: the PR is recorded with its spec stamp and red check, work it left is saved, and the run goes on after the wait. For any other stage the run keeps the issue's lease, renewing it while it sleeps, and after the wait execs itself once:
 
@@ -1985,24 +1977,6 @@ Several lanes (say `main` and an experiment branch) can share one remote. They n
 | `run.max_lanes` | `4` | Cap on auto lanes `run --lane auto` creates on demand under `run.lanes_dir`; a non-integer or below-1 value behaves as 4 |
 | `run.on_wait` | `exit` | `retry` makes every `run` behave as `run --wait-retry` |
 
-### Admission limits (opt-in)
-
-Lanes are capped by `issues.max_parallel`; these keys also cap what the lanes do at once on one machine. They are off by default and only ever hold work back: no key raises a ceiling, changes which runner or account a role uses, or touches gates, leases or the merge.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `admission.verify_slots` | `0` | Above 0, at most this many `pipeline-verify.sh` runs at once; `0` is no limit |
-| `admission.provider_slots` | empty | `"<runner>=<n>"` or `"<profile>=<n>"` entries, e.g. `["claude=4", "codex=2"]`: at most `n` stage agents per pool started by `talos.sh run` at once. A pool is one runner plus the profile the role takes it from, so two profiles behind one runner have separate pools; its size is the profile's entry, else the runner's. The role's primary runner counts, not its fallback |
-| `admission.mode` | `static` | `adaptive` lets a pool use fewer slots than configured under pressure |
-
-The slots are shared by every driver of the machine (`$TALOS_HOME/admission/`, or `TALOS_ADMISSION_DIR`), so set the same numbers for all of them, normally in the user config. A slot is a kernel file lock: a holder that dies frees it, and a waiter sleeps in the kernel instead of polling. A verify slot is held only while the verify command runs, never while CI runs. A wait for a verify slot counts against the caller's own command timeout.
-
-`next` takes an eligible sibling instead of a stage whose pool is full or out of quota. With nothing else to do it takes that stage anyway and it waits its turn. A pinned `--issue` run has no sibling and always waits. While `run` waits for a slot it obeys `run --stop` and renews its lease, and afterwards it checks again that the issue and PR are still open and not newly blocked. `verify.teardown` never queues for a verify slot.
-
-`adaptive`: a pool drops one slot, never below one, after 2 minutes of pressure, and gets one back after 4 minutes of headroom. Pressure for the verify pool is a 1-minute load average above 1.0 per CPU (headroom: below 0.75), sampled when a slot is claimed. A provider pool drops a slot when its quota is exhausted. A signal that cannot be read changes nothing.
-
-When a stage of a queue run meets an exhausted quota, the run sets that role aside and goes on with the other work. A quota that is not one model's also marks the role's pool as down until the reset, for every lane, for as long as the runner's `providers.json` row stands. The run waits (`--wait-retry`) or ends on the `provider-quota` wait only when such a role is all that is left. `--wait-retry` then no longer pauses every pass for a marked provider.
-
 ### Throughput trial
 
 The measure is **issues that completed engineering per wall-clock hour**, not merges or busy lanes. `talos.sh next` writes an `engineering_handoff` event the first time it finds a PR's head needs nothing more than external CI, CI-dependent QA or the merge: every applicable approval is current (QA too, unless it waits on CI: local QA that runs after the PR is marked ready is pending work), no run holds the issue, and no red check or conflict sends it back. A PR, a ready flag or a finished stage is not evidence. The merge gate runs later, so a block there that sends nothing back to the developer (forbidden files, for one) does not withdraw the handoff.
@@ -2010,10 +1984,10 @@ The measure is **issues that completed engineering per wall-clock hour**, not me
 ```bash
 python3 -I scripts/talos_throughput.py report \
   --since 2026-01-01T10:00:00Z --until 2026-01-01T14:00:00Z --as-of 2026-01-02T10:00:00Z \
-  --log "$(git rev-parse --git-common-dir)/talos/events.jsonl" --log ~/.talos/admission/log.jsonl
+  --log "$(git rev-parse --git-common-dir)/talos/events.jsonl"
 ```
 
-It prints one JSON object. Every `--log` must exist, so name the admission log only once something has waited. Each repository and issue counts once, at its first handoff; requeues, new heads, retries and merges add nothing. A later developer run, QA failure or review finding takes the issue out of its window's count until a new handoff and counts as one product failure; CI-pending, quota and environment failures do not. `provider_throttling` counts the window's runs that ended on a provider limit and the waits `talos.sh run` slept out or routed around. `--as-of` follows delivery past the window. `unknown` lists merges with no handoff evidence (for example work driven without `talos.sh`), and a figure with no evidence is `null`. A batched PR counts as its lead issue only.
+It prints one JSON object. Every `--log` must exist. Each repository and issue counts once, at its first handoff; requeues, new heads, retries and merges add nothing. A later developer run, QA failure or review finding takes the issue out of its window's count until a new handoff and counts as one product failure; CI-pending, quota and environment failures do not, and CI still pending is not an infrastructure failure either. `provider_throttling` counts the window's runs that ended on a provider limit, and `resource_pressure` those that ended on an exhausted resource (`hint=resource:`). A wait that `--wait-retry` sleeps out records nothing, so with no such record both are `null` (unknown), and a number is a lower bound. `--as-of` follows delivery past the window. `unknown` lists merges with no handoff evidence (for example work driven without `talos.sh`), and a figure with no evidence is `null`. A batched PR counts as its lead issue only.
 
 The events log holds no CI timestamps or backlog. To report them, append one line per issue to a log you pass with `--log`:
 
@@ -2895,8 +2869,6 @@ Every `post_stage` payload is also appended as one JSON line to `<git common dir
 `talos.sh prompt` also appends a `stage_start` line (role `orchestrator`, field `stage`) per dispatched stage. It runs no hook and no cost view counts it.
 
 `talos.sh next` appends an `engineering_handoff` line (role `orchestrator`, plus `repo`, `issue`, `pr`, `sha`, `stage`, `ts`) when a PR's head has no engineering work left, once per head ([Throughput trial](#throughput-trial)). It runs no hook and no cost view counts it.
-
-`talos.sh run` appends a `throttle_wait` line (role `orchestrator`, `reason`, `repo`, `ts`) when it sleeps out a provider limit, or sets a role aside for one under `admission.provider_slots`. It runs no hook and no cost view counts it.
 
 `talos.sh run` appends one `run_end` line when it ends, from its exit hook: the stop line as printed, parsed. Role `orchestrator`, plus `ts`, `issue` (the stop line's `issue=`, else the run's `--issue` target, else null), `pr`, `repo`, `verdict`, `reason` and `detail` (the same words of the stop line, null when absent), `stage` (the stop line's `role=`) and `line` (the stop line). A run that continues after a merge writes none; only its final image does, and a run with no stop line writes none. It runs no hook and no cost view counts it; `pipeline-events.sh list --event run_end` shows it.
 

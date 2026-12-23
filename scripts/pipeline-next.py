@@ -381,7 +381,6 @@ opts = {}
 listed_draft = {}  # PR number -> the `isDraft` boolean its list-prs item carried (#1038)
 unsettled = set()  # PRs at the merge gate only because red CI or a conflict sends them back (#1727)
 open_roles = {}  # PR number -> the applicable roles with no current approval on its head (#1727)
-full_roles = set()  # roles whose provider pool has no slot to offer (TALOS_FULL_ROLES, #1727)
 _deadline = None
 _running = None  # the read verb's Popen, so a signal can stop it
 
@@ -1223,8 +1222,7 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
     the cap, so a dispatch, merge or draft wait of the lowest PR is then
     `wait reason=cap` too, unless its issue is one of the leased (#1158). The
     PRs are already ordered by the collect; the state is trusted, no PR text
-    is. A PR whose stage has a full provider pool (`full_roles`, #1727) is
-    passed over like a leased one, and answers only when nothing else does."""
+    is."""
     duplicate_stop(data)
     answered = answered_owner_prs(data)
     prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
@@ -1234,18 +1232,15 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
     def parked(p):
         return p['stage'] in PARKED_STAGES and not p.get('handoff_due') and p['n'] not in answered
 
-    def held(p):
-        return p.get('stage') in full_roles and p['n'] not in answered and str(p['issue']) not in busy
-
     def passed(p):
-        return room and (str(p['issue']) in busy or parked(p) or held(p))
+        return room and (str(p['issue']) in busy or parked(p))
 
     free = next((p for p in prs if not passed(p)), None)
     # No PR answered: the issue side decides (#471) -- owner waits, the queue
     # walk, the routing.
     if not prs:
         return None, 'issue-side', False
-    p = free or next((p for p in prs if held(p)), prs[0])
+    p = free or prs[0]
     act = answered_action(p) if p['n'] in answered else stage_action(p.get('stage'), p['n'], p['issue'], policy)
     # A wait is kept, it starts nothing; the draft wait is not: the draft order
     # leases the issue and goes on to QA.
@@ -1256,12 +1251,7 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
 
 
 def route_state(mode, data):
-    """Resolve both walks against the same policy, leases and resource slots.
-    TALOS_FULL_ROLES (comma-separated) names the roles with no provider slot to
-    offer (#1727): both walks take an eligible sibling instead, in this one pass.
-    A pinned issue has no sibling, so it keeps its stage."""
-    if mode == 'next' and not opts.get('issue'):
-        full_roles.update(r for r in os.environ.get('TALOS_FULL_ROLES', '').split(',') if r)
+    """Resolve both walks against the same policy, leases and resource slots."""
     fallback = ''
     if mode == 'pr-side' or (mode == 'next' and not opts.get('issue')):
         _, act, passed = pr_pick(data, opts.get('leased', ''), opts.get('max-parallel') or 1, flow())
@@ -1639,7 +1629,6 @@ class Router:
         self.dep_blocked = False
         self.batched_wait = False
         self.ready_wait = ''  # the wait a ready candidate's own routing answered: it ends the ready walk
-        self.held_back = ''  # the first dispatch passed over for a full provider pool
 
     # ── answers and reads ────────────────────────────────────────────────────
 
@@ -1649,10 +1638,6 @@ class Router:
                 raise Passed(line)
             # No issue can start: restore the first parked or leased PR.
             line = self.fallback or line
-        elif self.walking and line.startswith('action=dispatch stage=') \
-                and line.split()[1].partition('=')[2] in full_roles:
-            self.held_back = self.held_back or line
-            raise Passed(None)  # no wait, so the ready walk goes on
         print(line)
         sys.exit(0)
 
@@ -2088,10 +2073,6 @@ class Router:
         self.walking = False
 
     def finish(self):
-        # Nothing else to start: the passed-over dispatch stands and waits its turn.
-        if self.held_back and not self.fallback.startswith(('action=dispatch ', 'action=merge ',
-                                                           'action=wait reason=draft ')):
-            self.fallback = self.held_back
         idle = 'owner' if self.needs_person else 'none'
         if self.design_blocked:
             idle = 'blocked'

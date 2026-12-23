@@ -98,7 +98,6 @@ _base=""
 _all=0
 _guards=0
 _cmd=()
-_argv=("$@")
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -165,25 +164,6 @@ if [ "$_all" -eq 1 ] && [ "${#_cmd[@]}" -gt 0 ]; then
   echo "pipeline-verify: --all runs the verify: list and takes no -- <cmd>" >&2
   exit 2
 fi
-
-# #1727 -- with admission.verify_slots set, this whole run holds one of the
-# host's verify slots and waits for one when all are taken (pipeline-admission.py;
-# the slot is free again when the run ends, so none is held while CI runs). The
-# script re-runs itself under the slot; a nested verify does not claim again.
-_slots="$(cfg admission.verify_slots)"
-case "$_slots" in
-  '' | 0 | *[!0-9]*) ;;
-  *)
-    case " ${TALOS_ADMISSION_HELD:-} " in
-      *" verify "*) ;;
-      *) _mode="$(cfg admission.mode)"
-         # `exec` runs no EXIT hook, so the config cache goes now.
-         [ -z "$_CFG_CACHE_DIR" ] || rm -rf "${_CFG_CACHE_DIR:?}"
-         exec python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --pool verify --slots "$_slots" \
-           --mode "$_mode" -- bash "$0" ${_argv[@]+"${_argv[@]}"} ;;
-    esac
-    ;;
-esac
 
 # _parse_talos_env FILE -- parse a .talos/env file line-by-line (never
 # executed as shell — see the header comment). Sets _envfile_issue /

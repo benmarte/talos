@@ -50,7 +50,6 @@ agents.fallback agents.roles.*.fallback agents.provider_down_s agents.stage_time
 limits.max_total_dispatches limits.same_area_rounds limits.max_retries limits.tokens_per_issue limits.warn_at
 spend.comment pr.draft pr.ready_gate ci.parallel_with_qa ci.known_flakes markers.trusted_authors markers.verify_authors
 hooks.pre_dispatch hooks.post_stage hooks.timeout_s observers events.enabled events.path map.enabled
-admission.mode admission.verify_slots admission.provider_slots
 dashboard.autostart dashboard.port dashboard.remote dashboard.remote.port dashboard.remote.team dashboard.remote.aud
 dashboard.remote.emails dashboard.remote.certs_url run.lanes_dir run.max_lanes run.on_wait retro.propose retro.every_merges tests.e2e_journeys
 tests.budget.max_test_to_prod_ratio tests.budget.free_test_lines tests.budget.forbid_ticket_named_files tests.budget.forbid_ticket_named_funcs
