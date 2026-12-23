@@ -3,7 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- fix(gate): allow one fix attempt within existing limits before asking the owner when repeated findings on the same file are decreasing and the spec settles every fix (#1714).
+- fix(gate): allow one more fix within existing limits when every repeated review shows progress and the spec settles every fix. Resume interrupted work without retrying completed work on the same revision.
 - feat(bench): export paired measurements and report cost per success including failed trials. Count usage across retries.
 - feat(quality): review local outcomes weekly or at sprint end in Mission Control. Model grading and user timers are separate opt-ins.
 - fix(merge): recheck issue and PR holds separately, serialize local landings and resume interrupted cleanup instead of repeating a merge. Verify queue landings against the tested tree.

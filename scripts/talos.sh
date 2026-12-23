@@ -2442,6 +2442,10 @@ _talos_gate_review_first() {
     # the gate blocks as record-attempt would. check-attempt <stage> judges the
     # attempt record-attempt will record for <stage> (count and total after it)
     # and records nothing, so the top-up pass still records no attempt.
+    if [ "${TALOS_GATE_OWNER_PR:-}" = "$_pr" ]; then
+      local _fix_trust=1
+      _talos_owner_answered "$_stage" "$_pr"
+    fi
     _talos_fix_holds "$_n" "$_pr" "$_stage"
     _talos_cap _vcs check-attempt "$_n" "$_stage" --pr "$_pr"
     [ "$_RC" -eq 0 ] || _talos_gate_attempt_refused "$_n" "$_pr" check-attempt
@@ -2542,16 +2546,20 @@ _talos_gate_fix_round() {
     esac
   fi
 
-  local _pending="" _lock="" _ledger
+  local _pending="" _ledger _resume
+  local -x TALOS_FIX_PENDING=""
   if [ -n "$_recovery_head" ]; then
     # Direct gate calls share the same reservation lock across worktrees.
     # The driver also holds the issue lease through developer handoff.
     _ledger="$(_talos_lease_file)" || _talos_stop state-unavailable
-    _lock="$_ledger.fix-$_n.lock"
-    mkdir "$_lock" || _talos_stop state-unavailable
-    _talos_on_exit "rmdir $(printf '%q' "$_lock")"
+    . "$SCRIPT_DIR/pipeline-lock.sh" || _talos_stop state-unavailable
+    _lock_acquire "$_ledger.fix-$_n" 0 || _talos_stop state-unavailable
     _pending="$_ledger.capped-$_n-$_stage-$_recovery_head"
-    [ ! -f "$_pending" ] || export TALOS_FIX_PENDING="$_stage-$_recovery_head"
+    _resume="${_ledger%/*}/talos-fix-resume.$_pr"
+    if [ -f "$_pending" ] || { [ "${TALOS_FIX_RESUMING:-}" = 1 ] && [ -f "$_resume" ] \
+        && [ "$(head -n 2 "$_resume")" = "$_recovery_head"$'\n'"$_stage" ]; }; then
+      TALOS_FIX_PENDING="$_stage-$_recovery_head"
+    fi
     _talos_fix_holds "$_n" "$_pr" "$_stage"
     _talos_cap _vcs read-attempt "$_n"
     { [ "$_RC" = 0 ] && grep -q '^stage=.* count=[0-9]* total=[0-9]*' <<< "$_OUT"; } || _talos_stop state-unavailable
@@ -11578,7 +11586,7 @@ _talos_run_dispatch() {
   _talos_run_stop_check
   case "$_role:$_shape:$_RUN_FIX_STAGE" in
     developer:fix-round:reviewer|developer:fix-round:security|developer:fix-round:adversarial)
-      local TALOS_PASS_CACHE=""
+      local -x TALOS_PASS_CACHE=""
       _talos_fix_holds "$_n" "$_pr" "$_RUN_FIX_STAGE"
       _talos_pr_head "$_pr" sha
       [ "$_OUT" = "$_RUN_FIX_HEAD" ] || _run_fail head-moved ;;
@@ -11594,6 +11602,8 @@ _talos_run_dispatch() {
     _shots="$_CFG_CACHE_DIR/qa-before"
     python3 -I "$SCRIPT_DIR/talos_result.py" captures "$_shots" || _run_fail result-inputs
   fi
+  # Consume only at handoff. A new interruption writes a new checkpoint.
+  if [ "$_role:$_shape" = developer:fix-round ]; then _talos_run_fix_drop "$_pr"; fi
   _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc" "$_shape" "$_qprof"
   if [ "$_AG_RC" -ne 0 ]; then
     # #1207: every Claude pool is out of quota: a wait, not a stop. The agent
@@ -11725,7 +11735,6 @@ _talos_run_dispatch() {
     _talos_run_dispatch "$_a" "$_shape" "$_prior" 1
     return $?
   fi
-  [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_fix_drop "$_pr"
 
   # #1127: the planner has no verdict word; its answer is the plan to act on. One
   # that cannot be acted on in full blocks the epic and ends the run in there.
@@ -12294,8 +12303,8 @@ _talos_run_pr_branch() {
 # with the roles dispatched so far in TALOS_GATE_REVIEWED, so no role runs twice
 # in a round. No attempt is recorded by that pass. <lease> is 0 when the issue
 # is leased already (`next` leased it): the first review dispatch takes that
-# lease, `done` frees it, and _RUN_FIX_LEASE says 1 when the caller must lease
-# the developer's write itself.
+# lease and `done` frees it. Reacquire before the next gate, not after
+# recording the attempt, to serialize reservation and handoff.
 _RUN_OWNER_PR=""
 _RUN_FIX_STAGE=""
 _RUN_FIX_HEAD=""
@@ -12789,7 +12798,7 @@ _talos_run_fix_resume() {
     return 1
   fi
   tail -n +3 "$_f" | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
-  local -x TALOS_FIX_PENDING="$_stage-$_kept"
+  local -x TALOS_FIX_RESUMING=1
   _talos_run_review_round "$_pr" "$_n" "$_stage" "$_sum" "$2"
 }
 
