@@ -171,7 +171,14 @@ nxt() {  # nxt <now> [VAR=value...]: one `next`, with a free lease
 routed "$ALL" "$ALL"; pending 12
 printf 1 > "$d/pr-mergeable.12.rc"
 assert_contains "$(nxt 1000)" 'action=merge pr=12' 'AC73 a conflicting PR with pending checks reaches the merge gate, not a CI wait'
-assert_contains "$(nxt 1001 TALOS_RUN_PID=$$)" 'action=merge pr=12' 'AC73 and no wait record holds it on the next pass'
+assert_eq '' "$(ls "$SANDBOX"/.git/talos/ci-*/12 2>/dev/null)" 'AC72 the collect writes no wait for a conflicting pending PR'
+
+routed "$ALL" "$ALL"; pending 12
+nxt 1000 >/dev/null
+printf 1 > "$d/pr-mergeable.12.rc"; : > "$d/journal"
+assert_contains "$(nxt 1001)" 'action=merge pr=13' 'AC72 a wait that is not due is kept when its PR starts to conflict' "$(cat "$ERR")"
+assert_eq 0 "$(journal | grep -c -E '^vcs (pr-mergeable|pr-checks-required) 12')" 'AC72 and reads neither checks nor mergeability'
+assert_contains "$(nxt 2000)" 'action=merge pr=12' 'AC72 the conflict is seen when the wait falls due' "$(cat "$ERR")"
 
 routed "$ALL" "$ALL"
 printf 1 > "$d/pr-checks-required.12.rc"; printf 'could not read the jobs of pipeline\n' > "$d/pr-checks-required.12.err"
@@ -187,4 +194,85 @@ assert_contains "$(journal)" 'agent qa' 'AC72 fixture: A parks and B is tested'
 assert_contains "$(nxt 2000)" 'stage=qa pr=13' 'AC72 a due QA wait still pending never runs ahead of runnable work' "$(cat "$ERR")"
 printf 1 > "$d/pr-mergeable.12.rc"
 assert_contains "$(nxt 3000)" 'stage=qa pr=12' 'AC72 a parked PR that now conflicts is picked up for its base sync' "$(cat "$ERR")"
+
+# A conflict the gate does not confirm: the gate parks it, and the park holds.
+merge_two() {  # both PRs ready to merge; 12 reads CONFLICTING with pending checks
+  routed "$ALL" "$ALL"; pending 12
+  printf 1 > "$d/pr-mergeable.12.rc"
+  printf bot > "$d/current-user"; printf '{"9":["bot"],"10":["bot"]}' > "$d/list-assignees"
+  local p
+  for p in 12:9 13:10; do
+    printf '{"labels":[%s],"state":"open"}' "$ALL" > "$d/view-pr.${p%:*}"
+    printf closes > "$d/pr-closes-issue.${p%:*}"
+    printf '{"comments":[]}' > "$d/read-comments.${p#*:}"
+  done
+  printf ': > "$d/merged13"\n' > "$d/hook.merge-pr"
+  # PR 13 leaves the list once merged.
+  printf '[ ! -f "$d/merged13" ] || LIST_PRS='\''[%s]'\''\n' "$(listed 12 fix/issue-9-x "$head_a" "$ALL")" > "$d/hook.list-prs"
+  # A spinning run is cut at its sixth gate pass over PR 12.
+  printf '[ "$(grep -c "^vcs conflict-files 12" "$d/journal")" -lt 6 ] || printf 9000000000000000000 > "%s/.git/talos/run.stop"\n' \
+    "$SANDBOX" > "$d/hook.conflict-files"
+}
+for cf in 0 1; do
+  merge_two; printf '%s' "$cf" > "$d/conflict-files.12.rc"
+  OUT="$(TALOS_NOW=1000 bash "$gc/talos.sh" run </dev/null 2>"$ERR")"
+  assert_eq 1 "$(journal | grep -c '^vcs conflict-files 12')" "AC72 one gate pass for a parked conflicting PR (conflict-files rc $cf)" "$OUT $(cat "$ERR")"
+  assert_contains "$(journal)" 'vcs merge-pr 13' "AC71 the sibling merges past it (conflict-files rc $cf)" "$OUT"
+  assert_not_contains "$OUT" 'stop-requested' "AC72 and the run ends by itself (conflict-files rc $cf)" "$OUT"
+done
+merge_two; printf 'src/a.py\n' > "$d/conflict-files.12.out"
+OUT="$(TALOS_NOW=1000 bash "$gc/talos.sh" run --max-iterations 1 </dev/null 2>"$ERR")"
+assert_contains "$(journal)" 'agent developer' 'AC73 a confirmed conflict still reaches the merge-base round' "$OUT $(cat "$ERR")"
+
+# ── a dirty checkout stays with its issue ────────────────────────────────────
+dirty() {  # A = PR 12 (issue 9), pending and sorting first; B = PR 13 (issue 10), ready
+  routed "$NOQA" "$NOQA"; pending 12
+  printf 'edited\n' > "$SANDBOX/tracked.txt"
+  printf '{"number":12,"state":"OPEN"}\n' > "$d/find-pr.9"
+  printf 'printf 9000000000000000000 > "%s/.git/talos/run.stop"\n' "$SANDBOX" > "$d/hook.qa.1"
+}
+grun() { OUT="$(bash "$gc/talos.sh" run "$@" </dev/null 2>"$ERR")"; RC=$?; }
+ran() { cat "$d/agent.env" 2>/dev/null | grep -c "^qa:$1\$"; }
+export TALOS_NOW=7000
+dirty
+# A retry wait makes A's wait due; A's checks turn green at the third.
+cat > "$d/sleep" <<TALOS_dirtysleepP3vKq9Wn
+#!/bin/bash
+[ "\$1" = 0 ] || exec /bin/sleep "\$@"
+python3 -I -c 'import json, sys
+for p in sys.argv[1:]:
+    r = json.load(open(p)); r["due"] = 0; json.dump(r, open(p, "w"))' "$SANDBOX"/.git/talos/ci-*/12
+n=\$(grep -c 'wait-retry sleep=' "$ERR")
+[ "\$n" -lt 3 ] || { printf 0 > "$d/pr-checks-required.12.rc"; : > "$d/pr-checks-required.12.err"; }
+[ "\$n" -lt 9 ] || printf 9000000000000000000 > "$SANDBOX/.git/talos/run.stop"
+TALOS_dirtysleepP3vKq9Wn
+chmod +x "$d/sleep"
+PATH="$d:$PATH" TALOS_RETRY_SLEEP_SCALE=0 grun --wait-retry --max-iterations 1
+assert_eq 0 "$(ran 10:13)" 'AC71 a dirty checkout is not handed to B once A is due, under --wait-retry' "$(cat "$ERR")"
+assert_eq 1 "$(ran 9:12)" 'AC72 and A is what runs when its checks turn green' "$OUT $(cat "$ERR")"
+
+dirty
+grun --max-iterations 1
+grun --max-iterations 1
+TALOS_NOW=7100 grun --max-iterations 1
+assert_eq 0 "$(ran 10:13)" 'AC71 a second plain run never dispatches B, before or after due' "$OUT $(cat "$ERR")"
+assert_contains "$OUT" 'reason=ci-pending' 'AC73 it ends on the wait of A'
+git checkout -q -- tracked.txt
+TALOS_NOW=7100 grun --max-iterations 1
+assert_eq 1 "$(ran 10:13)" 'AC71 a clean checkout hands over to B again' "$OUT $(cat "$ERR")"
+
+for row in closed:1 no-pr:1 unread:0; do
+  dirty
+  grun --max-iterations 1
+  LIST_PRS="[$(listed 13 fix/issue-10-y "$other" "$NOQA")]"
+  case "${row%:*}" in
+    closed) printf '{"number":9,"body":"","labels":[],"state":"closed"}' > "$d/view-issue.9" ;;
+    no-pr) : > "$d/find-pr.9" ;;
+    unread) printf 1 > "$d/find-pr.9.rc" ;;
+  esac
+  grun --max-iterations 1
+  assert_eq "${row#*:}" "$(ran 10:13)" "AC71 the dirty-checkout mark, A ${row%:*}: B dispatched ${row#*:} time(s)" "$OUT $(cat "$ERR")"
+  git checkout -q -- tracked.txt
+  grun --max-iterations 1   # a clean checkout drops the mark
+done
 finish
