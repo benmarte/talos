@@ -42,9 +42,20 @@ def identity(issue, base):
     if not re.fullmatch('spec-[0-9a-f]{16}', key):
         raise ValueError('spec')
     config = command('bash', HERE / 'pipeline-config.sh', '--dump')
-    policy = digest(config + b'\0' + sys.stdin.buffer.read())
+    policy = hashlib.sha256(config)
+    policy.update(b'\0')
+    policy.update(sys.stdin.buffer.read())
+    # --dump resolves the run pin. Bind judgments to the trusted project
+    # input too, without consulting live personal settings. A runner write
+    # must invalidate the result even if the pin would mask that edit.
+    project = Path(os.getenv('PIPELINE_CONFIG') or 'talos.pipeline.json')
+    if project.is_file():
+        policy.update(b'\0project\0')
+        with project.open('rb') as f:
+            for chunk in iter(lambda: f.read(65536), b''):
+                policy.update(chunk)
     env = (platform.system(), platform.release(), platform.machine(), os.getenv('TALOS_VERIFY_ENV_ID'))
-    print(':'.join((remote[0], key, policy, digest(json.dumps(env).encode()))))
+    print(':'.join((remote[0], key, policy.hexdigest(), digest(json.dumps(env).encode()))))
 
 
 def unique(pairs):
