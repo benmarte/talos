@@ -3952,10 +3952,10 @@ print(json.dumps(out))
 }
 
 # _vcs_issue_number_from_url <create-issue output> -- the <n> of the last
-# ".../issues/<n>" URL in it (gh and glab both print the new issue's URL), or
+# issue URL (recent glab versions print /-/work_items/<n>), or
 # nothing, which _vcs_shared_assign_issue turns into a warning.
 _vcs_issue_number_from_url() {
-  printf '%s\n' "$1" | grep -oE '/issues/[0-9]+' | tail -1 | sed 's|.*/||'
+  printf '%s\n' "$1" | grep -oE '/(issues|-/work_items)/[0-9]+' | tail -1 | sed 's|.*/||'
 }
 
 # _vcs_mr_number_from_url <create-pr output> -- the <n> of the last
@@ -9454,12 +9454,12 @@ print(json.dumps(d))
       [ -z "$BASE_BRANCH" ] && BASE_BRANCH="$(glab repo view --format='%{default_branch}' 2>/dev/null || echo main)"
       local _draft_arg=""; [ "$_PR_DRAFT" = "true" ] && _draft_arg="--draft"
       if [ "$DRY_RUN" = "true" ]; then
-        _run glab mr create --head "$branch" --target-branch "$BASE_BRANCH" \
+        _run glab mr create --source-branch "$branch" --target-branch "$BASE_BRANCH" --yes \
           --title "$title" --description "$(cat "$body_file")" $RARG $_draft_arg
         return 0
       fi
       local _cp_url
-      _cp_url="$(glab mr create --head "$branch" --target-branch "$BASE_BRANCH" \
+      _cp_url="$(glab mr create --source-branch "$branch" --target-branch "$BASE_BRANCH" --yes \
         --title "$title" --description "$(cat "$body_file")" $RARG $_draft_arg)" || return
       [ -n "$_cp_url" ] && printf '%s\n' "$_cp_url"
       # Assign the new MR (#775) -- stdout stays glab's own output.

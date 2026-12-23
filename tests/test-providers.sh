@@ -57,13 +57,13 @@ assert_not_contains "$log" "issue note" "AC6 gitlab close-issue --no-comment pos
 out="$(bash "$VCS" --dry-run read-comments 5 --work-item 2>&1)"
 assert_contains "$out" "/issues/5/notes" "AC11 gitlab read-comments --work-item reads the issue's notes, where the marker is"
 
-# create-pr → glab mr create --head ... --target-branch ...
+# create-pr → glab mr create --source-branch ... --target-branch ...
 : > "$GH_LOG"
 printf 'test PR body' > "$SANDBOX/body.txt"
 bash "$VCS" create-pr "fix/branch" "PR title" "$SANDBOX/body.txt" >/dev/null 2>&1
 log="$(cat "$GH_LOG")"
 assert_contains "$log" "mr create" "gitlab create-pr invokes glab mr create"
-assert_contains "$log" "--head fix/branch" "gitlab create-pr passes source branch"
+assert_contains "$log" "--source-branch fix/branch" "gitlab create-pr passes source branch"
 assert_contains "$log" "--target-branch" "gitlab create-pr passes target-branch flag"
 
 # merge-pr → glab mr merge
