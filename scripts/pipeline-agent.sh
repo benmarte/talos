@@ -1759,6 +1759,22 @@ if [ -n "$_ROLE_REF" ] && [ "$(cfg_prof "$_ROLE_REF" usable)" = "no" ]; then
 fi
 echo "talos:runner role=$ROLE runner=$RUNNER" >&2
 
+# #1687: outside `talos.sh run`, which restores by itself, what a killed agent's
+# save took out of the checkout comes back here, and the prompt says so.
+_SAVED_NOTE=""
+if [ -z "${TALOS_RUN_SAVES:-}" ] && [ -n "$TALOS_ISSUE_NUMBER" ]; then
+  case "$ROLE" in
+    developer | docs)
+      if [ -n "$(git for-each-ref --count=1 "refs/talos/wip/$TALOS_ISSUE_NUMBER/$ROLE" "refs/talos/wip/$TALOS_ISSUE_NUMBER/$ROLE-*" 2>/dev/null)" ]; then
+        _o="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$TALOS_ISSUE_NUMBER" "$ROLE" </dev/null)" || {
+          echo "pipeline-agent: reason=work-unsaved role=$ROLE issue=$TALOS_ISSUE_NUMBER -- saved work could not be put back" >&2
+          exit 1
+        }
+        _SAVED_NOTE="$(_talos_saved_work_note "$ROLE" <<<"$_o")"
+      fi ;;
+  esac
+fi
+
 # Write once, reopen on every attempt. Streaming the task directly preserves
 # trailing newlines and avoids both exec's argv limit and a pipe writer getting
 # EPIPE when the child exits early (#208). A failed write must not run a prefix.
@@ -1772,6 +1788,7 @@ _write_prompt() {
   if [ -n "${_HOOK_CONTEXT:-}" ]; then printf '%s\n' "$_HOOK_CONTEXT" || return 1; fi
   if [ -n "${_OBS_CONTEXT:-}" ]; then printf '%s\n' "$_OBS_CONTEXT" || return 1; fi
   printf '%s\n\n---\n\n' "$ROLE_BODY" || return 1
+  if [ -n "$_SAVED_NOTE" ]; then printf '%s\n\n' "$_SAVED_NOTE" || return 1; fi
   if [ "$TASK" = - ]; then cat; else printf '%s' "$TASK"; fi
 }
 (umask 077 && _write_prompt >"$_PROMPT_FILE") || {
@@ -2776,8 +2793,10 @@ _fo_startable() (
   done
   exit 1
 )
-# _fo_checkpoint: a failover's checkpoint, pushed for the next runner.
+# _fo_checkpoint [killed]: a failover's checkpoint, pushed for the next runner,
+# or (`killed`) the unpushed one of a killed stage the save does not cover.
 _fo_checkpoint() {
+  local _tag="${1:-failover}"
   [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
   # #1116: only the roles that edit files have work to save; any other role's
   # checkpoint could only commit what it left behind (QA screenshots).
@@ -2786,22 +2805,32 @@ _fo_checkpoint() {
   # commit conflict markers). The next runner finds it in the checkout, and
   # `talos.sh run` saves it again if the stage fails.
   [ "$_RUN_SAVES" != restored ] || return 0
-  local _crc=0
+  local _crc=0 _local=""
+  [ "$_tag" != killed ] || _local=--local
   if [ -f "$SCRIPT_DIR/pipeline-worktree.sh" ]; then
-    bash "$SCRIPT_DIR/pipeline-worktree.sh" checkpoint "$TALOS_ISSUE_NUMBER" >/dev/null 2>&1 || _crc=$?
+    bash "$SCRIPT_DIR/pipeline-worktree.sh" checkpoint "$TALOS_ISSUE_NUMBER" $_local >/dev/null 2>&1 || _crc=$?
   else
     _crc=127
   fi
-  [ "$_crc" -eq 0 ] \
-    || echo "talos:failover checkpoint-skipped role=$ROLE rc=$_crc (the files stay in the worktree)" >&2
+  if [ "$_crc" -ne 0 ]; then
+    echo "talos:$_tag checkpoint-skipped role=$ROLE rc=$_crc (the files stay in the worktree)" >&2
+  elif [ "$_tag" = killed ]; then
+    echo "talos:killed checkpoint role=$ROLE (not pushed)" >&2
+  fi
   return 0
 }
 # _killed_save <rc> (#1682, #1687): a developer or docs agent a signal killed
 # saves its work as #1681's save does, to a local ref that is never pushed. Under
-# `talos.sh run` (_RUN_SAVES) the run does that itself.
+# `talos.sh run` (_RUN_SAVES) the run does that itself. A checkout the save does
+# not cover gets a checkpoint instead, under a run too, also not pushed.
 _killed_save() {
-  [ -z "$_RUN_SAVES" ] && [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
+  [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
   case "$ROLE" in developer | docs) : ;; *) return 0 ;; esac
+  if ! bash "$SCRIPT_DIR/pipeline-worktree.sh" save-covers >/dev/null 2>&1; then
+    _fo_checkpoint killed
+    return 0
+  fi
+  [ -z "$_RUN_SAVES" ] || return 0
   local _o _src=0
   _o="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" save "$TALOS_ISSUE_NUMBER" "$ROLE" 2>/dev/null)" || _src=$?
   case "$_src:$_o" in

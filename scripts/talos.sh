@@ -868,8 +868,8 @@
 #         run stops as it did. A run that was killed too saves nothing: a later
 #         lane claim, or `run` in this checkout before its first dispatch, saves
 #         tracked changes left on an issue's branch under that issue. A docs
-#         worktree ahead of origin after the docs stage takes docs:done off the
-#         PR and ends `stop reason=docs-work-unpushed`.
+#         change not proven on origin after the docs stage ends `stop
+#         reason=docs-work-unpushed` (`post-approval docs` refuses its stamp).
 #         Not covered: a checkout with a checked-out submodule or a nested
 #         repository. Nothing is saved or moved there; a developer or docs stage
 #         the limit ended leaves its work in the checkout, one line says why, and
@@ -9396,14 +9396,15 @@ _talos_run_pidfile() {
 #     issue (#1687, `pipeline-worktree.sh save`, one stderr line `talos: lane
 #     saved issue=<N> ref=<ref> path=<path>`); any other dirty home, or one whose
 #     work cannot be saved, is skipped with one stderr line `lane skip <path>
-#     reason=dirty`. The claim is an O_EXCL create under an flock of the home
+#     reason=dirty`; a dirty home a live run works in without a claim (its pid
+#     file) is left alone, `reason=claimed`. The claim is an O_EXCL create under an flock of the home
 #     directory, so two runs never take one home. Prints the home, exit 0; exit 1
 #     when none is free, with one `no-free-lane path=<p> reason=<why>
 #     free=<command>` line per home on stdout.
 #   release <pid> <dir>: removes <dir>'s claim when it still names <pid> on this
 #     host. Never fails.
 _TALOS_LANE_PY='
-import datetime, fcntl, os, re, shlex, socket, subprocess, sys
+import datetime, errno, fcntl, hashlib, os, re, shlex, socket, subprocess, sys
 NAME = ".talos-lane-claim"
 mode, pid = sys.argv[1], sys.argv[2]
 host = socket.gethostname()
@@ -9435,10 +9436,7 @@ def alive(p):
     return True
 
 def locked(lane, fn):
-    try:
-        fd = os.open(lane, os.O_RDONLY)
-    except OSError:
-        return False
+    fd = os.open(lane, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         return fn()
@@ -9541,10 +9539,51 @@ def save(lane, issue):
     why = re.findall(r"pipeline-worktree: save: (.*) -- nothing moved", r.stderr.decode("utf-8", "replace"))
     return why[-1] if why else "submodule" if b"why=submodule" in r.stdout else "save failed"
 
-def unsaved_free(lane, why):
-    op = {"rebase-merge": "rebase", "rebase-apply": "rebase", "sequencer": "cherry-pick",
-          "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_HEAD": "revert"}.get(why.rsplit("(", 1)[-1].rstrip(")"))
-    return "git -C %s %s" % (shlex.quote(lane), "%s --abort" % op if op else "stash push")
+def freeing(lane):
+    # The git command that works on this dirty checkout: `stash push` fails on an
+    # index lock and on unmerged files, so what is in progress is looked for first.
+    def path_of(name):
+        r = git(lane, "rev-parse", "--git-path", name)
+        out = r.stdout.decode("utf-8", "replace").strip() if r is not None and r.returncode == 0 else ""
+        return os.path.join(lane, out) if out else ""
+    def there(name):
+        p = path_of(name)
+        return bool(p) and os.path.lexists(p)
+    if there("index.lock"):
+        return "rm %s" % shlex.quote(path_of("index.lock"))
+    verb = "stash push"
+    for name, op in (("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("CHERRY_PICK_HEAD", "cherry-pick"),
+                     ("REVERT_HEAD", "revert"), ("sequencer", "cherry-pick"), ("MERGE_HEAD", "merge")):
+        if there(name):
+            verb = "%s --abort" % op
+            break
+    else:
+        r = git(lane, "ls-files", "-u")
+        if r is not None and r.returncode == 0 and r.stdout.strip():
+            verb = "reset --merge"
+    return "git -C %s %s" % (shlex.quote(lane), verb)
+
+def live_run(lane, common):
+    # The pid of a `talos.sh run` at work in <lane> without a claim, from its pid
+    # file (_talos_run_pidfile), or "".
+    r = git(lane, "rev-parse", "--show-toplevel")
+    if r is None or r.returncode != 0:
+        return ""
+    key = hashlib.sha1(r.stdout.rstrip(b"\n")).hexdigest()[:12]
+    try:
+        with open(os.path.join(common, "talos", "runs", key + ".pid")) as f:
+            p = (f.read(64).split() or [""])[0]
+    except OSError:
+        return ""
+    if p == pid or not p.isdigit() or not alive(p):
+        return ""
+    ps = subprocess.run(["ps", "-o", "command=", "-p", p], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return p if re.search(rb"talos.*\.sh.* run", ps.stdout) else ""
+
+def note_unclaimable(lane, e):
+    sys.stderr.write("lane skip %s reason=unclaimable\n" % lane)
+    fix = "chmod u+rwx" if e.errno in (errno.EACCES, errno.EPERM) else "df -h"
+    note(lane, "unclaimable: %s" % (e.strerror or e), "%s %s" % (fix, shlex.quote(lane)))
 
 for lane in lanes:
     if not same_repo(lane):
@@ -9566,12 +9605,18 @@ for lane in lanes:
         continue
     issue, unsaved = "", []
     if r.stdout.strip():
+        # A run without --lane holds no claim: its pid file says it works here.
+        busy = live_run(lane, ident(lane)[0])
+        if busy:
+            sys.stderr.write("lane skip %s reason=claimed\n" % lane)
+            note_claimed(lane, {"host": host, "pid": busy})
+            continue
         b = git(lane, "symbolic-ref", "-q", "--short", "HEAD")
         branch = b.stdout.decode("utf-8", "replace").strip() if b is not None and b.returncode == 0 else ""
         m = re.match("(?:%s)/issue-([0-9]+)(?:-|$)" % prefixes, branch) if worktree and prefixes else None
         if not m:
             sys.stderr.write("lane skip %s reason=dirty\n" % lane)
-            note(lane, "dirty", "git -C %s stash push" % shlex.quote(lane))
+            note(lane, "dirty", freeing(lane))
             continue
         issue = m.group(1)
     def take():
@@ -9597,11 +9642,12 @@ for lane in lanes:
         if locked(lane, take):
             print(lane)
             sys.exit(0)
-    except OSError:
+    except OSError as e:
+        note_unclaimable(lane, e)
         continue
     for why in unsaved:
         sys.stderr.write("lane skip %s reason=dirty\n" % lane)
-        note(lane, "unsaved: %s" % why, unsaved_free(lane, why))
+        note(lane, "unsaved: %s" % why, freeing(lane))
 sys.stdout.write("".join(notes))
 sys.exit(1)
 '
@@ -9942,26 +9988,12 @@ _talos_run_give_back() {
 # the stage's prompt says about it goes to <scratch>/saved-work (empty: nothing
 # was saved); _RUN_BACK is set when the checkout holds it again.
 _talos_run_restore() {
-  local _o _l _c _rc=0
+  local _o _rc=0
   _o="$(cd "$3" && bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
   _talos_relay restore "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   [ "$_rc" -eq 0 ] || _talos_run_unsaved "$1" "$3"
   case "$_o" in "talos:saved-work state=restored "*) _RUN_BACK="$1 $2 $(cd "$3" && pwd)" _RUN_RESTORED=1 ;; esac
-  while IFS= read -r _l; do
-    _c="$(sed -n 's/.* commit=\([0-9a-f]*\).*/\1/p' <<<"$_l")"
-    case "$_l" in
-      "talos:saved-work state=restored "*)
-        printf 'The unfinished work of an earlier %s stage, which a usage limit ended, is back in this checkout: its branch, local commits and uncommitted changes (`git status`, `git diff`). Continue from it; do not reset it or start over.' "$2"
-        case "$_l" in *" branch=none"*) printf ' It was on no issue branch yet, and HEAD is detached: make or check out the branch before you commit.' ;; esac
-        case "$_l" in *" merge="*) printf ' A merge is in progress: `git status` lists the files still in conflict.' ;; esac
-        printf '\n' ;;
-      "talos:saved-work state=kept "*)
-        printf 'Unfinished work of an earlier %s stage is not in this checkout (%s). It is in the local commit %s (%s): `git diff %s^1 %s` shows its uncommitted part, `git log %s^1` its commits. Take what is still useful.\n' \
-          "$2" "$(sed -n 's/.* why=\([a-z-]*\).*/\1/p' <<<"$_l")" "$_c" "$(sed -n 's/.* ref=\([^ ]*\).*/\1/p' <<<"$_l")" "$_c" "$_c" "$_c" ;;
-      *) continue ;;
-    esac
-    printf '%s\n' "$_l" >&2
-  done <<<"$_o" | _talos_scratch "$_CFG_CACHE_DIR/saved-work" || _talos_stop scratch-unavailable
+  _talos_saved_work_note "$2" <<<"$_o" | _talos_scratch "$_CFG_CACHE_DIR/saved-work" || _talos_stop scratch-unavailable
 }
 
 # _talos_run_prov_file: providers.json, where pipeline-agent.sh _prov_path has it
@@ -10440,12 +10472,14 @@ _talos_run_continue() {
   exec bash "$SCRIPT_DIR/talos.sh" run --max-iterations "$1" ${3:+--issue "$3"}
 }
 
-# _talos_run_docs_ahead <docs worktree> (#1687): it holds a commit origin's
-# branch does not.
-_talos_run_docs_ahead() {
-  local _b
-  _b="$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null)" \
-    && [ -n "$(git -C "$1" rev-list -n 1 "refs/remotes/origin/$_b..HEAD" 2>/dev/null)" ]
+# _talos_run_docs_pushed <docs worktree> (#1687): 0 only when its branch is
+# proven to be on origin (`pipeline-worktree.sh docs-pushed`, which fetches).
+_talos_run_docs_pushed() {
+  local _b _rc=0
+  _b="$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null)" || return 1
+  (cd "$1" && bash "$SCRIPT_DIR/pipeline-worktree.sh" docs-pushed "$_b" < /dev/null) 2>"$_CFG_CACHE_DIR/err" || _rc=$?
+  _talos_relay docs-pushed "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
+  return "$_rc"
 }
 
 # _talos_run_rescue (#1687): a run that was killed saved nothing. This checkout,
@@ -11624,11 +11658,9 @@ _talos_run_dispatch() {
   fi
   [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_fix_drop "$_pr"
 
-  # #1687: the docs stage stamps its own approval. A commit that never reached
-  # origin takes it back; the exit hook keeps the commit for the next run.
-  if [ "$_role" = docs ] && [ "$_shape" != restamp ] && [ "$_v" != BLOCKED ] && _talos_run_docs_ahead "$_cwd"; then
-    _talos_cap _vcs label-pr "$_pr" --remove "$(_talos_label_of docs)"
-    [ "$_RC" -eq 0 ] || _talos_warn label-failed "pr=$_pr"
+  # #1687: a docs change that never reached origin ends the run; the exit hook
+  # keeps it for the next one. `post-approval docs` refused the stamp already.
+  if [ "$_role" = docs ] && [ "$_shape" != restamp ] && [ "$_v" != BLOCKED ] && ! _talos_run_docs_pushed "$_cwd"; then
     _talos_emit stop "reason=docs-work-unpushed issue=$_n pr=$_pr path=$_cwd"
     _talos_end 1
   fi

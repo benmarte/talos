@@ -272,6 +272,14 @@
 #                           Exit 1 with one stderr line when the head branch is
 #                           unreadable or not a valid branch name, or outside a
 #                           repository; 2 usage.
+#   docs-pushed <branch> [<sha>]
+#                           Read-only (#1687): exit 0 when nothing of <branch> is
+#                           missing from <sha>, the PR head (default: origin's
+#                           branch, fetched): no local commit it lacks, and no
+#                           uncommitted *.md or docs/ edit in the worktree that
+#                           holds <branch>. Exit 1 with one stderr line otherwise,
+#                           or when it cannot tell. `post-approval <pr> docs` and
+#                           `talos.sh run` ask.
 #   commit-docs <pr> -- <file>...
 #                           The docs stage's one git write (#607): stage the
 #                           named files, commit them and push. The headless docs
@@ -1838,6 +1846,39 @@ _wt_to_base_body() {
   exit 0
 }
 
+# _wt_docs_pushed_body <branch> [<sha>] (#1687) -- the work of `docs-pushed`: is
+# the docs change of <branch> in <sha>, the PR head (default: origin's branch,
+# fetched here)? Anything that cannot be read is a no.
+_wt_docs_pushed_no() { echo "pipeline-worktree: docs-pushed: $*" >&2; exit 1; }
+_wt_docs_pushed_body() {
+  local b="$1" sha="${2:-}" at="refs/remotes/origin/$1" base ahead dirty line cur="" holder=""
+  base="$(_wt_configured_base_branch)"
+  case "$b" in main | master | "$base") exit 0 ;; esac   # docs never commits there
+  git show-ref -q --verify "refs/heads/$b" || exit 0
+  if [ -z "$sha" ] || ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+    GIT_TERMINAL_PROMPT=0 git fetch -q origin "+refs/heads/$b:$at" 2>/dev/null \
+      || _wt_docs_pushed_no "could not read $b from origin"
+    sha="${sha:-$at}"
+  fi
+  ahead="$(git rev-list -n 1 "$sha..refs/heads/$b" 2>/dev/null)" \
+    || _wt_docs_pushed_no "cannot compare $b with the PR head"
+  [ -z "$ahead" ] || _wt_docs_pushed_no "$b holds commits that are not in the PR head: push them (commit-docs)"
+  # The checkout that holds the branch: a documentation edit not committed yet.
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) cur="${line#worktree }" ;;
+      "branch refs/heads/$b") holder="$cur" ;;
+    esac
+  done <<EOF_WT
+$(git worktree list --porcelain 2>/dev/null)
+EOF_WT
+  [ -n "$holder" ] && [ -d "$holder" ] || exit 0
+  dirty="$(git -C "$holder" --no-optional-locks status --porcelain --untracked-files=no -- '*.md' docs 2>/dev/null)" \
+    || _wt_docs_pushed_no "cannot read $holder"
+  [ -z "$dirty" ] || _wt_docs_pushed_no "$holder has documentation edits that are not committed (commit-docs)"
+  exit 0
+}
+
 # _wt_commit_docs_body <pr> -- <file>... -- the work of `commit-docs` (#607).
 # Every check comes before the first write; a refusal after `git add` unstages
 # what it staged (the index was clean before, so nothing else is touched).
@@ -1975,6 +2016,14 @@ case "$verb" in
     _wt_commit_docs_body "$@"
     ;;
 
+  docs-pushed)
+    case "$#:${1:-}" in
+      [12]:?*) _wt_docs_pushed_body "$@" ;;
+    esac
+    echo "usage: pipeline-worktree.sh docs-pushed <branch> [<sha>]" >&2
+    exit 2
+    ;;
+
   pr-worktree)
     case "${1:-}:${2:-}" in
       *[!0-9:]* | :* | *:) echo "usage: pipeline-worktree.sh pr-worktree <issue-number> <pr-number>" >&2; exit 2 ;;
@@ -1994,7 +2043,7 @@ case "$verb" in
     ;;
 
   *)
-    echo "usage: pipeline-worktree.sh <remove <n> | sweep [<open-id>...] | list | create <n> <branch> | tag <n> | checkpoint <n> [--local] [--runner R] [--model M] | handoff <n> | save <n> <developer|docs> | save-covers | restore <n> <developer|docs> | to-base <n> | commit-docs <pr> -- <file>... | pr-worktree <n> <pr> | free-pr-branch <n> <pr> [--leased] | status>" >&2
+    echo "usage: pipeline-worktree.sh <remove <n> | sweep [<open-id>...] | list | create <n> <branch> | tag <n> | checkpoint <n> [--local] [--runner R] [--model M] | handoff <n> | save <n> <developer|docs> | save-covers | restore <n> <developer|docs> | to-base <n> | commit-docs <pr> -- <file>... | docs-pushed <branch> [<sha>] | pr-worktree <n> <pr> | free-pr-branch <n> <pr> [--leased] | status>" >&2
     exit 2
     ;;
 esac

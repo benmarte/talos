@@ -984,6 +984,9 @@
 #                                             the wrapped approval marker, post it as a
 #                                             comment, and apply the approval label.
 #                                             Roles: qa, reviewer, security, docs.
+#                                             docs (#1687) is refused while the head
+#                                             branch holds work that is not in the PR
+#                                             head (`pipeline-worktree.sh docs-pushed`).
 #                                             Eliminates marker format failures for any
 #                                             stage that uses this verb (#146).
 #                                             Duplicate-marker check (#172): before
@@ -15325,6 +15328,20 @@ if [ "$VERB" = "post-approval" ]; then
         exit 1
         ;;
     esac
+  fi
+
+  # (#1687) A docs marker says the docs change is in this head, and a label
+  # taken off later does not take the marker back. So none is posted from a
+  # clone that still holds part of that change.
+  if [ "$_pa_role:$_pa_recover" = docs:0 ] && git rev-parse --git-dir >/dev/null 2>&1; then
+    _pa_ref="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head-ref "$_pa_n" ${REPO:+--repo "$REPO"} 2>/dev/null)" && [ -n "$_pa_ref" ] || {
+      echo "post-approval: docs refused: cannot read the head branch of PR #$_pa_n" >&2
+      exit 1
+    }
+    _pa_why="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" docs-pushed "$_pa_ref" "$_pa_sha" 2>&1)" || {
+      echo "post-approval: docs refused: ${_pa_why##*docs-pushed: }" >&2
+      exit 1
+    }
   fi
 
   # Construct the marker body. The marker is a fixed template with only two

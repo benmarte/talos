@@ -180,7 +180,7 @@ done
 # ── AC13: the run stops on a docs commit that never reached origin ───────────
 docs_run() {  # <the docs stage's commands after its commit>
   rm -rf "${SANDBOX:?}/.talos"   # the last run's docs worktree; fx prunes it
-  fx'action=dispatch stage=docs pr=12 issue=9'
+  fx 'action=dispatch stage=docs pr=12 issue=9'
   git branch -q "$BR" main && git push -q origin "$BR" && git branch -qD "$BR"
   printf '%s\n' "$BR" > "$STUB_DIR/pr-head-ref.12"
   printf 'README.md\n' > "$STUB_DIR/pr-files.12"
