@@ -277,9 +277,7 @@ assert_contains "$(cat "$winning_path")" "TOKEN-REPO-OVERRIDE" \
 assert_not_contains "$(cat "$T8_CLAUDE/agents/developer.md")" "TOKEN-REPO-OVERRIDE" \
   "the global ~/.claude/agents/developer.md written by --global is untouched by the repo-level override (#166)"
 # ── Test 9: --global scripts/templates match repo structurally (#276) ───────
-# Acceptance criteria: diff -rq between repo scripts/templates and the
-# installed ~/.talos/{scripts,templates} must be empty -- not a fixed name
-# list the installer can drift from again.
+# Compare the shipped trees, not a fixed name list the installer can drift from.
 T9_HOME="$SANDBOX/t9-home"
 T9_CLAUDE="$SANDBOX/t9-claude"
 mkdir -p "$T9_HOME" "$T9_CLAUDE"
@@ -288,9 +286,50 @@ HOME="$T9_HOME" CLAUDE_CONFIG_DIR="$T9_CLAUDE" \
 
 # test-approval-sha.sh writes .vcs-hypothetical-catchall.sh.tmp into scripts/ while it
 # runs; in a shard shared with this file it is not part of the install (#835).
-scripts_diff="$(diff -rq -x .vcs-hypothetical-catchall.sh.tmp "$TALOS_ROOT/scripts" "$T9_HOME/.talos/scripts" 2>&1 || true)"
-[ -z "$scripts_diff" ] && pass "--global scripts/ matches repo scripts/ structurally (#276)" \
-  || fail "--global scripts/ matches repo scripts/ structurally (#276)" "$scripts_diff"
+# Ignore generated Python bytecode, not source files or unexpected scripts.
+compare_scripts() {
+  python3 - "$1" "$2" <<'PY'
+import filecmp
+import os
+import re
+import sys
+
+def entries(root, prefix=""):
+    with os.scandir(root) as paths:
+        for p in paths:
+            name = prefix + p.name
+            if p.is_dir(follow_symlinks=False):
+                # Only files count, including scripts inside cache directories.
+                yield from entries(p.path, name + "/")
+            elif not (p.is_file(follow_symlinks=False) and
+                      (re.search(r"\.pyc(?:\.[0-9]+)?\Z", p.name) or p.name == ".vcs-hypothetical-catchall.sh.tmp")):
+                yield name, p.path
+
+def compare(left, right):
+    source, installed = dict(entries(left)), dict(entries(right))
+    for name in sorted(source.keys() | installed.keys()):
+        if name not in installed or name not in source:
+            sys.exit(f"Only in {left if name in source else right}: {name}")
+        if not filecmp.cmp(source[name], installed[name], shallow=False):
+            sys.exit(f"Files differ: {left}/{name} and {right}/{name}")
+
+try:
+    compare(*sys.argv[1:])
+except OSError as error:
+    print(error, file=sys.stderr)
+    sys.exit(2)
+PY
+}
+assert_scripts_match() {
+  local scripts_diff
+  if scripts_diff="$(compare_scripts "$1" "$2" 2>&1)"; then
+    pass "$3"
+  else
+    fail "$3" "$scripts_diff"
+  fi
+}
+assert_scripts_match "$TALOS_ROOT/scripts" "$T9_HOME/.talos/scripts" \
+  "--global scripts/ matches repo scripts/ structurally (#276)"
 
 templates_diff="$(diff -rq "$TALOS_ROOT/templates" "$T9_HOME/.talos/templates" 2>&1 || true)"
 [ -z "$templates_diff" ] && pass "--global templates/ matches repo templates/ structurally (#276)" \
@@ -339,6 +378,12 @@ printf '# newcmd playbook\n' > "$T10_SRC/skills/newcmd/SKILL.md"
 echo 'TALOS_COMMANDS+=(newcmd)' >> "$T10_SRC/scripts/pipeline-contract.sh"
 printf '#!/usr/bin/env bash\necho new\n' > "$T10_SRC/scripts/pipeline-newthing.sh"
 chmod +x "$T10_SRC/scripts/pipeline-newthing.sh"
+# Include CPython's unfinished atomic writes (.pyc.<decimal id>).
+find "${T10_SRC:?}/scripts" -type f \( -name '*.pyc' -o -regex '.*\.pyc\.[0-9][0-9]*' \) -delete || exit 1
+find "${T10_SRC:?}/scripts" -depth -type d -name __pycache__ -empty -delete || exit 1
+# A shipped script can already occupy the old drift probe's path.
+mkdir -p "$T10_SRC/scripts/lib/__pycache__" || exit 1
+touch "$T10_SRC/scripts/lib/__pycache__/extra.sh" || exit 1
 
 T10_HOME="$SANDBOX/t10-home"
 T10_CLAUDE="$SANDBOX/t10-claude"
@@ -357,6 +402,48 @@ assert_file_exists "$T10_HOME/.talos/skills/newcmd/SKILL.md" \
   "a new command in skills/ plus a manifest entry is installed to ~/.talos/skills/ with no install.sh edit (#363)"
 assert_file_absent "$T10_CLAUDE/skills/newcmd" \
   "a new command gets no bare Claude copy: /talos:<command> comes from the plugin (#335)"
+assert_scripts_match "$T10_SRC/scripts" "$T10_HOME/.talos/scripts" \
+  "--global matches clean scripts/ (#1715)"
+
+# Repeat with interpreter debris in the scratch source only. The structural
+# comparison ignores it, but the installer must not copy it.
+cache_parent="$(mktemp -d "$T10_SRC/scripts/lib/orphan.XXXXXXXX")" || exit 1
+[ -n "$cache_parent" ] && [ -d "$cache_parent" ] || exit 1
+mkdir -p "$cache_parent/__pycache__" "$T10_SRC/scripts/__pycache__" || exit 1
+touch "$cache_parent/__pycache__/old.cpython-313.pyc" || exit 1
+touch "$T10_SRC/scripts/__pycache__/talos_design.cpython-313.pyc.140123456789120" || exit 1
+touch "$T10_SRC/scripts/__pycache__/probe.cpython-313.pyc" "$T10_SRC/scripts/probe.pyc" || exit 1
+T10_DIRTY="$SANDBOX/t10-dirty"
+mkdir -p "$T10_DIRTY"
+HOME="$T10_DIRTY" CLAUDE_CONFIG_DIR="$T10_DIRTY/.claude" \
+  bash "$T10_SRC/install.sh" --global --no-agent-skills >/dev/null 2>&1
+assert_eq "0" "$?" "--global succeeds with Python caches in source (#1715)"
+assert_scripts_match "$T10_SRC/scripts" "$T10_DIRTY/.talos/scripts" \
+  "AC1 matches scripts despite a source-only cache parent"
+assert_file_absent "$T10_DIRTY/.talos/scripts/lib/${cache_parent##*/}" \
+  "AC1 omits the cache-only parent"
+assert_file_absent "$T10_DIRTY/.talos/scripts/__pycache__/probe.cpython-313.pyc" \
+  "--global does not install cached bytecode (#1715)"
+assert_file_absent "$T10_DIRTY/.talos/scripts/probe.pyc" \
+  "--global does not install loose bytecode (#1715)"
+
+# Isolate each mutation; the sandbox owns the copies, never the installed files.
+installed="$T10_DIRTY/.talos/scripts"
+for drift in debug.pyc lib/__pycache__ missing same-size; do
+  copy="$(mktemp -d "$SANDBOX/drift.XXXXXXXX")" || exit 1
+  [ -n "$copy" ] && [ -d "$copy" ] && cp -R "$installed/." "$copy/" || exit 1
+  case "$drift" in
+    missing) rm "${copy:?}/pipeline-newthing.sh" || exit 1 ;;
+    same-size) printf '#!/usr/bin/env bash\necho old\n' > "$copy/pipeline-newthing.sh" || exit 1 ;;
+    *)
+      mkdir -p "$copy/$drift" || exit 1
+      (set -C; : > "$copy/$drift/${copy##*/}.sh") || exit 1 ;;
+  esac
+  compare_scripts "$installed" "$copy" 2>/dev/null
+  assert_eq "1" "$?" "AC1 detects installed script drift: $drift"
+done
+diff -rq "$T10_HOME/.talos/scripts" "$installed"
+assert_eq "0" "$?" "AC1 drift probes leave the original install unchanged"
 
 # ── Test 11: playbooks land under ~/.talos/skills; ~/.claude copies unchanged ─
 # (#363) Every command in TALOS_COMMANDS is copied to <talos home>/skills/<command>/
