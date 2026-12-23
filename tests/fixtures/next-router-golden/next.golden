@@ -518,7 +518,7 @@ action=dispatch stage=developer pr=20 issue=3
 
 ## collect-basic
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-needs-owner --json
@@ -553,7 +553,7 @@ call: pr-head 13
 call: pr-head 16
 ## collect-capped
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": ["list-prs", "list-issues"], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": ["list-prs", "list-issues"], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-needs-owner --json
@@ -598,7 +598,7 @@ call: pr-head 16
 call: pr-is-draft 16
 ## collect-ci-red
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge", "unsettled": true}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge", "unsettled": true}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-needs-owner --json
@@ -613,7 +613,7 @@ call: check-approval-sha 16 --stale-list
 call: pr-checks-required 16
 ## collect-ci-pending
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "ci"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "ci"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-needs-owner --json
@@ -629,7 +629,7 @@ call: pr-checks-required 16
 call: pr-mergeable 16
 ## collect-stale-approval
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa"]}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-needs-owner --json
@@ -660,7 +660,7 @@ call: check-approval-sha 10 --stale-list
 call: check-approval-sha 10 --evidence-list
 ## collect-required-when
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "security"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer", "security"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "security"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-needs-owner --json
@@ -678,7 +678,7 @@ call: check-approval-sha 16 --stale-list
 call: check-approval-sha 16 --evidence-list
 ## collect-required-when-other-head
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "security"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer", "security"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "security"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-needs-owner --json
@@ -728,7 +728,7 @@ call: list-prs
 call: list-issues 
 ## collect-owners
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": [{"n": 5, "status": "answered", "question": "again"}, {"n": 22, "status": "unanswered", "question": "which?"}], "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": [{"n": 5, "status": "answered", "question": "again"}, {"n": 22, "status": "unanswered", "question": "which?"}], "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-needs-owner --json
@@ -742,7 +742,7 @@ call: pr-head 16
 call: check-approval-sha 16 --stale-list
 ## collect-owners-unverified
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": [{"n": 5, "status": "unverified", "question": "again"}], "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": [{"n": 5, "status": "unverified", "question": "again"}], "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-needs-owner --json
@@ -780,7 +780,7 @@ call: pr-head 16
 call: check-approval-sha 16 --stale-list
 ## collect-me-file-mode
 rc=0
-out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa"}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
+out: {"prs": [{"n": 10, "issue": 3, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "reviewer"}, {"n": 11, "issue": 4, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "blocked"}, {"n": 13, "issue": 6, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "qa", "open": ["qa", "reviewer"]}, {"n": 16, "issue": 8, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner": false, "stage": "merge"}], "pr_total": 4, "ignored": 1, "blocked": [["issue", 4], ["PR", 11], ["issue", 21]], "queued": [8, 6, 9, 23], "held": [9], "inflight": [20], "owners": null, "capped": [], "priority": {"8": 0, "6": 1, "20": 2}}
 call: list-prs 
 call: list-issues 
 call: list-assignees 
