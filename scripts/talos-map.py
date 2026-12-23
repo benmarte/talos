@@ -796,6 +796,41 @@ def page_name(reg, slug):
     return fname
 
 
+def registry(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            reg = json.load(stream)
+    except FileNotFoundError:
+        if os.path.lexists(path):
+            raise
+        return {}
+    if not isinstance(reg, dict) or not all(
+            isinstance(e, dict) and ("root" not in e or
+                isinstance(e["root"], str) and os.path.isabs(e["root"]))
+            for e in reg.values()):
+        raise ValueError("invalid map registry")
+    return reg
+
+
+def register(home, root, slug):
+    """Reserve only the identity. Never steal another running clone's root."""
+    maps = os.path.join(home, "maps")
+    os.makedirs(maps, exist_ok=True)
+    path = os.path.join(maps, "index.json")
+    with registry_lock(path + ".lock") as locked:
+        if not locked:
+            return 1
+        reg = registry(path)
+        if reg.get(slug, {}).get("root") not in (None, root):
+            return 1
+        if any(key != slug and row.get("root") == root for key, row in reg.items()):
+            return 1
+        if reg.get(slug, {}).get("root") != root:
+            reg.setdefault(slug, {})["root"] = root
+            write(path, json.dumps(reg, indent=1, sort_keys=True))
+    return 0
+
+
 def publish(page, body, facts):
     """Write the page and update the registry under <home>/maps. The registry is
     the list of every repository rendered under this home, and the served fleet
@@ -809,7 +844,9 @@ def publish(page, body, facts):
     os.makedirs(maps, exist_ok=True)
     reg_path = os.path.join(maps, "index.json")
     with registry_lock(os.path.join(maps, "index.json.lock")) as locked:
-        reg = read_state(reg_path) or {}
+        reg = registry(reg_path)
+        if os.environ.get("TALOS_RUN_SETTINGS") and reg.get(slug, {}).get("root") != a.root:
+            return False
         fname = page_name(reg, slug)
         path = os.path.join(maps, fname)
         write(path, doc("Talos map: " + slug, scrub(body), refresh=True))
@@ -834,6 +871,11 @@ def save_fleet(a, maps, now, snapshots):
     leaves the project's own map written and the old fleet page in place."""
     try:
         scripts = a.scripts or os.path.dirname(os.path.abspath(__file__))
+        # Fleet projects are independent live reads, not driver children.
+        if os.environ.get("TALOS_RUN_SETTINGS"):
+            for key in ("TALOS_RUN_SETTINGS", "TALOS_RUN_DIGEST", "TALOS_STAGE_CHECKOUT",
+                        "TALOS_RUN_BASE_CONFIG", "PIPELINE_CONFIG", "PIPELINE_BASE_BRANCH", "TALOS_PROFILE"):
+                os.environ.pop(key, None)
         deck = talos_mission_control.Deck(
             a.home, now, config_sh=os.path.join(scripts, "pipeline-config.sh"),
             links=lambda p: links_of(p.root, p.cfg), live=False, saved=True, snapshots=snapshots)
@@ -848,33 +890,37 @@ def main(argv):
               "root", "config", "profile", "profiles"):
         ap.add_argument("--" + k, default="")
     ap.add_argument("--missing-titles", action="store_true")
-    ap.add_argument("--if-unregistered", action="store_true")
+    ap.add_argument("--slug-only", action="store_true")
+    ap.add_argument("--register", default="")
     ap.add_argument("--forget", default=None)
     a = ap.parse_args(argv)
     if a.forget is not None:
         return forget(a)
-    if a.if_unregistered:
-        reg = read_state(os.path.join(a.home, "maps", "index.json")) or {}
-        if not a.root or any(isinstance(e, dict) and e.get("root") == a.root for e in reg.values()):
-            return 0
+    if a.register:
+        return register(a.home, a.root, a.register)
     remote = "" if sys.stdin.isatty() else sys.stdin.readline()
     provider = (a.provider or "github").lower()
     slug, title_key, links = locate(provider, a.repo, remote, a.azure_org, a.azure_project)
     if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+", slug):
         sys.stderr.write("talos-map: no repository slug\n")
         return 1
+    if a.slug_only:
+        print(slug)
+        return 0
     now = clock()
     page = MapPage(a, slug, title_key, links, provider, now)
+    if os.environ.get("TALOS_RUN_SETTINGS"):
+        page.show = talos_mission_control.show_map(os.getcwd(), os.path.join(a.scripts, "pipeline-config.sh"))
+        if not page.show:
+            return 1
     if a.missing_titles:
         for n in page.missing_titles():
             print(n)
         return 0
     page.judge()
     body, _ = page.render()
-    registered = publish(page, body, page.facts())
-    # If the initial registration missed the lock, the driver must not
-    # introduce a new slug on a later refresh after pinning the empty one.
-    return 1 if a.if_unregistered and not registered else 0
+    publish(page, body, page.facts())
+    return 0
 
 
 def clock():
@@ -911,7 +957,7 @@ def forget(a):
         if not locked:
             sys.stderr.write("talos-map: registry busy, nothing forgotten (no lock within %d s)\n" % LOCK_WAIT_S)
             return 1
-        reg = read_state(reg_path) or {}
+        reg = registry(reg_path)
         if slug not in reg:
             sys.stderr.write("talos-map: unknown project\n")
             return 2

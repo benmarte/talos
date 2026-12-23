@@ -79,6 +79,7 @@ mkdir -p "$HOME/.talos"
 printf '{"agents":{"profiles":{"new":{"model":"later"}}}}\n' > "$HOME/.talos/talos.pipeline.json"
 HOOK
 run_one
+assert_file_exists "$HOME/.talos/talos.pipeline.json" 'the stage created the personal profile file'
 assert_eq 'reviewer,post-approval' "$(summary)" 'a new personal profile does not invalidate the pinned judgment' "$OUT $(cat "$ERR")"
 rm -f "$HOME/.talos/talos.pipeline.json"
 fixture reviewer APPROVED

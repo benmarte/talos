@@ -1171,7 +1171,11 @@ _talos_prepare() {
   _TALOS_OUT="$_CFG_CACHE_DIR/$_name.pairs"
   : > "$_TALOS_OUT" || _talos_stop scratch-unavailable
 
-  if [ "$_name" = run ]; then _talos_on_exit '_talos_run_settings_end'; fi
+  if [ "$_name" = run ] && [ "$_fresh" -eq 0 ]; then
+    _talos_on_exit _talos_run_settings_end
+    _talos_on_exit _talos_resume_abort
+    [ -z "$_resume" ] || mv -f "$_resume" "$_CFG_CACHE_DIR/resume.json" || _talos_stop scratch-unavailable
+  fi
   # Prime the cache here instead of on the first cfg call, to see the exit code.
   if "$SCRIPT_DIR/pipeline-config.sh" --dump > "$_CFG_CACHE_FILE"; then
     : > "$_CFG_CACHE_DONE"
@@ -7550,8 +7554,7 @@ sys.stdout.write(text)
 # _talos_spec_check <issue> (#594): the spec the PM just posted, through the
 # `Tests:` parser qa-run uses (`pipeline-criteria.sh spec-check`: code, no LLM),
 # so a line QA could not use costs a PM round here and not a QA FAIL on a
-# finished PR. Nothing to check (no PM spec comment) and a spec that could not
-# be read both leave the flow alone: QA's own check still stands behind this one.
+# finished PR. No PM spec comment is fine; a failed read is not.
 # On a refusal the writes below are made, in this order, and _SPEC_SLUG and
 # _SPEC_NEXT are set for the caller's last two lines. The spec's text reaches
 # the comment body only, never stdout.
@@ -7560,8 +7563,7 @@ _talos_spec_check() {
   : >"$_CFG_CACHE_DIR/spec.json"
   _talos_cap _vcs view-issue "$_n" --spec
   if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" <<< "$_OUT" > "$_spec" 2>/dev/null; then
-    _talos_warn spec-check-unread "issue=$_n"
-    return 0
+    _talos_stop "spec-check-unread issue=$_n"
   fi
   printf '%s' "$_OUT" > "$_CFG_CACHE_DIR/spec.json"
   [ -s "$_spec" ] || return 0
@@ -7581,7 +7583,7 @@ _talos_spec_check() {
     "1:spec-check: refused criteria-missing: "*) _SPEC_SLUG=criteria-missing ;;
     # No id-collision case (#1303): spec-check stopped refusing an id a `Tests:`
     # file already labels, so the only id-collision stop left is red-check's.
-    *) _talos_warn spec-check-unread "issue=$_n"; return 0 ;;
+    *) _talos_stop "spec-check-unread issue=$_n" ;;
   esac
   # The reason is one line of fixed words, the fix, and at most 60 printable
   # ASCII characters of the refused line. Its `<!--` is broken up: a comment holding
@@ -8763,12 +8765,15 @@ _talos_map_render() {  # extra arguments go to talos-map.py (--missing-titles)
     *) ! _events_path_leaves_common "$_ep" || _ep="" ;;
   esac
   [ -z "$_ep" ] || _ep="$(_events_log_path)" || _ep=""
+  local _org
+  _org="$(cfg vcs.azure.org_url)"
+  case "$_org" in *@* | *'?'* | *'#'*) return 1 ;; esac
   # The page's name and links come from the provider's own keys and the origin
   # URL, which goes in on stdin: it may carry a credential.
   { git remote get-url origin 2>/dev/null || true; } | python3 -I "$SCRIPT_DIR/talos-map.py" \
     --events "$_ep" --state "$_sd/state.json" --home "${TALOS_HOME:-$HOME/.talos}" \
     --provider "$(cfg vcs.provider)" --repo "$(cfg vcs.repo)" \
-    --azure-org "$(cfg vcs.azure.org_url)" --azure-project "$(cfg vcs.azure.project)" \
+    --azure-org "$_org" --azure-project "$(cfg vcs.azure.project)" \
     --scripts "$SCRIPT_DIR" --titles "${XDG_RUNTIME_DIR:-${HOME:-/nonexistent}/.cache}/talos/meta" \
     --stage-timeouts "$_st" --root "$_rt" --config "$_pc" \
     --profile "$(cfg agents.profile)" --profiles "$(cfg_src profiles)" "$@"
@@ -9041,7 +9046,7 @@ _talos_run_map_on() {
   [ "$(cfg map.enabled)" != "false" ]
 }
 
-# _talos_run_map <register|stage|end> [<end line>]: initial registration and
+# _talos_run_map <stage|end> [<end line>]:
 # the driver's refresh (#614), after a
 # stage's `done` and as part of the exit hook. The exit hook first puts the
 # run's end line in the snapshot, unless the run goes on in a new image
@@ -9055,10 +9060,8 @@ _talos_run_map() {
     _talos_run_snapshot end "${2:-}" < /dev/null
   fi
   [ -z "${_TALOS_MAP_OFF:-}" ] || return 0
-  local _opt=""
-  [ "$1" != register ] || _opt=--if-unregistered
-  if ! _talos_map_render ${_opt:+"$_opt"} > /dev/null 2>&1; then
-    _TALOS_MAP_OFF=1
+  if ! _talos_map_render > /dev/null 2>&1; then
+    export _TALOS_MAP_OFF=1
     if [ "$1" = stage ]; then _talos_warn map-failed; else echo "warn reason=map-failed" >&2; fi
   fi
   return 0
@@ -9368,9 +9371,13 @@ _talos_run_pidfile() {
   _f="$_sd/runs/$(printf '%s' "$_wt" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])').pid"
   case "$1" in
     path) printf '%s\n' "$_f" ;;
-    clear) rm -f "$_f" 2>/dev/null; return 0 ;;
+    clear)
+      local _owner _group
+      if read -r _owner _group < "$_f" && [ "$_owner" = "$$" ]; then rm -f "$_f" "$_f.settings"; fi 2>/dev/null
+      return 0 ;;
     write)
       mkdir -p "${_f%/*}" 2>/dev/null || return 0
+      printf '%s\n' "$_run_dir" > "$_f.settings.$$" && mv -f "$_f.settings.$$" "$_f.settings" || return 1
       printf '%s %s\n' "$$" "$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')" > "$_f.$$" 2>/dev/null \
         && mv "$_f.$$" "$_f" 2>/dev/null
       return 0 ;;
@@ -9682,8 +9689,11 @@ _talos_lane_cleanup() {
   [ -n "$lane" ] && [ -d "$lane" ] || return 0
   _main="$(git -C "$lane" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed -n '1p')"
   [ -n "$_main" ] && [ -d "$_main" ] || _main="$lane"
-  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
-  [ -n "$_base" ] || _base="main"
+  _base="${PIPELINE_BASE_BRANCH:-}"
+  if [ -z "$_base" ]; then
+    _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)" || return 1
+    [ -n "$_base" ] || return 1
+  fi
   if [ -f "$lane/.talos-lane-auto" ]; then
     # Unlike a claim, removal destroys: a new, untracked file is unsaved work too.
     # Talos's own markers are named, since info/exclude may not list them yet.
@@ -9853,7 +9863,7 @@ _talos_run_unsaved() {
 # not cover keeps the work too: 0, one line says why, _RUN_UNSUPPORTED is set.
 _talos_run_save() {
   local _o _rc=0
-  _o="$(cd "$3" && bash "$SCRIPT_DIR/pipeline-worktree.sh" save "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
+  _o="$(cd "$3" && TALOS_STAGE_CHECKOUT="$PWD" bash "$SCRIPT_DIR/pipeline-worktree.sh" save "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
   _talos_relay save "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   grep '^talos:saved-work state=saved ' <<<"$_o" >&2 || :
   case "$_o" in "talos:saved-work state=unsupported "*)
@@ -9879,7 +9889,7 @@ _talos_run_give_back() {
 # was saved); _RUN_BACK is set when the checkout holds it again.
 _talos_run_restore() {
   local _o _l _c _rc=0
-  _o="$(cd "$3" && bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
+  _o="$(cd "$3" && TALOS_STAGE_CHECKOUT="$PWD" bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
   _talos_relay restore "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   [ "$_rc" -eq 0 ] || _talos_run_unsaved "$1" "$3"
   case "$_o" in "talos:saved-work state=restored "*) _RUN_BACK="$1 $2 $(cd "$3" && pwd)" ;; esac
@@ -10276,7 +10286,7 @@ _talos_proc_cwd() {
 # nothing and lists the live ones (_talos_run_live); with none, a pid file naming
 # some other run is `stop reason=not-this-repo`. Never `pkill`.
 _talos_run_stop_now() {
-  local _f _pid="" _pgid="" _grace _t _issue="" _lane
+  local _f _pid="" _pgid="" _grace _t _issue="" _lane _owned=""
   _f="$(_talos_run_pidfile path)" || _talos_stop scratch-unavailable
   [ ! -f "$_f" ] || read -r _pid _pgid 2>/dev/null < "$_f" || :
   if ! _talos_run_of "$_pid" "$_f"; then
@@ -10287,6 +10297,7 @@ _talos_run_stop_now() {
     printf 'stop=none\n'
     return 1
   fi
+  [ ! -f "$_f.settings" ] || IFS= read -r _owned < "$_f.settings" || _owned=""
   _grace="${TALOS_STOP_GRACE_S:-10}"
   _talos_isnum "$_grace" || _grace=10
   # The lane record names the run's issue for the run_end event (best effort).
@@ -10306,9 +10317,15 @@ _talos_run_stop_now() {
   if [ "${_pgid:-}" = "$_pid" ]; then kill -KILL -- "-$_pgid" 2>/dev/null
   else kill -KILL "$_pid" 2>/dev/null; fi
   # What the killed run's exit hook may not have done: its leases, its records, the event.
-  _talos_prepare run pipeline-config.sh pipeline-cfg-cache.sh pipeline-lock.sh pipeline-hooks.sh >/dev/null 2>&1 || :
-  ( TALOS_RUN_PID="$_pid"; _talos_lease_release_run_all ) >/dev/null 2>&1 || :
-  rm -f "$_f" "$_lane" 2>/dev/null
+  ( . "$SCRIPT_DIR/pipeline-cfg-cache.sh"; TALOS_RUN_PID="$_pid"; _talos_lease_release_run_all ) >/dev/null 2>&1 || :
+  # Wait for death before reclaiming only this PID's private run files.
+  python3 -I -c 'import os,sys,time
+for _ in range(100):
+    try: os.kill(int(sys.argv[1]), 0)
+    except ProcessLookupError: sys.exit(0)
+    time.sleep(.02)
+sys.exit(1)' "$_pid" && _talos_run_reclaim "$_pid" "$_owned"
+  rm -f "$_f" "$_f.settings" "$_lane" 2>/dev/null
   [ ! -f "$SCRIPT_DIR/pipeline-hooks.sh" ] \
     || bash "$SCRIPT_DIR/pipeline-hooks.sh" run_end "stop reason=aborted" ${_issue:+--issue "$_issue"} >/dev/null 2>&1 || :
   printf 'stop=aborted pid=%s\n' "$_pid"
@@ -10458,10 +10475,28 @@ _talos_run_base_absent() {
 
 # The settings outlive the per-image cache but never a run. Only the driver
 # owns cleanup; a continuation inherits the path and digest through exec.
+_talos_run_reclaim() {
+  local _dir="$2"
+  _talos_isnum "$1" && [[ "$_dir" =~ ^/tmp/talos-run[.]$1[.][[:alnum:]]{8}$ ]] || return 1
+  [ -d "$_dir" ] && [ -O "$_dir" ] && [ ! -L "$_dir" ] || return 1
+  if [ ! -L "$_dir/base-config" ]; then
+    rm -f "${_dir:?}/base-config/talos.pipeline.json"
+    rmdir "$_dir/base-config" 2>/dev/null || :
+  fi
+  rm -f "${_dir:?}/settings"
+  rmdir "$_dir" 2>/dev/null || :
+}
+
 _talos_run_settings_end() {
   [ "${_TALOS_RUN_CONTINUES:-}" != 1 ] || return 0
-  [ -n "${_run_dir:-}" ] || return 0
-  rm -rf "${_run_dir:?}"
+  _talos_run_reclaim "$$" "$_run_dir"
+  _talos_run_pidfile clear
+}
+
+_talos_resume_abort() {
+  [ "${_resume_pending:-}" = 1 ] || return 0
+  [ -z "$_resume" ] || rm -f "$_resume"
+  TALOS_RUN_PID="$$" _talos_lease_release_run_all
 }
 
 # ── run: the loop (#472) ─────────────────────────────────────────────────────
@@ -10477,7 +10512,6 @@ _talos_run_loop() {
   # #1139): this checkout's run, ended at once (_talos_run_stop_now).
   if [ "${1:-}" = "--stop" ]; then
     # vcs.token_command (#1590): a stopped run leaves no cached token behind.
-    declare -F cfg >/dev/null || . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
     . "$SCRIPT_DIR/pipeline-token.sh" && _talos_token_forget
     case "$#:${2:-}" in
       1:) ;;
@@ -10494,8 +10528,8 @@ _talos_run_loop() {
   _RUN_ON_WAIT=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --issue) _issue="${2:-}"; shift 2 ;;
-      --max-iterations) _max="$2"; shift 2 ;;
+      --issue) [ "$#" -ge 2 ] || _talos_stop usage 2; _issue="$2"; shift 2 ;;
+      --max-iterations) [ "$#" -ge 2 ] || _talos_stop usage 2; _max="$2"; shift 2 ;;
       --lane) [ "$#" -ge 2 ] || _talos_stop usage 2; _lane="$2"; shift 2 ;;
       --wait-retry) _RUN_ON_WAIT=retry; shift ;;
       *) _talos_stop usage 2 ;;
@@ -10580,17 +10614,29 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     cd "$_TALOS_LANE_DIR" || exit 1
   fi
   _stopf="$(_talos_run_stop_file 2>/dev/null)" || _stopf=""
-  local _run_dir=""
+  local _run_dir="" _resume_pending=0 _slug=""
   if [ "$_fresh" -eq 1 ]; then
     if [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; then
       unset PIPELINE_CONFIG
     fi
-    unset TALOS_RUN_BASE_CONFIG TALOS_RUN_SETTINGS TALOS_RUN_DIGEST TALOS_STAGE_CHECKOUT
+    unset TALOS_RUN_BASE_CONFIG TALOS_RUN_SETTINGS TALOS_RUN_DIGEST TALOS_STAGE_CHECKOUT _TALOS_MAP_OFF
+    case "${PIPELINE_CONFIG:-}" in /* | '') ;; *) export PIPELINE_CONFIG="$PWD/$PIPELINE_CONFIG" ;; esac
   else
-    [ -n "${TALOS_RUN_SETTINGS:-}" ] && [ -n "${TALOS_RUN_DIGEST:-}" ] || _talos_stop config-unreadable
-    _run_dir="${TALOS_RUN_SETTINGS%/*}"
-    [[ "$TALOS_RUN_SETTINGS" =~ ^/tmp/talos-run\.[[:alnum:]]{8}/settings$ ]] || _talos_stop config-unreadable
-    [ "${TALOS_RUN_PID:-}" = "$$" ] || _talos_stop config-unreadable
+    _resume_pending=1
+    _run_dir="${TALOS_RUN_SETTINGS:-}"
+    _run_dir="${_run_dir%/*}"
+    if [ -n "$_resume" ] && [ "$_resume" != "$(_talos_state_dir)/resume-$$.json" ]; then
+      _resume=""
+      _talos_resume_abort
+      _talos_run_settings_end
+      _talos_stop config-unreadable
+    fi
+    if [ "${TALOS_RUN_PID:-}" != "$$" ] || [ -z "${TALOS_RUN_DIGEST:-}" ] ||
+       [[ ! "${TALOS_RUN_SETTINGS:-}" =~ ^/tmp/talos-run[.]$$[.][[:alnum:]]{8}/settings$ ]]; then
+      _talos_resume_abort
+      _talos_run_settings_end
+      _talos_stop config-unreadable
+    fi
   fi
   _talos_prepare run pipeline-config.sh pipeline-cfg-cache.sh pipeline-status-file.sh \
                      pipeline-contract.sh pipeline-next.py pipeline-draft-check.sh \
@@ -10598,8 +10644,10 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                      pipeline-notify.sh pipeline-hooks.sh pipeline-events.sh
   _TALOS_RL_MODE=run
   if [ "$_fresh" -eq 1 ]; then
-    _run_dir="$(mktemp -d /tmp/talos-run.XXXXXXXX)" || _talos_stop scratch-unavailable
+    _run_dir="$(mktemp -d "/tmp/talos-run.$$.XXXXXXXX")" || _talos_stop scratch-unavailable
     [ -n "$_run_dir" ] && [ -d "$_run_dir" ] || _talos_stop scratch-unavailable
+    _talos_on_exit _talos_run_settings_end
+    _talos_run_pidfile write
   fi
   # #1681: an image that goes on after an exec may hold a lease: its end hook is
   # in place at once, and the resume record is where every exit removes it.
@@ -10607,7 +10655,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     _RUN_BLOCKS=""
     _TALOS_EXIT_HOOKS=("_talos_run_end_hook" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
   fi
-  [ -z "$_resume" ] || mv -f "$_resume" "$_CFG_CACHE_DIR/resume.json" 2>/dev/null || :
+  _resume_pending=0
   for _r in $_cip_prs; do
     ! _talos_isnum "$_r" || : > "$_CFG_CACHE_DIR/qa-ci-pending.$_r" || _talos_stop scratch-unavailable
   done
@@ -10619,10 +10667,11 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   fi
   if [ "$_fresh" -eq 1 ]; then
     _talos_run_base_config || _talos_stop "config-base-unfetchable base=$(_talos_base_branch)"
-    # A checkout's first map registers its slug. Do that before resolving the
-    # pinned projects[slug] layer, never between prompt and done. A subsequent
-    # slug change still invalidates the run.
-    _talos_run_map register
+    TALOS_RUN_PROJECT="${PIPELINE_CONFIG:-$(git rev-parse --show-toplevel)/talos.pipeline.json}"
+    export TALOS_RUN_PROJECT
+    # Identify the checkout without publishing anything. Pinning checks the
+    # project's own map.enabled before reserving its registry entry.
+    _slug="$(_talos_map_render --slug-only 2>/dev/null)" || _slug=""
     TALOS_RUN_PID="$$"
     [ -n "${TALOS_RUN_STARTED:-}" ] || TALOS_RUN_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     PIPELINE_RUN_ID="${PIPELINE_RUN_ID:-${TALOS_RUN_PID}-${TALOS_RUN_STARTED//[^0-9A-Za-z]/}}"
@@ -10630,11 +10679,17 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     PIPELINE_BASE_BRANCH="$(_talos_base_branch)"
     export PIPELINE_BASE_BRANCH
     TALOS_RUN_SETTINGS="$_run_dir/settings"
-    TALOS_RUN_DIGEST="$("$SCRIPT_DIR/pipeline-config.sh" --pin-run "$TALOS_RUN_SETTINGS")" || _talos_stop config-unreadable
+    TALOS_RUN_DIGEST="$("$SCRIPT_DIR/pipeline-config.sh" --pin-run "$TALOS_RUN_SETTINGS" "$_slug")" || _talos_stop config-unreadable
     export TALOS_RUN_SETTINGS TALOS_RUN_DIGEST
     rm -f "$_CFG_CACHE_DONE" "$_CFG_CACHE_IDX"
     "$SCRIPT_DIR/pipeline-config.sh" --dump > "$_CFG_CACHE_FILE" || _talos_stop config-unreadable
     : > "$_CFG_CACHE_DONE"
+  fi
+  _cfg_build_index memory
+  [ -n "${_CFG_PIN_INDEX:-}" ] || _talos_stop config-unreadable
+  if [ "$(cfg_src run_publish)" = false ] && _talos_run_map_on && [ -z "${_TALOS_MAP_OFF:-}" ]; then
+    export _TALOS_MAP_OFF=1
+    echo "warn reason=map-failed" >&2
   fi
   case "$(cfg vcs.source):$(cfg vcs.tracker):$(cfg vcs.review):$(cfg vcs.ci)" in
     git::: | :::) ;;
@@ -10655,8 +10710,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   [ "${_RUN_ON_WAIT:-}" = retry ] || [ "$(cfg run.on_wait)" != retry ] || _RUN_ON_WAIT=retry
   # Once per run: the pass after a merge's exec is the same run.
   [ "$_fresh" -eq 0 ] || _talos_run_dirty
-  # #1134: this checkout's run, for `run --stop --now`: "<pid> <pgid>".
-  _talos_run_pidfile write
   # The claim identity (#560), resolved once for the whole run: every `next`,
   # collect and claim below inherits it through TALOS_CLAIM_STATE. A refused
   # lookup under `self` stops here (#1592); a failed one waits (#1605).
@@ -10690,10 +10743,10 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
 
   # PR_DRAFT, once: every prompt under it takes --draft, and the developer
   # prompt's Required checks line already says none.
-  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" resolve 2>/dev/null)"
+  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" resolve 2>/dev/null)" || _talos_stop config-unreadable
   [ "$_r" = "true" ] && _RUN_DRAFT=1 || _RUN_DRAFT=0
   # The QA pre-CI gate (#535), once, from its one resolver.
-  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ready-gate 2>/dev/null)"
+  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ready-gate 2>/dev/null)" || _talos_stop config-unreadable
   [ "$_r" = "qa-local" ] && _RUN_GATE=1 || _RUN_GATE=0
   # merge.queue_ci candidate (#1081), once: QA runs on the draft like the pre-CI
   # gate (_RUN_QCI); once every approval is current the PR is marked ready and its
@@ -10701,11 +10754,11 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # #1235: the effective value is resolved once per run and handed to every
   # child (next, collect, gate, pipeline-vcs.sh) as TALOS_RUN_QUEUE_CI, so a
   # later base-protection read that fails cannot route the same PR as `pr`. An
-  # inherited value is dropped first: the resolver reads the base afresh here,
-  # and a value never outlives the run's process tree. The protected note keeps
+  # inherited value is dropped only on a fresh run. An exec keeps the
+  # original base protection decision. The protected note keeps
   # its base for the gate (TALOS_RUN_QUEUE_CI_NOTE).
-  unset TALOS_RUN_QUEUE_CI TALOS_RUN_QUEUE_CI_NOTE
-  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>"$_CFG_CACHE_DIR/run-queue-ci.err")"
+  if [ "$_fresh" -eq 1 ]; then unset TALOS_RUN_QUEUE_CI TALOS_RUN_QUEUE_CI_NOTE; fi
+  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>"$_CFG_CACHE_DIR/run-queue-ci.err")" || _talos_stop config-unreadable
   [ "$_r" = "candidate" ] && _RUN_QCI=1 || _RUN_QCI=0
   [ "$_RUN_QCI" -eq 1 ] && TALOS_RUN_QUEUE_CI=candidate || TALOS_RUN_QUEUE_CI=pr
   _r="$(sed -n 's/^note reason=queue-ci-protected base=\([A-Za-z0-9._\/-]*\)$/\1/p' "$_CFG_CACHE_DIR/run-queue-ci.err" 2>/dev/null | head -n 1)"
@@ -11790,6 +11843,7 @@ _talos_run_test_budget() {
 # one still runs. Output goes to the run's scratch, never to the driver's stdout.
 _talos_teardown_one() {
   cd "$1" || exit 1
+  export TALOS_STAGE_CHECKOUT="$PWD"
   exec bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$2" --worktree "$1" -- bash -c "$3"
 }
 _talos_run_verify_teardown() {
@@ -11856,16 +11910,25 @@ _talos_run_qa_prerun() {
 # written to the scratch only afterwards. <checkout> is QA's, empty for the rest.
 # Sets the caller's _qprof to the pinned profile (the pre-run sets its _qrc).
 _talos_run_pin_profile() {
-  local _role="$1" _pin="$_CFG_CACHE_DIR/$1-profile.md" _held
+  local _role="$1" _pin="$_CFG_CACHE_DIR/$1-profile.md" _held _before _after
   _held="$(bash "$SCRIPT_DIR/pipeline-agent.sh" --base-profile "$_role" "$(_talos_base_branch)" < /dev/null 2>"$_CFG_CACHE_DIR/err")" \
     || { _talos_relay base-profile "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"; _run_fail role-profile; }
   if [ "${TALOS_STAGE_RESULTS:-}" = 1 ]; then
-    TALOS_RESULT_CONTEXT="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$3" "$(_talos_base_branch)" <<< "$_held")" \
+    _before="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$3" "$(_talos_base_branch)" checked <<< "$_held")" \
       || _run_fail result-inputs
+    TALOS_RESULT_CONTEXT="${_before%% *}"
   fi
   # #1131: a clamped QA stage cannot sit through a long qa-run, so it runs here.
   if [ "$_role" = qa ] && _talos_verify_clamped qa; then
     _talos_run_qa_prerun "$2" "$3" "$4"
+    if [ -n "${_before:-}" ] && _guard_at_head "$_GUARD_REPO"; then
+      # Only the checked-out project bytes may change, never the base,
+      # spec, role profile, resolved policy or execution environment.
+      _after="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$3" "$(_talos_base_branch)" checked <<< "$_held")" \
+        || _run_fail result-inputs
+      [ "${_before#* }" = "${_after#* }" ] || _run_fail result-inputs-changed
+      TALOS_RESULT_CONTEXT="${_after%% *}"
+    fi
   fi
   { rm -f "$_pin" && printf '%s\n' "$_held" > "$_pin"; } || _talos_stop scratch-unavailable
   _qprof="$_pin"

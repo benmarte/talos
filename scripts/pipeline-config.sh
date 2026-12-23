@@ -578,6 +578,9 @@ def _drop_secret_shaped(obj, what):
         shape = secret_shape(node)
         if shape is None:
             return node, 1
+        # A pin must not promote a lower layer when an override was dropped.
+        if _PIN_SLUG is not None:
+            _run_invalid()
         _warn("%s: key %s holds %s; move the value to ~/.talos/.env and "
               "reference it as env:NAME -- ignoring it"
               % (what, repr(where)[:80], _SHAPE_LABELS.get(shape, "a secret")))
@@ -890,7 +893,7 @@ def _apply_profile(merged):
     fb = resolved[requested].get("fallback")
     cands = [requested] + [e for e in (fb if isinstance(fb, list) else [])
                            if isinstance(e, str) and e in resolved and e != requested]
-    if _RUN_ACTIVE:
+    if _RUN_ACTIVE and requested == _RUN_REQUESTED:
         cands = [_RUN_ACTIVE]
     skipped = []
     active = ""
@@ -972,17 +975,19 @@ def _git_out(*args):
         return ""
     return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
 
-def _checkout_slug(user_path):
+_PIN_SLUG = None
+
+def _checkout_slug(user_path, verified_root=None):
     # The registry's `owner/repo` key for the current checkout, or "". The same
     # root-to-slug mapping the settings page uses (talos_settings_projects): the
     # entry whose `root` is this checkout, a linked worktree counted as the
     # checkout it was cut from. Best effort: no registry, an unreadable one, no
     # git and no matching entry all mean "no such layer", never an error.
-    top = _git_out("rev-parse", "--show-toplevel")
+    top = verified_root or _git_out("rev-parse", "--show-toplevel")
     if not top:
         return ""
     main = os.path.realpath(top)
-    if not os.path.isdir(os.path.join(top, ".git")):
+    if not verified_root and not os.path.isdir(os.path.join(top, ".git")):
         # `.git` is a file: a linked worktree or a submodule. Only a common dir
         # that is `<checkout>/.git` names a parent checkout -- a submodule's git
         # dir sits under the superproject's, so a submodule stays itself.
@@ -998,11 +1003,21 @@ def _checkout_slug(user_path):
                 main = os.path.dirname(common)
     import json
     try:
-        with open(os.path.join(os.path.dirname(user_path), "maps", "index.json")) as f:
+        registry = os.path.join(os.path.dirname(user_path), "maps", "index.json")
+        with open(registry) as f:
             reg = json.load(f)
-    except Exception:
+        if not isinstance(reg, dict) or not all(
+                isinstance(entry, dict) and ("root" not in entry or
+                    isinstance(entry["root"], str) and os.path.isabs(entry["root"]))
+                for entry in reg.values()):
+            raise ValueError("registry")
+    except FileNotFoundError:
+        if verified_root and os.path.lexists(registry):
+            _run_invalid()
         return ""
-    if not isinstance(reg, dict):
+    except (OSError, ValueError, RecursionError):
+        if verified_root:
+            _run_invalid()
         return ""
     for slug in sorted(reg):  # sorted: two entries naming one root pick the same one
         entry = reg[slug]
@@ -1029,7 +1044,7 @@ def _take_projects_section(user, user_path, shown):
         _warn("user-level config %s: projects must be a mapping of \"owner/repo\" "
               "slugs -- ignoring it" % shown)
         return
-    slug = _checkout_slug(user_path)
+    slug = _checkout_slug(user_path) if _PIN_SLUG is None else _PIN_SLUG
     if not slug or slug not in section:
         return
     body = section[slug]
@@ -1230,17 +1245,21 @@ def _file_layers(project_path, user_path):
     project.pop("projects", None)
     return project, _load_user_layer(user_path, project_path)
 
-_RUN_ACTIVE = ""
+_RUN_ACTIVE = _RUN_REQUESTED = ""
 _RUN_USER_SOURCE = None
+_RUN_PUBLISH = False
 
 def load_layers(project_path, user_path, env=True):
-    global _USER_PROJECT, _USER_PROJECT_KEY, _RUN_ACTIVE, _RUN_USER_SOURCE
+    global _USER_PROJECT, _USER_PROJECT_KEY, _RUN_ACTIVE, _RUN_USER_SOURCE, _RUN_REQUESTED
+    global _RUN_PUBLISH
     _USER_PROJECT, _USER_PROJECT_KEY = {}, ""
     if os.environ.get("TALOS_RUN_DIGEST") or os.environ.get("TALOS_RUN_SETTINGS"):
         pin = _read_run()
         project, user, _USER_PROJECT = pin["layers"]
         _USER_PROJECT_KEY, _RUN_ACTIVE = pin["project_key"], pin["active"]
         _RUN_USER_SOURCE = pin["user_source"]
+        _RUN_REQUESTED = pin["requested"]
+        _RUN_PUBLISH = pin["publish"]
     else:
         project, user = _file_layers(project_path, user_path)
     # default < global < repo < projects[slug] < env (#1209): the user file's
@@ -2184,6 +2203,8 @@ def _dump(env_keys, secrets_path):
         out.write(b"\x00")
 
     _dump_pair("sources.project", sys.argv[2])
+    if _RUN_USER_SOURCE is not None:
+        _dump_pair("sources.run_publish", "true" if _RUN_PUBLISH else "false")
     # The first personal file created mid-run did not supply this policy.
     _dump_pair("sources.global", sys.argv[3] if _RUN_USER_SOURCE is None else _RUN_USER_SOURCE)
     _dump_pair("sources.env_keys", env_keys)
@@ -2267,11 +2288,19 @@ if [ "${1:-}" = --check-run ]; then
   python3 -I -c 'import sys; exec(sys.argv[1]); _read_run()' "$(_cfg_loader_src)" || exit 4
   exit 0
 fi
+if [ "${1:-}" = --run-model ]; then
+  python3 -I -c 'import sys; exec(sys.argv[1]); print(_read_run()["models"].get(sys.stdin.read(), "err unpinned"))' \
+    "$(_cfg_loader_src)" || exit 4
+  exit 0
+fi
 if [ "${1:-}" = --pin-run ]; then
   unset TALOS_RUN_SETTINGS TALOS_RUN_DIGEST
   _cfg_gate || exit 4
-  python3 -I -c 'import sys; exec(sys.argv[1]); _pin_run(*sys.argv[2:])' \
-    "$(_cfg_loader_src)" "${2:?}" "$(_locate_project_cfg)" "$(_locate_user_cfg)" "$(_cfg_user_dir)/talos.pipeline.json" || exit 4
+  _model_token=""
+  talos_user_secret_get _model_token MODEL_FROM_TOKEN || _model_token=""
+  printf '%s' "$_model_token" | python3 -I -c 'import sys; exec(sys.argv[1]); _pin_run(*sys.argv[2:])' \
+    "$(_cfg_loader_src)" "${2:?}" "$(_locate_project_cfg)" "$(_locate_user_cfg)" "$(_cfg_user_dir)/talos.pipeline.json" \
+    "$_TALOS_DEFAULTS_TSV" "${3:-}" || exit 4
   exit 0
 fi
 if [ "${1:-}" = "--project-layer" ]; then

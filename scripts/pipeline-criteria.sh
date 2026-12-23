@@ -3001,12 +3001,17 @@ cmd_test_budget() {
       return 5
     fi
   fi
-  ratio="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.max_test_to_prod_ratio)"
-  free="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.free_test_lines 2>/dev/null)"
-  files="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_files 2>/dev/null)"
-  funcs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_funcs 2>/dev/null)"
-  specs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.browser_specs_only_for_journeys 2>/dev/null)"
-  journeys="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.e2e_journeys 2>/dev/null)"
+  if ! {
+    ratio="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.max_test_to_prod_ratio)" &&
+    free="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.free_test_lines)" &&
+    files="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_files)" &&
+    funcs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_funcs)" &&
+    specs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.browser_specs_only_for_journeys)" &&
+    journeys="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.e2e_journeys)"
+  }; then
+    rm -f "$tmp"
+    return 5
+  fi
   TALOS_BUDGET_RATIO="$ratio" TALOS_BUDGET_FREE="$free" TALOS_BUDGET_FILES="$files" TALOS_BUDGET_FUNCS="$funcs" \
     TALOS_BUDGET_SPECS="$specs" TALOS_BUDGET_JOURNEYS="$journeys" \
     python3 -I "$SCRIPT_DIR/pipeline_test_budget.py" < "$tmp" || rc=$?

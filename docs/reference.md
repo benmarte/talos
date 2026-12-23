@@ -597,6 +597,8 @@ A higher layer overrides a lower one key by key: mappings merge, scalars replace
 
 To apply new settings, stop the run with `talos.sh run --stop`, wait for it to exit, then start `talos.sh run` again. That resumes queued work as a **new run**. The snapshot is removed on exit, not shared between lanes or restored from a work checkpoint. A missing, changed or untrusted snapshot stops the run rather than falling back to defaults. Review the change before restarting.
 
+For `model: auto`, the gateway must be available when the run starts. Talos keeps the selected model for retries. Use `MODEL_FROM_TOKEN` in the personal `.env`, not credentials in a gateway URL or runner arguments. Talos refuses to start if it detects inline credentials or cannot read the project registry.
+
 Inside `talos.sh run` the repo file is the base branch's committed copy, not the checkout's (#1219). At fresh startup, unless the operator set `PIPELINE_CONFIG`, the run resolves the base branch `B` (`base_branch`, else the remote's default branch, else `main`, read from the checkout's file), checks it with `git ls-remote origin refs/heads/B`, fetches it to `origin/B`, and writes `origin/B:talos.pipeline.json` to the run's scratch. `PIPELINE_CONFIG` and `TALOS_RUN_BASE_CONFIG` name that copy. A PR's change to `talos.pipeline.json` applies to runs started after it merges. Three edge cases:
 
 - an `origin` that cannot be read (the ls-remote, the fetch or the read of its tree fails) stops the run before any stage: `stop reason=config-base-unfetchable base=<B>`;

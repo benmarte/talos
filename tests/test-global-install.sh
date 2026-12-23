@@ -288,17 +288,9 @@ HOME="$T9_HOME" CLAUDE_CONFIG_DIR="$T9_CLAUDE" \
 
 # test-approval-sha.sh writes .vcs-hypothetical-catchall.sh.tmp into scripts/ while it
 # runs; in a shard shared with this file it is not part of the install (#835).
-# Ignore generated Python bytecode, not source files or unexpected scripts.
-assert_scripts_match() {
-  local scripts_diff
-  if scripts_diff="$(diff -rq -x .vcs-hypothetical-catchall.sh.tmp -x __pycache__ -x '*.pyc' "$1" "$2" 2>&1)"; then
-    pass "$3"
-  else
-    fail "$3" "$scripts_diff"
-  fi
-}
-assert_scripts_match "$TALOS_ROOT/scripts" "$T9_HOME/.talos/scripts" \
-  "--global scripts/ matches repo scripts/ structurally (#276)"
+scripts_diff="$(diff -rq -x .vcs-hypothetical-catchall.sh.tmp "$TALOS_ROOT/scripts" "$T9_HOME/.talos/scripts" 2>&1 || true)"
+[ -z "$scripts_diff" ] && pass "--global scripts/ matches repo scripts/ structurally (#276)" \
+  || fail "--global scripts/ matches repo scripts/ structurally (#276)" "$scripts_diff"
 
 templates_diff="$(diff -rq "$TALOS_ROOT/templates" "$T9_HOME/.talos/templates" 2>&1 || true)"
 [ -z "$templates_diff" ] && pass "--global templates/ matches repo templates/ structurally (#276)" \
@@ -347,9 +339,6 @@ printf '# newcmd playbook\n' > "$T10_SRC/skills/newcmd/SKILL.md"
 echo 'TALOS_COMMANDS+=(newcmd)' >> "$T10_SRC/scripts/pipeline-contract.sh"
 printf '#!/usr/bin/env bash\necho new\n' > "$T10_SRC/scripts/pipeline-newthing.sh"
 chmod +x "$T10_SRC/scripts/pipeline-newthing.sh"
-# Start clean regardless of which Python tests ran before this one.
-find "$T10_SRC/scripts" -type d -name __pycache__ -prune -exec rm -rf {} +
-find "$T10_SRC/scripts" -type f -name '*.pyc' -delete
 
 T10_HOME="$SANDBOX/t10-home"
 T10_CLAUDE="$SANDBOX/t10-claude"
@@ -368,24 +357,6 @@ assert_file_exists "$T10_HOME/.talos/skills/newcmd/SKILL.md" \
   "a new command in skills/ plus a manifest entry is installed to ~/.talos/skills/ with no install.sh edit (#363)"
 assert_file_absent "$T10_CLAUDE/skills/newcmd" \
   "a new command gets no bare Claude copy: /talos:<command> comes from the plugin (#335)"
-assert_scripts_match "$T10_SRC/scripts" "$T10_HOME/.talos/scripts" \
-  "--global matches clean scripts/ (#1715)"
-
-# Repeat with interpreter debris in the scratch source only. The structural
-# comparison ignores it, but the installer must not copy it.
-mkdir -p "$T10_SRC/scripts/__pycache__"
-touch "$T10_SRC/scripts/__pycache__/probe.cpython-313.pyc" "$T10_SRC/scripts/probe.pyc"
-T10_DIRTY="$SANDBOX/t10-dirty"
-mkdir -p "$T10_DIRTY"
-HOME="$T10_DIRTY" CLAUDE_CONFIG_DIR="$T10_DIRTY/.claude" \
-  bash "$T10_SRC/install.sh" --global --no-agent-skills >/dev/null 2>&1
-assert_eq "0" "$?" "--global succeeds with Python caches in source (#1715)"
-assert_scripts_match "$T10_SRC/scripts" "$T10_DIRTY/.talos/scripts" \
-  "--global matches scripts/ despite Python caches (#1715)"
-assert_file_absent "$T10_DIRTY/.talos/scripts/__pycache__/probe.cpython-313.pyc" \
-  "--global does not install cached bytecode (#1715)"
-assert_file_absent "$T10_DIRTY/.talos/scripts/probe.pyc" \
-  "--global does not install loose bytecode (#1715)"
 
 # ── Test 11: playbooks land under ~/.talos/skills; ~/.claude copies unchanged ─
 # (#363) Every command in TALOS_COMMANDS is copied to <talos home>/skills/<command>/

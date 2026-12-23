@@ -24,6 +24,10 @@ STUBS_DIR="$TALOS_ROOT/tests/stubs"
 # config (#340). pipeline-config.sh only tests `[ -f "$dir/talos.pipeline.*" ]`,
 # so a non-directory parent reads as "no user-level file" on macOS and Linux.
 export TALOS_HOME="/dev/null/talos-test-no-user-config"
+if [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; then
+  unset PIPELINE_CONFIG
+fi
+unset TALOS_RUN_BASE_CONFIG TALOS_RUN_SETTINGS TALOS_RUN_DIGEST TALOS_STAGE_CHECKOUT TALOS_RUN_PROJECT
 
 # Hermetic legacy secrets file (#476). pipeline-secrets.sh falls back to
 # $HOME/.hermes/.env, and a test must never read the real one. An empty
@@ -234,14 +238,6 @@ make_sandbox() {
         TALOS_TRANSCRIPT_PATH MAX_FIX_ATTEMPTS \
         TALOS_PROFILE TALOS_HARNESS TALOS_PROFILE_RUNNER_OPTIONAL \
         CLAUDE_CODE_AUTO_COMPACT_WINDOW TALOS_CONTEXT_WINDOW
-  # PIPELINE_CONFIG, TALOS_RUN_BASE_CONFIG (#1219): `talos.sh run` points both at
-  # its base-branch copy of the repo config, and every stage inherits them. Left
-  # set, a sandbox's own talos.pipeline.json would never be read. An operator's
-  # own PIPELINE_CONFIG (not the run's copy) is left as it was.
-  if [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; then
-    unset PIPELINE_CONFIG
-  fi
-  unset TALOS_RUN_BASE_CONFIG TALOS_RUN_SETTINGS TALOS_RUN_DIGEST TALOS_STAGE_CHECKOUT
   # PIPELINE_BASE_BRANCH, PIPELINE_LABEL_FILTER, TALOS_BASE_BRANCH (#1218): a lane
   # run sets the first two for its whole run and pipeline-verify.sh exports the
   # third to the tests it runs. Left set, they would answer base_branch and

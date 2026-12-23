@@ -37,7 +37,7 @@ Name the stage requiring a fix (`developer qa reviewer security docs validator p
 
 Runs with `pipeline:dev` and no open PR. Branch `fix/issue-<N>-<slug>` (`feat/` when the title starts with `feat`), `<slug>` = `bash scripts/pipeline-vcs.sh slug-for "$ISSUE_TITLE"`, the title from a heredoc (reporter-controlled).
 
-`ISOLATION=worktree`: spawn with `isolation: "worktree"`. For `branch`, use a plain subagent in the orchestrator checkout after `bash scripts/pipeline-vcs.sh assert-sync`; on failure set `pipeline:blocked`, post blocked.md with BLOCKED_BY="scripts/pipeline-vcs.sh assert-sync output (explicit)", next issue. Never dispatch into a dirty tree.
+`ISOLATION=worktree`: spawn with `isolation: "worktree"`. For `branch`, use a plain subagent in the orchestrator checkout after `bash scripts/pipeline-vcs.sh assert-sync`; on failure set `pipeline:blocked`, post the blocked template with BLOCKED_BY="scripts/pipeline-vcs.sh assert-sync output (explicit)", next issue. Never dispatch into a dirty tree.
 
 `talos.sh prompt developer --issue <N> --prior-file .talos/prior.body`; fixes add `--shape fix-round --pr <PR>` (CI: `--ci-failure-file F`). It writes the isolation note and Checkpoint line on successful `pipeline-worktree.sh handoff <N>`. `PR_DRAFT = true`: `ref=draft-order`.
 

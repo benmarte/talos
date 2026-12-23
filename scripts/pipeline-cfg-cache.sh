@@ -71,6 +71,7 @@ fi
 _CFG_CACHE_FILE="$_CFG_CACHE_DIR/dump"
 _CFG_CACHE_DONE="$_CFG_CACHE_DIR/done"
 _CFG_CACHE_IDX="$_CFG_CACHE_DIR/index"
+unset _CFG_PIN_INDEX
 
 # _cfg_build_index -- write the dump's pairs once as "\n<key>\t<value>" lines, a
 # newline in a value stored as \037 (unit separator), so cfg() finds a key with a
@@ -84,7 +85,11 @@ _cfg_build_index() {
     case "$_v" in *$'\037'*) return 0 ;; esac
     _out="$_out$_k"$'\t'"${_v//$'\n'/$'\037'}"$'\n'
   done < "$_CFG_CACHE_FILE"
-  printf '%s' "$_out" > "$_CFG_CACHE_IDX.tmp" && mv -f "$_CFG_CACHE_IDX.tmp" "$_CFG_CACHE_IDX"
+  if [ "${1:-}" = memory ]; then
+    _CFG_PIN_INDEX="$_out"
+  else
+    printf '%s' "$_out" > "$_CFG_CACHE_IDX.tmp" && mv -f "$_CFG_CACHE_IDX.tmp" "$_CFG_CACHE_IDX"
+  fi
 }
 
 # cfg KEY [DEFAULT] -- same contract as `pipeline-config.sh KEY [DEFAULT]`:
@@ -99,7 +104,7 @@ _cfg_build_index() {
 cfg() {
   local _key="${1:-}" _default="${2:-}" _cfg_rc
   if [ -n "$_CFG_CACHE_DIR" ]; then
-    if [ ! -e "$_CFG_CACHE_DONE" ]; then
+    if [ -z "${_CFG_PIN_INDEX:-}" ] && [ ! -e "$_CFG_CACHE_DONE" ]; then
       # stderr intentionally NOT redirected (#176): --dump's stderr is where
       # pipeline-config.sh's unknown-config-key warning (and the
       # verify.qa_mode / verify.timeout_ms / verify.ci_wait_s fail-closed
@@ -129,11 +134,11 @@ cfg() {
       : > "$_CFG_CACHE_DONE"
     fi
     local _k _v
-    if [ -f "$_CFG_CACHE_IDX" ]; then
+    if [ -n "${_CFG_PIN_INDEX:-}" ] || [ -f "$_CFG_CACHE_IDX" ]; then
       # One read of the whole index and a pattern match: a lookup used to walk
       # the dump pair by pair, ~20 ms for a key that is not set.
-      _v=""
-      IFS= read -r -d '' _v < "$_CFG_CACHE_IDX" || :
+      _v="${_CFG_PIN_INDEX:-}"
+      [ -n "$_v" ] || IFS= read -r -d '' _v < "$_CFG_CACHE_IDX" || :
       case "$_v" in
         *$'\n'"$_key"$'\t'*)
           _v="${_v#*$'\n'"$_key"$'\t'}"

@@ -21,7 +21,7 @@ def command(*args, data=b''):
                           env=dict(os.environ, GIT_TERMINAL_PROMPT='0')).stdout
 
 
-def identity(issue, base):
+def identity(issue, base, checked=False):
     # Do not store config, profile contents, issue text or the host's environment.
     ref = 'refs/heads/' + base
     command('git', 'check-ref-format', ref)
@@ -48,6 +48,7 @@ def identity(issue, base):
     # --dump resolves the run pin. Bind judgments to the trusted project
     # input too, without consulting live personal settings. A runner write
     # must invalidate the result even if the pin would mask that edit.
+    resolved = policy.hexdigest()
     prefix = b'sources.project\0'
     if not config.startswith(prefix):
         raise ValueError('project source')
@@ -58,7 +59,11 @@ def identity(issue, base):
             for chunk in iter(lambda: f.read(65536), b''):
                 policy.update(chunk)
     env = (platform.system(), platform.release(), platform.machine(), os.getenv('TALOS_VERIFY_ENV_ID'))
-    print(':'.join((remote[0], key, policy.hexdigest(), digest(json.dumps(env).encode()))))
+    environment = digest(json.dumps(env).encode())
+    context = ':'.join((remote[0], key, policy.hexdigest(), environment))
+    if checked:
+        context += ' ' + ':'.join((remote[0], key, resolved, environment))
+    print(context)
 
 
 def unique(pairs):

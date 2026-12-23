@@ -223,7 +223,8 @@ mv "$SANDBOX/resume-config" "$REPO_CFG"
 printf '{}\n' > "$USER_CFG"
 printf 'bash "$(dirname "$0")/pipeline-config.sh" roles.security > "$d/security"\n' > "$STUB_DIR/hook.prerun"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=13000 bash -c '
-  dir="$(mktemp -d /tmp/talos-run.XXXXXXXX)" && [ -n "$dir" ] && [ -d "$dir" ] || exit 1
+  dir="$(mktemp -d "/tmp/talos-run.$$.XXXXXXXX")" || exit 1
+  [ -n "$dir" ] && [ -d "$dir" ] || exit 1
   export TALOS_RUN_PID=$$ PIPELINE_RUN_ID=resume TALOS_RUN_PASSES="$$:1" TALOS_RUN_SETTINGS="$dir/settings"
   TALOS_RUN_DIGEST="$(bash "$1/pipeline-config.sh" --pin-run "$TALOS_RUN_SETTINGS")" || exit 1
   export TALOS_RUN_DIGEST

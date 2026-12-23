@@ -1567,12 +1567,22 @@ assert_eq "stop reason=iterations-exhausted max=3" "$(last_line)" "AC3 (#601): t
 # by the process it names.
 reset_stubs; LEASE_RESET
 printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
-OUT="$(TALOS_LEASE_TTL_S=1 TALOS_NOW=17100 bash -c 'export TALOS_RUN_PASSES="$$:3"; exec bash "$0" run --max-iterations 3' "$RUN" 2>"$ERR")"
+resume_passes() {
+  TALOS_LEASE_TTL_S=1 TALOS_NOW=17100 bash -c '
+    dir="$(mktemp -d "/tmp/talos-run.$$.XXXXXXXX")" || exit 1
+    [ -n "$dir" ] && [ -d "$dir" ] || exit 1
+    export TALOS_RUN_PASSES="$$:$1" TALOS_RUN_PID=$$ PIPELINE_RUN_ID=passes TALOS_RUN_SETTINGS="$dir/settings"
+    TALOS_RUN_DIGEST="$(bash "${0%/*}/pipeline-config.sh" --pin-run "$TALOS_RUN_SETTINGS")" || exit 1
+    export TALOS_RUN_DIGEST
+    exec bash "$0" run --max-iterations 3
+  ' "$RUN" "$1" 2>"$ERR"
+}
+OUT="$(resume_passes 3)"
 assert_eq "stop reason=iterations-exhausted max=3" "$OUT" "AC3 (#601): the pass count naming the current PID is honoured: no pass is left"
 assert_not_contains "$(journal)" "agent validator" "AC3 (#601): a run whose passes are used up dispatches nothing"
 reset_stubs; LEASE_RESET
 printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
-OUT="$(TALOS_LEASE_TTL_S=1 TALOS_NOW=17100 bash -c 'export TALOS_RUN_PASSES="$$:2"; exec bash "$0" run --max-iterations 3' "$RUN" 2>"$ERR")"
+OUT="$(resume_passes 2)"
 assert_eq "1" "$(journal | grep -c '^agent validator$')" "AC3 (#601): two passes used of three leaves exactly one"
 reset_stubs; LEASE_RESET
 printf 'CONFIRMED: real\n' > "$STUB_DIR/message"

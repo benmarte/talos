@@ -292,6 +292,7 @@ _guard_collect() {
   # validates the live trust boundary and checkout slug, even without a map.
   if [ -n "${TALOS_RUN_SETTINGS:-}" ]; then
     _guard_add "$TALOS_RUN_SETTINGS"
+    [ -z "${TALOS_RUN_PROJECT:-}" ] || _guard_add "$TALOS_RUN_PROJECT"
     _user=""
   fi
   [ -z "$_user" ] || _guard_add "$_user"
