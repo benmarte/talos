@@ -26,7 +26,7 @@ render_qa() {
   local pf
   bash "$TALOS" prompt qa --issue 859 --pr 9 --worktree "$1" > "$OUT" 2> "$ERR"
   pf="$(sed -n 's/^prompt_file=//p' "$OUT")"
-  if [ -n "$pf" ]; then cat "$pf"; rm -f "${pf:?}"; else cat "$OUT"; fi
+  if [ -n "$pf" ]; then normalize_dispatch_id "$pf"; rm -f "${pf:?}"; else cat "$OUT"; fi
 }
 
 WT_NONE="$SANDBOX/wt-none"
@@ -60,6 +60,7 @@ for cfgjson in '{"verify": {"qa_mode": "local"}, "merge": {"required_checks": []
   TALOS="$SANDBOX/tree-old/scripts/talos.sh"
   old="$(render_qa "$WT_HAS")"
   assert_not_contains "$new" "Targeted run" "AC2 empty required_checks: no Targeted run line"
+  assert_contains "$new" "TALOS_ROLE=qa TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=${STUB_PR_HEAD_SHA:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" "AC2 empty required_checks: QA stays pinned to the PR head"
   assert_eq "$(printf '%s' "$old" | sed 's|/tree-old/|/tree/|g')" "$new" \
     "AC2 empty required_checks: equals the prompt without the marker line"
 done

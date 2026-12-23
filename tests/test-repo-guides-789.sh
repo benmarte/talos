@@ -162,7 +162,7 @@ render_old() {  # ARGS...: the same in the tree before the change
   [ -n "$PF" ] && [ -f "$PF" ] || PF="$SANDBOX/no-prompt"
   # The prompt names its install's absolute dirs (#814): the old tree's become the new tree's.
   if [ "$PF" != "$SANDBOX/no-prompt" ]; then
-    sed "s|$(cd "$OLD/scripts" && pwd)|$(cd "$GS" && pwd)|g; s|$(cd "$OLD/templates" && pwd)|$(cd "$SANDBOX/templates" && pwd)|g" "$PF" > "$PF.n" && mv "$PF.n" "$PF"
+    normalize_dispatch_id "$PF" | sed "s|$(cd "$OLD/scripts" && pwd)|$(cd "$GS" && pwd)|g; s|$(cd "$OLD/templates" && pwd)|$(cd "$SANDBOX/templates" && pwd)|g" > "$PF.n" && mv "$PF.n" "$PF"
   fi
 }
 token() { sed -n 's/^----- BEGIN GUIDE \([A-Za-z0-9]*\) -----$/\1/p' "$1" | head -n 1; }
@@ -220,7 +220,7 @@ cfg_with github ', "review": {"guide": "missing/NOPE.md"}, "verify": {"guide": "
 for role in reviewer security adversarial qa; do
   render "$role" --issue 9 --pr 77
   no_guide "AC4 $role, guide file absent"
-  cp "$PF" "$SANDBOX/new.out"
+  normalize_dispatch_id "$PF" > "$SANDBOX/new.out"
   render_old "$role" --issue 9 --pr 77
   if cmp -s "$PF" "$SANDBOX/new.out"; then pass "AC4 $role, guide file absent: byte-identical to the prompt before the change"
   else fail "AC4 $role, guide file absent: byte-identical to the prompt before the change"; fi
@@ -229,7 +229,7 @@ cfg_with github ', "review": {"guide": ""}, "verify": {"guide": "", "timeout_ms"
 for role in reviewer security adversarial qa; do
   render "$role" --issue 9 --pr 77
   no_guide "AC4 $role, key set to an empty string"
-  cp "$PF" "$SANDBOX/new.out"
+  normalize_dispatch_id "$PF" > "$SANDBOX/new.out"
   render_old "$role" --issue 9 --pr 77
   if cmp -s "$PF" "$SANDBOX/new.out"; then pass "AC4 $role, key set to an empty string: byte-identical to the prompt before the change"
   else fail "AC4 $role, key set to an empty string: byte-identical to the prompt before the change"; fi
@@ -332,7 +332,7 @@ for p in github gitlab azure; do
   cfg_with "$p"
   for role in reviewer qa; do
     render "$role" --issue 9 --pr 77
-    sed -E -e 's/^----- (BEGIN|END) GUIDE [A-Za-z0-9]+ -----$/----- \1 GUIDE T -----/' -e "s/^VCS provider: $p\$/VCS provider: P/" "$PF" > "$SANDBOX/norm.$p.$role"
+    normalize_dispatch_id "$PF" | sed -E -e 's/^----- (BEGIN|END) GUIDE [A-Za-z0-9]+ -----$/----- \1 GUIDE T -----/' -e "s/^VCS provider: $p\$/VCS provider: P/" > "$SANDBOX/norm.$p.$role"
     if fenced "$PF" "base-$([ "$role" = qa ] && echo verify || echo review)-needle"; then pass "AC11 $p $role: the guide is in the prompt"
     else fail "AC11 $p $role: the guide is in the prompt"; fi
   done

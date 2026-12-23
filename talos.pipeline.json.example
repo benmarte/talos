@@ -98,8 +98,13 @@
 
   "base_branch": "dev",
 
+  "_note_vcs_adapters": "For a single host, omit tracker and review to inherit provider, and ci to inherit review. The explicit selections below show the GitHub defaults.",
   "vcs": {
     "provider": "github",
+    "source": "git",
+    "tracker": "github",
+    "review": "github",
+    "ci": "github",
     "token_env": "MY_BOT_TOKEN"
   },
 

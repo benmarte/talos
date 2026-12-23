@@ -447,6 +447,9 @@ install_talos_vendored() {
 talos_env_key() { awk -F'\t' -v v="$1" '$1 == v && NF == 3 { print $2 }' "$TALOS_ROOT/scripts/talos.sh"; }
 # talos_env_default VAR -- VAR's value in the no-config golden of `talos.sh env`.
 talos_env_default() { sed -n "s/^$1=//p" "$TALOS_ROOT/tests/fixtures/talos-env-default.golden"; }
+# Compare inline judgment prompts without erasing the role or pinned PR head.
+normalize_dispatch_id() { sed -E 's/ TALOS_DISPATCH_ID=[0-9-]+ / TALOS_DISPATCH_ID=<ID> /' "$@"; }
+
 # talos_prompt_text ARGS... -- the stage prompt `scripts/talos.sh prompt ARGS...`
 # renders (#468), on stdout, its file removed. Config comes from the cwd (the
 # sandbox); a stop line makes it fail with that line on stdout.

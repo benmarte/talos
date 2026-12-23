@@ -420,12 +420,13 @@ render_qa() {
   local pf
   bash "$1/scripts/talos.sh" prompt qa --issue 827 --pr 9 --worktree "$SANDBOX/wt" > "$P_OUT" 2> "$P_ERR"
   pf="$(sed -n 's/^prompt_file=//p' "$P_OUT")"
-  if [ -n "$pf" ]; then cat "$pf"; rm -f "${pf:?}"; else cat "$P_OUT"; fi
+  if [ -n "$pf" ]; then normalize_dispatch_id "$pf"; rm -f "${pf:?}"; else normalize_dispatch_id "$P_OUT"; fi
 }
 mkdir -p "$SANDBOX/wt/tests"; : > "$SANDBOX/wt/tests/run-tests.sh"
 export GATE_PRD_RC=1 GATE_PRD_OUT=ready
 printf '{"verify": {"qa_mode": "ci"}, "merge": {"required_checks": ["ci / test"]}}' > "$SANDBOX/talos.pipeline.json"
 unset_text="$(render_qa "$TREE")"
+assert_contains "$unset_text" "TALOS_ROLE=qa TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "AC11 specs unset: QA is pinned to the PR head"
 cp -R "$TREE" "$SANDBOX/tree-old"
 grep -v '^{{QA_WALK_LINE}}$' "$TREE/templates/prompts/qa.md" > "$SANDBOX/tree-old/templates/prompts/qa.md"
 old_text="$(render_qa "$SANDBOX/tree-old")"

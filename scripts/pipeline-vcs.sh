@@ -1191,7 +1191,7 @@ _vcs_plan() {
     policy="$("$SCRIPT_DIR/pipeline-config.sh" --vcs-policy 2>/dev/null)" || policy=""
   else
     # Resolve against the same typed config snapshot as credentials and repo.
-    policy="$(_TALOS_VCS_POLICY=1 cfg sources.vcs_policy)"
+    policy="$(_TALOS_VCS_POLICY=1 cfg_src vcs_policy)"
     # Preserve the legacy malformed-file fallback for non-mutating reads
     # only, never for invalid typed selections or for a capability report.
     if [ "$_VCS_READ" = true ] && { [ -z "$policy" ] || [ "$policy" = malformed ]; }; then

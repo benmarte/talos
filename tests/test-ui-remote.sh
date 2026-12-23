@@ -68,7 +68,28 @@ start_ui() {  # sets SRV_PID, PORT, TOKEN
   TOKEN="$(sed -n 's/^ui=.*?t=//p' "$SANDBOX/ui.out")"
 }
 stop_ui() { kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; rm -f "$GHOME/ui.json" "$GHOME/ui.bind.json"; }
-listening() { lsof -nP -a -p "$SRV_PID" -iTCP -sTCP:LISTEN 2>/dev/null | grep -c LISTEN; }
+listening() {
+  if [ ! -d "/proc/$SRV_PID/net" ]; then
+    lsof -nP -a -p "$SRV_PID" -iTCP -sTCP:LISTEN | grep -c LISTEN
+    return
+  fi
+  # Minimal Linux images lack lsof. The TCP tables are namespace-wide;
+  # count only listening sockets held by this server, not other test jobs.
+  python3 -I - "$SRV_PID" <<'PY'
+from pathlib import Path
+import sys
+proc = Path("/proc") / sys.argv[1]
+sockets = {fd.stat().st_ino for fd in (proc / "fd").iterdir() if fd.is_socket()}
+listeners = set()
+for table in (proc / "net" / "tcp", proc / "net" / "tcp6"):
+    if table.exists():
+        for line in table.read_text().splitlines()[1:]:
+            fields = line.split()
+            if fields[3] == "0A":
+                listeners.add(int(fields[9]))
+print(len(sockets & listeners))
+PY
+}
 code() { curl -s --max-time 60 --noproxy '*' -o "$SANDBOX/body" -w '%{http_code}' "$@"; }
 remote() { code -H "Cf-Access-Jwt-Assertion: $1" "${@:3}" "http://127.0.0.1:$RPORT$2"; }
 

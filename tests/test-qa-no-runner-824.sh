@@ -26,7 +26,7 @@ render_qa() {
   local pf
   bash "$TALOS" prompt qa --issue 824 --pr 9 --worktree "$1" > "$OUT" 2> "$ERR"
   pf="$(sed -n 's/^prompt_file=//p' "$OUT")"
-  if [ -n "$pf" ]; then cat "$pf"; rm -f "${pf:?}"; else cat "$OUT"; fi
+  if [ -n "$pf" ]; then normalize_dispatch_id "$pf"; rm -f "${pf:?}"; else cat "$OUT"; fi
 }
 
 WT_NONE="$SANDBOX/wt-none"
@@ -68,6 +68,7 @@ for shape in pre-ci ci; do
   TALOS="$SANDBOX/tree-old/scripts/talos.sh"
   old="$(render_qa "$WT_HAS")"
   assert_not_contains "$new" "Targeted run:" "AC3 runner present ($shape): no Targeted run: line"
+  assert_contains "$new" "TALOS_ROLE=qa TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=${STUB_PR_HEAD_SHA:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" "AC3 runner present ($shape): QA stays pinned to the PR head"
   # The two trees sit in sibling dirs, so compare past the dir name.
   assert_eq "$(printf '%s' "$old" | sed 's|/tree-old/|/tree/|g')" "$new" \
     "AC3 runner present ($shape): equals the prompt without the marker line"

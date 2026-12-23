@@ -242,6 +242,8 @@ assert_eq "agent reviewer" "$(agents)" "AC3 fix round: a moved head is reviewed"
 assert_eq "no" "$([ -e "$REC" ] && echo yes || echo no)" "AC3 fix round: and the round's record is dropped"
 
 # ── AC4: the prompts ─────────────────────────────────────────────────────────
+# Inline judging prompts pin the head via the gh stub, not the run's VCS stub.
+export STUB_PR_HEAD_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 for role in qa developer reviewer security docs adversarial; do
   text="$(cd "$SANDBOX" && talos_prompt_text "$role" --issue 5 --pr 7)"
   rule="$(printf '%s\n' "$text" | grep 'exits 7')"

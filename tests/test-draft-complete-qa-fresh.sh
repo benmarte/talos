@@ -73,7 +73,8 @@ rn() { OUT="$(bash "$RUN" run "$@" 2>"$ERR")"; RC=$?; }
 fixture() {
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   rm -f "$LEASE" "${LEASE:?}.lock.d"
-  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "verify": {"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": ["test (ubuntu-latest)"]}, "ci": {"parallel_with_qa": false}}' \
+  # Keep the sandbox checkout off the base: post-merge must not pull from the fake origin.
+  printf '{"vcs": {"provider": "github"}, "base_branch": "qa-fixture-base", "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "verify": {"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": ["test (ubuntu-latest)"]}, "ci": {"parallel_with_qa": false}}' \
     > "$SANDBOX/talos.pipeline.json"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:review"}], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.9"
   printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"ready"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' \
@@ -108,8 +109,13 @@ printf '%s' '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"merg
 printf 'cp "$d/collect.merge" "$d/collect.json"\n' > "$STUB_DIR/hook.ready-pr"
 printf '%s' '{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.done"
 printf 'cp "$d/collect.done" "$d/collect.json"\n' > "$STUB_DIR/hook.merge-pr"
+# The forge closed the issue (list-issues returns []). Post-merge still needs
+# trusted, readable comments to finish the landing before the next pass.
+printf 'bot' > "$STUB_DIR/current-user"
+printf '{"comments":[]}' > "$STUB_DIR/read-comments.9"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 5
 assert_contains "$OUT" "merged=pr=12" "AC2 a draft PR with a fresh qa:pass reaches the merge stage and merges"
+assert_contains "$OUT" "stop action=wait reason=none" "AC2 the landing completes and the next pass sees an empty queue"
 assert_eq "0" "$(qa_count)" "AC2 zero QA dispatches in the whole run"
 
 # ── AC3: a stale qa:pass still dispatches QA, after the CI wait ──────────────

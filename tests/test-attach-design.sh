@@ -226,7 +226,12 @@ assert_file_absent "$DD/dry.html" "AC8 design-write --dry-run writes nothing"
 SRV="$SANDBOX/srv"; mkdir -p "$SRV/bin" || exit 1
 cat > "$SRV/bin/python3" <<'TALOS_PY_serve1659Kx9'
 #!/usr/bin/env bash
-case "$*" in *http.server*) echo "python3 $*" > "$SERVE_LOG" ;; *) exec /usr/bin/env -i PATH="$REAL_PATH" python3 "$@" ;; esac
+# Only intercept the server; config resolution needs the caller's policy environment.
+if [ "${1:-}" = -m ] && [ "${2:-}" = http.server ]; then
+  echo "python3 $*" > "$SERVE_LOG"
+else
+  PATH="$REAL_PATH" exec python3 "$@"
+fi
 TALOS_PY_serve1659Kx9
 chmod +x "$SRV/bin/python3"
 export SERVE_LOG="$SRV/argv" REAL_PATH="$PATH"

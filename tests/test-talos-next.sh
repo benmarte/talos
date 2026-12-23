@@ -242,6 +242,7 @@ issue 22 "pipeline:confirmed,epic" "$STUB_DIR/epic.body"
 issue 24 "pipeline:dev" /dev/null
 issue 25 "pipeline:epic-decomposed" /dev/null
 open_state '[]' 21
+LEASE_RESET
 nxi 21
 assert_eq "action=dispatch stage=validator issue=21" "$OUT" "AC3: pipeline:ready routes to validator"
 LEASE_RESET
@@ -260,6 +261,7 @@ cfg '{"max_parallel": 1}' '{"validator": true, "planner": true, "pm": true, "dev
 printf '## Acceptance criteria\n- [ ] AC1 the greeting reads well (prose: wording)\n' > "$STUB_DIR/spec.body"
 issue 23 "pipeline:confirmed" "$STUB_DIR/spec.body"
 open_state '[]' 23
+LEASE_RESET
 nxi 23
 assert_eq "action=dispatch stage=developer issue=23" "$OUT" "AC3: pipeline:confirmed with a spec present routes to developer (one stage only)"
 LEASE_RESET
@@ -395,7 +397,6 @@ assert_eq "action=dispatch stage=pm issue=22" "$OUT" "AC5: has-spec exits 1 -- P
 # roles.pm_skip_when_spec_present = false: PM fires even when has-spec exits 0.
 cfg '{"max_parallel": 1}' '{"validator": true, "planner": true, "pm": true, "developer": true, "pm_skip_when_spec_present": false}'
 printf 0 > "$STUB_DIR/has-spec.22.rc"
-LEASE_RESET
 LEASE_RESET
 nxi 22
 assert_eq "action=dispatch stage=pm issue=22" "$OUT" "AC5: the toggle off dispatches PM even with a spec present"
@@ -649,6 +650,7 @@ cfg '{"max_parallel": 1}' '{"validator": true, "planner": true, "pm": true, "dev
 issue 22 "pipeline:confirmed" "$STUB_DIR/s.body"
 open_state '[]' 22
 # has-spec missing on this provider (the azure shape): never a guess.
+LEASE_RESET
 STUB_UNSUPPORTED="has-spec" nxi 22
 assert_eq "1" "$RC" "AC10: a missing provider verb exits non-zero"
 assert_eq "stop reason=unsupported-verb:has-spec" "$OUT" "AC10: the stop names the missing verb, never guesses"

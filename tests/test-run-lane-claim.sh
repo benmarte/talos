@@ -36,7 +36,10 @@ case "${1:-}" in
     [ -n "$line" ] || line="$(tail -n 1 "$d/next.seq")"
     printf '%s\n' "$line"
     exit 0 ;;
-  gate) printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
+  gate)
+    # The merge gate also hands the driver the PR and issue labels on fd 9.
+    printf '%s\0%s\0' '' 'pipeline:ready' >&9 || exit 1
+    printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
   post-merge) printf 'checkout=returned\n'; exit 0 ;;
   run)
     printf 'run pid=%s args=%s claim=%s\n' "$$" "$*" "$(cat .talos-lane-claim 2>/dev/null)" >> "$d/runs" ;;

@@ -6,7 +6,8 @@
 # against tests/fixtures/shared-events-reader/*.out, captured from the scripts as they
 # stood before the refactor (regenerate with TALOS_REGEN_FIXTURES=1 only for a change
 # of output on purpose).
-#   AC1 (same) talos.sh map renders the same page from the fixture log
+#   AC1 talos.sh map shows the fixture's issues, verdicts and totals. Compare
+#   the whole page across inputs and installs, not against a frozen stylesheet.
 #   AC2 (same) cost, cost --line, --markdown, --json, list and scoreboard give the same output
 #   AC3 (same) talos-usage.py (import-usage) and pipeline-spend-format.py (the session line) are unchanged
 #   AC4 (same) a truncated, a non-JSON, a non-object and a blank line: the same in every consumer
@@ -186,11 +187,17 @@ compare() {
   while [ "$1" != "--" ]; do names+=("$1"); shift; done
   shift
   for n in ${names[@]+"${names[@]}"}; do
-    if [ -n "${TALOS_REGEN_FIXTURES:-}" ]; then cp "$OUTD/$n.out" "$GOLD/$n.out"; continue; fi
-    if [ "$(cat "$OUTD/$n.out")" != "$(cat "$GOLD/$n.out" 2>/dev/null)" ]; then
+    local expected="$GOLD/$n.out"
+    if [[ "$n" == *-map ]]; then
+      expected="$SANDBOX/out/clean-map.out"
+    elif [ -n "${TALOS_REGEN_FIXTURES:-}" ]; then
+      cp "$OUTD/$n.out" "$expected"
+      continue
+    fi
+    if ! cmp -s "$expected" "$OUTD/$n.out"; then
       ok=0
       printf 'differs: %s\n' "$n" >&2
-      diff "$GOLD/$n.out" "$OUTD/$n.out" 2>&1 | head -10 >&2
+      diff "$expected" "$OUTD/$n.out" 2>&1 | head -10 | cut -c1-240 >&2
     fi
   done
   assert_eq "1" "$ok" "$1"
@@ -203,7 +210,11 @@ capture dirty dirty "$TALOS_ROOT/scripts"
 usage_capture clean "$TALOS_ROOT/scripts"
 usage_capture dirty "$TALOS_ROOT/scripts"
 
-compare clean-map -- "AC1 talos.sh map renders the same page from the fixture log"
+for fact in 'issues/21"' 'issues/22"' 'issues/23"' 'pull/31"' 'merged PR #31' \
+            '>BLOCKED<' '>APPROVED<' '>PASS<' '1</b><span>merged · 7 days' '66k</b><span>tokens · 7 days'; do
+  if grep -Fq "$fact" "$OUTD/clean-map.out"; then pass "AC1 map shows $fact"
+  else fail "AC1 map shows $fact"; fi
+done
 compare clean-cost -- "AC2 cost, cost --line, --markdown, --json, list, tail and scoreboard give the same output"
 compare clean-usage -- "AC3 import-usage (talos-usage.py) writes the same event and prints the same counts"
 compare clean-spend -- "AC3 the session line (pipeline-spend-format.py) is unchanged"

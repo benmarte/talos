@@ -142,12 +142,6 @@ OUT="$(bash "$RUN" done qa --issue 9 --pr 12 --verdict FAIL --summary-file "$SAN
 assert_eq "1" "$(journal | grep -c '^vcs draft-pr 12')" "AC9 a QA FAIL still runs draft-pr before the fix developer is dispatched"
 
 # ── AC4: the rendered QA prompt, the verdict template, the agent profile ─────
-render_qa() {
-  local o f
-  o="$(cd "$SANDBOX" && bash "$TALOS_ROOT/scripts/talos.sh" prompt qa --issue 9 --pr 12 --worktree "$SANDBOX/proj")"
-  f="${o#prompt_file=}"
-  if [ -f "$f" ]; then cat "$f"; rm -f "${f:?}"; else printf '%s\n' "$o"; fi
-}
 TREE="$SANDBOX/tree"
 mkdir -p "$TREE"
 cp -R "$TALOS_ROOT/scripts" "$TREE/scripts"
@@ -163,9 +157,12 @@ assert_contains "$par" "CI per-job results" "AC4 the parallel prompt names the C
 assert_not_contains "$seq" "CI per-job results" "AC4 the sequential prompt is unchanged: no per-job table"
 assert_not_contains "$par" "full verify" "AC4 the parallel prompt carries no full-suite instruction"
 assert_contains "$par" "Never run the full suite" "AC4 the parallel prompt forbids the full suite"
+# The inline dispatch prefix binds both outcomes to this head; it is not a step to post now.
+assert_contains "$(normalize_dispatch_id <<< "$par")" "Prefix every post-approval and post-verdict command with: TALOS_ROLE=qa TALOS_DISPATCH_ID=<ID> TALOS_DISPATCH_SHA=$STUB_PR_HEAD_SHA" "AC4 the parallel prompt pins both verdicts to the PR head"
+assert_contains "$par" "pipeline-vcs.sh pr-checks-required 12 --wait " "AC4 the parallel prompt waits for required CI with a budget"
 wait_at="$(printf '%s\n' "$par" | grep -n 'pr-checks-required' | head -n 1 | cut -d: -f1)"
-local_at="$(printf '%s\n' "$par" | grep -n 'qa-run' | head -n 1 | cut -d: -f1)"
-post_at="$(printf '%s\n' "$par" | grep -n 'post-approval' | head -n 1 | cut -d: -f1)"
+local_at="$(printf '%s\n' "$par" | grep -nF 'pipeline-criteria.sh qa-run 9 12' | head -n 1 | cut -d: -f1)"
+post_at="$(awk '/^Prefix every post-approval and post-verdict command with: / {next} /post-approval/ {print NR; exit}' <<< "$par")"
 if [ -n "$wait_at" ] && [ -n "$local_at" ] && [ -n "$post_at" ] && [ "$local_at" -lt "$wait_at" ] && [ "$wait_at" -lt "$post_at" ]; then
   pass "AC4 the CI wait comes after the local checks and before post-approval"
 else
