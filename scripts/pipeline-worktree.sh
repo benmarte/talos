@@ -1113,7 +1113,11 @@ _wt_free_pr_branch_body() {
         all="$all$cur
 " ;;
       "branch refs/heads/$ref")
-        [ "$cur" != "$top" ] || { echo "talos:pr-branch state=free"; exit 0; }
+        # With --separate-git-dir the first record can name the metadata
+        # directory, not the worktree. HEAD is local to this checkout.
+        if [ "$cur" = "$top" ] || [ "$(git symbolic-ref -q HEAD 2>/dev/null)" = "refs/heads/$ref" ]; then
+          echo "talos:pr-branch state=free"; exit 0
+        fi
         [ -n "$holder" ] || { holder="$cur"; [ "$cur" != "$first" ] || main=1; } ;;
     esac
   done <<EOF_WT

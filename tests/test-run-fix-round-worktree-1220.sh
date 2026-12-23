@@ -96,6 +96,15 @@ assert_eq "talos:pr-branch state=free" "$VOUT" "AC1 the current checkout holds i
 assert_eq "$BEFORE" "$(git -C "$DRV" worktree list --porcelain)" "AC1 the current checkout holds it: no worktree changed"
 assert_eq "$BR" "$(git -C "$DRV" symbolic-ref -q --short HEAD)" "AC1 the current checkout stays on the branch"
 
+# A separate Git directory is not another checkout holding our branch.
+SEP="$PSB/separate"
+git init -q --separate-git-dir="$PSB/metadata" "$SEP" || exit 1
+git -C "$SEP" fetch -q "$ORIGIN" "refs/heads/$BR" || exit 1
+git -C "$SEP" checkout -q -b "$BR" FETCH_HEAD || exit 1
+verb --in "$SEP"
+assert_eq "0:talos:pr-branch state=free" "$VRC:$VOUT" "AC1 separate git dir: the driver already owns its PR branch"
+assert_eq "$BR" "$(git -C "$SEP" symbolic-ref -q --short HEAD)" "AC1 separate git dir: keep the checkout attached"
+
 # ── AC2: a clean, pushed holder is freed ─────────────────────────────────────
 hold
 origin_push
