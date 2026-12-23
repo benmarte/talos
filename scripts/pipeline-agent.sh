@@ -73,8 +73,8 @@
 #                                             # list. Never merged.
 #
 # The executed prompt = role definition body (the profile found by the order
-# below, with its YAML frontmatter stripped — the frontmatter is Claude Code
-# metadata) + a separator + the task prompt.
+# below, without Claude Code frontmatter or explicitly out-of-scope sections)
+# + a separator + the task prompt.
 #
 # Role definition lookup order (#367; _resolve_role_profile, one function for a
 # stage run and --resolve-profile). The first file that exists wins:
@@ -318,6 +318,7 @@
 # claude runner gets the same value as CLAUDE_CODE_AUTO_COMPACT_WINDOW.
 # TALOS_SHAPE (#1132) is read from the caller (talos.sh run passes the prompt's
 # shape; the LLM loop sets it on a re-stamp, refs/restamp.md) and not passed on.
+# `design-review` selects the PM decision rather than spec-writing instructions.
 # `restamp` makes the stage's model follow the restamp_model chain (#1161) and the
 # claude runner use the restamp_effort chain; a failover profile entry keeps its
 # own model and effort.
@@ -1693,8 +1694,37 @@ else
 fi
 unset TALOS_ROLE_PROFILE
 
-# Strip YAML frontmatter (--- ... --- at the top) — Claude Code metadata only.
-ROLE_BODY="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$ROLE_FILE")" || exit 1
+# Only the resolved profile opts in, never task, hook or observer text. Native
+# readers see the complete profile. Reject broken boundaries rather than silently
+# dropping the rest of a profile (which may include safety rules).
+_profile_mode="$ROLE"
+if [ "$ROLE:$_STAGE_SHAPE" = pm:design-review ]; then _profile_mode=design-review; fi
+ROLE_BODY="$(awk -v mode="$_profile_mode" '
+  BEGIN {
+    keep["pm"] = mode == "pm"
+    keep["design-review"] = mode == "design-review"
+    keep["threat"] = mode == "threat"
+    keep["security"] = mode == "security"
+    # PR verdicts only: threat shares security.md but posts an issue spec.
+    driver = ENVIRON["TALOS_RESULT_READONLY"] == "1" && ENVIRON["TALOS_RESULT_CONTEXT"] != ""
+    keep["posting"] = !driver && mode ~ /^(reviewer|security|adversarial|qa|docs)$/
+  }
+  NR == 1 && /^---$/ { fm=1; next }
+  fm { if (/^---$/) fm=0; next }
+  /^<!-- talos:only [a-z-]+ -->$/ {
+    if (scope || !($3 in keep)) exit 1
+    scope=$3; next
+  }
+  /^<!-- talos:end -->$/ {
+    if (!scope) exit 1
+    scope=""; next
+  }
+  !scope || keep[scope]
+  END { if (scope) exit 1 }
+' "$ROLE_FILE")" || {
+  echo "pipeline-agent: failed to read role profile or invalid scope markers: $ROLE_FILE" >&2
+  exit 1
+}
 
 # observers (#1341): Talos, never the agent, runs the stage's observers. start
 # goes before the prompt is built (a start failure under on_error=fail stops the

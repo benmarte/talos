@@ -139,6 +139,9 @@
 #                                             is new. Same read as --spec; same
 #                                             fallback on gitlab, azure and file mode;
 #                                             same trusted-authors-only stage comments.
+#             add --brief to either form      Keep selected comment text and attribution,
+#                                             not provider envelopes. --spec also gives
+#                                             design_url (null: none; empty: use issue).
 #   comment-issue <n> <body>                  Post comment on issue <n>
 #                 <n> --body-file <path|->    ...or read the body from a file, or from
 #                                             stdin with "-" (heredoc; #342)
@@ -2396,6 +2399,19 @@ _vi_trust_load() {
   export TRUSTED_AUTHORS VERIFY_AUTHORS CURRENT_USER CURRENT_USER_REFUSED TALOS_CFG
 }
 _VI_PM_SPEC_PY='
+# Only project the selected comments, after all identity and boundary checks.
+brief = "--brief" in sys.argv[2:]
+def emit_issue(result):
+    if not brief:
+        print(json.dumps(result))
+        return
+    for c in result["comments"]:
+        for key in tuple(c):
+            if key not in ("id", "body", "author", "createdAt", "updatedAt", "html_url", "url"):
+                del c[key]
+        if isinstance(c.get("author"), dict):
+            c["author"] = {"login": c["author"].get("login", "")}
+    print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
 def is_pm_spec(c, hdrs):
     lines = [l.strip() for l in (c.get("body") or "").splitlines() if l.strip()]
     if not lines:
@@ -2485,8 +2501,16 @@ if review or os.environ.get('TALOS_DESIGN_REVIEW') == 'history':
         and (c.get('body') or '').rstrip('\r\n').rsplit('\n', 1)[-1] in markers
         and not is_pm_spec(c, sys.argv[1])
     ]
-print(json.dumps(result))
-" "$(_vi_spec_headers)")
+if brief:
+    result['design_url'] = None
+    for c in reversed(comments):
+        if ('<!-- talos:design -->' in (c.get('body') or '')
+                and body_last_line(c['body']) == '<!-- talos:design -->'
+                and not is_pm_spec(c, sys.argv[1]) and author_trusted(c)):
+            result['design_url'] = c.get('html_url') or c.get('url') or ''
+            break
+emit_issue(result)
+" "$(_vi_spec_headers)" "${ARGS[@]}")
 }
 
 # ── Delta comment filter (view-issue --since-stage, #548) ─────────────────────
@@ -2525,14 +2549,14 @@ for i, c in enumerate(comments):
     if is_stage(c):
         cut = i
 
-print(json.dumps({
+emit_issue({
     'title': meta.get('title', ''),
     'body': meta.get('body') or '',
     'labels': meta.get('labels', []),
     'comments': [c for i, c in enumerate(comments) if i >= cut and (i == cut or is_human(c))],
     'earlier_comments': sum(1 for c in comments[:cut + 1] if is_human(c)),
-}))
-" "$(_vi_spec_headers)")
+})
+" "$(_vi_spec_headers)" "${ARGS[@]}")
 }
 
 # ── diff --stat formatting (shared by diff-pr --stat, github and github-api,

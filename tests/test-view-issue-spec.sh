@@ -89,6 +89,17 @@ keys="$(printf '%s' "$out" | python3 -c "import json,sys; print(sorted(json.load
 assert_eq "['body', 'comments', 'labels', 'title']" "$keys" \
   "github: view-issue --spec keeps the same top-level keys as plain view-issue"
 
+# The developer gets the original evidence link without reading the whole thread.
+brief_thread='[{"user":{"login":"x"},"body":"Mock\n<!-- talos:design -->","html_url":"https://example.org/design"},
+  {"user":{"login":"x","avatar_url":"avatar-metadata"},"body":"**PM spec:** café\n<!-- talos:design -->","html_url":"https://example.org/spec"},
+  {"user":{"login":"other"},"body":"Other\n<!-- talos:design -->","html_url":"https://example.org/spoof"}]'
+brief="$(STUB_GH_COMMENTS_RAW="$brief_thread" bash "$VCS" view-issue 201 --spec --brief)"
+assert_eq 'https://example.org/design' "$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["design_url"])' <<<"$brief")" "a quoted marker and untrusted upload cannot redirect the design link"
+assert_contains "$brief" "PM spec:** café" "the full current spec stays readable"
+assert_not_contains "$brief" "avatar-metadata" "no duplicate provider user envelope"
+brief="$(bash "$VCS" view-issue 201 --spec --brief)"
+assert_contains "$brief" '"design_url":null' "no proposal needs no follow-up thread read"
+
 # No PM spec comment at all (issue body IS the spec, PM skipped) -> empty comments, no error.
 export STUB_GH_COMMENTS_RAW="[{\"id\":1,\"user\":{\"login\":\"x\"},\"created_at\":\"2026-01-01T00:00:00Z\",\"body\":$(python3 -c "import json,sys; print(json.dumps(sys.argv[1]))" "$VALIDATOR_BODY")}]"
 out="$(bash "$VCS" view-issue 201 --spec)"; rc=$?

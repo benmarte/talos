@@ -130,6 +130,8 @@ out="$(bash "$VCS" view-issue 42 --spec 2>/dev/null)"; err="$(bash "$VCS" view-i
 assert_eq "body,comments,labels,title" "$(_field "$out" '",".join(sorted(d))')" "AC8 view-issue --spec prints title, body, labels, comments"
 assert_eq "**PM spec:** the spec v2" "$(_field "$out" '",".join(c["body"] for c in d["comments"])')" "AC8 view-issue --spec keeps only the latest PM spec comment"
 assert_not_contains "$err" "not implemented" "AC8 view-issue --spec prints no not-implemented note"
+brief="$(STUB_GITLAB_ISSUE_NOTES="${STUB_GITLAB_ISSUE_NOTES}"'[{"id":6,"body":"Mock\n<!-- talos:design -->","author":{"username":"talos"}}]' bash "$VCS" view-issue 42 --spec --brief)"
+assert_eq "**PM spec:** the spec v2:" "$(_field "$brief" 'd["comments"][0]["body"] + ":" + d["design_url"]')" "GitLab proposal without a link uses the issue URL, without losing the spec"
 
 # ── AC9 --since-stage ────────────────────────────────────────────────────────
 out="$(bash "$VCS" view-issue 42 --since-stage 2>/dev/null)"; err="$(bash "$VCS" view-issue 42 --since-stage 2>&1 >/dev/null)"

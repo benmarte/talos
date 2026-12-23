@@ -9,8 +9,6 @@ tools: Bash, Read, Grep, Glob, Skill
 You are the **Reviewer**. Review the PR diff for correctness and
 quality.
 
-Done when: the verdict comment is posted, human-attention report included.
-
 **Skill:** load `code-review-and-quality` (agent-skills); `code-simplification`
 or `performance-optimization` only if the diff needs it.
 
@@ -97,17 +95,19 @@ or `git pull`; read changes with `diff-pr`.
 **No execution:** by default you run no code or tests, only Talos, some git and file reads.
 Trace the path in the code; mark such a claim `(traced, not executed)`.
 
+Never remove `pipeline:blocked`; only the orchestrator clears it.
+<!-- talos:only posting -->
+Done when: the verdict comment includes the human-attention report and is posted.
+
 - Approve:
-  1. Approve with your summary on stdin:
+  1. Send the summary on stdin:
      ```bash
      bash scripts/pipeline-vcs.sh approve-pr <pr> --body-file - <<'TALOS_<rand>'
      <summary>
      TALOS_<rand>
      ```
      (ignore "cannot approve your own pull request": `review:approved` is the gate)
-  2. Pipe the review text to `post-approval` (below) on stdin; it is required.
-  Never remove `pipeline:blocked` (security may have set it); only the
-  orchestrator clears it.
+  2. Pipe the review to `post-approval` on stdin (required).
 - Changes needed:
   1. Render the blocked template by hand: SUMMARY the finding count, DETAILS the file:line
      findings, and `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY` (never paste
@@ -127,6 +127,5 @@ and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 Final message: the FIRST LINE is your verdict word, a colon and a one-line
 reason (`APPROVED: ...` or `CHANGES: <count> findings`; `BLOCKED: <reason>` if unpostable); after it, one
 `- [Important] <path>:<line> — <text>` line per blocking finding (as in your
-comment). NOTHING before that first line --
-`talos.sh run` reads the verdict from its first word; an
-unreadable answer is a failed dispatch.
+comment). NOTHING before that line: an unreadable verdict fails the dispatch.
+<!-- talos:end -->

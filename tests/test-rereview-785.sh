@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-rereview-785.sh -- re-review of only the new commits, tagged findings (#785).
 #
-# On a fix round the reviewer and security prompts carry the delta since the
+# On a fix round the reviewer, security and adversarial prompts carry the delta since the
 # stage's last look (plus its previous comment) instead of the whole PR, and only
 # `Important` findings block. By id:
 #   AC1  no marker (first review): the SPEC and DIFF sections of today, byte for byte
@@ -309,6 +309,24 @@ fixture
 comments "owner1:$SANDBOX/f.sec" "owner1:$SANDBOX/ap.sec"
 render_rr reviewer
 is_full "AC7 a security marker never supplies the reviewer's sha" no-reviewed-sha
+fixture
+comments "owner1:$SANDBOX/f.rev" "owner1:$SANDBOX/ap.sec"
+render_rr adversarial
+is_full "AC7 neither review nor security supplies the adversarial sha" no-reviewed-sha
+fixture
+approval_body "$SANDBOX/ap.adv" adversarial "$HEAD_SHA"
+comments "owner1:$SANDBOX/ap.adv" "owner1:$SANDBOX/f.rev" "owner1:$SANDBOX/ap.sec"
+render_rr adversarial
+is_delta "AC7 unchanged adversarial head despite newer reviews by others" "$HEAD_SHA"
+assert_contains "$(section PREVIOUS "$PF")" "adversarial-approval-body-needle" "AC7 the unchanged review retains its own evidence"
+assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC7 empty delta is explicit"
+assert_not_contains "$(journal)" "pr-files" "AC7 identical commits require no path inventory"
+fixture
+printf '{"comments":{"header":"Shared"}}' > "$PIPELINE_CONFIG"
+printf 'Shared\n\n**Review:** CHANGES\n<!-- talos:reviewed sha=%s -->\n' "$SHA_A" > "$SANDBOX/shared"
+comments "owner1:$SANDBOX/shared"
+render_rr adversarial
+is_full "AC7 a shared header cannot identify the adversarial stage" no-reviewed-sha
 
 # ── AC8: no PR file changed since the sha ─────────────────────────────────────
 fixture
@@ -373,10 +391,8 @@ for role in reviewer security adversarial; do
   assert_contains "$t" '[Important|Nit] <path>:<line> — <text>' "AC11 $role: the two tags in the finding line"
   assert_contains "$t" 'Only `Important` findings block' "AC11 $role: only Important blocks"
   assert_contains "$t" 'lists every instance' "AC11 $role: a pattern names itself and lists every instance"
+  assert_contains "$t" 'Re-review' "AC11 $role: the profile knows the Re-review block"
   assert_not_contains "$t" 'FOLLOW-UP:' "AC1 $role: no FOLLOW-UP line"
-done
-for role in reviewer security; do
-  assert_contains "$(tr '\n' ' ' < "$TALOS_ROOT/agents/$role.md" | tr -s ' ')" 'Re-review' "AC11 $role: the profile knows the Re-review block"
 done
 
 # ── AC17: the same-area check ignores notes and **Outside this PR:** lines ──────

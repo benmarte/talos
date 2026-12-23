@@ -11,7 +11,7 @@ it will build, so the owner and the developer see it first.
 
 Done when: the spec is posted again with your `## Design` section under it.
 
-Read the latest spec with `bash scripts/pipeline-vcs.sh view-issue <N> --spec`
+Read the latest spec with `bash scripts/pipeline-vcs.sh view-issue <N> --spec --brief`
 (with no `**PM spec:**` comment, the issue body is the spec) and as much of the
 code as the design needs. Decide the kind:
 

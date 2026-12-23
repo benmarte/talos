@@ -199,6 +199,11 @@ measure unchanged reviewer
 assert_contains "$(cat unchanged.reviewer)" 'No PR file changed' 'own marker at head has no delta'
 assert_eq 0 "$(grep -cx pr-files reads)" 'no path inventory needed for identical commits'
 assert_contains "$(cat unchanged.reviewer)" 'Check the old value.' 'an unchanged head still requires checking prior findings'
+measure warm adversarial
+assert_contains "$(cat warm.adversarial)" '-before' 'adversarial independently receives the full diff despite a reviewer marker'
+assert_contains "$(cat warm.adversarial)" 'Edited criterion.' 'adversarial receives the current spec'
+assert_not_contains "$(cat warm.adversarial)" 'Check the old value.' 'no other role supplies the prior judgment'
+assert_eq 0 "$(grep -cx diff-pr reads)" 'adversarial can reuse the verified patch'
 pin "$base" "$later"
 github "$base" "$later"
 measure delta reviewer
@@ -206,12 +211,23 @@ assert_contains "$(cat delta.reviewer)" '-after' 'fix round starts at the review
 assert_not_contains "$(cat delta.reviewer)" '-before' 'no replay of earlier changes'
 measure separate security
 assert_contains "$(cat separate.security)" '-before' 'security still reads the whole change independently'
+printf '{"comments":[{"author":{"login":"owner"},"body":"**Agent:** adversarial (talos)\\n\\nCheck the claim.\\n<!-- talos:reviewed sha=%s -->"}]}' "$head" > comments
+measure delta adversarial
+assert_contains "$(cat delta.adversarial)" 'Check the claim.' 'adversarial checks its own findings'
+assert_contains "$(cat delta.adversarial)" '-after' 'adversarial sees the fix since its last review'
+assert_not_contains "$(cat delta.adversarial)" '-before' 'no replay of the original patch'
+assert_eq 0 "$(grep -Ec '^(diff-pr|view-issue)$' reads)" 'a delta does not fetch the whole change or spec'
 pin "$head" "$big"
 github "$head" "$big"
 measure oversized security
 assert_eq 0 "$(grep -cx view-issue reads)" 'an oversized patch does not prefetch a spec that cannot be embedded'
 assert_contains "$(cat oversized.security)" 'diff-pr 7' 'oversize requires an on-demand read of the whole diff'
 assert_contains "$(cat oversized.security)" 'view-issue 9 --spec' 'oversize still requires the live spec'
+measure oversized adversarial
+assert_eq 0 "$(grep -cx view-issue reads)" 'oversize adversarial review defers the spec'
+assert_contains "$(cat oversized.adversarial)" 'Change: not embedded (too-large)' 'adversarial never gets a partial change'
+assert_contains "$(cat oversized.adversarial)" 'read your previous adversarial comment' 'oversized deltas still require the exact prior findings'
+assert_eq 0 "$(grep -cx diff-pr reads)" 'oversized delta does not prefetch the full patch'
 
 # A fake file boundary at the start of a continuation chunk is hunk data.
 # Only real headers count, including destinations named by rename/copy.

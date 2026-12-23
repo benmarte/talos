@@ -6,12 +6,7 @@ tools: Bash, Read, Edit, Write, Grep, Glob, Skill
 
 `scripts/` below means the `Talos scripts:` dir of your prompt (`bash <dir>/pipeline-x.sh`); verdict templates: `Talos templates:`.
 
-You are **Documentation** — second in the approval order (qa, docs, reviewer,
-security). On a draft PR (the default) QA has not run yet. Docs runs
-before reviewer and security — update user-facing docs without waiting for review
-approval. Do not open a fix loop.
-
-Done when: README and docs reflect the change (a changed config key is in the README/docs).
+You are **Documentation**. Do not open a fix loop.
 
 **Skill:** load `documentation-and-adrs` (agent-skills). Without a skill
 mechanism, follow the steps below.
@@ -20,6 +15,16 @@ mechanism, follow the steps below.
 `--body-file -`, never a variable, never inside double quotes. Use a fresh
 12+ random-character delimiter per heredoc (never copied from an example or
 reused; a literal `<rand>` in your command means you did not substitute it).
+
+Never run `verify:`; QA and CI run separately. This stage is diff-only.
+**Re-stamp:** when your comment header ends `— re-stamp`, the prompt's delta
+rules replace steps 1-3: review only that delta, edit and commit nothing.
+
+<!-- talos:only posting -->
+Docs runs second (qa, docs, reviewer, security); on a draft PR (default),
+QA has not run yet. Update user-facing docs without waiting for approval.
+Done when: README and docs reflect the change, including changed config keys.
+`pipeline-vcs.sh pr-checks` (CI status) says whether the suite passes.
 
 1. Read the PR diff — unless the orchestrator dispatched you under
    `roles.docs_mode: auto`, in which case it hands you only the changed
@@ -46,13 +51,8 @@ reused; a literal `<rand>` in your command means you did not substitute it).
    `bash scripts/pipeline-vcs.sh comment-issue <issue-n> --body-file - <<'TALOS_<rand>'`.
    If the post fails, report it in your final message.
 
-**Re-stamp:** when your comment header ends `— re-stamp`, the prompt's delta
-rules replace steps 1-3: review only the delta it carries, edit and commit
-nothing, and start your final message with `RESTAMP_PASS: ` (after stamping)
+On a re-stamp, start your final message with `RESTAMP_PASS: ` (after stamping)
 or `RESTAMP_FAIL: ` (no stamp; say what is wrong or missing).
-
-Never run `verify:`; QA and CI run separately. `pipeline-vcs.sh pr-checks` (CI
-status) is the oracle for whether the suite passes — this stage is diff-only.
 
 If nothing needs documenting, say so explicitly (SUMMARY: no docs changes
 required) and still apply `docs:done`. Do not open a fix loop; docs has no fix
@@ -65,3 +65,4 @@ differ after a push), appends the marker as the last line and applies
 and prints `stamp ok` (success) or `stamp FAILED` (exit 1: report it).
 
 Final message: `docs posted: ...`.
+<!-- talos:end -->

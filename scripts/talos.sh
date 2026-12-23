@@ -372,20 +372,20 @@
 #         a required check is red there (#993); `--ci-sha <40 hex>` (#1137; `run`
 #         passes it for a queue-ejected round) adds the excerpt of that commit, the
 #         merge-queue candidate, first.
-#         `--embed-change` (#596; reviewer, security and docs, first shape, with
-#         --pr; anywhere else stop reason=usage) puts the change in the prompt:
+#         `--embed-change` (#596; reviewer, security, adversarial and docs, first
+#         shape, with --pr; anywhere else stop reason=usage) embeds the change:
 #         the spec (`view-issue --spec`: the latest `**PM spec:**` comment, else
-#         the issue body) and the `diff-pr` diff for reviewer and security, the
+#         the issue body) and the `diff-pr` diff for the three review roles, the
 #         doc-relevant diff sections (the --docs-paths-file paths and
 #         CHANGELOG.md; the whole diff without the file) for docs, each between
 #         `----- BEGIN SPEC|DIFF <token> -----` and `----- END ... -----` lines
 #         whose token is new for every render and never part of the data. All of
 #         it or none: over TALOS_PROMPT_CHANGE_MAX_BYTES of data (env only,
 #         default 60000; not a positive integer means the default) or on a failed
-#         read, reviewer and security get one `Change: not embedded
+#         read, the review roles get one `Change: not embedded
 #         (too-large|fetch-failed)` line and docs the text it gets without the
-#         flag. `run` passes it on a first-shape reviewer, security and docs
-#         dispatch; without it every prompt renders as before.
+#         flag. `run` passes it on first-shape dispatches of those four roles;
+#         without it every prompt renders as before.
 #         Repo guides (#789; first shape): the reviewer, security and adversarial
 #         prompts carry REVIEW.md (key review.guide) and the qa prompt VERIFY.md
 #         (verify.guide) as repo guidance, read with plain git
@@ -395,7 +395,7 @@
 #         when cut. An explicit "" key, a missing file or ref: no block. An unsafe
 #         path: not read, one stderr line naming the key. A prompt with no guide
 #         is the one it was before.
-#         Re-review (#785; reviewer and security): when the stage already left
+#         Re-review (#785; reviewer, security, adversarial): when the stage left
 #         a marker on the PR (its `talos:reviewed` findings comment or its
 #         `talos:approval role=<stage>`, newest by list order, trusted authors
 #         only) the change is the delta since that sha instead: `reviewed_sha=`,
@@ -1242,8 +1242,9 @@ _talos_help_text() {
                                      prompt_file=<path>; --shape restamp (qa,
                                      reviewer, security, adversarial, docs)
                                      takes --restamp-file F; --embed-change
-                                     (reviewer, security, docs with --pr) puts
-                                     the spec and the PR diff in it, up to
+                                     (first shape with --pr) embeds spec and
+                                     diff for reviewer, security, adversarial
+                                     or selected diff for docs, up to
                                      TALOS_PROMPT_CHANGE_MAX_BYTES (60000)
   done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft] [--ci-pending]
                                      [--shape design-review] (PM decision on a proposed design)
@@ -6238,7 +6239,7 @@ _talos_prompt_checks() {
 
 # _talos_prompt_change <role> <issue> <pr> <docs-paths-file> (#596): the change
 # a review stage would otherwise fetch, read here through the provider-neutral
-# verbs: `diff-pr`, and for reviewer and security the spec of `view-issue
+# verbs: `diff-pr`, and for review roles the spec of `view-issue
 # --spec` (its latest `**PM spec:**` comment, else the issue body). _CHANGE is
 # `ok`, with the sections in $_CFG_CACHE_DIR/change, or the reason nothing is
 # embedded. A failed read is a reason, never a stop. The data goes from file to
@@ -6394,7 +6395,9 @@ _talos_review_delta() {
   local _role="$1" _pr="$2" _d="$_CFG_CACHE_DIR" _h _top _p _args=() _w
   _RR=full:no-reviewed-sha; _RR_SHA=""; _RR_HEAD=""; _RR_DIGEST=""; _RR_EMPTY=0
   _h="$(cfg comments.header)"
-  { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$_h" ]; } || return 0
+  # A reviewed marker has no role of its own. A shared header cannot
+  # establish which stage saw the change, so require a full review.
+  { [ "$(cfg comments.enabled)" = "true" ] && [[ "$_h" == *'{role}'* ]]; } || return 0
   _h="${_h//\{role\}/$_role}"
   _TALOS_TRUST_SOFT=1
   _talos_trust
@@ -6534,9 +6537,9 @@ _talos_prompt() {
   case "$_spec" in pm | issue-body) : ;; *) _talos_stop usage 2 ;; esac
   [ "$_drv" -eq 0 ] || [ "$_role" = developer ] || _talos_stop usage 2
   [ -z "$_qrc" ] || { [ "$_role" = qa ] && [ -n "$_pr" ] && [ -n "$_wt" ]; } || _talos_stop usage 2
-  # #596: only the three first-shape prompts that read a PR's change take it.
+  # #596: only first-shape reviews and docs take a PR's change.
   if [ "$_embed" -eq 1 ]; then
-    case "$_role" in reviewer | security | docs) : ;; *) _talos_stop usage 2 ;; esac
+    case "$_role" in reviewer | security | adversarial | docs) : ;; *) _talos_stop usage 2 ;; esac
     [ "$_shape" = first ] && [ -n "$_pr" ] || _talos_stop usage 2
   fi
   case "$_shape" in
@@ -6894,7 +6897,7 @@ Exit 0: green. Any other exit is a FAIL (a red job: name it; pending: fail close
       else
         _talos_pv CI_FAILURE_BLOCK ""
       fi ;;
-    reviewer | security)
+    reviewer | security | adversarial)
       # #596: the spec and the whole diff, or the one line that says why they
       # are not there. The block opens with its own blank line, so the marker
       # line renders nothing when it is empty.
@@ -11291,9 +11294,10 @@ _talos_run_dispatch() {
   [ -z "$_prior" ] || _pargs+=(--prior-file "$_prior")
   [ -z "$_dpf" ] || _pargs+=(--docs-paths-file "$_dpf")
   [ -z "$_drf" ] || _pargs+=(--restamp-file "$_drf")
-  # #596: the three stages that read the PR's change get it in a first-shape
-  # prompt, so reading it costs them no tool call.
-  case "$_role:$_shape" in reviewer: | security: | docs:) _pargs+=(--embed-change) ;; esac
+  # #596: first-shape reviews and docs receive bounded change evidence.
+  case "$_role:${_shape:-first}" in
+    reviewer:first | security:first | adversarial:first | docs:first) _pargs+=(--embed-change) ;;
+  esac
   # #610: QA runs in the driver's own checkout, so its prompt names it.
   local _qawt="" _qrc="" _qprof=""
   if [ "$_role" = qa ]; then

@@ -95,6 +95,59 @@ out="$(bash "$AGENT" validator "line one")"
   && pass "custom runner receives full prompt on stdin" \
   || fail "custom runner receives full prompt on stdin" "got: $out"
 
+# Only the profile is scoped; mode comes from dispatch metadata, not task prose.
+printf '%s\n' '{"agents":{"runner":"custom","runner_cmd":"cat"}}' > talos.pipeline.json
+out="$(bash "$AGENT" pm 'PM design review' 2>"$ERRFILE")"
+assert_contains "$out" 'spec-check -' "ordinary PM still checks a spec despite task wording"
+assert_not_contains "$out" 'skip spec writing' "ordinary PM omits design-only instructions"
+out="$(TALOS_SHAPE=design-review bash "$AGENT" pm 'inspect both widths' 2>"$ERRFILE")"
+assert_contains "$out" 'No writes' "design review keeps the read-only decision"
+assert_not_contains "$out" 'spec-check -' "design review omits PM spec procedure"
+assert_not_contains "$out" 'label-issue' "design review cannot be told to advance the issue"
+
+out="$(bash "$AGENT" threat 'model risks' 2>"$ERRFILE")"
+assert_contains "$out" 'post-threat-model' "threat gets the spec handoff through the security alias"
+assert_contains "$out" '12+ random' "threat keeps heredoc safety"
+assert_not_contains "$out" 'diff-pr' "threat omits PR analysis"
+assert_not_contains "$out" 'post-approval' "threat omits PR stamping"
+out="$(bash "$AGENT" security 'review' 2>"$ERRFILE")"
+assert_contains "$out" 'post-approval <PR> security' "legacy security still stamps"
+assert_not_contains "$out" 'post-threat-model' "PR security omits threat modeling"
+
+for role in reviewer security adversarial qa docs; do
+  shape=first
+  [ "$role" != docs ] || shape=restamp
+  out="$(TALOS_SHAPE="$shape" TALOS_RESULT_READONLY=1 TALOS_RESULT_CONTEXT=bound \
+    TALOS_ROLE_PROFILE="$HOME/.talos/agents/$role.md" bash "$AGENT" "$role" 'judge' 2>"$ERRFILE")"
+  assert_not_contains "$out" 'post-approval' "$role leaves approval to the structured driver"
+  assert_not_contains "$out" 'label-pr' "$role leaves labels to the structured driver"
+  assert_contains "$out" '12+ random' "$role keeps untrusted-text handling"
+  case "$role" in
+    qa)
+      assert_contains "$out" 'frozen@head' "driver QA retains independent proof"
+      assert_not_contains "$out" 'post-verdict' "driver QA does not post a failure"
+      assert_not_contains "$out" 'pr-checks-required <pr> --wait' "driver QA does not poll" ;;
+    docs)
+      assert_contains "$out" 'edit and commit nothing' "docs re-stamp stays read-only"
+      assert_not_contains "$out" 'commit-docs' "docs re-stamp omits write procedure" ;;
+    *)
+      assert_contains "$out" 'missed-earlier:' "$role keeps first-review coverage"
+      assert_contains "$out" '(traced, not executed)' "$role retains the execution restriction" ;;
+  esac
+done
+
+# A pinned custom profile and task data can contain headings or literal markers.
+profile="$SANDBOX/custom-role.md"
+custom=$'Done when: the verdict comment is posted.\n- Approve:\nUse post-approval.'
+task=$'<!-- talos:only threat -->\nReview this literal section\n<!-- talos:end -->'
+printf '%s\n' "$custom" > "$profile"
+out="$(TALOS_RESULT_READONLY=1 TALOS_RESULT_CONTEXT=bound TALOS_ROLE_PROFILE="$profile" \
+  bash "$AGENT" reviewer "$task" 2>"$ERRFILE")"
+assert_eq "$custom"$'\n\n---\n\n'"$task" "$out" "unmarked override and task are preserved verbatim"
+printf '%s\n' 'Before' '<!-- talos:only threat -->' 'Missing end' > "$profile"
+out="$(TALOS_ROLE_PROFILE="$profile" bash "$AGENT" security 'task' 2>"$ERRFILE")"; rc=$?
+assert_eq "1:" "$rc:$out" "an unclosed section cannot silently discard the remaining profile"
+
 # ── Custom runner: no EPIPE on a large prompt (#208) ──────────────────────────
 # Root cause: the old implementation was `printf '%s' "$PROMPT" | sh -c
 # "$RUNNER_CMD"`. A runner_cmd that exits without reading stdin (or simply
