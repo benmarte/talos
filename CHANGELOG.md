@@ -4,6 +4,8 @@ One line per change, newest first. Releases before 0.17.0 are listed in the last
 
 ## [Unreleased]
 - perf(run): let another issue use a clean lane while required CI is pending. The driver no longer blocks for `verify.ci_wait_s` (except to keep a finished `TALOS_STAGE_RESULTS=1` QA PASS): without `--wait-retry`, a run with nothing else to do ends on the CI wait. Retry runs revisit waits automatically, and `state --summary` shows time waiting for CI.
+- fix(run): a docs re-stamp that stamps the PR head but gives no verdict word counts as passed instead of stopping the run `verdict-unreadable`.
+- fix(qa-run): recognise pytest's `FAILED` lines, so a frozen run in which only older pytest cases fail passes and names them.
 - fix(pipeline): ignore Python bytecode when checking global installs, keep stage instructions under 8,000 bytes, stop on blocked PM design reviews and record the current pm, qa and designer profile hashes.
 - feat(bench): export paired measurements and report cost per success including failed trials. Count usage across retries.
 - feat(quality): review local outcomes weekly or at sprint end in Mission Control. Model grading and user timers are separate opt-ins.

@@ -11583,7 +11583,8 @@ _talos_run_dispatch() {
   elif ! _v="$(_run_verdict "$_role" "$_CFG_CACHE_DIR/agent.out" "$_shape")"; then
     # #708: no verdict word at all, from a stage that stamps its approval: the
     # stamp on the PR is the record. Only approval is read so; never prose.
-    case "$_role" in reviewer) _v=APPROVED ;; security | adversarial) _v=CLEAR ;; *) _v="" ;; esac
+    # #1710: docs only in its re-stamp; a full docs stage is never a re-stamp.
+    case "$_role:$_shape" in reviewer:*) _v=APPROVED ;; security:* | adversarial:*) _v=CLEAR ;; docs:restamp) _v=RESTAMP_PASS ;; *) _v="" ;; esac
     if [ -z "$_v" ] || [ -z "$_pr" ] || ! _talos_run_approval_fresh "$_role" "$_pr"; then
       rm -f "${_f:?}"; _run_fail verdict-unreadable
     fi
