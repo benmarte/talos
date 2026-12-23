@@ -155,8 +155,6 @@ def record(path, repo, issue, pr, role, head, lines, replies):
                    opened=opened if isinstance(opened, str) and re.fullmatch(SHA, opened) else head)
         seen.add(task)
         current.add(root)
-        if len(current) >= 20:
-            return
     for task, prior in previous.items():
         root, opened, site = prior.get('root'), prior.get('opened'), prior.get('site')
         if not all(re.fullmatch('[a-f0-9]{64}', str(v)) for v in (site, task)) or not re.fullmatch(SHA, str(opened)):
@@ -187,5 +185,5 @@ if __name__ == '__main__':
             keep = ('Coverage ', 'Policy ', 'Origin ', 'Resolved ', '<!-- talos:approval ')
             Path(path).write_text('\n'.join(s for s in body.splitlines() if s.startswith(keep)) + '\n',
                                   encoding='utf-8')
-    elif not coverage(body, head):
+    elif mode != 'coverage' or not coverage(body, head):
         sys.exit(1)

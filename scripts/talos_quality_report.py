@@ -150,7 +150,7 @@ class _Convergence:
         self.launches = {}
         self.developers = Counter()
         self.legacy = 0
-        self.duplicates = Counter()
+        self.duplicates = set()
 
     def finding(self, pair, rec):
         stage, task, head = rec.get('stage'), rec.get('task'), rec.get('head')
@@ -169,7 +169,7 @@ class _Convergence:
         self.reports.add((key, head, stage))
         self.tasks.setdefault((key, stage), kind)
         if rec.get('outcome') == 'duplicate':
-            self.duplicates[stage] += 1
+            self.duplicates.add((key, head, stage))
 
     def launch(self, role, rec):
         row = self.launches.setdefault(role, Counter())
@@ -188,8 +188,8 @@ class _Convergence:
             if unique.setdefault(key, kind) != kind:
                 unique[key] = 'unknown'
         totals = Counter(unique.values())
-        for role, n in self.duplicates.items():
-            roles[role]['duplicates'] = n
+        for _, _, role in self.duplicates:
+            roles[role]['duplicates'] += 1
         for role, cost in self.launches.items():
             row = stages[role]
             buckets = row['spend'], row['retry_spend']
@@ -201,6 +201,9 @@ class _Convergence:
             totals.update(cost)
         counts = Counter((key, head) for key, head, _ in self.reports)
         totals['duplicates'] = sum(n - 1 for n in counts.values())
+        for (key, head, _) in self.duplicates:
+            if counts[key, head] == 1:
+                totals['duplicates'] += 1
         if self.developers:
             totals['developer_rounds'] = sum(max(0, n - 1) for n in self.developers.values())
             roles.setdefault('developer', Counter())['developer_rounds'] = totals['developer_rounds']

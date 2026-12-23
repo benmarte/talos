@@ -6377,9 +6377,7 @@ for c in json.load(sys.stdin)["comments"]:
     if m:
         ambiguous = (ambiguous or body != b) if sha == m.group(1) else False
         sha, body = m.group(1), b
-if ambiguous or not enforce:
-    print("none")
-elif sha is None:
+if ambiguous or not enforce or sha is None:
     print("none")
 else:
     data = body.encode("utf-8", "replace")
@@ -6420,6 +6418,8 @@ _talos_review_delta() {
     && git -C "$_top" cat-file -e "$_RR_SHA^{commit}" 2> /dev/null \
     || { _RR=full:commit-missing; return 0; }
   : > "$_d/rereview.diff" || _talos_stop scratch-unavailable
+  python3 -I -B "$SCRIPT_DIR/talos_review.py" reuse "$_d/rereview.prev" "$_RR_SHA" \
+    || { _RR=full:evidence-changed; return 0; }
   # An identical, locally readable commit has no delta for any path list.
   # The previous comment and the post-render head fence still apply.
   if [ "$_RR_SHA" != "$_RR_HEAD" ]; then
@@ -6436,8 +6436,6 @@ _talos_review_delta() {
         "$_RR_SHA..$_RR_HEAD" -- "${_args[@]}" > "$_d/rereview.diff" 2> /dev/null || { _RR=full:read-failed; return 0; }
     fi
   fi
-  python3 -I -B "$SCRIPT_DIR/talos_review.py" reuse "$_d/rereview.prev" "$_RR_SHA" \
-    || { _RR=full:evidence-changed; return 0; }
   [ -s "$_d/rereview.diff" ] || _RR_EMPTY=1
   _w="$(python3 -I "$SCRIPT_DIR/change_evidence.py" render "$_d/rereview.diff" "$_d/rereview.prev" "" "$_d/rereview" PREVIOUS 2> /dev/null)"
   case "$_w" in
@@ -7056,7 +7054,7 @@ Policy $TALOS_REVIEW_KEY
 End each Important repro with the precise shared mechanism, remedy and regression slugs [cause=timer-expiry; fix=cancel; test=reload-once] (example only; omit if uncertain). Include every site. After checking the original and current code, add one line per verified disposition:
 Resolved <cause> fixed|rejected <original-sha> file:line evidence
 Origin <cause> missed-earlier|introduced-by-fix|newly-in-scope <prior-sha> file:line evidence
-Never infer resolution from absence. Recheck all open reports and new dependencies; on ambiguity read the full spec and diff.
+Carry unresolved findings forward with original SHA. Recheck them and new dependencies. No resolution by absence; on ambiguity read full spec and diff.
 EOF
       fi ;;
   esac
