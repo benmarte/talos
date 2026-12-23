@@ -14,6 +14,7 @@ It is code-driven by default: `/talos:pipeline` starts `scripts/talos.sh run`, t
 - **Harnesses:** Claude Code natively; pi, Codex CLI, Gemini CLI, Antigravity, or any agentic CLI (including a local llama.cpp model) as the stage runner.
 - **Notifications:** Slack, Discord, Teams, Buzz and a generic command sink.
 - **Safe by default:** approvals bound to the PR head SHA, draft PRs with one CI run that works in parallel with the final QA (`ci.parallel_with_qa`; the CI gate is `merge.required_checks`, for example one aggregate `ci-complete` job), a forbidden-files gate, secrets only by reference, and an opt-in token budget guard (`limits.tokens_per_issue`, unset by default).
+- **Repeated review findings:** By default, Talos asks you for a decision when the same review role flags the same file in two consecutive rounds. If blockers are shrinking and the spec already settles every fix, Talos can use [one more attempt within the existing limits](docs/reference.md#retries-and-attempt-counting) before asking.
 
 ## Why Talos
 
