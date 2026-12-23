@@ -54,17 +54,17 @@ assert_eq '["o/r#7"]' "$(get "$R" unknown)" "AC61 a merge with no handoff eviden
 
 # The emitter: which routed PR states are candidates.
 pr() {  # <n> <stage> [extra JSON members]
-  printf '{"n":%s,"issue":%s,"head":"a%s","owner":false,"clean":true,"stage":"%s"%s}' "$1" "$1" "$1" "$2" "${3:+,$3}"
+  printf '{"n":%s,"issue":%s,"head":"a%s","owner":false,"stage":"%s"%s}' "$1" "$1" "$1" "$2" "${3:+,$3}"
 }
 STATE="$SANDBOX/state.json"
 printf '{"prs":[%s,%s,%s,%s,%s,%s,%s]}' "$(pr 8 ready)" "$(pr 9 ci)" "$(pr 10 reviewer)" \
-  "$(pr 11 merge '"clean":false')" "$(pr 12 ci '"owner":true')" "$(pr 13 human-merge)" "$(pr 14 qa)" > "$STATE"
+  "$(pr 11 blocked)" "$(pr 12 ci '"owner":true')" "$(pr 13 human-merge)" "$(pr 14 qa)" > "$STATE"
 EMITTED="$SANDBOX/emitted.jsonl"
 : > "$EMITTED"
 emit() { python3 -I "$TP" handoffs "$STATE" --log "$EMITTED" --repo o/r --leased 13 "$@"; }
 issues() { python3 -I -c 'import json, sys; print(" ".join(str(json.loads(l)["issue"]) for l in sys.stdin))'; }
 assert_eq "8 9" "$(emit | issues)" \
-  "AC61 stale approvals, unclean, owner-held and leased PRs are not handed off"
+  "AC61 stale approvals, blocked, owner-held and leased PRs are not handed off"
 assert_eq "8 9 14" "$(emit --qa-after-ci | issues)" "AC61 QA that waits on CI is a handoff"
 emit >> "$EMITTED"
 assert_eq "" "$(emit)" "AC61 the same head is handed off once"
@@ -100,40 +100,17 @@ printf '{"ts":"2099-01-01T00:00:00Z","event":"qa","role":"qa","verdict":"PASS","
 printf '{"prs":[%s]}' "$(pr 20 merge)" > "$STATE"
 assert_eq "20" "$(again)" "AC61 a passed QA on that head is evidence again"
 
-# The router marks a head clean only with no red check and no conflict, whatever
-# the checks say, and names the open roles.
+# The router names the roles with no current approval on the head.
 out="$(python3 -I - "$GS" <<'TALOS_routerprobeQm4tZx8Kd'
 import importlib, sys
 sys.path.insert(0, sys.argv[1])
 m = importlib.import_module("pipeline-next")
 
 
-class Policy:
+class Roles:
     qa_last = False
     when, required_when = {}, None
 
-    def order(self, *a):
-        return []
-
-    def active_pr(self, *a):
-        return []
-
-
-m.flow = lambda: Policy()
-m.opts = {"required-checks": "yes", "merge-auto": "true", "handoffs": "yes"}
-# <PR> <checks rc> <mergeable rc>: green and clean; red; then green checks with a
-# conflict, an unknown and a rate-limited mergeability.
-for n, checks, mergeable in ((1, 0, 0), (2, 1, 0), (3, 0, 1), (4, 0, 2), (5, 0, 7)):
-    def vcs(verb, *a, **kw):
-        if verb == "pr-checks-required":
-            return checks, "", "pr-checks-required: failed: ci"
-        return (mergeable if verb == "pr-mergeable" else 0), "", ""
-    m.vcs = vcs
-    got = m.read_prs([(n, set(), n)], {}, 0, 0, [], [], [], {n: {"headRefOid": "a" * 40, "labels": []}})
-    print(got[0]["stage"], got[0].get("clean", False))
-
-
-class Roles(Policy):
     def active_pr(self, *a):
         return ["qa", "reviewer"]
 
@@ -146,53 +123,141 @@ for n, draft, labels in ((4, True, {"review:approved"}), (5, False, set())):
     print(m.next_stage(n, labels, set(), {"qa", "reviewer"}), ",".join(m.open_roles[n]))
 TALOS_routerprobeQm4tZx8Kd
 )"
-assert_eq "$(printf 'merge True\nmerge False\nmerge False\nmerge False\nmerge False\nready qa\nqa qa,reviewer')" "$out" \
-  "AC61 only a green, mergeable head is clean, and the roles with no current approval are named"
+assert_eq "$(printf 'ready qa\nqa qa,reviewer')" "$out" "AC61 the roles with no current approval are named"
 
-# The driver writes the evidence while it routes.
-export STUB_DIR="$SANDBOX/stub"
-mkdir -p "$STUB_DIR"
-printf '#!/usr/bin/env bash\ncat "${STUB_DIR:?}/collect.json"\n' > "$GS/pipeline-status-file.sh"
-# The provider the record-time checks read: clean unless a file below says not.
-cat > "$GS/pipeline-vcs.sh" <<'TALOS_vcsstubHs7pLq3Nd'
-#!/usr/bin/env bash
-case "$1" in
-  pr-checks-required) exit "$(cat "${STUB_DIR:?}/checks" 2>/dev/null || echo 0)" ;;
-  read-comments) cat "${STUB_DIR:?}/comments" 2>/dev/null || echo '{"comments":[]}' ;;
-  view-issue) echo '{"title":"t","body":"- [ ] AC1. x (test)","labels":[],"comments":[]}' ;;
-esac
-TALOS_vcsstubHs7pLq3Nd
+# The driver writes the evidence while it routes: the real collect, router and
+# provider verbs over PR 109 (issue 9), with a small fake GitHub behind `gh`.
+export TALOS_RETRY_SLEEP_SCALE=0 GH_WORLD="$SANDBOX/world.json" TMPDIR="$SANDBOX/tmp"
+mkdir -p "$SANDBOX/bin" "$TMPDIR"
+cat > "$SANDBOX/bin/gh" <<'TALOS_ghfakeHs7pLq3Nd'
+#!/usr/bin/env python3
+import json, os, re, sys
+
+argv = sys.argv[1:]
+if argv[:2] == ["auth", "token"]:
+    print("stub-token")
+    sys.exit(0)
+if argv[:2] != ["api", "-i"]:
+    sys.exit(1)
+method, path, i = "GET", "", 2
+while i < len(argv):
+    if argv[i] in ("-X", "-H", "--input"):
+        method = argv[i + 1] if argv[i] == "-X" else method
+        i += 2
+    else:
+        path, i = argv[i], i + 1
+world = json.load(open(os.environ["GH_WORLD"]))
+rest = re.sub(r"^repos/[^/]+/[^/]+/?", "", path)
+sha = "%040x" % 9
+repo = {"full_name": "o/r"}
+ROLES = {"qa:pass": "qa", "docs:done": "docs", "review:approved": "reviewer", "security:approved": "security"}
+pr = {"number": 109, "title": "PR", "state": "open", "draft": world["draft"], "body": "Closes #9",
+      "head": {"ref": "fix/issue-9-x", "sha": sha, "repo": repo}, "base": {"ref": "main", "repo": repo},
+      "labels": [{"name": l} for l in world["labels"]]}
+issue = {"number": 9, "title": "t", "body": "- [ ] AC1. x (test)", "labels": [], "state": "open",
+         "user": {"login": "tester"}, "assignees": [{"login": "tester"}]}
+status, body = 200, None
+if rest.startswith("pulls?"):
+    body = [pr]
+elif rest == "pulls/109":
+    # Each read takes the next answer; the last one repeats.
+    seen = world["mergeable"]
+    body = dict(pr, mergeable=seen[0])
+    if len(seen) > 1:
+        world["mergeable"] = seen[1:]
+        json.dump(world, open(os.environ["GH_WORLD"], "w"))
+elif rest.startswith("pulls/109/files"):
+    body = []
+elif rest.startswith("issues?"):
+    body = [issue]
+elif rest.startswith("issues/109/comments"):
+    texts = ["ok\n<!-- talos:approval sha=%s role=%s -->" % (sha, ROLES[l]) for l in world["labels"]]
+    body = [{"id": k, "body": b, "user": {"login": "tester"}, "created_at": "2026-01-01T00:00:00Z"}
+            for k, b in enumerate(texts + world["comments"], 1)]
+elif rest.startswith("issues/9/comments"):
+    body = []
+elif rest == "issues/9":
+    body = issue
+elif rest.startswith("commits/%s/check-runs" % sha):
+    if world["checks"] == "unreadable":
+        status = 500
+    else:
+        done = world["checks"] != "pending"
+        body = {"total_count": 1, "check_runs": [{"id": 1, "name": "ci", "status": "completed" if done else "queued",
+                                                  "conclusion": world["checks"] if done else None}]}
+elif rest.startswith("commits/%s/status" % sha):
+    body = {"state": "pending", "statuses": []}
+elif rest == "user":
+    body = {"login": "tester"}
+if body is None:
+    status, body = (status if status != 200 else 404), {"message": "stub"}
+sys.stdout.write("HTTP/2.0 %d X\r\nContent-Type: application/json\r\n\r\n%s" % (status, json.dumps(body)))
+if status >= 400:
+    sys.stderr.write("gh: stub (HTTP %d)\n" % status)
+    sys.exit(1)
+TALOS_ghfakeHs7pLq3Nd
+chmod +x "$SANDBOX/bin/gh"
+export PATH="$SANDBOX/bin:$PATH"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$GS/pipeline-budget.sh"
 export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
-printf '{"vcs":{"provider":"github","repo":"o/r"},"markers":{"verify_authors":false},"merge":{"required_checks":["ci"]},"verify":{"qa_mode":"ci"}}' \
-  > "$PIPELINE_CONFIG"
-collect() {
-  printf '{"prs":[%s],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"inflight":[],"capped":[]}' \
-    "$1" > "$STUB_DIR/collect.json"
+ALL="qa:pass docs:done review:approved security:approved"
+NOQA="docs:done review:approved security:approved"
+
+# world <draft> <labels> <checks> [mergeable answers, JSON] [extra PR comment]
+world() {
+  python3 -I -c 'import json, sys
+draft, labels, checks, mergeable, comment = sys.argv[1:6]
+json.dump({"draft": draft == "true", "labels": labels.split(), "checks": checks, "mergeable": json.loads(mergeable),
+           "comments": [comment] if comment else []}, open(sys.argv[6], "w"))' \
+    "$1" "$2" "$3" "${4:-[true]}" "${5:-}" "$GH_WORLD"
+  printf '{"vcs":{"provider":"github","repo":"o/r"},"base_branch":"main","markers":{"verify_authors":false},"merge":{"auto":true,"required_checks":["ci"]},"verify":{"qa_mode":"ci"},"roles":{"adversarial":false},"pr":{"draft":%s}}' \
+    "$1" > "$PIPELINE_CONFIG"
+  rm -f "${SANDBOX:?}/.git/talos/events.jsonl"
 }
-collect "$(pr 9 merge)"
-: > "$SANDBOX/err"
-recorded() {
+next_() {
   rm -f "${SANDBOX:?}/.git/talos-lease.ledger"   # a leased issue is never a candidate
-  bash "$GS/talos.sh" next >/dev/null 2>>"$SANDBOX/err"
-  grep -c '"event": *"engineering_handoff"' "$SANDBOX/.git/talos/events.jsonl" 2>/dev/null || :
+  ANSWER="$(bash "$GS/talos.sh" next 2>"$SANDBOX/err")"
 }
-# unproven <file> <content> <label>: one reason the routed stage does not show.
-unproven() {
-  printf '%s' "$2" > "$STUB_DIR/$1"
-  out="$(recorded)"
-  assert_eq_ctx "0" "${out:-0}" "AC61 $3 is not handed off" "$(cat "$SANDBOX/err")"
-  rm -f "${STUB_DIR:?}/$1"
+# recorded: the stage of every handoff in the events log.
+recorded() {
+  python3 -I -c 'import json, os, sys
+lines = open(sys.argv[1]) if os.path.exists(sys.argv[1]) else []
+print(" ".join(r["stage"] for r in map(json.loads, lines) if r["event"] == "engineering_handoff"))' \
+    "$SANDBOX/.git/talos/events.jsonl"
 }
-unproven comments '{"comments":[{"body":"spec: key=spec-0000000000000000\n<!-- talos:spec -->"}]}' \
-  "a PR built from an older spec"
-collect "$(pr 9 qa)"
-unproven checks 1 "a PR with a red required check at the qa stage"
-collect "$(pr 9 merge)"
-assert_eq_ctx "1" "$(recorded)" "AC61 talos.sh next records one handoff for a proven PR" "$(cat "$SANDBOX/err")"
-assert_eq "1" "$(recorded)" "AC61 the driver records a head once"
+# proof <expected stage|none> <label> <world arguments...>
+proof() {
+  local want="$1" label="$2"
+  shift 2
+  world "$@"
+  next_
+  [ "$want" != none ] || want=""
+  assert_eq_ctx "$want" "$(recorded)" "AC61 $label" "answer: $ANSWER | $(cat "$SANDBOX/err")"
+}
+
+proof ready "a draft whose CI has not run is handed off" true "$ALL" pending
+proof none "a draft with a red required check is not" true "$ALL" failure
+proof ci "a ready PR waiting on CI is handed off" false "$ALL" pending
+proof none "failed checks read at ci is not proof" false "$ALL" unreadable
+proof qa "QA that waits on CI is handed off" false "$NOQA" pending
+proof none "a red required check at qa is not proof" false "$NOQA" failure
+proof none "a failed checks read at qa is not proof" false "$NOQA" unreadable
+proof none "a PR that conflicts with its base is not handed off" false "$ALL" success '[false]'
+proof none "an unknown mergeability is not proof" false "$ALL" success '[null]'
+proof none "a PR built from an older spec is not handed off" false "$ALL" success '[true]' \
+  $'spec: key=spec-0000000000000000\n<!-- talos:spec -->'
+# The head and base just moved: the first read says null, and this pass merges.
+proof merge "mergeability asked again before the merge answer records the handoff" false "$ALL" success '[null, true]'
+assert_eq "action=merge pr=109 issue=9" "$ANSWER" "AC61 and that pass answers merge"
+next_
+assert_eq "merge" "$(recorded)" "AC61 the driver records a head once"
 assert_eq "" "$(bash "$GS/pipeline-events.sh" cost --issue 9 2>/dev/null | grep orchestrator)" \
   "AC61 a handoff record is not counted as a stage run"
+# `run` collects first and caches the state its first `next` answers from.
+world false "$ALL" pending
+bash "$GS/pipeline-status-file.sh" collect > "$SANDBOX/collect.cache" 2>"$SANDBOX/err"
+TALOS_COLLECT_CACHE="$SANDBOX/collect.cache" next_
+assert_eq_ctx "ci" "$(recorded)" "AC61 a state cached by run is as good as next's own" "$(cat "$SANDBOX/err")"
 
 # ── AC62: follow-through ─────────────────────────────────────────────────────
 : > "$LOG"
@@ -251,6 +316,7 @@ hand 11:30 1 a2; merged 11:40 1
 start 10:00 2; hand 10:40 2; ev 10:45 reviewer 2 '"role":"reviewer","verdict":"RESTAMP_FAIL"'
 start 08:00 3; merged 09:00 4                       # before the window
 start 10:00 5; ev 10:05 validator 5 '"role":"validator","verdict":"DUPLICATE"'
+ev 09:00 trial_backlog 2 '"eligible_since":"2026-01-01T09:00:00Z"'   # failed, never repaired
 ev 09:00 trial_backlog 5 '"eligible_since":"2026-01-01T09:00:00Z"'
 start 10:00 6; hand 12:30 6                         # handed off after the window
 ev 09:00 trial_backlog 6 '"eligible_since":"2026-01-01T09:00:00Z"'
@@ -260,8 +326,9 @@ assert_eq "0 600" "$(get "$R" ci.wait_after_handoff_s_p50) $(get "$R" waits.merg
   "AC62 waits of repaired work start at the handoff that stands"
 assert_eq '["o/r#1"] 2' "$(get "$R" engineering.issues) $(get "$R" failures.product_failures)" \
   "AC62 a failed re-check invalidates, and a log given twice is read once"
-assert_eq '["o/r#6"]' "$(get "$R" pending)" "AC62 pending is the window's unfinished work, rejected issues apart"
+assert_eq '["o/r#2","o/r#6"]' "$(get "$R" pending)" \
+  "AC62 pending is the window's unfinished work, an unrepaired failure included, rejected issues apart"
 assert_eq '["o/r#7"]' "$(get "$R" unknown)" "AC62 unknown lists the window's merges only"
-assert_eq '{"eligible":1,"oldest_age_s":10800}' "$(get "$R" backlog)" "AC62 backlog is judged at the window's end"
+assert_eq '{"eligible":2,"oldest_age_s":10800}' "$(get "$R" backlog)" "AC62 backlog is judged at the window's end"
 
 finish
