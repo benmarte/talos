@@ -142,6 +142,7 @@ cat > "$SANDBOX/fault/git" <<'GIT_FAULT'
 #!/bin/sh
 case "$FAIL_READ:$*" in
   fetch:fetch*refs/talos/queue-lock/*|"object:cat-file commit $LOCKED") exit 1 ;;
+  once:fetch*refs/talos/queue-lock/*) [ -e "$FAIL_ONCE" ] || { : > "$FAIL_ONCE"; exit 1; } ;;
 esac
 exec "$REAL_GIT" "$@"
 GIT_FAULT
@@ -237,6 +238,26 @@ assert_contains "$(lock_msg)" "holder=other@host" "AC2 drain: the other machine'
 late_pr; steal 2
 TALOS_RETRY_SLEEP_SCALE=1 qr
 assert_eq "11 12" "$(merged_prs)" "AC2 drain: once the other lock ends, inside the limit, the queued PR merges"
+
+# A lock read that fails during the wait is busy: never free, never the end.
+export FAIL_ONCE="$SANDBOX/fail-once"
+late_pr; steal 0
+PATH="$SANDBOX/fault:$PATH" FAIL_READ=once qr
+assert_eq "11 12" "$(merged_prs)" "AC2 drain: one failed lock read is retried, and the queued PR merges"
+late_pr '"queue_timeout_s": 60'; steal 500
+PATH="$SANDBOX/fault:$PATH" FAIL_READ=fetch qr
+assert_line "AC2 drain: a lock that stays unreadable ends queue-busy at the limit" "reason=queue-busy"
+assert_eq "1|11" "$(cands)|$(merged_prs)" "AC2 drain: an unreadable lock is never taken as free"
+rm -f "${ORIGIN:?}/hooks/post-receive"
+
+# A later pass that takes the last PR out of the queue still answers empty.
+for lock in local remote; do
+  late_pr; q_cfg talos ", \"queue_lock\": \"$lock\", \"queue_batch\": 1"
+  printf '%s\n' 'sed "s/\"labels\": \[\]/\"labels\": [{\"name\": \"pipeline:blocked\"}]/" "$d/view-pr.12" > "$d/v12" && cp "$d/v12" "$d/view-pr.12"' >> "$STUB_DIR/hook.ref-checks-required"
+  qr
+  assert_eq "verdict=merged verdict=empty " "$(grep '^verdict=' <<< "$OUT" | tr '\n' ' ')" "AC2 drain: $lock lock: the pass that took the last PR out answers empty"
+  assert_line "AC2 drain: $lock lock: and says why it left" "left=12 reason=blocked"
+done
 
 # The other holder merged what was left: no second answer, so `run` still reads merged.
 late_pr; steal 0
