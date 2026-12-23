@@ -103,6 +103,7 @@ assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "security find
 # gates and attempt, and tells the developer why the work is back.
 fixture ""
 printf bot > "$STUB_DIR/current-user"
+printf '{"9":["bot"]}' > "$STUB_DIR/list-assignees"
 {
   cm reviewer ok "$HEAD_B"
   cm adversarial ok "$HEAD_B"
@@ -110,7 +111,8 @@ printf bot > "$STUB_DIR/current-user"
   other security $'**Blocked** — one defect\n\nFix: code\n- [Important] src/api.ts:9 — double charge\n\n'"<!-- talos:reviewed sha=$HEAD_B -->"
 } | thread
 run_issue
-assert_eq 'record-attempt 9 security --pr 12>agent developer' "$(order)" "Recovery remains a normal guarded fix round" "$OUT $(cat "$ERR")"
+assert_eq 'record-attempt 9 security --pr 12>agent developer' "$(order)" "Recovery remains a normal guarded fix round" "$(cat "$ERR")"
+assert_contains "$OUT" "stop reason=fix-round-unchanged-head" "A recovery with no push cannot start another round"
 assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" 'Fewer blockers on a new head' "The developer receives the recovery diagnosis"
 
 # ── AC4: a verdict from an author outside the trusted set is none ───────────────
