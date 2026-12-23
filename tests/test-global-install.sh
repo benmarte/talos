@@ -291,6 +291,7 @@ compare_scripts() {
   python3 - "$1" "$2" <<'PY'
 import filecmp
 import os
+import re
 import sys
 
 def entries(root, prefix=""):
@@ -301,7 +302,7 @@ def entries(root, prefix=""):
                 # Only files count, including scripts inside cache directories.
                 yield from entries(p.path, name + "/")
             elif not (p.is_file(follow_symlinks=False) and
-                      (p.name.endswith(".pyc") or p.name == ".vcs-hypothetical-catchall.sh.tmp")):
+                      (re.search(r"\.pyc(?:\.[0-9]+)?\Z", p.name) or p.name == ".vcs-hypothetical-catchall.sh.tmp")):
                 yield name, p.path
 
 def compare(left, right):
@@ -377,8 +378,8 @@ printf '# newcmd playbook\n' > "$T10_SRC/skills/newcmd/SKILL.md"
 echo 'TALOS_COMMANDS+=(newcmd)' >> "$T10_SRC/scripts/pipeline-contract.sh"
 printf '#!/usr/bin/env bash\necho new\n' > "$T10_SRC/scripts/pipeline-newthing.sh"
 chmod +x "$T10_SRC/scripts/pipeline-newthing.sh"
-# Start clean regardless of which Python tests ran before this one.
-find "${T10_SRC:?}/scripts" -type f -name '*.pyc' -delete || exit 1
+# Include CPython's unfinished atomic writes (.pyc.<decimal id>).
+find "${T10_SRC:?}/scripts" -type f \( -name '*.pyc' -o -regex '.*\.pyc\.[0-9][0-9]*' \) -delete || exit 1
 find "${T10_SRC:?}/scripts" -depth -type d -name __pycache__ -empty -delete || exit 1
 # A shipped script can already occupy the old drift probe's path.
 mkdir -p "$T10_SRC/scripts/lib/__pycache__" || exit 1
