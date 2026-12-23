@@ -82,6 +82,9 @@ g checkout -q pr
 printf 'a1\na2\nfix-needle\n' > "$REPO/a.txt"; g commit -q -am fix
 g merge -q --no-ff -m "merge base" basebr
 HEAD_SHA="$(g rev-parse HEAD)"
+# A checkout always has origin/<base>, at first the PR's fork point.
+base_at() { g update-ref refs/remotes/origin/main "$1"; }
+base_at "$BASE_SHA"
 SHA_MISSING="1234567890123456789012345678901234567890"
 DELTA_WANT="$SANDBOX/delta.want"
 g --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color "$SHA_A..$HEAD_SHA" -- a.txt b.txt > "$DELTA_WANT"
@@ -282,6 +285,7 @@ for role in reviewer security adversarial; do
   assert_eq "0 commit" "$RC $(g cat-file -t "$new" 2>/dev/null)" "AC3 $role: the PR head is fetched before the review"
 done
 g remote remove origin
+base_at "$BASE_SHA"
 fixture
 findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "mallory:$SANDBOX/f.a"
@@ -295,7 +299,81 @@ render_rr reviewer
 assert_eq "1:stop reason=head-unresolved" "$RC:$(cat "$OUT")" "AC6 an unreadable dispatch head stops instead of judging an unpinned whole diff"
 assert_not_contains "$(journal)" "diff-pr" "AC6 an unpinned dispatch never requests the change"
 
-# ── AC7: security never takes the reviewer's sha ──────────────────────────────
+# ── #1722 AC35: a moved base is no change unless it touched a PR file ──────────
+fixture
+findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
+comments "owner1:$SANDBOX/f.a"
+base_at "$(g rev-parse basebr)"
+render_rr reviewer
+is_delta "AC35 an unrelated merge into the base" "$SHA_A"
+printf 'a.txt\nb.txt\nother.txt\n' > "$STUB_DIR/pr-files.77"
+render_rr reviewer
+assert_eq "1" "$(count_line "$PF" "Re-review: full diff (base-changed)")" 'AC35 the base changed a PR file: full review'
+g update-ref -d refs/remotes/origin/main
+render_rr reviewer
+assert_eq "1" "$(count_line "$PF" "Re-review: full diff (base-unresolved)")" 'AC35 an unknown base is a full review'
+base_at "$BASE_SHA"
+
+# Evidence that is not used still leads to the previous findings.
+previous_lines() { grep -c 'change_evidence.py previous [0-9a-f]\{64\}`' "$PF"; }
+fixture
+findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
+comments "mallory:$SANDBOX/f.a"
+printf '{"vcs": {"provider": "github"}, "markers": {"verify_authors": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' > "$SANDBOX/talos.pipeline.json"
+render_rr reviewer
+is_full 'AC35 unverified authors' unverified-authors
+assert_eq 1 "$(previous_lines)" 'AC35 unverified authors: the previous findings are still pointed at'
+fixture
+findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
+approval_body "$SANDBOX/ap.a" reviewer "$SHA_A"
+comments "owner1:$SANDBOX/f.a" "owner1:$SANDBOX/ap.a"
+render_rr reviewer
+is_full 'AC35 two different markers at one sha' ambiguous-evidence
+assert_eq 2 "$(previous_lines)" 'AC35 ambiguous evidence: every previous comment is pointed at'
+
+# A re-stamp's scope is the driver's call, from the same evidence.
+fixture
+approval_body "$SANDBOX/ap.a" reviewer "$SHA_A"
+comments "owner1:$SANDBOX/ap.a"
+printf 'approved %s, head %s\n' "$SHA_A" "$HEAD_SHA" > "$SANDBOX/restamp.in"
+restamp() { render reviewer --issue 468 --pr 77 --shape restamp --restamp-file "$SANDBOX/restamp.in"; }
+restamp
+assert_contains "$(cat "$PF")" 'Review only the delta since your prior approval.' 'AC35 a re-stamp with matching evidence is a delta'
+TALOS_REVIEW_KEY=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb restamp
+assert_contains "$(cat "$PF")" 'Review the full diff and spec, not only the delta (evidence-changed)' 'AC35 a re-stamp after a changed spec or policy is a full review'
+assert_not_contains "$(cat "$PF")" 'Review only the delta since your prior approval.' 'AC35 the full re-stamp does not also ask for a delta'
+assert_contains "$(cat "$PF")" "Coverage $HEAD_SHA | behavior=file:line result | callers=" 'AC32 the prompt states the Coverage format'
+
+# `prompt` computes the key itself, so an inline dispatch and `run` agree. It
+# binds the spec and the base's review guide, never the base sha.
+KEYORIGIN="$SANDBOX/keyorigin.git"
+git init -q --bare "$KEYORIGIN"
+g remote add origin "$KEYORIGIN"
+key_at() {  # <base-sha>: the Policy key of a render with that base on the remote
+  g push -q --force "$KEYORIGIN" "$1:refs/heads/main"
+  g fetch -q origin main
+  TALOS_REVIEW_KEY='' render reviewer --issue 468 --pr 77
+  sed -n 's/^Policy //p' "$PF"
+}
+base_commit() {  # <file>: a commit on the fork point that adds <file>
+  local file="$1"
+  g checkout -q -B keybase "$BASE_SHA"
+  printf 'x\n' > "$REPO/$file"; g add "$file"; g commit -q -m "$file"; g rev-parse HEAD
+  g checkout -q pr
+}
+fixture
+unrelated="$(base_commit unrelated.txt)"
+guided="$(base_commit REVIEW.md)"
+key1="$(key_at "$BASE_SHA")"
+assert_eq 64 "${#key1}" 'AC35 an inline prompt carries a review key'
+assert_eq "$key1" "$(key_at "$unrelated")" 'AC35 an unrelated merge into the base keeps the key'
+if [ "$key1" != "$(key_at "$guided")" ]; then pass 'AC35 a changed review guide changes the key'; else fail 'AC35 a changed review guide changes the key'; fi
+printf '{"number": 9, "body": "another spec", "labels": [], "comments": []}' > "$STUB_DIR/view-issue.468"
+if [ "$key1" != "$(key_at "$BASE_SHA")" ]; then pass 'AC35 a changed spec changes the key'; else fail 'AC35 a changed spec changes the key'; fi
+g remote remove origin
+base_at "$BASE_SHA"
+
+# ── AC7: security never takes the reviewer's sha──────────────────────────────
 fixture
 findings_body "$SANDBOX/f.rev" reviewer "$SHA_A"
 approval_body "$SANDBOX/ap.rev" reviewer "$SHA_A"

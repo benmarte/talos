@@ -135,4 +135,42 @@ c=r.get("convergence",{})
 print(c.get("first"),c.get("duplicates"),c.get("successful_issues"),c.get("roles",{}).get("reviewer",{}).get("recorded_tokens"))
 ' "$TALOS_ROOT/scripts")"
 assert_eq '1 1 3 24' "$metrics" 'AC36 deduplicate roles and merges; charge failed launches'
+# A PR crosses the window edge: its rounds are the runs after its first one. A
+# finding that survives a fix round is a repeat, and a cause on a still-open
+# finding is counted once.
+window="$(python3 -I -B - "$TALOS_ROOT/scripts" 2>&1 <<'PY'
+from datetime import datetime
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from talos_quality_report import collect
+
+with open('window.jsonl', 'w') as f:
+    def emit(event, ts, role='orchestrator', **fields):
+        print(json.dumps(dict(ts=ts, event=event, role=role, repo='a/b', issue=1, pr=2, **fields)), file=f)
+
+    def developer(ts, tokens, seconds):
+        emit('developer', ts, 'developer', verdict='PR_OPENED', tokens=tokens, duration_s=seconds)
+
+    def finding(ts, head, discovery, outcome='unresolved', **fields):
+        emit('finding_outcome', ts, stage='reviewer', head=head * 40, task='c' * 64,
+             outcome=outcome, discovery=discovery, **fields)
+
+    developer('2026-11-26T00:00:00Z', 1, 1)
+    developer('2026-12-02T00:00:00Z', 8, 5)
+    finding('2026-12-02T01:00:00Z', 'a', 'first')
+    developer('2026-12-03T00:00:00Z', 2, 7)
+    finding('2026-12-03T01:00:00Z', 'b', 'repeat', cause='test-gap', reply='wrong')
+    finding('2026-12-03T02:00:00Z', 'b', None, 'unknown', cause='test-gap', reply='wrong')
+    emit('merged', '2026-12-04T00:00:00Z')
+
+r, _ = collect('window.jsonl', 'a/b', *[datetime.fromisoformat(d + 'T00:00:00+00:00') for d in ('2026-12-01', '2026-12-08')])
+c = r['convergence']
+print(c['developer_rounds'], c['developer_rounds_per_success'], c['seconds'], c['seconds_per_success'],
+      c['recorded_tokens_per_success'], c['first'], c['repeat'], c['tasks'],
+      c['roles']['reviewer']['repeat'], r['signals']['finding_outcomes'], r['signals']['finding_causes'])
+PY
+)"
+assert_eq "2 2.0 12 12.0 10.0 1 1 1 1 {'wrong': 1} {'test-gap': 1}" "$window" 'AC36 rounds across windows, repeats, per-success costs and one cause per finding'
 finish
