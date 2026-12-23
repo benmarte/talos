@@ -971,10 +971,10 @@ fr 42 security --pr 9
 assert_eq "verdict=block:0" "$(printf '%s\n' "$OUT" | head -n 1):$(called read-comments)" "AC7 a budget block still prints verdict=block and reads no comments"
 
 # An unavailable owner or review check cannot authorize another attempt.
-for verb in read-comments pr-head view-pr check-approval-sha; do
+for verb in read-comments pr-head view-pr check-approval-sha malformed; do
   reset_stubs
   set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$HEAD_SHA"'\n' reviewer security adversarial)"
-  set_stub "$verb" 1 "" "boom"
+  if [ "$verb" = malformed ]; then set_stub read-comments 0 '{'; else set_stub "$verb" 1 "" "boom"; fi
   fr 42 security --pr 9
   assert_eq "stop reason=state-unavailable:0" "$OUT:$(called record-attempt)" "AC2 failed $verb stops before charging"
 done
