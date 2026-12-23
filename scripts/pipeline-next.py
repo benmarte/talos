@@ -553,14 +553,15 @@ def ci_route(data, summary=False, snapshot=None):
             # Confirm this generation again after next acquires the lease.
             with open('%s.ci-%d' % (snapshot, p['n']), 'w') as f:
                 json.dump(rec, f)
-        p['ci_due'] = rec['due']
+        p['ci_due'], p['ci_gate'] = rec['due'], rec['gate']
         if summary or rec['due'] > now:
             p['stage'] = 'ci'
             p['ci_seconds'] = max(0, now - rec['start'])
 
 
 def ci_action(p, policy):
-    if p.get('stage') == 'ci' and 'ci_due' in p:
+    # A merge-gate wait keeps the router's `wait reason=ci` (#960).
+    if p.get('stage') == 'ci' and p.get('ci_gate') in ('qa', 'qa-pending'):
         return action('wait', reason='ci-pending', pr=p['n'], issue=p['issue'],
                       retry_after_s=max(1, p['ci_due'] - ci_now()))
     return stage_action(p.get('stage'), p['n'], p['issue'], policy)
@@ -2217,17 +2218,17 @@ def where(data):
         return st if re.fullmatch(r'[a-z-]{1,20}', st) else 'unknown'
 
     inflight = [num(n) for n in data.get('inflight') or []]
-    ci = [p for p in prs if p.get('stage') == 'ci']
+    ci = [p for p in prs if p.get('stage') == 'ci' and 'ci_due' in p]   # a recorded CI wait
     pr_part = ', '.join(some([(num(p.get('n')), num(p.get('issue')), stage(p)) for p in prs
-                              if p.get('stage') != 'ci'], 'PR #%d (#%d) at %s'))
+                              if p not in ci], 'PR #%d (#%d) at %s'))
     issue_part = ('issue%s ' % ('s' if len(inflight) > 1 else '') + ', '.join(some(inflight, '#%d', 5))) if inflight else ''
     print('in flight: ' + ('; '.join(x for x in (pr_part, issue_part) if x) or 'nothing'))
     blocked = ['%s #%d' % ('PR' if k == 'PR' else 'issue', num(n)) for k, n in (data.get('blocked') or []) if isinstance(k, str)]
     held = [num(n) for n in data.get('held') or []]
     owners = sorted(set(held + [num(o.get('n')) for o in data.get('owners') or [] if isinstance(o, dict)]))
     waiting = (['blocked ' + ', '.join(some(blocked, '%s', 5))] if blocked else []) + (['owner ' + ', '.join(some(owners, '#%d', 5))] if owners else [])
-    waiting.extend('CI PR #%d (#%d)%s' % (num(p.get('n')), num(p.get('issue')),
-                   ' %ds' % num(p['ci_seconds']) if 'ci_seconds' in p else '') for p in ci[:4])
+    waiting.extend('CI PR #%d (#%d) %ds' % (num(p.get('n')), num(p.get('issue')), num(p['ci_seconds']))
+                   for p in ci[:4])
     print('waiting: ' + ('; '.join(waiting) if waiting else 'nothing'))
     a = dict(w.split('=', 1) for w in act.split()[1:] if '=' in w)
     # The issue untargeted `next` works first (#601): one order over both lists.

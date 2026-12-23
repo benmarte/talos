@@ -50,10 +50,10 @@ gw_run
 assert_not_contains "$OUT" "reason=ci-pending" "AC2 a pending CI does not end the run with reason=ci-pending"
 assert_eq "1" "$(gw_count '^agent qa$')" "AC2 QA is dispatched although CI is pending"
 
-# AC3 (same): without the gate the driver still waits once before QA.
+# AC3 (same): without the gate the driver still reads CI once before QA.
 gw_fixture off ready 1
 gw_run
-assert_eq "1" "$(gw_count '^vcs pr-checks-required 12 --wait')" "AC3 ready_gate off makes exactly one pr-checks-required --wait call"
-assert_eq "vcs pr-checks-required 12 --wait 900>agent qa" "$(gw_order)" "AC3 the wait comes before QA"
+assert_eq "1" "$(gw_count '^vcs pr-checks-required 12')" "AC3 ready_gate off makes exactly one pr-checks-required call"
+assert_eq "vcs pr-checks-required 12>agent qa" "$(gw_order)" "AC3 the CI read comes before QA"
 
 finish

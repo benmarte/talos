@@ -3,7 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- perf(run): let another issue use a clean lane while required CI is pending. Retry runs revisit waits automatically, and `state --summary` shows time waiting for CI.
+- perf(run): let another issue use a clean lane while required CI is pending. The driver no longer blocks for `verify.ci_wait_s`: without `--wait-retry`, a run with nothing else to do ends on the CI wait. Retry runs revisit waits automatically, and `state --summary` shows time waiting for CI.
 - fix(pipeline): ignore Python bytecode when checking global installs, keep stage instructions under 8,000 bytes, stop on blocked PM design reviews and record the current pm, qa and designer profile hashes.
 - feat(bench): export paired measurements and report cost per success including failed trials. Count usage across retries.
 - feat(quality): review local outcomes weekly or at sprint end in Mission Control. Model grading and user timers are separate opt-ins.
