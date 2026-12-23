@@ -537,7 +537,7 @@
 #                                             on stdout when either cannot be read.
 #                                             github, github-api, gitlab, azure; file
 #                                             mode has no PR.
-#   pr-mergeable <n>                          Print MERGEABLE / CONFLICTING / UNKNOWN
+#   pr-mergeable <n> [--cached]               Print MERGEABLE / CONFLICTING / UNKNOWN
 #                                             for the PR's mergeability with its base
 #                                             (#214). Exit 0/1/2 respectively. UNKNOWN
 #                                             is retried up to 4 times (GitHub computes
@@ -550,7 +550,10 @@
 #                                             concept). Used before dispatching QA and
 #                                             before QA's CI wait, since GitHub
 #                                             schedules no `pull_request` run for a
-#                                             CONFLICTING PR.
+#                                             CONFLICTING PR. --cached (github,
+#                                             #1727): answer from the PR object the
+#                                             current pass already read, with no
+#                                             retry; other providers ignore it.
 #   pr-behind <n>                             Is PR <n> behind its base (#1060)? Exit 0
 #                                             (prints `current`): the base head is an
 #                                             ancestor of the PR head, read from git
@@ -8542,6 +8545,15 @@ sys.exit(3 if users and len(sys.argv) < 3 else 1)' "$@"
       local n="${1:-}"
       _gh_num "$verb" PR "$n"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$n (.mergeable)"; return 0; }
+      # --cached (#1727): one look at the PR this pass already fetched, no retries.
+      if [ "${2:-}" = --cached ]; then
+        case "$(_gh_pull_cached "$n" | _gh_field mergeable)" in
+          True)  echo MERGEABLE; exit 0 ;;
+          False) echo CONFLICTING; exit 1 ;;
+        esac
+        echo UNKNOWN
+        exit 2
+      fi
       _github_fetch_mergeable() {
         case "$(_gh_req GET "$_GH_API/pulls/$n" | _gh_field mergeable)" in
           True)  echo MERGEABLE ;;

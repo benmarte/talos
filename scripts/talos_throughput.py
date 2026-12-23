@@ -5,12 +5,14 @@ when a PR's current head needs nothing more than CI, CI-dependent QA or the
 merge. Nothing else (a PR, a ready flag, a stage exit) is proof.
 
     python3 -I talos_throughput.py handoffs STATE --log LOG --repo R
-        [--leased 1,2] [--qa-after-ci]
+        [--leased 1,2] [--qa-after-ci] [--list | --skip PR,PR]
     python3 -I talos_throughput.py report --since TS --until TS [--as-of TS]
         --log LOG [--log LOG2 ...]
 
 `handoffs` prints the new records for a collect state (pipeline-hooks.sh appends
-them); `report` prints one JSON object and writes nothing. Beside the events
+them), with `--list` only each candidate's `<pr> <issue> <stage>`, so the driver can
+check it and `--skip` the unproven ones; `report` prints one JSON object and
+writes nothing. Beside the events
 log's own records, `report` reads two kinds an operator may supply: `ci_timing`
 (queued_at, started_at, completed_at) and `trial_backlog` (eligible_since), both
 with `repo` and `issue`.
@@ -28,7 +30,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import talos_events  # noqa: E402
 
 EVIDENCE = ("ready", "ci", "human-merge", "merge")
-DEFECT_VERDICTS = {"qa": "FAIL", "reviewer": "CHANGES", "security": "FINDINGS", "adversarial": "FINDINGS"}
+# By verdict event: the verdicts that say the work failed, and those that pass it
+# again. The full docs stage takes no verdict.
+FAILING = {"qa": ("FAIL", "RESTAMP_FAIL"), "reviewer": ("CHANGES", "RESTAMP_FAIL"),
+           "security": ("FINDINGS", "RESTAMP_FAIL"), "adversarial": ("FINDINGS", "RESTAMP_FAIL"),
+           "docs": ("RESTAMP_FAIL",)}
+PASSING = {"qa": ("PASS", "RESTAMP_PASS"), "reviewer": ("APPROVED", "RESTAMP_PASS"),
+           "security": ("CLEAR", "RESTAMP_PASS"), "adversarial": ("CLEAR", "RESTAMP_PASS"),
+           "docs": (None, "RESTAMP_PASS")}
+REJECTED = ("ALREADY_FIXED", "DUPLICATE", "NEEDS_MORE_INFO", "SECURITY_THREAT")  # validator: no work to do
 THROTTLE = frozenset(("provider-quota", "rate-limited", "provider-failed"))
 INFRA = THROTTLE | {"environment", "verify-timeout", "qa-flaky", "config-mutated"}  # slow CI is no failure
 
@@ -46,41 +56,58 @@ def defect(rec):
     event = rec.get("event")
     if event == "stage_start":
         return rec.get("stage") == "developer"
-    return (event in DEFECT_VERDICTS and rec.get("verdict") == DEFECT_VERDICTS[event]
-            and rec.get("reason") != "ci-pending")
+    if event == "queue_eject":
+        return True
+    return rec.get("verdict") in FAILING.get(event, ()) and rec.get("reason") != "ci-pending"
 
 
 # ── handoffs: the evidence a routed state gives ──────────────────────────────
 
-def handoffs(state, log, repo, leased=(), qa_after_ci=False):
-    """A new record per PR whose routed stage proves no work is left on it. A PR
-    of a leased issue (work in flight), an owner-held one and one whose red CI
-    or conflict sends it back (`unsettled`) prove nothing, nor does one with a
-    role still `open` on its head, except QA that waits on CI. A QA FAIL stands
-    for its head until QA is no longer open. One record per head, until a later
-    defect asks for new evidence."""
-    last = {}  # issue -> (pr, sha) of a handoff still standing
-    failed = {}  # issue -> the head a QA FAIL stands against
+def standing(log, repo):
+    """(last, failed) per issue: the (pr, head) of its handoff still standing,
+    and the (head, causes) a failure stands against. A failed head is evidence
+    again only when every gate that failed it passes it; a developer round with
+    no such cause (a conflict, red CI, a new spec) needs a new head."""
+    last, failed = {}, {}
     for rec in talos_events.read_events(log):
-        issue = str(rec.get("issue"))
         if rec.get("repo") not in (None, "", repo):
             continue
-        if rec.get("event") == "engineering_handoff":
+        issue, event = str(rec.get("issue")), rec.get("event")
+        if event == "engineering_handoff":
             last[issue] = (rec.get("pr"), rec.get("sha"))
-        elif defect(rec):
-            if rec.get("event") == "qa":
-                failed[issue] = rec.get("sha") or last.get(issue, (None, None))[1] or failed.get(issue)
-            last.pop(issue, None)
-        elif rec.get("event") == "qa" and rec.get("verdict") == "PASS":
             failed.pop(issue, None)
+        elif defect(rec):
+            head, causes = failed.get(issue, (None, set()))
+            new = rec.get("sha") or rec.get("input_sha") or head or last.get(issue, (None, None))[1]
+            causes = causes if new == head else set()
+            if event != "stage_start":
+                causes.add(event)
+            elif not causes:
+                causes.add("developer")
+            failed[issue] = (new, causes)
+            last.pop(issue, None)
+        elif issue in failed and rec.get("verdict") in PASSING.get(event, ()):
+            failed[issue][1].discard(event)
+            if not failed[issue][1]:
+                del failed[issue]
+    return last, failed
+
+
+def handoffs(state, log, repo, leased=(), qa_after_ci=False):
+    """A new record per PR whose routed stage shows no work is left on it: a
+    `clean` head (no red check, no conflict) that is not owner-held or failed, of
+    an issue no run has leased (work in flight), with no role still `open` except
+    QA that waits on CI. One record per head. The driver still proves each one
+    (talos.sh `_talos_handoff_proven`)."""
+    last, failed = standing(log, repo)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for pr in state.get("prs") or []:
         issue, number, sha = pr.get("issue"), pr.get("n"), pr.get("head")
         still = pr.get("open") or (["qa"] if pr.get("stage") == "qa" else [])
-        if (pr.get("stage") not in EVIDENCE + ("qa",) or pr.get("owner") or pr.get("unsettled")
-                or str(issue) in leased or last.get(str(issue)) == (number, sha)):
+        if (pr.get("stage") not in EVIDENCE + ("qa",) or not pr.get("clean") or pr.get("owner") or str(issue) in leased
+                or last.get(str(issue)) == (number, sha) or failed.get(str(issue), (None,))[0] == sha):
             continue
-        if still and (not qa_after_ci or still != ["qa"] or failed.get(str(issue)) == sha):
+        if still and (not qa_after_ci or still != ["qa"]):
             continue
         yield {"event": "engineering_handoff", "role": "orchestrator", "repo": repo, "issue": issue,
                "pr": number, "sha": sha, "stage": pr["stage"], "ts": now}
@@ -90,9 +117,10 @@ def handoffs(state, log, repo, leased=(), qa_after_ci=False):
 
 def load(paths, as_of):
     """(issues, loose): the records of each (repo, issue) in time order, and the
-    ones about no issue. A record with no repo takes its log's."""
+    ones about no issue. A record with no repo takes its log's. A log given
+    twice (lane worktrees share one) is read once."""
     rows = []
-    for path in paths:
+    for path in dict.fromkeys(str(Path(p).resolve()) for p in paths):
         if not Path(path).is_file():
             sys.exit("talos-throughput: no such log: %s" % path)
         records = list(talos_events.read_events(path))
@@ -105,23 +133,26 @@ def load(paths, as_of):
     issues, loose = collections.defaultdict(list), []
     for at, repo, rec in rows:
         if rec.get("issue"):
-            issues[repo, rec["issue"]].append((at, rec))
+            issues[repo, str(rec["issue"])].append((at, rec))
         else:
             loose.append((at, rec))
     return issues, loose
 
 
 def follow(records):
-    """One issue's history, folded. A failure counts once: when it takes the
-    standing handoff away, not again for the re-run that repairs it."""
-    row = dict(start=None, handoff=None, valid=False, failed=False, merged=None, qa_pass=None,
-               developer_starts=0, product=0, infra=0, ci=None, backlog=None,
-               starts=0, completions=0, tokens=0, unmetered=False)
+    """One issue's history, folded. `handoff` is its first handoff, `standing`
+    the one that began the valid period it is in (None while invalidated). A
+    failure counts once: when it takes the standing handoff away, not again for
+    the re-run that repairs it."""
+    row = dict(start=None, handoff=None, standing=None, failed=False, merged=None, qa_pass=None,
+               developer_starts=0, product=0, ci=None, backlog=None, rejected=False,
+               worked=[], starts=0, completions=0, tokens=0, unmetered=False)
     for at, rec in records:
         event = rec.get("event")
         if event == "stage_start":
             row["start"] = row["start"] or at
             row["starts"] += 1
+            row["worked"].append(at)
             row["developer_starts"] += rec.get("stage") == "developer"
         elif event in ("stage_complete", "stage_attempt"):
             tokens = talos_events.num(rec.get("tokens"))
@@ -130,7 +161,9 @@ def follow(records):
             row["tokens"] += tokens or 0
         elif event == "engineering_handoff":
             row["handoff"] = row["handoff"] or at
-            row["valid"] = True
+            row["standing"] = row["standing"] or at
+        elif event == "validator":
+            row["rejected"] = rec.get("verdict") in REJECTED
         elif event == "merged" and rec.get("role") == "orchestrator":
             row["merged"] = row["merged"] or at
         elif event == "ci_timing":
@@ -140,10 +173,8 @@ def follow(records):
         elif event == "qa" and rec.get("verdict") == "PASS" and row["handoff"]:
             row["qa_pass"] = at
         if row["handoff"] and defect(rec):
-            row["product"] += row["valid"]
-            row["valid"], row["failed"] = False, True
-        elif row["handoff"] and event == "run_end" and rec.get("reason") in INFRA:
-            row["infra"] += 1
+            row["product"] += row["standing"] is not None
+            row["standing"], row["qa_pass"], row["failed"] = None, None, True
     return row
 
 
@@ -164,8 +195,10 @@ def report(paths, since, until, as_of):
     issues, loose = load(paths, as_of)
     rows = {"%s#%s" % key: follow(records) for key, records in issues.items()}
     hours = (until - since) / 3600
-    cohort = {k: r for k, r in rows.items() if r["handoff"] is not None and since <= r["handoff"] < until}
-    done = {k: r for k, r in cohort.items() if r["valid"]}
+    before = lambda t: t is not None and t < until
+    within = lambda t: before(t) and t >= since
+    cohort = {k: r for k, r in rows.items() if within(r["handoff"])}
+    done = {k: r for k, r in cohort.items() if r["standing"] is not None}
     delivered = sum(r["merged"] is not None for r in cohort.values())
     queued, running, after, qa, merge = [], [], [], [], []
     for row in cohort.values():
@@ -174,18 +207,23 @@ def report(paths, since, until, as_of):
         enqueued, started, completed = row["ci"]
         queued.append(span(enqueued, started))
         running.append(span(started, completed))
-        after.append(span(latest(row["handoff"], enqueued), completed))
-        green = latest(row["handoff"], completed)
+        if row["standing"] is None:
+            continue  # invalidated: it is still engineering work, not a wait
+        after.append(span(latest(row["standing"], enqueued), completed))
+        green = latest(row["standing"], completed)
         qa.append(span(green, row["qa_pass"]))
         merge.append(span(latest(green, row["qa_pass"]), row["merged"]))
-    waits = [r for r in rows.values()
-             if r["backlog"] is not None and r["backlog"] < until and r["handoff"] is None]
+    # Unfinished at the window's end; what happens after it changes neither list.
+    unfinished = {k: r for k, r in rows.items()
+                  if not (before(r["handoff"]) or before(r["merged"]) or r["rejected"])}
+    waits = [r for r in unfinished.values() if before(r["backlog"])]
     seen = any(r["backlog"] is not None for r in rows.values())
-    # Only a run that ends on a limit records it; a slept-out wait leaves nothing,
-    # so no record is unknown (null), not zero.
+    # Only a run that ends records its stop; a slept-out wait leaves nothing, so
+    # no record is unknown (null), not zero. An untargeted run names no issue.
     stops = [rec for records in list(issues.values()) + [loose] for at, rec in records
-             if since <= at < until and rec.get("event") == "run_end"]
+             if within(at) and rec.get("event") == "run_end"]
     throttled = sum(rec.get("reason") in THROTTLE for rec in stops) or None
+    infra = sum(rec.get("reason") in INFRA for rec in stops) or None
     pressure = sum("hint=resource:" in str(rec.get("line")) for rec in stops) or None
     metered = done and all(not r["unmetered"] and r["completions"] and r["completions"] >= r["starts"]
                            for r in done.values())
@@ -198,14 +236,14 @@ def report(paths, since, until, as_of):
             "first_pass_yield": sum(not r["failed"] for r in cohort.values()) / len(cohort) if cohort else None,
         },
         "delivered": {"count": delivered, "per_hour": delivered / hours},
-        "pending": sorted(k for k, r in rows.items() if r["starts"] and not r["handoff"] and not r["merged"]),
-        "unknown": sorted(k for k, r in rows.items() if r["merged"] and not r["handoff"]),
+        "pending": sorted(k for k, r in unfinished.items() if any(within(t) for t in r["worked"])),
+        "unknown": sorted(k for k, r in rows.items() if within(r["merged"]) and not r["handoff"]),
         "cycle_time_s_p50": median(span(r["start"], r["handoff"]) for r in cohort.values()),
         "ci": {"queue_s_p50": median(queued), "execution_s_p50": median(running),
                "wait_after_handoff_s_p50": median(after)},
         "waits": {"post_ci_qa_s_p50": median(qa), "merge_s_p50": median(merge)},
         "failures": {"product_failures": sum(r["product"] for r in cohort.values()),
-                     "infrastructure_failures": sum(r["infra"] for r in cohort.values())},
+                     "infrastructure_failures": infra},
         "rework": {"developer_reruns": sum(max(0, r["developer_starts"] - 1) for r in cohort.values())},
         "backlog": {"eligible": len(waits),
                     "oldest_age_s": int(max((until - r["backlog"] for r in waits), default=0))} if seen else None,
@@ -224,6 +262,8 @@ def main(argv):
     emit.add_argument("--repo", required=True)
     emit.add_argument("--leased", default="")
     emit.add_argument("--qa-after-ci", action="store_true")
+    emit.add_argument("--list", action="store_true")
+    emit.add_argument("--skip", default="")
     read = verbs.add_parser("report")
     read.add_argument("--log", action="append", required=True)
     read.add_argument("--since", required=True)
@@ -236,7 +276,8 @@ def main(argv):
         except (OSError, ValueError):
             return 1
         for rec in handoffs(state, args.log, args.repo, set(args.leased.split(",")), args.qa_after_ci):
-            print(json.dumps(rec))
+            if str(rec["pr"]) not in args.skip.split(","):
+                print("%s %s %s" % (rec["pr"], rec["issue"], rec["stage"]) if args.list else json.dumps(rec))
         return 0
     since, until = stamp(args.since), stamp(args.until)
     as_of = stamp(args.as_of) if args.as_of else until

@@ -73,11 +73,13 @@
 # Same only-appends, events.enabled / events.path and never-block contract as
 # stage_start.
 #
-# handoffs STATE_FILE [--leased CSV] [--qa-after-ci] (#1727) appends one
-# `engineering_handoff` event (role `orchestrator`) per PR of the collect state
-# whose head needs nothing more than CI, CI-dependent QA or the merge, once per
-# head (talos_throughput.py says which). The evidence the throughput report
-# counts; same only-appends and never-block contract as stage_start.
+# handoffs STATE_FILE [--leased CSV] [--qa-after-ci] [--list | --skip CSV]
+# (#1727) appends one `engineering_handoff` event (role `orchestrator`) per PR of
+# the collect state whose head needs nothing more than CI, CI-dependent QA or the
+# merge, once per head (talos_throughput.py says which); `--skip` leaves out the
+# PRs the caller could not prove, and `--list` appends nothing and prints each
+# candidate's `<pr> <issue> <stage>`. The evidence the throughput report counts; same
+# only-appends and never-block contract as stage_start.
 #
 # score_event (#1352) appends one advisory `scorer` event from a sampled
 # LLM-as-judge run (scripts/pipeline-score.sh is its caller): role
@@ -828,6 +830,7 @@ handoffs() {
   log="$(_events_log_path)" && [ -n "$log" ] || return 0
   lines="$(python3 -I "$SCRIPT_DIR/talos_throughput.py" handoffs "$state" --log "$log" \
     --repo "$(_talos_repo)" "$@")" || return 0
+  case " $* " in *" --list "*) [ -z "$lines" ] || printf '%s\n' "$lines"; return 0 ;; esac
   while IFS= read -r line; do
     [ -z "$line" ] || _events_append "$line"
   done <<< "$lines"

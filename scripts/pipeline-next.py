@@ -379,7 +379,7 @@ def _label_set(item):
 
 opts = {}
 listed_draft = {}  # PR number -> the `isDraft` boolean its list-prs item carried (#1038)
-unsettled = set()  # PRs at the merge gate only because red CI or a conflict sends them back (#1727)
+red_prs = set()  # PRs at the merge gate only because red CI sends them back (#1727)
 open_roles = {}  # PR number -> the applicable roles with no current approval on its head (#1727)
 _deadline = None
 _running = None  # the read verb's Popen, so a signal can stop it
@@ -501,8 +501,6 @@ def conflicting(n):
     if opts.get('merge-auto') != 'true':
         return False
     rc, _, _ = vcs('pr-mergeable', str(n))
-    if rc == 1:
-        unsettled.add(n)
     return rc == 1
 
 
@@ -576,7 +574,7 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
         if rc != 0 and not red:
             return 'merge' if conflicting(n) else 'ci'
         if red:
-            unsettled.add(n)
+            red_prs.add(n)
     return 'merge' if opts.get('merge-auto') == 'true' else 'human-merge'
 
 
@@ -1022,8 +1020,12 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         prs.append({'n': n, 'issue': issue, 'head': head,
                     'owner': NEEDS_OWNER_LABEL in labels or NEEDS_OWNER_LABEL in issue_labels,
                     'stage': stage})
-        if n in unsettled:
-            prs[-1]['unsettled'] = True
+        # The throughput record (#1727) takes only a head nothing sends back: no
+        # red check, no conflict. `--cached` answers from this pass's PR read.
+        if opts.get('handoffs') == 'yes' and n not in red_prs \
+                and stage in ('ready', 'qa', 'ci', 'human-merge', 'merge') \
+                and vcs('pr-mergeable', str(n), '--cached', optional=True)[0] == 0:
+            prs[-1]['clean'] = True
         # Only these two stages can read as handed off with work still open.
         if stage in ('ready', 'qa') and open_roles.get(n):
             prs[-1]['open'] = open_roles[n]
