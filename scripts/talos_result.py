@@ -48,10 +48,13 @@ def identity(issue, base):
     # --dump resolves the run pin. Bind judgments to the trusted project
     # input too, without consulting live personal settings. A runner write
     # must invalidate the result even if the pin would mask that edit.
-    project = Path(os.getenv('PIPELINE_CONFIG') or 'talos.pipeline.json')
-    if project.is_file():
+    prefix = b'sources.project\0'
+    if not config.startswith(prefix):
+        raise ValueError('project source')
+    project = config[len(prefix):config.index(b'\0', len(prefix))]
+    if project:
         policy.update(b'\0project\0')
-        with project.open('rb') as f:
+        with open(project, 'rb') as f:
             for chunk in iter(lambda: f.read(65536), b''):
                 policy.update(chunk)
     env = (platform.system(), platform.release(), platform.machine(), os.getenv('TALOS_VERIFY_ENV_ID'))

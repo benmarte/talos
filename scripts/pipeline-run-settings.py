@@ -70,6 +70,7 @@ def _pin_run(path, project_path, user_path, global_path):
     if _LOAD_ERRORS or slug != _run_trust(global_path) or 'secret_shape' not in globals():
         _run_invalid()
     data = json.dumps(dict(identity=_run_identity(), slug=slug, user_path=global_path,
+                           user_source=user_path,
                            common=os.path.realpath(_git_out('rev-parse', '--git-common-dir')),
                            layers=_settings_only([project, user, _USER_PROJECT]),
                            project_key=_USER_PROJECT_KEY, active=_PROFILE.get('active', ''))).encode()

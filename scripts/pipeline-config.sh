@@ -1231,14 +1231,16 @@ def _file_layers(project_path, user_path):
     return project, _load_user_layer(user_path, project_path)
 
 _RUN_ACTIVE = ""
+_RUN_USER_SOURCE = None
 
 def load_layers(project_path, user_path, env=True):
-    global _USER_PROJECT, _USER_PROJECT_KEY, _RUN_ACTIVE
+    global _USER_PROJECT, _USER_PROJECT_KEY, _RUN_ACTIVE, _RUN_USER_SOURCE
     _USER_PROJECT, _USER_PROJECT_KEY = {}, ""
     if os.environ.get("TALOS_RUN_DIGEST") or os.environ.get("TALOS_RUN_SETTINGS"):
         pin = _read_run()
         project, user, _USER_PROJECT = pin["layers"]
         _USER_PROJECT_KEY, _RUN_ACTIVE = pin["project_key"], pin["active"]
+        _RUN_USER_SOURCE = pin["user_source"]
     else:
         project, user = _file_layers(project_path, user_path)
     # default < global < repo < projects[slug] < env (#1209): the user file's
@@ -2182,7 +2184,8 @@ def _dump(env_keys, secrets_path):
         out.write(b"\x00")
 
     _dump_pair("sources.project", sys.argv[2])
-    _dump_pair("sources.global", sys.argv[3])
+    # The first personal file created mid-run did not supply this policy.
+    _dump_pair("sources.global", sys.argv[3] if _RUN_USER_SOURCE is None else _RUN_USER_SOURCE)
     _dump_pair("sources.env_keys", env_keys)
     _dump_pair("sources.secrets_path", secrets_path)
     if os.environ.get("_TALOS_VCS_POLICY") == "1":
