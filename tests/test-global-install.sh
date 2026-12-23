@@ -385,6 +385,9 @@ chmod +x "$T10_SRC/scripts/pipeline-newthing.sh"
 # Start clean regardless of which Python tests ran before this one.
 find "${T10_SRC:?}/scripts" -type f -name '*.pyc' -delete || exit 1
 find "${T10_SRC:?}/scripts" -depth -type d -name __pycache__ -empty -delete || exit 1
+# A shipped script can already occupy the old drift probe's path.
+mkdir -p "$T10_SRC/scripts/lib/__pycache__" || exit 1
+touch "$T10_SRC/scripts/lib/__pycache__/extra.sh" || exit 1
 
 T10_HOME="$SANDBOX/t10-home"
 T10_CLAUDE="$SANDBOX/t10-claude"
@@ -408,7 +411,10 @@ assert_scripts_match "$T10_SRC/scripts" "$T10_HOME/.talos/scripts" \
 
 # Repeat with interpreter debris in the scratch source only. The structural
 # comparison ignores it, but the installer must not copy it.
-mkdir -p "$T10_SRC/scripts/__pycache__" || exit 1
+cache_parent="$(mktemp -d "$T10_SRC/scripts/lib/orphan.XXXXXXXX")" || exit 1
+[ -n "$cache_parent" ] && [ -d "$cache_parent" ] || exit 1
+mkdir -p "$cache_parent/__pycache__" "$T10_SRC/scripts/__pycache__" || exit 1
+touch "$cache_parent/__pycache__/old.cpython-313.pyc" || exit 1
 touch "$T10_SRC/scripts/__pycache__/probe.cpython-313.pyc" "$T10_SRC/scripts/probe.pyc" || exit 1
 T10_DIRTY="$SANDBOX/t10-dirty"
 mkdir -p "$T10_DIRTY"
@@ -416,7 +422,9 @@ HOME="$T10_DIRTY" CLAUDE_CONFIG_DIR="$T10_DIRTY/.claude" \
   bash "$T10_SRC/install.sh" --global --no-agent-skills >/dev/null 2>&1
 assert_eq "0" "$?" "--global succeeds with Python caches in source (#1715)"
 assert_scripts_match "$T10_SRC/scripts" "$T10_DIRTY/.talos/scripts" \
-  "--global matches scripts/ despite Python caches (#1715)"
+  "AC1 matches scripts despite a source-only cache parent"
+assert_file_absent "$T10_DIRTY/.talos/scripts/lib/${cache_parent##*/}" \
+  "AC1 omits the cache-only parent"
 assert_file_absent "$T10_DIRTY/.talos/scripts/__pycache__/probe.cpython-313.pyc" \
   "--global does not install cached bytecode (#1715)"
 assert_file_absent "$T10_DIRTY/.talos/scripts/probe.pyc" \
