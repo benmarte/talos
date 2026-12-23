@@ -61,10 +61,12 @@ def infrastructure(rec):
 def handoffs(state, log, repo, leased=(), qa_after_ci=False):
     """A new record per PR whose routed stage proves no work is left on it. A PR
     of a leased issue (work in flight), an owner-held one and one whose red CI
-    or conflict sends it back (`unsettled`) prove nothing. One record per head,
-    until a later defect asks for new evidence."""
-    stages = EVIDENCE + (("qa",) if qa_after_ci else ())
+    or conflict sends it back (`unsettled`) prove nothing, nor does one with a
+    role still `open` on its head, except QA that waits on CI. A QA FAIL stands
+    for its head until QA is no longer open. One record per head, until a later
+    defect asks for new evidence."""
     last = {}  # issue -> (pr, sha) of a handoff still standing
+    failed = {}  # issue -> the head a QA FAIL stands against
     for rec in talos_events.read_events(log):
         issue = str(rec.get("issue"))
         if rec.get("repo") not in (None, "", repo):
@@ -72,12 +74,19 @@ def handoffs(state, log, repo, leased=(), qa_after_ci=False):
         if rec.get("event") == "engineering_handoff":
             last[issue] = (rec.get("pr"), rec.get("sha"))
         elif defect(rec):
+            if rec.get("event") == "qa":
+                failed[issue] = rec.get("sha") or last.get(issue, (None, None))[1] or failed.get(issue)
             last.pop(issue, None)
+        elif rec.get("event") == "qa" and rec.get("verdict") == "PASS":
+            failed.pop(issue, None)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for pr in state.get("prs") or []:
         issue, number, sha = pr.get("issue"), pr.get("n"), pr.get("head")
-        if (pr.get("stage") not in stages or pr.get("owner") or pr.get("unsettled")
+        still = pr.get("open") or (["qa"] if pr.get("stage") == "qa" else [])
+        if (pr.get("stage") not in EVIDENCE + ("qa",) or pr.get("owner") or pr.get("unsettled")
                 or str(issue) in leased or last.get(str(issue)) == (number, sha)):
+            continue
+        if still and (not qa_after_ci or still != ["qa"] or failed.get(str(issue)) == sha):
             continue
         yield {"event": "engineering_handoff", "role": "orchestrator", "repo": repo, "issue": issue,
                "pr": number, "sha": sha, "stage": pr["stage"], "ts": now}
@@ -109,9 +118,10 @@ def load(paths, as_of):
 
 
 def follow(records):
-    """One issue's history, folded."""
+    """One issue's history, folded. A failure counts once: when it takes the
+    standing handoff away, not again for the re-run that repairs it."""
     row = dict(start=None, handoff=None, valid=False, failed=False, merged=None, qa_pass=None,
-               developer_starts=0, product=0, infra=0, throttled=0, ci=None, backlog=None,
+               developer_starts=0, product=0, infra=0, ci=None, backlog=None,
                starts=0, completions=0, tokens=0, unmetered=False)
     for at, rec in records:
         event = rec.get("event")
@@ -135,10 +145,8 @@ def follow(records):
             row["backlog"] = stamp(rec.get("eligible_since"))
         elif event == "qa" and rec.get("verdict") == "PASS" and row["handoff"]:
             row["qa_pass"] = at
-        if event == "run_end":
-            row["throttled"] += rec.get("reason") in THROTTLE
         if row["handoff"] and defect(rec):
-            row["product"] += 1
+            row["product"] += row["valid"]
             row["valid"], row["failed"] = False, True
         elif row["handoff"] and infrastructure(rec):
             row["infra"] += 1
@@ -179,6 +187,10 @@ def report(paths, since, until, as_of):
     waits = [r for r in rows.values() if r["backlog"] is not None and r["handoff"] is None]
     seen = any(r["backlog"] is not None for r in rows.values())
     pressure = [rec for at, rec in loose if rec.get("event") == "admission_wait" and since <= at < until]
+    # A run that ends on a quota writes `run_end`; one that sleeps it out writes
+    # `throttle_wait`. Only those of the window are its throttling.
+    throttled = sum(rec.get("event") in ("run_end", "throttle_wait") and rec.get("reason") in THROTTLE
+                    for records in list(issues.values()) + [loose] for at, rec in records if since <= at < until)
     metered = done and all(not r["unmetered"] and r["completions"] and r["completions"] >= r["starts"]
                            for r in done.values())
     iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -201,8 +213,7 @@ def report(paths, since, until, as_of):
         "rework": {"developer_reruns": sum(max(0, r["developer_starts"] - 1) for r in cohort.values())},
         "backlog": {"eligible": len(waits),
                     "oldest_age_s": int(max((until - r["backlog"] for r in waits), default=0))} if seen else None,
-        "provider_throttling": sum(r["throttled"] for r in rows.values())
-        + sum(rec.get("event") == "run_end" and rec.get("reason") in THROTTLE for _, rec in loose),
+        "provider_throttling": throttled,
         "resource_pressure": {"admission_waits": len(pressure),
                               "waited_s": sum(talos_events.num(r.get("waited_s")) or 0 for r in pressure)},
         "tokens_per_completed_issue": sum(r["tokens"] for r in done.values()) / len(done) if metered else None,

@@ -176,8 +176,11 @@ case "$_slots" in
   *)
     case " ${TALOS_ADMISSION_HELD:-} " in
       *" verify "*) ;;
-      *) exec python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --pool verify --slots "$_slots" \
-           --mode "$(cfg admission.mode)" -- bash "$0" ${_argv[@]+"${_argv[@]}"} ;;
+      *) _mode="$(cfg admission.mode)"
+         # `exec` runs no EXIT hook, so the config cache goes now.
+         [ -z "$_CFG_CACHE_DIR" ] || rm -rf "${_CFG_CACHE_DIR:?}"
+         exec python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --pool verify --slots "$_slots" \
+           --mode "$_mode" -- bash "$0" ${_argv[@]+"${_argv[@]}"} ;;
     esac
     ;;
 esac

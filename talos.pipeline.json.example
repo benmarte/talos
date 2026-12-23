@@ -261,7 +261,7 @@
     "on_wait": "exit"
   },
 
-  "_note_admission": "Opt-in caps on what the lanes of one machine do at once; set them in the user config, the same for every driver. verify_slots (default 0, no limit) is how many pipeline-verify.sh runs may go at once; provider_slots holds one \"<runner>=<n>\" entry per pool of stage agents; mode \"adaptive\" lowers a pool under sustained load or quota pressure. They only hold work back: no ceiling, routing or gate changes.",
+  "_note_admission": "Opt-in caps on what the lanes of one machine do at once; set them in the user config, the same for every driver. verify_slots (default 0, no limit) is how many pipeline-verify.sh runs may go at once; provider_slots holds \"<runner>=<n>\" or \"<profile>=<n>\" entries that cap the stage agents of one connection; mode \"adaptive\" lowers a pool under sustained load or quota pressure. They only hold work back: no ceiling, routing or gate changes.",
   "admission": {
     "mode": "static",
     "verify_slots": 0,

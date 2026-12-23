@@ -79,6 +79,10 @@
 # head (talos_throughput.py says which). The evidence the throughput report
 # counts; same only-appends and never-block contract as stage_start.
 #
+# throttle_wait REASON (#1727) appends one `throttle_wait` event when `talos.sh
+# run` sleeps out a provider limit (provider-quota | rate-limited): such a run
+# writes no `run_end`, so the throughput report counts this instead.
+#
 # score_event (#1352) appends one advisory `scorer` event from a sampled
 # LLM-as-judge run (scripts/pipeline-score.sh is its caller): role
 # `orchestrator` (no cost view counts it as a stage run), `scorer` (the rubric
@@ -833,6 +837,17 @@ handoffs() {
   done <<< "$lines"
 }
 
+# throttle_wait REASON: see the header.
+throttle_wait() {
+  case "${1:-}" in provider-quota | rate-limited) ;; *) _hooks_usage; exit 2 ;; esac
+  _events_append "$(TALOS_TW_REASON="$1" TALOS_TW_REPO="$(_talos_repo)" python3 -I -c '
+import datetime, json, os
+print(json.dumps({"event": "throttle_wait", "role": "orchestrator", "reason": os.environ["TALOS_TW_REASON"],
+                  "repo": os.environ["TALOS_TW_REPO"] or None,
+                  "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}))
+')"
+}
+
 # run_end STOP_LINE [--issue N]: see the header.
 run_end() {
   local line="${1:-}" issue=""
@@ -1152,6 +1167,10 @@ case "$VERB" in
   handoffs)
     shift
     handoffs "$@"
+    ;;
+  throttle_wait)
+    shift
+    throttle_wait "$@"
     ;;
   hand_note)
     shift

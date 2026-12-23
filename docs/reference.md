@@ -1992,18 +1992,20 @@ Lanes are capped by `issues.max_parallel`; these keys also cap what the lanes do
 | Key | Default | Meaning |
 |---|---|---|
 | `admission.verify_slots` | `0` | Above 0, at most this many `pipeline-verify.sh` runs at once; `0` is no limit |
-| `admission.provider_slots` | empty | One `"<runner>=<n>"` entry per pool, e.g. `["claude=4", "codex=2"]`: at most `n` stage agents of that runner started by `talos.sh run` at once (the role's primary runner counts, not its fallback) |
+| `admission.provider_slots` | empty | `"<runner>=<n>"` or `"<profile>=<n>"` entries, e.g. `["claude=4", "codex=2"]`: at most `n` stage agents per pool started by `talos.sh run` at once. A pool is one runner plus the profile the role takes it from, so two profiles behind one runner have separate pools; its size is the profile's entry, else the runner's. The role's primary runner counts, not its fallback |
 | `admission.mode` | `static` | `adaptive` lets a pool use fewer slots than configured under pressure |
 
 The slots are shared by every driver of the machine (`$TALOS_HOME/admission/`, or `TALOS_ADMISSION_DIR`), so set the same numbers for all of them, normally in the user config. A slot is a kernel file lock: a holder that dies frees it, and a waiter sleeps in the kernel instead of polling. A verify slot is held only while the verify command runs, never while CI runs. A wait for a verify slot counts against the caller's own command timeout.
 
-`next` passes over an issue whose next stage has no free provider slot and takes an eligible sibling. With nothing else to do it takes the issue anyway and the stage waits for its slot, so no issue starves.
+`next` takes an eligible sibling instead of a stage whose pool is full or out of quota. With nothing else to do it takes that stage anyway and it waits its turn. A pinned `--issue` run has no sibling and always waits. While `run` waits for a slot it obeys `run --stop` and renews its lease, and afterwards it checks again that the issue and PR are still open and not newly blocked. `verify.teardown` never queues for a verify slot.
 
-`adaptive`: a pool drops one slot, never below one, after 2 minutes of pressure, and gets one back after 4 minutes of headroom. Pressure for the verify pool is a 1-minute load average above 1.0 per CPU (headroom: below 0.75), sampled when a slot is claimed. A provider pool drops a slot when its quota is exhausted. A signal that cannot be read changes nothing. A run that meets an exhausted quota still ends on the `provider-quota` wait, as without these keys.
+`adaptive`: a pool drops one slot, never below one, after 2 minutes of pressure, and gets one back after 4 minutes of headroom. Pressure for the verify pool is a 1-minute load average above 1.0 per CPU (headroom: below 0.75), sampled when a slot is claimed. A provider pool drops a slot when its quota is exhausted. A signal that cannot be read changes nothing.
+
+When a stage of a queue run meets an exhausted quota, the run sets that role aside and goes on with the other work. A quota that is not one model's also marks the role's pool as down until the reset, for every lane, for as long as the runner's `providers.json` row stands. The run waits (`--wait-retry`) or ends on the `provider-quota` wait only when such a role is all that is left. `--wait-retry` then no longer pauses every pass for a marked provider.
 
 ### Throughput trial
 
-The measure is **issues that completed engineering per wall-clock hour**, not merges or busy lanes. `talos.sh next` writes an `engineering_handoff` event the first time it finds a PR's head needs nothing more than external CI, CI-dependent QA or the merge: every applicable approval is current, no run holds the issue, and no red check or conflict sends it back. A PR, a ready flag or a finished stage is not evidence. The merge gate runs later, so a block there that sends nothing back to the developer (forbidden files, for one) does not withdraw the handoff.
+The measure is **issues that completed engineering per wall-clock hour**, not merges or busy lanes. `talos.sh next` writes an `engineering_handoff` event the first time it finds a PR's head needs nothing more than external CI, CI-dependent QA or the merge: every applicable approval is current (QA too, unless it waits on CI: local QA that runs after the PR is marked ready is pending work), no run holds the issue, and no red check or conflict sends it back. A PR, a ready flag or a finished stage is not evidence. The merge gate runs later, so a block there that sends nothing back to the developer (forbidden files, for one) does not withdraw the handoff.
 
 ```bash
 python3 -I scripts/talos_throughput.py report \
@@ -2011,7 +2013,7 @@ python3 -I scripts/talos_throughput.py report \
   --log "$(git rev-parse --git-common-dir)/talos/events.jsonl" --log ~/.talos/admission/log.jsonl
 ```
 
-It prints one JSON object. Every `--log` must exist, so name the admission log only once something has waited. Each repository and issue counts once, at its first handoff; requeues, new heads, retries and merges add nothing. A later developer run, QA failure or review finding takes the issue out of its window's count until a new handoff; CI-pending, quota and environment failures do not. `--as-of` follows delivery past the window. `unknown` lists merges with no handoff evidence (for example work driven without `talos.sh`), and a figure with no evidence is `null`. A batched PR counts as its lead issue only.
+It prints one JSON object. Every `--log` must exist, so name the admission log only once something has waited. Each repository and issue counts once, at its first handoff; requeues, new heads, retries and merges add nothing. A later developer run, QA failure or review finding takes the issue out of its window's count until a new handoff and counts as one product failure; CI-pending, quota and environment failures do not. `provider_throttling` counts the window's runs that ended on a provider limit and the waits `talos.sh run` slept out or routed around. `--as-of` follows delivery past the window. `unknown` lists merges with no handoff evidence (for example work driven without `talos.sh`), and a figure with no evidence is `null`. A batched PR counts as its lead issue only.
 
 The events log holds no CI timestamps or backlog. To report them, append one line per issue to a log you pass with `--log`:
 
@@ -2893,6 +2895,8 @@ Every `post_stage` payload is also appended as one JSON line to `<git common dir
 `talos.sh prompt` also appends a `stage_start` line (role `orchestrator`, field `stage`) per dispatched stage. It runs no hook and no cost view counts it.
 
 `talos.sh next` appends an `engineering_handoff` line (role `orchestrator`, plus `repo`, `issue`, `pr`, `sha`, `stage`, `ts`) when a PR's head has no engineering work left, once per head ([Throughput trial](#throughput-trial)). It runs no hook and no cost view counts it.
+
+`talos.sh run` appends a `throttle_wait` line (role `orchestrator`, `reason`, `repo`, `ts`) when it sleeps out a provider limit, or sets a role aside for one under `admission.provider_slots`. It runs no hook and no cost view counts it.
 
 `talos.sh run` appends one `run_end` line when it ends, from its exit hook: the stop line as printed, parsed. Role `orchestrator`, plus `ts`, `issue` (the stop line's `issue=`, else the run's `--issue` target, else null), `pr`, `repo`, `verdict`, `reason` and `detail` (the same words of the stop line, null when absent), `stage` (the stop line's `role=`) and `line` (the stop line). A run that continues after a merge writes none; only its final image does, and a run with no stop line writes none. It runs no hook and no cost view counts it; `pipeline-events.sh list --event run_end` shows it.
 

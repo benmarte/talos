@@ -246,6 +246,9 @@ waiting "$REV" w1; assert_eq "0" "$?" "AC64 run says it waits for a slot"
 printf 'open\npipeline:blocked\n' > "$STUB_DIR/pr-state.12"
 release w1 "$HOLDER"; drain; wait "$RUNPID"; exec 8<&-
 assert_eq "" "$(agents)" "AC64 an issue blocked during the wait is not dispatched" "$(cat "$SANDBOX/run.out")"
+waiting "$REV" w3; printf 'closed\n' > "$STUB_DIR/pr-state.12"
+release w3 "$HOLDER"; drain; wait "$RUNPID"; exec 8<&-
+assert_eq "" "$(agents)" "AC64 a PR closed during the wait is not dispatched" "$(cat "$SANDBOX/run.out")"
 waiting "$REV" w2
 bash "$GS/talos.sh" run --stop >/dev/null 2>&1
 drain
