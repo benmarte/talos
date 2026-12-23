@@ -298,9 +298,7 @@ def entries(root, prefix=""):
         for p in paths:
             name = prefix + p.name
             if p.is_dir(follow_symlinks=False):
-                # Cache directories can be absent, but their sources still count.
-                if p.name != "__pycache__":
-                    yield name, None
+                # Only files count, including scripts inside cache directories.
                 yield from entries(p.path, name + "/")
             elif not (p.is_file(follow_symlinks=False) and
                       (p.name.endswith(".pyc") or p.name == ".vcs-hypothetical-catchall.sh.tmp")):
@@ -311,10 +309,7 @@ def compare(left, right):
     for name in sorted(source.keys() | installed.keys()):
         if name not in installed or name not in source:
             sys.exit(f"Only in {left if name in source else right}: {name}")
-        a, b = source[name], installed[name]
-        if a is None and b is None:
-            continue
-        if a is None or b is None or not filecmp.cmp(a, b, shallow=False):
+        if not filecmp.cmp(source[name], installed[name], shallow=False):
             sys.exit(f"Files differ: {left}/{name} and {right}/{name}")
 
 try:
@@ -430,14 +425,23 @@ assert_file_absent "$T10_DIRTY/.talos/scripts/__pycache__/probe.cpython-313.pyc"
 assert_file_absent "$T10_DIRTY/.talos/scripts/probe.pyc" \
   "--global does not install loose bytecode (#1715)"
 
-mkdir -p "$T10_SRC/scripts/lib" "$T10_DIRTY/.talos/scripts/lib" || exit 1
-for dir in debug.pyc lib/__pycache__; do
-  probe="$T10_DIRTY/.talos/scripts/$dir/extra.sh"
-  mkdir -p "${probe%/*}" && touch "$probe" || exit 1
-  compare_scripts "$T10_SRC/scripts" "$T10_DIRTY/.talos/scripts" 2>/dev/null
-  assert_eq "1" "$?" "AC1 detects an extra installed script inside $dir"
-  rm "$probe" && rmdir "${probe%/*}" || exit 1
+# Isolate each mutation; the sandbox owns the copies, never the installed files.
+installed="$T10_DIRTY/.talos/scripts"
+for drift in debug.pyc lib/__pycache__ missing same-size; do
+  copy="$(mktemp -d "$SANDBOX/drift.XXXXXXXX")" || exit 1
+  [ -n "$copy" ] && [ -d "$copy" ] && cp -R "$installed/." "$copy/" || exit 1
+  case "$drift" in
+    missing) rm "${copy:?}/pipeline-newthing.sh" || exit 1 ;;
+    same-size) printf '#!/usr/bin/env bash\necho old\n' > "$copy/pipeline-newthing.sh" || exit 1 ;;
+    *)
+      mkdir -p "$copy/$drift" || exit 1
+      (set -C; : > "$copy/$drift/${copy##*/}.sh") || exit 1 ;;
+  esac
+  compare_scripts "$installed" "$copy" 2>/dev/null
+  assert_eq "1" "$?" "AC1 detects installed script drift: $drift"
 done
+diff -rq "$T10_HOME/.talos/scripts" "$installed"
+assert_eq "0" "$?" "AC1 drift probes leave the original install unchanged"
 
 # ── Test 11: playbooks land under ~/.talos/skills; ~/.claude copies unchanged ─
 # (#363) Every command in TALOS_COMMANDS is copied to <talos home>/skills/<command>/
