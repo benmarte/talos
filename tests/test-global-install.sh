@@ -410,6 +410,7 @@ cache_parent="$(mktemp -d "$T10_SRC/scripts/lib/orphan.XXXXXXXX")" || exit 1
 [ -n "$cache_parent" ] && [ -d "$cache_parent" ] || exit 1
 mkdir -p "$cache_parent/__pycache__" "$T10_SRC/scripts/__pycache__" || exit 1
 touch "$cache_parent/__pycache__/old.cpython-313.pyc" || exit 1
+touch "$T10_SRC/scripts/__pycache__/talos_design.cpython-313.pyc.140123456789120" || exit 1
 touch "$T10_SRC/scripts/__pycache__/probe.cpython-313.pyc" "$T10_SRC/scripts/probe.pyc" || exit 1
 T10_DIRTY="$SANDBOX/t10-dirty"
 mkdir -p "$T10_DIRTY"
