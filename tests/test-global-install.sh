@@ -416,10 +416,14 @@ assert_file_absent "$T10_DIRTY/.talos/scripts/__pycache__/probe.cpython-313.pyc"
 assert_file_absent "$T10_DIRTY/.talos/scripts/probe.pyc" \
   "--global does not install loose bytecode (#1715)"
 
-mkdir "$T10_DIRTY/.talos/scripts/debug.pyc" || exit 1
-touch "$T10_DIRTY/.talos/scripts/debug.pyc/extra.sh" || exit 1
-compare_scripts "$T10_SRC/scripts" "$T10_DIRTY/.talos/scripts" 2>/dev/null
-assert_eq "1" "$?" "AC1 detects an extra installed script inside a .pyc directory"
+mkdir -p "$T10_SRC/scripts/lib" "$T10_DIRTY/.talos/scripts/lib" || exit 1
+for dir in debug.pyc lib/__pycache__; do
+  probe="$T10_DIRTY/.talos/scripts/$dir/extra.sh"
+  mkdir -p "${probe%/*}" && touch "$probe" || exit 1
+  compare_scripts "$T10_SRC/scripts" "$T10_DIRTY/.talos/scripts" 2>/dev/null
+  assert_eq "1" "$?" "AC1 detects an extra installed script inside $dir"
+  rm "$probe" && rmdir "${probe%/*}" || exit 1
+done
 
 # ── Test 11: playbooks land under ~/.talos/skills; ~/.claude copies unchanged ─
 # (#363) Every command in TALOS_COMMANDS is copied to <talos home>/skills/<command>/
