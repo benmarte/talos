@@ -5,7 +5,8 @@ verbs:
                                      per-role runner/model/effort as sanitised KEY=value lines,
                                      then, under ORCHESTRATOR=llm only, ref=<topic>
                                      for each playbook ref that applies to the run
-  gate fix-round <N> <stage> [--pr M]  the checks before a developer fix round:
+  gate fix-round <N> <stage> [--pr M [--conflict]]
+                                     the checks before a developer fix round:
                                      verdict=redispatch, verdict=block,
                                      verdict=ask-owner or verdict=review-first
   gate merge <pr> <issue>            every Step 4 merge gate, one verdict:
