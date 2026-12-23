@@ -12,8 +12,8 @@ set -u
 TALOS_RUN_PART=850 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
 
 printf '%s' "$STUB_BODY" > "$GS/pipeline-mergebase.sh"
-mc850_fixture() {  # merge.auto_sync is off, as in the bug report
-  merge_fixture "$ALL_APPROVALS" ', "merge": {"auto_sync": false}'
+mc850_fixture() {  # merge.auto_sync is off, as in the bug report ; $1 = more config members
+  merge_fixture "$ALL_APPROVALS" ', "merge": {"auto_sync": false}'"${1:-}"
   printf 'CHANGELOG.md\nscripts/talos.sh\n' > "$STUB_DIR/conflict-files.out"
   draft_ready  # draft_cfg turns pr.draft on: the gate asks pr-is-draft, which says ready
   printf 3 > "$STUB_DIR/mergebase.rc"
@@ -49,6 +49,37 @@ assert_contains "$MC_PROMPT" "conflicts with the base" "AC1 the prior stage summ
 assert_contains "$MC_PROMPT" "scripts/talos.sh" "AC1 the prior stage summary names a conflicting path"
 assert_eq "vcs record-attempt 9 developer --pr 12>agent developer" "$(mc850_order)" \
   "AC2 gate fix-round records the developer attempt on the PR before the dispatch"
+assert_not_contains "$MC_PROMPT" "qa findings:" "#1688 a conflict round from the merge gate carries no QA report"
+
+# #1688: a test-budget round that starts inside a conflict round is its own,
+# ordinary developer round.
+printf '%s\n' 'diff --git a/src/a.py b/src/a.py' 'new file mode 100644' '--- /dev/null' '+++ b/src/a.py' \
+  '@@ -0,0 +1 @@' '+x = 1' 'diff --git a/tests/test_a.py b/tests/test_a.py' '--- a/tests/test_a.py' \
+  '+++ b/tests/test_a.py' '@@ -1 +1,5 @@' ' x' '+a' '+b' '+c' '+d' > "$SANDBOX/diff.over"
+mc850_budget() {  # the conflict round leaves PR 12 over budget; the budget round trims it
+  mc850_fixture ', "tests": {"budget": {"max_test_to_prod_ratio": 3, "free_test_lines": 0}}'
+  mc850_push
+  cp "$SANDBOX/diff.over" "$STUB_DIR/diff-pr.12"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.12"
+  cat > "$STUB_DIR/hook.developer.2" <<'HOOK'
+head -n 6 "$d/diff-pr.12" > "$d/diff.within"; cp "$d/diff.within" "$d/diff-pr.12"
+printf cccccccccccccccccccccccccccccccccccccccc > "$d/pr-head.12"
+HOOK
+}
+mc850_rounds() { journal | grep -E '^vcs record-attempt 9 developer' | tr '\n' '>' | sed 's/>$//'; }
+MC_BOTH="vcs record-attempt 9 developer --pr 12 --conflict>vcs record-attempt 9 developer --pr 12"
+
+mc850_budget
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 rn --issue 9 --max-iterations 1
+assert_eq "$MC_BOTH" "$(mc850_rounds)" "#1688 a budget round inside a fresh conflict round is gated without --conflict"
+
+# The same for a conflict round kept over a usage limit (#1189) and resumed.
+mc850_budget
+draft_collect reviewer
+printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ndeveloper --conflict\nmerge the base\n' > "$SANDBOX/.git/talos-fix-resume.12"
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 rn --issue 9 --max-iterations 1
+rm -f "${SANDBOX:?}/.git/talos-fix-resume.12"
+assert_eq "$MC_BOTH" "$(mc850_rounds)" "#1688 a budget round inside a resumed conflict round is gated without --conflict"
 
 # AC2: the attempt ceiling still applies: no developer past it.
 mc850_fixture

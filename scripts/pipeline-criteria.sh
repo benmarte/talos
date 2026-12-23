@@ -2325,13 +2325,15 @@ _frozen_source() {
 }
 
 # _frozen_failed_cases OUTFILE (#1411): the names of the failed cases in OUTFILE
-# (a `FAIL  <name>` line, Go's `--- FAIL:`, Vitest's or Jest's cross), as data;
-# nothing when it names none.
+# (a `FAIL  <name>` line, Go's `--- FAIL:`, Vitest's or Jest's cross, pytest's
+# `FAILED <path>::<name>`), as data; nothing when it names none. A `FAILED` line
+# needs that node id: unittest's `FAILED (failures=1)` names no case (#1709).
 _frozen_failed_cases() {
   LC_ALL=C awk '
     {
       s = $0; sub(/^[ \t]+/, "", s)
       if (sub(/^--- FAIL: /, "", s)) sub(/ \([0-9.]+s\)$/, "", s)
+      else if (s ~ /^FAILED +[^ ]+::[^ ]/) { sub(/^FAILED +/, "", s); sub(/ - .*$/, "", s) }
       else if (!sub(/^FAIL  +/, "", s) && !sub(/^(×|✕|✗|✘) +/, "", s)) next
       if (!seen[s]++) print s
     }' "$1" | cut -c1-200 | head -n 24 | sed 's/^/  /'
