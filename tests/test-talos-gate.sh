@@ -767,6 +767,10 @@ assert_eq "verdict=block
 count=3
 total=3
 reason=max-fix-attempts
+issue=42
+pr=9
+count=3
+max=3
 blocked_by=talos.pipeline.json:limits.max_fix_attempts (explicit)" "$OUT" "block: the per-stage ceiling"
 assert_contains "$(journal)" "vcs label-pr 9 --add pipeline:blocked" "block: a ceiling sets pipeline:blocked on the PR"
 assert_contains "$(journal)" "vcs label-issue 42 --add pipeline:blocked" "block: a ceiling sets pipeline:blocked on the issue"
@@ -1028,8 +1032,10 @@ assert_eq "$(cat "$SANDBOX/gh.old")" "$(cat "$SANDBOX/gh.new")" "equivalence: th
 assert_gate "fix-round (real scripts)"
 assert_contains "$(cat "$SANDBOX/gh.new")" "-X DELETE -H Accept: application/vnd.github+json repos/acme/widget/issues/9/labels/pipeline%3Ablocked" "equivalence: the PR unblock reached gh"
 cfg_json '{"limits": {"max_fix_attempts": 1}}'
+export STUB_ISSUE_COMMENTS_JSON='[{"body":"<!-- talos:attempt stage=qa count=1 total=1 -->"}]'
 run_new
-assert_contains "$OUT" "verdict=block" "equivalence: a ceiling of 1 blocks the first attempt under the real record-attempt"
+unset STUB_ISSUE_COMMENTS_JSON
+assert_contains "$OUT" "verdict=block" "equivalence: a ceiling of 1 blocks the second attempt under the real record-attempt"
 assert_contains "$OUT" "reason=max-fix-attempts" "equivalence: the real BLOCKED line is mapped to max-fix-attempts"
 assert_contains "$(cat "$SANDBOX/gh.new")" 'issues/9/labels payload={"labels": ["pipeline:blocked"]}' "equivalence: the block label reached gh"
 assert_eq "0" "$(grep -c 'labels/pipeline%3Ablocked' "$SANDBOX/gh.new")" "equivalence: a ceiling leaves pipeline:blocked in place"
