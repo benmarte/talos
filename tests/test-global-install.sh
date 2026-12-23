@@ -289,9 +289,12 @@ HOME="$T9_HOME" CLAUDE_CONFIG_DIR="$T9_CLAUDE" \
 # test-approval-sha.sh writes .vcs-hypothetical-catchall.sh.tmp into scripts/ while it
 # runs; in a shard shared with this file it is not part of the install (#835).
 # Ignore generated Python bytecode, not source files or unexpected scripts.
+compare_scripts() {
+  diff -rq -x .vcs-hypothetical-catchall.sh.tmp -x __pycache__ -x '*.pyc' "$1" "$2"
+}
 assert_scripts_match() {
   local scripts_diff
-  if scripts_diff="$(diff -rq -x .vcs-hypothetical-catchall.sh.tmp -x __pycache__ -x '*.pyc' "$1" "$2" 2>&1)"; then
+  if scripts_diff="$(compare_scripts "$1" "$2" 2>&1)"; then
     pass "$3"
   else
     fail "$3" "$scripts_diff"
@@ -373,8 +376,8 @@ assert_scripts_match "$T10_SRC/scripts" "$T10_HOME/.talos/scripts" \
 
 # Repeat with interpreter debris in the scratch source only. The structural
 # comparison ignores it, but the installer must not copy it.
-mkdir -p "$T10_SRC/scripts/__pycache__"
-touch "$T10_SRC/scripts/__pycache__/probe.cpython-313.pyc" "$T10_SRC/scripts/probe.pyc"
+mkdir -p "$T10_SRC/scripts/__pycache__" || exit 1
+touch "$T10_SRC/scripts/__pycache__/probe.cpython-313.pyc" "$T10_SRC/scripts/probe.pyc" || exit 1
 T10_DIRTY="$SANDBOX/t10-dirty"
 mkdir -p "$T10_DIRTY"
 HOME="$T10_DIRTY" CLAUDE_CONFIG_DIR="$T10_DIRTY/.claude" \
@@ -386,6 +389,11 @@ assert_file_absent "$T10_DIRTY/.talos/scripts/__pycache__/probe.cpython-313.pyc"
   "--global does not install cached bytecode (#1715)"
 assert_file_absent "$T10_DIRTY/.talos/scripts/probe.pyc" \
   "--global does not install loose bytecode (#1715)"
+
+mkdir "$T10_DIRTY/.talos/scripts/debug.pyc" || exit 1
+touch "$T10_DIRTY/.talos/scripts/debug.pyc/extra.sh" || exit 1
+compare_scripts "$T10_SRC/scripts" "$T10_DIRTY/.talos/scripts" >/dev/null
+assert_eq "1" "$?" "AC1 detects an extra installed script inside a .pyc directory"
 
 # ── Test 11: playbooks land under ~/.talos/skills; ~/.claude copies unchanged ─
 # (#363) Every command in TALOS_COMMANDS is copied to <talos home>/skills/<command>/
