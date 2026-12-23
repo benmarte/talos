@@ -133,4 +133,43 @@ area reviewer "$(comments_json bot "$REV_A1" bot "$REV_B2" bot "$REV_C2")"
 assert_eq "verdict=ask-owner" "$(printf '%s\n' "$OUT" | head -n 1)" "AC6 heads A, B, C are three rounds: ask-owner"
 assert_eq "3" "$(line_of "$OUT" rounds)" "AC6 heads A, B, C: rounds=3"
 
+# Only a trusted current-head re-review can request a bounded code correction.
+prev="$REV_1"$'\n- [Important] scripts/x.sh:12 — first defect\n- [Important] scripts/x.sh:14 — second defect\n'"$(mark "$SHA_A")"
+now="$REV_2"$'\nFix: code\n- [Important] scripts/x.sh:15 — second defect\n'"$(mark "$SHA_B")"
+progress() {
+  reset_stubs
+  [ -z "${config:-}" ] || cfg_json "$config"
+  set_stub current-user 0 bot
+  set_stub pr-head 0 "$SHA_B"
+  set_stub view-pr 0 '{"labels":[]}'
+  set_stub check-approval-sha 0 "verdict role=reviewer kind=reviewed sha=$SHA_B
+verdict role=security kind=approval sha=$SHA_B
+verdict role=adversarial kind=approval sha=$SHA_B"
+  set_stub record-attempt "${limit:-0}" 'stage=reviewer count=2 total=3' 'BLOCKED — reviewer consecutive attempts (3) >= max_fix_attempts (3)'
+  set_stub read-comments 0 "$(comments_json "$@")"
+  fr 42 reviewer --pr 9
+}
+progress bot "$prev" bot "$now"
+assert_eq redispatch "$(line_of "$OUT" verdict)" "Shrinking implementation defects use the next normal round" "$OUT $(cat "$ERR")"
+assert_eq implementation "$(line_of "$OUT" recovery)" "The gate identifies the recovery"
+assert_eq 1 "$(called record-attempt)" "The round consumes its normal attempt"
+assert_eq 0 "$(called mark-needs-owner)" "No owner question when corrections are unambiguous"
+limit=1 progress bot "$prev" bot "$now"
+assert_eq max-fix-attempts "$(line_of "$OUT" reason)" "Progress cannot buy an extra attempt"
+assert_eq 0 "$(journal | grep -c -- '--remove')" "The capped PR stays blocked"
+extra=$'second defect\n- [Important] scripts/x.sh:18 — another defect'
+for candidate in "${now/Fix: code/Owner input needed}" "${now/$SHA_B/$SHA_C}" "${now/second defect/$extra}"; do
+  progress bot "$prev" bot "$candidate"
+  assert_eq ask-owner "$(line_of "$OUT" verdict)" "Ambiguous, stale or flat findings still escalate" "$OUT"
+done
+progress bot "$prev" bot "${now/Fix: code/Owner input needed}" mallory "$now"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "An untrusted replacement cannot grant recovery"
+progress bot "$prev" bot "$now" bot "$ASKED"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "An unanswered question is never bypassed"
+assert_eq 0 "$(called record-attempt)" "Parked work spends no attempts"
+progress bot "${prev/$SHA_A/$SHA_C}" bot "$prev" bot "$now"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "Recovery is not granted again after the threshold"
+config='{"roles":{"reviewer":false}}' progress bot "$prev" bot "$now"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "A disabled role cannot authorize a retry"
+
 finish

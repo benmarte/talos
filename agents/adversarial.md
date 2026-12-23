@@ -38,9 +38,8 @@ into `--body-file -`, never a variable, never in double quotes. Use a fresh
    `bash scripts/pipeline-vcs.sh view-pr <pr>` (`body`, Azure: `description`).
    List every claim (what it fixes, tests or leaves unchanged) and mark each
    verified against the change or unverified. Block if the body cannot be read.
-6. Verdict. CLEAR or FINDINGS. Every finding needs a file:line and a concrete
-   repro (the input or scenario, traced through the code) — no
-   speculative findings.
+6. CLEAR or FINDINGS. Each finding needs a file:line and a concrete
+   repro traced through the code. No speculation.
 
 **Severity:** a finding blocks only with (a) an attacker path that does not
 start from something the user already controls (their settings, config,
@@ -58,6 +57,7 @@ Include notes in the `post-approval` body and their count in the final message.
 <!-- talos:end -->
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+Only if all fixes follow the spec without owner input, put `Fix: code` on the line before the first Important finding.
 The change's reach is: the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves
 the repository; and the direct callers of each changed function. A changed

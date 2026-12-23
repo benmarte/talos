@@ -193,9 +193,11 @@ Every developer fix round goes through `talos.sh gate fix-round <N> <blocking-st
 | `limits.max_fix_attempts` | 3 | Consecutive attempts at one blocking stage. Env override: `MAX_FIX_ATTEMPTS`. |
 | `limits.max_total_dispatches` | 8 | Developer dispatches per issue; never resets. |
 | `limits.max_retries` | 5 | Retries of a rate-limited network call (backoff up to 60 s). |
-| `limits.same_area_rounds` | 2 | Rounds running in which one review role's findings cite the same file before the owner is asked (1 to 100). |
+| `limits.same_area_rounds` | 2 | Consecutive rounds with findings on the same file before asking the owner (1 to 100). See the one-time progress exception below. |
 
 The attempt that reaches a ceiling blocks (`verdict=block reason=max-fix-attempts|max-total-dispatches`) instead of re-dispatching. A repeat of the newest recorded attempt (same stage, same PR head or idempotency key) posts nothing and is judged against the ceilings in force now: the round runs under them and blocks the same way at them. A required CI check that fails is re-run twice per head SHA before `gate merge` answers `ci-failed`.
+
+**Implementation progress.** At the first same-area threshold (at least two rounds), a trusted review can put `Fix: code` immediately before the first `- [Important] path:line — detail` only if all fixes follow the spec without an owner decision. Each round must have a distinct reviewed head and fewer blockers on the same or fewer paths than the last. The latest verdict must match the live head and active role. The gate then allows one normal fix attempt (`recovery=implementation`), never extra budget, approval or a model change. Pending owner questions still stop the run. Another same-area round asks the owner.
 
 **One more round for a PR at the cap.** Run `MAX_FIX_ATTEMPTS=<recorded count + 1> talos.sh run --issue N` (the recorded count is the `count=` that `pipeline-vcs.sh read-attempt N` prints). No config edit is needed. The attempt already recorded for the PR head is not counted again, so the developer fix round runs, and the run still stops at the new cap. A PR blocked by a reviewer, security or adversarial finding resumes by itself; for any other block, first remove `pipeline:blocked` from the PR and the issue. The variable takes an integer from 1 to 100; any other value is ignored with one stderr line. `limits.max_total_dispatches` still applies and has no environment variable.
 

@@ -99,6 +99,20 @@ run_issue
 assert_eq "record-attempt 9 security --pr 12>agent developer" "$(order)" "AC3 no review runs: the attempt, then the developer" "$(cat "$ERR")"
 assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" "security findings:" "AC3 the briefing holds the finding" "$(cat "$ERR")"
 
+# A code-only correction after verified progress keeps the ordinary briefing,
+# gates and attempt, and tells the developer why the work is back.
+fixture ""
+printf bot > "$STUB_DIR/current-user"
+{
+  cm reviewer ok "$HEAD_B"
+  cm adversarial ok "$HEAD_B"
+  other security $'**Blocked** — two defects\n\n- [Important] src/api.ts:4 — lost reply\n- [Important] src/api.ts:8 — double charge\n\n'"<!-- talos:reviewed sha=$HEAD_A -->"
+  other security $'**Blocked** — one defect\n\nFix: code\n- [Important] src/api.ts:9 — double charge\n\n'"<!-- talos:reviewed sha=$HEAD_B -->"
+} | thread
+run_issue
+assert_eq 'record-attempt 9 security --pr 12>agent developer' "$(order)" "Recovery remains a normal guarded fix round" "$OUT $(cat "$ERR")"
+assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" 'Fewer blockers on a new head' "The developer receives the recovery diagnosis"
+
 # ── AC4: a verdict from an author outside the trusted set is none ───────────────
 fixture ""
 { cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; cm adversarial ok "$HEAD_B" mallory; } | thread

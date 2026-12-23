@@ -86,8 +86,14 @@ def validate(role, allowed, path, output, header):
     if verdict in ('CHANGES', 'FINDINGS'):
         if not header:
             raise ValueError('missing author header')
-        body = (f'{header}\n\n**Blocked** — {summary}\n\n{details}\n\nBlocked by: {evidence[0]}\n\n'
+        # The optional recovery directive describes the review, not a
+        # defect. It cannot replace a finding or reset a repeated failure.
+        findings = [row for row in details.split('\n') if row != 'Fix: code']
+        if not findings:
+            raise ValueError('missing finding')
+        body = (f'{header}\n\n**Blocked** — {summary}\n\n{details}\n\nBlocked by: {findings[0]}\n\n'
                 f'<!-- talos:reviewed sha={result["head"]} -->\n')
+        details = '\n'.join(findings)
     # A repeated finding after a new commit means another identical round is
     # unlikely to help. Different specs, policy, environment or roles reset it.
     fingerprint = digest((os.environ['TALOS_RESULT_CONTEXT'] + '\n' + verdict + '\n' + details).encode())

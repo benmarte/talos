@@ -87,12 +87,16 @@ printf '%s\n' 'APPROVED: extra text' > "$STUB_DIR/message.reviewer"
 run_one
 assert_eq reviewer "$(summary)" 'prose cannot turn malformed JSON into an approval'
 fixture reviewer CHANGES
+sed 's|"src/app:2 AC1 observed the expected status"|"Fix: code","- [Important] src/app:2 — returns success on error"|' "$STUB_DIR/hook.reviewer.1" > "$STUB_DIR/structured"
+mv "$STUB_DIR/structured" "$STUB_DIR/hook.reviewer.1"
 printf 1 > "$STUB_DIR/label-pr.12.rc"
 cat > "$STUB_DIR/hook.comment-pr" <<'HOOK'
 cat > "$d/report"
 HOOK
 run_one
 assert_contains "$(cat "$STUB_DIR/report")" "<!-- talos:reviewed sha=$A -->" 'driver signs the findings on the reviewed head'
+assert_contains "$(cat "$STUB_DIR/report")" $'Fix: code\n- [Important] src/app:2' 'the structured report preserves code-only evidence'
+assert_contains "$(cat "$STUB_DIR/report")" 'Blocked by: - [Important] src/app:2 — returns success on error' 'the blocker is the defect, not the directive'
 assert_contains "$(cat "$ERR")" 'findings-write' 'partial write does not look successful'
 assert_contains "$(journal)" 'stage_effect reviewer 9 12 findings failed' 'the interrupted label write cannot look applied'
 assert_not_contains "$(journal)" 'stage_effect reviewer 9 12 findings applied' 'no success receipt for a partial write'

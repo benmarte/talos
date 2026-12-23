@@ -70,7 +70,8 @@
 #            verdict=ask-owner   reason=design-decision stage=<stage> [rounds=<k> area=<files>]
 #                                reviewer|security|adversarial with --pr: the stage's
 #                                newest limits.same_area_rounds findings comments cite
-#                                one file (the question is parked with mark-needs-owner),
+#                                one file without verified implementation progress
+#                                (otherwise redispatch with recovery=implementation once),
 #                                or that question has no reply yet. An unreadable thread
 #                                is `warn reason=area-check-failed` and the round runs
 #            qa with --pr never asks; with TALOS_GATE_OWNER_PR=<M> (set by the
@@ -2166,8 +2167,9 @@ _talos_roles_record() {
 }
 
 # The same-area check (#599): one review role blocking the same file in
-# limits.same_area_rounds rounds running needs an owner decision, not another
-# patch. Everything is read from one read-comments object, in list order, from
+# limits.same_area_rounds rounds running normally needs an owner decision.
+# One shrinking, code-only review can use a remaining attempt (#1714).
+# Everything is read from one read-comments object, in list order, from
 # the comments of trusted authors:
 #   findings comment  its first line is the stage's comments.header and it holds
 #                     no `<!-- talos:` text (so an approval is never one), bar
@@ -2227,7 +2229,39 @@ for b in cs:
         bodies.append(b)
 found = [files(b) for b in bodies]
 common = sorted(set.intersection(*found[-rounds:])) if rounds and len(found) >= rounds else []
-if common:
+def progressing():
+    # Only the first threshold crossing since the last owner answer. No
+    # inference from prose, authorless comments or two looks at the same head.
+    if not enforce or rounds < 2 or len(bodies) != rounds or not sys.argv[5]:
+        return False
+    if head(bodies[-1]) != sys.argv[5]:
+        return False
+    heads, previous = set(), None
+    for i, body in enumerate(bodies):
+        report = lines(body)
+        marker = REVIEWED.fullmatch(report[-1].strip())
+        if not marker or len(REVIEWED.findall(body)) != 1 or marker[1] in heads:
+            return False
+        heads.add(marker[1])
+        paths = []
+        for j, line in enumerate(report):
+            if line.startswith(END):
+                break
+            if "[Important]" not in line or line.startswith("Blocked by: "):
+                continue
+            match = re.fullmatch(r"- \[Important\] ([A-Za-z0-9_./-]+):[1-9][0-9]* — \S.*", line)
+            if not match:
+                return False
+            if i == rounds - 1 and not paths and (report[j - 1] != "Fix: code" or report.count("Fix: code") != 1):
+                return False
+            paths.append(match[1])
+        if not paths or (previous and (len(paths) >= len(previous) or not set(paths) <= set(previous))):
+            return False
+        previous = paths
+    return True
+if common and progressing():
+    print("recover")
+elif common:
     print("ask " + ",".join(common))
     for i, b in enumerate(bodies[-rounds:], 1):
         print("- round %d: %s" % (i, summary(b)))
@@ -2249,10 +2283,11 @@ _talos_same_area() {
   _talos_trust
   _talos_cap _vcs read-comments "$_pr"
   [ "$_RC" -eq 0 ] \
-    && _a="$(python3 -I -c "$_TALOS_AREA_PY" "$_k" "${_h//\{role\}/$_stage}" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)" \
+    && _a="$(python3 -I -c "$_TALOS_AREA_PY" "$_k" "${_h//\{role\}/$_stage}" "$_TRUST_ON" "$_TRUST_SET" "$_recovery_head" <<< "$_OUT" 2>/dev/null)" \
     || { _talos_emit warn "reason=area-check-failed"; return 0; }
   case "$_a" in
     answered) _AREA_ANSWERED=1; return 0 ;;
+    recover) _recover=1; return 0 ;;
     open | "ask "*) ;;
     *) return 0 ;;
   esac
@@ -2320,6 +2355,12 @@ _talos_gate_review_first() {
   _RR_OK=0
   ! _talos_rw_set || _talos_roles_decide "$_pr" "$_head"
   _talos_active_approvals "$_pr" "$_labels" || _talos_stop state-unavailable
+  # Use the same live verdict set as the review gate. A parked owner
+  # decision or a role that is no longer needed cannot grant recovery.
+  if _talos_role_needed "$_stage" && ! grep -qxF pipeline:needs-owner <<< "$_labels" \
+      && grep -qxF "verdict role=$_stage kind=reviewed sha=$_head" <<< "$_verdicts"; then
+    _recovery_head="$_head"
+  fi
   for _r in reviewer security adversarial; do
     [ "$_r" != "$_stage" ] || continue
     case ",${TALOS_GATE_REVIEWED:-}," in *",$_r,"*) continue ;; esac
@@ -2364,6 +2405,7 @@ _talos_gate_attempt_refused() {
 _talos_gate_fix_round() {
   [ "$#" -ge 2 ] || _talos_stop usage 2
   local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _line _board _board_tn _AREA_ANSWERED=0
+  local _recovery_head="" _recover=0
   shift 2
   case "$#" in
     0) : ;;
@@ -2438,6 +2480,7 @@ _talos_gate_fix_round() {
   case "$_board" in
     *talos:board-unverified*) _talos_emit warn "reason=board-failed issue=$_n" ;;
   esac
+  [ "$_recover" -eq 0 ] || _talos_emit recovery implementation
   _talos_emit stage "$_stage"
   _talos_verdict redispatch
 }
@@ -12090,7 +12133,13 @@ _talos_run_fix_gate() {
             [ -z "${5:-}" ] || { printf '\n'; _talos_role_findings "$_why" "$_CFG_CACHE_DIR/agent.out"; } | _talos_scratch "$5" -a || _talos_stop scratch-unavailable ;;
         esac
         _done="${_done:+$_done,}$_why" ;;
-      verdict=redispatch*) _talos_run_warns "$_r"; _RUN_FIX_LEASE="$_held"; return 0 ;;
+      verdict=redispatch*)
+        if [[ "$_r" = *$'\nrecovery=implementation\n'* ]]; then
+          _talos_relay gate-fix-round "recovery=implementation stage=$2 pr=$3"
+          [ -z "${5:-}" ] || printf '\nFewer blockers on a new head. Reproduce the remaining defects, repair their shared cause and add regression coverage. Preserve all approval and security gates. Stop if the spec requires a product decision.\n' \
+            | _talos_scratch "$5" -a || _talos_stop scratch-unavailable
+        fi
+        _talos_run_warns "$_r"; _RUN_FIX_LEASE="$_held"; return 0 ;;
       verdict=block*)
         _why="$(sed -n 's/^reason=//p' <<<"$_r" | head -n 1)"
         _talos_emit stop "verdict=block${_why:+ reason=$_why}"

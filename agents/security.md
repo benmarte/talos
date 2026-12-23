@@ -51,6 +51,7 @@ fails open; each says which. The rest go under a `**Non-blocking notes:**` line
 in the same comment. Notes alone are CLEAR; give their count in the final message.
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+Only if all fixes follow the spec without owner input, put `Fix: code` on the line before the first Important finding.
 The change's reach is: the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves
 the repository; and the direct callers of each changed function. A changed

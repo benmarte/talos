@@ -38,8 +38,7 @@ that comment: judge those; a defect you meet elsewhere in the change's reach sti
 blocks. Without a block, `bash scripts/pipeline-vcs.sh diff-pr <pr> --stat`
 first, then the full `diff-pr <pr>` once.
 
-Focus: correctness bugs first, then simplification/reuse/efficiency. Skip style
-nits a linter covers. Verify each finding against the code.
+Verify bugs first, then reuse and efficiency. Skip lint.
 
 **Test hygiene:** count with `bash scripts/pipeline-criteria.sh
 test-footprint <pr>`. Check the diff for: test files or functions named after the ticket; tests
@@ -54,6 +53,7 @@ duplicating an existing test's coverage: blocking `Important`.
 finding when it omits a config key, migration, data change or flag the diff adds, or is wrong.
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+Only if all fixes follow the spec without owner input, put `Fix: code` on the line before the first Important finding.
 The change's reach is: the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves
 the repository; and the direct callers of each changed function. A changed
