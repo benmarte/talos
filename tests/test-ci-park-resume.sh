@@ -86,6 +86,8 @@ pending() {  # pending <pr>
 export TALOS_NOW=5000
 
 two_prs
+# the fix gate wants a usable spec before it sends a developer
+printf '{"number":9,"body":"- [ ] AC1 every row is kept (prose: fixture)","labels":[{"name":"pipeline:ready"}],"state":"open"}' > "$d/view-issue.9"
 printf 'bash "%s" run --stop >/dev/null 2>&1\n' "$RUN" > "$d/hook.qa.1"
 printf 'FAIL: the parser drops a row\n' > "$d/message.qa"
 rn --issue 9 --max-iterations 1

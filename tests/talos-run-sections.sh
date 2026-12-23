@@ -563,7 +563,8 @@ assert_not_contains "$OUT" "reason=ci-pending" "AC7: a red check is not a pendin
 assert_contains "$(journal)" "agent qa" "AC7: a red required check still dispatches QA"
 
 # AC7: rc 1 without the failed: line is an unread check, never a QA dispatch
-# (#1728); rc 2 (pending) ends a one-pass run with wait reason=ci-pending and no QA.
+# (#1728): a queue run holds that PR only and a targeted run stops; rc 2
+# (pending) ends a one-pass run with wait reason=ci-pending and no QA.
 reset_stubs
 LEASE_RESET
 draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}'
@@ -573,8 +574,13 @@ printf 'something unrelated\n' > "$STUB_DIR/pr-checks-required.12.err"
 printf 1 > "$STUB_DIR/pr-checks-required.12.rc"
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
-assert_contains "$OUT" "stop reason=state-unavailable" "AC7: rc 1 without the failed: line stops state-unavailable"
+assert_contains "$OUT" "warn reason=checks-unread pr=12 issue=9" "AC7: rc 1 without the failed: line holds that PR in a queue run"
 assert_not_contains "$(journal)" "agent qa" "AC7: rc 1 without the failed: line dispatches no QA"
+rm -rf "${SANDBOX:?}"/.git/talos/ci-*
+LEASE_RESET
+TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --issue 9 --max-iterations 1
+assert_contains "$OUT" "stop reason=state-unavailable" "AC7: a targeted run stops state-unavailable on it"
+rm -rf "${SANDBOX:?}"/.git/talos/ci-*
 
 reset_stubs
 LEASE_RESET

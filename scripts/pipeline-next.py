@@ -539,6 +539,13 @@ def ci_park(pr, issue, head, gate):
     os.replace(tmp, path)
 
 
+def ci_clear(pr):
+    try:
+        os.unlink(ci_path(pr))
+    except FileNotFoundError:
+        pass
+
+
 def ci_route(data, summary=False, snapshot=None):
     now = ci_now()
     for p in data.get('prs', []):
@@ -577,21 +584,34 @@ def ci_merge_check(n, issue, head):
         except BlockingIOError:
             return False
         rec = ci_read(n, issue, head)
-        if rec and rec['gate'] == 'merge':
-            if rec['due'] > ci_now():
-                return False
-            if opts.get('merge-auto') == 'true' and os.environ.get('TALOS_RUN_PID'):
-                # The leased gate owns the due read (and any red-check rerun).
-                return True
+        if rec and rec['gate'] == 'merge' and rec['due'] > ci_now():
+            return False
         rc, _, err = vcs('pr-checks-required', str(n))
         if rc == 2:
             ci_park(n, issue, head, 'merge')
             return False
-        if rc == 0 or (rc == 1 and 'pr-checks-required: failed:' in err):
-            if rec:
-                os.unlink(path)
-            return True
-        read_failed('pr-checks-required', err, 'unverified checks for PR #%d' % n)
+        if rc != 0 and not (rc == 1 and 'pr-checks-required: failed:' in err):
+            return False   # unread: never success, and it holds only this PR
+        # The leased gate owns a due merge wait from here (and any red-check rerun).
+        if rec and not (rec['gate'] == 'merge' and opts.get('merge-auto') == 'true'
+                        and os.environ.get('TALOS_RUN_PID')):
+            ci_clear(n)
+        return True
+
+
+def ci_qa_check(n, issue, head):
+    """A due QA wait is read again here, in the collect, so a check still pending
+    costs no pass and cannot run ahead of other work. Any other answer leaves
+    the wait due for the driver."""
+    rec = ci_read(n, issue, head)
+    if (not rec or rec['gate'] == 'merge' or rec['due'] > ci_now()
+            or os.environ.get('TALOS_CI_SKIP_QA') == '1'):
+        return
+    if vcs('pr-checks-required', str(n))[0] != 2:
+        return
+    # A conflicting PR gets no CI run: leave it for the driver's base sync (#983).
+    if vcs('pr-mergeable', str(n))[0] != 1:
+        ci_park(n, issue, head, rec['gate'])
 
 
 def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=None, identity=None):
@@ -642,6 +662,8 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
         lost = set(m.group(1) for m in map(EVIDENCE_LOST_RE.match, out.splitlines()) if m)
     for role in order:
         if role in stale or (APPROVAL_LABEL[role] not in labels and role not in lost):
+            if role == 'qa' and identity and os.environ.get('TALOS_CI_DIR'):
+                ci_qa_check(n, *identity)
             return role
     if draft:
         # Every approval current: the ready stage, under candidate too (#1465): the
@@ -652,7 +674,10 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
         return 'ready'
     if opts.get('required-checks') == 'yes' and identity and os.environ.get('TALOS_CI_DIR'):
         if not ci_merge_check(n, *identity):
-            return 'merge' if conflicting(n) else 'ci'
+            if not conflicting(n):
+                return 'ci'
+            ci_clear(n)   # no CI run is coming, so no wait may hold it (#1235)
+            return 'merge'
     elif opts.get('required-checks') == 'yes':
         rc, _, err = vcs('pr-checks-required', str(n))
         # Only pending or missing (exit 2) waits. A red check (exit 1 with the
@@ -1305,8 +1330,7 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
     is."""
     duplicate_stop(data)
     answered = answered_owner_prs(data)
-    prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered),
-                 key=lambda p: (p.get('ci_due', float('inf')), p['n']))
+    prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
     busy = set(x for x in leased.split(',') if x)
     room = len(busy) < int(max_parallel)
 
