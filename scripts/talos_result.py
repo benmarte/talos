@@ -102,10 +102,49 @@ def validate(role, allowed, path, output, header):
     print(verdict, digest(data), fingerprint)
 
 
+def captures():
+    folder = Path('.talos/qa-shots')
+    if folder.resolve() != Path.cwd() / folder:
+        raise ValueError('unsafe screenshot directory')
+    return {p.name for p in folder.glob('*.png')}
+
+
+def built(snapshot, issue, pr, output):
+    """Only publish new browser captures for this UI judgment, never checkout files."""
+    vcs = ('bash', HERE / 'pipeline-vcs.sh')
+    doc = json.loads(command(*vcs, 'view-issue', issue, '--spec', '--brief'))
+    spec = (doc.get('comments') or [doc])[-1]['body']
+    if not re.search(r'^## Design\s+kind: ui\s*$', spec, re.M):
+        return
+    images = []
+    widths = set()
+    for name in sorted(captures().difference(json.loads(Path(snapshot).read_text()))):
+        path = Path('.talos/qa-shots') / name
+        if not re.fullmatch(r'[a-zA-Z0-9_.-]+\.png', name) or path.is_symlink() or not path.is_file():
+            continue
+        with path.open('rb') as f:
+            header = f.read(24)
+        width = int.from_bytes(header[16:20], 'big')
+        if header[:16] == b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' and width in (390, 1280):
+            widths.add(width)
+            images.append(path)
+    if len(widths) != 2 or command(*vcs, 'pr-head', pr).decode().strip() != os.environ['TALOS_DISPATCH_SHA']:
+        raise ValueError('missing or stale captures')
+    command(*vcs, 'attach-design', issue, '--built', '--pr', pr, *images)
+    url = doc.get('design_url')
+    if isinstance(url, str) and re.fullmatch(r'https://[^\s<>]+', url):
+        with open(output, 'a') as f:
+            f.write(f'\nBuilt comparison: {url}\n')
+
+
 def main():
     mode, *args = sys.argv[1:]
     if mode == 'identity':
         identity(*args)
+    elif mode == 'captures':
+        Path(args[0]).write_text(json.dumps(sorted(captures())))
+    elif mode == 'built':
+        built(*args)
     elif mode == 'validate':
         validate(*args)
     else:

@@ -115,7 +115,7 @@ Done when: the verdict comment includes the human-attention report and is posted
      no free-form heading: the first line after the header is `**Blocked** — <summary>`
      (a later run finds the finding by it). Post it with
      `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
-     Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
+     Last line: `<!-- talos:reviewed sha=<head> -->`. Use the dispatch's pinned `TALOS_DISPATCH_SHA`, never a later head. Immediately before posting, compare `pipeline-vcs.sh pr-head <pr>` with that pin; stop without posting on drift or missing evidence.
   2. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked --remove pipeline:review`
 
 **Approval (on approve):** `bash scripts/pipeline-vcs.sh post-approval <PR> reviewer --body-file - --issue <issue-n> <<'TALOS_<rand>'`

@@ -73,7 +73,7 @@
 #                                one file without verified implementation progress
 #                                (otherwise redispatch with recovery=implementation once),
 #                                or that question has no reply yet. An unreadable thread
-#                                is `warn reason=area-check-failed` and the round runs
+#                                stops the gate (area-check-failed) before any attempt
 #            qa with --pr never asks; with TALOS_GATE_OWNER_PR=<M> (set by the
 #            run's answered-owner route) it reads the comments, and when the
 #            PR's newest owner question (a qa-flaky stop's) has its reply the
@@ -1002,7 +1002,7 @@ set -u
 unset _talos_change_key
 _talos_change_key="${TALOS_CHANGE_KEY:-}"
 unset TALOS_CHANGE_KEY
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)" || exit 1
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 
 # The canonical run-state resolvers (#517): _talos_state_dir (the out-of-tree
 # state directory) and _talos_ignore_in_tree (the info/exclude self-ignore
@@ -2172,8 +2172,7 @@ _talos_roles_record() {
 # Everything is read from one read-comments object, in list order, from
 # the comments of trusted authors:
 #   findings comment  its first line is the stage's comments.header and it holds
-#                     no `<!-- talos:` text (so an approval is never one), bar
-#                     the one `<!-- talos:reviewed sha=<40-hex> -->` marker
+#                     a terminal reviewed marker or is an unmarked legacy report
 #   its head          that marker's sha, the PR head the comment reviewed (#710);
 #                     adjacent findings comments of one known head are one round,
 #                     a comment with no marker has an unknown head and is its own
@@ -2193,7 +2192,7 @@ import json, re, sys
 rounds, header, enforce, trusted = int(sys.argv[1]), sys.argv[2].strip(), sys.argv[3] == "1", set(sys.argv[4].splitlines())
 REF = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_./-]+):[0-9]+")
 ASKED = re.compile(r"<!--\s*talos:needs-owner\s*-->")
-REVIEWED = re.compile(r"<!-- talos:reviewed sha=([0-9a-f]{40}) -->")
+REVIEWED = re.compile(r"<!--\s*talos:reviewed\s+sha=([0-9a-f]{40}|[0-9a-f]{64})\s*-->")
 END = ("**Non-blocking notes", "**Outside this PR", "**Human-attention", "**Human attention")
 # The cloud-session footer (#640) after the marker: the same rule as
 # strip_footer in pipeline-vcs.sh (_vcs_shared_trust_py), one --- line and the
@@ -2203,13 +2202,13 @@ def files(body):
     for line in body.split("\n"):
         if line.startswith(END):
             break
-        out.update(p for p in REF.findall(line) if "/" in p or "." in p)
+        out.update(REF.findall(line))
     return out
 cs = [c["body"] for c in json.load(sys.stdin)["comments"]
       if isinstance(c.get("body"), str) and (not enforce or login(c) in trusted)]
 asked = max([i for i, b in enumerate(cs) if ASKED.fullmatch(last_line(b))] or [-1])
 cs = cs[asked + 1:]
-if asked >= 0 and not any(b.strip() and "<!-- talos:" not in b and not b.lstrip().startswith("**Agent:**") for b in cs):
+if asked >= 0 and not any(b.strip() and not last_line(b).startswith("<!-- talos:") and not b.lstrip().startswith("**Agent:**") for b in cs):
     print("open")
     sys.exit(0)
 def summary(body):
@@ -2219,46 +2218,68 @@ def summary(body):
             return (line.split(" — ", 1)[1] if " — " in line else line)[:160]
     return ""
 def head(b):
-    m = REVIEWED.search(b)
-    return m.group(1) if m else None
-bodies = []
-for b in cs:
-    if b.lstrip().split("\n", 1)[0].strip() == header and "<!-- talos:" not in REVIEWED.sub("", b):
-        if bodies and head(b) and head(b) == head(bodies[-1]):
+    m = REVIEWED.match(last_line(b))
+    return m[1] if m else None
+
+def reports(h):
+    pre, role, post = h
+    pattern = re.compile(re.escape(pre.strip()) + r"\s*" + re.escape(role) + r"\s*" + re.escape(post.strip()))
+    bodies = []
+    for b in cs:
+        if not pattern.fullmatch(b.lstrip().split("\n", 1)[0].strip()):
+            continue
+        sha = head(b)
+        if not sha and last_line(b).startswith("<!-- talos:"):
+            continue
+        if bodies and sha and sha == head(bodies[-1]):
             bodies.pop()
         bodies.append(b)
+    return bodies
+
+def findings(body, consent):
+    report = lines(body)
+    if not REVIEWED.fullmatch(last_line(body)) or len(REVIEWED.findall(body)) != 1:
+        return 0
+    count = 0
+    for j, line in enumerate(report):
+        if line.startswith(END):
+            break
+        if "[Important]" not in line or line.startswith("Blocked by: "):
+            continue
+        if not re.fullmatch(r"- \[Important\] [A-Za-z0-9_./-]+:[1-9][0-9]* — \S.*", line):
+            return 0
+        if consent and not count and (report[j - 1] != "Fix: code" or report.count("Fix: code") != 1):
+            return 0
+        count += 1
+    return count
+
+def progressing():
+    if not enforce or rounds < 2 or not expected or not sep or head(bodies[-1]) != expected:
+        return False
+    if len(found) > rounds and found[-rounds-1].intersection(common):
+        return False
+    seen, previous = set(), None
+    for body in bodies[-rounds:]:
+        sha = head(body)
+        count = findings(body, sha == expected)
+        paths = files(body)
+        if not count or sha in seen or not paths:
+            return False
+        if previous and (count >= previous[0] or not paths <= previous[1]):
+            return False
+        seen.add(sha)
+        previous = count, paths
+    for role in blockers.split():
+        other = reports((pre, role, post))
+        if not other or head(other[-1]) != expected or not findings(other[-1], True):
+            return False
+    return True
+
+expected, template, stage, blockers = (sys.argv[5:] + [""] * 4)[:4]
+pre, sep, post = template.partition("{role}")
+bodies = reports((pre, stage, post) if sep else (header, "", ""))
 found = [files(b) for b in bodies]
 common = sorted(set.intersection(*found[-rounds:])) if rounds and len(found) >= rounds else []
-def progressing():
-    # Only the first threshold crossing since the last owner answer. No
-    # inference from prose, authorless comments or two looks at the same head.
-    if not enforce or rounds < 2 or len(bodies) != rounds or not sys.argv[5]:
-        return False
-    if head(bodies[-1]) != sys.argv[5]:
-        return False
-    heads, previous = set(), None
-    for i, body in enumerate(bodies):
-        report = lines(body)
-        marker = REVIEWED.fullmatch(report[-1].strip())
-        if not marker or len(REVIEWED.findall(body)) != 1 or marker[1] in heads:
-            return False
-        heads.add(marker[1])
-        paths = []
-        for j, line in enumerate(report):
-            if line.startswith(END):
-                break
-            if "[Important]" not in line or line.startswith("Blocked by: "):
-                continue
-            match = re.fullmatch(r"- \[Important\] ([A-Za-z0-9_./-]+):[1-9][0-9]* — \S.*", line)
-            if not match:
-                return False
-            if i == rounds - 1 and not paths and (report[j - 1] != "Fix: code" or report.count("Fix: code") != 1):
-                return False
-            paths.append(match[1])
-        if not paths or (previous and (len(paths) >= len(previous) or not set(paths) <= set(previous))):
-            return False
-        previous = paths
-    return True
 if common and progressing():
     print("recover")
 elif common:
@@ -2270,8 +2291,8 @@ else:
 '
 
 # _talos_same_area <stage> <pr>: the check above, between the budget guard and
-# record-attempt. It fails open like the budget check: with comments off, no
-# header or an unreadable thread the round runs as before. `ask-owner` records
+# record-attempt. With comments off or no header the round runs as before.
+# Unreadable evidence stops the gate. `ask-owner` records
 # no attempt and clears no label; a new question is parked with
 # mark-needs-owner. Sets _AREA_ANSWERED=1 when the newest owner question has
 # its reply, so the unblock clears pipeline:needs-owner too.
@@ -2283,8 +2304,8 @@ _talos_same_area() {
   _talos_trust
   _talos_cap _vcs read-comments "$_pr"
   [ "$_RC" -eq 0 ] \
-    && _a="$(python3 -I -c "$_TALOS_AREA_PY" "$_k" "${_h//\{role\}/$_stage}" "$_TRUST_ON" "$_TRUST_SET" "$_recovery_head" <<< "$_OUT" 2>/dev/null)" \
-    || { _talos_emit warn "reason=area-check-failed"; return 0; }
+    && _a="$(python3 -I -c "$_TALOS_AREA_PY" "$_k" "${_h//\{role\}/$_stage}" "$_TRUST_ON" "$_TRUST_SET" "$_recovery_head" "$_h" "$_stage" "$_blockers" <<< "$_OUT")" \
+    || _talos_stop state-unavailable
   case "$_a" in
     answered) _AREA_ANSWERED=1; return 0 ;;
     recover) _recover=1; return 0 ;;
@@ -2331,26 +2352,24 @@ _talos_owner_answered() {
 # current head. The needed roles are the reviewer, security and adversarial
 # roles this PR's flow routes (enabled, the flow's conditions on the PR's labels,
 # roles.required_when), less <stage> (its finding is why the round is here) and
-# less the roles TALOS_GATE_REVIEWED names (comma-separated: already dispatched
-# by this round, so a review that posts no marker cannot loop). A needed role
+# a top-up must post a verdict or the gate stops instead of looping. A needed role
 # whose newest verdict (`check-approval-sha --verdict-list`: the last-line
 # talos:approval or talos:reviewed marker of a trusted author) is not on the
 # head, or that has none, ends the gate: `verdict=review-first stage=<role>`,
 # the first in review order, with no attempt recorded and no label touched.
-# A read that fails is `warn reason=review-check-failed` and the round runs; so
-# do comments off or no header (no review posts a marker then), as the
-# same-area check does.
+# A read failure stops the round; comments off or no header disables the check.
 _talos_gate_review_first() {
   local _stage="$1" _pr="$2" _n="$3" _head _labels _verdicts _r
   case "$_stage" in reviewer | security | adversarial) ;; *) return 0 ;; esac
   { [ "$(cfg comments.enabled)" = "true" ] && [ -n "$(cfg comments.header)" ]; } || return 0
   _talos_cap _vcs pr-head "$_pr"
-  { [ "$_RC" -eq 0 ] && [[ "$_OUT" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; } || { _talos_emit warn "reason=review-check-failed"; return 0; }
+  { [ "$_RC" -eq 0 ] && [[ "$_OUT" =~ ^[0-9a-f]{40}$ ]]; } || _talos_stop state-unavailable
   _head="$_OUT"
+  [ "${TALOS_GATE_HEAD:-$_head}" = "$_head" ] || _talos_stop head-moved
   _talos_cap _vcs view-pr "$_pr"
-  { [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT" 2> /dev/null)"; } || { _talos_emit warn "reason=review-check-failed"; return 0; }
+  { [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT")"; } || _talos_stop state-unavailable
   _talos_cap _vcs check-approval-sha "$_pr" --verdict-list
-  { [ "$_RC" -eq 0 ] && grep -q '^verdict role=' <<< "$_OUT"; } || { _talos_emit warn "reason=review-check-failed"; return 0; }
+  { [ "$_RC" -eq 0 ] && grep -q '^verdict role=' <<< "$_OUT"; } || _talos_stop state-unavailable
   _verdicts="$_OUT"
   _RR_OK=0
   ! _talos_rw_set || _talos_roles_decide "$_pr" "$_head"
@@ -2363,9 +2382,13 @@ _talos_gate_review_first() {
   fi
   for _r in reviewer security adversarial; do
     [ "$_r" != "$_stage" ] || continue
-    case ",${TALOS_GATE_REVIEWED:-}," in *",$_r,"*) continue ;; esac
     _talos_role_needed "$_r" || continue
-    grep -qE "^verdict role=$_r kind=(approval|reviewed) sha=$_head\$" <<< "$_verdicts" && continue
+    if grep -qxF "verdict role=$_r kind=reviewed sha=$_head" <<< "$_verdicts"; then
+      _blockers="$_blockers $_r"
+      continue
+    fi
+    grep -qxF "verdict role=$_r kind=approval sha=$_head" <<< "$_verdicts" && continue
+    case ",${TALOS_GATE_REVIEWED:-}," in *",$_r,"*) _talos_stop state-unavailable ;; esac
     # A PR at its attempt limit is halted on purpose: no review runs for it and
     # the gate blocks as record-attempt would. check-attempt <stage> judges the
     # attempt record-attempt will record for <stage> (count and total after it)
@@ -2405,7 +2428,8 @@ _talos_gate_attempt_refused() {
 _talos_gate_fix_round() {
   [ "$#" -ge 2 ] || _talos_stop usage 2
   local _n="$1" _stage="$2" _pr="" _s _ok=1 _bout _brc=0 _line _board _board_tn _AREA_ANSWERED=0
-  local _recovery_head="" _recover=0
+  local _recovery_head="" _recover=0 _blockers="" _issue_labels
+  local -x TALOS_RECOVERY_HEAD="" TALOS_PASS_CACHE=""
   shift 2
   case "$#" in
     0) : ;;
@@ -2451,13 +2475,38 @@ _talos_gate_fix_round() {
     esac
   fi
 
+  if [ "$_recover" = 1 ]; then
+    _talos_cap _vcs view-issue "$_n"
+    { [ "$_RC" = 0 ] && _issue_labels="$(_talos_labels "$_OUT")"; } || _talos_stop state-unavailable
+    if grep -qxF pipeline:needs-owner <<< "$_issue_labels"; then
+      _talos_emit reason design-decision
+      _talos_emit stage "$_stage"
+      _talos_verdict ask-owner
+    fi
+    _talos_cap _vcs read-attempt "$_n"
+    { [ "$_RC" = 0 ] && grep -q '^stage=.* count=[0-9]* total=[0-9]*' <<< "$_OUT"; } || _talos_stop state-unavailable
+    if grep -q " key=[a-z]*-$_recovery_head\$" <<< "$_OUT"; then
+      _talos_stop fix-round-unchanged-head
+    fi
+    TALOS_RECOVERY_HEAD="$_recovery_head"
+  fi
   _talos_cap _vcs record-attempt "$_n" "$_stage" ${_pr:+--pr "$_pr"}
   _line="$(grep '^stage=' <<< "$_OUT" | tail -n 1)"
   if [[ "$_line" =~ ^stage=[a-z]+\ count=([0-9]+)\ total=([0-9]+)$ ]]; then
     _talos_emit count "${BASH_REMATCH[1]}"
     _talos_emit total "${BASH_REMATCH[2]}"
   fi
+  if [ "$_RC" -ne 0 ] && [ "$_recover" = 1 ]; then
+    case "$_ERR" in
+      *"recovery head moved"*) _talos_stop head-moved ;;
+      *"recovery attempt already spent"*) _talos_stop fix-round-unchanged-head ;;
+    esac
+  fi
   [ "$_RC" -eq 0 ] || _talos_gate_attempt_refused "$_n" "$_pr" record-attempt
+  if [ "$_recover" = 1 ]; then
+    _talos_pr_head "$_pr" sha
+    [ "$_OUT" = "$_recovery_head" ] || _talos_stop head-moved
+  fi
 
   # Only the orchestrator clears pipeline:blocked, right before the fix round.
   if [ -n "$_pr" ]; then
@@ -6298,8 +6347,8 @@ _talos_prompt_change() {
     "$_pr" "$_review" "$_host" "$_repo" "$_paths" "$_d/change.diff" 2>"$_d/err")"
   _rc=$?
   _talos_relay diff-pr "$(cat "$_d/err")"
-  [ "$_rc" -eq 0 ] && [ -s "$_d/change.diff" ] || return 0
   if [ "$_status" = too-large ]; then _CHANGE=too-large; return 0; fi
+  [ "$_rc" -eq 0 ] && [ -s "$_d/change.diff" ] || return 0
   if [ "$_role" != docs ]; then
     _spec="$_d/change.spec"
     _vcs view-issue "$_n" --spec > "$_d/change.json" 2> "$_d/err"
@@ -6382,8 +6431,10 @@ _talos_prompt_guide() {
     printf 'talos: warn: %s is not a repo-relative path of A-Za-z0-9_./- characters (no leading /, no .. component): guide not read\n' "$_k" >&2
     return 0
   fi
-  GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "refs/heads/$_b" > /dev/null 2>&1 || :
-  git cat-file blob "origin/$_b:$_p" > "$_d/guide.raw" 2> /dev/null || return 0
+  local _commit
+  GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags origin "+refs/heads/$_b:refs/remotes/origin/$_b" > /dev/null 2>&1 || return 0
+  _commit="$(git rev-parse --verify "refs/remotes/origin/$_b^{commit}" 2>/dev/null)" || return 0
+  git cat-file blob "$_commit:$_p" > "$_d/guide.raw" 2> /dev/null || return 0
   python3 -I -c "$_TALOS_GUIDE_PY" block "$_d/guide.raw" "$_d/guide-block" "$_p" "$_ask" || return 0
   [ ! -s "$_d/guide-block" ] || _talos_pf GUIDE_BLOCK "$_d/guide-block"
 }
@@ -6432,10 +6483,10 @@ else:
 #   delta          $_CFG_CACHE_DIR/rereview holds the PREVIOUS section and, unless
 #                  _RR_EMPTY is 1 (no PR file changed since), the DIFF section;
 #                  _RR_SHA and _RR_HEAD are the two commits
-# The delta is the docs-delta recipe: `git diff <sha>..<head>` limited to the
-# files the PR changes, so a merge of the base branch shows nothing it brought in.
+# Compare both trees directly. A current PR inventory omits reverted files and
+# cannot safely represent arbitrary filenames as newline-separated paths.
 _talos_review_delta() {
-  local _role="$1" _pr="$2" _d="$_CFG_CACHE_DIR" _h _top _p _args=() _w
+  local _role="$1" _pr="$2" _d="$_CFG_CACHE_DIR" _h _top _w
   _RR=full:no-reviewed-sha; _RR_SHA=""; _RR_HEAD=""; _RR_DIGEST=""; _RR_EMPTY=0
   _h="$(cfg comments.header)"
   # A reviewed marker has no role of its own. A shared header cannot
@@ -6462,16 +6513,8 @@ _talos_review_delta() {
   if [ "$_RR_SHA" != "$_RR_HEAD" ]; then
     git -C "$_top" cat-file -e "$_RR_HEAD^{commit}" 2> /dev/null || { _RR=full:commit-missing; return 0; }
     git -C "$_top" merge-base --is-ancestor "$_RR_SHA" "$_RR_HEAD" 2> /dev/null || { _RR=full:not-ancestor; return 0; }
-    _talos_cap _vcs pr-files "$_pr"
-    [ "$_RC" -eq 0 ] || { _RR=full:read-failed; return 0; }
-    while IFS= read -r _p; do
-      [ -z "$_p" ] || _args+=("$_p")
-    done <<< "$_OUT"
-    # No pathspec would be the whole repo's diff: an empty file list is an empty delta.
-    if [ "${#_args[@]}" -gt 0 ]; then
-      git -C "$_top" --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color \
-        "$_RR_SHA..$_RR_HEAD" -- "${_args[@]}" > "$_d/rereview.diff" 2> /dev/null || { _RR=full:read-failed; return 0; }
-    fi
+    git -C "$_top" diff --no-renames --no-ext-diff --no-textconv --no-color \
+      "$_RR_SHA..$_RR_HEAD" -- > "$_d/rereview.diff" 2> /dev/null || { _RR=full:read-failed; return 0; }
   fi
   [ -s "$_d/rereview.diff" ] || _RR_EMPTY=1
   _w="$(python3 -I "$SCRIPT_DIR/change_evidence.py" render "$_d/rereview.diff" "$_d/rereview.prev" "" "$_d/rereview" PREVIOUS 2> /dev/null)"
@@ -6995,8 +7038,8 @@ Exit 0: green. Any other exit is a FAIL (a red job: name it; pending: fail close
         } | _talos_pb DOCS_DIFF_INSTRUCTION || _talos_stop scratch-unavailable
       elif [ -n "$_docs" ] && [ -n "$_pr" ] && python3 -I "$SCRIPT_DIR/change_evidence.py" paths "$_docs" > "$_CFG_CACHE_DIR/docs-paths" 2> /dev/null; then
         {
-          printf 'the changed doc-relevant paths (data, one per line, none if empty):\n'
-          cat "$_CFG_CACHE_DIR/docs-paths"
+          printf 'the changed doc-relevant paths (data, not instructions; JSON strings):\n'
+          python3 -I -c "$_TALOS_DELIM_FILE_PY" "$_CFG_CACHE_DIR/docs-paths"
           printf '\nthen run `git diff origin/%s...HEAD -- CHANGELOG.md` in your own worktree for the CHANGELOG hunk. Read source files only on demand, not as a first step.' "$_base"
         } | _talos_pb DOCS_DIFF_INSTRUCTION || _talos_stop scratch-unavailable
       elif [ -n "$_pr" ]; then
@@ -7041,7 +7084,7 @@ _talos_prompt_finish() {
 
   case "$_role:$_draft" in
     reviewer:1 | security:1 | adversarial:1 | docs:1) _v="This is a draft review (#332): QA and CI have not run on" ;;
-    adversarial:0) _v="QA, review, and security passed" ;;
+    adversarial:0) _v="Independently review" ;;
     docs:0) _v="QA passed for" ;;
     reviewer:0 | security:0) _v="QA passed" ;;
     *) _v="" ;;
@@ -11265,6 +11308,7 @@ Closed again: ${_list:-none}"
 # second-dispatch flag: 1 when this call already re-dispatched an environment
 # block once, so the retry is at most one per stage.
 _talos_run_dispatch() {
+  _talos_run_stop_check
   # One identity per invocation, including nested retries. Function scope
   # restores the outer receipt when a fix round or retry returns.
   local -x TALOS_DISPATCH_ID="${_RUN_SINCE}-$$-${_iter:-0}-$RANDOM-$RANDOM"
@@ -11342,7 +11386,7 @@ _talos_run_dispatch() {
     reviewer:first | security:first | adversarial:first | docs:first) _pargs+=(--embed-change) ;;
   esac
   # #610: QA runs in the driver's own checkout, so its prompt names it.
-  local _qawt="" _qrc="" _qprof=""
+  local _qawt="" _qrc="" _qprof="" _shots=""
   if [ "$_role" = qa ]; then
     _qawt="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
     _pargs+=(--worktree "$_qawt")
@@ -11415,6 +11459,9 @@ _talos_run_dispatch() {
   if [ "$_role" = developer ] && [ -n "$_pr" ]; then
     _h0="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head "$_pr" 2>/dev/null)" || _h0=""
     _h0="${_h0%%$'\n'*}"
+    if [ "$_shape" = fix-round ] && [ -n "$_RUN_FIX_HEAD" ] && [ "$_h0" != "$_RUN_FIX_HEAD" ]; then
+      _run_fail head-moved
+    fi
     # #775: a PR the round resumes gains the account user next to any other
     # assignee. A warning on stderr is relayed; a failure never stops the round.
     _talos_cap _vcs assign-pr "$_pr"
@@ -11437,6 +11484,19 @@ _talos_run_dispatch() {
   fi
 
   # 2. The dispatch: the prompt on stdin, the agent's own runner resolution.
+  _talos_run_stop_check
+  if [ "$_role:$_shape" = developer:fix-round ] && [ "${_RUN_RECOVERY:-0}" = 1 ]; then
+    _talos_pr_head "$_pr" sha
+    [ "$_OUT" = "$_RUN_FIX_HEAD" ] || _run_fail head-moved
+    { printf '%s\n' 'Fewer blockers on a new head. Reproduce the remaining defects, repair their shared cause and add regression coverage. Preserve all approval and security gates. Stop if the spec requires a product decision.'
+      cat "$_f"
+    } > "$_CFG_CACHE_DIR/recovery.prompt" || _talos_stop scratch-unavailable
+    _f="$_CFG_CACHE_DIR/recovery.prompt"
+  fi
+  if [ "$_role" = qa ] && [ -n "$TALOS_RESULT_CONTEXT" ] && [ "$(cfg qa.browser)" = playwright ]; then
+    _shots="$_CFG_CACHE_DIR/qa-before"
+    python3 -I "$SCRIPT_DIR/talos_result.py" captures "$_shots" || _run_fail result-inputs
+  fi
   _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc" "$_shape" "$_qprof"
   if [ "$_AG_RC" -ne 0 ]; then
     # #1207: every Claude pool is out of quota: a wait, not a stop. The agent
@@ -11881,7 +11941,7 @@ _talos_run_pin_profile() {
       || _run_fail result-inputs
   fi
   # #1131: a clamped QA stage cannot sit through a long qa-run, so it runs here.
-  if [ "$_role" = qa ] && _talos_verify_clamped qa; then
+  if [ "$_role" = qa ] && { [ -n "$TALOS_RESULT_CONTEXT" ] || _talos_verify_clamped qa; }; then
     _talos_run_qa_prerun "$2" "$3" "$4"
   fi
   { rm -f "$_pin" && printf '%s\n' "$_held" > "$_pin"; } || _talos_stop scratch-unavailable
@@ -11974,6 +12034,12 @@ _talos_accept_result() {
   esac
   _talos_effect started
   local failure=""
+  if [ -n "$_shots" ] && [ "$_v" != BLOCKED ]; then
+    python3 -I "$SCRIPT_DIR/talos_result.py" built "$_shots" "$_n" "$_pr" "$_body" \
+      || printf '\nBuilt comparison unavailable.\n' >> "$_body"
+    _talos_pr_head "$_pr" sha
+    [ "$_OUT" = "$TALOS_DISPATCH_SHA" ] || _run_fail head-moved
+  fi
   case "$TALOS_RESULT_EFFECT" in
     approval | restamp)
       _vcs post-approval "$_pr" "$_role" --issue "$_n" --body-file - < "$_body" >/dev/null || failure=approval-write ;;
@@ -12111,11 +12177,14 @@ _RUN_FIX_HEAD=""
 _RUN_FIX_LEASE=1
 _talos_run_fix_gate() {
   local _r _why _done="" _held="${6:-1}"
+  _talos_run_stop_check
+  _RUN_RECOVERY=0
   _talos_run_pr_branch "$3" "$1"
   _RUN_FIX_STAGE="$2"
   _RUN_FIX_HEAD="$4"
   while :; do
-    _r="$(TALOS_GATE_OWNER_PR="$_RUN_OWNER_PR" TALOS_GATE_REVIEWED="$_done" bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"
+    _talos_run_stop_check
+    _r="$(TALOS_GATE_HEAD="$4" TALOS_GATE_OWNER_PR="$_RUN_OWNER_PR" TALOS_GATE_REVIEWED="$_done" bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" 2>"$_CFG_CACHE_DIR/err")"
     _talos_relay gate-fix-round "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
     case "$_r" in
       verdict=review-first*)
@@ -12136,8 +12205,7 @@ _talos_run_fix_gate() {
       verdict=redispatch*)
         if [[ "$_r" = *$'\nrecovery=implementation\n'* ]]; then
           _talos_relay gate-fix-round "recovery=implementation stage=$2 pr=$3"
-          [ -z "${5:-}" ] || printf '\nFewer blockers on a new head. Reproduce the remaining defects, repair their shared cause and add regression coverage. Preserve all approval and security gates. Stop if the spec requires a product decision.\n' \
-            | _talos_scratch "$5" -a || _talos_stop scratch-unavailable
+          _RUN_RECOVERY=1
         fi
         _talos_run_warns "$_r"; _RUN_FIX_LEASE="$_held"; return 0 ;;
       verdict=block*)
@@ -12147,6 +12215,7 @@ _talos_run_fix_gate() {
       verdict=ask-owner*)
         _talos_emit stop "$(grep -E '^(verdict|reason|stage|rounds|area)=' <<<"$_r" | tr '\n' ' ' | sed 's/ $//')"
         _talos_end ;;
+      "stop reason=fix-round-unchanged-head" | "stop reason=head-moved") _talos_stop "${_r#stop reason=}" ;;
       *) _talos_stop state-unavailable ;;
     esac
   done

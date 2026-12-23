@@ -84,7 +84,7 @@ g merge -q --no-ff -m "merge base" basebr
 HEAD_SHA="$(g rev-parse HEAD)"
 SHA_MISSING="1234567890123456789012345678901234567890"
 DELTA_WANT="$SANDBOX/delta.want"
-g --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color "$SHA_A..$HEAD_SHA" -- a.txt b.txt > "$DELTA_WANT"
+g diff --no-renames --no-ext-diff --no-textconv --no-color "$SHA_A..$HEAD_SHA" -- > "$DELTA_WANT"
 
 # ── fixture: the PR as the provider answers it ────────────────────────────────
 FIX="$SANDBOX/fix"
@@ -202,9 +202,8 @@ render_rr reviewer
 is_delta "AC2" "$SHA_A"
 assert_contains "$(cat "$PF")" "reviewer-prev-finding-needle" "AC2: the previous findings body is embedded"
 section DIFF "$PF" > "$GOT"
-same_bytes "$DELTA_WANT" "$GOT" "AC2: the DIFF section is A..head restricted to the PR files, byte for byte"
+same_bytes "$DELTA_WANT" "$GOT" "AC2: the DIFF section is A..head, byte for byte"
 assert_contains "$(journal)" "vcs read-comments 77" "AC2: the marker is read through read-comments"
-assert_contains "$(journal)" "vcs pr-files 77" "AC2: the PR files are read through pr-files"
 assert_contains "$(journal)" "vcs pr-head 77" "AC2: the head is read through pr-head"
 
 # ── AC3: the newest reviewer comment is an approval ───────────────────────────
@@ -214,7 +213,7 @@ comments "owner1:$SANDBOX/ap.a"
 render_rr reviewer
 is_delta "AC3" "$SHA_A"
 section DIFF "$PF" > "$GOT"
-same_bytes "$DELTA_WANT" "$GOT" "AC3: the DIFF section is A..head restricted to the PR files"
+same_bytes "$DELTA_WANT" "$GOT" "AC3: the DIFF section is A..head"
 
 # ── AC4: the newer of a findings comment and an approval supplies the sha ─────
 fixture
@@ -235,10 +234,7 @@ findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "owner1:$SANDBOX/f.a"
 render_rr reviewer
 assert_contains "$(section DIFF "$PF")" "fix-needle" "AC5: a file the PR changes shows its new lines"
-assert_not_contains "$(cat "$PF")" "o2-base-needle" "AC5: the base merge's file adds nothing to the delta"
-printf 'a.txt\nb.txt\nother.txt\n' > "$STUB_DIR/pr-files.77"
-render_rr reviewer
-assert_contains "$(section DIFF "$PF")" "o2-base-needle" "AC5: the same file, once the PR changes it, is in the delta"
+assert_contains "$(section DIFF "$PF")" "o2-base-needle" "AC5: a file missing from the current inventory is still reviewed"
 
 # ── AC6: the whole-diff fallback, one reason line each ────────────────────────
 fixture
@@ -336,13 +332,7 @@ printf 'b.txt\n' > "$STUB_DIR/pr-files.77"
 render_rr reviewer
 assert_eq "0" "$RC" "AC8: the prompt renders (exit 0)"
 assert_eq "prompt_file=$PF" "$(cat "$OUT")" "AC8: stdout is the single prompt_file= line"
-assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: the prompt says so"
-assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: no DIFF section"
-assert_not_contains "$(cat "$PF")" "Re-review: full diff" "AC8: not the fallback"
-printf '' > "$STUB_DIR/pr-files.77"
-render_rr reviewer
-assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: an empty PR file list is no change, never the whole repo's diff"
-assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: an empty PR file list carries no DIFF section"
+assert_contains "$(section DIFF "$PF")" "fix-needle" "AC8: an incomplete PR inventory cannot hide a change"
 
 # ── AC9: over the cap, the not-embedded line ──────────────────────────────────
 fixture
@@ -355,7 +345,6 @@ assert_eq "1" "$(count_line "$PF" "Change: not embedded (too-large). Read it onc
 assert_eq "0" "$(has_sections "$PF")" "AC9: no section of the data"
 assert_not_contains "$(cat "$PF")" "fix-needle" "AC9: no part of the delta"
 assert_not_contains "$(journal)" "diff-pr" "AC9: a re-review over the cap never reads the whole diff"
-assert_contains "$(journal)" "vcs pr-files 77" "AC9: the re-review path was taken (the PR files were read)"
 digest="$(sed -n 's/.*change_evidence.py previous \([0-9a-f]*\)`.*/\1/p' "$PF")"
 assert_contains "$(cat "$PF")" 'read-comments 77' 'AC9: oversize still requires checking every previous finding'
 sed 's/prev-finding-needle/forged-needle/' "$SANDBOX/f.a" > "$SANDBOX/forged"

@@ -96,7 +96,7 @@ Done when: the verdict comment is posted.
 - Findings:
   1. Render security-signoff by hand (VERDICT=FINDINGS, findings in DETAILS).
      Post with `bash scripts/pipeline-vcs.sh comment-pr <pr> --body-file - <<'TALOS_<rand>'`.
-     Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
+     Last line: `<!-- talos:reviewed sha=<head> -->`. Use the dispatch's pinned `TALOS_DISPATCH_SHA`, never a later head. Immediately before posting, compare `pipeline-vcs.sh pr-head <pr>` with that pin; stop without posting on drift or missing evidence.
   2. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
   3. Also render blocked: SUMMARY "security findings in PR #<pr>",
      `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY` (never paste

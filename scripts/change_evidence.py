@@ -258,7 +258,7 @@ def cache(directory, key, identity, limit, data=None):
         os.close(dfd)
 
 
-def main(pr, review, host, repo, paths, output):
+def main(pr, review, host, repo, paths, output, *, for_prompt=False):
     # The run passes this only to the prompt, never to Git or a provider.
     secret = os.environ.pop('TALOS_CHANGE_KEY', '')
     directory = Path(os.environ.pop('TALOS_CHANGE_CACHE', ''))
@@ -283,8 +283,8 @@ def main(pr, review, host, repo, paths, output):
         hit = cache(directory, key, identity, limit)
     except OSError:
         hit = None
-    # No caller-visible file on a failed read. On success the caller always
-    # sees the complete original diff, including when it cannot be cached.
+    # Raw provider reads may be diagnostic. Prompt reads must match the
+    # immutable trees, including on the first miss and after an A-B-A push.
     try:
         with tempfile.TemporaryDirectory(dir=Path(output).parent) as scratch:
             patch = Path(scratch) / 'diff'
@@ -294,13 +294,19 @@ def main(pr, review, host, repo, paths, output):
                 elif subprocess.call(['bash', VCS, 'diff-pr', pr], stdout=f, stdin=subprocess.DEVNULL):
                     return 1
                 f.flush()
-                os.replace(patch, output)
-                if hit is None and 0 < os.fstat(f.fileno()).st_size <= limit:
-                    with suppress(OSError):  # A cache failure cannot undo a good read.
+                if hit is None:
+                    size = os.fstat(f.fileno()).st_size
+                    if for_prompt and size > limit:
+                        return 3
+                    if 0 < size <= limit:
                         f.seek(0)
                         data = f.read(limit + 1)
-                        if 0 < len(data) <= limit and verified(data, base, head):
-                            cache(directory, key, identity, limit, data)
+                        if verified(data, base, head):
+                            with suppress(OSError):
+                                cache(directory, key, identity, limit, data)
+                        elif for_prompt:
+                            return 1
+                os.replace(patch, output)
     except OSError:
         return 1
     return 0
@@ -322,8 +328,13 @@ def fetch(pr, review, host, repo, paths, output):
     # A declined snapshot (exit 2) is the only case that needs a live read.
     # Preserve the caller's provider pass cache on that path, not on a hit.
     pass_cache = os.getenv('TALOS_PASS_CACHE')
-    rc = main(pr, review, host, repo, paths, output)
+    rc = main(pr, review, host, repo, paths, output, for_prompt=True)
+    if rc == 3:
+        print('too-large')
+        return 0
     if rc == 2:
+        if os.getenv('TALOS_RESULT_CONTEXT'):
+            return 1
         if pass_cache is not None:
             os.environ['TALOS_PASS_CACHE'] = pass_cache
         with open(output, 'wb') as f:
@@ -346,7 +357,8 @@ if __name__ == '__main__':
         data = read_manifest(sys.argv[2])
         if data is None or len(data) > prompt_cap():
             sys.exit(1)
-        sys.stdout.buffer.write(data.rstrip(b'\n'))
+        for path in data.splitlines():
+            print(json.dumps(os.fsdecode(path)))
     elif sys.argv[1] == 'fetch':
         sys.exit(fetch(*sys.argv[2:]))
     else:

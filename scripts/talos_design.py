@@ -88,7 +88,9 @@ def _systems(base):
     if not base:
         base = _git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').decode().strip()
         base = base.split('/', 1)[-1] or 'main'
-    tree = _git('rev-parse', '--verify', 'refs/remotes/origin/' + base + '^{tree}').strip() or b'HEAD'
+    tree = _git('rev-parse', '--verify', 'refs/remotes/origin/' + base + '^{tree}').strip()
+    if not tree:
+        raise ValueError('design review requires the base tree for ' + base)
     # Restrict the search to manifests, including shared packages in monorepos.
     paths = _git('grep', '--no-textconv', '-zlF', 'ui.shadcn.com/schema.json', tree,
                  '--', ':(glob)**/components.json')

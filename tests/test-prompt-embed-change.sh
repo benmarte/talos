@@ -209,7 +209,12 @@ line_no() { grep -Fxn -- "$2" "$1" | head -n 1 | cut -d: -f1; }    # FILE LINE
 delims() { grep -Ec '^----- (BEGIN|END) (SPEC|DIFF) ' "$1"; }      # FILE
 # in_order A B C: three line numbers, all found and rising.
 in_order() { [ "${1:-0}" -gt 0 ] && [ "${1:-0}" -lt "${2:-0}" ] && [ "${2:-0}" -lt "${3:-0}" ]; }
+normalize_paths() { sed -E 's/^(BEGIN|END)_DATA_[A-Za-z0-9]{16,}$/\1_DATA_<TOKEN>/' "$1"; }
 same_bytes() {  # WANT GOT LABEL
+  if [ "$1" = "$SANDBOX/docs-plain-paths" ]; then
+    assert_eq "$(normalize_paths "$1")" "$(normalize_paths "$2")" "$3"
+    return
+  fi
   if cmp -s "$1" "$2"; then pass "$3"; else fail "$3" "differs from $(basename "$1") ($(wc -c < "$2" | tr -d ' ') bytes rendered)"; fi
 }
 prompt_files() { find "$TMPDIR" -maxdepth 1 -name 'talos-prompt.*' | wc -l | tr -d ' '; }

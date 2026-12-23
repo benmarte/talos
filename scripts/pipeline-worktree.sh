@@ -1083,11 +1083,22 @@ EOF_WT
     _talos_ignore_in_tree "$main" '/.talos/worktrees/'
   fi
   _talos_ignore_in_tree "$wt"
-  mkdir -p "$wt/.talos"
-  {
-    printf 'TALOS_ISSUE_NUMBER=%s\n' "$n"
-    printf 'TALOS_WORKTREE_PATH=%s\n' "$wt"
-  } > "$wt/.talos/env"
+  python3 -I - "$wt" "$n" <<'PY' || _wt_pr_worktree_no "unsafe or unwritable worktree state"
+import os, sys
+wt, issue = sys.argv[1:]
+root = os.open(wt, os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    os.mkdir(".talos", 0o700, dir_fd=root)
+except FileExistsError:
+    pass
+state = os.open(".talos", os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+fd = os.open("env", os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=state)
+with os.fdopen(fd, "w") as f:
+    f.write(f"TALOS_ISSUE_NUMBER={issue}\nTALOS_WORKTREE_PATH={wt}\n")
+PY
+  local admin
+  admin="$(git -C "$wt" rev-parse --absolute-git-dir)" && [ -n "$admin" ] \
+    && printf '%s\n' "$ref" > "$admin/talos-pr-branch" || _wt_pr_worktree_no "cannot mark worktree"
   printf '%s\n' "$wt"
   exit 0
 }
@@ -1148,7 +1159,12 @@ EOF_WT
   done <<EOF_ALL
 $all
 EOF_ALL
-  status_out="$(git -C "$holder" status --porcelain 2>/dev/null)" || _wt_free_pr_branch_held status-failed "$holder"
+  case "$holder" in "$first/.talos/worktrees/"*) ;; *) _wt_free_pr_branch_held unmanaged "$holder" ;; esac
+  local admin
+  admin="$(git -C "$holder" rev-parse --absolute-git-dir)" && [ -n "$admin" ] \
+    && grep -qxF -e "$ref" "$admin/talos-pr-branch" || _wt_free_pr_branch_held unmanaged "$holder"
+  # Detach rather than deleting the checkout: ignored captures and env stay intact.
+  status_out="$(git -C "$holder" status --porcelain --untracked-files=all 2>/dev/null)" || _wt_free_pr_branch_held status-failed "$holder"
   [ -z "$status_out" ] || _wt_free_pr_branch_held dirty "$holder"
   # Unpushed: a commit origin's branch lacks, after a fetch. A failed fetch or
   # no such origin branch proves nothing pushed, so it counts as unpushed.
@@ -1156,8 +1172,7 @@ EOF_ALL
     || _wt_free_pr_branch_held unpushed "$holder"
   ahead="$(git rev-list --count "refs/remotes/origin/$ref..refs/heads/$ref" 2>/dev/null)" || ahead=""
   [ "$ahead" = 0 ] || _wt_free_pr_branch_held unpushed "$holder"
-  git worktree remove --force "$holder" 2>/dev/null || _wt_free_pr_branch_held remove-failed "$holder"
-  git branch -q -D "$ref" 2>/dev/null || :
+  git -C "$holder" switch --detach --quiet 2>/dev/null || _wt_free_pr_branch_held remove-failed "$holder"
   git worktree prune 2>/dev/null
   printf 'talos:pr-branch state=freed path=%s\n' "$holder"
   exit 0

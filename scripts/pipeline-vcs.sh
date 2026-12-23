@@ -2542,7 +2542,7 @@ def is_stage(c):
     return (b.startswith('**Agent:**') or is_pm_spec(c, sys.argv[1])) and author_trusted(c)
 
 def is_human(c):
-    return not is_stage(c) and '<!-- talos:' not in body_of(c)
+    return not is_stage(c) and not body_last_line(body_of(c)).startswith('<!-- talos:')
 
 cut = -1
 for i, c in enumerate(comments):
@@ -2662,6 +2662,8 @@ KNOWN_STAGES = set(os.environ.get('TALOS_CONTRACT_ROLES_ENV', '').split())
 verify_authors, effective_trusted = load_trust()
 author_check_active = author_check_enforced(verify_authors, effective_trusted)
 warn_identity_refused('read-attempt', verify_authors, effective_trusted)
+if verify_authors and not effective_trusted and identity_refused():
+    sys.exit('pipeline-vcs: cannot establish attempt history without a trusted author')
 fail_open_warned = False
 rejected_authors_seen = []
 _config_parse_failed_ra = config_parse_failed()
@@ -2673,6 +2675,15 @@ except Exception as exc:
     sys.exit(1)
 
 raw_comments = data.get('comments', [])
+# Recovery cannot reuse even a non-latest attempt for this revision.
+reserved = os.getenv('TALOS_RECOVERY_HEAD')
+if reserved:
+    for c in raw_comments:
+        if (c.get('author') or {}).get('login') not in effective_trusted:
+            continue
+        marker = MARKER_RE.fullmatch(body_last_line(c.get('body', '')))
+        if marker and (marker[4] or '').endswith('-' + reserved):
+            sys.exit('pipeline-vcs: recovery attempt already spent')
 
 # GitHub returns comments oldest-first; search newest-first for the last marker.
 found = None
@@ -2894,7 +2905,7 @@ def body_last_line(body):
     return strip_footer(body).rstrip().rsplit('\n', 1)[-1].strip()
 
 def is_talos_comment(body):
-    return '<!-- talos:' in body or body.lstrip().startswith('**Agent:**')
+    return body_last_line(body).startswith('<!-- talos:') or body.lstrip().startswith('**Agent:**')
 TALOS_PY_Vt4wQ9nHc2Rz
 }
 
@@ -3051,7 +3062,13 @@ _vcs_shared_reader_identity() {
   local _ri_verify="$1"; shift
   _RID_USER=""; _RID_REFUSED=""
   [ "$_ri_verify" = "true" ] || return 0
-  _RID_USER="$(_vcs_shared_current_user fail-open "$@")" || _RID_REFUSED=1
+  local _identity_rc=0
+  _RID_USER="$(_vcs_shared_current_user fail-open "$@")" || _identity_rc=$?
+  if [ "$_identity_rc" = 4 ]; then
+    echo 'pipeline-vcs: transient current-user failure; cannot establish marker trust' >&2
+    exit 4
+  fi
+  [ "$_identity_rc" = 0 ] || _RID_REFUSED=1
   return 0
 }
 
@@ -4132,6 +4149,10 @@ _vcs_shared_record_attempt() {
     esac
     if [ "${#pr_sha}" -ne 40 ]; then
       echo "pipeline-vcs: record-attempt: SHA must be 40 hex chars, got ${#pr_sha}: '$pr_sha'" >&2
+      return 1
+    fi
+    if [ "${TALOS_RECOVERY_HEAD:-$pr_sha}" != "$pr_sha" ]; then
+      echo "pipeline-vcs: recovery head moved" >&2
       return 1
     fi
     idem_key="${stage}-${pr_sha}"

@@ -1698,7 +1698,10 @@ unset TALOS_ROLE_PROFILE
 # readers see the complete profile. Reject broken boundaries rather than silently
 # dropping the rest of a profile (which may include safety rules).
 _profile_mode="$ROLE"
-if [ "$ROLE:$_STAGE_SHAPE" = pm:design-review ]; then _profile_mode=design-review; fi
+if [ "$ROLE:$_STAGE_SHAPE" = pm:design-review ]; then
+  _profile_mode=design-review
+  export TALOS_RESULT_READONLY=1
+fi
 ROLE_BODY="$(awk -v mode="$_profile_mode" '
   BEGIN {
     keep["pm"] = mode == "pm"
@@ -1709,6 +1712,7 @@ ROLE_BODY="$(awk -v mode="$_profile_mode" '
     driver = ENVIRON["TALOS_RESULT_READONLY"] == "1" && ENVIRON["TALOS_RESULT_CONTEXT"] != ""
     keep["posting"] = !driver && mode ~ /^(reviewer|security|adversarial|qa|docs)$/
   }
+  { sub(/\r$/, "") }
   NR == 1 && /^---$/ { fm=1; next }
   fm { if (/^---$/) fm=0; next }
   /^<!-- talos:only [a-z-]+ -->$/ {
@@ -1719,6 +1723,7 @@ ROLE_BODY="$(awk -v mode="$_profile_mode" '
     if (!scope) exit 1
     scope=""; next
   }
+  /^[[:space:]]*<!--[[:space:]]*talos:(only|end)/ { exit 1 }
   !scope || keep[scope]
   END { if (scope) exit 1 }
 ' "$ROLE_FILE")" || {
@@ -2415,6 +2420,11 @@ _claude_perm_build() {
         for _d in "${_dirs[@]}"; do
           _cp_safe_path "$_d" || continue
           _rules+=("Bash(bash $_d/$_n:*)")
+          if [ "$_n" = pipeline-vcs.sh ]; then
+            case "$ROLE" in
+              reviewer|security|adversarial) _rules+=("Bash(python3 -I $_d/change_evidence.py previous:*)") ;;
+            esac
+          fi
           # An agent writes the install as ~/.talos/scripts/X; the rule matches the command text.
           if [ -n "$_home" ]; then
             case "$_d" in "$_home"/*) _rules+=("Bash(bash ~${_d#"$_home"}/$_n:*)") ;; esac

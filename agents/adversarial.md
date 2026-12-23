@@ -102,7 +102,7 @@ Trace the path in the code; mark such a claim `(traced, not executed)`.
      First line: your `Comment header`. The first line after it, exactly this shape:
      `**Adversarial:** FINDINGS — <count> blocking: <one line>` (a later run finds
      the finding by it); no heading of your own above it.
-     Last line: `<!-- talos:reviewed sha=<head> -->`, `<head>` from `pipeline-vcs.sh pr-head <pr>`.
+     Last line: `<!-- talos:reviewed sha=<head> -->`. Use the dispatch's pinned `TALOS_DISPATCH_SHA`, never a later head. Immediately before posting, compare `pipeline-vcs.sh pr-head <pr>` with that pin; stop without posting on drift or missing evidence.
   2. `bash scripts/pipeline-vcs.sh label-pr <pr> --add pipeline:blocked`
   3. Also render the blocked template by hand: SUMMARY "adversarial findings in PR
      #<pr>", `<file>:<quoted line> (explicit|interpreted)` in `BLOCKED_BY`
