@@ -29,22 +29,17 @@ HEAD_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 BLOCKED='{"name": "pipeline:blocked"}'
 jc() { journal | grep -c -E "$1"; }
 
-# The real reader: the stub's check-approval-sha runs pipeline-vcs.sh against the gh
-# stub, in a repo dir that trusts the author `bot` only.
-LEG="$SANDBOX/leg"; mkdir -p "$LEG"
-printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trusted_authors": ["bot"]}}\n' > "$LEG/talos.pipeline.json"
-cat > "$STUB_DIR/hook.check-approval-sha" <<TALOS_hookQ7xK2mWn9R
-cd "$LEG" && PIPELINE_CONFIG="$LEG/talos.pipeline.json" PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_PR_HEAD_SHA="\$(cat "\$STUB_DIR/pr-head.12")" STUB_PR_COMMENTS_JSON="\$(cat "$LEG/comments.json")" STUB_PR_LABELS_JSON='[]' bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
-exit \$?
-TALOS_hookQ7xK2mWn9R
-
 # fixture <extra PR labels>: PR 12 of issue 9 at head B, labelled pipeline:blocked.
 fixture() {
-  local hook; hook="$(cat "$STUB_DIR/hook.check-approval-sha")"
   reset_stubs
   LEASE_RESET
-  printf '%s\n' "$hook" > "$STUB_DIR/hook.check-approval-sha"
-  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "base_branch": "main", "issues": {"max_parallel": 1}, "roles": {"qa": false, "docs": false, "reviewer": true, "security": true, "adversarial": true}, "comments": {"enabled": true, "header": "**Agent:** {role} (talos)"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
+  # The real VCS readers use the same checkout and policy as the driver. A
+  # run pins that policy, so a second PIPELINE_CONFIG cannot add trust later.
+  cat > "$STUB_DIR/hook.check-approval-sha" <<TALOS_hookQ7xK2mWn9R
+PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_PR_HEAD_SHA="\$(cat "\$STUB_DIR/pr-head.12")" STUB_PR_COMMENTS_JSON="\$(cat "\$STUB_DIR/comments.json")" STUB_PR_LABELS_JSON='[]' bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
+exit \$?
+TALOS_hookQ7xK2mWn9R
+  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "base_branch": "main", "issues": {"max_parallel": 1}, "markers": {"trusted_authors": ["bot"]}, "limits": {"max_fix_attempts": 3, "max_total_dispatches": 10}, "roles": {"qa": false, "docs": false, "reviewer": true, "security": true, "adversarial": true}, "comments": {"enabled": true, "header": "**Agent:** {role} (talos)"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
     > "$SANDBOX/talos.pipeline.json"
   export LIST_PRS="[{\"number\":12,\"title\":\"t\",\"headRefName\":\"fix/issue-9-x\",\"baseRefName\":\"main\",\"isCrossRepository\":false,\"isDraft\":false,\"headRefOid\":\"$HEAD_B\",\"labels\":[$BLOCKED$1]}]"
   export LIST_ISSUES="[{\"number\":9,\"title\":\"t\",\"labels\":[$BLOCKED],\"body\":\"\"}]"
@@ -67,8 +62,8 @@ print(json.dumps({"author": {"login": sys.argv[4] if len(sys.argv) > 4 else "bot
 # A stage comment that is not a review: it ends the findings before it.
 other() { python3 -I -c 'import json, sys; print(json.dumps({"author": {"login": "bot"}, "body": "**Agent:** %s (talos)\n\n%s" % (sys.argv[1], sys.argv[2])}))' "$@"; }
 thread() {
-  printf '[%s]' "$(paste -sd, -)" > "$LEG/comments.json"
-  printf '{"comments": %s}' "$(cat "$LEG/comments.json")" > "$STUB_DIR/read-comments.12"
+  printf '[%s]' "$(paste -sd, -)" > "$STUB_DIR/comments.json"
+  printf '{"comments": %s}' "$(cat "$STUB_DIR/comments.json")" > "$STUB_DIR/read-comments.12"
 }
 nx() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" next --issue 9 </dev/null 2>"$ERR")"; grep -E '^(action|stop)' <<<"$OUT" | sed 's/ ref=.*//'; }
 run_issue() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; }
@@ -157,12 +152,11 @@ done
 # ── the attempt limit is the one record-attempt would judge, for the gate's stage ──
 # A count at another stage resets to 1 on record-attempt, so it does not halt this one:
 # QA at its cap, the owner fixed by hand, security now reports on the new head.
-printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trusted_authors": ["bot"]}, "limits": {"max_fix_attempts": 3, "max_total_dispatches": 10}}\n' > "$LEG/talos.pipeline.json"
 # attempts_at <stage>: check-attempt is the real verb, over one trusted marker at <stage>, count 3.
 attempts_at() {
-  printf '[{"id": 1, "user": {"login": "bot"}, "body": "x\\n<!-- talos:attempt stage=%s count=3 total=4 -->"}]' "$1" > "$LEG/attempts.json"
+  printf '[{"id": 1, "user": {"login": "bot"}, "body": "x\\n<!-- talos:attempt stage=%s count=3 total=4 -->"}]' "$1" > "$STUB_DIR/attempts.json"
   cat > "$STUB_DIR/hook.check-attempt" <<TALOS_hookB4nT8vLq2Z
-cd "$LEG" && PIPELINE_CONFIG="$LEG/talos.pipeline.json" PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_CURRENT_USER=bot STUB_PR_HEAD_SHA="$HEAD_B" STUB_GH_COMMENTS_RAW="\$(cat "$LEG/attempts.json")" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
+PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_CURRENT_USER=bot STUB_PR_HEAD_SHA="$HEAD_B" STUB_GH_COMMENTS_RAW="\$(cat "\$STUB_DIR/attempts.json")" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
 exit \$?
 TALOS_hookB4nT8vLq2Z
 }
@@ -173,7 +167,7 @@ assert_contains "$(gate)" "verdict=review-first" "AC5 the count is at another st
 attempts_at security
 assert_contains "$(gate)" "reason=max-fix-attempts" "AC5 the count is at this stage (security at its cap): the gate blocks" "$(cat "$ERR")"
 # One short of the cap: the attempt record-attempt would record next is the capped one, so no review runs.
-printf '[{"id": 1, "user": {"login": "bot"}, "body": "x\\n<!-- talos:attempt stage=security count=2 total=3 -->"}]' > "$LEG/attempts.json"
+printf '[{"id": 1, "user": {"login": "bot"}, "body": "x\\n<!-- talos:attempt stage=security count=2 total=3 -->"}]' > "$STUB_DIR/attempts.json"
 assert_contains "$(gate)" "reason=max-fix-attempts" "AC5 the next attempt at this stage reaches the cap: the gate blocks, no review runs" "$(cat "$ERR")"
 
 finish

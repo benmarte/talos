@@ -824,6 +824,7 @@ def publish(page, body, facts):
     else:
         sys.stderr.write("talos-map: registry busy, not updated (no lock within %d s)\n" % LOCK_WAIT_S)
     print("map=" + path)
+    return locked
 
 
 def save_fleet(a, maps, now, snapshots):
@@ -847,10 +848,15 @@ def main(argv):
               "root", "config", "profile", "profiles"):
         ap.add_argument("--" + k, default="")
     ap.add_argument("--missing-titles", action="store_true")
+    ap.add_argument("--if-unregistered", action="store_true")
     ap.add_argument("--forget", default=None)
     a = ap.parse_args(argv)
     if a.forget is not None:
         return forget(a)
+    if a.if_unregistered:
+        reg = read_state(os.path.join(a.home, "maps", "index.json")) or {}
+        if not a.root or any(isinstance(e, dict) and e.get("root") == a.root for e in reg.values()):
+            return 0
     remote = "" if sys.stdin.isatty() else sys.stdin.readline()
     provider = (a.provider or "github").lower()
     slug, title_key, links = locate(provider, a.repo, remote, a.azure_org, a.azure_project)
@@ -865,8 +871,10 @@ def main(argv):
         return 0
     page.judge()
     body, _ = page.render()
-    publish(page, body, page.facts())
-    return 0
+    registered = publish(page, body, page.facts())
+    # If the initial registration missed the lock, the driver must not
+    # introduce a new slug on a later refresh after pinning the empty one.
+    return 1 if a.if_unregistered and not registered else 0
 
 
 def clock():

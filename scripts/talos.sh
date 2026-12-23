@@ -9042,7 +9042,8 @@ _talos_run_map_on() {
   [ -z "${_TALOS_MAP_OFF:-}" ] && [ "$(cfg map.enabled)" != "false" ]
 }
 
-# _talos_run_map <stage|end> [<end line>]: the driver's refresh (#614), after a
+# _talos_run_map <register|stage|end> [<end line>]: initial registration and
+# the driver's refresh (#614), after a
 # stage's `done` and as part of the exit hook. The exit hook first puts the
 # run's end line in the snapshot, unless the run goes on in a new image
 # (_talos_run_continue). The first failure is `warn reason=map-failed` (a warn
@@ -9054,9 +9055,11 @@ _talos_run_map() {
   if [ "$1" = end ] && [ -z "${_TALOS_RUN_CONTINUES:-}" ]; then
     _talos_run_snapshot end "${2:-}" < /dev/null
   fi
-  if ! _talos_map_render > /dev/null 2>&1; then
+  local _opt=""
+  [ "$1" != register ] || _opt=--if-unregistered
+  if ! _talos_map_render ${_opt:+"$_opt"} > /dev/null 2>&1; then
     _TALOS_MAP_OFF=1
-    if [ "$1" = end ]; then echo "warn reason=map-failed" >&2; else _talos_warn map-failed; fi
+    if [ "$1" = stage ]; then _talos_warn map-failed; else echo "warn reason=map-failed" >&2; fi
   fi
   return 0
 }
@@ -10616,6 +10619,10 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   fi
   if [ "$_fresh" -eq 1 ]; then
     _talos_run_base_config || _talos_stop "config-base-unfetchable base=$(_talos_base_branch)"
+    # A checkout's first map registers its slug. Do that before resolving the
+    # pinned projects[slug] layer, never between prompt and done. A subsequent
+    # slug change still invalidates the run.
+    _talos_run_map register
     TALOS_RUN_PID="$$"
     [ -n "${TALOS_RUN_STARTED:-}" ] || TALOS_RUN_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     PIPELINE_RUN_ID="${PIPELINE_RUN_ID:-${TALOS_RUN_PID}-${TALOS_RUN_STARTED//[^0-9A-Za-z]/}}"

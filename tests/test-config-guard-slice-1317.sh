@@ -288,6 +288,13 @@ map_here
   assert_eq false "$(bash "$CFGSH" merge.auto)" "AC4 same run resumes with approvals intact"
   PIPELINE_RUN_ID=other bash "$CFGSH" --dump >/dev/null
   assert_eq 4 "$?" "AC4 another run cannot adopt the pin"
+  git init -q "$SANDBOX/other-checkout"
+  (cd "$SANDBOX/other-checkout" && bash "$CFGSH" --dump >/dev/null)
+  assert_eq 4 "$?" "AC4 another checkout cannot adopt the same run's pin"
+  cp "$MAP_AA" "$MAP"
+  bash "$CFGSH" --dump >/dev/null
+  assert_eq 4 "$?" "AC3 a registry repoint invalidates the pin"
+  map_here
   STAGE_ALSO="printf '{}' > '$TALOS_RUN_SETTINGS'"
   stage "$NEW" "$NEW"
   assert_eq 78 "$RC" "AC3 snapshot replacement stops the stage"
