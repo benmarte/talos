@@ -1077,6 +1077,6 @@ assert_eq "1:stop reason=scripts-missing" "$RC:$OUT" "stop: gate merge without i
 OUT="$(bash "$SANDBOX/lone/talos.sh" gate fix-round 42 qa 2>/dev/null)"; RC=$?
 assert_eq "1:stop reason=scripts-missing" "$RC:$OUT" "stop: gate fix-round without its sibling scripts"
 assert_contains "$(bash "$TALOS" help 2>&1)" "gate merge <pr> <issue>" "help: names gate merge"
-assert_contains "$(bash "$TALOS" help 2>&1)" "gate fix-round <N> <stage> [--pr M]" "help: names gate fix-round"
+assert_contains "$(bash "$TALOS" help 2>&1)" "gate fix-round <N> <stage> [--pr M [--conflict]]" "help: names gate fix-round"
 
 finish

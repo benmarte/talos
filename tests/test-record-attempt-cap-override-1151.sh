@@ -106,6 +106,7 @@ unset MAX_FIX_ATTEMPTS
 fix_round
 assert_contains "$OUT" "verdict=block" "AC5 with the cap unchanged the same PR is still blocked"
 assert_contains "$OUT" "reason=max-fix-attempts" "AC5 the block names the cap"
+assert_eq "1" "$(grep -c '^count=' <<<"$OUT")" "AC13 a refused replay prints count= once"
 assert_not_contains "$OUT" "reason=record-failed" "AC5 a recorded key is never record-failed"
 assert_eq "0" "$(markers_posted)" "AC5 no new attempt marker is posted"
 unset STUB_PR_HEAD_SHA
