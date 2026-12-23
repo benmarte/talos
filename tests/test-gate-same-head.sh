@@ -140,10 +140,12 @@ progress() {
   reset_stubs
   [ -z "${config:-}" ] || cfg_json "$config"
   set_stub current-user 0 bot
+  set_stub view-issue 0 "${issue:-$(printf '{"labels":[]}')}"
+  set_stub read-attempt 0 "stage=reviewer count=1 total=1 key=reviewer-${spent:-$SHA_A}"
   set_stub pr-head 0 "$SHA_B"
   set_stub view-pr 0 '{"labels":[]}'
   set_stub check-approval-sha 0 "verdict role=reviewer kind=reviewed sha=$SHA_B
-verdict role=security kind=approval sha=$SHA_B
+verdict role=security kind=${security:-approval} sha=$SHA_B
 verdict role=adversarial kind=approval sha=$SHA_B"
   set_stub record-attempt "${limit:-0}" 'stage=reviewer count=2 total=3' 'BLOCKED — reviewer consecutive attempts (3) >= max_fix_attempts (3)'
   set_stub read-comments 0 "$(comments_json "$@")"
@@ -154,6 +156,21 @@ assert_eq redispatch "$(line_of "$OUT" verdict)" "Shrinking implementation defec
 assert_eq implementation "$(line_of "$OUT" recovery)" "The gate identifies the recovery"
 assert_eq 1 "$(called record-attempt)" "The round consumes its normal attempt"
 assert_eq 0 "$(called mark-needs-owner)" "No owner question when corrections are unambiguous"
+progress bot "${prev//scripts\/x.sh/other.py}" bot "${prev/$SHA_A/$SHA_C}" bot "$now"
+assert_eq implementation "$(line_of "$OUT" recovery)" "AC1 a new area gets its own first shrinking window"
+spent=$SHA_B progress bot "$prev" bot "$now"
+assert_eq 0 "$(called record-attempt)" "AC2 restarting on a spent head cannot reuse recovery"
+issue='{"labels":["pipeline:needs-owner"]}' progress bot "$prev" bot "$now"
+assert_eq 0 "$(called record-attempt)" "AC2 an issue hold prevents recovery"
+security=reviewed progress bot "$prev" bot "$now" bot "${now/reviewer/security}" bot "${now/reviewer/security}"$'\nOwner decision required\n'"$(mark "$SHA_B")"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "AC3 another blocking role must consent to code-only recovery"
+withdrawn="${now/Fix: code/Owner decision required}"
+progress bot "$prev" bot "$now" bot "${withdrawn/ sha=/  sha=}"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "AC3 a superseding report withdraws consent"
+progress bot "$prev" bot "${now/second defect/also at other.py:8}"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "AC4 grouped findings introducing new paths do not show progress"
+progress bot "${prev//scripts\/x.sh/Makefile}" bot "${withdrawn//scripts\/x.sh/Makefile}"
+assert_eq ask-owner "$(line_of "$OUT" verdict)" "AC4 root file plateaus require a decision"
 limit=1 progress bot "$prev" bot "$now"
 assert_eq max-fix-attempts "$(line_of "$OUT" reason)" "Progress cannot buy an extra attempt"
 assert_eq 0 "$(journal | grep -c -- '--remove')" "The capped PR stays blocked"

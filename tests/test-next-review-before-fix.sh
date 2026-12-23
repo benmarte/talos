@@ -55,6 +55,7 @@ fixture() {
   printf 'https://github.com/acme/widget/pull/12\nfixed it\n' > "$STUB_DIR/message.developer"
   printf 'FINDINGS: 1 blocking (the-late-adversarial-finding)\n' > "$STUB_DIR/message.adversarial"
   printf 'cp "$d/agent.stdin" "$d/developer.prompt"\n' > "$STUB_DIR/hook.developer.1"
+  printf 'cp "%s/topped.json" "%s/comments.json"\n' "$LEG" "$LEG" > "$STUB_DIR/hook.adversarial.1"
 }
 # cm <role> <ok|findings> <sha> [author]: one thread comment, as the stage posts it.
 cm() {
@@ -69,6 +70,7 @@ other() { python3 -I -c 'import json, sys; print(json.dumps({"author": {"login":
 thread() {
   printf '[%s]' "$(paste -sd, -)" > "$LEG/comments.json"
   printf '{"comments": %s}' "$(cat "$LEG/comments.json")" > "$STUB_DIR/read-comments.12"
+  printf '%s,%s]' "$(sed 's/]$//' "$LEG/comments.json")" "$(cm adversarial findings "$HEAD_B")" > "$LEG/topped.json"
 }
 nx() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" next --issue 9 </dev/null 2>"$ERR")"; grep -E '^(action|stop)' <<<"$OUT" | sed 's/ ref=.*//'; }
 run_issue() { LEASE_RESET; OUT="$(cd "$SANDBOX" && TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$GC/talos.sh" run --issue 9 --max-iterations 1 </dev/null 2>"$ERR")"; }
@@ -92,6 +94,11 @@ fixture ""
 run_issue
 assert_eq "$ADV_FIRST" "$(order)" "AC2 no adversarial verdict: the same order" "$(cat "$ERR")"
 
+fixture ""
+rm -f "$STUB_DIR/hook.adversarial.1"
+{ cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; } | thread
+run_issue
+assert_eq 'agent adversarial' "$(order)" "AC2 an unstamped top-up stops without an attempt"
 # ── AC3: every needed role has a verdict on B, one FINDINGS: the fix round ──────
 fixture ""
 { cm reviewer ok "$HEAD_B"; cm security findings "$HEAD_B"; cm adversarial ok "$HEAD_B"; } | thread
@@ -114,6 +121,7 @@ run_issue
 assert_eq 'record-attempt 9 security --pr 12>agent developer' "$(order)" "Recovery remains a normal guarded fix round" "$(cat "$ERR")"
 assert_contains "$OUT" "stop reason=fix-round-unchanged-head" "A recovery with no push cannot start another round"
 assert_contains "$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)" 'Fewer blockers on a new head' "The developer receives the recovery diagnosis"
+assert_contains "$(sed '/^BEGIN_DATA_/,$d' "$STUB_DIR/developer.prompt")" 'Fewer blockers on a new head' "AC1 recovery instructions are outside untrusted findings"
 
 # ── AC4: a verdict from an author outside the trusted set is none ───────────────
 fixture ""

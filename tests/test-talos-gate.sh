@@ -970,16 +970,14 @@ reset_stubs; set_stub budget 1 "talos:budget exceeded issue=42 used=120 limit=10
 fr 42 security --pr 9
 assert_eq "verdict=block:0" "$(printf '%s\n' "$OUT" | head -n 1):$(called read-comments)" "AC7 a budget block still prints verdict=block and reads no comments"
 
-# AC8: fail open.
-reset_stubs; set_stub read-comments 1 "" "boom"; set_stub record-attempt 0 "stage=security count=1 total=1"
-fr 42 security --pr 9
-assert_eq "0:verdict=redispatch" "$RC:$(printf '%s\n' "$OUT" | head -n 1)" "AC8 a failing read-comments still answers redispatch"
-assert_contains "$OUT" "warn reason=area-check-failed" "AC8 a failing read-comments is a warn line"
-assert_eq "$TODAY_CALLS" "$(after_read)" "AC8 a failing read-comments: the round runs as today"
-assert_gate "AC8 fix-round (area-check-failed)"
-set_stub read-comments 0 "not json"
-fr 42 security --pr 9
-assert_eq "verdict=redispatch:1" "$(printf '%s\n' "$OUT" | head -n 1):$(printf '%s\n' "$OUT" | grep -c '^warn reason=area-check-failed$')" "AC8 a read-comments answer that does not parse: the same warn, redispatch"
+# An unavailable owner or review check cannot authorize another attempt.
+for verb in read-comments pr-head view-pr check-approval-sha; do
+  reset_stubs
+  set_stub check-approval-sha 0 "$(printf 'verdict role=%s kind=approval sha='"$HEAD_SHA"'\n' reviewer security adversarial)"
+  set_stub "$verb" 1 "" "boom"
+  fr 42 security --pr 9
+  assert_eq "stop reason=state-unavailable:0" "$OUT:$(called record-attempt)" "AC2 failed $verb stops before charging"
+done
 reset_stubs; cfg_json '{"comments": {"enabled": false}}'; set_stub record-attempt 0 "stage=security count=1 total=1"
 fr 42 security --pr 9
 assert_eq "verdict=redispatch:0" "$(printf '%s\n' "$OUT" | head -n 1):$(called read-comments)" "AC8 comments.enabled false makes no read-comments call"
