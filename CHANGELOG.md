@@ -3,7 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
-- fix(pipeline): record blocked PM design reviews as stops instead of rejecting the verdict.
+- fix(pipeline): ignore Python bytecode when checking global installs, keep stage instructions under 8,000 bytes and stop on blocked PM design reviews.
 - feat(bench): export paired measurements and report cost per success including failed trials. Count usage across retries.
 - feat(quality): review local outcomes weekly or at sprint end in Mission Control. Model grading and user timers are separate opt-ins.
 - fix(merge): recheck issue and PR holds separately, serialize local landings and resume interrupted cleanup instead of repeating a merge. Verify queue landings against the tested tree.
