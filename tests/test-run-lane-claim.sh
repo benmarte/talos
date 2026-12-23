@@ -236,21 +236,40 @@ assert_eq "unfinished" "$(saved "$LANES/lane1")" "AC11 issue 9's work is under i
 assert_contains "$(cat "$ERR")" "issue=9 ref=refs/talos/wip/9/developer" "AC11 one stderr line names the issue and the ref"
 assert_file_exists "$LANES/lane1/.talos-lane-home" "AC11 the lane keeps its marker"
 
+# AC11 a live run with no claim (no --lane) keeps its home and its work.
+lanes_fixture 1
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$LANES/lane1" fix/issue-9-x
+bash -c 'sleep 60; :' talos.sh run & LIVE=$!
+mkdir -p "$LANES/lane1/.git/talos/runs"
+_key="$(printf '%s' "$(lane 1)" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])')"
+printf '%s %s\n' "$LIVE" "$LIVE" > "$LANES/lane1/.git/talos/runs/$_key.pid"
+rn --lane auto
+kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
+assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane 1) reason=claimed pid=$LIVE " "AC11 a live run without a claim holds its lane"
+assert_eq "|fix/issue-9-x" "$(saved "$LANES/lane1")|$(git -C "$LANES/lane1" symbolic-ref -q --short HEAD)" "AC11 its work stays where it is"
+
 # AC12 nothing can be saved: one line per lane, then the stop.
-lanes_fixture 3
+lanes_fixture 4
 leave_dirty "$LANES/lane1"
 leave_dirty "$LANES/lane2" fix/issue-9-x          # no origin/main: nowhere to go
-git -C "$LANES/lane3" update-ref refs/remotes/origin/main HEAD
-leave_dirty "$LANES/lane3" fix/issue-9-x
-mkdir "$LANES/lane3/.git/rebase-merge"
+# A real conflicting rebase: HEAD is detached, and `stash push` refuses it.
+git -C "$LANES/lane3" checkout -q -b other
+printf 'theirs\n' > "$LANES/lane3/tracked.txt"; git -C "$LANES/lane3" commit -qam theirs
+git -C "$LANES/lane3" checkout -q -b fix/issue-9-x HEAD~1
+printf 'mine\n' > "$LANES/lane3/tracked.txt"; git -C "$LANES/lane3" commit -qam mine
+git -C "$LANES/lane3" rebase -q other >/dev/null 2>&1
+[ "$(id -u)" -eq 0 ] || chmod 555 "$LANES/lane4"   # the claim file cannot be made
 rn --lane auto
 assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC12 the run stops no-free-lane" "$(cat "$ERR")"
-for _case in "1|dirty|stash push" "2|unsaved: origin/main is unknown|stash push" \
-  "3|unsaved: a rebase, cherry-pick or revert is in progress (rebase-merge)|rebase --abort"; do
+for _case in "1|dirty|git -C $(lane 1) stash push" "2|unsaved: origin/main is unknown|git -C $(lane 2) stash push" \
+  "3|dirty|git -C $(lane 3) rebase --abort" "4|unclaimable: Permission denied|chmod u+rwx $(lane 4)"; do
   IFS='|' read -r _i _why _free <<<"$_case"
-  assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane "$_i") reason=$_why free=git -C $(lane "$_i") $_free" \
+  [ "$_i" != 4 ] || [ "$(id -u)" -ne 0 ] || continue
+  assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane "$_i") reason=$_why free=$_free" \
     "AC12 lane$_i: its path, why it is not free and the command that frees it"
 done
+chmod 755 "$LANES/lane4"
 
 # AC11 the driver's own checkout, without --lane: saved before the first dispatch.
 reset_stubs; LEASE_RESET; base_cfg

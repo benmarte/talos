@@ -74,6 +74,51 @@ assert_eq "143" "$RC" "AC10 refused save: the exit code is unchanged"
 assert_contains "$(cat "$ERR")" "talos:killed save-skipped role=developer" "AC10 refused save: the skipped line is printed"
 assert_contains "$(dirty)" "src.txt" "AC10 refused save: the change stays"
 
+# ── AC10: outside a run, the next developer gets the saved work back ─────────
+co="$SANDBOX/back"
+new_checkout "$co" 50
+cd "$co" || exit 1
+run_stage 50 developer 'kill -TERM $$'
+: > "$RUNNER_LOG"
+env -u PIPELINE_CONFIG STUB_CLAUDE_HOOK="cp '$co/src.txt' '$SANDBOX/seen'" TALOS_ISSUE=50 \
+  bash "$AGENT" developer "the task" >/dev/null 2>"$ERR"
+assert_eq "edited" "$(tail -n 1 "$SANDBOX/seen")" "AC10 the next stage starts with the edit" "$(cat "$ERR")"
+assert_eq "fix/issue-50-x" "$(git symbolic-ref -q --short HEAD)" "AC10 and on the issue branch"
+assert_contains "$(cat "$RUNNER_LOG")" "is back in this checkout" "AC10 and its prompt says so"
+
+# ── AC10: a checkout the save does not cover keeps a checkpoint, not pushed ──
+for saves in "" 1; do
+  co="$SANDBOX/nested$saves"
+  new_checkout "$co" 60
+  cd "$co" || exit 1
+  git init -q vendor
+  before="$(git rev-parse HEAD)"
+  TALOS_RUN_SAVES="$saves" run_stage 60 developer 'kill -TERM $$'
+  assert_eq "" "$(dirty)" "AC10 nested repository (run=${saves:-no}): the checkout is clean" "$(cat "$ERR")"
+  assert_eq "1 $before" "$(git rev-list --count "$before..HEAD") $(git -C "$co.origin.git" rev-parse refs/heads/fix/issue-60-x)" \
+    "AC10 nested repository (run=${saves:-no}): one local commit, the remote head unchanged"
+done
+
+# ── AC13: docs is not stamped while its change is not in the PR head ──────────
+co="$SANDBOX/stamp"
+new_checkout "$co" 70
+cd "$co" || exit 1
+printf '{"vcs": {"provider": "github", "repo": "acme/widget"}}\n' > "$SANDBOX/stamp.json"
+stamp() {  # post-approval docs, at the head origin has
+  : > "$GH_LOG"
+  STUB_PR_HEAD_REF_NAME=fix/issue-70-x STUB_PR_HEAD_SHA="$(git -C "$co.origin.git" rev-parse fix/issue-70-x)" \
+    PIPELINE_CONFIG="$SANDBOX/stamp.json" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" post-approval 9 docs 2>&1
+}
+printf 'a\n' > README.md; git add README.md; git commit -qm 'docs: a'; git push -q origin HEAD
+printf 'b\n' > README.md
+assert_contains "$(stamp)" "docs refused" "AC13 an uncommitted documentation edit: no stamp"
+git commit -qam 'docs: b'
+assert_contains "$(stamp)" "docs refused" "AC13 a commit origin does not have: no stamp"
+assert_not_contains "$(cat "$GH_LOG")" "comments payload=" "AC13 no marker is posted, so the next run dispatches docs"
+git push -q origin HEAD
+assert_not_contains "$(stamp)" "docs refused" "AC13 pushed: the stamp goes through"
+assert_contains "$(cat "$GH_LOG")" "comments payload=" "AC13 and its marker is posted"
+
 # ── the run fixture ──────────────────────────────────────────────────────────
 cd "$SANDBOX" || exit 1
 cp "$TALOS_ROOT/scripts/pipeline-agent.sh" "$GS/pipeline-agent.sh"
@@ -132,15 +177,21 @@ for _case in \
   assert_eq "pushed" "$(git -C "$ORIGIN" log -1 --format=%s "$BR")" "AC10 $name: the remote branch head is unchanged"
 done
 
-# ── AC13: a docs commit that never reached origin takes docs:done back ───────
-fx 'action=dispatch stage=docs pr=12 issue=9'
-git branch -q "$BR" main && git push -q origin "$BR" && git branch -qD "$BR"
-printf '%s\n' "$BR" > "$STUB_DIR/pr-head-ref.12"
-printf 'README.md\n' > "$STUB_DIR/pr-files.12"
-STUB_CLAUDE_HOOK="printf 'docs\n' >> work.txt; git commit -qam 'docs: x'" rn --issue 9 --max-iterations 1
+# ── AC13: the run stops on a docs commit that never reached origin ───────────
+docs_run() {  # <the docs stage's commands after its commit>
+  rm -rf "${SANDBOX:?}/.talos"   # the last run's docs worktree; fx prunes it
+  fx'action=dispatch stage=docs pr=12 issue=9'
+  git branch -q "$BR" main && git push -q origin "$BR" && git branch -qD "$BR"
+  printf '%s\n' "$BR" > "$STUB_DIR/pr-head-ref.12"
+  printf 'README.md\n' > "$STUB_DIR/pr-files.12"
+  STUB_CLAUDE_HOOK="printf 'docs\n' >> work.txt; git commit -qam 'docs: x'$1" rn --issue 9 --max-iterations 1
+}
+docs_run ""
 assert_contains "$OUT" "stop reason=docs-work-unpushed issue=9 pr=12 " "AC13 the run stops docs-work-unpushed" "$(cat "$ERR")"
-assert_contains "$(journal)" "vcs label-pr 12 --remove docs:done" "AC13 docs:done is taken off the PR"
 assert_not_contains "$(journal)" "hooks post_stage docs" "AC13 docs is not recorded done"
 assert_eq "docs" "$(git show "$REF/docs:work.txt" 2>/dev/null | tail -n 1)" "AC13 the commit is kept under the ref for the next run"
+# A push that moves no tracking ref (a single-branch clone) is still a push.
+docs_run "; git push -q '$ORIGIN' HEAD:$BR"
+assert_not_contains "$OUT" "docs-work-unpushed" "AC13 a pushed commit with a stale tracking ref passes" "$(cat "$ERR")"
 
 finish
