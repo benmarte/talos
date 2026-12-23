@@ -91,7 +91,7 @@ assert_eq "3 unresolved first" "$(rows '[len(rows), *sorted({r["outcome"] for r 
 # The developer's word and cause survive a repeated and a carried finding.
 printf 'FINDING private:2 wrong false-alarm: cancelled\n' > "$REPLY"
 judge reviewer "$b" "- [Important] private:1 — race $K"
-judge reviewer "$b" 'CHANGES: none left'
+judge reviewer "$b" 'APPROVED: none left'
 assert_eq "[('unresolved', 'repeat', 'wrong', 'false-alarm'), ('unknown', None, 'wrong', 'false-alarm')]" \
   "$(rows '[(r["outcome"], r.get("discovery"), r.get("reply"), r.get("cause")) for r in rows[-2:]]')" 'AC34 the developer reply and cause stay with the finding'
 assert_not_contains "$(cat "$LOG")" cancelled 'AC34 the reply reason is not stored'
@@ -117,7 +117,25 @@ chmod 0200 "$LOG"
 judge reviewer "$b" "- [Important] private:3 — another $K"
 chmod 0600 "$LOG"
 assert_eq unknown "$(last discovery)" 'AC34 an unreadable history is unknown'
+# A carried row is no report: it never makes another role's only report a duplicate.
+rm -f "$LOG"; : > "$REPLY"
+judge reviewer "$a" "- [Important] private:10 — race $K"
+judge security "$a" "- [Important] private:10 — race $K"
+judge reviewer "$b" 'APPROVED: clean'
+judge security "$b" "- [Important] private:10 — race $K"
+assert_eq "security unresolved" "$(last stage outcome)" 'AC34 a carried unknown row does not make the only report a duplicate'
+# A reply answers a finding recorded before it: a new finding at that site has none.
 rm -f "$LOG"
+L='[cause=byte-limit; fix=count-bytes; test=long-name]'
+judge reviewer "$a" "- [Important] private:10 — race $K"
+printf 'FINDING private:10 wrong false-alarm: cancelled\n' > "$REPLY"
+judge security "$a" "- [Important] private:10 — size $L"
+assert_eq "security None None" "$(last stage reply cause)" 'AC34 another role has no reply on its new finding at the site'
+judge reviewer "$b" "- [Important] private:10 — size $L"
+judge reviewer "$b" "- [Important] private:10 — size $L"
+assert_eq "[(None, None), ('wrong', 'false-alarm'), (None, None), ('wrong', 'false-alarm')]" \
+  "$(rows '[(r.get("reply"), r.get("cause")) for r in rows[-4:]]')" 'AC34 the reply stays with its own finding, not the new one at that site'
+rm -f "$LOG"; : > "$REPLY"
 
 # ── AC1 ─────────────────────────────────────────────────────────────────────
 fold 'CHANGES: 1 finding' '- [Important] scripts/a.sh:3 — a thing' > "$PREV"
@@ -346,7 +364,8 @@ fo_fixture() {  # $1 = the developer's final message line after the PR URL; $2 =
   cat > "$STUB_DIR/hook.developer.1" <<'HOOK'
 printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"
 HOOK
-  printf 'CHANGES: 2 findings\n- [Important] scripts/a.sh:3 — the first\n- [Important] scripts/b.sh:9 — the second\n' > "$STUB_DIR/message.reviewer.1"
+  printf 'CHANGES: 2 findings\n- [Important] scripts/a.sh:3 — the first %s\n- [Important] scripts/b.sh:9 — the second %s\n' \
+    '[cause=timer-expiry; fix=cancel; test=reload-once]' '[cause=byte-limit; fix=count-bytes; test=long-name]' > "$STUB_DIR/message.reviewer.1"
   printf '%s\n' "$2" > "$STUB_DIR/message.reviewer.2"
   rm -f "$LOG"
 }

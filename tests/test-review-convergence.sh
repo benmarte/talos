@@ -51,4 +51,70 @@ assert_eq 3 "$(grep -c '^Task ' "$SANDBOX/brief")" 'AC33 three timer reports bec
 for role in reviewer security adversarial; do
   assert_contains "$(cat "$SANDBOX/brief")" "repro reload $role" "AC33 retains $role repro"
 done
+
+# One finding shape, one reader: the same finding from every review role goes
+# through validate, brief and record, and ends as one task.
+ONE='- [Important] app.py:10-20 — the timer fires twice [cause=timer-expiry; fix=cancel; test=reload-once]'
+SHAPE='- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]'
+frame() { printf '%s findings:\nBEGIN_DATA_abcdefghijklmnopqrstuvwx\n' "$1"; cat "$2"; printf 'END_DATA_abcdefghijklmnopqrstuvwx\n\n'; }
+structured() {  # <role> <verdict> <evidence...>: validate a structured result into $SANDBOX/body
+  local r="$1" v="$2"; shift 2
+  python3 -I -c 'import json, sys; r, v, h, *e = sys.argv[1:]; print(json.dumps(dict(version=1, role=r, dispatch="1", head=h, verdict=v, summary="one finding", evidence=e)))' \
+    "$r" "$v" "$TALOS_DISPATCH_SHA" "$@" > "$SANDBOX/result"
+  python3 -I -B "$s/talos_result.py" validate "$r" "$v" "$SANDBOX/result" "$SANDBOX/body" '**Agent:** x (talos)' > /dev/null 2> "$SANDBOX/validate.err"
+}
+record_as() {  # <role> <message-file>: append the judgment's rows to $SANDBOX/history.jsonl
+  python3 -I -B -c 'import json, sys
+scripts, log, role, head, message = sys.argv[1:]
+sys.path.insert(0, scripts)
+from talos_review import record
+with open(message, encoding="utf-8") as f:
+    rows = list(record(log, "acme/widget", 9, 12, role, head, f.read().splitlines(), []))
+with open(log, "a") as f:
+    f.writelines(json.dumps(r) + "\n" for r in rows)' "$s" "$SANDBOX/history.jsonl" "$1" "$TALOS_DISPATCH_SHA" "$2"
+}
+history_is() {  # <Python expression over rows>
+  python3 -I -c 'import json, sys; rows = [json.loads(l) for l in open(sys.argv[1])]; print(eval(sys.argv[2]))' "$SANDBOX/history.jsonl" "$1"
+}
+for mode in comment structured; do
+  : > "$SANDBOX/history.jsonl"; : > "$SANDBOX/reports"
+  for role in reviewer security adversarial; do
+    verdict=FINDINGS; [ "$role" != reviewer ] || verdict=CHANGES
+    if [ "$mode" = structured ]; then
+      structured "$role" "$verdict" "$ONE" "Repro by $role: reload twice"
+      assert_eq 0 "$?" "AC33 $mode $role: the finding is accepted"
+      cp "$SANDBOX/body" "$SANDBOX/message"
+    else
+      printf '**Agent:** %s (talos)\n\n**Blocked** — 1 finding\n\n%s\n  Repro by %s: reload twice\n' "$role" "$ONE" "$role" > "$SANDBOX/body"
+      printf '%s: 1 finding\n%s\n' "$verdict" "$ONE" > "$SANDBOX/message"
+    fi
+    frame "$role" "$SANDBOX/body" >> "$SANDBOX/reports"
+    record_as "$role" "$SANDBOX/message"
+  done
+  python3 -I -B -c "$_TALOS_PRIOR_PY" "$SANDBOX/reports" "$SANDBOX/brief" "$s" developer
+  assert_eq 'Task 1 timer-expiry/cancel/reload-once: reviewer app.py:10-20, security app.py:10-20, adversarial app.py:10-20' \
+    "$(grep '^Task ' "$SANDBOX/brief")" "AC33 $mode: one task with three reporters"
+  assert_eq '3 1 reviewer:unresolved,security:duplicate,adversarial:duplicate' \
+    "$(history_is '"%d %d %s" % (len(rows), len({r["task"] for r in rows}), ",".join(r["stage"] + ":" + r["outcome"] for r in rows))')" \
+    "AC34 $mode: history holds one task with three reporters"
+done
+
+# A blocking verdict whose findings cannot be read is never silently skipped.
+for bad in 'app.py:10 the timer fires twice [cause=timer-expiry; fix=cancel; test=reload-once]' \
+           '- [Important] app.py:10 — the timer fires twice'; do
+  structured reviewer CHANGES "$bad"
+  assert_eq 1 "$?" "AC33 a structured finding that does not parse is refused: ${bad%% *}"
+  assert_contains "$(cat "$SANDBOX/validate.err")" "$SHAPE" 'AC33 the refusal states the finding line'
+done
+structured security FINDINGS "$ONE" '- [Important] app.py:3 — a second one with no slugs'
+assert_eq 1 "$?" 'AC33 one unreadable finding beside a readable one is refused too'
+printf '**Blocked** — 1 finding\n\n%s\n' "$ONE" > "$SANDBOX/good"
+printf '**Blocked** — 1 finding\n\n- [Important] app.py:10 — the timer fires twice\n  - Repro: reload twice [cause=timer-expiry; fix=cancel; test=reload-once]\n' > "$SANDBOX/bad"
+{ frame reviewer "$SANDBOX/good"; frame security "$SANDBOX/bad"; } > "$SANDBOX/reports"
+python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from talos_review import brief; sys.stdout.write(brief(open(sys.argv[2], encoding="utf-8").read()))' "$s" "$SANDBOX/reports" > "$SANDBOX/brief"
+assert_eq "$(cat "$SANDBOX/reports")" "$(cat "$SANDBOX/brief")" 'AC33 an unreadable report passes on whole and ungrouped'
+: > "$SANDBOX/history.jsonl"
+printf 'FINDINGS: 1\n- [Important] app.py:10 — the timer fires twice\n' > "$SANDBOX/message"
+record_as security "$SANDBOX/message"
+assert_eq "['unreadable']" "$(history_is '[r["outcome"] for r in rows]')" 'AC34 history says the findings could not be read, never reviewed'
 finish
