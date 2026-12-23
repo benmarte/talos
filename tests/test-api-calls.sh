@@ -72,6 +72,9 @@ git checkout -q -b pr-branch
 printf 'two\n' > g.txt && git add g.txt && git commit -q -m "the PR"
 git push -q origin "HEAD:refs/pull/$PR/head"
 git checkout -q main
+# No local head branch: the stubbed head SHA is not this commit, and docs is not
+# stamped over a local branch that cannot be compared with the PR head (#1687).
+git branch -q -D pr-branch
 
 # mark <label> -- (TALOS_API_CALLS_STEPS=1) the calls made since the last mark, per step.
 _last=0

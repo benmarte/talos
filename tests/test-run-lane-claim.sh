@@ -215,4 +215,147 @@ assert_contains "$_cont" "run pid=$PM args=run --max-iterations 3 claim=pid=$PM 
 assert_contains "$(journal | grep '^next ' | tail -n 1)" "claim=pid=$PM host=$HOST " "AC4 the pass after the merge works under the same claim"
 assert_file_absent "$LANES/lane1/.talos-lane-claim" "AC4 the claim is released when the continued run ends"
 
+# ── #1687 AC11/AC12: a lane a dead run left dirty ────────────────────────────
+# What may be saved is the PR gate's rule: the real script answers it.
+{ printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != forbidden-files-judge ] || exec bash '$TALOS_ROOT/scripts/pipeline-vcs.sh' \"\$@\""; cat "$GS/pipeline-vcs.sh"; } > "$SANDBOX/vcs-stub"
+mv "$SANDBOX/vcs-stub" "$GS/pipeline-vcs.sh"
+# leave_dirty <checkout> [<branch>]: an uncommitted tracked change, on <branch>.
+leave_dirty() {
+  [ -z "${2:-}" ] || git -C "$1" checkout -q -b "$2"
+  printf 'unfinished\n' > "$1/tracked.txt"
+}
+saved() { git -C "$1" show refs/talos/wip/9/developer:tracked.txt 2>/dev/null; }
+
+lanes_fixture 1
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$LANES/lane1" fix/issue-9-x
+printf 'pid=%s host=%s started=2026-01-01T00:00:00Z\n' "$(dead_pid)" "$HOST" > "$LANES/lane1/.talos-lane-claim"
+rn --lane auto --issue 7
+assert_contains "$(journal)" "next cwd=$(lane 1) " "AC11 the dirty lane of a dead run is claimed for issue 7" "$(cat "$ERR")"
+assert_eq "unfinished" "$(saved "$LANES/lane1")" "AC11 issue 9's work is under its ref"
+assert_contains "$(cat "$ERR")" "issue=9 ref=refs/talos/wip/9/developer" "AC11 one stderr line names the issue and the ref"
+assert_file_exists "$LANES/lane1/.talos-lane-home" "AC11 the lane keeps its marker"
+
+# AC11 a live run with no claim (no --lane) keeps its home and its work.
+lanes_fixture 1
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$LANES/lane1" fix/issue-9-x
+bash -c 'sleep 60; :' talos.sh run & LIVE=$!
+mkdir -p "$LANES/lane1/.git/talos/runs"
+_key="$(printf '%s' "$(lane 1)" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])')"
+printf '%s %s\n' "$LIVE" "$LIVE" > "$LANES/lane1/.git/talos/runs/$_key.pid"
+rn --lane auto
+kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
+assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane 1) reason=claimed pid=$LIVE " "AC11 a live run without a claim holds its lane"
+assert_eq "|fix/issue-9-x" "$(saved "$LANES/lane1")|$(git -C "$LANES/lane1" symbolic-ref -q --short HEAD)" "AC11 its work stays where it is"
+
+# AC12 nothing can be saved: one line per lane, then the stop.
+lanes_fixture 4
+leave_dirty "$LANES/lane1"
+leave_dirty "$LANES/lane2" fix/issue-9-x          # no origin/main: nowhere to go
+# A real conflicting rebase: HEAD is detached, and `stash push` refuses it.
+git -C "$LANES/lane3" checkout -q -b other
+printf 'theirs\n' > "$LANES/lane3/tracked.txt"; git -C "$LANES/lane3" commit -qam theirs
+git -C "$LANES/lane3" checkout -q -b fix/issue-9-x HEAD~1
+printf 'mine\n' > "$LANES/lane3/tracked.txt"; git -C "$LANES/lane3" commit -qam mine
+git -C "$LANES/lane3" rebase -q other >/dev/null 2>&1
+[ "$(id -u)" -eq 0 ] || chmod 555 "$LANES/lane4"   # the claim file cannot be made
+rn --lane auto
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC12 the run stops no-free-lane" "$(cat "$ERR")"
+for _case in "1|dirty|git -C $(lane 1) stash push" "2|unsaved: origin/main is unknown|git -C $(lane 2) stash push" \
+  "3|dirty|git -C $(lane 3) rebase --abort" "4|unclaimable: Permission denied|chmod u+rwx $(lane 4)"; do
+  IFS='|' read -r _i _why _free <<<"$_case"
+  [ "$_i" != 4 ] || [ "$(id -u)" -ne 0 ] || continue
+  assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane "$_i") reason=$_why free=$_free" \
+    "AC12 lane$_i: its path, why it is not free and the command that frees it"
+done
+chmod 755 "$LANES/lane4"
+
+# AC11 the driver's own checkout, without --lane: saved before the first dispatch.
+reset_stubs; LEASE_RESET; base_cfg
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+printf '/*\n' >> "$SANDBOX/.git/info/exclude"
+printf 'x\n' > "$SANDBOX/tracked.txt"
+git -C "$SANDBOX" add -f tracked.txt && git -C "$SANDBOX" commit -qm tracked
+git -C "$SANDBOX" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$SANDBOX" fix/issue-9-x
+rn --issue 7
+assert_eq "unfinished" "$(saved "$SANDBOX")" "AC11 the driver's checkout: issue 9's work is under its ref" "$(cat "$ERR")"
+assert_eq "" "$(git -C "$SANDBOX" status --porcelain --untracked-files=no)" "AC11 the driver's checkout is clean"
+
+# ── #1687 AC11: in use is the run's whole process group, unknown is in use ────
+# orphan_group: a process group whose leader, the driver, is dead and whose
+# member, its agent, is alive. The group id is in GRP.
+orphan_group() {
+  set -m
+  bash -c 'sleep 60 >/dev/null 2>&1 & exit 0' & GRP=$!
+  set +m
+  wait "$GRP" 2>/dev/null
+}
+record_of() {  # <checkout>: its run record
+  printf '%s/.git/talos/runs/%s.pid' "$1" \
+    "$(printf '%s' "$(cd "$1" && pwd -P)" | python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])')"
+}
+record() { mkdir -p "$1/.git/talos/runs"; printf '%s\n' "$2" > "$(record_of "$1")"; }
+
+lanes_fixture 3
+# With no origin/main in the driver's repository, no lane can be created: the
+# run has these homes or none.
+_base="$(git -C "$SANDBOX" rev-parse refs/remotes/origin/main)"
+git -C "$SANDBOX" update-ref -d refs/remotes/origin/main
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+leave_dirty "$LANES/lane1" fix/issue-9-x
+orphan_group
+record "$LANES/lane1" "$GRP $GRP"
+record "$LANES/lane2" "$GRP $GRP"                 # clean, its agent not yet writing
+record "$LANES/lane3" "not a record"
+printf 'pid=%s host=%s started=2026-01-01T00:00:00Z\n' "$(dead_pid)" "$HOST" > "$LANES/lane1/.talos-lane-claim"
+rn --lane auto
+assert_eq "stop action=wait reason=no-free-lane" "$OUT" "AC11 a dead driver with a live agent holds its lane" "$(cat "$ERR")"
+for _i in 1 2; do
+  assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane "$_i") reason=claimed pgid=$GRP free=kill -TERM -- -$GRP" \
+    "AC11 lane$_i: the live group is named, with the command that frees it"
+done
+assert_contains "$(cat "$ERR")" "no-free-lane path=$(lane 3) reason=claimed: its run record cannot be read free=rm " \
+  "AC11 a run record that cannot be read is in use"
+assert_eq "|fix/issue-9-x" "$(saved "$LANES/lane1")|$(git -C "$LANES/lane1" symbolic-ref -q --short HEAD)" "AC11 its work stays where it is"
+(cd "$LANES/lane1" && bash "$RUN" run --stop --now >/dev/null 2>&1)
+assert_file_exists "$(record_of "$LANES/lane1")" "AC11 run --stop --now keeps the record while the group lives"
+
+# The driver's own checkout: the same rule.
+reset_stubs; LEASE_RESET; base_cfg
+printf 'action=wait reason=none\n' > "$STUB_DIR/next.seq"
+git -C "$SANDBOX" update-ref refs/remotes/origin/main "$_base"
+git -C "$SANDBOX" checkout -qf -B fix/issue-9-y refs/remotes/origin/main
+git -C "$SANDBOX" update-ref -d refs/talos/wip/9/developer
+printf 'unfinished\n' > "$SANDBOX/tracked.txt"
+record "$SANDBOX" "$GRP $GRP"
+rn --issue 7
+assert_contains "$(cat "$ERR")" "work left in place issue=9 path=$(cd "$SANDBOX" && pwd) reason=claimed pgid=$GRP" \
+  "AC11 the driver's checkout: the live group is named" "$(cat "$ERR")"
+assert_eq "|unfinished" "$(saved "$SANDBOX")|$(cat "$SANDBOX/tracked.txt")" "AC11 and nothing is moved"
+kill -TERM -- "-$GRP" 2>/dev/null
+git -C "$SANDBOX" checkout -qf -
+
+# ── #1687 AC12: a submodule's edits are freed from inside the submodule ──────
+lanes_fixture 1
+git -C "$SANDBOX" update-ref -d refs/remotes/origin/main
+git init -q "$SANDBOX/lib"
+git -C "$SANDBOX/lib" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+printf 'lib\n' > "$SANDBOX/lib/a"
+git -C "$SANDBOX/lib" add a && git -C "$SANDBOX/lib" -c user.name=t -c user.email=t@t commit -qm a
+git -C "$LANES/lane1" -c protocol.file.allow=always submodule add -q "$SANDBOX/lib" vendor 2>/dev/null
+git -C "$LANES/lane1" commit -qm vendor
+git -C "$LANES/lane1" update-ref refs/remotes/origin/main HEAD
+git -C "$LANES/lane1/vendor" config user.name t
+git -C "$LANES/lane1/vendor" config user.email t@t
+leave_dirty "$LANES/lane1" fix/issue-9-x
+printf 'edited\n' > "$LANES/lane1/vendor/a"
+rn --lane auto
+_free="$(sed -n "s|^no-free-lane path=$(lane 1) reason=unsaved: submodule free=||p" "$ERR")"
+assert_contains "$_free" "submodule foreach" "AC12 the command acts inside the submodule" "$(cat "$ERR")"
+bash -c "$_free" >/dev/null 2>&1
+assert_eq "0|" "$?|$(git -C "$LANES/lane1" status --porcelain --untracked-files=no)" "AC12 and it frees the lane"
+assert_contains "$(git -C "$LANES/lane1/vendor" stash show -p 2>/dev/null)" "+edited" "AC12 the submodule's edit is stashed, not discarded"
+
 finish

@@ -29,11 +29,11 @@ reused; a literal `<rand>` in your command means you did not substitute it).
    section) are that diff: do not fetch it again. Update the README/docs entries the change touches; the CHANGELOG line is the
    developer's, so add one only if the developer left it out (one line under
    `## [Unreleased]`).
-2. Commit guard: before committing, run `git diff --quiet` (working tree) and
-   `git diff --quiet --cached` (staged). If BOTH report no changes, skip the
-   commit and the push entirely — never push an empty commit. `post-approval`
-   fetches the head SHA fresh from GitHub regardless of whether you pushed, so
-   skipping is safe. Otherwise commit and push with one command,
+2. Commit guard: before committing, run `git status --porcelain` (it lists new
+   files too). If it lists no file you changed or created, skip the commit and the
+   push entirely — never push an empty commit. `post-approval` fetches the head
+   SHA fresh from GitHub regardless of whether you pushed, so skipping is safe.
+   Otherwise commit and push with one command,
    `bash scripts/pipeline-worktree.sh commit-docs <PR> -- <the files you edited>`,
    the subject (`docs: ... (#<N>)`, one line, your own words) on stdin from a
    heredoc. It stages only those files and pushes only when the checkout is on

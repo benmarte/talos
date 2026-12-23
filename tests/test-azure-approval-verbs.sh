@@ -24,7 +24,7 @@ OLD_SHA="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 # _pr -- the az PR object at HEAD_SHA. `az repos pr show` never carries labels
 # (#702): it answers `labels: null`, as the real service does.
 _pr() {
-  printf '{"pullRequestId":9,"status":"active","targetRefName":"refs/heads/main","lastMergeSourceCommit":{"commitId":"%s"},"labels":null}' \
+  printf '{"pullRequestId":9,"status":"active","sourceRefName":"refs/heads/feature/x","targetRefName":"refs/heads/main","lastMergeSourceCommit":{"commitId":"%s"},"labels":null}' \
     "$HEAD_SHA"
 }
 # _labels [<label>...] -- the PR labels REST body carrying the given labels.

@@ -318,9 +318,10 @@
 #         nothing and adds `warn reason=closing-unverified` (#822). Keys: `sibling=<pr> action=clean|mergebase|
 #         update-branch|developer|unverified`, `recorded=yes|no`,
 #         `checkout=returned|synced|kept|failed`, `spend=<line>`,
-#         `saved_work=removed ref=<ref> commit=<sha>` (#1681: unfinished work of the
-#         issue that no stage came back for; one line per ref, repeated by `run` on
-#         stderr), `heal=<n> pr=<m>`, `worktree_sweep=<line>`, `blocked_issues=<K>`,
+#         `saved_work=kept why=unrestored ref=<ref> commit=<sha> restore=<cmd>`
+#         (#1687: unfinished work of the issue that no stage came back for, moved
+#         to refs/talos/kept/; one line per ref, repeated by `run` on stderr),
+#         `heal=<n> pr=<m>`, `worktree_sweep=<line>`, `blocked_issues=<K>`,
 #         `blocked_prs=<J>`, `epic=<n> action=closed|pending|waiting`,
 #         `unblocked=<n>`, `worktree_warning=<line>`, `cost=<line>`.
 #         `checkout=` (the merge and the heal) is `pipeline-worktree.sh to-base
@@ -858,12 +859,21 @@
 #         the next prompt of that role for issue <N>, in any run or lane of this
 #         clone, `restore` puts it back and the prompt says so; when it cannot (the
 #         PR head moved, say) the stage starts from the PR head and the prompt names
-#         the commit. If the run then ends before the stage has exited 0, the work is
-#         saved again (not after `config-mutated`, nor when the run is killed with a
-#         signal it cannot catch). post-merge removes the ref. Work that cannot be
-#         saved (a forbidden file was edited, a rebase, cherry-pick or revert is in
+#         the commit. post-merge moves a ref no stage came back for to
+#         refs/talos/kept/<N>/<role>-<sha8> (#1687). Work that cannot be saved (a
+#         forbidden file was edited, a rebase, cherry-pick or revert is in
 #         progress) stays in place: `stop reason=work-unsaved issue=<N>
 #         path=<checkout>`, exit 1.
+#         The same save for every interrupted stage (#1687): a developer or docs
+#         stage that ends without a verdict (a crash, a timeout,
+#         `config-mutated`, a signal) is saved by the run's exit hook before the
+#         run stops as it did (`config-mutated` names ref=, and `restore` never
+#         puts a changed guarded config file back). A run that was killed too
+#         saves nothing: a later lane claim, or `run` in this checkout before its
+#         first dispatch, saves tracked changes left on an issue's branch under
+#         that issue, unless the checkout is in use (_TALOS_INUSE_PY). A docs
+#         change not proven on origin after the docs stage ends `stop
+#         reason=docs-work-unpushed` (`post-approval docs` refuses its stamp).
 #         Not covered: a checkout with a checked-out submodule or a nested
 #         repository. Nothing is saved or moved there; a developer or docs stage
 #         the limit ended leaves its work in the checkout, one line says why, and
@@ -921,11 +931,12 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable budget-unknown budget-exceeded non-converging work-unsaved quota-resume-unread
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable budget-unknown budget-exceeded non-converging work-unsaved quota-resume-unread docs-work-unpushed
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
 #         budget-unknown budget-exceeded non-converging work-unsaved quota-resume-unread
+#         docs-work-unpushed
 #         config-base-unfetchable config-base-mismatch (#1219: before any stage)
 #         identity-refused (#1592: `fix=issues.assignee`, before any stage) (exit 1; 2 for usage),
 #         `stop action=wait reason=identity-unavailable retry_after_s=60` (#1605: a failed
@@ -1375,7 +1386,8 @@ _talos_help_text() {
                                      then KILL after TALOS_STOP_GRACE_S (10), to the
                                      run's process group only; leases released,
                                      run_end reason=aborted logged, files left as
-                                     they are: stop=aborted or stop
+                                     they are but a stage's unfinished work, which is
+                                     saved (#1687): stop=aborted or stop
                                      reason=not-this-repo (nothing signalled). With
                                      no run of this checkout's own: one `live
                                      pid=<p> path=<dir>` line per live run, or
@@ -8269,6 +8281,7 @@ _talos_docs_gate() {
   # Nothing docs own changed: stamp it here, then run the stage's bookkeeping.
   _body="$_CFG_CACHE_DIR/docs-stamp"
   printf '%s\n' "$_why" | _talos_scratch "$_body" || _talos_stop scratch-unavailable
+  local -x TALOS_DOCS_SKIP=1   # #1687: no docs stage wrote anything (docs-pushed)
   _talos_cap _vcs post-approval "$_pr" docs --body-file "$_body"
   if [ "$_RC" -ne 0 ]; then
     # A red required check is no fault of the stamp: the developer fixes it.
@@ -9286,15 +9299,12 @@ _run_agent() {
   # A background job ignores INT and QUIT and hands that to its children, and
   # bash cannot undo it (`trap - INT` is a no-op there): python3 resets them
   # before the exec, so Ctrl-C still ends the stage.
-  # #1681: the agent script is told that this run saves unfinished work, and
-  # whether the checkout holds work it restored.
-  local _saves=1
-  [ -z "${_RUN_BACK:-}" ] || _saves=restored
+  # #1681: the agent script is told that this run saves unfinished work.
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
     if [ -n "${TALOS_RESULT_CONTEXT:-}" ] || [ "${8:-}" = design-review ]; then export TALOS_RESULT_READONLY=1; fi
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
-      TALOS_RUN_SAVES="$_saves" \
+      TALOS_RUN_SAVES=1 \
       exec python3 -I -c '
 import os, signal, sys
 for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
@@ -9373,6 +9383,64 @@ _talos_run_pidfile() {
 }
 
 # ── run --lane, run --wait-retry (#1217) ─────────────────────────────────────
+# _TALOS_INUSE_PY (#1687): in_use(record, me), shared by the lane claim, the
+# driver checkout's rescue and `run --stop --now`. <record> is a checkout's
+# `<pid> <pgid>` run record (_talos_run_pidfile). None when it is free: no
+# record, <me>'s own, or no member of that process group alive (a dead driver
+# with a live agent is not free). Else (why, the command that frees it, or None
+# for the live driver's own `run --stop --now`). What cannot be told is in use.
+_TALOS_INUSE_PY='
+import os, re, shlex, subprocess
+
+def in_use(record, me):
+    try:
+        with open(record) as f:
+            words = f.read(64).split()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError):
+        words = []
+    unread = "rm %s" % shlex.quote(record)
+    if len(words) != 2 or not all(w.isdigit() and int(w) > 1 for w in words):
+        return "claimed: its run record cannot be read", unread
+    p, group = words
+    if p == me:
+        return None
+    try:
+        os.kill(int(p), 0)
+        live = True
+    except ProcessLookupError:
+        live = False
+    except OSError:
+        live = True
+    if live:
+        try:
+            r = subprocess.run(["ps", "-o", "stat=,command=", "-p", p], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return "claimed: pid %s cannot be checked" % p, unread
+        out = r.stdout.split(None, 1)
+        if r.returncode == 0 and len(out) == 2 and not out[0].startswith(b"Z"):
+            if re.search(rb"talos.*\.sh.* run", out[1]):
+                return "claimed pid=%s" % p, None
+            if p == group:
+                return None   # the number is another process now: the group ended
+    try:
+        os.killpg(int(group), 0)
+    except ProcessLookupError:
+        return None
+    except OSError:
+        pass
+    return "claimed pgid=%s" % group, "kill -TERM -- -%s" % group
+'
+
+# _talos_run_busy <record>: why that checkout is in use (in_use), or nothing.
+_talos_run_busy() {
+  python3 -I -c "$_TALOS_INUSE_PY"'
+import sys
+r = in_use(sys.argv[1], sys.argv[2])
+print(r[0] if r else "")' "$1" "$$" || echo "claimed: the check failed"
+}
+
 # _TALOS_LANE_PY <claim|release> <pid> ...: a lane home's claim file,
 # <lane>/.talos-lane-claim, one line `pid=<pid> host=<host> started=<utc>`.
 #   claim <pid> <dir> <root> <top>: the candidates are <dir> alone when it is
@@ -9384,14 +9452,20 @@ _talos_run_pidfile() {
 #     naming <pid> on this host is adopted (the run's own, across its re-execs);
 #     one from another host, or naming a live or unreadable pid, holds its home;
 #     one naming a dead pid on this host is stale and reclaimed. A home with
-#     uncommitted tracked changes is skipped with one stderr line `lane skip
-#     <path> reason=dirty`. The claim is an O_EXCL create under an flock of the
-#     home directory, so two runs never take one home. Prints the home, exit 0;
-#     exit 1 when none is free.
+#     uncommitted tracked changes on an issue's branch is first saved under that
+#     issue (#1687, `pipeline-worktree.sh save`, one stderr line `talos: lane
+#     saved issue=<N> ref=<ref> path=<path>`); any other dirty home, or one whose
+#     work cannot be saved, is skipped with one stderr line `lane skip <path>
+#     reason=dirty`. A home whose run record has a live process group, claim or
+#     not, clean or dirty, is in use (_TALOS_INUSE_PY), `reason=claimed`. The
+#     claim is an O_EXCL create under an flock of the home directory, so two runs
+#     never take one home. Prints the home, exit 0; exit 1 when none is free,
+#     with one `no-free-lane path=<p> reason=<why> free=<command>` line per home
+#     on stdout.
 #   release <pid> <dir>: removes <dir>'s claim when it still names <pid> on this
 #     host. Never fails.
 _TALOS_LANE_PY='
-import datetime, fcntl, os, socket, subprocess, sys
+import datetime, errno, fcntl, hashlib, os, re, shlex, socket, subprocess, sys
 NAME = ".talos-lane-claim"
 mode, pid = sys.argv[1], sys.argv[2]
 host = socket.gethostname()
@@ -9423,10 +9497,7 @@ def alive(p):
     return True
 
 def locked(lane, fn):
-    try:
-        fd = os.open(lane, os.O_RDONLY)
-    except OSError:
-        return False
+    fd = os.open(lane, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         return fn()
@@ -9448,6 +9519,7 @@ if mode == "release":
     sys.exit(0)
 
 explicit, root, top = sys.argv[3], sys.argv[4], sys.argv[5]
+worktree, prefixes = (sys.argv[6:8] + ["", ""])[:2]
 if explicit:
     lanes = [os.path.realpath(explicit)]
 else:
@@ -9505,9 +9577,88 @@ def own(c):
 def held(c):
     return c is not None and not own(c) and (c.get("host") != host or alive(c.get("pid", "")))
 
+notes = []   # one line per home that is not free
+
+def note(lane, why, free):
+    notes.append("no-free-lane path=%s reason=%s free=%s\n" % (lane, why, free))
+
+def stop_now(lane):
+    talos = os.path.join(os.path.dirname(worktree), "talos.sh")
+    return "(cd %s && bash %s run --stop --now)" % (shlex.quote(lane), shlex.quote(talos))
+
+def note_claimed(lane, c):
+    if c.get("host") == host and c.get("pid", "").isdigit():
+        note(lane, "claimed pid=%s" % c["pid"], stop_now(lane))
+    else:
+        note(lane, "claimed host=%s" % c.get("host", "unknown"), "rm %s" % shlex.quote(os.path.join(lane, NAME)))
+
+def save(lane, issue):
+    # "" when the work is under its ref and the home is clean, else why not.
+    r = subprocess.run(["bash", worktree, "save", issue, "developer"], cwd=lane, env=GITENV,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode == 0 and b"talos:saved-work state=saved " in r.stdout:
+        sys.stderr.write("talos: lane saved issue=%s ref=refs/talos/wip/%s/developer path=%s\n" % (issue, issue, lane))
+        return ""
+    why = re.findall(r"pipeline-worktree: save: (.*) -- nothing moved", r.stderr.decode("utf-8", "replace"))
+    return why[-1] if why else "submodule" if b"why=submodule" in r.stdout else "save failed"
+
+def freeing(lane):
+    # The git command that works on this dirty checkout: `stash push` fails on an
+    # index lock and on unmerged files, so what is in progress is looked for first.
+    def path_of(name):
+        r = git(lane, "rev-parse", "--git-path", name)
+        out = r.stdout.decode("utf-8", "replace").strip() if r is not None and r.returncode == 0 else ""
+        return os.path.join(lane, out) if out else ""
+    def there(name):
+        p = path_of(name)
+        return bool(p) and os.path.lexists(p)
+    if there("index.lock"):
+        return "rm %s" % shlex.quote(path_of("index.lock"))
+    verb = "stash push"
+    for name, op in (("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("CHERRY_PICK_HEAD", "cherry-pick"),
+                     ("REVERT_HEAD", "revert"), ("sequencer", "cherry-pick"), ("MERGE_HEAD", "merge")):
+        if there(name):
+            verb = "%s --abort" % op
+            break
+    else:
+        r = git(lane, "ls-files", "-u")
+        if r is not None and r.returncode == 0 and r.stdout.strip():
+            verb = "reset --merge"
+    q = shlex.quote(lane)
+    if verb == "stash push" and submodule_changed(lane):
+        # `stash push` here leaves a submodule as it is: stash inside each one, on
+        # a branch that keeps its commits, then put them back. Nothing is lost.
+        inside = "git branch -f talos-kept-$(git rev-parse --short HEAD) && git stash push --include-untracked"
+        return ("git -C %s submodule foreach --recursive %s && git -C %s stash push && git -C %s submodule update --recursive"
+                % (q, shlex.quote(inside), q, q))
+    return "git -C %s %s" % (q, verb)
+
+def submodule_changed(lane):
+    links = git(lane, "ls-files", "-s", "-z")
+    changed = git(lane, "diff", "--ignore-submodules=none", "--name-only", "-z", "HEAD")
+    if links is None or changed is None:
+        return False
+    links = {e.split(b"\t", 1)[1] for e in links.stdout.split(b"\0") if e.startswith(b"160000 ")}
+    return bool(links & set(changed.stdout.split(b"\0")))
+
+def busy(lane, common):
+    # in_use of this home run record: a run with no claim, and the agent of a
+    # run that was killed, both work here.
+    r = git(lane, "rev-parse", "--show-toplevel")
+    if r is None or r.returncode != 0:
+        return "claimed: git cannot read it", "git -C %s status" % shlex.quote(lane)
+    key = hashlib.sha1(r.stdout.rstrip(b"\n")).hexdigest()[:12]
+    return in_use(os.path.join(common, "talos", "runs", key + ".pid"), pid)
+
+def note_unclaimable(lane, e):
+    sys.stderr.write("lane skip %s reason=unclaimable\n" % lane)
+    fix = "chmod u+rwx" if e.errno in (errno.EACCES, errno.EPERM) else "df -h"
+    note(lane, "unclaimable: %s" % (e.strerror or e), "%s %s" % (fix, shlex.quote(lane)))
+
 for lane in lanes:
     if not same_repo(lane):
         sys.stderr.write("lane skip %s reason=other-repo\n" % lane)
+        note(lane, "other-repo", "rm %s" % shlex.quote(os.path.join(lane, ".talos-lane-home")))
         continue
     path = os.path.join(lane, NAME)
     c = read(path)
@@ -9515,17 +9666,40 @@ for lane in lanes:
         print(lane)
         sys.exit(0)
     if held(c):
+        note_claimed(lane, c)
         continue
     r = git(lane, "status", "--porcelain", "--untracked-files=no")
-    if r is None or r.returncode != 0 or r.stdout.strip():
-        sys.stderr.write("lane skip %s reason=%s\n" % (lane, "dirty" if r is not None and r.returncode == 0 else "unreadable"))
+    if r is None or r.returncode != 0:
+        sys.stderr.write("lane skip %s reason=unreadable\n" % lane)
+        note(lane, "unreadable", "git -C %s status" % shlex.quote(lane))
         continue
+    issue, unsaved = "", []
+    used = busy(lane, ident(lane)[0])
+    if used:
+        sys.stderr.write("lane skip %s reason=claimed\n" % lane)
+        note(lane, used[0], used[1] or stop_now(lane))
+        continue
+    if r.stdout.strip():
+        b = git(lane, "symbolic-ref", "-q", "--short", "HEAD")
+        branch = b.stdout.decode("utf-8", "replace").strip() if b is not None and b.returncode == 0 else ""
+        m = re.match("(?:%s)/issue-([0-9]+)(?:-|$)" % prefixes, branch) if worktree and prefixes else None
+        if not m:
+            sys.stderr.write("lane skip %s reason=dirty\n" % lane)
+            note(lane, "dirty", freeing(lane))
+            continue
+        issue = m.group(1)
     def take():
         c = read(path)
         if own(c):
             return True
         if held(c):
+            note_claimed(lane, c)
             return False
+        if issue:
+            why = save(lane, issue)
+            if why:
+                unsaved.append(why)
+                return False
         if c is not None:
             os.unlink(path)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
@@ -9537,8 +9711,13 @@ for lane in lanes:
         if locked(lane, take):
             print(lane)
             sys.exit(0)
-    except OSError:
+    except OSError as e:
+        note_unclaimable(lane, e)
         continue
+    for why in unsaved:
+        sys.stderr.write("lane skip %s reason=dirty\n" % lane)
+        note(lane, "unsaved: %s" % why, freeing(lane))
+sys.stdout.write("".join(notes))
 sys.exit(1)
 '
 
@@ -9550,6 +9729,8 @@ sys.exit(1)
 _TALOS_LANE_DIR=""
 _talos_lane_claim() {
   local _dir="" _root="" _top _out
+  # The branch prefixes a dirty home's issue is read from (#1687).
+  [ ! -f "$SCRIPT_DIR/pipeline-contract.sh" ] || . "$SCRIPT_DIR/pipeline-contract.sh"
   _top="$(git rev-parse --show-toplevel 2>/dev/null)" || _top=""
   if [ "$1" = auto ]; then
     _root="$(bash "$SCRIPT_DIR/pipeline-config.sh" run.lanes_dir)" || _talos_stop config-unreadable
@@ -9559,15 +9740,19 @@ _talos_lane_claim() {
       case "$_root" in /*) ;; *) _root="${_top:-$PWD}/$_root" ;; esac
     fi
     # A free marked home first (#1217); creating one is only the fallback (#1309).
-    _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "" "$_root" "$_top")" \
+    _out="$(python3 -I -c "$_TALOS_INUSE_PY$_TALOS_LANE_PY" claim "$$" "" "$_root" "$_top" \
+        "$SCRIPT_DIR/pipeline-worktree.sh" "${TALOS_BRANCH_PREFIX_ALT:-}")" \
       && [ -n "$_out" ] && [ -d "$_out" ] && { _TALOS_LANE_DIR="$_out"; return 0; }
-    _talos_lane_create "$_root" "$_top"
-    return
+    _talos_lane_create "$_root" "$_top" && return 0
+  else
+    _dir="$1"
+    _out="$(python3 -I -c "$_TALOS_INUSE_PY$_TALOS_LANE_PY" claim "$$" "$_dir" "" "$_top" \
+        "$SCRIPT_DIR/pipeline-worktree.sh" "${TALOS_BRANCH_PREFIX_ALT:-}")" \
+      && [ -n "$_out" ] && [ -d "$_out" ] && { _TALOS_LANE_DIR="$_out"; return 0; }
   fi
-  _dir="$1"
-  _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_dir" "" "$_top")" || return 1
-  [ -n "$_out" ] && [ -d "$_out" ] || return 1
-  _TALOS_LANE_DIR="$_out"
+  # No free home: what holds each one, and the command that frees it (#1687).
+  [ -z "$_out" ] || printf '%s\n' "$_out" >&2
+  return 1
 }
 
 # _talos_lane_create <lanes-root> <top>: no marked home was free, so create one
@@ -9620,7 +9805,7 @@ _talos_lane_add() {
   # a driver that finds this home sees an auto lane that is already claimed.
   # A failed claim leaves the directory: another driver may have taken it first.
   if : 2>/dev/null > "$_path/.talos-lane-auto"; then
-    _out="$(python3 -I -c "$_TALOS_LANE_PY" claim "$$" "$_path" "" "$_top")" || _out=""
+    _out="$(python3 -I -c "$_TALOS_INUSE_PY$_TALOS_LANE_PY" claim "$$" "$_path" "" "$_top")" || _out=""
   fi
   if ! { [ -f "$_path/.talos-lane-auto" ] && : > "$_path/.talos-lane-home"; } 2>/dev/null; then
     git -C "$_top" worktree remove --force "$_path" >/dev/null 2>&1 || :
@@ -9830,8 +10015,9 @@ _talos_run_driver_wait() {
 _RUN_QN=0            # consecutive waits on a reset that could not be read
 _TALOS_KEEP_LEASE="" # set for the exec of a replay: the lease crosses it
 _RUN_BATCH_FIRST="" _RUN_BATCH_SUM="" _RUN_BATCH_LEFT=""  # the review batch being run
-_RUN_BACK=""         # `<issue> <role> <dir>`: saved work is back in <dir>, its stage has not finished
+_RUN_BACK=""         # `<issue> <role> <dir>`: what <dir> holds unfinished is saved if the run ends
 _RUN_UNSUPPORTED=""  # set when a save answers state=unsupported: the work stayed
+_RUN_SAVED=""        # the commit of the last save that moved work
 
 # _talos_run_unsaved <issue> <dir>: the end of a run whose checkout holds work
 # that could not be taken out of it or put back whole.
@@ -9848,6 +10034,7 @@ _talos_run_save() {
   _o="$(cd "$3" && bash "$SCRIPT_DIR/pipeline-worktree.sh" save "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
   _talos_relay save "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   grep '^talos:saved-work state=saved ' <<<"$_o" >&2 || :
+  case "$_o" in "talos:saved-work state=saved "*) _RUN_SAVED="${_o##* commit=}" ;; esac
   case "$_o" in "talos:saved-work state=unsupported "*)
     _RUN_UNSUPPORTED=1
     echo "talos.sh run: work not saved issue=$1 why=submodule path=$(cd "$3" && pwd) -- a checked-out submodule or nested repository is not covered, the work stays in the checkout" >&2 ;;
@@ -9855,9 +10042,10 @@ _talos_run_save() {
   [ "$_rc" -eq 0 ]
 }
 
-# _talos_run_give_back: a run that ends while _RUN_BACK is set saves that work
-# again: the prompt, a provider read or the agent failed. Called by the exit
-# hook, so every such ending is covered, a signal the run can catch included.
+# _talos_run_give_back: a run that ends while _RUN_BACK is set saves that work:
+# a developer or docs stage ended without a verdict (#1687: a crash, a timeout, a
+# changed config, a signal), or the prompt of restored work failed. Called by the
+# exit hook, so every such ending is covered, a signal the run can catch included.
 _talos_run_give_back() {
   local _n _role _dir
   [ -n "$_RUN_BACK" ] || return 0
@@ -9870,26 +10058,12 @@ _talos_run_give_back() {
 # the stage's prompt says about it goes to <scratch>/saved-work (empty: nothing
 # was saved); _RUN_BACK is set when the checkout holds it again.
 _talos_run_restore() {
-  local _o _l _c _rc=0
+  local _o _rc=0
   _o="$(cd "$3" && bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
   _talos_relay restore "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   [ "$_rc" -eq 0 ] || _talos_run_unsaved "$1" "$3"
   case "$_o" in "talos:saved-work state=restored "*) _RUN_BACK="$1 $2 $(cd "$3" && pwd)" ;; esac
-  while IFS= read -r _l; do
-    _c="$(sed -n 's/.* commit=\([0-9a-f]*\).*/\1/p' <<<"$_l")"
-    case "$_l" in
-      "talos:saved-work state=restored "*)
-        printf 'The unfinished work of an earlier %s stage, which a usage limit ended, is back in this checkout: its branch, local commits and uncommitted changes (`git status`, `git diff`). Continue from it; do not reset it or start over.' "$2"
-        case "$_l" in *" branch=none"*) printf ' It was on no issue branch yet, and HEAD is detached: make or check out the branch before you commit.' ;; esac
-        case "$_l" in *" merge="*) printf ' A merge is in progress: `git status` lists the files still in conflict.' ;; esac
-        printf '\n' ;;
-      "talos:saved-work state=kept "*)
-        printf 'Unfinished work of an earlier %s stage is not in this checkout (%s). It is in the local commit %s (%s): `git diff %s^1 %s` shows its uncommitted part, `git log %s^1` its commits. Take what is still useful.\n' \
-          "$2" "$(sed -n 's/.* why=\([a-z-]*\).*/\1/p' <<<"$_l")" "$_c" "$(sed -n 's/.* ref=\([^ ]*\).*/\1/p' <<<"$_l")" "$_c" "$_c" "$_c" ;;
-      *) continue ;;
-    esac
-    printf '%s\n' "$_l" >&2
-  done <<<"$_o" | _talos_scratch "$_CFG_CACHE_DIR/saved-work" || _talos_stop scratch-unavailable
+  _talos_saved_work_note "$2" <<<"$_o" | _talos_scratch "$_CFG_CACHE_DIR/saved-work" || _talos_stop scratch-unavailable
 }
 
 # _talos_run_prov_file: providers.json, where pipeline-agent.sh _prov_path has it
@@ -10263,7 +10437,8 @@ _talos_proc_cwd() {
 # this checkout's run. It signals only the run its pid file names (_talos_run_of):
 # TERM to the run's process group, KILL after TALOS_STOP_GRACE_S (default 10)
 # seconds, the run alone when it does not lead its group. The checkout's files are
-# left as they are; the run's leases are released, `run_end reason=aborted` is
+# left as they are (the run's own exit hook saves a developer or docs stage's
+# work, #1687); the run's leases are released, `run_end reason=aborted` is
 # logged, and `stop=aborted` printed. A checkout with no run of its own signals
 # nothing and lists the live ones (_talos_run_live); with none, a pid file naming
 # some other run is `stop reason=not-this-repo`. Never `pkill`.
@@ -10272,8 +10447,9 @@ _talos_run_stop_now() {
   _f="$(_talos_run_pidfile path)" || _talos_stop scratch-unavailable
   [ ! -f "$_f" ] || read -r _pid _pgid 2>/dev/null < "$_f" || :
   if ! _talos_run_of "$_pid" "$_f"; then
-    # A pid that is dead or no run at all leaves a stale file; a run's is kept.
-    _talos_run_alive "$_pid" || { rm -f "$_f"; _pid=""; }
+    # A pid that is dead or no run at all leaves a stale file; a run's is kept,
+    # and so is one whose process group still lives (#1687).
+    _talos_run_alive "$_pid" || { [ -n "$(_talos_run_busy "$_f")" ] || rm -f "$_f"; _pid=""; }
     ! _talos_run_live "${_f%/*}" || return 0
     [ -z "$_pid" ] || { printf 'stop reason=not-this-repo pid=%s\n' "$_pid"; return 0; }
     printf 'stop=none\n'
@@ -10365,6 +10541,33 @@ _talos_run_continue() {
   [ -z "${_TALOS_LANE_DIR:-}" ] || { TALOS_RUN_LANE_DIR="$$:$_TALOS_LANE_DIR"; export TALOS_RUN_LANE_DIR; }
   [ "${_RUN_ON_WAIT:-}" != retry ] || { TALOS_RUN_ON_WAIT="$$:retry"; export TALOS_RUN_ON_WAIT; }
   exec bash "$SCRIPT_DIR/talos.sh" run --max-iterations "$1" ${3:+--issue "$3"}
+}
+
+# _talos_run_docs_pushed <docs worktree> (#1687): 0 only when its branch is
+# proven to be on origin (`pipeline-worktree.sh docs-pushed`, which fetches).
+_talos_run_docs_pushed() {
+  local _b _rc=0
+  _b="$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null)" || return 1
+  (cd "$1" && bash "$SCRIPT_DIR/pipeline-worktree.sh" docs-pushed "$_b" < /dev/null) 2>"$_CFG_CACHE_DIR/err" || _rc=$?
+  _talos_relay docs-pushed "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
+  return "$_rc"
+}
+
+# _talos_run_rescue (#1687): a run that was killed saved nothing. This checkout,
+# left with tracked changes on an issue's branch, is saved under that issue before
+# anything is dispatched; one still in use (_TALOS_INUSE_PY) is left as it is.
+_talos_run_rescue() {
+  local _f _why _n
+  [[ "$(git symbolic-ref -q --short HEAD 2>/dev/null)" =~ ^($TALOS_BRANCH_PREFIX_ALT)/issue-([0-9]+)(-|$) ]] || return 0
+  _n="${BASH_REMATCH[2]}"
+  [ -n "$(git --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null)" ] || return 0
+  if _f="$(_talos_run_pidfile path)"; then _why="$(_talos_run_busy "$_f")"
+  else _why="claimed: its run record cannot be read"; fi
+  if [ -n "$_why" ]; then
+    echo "talos.sh run: work left in place issue=$_n path=$PWD reason=$_why" >&2
+    return 0
+  fi
+  _talos_run_save "$_n" developer . || echo "talos.sh run: work-unsaved issue=$_n path=$PWD" >&2
 }
 
 # _talos_run_dirty (#1111): stages commit in this checkout, and a checkpoint
@@ -10615,6 +10818,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # #1217: run.on_wait: retry is --wait-retry from the config; the flag wins.
   [ "${_RUN_ON_WAIT:-}" = retry ] || [ "$(cfg run.on_wait)" != retry ] || _RUN_ON_WAIT=retry
   # Once per run: the pass after a merge's exec is the same run.
+  . "$SCRIPT_DIR/pipeline-contract.sh"
+  [ "$_fresh" -eq 0 ] || _talos_run_rescue
   [ "$_fresh" -eq 0 ] || _talos_run_dirty
   TALOS_RUN_PID="$$"; export TALOS_RUN_PID
   # #1134: this checkout's run, for `run --stop --now`: "<pid> <pgid>".
@@ -10644,7 +10849,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # (A continued image has it already.)
   [ "$_fresh" -eq 0 ] || _TALOS_EXIT_HOOKS=("_talos_run_end_hook" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
   local _dispatched=0
-  . "$SCRIPT_DIR/pipeline-contract.sh"
   . "$SCRIPT_DIR/pipeline-landing.sh" || _talos_stop scripts-missing
   local _LAND_FILE="" _LAND_LOCK="" _LAND_RECOVERED="" _land_prl _land_isl
   if _landing_init "$(_talos_base_branch)" && { [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ]; }; then
@@ -11224,7 +11428,7 @@ _talos_run_dispatch() {
   local -x TALOS_DISPATCH_ID="${_RUN_SINCE}-$$-${_iter:-0}-$RANDOM-$RANDOM"
   local -x TALOS_RESULT_CONTEXT="" TALOS_RESULT_DIGEST="" TALOS_RESULT_EFFECT=""
   local _nonconverging=0
-  local _a="$1" _shape="${2:-}" _prior="${3:-}" _env_retry="${4:-0}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0 _pq
+  local _a="$1" _shape="${2:-}" _prior="${3:-}" _env_retry="${4:-0}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0 _pq _kept
   _role="$(sed -n 's/.*stage=\([a-z-]*\).*/\1/p' <<<"$_a")"
   _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_a")"
   _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_a")"
@@ -11342,9 +11546,9 @@ _talos_run_dispatch() {
     _pargs+=(--worktree "$_cwd")
   fi
   [ "$_RUN_DRAFT" -eq 1 ] && _pargs+=(--draft)
-  # #1681: work a usage limit left unfinished comes back, for the stage that owns
-  # it alone (a re-stamp edits nothing). If the run ends before the stage has
-  # finished, the exit hook saves it again (_talos_run_give_back).
+  # #1681: work an earlier stage left unfinished comes back, for the stage that
+  # owns it alone (a re-stamp edits nothing). If the run ends before a verdict is
+  # read, the exit hook saves it again (_talos_run_give_back).
   case "$_role:$_shape" in
     *:restamp) : ;;
     developer:* | docs:*)
@@ -11389,6 +11593,13 @@ _talos_run_dispatch() {
     _talos_run_map stage
   fi
 
+  # #1687: from here to the verdict, what a developer or docs stage leaves
+  # unfinished is saved however the run ends.
+  case "$_role:$_shape" in
+    *:restamp) : ;;
+    developer:* | docs:*) _RUN_BACK="$_n $_role $(cd "${_cwd:-.}" && pwd)" ;;
+  esac
+
   # 2. The dispatch: the prompt on stdin, the agent's own runner resolution.
   _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc" "$_shape" "$_qprof"
   if [ "$_AG_RC" -ne 0 ]; then
@@ -11409,10 +11620,17 @@ _talos_run_dispatch() {
         # #754: the stage changed a resolved config file (pipeline-agent.sh named
         # it on stderr). A stop, never a verdict; nothing is recorded. file= is the
         # path only: the line's trailing digests stay out of the event (#1348).
-        # The checkout stays as the stage left it, for the operator to look at.
-        _RUN_BACK=""
+        # What the checkout held is saved like any other unfinished work (#1687),
+        # now, under a second name nothing deletes: `restore` never puts a
+        # changed config file back, so this ref is where to review it.
         _w="$(sed -n 's/^pipeline-agent: reason=config-mutated role=[^ ]* file=\([^ ]*\).*/\1/p' "$_CFG_CACHE_DIR/agent.err" | head -n 1)"
-        _talos_emit stop "reason=config-mutated role=$_role file=$_w"
+        _RUN_SAVED="" _kept=""
+        _talos_run_give_back
+        if [ -n "$_RUN_SAVED" ] && [ -n "$_w" ]; then
+          _kept="refs/talos/kept/$_n/$_role-${_RUN_SAVED:0:8}"
+          git -C "${_cwd:-.}" -c core.hooksPath=/dev/null update-ref "$_kept" "$_RUN_SAVED" || _kept=""
+        fi
+        _talos_emit stop "reason=config-mutated role=$_role file=$_w${_kept:+ ref=$_kept}"
         _talos_end 1 ;;
       *)
         # #1677: where pipeline-agent kept the failed claude stage's output.
@@ -11427,7 +11645,6 @@ _talos_run_dispatch() {
     esac
   fi
   _RUN_QN=0   # the back-off counts successive usage limits only (#1681)
-  _RUN_BACK=""
 
   # 3. The verdict from the final message (AC2), never guessed.
   if [ -n "$TALOS_RESULT_CONTEXT" ]; then
@@ -11523,6 +11740,14 @@ _talos_run_dispatch() {
     return $?
   fi
   [ "$_role" != developer ] || [ -z "$_pr" ] || _talos_run_fix_drop "$_pr"
+
+  # #1687: a docs change that never reached origin ends the run; the exit hook
+  # keeps it for the next one. `post-approval docs` refused the stamp already.
+  if [ "$_role" = docs ] && [ "$_shape" != restamp ] && [ "$_v" != BLOCKED ] && ! _talos_run_docs_pushed "$_cwd"; then
+    _talos_emit stop "reason=docs-work-unpushed issue=$_n pr=$_pr path=$_cwd"
+    _talos_end 1
+  fi
+  _RUN_BACK=""   # the stage ended in a verdict
 
   # #1127: the planner has no verdict word; its answer is the plan to act on. One
   # that cannot be acted on in full blocks the epic and ends the run in there.

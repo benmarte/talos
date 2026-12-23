@@ -99,6 +99,30 @@ _talos_state_dir() {
   printf '%s' "$state"
 }
 
+# _talos_saved_work_note <developer|docs> (#1681, #1687): `pipeline-worktree.sh
+# restore`'s state lines on stdin; what the stage's prompt says about them on
+# stdout (nothing when nothing was saved). Those lines are repeated on stderr.
+_talos_saved_work_note() {
+  local _l _c
+  while IFS= read -r _l; do
+    _c="$(sed -n 's/.* commit=\([0-9a-f]*\).*/\1/p' <<<"$_l")"
+    case "$_l" in
+      "talos:saved-work state=restored "*)
+        printf 'The unfinished work of an earlier %s stage, which did not finish, is back in this checkout: its branch, local commits and uncommitted changes (`git status`, `git diff`). Continue from it; do not reset it or start over.' "$1"
+        case "$_l" in *" branch=none"*) printf ' It was on no issue branch yet, and HEAD is detached: make or check out the branch before you commit.' ;; esac
+        case "$_l" in *" merge="*) printf ' A merge is in progress: `git status` lists the files still in conflict.' ;; esac
+        printf '\n' ;;
+      "talos:saved-work state=kept "*)
+        printf 'Unfinished work of an earlier %s stage is not in this checkout (%s). It is in the local commit %s (%s): `git diff %s^1 %s` shows its uncommitted part, `git log %s^1` its commits. Take what is still useful.\n' \
+          "$1" "$(sed -n 's/.* why=\([a-z-]*\).*/\1/p' <<<"$_l")" "$_c" "$(sed -n 's/.* ref=\([^ ]*\).*/\1/p' <<<"$_l")" "$_c" "$_c" "$_c" ;;
+      # A config file `restore` left out: for the operator, not the agent.
+      "talos:saved-work state=held "*) : ;;
+      *) continue ;;
+    esac
+    printf '%s\n' "$_l" >&2
+  done
+}
+
 # _talos_write_baseline <issue> (#1116) -- the stage-start baseline: the
 # untracked, non-ignored paths of the current checkout, which
 # `pipeline-worktree.sh checkpoint <issue>` then leaves unstaged in that

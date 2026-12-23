@@ -1696,6 +1696,23 @@ unset TALOS_ROLE_PROFILE
 # Strip YAML frontmatter (--- ... --- at the top) — Claude Code metadata only.
 ROLE_BODY="$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$ROLE_FILE")" || exit 1
 
+# #1687: outside `talos.sh run`, which restores by itself, what a killed agent's
+# save took out of the checkout comes back here, and the prompt says so. Before
+# the observers start, which a refusal here would leave open.
+_SAVED_NOTE=""
+if [ -z "${TALOS_RUN_SAVES:-}" ] && [ -n "$TALOS_ISSUE_NUMBER" ]; then
+  case "$ROLE" in
+    developer | docs)
+      if [ -n "$(git for-each-ref --count=1 "refs/talos/wip/$TALOS_ISSUE_NUMBER/$ROLE" "refs/talos/wip/$TALOS_ISSUE_NUMBER/$ROLE-*" 2>/dev/null)" ]; then
+        _o="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$TALOS_ISSUE_NUMBER" "$ROLE" </dev/null)" || {
+          echo "pipeline-agent: reason=work-unsaved role=$ROLE issue=$TALOS_ISSUE_NUMBER -- saved work could not be put back" >&2
+          exit 1
+        }
+        _SAVED_NOTE="$(_talos_saved_work_note "$ROLE" <<<"$_o")"
+      fi ;;
+  esac
+fi
+
 # observers (#1341): Talos, never the agent, runs the stage's observers. start
 # goes before the prompt is built (a start failure under on_error=fail stops the
 # stage here), context adds the previous finished stage's findings to it.
@@ -1772,6 +1789,7 @@ _write_prompt() {
   if [ -n "${_HOOK_CONTEXT:-}" ]; then printf '%s\n' "$_HOOK_CONTEXT" || return 1; fi
   if [ -n "${_OBS_CONTEXT:-}" ]; then printf '%s\n' "$_OBS_CONTEXT" || return 1; fi
   printf '%s\n\n---\n\n' "$ROLE_BODY" || return 1
+  if [ -n "$_SAVED_NOTE" ]; then printf '%s\n\n' "$_SAVED_NOTE" || return 1; fi
   if [ "$TASK" = - ]; then cat; else printf '%s' "$TASK"; fi
 }
 (umask 077 && _write_prompt >"$_PROMPT_FILE") || {
@@ -2776,8 +2794,20 @@ _fo_startable() (
   done
   exit 1
 )
-# _fo_checkpoint [killed]: a failover's checkpoint, or (`killed`, #1682) the one
-# of a stage whose agent a signal ended: same call, its own stderr lines.
+# _fo_restored (#1681, #1687): 0 while saved work that `restore` put back is in
+# this checkout. `restore` marks it; the mark holds while anything is uncommitted
+# or unpushed, or git cannot say, and is dropped here once neither is.
+_fo_restored() {
+  local _m _d
+  _m="$(git rev-parse --git-path talos-restored 2>/dev/null)" && [ -f "$_m" ] || return 1
+  _d="$(git status --porcelain --untracked-files=no 2>/dev/null)" \
+    && _d="$_d$(git rev-list -n 1 HEAD --not --remotes 2>/dev/null)" || return 0
+  [ -z "$_d" ] || return 0
+  rm -f "$_m"
+  return 1
+}
+# _fo_checkpoint [killed]: a failover's checkpoint, pushed for the next runner,
+# or (`killed`) the unpushed one of a killed stage the save does not cover.
 _fo_checkpoint() {
   local _tag="${1:-failover}"
   [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
@@ -2787,19 +2817,40 @@ _fo_checkpoint() {
   # #1681: restored work is never committed or pushed here (a checkpoint would
   # commit conflict markers). The next runner finds it in the checkout, and
   # `talos.sh run` saves it again if the stage fails.
-  [ "$_RUN_SAVES" != restored ] || return 0
-  local _crc=0
+  ! _fo_restored || return 0
+  local _crc=0 _local=""
+  [ "$_tag" != killed ] || _local=--local
   if [ -f "$SCRIPT_DIR/pipeline-worktree.sh" ]; then
-    bash "$SCRIPT_DIR/pipeline-worktree.sh" checkpoint "$TALOS_ISSUE_NUMBER" >/dev/null 2>&1 || _crc=$?
+    bash "$SCRIPT_DIR/pipeline-worktree.sh" checkpoint "$TALOS_ISSUE_NUMBER" $_local >/dev/null 2>&1 || _crc=$?
   else
     _crc=127
   fi
   if [ "$_crc" -ne 0 ]; then
     echo "talos:$_tag checkpoint-skipped role=$ROLE rc=$_crc (the files stay in the worktree)" >&2
   elif [ "$_tag" = killed ]; then
-    echo "talos:killed checkpoint role=$ROLE rc=$RC" >&2
+    echo "talos:killed checkpoint role=$ROLE (not pushed)" >&2
   fi
   return 0
+}
+# _killed_save <rc> (#1682, #1687): a developer or docs agent a signal killed
+# saves its work as #1681's save does, to a local ref that is never pushed. Under
+# `talos.sh run` (_RUN_SAVES) the run does that itself. A checkout the save does
+# not cover gets a checkpoint instead, under a run too, also not pushed.
+_killed_save() {
+  [ -n "$TALOS_ISSUE_NUMBER" ] || return 0
+  case "$ROLE" in developer | docs) : ;; *) return 0 ;; esac
+  if ! bash "$SCRIPT_DIR/pipeline-worktree.sh" save-covers >/dev/null 2>&1; then
+    _fo_checkpoint killed
+    return 0
+  fi
+  [ -z "$_RUN_SAVES" ] || return 0
+  local _o _src=0
+  _o="$(bash "$SCRIPT_DIR/pipeline-worktree.sh" save "$TALOS_ISSUE_NUMBER" "$ROLE" 2>/dev/null)" || _src=$?
+  case "$_src:$_o" in
+    0:"talos:saved-work state=saved "*) echo "talos:killed saved role=$ROLE rc=$1 ${_o#talos:saved-work state=saved }" >&2 ;;
+    0:"talos:saved-work state=nothing") : ;;
+    *) echo "talos:killed save-skipped role=$ROLE rc=$_src (the files stay in the worktree)" >&2 ;;
+  esac
 }
 # _fo_wrote <runner> <journal emptied: true|false> <refs/remotes before>: the
 # write guard above. A refusal overrides the provider classification too:
@@ -2994,6 +3045,8 @@ EOF
 # The stage's wall time (#532): from the first attempt to the runner's exit,
 # recorded on stage_complete unless the caller supplies TALOS_STAGE_DURATION_S.
 _STAGE_T0=$SECONDS
+# #1687: a mark whose work is committed and pushed by now ends before the stage.
+_fo_restored || :
 # #1116: what is untracked now predates the stage; a checkpoint leaves it alone.
 if [ -n "$TALOS_ISSUE_NUMBER" ] && ! _talos_write_baseline "$TALOS_ISSUE_NUMBER"; then
   echo "pipeline-agent: [warn] could not record the stage-start baseline -- a checkpoint may commit untracked files that predate the stage (role=$ROLE)" >&2
@@ -3010,12 +3063,9 @@ if [ "${#CHAIN[@]}" -eq 0 ]; then
 else
   _run_chain
 fi
-# #1682: a developer or docs agent a signal killed (exit 128 + 1..31) saves its
-# work as a failover does, so the lane is clean and the issue's next run resumes
-# from the handoff. The stage's exit code is unchanged.
-case "$RC" in 129 | 13[0-9] | 14[0-9] | 15[0-9]) _fo_checkpoint killed ;; esac
 # #754: a stage that changed the pipeline's own config ends here, whatever the
 # runner exited with; the post_stage hook below still fires, verdict FAIL.
+_AGENT_RC="$RC"
 if _guard_changed; then
   echo "pipeline-agent: reason=config-mutated role=$ROLE file=$_GUARD_MUTATED digests=$_GUARD_DIGESTS" >&2
   RC=78
@@ -3026,6 +3076,10 @@ elif [ -n "$_GUARD_ELSEWHERE" ]; then
   # #1317: only other projects' entries in the user-level file changed.
   echo "pipeline-agent: config-changed-elsewhere file=$_GUARD_ELSEWHERE" >&2
 fi
+# #1682: a developer or docs agent a signal killed (exit 128 + 1..31) saves its
+# work, so the lane is clean and the issue's next run resumes from it. The exit
+# code is unchanged. After the config guard: the save changes the checkout.
+case "$_AGENT_RC" in 129 | 13[0-9] | 14[0-9] | 15[0-9]) _killed_save "$_AGENT_RC" ;; esac
 # #1219: under the run's base copy the checkout's config is not read; one that
 # differs from the copy now (edited, or committed on the branch) applies only
 # once its PR merges, so it is a note, never a stop.
