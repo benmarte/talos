@@ -52,24 +52,39 @@ R="$(report)"
 assert_eq "4" "$(get "$R" engineering.completed)" "AC61 repeated handoffs, new heads and the merge count once"
 assert_eq '["o/r#7"]' "$(get "$R" unknown)" "AC61 a merge with no handoff evidence is unknown"
 
-# The emitter: which routed PR states are evidence.
+# The emitter: which routed PR states are candidates.
 pr() {  # <n> <stage> [extra JSON members]
   printf '{"n":%s,"issue":%s,"head":"a%s","owner":false,"stage":"%s"%s}' "$1" "$1" "$1" "$2" "${3:+,$3}"
 }
 STATE="$SANDBOX/state.json"
 printf '{"prs":[%s,%s,%s,%s,%s,%s,%s]}' "$(pr 8 ready)" "$(pr 9 ci)" "$(pr 10 reviewer)" \
-  "$(pr 11 merge '"unsettled":true')" "$(pr 12 ci '"owner":true')" "$(pr 13 human-merge)" "$(pr 14 qa)" > "$STATE"
+  "$(pr 11 blocked)" "$(pr 12 ci '"owner":true')" "$(pr 13 human-merge)" "$(pr 14 qa)" > "$STATE"
 EMITTED="$SANDBOX/emitted.jsonl"
 : > "$EMITTED"
 emit() { python3 -I "$TP" handoffs "$STATE" --log "$EMITTED" --repo o/r --leased 13 "$@"; }
 issues() { python3 -I -c 'import json, sys; print(" ".join(str(json.loads(l)["issue"]) for l in sys.stdin))'; }
 assert_eq "8 9" "$(emit | issues)" \
-  "AC61 stale approvals, unsettled, owner-held and leased PRs are not handed off"
+  "AC61 stale approvals, blocked, owner-held and leased PRs are not handed off"
 assert_eq "8 9 14" "$(emit --qa-after-ci | issues)" "AC61 QA that waits on CI is a handoff"
 emit >> "$EMITTED"
 assert_eq "" "$(emit)" "AC61 the same head is handed off once"
-printf '{"ts":"2099-01-01T00:00:00Z","event":"stage_start","role":"orchestrator","stage":"developer","repo":"o/r","issue":8}\n' >> "$EMITTED"
-assert_eq "8" "$(emit | issues)" "AC61 after a developer re-run the handoff is evidenced again"
+# A failed head is not evidence again until it moves or the failed gate passes.
+# rec <event> <issue> [extra JSON members]: one later record in the emitter's log.
+rec() { printf '{"ts":"2099-01-01T00:00:00Z","event":"%s","repo":"o/r","issue":%s%s}\n' "$1" "$2" "${3:+,$3}" >> "$EMITTED"; }
+only() { printf '{"prs":[%s]}' "$1" > "$STATE"; emit | issues; }
+rec queue_eject 8 '"sha":"a8"'; rec stage_start 8 '"stage":"developer"'
+assert_eq "" "$(only "$(pr 8 merge)")" "AC61 an ejected head is not handed off when its fix round changed nothing"
+assert_eq "8" "$(only "$(pr 8 merge | sed 's/"a8"/"b8"/')")" "AC61 a new head after the fix round is evidence again"
+rec stage_start 9 '"stage":"developer"'
+assert_eq "" "$(only "$(pr 9 ci)")" "AC61 a developer round alone does not make its head evidence again"
+for n in 'reviewer CHANGES APPROVED' 'security RESTAMP_FAIL RESTAMP_PASS' 'docs RESTAMP_FAIL -'; do
+  read -r role bad good <<< "$n"
+  : > "$EMITTED"; printf '{"prs":[%s]}' "$(pr 8 ci)" > "$STATE"; emit >> "$EMITTED"
+  rec "$role" 8 "\"verdict\":\"$bad\""; rec stage_start 8 '"stage":"developer"'
+  assert_eq "" "$(only "$(pr 8 ci)")" "AC61 a $role $bad stands against its head"
+  if [ "$good" = - ]; then rec "$role" 8; else rec "$role" 8 "\"verdict\":\"$good\""; fi
+  assert_eq "8" "$(only "$(pr 8 ci)")" "AC61 a passing $role re-run makes that head evidence again"
+done
 
 # Work the routed stage does not show: the roles still open on the head.
 printf '{"prs":[%s,%s]}' "$(pr 20 ready '"open":["qa"]')" "$(pr 21 qa '"open":["qa","reviewer"]')" > "$STATE"
@@ -81,10 +96,11 @@ assert_eq "20" "$(emit --qa-after-ci | issues)" "AC61 QA ahead of open reviews i
 } > "$SANDBOX/qafail.jsonl"
 again() { python3 -I "$TP" handoffs "$STATE" --log "$SANDBOX/qafail.jsonl" --repo o/r --qa-after-ci | issues; }
 assert_eq "" "$(again)" "AC61 a QA FAIL is not handed off again while QA is open on the same head"
+printf '{"ts":"2099-01-01T00:00:00Z","event":"qa","role":"qa","verdict":"PASS","repo":"o/r","issue":20}\n' >> "$SANDBOX/qafail.jsonl"
 printf '{"prs":[%s]}' "$(pr 20 merge)" > "$STATE"
 assert_eq "20" "$(again)" "AC61 a passed QA on that head is evidence again"
 
-# The router marks a PR whose red CI or conflict still needs work.
+# The router names the roles still open on a PR's head.
 out="$(python3 -I - "$GS" <<'TALOS_routerprobeQm4tZx8Kd'
 import importlib, sys
 sys.path.insert(0, sys.argv[1])
@@ -95,22 +111,10 @@ class Policy:
     qa_last = False
 
     def active_pr(self, *a):
-        return []
-
-
-m.flow = lambda: Policy()
-m.opts = {"required-checks": "yes", "merge-auto": "true"}
-for n, checks, mergeable in ((1, 1, 0), (2, 0, 0), (3, 2, 1)):
-    m.vcs = lambda verb, *a: (checks, "", "pr-checks-required: failed: ci") if verb == "pr-checks-required" else (mergeable, "", "")
-    print(m.next_stage(n, set(), set(), set()), n in m.unsettled)
-
-
-class Roles(Policy):
-    def active_pr(self, *a):
         return ["qa", "reviewer"]
 
 
-m.flow = lambda: Roles()
+m.flow = lambda: Policy()
 m.vcs = lambda verb, *a: (0, "", "")
 for n, draft, labels in ((4, True, {"review:approved"}), (5, False, set())):
     m.opts = {"pr-draft": "true"}
@@ -118,23 +122,48 @@ for n, draft, labels in ((4, True, {"review:approved"}), (5, False, set())):
     print(m.next_stage(n, labels, set(), {"qa", "reviewer"}), ",".join(m.open_roles[n]))
 TALOS_routerprobeQm4tZx8Kd
 )"
-assert_eq "$(printf 'merge True\nmerge False\nmerge True\nready qa\nqa qa,reviewer')" "$out" \
-  "AC61 red CI and a conflict are marked unsettled, a green merge is not"
+assert_eq "$(printf 'ready qa\nqa qa,reviewer')" "$out" "AC61 the router names the roles with no current approval"
 
 # The driver writes the evidence while it routes.
 export STUB_DIR="$SANDBOX/stub"
 mkdir -p "$STUB_DIR"
 printf '#!/usr/bin/env bash\ncat "${STUB_DIR:?}/collect.json"\n' > "$GS/pipeline-status-file.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$GS/pipeline-vcs.sh"
+# The provider the record-time checks read: clean unless a file below says not.
+cat > "$GS/pipeline-vcs.sh" <<'TALOS_vcsstubHs7pLq3Nd'
+#!/usr/bin/env bash
+case "$1" in
+  pr-mergeable) exit "$(cat "${STUB_DIR:?}/mergeable" 2>/dev/null || echo 0)" ;;
+  pr-checks-required) exit "$(cat "${STUB_DIR:?}/checks" 2>/dev/null || echo 0)" ;;
+  read-comments) cat "${STUB_DIR:?}/comments" 2>/dev/null || echo '{"comments":[]}' ;;
+  view-issue) echo '{"title":"t","body":"- [ ] AC1. x (test)","labels":[],"comments":[]}' ;;
+esac
+TALOS_vcsstubHs7pLq3Nd
 printf '#!/usr/bin/env bash\nexit 0\n' > "$GS/pipeline-budget.sh"
 export PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
-printf '{"vcs": {"provider": "github", "repo": "o/r"}}' > "$PIPELINE_CONFIG"
+printf '{"vcs":{"provider":"github","repo":"o/r"},"markers":{"verify_authors":false},"merge":{"required_checks":["ci"]}}' \
+  > "$PIPELINE_CONFIG"
 printf '{"prs":[%s],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"inflight":[],"capped":[]}' \
-  "$(pr 9 ci)" > "$STUB_DIR/collect.json"
-bash "$GS/talos.sh" next >/dev/null 2>"$SANDBOX/err"
-bash "$GS/talos.sh" next >/dev/null 2>>"$SANDBOX/err"
-out="$(grep -c '"event": *"engineering_handoff"' "$SANDBOX/.git/talos/events.jsonl" 2>/dev/null)"
-assert_eq_ctx "1" "$out" "AC61 talos.sh next records one handoff for a PR waiting on CI" "$(cat "$SANDBOX/err")"
+  "$(pr 9 merge)" > "$STUB_DIR/collect.json"
+: > "$SANDBOX/err"
+recorded() {
+  bash "$GS/talos.sh" next >/dev/null 2>>"$SANDBOX/err"
+  grep -c '"event": *"engineering_handoff"' "$SANDBOX/.git/talos/events.jsonl" 2>/dev/null || :
+}
+# unproven <file> <content> <label>: one reason the routed stage does not show.
+unproven() {
+  printf '%s' "$2" > "$STUB_DIR/$1"
+  out="$(recorded)"
+  assert_eq_ctx "0" "${out:-0}" "AC61 $3 is not handed off" "$(cat "$SANDBOX/err")"
+  rm -f "${STUB_DIR:?}/$1"
+}
+unproven mergeable 1 "a conflicting PR with green checks"
+unproven mergeable 2 "a PR whose mergeability is unknown"
+unproven mergeable 7 "a PR whose mergeability read is rate limited"
+unproven checks 1 "a PR with a red required check"
+unproven comments '{"comments":[{"body":"spec: key=spec-0000000000000000\n<!-- talos:spec -->"}]}' \
+  "a PR built from an older spec"
+assert_eq_ctx "1" "$(recorded)" "AC61 talos.sh next records one handoff for a proven PR" "$(cat "$SANDBOX/err")"
+assert_eq "1" "$(recorded)" "AC61 the driver records a head once"
 assert_eq "" "$(bash "$GS/pipeline-events.sh" cost --issue 9 2>/dev/null | grep orchestrator)" \
   "AC61 a handoff record is not counted as a stage run"
 
@@ -152,8 +181,8 @@ ev 11:00 qa 3 '"role":"qa","verdict":"FAIL"'
 # 4: an infrastructure failure after the handoff keeps it.
 start 10:00 4; done_ 10:20 4 200; hand 10:50 4
 ev 11:00 qa 4 '"role":"qa","verdict":"FAIL","reason":"ci-pending"'
-ev 11:01 run_end 4 '"role":"orchestrator","reason":"provider-quota"'
-ev 11:02 run_end 4 '"role":"orchestrator","reason":"verify-timeout"'
+ev 11:01 run_end null '"role":"orchestrator","reason":"provider-quota"'   # an untargeted run names no issue
+ev 11:02 run_end null '"role":"orchestrator","reason":"verify-timeout"'
 ev 11:03 run_end 4 '"role":"orchestrator","reason":"ci-pending"'    # slow CI, no failure
 start 11:50 5                                                    # unfinished
 ev 09:00 trial_backlog 6 '"eligible_since":"2026-01-01T09:00:00Z"'
@@ -167,7 +196,7 @@ R="$(report)"
 assert_eq "3" "$(get "$R" engineering.completed)" "AC62 invalidated work leaves its cohort until repaired"
 assert_eq "4" "$(get "$R" engineering.first_handoffs)" "AC62 a repair is never a new completion"
 assert_eq "0.5" "$(get "$R" engineering.first_pass_yield)" "AC62 first-pass yield counts later failures"
-assert_eq '{"product_failures":2,"infrastructure_failures":2}' "$(get "$R" failures)" \
+assert_eq '{"product_failures":2,"infrastructure_failures":3}' "$(get "$R" failures)" \
   "AC62 infrastructure failures are not product defects"
 assert_eq "3" "$(get "$R" rework.developer_reruns)" "AC62 rework counts developer re-runs"
 assert_eq "300" "$(get "$R" ci.queue_s_p50)" "AC62 CI queue time"
@@ -186,5 +215,26 @@ start 11:55 4 qa                                  # a stage that never reported
 assert_eq "null" "$(get "$(report)" tokens_per_completed_issue)" "AC62 incomplete usage is unknown"
 assert_eq "1 2" "$(get "$R" delivered.count) $(get "$(report --as-of 2026-01-01T13:00:00Z)" delivered.count)" \
   "AC62 delivery is followed past the window"
+
+# A repaired issue, a failed re-check, and work outside the window.
+: > "$LOG"
+start 10:00 1; hand 10:40 1; start 10:50 1
+ev 10:50 ci_timing '"1"' '"queued_at":"2026-01-01T10:55:00Z","started_at":"2026-01-01T10:56:00Z","completed_at":"2026-01-01T11:05:00Z"'
+hand 11:30 1 a2; merged 11:40 1
+start 10:00 2; hand 10:40 2; ev 10:45 reviewer 2 '"role":"reviewer","verdict":"RESTAMP_FAIL"'
+start 08:00 3; merged 09:00 4                       # before the window
+start 10:00 5; ev 10:05 validator 5 '"role":"validator","verdict":"DUPLICATE"'
+ev 09:00 trial_backlog 5 '"eligible_since":"2026-01-01T09:00:00Z"'
+start 10:00 6; hand 12:30 6                         # handed off after the window
+ev 09:00 trial_backlog 6 '"eligible_since":"2026-01-01T09:00:00Z"'
+ev 09:00 trial_backlog 7 '"eligible_since":"2026-01-01T09:00:00Z"'; merged 11:00 7
+R="$(report --as-of 2026-01-01T13:00:00Z --log "$LOG")"
+assert_eq "0 600" "$(get "$R" ci.wait_after_handoff_s_p50) $(get "$R" waits.merge_s_p50)" \
+  "AC62 waits of repaired work start at the handoff that stands"
+assert_eq '["o/r#1"] 2' "$(get "$R" engineering.issues) $(get "$R" failures.product_failures)" \
+  "AC62 a failed re-check invalidates, and a log given twice is read once"
+assert_eq '["o/r#6"]' "$(get "$R" pending)" "AC62 pending is the window's unfinished work, rejected issues apart"
+assert_eq '["o/r#7"]' "$(get "$R" unknown)" "AC62 unknown lists the window's merges only"
+assert_eq '{"eligible":1,"oldest_age_s":10800}' "$(get "$R" backlog)" "AC62 backlog is judged at the window's end"
 
 finish
