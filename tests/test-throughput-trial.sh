@@ -7,7 +7,7 @@ set -u
 make_sandbox || exit 1
 use_stubs
 export CLAUDE_CONFIG_DIR="$SANDBOX/cc"
-unset TALOS_RUN_PID TALOS_LEASE_PID TALOS_RESOURCE_SLOTS TALOS_ADMISSION_HELD
+unset TALOS_RUN_PID TALOS_LEASE_PID TALOS_RESOURCE_SLOTS
 
 GS="$SANDBOX/gs"
 mkdir -p "$GS"
@@ -153,14 +153,16 @@ ev 11:00 qa 3 '"role":"qa","verdict":"FAIL"'
 start 10:00 4; done_ 10:20 4 200; hand 10:50 4
 ev 11:00 qa 4 '"role":"qa","verdict":"FAIL","reason":"ci-pending"'
 ev 11:01 run_end 4 '"role":"orchestrator","reason":"provider-quota"'
+ev 11:02 run_end 4 '"role":"orchestrator","reason":"verify-timeout"'
+ev 11:03 run_end 4 '"role":"orchestrator","reason":"ci-pending"'    # slow CI, no failure
 start 11:50 5                                                    # unfinished
 ev 09:00 trial_backlog 6 '"eligible_since":"2026-01-01T09:00:00Z"'
+ev 09:00 trial_backlog 7 '"eligible_since":"2026-01-01T12:30:00Z"'   # eligible after the window
 start 11:02 3; start 11:03 3                                   # one failure, a re-run, a replay
 ev 09:00 run_end 4 '"role":"orchestrator","reason":"provider-quota"'   # before the window
-ev 11:05 throttle_wait 0 '"role":"orchestrator","reason":"provider-quota"'
-ev 12:30 throttle_wait 0 '"role":"orchestrator","reason":"rate-limited"'
-ev 09:00 admission_wait 0 '"pool":"verify","waited_s":30'
-ev 11:00 admission_wait 0 '"pool":"verify","waited_s":30'
+ev 11:05 run_end 0 '"role":"orchestrator","reason":"rate-limited"'
+ev 11:06 run_end 0 '"role":"orchestrator","reason":"cap","line":"stop action=wait reason=cap hint=resource:cpu"'
+ev 11:07 run_end 0 '"role":"orchestrator","reason":"cap","line":"stop action=wait reason=cap held=1,2"'
 R="$(report)"
 assert_eq "3" "$(get "$R" engineering.completed)" "AC62 invalidated work leaves its cohort until repaired"
 assert_eq "4" "$(get "$R" engineering.first_handoffs)" "AC62 a repair is never a new completion"
@@ -174,8 +176,11 @@ assert_eq "1800" "$(get "$R" ci.wait_after_handoff_s_p50)" "AC62 overlapping CI 
 assert_eq "1800" "$(get "$R" waits.merge_s_p50)" "AC62 a merge-only wait starts when CI ends"
 assert_eq "2400" "$(get "$R" cycle_time_s_p50)" "AC62 engineering cycle time runs to the first handoff"
 assert_eq '{"eligible":1,"oldest_age_s":10800}' "$(get "$R" backlog)" "AC62 eligible backlog and age"
-assert_eq "2" "$(get "$R" provider_throttling)" "AC62 throttling in the window, slept-out waits included"
-assert_eq '{"admission_waits":1,"waited_s":30}' "$(get "$R" resource_pressure)" "AC62 resource pressure in the window"
+assert_eq "2" "$(get "$R" provider_throttling)" "AC62 runs stopped by a provider limit in the window"
+assert_eq "1" "$(get "$R" resource_pressure)" "AC62 runs stopped by an exhausted resource in the window"
+quiet="$(report --until 2026-01-01T10:30:00Z)"
+assert_eq "null null" "$(get "$quiet" provider_throttling) $(get "$quiet" resource_pressure)" \
+  "AC62 throttling and pressure with no record are unknown, not zero"
 assert_eq "150.0" "$(get "$R" tokens_per_completed_issue)" "AC62 tokens per completed issue include rework"
 start 11:55 4 qa                                  # a stage that never reported
 assert_eq "null" "$(get "$(report)" tokens_per_completed_issue)" "AC62 incomplete usage is unknown"
