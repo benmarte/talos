@@ -289,6 +289,12 @@
 #         printing its own `verdict=` and lines), until the queue is empty, a pass
 #         ends wait|block (or stop), or merge.queue_batch * max(4,
 #         merge.queue_parallel) PRs were handled.
+#         Under merge.queue_lock remote (#1732) the lock ref is released before
+#         that re-read (kept while speculative candidates are held) and taken again
+#         for the next pass: another holder's lock is waited out as its
+#         retry_after_s says, at most merge.queue_timeout_s, then wait
+#         reason=queue-busy (an unreadable lock counts as held); a stop request
+#         ends the wait.
 #         The last pass's lines end the output; queue-busy and the lock are unchanged.
 #         A stop at the re-read (an unverifiable identity: stop reason=trust-unverified,
 #         exit 1, #1552) keeps the lines of the pass that already merged ahead of it.
@@ -3074,6 +3080,8 @@ _QR_FLAKES=""
 _QR_BAD=""
 _QR_ISO=""
 _QR_POLLS=120
+_QR_TMO=3600
+_QR_RETOOK=""
 # #1478: the candidate wait limit in seconds when it was derived (merge.queue_timeout_s
 # unset); empty under an explicit value. A candidate-timeout logs it (queue_batch_timeout).
 _QR_TMO_D=""
@@ -3197,13 +3205,14 @@ _talos_qlock_read() {
 }
 # _talos_qlock_acquire: 0 held (this pass's commit in _QR_RLOCK_SHA); 1 busy, with
 # `holder=` and `retry_after_s=` lines emitted. An expired lock is reclaimed by CAS
-# from the commit that was read: of two reclaimers exactly one wins.
+# from the commit that was read: of two reclaimers exactly one wins. A lock that
+# cannot be read ends the pass, or with `retry` (the relock wait, #1732) is 1.
 _talos_qlock_acquire() {
   local _c _i _now
   for _i in 1 2 3; do
     _c="$(_talos_qlock_commit)" || return 1
     if _talos_qlock_push "$_c" ""; then _QR_RLOCK_SHA="$_c"; return 0; fi
-    _talos_qlock_read || _talos_queue_end wait queue-state-unverified
+    _talos_qlock_read || { [ "${1:-}" = retry ] || _talos_queue_end wait queue-state-unverified; _QL_EXP=""; return 1; }
     [ -n "$_QL_SHA" ] || continue   # released between the push and the read
     _now="$(_talos_qlock_now)"
     if [ "$_QL_EXP" -le "$_now" ]; then
@@ -3295,9 +3304,11 @@ _talos_queue_finish() {
   _talos_queue_wt_drop
   _talos_queue_drop warn
   [ "$_QR_HANDLED" -lt "$(_talos_queue_bound)" ] || { _talos_queue_unbuild; _talos_verdict "$1"; }
-  # #1140: under the remote lock one pass per acquisition, so another machine's
-  # queue gets its turn; its own next `queue run` drains what is left.
-  [ -z "$_QR_RLOCK" ] || [ -n "$_QR_SPECS" ] || { _talos_queue_unbuild; _talos_verdict "$1"; }
+  # #1732: the remote lock is released between passes, so another machine's queue gets
+  # its turn. Before the re-read, so a PR queued after it finds the lock free; after
+  # the unbuild, which writes comments. Speculative candidates keep it: the next
+  # holder's cleanup would delete their branches.
+  [ -z "$_QR_RLOCK" ] || [ -n "$_QR_SPECS" ] || { _talos_queue_unbuild; _talos_qlock_release; }
   _TALOS_TRUST_KEEP=1; _talos_trust || _trc=1; _TALOS_TRUST_KEEP=""
   if [ "$_trc" -ne 0 ]; then
     # The candidate's states are written with the trust the pass ran under.
@@ -3314,6 +3325,33 @@ _talos_queue_finish() {
   _talos_verdict_first "$1"
   _talos_flush
   : > "$_TALOS_OUT"
+  [ -z "$_QR_RLOCK" ] || [ -n "$_QR_RLOCK_SHA" ] || _talos_queue_relock
+}
+
+# _talos_queue_relock (#1732): take the released remote lock again for the next pass.
+# Another holder's lock is waited out as its retry_after_s says, in naps of at most
+# 30 s that honour a stop request, for no longer than merge.queue_timeout_s in all:
+# then wait reason=queue-busy. A failed lock read counts as busy, never as free.
+# Success sets _QR_RETOOK for the pass that follows.
+_talos_queue_relock() {
+  local _left="$_QR_TMO" _w _s
+  while :; do
+    : > "$_TALOS_OUT"
+    _talos_queue_stop_check
+    _QL_EXP=""
+    ! _talos_qlock_acquire retry || { _QR_RETOOK=1; return 0; }
+    [ "$_left" -gt 0 ] || _talos_queue_end wait queue-busy
+    _w=30
+    [ -z "$_QL_EXP" ] || _w=$((_QL_EXP - $(_talos_qlock_now)))
+    [ "$_w" -gt 0 ] || _w=1
+    [ "$_w" -le "$_left" ] || _w="$_left"
+    _left=$((_left - _w))
+    while [ "$_w" -gt 0 ]; do
+      _s=$((_w > 30 ? 30 : _w))
+      _talos_queue_nap "$_s"
+      _w=$((_w - _s))
+    done
+  done
 }
 
 # _talos_queue_end <verdict> [<reason>]: clean up, then print the verdict.
@@ -4453,7 +4491,8 @@ _talos_queue_run() {
     _talos_stop config-unreadable
   fi
   _QR_POLLS=$((10#$_tmo / 30))
-  [ -z "$_QR_TMO_D" ] || _QR_TMO_D=$((10#$_tmo))
+  _QR_TMO=$((10#$_tmo))
+  [ -z "$_QR_TMO_D" ] || _QR_TMO_D="$_QR_TMO"
   _QR_BATCH="$((10#$_batch))"
   _QR_SOLO_L="$(cfg merge.queue_solo_labels)"
   _QR_SOLO_P="$(cfg merge.queue_solo_paths)"
@@ -4538,7 +4577,12 @@ _talos_queue_run() {
   # Only PRs whose marker (#1694) or queued head (#1561, missing locally) cannot
   # be read are left: still queued.
   [ -n "$_QFRESH" ] || { [ -z "$_QR_UNREAD" ] || _talos_queue_end wait queue-state-unverified
-    [ -z "$_missing" ] || _talos_queue_end wait no-candidate; _talos_queue_end empty; }
+    [ -z "$_missing" ] || _talos_queue_end wait no-candidate
+    # #1732: a pass whose first read after the relock finds nothing (another holder
+    # drained it) prints no second verdict: the last pass's stands.
+    [ -z "$_QR_RETOOK" ] || { _talos_flush; exit 0; }
+    _talos_queue_end empty; }
+  _QR_RETOOK=""
   _talos_queue_pick "$_batch"
   _rows="$_QROWS_PICK"
   # #1314: every member's head is re-read right before the cut: a PR pushed since
@@ -11488,7 +11532,8 @@ _talos_run_dispatch() {
   elif ! _v="$(_run_verdict "$_role" "$_CFG_CACHE_DIR/agent.out" "$_shape")"; then
     # #708: no verdict word at all, from a stage that stamps its approval: the
     # stamp on the PR is the record. Only approval is read so; never prose.
-    case "$_role" in reviewer) _v=APPROVED ;; security | adversarial) _v=CLEAR ;; *) _v="" ;; esac
+    # #1710: docs only in its re-stamp; a full docs stage is never a re-stamp.
+    case "$_role:$_shape" in reviewer:*) _v=APPROVED ;; security:* | adversarial:*) _v=CLEAR ;; docs:restamp) _v=RESTAMP_PASS ;; *) _v="" ;; esac
     if [ -z "$_v" ] || [ -z "$_pr" ] || ! _talos_run_approval_fresh "$_role" "$_pr"; then
       rm -f "${_f:?}"; _run_fail verdict-unreadable
     fi
