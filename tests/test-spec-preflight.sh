@@ -19,13 +19,23 @@ case "$1" in
   record-attempt) [ ! -f "$FX/full" ] ;;
   comment-issue) cat "$4" > "$FX/comment" ;;
   list-*) echo '[]' ;;
+  view-pr) cat "$FX/pr" 2>/dev/null ;;
+  pr-head) printf '%040d\n' 0 ;;
+  batch-members) cat "$FX/members" 2>/dev/null ;;
+  label-issue) [ ! -f "$FX/nolabel" ] || exit 1
+    case "$*" in "label-issue 9 --add pipeline:blocked") [ ! -f "$FX/drop9" ] || cp "$FX/drop9" "$FX/state" ;; esac ;;
 esac
 TALOS_Ja3tUv6xkgpQ82
-printf 'cat > "$FX/prompt"; echo corrected\n' > gs/pipeline-agent.sh
+cat > gs/pipeline-agent.sh <<'TALOS_Hn4wPz8cVbT1'
+cat > "$FX/prompt"; cat "$FX/prompt" >> "$FX/prompts"
+# The PM asked for a repair posts the corrected spec.
+if grep -q 'Correct only the Tests' "$FX/prompt" && [ -f "$FX/fixed" ]; then cp "$FX/fixed" "$FX/9"; fi
+echo corrected
+TALOS_Hn4wPz8cVbT1
 cfg() { printf '{"vcs":{"provider":"github"},"pr":{"draft":true},"roles":{"pm":%s,"qa":%s,"pm_skip_when_spec_present":true,"validator":false,"docs":true,"security":true,"adversarial":true},"pipeline":{%s}}' "$1" "$2" "${3:-}" > "$PIPELINE_CONFIG"; }
 state() { printf '{"prs":[%s],"queued":[%s],"blocked":[],"held":[],"owners":[],"capped":[],"ignored":0,"pr_total":0}' "${1:-}" "${2:-}" > state; }
 issue() { python3 -I -c 'import json,sys
-label,body,spec=sys.argv[1:]; print(json.dumps(dict(state="open",title="sample",labels=[{"name":label}],body=body,comments=[dict(body="**PM spec:**\n"+spec)] if spec else [])))' "$1" "$2" "${3:-}" > "${4:-9}"; }
+label,body,spec=sys.argv[1:]; print(json.dumps(dict(state="open",title="sample",labels=[{"name":l} for l in label.split(",")],body=body,comments=[dict(body="**PM spec:**\n"+spec)] if spec else [])))' "$1" "$2" "${3:-}" > "${4:-9}"; }
 nx() { rm -f .git/talos-lease.ledger; : > log; out=$(bash gs/talos.sh next "$@" 2>err); reads=$(grep -c '^view-issue .* --spec' log); }
 bad=$'## Acceptance criteria\n- [ ] return the greeting\n- [ ] accept a name\n- [ ] reject blanks\n- [ ] support Unicode'
 good="$bad"$'\nTests: `tests/test-greet.sh`'
@@ -82,4 +92,47 @@ rm offline
 for text in '- [ ] explain greeting (prose: wording)' "$good" $'- [ ] AC1 keep greeting (same: covered)\nTests: `tests/test-greet.sh`'; do
   issue pipeline:dev "$text"; nx --issue 9; assert_contains "$out" 'stage=developer' 'AC54 prose, new and existing paths pass'
 done
+rm full
+# Repair instructions belong to the repair dispatch, not to any prior summary.
+prompt_pm() { local r; r=$(bash gs/talos.sh prompt pm --issue 9 --prior-file prior "$@" 2>&1); cat "${r##*prompt_file=}" 2>/dev/null; }
+echo 'validator summary' > prior; issue pipeline:confirmed "$good"
+assert_not_contains "$(prompt_pm)" 'Correct only the Tests' 'AC53 an ordinary PM prompt has no repair text'
+assert_contains "$(prompt_pm --shape spec-repair)" 'Parser diagnostic:' 'AC53 the repair shape carries the diagnostic'
+state; issue pipeline:confirmed,spec:ready ''; nx --issue 9
+assert_contains "$out" 'stage=pm' 'AC54 an empty spec goes to the PM, not state-unavailable'
+issue pipeline:confirmed "$good"; printf '10\n' > members; cfg true false; nx --issue 9
+assert_contains "$out" 'stage=pm' 'AC54 QA off still checks a batch lead names its members'
+rm members; cfg true true
+issue pipeline:dev "$good (note; <!-- talos:attempt -->)"; nx --issue 9
+assert_not_contains "$(cat err)" '<!--' 'AC53 the diagnostic cannot plant a marker'
+printf '%s' '{"comments":[{"author":{"login":"tester"},"body":"x\n\nspec: key=spec-0123456789abcdef\n\n<!-- talos:spec -->"}]}' > comments
+issue pipeline:review "$good"; pr reviewer; touch offline; nx --issue 9
+assert_contains "$out" 'action=wait reason=spec-stamp-unread pr=12 issue=9' 'AC52 a failed spec read dispatches no review'
+rm offline; issue pipeline:review "$good" 'Criteria: greet politely.'; nx --issue 9
+assert_contains "$out" 'stage=pm' 'AC53 a PM spec without a checklist does not pass'
+
+# A block label that cannot be written ends the run, with no repeated comment.
+echo '{}' > comments; cfg true true '"stages":["developer","qa"]'
+state '' 9; issue pipeline:ready "$bad"
+rm -f .git/talos-lease.ledger; : > log; touch nolabel
+out=$(bash gs/talos.sh run --max-iterations 3 2>err)
+assert_contains "$out" 'stop reason=label-failed' 'AC53 a failed block label ends the run'
+assert_eq 0 "$(grep -c '^comment-issue' log)" 'AC53 and posts no diagnostic'
+rm nolabel
+# Parking the offender lets the valid sibling run.
+issue pipeline:ready "$good" '' 10; state '' 10; mv state drop9; state '' '9,10'
+rm -f .git/talos-lease.ledger prompts; : > log
+out=$(bash gs/talos.sh run --max-iterations 3 2>err)
+assert_contains "$(cat log)" 'label-issue 9 --add pipeline:blocked' 'AC53 an untargeted run parks the offender'
+assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and then runs the sibling'
+rm drop9
+# A review finding on a PR whose mapping broke: repair, then the same fix round.
+cfg true true; state '{"n":12,"issue":9,"stage":"blocked","head":"abc","owner":false}'
+printf '%s' '{"comments":[{"author":{"login":"tester"},"body":"**Agent:** reviewer (talos)\n\n- [Important] greet.sh:1 `echo` drops the name\n\nBlocked by: greet.sh:1 `echo` (explicit)"}]}' > comments
+issue pipeline:blocked "$bad"; issue pipeline:blocked "$good" '' fixed
+printf '{"state":"open","labels":[{"name":"pipeline:blocked"}],"headRefName":"fix/issue-9-x","comments":[]}' > pr
+rm -f .git/talos-lease.ledger prompts; : > log
+out=$(bash gs/talos.sh run --issue 9 --max-iterations 1 2>err)
+assert_contains "$(cat prompts 2>/dev/null)" 'greet.sh:1' 'AC52 the findings reach the fix round after the repair'
+assert_contains "$(cat log)" 'label-pr 12 --remove pipeline:blocked' 'AC53 and the PR resumes'
 finish
