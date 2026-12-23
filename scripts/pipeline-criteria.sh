@@ -260,7 +260,9 @@
 #       Exit 1 on a refusal. A (same) or (covered) criterion counts as a test
 #       criterion. A spec with none (prose only, or no checklist) needs no `Tests:` line and
 #       is ok.
-#   pipeline-criteria.sh spec-usable <issue>
+#   pipeline-criteria.sh spec-usable [--no-mapping] <issue> [<view-issue-json-file>]
+#       --no-mapping (#1726, QA does not apply) skips the two `Tests:` line
+#       faults and keeps every other; the file replaces the issue read.
 #       Can QA use this issue's spec (#610)? The check qa-run makes, on its own:
 #       the read of `view-issue <issue> --spec`, the criteria table, the
 #       `Tests:` line. No git command, no test. One line:
@@ -1251,9 +1253,11 @@ _spec_usable() {
   fi
   table="$(cmd_ids "$spec" 2>/dev/null)" || { spec_why="no criteria checklist"; return 1; }
   _tests_line "$spec"
-  [ -z "$refused" ] || { spec_why="Tests: line refused ($refused)"; return 1; }
   n="$(printf '%s\n' "$table" | awk '$2 != "prose"' | wc -l | tr -d ' ')"
-  [ "$found" -eq 1 ] || [ "$n" -eq 0 ] || { spec_why="$n test criteria and no Tests: line"; return 1; }
+  if [ "${4:-}" != --no-mapping ]; then
+    [ -z "$refused" ] || { spec_why="Tests: line refused ($refused)"; return 1; }
+    [ "$found" -eq 1 ] || [ "$n" -eq 0 ] || { spec_why="$n test criteria and no Tests: line"; return 1; }
+  fi
   # #813: after the four faults above, so their text and precedence hold.
   suite_ids="$(printf '%s\n' "$table" | python3 -I -c "$_SUITE_PY" "$spec")" \
     || { suite_ids=""; spec_why="suite check failed"; return 1; }
@@ -1277,12 +1281,14 @@ _spec_usable() {
 
 # spec-usable ISSUE (#610): one line; exit 4 for an unusable spec.
 cmd_spec_usable() {
-  local issue="${1:-}" tmp table paths filters refused found spec_why suite_ids id
+  local issue tmp table paths filters refused found spec_why suite_ids id mapping=""
+  [ "${1:-}" != --no-mapping ] || { mapping="$1"; shift; }
+  issue="${1:-}"
   [ $# -eq 1 ] || [ $# -eq 2 ] || usage
   case "$issue" in ''|*[!0-9]*) usage ;; esac
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-spec-usable.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: spec-usable: no scratch directory" >&2; return 1; }
-  _spec_usable "$issue" "$tmp/spec.md" "${2:-}"
+  _spec_usable "$issue" "$tmp/spec.md" "${2:-}" "$mapping"
   [ -n "$spec_why" ] || _spec_warnings "$issue" "$tmp/spec.md"
   rm -rf "${tmp:?}"
   if [ -n "$spec_why" ]; then

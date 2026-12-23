@@ -1820,19 +1820,18 @@ class Router:
             raise Stop('threat-unresolved issue=%d' % n)
         return True
 
-    def spec_usable(self, n):
+    def spec_usable(self, n, *flags):
         """Can the developer use issue n's spec (#1130)? The exit code of
         `spec-usable` of the pipeline-criteria.sh next to the vcs script: any
-        but 0 is no, so the PM skip fails closed to the PM."""
+        but 0 is no, so the PM skip fails closed to the PM. A failed read stops
+        in `document`; an empty spec is unusable, not unreadable."""
         criteria = os.path.join(os.path.dirname(self.o['vcs']), 'pipeline-criteria.sh')
         try:
             args = []
             if self.o.get('spec-dir'):
                 self.document(n, spec=True)
                 args.append(os.path.join(self.o['spec-dir'], 'issue-%d.json' % n))
-            rc, out, _ = _run_read(criteria, 'spec-usable', str(n), *args)
-            if 'unreadable for issue #' in out:
-                raise Stop('state-unavailable')
+            rc, _, _ = _run_read(criteria, 'spec-usable', *flags, str(n), *args, capture=False)
         except OSError:
             return 1
         return rc
@@ -1913,9 +1912,9 @@ class Router:
             if rc != 1:
                 raise Stop('state-unavailable')
             return False
-        if 'qa' not in self.policy.enabled or not self.policy.matches('qa', self.view_issue(n)[0]):
-            return True
-        rc = self.spec_usable(n)
+        mapped = 'qa' in self.policy.enabled and self.policy.matches('qa', self.view_issue(n)[0])
+        # Without QA only the `Tests:` faults are moot; batch members still count.
+        rc = self.spec_usable(n, *(() if mapped else ('--no-mapping',)))
         if rc == 4 and self.o.get('spec-dir'):
             # An unusable spec (not a failed check) makes this PM run a repair.
             open(os.path.join(self.o['spec-dir'], 'declined-%d' % n), 'w').close()

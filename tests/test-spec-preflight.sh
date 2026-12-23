@@ -128,7 +128,7 @@ assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and then runs the sibli
 rm drop9
 # A review finding on a PR whose mapping broke: repair, then the same fix round.
 cfg true true; state '{"n":12,"issue":9,"stage":"blocked","head":"abc","owner":false}'
-printf '%s' '{"comments":[{"author":{"login":"tester"},"body":"**Agent:** reviewer (talos)\n\n- [Important] greet.sh:1 `echo` drops the name\n\nBlocked by: greet.sh:1 `echo` (explicit)"}]}' > comments
+printf '%s' '{"comments":[{"author":{"login":"tester"},"body":"**Agent:** reviewer (talos)\n\n**Blocked** — 1 blocking\n\n- [Important] greet.sh:1 `echo` drops the name\n\nBlocked by: greet.sh:1 `echo` (explicit)"}]}' > comments
 issue pipeline:blocked "$bad"; issue pipeline:blocked "$good" '' fixed
 printf '{"state":"open","labels":[{"name":"pipeline:blocked"}],"headRefName":"fix/issue-9-x","comments":[]}' > pr
 rm -f .git/talos-lease.ledger prompts; : > log
