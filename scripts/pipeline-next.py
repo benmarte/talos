@@ -575,6 +575,8 @@ def ci_action(p, policy):
 
 
 def ci_merge_check(n, issue, head):
+    """True: the PR is the merge gate's now. False: it waits on CI. A wait that
+    is not due is kept and nothing is read; a due one is always decided again."""
     # Collect runs before lease acquisition. Serialize this one nonblocking
     # probe per PR, not the whole collect or checks for unrelated PRs.
     path = ci_path(n)
@@ -587,11 +589,14 @@ def ci_merge_check(n, issue, head):
         if rec and rec['gate'] == 'merge' and rec['due'] > ci_now():
             return False
         rc, _, err = vcs('pr-checks-required', str(n))
-        if rc == 2:
-            ci_park(n, issue, head, 'merge')
-            return False
         if rc != 0 and not (rc == 1 and 'pr-checks-required: failed:' in err):
-            return False   # unread: never success, and it holds only this PR
+            # A conflicting PR gets no CI run (#1235): the gate confirms it, and
+            # parks it if it cannot. So no wait is recorded here for one.
+            if conflicting(n):
+                return True
+            if rc == 2:
+                ci_park(n, issue, head, 'merge')
+            return False   # unread is never success, and holds only this PR
         # The leased gate owns a due merge wait from here (and any red-check rerun).
         if rec and not (rec['gate'] == 'merge' and opts.get('merge-auto') == 'true'
                         and os.environ.get('TALOS_RUN_PID')):
@@ -674,10 +679,7 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
         return 'ready'
     if opts.get('required-checks') == 'yes' and identity and os.environ.get('TALOS_CI_DIR'):
         if not ci_merge_check(n, *identity):
-            if not conflicting(n):
-                return 'ci'
-            ci_clear(n)   # no CI run is coming, so no wait may hold it (#1235)
-            return 'merge'
+            return 'ci'
     elif opts.get('required-checks') == 'yes':
         rc, _, err = vcs('pr-checks-required', str(n))
         # Only pending or missing (exit 2) waits. A red check (exit 1 with the

@@ -205,6 +205,7 @@ merge_two() {  # both PRs ready to merge; 12 reads CONFLICTING with pending chec
     printf '{"labels":[%s],"state":"open"}' "$ALL" > "$d/view-pr.${p%:*}"
     printf closes > "$d/pr-closes-issue.${p%:*}"
     printf '{"comments":[]}' > "$d/read-comments.${p#*:}"
+    printf '{"number":%s,"labels":[],"state":"open","body":""}' "${p#*:}" > "$d/view-issue.${p#*:}"
   done
   printf ': > "$d/merged13"\n' > "$d/hook.merge-pr"
   # PR 13 leaves the list once merged.
@@ -275,4 +276,24 @@ for row in closed:1 no-pr:1 unread:0; do
   git checkout -q -- tracked.txt
   grun --max-iterations 1   # a clean checkout drops the mark
 done
+
+dirty
+grun --max-iterations 1
+pending 13
+printf '{"number":10,"body":"","labels":[{"name":"pipeline:review"}],"state":"open"}' > "$d/view-issue.10"
+grun --issue 10 --max-iterations 1   # the operator's own choice parks B
+assert_contains "$OUT" 'reason=ci-pending pr=13' 'AC73 fixture: the targeted run of B parks it' "$(cat "$ERR")"
+rm -f "$d/pr-checks-required.13.rc" "$d/pr-checks-required.13.err"
+TALOS_NOW=7100 grun --max-iterations 1
+assert_eq 0 "$(ran 10:13)" 'AC71 a targeted wait of B leaves the checkout with A' "$OUT $(cat "$ERR")"
+git checkout -q -- tracked.txt
+grun --max-iterations 1
+
+two_prs
+cfg_json '{"vcs":{"provider":"github"},"roles":{"qa":true},"ci":{"parallel_with_qa":true},"merge":{"required_checks":["build"]},"verify":{"qa_mode":"ci","timeout_ms":600000}}'
+printf 'FAIL: ci-pending build\n' > "$d/message.qa"
+printf 'edited\n' > "$SANDBOX/tracked.txt"
+rn --issue 9 --max-iterations 1
+assert_eq 9 "$(cat "$SANDBOX/.git/talos-ci-dirty" 2>/dev/null)" 'AC71 the second ci-pending QA wait holds a dirty checkout too' "$OUT $(cat "$ERR")"
+git checkout -q -- tracked.txt
 finish

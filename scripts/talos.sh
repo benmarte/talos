@@ -9903,6 +9903,37 @@ _talos_ci_clean() {
     ':(top,exclude).talos-lane-home' ':(top,exclude).talos-lane-auto' ':(top,exclude).talos-lane-claim')" && [ -z "$_s" ]
 }
 
+# A dirty checkout stays with the issue whose CI wait found it (#1728). The mark
+# is in this worktree's own git directory, so other lanes are not affected.
+_talos_ci_mark() { printf '%s/talos-ci-dirty' "$(git rev-parse --absolute-git-dir)"; }
+
+# _talos_ci_pin: the marked issue in _RUN_PIN while the checkout is dirty. The
+# mark goes once it is clean, or the issue is closed or has no open PR; a read
+# that fails keeps it.
+_talos_ci_pin() {
+  local _m _n="" _prs
+  _RUN_PIN=""
+  _m="$(_talos_ci_mark)"
+  [ -f "$_m" ] || return 0
+  IFS= read -r _n < "$_m" || :
+  if _talos_isnum "$_n" && ! _talos_ci_clean && ! _talos_issue_closed "$_n" \
+     && { ! _prs="$(_run_open_prs "$_n")" || [ -n "$_prs" ]; }; then
+    _RUN_PIN="$_n"
+  else
+    rm -f "$_m"
+  fi
+}
+
+# _talos_ci_hold <issue>: 0 when the checkout is clean; else 1, with the mark set
+# for <issue> unless another issue already holds the checkout.
+_talos_ci_hold() {
+  local _RUN_PIN=""
+  _talos_ci_clean && return 0
+  _talos_ci_pin
+  [ -n "$_RUN_PIN" ] || printf '%s\n' "$1" > "$(_talos_ci_mark)" || _talos_stop scratch-unavailable
+  return 1
+}
+
 _talos_ci_retry() {
   local _wait="$1" _home="${_TALOS_LANE_DIR:-}"
   # A dirty lane keeps its files and its claim; only a clean one is released.
@@ -9945,7 +9976,7 @@ _talos_ci_park() {
   _talos_collect_drop
   _talos_run_stop_check
   # A dirty checkout is never handed to another issue: the run waits in place.
-  _talos_ci_clean || _talos_run_driver_wait ci-pending "$_n" "$_line"
+  _talos_ci_hold "$_n" || _talos_run_driver_wait ci-pending "$_n" "$_line"
   if [ -z "$_issue" ]; then
     # Re-enter the normal walk without carrying stage state; only a pass that
     # dispatched a stage counts toward --max-iterations.
@@ -10935,8 +10966,12 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_run_mark_wait ""
     _iter=$((_iter + 1))
     _RUN_STAGE_RAN=0
-    if [ -n "$_issue" ]; then
-      _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "$_issue" 2>/dev/null)"
+    # #1728: while a dirty checkout is held, an untargeted pass asks for its
+    # issue only, as `run --issue` does.
+    _RUN_PIN=""
+    [ -n "$_issue" ] || _talos_ci_pin
+    if [ -n "$_issue$_RUN_PIN" ]; then
+      _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "${_issue:-$_RUN_PIN}" 2>/dev/null)"
     else
       _act="$(bash "$SCRIPT_DIR"/talos.sh next 2>/dev/null)"
     fi
@@ -10963,7 +10998,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         # `gate merge` branch, there is no second (swallowing) one (#519
         # review, finding 4). An empty or drained list ends the run on the
         # last wait, clean; the ready queue is never re-walked.
-        while [ -n "$_inflight_list" ]; do
+        while [ -z "$_RUN_PIN" ] && [ -n "$_inflight_list" ]; do
           _next_issue="${_inflight_list%% *}"
           _inflight_list="${_inflight_list#* }"
           [ "$_next_issue" = "$_inflight_list" ] && _inflight_list=""
@@ -11004,7 +11039,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
               "action=wait reason=blocked"*)
                 # A PR the last run left blocked by a review finding (#639): a
                 # run on its issue takes it to the fix round.
-                if [ -n "$_issue" ] && _talos_run_blocked_pr "$_issue"; then _RUN_WR_N=0; _RUN_BLOCKS=""; continue; fi ;;
+                if [ -n "$_issue$_RUN_PIN" ] && _talos_run_blocked_pr "${_issue:-$_RUN_PIN}"; then _RUN_WR_N=0; _RUN_BLOCKS=""; continue; fi ;;
               "action=wait reason=ci-pending"* | "action=wait reason=ci")
                 [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_ci_retry "$_act" ;;
             esac
@@ -11207,6 +11242,23 @@ _talos_run_warns() {
   done <<< "$1"
 }
 
+# _talos_issue_closed <issue>: 0 when `view-issue` reads it no longer open, 1
+# when it does not (an unparsable answer too), 2 when the read fails.
+_talos_issue_closed() {
+  local _st
+  _talos_cap _vcs view-issue "$1"
+  [ "$_RC" -eq 0 ] || return 2
+  _st="$(python3 -I -c 'import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+    s = d.get("state") if isinstance(d, dict) else None
+except ValueError:
+    s = None
+print(s.lower() if isinstance(s, str) else "")' <<<"$_OUT" 2>/dev/null)"
+  case "$_TALOS_GONE_STATES" in *" $_st "*) return 0 ;; esac
+  return 1
+}
+
 # _talos_run_issue_gone <issue> <pr or empty> (#1057): the check right before a
 # stage is dispatched. The issue is read once (`view-issue`) and the PR, when the
 # dispatch names one, once (`pr-state`). An issue no longer open, or a PR that
@@ -11216,21 +11268,13 @@ _talos_run_warns() {
 # did before; an answer that is not parseable counts as open, and file mode,
 # which has no `pr-state`, is not warned about.
 _talos_run_issue_gone() {
-  local _n="$1" _pr="$2" _gone=0 _st _warned=0
+  local _n="$1" _pr="$2" _gone=0 _warned=0
   [ -n "$_n" ] || return 0
-  _talos_cap _vcs view-issue "$_n"
-  if [ "$_RC" -ne 0 ]; then
-    _talos_warn pre-dispatch-unread "issue=$_n"; _warned=1
-  else
-    _st="$(python3 -I -c 'import json, sys
-try:
-    d = json.loads(sys.stdin.read())
-    s = d.get("state") if isinstance(d, dict) else None
-except ValueError:
-    s = None
-print(s.lower() if isinstance(s, str) else "")' <<<"$_OUT" 2>/dev/null)"
-    case "$_TALOS_GONE_STATES" in *" $_st "*) _gone=1 ;; esac
-  fi
+  _talos_issue_closed "$_n"
+  case "$?" in
+    0) _gone=1 ;;
+    2) _talos_warn pre-dispatch-unread "issue=$_n"; _warned=1 ;;
+  esac
   if [ "$_gone" -eq 0 ] && [ -n "$_pr" ]; then
     _talos_cap _vcs pr-state "$_pr"
     if [ "$_RC" -eq 0 ]; then
@@ -13131,6 +13175,7 @@ _talos_run_qa_ci_pending() {
   if [ -f "$_f" ]; then
     _talos_pr_head "$_pr" sha
     _talos_ci_record park "$_pr" "$_n" "$_OUT" qa-pending || _talos_stop scratch-unavailable
+    _talos_ci_hold "$_n" || :
     _talos_lease_release "$_n"
     _talos_emit stop "action=wait reason=ci-pending pr=$_pr issue=$_n"
     _talos_end
