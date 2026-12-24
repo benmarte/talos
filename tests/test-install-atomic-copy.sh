@@ -54,7 +54,9 @@ assert_contains "$fresh" "marker-new-977" "AC1 a fresh read of the path gives th
 assert_not_contains "$fresh" "marker-old-977" "AC1 the fresh read has no old content"
 
 # ── AC3: no temp file left after a successful install ────────────────────────
-want="$(cd "$SRC/scripts" && ls -A | LC_ALL=C sort)"
+# Only source scripts ship; imports may have left a bytecode cache in the source.
+# Keep the destination listing unfiltered so even hidden temp files fail the check.
+want="$(cd "$SRC/scripts" && { printf '%s\n' *.sh *.py; [ ! -d lib ] || printf 'lib\n'; } | LC_ALL=C sort)"
 got="$(cd "$T" && ls -A | LC_ALL=C sort)"
 assert_eq "$want" "$got" "AC3 ~/.talos/scripts holds exactly the shipped files, no temp file"
 

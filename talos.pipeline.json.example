@@ -180,6 +180,7 @@
     "prefer_current_sprint": false
   },
 
+  "_note_role_pilot": "Leave pipeline.role_pilot_issue unset for normal routing. To try combined triage and spec writing on one eligible routine issue, set it to that issue number in the repository, then start a fresh run. Independent reviews and QA still apply.",
   "pipeline": {
     "risk_areas": [],
     "stages": [],
@@ -266,6 +267,7 @@
   },
 
   "_note_admission": "Opt-in limit on concurrent test runs on one machine; set it in the user config, the same for every driver. verify_slots (default 0 = off) is how many pipeline-verify.sh, qa-run and red-check runs go at once; the rest queue. mode \"adaptive\" (default \"static\") lowers that limit, never below one, while the load stays high. Turn it off with verify_slots 0 or by removing the block.",
+  "_note_provider_slots": "Optional admission.provider_slots limits per connection, e.g. [\"claude=3\", \"work=1\"]. Set the same limits in shared user settings for all drivers on this machine. A named profile overrides its runner's limit.",
   "admission": {
     "mode": "static",
     "verify_slots": 0

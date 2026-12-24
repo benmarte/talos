@@ -80,11 +80,12 @@ next_with() {  # $1=the latest PM spec's stored HTML -> next's action line
   reset_leases
   STUB_AZURE_WI_COMMENTS="$(_page "$(_c "$1")")" bash "$TALOS" next --issue 5 2>"$SANDBOX/stderr"
 }
+spec='<p><strong>PM spec:</strong> login</p><ul><li>[ ] AC9 y (test)</li></ul><p><strong>Tests:</strong> <code>tests/test-login.sh</code></p>'
 assert_eq "action=dispatch stage=threat issue=5" \
-  "$(next_with '<p><strong>PM spec:</strong> login</p><ul><li>[ ] AC9 y (test)</li></ul>')" \
+  "$(next_with "$spec")" \
   "AC3 control: a risk-area spec with no threat model goes to the threat stage"
 assert_eq "action=dispatch stage=developer issue=5" \
-  "$(next_with '<p><strong>PM spec:</strong> login</p><h2>Threat model</h2><ul><li>[ ] AC9 y (test)</li></ul>')" \
+  "$(next_with "$spec<h2>Threat model</h2>")" \
   "AC3 a spec with <h2>Threat model</h2> goes to the developer"
 
 finish

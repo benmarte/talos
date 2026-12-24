@@ -5,7 +5,7 @@
 # history in design_state.py, as each provider reports it.
 
 export CLAUDE_CONFIG_DIR="$SANDBOX/cc" TALOS_RETRY_SLEEP_SCALE=0
-export STUB_ISSUE_TITLE='Login' STUB_ISSUE_BODY='Login flow.'
+export STUB_ISSUE_TITLE='Login' STUB_ISSUE_BODY='Login flow.' STUB_ISSUE_AUTHOR=reporter
 export STUB_DESIGN_STATE="$SANDBOX/labels.json" PIPELINE_CONFIG="$SANDBOX/talos.pipeline.json"
 ERR="$SANDBOX/stderr"
 STATE_PY="$TALOS_ROOT/tests/fixtures/design_state.py"

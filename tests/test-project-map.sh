@@ -188,6 +188,9 @@ assert_eq "acme-gadget.html" "$(reg_get acme/gadget file)" "AC7 the registry lis
 assert_contains "$(reg_get acme/widget line)" "stuck" "AC7 each entry carries its one-line state"
 
 # AC8: provider link shapes.
+# Reusing one checkout for unrelated providers would leave several project
+# bindings for it. Keep this synthetic registry out of the driver's profile.
+mv "$TH/maps/index.json" "$SANDBOX/registry.saved"
 git remote set-url origin git@gitlab.example.com:grp/widget.git
 printf '{"vcs": {"provider": "gitlab"}}\n' > "$PIPELINE_CONFIG"
 bash "$TALOS" map >/dev/null 2>&1
@@ -225,6 +228,7 @@ P="$(cat "$MAP" 2>/dev/null)"
 assert_contains "$P" 'href="https://ghe.example.com/acme/widget/issues/13"' "AC8 a GitHub issue link on the remote's own host"
 assert_contains "$P" 'href="https://ghe.example.com/acme/widget/pull/23"' "AC8 a GitHub pull request link on the remote's own host"
 git remote set-url origin git@github.com:acme/widget.git
+mv "$SANDBOX/registry.saved" "$TH/maps/index.json"
 
 # AC9: the driver. A copied scripts dir whose collect answers an empty queue:
 # the run ends at its first wait; its exit hook writes the snapshot and the map.
@@ -355,12 +359,18 @@ assert_file_absent "$STATE/state.json" "AC4 with map.enabled false the run write
 assert_file_absent "$TH/maps" "AC4 with map.enabled false the run writes no page or index"
 assert_not_contains "$OUT" "map-failed" "AC4 with map.enabled false the run prints no map warn"
 
-# AC5: an unwritable TALOS_HOME (a file where the directory should be).
+# AC5: an unreadable policy registry prevents a run, but a map write failure
+# after admission only warns. Obstruct just the output file, even as root.
 printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "issues": {"max_parallel": 1}, "roles": {"validator": true}}\n' > "$PIPELINE_CONFIG"
 printf 'a file, not a directory' > "$SANDBOX/home-file"
 OUT="$(CLAUDE_CONFIG_DIR="$SANDBOX/cc" TALOS_HOME="$SANDBOX/home-file" TALOS_LEASE_TTL_S=1 TALOS_NOW=1000 bash "$DS/talos.sh" run --issue 9 --max-iterations 2 2>&1)"; RC=$?
-assert_eq "0" "$RC" "AC5 the run with an unwritable TALOS_HOME exits 0" "$OUT"
+assert_eq "1" "$RC" "AC5 a file in place of TALOS_HOME prevents project identification" "$OUT"
+assert_contains "$OUT" "reason=project-binding-unverified" "AC5 the driver explains why the home cannot be used"
+mkdir -p "$MAP"
+OUT="$(CLAUDE_CONFIG_DIR="$SANDBOX/cc" TALOS_LEASE_TTL_S=1 TALOS_NOW=1000 bash "$DS/talos.sh" run --issue 9 --max-iterations 2 2>&1)"; RC=$?
+assert_eq "0" "$RC" "AC5 the run with an unwritable map exits 0" "$OUT"
 assert_eq "1" "$(grep -c 'map-failed' <<< "$OUT")" "AC5 a multi-stage run prints one map warn in total" "$OUT"
+rmdir "$MAP"
 
 # AC6: the render stub records whether the run's lease release has run; the
 # release is marked in a copy of talos.sh.

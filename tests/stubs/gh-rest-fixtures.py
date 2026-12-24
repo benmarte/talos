@@ -321,6 +321,7 @@ if method == "GET":
                     "body": E("STUB_EPIC_BODY") or E("STUB_ISSUE_BODY", "stub body"),
                     "labels": [{"name": x} for x in design.issue(_n)["labels"]] if design else jenv("STUB_ISSUE_LABELS_JSON", []),
                     "assignees": _as,
+                    **({"user": design.author("login")} if design else {}),
                     "html_url": "https://github.com/%s/issues/%s" % (repo, mm.group(1))})
     mm = re.fullmatch(r"/issues/(\d+)/comments", rest)
     if mm and FIX:

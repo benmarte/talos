@@ -2098,7 +2098,7 @@ MC_CSS = (
 MC_SERVED_CSS = (
     ".mc-run{overflow-wrap:anywhere;font:500 .8125rem/1.65 var(--mono)}.mc-run small{color:var(--faint)}"
     ".mc-run button{cursor:pointer;color:inherit;background:var(--panel-2);padding:5px 9px;border:1px solid var(--line);border-radius:7px}"
-    ".mc-run button[data-stop=now]{color:var(--red)}"
+    ".mc-run button[data-stop=now]{color:var(--fail)}"
     ".mc-off{flex:1 1 100%;display:flex;justify-content:flex-end}.mc-off summary{list-style:none;margin:0}"
     ".mc-off .mc-pop{top:auto;bottom:calc(100% + 8px)}"
 )

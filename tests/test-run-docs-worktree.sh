@@ -87,7 +87,11 @@ printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": 
 
 reset() {  # $1 = the PR's collect stage
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
-  rm -f "$DRV/.git/talos-lease.ledger" "$DRV/docs-edit.md"
+  # A fix round kept by an earlier case would be resumed at this same head.
+  rm -f "$DRV/.git/talos-lease.ledger" "$DRV"/.git/talos-fix-resume.* "$DRV/docs-edit.md"
+  # A readable thread with no docs refusal: docs-gate dispatches docs, and never
+  # tries the stamp, when the PR's comments cannot be read.
+  [ "$1" != docs ] || printf '{"comments":[]}' > "$STUB_DIR/read-comments.out"
   printf '{"prs":[{"n":12,"issue":9,"head":"%s","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' \
     "${HEAD_A:0:7}" "$1" > "$STUB_DIR/collect.json"
   printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:review"}], "body": "b", "state": "open"}' > "$STUB_DIR/view-issue.out"

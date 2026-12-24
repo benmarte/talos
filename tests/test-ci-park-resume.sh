@@ -156,24 +156,48 @@ laned() {  # PR 12 pending; home a on A's pushed branch, home b free
 }
 unlane() { git worktree remove --force "$lanes/a"; git worktree remove --force "$lanes/b"; }
 
-laned
-printf '{"number":9,"body":"- [ ] AC1 every row is kept (prose: fixture)","labels":[{"name":"pipeline:ready"}],"state":"open"}' > "$d/view-issue.9"
-printf 'FAIL: the parser drops a row\n' > "$d/message.qa"
-printf 'fix/issue-9-x\n' > "$d/pr-head-ref.out"
-printf 'printf 9000000000000000000 > "%s/.git/talos/run.stop"\n' "$SANDBOX" > "$d/hook.developer.1"
-# While it sleeps another driver dirties home a, and the check turns red.
-cat > "$d/sleep" <<TALOS_swapsleepW7nQx2Lr
+# While it sleeps another driver dirties home a, the check turns red and a user
+# setting changes: a benign one stays as pinned, a command ends the run.
+user="$HOME/.talos/talos.pipeline.json"
+mkdir -p "$HOME/.talos"
+for edit in s/rebase/squash/ s/original/replaced/; do
+  laned
+  printf '{"map":{"enabled":false},"merge":{"method":"rebase"},"hooks":{"post_stage":"true original"}}' > "$user"
+  printf '{"number":9,"body":"- [ ] AC1 every row is kept (prose: fixture)","labels":[{"name":"pipeline:ready"}],"state":"open"}' > "$d/view-issue.9"
+  printf '{"comments":[]}' > "$d/read-comments"
+  printf 'FAIL: the parser drops a row\n' > "$d/message.qa"
+  printf 'https://github.com/acme/widget/pull/12\nkept the row\n' > "$d/message.developer"
+  printf 'fix/issue-9-x\n' > "$d/pr-head-ref.out"
+  cat > "$d/hook.developer.1" <<TALOS_movedpolicyK4vRt9Bz
+printf '%s %s' "\$(basename "\$PWD")" "\$(bash "$GS/pipeline-config.sh" merge.method)" > "$d/moved"
+( cd "$lanes/a" && bash "$GS/pipeline-config.sh" merge.method ) > "$d/old-home" 2>&1
+printf '%s' "$new" > "$d/pr-head.12"
+printf 9000000000000000000 > "$SANDBOX/.git/talos/run.stop"
+TALOS_movedpolicyK4vRt9Bz
+  cat > "$d/sleep" <<TALOS_swapsleepW7nQx2Lr
 #!/bin/bash
 [ "\$1" = 0 ] || exec /bin/sleep "\$@"
 printf 'theirs\n' > "$lanes/a/tracked.txt"
 printf 1 > "$d/pr-checks-required.12.rc"; printf 'pr-checks-required: failed: build\n' > "$d/pr-checks-required.12.err"
 rm -f "$SANDBOX"/.git/talos/ci-*/12
+sed '$edit' "$user" > "$user.new" && mv "$user.new" "$user"
 TALOS_swapsleepW7nQx2Lr
-chmod +x "$d/sleep"
-PATH="$d:$PATH" TALOS_RETRY_SLEEP_SCALE=0 rn --issue 9 --lane auto --wait-retry --max-iterations 2
-assert_contains "$(journal)" 'agent developer' 'AC72 a driver back in another home still gets its fix round' "$OUT $(cat "$ERR")"
-assert_eq '' "$(git -C "$lanes/a" symbolic-ref -q HEAD)" 'AC71 the home it gave up holds no PR branch'
-unlane
+  chmod +x "$d/sleep"
+  PATH="$d:$PATH" TALOS_RETRY_SLEEP_SCALE=0 rn --issue 9 --lane auto --wait-retry --max-iterations 2
+  if [ "$edit" = s/rebase/squash/ ]; then
+    assert_contains "$(journal)" 'agent developer' 'AC72 a driver back in another home still gets its fix round' "$OUT $(cat "$ERR")"
+    assert_contains "$OUT" 'stop reason=stop-requested' 'AC72 and the fix round is recorded, not a failed dispatch'
+    assert_eq 'b rebase' "$(cat "$d/moved" 2>/dev/null)" 'AC72 the pinned setting moves to the new home'
+    assert_contains "$(cat "$d/old-home" 2>/dev/null)" 'reason=project-binding-lost' 'AC72 the moved policy is refused in the old home'
+    assert_eq '' "$(git -C "$lanes/a" symbolic-ref -q HEAD)" 'AC71 the home it gave up holds no PR branch'
+  else
+    assert_contains "$OUT" 'stop reason=config-unreadable' 'AC72 a command changed during the sleep ends the run'
+    assert_contains "$(cat "$ERR")" 'reason=run-policy-input-changed' 'AC72 and the policy guard says why'
+    assert_eq 0 "$(journal | grep -c '^agent ')" 'AC72 and no stage is dispatched under it'
+  fi
+  unlane
+done
+rm -f "${user:?}"
 
 laned
 git -C "$lanes/a" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m unpushed

@@ -97,6 +97,53 @@ says "$OWNER" "$SPEC
 $(design session)"
 waits design-identity 'nor can the author of the spec that holds the design'
 
+# Reposting someone else's proposal does not change who proposed it.
+CFG_APPROVERS="[\"$OWNER\",\"second\"]"; write_cfg
+waits design-review 'another approver can review the spec'
+label second add design:approved
+expect "$DEVELOPER" 'the second approver can approve the original'
+printf '## Threat model\nNone.\n' | bash "$VCS" post-threat-model 22 --body-file - >/dev/null 2>"$ERR" \
+  || fail 'post-threat-model' "$(cat "$ERR")"
+expect "$DEVELOPER" 'the independent approval survives the repost'
+label second remove design:approved
+label "$OWNER" add design:approved
+waits design-approver 'the original author still cannot approve after a threat-model repost'
+label "$OWNER" remove design:approved
+label second add design:approved
+expect "$DEVELOPER" 'the second approver still can'
+assert_eq '1' "$(requests)" 'all on one request'
+
+fresh
+says "$OWNER" "$SPEC
+
+$(design session)"
+propose mfa
+waits design-review 'a replacement design gets a review'
+label "$OWNER" add design:approved
+expect "$DEVELOPER" 'the author of a different earlier design can approve the new one'
+
+# Nor the author of a description that holds it; another approver can.
+CFG_APPROVERS="[\"$OWNER\",\"second\"]" CFG_MORE=''; write_cfg
+fresh
+STUB_ISSUE_AUTHOR=Owner STUB_ISSUE_BODY="${SPEC#*spec:\*\* }
+
+$(design session)"
+waits design-review 'a description is put up for the other approver'
+label "$OWNER" add design:approved
+waits design-approver 'its author cannot approve it'
+label "$OWNER" remove design:approved
+label second add design:approved
+expect "$DEVELOPER" 'the other approver can'
+say_spec "**PM spec:** $STUB_ISSUE_BODY
+
+## Threat model
+None."
+expect "$DEVELOPER" 'and that approval outlives the threat model'
+label second remove design:approved
+label "$OWNER" add design:approved
+waits design-approver 'a PM spec that repeats the description does not free its author to approve'
+STUB_ISSUE_AUTHOR=reporter STUB_ISSUE_BODY='Login flow.'
+
 # ── an identity that cannot be read ──────────────────────────────────────────
 CFG_MORE=",\"markers\":{\"trusted_authors\":[\"$AGENT\"]}"; write_cfg
 fresh

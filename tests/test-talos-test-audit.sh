@@ -138,7 +138,7 @@ git add -A && git commit -qm fixture || exit 1
 # $STUB_DIR/create.log, copies the body file to $STUB_DIR/body.<n> and prints a
 # URL. diff-pr answers with $AGREE_DIFF. Any other verb fails loudly.
 mkdir -p "$SRCDIR" || exit 1
-cp "$TALOS_ROOT"/scripts/* "$SRCDIR/" || exit 1
+cp "$TALOS_ROOT"/scripts/*.{sh,py} "$SRCDIR/" || exit 1
 : > "$STUB_DIR/create.log"
 printf '0\n' > "$STUB_DIR/create.count"
 cat > "$SRCDIR/pipeline-vcs.sh" <<'TALOS_AuditVcsStub7Kq2Lm'

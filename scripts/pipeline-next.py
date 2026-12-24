@@ -2141,6 +2141,45 @@ class Router:
         # `on` says that a person has to act; the other hints clear by themselves.
         return person_wait('owner', n, on=None if hint in DESIGN_RETRY_HINTS else 'issue', hint=hint)
 
+    def member_design_wait(self, n):
+        """The wait that keeps batch lead n from the developer, or None. A member
+        is never routed while its lead is open, so nobody would ask for the review
+        of a design of its own: one that is not approved is named, for a person to
+        move into the lead or to unbatch. A failed read is never "no design"."""
+        from talos_design import gate_key, owner_review
+        rc, out, _ = self.run_vcs('batch-members', str(n))
+        if rc != 0 or re.search(r'^(?![1-9][0-9]*$).', out, re.M):
+            return person_wait('owner', n, hint='design-members-unread')
+        rows, unread, held = [], None, None
+        for m in map(int, out.split()):
+            d = self.document(m, spec=True, dependency=True)
+            if d is None:
+                unread = unread or m
+                continue
+            result = owner_review(d)
+            rows.append('%d %s\n' % (m, gate_key(result)))
+            if result.get('hint') == 'design-events-unread':
+                unread = unread or m
+            elif result['state'] not in ('approved', 'missing'):
+                held = held or m
+        if held:
+            return person_wait('owner', n, on='issue', hint='design-member:%d' % held)
+        if unread:
+            return person_wait('owner', n, hint='design-member-unread:%d' % unread)
+        if self.o.get('spec-dir'):
+            # As design-gate-<n>: talos.sh reads the members again under the lease.
+            with open(os.path.join(self.o['spec-dir'], 'design-gate-%d-members' % n), 'w') as f:
+                f.write(''.join(rows))
+        return None
+
+    def hold_design(self, n, line):
+        """Answer a wait of the owner's gate. In the walk it holds only this issue."""
+        if not self.walking:
+            self.say_line(line)
+        self.design_waits[n] = line
+        if ' on=' in line:
+            self.found.add(n)
+
     def needs_threat(self, n):
         """Does issue n still need its design-mode security pass (#837)? Its
         title, body or latest PM spec names a risk area and that spec has no
@@ -2218,12 +2257,7 @@ class Router:
                 design = self.owner_design_stage(n, labels) if owner_due else self.design_stage(n, labels)
                 design_due = owner_due = False
                 if design and design.startswith('action='):
-                    if self.walking:
-                        self.design_waits[n] = design
-                        if ' on=' in design:
-                            self.found.add(n)
-                        return  # It holds only this issue.
-                    self.say_line(design)
+                    return self.hold_design(n, design)
                 if design == 'blocked':
                     if self.walking:
                         self.design_blocked = min(n, self.design_blocked or n)
@@ -2245,6 +2279,10 @@ class Router:
                     self.resume_deferred = True
                     self.say_line(_resource_wait(self.limit))
                 _explain('issue=%d resume=pre-developer' % n)
+            if stage == 'developer' and self.owner_design and not fix:
+                wait = self.member_design_wait(n)
+                if wait:
+                    return self.hold_design(n, wait)
             if fix:
                 self.fix_round_gate(n)
             if design == 'pm':

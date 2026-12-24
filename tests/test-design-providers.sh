@@ -72,6 +72,45 @@ for p in github github-api gitlab azure; do
   assert_eq_ctx '0:1' "$RC:$(writes)" "$p: a stage can still comment" "$(cat "$ERR")"
   bash "$VCS" label-issue 22 --add bug >/dev/null 2>"$ERR"
   assert_contains "$(labels)" 'bug' "$p: and set other labels"
+
+  # ── a design in the description ────────────────────────────────────────────
+  WORDS="Login flow.
+- [ ] AC1 (prose: flow diagram) A valid login starts a session.
+$(design session)"
+  STUB_ISSUE_BODY="$WORDS"
+  [ "$p" != azure ] || STUB_ISSUE_BODY='<p>Login flow.</p><p>- [ ] AC1 (prose: flow diagram) A valid login starts a session.</p><h2><strong>Design</strong></h2><p>kind: flow</p><pre><code class="language-mermaid">flowchart TD
+    login --&gt; session</code></pre><p>The login ends in session.</p>'
+  fresh
+  STUB_ISSUE_AUTHOR="$OWNER"
+  waits design-identity "$p: the author of the description cannot approve its design"
+  STUB_ISSUE_AUTHOR=''
+  waits design-identity "$p: nor can anyone while its author is unknown"
+  if [ "$p" = azure ]; then
+    STUB_ISSUE_AUTHOR="Owner <$OWNER>"
+    waits design-identity "$p: a display string names no account"
+  fi
+  assert_eq '0' "$(requests)" "$p: and nobody is asked"
+  STUB_ISSUE_AUTHOR=reporter
+  waits design-review "$p: somebody else's description is put up for review"
+  label "$OWNER" add design:approved
+  expect "$DEVELOPER" "$p: and can be approved"
+  say_spec "**PM spec:** $WORDS
+
+## Threat model
+None beyond the session."
+  expect "$DEVELOPER" "$p: the same text as a PM spec with a threat model keeps the approval"
+  assert_eq '1' "$(requests)" "$p: without a second request"
+  say_spec "**PM spec:** Login flow.
+
+$(design admin)
+
+## Threat model
+None beyond the session."
+  waits design-review "$p: another design in that spec does not"
+  STUB_ISSUE_BODY='Login flow.' STUB_ISSUE_AUTHOR=''
+  fresh
+  expect "$DESIGNER" "$p: an ordinary issue needs no known author"
+  STUB_ISSUE_AUTHOR=reporter
 done
 
 # ── GitLab: a line of text that changes labels ───────────────────────────────

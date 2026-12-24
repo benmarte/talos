@@ -15,9 +15,9 @@ _run_policy_enter() {
 }
 
 _run_policy_publish() {
-  local answer
-  answer="$(bash "$SCRIPT_DIR/pipeline-config.sh" "$1" "$2")" || {
-    [ "$?" -ne 5 ] || _talos_stop "config-base-mismatch base=$2"
+  local mode="$1" base="$2" answer
+  answer="$(bash "$SCRIPT_DIR/pipeline-config.sh" "$mode" "$base")" || {
+    [ "$?" -ne 5 ] || _talos_stop "config-base-mismatch base=$base"
     _talos_stop config-unreadable
   }
   TALOS_RUN_SEAL="${answer%% *}" TALOS_RUN_POLICY="${answer#* }"

@@ -24,6 +24,11 @@ import sys
 E = os.environ.get
 
 
+def author(key):
+    """STUB_ISSUE_AUTHOR as an account object; empty: the provider names nobody."""
+    return {key: E('STUB_ISSUE_AUTHOR')} if E('STUB_ISSUE_AUTHOR') else None
+
+
 def load():
     try:
         with open(E('STUB_DESIGN_STATE', '')) as f:
@@ -201,6 +206,7 @@ def main(mode, *a):
     elif mode == 'gl-view':
         print(json.dumps({'id': 9000, 'iid': int(a[0]), 'title': E('STUB_ISSUE_TITLE', 'Login'), 'state': 'opened',
                           'description': E('STUB_ISSUE_BODY', ''), 'labels': issue(a[0])['labels'], 'assignees': [],
+                          'author': author('username'),
                           'web_url': 'https://gitlab.com/acme/widget/-/issues/' + a[0]}))
     elif mode == 'gl-update':  # <issue> [--label <csv>]... [--unlabel <csv>]...
         got = {'--label': [], '--unlabel': []}
@@ -223,9 +229,12 @@ def main(mode, *a):
     elif mode == 'az-tags':
         print('; '.join(issue(a[0])['labels']))
     elif mode == 'az-show':
+        body, by = E('STUB_ISSUE_BODY', ''), E('STUB_ISSUE_AUTHOR', '')
         print(json.dumps({'id': int(a[0]), 'fields': {
             'System.Title': E('STUB_ISSUE_TITLE', 'Login'), 'System.State': 'New',
-            'System.Description': '<p>%s</p>' % E('STUB_ISSUE_BODY', ''), 'System.Tags': '; '.join(issue(a[0])['labels'])}}))
+            # An old API answers `Name <account>` as one string.
+            'System.CreatedBy': by if '<' in by else author('uniqueName'),
+            'System.Description': body if body.startswith('<') else '<p>%s</p>' % body,'System.Tags': '; '.join(issue(a[0])['labels'])}}))
     elif mode == 'az-patch':  # <the call> <json-patch file>
         n = re.search(r'/workitems/(\d+)', a[0]).group(1)
         with open(a[1]) as f:

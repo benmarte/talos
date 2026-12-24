@@ -142,6 +142,8 @@ assert_eq "0" "$(warned)" "AC4 codex runner: no warning"
 rn() { OUT="$(TALOS_LEASE_TTL_S=1800 TALOS_NOW=12000 bash "$RUN" run --max-iterations 1 2>"$ERR")"; RC=$?; }
 qa_fixture() {  # the PR is at stage ready; QA's report is $1
   reset_stubs
+  printf '{"number":9,"body":"- [ ] AC1 (prose: fixture) Display the result.","state":"open","labels":[],"comments":[]}' > "$STUB_DIR/view-issue.9"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.12"
   printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"ready"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.json"
   printf ready > "$STUB_DIR/pr-is-draft.12"; printf 1 > "$STUB_DIR/pr-is-draft.12.rc"
   printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$STUB_DIR/pr-head.12"

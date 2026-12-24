@@ -251,6 +251,7 @@ TD="$SANDBOX/td.sh"
 cat > "$TD" <<'TALOS_vt1229t5Rm1Ez8'
 #!/usr/bin/env bash
 printf 'teardown %s %s %s\n' "$1" "${TALOS_ISSUE_NUMBER:-}" "$(pwd -P)" >> "${STUB_DIR:?}/journal"
+date +%s > "$STUB_DIR/start.$1"
 [ -z "${3:-}" ] || sleep "$3"
 exit "${2:-0}"
 TALOS_vt1229t5Rm1Ez8
@@ -303,10 +304,11 @@ assert_eq "stop reason=verify-timeout role=qa pr=12" "$(stop_line)" "AC3 a faili
 assert_contains "$(cat "$ERR")" "talos: verify.teardown: command 1 exited 3" "AC3 the failure names the command number and its exit code"
 assert_contains "$(journal)" "teardown two 9 " "AC3 the next command still ran"
 qa_fixture 1000 "[\"bash $TD slow 0 30\", \"bash $TD two 0\"]"
-T0="$(date +%s)"
 rn
-T1="$(date +%s)"
-assert_eq "yes" "$([ $(( T1 - T0 )) -lt 20 ] && echo yes || echo "no ($(( T1 - T0 ))s)")" "AC3 a hung command is killed at verify.timeout_ms"
+# Measure the teardown itself, not admission, the QA dispatch and the label writes.
+T0="$(cat "$STUB_DIR/start.slow")"
+T1="$(cat "$STUB_DIR/start.two")"
+assert_eq "yes" "$([ -n "$T0" ] && [ -n "$T1" ] && [ "$T1" -ge "$T0" ] && [ $(( T1 - T0 )) -lt 20 ] && echo yes || echo "no ($T0 to $T1)")" "AC3 a hung command is killed at verify.timeout_ms"
 assert_eq "1" "$(grep -c -E '^talos: verify\.teardown: command 1 exited [1-9][0-9]*$' "$ERR")" "AC3 a killed command prints its line with a non-zero code"
 assert_contains "$(journal)" "teardown two 9 " "AC3 the command after a killed one still ran"
 assert_eq "stop reason=verify-timeout role=qa pr=12" "$(stop_line)" "AC3 a killed command: the stop is still verify-timeout"

@@ -418,10 +418,10 @@ assert_not_contains "$(journal)" "agent developer" "#524 AC6: no developer is di
 fi
 # The draft_* helpers below are shared by every part: they are defined outside
 # the part guard.
-draft_cfg() {  # $1 = the verify block's members ; $2 = extra top-level members
-  # ci.parallel_with_qa off: these sections pin the sequential order (the CI wait before QA); the parallel one is tests/test-ci-parallel-qa.sh.
-  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "ci": {"parallel_with_qa": false}, "verify": {%s}%s}' \
-    "${1:-}" "${2:-}" > "$SANDBOX/talos.pipeline.json"
+draft_cfg() {  # $1 = verify members; $2 = extra top-level members; $3 = optional ready gate
+  # ci.parallel_with_qa off: these sections pin the sequential order (the CI read before QA); the parallel one is tests/test-ci-parallel-qa.sh.
+  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true%s}, "ci": {"parallel_with_qa": false}, "verify": {%s}%s}' \
+    "${3:+, \"ready_gate\": \"$3\"}" "${1:-}" "${2:-}" > "$SANDBOX/talos.pipeline.json"
 }
 draft_collect() {  # $1 = the PR's collect stage
   [ "$1" != docs ] || printf '{"comments":[]}' > "$STUB_DIR/read-comments.12"
@@ -465,7 +465,7 @@ assert_eq "ready-pr 12>pr-is-draft 12>pr-checks-required 12>agent qa>post_stage 
 # whatever verify.qa_mode says. The CI wait is the next pass's `ci` stage.
 reset_stubs
 LEASE_RESET
-draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}, "pr": {"draft": true, "ready_gate": "qa-local"}'
+draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}' qa-local
 draft_collect ready
 draft_ready
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"
@@ -480,7 +480,7 @@ assert_eq "ready-pr 12>pr-is-draft 12" "$(draft_order)" "AC8 gate on: the sequen
 # Gate off, explicitly: the sequence is today's (ready-pr, guard, CI wait, QA).
 reset_stubs
 LEASE_RESET
-draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}, "pr": {"draft": true, "ready_gate": "off"}'
+draft_cfg '"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900' ', "merge": {"required_checks": ["test (ubuntu-latest)"]}' off
 draft_collect ready
 draft_ready
 printf 'PASS: verified\n' > "$STUB_DIR/message.qa"

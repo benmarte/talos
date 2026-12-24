@@ -198,25 +198,45 @@ assert_eq "a11.txt a12.txt a13.txt a14.txt a15.txt |0|0" "$(merged_files)|$(jc '
   "AC7 PRs 11-15 merge, PR 16 stays queued, no branch is left"
 
 # ── #1521: queue_batch_pass times each candidate from its own push ───────────
-# slow_first <s>: the first check read sleeps <s> seconds; every read is green.
-slow_first() { rm -f "$STUB_DIR/slow1"; checks_hook; printf '[ -f "$d/slow1" ] || { : > "$d/slow1"; sleep %s; }\n' "$1" >> "$STUB_DIR/hook.ref-checks-required"; }
+# Host load must not move these numbers, so talos.sh runs on a controlled clock:
+# once unset, SECONDS is an ordinary variable (bash 3.2 too), and only these events
+# in talos.sh's own shell advance it. The real git and sleep still run.
+#   a candidate push +5 (before it lands), a poll nap +30 (its sleep is scaled
+#   to 0), a candidate delete +200
+# talos.sh is sourced with its own path as $0; its child processes are unaffected.
+QCLOCK='
+unset SECONDS
+SECONDS=0
+git() {
+  case "$*" in
+    *"push -q origin --delete talos/queue/"*) SECONDS=$((SECONDS + 200)) ;;
+    *"push -q origin "*":refs/heads/talos/queue/"*) SECONDS=$((SECONDS + 5)) ;;
+  esac
+  command git "$@"
+}
+sleep() {
+  [ "$1" != 0 ] || SECONDS=$((SECONDS + 30))
+  command sleep "$@"
+}
+. "$0"
+'
+qr_clock() { OUT="$(bash -c "$QCLOCK" "$GQ/talos.sh" queue run </dev/null 2>"$ERR")"; RC=$?; }
+# pending_first: the first check read is pending (exit 2), so the pass naps once;
+# every later read is green.
+pending_first() { rm -f "$STUB_DIR/pend1"; checks_hook; printf '[ -f "$d/pend1" ] || { : > "$d/pend1"; exit 2; }\n' >> "$STUB_DIR/hook.ref-checks-required"; }
 pass_dur() { journal | sed -n "s/^hooks post_stage queue_batch_pass orchestrator $1 .*--duration-s \([0-9]*\).*/\1/p"; }
-# PR 42's candidate is pushed behind PR 41's, then a 3 s first check read: timed
-# from its own push it is 2-7 s. The 2 s precheck on PR 41's cut alone comes
-# before that push, so a count from process start is at least 8 s.
-q_reset; q_cfg ', "queue_parallel": 2, "queue_precheck": "test -f a12.txt || sleep 2"'
-q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; slow_first 3
-qr
-D="$(pass_dur 42)"
-if [ "${D:-0}" -ge 2 ] && [ "${D:-99}" -le 7 ]; then pass "AC1 the adopted speculative candidate's duration_s counts from its own push (2-7 s)"
-else fail "AC1 the adopted speculative candidate's duration_s counts from its own push (2-7 s)" "duration_s=${D:-none} out=$(tr '\n' '|' <<< "$OUT")"; fi
-# A 3 s precheck before the push, then a 2 s first check read: timed from the
-# push it is 1-4 s; timed from process start it is at least 5 s.
-q_reset; q_cfg ', "queue_precheck": "sleep 3"'; q_pr 11 41 a11.txt; slow_first 2
-qr
-D="$(pass_dur 41)"
-if [ "${D:-0}" -ge 1 ] && [ "${D:-99}" -lt 5 ]; then pass "AC2 unset: a candidate the pass pushed is timed from that push, not from process start"
-else fail "AC2 unset: a candidate the pass pushed is timed from that push, not from process start" "duration_s=${D:-none} out=$(tr '\n' '|' <<< "$OUT")"; fi
+# PR 11's candidate is pushed at 5 and PR 12's at 10; one nap (40), PR 11 merges
+# and its candidate is deleted (240), then PR 12's is adopted and is green. From
+# its own push: 230. From process start: 240; from PR 11's push: 235; from the
+# adoption: 0.
+q_reset; q_cfg ', "queue_parallel": 2, "queue_precheck": "true"'
+q_pr 11 41 a11.txt; q_pr 12 42 a12.txt; pending_first
+qr_clock
+assert_eq "230" "$(pass_dur 42)" "AC1 the adopted speculative candidate's duration_s counts from its own push"
+# Pushed at 5, one nap, green at 35. From the push: 30; from process start: 35.
+q_reset; q_cfg ', "queue_precheck": "true"'; q_pr 11 41 a11.txt; pending_first
+qr_clock
+assert_eq "30" "$(pass_dur 41)" "AC2 unset: a candidate the pass pushed is timed from that push, not from process start"
 
 # ── AC3: unset: one candidate at a time ──────────────────────────────────────
 q_reset; q_cfg; q_three; checks_hook

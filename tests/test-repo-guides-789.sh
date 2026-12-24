@@ -336,7 +336,14 @@ for p in github gitlab azure; do
     if fenced "$PF" "base-$([ "$role" = qa ] && echo verify || echo review)-needle"; then pass "AC11 $p $role: the guide is in the prompt"
     else fail "AC11 $p $role: the guide is in the prompt"; fi
   done
-  assert_eq $'vcs pr-head 77\nvcs pr-head 77' "$(journal | grep '^vcs ')" "AC11 $p: only dispatch pins read the provider, not guides"
+  guided_calls="$(journal | grep '^vcs ')"
+  rm -f "$STUB_DIR/journal"
+  cfg_with "$p" ', "review": {"guide": ""}, "verify": {"guide": "", "timeout_ms": 600000, "ci_wait_s": 900}'
+  for role in reviewer qa; do
+    render "$role" --issue 9 --pr 77
+    no_guide "AC11 $p $role control"
+  done
+  assert_eq "$(journal | grep '^vcs ')" "$guided_calls" "AC11 $p: enabling local guides adds no provider reads"
 done
 for role in reviewer qa; do
   if cmp -s "$SANDBOX/norm.github.$role" "$SANDBOX/norm.gitlab.$role" && cmp -s "$SANDBOX/norm.github.$role" "$SANDBOX/norm.azure.$role"; then

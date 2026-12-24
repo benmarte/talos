@@ -128,9 +128,11 @@ assert_contains "$(journal)" "agent validator" "AC5 run.on_wait: retry routes th
 # ── AC6: run --stop during a sleep ends the run within one tick ─────────────
 wr_fixture "action=wait reason=cap"
 TALOS_RETRY_SLEEP_SCALE=1 bash "$RUN" run --wait-retry > "$SANDBOX/out.w" 2> "$SANDBOX/err.w" & PW=$!
-wait_for 15 grep -q 'wait-retry sleep=60' "$SANDBOX/err.w"
+wait_for 15 grep -q 'wait-retry sleep=60' "$SANDBOX/err.w" || fail "AC6 the run reached its retry sleep"
+# The driver can only observe a stop after publication. Don't time startup
+# of the separate CLI that writes it as part of the polling interval.
+assert_eq "stop=requested" "$(bash "$RUN" run --stop 2>/dev/null)" "AC6 the stop request was published"
 _t0="$(date +%s)"
-bash "$RUN" run --stop > /dev/null 2>&1
 reap "$PW" 15
 _t1="$(date +%s)"
 assert_eq "0" "$RC" "AC6 the stopped run exits 0"

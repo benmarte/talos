@@ -189,6 +189,10 @@ verbs:
                                      --max-iterations, default 20; a long drain
                                      passes a larger number). With --issue it ends
                                      after that issue's merge
+  run --detach --issue <N>           admit one independent bounded run; print run_id
+  run --list                         local live and recent runs, including IDs
+  run --status <id> | --logs <id>    local run details or private lifecycle log
+  run --stop <id> [--now]            finish this stage, or interrupt this run now
   run --stop                         ask every live `run` of this clone to stop
                                      after its stage, or within one poll of a CI or
                                      merge-queue wait (#1134): stop=requested; each

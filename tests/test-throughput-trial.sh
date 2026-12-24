@@ -221,7 +221,8 @@ json.dump({"draft": draft == "true", "labels": labels.split(), "checks": checks,
     "$1" "$2" "$3" "${4:-[true]}" "${5-$STAMP}" "$GH_WORLD"
   printf '{"vcs":{"provider":"github","repo":"o/r"},"base_branch":"main","markers":{"verify_authors":false},"merge":{"auto":true,"required_checks":["ci"]},"verify":{"qa_mode":"ci"},"roles":{"adversarial":false},"pr":{"draft":%s}}' \
     "$1" > "$PIPELINE_CONFIG"
-  rm -f "${SANDBOX:?}/.git/talos/events.jsonl"
+  # Each world reuses the same PR and head, not the previous world's CI wait.
+  rm -f "${SANDBOX:?}/.git/talos/events.jsonl" "$SANDBOX"/.git/talos/ci-*/109
   # next reuses the assignee map for two minutes
   rm -rf "${SANDBOX:?}/run"
 }
@@ -518,6 +519,57 @@ meter null "a dispatch that ended twice is a conflict, not two charges" \
   <<< "${D}"$'ended 10:20 1 1-1 1 100\nended 10:21 1 1-1 1 100'
 meter 130.0 "older records with no identity are charged as they stand" \
   <<< $'start 10:00 1\nloose 10:05 1 30\ndone_ 10:20 1 100'
+
+# All attempts: what every dispatch begun in the window cost, completed or not.
+# attempts <dispatches> <unmeasured> <tokens> <per completed issue> <label> [report arguments]
+attempts() {
+  local want="{\"dispatches\":$1,\"unmeasured\":$2,\"tokens\":$3,\"tokens_per_completed_issue\":$4}" label="$5"
+  shift 5
+  assert_eq "$want" "$(get "$(report "$@")" all_attempts)" "AC62 all attempts: $label"
+}
+failed() { disp "$1" stage_complete "$2" "$3" "\"role\":\"developer\",\"verdict\":\"FAIL\",\"attempt_index\":$4,\"tokens\":$5"; }
+: > "$LOG"
+began 09:50 5 5-1; ended 10:10 5 5-1 1 900          # began before the window
+attempts 0 0 null null "no dispatch in the window is unknown, not zero"
+began 10:00 2 2-1; failed 10:10 2 2-1 1 40
+attempts 1 0 40 null "a failure is charged with nothing completed to divide by"
+began 10:00 1 1-1; tried 10:05 1 1-1 1 30; ended 10:20 1 1-1 2 100; opened 10:21 1 1-1 100; docs_gate 10:22 1 1-2
+hand 10:30 1
+start 10:00 3 validator; ev 10:02 stage_complete 3 '"role":"validator","tokens":10'
+ev 10:03 validator 3 '"role":"validator","verdict":"DUPLICATE"'
+ev 10:04 stage_complete null '"role":"retro","tokens":5'
+began 10:40 4 4-1; ended 10:50 4 4-1 1 0
+attempts 5 0 185 185.0 "failed, rejected, unfinished, zero-cost and issue-less work is charged once"
+assert_eq "130.0" "$(get "$(report)" tokens_per_completed_issue)" "AC62 the completed issues' own cost is unchanged"
+printf '{"ts":"2026-01-01T10:00:00Z","event":"stage_complete","repo":"o/x","issue":1,"role":"developer","verdict":"PASS","run_id":"r1","dispatch_id":"1-1","attempt_index":1,"tokens":7}\n' \
+  > "$SANDBOX/other.jsonl"
+attempts 6 0 192 192.0 "the same identity in another repository is another dispatch" --log "$SANDBOX/other.jsonl"
+began 11:55 6 6-1; start 11:56 7                      # pending at the window's end
+attempts 7 2 null null "a pending dispatch makes the total unknown"
+ended 12:10 6 6-1 1 50; began 12:20 6 6-2; ended 12:30 6 6-2 1 500
+done_ 12:05 7 20; start 12:06 7; done_ 12:15 7 700
+attempts 7 2 null null "what follows the window is not read without --as-of"
+attempts 7 0 255 255.0 "follow-up completes the window's dispatches and adds none" --as-of 2026-01-01T13:00:00Z
+began 11:00 8 8-1; tried 11:05 8 8-1 1 null; ended 11:10 8 8-1 2 10
+attempts 8 1 null null "a retry with no recorded usage is unknown" --as-of 2026-01-01T13:00:00Z
+: > "$LOG"
+ended 10:05 1 1-1 1 100; ended 10:06 2 1-1 1 100
+attempts 1 1 null null "one dispatch under two issues is a conflict, not two charges"
+: > "$LOG"
+start 10:00 1; done_ 11:00 2 10
+attempts 2 1 null null "another issue's completion does not fill a gap"
+: > "$LOG"
+ev 10:00 qa 1 '"role":"qa","verdict":"PASS","tokens":10'
+attempts 1 1 null null "usage on a verdict with no recorded launch is unknown"
+
+ev 12:30 run_end null '"role":"orchestrator","reason":"provider-slot"'
+assert_eq "null" "$(get "$(report --as-of 2026-01-01T13:00:00Z)" provider_slot_waits)" \
+  "AC62 provider-slot waits with no record in the window are unknown, not zero"
+ev 11:00 run_end null '"role":"orchestrator","reason":"provider-slot"'
+ev 11:01 run_end 1 '"role":"orchestrator","reason":"provider-slot"'
+R="$(report)"
+assert_eq "2 null" "$(get "$R" provider_slot_waits) $(get "$R" provider_throttling)" \
+  "AC62 recorded provider-slot waits are apart from provider limits"
 
 # A repaired issue, a failed re-check, and work outside the window.
 : > "$LOG"

@@ -99,13 +99,16 @@ LEASE="$SANDBOX/.git/talos-lease.ledger"
 journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
 rn() { OUT="$(bash "$RUN" run "$@" 2>"$ERR")"; RC=$?; }
 
-# fixture <extra top-level config members> <collect stage>
+# fixture <extra top-level config members> <collect stage> [required checks]
 fixture() {
+  local checks='["test (ubuntu-latest)"]'
   rm -rf "${STUB_DIR:?}"; mkdir -p "$STUB_DIR"
   rm -f "$LEASE" "${LEASE:?}.lock.d"
-  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "verify": {"qa_mode": "ci", "timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": ["test (ubuntu-latest)"]}%s}' "$1" \
+  # Let QA mode follow the checks. Explicit CI with no checks is invalid.
+  printf '{"vcs": {"provider": "github"}, "issues": {"max_parallel": 1}, "roles": {"validator": true, "qa": true, "docs": true, "reviewer": true, "security": true}, "pr": {"draft": true}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}, "merge": {"required_checks": %s}%s}' "${3:-$checks}" "$1" \
     > "$SANDBOX/talos.pipeline.json"
-  printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:review"}], "body": "body", "state": "open"}' > "$STUB_DIR/view-issue.9"
+  printf '{"number": 9, "title": "t", "labels": [{"name": "pipeline:review"}], "body": "body", "state": "open", "comments":[]}' > "$STUB_DIR/view-issue.9.out"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.out"
   printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"%s"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' "$2" \
     > "$STUB_DIR/collect.json"
   printf ready > "$STUB_DIR/pr-is-draft.12.out"
@@ -131,7 +134,7 @@ fixture ', "ci": {"parallel_with_qa": false}' ready
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
 assert_eq "ready-pr pr-checks-required qa" "$(verbs)" "AC2 parallel_with_qa false keeps today's order: the CI wait before QA"
 
-fixture ', "merge": {"required_checks": []}' ready
+fixture "" ready '[]'
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
 assert_eq "ready-pr qa" "$(verbs)" "AC2 no required_checks keeps today's flow: qa_mode reads local, no CI wait, QA after ready-pr"
 

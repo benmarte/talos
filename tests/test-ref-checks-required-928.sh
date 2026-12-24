@@ -333,16 +333,15 @@ assert_eq "1" "$RC" "AC10 gitlab pr-checks-required a failed head pipeline exits
 # `pipeline-draft-check.sh queue-ci`, which needs merge.queue and merge.queue_ci.
 # The Mission Control deck only displays merge.queue_lock, and reads it from
 # pipeline-config.sh --show, so it resolves nothing itself. ─
+# The run-policy schema classifies the prefix and solo filters for pinning;
+# it neither resolves queue mode nor operates the queue.
 _readers="$(git -C "$TALOS_ROOT" grep -l -e 'merge\.queue' -- . ':(exclude)docs' ':(exclude)tests' ':(exclude)*.md' \
   ':(exclude)scripts/pipeline-defaults.sh' ':(exclude)talos.pipeline.json.example' ':(exclude)scripts/pipeline-draft-check.sh' \
-  ':(exclude)scripts/talos_mission_control.py')"; _grc=$?
-assert_eq "0|scripts/talos.sh" "$_grc|$_readers" "AC11 only scripts/talos.sh reads merge.queue outside scripts/pipeline-defaults.sh"
-_readers="$(git -C "$TALOS_ROOT" grep -l -e 'merge\.queue_' -- . ':(exclude)docs' ':(exclude)tests' ':(exclude)*.md' \
-  ':(exclude)scripts/pipeline-defaults.sh' ':(exclude)talos.pipeline.json.example' ':(exclude)scripts/pipeline-draft-check.sh' \
-  ':(exclude)scripts/talos_mission_control.py')"; _grc=$?
-assert_eq "0|scripts/talos.sh" "$_grc|$_readers" "AC11 only scripts/talos.sh reads merge.queue_batch or merge.queue_branch_prefix"
-# The deck is excluded above only because it displays merge.queue_lock; any
-# other merge.queue key it read directly would still be caught here.
+  ':(exclude)scripts/talos_mission_control.py' ':(exclude)scripts/pipeline-run-policy.py')"; _grc=$?
+assert_eq "0|scripts/talos.sh" "$_grc|$_readers" "AC11 only the driver operates the queue outside the schema and CI resolver"
+_policy_queue="$(git -C "$TALOS_ROOT" grep -o -h -E -e 'merge\.queue(_[a-z_]*)?' -- scripts/pipeline-run-policy.py | grep -Ev '^merge\.queue_(branch_prefix|solo_labels|solo_paths)$')"
+assert_eq "" "$_policy_queue" "AC11 run policy classifies only the prefix and solo filters"
+# The deck displays the lock, not queue policy.
 _deck_queue="$(git -C "$TALOS_ROOT" grep -o -h -E -e 'merge\.queue(_[a-z_]*)?' -- scripts/talos_mission_control.py | sort -u | tr '\n' ' ')"
 assert_eq "merge.queue_lock " "$_deck_queue" "AC11 the Mission Control deck reads only merge.queue_lock"
 

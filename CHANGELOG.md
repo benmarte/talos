@@ -3,6 +3,9 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(design): check batch member proposals before development and require a separate approver for designs in issue descriptions.
+- fix(install): explain how to check which plugin files Claude Code loads, even when the installed version hasn't changed.
+- fix(measurement): report token costs for all attempts, including unfinished and rejected work, separately from completed issues.
 - feat(design): opt-in `design.approval: owner` holds the build until an account in `design.approvers` labels the current design `design:approved` on GitHub, GitLab or Azure DevOps; `design:changes` sends it back to the designer. The default stays `none` and PM approval is unchanged (#1660, #1662).
 - feat: opt one issue into combined triage/spec, developer documentation and unified review with `pipeline.role_pilot_issue`; independent gates remain in force.
 - feat(agent): developer stages default to six hours, other stages to two. Set `agents.stage_timeout_s` to `0` to disable. `run` saves unfinished work and retries a timed-out stage once (#1691).

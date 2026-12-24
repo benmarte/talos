@@ -137,7 +137,86 @@ _talos_section_record() {
 # and the red-check re-post write it; `next` compares it with the issue's latest
 # spec. It is routing state: comments.enabled does not gate it.
 
-# _talos_spec_stamp <issue> <pr> [<document> <expected key> [<correction head>]]:
+# Under the owner's gate the `run` driver's first stamp names the spec and design
+# its developer was given. Read at `done` they could be withdrawn (no stamp) or
+# replaced by a newer approved revision that nobody built. So the prompt writes
+# the stamp's fields to fd 8, a pipe the driver reads into a shell variable, and
+# the driver pipes them to fd 8 of `done`: no file, argument, environment or log
+# holds them while the stage runs. An inline prompt or done has no such pipe.
+#
+# _talos_spec_record <issue>: the record of the view-issue answer in _OUT.
+_talos_spec_record() {
+  local _stamp _design _dm=stamp _parked=0 _r=0
+  python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage designer <<< "$_OUT" > /dev/null || _r=$?
+  case "$_r" in 0) ;; 3) _dm=stamp-any ;; *) return 1 ;; esac
+  _design="$(python3 -I "$SCRIPT_DIR/talos_design.py" "$_dm" "$1" <<< "$_OUT")" || return 1
+  _stamp="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-stamp <<< "$_OUT" 2>/dev/null)" || return 1
+  [[ "$_OUT" != *'"pipeline:spec-unusable"'* ]] || _parked=1
+  printf 'talos-stamp issue=%s parked=%s\n%s\n%s\ntalos-stamp-end\n' "$1" "$_parked" "$_stamp" "$_design" 2>/dev/null >&8
+}
+
+# _talos_spec_recorded <issue>: _stamp, _design and (for _talos_spec_unpark) _doc
+# of _talos_spec_stamp, from the record `done` read. Non-zero without a whole one.
+_talos_spec_recorded() {
+  local _in="${_stamp_in:-}" _nl=$'\n' _head
+  # The driver keeps the line terminator; done's command substitution strips it.
+  _in="${_in%"$_nl"}"
+  case "$_in" in
+    "talos-stamp issue=$1 parked="[01]"$_nl"*"${_nl}talos-stamp-end") ;;
+    *) return 1 ;;
+  esac
+  _in="${_in%"${_nl}talos-stamp-end"}"
+  _head="${_in%%"$_nl"*}"
+  _in="${_in#*"$_nl"}"
+  _stamp="${_in%%"$_nl"*}"
+  _design="${_in#*"$_nl"}"
+  [ "${_head##*=}" = 0 ] || _doc='"pipeline:spec-unusable"'
+  [ -n "$_stamp" ]
+}
+
+# The red-check re-post under the owner's gate: the stamp moves only from the
+# spec the PR was stamped with to that same spec with its kinds flipped. Any
+# doubt keeps the first stamp, and `next` routes the difference as usual.
+#
+# _talos_spec_red_pin <issue> <pr>, before the re-post: _RED_MARKERS is the
+# stamped spec's markers key while that spec is still the latest, else empty.
+_talos_spec_red_pin() {
+  _RED_MARKERS=""
+  _talos_design_owner || return 0
+  _talos_spec_state "$1" "$2" restamp
+  case "$_SPEC_STATE" in
+    same)
+      _RED_MARKERS="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-markers <<< "$_SPEC_DOC" 2>/dev/null)" || _RED_MARKERS=""
+      _RED_MARKERS="${_RED_MARKERS%% *}" ;;
+    unread) _talos_warn spec-stamp-unread "issue=$1 pr=$2" ;;
+  esac
+}
+
+# _talos_spec_red_restamp <issue> <pr>, after the re-post of _BODY.
+_talos_spec_red_restamp() {
+  local _want _live _key _doc _stamp _design="" _red_design=""
+  if ! _talos_design_owner; then _talos_spec_stamp "$1" "$2"; return; fi
+  [ -n "$_RED_MARKERS" ] || return 0
+  # Deferred checks have no dispatch record. Only the same trusted stamp
+  # can supply its original design; never look up today's approval here.
+  _red_design="$_SPEC_STAMP_DESIGN"
+  if _talos_spec_recorded "$1" && [ "${_stamp%% *}" = "$_SPEC_STAMP_KEY" ]; then
+    _red_design="$_design"
+  fi
+  _want="$(printf '%s' "$_BODY" | python3 -I -c 'import json, sys
+print(json.dumps({"body": sys.stdin.buffer.read().decode("utf-8", "replace")}))' \
+    | python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-markers 2>/dev/null)" || return 1
+  [ "${_want%% *}" = "$_RED_MARKERS" ] || return 0
+  _talos_cap _vcs view-issue "$1" --spec
+  [ "$_RC" -eq 0 ] || return 1
+  _doc="$_OUT"
+  _live="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-markers <<< "$_doc" 2>/dev/null)" || return 1
+  [ "$_live" = "$_want" ] || return 0
+  _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_doc" 2>/dev/null)" || return 1
+  _talos_spec_stamp "$1" "$2" "$_doc" "$_key" "" "$_red_design"
+}
+
+# _talos_spec_stamp <issue> <pr> [<document> <expected key> [<correction head> [<design>]]]:
 # a supplied spec must match the reviewed key even if a strict design read
 # returned a newer document. A correction already has its pinned document.
 # Non-zero when the spec read, the key or the upsert fails (nothing is
@@ -146,8 +225,11 @@ _talos_section_record() {
 # tell a marker-only revision from a change to build; both are best effort -- with no marker read the stamp keeps the pre-#1402
 # single-key shape and `next` routes every spec change to the developer.
 _talos_spec_stamp() {
-  local _stamp _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}" _design="" _dm=stamp
-  if [ "${_STAMP_FIRST:-0}" = 1 ] && _talos_design_owner; then
+  local _stamp="" _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}" _design="${6:-}" _dm=stamp
+  if [ "${_STAMP_FIRST:-0}" = 1 ] && [ "$_talos_stamp_pipe" = 1 ] && _talos_design_owner; then
+    # The driver's PR: what its prompt was built from, never what is approved now.
+    _talos_spec_recorded "$1" || return 1
+  elif [ "${_STAMP_FIRST:-0}" = 1 ] && _talos_design_owner; then
     # The stamp of a PR just opened names the design the owner approved. A later one
     # is the PR review's: a label moved since then must not hold the PR back.
     TALOS_DESIGN_REVIEW=owner _talos_cap _vcs view-issue "$1" --spec
@@ -171,7 +253,7 @@ _talos_spec_stamp() {
     [ "$_RC" -eq 0 ] || return 1
     _doc="$_OUT"
   fi
-  _stamp="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-stamp <<< "$_doc" 2>/dev/null)" || return 1
+  [ -n "$_stamp" ] || _stamp="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-stamp <<< "$_doc" 2>/dev/null)" || return 1
   read -r _key _mk _mt <<< "$_stamp"
   [[ "$_key" =~ ^spec-[0-9a-f]{16}$ ]] || return 1
   [ "$#" -eq 2 ] || [ "$_key" = "${4:-}" ] || return 1
@@ -200,6 +282,8 @@ _talos_spec_stamp() {
 # A stamp with a key prints `<qa> <key> <markers key> <test ids>` (#1402): <qa>
 # is 1 when a counted comment is a QA approval, and the last two are empty for a
 # pre-#1402 stamp or one whose extra lines are malformed.
+# A marker-only restamp also requests the original design lines, never
+# from an unverified author or a comment other than this exact stamp.
 _TALOS_SPEC_STAMP_PY="$_TALOS_COMMENT_PY"'
 import json, re, sys
 enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
@@ -234,6 +318,10 @@ else:
     mks = [m.group(1) for m in (MK.match(l.strip()) for l in found or []) if m]
     tss = [m.group(1) for m in (TS.match(l.strip()) for l in found or []) if m]
     print(" ".join([qa, keys[0], mks[0] if len(mks) == 1 else "", tss[0] if len(tss) == 1 else ""]))
+    if enforce and len(sys.argv) > 4 and sys.argv[4] and any(l.startswith("Owner-approved design") for l in found):
+        from talos_design import stamped_design
+        for row in stamped_design(found, sys.argv[4]):
+            print(row)
 '
 
 # _talos_token_login (#1726): the login the claim read from `current-user`, so
@@ -463,7 +551,7 @@ print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE
 # is that spec's key.
 _talos_spec_state() {
   local _n="$1" _pr="$2" _stamp _stamp_mk="" _stamp_mt="" _e="$_CFG_CACHE_DIR/spec-route.err"
-  _SPEC_STATE=unread; _SPEC_QA=0; _SPEC_DOC=""; _SPEC_KEY=""; _SPEC_STAMP_KEY=""
+  _SPEC_STATE=unread; _SPEC_QA=0; _SPEC_DOC=""; _SPEC_KEY=""; _SPEC_STAMP_KEY=""; _SPEC_STAMP_DESIGN=""
   _OUT="$(_vcs read-comments "$_pr" 2>"$_e")"
   _RC=$?
   [ "$_RC" -ne 7 ] || _talos_rate_wait "$(cat "$_e")"
@@ -484,11 +572,12 @@ _talos_spec_state() {
     _SPEC_STATE=unread
     return 0
   fi
-  if ! _stamp="$(python3 -I -B -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" "$SCRIPT_DIR" <<< "$_OUT" 2>/dev/null)"; then
+  if ! _stamp="$(python3 -I -B -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" "$SCRIPT_DIR" "${3:+$_n}" <<< "$_OUT" 2>/dev/null)"; then
     _SPEC_STATE=unread
     return 0
   fi
   [ -n "$_stamp" ] || return 0
+  case "$_stamp" in *$'\n'*) _SPEC_STAMP_DESIGN="${_stamp#*$'\n'}" ;; esac
   read -r _SPEC_QA _stamp _stamp_mk _stamp_mt <<< "$_stamp"
   _SPEC_STAMP_KEY="$_stamp"
   if ! _talos_route_document "$_n" \
@@ -527,9 +616,9 @@ _talos_spec_restamp() {
   _f="$(_talos_spec_asked "$2")" && [ -f "$_f" ] || return 0
   IFS= read -r _asked < "$_f"
   rm -f "${_f:?}"
-  _talos_spec_state "$1" "$2"
+  _talos_spec_state "$1" "$2" restamp
   case "$_SPEC_STATE" in
-    keep) [ "$_SPEC_KEY" != "$_asked" ] || _talos_spec_stamp "$1" "$2" "$_SPEC_DOC" "$_asked" ;;
+    keep) [ "$_SPEC_KEY" != "$_asked" ] || _talos_spec_stamp "$1" "$2" "$_SPEC_DOC" "$_asked" "" "$_SPEC_STAMP_DESIGN" ;;
     unread) _talos_warn spec-stamp-unread "issue=$1 pr=$2" ;;
   esac
 }

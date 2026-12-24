@@ -3,6 +3,8 @@
 Replay fixed issue and PR snapshots, not a run loop. Only the explicitly
 nominated routine issue tries combined authoring. Neither arm owns another
 role's approval. There are no model results, cost estimates or merge actions.
+The schedule lines count first-pass role dispatches only: a PM handoff saved is
+reported apart from the net count, which an extra docs dispatch can offset.
 """
 import argparse
 import importlib
@@ -30,6 +32,7 @@ SPEC = '''**PM spec:** Empty cart count
 **PR target:** main
 **Out of scope:** Cart storage and checkout.
 **Same defect elsewhere:** none'''
+ROUTINE = 'web/cart.js\ntests/test-cart.sh'
 # Identical policy in both arms. Only the existing resolver can decide that
 # the head needs no specialist; a routine issue is not a waiver on its PR.
 POLICY = {
@@ -80,22 +83,37 @@ def issue(label, *extra):
     return identity(line.split()[1].split('=')[1])
 
 
+def fixture_prepost(draft):
+    # FIXTURE ONLY: stands in for the checks the pilot prompt asks the model to
+    # make before it posts. No production code enforces these fields; the router
+    # asks only has-spec and spec-usable (production_gates), after the post.
+    fields = ('Goal', 'Files likely to change', 'PR target', 'Out of scope', 'Same defect elsewhere')
+    complete = (draft.startswith('**PM spec:** ')
+                and all(re.search(r'^\*\*' + f + r':\*\*\s+(?!\*\*)\S', draft, re.M) for f in fields)
+                and re.search(r'^\*\*Branch name:\*\* `(?:fix|feat)/issue-42-[a-z0-9-]+`$', draft, re.M)
+                and re.search(r'^- \[ \] AC1 \((test|same: .+|covered: .+|prose: .+)\) \S', draft, re.M))
+    return bool(complete) and not run('bash', SCRIPTS / 'pipeline-criteria.sh', 'spec-check', '-',
+                                      data=draft, check=False).returncode
+
+
+def post_spec(draft):
+    return not run('bash', SCRIPTS / 'pipeline-vcs.sh', 'comment-issue', '42', '--body-file', '-',
+                   data=draft, check=False).returncode
+
+
+def production_gates():
+    # The router's two real questions, asked of the issue as it now stands.
+    codes = [run('bash', SCRIPTS / name, verb, '42', check=False).returncode
+             for name, verb in (('pipeline-vcs.sh', 'has-spec'), ('pipeline-criteria.sh', 'spec-usable'))]
+    return 'production has-spec=%d spec-usable=%d' % tuple(codes)
+
+
 def triage(verdict, draft):
     # Replay the two separate outputs of one validator dispatch. No ownership
     # label is manufactured. The original body qualifies for has-spec but has
     # no Tests mapping, so even a missing post goes back through PM repair.
-    if verdict == 'CONFIRMED' and draft:
-        fields = ('Goal', 'Files likely to change', 'PR target', 'Out of scope', 'Same defect elsewhere')
-        complete = (draft.startswith('**PM spec:** ')
-                    and all(re.search(r'^\*\*' + f + r':\*\* +\S', draft, re.M) for f in fields)
-                    and re.search(r'^\*\*Branch name:\*\* `(?:fix|feat)/issue-42-[a-z0-9-]+`$', draft, re.M)
-                    and re.search(r'^- \[ \] AC1 \((test|same: .+|covered: .+|prose: .+)\) \S', draft, re.M))
-        if complete and not run('bash', SCRIPTS / 'pipeline-criteria.sh', 'spec-check', '-',
-                                data=draft, check=False).returncode:
-            posted = run('bash', SCRIPTS / 'pipeline-vcs.sh', 'comment-issue', '42', '--body-file', '-',
-                         data=draft, check=False)
-            if posted.returncode:
-                print('spec post failed; retaining PM route', file=sys.stderr)
+    if verdict == 'CONFIRMED' and draft and fixture_prepost(draft) and not post_spec(draft):
+        print('spec post failed; retaining PM route', file=sys.stderr)
     done = script('talos.sh', 'done', 'validator', '--issue', '42', '--verdict', verdict,
                   '--summary-file', '-', data=verdict + ': fixture evidence\n')
     if verdict != 'CONFIRMED' or 'next=continue' not in done.splitlines():
@@ -103,21 +121,27 @@ def triage(verdict, draft):
     return issue('pipeline:confirmed')
 
 
-def pr(router, files, head=HEAD, *, after_labels=()):
+def pr(router, files, head=HEAD, *, after_labels=(), reviewer=None):
     # Read pending identities from one real head-bound routing decision, not
     # a made-up series of successful judgments. Only docs-gate can stamp here.
+    # `reviewer` reuses an identity already read from this arm's real prompt.
+    def name(role):
+        return reviewer if reviewer and role == 'reviewer' else identity(role)
+
     os.environ.update(STUB_PR_FILES=files, STUB_GH_API_FAIL='pr-files' if not files else '')
     store = Path(os.environ['STUB_COMMENT_STORE'])
     store.write_text('[]')
     router._start_read_phase()
-    first = router.next_stage(9, set(), set(), router.flow().order(router.PR_STAGES), waiver_head=head)
+    # As read_prs does: without roles.required_when no waiver is ever asked for.
+    first = router.next_stage(9, set(), set(), router.flow().order(router.PR_STAGES),
+                              waiver_head=head if router.flow().required_when else None)
     pending = router.open_roles[9]
     if first != 'docs':
         raise ValueError('expected draft docs gate, got ' + first)
     if head != HEAD:
         # Inspect the stale specialist decision only. Never ask the docs
         # gate to stamp the provider's different revision for this snapshot.
-        return 'pending=' + ','.join(map(identity, pending))
+        return 'pending=' + ','.join(map(name, pending))
     # The gh fixture persists comments but not labels. Supply the PR's
     # read-back state only to the gate and require the actual label POST too.
     log = Path(os.environ['GH_LOG'])
@@ -135,7 +159,46 @@ def pr(router, files, head=HEAD, *, after_labels=()):
         pending = [r for r in pending if r != 'docs']
     elif docs[0] != 'docs=dispatch':
         raise ValueError(docs)
-    return docs[1] + ' pending=' + ','.join(map(identity, pending))
+    return docs[1] + ' pending=' + ','.join(map(name, pending))
+
+
+def set_required_when(router, rules):
+    POLICY['roles'].pop('required_when', None)
+    if rules:
+        POLICY['roles']['required_when'] = rules
+    Path('talos.pipeline.json').write_text(json.dumps(POLICY))
+    router._FLOW = None  # this process outlives the config snapshot it holds
+
+
+def schedules(router, arm, issue_stages, routine):
+    # One first-pass schedule per cell: with and without roles.required_when,
+    # and with and without a developer edit to docs/guide.md. `routine` is the
+    # arm's routine-pr answer, reused as its conditional code cell.
+    def roles(answer):
+        return issue_stages + answer.split('pending=')[1].split(',')
+
+    reviewer = next(r for r in roles(routine) if r.startswith('reviewer'))
+    cells = {('conditional', 'code'): roles(routine)}
+    rules = POLICY['roles']['required_when']
+    for policy in ('conditional', 'unconditional'):
+        if policy == 'unconditional':
+            set_required_when(router, None)
+            cells[policy, 'code'] = roles(pr(router, ROUTINE, after_labels=('docs:done',), reviewer=reviewer))
+        cells[policy, 'docs'] = roles(pr(router, ROUTINE + '\ndocs/guide.md', reviewer=reviewer))
+    set_required_when(router, rules)
+    for (policy, edit), stages in cells.items():
+        print('schedule', arm, policy, edit, 'dispatches=%d' % len(stages), 'roles=' + ','.join(stages))
+    return cells
+
+
+def deltas(baseline, pilot):
+    # Pilot minus baseline. The PM handoff is one term, never the net itself.
+    for policy in ('conditional', 'unconditional'):
+        for before, after in (('code', 'code'), ('docs', 'docs'), ('code', 'docs')):
+            old, new = baseline[policy, before], pilot[policy, after]
+            print('delta %s %s-to-%s pm=%+d docs=%+d net=%+d' % (
+                policy, before, after, new.count('pm') - old.count('pm'),
+                new.count('docs') - old.count('docs'), len(new) - len(old)))
 
 
 def reviewer_boundary():
@@ -162,6 +225,7 @@ def compare(show_profiles):
                    'ready-gate': POLICY['pr']['ready_gate']}
     router.listed_draft[9] = POLICY['pr']['draft']
     store = Path(os.environ['STUB_COMMENT_STORE'])
+    cells = {}
     for arm in ('baseline', 'pilot'):
         if arm == 'pilot':
             POLICY['pipeline']['role_pilot_issue'] = 42
@@ -186,20 +250,40 @@ def compare(show_profiles):
             os.environ['STUB_ISSUE_BODY'] = BODY
         following = triage('CONFIRMED', SPEC if ready == 'validator[pilot]' else '')
         print(arm, 'routine', ready, following)
-        print(arm, 'routine-pr', pr(router, 'web/cart.js\ntests/test-cart.sh', after_labels=('docs:done',)))
+        issue_stages = [ready, following]
+        if following == 'pm' and not show_profiles:
+            # The PM's own handoff: the same spec, then the label it moves.
+            if not post_spec(SPEC):
+                raise ValueError('baseline PM spec was not posted')
+            issue_stages.append(issue('pipeline:dev'))
+        routine = pr(router, ROUTINE, after_labels=('docs:done',))
+        print(arm, 'routine-pr', routine)
         print(arm, 'risk-pr', pr(router, 'internal/auth/session.js\ndocs/guide.md'))
         print(arm, 'unknown-pr', pr(router, ''))
+        if not show_profiles:
+            cells[arm] = schedules(router, arm, issue_stages, routine)
+    deltas(cells['baseline'], cells['pilot'])
     print('changed-head', pr(router, 'web/cart.js', 'b' * 40))
     reviewer_boundary()
-    # The combined contract must fail closed both before and after posting.
-    for name, draft in [('missing', ''), ('incomplete', SPEC.split('**Branch name')[0]),
+    # Compare the fixture's pre-post check with the actual router.
+    for name, draft in [('multiline', SPEC.replace('change:** `', 'change:**\n- `')),
+                        ('empty-field', SPEC.replace('Cart storage and checkout.', '')),
+                        ('missing', ''), ('incomplete', SPEC.split('**Branch name')[0]),
                         ('unmapped', SPEC.replace('**Tests:** `tests/test-cart.sh`', '**Tests:**')),
                         ('unusable', SPEC.replace('An empty cart shows 0', 'No tests are skipped'))]:
         store.write_text('[]')
-        print(name, triage('CONFIRMED', draft), 'posted=' + str(bool(json.loads(store.read_text()))))
+        following = triage('CONFIRMED', draft)
+        posted = bool(json.loads(store.read_text()))
+        print(name, following, 'posted=' + str(posted))
+        if name in ('incomplete', 'unusable'):
+            # Post what the fixture refused, to show what production alone says.
+            if not posted and not post_spec(draft):
+                raise ValueError('could not post the refused draft')
+            print(name, production_gates())
     os.environ['STUB_ISSUE_BODY'] = 'Show zero for an empty cart.'
     store.write_text('[]')
     print('no-checklist', triage('CONFIRMED', SPEC))
+    print('no-checklist', production_gates())
     os.environ['STUB_ISSUE_BODY'] = BODY
     for verdict in ('ALREADY_FIXED', 'DUPLICATE', 'NEEDS_MORE_INFO', 'SECURITY_THREAT'):
         store.write_text('[]')

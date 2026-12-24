@@ -12,7 +12,8 @@
 # CLAUDE_STUB_ADD_FAIL=1, CLAUDE_STUB_INSTALL_FAIL=1, CLAUDE_STUB_REMOVE_FAIL=1.
 # `marketplace remove` deletes $CLAUDE_STUB_STATE/marketplace (#586).
 # `update <plugin>` appends <plugin> to $CLAUDE_STUB_STATE/updates and exits
-# CLAUDE_STUB_UPDATE_RC (default 0) (#1092).
+# CLAUDE_STUB_UPDATE_RC (default 0) (#1092). CLAUDE_STUB_UPDATE_RAW=<text>
+# replaces what a successful update prints.
 STATE="${CLAUDE_STUB_STATE:-}"
 LOG="${CLAUDE_PLUGIN_LOG:-/dev/null}"
 {
@@ -38,6 +39,7 @@ case "${1:-}" in
       echo '{"command":"update","outcome":"failed","message":"could not reach github.com"}'
       exit "$CLAUDE_STUB_UPDATE_RC"
     fi
+    if [ -n "${CLAUDE_STUB_UPDATE_RAW:-}" ]; then printf '%s\n' "$CLAUDE_STUB_UPDATE_RAW"; exit 0; fi
     echo '{"command":"update","outcome":"ok","message":"Plugin agent-skills@talos updated"}'
     exit 0 ;;
   install)

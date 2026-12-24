@@ -2565,6 +2565,8 @@ if owner:
         and body_last_line(c.get('body')) in ('<!-- talos:design -->', mark)
     ]
     result['spec_comments'] = spec_comments
+    # Who wrote the description, and on Azure its text as a comment reads back.
+    result.update((k, meta[k]) for k in ('author', 'design_body') if k in meta)
     result['design_owner'] = {
         'agent': os.environ.get('CURRENT_USER', ''), 'refused': os.environ.get('DESIGN_AGENT_REFUSED') == '1',
         'trust': bool(effective_trusted),
@@ -7727,6 +7729,7 @@ print(json.dumps(out))
 import json, sys
 d = json.load(sys.stdin)
 print(json.dumps({'title': d.get('title', ''), 'body': d.get('body') or '',
+                  'author': {'login': (d.get('user') or {}).get('login') or ''},
                   'labels': [{'name': l['name']} for l in d.get('labels', [])]}))
 ")"
         if [ "$_vi_spec" = "true" ]; then
@@ -9652,7 +9655,8 @@ print(json.dumps(out))
         _glvi_meta="$(printf '%s' "$_glvi_out" | python3 -I -c "
 import json, sys
 d = json.load(sys.stdin)
-print(json.dumps({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or []}))
+print(json.dumps({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or [],
+                  'author': d.get('author')}))
 ")" || exit 1
         if [ "$_glvi_spec" = "true" ]; then
           _vi_spec_answer "$_glvi_n" _gl_design_events "$_glvi_meta" "$_glvi_cm" _gl_current_user
@@ -10854,6 +10858,8 @@ def convert(src):
         return "\n" if name in BLOCK else ""
     def heading(m):
         words = " ".join(m.group(2).split())
+        if m.group(1) == "2" and words in ("**Design**", "*Design*"):
+            words = "Design"
         return "\n" + "#" * int(m.group(1)) + " " + words + "\n" if words else "\n"
     text = re.sub("\x03([1-6])([^\x03\x04]*)\x04", heading, TAG.sub(tag, src))
     text = html.unescape(re.sub("\x03[1-6]|\x04", "\n", text))
@@ -12023,10 +12029,23 @@ print(json.dumps(rows))
       _azvi_cm="$(_az_wi_comments_obj "$_azvi_n")" || { echo "pipeline-vcs: view-issue: could not fetch work item #$_azvi_n comments" >&2; exit 1; }
       _azvi_cm="$(printf '%s' "$_azvi_cm" | _az_comments_html_to_md)" || { echo "pipeline-vcs: view-issue: could not read work item #$_azvi_n comments" >&2; exit 1; }
       if [ "$_azvi_spec" = "true" ] || [ "$_azvi_since" = "true" ]; then
-        _azvi_meta="$(printf '%s' "$_azvi_out" | python3 -I -c "
+        # The owner's gate looks for a design in the description, so it also gets
+        # the text of that HTML, converted as the comments are.
+        local _azvi_md='{}'
+        if [ "$_azvi_spec:${TALOS_DESIGN_REVIEW:-}" = true:owner ]; then
+          _azvi_md="$(printf '%s' "$_azvi_out" \
+            | python3 -I -c 'import json, sys; json.dump({"comments": [{"body": json.load(sys.stdin).get("body")}]}, sys.stdout)' \
+            | _az_comments_html_to_md)" || { echo "pipeline-vcs: view-issue: could not read work item #$_azvi_n description" >&2; exit 1; }
+        fi
+        # A CreatedBy that is only a display string names no account.
+        _azvi_meta="$(printf '%s\n%s' "$_azvi_md" "$_azvi_out" | python3 -I -c "
 import json, sys
-d = json.load(sys.stdin)
-print(json.dumps({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or []}))
+head, _, item = sys.stdin.read().partition('\n')
+d, text = json.loads(item), json.loads(head).get('comments')
+by = (d.get('fields') or {}).get('System.CreatedBy')
+print(json.dumps(dict({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or [],
+                       'author': {'login': (by.get('uniqueName') if isinstance(by, dict) else '') or ''}},
+                      **({'design_body': text[0]['body']} if text else {}))))
 ")" || exit 1
         if [ "$_azvi_spec" = "true" ]; then
           _vi_spec_answer "$_azvi_n" _az_design_events "$_azvi_meta" "$_azvi_cm" _az_user_login

@@ -474,6 +474,8 @@ def verdict(field_value, hdir):
     return p.returncode, p.stderr
 
 with tempfile.TemporaryDirectory() as d:
+    # macOS /tmp is a symlink; exercise content validation in a real directory.
+    d = os.path.realpath(d)
     rc, _ = verdict("write the second test", d)
     print("control-ok" if rc == 0 else "control-BAD")
     print("shapes-covered" if {n for n, _v in fixtures} == shape_names else "fixtures-vs-shapes-DRIFT")

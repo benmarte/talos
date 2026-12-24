@@ -12,7 +12,7 @@ unset PIPELINE_CONFIG TALOS_ROLE TALOS_RUN_STARTED TALOS_RUN_PID TALOS_PROFILE T
 
 INST="$SANDBOX/inst"; FX="$SANDBOX/fx"
 mkdir -p "$INST/scripts" "$INST/templates" "$FX" "$SANDBOX/tmp" "$SANDBOX/.git/talos"
-cp "$TALOS_ROOT"/scripts/* "$INST/scripts/" && cp -R "$TALOS_ROOT/templates/prompts" "$INST/templates/" || exit 1
+cp "$TALOS_ROOT"/scripts/*.{sh,py} "$INST/scripts/" && cp -R "$TALOS_ROOT/templates/prompts" "$INST/templates/" || exit 1
 cat > "$INST/scripts/pipeline-vcs.sh" <<'TALOS_CompareVcsStub4Hn8Rw'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FX/vcs.log"

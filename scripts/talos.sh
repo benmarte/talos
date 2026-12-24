@@ -533,7 +533,11 @@
 #                       design-<what>: design.approval: owner. Waiting for a person
 #                       (on=issue): review, setup, approver, feedback, unchanged,
 #                       disabled, spec. Cleared by a later pass (no on): sync,
-#                       events-unread, identity, changed.
+#                       events-unread, identity, changed. Issue <N> leads a batch
+#                       and member <M> has a design nobody approved (on=issue):
+#                       design-member:<M>; move that design into the lead, or
+#                       unbatch <M>. A failed read (no on): design-members-unread,
+#                       design-member-unread:<M>.
 #                       on: which of the two carries the label; without it nothing
 #                       proves that a person is needed. also: the other issues
 #                       that wait for one (untargeted `next` only).
@@ -997,7 +1001,7 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable budget-unknown budget-exceeded non-converging work-unsaved quota-resume-unread docs-work-unpushed label-failed required-check-missing aborted control-unavailable issue-already-running admission-failed
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable budget-unknown budget-exceeded non-converging work-unsaved quota-resume-unread docs-work-unpushed label-failed required-check-missing aborted control-unavailable issue-already-running admission-failed blocked lease-unavailable
 #   stop: label-failed (#1726: a spec park or PM label change failed)
 #         required-check-missing (#1689: `pr=<M> checks=<names>`)
 #         usage scripts-missing python-missing scratch-unavailable config-unreadable
@@ -1082,7 +1086,12 @@ set -u
 unset _talos_change_key
 _talos_change_key="${TALOS_CHANGE_KEY:-}"
 unset TALOS_CHANGE_KEY
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)" || exit 1
+# 1: the `run` driver holds the other end of this verb's fd 8, the private pipe
+# of the first spec stamp (_talos_spec_record). Never handed on to a child.
+unset _talos_stamp_pipe _stamp_in
+_talos_stamp_pipe="${TALOS_STAMP_PIPE:-}"
+unset TALOS_STAMP_PIPE
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 
 # The canonical run-state resolvers (#517): _talos_state_dir (the out-of-tree
 # state directory) and _talos_ignore_in_tree (the info/exclude self-ignore
@@ -1260,7 +1269,15 @@ _talos_prepare() {
       _TALOS_EXIT_HOOKS=("_talos_run_end_hook" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
       [ -z "${_resume:-}" ] || mv -f "$_resume" "$_CFG_CACHE_DIR/resume.json" 2>/dev/null || :
     fi
-    _cfg_prime_memory 2>/dev/null || _talos_stop config-unreadable
+    # Keep the actionable preflight reason, never raw profile names, runner
+    # arguments or other config diagnostics. The stop contract is unchanged.
+    _cfg_prime_memory 2> >(
+      while IFS= read -r _line; do
+        if [[ "$_line" = "pipeline-config: reason=profile-unusable "* ]]; then
+          echo 'pipeline-config: reason=profile-unusable' >&2
+        fi
+      done
+    ) || _talos_stop config-unreadable
     return 0
   fi
   if "$SCRIPT_DIR/pipeline-config.sh" --dump > "$_CFG_CACHE_FILE"; then
@@ -7069,9 +7086,17 @@ _talos_prompt() {
     developer:first: | threat:first:) if _talos_design_enabled || _talos_design_owner; then _design_mode=developer; fi ;;
   esac
   if [ -n "$_design_mode" ]; then
-    _talos_design_input "$_design_mode" "$_issue" || _talos_stop render-failed
+    # Fd 8 is closed for the provider read: nothing it starts may hold the pipe.
+    _talos_design_input "$_design_mode" "$_issue" 8>&- || _talos_stop render-failed
+    # Before anything else replaces _OUT, the document the check above approved.
+    # A record that is not made leaves `done` to warn; the dispatch goes on.
+    [ "$_role:$_talos_stamp_pipe" != developer:1 ] || ! _talos_design_owner || _talos_spec_record "$_issue" || :
     [ "$_design_mode" != prompt ] || _body="$_CFG_CACHE_DIR/design-input"
+    [ "$_role" != developer ] || ! _talos_design_owner || _talos_design_member_input "$_issue" || _talos_stop render-failed
   fi
+
+  # No hook started below may hold the driver's pipe open.
+  [ "$_talos_stamp_pipe" != 1 ] || exec 8>&-
 
   # Inline prompt/done own the observer pair. For driver dispatches the
   # runner owns it, including cleanup when the model exits without a verdict.
@@ -8109,6 +8134,8 @@ _talos_done() {
   local _cip=0 _role="${1:-}" _n="" _pr="" _v="" _sf="" _draft=0 _tok="" _tu="" _dur="" _model="" _sha=""
   local _design_review=0 _repair=0
   local _ok=1 _x _sum _col="" _msg="" _ev="" _fail=0 _label _next=continue _convert _SPEC_SLUG="" _SPEC_NEXT=""
+  local _stamp_in=""
+  if [ "$_talos_stamp_pipe" = 1 ]; then _stamp_in="$(cat 2>/dev/null <&8)"; exec 8<&-; fi
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) _ok=0 ;; esac
   [ "$_ok" -eq 0 ] || _talos_stop unknown-role 2
@@ -8910,11 +8937,58 @@ _talos_design_sync_leased() {
   [ -z "$_DESIGN_RL" ] || _talos_rate_wait "$_DESIGN_RL"
 }
 
+# _talos_design_key <issue>: _DESIGN_KEY is the gate's answer, read live. Non-zero
+# when it cannot be read.
+_talos_design_key() {
+  _DESIGN_KEY=""
+  TALOS_DESIGN_REVIEW=owner _talos_cap _vcs view-issue "$1" --spec
+  if [ "$_RC" -ne 0 ]; then
+    [ "$_RC" -ne 7 ] || _DESIGN_RL="$_ERR"
+    return 1
+  fi
+  _DESIGN_KEY="$(python3 -I "$SCRIPT_DIR/talos_design.py" owner-gate "$1" <<< "$_OUT")" || return 1
+  [ -n "$_DESIGN_KEY" ]
+}
+
+# _talos_design_members <lead>: _MEMBERS is the lead's batch members. Unlike
+# _talos_batch_members, any failure is non-zero: the gate never guesses "none".
+_talos_design_members() {
+  _MEMBERS=""
+  _talos_cap _vcs batch-members "$1"
+  if [ "$_RC" -ne 0 ]; then
+    [ "$_RC" -ne 7 ] || _DESIGN_RL="$_ERR"
+    return 1
+  fi
+  case "$_OUT" in *[!0-9[:space:]]*) return 1 ;; esac
+  _MEMBERS="$_OUT"
+}
+
+# _talos_design_member_fix <lead> <member>: what a person does about a member's design.
+_talos_design_member_fix() {
+  printf '%s' "the design of #$2, a batch member of #$1, is not approved, and a member gets no review of its own. Move that design into the spec of #$1 and post the spec of #$2 without it, or remove the \"Batched into: #$1\" line from #$2"
+}
+
+# _talos_design_member_input <lead>: the developer prompt's own check. It adds the
+# approved design of each member; one that is not approved, or unread, renders none.
+_talos_design_member_input() {
+  local _m _MEMBERS _f="$_CFG_CACHE_DIR/design-member"
+  _talos_design_members "$1" || { echo "talos.sh prompt: the batch members of #$1 could not be read" >&2; return 1; }
+  for _m in $_MEMBERS; do
+    TALOS_DESIGN_REVIEW=owner _talos_cap _vcs view-issue "$_m" --spec
+    [ "$_RC" -eq 0 ] || { echo "talos.sh prompt: batch member #$_m of #$1 could not be read" >&2; return 1; }
+    python3 -I "$SCRIPT_DIR/talos_design.py" developer-any "$_m" <<< "$_OUT" > "$_f" \
+      || { echo "talos.sh prompt: $(_talos_design_member_fix "$1" "$_m")" >&2; return 1; }
+    [ -s "$_f" ] || continue
+    { printf '\nBatch member #%s:\n' "$_m"; cat "$_f"; } >> "$_CFG_CACHE_DIR/design-input" || return 1
+  done
+}
+
 # _talos_design_still <issue> <action>, under the lease: is the gate's answer
 # still the one the dispatch rests on? The design, a label or the feedback may
-# have changed since the router read them. A PR's stages rest on no gate answer.
+# have changed since the router read them, and for a developer so may the batch
+# members or their designs. A PR's stages rest on no gate answer.
 _talos_design_still() {
-  local _TALOS_RL_MODE="" _was="$_CFG_CACHE_DIR/design-gate-$1" _now
+  local _TALOS_RL_MODE="" _was="$_CFG_CACHE_DIR/design-gate-$1" _now="" _m _MEMBERS _DESIGN_KEY
   _DESIGN_RL=""
   case "$2" in
     *" pr="*) return 0 ;;
@@ -8922,13 +8996,14 @@ _talos_design_still() {
     *) return 0 ;;
   esac
   [ -f "$_was" ] || return 0   # a fix round: its PR is past the gate
-  TALOS_DESIGN_REVIEW=owner _talos_cap _vcs view-issue "$1" --spec
-  if [ "$_RC" -ne 0 ]; then
-    [ "$_RC" -ne 7 ] || _DESIGN_RL="$_ERR"
-    return 1
-  fi
-  _now="$(python3 -I "$SCRIPT_DIR/talos_design.py" owner-gate "$1" <<< "$_OUT")" || return 1
-  [ -n "$_now" ] && [ "$_now" = "$(cat "$_was")" ]
+  _talos_design_key "$1" && [ "$_DESIGN_KEY" = "$(cat "$_was")" ] || return 1
+  case "$2" in "action=dispatch stage=developer "*) ;; *) return 0 ;; esac
+  [ -f "$_was-members" ] && _talos_design_members "$1" || return 1
+  for _m in $_MEMBERS; do
+    _talos_design_key "$_m" || return 1
+    _now="${_now:+$_now$'\n'}$_m $_DESIGN_KEY"
+  done
+  [ "$_now" = "$(cat "$_was-members")" ]
 }
 
 # next: one action from the state -- the PR-side half (#470), then the
@@ -10215,6 +10290,7 @@ _talos_run_target_end() {
     *" hint=design-disabled"*) _what="$_where asks for design changes but the designer stage is off for it. Turn roles.designer on, or post a changed spec" ;;
     *" hint=design-spec"*) _what="the review snapshot of $_where cannot be verified. Post the design in a **PM spec:** comment" ;;
     *" hint=design-review"*) _what="the design of $_where waits for its owner. Add design:approved, or design:changes and a comment" ;;
+    *" hint=design-member:"*) _what="${_head##* hint=design-member:}"; _what="$(_talos_design_member_fix "$_issue" "${_what%% *}")" ;;
     *" hint=design"*) _what="the design of $_where cannot go on by itself. Settle it there" ;;
     *" hint=spec-unusable"*) _what="pipeline:blocked on $_where, for its unusable spec. Correct the spec and remove the label" ;;
     *"reason=blocked"*) _what="pipeline:blocked on $_where. Fix what blocked it and remove the label" ;;
@@ -10283,6 +10359,10 @@ _talos_run_tell() {
       pr-*) _talos_notify blocked "PR #${_n#pr-}" "Talos waits for a person on PR #${_n#pr-}: answer the question, or fix what blocked it and remove pipeline:blocked" ;;
       *)
         case "$2" in
+          *" issue=$_n "*" hint=design-member:"*)
+            _o="${2##* hint=design-member:}"
+            _talos_notify blocked "#$_n" "Talos waits for a person on #$_n: $(_talos_design_member_fix "$_n" "${_o%% *}")" "$_n"
+            continue ;;
           *" issue=$_n "*" hint=design-"*)
             _talos_notify blocked "#$_n" "Talos waits for a design decision on #$_n (${2##* hint=}): see its latest design review request" "$_n"
             continue ;;
@@ -11756,9 +11836,19 @@ _talos_run_dispatch() {
       _talos_run_restore "$_n" "$_role" "${_cwd:-.}"
       [ ! -s "$_CFG_CACHE_DIR/saved-work" ] || _pargs+=(--saved-work-file "$_CFG_CACHE_DIR/saved-work") ;;
   esac
-  _f="$(TALOS_CHANGE_KEY="${TALOS_RESULT_CONTEXT:+$_talos_change_key}" TALOS_CHANGE_CACHE="$_CFG_CACHE_DIR/change-cache" \
-        bash "$SCRIPT_DIR"/talos.sh "${_pargs[@]}" 2>"$_CFG_CACHE_DIR/err" | sed -n 's/^prompt_file=//p')"
+  # The prompt's fd 8 is this substitution's own pipe: under the owner's gate a
+  # first developer's stamp record (_talos_spec_record) comes before the
+  # prompt_file line. It stays in this shell's memory, out of the stage's reach.
+  local _stamp_in="" _first_dev=""
+  if [ "$_role" = developer ] && [ -z "$_pr" ] && _talos_design_owner; then _first_dev=1; fi
+  _f="$({ TALOS_STAMP_PIPE=1 TALOS_CHANGE_KEY="${TALOS_RESULT_CONTEXT:+$_talos_change_key}" TALOS_CHANGE_CACHE="$_CFG_CACHE_DIR/change-cache" \
+        bash "$SCRIPT_DIR"/talos.sh "${_pargs[@]}" 2>"$_CFG_CACHE_DIR/err" 8>&9 9>&- | sed -n '/^prompt_file=/p' 9>&-; } 9>&1)"
   _rc=$?
+  _w="${_f##*$'\n'}"
+  case "$_w" in
+    prompt_file=*) _stamp_in="${_f%"$_w"}"; _f="${_w#prompt_file=}" ;;
+    *) _f="" ;;
+  esac
   # The prompt carries the paths (or the delta), so the file is spent either way.
   [ -z "$_dpf" ] || rm -f "$_dpf"
   [ -z "$_drf" ] || rm -f "$_drf"
@@ -12073,7 +12163,7 @@ _talos_run_dispatch() {
   _dargs+=(--summary-file -)
   _dout="$(TALOS_DONE_SHAPE="$_shape" TALOS_FIX_SPEC="${_bound_key:+$_prior}" \
     TALOS_FIX_HEAD="$_bound_head" TALOS_FIX_KEY="$_bound_key" \
-    bash "$SCRIPT_DIR"/talos.sh "${_dargs[@]}" < "$_CFG_CACHE_DIR/agent.out" 2>"$_CFG_CACHE_DIR/err")"
+    _talos_run_done_cmd "$_CFG_CACHE_DIR/agent.out" 2>"$_CFG_CACHE_DIR/err")"
   _rc=$?
   _next="$(sed -n 's/^next=//p' <<<"$_dout" | head -n 1)"
   if [ "$_role:$_shape" = developer:fix-round ]; then
@@ -12796,16 +12886,27 @@ _talos_run_spec_usable() {
   esac
 }
 
+# Both exits use the same verdict arguments and the stamp captured for this
+# dispatch. Only the owner's first developer needs a second input stream.
+_talos_run_done_cmd() {
+  if [ "${_first_dev:-}" = 1 ]; then
+    printf '%s' "$_stamp_in" | TALOS_STAMP_PIPE=1 bash "$SCRIPT_DIR"/talos.sh "${_dargs[@]}" 8<&0 < "$1"
+  else
+    bash "$SCRIPT_DIR"/talos.sh "${_dargs[@]}" < "$1"
+  fi
+}
+
 # _talos_run_record_pr_opened <pr> <issue> <summary-file>: the `done` bookkeeping
 # of a first-round developer whose PR exists, for the one path that never reaches
 # step 4 (#1189: the rate-limit wait). It moves the labels, records the attempt
 # and frees the lease, so the next run routes the PR to review instead of
-# dispatching a second developer on work that is already done.
+# dispatching a second developer on work that is already done. The stamp record is
+# _talos_run_dispatch's local _stamp_in, as at step 4.
 _talos_run_record_pr_opened() {
   local _dout
   local _dargs=(done developer --issue "$2" --verdict PR_OPENED --pr "$1" --summary-file -)
   [ "$_RUN_DRAFT" -eq 1 ] && _dargs+=(--draft)
-  _dout="$(bash "$SCRIPT_DIR"/talos.sh "${_dargs[@]}" < "$3" 2>"$_CFG_CACHE_DIR/err")"
+  _dout="$(_talos_run_done_cmd "$3" 2>"$_CFG_CACHE_DIR/err")"
   _talos_run_warns "$_dout"
 }
 
@@ -12923,7 +13024,9 @@ _talos_run_red_check() {
     0) _talos_run_red_done "$_pr"; return 0 ;;
     1)
       _talos_relay red-check "$_lines"
-      _talos_run_capture revise-spec bash "$SCRIPT_DIR/pipeline-criteria.sh" revise-spec "$_n" <<<"$_OUT"
+      _red_out="$_OUT"
+      _talos_spec_red_pin "$_n" "$_pr"   # reads the provider: _OUT is spent
+      _talos_run_capture revise-spec bash "$SCRIPT_DIR/pipeline-criteria.sh" revise-spec "$_n" <<<"$_red_out"
       if [ "$_RC" -eq 1 ]; then
         # A finding revise-spec cannot apply (its `revise-spec:` line was relayed above).
         _talos_block_labels "$_n" "$_pr"
@@ -12936,7 +13039,7 @@ _talos_run_red_check() {
       _talos_say comment-issue "$_n" || _talos_stop state-unavailable
       _talos_run_red_done "$_pr"
       # #1230: the re-post is the spec the PR is now built from, not a change.
-      _talos_spec_stamp "$_n" "$_pr" || _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"
+      _talos_spec_red_restamp "$_n" "$_pr" || _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"
       _talos_run_spec_usable "$_pr" "$_n" ;;
     4)
       _talos_block_labels "$_n" "$_pr"
