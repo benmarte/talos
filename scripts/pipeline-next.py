@@ -514,6 +514,8 @@ def ci_path(pr):
 
 
 def ci_read(pr, issue, head):
+    """The recorded wait of PR `pr` of `issue` at `head`, or None. Every read
+    compares the head: a record for another head is deleted when it is met."""
     if not os.environ.get('TALOS_CI_DIR'):
         return None
     try:
@@ -521,8 +523,27 @@ def ci_read(pr, issue, head):
             rec = json.load(f)
     except FileNotFoundError:
         return None
-    if (rec['issue'], rec['pr'], rec['head']) == (int(issue), int(pr), head):
+    if (rec['issue'], rec['pr']) != (int(issue), int(pr)):
+        return None
+    if rec['head'] == head:
         return rec
+    if SHA_RE.fullmatch(head or ''):   # an unread head says nothing
+        ci_clear(pr)
+    return None
+
+
+def ci_sleep_cap(prs, issue):
+    """The seconds a retry run may sleep before a recorded CI wait needs a look,
+    or None with none. Only a PR the router would route counts, and of `issue`
+    alone when one is given. A wait already due, which the last read left in
+    place, is looked at again in 60 s: never a tight loop."""
+    now, caps = ci_now(), []
+    for p in prs:
+        rec = ci_read(p['n'], p['issue'], p.get('head'))
+        if (rec and not p.get('owner') and p.get('stage') in ('qa', 'merge', 'ci', 'human-merge')
+                and (not issue or p['issue'] == int(issue))):
+            caps.append(rec['due'] - now if rec['due'] > now else 60)
+    return min(caps, default=None)
 
 
 def ci_park(pr, issue, head, gate):
@@ -1352,11 +1373,6 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
     # A wait is kept, it starts nothing; the draft wait is not: the draft order
     # leases the issue and goes on to QA.
     starts = not act.startswith('action=wait') or act.startswith('action=wait reason=draft ')
-    if not starts:
-        # A CI wait speaks before a block or a held lease: a retry run would
-        # sleep on those far past the check's due time (#1728).
-        p = next((c for c in prs if c['stage'] == 'ci'), p)
-        act = ci_action(p, policy) if p['stage'] == 'ci' else act
     if not room and str(p['issue']) not in busy and starts:
         act = cap_wait(busy)
     return p, act, not free
@@ -2387,6 +2403,11 @@ def main(argv):
         except FlowInvalid as e:
             return flow_invalid((e.reason, e.stage))
     if mode == 'ci-wait':
+        if argv[1] == 'sleep-cap':   # the collected state on stdin
+            cap = ci_sleep_cap(json.load(sys.stdin).get('prs') or [], argv[2])
+            if cap is not None:
+                print(cap)
+            return 0
         op, pr, issue, head = argv[1:5]
         if op == 'park':
             ci_park(pr, issue, head, argv[5])

@@ -853,7 +853,11 @@
 #         doubling to 900, reset by a pass that dispatches or merges, with one
 #         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
 #         --stop` ends the sleep within a second. `next`'s waits are retried,
-#         and the driver's own base-synced and ci-pending (#1491). A pipeline:blocked
+#         and the driver's own base-synced and ci-pending (#1491). No sleep on a
+#         `next` wait but rate-limited outlasts a recorded CI wait (#1728). While a
+#         checkout a stage left dirty is marked for an issue, an untargeted pass
+#         works that issue only; when it needs a person the pass is
+#         `wait reason=checkout-held issue=<N> on=<why> path=<p>`. A pipeline:blocked
 #         that appears while a `run --issue <N>` sleeps or a developer stage works is
 #         a person's and holds: only one that was there before the first sleep or
 #         stage goes to the fix round (#639); one set during a review batch is taken
@@ -9410,8 +9414,9 @@ _run_agent() {
   # before the exec, so Ctrl-C still ends the stage.
   # #1681: the agent script is told that this run saves unfinished work, and
   # whether the checkout holds work it restored.
-  local _saves=1
+  local _saves=1 _free=0
   [ -z "${_RUN_BACK:-}" ] || _saves=restored
+  ! _talos_ci_free "${4:-}" || _free=1
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
     if [ -n "${TALOS_RESULT_CONTEXT:-}" ] || [ "${8:-}" = design-review ]; then export TALOS_RESULT_READONLY=1; fi
@@ -9451,6 +9456,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/pipeline-agent.sh" "$1" 
   wait "$_apid" || _AG_RC=$?
   trap - INT TERM
   eval "$_traps"
+  _talos_ci_mark_stage "${4:-}" "$_free"   # before a noted signal ends the run
   [ -z "$_sig" ] || kill -s "$_sig" "$$"
   _talos_relay "agent.$1" "$(cat "$_CFG_CACHE_DIR/agent.err")"
 }
@@ -9803,7 +9809,7 @@ _talos_lane_refs() {
 # effort; called while this run still holds the claim, so no other driver takes
 # the lane while it goes.
 _talos_lane_cleanup() {
-  local lane="$_TALOS_LANE_DIR" _main _base _b _o _s _refs _r _why=""
+  local lane="$_TALOS_LANE_DIR" _main _base _o _s _refs _r _why=""
   [ -n "$lane" ] && [ -d "$lane" ] || return 0
   _main="$(git -C "$lane" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed -n '1p')"
   [ -n "$_main" ] && [ -d "$_main" ] || _main="$lane"
@@ -9843,12 +9849,19 @@ _talos_lane_cleanup() {
     return 0
   fi
   # A hand home: never removed. Detach it off a clean, fully-pushed branch.
-  git -C "$lane" symbolic-ref -q HEAD >/dev/null 2>&1 || return 0
   _s="$(git -C "$lane" status --porcelain --untracked-files=no 2>/dev/null)" && [ -z "$_s" ] || return 0
-  _b="$(git -C "$lane" symbolic-ref --short HEAD 2>/dev/null)" || return 0
-  _o="$(git -C "$lane" rev-list "refs/heads/$_b" --not --remotes 2>/dev/null)" || return 0
-  [ -z "$_o" ] || return 0
-  git -C "$lane" checkout --detach "refs/remotes/origin/$_base" >/dev/null 2>&1 || :
+  _talos_lane_detach "$lane" || :
+}
+
+# _talos_lane_detach <lane>: leave <lane> with no PR branch in it (#1309, #1728):
+# already detached, or detached here at origin/<base_branch>, its HEAD all on a
+# remote. 1: it stays as it is.
+_talos_lane_detach() {
+  local _base _o
+  _o="$(git -C "$1" rev-list HEAD --not --remotes 2>/dev/null)" && [ -z "$_o" ] || return 1
+  git -C "$1" symbolic-ref -q HEAD >/dev/null 2>&1 || return 0
+  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
+  git -C "$1" checkout --detach "refs/remotes/origin/${_base:-main}" >/dev/null 2>&1
 }
 
 # _talos_run_wait_retry <wait line>: the sleep of `run --wait-retry` before the
@@ -9890,7 +9903,7 @@ for b in [b for b in prs + [["issue", n]] if b in (d.get("blocked") or [])] or p
 }
 
 # _talos_run_blocks_note: before a sleep, what blocks the issue now: the run's,
-# else the one a dirty checkout is held for (#1728). A state that cannot be read,
+# else the one a dirty checkout is marked for (#1728). A state that cannot be read,
 # or no such issue, counts as no block: one found after the sleep then holds.
 _talos_run_blocks_note() {
   local _TALOS_RL_MODE=""   # a rate limit is no reason to end the run here
@@ -9903,7 +9916,7 @@ _talos_run_blocks_note() {
 }
 
 _RUN_SINCE=0     # the run's start, ns: an older stop request is not for it (#1696)
-_talos_run_wait_retry() {
+_talos_run_wait_retry() {   # <wait line> [<cap, s>: a recorded CI wait is due then]
   local _r _s _t=0 _k=1 _scale="${TALOS_RETRY_SLEEP_SCALE:-1}"
   _talos_run_blocks_note
   _r="$(sed -n 's/^action=wait reason=\([a-z0-9-]*\).*/\1/p' <<<"$1")"
@@ -9916,6 +9929,7 @@ _talos_run_wait_retry() {
     while [ "$_k" -lt "$_RUN_WR_N" ] && [ "$_s" -lt 900 ]; do _s=$((_s * 2)); _k=$((_k + 1)); done
     [ "$_s" -le 900 ] || _s=900
   fi
+  [ -z "${2:-}" ] || [ "$_s" -le "$2" ] || _s="$2"
   [[ "$_scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _scale=1
   echo "wait-retry sleep=$_s reason=${_r:-unknown} attempt=$_RUN_WR_N" >&2
   while [ "$_t" -lt "$_s" ]; do
@@ -9952,76 +9966,84 @@ _talos_ci_record() {
   python3 -I "$SCRIPT_DIR/pipeline-next.py" ci-wait "$@"
 }
 
+# _talos_ci_cap <issue or empty>: in _CI_CAP the seconds a retry sleep may last
+# before a recorded CI wait needs a look (pipeline-next.py ci_sleep_cap), empty
+# with none.
+_talos_ci_cap() {
+  local _st _TALOS_RL_MODE=""
+  _CI_CAP=""
+  compgen -G "${TALOS_CI_DIR:-/nonexistent}/*[0-9]" > /dev/null || return 0   # no record: no read
+  if ! _st="$(_talos_collect_get "$1")"; then
+    _talos_collect_live collect "$1"
+    [ "$_RC" -eq 0 ] || return 0
+    _st="$_OUT"
+  fi
+  _CI_CAP="$(_talos_ci_record sleep-cap "$1" <<< "$_st")" || _CI_CAP=""
+}
+
 # Only a clean checkout can be handed to another issue. Never clean or reset
 # user work to make a slot available.
-_talos_ci_clean() {
-  local _s
-  _s="$(git --no-optional-locks status --porcelain --untracked-files=normal -- ':/' \
-    ':(top,exclude).talos-lane-home' ':(top,exclude).talos-lane-auto' ':(top,exclude).talos-lane-claim')" && [ -z "$_s" ]
+_talos_ci_status() {
+  git --no-optional-locks status --porcelain --untracked-files=normal -- ':/' \
+    ':(top,exclude).talos-lane-home' ':(top,exclude).talos-lane-auto' ':(top,exclude).talos-lane-claim'
 }
+_talos_ci_clean() { local _s; _s="$(_talos_ci_status)" && [ -z "$_s" ]; }
 
-# A CI wait never hands a dirty checkout to another issue (#1728). The mark names
-# the issue last worked in this checkout; it is in this worktree's own git
-# directory, so other lanes are not affected.
+# A dirty checkout belongs to the issue whose stage left it dirty (#1728). The
+# mark names that issue; it is in this worktree's own git directory, so other
+# lanes are not affected. Files from before a stage make no mark.
 _talos_ci_mark() { printf '%s/talos-ci-dirty' "$(git rev-parse --absolute-git-dir)"; }
 
-# _talos_ci_waits <issue>: 0 when it is open with a recorded CI wait on an open
-# PR, or the PRs cannot be read.
-_talos_ci_waits() {
-  local _p _prs
-  _talos_isnum "$1" || return 1
-  grep -qs "\"issue\": $1," "$TALOS_CI_DIR"/*[0-9] || return 1   # no record: no read
-  _prs="$(_run_open_prs "$1")" || return 0
-  for _p in $_prs; do
-    [ -f "$TALOS_CI_DIR/$_p" ] || continue
-    _talos_issue_closed "$1" && return 1
-    return 0
-  done
-  return 1
+# _talos_ci_free <issue>: 0 when a stage of <issue> may mark what it leaves: the
+# checkout is clean, or already marked for it.
+_talos_ci_free() {
+  local _m=""
+  _talos_ci_clean && return 0
+  IFS= read -r _m 2>/dev/null < "$(_talos_ci_mark)" || :
+  [ "$_m" = "$1" ]
 }
 
-# _talos_ci_pin: in _RUN_PIN, the issue that holds this dirty checkout: the
-# marked one while it waits on CI. With no mark nothing was worked here since the
-# checkout was clean, and any recorded wait holds it.
-_talos_ci_pin() {
-  local _TALOS_RL_MODE=""   # a rate limit is no reason to end the run here
-  local _m _n="" _f
-  _RUN_PIN=""
-  _m="$(_talos_ci_mark)"
-  if _talos_ci_clean; then rm -f "$_m"; return 0; fi
-  if [ -f "$_m" ]; then
-    IFS= read -r _n < "$_m" || :
-    ! _talos_ci_waits "$_n" || _RUN_PIN="$_n"
-    return 0
-  fi
-  for _f in "$TALOS_CI_DIR"/*[0-9]; do
-    [ -f "$_f" ] || continue
-    _n="$(sed -n 's/.*"issue": \([0-9]*\).*/\1/p' "$_f")"
-    if _talos_ci_waits "$_n"; then _RUN_PIN="$_n"; return 0; fi
-  done
-}
-
-# _talos_ci_claim <issue>: this checkout's work is <issue>'s from here on.
-# 1: another issue's CI wait holds it, and the mark stays.
-_talos_ci_claim() {
-  local _RUN_PIN=""
-  _talos_ci_pin
-  [ -z "$_RUN_PIN" ] || [ "$_RUN_PIN" = "$1" ] || return 1
+# _talos_ci_mark_stage <issue> <free 1|0>: a dispatched stage has ended. The one
+# place the mark is written.
+_talos_ci_mark_stage() {
+  if _talos_ci_clean; then rm -f "$(_talos_ci_mark)"; return 0; fi
+  [ "$2" -eq 1 ] && _talos_isnum "$1" || return 0
   printf '%s\n' "$1" > "$(_talos_ci_mark)" || _talos_stop scratch-unavailable
 }
 
-# _talos_ci_hold <issue>: 0 when the checkout is clean; else 1, with the mark set
-# for <issue> unless another issue already holds the checkout.
-_talos_ci_hold() {
-  _talos_ci_clean && return 0
-  _talos_ci_claim "$1" || :
-  return 1
+# _talos_ci_pin: every pass starts here. A clean checkout drops the mark. In
+# _RUN_PIN, for an untargeted run, the issue a dirty checkout is marked for while
+# it is open with an open PR (a failed read keeps it); else the mark goes.
+_talos_ci_pin() {
+  local _TALOS_RL_MODE=""   # a rate limit is no reason to end the run here
+  local _m _n="" _prs
+  _RUN_PIN=""
+  _m="$(_talos_ci_mark)"
+  if _talos_ci_clean; then rm -f "$_m"; return 0; fi
+  [ -z "$_issue" ] && [ -f "$_m" ] || return 0
+  IFS= read -r _n < "$_m" || :
+  if _talos_isnum "$_n"; then
+    if ! _prs="$(_run_open_prs "$_n")"; then _RUN_PIN="$_n"; return 0; fi
+    if [ -n "$_prs" ] && ! _talos_issue_closed "$_n"; then _RUN_PIN="$_n"; return 0; fi
+  fi
+  rm -f "$_m"
+}
+
+# _talos_ci_held <next's answer>: the marked issue needs a person, and no other
+# issue starts among its files. In _act, the wait that names the issue and one
+# dirty path.
+_talos_ci_held() {
+  local _on _p
+  _on="$(sed -n 's/^action=wait reason=\([a-z-]*\).*/\1/p' <<<"$1")"
+  _p="$(_talos_ci_status | sed -n '1s/^...//p')"
+  _act="action=wait reason=checkout-held issue=$_RUN_PIN on=${_on:-ask-owner} path=$_p"
 }
 
 _talos_ci_retry() {
-  local _wait="$1" _home="${_TALOS_LANE_DIR:-}"
-  # A dirty lane keeps its files and its claim; only a clean one is released.
-  [ -z "$_home" ] || _talos_ci_clean || _home=""
+  local _wait="$1" _cap="${2:-}" _home="${_TALOS_LANE_DIR:-}"
+  # A dirty lane keeps its files and its claim, and one on an unpushed branch its
+  # claim; any other is left without a PR branch and released.
+  [ -z "$_home" ] || { _talos_ci_clean && _talos_lane_detach "$_home"; } || _home=""
   if [ -n "$_home" ]; then
     _talos_lane clear
     _talos_run_pidfile clear
@@ -10032,7 +10054,7 @@ _talos_ci_retry() {
     # Still stoppable by `run --stop --now`: a record of this run's own.
     _talos_run_pidfile park
   fi
-  _talos_run_wait_retry "$_wait"
+  _talos_run_wait_retry "$_wait" "$_cap"
   _talos_run_stop_check
   if [ -n "$_home" ]; then
     # Another driver can be active here, or have retired an automatic home.
@@ -10059,8 +10081,6 @@ _talos_ci_park() {
   _talos_lane clear
   _talos_collect_drop
   _talos_run_stop_check
-  # A dirty checkout is never handed to another issue: the run waits in place.
-  _talos_ci_hold "$_n" || _talos_run_driver_wait ci-pending "$_n" "$_line"
   if [ -z "$_issue" ]; then
     # Re-enter the normal walk without carrying stage state; only a pass that
     # dispatched a stage counts toward --max-iterations.
@@ -10470,7 +10490,6 @@ _talos_run_resume() {
     [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
   fi
   if [ "$_rc" -eq 0 ]; then
-    _talos_ci_claim "$_n" || :
     _talos_run_replay
     return 0
   fi
@@ -10749,7 +10768,7 @@ _talos_run_base_absent() {
 # pass cap; an untargeted drained-queue wait first works the in-flight issues
 # (#519), and an untargeted merge is followed by the next pass (#601).
 _talos_run_loop() {
-  local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue _ciw
+  local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue
   local _fresh=1 _stopf _pm _pm_out _co _w _head _pq_s _resume="" _resume_n=""
   # run --stop (#601): only the request, no pass. run --stop --now (#1134, from
   # #1139): this checkout's run, ended at once (_talos_run_stop_now).
@@ -11051,16 +11070,17 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_run_mark_wait ""
     _iter=$((_iter + 1))
     _RUN_STAGE_RAN=0
-    # #1728: while a dirty checkout is held, an untargeted pass asks for its
-    # issue only, as `run --issue` does.
-    _RUN_PIN=""
-    [ -n "$_issue" ] || _talos_ci_pin
+    # #1728: in a checkout a stage left dirty, an untargeted pass asks for that
+    # stage's issue only, as `run --issue` does.
+    _talos_ci_pin
     [ -z "$_RUN_PIN" ] || _talos_warn checkout-held "issue=$_RUN_PIN"
     if [ -n "$_issue$_RUN_PIN" ]; then
       _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "${_issue:-$_RUN_PIN}" 2>/dev/null)"
     else
       _act="$(bash "$SCRIPT_DIR"/talos.sh next 2>/dev/null)"
     fi
+    # The marked issue's question for the owner is a wait on a person too.
+    case "$_RUN_PIN:$_act" in ?*:"action=ask-owner"*) _talos_ci_held "$_act" ;; esac
     case "$_act" in
       "action=dispatch stage="*" issue="*) : ;;
       "action=merge pr="*" issue="*) : ;;
@@ -11084,9 +11104,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         # `gate merge` branch, there is no second (swallowing) one (#519
         # review, finding 4). An empty or drained list ends the run on the
         # last wait, clean; the ready queue is never re-walked.
-        # A CI wait `next` answered is not hidden by a walked issue's (#1728).
-        _ciw=""
-        case "$_act" in "action=wait reason=ci-pending"* | "action=wait reason=ci") _ciw="$_act" ;; esac
         while [ -z "$_RUN_PIN" ] && [ -n "$_inflight_list" ]; do
           _next_issue="${_inflight_list%% *}"
           _inflight_list="${_inflight_list#* }"
@@ -11107,10 +11124,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
           esac
         done
         case "$_act" in
-          "action=wait reason=draft pr="*) : ;;
-          "action=wait reason="*) _act="${_ciw:-$_act}" ;;
-        esac
-        case "$_act" in
           "action=wait reason="*)
             # The draft-window continuation (#516): only the key-carrying shape
             # (both the producer halves emit `pr=`/`issue=` on the draft wait,
@@ -11126,7 +11139,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                 # A kept fix round goes before anything is marked ready (#1189).
                 _RUN_WR_PREV=$_RUN_WR_N; _RUN_WR_N=0
                 _RUN_BLOCKS=""
-                _talos_ci_claim "$_n" || [ -n "$_issue" ] || { _talos_lease_release "$_n"; _iter=$((_iter - 1)); continue; }
                 ! _talos_run_fix_resume "$_act" 1 || continue
                 _talos_run_draft_complete "$_pr" "$_n"
                 continue ;;
@@ -11134,19 +11146,21 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                 # A PR the last run left blocked by a review finding (#639): a
                 # run on its issue takes it to the fix round.
                 if [ -n "$_issue$_RUN_PIN" ] && _talos_run_blocked_pr "${_issue:-$_RUN_PIN}"; then _RUN_WR_N=0; _RUN_BLOCKS=""; continue; fi ;;
-              "action=wait reason=ci-pending"*)
-                [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_ci_retry "$_act" ;;
-              "action=wait reason=ci")   # no time on the line: a recorded wait is due in 60 s
-                [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_ci_retry "$_act retry_after_s=60" ;;
             esac
-            # A held issue that waits on a person has no CI wait to hold the
-            # checkout for: the mark is emptied and the queue goes on.
+            # The marked issue waits on a person: no other issue starts among
+            # its files (#1728).
             case "$_RUN_PIN:$_act" in
-              ?*:"action=wait reason=blocked"* | ?*:"action=wait reason=owner"* | ?*:"action=wait reason=human-merge"*)
-                : > "$(_talos_ci_mark)" || _talos_stop scratch-unavailable
-                _iter=$((_iter - 1)); continue ;;
+              ?*:"action=wait reason=blocked"* | ?*:"action=wait reason=owner"* | ?*:"action=wait reason=human-merge"* \
+                | ?*:"action=wait reason=theirs"* | ?*:"action=wait reason=unassigned"*) _talos_ci_held "$_act" ;;
             esac
-            if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue; fi
+            if [ "${_RUN_ON_WAIT:-}" = retry ]; then
+              # Whatever the wait, no sleep outlasts a recorded CI wait.
+              _talos_ci_cap "${_issue:-$_RUN_PIN}"
+              case "$_act" in
+                "action=wait reason=ci-pending"* | "action=wait reason=ci") _talos_ci_retry "$_act" "$_CI_CAP" ;;
+              esac
+              _talos_run_wait_retry "$_act" "$_CI_CAP"; _iter=$((_iter - 1)); continue
+            fi
             _talos_emit stop "$_act"
             _talos_end ;;
         esac ;;
@@ -11162,10 +11176,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     _RUN_BLOCKS=""   # routable, so nothing blocks it now
     _RUN_WR_PREV=$_RUN_WR_N
     _RUN_WR_N=0   # a pass that dispatches or merges resets the wait-retry backoff (#1217)
-    # #1728: nothing starts in a checkout another issue's CI wait holds, which a
-    # merge wait this `next` recorded may only now do. A named issue goes on.
-    _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_act")"
-    _talos_ci_claim "$_n" || [ -n "$_issue" ] || { _talos_lease_release "$_n"; _iter=$((_iter - 1)); continue; }
     # A fix round the rate limit ended goes before the stage `next` names for
     # its unchanged head (#1189). A developer answer is the owner's newer reply.
     case "$_RUN_ACT" in
@@ -13144,7 +13154,6 @@ _talos_run_blocked_pr() {
   if [ "$_RUN_BLOCKS" != any ]; then
     while IFS= read -r _l; do _talos_has "$_RUN_BLOCKS" "$_l" || return 1; done <<<"$_BL"
   fi
-  _talos_ci_claim "$1" || :
   _talos_run_blocked_fix "$_BL_PR" "$1" blocked 1
 }
 
@@ -13271,14 +13280,14 @@ _talos_run_ci_wait_now() {
   [ -n "$_hold" ] && [ "$_rc" -ne 2 ] || _talos_run_stop_check
   case "$_rc:$_err" in
     0:* | 1:*"pr-checks-required: failed:"*) : ;;
-    2:*)
-      [ ! -f "$_CFG_CACHE_DIR/qa-ci-pending.$_pr" ] || _gate=qa-pending
-      _talos_ci_park "$_pr" "$_n" "$_head" "$_gate" "action=wait reason=ci-pending pr=$_pr issue=$_n" ;;
     *)
+      [ ! -f "$_CFG_CACHE_DIR/qa-ci-pending.$_pr" ] || _gate=qa-pending
       # Unread or unsupported is never a verdict. A targeted run stops on it;
       # a queue run holds this PR only and goes on with the others.
-      [ -z "$_issue" ] || _talos_stop state-unavailable
-      _talos_emit warn "reason=checks-unread pr=$_pr issue=$_n"
+      if [ "$_rc" -ne 2 ]; then
+        [ -z "$_issue" ] || _talos_stop state-unavailable
+        _talos_emit warn "reason=checks-unread pr=$_pr issue=$_n"
+      fi
       _talos_ci_park "$_pr" "$_n" "$_head" "$_gate" "action=wait reason=ci-pending pr=$_pr issue=$_n" ;;
   esac
   # Under `hold` the caller checks the head itself (head-moved).
@@ -13303,7 +13312,6 @@ _talos_run_qa_ci_pending() {
   if [ -f "$_f" ]; then
     _talos_pr_head "$_pr" sha
     _talos_ci_record park "$_pr" "$_n" "$_OUT" qa-pending || _talos_stop scratch-unavailable
-    _talos_ci_hold "$_n" || :
     _talos_lease_release "$_n"
     _talos_emit stop "action=wait reason=ci-pending pr=$_pr issue=$_n"
     _talos_end
