@@ -3,6 +3,7 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(dashboard): **Choose folder…** opens the local desktop picker. Check the path and click **Add**, or type a path instead (#1746).
 - fix(run): keep a lane while its process group lives, identify skipped claims and recover interrupted automatic lane registration (#1692).
 - fix(run): every developer or docs stage that ends without a verdict saves its work to a local ref, a dead run's dirty lane is saved and reused (not while any of its processes lives), work no stage came back for is kept under `refs/talos/kept/` when its issue merges, `no-free-lane` says how to free each lane, no run starts in a checkout another run or its agent is using (`checkout-in-use`), and an unpushed docs change gets no docs approval and ends the run `docs-work-unpushed` (#1687).
 - feat(review): require head-specific coverage, group matching fixes across reviewers, and report repeat findings and cost per successful issue.

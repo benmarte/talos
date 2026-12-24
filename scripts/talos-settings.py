@@ -1931,6 +1931,25 @@ class Handler(BaseHTTPRequestHandler):
         self.body()  # read first: closing on unread bytes can reset the client
         return self.reply(status, text, headers=headers)
 
+    def choose_folder(self):
+        # A person choosing a directory is neither a hung save nor a writer.
+        # Never hold the settings lock or let two tabs stack native dialogs.
+        if self.body() != b"{}":
+            return self.reply(400, "expected an empty JSON object\n")
+        if not self.server.chooser_lock.acquire(blocking=False):
+            return self.reply(409, json.dumps({"ok": False, "errors": [
+                {"message": "A folder chooser is already open."}]}), "application/json")
+        try:
+            self.clock(False)
+            path = talos_settings_projects.choose_folder()
+            result = {"ok": True, "path": path}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            result = {"ok": False, "errors": [{"message": "Folder chooser unavailable. Enter the absolute checkout path."}]}
+        finally:
+            self.clock()
+            self.server.chooser_lock.release()
+        return self.reply(200, json.dumps(result), "application/json")
+
     def change(self, path):
         """POST /save, a change of the Projects page or a raw-JSON request."""
         raw = self.body()
@@ -2100,6 +2119,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.turn_away(403, "forbidden\n")
             if path == "/shutdown" and not raw:
                 return self.shut_down(page=True)
+            if path == "/choose-folder" and not raw:
+                return self.choose_folder()
             if (path == "/save" or path in POSTS) and not raw:
                 return self.change(path)
         if "t" in query:
@@ -2123,12 +2144,6 @@ class Handler(BaseHTTPRequestHandler):
                                                     query.get("q", [""])[0],
                                                     query.get("fleet", [""])[0] == "1")
             return self.reply(200, json.dumps(listed), "application/json")
-        if path == "/folders":
-            # GET /folders?path=<dir> (#1298): one directory's folders, inside
-            # home only. Reached from here, so it needs the cookie every other
-            # path needs; the answer is JSON whatever went wrong.
-            status, listed = talos_settings_projects.folder_listing(query.get("path", [""])[0])
-            return self.reply(status, json.dumps(listed), "application/json")
         if path.startswith("/map/"):
             return self.serve_map(path)
         page = render(self.server.scope, path, query)
@@ -2329,6 +2344,7 @@ def main():
     if not server.token:
         server.token = secrets.token_hex(32)
     server.save_lock = threading.Lock()
+    server.chooser_lock = threading.Lock()
     server.flight_lock = threading.Lock()  # guards in_flight and last_request
     server.in_flight = {}  # thread -> (when its request began, "page" or "save")
     server.timeout = 0.2

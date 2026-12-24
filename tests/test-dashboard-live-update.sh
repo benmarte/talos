@@ -450,7 +450,7 @@ function world(made, options = {}) {
     w.asked.push(url);
     if (!w.up) throw new TypeError("fetch failed");
     const body = url.startsWith("/changed") ? { stamp: w.stamp }
-      : url.startsWith("/folders") ? { ok: true, path: "/home", parent: null, folders: [] } : null;
+      : url === "/choose-folder" ? w.choice : null;
     return { ok: w.status === 200, status: w.status, json: async () => body, text: async () => w.html() };
   };
   Object.assign(w, load(w.html(), { fetch: w.fetch, clock: w.clock, ...options }));
@@ -504,9 +504,8 @@ test("AC3 scroll, chart choice, theme and opened details survive an update, and 
     chart: `<nav><a href="#range-7d">7D</a></nav><div class="mc-range standing" id="range-14d"><p>${v}</p></div>`
       + `<div class="mc-range" id="range-7d"><p>${v}</p></div>`,
     list: `<ul class="drop"><li>${v}</li></ul>`,
-    add: `<form id="add"><input name="path"><button type="button" id="browse-btn" aria-expanded="false">Browse</button></form>`
-      + `<div id="browse" hidden><button id="browse-up">Up</button><code id="browse-path"></code>`
-      + `<ul id="folder-list"></ul><p id="browse-note"></p></div><p>${v}</p>`,
+    add: `<form id="add"><input name="path"><button type="button" id="browse-btn">Choose folder</button>`
+      + `<p class="error"></p></form><p>${v}</p>`,
     switcher: `<input id="pick-search" value=""><p id="pick-title"></p><ul id="pick-list"></ul>`,
     notes: `<details><summary>more</summary><p>same</p></details>`,
   });
@@ -527,9 +526,19 @@ test("AC3 scroll, chart choice, theme and opened details survive an update, and 
   check(q(".drop").scrollTop === 40, "a list scrolled back");
   check(w.document.documentElement.getAttribute("data-theme") === "dark", "the theme changed");
   check(q("#part-notes details").open, "an opened details closed");
+  w.choice = { ok: true, path: "/second/François repo" };
   fire(w.document, "click", q("#browse-btn"));
   await w.clock.advance(100);
-  check(!q("#browse").hidden && w.asked.some((u) => u.startsWith("/folders")), "a button in a replaced part does nothing");
+  check(q("#add input").value === w.choice.path, "selected checkout did not reach the refreshed form");
+  w.choice = { ok: true, path: null };
+  fire(w.document, "click", q("#browse-btn"));
+  await w.clock.advance(100);
+  check(q("#add input").value === "/second/François repo", "cancel cleared the selection");
+  w.choice = { ok: false, errors: [{ message: "Enter a path" }] };
+  fire(w.document, "click", q("#browse-btn"));
+  await w.clock.advance(100);
+  check(q("#add .error").textContent === "Enter a path" && !q("#browse-btn").disabled, "picker error blocked retry");
+  check(!w.asked.includes("/add"), "choosing a folder registered a project without confirmation");
 });
 
 test("AC4 an unchanged part is not touched and running times count up", async () => {

@@ -8,8 +8,7 @@ it to /save. A project page's edit lands where the header's "Saves to" picker
 points: the repo file, the user file's projects.<slug> section or the user
 file's top level. It opens a Stages cell's editor on a click, and drives the
 project picker's search and the fleet view's add, remove and link (#1148), and
-fills the add card's folder browser, which lists the dashboard's own
-`/folders` answers one directory at a time (#1298).
+asks the local desktop to choose a checkout path (#1746).
 Config text only ever reaches the page through textContent and field values.
 """
 
@@ -519,59 +518,27 @@ function projectActions() {
     if (event.target.id !== "add") return;
     event.preventDefault();
     const form = event.target;
-    const path = $("input", form).value.trim();
+    const path = $("input", form).value;
     if (await send("/add", { path }, $(".error", form))) location.assign("/");
   });
-  // Browse… (#1298): the dashboard lists its own user's folders, so a checkout
-  // is picked rather than typed. The typed path stays exactly as it was.
-  let browsePath = "";  // the directory the panel shows, "" while it shows none
-  let browseUp = null;  // its parent, while that is still inside home
-  async function browseTo(path) {
-    let listed;
-    try {
-      const reply = await fetch("/folders" + (path ? "?path=" + encodeURIComponent(path) : ""));
-      listed = await reply.json();
-    } catch (error) {
-      listed = { ok: false, error: "no answer from the dashboard" };
-    }
-    if (!listed.ok) {  // stay where we are: a refused path must not empty the panel
-      $("#browse-note").textContent = listed.error || "that folder cannot be listed";
-      return;
-    }
-    browsePath = listed.path;
-    browseUp = listed.parent;
-    $("#browse-note").textContent = "";
-    $("#browse-path").textContent = listed.path;
-    $("#browse-up").disabled = listed.parent === null;
-    $("#folder-list").replaceChildren(...listed.folders.map((one) => {
-      const row = element("li", "", "folder");
-      row.append(element("code", one.name));
-      if (one.git || one.talos) {
-        row.append(element("span", [one.git && "git", one.talos && "talos"].filter(Boolean).join(" "), "tags"));
-      }
-      for (const [label, key] of [["Open", "enter"], ["Add", "add"]]) {
-        const button = element("button", label, "btn mini");
-        button.type = "button";
-        button.dataset[key] = one.path;
-        row.append(button);
-      }
-      return row;
-    }));
-  }
   document.addEventListener("click", async (event) => {
-    const { forget, link, add, enter } = event.target.dataset;
+    const { forget, link, add } = event.target.dataset;
     if (event.target.id === "browse-btn") {
-      const listing = $("#browse");
-      listing.hidden = !listing.hidden;
-      event.target.setAttribute("aria-expanded", String(!listing.hidden));
-      // A replaced panel is empty again: list the folder it showed.
-      if (!listing.hidden && (!browsePath || !$("#folder-list").children.length)) browseTo(browsePath);
-    } else if (event.target.id === "browse-up") {
-      if (browseUp) browseTo(browseUp);
-    } else if (add !== undefined) {  // a suggestion or a browsed folder, registered as typed paths are
+      const button = event.target;
+      const field = $("#add input");
+      const before = field.value;
+      const error = $("#add .error");
+      error.textContent = "";
+      field.focus();
+      button.disabled = true;
+      try {
+        const result = await send("/choose-folder", {}, error);
+        if (result && result.path && field.value === before) field.value = result.path;
+      } finally {
+        button.disabled = false;
+      }
+    } else if (add !== undefined) {
       if (await send("/add", { path: add }, $("#add .error"))) location.assign("/");
-    } else if (enter !== undefined) {
-      browseTo(enter);
     } else if (forget !== undefined) {
       if (await send("/forget", { slug: forget }, $("#status"))) location.reload();
     } else if (link !== undefined) {

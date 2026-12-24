@@ -1308,13 +1308,10 @@ class Deck:
     def add_project_html(self):
         import talos_settings_projects as projects
         global_path = os.path.join(self.home, "talos.pipeline.json")
-        return self.part("add-project", '<h2>Add a project</h2><p class="mc-sub">A folder holding .git. '
-                         '<code>talos.sh map</code> runs there, offline.</p><form id="add" class="mc-add">'
-                         '<div class="addrow"><input name="path" placeholder="/absolute/path/to/a/checkout" '
-                         'aria-label="Checkout path"><button type="button" class="btn" id="browse-btn" '
-                         'aria-expanded="false" aria-controls="browse">Browse…</button>'
-                         '<button class="btn primary">Add</button></div>%s%s<p class="error" role="alert"></p></form>'
-                         % (projects.suggestions_html(global_path), projects.browser_html()), cls="mc-panel wide")
+        return self.part("add-project", '<h2>Add a project</h2><p class="mc-sub">Choose a Git checkout '
+                         'or enter its absolute path. Add runs <code>talos.sh map</code> offline.</p>'
+                         '<form id="add" class="mc-add">%s<p class="error" role="alert"></p>%s</form>'
+                         % (projects.add_row(), projects.suggestions_html(global_path)), cls="mc-panel wide")
 
     def config_files_html(self):
         import talos_settings_projects as projects
@@ -1908,7 +1905,7 @@ MC_CSS = (
     # Add a project, and the config files no project names
     "#add.mc-add{margin:14px 0 0;padding:0}#add.mc-add .addrow{display:flex;flex-wrap:wrap;gap:8px}#add.mc-add input{flex:1 1 280px;max-width:none;padding:0 14px;background:var(--panel-2)}"
     ".mc-add #suggest h3{font:500 0.75rem var(--mono);text-transform:uppercase;color:var(--faint)}"
-    ".mc-add #suggestions li,.mc-add #folder-list li{border-color:var(--line)}"
+    ".mc-add #suggestions li{border-color:var(--line)}"
     ".mc-part #unlinked{margin:0;padding:0;border:0;background:none}.mc-part #unlinked h2{font:600 1.25rem/1.3 var(--disp)}.mc-part #unlinked small{display:block;margin:4px 0 14px;font-size:0.8125rem}"
     ".mc-part #unlinked ul{display:grid;gap:8px}.mc-part #unlinked li{padding:12px;border-radius:12px;background:var(--panel-2);border:1px solid var(--line)}.mc-part #unlinked li code{font-size:0.8125rem}"
     ".mc-part #unlinked summary{display:inline-flex;align-items:center;cursor:pointer;color:var(--accent);font-size:0.875rem}.mc-part #unlinked .menu{margin:0}"

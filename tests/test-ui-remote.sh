@@ -126,7 +126,7 @@ MAP="$(cat "$SANDBOX/body")"
 for _path in /folders /project/acme%2Fwidget /global /json /picker /agent/developer /shutdown; do
   assert_eq "404" "$(remote "$GOOD" "$_path")" "AC3 GET $_path on the remote socket is 404"
 done
-for _path in /save /profile /add /shutdown; do
+for _path in /save /profile /add /choose-folder /shutdown; do
   assert_eq "404" "$(remote "$GOOD" "$_path" --data-binary '{}')" "AC3 POST $_path on the remote socket is 404"
 done
 for _page in "$FLEET" "$MAP"; do
