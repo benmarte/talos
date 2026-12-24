@@ -369,6 +369,36 @@ comments "owner1:$SANDBOX/ap.a" "owner1:$SANDBOX/rs.x"
 render adversarial --issue 468 --pr 77
 is_delta "AC35 a header with other trailing text is not taken" "$SHA_A"
 
+# The gate's reader, the real `check-approval-sha --verdict-list` over the gh stub,
+# takes a re-stamp's findings comment as its role's verdict on that head.
+verdicts() {
+  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trusted_authors": ["owner1"]}}' > "$SANDBOX/reader.json"
+  (cd "$REPO" && PIPELINE_CONFIG="$SANDBOX/reader.json" STUB_PR_HEAD_SHA="$HEAD_SHA" STUB_PR_LABELS_JSON='[]' \
+    STUB_PR_COMMENTS_JSON="$(python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["comments"]))' < "$STUB_DIR/read-comments.77")" \
+    bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" check-approval-sha 77 --verdict-list 2>"$ERR")
+}
+gate() {  # the fix round for reviewer's findings, over that list
+  verdicts > "$STUB_DIR/check-approval-sha.77"
+  (cd "$REPO" && bash "$RUN" gate fix-round 468 reviewer --pr 77 </dev/null 2>"$ERR")
+}
+fixture
+printf '{"vcs": {"provider": "github"}, "roles": {"reviewer": true, "security": true}, "comments": {"enabled": true, "header": "**Agent:** {role} (talos)"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' > "$SANDBOX/talos.pipeline.json"
+printf '{"number": 77, "labels": [{"name": "pipeline:blocked"}], "state": "open"}' > "$STUB_DIR/view-pr.77"
+for role in reviewer security; do
+  approval_body "$SANDBOX/ap.$role" "$role" "$SHA_A"
+  findings_body "$SANDBOX/f.$role" "$role" "$HEAD_SHA"
+  sed '1s/$/ — re-stamp/' "$SANDBOX/f.$role" > "$SANDBOX/rs.$role"
+done
+comments "owner1:$SANDBOX/ap.reviewer" "owner1:$SANDBOX/ap.security" "owner1:$SANDBOX/rs.reviewer" "owner1:$SANDBOX/rs.security"
+assert_contains "$(verdicts)" "verdict role=security kind=reviewed sha=$HEAD_SHA" "AC35 a re-stamp's findings comment is listed as reviewed on the head"
+GATE="$(gate)"
+assert_not_contains "$GATE" 'review-first' "AC35 two re-stamps with findings on one head: no second review"
+assert_not_contains "$GATE" 'review-check-failed' 'AC35 the gate read the list'
+sed '1s/$/ — re-stamp notes/' "$SANDBOX/f.security" > "$SANDBOX/rs.x"
+comments "owner1:$SANDBOX/ap.security" "owner1:$SANDBOX/rs.x"
+assert_contains "$(verdicts)" "verdict role=security kind=approval sha=$SHA_A" 'AC35 a findings header with other trailing text is not listed'
+assert_contains "$(gate)" 'verdict=review-first' 'AC35 and the gate still sends that review first'
+
 # A re-stamp's scope is the driver's call, from the same evidence.
 fixture
 approval_body "$SANDBOX/ap.a" reviewer "$SHA_A"

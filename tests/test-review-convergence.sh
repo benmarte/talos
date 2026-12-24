@@ -137,7 +137,8 @@ done
 # A blocking verdict whose findings cannot be read is never silently skipped.
 for bad in 'app.py:10 the timer fires twice [cause=timer-expiry; fix=cancel; test=reload-once]' \
            '- [Important] app.py — the timer fires twice' \
-           '- [Important] app.py — see b.py:10 — the timer fires twice'; do
+           '- [Important] app.py — see b.py:10 — the timer fires twice' \
+           '- [Important] a.sh:10, b.sh:20 — the timer fires twice'; do
   structured reviewer CHANGES "$bad"
   assert_eq 1 "$?" "AC33 a structured finding that does not parse is refused: ${bad%% *}"
   assert_contains "$(cat "$SANDBOX/validate.err")" "$SHAPE" 'AC33 the refusal states the finding line'
