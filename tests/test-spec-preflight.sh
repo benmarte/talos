@@ -33,6 +33,8 @@ elif verb == 'mark-needs-owner':
     label('pr', ['pipeline:needs-owner'], [])
     if os.path.exists('replied'):
         os.remove('replied')
+    asked = {'author': {'login': 'tester'}, 'body': open(args[-1]).read() + '\n<!-- talos:needs-owner -->'}
+    json.dump({'comments': [asked, {'author': {'login': 'tester'}, 'body': 'corrected'}]}, open('comments', 'w'))
 elif verb == 'pr-state':
     print('\n'.join(['open'] + names(pr)))
 elif verb == 'list-needs-owner' and pr and 'pipeline:needs-owner' in names(pr):
@@ -176,6 +178,7 @@ issue pipeline:ready "$bad"; issue pipeline:ready "$good" '' 10
 again
 assert_eq 1 "$(parks)" 'AC53 an untargeted run parks the offender once'
 assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and then runs the sibling'
+issue pipeline:ready "$good" '' 10 # the stub developer opens no PR, which blocks #10
 again
 assert_eq 0 "$(parks)" 'AC53 a second run does not park it again'
 assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and still runs the sibling'
@@ -193,6 +196,7 @@ assert_eq 0 "$(grep -c '^record-attempt 9 developer' log)" 'AC52 and the PR is n
 issue pipeline:review,pipeline:blocked,pipeline:spec-unusable "$good"; touch replied; rm -f .git/talos-lease.ledger prompts; : > log
 out=$(bash gs/talos.sh run --issue 9 --max-iterations 1 2>err)
 assert_contains "$(cat log)" 'record-attempt 9 developer' 'AC52 a new reply and a corrected spec start the developer round'
+assert_contains "$(cat prompts 2>/dev/null)" 'spec was corrected' 'AC53 and the round is told to read the corrected spec'
 rm live replied pr 10; cp config.stubbed "$PIPELINE_CONFIG"; cp status.stubbed gs/pipeline-status-file.sh
 # A review finding on a PR whose mapping broke: repair, then the same fix round.
 cfg true true; state '{"n":12,"issue":9,"stage":"blocked","head":"abc","owner":false}'

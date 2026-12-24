@@ -116,6 +116,7 @@ import time
 import unicodedata
 
 BLOCKED_LABEL = 'pipeline:blocked'
+SPEC_PARK_LABEL = 'pipeline:spec-unusable'  # beside BLOCKED_LABEL: holds no other issue (#1726)
 READY_LABEL = 'pipeline:ready'
 DEV_LABEL = 'pipeline:dev'
 CONFIRMED_LABEL = 'pipeline:confirmed'
@@ -1155,6 +1156,9 @@ def collect():
              'blocked': blocked, 'queued': queued, 'held': held,
              'inflight': inflight, 'owners': owners, 'capped': capped,
              'priority': priority}
+    spec_parked = sorted(n for n in issues if {BLOCKED_LABEL, SPEC_PARK_LABEL} <= issues[n])
+    if spec_parked:
+        state['spec_parked'] = spec_parked
     if scope is not None:
         # Only the named issue's own PR was looked up: a reader that wants every
         # PR's stage must not take this state for the whole (#1038).
@@ -1607,11 +1611,13 @@ class Router:
         self.busy_files = None
         # Anything waiting on a person names the answer when there is nothing to
         # start (`needs_person`). It holds the ready queue (`owner_wait`) only
-        # when it is on no PR of the state and on no such PR's issue (#1166).
+        # when it is on no PR of the state and on no such PR's issue (#1166),
+        # and a spec park (#1726) never does.
         self.needs_person = bool(self.blocked or owners or any(p.get('owner') or p.get('stage') == 'blocked' for p in self.prs))
         numbers = set(p.get('n') for p in self.prs)
         self.pr_issues = set(p.get('issue') for p in self.prs)
-        self.owner_wait = any(n not in (numbers if kind == 'PR' else self.pr_issues) for kind, n in (data.get('blocked') or [])) \
+        no_hold = self.pr_issues | set(data.get('spec_parked') or [])
+        self.owner_wait = any(n not in (numbers if kind == 'PR' else no_hold) for kind, n in (data.get('blocked') or [])) \
             or any(n not in numbers | self.pr_issues for n in self.by_owner)
         # The issues of parked PRs: the walk starts nothing on them.
         self.parked_issues = set(p.get('issue') for p in self.prs if p.get('owner') or p.get('stage') in PARKED_STAGES)
