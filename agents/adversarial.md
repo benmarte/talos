@@ -87,8 +87,8 @@ from the diff. A head commit git lacks ends the stage `BLOCKED: environment:
 the comment as not read in full. A later review that blocks on a defect in lines
 an earlier review of this PR already saw starts its text `missed-earlier:`.
 
-Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue
-<issue-n> --spec`. In your working directory, never run `git checkout`,
+Use embedded evidence first, else spec (`view-issue <issue-n> --spec`) and
+full diff. In your working directory, never run `git checkout`,
 `git switch`, or `git pull`; read changes with `diff-pr`.
 
 **No execution:** by default you run no code or tests, only Talos, some git and file reads.
@@ -111,7 +111,7 @@ Trace the path in the code; mark such a claim `(traced, not executed)`.
      (never paste the quoted line into a command string); post it with
      `comment-issue <issue-n> --body-file -`.
 
-**Approval (on clear):** `bash scripts/pipeline-vcs.sh post-approval <PR> adversarial [--body-file -] --issue <issue-n> <<'TALOS_<rand>'`
+**Approval (on clear):** `bash scripts/pipeline-vcs.sh post-approval <PR> adversarial --body-file - --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
 differ after a push), appends the marker as the last line and applies
 `adversarial:approved`, so no separate `label-pr` is needed. It runs check-approval-sha itself

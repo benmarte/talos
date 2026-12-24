@@ -81,16 +81,37 @@ def validate(role, allowed, path, output, header):
     evidence = result['evidence']
     if not isinstance(evidence, list) or not 1 <= len(evidence) <= 128:
         raise ValueError('evidence')
-    details = '\n'.join(map(text, evidence))
+    lines = list(map(text, evidence))
+    details = '\n'.join(lines)
+    blocker, finding_lines = evidence[0], lines
+    if role in ('reviewer', 'security', 'adversarial'):
+        sys.path.insert(0, str(HERE))
+        sys.dont_write_bytecode = True
+        from talos_review import coverage, findings as read_findings, EVIDENCE, FINDING, FORMAT
+        # Evidence lines name no finding; QA's evidence is never filtered.
+        finding_lines = [line for line in lines if not line.startswith(EVIDENCE)]
+        blocker = (finding_lines or lines)[0]
+        # The stage's own role profile may not state these lines: say them here.
+        if verdict in ('APPROVED', 'CLEAR', 'RESTAMP_PASS') and not coverage(details, result['head']):
+            print('talos: approval evidence needs exactly one string:\n' + FORMAT.format(result['head']),
+                  file=sys.stderr)
+            raise ValueError('missing review coverage')
+        if verdict in ('CHANGES', 'FINDINGS'):
+            found, unread = read_findings(details.splitlines())
+            if unread or not found:
+                print('talos: each finding needs one evidence string:\n' + FINDING, file=sys.stderr)
+                raise ValueError('unreadable findings')
     body = f'{verdict}: {summary}\n{details}\n'
     if verdict in ('CHANGES', 'FINDINGS'):
         if not header:
             raise ValueError('missing author header')
-        body = (f'{header}\n\n**Blocked** — {summary}\n\n{details}\n\nBlocked by: {evidence[0]}\n\n'
+        body = (f'{header}\n\n**Blocked** — {summary}\n\n{details}\n\nBlocked by: {blocker}\n\n'
                 f'<!-- talos:reviewed sha={result["head"]} -->\n')
     # A repeated finding after a new commit means another identical round is
     # unlikely to help. Different specs, policy, environment or roles reset it.
-    fingerprint = digest((os.environ['TALOS_RESULT_CONTEXT'] + '\n' + verdict + '\n' + details).encode())
+    # Lines that name a head differ every round, so they are no part of it.
+    findings = '\n'.join(finding_lines)
+    fingerprint = digest((os.environ['TALOS_RESULT_CONTEXT'] + '\n' + verdict + '\n' + findings).encode())
     data = body.encode()
     Path(output).write_bytes(data)
     print(verdict, digest(data), fingerprint)

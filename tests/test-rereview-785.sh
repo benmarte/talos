@@ -82,6 +82,10 @@ g checkout -q pr
 printf 'a1\na2\nfix-needle\n' > "$REPO/a.txt"; g commit -q -am fix
 g merge -q --no-ff -m "merge base" basebr
 HEAD_SHA="$(g rev-parse HEAD)"
+# A checkout always has origin/<base>, at first what the PR merged.
+base_at() { g update-ref refs/remotes/origin/main "$1"; }
+BASE_MERGED="$(g rev-parse basebr)"
+base_at "$BASE_MERGED"
 SHA_MISSING="1234567890123456789012345678901234567890"
 DELTA_WANT="$SANDBOX/delta.want"
 g --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color "$SHA_A..$HEAD_SHA" -- a.txt b.txt > "$DELTA_WANT"
@@ -119,12 +123,14 @@ fixture() {
   printf 'owner1\n' > "$STUB_DIR/current-user"
   printf '{"comments": []}' > "$STUB_DIR/read-comments.77"
 }
+export TALOS_REVIEW_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+receipt() { printf 'Policy %s\nCoverage %s | behavior=a:1 saves | callers=b:2 retries | boundary=c:3 bytes | edges=d:4 reload\n' "$TALOS_REVIEW_KEY" "$1"; }
 # findings_body FILE ROLE SHA / approval_body FILE ROLE SHA: a stage's comments.
 findings_body() {
-  printf '**Agent:** %s (talos)\n\n**Review:** CHANGES — 1 finding\n\n- [Important] a.txt:2 — %s-prev-finding-needle\n\n<!-- talos:reviewed sha=%s -->\n' "$2" "$2" "$3" > "$1"
+  printf '**Agent:** %s (talos)\n\n**Review:** CHANGES — 1 finding\n\n- [Important] a.txt:2 — %s-prev-finding-needle\n%s\n<!-- talos:reviewed sha=%s -->\n' "$2" "$2" "$(receipt "$3")" "$3" > "$1"
 }
 approval_body() {
-  printf '**Agent:** %s (talos)\n\n%s-approval-body-needle\n\n<!-- talos:approval sha=%s role=%s -->\n' "$2" "$2" "$3" "$2" > "$1"
+  printf '**Agent:** %s (talos)\n\n%s-approval-body-needle\n%s\n<!-- talos:approval sha=%s role=%s -->\n' "$2" "$2" "$(receipt "$3")" "$3" "$2" > "$1"
 }
 # comments LOGIN:BODYFILE...: read-comments 77, oldest first.
 comments() {
@@ -204,8 +210,13 @@ assert_contains "$(cat "$PF")" "reviewer-prev-finding-needle" "AC2: the previous
 section DIFF "$PF" > "$GOT"
 same_bytes "$DELTA_WANT" "$GOT" "AC2: the DIFF section is A..head restricted to the PR files, byte for byte"
 assert_contains "$(journal)" "vcs read-comments 77" "AC2: the marker is read through read-comments"
-assert_contains "$(journal)" "vcs pr-files 77" "AC2: the PR files are read through pr-files"
+assert_not_contains "$(journal)" "pr-files" "AC2: the delta's paths come from local git, not the provider's list"
 assert_contains "$(journal)" "vcs pr-head 77" "AC2: the head is read through pr-head"
+
+TALOS_REVIEW_KEY=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb render_rr reviewer
+is_full 'AC35 changed spec or policy invalidates reuse' evidence-changed
+TALOS_REVIEW_KEY='' render_rr reviewer
+is_full 'AC35 missing identity invalidates reuse' evidence-changed
 
 # ── AC3: the newest reviewer comment is an approval ───────────────────────────
 fixture
@@ -223,6 +234,7 @@ approval_body "$SANDBOX/ap.new" reviewer "$BASE_SHA"
 comments "owner1:$SANDBOX/f.old" "owner1:$SANDBOX/ap.new"
 render_rr reviewer
 is_delta "AC4 approval after findings" "$BASE_SHA"
+assert_contains "$(section PREVIOUS "$PF")" "reviewer-prev-finding-needle" "AC35 an approval alone does not silently settle an older finding"
 approval_body "$SANDBOX/ap.old" reviewer "$BASE_SHA"
 findings_body "$SANDBOX/f.new" reviewer "$SHA_A"
 comments "owner1:$SANDBOX/ap.old" "owner1:$SANDBOX/f.new"
@@ -236,9 +248,6 @@ comments "owner1:$SANDBOX/f.a"
 render_rr reviewer
 assert_contains "$(section DIFF "$PF")" "fix-needle" "AC5: a file the PR changes shows its new lines"
 assert_not_contains "$(cat "$PF")" "o2-base-needle" "AC5: the base merge's file adds nothing to the delta"
-printf 'a.txt\nb.txt\nother.txt\n' > "$STUB_DIR/pr-files.77"
-render_rr reviewer
-assert_contains "$(section DIFF "$PF")" "o2-base-needle" "AC5: the same file, once the PR changes it, is in the delta"
 
 # ── AC6: the whole-diff fallback, one reason line each ────────────────────────
 fixture
@@ -275,6 +284,7 @@ for role in reviewer security adversarial; do
   assert_eq "0 commit" "$RC $(g cat-file -t "$new" 2>/dev/null)" "AC3 $role: the PR head is fetched before the review"
 done
 g remote remove origin
+base_at "$BASE_MERGED"
 fixture
 findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "mallory:$SANDBOX/f.a"
@@ -288,7 +298,187 @@ render_rr reviewer
 assert_eq "1:stop reason=head-unresolved" "$RC:$(cat "$OUT")" "AC6 an unreadable dispatch head stops instead of judging an unpinned whole diff"
 assert_not_contains "$(journal)" "diff-pr" "AC6 an unpinned dispatch never requests the change"
 
-# ── AC7: security never takes the reviewer's sha ──────────────────────────────
+# ── #1722 AC35: a moved base is no change unless it touched a PR file ──────────
+fixture
+findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
+comments "owner1:$SANDBOX/f.a"
+base_at "$(g rev-parse basebr)"
+render_rr reviewer
+is_delta "AC35 an unrelated merge into the base" "$SHA_A"
+g checkout -q -B touching basebr
+printf 'base-a\n' > "$REPO/a.txt"; g commit -q -am base-touches-a
+base_at "$(g rev-parse HEAD)"
+g checkout -q pr
+render_rr reviewer
+assert_eq "1" "$(count_line "$PF" "Re-review: full diff (base-changed)")" 'AC35 the base changed a PR file: full review'
+# A rename: the provider lists only the new name, the base changed the old one.
+g checkout -q -B renamed "$BASE_SHA"
+g mv b.txt c.txt; g commit -q -m rename
+SHA_R="$(g rev-parse HEAD)"
+printf 'more\n' >> "$REPO/c.txt"; g commit -q -am rename-fix
+HEAD_R="$(g rev-parse HEAD)"
+g checkout -q -B renbase "$BASE_SHA"
+printf 'b1\nbase-edit\n' > "$REPO/b.txt"; g commit -q -am base-edits-old-name
+base_at "$(g rev-parse HEAD)"
+g checkout -q pr
+fixture
+findings_body "$SANDBOX/f.r" reviewer "$SHA_R"
+comments "owner1:$SANDBOX/f.r"
+printf '%s' "$HEAD_R" > "$STUB_DIR/pr-head.77"
+printf 'c.txt\n' > "$STUB_DIR/pr-files.77"
+render_rr reviewer
+assert_eq "1" "$(count_line "$PF" "Re-review: full diff (base-changed)")" 'AC35 the base changed the old name of a renamed PR file: full review'
+fixture
+findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
+comments "owner1:$SANDBOX/f.a"
+g update-ref -d refs/remotes/origin/main
+render_rr reviewer
+assert_eq "1" "$(count_line "$PF" "Re-review: full diff (base-unresolved)")" 'AC35 an unknown base is a full review'
+base_at "$BASE_MERGED"
+
+# Evidence that is not used still leads to the previous findings: the driver puts
+# them in the prompt, so the stage runs nothing to read them.
+previous_of() { section PREVIOUS "$PF" | grep -c 'prev-finding-needle\|approval-body-needle'; }
+fixture
+findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
+comments "mallory:$SANDBOX/f.a"
+printf '{"vcs": {"provider": "github"}, "markers": {"verify_authors": false}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' > "$SANDBOX/talos.pipeline.json"
+render_rr reviewer
+is_full 'AC35 unverified authors' unverified-authors
+assert_eq 1 "$(previous_of)" 'AC35 unverified authors: the previous findings are in the prompt'
+fixture
+findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
+approval_body "$SANDBOX/ap.a" reviewer "$SHA_A"
+comments "owner1:$SANDBOX/f.a" "owner1:$SANDBOX/ap.a"
+render_rr reviewer
+is_full 'AC35 two different markers at one sha' ambiguous-evidence
+assert_eq 2 "$(previous_of)" 'AC35 ambiguous evidence: every previous comment is in the prompt'
+
+# A re-stamp posts its findings under the header plus ` — re-stamp`: the next
+# review has them as the previous findings. No other trailing text counts.
+SHA_B="$(g rev-parse "$HEAD_SHA^1")"
+fixture
+approval_body "$SANDBOX/ap.a" adversarial "$SHA_A"
+findings_body "$SANDBOX/f.b" adversarial "$SHA_B"
+sed '1s/$/ — re-stamp/' "$SANDBOX/f.b" > "$SANDBOX/rs.b"
+comments "owner1:$SANDBOX/ap.a" "owner1:$SANDBOX/rs.b"
+render adversarial --issue 468 --pr 77
+is_delta "AC35 findings a re-stamp posted" "$SHA_B"
+assert_eq 1 "$(section PREVIOUS "$PF" | grep -c 'adversarial-prev-finding-needle')" "AC35 a re-stamp's findings are the previous findings"
+sed '1s/$/ — re-stamp notes/' "$SANDBOX/f.b" > "$SANDBOX/rs.x"
+comments "owner1:$SANDBOX/ap.a" "owner1:$SANDBOX/rs.x"
+render adversarial --issue 468 --pr 77
+is_delta "AC35 a header with other trailing text is not taken" "$SHA_A"
+
+# The gate's reader, the real `check-approval-sha --verdict-list` over the gh stub,
+# takes a re-stamp's findings comment as its role's verdict on that head.
+verdicts() {
+  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trusted_authors": ["owner1"]}}' > "$SANDBOX/reader.json"
+  (cd "$REPO" && PIPELINE_CONFIG="$SANDBOX/reader.json" STUB_PR_HEAD_SHA="$HEAD_SHA" STUB_PR_LABELS_JSON='[]' \
+    STUB_PR_COMMENTS_JSON="$(python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["comments"]))' < "$STUB_DIR/read-comments.77")" \
+    bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" check-approval-sha 77 --verdict-list 2>"$ERR")
+}
+gate() {  # the fix round for reviewer's findings, over that list
+  verdicts > "$STUB_DIR/check-approval-sha.77"
+  (cd "$REPO" && bash "$RUN" gate fix-round 468 reviewer --pr 77 </dev/null 2>"$ERR")
+}
+fixture
+printf '{"vcs": {"provider": "github"}, "roles": {"reviewer": true, "security": true}, "comments": {"enabled": true, "header": "**Agent:** {role} (talos)"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' > "$SANDBOX/talos.pipeline.json"
+printf '{"number": 77, "labels": [{"name": "pipeline:blocked"}], "state": "open"}' > "$STUB_DIR/view-pr.77"
+for role in reviewer security; do
+  approval_body "$SANDBOX/ap.$role" "$role" "$SHA_A"
+  findings_body "$SANDBOX/f.$role" "$role" "$HEAD_SHA"
+  sed '1s/$/ — re-stamp/' "$SANDBOX/f.$role" > "$SANDBOX/rs.$role"
+done
+comments "owner1:$SANDBOX/ap.reviewer" "owner1:$SANDBOX/ap.security" "owner1:$SANDBOX/rs.reviewer" "owner1:$SANDBOX/rs.security"
+assert_contains "$(verdicts)" "verdict role=security kind=reviewed sha=$HEAD_SHA" "AC35 a re-stamp's findings comment is listed as reviewed on the head"
+GATE="$(gate)"
+assert_not_contains "$GATE" 'review-first' "AC35 two re-stamps with findings on one head: no second review"
+assert_not_contains "$GATE" 'review-check-failed' 'AC35 the gate read the list'
+sed '1s/$/ — re-stamp notes/' "$SANDBOX/f.security" > "$SANDBOX/rs.x"
+comments "owner1:$SANDBOX/ap.security" "owner1:$SANDBOX/rs.x"
+assert_contains "$(verdicts)" "verdict role=security kind=approval sha=$SHA_A" 'AC35 a findings header with other trailing text is not listed'
+assert_contains "$(gate)" 'verdict=review-first' 'AC35 and the gate still sends that review first'
+
+# With every approval current, the reader writes nothing on stderr in any mode (#1722).
+approval_body "$SANDBOX/cur.security" security "$HEAD_SHA"
+comments "owner1:$SANDBOX/cur.security"
+for mode in '' --stale-list --verdict-list; do
+  (cd "$REPO" && PIPELINE_CONFIG="$SANDBOX/reader.json" STUB_PR_HEAD_SHA="$HEAD_SHA" \
+    STUB_PR_LABELS_JSON='[{"name": "security:approved"}]' \
+    STUB_PR_COMMENTS_JSON="$(python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["comments"]))' < "$STUB_DIR/read-comments.77")" \
+    bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" check-approval-sha 77 ${mode:+"$mode"} >"$OUT" 2>"$ERR")
+  assert_eq "0:" "$?:$(cat "$ERR")" "AC35 check-approval-sha ${mode:-plain}: current approvals, nothing on stderr"
+done
+
+# A re-stamp's scope is the driver's call, from the same evidence.
+fixture
+approval_body "$SANDBOX/ap.a" reviewer "$SHA_A"
+comments "owner1:$SANDBOX/ap.a"
+printf 'approved %s, head %s\n' "$SHA_A" "$HEAD_SHA" > "$SANDBOX/restamp.in"
+restamp() { render reviewer --issue 468 --pr 77 --shape restamp --restamp-file "$SANDBOX/restamp.in"; }
+restamp
+assert_contains "$(cat "$PF")" 'Review only the delta since your prior approval.' 'AC35 a re-stamp with matching evidence is a delta'
+TALOS_REVIEW_KEY=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb restamp
+assert_contains "$(cat "$PF")" 'Review the full diff and spec, not only the delta (evidence-changed)' 'AC35 a re-stamp after a changed spec or policy is a full review'
+assert_not_contains "$(cat "$PF")" 'Review only the delta since your prior approval.' 'AC35 the full re-stamp does not also ask for a delta'
+assert_contains "$(cat "$PF")" "Coverage $HEAD_SHA | behavior=file:line result | callers=" 'AC32 the prompt states the Coverage format'
+
+# Older reviews can still have outstanding findings, but never supply the
+# receipt used for the latest head. Only a trusted matching resolution retires one.
+findings_body "$SANDBOX/f.old" reviewer "$BASE_SHA"
+sed 's/needle$/needle [cause=timer; fix=cancel; test=reload]/' "$SANDBOX/f.old" > "$SANDBOX/f.tagged"
+sed "/^Policy /i\\
+Resolved timer fixed $BASE_SHA a.txt:2 timer cancelled
+" "$SANDBOX/ap.a" > "$SANDBOX/resolved"
+comments "owner1:$SANDBOX/f.tagged" "mallory:$SANDBOX/resolved" "owner1:$SANDBOX/ap.a"
+restamp
+assert_contains "$(cat "$PF")" "reviewer-prev-finding-needle" 'AC35 an untrusted resolution does not hide a finding on re-stamp'
+TALOS_PROMPT_CHANGE_MAX_BYTES=10 render_rr reviewer
+assert_eq 2 "$(grep -c 'previous-comment 77 ' "$PF")" 'AC35 over budget, both original reports remain retrievable'
+comments "owner1:$SANDBOX/f.tagged" "owner1:$SANDBOX/resolved"
+render_rr reviewer
+is_delta 'AC35 resolved previous finding' "$SHA_A"
+assert_not_contains "$(cat "$PF")" "reviewer-prev-finding-needle" 'AC35 an explicit matching resolution retires a finding'
+
+# `prompt` computes the key itself, so an inline dispatch and `run` agree. It
+# binds the spec and the base's review guide, never the base sha.
+KEYORIGIN="$SANDBOX/keyorigin.git"
+git init -q --bare "$KEYORIGIN"
+g remote add origin "$KEYORIGIN"
+key_at() {  # <base-sha>: the Policy key of a render with that base on the remote
+  g push -q --force "$KEYORIGIN" "$1:refs/heads/main"
+  g fetch -q origin main
+  TALOS_REVIEW_KEY='' render reviewer --issue 468 --pr 77
+  sed -n 's/^Policy //p' "$PF"
+}
+base_commit() {  # <file>: a commit on the fork point that adds <file>
+  local file="$1"
+  g checkout -q -B keybase "$BASE_SHA"
+  printf 'x\n' > "$REPO/$file"; g add "$file"; g commit -q -m "$file"; g rev-parse HEAD
+  g checkout -q pr
+}
+fixture
+# The identity reads the role profile of the install and the issue's own spec.
+cp -R "$TALOS_ROOT/agents" "$SANDBOX/"
+spec_is() { printf '{"number": 468, "body": "%s", "labels": [], "comments": []}' "$1" > "$STUB_DIR/view-issue.468"; }
+spec_is 'the spec'
+unrelated="$(base_commit unrelated.txt)"
+guided="$(base_commit REVIEW.md)"
+key1="$(key_at "$BASE_SHA")"
+assert_eq 64 "${#key1}" 'AC35 an inline prompt carries a review key'
+assert_eq "$key1" "$(key_at "$unrelated")" 'AC35 an unrelated merge into the base keeps the key'
+key2="$(key_at "$guided")"
+assert_eq 64 "${#key2}" 'AC35 the guided render carries a key'
+if [ "$key1" != "$key2" ]; then pass 'AC35 a changed review guide changes the key'; else fail 'AC35 a changed review guide changes the key'; fi
+spec_is 'another spec'
+key2="$(key_at "$BASE_SHA")"
+assert_eq 64 "${#key2}" 'AC35 the render of another spec carries a key'
+if [ "$key1" != "$key2" ]; then pass 'AC35 a changed spec changes the key'; else fail 'AC35 a changed spec changes the key'; fi
+g remote remove origin
+base_at "$BASE_MERGED"
+
+# ── AC7: security never takes the reviewer's sha ─────────────────────────────
 fixture
 findings_body "$SANDBOX/f.rev" reviewer "$SHA_A"
 approval_body "$SANDBOX/ap.rev" reviewer "$SHA_A"
@@ -311,20 +501,54 @@ render_rr reviewer
 is_full "AC7 a security marker never supplies the reviewer's sha" no-reviewed-sha
 
 # ── AC8: no PR file changed since the sha ─────────────────────────────────────
+g checkout -q -B merged-only "$SHA_A"
+g merge -q --no-ff -m "merge base" basebr
+HEAD_M="$(g rev-parse HEAD)"
+g checkout -q pr
 fixture
 findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "owner1:$SANDBOX/f.a"
-printf 'b.txt\n' > "$STUB_DIR/pr-files.77"
+printf '%s' "$HEAD_M" > "$STUB_DIR/pr-head.77"
 render_rr reviewer
 assert_eq "0" "$RC" "AC8: the prompt renders (exit 0)"
 assert_eq "prompt_file=$PF" "$(cat "$OUT")" "AC8: stdout is the single prompt_file= line"
 assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: the prompt says so"
 assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: no DIFF section"
 assert_not_contains "$(cat "$PF")" "Re-review: full diff" "AC8: not the fallback"
-printf '' > "$STUB_DIR/pr-files.77"
+findings_body "$SANDBOX/f.b" reviewer "$BASE_SHA"
+comments "owner1:$SANDBOX/f.b"
+printf '%s' "$BASE_MERGED" > "$STUB_DIR/pr-head.77"
 render_rr reviewer
-assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: an empty PR file list is no change, never the whole repo's diff"
-assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: an empty PR file list carries no DIFF section"
+assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: a PR with no file of its own is no change, never the whole repo's diff"
+assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: a PR with no file of its own carries no DIFF section"
+
+# ── #1722 AC35: the delta holds every path the PR had at either commit ─────────
+g checkout -q -B shapes "$BASE_SHA"
+printf 'a1\nkeep\n' > "$REPO/a.txt"; printf 'b1\nguard\n' > "$REPO/b.txt"
+printf 'added\n' > "$REPO/new.txt"; printf 'r1\n' > "$REPO/ren.txt"
+g add -A; g commit -q -m reviewed-shapes
+SHA_V="$(g rev-parse HEAD)"
+base_at "$BASE_SHA"
+for shape in revert:-guard 'delete:--- a/new.txt' 'rename:--- a/ren.txt'; do
+  g checkout -q -B fixcase "$SHA_V"
+  case "${shape%%:*}" in
+    revert) printf 'b1\n' > "$REPO/b.txt" ;;
+    delete) g rm -q new.txt ;;
+    rename) g mv ren.txt moved.txt ;;
+  esac
+  g commit -q -am "${shape%%:*}"
+  fixture
+  findings_body "$SANDBOX/f.v" reviewer "$SHA_V"
+  comments "owner1:$SANDBOX/f.v"
+  g rev-parse HEAD | tr -d '\n' > "$STUB_DIR/pr-head.77"
+  # What a provider lists: the files that differ from the base now, new names only.
+  g diff --name-only "$BASE_SHA" HEAD > "$STUB_DIR/pr-files.77"
+  render_rr reviewer
+  assert_contains "$(section DIFF "$PF")" "${shape#*:}" "AC35 a fix commit that ${shape%%:*}s a PR file shows it"
+  assert_not_contains "$(cat "$PF")" "No PR file changed" "AC35 ${shape%%:*}: never called no change"
+done
+g checkout -q pr
+base_at "$BASE_MERGED"
 
 # ── AC9: over the cap, the not-embedded line ──────────────────────────────────
 fixture
@@ -337,16 +561,28 @@ assert_eq "1" "$(count_line "$PF" "Change: not embedded (too-large). Read it onc
 assert_eq "0" "$(has_sections "$PF")" "AC9: no section of the data"
 assert_not_contains "$(cat "$PF")" "fix-needle" "AC9: no part of the delta"
 assert_not_contains "$(journal)" "diff-pr" "AC9: a re-review over the cap never reads the whole diff"
-assert_contains "$(journal)" "vcs pr-files 77" "AC9: the re-review path was taken (the PR files were read)"
-digest="$(sed -n 's/.*change_evidence.py previous \([0-9a-f]*\)`.*/\1/p' "$PF")"
-assert_contains "$(cat "$PF")" 'read-comments 77' 'AC9: oversize still requires checking every previous finding'
+digest="$(sed -n 's/.*pipeline-vcs.sh previous-comment 77 \([0-9a-f]\{64\}\)`.*/\1/p' "$PF")"
+assert_eq 64 "${#digest}" 'AC9: oversize still requires checking every previous finding'
+# The verb, over a real pipeline-vcs.sh whose read-comments is the fixture.
+VERB_DIR="$SANDBOX/verb"; mkdir -p "$VERB_DIR"; cp "$TALOS_ROOT"/scripts/* "$VERB_DIR/"
+mv "$VERB_DIR/pipeline-vcs.sh" "$VERB_DIR/real-vcs.sh"
+printf '%s\n' '#!/usr/bin/env bash' '[ ! -f "$STUB_DIR/limited" ] || [ "$1" != read-comments ] || { echo "rate-limited reset=1" >&2; exit 7; }' 'if [ "$1" = read-comments ]; then cat "$STUB_DIR/read-comments.$2"; else exec bash "$(dirname "$0")/real-vcs.sh" "$@"; fi' > "$VERB_DIR/pipeline-vcs.sh"
+previous_comment() { ( cd "$REPO" && bash "$VERB_DIR/pipeline-vcs.sh" previous-comment 77 "$digest" > "$GOT" 2> "$ERR" ); }
 sed 's/prev-finding-needle/forged-needle/' "$SANDBOX/f.a" > "$SANDBOX/forged"
 comments "owner1:$SANDBOX/f.a" "mallory:$SANDBOX/forged"
-python3 -I "$GS/change_evidence.py" previous "$digest" < "$STUB_DIR/read-comments.77" > "$GOT"
+previous_comment
 same_bytes "$SANDBOX/f.a" "$GOT" 'AC9: on-demand lookup selects the exact trusted body, not a copied marker'
 comments "mallory:$SANDBOX/forged"
-python3 -I "$GS/change_evidence.py" previous "$digest" < "$STUB_DIR/read-comments.77" > "$GOT"
+previous_comment
 assert_eq "1:" "$?:$(cat "$GOT")" 'AC9: a removed or edited trusted comment fails closed'
+: > "$STUB_DIR/limited"
+previous_comment
+assert_eq 7 "$?" 'AC9: a rate limit keeps its own exit code, so the run waits'
+rm -f "${STUB_DIR:?}/limited"
+comments "owner1:$SANDBOX/f.a"
+TALOS_PROMPT_CHANGE_MAX_BYTES=$(($(wc -c < "$SANDBOX/f.a") + 10)) render_rr reviewer
+assert_contains "$(cat "$PF")" 'Change: not embedded (too-large)' 'AC9: the delta and the comment are over the cap'
+assert_contains "$(section PREVIOUS "$PF")" 'reviewer-prev-finding-needle' 'AC9: a previous comment that fits is embedded'
 
 # ── AC10: the same prompt on all three providers ──────────────────────────────
 norm() {
@@ -384,13 +620,101 @@ eval "$(sed -n "/^_TALOS_COMMENT_PY='/,/^'\$/p; /^_TALOS_AREA_PY=/,/^'\$/p" "$TA
 notes_body() {  # FILE IMPORTANT-PATH NOTE-PATH: one Important finding, an outside line and a Nit
   printf '**Agent:** reviewer (talos)\n\n**Review:** CHANGES — 1 finding\n\n- [Important] %s:1 — a real defect\n\n**Outside this PR:**\n%s:3 — elsewhere\n\n**Non-blocking notes:**\n- [Nit] %s:9 — naming\n' "$2" "$3" "$3" > "$1"
 }
+# Every call of an embedded program checks its exit status: a crash prints nothing,
+# which an assertion on empty output would take for a pass.
+program() {  # <program> <argv...>: its output on read-comments 77, else `rc=<n>`
+  local _o
+  _o="$(python3 -I -c "$@" < "$STUB_DIR/read-comments.77")" || { echo "rc=$?"; return; }
+  printf '%s\n' "$_o"
+}
+area() { program "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" "$TALOS_ROOT/scripts" | head -n 1; }
 fixture
 notes_body "$SANDBOX/n.1" x.sh n.sh
 notes_body "$SANDBOX/n.2" y.sh n.sh
 comments "owner1:$SANDBOX/n.1" "owner1:$SANDBOX/n.2"
-assert_eq "" "$(python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" < "$STUB_DIR/read-comments.77")" "AC17 a file cited only outside the PR or as a Nit in two rounds asks nothing"
+assert_eq "" "$(area)" "AC17 a file cited only outside the PR or as a Nit in two rounds asks nothing"
 notes_body "$SANDBOX/n.3" x.sh n.sh
 comments "owner1:$SANDBOX/n.1" "owner1:$SANDBOX/n.3"
-assert_eq "ask x.sh" "$(python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" < "$STUB_DIR/read-comments.77" | head -n 1)" "AC17 the Important finding's file, cited in two rounds, is the area"
+assert_eq "ask x.sh" "$(area)" "AC17 the Important finding's file, cited in two rounds, is the area"
+# A re-stamp's findings comment is a findings round, and reaches the fix round.
+sed '1s/$/ — re-stamp/' "$SANDBOX/n.1" > "$SANDBOX/rs.1"
+comments "owner1:$SANDBOX/rs.1" "owner1:$SANDBOX/n.3"
+assert_eq "ask x.sh" "$(area)" "AC35 a re-stamp's findings are a round of the same-area stop"
+eval "$(sed -n "/^_TALOS_DATA_PY='/,/^'\$/p; /^_TALOS_FINDING_RE=/p; /^_TALOS_BLOCKED_PY=/,/^'\$/p" "$TALOS_ROOT/scripts/talos.sh")"
+comments "owner1:$SANDBOX/rs.1"
+: > "$GOT"
+assert_eq reviewer "$(program "$_TALOS_BLOCKED_PY" "**Agent:** {role} (talos)" 0 "" blocked "$GOT" "$_TALOS_FINDING_RE")" "AC35 the resumed fix round takes a re-stamp's findings"
+assert_contains "$(cat "$GOT")" '[Important] x.sh:1 — a real defect' 'AC35 the developer is given them'
+# Evidence lines name no finding, however often they cite the same files.
+evidence_body() {  # FILE IMPORTANT-PATH
+  { printf '**Agent:** reviewer (talos)\n\n**Blocked** — 1 finding\n\n'
+    receipt "$SHA_A" | sed 's|a:1|src/main.py:10|; s|b:2|src/cli.py:4|'
+    printf 'Resolved timer-expiry fixed %s src/a.py:10 cancels\nOrigin byte-limit missed-earlier %s src/a.py:3 seen\n- [Important] %s:1 — a defect\n' "$SHA_A" "$SHA_A" "$2"; } > "$1"
+}
+evidence_body "$SANDBOX/e.1" src/a.py
+evidence_body "$SANDBOX/e.2" src/b.py
+comments "owner1:$SANDBOX/e.1" "owner1:$SANDBOX/e.2"
+assert_eq "" "$(area)" 'AC17 rounds that block on different files are not the same area'
+comments "owner1:$SANDBOX/e.1" "owner1:$SANDBOX/e.1"
+assert_eq "ask src/a.py" "$(area)" 'AC17 two rounds on the same file still are'
+
+# ── #1722: a review prompt names no command its role may not run ──────────────
+# allows <argv> <command>: does a Bash rule after --allowedTools permit it?
+allows() {
+  local _body _rest="${1#*"[--allowedTools] "}"
+  _rest="${_rest%%" [--"*}"
+  while [[ "$_rest" == *"[Bash("* ]]; do
+    _rest="${_rest#*"[Bash("}"
+    _body="${_rest%%")]"*}"
+    case "$_body" in
+      *":*") _body="${_body%":*"}"; [[ "$2" == "$_body" || "$2" == "$_body "* ]] && return 0 ;;
+      *) [ "$2" = "$_body" ] && return 0 ;;
+    esac
+  done
+  return 1
+}
+# commands <prompt-file>: each command the prompt names outside its data
+# sections, one per part of a pipe or a list.
+commands() {
+  python3 -I -c 'import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+text = re.sub(r"(?ms)^----- BEGIN (\w+) (\w+) -----$.*?^----- END \1 \2 -----$", "", text)
+for span in re.findall(r"`((?:bash|python3?|git|gh) [^`]*)`", text):
+    print("\n".join(re.split(r"\s*(?:\||&&|;)\s*", span)))' "$1"
+}
+base_at "$BASE_SHA"
+fixture
+printf 'approved %s, head %s\n' "$SHA_A" "$HEAD_SHA" > "$SANDBOX/restamp.in"
+STALE=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+for role in reviewer security adversarial; do
+  export RUNNER_LOG="$SANDBOX/runner.$role"; : > "$RUNNER_LOG"
+  ( cd "$REPO" && bash "$GS/pipeline-agent.sh" "$role" "the task" > /dev/null 2> "$ERR" < /dev/null )
+  argv="$(grep '^CLAUDE ARGS' "$RUNNER_LOG" | head -n 1)"
+  assert_contains "$argv" '[--allowedTools]' "AC35 $role: the allowlist is read"
+  findings_body "$SANDBOX/f.x" "$role" "$SHA_A"
+  comments "owner1:$SANDBOX/f.x"
+  : > "$SANDBOX/named"
+  # An adversarial first-shape prompt embeds the change without the flag.
+  embed=--embed-change; [ "$role" != adversarial ] || embed=""
+  review() { render "$role" --issue 468 --pr 77 ${embed:+"$embed"}; }
+  for variant in delta stale large restamp restamp-large; do
+    case "$variant" in
+      delta) review ;;
+      stale) TALOS_REVIEW_KEY="$STALE" review ;;
+      large) TALOS_PROMPT_CHANGE_MAX_BYTES=10 review ;;
+      restamp) render "$role" --issue 468 --pr 77 --shape restamp --restamp-file "$SANDBOX/restamp.in" ;;
+      restamp-large) TALOS_PROMPT_CHANGE_MAX_BYTES=10 TALOS_REVIEW_KEY="$STALE" \
+        render "$role" --issue 468 --pr 77 --shape restamp --restamp-file "$SANDBOX/restamp.in" ;;
+    esac
+    assert_eq 0 "$RC" "AC35 $role $variant: the prompt renders"
+    commands "$PF" >> "$SANDBOX/named"
+  done
+  assert_contains "$(cat "$SANDBOX/named")" 'previous-comment 77' "AC35 $role: the oversized comment is read by verb"
+  refused=""
+  while IFS= read -r cmd; do
+    allows "$argv" "$cmd" || refused="$refused$cmd; "
+  done < "$SANDBOX/named"
+  assert_eq "" "$refused" "AC35 $role: every command the prompt names is on its allowlist"
+done
 
 finish

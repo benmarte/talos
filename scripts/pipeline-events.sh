@@ -1257,12 +1257,13 @@ for rec in records:
         if row is not None:
             reason = label(rec.get("reason"))
             row["run_ends"][reason] = row["run_ends"].get(reason, 0) + 1
-    elif event == "finding_outcome":
-        row = row_for(rec)
-        if row is not None:
-            by_stage = row["finding_outcomes"].setdefault(label(rec.get("stage")), {})
-            outcome = label(rec.get("outcome"))
-            by_stage[outcome] = by_stage.get(outcome, 0) + 1
+
+for rec in talos_events.finding_views(records):
+    row = row_for(rec)
+    if row is not None:
+        by_stage = row["finding_outcomes"].setdefault(label(rec.get("stage")), {})
+        outcome = label(talos_events.finding_state(rec))
+        by_stage[outcome] = by_stage.get(outcome, 0) + 1
 
 # Reverts and fix-forwards (#800): the one place a provider is read, and only here
 # (never from a normal run). Both count Talos-merged PRs, so a log with no merged
@@ -1545,9 +1546,9 @@ for rec in records:
 # null, a hand edit) is skipped.
 CAUSES = talos_events.FINDING_CAUSES
 causes = {}
-for rec in window:
+for rec in talos_events.finding_views(window):
     cause = rec.get("cause")
-    if rec.get("event") == "finding_outcome" and isinstance(cause, str) and cause in CAUSES:
+    if isinstance(cause, str) and cause in CAUSES:
         entry = causes.setdefault(cause, [0, {}])
         entry[0] += 1
         add(entry[1], rec.get("issue"), 1)

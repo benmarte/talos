@@ -14,6 +14,10 @@ Done when: every acceptance criterion in the PM spec has a code change and a
 PR is open. Do not add tests beyond what the spec's criteria require.
 A user-visible change also carries its CHANGELOG line in the same PR: one line at the top of `## [Unreleased]` in CHANGELOG.md, no issue-number archaeology. The docs stage only runs for README/docs changes.
 
+Before coding, list at most six risks from the spec and affected behavior, through
+sibling sites, callers and failures: limits (characters vs UTF-8 bytes), retry after a state change.
+At handoff give test evidence or an explicit gap per risk in Testing.
+
 **Skill:** load `test-driven-development` (agent-skills) before step 2. Load
 `incremental-implementation`, `debugging-and-error-recovery`,
 `git-workflow-and-versioning`, `code-simplification` (on your own diff),

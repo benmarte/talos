@@ -194,7 +194,8 @@ printf '{"number":9,"body":"Edited criterion."}' > issue
 measure warm security
 assert_contains "$(cat warm.security)" 'Edited criterion.' 'another role gets a live spec even on a hit'
 assert_eq 0 "$(grep -cx diff-pr reads)" 'security shares verified bytes, not a previous judgment'
-printf '{"comments":[{"author":{"login":"owner"},"body":"**Agent:** reviewer (talos)\\n\\nCheck the old value.\\n<!-- talos:reviewed sha=%s -->"}]}' "$head" > comments
+export TALOS_REVIEW_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+printf '{"comments":[{"author":{"login":"owner"},"body":"**Agent:** reviewer (talos)\\n\\nCheck the old value.\\nPolicy %s\\nCoverage %s | behavior=a:1 saves | callers=b:2 retries | boundary=c:3 bytes | edges=d:4 reload\\n<!-- talos:reviewed sha=%s -->"}]}' "$TALOS_REVIEW_KEY" "$head" "$head" > comments
 measure unchanged reviewer
 assert_contains "$(cat unchanged.reviewer)" 'No PR file changed' 'own marker at head has no delta'
 assert_eq 0 "$(grep -cx pr-files reads)" 'no path inventory needed for identical commits'

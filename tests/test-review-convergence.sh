@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+set -u
+. "$(dirname "$0")/helpers.sh"
+make_sandbox || exit 1
+s="$TALOS_ROOT/scripts"
+profile="$(tr '\n' ' ' < "$TALOS_ROOT/agents/developer.md" | tr -s ' ')"
+for risk in 'characters vs UTF-8 bytes' 'retry after a state change' 'test evidence or an explicit gap'; do
+  assert_contains "$profile" "$risk" "AC31 developer risk check: $risk"
+done
+export TALOS_DISPATCH_ID=1 TALOS_DISPATCH_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa TALOS_RESULT_CONTEXT=policy
+for role in reviewer security adversarial; do
+  verdict=CLEAR; [ "$role" != reviewer ] || verdict=APPROVED
+  judge() {
+    printf '{"version":1,"role":"%s","dispatch":"1","head":"%s","verdict":"%s","summary":"ok","evidence":["%s"]}' "$role" "$TALOS_DISPATCH_SHA" "$verdict" "$1" > "$SANDBOX/result"
+    python3 -I -B "$s/talos_result.py" validate "$role" "$verdict" "$SANDBOX/result" "$SANDBOX/body" header >/dev/null 2>&1
+  }
+  judge 'looks fine'
+  assert_eq 1 "$?" "AC32 $role cannot approve without coverage"
+  judge "Coverage $TALOS_DISPATCH_SHA | behavior=a:1 saves | callers=b:2 retries | boundary=c:3 bytes | edges=d:4 reload"
+  assert_eq 0 "$?" "AC32 $role accepts head-bound evidence"
+  judge "Coverage bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | behavior=a:1 saves | callers=b:2 retries | boundary=c:3 bytes | edges=d:4 reload"
+  assert_eq 1 "$?" "AC32 $role coverage of another head is refused"
+done
+
+# A repeated finding after a new head is the same judgment: head-bound evidence
+# lines are no part of its fingerprint, so the non-converging stop still fires.
+B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+fingerprint() {  # <head> <finding>
+  local head="$1" finding="$2"
+  printf '{"version":1,"role":"reviewer","dispatch":"1","head":"%s","verdict":"CHANGES","summary":"ok","evidence":["%s","Coverage %s | behavior=a:1 saves | callers=b:2 retries | boundary=c:3 bytes | edges=d:4 reload","Policy %s","Origin timer-expiry missed-earlier %s a:1 seen"]}' "$head" "$finding" "$head" "$head" "$head" > "$SANDBOX/result"
+  TALOS_DISPATCH_SHA="$head" python3 -I -B "$s/talos_result.py" validate reviewer CHANGES "$SANDBOX/result" "$SANDBOX/body" header | awk '{print $3}'
+}
+K='[cause=timer-expiry; fix=cancel; test=reload-once]'
+first="$(fingerprint "$TALOS_DISPATCH_SHA" "- [Important] a:1 — race $K")"
+assert_eq 64 "${#first}" 'AC35 a finding has a fingerprint'
+assert_eq "$first" "$(fingerprint "$B" "- [Important] a:1 — race $K")" 'AC35 the same finding at two heads has one fingerprint'
+if [ "$first" != "$(fingerprint "$B" "- [Important] a:2 — other $K")" ]; then pass 'AC35 another finding has another fingerprint'; else fail 'AC35 another finding has another fingerprint'; fi
+
+# QA evidence is never filtered: its lines all count in the fingerprint.
+qa_print() {
+  printf '{"version":1,"role":"qa","dispatch":"1","head":"%s","verdict":"FAIL","summary":"ok","evidence":["AC1 fails","%s"]}' "$TALOS_DISPATCH_SHA" "$1" > "$SANDBOX/result"
+  python3 -I -B "$s/talos_result.py" validate qa FAIL "$SANDBOX/result" "$SANDBOX/body" header | awk '{print $3}'
+}
+if [ "$(qa_print 'Coverage of the retry path fails')" != "$(qa_print 'Coverage of the reload path fails')" ]; then pass 'AC35 QA evidence is never filtered'; else fail 'AC35 QA evidence is never filtered'; fi
+
+# A refused approval says which line it needs: a repo's own role profile cannot know it.
+format="Coverage $TALOS_DISPATCH_SHA | behavior=file:line result | callers=file:line result | boundary=file:line result | edges=file:line result"
+printf '{"version":1,"role":"reviewer","dispatch":"1","head":"%s","verdict":"APPROVED","summary":"ok","evidence":["looks fine"]}' "$TALOS_DISPATCH_SHA" > "$SANDBOX/result"
+assert_contains "$(python3 -I -B "$s/talos_result.py" validate reviewer APPROVED "$SANDBOX/result" "$SANDBOX/body" header 2>&1)" "$format" 'AC32 a refused structured approval states the format'
+assert_contains "$(python3 -I -B "$s/talos_review.py" coverage "$SANDBOX/no-body" "$TALOS_DISPATCH_SHA" 2>&1)" "$format" 'AC32 a refused approval with no body states the format'
+
+# A re-stamp posts an approval too, so its prompt must ask for the evidence.
+assert_contains "$(cat "$TALOS_ROOT/templates/prompts/restamp.md")" 'add `--body-file -`; the body carries this head'\''s `Coverage` line' 'AC32 a re-stamp is told to send its coverage'
+
+eval "$(sed -n "/^_TALOS_DATA_PY='/,/^'\$/p; /^_TALOS_PRIOR_PY=/,/^'\$/p" "$s/talos.sh")"
+for role in reviewer security adversarial; do
+  printf '%s findings:\nBEGIN_DATA_abcdefghijklmnopqrstuvwx\n- [Important] %s:1 — repro reload %s [cause=timer-expiry; fix=cancel; test=reload-once]\nEND_DATA_abcdefghijklmnopqrstuvwx\n\n' "$role" "$role" "$role"
+done > "$SANDBOX/reports"
+printf 'reviewer findings:\nBEGIN_DATA_abcdefghijklmnopqrstuvwx\n- [Important] reviewer:1 — unrelated [cause=unknown; fix=unknown; test=unknown]\n- [Important] reviewer:1 — conflict [cause=timer-expiry; fix=restart; test=reload-once]\nEND_DATA_abcdefghijklmnopqrstuvwx\n' >> "$SANDBOX/reports"
+python3 -I -B -c "$_TALOS_PRIOR_PY" "$SANDBOX/reports" "$SANDBOX/brief" "$s" developer
+assert_eq 3 "$(grep -c '^Task ' "$SANDBOX/brief")" 'AC33 three timer reports become one task; ambiguous and conflicting reports stay separate'
+for role in reviewer security adversarial; do
+  assert_contains "$(cat "$SANDBOX/brief")" "repro reload $role" "AC33 retains $role repro"
+done
+assert_contains "$(sed '/^Task /,$d' "$SANDBOX/brief")" 'Work each Task once, checking every original repro and regression expectation; split mismatches and still answer every citation.' \
+  'AC33 the fix brief says how to work its tasks, above them'
+
+# One finding shape, one reader: the same finding from every review role goes
+# through validate, brief and record, and ends as one task.
+ONE='- [Important] app.py:10-20 — the timer fires twice [cause=timer-expiry; fix=cancel; test=reload-once]'
+SHAPE='- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]'
+frame() { printf '%s findings:\nBEGIN_DATA_abcdefghijklmnopqrstuvwx\n' "$1"; cat "$2"; printf 'END_DATA_abcdefghijklmnopqrstuvwx\n\n'; }
+structured() {  # <role> <verdict> <evidence...>: validate a structured result into $SANDBOX/body
+  local r="$1" v="$2"; shift 2
+  python3 -I -c 'import json, sys; r, v, h, *e = sys.argv[1:]; print(json.dumps(dict(version=1, role=r, dispatch="1", head=h, verdict=v, summary="one finding", evidence=e)))' \
+    "$r" "$v" "$TALOS_DISPATCH_SHA" "$@" > "$SANDBOX/result"
+  python3 -I -B "$s/talos_result.py" validate "$r" "$v" "$SANDBOX/result" "$SANDBOX/body" '**Agent:** x (talos)' > /dev/null 2> "$SANDBOX/validate.err"
+}
+record_as() {  # <role> <message-file>: append the judgment's rows to $SANDBOX/history.jsonl
+  python3 -I -B -c 'import json, sys
+scripts, log, role, head, message = sys.argv[1:]
+sys.path.insert(0, scripts)
+from talos_review import record
+with open(message, encoding="utf-8") as f:
+    rows = list(record(log, "acme/widget", 9, 12, role, head, f.read().splitlines(), []))
+with open(log, "a") as f:
+    f.writelines(json.dumps(r) + "\n" for r in rows)' "$s" "$SANDBOX/history.jsonl" "$1" "$TALOS_DISPATCH_SHA" "$2"
+}
+history_is() {  # <Python expression over rows>
+  python3 -I -c 'import json, sys; rows = [json.loads(l) for l in open(sys.argv[1])]; print(eval(sys.argv[2]))' "$SANDBOX/history.jsonl" "$1"
+}
+for mode in comment structured; do
+  : > "$SANDBOX/history.jsonl"; : > "$SANDBOX/reports"
+  for role in reviewer security adversarial; do
+    verdict=FINDINGS; [ "$role" != reviewer ] || verdict=CHANGES
+    if [ "$mode" = structured ]; then
+      structured "$role" "$verdict" "$ONE" "Repro by $role: reload twice"
+      assert_eq 0 "$?" "AC33 $mode $role: the finding is accepted"
+      cp "$SANDBOX/body" "$SANDBOX/message"
+    else
+      printf '**Agent:** %s (talos)\n\n**Blocked** — 1 finding\n\n%s\n  Repro by %s: reload twice\n' "$role" "$ONE" "$role" > "$SANDBOX/body"
+      printf '%s: 1 finding\n%s\n' "$verdict" "$ONE" > "$SANDBOX/message"
+    fi
+    frame "$role" "$SANDBOX/body" >> "$SANDBOX/reports"
+    record_as "$role" "$SANDBOX/message"
+  done
+  python3 -I -B -c "$_TALOS_PRIOR_PY" "$SANDBOX/reports" "$SANDBOX/brief" "$s" developer
+  assert_eq 'Task 1 timer-expiry/cancel/reload-once: reviewer app.py:10-20, security app.py:10-20, adversarial app.py:10-20' \
+    "$(grep '^Task ' "$SANDBOX/brief")" "AC33 $mode: one task with three reporters"
+  assert_eq '3 1 reviewer:unresolved,security:duplicate,adversarial:duplicate' \
+    "$(history_is '"%d %d %s" % (len(rows), len({r["task"] for r in rows}), ",".join(r["stage"] + ":" + r["outcome"] for r in rows))')" \
+    "AC34 $mode: history holds one task with three reporters"
+done
+
+# The slug suffix is optional and a path may hold spaces: every step takes both.
+PLAIN='- [Important] app.py:3 — no slugs here'
+SPACED='- [Important] docs/user guide.md:7 — a stale step'
+for mode in comment structured; do
+  : > "$SANDBOX/history.jsonl"
+  if [ "$mode" = structured ]; then
+    structured security FINDINGS "$PLAIN" "$SPACED"
+    assert_eq 0 "$?" "AC33 $mode: findings with no slugs and a spaced path are accepted"
+    cp "$SANDBOX/body" "$SANDBOX/message"
+  else
+    printf '**Blocked** — 2 findings\n\n%s\n%s\n' "$PLAIN" "$SPACED" > "$SANDBOX/body"
+    printf 'FINDINGS: 2\n%s\n%s\n' "$PLAIN" "$SPACED" > "$SANDBOX/message"
+  fi
+  frame security "$SANDBOX/body" > "$SANDBOX/reports"
+  record_as security "$SANDBOX/message"
+  python3 -I -B -c "$_TALOS_PRIOR_PY" "$SANDBOX/reports" "$SANDBOX/brief" "$s" developer
+  assert_eq 'Task 1 independent: security app.py:3|Task 2 independent: security docs/user guide.md:7|' \
+    "$(grep '^Task ' "$SANDBOX/brief" | tr '\n' '|')" "AC33 $mode: each is its own task"
+  assert_eq "['unresolved', 'unresolved']" "$(history_is '[r["outcome"] for r in rows]')" "AC34 $mode: each is recorded"
+done
+
+# A blocking verdict whose findings cannot be read is never silently skipped.
+for bad in 'app.py:10 the timer fires twice [cause=timer-expiry; fix=cancel; test=reload-once]' \
+           '- [Important] app.py — the timer fires twice' \
+           '- [Important] app.py — see b.py:10 — the timer fires twice' \
+           '- [Important] a.sh:10, b.sh:20 — the timer fires twice'; do
+  structured reviewer CHANGES "$bad"
+  assert_eq 1 "$?" "AC33 a structured finding that does not parse is refused: ${bad%% *}"
+  assert_contains "$(cat "$SANDBOX/validate.err")" "$SHAPE" 'AC33 the refusal states the finding line'
+done
+structured security FINDINGS "$ONE" '- [Important] app.py — a second one with no line'
+assert_eq 1 "$?" 'AC33 one unreadable finding beside a readable one is refused too'
+# The body names a finding as what blocks, never an evidence line that cites files.
+structured reviewer CHANGES "Coverage $TALOS_DISPATCH_SHA | behavior=src/main.py:10 saves" "$ONE"
+assert_eq "Blocked by: $ONE" "$(grep '^Blocked by:' "$SANDBOX/body")" 'AC35 Blocked by names a finding'
+reads_brief() { python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from talos_review import brief; sys.stdout.write(brief(open(sys.argv[2], encoding="utf-8").read()))' "$s" "$SANDBOX/reports" > "$SANDBOX/brief"; }
+printf '**Blocked** — 1 finding\n\n%s\n' "$ONE" > "$SANDBOX/good"
+printf '**Blocked** — 1 finding\n\n- [Important] app.py — the timer fires twice\n' > "$SANDBOX/bad"
+{ frame reviewer "$SANDBOX/good"; frame security "$SANDBOX/bad"; } > "$SANDBOX/reports"
+reads_brief
+assert_eq "$(cat "$SANDBOX/reports")" "$(cat "$SANDBOX/brief")" 'AC33 an unreadable report passes on whole and ungrouped'
+: > "$SANDBOX/history.jsonl"
+printf 'FINDINGS: 1\n- [Important] app.py — the timer fires twice\n' > "$SANDBOX/message"
+record_as security "$SANDBOX/message"
+assert_eq "['unreadable']" "$(history_is '[r["outcome"] for r in rows]')" 'AC34 history says the findings could not be read, never reviewed'
+
+# An owner reply ends the index's frames: a report after it is never left out.
+{ frame reviewer "$SANDBOX/good"; printf 'The owner answered the design question:\nBEGIN_DATA_abcdefghijklmnopqrstuvwx\nUse one lock.\nEND_DATA_abcdefghijklmnopqrstuvwx\n'; } > "$SANDBOX/reports"
+reads_brief
+assert_eq 1 "$(grep -c '^Task ' "$SANDBOX/brief")" 'AC33 an owner reply alone keeps the index'
+{ printf '\n'; frame security "$SANDBOX/good"; } >> "$SANDBOX/reports"
+reads_brief
+assert_eq "$(cat "$SANDBOX/reports")" "$(cat "$SANDBOX/brief")" 'AC33 a report after an owner reply passes the batch on whole'
+
+# A disabled role adds no requirement: only the enabled review is asked for.
+use_stubs
+approval() {  # <roles members>: the merge gate's missing roles with only a reviewer approval
+  github_leg gh ",\"roles\": {\"qa\": false, \"docs\": false$1}"
+  STUB_PR_HEAD_SHA="$TALOS_DISPATCH_SHA" STUB_PR_LABELS_JSON='[{"name":"review:approved"}]' \
+    STUB_PR_COMMENTS_JSON="[{\"body\":\"<!-- talos:approval sha=$TALOS_DISPATCH_SHA role=reviewer -->\"}]" \
+    bash "$s/pipeline-vcs.sh" check-approval-sha 9 --require-roles --stale-list 2>/dev/null | sed -n 's/^missing role=\([a-z]*\) .*/\1/p'
+}
+assert_eq security "$(approval '')" 'AC32 control: an enabled role without evidence is required'
+assert_eq '' "$(approval ', "security": false')" 'AC32 a disabled role adds no requirement'
+
+# A repo's own role profile cannot know the finding shape: the prompt states it.
+mkdir -p "$SANDBOX/tmp"
+for role in reviewer security adversarial; do
+  out="$(TMPDIR="$SANDBOX/tmp" STUB_PR_HEAD_SHA="$TALOS_DISPATCH_SHA" bash "$s/talos.sh" prompt "$role" --issue 1722 --pr 9 2>/dev/null)"
+  assert_contains "$(cat "${out#prompt_file=}" 2>/dev/null)" "$SHAPE" "AC33 the $role prompt states the one finding shape"
+done
+finish
