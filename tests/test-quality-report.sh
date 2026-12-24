@@ -164,14 +164,16 @@ with open('window.jsonl', 'w') as f:
     developer('2026-12-03T00:00:00Z', 2, 7)
     finding('2026-12-03T01:00:00Z', 'b', 'repeat', cause='test-gap', reply='wrong')
     finding('2026-12-03T02:00:00Z', 'b', None, 'unknown', cause='test-gap', reply='wrong')
+    finding('2026-12-03T03:00:00Z', 'b', None, 'unreadable')
     emit('merged', '2026-12-04T00:00:00Z')
 
 r, _ = collect('window.jsonl', 'a/b', *[datetime.fromisoformat(d + 'T00:00:00+00:00') for d in ('2026-12-01', '2026-12-08')])
 c = r['convergence']
 print(c['developer_rounds'], c['developer_rounds_per_success'], c['seconds'], c['seconds_per_success'],
       c['recorded_tokens_per_success'], c['first'], c['repeat'], c['tasks'],
-      c['roles']['reviewer']['repeat'], r['signals']['finding_outcomes'], r['signals']['finding_causes'])
+      c['roles']['reviewer']['repeat'], r['signals']['finding_outcomes'], r['signals']['finding_causes'],
+      c.get('unreadable_reports'), c['roles']['reviewer'].get('unreadable_reports'))
 PY
 )"
-assert_eq "2 2.0 12 12.0 10.0 1 1 1 1 {'wrong': 1} {'test-gap': 1}" "$window" 'AC36 rounds across windows, repeats, per-success costs and one cause per finding'
+assert_eq "2 2.0 12 12.0 10.0 1 1 1 1 {'wrong': 1} {'test-gap': 1} 1 1" "$window" 'AC36 rounds across windows, repeats, per-success costs, one cause per finding and unreadable reports'
 finish

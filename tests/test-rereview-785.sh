@@ -82,9 +82,10 @@ g checkout -q pr
 printf 'a1\na2\nfix-needle\n' > "$REPO/a.txt"; g commit -q -am fix
 g merge -q --no-ff -m "merge base" basebr
 HEAD_SHA="$(g rev-parse HEAD)"
-# A checkout always has origin/<base>, at first the PR's fork point.
+# A checkout always has origin/<base>, at first what the PR merged.
 base_at() { g update-ref refs/remotes/origin/main "$1"; }
-base_at "$BASE_SHA"
+BASE_MERGED="$(g rev-parse basebr)"
+base_at "$BASE_MERGED"
 SHA_MISSING="1234567890123456789012345678901234567890"
 DELTA_WANT="$SANDBOX/delta.want"
 g --literal-pathspecs diff --no-renames --no-ext-diff --no-textconv --no-color "$SHA_A..$HEAD_SHA" -- a.txt b.txt > "$DELTA_WANT"
@@ -209,7 +210,7 @@ assert_contains "$(cat "$PF")" "reviewer-prev-finding-needle" "AC2: the previous
 section DIFF "$PF" > "$GOT"
 same_bytes "$DELTA_WANT" "$GOT" "AC2: the DIFF section is A..head restricted to the PR files, byte for byte"
 assert_contains "$(journal)" "vcs read-comments 77" "AC2: the marker is read through read-comments"
-assert_contains "$(journal)" "vcs pr-files 77" "AC2: the PR files are read through pr-files"
+assert_not_contains "$(journal)" "pr-files" "AC2: the delta's paths come from local git, not the provider's list"
 assert_contains "$(journal)" "vcs pr-head 77" "AC2: the head is read through pr-head"
 
 TALOS_REVIEW_KEY=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb render_rr reviewer
@@ -246,9 +247,6 @@ comments "owner1:$SANDBOX/f.a"
 render_rr reviewer
 assert_contains "$(section DIFF "$PF")" "fix-needle" "AC5: a file the PR changes shows its new lines"
 assert_not_contains "$(cat "$PF")" "o2-base-needle" "AC5: the base merge's file adds nothing to the delta"
-printf 'a.txt\nb.txt\nother.txt\n' > "$STUB_DIR/pr-files.77"
-render_rr reviewer
-assert_contains "$(section DIFF "$PF")" "o2-base-needle" "AC5: the same file, once the PR changes it, is in the delta"
 
 # ── AC6: the whole-diff fallback, one reason line each ────────────────────────
 fixture
@@ -285,7 +283,7 @@ for role in reviewer security adversarial; do
   assert_eq "0 commit" "$RC $(g cat-file -t "$new" 2>/dev/null)" "AC3 $role: the PR head is fetched before the review"
 done
 g remote remove origin
-base_at "$BASE_SHA"
+base_at "$BASE_MERGED"
 fixture
 findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "mallory:$SANDBOX/f.a"
@@ -335,7 +333,7 @@ comments "owner1:$SANDBOX/f.a"
 g update-ref -d refs/remotes/origin/main
 render_rr reviewer
 assert_eq "1" "$(count_line "$PF" "Re-review: full diff (base-unresolved)")" 'AC35 an unknown base is a full review'
-base_at "$BASE_SHA"
+base_at "$BASE_MERGED"
 
 # Evidence that is not used still leads to the previous findings: the driver puts
 # them in the prompt, so the stage runs nothing to read them.
@@ -403,7 +401,7 @@ key2="$(key_at "$BASE_SHA")"
 assert_eq 64 "${#key2}" 'AC35 the render of another spec carries a key'
 if [ "$key1" != "$key2" ]; then pass 'AC35 a changed spec changes the key'; else fail 'AC35 a changed spec changes the key'; fi
 g remote remove origin
-base_at "$BASE_SHA"
+base_at "$BASE_MERGED"
 
 # ── AC7: security never takes the reviewer's sha ─────────────────────────────
 fixture
@@ -428,20 +426,54 @@ render_rr reviewer
 is_full "AC7 a security marker never supplies the reviewer's sha" no-reviewed-sha
 
 # ── AC8: no PR file changed since the sha ─────────────────────────────────────
+g checkout -q -B merged-only "$SHA_A"
+g merge -q --no-ff -m "merge base" basebr
+HEAD_M="$(g rev-parse HEAD)"
+g checkout -q pr
 fixture
 findings_body "$SANDBOX/f.a" reviewer "$SHA_A"
 comments "owner1:$SANDBOX/f.a"
-printf 'b.txt\n' > "$STUB_DIR/pr-files.77"
+printf '%s' "$HEAD_M" > "$STUB_DIR/pr-head.77"
 render_rr reviewer
 assert_eq "0" "$RC" "AC8: the prompt renders (exit 0)"
 assert_eq "prompt_file=$PF" "$(cat "$OUT")" "AC8: stdout is the single prompt_file= line"
 assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: the prompt says so"
 assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: no DIFF section"
 assert_not_contains "$(cat "$PF")" "Re-review: full diff" "AC8: not the fallback"
-printf '' > "$STUB_DIR/pr-files.77"
+findings_body "$SANDBOX/f.b" reviewer "$BASE_SHA"
+comments "owner1:$SANDBOX/f.b"
+printf '%s' "$BASE_MERGED" > "$STUB_DIR/pr-head.77"
 render_rr reviewer
-assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: an empty PR file list is no change, never the whole repo's diff"
-assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: an empty PR file list carries no DIFF section"
+assert_contains "$(cat "$PF")" "No PR file changed since reviewed_sha" "AC8: a PR with no file of its own is no change, never the whole repo's diff"
+assert_eq "0" "$(grep -c '^----- BEGIN DIFF ' "$PF")" "AC8: a PR with no file of its own carries no DIFF section"
+
+# ── #1722 AC35: the delta holds every path the PR had at either commit ─────────
+g checkout -q -B shapes "$BASE_SHA"
+printf 'a1\nkeep\n' > "$REPO/a.txt"; printf 'b1\nguard\n' > "$REPO/b.txt"
+printf 'added\n' > "$REPO/new.txt"; printf 'r1\n' > "$REPO/ren.txt"
+g add -A; g commit -q -m reviewed-shapes
+SHA_V="$(g rev-parse HEAD)"
+base_at "$BASE_SHA"
+for shape in revert:-guard 'delete:--- a/new.txt' 'rename:--- a/ren.txt'; do
+  g checkout -q -B fixcase "$SHA_V"
+  case "${shape%%:*}" in
+    revert) printf 'b1\n' > "$REPO/b.txt" ;;
+    delete) g rm -q new.txt ;;
+    rename) g mv ren.txt moved.txt ;;
+  esac
+  g commit -q -am "${shape%%:*}"
+  fixture
+  findings_body "$SANDBOX/f.v" reviewer "$SHA_V"
+  comments "owner1:$SANDBOX/f.v"
+  g rev-parse HEAD | tr -d '\n' > "$STUB_DIR/pr-head.77"
+  # What a provider lists: the files that differ from the base now, new names only.
+  g diff --name-only "$BASE_SHA" HEAD > "$STUB_DIR/pr-files.77"
+  render_rr reviewer
+  assert_contains "$(section DIFF "$PF")" "${shape#*:}" "AC35 a fix commit that ${shape%%:*}s a PR file shows it"
+  assert_not_contains "$(cat "$PF")" "No PR file changed" "AC35 ${shape%%:*}: never called no change"
+done
+g checkout -q pr
+base_at "$BASE_MERGED"
 
 # ── AC9: over the cap, the not-embedded line ──────────────────────────────────
 fixture
@@ -454,13 +486,12 @@ assert_eq "1" "$(count_line "$PF" "Change: not embedded (too-large). Read it onc
 assert_eq "0" "$(has_sections "$PF")" "AC9: no section of the data"
 assert_not_contains "$(cat "$PF")" "fix-needle" "AC9: no part of the delta"
 assert_not_contains "$(journal)" "diff-pr" "AC9: a re-review over the cap never reads the whole diff"
-assert_contains "$(journal)" "vcs pr-files 77" "AC9: the re-review path was taken (the PR files were read)"
 digest="$(sed -n 's/.*pipeline-vcs.sh previous-comment 77 \([0-9a-f]\{64\}\)`.*/\1/p' "$PF")"
 assert_eq 64 "${#digest}" 'AC9: oversize still requires checking every previous finding'
 # The verb, over a real pipeline-vcs.sh whose read-comments is the fixture.
 VERB_DIR="$SANDBOX/verb"; mkdir -p "$VERB_DIR"; cp "$TALOS_ROOT"/scripts/* "$VERB_DIR/"
 mv "$VERB_DIR/pipeline-vcs.sh" "$VERB_DIR/real-vcs.sh"
-printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1" = read-comments ]; then cat "$STUB_DIR/read-comments.$2"; else exec bash "$(dirname "$0")/real-vcs.sh" "$@"; fi' > "$VERB_DIR/pipeline-vcs.sh"
+printf '%s\n' '#!/usr/bin/env bash' '[ ! -f "$STUB_DIR/limited" ] || [ "$1" != read-comments ] || { echo "rate-limited reset=1" >&2; exit 7; }' 'if [ "$1" = read-comments ]; then cat "$STUB_DIR/read-comments.$2"; else exec bash "$(dirname "$0")/real-vcs.sh" "$@"; fi' > "$VERB_DIR/pipeline-vcs.sh"
 previous_comment() { ( cd "$REPO" && bash "$VERB_DIR/pipeline-vcs.sh" previous-comment 77 "$digest" > "$GOT" 2> "$ERR" ); }
 sed 's/prev-finding-needle/forged-needle/' "$SANDBOX/f.a" > "$SANDBOX/forged"
 comments "owner1:$SANDBOX/f.a" "mallory:$SANDBOX/forged"
@@ -469,6 +500,10 @@ same_bytes "$SANDBOX/f.a" "$GOT" 'AC9: on-demand lookup selects the exact truste
 comments "mallory:$SANDBOX/forged"
 previous_comment
 assert_eq "1:" "$?:$(cat "$GOT")" 'AC9: a removed or edited trusted comment fails closed'
+: > "$STUB_DIR/limited"
+previous_comment
+assert_eq 7 "$?" 'AC9: a rate limit keeps its own exit code, so the run waits'
+rm -f "${STUB_DIR:?}/limited"
 comments "owner1:$SANDBOX/f.a"
 TALOS_PROMPT_CHANGE_MAX_BYTES=$(($(wc -c < "$SANDBOX/f.a") + 10)) render_rr reviewer
 assert_contains "$(cat "$PF")" 'Change: not embedded (too-large)' 'AC9: the delta and the comment are over the cap'
@@ -517,7 +552,20 @@ comments "owner1:$SANDBOX/n.1" "owner1:$SANDBOX/n.2"
 assert_eq "" "$(python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" < "$STUB_DIR/read-comments.77")" "AC17 a file cited only outside the PR or as a Nit in two rounds asks nothing"
 notes_body "$SANDBOX/n.3" x.sh n.sh
 comments "owner1:$SANDBOX/n.1" "owner1:$SANDBOX/n.3"
-assert_eq "ask x.sh" "$(python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" < "$STUB_DIR/read-comments.77" | head -n 1)" "AC17 the Important finding's file, cited in two rounds, is the area"
+area() { python3 -I -c "$_TALOS_AREA_PY" 2 "**Agent:** reviewer (talos)" 0 "" "$TALOS_ROOT/scripts" < "$STUB_DIR/read-comments.77" | head -n 1; }
+assert_eq "ask x.sh" "$(area)" "AC17 the Important finding's file, cited in two rounds, is the area"
+# Evidence lines name no finding, however often they cite the same files.
+evidence_body() {  # FILE IMPORTANT-PATH
+  { printf '**Agent:** reviewer (talos)\n\n**Blocked** — 1 finding\n\n'
+    receipt "$SHA_A" | sed 's|a:1|src/main.py:10|; s|b:2|src/cli.py:4|'
+    printf 'Resolved timer-expiry fixed %s src/a.py:10 cancels\nOrigin byte-limit missed-earlier %s src/a.py:3 seen\n- [Important] %s:1 — a defect\n' "$SHA_A" "$SHA_A" "$2"; } > "$1"
+}
+evidence_body "$SANDBOX/e.1" src/a.py
+evidence_body "$SANDBOX/e.2" src/b.py
+comments "owner1:$SANDBOX/e.1" "owner1:$SANDBOX/e.2"
+assert_eq "" "$(area)" 'AC17 rounds that block on different files are not the same area'
+comments "owner1:$SANDBOX/e.1" "owner1:$SANDBOX/e.1"
+assert_eq "ask src/a.py" "$(area)" 'AC17 two rounds on the same file still are'
 
 # ── #1722: a review prompt names no command its role may not run ──────────────
 # allows <argv> <command>: does a Bash rule after --allowedTools permit it?
