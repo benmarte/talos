@@ -271,6 +271,31 @@ LIVE_JS = r"""
     soon = setTimeout(settle, 200);
   }
 
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-stop]");
+    if (!button || button.disabled) return;
+    const card = button.closest("[data-run]");
+    const mode = button.dataset.stop;
+    const question = mode === "now"
+      ? "Stop now? Interrupt this stage immediately. Unfinished edits may need recovery."
+      : "Stop lane? Finish the current stage and stop before dispatching more work.";
+    if (!window.confirm(question + "\n" + card.dataset.label)) return;
+    const status = card.querySelector('[role="status"]');
+    for (const item of all(card, "button")) item.disabled = true;
+    status.textContent = "Stop requested";
+    try {
+      const response = await fetch("/stop-lane", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: card.dataset.run, seen: card.dataset.seen, mode }),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!response.ok) status.textContent = response.status === 409 ? "Stale or finished run"
+        : response.status === 403 ? "Stop rejected" : "Stop failed";
+    } catch (error) {
+      status.textContent = "Stop not confirmed — refresh to check";
+    }
+    later();
+  });
   document.addEventListener("pointerdown", (event) => { pressed = event.target; }, true);
   const release = () => { pressed = null; later(); };
   for (const end of ["pointerup", "pointercancel", "dragend", "contextmenu"]) document.addEventListener(end, release, true);

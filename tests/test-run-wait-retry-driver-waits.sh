@@ -17,9 +17,18 @@ case "${1:-}" in
     echo next >> "$d/journal"
     n="$(grep -c '^next$' "$d/journal")"
     line="$(sed -n "${n}p" "$d/next.seq")"
-    printf '%s\n' "${line:-action=wait reason=none}"
+    printf '%s\n' "${line:-stop reason=end-of-script}"
     exit 0 ;;
-  gate) cat "$d/gate.out"; exit 0 ;;
+  gate)
+    if [ -f "$d/merge-after" ] && [ ! -f "$d/gate.out" ]; then
+      printf '%s\0%s\0' '' 'pipeline:ready' >&9 || exit 1
+      echo verdict=merge
+    else
+      cat "$d/gate.out"
+      [ ! -f "$d/merge-after" ] || rm -f "$d/gate.out"
+    fi
+    exit 0 ;;
+  post-merge) echo checkout=returned; exit 0 ;;
 esac
 exec bash "$(dirname "$0")/talos-real.sh" "$@"
 TALOS_wrapH3nLq8TbY5wd
@@ -84,7 +93,8 @@ goes_on "a check missing on no named commit"
 no_run "${PENDING}$NORUN"
 goes_on "a check that was pending earlier in the same wait"
 no_run "${NORUN}pr-checks-required: unread: could not read the checks of PR #12\\n$PENDING"
-goes_on "a wait whose last read failed"
+assert_contains "$OUT" "stop reason=state-unavailable" "AC24 an unread GitHub check is not pending CI"
+assert_not_contains "$OUT" "required-check-missing" "AC24 an unread check cannot prove a missing run"
 no_run "$NORUN" "action=wait reason=cap"
 goes_on "a row with another wait in between"
 
@@ -114,8 +124,62 @@ fx "$MERGE"; gate_says wait base-synced; run
 assert_eq "stop verdict=wait reason=base-synced" "$OUT" "AC3 without --wait-retry a base-synced pass ends the run"
 fx "$MERGE"; gate_says block forbidden-files; run --wait-retry
 assert_eq "stop verdict=block reason=forbidden-files" "$OUT" "AC4 a block verdict still ends the driver"
-fx "$MERGE"; gate_says wait approvals-missing; run --wait-retry
-assert_eq "stop verdict=wait reason=approvals-missing" "$OUT" "AC4 another gate wait still ends the driver"
+fx "$MERGE"; gate_says wait approvals-missing; run
+assert_eq "stop verdict=wait reason=approvals-missing" "$OUT" "without the flag a gate wait still ends the driver"
+fx "$MERGE"; gate_says wait awaiting-human-merge; run --wait-retry
+assert_eq "stop verdict=wait reason=awaiting-human-merge" "$OUT" "a human merge decision is never retried"
+
+# AC10: use the verdict shape of the real gate (a draft is a redispatch).
+for why in ci-rerun approvals-missing draft-pr conflict-check-unverified; do
+  fx "$MERGE" "$MERGE"
+  if [ "$why" = draft-pr ]; then gate_says redispatch "$why"; else gate_says wait "$why"; fi
+  : > "$STUB_DIR/merge-after"
+  run --wait-retry
+  assert_eq 1 "$(grep -c "^wait-retry sleep=60 reason=$why attempt=1 pr=12 issue=9$" "$ERR")" "$why: names the wait once"
+  assert_eq 1 "$(journal | grep -c '^vcs merge-pr 12 --sha ')" "$why: merges once on the next pass" "$OUT $(cat "$ERR")"
+  assert_contains "$OUT" "stop merged pr=12" "$why: the same run completes"
+done
+
+fx "$MERGE" "action=dispatch stage=reviewer pr=12 issue=9"
+gate_says redispatch stale-approvals
+echo stale=reviewer >> "$STUB_DIR/gate.out"
+printf 'APPROVED: fresh\n' > "$STUB_DIR/message"
+printf '{"labels":[],"state":"open"}' > "$STUB_DIR/view-pr.12"
+run --wait-retry
+assert_contains "$(cat "$ERR")" "wait-retry sleep=0 reason=stale-approvals attempt=1 pr=12 issue=9" "AC11 stale approval costs no sleep"
+assert_contains "$(journal)" "agent reviewer" "AC11 same run re-reviews" "$OUT $(cat "$ERR")"
+fx "$MERGE" "$VAL"; gate_says redispatch stale-approvals; run
+assert_eq "stop verdict=redispatch reason=stale-approvals" "$OUT" "no re-review without retry"
+
+bad='stop reason=state-unavailable'
+fx "$bad detail=list-prs:deadline" "$VAL"; run --wait-retry
+assert_contains "$(cat "$ERR")" "wait-retry sleep=30 reason=state-unavailable attempt=1 issue=9" "AC12 one failed read"
+assert_contains "$(journal)" "agent validator" "AC12 a transient read does not spend the pass"
+fx "$bad" "$bad" "$bad" "$bad" "$bad" "$bad" "$VAL"; run --wait-retry
+assert_eq "$bad" "$OUT" "AC12 after six failures the original stop stands"
+assert_eq "30 60 120 240 480" "$(sed -n 's/^wait-retry sleep=\([0-9]*\) reason=state-unavailable .*/\1/p' "$ERR" | paste -sd' ' -)" "AC12 exactly five retries"
+assert_not_contains "$(journal)" "agent validator" "AC12 no dispatch on missing state"
+fx "$bad" "$VAL"; run
+assert_eq "$bad" "$OUT" "a failed read ends a run without --wait-retry"
+
+fx "$VAL"
+echo 'rm -f "$d/hook.current-user"; exit 4' > "$STUB_DIR/hook.current-user"
+printf alice > "$STUB_DIR/current-user"
+run --wait-retry
+assert_contains "$(cat "$ERR")" "wait-retry sleep=30 reason=identity-unavailable attempt=1 issue=9" "retry the failed identity lookup"
+assert_contains "$(journal)" "agent validator" "a fresh identity lets the run continue"
+fx "$VAL"
+printf 4 > "$STUB_DIR/current-user.rc"
+run --wait-retry
+assert_eq 6 "$(journal | grep -c '^vcs current-user')" "five identity retries only"
+assert_contains "$OUT" "reason=identity-unavailable" "identity still unavailable: original wait"
+assert_not_contains "$(journal)" "agent validator" "never bypass an unreadable identity"
+
+fx "$MERGE" "$VAL"
+echo 'rm -f "$d/hook.pr-head"; echo "rate-limited reset=1007" >&2; exit 7' > "$STUB_DIR/hook.pr-head"
+TALOS_NOW=1000 run --wait-retry
+assert_contains "$(cat "$ERR")" "wait-retry sleep=7 reason=rate-limited attempt=1 pr=12 issue=9" "driver waits until the reset"
+assert_contains "$(journal)" "agent validator" "run continues after a driver-side rate limit"
 # (The provider-quota wait is retried too since #1681: tests/test-run-wait-retry-quota.sh.)
 
 finish

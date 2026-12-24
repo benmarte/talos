@@ -73,7 +73,6 @@ board.status_map.*
 board.statuses.*
 board.url
 ci.known_flakes
-design.approval
 developer.checklist
 issues.label_filter
 issues.skip_labels
@@ -90,6 +89,7 @@ merge.required_checks
 merge.union_paths
 observers
 pipeline.risk_areas
+pipeline.role_pilot_issue
 pipeline.stage_when.*
 pipeline.stages
 qa.browser

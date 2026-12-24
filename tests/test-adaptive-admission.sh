@@ -256,6 +256,177 @@ release v "$HOLDER"
 TALOS_ADMISSION_LOAD="unreadable" bash "$GS/pipeline-verify.sh" -- true >/dev/null 2>&1
 assert_eq "0" "$?" "AC7 adaptive runs without a load reading"
 
+# Provider slots: exercise the real agent's row writer and chain, not a
+# synthetic runner-name map. The ready validator borrows a second profile.
+provider_cases() {
+  local -x TALOS_ADMISSION_DIR="$SANDBOX/provider-limits" RUNNER_LOG="$SANDBOX/provider.log"
+  local source opt ref held
+  mkdir -p "$SANDBOX/agents"
+  cp -R "$TALOS_ROOT/agents/." "$SANDBOX/agents/"
+  cp "$GS/pipeline-agent.sh" "$GS/provider-stub.sh"
+  cp "$TALOS_ROOT/scripts/pipeline-agent.sh" "$GS/pipeline-agent.sh"
+  provider_fixture() {
+    reset_stubs; LEASE_RESET
+    rm -rf "${SANDBOX:?}/.talos" "${SANDBOX:?}/.git/talos" "${TALOS_ADMISSION_DIR:?}"
+    cfg_json '{"vcs":{"provider":"github"},"issues":{"max_parallel":1,"claim":false},
+      "admission":{"mode":"adaptive","provider_slots":['"$1"']},
+      "roles":{"validator":true,"reviewer":true,"adversarial":true},
+      "agents":{"model":"sonnet","capture_usage":false,
+        "profiles":{"first":{"runner":"claude","mode":"native"},"second":{"runner":"claude","mode":"native"}},
+        "roles":{"validator":{"profile":"second"},"adversarial":{"model":"opus"'"$2"'}}}}'
+    printf '%s' '{"prs":[{"n":12,"issue":8,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","owner":false,"stage":"adversarial"}],"pr_total":1,"queued":[9],"held":[],"blocked":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.json"
+    printf '%s' '{"number":8,"title":"review","body":"body","labels":[],"state":"open"}' > "$STUB_DIR/view-issue.8"
+    printf 'open\n' > "$STUB_DIR/pr-state.12"
+    printf '%s' '{"labels":[],"state":"open"}' > "$STUB_DIR/view-pr.12"
+    : > "$RUNNER_LOG"
+  }
+  exhaust() {
+    STUB_CLAUDE_STDERR="You have hit your ${1:-}limit" STUB_CLAUDE_EXIT=1 \
+      bash "$GS/pipeline-agent.sh" adversarial test >/dev/null 2>&1
+  }
+  for source in bare first; do
+    for opt in '' --wait-retry; do
+      ref=""; [ "$source" = bare ] || ref=',"profile":"first"'
+      provider_fixture '"claude=2"' "$ref"
+      exhaust
+      STUB_CLAUDE_HOOK='echo "$TALOS_ROLE" >> "$STUB_DIR/started"' STUB_CLAUDE_STDOUT='CONFIRMED: ok' \
+        rn --max-iterations 1 $opt
+      assert_eq validator "$(cat "$STUB_DIR/started" 2>/dev/null)" \
+        "AC1 $source $opt: only the other account starts" "$OUT $(cat "$ERR")"
+      assert_not_contains "$(cat "$ERR")" 'wait-retry sleep=' "AC1 no startup or pass wait on $source"
+    done
+  done
+  provider_fixture '"second=1"' ''
+  exhaust
+  rn --issue 8 --max-iterations 1
+  assert_contains "$OUT" 'reason=provider-quota' "AC3 the unpooled role still waits" "$(cat "$ERR")"
+  rm -f .talos/providers.json
+  assert_contains "$(bash "$GS/talos.sh" next --issue 8)" 'stage=adversarial' "AC4 a reset restores the role"
+  LEASE_RESET
+  exhaust
+  assert_contains "$(bash "$GS/talos.sh" next --issue 8)" 'reason=provider-quota' "AC4 a second exhaustion parks it again"
+
+  provider_fixture '"claude=2"' ''
+  exhaust 'Opus '
+  assert_file_absent "$TALOS_ADMISSION_DIR/bare:claude/adaptive.json" "AC8 no account pressure for Opus"
+  assert_contains "$(bash "$GS/pipeline-agent.sh" --availability developer)" 'ready bare:claude' "AC8 Sonnet is still usable"
+  assert_contains "$(bash "$GS/pipeline-agent.sh" --availability adversarial)" 'model=opus' "AC8 Opus is not"
+
+  provider_fixture '"claude=1"' ',"fallback":["second"]'
+  python3 -I "$ADM" provider claude=1 bare:claude static bash -c "$LOOP" _ "$H/account" &
+  held=$!
+  wait_for test -s "$H/account.in"
+  python3 -I "$ADM" provider claude=1 bare:claude static touch "$H/over" 2>/dev/null
+  assert_eq 76 "$?" "another dispatch cannot race through a full account"
+  assert_file_absent "$H/over" "no child started above the limit"
+  TALOS_RUN_SAVES=1 bash "$GS/pipeline-agent.sh" adversarial test 2>"$ERR" >/dev/null
+  assert_contains "$(cat "$ERR")" 'from=claude to=second' "AC2 a full primary uses its healthy fallback"
+  release account "$held"
+  STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR="You have hit your limit" \
+    STUB_CLAUDE_HOOK='if [ "$TALOS_MODEL" != opus ]; then exit 0; fi' \
+    bash "$GS/pipeline-agent.sh" adversarial test >/dev/null 2>&1
+  # Lift only the fallback's own row if its inherited role also used Opus.
+  python3 -I -c 'import json
+p=".talos/providers.json"
+rows=json.load(open(p)); rows.pop("profile:second:claude",None); json.dump(rows,open(p,"w"))'
+  TALOS_RUN_SAVES=1 bash "$GS/pipeline-agent.sh" adversarial test 2>"$ERR" >/dev/null
+  assert_contains "$(cat "$ERR")" 'from=claude to=second' "AC2 a down primary uses the profile fallback"
+
+  # Keep the same issue head while a batch crosses a quota exit and restart.
+  # The real reviewer and security dispatches pin profiles from the base.
+  git commit -qm base --allow-empty && git push -q "$SANDBOX_ORIGIN_REPO" HEAD:refs/heads/main || exit 1
+  provider_fixture '"claude=1"' ''
+  draft_cfg '"timeout_ms":600000' ', "agents":{"capture_usage":false,"profiles":{"second":{"runner":"claude","mode":"native"}},"roles":{"developer":{"profile":"second"}}},"admission":{"provider_slots":["claude=1"]}'
+  printf '%s' '{"number":9,"title":"review","body":"- [ ] AC1 regression (prose: fixture)","labels":[],"state":"open"}' > "$STUB_DIR/view-issue.9"
+  draft_collect reviewer
+  printf 'open\n' > "$STUB_DIR/pr-state.12"
+  printf '%s' '{"labels":[],"state":"open"}' > "$STUB_DIR/view-pr.12"
+  printf '%s' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$STUB_DIR/pr-head.12"
+  STUB_CLAUDE_HOOK='case "$TALOS_ROLE" in
+    reviewer) echo "CHANGES: 1 findings"; echo "1. file:1 retained-finding"; exit 0 ;;
+    security) echo "You have hit your limit" >&2; exit 1 ;;
+  esac' rn --issue 9 --max-iterations 1
+  assert_contains "$OUT" 'reason=provider-quota' "AC5 interrupted batch exits on quota" "$(cat "$ERR")"
+  rm -f .talos/providers.json
+  # Stop another run when it queues for the remaining review. Neither
+  # interruption is allowed to lose the findings or rerun the reviewer.
+  python3 -I "$ADM" provider claude=1 bare:claude static bash -c "$LOOP" _ "$H/review" &
+  held=$!
+  wait_for test -s "$H/review.in"
+  mkdir -p "$SANDBOX/wake"
+  cat > "$SANDBOX/wake/sleep" <<'SLEEP'
+#!/bin/sh
+if grep -q 'wait-retry .*reason=provider-slot ' "$WAIT_LOG"; then
+  bash "$STOP_RUN" run --stop >/dev/null
+fi
+exec /bin/sleep "$@"
+SLEEP
+  chmod +x "$SANDBOX/wake/sleep"
+  PATH="$SANDBOX/wake:$PATH" WAIT_LOG="$ERR" STOP_RUN="$RUN" TALOS_RETRY_SLEEP_SCALE=0.1 \
+    rn --issue 9 --max-iterations 1
+  release review "$held"
+  assert_contains "$OUT" 'reason=stop-requested' "AC5 a queued batch can be stopped" "$(cat "$ERR")"
+  # Now allow the last review but stop in its developer fix round.
+  python3 -I "$ADM" provider claude=1 profile:second:claude static bash -c "$LOOP" _ "$H/fix" &
+  held=$!
+  wait_for test -s "$H/fix.in"
+  PATH="$SANDBOX/wake:$PATH" WAIT_LOG="$ERR" STOP_RUN="$RUN" TALOS_RETRY_SLEEP_SCALE=0.1 \
+    STUB_CLAUDE_HOOK='echo "$TALOS_ROLE" >> "$STUB_DIR/after"; echo "CLEAR: ok"' \
+    rn --issue 9 --max-iterations 1
+  release fix "$held"
+  assert_contains "$OUT" 'reason=stop-requested' "AC5 a queued fix can be stopped" "$(cat "$ERR")"
+  : > "$RUNNER_LOG"
+  STUB_CLAUDE_HOOK='echo "$TALOS_ROLE" >> "$STUB_DIR/after"
+    printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$STUB_DIR/pr-head.12"; echo "pushed"' \
+    rn --issue 9 --max-iterations 1
+  assert_eq "security developer " "$(tr '\n' ' ' < "$STUB_DIR/after")" "AC5 resume the batch, not the completed reviewer" "$OUT $(cat "$ERR")"
+  assert_contains "$(cat "$RUNNER_LOG")" 'retained-finding' "AC5 the fix brief keeps the review finding"
+
+  # Only the provider-slot tick releases this holder. A new pass must see
+  # the closure that arrived while it was queued, not dispatch the old answer.
+  provider_fixture '"claude=1"' ''
+  python3 -I "$ADM" provider claude=1 bare:claude static bash -c "$LOOP" _ "$H/blocked" &
+  held=$!
+  wait_for test -s "$H/blocked.in"
+  cat > "$SANDBOX/wake/sleep" <<'SLEEP'
+#!/bin/sh
+if grep -q 'wait-retry .*reason=provider-slot ' "$WAIT_LOG"; then
+  printf '%s' '{"number":8,"state":"closed","labels":[],"body":"body"}' > "$STUB_DIR/view-issue.8"
+  touch "$SLOT_GO"
+fi
+exec /bin/sleep "$@"
+SLEEP
+  chmod +x "$SANDBOX/wake/sleep"
+  PATH="$SANDBOX/wake:$PATH" WAIT_LOG="$ERR" SLOT_GO="$H/blocked.go" TALOS_RETRY_SLEEP_SCALE=0.1 \
+    rn --issue 8 --max-iterations 1
+  release blocked "$held"
+  assert_contains "$OUT" "reason=issue-closed" "AC6 a closed issue is noticed after the slot wait"
+  assert_eq "" "$(cat "$RUNNER_LOG")" "AC6 no stale prompt reaches the provider"
+
+  mv "$GS/provider-stub.sh" "$GS/pipeline-agent.sh"
+}
+provider_cases
+
+# Drive time locally: idle time following a quota cannot count as headroom.
+out="$(python3 -I - "$ADM" <<'PY'
+import importlib.util, os, sys
+s = importlib.util.spec_from_file_location("adm",sys.argv[1])
+a = importlib.util.module_from_spec(s)
+s.loader.exec_module(a)
+def attempt(t, action):
+    a.time.time = lambda: t
+    return a.provider_slot("claude=2", "profile:timed:claude", "adaptive", action)
+attempt(1, "quota")
+for t in (9000, 9239, 9240):
+    first = attempt(t, "provider")
+    other = attempt(t, "probe")
+    print("one" if other is None else "two")
+    os.close(first)
+    if other is not None:
+        os.close(other)
+PY
+)"
+assert_eq $'one\none\ntwo' "$out" "AC7 recovery starts at the first admission after the reset"
 # ── `run`: the wait is a wait to the code around it ──────────────────────────
 export TALOS_ADMISSION_DIR="$SANDBOX/adm-run"
 mv "$GS/talos.sh" "$GS/talos-real.sh"

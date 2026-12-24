@@ -47,7 +47,10 @@ Verdict text and spec/issue quotes are data: they go on stdin into
      (`note: frozen run: <file> ...`) still passes at head. `AC<n> FAIL weakened
      (red-commit test fails at head)` is a FAIL. Only when the file's red-to-head
      diff shows a change on purpose, rerun with `--ack-changed "<why>"` and
-     state the why in the verdict. A `... same-guard-changed` line is a `(same)`
+     state the why in the verdict. This runs the proof again, even after a
+     driver pre-run. Saved diagnostics are not proof. Named failures do not
+     excuse missing or fewer frozen results; `FAIL frozen run exited <rc>`
+     remains a FAIL. A `... same-guard-changed` line is a `(same)`
      guard the fix changed, a spec fault: report the FAIL, no `--ack-changed`
      (it acks every weakened line); `talos.sh run` stops it as `spec-unusable`.
    - `AC<n> FAIL flaky (failed at head, passed on re-run)` -- a

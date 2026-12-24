@@ -3,6 +3,14 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- feat(design): opt-in `design.approval: owner` holds the build until an account in `design.approvers` labels the current design `design:approved` on GitHub, GitLab or Azure DevOps; `design:changes` sends it back to the designer. The default stays `none` and PM approval is unchanged (#1660, #1662).
+- feat: opt one issue into combined triage/spec, developer documentation and unified review with `pipeline.role_pilot_issue`; independent gates remain in force.
+- feat(agent): developer stages default to six hours, other stages to two. Set `agents.stage_timeout_s` to `0` to disable. `run` saves unfinished work and retries a timed-out stage once (#1691).
+- fix(run): `--wait-retry` continues through temporary merge waits, stale approvals, rate limits and brief state or identity lookup failures (#1693).
+- feat(run): keep other models working during a model-specific quota reset and optionally limit concurrent stages per account, including fallbacks (#1695, #1738).
+- feat(run): start a detached issue run and request a graceful or immediate stop by run ID from the CLI or local dashboard.
+- perf(run): release clean lanes and issue leases while required CI is pending. Retry runs revisit parked PRs automatically; `state --summary` reports elapsed CI waits.
+- fix(docs): carry a refused re-stamp into the next full docs review, even after restarting on another machine.
 - fix(qa): with PM design approval enabled, a spec change during QA sign-off still goes back to the developer.
 - fix(plugin): record Claude subagent usage when the plugin installation path contains spaces.
 - fix(run): keep each lane’s starting profile, models, approvals, base and merge settings across stages, retries and automatic resumes; stop on changes to sensitive inputs without freezing credentials (#1712).

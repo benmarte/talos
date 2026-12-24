@@ -318,7 +318,11 @@ for lane in lanes:
     if held(c):
         note_claimed(lane, c)
         continue
-    r = git(lane, "status", "--porcelain", "--untracked-files=no")
+    status = ["status", "--porcelain", "--untracked-files=no"]
+    if sys.argv[8:] == ["clean"]:
+        status = ["status", "--porcelain", "--untracked-files=normal", "--", ":/", ":(top,exclude).talos-lane-home",
+                  ":(top,exclude).talos-lane-auto", ":(top,exclude).talos-lane-claim"]
+    r = git(lane, *status)
     if r is None or r.returncode != 0:
         sys.stderr.write("lane skip %s reason=unreadable\n" % lane)
         note(lane, "unreadable", "git -C %s status" % shlex.quote(lane))
@@ -394,13 +398,13 @@ _talos_lane_claim() {
     fi
     # A free marked home first (#1217); creating one is only the fallback (#1309).
     _out="$(python3 -I -c "$_TALOS_INUSE_PY$_TALOS_LANE_PY" claim "$$" "" "$_root" "$_top" \
-        "$SCRIPT_DIR/pipeline-worktree.sh" "${TALOS_BRANCH_PREFIX_ALT:-}")" \
+        "$SCRIPT_DIR/pipeline-worktree.sh" "${TALOS_BRANCH_PREFIX_ALT:-}" "${2:-}")" \
       && [ -n "$_out" ] && [ -d "$_out" ] && { _TALOS_LANE_DIR="$_out"; return 0; }
     _talos_lane_create "$_root" "$_top" && return 0
   else
     _dir="$1"
     _out="$(python3 -I -c "$_TALOS_INUSE_PY$_TALOS_LANE_PY" claim "$$" "$_dir" "" "$_top" \
-        "$SCRIPT_DIR/pipeline-worktree.sh" "${TALOS_BRANCH_PREFIX_ALT:-}")" \
+        "$SCRIPT_DIR/pipeline-worktree.sh" "${TALOS_BRANCH_PREFIX_ALT:-}" "${2:-}")" \
       && [ -n "$_out" ] && [ -d "$_out" ] && { _TALOS_LANE_DIR="$_out"; return 0; }
   fi
   # No free home: what holds each one, and the command that frees it (#1687).
@@ -529,7 +533,7 @@ _talos_lane_refs() {
 # effort; called while this run still holds the claim, so no other driver takes
 # the lane while it goes.
 _talos_lane_cleanup() {
-  local lane="$_TALOS_LANE_DIR" _main _base _b _o _s _refs _r _why=""
+  local lane="$_TALOS_LANE_DIR" _main _base _o _s _refs _r _why=""
   [ -n "$lane" ] && [ -d "$lane" ] || return 0
   _main="$(git -C "$lane" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed -n '1p')"
   [ -n "$_main" ] && [ -d "$_main" ] || _main="$lane"
@@ -569,10 +573,153 @@ _talos_lane_cleanup() {
     return 0
   fi
   # A hand home: never removed. Detach it off a clean, fully-pushed branch.
-  git -C "$lane" symbolic-ref -q HEAD >/dev/null 2>&1 || return 0
   _s="$(git -C "$lane" status --porcelain --untracked-files=no 2>/dev/null)" && [ -z "$_s" ] || return 0
-  _b="$(git -C "$lane" symbolic-ref --short HEAD 2>/dev/null)" || return 0
-  _o="$(git -C "$lane" rev-list "refs/heads/$_b" --not --remotes 2>/dev/null)" || return 0
-  [ -z "$_o" ] || return 0
-  git -C "$lane" checkout --detach "refs/remotes/origin/$_base" >/dev/null 2>&1 || :
+  _talos_lane_detach "$lane" || :
 }
+
+# _talos_lane_detach <lane>: leave <lane> with no PR branch in it (#1309, #1728):
+# already detached, or detached here at origin/<base_branch>, its HEAD all on a
+# remote. 1: it stays as it is.
+_talos_lane_detach() {
+  local _base _o
+  _o="$(git -C "$1" rev-list HEAD --not --remotes 2>/dev/null)" && [ -z "$_o" ] || return 1
+  git -C "$1" symbolic-ref -q HEAD >/dev/null 2>&1 || return 0
+  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
+  git -C "$1" checkout --detach "refs/remotes/origin/${_base:-main}" >/dev/null 2>&1
+}
+_talos_ci_cap() {
+  local _st _TALOS_RL_MODE=""
+  _CI_CAP=""
+  compgen -G "${TALOS_CI_DIR:-/nonexistent}/*[0-9]" > /dev/null || return 0   # no record: no read
+  if ! _st="$(_talos_collect_get "$1")"; then
+    _talos_collect_live collect "$1"
+    [ "$_RC" -eq 0 ] || return 0
+    _st="$_OUT"
+  fi
+  _CI_CAP="$(_talos_ci_record sleep-cap "$1" <<< "$_st")" || _CI_CAP=""
+}
+
+# Only a clean checkout can be handed to another issue. Never clean or reset
+# user work to make a slot available.
+_talos_ci_status() {
+  git --no-optional-locks status --porcelain --untracked-files=normal -- ':/' \
+    ':(top,exclude).talos-lane-home' ':(top,exclude).talos-lane-auto' ':(top,exclude).talos-lane-claim'
+}
+_talos_ci_clean() { local _s; _s="$(_talos_ci_status)" && [ -z "$_s" ]; }
+
+# A dirty checkout belongs to the issue whose stage left it dirty (#1728). The
+# mark names that issue; it is in this worktree's own git directory, so other
+# lanes are not affected. Files from before a stage make no mark.
+_talos_ci_mark() { printf '%s/talos-ci-dirty' "$(git rev-parse --absolute-git-dir)"; }
+
+# _talos_ci_free <issue>: 0 when a stage of <issue> may mark what it leaves: the
+# checkout is clean, or already marked for it.
+_talos_ci_free() {
+  local _m=""
+  _talos_ci_clean && return 0
+  IFS= read -r _m 2>/dev/null < "$(_talos_ci_mark)" || :
+  [ "$_m" = "$1" ]
+}
+
+# _talos_ci_mark_stage <issue> <free 1|0>: a dispatched stage has ended. The one
+# place the mark is written.
+_talos_ci_mark_stage() {
+  if _talos_ci_clean; then rm -f "$(_talos_ci_mark)"; return 0; fi
+  [ "$2" -eq 1 ] && _talos_isnum "$1" || return 0
+  printf '%s\n' "$1" > "$(_talos_ci_mark)" || _talos_stop scratch-unavailable
+}
+
+# _talos_ci_pin: every pass starts here. A clean checkout drops the mark. In
+# _RUN_PIN, for an untargeted run, the issue a dirty checkout is marked for while
+# it is open with an open PR (a failed read keeps it); else the mark goes.
+_talos_ci_pin() {
+  local _TALOS_RL_MODE=""   # a rate limit is no reason to end the run here
+  local _m _n="" _prs
+  _RUN_PIN=""
+  _m="$(_talos_ci_mark)"
+  if _talos_ci_clean; then rm -f "$_m"; return 0; fi
+  [ -z "$_issue" ] && [ -f "$_m" ] || return 0
+  IFS= read -r _n < "$_m" || :
+  if _talos_isnum "$_n"; then
+    if ! _prs="$(_run_open_prs "$_n")"; then _RUN_PIN="$_n"; return 0; fi
+    if [ -n "$_prs" ] && ! _talos_issue_closed "$_n"; then _RUN_PIN="$_n"; return 0; fi
+  fi
+  rm -f "$_m"
+}
+
+# _talos_ci_held <next's answer>: the marked issue needs a person, and no other
+# issue starts among its files. In _act, the wait that names the issue and one
+# dirty path.
+_talos_ci_held() {
+  local _on _p
+  _on="$(sed -n 's/^action=wait reason=\([a-z-]*\).*/\1/p' <<<"$1")"
+  _p="$(_talos_ci_status | sed -n '1s/^...//p')"
+  _act="action=wait reason=checkout-held issue=$_RUN_PIN on=${_on:-ask-owner} path=$_p"
+}
+
+_talos_ci_retry() {
+  local _wait="$1" _cap="${2:-}" _home="${_TALOS_LANE_DIR:-}"
+  # A dirty lane keeps its files and its claim, and one on an unpushed branch its
+  # claim; any other is left without a PR branch and released.
+  [ -z "$_home" ] || { _talos_ci_clean && _talos_lane_detach "$_home"; } || _home=""
+  if [ -n "$_home" ]; then
+    _talos_lane clear
+    _talos_run_pidfile clear
+    _run_policy_publish --move-run "$_run_root"
+    _talos_lane_release
+    _TALOS_LANE_DIR=""
+    cd "$_run_root" || _talos_stop state-unavailable
+    _run_policy_check
+    # Still stoppable by `run --stop --now`: a record of this run's own.
+    _talos_run_pidfile park
+    _RUN_YIELDED=1
+  fi
+  unset TALOS_CI_VISITED
+  _talos_run_wait_retry "$_wait" "$_cap"
+  _talos_run_stop_check
+  if [ -n "$_home" ]; then
+    # Another driver can be active here, or have retired an automatic home.
+    # Never touch its checkout or exit hooks until our claim succeeds.
+    [ "${TALOS_RUN_AUTO_PID:-}" != "$$" ] || _home=auto
+    # `clean`: a home with untracked files is passed over too, and waited for.
+    until _talos_lane_claim "$_home" clean; do
+      [ "$_home" = auto ] || [ -d "$_home" ] || { _talos_emit stop "action=wait reason=no-free-lane"; _talos_end; }
+      _talos_run_wait_retry "action=wait reason=no-free-lane"
+    done
+    _run_policy_publish --move-run "$_TALOS_LANE_DIR"
+    cd "$_TALOS_LANE_DIR" || _talos_stop state-unavailable
+    _run_policy_check
+    _talos_run_take_checkout
+    _talos_run_pidfile unpark
+    _RUN_YIELDED=""
+  fi
+  TALOS_RUN_WR_N="$$:$_RUN_WR_N"; export TALOS_RUN_WR_N
+  _talos_run_continue "$_max" "$((_iter - 1 + _RUN_STAGE_RAN))" "$_issue"
+}
+
+_talos_ci_park() {
+  local _pr="$1" _n="$2" _head="$3" _gate="$4" _line="$5"
+  _talos_lane_stop_check
+  _talos_control_stage ci "$_n"
+  _talos_ci_record park "$_pr" "$_n" "$_head" "$_gate" || _talos_stop scratch-unavailable
+  _talos_lease_release "$_n"
+  _talos_lane clear
+  _talos_collect_drop
+  _talos_run_stop_check
+  if [ -z "$_issue" ]; then
+    # Visit each parked PR at most once between working passes. Even if a
+    # long collect outlasts its due time, a lagging conflict cannot spin.
+    export TALOS_CI_VISITED="${TALOS_CI_VISITED:-},$_pr"
+    # Re-enter the normal walk without carrying stage state; only a pass that
+    # dispatched a stage counts toward --max-iterations.
+    _talos_run_continue "$_max" "$((_iter - 1 + _RUN_STAGE_RAN))"
+  fi
+  if [ "${_RUN_ON_WAIT:-}" = retry ]; then
+    _RUN_WR_N="$_RUN_WR_PREV"
+    case "$_line" in action=wait*) ;; *) _line="action=wait reason=ci-pending" ;; esac
+    _talos_ci_retry "$_line" 60
+  fi
+  _talos_emit stop "$_line"
+  _talos_end
+}
+

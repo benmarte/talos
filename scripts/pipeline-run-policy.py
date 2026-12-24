@@ -124,7 +124,7 @@ def _run_begin(project, user):
     root, common = os.path.realpath(root), os.path.realpath(common)
     here = _digest(root)
     lane = _pin.get('lane', here)
-    if here != lane and (root != env.get('TALOS_RUN_STAGE')
+    if here != _pin.get('checkout', lane) and (root != env.get('TALOS_RUN_STAGE')
                          or os.path.lexists(os.path.join(root, '.talos-lane-home'))):
         _reject('project-binding-lost')
     if not _blob and bool(project) != os.path.lexists(env['TALOS_RUN_PROJECT']):
@@ -284,6 +284,21 @@ def _publish():
             if secret_shape(model) or model.startswith('env:'):
                 _reject()
         _pin['decisions'] = _digest(_decisions())
+    _emit_policy()
+
+
+def _move_checkout(destination):
+    # The caller validated the old checkout and live settings. Keep the
+    # original lane in authority; only the active checkout digest moves.
+    target = _git_out('-C', destination, 'rev-parse', '--show-toplevel')
+    common = _git_out('-C', destination, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    if not target or not common or not os.path.samefile(common, _git_out('rev-parse', '--git-common-dir')):
+        _reject('project-binding-lost')
+    _pin['checkout'] = _digest(os.path.realpath(target))
+    _emit_policy()
+
+
+def _emit_policy():
     text = _encode(_pin)
     # Check the complete serialization too, including structural names and
     # environment-derived choices, not just the loader's input leaves.

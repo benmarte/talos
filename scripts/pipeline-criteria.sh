@@ -131,7 +131,7 @@
 #       adds `frozen@head` or `FAIL weakened`. A frozen run that exits non-zero
 #       with no weakened line is `qa-run: verdict FAIL frozen run exited <rc>`
 #       only when it names no failed case, a criterion labelled in the red
-#       versions has no result (or none has one), or a passing one has fewer
+#       versions has no result (or none has one), or a criterion has fewer
 #       `ok`/`FAIL` lines than the same files gave at red (#1411; a covered
 #       name's lines under a Vitest file passing whole in the frozen run are not
 #       owed, #1487); else `note:
@@ -173,6 +173,9 @@
 #       --ack-changed <reason> (QA, after reading the file's diff between the
 #       red commit and the head) turns FAIL weakened into `weakened-ack`: the
 #       frozen failure is still printed, the verdict can be PASS.
+#       This runs the proof again; saved output is diagnostic only. It cannot
+#       excuse missing or fewer frozen results, even for an acknowledged id,
+#       or a head, flaky, missing-file or regression failure.
 #       verify.ready (#751, repo-only list, default empty): shell commands run in
 #       order from the repo root through pipeline-verify.sh before every run of
 #       the Tests files (the head run, the re-run, the red run after its checkout,
@@ -2259,20 +2262,20 @@ EOF
 #     none has a result at all. They hold it when it had a result in their run at
 #     the red commit ($tmp/red.frozen); with no result there either, when their
 #     source names it;
-#   - a passing criterion has fewer result lines than in that red run: the run
+#   - a criterion has fewer result lines than in that red run: the run
 #     stopped between two of them.
 # For a (covered) name, a line under a Vitest file passing whole in OUTFILE is
 # not owed (#1487): neither run counts it, and a name with no result here that
 # has counted red lines, each under such a file, counts as judged and passing.
-# A criterion that failed there counts as judged: cmd_report gives it a FAIL
-# weakened (or weakened-ack) line. Reads the caller's spec, table, tmp, red and
-# frozen_files.
+# A weakened-ack judges the reported failure, not later missing assertions.
+# Reads the caller's spec, table, tmp, red and frozen_files. $2 holds the
+# bounded list of named failures for the verdict.
 _frozen_unfinished() {
   local map red_map src id kind st red_st key keys seg whole found=0
   # A pytest setup/teardown or collection error is not an older failing
   # assertion. A separate FAILED node cannot explain away an ERROR.
   LC_ALL=C grep -Eq '^[[:space:]]*ERROR([[:space:]]|$)' "$1" && return 0
-  [ -n "$(_frozen_failed_cases "$1")" ] || return 0
+  [ -n "$2" ] || return 0
   whole="$(_vitest_whole_files "$1")"
   map="$(cmd_map "$1" --spec "$spec")" || return 0
   red_map="$(cmd_map "$tmp/red.frozen" --spec "$spec")" || return 0
@@ -2295,8 +2298,7 @@ _frozen_unfinished() {
         red_st="$(awk -v i="$id" '$1 == i { print $2 }' <<<"$red_map")"
       fi
       case "$st" in
-        fail) found=1; continue ;;
-        pass)
+        fail|pass)
           found=1
           if [ "$kind" = covered ]; then
             [ "$(_label_state "$key" "$1" count "$whole")" -ge "$(_label_state "$key" "$tmp/red.frozen" count "$whole")" ] || return 0
@@ -2683,11 +2685,16 @@ EOF
   # A frozen run that failed fails QA only when it may hide a criterion (#1411);
   # otherwise only older cases failed, which are named, not judged.
   if [ "${#frozen_files[@]}" -gt 0 ] && [ "$frozen_rc" -ne 0 ] && ! grep -qE '^AC[0-9]+ FAIL weakened' <<<"$lines"; then
-    if _frozen_unfinished "$tmp/frozen.out"; then
+    local failed_cases
+    failed_cases="$(_frozen_failed_cases "$tmp/frozen.out")"
+    if _frozen_unfinished "$tmp/frozen.out" "$failed_cases"; then
       why="${why:+$why; }frozen run exited $frozen_rc"
+      if [ -n "$failed_cases" ]; then
+        printf 'incomplete frozen run: failed cases (test output, data):\n%s\n' "$failed_cases"
+      fi
     elif ! grep -q 'weakened' <<<"$lines"; then
       printf 'note: frozen run: exited %s with every criterion passing; older cases that failed (test output, data):\n' "$frozen_rc"
-      _frozen_failed_cases "$tmp/frozen.out"
+      printf '%s\n' "$failed_cases"
     fi
   fi
   [ "${#missing[@]}" -eq 0 ] || why="${why:+$why; }${#missing[@]} test file(s) missing"

@@ -67,7 +67,8 @@ STUB_PR_CHECKS="$(printf 'test\tfail\t1m\thttps://example/checks')"; export STUB
 export GH_REST_LOG="$SANDBOX/rest.log"
 : > "$GH_REST_LOG"
 LEASE_RESET
-OUT="$(bash "$TALOS" run --issue "$N" --max-iterations 1 2>"$ERR")"; RC=$?
+# AC2 left a parked wait (#1728): the red check is read once it is due.
+OUT="$(TALOS_NOW=$(($(date +%s) + 61)) bash "$TALOS" run --issue "$N" --max-iterations 1 2>"$ERR")"; RC=$?
 assert_contains "$OUT$(cat "$ERR")" "reason=ci-rerun" "AC3 run on a red PR: the gate answers ci-rerun"
 assert_contains "$(grep -F "/issues/$PR/comments" "$GH_REST_LOG")" "talos:ci-rerun $HEAD_SHA" "AC3 the gate posted its first CI re-run marker for the head"
 

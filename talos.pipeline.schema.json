@@ -614,6 +614,10 @@
     "pipeline": {
       "type": "object",
       "properties": {
+        "role_pilot_issue": {
+          "type": "integer",
+          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+        },
         "risk_areas": {
           "type": "array",
           "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
@@ -767,7 +771,11 @@
         "approval": {
           "type": "string",
           "default": "none",
-          "description": "Repo-only: honoured only in the repo's talos.pipeline.json."
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "approvers": {
+          "type": "array",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         }
       },
       "patternProperties": {
@@ -1378,6 +1386,10 @@
         "mode": {
           "type": "string",
           "default": "static",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "provider_slots": {
+          "type": "array",
           "description": "May be set in the user-level file or the repo's talos.pipeline.json."
         },
         "verify_slots": {

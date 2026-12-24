@@ -388,6 +388,15 @@ assert_contains "$(cat "$STUB_DIR/read-comments.12")" "spec: key=$(key_of "$SPEC
 nx --issue 9
 check "action=dispatch stage=qa pr=12 issue=9" "AC13 the next next --issue 9 answers the PR's own stage, not spec-changed"
 
+# A direct TERM in the agent wait must finish done, not just stage_complete.
+run_fixture
+printf 'kill -TERM "$TALOS_RUN_PID"\n' >> "$STUB_DIR/hook.developer.1"
+drv 2
+assert_contains "$(journal)" "hooks run_end stop reason=stop-requested --issue 9" "TERM closes the developer run"
+assert_eq "0" "$(journal | grep -c '^agent qa$')" "TERM suppresses the next dispatch"
+nx --issue 9
+check "action=dispatch stage=qa pr=12 issue=9" "TERM leaves the new stamp; no extra spec-changed round"
+
 # AC12: a PR URL alone cannot verify that no change was needed.
 run_fixture
 rm -f "$STUB_DIR/hook.developer.1"

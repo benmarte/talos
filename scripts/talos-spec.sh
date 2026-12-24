@@ -146,8 +146,16 @@ _talos_section_record() {
 # tell a marker-only revision from a change to build; both are best effort -- with no marker read the stamp keeps the pre-#1402
 # single-key shape and `next` routes every spec change to the developer.
 _talos_spec_stamp() {
-  local _stamp _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}" _design=""
-  if _talos_design_enabled; then
+  local _stamp _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}" _design="" _dm=stamp
+  if [ "${_STAMP_FIRST:-0}" = 1 ] && _talos_design_owner; then
+    # The stamp of a PR just opened names the design the owner approved. A later one
+    # is the PR review's: a label moved since then must not hold the PR back.
+    TALOS_DESIGN_REVIEW=owner _talos_cap _vcs view-issue "$1" --spec
+    [ "$_RC" -eq 0 ] || return 1
+    _doc="$_OUT"
+    python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage designer <<< "$_doc" || { [ "$?" = 3 ] || return 1; _dm=stamp-any; }
+    _design="$(python3 -I "$SCRIPT_DIR/talos_design.py" "$_dm" "$1" <<< "$_doc")" || return 1
+  elif _talos_design_enabled; then
     if [ -z "${5:-}" ]; then
       TALOS_DESIGN_REVIEW=1 _talos_cap _vcs view-issue "$1" --spec
       [ "$_RC" -eq 0 ] || return 1

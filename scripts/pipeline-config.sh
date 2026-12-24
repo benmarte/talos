@@ -1483,6 +1483,8 @@ def _validate_int_key(key, value):
             iv = int(value)
     elif isinstance(value, str) and re.fullmatch(r"\s*[0-9]{1,18}\s*", value):
         iv = int(value)
+    if iv == 0 and key.endswith(".stage_timeout_s"):
+        return 0
     if iv is not None and lo <= iv <= hi:
         return iv
     if _running:
@@ -2185,7 +2187,7 @@ case "${1:-}" in
   --pin-run)
     [ -z "${TALOS_RUN_POLICY+x}${TALOS_RUN_SEAL+x}" ] || exit 3
     _CFG_CREATING=True; _CFG_RUNNING=True ;;
-  --seal-run | --run-check) _CFG_RUNNING=True ;;
+  --seal-run | --run-check | --move-run) _CFG_RUNNING=True ;;
 esac
 if [ -n "${TALOS_RUN_POLICY+x}${TALOS_RUN_SEAL+x}${TALOS_RUN_BASE_BLOB+x}${TALOS_RUN_PROJECT+x}${TALOS_RUN_DRAFT+x}" ] \
    || { [ -n "${TALOS_RUN_STARTED:-}" ] && [ -n "${TALOS_RUN_PID:-}" ]; }; then
@@ -2261,11 +2263,13 @@ case "${1:-}" in
     python3 -I -c "$_CFG_READ_PY" pin "$(_locate_project_cfg)" "$(_locate_user_cfg)" \
       "$(_talos_known_keys_json)" "$(_cfg_loader_src)" "$_CFG_FALLBACK_PY" "$_CFG_INT_PY" "${2:-}"
     exit $? ;;
-  --run-check)
+  --run-check | --move-run)
     python3 -I -c 'import sys
 exec(sys.argv[3])
 if "decisions" not in _pin: _reject()
-load_layers(sys.argv[1], sys.argv[2])' "$(_locate_project_cfg)" "$(_locate_user_cfg)" "$(_cfg_loader_src)"
+load_layers(sys.argv[1], sys.argv[2])
+if sys.argv[4] == "--move-run": _move_checkout(sys.argv[5])' \
+      "$(_locate_project_cfg)" "$(_locate_user_cfg)" "$(_cfg_loader_src)" "$1" "${2:-}"
     exit $? ;;
 esac
 

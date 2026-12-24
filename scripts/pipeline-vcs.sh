@@ -2505,13 +2505,25 @@ _vi_spec_filter() {
   # A design decision is an approval, even on repos that opt out of checking
   # ordinary marker authors. Resolve identity and require membership for both
   # the spec and its design history; never fall back to the discussion.
-  if [ "${TALOS_DESIGN_REVIEW:-}" = 1 ]; then set -- --strict "$@"; fi
+  case "${TALOS_DESIGN_REVIEW:-}" in 1 | owner) set -- --strict "$@" ;; esac
   # The comment payloads can exceed Linux's single-argument limit
   # (MAX_ARG_STRLEN, 128 KiB): issues with a large comment history hit
   # "Argument list too long" on the argv form, and every caller reads that as
   # state-unavailable. Feed the two JSON payloads on stdin instead, one line
   # each; the two spec headers stay the sole argv entry.
-  (_vi_trust_load "$@"; printf '%s\n%s\n' "$_vf_meta" "$_vf_comments" | python3 -I -c "$(_vcs_shared_trust_py)
+  (_vi_trust_load "$@"
+  if [ "${TALOS_DESIGN_REVIEW:-}" = owner ]; then
+    # A refused lookup (an app token) is an answer; one that failed is none. The
+    # login is cached, so asking again costs no read.
+    shift
+    _vf_rc=0
+    _vcs_shared_current_user fail-open "$@" >/dev/null || _vf_rc=$?
+    DESIGN_AGENT_REFUSED=""
+    [ "$_vf_rc" -ne 3 ] || DESIGN_AGENT_REFUSED=1
+    DESIGN_APPROVERS="$(cfg design.approvers)"
+    export DESIGN_AGENT_REFUSED DESIGN_APPROVERS
+  fi
+  printf '%s\n%s\n' "$_vf_meta" "$_vf_comments" | python3 -I -c "$(_vcs_shared_trust_py)
 $_VI_PM_SPEC_PY
 import json, sys
 
@@ -2520,7 +2532,8 @@ comments = json.loads(sys.stdin.readline()).get('comments', [])
 if not isinstance(comments, list):
     comments = []
 
-review = os.environ.get('TALOS_DESIGN_REVIEW') == '1'
+owner = os.environ.get('TALOS_DESIGN_REVIEW') == 'owner'
+review = owner or os.environ.get('TALOS_DESIGN_REVIEW') == '1'
 if review:
     author_check_active = True
 spec_comments = [c for c in comments if is_pm_spec(c, sys.argv[1]) and author_trusted(c)]
@@ -2543,8 +2556,58 @@ if review or os.environ.get('TALOS_DESIGN_REVIEW') == 'history':
         and (c.get('body') or '').rstrip('\r\n').rsplit('\n', 1)[-1] in markers
         and not is_pm_spec(c, sys.argv[1])
     ]
+if owner:
+    # The owner's gate (talos_design.py owner_review): every spec revision, who
+    # Talos is and who may decide, and what was said since the last request.
+    mark = '<!-- talos:owner-design -->'
+    result['design_comments'] = [
+        c for c in comments if author_trusted(c) and not is_pm_spec(c, sys.argv[1])
+        and body_last_line(c.get('body')) in ('<!-- talos:design -->', mark)
+    ]
+    result['spec_comments'] = spec_comments
+    result['design_owner'] = {
+        'agent': os.environ.get('CURRENT_USER', ''), 'refused': os.environ.get('DESIGN_AGENT_REFUSED') == '1',
+        'trust': bool(effective_trusted),
+        'approvers': [a.strip() for a in os.environ.get('DESIGN_APPROVERS', '').splitlines() if a.strip()]}
+    names = {str(l.get('name') if isinstance(l, dict) else l).casefold() for l in result['labels']}
+    asked = any('<!-- talos:owner-design request=' in c['body'] for c in result['design_comments'])
+    result['design_decision'] = asked and bool(names & {'design:approved', 'design:changes'})
+    result['design_feedback'] = [
+        dict(c, trusted=author_trusted(c)) for c in comments
+        if not is_talos_comment(c.get('body') or '') and not is_pm_spec(c, sys.argv[1])
+    ] if asked and 'design:changes' in names else []
 print(json.dumps(result))
 " "$(_vi_spec_headers)")
+}
+
+# _vi_spec_answer <n> <events-fn> <meta> <comments> <resolver-cmd> [args...]: the
+# --spec document. Under the owner's gate, and only while a decision label is on
+# an issue whose review was requested, it also carries the label history
+# (design_events): <events-fn> <n> prints [{label, action: add|remove, actor,
+# human, at}], every page or a failure. null says it could not be read, so
+# nothing is approved; a rate limit fails the verb, which makes it a wait.
+_vi_spec_answer() {
+  local _va_n="$1" _va_fn="$2" _va_out _va_ev
+  shift 2
+  if [ "${TALOS_DESIGN_REVIEW:-}" != owner ]; then
+    _vi_spec_filter "$@"
+    return
+  fi
+  _va_out="$(_vi_spec_filter "$@")" || return 1
+  case "$_va_out" in
+    *'"design_decision": true'*) ;;
+    *) printf '%s\n' "$_va_out"; return 0 ;;
+  esac
+  if ! _va_ev="$("$_va_fn" "$_va_n")" || [ -z "$_va_ev" ]; then
+    ! _vcs_rl_peek >/dev/null || return 1
+    echo "pipeline-vcs: view-issue: could not read the label history of issue #$_va_n; no design decision counts" >&2
+    _va_ev=null
+  fi
+  printf '%s\n%s\n' "$_va_out" "$_va_ev" | python3 -I -c '
+import json, sys
+doc = json.loads(sys.stdin.readline())
+doc["design_events"] = json.loads(sys.stdin.read())
+print(json.dumps(doc))'
 }
 
 # ── Delta comment filter (view-issue --since-stage, #548) ─────────────────────
@@ -6773,6 +6836,25 @@ _gh_comments_obj() {
   printf '%s' "$_obj"
 }
 
+# _gh_design_events <issue> -- the design:* label history for the owner's gate
+# (_vi_spec_answer): GET issues/<n>/events, every page. An event names the account
+# that made it; an app's, or one an app made for a person, is not a person's.
+_gh_design_events() {
+  _gh_pages "$_GH_API/issues/$1/events?per_page=100" "" events | python3 -I -c '
+import json, sys
+out = []
+for e in json.load(sys.stdin):
+    if e.get("event") not in ("labeled", "unlabeled"):
+        continue
+    label = e["label"]["name"]
+    if not label.casefold().startswith("design:"):
+        continue
+    who = e.get("actor") or {}
+    out.append({"label": label, "action": "add" if e["event"] == "labeled" else "remove", "actor": who.get("login") or "",
+                "human": who.get("type") == "User" and not e.get("performed_via_github_app"), "at": e["created_at"]})
+print(json.dumps(out))'
+}
+
 # _gh_marker_data <pr> -- {"headRefOid", "baseRefName", "labels", "comments"} for
 # the approval-marker readers, from two REST reads (the PR, every comment).
 # Non-zero, nothing on stdout, when either fails.
@@ -7648,7 +7730,7 @@ print(json.dumps({'title': d.get('title', ''), 'body': d.get('body') or '',
                   'labels': [{'name': l['name']} for l in d.get('labels', [])]}))
 ")"
         if [ "$_vi_spec" = "true" ]; then
-          _vi_spec_filter "$_vi_meta" "$_vi_comments" _gh_user_login
+          _vi_spec_answer "$_vi_n" _gh_design_events "$_vi_meta" "$_vi_comments" _gh_user_login
         else
           _vi_delta_filter "$_vi_meta" "$_vi_comments" _gh_user_login
         fi
@@ -9334,7 +9416,7 @@ try:
     # real note is told by its id.
     assert isinstance(notes, list) and all(isinstance(n, dict) and "id" in n for n in notes)
     import os
-    review = os.environ.get("TALOS_DESIGN_REVIEW") == "1"
+    review = os.environ.get("TALOS_DESIGN_REVIEW") in ("1", "owner")
     out = [{"id": n.get("id"), "body": n.get("body") or "",
             **({"url": n["url"]} if review and n.get("url") else {}),
             "author": {"login": (n.get("author") or {}).get("username", "")},
@@ -9344,6 +9426,25 @@ except Exception:
     sys.exit(1)
 print(json.dumps({"comments": out}))
 '
+  }
+  # Issue <n>'s design:* label history for the owner's gate (_vi_spec_answer):
+  # GET projects/:id/issues/<n>/resource_label_events, every page. A deleted
+  # label's event has no label; it cannot be a design label that is there now.
+  _gl_design_events() {
+    local _raw
+    _raw="$(glab api --paginate "projects/$(_gl_api_project)/issues/$1/resource_label_events?per_page=100")" || return 1
+    [ -n "$_raw" ] || return 1
+    printf '%s' "$_raw" | _vcs_paginate_merge | python3 -I -c '
+import json, sys
+out = []
+for e in json.load(sys.stdin):
+    if e["action"] not in ("add", "remove"):
+        sys.exit(1)
+    label = (e["label"] or {}).get("name") or ""
+    if label.casefold().startswith("design:"):
+        who = (e.get("user") or {}).get("username") or ""
+        out.append({"label": label, "action": e["action"], "actor": who, "human": bool(who), "at": e["created_at"]})
+print(json.dumps(out))' 2>/dev/null
   }
   # MR <iid> as the approval-marker readers' input (#736): {"headRefOid",
   # "baseRefName", "labels", "comments"} from `glab mr view` (head sha from
@@ -9554,7 +9655,7 @@ d = json.load(sys.stdin)
 print(json.dumps({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or []}))
 ")" || exit 1
         if [ "$_glvi_spec" = "true" ]; then
-          _vi_spec_filter "$_glvi_meta" "$_glvi_cm" _gl_current_user
+          _vi_spec_answer "$_glvi_n" _gl_design_events "$_glvi_meta" "$_glvi_cm" _gl_current_user
         else
           _vi_delta_filter "$_glvi_meta" "$_glvi_cm" _gl_current_user
         fi
@@ -11585,7 +11686,7 @@ for c in d["comments"]:
         body = html.unescape(body)
     out.append({"author": {"login": a.get("uniqueName") or ""}, "body": body,
                 "createdAt": c.get("createdDate") or c.get("modifiedDate") or ""})
-    if os.environ.get("TALOS_DESIGN_REVIEW") == "1":
+    if os.environ.get("TALOS_DESIGN_REVIEW") in ("1", "owner"):
         out[-1]["updatedAt"] = c.get("modifiedDate") or ""
         if c.get("url"):
             out[-1]["url"] = c["url"]
@@ -11618,6 +11719,44 @@ def when(c):
 out.sort(key=when)
 json.dump({"comments": out}, sys.stdout)
 ' 2>/dev/null
+  }
+  # Work item <id>'s design:* tag history for the owner's gate (_vi_spec_answer):
+  # GET {org}/{project}/_apis/wit/workItems/{id}/updates, 200 at a time. An update
+  # carries the whole System.Tags before and after, so the difference is what
+  # its author changed. The time is System.ChangedDate's: the newest update's
+  # own revisedDate is the year 9999.
+  _az_design_events() {
+    local _eb _ep _page _pages="" _skip=0 _count
+    _eb="$(_azure_org)" && _ep="$(_azure_project_path)" || return 1
+    while :; do
+      _page="$(az rest --method get --resource "$ADO_RESOURCE" \
+        --url "$_eb/$_ep/_apis/wit/workItems/$1/updates?\$top=200&\$skip=$_skip&api-version=7.1")" || return 1
+      _page="$(printf '%s' "$_page" | python3 -I -c '
+import json, sys
+def tags(text):
+    return {t.strip().casefold() for t in (text or "").split(";") if t.strip().casefold().startswith("design:")}
+rows, out = json.load(sys.stdin)["value"], []
+for u in rows:
+    fields = u.get("fields") or {}
+    if "System.Tags" not in fields:
+        continue
+    old, new = tags(fields["System.Tags"].get("oldValue")), tags(fields["System.Tags"].get("newValue"))
+    if old == new:
+        continue
+    who, at = (u.get("revisedBy") or {}).get("uniqueName") or "", fields["System.ChangedDate"]["newValue"]
+    out += [{"label": l, "action": a, "actor": who, "human": bool(who), "at": at}
+            for a, some in (("remove", old - new), ("add", new - old)) for l in sorted(some)]
+print(len(rows))
+print(json.dumps(out))' 2>/dev/null)" || return 1
+      _count="${_page%%$'\n'*}"
+      _pages="$_pages${_page#*$'\n'}"$'\n'
+      [ "$_count" -ge 200 ] || break
+      _skip=$((_skip + 200))
+      [ "$_skip" -lt 20000 ] || return 1
+    done
+    printf '%s' "$_pages" | python3 -I -c '
+import json, sys
+print(json.dumps([e for line in sys.stdin if line.strip() for e in json.loads(line)]))'
   }
   # PR <id> as `az repos pr show` prints it, with `labels` replaced by the PR
   # labels API's names as [{"name": ...}] (#702): `pr show` never carries labels
@@ -11890,7 +12029,7 @@ d = json.load(sys.stdin)
 print(json.dumps({'title': d.get('title') or '', 'body': d.get('body') or '', 'labels': d.get('labels') or []}))
 ")" || exit 1
         if [ "$_azvi_spec" = "true" ]; then
-          _vi_spec_filter "$_azvi_meta" "$_azvi_cm" _az_user_login
+          _vi_spec_answer "$_azvi_n" _az_design_events "$_azvi_meta" "$_azvi_cm" _az_user_login
         else
           _vi_delta_filter "$_azvi_meta" "$_azvi_cm" _az_user_login
         fi
@@ -13953,6 +14092,99 @@ sys.exit(4 if len(raw) > int(sys.argv[2]) else 0)
   esac
 }
 
+# _vcs_design_guard: with design.approval: owner, a write that would change the
+# owner's gate is refused before the provider is asked: a design:review,
+# design:approved or design:changes label, the gate's own marker, and on GitLab a
+# quick action that moves such a label. It keeps an honest stage from doing this
+# by accident. It is not what makes an approval valid: a shell check cannot stop
+# whoever holds the token, so the gate counts label events by their actor
+# (talos_design.py). TALOS_DESIGN_SYNC is set for talos.sh's own gate writes.
+# With any other design.approval it reads and refuses nothing.
+_vcs_design_guard() {
+  local _dg_body="" _dg_read="" _dg_i=1 _dg_at="" _dg_f _dg_why _dg_labels=()
+  case "$VERB" in
+    label-issue|label-pr|create-issue|create-pr|comment-issue|comment-pr|edit-pr-body|close-issue|approve-pr|mark-needs-owner|upsert-pr-comment) ;;
+    *) return 0 ;;
+  esac
+  [ -z "${TALOS_DESIGN_SYNC:-}" ] && [ "$(cfg design.approval)" = owner ] || return 0
+  case "$VERB" in
+    label-issue|label-pr) _dg_labels=(${ARGS[@]+"${ARGS[@]:1}"}) ;;
+    create-issue)
+      _dg_at=1
+      while [ "$_dg_i" -lt "${#ARGS[@]}" ]; do
+        [ "${ARGS[$_dg_i]}" != --label ] || _dg_labels+=("${ARGS[$((_dg_i + 1))]-}")
+        _dg_i=$((_dg_i + 1))
+      done ;;
+    create-pr) _dg_at=2 ;;
+    upsert-pr-comment) _dg_body="$(cat "${ARGS[2]:-/dev/null}")" ;;  # the staged body, its marker included
+    *) _dg_body="${ARGS[1]-}" ;;
+  esac
+  if [ -n "$_dg_at" ] && [ -r "${ARGS[$_dg_at]-}" ] && [ ! -d "${ARGS[$_dg_at]}" ]; then
+    # What is checked is what is sent: a pipe can be read once only, and a file
+    # can change after the check.
+    _dg_f="${_CFG_CACHE_DIR:-}/design-guard-body"
+    cat "${ARGS[$_dg_at]}" > "$_dg_f" || { echo "pipeline-vcs: $VERB: could not check the body; nothing changed" >&2; exit 1; }
+    ARGS[$_dg_at]="$_dg_f"
+    _dg_body="$(cat "$_dg_f")"
+  fi
+  # A work item stores HTML: text that is no marker as written can be read back
+  # as one, so the gate looks at what every reader will see.
+  case "$PROVIDER:$VERB" in azure:*-pr | azure:*-pr-*) _dg_f=pr ;; *) _dg_f="$PROVIDER" ;; esac
+  if [ "$_dg_f" = azure ] && [ -n "$_dg_body" ]; then
+    _dg_read="$(printf '%s' "$_dg_body" | _az_wi_as_read)" \
+      || { echo "pipeline-vcs: $VERB: could not check how the body reads back; nothing changed" >&2; exit 1; }
+  fi
+  _dg_why="$(printf '%s\0%s' "$_dg_body" "$_dg_read" | python3 -I -c '
+import re, sys
+provider, labels = sys.argv[1], sys.argv[2:]
+gate = {"design:review", "design:approved", "design:changes"}
+
+def names_gate(text):
+    # Every separator an adapter or a CLI splits a label argument on.
+    return any(t in gate for t in re.split(r"[\s,;~\"\x27]+", text.casefold()))
+
+def refuse(why):
+    print(why)
+    sys.exit(0)
+
+if any(names_gate(l) for l in labels):
+    refuse("it names a design:review, design:approved or design:changes label")
+body, read = sys.stdin.buffer.read().decode("utf-8", "replace").split("\0", 1)
+if any(re.search(r"<!--\s*talos:owner-design", t, re.I) for t in (body, read)):
+    refuse("the text holds, or reads back as, the marker of the design gate")
+if provider == "gitlab":
+    # GitLab runs a quick action on any line that is not in a closed code fence.
+    # Only the plain form of one is skipped; with any other fence every line counts.
+    lines, keep, held = body.replace("\r\n", "\n").replace("\r", "\n").split("\n"), [], None
+    plain = not any(re.match(r"\s*(`{4,}|~{3,})", l) for l in lines)
+    for l in lines:
+        if held is not None:
+            held.append(l)
+            if l == "```":
+                held = None
+        elif plain and re.fullmatch(r"```[^`]*", l):
+            held = [l]
+        else:
+            keep.append(l)
+    for l in keep + (held or []):
+        m = re.match(r"\s*/([a-z_]+)(?:\s+(.*))?$", l, re.I)
+        if not m:
+            continue
+        verb, rest = m[1].lower(), (m[2] or "").strip()
+        if verb in ("copy_metadata", "relabel"):
+            refuse("/%s replaces or copies labels, the design gate included" % verb)
+        if verb in ("unlabel", "remove_label") and not rest:
+            refuse("/%s without a label removes the design gate too" % verb)
+        if verb in ("label", "labels", "unlabel", "remove_label") and (names_gate(rest) or re.search(r"~\d+(?![\w:-])", rest)):
+            refuse("/%s names a design gate label, or a label by number" % verb)
+' "$PROVIDER" ${_dg_labels[@]+"${_dg_labels[@]}"})" \
+    || { echo "pipeline-vcs: $VERB: could not check the write against the design gate; nothing changed" >&2; exit 1; }
+  [ -z "$_dg_why" ] || {
+    echo "pipeline-vcs: $VERB: refused: $_dg_why. With design.approval: owner, only the owner decides on a design. Nothing changed." >&2
+    exit 1
+  }
+}
+
 # post-threat-model <n> --body-file <path|-> (#1089): the threat stage sends only
 # its `## Threat model` section and Talos posts the latest PM spec above it, so
 # the model never re-types a spec that does not fit one Bash command. The spec is
@@ -14008,10 +14240,12 @@ for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
     echo "[dry-run] view-issue $_tm_n --spec; then comment-issue $_tm_n (the latest PM spec, a blank line, the section)"
     exit 0
   fi
-  _tm_review=0
+  _tm_review=0 _tm_owner=0
   if [ "$VERB" = post-design ]; then
     _tm_review=history
-    [ "$(cfg design.approval)" != pm ] || _tm_review=1
+    # Publishing needs the trusted history, never the owner's label events.
+    case "$(cfg design.approval)" in pm | owner) _tm_review=1 ;; esac
+    [ "$(cfg design.approval)" != owner ] || _tm_owner=1
   fi
   _tm_spec="$(TALOS_DESIGN_REVIEW="$_tm_review" bash "$SCRIPT_DIR/pipeline-vcs.sh" view-issue "$_tm_n" --spec ${REPO:+--repo "$REPO"})" \
     || { echo "pipeline-vcs: $VERB: could not read the spec of issue #$_tm_n; nothing posted." >&2; exit 1; }
@@ -14034,7 +14268,7 @@ if sys.argv[1] != "0":
     sys.path.insert(0, sys.argv[2])
     from talos_design import publish_design
     try:
-        updated = publish_design(doc, spec, section, sys.argv[3], sys.argv[4])
+        updated = publish_design(doc, spec, section, sys.argv[3], sys.argv[4], sys.argv[5] == "1")
     except ValueError as exc:
         sys.exit("pipeline-vcs: post-design: " + str(exc))
     if updated is None:
@@ -14043,7 +14277,7 @@ else:
     gap = "" if spec.endswith("\n\n") else "\n" if spec.endswith("\n") else "\n\n"
     updated = spec + gap + section
 sys.stdout.buffer.write(updated.encode("utf-8", "surrogateescape"))
-' "$_tm_review" "$SCRIPT_DIR" "$PROVIDER" "$BASE_BRANCH")" || _tm_rc=$?
+' "$_tm_review" "$SCRIPT_DIR" "$PROVIDER" "$BASE_BRANCH" "$_tm_owner")" || _tm_rc=$?
   if [ "$_tm_rc" -eq 4 ]; then
     echo "post-design: unchanged proposal for #$_tm_n"
     exit 0
@@ -14060,12 +14294,17 @@ sys.stdout.buffer.write(updated.encode("utf-8", "surrogateescape"))
   # section). Rather than guard against inputs, the comment is read back and
   # compared with what was posted; a difference deletes it (_az_post_design_verified).
   if [ "$VERB" = "post-design" ] && [ "$PROVIDER" = "azure" ]; then
+    # This path posts by itself, so it never reaches the guard before the dispatch.
+    ARGS=("$_tm_n" "$_tm_body")
+    VERB=comment-issue
+    _vcs_design_guard
+    VERB=post-design
     _az_post_design_verified "$_tm_n" "$_tm_body"
     exit $?
   fi
   ARGS=("$_tm_n" "$_tm_body")
   VERB=comment-issue
-  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading _tm_review
+  unset _tm_n _tm_section _tm_spec _tm_body _tm_rc _tm_heading _tm_review _tm_owner
 fi
 
 # approve-pr / close-issue / mark-needs-owner take free text too (a reviewer
@@ -16390,6 +16629,7 @@ _vcs_pr_checks_required_dispatch() {
 # A request in TALOS_STOP_FILE, and with TALOS_STOP_SINCE (the run's start, ns)
 # only one written after it (#1696).
 _vcs_stop_requested() {
+  if [ -n "${TALOS_LANE_STOP:-}" ] && [ -f "$TALOS_LANE_STOP" ]; then return 0; fi
   local _t=""
   [ -n "${TALOS_STOP_FILE:-}" ] && [ -e "$TALOS_STOP_FILE" ] || return 1
   [ -n "${TALOS_STOP_SINCE:-}" ] || return 0
@@ -16722,6 +16962,7 @@ if [ "$VERB" = "list-issues" ] || [ "$VERB" = "list-needs-owner" ]; then
   done
 fi
 
+_vcs_design_guard
 _DISPATCH_RC=0
 _vcs_landing_lock
 case "$VERB" in

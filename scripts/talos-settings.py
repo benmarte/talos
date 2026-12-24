@@ -88,6 +88,7 @@ import talos_settings_projects
 import talos_settings_raw
 import talos_settings_save
 import talos_mission_control
+from talos_judge import default_stage_timeout
 from talos_settings_js import APP_JS
 from talos_settings_projects import Project, esc, git
 from talos_settings_save import read_layer
@@ -97,6 +98,7 @@ import talos_ui_live
 import talos_ui_record
 import talos_ui_remote
 import talos_fleet
+import talos_runs
 
 MAX_BODY = 1 << 20
 POSTS = dict(talos_settings_projects.POSTS)  # every POST but /save
@@ -1393,6 +1395,8 @@ class Config:
         keys = self.chain(role, name)
         found = self.find(keys)
         text = self.resolved.get(role, {}).get(column) or None if column in RESOLVED_COLUMNS else None
+        if column == "timeout" and found.layer == "default":
+            text = str(default_stage_timeout(role))
         source = self.source(found)
         if text is None and found.layer == "default":
             shown = '<span class="value dim" title="%s">%s</span>' % (
@@ -1423,7 +1427,8 @@ class Config:
         out = ['<div class="bhead"><h3>Stages</h3><button type="button" class="btn mini" id="show-sources" '
                'aria-pressed="false">Show sources</button></div>'
                '<p class="sintro">What each stage runs on. A stage that sets nothing takes the value '
-               'in effect above it.</p><div class="tablebox">'
+               'in effect above it. Timeouts are in seconds: 21600 for developer, 7200 for other roles. '
+               'Set 0 to turn a timeout off. Slow local models may need a higher value.</p><div class="tablebox">'
                '<table class="stages" id="stages"><tr><th>Stage</th><th>On</th>%s</tr>'
                % "".join("<th>%s</th>" % label for _, label, _ in STAGE_COLUMNS)]
         for role in ROLES:
@@ -1723,7 +1728,7 @@ def environments(scope, entries):
     return env_of
 
 
-def live_stamp(scope, page, remote=False, shared=None):
+def live_stamp(scope, page, remote=False, shared=None, controls=None):
     """The answer to "has anything changed?" for the served page at `page`
     (#1415): local files only, no process. None for a page that never updates."""
     entries = talos_settings_projects.registry(global_config_path())[0]
@@ -1738,6 +1743,17 @@ def live_stamp(scope, page, remote=False, shared=None):
     # The same snapshot drives the page and its change token. Remote sockets
     # do not even poll the private directory (including on /changed).
     session = sorted(scope.links.items())
+    if not remote:
+        runs = talos_runs.records(None if page == "/" else slugs[0])
+        if runs:
+            session.append(runs)
+            if controls is not None:
+                for run in runs:
+                    try:
+                        log = talos_runs.file_text(talos_runs.lookup(run["id"]) / "log")
+                    except (OSError, ValueError):
+                        log = "Log unavailable"
+                    controls.append(dict(run, log_text=log))
     if not remote and os.environ.get("TALOS_FLEET_DIR"):
         active = talos_fleet.active(talos_mission_control.now_utc(), None if page == "/" else slugs[0])
         if shared is not None:
@@ -1759,11 +1775,12 @@ def dashboard_page(scope, name, remote=False):
         return None
     # Taken before the records are read: a change during the draw is asked for again.
     shared = {}
-    stamp = live_stamp(scope, "/map/" + urllib.parse.quote(name), remote, shared)
+    controls = []
+    stamp = live_stamp(scope, "/map/" + urllib.parse.quote(name), remote, shared, controls)
     env = environments(scope, entries)(slug)
     env["TALOS_PROFILE_RUNNER_OPTIONAL"] = "1"  # as `talos.sh map` draws it (#907)
     text, projects = talos_settings_save.load_map().served_page(
-        slug, root, os.path.dirname(global_config_path()), env, ANSWERS.ask, stamp, shared.get(slug))
+        slug, root, os.path.dirname(global_config_path()), env, ANSWERS.ask, stamp, shared.get(slug), controls)
     EVENTS_LOGS.update((one.root, one.log) for one in projects)
     return text
 
@@ -1775,7 +1792,8 @@ def fleet_page(scope, remote=False):
     On the remote socket (#1583) it is the deck as the saved page holds it, with
     no Add a project, config files or Turn off control."""
     shared = {}
-    stamp = live_stamp(scope, "/", remote, shared)  # before anything is read (#1415)
+    controls = []
+    stamp = live_stamp(scope, "/", remote, shared, controls)  # before anything is read (#1415)
     config = Config(scope.table, None)
     body, problem = talos_settings_projects.fleet_body(scope, config.global_path, controls=False)
     config.problems.append(problem)
@@ -1786,6 +1804,7 @@ def fleet_page(scope, remote=False):
         os.path.dirname(config.global_path), talos_mission_control.now_utc(), config_sh=CONFIG_SH,
         links=lambda p: talos_map.links_of(p.root, p.cfg), scope=scope,
         env_of=env_of, ask=ANSWERS.ask, shared=shared)
+    deck.controls = controls
     EVENTS_LOGS.update((one.root, one.log) for one in deck.projects)
     legacy = '<details class="mc-legacy" data-piece="legacy"><summary>Earlier fleet layout</summary>' + body + '</details>'
     body = deck.saved_fleet_parts() + legacy if remote else deck.fleet_parts(legacy + deck.turn_off_html())
@@ -1942,6 +1961,22 @@ class Handler(BaseHTTPRequestHandler):
     def turn_away(self, status, text, headers=()):
         self.body()  # read first: closing on unread bytes can reset the client
         return self.reply(status, text, headers=headers)
+
+    def stop_lane(self):
+        raw = self.body()
+        try:
+            data = json.loads(raw or b"")
+            if (not isinstance(data, dict) or set(data) != {"id", "mode", "seen"}
+                    or not isinstance(data["seen"], str) or data["mode"] not in ("graceful", "now")):
+                return self.reply(400, "Invalid lane request")
+            result = talos_runs.stop(data["id"], immediate=data["mode"] == "now", seen=data["seen"])
+        except PermissionError:
+            return self.reply(403, "Stop rejected")
+        except (ValueError, FileNotFoundError, RecursionError):
+            return self.reply(409, "Stale or finished run")
+        except OSError:
+            return self.reply(503, "Stop failed")
+        return self.reply(202, result)
 
     def choose_folder(self):
         # A person choosing a directory is neither a hung save nor a writer.
@@ -2131,6 +2166,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.turn_away(403, "forbidden\n")
             if path == "/shutdown" and not raw:
                 return self.shut_down(page=True)
+            if path == "/stop-lane" and not raw:
+                return self.stop_lane()
             if path == "/choose-folder" and not raw:
                 return self.choose_folder()
             if (path == "/save" or path in POSTS) and not raw:

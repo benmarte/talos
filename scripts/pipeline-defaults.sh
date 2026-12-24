@@ -198,6 +198,7 @@ issues.max_parallel	int	1	-	-	any
 issues.assignee	str	self	-	-	any
 issues.claim	bool	true	-	-	any
 issues.prefer_current_sprint	bool	false	-	-	any
+pipeline.role_pilot_issue	int		-	-	repo
 pipeline.risk_areas	list		-	-	repo
 pipeline.stages	list		-	-	repo
 pipeline.stage_when.*	list		-	-	repo
@@ -219,7 +220,8 @@ roles.planner	bool	false	-	-	any
 roles.designer	bool	false	-	-	any
 roles.fix_on_first_findings	bool	false	-	-	any
 roles.required_when.*	list		-	-	repo
-design.approval	enum	none	-	-	repo
+design.approval	enum	none	-	-	any
+design.approvers	list		-	-	any
 qa.unverifiable	enum	note	-	-	repo
 qa.browser	enum	off	-	-	repo
 docs.paths	list	README.md\ndocs/*\nscripts/pipeline-defaults.sh	-	-	any
@@ -309,6 +311,7 @@ run.lanes_dir	path		-	-	any
 run.max_lanes	int	4	-	-	any
 run.on_wait	enum	exit	-	-	any
 admission.mode	enum	static	-	-	any
+admission.provider_slots	list		-	-	any
 admission.verify_slots	int	0	-	-	any
 retro.propose	bool	false	-	-	repo
 retro.every_merges	int		-	-	repo

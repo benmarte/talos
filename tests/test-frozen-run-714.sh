@@ -230,6 +230,7 @@ assert_eq "1" "$RC" "AC10 qa-run: exit 1"
 #   both   AC2 needs `legacy` too and fails beside an older case
 #   half   both ids report, then exit 2 before AC1's second assertion
 #   halfold  as half, with an older case failing before the stop
+#   halfweak  as half, with an extra AC1 failure before the stop
 #   big    as part with an older case failing first, and 200 KB of code after AC2
 LONG="$(printf 'x%.0s' $(seq 1 300))"
 write_cases() {
@@ -238,6 +239,7 @@ write_cases() {
     printf 'has() { grep -q "$1" feature.txt 2>/dev/null; }\n'
     [ "$2" != silent ] || printf '! has hello || has legacy || exit 2\n'
     printf 'if has hello; then echo "  ok  AC1 greet prints hello"; else echo "FAIL  AC1 greet prints hello"; rc=1; fi\n'
+    [ "$2" != halfweak ] || printf 'if has legacy; then echo "  ok  AC1 legacy"; else echo "FAIL  AC1 legacy"; rc=1; fi\n'
     [ "$2" != part ] || printf '! has hello || has legacy || exit 2\n'
     [ "$2" != big ] || printf 'has legacy || { echo "FAIL  greet reads the old config"; rc=1; }\n! has hello || has legacy || exit 2\n'
     case "$2" in
@@ -246,7 +248,7 @@ write_cases() {
     esac
     [ "$2" != halfold ] || printf 'has legacy || { echo "FAIL  greet reads the old config"; rc=1; }\n'
     case "$2" in
-      half|halfold)
+      half|halfold|halfweak)
         printf '! has hello || has legacy || exit 2\n'
         printf 'if has hello; then echo "  ok  AC1 greet ends its line"; else echo "FAIL  AC1 greet ends its line"; rc=1; fi\n' ;;
     esac
@@ -306,6 +308,10 @@ assert_eq "1" "$RC" "AC62 qa-run: a silent stop exits 1"
 cases_repo halfold new; two_spec; qa_run
 assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "AC62 qa-run: fewer results for AC1 than at red is a FAIL"
 assert_eq "1" "$RC" "AC62 qa-run: fewer results than at red exits 1"
+cases_repo halfweak new; two_spec; qa_run --ack-changed "legacy was removed"
+assert_contains "$OUT" "AC1 weakened-ack" "QA acknowledges the reported AC1 failure"
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 1" "Acknowledging AC1 cannot excuse its missing last assertion"
+assert_eq "1" "$RC" "Incomplete acknowledged proof exits 1"
 
 # The red count is the changed files' own: an unchanged file's AC1 is not owed.
 from_base
@@ -420,6 +426,12 @@ ident_repo() {  # $1=mode at the red commit, $2=how AC1 is labelled
 }
 ident_repo crash quoted; qa_run
 assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 2" "AC62 qa-run: a crash before a TestAC2_ case is a FAIL"
+qa_run --ack-changed "old configuration removed"
+assert_contains "$OUT" "
+  TestOldConfig
+" "An incomplete Go run shows the failed case for diagnosis"
+assert_contains "$OUT" "qa-run: verdict FAIL frozen run exited 2" "A named Go failure cannot excuse missing AC2"
+assert_eq "1" "$RC" "Incomplete Go proof exits 1"
 ident_repo old ident; qa_run
 assert_contains "$OUT" "
   TestOldConfig

@@ -104,6 +104,7 @@ pr-side) or a `pipeline-status-file: <why>` line on stderr (collect).
 """
 
 import datetime
+import fcntl
 import fnmatch
 import hashlib
 import itertools
@@ -528,7 +529,132 @@ def unmet_checks(rc, err):
     return {'checks_state': 'missing', 'checks_head': sha, 'checks': names} if SHA_RE.match(sha) and names else {}
 
 
-def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=None, evidence=None, unmet=None):
+# A wait is a scheduling hint, never a verdict. The common git directory is
+# shared by worktrees; the scope also changes on a provider/base/origin switch.
+def ci_now():
+    return int(os.environ.get('TALOS_NOW') or time.time())
+
+
+def ci_path(pr):
+    return os.path.join(os.environ['TALOS_CI_DIR'], str(int(pr)))
+
+
+def ci_read(pr, issue, head):
+    """The recorded wait of PR `pr` of `issue` at `head`, or None. Every read
+    compares the head: a record for another head is deleted when it is met."""
+    if not os.environ.get('TALOS_CI_DIR'):
+        return None
+    try:
+        with open(ci_path(pr)) as f:
+            rec = json.load(f)
+    except FileNotFoundError:
+        return None
+    if (rec['issue'], rec['pr']) != (int(issue), int(pr)):
+        return None
+    if rec['head'] == head:
+        return rec
+    if SHA_RE.fullmatch(head or ''):   # an unread head says nothing
+        ci_clear(pr)
+    return None
+
+
+def ci_sleep_cap(prs, issue):
+    """The seconds a retry run may sleep before a recorded CI wait needs a look,
+    or None with none. Only a PR the router would route counts, and of `issue`
+    alone when one is given. A wait already due, which the last read left in
+    place, is looked at again in 60 s: never a tight loop."""
+    now, caps = ci_now(), []
+    for p in prs:
+        rec = ci_read(p['n'], p['issue'], p.get('head'))
+        if (rec and not p.get('owner') and not p.get('ci_exempt')
+                and p.get('stage') in ('qa', 'merge', 'ci', 'human-merge', 'ready')
+                and (not issue or p['issue'] == int(issue))):
+            caps.append(rec['due'] - now if rec['due'] > now else 60)
+    return min(caps, default=None)
+
+
+def ci_park(pr, issue, head, gate):
+    if not SHA_RE.fullmatch(head) or gate not in ('qa', 'qa-pending', 'merge'):
+        raise ValueError('invalid CI wait')
+    now = ci_now()
+    old = ci_read(pr, issue, head)
+    start = old['start'] if old and old['gate'] == gate else now
+    rec = dict(pr=int(pr), issue=int(issue), head=head, gate=gate, start=start, due=now + 60)
+    path = ci_path(pr)
+    tmp = '%s.%d.tmp' % (path, os.getpid())
+    with open(tmp, 'x') as f:
+        json.dump(rec, f)
+    os.replace(tmp, path)
+
+
+def ci_clear(pr):
+    try:
+        os.unlink(ci_path(pr))
+    except FileNotFoundError:
+        pass
+
+
+def ci_route(data, summary=False, snapshot=None):
+    now = ci_now()
+    visited = set(os.environ.get('TALOS_CI_VISITED', '').split(','))
+    for p in data.get('prs', []):
+        if p.get('owner') or p.get('stage') not in ('qa', 'merge', 'ci', 'human-merge', 'ready'):
+            continue
+        rec = ci_read(p['n'], p['issue'], p.get('head'))
+        if not rec or p.get('ci_exempt') or (rec['gate'] == 'merge') != (p['stage'] not in ('qa', 'ready')):
+            continue
+        if p['stage'] in ('qa', 'ready') and os.environ.get('TALOS_CI_SKIP_QA') == '1':
+            continue
+        if snapshot and rec['due'] <= now:
+            # Confirm this generation again after next acquires the lease.
+            with open('%s.ci-%d' % (snapshot, p['n']), 'w') as f:
+                json.dump(rec, f)
+        p['ci_due'], p['ci_gate'] = rec['due'], rec['gate']
+        if summary or rec['due'] > now or str(p['n']) in visited:
+            p['stage'] = 'ci'
+            p['ci_seconds'] = max(0, now - rec['start'])
+
+
+def ci_probe(n, issue, head, gate, unmet):
+    """Collect has no lease. Serialize a single due read; only the leased
+    driver can act on the result. A conflict needs a real gate/base sync."""
+    with open(ci_path(n) + '.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 'ci'
+        rec = ci_read(n, issue, head)
+        qa = gate == 'qa'
+        if qa and (not rec or rec['gate'] == 'merge'):
+            return 'qa'
+        if rec and (rec['gate'] != 'merge') == qa:
+            if rec['due'] > ci_now() or str(n) in os.environ.get('TALOS_CI_VISITED', '').split(','):
+                return 'qa' if qa else 'ci'
+            # A targeted QA probe belongs to the driver, which counts
+            # consecutive missing checks across retry images.
+            if qa and opts.get('issue'):
+                return 'qa'
+        rc, _, err = vcs('pr-checks-required', str(n))
+        if rc == 0 or (rc == 1 and 'pr-checks-required: failed:' in err):
+            if qa:
+                return 'qa'
+            if rec and opts.get('merge-auto') != 'true':
+                ci_clear(n)
+            return 'merge' if opts.get('merge-auto') == 'true' else 'human-merge'
+        unmet.update(unmet_checks(rc, err))
+        if unmet.get('checks_state') == 'unread':
+            return 'qa' if qa else 'ci'
+        if qa:
+            if vcs('pr-mergeable', str(n))[0] != 1:
+                ci_park(n, issue, head, rec['gate'])
+            return 'qa'
+        if conflicting(n):
+            return 'merge'
+        ci_park(n, issue, head, gate)
+        return 'ci'
+
+
+def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=None, evidence=None, unmet=None, identity=None):
     """First match wins: blocked, then the draft or default order, counting only
     enabled roles; an approval label that is stale, or missing and not just
     lost (#521), means that role.
@@ -584,6 +710,11 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
                      if r not in order or r in stale or (APPROVAL_LABEL[r] not in labels and r not in lost)]
     for role in order:
         if role in stale or (APPROVAL_LABEL[role] not in labels and role not in lost):
+            if role == 'qa' and identity and os.environ.get('TALOS_CI_DIR'):
+                if draft or opts.get('queue-ci') == 'candidate':
+                    evidence['ci_exempt'] = True
+                elif os.environ.get('TALOS_CI_SKIP_QA') != '1' and os.path.isfile(ci_path(n)):
+                    return ci_probe(n, *identity, 'qa', unmet)
             return role
     if draft:
         # Every approval current: the ready stage, under candidate too (#1465): the
@@ -593,6 +724,8 @@ def next_stage(n, labels, issue_labels, enabled, labels_known=True, waiver_head=
             return 'merge'
         return 'ready'
     if opts.get('required-checks') == 'yes':
+        if identity and os.environ.get('TALOS_CI_DIR'):
+            return ci_probe(n, *identity, 'merge', unmet)
         rc, _, err = vcs('pr-checks-required', str(n))
         # Only pending or missing (exit 2) waits. A red check (exit 1 with the
         # `failed:` line) goes on to the merge gate, whose step 6 re-runs CI
@@ -614,10 +747,15 @@ def action(name, **kw):
     return out
 
 
+# The waits of the owner's design gate that no person has to end.
+DESIGN_RETRY_HINTS = ('design-sync', 'design-events-unread', 'design-identity', 'design-changed')
+
+
 def person_wait(reason, issue=None, pr=None, on=None, hint=None):
     """A `blocked` or `owner` wait, naming its object (#1689). `on` (pr, issue or
     both) is where the label is; a wait with no `on` is not known to need a
-    person. `hint` says what else has to change (`design`, `spec-unusable`) or
+    person. `hint` says what else has to change (`design`, `design-<what>` of the
+    owner's gate, `spec-unusable`) or
     what could not be read (`draft-unread`, `reply-unread`)."""
     return 'action=wait reason=' + reason + ''.join(
         ' %s=%s' % kv for kv in (('issue', issue), ('pr', pr), ('on', on), ('hint', hint)) if kv[1])
@@ -715,6 +853,8 @@ def stage_action(p, data, policy):
         # so the run loop can continue the Draft stage order from it.
         return action('wait', reason='draft', pr=pr, issue=issue)
     if st == 'ci':
+        if p.get('ci_gate') in ('qa', 'qa-pending'):
+            return action('wait', reason='ci-pending', pr=pr, issue=issue)
         return ci_wait(p)
     if st == 'human-merge':
         return action('wait', reason='human-merge', pr=pr, issue=issue)
@@ -1091,7 +1231,7 @@ def read_prs(eligible, issues, ignored, capped, blocked, owners, queued, listing
         issue_labels = issues.get(issue, set())
         evidence, unmet = {}, {}
         stage = next_stage(n, labels, issue_labels, enabled, labels_known=labels_readable(listed),
-                           waiver_head=head if by_diff else None, evidence=evidence, unmet=unmet)
+                           waiver_head=head if by_diff else None, evidence=evidence, unmet=unmet, identity=(issue, head))
         asked = on_word(NEEDS_OWNER_LABEL in labels, NEEDS_OWNER_LABEL in issue_labels)
         prs.append({**evidence, 'n': n, 'issue': issue, 'head': head, 'owner': asked is not None, 'stage': stage})
         # What the PR's own wait names (#1689).
@@ -1311,7 +1451,9 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
     is."""
     duplicate_stop(data)
     answered = answered_owner_prs(data)
-    prs = sorted((p for p in data['prs'] if not p.get('owner') or p['n'] in answered), key=lambda p: p['n'])
+    deferred = set(opts.get('deferred', '').split(','))
+    prs = sorted((p for p in data['prs'] if str(p['issue']) not in deferred
+                  and (not p.get('owner') or p['n'] in answered)), key=lambda p: p['n'])
     busy = set(x for x in leased.split(',') if x)
     room = len(busy) < int(max_parallel)
 
@@ -1446,6 +1588,11 @@ def issues_overlap(a, b):
 #                                                   open PR, resumed at its
 #                                                   blocking stage
 #   action=merge pr=<M> issue=<N>                   an adopted PR at merge
+#   action=design-sync issue=<N>                    design.approval: owner, the request
+#                                                   note or a label is out of date;
+#                                                   talos.sh writes and asks again
+#                                                   with --design-synced (never printed
+#                                                   by `talos.sh next`)
 #   action=ask-owner issue=<N> question=<text>      a needs-owner queued issue
 #   action=wait reason=<enum> [retry_after_s=<s>] [hint=<fix>]
 #                                                   nothing to dispatch; hint:
@@ -1694,10 +1841,15 @@ class Router:
         self.leased = [x for x in o.get('leased', '').split(',') if x]
         self.pm_skip = o.get('pm-skip', '').lower() == 'true'
         self.review_design = 'designer' in self.issue_order and os.environ.get('TALOS_DESIGN_REVIEW') == '1'
-        if self.review_design:
+        # The owner's gate holds every design, whoever wrote it: also with the designer off.
+        self.owner_design = os.environ.get('TALOS_DESIGN_REVIEW') == 'owner'
+        if self.review_design or self.owner_design:
             # -I excludes the script directory. Import the helper only at the gate.
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         self.design_blocked = None  # the lowest issue whose design gate is blocked
+        self.design_waits = {}  # issue -> the wait line of the owner's gate, met by the walk
+        # Issues whose request note and labels this `next` already brought in line.
+        self.design_synced = set(o.get('design-synced', '').split(','))
         # pipeline.risk_areas (#837), one per line; an empty list switches the threat stage off.
         self.risk_areas = [a.strip().lower() for a in o.get('risk-areas', '').split('\n') if a.strip()]
         self.limit = limit
@@ -1959,6 +2111,36 @@ class Router:
             return 'designer'
         return 'blocked'
 
+    def owner_design_stage(self, n, labels):
+        """The owner's gate (design.approval: owner), read-only: None releases the
+        issue, 'designer' sends it there, 'blocked' is a proposal nobody can
+        verify, and a wait line holds it. A request note or label that is out of
+        date ends the pass with `design-sync`: talos.sh writes, then asks again."""
+        from talos_design import gate_key, owner_review
+        result = owner_review(self.document(n, spec=True))
+        state, hint = result['state'], result.get('hint')
+        if self.o.get('spec-dir'):
+            # What this answer rests on. talos.sh reads it again under the lease.
+            with open(os.path.join(self.o['spec-dir'], 'design-gate-%d' % n), 'w') as f:
+                f.write(gate_key(result) + '\n')
+        designer = 'designer' in self.issue_order and self.policy.matches('designer', labels)
+        if state == 'approved':
+            return None
+        if state == 'missing':
+            return 'designer' if designer and self.needs_design(n) else None
+        if state == 'changes':
+            if designer:
+                return 'designer'
+            hint = 'design-disabled'
+        elif state == 'sync':
+            if str(n) not in self.design_synced:
+                self.say('design-sync', issue=n)
+            hint = 'design-sync'
+        elif state != 'waiting':
+            return 'blocked'
+        # `on` says that a person has to act; the other hints clear by themselves.
+        return person_wait('owner', n, on=None if hint in DESIGN_RETRY_HINTS else 'issue', hint=hint)
+
     def needs_threat(self, n):
         """Does issue n still need its design-mode security pass (#837)? Its
         title, body or latest PM spec names a risk area and that spec has no
@@ -2011,6 +2193,7 @@ class Router:
 
         fix = n in self.pr_issues
         design_due = not fix and self.review_design and self.policy.matches('designer', labels)
+        owner_due = not fix and self.owner_design
         design = None
         for stage in self.issue_order:
             # An open PR never goes back through the spec stages. A developer
@@ -2031,9 +2214,16 @@ class Router:
                 continue
             # A custom order may put developer first. Resolve the gate once,
             # at the first applicable design or implementation stage.
-            if design_due and stage in ('designer', 'developer'):
-                design_due = False
-                design = self.design_stage(n, labels)
+            if (design_due and stage in ('designer', 'developer')) or (owner_due and stage in ('designer', 'threat', 'developer')):
+                design = self.owner_design_stage(n, labels) if owner_due else self.design_stage(n, labels)
+                design_due = owner_due = False
+                if design and design.startswith('action='):
+                    if self.walking:
+                        self.design_waits[n] = design
+                        if ' on=' in design:
+                            self.found.add(n)
+                        return  # It holds only this issue.
+                    self.say_line(design)
                 if design == 'blocked':
                     if self.walking:
                         self.design_blocked = min(n, self.design_blocked or n)
@@ -2044,8 +2234,8 @@ class Router:
                     stage = design
                 elif stage == 'designer':
                     continue
-            elif stage == 'designer' and not self.needs_design(n):
-                continue
+            elif stage == 'designer' and (self.owner_design or not self.needs_design(n)):
+                continue  # The owner's gate has answered for the designer already.
             if stage == 'threat' and not self.needs_threat(n):
                 continue
             if self.limit:
@@ -2149,7 +2339,8 @@ class Router:
         if self.held:
             self.ask_owner(min(self.held))
         self.busy = set(int(x) for x in self.leased if x.isdigit())
-        parked = self.parked_issues - self.busy
+        parked = (self.parked_issues - self.busy) | {
+            int(x) for x in self.o.get('deferred', '').split(',') if x.isdigit()}
         self.flight = {n for n in self.data.get('inflight') or []
                        if isinstance(n, int) and not isinstance(n, bool) and n not in parked}
         taken = self.held | self.blocked_issues | self.asked | self.flight | parked
@@ -2253,6 +2444,9 @@ class Router:
         idle = self.person_line() if self.needs_person else action('wait', reason='none')
         if self.design_blocked:
             idle = person_wait('blocked', self.design_blocked, on='issue', hint='design')
+        elif self.design_waits and not self.needs_person:
+            # A design a person has to decide on is named before one that clears by itself.
+            idle = self.design_waits[min(self.design_waits, key=lambda n: (n not in self.found, n))]
         if self.resume_deferred:
             self.say_line(_resource_wait(self.limit))
         if self.owner_wait:
@@ -2314,13 +2508,17 @@ def where(data):
         return st if re.fullmatch(r'[a-z-]{1,20}', st) else 'unknown'
 
     inflight = [num(n) for n in data.get('inflight') or []]
-    pr_part = ', '.join(some([(num(p.get('n')), num(p.get('issue')), stage(p)) for p in prs], 'PR #%d (#%d) at %s'))
+    ci = [p for p in prs if p.get('stage') == 'ci' and 'ci_due' in p]   # a recorded CI wait
+    pr_part = ', '.join(some([(num(p.get('n')), num(p.get('issue')), stage(p)) for p in prs
+                              if p not in ci], 'PR #%d (#%d) at %s'))
     issue_part = ('issue%s ' % ('s' if len(inflight) > 1 else '') + ', '.join(some(inflight, '#%d', 5))) if inflight else ''
     print('in flight: ' + ('; '.join(x for x in (pr_part, issue_part) if x) or 'nothing'))
     blocked = ['%s #%d' % ('PR' if k == 'PR' else 'issue', num(n)) for k, n in (data.get('blocked') or []) if isinstance(k, str)]
     held = [num(n) for n in data.get('held') or []]
     owners = sorted(set(held + [num(o.get('n')) for o in data.get('owners') or [] if isinstance(o, dict)]))
     waiting = (['blocked ' + ', '.join(some(blocked, '%s', 5))] if blocked else []) + (['owner ' + ', '.join(some(owners, '#%d', 5))] if owners else [])
+    waiting.extend('CI PR #%d (#%d) %ds' % (num(p.get('n')), num(p.get('issue')), num(p['ci_seconds']))
+                   for p in ci[:4])
     print('waiting: ' + ('; '.join(waiting) if waiting else 'nothing'))
     a = dict(w.split('=', 1) for w in act.split()[1:] if '=' in w)
     # The issue untargeted `next` works first (#601): one order over both lists.
@@ -2424,12 +2622,69 @@ def show_flow():
     return 0
 
 
+def pilot_triage():
+    """Only offer extra authoring, never decide that a stage can be skipped."""
+    policy = flow()
+    required = ('validator', 'pm', 'developer', 'qa', 'reviewer')
+    if not set(required) <= policy.enabled:
+        return False
+    if tuple(s for s in policy.stages if s in required[:3]) != required[:3]:
+        return False
+    n = opts.get('issue', '')
+    if not re.fullmatch('[1-9][0-9]*', n) or not {'vcs', 'risk-areas', 'spec-dir'} <= opts.keys():
+        return False
+    _start_read_phase()
+    rc, raw, _ = vcs('view-issue', n, '--spec', optional=True)
+    if rc:
+        return False
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return False
+    if (not isinstance(doc, dict) or not labels_readable(doc) or doc.get('comments') != []
+            or not all(isinstance(doc.get(k), str) and doc[k].strip() for k in ('title', 'body'))):
+        return False
+    labels = _label_set(doc)
+    if (READY_LABEL not in labels or labels.intersection({'epic', 'design', BLOCKED_LABEL, CONFIRMED_LABEL, DEV_LABEL})
+            or any(label.startswith(('epic:', 'design:')) for label in labels)
+            or BATCHED_RE.search(doc['body']) or not all(policy.matches(s, labels) for s in required)
+            or ('designer' in policy.enabled and policy.matches('designer', labels))):
+        return False
+    text = '\n'.join([doc['title'], doc['body'], *labels]).lower()
+    if any(a.strip().lower() in text for a in opts['risk-areas'].splitlines() if a.strip()):
+        return False
+    if vcs('has-spec', n, optional=True)[0]:
+        return False
+    rc, members, _ = vcs('batch-members', n, optional=True)
+    if rc or members.strip():
+        return False
+    # Do not replace a usable issue-body contract. Only a concrete refusal
+    # (not a failed read) invites the validator to supply the missing spec.
+    criteria = os.path.join(os.path.dirname(opts['vcs']), 'pipeline-criteria.sh')
+    try:
+        import tempfile
+        with tempfile.NamedTemporaryFile(dir=opts['spec-dir']) as snapshot:
+            snapshot.write(raw.encode())
+            snapshot.flush()
+            rc, reason, _ = _run_read(criteria, 'spec-usable', n, snapshot.name)
+        return rc == 4 and bool(re.fullmatch(
+            r'spec-usable: BLOCKED spec: [1-9][0-9]* test criteria and no Tests: line', reason.strip()))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def main(argv):
     global opts, _FLOW
     mode = argv[0] if argv else ''
+    if mode == 'resume-capacity':
+        try:
+            limit = _resource_limit()
+        except Stop:
+            return 2
+        return int(bool(limit))
     routing = mode in ('next', 'pr-side', 'issue-side')
     # Refuse an invalid flow before reading provider or saved state (#1367).
-    if routing or mode in ('collect', 'flow'):
+    if routing or mode in ('collect', 'flow', 'pilot-triage'):
         _FLOW = None  # A fresh snapshot even when main is invoked in-process.
         args = argv[2:] if routing else argv[1:]
         opts = opts_from(args)
@@ -2441,11 +2696,33 @@ def main(argv):
             flow()
             if mode == 'flow':
                 return show_flow()
+            if mode == 'pilot-triage':
+                return 0 if pilot_triage() else 1
             if 'roles' in opts:
                 allowed = ISSUE_STAGES if mode in ('next', 'issue-side') else PR_STAGES
                 opts['roles'] = checked_stages(opts['roles'].split(',') if opts['roles'] else [], allowed)
         except FlowInvalid as e:
             return flow_invalid((e.reason, e.stage))
+    if mode == 'ci-wait':
+        if argv[1] == 'sleep-cap':   # the collected state on stdin
+            cap = ci_sleep_cap(json.load(sys.stdin).get('prs') or [], argv[2])
+            if cap is not None:
+                print(cap)
+            return 0
+        op, pr, issue, head = argv[1:5]
+        if op == 'park':
+            ci_park(pr, issue, head, argv[5])
+        else:
+            rec = ci_read(pr, issue, head)
+            if op == 'confirm':
+                with open(argv[5]) as f:
+                    expected = json.load(f)
+                return 0 if rec == expected and rec['due'] <= ci_now() else 1
+            if rec and op == 'clear':
+                ci_clear(pr)
+            elif rec and op == 'read':
+                print(rec['gate'], rec['due'])
+        return 0
     if mode == 'collect':
         collect()
         return 0
@@ -2512,6 +2789,8 @@ def main(argv):
         with open(argv[1]) as f:
             data = json.load(f)
         try:
+            if os.environ.get('TALOS_CI_DIR'):
+                ci_route(data, mode == 'where', argv[1] if mode == 'next' else None)
             if routing:
                 route_state(mode, data)
             else:

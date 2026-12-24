@@ -749,6 +749,7 @@ class MapPage(Judge):
             config_sh=os.path.join(self.a.scripts, "pipeline-config.sh") if self.a.scripts else None,
             links=lambda p: self.links, titles=self.a.titles or "",
             page=self, live=self.live)
+        deck.controls = getattr(self, "controls", ())
         header, note = self.header_html(deck), self.note_html()
         column = "".join(self.part("map-" + name, section()) for name, section in (
             ("needs", self.needs_section), ("flight", self.flight_section), ("queue", self.queue_section),
@@ -996,7 +997,7 @@ def doc(title, body, refresh=False, stamp=None):
             '</head><body%s><div class="wrap">%s</div></body></html>\n' % (meta, esc(title), css, script, data, body))
 
 
-def served_page(slug, root, home, env, ask, stamp, shared=()):
+def served_page(slug, root, home, env, ask, stamp, shared=(), controls=()):
     """(page, projects): the dashboard of the checkout at root, built from its
     records as they are now (#1415), with what `talos.sh map` would pass for
     them. The config answers come from `ask(argv, root, env)`, the server's kept
@@ -1023,6 +1024,7 @@ def served_page(slug, root, home, env, ask, stamp, shared=()):
         profile=show.get("agents.profile", ""), profiles=show.get("sources.profiles", ""))
     page = MapPage(a, slug, title_key, links, provider, talos_mission_control.now_utc())
     page.live, page.show = True, shown
+    page.controls = controls
     if shared:
         page.include_lanes(shared)
     page.judge()

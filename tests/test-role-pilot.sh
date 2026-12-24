@@ -4,6 +4,11 @@ set -u
 . "$(dirname "$0")/helpers.sh"
 report="$(python3 -IB "$TALOS_ROOT/tests/fixtures/role-pilot.py")" || exit 1
 assert_contains "$report" 'baseline routine validator pm' 'the original checklist needs PM repair'
+for reason in epic design area:auth risk usable; do
+  assert_eq "$reason triage validator" "$(printf '%s\n' "$report" | grep "^$reason triage ")" \
+    "$reason keeps specification separate even when nominated"
+done
+assert_eq 'restored validator' "$(printf '%s\n' "$report" | grep '^restored ')" 'removing nomination restores normal triage'
 assert_contains "$report" 'pilot routine validator[pilot] developer[pilot]' 'one validator handoff supplies the usable PM spec'
 assert_contains "$report" 'baseline routine-pr reason=no-docs-paths pending=qa,reviewer' 'the baseline retains QA and review'
 assert_contains "$report" 'pilot routine-pr reason=no-docs-paths pending=qa,reviewer[pilot]' 'the unified reviewer is not QA'

@@ -34,7 +34,7 @@ from urllib.parse import quote
 import talos_events
 import talos_ui
 from talos_judge import (Judge, PASS_VERDICTS, PR_GATES, in_week, is_blocked, is_verdict, parse_stage_timeouts, parse_ts, read_events,
-                         read_json, read_snapshot)
+                         read_json, read_snapshot, default_stage_timeout)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -1121,10 +1121,31 @@ class Deck:
             '<div data-fact="%s"%s><dt>%s</dt><dd><b>%s</b><span>%s</span></dd></div>'
             % (key, attrs, esc(label), esc(value), note) for key, label, value, note, attrs in facts)  # note is markup
 
+    controls = ()  # Only the authenticated local server supplies run records.
+
+    def _run_html(self, run):
+        label = "%s #%s · %s · %s" % (run["slug"], run["issue"] or "queue", run["stage"], run["id"])
+        buttons = ""
+        if run["status"] == "Running" and not run["result"]:
+            buttons = ('<button type="button" data-stop="graceful">Stop lane</button> '
+                       '<button type="button" data-stop="now">Stop now</button>')
+        return ('<div class="mc-run" data-run="%s" data-seen="%d:%s" data-label="%s"><b>%s</b> · %s · '
+                '<span role="status">%s</span> %s %s'
+                '<details><summary>Private log</summary><small>%s</small><pre>%s</pre></details></div>'
+                % (esc(run["id"]), run["issue"], esc(run["stage"]), esc(label), esc(label),
+                   esc(run["owner"]), esc(run["status"]),
+                   esc(run["result"]), buttons, esc(home_path(run["log"])), esc(run.get("log_text"))))
+
     def lanes_html(self):
         cards = []
         lanes = self.lanes()
+        remaining = list(self.controls)
         for at_card, (p, rec) in enumerate(lanes, 1):
+            control = next((r for r in remaining if r["slug"] == p.slug and r["pid"] == rec.get("pid")
+                            and r["worktree"] == rec.get("worktree") and r["issue"] == rec["issue"]
+                            and r["status"] in ("Running", "Stop requested")), None)
+            if control:
+                remaining.remove(control)
             role, issue = str(rec.get("role") or ""), int(rec["issue"])
             visitor = isinstance(p, LiveProject)
             here = not visitor and not rec.get("visiting")
@@ -1154,7 +1175,8 @@ class Deck:
                    '<a href="%s"%s>%s</a>' % (esc(url), talos_ui.link_attrs(url), number) if url else "<b>%s</b>" % number,
                    esc((not visitor and p.title(issue)) or "in %s" % stage_name(role or "?")),
                    '<em class="mc-tag c-amber">fix round %d</em>' % rounds if rounds else "", pills,
-                   self.observer_badge(p.observer_pairs(issue=issue)) if here else "",
+                   (self.observer_badge(p.observer_pairs(issue=issue)) if here else "")
+                   + (self._run_html(control) if control else ""),
                    "".join('<i%s></i>' % (' class="at"' if i == at else ' class="on"' if i < at else "")
                            for i in range(len(flow))),
                    talos_ui.since(duration((self.now - started).total_seconds()), started, "long", self.live)
@@ -1168,6 +1190,8 @@ class Deck:
                   '<span>Waiting for the next issue</span></h3></div></article>'
                   % ring_svg(64, 26, 5, 0, "Lane free", "—")] * drawn
         more = '<p class="mc-foot">and %s</p>' % plural(free - drawn, "more free slot") if free > drawn else ""
+        # Waiting drivers have no stage record yet. Results outlive the card.
+        cards.extend(self._run_html(run) for run in remaining)
         return self.part("lanes", self.head("Lanes", "%d of %d slots held" % (len(lanes), maxl))
                          + '<div class="mc-lanes">%s</div>%s<p class="mc-foot">Tokens count finished stages; the '
                          'running stage reports when it ends.</p>' % ("".join(cards), more), cls="mc-panel wide")
@@ -1580,7 +1604,7 @@ def stage_row(stage, data, show):
     tone = {"opus": "violet", "sonnet": "cyan", "haiku": "blue"}.get(model, "mint" if model else "dim")
     effort = got.get("effort") or setting("effort", "agents.effort")
     lit = EFFORT_BARS.get(effort, 0)
-    timeout = setting("stage_timeout_s", "agents.stage_timeout_s")
+    timeout = setting("stage_timeout_s", "agents.stage_timeout_s") or str(default_stage_timeout(stage))
 
     def src(name):
         return ' data-src="%s"' % esc(sources.get(name) or "default")
@@ -1599,7 +1623,7 @@ def stage_row(stage, data, show):
                src("effort"), lit,
                "".join('<i%s></i>' % (' class="on"' if i < lit else "") for i in range(4)), esc(effort or "default"),
                "".join('<span class="mc-when">%s</span>' % esc(c) for c in conds) or '<span class="mc-always">always</span>',
-               src("timeout"), esc(duration(as_int(timeout)) if as_int(timeout) else timeout or "default")))
+               src("timeout"), esc(duration(as_int(timeout)) if as_int(timeout) else "off")))
 
 
 def settings_panels(data):
@@ -2072,6 +2096,9 @@ MC_CSS = (
 # pages, so its rules stay out of MC_CSS, which talos-map.py inlines into the
 # saved copy: the saved page keeps no styling for a button it does not have.
 MC_SERVED_CSS = (
+    ".mc-run{overflow-wrap:anywhere;font:500 .8125rem/1.65 var(--mono)}.mc-run small{color:var(--faint)}"
+    ".mc-run button{cursor:pointer;color:inherit;background:var(--panel-2);padding:5px 9px;border:1px solid var(--line);border-radius:7px}"
+    ".mc-run button[data-stop=now]{color:var(--red)}"
     ".mc-off{flex:1 1 100%;display:flex;justify-content:flex-end}.mc-off summary{list-style:none;margin:0}"
     ".mc-off .mc-pop{top:auto;bottom:calc(100% + 8px)}"
 )

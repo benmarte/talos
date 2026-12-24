@@ -32,7 +32,7 @@ printf '{"version":1,"role":"%s","dispatch":"%s","head":"%s","verdict":"%s","sum
 HOOK
 }
 run_one() { TALOS_NOW=12000 TALOS_LEASE_TTL_S=1800 rn --issue 9 --max-iterations 1; }
-summary() { grep -E '^(vcs (pr-checks-required 12 --wait|post-approval|post-verdict)|agent )' "$STUB_DIR/journal" | awk '{print $2}' | paste -sd, -; }
+summary() { grep -E '^(vcs (pr-checks-required 12$|post-approval|post-verdict)|agent )' "$STUB_DIR/journal" | awk '{print $2}' | paste -sd, -; }
 fixture qa PASS
 run_one
 assert_eq 'qa,pr-checks-required,post-approval' "$(summary)" 'one local QA result survives a green CI wait' "$OUT $(cat "$ERR")"
@@ -58,7 +58,10 @@ printf 1 > "$STUB_DIR/pr-checks-required.12.rc"
 printf 'pr-checks-required: failed: test\n' > "$STUB_DIR/pr-checks-required.12.err"
 printf 'https://github.com/acme/widget/pull/12\n' > "$STUB_DIR/message.developer"
 run_one
-assert_eq 'qa,pr-checks-required,post-verdict,developer' "$(summary)" 'red CI overrides a local pass, without another QA dispatch' "$OUT $(cat "$ERR")"
+# The fix prompt checks for failure logs; the unchanged head then requires a
+# fresh red check before escalating to the owner.
+assert_eq 'qa,pr-checks-required,post-verdict,pr-checks-required,developer,pr-checks-required' "$(summary)" 'red CI overrides a local pass, without another QA dispatch' "$OUT $(cat "$ERR")"
+assert_contains "$OUT" 'verdict=ask-owner reason=ci-still-red pr=12 issue=9' 'the unchanged red head escalates after one fix round'
 fixture qa PASS
 printf 'printf %s > "$d/pr-head.12"\n' "$B" > "$STUB_DIR/hook.pr-checks-required"
 run_one

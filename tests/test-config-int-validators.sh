@@ -43,7 +43,7 @@ agents.stage_timeout_s:60:86400 agents.context_window:1024:100000000 verify.e2e_
 dashboard.port:1024:65535 run.max_lanes:1:1000 retro.every_merges:1:100000 admission.verify_slots:0:64"
 BOUNDS="$(printf '%s' "$BOUNDS" | tr '\n' ' ')"
 OWN="limits.tokens_per_issue agents.provider_down_s agents.roles.*.stage_timeout_s agents.roles.*.context_window"
-CONSUMER="dashboard.remote.port issues.max_parallel limits.max_retries merge.queue_timeout_s merge.queue_retry merge.queue_lock_ttl_s merge.queue_precheck_timeout_s merge.queue_timeout_factor merge.queue_parallel"
+CONSUMER="dashboard.remote.port issues.max_parallel limits.max_retries merge.queue_timeout_s merge.queue_retry merge.queue_lock_ttl_s merge.queue_precheck_timeout_s merge.queue_timeout_factor merge.queue_parallel pipeline.role_pilot_issue"
 RESERVED="merge.queue_batch"
 
 # ── Every int row is in a bucket ─────────────────────────────────────────────

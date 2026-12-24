@@ -14,8 +14,10 @@ exec < /dev/null
 # A stage that hits the limit on every call would be replayed for ever: the 13th
 # agent call of a case ends the run (exit 64), so a broken run fails its asserts.
 mv "$GS/pipeline-agent.sh" "$GS/agent-stub.sh"
+cp "$TALOS_ROOT/scripts/pipeline-agent.sh" "$GS/agent-resolver.sh"
 cat > "$GS/pipeline-agent.sh" <<'TALOS_boundQr81wKc5Js'
 #!/usr/bin/env bash
+[ "$1" != --availability ] || exec bash "$(dirname "$0")/agent-resolver.sh" "$@"
 if [ "$1" != --base-profile ] && [ "$(grep -c '^agent ' "${STUB_DIR:?}/journal")" -ge 12 ]; then
   echo "agent stub: more than 12 agent calls" >&2; exit 64
 fi
@@ -557,6 +559,15 @@ hook developer.2 "$OK"; hook developer.2 "$SEEN"
 hook developer.2 '[ "$(ps -o pgid= -p "$$" | tr -d " ")" != "$TALOS_RUN_PID" ] || { echo TERM >> "$d/journal"; kill -TERM -- "-$TALOS_RUN_PID"; sleep 20; }'
 rn --issue 9 --max-iterations 1
 assert_eq "1 $BACK $REF |" "$(count '^TERM$') $(cat "$STUB_DIR/seen" 2>/dev/null) $(refs) $(git status --porcelain)|$(git symbolic-ref -q --short HEAD)" "AC32 the run is ended while the stage works: the work is saved again" "$(cat "$ERR")"
+# The same recovery path, interrupted through the run's own control channel.
+fx "$DEV" "$DEV" "$END"
+hook developer.1 "$WORK"
+hook developer.1 'folder="${TALOS_LANE_STOP%/stop}"; bash "$d/../gs/talos.sh" run --stop "${folder##*/}" --now; sleep 10'
+hook developer.2 "$OK"; hook developer.2 "$SEEN"; say developer.2 "$PR_URL"
+rn --issue 9 --max-iterations 1
+assert_eq "$REF" "$(refs)" "Stop now retained the developer's work"
+rn --issue 9 --max-iterations 1
+assert_eq "$BACK" "$(cat "$STUB_DIR/seen" 2>/dev/null)" "the next run restores the interrupted developer edits"
 # AC32 and one the provider's rate limit stops between the restore and the agent.
 fx "$REV" "$REV" "$END"
 say reviewer.1 'CHANGES: 1 findings\n1. work.txt:1 wrong'

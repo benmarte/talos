@@ -252,8 +252,8 @@
 #   not cover (`pipeline-worktree.sh save-covers`) is checkpointed all the same.
 #   A write-guard refusal ends the stage, even with no fallback configured.
 #   agents.stage_timeout_s        (#540) wall-clock bound in seconds (integer
-#                       60-86400) on each runner attempt; unset (the default) =
-#                       no timeout and no behaviour change.
+#                       60-86400) on each runner attempt; 0 disables it.
+#                       Default: developer 21600, all other roles 7200.
 #   agents.roles.<role>.stage_timeout_s  per-role override, role-first like
 #                       agents.roles.<role>.effort.
 #                       On expiry the runner AND its children are killed (TERM,
@@ -708,25 +708,20 @@ _mf_resolve() {
   esac
 }
 
-# _resolve_stage_timeout <role> (#540): role-first agents.stage_timeout_s, in
-# whole seconds, or empty for "no timeout" (unset; the config reader already
-# dropped an out-of-range value). TALOS_STAGE_TIMEOUT_DIVISOR is a TEST SEAM:
+# _resolve_stage_timeout <role> [profile]: whole seconds or empty for no
+# timeout. TALOS_STAGE_TIMEOUT_DIVISOR is a TEST SEAM:
 # the config floor is 60 s, too long to wait in a test, so tests divide the
 # configured seconds (60 / 30 = 2 s). Nothing sets it in production.
-_stage_timeout_norm() {
-  local _t="$1" _d
-  case "$_t" in "" | *[!0-9]*) return 0 ;; esac
+_resolve_stage_timeout() {
+  local _t _d
+  _t="$(_talos_stage_timeout "$@")"
+  [ "$_t" != 0 ] || return 0
+  command -v perl >/dev/null 2>&1 || return 0
   _d="${TALOS_STAGE_TIMEOUT_DIVISOR:-1}"
   case "$_d" in "" | 0 | *[!0-9]*) _d=1 ;; esac
   _t=$((_t / _d))
   [ "$_t" -ge 1 ] || _t=1
   printf '%s' "$_t"
-}
-_resolve_stage_timeout() {
-  local _role="$1" _t
-  _t="$(cfg "agents.roles.$_role.stage_timeout_s")"
-  [ -n "$_t" ] || _t="$(cfg agents.stage_timeout_s)"
-  _stage_timeout_norm "$_t"
 }
 
 # _resolve_fallback <role> (#418): role-first agents.fallback, one runner name
@@ -1449,14 +1444,21 @@ for name, ent in data.items():
         pass
 reason = "".join(c for c in reason if 32 <= ord(c) != 127)[:200]
 mark = {
-    "down_until": (now + datetime.timedelta(seconds=int(secs))).strftime(fmt),
+    "down_until": (now + datetime.timedelta(seconds=0 if reason == "model-clear" else int(secs))).strftime(fmt),
     "reason": reason,
     "since": now.strftime(fmt),
 }
 if runner.startswith("bare:"):
     runner = runner[5:]
     mark["scope"] = "bare"
-keep[runner] = mark
+if reason == "model-clear":
+    import re
+    family = re.search(r"(?:^|[-_./:])(opus|sonnet|haiku|fable)(?=$|[^a-z])", secs.lower())
+    if not family or runner + family[1] not in data:
+        sys.exit(0)
+    keep.pop(runner + family[1], None)
+else:
+    keep[runner] = mark
 tmp = "%s.tmp.%d" % (path, os.getpid())
 with open(tmp, "w") as f:
     json.dump(keep, f, indent=1, sort_keys=True)
@@ -1548,6 +1550,9 @@ if [ "${1:-}" = "--down-rows" ]; then
   exit
 fi
 
+# A probe runs just the connection resolver, without credentials, hooks or prompts.
+_PROBE=""
+if [ "${1:-}" = --availability ]; then _PROBE=1; shift; fi
 ROLE="${1:-}"
 unset TASK ROLE_BODY _HOOK_CONTEXT _OBS_CONTEXT
 TASK="${2:-}"
@@ -1608,7 +1613,7 @@ export TALOS_ISSUE_NUMBER TALOS_WORKTREE_PATH TALOS_EFFORT
 # GH_TOKEN, GITHUB_TOKEN (and the vcs.token_env variable), an empty GH_CONFIG_DIR
 # and the `talos.sh git-credential` helper for HTTPS pushes (GIT_CONFIG_COUNT,
 # appended). Unset: nothing changes. A failed command ends the stage before it starts.
-if [ -n "$(cfg vcs.token_command)" ]; then
+if [ -z "$_PROBE" ] && [ -n "$(cfg vcs.token_command)" ]; then
   [ -f "$SCRIPT_DIR/pipeline-token.sh" ] || { echo "talos: pipeline-token.sh missing; reinstall Talos" >&2; exit 1; }
   . "$SCRIPT_DIR/pipeline-token.sh"
   if ! _talos_token_export; then
@@ -1694,7 +1699,7 @@ _commit_identity() {
   export "GIT_CONFIG_KEY_$_n=core.hooksPath" "GIT_CONFIG_VALUE_$_n=$_hd"
   GIT_CONFIG_COUNT=$((_n + 1)); export GIT_CONFIG_COUNT
 }
-_commit_identity
+[ -n "$_PROBE" ] || _commit_identity
 # TALOS_MODEL (#539): the attempt's model, for a runner_cmd to hand to its CLI.
 # _export_model sets it for the attempt about to run and unsets it when empty (or
 # when the text holds a control character), so one attempt's model never reaches
@@ -1718,6 +1723,11 @@ _stage_model() {
 }
 _PRIMARY_MODEL="$(_stage_model)"
 _export_model "$_PRIMARY_MODEL"
+
+if [ -n "$_PROBE" ]; then
+  RUNNER="$(_resolve_runner "$ROLE")"
+  _ROLE_REF="$(cfg "agents.roles.$ROLE.profile")"
+else
 
 if [ -z "$ROLE" ] || [ -z "$TASK" ]; then
   echo "Usage: pipeline-agent.sh <role> <task-prompt|->" >&2
@@ -1824,7 +1834,11 @@ if [ -n "$_ROLE_REF" ] && [ "$(cfg_prof "$_ROLE_REF" usable)" = "no" ]; then
   echo "pipeline-agent: reason=role-profile-unusable role=$ROLE profile=$_ROLE_REF detail=$(cfg_prof "$_ROLE_REF" reason)" >&2
   exit 4
 fi
-echo "talos:runner role=$ROLE runner=$RUNNER" >&2
+if [ "${TALOS_RUN_SAVES:-}" != 1 ] && ! command -v perl >/dev/null 2>&1; then
+  echo "pipeline-agent: [warn] perl is not installed -- no timeout applied (role=$ROLE)" >&2
+fi
+_STAGE_TMO="$(_resolve_stage_timeout "$ROLE")"
+echo "talos:runner role=$ROLE runner=$RUNNER timeout_s=${_STAGE_TMO:-0}" >&2
 
 # Write once, reopen on every attempt. Streaming the task directly preserves
 # trailing newlines and avoids both exec's argv limit and a pipe writer getting
@@ -2201,7 +2215,7 @@ _usage_marker() {
 }
 
 # ── Stage timeout (#540) ──────────────────────────────────────────────────────
-# _tmo <cmd> [args...] runs one runner attempt. With no agents.stage_timeout_s it
+# _tmo <cmd> [args...] runs one runner attempt. With the limit disabled it
 # is just `"$@"` (a function call: no extra process, nothing changed). With one,
 # the command runs under a small perl supervisor, because macOS ships no
 # timeout/gtimeout/setsid and bash 3.2's job control cannot reach into a
@@ -2284,12 +2298,10 @@ my %sigrc = (TERM => 143, INT => 130, HUP => 129);
 exit($sigrc{$sig}) if $sig;
 exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);
 PLEOF
-_STAGE_TMO="$(_resolve_stage_timeout "$ROLE")"
-if [ -n "$_STAGE_TMO" ] && ! command -v perl >/dev/null 2>&1; then
-  echo "pipeline-agent: [warn] agents.stage_timeout_s is set but perl is not installed -- no timeout applied (role=$ROLE)" >&2
-  _STAGE_TMO=""
-fi
 _tmo() {
+  if [ -n "$_PROVIDER_SLOTS" ] && [ -n "$_RUN_SAVES" ]; then
+    set -- python3 -I "$SCRIPT_DIR/pipeline-admission.py" provider "$_PROVIDER_SLOTS" "$_FO_HEALTH" "$_PROVIDER_MODE" "$@"
+  fi
   if [ -z "$_STAGE_TMO" ]; then
     "$@"
   else
@@ -2774,6 +2786,7 @@ _run_attempt_guard() {
 # GAP: a runner that calls raw `gh` instead of pipeline-vcs.sh is not seen (the
 # role profiles forbid it). Any other writer to refs/remotes (a parallel
 # `git fetch`) reads as a push: the failover is refused, never forced.
+fi
 _FO_FINAL="" _FO_PRIMARY="$RUNNER" _FO_CMD="" _FO_MODEL_NOW="$_PRIMARY_MODEL"
 _FO_PROFILE="${_ROLE_REF:-$(cfg_src profile)}"
 _talos_provider_key _FO_HEALTH "$_FO_PROFILE" "$RUNNER"
@@ -2834,11 +2847,7 @@ EOF
     _FO_MODEL_NOW="$(_pf_role "$_E_PROFILE" model)"
     _CTX_WINDOW="$(_pf_role "$_E_PROFILE" context_window)"
     TALOS_EFFORT="$(_pf_role "$_E_PROFILE" effort)"
-    _STAGE_TMO="$(_stage_timeout_norm "$(_pf_role "$_E_PROFILE" stage_timeout_s)")"
-    if [ -n "$_STAGE_TMO" ] && ! command -v perl >/dev/null 2>&1; then
-      echo "pipeline-agent: [warn] agents.stage_timeout_s is set but perl is not installed -- no timeout applied (role=$ROLE)" >&2
-      _STAGE_TMO=""
-    fi
+    _STAGE_TMO="$(_resolve_stage_timeout "$ROLE" "$_E_PROFILE")"
   elif [ "$_E_RUNNER" = "$_FO_PRIMARY" ]; then
     _FO_MODEL_NOW="$_PRIMARY_MODEL"
   fi
@@ -2868,6 +2877,54 @@ _fo_prepare_fallback() {
   fi
   [ -z "$_skip" ]
 }
+_PROVIDER_SLOTS="$(cfg admission.provider_slots)"
+_PROVIDER_MODE="$(cfg admission.mode)"
+# Each candidate uses the dispatcher's connection, CLI and model precedence.
+# The prompt-size check for agy remains at dispatch, once a prompt exists.
+_provider_answer() (
+  local _entry _ref _model _arg _explicit _args=() RUNNER_ARGS=()
+  while IFS= read -r _entry; do
+    _fo_entry "$_entry"
+    if [ -n "$_entry" ]; then
+      [ -z "$_E_PROFILE" ] || [ -z "$(_fo_skip "$_entry")" ] || continue
+      _fo_unavailable "$_E_RUNNER" && continue
+      _ref="$_E_PROFILE" _model=""
+      [ -z "$_ref" ] || _model="$(_pf_role "$_ref" model)"
+    else
+      _ref="$_ROLE_REF" _model="$_PRIMARY_MODEL"
+    fi
+    if [ "$_E_RUNNER" = claude ]; then
+      RUNNER_ARGS=()
+      while IFS= read -r _arg; do [ -z "$_arg" ] || RUNNER_ARGS+=("$_arg"); done <<EOF
+$(if [ -n "$_ref" ]; then cfg_prof "$_ref" runner_args; elif [ -z "$_entry" ]; then cfg agents.runner_args; fi)
+EOF
+      _explicit="$(_ra_model)"
+      _model="${_explicit:-$_model}"
+    fi
+    if [ -n "${TALOS_RUN_POLICY:-}" ] && [ -n "${TALOS_RUN_MODELS+x}" ] &&
+       { [ -z "$_entry" ] || [ -n "$_ref" ]; } && _mf_wanted "$ROLE" "$_E_RUNNER" "$_model"; then
+      _mf_resolve "$ROLE" && _model="$_MF_ID"
+    fi
+    _args+=("$_E_HEALTH" "$_model")
+  done < <(printf '\n'; _fallback_chain "$ROLE" "$RUNNER")
+  python3 -I "$SCRIPT_DIR/pipeline-admission.py" availability "$(_prov_path)" \
+    "$_PROVIDER_SLOTS" "$_PROVIDER_MODE" "${_args[@]}"
+)
+if [ -n "$_PROBE" ]; then _provider_answer; exit $?; fi
+
+_record_quota() {
+  local _model
+  _model="$(_quota_model)"
+  if [ -n "$_model" ]; then
+    _prov_mark_down "model:$_FO_HEALTH:$_model" provider-quota "${_QUOTA_RESET_S%% *}"
+  else
+    _prov_mark_down "$_FO_HEALTH" provider-quota "${_QUOTA_RESET_S%% *}"
+    if [ -n "$_PROVIDER_SLOTS" ] && [ "$_PROVIDER_MODE" = adaptive ]; then
+      python3 -I "$SCRIPT_DIR/pipeline-admission.py" quota "$_PROVIDER_SLOTS" "$_FO_HEALTH" adaptive
+    fi
+  fi
+}
+
 # _fo_startable <entry>...: 0 when one of these chain entries can be attempted.
 # A subshell: _fo_entry's globals stay those of the attempt that just ended.
 _fo_startable() (
@@ -2980,7 +3037,18 @@ _run_stage() {
   # #1677: a claude stage with no chain is buffered and classified too, key or
   # not, so a quota exit waits for the reset (a chain classifies its own attempts).
   if [ "$1" != "claude" ] || { [ -z "$_CR_KEY" ] && [ "${#CHAIN[@]}" -gt 0 ]; }; then
-    _run_runner "$1"
+    # A driver retry needs the same write proof as failover, even for an
+    # unchained custom runner. Local edits are saved; forge writes cannot
+    # safely be repeated. The chain already owns a journal and snapshot.
+    if [ -n "$_RUN_SAVES" ] && [ "${#CHAIN[@]}" -eq 0 ]; then
+      local -x TALOS_WRITE_LOG="$_PROMPT_DIR/writes"
+      : > "$TALOS_WRITE_LOG" || _wl_ok=false
+      _snap="$(git for-each-ref refs/remotes 2>/dev/null)" || _wl_ok=false
+      _run_runner "$1" || return 78
+      [ "$RC" != 124 ] || _fo_wrote "$1" "$_wl_ok" "$_snap" || :
+    else
+      _run_runner "$1"
+    fi
     return
   fi
   # A chain exports its own write journal; without one the stage gets its own.
@@ -3009,7 +3077,7 @@ _run_stage() {
   _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR" || return 78
   _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
   cat "$_CR_ERR" >&2
-  if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ] && [ -n "$_CR_KEY" ] && ! _fo_wrote claude "$_wl_ok" "$_snap"; then
+  if [ -z "${TALOS_DETACHED:-}" ] && [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ] && [ -n "$_CR_KEY" ] && ! _fo_wrote claude "$_wl_ok" "$_snap"; then
     _usage_marker claude
     _fo_switch claude:api claude:plan "provider:quota"
     _attempt_flush
@@ -3019,6 +3087,9 @@ _run_stage() {
     cat "$_CR_ERR" >&2
   fi
   # The chain guards its own final attempt. Only the last pool's reset applies.
+  if [ -n "$_RUN_SAVES" ] && [ -n "$_CR_WL" ] && [ "$CLASS_DETAIL" = timeout ]; then
+    _fo_wrote claude "$_wl_ok" "$_snap" || :
+  fi
   if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ] && { [ -z "$_CR_WL" ] || ! _fo_wrote claude "$_wl_ok" "$_snap"; }; then
     _QUOTA_RESET_S="$(_quota_reset_s "$_CR_ERR" "$_CR_OUT")"
   fi
@@ -3045,8 +3116,12 @@ _run_chain() {
   _FO_PROV="$(_prov_path)" || { echo "pipeline-agent: [warn] not in a git repository -- provider down-tracking unavailable" >&2; _FO_PROV=""; }
   _down="$(_prov_down "$_FO_PROV")"
   for _r in "" "${CHAIN[@]}"; do
+    # Keep the primary's down mark and write guard, but never switch a
+    # detached job to a different provider, profile or billing pool.
+    [ -z "${TALOS_DETACHED:-}" ] || [ -z "$_r" ] || break
     _fo_entry "$_r"
-    if [ -n "$_down" ] && grep -Fxq -e "$_E_RUNNER" -e "$_E_HEALTH" <<<"$_down"; then
+    if { [ -n "$_down" ] && grep -Fxq -e "$_E_RUNNER" -e "$_E_HEALTH" <<<"$_down"; } ||
+       { [[ "$_AVAILABLE" = "ready "* ]] && [[ " $_AVAILABLE " != *" $_E_HEALTH "* ]]; }; then
       _reasons="$_reasons ${_r:-$RUNNER}:down-cached"
     else
       _cands+=("$_r")
@@ -3090,6 +3165,7 @@ _run_chain() {
     fi
     cat "$_FO_ERR" >&2
     _usage_marker "$_E_RUNNER"
+    if [ -n "$_RUN_SAVES" ] && [ "$CLASS_DETAIL" = timeout ] && _fo_wrote "$_r" "$_wl_ok" "$_snap"; then return; fi
     if [ "$CLASS" != "provider" ]; then
       cat "$_FO_OUT"
       return
@@ -3100,8 +3176,12 @@ _run_chain() {
     fi
     # Record connection health even when the write guard forbids another
     # attempt. The refusal clears CLASS, so it can never schedule a quota wait.
-    [ "$CLASS_DETAIL" = quota ] && [ -n "$(_quota_model)" ] || _prov_mark_down "$_FO_HEALTH" "$_why"
-    if _fo_wrote "$_r" "$_wl_ok" "$_snap"; then return; fi
+    if [ "$CLASS_DETAIL" != quota ]; then _prov_mark_down "$_FO_HEALTH" "$_why"; fi
+    if _fo_wrote "$_r" "$_wl_ok" "$_snap"; then
+      [ "$_why" != provider:quota ] || [ -n "$(_quota_model)" ] || _prov_mark_down "$_FO_HEALTH" "$_why"
+      return
+    fi
+    [ "$CLASS_DETAIL" != quota ] || _record_quota
     _reasons="$_reasons $_r:$_why"
     # #1681: with no runner to take over, `talos.sh run` saves the work itself,
     # where its save covers the checkout.
@@ -3119,6 +3199,13 @@ _run_chain() {
 # #1681: `talos.sh run` sets it for its own dispatch; no stage inherits it.
 _RUN_SAVES="${TALOS_RUN_SAVES:-}"
 unset TALOS_RUN_SAVES
+_AVAILABLE=""
+if [ -n "$_RUN_SAVES" ] && { [ -n "$_PROVIDER_SLOTS" ] || [ -s "$(_prov_path)" ]; }; then
+  _AVAILABLE="$(_provider_answer)" || exit 78
+  case "$_AVAILABLE" in
+    "action=wait "*) echo "pipeline-agent: provider-wait $_AVAILABLE" >&2; exit 76 ;;
+  esac
+fi
 
 CHAIN=()
 while IFS= read -r _fb_entry; do
@@ -3126,6 +3213,11 @@ while IFS= read -r _fb_entry; do
 done <<EOF
 $(_fallback_chain "$ROLE" "$RUNNER")
 EOF
+# Outside run a lone model can still be tried (and clear its mark), but a
+# chain with a usable alternative should not spend an attempt on a held model.
+if [ -z "$_RUN_SAVES" ] && [ "${#CHAIN[@]}" -gt 0 ] && [ -s "$(_prov_path)" ]; then
+  _AVAILABLE="$(_PROVIDER_SLOTS="" _provider_answer)" || exit 78
+fi
 # The stage's wall time (#532): from the first attempt to the runner's exit,
 # recorded on stage_complete unless the caller supplies TALOS_STAGE_DURATION_S.
 _STAGE_T0=$SECONDS
@@ -3263,11 +3355,14 @@ if [ "$RC" -ne 0 ] && [ "$RC" -ne 78 ] && [ "$CLASS" = "provider" ] && [ "$CLASS
   _PQ_M="$(_quota_model)"
   read -r _PQ_S _PQ_HOW _ <<<"${_QUOTA_RESET_S:-900 unread}"
   # #1681: a limit on one model says nothing about the runner's other models.
-  [ -n "$_PQ_M" ] || _prov_mark_down "$_FO_HEALTH" "provider-quota" "$_PQ_S"
+  [ "${#CHAIN[@]}" -gt 0 ] || _record_quota
   # The final connection may be a borrowed profile or a fallback.
   _PQ_PROFILE=""
   case "$_FO_HEALTH" in profile:*) _PQ_PROFILE="${_FO_HEALTH#profile:}"; _PQ_PROFILE="${_PQ_PROFILE%:*}" ;; esac
   echo "pipeline-agent: note reason=quota-limit runner=$_PQ_R${_PQ_PROFILE:+ profile=$_PQ_PROFILE}${_PQ_M:+ model=$_PQ_M} reset=$_PQ_HOW" >&2
   echo "pipeline-agent: provider-quota-exhausted retry_after_s=$_PQ_S" >&2
+elif [ "$RC" -eq 0 ] && [ -s "$(_prov_path)" ]; then
+  _PQ_M="${_AT_CFG_MODEL:-${_AT_MODEL:-}}"
+  [ -z "$_PQ_M" ] || _prov_mark_down "model:$_FO_HEALTH:" model-clear "$_PQ_M"
 fi
 exit "$RC"

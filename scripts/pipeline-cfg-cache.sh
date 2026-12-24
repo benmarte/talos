@@ -218,6 +218,23 @@ _CFG_PROF_PREFIX="profile"
 cfg_src() { cfg "$_CFG_SRC_PREFIX.$1" ""; }
 cfg_prof() { cfg "$_CFG_PROF_PREFIX.$1.$2" ""; }
 
+# Resolve after layering: a table default on a role would mask the global key.
+# An explicit zero survives until the caller switches off the timer.
+_talos_stage_timeout() {
+  local _role="$1" _profile="${2:-}" _t
+  if [ -n "$_profile" ]; then
+    _t="$(cfg_prof "$_profile" "roles.$_role.stage_timeout_s")"
+    [ -n "$_t" ] || _t="$(cfg_prof "$_profile" stage_timeout_s)"
+  else
+    _t="$(cfg "agents.roles.$_role.stage_timeout_s")"
+    [ -n "$_t" ] || _t="$(cfg agents.stage_timeout_s)"
+  fi
+  case "$_role" in
+    developer) printf '%s' "${_t:-21600}" ;;
+    *) printf '%s' "${_t:-7200}" ;;
+  esac
+}
+
 # talos_claim_resolve -- multi-user claiming (#560): resolve, once per run,
 # whether this operator claims issues and under which login. Sets and exports
 # TALOS_CLAIM_STATE to `on:<login>` or `off:<reason>`; every child process of

@@ -303,6 +303,61 @@ export STUB_CLAUDE_STDERR="You've hit your limit · resets $_reset" STUB_CLAUDE_
 rn
 assert_eq "provider-quota" "$(prov_row | cut -f1)" "AC28 the account-wide wording still does" "$(cat "$ERR")"
 
+# Exercise the real queue, agent and row writer. The sibling's successful
+# developer turn advances the fake provider to the reset, without a sleep.
+# Review dispatch reads its trusted role profile from the base branch.
+git commit -qm base --allow-empty && git push -q "$SANDBOX_ORIGIN_REPO" HEAD:refs/heads/main || exit 1
+model_queue() {
+  fixture '"model":"sonnet","roles":{"adversarial":{"model":"opus"}},"capture_usage":false'
+  printf '%s' '{"prs":[{"n":12,"issue":8,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","stage":"adversarial","owner":false}],"pr_total":1,"inflight":[9],"queued":[],"held":[],"owners":[],"blocked":[],"capped":[],"ignored":0}' > "$STUB_DIR/collect.json"
+  printf '%s' '{"number":8,"title":"review","body":"- [ ] an item","state":"open","labels":[]}' > "$STUB_DIR/view-issue.8"
+  printf '%s' '{"state":"open","labels":[]}' > "$STUB_DIR/view-pr.12"
+  printf '%s' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > "$STUB_DIR/pr-head.12"
+  printf '%s' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$STUB_DIR/pr-head.13"
+  printf 'open\n' > "$STUB_DIR/pr-state.12"
+}
+model_queue
+export STUB_CLAUDE_HOOK='
+echo "$TALOS_ROLE:$TALOS_MODEL" >> "$STUB_DIR/order"
+case "$TALOS_ROLE" in
+  adversarial)
+    if [ "$(grep -c ^developer "$STUB_DIR/order")" -lt 2 ]; then
+      echo "You have hit your Opus limit" >&2; exit 1
+    fi
+    echo "CLEAR: reviewed" ;;
+  developer)
+    cp .talos/providers.json "$STUB_DIR/before-reset"
+    sed -E "s/\"down_until\": \"[^\"]*\"/\"down_until\": \"2000-01-01T00:00:00Z\"/" "$STUB_DIR/before-reset" > .talos/providers.json
+    echo "https://github.com/acme/widget/pull/13" ;;
+esac'
+# Stop a broken implementation at its first wait rather than sleeping 900s.
+mkdir -p "$SANDBOX/no-wait"
+cat > "$SANDBOX/no-wait/sleep" <<'SLEEP'
+#!/bin/sh
+if grep -q '^wait-retry ' "$SANDBOX/stderr"; then
+  bash "$SANDBOX/stub/talos.sh" run --stop >/dev/null
+else
+  /bin/sleep "$@"
+fi
+SLEEP
+chmod +x "$SANDBOX/no-wait/sleep"
+OUT="$(PATH="$SANDBOX/no-wait:$PATH" TALOS_RETRY_SLEEP_SCALE=1 bash "$GS/talos.sh" run --wait-retry --max-iterations 3 2>"$ERR")"
+assert_eq "adversarial:opus developer:sonnet adversarial:opus developer:sonnet adversarial:opus " "$(tr '\n' ' ' < "$STUB_DIR/order")" \
+  "AC20 a model reset parks only the affected issue and the queue takes it back" "$OUT $(cat "$ERR")"
+assert_not_contains "$(cat "$ERR")" "wait-retry sleep=" "AC20 no sleep while another model can work"
+assert_contains "$(cat "$STUB_DIR/before-reset")" "model:bare:claude:opus" "AC20 the model has its own row"
+
+model_queue
+STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR="You have hit your Opus limit" bash "$GS/pipeline-agent.sh" adversarial test >/dev/null 2>&1
+assert_contains "$(bash "$GS/talos.sh" next --issue 8)" "model=opus" "AC20 next names the limited model"
+assert_contains "$(bash "$GS/talos.sh" next --issue 8)" "until=" "AC20 next names the reset"
+bash "$GS/pipeline-agent.sh" developer test >/dev/null 2>&1
+assert_contains "$(cat "$PROV")" "model:bare:claude:opus" "AC21 a different model cannot clear the mark"
+bash "$GS/pipeline-agent.sh" adversarial test >/dev/null 2>&1
+assert_not_contains "$(cat "$PROV")" "model:bare:claude:opus" "AC21 success clears just its own mark"
+STUB_CLAUDE_EXIT=1 STUB_CLAUDE_STDERR="You have hit your limit" bash "$GS/pipeline-agent.sh" adversarial test >/dev/null 2>&1
+assert_contains "$(bash "$GS/talos.sh" next)" "reason=provider-quota" "AC21 an account reset holds both models"
+
 # ── #1681 AC29: the wording an older CLI and other windows use ───────────────
 for _msg in "5-hour limit reached · resets $RESET_TIME" "Weekly limit reached"; do
   fixture

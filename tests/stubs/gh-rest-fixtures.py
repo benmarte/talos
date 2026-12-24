@@ -209,6 +209,33 @@ if E("STUB_EVPRUNE_WORLD") and re.fullmatch(
     print(_ep[1].rstrip("\n"))
     sys.exit(0)
 
+# STUB_DESIGN_STATE: labels with their history, see tests/fixtures/design_state.py.
+design = None
+if E("STUB_DESIGN_STATE"):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fixtures"))
+    sys.dont_write_bytecode = True  # no __pycache__ in the checkout
+    import design_state as design
+
+mm = re.fullmatch(r"/issues/(\d+)/events", rest)
+if design and method == "GET" and mm:
+    fail = E("STUB_DESIGN_EVENTS_FAIL")
+    if fail == "down" or (fail == "page2" and query.get("page") == ["2"]):
+        reply(502, {"message": "Bad Gateway"})
+    if fail == "denied":
+        reply(403, {"message": "Resource not accessible by personal access token"})
+    if fail == "limited":
+        reply(429, {"message": "API rate limit exceeded"})
+    if fail == "garbage":
+        reply(200, {"message": "moved"})
+    paged(design.github_pages(mm.group(1)))
+mm = re.fullmatch(r"/issues/(\d+)/labels(?:/(.+))?", rest)
+if design and method in ("POST", "DELETE") and mm:
+    from urllib.parse import unquote
+    gone = [unquote(mm.group(2))] if mm.group(2) else []
+    if not design.stage_write(mm.group(1), [] if gone else payload().get("labels", []), gone):
+        reply(403, {"message": "Forbidden"})
+    reply(200, [{"name": x} for x in design.issue(mm.group(1))["labels"]])
+
 # ── reads ────────────────────────────────────────────────────────────────────
 if method == "GET":
     if rest == "" and E("STUB_EVIDENCE_FAIL") == "repo":   # attach-files (#811): the repository read fails
@@ -292,7 +319,8 @@ if method == "GET":
         reply(200, {"number": _n, "state": E("STUB_ISSUE_STATE", "OPEN").lower(),
                     "title": E("STUB_ISSUE_TITLE", "Fix login crash"),
                     "body": E("STUB_EPIC_BODY") or E("STUB_ISSUE_BODY", "stub body"),
-                    "labels": jenv("STUB_ISSUE_LABELS_JSON", []), "assignees": _as,
+                    "labels": [{"name": x} for x in design.issue(_n)["labels"]] if design else jenv("STUB_ISSUE_LABELS_JSON", []),
+                    "assignees": _as,
                     "html_url": "https://github.com/%s/issues/%s" % (repo, mm.group(1))})
     mm = re.fullmatch(r"/issues/(\d+)/comments", rest)
     if mm and FIX:

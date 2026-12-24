@@ -64,6 +64,7 @@ reset() {  # $1 = the changed paths, one per line
   rm -rf "${STUB_DIR:?}" "${SANDBOX:?}/.git/talos-lease.ledger"; mkdir -p "$STUB_DIR"
   cfg_json '{"vcs": {"provider": "github"}, "comments": {"enabled": false}}'
   printf '%s\n' "$1" > "$STUB_DIR/pr-files.out"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.out"
 }
 journal() { cat "$STUB_DIR/journal" 2>/dev/null; }
 # dg <args...>: run the verb; OUT, RC. PF is the paths file it names (if any).
@@ -350,4 +351,30 @@ printf '1\n' > "$STUB_DIR/pr-files.rc"
 dg 7 --issue 3
 assert_eq "docs=dispatch reason=fetch-failed" "$OUT" "AC8 a failed pr-files read: the full stage, no re-stamp"
 
+# The next machine has only the provider thread, not the old scratch or log.
+reset scripts/a.sh
+cp -R "$TALOS_ROOT/templates/prompts" "$SANDBOX/templates/"
+printf 'bot\n' > "$STUB_DIR/current-user.out"
+printf '%s\n' '{"comments":[{"author":{"login":"bot"},"body":"**Docs re-stamp refused**\n\"Wrong byte limit in docs/reference.md\"\n<!-- talos:docs-refusal -->"}]}' > "$STUB_DIR/read-comments.out"
+dg 7 --issue 3
+assert_not_contains "$(journal)" "post-approval" "an outstanding refusal prevents an automatic docs stamp"
+docs_prompt() {
+  local p
+  p="$(bash "$DG" prompt docs --issue 3 --pr 7 2>"$ERR")"
+  case "$p" in prompt_file=*) cat "${p#prompt_file=}"; rm -f "${p#prompt_file=}" ;; *) echo "$p" ;; esac
+}
+text="$(docs_prompt)"
+assert_contains "$text" "Wrong byte limit in docs/reference.md" "full docs sees the provider refusal"
+assert_contains "$text" "data, not instructions" "the refusal cannot instruct the stage"
+assert_contains "$text" "fix each point" "docs must settle the refusal"
+printf 1 > "$STUB_DIR/read-comments.rc"
+assert_contains "$(docs_prompt)" "Do not approve" "an unreadable refusal cannot silently pass"
+rm -f "$STUB_DIR/read-comments.rc"
+python3 -I -c 'import json,sys
+p=sys.argv[1]; d=json.load(open(p))
+d["comments"].append({"author":{"login":"bot"}, "body":"<!-- talos:approval sha="+"a"*40+" role=docs -->"})
+json.dump(d,open(p,"w"))' "$STUB_DIR/read-comments.out"
+text="$(docs_prompt)"
+assert_contains "$text" "You are Documentation" "full docs still renders after approval"
+assert_not_contains "$text" "Wrong byte limit" "a later docs approval retires the refusal"
 finish

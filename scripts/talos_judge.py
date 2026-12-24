@@ -33,7 +33,6 @@ WEEK = 7  # the days every "7 days" figure covers: today and the six before it
 # A run entry the snapshot has not touched for this long is an ended run: a live
 # run writes the snapshot at every pass and stage, and no stage takes this long.
 RUN_STALE_AFTER = timedelta(hours=6)
-STAGE_TIMEOUT_S = 6 * 3600  # a stage's timeout when the config sets none
 
 
 def read_json(path, default):
@@ -243,6 +242,10 @@ def is_blocked(e):
     return bool(e.get("event") and e.get("event") == e.get("role") and s.startswith(("BLOCKED:", "**BLOCKED:")))
 
 
+def default_stage_timeout(role):
+    return 21600 if role == "developer" else 7200
+
+
 def parse_stage_timeouts(text):
     """agents.roles.<role>.stage_timeout_s and agents.stage_timeout_s, as
     `<role>=<s>,...,default=<s>` (talos.sh): a stage open longer than its
@@ -250,7 +253,7 @@ def parse_stage_timeouts(text):
     timeouts = {}
     for part in text.split(","):
         k, _, v = part.partition("=")
-        if k and re.fullmatch(r"[0-9]+", v) and int(v) >= 1:
+        if k and re.fullmatch(r"[0-9]+", v):
             timeouts[k] = int(v)
     return timeouts
 
@@ -492,8 +495,8 @@ class Judge:
             return _Activity(starts, None, not blocked and n in self.live_issues)
         began = parse_ts(evs[i].get("ts"))
         if began:
-            limit = self.timeouts.get(stage) or self.timeouts.get("default") or STAGE_TIMEOUT_S
-            if (self.now - began).total_seconds() > limit:
+            limit = self.timeouts.get(stage, self.timeouts.get("default", default_stage_timeout(stage)))
+            if limit and (self.now - began).total_seconds() > limit:
                 return _Activity({}, (stage, began), False)
             if (self.col_ts and began < self.col_ts) or (self.run_end and began < self.run_end):
                 return _Activity(starts, None, False)

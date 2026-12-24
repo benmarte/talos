@@ -208,6 +208,10 @@ case "$args" in
       echo "ERROR: 404 Not Found" >&2
       exit 1
     fi
+    # STUB_DESIGN_STATE: labels with their history (tests/fixtures/design_state.py).
+    if [ -n "${STUB_DESIGN_STATE:-}" ]; then
+      exec python3 -I "$(dirname "$0")/../fixtures/design_state.py" gl-view "$_iv_n"
+    fi
     # view-issue (#735): STUB_GITLAB_ISSUE_VIEW is the raw JSON to print.
     if [ -n "${STUB_GITLAB_ISSUE_VIEW:-}" ]; then
       printf '%s\n' "$STUB_GITLAB_ISSUE_VIEW"
@@ -242,7 +246,15 @@ print(json.dumps(d))
     shift 2
     _stub_flags "$_GL_UPDATE_VF" "$_GL_UPDATE_BF" "$@"
     _assignee_write "$@"
+    if [ -n "${STUB_DESIGN_STATE:-}" ]; then
+      exec python3 -I "$(dirname "$0")/../fixtures/design_state.py" gl-update "$@"
+    fi
     exit 0 ;;
+  "api --paginate projects/"*"/resource_label_events"*)
+    # An issue's label history; without STUB_DESIGN_STATE it has none.
+    [ -n "${STUB_DESIGN_STATE:-}" ] || { printf '[]\n'; exit 0; }
+    _le_n="${args#*/issues/}"
+    exec python3 -I "$(dirname "$0")/../fixtures/design_state.py" gl-events "${_le_n%%/*}" ;;
   "api --paginate projects/"*"/repository/commits?"*)
     # list-default-commits (#800): STUB_GITLAB_COMMITS is the raw output, pages
     # back-to-back as `glab api --paginate` prints them (unset = no commits).

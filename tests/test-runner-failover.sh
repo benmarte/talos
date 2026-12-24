@@ -176,7 +176,7 @@ for r in claude pi codex gemini antigravity; do
   set_cfg "{\"agents\": {\"runner\": \"$r\"}}"
   stage
   assert_eq "0" "$RC" "no chain ($r): exit 0"
-  assert_eq "talos:runner role=developer runner=$r
+  assert_eq "talos:runner role=developer runner=$r timeout_s=21600
 talos:usage runner=$r tokens=null input=null output=null cache_write=null cache_read=null" "$(errtxt)" "no chain ($r): stderr is the runner and usage markers only (#420)"
   assert_contains "$OUT" "-stub-ok" "no chain ($r): stdout is the runner's"
   [ ! -e "$PROV" ] && pass "no chain ($r): providers.json never written" || fail "no chain ($r): providers.json never written"
@@ -193,6 +193,11 @@ assert_eq "0" "$(event_count failover)" "no chain: no failover event"
 assert_eq "claude" "$(event_field stage_complete runner)" "no chain: stage_complete event runner stays agents.runner"
 
 # ═══ 4. Failover on a provider exit ═════════════════════════════════════════
+reset
+set_cfg '{"agents":{"runner":"claude","fallback":["codex"]}}'
+TALOS_DETACHED=1 STUB_CLAUDE_EXIT=75 stage
+assert_eq "69" "$RC" "detached provider failure is reported without substitution"
+assert_eq "0" "$(runner_calls CODEX)" "a detached job cannot switch to a different provider"
 reset
 set_cfg '{"agents": {"runner": "claude", "model": "sonnet", "runner_args": ["--primary-only"], "fallback": ["codex", "gemini"]}}'
 export TALOS_ISSUE=5

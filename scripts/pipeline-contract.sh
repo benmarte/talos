@@ -133,6 +133,9 @@ TALOS_MISC_LABELS=(
   "p0|b60205|Priority: critical — dispatched first"
   "p1|d93f0b|Priority: high"
   "p2|fbca04|Priority: normal"
+  "design:review|fbca04|Set by Talos: this design waits for an approver (design.approval: owner)"
+  "design:approved|0e8a16|Added by a design approver: build this design. Only an account in design.approvers counts"
+  "design:changes|d93f0b|Added by a design approver: change this design as a comment says"
   "talos:findings|c5def5|Pipeline-filed review findings: the queue skips it until removed; next --issue still runs it"
 )
 
@@ -176,6 +179,7 @@ TALOS_MARKERS=(
   talos:design           # the designer's picture comment on an issue (#1659)
   talos:design-state     # that comment's hidden state, the renderer's input (#1661)
   talos:pm-design        # PM decision on one revision of the issue's proposal
+  talos:owner-design     # the request for an owner's design decision; explains, never approves
   talos:queue
   talos:spec
   talos:test-audit

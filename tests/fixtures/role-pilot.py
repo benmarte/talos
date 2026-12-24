@@ -54,48 +54,18 @@ def profile(role):
     return Path(script('pipeline-agent.sh', '--resolve-profile', role)).resolve(strict=True)
 
 
-def overrides():
-    # Keep the shipped procedures, NOT PM's label transition, design review
-    # authority or final answer. Refuse to compose if those boundaries change.
-    pm = profile('pm').read_text()
-    requirements = pm[pm.index('**Skill:**'):pm.index('If refused too, post anyway:')]
-    validator = profile('validator').read_text()
-    before, final = validator.split('Final message:', 1)
-    return {
-        'validator': before + '''
-Only after CONFIRMED and a successful verdict post on this nominated routine
-issue, draft a separate PM spec comment using the rules below. Do not combine
-it with the verdict. For uncertainty, an epic, batch, design, risk, missing
-information or any check failure, leave specification to PM. Never create
-spec:ready or pipeline:dev. Keep the validator verdict and confirmed state.
-''' + requirements + '''
-Only on success, post the checked draft with comment-issue <N> --body-file -
-using a fresh quoted heredoc. Report failed writes. The router must still
-check has-spec and spec-usable; only it may skip PM. Never approve a design.
-
-Final message:''' + final,
-        'developer': profile('developer').read_text() + '''
-Before verification, update README, user docs, configuration examples and
-CHANGELOG for affected behavior in this PR, or explain why no docs change is
-needed. Never stamp docs:done. The docs gate and any docs review still run.
-''',
-        'reviewer': profile('reviewer').read_text() + '''
-In the same review also trace input validation, injection, authorization and
-tenant boundaries, secret handling, deserialization, traversal, SSRF and
-dependency risk. Report concrete security defects as Important under your
-reviewer verdict. Give quality and security evidence on this head. Return
-only reviewer judgments; never submit security, adversarial, docs or QA
-answers or approvals, even when the specialist is not required.
-''',
-    }
+def prompt(stage, number=42):
+    args = ('--pr', '9') if stage in ('reviewer', 'qa') else ()
+    result = script('talos.sh', 'prompt', stage, '--issue', str(number), *args)
+    path = Path(next(line.split('=', 1)[1] for line in result.splitlines() if line.startswith('prompt_file=')))
+    text = path.read_text()
+    path.unlink()
+    return text
 
 
 def identity(stage):
-    path = profile(stage)
-    if path.parent == Path.cwd() / '.agents/talos/agents':
+    if stage in ('validator', 'developer', 'reviewer') and 'Role pilot:' in prompt(stage):
         return stage + '[pilot]'
-    if path.parent != ROOT / 'agents':
-        raise ValueError('unexpected profile source: ' + str(path))
     return stage
 
 
@@ -191,19 +161,29 @@ def compare(show_profiles):
     router.opts = {'vcs': str(SCRIPTS / 'pipeline-vcs.sh'), 'pr-draft': str(POLICY['pr']['draft']).lower(),
                    'ready-gate': POLICY['pr']['ready_gate']}
     router.listed_draft[9] = POLICY['pr']['draft']
-    path = Path('.agents/talos/agents')
-    path.mkdir(parents=True)
-    profiles = overrides()
-    if show_profiles:
-        print(json.dumps(profiles, indent=2))
-        return
     store = Path(os.environ['STUB_COMMENT_STORE'])
     for arm in ('baseline', 'pilot'):
         if arm == 'pilot':
-            for role, body in profiles.items():
-                (path / (role + '.md')).write_text(body)
+            POLICY['pipeline']['role_pilot_issue'] = 42
+            Path('talos.pipeline.json').write_text(json.dumps(POLICY))
         store.write_text('[]')
         ready = issue('pipeline:ready')
+        if arm == 'pilot':
+            if show_profiles:
+                print(json.dumps({r: profile(r).read_text() + '\n' + prompt(r)
+                                  for r in ('validator', 'developer', 'reviewer')}, indent=2))
+                return
+            for stage, number in [('qa', 42), ('developer', 43)]:
+                if 'Role pilot:' in prompt(stage, number):
+                    raise ValueError('pilot escaped nomination or changed QA')
+            for label in ('epic', 'design', 'area:auth'):
+                print(label, 'triage', issue('pipeline:ready', label))
+            os.environ['STUB_ISSUE_TITLE'] = 'Repair auth redirect'
+            print('risk triage', issue('pipeline:ready'))
+            os.environ['STUB_ISSUE_TITLE'] = 'Correct empty cart display'
+            os.environ['STUB_ISSUE_BODY'] = BODY + '\n**Tests:** `tests/test-cart.sh`'
+            print('usable triage', issue('pipeline:ready'))
+            os.environ['STUB_ISSUE_BODY'] = BODY
         following = triage('CONFIRMED', SPEC if ready == 'validator[pilot]' else '')
         print(arm, 'routine', ready, following)
         print(arm, 'routine-pr', pr(router, 'web/cart.js\ntests/test-cart.sh', after_labels=('docs:done',)))
@@ -225,10 +205,10 @@ def compare(show_profiles):
         store.write_text('[]')
         result = triage(verdict, SPEC)
         print(verdict, result, 'spec=' + str(bool(json.loads(store.read_text()))))
-    # The issue-side override is only for the nominated input. Other work
-    # keeps the ordinary flow; no changed-file prediction authorizes a skip.
-    for role in profiles:
-        (path / (role + '.md')).unlink()
+    # Switching back requires no profile edits.
+    del POLICY['pipeline']['role_pilot_issue']
+    Path('talos.pipeline.json').write_text(json.dumps(POLICY))
+    print('restored', issue('pipeline:ready'))
     print('epic', issue('pipeline:confirmed', 'epic'))
     print('design', issue('pipeline:dev', 'design'))
     os.environ['STUB_ISSUE_TITLE'] = 'Correct auth session expiry'
@@ -239,7 +219,7 @@ def compare(show_profiles):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profiles', action='store_true', help='print the fixture overrides instead')
+    parser.add_argument('--profiles', action='store_true', help='print the actual profiles and trial prompts instead')
     args = parser.parse_args()
     sys.dont_write_bytecode = True
     with tempfile.TemporaryDirectory(prefix='talos-e5-') as tmp:

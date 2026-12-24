@@ -1,7 +1,14 @@
-"""The host-wide limit on concurrent verification (`admission.verify_slots`).
+"""Host-wide slots for verification and opt-in provider accounts.
 
     python3 -I pipeline-admission.py run --slots N -- CMD...
     python3 -I pipeline-admission.py status DIR
+    python3 -I pipeline-admission.py availability FILE SETTINGS MODE KEY MODEL ...
+    python3 -I pipeline-admission.py provider SETTINGS KEY MODE CMD...
+    python3 -I pipeline-admission.py quota SETTINGS KEY MODE
+
+Provider probes and claims use the same locked slot count. Unlike verify,
+a provider claim never sleeps with a stale prompt: on contention the driver
+starts again from routing. Each fallback claims its own account.
 
 `run` holds one of the host's N verify slots while CMD runs. A slot is a kernel
 lock on a file that CMD inherits. `run` unlocks it when CMD ends. If `run` is
@@ -33,6 +40,9 @@ the load stays high, and rises again only after sustained headroom.
 State lives in $TALOS_ADMISSION_DIR, else ${TALOS_HOME:-~/.talos}/admission. An
 unusable directory admits without a claim: slots pace work, they gate nothing.
 """
+import datetime
+import math
+import re
 import fcntl
 import glob
 import json
@@ -236,6 +246,8 @@ def place(root, key):
 
 
 def stop_asked():
+    if os.path.isfile(os.environ.get("TALOS_LANE_STOP", "")):
+        return True
     since, _, path = os.environ.get("TALOS_ADMISSION_STOP", "").partition(" ")
     try:
         with open(path, encoding="utf-8") as f:
@@ -357,6 +369,10 @@ def run(slots, command):
                 return GAVE_UP
         # Unadmitted too: CMD is the calling script, which would claim again.
         env[HELD] = "verify"
+    return execute(command, env, fd)
+
+
+def execute(command, env, fd):
     # The child shares the lock, so killing this process alone frees no slot
     # while the command still runs (#1741).
     child = subprocess.Popen(command, env=env, pass_fds=() if fd is None else (fd,))
@@ -386,7 +402,159 @@ def status(where):
     print(total, latest)
 
 
+def provider_slots(settings, key):
+    sizes = {}
+    for item in settings.splitlines():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}=[1-9][0-9]?", item):
+            raise ValueError("invalid admission.provider_slots entry")
+        name, value = item.split("=")
+        if int(value) > SLOT_MAX or name in sizes:
+            raise ValueError("invalid admission.provider_slots limit")
+        sizes[name] = int(value)
+    if not re.fullmatch(r"(bare|profile:[A-Za-z0-9][A-Za-z0-9_-]{0,31}):[a-z]+", key):
+        raise ValueError("invalid account")
+    kind, _, runner = key.rpartition(":")
+    return sizes.get(kind[8:], sizes.get(runner, 0))
+
+
+def provider_slot(settings, key, mode, action):
+    """Probe or take the same account lock. Never queue behind it with a stale prompt."""
+    slots = provider_slots(settings, key)
+    if not slots:
+        return -1
+    root = os.path.join(directory(), key)
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    guard = lock(os.path.join(root, "queue.lock"))
+    try:
+        limit = slots
+        path = os.path.join(root, "adaptive.json")
+        since = 0
+        if mode == "adaptive":
+            try:
+                with open(path, encoding="utf-8") as stream:
+                    state = json.load(stream)
+                limit = min(slots, max(1, int(state["limit"])))
+                since = float(state["since"])
+            except (FileNotFoundError, ValueError, TypeError, KeyError):
+                pass
+        fd = None if action == "quota" else take(root, limit)
+        if mode == "adaptive" and action != "probe":
+            now = time.time()
+            if action == "quota":
+                limit, since = max(1, limit - 1), 0
+            elif fd is not None and limit < slots:
+                if not since:
+                    since = now
+                elif now - since >= 2 * SUSTAIN_S:
+                    limit, since = limit + 1, now
+            else:
+                return fd
+            with open(path + ".tmp", "w", encoding="utf-8") as stream:
+                json.dump({"limit": limit, "since": since}, stream)
+            os.replace(path + ".tmp", path)
+        return fd
+    finally:
+        os.close(guard)
+
+
+def live_rows(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            rows = json.load(stream)
+        if not isinstance(rows, dict):
+            rows = {}
+    except (OSError, ValueError):
+        rows = {}
+    now = time.time()
+    active = {}
+    for name, row in rows.items():
+        if not isinstance(row, dict):
+            continue
+        try:
+            until = datetime.datetime.strptime(row["down_until"], "%Y-%m-%dT%H:%M:%SZ")
+            left = math.ceil(until.replace(tzinfo=datetime.timezone.utc).timestamp() - now)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if left > 0:
+            active[name] = (left, row)
+    return active
+
+
+def availability(path, settings, mode, candidates, startup=False):
+    """Ordered startable connections or the first reset that can unblock one."""
+    rows = live_rows(path)
+    available, waits, cooldowns = [], [], []
+    for key, model in zip(candidates[::2], candidates[1::2]):
+        runner = key.rsplit(":", 1)[1]
+        family = re.search(r"(?:^|[-_./:])(opus|sonnet|haiku|fable)(?=$|[^a-z])", model.lower())
+        names = [runner] if key.startswith("bare:") else [runner, key]
+        if family:
+            names.append("model:%s:%s" % (key, family[1]))
+        blocked = []
+        for name in names:
+            if name not in rows:
+                continue
+            left, row = rows[name]
+            if name == runner and key.startswith("profile:") and row.get("scope") == "bare":
+                continue
+            blocked.append((left, name, row.get("reason") == "provider-quota"))
+        if blocked:
+            left, name, _ = max(blocked)
+            quota = any(b[2] for b in blocked)
+            if startup:
+                if quota:
+                    print(left, name)
+                return
+            note = " model=" + family[1] if name.startswith("model:") else ""
+            # A non-quota fallback may recover before the primary's reset.
+            # Its ordinary failure alone must never create a quota wait.
+            target = waits if quota else cooldowns
+            target.append((left, "provider-quota", " account=%s until=%s%s" %
+                           (name, rows[name][1]["down_until"], note)))
+            continue
+        if startup:
+            return
+        fd = provider_slot(settings, key, mode, "probe")
+        if fd is None:
+            waits.append((1, "provider-slot", " account=" + key))
+        else:
+            if fd >= 0:
+                os.close(fd)
+            available.append(key)
+    if startup:
+        return
+    if available:
+        print("ready", *available)
+    elif waits:
+        seconds_left, reason, note = min(waits + cooldowns)
+        print("action=wait reason=%s retry_after_s=%d%s" % (reason, seconds_left, note))
+    else:
+        print("down")  # Ordinary failover errors keep their exit-69 contract.
+
+
 def main(argv):
+    if len(argv) == 3 and argv[0] == "default":
+        availability(argv[1], "", "static", [argv[2], ""], startup=True)
+        return 0
+    if len(argv) == 3 and argv[0] == "watch":
+        name = argv[2][5:] if argv[2].startswith("bare:") else argv[2]
+        left, row = live_rows(argv[1]).get(name, (0, {}))
+        if row.get("reason") == "provider-quota":
+            print(left, name)
+        return 0
+    if argv and argv[0] == "availability":
+        availability(argv[1], argv[2], argv[3], argv[4:])
+        return 0
+    if argv and argv[0] in ("provider", "quota"):
+        fd = provider_slot(argv[1], argv[2], argv[3], argv[0])
+        if argv[0] == "quota":
+            return 0
+        if fd is None:
+            print("pipeline-agent: provider-slot-full", file=sys.stderr)
+            return GAVE_UP
+        if fd < 0:
+            os.execvp(argv[4], argv[4:])
+        return execute(argv[4:], None, fd)
     if len(argv) == 2 and argv[0] == "status":
         status(argv[1])
         return 0

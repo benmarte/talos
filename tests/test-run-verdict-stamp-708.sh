@@ -111,6 +111,7 @@ reset() {  # $1 = the PR's collect stage
   printf 'fix/issue-9-docs\n' > "$STUB_DIR/pr-head-ref.out"
   printf '%s\n' "$HEAD_A" > "$STUB_DIR/pr-head.out"
   printf 'README.md\n' > "$STUB_DIR/pr-files.out"
+  printf '{"comments":[]}' > "$STUB_DIR/read-comments.out"
 }
 rn() { OUT="$(cd "$DRV" && TALOS_LEASE_TTL_S=1800 bash "$GS/talos.sh" run "$@" 2>"$ERR")"; RC=$?; }
 done_line() { grep "^done $1 " "$STUB_DIR/journal" 2>/dev/null || true; }

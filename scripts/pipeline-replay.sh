@@ -49,7 +49,10 @@ _talos_run_give_back() {
   [ -n "$_RUN_BACK" ] || return 0
   read -r _n _role _dir <<<"$_RUN_BACK"
   _RUN_BACK=""
-  _talos_run_save "$_n" "$_role" "$_dir" || echo "talos.sh run: work-unsaved issue=$_n path=$_dir" >&2
+  if ! _talos_run_save "$_n" "$_role" "$_dir"; then
+    _RUN_SAVE_FAILED=1
+    echo "talos.sh run: work-unsaved issue=$_n path=$_dir" >&2
+  fi
 }
 
 # _talos_run_restore <issue> <role> <dir>: saved work comes back into <dir>. What
@@ -80,26 +83,12 @@ _talos_run_mark_left() {
   local _key="${1:-}" _path
   _path="$(_talos_run_prov_file)"
   [ -f "$_path" ] || return 0
-  [ -n "$_key" ] || _talos_provider_key _key "$(cfg_src profile)" "$(cfg agents.runner)"
-  python3 -I -c 'import datetime, json, math, sys
-try:
-    with open(sys.argv[1]) as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        sys.exit(0)
-except Exception:
-    sys.exit(0)
-now = datetime.datetime.now(datetime.timezone.utc)
-name = sys.argv[2]
-ent = data.get(name)
-if isinstance(ent, dict) and ent.get("reason") == "provider-quota":
-    try:
-        until = datetime.datetime.strptime(ent["down_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-    except (KeyError, TypeError, ValueError):
-        sys.exit(0)
-    if until > now:
-        print(math.ceil((until - now).total_seconds()), name)
-' "$_path" "${_key#bare:}" 2>/dev/null
+  local _op=watch
+  if [ -z "$_key" ]; then
+    _op=default
+    _talos_provider_key _key "$(cfg_src profile)" "$(cfg agents.runner)"
+  fi
+  python3 -I "$SCRIPT_DIR/pipeline-admission.py" "$_op" "$_path" "$_key"
 }
 
 # _talos_run_keep_lease <issue>: renew this run's lease, or take it again if it
@@ -150,16 +139,15 @@ _talos_run_ticks() {
 
 # _talos_run_quota_sleep <seconds> <issue or empty> <key> [<note>]: the wait for
 # a usage limit: one stderr line that says who waits, until when and which file
-# ends it sooner, then the sleep. A limit on one model has no row in the file.
+# ends it sooner, then the sleep. A model wait watches only its own row.
 _talos_run_quota_sleep() {
   local _u _file=""
   _u="$(python3 -I -c 'import datetime, sys
 print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1" 2>/dev/null)"
-  case "${4:-}" in
-    model=*) ;;
-    *) [ -z "$(_talos_run_mark_left "$3")" ] || _file="$(_talos_run_prov_file)" ;;
-  esac
-  echo "wait-retry sleep=$1 reason=provider-quota attempt=$((_RUN_QN > 1 ? _RUN_QN : 1)) runner=${3##*:} until=$_u${4:+ $4}${_file:+ file=$_file}" >&2
+  local _connection="$3"
+  case "$3" in model:*) _connection="${3%:*}" ;; esac
+  [ -z "$(_talos_run_mark_left "$3")" ] || _file="$(_talos_run_prov_file)"
+  echo "wait-retry sleep=$1 reason=provider-quota attempt=$((_RUN_QN > 1 ? _RUN_QN : 1)) runner=${_connection##*:} until=$_u${4:+ $4}${_file:+ file=$_file}" >&2
   _talos_run_ticks "$1" "$2" "$3" "$_file"
 }
 
@@ -276,13 +264,128 @@ else:
     sys.stdout.write("".join(d[k] + "\0" for k in KEYS))
 '
 
+# A fix already has its durable brief from the gate. A partially completed
+# batch additionally needs its remaining roles, findings and original head.
+_talos_run_keep_batch() {
+  [ "${_RUN_BATCH:-0}" -eq 1 ] || return 0
+  case "$_role" in reviewer | security | adversarial) ;; *) return 0 ;; esac
+  local _rc=0 _tmp _dst _dir
+  _talos_run_state_read "$_n" _talos_run_quota_state "$_n" "$_pr" || _rc=$?
+  [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
+  [ "$_rc" -eq 0 ] || return 0
+  [ -z "${TALOS_DISPATCH_SHA:-}" ] || [ "$_QS_HEAD" = "$TALOS_DISPATCH_SHA" ] || return 0
+  _dir="$(_talos_state_dir)" || _talos_stop scratch-unavailable
+  _dst="$_dir/provider-batch.$_n"
+  _tmp="$(mktemp "$_dst.XXXXXX")" || _talos_stop scratch-unavailable
+  python3 -I -c "$_TALOS_RESUME_PY" write "$_tmp" "" "$_RUN_BATCH_SUM" \
+    "$_role" "$_n" "$_pr" "$_a" "$_shape" "$_RUN_BATCH_FIRST" "$_RUN_BATCH_LEFT" \
+    "$_RUN_FIX_STAGE" "$_RUN_FIX_HEAD" "${_RUN_CI_SHA:-}" "${_RUN_RED:-}" \
+    "$_QS_HEAD" "$_QS_ILABELS" "$_QS_PLABELS" "$_QS_KEY" &&
+    mv -f "$_tmp" "$_dst" || _talos_stop scratch-unavailable
+  _RUN_BATCH_RECORD="$_dst"
+}
+
+# A batch carrying its own block cannot be found by the ready walk. Only
+# resume under the ordinary lease cap, after rechecking the saved snapshot.
+_talos_run_pending() {
+  local _path _n _role _wait _leases _cap _v _rc _f=()
+  local _prior="$_CFG_CACHE_DIR/resume.prior" _sum="$_CFG_CACHE_DIR/review-fail.summary"
+  # An internal dispatch (a fix, re-stamp or draft stage) need not be the
+  # role next would name. Recheck that role on every pass; never carry a
+  # stale "down" verdict past its expiry or removal.
+  local _entry _keep=""
+  for _entry in ${_RUN_DEFERRED:-}; do
+    _n="${_entry%%:*}" _role="${_entry#*:}"
+    if [ -n "${_target_issue:-}" ] && [ "$_target_issue" != "$_n" ]; then
+      _keep="${_keep:+$_keep }$_entry"
+      continue
+    fi
+    _wait="$(_talos_provider_answer "${_role%%:*}" "${_role#*:}")" || _talos_stop config-invalid
+    [ -n "$_wait" ] || continue
+    _keep="${_keep:+$_keep }$_entry"
+    TALOS_PROVIDER_DEFERRED="${TALOS_PROVIDER_DEFERRED:+$TALOS_PROVIDER_DEFERRED,}$_n"
+    _pending_wait="$(_talos_provider_earlier "$_pending_wait" "$_wait")"
+  done
+  _RUN_DEFERRED="$_keep"
+  [ -n "$_stopf" ] || return 1
+  for _path in "${_stopf%/*}"/provider-batch.*; do
+    [ -f "$_path" ] && [ ! -L "$_path" ] || continue
+    _n="${_path##*.}"
+    _talos_isnum "$_n" && { [ -z "$_target_issue" ] || [ "$_target_issue" = "$_n" ]; } || continue
+    case ",$TALOS_PROVIDER_DEFERRED," in *",$_n,"*) continue ;; esac
+    if [ -n "${TALOS_RESOURCE_SLOTS+x}" ]; then
+      python3 -I "$SCRIPT_DIR/pipeline-next.py" resume-capacity || return 1
+    fi
+    _leases="$(_talos_lease_live_issues)"
+    case ",$_leases," in *",$_n,"*) continue ;; esac
+    _cap="$(cfg issues.max_parallel)"
+    set -- ${_leases//,/ }
+    [ "$#" -lt "$_cap" ] || continue
+    _talos_lease acquire "$_n" >"$_CFG_CACHE_DIR/lease.line" || continue
+    if [ ! -f "$_path" ]; then _talos_lease_release "$_n"; continue; fi
+    _f=()
+    while IFS= read -r -d '' _v; do _f+=("$_v"); done \
+      < <(python3 -I -c "$_TALOS_RESUME_PY" read "$_path" "$_prior" "$_sum")
+    [ "${#_f[@]}" -eq 15 ] && [ "${_f[1]}" = "$_n" ] || _talos_run_quota_unread "$_n"
+    _role="${_f[0]}"
+    _rc=0
+    _talos_run_state_read "$_n" _talos_run_resume_holds || _rc=$?
+    [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
+    if [ "$_rc" -ne 0 ]; then
+      rm -f "$_path"
+      _talos_lease_release "$_n"
+      continue
+    fi
+    _wait="$(_talos_provider_answer "$_role" "${_f[4]}")" || _talos_stop config-invalid
+    if [ -n "$_wait" ]; then
+      _talos_lease_release "$_n"
+      TALOS_PROVIDER_DEFERRED="${TALOS_PROVIDER_DEFERRED:+$TALOS_PROVIDER_DEFERRED,}$_n"
+      _pending_wait="$(_talos_provider_earlier "$_pending_wait" "$_wait")"
+      continue
+    fi
+    rm -f "$_path"
+    _talos_run_replay
+    return 0
+  done
+  return 1
+}
+
+_talos_run_provider_wait() {
+  local _s="${1#*retry_after_s=}" _key="${1#*account=}" _note=""
+  _s="${_s%% *}" _key="${_key%% *}"
+  case "$1" in
+    *" reason=provider-slot "*)
+      _talos_run_wait_retry "$1" ;;
+    *)
+      if [ "${_RUN_ON_WAIT:-}" != retry ]; then _talos_emit stop "$1"; _talos_end; fi
+      case "$_key" in model:*) _note="model=${_key##*:}" ;; esac
+      _talos_run_quota_sleep "$_s" "" "$_key" "$_note" ;;
+  esac
+  _talos_run_continue "$_max" "$((_iter - 1))" "$_issue"
+}
+
+_talos_run_set_aside() {
+  if [ -n "$_RUN_BACK" ]; then
+    _RUN_BACK=""
+    _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _talos_run_unsaved "$_n" "${_cwd:-.}"
+    [ -z "$_RUN_UNSUPPORTED" ] || _talos_run_unsaved "$_n" "${_cwd:-.}"
+  fi
+  _talos_run_keep_batch
+  ! _talos_lease_mine "$_n" || _talos_lease release-own "$_n" >/dev/null
+  if [ -n "$_issue" ]; then _talos_run_provider_wait "$1"; fi
+  if [ "${_RUN_BATCH:-0}" != 1 ] && { [ -n "$_shape" ] || [[ "${_RUN_ACT:-}" != "dispatch stage=$_role "* ]]; }; then
+    _RUN_DEFERRED="${_RUN_DEFERRED:+$_RUN_DEFERRED }$_n:$_role:$_shape"
+  fi
+  _talos_run_continue "$_max" "$((_iter - 1))" "$_issue"
+}
+
 # _talos_run_quota_stage <retry_after_s> <shape as dispatched>: the dispatch just
 # run hit the usage limit. Never returns: the run ends on the provider-quota wait,
 # or under --wait-retry sleeps it out and execs. Reads _talos_run_dispatch's
 # locals (_a _role _n _pr _shape _prior _f _cwd _qawt _o0 _o0ok) and the loop's
 # _iter, _max and _issue.
 _talos_run_quota_stage() {
-  local _s="$1" _k=1 _rc=0 _np="" _unsaved="" _batch="" _left="" _sumf="" _q _r _m _file="" _to
+  local _s="$1" _k=1 _rc=0 _np="" _unsaved="" _q _r _m _file="" _to _RUN_BATCH_RECORD=""
   rm -f "${_f:?}"
   _RUN_BACK="" _RUN_READ_S=0 _RUN_UNSUPPORTED=""
   case "$_role" in developer | docs) _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _unsaved=1 ;; esac
@@ -303,6 +406,16 @@ _talos_run_quota_stage() {
     fi
   fi
   [ -z "$_unsaved" ] || _talos_run_unsaved "$_n" "${_cwd:-.}"
+  local _answer=""
+  if [ -z "$_issue" ] && [ -z "$_RUN_UNSUPPORTED" ] && [ "$_rc" -eq 0 ] &&
+     { [ -n "$(cfg admission.provider_slots)" ] || [ "${_RUN_ON_WAIT:-}" = retry ]; }; then
+    _answer="$(_talos_provider_answer "$_role" "$_shape")" || _talos_stop config-invalid
+    case "$_answer" in
+      *" model="* | *" reason=provider-slot "*) _talos_run_set_aside "$_answer" ;;
+      *" reason=provider-quota "*) [ -z "$(cfg admission.provider_slots)" ] || _talos_run_set_aside "$_answer" ;;
+    esac
+  fi
+  _talos_run_keep_batch
   # Work the save does not cover stays where it is: no wait, no replay over it.
   if [ "${_RUN_ON_WAIT:-}" != retry ] || [ -n "$_RUN_UNSUPPORTED" ]; then
     _talos_emit stop "action=wait reason=provider-quota retry_after_s=$_s"
@@ -324,22 +437,19 @@ _talos_run_quota_stage() {
     *) _RUN_QN=0 ;;
   esac
   TALOS_RUN_QN="$$:$_RUN_QN"; export TALOS_RUN_QN
-  # The record, for a developer stage or a review batch whose PR and issue are open.
-  if [ "${_RUN_BATCH:-0}" -eq 1 ]; then
-    case "$_role" in
-      reviewer | security | adversarial) _batch="$_RUN_BATCH_FIRST" _left="$_RUN_BATCH_LEFT" _sumf="$_RUN_BATCH_SUM" ;;
-    esac
-  fi
-  # A block in the record is a batch's own finding; a developer stage starts with
-  # none, so one that is there now is a person's.
-  if [ -z "$_np" ] && { [ "$_role" = developer ] || [ -n "$_batch" ]; }; then
+  # A batch is already durable in case a stop arrives during the sleep.
+  # Keep the same snapshot for this image's replay, not a second state read.
+  if [ -n "$_RUN_BATCH_RECORD" ]; then
+    _file="$_CFG_CACHE_DIR/resume.json"
+    cp "$_RUN_BATCH_RECORD" "$_file" || _talos_stop scratch-unavailable
+  elif [ -z "$_np" ] && [ "$_role" = developer ]; then
     _talos_run_state_read "$_n" _talos_run_quota_state "$_n" "$_pr" || _rc=$?
     [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
     if [ "$_rc" -eq 0 ]; then
       _file="$_CFG_CACHE_DIR/resume.json"
-      python3 -I -c "$_TALOS_RESUME_PY" write "$_file" "$_prior" "$_sumf" \
-        "$_role" "$_n" "$_pr" "$_a" "$2" "$_batch" "$_left" "$_RUN_FIX_STAGE" "$_RUN_FIX_HEAD" \
-        "${_RUN_CI_SHA:-}" "${_RUN_RED:-}" "$_QS_HEAD" "${_batch:+$_QS_ILABELS}" "${_batch:+$_QS_PLABELS}" "$_QS_KEY" \
+      python3 -I -c "$_TALOS_RESUME_PY" write "$_file" "$_prior" "" \
+        "$_role" "$_n" "$_pr" "$_a" "$2" "" "" "$_RUN_FIX_STAGE" "$_RUN_FIX_HEAD" \
+        "${_RUN_CI_SHA:-}" "${_RUN_RED:-}" "$_QS_HEAD" "" "" "$_QS_KEY" \
         || { _file=""; _talos_warn resume-unwritten "issue=$_n"; }
     fi
   fi
@@ -351,6 +461,7 @@ _talos_run_quota_stage() {
   local _profile="" _quota_key
   if [[ "$_q" =~ " profile="([A-Za-z0-9_-]+) ]]; then _profile="${BASH_REMATCH[1]}"; fi
   _talos_provider_key _quota_key "$_profile" "${_r:-unknown}"
+  case "$_m" in model=*) _quota_key="model:$_quota_key:${_m#model=}"; _quota_key="${_quota_key%% *}" ;; esac
   _talos_run_quota_sleep "$_s" "$_k" "$_quota_key" "$_m"
   # Scratch goes with the exec, so the record crosses it in the state directory.
   if [ -n "$_file" ]; then
@@ -376,6 +487,7 @@ _talos_run_resume() {
     [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
   fi
   if [ "$_rc" -eq 0 ]; then
+    [ -z "${_f[5]}" ] || rm -f "${_stopf%/*}/provider-batch.$_n"
     _talos_run_replay
     return 0
   fi

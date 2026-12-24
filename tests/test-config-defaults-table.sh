@@ -34,9 +34,9 @@ verify.targeted verify.ci_scope verify.ci_covers qa.unverifiable qa.browser veri
 merge.required_checks merge.forbidden_files
 merge.forbidden_files_replace merge.forbidden_files_allow merge.approval_waiver_paths
 merge.union_paths merge.generated_paths merge.generate_command merge.auto_sync merge.require_current_base merge.queue merge.queue_ci merge.queue_batch merge.queue_parallel merge.queue_branch_prefix merge.queue_timeout_s merge.queue_timeout_factor merge.queue_retry merge.queue_lock merge.queue_lock_ttl_s merge.queue_solo_labels merge.queue_solo_paths merge.queue_precheck merge.queue_precheck_timeout_s issues.label_filter issues.skip_labels issues.findings_label
-issues.max_parallel issues.assignee issues.claim issues.prefer_current_sprint pipeline.risk_areas pipeline.stages pipeline.stage_when.* identity.name execution.isolation execution.worktree_warn_threshold execution.orchestrator execution.context_budget_tokens
+issues.max_parallel issues.assignee issues.claim issues.prefer_current_sprint pipeline.role_pilot_issue pipeline.risk_areas pipeline.stages pipeline.stage_when.* identity.name execution.isolation execution.worktree_warn_threshold execution.orchestrator execution.context_budget_tokens
 roles.validator roles.pm roles.pm_skip_when_spec_present roles.qa roles.reviewer
-roles.security roles.adversarial roles.docs roles.docs_mode roles.planner roles.designer roles.fix_on_first_findings roles.required_when.* design.approval docs.paths
+roles.security roles.adversarial roles.docs roles.docs_mode roles.planner roles.designer roles.fix_on_first_findings roles.required_when.* design.approval design.approvers docs.paths
 comments.enabled comments.header comments.templates_dir
 notifications.slack_channel notifications.discord_channel notifications.buzz_channel
 notifications.buzz_relay notifications.buzz_timeout_s notifications.templates_dir
@@ -51,7 +51,7 @@ limits.max_total_dispatches limits.max_conflict_rounds limits.same_area_rounds l
 spend.comment pr.draft pr.ready_gate ci.parallel_with_qa ci.known_flakes markers.trusted_authors markers.verify_authors
 hooks.pre_dispatch hooks.post_stage hooks.timeout_s observers events.enabled events.path map.enabled
 dashboard.autostart dashboard.port dashboard.remote dashboard.remote.port dashboard.remote.team dashboard.remote.aud
-dashboard.remote.emails dashboard.remote.certs_url run.lanes_dir run.max_lanes run.on_wait admission.mode admission.verify_slots retro.propose retro.every_merges tests.e2e_journeys
+dashboard.remote.emails dashboard.remote.certs_url run.lanes_dir run.max_lanes run.on_wait admission.mode admission.provider_slots admission.verify_slots retro.propose retro.every_merges tests.e2e_journeys
 tests.budget.max_test_to_prod_ratio tests.budget.free_test_lines tests.budget.forbid_ticket_named_files tests.budget.forbid_ticket_named_funcs
 tests.budget.browser_specs_only_for_journeys tests.budget.override_label"
 

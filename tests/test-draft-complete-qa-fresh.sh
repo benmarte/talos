@@ -108,9 +108,13 @@ printf 0 > "$STUB_DIR/check-approval-sha.rc"
 printf '%s' '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"merge"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.merge"
 printf 'cp "$d/collect.merge" "$d/collect.json"\n' > "$STUB_DIR/hook.ready-pr"
 printf '%s' '{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[],"held":[],"owners":[],"capped":[]}' > "$STUB_DIR/collect.done"
-printf 'cp "$d/collect.done" "$d/collect.json"\n' > "$STUB_DIR/hook.merge-pr"
-# The forge closed the issue (list-issues returns []). Post-merge still needs
-# trusted, readable comments to finish the landing before the next pass.
+# The forge closes issue 9 at merge. Landing verifies the closing relationship
+# even for a closed issue, then reads the trusted comments.
+cat > "$STUB_DIR/hook.merge-pr" <<'HOOK'
+cp "$d/collect.done" "$d/collect.json"
+printf '{"number":9,"state":"closed","labels":[]}' > "$d/view-issue.9"
+HOOK
+printf 'closes' > "$STUB_DIR/pr-closes-issue.12"
 printf 'bot' > "$STUB_DIR/current-user"
 printf '{"comments":[]}' > "$STUB_DIR/read-comments.9"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 5
@@ -124,8 +128,8 @@ printf 1 > "$STUB_DIR/check-approval-sha.rc"
 printf 'stale role=qa approved=aaaaaaa head=bbbbbbb\n' > "$STUB_DIR/check-approval-sha.out"
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=11000 rn --max-iterations 1
 assert_eq "1" "$(qa_count)" "AC3 a stale qa:pass dispatches QA"
-assert_eq "pr-checks-required 12 --wait 900>agent qa" \
-  "$(journal | grep -oE 'pr-checks-required 12 --wait [0-9]+|^agent qa$' | tr '\n' '>' | sed 's/>$//')" "AC3 the CI wait comes before QA"
+assert_eq "pr-checks-required 12>agent qa" \
+  "$(journal | grep -oE 'pr-checks-required 12( --wait [0-9]+)?|^agent qa$' | tr '\n' '>' | sed 's/>$//')" "AC3 the CI read comes before QA"
 
 # ── AC4: no qa:pass label dispatches QA ──────────────────────────────────────
 fixture '{"name": "docs:done"}'

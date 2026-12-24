@@ -3,7 +3,7 @@
 # (#540): pipeline-agent.sh bounds each runner attempt. On expiry the runner AND
 # its children are killed (process group), the exit code is 124, one stderr line
 # says why, the attempt is `task` (never a failover) and hooks.post_stage sees
-# verdict FAIL. Nothing may outlive the call. Key unset = today's behaviour.
+# verdict FAIL. Nothing may outlive the call. Under run, retry once on saved work.
 #
 # The config floor is 60 s, too long to wait in a test, so the runs below use
 # TALOS_STAGE_TIMEOUT_DIVISOR (a test seam in pipeline-agent.sh): the configured
@@ -15,8 +15,7 @@
 # seconds, a duration no other process on the host shares.
 set -u
 . "$(dirname "$0")/helpers.sh"
-make_sandbox || exit 1
-use_stubs
+TALOS_RUN_PART=0 TALOS_RUN_EMBED=1 . "$(dirname "$0")/talos-run-sections.sh"
 install_talos
 
 AGENT="$HOME/.talos/scripts/pipeline-agent.sh"
@@ -69,21 +68,33 @@ cleanup_leak() { local p; p="$(leaked)"; [ -z "$p" ] || kill -KILL $p 2>/dev/nul
 trap '_is_trap_owner && { cleanup_leak; rm -rf "$SANDBOX"; }' EXIT
 
 # ── 1. Validation: 60-86400, rejected the way the other bounded ints are ─────
-for bad in 59 86401 0 -1 '"abc"' 1.5 true; do
+for bad in 59 86401 -1 '"abc"' 1.5 true; do
   set_cfg "{\"agents\": {\"stage_timeout_s\": $bad}}"
   assert_eq "" "$(bash "$CONFIG" agents.stage_timeout_s 2>/dev/null)" "config: stage_timeout_s $bad is rejected (reads as unset)"
   assert_contains "$(bash "$CONFIG" agents.stage_timeout_s 2>&1 >/dev/null)" "pipeline-config: agents.stage_timeout_s must be" "config: stage_timeout_s $bad warns and names the key"
   set_cfg "{\"agents\": {\"roles\": {\"qa\": {\"stage_timeout_s\": $bad}}}}"
   assert_eq "" "$(bash "$CONFIG" agents.roles.qa.stage_timeout_s 2>/dev/null)" "config: roles.qa.stage_timeout_s $bad is rejected"
 done
-for good in 60 86400; do
+for good in 0 60 86400; do
   set_cfg "{\"agents\": {\"stage_timeout_s\": $good}}"
   assert_eq "$good" "$(bash "$CONFIG" agents.stage_timeout_s 2>/dev/null)" "config: stage_timeout_s $good is accepted"
   set_cfg "{\"agents\": {\"roles\": {\"qa\": {\"stage_timeout_s\": $good}}}}"
   assert_eq "$good" "$(bash "$CONFIG" agents.roles.qa.stage_timeout_s 2>/dev/null)" "config: roles.qa.stage_timeout_s $good is accepted"
 done
-rm -f talos.pipeline.json
-assert_eq "" "$(bash "$CONFIG" agents.stage_timeout_s 2>/dev/null)" "config: the default is empty (no timeout)"
+limit() {
+  run_stage "$1"
+  assert_eq 0 "$RC" "stage $1 exits normally" "$(cat "$ERR")"
+  assert_contains "$(cat "$ERR")" "talos:runner role=$1 runner=custom timeout_s=$2" "$3"
+}
+set_cfg '{"agents":{"runner":"custom","runner_cmd":"cat >/dev/null"}}'
+limit developer 21600 "developer gets six hours"
+limit qa 7200 "QA gets two hours"
+set_cfg '{"agents":{"runner":"custom","runner_cmd":"cat >/dev/null","stage_timeout_s":120,"roles":{"qa":{"stage_timeout_s":0}}}}'
+limit developer 120 "global limit replaces the developer default"
+limit qa 0 "zero per role disables a global timer"
+set_cfg '{"agents":{"profile":"local","profiles":{"local":{"runner":"custom","runner_cmd":"cat >/dev/null","stage_timeout_s":0,"roles":{"qa":{"stage_timeout_s":90}}}}}}'
+limit developer 0 "profile zero disables the default"
+limit qa 90 "profile role overrides profile zero"
 set_cfg '{"agents": {"stage_timeout_s": 600, "roles": {"qa": {"stage_timeout_s": 90}}}}'
 assert_eq "" "$(bash "$CONFIG" --dump 2>&1 >/dev/null)" "config: both keys are known keys (no unknown-key warning)"
 assert_eq "90" "$(bash "$CONFIG" agents.roles.qa.stage_timeout_s 2>/dev/null)" "config: the role value is read through the nested path"
@@ -146,7 +157,7 @@ run_stage developer
 assert_eq "0" "$RC" "stdin: the runner exits 0"
 assert_contains "$(cat "$RECEIVED")" "the task text" "stdin: the prompt still reaches a runner under a timeout"
 
-# ── 5. Key unset: today's behaviour ──────────────────────────────────────────
+# ── 5. Runner exits under the default bound ─────────────────────────────────
 set_cfg '{"agents": {"runner": "custom", "runner_cmd": "cat >/dev/null; echo plain-out; exit 7"}}'
 run_stage developer
 assert_eq "7" "$RC" "unset: the runner's exit code passes through"
@@ -188,5 +199,55 @@ assert_file_exists "$FB_MARK" "control: without a timeout the same line does fai
 printf 'API Error: 429 rate limited\npipeline-agent: reason=stage-timeout role=developer after_s=1\n' > "$SANDBOX/cls.txt"
 assert_eq "task" "$(bash "$AGENT" --classify claude 124 "$SANDBOX/cls.txt")" "classify: rc 124 with the reason line is task, not provider"
 assert_eq "provider" "$(bash "$AGENT" --classify claude 1 "$SANDBOX/cls.txt")" "classify: the same text without rc 124 still classifies as before"
+
+# The real supervisor and worktree save/restore, with a local origin. The
+# developer writes a tracked edit before hanging; only the retry can finish.
+unset TALOS_ISSUE
+cp "$AGENT" "$GS/pipeline-agent.sh"
+{ printf '%s\n' '#!/usr/bin/env bash' "[ \"\$1\" != forbidden-files-judge ] || exec bash '$TALOS_ROOT/scripts/pipeline-vcs.sh' \"\$@\""; cat "$GS/pipeline-vcs.sh"; } > "$SANDBOX/vcs-stub"
+mv "$SANDBOX/vcs-stub" "$GS/pipeline-vcs.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$GS/pipeline-criteria.sh"
+git remote set-url origin "$SANDBOX_ORIGIN_REPO"
+printf '/*\n' >> .git/info/exclude
+printf 'start\n' > work.txt
+git add -f work.txt && git commit -qm init && git branch -M main && git push -q origin main || exit 1
+driver_case() {
+  reset_stubs; LEASE_RESET
+  cfg_json '{"vcs":{"provider":"github"},"roles":{"developer":true},"agents":{"runner":"custom","runner_cmd":"sh \"$STUB_DIR/develop\"","stage_timeout_s":60}}'
+  printf '{"number":9,"title":"t","labels":[{"name":"pipeline:dev"}],"body":"body","state":"open"}' > "$STUB_DIR/view-issue.9"
+  cat > "$STUB_DIR/develop" <<'RUNNER'
+d="${STUB_DIR:?}"
+cat > "$d/prompt"
+tail -1 work.txt >> "$d/starts"
+case "$(wc -l < "$d/starts" | tr -d ' ')" in
+  1)
+    [ ! -f "$d/wrote" ] || echo comment-issue >> "${TALOS_WRITE_LOG:?}"
+    printf 'edit\n' >> work.txt
+    sleep 8 ;;
+  2) if [ -f "$d/twice" ]; then sleep 8; else echo https://github.com/acme/widget/pull/12; fi ;;
+  *) exit 65 ;;
+esac
+RUNNER
+  : > "$STUB_DIR/$1"
+  TALOS_STAGE_TIMEOUT_DIVISOR=60 rn --issue 9 --max-iterations 1
+  if [ "$1" = wrote ]; then
+    assert_eq edit "$(cat "$STUB_DIR/starts")" "a journalled forge write vetoes a timeout retry on restored work"
+    assert_contains "$OUT" "reason=provider-failed rc=69" "write guard remains terminal"
+    return
+  fi
+  assert_eq "start edit" "$(paste -sd' ' "$STUB_DIR/starts")" "$1: exactly two starts, the second sees saved work" "$OUT $(cat "$ERR")"
+  assert_contains "$(cat "$STUB_DIR/prompt")" "is back in this checkout" "$1: retry prompt explains the restore"
+  assert_eq 1 "$(grep -c '^warn reason=stage-timeout-retry role=developer issue=9$' <<< "$OUT")" "$1: one retry notice"
+  assert_not_contains "$(journal)" "record-attempt" "$1: no attempt charged"
+}
+driver_case once
+assert_eq 0 "$RC" "one timeout: run goes on" "$OUT $(cat "$ERR")"
+assert_contains "$(journal)" "hooks post_stage developer developer 9 --pr 12 --verdict PR_OPENED" "retry reports the PR"
+git restore --source=HEAD --staged --worktree work.txt
+driver_case twice
+assert_eq 1 "$RC" "second timeout stops the run"
+assert_contains "$(cat "$ERR")" "reason=agent-failed rc=124" "second timeout keeps the dispatch failure"
+assert_eq edit "$(git show refs/talos/wip/9/developer:work.txt | tail -1)" "failed retry saves the edit again"
+driver_case wrote
 
 finish

@@ -2,7 +2,7 @@
 # test-project-map-stalled.sh -- the project map never shows an old, unfinished
 # stage as running (#888): past its stage timeout it reads `stalled since <date>`.
 #   AC1 an open start older than its role's timeout (role key, else the global
-#       key, else 6 h) renders `stalled since <YYYY-MM-DD>`, no running segment
+#       key, else the role default) renders `stalled since <YYYY-MM-DD>`, no running segment
 #   AC2 an open start younger than the timeout still renders `running <dur>`
 #   AC3 an activity row from before today shows the date and the time; today's
 #       row shows only the time
@@ -93,13 +93,13 @@ open_start() {  # <issue> <role> <age s>: an open start, no collect (then the st
 
 # ── AC1: an old open start is stalled, not running ───────────────────────────
 cfg_with '{}'
-open_start 70 qa $(( 7 * H ))
+open_start 70 qa $(( 3 * H ))
 PAGE="$(render)"
 ROW="$(flight_row "$PAGE" 70)"
-assert_contains "$ROW" "stalled since ${LAST_TS:0:10}" "AC1 a start older than the 6 h default reads stalled since its date" "$ROW"
+assert_contains "$ROW" "stalled since ${LAST_TS:0:10}" "AC1 a QA start older than 2 h reads stalled since its date" "$ROW"
 assert_not_contains "$ROW" "running" "AC1 a stalled stage is not marked running"
 assert_eq "0" "$(running_segments "$ROW")" "AC1 no segment of a stalled issue's stage bar is running" "$ROW"
-# the role's own key beats the global one; the global one beats 6 h
+# The role's own key beats the global one; the global one beats the default.
 cfg_with '{"stage_timeout_s": 43200, "roles": {"qa": {"stage_timeout_s": 3600}}}'
 open_start 71 qa $(( 2 * H ))
 ROW="$(flight_row "$(render)" 71)"
@@ -114,13 +114,17 @@ assert_contains "$ROW" "stalled since" "AC1 the global stage_timeout_s stalls a 
 
 # ── AC2: a young open start still runs ───────────────────────────────────────
 cfg_with '{}'
-open_start 74 qa $(( 2 * H ))
+open_start 74 qa "$H"
 PAGE="$(render)"
 ROW="$(flight_row "$PAGE" 74)"
 assert_contains "$ROW" '<span class="tag run">QA · running' "AC2 a start younger than the timeout still reads running" "$ROW"
 assert_eq "1" "$(running_segments "$ROW")" "AC2 its bar segment is running" "$ROW"
 assert_not_contains "$ROW" "stalled" "AC2 a young start is not stalled"
 assert_eq "1" "$(tile "$PAGE" 'in flight')" "AC2 the in-flight tile counts it"
+
+cfg_with '{"stage_timeout_s": 3600, "roles": {"qa": {"stage_timeout_s": 0}}}'
+open_start 74 qa $(( 7 * H ))
+assert_contains "$(flight_row "$(render)" 74)" "running" "zero overrides the global limit, even after seven hours"
 
 # ── AC3: dated activity rows ─────────────────────────────────────────────────
 cfg_with '{}'
