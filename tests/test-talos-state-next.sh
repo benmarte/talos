@@ -206,7 +206,11 @@ if re.fullmatch(r"action=dispatch stage=(qa|docs|reviewer|security|adversarial) 
     sys.exit(0)
 if re.fullmatch(r"action=merge pr=[0-9]+ issue=[0-9]+", ln):
     sys.exit(0)
-if re.fullmatch(r"action=wait reason=(ci|blocked|owner|lease|none)", ln):
+if re.fullmatch(r"action=wait reason=(lease|none)", ln):
+    sys.exit(0)
+if re.fullmatch(r"action=wait reason=ci pr=[0-9]+ issue=[0-9]+( state=missing head=[0-9a-f]{40}| state=unread)?( checks=.+)?", ln):
+    sys.exit(0)
+if re.fullmatch(r"action=wait reason=(blocked|owner)( issue=[0-9]+)?( pr=[0-9]+)?( on=(pr|issue|both))?( hint=[a-z-]+)?( also=[0-9,]+)?", ln):
     sys.exit(0)
 if re.fullmatch(r"action=wait reason=human-merge pr=[0-9]+ issue=[0-9]+", ln):
     sys.exit(0)
@@ -280,9 +284,9 @@ for reason in ci:ci human-merge:human-merge blocked:blocked; do
   set_state "{\"prs\": [{\"n\": 12, \"issue\": 34, \"head\": \"a4f9\", \"owner\": false, \"stage\": \"$s\"}], \"pr_total\": 1, \"ignored\": 0, \"blocked\": [], \"queued\": [], \"held\": [], \"owners\": [], \"capped\": []}"
   LEASE_RESET
   st next
-  want="action=wait reason=$r"
-  [ "$r" != human-merge ] || want="$want pr=12 issue=34"
-  assert_eq "$want" "$OUT" "next (stage $s): wait reason=$r (AC72: human-merge names PR and issue)"
+  want="action=wait reason=$r pr=12 issue=34"
+  [ "$r" != blocked ] || want="action=wait reason=blocked issue=34 pr=12"
+  assert_eq "$want" "$OUT" "next (stage $s): wait reason=$r (AC72, #1689: it names PR and issue)"
   assert_action "next ($s)"
 done
 
@@ -295,10 +299,10 @@ assert_eq "action=dispatch stage=reviewer pr=9 issue=8" "$OUT" "next: the lowest
 # Owner-blocked PRs are never dispatched; owner lines / blocked entries wait on the owner.
 set_state '{"prs": [{"n": 12, "issue": 34, "head": "a4f9", "owner": true, "stage": "qa"}], "pr_total": 1, "ignored": 0, "blocked": [], "queued": [], "held": [], "owners": [{"n": 34, "status": "unanswered", "question": "q"}], "capped": []}'
 st next
-assert_eq "action=wait reason=owner" "$OUT" "next: a PR waiting on its owner is never dispatched"
+assert_eq "action=wait reason=owner issue=34 pr=12" "$OUT" "next: a PR waiting on its owner is never dispatched"
 set_state '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [["issue", 42]], "queued": [], "held": [], "owners": [], "capped": []}'
 st next
-assert_eq "action=wait reason=owner" "$OUT" "next: blocked work without a PR waits on the owner"
+assert_eq "action=wait reason=owner issue=42 on=issue" "$OUT" "next: blocked work without a PR waits on the owner"
 
 # Nothing queued, nothing in flight.
 set_state '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [], "queued": [], "held": [], "owners": [], "capped": []}'

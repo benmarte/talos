@@ -116,4 +116,89 @@ STUB_PR_HEAD_SHA="$B" post post-verdict 12 qa --fail
 refused 'late inline QA failure cannot replace newer approval'
 STUB_PR_HEAD_SHA="$A" post post-approval 12 qa
 refused 'superseded inline receipt stays stale even when the branch returns to A'
+
+# #1744: the upsert edited an old comment, so all obsolete markers appear
+# *after* it. A crash can leave all their labels in place, or remove some.
+unset TALOS_ROLE TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
+export STUB_PR_HEAD_SHA="$B"
+printf 'bot\n' > "$STUB_DIR/current-user.out"
+render qa
+old="$PIN"
+epoch=0123456789abcdef0123456789abcdef
+python3 -I - "$STUB_COMMENT_STORE" "$STUB_DIR/read-comments.12" "$epoch" "$B" <<'TALOS_vc3TjNw1Qz'
+import json, sys
+store, thread, epoch, head = sys.argv[1:]
+bodies = [f"spec: key=spec-0123456789abcdef\nspec: generation={epoch}\n\n<!-- talos:spec -->"]
+bodies += [f"<!-- talos:approval sha={head} role={r} -->" for r in ("qa", "reviewer", "security", "adversarial", "docs")]
+cs = [dict(id=i, user=dict(login="bot"), body=b, created_at="2026-02-10T12:00:00Z") for i, b in enumerate(bodies, 1)]
+json.dump(cs, open(store, "w"))
+json.dump(dict(comments=[dict(author=c["user"], body=c["body"]) for c in cs]), open(thread, "w"))
+TALOS_vc3TjNw1Qz
+export STUB_PR_LABELS_JSON='[{"name":"qa:pass"},{"name":"review:approved"},{"name":"security:approved"},{"name":"adversarial:approved"},{"name":"docs:done"}]'
+out="$(bash "$VCS" check-approval-sha 12 --stale-list 2>"$ERR")"; rc=$?
+assert_eq 1 "$rc" 'AC82 stale labels cannot satisfy merge after an interrupted cleanup' "$out $(cat "$ERR")"
+assert_not_contains "$out" "stale role=docs " 'AC82 the independent docs judgment stays current'
+for r in qa reviewer security adversarial; do
+  assert_contains "$out" "stale role=$r " "AC82 invalidate $r despite the identical head"
+done
+out="$(bash "$VCS" check-approval-sha 12 --verdict-list 2>"$ERR")"
+assert_contains "$out" 'verdict role=docs kind=approval' 'AC82 verdicts include docs'
+for r in qa reviewer security adversarial; do
+  assert_contains "$out" "verdict role=$r kind=none" "AC82 replay cannot count $r as approved"
+done
+export STUB_PR_LABELS_JSON='[]'
+out="$(bash "$VCS" check-approval-sha 12 --evidence-list 2>"$ERR")"
+assert_contains "$out" 'evidence role=docs label=docs:done state=lost' 'AC82 a lost docs label is still recoverable'
+for r in qa reviewer security adversarial; do
+  assert_contains "$(grep "role=$r " <<< "$out")" 'state=missing' "AC82 $r is missing, not lost"
+  : > "$GH_LOG"
+  bash "$VCS" post-approval 12 "$r" --recover-only > /dev/null 2>"$ERR"
+  assert_eq 3 "$?" "AC82 cannot recover $r on stale evidence" "$(cat "$ERR")"
+  assert_not_contains "$(cat "$GH_LOG")" '/labels payload=' "AC82 no $r label applied"
+done
+export STUB_PR_LABELS_JSON='[{"name":"qa:pass"}]'
+read -r role_arg id_arg sha_arg <<< "$old"
+export "$role_arg" "$id_arg" "$sha_arg"
+post post-approval 12 qa
+assert_eq 1 "$RC" 'AC82 a delayed QA dispatch cannot borrow the new spec' "$OUT"
+assert_not_contains "$(cat "$GH_LOG")" '/labels payload=' 'AC82 late PASS never labels'
+unset TALOS_ROLE TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
+render qa
+read -r role_arg id_arg sha_arg <<< "$PIN"
+export "$role_arg" "$id_arg" "$sha_arg"
+post post-approval 12 qa
+assert_eq 0 "$RC" 'AC82 a fresh QA approval of the unchanged SHA posts' "$OUT"
+assert_contains "$(<"$STUB_COMMENT_STORE")" "spec: judged=$epoch" 'AC82 the fresh receipt is tied to the new spec'
+post post-approval 12 qa
+assert_eq 0 "$RC" 'AC82 fresh QA replay is idempotent' "$OUT"
+assert_not_contains "$(cat "$GH_LOG")" '/comments payload=' 'AC82 valid replay does not duplicate the verdict'
+
+# Preserve a *proven* independent review of B while rejecting either a stale
+# Policy or a Coverage line about the wrong head at the same marker SHA.
+unset TALOS_ROLE TALOS_DISPATCH_ID TALOS_DISPATCH_SHA
+python3 -I -B - "$TALOS_ROOT/scripts" "$STUB_COMMENT_STORE" "$B" <<'TALOS_rT7K6pV'
+import contextlib, io, json, sys
+scripts, store, head = sys.argv[1:]
+sys.path.insert(0, scripts)
+from talos_spec import Judgments
+policy = "c" * 64
+def approval(role, key, sha):
+    body = (f"Policy {key}\nCoverage {sha} | behavior=a:1 saves | callers=b:2 retries"
+            f" | boundary=c:3 bytes | edges=d:4 reload\n<!-- talos:approval sha={head} role={role} -->")
+    return dict(author=dict(login="bot"), body=body)
+cs = [approval("reviewer", policy, head), approval("security", "a"*64, head),
+      approval("adversarial", policy, "a"*40)]
+gate = Judgments(cs, {"bot"}, str.splitlines)
+gate.rotate(cs, head, "**Agent:** {role}", [policy]*3)
+fields = io.StringIO()
+with contextlib.redirect_stdout(fields):
+    gate.fields()
+bodies = [fields.getvalue() + "\n<!-- talos:spec -->"] + [c["body"] for c in cs]
+json.dump([dict(id=i, user=dict(login="bot"), body=b) for i, b in enumerate(bodies, 1)], open(store, "w"))
+TALOS_rT7K6pV
+export STUB_PR_LABELS_JSON='[]'
+out="$(bash "$VCS" check-approval-sha 12 --evidence-list 2>"$ERR")"
+assert_contains "$out" 'role=reviewer label=review:approved state=lost' 'AC82 exact verified policy and coverage survive'
+assert_contains "$out" 'role=security label=security:approved state=missing' 'AC82 stale policy does not survive'
+assert_contains "$out" 'role=adversarial label=adversarial:approved state=missing' 'AC82 wrong coverage head does not survive'
 finish

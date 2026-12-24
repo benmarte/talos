@@ -318,6 +318,7 @@
 #         trust-unverified (exit 2 for usage; else 1), and queue list's
 #         queue-state-unverified
 #   warn: cleanup-failed post-merge-failed checks-read-failed pr-run-cancel-failed queue-comment-failed (queue run)
+#         plus the post-merge and landing recovery warnings below
 #
 # post-merge, sweep, summary   Bookkeeping; each item is non-fatal (a `warn` line,
 #         the next item still runs). First line `post_merge=done|handoff`,
@@ -340,10 +341,10 @@
 #         <issue>`, run before the worktree removal: a checkout left on the merged
 #         issue's branch goes back to the base branch and is fast-forwarded, never
 #         forced; `failed` adds `warn reason=checkout-return-failed`.
-# post-merge-reasons: branch-left comments-unreadable trust-unverified comment-failed close-failed close-label-failed issue-state-unverified closing-unverified board-failed checkout-return-failed worktree-remove-failed notify-failed spend-upsert-failed siblings-unlisted lease-release-failed value-truncated
+# post-merge-reasons: branch-left comments-unreadable trust-unverified comment-failed design-comment-failed close-failed close-label-failed issue-state-unverified closing-unverified board-failed stage-label-failed checkout-return-failed worktree-remove-failed notify-failed spend-upsert-failed siblings-unlisted lease-release-failed value-truncated batch-members-unreadable landing-write-failed landing-retry landing-retries-exhausted
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #   warn: all the others
-# sweep-reasons: issues-unlisted assignees-unlisted prs-unlisted find-pr-unverified find-pr-failed worktree-sweep-failed epic-close-failed epic-label-failed epic-comment-failed epic-acceptance-unsupported unblock-failed notify-failed
+# sweep-reasons: issues-unlisted assignees-unlisted prs-unlisted find-pr-unverified find-pr-failed worktree-sweep-failed epic-close-failed epic-label-failed epic-comment-failed epic-acceptance-unsupported unblock-failed notify-failed landing-pending
 #   stop: usage scripts-missing python-missing scratch-unavailable config-unreadable
 #   warn: all the others, and the post-merge warns of a heal
 # summary-reasons: prs-unlisted worktree-sweep-failed notify-failed
@@ -526,6 +527,19 @@
 #                       identity-unavailable, #1605: the current-user lookup
 #                       failed transiently under issues.assignee self; retry_after_s=60,
 #                       before any read; run ends on the same wait with exit 0)
+#           A wait names its object (#1689):
+#             action=wait reason=<blocked|owner> [issue=<N>] [pr=<M>] [on=<pr|issue|both>]
+#                       [hint=<design|spec-unusable|draft-unread|reply-unread>] [also=<n,...>]
+#                       on: which of the two carries the label; without it nothing
+#                       proves that a person is needed. also: the other issues
+#                       that wait for one (untargeted `next` only).
+#             action=wait reason=ci pr=<M> issue=<N> [state=missing head=<sha>|state=unread] [checks=<names>]
+#                       checks is the rest of the line. missing: no run at all on
+#                       that head (the full sha the checks were read for, and the
+#                       PR's), and nothing there under way; unread: the checks
+#                       could not be read; no state: pending, or may still appear.
+#           An issue that waits for a person holds no other issue back; one that
+#           must wait for another says so with `Depends on:`.
 #           The draft wait is key-carrying: action=wait reason=draft pr=<M> issue=<N>
 #           So is the human-merge wait: action=wait reason=human-merge pr=<M> issue=<N>
 #           action=wait reason=spec-stamp-unread pr=<M> issue=<N>
@@ -716,17 +730,27 @@
 #         not start with `BLOCKED:`, which is PR_OPENED <M> (#647). On `action=merge` it
 #         runs `gate merge`; verdict=merge runs `merge-pr` then `post-merge`
 #         (`merged=pr=<M>`). `run --issue <N>` ends there: `stop merged pr=<M>`.
+#         Before merge-pr, run and queue run record the head, lead and batch in
+#         <git common dir>/talos/landing-<base>. A pending record stops dispatch.
+#         A later run for the lead or any member verifies the original target,
+#         head, landed commit and queued tree under lock and issue leases before
+#         retrying unfinished bookkeeping (`recovered=pr=<M> issue=<N>`).
+#         An unreadable or failed required comment still returns the checkout,
+#         but prevents closes, moves and sends. A requeue or known GitHub reopen
+#         cancels that issue's writes. A lost comment response can cost its
+#         notices and events; at-most-once sends can be lost on interruption.
+#         Board and label writes get at most three runs (`landing-retry`, then
+#         `landing-retries-exhausted`); required comments and closes stay due.
 #         A gate `redispatch reason=merge-conflict` is the developer's merge-base
 #         round in the same run (`gate fix-round`, fix-round dispatch; a round that
 #         pushes nothing blocks, `stop reason=fix-round-unchanged-head`) (#850).
 #         `next`'s `dispatch stage=developer reason=spec-changed pr=<M> issue=<N>`
-#         (#1230) is the same round: `gate fix-round <N> developer --pr <M>`, then
-#         the developer in the fix-round shape, its summary `The spec of issue #<N>
-#         changed after PR #<M> was built: read the latest spec, implement the
-#         delta on the PR's existing branch and push; open no new PR`; no second
-#         lease; a round that pushes nothing ends `stop
-#         reason=fix-round-unchanged-head`. Its PR_OPENED stamps the new spec, and
-#         the pushed head makes the earlier approvals stale. The red-check spec
+#         uses the same gate without a second lease. The prompt, retries and
+#         stamp use the spec next read. Only this round may keep the head, with
+#         `VERIFIED_NO_CHANGE: pr=<M> spec=<key> head=<sha> verify=PASS` alone;
+#         a PR mention alone still stops `fix-round-unchanged-head`. QA and any
+#         review not proven for this spec and head must run afresh. A failed
+#         stamp stops; another edit starts a new round (#1744). The red-check spec
 #         re-post (#747) re-stamps the PR, so a kind flip is no spec change.
 #         A gate `redispatch reason=queue-ejected` (#931) is the same developer
 #         fix round, its summary `PR #<pr> was ejected from the merge queue: ...`.
@@ -737,7 +761,8 @@
 #         `stop verdict=ask-owner reason=ci-still-red pr=<M> issue=<N>`, exit 0,
 #         instead of `stage-blocked` or an unchanged-head stop (#1137).
 #         A gate `wait reason=queued` (merge.queue: talos) runs `queue run` once
-#         (the runner that holds the lock drains the queue, #981) and prints `stop queue <its lines, warns dropped>` (#930). A
+#         (the runner that holds the lock drains the queue, #981) and prints
+#         `stop queue <its lines>` with warnings on separate lines (#930). A
 #         last `verdict=merged` goes on to the next pass when untargeted
 #         (#1493), unless the drain ended on a `stop ` line (#1508); anything
 #         else ends the run, exit 0. A `checkout=failed` line
@@ -859,8 +884,16 @@
 #         terminal `action=wait` of the pass loop into a sleep and another `next`
 #         (a retried pass is not counted): `retry_after_s` (at most 900 s) or 60 s
 #         doubling to 900, reset by a pass that dispatches or merges, with one
-#         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each; a `run
-#         --stop` ends the sleep within a second. `next`'s waits are retried,
+#         stderr line `wait-retry sleep=<s> reason=<r> attempt=<n>` each (then the
+#         keys of a blocked, owner, ci or ci-pending wait); a `run
+#         --stop` ends the sleep within a second. A `run --issue <N>` does not sleep
+#         on what no wait can change (#1689): a blocked or owner wait with `on=` ends
+#         it with that line, exit 0, and one stderr line with the label or question
+#         and the next command; a closed issue ends it `issue-closed`; an issue
+#         without its label ends on the `add-label` hint; and a required check with
+#         no run on one head over four waits in a row ends it `required-check-missing`,
+#         exit 1. An untargeted run sleeps on, with one `blocked` notice for each issue
+#         it finds waiting, and a new one after a new block. `next`'s other waits are retried,
 #         and the driver's own base-synced, ci-pending (#1491) and verify-slot (#1737). A pipeline:blocked
 #         that appears while a `run --issue <N>` sleeps or a developer stage works is
 #         a person's and holds: only one that was there before the first sleep or
@@ -951,8 +984,9 @@
 #         stage's final message never does (stderr has the `note` lines and the
 #         `dispatch-failed ... reason=<why>` line). The playbook's end-state
 #         table (skills/pipeline/SKILL.md) has one action for each end.
-# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable budget-unknown budget-exceeded non-converging work-unsaved quota-resume-unread docs-work-unpushed label-failed
+# run-reasons: qa-comment-missing usage unknown-role unknown-pr dispatch-failed ready-pr-failed draft-unverified qa-fail-unchanged-head spec-unusable fix-round-unchanged-head head-unresolved stop-requested checkout-return-failed iterations-exhausted stage-blocked provider-failed merge-failed state-unavailable scripts-missing python-missing scratch-unavailable config-unreadable config-invalid map-failed worktree-unavailable same-verdict-same-head verify-timeout qa-flaky config-mutated environment issue-closed duplicate-pr ci-still-red config-base-unfetchable config-base-mismatch test-budget identity-refused identity-unavailable budget-unknown budget-exceeded non-converging work-unsaved quota-resume-unread docs-work-unpushed label-failed required-check-missing
 #   stop: label-failed (#1726: a spec park or PM label change failed)
+#         required-check-missing (#1689: `pr=<M> checks=<names>`)
 #         usage scripts-missing python-missing scratch-unavailable config-unreadable
 #         state-unavailable ready-pr-failed draft-unverified head-unresolved
 #         merge-failed provider-failed config-mutated worktree-unavailable
@@ -970,7 +1004,9 @@
 #         a `verdict=ask-owner` line) test-budget (#1374: a second over-budget
 #         result on one PR); plus the stop reasons of `next`, passed
 #         through (exit 1)
-#   warn: notify-failed board-failed spend-upsert-failed lease-release-failed
+#   warn: landing-members-unknown (previous record format), landing-unverified,
+#         lease-unavailable and the post-merge and queue run warnings
+#         notify-failed board-failed spend-upsert-failed lease-release-failed
 #         map-failed (the run's first map failure only, then the map is off for the
 #         run; at the run's end: one stderr line, the end line already out)
 #         model-invalid label-failed comment-failed budget-check-failed
@@ -1191,7 +1227,7 @@ _talos_prepare() {
   done
   command -v python3 >/dev/null 2>&1 || _talos_stop python-missing
 
-  . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
+  . "$SCRIPT_DIR/pipeline-cfg-cache.sh" "--prepare-$_name"
   # run --lane (#1309): that source reset the exit hooks and replaced the EXIT
   # trap, so the lane's hook goes back, ahead of the scratch removal and before
   # any stop below. run's own call only: a subshell must never retire the lane.
@@ -1204,6 +1240,16 @@ _talos_prepare() {
   : > "$_TALOS_OUT" || _talos_stop scratch-unavailable
 
   # Prime the cache here instead of on the first cfg call, to see the exit code.
+  [ -z "${_CFG_MEMORY:-}" ] || return 0
+  if [ "$_name" = run ]; then
+    if [ "${_fresh:-1}" -eq 0 ]; then
+      _RUN_BLOCKS=""
+      _TALOS_EXIT_HOOKS=("_talos_run_end_hook" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
+      [ -z "${_resume:-}" ] || mv -f "$_resume" "$_CFG_CACHE_DIR/resume.json" 2>/dev/null || :
+    fi
+    _cfg_prime_memory 2>/dev/null || _talos_stop config-unreadable
+    return 0
+  fi
   if "$SCRIPT_DIR/pipeline-config.sh" --dump > "$_CFG_CACHE_FILE"; then
     : > "$_CFG_CACHE_DONE"
   else
@@ -1971,7 +2017,7 @@ _talos_post() {
 _talos_has() { case $'\n'"$1"$'\n' in *$'\n'"$2"$'\n'*) return 0 ;; esac; return 1; }
 
 # _talos_block_labels <issue> <pr-or-empty>: set pipeline:blocked. A spec park's
-# pipeline:spec-unusable goes: this block holds the queue as any other (#1726).
+# pipeline:spec-unusable goes: this block is no spec park (#1726).
 _talos_block_labels() {
   [ -z "$2" ] || _vcs label-pr "$2" --add pipeline:blocked > /dev/null || _talos_emit warn "reason=label-failed"
   _vcs label-issue "$1" --add pipeline:blocked --remove pipeline:spec-unusable > /dev/null || _talos_emit warn "reason=label-failed"
@@ -4671,6 +4717,7 @@ _talos_queue_run() {
   _QR_BASE="$_base"
   . "$SCRIPT_DIR/pipeline-landing.sh" && _landing_init "$_base" || _talos_stop scratch-unavailable
   _lock_acquire "$_LAND_LOCK" 0 2>/dev/null || _talos_queue_end wait queue-busy
+  local _LAND_TOKEN="$_LOCK_ACQUIRED_TOKEN"  # worktree locks use the same helper
   # #1140: then the remote lock, across machines; busy names the holder.
   [ -z "$_QR_RLOCK" ] || _talos_qlock_acquire || _talos_queue_end wait queue-busy
   _landing_recover || _talos_queue_end wait queue-state-unverified
@@ -4984,6 +5031,7 @@ _talos_queue_run() {
         _talos_queue_end block ready-pr-failed
       fi
     fi
+    _landing_batch "$_n" || { _talos_warn batch-members-unreadable "issue=$_n"; _talos_queue_end wait queue-state-unverified; }
     # #1694: the last label read, right before the merge.
     _talos_queue_free "$_p" "$_qh" "$_n" || { _held=1; continue; }
     _talos_queue_approvals "$_p" "$_qh"
@@ -5014,10 +5062,8 @@ _talos_queue_run() {
       _talos_cap _vcs cancel-pr-runs "$_p"
       [ "$_RC" -eq 0 ] || _talos_warn pr-run-cancel-failed "pr=$_p"
     fi
-    _talos_queue_say "$_p" "$_base" "$_qh" "$(awk -v p="$_p" '$1 == p { print $3 }' <<< "$_rows")" merged.
-    _talos_post_stage queue_merge orchestrator "$_n" --pr "$_p" --sha "$_qh" --duration-s "$((SECONDS - _t0))" \
-      --batch-size "$_size" < /dev/null
-    TALOS_LANDING_RECOVERY=1 _talos_run_capture post-merge bash "$SCRIPT_DIR/talos.sh" post-merge "$_p" "$_n" < /dev/null
+    TALOS_LANDING_LOCK="$_LAND_TOKEN" TALOS_LANDING_KEY="$_LAND_KEY" \
+      _talos_run_capture post-merge bash "$SCRIPT_DIR/talos.sh" post-merge "$_p" "$_n" < /dev/null
     grep '^saved_work=' <<<"$_OUT" >&2 || :
     # #1493: `run` must not go on in a checkout post-merge did not return.
     if _talos_has "$_OUT" checkout=failed || ! grep -qxE 'checkout=(returned|synced|kept)' <<<"$_OUT"; then
@@ -5028,6 +5074,9 @@ _talos_queue_run() {
       _talos_warn post-merge-failed "pr=$_p"
       _talos_queue_end wait queue-state-unverified
     fi
+    _talos_queue_say "$_p" "$_base" "$_qh" "$(awk -v p="$_p" '$1 == p { print $3 }' <<< "$_rows")" merged.
+    _talos_post_stage queue_merge orchestrator "$_n" --pr "$_p" --sha "$_qh" --duration-s "$((SECONDS - _t0))" \
+      --batch-size "$_size" < /dev/null
     _done=merged
   done 3<<< "$_picked"
   _talos_queue_finish "$_done" "$_size" "$_rows" "$_behind"
@@ -5576,11 +5625,11 @@ _talos_design_built() {
   _talos_cap _vcs pr-merge-commit "$_pr"
   _sha="${_OUT:0:8}"
   if [ "$_RC" -ne 0 ] || ! [[ "$_sha" =~ ^[0-9a-f]{8}$ ]]; then
-    _talos_warn comment-failed "issue=$_n"
+    _talos_warn "${4:-comment-failed}" "issue=$_n"
     return 0
   fi
   _talos_cap _vcs attach-design "$_n" --merged "$_pr" "$_sha" --section-file "$_sec"
-  [ "$_RC" -eq 0 ] || _talos_warn comment-failed "issue=$_n"
+  [ "$_RC" -eq 0 ] || _talos_warn "${4:-comment-failed}" "issue=$_n"
   return 0
 }
 
@@ -5766,6 +5815,18 @@ for n in sorted(i.get("number") for i in json.load(sys.stdin)
 '
 _TALOS_ISSUE_LIST=""
 
+_talos_merge_comment() {
+  local _pr="$1" _n="$2"
+  if [ "$3" = closes ]; then
+    _talos_render issue-closed "#$_n" "PR #$_pr" CLOSED "all stages passed" /dev/null || return 1
+    _BODY="$_BODY"$'\n'"<!-- talos:issue-closed pr=$_pr -->"
+    _talos_say comment-issue "$_n" --allow-closed
+  else
+    _BODY="PR #$_pr merged (part of #$_n)"$'\n'"<!-- talos:part-of pr=$_pr -->"
+    _talos_say comment-issue "$_n"
+  fi
+}
+
 # _talos_post_merge_run <pr> <issue> <heal 0|1> <ci-runs or empty> [known-open]:
 # the items, in order. Siblings (a merge, not a heal), the issue's state and,
 # for an open issue, whether the merged PR closes it (`pr-closes-issue`, #822),
@@ -5781,7 +5842,7 @@ _TALOS_ISSUE_LIST=""
 # A 5th argument of 1 says the caller just listed the issue as open (the sweep
 # heal).
 _talos_post_merge_run() {
-  local _pr="$1" _n="$2" _heal="$3" _ci="$4" _known="${5:-0}" _rec=0 _mk _pk _cnt _pcnt _rc _mode=closes _unclosed=0 _ln
+  local _pr="$1" _n="$2" _heal="$3" _ci="$4" _known="${5:-0}" _rec=0 _mk _pk _cnt _pcnt _rc _mode=closes _unclosed=0
   _PM_ISSUE="$_n"
   _mk="<!-- talos:issue-closed pr=$_pr -->"
   _pk="<!-- talos:part-of pr=$_pr -->"
@@ -5794,16 +5855,12 @@ _talos_post_merge_run() {
   # unverifiable state never reaches it) and the board item always runs.
   _TALOS_TRUST_SOFT=1
   _talos_trust
-  if [ "${TALOS_LANDING_RECOVERY:-}" = 1 ] && [ "$_TRUST_ON" = 1 ] && [ -z "$_TRUST_SET" ]; then
-    _talos_stop trust-unverified
-  fi
   _talos_issue_comments "$_n"
   local _comments=""
   if [ "$_RC" -eq 0 ] && _cnt="$(_talos_count_marker "$_mk" "$_OUT")" && _talos_isnum "$_cnt" \
       && _pcnt="$(_talos_count_marker "$_pk" "$_OUT")" && _talos_isnum "$_pcnt"; then
     _comments="$_OUT"
   else
-    [ "${TALOS_LANDING_RECOVERY:-}" != 1 ] || _talos_stop comments-unreadable
     _cnt=0; _pcnt=0
     _talos_warn comments-unreadable "issue=$_n"
   fi
@@ -5818,24 +5875,14 @@ _talos_post_merge_run() {
     case "$_RC:$_OUT" in
       0:closes) _mode=closes ;;
       0:part-of) _mode=part-of ;;
-      *) [ "${TALOS_LANDING_RECOVERY:-}" != 1 ] || _talos_stop closing-unverified
-         _mode=unverified; _talos_warn closing-unverified "issue=$_n pr=$_pr" ;;
+      *) _mode=unverified; _talos_warn closing-unverified "issue=$_n pr=$_pr" ;;
     esac
-  elif [ "$_rc" -ne 1 ] && [ "${TALOS_LANDING_RECOVERY:-}" = 1 ]; then
-    _talos_stop issue-state-unverified
   fi
 
   case "$_mode" in
     closes)
       [ "$_cnt" -eq 0 ] || _rec=1
-      if [ "$_rec" -eq 0 ]; then
-        if _talos_render issue-closed "#$_n" "PR #$_pr" CLOSED "all stages passed" /dev/null; then
-          _BODY="$_BODY"$'\n'"$_mk"
-          _talos_say comment-issue "$_n" --allow-closed || _talos_warn comment-failed "issue=$_n"
-        else
-          _talos_warn comment-failed "issue=$_n"
-        fi
-      fi
+      [ "$_rec" -eq 1 ] || _talos_merge_comment "$_pr" "$_n" closes || _talos_warn comment-failed "issue=$_n"
       case "$_rc" in
         0)
           local _close="closed by PR #$_pr"
@@ -5856,10 +5903,7 @@ _talos_post_merge_run() {
       ;;
     part-of)
       [ "$_pcnt" -eq 0 ] || _rec=1
-      if [ "$_rec" -eq 0 ]; then
-        _BODY="PR #$_pr merged (part of #$_n)"$'\n'"$_pk"
-        _talos_say comment-issue "$_n" || _talos_warn comment-failed "issue=$_n"
-      fi
+      [ "$_rec" -eq 1 ] || _talos_merge_comment "$_pr" "$_n" part-of || _talos_warn comment-failed "issue=$_n"
       ;;
   esac
   _talos_emit recorded "$([ "$_rec" -eq 1 ] && echo yes || echo no)"
@@ -5878,39 +5922,68 @@ _talos_post_merge_run() {
   # #873: a closing merge ends the stage marker (a part-of merge leaves it for the next stage start).
   [ "$_mode" != closes ] || _talos_stage_label - "$_n"
 
+  _talos_merge_checkout "$_n"
+  _talos_merge_remove "$_n"
+  [ "$_rec" -eq 0 ] && [ "$_mode" != unverified ] || return 0
+  _talos_merge_messages "$_pr" "$_n" "$_mode" "$_ci" "$_unclosed"
+}
+
+_talos_merge_checkout() {
+  local _n="$1" _cr
   # A checkout left on the merged issue's branch goes back to the base, fast-
   # forwarded, never forced (#601), before the issue's worktrees are removed.
   # to-base's one state line is the answer; anything else is a failed return.
-  _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" to-base "$_n"
+  TALOS_LANDING_HEAD="${2:-}" _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" to-base "$_n"
+  case "$_ERR" in *'to-base: kept branch '*) _talos_warn branch-left "issue=$_n" ;; esac
   case "$_OUT" in
     "talos:checkout state=returned" | "talos:checkout state=synced" | "talos:checkout state=kept")
       _talos_emit checkout "${_OUT#talos:checkout state=}" ;;
     *)
       _talos_emit checkout failed
       _cr="$(sed -n 's/^talos:checkout state=failed reason=\([a-z-]*\)$/\1/p' <<<"$_OUT" | head -n 1)"
-      _talos_warn checkout-return-failed "issue=$_n reason=${_cr:-no-state-line}" ;;
+      _talos_warn checkout-return-failed "issue=$_n reason=${_cr:-no-state-line}"
+      return 1 ;;
   esac
+}
 
+_talos_merge_remove() {
+  local _n="$1" _ln
   _talos_run_capture worktree bash "$SCRIPT_DIR/pipeline-worktree.sh" remove "$_n"
   [ "$_RC" -eq 0 ] || _talos_warn worktree-remove-failed "issue=$_n"
   # #1681: unfinished work of the issue that no stage came back for.
   while IFS= read -r _ln; do _talos_emit saved_work "${_ln#talos:saved-work state=}"; done < <(grep '^talos:saved-work ' <<<"$_OUT")
 
-  [ "$_rec" -eq 0 ] && [ "$_mode" != unverified ] || return 0
-  local _closed=0
+  [ "$_RC" -eq 0 ]
+}
+
+# An interrupted send cannot be distinguished from a lost acknowledgement.
+# Reserve each independently, so a kill cannot replay it or skip later sends.
+_talos_merge_once() {
+  local step="$1"
+  shift
+  if [ "$_journal" = journal ]; then
+    _landing_has "$_n" "$step" && return 0
+    _landing_mark "$_n" "$step" || return 1
+  fi
+  "$@"
+}
+
+_talos_merge_messages() {
+  local _pr="$1" _n="$2" _mode="$3" _ci="$4" _unclosed="$5" _closed=0 _journal="${6:-}" _msg
   [ "$_mode:$_unclosed" != closes:0 ] || _closed=1
   if [ "$_closed" -eq 1 ]; then
-    _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, issue closed" "$_n"
+    _msg="issue closed"
   elif [ "$_mode" = closes ]; then
-    _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, closing #$_n failed, issue stays open" "$_n"
+    _msg="closing #$_n failed, issue stays open"
   else
-    _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, part of #$_n, issue stays open" "$_n"
+    _msg="part of #$_n, issue stays open"
   fi
-  _talos_notify merged "#$_n" "PR #$_pr merged" "$_n"
-  [ "$_closed" -eq 0 ] || _talos_notify issue-closed "#$_n" "issue resolved" "$_n"
-  _talos_post_stage merged orchestrator "$_n" --pr "$_pr" --summary "PR #$_pr merged" ${_ci:+--ci-runs "$_ci"}
-  [ "$_closed" -eq 0 ] || _talos_post_stage issue-closed orchestrator "$_n" --pr "$_pr" --summary "issue resolved"
-  _talos_spend "$_n" "$_pr"
+  _talos_merge_once notice _talos_notify orchestrator "#$_n" "all stages passed — merged PR #$_pr, $_msg" "$_n"
+  _talos_merge_once merged-notice _talos_notify merged "#$_n" "PR #$_pr merged" "$_n"
+  [ "$_closed" -eq 0 ] || _talos_merge_once closed-notice _talos_notify issue-closed "#$_n" "issue resolved" "$_n"
+  _talos_merge_once merged-event _talos_post_stage merged orchestrator "$_n" --pr "$_pr" --summary "PR #$_pr merged" ${_ci:+--ci-runs "$_ci"}
+  [ "$_closed" -eq 0 ] || _talos_merge_once closed-event _talos_post_stage issue-closed orchestrator "$_n" --pr "$_pr" --summary "issue resolved"
+  _talos_merge_once spend _talos_spend "$_n" "$_pr"
 }
 
 # _talos_post_merge_members <pr> <lead> <ci-runs or empty> (#834): the post-merge
@@ -5975,13 +6048,16 @@ _talos_post_merge() {
     _talos_handoff "$_pr" "$_n" "$_det"
   else
     _talos_emit post_merge done
-    [ "$_heal" -eq 1 ] || _TALOS_DESIGN_MERGE=1
-    _talos_post_merge_run "$_pr" "$_n" "$_heal" "$_ci"
-    _talos_post_merge_members "$_pr" "$_n" "$_ci"
-    # The merge path is the run that held the issue's lease (`next` answered
-    # action=merge): its work complete, free it (#470, AC4). A heal is another
-    # run's bookkeeping and releases nothing.
-    [ "$_heal" -eq 0 ] && _talos_lease_release "$_n"
+    if [ -n "${TALOS_LANDING_LOCK:-}" ]; then
+      . "$SCRIPT_DIR/pipeline-landing.sh" || _talos_stop scripts-missing
+      _landing_post_merge "$_pr" "$_n" "$_heal" "$_ci"
+      # The driver owns these leases, not the post-merge subprocess.
+    else
+      [ "$_heal" -eq 1 ] || _TALOS_DESIGN_MERGE=1
+      _talos_post_merge_run "$_pr" "$_n" "$_heal" "$_ci"
+      _talos_post_merge_members "$_pr" "$_n" "$_ci"
+      [ "$_heal" -eq 0 ] && _talos_lease_release "$_n"
+    fi
   fi
   _talos_flush
 }
@@ -6030,6 +6106,16 @@ _talos_sweep() {
   _TALOS_RL_MODE=wait
   . "$SCRIPT_DIR/pipeline-contract.sh"
   _TALOS_NOTE_KEY=sweep
+  # A sweep must not independently close issues or remove worktrees while
+  # the journal owns their reconciliation. Take the same base lock as run.
+  . "$SCRIPT_DIR/pipeline-landing.sh" && . "$SCRIPT_DIR/pipeline-lock.sh" || _talos_stop scripts-missing
+  _landing_init "$(_talos_base_branch)" || _talos_stop scratch-unavailable
+  if ! _lock_acquire "$_LAND_LOCK" 0 2>/dev/null || [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ]; then
+    _talos_emit sweep skipped
+    _talos_warn landing-pending
+    _talos_flush
+    return 0
+  fi
   # observers (#1341): a stage that died before `done` leaves one open; sweep
   # stops it (best effort, it never changes the sweep's result).
   [ ! -f "$SCRIPT_DIR/pipeline-observers.sh" ] || bash "$SCRIPT_DIR/pipeline-observers.sh" sweep >/dev/null 2>&1 || :
@@ -6582,6 +6668,7 @@ _talos_review_key() {
     _ctx="$(python3 -I "$SCRIPT_DIR/talos_result.py" identity "$3" "$_b" <<< "$_profile" 2> /dev/null)" || return 0
   fi
   [ -n "$_ctx" ] || return 0
+  if [ -n "${5:-}" ]; then [[ "$_ctx" = *":$5:"* ]] || return 0; fi
   _p="$(_talos_guide_path "$_role" 2> /dev/null)"
   [ -z "$_p" ] || _g="$(git rev-parse --verify -q "origin/$_b:$_p")" || _g=none
   printf '%s' "$_role:$2:${_ctx#*:}:$_g" \
@@ -6606,7 +6693,10 @@ APPROVED = re.compile(r"<!--\s*talos:approval\s+sha=(\S+?)\s+role=(\S+?)\s*-->")
 sha = None
 reviews = []
 bodies = []  # the different comments marking the newest sha, oldest first
-for c in json.load(sys.stdin)["comments"]:
+sys.path.insert(0, sys.argv[6])
+from talos_spec import read_gate
+comments, gate = read_gate(lines, sys.argv[3], sys.argv[4])
+for c in comments:
     b = c.get("body")
     if not isinstance(b, str) or (enforce and login(c) not in trusted):
         continue
@@ -6614,7 +6704,7 @@ for c in json.load(sys.stdin)["comments"]:
     m = FOUND.fullmatch(last) if first_line(b) == header else None
     if not m:
         m = APPROVED.fullmatch(last)
-        m = m if m and m.group(2) == role else None
+        m = m if m and m.group(2) == role and gate.allows(c, role) else None
     if m:
         if sha != m.group(1):
             sha, bodies = m.group(1), []
@@ -6629,7 +6719,6 @@ else:
     sources = dict.fromkeys(bodies)
     previous = list(bodies)
     if len(reviews) > len(bodies):
-        sys.path.insert(0, sys.argv[6])
         from talos_review import outstanding
         for (source, line), (_, body) in outstanding(reviews, enforce).items():
             if body not in bodies:
@@ -6836,6 +6925,7 @@ _talos_dispatch_budget() {
 #        [--qa-run-rc N] [--ci-sha SHA]
 _talos_prompt() {
   local _role="${1:-}" _issue="" _pr="" _shape=first _draft=0 _spec=pm _prior="" _title="" _body="" _ci="" _docs="" _rs="" _pre="" _saved="" _wt="" _embed=0 _drv=0 _qrc="" _csha=""
+  local _epoch="${TALOS_DISPATCH_EPOCH:-}"
   local _f _h _tpl _base _td _OBS_CTX="" _judge_sha="" _inline_id="" _pin=""
   [ "$#" -eq 0 ] || shift
   case " $_TALOS_ROLES " in *" $_role "*) : ;; *) _talos_stop unknown-role 2 ;; esac
@@ -6904,6 +6994,7 @@ _talos_prompt() {
         _judge_sha="$_OUT"
         export TALOS_DISPATCH_SHA="$_judge_sha"
         _inline_id="$$-$RANDOM-$RANDOM"
+        _epoch="$(_talos_spec_epoch "$_pr")"
         _pin=$'\n'"Prefix every post-approval and post-verdict command with: TALOS_ROLE=$_role TALOS_DISPATCH_ID=$_inline_id TALOS_DISPATCH_SHA=$_judge_sha"
       fi ;;
   esac
@@ -6995,7 +7086,7 @@ _talos_judge_start() {
   _path="$_dir/$_role-pr$_pr"
   [ ! -L "$_dir" ] && mkdir -p "$_dir" && [ ! -d "$_path" ] || return 1
   _now="$(date +%s)" && _tmp="$(mktemp "$_dir/.start.XXXXXX")" || return 1
-  printf '%s %s %s\n' "$_now" "$_judge_sha" "$TALOS_DISPATCH_ID" > "$_tmp" \
+  printf '%s %s %s%s\n' "$_now" "$_judge_sha" "$TALOS_DISPATCH_ID" "${_epoch:+ $_epoch}" > "$_tmp" \
     && mv -f "$_tmp" "$_path" || { rm -f "$_tmp"; return 1; }
 }
 
@@ -7707,7 +7798,7 @@ _talos_lease_renew() {
   return 2
 }
 
-# _talos_lease <acquire|renew|release|check> <issue> [ttl-s [bound-s]]:
+# _talos_lease <acquire|renew|release|release-own|check> <issue> [ttl-s [bound-s]]:
 #   check    -- _talos_lease_read's answer.
 #   acquire  -- 0 acquired (the lease line is written under pipeline-lock.sh),
 #               1 held by another run (its line is printed), 2 ledger/lock
@@ -7716,14 +7807,20 @@ _talos_lease_renew() {
 #   renew    -- 0 renewed (or nothing left to extend), 1 not this caller's live
 #               lease (nothing written), 2 unavailable, 3 the lock timed out.
 #   release  -- 0 released, 1 not held (no line), 2 unavailable.
+#   release-own -- like release, but refuses a live lease held by another run.
 _talos_lease() {
   local _op="$1" _issue="$2" _ttl="${3:-}" _f _now _rc _tmp
   [ "$_op" = check ] && { _talos_lease_read "$_issue"; return $?; }
   _f="$(_talos_lease_file)" || return 2
+  [ ! -L "$_f" ] && { [ ! -e "$_f" ] || [ -f "$_f" ]; } || return 2
   . "$SCRIPT_DIR/pipeline-lock.sh"
   case "$_op" in
-    release)
+    release|release-own)
       _lock_acquire "$_f" "${TALOS_LEASE_LOCK_S:-10}" || return 3
+      if [ "$_op" = release-own ] && ! _talos_lease_read "$_issue" >/dev/null; then
+        _lock_release "$_f"
+        return 2
+      fi
       _talos_lease_prune "$_f" "$_issue"
       _rc=$?
       _lock_release "$_f"
@@ -7899,517 +7996,8 @@ _talos_evidence_verb() {
   exit $?
 }
 
-# The latest `**PM spec:**` comment of a `view-issue --spec` answer on stdin,
-# nothing when there is none; with the one argument `body` (#596), the issue
-# body of that answer instead of nothing. Exit 1 when the answer is not that JSON.
-# view-issue --spec has vetted the comment: a bare spec, or one under the pm or
-# threat or designer stage header line (#645, #1088), as _QA_SPEC_PY reads it.
-_TALOS_PM_SPEC_PY='
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except ValueError:
-    sys.exit(1)
-if not isinstance(d, dict):
-    sys.exit(1)
-text = ""
-for c in d.get("comments") or []:
-    b = c.get("body") if isinstance(c, dict) else None
-    lines = [l.strip() for l in b.splitlines() if l.strip()][:2] if isinstance(b, str) else []
-    if any(l.startswith("**PM spec:**") for l in lines):
-        text = b
-if not text and sys.argv[1:] == ["body"] and isinstance(d.get("body"), str):
-    text = d["body"]
-sys.stdout.write(text)
-'
-
-# _talos_spec_check <issue> (#594): the spec the PM just posted, through the
-# `Tests:` parser qa-run uses (`pipeline-criteria.sh spec-check`: code, no LLM),
-# so a line QA could not use costs a PM round here and not a QA FAIL on a
-# finished PR. Nothing to check (no PM spec comment) and a spec that could not
-# be read both leave the flow alone: QA's own check still stands behind this one.
-# On a refusal the writes below are made, in this order, and _SPEC_SLUG and
-# _SPEC_NEXT are set for the caller's last two lines. The spec's text reaches
-# the comment body only, never stdout.
-_talos_spec_check() {
-  local _n="$1" _spec="$_CFG_CACHE_DIR/spec.md" _why _how _r
-  : >"$_CFG_CACHE_DIR/spec.json"
-  _talos_cap _vcs view-issue "$_n" --spec
-  if [ "$_RC" -ne 0 ] || ! python3 -I -c "$_TALOS_PM_SPEC_PY" <<< "$_OUT" > "$_spec" 2>/dev/null; then
-    _talos_warn spec-check-unread "issue=$_n"
-    return 0
-  fi
-  printf '%s' "$_OUT" > "$_CFG_CACHE_DIR/spec.json"
-  [ -s "$_spec" ] || [ "$_repair" = 1 ] || return 0
-  # A refusal goes back to the PM. After threat or designer (#1658) with no PM to
-  # take it (roles.pm false, or the flow leaves it out here) nothing is checked.
-  if [ "$_role" != pm ]; then
-    _r=0; python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_OUT" > /dev/null 2>&1 || _r=$?
-    case "$_r" in 0) ;; 3) return 0 ;; *) _talos_stop state-unavailable ;; esac
-  fi
-  # A correction that posted nothing must still count if the original body
-  # remains unusable. Use the exact same fallback as the routing decision.
-  if [ "$_repair" = 1 ]; then
-    _talos_run_capture spec-check bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check --document < "$_CFG_CACHE_DIR/spec.json"
-  else
-    _talos_run_capture spec-check bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check "$_spec" < /dev/null
-  fi
-  case "$_RC:$_OUT" in
-    "0:spec-check: ok") _talos_spec_unpark "$_n" "$(cat "$_CFG_CACHE_DIR/spec.json")"; return 0 ;;
-    "1:spec-check: refused tests-line-refused: "*) _SPEC_SLUG=tests-line-refused ;;
-    "1:spec-check: refused tests-line-missing: "*) _SPEC_SLUG=tests-line-missing ;;
-    "1:spec-check: refused tests-line-open: "*) _SPEC_SLUG=tests-line-open ;;
-    "1:spec-check: refused criterion-multi-file: "*) _SPEC_SLUG=criterion-multi-file ;;
-    "1:spec-check: refused criteria-missing: "*) _SPEC_SLUG=criteria-missing ;;
-    # No id-collision case (#1303): spec-check stopped refusing an id a `Tests:`
-    # file already labels, so the only id-collision stop left is red-check's.
-    *) _talos_warn spec-check-unread "issue=$_n"; return 0 ;;
-  esac
-  # The reason is one line of fixed words, the fix, and at most 60 printable
-  # ASCII characters of the refused line. Its `<!--` is broken up: a comment holding
-  # a `<!-- talos:` marker is hidden from the PM by `view-issue --since-stage`.
-  _why="${_OUT#spec-check: refused $_SPEC_SLUG: }"
-  _why="${_why//<!--/<!- -}"
-
-  # 1. The attempt ledger is the loop bound: its ceilings end a PM that never
-  #    gets the line right.
-  # 2. The label is the routing: back at pipeline:confirmed, `next` dispatches
-  #    the PM again. At the ceiling the issue is also blocked for a human, and
-  #    the label still goes back: the round the refusal comment offers is the
-  #    PM's, never a developer's on the refused spec (#1688).
-  local _refused=""
-  _talos_cap _vcs record-attempt "$_n" pm
-  if [ "$_RC" -eq 0 ]; then
-    _SPEC_NEXT="fix-round stage=pm"
-  else
-    _refused="$_ERR"
-    _SPEC_NEXT=stop
-    # A refused spec at the ceiling parks this issue alone (#1726).
-    _talos_park_labels "$_n" || _talos_stop label-failed
-  fi
-  _talos_cap _vcs label-issue "$_n" --add pipeline:confirmed --remove pipeline:dev
-  [ "$_RC" -eq 0 ] || _talos_stop label-failed
-  [ -z "$_refused" ] || _talos_attempt_refused "$_n" "" "$_refused"
-  # 3. The handoff to the PM, like the spec itself: comments.enabled does not
-  #    gate it. A plain comment (no marker, no stage header), so `view-issue
-  #    --since-stage` hands the PM its own spec plus this note.
-  if [ "$_SPEC_SLUG" = criterion-multi-file ]; then
-    _how="A criterion spanning test files stops red-check after a developer round, so no developer work has started. Each \`(test)\` or \`(same)\` criterion names exactly one test file, in its text and in any line that names only its id: split a behaviour that spans files into one criterion per file."
-  elif [ "$_SPEC_SLUG" = criteria-missing ]; then
-    _how="QA reads criteria only from checklist lines, so no developer work has started. A plain bullet is not one: each criterion line starts \`- [ ] \`, then its id and marker, as in \`- [ ] AC1 (test) <criterion>\`, \`- [ ] AC2 (same: <why>) <criterion>\` or \`- [ ] AC3 (prose: <why>) <criterion>\`."
-  else
-    _how="QA cannot run this spec's tests, so no developer work has started. The test file paths go on the \`**Tests:**\` line itself, in backticks, or in a bullet list right under a bare \`**Tests:**\` label (the list ends at the first blank line). A path holds letters, digits and _ . / - ( ) [ ] only, and nothing else sits on that line but an optional name filter, also in backticks; a note goes on a line of its own, and a test file is named, never left open."
-  fi
-  { printf '%s\n\n%s\n' \
-      "**Spec check:** $_SPEC_SLUG: $_why" \
-      "$_how PM: post the whole spec again as a new \`**PM spec:**\` comment with this fixed, then advance the label again." \
-      > "$_CFG_CACHE_DIR/body" \
-      && _vcs comment-issue "$_n" --body-file "$_CFG_CACHE_DIR/body" > /dev/null; } \
-    || _talos_warn comment-failed "issue=$_n"
-}
-
-# _talos_section_record <threat|designer> <issue> (#1088): that stage ran. While
-# the latest spec (the one _talos_spec_check just read; with no spec comment,
-# the issue body) still has no section of its own (`## Threat model`,
-# `## Design`), the run goes into the attempt record, keyed by that spec: `next`
-# then stops threat-unresolved (design-unresolved) instead of dispatching the
-# stage on it again, and a new spec has a new key. A record that was not made (a
-# failed write) or that met a ceiling blocks the issue and sets the caller's
-# _next=stop. An unread spec records nothing (spec-check-unread said so).
-_talos_section_record() {
-  local _stage="$1" _n="$2" _mode=threat-key _key
-  [ "$_stage" != designer ] || _mode=design-key
-  [ -s "$_CFG_CACHE_DIR/spec.json" ] || return 0
-  _key="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" "$_mode" < "$_CFG_CACHE_DIR/spec.json" 2>/dev/null)" || _key=""
-  [ -n "$_key" ] || return 0
-  _talos_cap _vcs record-attempt "$_n" "$_stage" --idempotency-key "$_key"
-  [ "$_RC" -ne 0 ] || return 0
-  _talos_block_labels "$_n" ""
-  _talos_attempt_refused "$_n" "" "$_ERR"
-  _next=stop
-}
-
-# ── The spec stamp (#1230) ───────────────────────────────────────────────────
-# A PR carries one `talos:spec` comment naming the key (`pipeline-next.py
-# spec-key`) of the spec it was built from. `done developer --verdict PR_OPENED`
-# and the red-check re-post write it; `next` compares it with the issue's latest
-# spec. It is routing state: comments.enabled does not gate it.
-
-# _talos_spec_stamp <issue> <pr> [<view-issue --spec answer>]: write PR <pr>'s
-# stamp with the key of issue <issue>'s latest spec, read now unless the answer
-# is given. Non-zero when the spec read, the key or the upsert fails (nothing is
-# written then, or the upsert said why). The stamp also carries the spec's
-# kind-marker-stripped key and its (test) criterion ids (#1402), so `next` can
-# tell a marker-only revision from a change to build; both are best effort -- with no marker read the stamp keeps the pre-#1402
-# single-key shape and `next` routes every spec change to the developer.
-_talos_spec_stamp() {
-  local _stamp _key _mk="" _mt="" _f="$_CFG_CACHE_DIR/spec-stamp" _body _doc="${3:-}" _design=""
-  if _talos_design_enabled; then
-    TALOS_DESIGN_REVIEW=1 _talos_cap _vcs view-issue "$1" --spec
-    [ "$_RC" -eq 0 ] || return 1
-    _doc="$_OUT"
-    if python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage designer <<< "$_doc"; then
-      _design="$(python3 -I "$SCRIPT_DIR/talos_design.py" stamp "$1" "$(_talos_base_branch)" <<< "$_doc")" || return 1
-    else
-      [ "$?" = 3 ] || return 1
-    fi
-  elif [ -z "$_doc" ]; then
-    _talos_cap _vcs view-issue "$1" --spec
-    [ "$_RC" -eq 0 ] || return 1
-    _doc="$_OUT"
-  fi
-  _stamp="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-stamp <<< "$_doc" 2>/dev/null)" || return 1
-  read -r _key _mk _mt <<< "$_stamp"
-  [[ "$_key" =~ ^spec-[0-9a-f]{16}$ ]] || return 1
-  _body="$(printf '**Built from the current spec of issue #%s.** If the spec changes, Talos updates this PR to match.\n\nspec: key=%s\n' "$1" "$_key")"
-  # Each field is read as a whole line; $(...) ate the newline before these.
-  [[ "$_mk" =~ ^specm-[0-9a-f]{16}$ ]] \
-    && _body="$_body"$'\n'"$(printf 'spec: markers=%s\nspec: tests=%s' "$_mk" "$_mt")"
-  [ -z "$_design" ] || _body="$_body"$'\n\n'"$_design"
-  printf '%s\n' "$_body" | _talos_scratch "$_f" || return 1
-  # A PR was built from this spec.
-  _talos_spec_unpark "$1" "$_doc"
-  _talos_cap _vcs upsert-pr-comment "$2" --marker spec --body-file "$_f"
-  [ "$_RC" -eq 0 ]
-}
-
-# The key of a read-comments object's spec stamp (argv: 1 or 0 for "only trusted
-# authors count", the trusted logins one per line, and an optional "unresolved"
-# third argument that prints 1 when an untrusted comment is a stamp or QA
-# approval and nothing otherwise): the newest counted comment
-# whose last line is the marker; an empty line with none or a stamp with no key.
-# A stamp with a key prints `<qa> <key> <markers key> <test ids>` (#1402): <qa>
-# is 1 when a counted comment is a QA approval, and the last two are empty for a
-# pre-#1402 stamp or one whose extra lines are malformed.
-_TALOS_SPEC_STAMP_PY="$_TALOS_COMMENT_PY"'
-import json, re, sys
-enforce, trusted = sys.argv[1] == "1", set(sys.argv[2].splitlines())
-unresolved = len(sys.argv) > 3 and sys.argv[3] == "unresolved"
-KEY = re.compile(r"spec: key=(spec-[0-9a-f]{16})\Z")
-MK = re.compile(r"spec: markers=(specm-[0-9a-f]{16})\Z")
-TS = re.compile(r"spec: tests=([A-Za-z0-9,]*)\Z")
-QA = re.compile(r"<!--\s*talos:approval\s+sha=\S+?\s+role=qa\s*-->")
-found, qa, hidden = None, "0", False
-for c in json.load(sys.stdin)["comments"]:
-    if not isinstance(c, dict) or not isinstance(c.get("body"), str):
-        continue
-    ls = lines(c["body"])
-    if enforce and login(c) not in trusted:
-        if unresolved and (ls[-1].strip() == "<!-- talos:spec -->" or QA.fullmatch(ls[-1].strip())):
-            hidden = True
-        continue
-    if ls[-1].strip() == "<!-- talos:spec -->":
-        found = ls
-    elif QA.fullmatch(ls[-1].strip()):
-        qa = "1"
-if unresolved:
-    print("1" if hidden else "")
-    sys.exit(0)
-keys = [m.group(1) for m in (KEY.match(l.strip()) for l in found or []) if m]
-if len(keys) != 1:
-    print("")
-else:
-    mks = [m.group(1) for m in (MK.match(l.strip()) for l in found or []) if m]
-    tss = [m.group(1) for m in (TS.match(l.strip()) for l in found or []) if m]
-    print(" ".join([qa, keys[0], mks[0] if len(mks) == 1 else "", tss[0] if len(tss) == 1 else ""]))
-'
-
-# _talos_token_login (#1726): the login the claim read from `current-user`, so
-# the token's own. An issues.assignee or identity.name claim may name anyone and
-# is never an author to trust: nothing is printed then.
-_talos_token_login() {
-  case "${TALOS_CURRENT_USER:-}" in '' | *[!A-Za-z0-9._@-]*) return 0 ;; esac
-  [ "${TALOS_CLAIM_STATE:-}" != "on:$TALOS_CURRENT_USER" ] || printf '%s' "$TALOS_CURRENT_USER"
-}
-
-# _talos_spec_trust: _TRUST_ON and _TRUST_SET as _talos_trust sets them, for a
-# routing read that must never stop or print: an identity that cannot be
-# resolved counts markers.trusted_authors alone (none with that unset) and
-# leaves _TRUST_ME=0, so _talos_spec_state can tell a stamp nothing could verify
-# from an untrusted one (#1452). A refused lookup (exit 3: an Actions or App
-# token) trusts markers.trusted_authors alone with nothing ambiguous: its own
-# comments come from that token, which the list names, never a stranger (#1474),
-# so it sets _TRUST_REFUSED=1. A failed lookup (exit 4: a timeout, a transport
-# error, a 5xx, a rate limit; #1497) says nothing about the token, so it leaves
-# _TRUST_REFUSED=0 and counts as unresolved: the read fails closed.
-_talos_spec_trust() {
-  local _u _rc=0
-  _TRUST_ON=0; _TRUST_SET=""; _TRUST_ME=0; _TRUST_REFUSED=0
-  [ "$(cfg markers.verify_authors)" != "false" ] || return 0
-  _TRUST_ON=1
-  _TRUST_SET="$(cfg markers.trusted_authors)"
-  # The login the claim already read costs no second read.
-  _u="$(_talos_token_login)"
-  [ -n "$_u" ] || _u="$(_vcs current-user 2>/dev/null)" || _rc=$?
-  _u="${_u%%$'\n'*}"
-  if [ "$_rc" -eq 0 ] && [[ "$_u" =~ ^[^[:space:]]+$ ]]; then
-    _TRUST_ME=1
-    _TRUST_SET="${_TRUST_SET:+$_TRUST_SET$'\n'}$_u"
-    return 0
-  fi
-  [ "$_rc" -ne 3 ] || _TRUST_REFUSED=1
-}
-
-# A decision owns its scratch directory. The PM skip, design check, PR stamp
-# and mapping gate must judge the same document, never a previous decision's.
-_talos_route_document() {
-  local _file="$_CFG_CACHE_DIR/issue-$1.json" _d="$_CFG_CACHE_DIR/route-pass" _pass="${TALOS_PASS_CACHE:-}" _me
-  if [ "${_TALOS_RL_MODE:-}" = next ] && [ -f "$_file" ]; then
-    _OUT="$(cat "$_file")" && [ -n "$_OUT" ]
-    return
-  fi
-  # The token's login, already read, vets the spec's authors: one /user per next.
-  # Unknown, the verb reads it itself, so `done pm` judges the same document.
-  if [ "${_TALOS_RL_MODE:-}" = next ]; then
-    _me="$(_talos_token_login)"
-    [ -z "$_me" ] || { mkdir -p "$_d" && printf '%s' "$$" > "$_d/owner" && printf '%s\n' "$_me" > "$_d/user" && _pass="$_d"; }
-  fi
-  TALOS_PASS_CACHE="$_pass" _talos_cap _vcs view-issue "$1" --spec
-  if [ "${_TALOS_RL_MODE:-}" = next ]; then
-    # Cache a failed stamp read too: do not authorize a different snapshot.
-    if [ "$_RC" -ne 0 ]; then : > "$_file"; return 1; fi
-    printf '%s' "$_OUT" > "$_file" || return 1
-  fi
-  [ "$_RC" -eq 0 ]
-}
-
-# Only a parser refusal authorizes PM work. Keep issue text off the action
-# channel: run takes the diagnostic as data from next's stderr.
-_talos_mapping_gate() {
-  local _n="$1" _pr="$2" _doc _check _r=0 _slug _labels _pm _enabled
-  # The enabled= line only: _talos_active_approvals leaves an active= line after it.
-  _enabled="${_TALOS_FLOW##*$'\n'enabled=}"
-  case ",${_enabled%%$'\n'*}," in *,qa,*) ;; *) return 0 ;; esac
-  if [[ "$_TALOS_FLOW" = *$'\nwhen=qa='* ]] && [ -n "$_pr" ]; then
-    if [ "${_TALOS_RL_MODE:-}" = next ]; then
-      python3 -I -c 'import json,sys
-for p in json.load(open(sys.argv[1]))["prs"]:
-    if p["n"] == int(sys.argv[2]) and "qa_applicable" in p:
-        sys.exit(0 if p["qa_applicable"] else 3)
-sys.exit(4)' "$_CFG_CACHE_DIR/state.json" "$_pr" || _r=$?
-    else
-      _r=4
-    fi
-    case "$_r" in
-      0) ;;
-      3) return 0 ;;
-      4) # A blocked resume or a snapshot predating conditional evidence.
-        _talos_cap _vcs view-pr "$_pr"
-        [ "$_RC" -eq 0 ] && _labels="$(_talos_labels "$_OUT")" || _talos_stop state-unavailable
-        _talos_active_approvals "$_pr" "$_labels" || _talos_stop state-unavailable
-        case ",$_TALOS_FLOW_ACTIVE," in *,qa,*) _r=0 ;; *) return 0 ;; esac ;;
-      *) _talos_stop state-unavailable ;;
-    esac
-  fi
-  if ! _talos_route_document "$_n"; then
-    # A PR waits, retryably: nothing is dispatched on a spec nobody could read.
-    [ -n "$_pr" ] || _talos_stop state-unavailable
-    _a="action=wait reason=spec-stamp-unread pr=$_pr issue=$_n"
-    return 0
-  fi
-  _doc="$_OUT"
-  if [[ "$_TALOS_FLOW" = *$'\nwhen=qa='* ]] && [ -z "$_pr" ]; then
-    python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage qa <<< "$_doc" >/dev/null || _r=$?
-    case "$_r" in 0) ;; 3) return 0 ;; *) _talos_stop state-unavailable ;; esac
-  fi
-  _check="$(bash "$SCRIPT_DIR/pipeline-criteria.sh" spec-check --document <<< "$_doc")" || _r=$?
-  case "$_r:$_check" in
-    0:*) return 0 ;;
-    "1:spec-check: refused criteria-missing: "*)
-      # A body with no checklist maps nothing; a PM spec without one is refused,
-      # as `done pm` refuses it.
-      _pm="$(python3 -I -c "$_TALOS_PM_SPEC_PY" <<< "$_doc")" || _talos_stop state-unavailable
-      [ -n "$_pm" ] || return 0 ;;
-    "1:spec-check: refused "*) : ;;
-    *) _talos_stop state-unavailable ;;
-  esac
-  # A throughput probe only needs the decision, never a PM retry or its budget.
-  [ "${3:-}" != probe ] || return 1
-  _slug="${_check#spec-check: refused }"; _slug="${_slug%%:*}"
-  # The line holds issue text and reaches comments: no `<!-- talos:` marker.
-  printf '%s\n' "${_check//<!--/<!- -}" >&2
-  _r=0
-  python3 -I "$SCRIPT_DIR/pipeline-next.py" flow --stage pm <<< "$_doc" >/dev/null || _r=$?
-  case "$_r" in
-    0)
-      _talos_cap _vcs check-attempt "$_n"
-      case "$_RC:$_ERR" in
-        1:*max_total_dispatches* | 1:*"pm consecutive attempts"*)
-          _a="action=wait reason=spec-unusable fault=$_slug issue=$_n" ;;
-        0:* | 1:*max_fix_attempts*)
-          _a="action=dispatch stage=pm reason=spec-repair${_pr:+ resume=$_pr} issue=$_n" ;;
-        *) _talos_stop state-unavailable ;;
-      esac ;;
-    3) _a="action=wait reason=spec-unusable fault=$_slug issue=$_n" ;;
-    *) _talos_stop state-unavailable ;;
-  esac
-}
-
-# _talos_spec_route (#1230): `next`'s answer in _a, rewritten to
-#   action=dispatch stage=developer reason=spec-changed pr=<M> issue=<N>
-# when it would start review, QA or merge work on PR <M> (a qa, docs, reviewer,
-# security or adversarial dispatch, a merge, the draft wait, the human-merge
-# wait), or a pipeline:dev
-# developer dispatch of an issue with one open pipeline PR <M>, and PR <M>
-# carries a trusted spec stamp whose key is not the key of issue <N>'s latest
-# spec. One read of PR <M>'s comments and, with a stamp, one `view-issue <N>
-# --spec`; no other PR is read. A read that fails says `warn
-# reason=spec-stamp-unread pr=<M>` on stderr (stdout is the answer) and leaves
-# the answer, except a merge, which becomes
-# `action=wait reason=spec-stamp-unread pr=<M> issue=<N>` (#1426).
-# A difference of the kind markers alone is not a change to build (#1402):
-# with a stamp that carries its markers key, a latest spec whose stripped text
-# and (test) id set match the stamp's (no criterion became (test)) leaves the
-# answer as it is, except that a merge or human-merge wait of a PR QA passed
-# goes back to QA: that verdict was on the stamped spec. A pre-#1402 stamp,
-# or one whose marker fields are missing, routes every difference to the developer, as before.
-_talos_spec_route() {
-  local _pr="" _n _was="$_a"
-  _SPEC_STATE=""
-  case "$_a" in
-    "action=dispatch stage=qa pr="*" issue="* | "action=dispatch stage=docs pr="*" issue="* \
-    | "action=dispatch stage=reviewer pr="*" issue="* | "action=dispatch stage=security pr="*" issue="* \
-    | "action=dispatch stage=adversarial pr="*" issue="* | "action=merge pr="*" issue="* \
-    | "action=wait reason=draft pr="*" issue="* | "action=wait reason=human-merge pr="*" issue="*)
-      _pr="$(sed -n 's/.* pr=\([0-9]*\) issue=.*/\1/p' <<< "$_a")"
-      _n="${_a##* issue=}" ;;
-    "action=dispatch stage=developer pr="*" issue="*)
-      _pr="${_a#* pr=}"; _pr="${_pr%% *}"
-      _talos_mapping_gate "${_a##* issue=}" "$_pr"
-      return ;;
-    "action=dispatch stage=pm issue="*)
-      _n="${_a##* issue=}"
-      # A first PM run is no repair: only a declined PM skip is checked.
-      [ ! -f "$_CFG_CACHE_DIR/declined-$_n" ] || _talos_mapping_gate "$_n" ""
-      return ;;
-    "action=dispatch stage=developer issue="*)
-      _n="${_a##* issue=}"
-      _talos_isnum "$_n" || return 0
-      _pr="$(python3 -I -c 'import json, sys
-prs = [p.get("n") for p in json.load(open(sys.argv[1])).get("prs") or [] if isinstance(p, dict) and p.get("issue") == int(sys.argv[2])]
-print(prs[0] if len(prs) == 1 and isinstance(prs[0], int) else "")' "$_CFG_CACHE_DIR/state.json" "$_n" 2>/dev/null)" || _talos_stop state-unavailable
-      if [ -z "$_pr" ]; then _talos_mapping_gate "$_n" ""; return; fi ;;
-    *) return 0 ;;
-  esac
-  _talos_isnum "$_pr" && _talos_isnum "$_n" || return 0
-  _talos_spec_state "$_n" "$_pr"
-  case "$_SPEC_STATE" in
-    unread)
-      printf 'warn reason=spec-stamp-unread pr=%s\n' "$_pr" >&2
-      # A merge never goes ahead on a stamp nothing could read (#1426).
-      case "$_a" in
-        "action=merge "*) _a="action=wait reason=spec-stamp-unread pr=$_pr issue=$_n" ;;
-      esac ;;
-    changed) _a="action=dispatch stage=developer reason=spec-changed pr=$_pr issue=$_n" ;;
-    keep)
-      case "$_a" in
-        "action=merge "* | "action=wait reason=human-merge "*)
-          if [ "$_SPEC_QA" = 1 ] && [ "$(cfg roles.qa | tr '[:upper:]' '[:lower:]')" != false ]; then
-            _a="action=dispatch stage=qa pr=$_pr issue=$_n"
-          fi ;;
-      esac ;;
-  esac
-  case "$_a" in
-    "action=dispatch "* | "action=wait reason=draft "*) _talos_mapping_gate "$_n" "$_pr" ;;
-  esac
-  # A human-merge wait that now starts work obeys the cap as the draft wait
-  # does (#1158): untargeted, no dispatch beyond the other runs' leases.
-  case "$_was:$_a" in
-    "action=wait reason=human-merge "*":action=dispatch "*)
-      [ -z "$_target" ] || return 0
-      case ",$_leased," in *",$_n,"*) return 0 ;; esac
-      local _held
-      _held="$(tr ',' '\n' <<< "$_leased" | grep . | sort -n -u)"
-      if [ "$(grep -c . <<< "$_held")" -ge "$(cfg issues.max_parallel)" ]; then
-        _a="action=wait reason=cap held=$(paste -sd, - <<< "$_held")"
-      fi ;;
-  esac
-}
-
-# _talos_spec_state <issue> <pr> (#1230, #1402): how PR <pr>'s spec stamp
-# compares with issue <issue>'s latest spec. _SPEC_STATE is
-#   none     no stamp (a PR opened before #1230), or an untrusted one
-#   same     the stamp's key is the latest spec's
-#   keep     the kind markers alone differ and no criterion became (test)
-#   changed  any other difference
-#   unread   a read failed, or an unresolved identity (not a refused lookup;
-#            a failed one, current-user exit 4, counts as unresolved, #1497)
-#            leaves an untrusted stamp or QA approval that may be the run's own
-#            (#1474)
-# With same, keep or changed, _SPEC_QA is 1 when a trusted QA approval is on the
-# PR, _SPEC_DOC is the `view-issue --spec` answer it compared with and _SPEC_KEY
-# is that spec's key.
-_talos_spec_state() {
-  local _n="$1" _pr="$2" _stamp _stamp_mk="" _stamp_mt="" _e="$_CFG_CACHE_DIR/spec-route.err"
-  _SPEC_STATE=unread; _SPEC_QA=0; _SPEC_DOC=""; _SPEC_KEY=""
-  _OUT="$(_vcs read-comments "$_pr" 2>"$_e")"
-  _RC=$?
-  [ "$_RC" -ne 7 ] || _talos_rate_wait "$(cat "$_e")"
-  [ "$_RC" -eq 0 ] || return 0
-  _SPEC_STATE=none
-  # A PR with no marker at all (opened before #1230) needs no identity read.
-  case "$_OUT" in *"<!-- talos:spec -->"*) ;; *) return 0 ;; esac
-  _talos_spec_trust
-  # An identity that cannot be resolved cannot tell an untrusted stamp or QA
-  # approval from the run's own: an older trusted stamp never stands in (#1474).
-  # A refused lookup (Actions or App token) trusts trusted_authors alone, so a
-  # stranger's comment is ignored as on main (#1474) -- unless that list is
-  # empty, when nothing can be verified and the read fails closed as before.
-  # A failed lookup (exit 4) is no refusal: it fails closed here (#1497).
-  if [ "$_TRUST_ON" = 1 ] && [ "$_TRUST_ME" = 0 ] \
-     && { [ "$_TRUST_REFUSED" = 0 ] || [ -z "$_TRUST_SET" ]; } \
-     && [ -n "$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" unresolved <<< "$_OUT" 2>/dev/null)" ]; then
-    _SPEC_STATE=unread
-    return 0
-  fi
-  if ! _stamp="$(python3 -I -c "$_TALOS_SPEC_STAMP_PY" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)"; then
-    _SPEC_STATE=unread
-    return 0
-  fi
-  [ -n "$_stamp" ] || return 0
-  read -r _SPEC_QA _stamp _stamp_mk _stamp_mt <<< "$_stamp"
-  if ! _talos_route_document "$_n" \
-     || ! _SPEC_KEY="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" \
-     || [ -z "$_SPEC_KEY" ]; then
-    _SPEC_STATE=unread
-    return 0
-  fi
-  _SPEC_DOC="$_OUT"
-  # `keep` is only ever printed for a stamp that carries its marker fields.
-  if [ "$_stamp" = "$_SPEC_KEY" ]; then
-    _SPEC_STATE=same
-  elif [ -n "$_stamp_mk" ] \
-     && [ "$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-marker-route "$_stamp_mk" "$_stamp_mt" <<< "$_OUT" 2>/dev/null)" = keep ]; then
-    _SPEC_STATE=keep
-  else
-    _SPEC_STATE=changed
-  fi
-}
-
-# _talos_spec_asked <pr> (#1402): the file, beside the lease ledger, that holds
-# the key of the spec `next` last asked QA about on a marker-only change.
-_talos_spec_asked() {
-  local _f
-  _f="$(_talos_lease_file)" || return 1
-  printf '%s/talos-spec-qa.%s' "${_f%/*}" "$1"
-}
-
-# _talos_spec_restamp <issue> <pr> (#1402): QA passed the spec `next` asked it
-# about, so that marker-only difference is settled: the stamp moves to that spec
-# and `next` does not ask QA again. A spec changed since `next` asked (a change
-# of text, or a marker edit while QA ran) is never stamped over. With nothing
-# asked there is nothing to read. Non-zero only when the stamp cannot be written.
-_talos_spec_restamp() {
-  local _f _asked=""
-  _f="$(_talos_spec_asked "$2")" && [ -f "$_f" ] || return 0
-  IFS= read -r _asked < "$_f"
-  rm -f "${_f:?}"
-  _talos_spec_state "$1" "$2"
-  case "$_SPEC_STATE" in
-    keep) [ "$_SPEC_KEY" != "$_asked" ] || _talos_spec_stamp "$1" "$2" "$_SPEC_DOC" ;;
-    unread) _talos_warn spec-stamp-unread "issue=$1 pr=$2" ;;
-  esac
-}
+# shellcheck source=talos-spec.sh
+. "$SCRIPT_DIR/talos-spec.sh" || _talos_stop scripts-missing
 
 # done <role> --issue <N> [--pr <M>] [--verdict <V>] --summary-file <F|-> [--draft]
 #      [--tokens <n>] [--tool-uses <n>] [--duration-s <n>] [--model <m>] [--sha <sha>]
@@ -8644,10 +8232,15 @@ EOF
     [ "$_v" != BLOCKED ] || _next=stop
     [ "$_cip" -eq 0 ] || _next=ci-pending
   fi
-  # #1230: the PR's spec stamp names the spec it was built from, read now. A stamp
-  # that cannot be written is a warning: the PR then routes as an unstamped one.
+  # A first PR takes a best-effort stamp (#1230). A correction must commit
+  # the exact input selected before dispatch or stop (#1744).
   if [ "$_role:$_v" = developer:PR_OPENED ]; then
-    _talos_spec_stamp "$_n" "$_pr" || _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"
+    if [ -n "${TALOS_FIX_SPEC:-}" ]; then
+      _talos_spec_complete "$_n" "$_pr" || { _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"; _next=stop; }
+    elif [ "${TALOS_DONE_SHAPE:-}" != fix-round ]; then
+      # An unrelated fix never acknowledges a concurrent change of spec.
+      _talos_spec_stamp "$_n" "$_pr" || _talos_warn spec-stamp-failed "issue=$_n pr=$_pr"
+    fi
   fi
   # #1402: a QA PASS is a verdict on the latest spec. A stamp that cannot be
   # moved ends the run: `next` would only ask QA again.
@@ -9206,6 +8799,11 @@ print(",".join(map(str, json.load(sys.stdin)["spec_unblocked"])))' <<< "$_OUT")"
   # #1402: the spec this QA is asked about, for `done qa` to stamp on a PASS.
   # Written under the lease, so no other `next` moves it while QA runs.
   case "$_SPEC_STATE:$_a" in
+    "changed:action=dispatch stage=developer reason=spec-changed "*)
+      if [ -n "${TALOS_COLLECT_CACHE:-}" ]; then
+        _r="${_a#* pr=}"
+        printf '%s\n' "$_SPEC_DOC" | _talos_scratch "$TALOS_COLLECT_CACHE.spec-${_r%% *}-$_issue" || _talos_stop scratch-unavailable
+      fi ;;
     "keep:action=dispatch stage=qa pr="*)
       _r="${_a#* pr=}"
       _r="$(_talos_spec_asked "${_r%% *}")" && printf '%s\n' "$_SPEC_KEY" > "$_r" || _talos_warn spec-stamp-failed "issue=$_issue" ;;
@@ -9350,7 +8948,7 @@ _talos_map_render() {  # extra arguments go to talos-map.py (--missing-titles)
     */.git) _rt="$(dirname "$_rt")" ;;
     *) _rt="$(git rev-parse --show-toplevel 2>/dev/null)" || _rt="" ;;
   esac
-  # The run's base copy (#1219) lives in its scratch, gone after the run.
+  # A run's base object (#1219) is not a settings-page file.
   if [ -f "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" != "${TALOS_RUN_BASE_CONFIG:-}" ]; then _pc="$PIPELINE_CONFIG"; fi
   # The stage timeouts (#888), role keys first: `<role>=<s>,...,default=<s>`.
   # A stage open longer than its timeout is stalled, not running.
@@ -10008,6 +9606,7 @@ _run_agent() {
   # _TALOS_SIGDFL_PY, so Ctrl-C still ends the stage.
   # #1681: the agent script is told that this run saves unfinished work.
   ( [ -z "${6:-}" ] || cd "$6" || exit 70
+    [ -z "${6:-}" ] || export TALOS_RUN_STAGE="$(pwd -P)"
     if [ "$1" = qa ]; then TALOS_QA_RESULTS="$_CFG_CACHE_DIR/qa-run.${5:-0}"; export TALOS_QA_RESULTS; fi
     if [ -n "${TALOS_RESULT_CONTEXT:-}" ] || [ "${8:-}" = design-review ]; then export TALOS_RESULT_READONLY=1; fi
     TALOS_ISSUE="${4:-}" TALOS_PR="${5:-}" TALOS_SHAPE="${8:-}" TALOS_ROLE_PROFILE="${9:-}" \
@@ -10168,9 +9767,143 @@ _talos_run_blocks_note() {
   _RUN_BLOCKS="$_BL"
 }
 
+# ── run: a wait only a person can end (#1689) ────────────────────────────────
+_RUN_TOLD=""     # what an untargeted run sent a notice for and still waits: issues, or pr-<M>
+_RUN_MISS=""     # <times seen in a row>:<pr>:<full head sha>:<checks> of the required check that has no run
+
+# _talos_run_target_end <wait line>: a run on one issue ends here when nothing it
+# can wait for would change the answer: the issue is closed (asked under
+# --wait-retry only), it needs its ready label, or a person holds it. A line with
+# no `on=` is not known to need a person, and goes on as before.
+_talos_run_target_end() {
+  local _TALOS_RL_MODE="" _head="${1%% checks=*}" _pr _where _what   # a rate limit does not end the run here
+  [ -n "${_issue:-}" ] || return 0
+  case "$1" in "action=wait reason=none"* | "action=wait reason=blocked"* | "action=wait reason=owner"*) ;; *) return 0 ;; esac
+  case "$1" in
+    "action=wait reason=blocked"*) ;;  # checked before attempting a saved fix
+    *) [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_run_issue_gone "$_issue" "" waiting ;;
+  esac
+  _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_head")"
+  case "$_head" in
+    *" on=pr"*) _where="PR $_pr" ;;
+    *" on=both"*) _where="PR $_pr and issue $_issue" ;;
+    *" on=issue"*) _where="issue $_issue" ;;
+    *" hint=add-label:"*) _where="" ;;
+    *) return 0 ;;
+  esac
+  case "$_head" in
+    *" hint=add-label:"*) _what="" ;;
+    *" hint=design"*) _what="the design of $_where cannot go on by itself. Settle it there" ;;
+    *" hint=spec-unusable"*) _what="pipeline:blocked on $_where, for its unusable spec. Correct the spec and remove the label" ;;
+    *"reason=blocked"*) _what="pipeline:blocked on $_where. Fix what blocked it and remove the label" ;;
+    *) _what="an open question (pipeline:needs-owner) on $_where. Answer it there" ;;
+  esac
+  [ -z "$_what" ] || echo "talos.sh run: a person has to act: $_what, then: talos.sh run --issue $_issue" >&2
+  _talos_emit stop "$1"
+  _talos_end
+}
+
+# _talos_run_tell <collected state, or empty> <next's answer> [tell]: what an
+# untargeted run has told a person. First each issue (or PR of no known issue)
+# that no longer waits is forgotten, whatever the answer is about, so that its
+# next block is told again. With `tell`, before a sleep, each one the answer names
+# that was not told yet then gets a notice of its own. `~` marks one the state
+# does not show (a design that cannot go on): only an answer can say it is over.
+# A state that cannot be read ends no wait.
+_TALOS_TOLD_PY='
+import json, re, sys
+line, _, state = sys.stdin.read().partition("\n")
+told, tell = sys.argv[1].split(), sys.argv[2] == "tell"
+try:
+    d = json.loads(state)
+    owners = d.get("owners") or []
+    replied = set(o["n"] for o in owners if o.get("status") == "answered" and o.get("kind", "pr") == "pr")
+    waits = set(str(n) for n in d.get("held") or [])
+    waits |= set(str(p["issue"]) for p in d.get("prs") or []
+                 if p.get("stage") == "blocked" or (p.get("owner") and p["n"] not in replied))
+    for kind, n in [tuple(b) for b in d.get("blocked") or []] + [(o.get("kind"), o["n"]) for o in owners if o.get("status") != "answered"]:
+        waits |= set((["pr-%s" % n] if kind != "issue" else []) + ([str(n)] if kind not in ("PR", "pr") else []))
+except (ValueError, KeyError, TypeError, AttributeError):
+    waits = None
+def key(name):
+    m = re.search(" " + name + "=([0-9,]+)", line)
+    return m.group(1) if m else ""
+person = line.startswith(("action=wait reason=blocked ", "action=wait reason=owner "))
+main = key("issue") or (key("pr") and "pr-" + key("pr"))
+also = [n for n in key("also").split(",") if n]
+named = [n for n in [main] + also if n] if person else []
+keep = []
+for t in told:
+    n = t.lstrip("~")
+    if line.startswith(("action=dispatch ", "action=merge ")) and n == main:
+        continue
+    if waits is None:
+        keep.append(t)
+    elif n in waits:
+        keep.append(n)
+    elif n in named or (t != n and not person and not line.startswith("action=wait reason=none")):
+        keep.append("~" + n)
+new = []
+if tell and person:
+    known = set(t.lstrip("~") for t in keep)
+    new = sorted(set((named if " on=" in line else also)) - known, key=lambda n: (n.startswith("pr-"), len(n), n))
+print(*(keep + [n if waits and n in waits else "~" + n for n in new]))
+print(*new)'
+_talos_run_tell() {
+  local _TALOS_RL_MODE="" _o _n
+  [ -n "$_RUN_TOLD" ] || [ -n "${3:-}" ] || return 0
+  _o="$(printf '%s\n%s' "$2" "$1" | python3 -I -c "$_TALOS_TOLD_PY" "$_RUN_TOLD" "${3:-}" 2>/dev/null; echo .)"
+  [ "$_o" != . ] || return 0
+  _RUN_TOLD="${_o%%$'\n'*}"
+  _o="${_o#*$'\n'}"
+  for _n in ${_o%%$'\n'*}; do
+    case "$_n" in
+      pr-*) _talos_notify blocked "PR #${_n#pr-}" "Talos waits for a person on PR #${_n#pr-}: answer the question, or fix what blocked it and remove pipeline:blocked" ;;
+      *) _talos_notify blocked "#$_n" "Talos waits for a person on #$_n: answer the question, or fix what blocked it and remove pipeline:blocked" "$_n" ;;
+    esac
+  done
+}
+
+# _talos_run_miss_seen <next's answer>: whatever else happens in between breaks the
+# row of waits a missing check is counted over. Only another ci wait of that PR, or
+# the QA dispatch whose own CI wait looks again, goes on with it.
+_talos_run_miss_seen() {
+  local _p="${_RUN_MISS#*:}"
+  [ -n "$_RUN_MISS" ] || return 0
+  case "$1 " in "action=wait reason=ci pr=${_p%%:*} "* | "action=dispatch stage=qa pr=${_p%%:*} "*) ;; *) _RUN_MISS="" ;; esac
+}
+
+# _talos_run_missing <pr> <full sha> <checks>: a required check that has no run at
+# all on that commit, seen by a run on one issue under --wait-retry. Four waits in a
+# row are given to it; the next sight of it ends the run. The caller has matched the
+# sha the checks were read for with the head it knew.
+_talos_run_missing() {
+  local _k="$1:$2:$3" _c=1
+  [ -n "${_issue:-}" ] && [ "${_RUN_ON_WAIT:-}" = retry ] || return 0
+  [ "${_RUN_MISS#*:}" != "$_k" ] || _c=$((${_RUN_MISS%%:*} + 1))
+  _RUN_MISS="$_c:$_k"
+  [ "$_c" -gt 4 ] || return 0
+  _talos_emit stop "reason=required-check-missing pr=$1 checks=$3"
+  _talos_end 1
+}
+
+# _talos_run_ci_line <wait line>: count `next`'s ci wait when its check is proven
+# missing; a check that is pending or could not be read starts the count again.
+_talos_run_ci_line() {
+  local _l="${1%% checks=*}" _pr _head
+  case "$_l" in "action=wait reason=ci" | "action=wait reason=ci "*) ;; *) return 0 ;; esac
+  _pr="$(sed -n 's/.* pr=\([0-9]*\).*/\1/p' <<<"$_l")"
+  _head="$(sed -n 's/.* state=missing head=\([0-9a-f]*\)$/\1/p' <<<"$_l")"   # `next` matched it
+  if [ -n "$_pr" ] && [ -n "$_head" ] && [ "$_l" != "$1" ]; then
+    _talos_run_missing "$_pr" "$_head" "${1#* checks=}"
+  else
+    _RUN_MISS=""
+  fi
+}
+
 _RUN_SINCE=0     # the run's start, ns: an older stop request is not for it (#1696)
 _talos_run_wait_retry() {
-  local _r _s _t=0 _k=1 _scale="${TALOS_RETRY_SLEEP_SCALE:-1}"
+  local _r _s _t=0 _k=1 _keys="" _scale="${TALOS_RETRY_SLEEP_SCALE:-1}"
   _talos_run_blocks_note
   _r="$(sed -n 's/^action=wait reason=\([a-z0-9-]*\).*/\1/p' <<<"$1")"
   _s="$(sed -n 's/.* retry_after_s=\([0-9]*\).*/\1/p' <<<"$1")"
@@ -10183,7 +9916,11 @@ _talos_run_wait_retry() {
     [ "$_s" -le 900 ] || _s=900
   fi
   [[ "$_scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _scale=1
-  echo "wait-retry sleep=$_s reason=${_r:-unknown} attempt=$_RUN_WR_N" >&2
+  # What the wait is on (#1689), as `next` named it.
+  case "$_r" in
+    blocked | owner | ci | ci-pending) case "$1" in *" retry_after_s="*) ;; "action=wait reason=$_r "*) _keys=" ${1#action=wait reason=* }" ;; esac ;;
+  esac
+  echo "wait-retry sleep=$_s reason=${_r:-unknown} attempt=$_RUN_WR_N$_keys" >&2
   while [ "$_t" -lt "$_s" ]; do
     _talos_run_stop_check
     sleep "$_scale"
@@ -10206,451 +9943,22 @@ _talos_run_stop_check() {
 # since the wait may sit deep inside a pass. That pass is not counted. Reads the
 # loop's _iter, _max and _issue.
 _talos_run_driver_wait() {
+  [ "$1" = ci-pending ] || _RUN_MISS=""
   case "${_RUN_ON_WAIT:-}:$1" in
     retry:base-synced | retry:ci-pending | retry:verify-slot)
       _talos_lease_release "$2"
       _RUN_WR_N="$_RUN_WR_PREV"
       # A verify-slot retry never backs off: its place in the queue is held only
       # for a while (pipeline-admission.py).
-      local _soon=""
-      [ "$1" != verify-slot ] || _soon=" retry_after_s=60"
-      _talos_run_wait_retry "action=wait reason=$1$_soon"
+      local _line="action=wait reason=$1"
+      [ "$1" != verify-slot ] || _line="$_line retry_after_s=60"
+      case "$3" in "action=wait reason=ci-pending "*) _line="$3" ;; esac   # it names the PR
+      _talos_run_wait_retry "$_line"
       TALOS_RUN_WR_N="$$:$_RUN_WR_N"; export TALOS_RUN_WR_N
       _talos_run_continue "$_max" "$((_iter - 1))" "$_issue" ;;
   esac
   _talos_emit stop "$3"
   _talos_end
-}
-
-# ── run: a Claude usage limit (#1681) ────────────────────────────────────────
-# What the stopped stage leaves unfinished goes out of the checkout first, to a
-# private local ref (`pipeline-worktree.sh save`): whatever runs next, here or in
-# another lane, sees only what the PR holds. The stage that owns it gets it back
-# right before its next prompt (_talos_run_restore), from any run. Under
-# --wait-retry the run then sleeps in its own process and execs itself once. The
-# new image replays a developer stage or a review batch from the resume record
-# while the state it was made from still holds; any other stage is asked for
-# again through `next`. State that cannot be read is never an answer: it is asked
-# again, then the run stops quota-resume-unread.
-_RUN_QN=0            # consecutive waits on a reset that could not be read
-_TALOS_KEEP_LEASE="" # set for the exec of a replay: the lease crosses it
-_RUN_BATCH_FIRST="" _RUN_BATCH_SUM="" _RUN_BATCH_LEFT=""  # the review batch being run
-_RUN_BACK=""         # `<issue> <role> <dir>`: what <dir> holds unfinished is saved if the run ends
-_RUN_UNSUPPORTED=""  # set when a save answers state=unsupported: the work stayed
-_RUN_SAVED=""        # the commit of the last save that moved work
-
-# _talos_run_unsaved <issue> <dir>: the end of a run whose checkout holds work
-# that could not be taken out of it or put back whole.
-_talos_run_unsaved() {
-  _talos_emit stop "reason=work-unsaved issue=$1 path=$(cd "$2" && git rev-parse --show-toplevel)"
-  _talos_end 1
-}
-
-# _talos_run_save <issue> <role> <dir>: the unfinished work in <dir> goes to its
-# ref. 1: it could not, and the checkout is as it was. A checkout the save does
-# not cover keeps the work too: 0, one line says why, _RUN_UNSUPPORTED is set.
-_talos_run_save() {
-  local _o _rc=0
-  _o="$(cd "$3" && bash "$SCRIPT_DIR/pipeline-worktree.sh" save "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
-  _talos_relay save "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
-  grep '^talos:saved-work state=saved ' <<<"$_o" >&2 || :
-  case "$_o" in "talos:saved-work state=saved "*) _RUN_SAVED="${_o##* commit=}" ;; esac
-  case "$_o" in "talos:saved-work state=unsupported "*)
-    _RUN_UNSUPPORTED=1
-    echo "talos.sh run: work not saved issue=$1 why=submodule path=$(cd "$3" && pwd) -- a checked-out submodule or nested repository is not covered, the work stays in the checkout" >&2 ;;
-  esac
-  [ "$_rc" -eq 0 ]
-}
-
-# _talos_run_give_back: a run that ends while _RUN_BACK is set saves that work:
-# a developer or docs stage ended without a verdict (#1687: a crash, a timeout, a
-# changed config, a signal), or the prompt of restored work failed. Called by the
-# exit hook, so every such ending is covered, a signal the run can catch included.
-_talos_run_give_back() {
-  local _n _role _dir
-  [ -n "$_RUN_BACK" ] || return 0
-  read -r _n _role _dir <<<"$_RUN_BACK"
-  _RUN_BACK=""
-  _talos_run_save "$_n" "$_role" "$_dir" || echo "talos.sh run: work-unsaved issue=$_n path=$_dir" >&2
-}
-
-# _talos_run_restore <issue> <role> <dir>: saved work comes back into <dir>. What
-# the stage's prompt says about it goes to <scratch>/saved-work (empty: nothing
-# was saved); _RUN_BACK is set when the checkout holds it again.
-_talos_run_restore() {
-  local _o _rc=0
-  _o="$(cd "$3" && bash "$SCRIPT_DIR/pipeline-worktree.sh" restore "$1" "$2" 2>"$_CFG_CACHE_DIR/err" < /dev/null)" || _rc=$?
-  _talos_relay restore "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
-  [ "$_rc" -eq 0 ] || _talos_run_unsaved "$1" "$3"
-  case "$_o" in "talos:saved-work state=restored "*) _RUN_BACK="$1 $2 $(cd "$3" && pwd)" ;; esac
-  _talos_saved_work_note "$2" <<<"$_o" | _talos_scratch "$_CFG_CACHE_DIR/saved-work" || _talos_stop scratch-unavailable
-}
-
-# _talos_run_prov_file: providers.json, where pipeline-agent.sh _prov_path has it
-# (common dir -> repo root -> .talos/providers.json).
-_talos_run_prov_file() {
-  local _cd
-  _cd="$(git rev-parse --git-common-dir 2>/dev/null)" && [ -n "$_cd" ] || return 0
-  printf '%s/.talos/providers.json' "$(cd "$(dirname "$_cd")" 2>/dev/null && pwd)"
-}
-
-# _talos_run_mark_left [<key>]: `<seconds left> <key>` for the interrupted
-# connection, or the active default before routing. Never wait on a sibling. A
-# missing, unreadable or corrupt file reads as "nothing is down". `down_until` is
-# compared on the same wall clock _prov_down uses.
-_talos_run_mark_left() {
-  local _key="${1:-}" _path
-  _path="$(_talos_run_prov_file)"
-  [ -f "$_path" ] || return 0
-  [ -n "$_key" ] || _talos_provider_key _key "$(cfg_src profile)" "$(cfg agents.runner)"
-  python3 -I -c 'import datetime, json, math, sys
-try:
-    with open(sys.argv[1]) as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        sys.exit(0)
-except Exception:
-    sys.exit(0)
-now = datetime.datetime.now(datetime.timezone.utc)
-name = sys.argv[2]
-ent = data.get(name)
-if isinstance(ent, dict) and ent.get("reason") == "provider-quota":
-    try:
-        until = datetime.datetime.strptime(ent["down_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-    except (KeyError, TypeError, ValueError):
-        sys.exit(0)
-    if until > now:
-        print(math.ceil((until - now).total_seconds()), name)
-' "$_path" "${_key#bare:}" 2>/dev/null
-}
-
-# _talos_run_keep_lease <issue>: renew this run's lease, or take it again if it
-# lapsed. Another run's lease is left alone (the replay then finds it is not held).
-_talos_run_keep_lease() {
-  _talos_lease renew "$1" >/dev/null 2>&1 || _talos_lease acquire "$1" >/dev/null 2>&1 || :
-}
-
-# _talos_run_ticks <seconds> <issue or empty> [<key> <file>]: sleep in this process,
-# in ticks of TALOS_RETRY_SLEEP_SCALE seconds, until <seconds> have passed on the
-# clock (a suspended machine does not add to them). Every tick honours `run
-# --stop`; the lease of <issue> is renewed at half its TTL. With <runner> it also
-# ends when that runner's row is taken out of providers.json before it expires.
-_talos_run_ticks() {
-  local _s="$1" _n="$2" _r="${3:-}" _t=0 _t0=$SECONDS _last=$SECONDS _scale="${TALOS_RETRY_SLEEP_SCALE:-1}" _ivl="${TALOS_LEASE_RENEW_S:-}"
-  local _file="${4:-}" _seen="" _cur _row=""
-  [[ "$_scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _scale=1
-  case "$_ivl" in
-    '' | *[!0-9]*) _ivl="$(_talos_lease_ttl_s)"; _ivl=$((${_ivl:-1800} / 2)) ;;
-  esac
-  [ -z "$_n" ] || _talos_run_keep_lease "$_n"
-  if [ -n "$_file" ]; then
-    # Snapshot first so a removal between announcing and watching cannot be missed.
-    IFS= read -r -d '' _seen 2>/dev/null < "$_file" || :
-    _row="$(_talos_run_mark_left "$_r")"
-    [ -n "$_row" ] || return 0
-  fi
-  while [ "$_t" -lt "$_s" ] && [ $((SECONDS - _t0)) -le "$_s" ]; do
-    _talos_run_stop_check
-    if [ -n "$_n" ] && [ $((SECONDS - _last)) -ge "$_ivl" ]; then
-      _talos_run_keep_lease "$_n"
-      _last=$SECONDS
-    fi
-    # Read only when the file changed; once the row has expired it may go.
-    if [ -n "$_file" ] && [ $((SECONDS - _t0)) -lt "${_row%% *}" ]; then
-      _cur=""
-      IFS= read -r -d '' _cur 2>/dev/null < "$_file" || :
-      if [ "$_cur" != "$_seen" ]; then
-        [ -n "$(_talos_run_mark_left "$_r")" ] || break
-        _seen="$_cur"
-      fi
-    fi
-    [ "$_scale" = 0 ] || sleep "$_scale"
-    _t=$((_t + 1))
-  done
-  _talos_run_stop_check
-}
-
-# _talos_run_quota_sleep <seconds> <issue or empty> <key> [<note>]: the wait for
-# a usage limit: one stderr line that says who waits, until when and which file
-# ends it sooner, then the sleep. A limit on one model has no row in the file.
-_talos_run_quota_sleep() {
-  local _u _file=""
-  _u="$(python3 -I -c 'import datetime, sys
-print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1" 2>/dev/null)"
-  case "${4:-}" in
-    model=*) ;;
-    *) [ -z "$(_talos_run_mark_left "$3")" ] || _file="$(_talos_run_prov_file)" ;;
-  esac
-  echo "wait-retry sleep=$1 reason=provider-quota attempt=$((_RUN_QN > 1 ? _RUN_QN : 1)) runner=${3##*:} until=$_u${4:+ $4}${_file:+ file=$_file}" >&2
-  _talos_run_ticks "$1" "$2" "$3" "$_file"
-}
-
-# _talos_run_mark_wait <issue or empty>: sleep for as long as a runner is marked
-# out of quota.
-_talos_run_mark_wait() {
-  local _m
-  while _m="$(_talos_run_mark_left)"; [ -n "$_m" ]; do
-    _talos_run_blocks_note
-    _talos_run_quota_sleep "${_m%% *}" "$1" "${_m#* }"
-    _talos_collect_drop
-  done
-}
-
-# _talos_run_state_read <issue or empty> <cmd>...: a read that decides how the run
-# goes on. Status 2 ("could not be read") is not an answer: under --wait-retry the
-# read is made again after 30 s, doubling, or after a rate limit's reset, with
-# <issue>'s lease renewed. Five retries, then 2 stands. _RUN_READ_S adds up what
-# was slept here.
-_RUN_READ_S=0
-_talos_run_state_read() {
-  local _sn="$1" _rc _i=0 _w _TALOS_RL_MODE=""   # a rate limit is waited out here
-  shift
-  while :; do
-    _rc=0 _RC=0
-    "$@" || _rc=$?
-    [ "$_rc" -eq 2 ] && [ "$_i" -lt 5 ] && [ "${_RUN_ON_WAIT:-}" = retry ] || return "$_rc"
-    _w=$((30 << _i))
-    _i=$((_i + 1))
-    [ "$_RC" -ne 7 ] || _w="$(_talos_rl_retry_s "$_ERR")"
-    _RUN_READ_S=$((_RUN_READ_S + _w))
-    echo "wait-retry sleep=$_w reason=quota-resume-unread attempt=$_i" >&2
-    _talos_run_ticks "$_w" "$_sn"
-  done
-}
-
-# _talos_run_quota_unread <issue>: the state stayed unreadable. Nothing is lost:
-# the saved work and the kept round stay.
-_talos_run_quota_unread() {
-  _talos_emit stop "reason=quota-resume-unread issue=$1"
-  _talos_end 1
-}
-
-# _talos_run_quota_state <issue> <pr or empty>: what a replay depends on, read
-# now, in _QS_HEAD (the PR's head), _QS_ILABELS / _QS_PLABELS (the
-# pipeline:blocked / pipeline:needs-owner labels) and _QS_KEY (the spec). 1: the
-# issue or the PR is not open. 2: a provider read failed, so nothing is known.
-# The states of an issue that is no longer open (Azure DevOps: Done, Removed).
-_TALOS_GONE_STATES=" closed merged done removed "
-_talos_run_quota_state() {
-  local _n="$1" _pr="$2" _rc=0 _py='import json, sys
-try:
-    d = json.load(sys.stdin)
-    state = str(d["state"]).lower()
-    names = [l["name"] if isinstance(l, dict) else l for l in d["labels"]]
-except Exception:
-    sys.exit(2)
-if state in sys.argv[1].split():
-    sys.exit(1)
-print("\n".join(n for n in names if n in ("pipeline:blocked", "pipeline:needs-owner")))'
-  _QS_HEAD="" _QS_PLABELS=""
-  _talos_cap _vcs view-issue "$_n"
-  [ "$_RC" -eq 0 ] || return 2
-  _QS_ILABELS="$(python3 -I -c "$_py" "$_TALOS_GONE_STATES" <<< "$_OUT" 2>/dev/null)" || _rc=$?
-  [ "$_rc" -eq 0 ] || { [ "$_rc" -eq 1 ] && return 1; return 2; }
-  if [ -n "$_pr" ]; then
-    _talos_cap _vcs pr-state "$_pr" --labels
-    [ "$_RC" -eq 0 ] || return 2
-    case "${_OUT%%$'\n'*}" in open) ;; closed | merged) return 1 ;; *) return 2 ;; esac
-    _QS_PLABELS="$(grep -xE 'pipeline:(blocked|needs-owner)' <<<"$_OUT" || :)"
-    _talos_cap _vcs pr-head "$_pr"
-    [ "$_RC" -eq 0 ] && _QS_HEAD="${_OUT%%$'\n'*}" && [ -n "$_QS_HEAD" ] || return 2
-  fi
-  _talos_cap _vcs view-issue "$_n" --spec
-  [ "$_RC" -eq 0 ] && _QS_KEY="$(python3 -I "$SCRIPT_DIR/pipeline-next.py" spec-key <<< "$_OUT" 2>/dev/null)" || return 2
-}
-
-# _talos_run_collect: the in-flight read of the image after a wait; 2 on a rate
-# limit. Any other failure is the caller's, in _RC.
-_talos_run_collect() {
-  _talos_run_capture collect bash "$SCRIPT_DIR"/pipeline-status-file.sh collect
-  [ "$_RC" -ne 7 ] || return 2
-}
-
-# _talos_run_quota_new_pr: the PR the interrupted developer opened, in the
-# caller's _np (reads _n and _o0); 2 when the list cannot be read. The list is
-# read here, not in a subshell, so that a rate limit reaches the caller in _RC.
-_talos_run_quota_new_pr() {
-  _talos_cap _vcs find-pr "$_n" open
-  [ "$_RC" -eq 0 ] && _np="$(_run_new_pr "$_n" "$_o0" "$_OUT")" || return 2
-}
-
-# The resume record (argv: write|read, the record, the prior summary file, the
-# batch summary file, then for `write` the fields in KEYS order; `read` writes
-# the two summaries back to those files and prints the fields NUL-terminated).
-_TALOS_RESUME_PY='
-import json, sys
-KEYS = "role issue pr line shape batch_first batch_left fix_stage fix_head ci_sha red head issue_labels pr_labels spec_key".split()
-mode, path, prior, batch = sys.argv[1:5]
-def slurp(p):
-    return open(p, "rb").read().decode("utf-8", "surrogateescape") if p else ""
-def spill(p, text):
-    with open(p, "wb") as f:
-        f.write(text.encode("utf-8", "surrogateescape"))
-if mode == "write":
-    d = dict(zip(KEYS, sys.argv[5:]), prior=slurp(prior), batch_sum=slurp(batch))
-    with open(path, "w") as f:
-        json.dump(d, f)
-else:
-    with open(path) as f:
-        d = json.load(f)
-    spill(prior, d["prior"])
-    spill(batch, d["batch_sum"])
-    sys.stdout.write("".join(d[k] + "\0" for k in KEYS))
-'
-
-# _talos_run_quota_stage <retry_after_s> <shape as dispatched>: the dispatch just
-# run hit the usage limit. Never returns: the run ends on the provider-quota wait,
-# or under --wait-retry sleeps it out and execs. Reads _talos_run_dispatch's
-# locals (_a _role _n _pr _shape _prior _f _cwd _qawt _o0 _o0ok) and the loop's
-# _iter, _max and _issue.
-_talos_run_quota_stage() {
-  local _s="$1" _k=1 _rc=0 _np="" _unsaved="" _batch="" _left="" _sumf="" _q _r _m _file="" _to
-  rm -f "${_f:?}"
-  _RUN_BACK="" _RUN_READ_S=0 _RUN_UNSUPPORTED=""
-  case "$_role" in developer | docs) _talos_run_save "$_n" "$_role" "${_cwd:-.}" || _unsaved=1 ;; esac
-  [ "$_role" != qa ] || _talos_run_verify_teardown "$_n" "$_qawt"
-  # A first-round developer whose PR is open did the work (as in the #1189
-  # rate-limit branch): it is recorded and not replayed.
-  if [ "$_role" = developer ] && [ -z "$_pr" ]; then
-    _talos_run_state_read "$_n" _talos_run_quota_new_pr || _rc=$?
-    if [ "$_rc" -eq 0 ] && [ -n "$_np" ] && [ "$_o0ok" -eq 1 ]; then
-      # A stage the limit ended may have no final message: the summary is ours.
-      printf 'PR #%s is open; the provider usage limit ended the stage before its report.\n' "$_np" \
-        | _talos_scratch "$_CFG_CACHE_DIR/quota-opened" || _talos_stop scratch-unavailable
-      _talos_run_record_pr_opened "$_np" "$_n" "$_CFG_CACHE_DIR/quota-opened"
-      _talos_run_red_check "$_np" "$_n" later
-    elif [ "$_rc" -ne 0 ] || [ -n "$_np" ]; then
-      # A PR may be open that the list from before the stage did not show.
-      _talos_warn rate-wait-pr-unproven "issue=$_n"
-    fi
-  fi
-  [ -z "$_unsaved" ] || _talos_run_unsaved "$_n" "${_cwd:-.}"
-  # Work the save does not cover stays where it is: no wait, no replay over it.
-  if [ "${_RUN_ON_WAIT:-}" != retry ] || [ -n "$_RUN_UNSUPPORTED" ]; then
-    _talos_emit stop "action=wait reason=provider-quota retry_after_s=$_s"
-    _talos_flush
-    exit 0
-  fi
-  [ "$_rc" -eq 0 ] || _talos_run_quota_unread "$_n"
-  # What pipeline-agent.sh read in the message. An unread reset backs off.
-  _q="$(sed -n 's/^pipeline-agent: note reason=quota-limit //p' "$_CFG_CACHE_DIR/agent.err" | tail -n 1)"
-  _r="$(sed -n 's/^runner=\([A-Za-z0-9._-]*\).*/\1/p' <<<"$_q")"
-  _m="$(sed -n 's/.* \(model=[a-z]*\).*/\1/p' <<<"$_q")"
-  case "$_q" in
-    *" reset=unread")
-      _m="${_m:+$_m }reset=unread"
-      _RUN_QN=$((_RUN_QN + 1))
-      _s=900
-      while [ "$_k" -lt "$_RUN_QN" ] && [ "$_s" -lt 21600 ]; do _s=$((_s * 2)); _k=$((_k + 1)); done
-      [ "$_s" -le 21600 ] || _s=21600 ;;
-    *) _RUN_QN=0 ;;
-  esac
-  TALOS_RUN_QN="$$:$_RUN_QN"; export TALOS_RUN_QN
-  # The record, for a developer stage or a review batch whose PR and issue are open.
-  if [ "${_RUN_BATCH:-0}" -eq 1 ]; then
-    case "$_role" in
-      reviewer | security | adversarial) _batch="$_RUN_BATCH_FIRST" _left="$_RUN_BATCH_LEFT" _sumf="$_RUN_BATCH_SUM" ;;
-    esac
-  fi
-  # A block in the record is a batch's own finding; a developer stage starts with
-  # none, so one that is there now is a person's.
-  if [ -z "$_np" ] && { [ "$_role" = developer ] || [ -n "$_batch" ]; }; then
-    _talos_run_state_read "$_n" _talos_run_quota_state "$_n" "$_pr" || _rc=$?
-    [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
-    if [ "$_rc" -eq 0 ]; then
-      _file="$_CFG_CACHE_DIR/resume.json"
-      python3 -I -c "$_TALOS_RESUME_PY" write "$_file" "$_prior" "$_sumf" \
-        "$_role" "$_n" "$_pr" "$_a" "$2" "$_batch" "$_left" "$_RUN_FIX_STAGE" "$_RUN_FIX_HEAD" \
-        "${_RUN_CI_SHA:-}" "${_RUN_RED:-}" "$_QS_HEAD" "${_batch:+$_QS_ILABELS}" "${_batch:+$_QS_PLABELS}" "$_QS_KEY" \
-        || { _file=""; _talos_warn resume-unwritten "issue=$_n"; }
-    fi
-  fi
-  # `done` freed the lease of a recorded PR: another lane may take it on.
-  if [ -n "$_np" ] && [ "$_o0ok" -eq 1 ]; then _k=""; else _k="$_n"; fi
-  # <retry_after_s> counts from the end of the stage, so what the reads above
-  # slept is part of it.
-  _s=$((_s - _RUN_READ_S)); [ "$_s" -ge 1 ] || _s=1
-  local _profile="" _quota_key
-  if [[ "$_q" =~ " profile="([A-Za-z0-9_-]+) ]]; then _profile="${BASH_REMATCH[1]}"; fi
-  _talos_provider_key _quota_key "$_profile" "${_r:-unknown}"
-  _talos_run_quota_sleep "$_s" "$_k" "$_quota_key" "$_m"
-  # Scratch goes with the exec, so the record crosses it in the state directory.
-  if [ -n "$_file" ]; then
-    _to="$(_talos_state_dir)/resume-$$.json"
-    mv -f "$_file" "$_to" && _TALOS_KEEP_LEASE=1 || { _to=""; _talos_warn resume-unwritten "issue=$_n"; }
-  fi
-  TALOS_RUN_RESUME="$$:$_n:${_to:-}"; export TALOS_RUN_RESUME
-  # Only a replay or a finished developer keeps the pass it used.
-  [ -n "$_k" ] && [ -z "${_to:-}" ] && _iter=$((_iter - 1))
-  _talos_run_continue "$_max" "$_iter" "$_issue"
-}
-
-# _talos_run_resume <issue> <record>: the image after a wait. A record whose
-# state still holds is replayed, outside the pass count; for any other the lease
-# goes and the run takes ordinary passes: what was unfinished is under its ref.
-_talos_run_resume() {
-  local _n="$1" _rc=1 _v _f=() _prior="$_CFG_CACHE_DIR/resume.prior" _sum="$_CFG_CACHE_DIR/review-fail.summary"
-  while IFS= read -r -d '' _v; do _f+=("$_v"); done \
-    < <(python3 -I -c "$_TALOS_RESUME_PY" read "$2" "$_prior" "$_sum" 2>/dev/null)
-  if [ "${#_f[@]}" -eq 15 ]; then
-    _rc=0
-    _talos_run_state_read "$_n" _talos_run_resume_holds || _rc=$?
-    [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
-  fi
-  if [ "$_rc" -eq 0 ]; then
-    _talos_run_replay
-    return 0
-  fi
-  # Another run's lease is left to that run.
-  ! _talos_lease_mine "$_n" || _talos_lease_release "$_n"
-  _iter=$((_iter - 1))         # the pass that was interrupted is not counted
-}
-
-# _talos_lease_mine <issue>: this process holds <issue>'s lease. 2: the ledger
-# cannot be read.
-_talos_lease_mine() {
-  _talos_lease_scan "$(_talos_lease_file)" "$1" "$(_talos_now)" || return 2
-  [ "$(_talos_lease_line_pid "$_LS_BEST")" = "$$" ]
-}
-
-# _talos_run_resume_holds: nothing the record (_f, in KEYS order) was made from
-# has changed, and this run still holds the lease. 2: not all of it can be read.
-_talos_run_resume_holds() {
-  local _l
-  _talos_run_quota_state "$_n" "${_f[2]}" || return $?
-  [ "$_QS_HEAD" = "${_f[11]}" ] && [ "$_QS_KEY" = "${_f[14]}" ] || return 1
-  for _l in $_QS_ILABELS; do grep -qx "$_l" <<< "${_f[12]}" || return 1; done
-  for _l in $_QS_PLABELS; do grep -qx "$_l" <<< "${_f[13]}" || return 1; done
-  _talos_lease_mine "$_n"
-}
-
-# _talos_run_replay: the recorded dispatch (_f) again, then what its caller would
-# have done with it. A fix round skips the gate, whose attempt is recorded; a
-# review batch goes on at the role the limit interrupted.
-_talos_run_replay() {
-  local _pr="${_f[2]}" _line="${_f[3]}" _shape="${_f[4]}" _batch="${_f[5]}" _left="${_f[6]}"
-  local _RUN_CI_SHA="${_f[9]}" _RUN_RED="${_f[10]}"
-  _RUN_FIX_STAGE="${_f[7]}" _RUN_FIX_HEAD="${_f[8]}"
-  [ -s "$_prior" ] || _prior=""
-  if [ -n "$_batch" ]; then
-    # The limit may have come after the role posted its approval.
-    if [ -n "$_left" ] && _talos_run_approval_fresh "${_left%% *}" "$_pr"; then
-      case "$_left" in *' '*) _left="${_left#* }" ;; *) _left="" ;; esac
-    fi
-    # No role left: the round starts at its gate (#1673 asks for reviews there).
-    # The lease is held either way. $_left is role names, one word each.
-    if [ -z "$_left" ]; then _talos_run_review_round "$_pr" "$_n" "$_batch" "$_sum" 0
-    else _talos_run_batch "$_pr" "$_n" "$_batch" "$_sum" 1 $_left; fi
-  elif [ "$_shape" != fix-round ]; then
-    _talos_run_dispatch "$_line" "$_shape" "$_prior"
-  elif [ "$_RUN_FIX_STAGE" = qa ]; then
-    printf '%s\n' "$_RUN_FIX_HEAD" | _talos_scratch "$_CFG_CACHE_DIR/qa-fail-head.$_pr" || _talos_stop scratch-unavailable
-    _talos_run_dispatch "$_line" fix-round "$_prior"
-    _talos_run_ci_still_red "$_pr" "$_n" "$_RUN_FIX_HEAD"
-  else
-    _talos_run_dispatch "$_line" fix-round "$_prior"
-    _talos_run_fix_unchanged "$_pr" "$_n" "$_RUN_FIX_HEAD"
-  fi
 }
 
 # _talos_proc_cwd <pid>: the process's working directory, or nothing.
@@ -10703,7 +10011,7 @@ _talos_run_stop_now() {
   if [ "${_pgid:-}" = "$_pid" ]; then kill -KILL -- "-$_pgid" 2>/dev/null
   else kill -KILL "$_pid" 2>/dev/null; fi
   # What the killed run's exit hook may not have done: its leases, its records, the event.
-  _talos_prepare run pipeline-config.sh pipeline-cfg-cache.sh pipeline-lock.sh pipeline-hooks.sh >/dev/null 2>&1 || :
+  . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
   ( TALOS_RUN_PID="$_pid"; _talos_lease_release_run_all ) >/dev/null 2>&1 || :
   _talos_run_record_drop "$_f" "$_pid"
   TALOS_RUN_PID="$_pid" _talos_lane clear
@@ -10770,6 +10078,8 @@ _talos_run_continue() {
   TALOS_RUN_SINCE="$$:$_RUN_SINCE"; export TALOS_RUN_SINCE
   [ -z "${_TALOS_LANE_DIR:-}" ] || { TALOS_RUN_LANE_DIR="$$:$_TALOS_LANE_DIR"; export TALOS_RUN_LANE_DIR; }
   [ "${_RUN_ON_WAIT:-}" != retry ] || { TALOS_RUN_ON_WAIT="$$:retry"; export TALOS_RUN_ON_WAIT; }
+  [ -z "$_RUN_TOLD" ] || { TALOS_RUN_TOLD="$$:$_RUN_TOLD"; export TALOS_RUN_TOLD; }
+  [ -z "$_RUN_MISS" ] || { TALOS_RUN_MISS="$$:$_RUN_MISS"; export TALOS_RUN_MISS; }
   exec bash "$SCRIPT_DIR/talos.sh" run --max-iterations "$1" ${3:+--issue "$3"}
 }
 
@@ -10778,7 +10088,7 @@ _talos_run_continue() {
 _talos_run_docs_pushed() {
   local _b _rc=0
   _b="$(git -C "$1" symbolic-ref -q --short HEAD 2>/dev/null)" || return 1
-  (cd "$1" && bash "$SCRIPT_DIR/pipeline-worktree.sh" docs-pushed "$_b" < /dev/null) 2>"$_CFG_CACHE_DIR/err" || _rc=$?
+  (cd "$1" && TALOS_RUN_STAGE="$(pwd -P)" bash "$SCRIPT_DIR/pipeline-worktree.sh" docs-pushed "$_b" < /dev/null) 2>"$_CFG_CACHE_DIR/err" || _rc=$?
   _talos_relay docs-pushed "$(cat "$_CFG_CACHE_DIR/err" 2>/dev/null)"
   return "$_rc"
 }
@@ -10820,17 +10130,16 @@ sys.stdout.buffer.write(b"warn\0reason=checkout-dirty files=%d first=%s\0" % (le
 # never changes what the run reads. Unless the operator set PIPELINE_CONFIG:
 # with an `origin` remote, base B (_talos_base_branch, from the checkout's
 # layer) is checked with ls-remote, fetched to origin/B, and origin/B's copy is
-# written to the run's scratch; PIPELINE_CONFIG and TALOS_RUN_BASE_CONFIG both
-# name it (every stage inherits them; the #754 guard then holds that copy and
-# the personal layer, _guard_collect) and the run's cfg cache is primed again.
+# read by immutable blob ID. No copy of commands or credentials in scratch;
+# every child and exec uses the original object, never a moving remote ref.
 # An origin that cannot be read is status 2 (the caller stops
-# config-base-unfetchable, or asks again after a usage-limit wait); no such branch,
+# config-base-unfetchable); no such branch,
 # or no regular talos.pipeline.json on it, is one stderr note
 # (config-base-absent) and the checkout's layer as before; a copy whose
 # base_branch resolves to another branch stops (config-base-mismatch). No
 # origin remote: the checkout's layer, no note.
 _talos_run_base_config() {
-  local _b _rc _d _ent _b2
+  local _b _rc _ent
   [ -z "${PIPELINE_CONFIG:-}" ] || return 0
   git remote get-url origin >/dev/null 2>&1 || return 0
   _b="$(_talos_base_branch)"
@@ -10847,25 +10156,14 @@ _talos_run_base_config() {
   # A regular file only: a link or a directory there is no config. --full-tree:
   # the path is from the tree's root even when the run starts in a subfolder
   # (#1110); an ls-tree failure is no answer, so it stops, unlike an empty one.
-  _ent="$(git ls-tree --full-tree "refs/remotes/origin/$_b" -- talos.pipeline.json 2>/dev/null)" \
+  _ent="$(GIT_NO_REPLACE_OBJECTS=1 git ls-tree --full-tree "refs/remotes/origin/$_b" -- talos.pipeline.json 2>/dev/null)" \
     || return 2
   case "$_ent" in
     "100644 blob "* | "100755 blob "*) ;;
     *) _talos_run_base_absent "$_b"; return 0 ;;
   esac
-  _d="$_CFG_CACHE_DIR/base-config"
-  { mkdir -p "$_d" && git cat-file blob "refs/remotes/origin/$_b:talos.pipeline.json" > "$_d/talos.pipeline.json"; } 2>/dev/null \
-    || _talos_stop scratch-unavailable
-  PIPELINE_CONFIG="$_d/talos.pipeline.json"; TALOS_RUN_BASE_CONFIG="$PIPELINE_CONFIG"
-  export PIPELINE_CONFIG TALOS_RUN_BASE_CONFIG
-  rm -f "$_CFG_CACHE_DONE" "$_CFG_CACHE_IDX"
-  if "$SCRIPT_DIR/pipeline-config.sh" --dump > "$_CFG_CACHE_FILE"; then
-    : > "$_CFG_CACHE_DONE"
-  else
-    _talos_stop config-unreadable
-  fi
-  _b2="$(_talos_base_branch)"
-  [ "$_b2" = "$_b" ] || _talos_stop "config-base-mismatch base=$_b copy_base=$_b2"
+  _ent="${_ent#* blob }"
+  export TALOS_RUN_BASE_BLOB="${_ent%%$'\t'*}"
 }
 
 # _talos_run_base_absent <B>: the one stderr note of a reachable origin whose
@@ -10883,14 +10181,17 @@ _talos_run_base_absent() {
 # (#519), and an untargeted merge is followed by the next pass (#601).
 _talos_run_loop() {
   . "$SCRIPT_DIR/pipeline-lanes.sh" || _talos_stop scripts-missing
+  . "$SCRIPT_DIR/pipeline-replay.sh" || _talos_stop scripts-missing
   local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue
   local _fresh=1 _stopf _pm _pm_out _co _w _head _pq_s _resume="" _resume_n=""
   # run --stop (#601): only the request, no pass. run --stop --now (#1134, from
   # #1139): this checkout's run, ended at once (_talos_run_stop_now).
   if [ "${1:-}" = "--stop" ]; then
     # vcs.token_command (#1590): a stopped run leaves no cached token behind.
-    declare -F cfg >/dev/null || . "$SCRIPT_DIR/pipeline-cfg-cache.sh"
-    . "$SCRIPT_DIR/pipeline-token.sh" && _talos_token_forget
+    # Neither an invalid profile nor an unreadable pin can veto a stop.
+    unset TALOS_RUN_POLICY TALOS_RUN_SEAL TALOS_RUN_BASE_BLOB TALOS_RUN_PROJECT TALOS_RUN_STAGE TALOS_RUN_PID TALOS_RUN_STARTED
+    unset TALOS_RUN_MODELS TALOS_RUN_DRAFT TALOS_RUN_QUEUE_CI TALOS_RUN_QUEUE_CI_NOTE
+    bash -c 'SCRIPT_DIR=$1; . "$1/pipeline-cfg-cache.sh"; . "$1/pipeline-token.sh" && _talos_token_forget' _ "$SCRIPT_DIR" || :
     case "$#:${2:-}" in
       1:) ;;
       2:--now) _talos_run_stop_now; return $? ;;
@@ -10937,6 +10238,10 @@ _talos_run_loop() {
   case "${TALOS_RUN_WR_N:-}" in
     "$$:"*) _r="${TALOS_RUN_WR_N#*:}"; if _talos_isnum "$_r" && [ "${#_r}" -le 9 ]; then _RUN_WR_N="$_r"; fi ;;
   esac
+  # #1689: the notices already sent and the count of a missing check cross it too.
+  case "${TALOS_RUN_TOLD:-}" in "$$:"*) _RUN_TOLD="${TALOS_RUN_TOLD#*:}" ;; esac
+  case "${TALOS_RUN_MISS:-}" in "$$:"[1-4]:*) _RUN_MISS="${TALOS_RUN_MISS#*:}" ;; esac
+  unset TALOS_RUN_TOLD TALOS_RUN_MISS
   # #1491: the PRs whose QA already ended ci-pending in this run; marked again
   # below, once this image has its scratch directory.
   local _cip_prs=""
@@ -10996,25 +10301,13 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   _stopf="$(_talos_run_stop_file 2>/dev/null)" || _stopf=""
   # #1737: a queued verification obeys the same stop request.
   export TALOS_ADMISSION_STOP="$_RUN_SINCE $_stopf"
-  # #1219: an inherited PIPELINE_CONFIG equal to an inherited TALOS_RUN_BASE_CONFIG
-  # is this run's own base copy from before the exec after a merge (its scratch
-  # is gone), not an operator pointer: the base is read again below.
-  if [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; then
-    unset PIPELINE_CONFIG
-  fi
-  unset TALOS_RUN_BASE_CONFIG
+  . "$SCRIPT_DIR/pipeline-run-policy.sh" || _talos_stop scripts-missing
+  _run_policy_enter
   _talos_prepare run pipeline-config.sh pipeline-cfg-cache.sh pipeline-status-file.sh \
                      pipeline-contract.sh pipeline-next.py pipeline-draft-check.sh \
                      pipeline-vcs.sh pipeline-budget.sh pipeline-lock.sh pipeline-agent.sh \
                      pipeline-notify.sh pipeline-hooks.sh pipeline-events.sh
   _TALOS_RL_MODE=run
-  # #1681: an image that goes on after an exec may hold a lease: its end hook is
-  # in place at once, and the resume record is where every exit removes it.
-  if [ "$_fresh" -eq 0 ]; then
-    _RUN_BLOCKS=""
-    _TALOS_EXIT_HOOKS=("_talos_run_end_hook" ${_TALOS_EXIT_HOOKS[@]+"${_TALOS_EXIT_HOOKS[@]}"})
-  fi
-  [ -z "$_resume" ] || mv -f "$_resume" "$_CFG_CACHE_DIR/resume.json" 2>/dev/null || :
   for _r in $_cip_prs; do
     ! _talos_isnum "$_r" || : > "$_CFG_CACHE_DIR/qa-ci-pending.$_r" || _talos_stop scratch-unavailable
   done
@@ -11024,11 +10317,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     trap 'exit 130' INT
     [ -z "$_sig" ] || exit "$_sig"
   fi
-  if [ -z "$_resume_n" ]; then
-    _talos_run_base_config || _talos_stop "config-base-unfetchable base=$(_talos_base_branch)"
-  else
-    _talos_run_state_read "${_resume:+$_resume_n}" _talos_run_base_config || _talos_run_quota_unread "$_resume_n"
-  fi
+  _run_policy_start
   case "$(cfg vcs.source):$(cfg vcs.tracker):$(cfg vcs.review):$(cfg vcs.ci)" in
     git::: | :::) ;;
     *) _vcs capabilities >/dev/null || _talos_stop config-invalid ;;
@@ -11053,7 +10342,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   _talos_run_take_checkout
   [ "$_fresh" -eq 0 ] || _talos_run_rescue
   [ "$_fresh" -eq 0 ] || _talos_run_dirty
-  TALOS_RUN_PID="$$"; export TALOS_RUN_PID
   # The claim identity (#560), resolved once for the whole run: every `next`,
   # collect and claim below inherits it through TALOS_CLAIM_STATE. A refused
   # lookup under `self` stops here (#1592); a failed one waits (#1605).
@@ -11065,14 +10353,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # listing and base-protection answer, for the collect cache's window. A verb
   # run outside a run exports nothing and reads live, as before.
   TALOS_REPO_CACHE=1; export TALOS_REPO_CACHE
-  # The project map (#614): refreshed at each stage end and once at the end.
-  [ -n "${TALOS_RUN_STARTED:-}" ] || TALOS_RUN_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  export TALOS_RUN_STARTED
-  # One id per run (#740): every pipeline-status.sh move of the run, and of a run
-  # continued by exec after a merge, shares the per-run board caches. A caller's
-  # own id wins; the timestamp loses its `:` so the id is safe in a file name.
-  PIPELINE_RUN_ID="${PIPELINE_RUN_ID:-${TALOS_RUN_PID}-${TALOS_RUN_STARTED//[^0-9A-Za-z]/}}"
-  export PIPELINE_RUN_ID
   # First of the exit hooks: it reads the end line from the scratch dir, which
   # an earlier-registered hook removes, releases the run's own leases (every
   # exit path), and then renders the map.
@@ -11084,7 +10364,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   if _landing_init "$(_talos_base_branch)" && { [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ]; }; then
     . "$SCRIPT_DIR/pipeline-lock.sh"
     _lock_acquire "$_LAND_LOCK" 0 || _talos_stop "merge-failed recovery=busy"
-    _landing_recover "$_issue" || _talos_stop "merge-failed recovery=unverified"
+    _landing_recover "$_issue" || { _talos_emit stop "reason=merge-failed recovery=unverified"; _talos_end 1; }
     _lock_release "$_LAND_LOCK"
     if [ -n "$_LAND_RECOVERED" ]; then
       _talos_emit stop "merged pr=$_LAND_RECOVERED"
@@ -11092,30 +10372,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     fi
   fi
 
-  # PR_DRAFT, once: every prompt under it takes --draft, and the developer
-  # prompt's Required checks line already says none.
-  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" resolve 2>/dev/null)"
-  [ "$_r" = "true" ] && _RUN_DRAFT=1 || _RUN_DRAFT=0
-  # The QA pre-CI gate (#535), once, from its one resolver.
-  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ready-gate 2>/dev/null)"
-  [ "$_r" = "qa-local" ] && _RUN_GATE=1 || _RUN_GATE=0
-  # merge.queue_ci candidate (#1081), once: QA runs on the draft like the pre-CI
-  # gate (_RUN_QCI); once every approval is current the PR is marked ready and its
-  # own checks gate the enqueue (#1465).
-  # #1235: the effective value is resolved once per run and handed to every
-  # child (next, collect, gate, pipeline-vcs.sh) as TALOS_RUN_QUEUE_CI, so a
-  # later base-protection read that fails cannot route the same PR as `pr`. An
-  # inherited value is dropped first: the resolver reads the base afresh here,
-  # and a value never outlives the run's process tree. The protected note keeps
-  # its base for the gate (TALOS_RUN_QUEUE_CI_NOTE).
-  unset TALOS_RUN_QUEUE_CI TALOS_RUN_QUEUE_CI_NOTE
-  _r="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" queue-ci 2>"$_CFG_CACHE_DIR/run-queue-ci.err")"
-  [ "$_r" = "candidate" ] && _RUN_QCI=1 || _RUN_QCI=0
-  [ "$_RUN_QCI" -eq 1 ] && TALOS_RUN_QUEUE_CI=candidate || TALOS_RUN_QUEUE_CI=pr
-  _r="$(sed -n 's/^note reason=queue-ci-protected base=\([A-Za-z0-9._\/-]*\)$/\1/p' "$_CFG_CACHE_DIR/run-queue-ci.err" 2>/dev/null | head -n 1)"
-  [ -z "$_r" ] || { TALOS_RUN_QUEUE_CI_NOTE="$_r"; export TALOS_RUN_QUEUE_CI_NOTE; }
-  export TALOS_RUN_QUEUE_CI
-  [ "$_RUN_QCI" -eq 0 ] || _RUN_GATE=1
 
   # #1207: every Claude pool is out of quota: a run started inside the retry
   # window ends on the provider-quota wait before it dispatches -- no `next`,
@@ -11157,7 +10413,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
   # (`warn reason=inflight-unreadable`), never silently inert. Untargeted
   # runs only: a targeted run never uses this list. Nor does a run that has no
   # pass left (the image after a merge on the last pass, #601).
-  _inflight_list=""
+  _inflight_list="" _state_json=""
   if [ -z "$_issue" ] && [ "$_iter" -lt "$_max" ]; then
     if ! _state_json="$(_talos_collect_get)"; then
       # A rate-limited collect (exit 7, #1009) ends the run on the wait, in
@@ -11189,7 +10445,14 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
       _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "$_issue" 2>"$_CFG_CACHE_DIR/next.err")"
     else
       _act="$(bash "$SCRIPT_DIR"/talos.sh next 2>"$_CFG_CACHE_DIR/next.err")"
+      # The startup collection is only for the in-flight walk. Use the
+      # result next just collected, not that first image of the queue.
+      if [ -n "$_RUN_TOLD" ] || [[ "$_act" = "action=wait reason="* ]]; then
+        _state_json="$(_talos_collect_get)" || _state_json=""
+        _talos_run_tell "$_state_json" "$_act"
+      fi
     fi
+    _talos_run_miss_seen "$_act"
     case "$_act" in
       "action=dispatch stage="*" issue="*) : ;;
       "action=merge pr="*" issue="*) : ;;
@@ -11216,6 +10479,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         # `gate merge` branch, there is no second (swallowing) one (#519
         # review, finding 4). An empty or drained list ends the run on the
         # last wait, clean; the ready queue is never re-walked.
+        _RUN_WALK="$_act"   # the walk's own answer names every issue that waits (#1689)
         while [ -n "$_inflight_list" ]; do
           _next_issue="${_inflight_list%% *}"
           _inflight_list="${_inflight_list#* }"
@@ -11256,11 +10520,19 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                 _talos_run_draft_complete "$_pr" "$_n"
                 continue ;;
               "action=wait reason=blocked"*)
+                # A wait did not acquire a lease. A closed issue must not
+                # have its block lifted, even when a saved finding exists.
+                [ -z "$_issue" ] || _talos_run_issue_gone "$_issue" "" waiting
                 # A PR the last run left blocked by a review finding (#639): a
                 # run on its issue takes it to the fix round.
                 if [ -n "$_issue" ] && _talos_run_blocked_pr "$_issue"; then _RUN_WR_N=0; _RUN_BLOCKS=""; continue; fi ;;
             esac
-            if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue; fi
+            _talos_run_target_end "$_act"
+            if [ "${_RUN_ON_WAIT:-}" = retry ]; then
+              _talos_run_ci_line "$_act"
+              [ -n "$_issue" ] || _talos_run_tell "$_state_json" "$_RUN_WALK" tell
+              _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue
+            fi
             _talos_emit stop "$_act"
             _talos_end ;;
         esac ;;
@@ -11279,6 +10551,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     # A fix round the rate limit ended goes before the stage `next` names for
     # its unchanged head (#1189). A developer answer is the owner's newer reply.
     case "$_RUN_ACT" in
+      "dispatch stage=developer reason=spec-changed "*) ! _talos_run_fix_resume "$_RUN_ACT" 0 || continue ;;
       "dispatch stage=developer "*) : ;;
       "dispatch stage="*) ! _talos_run_fix_resume "$_RUN_ACT" 0 || continue ;;
     esac
@@ -11317,6 +10590,10 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
             { IFS= read -r -d '' _land_prl && IFS= read -r -d '' _land_isl; } < "$_CFG_CACHE_DIR/landing-labels" \
               || _talos_stop "merge-failed recovery=labels-unreadable"
             . "$SCRIPT_DIR/pipeline-lock.sh"
+            _landing_batch "$_n" || {
+              _talos_warn batch-members-unreadable "issue=$_n"
+              _talos_emit stop "reason=merge-failed recovery=unverified"; _talos_end 1
+            }
             [ -n "$_LAND_LOCK" ] && _lock_acquire "$_LAND_LOCK" 0 && _landing_begin "$_pr" "$_n" "$_head" - "$_RUN_CI" \
               || _talos_stop "merge-failed recovery=busy"
             _mrc=0
@@ -11341,7 +10618,8 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
               # or no line at all) ends the run here.
               _pm=(post-merge "$_pr" "$_n")
               [ -z "$_RUN_CI" ] || _pm+=(--ci-runs "$_RUN_CI")
-              _pm_out="$(TALOS_LANDING_RECOVERY=1 bash "$SCRIPT_DIR"/talos.sh "${_pm[@]}" 2>"$_CFG_CACHE_DIR/err")"
+              _pm_out="$(TALOS_LANDING_LOCK="$_LOCK_ACQUIRED_TOKEN" TALOS_LANDING_KEY="$_LAND_KEY" \
+                bash "$SCRIPT_DIR"/talos.sh "${_pm[@]}" 2>"$_CFG_CACHE_DIR/err")"
               _rc=$?
               grep '^saved_work=' <<<"$_pm_out" >&2 || :
               _co=failed
@@ -11350,7 +10628,6 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
               done
               { [ "$_rc" -eq 0 ] && [ "$_co" != failed ]; } || _talos_relay post-merge "$(cat "$_CFG_CACHE_DIR/err")"
               if ! _landing_finish "$_rc" "$_pm_out"; then
-                _talos_run_warns "$_pm_out"
                 if [ "$_rc" -eq 0 ] && [ "$_co" = failed ]; then
                   _talos_emit stop "merged pr=$_pr reason=checkout-return-failed"
                 else
@@ -11378,6 +10655,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
             # one batch-runner pass first, and its answer is the stop line.
             if [ "${_r%%$'\n'*}" = "verdict=wait" ] && grep -qx 'reason=queued' <<<"$_r"; then
               _r="$(TALOS_STOP_SINCE="$_RUN_SINCE" bash "$SCRIPT_DIR"/talos.sh queue run < /dev/null)"
+              _talos_run_warns "$_r" all
               # #1134: the pass stopped at a `run --stop` request inside its candidate
               # wait; the run ends on it as at the top of a pass.
               if grep -qx 'reason=stop-requested' <<<"$_r"; then
@@ -11452,7 +10730,7 @@ _talos_run_warns() {
   local _l
   while IFS= read -r _l; do
     case "$_l" in
-      "warn reason=board-failed"*) [ -z "$_RUN_BOARD_WARNED" ] || continue; _RUN_BOARD_WARNED=1 ;;
+      "warn reason=board-failed"*) [ "${2:-}" = all ] || [ -z "$_RUN_BOARD_WARNED" ] || continue; _RUN_BOARD_WARNED=1 ;;
       "warn reason="*) : ;;
       *) continue ;;
     esac
@@ -11493,7 +10771,7 @@ print(s.lower() if isinstance(s, str) else "")' <<<"$_OUT" 2>/dev/null)"
     fi
   fi
   [ "$_gone" -eq 1 ] || return 0
-  _talos_lease_release "$_n"
+  [ "${3:-}" = waiting ] || _talos_lease_release "$_n"
   _talos_emit stop "reason=issue-closed issue=$_n"
   _talos_end
 }
@@ -11675,10 +10953,12 @@ _talos_run_unreported_pr() {
 # second-dispatch flag: 1 when this call already re-dispatched an environment
 # block once, so the retry is at most one per stage.
 _talos_run_dispatch() {
+  _run_policy_check
   # One identity per invocation, including nested retries. Function scope
   # restores the outer receipt when a fix round or retry returns.
   local -x TALOS_DISPATCH_ID="${_RUN_SINCE}-$$-${_iter:-0}-$RANDOM-$RANDOM"
   local -x TALOS_RESULT_CONTEXT="" TALOS_RESULT_DIGEST="" TALOS_RESULT_EFFECT=""
+  _RUN_MISS=""   # a stage runs: no wait in a row on a missing check (#1689)
   local _nonconverging=0
   local _a="$1" _shape="${2:-}" _prior="${3:-}" _env_retry="${4:-0}" _f _role _pr _n _v _w _np _dargs _next _rc _line _dout _cip=0 _pq _kept
   _role="$(sed -n 's/.*stage=\([a-z-]*\).*/\1/p' <<<"$_a")"
@@ -11754,7 +11034,15 @@ _talos_run_dispatch() {
   [ "$_role" != planner ] || _pargs+=(--title-file "$_CFG_CACHE_DIR/plan-epic.title" --body-file "$_CFG_CACHE_DIR/plan-epic.body")
   [ -z "$_pr" ] || _pargs+=(--pr "$_pr")
   [ -z "$_shape" ] || _pargs+=(--shape "$_shape")
-  [ -z "$_prior" ] || _pargs+=(--prior-file "$_prior")
+  local _bound_key="" _bound_head=""
+  case "$_a" in
+    "dispatch stage=developer reason=spec-changed "*)
+      _bound_head="$_RUN_FIX_HEAD"
+      _bound_key="${_RUN_FIX_STAGE##* }"
+      _talos_spec_brief "$_prior" "$_n" "$_pr" "$_bound_head" "$_bound_key"
+      _pargs+=(--prior-file "$_CFG_CACHE_DIR/spec-brief") ;;
+    *) [ -z "$_prior" ] || _pargs+=(--prior-file "$_prior") ;;
+  esac
   [ -z "$_dpf" ] || _pargs+=(--docs-paths-file "$_dpf")
   [ -z "$_drf" ] || _pargs+=(--restamp-file "$_drf")
   # #596: the three stages that read the PR's change get it in a first-shape
@@ -11768,7 +11056,7 @@ _talos_run_dispatch() {
   fi
   # #1183: a stage that judges the PR takes its profile from the base, never from
   # the checkout. Pin before that step: it also runs a clamped QA's `qa-run`.
-  local -x TALOS_DISPATCH_SHA=""
+  local -x TALOS_DISPATCH_SHA="" TALOS_DISPATCH_EPOCH=""
   case "$_role:$_shape:${TALOS_STAGE_RESULTS:-}" in
     docs:restamp:1)
       # docs-gate built a local delta before profile pinning. A later head
@@ -11780,6 +11068,7 @@ _talos_run_dispatch() {
     reviewer:* | security:* | adversarial:* | qa:*)
       _talos_pr_head "$_pr" sha
       TALOS_DISPATCH_SHA="$_OUT"
+      TALOS_DISPATCH_EPOCH="$(_talos_spec_epoch "$_pr")"
       _talos_run_pin_profile "$_role" "$_pr" "$_n" "$_qawt" ;;
   esac
   [ -z "$_qrc" ] || _pargs+=(--qa-run-rc "$_qrc")
@@ -11834,6 +11123,10 @@ _talos_run_dispatch() {
   if [ "$_role" = developer ] && [ -n "$_pr" ]; then
     _h0="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" pr-head "$_pr" 2>/dev/null)" || _h0=""
     _h0="${_h0%%$'\n'*}"
+    if [ -n "$_bound_key" ]; then
+      [ "$_h0" = "$_bound_head" ] || _run_fail head-moved
+      _talos_spec_instructions "$_pr" "$_bound_head" "$_bound_key" >> "$_f" || _run_fail prompt-render
+    fi
     # #775: a PR the round resumes gains the account user next to any other
     # assignee. A warning on stderr is relayed; a failure never stops the round.
     _talos_cap _vcs assign-pr "$_pr"
@@ -11864,6 +11157,7 @@ _talos_run_dispatch() {
 
   # 2. The dispatch: the prompt on stdin, the agent's own runner resolution.
   _run_agent "$_role" "$_f" "$_CFG_CACHE_DIR/agent.out" "$_n" "$_pr" "$_cwd" "$_qrc" "$_shape" "$_qprof"
+  [ "$_AG_RC" -eq 78 ] || _run_policy_check
   if [ "$_AG_RC" -ne 0 ]; then
     # #1207: every Claude pool is out of quota: a wait, not a stop. The agent
     # names the retry on its last stderr line; like the #1004 rate-limited
@@ -11871,7 +11165,7 @@ _talos_run_dispatch() {
     # slept out, #1681) -- `done` does not run, so no label is written and no
     # attempt is counted. A non-quota 75/69 keeps the provider-failed stop below.
     _pq="$(sed -n '$s/^pipeline-agent: provider-quota-exhausted retry_after_s=\([0-9]\{1,\}\)$/\1/p' "$_CFG_CACHE_DIR/agent.err" 2>/dev/null)"
-    [ -z "$_pq" ] || _talos_run_quota_stage "$_pq" "${2:-}"
+    [ "$_AG_RC" -eq 78 ] || [ -z "$_pq" ] || _talos_run_quota_stage "$_pq" "${2:-}"
     case "$_AG_RC" in
       75 | 69)
         # The provider contract (#418): failover exhausted. A stop, never a
@@ -12007,6 +11301,10 @@ _talos_run_dispatch() {
     return $?
   fi
 
+  if [ -n "$_bound_key" ]; then
+    _talos_spec_verdict "$_pr" "$_n" "$_bound_head" "$_bound_key"
+  fi
+
   # #1687: a docs change that never reached origin ends the run; the exit hook
   # keeps it for the next one. `post-approval docs` refused the stamp already.
   if [ "$_role" = docs ] && [ "$_shape" != restamp ] && [ "$_v" != BLOCKED ] && ! _talos_run_docs_pushed "$_cwd"; then
@@ -12062,7 +11360,9 @@ _talos_run_dispatch() {
     *) _dargs+=(--verdict "$_v") ;;
   esac
   _dargs+=(--summary-file -)
-  _dout="$(bash "$SCRIPT_DIR"/talos.sh "${_dargs[@]}" < "$_CFG_CACHE_DIR/agent.out" 2>"$_CFG_CACHE_DIR/err")"
+  _dout="$(TALOS_DONE_SHAPE="$_shape" TALOS_FIX_SPEC="${_bound_key:+$_prior}" \
+    TALOS_FIX_HEAD="$_bound_head" TALOS_FIX_KEY="$_bound_key" \
+    bash "$SCRIPT_DIR"/talos.sh "${_dargs[@]}" < "$_CFG_CACHE_DIR/agent.out" 2>"$_CFG_CACHE_DIR/err")"
   _rc=$?
   _next="$(sed -n 's/^next=//p' <<<"$_dout" | head -n 1)"
   if [ "$_role:$_shape" = developer:fix-round ]; then
@@ -12279,17 +11579,18 @@ _talos_run_test_budget() {
 # command (repo-only list, default empty), in order, each as `bash -c <cmd>` from
 # <checkout> through pipeline-verify.sh --issue <issue> --worktree <checkout>,
 # under a wall-clock limit of verify.timeout_ms (talos_bounded). Best effort: a
-# command that exits non-zero or is killed prints `talos: verify.teardown: <cmd>
-# exited <rc>` on stderr (<cmd> printable characters, cut to 120) and the next
+# command that exits non-zero or is killed prints its number and exit code
+# on stderr, never the potentially sensitive command text, and the next
 # one still runs. Output goes to the run's scratch, never to the driver's stdout.
 _talos_teardown_one() {
   cd "$1" || exit 1
   # #1737: teardown is bounded and must run, so it never waits for a verify slot.
-  TALOS_ADMISSION_HELD=verify exec bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$2" --worktree "$1" -- bash -c "$3"
+  TALOS_RUN_STAGE="$(pwd -P)" TALOS_ADMISSION_HELD=verify exec bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$2" --worktree "$1" -- bash -c "$3"
 }
 _talos_run_verify_teardown() {
-  local _n="$1" _wt="$2" _c _s _cmds
+  local _n="$1" _wt="$2" _c _s _cmds _ordinal=0
   _cmds="$(cfg verify.teardown 2>/dev/null)"
+  [ -z "$_cmds" ] || _run_policy_check
   [ -n "$_cmds" ] || return 0
   [ -n "$_wt" ] || _wt="$(git rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PWD")"
   type talos_bounded >/dev/null 2>&1 || . "$SCRIPT_DIR/pipeline-bounded.sh"
@@ -12298,10 +11599,10 @@ _talos_run_verify_teardown() {
   _s=$(( (_s + 999) / 1000 ))
   while IFS= read -r _c; do
     [ -n "$_c" ] || continue
+    _ordinal=$((_ordinal + 1))
     talos_bounded "$_s" _talos_teardown_one "$_wt" "$_n" "$_c" \
       < /dev/null > "$_CFG_CACHE_DIR/teardown.out" 2>&1
-    [ "$_BOUNDED_RC" -eq 0 ] || printf 'talos: verify.teardown: %s exited %s\n' \
-      "$(printf '%s' "$_c" | tr -cd '[:print:]' | cut -c1-120)" "$_BOUNDED_RC" >&2
+    [ "$_BOUNDED_RC" -eq 0 ] || printf 'talos: verify.teardown: command %s exited %s\n' "$_ordinal" "$_BOUNDED_RC" >&2
   done <<EOF
 $_cmds
 EOF
@@ -12331,6 +11632,7 @@ _talos_run_qa_prerun() {
   # #1737: it may queue for a verify slot: the lease is then kept meanwhile.
   _talos_run_slot_begin
   ( cd "$_wt" || exit 70
+    export TALOS_RUN_STAGE="$(pwd -P)"
     ! _talos_run_slots_on || { _talos_run_renewing "$_n" "${_run[@]}"; exit; }
     exec "${_run[@]}"
   ) < /dev/null > "$_cap" 2>&1 || _qrc=$?
@@ -12437,7 +11739,9 @@ _talos_accept_result() {
   # Keep the independently attested local result in this invocation only.
   # Pending stops without a write. Red CI cannot be turned into an approval.
   if [ "$_role:$_v" = qa:PASS ] && [ "${_RUN_QCI:-0}" -eq 0 ] && [ "$(cfg verify.qa_mode)" = ci ]; then
-    if [ "$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel)" = true ]; then
+    local _parallel
+    _parallel="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel)" || _talos_stop config-unreadable
+    if [ "$_parallel" = true ]; then
       _talos_run_ci_wait_now "$_pr" "$_n"
     fi
     if [ "${TALOS_QA_CI_RC:-}" = 1 ]; then
@@ -12456,7 +11760,7 @@ _talos_accept_result() {
   [ "$_OUT" = "$TALOS_DISPATCH_SHA" ] || _run_fail head-moved
   _stamp="$(_talos_state_dir)/stage-start/$_role-pr$_pr" || _run_fail result-replaced
   [ -f "$_stamp" ] && [ ! -L "$_stamp" ] && read -r _old _prev _record < "$_stamp" \
-    && [ "$_prev:$_record" = "$TALOS_DISPATCH_SHA:$TALOS_DISPATCH_ID" ] || _run_fail result-replaced
+    && [ "$_prev:$_record" = "$TALOS_DISPATCH_SHA:$TALOS_DISPATCH_ID${TALOS_DISPATCH_EPOCH:+ $TALOS_DISPATCH_EPOCH}" ] || _run_fail result-replaced
   case "$_v" in
     PASS | APPROVED | CLEAR) TALOS_RESULT_EFFECT=approval ;;
     FAIL) TALOS_RESULT_EFFECT=qa-failure ;;
@@ -12600,7 +11904,7 @@ _talos_run_fix_gate() {
   local _r _why _done="" _held="${6:-1}" _conflict="${7:-}"
   _talos_run_pr_branch "$3" "$1"
   # A kept conflict round (#1189) carries the flag in its stage.
-  _RUN_FIX_STAGE="$2${_conflict:+ $_conflict}"
+  _RUN_FIX_STAGE="$2${_conflict:+ $_conflict}${8:+ spec-changed $1 $8}"
   _RUN_FIX_HEAD="$4"
   while :; do
     _r="$(TALOS_GATE_OWNER_PR="$_RUN_OWNER_PR" TALOS_GATE_REVIEWED="$_done" bash "$SCRIPT_DIR"/talos.sh gate fix-round "$1" "$2" --pr "$3" ${_conflict:+"$_conflict"} 2>"$_CFG_CACHE_DIR/err")"
@@ -13158,16 +12462,21 @@ _talos_run_mapping() {
 # --conflict is this round's alone: a round started inside its developer
 # dispatch (the test budget's) is not a conflict round (#1688).
 _talos_run_review_round() {
-  local _pr="$1" _n="$2" _role="$3" _sum="$4" _head
+  local _pr="$1" _n="$2" _role="$3" _sum="$4" _head _spec_key="${7:-}"
   if [ "$5" = 1 ] || [[ "${_RUN_ACT:-}" = "merge "* ]]; then
     _talos_run_mapping "$_pr" "$_n" || return 0
   fi
   _talos_pr_head "$_pr"
   _head="$_OUT"
-  _talos_run_fix_gate "$_n" "$_role" "$_pr" "$_head" "$_sum" "$5" "${6:-}"
+  [ -z "${8:-}" ] || [ "$8" = "$_head" ] || _talos_stop head-unresolved
+  _talos_run_fix_gate "$_n" "$_role" "$_pr" "$_head" "$_sum" "$5" "${6:-}" "$_spec_key"
   [ "$_RUN_FIX_LEASE" -eq 0 ] || _talos_run_lease "$_n"
-  _talos_run_dispatch "dispatch stage=developer pr=$_pr issue=$_n" fix-round "$_sum"
-  _talos_run_fix_unchanged "$_pr" "$_n" "$_head"
+  if [ -n "$_spec_key" ]; then
+    _talos_run_dispatch "dispatch stage=developer reason=spec-changed pr=$_pr issue=$_n" fix-round "$_sum"
+  else
+    _talos_run_dispatch "dispatch stage=developer pr=$_pr issue=$_n" fix-round "$_sum"
+    _talos_run_fix_unchanged "$_pr" "$_n" "$_head"
+  fi
 }
 
 # _talos_run_fix_unchanged <pr> <issue> <head before the round>: the backstop of
@@ -13184,8 +12493,8 @@ _talos_run_fix_unchanged() {
 # An interrupted developer fix round (#1189, #1714) has had its gate: the attempt
 # is recorded and the PR unblocked, so `next` alone would send the unchanged head
 # back to a review stage or QA. The round is kept in the clone, one file per PR in
-# the git common dir: line 1 the head, line 2 the gate's stage, then the
-# developer's prior stage summary. A developer verdict or a changed head drops it.
+# the git common dir: head, stage (plus issue and key for spec-changed), then
+# the prior summary or pinned spec. A verdict or a changed head drops it.
 _talos_run_fix_file() {
   local _l
   _l="$(_talos_lease_file)" || return 1
@@ -13227,7 +12536,12 @@ _talos_run_fix_resume() {
     return 1
   fi
   tail -n +3 "$_f" | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
-  case "$_stage" in *" --conflict") _stage="${_stage% --conflict}" _conflict=--conflict ;; esac
+  case "$_stage" in
+    "developer spec-changed "*)
+      _talos_spec_resume "$_n" "$_pr" "$_stage" "$_sum" "$2" "$_kept"
+      return $? ;;
+    *" --conflict") _stage="${_stage% --conflict}" _conflict=--conflict ;;
+  esac
   _talos_run_review_round "$_pr" "$_n" "$_stage" "$_sum" "$2" "$_conflict"
 }
 
@@ -13256,19 +12570,6 @@ _talos_run_merge_conflict() {
   _talos_run_review_round "$_pr" "$_n" developer "$_sum" "${3:-0}" --conflict
 }
 
-# _talos_run_spec_changed <pr> <issue> (#1230): `next` answered `dispatch
-# stage=developer reason=spec-changed`: the PR's spec stamp names an older spec
-# than the issue's latest. The developer's delta round goes through
-# `_talos_run_review_round` as the merge-conflict round does (gate fix-round,
-# the fix-round dispatch, the unchanged-head backstop); `next` leased the issue,
-# so the round takes no second lease. Its `done ... PR_OPENED` stamps the new
-# spec, and the pushed head makes the earlier approvals stale.
-_talos_run_spec_changed() {
-  local _pr="$1" _n="$2" _sum="$_CFG_CACHE_DIR/spec-changed.summary"
-  printf 'The spec of issue #%s changed after PR #%s was built: read the latest spec (`bash scripts/pipeline-vcs.sh view-issue %s --spec`), implement the delta on the PR'"'"'s existing branch and push; open no new PR.\n' \
-    "$_n" "$_pr" "$_n" | _talos_scratch "$_sum" || _talos_stop scratch-unavailable
-  _talos_run_review_round "$_pr" "$_n" developer "$_sum" 0
-}
 
 # _talos_run_docs_ci_red <pr> <issue> <checks>: `docs-gate` could not stamp
 # docs:done because a required check is red at the head. That is the developer's
@@ -13556,7 +12857,7 @@ _talos_run_ci_wait() {
   [ "$(cfg verify.qa_mode)" = ci ] || return 0
   # merge.queue_ci candidate (#1081): QA runs on the draft, before any CI; it never waits.
   [ "${_RUN_QCI:-0}" -eq 0 ] || return 0
-  _par="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel 2>/dev/null)" || _par=false
+  _par="$(bash "$SCRIPT_DIR/pipeline-draft-check.sh" ci-parallel 2>/dev/null)" || _talos_stop config-unreadable
   # #1491: a PR whose QA already ended ci-pending in this run is waited for
   # here too, so a retry does not dispatch QA into the same pending check.
   [ "$_par" != true ] || [ -f "$_CFG_CACHE_DIR/qa-ci-pending.$_pr" ] || return 0
@@ -13578,7 +12879,7 @@ _talos_run_ci_wait() {
 # reuses it after a ci-pending QA FAIL, also under ci.parallel_with_qa). The
 # result is in TALOS_QA_CI_RC (0 green, 1 red); exit 2 ends the run as above.
 _talos_run_ci_wait_now() {
-  local _pr="$1" _n="$2" _w _args=()
+  local _pr="$1" _n="$2" _w _args=() _l _checks="" _known="" _sha
   _w="$(cfg verify.ci_wait_s)"
   case "$_w" in '' | *[!0-9]*) ;; *)
     _w=$((10#$_w))
@@ -13590,6 +12891,11 @@ _talos_run_ci_wait_now() {
   # appears; the run then ends `stop reason=stop-requested`, the lease released.
   local _sf
   _sf="$(_talos_run_stop_file 2>/dev/null)" || _sf=""
+  # The head a missing check is counted for (#1689) is known before the checks are
+  # read: a push during the wait then never counts for either commit.
+  if [ -n "${_issue:-}" ] && [ "${_RUN_ON_WAIT:-}" = retry ]; then
+    _known="$(TALOS_PASS_CACHE= _vcs pr-head "$_pr" 2>/dev/null)" || _known=""
+  fi
   export TALOS_STOP_FILE="$_sf" TALOS_STOP_SINCE="$_RUN_SINCE"
   _talos_cap _vcs pr-checks-required "$_pr" ${_args[@]+"${_args[@]}"}
   unset TALOS_STOP_FILE TALOS_STOP_SINCE
@@ -13599,10 +12905,23 @@ _talos_run_ci_wait_now() {
     _talos_end
   fi
   case "$_RC" in
-    0 | 1) export TALOS_QA_CI_RC="$_RC" ;;
+    0 | 1) _RUN_MISS=""; export TALOS_QA_CI_RC="$_RC" ;;
     2)
       _talos_lease_release "$_n"
-      _talos_run_driver_wait ci-pending "$_n" "action=wait reason=ci-pending pr=$_pr issue=$_n" ;;
+      # The last read's last line names a check with no run at all, and the commit it
+      # was looked for on (#1689). A read of this same wait that said otherwise
+      # (pending, unread, another commit) starts the count again.
+      _l="$(grep '^pr-checks-required: ' <<<"$_ERR" | tail -n 1)"
+      case "$_l" in
+        "pr-checks-required: missing: head="*" "?*)
+          [ "$(grep -c '^pr-checks-required: pending or missing: ' <<<"$_ERR")" = "$(grep -cxF -- "$_l" <<<"$_ERR")" ] || _RUN_MISS=""
+          _l="${_l#pr-checks-required: missing: head=}"
+          _sha="${_l%% *}" _checks="${_l#* }"
+          if [ "$_sha" = "$_known" ]; then _talos_run_missing "$_pr" "$_sha" "$_checks"; else _RUN_MISS=""; fi
+          [ -z "$_known" ] || [ "$_sha" = "$_known" ] || _checks="" ;;
+        *) _RUN_MISS="" ;;
+      esac
+      _talos_run_driver_wait ci-pending "$_n" "action=wait reason=ci-pending pr=$_pr issue=$_n${_checks:+ checks=$_checks}" ;;
     *) _talos_stop state-unavailable ;;
   esac
 }

@@ -173,7 +173,8 @@ rm nolabel
 # Parking the offender lets the valid sibling run, with the real collect.
 cp "$PIPELINE_CONFIG" config.stubbed
 cp gs/pipeline-status-file.sh status.stubbed; cp "$TALOS_ROOT/scripts/pipeline-status-file.sh" gs/
-printf '{"vcs":{"provider":"github","repo":"o/r"},"base_branch":"main","issues":{"claim":false},"pr":{"draft":true},"roles":{"validator":false},"pipeline":{"stages":["developer","qa"]}}' > "$PIPELINE_CONFIG"
+# Keep the same checkout identity as make_sandbox's origin across runs.
+printf '{"vcs":{"provider":"github","repo":"acme/widget"},"base_branch":"main","issues":{"claim":false},"pr":{"draft":true},"roles":{"validator":false},"pipeline":{"stages":["developer","qa"]}}' > "$PIPELINE_CONFIG"
 echo '{"comments":[]}' > comments; touch live
 again() { rm -f .git/talos-lease.ledger prompts; : > log; out=$(bash gs/talos.sh run --max-iterations 3 2>err); }
 parks() { grep -c '^label-issue 9 --add pipeline:blocked' log; }
@@ -185,8 +186,8 @@ issue pipeline:ready "$good" '' 10 # the stub developer opens no PR, which block
 again
 assert_eq 0 "$(parks)" 'AC53 a second run does not park it again'
 assert_contains "$(cat prompts 2>/dev/null)" '#10' 'AC53 and still runs the sibling'
-issue pipeline:ready,pipeline:blocked "$bad"; nx
-assert_contains "$out" 'action=wait reason=owner' 'AC53 any other block still holds the queue'
+issue pipeline:ready,pipeline:blocked "$bad"; issue pipeline:ready,pipeline:blocked "$good" '' 10; nx
+assert_contains "$out" 'action=wait reason=owner issue=9 on=issue also=10' 'AC53 any other block waits for a person, and each blocked issue is named (#1689)'
 # An answered owner PR whose spec is unusable waits with its parked issue: one
 # comment there, no new question, and the first reply reaches the next round.
 pull() { printf '{"state":"open","body":"Closes #9","headRefName":"fix/issue-9-x","baseRefName":"main","isCrossRepository":false,"isDraft":false,"headRefOid":"%040d","labels":[{"name":"pipeline:needs-owner"}],"comments":[]}' 0 > pr; }
@@ -219,8 +220,9 @@ for role in reviewer qa; do
   fi
 done
 rm -f pr replied push head; cp config.stubbed "$PIPELINE_CONFIG"
-# A usable spec drops the park label, so a block added by hand holds the queue.
-printf '{"vcs":{"provider":"github","repo":"o/r"},"base_branch":"main","issues":{"claim":false},"roles":{"validator":false},"pipeline":{"stages":["developer","qa"]}}' > "$PIPELINE_CONFIG"
+# A usable spec drops the park label; a block added by hand then holds that issue
+# and no other (#1689).
+printf '{"vcs":{"provider":"github","repo":"acme/widget"},"base_branch":"main","issues":{"claim":false},"roles":{"validator":false},"pipeline":{"stages":["developer","qa"]}}' > "$PIPELINE_CONFIG"
 echo '{"comments":[]}' > comments
 cp "$PIPELINE_CONFIG" config.unpark
 for route in usable no-checklist qa-off qa-excluded; do
@@ -234,7 +236,7 @@ for route in usable no-checklist qa-off qa-excluded; do
   issue pipeline:dev,pipeline:spec-unusable "$body"; issue pipeline:ready "$good" '' 10; nx
   assert_contains "$out" 'stage=developer issue=9' "AC53 $route permits the corrected issue"
   bash gs/pipeline-vcs.sh label-issue 9 --add pipeline:blocked; nx
-  assert_contains "$out" 'action=wait reason=owner' "AC53 $route: a later hand-added block holds the queue"
+  assert_contains "$out" 'stage=developer issue=10' "AC53 $route: a later hand-added block holds only its own issue"
 done
 cp config.unpark "$PIPELINE_CONFIG"
 issue pipeline:dev,pipeline:spec-unusable "$good"; touch deny-marker; nx
@@ -317,7 +319,7 @@ done
 rm -f conflicts max; touch real; export REAL_VCS="$TALOS_ROOT/scripts/pipeline-vcs.sh" STUB_CURRENT_USER=talos-user
 as_token() { issue pipeline:dev "$1"; export STUB_ISSUE_BODY="$1" STUB_ISSUE_LABELS_JSON='[{"name":"pipeline:dev"}]'
   export STUB_ISSUE_COMMENTS_JSON="$(python3 -I -c 'import json,sys; print(json.dumps([{"user":{"login":"talos-user"},"body":"**PM spec:**\n"+sys.argv[1]}]))' "$2")"; }
-claim() { printf '{"vcs":{"provider":"github","repo":"o/r"},"issues":{"assignee":"%s"},"roles":{"validator":false}}' "$1" > "$PIPELINE_CONFIG"; : > "$GH_LOG"; }
+claim() { printf '{"vcs":{"provider":"github","repo":"acme/widget"},"issues":{"assignee":"%s"},"roles":{"validator":false}}' "$1" > "$PIPELINE_CONFIG"; : > "$GH_LOG"; }
 mine() { sed "s/^{/{\"me\":\"$1\",/" state > drop9; mv drop9 state; }  # as collect answers
 state; mine alice; claim alice
 as_token "$bad" "$good"; nx --issue 9

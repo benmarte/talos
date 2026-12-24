@@ -382,11 +382,41 @@ EXP_RC=1
 parity "pr-checks-required (failing)" pr-checks-required 9
 assert_contains "$(err_of)" "failed: lint" "pr-checks-required: names the failing check"
 
-Q="$(printf '%s\n' "$PR9" "$RUNSC" '{"state":"pending","statuses":[]}')"
+Q="$(printf '%s\n' "$PR9" "$RUNSC" '{"state":"pending","statuses":[],"total_count":0}')"
 CFG=',"merge":{"required_checks":["test","ci/legacy"]}'
 EXP_RC=2
 parity "pr-checks-required (missing check)" pr-checks-required 9
 assert_contains "$(err_of)" "pending or missing: ci/legacy" "pr-checks-required: a required check nobody reported is pending"
+assert_not_contains "$(err_of)" "required: missing:" "pr-checks-required: and not called missing while the workflow runs cannot be read (#1689)"
+for _wf in completed queued; do
+  Q="$(printf '%s\n' "$PR9" "$RUNSC" '{"state":"pending","statuses":[],"total_count":0}' '{"total_count":1,"workflow_runs":[{"id":1,"status":"'"$_wf"'"}]}')"
+  CFG=',"merge":{"required_checks":["test","ci/legacy"]}'
+  EXP_RC=2
+  parity "pr-checks-required (missing check, a $_wf workflow run)" pr-checks-required 9
+  case "$_wf" in
+    completed) assert_contains "$(err_of)" "pr-checks-required: missing: head=$SHA ci/legacy" "pr-checks-required: an absent check on an idle head is missing, on the full sha that was read (#1689)" ;;
+    queued) assert_not_contains "$(err_of)" "required: missing:" "pr-checks-required: a queued workflow run may still start the check (#1689)" ;;
+  esac
+done
+
+# An answer that is not whole proves no absence: a page of statuses left out, a body or
+# an entry that is not one, no count, and the same for check runs and workflow runs.
+_whole='{"state":"pending","statuses":[],"total_count":0}'
+_idle='{"total_count":1,"workflow_runs":[{"id":1,"status":"completed"}]}'
+_partial() {  # <label> <check runs> <statuses> <workflow runs>
+  Q="$(printf '%s\n' "$PR9" "$2" "$3" "$4")"
+  CFG=',"merge":{"required_checks":["test","ci/legacy"]}'
+  EXP_RC=2
+  parity "pr-checks-required (absent check, $1)" pr-checks-required 9
+  assert_contains "$(err_of)" "pending or missing: ci/legacy" "pr-checks-required: $1: the check is pending (#1689)"
+  assert_not_contains "$(err_of)" "required: missing:" "pr-checks-required: $1: and not called missing (#1689)"
+}
+_partial "more statuses than listed" "$RUNSC" '{"state":"pending","statuses":[{"context":"other","state":"success"}],"total_count":31}' "$_idle"
+_partial "a malformed status" "$RUNSC" '{"state":"pending","statuses":[{"state":"success"}],"total_count":1}' "$_idle"
+_partial "a status body with no list" "$RUNSC" '{"message":"x"}' "$_idle"
+_partial "statuses with no count" "$RUNSC" '{"state":"pending","statuses":[]}' "$_idle"
+_partial "more check runs than listed" "$(sed 's/"total_count":2/"total_count":3/' <<<"$RUNSC")" "$_whole" "$_idle"
+_partial "more workflow runs than listed" "$RUNSC" "$_whole" "$(sed 's/"total_count":1/"total_count":2/' <<<"$_idle")"
 
 EXP_RC=1
 parity "pr-checks-required (nothing configured)" pr-checks-required 9

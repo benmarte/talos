@@ -30,17 +30,280 @@ _landing_scope() {
   printf '%s\0' "$@" | git hash-object --stdin
 }
 
+# Read the shared, epic-label-qualified list while the forge still has the
+# open issues. An unsupported, partial or malformed answer is not an empty list.
+_landing_batch() {
+  local members m
+  members="$(TALOS_PASS_CACHE= _vcs batch-members "$1")" || return 1
+  _LAND_IDS="$1"
+  [ -n "$members" ] || return 0
+  while IFS= read -r m; do
+    [[ "$m" =~ ^[1-9][0-9]*$ && ",$_LAND_IDS," != *",$m,"* ]] || return 1
+    _LAND_IDS="$_LAND_IDS,$m"
+  done <<< "$members"
+}
+
 _landing_begin() {
   local scope tmp
+  [ "${_LAND_IDS%%,*}" = "$2" ] || return 1
   [ ! -e "$_LAND_FILE" ] && [ ! -L "$_LAND_FILE" ] || return 1
   scope="$(_landing_scope)" || return 1
   tmp="$(mktemp "$_LAND_FILE.XXXXXX")" || return 1
-  if printf '%s %s %s %s %s %s\n' "$scope" "$1" "$2" "$3" "${4:--}" "${5:--}" > "$tmp" && ln "$tmp" "$_LAND_FILE"; then
+  _LAND_KEY="$scope $1 $2 $3 ${4:--} ${5:--} $_LAND_IDS"
+  if printf '%s %s -\n' "$_LAND_KEY" "$$" > "$tmp" && ln "$tmp" "$_LAND_FILE"; then
     rm -f "$tmp"
     return 0
   fi
   rm -f "$tmp"
   return 1
+}
+
+# Six-field records predate the membership snapshot. Never guess which issues
+# disappeared on merge, or silently upgrade such a record to a solo landing.
+_landing_read() {
+  local extra m seen=,
+  [ -f "$_LAND_FILE" ] && [ ! -L "$_LAND_FILE" ] || return 1
+  { IFS= read -r _LAND_LINE && ! IFS= read -r extra && [ -z "$extra" ]; } < "$_LAND_FILE" || return 1
+  read -r _LAND_SCOPE _LAND_PR _LAND_LEAD _LAND_HEAD _LAND_TREE _LAND_CI _LAND_IDS _LAND_PID _LAND_STEPS extra <<< "$_LAND_LINE"
+  [[ "$_LAND_PR" =~ ^[1-9][0-9]*$ && "$_LAND_LEAD" =~ ^[1-9][0-9]*$ && "$_LAND_HEAD" =~ ^[a-f0-9]{40}$ ]] \
+    && { [ "$_LAND_TREE" = - ] || [[ "$_LAND_TREE" =~ ^[a-f0-9]{40}$ ]]; } \
+    && { [ "$_LAND_CI" = - ] || _talos_isnum "$_LAND_CI"; } || return 1
+  if [ -z "$_LAND_IDS" ]; then
+    _talos_warn landing-members-unknown "issue=$_LAND_LEAD"
+    return 1
+  fi
+  [[ "$_LAND_IDS" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ && "${_LAND_IDS%%,*}" = "$_LAND_LEAD" \
+    && "$_LAND_PID" =~ ^[1-9][0-9]*$ && "$_LAND_STEPS" =~ ^-(,[1-9][0-9]*[.][a-z-]+)*$ && -z "$extra" ]] || return 1
+  for m in ${_LAND_STEPS//,/ }; do
+    [ "$m" != - ] || continue
+    [[ ",$_LAND_IDS," = *",${m%%.*},"* ]] || return 1
+    case "${m#*.}" in
+      requeued|closed|closes|part-of|silent|siblings|retry|labelled|cleared|stage|board|removed|\
+      board-first|board-second|board-last|stage-first|stage-second|stage-last|\
+      cleared-first|cleared-second|cleared-last|labelled-first|labelled-second|labelled-last|\
+      design|notice|merged-notice|closed-notice|merged-event|closed-event|spend) ;;
+      *) return 1 ;;
+    esac
+  done
+  for m in ${_LAND_IDS//,/ }; do
+    [[ "$seen" != *",$m,"* ]] || return 1
+    seen="$seen$m,"
+  done
+  _LAND_KEY="$_LAND_SCOPE $_LAND_PR $_LAND_LEAD $_LAND_HEAD $_LAND_TREE $_LAND_CI $_LAND_IDS"
+}
+
+_landing_has() { [[ "$_LAND_STEPS," = *",$1.$2,"* ]]; }
+
+# The child doing the writes takes over the record under its parent's base
+# lock. If the parent dies, a still-live child is not another run's leftover.
+_landing_save() {
+  local tmp token line next="$_LAND_KEY $$ $1"
+  IFS= read -r token < "$_LAND_LOCK.lock.d/pid" && [ "$token" = "$TALOS_LANDING_LOCK" ] \
+    && [ ! -L "$_LAND_FILE" ] && IFS= read -r line < "$_LAND_FILE" && [ "$line" = "$_LAND_LINE" ] || return 1
+  tmp="$(mktemp "$_LAND_FILE.XXXXXX")" || return 1
+  if printf '%s\n' "$next" > "$tmp" && mv -f "$tmp" "$_LAND_FILE"; then
+    _LAND_LINE="$next"; _LAND_STEPS="$1"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+_landing_mark() {
+  _landing_has "$1" "$2" || _landing_save "$_LAND_STEPS,$1.$2" || {
+    _talos_warn landing-write-failed "issue=$1"
+    return 1
+  }
+}
+
+# Only GitHub's complete open list proves closure by absence. Never treat an
+# unreadable label set as proof that an open issue has not been requeued.
+_landing_state() {
+  local provider data
+  provider="$(cfg vcs.provider)"
+  case "$provider" in
+    github|github-api)
+      if [ -z "$_land_open" ]; then
+        _talos_cap _vcs list-issues
+        [ "$_RC" -eq 0 ] || return 1
+        _land_open="$_OUT"
+      fi
+      data="$_land_open" ;;
+    *)
+      _talos_cap _vcs view-issue "$1"
+      [ "$_RC" -eq 0 ] || return 1
+      data="$_OUT" ;;
+  esac
+  _land_state="$(python3 -I -c '
+import json, sys
+data = json.load(sys.stdin)
+if sys.argv[2] in ("github", "github-api"):
+    if not isinstance(data, list) or any(type(i.get("number")) is not int or i["number"] <= 0 for i in data):
+        sys.exit(1)
+    matches = [i for i in data if i["number"] == int(sys.argv[1])]
+    if not matches:
+        print("closed")
+        sys.exit()
+    data, = matches
+labels = data["labels"]
+if not isinstance(labels, list):
+    sys.exit(1)
+names = [l.get("name") if isinstance(l, dict) else l for l in labels]
+if not all(isinstance(n, str) and n for n in names):
+    sys.exit(1)
+print("ready" if "pipeline:ready" in names else "open")
+' "$1" "$provider" <<< "$data" 2>/dev/null)"
+}
+
+# Phase one is a barrier across the recorded batch: no closes, board moves,
+# syncs, worktree removals or sends until all required comments succeeded.
+_landing_prepare_issue() {
+  local n="$1" mode marker found
+  _PM_ISSUE="$n"
+  _landing_has "$n" requeued && return 0
+  _landing_state "$n" || { _talos_warn issue-state-unverified "issue=$n"; return 1; }
+  if [ "$_land_state" = ready ] || { [ "$_land_state" = open ] && _landing_has "$n" closed \
+    && [ -n "$_land_open" ]; }; then
+    _landing_mark "$n" requeued
+    return $?
+  fi
+  [ "$_land_state" != closed ] || _landing_mark "$n" closed || return 1
+  _talos_cap _vcs pr-closes-issue "$_LAND_PR" "$n"
+  case "$_RC:$_OUT" in
+    0:closes) mode=closes; marker=issue-closed ;;
+    0:part-of) mode=part-of; marker=part-of ;;
+    *) _talos_warn closing-unverified "issue=$n pr=$_LAND_PR"; return 1 ;;
+  esac
+  if { _landing_has "$n" closes || _landing_has "$n" part-of; } && ! _landing_has "$n" "$mode"; then
+    _talos_warn closing-unverified "issue=$n pr=$_LAND_PR"; return 1
+  fi
+  _talos_issue_comments "$n"
+  if [ "$_RC" -ne 0 ] || ! found="$(python3 -I -c "$_TALOS_COMMENT_PY"'
+import json, sys
+comments = json.load(sys.stdin)["comments"]
+if not isinstance(comments, list) or not all(isinstance(c.get("body"), str) for c in comments):
+    sys.exit(1)
+trusted = set(sys.argv[3].splitlines())
+if sys.argv[2] == "1" and any(sys.argv[1] in c["body"] and not login(c) for c in comments):
+    sys.exit(1)
+print(int(any(sys.argv[1] in c["body"] and (sys.argv[2] == "0" or login(c) in trusted) for c in comments)))
+' "<!-- talos:$marker pr=$_LAND_PR -->" "$_TRUST_ON" "$_TRUST_SET" <<< "$_OUT" 2>/dev/null)"; then
+    _talos_warn comments-unreadable "issue=$n"; return 1
+  fi
+  if _talos_cfg_is roles.designer true; then _land_comments[$i]="$_OUT"; fi
+  if ! _landing_has "$n" "$mode"; then
+    if [ "$found" = 1 ]; then
+      # A lost comment response is indistinguishable from a previous send.
+      _landing_mark "$n" silent || return 1
+    elif [ -n "$(cfg comments.header)" ]; then
+      _talos_merge_comment "$_LAND_PR" "$n" "$mode" || { _talos_warn comment-failed "issue=$n"; return 1; }
+    fi
+    _landing_mark "$n" "$mode" || return 1
+  fi
+}
+
+# Reserve a best-effort board or label write before attempting it. A lost
+# response consumes one try. Required reads, comments and closes never expire.
+_landing_optional() {
+  local n="$1" step="$2" try=first reason=close-label-failed
+  if _landing_has "$n" "$step" || _landing_has "$n" "$step-last"; then return 0; fi
+  if _landing_has "$n" "$step-second"; then try=last
+  elif _landing_has "$n" "$step-first"; then try=second
+  fi
+  _landing_mark "$n" "$step-$try" || return 1
+  case "$step" in
+    labelled) _talos_run_capture close-label _vcs label-issue "$n" --add pipeline:merged ;;
+    cleared) _talos_run_capture close-label _vcs label-issue "$n" --remove pipeline:merged ;;
+    stage) _talos_stage_label - "$n"; reason=stage-label-failed ;;
+    board)
+      reason=board-failed
+      _talos_run_capture board bash "$SCRIPT_DIR/pipeline-status.sh" "$n" "$3"
+      case "$_OUT" in *talos:board-unverified*) _RC=1 ;; esac ;;
+  esac
+  if [ "$_RC" -eq 0 ]; then
+    _landing_mark "$n" "$step"
+  else
+    [ "$step" = stage ] || _talos_warn "$reason" "issue=$n"
+    if [ "$try" = last ]; then
+      _talos_warn landing-retries-exhausted "issue=$n step=$step"
+    else
+      _talos_warn landing-retry "issue=$n step=$step"
+    fi
+  fi
+}
+
+_landing_complete_issue() {
+  local n="$1" mode=part-of board="In progress"
+  _PM_ISSUE="$n"
+  _landing_has "$n" requeued && return 0
+  if _landing_has "$n" closes; then
+    mode=closes; board=Done
+    # The comment barrier and sibling sync may have taken minutes. Recheck
+    # before writing; never close a newly queued or reopened issue.
+    local _land_open=""
+    _landing_state "$n" || { _talos_warn issue-state-unverified "issue=$n"; return 1; }
+    if [ "$_land_state" = ready ] || { [ "$_land_state" = open ] && [ -n "$_land_open" ] && _landing_has "$n" closed; }; then
+      _landing_mark "$n" requeued
+      return $?
+    fi
+    [ "$_land_state" != closed ] || _landing_mark "$n" closed || return 1
+    if ! _landing_has "$n" closed; then
+      _talos_run_capture close-issue _vcs close-issue "$n" --no-comment
+      if [ "$_RC" -ne 0 ]; then
+        _talos_warn close-failed "issue=$n"
+        _landing_mark "$n" retry || return 1
+        _landing_optional "$n" labelled
+        return 1
+      fi
+      _landing_mark "$n" closed || return 1
+    fi
+    if _landing_has "$n" retry || _landing_has "$n" silent; then
+      _landing_optional "$n" cleared || return 1
+    fi
+    if _talos_cfg_is board.stage_label true; then _landing_optional "$n" stage || return 1; fi
+  fi
+  # Azure close-issue already sets Done. Repeating it can reclose a reopen.
+  if [ "$mode" != closes ] || [ "$(cfg vcs.provider)" != azure ]; then
+    _landing_optional "$n" board "$board" || return 1
+  fi
+  if ! _landing_has "$n" removed; then
+    _talos_merge_remove "$n" && _landing_mark "$n" removed || return 1
+  fi
+  if _talos_cfg_is roles.designer true && ! _landing_has "$n" design; then
+    _landing_mark "$n" design || return 1
+    _talos_design_built "$_LAND_PR" "$n" "${_land_comments[$i]}" design-comment-failed
+  fi
+  _landing_has "$n" silent || _talos_merge_messages "$_LAND_PR" "$n" "$mode" "$2" 0 journal
+}
+
+_landing_post_merge() {
+  local n i=0 ready=1 _land_comments=() _land_open="" _land_state _TALOS_TRUST_SOFT=1 TALOS_PASS_CACHE=""
+  _landing_init "$(_talos_base_branch)" && _landing_read && [ "$_LAND_KEY" = "${TALOS_LANDING_KEY:-}" ] \
+    && [ "$_LAND_PR:$_LAND_LEAD" = "$1:$2" ] && [ "$_LAND_SCOPE" = "$(_landing_scope)" ] \
+    && _landing_save "$_LAND_STEPS" || { _talos_warn landing-write-failed "issue=$2"; return 1; }
+  _PM_ISSUE="$2"
+  _talos_trust
+  if [ "$_TRUST_ON" = 1 ] && [ -z "$_TRUST_SET" ]; then
+    ready=0
+  else
+    for n in ${_LAND_IDS//,/ }; do
+      _landing_prepare_issue "$n" || { ready=0; break; }
+      i=$((i + 1))
+    done
+  fi
+  if [ "$ready" = 1 ] && ! _landing_has "$2" requeued && ! _landing_has "$2" siblings; then
+    _PM_ISSUE="$2"
+    if _landing_mark "$2" siblings; then _talos_siblings "$2" "$1"; else ready=0; fi
+  fi
+  i=0
+  for n in ${_LAND_IDS//,/ }; do
+    if _landing_has "$n" requeued; then
+      _talos_emit checkout kept
+    elif _talos_merge_checkout "$n" "$_LAND_HEAD" && [ "$ready" = 1 ]; then
+      _landing_complete_issue "$n" "$4"
+    fi
+    i=$((i + 1))
+  done
 }
 
 # A merged PR is identified by the provider's merge commit, not whatever the
@@ -63,40 +326,72 @@ _landing_verify() {
 # succeeded, including batch members. Display and notification warnings alone
 # must not hold up a landing.
 _landing_finish() {
-  local line ok=""
-  [ "$1" -eq 0 ] || return 1
+  local line checked=0 pending="" key="$_LAND_KEY" commas="${_LAND_IDS//[0-9]/}"
+  [ "$1" -eq 0 ] || pending=1
   while IFS= read -r line; do
     case "$line" in
-      checkout=returned|checkout=kept|checkout=synced) ok=1 ;;
-      checkout=*) return 1 ;;
+      checkout=returned|checkout=kept|checkout=synced) checked=$((checked + 1)) ;;
+      checkout=*) pending=1 ;;
       "warn reason="*)
+        _talos_emit warn "${line#warn }"
         line="${line#warn reason=}"
         case "${line%% *}" in
-          trust-unverified|comments-unreadable|comment-failed|close-failed|board-failed|\
-          closing-unverified|issue-state-unverified|worktree-remove-failed|batch-members-unreadable) return 1 ;;
+          trust-unverified|comments-unreadable|comment-failed|close-failed|landing-retry|\
+          closing-unverified|issue-state-unverified|worktree-remove-failed|batch-members-unreadable|\
+          landing-write-failed) pending=1 ;;
         esac ;;
     esac
   done <<< "$2"
-  [ "$ok" = 1 ] && rm -f "$_LAND_FILE"
+  [ "$checked" -eq "$((${#commas} + 1))" ] && [ -z "$pending" ] \
+    && _landing_read && [ "$_LAND_KEY" = "$key" ] && rm -f "$_LAND_FILE"
+}
+
+_landing_resume() {
+  local live result args rc
+  _landing_read && [ "$_LAND_LINE" = "$1" ] || return 1
+  live="$(_landing_scope)" && [ "$_LAND_SCOPE" = "$live" ] || return 1
+  live="$(TALOS_PASS_CACHE= _vcs pr-head "$_LAND_PR")" && [ "$live" = "$_LAND_HEAD" ] \
+    && _landing_verify "$_LAND_PR" "$_LAND_TREE" "$(_talos_base_branch)" || {
+      _talos_warn landing-unverified "pr=$_LAND_PR"; return 1
+    }
+  args=(post-merge "$_LAND_PR" "$_LAND_LEAD" --heal)
+  [ "$_LAND_CI" = - ] || args+=(--ci-runs "$_LAND_CI")
+  result="$(TALOS_LANDING_LOCK="$_LOCK_ACQUIRED_TOKEN" TALOS_LANDING_KEY="$_LAND_KEY" \
+    bash "$SCRIPT_DIR/talos.sh" "${args[@]}" </dev/null)"
+  rc=$?
+  grep '^saved_work=' <<< "$result" >&2 || :
+  _landing_finish "$rc" "$result" || return 1
+  _talos_emit recovered "pr=$_LAND_PR issue=$_LAND_LEAD"
+  _LAND_RECOVERED="$_LAND_PR"
 }
 
 _landing_recover() {
-  local scope pr issue head tree ci extra live result args
+  local m held="" rc=0
   [ -e "$_LAND_FILE" ] || [ -L "$_LAND_FILE" ] || return 0
-  [ -f "$_LAND_FILE" ] && [ ! -L "$_LAND_FILE" ] || return 1
-  read -r scope pr issue head tree ci extra < "$_LAND_FILE" || return 1
-  [[ "$pr" =~ ^[1-9][0-9]*$ && "$issue" =~ ^[1-9][0-9]*$ && "$head" =~ ^[a-f0-9]{40}$ ]] \
-    && [ -z "$extra" ] && { [ "$ci" = - ] || _talos_isnum "$ci"; } || return 1
-  [ -z "${1:-}" ] || [ "$1" = "$issue" ] || return 1
-  live="$(_landing_scope)" && [ "$scope" = "$live" ] || return 1
-  live="$(TALOS_PASS_CACHE= _vcs pr-head "$pr")" && [ "$live" = "$head" ] || return 1
-  _landing_verify "$pr" "$tree" "$(_talos_base_branch)" || return 1
-  args=(post-merge "$pr" "$issue" --heal)
-  [ "$ci" = - ] || args+=(--ci-runs "$ci")
-  result="$(TALOS_LANDING_RECOVERY=1 bash "$SCRIPT_DIR/talos.sh" "${args[@]}" </dev/null)" || return 1
-  _landing_finish 0 "$result" || { printf '%s\n' "$result" >&2; return 1; }
-  _talos_emit recovered "pr=$pr issue=$issue"
-  _LAND_RECOVERED="$pr"
+  _landing_read || return 1
+  [ -z "${1:-}" ] || [[ ",$_LAND_IDS," = *",$1,"* ]] || return 1
+  [ "$_LAND_PID" = "$$" ] || [ "$_LAND_PID" = "${TALOS_RUN_PID:-}" ] || ! _talos_lease_pid_live "$_LAND_PID" || return 1
+  # pipeline-lock tracks one token per process. Isolate the ledger lock so
+  # acquiring a lease cannot overwrite the queue lock's ownership token.
+  for m in ${_LAND_IDS//,/ }; do
+    ( _talos_lease acquire "$m" ) >/dev/null
+    rc=$?
+    if [ "$rc" -eq 1 ]; then
+      _talos_lease check "$m" >/dev/null
+      rc=$?
+      [ "$rc" -ne 0 ] || [ -n "$_LS_BEST" ] || rc=1
+    fi
+    if [ "$rc" -ne 0 ]; then
+      [ "$rc" -eq 1 ] || _talos_warn lease-unavailable "issue=$m"
+      break
+    fi
+    held="$held $m"
+  done
+  if [ "$rc" -eq 0 ]; then _landing_resume "$_LAND_LINE"; rc=$?; fi
+  for m in $held; do
+    ( _talos_lease release-own "$m" ) >/dev/null || _talos_warn lease-release-failed "issue=$m"
+  done
+  return "$rc"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

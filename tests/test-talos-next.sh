@@ -507,11 +507,11 @@ assert_eq "action=dispatch stage=qa pr=15 issue=61" "$OUT" "AC9: the queue pick 
 # A blocked PR is never dispatched.
 open_state '[{"n": 15, "issue": 61, "head": "a4f9", "owner": false, "stage": "blocked"}]' 61
 nx
-assert_eq "action=wait reason=blocked" "$OUT" "AC9: a blocked PR is never dispatched"
+assert_eq "action=wait reason=blocked issue=61 pr=15" "$OUT" "AC9: a blocked PR is never dispatched"
 # A blocked issue is never dispatched either.
 printf '{"prs": [], "pr_total": 0, "ignored": 0, "blocked": [["issue", 61]], "queued": [61], "held": [], "owners": [], "capped": []}' > "$STUB_DIR/collect.json"
 nx
-assert_eq "action=wait reason=owner" "$OUT" "AC9: a blocked issue is never dispatched"
+assert_eq "action=wait reason=owner issue=61 on=issue" "$OUT" "AC9: a blocked issue is never dispatched"
 
 # AC1 (#516): adoption's ready branch names the PR on the draft wait, so the
 # run loop can continue the Draft stage order from it.
@@ -549,8 +549,8 @@ open_state '[{"n": 17, "issue": 71, "head": "a4f9", "owner": false, "stage": "me
 LEASE_RESET
 nxi 71
 assert_eq "action=merge pr=17 issue=71" "$OUT" "#582: the PR at merge is merged by the pinned next"
-for _w in "ready|action=wait reason=draft pr=17 issue=71 ref=draft-order" "ci|action=wait reason=ci" \
-          "human-merge|action=wait reason=human-merge pr=17 issue=71" "blocked|action=wait reason=blocked"; do
+for _w in "ready|action=wait reason=draft pr=17 issue=71 ref=draft-order" "ci|action=wait reason=ci pr=17 issue=71" \
+          "human-merge|action=wait reason=human-merge pr=17 issue=71" "blocked|action=wait reason=blocked issue=71 pr=17"; do
   open_state '[{"n": 17, "issue": 71, "head": "a4f9", "owner": false, "stage": "'"${_w%%|*}"'"}]'
   LEASE_RESET
   nxi 71
@@ -582,7 +582,7 @@ assert_eq "action=dispatch stage=docs pr=17 issue=71" "$OUT" "#582: the unpinned
 open_state '[{"n": 17, "issue": 71, "head": "a4f9", "owner": true, "stage": "qa"}]'
 LEASE_RESET
 nxi 71
-assert_eq "action=wait reason=owner" "$OUT" "#582: a PR waiting on its owner is not dispatched by the pin either"
+assert_eq "action=wait reason=owner issue=71 pr=17" "$OUT" "#582: a PR waiting on its owner is not dispatched by the pin either"
 # A developer-labelled issue keeps its documented fix-round routing (AC6).
 issue 71 "pipeline:dev" /dev/null
 open_state '[{"n": 17, "issue": 71, "head": "a4f9", "owner": false, "stage": "docs"}]'
@@ -925,7 +925,7 @@ assert_eq "action=dispatch stage=pm issue=30" "$OUT" "AC10 (#601): blocked work 
 mix "" 20 '{}' '[["issue", 99]]'
 LEASE_RESET
 nx
-assert_eq "action=wait reason=owner" "$OUT" "AC10 (#601): blocked work elsewhere still holds a ready issue"
+assert_eq "action=dispatch stage=validator issue=20" "$OUT" "AC10 (#601): blocked work elsewhere does not hold a ready issue either (#1689)"
 # (b) label_filter and (c) skip_labels.
 cfg '{"max_parallel": 1, "label_filter": "team:a", "skip_labels": ["wontfix"]}' "$ROLES_601"
 issue 32 "pipeline:confirmed,wontfix" /dev/null
@@ -997,7 +997,7 @@ assert_eq "action=wait reason=none" "$OUT" "AC10 (#601): only waiting in-flight 
 mix "34" "" '{}' '[["issue", 99]]'
 LEASE_RESET
 nx
-assert_eq "action=wait reason=owner" "$OUT" "AC10 (#601): waiting in-flight issues beside blocked work is wait reason=owner"
+assert_eq "action=wait reason=owner issue=99 on=issue" "$OUT" "AC10 (#601): waiting in-flight issues beside blocked work is wait reason=owner"
 mix 34 20
 LEASE_RESET
 cap_lease
@@ -1051,13 +1051,13 @@ assert_eq "action=dispatch stage=developer pr=17 issue=71" "$OUT" "AC1 (#639) th
 owned_state unanswered
 LEASE_RESET
 nxi 71
-assert_eq "action=wait reason=owner" "$OUT" "AC2 (#639) next --issue: an unanswered question still waits"
+assert_eq "action=wait reason=owner issue=71 pr=17" "$OUT" "AC2 (#639) next --issue: an unanswered question still waits"
 LEASE_RESET
 nx
-assert_eq "action=wait reason=owner" "$OUT" "AC2 (#639) the untargeted next: an unanswered question still waits"
+assert_eq "action=wait reason=owner issue=71 pr=17" "$OUT" "AC2 (#639) the untargeted next: an unanswered question still waits"
 owned_state unverified
 LEASE_RESET
 nxi 71
-assert_eq "action=wait reason=owner" "$OUT" "AC2 (#639) a reply whose author is unverified still waits"
+assert_eq "action=wait reason=owner issue=71 pr=17 hint=reply-unread" "$OUT" "AC2 (#639) a reply whose author is unverified still waits"
 
 finish

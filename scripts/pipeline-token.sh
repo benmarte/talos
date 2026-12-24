@@ -47,10 +47,13 @@ _talos_token_file() {
 _talos_token_get() {
   local _cmd _f _now _out _tok="" _exp="" _at=""
   _TALOS_TOKEN=""
-  _cmd="$(cfg "${1:-vcs.token_command}")"
+  _cmd="$(cfg "${1:-vcs.token_command}")" || return 1
   [ -n "$_cmd" ] || return 2
   _now="${TALOS_NOW:-$(date +%s)}"
-  _f="$(_talos_token_file "$_cmd")" || _f=""
+  # A pinned run checks revocation at each credential request. Keep the
+  # standalone cache, but never let it substitute for a live command in run.
+  _f=""
+  if [ -z "${TALOS_RUN_POLICY:-}" ]; then _f="$(_talos_token_file "$_cmd")" || _f=""; fi
   if [ -n "$_f" ] && [ -f "$_f" ] && [ ! -L "$_f" ] && [ -O "$_f" ]; then
     { IFS= read -r _at; IFS= read -r _tok; } < "$_f"
     case "$_at" in

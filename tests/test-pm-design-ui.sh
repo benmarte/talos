@@ -69,7 +69,7 @@ attach() { bash "$VCS" attach-design 9 .talos/design/mock.html "$@" > /dev/null 
 route() { reset_leases; bash "$RUN" next --issue 9; }
 shots 1
 attach .talos/design-shots/1280.png
-assert_eq 'action=wait reason=blocked' "$(route)" 'An incomplete proposal cannot be approved from a description alone'
+assert_eq 'action=wait reason=blocked issue=9 on=issue hint=design' "$(route)" 'An incomplete proposal cannot be approved from a description alone'
 components='Components: `packages/ui/src/button.tsx` — Button (outline), Dialog'
 post_ui() {
   printf '## Design\nkind: ui\nShow the empty state on desktop and mobile.\n%s\n' "$1" |
@@ -116,7 +116,7 @@ assert_contains "$(cat "$STUB_COMMENT_STORE")" '| Width | Proposed | Built |' 'T
 assert_eq 'action=dispatch stage=developer issue=9' "$(route)" 'Built screenshots do not invalidate PM approval'
 shots 2
 attach .talos/design-shots/*.png
-assert_eq 'action=wait reason=blocked' "$(route)" 'An upload alone cannot substitute a proposal'
+assert_eq 'action=wait reason=blocked issue=9 on=issue hint=design' "$(route)" 'An upload alone cannot substitute a proposal'
 publish
 publish
 history="$(python3 -I - "$STUB_COMMENT_STORE" "$components" <<'PY'

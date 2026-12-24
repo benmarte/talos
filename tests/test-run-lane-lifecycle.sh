@@ -76,6 +76,7 @@ case "${1:-}" in
     printf 'verdict=merge\nci_runs=1\n'; exit 0 ;;
   post-merge) printf 'checkout=returned\n'; exit 0 ;;
   run)
+    export FIXTURE_DRIVER_PID="$$"
     printf 'run pid=%s args=%s claim=%s\n' "$$" "$*" "$(cat .talos-lane-claim 2>/dev/null)" >> "$d/runs" ;;
 esac
 exec bash "$(dirname "$0")/talos-real.sh" "$@"
@@ -338,7 +339,8 @@ cat > "$GS/pipeline-config.sh" <<'TALOS_cfgtermwrapH8sQm2Zt'
 #!/usr/bin/env bash
 if [ "${1:-}" = --dump ] && [ -e "$STUB_DIR/term.on-dump" ] && [ -f .talos-lane-claim ]; then
   rm -f "${STUB_DIR:?}/term.on-dump"
-  kill -TERM "$PPID"
+  # --dump can run inside a process substitution; signal the actual driver.
+  kill -TERM "${FIXTURE_DRIVER_PID:?}"
 fi
 [ "${1:-}" = --dump ] && [ -e "$STUB_DIR/fail.on-dump" ] && [ -f .talos-lane-claim ] && exit 1
 exec bash "$(dirname "$0")/pipeline-config-real.sh" "$@"

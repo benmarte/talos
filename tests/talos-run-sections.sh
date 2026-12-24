@@ -1563,17 +1563,13 @@ assert_eq "0" "$RC" "AC3 (#601): the capped drain exits 0"
 assert_eq "agent validator>merge-pr 12>worktree to-base 9>worktree remove 9>agent validator" "$(drain_order)" \
   "AC3 (#601): --max-iterations 3 with a merge on pass 2 runs exactly one more pass"
 assert_eq "stop reason=iterations-exhausted max=3" "$(last_line)" "AC3 (#601): the passes of the whole command are capped, the merge pass included"
-# The count crosses the exec in TALOS_RUN_PASSES=<pid>:<passes>, honoured only
-# by the process it names.
+# The real continuation above carries the count and policy together. A pass
+# count alone, even one naming this process, cannot start a fresh policy.
 reset_stubs; LEASE_RESET
 printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
 OUT="$(TALOS_LEASE_TTL_S=1 TALOS_NOW=17100 bash -c 'export TALOS_RUN_PASSES="$$:3"; exec bash "$0" run --max-iterations 3' "$RUN" 2>"$ERR")"
-assert_eq "stop reason=iterations-exhausted max=3" "$OUT" "AC3 (#601): the pass count naming the current PID is honoured: no pass is left"
-assert_not_contains "$(journal)" "agent validator" "AC3 (#601): a run whose passes are used up dispatches nothing"
-reset_stubs; LEASE_RESET
-printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
-OUT="$(TALOS_LEASE_TTL_S=1 TALOS_NOW=17100 bash -c 'export TALOS_RUN_PASSES="$$:2"; exec bash "$0" run --max-iterations 3' "$RUN" 2>"$ERR")"
-assert_eq "1" "$(journal | grep -c '^agent validator$')" "AC3 (#601): two passes used of three leaves exactly one"
+assert_contains "$OUT" "stop reason=config-unreadable" "a continuation missing its policy stops"
+assert_not_contains "$(journal)" "agent validator" "a continuation never re-resolves from current settings"
 reset_stubs; LEASE_RESET
 printf 'CONFIRMED: real\n' > "$STUB_DIR/message"
 TALOS_RUN_PASSES="1:3" TALOS_LEASE_TTL_S=1 TALOS_NOW=17100 rn --max-iterations 3

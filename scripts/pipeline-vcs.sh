@@ -316,7 +316,14 @@
 #                                             too, never a pass, with a
 #                                             `pr-checks-required: unread:` stderr
 #                                             line that tells it from pending
-#                                             (#1727).
+#                                             (#1727). A last stderr line
+#                                             `pr-checks-required: missing:
+#                                             head=<full sha> <names>` (#1689)
+#                                             names the required checks with no
+#                                             run on that commit while nothing
+#                                             there is under way; without it, or
+#                                             when an answer was partial, they
+#                                             are pending.
 #              <n> --no-requeue               ...read only (#1727): azure sends
 #                                             no requeue of a stuck policy
 #                                             evaluation (it reads as pending)
@@ -1297,7 +1304,9 @@ if [ "$VERB" = capabilities ]; then _vcs_plan; fi
 # Mirrors the canonical project config in pipeline-config.sh (#526); passed as
 # TALOS_CFG env var to Python blocks that need to detect config-parse failures.
 _TALOS_CFG="${PIPELINE_CONFIG:-}"
-if [ -z "$_TALOS_CFG" ]; then
+if [ -n "${TALOS_RUN_BASE_BLOB:-}" ]; then
+  _TALOS_CFG=""
+elif [ -z "$_TALOS_CFG" ]; then
   # The canonical project config only (#526): no name list, no precedence.
   if [ -f "talos.pipeline.json" ]; then _TALOS_CFG="talos.pipeline.json"
   else
@@ -1672,6 +1681,28 @@ if pending:
 print('pr-checks-required: all required checks passed: ' + ', '.join(passed), file=sys.stderr)
 sys.exit(0)
 " "$_required"
+}
+
+# _vcs_absent_checks <required names>: the ones with no `<name> TAB ...` row on
+# stdin, joined with `, `. Read _vcs_say_missing before calling one missing.
+_vcs_absent_checks() {
+  local _rows _name _out=""
+  _rows="$(cut -f1)"
+  while IFS= read -r _name; do
+    [ -n "$_name" ] || continue
+    grep -qxF -- "$_name" <<<"$_rows" || _out="${_out:+$_out, }$_name"
+  done <<<"$1"
+  printf '%s' "$_out"
+}
+
+# _vcs_say_missing <sha> <names> (#1689): the last stderr line of a
+# pr-checks-required that exits 2: these required checks have no run at all on
+# commit <sha>, the one the checks were read for, and nothing under way can still
+# start one. A caller prints it only when whole answers prove both; without the
+# line, and without a full sha, a check is pending, never missing.
+_vcs_say_missing() {
+  case "${#1}:$1" in *:*[!0123456789abcdef]*) return 0 ;; 40:* | 64:*) ;; *) return 0 ;; esac
+  [ -z "$2" ] || echo "pr-checks-required: missing: head=$1 $2" >&2
 }
 
 # ── Shared: ref-checks-required (#928) ───────────────────────────────────────
@@ -2896,6 +2927,20 @@ def body_last_line(body):
 
 def is_talos_comment(body):
     return '<!-- talos:' in body or body.lstrip().startswith('**Agent:**')
+
+def spec_gate(comments):
+    if not any('spec: generation=' in (c.get('body') or '') for c in comments):
+        return None
+    sys.path.insert(0, os.environ['SPEC_SCRIPT_DIR'])
+    from talos_spec import Judgments
+    verify, trusted = load_trust()
+    # An unresolved login could hide the stamp while an older approver is
+    # explicitly trusted. Only a refused lookup may use the list alone.
+    if verify and (not trusted or (not os.getenv('CURRENT_USER') and not identity_refused())):
+        raise ValueError('cannot verify the spec generation')
+    def rows(body):
+        return strip_footer(body).replace('\r\n', '\n').rstrip().split('\n')
+    return Judgments(comments, set(trusted) if verify else None, rows)
 TALOS_PY_Vt4wQ9nHc2Rz
 }
 
@@ -4266,7 +4311,7 @@ _vcs_shared_record_attempt() {
 #           and exit 0; 1 when stdin is unparseable.
 _vcs_shared_check_approval_marker() {
   _vcs_shared_contract_env
-  python3 -I -c "$(_vcs_shared_trust_py)
+  SPEC_SCRIPT_DIR="$SCRIPT_DIR" python3 -I -B -c "$(_vcs_shared_trust_py)
 import json, os, re, sys
 
 # Single source of truth: scripts/pipeline-contract.sh's TALOS_APPROVAL_LABELS
@@ -4309,6 +4354,7 @@ except Exception as exc:
 
 label_names  = {lb.get('name', '') for lb in data.get('labels', [])}
 raw_comments = data.get('comments', [])
+gate = spec_gate(raw_comments)
 
 # Which approval labels are present?
 present = {label: role for label, role in APPROVAL_LABELS.items() if label in label_names}
@@ -4390,6 +4436,8 @@ def find_marker(role, verdicts=False):
         # else: markers.verify_authors is explicitly false — silent
         # fail-open, no warning (#187 opt-out).
 
+        if gate and MARKER_RE.match(last_line) and not gate.allows(c, role):
+            continue
         found = (m.group(1), last_line)
         break
     return found
@@ -4409,7 +4457,7 @@ if os.environ.get('EVIDENCE_LIST') == 'true':
         sys.exit(1)
     for label, role in APPROVAL_LABELS.items():
         if label in label_names:
-            state = 'present'
+            state = 'missing' if gate and gate.epoch and role != 'docs' and not find_marker(role)[0] else 'present'
         else:
             _, line = find_marker(role)
             state = 'lost' if line == f'<!-- talos:approval sha={head} role={role} -->' else 'missing'
@@ -6762,7 +6810,10 @@ _gh_check_table() {
 # TAB url" line per check on that commit: its check runs plus its legacy commit
 # statuses. State is pass | fail | pending | skipping | cancel. The commit-status
 # read is skipped when <required names> (newline separated) are all check runs
-# already. Non-zero when a read fails.
+# already. Non-zero when a read fails. With `proof` as a third argument a last
+# line `TAB complete` says that both answers were whole (#1689): each lists as
+# many well-formed entries as its total_count. Only then does a name with no line
+# have no check on that commit.
 _gh_sha_check_table() {
   local _sha="$1" _runs _stat='{"statuses":[]}' _tbl _name
   _runs="$(_gh_pages "$_GH_API/commits/$_sha/check-runs?per_page=100" "" "check runs" check_runs)" || return 1
@@ -6796,6 +6847,31 @@ _gh_sha_check_table() {
     fi
   fi
   printf '%s\n' "$_tbl"
+  [ "${3:-}" = proof ] || return 0
+  printf '%s\n%s' "$_runs" "$_stat" | python3 -I -c '
+import json, sys
+def whole(raw, key, *fields):
+    d = json.loads(raw)
+    total, items = d["total_count"], d[key]
+    return type(total) is int and total == len(items) and all(isinstance(i[f], str) and i[f] for i in items for f in fields)
+runs, _, stat = sys.stdin.read().partition("\n")
+if whole(runs, "check_runs", "name", "status") and whole(stat, "statuses", "context", "state"):
+    print("\tcomplete")' 2>/dev/null || :
+}
+# _gh_head_idle <sha> <table>: 0 when nothing on that commit can still start a
+# check run (#1689): no check is pending and every workflow run is completed. A
+# `needs:` job has no check run until its needs end, and a run held back by a
+# concurrency group has none at all, so an absent check alone proves nothing. A
+# read that fails, or lists fewer runs than its total_count, is no proof either.
+_gh_head_idle() {
+  local _wf
+  ! grep -qE $'^[^\t]*\tpending(\t|$)' <<<"$2" || return 1
+  _wf="$(_gh_pages "$_GH_API/actions/runs?head_sha=$1&per_page=100" "" "workflow runs" workflow_runs 2>/dev/null)" || return 1
+  python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+total, runs = d["total_count"], d["workflow_runs"]
+sys.exit(0 if type(total) is int and total == len(runs) and all(w["status"] == "completed" for w in runs) else 1)' <<<"$_wf" 2>/dev/null
 }
 # _gh_check_table_py reads the check runs and statuses on stdin; when fd 3 holds
 # the sha's workflow runs (#1054), a cancelled or skipped check with a newer live
@@ -7930,16 +8006,28 @@ print(json.dumps({"body": sys.stdin.read(), "event": "APPROVE"}))')" >/dev/null 
       # pending must not burn the wait, and a required check GitHub has not
       # scheduled yet is pending, never an absent "pass". A read that fails reads
       # as "nothing reported": exit 2, never a pass, and says `unread:` (#1727).
-      local _n="${1:-}" _required _tbl
+      # A required check with no run on an idle head is also named `missing:`, with
+      # the sha these reads were made for (#1689).
+      local _n="${1:-}" _required _tbl _sha _rc=0 _absent=""
       _gh_num "$verb" PR "$_n"
       _required="$(cfg merge.required_checks)"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$_n; GET $_GH_API/commits/<sha>/check-runs; evaluate against merge.required_checks"; return 0; }
       # Empty config never passes vacuously and needs no CI data to say so.
       [ -z "$_required" ] && { printf '' | _eval_required_checks "$_required"; return; }
-      _tbl="$(_gh_check_table "$_n" "$_required")" \
-        || { _tbl=""; echo "pr-checks-required: unread: could not read the checks of PR #$_n" >&2; }
+      if _sha="$(_gh_pull_cached "$_n" | _gh_field head.sha)" && [ -n "$_sha" ] \
+         && _tbl="$(_gh_sha_check_table "$_sha" "$_required" proof)"; then
+        case "$_tbl" in
+          *$'\tcomplete')
+            _tbl="${_tbl%$'\tcomplete'}"
+            _absent="$(printf '%s\n' "$_tbl" | _vcs_absent_checks "$_required")" ;;
+        esac
+      else
+        _tbl=""; echo "pr-checks-required: unread: could not read the checks of PR #$_n" >&2
+      fi
       printf '%s\n' "$_tbl" | awk -F'\t' 'NF >= 2 { s = ($2 == "pass") ? "pass" : (($2 == "pending" || $2 == "skipping") ? "pending" : "fail"); print $1 "\t" s }' \
-        | _eval_required_checks "$_required"
+        | _eval_required_checks "$_required" || _rc=$?
+      [ "$_rc" -ne 2 ] || [ -z "$_absent" ] || ! _gh_head_idle "$_sha" "$_tbl" || _vcs_say_missing "$_sha" "$_absent"
+      return "$_rc"
       ;;
     ref-checks-required)
       # ref-checks-required <sha|branch> (#928): commits/<ref> resolves the sha,
@@ -8813,7 +8901,10 @@ def pages(text):
 TALOS_gL9dS4tV2nWq
 # The gitlab check reads of pr-checks-required (#737) and ref-checks-required
 # (#928), one script; argv[1] is the mode:
-#   mr          stdin: the MR. "<head pipeline id> TAB <status|stale>", or "none"
+#   mr          stdin: the MR. "<head pipeline id> TAB <status|stale>", or "none",
+#               then TAB and the MR's sha when a job that is absent can no longer
+#               come (#1689): head_pipeline is null, not left out, or it is a
+#               pipeline of that very sha whose status is a known final one
 #   pipelines   stdin: a pipeline list, newest first. Its first id, or "none"
 #   jobs <req>  stdin: the jobs pages. "<name> TAB <status>" per required job
 #   ref <req>   the same rows in the pr-checks shape: name, status, elapsed (from
@@ -8835,8 +8926,9 @@ def fmt(s):
 if sys.argv[1] == "mr":
     mr = json.load(sys.stdin)
     pipe = mr.get("head_pipeline")
+    head = mr.get("sha") if isinstance(mr.get("sha"), str) else ""
     if not isinstance(pipe, dict):
-        print("none")
+        print("none\t\t" + (head if pipe is None and "head_pipeline" in mr else ""))
         sys.exit(0)
     pid = str(pipe.get("id"))
     if not pid.isdigit():
@@ -8845,7 +8937,8 @@ if sys.argv[1] == "mr":
     if sha is not None and want is not None and sha != want:
         print(pid + "\tstale")
     else:
-        print(pid + "\t" + status_of(pipe.get("status")))
+        done = sha == head and pipe.get("status") in ("success", "failed", "canceled")
+        print(pid + "\t" + status_of(pipe.get("status")) + "\t" + (head if done else ""))
     sys.exit(0)
 if sys.argv[1] == "pipelines":
     pipes = json.load(sys.stdin)
@@ -10134,8 +10227,8 @@ print(p.get("id") or "")
       # jobs sharing a name (a retry) the highest id decides. No head pipeline
       # is pending (exit 2). The exit contract and summary lines are github's,
       # via _eval_required_checks.
-      local n="${1:-}" _required _glpc_proj _glpc_mr _glpc_head _glpc_pid _glpc_state
-      local _glpc_jobs _glpc_norm
+      local n="${1:-}" _required _glpc_proj _glpc_mr _glpc_head _glpc_pid _glpc_state _glpc_sha
+      local _glpc_jobs _glpc_norm _rc=0
       _gl_require_iid pr-checks-required "$n" || exit 1
       _required="$(cfg merge.required_checks)"
       _glpc_proj="$(_gl_api_project)"
@@ -10147,12 +10240,14 @@ print(p.get("id") or "")
         echo "pipeline-vcs: pr-checks-required: could not read MR !$n" >&2; exit 1; }
       _glpc_head="$(printf '%s' "$_glpc_mr" | python3 -I -c "$_GL_CHECKS_PY" mr 2>/dev/null)" || {
         echo "pipeline-vcs: pr-checks-required: could not parse MR !$n" >&2; exit 1; }
-      if [ "$_glpc_head" = "none" ]; then
-        echo "pr-checks-required: pending or missing: no head pipeline on MR !$n" >&2
-        exit 2
-      fi
       _glpc_pid="$(printf '%s' "$_glpc_head" | cut -f1)"
       _glpc_state="$(printf '%s' "$_glpc_head" | cut -f2)"
+      _glpc_sha="$(printf '%s' "$_glpc_head" | cut -f3)"   # empty: no proof of absence
+      if [ "$_glpc_pid" = "none" ]; then
+        echo "pr-checks-required: pending or missing: no head pipeline on MR !$n" >&2
+        _vcs_say_missing "$_glpc_sha" "$(_vcs_absent_checks "$_required" </dev/null)"
+        exit 2
+      fi
       if [ "$_glpc_state" = "stale" ]; then
         echo "pr-checks-required: pending or missing: head pipeline $_glpc_pid is not for the head commit of MR !$n" >&2
         exit 2
@@ -10165,7 +10260,10 @@ print(p.get("id") or "")
         echo "pipeline-vcs: pr-checks-required: could not read the jobs of pipeline $_glpc_pid" >&2; exit 1; }
       _glpc_norm="$(printf '%s' "$_glpc_jobs" | python3 -I -c "$_GL_CHECKS_PY" jobs "$_required" 2>/dev/null)" || {
         echo "pipeline-vcs: pr-checks-required: could not parse the jobs of pipeline $_glpc_pid" >&2; exit 1; }
-      printf '%s\n' "$_glpc_norm" | _eval_required_checks "$_required"
+      printf '%s\n' "$_glpc_norm" | _eval_required_checks "$_required" || _rc=$?
+      # A pipeline still going may yet add a job; a finished one cannot (#1689).
+      [ "$_rc" -ne 2 ] || _vcs_say_missing "$_glpc_sha" "$(printf '%s\n' "$_glpc_norm" | _vcs_absent_checks "$_required")"
+      return "$_rc"
       ;;
     ref-checks-required)
       # ref-checks-required <sha|branch> (#928): repository/commits/<ref> resolves
@@ -11032,7 +11130,8 @@ if not isinstance(d, list) or not all(isinstance(r, dict) for r in d):
   }
   # PR <id>'s policy evaluations for pr-checks-required (#328), printed as
   # {"source": <the PR's lastMergeSourceCommit id, or "">, "project": <the
-  # project id>, "records": [...]}.
+  # project id>, "complete": <whether the answer's own count is the number of
+  # its records (#1689)>, "records": [...]}.
   # `az repos pr policy list` has no includeNotApplicable flag, so this is
   # the REST call (Policy - Evaluations - List, api-version 7.1-preview.1):
   # GET {org}/{projectId}/_apis/policy/evaluations?artifactId=vstfs:///
@@ -11067,10 +11166,11 @@ print(proj + " " + src)
       echo "pipeline-vcs: $VERB: could not list the policies of PR #$1" >&2; return 1; }
     printf '%s' "$_azpe_raw" | python3 -I -c '
 import json, sys
-v = json.load(sys.stdin)["value"]
+d = json.load(sys.stdin)
+v = d["value"]
 if not isinstance(v, list) or not all(isinstance(r, dict) for r in v) or len(v) >= 1000:
     sys.exit(1)
-print(json.dumps({"source": sys.argv[1], "project": sys.argv[2], "records": v}))
+print(json.dumps({"source": sys.argv[1], "project": sys.argv[2], "complete": d.get("count") == len(v), "records": v}))
 ' "${_azpe_meta#* }" "$_azpe_proj" 2>/dev/null || {
       echo "pipeline-vcs: $VERB: could not parse the policies of PR #$1 (not a list of evaluations, or a full page of 1000 that may be truncated)" >&2
       return 1; }
@@ -12814,7 +12914,10 @@ for r in builds:
       # One script, two modes: argv[3] is the newline-separated ids of stuck
       # evaluations already requeued once (they count as failed), argv[4]
       # "stuck" prints "<project>\t<source>" and then "<id>\t<name>" for each
-      # stuck evaluation that feeds the verdict, instead of the verdicts.
+      # stuck evaluation that feeds the verdict, instead of the verdicts. After
+      # the verdicts of a named list, a line "\t<source>" says that a name with no
+      # verdict has no policy at all (#1689): the answer was whole, each of its
+      # policies has a readable name and the source commit is known.
       IFS= read -r -d '' _azpc_py <<'TALOS_hQ4vNz8cXp1Rw' || true
 import json, re, sys
 BUILD = "0609b952-1397-4640-95ec-e00a01b2c241"
@@ -12847,6 +12950,7 @@ if stuck_mode:
     print(d["project"] + "\t" + d["source"])
 worst = {}
 shown = {}
+whole = d["complete"]
 for r in d["records"]:
     conf = r.get("configuration") or {}
     if fallback and conf.get("isBlocking") is not True:
@@ -12856,6 +12960,7 @@ for r in d["records"]:
     if fallback and not (isinstance(name, str) and name.strip()):
         name = r.get("evaluationId")
     if not isinstance(name, str) or not name.strip():
+        whole = False
         continue
     name = " ".join(name.split())
     key = name.casefold()
@@ -12880,6 +12985,8 @@ for req in sys.argv[1].splitlines():
     req = req.strip()
     if req and req.casefold() in worst:
         print(req + "\t" + worst[req.casefold()])
+if whole and d["source"] and not stuck_mode:
+    print("\t" + d["source"])
 TALOS_hQ4vNz8cXp1Rw
       if [ "$(cfg verify.ci_requeue_stuck | tr '[:upper:]' '[:lower:]')" != "false" ]; then
         . "$SCRIPT_DIR/pipeline-paths.sh"
@@ -12919,7 +13026,12 @@ TALOS_hQ4vNz8cXp1Rw
         fi
         _required="$(printf '%s\n' "$_azpc_norm" | cut -f1)"
       fi
-      printf '%s\n' "$_azpc_norm" | _eval_required_checks "$_required"
+      local _rc=0
+      printf '%s\n' "$_azpc_norm" | _eval_required_checks "$_required" || _rc=$?
+      # Azure lists a policy evaluation from the PR's creation on (#1689).
+      [ "$_rc" -ne 2 ] || _vcs_say_missing "$(printf '%s\n' "$_azpc_norm" | awk -F'\t' '$1 == "" { print $2 }')" \
+        "$(printf '%s\n' "$_azpc_norm" | _vcs_absent_checks "$_required")"
+      return "$_rc"
       ;;
     ref-checks-required)
       # ref-checks-required <sha|branch> (#928): a branch resolves through
@@ -14614,7 +14726,7 @@ _has_whole_approval_marker() {
 _vcs_label_role() {
   case "$1" in
     qa:pass) echo qa ;; review:approved) echo reviewer ;;
-    security:approved) echo security ;; docs:done) echo docs ;;
+    security:approved) echo security ;; adversarial:approved) echo adversarial ;; docs:done) echo docs ;;
   esac
 }
 # _vcs_stamped_roles <pr> -- on one line, the roles with a whole approval marker
@@ -14626,12 +14738,23 @@ _vcs_stamped_roles() {
   _sr_data="$(_gh_marker_data "$1" 2>/dev/null)" || return 1
   _sr_sha="$(printf '%s' "$_sr_data" | _gh_field headRefOid)"
   [ -n "$_sr_sha" ] || return 1
-  _sr_comments="$(printf '%s' "$_sr_data" | python3 -I -c "
-import json, sys
-for c in json.load(sys.stdin).get('comments', []):
-    print(c.get('body', ''))
-")"
-  for _sr_role in qa reviewer security docs; do
+  _sr_comments="$(
+    if [[ "$_sr_data" = *'spec: generation='* ]]; then _vi_trust_load _gh_user_login; fi
+    SPEC_SCRIPT_DIR="$SCRIPT_DIR" python3 -I -B -c "$(_vcs_shared_trust_py)"'
+import json, re, sys
+comments = json.load(sys.stdin).get("comments", [])
+gate = spec_gate(comments)
+for c in comments:
+    body = c.get("body") or ""
+    if gate and gate.epoch:
+        body = body_last_line(body)
+        marker = re.fullmatch(r"<!-- talos:approval sha=[0-9a-f]{40} role=([a-z]+) -->", body)
+        if not marker or not gate.allows(c, marker[1]):
+            continue
+    print(body)
+' <<< "$_sr_data"
+  )" || return 1
+  for _sr_role in qa reviewer security adversarial docs; do
     printf '%s\n' "$_sr_comments" | _has_whole_approval_marker "$_sr_sha" "$_sr_role" && _sr_out="$_sr_out $_sr_role"
   done
   echo "$_sr_out"
@@ -14663,7 +14786,7 @@ if [ "$VERB" = "label-pr" ] && [ "${#ARGS[@]}" -ge 1 ]; then
         _lp_lbl="${ARGS[$_lp_ni]:-}"
         _lp_filtered+=("$_lp_arg" "$_lp_lbl")
         case "$_lp_lbl" in
-          qa:pass|review:approved|security:approved|docs:done)
+          qa:pass|review:approved|security:approved|adversarial:approved|docs:done)
             _ADDING_APPROVAL_LABELS="$_ADDING_APPROVAL_LABELS $_lp_lbl" ;;
         esac
         _lp_i=$((_lp_ni + 1))
@@ -14683,8 +14806,9 @@ if [ "$VERB" = "label-pr" ] && [ "${#ARGS[@]}" -ge 1 ]; then
       && [ "$DRY_RUN" != "true" ] && _vcs_is_github; then
     _lp_marker_found=false
     if _lp_stamped="$(_vcs_stamped_roles "$_LABEL_PR_N")"; then
+      _lp_marker_found=true
       for _lp_lbl in $_ADDING_APPROVAL_LABELS; do
-        _vcs_label_stamped "$_lp_lbl" "$_lp_stamped" && { _lp_marker_found=true; break; }
+        _vcs_label_stamped "$_lp_lbl" "$_lp_stamped" || { _lp_marker_found=false; break; }
       done
     fi
     if [ "$_lp_marker_found" = "false" ]; then
@@ -14930,7 +15054,7 @@ _pa_clear_qa_block() {
     [ "$_cb_rc" -eq 0 ] || _cb_user=""
     [ "$_cb_rc" -ne 3 ] || _cb_refused=1
   fi
-  _cb_armed="$(printf '%s' "$1" | PA_SHA="$2" TRUSTED_AUTHORS="$_cb_trusted" VERIFY_AUTHORS="$_cb_verify" CURRENT_USER="$_cb_user" CURRENT_USER_REFUSED="$_cb_refused" TALOS_CFG="$_TALOS_CFG" python3 -I -c "$(_vcs_shared_trust_py)
+  _cb_armed="$(printf '%s' "$1" | SPEC_SCRIPT_DIR="$SCRIPT_DIR" PA_SHA="$2" TRUSTED_AUTHORS="$_cb_trusted" VERIFY_AUTHORS="$_cb_verify" CURRENT_USER="$_cb_user" CURRENT_USER_REFUSED="$_cb_refused" TALOS_CFG="$_TALOS_CFG" python3 -I -B -c "$(_vcs_shared_trust_py)
 import json, os, sys
 sha = os.environ.get('PA_SHA', '')
 verify, trusted = load_trust()
@@ -14944,7 +15068,10 @@ except Exception:
     print('no')
     sys.exit(0)
 armed = False
+gate = spec_gate(data.get('comments', []))
 for c in data.get('comments', []):
+    if gate and not gate.current(c):
+        continue
     last = body_last_line(c.get('body', '') or '')
     lines = [l.strip() for l in (c.get('body', '') or '').splitlines()]
     author = c.get('author', {}).get('login', '') if isinstance(c.get('author'), dict) else ''
@@ -15074,7 +15201,7 @@ _qa_unverifiable() { if [ "$(cfg qa.unverifiable)" = fail ]; then echo fail; els
 # the same pair. Only a standalone call with no dispatch may use the live head.
 _vcs_judgment() {
   local _pr="$1" _role="$2" _sd _path _record _pattern
-  _judged_start=""; _judged_sha=""
+  _judged_start=""; _judged_sha=""; _judged_epoch=""
   if [ "${TALOS_ROLE:-$_role}" != "$_role" ] || [ "${TALOS_PR:-$_pr}" != "$_pr" ]; then
     echo "pipeline-vcs: $VERB: $_role on PR #$_pr does not match the dispatched stage" >&2
     return 1
@@ -15088,10 +15215,11 @@ _vcs_judgment() {
   if [ -z "$_sd" ] || { [ ! -e "$_path" ] && [ ! -L "$_path" ]; }; then
     [ -z "${TALOS_ROLE:-}${TALOS_RUN_STARTED:-}${TALOS_DISPATCH_ID:-}${TALOS_DISPATCH_SHA:-}${TALOS_PR:-}" ] && return 0
   elif [ ! -L "$_sd/stage-start" ] && [ -f "$_path" ] && [ ! -L "$_path" ] && _record="$(cat "$_path")"; then
-    _pattern='^([0-9]+) ([0-9a-f]{40}) ([0-9][0-9-]{0,79})$'
+    _pattern='^([0-9]+) ([0-9a-f]{40}) ([0-9][0-9-]{0,79})( ([0-9a-f]{32}))?$'
     if [[ "$_record" =~ $_pattern ]]; then
       _judged_start="${BASH_REMATCH[1]}"
       _judged_sha="${BASH_REMATCH[2]}"
+      _judged_epoch="${BASH_REMATCH[5]:-}"
       if [ "${BASH_REMATCH[3]}" = "${TALOS_DISPATCH_ID:-}" ] \
         && [ "${TALOS_DISPATCH_SHA:-}" = "$_judged_sha" ]; then
         return 0
@@ -15119,6 +15247,35 @@ _vcs_judged_head() {
   fi
   printf '%s' "${_judged_sha:-$_live}"
 }
+
+# #1744: the same invalidation applies to normal idempotence, a lost-label
+# repair and retries of an interrupted same-head dispatch. A fresh call must
+# present the generation it saw at stage start, never inherit one from here.
+_vcs_spec_duplicate() (
+  case "$1" in
+    *'spec: generation='*)
+      _vi_trust_load _vcs_pa_login
+      TALOS_COMMENT_HEADER="$(cfg comments.header)"
+      export TALOS_COMMENT_HEADER ;;
+  esac
+  SPEC_SCRIPT_DIR="$SCRIPT_DIR" python3 -I -B -c "$(_vcs_shared_trust_py)"'
+import json, sys
+marker, role, recover, epoch = sys.argv[1:]
+try:
+    comments = json.load(sys.stdin)["comments"]
+except (ValueError, KeyError, TypeError):
+    sys.exit("pipeline-vcs: could not parse comments for duplicate check")
+gate = spec_gate(comments)
+if role != "docs" and recover != "1" and epoch != (gate.epoch if gate else ""):
+    sys.exit("pipeline-vcs: spec changed since dispatch; dispatch again")
+for c in reversed(comments):
+    if body_last_line(c.get("body") or "") == marker and (not gate or gate.allows(c, role)):
+        print("found")
+        break
+else:
+    print("none")
+' "$2" "$3" "$4" "${_judged_epoch:-}" <<< "$1"
+)
 
 # ── post-approval: atomic marker-post + label (#146) ─────────────────────────
 # github, github-api and azure (and gitlab, #736). For other providers, exit 1.
@@ -15444,24 +15601,6 @@ if [ "$VERB" = "post-approval" ]; then
     echo "pipeline-vcs: post-approval: could not fetch PR #$_pa_n comments for duplicate check" >&2
     exit 1
   fi
-  _pa_dup="$(printf '%s' "$_pa_comments_json" | PA_MARKER="$_pa_marker" python3 -I -c "$(_vcs_shared_trust_py)
-import json, os, sys
-marker = os.environ.get('PA_MARKER', '')
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    print('error')
-    sys.exit(0)
-for c in data.get('comments', []):
-    if body_last_line(c.get('body', '') or '') == marker:
-        print('found')
-        sys.exit(0)
-print('none')
-")"
-  if [ "$_pa_dup" = "error" ]; then
-    echo "pipeline-vcs: post-approval: could not parse PR #$_pa_n comments for duplicate check" >&2
-    exit 1
-  fi
   # (#1137) A head the merge queue ejected failed its candidate's CI: no qa or
   # docs stamp for it, whatever the PR's own checks say.
   # Only "not ejected" (10) lets the stamp through: an unjudged state refuses.
@@ -15479,6 +15618,7 @@ print('none')
       exit 1
     fi
   fi
+  _pa_dup="$(_vcs_spec_duplicate "$_pa_comments_json" "$_pa_marker" "$_pa_role" "$_pa_recover")" || exit 1
   if [ "$_pa_dup" = "found" ]; then
     echo "pipeline-vcs: post-approval: $_pa_role marker already exists at $_pa_sha; not posting again" >&2
     # Apply the label defensively — a missing label alongside an existing
@@ -15499,6 +15639,9 @@ print('none')
     exit 3
   fi
 
+  if [ -n "${_judged_epoch:-}" ]; then
+    _pa_marker="spec: judged=$_judged_epoch"$'\n'"$_pa_marker"
+  fi
   _pa_tmpfile="$(mktemp)"
   # (#169) composable hook, not a bare `trap ... EXIT` -- pipeline-cfg-cache.sh
   # already registered its own cleanup for the config cache dir, and a bare
@@ -15685,6 +15828,7 @@ with open(sys.argv[1]) as f:
   # A blocking FAIL records that the block is QA's (#1063), so QA's later PASS
   # may clear it; the verdict marker stays the comment's last line.
   [ "$_pv_cip" -eq 1 ] || printf '\n<!-- talos:blocked-by=qa -->\n' >> "$_pv_tmpfile"
+  [ -z "$_judged_epoch" ] || printf 'spec: judged=%s\n' "$_judged_epoch" >> "$_pv_tmpfile"
   # The digest: lowercase SHA-256 of the text before the marker line, trailing
   # whitespace dropped (#1109), so the marker names the verdict's content.
   _pv_digest="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read().rstrip()).hexdigest())' "$_pv_tmpfile")" || _pv_digest=""
@@ -15696,20 +15840,7 @@ with open(sys.argv[1]) as f:
   # legacy sha-only marker never matches, so a different FAIL is posted.
   _pv_comments="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "$_pv_n" ${REPO:+--repo "$REPO"} 2>/dev/null)" || _pv_comments=""
   [ -n "$_pv_comments" ] || { echo "pipeline-vcs: post-verdict: could not fetch PR #$_pv_n comments for duplicate check" >&2; exit 1; }
-  _pv_dup="$(printf '%s' "$_pv_comments" | PA_MARKER="$_pv_marker" python3 -I -c "$(_vcs_shared_trust_py)
-import json, os, sys
-marker = os.environ.get('PA_MARKER', '')
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    print('error')
-    sys.exit(0)
-for c in data.get('comments', []):
-    if body_last_line(c.get('body', '') or '') == marker:
-        print('found')
-        sys.exit(0)
-print('none')
-")"
+  _pv_dup="$(_vcs_spec_duplicate "$_pv_comments" "$_pv_marker" qa 0)" || exit 1
   case "$_pv_dup" in
     found)
       echo "pipeline-vcs: post-verdict: this qa verdict already exists at $_pv_sha; not posting again" >&2

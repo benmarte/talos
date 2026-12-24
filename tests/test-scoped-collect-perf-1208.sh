@@ -346,7 +346,7 @@ for CASE in "1 action=dispatch stage=qa pr=1001 issue=1" \
             "4 action=dispatch stage=security pr=1004 issue=4" \
             "5 action=merge pr=1005 issue=5" \
             "6 action=dispatch stage=docs pr=1006 issue=6" \
-            "7 action=wait reason=blocked" \
+            "7 action=wait reason=blocked issue=7 pr=1007 on=pr" \
             "8 action=ask-owner issue=8 question=Which option?" \
             "9 action=dispatch stage=developer pr=1009 issue=9"; do
   set -- $CASE

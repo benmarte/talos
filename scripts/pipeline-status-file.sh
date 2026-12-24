@@ -54,8 +54,10 @@
 #             `queued`, not blocked or needs-owner, and with no open pipeline PR
 #             (the PR side owns that work; a stale pipeline:dev beside an open PR
 #             must never re-dispatch a developer)
-#   owners    list-needs-owner --json items {n, status, question}, or null when the
-#             provider has no such verb; status is answered|unanswered|unverified.
+#   owners    list-needs-owner --json items {n, kind, status, question}, or null when
+#             the provider has no such verb; status is answered|unanswered|unverified,
+#             kind is pr|issue (#1689: on GitLab and Azure DevOps the two may share
+#             a number), left out when the provider did not say.
 #             On a scoped collect it holds issue N's own entry, or is empty when N
 #             carries no pipeline:needs-owner (#1208) -- the label was read with N,
 #             so there is nothing left for the provider to answer.

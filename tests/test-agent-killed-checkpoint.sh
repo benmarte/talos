@@ -263,7 +263,8 @@ git init -q --bare "$ORIGIN"
 git remote set-url origin "$ORIGIN"
 printf '/*\n' >> .git/info/exclude
 printf 'one\n' > work.txt
-git add -f work.txt && git commit -qm init && git branch -qM main && git push -q origin main
+# Landing removes worktrees only after the base has fast-forwarded successfully.
+git add -f work.txt && git commit -qm init && git branch -qM main && git push -qu origin main
 BR=fix/issue-9-x
 REF=refs/talos/wip/9
 

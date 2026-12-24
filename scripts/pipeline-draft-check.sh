@@ -296,9 +296,19 @@ EOF
 }
 
 # ── resolve ───────────────────────────────────────────────────────────────────
-_dc_cfg() { bash "$SCRIPT_DIR/pipeline-config.sh" "$1" 2>/dev/null | tr '[:upper:]' '[:lower:]'; }
+if [ -n "${TALOS_RUN_POLICY+x}${TALOS_RUN_SEAL+x}${TALOS_RUN_BASE_BLOB+x}${TALOS_RUN_PROJECT+x}${TALOS_RUN_DRAFT+x}" ] \
+   || { [ -n "${TALOS_RUN_PID:-}" ] && [ -n "${TALOS_RUN_STARTED:-}" ]; }; then
+  . "$SCRIPT_DIR/pipeline-cfg-cache.sh" || exit 3
+else
+  cfg() { bash "$SCRIPT_DIR/pipeline-config.sh" "$1"; }
+fi
+_dc_cfg() { cfg "$1" 2>/dev/null | tr '[:upper:]' '[:lower:]'; }
 
 _dc_resolve() {
+  if [ -n "${TALOS_RUN_POLICY:-}" ] && [ -n "${TALOS_RUN_DRAFT:-}" ]; then
+    printf '%s\n' "$TALOS_RUN_DRAFT"
+    return
+  fi
   local key provider status
   key="$(_dc_cfg pr.draft)"
   case "$key" in true|false) ;; *) key="" ;; esac
@@ -353,7 +363,7 @@ _dc_ready_gate() {
   fi
   # roles.qa is a security key: it is read straight from the resolver, not through
   # the fail-open _dc_cfg wrapper, and an unreadable config reads as off.
-  qa="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.qa)" || {
+  qa="$(cfg roles.qa)" || {
     echo "pipeline: pr.ready_gate ignored: roles.qa could not be read" >&2
     echo off; return
   }
@@ -382,7 +392,7 @@ _dc_ci_parallel() {
     [ "$asked" -eq 0 ] || echo "pipeline: ci.parallel_with_qa ignored: pr.draft is off, so there is no draft window" >&2
     echo false; return
   fi
-  qa="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.qa)" || {
+  qa="$(cfg roles.qa)" || {
     [ "$asked" -eq 0 ] || echo "pipeline: ci.parallel_with_qa ignored: roles.qa could not be read" >&2
     echo false; return
   }
@@ -390,7 +400,7 @@ _dc_ci_parallel() {
     [ "$asked" -eq 0 ] || echo "pipeline: ci.parallel_with_qa ignored: roles.qa is off, so there is no QA stage" >&2
     echo false; return
   fi
-  checks="$(bash "$SCRIPT_DIR/pipeline-config.sh" merge.required_checks 2>/dev/null)"
+  checks="$(cfg merge.required_checks 2>/dev/null)"
   if [ -z "$(printf '%s' "$checks" | tr -d '[:space:]')" ]; then
     [ "$asked" -eq 0 ] || echo "pipeline: ci.parallel_with_qa ignored: merge.required_checks is empty, so CI cannot be the oracle" >&2
     echo false; return
@@ -454,7 +464,7 @@ _dc_queue_ci() {
     echo "pipeline: merge.queue_ci ignored: pr.draft is off, so there is no draft window" >&2
     echo pr; return
   fi
-  qa="$(bash "$SCRIPT_DIR/pipeline-config.sh" roles.qa)" || {
+  qa="$(cfg roles.qa)" || {
     echo "pipeline: merge.queue_ci ignored: roles.qa could not be read" >&2
     echo pr; return
   }
@@ -462,7 +472,7 @@ _dc_queue_ci() {
     echo "pipeline: merge.queue_ci ignored: roles.qa is off, so there is no QA stage" >&2
     echo pr; return
   fi
-  base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
+  base="$(cfg base_branch 2>/dev/null)"
   [ -n "$base" ] || base="$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|^refs/remotes/origin/||')"
   [ -n "$base" ] || base=main
   out="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" base-protection "$base" 2>/dev/null </dev/null)" || rc=$?

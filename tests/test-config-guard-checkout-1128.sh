@@ -167,6 +167,7 @@ cat > "$GS/pipeline-agent.sh" <<'TALOS_stubagent1128Ky7Mb'
 d="${STUB_DIR:?}"
 cat > /dev/null
 printf "agent %s\n" "$1" >> "$d/journal"
+bash "$(dirname "$0")/pipeline-config.sh" verify.ci_wait_s > "$d/ci-wait"
 printf 'PASS: verified\n'
 exit 0
 TALOS_stubagent1128Ky7Mb
@@ -205,5 +206,6 @@ assert_contains "$journal" "criteria qa-run 9 12" "AC3 the driver ran qa-run bef
 assert_eq "$RUN_OTHER" "$(git rev-parse HEAD)" "AC3 the pre-run left HEAD at the other commit"
 assert_not_contains "$OUT" "stop reason=config-mutated" "AC3 the checkout is not a config mutation"
 assert_contains "$journal" "agent qa" "AC3 the QA agent is dispatched"
+assert_eq 900 "$(cat "$STUB_DIR/ci-wait")" "QA still reads the policy from before the checkout"
 
 finish

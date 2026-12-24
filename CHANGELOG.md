@@ -3,6 +3,10 @@
 One line per change, newest first. Releases before 0.17.0 are listed in the last line.
 
 ## [Unreleased]
+- fix(run): keep each lane’s starting profile, models, approvals, base and merge settings across stages, retries and automatic resumes; stop on changes to sensitive inputs without freezing credentials (#1712).
+- fix(run): a developer who verifies that the unchanged PR already satisfies a revised spec can send it on to fresh QA without an empty commit. A later edit still gets its own round (#1744).
+- fix(run): `next` names the issue, PR, label place or checks of each `blocked`, `owner` and `ci` wait; a run on one issue ends on a wait only a person can clear, on a closed issue and on a required check that never starts; an untargeted run passes over a blocked issue without a PR and sends one notice per issue and block; a block or question on a PR no longer holds the issue with the same number on GitLab and Azure DevOps (#1689).
+- fix(run): resume interrupted merges for the original issue batch, including issues the provider closed, without repeating notices or closing requeued issues (#1707).
 - fix(dashboard): optionally show live activity across participating local homes and clones without sharing settings or controls (#1713).
 - fix(config): adding, editing or deleting an unrelated profile no longer stops a stage. Selected, borrowed and fallback profiles stay guarded (#1712).
 - fix(run): an answered QA failure sends the report and reply to one gated developer round. Interrupted fix rounds keep their brief for the same head (#1745, #1714).

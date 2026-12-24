@@ -57,6 +57,37 @@ retried "AC1 pre-QA sync" base-synced
 fx "$QA" "$VAL"; printf 2 > "$STUB_DIR/pr-checks-required.rc"; run --wait-retry
 retried "AC2 CI wait" ci-pending
 
+# AC24 (#1689): the driver's own CI wait counts a check with no run at all the same
+# way, across the image each retry starts; one that is only pending is not counted.
+no_run() {  # $1 = what the checks read says, $2 = next's answer after four of them
+  fx "$QA" "$QA" "$QA" "$QA" "${2:-$QA}" "$QA" "$VAL"
+  printf 2 > "$STUB_DIR/pr-checks-required.rc"; printf "$1" > "$STUB_DIR/pr-checks-required.err"
+  run --wait-retry
+}
+PENDING='pr-checks-required: pending or missing: ci\n'
+NORUN="${PENDING}pr-checks-required: missing: head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ci\\n"   # the stub's pr-head
+no_run "$NORUN"
+assert_eq "1" "$RC" "AC24 the CI wait on a check with no run ends with exit 1"
+assert_contains "$OUT" "stop reason=required-check-missing pr=12 checks=ci" "AC24 the CI wait ends on required-check-missing"
+assert_eq "4" "$(grep -c '^wait-retry .*reason=ci-pending .* pr=12 issue=9 checks=ci$' "$ERR")" "AC24 after four waits that name the check"
+goes_on() {
+  assert_not_contains "$OUT" "required-check-missing" "AC24 control: $1 is not counted"
+  assert_contains "$(journal)" "agent validator" "AC24 control: and the run goes on ($1)"
+}
+no_run "$PENDING"
+goes_on "a pending check"
+no_run "${NORUN/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}"
+goes_on "a check missing on a commit that is not the known head"
+assert_not_contains "$(cat "$ERR")" "checks=ci" "AC24 control: nor is it named missing on the wait line"
+no_run "${PENDING}pr-checks-required: missing: ci\\n"
+goes_on "a check missing on no named commit"
+no_run "${PENDING}$NORUN"
+goes_on "a check that was pending earlier in the same wait"
+no_run "${NORUN}pr-checks-required: unread: could not read the checks of PR #12\\n$PENDING"
+goes_on "a wait whose last read failed"
+no_run "$NORUN" "action=wait reason=cap"
+goes_on "a row with another wait in between"
+
 # Consecutive driver waits back off; an untargeted run keeps retrying too.
 fx "$MERGE" "$MERGE" "$VAL"; gate_says wait base-synced
 TALOS_RETRY_SLEEP_SCALE=0 rn --wait-retry --max-iterations 1

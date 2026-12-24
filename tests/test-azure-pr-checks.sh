@@ -38,7 +38,7 @@ _rec() {
 }
 _reviewers() { printf '{"configuration":{"type":{"displayName":"Minimum number of reviewers"}},"status":"%s"}' "$1"; }
 # The REST response body: {"count": n, "value": [records...]}.
-_evals() { printf '{"count":0,"value":[%s]}' "$1"; }
+_evals() { printf '{"count":%s,"value":[%s]}' "${2:-0}" "$1"; }
 
 # ── approved ──────────────────────────────────────────────────────────────────
 : > "$GH_LOG"
@@ -116,6 +116,18 @@ out="$(STUB_AZURE_PR_EVALUATIONS="$(_evals "$(_rec "CI build" Build approved)")"
   bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?
 assert_eq "2" "$rc" "missing: exits 2 when a required name matches no evaluation"
 assert_contains "$out" "pending or missing: Minimum number of reviewers" "missing: names the absent check"
+assert_not_contains "$out" "required: missing:" "missing: a list shorter or longer than its count proves no absence (#1689)"
+out="$(STUB_AZURE_PR_EVALUATIONS="$(_evals "$(_rec "CI build" Build approved)" 1)" \
+  bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?
+assert_eq "2" "$rc" "missing: a whole list without the name still exits 2 (#1689)"
+assert_contains "$out" "pr-checks-required: missing: head=$HEAD_SHA Minimum number of reviewers" "missing: a name with no policy has no run to wait for, on the full source sha (#1689)"
+out="$(STUB_AZURE_PR_EVALUATIONS="$(_evals "$(_rec "CI build" Build approved),$(_rec "" "" running)" 2)" \
+  bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?
+assert_not_contains "$out" "required: missing:" "missing: a policy whose name cannot be read may be the one (#1689)"
+out="$(STUB_AZURE_PR_9='{"pullRequestId":9,"repository":{"project":{"id":"'"$PROJ"'"}}}' \
+  STUB_AZURE_PR_EVALUATIONS="$(_evals "$(_rec "CI build" Build approved)" 1)" bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?
+assert_eq "2" "$rc" "missing: no known source commit still exits 2 (#1689)"
+assert_not_contains "$out" "required: missing:" "missing: nothing is missing on an unknown commit (#1689)"
 
 out="$(STUB_AZURE_PR_EVALUATIONS="$(_evals "$(_rec "CI build" Build notApplicable),$(_rec "lint" Build notApplicable)")" \
   bash "$VCS" pr-checks-required 9 2>&1)"; rc=$?

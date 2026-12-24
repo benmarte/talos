@@ -663,6 +663,8 @@ if rx is not None:
     ids = [i for i in ids if rx.search(i)]
     if not ids:
         done("err no-match")
+if "secret_shape" in globals() and (len(ids[0]) > 256 or ids[0].startswith("env:") or secret_shape(ids[0])):
+    done("err unsafe-id")
 done("ok " + ids[0])
 TALOS_PYmfQ3vX8kRz2Wd
 # _mf_fetch <role>: fill _MF_OUT for that role's URL and pattern, once per
@@ -671,6 +673,15 @@ TALOS_PYmfQ3vX8kRz2Wd
 # (talos_user_secret_get).
 _mf_fetch() {
   local _url _pat _key _tok="" _i
+  if [ -n "${TALOS_RUN_POLICY:-}" ] && [ -n "${TALOS_RUN_MODELS+x}" ]; then
+    local _ref _model
+    _key="${_E_PROFILE:-$(cfg "agents.roles.$1.profile")}"
+    while read -r _ref _model; do
+      if [ "$_ref" = "${_key:--}" ]; then _MF_OUT="ok $_model"; return 0; fi
+    done <<<"$TALOS_RUN_MODELS"
+    _MF_OUT="err run-model-missing"
+    return 0
+  fi
   _url="$(_mf_cfg "$1" url)"
   _pat="$(_mf_cfg "$1" match)"
   _key="$_url"$'\n'"$_pat"
@@ -747,6 +758,45 @@ _fallback_chain() {
 $(_resolve_fallback "$_role")
 EOF
 }
+
+# Resolve gateway choices with the normal connection and argument rules,
+# once per URL and pattern. Only model identifiers leave this invocation.
+if [ "${1:-}" = --run-models ]; then
+  shift
+  [ -n "${TALOS_RUN_POLICY:-}" ] && [ "$#" -gt 0 ] || exit 3
+  # Validate a gateway response before it can enter even the provisional
+  # environment passed to the draft and queue resolvers.
+  _shapes="$(cat "$SCRIPT_DIR/pipeline-secret-shapes.py")" && [ -n "$_shapes" ] || exit 3
+  _MF_PY="$_shapes"$'\n'"$_MF_PY"
+  _resolved_refs=" "
+  for _role in "$@"; do
+    _primary="$(_resolve_runner "$_role")"
+    while IFS= read -r _E_PROFILE; do
+      if [ -n "$_E_PROFILE" ]; then
+        [ "$(cfg_prof "$_E_PROFILE" usable)" = yes ] || continue
+        _ref="$_E_PROFILE"
+        _runner="$(cfg_prof "$_ref" "roles.$_role.runner")"
+        _model="$(cfg_prof "$_ref" "roles.$_role.model")"
+        [ -n "$_runner" ] || _runner="$(cfg_prof "$_ref" runner)"
+        [ -n "$_model" ] || _model="$(cfg_prof "$_ref" model)"
+      else
+        _ref="$(cfg "agents.roles.$_role.profile")"
+        _runner="$_primary" _model="$(_resolve_model "$_role")"
+      fi
+      case "$_resolved_refs" in *" ${_ref:--} "*) continue ;; esac
+      [ -n "$(_mf_cfg "$_role" url)" ] || continue
+      RUNNER_ARGS=()
+      while IFS= read -r _a; do [ -z "$_a" ] || RUNNER_ARGS+=("$_a"); done <<EOF
+$(if [ -n "$_ref" ]; then cfg_prof "$_ref" runner_args; else cfg agents.runner_args; fi)
+EOF
+      _mf_wanted "$_role" "$_runner" "$_model" || continue
+      _mf_resolve "$_role" && [[ "$_MF_ID" =~ ^[a-zA-Z0-9_./:+@-]+$ ]] || exit 4
+      printf '%s %s\n' "${_ref:--}" "$_MF_ID"
+      _resolved_refs="$_resolved_refs${_ref:--} "
+    done < <(printf '\n'; _fallback_chain "$_role" "$_primary")
+  done
+  exit 0
+fi
 
 # ── Role definition lookup (#367) ─────────────────────────────────────────────
 # One function decides the order for a stage run and for --resolve-profile (see
@@ -1826,7 +1876,7 @@ _attempt_settings() {
   _MF_ID=""
   if { [ -n "$_E_PROFILE" ] || [ "$1" = "$_FO_PRIMARY" ]; } && _mf_wanted "$ROLE" "$1" "$_FO_MODEL_NOW"; then
     if ! _mf_resolve "$ROLE"; then
-      echo "pipeline-agent: reason=model-resolve-failed role=$ROLE url=$(_mf_cfg "$ROLE" url | LC_ALL=C tr -d '\000-\037\177') why=$_MF_WHY" >&2
+      echo "pipeline-agent: reason=model-resolve-failed role=$ROLE why=$_MF_WHY" >&2
       exit 4
     fi
     _FO_MODEL_NOW="$_MF_ID"
@@ -2559,6 +2609,7 @@ _agy_prepare() {
 # every argv shape unchanged). Without a chain it is called once, inline.
 RC=0
 _run_runner() {
+_run_attempt_guard || return 78
 # (body not indented, to keep the #420 diff small; tests/test-runner-conformance.sh finds the dispatch arms by pattern)
 local RUNNER="$1"
 _AT_INDEX=$((_AT_INDEX + 1))
@@ -2696,6 +2747,14 @@ case "$RUNNER" in
     # above, before the talos:runner marker is emitted -- an unknown value
     # exits there and never reaches this case.
 esac
+_run_attempt_guard
+}
+
+# Before *and* after each invocation: neither quota failover nor a checkpoint
+# may follow a tampering attempt. Keep standalone stages' final guard below.
+_run_attempt_guard() {
+  [ -n "${TALOS_RUN_POLICY:-}" ] || return 0
+  ! _guard_changed
 }
 
 # ── Runner failover (#418) ────────────────────────────────────────────────────
@@ -2947,7 +3006,7 @@ _run_stage() {
   _snap="$(git for-each-ref refs/remotes 2>/dev/null)"
   _CR_CLASSIFIED=1
   [ -z "$_CR_KEY" ] || _CR_POOL=api
-  _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR"
+  _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR" || return 78
   _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
   cat "$_CR_ERR" >&2
   if [ "$CLASS:$CLASS_DETAIL" = "provider:quota" ] && [ -n "$_CR_KEY" ] && ! _fo_wrote claude "$_wl_ok" "$_snap"; then
@@ -2955,7 +3014,7 @@ _run_stage() {
     _fo_switch claude:api claude:plan "provider:quota"
     _attempt_flush
     _CR_POOL=plan
-    _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR"
+    _run_runner claude >"$_CR_OUT" 2>"$_CR_ERR" || return 78
     _classify_exit claude "$RC" "$_CR_ERR" "$_CR_OUT"
     cat "$_CR_ERR" >&2
   fi
@@ -3021,6 +3080,7 @@ _run_chain() {
     _attempt_flush
     _attempt_settings "$_E_RUNNER"
     _run_stage "$_E_RUNNER" "$_wl_ok" >"$_FO_OUT" 2>"$_FO_ERR"
+    [ -z "$_GUARD_MUTATED" ] || return 78
     # The classifier reads what _run_runner printed: for claude in JSON mode that
     # is the extracted message text, so its line-anchored patterns still match.
     # (#616: an attempt with API credits on was already classified by _run_stage.)
@@ -3083,9 +3143,15 @@ _guard_record "$_guard_pr"
 if [ "${#CHAIN[@]}" -eq 0 ]; then
   _attempt_settings "$RUNNER"
   _run_stage "$RUNNER"
-  _usage_marker "$RUNNER"
+  [ -n "$_GUARD_MUTATED" ] || _usage_marker "$RUNNER"
 else
   _run_chain
+fi
+# A quota attempt or failover captures stderr in a disposable buffer. Report
+# the guard outside both buffers so the driver can retain and name the edit.
+if [ -n "$_GUARD_MUTATED" ]; then
+  printf 'pipeline-agent: reason=config-mutated role=%s file=%s\n' "$ROLE" "$_GUARD_MUTATED" >&2
+  exit 78
 fi
 # #754: a stage that changed the pipeline's own config ends here, whatever the
 # runner exited with; the post_stage hook below still fires, verdict FAIL.
@@ -3107,7 +3173,13 @@ case "$_AGENT_RC" in 129 | 13[0-9] | 14[0-9] | 15[0-9]) _killed_save "$_AGENT_RC
 # #1219: under the run's base copy the checkout's config is not read; one that
 # differs from the copy now (edited, or committed on the branch) applies only
 # once its PR merges, so it is a note, never a stop.
-if _guard_base_copy && [ -n "$_GUARD_TOP" ] && ! cmp -s "$_GUARD_TOP/talos.pipeline.json" "$PIPELINE_CONFIG"; then
+if _guard_base_copy && [ -n "$_GUARD_TOP" ] && {
+  if [ -n "${TALOS_RUN_BASE_BLOB:-}" ]; then
+    [ "$(git hash-object --no-filters "$_GUARD_TOP/talos.pipeline.json" 2>/dev/null)" != "$TALOS_RUN_BASE_BLOB" ]
+  else
+    ! cmp -s "$_GUARD_TOP/talos.pipeline.json" "$PIPELINE_CONFIG"
+  fi
+}; then
   echo "pipeline-agent: note reason=config-applies-after-merge role=$ROLE file=$_GUARD_TOP/talos.pipeline.json" >&2
 fi
 

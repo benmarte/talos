@@ -366,18 +366,24 @@ _guard_add() {
   _GUARD_FILES+=("$1")
   _GUARD_AT="$1"
 }
-# _guard_base_copy (#1219): rc 0 when the repo layer is the base branch's copy
-# that `talos.sh run` wrote (PIPELINE_CONFIG = TALOS_RUN_BASE_CONFIG). The
+# _guard_base_copy (#1219): the base branch's Git object inside a run, or an
+# explicitly supplied base copy for a standalone invocation. The
 # checkout's own talos.pipeline.json is then not a resolved config file: a PR's
 # change to it applies after merge (merge.forbidden_files holds it there).
-_guard_base_copy() { [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; }
+_guard_base_copy() {
+  [ -n "${TALOS_RUN_BASE_BLOB:-}" ] || { [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; }
+}
 _guard_collect() {
   local _p _top _user=""
   _GUARD_FILES=() _GUARD_TOP="" _GUARD_REPO=""
   [ -z "${TALOS_HOME:-${HOME:+$HOME/.talos}}" ] || _user="${TALOS_HOME:-$HOME/.talos}/talos.pipeline.json"
   [ -z "$_user" ] || _guard_add "$_user"
   _GUARD_USER="$_user"
-  _p="${PIPELINE_CONFIG:-talos.pipeline.json}"
+  if [ -n "${TALOS_RUN_BASE_BLOB:-}" ]; then
+    _GUARD_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || _GUARD_TOP=""
+    return 0
+  fi
+  _p="${TALOS_RUN_PROJECT:-${PIPELINE_CONFIG:-talos.pipeline.json}}"
   case "$_p" in /*) ;; *) _p="$PWD/$_p" ;; esac
   _guard_add "$_p"
   [ "$_GUARD_AT" != "$_user" ] || _GUARD_USER=""
@@ -439,6 +445,7 @@ _guard_record() {
     [[ ! "$_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || _GUARD_OLD+=$'\n'"$_sha"
   fi
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do _GUARD_BEFORE+=("$(_guard_sum "$_f")"); done
+  [ -z "${TALOS_RUN_POLICY:-}" ] || return 0
   _GUARD_PROJECT="$(_guard_config --project-layer </dev/null)" || _GUARD_PROJECT=""
   _guard_view
   _GUARD_VIEW="$_GUARD_NOW"
@@ -485,11 +492,29 @@ _guard_at_head() {
 _guard_changed() {
   local _f _i=0
   _GUARD_MUTATED="" _GUARD_ELSEWHERE="" _GUARD_UNRESOLVED=""
-  _guard_view
+  if [ -n "${TALOS_RUN_POLICY:-}" ]; then
+    # The loader checks the exact bound input and the commands still in use.
+    # Only personal settings replaced by the pin can safely change in place.
+    if ! _guard_config --run-check </dev/null; then
+      _GUARD_MUTATED=run-policy
+      for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
+        if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then
+          _GUARD_MUTATED="$_f"
+          break
+        fi
+        _i=$((_i + 1))
+      done
+      return 0
+    fi
+  else
+    _guard_view
+  fi
   _GUARD_DIGESTS="$(_guard_short "$_GUARD_VIEW")->$(_guard_short "$_GUARD_NOW")"
   for _f in ${_GUARD_FILES[@]+"${_GUARD_FILES[@]}"}; do
     if [ "$(_guard_sum "$_f")" != "${_GUARD_BEFORE[$_i]}" ]; then
-      if [ "$_f" = "$_GUARD_USER" ] && [[ "$_GUARD_VIEW" == ok:* ]] && [ "$_GUARD_NOW" = "$_GUARD_VIEW" ]; then
+      if [ "$_f" = "$_GUARD_USER" ] && [ -n "${TALOS_RUN_POLICY:-}" ]; then
+        :
+      elif [ "$_f" = "$_GUARD_USER" ] && [[ "$_GUARD_VIEW" == ok:* ]] && [ "$_GUARD_NOW" = "$_GUARD_VIEW" ]; then
         _GUARD_ELSEWHERE="$_f"
       elif ! _guard_at_head "$_f"; then
         _GUARD_MUTATED="$_f"; return 0

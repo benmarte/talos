@@ -82,6 +82,7 @@ case "$verb" in
     [ -f "$FX/stale.$1" ] && cat "$FX/stale.$1"
     exit "$(rc_of "stale.$1.rc" 0)" ;;
   pr-checks-required)
+    [ ! -f "$FX/ci.$1.err" ] || cat "$FX/ci.$1.err" >&2
     exit "$(rc_of "ci.$1.rc" 0)" ;;
   pr-mergeable)
     # #1235: read on the ci and ready routes under merge.auto; MERGEABLE by default.
@@ -421,7 +422,7 @@ assert_eq "0" "$RC" "queued: exits 0"
 assert_eq '[3,7,8,4,13,9,12]' "$(J "d['queued']")" "queued: p0, p1, p2, unlabelled, then by number (a not-ready p0 is absent)"
 assert_eq '[13]' "$(J "d['held']")" "held: the queued issue that also carries needs-owner"
 assert_eq '[["issue",20],["PR",40]]' "$(J "d['blocked']")" "blocked: issue and PR, ordered by number"
-assert_eq '[{"n":20,"status":"unanswered","question":"Pick A or B?"},{"n":21,"status":"answered","question":"Ship now?"}]' "$(J "d['owners']")" "owners: sorted by number, status separate from the question"
+assert_eq '[{"n":20,"kind":"issue","status":"unanswered","question":"Pick A or B?"},{"n":21,"kind":"issue","status":"answered","question":"Ship now?"}]' "$(J "d['owners']")" "owners: sorted by number, with their kind (#1689), status separate from the question"
 assert_eq "blocked" "$(stage_of 40)" "blocked: the blocked PR is listed with stage blocked"
 assert_contains "$(calls)" "list-needs-owner --json" "owners: read through --json"
 assert_not_contains "$(calls)" "--clear-answered" "owners: never --clear-answered"
@@ -447,7 +448,25 @@ echo '{"n": 1}' > "$FX/owners.json"
 collect
 assert_failed_read "fail-closed: a JSON object instead of an array from list-needs-owner"
 
+# ── a check is missing only on the head it was looked for (#1689) ────────────
+cfg_rf '"merge": {"auto": true, "required_checks": ["build", "unit tests"]}, "roles": {"qa": false, "docs": false, "reviewer": false, "security": false}'
+fx_reset
+for n in 10 11 12 13 14; do add_pr "$n" "fix/issue-$n-x" ""; add_issue "$n" ""; echo 2 > "$FX/ci.$n.rc"; done
+P='pr-checks-required: pending or missing: build, unit tests'
+M='pr-checks-required: missing:'
+printf '%s\n%s head=%s build, unit tests\n' "$P" "$M" "$(sha40 10)" > "$FX/ci.10.err"
+printf '%s\n%s head=%s build, unit tests\n' "$P" "$M" "$(sha40 99)" > "$FX/ci.11.err"
+printf '%s\n%s build, unit tests\n' "$P" "$M" > "$FX/ci.12.err"
+printf 'pr-checks-required: unread: could not read the checks\n%s\n' "$P" > "$FX/ci.13.err"
+printf '%s\n' "$P" > "$FX/ci.14.err"
+collect
+assert_eq_ctx "0" "$RC" "missing check: collect exits 0" "$ERR"
+assert_eq '["ci","ci","ci","ci","ci"]' "$(J "[p['stage'] for p in d['prs']]")" "missing check: every one waits on ci"
+assert_eq '["missing",null,null,"unread",null]' "$(J "[p.get('checks_state') for p in d['prs']]")" "missing check: only on the PR's own head, by its full sha; another or no sha is pending"
+assert_eq 'build, unit tests' "$(J "d['prs'][0]['checks']")" "missing check: the names are kept without the sha"
+
 # ── the status field is fixed, separate from the untrusted question ─────────
+cfg_rf
 fx_reset; add_pr 10 fix/issue-5-x ""; add_issue 5 "pipeline:blocked"
 python3 -I -c '
 import json

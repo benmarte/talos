@@ -30,11 +30,10 @@ BLOCKED='{"name": "pipeline:blocked"}'
 jc() { journal | grep -c -E "$1"; }
 
 # The real reader: the stub's check-approval-sha runs pipeline-vcs.sh against the gh
-# stub, in a repo dir that trusts the author `bot` only.
+# stub in the driver's checkout, with the same trusted-author policy.
 LEG="$SANDBOX/leg"; mkdir -p "$LEG"
-printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trusted_authors": ["bot"]}}\n' > "$LEG/talos.pipeline.json"
 cat > "$STUB_DIR/hook.check-approval-sha" <<TALOS_hookQ7xK2mWn9R
-cd "$LEG" && PIPELINE_CONFIG="$LEG/talos.pipeline.json" PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_PR_HEAD_SHA="\$(cat "\$STUB_DIR/pr-head.12")" STUB_PR_COMMENTS_JSON="\$(cat "$LEG/comments.json")" STUB_PR_LABELS_JSON='[]' bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
+PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_PR_HEAD_SHA="\$(cat "\$STUB_DIR/pr-head.12")" STUB_PR_COMMENTS_JSON="\$(cat "$LEG/comments.json")" STUB_PR_LABELS_JSON='[]' bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
 exit \$?
 TALOS_hookQ7xK2mWn9R
 
@@ -44,7 +43,7 @@ fixture() {
   reset_stubs
   LEASE_RESET
   printf '%s\n' "$hook" > "$STUB_DIR/hook.check-approval-sha"
-  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "base_branch": "main", "issues": {"max_parallel": 1}, "roles": {"qa": false, "docs": false, "reviewer": true, "security": true, "adversarial": true}, "comments": {"enabled": true, "header": "**Agent:** {role} (talos)"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
+  printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trusted_authors": ["bot"]}, "limits": {"max_fix_attempts": 3, "max_total_dispatches": 10}, "base_branch": "main", "issues": {"max_parallel": 1}, "roles": {"qa": false, "docs": false, "reviewer": true, "security": true, "adversarial": true}, "comments": {"enabled": true, "header": "**Agent:** {role} (talos)"}, "verify": {"timeout_ms": 600000, "ci_wait_s": 900}}' \
     > "$SANDBOX/talos.pipeline.json"
   export LIST_PRS="[{\"number\":12,\"title\":\"t\",\"headRefName\":\"fix/issue-9-x\",\"baseRefName\":\"main\",\"isCrossRepository\":false,\"isDraft\":false,\"headRefOid\":\"$HEAD_B\",\"labels\":[$BLOCKED$1]}]"
   export LIST_ISSUES="[{\"number\":9,\"title\":\"t\",\"labels\":[$BLOCKED],\"body\":\"\"}]"
@@ -84,7 +83,7 @@ assert_eq "1" "$(jc 'record-attempt')" "AC1 the review pass records no attempt: 
 PROMPT="$(cat "$STUB_DIR/developer.prompt" 2>/dev/null)"
 assert_contains "$PROMPT" "security findings:" "AC1 the fix round's briefing holds security's finding" "$(cat "$ERR")"
 assert_contains "$PROMPT" "the-late-adversarial-finding" "AC1 and the finding of the review that ran late"
-assert_eq "action=wait reason=blocked" "$(nx)" "AC1 next routes the blocked PR as it always did"
+assert_eq "action=wait reason=blocked issue=9 pr=12 on=both" "$(nx)" "AC1 next routes the blocked PR as it always did"
 
 # ── AC2: adversarial has no verdict at all ──────────────────────────────────────
 fixture ""
@@ -112,12 +111,12 @@ assert_eq "$ADV_FIRST" "$(order)" "AC4 nor is a talos:reviewed marker from that 
 # ── AC5: a halted PR, a PR waiting on the owner: routed as on main, no review ───
 fixture ""
 { cm reviewer ok "$HEAD_A"; cm security findings "$HEAD_A"; other qa "FAIL: the suite broke"; } | thread
-assert_eq "action=wait reason=blocked" "$(nx)" "AC5 a halted PR whose finding is on an older head: next answers the block" "$(cat "$ERR")"
+assert_eq "action=wait reason=blocked issue=9 pr=12 on=both" "$(nx)" "AC5 a halted PR whose finding is on an older head: next answers the block" "$(cat "$ERR")"
 run_issue
 assert_eq "0" "$(jc '^agent |record-attempt')" "AC5 and the run dispatches no review and records no attempt" "$(cat "$ERR")"
 fixture ', {"name": "pipeline:needs-owner"}'
 { cm reviewer ok "$HEAD_A"; cm security findings "$HEAD_A"; } | thread
-assert_eq "action=wait reason=owner" "$(nx)" "AC5 a PR waiting on the owner: next answers as before" "$(cat "$ERR")"
+assert_eq "action=wait reason=owner issue=9 pr=12 on=pr" "$(nx)" "AC5 a PR waiting on the owner: next answers as before" "$(cat "$ERR")"
 run_issue
 assert_eq "0" "$(jc '^agent |record-attempt')" "AC5 and the run dispatches no review" "$(cat "$ERR")"
 # the same halted PR, its finding on the current head and a review still missing: the attempt
@@ -157,12 +156,11 @@ done
 # ── the attempt limit is the one record-attempt would judge, for the gate's stage ──
 # A count at another stage resets to 1 on record-attempt, so it does not halt this one:
 # QA at its cap, the owner fixed by hand, security now reports on the new head.
-printf '{"vcs": {"provider": "github", "repo": "acme/widget"}, "markers": {"trusted_authors": ["bot"]}, "limits": {"max_fix_attempts": 3, "max_total_dispatches": 10}}\n' > "$LEG/talos.pipeline.json"
 # attempts_at <stage>: check-attempt is the real verb, over one trusted marker at <stage>, count 3.
 attempts_at() {
   printf '[{"id": 1, "user": {"login": "bot"}, "body": "x\\n<!-- talos:attempt stage=%s count=3 total=4 -->"}]' "$1" > "$LEG/attempts.json"
   cat > "$STUB_DIR/hook.check-attempt" <<TALOS_hookB4nT8vLq2Z
-cd "$LEG" && PIPELINE_CONFIG="$LEG/talos.pipeline.json" PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_CURRENT_USER=bot STUB_PR_HEAD_SHA="$HEAD_B" STUB_GH_COMMENTS_RAW="\$(cat "$LEG/attempts.json")" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
+PATH="$TALOS_ROOT/tests/stubs:\$PATH" STUB_CURRENT_USER=bot STUB_PR_HEAD_SHA="$HEAD_B" STUB_GH_COMMENTS_RAW="\$(cat "$LEG/attempts.json")" bash "$TALOS_ROOT/scripts/pipeline-vcs.sh" "\$@"
 exit \$?
 TALOS_hookB4nT8vLq2Z
 }

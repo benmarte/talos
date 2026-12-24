@@ -60,7 +60,7 @@ assert_eq "0" "$RC" "AC1 next exits 0"
 # AC2: a pending check still waits.
 STUB_PR_CHECKS="$(printf 'test\tpending\t0m\thttps://example/checks')"; export STUB_PR_CHECKS
 nx
-assert_eq "action=wait reason=ci" "$OUT" "AC2 every approval and a pending required check: next answers wait reason=ci"
+assert_eq "action=wait reason=ci pr=$PR issue=$N checks=test" "$OUT" "AC2 every approval and a pending required check: next answers wait reason=ci"
 
 # AC3: `run` on the red PR reaches `gate merge` and posts its first re-run marker.
 STUB_PR_CHECKS="$(printf 'test\tfail\t1m\thttps://example/checks')"; export STUB_PR_CHECKS

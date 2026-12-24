@@ -72,6 +72,37 @@ _CFG_CACHE_FILE="$_CFG_CACHE_DIR/dump"
 _CFG_CACHE_DONE="$_CFG_CACHE_DIR/done"
 _CFG_CACHE_IDX="$_CFG_CACHE_DIR/index"
 
+# A runner or QA command can write to scratch. A run therefore consumes the
+# loader's pipe directly, never a path in scratch. The empty-key terminator
+# is sent only after a successful exit (including all validators).
+unset _CFG_MEMORY
+_cfg_prime_memory() {
+  local k v index=$'\n'
+  while IFS= read -r -d '' k; do
+    if [ -z "$k" ]; then
+      case "$index" in *$'\nsources.vcs_policy\t'*) _CFG_MEMORY="$index"; return 0 ;; esac
+      return 1
+    fi
+    IFS= read -r -d '' v || return 1
+    case "$k" in *$'\t'* | *$'\n'*) return 1 ;; esac
+    case "$v" in *$'\037'*) return 1 ;; esac
+    index="$index$k"$'\t'"${v//$'\n'/$'\037'}"$'\n'
+  done < <(_TALOS_VCS_POLICY=1 "$SCRIPT_DIR/pipeline-config.sh" --dump --strict "$@" && printf '\0')
+  return 1
+}
+
+if [ -n "${TALOS_RUN_POLICY+x}${TALOS_RUN_SEAL+x}${TALOS_RUN_BASE_BLOB+x}${TALOS_RUN_PROJECT+x}${TALOS_RUN_DRAFT+x}" ] \
+   || { [ -n "${TALOS_RUN_PID:-}" ] && [ -n "${TALOS_RUN_STARTED:-}" ]; }; then
+  case "${0##*/}:${1:-}" in
+    *:--prepare-run) ;; # The driver primes after installing its cleanup hooks.
+    pipeline-agent.sh:--down-rows) ;; # Provider health is read during initial profile selection.
+    pipeline-worktree.sh:save) _cfg_prime_memory --local-save ;;
+    pipeline-vcs.sh:forbidden-files-judge)
+      if [ "${_TALOS_SAVING:-}" = save ]; then _cfg_prime_memory --local-save; else _cfg_prime_memory; fi ;;
+    *) _cfg_prime_memory ;;
+  esac || { echo 'pipeline: reason=config-unreadable -- restart the run' >&2; exit 78; }
+fi
+
 # _cfg_build_index -- write the dump's pairs once as "\n<key>\t<value>" lines, a
 # newline in a value stored as \037 (unit separator), so cfg() finds a key with a
 # single read and a pattern match. A key holding a tab or newline, or a value
@@ -98,7 +129,16 @@ _cfg_build_index() {
 # populates it, every other call just reads it.
 cfg() {
   local _key="${1:-}" _default="${2:-}" _cfg_rc
-  if [ -n "$_CFG_CACHE_DIR" ]; then
+  if [ -n "${_CFG_MEMORY:-}" ]; then
+    local _v
+    case "$_CFG_MEMORY" in
+      *$'\n'"$_key"$'\t'*)
+        _v="${_CFG_MEMORY#*$'\n'"$_key"$'\t'}"
+        _v="${_v%%$'\n'*}"
+        printf '%s' "${_v//$'\037'/$'\n'}"
+        return 0 ;;
+    esac
+  elif [ -n "$_CFG_CACHE_DIR" ]; then
     if [ ! -e "$_CFG_CACHE_DONE" ]; then
       # stderr intentionally NOT redirected (#176): --dump's stderr is where
       # pipeline-config.sh's unknown-config-key warning (and the

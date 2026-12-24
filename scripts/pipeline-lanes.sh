@@ -460,8 +460,9 @@ _talos_lane_add() {
     _talos_lane_claim "${_d%/}" && return 0
   done
   [ "$_c" -lt "$_max" ] || return 1
-  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
-  [ -n "$_base" ] || _base="main"
+  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)" || return 1
+  [ -n "$_base" ] || _base="$(git -C "$_top" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null)"
+  _base="${_base#refs/remotes/origin/}"; _base="${_base:-main}"
   git -C "$_top" fetch -q origin "$_base" 2>/dev/null || :
   git -C "$_top" rev-parse --verify -q "refs/remotes/origin/$_base" >/dev/null || return 1
   _n=1
@@ -532,7 +533,7 @@ _talos_lane_cleanup() {
   [ -n "$lane" ] && [ -d "$lane" ] || return 0
   _main="$(git -C "$lane" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | sed -n '1p')"
   [ -n "$_main" ] && [ -d "$_main" ] || _main="$lane"
-  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)"
+  _base="$(bash "$SCRIPT_DIR/pipeline-config.sh" base_branch 2>/dev/null)" || return 0
   [ -n "$_base" ] || _base="main"
   if [ -f "$lane/.talos-lane-auto" ]; then
     # Unlike a claim, removal destroys: a new, untracked file is unsaved work too.

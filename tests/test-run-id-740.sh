@@ -68,8 +68,16 @@ printf '{"number": 21, "title": "t", "labels": [{"name": "pipeline:ready"}], "bo
 printf '{"prs":[{"n":12,"issue":9,"head":"a4f9","owner":false,"stage":"merge"}],"pr_total":1,"ignored":0,"blocked":[],"queued":[21],"held":[],"inflight":[],"owners":[],"capped":[],"priority":{}}' > "$STUB_DIR/collect.json"
 printf '{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[21],"held":[],"inflight":[],"owners":[],"capped":[],"priority":{}}' > "$STUB_DIR/collect.merged"
 printf '{"prs":[],"pr_total":0,"ignored":0,"blocked":[],"queued":[],"held":[],"inflight":[],"owners":[],"capped":[],"priority":{}}' > "$STUB_DIR/collect.drained"
-printf 'cp "$d/collect.merged" "$d/collect.json"\n' > "$STUB_DIR/hook.merge-pr"
-printf 'cp "$d/collect.drained" "$d/collect.json"\n' > "$STUB_DIR/hook.validator.1"
+mkdir -p "$HOME/.talos"
+printf '{"agents":{"model":"before"}}' > "$HOME/.talos/talos.pipeline.json"
+cat > "$STUB_DIR/hook.merge-pr" <<'MERGED'
+cp "$d/collect.merged" "$d/collect.json"
+printf '{"agents":{"model":"after"}}' > "$HOME/.talos/talos.pipeline.json"
+MERGED
+cat > "$STUB_DIR/hook.validator.1" <<'CONTINUED'
+cp "$d/collect.drained" "$d/collect.json"
+bash "$(dirname "$0")/pipeline-config.sh" agents.model > "$d/continued-model"
+CONTINUED
 rn --max-iterations 6
 _first="$(slog | sed -n 1p)"
 _second="$(slog | sed -n 2p)"
@@ -77,6 +85,8 @@ assert_contains "$_first" "move=9 Done" "AC4 the merge pass moved the card to Do
 assert_contains "$_second" "move=21 In progress" "AC4 the continued pass moved the next issue"
 assert_not_contains "$_first" "id=<unset>" "AC4 the first pass saw a PIPELINE_RUN_ID"
 assert_eq "$(field id "$_first")" "$(field id "$_second")" "AC4 the continued run keeps the PIPELINE_RUN_ID of the pass before it"
+assert_eq "before" "$(cat "$STUB_DIR/continued-model")" "the post-merge exec dispatches with its original policy"
+rm -f "$HOME/.talos/talos.pipeline.json"
 
 # ── AC2 ──────────────────────────────────────────────────────────────────────
 # The real pipeline-status.sh on the az stub, two moves in one run (validator

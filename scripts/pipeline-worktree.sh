@@ -215,7 +215,9 @@
 #                                       tracked file: switched to the base,
 #                                       `git pull --ff-only`, the issue branch
 #                                       deleted with `git branch -D` (a squash
-#                                       merge is not an ancestor)
+#                                       merge is not an ancestor). Recovery
+#                                       supplies TALOS_LANDING_HEAD and keeps
+#                                       any branch not verified at that tip.
 #                             synced    it was on the base: only the pull
 #                             kept      any other branch, another issue's
 #                                       branch: nothing done
@@ -1404,7 +1406,7 @@ _wt_unstage_forbidden() {
   fi
   : > "$f.err"
   git diff --cached --name-only --no-renames -z > "$f.staged" \
-    && bash "$SCRIPT_DIR/pipeline-vcs.sh" forbidden-files-judge < "$f.staged" > "$f.judged" 2> "$f.err" \
+    && _TALOS_SAVING="${_WT_VERB:-}" bash "$SCRIPT_DIR/pipeline-vcs.sh" forbidden-files-judge < "$f.staged" > "$f.judged" 2> "$f.err" \
     && python3 -I -c '
 import subprocess, sys
 staged, judged = ([p for p in open(f, "rb").read().split(b"\0") if p] for f in sys.argv[1:3])
@@ -1896,7 +1898,7 @@ _wt_base_held_elsewhere() {
 # one state line (git's own stdout goes to stderr); every path exits 0, the
 # state line is the answer.
 _wt_to_base_body() {
-  local n="$1" branch base
+  local n="$1" branch base worktrees
   branch="$(git symbolic-ref -q --short HEAD 2>/dev/null)" || branch=""
   base="$(_wt_configured_base_branch)"
   if [ -n "$base" ] && [ "$branch" = "$base" ]; then
@@ -1947,8 +1949,18 @@ _wt_to_base_body() {
     fi
   fi
   # The PR is merged; a squash merge is not an ancestor, so `-d` would refuse.
-  [ -z "$branch" ] || git branch -D "$branch" >&2 \
-    || echo "pipeline-worktree: to-base: could not delete $branch (the next sweep removes it)" >&2
+  if [ -n "$branch" ] && [ -n "${TALOS_LANDING_HEAD:-}" ]; then
+    # Do not delete a newer tip between inspection and deletion. A branch
+    # checked out elsewhere is not ours, even when its tip still matches.
+    if ! worktrees="$(git worktree list --porcelain)" || [ -z "$worktrees" ] \
+      || grep -Fxq "branch refs/heads/$branch" <<< "$worktrees" \
+      || ! git update-ref --no-deref -d "refs/heads/$branch" "$TALOS_LANDING_HEAD" 2>/dev/null; then
+      echo "pipeline-worktree: to-base: kept branch $branch (busy or tip not verified at the merged head)" >&2
+    fi
+  elif [ -n "$branch" ]; then
+    git branch -D "$branch" >&2 \
+      || echo "pipeline-worktree: to-base: could not delete $branch (the next sweep removes it)" >&2
+  fi
   echo "talos:checkout state=returned"
   exit 0
 }

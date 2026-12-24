@@ -1839,12 +1839,17 @@ _qa_ready() {
 # _QA_ENV_FAIL is never set (no BLOCKED environment, no verdict change).
 _QA_TEARDOWN=()
 _qa_teardown() {
-  local c r
+  local c r ordinal=0
   for c in ${_QA_TEARDOWN[@]+"${_QA_TEARDOWN[@]}"}; do
+    ordinal=$((ordinal + 1))
     bash "$SCRIPT_DIR/pipeline-verify.sh" --issue "$issue" --worktree "$top" ${_VERIFY_BASE[@]+"${_VERIFY_BASE[@]}"} -- \
       bash -c "$c" > "$tmp/teardown.out" 2>&1 < /dev/null; r=$?
-    [ "$r" -eq 0 ] \
-      || printf 'qa-run: verify.teardown: %s exited %s\n' "$(printf '%s' "$c" | tr -cd '[:print:]' | cut -c1-120)" "$r"
+    [ "$r" -eq 0 ] && continue
+    if [ -n "${TALOS_RUN_POLICY:-}" ]; then
+      printf 'qa-run: verify.teardown: command %s exited %s\n' "$ordinal" "$r"
+    else
+      printf 'qa-run: verify.teardown: %s exited %s\n' "$(printf '%s' "$c" | tr -cd '[:print:]' | cut -c1-120)" "$r"
+    fi
   done
   return 0
 }
@@ -3053,12 +3058,17 @@ cmd_test_budget() {
       return 5
     fi
   fi
-  ratio="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.max_test_to_prod_ratio)"
-  free="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.free_test_lines 2>/dev/null)"
-  files="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_files 2>/dev/null)"
-  funcs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_funcs 2>/dev/null)"
-  specs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.browser_specs_only_for_journeys 2>/dev/null)"
-  journeys="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.e2e_journeys 2>/dev/null)"
+  if ! {
+    ratio="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.max_test_to_prod_ratio)" &&
+    free="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.free_test_lines 2>/dev/null)" &&
+    files="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_files 2>/dev/null)" &&
+    funcs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.forbid_ticket_named_funcs 2>/dev/null)" &&
+    specs="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.budget.browser_specs_only_for_journeys 2>/dev/null)" &&
+    journeys="$(bash "$SCRIPT_DIR/pipeline-config.sh" tests.e2e_journeys 2>/dev/null)"
+  }; then
+    rm -f "$tmp"
+    return 5
+  fi
   TALOS_BUDGET_RATIO="$ratio" TALOS_BUDGET_FREE="$free" TALOS_BUDGET_FILES="$files" TALOS_BUDGET_FUNCS="$funcs" \
     TALOS_BUDGET_SPECS="$specs" TALOS_BUDGET_JOURNEYS="$journeys" \
     python3 -I "$SCRIPT_DIR/pipeline_test_budget.py" < "$tmp" || rc=$?

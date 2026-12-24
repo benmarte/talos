@@ -75,7 +75,8 @@ fixture reviewer APPROVED
 printf '%s\n' 'printf "{}" > "$PIPELINE_CONFIG"' >> "$STUB_DIR/hook.reviewer.1"
 run_one
 assert_eq reviewer "$(summary)" 'a changed policy invalidates the decision'
-assert_contains "$(cat "$ERR")" 'result-inputs-changed' 'the policy snapshot cannot drift'
+assert_contains "$OUT" 'stop reason=config-unreadable' 'the driver refuses a changed project before accepting a result'
+assert_contains "$(cat "$ERR")" 'run-policy-input-changed' 'the policy guard explains why the run needs a restart'
 fixture reviewer APPROVED
 printf '%s\n' 'printf "{\"body\":\"a newer spec\"}" > "$d/view-issue.9"' >> "$STUB_DIR/hook.reviewer.1"
 run_one

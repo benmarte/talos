@@ -39,6 +39,8 @@ printf 1 > "$STUB_DIR/read-comments.9.rc"
 run_merge
 assert_contains "$OUT" 'recovery=unverified' 'unreadable comments cannot authorize a duplicate'
 assert_not_contains "$(journal)" 'vcs comment-issue' 'no repeat on unreadable marker state'
+assert_contains "$OUT" 'warn reason=comments-unreadable issue=9' 'recovery forwards the comment read warning'
+assert_contains "$(journal)" 'worktree to-base 9' 'failed recovery returns the checkout'
 rm "$STUB_DIR/read-comments.9.rc"
 for failed in 'exit 1' 'echo "{}"; exit 0' 'echo "[{}]"; exit 0'; do
   printf '%s\n' "$failed" > "$STUB_DIR/hook.list-issues"
@@ -69,7 +71,7 @@ assert_eq 1 "$(journal | grep -c '^vcs close-issue 9 ')" 'completed journal cann
 # following invocation must finish cleanup, not try to merge the same PR.
 merge_fixture "$ALL_APPROVALS"
 draft_ready
-export LIST_ISSUES='[{"number":9}]'
+export LIST_ISSUES='[{"number":9,"labels":[]}]'
 printf '%s' "$receipt" > "$STUB_DIR/pr-head.12"
 printf '%s' "$receipt" > "$STUB_DIR/pr-merge-commit.12"
 printf 'talos:checkout state=kept' > "$STUB_DIR/worktree.out"
@@ -84,6 +86,147 @@ assert_contains "$OUT" 'recovered=pr=12 issue=9' 'next invocation retries incomp
 assert_eq 1 "$(journal | grep -c '^vcs merge-pr ')" 'a bookkeeping failure never repeats the merge'
 assert_eq 1 "$(journal | grep -c '^vcs comment-issue ')" 'a bookkeeping failure does not duplicate the comment'
 assert_eq 2 "$(journal | grep -c '^status 9 Done')" 'the failed board transition is retried'
+assert_eq 1 "$(journal | grep -c '^hooks post_stage merged orchestrator 9 ')" 'the board retry does not repeat the merge event'
+assert_eq 1 "$(journal | grep -c '^notify merged #9 ')" 'the board retry does not repeat the notice'
+
+landing_fixture() {
+  merge_fixture "$ALL_APPROVALS" "${1:-}"
+  draft_ready
+  export LIST_ISSUES='[{"number":9,"labels":[]}]'
+  printf '%s' "$receipt" > "$STUB_DIR/pr-head.12"
+  printf '%s' "$receipt" > "$STUB_DIR/pr-merge-commit.12"
+  printf 'talos:checkout state=kept' > "$STUB_DIR/worktree.out"
+}
+record="$SANDBOX/.git/talos/landing-main"
+landing_fixture
+printf 1 > "$STUB_DIR/batch-members.9.rc"
+run_merge
+assert_not_contains "$(journal)" 'vcs merge-pr ' 'an unreadable membership snapshot prevents the merge'
+landing_fixture
+printf '10\n' > "$STUB_DIR/batch-members.9"
+printf '{"comments":[]}' > "$STUB_DIR/read-comments.10"
+printf 1 > "$STUB_DIR/comment-issue.10.rc"
+printf 'rm -f "$d/batch-members.9"\n' > "$STUB_DIR/hook.merge-pr"
+run_merge
+assert_contains "$OUT" 'warn reason=comment-failed issue=10' 'batch comment failure reaches run'
+assert_contains "$(journal)" 'worktree to-base 9' 'checkout returned even before the comment barrier'
+assert_not_contains "$(journal)" 'vcs close-issue ' 'a missing member comment holds even the lead close'
+assert_not_contains "$(journal)" 'status 9 Done' 'a missing member comment holds the board'
+assert_not_contains "$(journal)" 'notify merged ' 'nothing sent before the last required comment'
+assert_not_contains "$(journal)" 'hooks post_stage merged ' 'no early merge event'
+assert_not_contains "$(journal)" 'agent ' 'no dispatch while the journal is pending'
+sweep="$(bash "$GS/talos.sh" sweep 9)"
+assert_contains "$sweep" 'warn reason=landing-pending' 'sweep defers to the interrupted batch'
+assert_not_contains "$(journal)" 'worktree sweep' 'sweep cannot remove an interrupted batch worktree'
+assert_not_contains "$(journal)" 'vcs close-issue' 'sweep cannot bypass the comment barrier'
+# The member was already closed by the forge and is no longer discoverable.
+printf '{}' > "$STUB_DIR/read-comments.10"
+rm "$STUB_DIR/comment-issue.10.rc"
+run_merge
+assert_contains "$OUT" 'warn reason=comments-unreadable issue=10' 'an object without a comment list is not an empty thread'
+printf '{"comments":[]}' > "$STUB_DIR/read-comments.10"
+# status takes the issue as its first argument, not as a provider verb.
+printf '[ "$1" != 10 ] || exit 1\n' > "$STUB_DIR/hook.status"
+rn --issue 10 --max-iterations 1
+assert_contains "$OUT" 'warn reason=board-failed issue=10' 'a targeted member can resume the recorded batch'
+rm "$STUB_DIR/hook.status"
+export LIST_ISSUES='[]'
+run_merge
+assert_contains "$OUT" 'recovered=pr=12 issue=9' 'the whole recorded batch completes'
+assert_eq 1 "$(journal | grep -c '^vcs merge-pr ')" 'batch recovery never merges again'
+assert_eq 1 "$(journal | grep -c '^vcs comment-issue 9 ')" 'lead comment is not repeated while a member waits'
+assert_eq 2 "$(journal | grep -c '^vcs comment-issue 10 ')" 'only the failed member comment is retried'
+assert_eq 1 "$(journal | grep -c '^status 9 Done')" 'a successful lead board move is not replayed'
+assert_eq 2 "$(journal | grep -c '^status 10 Done')" 'the provider-closed member gets its board retry'
+assert_eq 1 "$(journal | grep -c '^hooks post_stage merged orchestrator 10 ')" 'member merge event happens once'
+assert_not_contains "$(journal)" 'vcs close-issue 10' 'provider closure needs no second close'
+
+landing_fixture
+printf 1 > "$STUB_DIR/comment-issue.9.rc"
+run_merge
+assert_contains "$OUT" 'warn reason=comment-failed issue=9' 'direct merge prints its warning'
+export LIST_ISSUES='[{"number":9,"labels":[{"name":"pipeline:ready"}]}]'
+run_merge
+assert_contains "$OUT" 'recovered=pr=12 issue=9' 'verified requeue retires the old landing'
+assert_eq 1 "$(journal | grep -c '^vcs comment-issue 9 ')" 'no comment retry on a requeued issue'
+assert_not_contains "$(journal)" 'vcs close-issue' 'no close after requeue'
+assert_not_contains "$(journal)" 'status 9 Done' 'no move after requeue'
+landing_fixture
+printf ': > "$d/requeued"\n' > "$STUB_DIR/hook.comment-issue"
+cat > "$STUB_DIR/hook.list-issues" <<'HOOK'
+if [ -f "$d/requeued" ]; then echo '[{"number":9,"labels":["pipeline:ready"]}]'; exit 0; fi
+HOOK
+run_merge
+assert_file_exists "$STUB_DIR/requeued" 'owner requeues after the initial issue read'
+assert_not_contains "$(journal)" 'vcs close-issue' 'post-comment requeue prevents an obsolete close'
+assert_not_contains "$(journal)" 'status 9 Done' 'post-comment requeue prevents the board move'
+
+landing_fixture
+printf 1 > "$STUB_DIR/close-issue.9.rc"
+run_merge
+assert_contains "$OUT" 'warn reason=close-failed issue=9' 'a failed close remains pending'
+assert_not_contains "$(journal)" 'status 9 Done' 'the board waits for a successful close'
+assert_not_contains "$(journal)" 'notify merged ' 'a failed close is not announced as done'
+rm "$STUB_DIR/close-issue.9.rc"
+printf 1 > "$STUB_DIR/notify.rc"
+run_merge
+assert_contains "$OUT" 'warn reason=notify-failed issue=9' 'a non-blocking warning is not lost on success'
+assert_contains "$OUT" 'recovered=pr=12 issue=9' 'failed notices do not keep the landing open'
+assert_eq 1 "$(journal | grep -c '^vcs comment-issue 9 ')" 'a close retry never repeats the comment'
+assert_eq 1 "$(journal | grep -c '^hooks post_stage issue-closed orchestrator 9 ')" 'issue-closed is delivered after the retry'
+
+landing_fixture ', "comments":{"header":""}'
+printf 1 > "$STUB_DIR/status.rc"
+run_merge
+rm "$STUB_DIR/status.rc"
+run_merge
+assert_contains "$OUT" 'recovered=pr=12 issue=9' 'open after a recorded close is a reopen'
+assert_not_contains "$(journal)" 'vcs comment-issue' 'empty header requires no comment'
+assert_eq 1 "$(journal | grep -c '^vcs close-issue 9 ')" 'a reopened issue stays open'
+assert_eq 1 "$(journal | grep -c '^status 9 Done')" 'a reopen cancels the pending board move'
+
+# The real GitHub board adapter can return success with an unverified sentinel.
+landing_fixture
+printf 'talos:board-unverified project=4\n' > "$STUB_DIR/status.out"
+run_merge
+assert_contains "$OUT" 'warn reason=board-failed issue=9' 'an unverified board response is not a completed move'
+export LIST_ISSUES='[]'
+run_merge
+assert_file_exists "$record" 'second unverified board move remains pending'
+run_merge
+assert_eq 3 "$(journal | grep -c '^status 9 Done')" 'the last board attempt is the third'
+assert_contains "$OUT" 'warn reason=landing-retries-exhausted issue=9 step=board' 'last failed move requests manual reconciliation'
+assert_file_absent "$record" 'a permanently unavailable board does not block future landings'
+assert_eq 1 "$(journal | grep -c '^notify merged #9 ')" 'board retries do not repeat notices'
+
+landing_fixture
+printf 1 > "$STUB_DIR/merge-pr.rc"
+run_merge
+printf 'issue=9 held=12000 expires=13800 pid=%s\n' "$$" > "$LEASE"
+run_merge
+assert_not_contains "$(journal)" 'vcs comment-issue' 'a live issue lease prevents recovery'
+LEASE_RESET
+# A pre-snapshot record cannot prove that a vanished member never existed.
+legacy="$(cut -d' ' -f1-6 "$record")"
+printf '%s\n' "$legacy" > "$record"
+run_merge
+assert_contains "$OUT" 'warn reason=landing-members-unknown' 'old-format landing requests manual reconciliation'
+assert_eq "$legacy" "$(cat "$record")" 'old-format landing is preserved intact'
+assert_not_contains "$(journal)" 'vcs comment-issue' 'old-format landing never guesses the batch'
+
+landing_fixture
+printf 1 > "$STUB_DIR/merge-pr.rc"
+run_merge
+git branch -M main && git branch --set-upstream-to=origin/main main >/dev/null || exit 1
+git checkout -qb feat/issue-9-extra
+printf 'private\n' > version
+git commit -qam private
+private="$(git rev-parse HEAD)"
+cp "$TALOS_ROOT/scripts/pipeline-worktree.sh" "$GS/pipeline-worktree.sh"
+run_merge
+assert_contains "$OUT" 'warn reason=branch-left issue=9' 'recovery warns about an unexpected local tip'
+assert_eq main "$(git symbolic-ref --short HEAD)" 'recovery switches back to the base'
+assert_eq "$private" "$(git rev-parse --verify refs/heads/feat/issue-9-extra)" 'recovery preserves an unpushed branch'
 verify() { bash "$GS/pipeline-landing.sh" verify 12 "$1" 2>"$ERR"; }
 verify "$tree"; assert_eq 0 "$?" 'landed tree matches tested prefix' "$(cat "$ERR")"
 printf 'moved\n' > version; git commit -qam moved

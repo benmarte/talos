@@ -298,7 +298,8 @@ set_cfg '{"agents": {"profile": "claude", "capture_usage": false, "roles": {"dev
   "claude": {"runner": "claude"}}}}'
 stage
 check_rc "AC3 a borrowed model_from that answers 404 stops the stage (non-zero exit)"
-assert_contains "$(cat "$ERR_F")" "url=$BASE/nf/v1/models why=http-404" "AC3 the borrowed profile's URL is named in the failure"
+assert_contains "$(cat "$ERR_F")" "role=developer why=http-404" "AC3 the failure names the role and the borrowed endpoint's HTTP status"
+assert_not_contains "$(cat "$ERR_F")" "$BASE/nf/v1/models" "AC3 credential-bearing gateway addresses stay out of errors"
 assert_eq "0" "$(claude_calls)" "AC3 a borrowed 404: the runner is never invoked"
 
 # ── AC9: MODEL_FROM_TOKEN ───────────────────────────────────────────────────

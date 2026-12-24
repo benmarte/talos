@@ -200,7 +200,7 @@ check "action=wait reason=cap hint=resource:inference" "named PR adoption is sub
 assert_eq "0" "$(lines_for 7)" "no PR wait took a lease"
 open_state "$(pr 70 7 ci)"
 nx
-check "action=wait reason=ci" "existing passive waits are not work"
+check "action=wait reason=ci pr=70 issue=7" "existing passive waits are not work"
 TALOS_RESOURCE_SLOTS='{"cpu":false}' nx
 check "stop reason=state-unavailable" "invalid capacity is never treated as unrestricted"
 export TALOS_RESOURCE_SLOTS='{"inference":1}'

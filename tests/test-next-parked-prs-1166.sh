@@ -123,22 +123,97 @@ check "action=wait reason=human-merge pr=20 issue=18" "AC5 the lowest passed-ove
 reset; cfg 4
 open_state "$(pr 12 9 blocked)" "" "$BLOCKED_12"
 nx
-check "action=wait reason=blocked" "AC5 a blocked PR alone answers wait reason=blocked"
+check "action=wait reason=blocked issue=9 pr=12 on=both" "AC5 a blocked PR alone answers wait reason=blocked"
 reset; cfg 4
 open_state "$(pr 14 11 qa true)" "" "" "$(owner_entry 11)"
 nx
-check "action=wait reason=owner" "AC5 an owner PR alone still answers wait reason=owner"
+check "action=wait reason=owner issue=11 pr=14" "AC5 an owner PR alone still answers wait reason=owner"
 
-# AC6: a blocked issue with no open PR still holds the ready queue.
+# AC22 (#1689): a blocked issue with no open PR holds only itself. It is named
+# when nothing else is left.
+reset; cfg 4; issue 7
+open_state "" 7 '["issue", 5]'
+nx
+check "action=dispatch stage=validator issue=7" "AC22 a blocked issue without a PR does not hold the ready issue"
+reset; cfg 4
+open_state "" "" '["issue", 5]'
+nx
+check "action=wait reason=owner issue=5 on=issue" "AC22 with only the blocked issue left the answer names it"
+reset; cfg 4
+open_state "$(pr 12 9 blocked)" "" "$BLOCKED_12, [\"issue\", 5]" "$(owner_entry 3)"
+nx
+check "action=wait reason=blocked issue=9 pr=12 on=both also=3,5" "AC22 every issue that waits for a person is on the line"
+# PRs past the line cap of the collect are not in the state: a block that may be
+# on one of them still holds, so that its issue is never started a second time.
+reset; cfg 4; issue 7
+open_state "" 7 '["PR", 50]'
+python3 -I -c 'import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["pr_total"] = 41
+json.dump(d, open(p, "w"))' "$STUB_DIR/collect.json"
+nx
+check "action=wait reason=owner pr=50 on=pr" "AC22 a block on a PR the state does not list still holds the ready issue"
+
+# On GitLab and Azure DevOps an issue and a PR may have the same number: a block
+# or question holds the object it is on, and no other.
+kind_entry() { printf '{"n": %s, "kind": "%s", "status": "%s", "question": "which db?"}' "$1" "$2" "${3:-unanswered}"; }
+for flag in "" "--issue 9"; do
+  reset; cfg 4; issue 9
+  open_state "$(pr 9 4 blocked)" 9 '["PR", 9]' "$(kind_entry 9 pr)"
+  # shellcheck disable=SC2086
+  nx $flag
+  check "action=dispatch stage=validator issue=9" "AC22 next $flag: PR 9, blocked and asked about, does not hold issue 9"
+done
+reset; cfg 4
+open_state "$(pr 9 4 qa true)" "" "" "$(kind_entry 9 issue answered)"
+nx
+check "action=wait reason=owner issue=4 pr=9 also=9" "AC22 a reply on issue 9 does not answer the question on PR 9"
+
+# An open question holds its issue also when the issue list did not show the label.
+reset; cfg 4; issue 7; issue 9
+open_state "" "9, 7" "" "$(kind_entry 9 issue)"
+nx
+check "action=dispatch stage=validator issue=7" "AC22 an unanswered question holds its own issue and no other"
+open_state "" 9 "" "$(kind_entry 9 issue)"
+nx
+check "action=wait reason=owner issue=9 on=issue" "AC22 with only that issue left the answer names it"
+
+# A label set after the collect: that candidate is skipped, the walk goes on.
+for label in pipeline:blocked pipeline:needs-owner; do
+  reset; cfg 4; issue 8 "$label"; issue 9
+  open_state "" "8, 9"
+  nx
+  check "action=dispatch stage=validator issue=9" "AC22 a candidate found with $label is skipped, not the whole walk"
+done
+reset; cfg 4; issue 8 pipeline:needs-owner
+open_state "" 8
+nx
+check "action=wait reason=owner issue=8 on=issue" "AC22 with nothing else left the answer names the candidate a person took"
+open_state "" ""
+nx --issue 8
+check "action=wait reason=owner issue=8 on=issue" "an issue question absent from the PR-only list still protects a named issue"
+
+# An answered question on a spec-parked issue (#1726) waits for the block only.
+reset; cfg 4; issue 11 pipeline:blocked
+open_state "$(pr 14 11 qa true)" "" '["issue", 11]' '{"n": 14, "status": "answered", "question": "which db?"}'
+python3 -I -c 'import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["spec_parked"] = [11]
+json.dump(d, open(p, "w"))' "$STUB_DIR/collect.json"
+nx --issue 11
+check "action=wait reason=owner issue=11 pr=14 on=issue hint=spec-unusable" "AC22 an answered question on a spec-parked issue names the block on the issue"
+
+# AC6: beside parked PRs too.
 reset; cfg 4; issue 81
 open_state "$(parked_queued)" 81 '["issue", 99]'
 nx
-# The passed-over PR's wait replaces the issue side's, as on main.
-check "action=wait reason=human-merge pr=20 issue=18" "AC6 a blocked issue without a PR holds the ready issue beside parked PRs"
+check "$START_81" "AC6 a blocked issue without a PR does not hold the ready issue beside parked PRs"
 reset; cfg 4; issue 81
 open_state "" 81 '["issue", 99]'
 nx
-check "action=wait reason=owner" "AC6 a blocked issue without a PR holds the ready issue"
+check "$START_81" "AC6 a blocked issue without a PR does not hold the ready issue"
 reset; cfg 4; issue 81
 open_state "$(parked_blocked)" "81, 82" "$BLOCKED_12" "$(owner_entry 82)" 82
 nx
@@ -154,15 +229,15 @@ reset; cfg 2; issue 81
 open_state "$(pr 12 9 blocked)" 81 "$BLOCKED_12"
 lease 3; lease 5
 nx
-check "action=wait reason=blocked" "AC7 an unleased blocked PR keeps its wait at a full cap"
+check "action=wait reason=blocked issue=9 pr=12 on=both" "AC7 an unleased blocked PR keeps its wait at a full cap"
 
 # AC8: the pinned route is unchanged.
 reset; cfg 4; issue 81; issue 9 pipeline:blocked; issue 11 pipeline:needs-owner
 open_state "$(parked_blocked)" 81 "$BLOCKED_12" "$(owner_entry 14)"
 nx --issue 9
-check "action=wait reason=blocked" "AC8 next --issue on the blocked PR's issue waits"
+check "action=wait reason=blocked issue=9 pr=12 on=both" "AC8 next --issue on the blocked PR's issue waits"
 nx --issue 11
-check "action=wait reason=owner" "AC8 next --issue on the owner PR's issue waits for the owner"
+check "action=wait reason=owner issue=11 pr=14" "AC8 next --issue on the owner PR's issue waits for the owner"
 open_state "$(parked_blocked)" 81 "$BLOCKED_12" "$(owner_entry 11)"
 nx --issue 11
 check "action=ask-owner issue=11 question=which db?" "AC8 a question on the issue itself is still asked"

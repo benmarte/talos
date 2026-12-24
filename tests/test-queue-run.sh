@@ -179,6 +179,18 @@ q_reset; q_three; q_cfg ""; printf 1 > "$STUB_DIR/status.rc"
 qr
 assert_eq 11 "$(merged_prs)" "a board failure preserves the first receipt before another landing"
 assert_line "an acknowledged merge with failed cleanup is not reported as an all-clear" "reason=queue-state-unverified"
+assert_line "the board failure is visible in queue run" "warn reason=board-failed issue=41"
+q_reset; q_three; q_cfg ""; printf 3 > "$STUB_DIR/batch-members.41.rc"
+qr
+assert_eq "" "$(merged_prs)" "an unreadable issue batch prevents even the first queued merge"
+assert_line "the queue warns when it cannot bind the batch" "warn reason=batch-members-unreadable issue=41"
+q_reset; q_three; q_cfg ""; printf '44\n' > "$STUB_DIR/batch-members.41"
+printf 1 > "$STUB_DIR/comment-issue.44.rc"
+qr
+assert_eq 11 "$(merged_prs)" "a failed member comment stops further queue landings"
+assert_line "the member warning reaches queue run" "warn reason=comment-failed issue=44"
+assert_eq "1|0|0" "$(jc '^worktree to-base 41')|$(jc '^status 41 Done')|$(jc '^hooks post_stage queue_merge ')" \
+  "the checkout returns without a board move or queue merge event"
 
 # ── AC2: the two keys and their defaults ─────────────────────────────────────
 EMPTY="$SANDBOX/no-config"

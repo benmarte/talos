@@ -42,10 +42,12 @@ rc=1
 out: stop reason=state-unavailable
 ## owner-wait-blocked-issue
 rc=0
-out: action=wait reason=owner
+out: action=dispatch stage=validator issue=3
+call: view-issue 3
 ## owner-wait-owner-entry
 rc=0
-out: action=wait reason=owner
+out: action=dispatch stage=validator issue=3
+call: view-issue 3
 ## owner-wait-owner-pr
 rc=0
 out: action=dispatch stage=validator issue=3
@@ -64,13 +66,13 @@ rc=0
 out: action=ask-owner issue=3 question=the pipeline needs an owner decision on this issue
 ## named-owner-pr-waits
 rc=0
-out: action=wait reason=owner
+out: action=wait reason=owner issue=3 pr=20
 ## named-owner-pr-answered
 rc=0
 out: action=dispatch stage=developer pr=20 issue=3
 ## named-owner-pr-unverified
 rc=0
-out: action=wait reason=owner
+out: action=wait reason=owner issue=3 pr=20 hint=reply-unread
 ## named-theirs
 rc=0
 out: action=wait reason=theirs
@@ -82,7 +84,7 @@ rc=1
 out: stop reason=usage
 ## named-blocked-label
 rc=0
-out: action=wait reason=blocked
+out: action=wait reason=blocked issue=3 on=issue
 call: view-issue 3
 ## named-no-labels
 rc=0
@@ -333,10 +335,11 @@ out: action=wait reason=batched
 call: view-issue 6
 call: view-issue 5
 call: view-issue 7
-## walk-blocked-candidate-ends-ready-walk
+## walk-blocked-candidate-is-skipped
 rc=0
-out: action=wait reason=blocked
+out: action=dispatch stage=validator issue=4
 call: view-issue 3
+call: view-issue 4
 ## walk-none-candidate
 rc=0
 out: action=wait reason=none

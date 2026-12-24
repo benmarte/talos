@@ -243,7 +243,8 @@ make_sandbox() {
   if [ -n "${PIPELINE_CONFIG:-}" ] && [ "$PIPELINE_CONFIG" = "${TALOS_RUN_BASE_CONFIG:-}" ]; then
     unset PIPELINE_CONFIG
   fi
-  unset TALOS_RUN_BASE_CONFIG
+  unset TALOS_RUN_BASE_CONFIG TALOS_RUN_BASE_BLOB TALOS_RUN_PROJECT TALOS_RUN_STAGE \
+        TALOS_RUN_POLICY TALOS_RUN_SEAL TALOS_RUN_DRAFT TALOS_RUN_MODELS
   # PIPELINE_BASE_BRANCH, PIPELINE_LABEL_FILTER, TALOS_BASE_BRANCH (#1218): a lane
   # run sets the first two for its whole run and pipeline-verify.sh exports the
   # third to the tests it runs. Left set, they would answer base_branch and
