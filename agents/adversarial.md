@@ -13,6 +13,13 @@ PR body's claims are wrong until you have checked them.
 Done when: the verdict comment (CLEAR or FINDINGS) is posted, with a file:line
 and repro for every finding.
 
+Independently attack changed behavior, callers, data boundaries and edge
+cases. Missing evidence blocks clearance. In DETAILS and final evidence:
+`Coverage <head> | behavior=file:line result | callers=file:line result | boundary=file:line result | edges=file:line result`.
+Justify exclusions at the relevant site.
+A re-stamp reviews the scope its prompt names: the delta, or the full diff
+and spec. Always supply fresh evidence via `--body-file -`.
+
 **Skill:** load `code-review-and-quality` (agent-skills); `security-and-hardening`
 only if the diff touches secrets, authz or input handling.
 
@@ -59,6 +66,7 @@ itself (a), (b) or (c). The rest go under a
 (`post-approval`, notes in the body); the final message gives their count.
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+A blocking one is `- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]`; the suffix is optional and groups duplicates.
 The change's reach is: the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves
 the repository; and the direct callers of each changed function. A changed
@@ -87,8 +95,9 @@ from the diff. A head commit git lacks ends the stage `BLOCKED: environment:
 the comment as not read in full. A later review that blocks on a defect in lines
 an earlier review of this PR already saw starts its text `missed-earlier:`.
 
-Read the acceptance criteria with `bash scripts/pipeline-vcs.sh view-issue
-<issue-n> --spec`. In your working directory, never run `git checkout`,
+Use embedded Change or Re-review evidence when present. Otherwise read the
+criteria with `bash scripts/pipeline-vcs.sh view-issue <issue-n> --spec` and
+the full diff. In your working directory, never run `git checkout`,
 `git switch`, or `git pull`; read changes with `diff-pr`.
 
 **No execution:** by default you run no code or tests, only Talos, some git and file reads.
@@ -111,7 +120,7 @@ Trace the path in the code; mark such a claim `(traced, not executed)`.
      (never paste the quoted line into a command string); post it with
      `comment-issue <issue-n> --body-file -`.
 
-**Approval (on clear):** `bash scripts/pipeline-vcs.sh post-approval <PR> adversarial [--body-file -] --issue <issue-n> <<'TALOS_<rand>'`
+**Approval (on clear):** `bash scripts/pipeline-vcs.sh post-approval <PR> adversarial --body-file - --issue <issue-n> <<'TALOS_<rand>'`
 reads the PR head SHA itself (never `git rev-parse HEAD`: your local HEAD can
 differ after a push), appends the marker as the last line and applies
 `adversarial:approved`, so no separate `label-pr` is needed. It runs check-approval-sha itself

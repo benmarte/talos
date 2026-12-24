@@ -985,8 +985,13 @@ finding_outcome() {
     esac
   done
   [ -n "$pr" ] && [ -n "$prev" ] && [ -n "$now" ] || { _hooks_usage; exit 2; }
+  local history=""
+  if [[ "${TALOS_DISPATCH_SHA:-}" =~ ^[a-f0-9]{40}$ ]]; then
+    [ "$(cfg events.enabled)" != false ] || return 0
+    history="$(_events_log_path)" || return 0
+  fi
   out="$(TALOS_FO_ROLE="$role" TALOS_FO_ISSUE="$issue" TALOS_FO_PR="$pr" \
-    TALOS_FO_REPO="$(_talos_repo)" \
+    TALOS_FO_REPO="$(_talos_repo)" TALOS_FO_HISTORY="$history" \
     TALOS_FO_PREV="$prev" TALOS_FO_NOW="$now" TALOS_FO_REPLY="$reply" TALOS_FO_SCRIPTS="$SCRIPT_DIR" python3 -I -c '
 import datetime, json, os, re, sys
 e = os.environ
@@ -999,6 +1004,19 @@ def read(path):
             return f.read().splitlines()
     except OSError:
         return []
+if e["TALOS_FO_HISTORY"]:
+    from itertools import islice
+    from talos_review import record
+    try:
+        replied = os.path.getmtime(e["TALOS_FO_REPLY"])
+    except OSError:
+        replied = 0.0
+    rows = record(e["TALOS_FO_HISTORY"], e["TALOS_FO_REPO"], int(e["TALOS_FO_ISSUE"]),
+                  int(e["TALOS_FO_PR"]), e["TALOS_FO_ROLE"], e["TALOS_DISPATCH_SHA"],
+                  read(e["TALOS_FO_NOW"]), read(e["TALOS_FO_REPLY"]), replied)
+    for row in islice(rows, 20):
+        print(json.dumps(row))
+    sys.exit(0)
 IMPORTANT = re.compile(r"- \[Important\] (\S+):(\d+) — (.*)")
 def findings(lines):
     return [(m.group(1), m.group(1) + ":" + m.group(2), m.group(3).strip())

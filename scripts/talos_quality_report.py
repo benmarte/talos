@@ -1,5 +1,5 @@
 """Aggregate a repository's advisory quality evidence without retaining log text."""
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime
 import re
 
@@ -27,7 +27,7 @@ def _timestamp(value):
         return None
 
 
-def _records(path, repo, start, end, coverage):
+def _records(path, repo, start, end, coverage, developer):
     # Bound even a corrupt unterminated line. Don't turn an unreadable file into
     # a successful empty review; a first run with no events file is normal.
     try:
@@ -57,6 +57,9 @@ def _records(path, repo, start, end, coverage):
             if ts is None or ts.tzinfo is None:
                 coverage['invalid_timestamps'] += 1
                 continue
+            # A PR's first developer run may predate the window.
+            if name and ts < end and rec.get('event') == rec.get('role') == 'developer':
+                developer(rec, start <= ts)
             if not start <= ts < end:
                 continue
             if not name:
@@ -110,6 +113,16 @@ def _decision(rec, row):
     row['manual_approvals'] += rec.get('source') == 'hand' and verdict not in BLOCKS
 
 
+def _signal(signals, outcome, cause):
+    if outcome not in OUTCOMES:
+        return
+    outcomes = signals['finding_outcomes']
+    outcomes[outcome] = outcomes.get(outcome, 0) + 1
+    if cause in talos_events.FINDING_CAUSES:
+        causes = signals['finding_causes']
+        causes[cause] = causes.get(cause, 0) + 1
+
+
 def _launch(rec, row, pending, coverage):
     # Costs of failed launches are separate from the final execution. An
     # attempt index is not evidence that the intervening slots reported usage.
@@ -139,6 +152,120 @@ def _launch(rec, row, pending, coverage):
         row['unknown_retry_counts'] += 1
     else:
         row['missing_retry_events'] += index - previous - 1
+
+
+class _Convergence:
+    """Window costs include unsuccessful work. Discovery is reported, not recall."""
+
+    def __init__(self):
+        self.tasks = {}
+        self.repeated = set()
+        self.reports = set()
+        self.launches = {}
+        self.started = set()
+        self.developers = Counter()
+        self.legacy = 0
+        self.duplicates = set()
+        self.unreadable = set()  # judgments whose findings could not be read
+
+    def developer(self, rec, inside):
+        """A PR's fix rounds are its developer runs after the first, over the
+        whole log; only those inside the window are counted."""
+        pair = count(rec.get('issue')), count(rec.get('pr'))
+        if not all(pair) or rec.get('source') == 'hand':
+            return
+        if inside:
+            self.developers[pair] += pair in self.started
+        self.started.add(pair)
+
+    def finding(self, pair, rec):
+        stage, task, head = rec.get('stage'), rec.get('task'), rec.get('head')
+        if stage not in REVIEWS:
+            return
+        if not (isinstance(task, str) and re.fullmatch('[0-9a-f]{64}', task)
+                and isinstance(head, str) and re.fullmatch('[0-9a-f]{40}', head)):
+            self.legacy += 1
+            return
+        if rec.get('outcome') == 'unreadable':
+            self.unreadable.add((pair, head, stage))
+        if rec.get('outcome') not in ('unresolved', 'duplicate'):
+            return
+        kind = rec.get('discovery')
+        if kind not in ('first', 'missed-earlier', 'introduced-by-fix', 'newly-in-scope', 'repeat'):
+            kind = 'unknown'
+        key = pair, task
+        self.reports.add((key, head, stage))
+        if kind == 'repeat':  # it survived a fix round, whatever it was first
+            self.repeated.add((key, stage))
+        self.tasks.setdefault((key, stage), kind)
+        if rec.get('outcome') == 'duplicate':
+            self.duplicates.add((key, head, stage))
+
+    def launch(self, role, rec):
+        row = self.launches.setdefault(role, Counter())
+        # The final duration covers the retries; their token charges do not.
+        if rec['event'] != 'stage_attempt':
+            duration = talos_events.number(rec.get('duration_s'))
+            row['missing_duration'] += duration is None
+            row['seconds'] += duration or 0
+
+    def summary(self, stages, merged):
+        successes = len({issue for issue, _ in merged})
+        roles = {}
+        kinds = {}
+        for (key, role), kind in self.tasks.items():
+            row = roles.setdefault(role, Counter())
+            row['tasks'] += 1
+            seen = kinds.setdefault(key, set())
+            if kind != 'repeat':
+                row[kind] += 1
+                seen.add(kind)
+        for _, role in self.repeated:
+            roles[role]['repeat'] += 1
+        totals = Counter(next(iter(seen)) if len(seen) == 1 else 'unknown'
+                         for seen in kinds.values() if seen)
+        totals['tasks'] = len(kinds)
+        totals['repeat'] = len({key for key, _ in self.repeated})
+        for _, _, role in self.duplicates:
+            roles[role]['duplicates'] += 1
+        for role, cost in self.launches.items():
+            row = stages[role]
+            buckets = row['spend'], row['retry_spend']
+            cost['recorded_tokens'] = sum(b['tokens'] or 0 for b in buckets)
+            cost['missing_tokens'] = sum(b['unrecorded'] for b in buckets) + row['missing_retry_events']
+            if 'seconds' not in cost and row['retry_spend']['events']:
+                cost['missing_duration'] += 1
+            roles.setdefault(role, Counter()).update(cost)
+            totals.update(cost)
+        counts = Counter((key, head) for key, head, _ in self.reports)
+        totals['duplicates'] = sum(n - 1 for n in counts.values())
+        for (key, head, _) in self.duplicates:
+            if counts[key, head] == 1:
+                totals['duplicates'] += 1
+        for _, _, role in self.unreadable:
+            roles.setdefault(role, Counter())['unreadable_reports'] += 1
+        totals['unreadable_reports'] = len(self.unreadable)
+        if self.developers:
+            totals['developer_rounds'] = sum(self.developers.values())
+            roles.setdefault('developer', Counter())['developer_rounds'] = totals['developer_rounds']
+
+        def metrics(row):
+            result = {k: row[k] for k in ('first', 'missed-earlier', 'introduced-by-fix',
+                      'newly-in-scope', 'repeat', 'unknown', 'missing_tokens', 'missing_duration')}
+            result['duplicates'] = row['duplicates']
+            result['tasks'] = row['tasks']
+            result['unreadable_reports'] = row['unreadable_reports']  # missing data
+            for name, missing in [('recorded_tokens', 'missing_tokens'), ('seconds', 'missing_duration'),
+                                  ('developer_rounds', None)]:
+                value = row.get(name)
+                result[name] = value if missing is None or not row[missing] or value else None
+                result[name + '_per_success'] = (round(value / successes, 3) if successes and
+                                                value is not None and not row[missing] else None)
+            return result
+
+        return dict(metrics(totals), roles={r: metrics(v) for r, v in roles.items()},
+                    successful_issues=successes, legacy_reports=self.legacy,
+                    reports=len(self.reports))
 
 
 def _recommendations(report):
@@ -192,9 +319,12 @@ def collect(path, repo, start, end, *, exclude=None):
                   judge_spend={field: spend() for field in _TOKEN_FIELDS})
     merged, scored = {}, set()
     pending = OrderedDict()
+    convergence = _Convergence()
     fold = talos_events.DoneFold()
     fold.pending = OrderedDict()
-    for position, (ts, rec) in enumerate(_records(path, repo.lower(), start, end, coverage)):
+    states = {}  # the latest state and cause of each head-bound finding
+    records = _records(path, repo.lower(), start, end, coverage, convergence.developer)
+    for position, (ts, rec) in enumerate(records):
         event, role = rec.get('event'), rec.get('role')
         issue, pr = count(rec.get('issue')), count(rec.get('pr'))
         pair = issue, pr
@@ -213,13 +343,15 @@ def collect(path, repo, start, end, *, exclude=None):
         elif event == 'hand_note' and role == 'orchestrator':
             signals['hand_notes'] += 1
         elif event == 'finding_outcome' and role == 'orchestrator' and issue and pr:
-            outcome, cause = rec.get('outcome'), rec.get('cause')
-            if rec.get('stage') in REVIEWS and outcome in OUTCOMES:
-                outcomes = signals['finding_outcomes']
-                outcomes[outcome] = outcomes.get(outcome, 0) + 1
-                if cause in talos_events.FINDING_CAUSES:
-                    causes = signals['finding_causes']
-                    causes[cause] = causes.get(cause, 0) + 1
+            convergence.finding(pair, rec)
+            stage, task = rec.get('stage'), rec.get('task')
+            if stage not in REVIEWS:
+                continue
+            state = talos_events.finding_state(rec), rec.get('cause')
+            if 'task' not in rec:
+                _signal(signals, *state)
+            elif rec.get('outcome') not in talos_events.NOT_FINDINGS and isinstance(task, str):
+                states[pair, stage, task] = state
         elif (issue and (pr or rec.get('pr') is None) and isinstance(role, str) and role in VERDICTS
               and event in (role, 'stage_attempt', 'stage_complete', 'usage')):
             row = _stage(stages, role)
@@ -237,9 +369,13 @@ def collect(path, repo, start, end, *, exclude=None):
                 if len(fold.pending) > _PENDING_LIMIT:
                     fold.pending.popitem(last=False)
             _launch(rec, row, pending, coverage)
+            convergence.launch(role, rec)
     coverage['unfinished_retry_sequences'] += len(pending)
+    for state in states.values():
+        _signal(signals, *state)
     candidates = sorted(merged, key=merged.get, reverse=True)
     report['merged'] = len(candidates)
+    report['convergence'] = convergence.summary(stages, candidates)
     coverage['scored_merges'] = sum(pair in scored for pair in candidates)
     coverage['unscored_merges'] = len(candidates) - coverage['scored_merges']
     for row in stages.values():

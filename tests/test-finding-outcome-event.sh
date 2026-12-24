@@ -56,6 +56,87 @@ causes() { python3 -I -c 'import json, sys; print(",".join(json.dumps(json.loads
 fo() { local r="$1"; shift; bash "$HOOKS" finding_outcome "$r" 9 --pr 12 --prev-file "$PREV" --now-file "$NOW" "$@" 2>"$SANDBOX/err"; }
 fold() { printf '%s\n' "$@"; }
 
+: > "$PREV"
+printf '%s\n' '- [Important] private:1 — SECRET [cause=timer-expiry; fix=cancel; test=reload-once]' > "$NOW"
+a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+TALOS_DISPATCH_SHA="$a" fo reviewer
+TALOS_DISPATCH_SHA="$a" fo security
+printf 'APPROVED: clean\n' > "$NOW"
+TALOS_DISPATCH_SHA="$b" fo reviewer
+assert_eq 'unresolved,duplicate,unknown' "$(outcomes)" 'AC34 restart joins reports but disappearance is not a fix'
+assert_not_contains "$(cat "$LOG")" SECRET 'AC34 no report text in head history'
+printf 'Resolved timer-expiry fixed %s timer:7 reload now cancels\n' "$a" > "$NOW"
+TALOS_DISPATCH_SHA="$b" fo reviewer
+assert_eq fixed "$(field 4 outcome)" 'AC34 explicit recheck resolves the original head'
+rm -f "$LOG"
+
+# rows EXPR: one Python expression over `rows`, the log's finding_outcome events.
+rows() { python3 -I -c 'import json, sys; rows = [r for r in map(json.loads, open(sys.argv[1])) if r.get("event") == "finding_outcome"]; print(eval(sys.argv[2]))' "$LOG" "$1"; }
+K='[cause=timer-expiry; fix=cancel; test=reload-once]'
+judge() {  # <role> <head> <line...>: one judgment in run mode
+  local r="$1" h="$2"; shift 2; printf '%s\n' "$@" > "$NOW"; TALOS_DISPATCH_SHA="$h" fo "$r" --reply-file "$REPLY"
+}
+: > "$REPLY"
+# A false alarm is rejected with no code change; a fix needs a later head.
+judge reviewer "$a" "- [Important] private:1 — race $K"
+judge reviewer "$a" "Resolved timer-expiry fixed $a timer:7 cancels"
+judge reviewer "$a" "Resolved timer-expiry rejected $a timer:7 the timer is cancelled"
+assert_eq "['unresolved', 'unknown', 'rejected']" "$(rows '[r["outcome"] for r in rows]')" 'AC34 a finding is rejected at the head that raised it, never fixed there'
+# A second site of one finding is no duplicate, and a restart keeps the discovery.
+rm -f "$LOG"
+judge reviewer "$a" "- [Important] private:1 — race $K" "- [Important] private:2 — race $K"
+judge reviewer "$a" "- [Important] private:1 — race $K"
+assert_eq "3 unresolved first" "$(rows '[len(rows), *sorted({r["outcome"] for r in rows} | {r["discovery"] for r in rows}, reverse=True)]' | tr -d "[],'")" 'AC34 a second site and a restart are not duplicates or repeats'
+# The developer's word and cause survive a repeated and a carried finding.
+printf 'FINDING private:2 wrong false-alarm: cancelled\n' > "$REPLY"
+judge reviewer "$b" "- [Important] private:1 — race $K"
+judge reviewer "$b" 'APPROVED: none left'
+assert_eq "[('unresolved', 'repeat', 'wrong', 'false-alarm'), ('unknown', None, 'wrong', 'false-alarm')]" \
+  "$(rows '[(r["outcome"], r.get("discovery"), r.get("reply"), r.get("cause")) for r in rows[-2:]]')" 'AC34 the developer reply and cause stay with the finding'
+assert_not_contains "$(cat "$LOG")" cancelled 'AC34 the reply reason is not stored'
+# Every reader counts each finding once, in its latest state, and no placeholder.
+judge security "$b" 'CLEAR: nothing'
+printf '{"event":"merged","role":"orchestrator","repo":"acme/widget","issue":9,"pr":12,"ts":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$LOG"
+read_json() {  # <events verb> <Python expression over d> [verb args]
+  local verb="$1" expr="$2"; shift 2
+  TALOS_PROFILE_RUNNER_OPTIONAL=1 bash "$EVENTS" "$verb" "$@" --json 2>/dev/null | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(json.dumps(eval(sys.argv[1])))' "$expr"
+}
+assert_eq '[0, {"wrong": 1}, null]' "$(read_json effectiveness '[d["coverage"]["invalid_findings"], d["pr_findings"]["roles"].get("reviewer", {}).get("outcomes"), d["pr_findings"]["roles"].get("security")]' --file "$LOG")" 'AC34 effectiveness reads head-bound rows'
+assert_eq '{"reviewer": {"wrong": 1}}' "$(read_json scoreboard 'd["rows"][0]["finding_outcomes"]')" 'AC34 the scoreboard reads head-bound rows'
+assert_eq '[["false-alarm", 1]]' "$(read_json retro '[[c["cause"], c["count"]] for c in d["finding_causes"] or []]')" 'AC34 the retro report counts a cause once per finding'
+assert_eq "1 wrong repeat" "$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import talos_events as t; v = list(t.finding_views(t.read_events(sys.argv[2], kinds={"finding_outcome"}))); print(len(v), t.finding_state(v[0]), v[0].get("discovery") or "repeat")' "$TALOS_ROOT/scripts" "$LOG" 2>&1)" 'AC34 the retro-propose input holds one row per finding'
+# A long or unreadable log never turns a repeat into a first-pass discovery.
+rm -f "$LOG"; : > "$REPLY"
+judge reviewer "$a" "- [Important] private:1 — race $K"
+python3 -I -c 'import sys; open(sys.argv[1], "a").write(("{\"event\":\"usage\",\"pad\":\"%s\"}\n" % ("x" * 1000)) * 1200)' "$LOG"
+judge reviewer "$b" "- [Important] private:1 — race $K"
+last() { tail -n 1 "$LOG" | python3 -I -c 'import json, sys; r = json.loads(sys.stdin.read()); print(*[r.get(k) for k in sys.argv[1:]])' "$@"; }
+assert_eq "repeat $a" "$(last discovery opened)" 'AC34 history survives over 1 MiB of other events'
+chmod 0200 "$LOG"
+judge reviewer "$b" "- [Important] private:3 — another $K"
+chmod 0600 "$LOG"
+assert_eq unknown "$(last discovery)" 'AC34 an unreadable history is unknown'
+# A carried row is no report: it never makes another role's only report a duplicate.
+rm -f "$LOG"; : > "$REPLY"
+judge reviewer "$a" "- [Important] private:10 — race $K"
+judge security "$a" "- [Important] private:10 — race $K"
+judge reviewer "$b" 'APPROVED: clean'
+judge security "$b" "- [Important] private:10 — race $K"
+assert_eq "security unresolved" "$(last stage outcome)" 'AC34 a carried unknown row does not make the only report a duplicate'
+# A reply answers a finding recorded before it: a new finding at that site has none.
+rm -f "$LOG"
+L='[cause=byte-limit; fix=count-bytes; test=long-name]'
+judge reviewer "$a" "- [Important] private:10 — race $K"
+printf 'FINDING private:10 wrong false-alarm: cancelled\n' > "$REPLY"
+judge security "$a" "- [Important] private:10 — size $L"
+assert_eq "security None None" "$(last stage reply cause)" 'AC34 another role has no reply on its new finding at the site'
+judge reviewer "$b" "- [Important] private:10 — size $L"
+judge reviewer "$b" "- [Important] private:10 — size $L"
+assert_eq "[(None, None), ('wrong', 'false-alarm'), (None, None), ('wrong', 'false-alarm')]" \
+  "$(rows '[(r.get("reply"), r.get("cause")) for r in rows[-4:]]')" 'AC34 the reply stays with its own finding, not the new one at that site'
+rm -f "$LOG"; : > "$REPLY"
+
 # ── AC1 ─────────────────────────────────────────────────────────────────────
 fold 'CHANGES: 1 finding' '- [Important] scripts/a.sh:3 — a thing' > "$PREV"
 fold 'APPROVED: fine' > "$NOW"
@@ -283,7 +364,8 @@ fo_fixture() {  # $1 = the developer's final message line after the PR URL; $2 =
   cat > "$STUB_DIR/hook.developer.1" <<'HOOK'
 printf bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$d/pr-head.12"
 HOOK
-  printf 'CHANGES: 2 findings\n- [Important] scripts/a.sh:3 — the first\n- [Important] scripts/b.sh:9 — the second\n' > "$STUB_DIR/message.reviewer.1"
+  printf 'CHANGES: 2 findings\n- [Important] scripts/a.sh:3 — the first %s\n- [Important] scripts/b.sh:9 — the second %s\n' \
+    '[cause=timer-expiry; fix=cancel; test=reload-once]' '[cause=byte-limit; fix=count-bytes; test=long-name]' > "$STUB_DIR/message.reviewer.1"
   printf '%s\n' "$2" > "$STUB_DIR/message.reviewer.2"
   rm -f "$LOG"
 }
@@ -292,25 +374,24 @@ fo_fixture 'FINDING scripts/a.sh:3 intentional: kept on purpose' 'APPROVED: the 
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 2
 assert_eq "0" "$RC" "AC9 the run exits 0"
 assert_eq "1" "$(grep -c '^agent developer$' "$STUB_DIR/journal")" "AC9 the fixture ran one developer fix round"
-assert_eq "2" "$(lines)" "AC9 CHANGES, a fix round with a marker, then APPROVED: two events"
-assert_eq "intentional,fixed" "$(outcomes)" "AC9 the marked finding has the marker's outcome, the other fixed"
-assert_eq "kept on purpose" "$(field 1 note)" "AC9 the marker's reason is the note"
+assert_eq "unresolved,unresolved,unknown,unknown" "$(outcomes)" "AC9 neither developer claims nor silence resolve findings"
+assert_eq "<absent>" "$(field 1 note)" "AC9 private explanations stay out of history"
 assert_eq "reviewer" "$(field 1 stage)" "AC9 the stage is the reviewer"
 assert_eq "9" "$(field 1 issue)" "AC9 the issue is the run's"
 assert_eq "12" "$(field 1 pr)" "AC9 the pr is the run's"
 
 fo_fixture 'fixed both' 'APPROVED: the new head is fine'
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 1
-assert_eq "0" "$(lines)" "AC9 a first-round CHANGES alone appends no event"
+assert_eq "unresolved,unresolved" "$(outcomes)" "AC9 first-round findings survive restart"
 
 fo_fixture 'FINDING scripts/a.sh:3 fixed environment: a flaky runner' 'APPROVED: the new head is fine'
 TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 2
-assert_eq '"environment",null' "$(causes)" "AC3 talos.sh run records the developer marker's cause on the finding_outcome event"
+assert_eq 'environment' "$(field 3 cause)" "AC3 talos.sh run records the developer marker's cause on the finding_outcome event"
 
 for V in RESTAMP_PASS RESTAMP_FAIL; do
   fo_fixture 'fixed both' "$V: restamp"
   TALOS_LEASE_TTL_S=1800 TALOS_NOW=14000 rn --max-iterations 2
-  assert_eq "0" "$(lines)" "AC9 a reviewer $V verdict after the first round appends no event"
+  assert_eq "unresolved,unresolved" "$(outcomes)" "AC9 a reviewer $V verdict after the first round adds no event"
 done
 
 finish

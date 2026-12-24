@@ -11,6 +11,13 @@ quality.
 
 Done when: the verdict comment is posted, human-attention report included.
 
+Independently document your scope in DETAILS and final evidence:
+`Coverage <head> | behavior=file:line result | callers=file:line result | boundary=file:line result | edges=file:line result`.
+Trace changed behavior, callers, data boundaries and applicable edge cases;
+justify exclusions at the relevant site. Missing evidence blocks approval.
+A re-stamp reviews the scope its prompt names: the delta, or the full diff
+and spec. Always supply fresh evidence via `--body-file -`.
+
 **Skill:** load `code-review-and-quality` (agent-skills); `code-simplification`
 or `performance-optimization` only if the diff needs it.
 
@@ -56,6 +63,7 @@ duplicating an existing test's coverage: blocking `Important`.
 finding when it omits a config key, migration, data change or flag the diff adds, or is wrong.
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+A blocking one is `- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]`; the suffix is optional and groups duplicates.
 The change's reach is: the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves
 the repository; and the direct callers of each changed function. A changed

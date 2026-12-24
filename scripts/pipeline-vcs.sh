@@ -726,6 +726,10 @@
 #                                             read-attempt and post-approval's duplicate-
 #                                             marker check (#172). Fail-closed: prints
 #                                             nothing and exits 1 on any page failure.
+#   previous-comment <pr> <sha256>            (#1722) Print the one comment of
+#                                             read-comments whose body has that
+#                                             digest, byte for byte; exit 1 when
+#                                             none does. Read-only.
 #   upsert-pr-comment <pr> --marker <name> --body-file <path|->
 #                                             Keep ONE marker comment on PR <pr> up to date
 #                                             (#381, epic #334; github, github-api, azure
@@ -1185,7 +1189,7 @@ fi
 _VCS_READ=false
 case "$VERB" in
   capabilities|resolve-repo|slug-for|current-user|user-id|issue-assignees|list-assignees|list-sprint|\
-  list-issues|view-issue|has-spec|check-epic-acceptance|read-comments|read-attempt|check-attempt|\
+  list-issues|view-issue|has-spec|check-epic-acceptance|read-comments|previous-comment|read-attempt|check-attempt|\
   list-prs|view-pr|diff-pr|pr-files|pr-head|pr-head-ref|pr-merge-commit|pr-state|pr-behind|\
   pr-is-draft|pr-mergeable|pr-closes-issue|check-approval-sha|check-pr-body|check-pr-files|\
   check-closing-keyword|find-pr|base-protection|required-roles|pr-ci-runs|pr-checks|\
@@ -4275,9 +4279,10 @@ VALID_ROLES = set(APPROVAL_LABELS.values())
 MARKER_RE = re.compile(r'<!--\s*talos:approval\s+sha=([0-9a-f]+)\s+role=(\S+?)\s*-->')
 # A findings comment's last line (#1673): its role is the comment's own Agent header line.
 REVIEWED_RE = re.compile(r'<!--\s*talos:reviewed\s+sha=([0-9a-f]{40}|[0-9a-f]{64})\s*-->')
-# The header is comments.header, as the other readers of a stage's comment take it.
+# The header is comments.header, as the other readers of a stage's comment take it;
+# a re-stamp appends the suffix — re-stamp to it (#1722).
 _pre, _, _post = (os.environ.get('TALOS_COMMENT_HEADER') or '**Agent:** {role} (talos)').partition('{role}')
-AGENT_RE = re.compile(re.escape(_pre.strip()) + r'\s*([a-z0-9_-]+)\s*' + re.escape(_post.strip()))
+AGENT_RE = re.compile(re.escape(_pre.strip()) + r'\s*([a-z0-9_-]+)\s*' + re.escape(_post.strip()) + r'(?: — re-stamp)?')
 
 # Author trust set (#187): _vcs_shared_trust_py, the same definition
 # read-attempt and the needs-owner reader use (see there for the rationale).
@@ -15323,6 +15328,13 @@ if [ "$VERB" = "post-approval" ]; then
   }
 
   _pa_sha="$(_vcs_judged_head "$_pa_n")" || exit 1
+  case "$_pa_role:$_pa_recover" in
+    reviewer:0 | security:0 | adversarial:0)
+      if [ -n "$_judged_sha" ] && ! python3 -I -B "$SCRIPT_DIR/talos_review.py" coverage "$_pa_body_file" "$_pa_sha"; then
+        echo "pipeline-vcs: post-approval: missing or stale review coverage" >&2
+        exit 1
+      fi ;;
+  esac
 
   # (#836) CI in parallel with QA: the qa approval needs a green required CI at
   # this head. In every other mode, and for docs, a required check that is red at
@@ -15515,6 +15527,19 @@ _pv_labels() {  # block the PR (and the issue): label-pr/label-issue are idempot
     return 1
   }
 }
+# previous-comment <pr> <sha256> (#1722): the one comment a review prompt names
+# by digest, for a stage that may run this script and no pipe.
+if [ "$VERB" = "previous-comment" ]; then
+  if [[ ! "${ARGS[0]:-}" =~ ^[1-9][0-9]*$ || ! "${ARGS[1]:-}" =~ ^[a-f0-9]{64}$ ]]; then
+    echo "pipeline-vcs: usage: previous-comment <pr> <sha256>" >&2
+    exit 2
+  fi
+  # The child's own code: a rate limit stays 7, so the stage waits.
+  _pc="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-comments "${ARGS[0]}")" || exit $?
+  printf '%s' "$_pc" | python3 -I "$SCRIPT_DIR/change_evidence.py" previous "${ARGS[1]}"
+  exit
+fi
+
 if [ "$VERB" = "post-verdict" ]; then
   if [ "$PROVIDER" != "github" ] && [ "$PROVIDER" != "github-api" ] && [ "$PROVIDER" != "azure" ] && [ "$PROVIDER" != "gitlab" ]; then
     echo "pipeline-vcs: post-verdict: not implemented for provider '$PROVIDER'" >&2

@@ -11,6 +11,13 @@ issues.
 
 Done when: the verdict comment is posted.
 
+For PRs independently trace changes through callers, trust boundaries and
+edge cases. Missing evidence blocks clearance. In DETAILS and final evidence:
+`Coverage <head> | behavior=file:line result | callers=file:line result | boundary=file:line result | edges=file:line result`.
+Justify exclusions at the relevant site.
+A re-stamp reviews the scope its prompt names: the delta, or the full diff
+and spec. Always supply fresh evidence via `--body-file -`.
+
 **Design mode** (the prompt says so, #837; the `threat` stage): no PR, no diff,
 no verdict, and the rest of this profile does not apply. Threat-model the spec
 for the gaps review otherwise finds late: races, bypass paths, what an approval
@@ -53,6 +60,7 @@ in the same comment. Notes alone are CLEAR (`post-approval`, notes in the body);
 message gives their count.
 
 **Finding tags:** each finding is `- [Important|Nit] <path>:<line> — <text>`.
+A blocking one is `- [Important] <path>:<line> — <text> [cause=<slug>; fix=<slug>; test=<slug>]`; the suffix is optional and groups duplicates.
 The change's reach is: the functions or blocks holding a changed line; every
 function they call inside the repository, followed through until the call leaves
 the repository; and the direct callers of each changed function. A changed

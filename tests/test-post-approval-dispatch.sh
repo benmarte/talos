@@ -47,7 +47,8 @@ assert_contains "$(cat "$STUB_DIR/review" 2>/dev/null)" '+reviewed-A' 'the revie
 read -r id sha < "$STUB_DIR/receipt" || exit 1
 post() {
   : > "$GH_LOG"
-  OUT="$(bash "$VCS" "$@" --issue 9 --body-file - 2>&1 <<< 'AC1 failed: expected 2, got 3')"; RC=$?
+  OUT="$(bash "$VCS" "$@" --issue 9 --body-file - 2>&1 <<< "AC1 failed: expected 2, got 3
+Coverage $A | behavior=a:1 ok | callers=b:2 ok | boundary=c:3 ok | edges=d:4 ok")"; RC=$?
 }
 refused() {
   assert_eq 1 "$RC" "$1: rejected" "$OUT"

@@ -142,7 +142,8 @@ def total_usage(row):
 REVIEWS = ("reviewer", "security", "adversarial")
 GATES = REVIEWS + ("qa",)
 BLOCKS = ("CHANGES", "FINDINGS", "FAIL")
-OUTCOMES = ("fixed", "wrong", "intentional", "not-worth-it", "unclassified")
+OUTCOMES = ("fixed", "wrong", "intentional", "not-worth-it", "unclassified",
+            "rejected", "unresolved", "duplicate", "unknown")
 DIGEST = re.compile(r"[a-f0-9]{64}")
 CONTEXT = {"base_sha": SHA, "spec_key": re.compile(r"spec-[a-f0-9]{16}"),
            "environment_digest": DIGEST, "policy_digest": DIGEST}
@@ -340,6 +341,7 @@ def report(events, opts, samples=None):
     coverage = dict(invalid_dispatches=0, invalid_findings=0, missing_inputs=0,
                     mixed_policy_roles=0, unjoined=spend())
     repo = None
+    finding_records = []
     for pos, rec in enumerate(events, 1):
         name = rec.get("repo")
         if name not in (None, ""):
@@ -354,17 +356,7 @@ def report(events, opts, samples=None):
             _workload(samples["workloads"], rec)
             continue
         if event == "finding_outcome":
-            stage, citation, outcome = rec.get("stage"), rec.get("finding"), rec.get("outcome")
-            if (role != "orchestrator" or stage not in REVIEWS or outcome not in OUTCOMES
-                    or not issue or not pr or not isinstance(citation, str) or not re.fullmatch(r"\S+:[0-9]+", citation)):
-                coverage["invalid_findings"] += 1
-                continue
-            outcomes[stage][outcome] += 1
-            cause, note = rec.get("cause"), rec.get("note")
-            marked = (outcome == "fixed" and cause != "false-alarm" and
-                      (cause in talos_events.FINDING_CAUSES or (isinstance(note, str) and bool(note.strip()))))
-            stages = citations[issue, pr, citation]
-            stages[stage] = stages.get(stage, False) or marked
+            finding_records.append(rec)
             continue
         if pr and (event, role) in (("merged", "orchestrator"), ("developer", "developer")):
             pr_events.append({"event": event, "role": role, "issue": issue, "pr": pr})
@@ -387,6 +379,22 @@ def report(events, opts, samples=None):
             coverage["invalid_dispatches"] += 1
         elif samples is not None and row is not None and name and name.strip():
             row["repo"] = repo
+    for rec in talos_events.finding_views(finding_records):
+        stage, outcome = rec.get("stage"), talos_events.finding_state(rec)
+        issue, pr = count(rec.get("issue")), count(rec.get("pr"))
+        # A head-bound record cites a digest of its site, never the path.
+        citation = rec.get("site" if "task" in rec else "finding")
+        shape = DIGEST if "task" in rec else re.compile(r"\S+:[0-9]+")
+        if (rec.get("role") != "orchestrator" or stage not in REVIEWS or outcome not in OUTCOMES
+                or not issue or not pr or not matches(shape, citation)):
+            coverage["invalid_findings"] += 1
+            continue
+        outcomes[stage][outcome] += 1
+        cause, note = rec.get("cause"), rec.get("note")
+        marked = (outcome == "fixed" and cause != "false-alarm" and
+                  (cause in talos_events.FINDING_CAUSES or (isinstance(note, str) and bool(note.strip()))))
+        stages = citations[issue, pr, citation]
+        stages[stage] = stages.get(stage, False) or marked
     roles, matched, repeated = summarize(rows, coverage, retries, samples)
     return {"dispatches": roles, "retry_attempts": retries, "matched_inputs": matched,
             "repeated_signals": repeated, "pr_findings": findings(citations, outcomes),
