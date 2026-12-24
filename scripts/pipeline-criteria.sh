@@ -465,7 +465,7 @@
 #       pick the feature file for each listed file instead of naming that path;
 #       the `**Tests:**` line and the marker keep the target.
 #
-# Exit codes: 0 ok, 1 a failing report or an unreadable/empty input, 2 usage, 3 no usable runner, 4 an unusable spec, 5 a broken environment (qa-run).
+# Exit codes: 0 ok, 1 a failing report or an unreadable/empty input, 2 usage, 3 no usable runner, 4 an unusable spec, 5 a broken environment (qa-run), 76 no verify slot (qa-run, red-check: admission.verify_slots, #1737; nothing ran and nothing was judged).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -1410,6 +1410,23 @@ _qa_restore_frozen() {
 # Exit hook: the restores, each tried.
 _qa_exit() { _qa_restore_frozen; _qa_restore; _qa_restore_home; }
 
+# Admission (#1737): with admission.verify_slots set, `qa-run` and `red-check`
+# each hold one of the host's verify slots for the whole verb, claimed before
+# anything they judge is read: a wait therefore leaves nothing stale, and their
+# own verify runs never claim again. _slots_wanted answers whether to claim;
+# _admitted VERB ARG... re-runs the verb under a slot (exit 76: none, nothing ran).
+_SLOTS=""
+_slots_wanted() {
+  _SLOTS="$(cfg admission.verify_slots 2>/dev/null)"
+  case "$_SLOTS" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  case " ${TALOS_ADMISSION_HELD:-} " in *" verify "*) return 1 ;; esac
+}
+_admitted() {
+  # $2 is the issue (both verbs): it names this run's place in the queue.
+  TALOS_ADMISSION_ISSUE="${2:-}" \
+    python3 -I "$SCRIPT_DIR/pipeline-admission.py" run --slots "$_SLOTS" -- bash "$SCRIPT_DIR/pipeline-criteria.sh" "$@"
+}
+
 # _qa_unverifiable_line N_PROSE (#1095): beside prose criteria, what
 # qa.unverifiable makes of one QA cannot check. `fail` or the default `note`.
 _qa_unverifiable_line() {
@@ -2328,7 +2345,7 @@ _frozen_failed_cases() {
 }
 
 cmd_qa_run() {
-  local issue="${1:-}" pr="${2:-}" base="" ack="" top
+  local issue="${1:-}" pr="${2:-}" base="" ack="" top _argv=("$@")
   [ $# -ge 2 ] || usage
   shift 2
   while [ $# -gt 0 ]; do
@@ -2357,6 +2374,21 @@ cmd_qa_run() {
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-qa-run.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: qa-run: no scratch directory" >&2; return 1; }
   if type _talos_on_exit >/dev/null 2>&1; then _talos_on_exit "rm -rf \"$tmp\""; fi
+  # #1737: teardown never waits for a slot, so it runs before the claim. The
+  # admitted run is told so, once: no test command it starts inherits that.
+  local _torn="${TALOS_QA_TORN_DOWN:-}"
+  unset TALOS_QA_TORN_DOWN
+  if _slots_wanted; then
+    local _c
+    _QA_TEARDOWN=()
+    while IFS= read -r _c; do [ -z "$_c" ] || _QA_TEARDOWN+=("$_c"); done <<EOF
+$(cfg verify.teardown 2>/dev/null)
+EOF
+    _verify_base_set "$base"
+    ( export TALOS_ADMISSION_HELD=verify; _qa_teardown )
+    TALOS_QA_TORN_DOWN=1 _admitted qa-run "${_argv[@]}"
+    return $?
+  fi
   # The raw outputs of an earlier run of this PR are replaced (#751).
   _QA_RAW_SRC="$tmp"; _QA_RAW_DST="$top/.talos/qa-run-$pr"
   rm -rf "${_QA_RAW_DST:?}"
@@ -2475,7 +2507,7 @@ EOF
 
   # verify.teardown (#1229): once per call, before the first verify.ready and
   # the head run; never again before the re-run, regression, red or frozen run.
-  _qa_teardown
+  [ -n "$_torn" ] || _qa_teardown
 
   # The red commit, resolved before the head run: per-case selection (#1303) needs
   # its merge-base to tell the cases this branch added from the ones that predate
@@ -2790,6 +2822,7 @@ cmd_red_check() {
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/talos-red-check.XXXXXX")" && [ -d "$tmp" ] \
     || { echo "pipeline-criteria: red-check: no scratch directory" >&2; return 1; }
   if type _talos_on_exit >/dev/null 2>&1; then _talos_on_exit "rm -rf \"$tmp\""; fi
+  if _slots_wanted; then _admitted red-check "$@"; return $?; fi
   _verify_base_set
 
   # 1. The spec, as data; what there is to check.

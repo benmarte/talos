@@ -1372,6 +1372,25 @@
       },
       "additionalProperties": false
     },
+    "admission": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "default": "static",
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        },
+        "verify_slots": {
+          "type": "integer",
+          "default": 0,
+          "description": "May be set in the user-level file or the repo's talos.pipeline.json."
+        }
+      },
+      "patternProperties": {
+        "^_note($|_)": true
+      },
+      "additionalProperties": false
+    },
     "retro": {
       "type": "object",
       "properties": {
