@@ -312,7 +312,17 @@
 #                                             ready_for_review run replaces it.
 #                                             It never passes, so a persistent
 #                                             skip ends exit 2 at the deadline.
-#              <n> --wait <seconds>           ...poll (30, 60, then 120 s steps) until not 2 or
+#                                             A GitHub read that fails is exit 2
+#                                             too, never a pass, with a
+#                                             `pr-checks-required: unread:` stderr
+#                                             line that tells it from pending
+#                                             (#1727).
+#              <n> --no-requeue               ...read only (#1727): azure sends
+#                                             no requeue of a stuck policy
+#                                             evaluation (it reads as pending)
+#                                             and writes no marker; other
+#                                             providers answer as without it
+#              <n> --wait <seconds>          ...poll (30, 60, then 120 s steps) until not 2 or
 #                                             <seconds> (digits, <= 3600, read in
 #                                             base 10: 08 and 09 are valid, 0010
 #                                             is 10; #449) pass;
@@ -667,13 +677,16 @@
 #                                             a PR with no labels still exits 0. Takes
 #                                             --stale-list, not --evidence-list (exit 2).
 #   record-attempt <issue-n> <stage>          Record one attempt for the given blocking
-#     [--pr <pr-n> | --idempotency-key <token>]
+#     [--pr <pr-n> | --idempotency-key <token>] [--conflict]
 #                                             stage on the issue. Reads prior state,
 #                                             computes new per-stage count and running
 #                                             total, posts a <!-- talos:attempt --> marker
 #                                             comment, and prints "stage=<s> count=<k>
-#                                             total=<t>" on stdout. Exits non-zero when
-#                                             either ceiling would be exceeded.
+#                                             total=<t>" on stdout. A round over a ceiling
+#                                             is refused: nothing is recorded, exit 1.
+#                                             --conflict (developer): a merge-conflict
+#                                             round, counted only against
+#                                             limits.max_conflict_rounds.
 #                                             --pr <pr-n>: derives the idempotency key
 #                                             itself as "<stage>-<pr-head-sha>" by
 #                                             resolving the PR's current head SHA
@@ -961,10 +974,10 @@
 #                                             provider`) and the collect lists the whole
 #                                             label as before.
 #   check-attempt <issue-n> [<stage> [--pr <pr-n>]]  Exit 1 (and print reason) when EITHER
-#                                             ceiling is already reached for the issue;
+#                                             ceiling leaves no room for another round;
 #                                             exit 0 otherwise. Does NOT record a new
 #                                             attempt — use record-attempt for that.
-#                                             With <stage>, judges the attempt that
+#                                             With <stage>, judges the round that
 #                                             `record-attempt <issue-n> <stage> [--pr <pr-n>]`
 #                                             would record next.
 #   assert-sync                               Assert the working tree is clean AND level
@@ -1061,6 +1074,8 @@
 #                               pipeline:blocked (default: 3)
 #   limits.max_total_dispatches absolute ceiling on total developer dispatches
 #                               per issue — never resets (default: 8)
+#   limits.max_conflict_rounds  merge-conflict rounds per issue, counted on
+#                               their own (default: 3)
 #   limits.max_retries          max retries per network call after a rate-limit
 #                               / transient error, on top of the original try
 #                               (default: 5, so up to 6 total attempts). Must be
@@ -2601,8 +2616,8 @@ print('\n'.join(lines))
 #           marker (fail closed) with one stderr line saying how to fix it.
 #           TALOS_CONTRACT_ROLES_ENV (#178) -- KNOWN_STAGES, derived from
 #           scripts/pipeline-contract.sh's TALOS_ROLES.
-#   stdout: "stage=<s> count=<k> total=<t>[ key=<tok>]" (or "stage= count=0
-#           total=0" when no marker exists), preceded by any
+#   stdout: "stage=<s> count=<k> total=<t>[ conflicts=<c>][ key=<tok>]" (or
+#           "stage= count=0 total=0" when no marker exists), preceded by any
 #           `talos:marker-authors-unverified` passthrough line.
 #   stderr: one `talos:marker-authors-rejected authors=<comma list>` line
 #           when the trust set is enforced and at least one marker was
@@ -2621,11 +2636,12 @@ import json, os, re, sys
 LOOSE_RE = re.compile(r'<!--\s*talos:attempt\b[^>]*-->')
 
 # Stage-2 strict extractor: only matches a syntactically valid marker.
-# Group 4 (key=<token>) is optional (#172 --idempotency-key); pre-existing
-# markers without it continue to parse unchanged.
+# Group 4 (conflicts=<n>, the merge-conflict rounds, #1688) and group 5
+# (key=<token>, #172 --idempotency-key) are optional; pre-existing markers
+# without them continue to parse unchanged.
 MARKER_RE = re.compile(
     r'<!--\s*talos:attempt\s+stage=(\S+)\s+count=(\d+)\s+total=(\d+)'
-    r'(?:\s+key=([A-Za-z0-9._-]+))?\s*-->$',
+    r'(?:\s+conflicts=(\d+))?(?:\s+key=([A-Za-z0-9._-]+))?\s*-->$',
     re.MULTILINE
 )
 # Single source of truth: scripts/pipeline-contract.sh's TALOS_ROLES,
@@ -2712,7 +2728,7 @@ for c in reversed(raw_comments):
         )
         sys.exit(1)
 
-    stage, count_str, total_str, key_val = m.group(1), m.group(2), m.group(3), m.group(4)
+    stage, count_str, total_str, conflicts_str, key_val = m.groups()
     # Semantic validation: stage must be known, values non-negative, count <= total.
     if stage not in KNOWN_STAGES:
         print(f'pipeline-vcs: read-attempt: unrecognised stage \"{stage}\" in marker — fail-closed', file=sys.stderr)
@@ -2725,7 +2741,8 @@ for c in reversed(raw_comments):
     if total_val < count_val:
         print('pipeline-vcs: read-attempt: total < count in marker — fail-closed', file=sys.stderr)
         sys.exit(1)
-    found = (stage, count_val, total_val, key_val or '')
+    extra = ''.join(f' {k}={v}' for k, v in (('conflicts', conflicts_str), ('key', key_val)) if v)
+    found = f'stage={stage} count={count_val} total={total_val}{extra}'
     break
 
 # One machine-readable line per invocation (#187), never one per marker --
@@ -2735,11 +2752,7 @@ if rejected_authors_seen:
     print('talos:marker-authors-rejected authors=' + ','.join(rejected_authors_seen), file=sys.stderr)
 
 if found:
-    stage, count_val, total_val, key_val = found
-    if key_val:
-        print(f'stage={stage} count={count_val} total={total_val} key={key_val}')
-    else:
-        print(f'stage={stage} count={count_val} total={total_val}')
+    print(found)
 else:
     # No marker detected at all — treat as zero attempts (deliberate, not accidental).
     print('stage= count=0 total=0')
@@ -3969,20 +3982,23 @@ _vcs_mr_number_from_url() {
   printf '%s\n' "$1" | grep -oE '/merge_requests/[0-9]+' | tail -1 | sed 's|.*/||'
 }
 
-# _vcs_shared_attempt_blocked <verb> <count> <total> <max-count> <max-total> <stage>
-#   Prints "pipeline-vcs: <verb>: BLOCKED — ..." to stderr for each ceiling
-#   that is met/exceeded (total dispatches first, then per-stage consecutive
-#   attempts). Shared by check-attempt (pre-check) and record-attempt
-#   (post-record check) in both adapters, so the two can no longer drift on
-#   BLOCKED wording. Returns 1 if either ceiling is blocked, 0 otherwise.
+# _vcs_shared_attempt_blocked <verb> <count> <total> <max-count> <max-total> <stage> [<test>]
+#   <count> and <total> are the rounds that have run: a cap of N allows N
+#   (#1688). Prints "pipeline-vcs: <verb>: BLOCKED — ..." to stderr for each
+#   ceiling with no room left (total dispatches first, then per-stage
+#   consecutive attempts). A replay of a recorded round passes <test> -gt: it
+#   is one of those rounds, so only a ceiling it is over blocks it. Shared by
+#   check-attempt and record-attempt in both adapters, so the two can no longer
+#   drift on BLOCKED wording (`talos.sh` reads the count, key and cap from the
+#   line). Returns 1 if either ceiling is blocked, 0 otherwise.
 _vcs_shared_attempt_blocked() {
-  local verb="$1" count="$2" total="$3" max_count="$4" max_total="$5" stage="$6"
+  local verb="$1" count="$2" total="$3" max_count="$4" max_total="$5" stage="$6" op="${7:--ge}"
   local blocked=false
-  if [ "$total" -ge "$max_total" ]; then
+  if [ "$total" "$op" "$max_total" ]; then
     echo "pipeline-vcs: ${verb}: BLOCKED — total dispatches (${total}) >= max_total_dispatches (${max_total})" >&2
     blocked=true
   fi
-  if [ -n "$stage" ] && [ "$count" -ge "$max_count" ]; then
+  if [ -n "$stage" ] && [ "$count" "$op" "$max_count" ]; then
     echo "pipeline-vcs: ${verb}: BLOCKED — ${stage} consecutive attempts (${count}) >= max_fix_attempts (${max_count})" >&2
     blocked=true
   fi
@@ -3990,29 +4006,35 @@ _vcs_shared_attempt_blocked() {
   return 0
 }
 
-# _vcs_attempt_message <stage> <count> <total> <max-count> <max-total> <pr-or-empty>
+# _vcs_shared_conflict_blocked <verb> <rounds> <max> [<test>]: the same, for
+# the merge-conflict rounds and limits.max_conflict_rounds (#1688).
+_vcs_shared_conflict_blocked() {
+  [ "$2" "${4:--ge}" "$3" ] || return 0
+  echo "pipeline-vcs: ${1}: BLOCKED — merge-conflict rounds (${2}) >= max_conflict_rounds (${3})" >&2
+  return 1
+}
+
+# _vcs_attempt_message <stage> <count> <max-count> <pr-or-empty>
 #   The attempt record's first line, the one a person reads (#1412). Nothing
-#   reads it back: the marker line under it carries the state.
+#   reads it back: the marker line under it carries the state. <stage> is
+#   `merge-conflict` for a conflict round. A refused round has no record; its
+#   comment is `talos.sh`'s (#1688).
 _vcs_attempt_message() {
-  local stage="$1" count="$2" total="$3" max_count="$4" max_total="$5" pr="$6"
-  local bt='`' ref='#' name ord sent under where look spec=""
-  local stopped="so Talos has stopped." quiet="so you don't need to do anything."
-  local at_total="This was round $total across all stages, and it stops after $max_total rounds in total."
-  local at_stage="It stops after $max_count rounds at one stage."
-  local resume="then remove ${bt}pipeline:blocked${bt} and run Talos again."
+  local stage="$1" count="$2" max_count="$3" pr="$4"
+  local bt='`' ref='#' name sent under where spec=""
+  local quiet="so you don't need to do anything."
   case "$PROVIDER" in gitlab | azure) ref='!' ;; esac
   case "$stage" in
     qa) name=QA ;;
     pm) name=PM ;;
     *) name="$(printf '%s' "${stage:0:1}" | tr '[:lower:]' '[:upper:]')${stage:1}" ;;
   esac
-  case $((count % 100)):$((count % 10)) in
-    1[123]:*) ord="${count}th" ;;
-    *:1) ord="${count}st" ;;
-    *:2) ord="${count}nd" ;;
-    *:3) ord="${count}rd" ;;
-    *) ord="${count}th" ;;
-  esac
+
+  if [ "$stage" = merge-conflict ]; then
+    printf '**%s conflicts with its base branch (conflict round %s of %s).** Talos is asking the developer to merge it, %s' \
+      "PR${pr:+ $ref$pr}" "$count" "$max_count" "$quiet"
+    return 0
+  fi
 
   if [ -n "$pr" ]; then
     sent="$name sent PR $ref$pr back"
@@ -4021,33 +4043,16 @@ _vcs_attempt_message() {
     # Name a comment only for a stage that posts one: a docs round (red CI), a
     # developer round (conflict, changed spec) and comments off have none.
     where="a problem such as a failed check, a merge conflict or a changed spec"
-    look="Check the PR's checks and merge state and the issue's spec, fix what is wrong,"
     case "$stage:$(cfg comments.enabled)" in
       qa:true | reviewer:true | security:true | adversarial:true)
-        where="in the $name comment on the PR"
-        look="Read the $name comment on the PR, fix what it names," ;;
+        where="in the $name comment on the PR" ;;
     esac
-    if [ "$total" -ge "$max_total" ]; then
-      printf '**%s, %s** %s %s %s' "$sent" "$stopped" "$at_total" "$look" "$resume"
-    elif [ "$count" -ge "$max_count" ]; then
-      printf '**%s for the %s time, %s** %s %s %s' "$sent" "$ord" "$stopped" "$at_stage" "$look" "$resume"
-    else
-      printf '**%s (round %s of %s).** The reason is %s. Talos is fixing it now, %s' "$under" "$count" "$max_count" "$where" "$quiet"
-    fi
+    printf '**%s (round %s of %s).** The reason is %s. Talos is fixing it now, %s' "$under" "$count" "$max_count" "$where" "$quiet"
     return 0
   fi
 
   case "$stage" in pm | threat | designer) spec="The spec for this issue" ;; esac
-  where="Read the newest comments on this issue, fix what they name,"
-  if [ "$total" -ge "$max_total" ]; then
-    sent="The $stage stage failed"
-    [ -z "$spec" ] || sent="$spec still can't be used"
-    printf '**%s, %s** %s %s %s' "$sent" "$stopped" "$at_total" "$where" "$resume"
-  elif [ "$count" -ge "$max_count" ]; then
-    sent="The $stage stage failed $count times"
-    [ -z "$spec" ] || sent="$spec still can't be used after $count tries"
-    printf '**%s, %s** %s %s %s' "$sent" "$stopped" "$at_stage" "$where" "$resume"
-  elif [ "$stage" = threat ] || [ "$stage" = designer ]; then
+  if [ "$stage" = threat ] || [ "$stage" = designer ]; then
     # Nothing is dispatched again on the same spec: `next` stops
     # threat-unresolved or design-unresolved.
     local missing="threat model" heading="## Threat model"
@@ -4072,14 +4077,21 @@ _vcs_attempt_message() {
 #   <marker-body>`, a caller-supplied function name that performs the actual
 #   write and must print the created comment's URL (or the empty string on
 #   failure) to stdout.
-#   stdout: "stage=<s> count=<k> total=<t>" on success or idempotent replay.
-#   exit:   0 if under both ceilings after recording (a replay: under them as
+#   --conflict (stage developer): the round merges the base branch into a
+#   conflicting PR (#1688). It counts against limits.max_conflict_rounds only:
+#   the marker keeps the newest stage, count and total, adds conflicts=<n>, and
+#   its key is "merge-conflict-<sha>".
+#   A cap of N allows N rounds. A round with no room left is refused before
+#   anything is posted: the BLOCKED line(s) on stderr, nothing recorded.
+#   stdout: "stage=<s> count=<k> total=<t>" on success or idempotent replay
+#           ("stage=developer conflicts=<c> total=<t>" with --conflict).
+#   exit:   0 when the round is recorded (a replay: within the ceilings as
 #           configured now); 1 on a bad/missing argument, a failed write, or
-#           when either ceiling is met.
+#           a refused round.
 _vcs_shared_record_attempt() {
   local n="$1" stage="$2" post_fn="$3"
   shift 3
-  local idem_key="" idem_key_seen=false pr_n=""
+  local idem_key="" idem_key_seen=false pr_n="" conflict=false
   while [ $# -gt 0 ]; do
     case "$1" in
       --idempotency-key)
@@ -4091,11 +4103,16 @@ _vcs_shared_record_attempt() {
         pr_n="${2:-}"
         shift 2 2>/dev/null || shift "$#"
         ;;
+      --conflict) conflict=true; shift ;;
       *) shift ;;
     esac
   done
   if [ -n "$pr_n" ] && [ "$idem_key_seen" = "true" ]; then
     echo "pipeline-vcs: record-attempt: --pr and --idempotency-key are mutually exclusive" >&2
+    return 1
+  fi
+  if [ "$conflict" = "true" ] && [ "$stage" != developer ]; then
+    echo "pipeline-vcs: record-attempt: --conflict is a developer round, got '$stage'" >&2
     return 1
   fi
   if [ -n "$pr_n" ]; then
@@ -4115,6 +4132,7 @@ _vcs_shared_record_attempt() {
       return 1
     fi
     idem_key="${stage}-${pr_sha}"
+    [ "$conflict" != "true" ] || idem_key="merge-conflict-${pr_sha}"
     idem_key_seen=true
   fi
   if [ "$idem_key_seen" = "true" ]; then
@@ -4125,9 +4143,10 @@ _vcs_shared_record_attempt() {
         ;;
     esac
   fi
-  local max_stage max_total
+  local max_stage max_total max_conflict
   max_stage="$(cfg limits.max_fix_attempts)"
   max_total="$(cfg limits.max_total_dispatches)"
+  max_conflict="$(cfg limits.max_conflict_rounds)"
   # Read current state (fail-closed on parse error)
   local state
   state="$(bash "$SCRIPT_DIR/pipeline-vcs.sh" read-attempt "$n" ${REPO:+--repo "$REPO"} 2>&1)"
@@ -4141,40 +4160,56 @@ _vcs_shared_record_attempt() {
   # line (filters out both talos: markers and any stderr warnings captured via 2>&1).
   printf '%s\n' "$state" | grep '^talos:' || true
   state="$(printf '%s\n' "$state" | grep '^stage=')"
-  local prev_stage prev_count prev_total prev_key
+  local prev_stage prev_count prev_total prev_key conflicts
   prev_stage="$(printf '%s' "$state" | sed 's/stage=\([^ ]*\).*/\1/')"
   prev_count="$(printf '%s' "$state" | sed 's/.*count=\([0-9]*\).*/\1/')"
   prev_total="$(printf '%s' "$state" | sed 's/.*total=\([0-9]*\).*/\1/')"
   prev_key="$(printf '%s' "$state" | sed -n 's/.*key=\([^ ]*\).*/\1/p')"
+  conflicts="$(printf '%s' "$state" | sed -n 's/.* conflicts=\([0-9]*\).*/\1/p')"
+  conflicts="${conflicts:-0}"
   # Idempotency dedup (#172): a retry with the same stage and key as the
   # most-recent marker is already counted, so it does not post again. It
   # reprints the existing (unincremented) counts and judges them against the
-  # limits in force NOW (#1151): under them it exits 0, so a PR whose cap was
-  # raised gets its round; at a ceiling it prints the same BLOCKED line(s) as
-  # a fresh record. Only the newest marker's key is compared.
-  if [ "$idem_key_seen" = "true" ] && [ "$prev_stage" = "$stage" ] && [ -n "$prev_key" ] && [ "$prev_key" = "$idem_key" ]; then
+  # limits in force NOW (#1151): within them it exits 0, so a PR whose cap was
+  # raised gets its round; over a ceiling it prints the same BLOCKED line(s) as
+  # a refused round. Only the newest marker's key is compared; a conflict key
+  # names its own kind, so its marker may name any stage.
+  if [ "$idem_key_seen" = "true" ] && [ -n "$prev_key" ] && [ "$prev_key" = "$idem_key" ] \
+    && { [ "$conflict" = "true" ] || [ "$prev_stage" = "$stage" ]; }; then
     echo "pipeline-vcs: record-attempt: duplicate --idempotency-key '$idem_key' for stage=$stage; not posting again" >&2
-    printf 'stage=%s count=%d total=%d\n' "$stage" "$prev_count" "$prev_total"
-    _vcs_shared_attempt_blocked "record-attempt" "$prev_count" "$prev_total" "$max_stage" "$max_total" "$stage"
+    if [ "$conflict" = "true" ]; then
+      printf 'stage=%s conflicts=%d total=%d\n' "$stage" "$conflicts" "$prev_total"
+      _vcs_shared_conflict_blocked "record-attempt" "$conflicts" "$max_conflict" -gt
+    else
+      printf 'stage=%s count=%d total=%d\n' "$stage" "$prev_count" "$prev_total"
+      _vcs_shared_attempt_blocked "record-attempt" "$prev_count" "$prev_total" "$max_stage" "$max_total" "$stage" -gt
+    fi
     return $?
   fi
-  # Compute new counts
-  local new_count new_total
-  new_total=$(( prev_total + 1 ))
-  if [ "$prev_stage" = "$stage" ]; then
-    # Same stage: increment consecutive count
-    new_count=$(( prev_count + 1 ))
+  # Refuse before anything is recorded, then compute the marker's counts.
+  local new_stage="$stage" new_count=1 new_total msg_stage="$stage" msg_count msg_max="$max_stage"
+  if [ "$conflict" = "true" ]; then
+    _vcs_shared_conflict_blocked "record-attempt" "$conflicts" "$max_conflict" || return 1
+    # A conflict round leaves the stage, its count and the total as they were.
+    conflicts=$(( conflicts + 1 ))
+    new_stage="${prev_stage:-$stage}" new_count="$prev_count" new_total="$prev_total"
+    msg_stage=merge-conflict msg_count="$conflicts" msg_max="$max_conflict"
   else
-    # Different stage: reset per-stage count to 1
-    new_count=1
+    local ran=0
+    [ "$prev_stage" != "$stage" ] || ran="$prev_count"
+    _vcs_shared_attempt_blocked "record-attempt" "$ran" "$prev_total" "$max_stage" "$max_total" "$stage" || return 1
+    new_count=$(( ran + 1 )) new_total=$(( prev_total + 1 ))
+    msg_count="$new_count"
   fi
   # Build marker body (marker MUST be the last line of the comment).
-  # key=<token> is appended only when --idempotency-key was supplied.
-  local key_suffix="" marker_body
-  [ "$idem_key_seen" = "true" ] && key_suffix=" key=${idem_key}"
+  # conflicts=<n> appears once a conflict round ran; key=<token> only when
+  # --idempotency-key or --pr supplied one.
+  local suffix="" marker_body
+  [ "$conflicts" -eq 0 ] || suffix=" conflicts=${conflicts}"
+  [ "$idem_key_seen" != "true" ] || suffix="$suffix key=${idem_key}"
   marker_body="$(printf '%s\n<!-- talos:attempt stage=%s count=%d total=%d%s -->' \
-    "$(_vcs_attempt_message "$stage" "$new_count" "$new_total" "$max_stage" "$max_total" "$pr_n")" \
-    "$stage" "$new_count" "$new_total" "$key_suffix")"
+    "$(_vcs_attempt_message "$msg_stage" "$msg_count" "$msg_max" "$pr_n")" \
+    "$new_stage" "$new_count" "$new_total" "$suffix")"
   # Delegate the actual write to the adapter-supplied poster function. Its
   # exit status (not stdout emptiness) is the write-succeeded signal, because
   # the two adapters disagree on what a "successful but URL-less" write looks
@@ -4187,9 +4222,11 @@ _vcs_shared_record_attempt() {
     return 1
   fi
   echo "pipeline-vcs: record-attempt: marker posted at ${comment_url:-<unknown>}" >&2
-  printf 'stage=%s count=%d total=%d\n' "$stage" "$new_count" "$new_total"
-  # Exit non-zero if EITHER ceiling is now reached
-  _vcs_shared_attempt_blocked "record-attempt" "$new_count" "$new_total" "$max_stage" "$max_total" "$stage"
+  if [ "$conflict" = "true" ]; then
+    printf 'stage=%s conflicts=%d total=%d\n' "$stage" "$conflicts" "$new_total"
+  else
+    printf 'stage=%s count=%d total=%d\n' "$stage" "$new_count" "$new_total"
+  fi
 }
 
 # _vcs_shared_check_approval_marker
@@ -4945,13 +4982,13 @@ _vcs_shared_read_attempt_run() {
 # _vcs_shared_check_attempt <issue-n> <read-fn> [<stage> [--pr <pr-n>]]
 #   The whole body of every provider's check-attempt once its id check and
 #   --dry-run are done: <read-fn> <issue-n> prints the verb's read-attempt
-#   answer. Exit 1 (with the reason) when either ceiling is already reached;
-#   records nothing. With <stage> it judges the attempt `record-attempt <stage>`
-#   would record next (the count continues at the newest marker's own stage and
-#   starts at 1 at any other; the total goes up by one), so a gate can refuse
-#   before spending work that record-attempt would then refuse. With --pr too,
-#   a newest marker already keyed `<stage>-<head sha>` is a replay: record-attempt
-#   counts nothing for it, so the counts stay as recorded.
+#   answer. Exit 1 (with the reason) when either ceiling leaves no room for
+#   another round; records nothing. With <stage> it judges the round
+#   `record-attempt <stage>` would record next (the count continues at the newest
+#   marker's own stage and starts at 0 at any other), so a gate can refuse before
+#   spending work that record-attempt would then refuse. With --pr too, a newest
+#   marker already keyed `<stage>-<head sha>` is a replay of a recorded round:
+#   only a ceiling it is over refuses it.
 _vcs_shared_check_attempt() {
   local n="$1" read_fn="$2" want_stage="${3:-}" pr_n="" pr_key="" pr_sha max_stage max_total state rc
   if [ "$#" -gt 3 ]; then
@@ -4987,18 +5024,18 @@ _vcs_shared_check_attempt() {
   cur_stage="$(printf '%s' "$state" | sed 's/stage=\([^ ]*\).*/\1/')"
   cur_count="$(printf '%s' "$state" | sed 's/.*count=\([0-9]*\).*/\1/')"
   cur_total="$(printf '%s' "$state" | sed 's/.*total=\([0-9]*\).*/\1/')"
+  local op=-ge
   if [ -n "$want_stage" ]; then
     local cur_key
     cur_key="$(printf '%s' "$state" | sed -n 's/.*key=\([^ ]*\).*/\1/p')"
     if [ -n "$pr_key" ] && [ "$cur_stage" = "$want_stage" ] && [ "$cur_key" = "$pr_key" ]; then
-      :  # a replay of a recorded head: counted already
-    else
-      if [ "$cur_stage" = "$want_stage" ]; then cur_count=$(( cur_count + 1 )); else cur_count=1; fi
-      cur_total=$(( cur_total + 1 ))
+      op=-gt  # a replay of a recorded head: counted already
+    elif [ "$cur_stage" != "$want_stage" ]; then
+      cur_count=0
     fi
     cur_stage="$want_stage"
   fi
-  if ! _vcs_shared_attempt_blocked "check-attempt" "$cur_count" "$cur_total" "$max_stage" "$max_total" "$cur_stage"; then
+  if ! _vcs_shared_attempt_blocked "check-attempt" "$cur_count" "$cur_total" "$max_stage" "$max_total" "$cur_stage" "$op"; then
     exit 1
   fi
   echo "pipeline-vcs: check-attempt: ok (stage=$cur_stage count=$cur_count total=$cur_total; max_stage=$max_stage max_total=$max_total)"
@@ -7862,14 +7899,15 @@ print(json.dumps({"body": sys.stdin.read(), "event": "APPROVE"}))')" >/dev/null 
       # Scoped to merge.required_checks (#205): an unrelated optional check stuck
       # pending must not burn the wait, and a required check GitHub has not
       # scheduled yet is pending, never an absent "pass". A read that fails reads
-      # as "nothing reported": exit 2, never a pass.
+      # as "nothing reported": exit 2, never a pass, and says `unread:` (#1727).
       local _n="${1:-}" _required _tbl
       _gh_num "$verb" PR "$_n"
       _required="$(cfg merge.required_checks)"
       [ "$DRY_RUN" = "true" ] && { echo "[dry-run] GET $_GH_API/pulls/$_n; GET $_GH_API/commits/<sha>/check-runs; evaluate against merge.required_checks"; return 0; }
       # Empty config never passes vacuously and needs no CI data to say so.
       [ -z "$_required" ] && { printf '' | _eval_required_checks "$_required"; return; }
-      _tbl="$(_gh_check_table "$_n" "$_required")" || _tbl=""
+      _tbl="$(_gh_check_table "$_n" "$_required")" \
+        || { _tbl=""; echo "pr-checks-required: unread: could not read the checks of PR #$_n" >&2; }
       printf '%s\n' "$_tbl" | awk -F'\t' 'NF >= 2 { s = ($2 == "pass") ? "pass" : (($2 == "pending" || $2 == "skipping") ? "pending" : "fail"); print $1 "\t" s }' \
         | _eval_required_checks "$_required"
       ;;
@@ -12732,6 +12770,8 @@ for r in builds:
       # dir, leaves it plain pending; a failed PATCH exits 1, no marker.
       local n="${1:-}" _required _azpc_json _azpc_norm _azpc_fallback="" _azpc_py
       local _azpc_stuck _azpc_hdr _azpc_proj _azpc_src _azpc_sd _azpc_id _azpc_name _azpc_marker _azpc_org _azpc_fail=""
+      local _azpc_ro=""
+      case " $* " in *" --no-requeue "*) _azpc_ro=1 ;; esac
       _az_require_id pr-checks-required "$n" || exit 1
       _required="$(cfg merge.required_checks)"
       if [ "$DRY_RUN" = "true" ]; then
@@ -12828,6 +12868,7 @@ TALOS_hQ4vNz8cXp1Rw
             _azpc_fail="$_azpc_fail $_azpc_id"
             continue
           fi
+          [ -z "$_azpc_ro" ] || continue   # --no-requeue: stays pending
           _azpc_org="$(_azure_org)" || {
             echo "pipeline-vcs: pr-checks-required: needs the organization (vcs.azure.org_url)" >&2; exit 1; }
           az rest --method patch --resource "$ADO_RESOURCE" \

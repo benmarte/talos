@@ -75,9 +75,10 @@ def iter_events(lines, *, since=None, issue=None, kinds=None, stats=None):
         yield rec
 
 
-# Dispatch and write markers, run stops, hand interventions, finding outcomes
-# and scorer grades are not additional stage runs.
-NOT_STAGE_RUNS = ("stage_start", "stage_effect", "run_end", "hand_note", "finding_outcome", "scorer")
+# Dispatch and write markers, run stops, hand interventions, finding outcomes,
+# scorer grades and engineering handoffs are not additional stage runs.
+NOT_STAGE_RUNS = ("stage_start", "stage_effect", "run_end", "hand_note", "finding_outcome", "scorer",
+                  "engineering_handoff")
 
 
 def text_key(v):
