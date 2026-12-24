@@ -1352,6 +1352,11 @@ def pr_pick(data, leased='', max_parallel=1, policy=None):
     # A wait is kept, it starts nothing; the draft wait is not: the draft order
     # leases the issue and goes on to QA.
     starts = not act.startswith('action=wait') or act.startswith('action=wait reason=draft ')
+    if not starts:
+        # A CI wait speaks before a block or a held lease: a retry run would
+        # sleep on those far past the check's due time (#1728).
+        p = next((c for c in prs if c['stage'] == 'ci'), p)
+        act = ci_action(p, policy) if p['stage'] == 'ci' else act
     if not room and str(p['issue']) not in busy and starts:
         act = cap_wait(busy)
     return p, act, not free

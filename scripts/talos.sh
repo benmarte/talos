@@ -9889,12 +9889,16 @@ for b in [b for b in prs + [["issue", n]] if b in (d.get("blocked") or [])] or p
   case "$_BL" in *$'\n'*) _BL="${_BL#*$'\n'}" ;; *) _BL="" ;; esac
 }
 
-# _talos_run_blocks_note: before a sleep, what blocks the issue now. A state that
-# cannot be read counts as no block: one found after the sleep then holds.
+# _talos_run_blocks_note: before a sleep, what blocks the issue now: the run's,
+# else the one a dirty checkout is held for (#1728). A state that cannot be read,
+# or no such issue, counts as no block: one found after the sleep then holds.
 _talos_run_blocks_note() {
   local _TALOS_RL_MODE=""   # a rate limit is no reason to end the run here
-  [ -n "${_issue:-}" ] && [ "$_RUN_BLOCKS" = any ] || return 0
-  _talos_run_blocks "$_issue" || _BL=""
+  local _bn="${_issue:-${_RUN_PIN:-}}"
+  [ "$_RUN_BLOCKS" = any ] || return 0
+  [ -n "$_bn" ] || IFS= read -r _bn 2>/dev/null < "$(_talos_ci_mark)" || :
+  _BL=""
+  [ -z "$_bn" ] || _talos_run_blocks "$_bn" || _BL=""
   _RUN_BLOCKS="$_BL"
 }
 
@@ -9956,34 +9960,61 @@ _talos_ci_clean() {
     ':(top,exclude).talos-lane-home' ':(top,exclude).talos-lane-auto' ':(top,exclude).talos-lane-claim')" && [ -z "$_s" ]
 }
 
-# A dirty checkout stays with the issue whose CI wait found it (#1728). The mark
-# is in this worktree's own git directory, so other lanes are not affected.
+# A CI wait never hands a dirty checkout to another issue (#1728). The mark names
+# the issue last worked in this checkout; it is in this worktree's own git
+# directory, so other lanes are not affected.
 _talos_ci_mark() { printf '%s/talos-ci-dirty' "$(git rev-parse --absolute-git-dir)"; }
 
-# _talos_ci_pin: the marked issue in _RUN_PIN while the checkout is dirty. The
-# mark goes once it is clean, or the issue is closed or has no open PR; a read
-# that fails keeps it.
+# _talos_ci_waits <issue>: 0 when it is open with a recorded CI wait on an open
+# PR, or the PRs cannot be read.
+_talos_ci_waits() {
+  local _p _prs
+  _talos_isnum "$1" || return 1
+  grep -qs "\"issue\": $1," "$TALOS_CI_DIR"/*[0-9] || return 1   # no record: no read
+  _prs="$(_run_open_prs "$1")" || return 0
+  for _p in $_prs; do
+    [ -f "$TALOS_CI_DIR/$_p" ] || continue
+    _talos_issue_closed "$1" && return 1
+    return 0
+  done
+  return 1
+}
+
+# _talos_ci_pin: in _RUN_PIN, the issue that holds this dirty checkout: the
+# marked one while it waits on CI. With no mark nothing was worked here since the
+# checkout was clean, and any recorded wait holds it.
 _talos_ci_pin() {
-  local _m _n="" _prs
+  local _TALOS_RL_MODE=""   # a rate limit is no reason to end the run here
+  local _m _n="" _f
   _RUN_PIN=""
   _m="$(_talos_ci_mark)"
-  [ -f "$_m" ] || return 0
-  IFS= read -r _n < "$_m" || :
-  if _talos_isnum "$_n" && ! _talos_ci_clean && ! _talos_issue_closed "$_n" \
-     && { ! _prs="$(_run_open_prs "$_n")" || [ -n "$_prs" ]; }; then
-    _RUN_PIN="$_n"
-  else
-    rm -f "$_m"
+  if _talos_ci_clean; then rm -f "$_m"; return 0; fi
+  if [ -f "$_m" ]; then
+    IFS= read -r _n < "$_m" || :
+    ! _talos_ci_waits "$_n" || _RUN_PIN="$_n"
+    return 0
   fi
+  for _f in "$TALOS_CI_DIR"/*[0-9]; do
+    [ -f "$_f" ] || continue
+    _n="$(sed -n 's/.*"issue": \([0-9]*\).*/\1/p' "$_f")"
+    if _talos_ci_waits "$_n"; then _RUN_PIN="$_n"; return 0; fi
+  done
+}
+
+# _talos_ci_claim <issue>: this checkout's work is <issue>'s from here on.
+# 1: another issue's CI wait holds it, and the mark stays.
+_talos_ci_claim() {
+  local _RUN_PIN=""
+  _talos_ci_pin
+  [ -z "$_RUN_PIN" ] || [ "$_RUN_PIN" = "$1" ] || return 1
+  printf '%s\n' "$1" > "$(_talos_ci_mark)" || _talos_stop scratch-unavailable
 }
 
 # _talos_ci_hold <issue>: 0 when the checkout is clean; else 1, with the mark set
 # for <issue> unless another issue already holds the checkout.
 _talos_ci_hold() {
-  local _RUN_PIN=""
   _talos_ci_clean && return 0
-  _talos_ci_pin
-  [ -n "$_RUN_PIN" ] || printf '%s\n' "$1" > "$(_talos_ci_mark)" || _talos_stop scratch-unavailable
+  _talos_ci_claim "$1" || :
   return 1
 }
 
@@ -10046,8 +10077,8 @@ _talos_ci_park() {
 # one of the driver's own waits. Under --wait-retry a base-synced or ci-pending
 # one is not the end: the lease is released, the run sleeps with the backoff of a
 # `next` wait and goes on in a new image of this script (_talos_run_continue),
-# since the wait may sit deep inside a pass. That pass is not counted. Reads the
-# loop's _iter, _max and _issue.
+# since the wait may sit deep inside a pass. That pass is counted only when it ran
+# a stage. Reads the loop's _iter, _max and _issue.
 _talos_run_driver_wait() {
   case "${_RUN_ON_WAIT:-}:$1" in
     retry:base-synced | retry:ci-pending)
@@ -10055,7 +10086,7 @@ _talos_run_driver_wait() {
       _RUN_WR_N="$_RUN_WR_PREV"
       _talos_run_wait_retry "action=wait reason=$1"
       TALOS_RUN_WR_N="$$:$_RUN_WR_N"; export TALOS_RUN_WR_N
-      _talos_run_continue "$_max" "$((_iter - 1))" "$_issue" ;;
+      _talos_run_continue "$_max" "$((_iter - 1 + _RUN_STAGE_RAN))" "$_issue" ;;
   esac
   _talos_emit stop "$3"
   _talos_end
@@ -10439,6 +10470,7 @@ _talos_run_resume() {
     [ "$_rc" -ne 2 ] || _talos_run_quota_unread "$_n"
   fi
   if [ "$_rc" -eq 0 ]; then
+    _talos_ci_claim "$_n" || :
     _talos_run_replay
     return 0
   fi
@@ -10717,7 +10749,7 @@ _talos_run_base_absent() {
 # pass cap; an untargeted drained-queue wait first works the in-flight issues
 # (#519), and an untargeted merge is followed by the next pass (#601).
 _talos_run_loop() {
-  local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue
+  local _issue="" _max=20 _iter=0 _act _r _rc _pr _n _inflight_list _state_json _next_issue _ciw
   local _fresh=1 _stopf _pm _pm_out _co _w _head _pq_s _resume="" _resume_n=""
   # run --stop (#601): only the request, no pass. run --stop --now (#1134, from
   # #1139): this checkout's run, ended at once (_talos_run_stop_now).
@@ -11023,6 +11055,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     # issue only, as `run --issue` does.
     _RUN_PIN=""
     [ -n "$_issue" ] || _talos_ci_pin
+    [ -z "$_RUN_PIN" ] || _talos_warn checkout-held "issue=$_RUN_PIN"
     if [ -n "$_issue$_RUN_PIN" ]; then
       _act="$(bash "$SCRIPT_DIR"/talos.sh next --issue "${_issue:-$_RUN_PIN}" 2>/dev/null)"
     else
@@ -11051,6 +11084,9 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
         # `gate merge` branch, there is no second (swallowing) one (#519
         # review, finding 4). An empty or drained list ends the run on the
         # last wait, clean; the ready queue is never re-walked.
+        # A CI wait `next` answered is not hidden by a walked issue's (#1728).
+        _ciw=""
+        case "$_act" in "action=wait reason=ci-pending"* | "action=wait reason=ci") _ciw="$_act" ;; esac
         while [ -z "$_RUN_PIN" ] && [ -n "$_inflight_list" ]; do
           _next_issue="${_inflight_list%% *}"
           _inflight_list="${_inflight_list#* }"
@@ -11071,6 +11107,10 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
           esac
         done
         case "$_act" in
+          "action=wait reason=draft pr="*) : ;;
+          "action=wait reason="*) _act="${_ciw:-$_act}" ;;
+        esac
+        case "$_act" in
           "action=wait reason="*)
             # The draft-window continuation (#516): only the key-carrying shape
             # (both the producer halves emit `pr=`/`issue=` on the draft wait,
@@ -11086,6 +11126,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                 # A kept fix round goes before anything is marked ready (#1189).
                 _RUN_WR_PREV=$_RUN_WR_N; _RUN_WR_N=0
                 _RUN_BLOCKS=""
+                _talos_ci_claim "$_n" || [ -n "$_issue" ] || { _talos_lease_release "$_n"; _iter=$((_iter - 1)); continue; }
                 ! _talos_run_fix_resume "$_act" 1 || continue
                 _talos_run_draft_complete "$_pr" "$_n"
                 continue ;;
@@ -11093,8 +11134,17 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
                 # A PR the last run left blocked by a review finding (#639): a
                 # run on its issue takes it to the fix round.
                 if [ -n "$_issue$_RUN_PIN" ] && _talos_run_blocked_pr "${_issue:-$_RUN_PIN}"; then _RUN_WR_N=0; _RUN_BLOCKS=""; continue; fi ;;
-              "action=wait reason=ci-pending"* | "action=wait reason=ci")
+              "action=wait reason=ci-pending"*)
                 [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_ci_retry "$_act" ;;
+              "action=wait reason=ci")   # no time on the line: a recorded wait is due in 60 s
+                [ "${_RUN_ON_WAIT:-}" != retry ] || _talos_ci_retry "$_act retry_after_s=60" ;;
+            esac
+            # A held issue that waits on a person has no CI wait to hold the
+            # checkout for: the mark is emptied and the queue goes on.
+            case "$_RUN_PIN:$_act" in
+              ?*:"action=wait reason=blocked"* | ?*:"action=wait reason=owner"* | ?*:"action=wait reason=human-merge"*)
+                : > "$(_talos_ci_mark)" || _talos_stop scratch-unavailable
+                _iter=$((_iter - 1)); continue ;;
             esac
             if [ "${_RUN_ON_WAIT:-}" = retry ]; then _talos_run_wait_retry "$_act"; _iter=$((_iter - 1)); continue; fi
             _talos_emit stop "$_act"
@@ -11112,6 +11162,10 @@ os.execvp(sys.argv[1], sys.argv[1:])' bash "$SCRIPT_DIR/talos.sh" run ${_argv[@]
     _RUN_BLOCKS=""   # routable, so nothing blocks it now
     _RUN_WR_PREV=$_RUN_WR_N
     _RUN_WR_N=0   # a pass that dispatches or merges resets the wait-retry backoff (#1217)
+    # #1728: nothing starts in a checkout another issue's CI wait holds, which a
+    # merge wait this `next` recorded may only now do. A named issue goes on.
+    _n="$(sed -n 's/.* issue=\([0-9]*\).*/\1/p' <<<"$_act")"
+    _talos_ci_claim "$_n" || [ -n "$_issue" ] || { _talos_lease_release "$_n"; _iter=$((_iter - 1)); continue; }
     # A fix round the rate limit ended goes before the stage `next` names for
     # its unchanged head (#1189). A developer answer is the owner's newer reply.
     case "$_RUN_ACT" in
@@ -13090,6 +13144,7 @@ _talos_run_blocked_pr() {
   if [ "$_RUN_BLOCKS" != any ]; then
     while IFS= read -r _l; do _talos_has "$_RUN_BLOCKS" "$_l" || return 1; done <<<"$_BL"
   fi
+  _talos_ci_claim "$1" || :
   _talos_run_blocked_fix "$_BL_PR" "$1" blocked 1
 }
 

@@ -326,7 +326,9 @@ grun --max-iterations 1
 git checkout -q -- tracked.txt
 pending 13   # B's run writes its own files before it parks
 printf 'printf edited > "%s/tracked.txt"\n' "$SANDBOX" > "$d/hook.pr-checks-required"
+printf '{"number":10,"body":"","labels":[{"name":"pipeline:review"}],"state":"open"}' > "$d/view-issue.10"
 grun --issue 10 --max-iterations 1
+assert_contains "$OUT" 'reason=ci-pending pr=13' 'AC71 fixture: the targeted run of B parks it' "$(cat "$ERR")"
 assert_eq 10 "$(cat "$SANDBOX/.git/talos-ci-dirty" 2>/dev/null)" 'AC71 a mark left from a clean checkout does not give the files of B to A' "$OUT $(cat "$ERR")"
 git checkout -q -- tracked.txt
 
